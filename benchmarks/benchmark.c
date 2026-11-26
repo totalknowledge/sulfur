@@ -314,6 +314,21 @@ bool bench_parse_args(int argc, char **argv, bench_config *cfg, char *err, size_
                 snprintf(err, err_size, "invalid --triangles '%s'", val);
                 return false;
             }
+        } else if (strcmp(arg, "--spheres") == 0) {
+            if (!parse_u32(val, &cfg->sphere_count) || cfg->sphere_count == 0U) {
+                snprintf(err, err_size, "invalid --spheres '%s'", val);
+                return false;
+            }
+        } else if (strcmp(arg, "--points") == 0) {
+            if (!parse_u32(val, &cfg->nearest_points) || cfg->nearest_points == 0U) {
+                snprintf(err, err_size, "invalid --points '%s'", val);
+                return false;
+            }
+        } else if (strcmp(arg, "--queries") == 0) {
+            if (!parse_u64(val, &cfg->nearest_queries) || cfg->nearest_queries == 0U) {
+                snprintf(err, err_size, "invalid --queries '%s'", val);
+                return false;
+            }
         } else if (strcmp(arg, "--intervals") == 0) {
             if (!parse_u64(val, &cfg->integrate_intervals) || cfg->integrate_intervals == 0U) {
                 snprintf(err, err_size, "invalid --intervals '%s'", val);
@@ -327,6 +342,16 @@ bool bench_parse_args(int argc, char **argv, bench_config *cfg, char *err, size_
         } else if (strcmp(arg, "--elements") == 0) {
             if (!parse_u64(val, &cfg->sort_elements) || cfg->sort_elements == 0U) {
                 snprintf(err, err_size, "invalid --elements '%s'", val);
+                return false;
+            }
+            cfg->reduction_elements = cfg->sort_elements;
+        } else if (strcmp(arg, "--reduce-op") == 0) {
+            if (strcmp(val, "sum") == 0) cfg->reduction_op = BENCH_REDUCE_SUM;
+            else if (strcmp(val, "min") == 0) cfg->reduction_op = BENCH_REDUCE_MIN;
+            else if (strcmp(val, "max") == 0) cfg->reduction_op = BENCH_REDUCE_MAX;
+            else if (strcmp(val, "dot") == 0) cfg->reduction_op = BENCH_REDUCE_DOT;
+            else {
+                snprintf(err, err_size, "invalid --reduce-op '%s'", val);
                 return false;
             }
         } else if (strcmp(arg, "--type") == 0) {
@@ -520,7 +545,7 @@ void bench_apply_sulfur_diag(sulfur_math_context *ctx, bench_run_timing *timing)
 
 uint32_t bench_registry_count(void)
 {
-    return 7U;
+    return 10U;
 }
 
 const bench_descriptor *bench_registry_get(uint32_t index)
@@ -533,6 +558,9 @@ const bench_descriptor *bench_registry_get(uint32_t index)
         case 4U: return bench_monte_carlo_descriptor();
         case 5U: return bench_sorting_descriptor();
         case 6U: return bench_convolution_descriptor();
+        case 7U: return bench_ray_sphere_descriptor();
+        case 8U: return bench_nearest_descriptor();
+        case 9U: return bench_reduction_descriptor();
         default: return NULL;
     }
 }
@@ -575,6 +603,9 @@ static void print_usage(void)
     puts("  matrix:        --m <n> --k <n> --n <n>");
     puts("  gravity:       --bodies <n> --steps <n>");
     puts("  intersection:  --rays <n> --triangles <n>");
+    puts("  ray-sphere:    --rays <n> --spheres <n>");
+    puts("  nearest:       --points <n> --queries <n>");
+    puts("  reduction:     --elements <n> --reduce-op <sum|min|max|dot>");
     puts("  integration:   --intervals <n>");
     puts("  monte-carlo:   --trials <n> --steps <n>");
     puts("  sorting:       --elements <n> --type <u32|u64|f32|f64>");
@@ -1301,6 +1332,26 @@ int bench_run_cli(int argc, char **argv)
             all_passed = false;
         }
     }
+    uint32_t passed = 0U;
+    uint32_t failed = 0U;
+    uint32_t skipped = 0U;
+    for (uint32_t i = 0U; i < run_count; ++i) {
+        for (uint32_t b = 0U; b < BENCH_BACKEND_COUNT; ++b) {
+            if (!cfg.backend_enabled[b]) {
+                continue;
+            }
+            const bench_backend_result *result = &recs[i].results[b];
+            if (!result->executed) {
+                ++skipped;
+            } else if (result->verify.passed) {
+                ++passed;
+            } else {
+                ++failed;
+            }
+        }
+    }
+    printf("\nSuite summary: %u workload(s), %u backend run(s) passed, "
+           "%u failed, %u skipped\n", run_count, passed, failed, skipped);
     for (uint32_t i = 0U; i < run_count; ++i) {
         for (uint32_t b = 0U; b < BENCH_BACKEND_COUNT; ++b) {
             free(recs[i].results[b].samples);

@@ -152,7 +152,9 @@ bool sulfur_math_should_schedule(sulfur_math_context *context,
     const size_t precision = fp64 ? 1U : 0U;
     const sulfur_math_class_profile *profile = &context->profiles[op_class][precision];
     const double native_rate = op_class == SULFUR_MATH_CLASS_SORT
-        ? (fp64 ? 1.0e9 : 2.0e9) : (fp64 ? 4.0e9 : 8.0e9);
+        ? (fp64 ? 1.0e9 : 2.0e9) :
+        op_class == SULFUR_MATH_CLASS_GEOMETRY ? 1.5e9 :
+        (fp64 ? 4.0e9 : 8.0e9);
     const double native_bw = 25.0e9;
     double est_native = work_ops / native_rate + (double)transfer_bytes / native_bw;
     if (profile->native_samples > 0U && profile->native_seconds_per_op > 0.0) {

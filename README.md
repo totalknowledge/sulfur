@@ -236,7 +236,7 @@ The [mathematics API](include/sulfur/math.h) provides hardware-independent mathe
 - `include/sulfur/math/transform.h` — right-handed 4×4 affine/projection transforms and batch point/direction transforms
 - `include/sulfur/math/reduction.h` — compensated sum, product, min, max, mean, dot product, and composite midpoint numerical integration
 - `include/sulfur/math/physics.h` — direct all-pairs gravitational N-body leapfrog integration
-- `include/sulfur/math/geometry.h` — Möller-Trumbore ray-triangle intersection (scalar and batch)
+- `include/sulfur/math/geometry.h` — Möller-Trumbore ray-triangle intersection, analytical ray-sphere intersection, and exact batched 3D nearest-neighbor search
 - `include/sulfur/math/statistics.h` — deterministic 2D random walk ensembles with portable counter-based PRNG
 - `include/sulfur/math/sort.h` — global sorting for `u32`, `u64`, `f32`, and `f64` with total IEEE-754 float ordering (`-Inf < negative < -0.0 < +0.0 < positive < +Inf`, `NaN` rejected without modifying input) and per-stage diagnostics via `sulfur_math_last_sort_diagnostics`
 - `include/sulfur/math/convolution.h` — normalized Gaussian kernels and 2D separable Gaussian convolution with clamp-to-edge boundaries, halo-aware partitioning, multi-pass safety, and explicit input/output aliasing guarantees (distinct buffers supported directly with no extra single-pass temporary allocation; exact in-place `input == output` supported safely; partial overlap rejected with `SULFUR_STATUS_INVALID_ARGUMENT`)
@@ -262,7 +262,7 @@ The standalone [benchmark utility](benchmarks/BUILD.bazel) (`//benchmarks:benchm
 - `sulfur-compute` — direct Sulfur Device/Memory/Compute execution on the same selected GPU using the exact same SPIR-V binary as `raw-vulkan`
 - `sulfur-math` — exclusively Sulfur's public `<sulfur/math.h>` API with automatic hardware and execution-path selection
 
-Seven registered benchmarks: `matrix`, `gravity`, `intersection`, `integration`, `monte-carlo`, `sorting`, and `convolution`. Each benchmark supports deterministic seeded input generation, `small|medium|large|extreme` size presets, FP32/FP64 precision (plus `u32`/`u64`/`f32`/`f64` and four distributions for `sorting`), warm-up and alternating repeated measurement, detailed timing breakdowns, numerical verification, console comparison tables, and optional structured JSON output (`--json`).
+Ten registered benchmarks: `matrix`, `gravity`, `intersection`, `integration`, `monte-carlo`, `sorting`, `convolution`, `ray-sphere`, `nearest`, and `reduction`. Each benchmark supports deterministic seeded input generation, `small|medium|large|extreme` size presets, FP32/FP64 precision (plus `u32`/`u64`/`f32`/`f64` and four distributions for `sorting`), warm-up and alternating repeated measurement, detailed timing breakdowns, numerical verification, console comparison tables, a suite summary, and optional structured JSON output (`--json`).
 
 Sulfur Compute host timing now includes its full synchronous execution call, matching the raw Vulkan runner's execution boundary. Scheduled Sulfur Math reports active, cached, staging, retained, and peak allocation bytes when available. A missing memory measurement is shown as unavailable. Phase timings may not add up to total latency because host preparation and postprocessing are separate costs and concurrent device phases overlap. Multi-stage operations report their complete public-call time.
 The signed `phase-gap` field shows the median total minus the separately reported median upload, compute, and readback phases. A positive value includes host work and other unmeasured costs; a negative value can reflect overlap or differences between independently calculated medians. It is not an additional execution phase.
@@ -277,7 +277,12 @@ bazel build --config=release //benchmarks:benchmark
 ./bazel-bin/benchmarks/benchmark sorting --size medium --type u32 --dist uniform
 ./bazel-bin/benchmarks/benchmark sorting --size large --precision fp64 --sort-algo radix
 ./bazel-bin/benchmarks/benchmark sorting --size medium --precision fp64 --sort-algo bitonic
+./bazel-bin/benchmarks/benchmark ray-sphere --rays 1000000 --spheres 16 --precision fp32
+./bazel-bin/benchmarks/benchmark nearest --points 1024 --queries 1024 --precision fp64
+./bazel-bin/benchmarks/benchmark reduction --elements 1000000 --reduce-op dot --precision fp32
 ```
+
+`ray-sphere` reports the nearest nonnegative ray parameter, hit count, and lowest-index closest sphere; it treats a tangent and a ray starting inside a sphere as hits. `nearest` performs exhaustive exact search and returns Euclidean distance and the lowest-index point in a tie. `reduction` benchmarks sum, minimum, maximum, and dot product through `--reduce-op sum|min|max|dot`; its Math backend uses the existing public reduction operations. These workloads use the same embedded SPIR-V for raw Vulkan and explicit Sulfur Compute. Their GPU paths require inputs that fit the selected device's storage-buffer ranges; unsupported configurations are reported as skips.
 
 For `sorting`, `gravity`, and `convolution`, `raw-vulkan` and `sulfur-compute` use single-submission batched command buffers with compute memory barriers between dependent stages so framework overhead is measured separately from batching and specialized hardware acceleration. Use `--sort-algo auto|radix|radix4|bitonic` to select between equivalent 8-bit parallel GPU radix (default for `auto`), 4-bit parallel GPU radix, and GPU bitonic sorting for `raw-vulkan` and `sulfur-compute`, while `sulfur-math` always exercises automatic public `<sulfur/math.h>` selection. Both console and JSON output report extended Sulfur Math diagnostics (submissions, dispatches, barriers, upload/readback/cross-device bytes, residency, selected variant, and exclusion reasons) alongside sorting stage diagnostics, distinguishing `unavailable`/`null` from `0.00ms`.
 

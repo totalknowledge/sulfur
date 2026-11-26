@@ -14,12 +14,13 @@
 static void test_registry_and_lookup(void **state)
 {
     (void)state;
-    assert_int_equal(bench_registry_count(), 7U);
-    const char *expected[7] = {
+    assert_int_equal(bench_registry_count(), 10U);
+    const char *expected[10] = {
         "matrix", "gravity", "intersection", "integration",
-        "monte-carlo", "sorting", "convolution",
+        "monte-carlo", "sorting", "convolution", "ray-sphere", "nearest",
+        "reduction",
     };
-    for (uint32_t i = 0U; i < 7U; ++i) {
+    for (uint32_t i = 0U; i < 10U; ++i) {
         const bench_descriptor *d = bench_registry_get(i);
         assert_non_null(d);
         assert_string_equal(d->name, expected[i]);
@@ -157,7 +158,7 @@ static void test_sorting_64bit_gpu_equivalence(void **state)
     }
 }
 
-static void test_all_seven_benchmarks_tiny_deterministic_and_json(void **state)
+static void test_all_benchmarks_tiny_deterministic_and_json(void **state)
 {
     (void)state;
     const char *json_file = "/tmp/sulfur_benchmark_unit_test.json";
@@ -170,10 +171,12 @@ static void test_all_seven_benchmarks_tiny_deterministic_and_json(void **state)
         "--seed", "1234",
         "--m", "32", "--k", "24", "--n", "28",
         "--bodies", "64", "--steps", "2",
-        "--rays", "128", "--triangles", "32",
+        "--rays", "128", "--triangles", "32", "--spheres", "4",
+        "--points", "17", "--queries", "31",
         "--intervals", "10000",
         "--trials", "256",
         "--elements", "2048", "--type", "u32", "--dist", "duplicates",
+        "--reduce-op", "dot",
         "--width", "64", "--height", "48", "--radius", "3", "--passes", "1",
         "--json", (char *)json_file,
     };
@@ -204,7 +207,7 @@ int main(void)
         cmocka_unit_test(test_cli_parsing_and_validation),
         cmocka_unit_test(test_statistics_and_overflow_checks),
         cmocka_unit_test(test_sorting_64bit_gpu_equivalence),
-        cmocka_unit_test(test_all_seven_benchmarks_tiny_deterministic_and_json),
+        cmocka_unit_test(test_all_benchmarks_tiny_deterministic_and_json),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);
 }

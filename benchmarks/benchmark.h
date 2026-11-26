@@ -7,8 +7,8 @@
 #include <sulfur/math.h>
 
 #define BENCH_MAX_BACKENDS 5U
-#define BENCH_MAX_SELECTED 16U
-#define BENCH_MAX_BENCHMARKS 16U
+#define BENCH_MAX_SELECTED 32U
+#define BENCH_MAX_BENCHMARKS 32U
 
 typedef enum bench_size_preset {
     BENCH_SIZE_SMALL = 0,
@@ -51,6 +51,13 @@ typedef enum bench_sort_algo {
     BENCH_SORT_ALGO_RADIX,
     BENCH_SORT_ALGO_RADIX4,
 } bench_sort_algo;
+
+typedef enum bench_reduction_op {
+    BENCH_REDUCE_SUM = 0,
+    BENCH_REDUCE_MIN,
+    BENCH_REDUCE_MAX,
+    BENCH_REDUCE_DOT,
+} bench_reduction_op;
 
 typedef struct bench_sort_diag {
     char algorithm[48];
@@ -107,10 +114,15 @@ typedef struct bench_config {
     uint32_t gravity_steps;
     uint64_t intersect_rays;
     uint32_t intersect_triangles;
+    uint32_t sphere_count;
+    uint32_t nearest_points;
+    uint64_t nearest_queries;
     uint64_t integrate_intervals;
     uint64_t mc_trials;
     uint32_t mc_steps;
     uint64_t sort_elements;
+    uint64_t reduction_elements;
+    bench_reduction_op reduction_op;
     bench_sort_type sort_type;
     bool sort_type_explicit;
     bench_sort_dist sort_dist;
@@ -239,6 +251,9 @@ int bench_run_cli(int argc, char **argv);
 const bench_descriptor *bench_matrix_descriptor(void);
 const bench_descriptor *bench_gravity_descriptor(void);
 const bench_descriptor *bench_intersection_descriptor(void);
+const bench_descriptor *bench_ray_sphere_descriptor(void);
+const bench_descriptor *bench_nearest_descriptor(void);
+const bench_descriptor *bench_reduction_descriptor(void);
 const bench_descriptor *bench_integration_descriptor(void);
 const bench_descriptor *bench_monte_carlo_descriptor(void);
 const bench_descriptor *bench_sorting_descriptor(void);

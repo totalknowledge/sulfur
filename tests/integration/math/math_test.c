@@ -1175,6 +1175,120 @@ static bool test_stabilization_regressions(sulfur_math_context *ctx)
     return true;
 }
 
+static bool test_ray_spheres(void)
+{
+    const uint64_t count = 65536U;
+    sulfur_math_context *context = NULL;
+    if (sulfur_math_context_create(&context) != SULFUR_STATUS_SUCCESS) {
+        return false;
+    }
+    sulfur_rayf *rays_f = malloc((size_t)count * sizeof(*rays_f));
+    sulfur_rayd *rays_d = malloc((size_t)count * sizeof(*rays_d));
+    sulfur_sphere_hitf *hits_f = malloc((size_t)count * sizeof(*hits_f));
+    sulfur_sphere_hitf *reference_f = malloc((size_t)count * sizeof(*reference_f));
+    sulfur_sphere_hitd *hits_d = malloc((size_t)count * sizeof(*hits_d));
+    sulfur_sphere_hitd *reference_d = malloc((size_t)count * sizeof(*reference_d));
+    sulfur_spheref spheres_f[16] = {0};
+    sulfur_sphered spheres_d[16] = {0};
+    bool ok = rays_f != NULL && rays_d != NULL && hits_f != NULL &&
+              reference_f != NULL && hits_d != NULL && reference_d != NULL;
+    if (ok) {
+        for (uint32_t j = 0U; j < 16U; ++j) {
+            const float x = (float)(j % 4U) * 4.0f - 6.0f;
+            const float y = (float)(j / 4U) * 4.0f - 6.0f;
+            spheres_f[j] = (sulfur_spheref){.center = {x, y, 10.0f}, .radius = 1.0f};
+            spheres_d[j] = (sulfur_sphered){.center = {x, y, 10.0}, .radius = 1.0};
+        }
+        for (uint64_t i = 0U; i < count; ++i) {
+            const uint32_t j = (uint32_t)(i % 16U);
+            const float x = i % 3U == 0U ? spheres_f[j].center.x :
+                            i % 3U == 1U ? 100.0f : spheres_f[j].center.x + 0.5f;
+            const float y = spheres_f[j].center.y;
+            rays_f[i] = (sulfur_rayf){.origin = {x, y, -5.0f},
+                                     .direction = {0.0f, 0.0f, 1.0f}};
+            rays_d[i] = (sulfur_rayd){.origin = {x, y, -5.0},
+                                     .direction = {0.0, 0.0, 1.0}};
+        }
+        ok = sulfur_ray_intersect_spheres_f32(context, rays_f, count, spheres_f, 16U,
+                                              hits_f) == SULFUR_STATUS_SUCCESS &&
+             sulfur_ray_intersect_spheres_f32(NULL, rays_f, count, spheres_f, 16U,
+                                              reference_f) == SULFUR_STATUS_SUCCESS &&
+             sulfur_ray_intersect_spheres_f64(context, rays_d, count, spheres_d, 16U,
+                                              hits_d) == SULFUR_STATUS_SUCCESS &&
+             sulfur_ray_intersect_spheres_f64(NULL, rays_d, count, spheres_d, 16U,
+                                              reference_d) == SULFUR_STATUS_SUCCESS;
+        for (uint64_t i = 0U; ok && i < count; ++i) {
+            ok = hits_f[i].hit_count == reference_f[i].hit_count &&
+                 hits_f[i].closest_sphere == reference_f[i].closest_sphere &&
+                 hits_d[i].hit_count == reference_d[i].hit_count &&
+                 hits_d[i].closest_sphere == reference_d[i].closest_sphere &&
+                 sulfur_math_approx_equal_f32(hits_f[i].t, reference_f[i].t,
+                                               1.0e-4f, 1.0e-5f) &&
+                 sulfur_math_approx_equal_f64(hits_d[i].t, reference_d[i].t,
+                                               1.0e-9, 1.0e-9);
+        }
+    }
+    free(rays_f); free(rays_d); free(hits_f); free(reference_f);
+    free(hits_d); free(reference_d);
+    sulfur_math_context_destroy(context);
+    return ok;
+}
+
+static bool test_nearest_neighbors(void)
+{
+    const uint32_t point_count = 512U;
+    const uint64_t query_count = 4097U;
+    sulfur_math_context *context = NULL;
+    if (sulfur_math_context_create(&context) != SULFUR_STATUS_SUCCESS) {
+        return false;
+    }
+    sulfur_vec3f *points_f = malloc(point_count * sizeof(*points_f));
+    sulfur_vec3d *points_d = malloc(point_count * sizeof(*points_d));
+    sulfur_vec3f *queries_f = malloc((size_t)query_count * sizeof(*queries_f));
+    sulfur_vec3d *queries_d = malloc((size_t)query_count * sizeof(*queries_d));
+    sulfur_nearest_hitf *hits_f = malloc((size_t)query_count * sizeof(*hits_f));
+    sulfur_nearest_hitf *reference_f = malloc((size_t)query_count * sizeof(*reference_f));
+    sulfur_nearest_hitd *hits_d = malloc((size_t)query_count * sizeof(*hits_d));
+    sulfur_nearest_hitd *reference_d = malloc((size_t)query_count * sizeof(*reference_d));
+    bool ok = points_f != NULL && points_d != NULL && queries_f != NULL &&
+              queries_d != NULL && hits_f != NULL && reference_f != NULL &&
+              hits_d != NULL && reference_d != NULL;
+    if (ok) {
+        for (uint32_t i = 0U; i < point_count; ++i) {
+            const float x = (float)(i % 32U) * 2.0f;
+            const float y = (float)(i / 32U) * 2.0f;
+            points_f[i] = (sulfur_vec3f){x, y, 0.0f};
+            points_d[i] = (sulfur_vec3d){x, y, 0.0};
+        }
+        for (uint64_t i = 0U; i < query_count; ++i) {
+            const float x = (float)(i % 64U) + 0.25f;
+            const float y = (float)((i / 64U) % 64U) + 0.125f;
+            queries_f[i] = (sulfur_vec3f){x, y, 0.0f};
+            queries_d[i] = (sulfur_vec3d){x, y, 0.0};
+        }
+        ok = sulfur_nearest_neighbors_f32(context, points_f, point_count, queries_f,
+                                           query_count, hits_f) == SULFUR_STATUS_SUCCESS &&
+             sulfur_nearest_neighbors_f32(NULL, points_f, point_count, queries_f,
+                                           query_count, reference_f) == SULFUR_STATUS_SUCCESS &&
+             sulfur_nearest_neighbors_f64(context, points_d, point_count, queries_d,
+                                           query_count, hits_d) == SULFUR_STATUS_SUCCESS &&
+             sulfur_nearest_neighbors_f64(NULL, points_d, point_count, queries_d,
+                                           query_count, reference_d) == SULFUR_STATUS_SUCCESS;
+        for (uint64_t i = 0U; ok && i < query_count; ++i) {
+            ok = hits_f[i].point_index == reference_f[i].point_index &&
+                 hits_d[i].point_index == reference_d[i].point_index &&
+                 sulfur_math_approx_equal_f32(hits_f[i].distance, reference_f[i].distance,
+                                               1.0e-4f, 1.0e-5f) &&
+                 sulfur_math_approx_equal_f64(hits_d[i].distance, reference_d[i].distance,
+                                               1.0e-9, 1.0e-9);
+        }
+    }
+    free(points_f); free(points_d); free(queries_f); free(queries_d);
+    free(hits_f); free(reference_f); free(hits_d); free(reference_d);
+    sulfur_math_context_destroy(context);
+    return ok;
+}
+
 int main(void)
 {
     sulfur_math_context *ctx = NULL;
@@ -1188,7 +1302,9 @@ int main(void)
               test_scheduled_convolution_comprehensive(ctx) &&
               test_gpu_sorting_comprehensive(ctx) &&
               test_assignment_c_residency_and_acceleration(ctx) &&
-              test_stabilization_regressions(ctx);
+              test_stabilization_regressions(ctx) &&
+              test_ray_spheres() &&
+              test_nearest_neighbors();
     sulfur_math_context_destroy(ctx);
     if (!ok) {
         fputs("Math integration test failed\n", stderr);

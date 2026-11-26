@@ -70,6 +70,46 @@ _SORT_SHADER_VARIANTS = [
     for variant, flags in _SORT_SHADER_VARIANTS
 ]
 
+[
+    [
+        genrule(
+            name = "bench_ray_sphere_%s_embed" % suffix,
+            srcs = ["//:math_ray_sphere_%s_spv" % suffix],
+            outs = ["intersection/ray_sphere_%s.inc" % suffix],
+            cmd = "xxd -i -n bench_ray_sphere_%s_spirv $(location //:math_ray_sphere_%s_spv) | sed -e 's/^unsigned char/static const unsigned char/' -e '/^unsigned int /d' > $@" % (suffix, suffix),
+        ),
+        _BENCH_SHADER_EMBEDS.append(":bench_ray_sphere_%s_embed" % suffix),
+    ]
+    for suffix in ["fp32", "fp64"]
+]
+
+[
+    [
+        genrule(
+            name = "bench_nearest_%s_embed" % suffix,
+            srcs = ["//:math_nearest_%s_spv" % suffix],
+            outs = ["intersection/nearest_%s.inc" % suffix],
+            cmd = "xxd -i -n bench_nearest_%s_spirv $(location //:math_nearest_%s_spv) | sed -e 's/^unsigned char/static const unsigned char/' -e '/^unsigned int /d' > $@" % (suffix, suffix),
+        ),
+        _BENCH_SHADER_EMBEDS.append(":bench_nearest_%s_embed" % suffix),
+    ]
+    for suffix in ["fp32", "fp64"]
+]
+
+[
+    [
+        genrule(
+            name = "bench_reduction_%s_%s_embed" % (name, suffix),
+            srcs = ["//:math_%s_%s_spv" % (name, suffix)],
+            outs = ["reduction/%s_%s.inc" % (name, suffix)],
+            cmd = "xxd -i -n bench_reduction_%s_%s_spirv $(location //:math_%s_%s_spv) | sed -e 's/^unsigned char/static const unsigned char/' -e '/^unsigned int /d' > $@" % (name, suffix, name, suffix),
+        ),
+        _BENCH_SHADER_EMBEDS.append(":bench_reduction_%s_%s_embed" % (name, suffix)),
+    ]
+    for name in ["reduce_op", "reduce_dot"]
+    for suffix in ["fp32", "fp64"]
+]
+
 _COMMON_COPTS = [
     "-std=c23",
     "-Wall",
@@ -101,6 +141,9 @@ cc_library(
         "matrix/matrix_bench.c",
         "gravity/gravity_bench.c",
         "intersection/intersection_bench.c",
+        "intersection/ray_sphere_bench.c",
+        "intersection/nearest_bench.c",
+        "reduction/reduction_bench.c",
         "integration/integration_bench.c",
         "monte_carlo/monte_carlo_bench.c",
         "sorting/sorting_bench.c",

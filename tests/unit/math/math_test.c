@@ -550,6 +550,81 @@ static void test_sorting_comprehensive(void **state)
     }
 }
 
+static void test_ray_sphere_intersection(void **state)
+{
+    (void)state;
+    const sulfur_sphered spheres[2] = {
+        {.center = {0.0, 0.0, 0.0}, .radius = 1.0},
+        {.center = {0.0, 0.0, 5.0}, .radius = 1.0},
+    };
+    const sulfur_rayd rays[4] = {
+        {.origin = {0.0, 0.0, -3.0}, .direction = {0.0, 0.0, 1.0}},
+        {.origin = {0.0, 0.0, 0.0}, .direction = {0.0, 0.0, 1.0}},
+        {.origin = {1.0, 0.0, -3.0}, .direction = {0.0, 0.0, 1.0}},
+        {.origin = {2.0, 0.0, -3.0}, .direction = {0.0, 0.0, 1.0}},
+    };
+    double distance = 0.0;
+    assert_true(sulfur_ray_intersect_sphere_f64(rays[0], spheres[0], &distance));
+    assert_true(sulfur_math_approx_equal_f64(distance, 2.0, 1.0e-12, 0.0));
+    assert_true(sulfur_ray_intersect_sphere_f64(rays[1], spheres[0], &distance));
+    assert_true(sulfur_math_approx_equal_f64(distance, 1.0, 1.0e-12, 0.0));
+    assert_true(sulfur_ray_intersect_sphere_f64(rays[2], spheres[0], &distance));
+    assert_true(sulfur_math_approx_equal_f64(distance, 3.0, 1.0e-12, 0.0));
+    assert_false(sulfur_ray_intersect_sphere_f64(rays[3], spheres[0], NULL));
+    sulfur_sphere_hitd hits[4] = {0};
+    assert_int_equal(sulfur_ray_intersect_spheres_f64(NULL, rays, 4U, spheres, 2U, hits),
+                     SULFUR_STATUS_SUCCESS);
+    assert_int_equal(hits[0].hit_count, 2U);
+    assert_int_equal(hits[0].closest_sphere, 0U);
+    assert_true(sulfur_math_approx_equal_f64(hits[0].t, 2.0, 1.0e-12, 0.0));
+    assert_int_equal(hits[3].hit_count, 0U);
+    assert_int_equal(hits[3].closest_sphere, UINT32_MAX);
+    assert_int_equal(sulfur_ray_intersect_spheres_f64(NULL, rays, 4U, NULL, 0U, hits),
+                     SULFUR_STATUS_SUCCESS);
+    assert_int_equal(hits[0].hit_count, 0U);
+    assert_int_equal(sulfur_ray_intersect_spheres_f64(NULL, NULL, 4U, spheres, 2U, hits),
+                     SULFUR_STATUS_INVALID_ARGUMENT);
+    const sulfur_rayf rayf = {.origin = {0.0f, 0.0f, -3.0f},
+                             .direction = {0.0f, 0.0f, 1.0f}};
+    const sulfur_spheref spheref = {.center = {0.0f, 0.0f, 0.0f}, .radius = 1.0f};
+    float tf = 0.0f;
+    assert_true(sulfur_ray_intersect_sphere_f32(rayf, spheref, &tf));
+    assert_true(sulfur_math_approx_equal_f32(tf, 2.0f, 1.0e-6f, 0.0f));
+}
+
+static void test_nearest_neighbors(void **state)
+{
+    (void)state;
+    const sulfur_vec3f points_f[3] = {{-1.0f, 0.0f, 0.0f},
+                                      {1.0f, 0.0f, 0.0f},
+                                      {1.0f, 0.0f, 0.0f}};
+    const sulfur_vec3f queries_f[3] = {{0.0f, 0.0f, 0.0f},
+                                       {2.0f, 0.0f, 0.0f},
+                                       {-2.0f, 0.0f, 0.0f}};
+    sulfur_nearest_hitf hits_f[3] = {0};
+    assert_int_equal(sulfur_nearest_neighbors_f32(NULL, points_f, 3U, queries_f, 3U,
+                                                   hits_f), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(hits_f[0].point_index, 0U);
+    assert_int_equal(hits_f[1].point_index, 1U);
+    assert_int_equal(hits_f[2].point_index, 0U);
+    for (uint32_t i = 0U; i < 3U; ++i) {
+        assert_float_equal(hits_f[i].distance, 1.0f, 1.0e-6f);
+    }
+    const sulfur_vec3d points_d[3] = {{-1.0, 0.0, 0.0}, {1.0, 0.0, 0.0},
+                                      {1.0, 0.0, 0.0}};
+    const sulfur_vec3d queries_d[3] = {{0.0, 0.0, 0.0}, {2.0, 0.0, 0.0},
+                                       {-2.0, 0.0, 0.0}};
+    sulfur_nearest_hitd hits_d[3] = {0};
+    assert_int_equal(sulfur_nearest_neighbors_f64(NULL, points_d, 3U, queries_d, 3U,
+                                                   hits_d), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(hits_d[0].point_index, 0U);
+    assert_true(sulfur_math_approx_equal_f64(hits_d[1].distance, 1.0, 1.0e-12, 0.0));
+    assert_int_equal(sulfur_nearest_neighbors_f32(NULL, points_f, 0U, queries_f, 3U,
+                                                   hits_f), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_nearest_neighbors_f32(NULL, points_f, 3U, NULL, 3U,
+                                                   hits_f), SULFUR_STATUS_INVALID_ARGUMENT);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
@@ -562,6 +637,8 @@ int main(void)
         cmocka_unit_test(test_scientific_math_modules),
         cmocka_unit_test(test_convolution_aliasing_and_edge_cases),
         cmocka_unit_test(test_sorting_comprehensive),
+        cmocka_unit_test(test_ray_sphere_intersection),
+        cmocka_unit_test(test_nearest_neighbors),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);
 }
