@@ -154,7 +154,13 @@ int main(void)
         if (status == SULFUR_STATUS_SUCCESS &&
             (!(timing.complete_host_seconds > 0.0) ||
              timing.complete_host_seconds < timing.host_seconds ||
-             !(timing.preparation_seconds >= 0.0))) {
+             !(timing.preparation_seconds >= 0.0) ||
+             !(timing.resource_acquisition_seconds >= 0.0) ||
+             !(timing.descriptor_seconds > 0.0) ||
+             !(timing.command_recording_seconds > 0.0) ||
+             !(timing.queue_submission_seconds > 0.0) ||
+             !(timing.fence_wait_seconds > 0.0) ||
+             !(timing.cleanup_seconds >= 0.0))) {
             status = SULFUR_STATUS_COMPUTE_FAILED;
         }
         if (status == SULFUR_STATUS_SUCCESS && !check_values(current->output, 8U)) {

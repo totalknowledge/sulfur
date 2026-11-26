@@ -10,6 +10,21 @@ static sulfur_status sulfur_compute_vk_status(VkResult result)
     return mapped == SULFUR_STATUS_INITIALIZATION_FAILED ? SULFUR_STATUS_COMPUTE_FAILED : mapped;
 }
 
+static double sulfur_compute_now(void)
+{
+    struct timespec time;
+    if (clock_gettime(CLOCK_MONOTONIC, &time) != 0) {
+        return 0.0;
+    }
+    return (double)time.tv_sec + (double)time.tv_nsec / 1.0e9;
+}
+
+static double sulfur_compute_duration(double started)
+{
+    const double finished = sulfur_compute_now();
+    return started > 0.0 && finished >= started ? finished - started : 0.0;
+}
+
 sulfur_status sulfur_compute_submit(sulfur_compute_pipeline *pipeline,
                                      const sulfur_compute_dispatch *dispatch,
                                      sulfur_compute_execution **execution)
@@ -30,6 +45,7 @@ sulfur_status sulfur_compute_submit(sulfur_compute_pipeline *pipeline,
     if (device->active_compute != NULL) {
         return SULFUR_STATUS_RESOURCE_BUSY;
     }
+    const double acquisition_started = sulfur_compute_now();
     sulfur_compute_execution *created = calloc(1U, sizeof(*created));
     if (created == NULL) {
         return SULFUR_STATUS_ALLOCATION_FAILED;
@@ -60,6 +76,9 @@ sulfur_status sulfur_compute_submit(sulfur_compute_pipeline *pipeline,
         device->compute_binding_capacity = count;
     }
     created->buffers = device->compute_buffers;
+    created->timing.resource_acquisition_seconds =
+        sulfur_compute_duration(acquisition_started);
+    const double descriptor_started = sulfur_compute_now();
     if (count != 0U) {
         if (pipeline->submissions != 0U) {
             ++device->compute_descriptor_set_reuses;
@@ -93,7 +112,9 @@ sulfur_status sulfur_compute_submit(sulfur_compute_pipeline *pipeline,
         }
         vkUpdateDescriptorSets(device->logical, count, device->compute_writes, 0U, NULL);
     }
+    created->timing.descriptor_seconds = sulfur_compute_duration(descriptor_started);
 
+    const double resource_started = sulfur_compute_now();
     VkResult result = VK_SUCCESS;
     if (device->compute_command_buffer == VK_NULL_HANDLE) {
         const VkCommandBufferAllocateInfo command_info = {
@@ -141,7 +162,9 @@ sulfur_status sulfur_compute_submit(sulfur_compute_pipeline *pipeline,
     } else if (device->compute_query_pool != VK_NULL_HANDLE) {
         ++device->compute_query_pool_reuses;
     }
+    created->timing.resource_acquisition_seconds += sulfur_compute_duration(resource_started);
 
+    const double recording_started = sulfur_compute_now();
     const VkCommandBufferBeginInfo begin = {
         .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
         .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
@@ -197,10 +220,12 @@ sulfur_status sulfur_compute_submit(sulfur_compute_pipeline *pipeline,
         status = sulfur_compute_vk_status(result);
         goto failure;
     }
+    created->timing.command_recording_seconds = sulfur_compute_duration(recording_started);
     if (clock_gettime(CLOCK_MONOTONIC, &created->submitted_at) != 0) {
         status = SULFUR_STATUS_COMPUTE_FAILED;
         goto failure;
     }
+    const double submission_started = sulfur_compute_now();
     result = vkResetFences(device->logical, 1U, &device->compute_fence);
     if (result != VK_SUCCESS) {
         status = sulfur_compute_vk_status(result);
@@ -217,6 +242,7 @@ sulfur_status sulfur_compute_submit(sulfur_compute_pipeline *pipeline,
                  SULFUR_STATUS_COMPUTE_FAILED;
         goto failure;
     }
+    created->timing.queue_submission_seconds = sulfur_compute_duration(submission_started);
     created->completed = false;
     device->active_compute = created;
     ++device->compute_submissions;
@@ -243,8 +269,10 @@ sulfur_status sulfur_compute_wait(sulfur_compute_execution *execution,
     }
     if (!execution->completed) {
         sulfur_device *device = execution->pipeline->device;
+        const double wait_started = sulfur_compute_now();
         VkResult result = vkWaitForFences(device->logical, 1U, &device->compute_fence,
                                           VK_TRUE, UINT64_MAX);
+        execution->timing.fence_wait_seconds = sulfur_compute_duration(wait_started);
         execution->result = result == VK_SUCCESS ? SULFUR_STATUS_SUCCESS :
                             result == VK_ERROR_DEVICE_LOST ? SULFUR_STATUS_DEVICE_LOST :
                             SULFUR_STATUS_COMPUTE_FAILED;
@@ -258,6 +286,7 @@ sulfur_status sulfur_compute_wait(sulfur_compute_execution *execution,
         }
         if (execution->result == SULFUR_STATUS_SUCCESS &&
             device->compute_query_pool != VK_NULL_HANDLE) {
+            const double timestamp_started = sulfur_compute_now();
             uint64_t timestamps[2] = {0};
             result = vkGetQueryPoolResults(device->logical, device->compute_query_pool, 0U, 2U,
                                            sizeof(timestamps), timestamps, sizeof(uint64_t),
@@ -270,6 +299,8 @@ sulfur_status sulfur_compute_wait(sulfur_compute_execution *execution,
             } else if (result == VK_ERROR_DEVICE_LOST) {
                 execution->result = SULFUR_STATUS_DEVICE_LOST;
             }
+            execution->timing.timestamp_read_seconds =
+                sulfur_compute_duration(timestamp_started);
         }
         execution->completed = true;
         device->active_compute = NULL;
@@ -318,8 +349,10 @@ sulfur_status sulfur_compute_execute(sulfur_compute_pipeline *pipeline,
         return status;
     }
     status = sulfur_compute_wait(execution, timing);
+    const double cleanup_started = sulfur_compute_now();
     const sulfur_status cleanup = sulfur_compute_execution_destroy(execution);
     if (timing != NULL) {
+        timing->cleanup_seconds = sulfur_compute_duration(cleanup_started);
         struct timespec finished_at;
         if (clock_gettime(CLOCK_MONOTONIC, &finished_at) == 0) {
             timing->complete_host_seconds =

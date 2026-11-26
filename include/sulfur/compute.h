@@ -60,6 +60,13 @@ typedef struct sulfur_compute_timing {
     double preparation_seconds;
     /* Full sulfur_compute_execute call, including cleanup; zero after submit/wait. */
     double complete_host_seconds;
+    double resource_acquisition_seconds;
+    double descriptor_seconds;
+    double command_recording_seconds;
+    double queue_submission_seconds;
+    double fence_wait_seconds;
+    double timestamp_read_seconds;
+    double cleanup_seconds;
 } sulfur_compute_timing;
 
 typedef struct sulfur_compute_resource_stats {
