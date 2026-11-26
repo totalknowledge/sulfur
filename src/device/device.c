@@ -156,7 +156,45 @@ static void sulfur_fill_memory(VkPhysicalDevice physical_device, sulfur_device_i
     }
 }
 
-static sulfur_status sulfur_fill_device(VkPhysicalDevice physical_device, sulfur_device_info *info)
+static bool sulfur_extension_in_list(const VkExtensionProperties *props, uint32_t count,
+                                     const char *name)
+{
+    for (uint32_t i = 0U; i < count; ++i) {
+        if (strcmp(props[i].extensionName, name) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static sulfur_coop_matrix_type sulfur_coop_type_from_vulkan(VkComponentTypeKHR type)
+{
+    switch (type) {
+    case VK_COMPONENT_TYPE_FLOAT16_KHR:
+        return SULFUR_COOP_TYPE_F16;
+    case VK_COMPONENT_TYPE_FLOAT32_KHR:
+        return SULFUR_COOP_TYPE_F32;
+    case VK_COMPONENT_TYPE_FLOAT64_KHR:
+        return SULFUR_COOP_TYPE_F64;
+#ifdef VK_COMPONENT_TYPE_BFLOAT16_KHR
+    case VK_COMPONENT_TYPE_BFLOAT16_KHR:
+        return SULFUR_COOP_TYPE_BF16;
+#endif
+    case VK_COMPONENT_TYPE_SINT8_KHR:
+        return SULFUR_COOP_TYPE_S8;
+    case VK_COMPONENT_TYPE_UINT8_KHR:
+        return SULFUR_COOP_TYPE_U8;
+    case VK_COMPONENT_TYPE_SINT32_KHR:
+        return SULFUR_COOP_TYPE_S32;
+    case VK_COMPONENT_TYPE_UINT32_KHR:
+        return SULFUR_COOP_TYPE_U32;
+    default:
+        return SULFUR_COOP_TYPE_OTHER;
+    }
+}
+
+static sulfur_status sulfur_fill_device(VkInstance instance, VkPhysicalDevice physical_device,
+                                        sulfur_device_info *info)
 {
     VkPhysicalDeviceProperties properties;
     vkGetPhysicalDeviceProperties(physical_device, &properties);
@@ -172,27 +210,98 @@ static sulfur_status sulfur_fill_device(VkPhysicalDevice physical_device, sulfur
     info->vulkan_api_patch = VK_VERSION_PATCH(properties.apiVersion);
     info->driver_version = properties.driverVersion;
 
+    const bool api_1_1 = info->vulkan_api_major > 1U ||
+                         (info->vulkan_api_major == 1U && info->vulkan_api_minor >= 1U);
+    const bool api_1_2 = info->vulkan_api_major > 1U ||
+                         (info->vulkan_api_major == 1U && info->vulkan_api_minor >= 2U);
+    const bool api_1_3 = info->vulkan_api_major > 1U ||
+                         (info->vulkan_api_major == 1U && info->vulkan_api_minor >= 3U);
+
+    uint32_t ext_count = 0U;
+    VkExtensionProperties *ext_props = NULL;
+    if (vkEnumerateDeviceExtensionProperties(physical_device, NULL, &ext_count, NULL) ==
+            VK_SUCCESS &&
+        ext_count > 0U) {
+        ext_props = calloc(ext_count, sizeof(*ext_props));
+        if (ext_props != NULL &&
+            vkEnumerateDeviceExtensionProperties(physical_device, NULL, &ext_count, ext_props) !=
+                VK_SUCCESS) {
+            free(ext_props);
+            ext_props = NULL;
+            ext_count = 0U;
+        }
+    }
+
+    const bool has_driver_props =
+        sulfur_extension_in_list(ext_props, ext_count, VK_KHR_DRIVER_PROPERTIES_EXTENSION_NAME);
+    const bool has_coop_ext =
+        sulfur_extension_in_list(ext_props, ext_count, VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME);
+    const bool has_rq_ext =
+        sulfur_extension_in_list(ext_props, ext_count, VK_KHR_RAY_QUERY_EXTENSION_NAME);
+    const bool has_as_ext =
+        sulfur_extension_in_list(ext_props, ext_count,
+                                 VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME);
+    const bool has_dho_ext =
+        sulfur_extension_in_list(ext_props, ext_count,
+                                 VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME);
+    const bool has_bda_ext =
+        sulfur_extension_in_list(ext_props, ext_count,
+                                 VK_KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME);
+    const bool has_int_dot_ext =
+        sulfur_extension_in_list(ext_props, ext_count,
+                                 VK_KHR_SHADER_INTEGER_DOT_PRODUCT_EXTENSION_NAME);
+    const bool has_sg_ctrl_ext =
+        sulfur_extension_in_list(ext_props, ext_count,
+                                 VK_EXT_SUBGROUP_SIZE_CONTROL_EXTENSION_NAME);
+
+    info->specialized.has_coop_matrix_ext = has_coop_ext;
+    info->specialized.has_ray_query_ext = has_rq_ext;
+    info->specialized.has_acceleration_structure_ext = has_as_ext;
+    info->specialized.has_buffer_device_address_ext = has_bda_ext || api_1_2;
+    info->specialized.has_integer_dot_product_ext = has_int_dot_ext || api_1_3;
+
     VkPhysicalDeviceIDProperties id_properties = {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES,
     };
+    VkPhysicalDeviceSubgroupProperties subgroup = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES,
+    };
+    VkPhysicalDeviceSubgroupSizeControlProperties sg_ctrl_props = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_PROPERTIES,
+    };
+    VkPhysicalDeviceCooperativeMatrixPropertiesKHR coop_props = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_PROPERTIES_KHR,
+    };
+    VkPhysicalDeviceDriverProperties driver_properties = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES,
+    };
+
+    void *prop_next = &id_properties;
+    id_properties.pNext = &subgroup;
+    void **prop_tail = &subgroup.pNext;
+    if (has_driver_props || api_1_2) {
+        *prop_tail = &driver_properties;
+        prop_tail = &driver_properties.pNext;
+    }
+    if (has_sg_ctrl_ext || api_1_3) {
+        *prop_tail = &sg_ctrl_props;
+        prop_tail = &sg_ctrl_props.pNext;
+    }
+    if (has_coop_ext) {
+        *prop_tail = &coop_props;
+        prop_tail = &coop_props.pNext;
+    }
     VkPhysicalDeviceProperties2 properties2 = {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,
-        .pNext = &id_properties,
+        .pNext = prop_next,
     };
     vkGetPhysicalDeviceProperties2(physical_device, &properties2);
     memcpy(info->uuid, id_properties.deviceUUID, SULFUR_DEVICE_UUID_SIZE);
-
-    if (sulfur_extension_available(physical_device, VK_KHR_DRIVER_PROPERTIES_EXTENSION_NAME)) {
-        VkPhysicalDeviceDriverProperties driver_properties = {
-            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES,
-        };
-        VkPhysicalDeviceProperties2 driver_properties2 = {
-            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,
-            .pNext = &driver_properties,
-        };
-        vkGetPhysicalDeviceProperties2(physical_device, &driver_properties2);
-        sulfur_copy_string(info->driver_name, sizeof(info->driver_name), driver_properties.driverName);
-        sulfur_copy_string(info->driver_info, sizeof(info->driver_info), driver_properties.driverInfo);
+    if (has_driver_props || api_1_2) {
+        sulfur_copy_string(info->driver_name, sizeof(info->driver_name),
+                           driver_properties.driverName);
+        sulfur_copy_string(info->driver_info, sizeof(info->driver_info),
+                           driver_properties.driverInfo);
     }
 
     VkPhysicalDeviceFeatures features;
@@ -204,11 +313,52 @@ static sulfur_status sulfur_fill_device(VkPhysicalDevice physical_device, sulfur
     VkPhysicalDeviceVulkan12Features vulkan12_features = {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
     };
-    vulkan11_features.pNext = &vulkan12_features;
+    VkPhysicalDeviceCooperativeMatrixFeaturesKHR coop_features = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR,
+    };
+    VkPhysicalDeviceRayQueryFeaturesKHR rq_features = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR,
+    };
+    VkPhysicalDeviceAccelerationStructureFeaturesKHR as_features = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR,
+    };
+    VkPhysicalDeviceShaderIntegerDotProductFeatures int_dot_features = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_INTEGER_DOT_PRODUCT_FEATURES,
+    };
+    VkPhysicalDeviceSubgroupSizeControlFeatures sg_ctrl_features = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_FEATURES,
+    };
+
     VkPhysicalDeviceFeatures2 features2 = {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
-        .pNext = &vulkan11_features,
     };
+    void **feat_tail = &features2.pNext;
+    if (api_1_2) {
+        *feat_tail = &vulkan11_features;
+        feat_tail = &vulkan11_features.pNext;
+        *feat_tail = &vulkan12_features;
+        feat_tail = &vulkan12_features.pNext;
+    }
+    if (has_coop_ext) {
+        *feat_tail = &coop_features;
+        feat_tail = &coop_features.pNext;
+    }
+    if (has_rq_ext) {
+        *feat_tail = &rq_features;
+        feat_tail = &rq_features.pNext;
+    }
+    if (has_as_ext) {
+        *feat_tail = &as_features;
+        feat_tail = &as_features.pNext;
+    }
+    if (has_int_dot_ext || api_1_3) {
+        *feat_tail = &int_dot_features;
+        feat_tail = &int_dot_features.pNext;
+    }
+    if (has_sg_ctrl_ext || api_1_3) {
+        *feat_tail = &sg_ctrl_features;
+        feat_tail = &sg_ctrl_features.pNext;
+    }
     vkGetPhysicalDeviceFeatures2(physical_device, &features2);
 
     info->capabilities.integer_32 = true;
@@ -228,18 +378,77 @@ static sulfur_status sulfur_fill_device(VkPhysicalDevice physical_device, sulfur
 
     info->capabilities.atomic_storage_buffer = vulkan12_features.shaderBufferInt64Atomics;
 
-    VkPhysicalDeviceSubgroupProperties subgroup = {
-        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES,
-    };
-    VkPhysicalDeviceProperties2 subgroup_properties = {
-        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,
-        .pNext = &subgroup,
-    };
-    vkGetPhysicalDeviceProperties2(physical_device, &subgroup_properties);
+    info->specialized.subgroup_size = subgroup.subgroupSize;
+    if (has_sg_ctrl_ext || api_1_3) {
+        info->specialized.min_subgroup_size = sg_ctrl_props.minSubgroupSize;
+        info->specialized.max_subgroup_size = sg_ctrl_props.maxSubgroupSize;
+        info->specialized.subgroup_size_control = sg_ctrl_features.subgroupSizeControl;
+    } else {
+        info->specialized.min_subgroup_size = subgroup.subgroupSize;
+        info->specialized.max_subgroup_size = subgroup.subgroupSize;
+    }
     info->capabilities.subgroup_arithmetic =
         (subgroup.supportedOperations & VK_SUBGROUP_FEATURE_ARITHMETIC_BIT) != 0U;
-    info->capabilities.subgroup_ballot = (subgroup.supportedOperations & VK_SUBGROUP_FEATURE_BALLOT_BIT) != 0U;
-    info->capabilities.subgroup_vote = (subgroup.supportedOperations & VK_SUBGROUP_FEATURE_VOTE_BIT) != 0U;
+    info->capabilities.subgroup_ballot =
+        (subgroup.supportedOperations & VK_SUBGROUP_FEATURE_BALLOT_BIT) != 0U;
+    info->capabilities.subgroup_vote =
+        (subgroup.supportedOperations & VK_SUBGROUP_FEATURE_VOTE_BIT) != 0U;
+    info->capabilities.subgroup_shuffle =
+        (subgroup.supportedOperations & VK_SUBGROUP_FEATURE_SHUFFLE_BIT) != 0U;
+    info->capabilities.subgroup_compute =
+        api_1_1 && subgroup.subgroupSize > 0U &&
+        (subgroup.supportedStages & VK_SHADER_STAGE_COMPUTE_BIT) != 0U;
+
+    info->specialized.vulkan_memory_model =
+        vulkan12_features.vulkanMemoryModel && vulkan12_features.vulkanMemoryModelDeviceScope;
+
+    if (has_coop_ext && coop_features.cooperativeMatrix &&
+        (coop_props.cooperativeMatrixSupportedStages & VK_SHADER_STAGE_COMPUTE_BIT) != 0U &&
+        api_1_2) {
+        PFN_vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR fn_coop =
+            (PFN_vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR)vkGetInstanceProcAddr(
+                instance, "vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR");
+        if (fn_coop != NULL) {
+            uint32_t mode_count = 0U;
+            if (fn_coop(physical_device, &mode_count, NULL) == VK_SUCCESS && mode_count > 0U) {
+                VkCooperativeMatrixPropertiesKHR *modes = calloc(mode_count, sizeof(*modes));
+                if (modes != NULL) {
+                    for (uint32_t m = 0U; m < mode_count; ++m) {
+                        modes[m].sType = VK_STRUCTURE_TYPE_COOPERATIVE_MATRIX_PROPERTIES_KHR;
+                    }
+                    if (fn_coop(physical_device, &mode_count, modes) == VK_SUCCESS) {
+                        const uint32_t store = mode_count < SULFUR_DEVICE_MAX_COOP_MATRIX_MODES
+                            ? mode_count : SULFUR_DEVICE_MAX_COOP_MATRIX_MODES;
+                        info->specialized.coop_matrix_mode_count = store;
+                        for (uint32_t m = 0U; m < store; ++m) {
+                            info->specialized.coop_matrix_modes[m] = (sulfur_coop_matrix_mode){
+                                .m = modes[m].MSize,
+                                .n = modes[m].NSize,
+                                .k = modes[m].KSize,
+                                .a_type = sulfur_coop_type_from_vulkan(modes[m].AType),
+                                .b_type = sulfur_coop_type_from_vulkan(modes[m].BType),
+                                .c_type = sulfur_coop_type_from_vulkan(modes[m].CType),
+                                .result_type = sulfur_coop_type_from_vulkan(modes[m].ResultType),
+                                .saturating_accumulation = modes[m].saturatingAccumulation != VK_FALSE,
+                                .subgroup_scope = modes[m].scope == VK_SCOPE_SUBGROUP_KHR,
+                            };
+                        }
+                        info->capabilities.cooperative_matrix = store > 0U;
+                    }
+                    free(modes);
+                }
+            }
+        }
+    }
+
+    info->capabilities.ray_query =
+        api_1_2 && has_rq_ext && has_as_ext && has_dho_ext &&
+        rq_features.rayQuery && as_features.accelerationStructure &&
+        vulkan12_features.bufferDeviceAddress;
+    info->capabilities.integer_dot_product =
+        (has_int_dot_ext || api_1_3) && int_dot_features.shaderIntegerDotProduct;
+
+    free(ext_props);
 
     info->limits.max_workgroup_count[0] = properties.limits.maxComputeWorkGroupCount[0];
     info->limits.max_workgroup_count[1] = properties.limits.maxComputeWorkGroupCount[1];
@@ -348,7 +557,8 @@ sulfur_status sulfur_device_init(sulfur_device_context **context)
 
     created->device_count = allocated_count;
     for (uint32_t i = 0U; i < allocated_count; ++i) {
-        if (sulfur_fill_device(created->physical_devices[i], &created->devices[i]) != SULFUR_STATUS_SUCCESS) {
+        if (sulfur_fill_device(created->instance, created->physical_devices[i],
+                               &created->devices[i]) != SULFUR_STATUS_SUCCESS) {
             sulfur_device_destroy(created);
             return SULFUR_STATUS_INITIALIZATION_FAILED;
         }
@@ -450,6 +660,23 @@ sulfur_status sulfur_device_open(sulfur_device_context *context, size_t index,
     VkPhysicalDeviceVulkan12Features features12 = {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
     };
+    VkPhysicalDeviceCooperativeMatrixFeaturesKHR coop_features = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR,
+    };
+    VkPhysicalDeviceRayQueryFeaturesKHR rq_features = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR,
+    };
+    VkPhysicalDeviceAccelerationStructureFeaturesKHR as_features = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR,
+    };
+    VkPhysicalDeviceShaderIntegerDotProductFeatures int_dot_features = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_INTEGER_DOT_PRODUCT_FEATURES,
+    };
+    const char *enabled_extensions[8] = {0};
+    uint32_t enabled_extension_count = 0U;
+    const bool api_1_3 = info->vulkan_api_major > 1U ||
+                         (info->vulkan_api_major == 1U && info->vulkan_api_minor >= 3U);
+
     if (requested_features != NULL) {
         if ((requested_features->integer_8 && !info->capabilities.integer_8) ||
             (requested_features->integer_16 && !info->capabilities.integer_16) ||
@@ -470,7 +697,13 @@ sulfur_status sulfur_device_open(sulfur_device_context *context, size_t index,
             (requested_features->subgroup_arithmetic &&
              !info->capabilities.subgroup_arithmetic) ||
             (requested_features->subgroup_ballot && !info->capabilities.subgroup_ballot) ||
-            (requested_features->subgroup_vote && !info->capabilities.subgroup_vote)) {
+            (requested_features->subgroup_vote && !info->capabilities.subgroup_vote) ||
+            (requested_features->subgroup_shuffle && !info->capabilities.subgroup_shuffle) ||
+            (requested_features->subgroup_compute && !info->capabilities.subgroup_compute) ||
+            (requested_features->cooperative_matrix && !info->capabilities.cooperative_matrix) ||
+            (requested_features->ray_query && !info->capabilities.ray_query) ||
+            (requested_features->integer_dot_product &&
+             !info->capabilities.integer_dot_product)) {
             return SULFUR_STATUS_UNSUPPORTED;
         }
         features.shaderInt16 = requested_features->integer_16;
@@ -485,6 +718,33 @@ sulfur_status sulfur_device_open(sulfur_device_context *context, size_t index,
                                    requested_features->storage_buffer_float_16;
         features12.storageBuffer8BitAccess = requested_features->storage_buffer_8;
         features12.shaderBufferInt64Atomics = requested_features->atomic_storage_buffer;
+        if (requested_features->cooperative_matrix) {
+            coop_features.cooperativeMatrix = VK_TRUE;
+            enabled_extensions[enabled_extension_count++] =
+                VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME;
+            if (info->specialized.vulkan_memory_model) {
+                features12.vulkanMemoryModel = VK_TRUE;
+                features12.vulkanMemoryModelDeviceScope = VK_TRUE;
+            }
+        }
+        if (requested_features->ray_query) {
+            rq_features.rayQuery = VK_TRUE;
+            as_features.accelerationStructure = VK_TRUE;
+            features12.bufferDeviceAddress = VK_TRUE;
+            enabled_extensions[enabled_extension_count++] =
+                VK_KHR_RAY_QUERY_EXTENSION_NAME;
+            enabled_extensions[enabled_extension_count++] =
+                VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME;
+            enabled_extensions[enabled_extension_count++] =
+                VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME;
+        }
+        if (requested_features->integer_dot_product) {
+            int_dot_features.shaderIntegerDotProduct = VK_TRUE;
+            if (!api_1_3) {
+                enabled_extensions[enabled_extension_count++] =
+                    VK_KHR_SHADER_INTEGER_DOT_PRODUCT_EXTENSION_NAME;
+            }
+        }
         enabled.integer_8 = requested_features->integer_8;
         enabled.integer_16 = features.shaderInt16;
         enabled.integer_64 = features.shaderInt64;
@@ -499,9 +759,18 @@ sulfur_status sulfur_device_open(sulfur_device_context *context, size_t index,
         enabled.subgroup_arithmetic = requested_features->subgroup_arithmetic;
         enabled.subgroup_ballot = requested_features->subgroup_ballot;
         enabled.subgroup_vote = requested_features->subgroup_vote;
+        enabled.subgroup_shuffle = requested_features->subgroup_shuffle;
+        enabled.subgroup_compute = requested_features->subgroup_compute;
+        enabled.cooperative_matrix = requested_features->cooperative_matrix;
+        enabled.ray_query = requested_features->ray_query;
+        enabled.integer_dot_product = requested_features->integer_dot_product;
     }
-    if ((features12.shaderInt8 || features12.shaderFloat16 ||
-         features12.storageBuffer8BitAccess || features12.shaderBufferInt64Atomics) &&
+    const bool use_features12 = features12.shaderInt8 || features12.shaderFloat16 ||
+                                features12.storageBuffer8BitAccess ||
+                                features12.shaderBufferInt64Atomics ||
+                                features12.bufferDeviceAddress ||
+                                features12.vulkanMemoryModel;
+    if (use_features12 &&
         (info->vulkan_api_major < 1U ||
          (info->vulkan_api_major == 1U && info->vulkan_api_minor < 2U))) {
         return SULFUR_STATUS_UNSUPPORTED;
@@ -510,15 +779,29 @@ sulfur_status sulfur_device_open(sulfur_device_context *context, size_t index,
         info->vulkan_api_minor < 1U) {
         return SULFUR_STATUS_UNSUPPORTED;
     }
-    const bool use_features12 = features12.shaderInt8 || features12.shaderFloat16 ||
-                                features12.storageBuffer8BitAccess ||
-                                features12.shaderBufferInt64Atomics;
-    features11.pNext = use_features12 ? &features12 : NULL;
-    const void *feature_chain = NULL;
+    void *feature_chain = NULL;
+    void **chain_tail = &feature_chain;
     if (features11.storageBuffer16BitAccess) {
-        feature_chain = &features11;
-    } else if (use_features12) {
-        feature_chain = &features12;
+        *chain_tail = &features11;
+        chain_tail = &features11.pNext;
+    }
+    if (use_features12) {
+        *chain_tail = &features12;
+        chain_tail = &features12.pNext;
+    }
+    if (coop_features.cooperativeMatrix) {
+        *chain_tail = &coop_features;
+        chain_tail = &coop_features.pNext;
+    }
+    if (rq_features.rayQuery) {
+        *chain_tail = &rq_features;
+        chain_tail = &rq_features.pNext;
+        *chain_tail = &as_features;
+        chain_tail = &as_features.pNext;
+    }
+    if (int_dot_features.shaderIntegerDotProduct) {
+        *chain_tail = &int_dot_features;
+        chain_tail = &int_dot_features.pNext;
     }
 
     sulfur_device *created = calloc(1U, sizeof(*created));
@@ -542,6 +825,8 @@ sulfur_status sulfur_device_open(sulfur_device_context *context, size_t index,
         .pNext = feature_chain,
         .queueCreateInfoCount = 1U,
         .pQueueCreateInfos = &queue_info,
+        .enabledExtensionCount = enabled_extension_count,
+        .ppEnabledExtensionNames = enabled_extension_count > 0U ? enabled_extensions : NULL,
         .pEnabledFeatures = &features,
     };
     VkResult result = vkCreateDevice(created->physical, &create_info, NULL, &created->logical);

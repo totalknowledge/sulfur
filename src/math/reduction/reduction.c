@@ -2,13 +2,20 @@
 
 #include <limits.h>
 #include <math.h>
+#include <stdio.h>
 
 #include "src/math/reduction/integrate_midpoint_fp32.inc"
 #include "src/math/reduction/integrate_midpoint_fp64.inc"
+#include "src/math/reduction/integrate_midpoint_sg_fp32.inc"
+#include "src/math/reduction/integrate_midpoint_sg_fp64.inc"
 #include "src/math/reduction/reduce_dot_fp32.inc"
 #include "src/math/reduction/reduce_dot_fp64.inc"
+#include "src/math/reduction/reduce_dot_sg_fp32.inc"
+#include "src/math/reduction/reduce_dot_sg_fp64.inc"
 #include "src/math/reduction/reduce_op_fp32.inc"
 #include "src/math/reduction/reduce_op_fp64.inc"
+#include "src/math/reduction/reduce_op_sg_fp32.inc"
+#include "src/math/reduction/reduce_op_sg_fp64.inc"
 
 enum {
     REDUCE_OP_SUM = 0U,
@@ -113,50 +120,74 @@ static sulfur_status reduce_run(sulfur_math_context *context, uint32_t opcode, b
             {.binding = 0U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_READ},
             {.binding = 1U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_WRITE},
         };
-        const sulfur_compute_program_desc prog_desc = {
-            .spirv = fp64 ? (const void *)sulfur_math_reduce_op_fp64_spirv :
-                            (const void *)sulfur_math_reduce_op_fp32_spirv,
-            .spirv_size = fp64 ? sizeof(sulfur_math_reduce_op_fp64_spirv) :
-                                 sizeof(sulfur_math_reduce_op_fp32_spirv),
-            .entry_point = "main",
-            .bindings = descs,
-            .binding_count = 2U,
-            .push_constant_size = sizeof(reduce_push),
-            .local_size = {256U, 1U, 1U},
-            .shared_memory_bytes = (uint32_t)(256U * elem),
-            .required_features = {.float_64 = fp64},
-        };
-        sulfur_compute_program *program = NULL;
-        const sulfur_math_program_id id = fp64 ? SULFUR_MATH_PROG_REDUCE_F64 :
-                                                 SULFUR_MATH_PROG_REDUCE_F32;
-        if (sulfur_math_get_program(context, id, &prog_desc, &program) == SULFUR_STATUS_SUCCESS) {
-            const uint64_t partial_bytes = SULFUR_REDUCE_MAX_WORKGROUPS * elem;
-            const sulfur_scheduler_binding bindings[2] = {
-                {.binding = 0U, .input = values, .bytes_per_element = elem},
-                {.binding = 1U, .partial_bytes = partial_bytes, .collect = reduce_collect},
-            };
-            reduce_state state = {
-                .opcode = opcode,
-                .fp64 = fp64,
-                .acc = opcode == REDUCE_OP_PRODUCT ? 1.0 : 0.0,
-            };
-            const sulfur_scheduler_workload workload = {
-                .program = program,
-                .element_count = count,
-                .bindings = bindings,
+        for (int pass_sg = 1; pass_sg >= 0; --pass_sg) {
+            const bool use_sg = pass_sg != 0;
+            const sulfur_compute_program_desc prog_desc = {
+                .spirv = use_sg
+                    ? (fp64 ? (const void *)sulfur_math_reduce_op_sg_fp64_spirv
+                            : (const void *)sulfur_math_reduce_op_sg_fp32_spirv)
+                    : (fp64 ? (const void *)sulfur_math_reduce_op_fp64_spirv
+                            : (const void *)sulfur_math_reduce_op_fp32_spirv),
+                .spirv_size = use_sg
+                    ? (fp64 ? sizeof(sulfur_math_reduce_op_sg_fp64_spirv)
+                            : sizeof(sulfur_math_reduce_op_sg_fp32_spirv))
+                    : (fp64 ? sizeof(sulfur_math_reduce_op_fp64_spirv)
+                            : sizeof(sulfur_math_reduce_op_fp32_spirv)),
+                .entry_point = "main",
+                .bindings = descs,
                 .binding_count = 2U,
-                .partition = reduce_partition,
-                .user = &state,
-                .profile_key = ((uint64_t)fp64 << 32U) | (512U + opcode),
+                .push_constant_size = sizeof(reduce_push),
+                .local_size = {256U, 1U, 1U},
+                .shared_memory_bytes = (uint32_t)(256U * elem),
+                .required_features = {
+                    .float_64 = fp64,
+                    .subgroup_arithmetic = use_sg,
+                    .subgroup_compute = use_sg,
+                },
             };
-            const sulfur_status sched = sulfur_math_execute_scheduled(
-                context, SULFUR_MATH_CLASS_REDUCTION, fp64, work_ops, bytes, &workload);
-            if (sched == SULFUR_STATUS_SUCCESS) {
-                *out = opcode == REDUCE_OP_SUM ? state.acc + state.comp : state.acc;
-                return SULFUR_STATUS_SUCCESS;
-            }
-            if (sched != SULFUR_STATUS_UNSUPPORTED) {
-                return sched;
+            sulfur_compute_program *program = NULL;
+            const sulfur_math_program_id id = use_sg
+                ? (fp64 ? SULFUR_MATH_PROG_REDUCE_SG_F64 : SULFUR_MATH_PROG_REDUCE_SG_F32)
+                : (fp64 ? SULFUR_MATH_PROG_REDUCE_F64 : SULFUR_MATH_PROG_REDUCE_F32);
+            if (sulfur_math_get_program(context, id, &prog_desc, &program) ==
+                SULFUR_STATUS_SUCCESS) {
+                const uint64_t partial_bytes = SULFUR_REDUCE_MAX_WORKGROUPS * elem;
+                const sulfur_scheduler_binding bindings[2] = {
+                    {.binding = 0U, .input = values, .bytes_per_element = elem},
+                    {.binding = 1U, .partial_bytes = partial_bytes, .collect = reduce_collect},
+                };
+                reduce_state state = {
+                    .opcode = opcode,
+                    .fp64 = fp64,
+                    .acc = opcode == REDUCE_OP_PRODUCT ? 1.0 : 0.0,
+                };
+                const sulfur_scheduler_workload workload = {
+                    .program = program,
+                    .element_count = count,
+                    .bindings = bindings,
+                    .binding_count = 2U,
+                    .partition = reduce_partition,
+                    .user = &state,
+                    .profile_key = ((uint64_t)fp64 << 32U) | ((uint64_t)use_sg << 24U) |
+                                   (512U + opcode),
+                };
+                const sulfur_status sched = sulfur_math_execute_scheduled(
+                    context, SULFUR_MATH_CLASS_REDUCTION, fp64, work_ops, bytes, &workload);
+                if (sched == SULFUR_STATUS_SUCCESS) {
+                    snprintf(context->last_diagnostics.variant,
+                             sizeof(context->last_diagnostics.variant),
+                             "%s", use_sg ? "subgroup-reduce" : "shared-reduce");
+                    if (!use_sg) {
+                        snprintf(context->last_diagnostics.exclusion_reason,
+                                 sizeof(context->last_diagnostics.exclusion_reason),
+                                 "device lacks subgroup arithmetic/compute");
+                    }
+                    *out = opcode == REDUCE_OP_SUM ? state.acc + state.comp : state.acc;
+                    return SULFUR_STATUS_SUCCESS;
+                }
+                if (sched != SULFUR_STATUS_UNSUPPORTED) {
+                    return sched;
+                }
             }
         }
     }
@@ -256,47 +287,70 @@ static sulfur_status reduce_dot_run(sulfur_math_context *context, bool fp64,
             {.binding = 1U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_READ},
             {.binding = 2U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_WRITE},
         };
-        const sulfur_compute_program_desc prog_desc = {
-            .spirv = fp64 ? (const void *)sulfur_math_reduce_dot_fp64_spirv :
-                            (const void *)sulfur_math_reduce_dot_fp32_spirv,
-            .spirv_size = fp64 ? sizeof(sulfur_math_reduce_dot_fp64_spirv) :
-                                 sizeof(sulfur_math_reduce_dot_fp32_spirv),
-            .entry_point = "main",
-            .bindings = descs,
-            .binding_count = 3U,
-            .push_constant_size = sizeof(reduce_push),
-            .local_size = {256U, 1U, 1U},
-            .shared_memory_bytes = (uint32_t)(256U * elem),
-            .required_features = {.float_64 = fp64},
-        };
-        sulfur_compute_program *program = NULL;
-        const sulfur_math_program_id id = fp64 ? SULFUR_MATH_PROG_REDUCE_DOT_F64 :
-                                                 SULFUR_MATH_PROG_REDUCE_DOT_F32;
-        if (sulfur_math_get_program(context, id, &prog_desc, &program) == SULFUR_STATUS_SUCCESS) {
-            const uint64_t partial_bytes = SULFUR_REDUCE_MAX_WORKGROUPS * elem;
-            const sulfur_scheduler_binding bindings[3] = {
-                {.binding = 0U, .input = a, .bytes_per_element = elem},
-                {.binding = 1U, .input = b, .bytes_per_element = elem},
-                {.binding = 2U, .partial_bytes = partial_bytes, .collect = reduce_collect},
-            };
-            reduce_state state = {.opcode = REDUCE_OP_SUM, .fp64 = fp64};
-            const sulfur_scheduler_workload workload = {
-                .program = program,
-                .element_count = count,
-                .bindings = bindings,
+        for (int pass_sg = 1; pass_sg >= 0; --pass_sg) {
+            const bool use_sg = pass_sg != 0;
+            const sulfur_compute_program_desc prog_desc = {
+                .spirv = use_sg
+                    ? (fp64 ? (const void *)sulfur_math_reduce_dot_sg_fp64_spirv
+                            : (const void *)sulfur_math_reduce_dot_sg_fp32_spirv)
+                    : (fp64 ? (const void *)sulfur_math_reduce_dot_fp64_spirv
+                            : (const void *)sulfur_math_reduce_dot_fp32_spirv),
+                .spirv_size = use_sg
+                    ? (fp64 ? sizeof(sulfur_math_reduce_dot_sg_fp64_spirv)
+                            : sizeof(sulfur_math_reduce_dot_sg_fp32_spirv))
+                    : (fp64 ? sizeof(sulfur_math_reduce_dot_fp64_spirv)
+                            : sizeof(sulfur_math_reduce_dot_fp32_spirv)),
+                .entry_point = "main",
+                .bindings = descs,
                 .binding_count = 3U,
-                .partition = reduce_partition,
-                .user = &state,
-                .profile_key = ((uint64_t)fp64 << 32U) | 520U,
+                .push_constant_size = sizeof(reduce_push),
+                .local_size = {256U, 1U, 1U},
+                .shared_memory_bytes = (uint32_t)(256U * elem),
+                .required_features = {
+                    .float_64 = fp64,
+                    .subgroup_arithmetic = use_sg,
+                    .subgroup_compute = use_sg,
+                },
             };
-            const sulfur_status sched = sulfur_math_execute_scheduled(
-                context, SULFUR_MATH_CLASS_REDUCTION, fp64, work_ops, bytes, &workload);
-            if (sched == SULFUR_STATUS_SUCCESS) {
-                *out = state.acc + state.comp;
-                return SULFUR_STATUS_SUCCESS;
-            }
-            if (sched != SULFUR_STATUS_UNSUPPORTED) {
-                return sched;
+            sulfur_compute_program *program = NULL;
+            const sulfur_math_program_id id = use_sg
+                ? (fp64 ? SULFUR_MATH_PROG_REDUCE_DOT_SG_F64 : SULFUR_MATH_PROG_REDUCE_DOT_SG_F32)
+                : (fp64 ? SULFUR_MATH_PROG_REDUCE_DOT_F64 : SULFUR_MATH_PROG_REDUCE_DOT_F32);
+            if (sulfur_math_get_program(context, id, &prog_desc, &program) ==
+                SULFUR_STATUS_SUCCESS) {
+                const uint64_t partial_bytes = SULFUR_REDUCE_MAX_WORKGROUPS * elem;
+                const sulfur_scheduler_binding bindings[3] = {
+                    {.binding = 0U, .input = a, .bytes_per_element = elem},
+                    {.binding = 1U, .input = b, .bytes_per_element = elem},
+                    {.binding = 2U, .partial_bytes = partial_bytes, .collect = reduce_collect},
+                };
+                reduce_state state = {.opcode = REDUCE_OP_SUM, .fp64 = fp64};
+                const sulfur_scheduler_workload workload = {
+                    .program = program,
+                    .element_count = count,
+                    .bindings = bindings,
+                    .binding_count = 3U,
+                    .partition = reduce_partition,
+                    .user = &state,
+                    .profile_key = ((uint64_t)fp64 << 32U) | ((uint64_t)use_sg << 24U) | 520U,
+                };
+                const sulfur_status sched = sulfur_math_execute_scheduled(
+                    context, SULFUR_MATH_CLASS_REDUCTION, fp64, work_ops, bytes, &workload);
+                if (sched == SULFUR_STATUS_SUCCESS) {
+                    snprintf(context->last_diagnostics.variant,
+                             sizeof(context->last_diagnostics.variant),
+                             "%s", use_sg ? "subgroup-dot" : "shared-dot");
+                    if (!use_sg) {
+                        snprintf(context->last_diagnostics.exclusion_reason,
+                                 sizeof(context->last_diagnostics.exclusion_reason),
+                                 "device lacks subgroup arithmetic/compute");
+                    }
+                    *out = state.acc + state.comp;
+                    return SULFUR_STATUS_SUCCESS;
+                }
+                if (sched != SULFUR_STATUS_UNSUPPORTED) {
+                    return sched;
+                }
             }
         }
     }
@@ -795,50 +849,73 @@ static sulfur_status integrate_run(sulfur_math_context *context, sulfur_math_int
         const sulfur_compute_binding_desc descs[1] = {
             {.binding = 0U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_WRITE},
         };
-        const sulfur_compute_program_desc prog_desc = {
-            .spirv = fp64 ? (const void *)sulfur_math_integrate_midpoint_fp64_spirv :
-                            (const void *)sulfur_math_integrate_midpoint_fp32_spirv,
-            .spirv_size = fp64 ? sizeof(sulfur_math_integrate_midpoint_fp64_spirv) :
-                                 sizeof(sulfur_math_integrate_midpoint_fp32_spirv),
-            .entry_point = "main",
-            .bindings = descs,
-            .binding_count = 1U,
-            .push_constant_size = fp64 ? (uint32_t)sizeof(integrate_push_f64) :
-                                         (uint32_t)sizeof(integrate_push_f32),
-            .local_size = {256U, 1U, 1U},
-            .shared_memory_bytes = (uint32_t)(256U * elem),
-            .required_features = {.float_64 = fp64},
-        };
-        sulfur_compute_program *program = NULL;
-        const sulfur_math_program_id id = fp64 ? SULFUR_MATH_PROG_INTEGRATE_F64 :
-                                                 SULFUR_MATH_PROG_INTEGRATE_F32;
-        if (sulfur_math_get_program(context, id, &prog_desc, &program) == SULFUR_STATUS_SUCCESS) {
-            const sulfur_scheduler_binding bindings[1] = {
-                {.binding = 0U, .partial_bytes = partial_bytes, .collect = integrate_collect},
-            };
-            integrate_state state = {
-                .integrand = (uint32_t)integrand,
-                .fp64 = fp64,
-                .a = a,
-                .h = h,
-            };
-            const sulfur_scheduler_workload workload = {
-                .program = program,
-                .element_count = intervals,
-                .bindings = bindings,
+        for (int pass_sg = 1; pass_sg >= 0; --pass_sg) {
+            const bool use_sg = pass_sg != 0;
+            const sulfur_compute_program_desc prog_desc = {
+                .spirv = use_sg
+                    ? (fp64 ? (const void *)sulfur_math_integrate_midpoint_sg_fp64_spirv
+                            : (const void *)sulfur_math_integrate_midpoint_sg_fp32_spirv)
+                    : (fp64 ? (const void *)sulfur_math_integrate_midpoint_fp64_spirv
+                            : (const void *)sulfur_math_integrate_midpoint_fp32_spirv),
+                .spirv_size = use_sg
+                    ? (fp64 ? sizeof(sulfur_math_integrate_midpoint_sg_fp64_spirv)
+                            : sizeof(sulfur_math_integrate_midpoint_sg_fp32_spirv))
+                    : (fp64 ? sizeof(sulfur_math_integrate_midpoint_fp64_spirv)
+                            : sizeof(sulfur_math_integrate_midpoint_fp32_spirv)),
+                .entry_point = "main",
+                .bindings = descs,
                 .binding_count = 1U,
-                .partition = integrate_partition,
-                .user = &state,
-                .profile_key = ((uint64_t)fp64 << 32U) | 600U,
+                .push_constant_size = fp64 ? (uint32_t)sizeof(integrate_push_f64) :
+                                             (uint32_t)sizeof(integrate_push_f32),
+                .local_size = {256U, 1U, 1U},
+                .shared_memory_bytes = (uint32_t)(256U * elem),
+                .required_features = {
+                    .float_64 = fp64,
+                    .subgroup_arithmetic = use_sg,
+                    .subgroup_compute = use_sg,
+                },
             };
-            const sulfur_status sched = sulfur_math_execute_scheduled(
-                context, SULFUR_MATH_CLASS_REDUCTION, fp64, work_ops, partial_bytes, &workload);
-            if (sched == SULFUR_STATUS_SUCCESS) {
-                *out = (state.acc + state.comp) * h;
-                return SULFUR_STATUS_SUCCESS;
-            }
-            if (sched != SULFUR_STATUS_UNSUPPORTED) {
-                return sched;
+            sulfur_compute_program *program = NULL;
+            const sulfur_math_program_id id = use_sg
+                ? (fp64 ? SULFUR_MATH_PROG_INTEGRATE_SG_F64 : SULFUR_MATH_PROG_INTEGRATE_SG_F32)
+                : (fp64 ? SULFUR_MATH_PROG_INTEGRATE_F64 : SULFUR_MATH_PROG_INTEGRATE_F32);
+            if (sulfur_math_get_program(context, id, &prog_desc, &program) ==
+                SULFUR_STATUS_SUCCESS) {
+                const sulfur_scheduler_binding bindings[1] = {
+                    {.binding = 0U, .partial_bytes = partial_bytes, .collect = integrate_collect},
+                };
+                integrate_state state = {
+                    .integrand = (uint32_t)integrand,
+                    .fp64 = fp64,
+                    .a = a,
+                    .h = h,
+                };
+                const sulfur_scheduler_workload workload = {
+                    .program = program,
+                    .element_count = intervals,
+                    .bindings = bindings,
+                    .binding_count = 1U,
+                    .partition = integrate_partition,
+                    .user = &state,
+                    .profile_key = ((uint64_t)fp64 << 32U) | ((uint64_t)use_sg << 24U) | 600U,
+                };
+                const sulfur_status sched = sulfur_math_execute_scheduled(
+                    context, SULFUR_MATH_CLASS_REDUCTION, fp64, work_ops, partial_bytes, &workload);
+                if (sched == SULFUR_STATUS_SUCCESS) {
+                    snprintf(context->last_diagnostics.variant,
+                             sizeof(context->last_diagnostics.variant),
+                             "%s", use_sg ? "subgroup-integrate" : "shared-integrate");
+                    if (!use_sg) {
+                        snprintf(context->last_diagnostics.exclusion_reason,
+                                 sizeof(context->last_diagnostics.exclusion_reason),
+                                 "device lacks subgroup arithmetic/compute");
+                    }
+                    *out = (state.acc + state.comp) * h;
+                    return SULFUR_STATUS_SUCCESS;
+                }
+                if (sched != SULFUR_STATUS_UNSUPPORTED) {
+                    return sched;
+                }
             }
         }
     }

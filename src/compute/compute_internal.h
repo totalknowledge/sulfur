@@ -25,8 +25,13 @@ struct sulfur_compute_pipeline {
     VkDescriptorSetLayout descriptor_layout;
     VkPipelineLayout layout;
     VkPipeline handle;
-    VkDescriptorPool descriptor_pool;
-    VkDescriptorSet descriptor_set;
+    VkDescriptorPool *descriptor_pools;
+    uint32_t descriptor_pool_count;
+    VkDescriptorSet *descriptor_sets;
+    uint32_t descriptor_set_capacity;
+    uint32_t descriptor_set_cursor;
+    uint32_t storage_binding_count;
+    uint32_t uniform_binding_count;
     uint32_t executions;
     uint64_t submissions;
     uint32_t timestamp_bits;
@@ -34,14 +39,26 @@ struct sulfur_compute_pipeline {
 };
 
 struct sulfur_compute_execution {
-    sulfur_compute_pipeline *pipeline;
+    sulfur_device *device;
+    sulfur_compute_pipeline **pipelines;
+    uint32_t pipeline_count;
     sulfur_buffer **buffers;
     uint32_t buffer_count;
+    uint32_t stage_count;
+    uint32_t query_count;
+    uint32_t timestamp_bits;
+    double timestamp_period;
+    bool measure_stages;
+    double *stage_device_seconds;
     struct timespec submitted_at;
     sulfur_compute_timing timing;
     sulfur_status result;
     bool completed;
 };
+
+sulfur_status sulfur_compute_pipeline_acquire_set(sulfur_compute_pipeline *pipeline,
+                                                  VkDescriptorSet *set_out,
+                                                  bool *reused_out);
 
 bool sulfur_compute_features_supported(sulfur_compute_capabilities required,
                                         sulfur_compute_capabilities enabled);

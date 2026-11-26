@@ -679,6 +679,20 @@ static void print_system_banner(const bench_config *cfg)
         size_t scount = 0U;
         if (sulfur_device_count(sctx, &scount) == SULFUR_STATUS_SUCCESS) {
             printf("Sulfur:     %zu compute device(s) available for automatic scheduling\n", scount);
+            for (size_t i = 0U; i < scount; ++i) {
+                sulfur_device_info sinfo = {0};
+                if (sulfur_device_get(sctx, i, &sinfo) == SULFUR_STATUS_SUCCESS) {
+                    printf("  [%zu] %s | SG=%s(%u) CoopMat=%s(%u) RayQuery=%s IntDot=%s\n",
+                           i, sinfo.name,
+                           sinfo.capabilities.subgroup_arithmetic && sinfo.capabilities.subgroup_compute
+                               ? "yes" : "no",
+                           sinfo.specialized.subgroup_size,
+                           sinfo.capabilities.cooperative_matrix ? "yes" : "no",
+                           sinfo.specialized.coop_matrix_mode_count,
+                           sinfo.capabilities.ray_query ? "yes" : "no",
+                           sinfo.capabilities.integer_dot_product ? "yes" : "no");
+                }
+            }
         }
         sulfur_device_destroy(sctx);
     }
@@ -799,14 +813,26 @@ static void print_benchmark_report(const bench_descriptor *desc,
         putchar('\n');
         if (r->has_sulfur_diag) {
             const sulfur_math_diagnostics *d = &r->sulfur_diag;
-            printf("                  sulfur-math: path=%s discovered=%zu eligible=%zu participating=%zu stages=%llu partitions=%llu workers=%llu alloc=%llu reuse=%llu active=%llu cached=%llu staging=%llu retained=%llu peak=%llu bytes\n",
+            printf("                  sulfur-math: path=%s discovered=%zu eligible=%zu participating=%zu stages=%llu partitions=%llu subs=%llu disp=%llu barriers=%llu resident=%s variant=%s",
                    d->path == SULFUR_MATH_EXECUTION_SCHEDULED ? "scheduled" : "native",
                    d->discovered_devices, d->eligible_devices, d->participating_devices,
                    (unsigned long long)d->scheduled_stages,
                    (unsigned long long)d->partitions,
+                   (unsigned long long)d->queue_submissions,
+                   (unsigned long long)d->dispatches,
+                   (unsigned long long)d->memory_barriers,
+                   d->device_resident ? "yes" : "no",
+                   d->variant[0] != '\0' ? d->variant : "default");
+            if (d->exclusion_reason[0] != '\0') {
+                printf(" excl=\"%s\"", d->exclusion_reason);
+            }
+            printf("\n                               workers=%llu alloc=%llu reuse=%llu upB=%llu dnB=%llu xdevB=%llu active=%llu cached=%llu staging=%llu retained=%llu peak=%llu bytes\n",
                    (unsigned long long)d->worker_creations,
                    (unsigned long long)d->buffer_allocations,
                    (unsigned long long)d->buffer_reuses,
+                   (unsigned long long)d->upload_bytes,
+                   (unsigned long long)d->readback_bytes,
+                   (unsigned long long)d->cross_device_bytes,
                    (unsigned long long)d->active_buffer_bytes,
                    (unsigned long long)d->cached_buffer_bytes,
                    (unsigned long long)d->staging_bytes,
@@ -984,6 +1010,34 @@ static bool write_json_report(const char *path, const bench_config *cfg,
                             (unsigned long long)d->peak_allocated_bytes);
                     fprintf(fp, "          \"scheduled_stages\": %llu,\n",
                             (unsigned long long)d->scheduled_stages);
+                    fprintf(fp, "          \"queue_submissions\": %llu,\n",
+                            (unsigned long long)d->queue_submissions);
+                    fprintf(fp, "          \"dispatches\": %llu,\n",
+                            (unsigned long long)d->dispatches);
+                    fprintf(fp, "          \"memory_barriers\": %llu,\n",
+                            (unsigned long long)d->memory_barriers);
+                    fprintf(fp, "          \"upload_bytes\": %llu,\n",
+                            (unsigned long long)d->upload_bytes);
+                    fprintf(fp, "          \"readback_bytes\": %llu,\n",
+                            (unsigned long long)d->readback_bytes);
+                    fprintf(fp, "          \"cross_device_bytes\": %llu,\n",
+                            (unsigned long long)d->cross_device_bytes);
+                    fprintf(fp, "          \"device_resident\": %s,\n",
+                            d->device_resident ? "true" : "false");
+                    fputs("          \"variant\": ", fp);
+                    if (d->variant[0] != '\0') {
+                        json_escape(fp, d->variant);
+                    } else {
+                        fputs("null", fp);
+                    }
+                    fputs(",\n", fp);
+                    fputs("          \"exclusion_reason\": ", fp);
+                    if (d->exclusion_reason[0] != '\0') {
+                        json_escape(fp, d->exclusion_reason);
+                    } else {
+                        fputs("null", fp);
+                    }
+                    fputs(",\n", fp);
                     fprintf(fp, "          \"buffer_allocations\": %llu,\n",
                             (unsigned long long)d->buffer_allocations);
                     fprintf(fp, "          \"buffer_reuses\": %llu,\n",

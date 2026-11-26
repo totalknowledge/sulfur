@@ -23,7 +23,12 @@ bool sulfur_compute_features_supported(sulfur_compute_capabilities required,
            (!required.atomic_storage_image || enabled.atomic_storage_image) &&
            (!required.subgroup_arithmetic || enabled.subgroup_arithmetic) &&
            (!required.subgroup_ballot || enabled.subgroup_ballot) &&
-           (!required.subgroup_vote || enabled.subgroup_vote);
+           (!required.subgroup_vote || enabled.subgroup_vote) &&
+           (!required.subgroup_shuffle || enabled.subgroup_shuffle) &&
+           (!required.subgroup_compute || enabled.subgroup_compute) &&
+           (!required.cooperative_matrix || enabled.cooperative_matrix) &&
+           (!required.ray_query || enabled.ray_query) &&
+           (!required.integer_dot_product || enabled.integer_dot_product);
 }
 
 sulfur_status sulfur_compute_program_create(const sulfur_compute_program_desc *desc,

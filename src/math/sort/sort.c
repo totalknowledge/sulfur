@@ -9,8 +9,12 @@
 #include <string.h>
 
 #include "src/math/sort/bitonic_block_u32.inc"
+#include "src/math/sort/radix4_sg_u32.inc"
+#include "src/math/sort/radix4_sg_u64.inc"
 #include "src/math/sort/radix4_u32.inc"
 #include "src/math/sort/radix4_u64.inc"
+#include "src/math/sort/radix_sg_u32.inc"
+#include "src/math/sort/radix_sg_u64.inc"
 #include "src/math/sort/radix_u32.inc"
 #include "src/math/sort/radix_u64.inc"
 
@@ -99,43 +103,51 @@ static bool array_has_nan_f64(const double *values, uint64_t count)
     return false;
 }
 
-static sulfur_status dispatch_radix_step(sulfur_compute_pipeline *pipeline,
-                                         sulfur_buffer *source, sulfur_buffer *target,
-                                         uint64_t data_bytes,
-                                         sulfur_buffer *scan_in, uint64_t scan_in_bytes,
-                                         sulfur_buffer *scan_out, uint64_t scan_out_bytes,
-                                         sulfur_buffer *scan_sums, uint64_t scan_sums_bytes,
-                                         const radix_push *push, uint32_t workgroups,
-                                         double *host_acc, double *dev_acc, bool *has_dev,
-                                         uint32_t *dispatches)
+typedef struct radix_batch_builder {
+    sulfur_compute_stage stages[128];
+    radix_push pushes[128];
+    sulfur_compute_buffer_binding bindings[128][5];
+    uint8_t kinds[128];
+    uint32_t count;
+} radix_batch_builder;
+
+static void append_radix_stage(radix_batch_builder *builder, sulfur_compute_pipeline *pipeline,
+                               sulfur_buffer *source, sulfur_buffer *target, uint64_t data_bytes,
+                               sulfur_buffer *scan_in, uint64_t scan_in_bytes,
+                               sulfur_buffer *scan_out, uint64_t scan_out_bytes,
+                               sulfur_buffer *scan_sums, uint64_t scan_sums_bytes,
+                               const radix_push *push, uint32_t workgroups, uint8_t kind)
 {
-    const sulfur_compute_buffer_binding bindings[5] = {
-        {.binding = 0U, .buffer = source, .size = data_bytes},
-        {.binding = 1U, .buffer = target, .size = data_bytes},
-        {.binding = 2U, .buffer = scan_in, .size = scan_in_bytes},
-        {.binding = 3U, .buffer = scan_out, .size = scan_out_bytes},
-        {.binding = 4U, .buffer = scan_sums, .size = scan_sums_bytes},
+    const uint32_t idx = builder->count++;
+    builder->pushes[idx] = *push;
+    builder->bindings[idx][0] = (sulfur_compute_buffer_binding){
+        .binding = 0U, .buffer = source, .size = data_bytes,
     };
-    const sulfur_compute_dispatch dispatch = {
-        .bindings = bindings,
-        .binding_count = 5U,
-        .push_constants = push,
-        .push_constant_size = sizeof(*push),
-        .workgroups = {workgroups, 1U, 1U},
+    builder->bindings[idx][1] = (sulfur_compute_buffer_binding){
+        .binding = 1U, .buffer = target, .size = data_bytes,
     };
-    sulfur_compute_timing timing = {0};
-    const sulfur_status status = sulfur_compute_execute(pipeline, &dispatch, &timing);
-    if (status != SULFUR_STATUS_SUCCESS) {
-        return status;
-    }
-    *host_acc += timing.complete_host_seconds;
-    if (timing.device_time_available) {
-        *dev_acc += timing.device_seconds;
-    } else {
-        *has_dev = false;
-    }
-    ++(*dispatches);
-    return SULFUR_STATUS_SUCCESS;
+    builder->bindings[idx][2] = (sulfur_compute_buffer_binding){
+        .binding = 2U, .buffer = scan_in, .size = scan_in_bytes,
+    };
+    builder->bindings[idx][3] = (sulfur_compute_buffer_binding){
+        .binding = 3U, .buffer = scan_out, .size = scan_out_bytes,
+    };
+    builder->bindings[idx][4] = (sulfur_compute_buffer_binding){
+        .binding = 4U, .buffer = scan_sums, .size = scan_sums_bytes,
+    };
+    builder->stages[idx] = (sulfur_compute_stage){
+        .pipeline = pipeline,
+        .dispatch = {
+            .bindings = builder->bindings[idx],
+            .binding_count = 5U,
+            .push_constants = &builder->pushes[idx],
+            .push_constant_size = sizeof(radix_push),
+            .workgroups = {workgroups, 1U, 1U},
+        },
+        .dependencies = idx == 0U ? SULFUR_COMPUTE_DEPENDENCY_NONE
+                                  : SULFUR_COMPUTE_DEPENDENCY_ALL,
+    };
+    builder->kinds[idx] = kind;
 }
 
 static sulfur_status radix_sort_device_impl(sulfur_math_context *context, void *values,
@@ -182,58 +194,90 @@ static sulfur_status radix_sort_device_impl(sulfur_math_context *context, void *
         {.binding = 4U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER,
          .access = SULFUR_COMPUTE_READ_WRITE},
     };
-    const void *spirv = NULL;
-    size_t spirv_size = 0U;
-    sulfur_math_program_id prog_id = SULFUR_MATH_PROG_RADIX_U32;
-    size_t pipe_idx = 0U;
-    if (radix_bits == 8U) {
-        spirv = wide ? (const void *)sulfur_math_radix_u64_spirv :
-                       (const void *)sulfur_math_radix_u32_spirv;
-        spirv_size = wide ? sizeof(sulfur_math_radix_u64_spirv) :
-                            sizeof(sulfur_math_radix_u32_spirv);
-        prog_id = wide ? SULFUR_MATH_PROG_RADIX_U64 : SULFUR_MATH_PROG_RADIX_U32;
-        pipe_idx = wide ? 1U : 0U;
-    } else {
-        spirv = wide ? (const void *)sulfur_math_radix4_u64_spirv :
-                       (const void *)sulfur_math_radix4_u32_spirv;
-        spirv_size = wide ? sizeof(sulfur_math_radix4_u64_spirv) :
-                            sizeof(sulfur_math_radix4_u32_spirv);
-        prog_id = wide ? SULFUR_MATH_PROG_RADIX4_U64 : SULFUR_MATH_PROG_RADIX4_U32;
-        pipe_idx = wide ? 3U : 2U;
-    }
-    const uint32_t shared_mem = (uint32_t)(1024U * sizeof(uint32_t) + 1024U * element_bytes +
-                                           512U * sizeof(uint32_t) + sizeof(uint32_t));
-    const sulfur_compute_program_desc description = {
-        .spirv = spirv,
-        .spirv_size = spirv_size,
-        .entry_point = "main",
-        .bindings = bindings,
-        .binding_count = 5U,
-        .push_constant_size = sizeof(radix_push),
-        .local_size = {256U, 1U, 1U},
-        .shared_memory_bytes = shared_mem,
-    };
-    sulfur_compute_program *program = NULL;
-    sulfur_status status = sulfur_math_get_program(context, prog_id, &description, &program);
-    if (status != SULFUR_STATUS_SUCCESS) {
-        return status;
-    }
     if (context->scheduler == NULL) {
-        status = sulfur_scheduler_create(&context->scheduler);
-        if (status == SULFUR_STATUS_NO_VULKAN_IMPLEMENTATION ||
-            status == SULFUR_STATUS_NO_PHYSICAL_DEVICES) {
+        sulfur_status s = sulfur_scheduler_create(&context->scheduler);
+        if (s == SULFUR_STATUS_NO_VULKAN_IMPLEMENTATION ||
+            s == SULFUR_STATUS_NO_PHYSICAL_DEVICES) {
             context->scheduler_unavailable = true;
             return SULFUR_STATUS_UNSUPPORTED;
         }
+        if (s != SULFUR_STATUS_SUCCESS) {
+            return s;
+        }
+    }
+    const uint32_t shared_mem = (uint32_t)(1024U * sizeof(uint32_t) + 1024U * element_bytes +
+                                           512U * sizeof(uint32_t) + sizeof(uint32_t));
+    bool use_sg = false;
+    sulfur_compute_program *program = NULL;
+    sulfur_device *device = NULL;
+    size_t device_index = SIZE_MAX;
+    size_t pipe_idx = 0U;
+    sulfur_status status = SULFUR_STATUS_UNSUPPORTED;
+    for (int pass_sg = 1; pass_sg >= 0; --pass_sg) {
+        const bool try_sg = pass_sg != 0;
+        const void *spirv = NULL;
+        size_t spirv_size = 0U;
+        sulfur_math_program_id prog_id = SULFUR_MATH_PROG_RADIX_U32;
+        if (radix_bits == 8U) {
+            spirv = try_sg
+                ? (wide ? (const void *)sulfur_math_radix_sg_u64_spirv
+                        : (const void *)sulfur_math_radix_sg_u32_spirv)
+                : (wide ? (const void *)sulfur_math_radix_u64_spirv
+                        : (const void *)sulfur_math_radix_u32_spirv);
+            spirv_size = try_sg
+                ? (wide ? sizeof(sulfur_math_radix_sg_u64_spirv)
+                        : sizeof(sulfur_math_radix_sg_u32_spirv))
+                : (wide ? sizeof(sulfur_math_radix_u64_spirv)
+                        : sizeof(sulfur_math_radix_u32_spirv));
+            prog_id = try_sg
+                ? (wide ? SULFUR_MATH_PROG_RADIX_SG_U64 : SULFUR_MATH_PROG_RADIX_SG_U32)
+                : (wide ? SULFUR_MATH_PROG_RADIX_U64 : SULFUR_MATH_PROG_RADIX_U32);
+            pipe_idx = (try_sg ? 4U : 0U) + (wide ? 1U : 0U);
+        } else {
+            spirv = try_sg
+                ? (wide ? (const void *)sulfur_math_radix4_sg_u64_spirv
+                        : (const void *)sulfur_math_radix4_sg_u32_spirv)
+                : (wide ? (const void *)sulfur_math_radix4_u64_spirv
+                        : (const void *)sulfur_math_radix4_u32_spirv);
+            spirv_size = try_sg
+                ? (wide ? sizeof(sulfur_math_radix4_sg_u64_spirv)
+                        : sizeof(sulfur_math_radix4_sg_u32_spirv))
+                : (wide ? sizeof(sulfur_math_radix4_u64_spirv)
+                        : sizeof(sulfur_math_radix4_u32_spirv));
+            prog_id = try_sg
+                ? (wide ? SULFUR_MATH_PROG_RADIX4_SG_U64 : SULFUR_MATH_PROG_RADIX4_SG_U32)
+                : (wide ? SULFUR_MATH_PROG_RADIX4_U64 : SULFUR_MATH_PROG_RADIX4_U32);
+            pipe_idx = (try_sg ? 4U : 0U) + (wide ? 3U : 2U);
+        }
+        const sulfur_compute_program_desc description = {
+            .spirv = spirv,
+            .spirv_size = spirv_size,
+            .entry_point = "main",
+            .bindings = bindings,
+            .binding_count = 5U,
+            .push_constant_size = sizeof(radix_push),
+            .local_size = {256U, 1U, 1U},
+            .shared_memory_bytes = shared_mem,
+            .required_features = {
+                .subgroup_arithmetic = try_sg,
+                .subgroup_compute = try_sg,
+            },
+        };
+        status = sulfur_math_get_program(context, prog_id, &description, &program);
         if (status != SULFUR_STATUS_SUCCESS) {
             return status;
         }
+        status = sulfur_scheduler_resident_device(context->scheduler, program,
+                                                  largest_buffer, total_device_bytes,
+                                                  &device, &device_index);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            use_sg = try_sg;
+            break;
+        }
+        if (status != SULFUR_STATUS_UNSUPPORTED) {
+            return status;
+        }
     }
-    sulfur_device *device = NULL;
-    size_t device_index = SIZE_MAX;
-    status = sulfur_scheduler_resident_device(context->scheduler, program,
-                                              largest_buffer, total_device_bytes,
-                                              &device, &device_index);
     if (status != SULFUR_STATUS_SUCCESS) {
         return status;
     }
@@ -246,7 +290,7 @@ static sulfur_status radix_sort_device_impl(sulfur_math_context *context, void *
     const double setup_started = sulfur_math_now();
     if (context->sort_device != device) {
         destroy_sort_buffers(context);
-        for (size_t i = 0U; i < 4U; ++i) {
+        for (size_t i = 0U; i < 8U; ++i) {
             if (context->sort_pipelines[i] != NULL) {
                 (void)sulfur_compute_pipeline_destroy(context->sort_pipelines[i]);
                 context->sort_pipelines[i] = NULL;
@@ -421,13 +465,10 @@ static sulfur_status radix_sort_device_impl(sulfur_math_context *context, void *
     sulfur_buffer *scan1_buf = context->sort_scan_buffers[3];
     sulfur_compute_pipeline *pipe = context->sort_pipelines[pipe_idx];
 
-    double hist_host = 0.0, hist_dev = 0.0;
-    double pref_host = 0.0, pref_dev = 0.0;
-    double scat_host = 0.0, scat_dev = 0.0;
-    bool has_dev_time = true;
-    uint32_t dispatches = 0U;
+    radix_batch_builder builder = {.count = 0U};
     const uint32_t total_bits = wide ? 64U : 32U;
     const uint32_t pass_count = total_bits / radix_bits;
+    const bool check_gpu_nan = is_float && context->sort_flag_buffer != NULL;
 
     for (uint32_t pass = 0U; pass < pass_count; ++pass) {
         const uint32_t shift = pass * radix_bits;
@@ -435,105 +476,122 @@ static sulfur_status radix_sort_device_impl(sulfur_math_context *context, void *
         const uint32_t out_flag = (is_float && pass + 1U == pass_count) ? RADIX_FLAG_FLOAT_OUT : 0U;
 
         /* Phase 0: Privatized Histogram -> SoA counts_buf[bin * blocks + block] */
-        const bool gpu_nan_check = (is_float && pass == 0U && context->sort_flag_buffer != NULL);
+        const bool gpu_nan_stage = (check_gpu_nan && pass == 0U);
         const radix_push p_hist = {(uint32_t)count, shift, (uint32_t)blocks,
                                    RADIX_PHASE_HISTOGRAM, in_flag, 0U};
-        status = dispatch_radix_step(pipe, source, target, data_bytes,
-                                     counts_buf, hist_bytes, offsets_buf, hist_bytes,
-                                     gpu_nan_check ? context->sort_flag_buffer : sums0_buf,
-                                     gpu_nan_check ? sizeof(uint32_t) : scan0_bytes,
-                                     &p_hist, (uint32_t)blocks,
-                                     &hist_host, &hist_dev, &has_dev_time, &dispatches);
-        if (status != SULFUR_STATUS_SUCCESS) {
-            free(packed);
-            return status;
-        }
-        if (gpu_nan_check) {
-            uint32_t nan_flag = 0U;
-            status = sulfur_buffer_read(context->sort_flag_buffer, 0U, &nan_flag,
-                                        sizeof(nan_flag));
-            if (status != SULFUR_STATUS_SUCCESS) {
-                free(packed);
-                return status;
-            }
-            if (nan_flag != 0U) {
-                free(packed);
-                return SULFUR_STATUS_INVALID_ARGUMENT;
-            }
-        }
+        append_radix_stage(&builder, pipe, source, target, data_bytes,
+                           counts_buf, hist_bytes, offsets_buf, hist_bytes,
+                           gpu_nan_stage ? context->sort_flag_buffer : sums0_buf,
+                           gpu_nan_stage ? sizeof(uint32_t) : scan0_bytes,
+                           &p_hist, (uint32_t)blocks, 0U);
 
         /* Phase 1/2: Hierarchical parallel exclusive prefix scan over hist_elems */
         const radix_push p_s0 = {(uint32_t)hist_elems, 0U, (uint32_t)g0,
                                  RADIX_PHASE_SCAN_BLOCKS, 0U, 0U};
-        status = dispatch_radix_step(pipe, source, target, data_bytes,
-                                     counts_buf, hist_bytes, offsets_buf, hist_bytes,
-                                     sums0_buf, scan0_bytes, &p_s0, (uint32_t)g0,
-                                     &pref_host, &pref_dev, &has_dev_time, &dispatches);
-        if (status != SULFUR_STATUS_SUCCESS) {
-            free(packed);
-            return status;
-        }
+        append_radix_stage(&builder, pipe, source, target, data_bytes,
+                           counts_buf, hist_bytes, offsets_buf, hist_bytes,
+                           sums0_buf, scan0_bytes, &p_s0, (uint32_t)g0, 1U);
         if (g0 > 1U) {
             const radix_push p_s1 = {(uint32_t)g0, 0U, (uint32_t)g1,
                                      RADIX_PHASE_SCAN_BLOCKS, 0U, 0U};
-            status = dispatch_radix_step(pipe, source, target, data_bytes,
-                                         sums0_buf, scan0_bytes, scan0_buf, scan0_bytes,
-                                         sums1_buf, scan1_bytes, &p_s1, (uint32_t)g1,
-                                         &pref_host, &pref_dev, &has_dev_time, &dispatches);
-            if (status != SULFUR_STATUS_SUCCESS) {
-                free(packed);
-                return status;
-            }
+            append_radix_stage(&builder, pipe, source, target, data_bytes,
+                               sums0_buf, scan0_bytes, scan0_buf, scan0_bytes,
+                               sums1_buf, scan1_bytes, &p_s1, (uint32_t)g1, 1U);
             if (g1 > 1U) {
                 /* Level 2: single workgroup scans <= 1024 entries; counts_buf is dead now */
                 const radix_push p_s2 = {(uint32_t)g1, 0U, 1U,
                                          RADIX_PHASE_SCAN_BLOCKS, 0U, 0U};
-                status = dispatch_radix_step(pipe, source, target, data_bytes,
-                                             sums1_buf, scan1_bytes, scan1_buf, scan1_bytes,
-                                             counts_buf, hist_bytes, &p_s2, 1U,
-                                             &pref_host, &pref_dev, &has_dev_time, &dispatches);
-                if (status != SULFUR_STATUS_SUCCESS) {
-                    free(packed);
-                    return status;
-                }
+                append_radix_stage(&builder, pipe, source, target, data_bytes,
+                                   sums1_buf, scan1_bytes, scan1_buf, scan1_bytes,
+                                   counts_buf, hist_bytes, &p_s2, 1U, 1U);
                 const radix_push p_a1 = {(uint32_t)g0, 0U, (uint32_t)g1,
                                          RADIX_PHASE_SCAN_ADD, 0U, 0U};
-                status = dispatch_radix_step(pipe, source, target, data_bytes,
-                                             scan1_buf, scan1_bytes, scan0_buf, scan0_bytes,
-                                             sums1_buf, scan1_bytes, &p_a1, (uint32_t)g1,
-                                             &pref_host, &pref_dev, &has_dev_time, &dispatches);
-                if (status != SULFUR_STATUS_SUCCESS) {
-                    free(packed);
-                    return status;
-                }
+                append_radix_stage(&builder, pipe, source, target, data_bytes,
+                                   scan1_buf, scan1_bytes, scan0_buf, scan0_bytes,
+                                   sums1_buf, scan1_bytes, &p_a1, (uint32_t)g1, 1U);
             }
             const radix_push p_a0 = {(uint32_t)hist_elems, 0U, (uint32_t)g0,
                                      RADIX_PHASE_SCAN_ADD, 0U, 0U};
-            status = dispatch_radix_step(pipe, source, target, data_bytes,
-                                         scan0_buf, scan0_bytes, offsets_buf, hist_bytes,
-                                         sums0_buf, scan0_bytes, &p_a0, (uint32_t)g0,
-                                         &pref_host, &pref_dev, &has_dev_time, &dispatches);
-            if (status != SULFUR_STATUS_SUCCESS) {
-                free(packed);
-                return status;
-            }
+            append_radix_stage(&builder, pipe, source, target, data_bytes,
+                               scan0_buf, scan0_bytes, offsets_buf, hist_bytes,
+                               sums0_buf, scan0_bytes, &p_a0, (uint32_t)g0, 1U);
         }
 
         /* Phase 3: Parallel stable local radix sort + coalesced global scatter */
         const radix_push p_scat = {(uint32_t)count, shift, (uint32_t)blocks,
                                    RADIX_PHASE_SCATTER, in_flag | out_flag, 0U};
-        status = dispatch_radix_step(pipe, source, target, data_bytes,
-                                     offsets_buf, hist_bytes, offsets_buf, hist_bytes,
-                                     sums0_buf, scan0_bytes, &p_scat, (uint32_t)blocks,
-                                     &scat_host, &scat_dev, &has_dev_time, &dispatches);
-        if (status != SULFUR_STATUS_SUCCESS) {
-            free(packed);
-            return status;
-        }
+        append_radix_stage(&builder, pipe, source, target, data_bytes,
+                           offsets_buf, hist_bytes, offsets_buf, hist_bytes,
+                           sums0_buf, scan0_bytes, &p_scat, (uint32_t)blocks, 2U);
+
         sulfur_buffer *swap = source;
         source = target;
         target = swap;
     }
+
+    double stage_dev_seconds[128] = {0};
+    const sulfur_compute_batch batch = {
+        .stages = builder.stages,
+        .stage_count = builder.count,
+        .measure_stages = true,
+    };
+    sulfur_compute_timing batch_timing = {
+        .stage_device_seconds = stage_dev_seconds,
+        .stage_device_capacity = builder.count,
+    };
+    status = sulfur_compute_execute_batch(&batch, &batch_timing);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        free(packed);
+        return status;
+    }
+
+    if (check_gpu_nan) {
+        uint32_t nan_flag = 0U;
+        status = sulfur_buffer_read(context->sort_flag_buffer, 0U, &nan_flag, sizeof(nan_flag));
+        if (status != SULFUR_STATUS_SUCCESS) {
+            free(packed);
+            return status;
+        }
+        if (nan_flag != 0U) {
+            free(packed);
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+    }
+
+    double hist_dev = 0.0;
+    double pref_dev = 0.0;
+    double scat_dev = 0.0;
+    const bool has_dev_time = batch_timing.device_time_available;
+    if (has_dev_time && batch_timing.stage_count == builder.count) {
+        for (uint32_t i = 0U; i < builder.count; ++i) {
+            if (builder.kinds[i] == 0U) {
+                hist_dev += stage_dev_seconds[i];
+            } else if (builder.kinds[i] == 1U) {
+                pref_dev += stage_dev_seconds[i];
+            } else {
+                scat_dev += stage_dev_seconds[i];
+            }
+        }
+    }
+    const double compute_host = batch_timing.complete_host_seconds;
+    const double dev_sum = hist_dev + pref_dev + scat_dev;
+    double hist_host = 0.0;
+    double pref_host = 0.0;
+    double scat_host = 0.0;
+    if (has_dev_time && dev_sum > 0.0) {
+        hist_host = compute_host * (hist_dev / dev_sum);
+        pref_host = compute_host * (pref_dev / dev_sum);
+        scat_host = compute_host * (scat_dev / dev_sum);
+    } else if (builder.count > 0U) {
+        uint32_t kc[3] = {0U, 0U, 0U};
+        for (uint32_t i = 0U; i < builder.count; ++i) {
+            ++kc[builder.kinds[i]];
+        }
+        hist_host = compute_host * ((double)kc[0] / (double)builder.count);
+        pref_host = compute_host * ((double)kc[1] / (double)builder.count);
+        scat_host = compute_host * ((double)kc[2] / (double)builder.count);
+    }
+    const uint32_t dispatches = builder.count;
 
     const double readback_started = sulfur_math_now();
     if (context->sort_readback_staging != NULL) {
@@ -570,8 +628,7 @@ static sulfur_status radix_sort_device_impl(sulfur_math_context *context, void *
     sulfur_memory_stats memory = {0};
     (void)sulfur_device_memory_stats(device, &memory);
     const double recurring_elapsed = pre_host_seconds + (sulfur_math_now() - op_started);
-    const double compute_host = hist_host + pref_host + scat_host;
-    const double compute_device = has_dev_time ? (hist_dev + pref_dev + scat_dev) : 0.0;
+    const double compute_device = has_dev_time ? batch_timing.device_seconds : 0.0;
     const uint64_t staging_bytes = context->sort_upload_staging != NULL
         ? context->sort_staging_capacity * 2U : 0U;
 
@@ -595,12 +652,25 @@ static sulfur_status radix_sort_device_impl(sulfur_math_context *context, void *
         .active_buffer_bytes = total_device_bytes,
         .staging_bytes = staging_bytes,
         .buffer_setup_seconds = setup_seconds,
+        .queue_submissions = 1U,
+        .dispatches = dispatches,
+        .memory_barriers = batch_timing.barrier_count,
+        .upload_bytes = data_bytes,
+        .readback_bytes = data_bytes,
+        .device_resident = true,
     };
+    snprintf(context->last_diagnostics.variant, sizeof(context->last_diagnostics.variant),
+             "%s-%ubit", use_sg ? "batched-subgroup-radix" : "batched-gpu-radix", radix_bits);
+    if (!use_sg) {
+        snprintf(context->last_diagnostics.exclusion_reason,
+                 sizeof(context->last_diagnostics.exclusion_reason),
+                 "device lacks subgroup arithmetic/compute");
+    }
     context->last_sort_diagnostics = (sulfur_sort_diagnostics){
         .radix_bits = radix_bits,
         .radix_passes = pass_count,
         .dispatches = dispatches,
-        .submissions = dispatches,
+        .submissions = 1U,
         .histogram_host_seconds = hist_host,
         .histogram_device_seconds = hist_dev,
         .prefix_host_seconds = pref_host,

@@ -1,7 +1,9 @@
 #include "math/math_internal.h"
+#include "scheduler/scheduler_internal.h"
 
 #include <limits.h>
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -75,9 +77,533 @@ static sulfur_status nbody_partition(void *user, uint64_t first, uint32_t count,
     return SULFUR_STATUS_SUCCESS;
 }
 
-static sulfur_status nbody_run(sulfur_math_context *context, bool fp64, uint64_t count,
-                               void *positions, void *velocities, const void *masses,
-                               double g, double softening, double dt, uint32_t steps)
+static void pack_nbody_host(bool fp64, uint64_t count, const void *positions,
+                            const void *velocities, const void *masses,
+                            void *pos_vec4, void *vel_vec4)
+{
+    if (fp64) {
+        const sulfur_vec3d *p = positions;
+        const sulfur_vec3d *v = velocities;
+        const double *m = masses;
+        double *pa = pos_vec4;
+        double *va = vel_vec4;
+        for (uint64_t i = 0U; i < count; ++i) {
+            pa[i * 4U + 0U] = p[i].x;
+            pa[i * 4U + 1U] = p[i].y;
+            pa[i * 4U + 2U] = p[i].z;
+            pa[i * 4U + 3U] = m[i];
+            va[i * 4U + 0U] = v[i].x;
+            va[i * 4U + 1U] = v[i].y;
+            va[i * 4U + 2U] = v[i].z;
+            va[i * 4U + 3U] = 0.0;
+        }
+    } else {
+        const sulfur_vec3f *p = positions;
+        const sulfur_vec3f *v = velocities;
+        const float *m = masses;
+        float *pa = pos_vec4;
+        float *va = vel_vec4;
+        for (uint64_t i = 0U; i < count; ++i) {
+            pa[i * 4U + 0U] = p[i].x;
+            pa[i * 4U + 1U] = p[i].y;
+            pa[i * 4U + 2U] = p[i].z;
+            pa[i * 4U + 3U] = m[i];
+            va[i * 4U + 0U] = v[i].x;
+            va[i * 4U + 1U] = v[i].y;
+            va[i * 4U + 2U] = v[i].z;
+            va[i * 4U + 3U] = 0.0f;
+        }
+    }
+}
+
+static void unpack_nbody_host(bool fp64, uint64_t count, const void *pos_vec4,
+                              const void *vel_vec4, void *positions, void *velocities)
+{
+    if (fp64) {
+        sulfur_vec3d *p = positions;
+        sulfur_vec3d *v = velocities;
+        const double *pa = pos_vec4;
+        const double *va = vel_vec4;
+        for (uint64_t i = 0U; i < count; ++i) {
+            p[i] = (sulfur_vec3d){pa[i * 4U + 0U], pa[i * 4U + 1U], pa[i * 4U + 2U]};
+            v[i] = (sulfur_vec3d){va[i * 4U + 0U], va[i * 4U + 1U], va[i * 4U + 2U]};
+        }
+    } else {
+        sulfur_vec3f *p = positions;
+        sulfur_vec3f *v = velocities;
+        const float *pa = pos_vec4;
+        const float *va = vel_vec4;
+        for (uint64_t i = 0U; i < count; ++i) {
+            p[i] = (sulfur_vec3f){pa[i * 4U + 0U], pa[i * 4U + 1U], pa[i * 4U + 2U]};
+            v[i] = (sulfur_vec3f){va[i * 4U + 0U], va[i * 4U + 1U], va[i * 4U + 2U]};
+        }
+    }
+}
+
+static void record_resident_nbody_profile(sulfur_math_context *context, bool fp64,
+                                          double work_ops, uint64_t xfer_bytes,
+                                          double elapsed_s, double upload_s, double readback_s,
+                                          double compute_host_s, double compute_dev_s,
+                                          bool has_dev_time)
+{
+    if (context == NULL || !(work_ops > 0.0) || !(elapsed_s > 0.0)) {
+        return;
+    }
+    sulfur_math_class_profile *profile =
+        &context->profiles[SULFUR_MATH_CLASS_NBODY][fp64 ? 1U : 0U];
+    const double xfer_s = upload_s + readback_s;
+    const double fixed_s = (has_dev_time && compute_host_s > compute_dev_s)
+        ? (compute_host_s - compute_dev_s) : 0.0;
+    const double comp_s = elapsed_s > (xfer_s + fixed_s) ? (elapsed_s - xfer_s - fixed_s) : 0.0;
+    const double obs_op = comp_s / work_ops;
+    const double obs_byte = xfer_bytes > 0U ? (xfer_s / (double)xfer_bytes) : 0.0;
+    if (profile->scheduled_samples == 0U) {
+        profile->scheduled_fixed_seconds = fixed_s;
+        profile->scheduled_seconds_per_op = obs_op;
+        profile->scheduled_seconds_per_byte = obs_byte;
+    } else {
+        const double alpha = profile->scheduled_samples < 4U ? 0.35 : 0.15;
+        profile->scheduled_fixed_seconds =
+            (1.0 - alpha) * profile->scheduled_fixed_seconds + alpha * fixed_s;
+        profile->scheduled_seconds_per_op =
+            (1.0 - alpha) * profile->scheduled_seconds_per_op + alpha * obs_op;
+        profile->scheduled_seconds_per_byte =
+            (1.0 - alpha) * profile->scheduled_seconds_per_byte + alpha * obs_byte;
+    }
+    if (work_ops > profile->max_scheduled_work_ops) {
+        profile->max_scheduled_work_ops = work_ops;
+    }
+    ++profile->scheduled_samples;
+}
+
+static sulfur_status nbody_execute_resident(sulfur_math_context *context,
+                                            sulfur_compute_program *program,
+                                            bool fp64, uint64_t count,
+                                            void *positions, void *velocities, const void *masses,
+                                            double g, double softening, double dt, uint32_t steps,
+                                            bool force_heterogeneous, double operation_started)
+{
+    if (context == NULL || context->scheduler_unavailable) {
+        return SULFUR_STATUS_UNSUPPORTED;
+    }
+    if (context->scheduler == NULL) {
+        const sulfur_status st = sulfur_scheduler_create(&context->scheduler);
+        if (st == SULFUR_STATUS_NO_VULKAN_IMPLEMENTATION ||
+            st == SULFUR_STATUS_NO_PHYSICAL_DEVICES) {
+            context->scheduler_unavailable = true;
+            return SULFUR_STATUS_UNSUPPORTED;
+        }
+        if (st != SULFUR_STATUS_SUCCESS) {
+            return st;
+        }
+    }
+    const uint64_t vec4_bytes = fp64 ? (4U * sizeof(double)) : (4U * sizeof(float));
+    const uint64_t buf_bytes = count * vec4_bytes;
+    const double step_ops = (double)count * (double)count * 20.0;
+
+    size_t dev_indices[4] = {0};
+    double dev_shares[4] = {0.0};
+    size_t dev_count = 0U;
+    sulfur_status status = sulfur_scheduler_select_devices(
+        context->scheduler, program, buf_bytes, buf_bytes * 4U, buf_bytes, steps,
+        true, 4U, dev_indices, dev_shares, &dev_count);
+    if (status != SULFUR_STATUS_SUCCESS || dev_count == 0U) {
+        return status == SULFUR_STATUS_SUCCESS ? SULFUR_STATUS_UNSUPPORTED : status;
+    }
+    if (force_heterogeneous && dev_count == 1U && context->scheduler->count >= 2U && count >= 2U) {
+        /* Collect up to 2 compatible devices for explicit heterogeneous integration verification */
+        size_t found = 0U;
+        for (size_t i = 0U; i < context->scheduler->count && found < 2U; ++i) {
+            sulfur_compute_pipeline *test_pipe = NULL;
+            if (sulfur_scheduler_resident_pipeline(context->scheduler, i, program, &test_pipe) ==
+                SULFUR_STATUS_SUCCESS) {
+                dev_indices[found++] = i;
+            }
+        }
+        if (found >= 2U) {
+            dev_count = 2U;
+            dev_shares[0] = 0.75;
+            dev_shares[1] = 0.25;
+        }
+    }
+
+    void *pos_host = malloc((size_t)buf_bytes);
+    void *vel_host = malloc((size_t)buf_bytes);
+    if (pos_host == NULL || vel_host == NULL) {
+        free(pos_host);
+        free(vel_host);
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    pack_nbody_host(fp64, count, positions, velocities, masses, pos_host, vel_host);
+
+    const double setup_started = sulfur_math_now();
+    uint64_t allocs = 0U, reuses = 0U;
+    double upload_s = 0.0, readback_s = 0.0, compute_host_s = 0.0, compute_dev_s = 0.0;
+    uint64_t up_bytes = 0U, dn_bytes = 0U, cross_bytes = 0U;
+    uint64_t submissions = 0U, dispatches = 0U, barriers = 0U;
+    bool has_dev_time = true;
+
+    if (dev_count == 1U) {
+        const size_t d = dev_indices[0];
+        sulfur_compute_pipeline *pipe = NULL;
+        status = sulfur_scheduler_resident_pipeline(context->scheduler, d, program, &pipe);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            free(pos_host); free(vel_host);
+            return status;
+        }
+        sulfur_scheduler_resident_begin(context->scheduler, d);
+        sulfur_buffer *bufs[4] = {NULL};
+        for (uint32_t s = 0U; s < 4U && status == SULFUR_STATUS_SUCCESS; ++s) {
+            status = sulfur_scheduler_resident_acquire(context->scheduler, d, s, buf_bytes,
+                                                       &bufs[s], &allocs, &reuses);
+        }
+        const double setup_s = sulfur_math_now() - setup_started;
+        if (status != SULFUR_STATUS_SUCCESS) {
+            free(pos_host); free(vel_host);
+            return status == SULFUR_STATUS_ALLOCATION_FAILED ? SULFUR_STATUS_UNSUPPORTED : status;
+        }
+
+        const double run_started = sulfur_math_now();
+        status = sulfur_scheduler_resident_upload(context->scheduler, d, 0U, pos_host, 0U,
+                                                  buf_bytes, &upload_s, &up_bytes);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_scheduler_resident_upload(context->scheduler, d, 1U, vel_host, 0U,
+                                                      buf_bytes, &upload_s, &up_bytes);
+        }
+        if (status == SULFUR_STATUS_SUCCESS) {
+            const uint32_t wgx = ((uint32_t)count - 1U) / 128U + 1U;
+            nbody_push_f32 push32 = {
+                .first = 0U, .count = (uint32_t)count, .total = (uint32_t)count,
+                .g = (float)g, .softening_sq = (float)(softening * softening), .dt = (float)dt,
+            };
+            nbody_push_f64 push64 = {
+                .first = 0U, .count = (uint32_t)count, .total = (uint32_t)count,
+                .g = g, .softening_sq = softening * softening, .dt = dt,
+            };
+            const void *push_ptr = fp64 ? (const void *)&push64 : (const void *)&push32;
+            const uint32_t push_sz = fp64 ? (uint32_t)sizeof(push64) : (uint32_t)sizeof(push32);
+            const sulfur_compute_buffer_binding ping[4] = {
+                {.binding = 0U, .buffer = bufs[0], .size = buf_bytes},
+                {.binding = 1U, .buffer = bufs[1], .size = buf_bytes},
+                {.binding = 2U, .buffer = bufs[2], .size = buf_bytes},
+                {.binding = 3U, .buffer = bufs[3], .size = buf_bytes},
+            };
+            const sulfur_compute_buffer_binding pong[4] = {
+                {.binding = 0U, .buffer = bufs[2], .size = buf_bytes},
+                {.binding = 1U, .buffer = bufs[3], .size = buf_bytes},
+                {.binding = 2U, .buffer = bufs[0], .size = buf_bytes},
+                {.binding = 3U, .buffer = bufs[1], .size = buf_bytes},
+            };
+            sulfur_compute_stage *stages = calloc(steps, sizeof(*stages));
+            if (stages == NULL) {
+                free(pos_host); free(vel_host);
+                return SULFUR_STATUS_ALLOCATION_FAILED;
+            }
+            for (uint32_t s = 0U; s < steps; ++s) {
+                stages[s] = (sulfur_compute_stage){
+                    .pipeline = pipe,
+                    .dispatch = {
+                        .bindings = (s & 1U) == 0U ? ping : pong,
+                        .binding_count = 4U,
+                        .push_constants = push_ptr,
+                        .push_constant_size = push_sz,
+                        .workgroups = {wgx, 1U, 1U},
+                    },
+                    .dependencies = s == 0U ? SULFUR_COMPUTE_DEPENDENCY_NONE
+                        : (SULFUR_COMPUTE_DEPENDENCY_READ_AFTER_WRITE |
+                           SULFUR_COMPUTE_DEPENDENCY_WRITE_AFTER_READ),
+                };
+            }
+            const sulfur_compute_batch batch = {
+                .stages = stages,
+                .stage_count = steps,
+                .measure_stages = false,
+            };
+            sulfur_compute_timing timing = {0};
+            status = sulfur_compute_execute_batch(&batch, &timing);
+            free(stages);
+            if (status == SULFUR_STATUS_SUCCESS) {
+                compute_host_s = timing.complete_host_seconds;
+                compute_dev_s = timing.device_time_available ? timing.device_seconds : 0.0;
+                has_dev_time = timing.device_time_available;
+                submissions = 1U;
+                dispatches = steps;
+                barriers = timing.barrier_count;
+                const uint32_t out_p = (steps & 1U) != 0U ? 2U : 0U;
+                const uint32_t out_v = (steps & 1U) != 0U ? 3U : 1U;
+                sulfur_scheduler_resident_mark_written(context->scheduler, d, out_p, buf_bytes);
+                sulfur_scheduler_resident_mark_written(context->scheduler, d, out_v, buf_bytes);
+                status = sulfur_scheduler_resident_readback(context->scheduler, d, out_p, pos_host,
+                                                            0U, buf_bytes, &readback_s, &dn_bytes);
+                if (status == SULFUR_STATUS_SUCCESS) {
+                    status = sulfur_scheduler_resident_readback(context->scheduler, d, out_v,
+                                                                vel_host, 0U, buf_bytes,
+                                                                &readback_s, &dn_bytes);
+                }
+            }
+        }
+        if (status == SULFUR_STATUS_SUCCESS) {
+            unpack_nbody_host(fp64, count, pos_host, vel_host, positions, velocities);
+            const double total_elapsed = sulfur_math_now() - operation_started;
+            const double recurring_s = sulfur_math_now() - run_started;
+            sulfur_memory_stats mem = {0};
+            (void)sulfur_device_memory_stats(context->scheduler->devices[d].device, &mem);
+            const uint64_t stg_bytes = context->scheduler->devices[d].resident_staging_capacity * 2U;
+            context->last_diagnostics = (sulfur_math_diagnostics){
+                .path = SULFUR_MATH_EXECUTION_SCHEDULED,
+                .elapsed_seconds = total_elapsed,
+                .initialization_seconds = setup_s,
+                .upload_seconds = upload_s,
+                .compute_host_seconds = compute_host_s,
+                .compute_device_seconds = compute_dev_s,
+                .readback_seconds = readback_s,
+                .discovered_devices = context->scheduler->count,
+                .eligible_devices = 1U,
+                .participating_devices = 1U,
+                .partitions = 1U,
+                .scheduled_stages = steps,
+                .buffer_allocations = allocs,
+                .buffer_reuses = reuses,
+                .peak_allocated_bytes = mem.peak_allocated_bytes,
+                .retained_allocated_bytes = mem.allocated_bytes,
+                .active_buffer_bytes = buf_bytes * 4U,
+                .staging_bytes = stg_bytes,
+                .buffer_setup_seconds = setup_s,
+                .queue_submissions = submissions,
+                .dispatches = dispatches,
+                .memory_barriers = barriers,
+                .upload_bytes = up_bytes,
+                .readback_bytes = dn_bytes,
+                .cross_device_bytes = 0U,
+                .device_resident = true,
+            };
+            snprintf(context->last_diagnostics.variant,
+                     sizeof(context->last_diagnostics.variant), "batched-resident-nbody");
+            record_resident_nbody_profile(context, fp64, step_ops * (double)steps,
+                                          up_bytes + dn_bytes, recurring_s, upload_s, readback_s,
+                                          compute_host_s, compute_dev_s, has_dev_time);
+        }
+        free(pos_host);
+        free(vel_host);
+        return status;
+    }
+
+    /* Heterogeneous multi-device resident execution:
+     * Each device owns its velocity ping-pong buffers permanently on-device across all steps,
+     * and exchanges ONLY updated position slices between devices each step. */
+    uint64_t slice_first[4] = {0};
+    uint64_t slice_count[4] = {0};
+    uint64_t assigned = 0U;
+    for (size_t i = 0U; i < dev_count; ++i) {
+        slice_first[i] = assigned;
+        if (i + 1U == dev_count) {
+            slice_count[i] = count - assigned;
+        } else {
+            uint64_t c = (uint64_t)llround((double)count * dev_shares[i]);
+            if (c == 0U) c = 1U;
+            if (assigned + c >= count) c = count - assigned - (dev_count - 1U - i);
+            slice_count[i] = c;
+        }
+        assigned += slice_count[i];
+    }
+
+    sulfur_compute_pipeline *pipes[4] = {NULL};
+    sulfur_buffer *dev_pos_full[4] = {NULL};
+    sulfur_buffer *dev_vel_a[4] = {NULL};
+    sulfur_buffer *dev_pos_out[4] = {NULL};
+    sulfur_buffer *dev_vel_b[4] = {NULL};
+    for (size_t i = 0U; i < dev_count && status == SULFUR_STATUS_SUCCESS; ++i) {
+        const size_t d = dev_indices[i];
+        const uint64_t sbytes = slice_count[i] * vec4_bytes;
+        sulfur_scheduler_resident_begin(context->scheduler, d);
+        status = sulfur_scheduler_resident_pipeline(context->scheduler, d, program, &pipes[i]);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_scheduler_resident_acquire(context->scheduler, d, 0U, buf_bytes,
+                                                       &dev_pos_full[i], &allocs, &reuses);
+        }
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_scheduler_resident_acquire(context->scheduler, d, 1U, sbytes,
+                                                       &dev_vel_a[i], &allocs, &reuses);
+        }
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_scheduler_resident_acquire(context->scheduler, d, 2U, sbytes,
+                                                       &dev_pos_out[i], &allocs, &reuses);
+        }
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_scheduler_resident_acquire(context->scheduler, d, 3U, sbytes,
+                                                       &dev_vel_b[i], &allocs, &reuses);
+        }
+    }
+    const double setup_s = sulfur_math_now() - setup_started;
+    if (status != SULFUR_STATUS_SUCCESS) {
+        free(pos_host); free(vel_host);
+        return status == SULFUR_STATUS_ALLOCATION_FAILED ? SULFUR_STATUS_UNSUPPORTED : status;
+    }
+
+    const double run_started = sulfur_math_now();
+    for (size_t i = 0U; i < dev_count && status == SULFUR_STATUS_SUCCESS; ++i) {
+        const size_t d = dev_indices[i];
+        const uint64_t off = slice_first[i] * vec4_bytes;
+        const uint64_t sbytes = slice_count[i] * vec4_bytes;
+        status = sulfur_scheduler_resident_upload(context->scheduler, d, 0U, pos_host, 0U,
+                                                  buf_bytes, &upload_s, &up_bytes);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_scheduler_resident_upload(context->scheduler, d, 1U,
+                                                      (const char *)vel_host + (size_t)off, 0U,
+                                                      sbytes, &upload_s, &up_bytes);
+        }
+    }
+
+    for (uint32_t s = 0U; s < steps && status == SULFUR_STATUS_SUCCESS; ++s) {
+        sulfur_compute_execution *execs[4] = {NULL};
+        const bool odd = (s & 1U) != 0U;
+        for (size_t i = 0U; i < dev_count && status == SULFUR_STATUS_SUCCESS; ++i) {
+            const uint64_t sbytes = slice_count[i] * vec4_bytes;
+            const uint32_t wgx = ((uint32_t)slice_count[i] - 1U) / 128U + 1U;
+            nbody_push_f32 push32 = {
+                .first = (uint32_t)slice_first[i], .count = (uint32_t)slice_count[i],
+                .total = (uint32_t)count, .g = (float)g,
+                .softening_sq = (float)(softening * softening), .dt = (float)dt,
+            };
+            nbody_push_f64 push64 = {
+                .first = (uint32_t)slice_first[i], .count = (uint32_t)slice_count[i],
+                .total = (uint32_t)count, .g = g,
+                .softening_sq = softening * softening, .dt = dt,
+            };
+            const sulfur_compute_buffer_binding bindings[4] = {
+                {.binding = 0U, .buffer = dev_pos_full[i], .size = buf_bytes},
+                {.binding = 1U, .buffer = odd ? dev_vel_b[i] : dev_vel_a[i], .size = sbytes},
+                {.binding = 2U, .buffer = dev_pos_out[i], .size = sbytes},
+                {.binding = 3U, .buffer = odd ? dev_vel_a[i] : dev_vel_b[i], .size = sbytes},
+            };
+            const sulfur_compute_dispatch dispatch = {
+                .bindings = bindings,
+                .binding_count = 4U,
+                .push_constants = fp64 ? (const void *)&push64 : (const void *)&push32,
+                .push_constant_size = fp64 ? (uint32_t)sizeof(push64) : (uint32_t)sizeof(push32),
+                .workgroups = {wgx, 1U, 1U},
+            };
+            status = sulfur_compute_submit(pipes[i], &dispatch, &execs[i]);
+            if (status == SULFUR_STATUS_SUCCESS) {
+                ++submissions;
+                ++dispatches;
+            }
+        }
+        double step_host = 0.0;
+        for (size_t i = 0U; i < dev_count; ++i) {
+            if (execs[i] != NULL) {
+                sulfur_compute_timing t = {0};
+                const sulfur_status wst = sulfur_compute_wait(execs[i], &t);
+                const sulfur_status dst = sulfur_compute_execution_destroy(execs[i]);
+                if (status == SULFUR_STATUS_SUCCESS) {
+                    status = wst != SULFUR_STATUS_SUCCESS ? wst : dst;
+                }
+                if (t.host_seconds > step_host) {
+                    step_host = t.host_seconds;
+                }
+                if (t.device_time_available) {
+                    compute_dev_s += t.device_seconds;
+                } else {
+                    has_dev_time = false;
+                }
+            }
+        }
+        compute_host_s += step_host;
+        for (size_t i = 0U; i < dev_count && status == SULFUR_STATUS_SUCCESS; ++i) {
+            const size_t d = dev_indices[i];
+            const uint64_t sbytes = slice_count[i] * vec4_bytes;
+            sulfur_scheduler_resident_mark_written(context->scheduler, d, 2U, sbytes);
+            sulfur_scheduler_resident_mark_written(context->scheduler, d, odd ? 1U : 3U, sbytes);
+        }
+        if (s + 1U < steps) {
+            /* Synchronize updated global positions across participating devices */
+            for (size_t src = 0U; src < dev_count && status == SULFUR_STATUS_SUCCESS; ++src) {
+                const uint64_t off = slice_first[src] * vec4_bytes;
+                const uint64_t sbytes = slice_count[src] * vec4_bytes;
+                for (size_t dst = 0U; dst < dev_count && status == SULFUR_STATUS_SUCCESS; ++dst) {
+                    status = sulfur_scheduler_resident_exchange(
+                        context->scheduler, dev_indices[src], 2U, dev_indices[dst], 0U,
+                        0U, off, sbytes, &upload_s, &cross_bytes);
+                }
+            }
+        }
+    }
+
+    const uint32_t final_vel_slot = (steps & 1U) != 0U ? 3U : 1U;
+    for (size_t i = 0U; i < dev_count && status == SULFUR_STATUS_SUCCESS; ++i) {
+        const size_t d = dev_indices[i];
+        const uint64_t off = slice_first[i] * vec4_bytes;
+        const uint64_t sbytes = slice_count[i] * vec4_bytes;
+        status = sulfur_scheduler_resident_readback(context->scheduler, d, 2U,
+                                                    (char *)pos_host + (size_t)off, 0U, sbytes,
+                                                    &readback_s, &dn_bytes);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_scheduler_resident_readback(context->scheduler, d, final_vel_slot,
+                                                        (char *)vel_host + (size_t)off, 0U, sbytes,
+                                                        &readback_s, &dn_bytes);
+        }
+    }
+
+    if (status == SULFUR_STATUS_SUCCESS) {
+        unpack_nbody_host(fp64, count, pos_host, vel_host, positions, velocities);
+        const double total_elapsed = sulfur_math_now() - operation_started;
+        const double recurring_s = sulfur_math_now() - run_started;
+        uint64_t peak = 0U, retained = 0U, active_bytes = 0U, stg_bytes = 0U;
+        for (size_t i = 0U; i < dev_count; ++i) {
+            const size_t d = dev_indices[i];
+            sulfur_memory_stats mem = {0};
+            (void)sulfur_device_memory_stats(context->scheduler->devices[d].device, &mem);
+            peak += mem.peak_allocated_bytes;
+            retained += mem.allocated_bytes;
+            active_bytes += buf_bytes + slice_count[i] * vec4_bytes * 3U;
+            stg_bytes += context->scheduler->devices[d].resident_staging_capacity * 2U;
+        }
+        context->last_diagnostics = (sulfur_math_diagnostics){
+            .path = SULFUR_MATH_EXECUTION_SCHEDULED,
+            .elapsed_seconds = total_elapsed,
+            .initialization_seconds = setup_s,
+            .upload_seconds = upload_s,
+            .compute_host_seconds = compute_host_s,
+            .compute_device_seconds = has_dev_time ? compute_dev_s : 0.0,
+            .readback_seconds = readback_s,
+            .discovered_devices = context->scheduler->count,
+            .eligible_devices = dev_count,
+            .participating_devices = dev_count,
+            .partitions = dev_count * (uint64_t)steps,
+            .scheduled_stages = steps,
+            .buffer_allocations = allocs,
+            .buffer_reuses = reuses,
+            .peak_allocated_bytes = peak,
+            .retained_allocated_bytes = retained,
+            .active_buffer_bytes = active_bytes,
+            .staging_bytes = stg_bytes,
+            .buffer_setup_seconds = setup_s,
+            .queue_submissions = submissions,
+            .dispatches = dispatches,
+            .memory_barriers = 0U,
+            .upload_bytes = up_bytes,
+            .readback_bytes = dn_bytes,
+            .cross_device_bytes = cross_bytes,
+            .device_resident = true,
+        };
+        snprintf(context->last_diagnostics.variant,
+                 sizeof(context->last_diagnostics.variant), "hetero-resident-nbody");
+        if (!force_heterogeneous) {
+            record_resident_nbody_profile(context, fp64, step_ops * (double)steps,
+                                          up_bytes + dn_bytes + cross_bytes, recurring_s,
+                                          upload_s, readback_s, compute_host_s, compute_dev_s,
+                                          has_dev_time);
+        }
+    }
+    free(pos_host);
+    free(vel_host);
+    return status;
+}
+
+static sulfur_status nbody_run_internal(sulfur_math_context *context, bool fp64, uint64_t count,
+                                        void *positions, void *velocities, const void *masses,
+                                        double g, double softening, double dt, uint32_t steps,
+                                        bool force_heterogeneous)
 {
     if (positions == NULL || velocities == NULL || masses == NULL || count == 0U || steps == 0U ||
         !isfinite(g) || !isfinite(softening) || !isfinite(dt) || softening <= 0.0) {
@@ -93,7 +619,8 @@ static sulfur_status nbody_run(sulfur_math_context *context, bool fp64, uint64_t
     const uint64_t xfer = buf_bytes * 4U;
 
     if (count <= UINT32_MAX &&
-        sulfur_math_should_schedule(context, SULFUR_MATH_CLASS_NBODY, fp64, work_ops, xfer)) {
+        (force_heterogeneous ||
+         sulfur_math_should_schedule(context, SULFUR_MATH_CLASS_NBODY, fp64, work_ops, xfer))) {
         const sulfur_compute_binding_desc descs[4] = {
             {.binding = 0U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_READ},
             {.binding = 1U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_READ},
@@ -118,62 +645,32 @@ static sulfur_status nbody_run(sulfur_math_context *context, bool fp64, uint64_t
         const sulfur_math_program_id id = fp64 ? SULFUR_MATH_PROG_NBODY_F64 :
                                                  SULFUR_MATH_PROG_NBODY_F32;
         if (sulfur_math_get_program(context, id, &prog_desc, &program) == SULFUR_STATUS_SUCCESS) {
+            const sulfur_status resident = nbody_execute_resident(
+                context, program, fp64, count, positions, velocities, masses,
+                g, softening, dt, steps, force_heterogeneous, operation_started);
+            if (resident == SULFUR_STATUS_SUCCESS) {
+                return SULFUR_STATUS_SUCCESS;
+            }
+            if (resident != SULFUR_STATUS_UNSUPPORTED || force_heterogeneous) {
+                return resident;
+            }
+
+            /* Bounded-memory partitioned fallback when 4 * buf_bytes exceeds device residency */
             void *pos_a = malloc((size_t)buf_bytes);
             void *vel_a = malloc((size_t)buf_bytes);
             void *pos_b = malloc((size_t)buf_bytes);
             void *vel_b = malloc((size_t)buf_bytes);
             if (pos_a == NULL || vel_a == NULL || pos_b == NULL || vel_b == NULL) {
-                free(pos_a);
-                free(vel_a);
-                free(pos_b);
-                free(vel_b);
+                free(pos_a); free(vel_a); free(pos_b); free(vel_b);
                 return SULFUR_STATUS_ALLOCATION_FAILED;
             }
-            if (fp64) {
-                const sulfur_vec3d *p = positions;
-                const sulfur_vec3d *v = velocities;
-                const double *m = masses;
-                double *pa = pos_a;
-                double *va = vel_a;
-                for (uint64_t i = 0U; i < count; ++i) {
-                    pa[i * 4U + 0U] = p[i].x;
-                    pa[i * 4U + 1U] = p[i].y;
-                    pa[i * 4U + 2U] = p[i].z;
-                    pa[i * 4U + 3U] = m[i];
-                    va[i * 4U + 0U] = v[i].x;
-                    va[i * 4U + 1U] = v[i].y;
-                    va[i * 4U + 2U] = v[i].z;
-                    va[i * 4U + 3U] = 0.0;
-                }
-            } else {
-                const sulfur_vec3f *p = positions;
-                const sulfur_vec3f *v = velocities;
-                const float *m = masses;
-                float *pa = pos_a;
-                float *va = vel_a;
-                for (uint64_t i = 0U; i < count; ++i) {
-                    pa[i * 4U + 0U] = p[i].x;
-                    pa[i * 4U + 1U] = p[i].y;
-                    pa[i * 4U + 2U] = p[i].z;
-                    pa[i * 4U + 3U] = m[i];
-                    va[i * 4U + 0U] = v[i].x;
-                    va[i * 4U + 1U] = v[i].y;
-                    va[i * 4U + 2U] = v[i].z;
-                    va[i * 4U + 3U] = 0.0f;
-                }
-            }
+            pack_nbody_host(fp64, count, positions, velocities, masses, pos_a, vel_a);
             nbody_state state = {
-                .total = (uint32_t)count,
-                .fp64 = fp64,
-                .g = g,
-                .softening_sq = softening * softening,
-                .dt = dt,
+                .total = (uint32_t)count, .fp64 = fp64, .g = g,
+                .softening_sq = softening * softening, .dt = dt,
             };
             sulfur_status sched = SULFUR_STATUS_SUCCESS;
-            void *cur_p = pos_a;
-            void *cur_v = vel_a;
-            void *nxt_p = pos_b;
-            void *nxt_v = vel_b;
+            void *cur_p = pos_a, *cur_v = vel_a, *nxt_p = pos_b, *nxt_v = vel_b;
             sulfur_math_begin_operation(context);
             for (uint32_t s = 0U; s < steps; ++s) {
                 const sulfur_scheduler_binding bindings[4] = {
@@ -183,12 +680,8 @@ static sulfur_status nbody_run(sulfur_math_context *context, bool fp64, uint64_t
                     {.binding = 3U, .output = nxt_v, .bytes_per_element = vec4_bytes},
                 };
                 const sulfur_scheduler_workload workload = {
-                    .program = program,
-                    .element_count = count,
-                    .bindings = bindings,
-                    .binding_count = 4U,
-                    .partition = nbody_partition,
-                    .user = &state,
+                    .program = program, .element_count = count, .bindings = bindings,
+                    .binding_count = 4U, .partition = nbody_partition, .user = &state,
                     .profile_key = ((uint64_t)fp64 << 48U) ^ (700ULL << 32U) ^ count,
                 };
                 sched = sulfur_math_execute_scheduled(
@@ -196,45 +689,17 @@ static sulfur_status nbody_run(sulfur_math_context *context, bool fp64, uint64_t
                 if (sched != SULFUR_STATUS_SUCCESS) {
                     break;
                 }
-                void *tp = cur_p;
-                cur_p = nxt_p;
-                nxt_p = tp;
-                void *tv = cur_v;
-                cur_v = nxt_v;
-                nxt_v = tv;
+                void *tp = cur_p; cur_p = nxt_p; nxt_p = tp;
+                void *tv = cur_v; cur_v = nxt_v; nxt_v = tv;
             }
             if (sched == SULFUR_STATUS_SUCCESS) {
-                if (fp64) {
-                    sulfur_vec3d *p = positions;
-                    sulfur_vec3d *v = velocities;
-                    const double *pa = cur_p;
-                    const double *va = cur_v;
-                    for (uint64_t i = 0U; i < count; ++i) {
-                        p[i] = (sulfur_vec3d){pa[i * 4U + 0U], pa[i * 4U + 1U], pa[i * 4U + 2U]};
-                        v[i] = (sulfur_vec3d){va[i * 4U + 0U], va[i * 4U + 1U], va[i * 4U + 2U]};
-                    }
-                } else {
-                    sulfur_vec3f *p = positions;
-                    sulfur_vec3f *v = velocities;
-                    const float *pa = cur_p;
-                    const float *va = cur_v;
-                    for (uint64_t i = 0U; i < count; ++i) {
-                        p[i] = (sulfur_vec3f){pa[i * 4U + 0U], pa[i * 4U + 1U], pa[i * 4U + 2U]};
-                        v[i] = (sulfur_vec3f){va[i * 4U + 0U], va[i * 4U + 1U], va[i * 4U + 2U]};
-                    }
-                }
-                free(pos_a);
-                free(vel_a);
-                free(pos_b);
-                free(vel_b);
+                unpack_nbody_host(fp64, count, cur_p, cur_v, positions, velocities);
+                free(pos_a); free(vel_a); free(pos_b); free(vel_b);
                 sulfur_math_end_operation(context, operation_started);
                 return SULFUR_STATUS_SUCCESS;
             }
             sulfur_math_end_operation(context, operation_started);
-            free(pos_a);
-            free(vel_a);
-            free(pos_b);
-            free(vel_b);
+            free(pos_a); free(vel_a); free(pos_b); free(vel_b);
             if (sched != SULFUR_STATUS_UNSUPPORTED) {
                 return sched;
             }
@@ -253,16 +718,10 @@ static sulfur_status nbody_run(sulfur_math_context *context, bool fp64, uint64_t
         const double eps2 = softening * softening;
         for (uint32_t s = 0U; s < steps; ++s) {
             for (uint64_t i = 0U; i < count; ++i) {
-                double ax = 0.0;
-                double ay = 0.0;
-                double az = 0.0;
-                const double px = p[i].x;
-                const double py = p[i].y;
-                const double pz = p[i].z;
+                double ax = 0.0, ay = 0.0, az = 0.0;
+                const double px = p[i].x, py = p[i].y, pz = p[i].z;
                 for (uint64_t j = 0U; j < count; ++j) {
-                    const double dx = p[j].x - px;
-                    const double dy = p[j].y - py;
-                    const double dz = p[j].z - pz;
+                    const double dx = p[j].x - px, dy = p[j].y - py, dz = p[j].z - pz;
                     const double dist2 = dx * dx + dy * dy + dz * dz + eps2;
                     const double inv = 1.0 / sqrt(dist2);
                     const double inv3 = inv * inv * inv * m[j];
@@ -293,16 +752,10 @@ static sulfur_status nbody_run(sulfur_math_context *context, bool fp64, uint64_t
         const float eps2 = (float)(softening * softening);
         for (uint32_t s = 0U; s < steps; ++s) {
             for (uint64_t i = 0U; i < count; ++i) {
-                float ax = 0.0f;
-                float ay = 0.0f;
-                float az = 0.0f;
-                const float px = p[i].x;
-                const float py = p[i].y;
-                const float pz = p[i].z;
+                float ax = 0.0f, ay = 0.0f, az = 0.0f;
+                const float px = p[i].x, py = p[i].y, pz = p[i].z;
                 for (uint64_t j = 0U; j < count; ++j) {
-                    const float dx = p[j].x - px;
-                    const float dy = p[j].y - py;
-                    const float dz = p[j].z - pz;
+                    const float dx = p[j].x - px, dy = p[j].y - py, dz = p[j].z - pz;
                     const float dist2 = dx * dx + dy * dy + dz * dz + eps2;
                     const float inv = 1.0f / sqrtf(dist2);
                     const float inv3 = inv * inv * inv * m[j];
@@ -327,13 +780,22 @@ static sulfur_status nbody_run(sulfur_math_context *context, bool fp64, uint64_t
     return SULFUR_STATUS_SUCCESS;
 }
 
+sulfur_status sulfur_nbody_step_heterogeneous(sulfur_math_context *context, bool fp64,
+                                              uint64_t count, void *positions, void *velocities,
+                                              const void *masses, double g, double softening,
+                                              double dt, uint32_t steps)
+{
+    return nbody_run_internal(context, fp64, count, positions, velocities, masses,
+                              g, softening, dt, steps, true);
+}
+
 sulfur_status sulfur_nbody_step_f32(sulfur_math_context *context, uint64_t count,
                                     sulfur_vec3f *positions, sulfur_vec3f *velocities,
                                     const float *masses, float g, float softening,
                                     float dt, uint32_t steps)
 {
-    return nbody_run(context, false, count, positions, velocities, masses,
-                     (double)g, (double)softening, (double)dt, steps);
+    return nbody_run_internal(context, false, count, positions, velocities, masses,
+                              (double)g, (double)softening, (double)dt, steps, false);
 }
 
 sulfur_status sulfur_nbody_step_f64(sulfur_math_context *context, uint64_t count,
@@ -341,5 +803,6 @@ sulfur_status sulfur_nbody_step_f64(sulfur_math_context *context, uint64_t count
                                     const double *masses, double g, double softening,
                                     double dt, uint32_t steps)
 {
-    return nbody_run(context, true, count, positions, velocities, masses, g, softening, dt, steps);
+    return nbody_run_internal(context, true, count, positions, velocities, masses,
+                              g, softening, dt, steps, false);
 }

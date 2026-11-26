@@ -2,8 +2,10 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include <sulfur/scheduler.h>
+#include "scheduler/scheduler_internal.h"
 
 #include "tests/integration/compute.inc"
 
@@ -177,6 +179,67 @@ int main(void)
     sulfur_scheduler_destroy(cache_scheduler);
     free(cache_output);
     free(cache_input);
+
+    /* Operation-local residency state tracking & cross-device exchange test */
+    if (passed && scheduler->count >= 1U) {
+        sulfur_compute_pipeline *rpipe = NULL;
+        passed &= sulfur_scheduler_resident_pipeline(scheduler, 0U, program, &rpipe) ==
+                  SULFUR_STATUS_SUCCESS && rpipe != NULL;
+        sulfur_scheduler_resident_begin(scheduler, 0U);
+        sulfur_buffer *rbuf0 = NULL;
+        uint64_t ralloc = 0U, rreuse = 0U;
+        const uint64_t rbytes = 1024U * sizeof(uint32_t);
+        passed &= sulfur_scheduler_resident_acquire(scheduler, 0U, 0U, rbytes,
+                                                    &rbuf0, &ralloc, &rreuse) ==
+                  SULFUR_STATUS_SUCCESS && ralloc == 1U;
+        /* Reading an UNINITIALIZED resident slot must be rejected */
+        uint32_t tmp_out[1024] = {0};
+        passed &= sulfur_scheduler_resident_readback(scheduler, 0U, 0U, tmp_out, 0U, rbytes,
+                                                     NULL, NULL) != SULFUR_STATUS_SUCCESS;
+        /* Upload -> VALID -> readback succeeds */
+        uint32_t tmp_in[1024];
+        for (uint32_t i = 0U; i < 1024U; ++i) {
+            tmp_in[i] = i * 13U + 5U;
+        }
+        uint64_t up_b = 0U, dn_b = 0U;
+        passed &= sulfur_scheduler_resident_upload(scheduler, 0U, 0U, tmp_in, 0U, rbytes,
+                                                   NULL, &up_b) == SULFUR_STATUS_SUCCESS &&
+                  up_b == rbytes;
+        passed &= sulfur_scheduler_resident_readback(scheduler, 0U, 0U, tmp_out, 0U, rbytes,
+                                                     NULL, &dn_b) == SULFUR_STATUS_SUCCESS &&
+                  dn_b == rbytes && memcmp(tmp_in, tmp_out, rbytes) == 0;
+        /* Next operation resets state to UNINITIALIZED while reusing allocation */
+        sulfur_scheduler_resident_begin(scheduler, 0U);
+        ralloc = 0U; rreuse = 0U;
+        passed &= sulfur_scheduler_resident_acquire(scheduler, 0U, 0U, rbytes,
+                                                    &rbuf0, &ralloc, &rreuse) ==
+                  SULFUR_STATUS_SUCCESS && ralloc == 0U && rreuse == 1U;
+        passed &= sulfur_scheduler_resident_readback(scheduler, 0U, 0U, tmp_out, 0U, rbytes,
+                                                     NULL, NULL) != SULFUR_STATUS_SUCCESS;
+        /* Cross-device bounded host-staged exchange when >= 2 devices are present */
+        if (passed && scheduler->count >= 2U) {
+            sulfur_compute_pipeline *rpipe1 = NULL;
+            if (sulfur_scheduler_resident_pipeline(scheduler, 1U, program, &rpipe1) ==
+                SULFUR_STATUS_SUCCESS) {
+                sulfur_scheduler_resident_begin(scheduler, 1U);
+                sulfur_buffer *rbuf1 = NULL;
+                passed &= sulfur_scheduler_resident_acquire(scheduler, 1U, 0U, rbytes,
+                                                            &rbuf1, &ralloc, &rreuse) ==
+                          SULFUR_STATUS_SUCCESS;
+                passed &= sulfur_scheduler_resident_upload(scheduler, 0U, 0U, tmp_in, 0U, rbytes,
+                                                           NULL, NULL) == SULFUR_STATUS_SUCCESS;
+                uint64_t xdev = 0U;
+                passed &= sulfur_scheduler_resident_exchange(scheduler, 0U, 0U, 1U, 0U, 0U, 0U,
+                                                             rbytes, NULL, &xdev) ==
+                          SULFUR_STATUS_SUCCESS && xdev == rbytes;
+                memset(tmp_out, 0, sizeof(tmp_out));
+                passed &= sulfur_scheduler_resident_readback(scheduler, 1U, 0U, tmp_out, 0U,
+                                                             rbytes, NULL, NULL) ==
+                          SULFUR_STATUS_SUCCESS && memcmp(tmp_in, tmp_out, rbytes) == 0;
+            }
+        }
+    }
+
     sulfur_scheduler_destroy(scheduler);
     passed &= sulfur_compute_program_destroy(program) == SULFUR_STATUS_SUCCESS;
     if (!passed) {

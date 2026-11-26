@@ -133,6 +133,39 @@ static void test_dispatch_validation(void **state)
     buffer.device = &device;
     dispatch.push_constant_size = 0U;
     assert_int_equal(sulfur_compute_validate_dispatch(&pipeline, &dispatch), SULFUR_STATUS_INVALID_ARGUMENT);
+
+    /* Batch validation edge cases (without requiring a Vulkan device) */
+    sulfur_compute_execution *exec = NULL;
+    assert_int_equal(sulfur_compute_submit_batch(NULL, &exec), SULFUR_STATUS_INVALID_ARGUMENT);
+    sulfur_compute_batch empty_batch = {.stages = NULL, .stage_count = 0U};
+    assert_int_equal(sulfur_compute_submit_batch(&empty_batch, &exec), SULFUR_STATUS_INVALID_ARGUMENT);
+    sulfur_compute_stage bad_dep_stage = {
+        .pipeline = &pipeline,
+        .dispatch = dispatch,
+        .dependencies = 0x80000000U,
+    };
+    sulfur_compute_batch bad_dep_batch = {.stages = &bad_dep_stage, .stage_count = 1U};
+    assert_int_equal(sulfur_compute_submit_batch(&bad_dep_batch, &exec),
+                     SULFUR_STATUS_INVALID_ARGUMENT);
+
+    /* Cross-device stage mismatch must be rejected */
+    dispatch.push_constant_size = 4U;
+    sulfur_device other_dev = {.info = &info};
+    sulfur_compute_pipeline other_pipe = {.program = &program, .device = &other_dev};
+    sulfur_buffer other_buf = {.device = &other_dev, .size = 128U, .usage = SULFUR_BUFFER_STORAGE};
+    sulfur_compute_buffer_binding other_binding = {
+        .binding = 0U, .buffer = &other_buf, .offset = 16U, .size = 32U,
+    };
+    sulfur_compute_dispatch other_dispatch = dispatch;
+    other_dispatch.bindings = &other_binding;
+    sulfur_compute_stage cross_stages[2] = {
+        {.pipeline = &pipeline, .dispatch = dispatch, .dependencies = SULFUR_COMPUTE_DEPENDENCY_NONE},
+        {.pipeline = &other_pipe, .dispatch = other_dispatch,
+         .dependencies = SULFUR_COMPUTE_DEPENDENCY_READ_AFTER_WRITE},
+    };
+    sulfur_compute_batch cross_batch = {.stages = cross_stages, .stage_count = 2U};
+    assert_int_equal(sulfur_compute_submit_batch(&cross_batch, &exec),
+                     SULFUR_STATUS_INVALID_ARGUMENT);
 }
 
 int main(void)

@@ -13,6 +13,7 @@ extern "C" {
 #define SULFUR_DEVICE_MAX_MEMORY_HEAPS 16
 #define SULFUR_DEVICE_MAX_MEMORY_TYPES 32
 #define SULFUR_DEVICE_MAX_QUEUE_FAMILIES 32
+#define SULFUR_DEVICE_MAX_COOP_MATRIX_MODES 32
 
 typedef enum sulfur_status {
     SULFUR_STATUS_SUCCESS = 0,
@@ -89,7 +90,51 @@ typedef struct sulfur_compute_capabilities {
     bool subgroup_arithmetic;
     bool subgroup_ballot;
     bool subgroup_vote;
+    bool subgroup_shuffle;
+    bool subgroup_compute;
+    bool cooperative_matrix;
+    bool ray_query;
+    bool integer_dot_product;
 } sulfur_compute_capabilities;
+
+typedef enum sulfur_coop_matrix_type {
+    SULFUR_COOP_TYPE_OTHER = 0,
+    SULFUR_COOP_TYPE_F16,
+    SULFUR_COOP_TYPE_F32,
+    SULFUR_COOP_TYPE_F64,
+    SULFUR_COOP_TYPE_BF16,
+    SULFUR_COOP_TYPE_S8,
+    SULFUR_COOP_TYPE_U8,
+    SULFUR_COOP_TYPE_S32,
+    SULFUR_COOP_TYPE_U32,
+} sulfur_coop_matrix_type;
+
+typedef struct sulfur_coop_matrix_mode {
+    uint32_t m;
+    uint32_t n;
+    uint32_t k;
+    sulfur_coop_matrix_type a_type;
+    sulfur_coop_matrix_type b_type;
+    sulfur_coop_matrix_type c_type;
+    sulfur_coop_matrix_type result_type;
+    bool saturating_accumulation;
+    bool subgroup_scope;
+} sulfur_coop_matrix_mode;
+
+typedef struct sulfur_specialized_properties {
+    uint32_t subgroup_size;
+    uint32_t min_subgroup_size;
+    uint32_t max_subgroup_size;
+    bool subgroup_size_control;
+    bool has_coop_matrix_ext;
+    bool has_ray_query_ext;
+    bool has_acceleration_structure_ext;
+    bool has_buffer_device_address_ext;
+    bool has_integer_dot_product_ext;
+    bool vulkan_memory_model;
+    uint32_t coop_matrix_mode_count;
+    sulfur_coop_matrix_mode coop_matrix_modes[SULFUR_DEVICE_MAX_COOP_MATRIX_MODES];
+} sulfur_specialized_properties;
 
 typedef struct sulfur_compute_limits {
     uint32_t max_workgroup_count[3];
@@ -128,6 +173,7 @@ typedef struct sulfur_device_info {
 
     sulfur_compute_capabilities capabilities;
     sulfur_compute_limits limits;
+    sulfur_specialized_properties specialized;
 } sulfur_device_info;
 
 typedef struct sulfur_device_context sulfur_device_context;

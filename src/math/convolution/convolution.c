@@ -1,7 +1,9 @@
 #include "math/math_internal.h"
+#include "scheduler/scheduler_internal.h"
 
 #include <limits.h>
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -124,6 +126,307 @@ sulfur_status sulfur_gaussian_kernel_f32(uint32_t radius, float sigma, float *we
     return status;
 }
 
+static sulfur_status convolve_execute_resident(sulfur_math_context *context, bool fp64, bool fused,
+                                               sulfur_compute_program *prog_a,
+                                               sulfur_compute_program *prog_b,
+                                               const void *in, void *out,
+                                               const void *weights, uint64_t image_bytes,
+                                               uint64_t kernel_bytes, uint32_t width,
+                                               uint32_t height, uint32_t radius, uint32_t passes,
+                                               double pass_ops, double operation_started)
+{
+    if (context == NULL || context->scheduler_unavailable || passes == 0U ||
+        passes > 4096U) {
+        return SULFUR_STATUS_UNSUPPORTED;
+    }
+    if (context->scheduler == NULL) {
+        const sulfur_status s = sulfur_scheduler_create(&context->scheduler);
+        if (s == SULFUR_STATUS_NO_VULKAN_IMPLEMENTATION || s == SULFUR_STATUS_NO_PHYSICAL_DEVICES) {
+            context->scheduler_unavailable = true;
+            return SULFUR_STATUS_UNSUPPORTED;
+        }
+        if (s != SULFUR_STATUS_SUCCESS) {
+            return s;
+        }
+    }
+    const uint64_t total_device_bytes = image_bytes * 2U + kernel_bytes;
+    size_t dev_idx = SIZE_MAX;
+    double dev_share = 0.0;
+    size_t dev_count = 0U;
+    sulfur_status status = sulfur_scheduler_select_devices(
+        context->scheduler, prog_a, image_bytes, total_device_bytes, 0U, passes,
+        false, 1U, &dev_idx, &dev_share, &dev_count);
+    if (status != SULFUR_STATUS_SUCCESS || dev_count == 0U) {
+        return SULFUR_STATUS_UNSUPPORTED;
+    }
+    const uint32_t wg_x = (width - 1U) / 16U + 1U;
+    const uint32_t wg_y = (height - 1U) / 16U + 1U;
+    const sulfur_device_info *dinfo = &context->scheduler->devices[dev_idx].info;
+    if (wg_x > dinfo->limits.max_workgroup_count[0] ||
+        wg_y > dinfo->limits.max_workgroup_count[1]) {
+        return SULFUR_STATUS_UNSUPPORTED;
+    }
+
+    const double setup_started = sulfur_math_now();
+    sulfur_compute_pipeline *pipe_a = NULL;
+    sulfur_compute_pipeline *pipe_b = NULL;
+    status = sulfur_scheduler_resident_pipeline(context->scheduler, dev_idx, prog_a, &pipe_a);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    if (!fused) {
+        status = sulfur_scheduler_resident_pipeline(context->scheduler, dev_idx, prog_b, &pipe_b);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            return status;
+        }
+    }
+
+    sulfur_scheduler_resident_begin(context->scheduler, dev_idx);
+    sulfur_buffer *buf_a = NULL;
+    sulfur_buffer *buf_b = NULL;
+    sulfur_buffer *buf_w = NULL;
+    uint64_t allocs = 0U;
+    uint64_t reuses = 0U;
+    status = sulfur_scheduler_resident_acquire(context->scheduler, dev_idx, 0U, image_bytes,
+                                               &buf_a, &allocs, &reuses);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_scheduler_resident_acquire(context->scheduler, dev_idx, 1U, image_bytes,
+                                                   &buf_b, &allocs, &reuses);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_scheduler_resident_acquire(context->scheduler, dev_idx, 2U, kernel_bytes,
+                                                   &buf_w, &allocs, &reuses);
+    }
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status == SULFUR_STATUS_ALLOCATION_FAILED ? SULFUR_STATUS_UNSUPPORTED : status;
+    }
+    const double setup_seconds = sulfur_math_now() - setup_started;
+
+    const double recurring_started = sulfur_math_now();
+    double upload_seconds = 0.0;
+    uint64_t upload_bytes = 0U;
+    status = sulfur_scheduler_resident_upload(context->scheduler, dev_idx, 0U, in, 0U,
+                                              image_bytes, &upload_seconds, &upload_bytes);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_scheduler_resident_upload(context->scheduler, dev_idx, 2U, weights, 0U,
+                                                  kernel_bytes, &upload_seconds, &upload_bytes);
+    }
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+
+    const uint32_t stage_count = fused ? passes : (passes * 2U);
+    sulfur_compute_stage stack_stages[32];
+    sulfur_compute_buffer_binding stack_bindings[32][3];
+    gauss_v_push stack_v_push[32];
+    gauss_h_push stack_h_push[32];
+
+    sulfur_compute_stage *stages = stack_stages;
+    sulfur_compute_buffer_binding (*bindings)[3] = stack_bindings;
+    gauss_v_push *v_pushes = stack_v_push;
+    gauss_h_push *h_pushes = stack_h_push;
+    if (stage_count > 32U) {
+        stages = calloc(stage_count, sizeof(*stages));
+        bindings = calloc(stage_count, sizeof(*bindings));
+        v_pushes = calloc(stage_count, sizeof(*v_pushes));
+        h_pushes = calloc(stage_count, sizeof(*h_pushes));
+        if (stages == NULL || bindings == NULL || v_pushes == NULL || h_pushes == NULL) {
+            free(stages);
+            free(bindings);
+            free(v_pushes);
+            free(h_pushes);
+            return SULFUR_STATUS_ALLOCATION_FAILED;
+        }
+    }
+
+    uint32_t out_slot = 0U;
+    if (fused) {
+        for (uint32_t p = 0U; p < passes; ++p) {
+            sulfur_buffer *src_buf = ((p & 1U) == 0U) ? buf_a : buf_b;
+            sulfur_buffer *dst_buf = ((p & 1U) == 0U) ? buf_b : buf_a;
+            out_slot = ((p & 1U) == 0U) ? 1U : 0U;
+            bindings[p][0] = (sulfur_compute_buffer_binding){
+                .binding = 0U, .buffer = src_buf, .size = image_bytes,
+            };
+            bindings[p][1] = (sulfur_compute_buffer_binding){
+                .binding = 1U, .buffer = buf_w, .size = kernel_bytes,
+            };
+            bindings[p][2] = (sulfur_compute_buffer_binding){
+                .binding = 2U, .buffer = dst_buf, .size = image_bytes,
+            };
+            v_pushes[p] = (gauss_v_push){
+                .width = width, .rows = height, .radius = radius,
+                .row_offset = 0U, .avail_rows = height,
+            };
+            stages[p] = (sulfur_compute_stage){
+                .pipeline = pipe_a,
+                .dispatch = {
+                    .bindings = bindings[p],
+                    .binding_count = 3U,
+                    .push_constants = &v_pushes[p],
+                    .push_constant_size = sizeof(gauss_v_push),
+                    .workgroups = {wg_x, wg_y, 1U},
+                },
+                .dependencies = p == 0U ? SULFUR_COMPUTE_DEPENDENCY_NONE
+                                        : (SULFUR_COMPUTE_DEPENDENCY_READ_AFTER_WRITE |
+                                           SULFUR_COMPUTE_DEPENDENCY_WRITE_AFTER_READ),
+            };
+        }
+    } else {
+        for (uint32_t p = 0U; p < passes; ++p) {
+            const uint32_t h_idx = p * 2U;
+            const uint32_t v_idx = h_idx + 1U;
+            bindings[h_idx][0] = (sulfur_compute_buffer_binding){
+                .binding = 0U, .buffer = buf_a, .size = image_bytes,
+            };
+            bindings[h_idx][1] = (sulfur_compute_buffer_binding){
+                .binding = 1U, .buffer = buf_w, .size = kernel_bytes,
+            };
+            bindings[h_idx][2] = (sulfur_compute_buffer_binding){
+                .binding = 2U, .buffer = buf_b, .size = image_bytes,
+            };
+            h_pushes[h_idx] = (gauss_h_push){
+                .width = width, .rows = height, .radius = radius, .pad = 0U,
+            };
+            stages[h_idx] = (sulfur_compute_stage){
+                .pipeline = pipe_a,
+                .dispatch = {
+                    .bindings = bindings[h_idx],
+                    .binding_count = 3U,
+                    .push_constants = &h_pushes[h_idx],
+                    .push_constant_size = sizeof(gauss_h_push),
+                    .workgroups = {wg_x, wg_y, 1U},
+                },
+                .dependencies = h_idx == 0U ? SULFUR_COMPUTE_DEPENDENCY_NONE
+                                            : (SULFUR_COMPUTE_DEPENDENCY_READ_AFTER_WRITE |
+                                               SULFUR_COMPUTE_DEPENDENCY_WRITE_AFTER_READ),
+            };
+
+            bindings[v_idx][0] = (sulfur_compute_buffer_binding){
+                .binding = 0U, .buffer = buf_b, .size = image_bytes,
+            };
+            bindings[v_idx][1] = (sulfur_compute_buffer_binding){
+                .binding = 1U, .buffer = buf_w, .size = kernel_bytes,
+            };
+            bindings[v_idx][2] = (sulfur_compute_buffer_binding){
+                .binding = 2U, .buffer = buf_a, .size = image_bytes,
+            };
+            v_pushes[v_idx] = (gauss_v_push){
+                .width = width, .rows = height, .radius = radius,
+                .row_offset = 0U, .avail_rows = height,
+            };
+            stages[v_idx] = (sulfur_compute_stage){
+                .pipeline = pipe_b,
+                .dispatch = {
+                    .bindings = bindings[v_idx],
+                    .binding_count = 3U,
+                    .push_constants = &v_pushes[v_idx],
+                    .push_constant_size = sizeof(gauss_v_push),
+                    .workgroups = {wg_x, wg_y, 1U},
+                },
+                .dependencies = SULFUR_COMPUTE_DEPENDENCY_READ_AFTER_WRITE |
+                                SULFUR_COMPUTE_DEPENDENCY_WRITE_AFTER_READ,
+            };
+            out_slot = 0U;
+        }
+    }
+
+    const sulfur_compute_batch batch = {
+        .stages = stages,
+        .stage_count = stage_count,
+        .measure_stages = false,
+    };
+    sulfur_compute_timing timing = {0};
+    status = sulfur_compute_execute_batch(&batch, &timing);
+    if (stage_count > 32U) {
+        free(stages);
+        free(bindings);
+        free(v_pushes);
+        free(h_pushes);
+    }
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    sulfur_scheduler_resident_mark_written(context->scheduler, dev_idx, out_slot, image_bytes);
+
+    double readback_seconds = 0.0;
+    uint64_t readback_bytes = 0U;
+    status = sulfur_scheduler_resident_readback(context->scheduler, dev_idx, out_slot, out, 0U,
+                                                image_bytes, &readback_seconds, &readback_bytes);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+
+    sulfur_memory_stats memory = {0};
+    (void)sulfur_device_memory_stats(context->scheduler->devices[dev_idx].device, &memory);
+    const double recurring_elapsed = sulfur_math_now() - recurring_started;
+    const uint64_t staging_bytes =
+        context->scheduler->devices[dev_idx].resident_staging_capacity * 2U;
+
+    context->last_diagnostics = (sulfur_math_diagnostics){
+        .path = SULFUR_MATH_EXECUTION_SCHEDULED,
+        .elapsed_seconds = sulfur_math_now() - operation_started,
+        .initialization_seconds = setup_seconds,
+        .upload_seconds = upload_seconds,
+        .compute_host_seconds = timing.complete_host_seconds,
+        .compute_device_seconds = timing.device_time_available ? timing.device_seconds : 0.0,
+        .readback_seconds = readback_seconds,
+        .discovered_devices = context->scheduler->count,
+        .eligible_devices = 1U,
+        .participating_devices = 1U,
+        .partitions = 1U,
+        .scheduled_stages = stage_count,
+        .buffer_allocations = allocs,
+        .buffer_reuses = reuses,
+        .peak_allocated_bytes = memory.peak_allocated_bytes,
+        .retained_allocated_bytes = memory.allocated_bytes,
+        .active_buffer_bytes = total_device_bytes,
+        .staging_bytes = staging_bytes,
+        .buffer_setup_seconds = setup_seconds,
+        .queue_submissions = 1U,
+        .dispatches = stage_count,
+        .memory_barriers = timing.barrier_count,
+        .upload_bytes = upload_bytes,
+        .readback_bytes = readback_bytes,
+        .device_resident = true,
+    };
+    snprintf(context->last_diagnostics.variant, sizeof(context->last_diagnostics.variant),
+             "%s", fused ? "batched-resident-conv-fused" : "batched-resident-conv-sep");
+
+    const double total_ops = pass_ops * 2.0 * (double)passes;
+    const double total_xfer = (double)(upload_bytes + readback_bytes);
+    if (total_ops > 0.0 && total_xfer > 0.0 && isfinite(recurring_elapsed)) {
+        sulfur_math_class_profile *profile =
+            &context->profiles[SULFUR_MATH_CLASS_CONVOLUTION][fp64 ? 1U : 0U];
+        const double xfer_s = upload_seconds + readback_seconds;
+        const double fixed_s = (timing.device_time_available &&
+                                timing.complete_host_seconds > timing.device_seconds)
+            ? (timing.complete_host_seconds - timing.device_seconds) : 0.0;
+        const double comp_s = recurring_elapsed > (xfer_s + fixed_s)
+            ? (recurring_elapsed - xfer_s - fixed_s) : 0.0;
+        const double obs_op = comp_s / total_ops;
+        const double obs_byte = xfer_s / total_xfer;
+        if (profile->scheduled_samples == 0U) {
+            profile->scheduled_fixed_seconds = fixed_s;
+            profile->scheduled_seconds_per_op = obs_op;
+            profile->scheduled_seconds_per_byte = obs_byte;
+        } else {
+            const double alpha = profile->scheduled_samples < 4U ? 0.35 : 0.15;
+            profile->scheduled_fixed_seconds =
+                (1.0 - alpha) * profile->scheduled_fixed_seconds + alpha * fixed_s;
+            profile->scheduled_seconds_per_op =
+                (1.0 - alpha) * profile->scheduled_seconds_per_op + alpha * obs_op;
+            profile->scheduled_seconds_per_byte =
+                (1.0 - alpha) * profile->scheduled_seconds_per_byte + alpha * obs_byte;
+        }
+        if (total_ops > profile->max_scheduled_work_ops) {
+            profile->max_scheduled_work_ops = total_ops;
+        }
+        ++profile->scheduled_samples;
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
 static sulfur_status convolve_gaussian_run(sulfur_math_context *context, bool fp64,
                                            const void *in, void *out,
                                            uint32_t width, uint32_t height,
@@ -148,12 +451,7 @@ static sulfur_status convolve_gaussian_run(sulfur_math_context *context, bool fp
     const uint32_t taps = 2U * radius + 1U;
     const uint64_t kernel_bytes = (uint64_t)taps * elem;
     void *weights = malloc((size_t)kernel_bytes);
-    const bool fused = radius <= 16U;
-    const bool need_temp = !fused || passes > 1U || in_place;
-    void *temp = need_temp ? malloc((size_t)image_bytes) : NULL;
-    if (weights == NULL || (need_temp && temp == NULL)) {
-        free(weights);
-        free(temp);
+    if (weights == NULL) {
         return SULFUR_STATUS_ALLOCATION_FAILED;
     }
     const sulfur_status kstat = fp64
@@ -161,16 +459,17 @@ static sulfur_status convolve_gaussian_run(sulfur_math_context *context, bool fp
         : sulfur_gaussian_kernel_f32(radius, (float)sigma, weights);
     if (kstat != SULFUR_STATUS_SUCCESS) {
         free(weights);
-        free(temp);
         return kstat;
     }
 
+    const bool fused = radius <= 16U;
     const double pass_ops = (double)pixels * (double)taps * 2.0;
     const uint64_t pass_xfer = image_bytes * 2U + kernel_bytes;
     const uint64_t row_bytes = (uint64_t)width * elem;
+    void *temp = NULL;
 
     if (sulfur_math_should_schedule(context, SULFUR_MATH_CLASS_CONVOLUTION, fp64,
-                                    pass_ops * 2.0, pass_xfer * 2U)) {
+                                    pass_ops * 2.0 * (double)passes, pass_xfer)) {
         const sulfur_compute_binding_desc descs[3] = {
             {.binding = 0U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_READ},
             {.binding = 1U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_READ},
@@ -219,6 +518,25 @@ static sulfur_status convolve_gaussian_run(sulfur_math_context *context, bool fp
                                                   SULFUR_MATH_PROG_GAUSS_FUSED_F32;
             if (sulfur_math_get_program(context, id, &fused_desc, &program) ==
                 SULFUR_STATUS_SUCCESS) {
+                const sulfur_status res_stat = convolve_execute_resident(
+                    context, fp64, true, program, NULL, in, out, weights, image_bytes,
+                    kernel_bytes, width, height, radius, passes, pass_ops, operation_started);
+                if (res_stat == SULFUR_STATUS_SUCCESS) {
+                    free(weights);
+                    return SULFUR_STATUS_SUCCESS;
+                }
+                if (res_stat != SULFUR_STATUS_UNSUPPORTED) {
+                    free(weights);
+                    return res_stat;
+                }
+                const bool need_temp = passes > 1U || in_place;
+                if (need_temp) {
+                    temp = malloc((size_t)image_bytes);
+                    if (temp == NULL) {
+                        free(weights);
+                        return SULFUR_STATUS_ALLOCATION_FAILED;
+                    }
+                }
                 sulfur_math_begin_operation(context);
                 gauss_state state = {.width = width, .height = height, .radius = radius};
                 sulfur_status sched = SULFUR_STATUS_SUCCESS;
@@ -277,6 +595,22 @@ static sulfur_status convolve_gaussian_run(sulfur_math_context *context, bool fp
         if (!fused &&
             sulfur_math_get_program(context, id_h, &h_desc, &prog_h) == SULFUR_STATUS_SUCCESS &&
             sulfur_math_get_program(context, id_v, &v_desc, &prog_v) == SULFUR_STATUS_SUCCESS) {
+            const sulfur_status res_stat = convolve_execute_resident(
+                context, fp64, false, prog_h, prog_v, in, out, weights, image_bytes,
+                kernel_bytes, width, height, radius, passes, pass_ops, operation_started);
+            if (res_stat == SULFUR_STATUS_SUCCESS) {
+                free(weights);
+                return SULFUR_STATUS_SUCCESS;
+            }
+            if (res_stat != SULFUR_STATUS_UNSUPPORTED) {
+                free(weights);
+                return res_stat;
+            }
+            temp = malloc((size_t)image_bytes);
+            if (temp == NULL) {
+                free(weights);
+                return SULFUR_STATUS_ALLOCATION_FAILED;
+            }
             sulfur_math_begin_operation(context);
             gauss_state state = {.width = width, .height = height, .radius = radius};
             sulfur_status sched = SULFUR_STATUS_SUCCESS;

@@ -397,18 +397,34 @@ static bool conv_run_once(void *raw_ctx, bench_backend_id backend, void *raw_be,
             snprintf(err, err_size, "upload failed");
             return false;
         }
+        const uint32_t total_steps = ctx->passes * 2U;
+        raw_vk_dispatch_step *steps = calloc(total_steps, sizeof(*steps));
+        raw_vk_buffer *(*bufs)[3] = calloc(total_steps, sizeof(*bufs));
+        if (steps == NULL || bufs == NULL) {
+            free(steps); free(bufs);
+            snprintf(err, err_size, "allocation failed");
+            return false;
+        }
         for (uint32_t p = 0U; p < ctx->passes; ++p) {
-            raw_vk_buffer *hb[3] = {p == 0U ? be->vk_in : be->vk_out, be->vk_kern, be->vk_tmp};
-            raw_vk_buffer *vb[3] = {be->vk_tmp, be->vk_kern, be->vk_out};
-            const raw_vk_dispatch_step steps[2] = {
-                {be->vk_h, hb, 3U, &push, sizeof(push), {wg_x, wg_y, 1U}},
-                {be->vk_v, vb, 3U, &push, sizeof(push), {wg_x, wg_y, 1U}},
-            };
-            if (!raw_vk_execute_steps(be->vk, steps, 2U, &timing->compute_host_s,
-                                      &timing->compute_device_s)) {
-                snprintf(err, err_size, "dispatch failed");
-                return false;
-            }
+            const uint32_t h = p * 2U;
+            const uint32_t v = h + 1U;
+            bufs[h][0] = p == 0U ? be->vk_in : be->vk_out;
+            bufs[h][1] = be->vk_kern;
+            bufs[h][2] = be->vk_tmp;
+            steps[h] = (raw_vk_dispatch_step){be->vk_h, bufs[h], 3U, &push, sizeof(push),
+                                              {wg_x, wg_y, 1U}};
+            bufs[v][0] = be->vk_tmp;
+            bufs[v][1] = be->vk_kern;
+            bufs[v][2] = be->vk_out;
+            steps[v] = (raw_vk_dispatch_step){be->vk_v, bufs[v], 3U, &push, sizeof(push),
+                                              {wg_x, wg_y, 1U}};
+        }
+        const bool ok = raw_vk_execute_steps(be->vk, steps, total_steps,
+                                             &timing->compute_host_s, &timing->compute_device_s);
+        free(steps); free(bufs);
+        if (!ok) {
+            snprintf(err, err_size, "dispatch failed");
+            return false;
         }
         timing->has_device_time = raw_vk_info(be->vk)->supports_timestamps;
         if (!raw_vk_readback(be->vk, be->vk_out, be->out, ctx->image_bytes, &timing->readback_s)) {
@@ -425,18 +441,35 @@ static bool conv_run_once(void *raw_ctx, bench_backend_id backend, void *raw_be,
             return false;
         }
         const uint64_t sizes[3] = {ctx->image_bytes, ctx->kernel_bytes, ctx->image_bytes};
+        const uint32_t total_steps = ctx->passes * 2U;
+        sulfur_bench_step *steps = calloc(total_steps, sizeof(*steps));
+        sulfur_buffer *(*bufs)[3] = calloc(total_steps, sizeof(*bufs));
+        if (steps == NULL || bufs == NULL) {
+            free(steps); free(bufs);
+            snprintf(err, err_size, "allocation failed");
+            return false;
+        }
         for (uint32_t p = 0U; p < ctx->passes; ++p) {
-            sulfur_buffer *hb[3] = {p == 0U ? be->sc_in : be->sc_out, be->sc_kern, be->sc_tmp};
-            sulfur_buffer *vb[3] = {be->sc_tmp, be->sc_kern, be->sc_out};
-            const sulfur_bench_step steps[2] = {
-                {&be->sc_h, hb, sizes, 3U, &push, sizeof(push), {wg_x, wg_y, 1U}},
-                {&be->sc_v, vb, sizes, 3U, &push, sizeof(push), {wg_x, wg_y, 1U}},
-            };
-            if (!sulfur_bench_execute_steps(steps, 2U, &timing->compute_host_s,
-                                            &timing->compute_device_s, &timing->has_device_time)) {
-                snprintf(err, err_size, "dispatch failed");
-                return false;
-            }
+            const uint32_t h = p * 2U;
+            const uint32_t v = h + 1U;
+            bufs[h][0] = p == 0U ? be->sc_in : be->sc_out;
+            bufs[h][1] = be->sc_kern;
+            bufs[h][2] = be->sc_tmp;
+            steps[h] = (sulfur_bench_step){&be->sc_h, bufs[h], sizes, 3U, &push, sizeof(push),
+                                           {wg_x, wg_y, 1U}};
+            bufs[v][0] = be->sc_tmp;
+            bufs[v][1] = be->sc_kern;
+            bufs[v][2] = be->sc_out;
+            steps[v] = (sulfur_bench_step){&be->sc_v, bufs[v], sizes, 3U, &push, sizeof(push),
+                                           {wg_x, wg_y, 1U}};
+        }
+        const bool ok = sulfur_bench_execute_steps(steps, total_steps, &timing->compute_host_s,
+                                                   &timing->compute_device_s,
+                                                   &timing->has_device_time);
+        free(steps); free(bufs);
+        if (!ok) {
+            snprintf(err, err_size, "dispatch failed");
+            return false;
         }
         if (!sulfur_bench_readback(be->sc, be->sc_out, be->out, ctx->image_bytes, &timing->readback_s)) {
             snprintf(err, err_size, "readback failed");

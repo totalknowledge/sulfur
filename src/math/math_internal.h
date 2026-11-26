@@ -21,10 +21,16 @@ typedef enum sulfur_math_program_id {
     SULFUR_MATH_PROG_TRANSFORM_F64,
     SULFUR_MATH_PROG_REDUCE_F32,
     SULFUR_MATH_PROG_REDUCE_F64,
+    SULFUR_MATH_PROG_REDUCE_SG_F32,
+    SULFUR_MATH_PROG_REDUCE_SG_F64,
     SULFUR_MATH_PROG_REDUCE_DOT_F32,
     SULFUR_MATH_PROG_REDUCE_DOT_F64,
+    SULFUR_MATH_PROG_REDUCE_DOT_SG_F32,
+    SULFUR_MATH_PROG_REDUCE_DOT_SG_F64,
     SULFUR_MATH_PROG_INTEGRATE_F32,
     SULFUR_MATH_PROG_INTEGRATE_F64,
+    SULFUR_MATH_PROG_INTEGRATE_SG_F32,
+    SULFUR_MATH_PROG_INTEGRATE_SG_F64,
     SULFUR_MATH_PROG_NBODY_F32,
     SULFUR_MATH_PROG_NBODY_F64,
     SULFUR_MATH_PROG_RAY_TRI_F32,
@@ -36,6 +42,10 @@ typedef enum sulfur_math_program_id {
     SULFUR_MATH_PROG_RADIX_U64,
     SULFUR_MATH_PROG_RADIX4_U32,
     SULFUR_MATH_PROG_RADIX4_U64,
+    SULFUR_MATH_PROG_RADIX_SG_U32,
+    SULFUR_MATH_PROG_RADIX_SG_U64,
+    SULFUR_MATH_PROG_RADIX4_SG_U32,
+    SULFUR_MATH_PROG_RADIX4_SG_U64,
     SULFUR_MATH_PROG_GAUSS_H_F32,
     SULFUR_MATH_PROG_GAUSS_H_F64,
     SULFUR_MATH_PROG_GAUSS_V_F32,
@@ -73,12 +83,14 @@ typedef struct sulfur_math_class_profile {
     uint64_t scheduled_samples;
 } sulfur_math_class_profile;
 
+struct sulfur_ray_query_state;
+
 struct sulfur_math_context {
     sulfur_scheduler *scheduler;
     bool scheduler_unavailable;
     sulfur_compute_program *programs[SULFUR_MATH_PROG_COUNT];
     sulfur_device *sort_device;
-    sulfur_compute_pipeline *sort_pipelines[4];
+    sulfur_compute_pipeline *sort_pipelines[8];
     sulfur_buffer *sort_buffers[4];
     sulfur_buffer *sort_scan_buffers[4];
     sulfur_buffer *sort_upload_staging;
@@ -88,6 +100,11 @@ struct sulfur_math_context {
     uint64_t sort_histogram_capacity;
     uint64_t sort_scan_capacity[2];
     uint64_t sort_staging_capacity;
+    struct sulfur_ray_query_state *ray_query;
+    double ray_compute_ema[4];
+    double ray_query_ema[4];
+    uint32_t ray_compute_samples[4];
+    uint32_t ray_query_samples[4];
     sulfur_math_class_profile profiles[SULFUR_MATH_CLASS_COUNT][2];
     sulfur_math_diagnostics last_diagnostics;
     sulfur_sort_diagnostics last_sort_diagnostics;
@@ -127,5 +144,21 @@ void sulfur_math_record_native(sulfur_math_context *context,
 sulfur_status sulfur_sort_device_radix(sulfur_math_context *context, void *values,
                                        uint64_t count, bool wide, bool is_float,
                                        uint32_t radix_bits);
+sulfur_status sulfur_nbody_step_heterogeneous(sulfur_math_context *context, bool fp64,
+                                              uint64_t count, void *positions, void *velocities,
+                                              const void *masses, double g, double softening,
+                                              double dt, uint32_t steps);
+sulfur_status sulfur_matrix_multiply_tiled_resident(sulfur_math_context *context,
+                                                    const sulfur_matrix *a,
+                                                    const sulfur_matrix *b,
+                                                    sulfur_matrix *out,
+                                                    uint64_t tile_dim);
+void sulfur_ray_query_cache_destroy(sulfur_math_context *context);
+sulfur_status sulfur_ray_intersect_triangles_f32_ray_query(sulfur_math_context *context,
+                                                           const sulfur_rayf *rays,
+                                                           uint64_t ray_count,
+                                                           const sulfur_trianglef *triangles,
+                                                           uint32_t triangle_count,
+                                                           sulfur_ray_hitf *hits);
 
 #endif

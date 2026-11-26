@@ -2,6 +2,100 @@
 
 #include <stdlib.h>
 
+static sulfur_status grow_pipeline_descriptors(sulfur_compute_pipeline *pipeline, uint32_t add_sets)
+{
+    sulfur_device *device = pipeline->device;
+    if (add_sets == 0U || add_sets > UINT32_MAX - pipeline->descriptor_set_capacity) {
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    VkDescriptorPoolSize pool_sizes[2] = {0};
+    uint32_t pool_size_count = 0U;
+    if (pipeline->storage_binding_count != 0U) {
+        pool_sizes[pool_size_count++] = (VkDescriptorPoolSize){
+            .type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+            .descriptorCount = pipeline->storage_binding_count * add_sets,
+        };
+    }
+    if (pipeline->uniform_binding_count != 0U) {
+        pool_sizes[pool_size_count++] = (VkDescriptorPoolSize){
+            .type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+            .descriptorCount = pipeline->uniform_binding_count * add_sets,
+        };
+    }
+    const VkDescriptorPoolCreateInfo pool_info = {
+        .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
+        .maxSets = add_sets,
+        .poolSizeCount = pool_size_count,
+        .pPoolSizes = pool_sizes,
+    };
+    VkDescriptorPool pool = VK_NULL_HANDLE;
+    VkResult result = vkCreateDescriptorPool(device->logical, &pool_info, NULL, &pool);
+    if (result != VK_SUCCESS) {
+        const sulfur_status mapped = sulfur_vk_status(result);
+        return mapped == SULFUR_STATUS_INITIALIZATION_FAILED ? SULFUR_STATUS_COMPUTE_FAILED : mapped;
+    }
+    VkDescriptorSetLayout *layouts = calloc(add_sets, sizeof(*layouts));
+    VkDescriptorPool *new_pools = realloc(
+        pipeline->descriptor_pools,
+        (size_t)(pipeline->descriptor_pool_count + 1U) * sizeof(*new_pools));
+    if (new_pools != NULL) {
+        pipeline->descriptor_pools = new_pools;
+    }
+    VkDescriptorSet *new_sets = realloc(
+        pipeline->descriptor_sets,
+        (size_t)(pipeline->descriptor_set_capacity + add_sets) * sizeof(*new_sets));
+    if (new_sets != NULL) {
+        pipeline->descriptor_sets = new_sets;
+    }
+    if (layouts == NULL || new_pools == NULL || new_sets == NULL) {
+        free(layouts);
+        vkDestroyDescriptorPool(device->logical, pool, NULL);
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    for (uint32_t i = 0U; i < add_sets; ++i) {
+        layouts[i] = pipeline->descriptor_layout;
+    }
+    const VkDescriptorSetAllocateInfo set_info = {
+        .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+        .descriptorPool = pool,
+        .descriptorSetCount = add_sets,
+        .pSetLayouts = layouts,
+    };
+    result = vkAllocateDescriptorSets(device->logical, &set_info,
+                                      pipeline->descriptor_sets + pipeline->descriptor_set_capacity);
+    free(layouts);
+    if (result != VK_SUCCESS) {
+        vkDestroyDescriptorPool(device->logical, pool, NULL);
+        const sulfur_status mapped = sulfur_vk_status(result);
+        return mapped == SULFUR_STATUS_INITIALIZATION_FAILED ? SULFUR_STATUS_COMPUTE_FAILED : mapped;
+    }
+    pipeline->descriptor_pools[pipeline->descriptor_pool_count++] = pool;
+    pipeline->descriptor_set_capacity += add_sets;
+    ++device->compute_descriptor_pool_creations;
+    device->compute_descriptor_set_allocations += add_sets;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_compute_pipeline_acquire_set(sulfur_compute_pipeline *pipeline,
+                                                  VkDescriptorSet *set_out,
+                                                  bool *reused_out)
+{
+    if (pipeline->descriptor_set_cursor >= pipeline->descriptor_set_capacity) {
+        const uint32_t add = pipeline->descriptor_set_capacity < 8U
+            ? 8U : pipeline->descriptor_set_capacity;
+        const sulfur_status status = grow_pipeline_descriptors(pipeline, add);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            return status;
+        }
+        *set_out = pipeline->descriptor_sets[pipeline->descriptor_set_cursor++];
+        *reused_out = false;
+        return SULFUR_STATUS_SUCCESS;
+    }
+    *set_out = pipeline->descriptor_sets[pipeline->descriptor_set_cursor++];
+    *reused_out = pipeline->submissions != 0U;
+    return SULFUR_STATUS_SUCCESS;
+}
+
 sulfur_status sulfur_compute_prepare(sulfur_compute_program *program, sulfur_device *device,
                                       sulfur_compute_pipeline **pipeline)
 {
@@ -131,47 +225,13 @@ sulfur_status sulfur_compute_prepare(sulfur_compute_program *program, sulfur_dev
         return mapped == SULFUR_STATUS_INITIALIZATION_FAILED ? SULFUR_STATUS_COMPUTE_FAILED : mapped;
     }
 
+    created->storage_binding_count = storage_count;
+    created->uniform_binding_count = uniform_count;
     if (program->binding_count != 0U) {
-        VkDescriptorPoolSize pool_sizes[2] = {0};
-        uint32_t pool_size_count = 0U;
-        if (storage_count != 0U) {
-            pool_sizes[pool_size_count++] = (VkDescriptorPoolSize){
-                .type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-                .descriptorCount = storage_count,
-            };
-        }
-        if (uniform_count != 0U) {
-            pool_sizes[pool_size_count++] = (VkDescriptorPoolSize){
-                .type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
-                .descriptorCount = uniform_count,
-            };
-        }
-        const VkDescriptorPoolCreateInfo pool_info = {
-            .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
-            .maxSets = 1U,
-            .poolSizeCount = pool_size_count,
-            .pPoolSizes = pool_sizes,
-        };
-        result = vkCreateDescriptorPool(device->logical, &pool_info, NULL,
-                                        &created->descriptor_pool);
-        if (result == VK_SUCCESS) {
-            ++device->compute_descriptor_pool_creations;
-            const VkDescriptorSetAllocateInfo set_info = {
-                .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
-                .descriptorPool = created->descriptor_pool,
-                .descriptorSetCount = 1U,
-                .pSetLayouts = &created->descriptor_layout,
-            };
-            result = vkAllocateDescriptorSets(device->logical, &set_info,
-                                              &created->descriptor_set);
-            if (result == VK_SUCCESS) {
-                ++device->compute_descriptor_set_allocations;
-            }
-        }
-        if (result != VK_SUCCESS) {
+        const sulfur_status desc_status = grow_pipeline_descriptors(created, 1U);
+        if (desc_status != SULFUR_STATUS_SUCCESS) {
             (void)sulfur_compute_pipeline_destroy(created);
-            const sulfur_status mapped = sulfur_vk_status(result);
-            return mapped == SULFUR_STATUS_INITIALIZATION_FAILED ? SULFUR_STATUS_COMPUTE_FAILED : mapped;
+            return desc_status;
         }
     }
 
@@ -193,9 +253,13 @@ sulfur_status sulfur_compute_pipeline_destroy(sulfur_compute_pipeline *pipeline)
         return SULFUR_STATUS_RESOURCE_BUSY;
     }
     sulfur_device *device = pipeline->device;
-    if (pipeline->descriptor_pool != VK_NULL_HANDLE) {
-        vkDestroyDescriptorPool(device->logical, pipeline->descriptor_pool, NULL);
+    for (uint32_t i = 0U; i < pipeline->descriptor_pool_count; ++i) {
+        if (pipeline->descriptor_pools[i] != VK_NULL_HANDLE) {
+            vkDestroyDescriptorPool(device->logical, pipeline->descriptor_pools[i], NULL);
+        }
     }
+    free(pipeline->descriptor_pools);
+    free(pipeline->descriptor_sets);
     if (pipeline->handle != VK_NULL_HANDLE) {
         vkDestroyPipeline(device->logical, pipeline->handle, NULL);
     }

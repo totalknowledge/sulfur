@@ -1,5 +1,10 @@
 #version 450
 
+#if SUBGROUP
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#endif
+
 #if FP64
 #extension GL_ARB_gpu_shader_fp64 : require
 #define SCALAR double
@@ -60,6 +65,28 @@ void main()
         sum = t;
     }
 
+#if SUBGROUP
+    SCALAR sg_sum = subgroupAdd(sum + comp);
+    if (subgroupElect()) {
+        scratch[gl_SubgroupID] = sg_sum;
+    }
+    barrier();
+    if (lid == 0u) {
+        SCALAR total = scratch[0];
+        SCALAR comp2 = ZERO;
+        for (uint i = 1u; i < gl_NumSubgroups; ++i) {
+            const SCALAR x = scratch[i];
+            const SCALAR t = total + x;
+            if (abs(total) >= abs(x)) {
+                comp2 += (total - t) + x;
+            } else {
+                comp2 += (x - t) + total;
+            }
+            total = t;
+        }
+        partials[gl_WorkGroupID.x] = total + comp2;
+    }
+#else
     scratch[lid] = sum + comp;
     barrier();
 
@@ -73,4 +100,5 @@ void main()
     if (lid == 0u) {
         partials[gl_WorkGroupID.x] = scratch[0];
     }
+#endif
 }

@@ -6,10 +6,25 @@
 
 #include <sulfur/math.h>
 
-/* Internal GPU radix entry point linked from //:sulfur for direct GPU stage testing */
+/* Internal entry points linked from //:sulfur for direct stage/path testing */
 sulfur_status sulfur_sort_device_radix(sulfur_math_context *context, void *values,
                                        uint64_t count, bool wide, bool is_float,
                                        uint32_t radix_bits);
+sulfur_status sulfur_nbody_step_heterogeneous(sulfur_math_context *context, bool fp64,
+                                              uint64_t count, void *positions, void *velocities,
+                                              const void *masses, double g, double softening,
+                                              double dt, uint32_t steps);
+sulfur_status sulfur_matrix_multiply_tiled_resident(sulfur_math_context *context,
+                                                    const sulfur_matrix *a,
+                                                    const sulfur_matrix *b,
+                                                    sulfur_matrix *out,
+                                                    uint64_t tile_dim);
+sulfur_status sulfur_ray_intersect_triangles_f32_ray_query(sulfur_math_context *context,
+                                                           const sulfur_rayf *rays,
+                                                           uint64_t ray_count,
+                                                           const sulfur_trianglef *triangles,
+                                                           uint32_t triangle_count,
+                                                           sulfur_ray_hitf *hits);
 
 static bool test_scheduled_arrays(sulfur_math_context *ctx)
 {
@@ -186,7 +201,10 @@ static bool test_scheduled_scientific_modules(sulfur_math_context *ctx)
     sulfur_math_diagnostics diagnostics = {0};
     ok &= sulfur_math_last_diagnostics(ctx, &diagnostics) == SULFUR_STATUS_SUCCESS;
     if (diagnostics.path == SULFUR_MATH_EXECUTION_SCHEDULED) {
-        ok &= diagnostics.scheduled_stages == 2U && diagnostics.partitions >= 2U &&
+        ok &= diagnostics.scheduled_stages == 2U &&
+              (diagnostics.partitions >= 2U ||
+               (diagnostics.device_resident && diagnostics.dispatches == 2U &&
+                diagnostics.queue_submissions == 1U)) &&
               diagnostics.elapsed_seconds >= diagnostics.compute_host_seconds;
     }
     for (uint64_t i = 0U; ok && i < bodies; ++i) {
@@ -229,9 +247,14 @@ static bool test_scheduled_scientific_modules(sulfur_math_context *ctx)
           sulfur_ray_intersect_triangles_f32(NULL, rays, ray_count, tris, tri_count, h_n) ==
           SULFUR_STATUS_SUCCESS;
     for (uint64_t i = 0U; ok && i < ray_count; ++i) {
-        ok &= h_s[i].hit_count == h_n[i].hit_count &&
-              h_s[i].closest_triangle == h_n[i].closest_triangle &&
-              sulfur_math_approx_equal_f32(h_s[i].t, h_n[i].t, 1.0e-4f, 1.0e-4f);
+        if (h_s[i].hit_count != h_n[i].hit_count ||
+            h_s[i].closest_triangle != h_n[i].closest_triangle ||
+            !sulfur_math_approx_equal_f32(h_s[i].t, h_n[i].t, 1.0e-4f, 1.0e-4f)) {
+            fprintf(stderr, "ray mismatch i=%llu got(cnt=%u tri=%u t=%g) ref(cnt=%u tri=%u t=%g)\n",
+                    (unsigned long long)i, h_s[i].hit_count, h_s[i].closest_triangle, h_s[i].t,
+                    h_n[i].hit_count, h_n[i].closest_triangle, h_n[i].t);
+            ok = false;
+        }
     }
     free(rays); free(tris); free(h_s); free(h_n);
 
@@ -267,7 +290,10 @@ static bool test_scheduled_scientific_modules(sulfur_math_context *ctx)
     diagnostics = (sulfur_math_diagnostics){0};
     ok &= sulfur_math_last_diagnostics(ctx, &diagnostics) == SULFUR_STATUS_SUCCESS;
     if (diagnostics.path == SULFUR_MATH_EXECUTION_SCHEDULED) {
-        ok &= diagnostics.scheduled_stages == 2U && diagnostics.partitions >= 2U &&
+        ok &= diagnostics.scheduled_stages == 2U &&
+              (diagnostics.partitions >= 2U ||
+               (diagnostics.device_resident && diagnostics.queue_submissions == 1U &&
+                diagnostics.dispatches == 2U)) &&
               diagnostics.retained_allocated_bytes > 0U &&
               diagnostics.elapsed_seconds >= diagnostics.compute_host_seconds;
     }
@@ -397,9 +423,11 @@ static bool test_scheduled_convolution_comprehensive(sulfur_math_context *ctx)
         sulfur_math_diagnostics diag = {0};
         ok &= sulfur_math_last_diagnostics(ctx, &diag) == SULFUR_STATUS_SUCCESS;
         if (diag.path != SULFUR_MATH_EXECUTION_SCHEDULED ||
-            diag.partitions < (uint64_t)passes * 2U) {
-            fprintf(stderr, "mp conv not multi-partition r=%u p=%u path=%d parts=%llu\n",
-                    r, passes, (int)diag.path, (unsigned long long)diag.partitions);
+            (!diag.device_resident && diag.partitions < (uint64_t)passes * 2U) ||
+            (diag.device_resident && (diag.queue_submissions != 1U || diag.dispatches < passes))) {
+            fprintf(stderr, "mp conv unexpected path r=%u p=%u path=%d parts=%llu res=%d subs=%llu\n",
+                    r, passes, (int)diag.path, (unsigned long long)diag.partitions,
+                    diag.device_resident, (unsigned long long)diag.queue_submissions);
             ok = false;
             break;
         }
@@ -424,9 +452,11 @@ static bool test_scheduled_convolution_comprehensive(sulfur_math_context *ctx)
         sulfur_math_diagnostics diag = {0};
         ok &= sulfur_math_last_diagnostics(ctx, &diag) == SULFUR_STATUS_SUCCESS;
         if (diag.path != SULFUR_MATH_EXECUTION_SCHEDULED ||
-            diag.partitions < (uint64_t)passes * 2U) {
-            fprintf(stderr, "inplace conv not multi-partition p=%u path=%d parts=%llu\n",
-                    passes, (int)diag.path, (unsigned long long)diag.partitions);
+            (!diag.device_resident && diag.partitions < (uint64_t)passes * 2U) ||
+            (diag.device_resident && (diag.queue_submissions != 1U || diag.dispatches < passes))) {
+            fprintf(stderr, "inplace conv unexpected path p=%u path=%d parts=%llu res=%d\n",
+                    passes, (int)diag.path, (unsigned long long)diag.partitions,
+                    diag.device_resident);
             ok = false;
             break;
         }
@@ -470,9 +500,11 @@ static bool test_scheduled_convolution_comprehensive(sulfur_math_context *ctx)
         sulfur_math_diagnostics diag = {0};
         ok &= sulfur_math_last_diagnostics(ctx, &diag) == SULFUR_STATUS_SUCCESS;
         if (diag.path != SULFUR_MATH_EXECUTION_SCHEDULED ||
-            diag.partitions < (uint64_t)passes * 2U) {
-            fprintf(stderr, "fp64 conv not multi-partition p=%u path=%d parts=%llu\n",
-                    passes, (int)diag.path, (unsigned long long)diag.partitions);
+            (!diag.device_resident && diag.partitions < (uint64_t)passes * 2U) ||
+            (diag.device_resident && (diag.queue_submissions != 1U || diag.dispatches < passes))) {
+            fprintf(stderr, "fp64 conv unexpected path p=%u path=%d parts=%llu res=%d\n",
+                    passes, (int)diag.path, (unsigned long long)diag.partitions,
+                    diag.device_resident);
             ok = false;
             break;
         }
@@ -669,6 +701,9 @@ static bool test_gpu_sorting_comprehensive(sulfur_math_context *ctx)
         sulfur_math_last_diagnostics(ctx, &mdiag) == SULFUR_STATUS_SUCCESS &&
         sulfur_math_last_sort_diagnostics(ctx, &sdiag) == SULFUR_STATUS_SUCCESS &&
         mdiag.path == SULFUR_MATH_EXECUTION_SCHEDULED &&
+        mdiag.queue_submissions == 1U &&
+        mdiag.device_resident &&
+        sdiag.submissions == 1U &&
         strncmp(sdiag.algorithm, "gpu-radix", 9U) == 0 &&
         sdiag.has_histogram_time && sdiag.has_prefix_time && sdiag.has_scatter_time &&
         sdiag.dispatches >= 20U;
@@ -696,6 +731,252 @@ static bool test_gpu_sorting_comprehensive(sulfur_math_context *ctx)
     return true;
 }
 
+static bool test_assignment_c_residency_and_acceleration(sulfur_math_context *ctx)
+{
+    bool ok = true;
+
+    /* 1. Multi-step resident batched gravity + heterogeneous multi-device gravity */
+    const uint64_t bodies = 256U;
+    sulfur_vec3f *p_res = malloc((size_t)bodies * sizeof(*p_res));
+    sulfur_vec3f *v_res = malloc((size_t)bodies * sizeof(*v_res));
+    sulfur_vec3f *p_het = malloc((size_t)bodies * sizeof(*p_het));
+    sulfur_vec3f *v_het = malloc((size_t)bodies * sizeof(*v_het));
+    sulfur_vec3f *p_ref = malloc((size_t)bodies * sizeof(*p_ref));
+    sulfur_vec3f *v_ref = malloc((size_t)bodies * sizeof(*v_ref));
+    float *masses = malloc((size_t)bodies * sizeof(*masses));
+    if (p_res == NULL || v_res == NULL || p_het == NULL || v_het == NULL ||
+        p_ref == NULL || v_ref == NULL || masses == NULL) {
+        free(p_res); free(v_res); free(p_het); free(v_het);
+        free(p_ref); free(v_ref); free(masses);
+        return false;
+    }
+    for (uint64_t i = 0U; i < bodies; ++i) {
+        const sulfur_vec3f pos = sulfur_vec3f_make((float)(i % 16U) * 0.25f - 2.0f,
+                                                   (float)((i / 16U) % 16U) * 0.25f - 2.0f,
+                                                   (float)(i % 7U) * 0.3f - 1.0f);
+        const sulfur_vec3f vel = sulfur_vec3f_make(0.02f, -0.01f, 0.015f);
+        p_res[i] = p_het[i] = p_ref[i] = pos;
+        v_res[i] = v_het[i] = v_ref[i] = vel;
+        masses[i] = 1.0f + (float)(i % 5U) * 0.5f;
+    }
+    ok &= sulfur_nbody_step_f32(ctx, bodies, p_res, v_res, masses, 1.0f, 0.1f, 0.01f, 5U) ==
+          SULFUR_STATUS_SUCCESS &&
+          sulfur_nbody_step_f32(NULL, bodies, p_ref, v_ref, masses, 1.0f, 0.1f, 0.01f, 5U) ==
+          SULFUR_STATUS_SUCCESS;
+    sulfur_math_diagnostics diag = {0};
+    ok &= sulfur_math_last_diagnostics(ctx, &diag) == SULFUR_STATUS_SUCCESS;
+    if (diag.path == SULFUR_MATH_EXECUTION_SCHEDULED) {
+        ok &= diag.device_resident && diag.queue_submissions == 1U && diag.dispatches == 5U &&
+              diag.memory_barriers >= 4U;
+    }
+    for (uint64_t i = 0U; ok && i < bodies; ++i) {
+        ok &= sulfur_vec3f_approx_equal(p_res[i], p_ref[i], 1.0e-3f, 1.0e-3f) &&
+              sulfur_vec3f_approx_equal(v_res[i], v_ref[i], 1.0e-3f, 1.0e-3f);
+    }
+    if (!ok) {
+        fprintf(stderr, "resident batched gravity failed\n");
+    }
+    /* Explicit multi-device heterogeneous execution */
+    const sulfur_status het_stat = sulfur_nbody_step_heterogeneous(
+        ctx, false, bodies, p_het, v_het, masses, 1.0, 0.1, 0.01, 5U);
+    ok &= het_stat == SULFUR_STATUS_SUCCESS;
+    diag = (sulfur_math_diagnostics){0};
+    ok &= sulfur_math_last_diagnostics(ctx, &diag) == SULFUR_STATUS_SUCCESS;
+    if (ok && diag.discovered_devices >= 2U) {
+        ok &= diag.participating_devices >= 2U && diag.cross_device_bytes > 0U;
+    }
+    for (uint64_t i = 0U; ok && i < bodies; ++i) {
+        ok &= sulfur_vec3f_approx_equal(p_het[i], p_ref[i], 1.0e-3f, 1.0e-3f) &&
+              sulfur_vec3f_approx_equal(v_het[i], v_ref[i], 1.0e-3f, 1.0e-3f);
+    }
+    free(p_res); free(v_res); free(p_het); free(v_het);
+    free(p_ref); free(v_ref); free(masses);
+    if (!ok) {
+        fprintf(stderr, "heterogeneous gravity failed\n");
+        return false;
+    }
+
+    /* 2. Multi-K-tile device-resident GEMM accumulation (FP32 and FP64) */
+    for (int prec = 0; prec < 2 && ok; ++prec) {
+        const sulfur_math_type mt = prec == 0 ? SULFUR_MATH_F32 : SULFUR_MATH_F64;
+        sulfur_matrix a = {0}, b = {0}, c_tile = {0}, c_ref = {0};
+        ok &= sulfur_matrix_create(144U, 192U, mt, &a) == SULFUR_STATUS_SUCCESS &&
+              sulfur_matrix_create(192U, 160U, mt, &b) == SULFUR_STATUS_SUCCESS &&
+              sulfur_matrix_create(144U, 160U, mt, &c_tile) == SULFUR_STATUS_SUCCESS &&
+              sulfur_matrix_create(144U, 160U, mt, &c_ref) == SULFUR_STATUS_SUCCESS;
+        if (ok) {
+            if (prec == 0) {
+                float *fa = a.data, *fb = b.data;
+                for (uint64_t i = 0U; i < a.rows * a.cols; ++i) fa[i] = (float)((int)(i % 17U) - 8) * 0.125f;
+                for (uint64_t i = 0U; i < b.rows * b.cols; ++i) fb[i] = (float)((int)((i * 3U) % 19U) - 9) * 0.125f;
+            } else {
+                double *da = a.data, *db = b.data;
+                for (uint64_t i = 0U; i < a.rows * a.cols; ++i) da[i] = (double)((int)(i % 17U) - 8) * 0.125;
+                for (uint64_t i = 0U; i < b.rows * b.cols; ++i) db[i] = (double)((int)((i * 3U) % 19U) - 9) * 0.125;
+            }
+            ok &= sulfur_matrix_multiply_tiled_resident(ctx, &a, &b, &c_tile, 64U) ==
+                  SULFUR_STATUS_SUCCESS &&
+                  sulfur_matrix_multiply(NULL, &a, &b, &c_ref) == SULFUR_STATUS_SUCCESS;
+            diag = (sulfur_math_diagnostics){0};
+            ok &= sulfur_math_last_diagnostics(ctx, &diag) == SULFUR_STATUS_SUCCESS &&
+                  diag.device_resident && strcmp(diag.variant, "tiled-resident-gemm") == 0 &&
+                  diag.dispatches >= 27U;
+            if (prec == 0) {
+                const float *got = c_tile.data, *ref = c_ref.data;
+                for (uint64_t i = 0U; ok && i < c_tile.rows * c_tile.cols; ++i) {
+                    ok &= sulfur_math_approx_equal_f32(got[i], ref[i], 1.0e-3f, 1.0e-3f);
+                }
+            } else {
+                const double *got = c_tile.data, *ref = c_ref.data;
+                for (uint64_t i = 0U; ok && i < c_tile.rows * c_tile.cols; ++i) {
+                    ok &= sulfur_math_approx_equal_f64(got[i], ref[i], 1.0e-10, 1.0e-10);
+                }
+            }
+        }
+        sulfur_matrix_destroy(&a); sulfur_matrix_destroy(&b);
+        sulfur_matrix_destroy(&c_tile); sulfur_matrix_destroy(&c_ref);
+    }
+    if (!ok) {
+        fprintf(stderr, "tiled resident GEMM failed\n");
+        return false;
+    }
+
+    /* 3. Subgroup-accelerated reduction, dot product, and integration verification */
+    const uint64_t rn = 1048576U;
+    double *rx = malloc((size_t)rn * sizeof(*rx));
+    double *ry = malloc((size_t)rn * sizeof(*ry));
+    if (rx == NULL || ry == NULL) {
+        free(rx); free(ry);
+        return false;
+    }
+    for (uint64_t i = 0U; i < rn; ++i) {
+        rx[i] = 1.0 + (double)(i % 97U) * 1.0e-3;
+        ry[i] = 0.5 - (double)(i % 53U) * 1.0e-3;
+    }
+    double sum_s = 0.0, sum_n = 0.0, dot_s = 0.0, dot_n = 0.0, pi_s = 0.0, pi_n = 0.0;
+    ok &= sulfur_reduce_sum_f64(ctx, rx, rn, &sum_s) == SULFUR_STATUS_SUCCESS &&
+          sulfur_reduce_sum_f64(NULL, rx, rn, &sum_n) == SULFUR_STATUS_SUCCESS &&
+          sulfur_math_approx_equal_f64(sum_s, sum_n, 1.0e-9, 1.0e-9);
+    diag = (sulfur_math_diagnostics){0};
+    ok &= sulfur_math_last_diagnostics(ctx, &diag) == SULFUR_STATUS_SUCCESS;
+    if (ok && diag.path == SULFUR_MATH_EXECUTION_SCHEDULED) {
+        ok &= strncmp(diag.variant, "subgroup-", 9U) == 0;
+    }
+    ok &= sulfur_reduce_dot_f64(ctx, rx, ry, rn, &dot_s) == SULFUR_STATUS_SUCCESS &&
+          sulfur_reduce_dot_f64(NULL, rx, ry, rn, &dot_n) == SULFUR_STATUS_SUCCESS &&
+          sulfur_math_approx_equal_f64(dot_s, dot_n, 1.0e-9, 1.0e-9);
+    ok &= sulfur_reduce_integrate_midpoint_f64(ctx, SULFUR_MATH_INTEGRAND_PI_RATIONAL,
+                                               0.0, 1.0, 4000000U, &pi_s) == SULFUR_STATUS_SUCCESS &&
+          sulfur_reduce_integrate_midpoint_f64(NULL, SULFUR_MATH_INTEGRAND_PI_RATIONAL,
+                                               0.0, 1.0, 4000000U, &pi_n) == SULFUR_STATUS_SUCCESS &&
+          sulfur_math_approx_equal_f64(pi_s, pi_n, 1.0e-11, 1.0e-11);
+    free(rx); free(ry);
+    if (!ok) {
+        fprintf(stderr, "subgroup reduction/dot/integrate failed\n");
+        return false;
+    }
+
+    /* 4. Hardware VK_KHR_ray_query FP32 all-hits equivalence + FP64 exclusion */
+    const uint64_t rq_rays = 1024U;
+    const uint32_t rq_tris = 256U;
+    sulfur_rayf *rf = malloc((size_t)rq_rays * sizeof(*rf));
+    sulfur_trianglef *tf = malloc((size_t)rq_tris * sizeof(*tf));
+    sulfur_ray_hitf *hf_rq = malloc((size_t)rq_rays * sizeof(*hf_rq));
+    sulfur_ray_hitf *hf_ref = malloc((size_t)rq_rays * sizeof(*hf_ref));
+    sulfur_rayd *rd = malloc((size_t)rq_rays * sizeof(*rd));
+    sulfur_triangled *td = malloc((size_t)rq_tris * sizeof(*td));
+    sulfur_ray_hitd *hd_s = malloc((size_t)rq_rays * sizeof(*hd_s));
+    sulfur_ray_hitd *hd_ref = malloc((size_t)rq_rays * sizeof(*hd_ref));
+    if (rf == NULL || tf == NULL || hf_rq == NULL || hf_ref == NULL ||
+        rd == NULL || td == NULL || hd_s == NULL || hd_ref == NULL) {
+        free(rf); free(tf); free(hf_rq); free(hf_ref);
+        free(rd); free(td); free(hd_s); free(hd_ref);
+        return false;
+    }
+    uint64_t rng = 0x517CC1B727220A95ULL;
+    for (uint64_t i = 0U; i < rq_rays; ++i) {
+        rng = rng * 6364136223846793005ULL + 1442695040888963407ULL;
+        const double ox = ((double)(rng >> 32U) / 4294967296.0) * 2.0 - 1.0;
+        rng = rng * 6364136223846793005ULL + 1442695040888963407ULL;
+        const double oy = ((double)(rng >> 32U) / 4294967296.0) * 2.0 - 1.0;
+        sulfur_vec3f dirf = {0};
+        sulfur_vec3d dird = {0};
+        (void)sulfur_vec3f_normalize(sulfur_vec3f_make(0.031f, -0.017f, 1.0f), &dirf);
+        (void)sulfur_vec3d_normalize(sulfur_vec3d_make(0.031, -0.017, 1.0), &dird);
+        rf[i] = (sulfur_rayf){.origin = {(float)ox, (float)oy, -3.0f}, .direction = dirf};
+        rd[i] = (sulfur_rayd){.origin = {ox, oy, -3.0}, .direction = dird};
+    }
+    for (uint32_t i = 0U; i < rq_tris; ++i) {
+        const double z = 1.0 + (double)i * 0.03;
+        const double cx = ((double)(i % 8U) - 3.5) * 0.25 + 0.013;
+        const double cy = ((double)((i / 8U) % 8U) - 3.5) * 0.25 - 0.011;
+        tf[i] = (sulfur_trianglef){
+            .v0 = {(float)(cx - 0.35), (float)(cy - 0.30), (float)z},
+            .v1 = {(float)(cx + 0.35), (float)(cy - 0.30), (float)z},
+            .v2 = {(float)cx, (float)(cy + 0.35), (float)z},
+        };
+        td[i] = (sulfur_triangled){
+            .v0 = {cx - 0.35, cy - 0.30, z},
+            .v1 = {cx + 0.35, cy - 0.30, z},
+            .v2 = {cx, cy + 0.35, z},
+        };
+    }
+    const sulfur_status rq_stat =
+        sulfur_ray_intersect_triangles_f32_ray_query(ctx, rf, rq_rays, tf, rq_tris, hf_rq);
+    ok &= sulfur_ray_intersect_triangles_f32(NULL, rf, rq_rays, tf, rq_tris, hf_ref) ==
+          SULFUR_STATUS_SUCCESS;
+    if (rq_stat == SULFUR_STATUS_SUCCESS) {
+        diag = (sulfur_math_diagnostics){0};
+        ok &= sulfur_math_last_diagnostics(ctx, &diag) == SULFUR_STATUS_SUCCESS &&
+              strcmp(diag.variant, "ray-query-bvh-fp32") == 0 &&
+              diag.queue_submissions == 1U && diag.memory_barriers == 3U;
+        uint32_t multi_hit_rays = 0U;
+        for (uint64_t i = 0U; ok && i < rq_rays; ++i) {
+            if (hf_ref[i].hit_count >= 2U) {
+                ++multi_hit_rays;
+            }
+            if (hf_rq[i].hit_count != hf_ref[i].hit_count ||
+                hf_rq[i].closest_triangle != hf_ref[i].closest_triangle ||
+                !sulfur_math_approx_equal_f32(hf_rq[i].t, hf_ref[i].t, 1.0e-4f, 1.0e-4f) ||
+                !sulfur_math_approx_equal_f32(hf_rq[i].u, hf_ref[i].u, 1.0e-4f, 1.0e-4f) ||
+                !sulfur_math_approx_equal_f32(hf_rq[i].v, hf_ref[i].v, 1.0e-4f, 1.0e-4f)) {
+                fprintf(stderr, "ray_query mismatch i=%llu got(c=%u tri=%u t=%g u=%g v=%g) ref(c=%u tri=%u t=%g u=%g v=%g)\n",
+                        (unsigned long long)i, hf_rq[i].hit_count, hf_rq[i].closest_triangle,
+                        hf_rq[i].t, hf_rq[i].u, hf_rq[i].v,
+                        hf_ref[i].hit_count, hf_ref[i].closest_triangle,
+                        hf_ref[i].t, hf_ref[i].u, hf_ref[i].v);
+                ok = false;
+            }
+        }
+        ok &= multi_hit_rays > 50U;
+    } else if (rq_stat != SULFUR_STATUS_UNSUPPORTED) {
+        ok = false;
+    }
+    /* FP64 must never use ray_query */
+    ok &= sulfur_ray_intersect_triangles_f64(ctx, rd, rq_rays, td, rq_tris, hd_s) ==
+          SULFUR_STATUS_SUCCESS &&
+          sulfur_ray_intersect_triangles_f64(NULL, rd, rq_rays, td, rq_tris, hd_ref) ==
+          SULFUR_STATUS_SUCCESS;
+    diag = (sulfur_math_diagnostics){0};
+    ok &= sulfur_math_last_diagnostics(ctx, &diag) == SULFUR_STATUS_SUCCESS;
+    if (ok && diag.path == SULFUR_MATH_EXECUTION_SCHEDULED) {
+        ok &= strcmp(diag.variant, "compute-ray-tri-fp64") == 0 &&
+              diag.exclusion_reason[0] != '\0';
+    }
+    for (uint64_t i = 0U; ok && i < rq_rays; ++i) {
+        ok &= hd_s[i].hit_count == hd_ref[i].hit_count &&
+              hd_s[i].closest_triangle == hd_ref[i].closest_triangle &&
+              sulfur_math_approx_equal_f64(hd_s[i].t, hd_ref[i].t, 1.0e-9, 1.0e-9);
+    }
+    free(rf); free(tf); free(hf_rq); free(hf_ref);
+    free(rd); free(td); free(hd_s); free(hd_ref);
+    if (!ok) {
+        fprintf(stderr, "ray_query equivalence or FP64 exclusion failed\n");
+        return false;
+    }
+    return true;
+}
+
 int main(void)
 {
     sulfur_math_context *ctx = NULL;
@@ -707,7 +988,8 @@ int main(void)
               test_scheduled_gemm_and_reduction(ctx) &&
               test_scheduled_scientific_modules(ctx) &&
               test_scheduled_convolution_comprehensive(ctx) &&
-              test_gpu_sorting_comprehensive(ctx);
+              test_gpu_sorting_comprehensive(ctx) &&
+              test_assignment_c_residency_and_acceleration(ctx);
     sulfur_math_context_destroy(ctx);
     if (!ok) {
         fputs("Math integration test failed\n", stderr);

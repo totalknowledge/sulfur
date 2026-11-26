@@ -3,6 +3,7 @@
 #include "compute_internal.h"
 
 #include <stdlib.h>
+#include <string.h>
 
 static sulfur_status sulfur_compute_vk_status(VkResult result)
 {
@@ -25,11 +26,36 @@ static double sulfur_compute_duration(double started)
     return started > 0.0 && finished >= started ? finished - started : 0.0;
 }
 
-sulfur_status sulfur_compute_submit(sulfur_compute_pipeline *pipeline,
-                                     const sulfur_compute_dispatch *dispatch,
-                                     sulfur_compute_execution **execution)
+static bool stage_bindings_match(const sulfur_compute_stage *a, const sulfur_compute_stage *b)
 {
-    if (execution == NULL) {
+    if (a->pipeline != b->pipeline || a->dispatch.binding_count != b->dispatch.binding_count) {
+        return false;
+    }
+    const sulfur_compute_program *program = a->pipeline->program;
+    for (uint32_t i = 0U; i < program->binding_count; ++i) {
+        const uint32_t slot = program->bindings[i].binding;
+        const sulfur_compute_buffer_binding *ba = NULL;
+        const sulfur_compute_buffer_binding *bb = NULL;
+        for (uint32_t j = 0U; j < a->dispatch.binding_count; ++j) {
+            if (a->dispatch.bindings[j].binding == slot) {
+                ba = &a->dispatch.bindings[j];
+            }
+            if (b->dispatch.bindings[j].binding == slot) {
+                bb = &b->dispatch.bindings[j];
+            }
+        }
+        if (ba == NULL || bb == NULL || ba->buffer != bb->buffer ||
+            ba->offset != bb->offset || ba->size != bb->size) {
+            return false;
+        }
+    }
+    return true;
+}
+
+sulfur_status sulfur_compute_submit_batch(const sulfur_compute_batch *batch,
+                                          sulfur_compute_execution **execution)
+{
+    if (batch == NULL || execution == NULL || batch->stage_count == 0U || batch->stages == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     *execution = NULL;
@@ -37,29 +63,84 @@ sulfur_status sulfur_compute_submit(sulfur_compute_pipeline *pipeline,
     if (clock_gettime(CLOCK_MONOTONIC, &started_at) != 0) {
         return SULFUR_STATUS_COMPUTE_FAILED;
     }
-    sulfur_status status = sulfur_compute_validate_dispatch(pipeline, dispatch);
-    if (status != SULFUR_STATUS_SUCCESS) {
-        return status;
+
+    sulfur_device *device = NULL;
+    uint32_t total_bindings = 0U;
+    for (uint32_t s = 0U; s < batch->stage_count; ++s) {
+        const sulfur_compute_stage *stage = &batch->stages[s];
+        if ((stage->dependencies & ~SULFUR_COMPUTE_DEPENDENCY_ALL) != 0U) {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        const sulfur_status st = sulfur_compute_validate_dispatch(stage->pipeline, &stage->dispatch);
+        if (st != SULFUR_STATUS_SUCCESS) {
+            return st;
+        }
+        if (device == NULL) {
+            device = stage->pipeline->device;
+        } else if (stage->pipeline->device != device) {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        const uint32_t bcount = stage->pipeline->program->binding_count;
+        if (bcount > UINT32_MAX - total_bindings) {
+            return SULFUR_STATUS_INVALID_RANGE;
+        }
+        total_bindings += bcount;
     }
-    sulfur_device *device = pipeline->device;
     if (device->active_compute != NULL) {
         return SULFUR_STATUS_RESOURCE_BUSY;
     }
+
     const double acquisition_started = sulfur_compute_now();
     sulfur_compute_execution *created = calloc(1U, sizeof(*created));
     if (created == NULL) {
         return SULFUR_STATUS_ALLOCATION_FAILED;
     }
-    created->pipeline = pipeline;
+    created->device = device;
     created->completed = true;
     created->result = SULFUR_STATUS_SUCCESS;
-    ++pipeline->executions;
-    const uint32_t count = pipeline->program->binding_count;
-    created->buffer_count = count;
-    if (count > device->compute_binding_capacity) {
-        sulfur_buffer **buffers = calloc(count, sizeof(*buffers));
-        VkDescriptorBufferInfo *buffer_infos = calloc(count, sizeof(*buffer_infos));
-        VkWriteDescriptorSet *writes = calloc(count, sizeof(*writes));
+    created->stage_count = batch->stage_count;
+    created->measure_stages = batch->measure_stages;
+    created->timestamp_bits = batch->stages[0].pipeline->timestamp_bits;
+    created->timestamp_period = batch->stages[0].pipeline->timestamp_period;
+    created->timing.stage_count = batch->stage_count;
+
+    created->pipelines = calloc(batch->stage_count, sizeof(*created->pipelines));
+    VkDescriptorSet *stage_sets = calloc(batch->stage_count, sizeof(*stage_sets));
+    if (created->pipelines == NULL || stage_sets == NULL) {
+        free(stage_sets);
+        (void)sulfur_compute_execution_destroy(created);
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    if (batch->measure_stages) {
+        created->stage_device_seconds = calloc(batch->stage_count, sizeof(double));
+        if (created->stage_device_seconds == NULL) {
+            free(stage_sets);
+            (void)sulfur_compute_execution_destroy(created);
+            return SULFUR_STATUS_ALLOCATION_FAILED;
+        }
+    }
+
+    for (uint32_t s = 0U; s < batch->stage_count; ++s) {
+        sulfur_compute_pipeline *pipe = batch->stages[s].pipeline;
+        bool seen = false;
+        for (uint32_t i = 0U; i < created->pipeline_count; ++i) {
+            if (created->pipelines[i] == pipe) {
+                seen = true;
+                break;
+            }
+        }
+        if (!seen) {
+            created->pipelines[created->pipeline_count++] = pipe;
+            ++pipe->executions;
+            pipe->descriptor_set_cursor = 0U;
+        }
+    }
+
+    sulfur_status status = SULFUR_STATUS_SUCCESS;
+    if (total_bindings > device->compute_binding_capacity) {
+        sulfur_buffer **buffers = calloc(total_bindings, sizeof(*buffers));
+        VkDescriptorBufferInfo *buffer_infos = calloc(total_bindings, sizeof(*buffer_infos));
+        VkWriteDescriptorSet *writes = calloc(total_bindings, sizeof(*writes));
         if (buffers == NULL || buffer_infos == NULL || writes == NULL) {
             free(buffers);
             free(buffer_infos);
@@ -73,44 +154,74 @@ sulfur_status sulfur_compute_submit(sulfur_compute_pipeline *pipeline,
         device->compute_buffers = buffers;
         device->compute_buffer_infos = buffer_infos;
         device->compute_writes = writes;
-        device->compute_binding_capacity = count;
+        device->compute_binding_capacity = total_bindings;
     }
     created->buffers = device->compute_buffers;
-    created->timing.resource_acquisition_seconds =
-        sulfur_compute_duration(acquisition_started);
+    created->timing.resource_acquisition_seconds = sulfur_compute_duration(acquisition_started);
+
     const double descriptor_started = sulfur_compute_now();
-    if (count != 0U) {
-        if (pipeline->submissions != 0U) {
+    uint32_t write_count = 0U;
+    uint32_t buf_cursor = 0U;
+    for (uint32_t s = 0U; s < batch->stage_count; ++s) {
+        const sulfur_compute_stage *stage = &batch->stages[s];
+        sulfur_compute_pipeline *pipe = stage->pipeline;
+        const uint32_t count = pipe->program->binding_count;
+        if (count == 0U) {
+            continue;
+        }
+        VkDescriptorSet reused_in_batch = VK_NULL_HANDLE;
+        for (uint32_t prev = 0U; prev < s; ++prev) {
+            if (stage_sets[prev] != VK_NULL_HANDLE &&
+                stage_bindings_match(&batch->stages[prev], stage)) {
+                reused_in_batch = stage_sets[prev];
+                break;
+            }
+        }
+        if (reused_in_batch != VK_NULL_HANDLE) {
+            stage_sets[s] = reused_in_batch;
+            ++device->compute_descriptor_set_reuses;
+            continue;
+        }
+        bool reused = false;
+        status = sulfur_compute_pipeline_acquire_set(pipe, &stage_sets[s], &reused);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            goto failure;
+        }
+        if (reused) {
             ++device->compute_descriptor_set_reuses;
         }
         for (uint32_t i = 0U; i < count; ++i) {
-            const sulfur_compute_binding_desc *expected = &pipeline->program->bindings[i];
+            const sulfur_compute_binding_desc *expected = &pipe->program->bindings[i];
             const sulfur_compute_buffer_binding *actual = NULL;
             for (uint32_t j = 0U; j < count; ++j) {
-                if (dispatch->bindings[j].binding == expected->binding) {
-                    actual = &dispatch->bindings[j];
+                if (stage->dispatch.bindings[j].binding == expected->binding) {
+                    actual = &stage->dispatch.bindings[j];
                     break;
                 }
             }
             sulfur_buffer *buffer = actual->buffer;
-            created->buffers[i] = buffer;
+            created->buffers[buf_cursor++] = buffer;
+            created->buffer_count = buf_cursor;
             ++buffer->compute_references;
-            device->compute_buffer_infos[i] = (VkDescriptorBufferInfo){
+            device->compute_buffer_infos[write_count] = (VkDescriptorBufferInfo){
                 .buffer = buffer->handle,
                 .offset = actual->offset,
                 .range = actual->size,
             };
-            device->compute_writes[i] = (VkWriteDescriptorSet){
+            device->compute_writes[write_count] = (VkWriteDescriptorSet){
                 .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-                .dstSet = pipeline->descriptor_set,
+                .dstSet = stage_sets[s],
                 .dstBinding = expected->binding,
                 .descriptorCount = 1U,
                 .descriptorType = expected->kind == SULFUR_COMPUTE_UNIFORM_BUFFER
                     ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-                .pBufferInfo = &device->compute_buffer_infos[i],
+                .pBufferInfo = &device->compute_buffer_infos[write_count],
             };
+            ++write_count;
         }
-        vkUpdateDescriptorSets(device->logical, count, device->compute_writes, 0U, NULL);
+    }
+    if (write_count != 0U) {
+        vkUpdateDescriptorSets(device->logical, write_count, device->compute_writes, 0U, NULL);
     }
     created->timing.descriptor_seconds = sulfur_compute_duration(descriptor_started);
 
@@ -149,18 +260,31 @@ sulfur_status sulfur_compute_submit(sulfur_compute_pipeline *pipeline,
     } else {
         ++device->compute_fence_reuses;
     }
-    if (pipeline->timestamp_bits != 0U && device->compute_query_pool == VK_NULL_HANDLE) {
-        const VkQueryPoolCreateInfo query_info = {
-            .sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO,
-            .queryType = VK_QUERY_TYPE_TIMESTAMP,
-            .queryCount = 2U,
-        };
-        if (vkCreateQueryPool(device->logical, &query_info, NULL,
-                              &device->compute_query_pool) == VK_SUCCESS) {
-            ++device->compute_query_pool_creations;
+    const uint32_t needed_queries = batch->measure_stages ? (2U * batch->stage_count) : 2U;
+    if (created->timestamp_bits != 0U) {
+        if (device->compute_query_pool == VK_NULL_HANDLE ||
+            device->compute_query_capacity < needed_queries) {
+            if (device->compute_query_pool != VK_NULL_HANDLE) {
+                vkDestroyQueryPool(device->logical, device->compute_query_pool, NULL);
+                device->compute_query_pool = VK_NULL_HANDLE;
+                device->compute_query_capacity = 0U;
+            }
+            const VkQueryPoolCreateInfo query_info = {
+                .sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO,
+                .queryType = VK_QUERY_TYPE_TIMESTAMP,
+                .queryCount = needed_queries,
+            };
+            if (vkCreateQueryPool(device->logical, &query_info, NULL,
+                                  &device->compute_query_pool) == VK_SUCCESS) {
+                device->compute_query_capacity = needed_queries;
+                ++device->compute_query_pool_creations;
+            }
+        } else {
+            ++device->compute_query_pool_reuses;
         }
-    } else if (device->compute_query_pool != VK_NULL_HANDLE) {
-        ++device->compute_query_pool_reuses;
+        if (device->compute_query_pool != VK_NULL_HANDLE) {
+            created->query_count = needed_queries;
+        }
     }
     created->timing.resource_acquisition_seconds += sulfur_compute_duration(resource_started);
 
@@ -182,26 +306,81 @@ sulfur_status sulfur_compute_submit(sulfur_compute_pipeline *pipeline,
     vkCmdPipelineBarrier(device->compute_command_buffer, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
                          VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0U, 1U, &before,
                          0U, NULL, 0U, NULL);
-    if (device->compute_query_pool != VK_NULL_HANDLE) {
-        vkCmdResetQueryPool(device->compute_command_buffer, device->compute_query_pool, 0U, 2U);
-        vkCmdWriteTimestamp(device->compute_command_buffer, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                            device->compute_query_pool, 0U);
+    if (created->query_count != 0U) {
+        vkCmdResetQueryPool(device->compute_command_buffer, device->compute_query_pool,
+                            0U, created->query_count);
+        if (!batch->measure_stages) {
+            vkCmdWriteTimestamp(device->compute_command_buffer,
+                                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                                device->compute_query_pool, 0U);
+        }
     }
-    vkCmdBindPipeline(device->compute_command_buffer, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline->handle);
-    if (count != 0U) {
-        vkCmdBindDescriptorSets(device->compute_command_buffer, VK_PIPELINE_BIND_POINT_COMPUTE,
-                                pipeline->layout, 0U, 1U, &pipeline->descriptor_set,
-                                0U, NULL);
+
+    VkPipeline bound_pipeline = VK_NULL_HANDLE;
+    uint32_t barrier_count = 0U;
+    for (uint32_t s = 0U; s < batch->stage_count; ++s) {
+        const sulfur_compute_stage *stage = &batch->stages[s];
+        sulfur_compute_pipeline *pipe = stage->pipeline;
+        if (s > 0U && stage->dependencies != SULFUR_COMPUTE_DEPENDENCY_NONE) {
+            VkAccessFlags src_access = 0U;
+            VkAccessFlags dst_access = 0U;
+            if ((stage->dependencies & SULFUR_COMPUTE_DEPENDENCY_READ_AFTER_WRITE) != 0U) {
+                src_access |= VK_ACCESS_SHADER_WRITE_BIT;
+                dst_access |= VK_ACCESS_SHADER_READ_BIT;
+            }
+            if ((stage->dependencies & SULFUR_COMPUTE_DEPENDENCY_WRITE_AFTER_WRITE) != 0U) {
+                src_access |= VK_ACCESS_SHADER_WRITE_BIT;
+                dst_access |= VK_ACCESS_SHADER_WRITE_BIT;
+            }
+            const bool need_mem_barrier = src_access != 0U || dst_access != 0U;
+            const VkMemoryBarrier dep_barrier = {
+                .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+                .srcAccessMask = src_access,
+                .dstAccessMask = dst_access,
+            };
+            vkCmdPipelineBarrier(device->compute_command_buffer,
+                                 VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                                 VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                                 0U,
+                                 need_mem_barrier ? 1U : 0U,
+                                 need_mem_barrier ? &dep_barrier : NULL,
+                                 0U, NULL, 0U, NULL);
+            ++barrier_count;
+        }
+        if (created->query_count != 0U && batch->measure_stages) {
+            vkCmdWriteTimestamp(device->compute_command_buffer,
+                                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                                device->compute_query_pool, 2U * s);
+        }
+        if (pipe->handle != bound_pipeline) {
+            vkCmdBindPipeline(device->compute_command_buffer, VK_PIPELINE_BIND_POINT_COMPUTE,
+                              pipe->handle);
+            bound_pipeline = pipe->handle;
+        }
+        if (stage_sets[s] != VK_NULL_HANDLE) {
+            vkCmdBindDescriptorSets(device->compute_command_buffer, VK_PIPELINE_BIND_POINT_COMPUTE,
+                                    pipe->layout, 0U, 1U, &stage_sets[s], 0U, NULL);
+        }
+        if (stage->dispatch.push_constant_size != 0U) {
+            vkCmdPushConstants(device->compute_command_buffer, pipe->layout,
+                               VK_SHADER_STAGE_COMPUTE_BIT, 0U,
+                               stage->dispatch.push_constant_size, stage->dispatch.push_constants);
+        }
+        vkCmdDispatch(device->compute_command_buffer,
+                      stage->dispatch.workgroups[0],
+                      stage->dispatch.workgroups[1],
+                      stage->dispatch.workgroups[2]);
+        if (created->query_count != 0U && batch->measure_stages) {
+            vkCmdWriteTimestamp(device->compute_command_buffer,
+                                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                                device->compute_query_pool, 2U * s + 1U);
+        }
     }
-    if (dispatch->push_constant_size != 0U) {
-        vkCmdPushConstants(device->compute_command_buffer, pipeline->layout,
-                           VK_SHADER_STAGE_COMPUTE_BIT, 0U,
-                           dispatch->push_constant_size, dispatch->push_constants);
-    }
-    vkCmdDispatch(device->compute_command_buffer, dispatch->workgroups[0],
-                  dispatch->workgroups[1], dispatch->workgroups[2]);
-    if (device->compute_query_pool != VK_NULL_HANDLE) {
-        vkCmdWriteTimestamp(device->compute_command_buffer, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+    created->timing.barrier_count = barrier_count;
+
+    if (created->query_count != 0U && !batch->measure_stages) {
+        vkCmdWriteTimestamp(device->compute_command_buffer,
+                            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                             device->compute_query_pool, 1U);
     }
     const VkMemoryBarrier after = {
@@ -246,19 +425,43 @@ sulfur_status sulfur_compute_submit(sulfur_compute_pipeline *pipeline,
     created->completed = false;
     device->active_compute = created;
     ++device->compute_submissions;
-    ++pipeline->submissions;
+    for (uint32_t i = 0U; i < created->pipeline_count; ++i) {
+        ++created->pipelines[i]->submissions;
+    }
     struct timespec prepared_at;
     if (clock_gettime(CLOCK_MONOTONIC, &prepared_at) == 0) {
         created->timing.preparation_seconds =
             (double)(prepared_at.tv_sec - started_at.tv_sec) +
             (double)(prepared_at.tv_nsec - started_at.tv_nsec) / 1.0e9;
     }
+    free(stage_sets);
     *execution = created;
     return SULFUR_STATUS_SUCCESS;
 
 failure:
+    free(stage_sets);
     (void)sulfur_compute_execution_destroy(created);
     return status;
+}
+
+sulfur_status sulfur_compute_submit(sulfur_compute_pipeline *pipeline,
+                                     const sulfur_compute_dispatch *dispatch,
+                                     sulfur_compute_execution **execution)
+{
+    if (pipeline == NULL || dispatch == NULL || execution == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    const sulfur_compute_stage stage = {
+        .pipeline = pipeline,
+        .dispatch = *dispatch,
+        .dependencies = SULFUR_COMPUTE_DEPENDENCY_NONE,
+    };
+    const sulfur_compute_batch batch = {
+        .stages = &stage,
+        .stage_count = 1U,
+        .measure_stages = false,
+    };
+    return sulfur_compute_submit_batch(&batch, execution);
 }
 
 sulfur_status sulfur_compute_wait(sulfur_compute_execution *execution,
@@ -268,7 +471,7 @@ sulfur_status sulfur_compute_wait(sulfur_compute_execution *execution,
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     if (!execution->completed) {
-        sulfur_device *device = execution->pipeline->device;
+        sulfur_device *device = execution->device;
         const double wait_started = sulfur_compute_now();
         VkResult result = vkWaitForFences(device->logical, 1U, &device->compute_fence,
                                           VK_TRUE, UINT64_MAX);
@@ -285,19 +488,35 @@ sulfur_status sulfur_compute_wait(sulfur_compute_execution *execution,
             execution->result = SULFUR_STATUS_COMPUTE_FAILED;
         }
         if (execution->result == SULFUR_STATUS_SUCCESS &&
+            execution->query_count != 0U &&
             device->compute_query_pool != VK_NULL_HANDLE) {
             const double timestamp_started = sulfur_compute_now();
-            uint64_t timestamps[2] = {0};
-            result = vkGetQueryPoolResults(device->logical, device->compute_query_pool, 0U, 2U,
-                                           sizeof(timestamps), timestamps, sizeof(uint64_t),
-                                           VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT);
-            if (result == VK_SUCCESS) {
-                execution->timing.device_seconds = sulfur_compute_timestamp_seconds(
-                    timestamps[0], timestamps[1], execution->pipeline->timestamp_bits,
-                    execution->pipeline->timestamp_period);
-                execution->timing.device_time_available = true;
-            } else if (result == VK_ERROR_DEVICE_LOST) {
-                execution->result = SULFUR_STATUS_DEVICE_LOST;
+            uint64_t stack_ts[2] = {0};
+            uint64_t *timestamps = execution->query_count <= 2U
+                ? stack_ts : calloc(execution->query_count, sizeof(uint64_t));
+            if (timestamps != NULL) {
+                result = vkGetQueryPoolResults(
+                    device->logical, device->compute_query_pool, 0U, execution->query_count,
+                    (size_t)execution->query_count * sizeof(uint64_t), timestamps,
+                    sizeof(uint64_t), VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT);
+                if (result == VK_SUCCESS) {
+                    execution->timing.device_seconds = sulfur_compute_timestamp_seconds(
+                        timestamps[0], timestamps[execution->query_count - 1U],
+                        execution->timestamp_bits, execution->timestamp_period);
+                    execution->timing.device_time_available = true;
+                    if (execution->measure_stages && execution->stage_device_seconds != NULL) {
+                        for (uint32_t s = 0U; s < execution->stage_count; ++s) {
+                            execution->stage_device_seconds[s] = sulfur_compute_timestamp_seconds(
+                                timestamps[2U * s], timestamps[2U * s + 1U],
+                                execution->timestamp_bits, execution->timestamp_period);
+                        }
+                    }
+                } else if (result == VK_ERROR_DEVICE_LOST) {
+                    execution->result = SULFUR_STATUS_DEVICE_LOST;
+                }
+                if (timestamps != stack_ts) {
+                    free(timestamps);
+                }
             }
             execution->timing.timestamp_read_seconds =
                 sulfur_compute_duration(timestamp_started);
@@ -313,7 +532,18 @@ sulfur_status sulfur_compute_wait(sulfur_compute_execution *execution,
         execution->buffers = NULL;
     }
     if (timing != NULL) {
+        double *caller_stages = timing->stage_device_seconds;
+        const uint32_t caller_cap = timing->stage_device_capacity;
         *timing = execution->timing;
+        timing->stage_device_seconds = caller_stages;
+        timing->stage_device_capacity = caller_cap;
+        if (caller_stages != NULL && execution->measure_stages &&
+            execution->stage_device_seconds != NULL &&
+            execution->timing.device_time_available) {
+            const uint32_t n = execution->stage_count < caller_cap
+                ? execution->stage_count : caller_cap;
+            memcpy(caller_stages, execution->stage_device_seconds, (size_t)n * sizeof(double));
+        }
     }
     return execution->result;
 }
@@ -330,21 +560,26 @@ sulfur_status sulfur_compute_execution_destroy(sulfur_compute_execution *executi
             execution->buffers[i] = NULL;
         }
     }
-    --execution->pipeline->executions;
+    for (uint32_t i = 0U; i < execution->pipeline_count; ++i) {
+        if (execution->pipelines[i] != NULL) {
+            --execution->pipelines[i]->executions;
+        }
+    }
+    free(execution->pipelines);
+    free(execution->stage_device_seconds);
     free(execution);
     return status;
 }
 
-sulfur_status sulfur_compute_execute(sulfur_compute_pipeline *pipeline,
-                                      const sulfur_compute_dispatch *dispatch,
-                                      sulfur_compute_timing *timing)
+sulfur_status sulfur_compute_execute_batch(const sulfur_compute_batch *batch,
+                                           sulfur_compute_timing *timing)
 {
     struct timespec started_at;
     if (clock_gettime(CLOCK_MONOTONIC, &started_at) != 0) {
         return SULFUR_STATUS_COMPUTE_FAILED;
     }
     sulfur_compute_execution *execution = NULL;
-    sulfur_status status = sulfur_compute_submit(pipeline, dispatch, &execution);
+    sulfur_status status = sulfur_compute_submit_batch(batch, &execution);
     if (status != SULFUR_STATUS_SUCCESS) {
         return status;
     }
@@ -361,6 +596,26 @@ sulfur_status sulfur_compute_execute(sulfur_compute_pipeline *pipeline,
         }
     }
     return status != SULFUR_STATUS_SUCCESS ? status : cleanup;
+}
+
+sulfur_status sulfur_compute_execute(sulfur_compute_pipeline *pipeline,
+                                      const sulfur_compute_dispatch *dispatch,
+                                      sulfur_compute_timing *timing)
+{
+    if (pipeline == NULL || dispatch == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    const sulfur_compute_stage stage = {
+        .pipeline = pipeline,
+        .dispatch = *dispatch,
+        .dependencies = SULFUR_COMPUTE_DEPENDENCY_NONE,
+    };
+    const sulfur_compute_batch batch = {
+        .stages = &stage,
+        .stage_count = 1U,
+        .measure_stages = false,
+    };
+    return sulfur_compute_execute_batch(&batch, timing);
 }
 
 sulfur_status sulfur_compute_device_stats(const sulfur_device *device,

@@ -290,50 +290,61 @@ bool sulfur_bench_execute_steps(const sulfur_bench_step *steps, uint32_t step_co
     if (steps == NULL || step_count == 0U) {
         return false;
     }
-    double total_host = 0.0;
-    double total_dev = 0.0;
-    bool dev_ok = true;
+    sulfur_compute_stage *stages = calloc(step_count, sizeof(*stages));
+    sulfur_compute_buffer_binding (*binds)[8] = calloc(step_count, sizeof(*binds));
+    if (stages == NULL || binds == NULL) {
+        free(stages);
+        free(binds);
+        return false;
+    }
     for (uint32_t s = 0U; s < step_count; ++s) {
         const sulfur_bench_step *step = &steps[s];
         if (step->pipe == NULL || step->pipe->pipeline == NULL || step->buffer_count > 8U) {
+            free(stages);
+            free(binds);
             return false;
         }
-        sulfur_compute_buffer_binding binds[8];
         for (uint32_t i = 0U; i < step->buffer_count; ++i) {
-            binds[i] = (sulfur_compute_buffer_binding){
+            binds[s][i] = (sulfur_compute_buffer_binding){
                 .binding = i,
                 .buffer = step->buffers[i],
                 .offset = 0U,
                 .size = step->sizes[i],
             };
         }
-        const sulfur_compute_dispatch dispatch = {
-            .bindings = binds,
-            .binding_count = step->buffer_count,
-            .push_constants = step->push_constants,
-            .push_constant_size = step->push_constant_size,
-            .workgroups = {step->workgroups[0], step->workgroups[1], step->workgroups[2]},
+        stages[s] = (sulfur_compute_stage){
+            .pipeline = step->pipe->pipeline,
+            .dispatch = {
+                .bindings = binds[s],
+                .binding_count = step->buffer_count,
+                .push_constants = step->push_constants,
+                .push_constant_size = step->push_constant_size,
+                .workgroups = {step->workgroups[0], step->workgroups[1], step->workgroups[2]},
+            },
+            .dependencies = s == 0U ? SULFUR_COMPUTE_DEPENDENCY_NONE
+                                    : SULFUR_COMPUTE_DEPENDENCY_ALL,
         };
-        sulfur_compute_timing timing = {0};
-        if (sulfur_compute_execute(step->pipe->pipeline, &dispatch, &timing) !=
-            SULFUR_STATUS_SUCCESS) {
-            return false;
-        }
-        total_host += timing.complete_host_seconds;
-        if (timing.device_time_available) {
-            total_dev += timing.device_seconds;
-        } else {
-            dev_ok = false;
-        }
+    }
+    const sulfur_compute_batch batch = {
+        .stages = stages,
+        .stage_count = step_count,
+        .measure_stages = false,
+    };
+    sulfur_compute_timing timing = {0};
+    const sulfur_status st = sulfur_compute_execute_batch(&batch, &timing);
+    free(stages);
+    free(binds);
+    if (st != SULFUR_STATUS_SUCCESS) {
+        return false;
     }
     if (host_s != NULL) {
-        *host_s += total_host;
+        *host_s += timing.complete_host_seconds;
     }
-    if (device_s != NULL && dev_ok) {
-        *device_s += total_dev;
+    if (device_s != NULL && timing.device_time_available) {
+        *device_s += timing.device_seconds;
     }
     if (device_time_valid != NULL) {
-        *device_time_valid = dev_ok;
+        *device_time_valid = timing.device_time_available;
     }
     return true;
 }

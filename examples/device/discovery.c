@@ -24,6 +24,30 @@ static const char *yes_or_no(bool value)
     return value ? "Yes" : "No";
 }
 
+static const char *coop_type_name(sulfur_coop_matrix_type type)
+{
+    switch (type) {
+    case SULFUR_COOP_TYPE_F16:
+        return "f16";
+    case SULFUR_COOP_TYPE_F32:
+        return "f32";
+    case SULFUR_COOP_TYPE_F64:
+        return "f64";
+    case SULFUR_COOP_TYPE_BF16:
+        return "bf16";
+    case SULFUR_COOP_TYPE_S8:
+        return "s8";
+    case SULFUR_COOP_TYPE_U8:
+        return "u8";
+    case SULFUR_COOP_TYPE_S32:
+        return "s32";
+    case SULFUR_COOP_TYPE_U32:
+        return "u32";
+    default:
+        return "other";
+    }
+}
+
 int main(void)
 {
     sulfur_device_context *context = NULL;
@@ -127,6 +151,34 @@ int main(void)
         printf("  Subgroup arithmetic: %s\n", yes_or_no(device.capabilities.subgroup_arithmetic));
         printf("  Subgroup ballot: %s\n", yes_or_no(device.capabilities.subgroup_ballot));
         printf("  Subgroup vote: %s\n", yes_or_no(device.capabilities.subgroup_vote));
+        printf("  Subgroup shuffle: %s\n", yes_or_no(device.capabilities.subgroup_shuffle));
+        printf("  Subgroup compute: %s (size=%u, range=%u..%u, control=%s)\n",
+               yes_or_no(device.capabilities.subgroup_compute),
+               device.specialized.subgroup_size,
+               device.specialized.min_subgroup_size,
+               device.specialized.max_subgroup_size,
+               yes_or_no(device.specialized.subgroup_size_control));
+        printf("  Cooperative matrix: %s (ext=%s, modes=%u)\n",
+               yes_or_no(device.capabilities.cooperative_matrix),
+               yes_or_no(device.specialized.has_coop_matrix_ext),
+               device.specialized.coop_matrix_mode_count);
+        for (uint32_t m = 0U; m < device.specialized.coop_matrix_mode_count; ++m) {
+            const sulfur_coop_matrix_mode *cm = &device.specialized.coop_matrix_modes[m];
+            printf("    mode %u: %ux%ux%u %s x %s + %s -> %s (sat=%s, subgroup=%s)\n",
+                   m, cm->m, cm->n, cm->k,
+                   coop_type_name(cm->a_type), coop_type_name(cm->b_type),
+                   coop_type_name(cm->c_type), coop_type_name(cm->result_type),
+                   yes_or_no(cm->saturating_accumulation),
+                   yes_or_no(cm->subgroup_scope));
+        }
+        printf("  Ray query: %s (rq_ext=%s, as_ext=%s, bda=%s)\n",
+               yes_or_no(device.capabilities.ray_query),
+               yes_or_no(device.specialized.has_ray_query_ext),
+               yes_or_no(device.specialized.has_acceleration_structure_ext),
+               yes_or_no(device.specialized.has_buffer_device_address_ext));
+        printf("  Integer dot product: %s (ext=%s)\n",
+               yes_or_no(device.capabilities.integer_dot_product),
+               yes_or_no(device.specialized.has_integer_dot_product_ext));
 
         puts("\nComputational Limits:");
         printf("  Maximum workgroup count: %u x %u x %u\n",

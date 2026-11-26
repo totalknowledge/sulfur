@@ -111,6 +111,80 @@ _MATH_SHADER_EMBEDS.append(":math_bitonic_block_u32_embed")
     for suffix, key64 in [("u32", "0"), ("u64", "1")]
 ]
 
+_SUBGROUP_SHADERS = [
+    ("reduce_op", "src/math/reduction/reduce_op"),
+    ("reduce_dot", "src/math/reduction/reduce_dot"),
+    ("integrate_midpoint", "src/math/reduction/integrate_midpoint"),
+]
+
+[
+    [
+        genrule(
+            name = "math_%s_sg_%s_spv" % (name, suffix),
+            srcs = [path + ".comp"],
+            outs = ["%s_sg_%s.spv" % (path, suffix)],
+            tools = [
+                "@vulkan_sdk_tools//:bin/glslc",
+                "@vulkan_sdk_tools//:bin/spirv-val",
+            ],
+            cmd = "$(location @vulkan_sdk_tools//:bin/glslc) --target-env=vulkan1.1 -fshader-stage=compute -DSUBGROUP=1 -DFP64=%s $(location %s.comp) -o $@ && $(location @vulkan_sdk_tools//:bin/spirv-val) --target-env vulkan1.1 $@" % (fp64, path),
+        ),
+        genrule(
+            name = "math_%s_sg_%s_embed" % (name, suffix),
+            srcs = [":math_%s_sg_%s_spv" % (name, suffix)],
+            outs = ["%s_sg_%s.inc" % (path, suffix)],
+            cmd = "xxd -i -n sulfur_math_%s_sg_%s_spirv $(location :math_%s_sg_%s_spv) | sed -e 's/^unsigned char/static const unsigned char/' -e '/^unsigned int /d' > $@" % (name, suffix, name, suffix),
+        ),
+        _MATH_SHADER_EMBEDS.append(":math_%s_sg_%s_embed" % (name, suffix)),
+    ]
+    for name, path in _SUBGROUP_SHADERS
+    for suffix, fp64 in [("fp32", "0"), ("fp64", "1")]
+]
+
+[
+    [
+        genrule(
+            name = "math_%s_sg_%s_spv" % (name, suffix),
+            srcs = ["src/math/sort/bitonic_block.comp"],
+            outs = ["src/math/sort/%s_sg_%s.spv" % (name, suffix)],
+            tools = [
+                "@vulkan_sdk_tools//:bin/glslc",
+                "@vulkan_sdk_tools//:bin/spirv-val",
+            ],
+            cmd = "$(location @vulkan_sdk_tools//:bin/glslc) --target-env=vulkan1.1 -fshader-stage=compute -DRADIX=1 -DSUBGROUP=1 -DRADIX_BITS=%s -DKEY64=%s $(location src/math/sort/bitonic_block.comp) -o $@ && $(location @vulkan_sdk_tools//:bin/spirv-val) --target-env vulkan1.1 $@" % (bits, key64),
+        ),
+        genrule(
+            name = "math_%s_sg_%s_embed" % (name, suffix),
+            srcs = [":math_%s_sg_%s_spv" % (name, suffix)],
+            outs = ["src/math/sort/%s_sg_%s.inc" % (name, suffix)],
+            cmd = "xxd -i -n sulfur_math_%s_sg_%s_spirv $(location :math_%s_sg_%s_spv) | sed -e 's/^unsigned char/static const unsigned char/' -e '/^unsigned int /d' > $@" % (name, suffix, name, suffix),
+        ),
+        _MATH_SHADER_EMBEDS.append(":math_%s_sg_%s_embed" % (name, suffix)),
+    ]
+    for name, bits in [("radix", "8"), ("radix4", "4")]
+    for suffix, key64 in [("u32", "0"), ("u64", "1")]
+]
+
+genrule(
+    name = "math_ray_query_fp32_spv",
+    srcs = ["src/math/geometry/ray_triangle.comp"],
+    outs = ["src/math/geometry/ray_query_fp32.spv"],
+    tools = [
+        "@vulkan_sdk_tools//:bin/glslc",
+        "@vulkan_sdk_tools//:bin/spirv-val",
+    ],
+    cmd = "$(location @vulkan_sdk_tools//:bin/glslc) --target-env=vulkan1.2 -fshader-stage=compute -DRAY_QUERY=1 $(location src/math/geometry/ray_triangle.comp) -o $@ && $(location @vulkan_sdk_tools//:bin/spirv-val) --target-env vulkan1.2 $@",
+)
+
+genrule(
+    name = "math_ray_query_fp32_embed",
+    srcs = [":math_ray_query_fp32_spv"],
+    outs = ["src/math/geometry/ray_query_fp32.inc"],
+    cmd = "xxd -i -n sulfur_math_ray_query_fp32_spirv $(location :math_ray_query_fp32_spv) | sed -e 's/^unsigned char/static const unsigned char/' -e '/^unsigned int /d' > $@",
+)
+
+_MATH_SHADER_EMBEDS.append(":math_ray_query_fp32_embed")
+
 cc_library(
     name = "sulfur",
     srcs = [

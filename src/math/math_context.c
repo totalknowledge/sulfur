@@ -101,11 +101,12 @@ void sulfur_math_context_destroy(sulfur_math_context *context)
     sulfur_buffer_destroy(context->sort_upload_staging);
     sulfur_buffer_destroy(context->sort_readback_staging);
     sulfur_buffer_destroy(context->sort_flag_buffer);
-    for (size_t i = 0U; i < 4U; ++i) {
+    for (size_t i = 0U; i < 8U; ++i) {
         if (context->sort_pipelines[i] != NULL) {
             (void)sulfur_compute_pipeline_destroy(context->sort_pipelines[i]);
         }
     }
+    sulfur_ray_query_cache_destroy(context);
     sulfur_scheduler_destroy(context->scheduler);
     context->scheduler = NULL;
     for (size_t i = 0U; i < SULFUR_MATH_PROG_COUNT; ++i) {
@@ -255,6 +256,9 @@ sulfur_status sulfur_math_execute_scheduled(sulfur_math_context *context,
         .partitions = result.partitions,
         .scheduled_stages = 1U,
         .worker_creations = result.worker_creations,
+        .queue_submissions = result.partitions,
+        .dispatches = result.partitions,
+        .upload_bytes = transfer_bytes,
     };
     for (size_t i = 0U; i < result.device_result_count; ++i) {
         const sulfur_scheduler_device_result *device = &result.devices[i];
@@ -278,6 +282,10 @@ sulfur_status sulfur_math_execute_scheduled(sulfur_math_context *context,
         aggregate->readback_seconds += stage.readback_seconds;
         aggregate->partitions += stage.partitions;
         aggregate->scheduled_stages += 1U;
+        aggregate->queue_submissions += stage.queue_submissions;
+        aggregate->dispatches += stage.dispatches;
+        aggregate->upload_bytes += stage.upload_bytes;
+        aggregate->readback_bytes += stage.readback_bytes;
         aggregate->buffer_allocations += stage.buffer_allocations;
         aggregate->buffer_reuses += stage.buffer_reuses;
         aggregate->worker_creations += stage.worker_creations;

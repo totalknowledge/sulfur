@@ -39,8 +39,11 @@ struct raw_vk_pipeline {
     VkPipelineLayout layout;
     VkShaderModule shader;
     VkPipeline pipeline;
-    VkDescriptorPool desc_pool;
-    VkDescriptorSet desc_set;
+    VkDescriptorPool *desc_pools;
+    uint32_t pool_count;
+    VkDescriptorSet *desc_sets;
+    uint32_t desc_cap;
+    uint32_t desc_used;
     uint32_t binding_count;
     uint32_t push_constant_size;
 };
@@ -566,6 +569,56 @@ bool raw_vk_readback(raw_vk_context *ctx, raw_vk_buffer *src, void *dst, uint64_
     return ok;
 }
 
+static bool raw_vk_pipeline_grow_sets(raw_vk_context *ctx, raw_vk_pipeline *pipe, uint32_t add)
+{
+    const VkDescriptorPoolSize psize = {
+        .type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+        .descriptorCount = pipe->binding_count * add,
+    };
+    const VkDescriptorPoolCreateInfo dpinfo = {
+        .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
+        .maxSets = add,
+        .poolSizeCount = 1U,
+        .pPoolSizes = &psize,
+    };
+    VkDescriptorPool pool = VK_NULL_HANDLE;
+    if (vkCreateDescriptorPool(ctx->device, &dpinfo, NULL, &pool) != VK_SUCCESS) {
+        return false;
+    }
+    VkDescriptorPool *new_pools = realloc(pipe->desc_pools,
+                                          (size_t)(pipe->pool_count + 1U) * sizeof(*new_pools));
+    VkDescriptorSet *new_sets = realloc(pipe->desc_sets,
+                                        (size_t)(pipe->desc_cap + add) * sizeof(*new_sets));
+    VkDescriptorSetLayout *layouts = malloc((size_t)add * sizeof(*layouts));
+    if (new_pools == NULL || new_sets == NULL || layouts == NULL) {
+        free(layouts);
+        if (new_pools != NULL) pipe->desc_pools = new_pools;
+        if (new_sets != NULL) pipe->desc_sets = new_sets;
+        vkDestroyDescriptorPool(ctx->device, pool, NULL);
+        return false;
+    }
+    pipe->desc_pools = new_pools;
+    pipe->desc_sets = new_sets;
+    pipe->desc_pools[pipe->pool_count++] = pool;
+    for (uint32_t i = 0U; i < add; ++i) {
+        layouts[i] = pipe->set_layout;
+    }
+    const VkDescriptorSetAllocateInfo dainfo = {
+        .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+        .descriptorPool = pool,
+        .descriptorSetCount = add,
+        .pSetLayouts = layouts,
+    };
+    const VkResult res = vkAllocateDescriptorSets(ctx->device, &dainfo,
+                                                  &pipe->desc_sets[pipe->desc_cap]);
+    free(layouts);
+    if (res != VK_SUCCESS) {
+        return false;
+    }
+    pipe->desc_cap += add;
+    return true;
+}
+
 bool raw_vk_pipeline_create(raw_vk_context *ctx, const void *spirv, size_t spirv_size,
                             uint32_t binding_count, uint32_t push_constant_size,
                             raw_vk_pipeline **out)
@@ -651,27 +704,7 @@ bool raw_vk_pipeline_create(raw_vk_context *ctx, const void *spirv, size_t spirv
         return false;
     }
 
-    const VkDescriptorPoolSize psize = {
-        .type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-        .descriptorCount = binding_count * 16U,
-    };
-    const VkDescriptorPoolCreateInfo dpinfo = {
-        .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
-        .maxSets = 16U,
-        .poolSizeCount = 1U,
-        .pPoolSizes = &psize,
-    };
-    if (vkCreateDescriptorPool(ctx->device, &dpinfo, NULL, &pipe->desc_pool) != VK_SUCCESS) {
-        raw_vk_pipeline_destroy(ctx, pipe);
-        return false;
-    }
-    const VkDescriptorSetAllocateInfo dainfo = {
-        .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
-        .descriptorPool = pipe->desc_pool,
-        .descriptorSetCount = 1U,
-        .pSetLayouts = &pipe->set_layout,
-    };
-    if (vkAllocateDescriptorSets(ctx->device, &dainfo, &pipe->desc_set) != VK_SUCCESS) {
+    if (!raw_vk_pipeline_grow_sets(ctx, pipe, 128U)) {
         raw_vk_pipeline_destroy(ctx, pipe);
         return false;
     }
@@ -684,9 +717,13 @@ void raw_vk_pipeline_destroy(raw_vk_context *ctx, raw_vk_pipeline *pipe)
     if (ctx == NULL || pipe == NULL) {
         return;
     }
-    if (pipe->desc_pool != VK_NULL_HANDLE) {
-        vkDestroyDescriptorPool(ctx->device, pipe->desc_pool, NULL);
+    for (uint32_t i = 0U; i < pipe->pool_count; ++i) {
+        if (pipe->desc_pools[i] != VK_NULL_HANDLE) {
+            vkDestroyDescriptorPool(ctx->device, pipe->desc_pools[i], NULL);
+        }
     }
+    free(pipe->desc_pools);
+    free(pipe->desc_sets);
     if (pipe->pipeline != VK_NULL_HANDLE) {
         vkDestroyPipeline(ctx->device, pipe->pipeline, NULL);
     }
@@ -709,18 +746,28 @@ bool raw_vk_execute_steps(raw_vk_context *ctx, const raw_vk_dispatch_step *steps
         return false;
     }
     const double t0 = raw_now();
-    double gpu_total = 0.0;
+    for (uint32_t s = 0U; s < step_count; ++s) {
+        if (steps[s].pipeline == NULL || steps[s].buffer_count != steps[s].pipeline->binding_count ||
+            steps[s].buffer_count > 8U) {
+            return false;
+        }
+        steps[s].pipeline->desc_used = 0U;
+    }
+    VkDescriptorSet *bound_sets = malloc((size_t)step_count * sizeof(*bound_sets));
+    if (bound_sets == NULL) {
+        return false;
+    }
     for (uint32_t s = 0U; s < step_count; ++s) {
         const raw_vk_dispatch_step *step = &steps[s];
         raw_vk_pipeline *pipe = step->pipeline;
-        if (pipe == NULL || step->buffer_count != pipe->binding_count) {
+        if (pipe->desc_used >= pipe->desc_cap && !raw_vk_pipeline_grow_sets(ctx, pipe, 128U)) {
+            free(bound_sets);
             return false;
         }
+        VkDescriptorSet dset = pipe->desc_sets[pipe->desc_used++];
+        bound_sets[s] = dset;
         VkDescriptorBufferInfo b_infos[8];
         VkWriteDescriptorSet writes[8];
-        if (step->buffer_count > 8U) {
-            return false;
-        }
         for (uint32_t i = 0U; i < step->buffer_count; ++i) {
             b_infos[i] = (VkDescriptorBufferInfo){
                 .buffer = step->buffers[i]->buffer,
@@ -729,7 +776,7 @@ bool raw_vk_execute_steps(raw_vk_context *ctx, const raw_vk_dispatch_step *steps
             };
             writes[i] = (VkWriteDescriptorSet){
                 .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-                .dstSet = pipe->desc_set,
+                .dstSet = dset,
                 .dstBinding = i,
                 .descriptorCount = 1U,
                 .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
@@ -737,58 +784,70 @@ bool raw_vk_execute_steps(raw_vk_context *ctx, const raw_vk_dispatch_step *steps
             };
         }
         vkUpdateDescriptorSets(ctx->device, step->buffer_count, writes, 0U, NULL);
+    }
 
-        const VkCommandBufferBeginInfo binfo = {
-            .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
-            .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
-        };
-        if (vkResetCommandBuffer(ctx->cmd, 0U) != VK_SUCCESS ||
-            vkBeginCommandBuffer(ctx->cmd, &binfo) != VK_SUCCESS) {
-            return false;
-        }
-        if (ctx->query_pool != VK_NULL_HANDLE) {
-            vkCmdResetQueryPool(ctx->cmd, ctx->query_pool, 0U, 2U);
-            vkCmdWriteTimestamp(ctx->cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, ctx->query_pool, 0U);
+    const VkCommandBufferBeginInfo binfo = {
+        .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+        .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
+    };
+    if (vkResetCommandBuffer(ctx->cmd, 0U) != VK_SUCCESS ||
+        vkBeginCommandBuffer(ctx->cmd, &binfo) != VK_SUCCESS) {
+        free(bound_sets);
+        return false;
+    }
+    if (ctx->query_pool != VK_NULL_HANDLE) {
+        vkCmdResetQueryPool(ctx->cmd, ctx->query_pool, 0U, 2U);
+        vkCmdWriteTimestamp(ctx->cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, ctx->query_pool, 0U);
+    }
+    const VkMemoryBarrier barrier = {
+        .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+        .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT,
+        .dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
+    };
+    for (uint32_t s = 0U; s < step_count; ++s) {
+        const raw_vk_dispatch_step *step = &steps[s];
+        raw_vk_pipeline *pipe = step->pipeline;
+        if (s > 0U) {
+            vkCmdPipelineBarrier(ctx->cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                                 VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0U,
+                                 1U, &barrier, 0U, NULL, 0U, NULL);
         }
         vkCmdBindPipeline(ctx->cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipe->pipeline);
         vkCmdBindDescriptorSets(ctx->cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipe->layout,
-                                0U, 1U, &pipe->desc_set, 0U, NULL);
+                                0U, 1U, &bound_sets[s], 0U, NULL);
         if (step->push_constant_size > 0U && step->push_constants != NULL) {
             vkCmdPushConstants(ctx->cmd, pipe->layout, VK_SHADER_STAGE_COMPUTE_BIT,
                                0U, step->push_constant_size, step->push_constants);
         }
         vkCmdDispatch(ctx->cmd, step->workgroups[0], step->workgroups[1], step->workgroups[2]);
-        if (ctx->query_pool != VK_NULL_HANDLE) {
-            vkCmdWriteTimestamp(ctx->cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
-                                ctx->query_pool, 1U);
-        }
-        if (vkEndCommandBuffer(ctx->cmd) != VK_SUCCESS) {
-            return false;
-        }
-        vkResetFences(ctx->device, 1U, &ctx->fence);
-        const VkSubmitInfo sinfo = {
-            .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
-            .commandBufferCount = 1U,
-            .pCommandBuffers = &ctx->cmd,
-        };
-        if (vkQueueSubmit(ctx->queue, 1U, &sinfo, ctx->fence) != VK_SUCCESS ||
-            vkWaitForFences(ctx->device, 1U, &ctx->fence, VK_TRUE, UINT64_MAX) != VK_SUCCESS) {
-            return false;
-        }
-        if (ctx->query_pool != VK_NULL_HANDLE) {
-            uint64_t ts[2] = {0, 0};
-            if (vkGetQueryPoolResults(ctx->device, ctx->query_pool, 0U, 2U, sizeof(ts), ts,
-                                      sizeof(uint64_t), VK_QUERY_RESULT_64_BIT |
-                                      VK_QUERY_RESULT_WAIT_BIT) == VK_SUCCESS && ts[1] >= ts[0]) {
-                gpu_total += (double)(ts[1] - ts[0]) * (double)ctx->timestamp_period * 1.0e-9;
-            }
-        }
+    }
+    if (ctx->query_pool != VK_NULL_HANDLE) {
+        vkCmdWriteTimestamp(ctx->cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, ctx->query_pool, 1U);
+    }
+    free(bound_sets);
+    if (vkEndCommandBuffer(ctx->cmd) != VK_SUCCESS) {
+        return false;
+    }
+    vkResetFences(ctx->device, 1U, &ctx->fence);
+    const VkSubmitInfo sinfo = {
+        .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
+        .commandBufferCount = 1U,
+        .pCommandBuffers = &ctx->cmd,
+    };
+    if (vkQueueSubmit(ctx->queue, 1U, &sinfo, ctx->fence) != VK_SUCCESS ||
+        vkWaitForFences(ctx->device, 1U, &ctx->fence, VK_TRUE, UINT64_MAX) != VK_SUCCESS) {
+        return false;
     }
     if (host_s != NULL) {
         *host_s += raw_now() - t0;
     }
     if (device_s != NULL && ctx->query_pool != VK_NULL_HANDLE) {
-        *device_s += gpu_total;
+        uint64_t ts[2] = {0, 0};
+        if (vkGetQueryPoolResults(ctx->device, ctx->query_pool, 0U, 2U, sizeof(ts), ts,
+                                  sizeof(uint64_t), VK_QUERY_RESULT_64_BIT |
+                                  VK_QUERY_RESULT_WAIT_BIT) == VK_SUCCESS && ts[1] >= ts[0]) {
+            *device_s += (double)(ts[1] - ts[0]) * (double)ctx->timestamp_period * 1.0e-9;
+        }
     }
     return true;
 }

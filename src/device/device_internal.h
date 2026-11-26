@@ -30,6 +30,7 @@ struct sulfur_device {
     VkCommandBuffer compute_command_buffer;
     VkFence compute_fence;
     VkQueryPool compute_query_pool;
+    uint32_t compute_query_capacity;
     struct sulfur_buffer **compute_buffers;
     VkDescriptorBufferInfo *compute_buffer_infos;
     VkWriteDescriptorSet *compute_writes;

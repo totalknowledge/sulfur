@@ -604,37 +604,49 @@ static bool sorting_init_backend(void *raw_ctx, bench_backend_id backend, void *
     return true;
 }
 
-static bool run_vk_radix_step(raw_vk_context *vk, raw_vk_pipeline *pipe,
+typedef struct vk_radix_batch {
+    raw_vk_dispatch_step steps[128];
+    raw_vk_buffer *bufs[128][5];
+    radix_push pushes[128];
+    uint32_t count;
+} vk_radix_batch;
+
+static void add_vk_radix_step(vk_radix_batch *b, raw_vk_pipeline *pipe,
                               raw_vk_buffer *b0, raw_vk_buffer *b1, raw_vk_buffer *b2,
                               raw_vk_buffer *b3, raw_vk_buffer *b4,
-                              const radix_push *push, uint32_t wg,
-                              double *host_s, double *dev_s, uint32_t *dispatches)
+                              const radix_push *push, uint32_t wg)
 {
-    raw_vk_buffer *bufs[5] = {b0, b1, b2, b3, b4};
-    const raw_vk_dispatch_step step = {pipe, bufs, 5U, push, sizeof(*push), {wg, 1U, 1U}};
-    if (!raw_vk_execute_steps(vk, &step, 1U, host_s, dev_s)) {
-        return false;
-    }
-    ++(*dispatches);
-    return true;
+    const uint32_t i = b->count++;
+    b->bufs[i][0] = b0; b->bufs[i][1] = b1; b->bufs[i][2] = b2;
+    b->bufs[i][3] = b3; b->bufs[i][4] = b4;
+    b->pushes[i] = *push;
+    b->steps[i] = (raw_vk_dispatch_step){pipe, b->bufs[i], 5U, &b->pushes[i], sizeof(radix_push),
+                                         {wg, 1U, 1U}};
 }
 
-static bool run_sc_radix_step(const sulfur_bench_pipeline *pipe,
+typedef struct sc_radix_batch {
+    sulfur_bench_step steps[128];
+    sulfur_buffer *bufs[128][5];
+    uint64_t sizes[128][5];
+    radix_push pushes[128];
+    uint32_t count;
+} sc_radix_batch;
+
+static void add_sc_radix_step(sc_radix_batch *b, const sulfur_bench_pipeline *pipe,
                               sulfur_buffer *b0, sulfur_buffer *b1, uint64_t data_bytes,
                               sulfur_buffer *b2, uint64_t s2,
                               sulfur_buffer *b3, uint64_t s3,
                               sulfur_buffer *b4, uint64_t s4,
-                              const radix_push *push, uint32_t wg,
-                              double *host_s, double *dev_s, bool *has_dev, uint32_t *dispatches)
+                              const radix_push *push, uint32_t wg)
 {
-    sulfur_buffer *bufs[5] = {b0, b1, b2, b3, b4};
-    const uint64_t sizes[5] = {data_bytes, data_bytes, s2, s3, s4};
-    const sulfur_bench_step step = {pipe, bufs, sizes, 5U, push, sizeof(*push), {wg, 1U, 1U}};
-    if (!sulfur_bench_execute_steps(&step, 1U, host_s, dev_s, has_dev)) {
-        return false;
-    }
-    ++(*dispatches);
-    return true;
+    const uint32_t i = b->count++;
+    b->bufs[i][0] = b0; b->bufs[i][1] = b1; b->bufs[i][2] = b2;
+    b->bufs[i][3] = b3; b->bufs[i][4] = b4;
+    b->sizes[i][0] = data_bytes; b->sizes[i][1] = data_bytes;
+    b->sizes[i][2] = s2; b->sizes[i][3] = s3; b->sizes[i][4] = s4;
+    b->pushes[i] = *push;
+    b->steps[i] = (sulfur_bench_step){pipe, b->bufs[i], b->sizes[i], 5U, &b->pushes[i],
+                                      sizeof(radix_push), {wg, 1U, 1U}};
 }
 
 static bool sorting_run_once(void *raw_ctx, bench_backend_id backend, void *raw_be,
@@ -921,9 +933,7 @@ static bool sorting_run_once(void *raw_ctx, bench_backend_id backend, void *raw_
         }
 #endif
         const uint32_t pass_count = (wide ? 64U : 32U) / be->radix_bits;
-        double hist_h = 0.0, hist_d = 0.0;
-        double pref_h = 0.0, pref_d = 0.0;
-        double scat_h = 0.0, scat_d = 0.0;
+        double comp_h = 0.0, comp_d = 0.0;
         uint32_t dispatches = 0U;
 
         if (backend == BENCH_BACKEND_RAW_VULKAN) {
@@ -940,57 +950,45 @@ static bool sorting_run_once(void *raw_ctx, bench_backend_id backend, void *raw_
             raw_vk_buffer *sc0_b = be->vk_bufs[5];
             raw_vk_buffer *s1_b = be->vk_bufs[6];
             raw_vk_buffer *sc1_b = be->vk_bufs[7];
+            vk_radix_batch batch = {.count = 0U};
 
             for (uint32_t pass = 0U; pass < pass_count; ++pass) {
                 const uint32_t shift = pass * be->radix_bits;
                 const uint32_t in_f = (is_float && pass == 0U) ? 1U : 0U;
                 const uint32_t out_f = (is_float && pass + 1U == pass_count) ? 2U : 0U;
                 const radix_push ph = {(uint32_t)ctx->count, shift, (uint32_t)be->blocks, 0U, in_f, 0U};
-                if (!run_vk_radix_step(be->vk, be->vk_pipe, src_b, dst_b, cnt_b, off_b, s0_b,
-                                       &ph, (uint32_t)be->blocks, &hist_h, &hist_d, &dispatches)) {
-                    snprintf(err, err_size, "radix histogram failed");
-                    return false;
-                }
+                add_vk_radix_step(&batch, be->vk_pipe, src_b, dst_b, cnt_b, off_b, s0_b,
+                                  &ph, (uint32_t)be->blocks);
                 const radix_push ps0 = {(uint32_t)be->hist_elems, 0U, (uint32_t)be->g0, 1U, 0U, 0U};
-                if (!run_vk_radix_step(be->vk, be->vk_pipe, src_b, dst_b, cnt_b, off_b, s0_b,
-                                       &ps0, (uint32_t)be->g0, &pref_h, &pref_d, &dispatches)) {
-                    snprintf(err, err_size, "radix scan0 failed");
-                    return false;
-                }
+                add_vk_radix_step(&batch, be->vk_pipe, src_b, dst_b, cnt_b, off_b, s0_b,
+                                  &ps0, (uint32_t)be->g0);
                 if (be->g0 > 1U) {
                     const radix_push ps1 = {(uint32_t)be->g0, 0U, (uint32_t)be->g1, 1U, 0U, 0U};
-                    if (!run_vk_radix_step(be->vk, be->vk_pipe, src_b, dst_b, s0_b, sc0_b, s1_b,
-                                           &ps1, (uint32_t)be->g1, &pref_h, &pref_d, &dispatches)) {
-                        snprintf(err, err_size, "radix scan1 failed");
-                        return false;
-                    }
+                    add_vk_radix_step(&batch, be->vk_pipe, src_b, dst_b, s0_b, sc0_b, s1_b,
+                                      &ps1, (uint32_t)be->g1);
                     if (be->g1 > 1U) {
                         const radix_push ps2 = {(uint32_t)be->g1, 0U, 1U, 1U, 0U, 0U};
                         const radix_push pa1 = {(uint32_t)be->g0, 0U, (uint32_t)be->g1, 2U, 0U, 0U};
-                        if (!run_vk_radix_step(be->vk, be->vk_pipe, src_b, dst_b, s1_b, sc1_b, cnt_b,
-                                               &ps2, 1U, &pref_h, &pref_d, &dispatches) ||
-                            !run_vk_radix_step(be->vk, be->vk_pipe, src_b, dst_b, sc1_b, sc0_b, s1_b,
-                                               &pa1, (uint32_t)be->g1, &pref_h, &pref_d, &dispatches)) {
-                            snprintf(err, err_size, "radix scan2 failed");
-                            return false;
-                        }
+                        add_vk_radix_step(&batch, be->vk_pipe, src_b, dst_b, s1_b, sc1_b, cnt_b,
+                                          &ps2, 1U);
+                        add_vk_radix_step(&batch, be->vk_pipe, src_b, dst_b, sc1_b, sc0_b, s1_b,
+                                          &pa1, (uint32_t)be->g1);
                     }
                     const radix_push pa0 = {(uint32_t)be->hist_elems, 0U, (uint32_t)be->g0, 2U, 0U, 0U};
-                    if (!run_vk_radix_step(be->vk, be->vk_pipe, src_b, dst_b, sc0_b, off_b, s0_b,
-                                           &pa0, (uint32_t)be->g0, &pref_h, &pref_d, &dispatches)) {
-                        snprintf(err, err_size, "radix add0 failed");
-                        return false;
-                    }
+                    add_vk_radix_step(&batch, be->vk_pipe, src_b, dst_b, sc0_b, off_b, s0_b,
+                                      &pa0, (uint32_t)be->g0);
                 }
                 const radix_push psc = {(uint32_t)ctx->count, shift, (uint32_t)be->blocks, 3U,
                                         in_f | out_f, 0U};
-                if (!run_vk_radix_step(be->vk, be->vk_pipe, src_b, dst_b, off_b, off_b, s0_b,
-                                       &psc, (uint32_t)be->blocks, &scat_h, &scat_d, &dispatches)) {
-                    snprintf(err, err_size, "radix scatter failed");
-                    return false;
-                }
+                add_vk_radix_step(&batch, be->vk_pipe, src_b, dst_b, off_b, off_b, s0_b,
+                                  &psc, (uint32_t)be->blocks);
                 raw_vk_buffer *sw = src_b; src_b = dst_b; dst_b = sw;
             }
+            if (!raw_vk_execute_steps(be->vk, batch.steps, batch.count, &comp_h, &comp_d)) {
+                snprintf(err, err_size, "batched radix dispatch failed");
+                return false;
+            }
+            dispatches = batch.count;
             timing->has_device_time = raw_vk_info(be->vk)->supports_timestamps;
             if (!raw_vk_readback(be->vk, src_b, xfer_ptr, ctx->data_bytes, &timing->readback_s)) {
                 snprintf(err, err_size, "readback failed");
@@ -1010,86 +1008,53 @@ static bool sorting_run_once(void *raw_ctx, bench_backend_id backend, void *raw_
             sulfur_buffer *sc0_b = be->sc_bufs[5];
             sulfur_buffer *s1_b = be->sc_bufs[6];
             sulfur_buffer *sc1_b = be->sc_bufs[7];
-            bool dev_ok = true;
+            sc_radix_batch batch = {.count = 0U};
 
             for (uint32_t pass = 0U; pass < pass_count; ++pass) {
                 const uint32_t shift = pass * be->radix_bits;
                 const uint32_t in_f = (is_float && pass == 0U) ? 1U : 0U;
                 const uint32_t out_f = (is_float && pass + 1U == pass_count) ? 2U : 0U;
-                bool step_dev = false;
                 const radix_push ph = {(uint32_t)ctx->count, shift, (uint32_t)be->blocks, 0U, in_f, 0U};
-                if (!run_sc_radix_step(&be->sc_pipe, src_b, dst_b, ctx->data_bytes,
-                                       cnt_b, be->hist_bytes, off_b, be->hist_bytes,
-                                       s0_b, be->scan0_bytes, &ph, (uint32_t)be->blocks,
-                                       &hist_h, &hist_d, &step_dev, &dispatches)) {
-                    snprintf(err, err_size, "radix histogram failed");
-                    return false;
-                }
-                dev_ok = dev_ok && step_dev;
-
+                add_sc_radix_step(&batch, &be->sc_pipe, src_b, dst_b, ctx->data_bytes,
+                                  cnt_b, be->hist_bytes, off_b, be->hist_bytes,
+                                  s0_b, be->scan0_bytes, &ph, (uint32_t)be->blocks);
                 const radix_push ps0 = {(uint32_t)be->hist_elems, 0U, (uint32_t)be->g0, 1U, 0U, 0U};
-                if (!run_sc_radix_step(&be->sc_pipe, src_b, dst_b, ctx->data_bytes,
-                                       cnt_b, be->hist_bytes, off_b, be->hist_bytes,
-                                       s0_b, be->scan0_bytes, &ps0, (uint32_t)be->g0,
-                                       &pref_h, &pref_d, &step_dev, &dispatches)) {
-                    snprintf(err, err_size, "radix scan0 failed");
-                    return false;
-                }
-                dev_ok = dev_ok && step_dev;
-
+                add_sc_radix_step(&batch, &be->sc_pipe, src_b, dst_b, ctx->data_bytes,
+                                  cnt_b, be->hist_bytes, off_b, be->hist_bytes,
+                                  s0_b, be->scan0_bytes, &ps0, (uint32_t)be->g0);
                 if (be->g0 > 1U) {
                     const radix_push ps1 = {(uint32_t)be->g0, 0U, (uint32_t)be->g1, 1U, 0U, 0U};
-                    if (!run_sc_radix_step(&be->sc_pipe, src_b, dst_b, ctx->data_bytes,
-                                           s0_b, be->scan0_bytes, sc0_b, be->scan0_bytes,
-                                           s1_b, be->scan1_bytes, &ps1, (uint32_t)be->g1,
-                                           &pref_h, &pref_d, &step_dev, &dispatches)) {
-                        snprintf(err, err_size, "radix scan1 failed");
-                        return false;
-                    }
-                    dev_ok = dev_ok && step_dev;
+                    add_sc_radix_step(&batch, &be->sc_pipe, src_b, dst_b, ctx->data_bytes,
+                                      s0_b, be->scan0_bytes, sc0_b, be->scan0_bytes,
+                                      s1_b, be->scan1_bytes, &ps1, (uint32_t)be->g1);
                     if (be->g1 > 1U) {
                         const radix_push ps2 = {(uint32_t)be->g1, 0U, 1U, 1U, 0U, 0U};
                         const radix_push pa1 = {(uint32_t)be->g0, 0U, (uint32_t)be->g1, 2U, 0U, 0U};
-                        if (!run_sc_radix_step(&be->sc_pipe, src_b, dst_b, ctx->data_bytes,
-                                               s1_b, be->scan1_bytes, sc1_b, be->scan1_bytes,
-                                               cnt_b, be->hist_bytes, &ps2, 1U,
-                                               &pref_h, &pref_d, &step_dev, &dispatches)) {
-                            snprintf(err, err_size, "radix scan2 failed");
-                            return false;
-                        }
-                        dev_ok = dev_ok && step_dev;
-                        if (!run_sc_radix_step(&be->sc_pipe, src_b, dst_b, ctx->data_bytes,
-                                               sc1_b, be->scan1_bytes, sc0_b, be->scan0_bytes,
-                                               s1_b, be->scan1_bytes, &pa1, (uint32_t)be->g1,
-                                               &pref_h, &pref_d, &step_dev, &dispatches)) {
-                            snprintf(err, err_size, "radix add1 failed");
-                            return false;
-                        }
-                        dev_ok = dev_ok && step_dev;
+                        add_sc_radix_step(&batch, &be->sc_pipe, src_b, dst_b, ctx->data_bytes,
+                                          s1_b, be->scan1_bytes, sc1_b, be->scan1_bytes,
+                                          cnt_b, be->hist_bytes, &ps2, 1U);
+                        add_sc_radix_step(&batch, &be->sc_pipe, src_b, dst_b, ctx->data_bytes,
+                                          sc1_b, be->scan1_bytes, sc0_b, be->scan0_bytes,
+                                          s1_b, be->scan1_bytes, &pa1, (uint32_t)be->g1);
                     }
                     const radix_push pa0 = {(uint32_t)be->hist_elems, 0U, (uint32_t)be->g0, 2U, 0U, 0U};
-                    if (!run_sc_radix_step(&be->sc_pipe, src_b, dst_b, ctx->data_bytes,
-                                           sc0_b, be->scan0_bytes, off_b, be->hist_bytes,
-                                           s0_b, be->scan0_bytes, &pa0, (uint32_t)be->g0,
-                                           &pref_h, &pref_d, &step_dev, &dispatches)) {
-                        snprintf(err, err_size, "radix add0 failed");
-                        return false;
-                    }
-                    dev_ok = dev_ok && step_dev;
+                    add_sc_radix_step(&batch, &be->sc_pipe, src_b, dst_b, ctx->data_bytes,
+                                      sc0_b, be->scan0_bytes, off_b, be->hist_bytes,
+                                      s0_b, be->scan0_bytes, &pa0, (uint32_t)be->g0);
                 }
                 const radix_push psc = {(uint32_t)ctx->count, shift, (uint32_t)be->blocks, 3U,
                                         in_f | out_f, 0U};
-                if (!run_sc_radix_step(&be->sc_pipe, src_b, dst_b, ctx->data_bytes,
-                                       off_b, be->hist_bytes, off_b, be->hist_bytes,
-                                       s0_b, be->scan0_bytes, &psc, (uint32_t)be->blocks,
-                                       &scat_h, &scat_d, &step_dev, &dispatches)) {
-                    snprintf(err, err_size, "radix scatter failed");
-                    return false;
-                }
-                dev_ok = dev_ok && step_dev;
+                add_sc_radix_step(&batch, &be->sc_pipe, src_b, dst_b, ctx->data_bytes,
+                                  off_b, be->hist_bytes, off_b, be->hist_bytes,
+                                  s0_b, be->scan0_bytes, &psc, (uint32_t)be->blocks);
                 sulfur_buffer *sw = src_b; src_b = dst_b; dst_b = sw;
             }
-            timing->has_device_time = dev_ok;
+            if (!sulfur_bench_execute_steps(batch.steps, batch.count, &comp_h, &comp_d,
+                                            &timing->has_device_time)) {
+                snprintf(err, err_size, "batched radix dispatch failed");
+                return false;
+            }
+            dispatches = batch.count;
             if (!sulfur_bench_readback(be->sc, src_b, xfer_ptr, ctx->data_bytes,
                                        &timing->readback_s)) {
                 snprintf(err, err_size, "readback failed");
@@ -1107,8 +1072,8 @@ static bool sorting_run_once(void *raw_ctx, bench_backend_id backend, void *raw_
             rec_s = bench_now_seconds() - rt0;
         }
 #endif
-        timing->compute_host_s = hist_h + pref_h + scat_h;
-        timing->compute_device_s = timing->has_device_time ? (hist_d + pref_d + scat_d) : 0.0;
+        timing->compute_host_s = comp_h;
+        timing->compute_device_s = timing->has_device_time ? comp_d : 0.0;
         timing->total_s = bench_now_seconds() - t0;
         timing->has_sort_diag = true;
         char algo_label[48];
@@ -1117,20 +1082,14 @@ static bool sorting_run_once(void *raw_ctx, bench_backend_id backend, void *raw_
         timing->sort_diag.has_radix = true;
         timing->sort_diag.radix_bits = be->radix_bits;
         timing->sort_diag.radix_passes = pass_count;
-        timing->sort_diag.has_histogram = true;
-        timing->sort_diag.has_prefix = true;
-        timing->sort_diag.has_scatter = true;
+        timing->sort_diag.has_histogram = false;
+        timing->sort_diag.has_prefix = false;
+        timing->sort_diag.has_scatter = false;
         timing->sort_diag.has_device_time = timing->has_device_time;
-        timing->sort_diag.histogram_host_s = hist_h;
-        timing->sort_diag.histogram_device_s = hist_d;
-        timing->sort_diag.prefix_host_s = pref_h;
-        timing->sort_diag.prefix_device_s = pref_d;
-        timing->sort_diag.scatter_host_s = scat_h;
-        timing->sort_diag.scatter_device_s = scat_d;
         timing->sort_diag.convert_s = conv_s;
         timing->sort_diag.reconstruct_s = rec_s;
         timing->sort_diag.dispatches = dispatches;
-        timing->sort_diag.submissions = dispatches;
+        timing->sort_diag.submissions = 1U;
         timing->sort_diag.participating_devices = 1U;
         timing->sort_diag.temp_host_bytes = be->gpu_host_bytes;
         timing->sort_diag.temp_device_bytes = be->gpu_device_bytes;

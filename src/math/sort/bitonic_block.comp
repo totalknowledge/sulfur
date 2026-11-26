@@ -1,5 +1,10 @@
 #version 450
 
+#if SUBGROUP
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#endif
+
 #if RADIX
 #if KEY64
 #define KEY uvec2
@@ -92,6 +97,47 @@ uint digit4(KEY v, uint shift)
 void scan_packed4_blelloch(uint lane, inout uint v0, inout uint v1, inout uint v2, inout uint v3,
                            uint bin_offset)
 {
+#if SUBGROUP
+    const uvec4 v = uvec4(v0, v1, v2, v3);
+    const uvec4 excl = subgroupExclusiveAdd(v);
+    const uvec4 sg_sum = subgroupAdd(v);
+    if (subgroupElect()) {
+        const uint sb = gl_SubgroupID * 4u;
+        s_scratch[sb + 0u] = sg_sum.x;
+        s_scratch[sb + 1u] = sg_sum.y;
+        s_scratch[sb + 2u] = sg_sum.z;
+        s_scratch[sb + 3u] = sg_sum.w;
+    }
+    barrier();
+    if (lane == 0u) {
+        uvec4 run = uvec4(0u);
+        for (uint g = 0u; g < gl_NumSubgroups; ++g) {
+            const uint gb = g * 4u;
+            const uvec4 c = uvec4(s_scratch[gb + 0u], s_scratch[gb + 1u],
+                                  s_scratch[gb + 2u], s_scratch[gb + 3u]);
+            s_scratch[gb + 0u] = run.x;
+            s_scratch[gb + 1u] = run.y;
+            s_scratch[gb + 2u] = run.z;
+            s_scratch[gb + 3u] = run.w;
+            run += c;
+        }
+        s_bin_base[bin_offset + 0u] = run.x & 0xFFFFu;
+        s_bin_base[bin_offset + 1u] = run.x >> 16u;
+        s_bin_base[bin_offset + 2u] = run.y & 0xFFFFu;
+        s_bin_base[bin_offset + 3u] = run.y >> 16u;
+        s_bin_base[bin_offset + 4u] = run.z & 0xFFFFu;
+        s_bin_base[bin_offset + 5u] = run.z >> 16u;
+        s_bin_base[bin_offset + 6u] = run.w & 0xFFFFu;
+        s_bin_base[bin_offset + 7u] = run.w >> 16u;
+    }
+    barrier();
+    const uint my_sb = gl_SubgroupID * 4u;
+    v0 = excl.x + s_scratch[my_sb + 0u];
+    v1 = excl.y + s_scratch[my_sb + 1u];
+    v2 = excl.z + s_scratch[my_sb + 2u];
+    v3 = excl.w + s_scratch[my_sb + 3u];
+    barrier();
+#else
     const uint base = lane * 4u;
     s_scratch[base + 0u] = v0;
     s_scratch[base + 1u] = v1;
@@ -159,6 +205,7 @@ void scan_packed4_blelloch(uint lane, inout uint v0, inout uint v1, inout uint v
     v2 = s_scratch[base + 2u];
     v3 = s_scratch[base + 3u];
     barrier();
+#endif
 }
 
 void local_radix4_subpass(uint lane, uint valid_count, uint sub_shift)
@@ -313,6 +360,26 @@ void main()
         const uint tsum = v0 + v1 + v2 + v3;
         barrier();
 
+#if SUBGROUP
+        const uint sg_excl = subgroupExclusiveAdd(tsum);
+        const uint sg_total = subgroupAdd(tsum);
+        if (subgroupElect()) {
+            s_scratch[gl_SubgroupID] = sg_total;
+        }
+        barrier();
+        if (lane == 0u) {
+            uint run = 0u;
+            for (uint g = 0u; g < gl_NumSubgroups; ++g) {
+                const uint c = s_scratch[g];
+                s_scratch[g] = run;
+                run += c;
+            }
+            scan_sums[block] = run;
+        }
+        barrier();
+        const uint pref = sg_excl + s_scratch[gl_SubgroupID];
+        barrier();
+#else
         s_scratch[lane] = tsum;
         barrier();
         for (uint step = 1u; step < 256u; step <<= 1u) {
@@ -338,6 +405,7 @@ void main()
         }
         const uint pref = s_scratch[lane];
         barrier();
+#endif
 
         s_scratch[lane * 4u + 0u] = pref;
         s_scratch[lane * 4u + 1u] = pref + v0;

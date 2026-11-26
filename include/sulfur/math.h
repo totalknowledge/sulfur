@@ -67,6 +67,15 @@ typedef struct sulfur_math_diagnostics {
     uint64_t cached_buffer_bytes;
     uint64_t staging_bytes;
     double buffer_setup_seconds;
+    uint64_t queue_submissions;
+    uint64_t dispatches;
+    uint64_t memory_barriers;
+    uint64_t upload_bytes;
+    uint64_t readback_bytes;
+    uint64_t cross_device_bytes;
+    bool device_resident;
+    char variant[64];
+    char exclusion_reason[128];
 } sulfur_math_diagnostics;
 
 typedef struct sulfur_math_context sulfur_math_context;

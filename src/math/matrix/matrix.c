@@ -1,6 +1,8 @@
 #include "math/math_internal.h"
+#include "scheduler/scheduler_internal.h"
 
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -549,7 +551,7 @@ sulfur_status sulfur_mat3d_inverse(sulfur_mat3d a, sulfur_mat3d *out)
         return status;
     }
     for (size_t i = 0U; i < 9U; ++i) {
-        out->m[i] = (float)dst[i];
+        out->m[i] = dst[i];
     }
     return SULFUR_STATUS_SUCCESS;
 }
@@ -1070,27 +1072,431 @@ sulfur_status sulfur_matrix_mul_vec(const sulfur_matrix *a, const void *vec, voi
     return SULFUR_STATUS_SUCCESS;
 }
 
-static sulfur_status gemm_partition(void *user, uint64_t first, uint32_t count,
-                                    void *push, uint32_t size, uint32_t workgroups[3])
+static sulfur_status gemm_execute_resident(sulfur_math_context *context, bool fp64,
+                                           sulfur_compute_program *program,
+                                           const sulfur_matrix *a, const sulfur_matrix *b,
+                                           sulfur_matrix *out, uint64_t a_bytes, uint64_t b_bytes,
+                                           uint64_t out_bytes, double work_ops,
+                                           uint64_t forced_tile_dim, double operation_started)
 {
-    const gemm_state *state = user;
-    (void)first;
-    if (size != sizeof(gemm_push)) {
-        return SULFUR_STATUS_INVALID_ARGUMENT;
+    if (context == NULL || context->scheduler_unavailable ||
+        a->rows > UINT32_MAX || a->cols > UINT32_MAX || b->cols > UINT32_MAX) {
+        return SULFUR_STATUS_UNSUPPORTED;
     }
-    gemm_push *params = push;
-    params->rows = count;
-    params->cols = state->cols;
-    params->inner = state->inner;
-    params->pad = state->accumulate;
-    workgroups[0] = (state->cols - 1U) / 16U + 1U;
-    workgroups[1] = (count - 1U) / 16U + 1U;
-    workgroups[2] = 1U;
+    if (context->scheduler == NULL) {
+        const sulfur_status s = sulfur_scheduler_create(&context->scheduler);
+        if (s == SULFUR_STATUS_NO_VULKAN_IMPLEMENTATION || s == SULFUR_STATUS_NO_PHYSICAL_DEVICES) {
+            context->scheduler_unavailable = true;
+            return SULFUR_STATUS_UNSUPPORTED;
+        }
+        if (s != SULFUR_STATUS_SUCCESS) {
+            return s;
+        }
+    }
+
+    const uint64_t elem = matrix_elem_size(a->type);
+    const uint64_t full_total = a_bytes + b_bytes + out_bytes;
+    uint64_t full_largest = a_bytes > b_bytes ? a_bytes : b_bytes;
+    if (out_bytes > full_largest) {
+        full_largest = out_bytes;
+    }
+
+    size_t dev_idx = SIZE_MAX;
+    double dev_share = 0.0;
+    size_t dev_count = 0U;
+    bool use_tiled = forced_tile_dim > 0U;
+    sulfur_status status = SULFUR_STATUS_UNSUPPORTED;
+    if (!use_tiled) {
+        status = sulfur_scheduler_select_devices(
+            context->scheduler, program, full_largest, full_total, 0U, 1U,
+            false, 1U, &dev_idx, &dev_share, &dev_count);
+        if (status == SULFUR_STATUS_SUCCESS && dev_count > 0U) {
+            const sulfur_device_info *dinfo = &context->scheduler->devices[dev_idx].info;
+            const uint32_t wg_x = (uint32_t)((b->cols - 1U) / 16U + 1U);
+            const uint32_t wg_y = (uint32_t)((a->rows - 1U) / 16U + 1U);
+            if (wg_x > dinfo->limits.max_workgroup_count[0] ||
+                wg_y > dinfo->limits.max_workgroup_count[1]) {
+                use_tiled = true;
+            }
+        } else {
+            use_tiled = true;
+        }
+    }
+
+    if (!use_tiled) {
+        const double setup_started = sulfur_math_now();
+        sulfur_compute_pipeline *pipe = NULL;
+        status = sulfur_scheduler_resident_pipeline(context->scheduler, dev_idx, program, &pipe);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            return status;
+        }
+        sulfur_scheduler_resident_begin(context->scheduler, dev_idx);
+        sulfur_buffer *buf_a = NULL;
+        sulfur_buffer *buf_b = NULL;
+        sulfur_buffer *buf_c = NULL;
+        uint64_t allocs = 0U;
+        uint64_t reuses = 0U;
+        status = sulfur_scheduler_resident_acquire(context->scheduler, dev_idx, 0U, a_bytes,
+                                                   &buf_a, &allocs, &reuses);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_scheduler_resident_acquire(context->scheduler, dev_idx, 1U, b_bytes,
+                                                       &buf_b, &allocs, &reuses);
+        }
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_scheduler_resident_acquire(context->scheduler, dev_idx, 2U, out_bytes,
+                                                       &buf_c, &allocs, &reuses);
+        }
+        if (status != SULFUR_STATUS_SUCCESS) {
+            return status == SULFUR_STATUS_ALLOCATION_FAILED ? SULFUR_STATUS_UNSUPPORTED : status;
+        }
+        const double setup_seconds = sulfur_math_now() - setup_started;
+
+        const double recurring_started = sulfur_math_now();
+        double upload_seconds = 0.0;
+        uint64_t upload_bytes = 0U;
+        status = sulfur_scheduler_resident_upload(context->scheduler, dev_idx, 0U, a->data, 0U,
+                                                  a_bytes, &upload_seconds, &upload_bytes);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_scheduler_resident_upload(context->scheduler, dev_idx, 1U, b->data, 0U,
+                                                      b_bytes, &upload_seconds, &upload_bytes);
+        }
+        if (status != SULFUR_STATUS_SUCCESS) {
+            return status;
+        }
+
+        const sulfur_compute_buffer_binding bindings[3] = {
+            {.binding = 0U, .buffer = buf_a, .size = a_bytes},
+            {.binding = 1U, .buffer = buf_b, .size = b_bytes},
+            {.binding = 2U, .buffer = buf_c, .size = out_bytes},
+        };
+        const gemm_push push = {
+            .rows = (uint32_t)a->rows,
+            .cols = (uint32_t)b->cols,
+            .inner = (uint32_t)a->cols,
+            .pad = 0U,
+        };
+        const sulfur_compute_stage stage = {
+            .pipeline = pipe,
+            .dispatch = {
+                .bindings = bindings,
+                .binding_count = 3U,
+                .push_constants = &push,
+                .push_constant_size = sizeof(push),
+                .workgroups = {(uint32_t)((b->cols - 1U) / 16U + 1U),
+                               (uint32_t)((a->rows - 1U) / 16U + 1U), 1U},
+            },
+            .dependencies = SULFUR_COMPUTE_DEPENDENCY_NONE,
+        };
+        const sulfur_compute_batch batch = {.stages = &stage, .stage_count = 1U};
+        sulfur_compute_timing timing = {0};
+        status = sulfur_compute_execute_batch(&batch, &timing);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            return status;
+        }
+        sulfur_scheduler_resident_mark_written(context->scheduler, dev_idx, 2U, out_bytes);
+
+        double readback_seconds = 0.0;
+        uint64_t readback_bytes = 0U;
+        status = sulfur_scheduler_resident_readback(context->scheduler, dev_idx, 2U, out->data, 0U,
+                                                    out_bytes, &readback_seconds, &readback_bytes);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            return status;
+        }
+
+        sulfur_memory_stats memory = {0};
+        (void)sulfur_device_memory_stats(context->scheduler->devices[dev_idx].device, &memory);
+        const double recurring_elapsed = sulfur_math_now() - recurring_started;
+        const uint64_t staging_bytes =
+            context->scheduler->devices[dev_idx].resident_staging_capacity * 2U;
+
+        context->last_diagnostics = (sulfur_math_diagnostics){
+            .path = SULFUR_MATH_EXECUTION_SCHEDULED,
+            .elapsed_seconds = sulfur_math_now() - operation_started,
+            .initialization_seconds = setup_seconds,
+            .upload_seconds = upload_seconds,
+            .compute_host_seconds = timing.complete_host_seconds,
+            .compute_device_seconds = timing.device_time_available ? timing.device_seconds : 0.0,
+            .readback_seconds = readback_seconds,
+            .discovered_devices = context->scheduler->count,
+            .eligible_devices = 1U,
+            .participating_devices = 1U,
+            .partitions = 1U,
+            .scheduled_stages = 1U,
+            .buffer_allocations = allocs,
+            .buffer_reuses = reuses,
+            .peak_allocated_bytes = memory.peak_allocated_bytes,
+            .retained_allocated_bytes = memory.allocated_bytes,
+            .active_buffer_bytes = full_total,
+            .staging_bytes = staging_bytes,
+            .buffer_setup_seconds = setup_seconds,
+            .queue_submissions = 1U,
+            .dispatches = 1U,
+            .memory_barriers = timing.barrier_count,
+            .upload_bytes = upload_bytes,
+            .readback_bytes = readback_bytes,
+            .device_resident = true,
+        };
+        const sulfur_device_info *dinfo = &context->scheduler->devices[dev_idx].info;
+        const sulfur_coop_matrix_type want = fp64 ? SULFUR_COOP_TYPE_F64 : SULFUR_COOP_TYPE_F32;
+        bool has_exact_coop = false;
+        for (uint32_t m = 0U; m < dinfo->specialized.coop_matrix_mode_count; ++m) {
+            const sulfur_coop_matrix_mode *cm = &dinfo->specialized.coop_matrix_modes[m];
+            if (cm->subgroup_scope && cm->a_type == want && cm->b_type == want &&
+                cm->c_type == want && cm->result_type == want) {
+                has_exact_coop = true;
+                break;
+            }
+        }
+        snprintf(context->last_diagnostics.variant, sizeof(context->last_diagnostics.variant),
+                 "resident-gemm");
+        if (!dinfo->capabilities.cooperative_matrix) {
+            snprintf(context->last_diagnostics.exclusion_reason,
+                     sizeof(context->last_diagnostics.exclusion_reason),
+                     "cooperative_matrix unsupported on device");
+        } else if (!has_exact_coop) {
+            snprintf(context->last_diagnostics.exclusion_reason,
+                     sizeof(context->last_diagnostics.exclusion_reason),
+                     "cooperative_matrix has no full-precision %s mode (f16/i8 only)",
+                     fp64 ? "f64" : "f32");
+        }
+
+        const double total_xfer = (double)(upload_bytes + readback_bytes);
+        if (work_ops > 0.0 && total_xfer > 0.0 && isfinite(recurring_elapsed)) {
+            sulfur_math_class_profile *profile =
+                &context->profiles[SULFUR_MATH_CLASS_MATRIX_GEMM][fp64 ? 1U : 0U];
+            const double xfer_s = upload_seconds + readback_seconds;
+            const double fixed_s = (timing.device_time_available &&
+                                    timing.complete_host_seconds > timing.device_seconds)
+                ? (timing.complete_host_seconds - timing.device_seconds) : 0.0;
+            const double comp_s = recurring_elapsed > (xfer_s + fixed_s)
+                ? (recurring_elapsed - xfer_s - fixed_s) : 0.0;
+            const double obs_op = comp_s / work_ops;
+            const double obs_byte = xfer_s / total_xfer;
+            if (profile->scheduled_samples == 0U) {
+                profile->scheduled_fixed_seconds = fixed_s;
+                profile->scheduled_seconds_per_op = obs_op;
+                profile->scheduled_seconds_per_byte = obs_byte;
+            } else {
+                const double alpha = profile->scheduled_samples < 4U ? 0.35 : 0.15;
+                profile->scheduled_fixed_seconds =
+                    (1.0 - alpha) * profile->scheduled_fixed_seconds + alpha * fixed_s;
+                profile->scheduled_seconds_per_op =
+                    (1.0 - alpha) * profile->scheduled_seconds_per_op + alpha * obs_op;
+                profile->scheduled_seconds_per_byte =
+                    (1.0 - alpha) * profile->scheduled_seconds_per_byte + alpha * obs_byte;
+            }
+            if (work_ops > profile->max_scheduled_work_ops) {
+                profile->max_scheduled_work_ops = work_ops;
+            }
+            ++profile->scheduled_samples;
+        }
+        return SULFUR_STATUS_SUCCESS;
+    }
+
+    /* Tiled device-resident K-accumulation: C_tile stays resident across all K slices */
+    uint64_t tile = forced_tile_dim > 0U ? forced_tile_dim : 1024U;
+    if (tile < 16U) {
+        tile = 16U;
+    }
+    uint64_t tile_bytes = tile * tile * elem;
+    status = sulfur_scheduler_select_devices(
+        context->scheduler, program, tile_bytes, tile_bytes * 3U, 0U, 1U,
+        false, 1U, &dev_idx, &dev_share, &dev_count);
+    while ((status != SULFUR_STATUS_SUCCESS || dev_count == 0U) && tile > 64U) {
+        tile /= 2U;
+        tile_bytes = tile * tile * elem;
+        status = sulfur_scheduler_select_devices(
+            context->scheduler, program, tile_bytes, tile_bytes * 3U, 0U, 1U,
+            false, 1U, &dev_idx, &dev_share, &dev_count);
+    }
+    if (status != SULFUR_STATUS_SUCCESS || dev_count == 0U) {
+        return SULFUR_STATUS_UNSUPPORTED;
+    }
+
+    const double setup_started = sulfur_math_now();
+    sulfur_compute_pipeline *pipe = NULL;
+    status = sulfur_scheduler_resident_pipeline(context->scheduler, dev_idx, program, &pipe);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    sulfur_scheduler_resident_begin(context->scheduler, dev_idx);
+    sulfur_buffer *buf_a = NULL;
+    sulfur_buffer *buf_b = NULL;
+    sulfur_buffer *buf_c = NULL;
+    uint64_t allocs = 0U;
+    uint64_t reuses = 0U;
+    const uint64_t mt = a->rows < tile ? a->rows : tile;
+    const uint64_t nt = b->cols < tile ? b->cols : tile;
+    const uint64_t kt = a->cols < tile ? a->cols : tile;
+    status = sulfur_scheduler_resident_acquire(context->scheduler, dev_idx, 0U, mt * kt * elem,
+                                               &buf_a, &allocs, &reuses);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_scheduler_resident_acquire(context->scheduler, dev_idx, 1U, kt * nt * elem,
+                                                   &buf_b, &allocs, &reuses);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_scheduler_resident_acquire(context->scheduler, dev_idx, 2U, mt * nt * elem,
+                                                   &buf_c, &allocs, &reuses);
+    }
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status == SULFUR_STATUS_ALLOCATION_FAILED ? SULFUR_STATUS_UNSUPPORTED : status;
+    }
+    void *a_tile = malloc((size_t)(mt * kt * elem));
+    void *b_tile = malloc((size_t)(kt * nt * elem));
+    void *c_tile = malloc((size_t)(mt * nt * elem));
+    if (a_tile == NULL || b_tile == NULL || c_tile == NULL) {
+        free(a_tile);
+        free(b_tile);
+        free(c_tile);
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    const double setup_seconds = sulfur_math_now() - setup_started;
+
+    double upload_seconds = 0.0;
+    double compute_host_seconds = 0.0;
+    double compute_device_seconds = 0.0;
+    double readback_seconds = 0.0;
+    uint64_t upload_bytes = 0U;
+    uint64_t readback_bytes = 0U;
+    uint64_t submissions = 0U;
+    uint64_t dispatches = 0U;
+    uint64_t barriers = 0U;
+    uint64_t tile_count = 0U;
+
+    for (uint64_t m0 = 0U; m0 < a->rows; m0 += mt) {
+        const uint64_t mr = (a->rows - m0) < mt ? (a->rows - m0) : mt;
+        for (uint64_t n0 = 0U; n0 < b->cols; n0 += nt) {
+            const uint64_t nr = (b->cols - n0) < nt ? (b->cols - n0) : nt;
+            const uint64_t cb = mr * nr * elem;
+            ++tile_count;
+            for (uint64_t k0 = 0U; k0 < a->cols; k0 += kt) {
+                const uint64_t kr = (a->cols - k0) < kt ? (a->cols - k0) : kt;
+                const uint64_t ab = mr * kr * elem;
+                const uint64_t bb = kr * nr * elem;
+                for (uint64_t r = 0U; r < mr; ++r) {
+                    memcpy((char *)a_tile + r * kr * elem,
+                           (const char *)a->data + (m0 + r) * a->cols * elem + k0 * elem,
+                           (size_t)(kr * elem));
+                }
+                for (uint64_t r = 0U; r < kr; ++r) {
+                    memcpy((char *)b_tile + r * nr * elem,
+                           (const char *)b->data + (k0 + r) * b->cols * elem + n0 * elem,
+                           (size_t)(nr * elem));
+                }
+                status = sulfur_scheduler_resident_upload(context->scheduler, dev_idx, 0U,
+                                                          a_tile, 0U, ab,
+                                                          &upload_seconds, &upload_bytes);
+                if (status == SULFUR_STATUS_SUCCESS) {
+                    status = sulfur_scheduler_resident_upload(context->scheduler, dev_idx, 1U,
+                                                              b_tile, 0U, bb,
+                                                              &upload_seconds, &upload_bytes);
+                }
+                if (status != SULFUR_STATUS_SUCCESS) {
+                    free(a_tile);
+                    free(b_tile);
+                    free(c_tile);
+                    return status;
+                }
+                const sulfur_compute_buffer_binding bindings[3] = {
+                    {.binding = 0U, .buffer = buf_a, .size = ab},
+                    {.binding = 1U, .buffer = buf_b, .size = bb},
+                    {.binding = 2U, .buffer = buf_c, .size = cb},
+                };
+                const gemm_push push = {
+                    .rows = (uint32_t)mr,
+                    .cols = (uint32_t)nr,
+                    .inner = (uint32_t)kr,
+                    .pad = k0 != 0U ? 1U : 0U,
+                };
+                const sulfur_compute_stage stage = {
+                    .pipeline = pipe,
+                    .dispatch = {
+                        .bindings = bindings,
+                        .binding_count = 3U,
+                        .push_constants = &push,
+                        .push_constant_size = sizeof(push),
+                        .workgroups = {(uint32_t)((nr - 1U) / 16U + 1U),
+                                       (uint32_t)((mr - 1U) / 16U + 1U), 1U},
+                    },
+                    .dependencies = SULFUR_COMPUTE_DEPENDENCY_NONE,
+                };
+                const sulfur_compute_batch batch = {.stages = &stage, .stage_count = 1U};
+                sulfur_compute_timing timing = {0};
+                status = sulfur_compute_execute_batch(&batch, &timing);
+                if (status != SULFUR_STATUS_SUCCESS) {
+                    free(a_tile);
+                    free(b_tile);
+                    free(c_tile);
+                    return status;
+                }
+                compute_host_seconds += timing.complete_host_seconds;
+                if (timing.device_time_available) {
+                    compute_device_seconds += timing.device_seconds;
+                }
+                ++submissions;
+                ++dispatches;
+                barriers += timing.barrier_count;
+            }
+            sulfur_scheduler_resident_mark_written(context->scheduler, dev_idx, 2U, cb);
+            status = sulfur_scheduler_resident_readback(context->scheduler, dev_idx, 2U,
+                                                        c_tile, 0U, cb,
+                                                        &readback_seconds, &readback_bytes);
+            if (status != SULFUR_STATUS_SUCCESS) {
+                free(a_tile);
+                free(b_tile);
+                free(c_tile);
+                return status;
+            }
+            for (uint64_t r = 0U; r < mr; ++r) {
+                memcpy((char *)out->data + (m0 + r) * out->cols * elem + n0 * elem,
+                       (const char *)c_tile + r * nr * elem,
+                       (size_t)(nr * elem));
+            }
+        }
+    }
+    free(a_tile);
+    free(b_tile);
+    free(c_tile);
+
+    sulfur_memory_stats memory = {0};
+    (void)sulfur_device_memory_stats(context->scheduler->devices[dev_idx].device, &memory);
+    const uint64_t staging_bytes =
+        context->scheduler->devices[dev_idx].resident_staging_capacity * 2U;
+    context->last_diagnostics = (sulfur_math_diagnostics){
+        .path = SULFUR_MATH_EXECUTION_SCHEDULED,
+        .elapsed_seconds = sulfur_math_now() - operation_started,
+        .initialization_seconds = setup_seconds,
+        .upload_seconds = upload_seconds,
+        .compute_host_seconds = compute_host_seconds,
+        .compute_device_seconds = compute_device_seconds,
+        .readback_seconds = readback_seconds,
+        .discovered_devices = context->scheduler->count,
+        .eligible_devices = 1U,
+        .participating_devices = 1U,
+        .partitions = tile_count,
+        .scheduled_stages = dispatches,
+        .buffer_allocations = allocs,
+        .buffer_reuses = reuses,
+        .peak_allocated_bytes = memory.peak_allocated_bytes,
+        .retained_allocated_bytes = memory.allocated_bytes,
+        .active_buffer_bytes = (mt * kt + kt * nt + mt * nt) * elem,
+        .staging_bytes = staging_bytes,
+        .buffer_setup_seconds = setup_seconds,
+        .queue_submissions = submissions,
+        .dispatches = dispatches,
+        .memory_barriers = barriers,
+        .upload_bytes = upload_bytes,
+        .readback_bytes = readback_bytes,
+        .device_resident = true,
+    };
+    snprintf(context->last_diagnostics.variant, sizeof(context->last_diagnostics.variant),
+             "tiled-resident-gemm");
     return SULFUR_STATUS_SUCCESS;
 }
 
-sulfur_status sulfur_matrix_multiply(sulfur_math_context *context, const sulfur_matrix *a,
-                                     const sulfur_matrix *b, sulfur_matrix *out)
+static sulfur_status matrix_multiply_impl(sulfur_math_context *context, const sulfur_matrix *a,
+                                          const sulfur_matrix *b, sulfur_matrix *out,
+                                          uint64_t forced_tile_dim)
 {
     uint64_t a_bytes = 0U;
     uint64_t b_bytes = 0U;
@@ -1104,107 +1510,46 @@ sulfur_status sulfur_matrix_multiply(sulfur_math_context *context, const sulfur_
         sulfur_math_ranges_overlap(b->data, b_bytes, out->data, out_bytes)) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
+    const double operation_started = sulfur_math_now();
     const bool fp64 = a->type == SULFUR_MATH_F64;
     const uint64_t elem = matrix_elem_size(a->type);
     const double work_ops = 2.0 * (double)a->rows * (double)a->cols * (double)b->cols;
     const uint64_t xfer = a_bytes + b_bytes + out_bytes;
-    if (sulfur_math_should_schedule(context, SULFUR_MATH_CLASS_MATRIX_GEMM, fp64, work_ops, xfer)) {
-        if (b_bytes > (256ULL * 1024ULL * 1024ULL) &&
-                a->rows <= UINT32_MAX && a->cols <= UINT32_MAX && b->cols <= UINT32_MAX) {
-                const sulfur_compute_binding_desc descs[3] = {
-                    {.binding = 0U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_READ},
-                    {.binding = 1U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_READ},
-                    {.binding = 2U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER,
-                     .access = SULFUR_COMPUTE_READ | SULFUR_COMPUTE_WRITE},
-                };
-                const sulfur_compute_program_desc prog_desc = {
-                    .spirv = fp64 ? (const void *)sulfur_math_matrix_gemm_fp64_spirv :
-                                    (const void *)sulfur_math_matrix_gemm_fp32_spirv,
-                    .spirv_size = fp64 ? sizeof(sulfur_math_matrix_gemm_fp64_spirv) :
-                                         sizeof(sulfur_math_matrix_gemm_fp32_spirv),
-                    .entry_point = "main", .bindings = descs, .binding_count = 3U,
-                    .push_constant_size = sizeof(gemm_push), .local_size = {16U, 16U, 1U},
-                    .shared_memory_bytes = (uint32_t)(2U * 256U * elem),
-                    .required_features = {.float_64 = fp64},
-                };
-                const sulfur_math_program_id id = fp64 ? SULFUR_MATH_PROG_MATRIX_GEMM_F64 :
-                                                         SULFUR_MATH_PROG_MATRIX_GEMM_F32;
-                sulfur_compute_program *program = NULL;
-                if (context != NULL &&
-                    sulfur_math_get_program(context, id, &prog_desc, &program) == SULFUR_STATUS_SUCCESS) {
-                    bool complete = true;
-                    for (uint64_t m0 = 0U; complete && m0 < a->rows; m0 += 256U) {
-                        const uint64_t mr = a->rows - m0 < 256U ? a->rows - m0 : 256U;
-                        for (uint64_t n0 = 0U; complete && n0 < b->cols; n0 += 256U) {
-                            const uint64_t nr = b->cols - n0 < 256U ? b->cols - n0 : 256U;
-                            if (mr > SIZE_MAX / nr || mr * nr > SIZE_MAX / elem) {
-                                return SULFUR_STATUS_INVALID_ARGUMENT;
-                            }
-                            void *c_tile = calloc((size_t)(mr * nr), elem);
-                            if (c_tile == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
-                            for (uint64_t k0 = 0U; complete && k0 < a->cols; k0 += 256U) {
-                                const uint64_t kr = a->cols - k0 < 256U ? a->cols - k0 : 256U;
-                                if (mr > SIZE_MAX / kr || mr * kr > SIZE_MAX / elem ||
-                                    kr > SIZE_MAX / nr || kr * nr > SIZE_MAX / elem) {
-                                    free(c_tile); return SULFUR_STATUS_INVALID_ARGUMENT;
-                                }
-                                const uint64_t ab = mr * kr * elem;
-                                const uint64_t bb = kr * nr * elem;
-                                void *a_tile = malloc((size_t)ab);
-                                void *b_tile = malloc((size_t)bb);
-                                if (a_tile == NULL || b_tile == NULL) {
-                                    free(a_tile); free(b_tile); free(c_tile);
-                                    return SULFUR_STATUS_ALLOCATION_FAILED;
-                                }
-                                for (uint64_t r = 0U; r < mr; ++r) {
-                                    memcpy((char *)a_tile + r * kr * elem,
-                                           (const char *)a->data + (m0 + r) * a->cols * elem + k0 * elem,
-                                           (size_t)(kr * elem));
-                                }
-                                for (uint64_t r = 0U; r < kr; ++r) {
-                                    memcpy((char *)b_tile + r * nr * elem,
-                                           (const char *)b->data + (k0 + r) * b->cols * elem + n0 * elem,
-                                           (size_t)(nr * elem));
-                                }
-                                const sulfur_scheduler_binding bindings[3] = {
-                                    {.binding = 0U, .input = a_tile, .bytes_per_element = kr * elem},
-                                    {.binding = 1U, .input = b_tile, .shared_bytes = bb},
-                                    {.binding = 2U, .input = c_tile, .output = c_tile,
-                                     .bytes_per_element = nr * elem},
-                                };
-                                gemm_state state = {.cols = (uint32_t)nr, .inner = (uint32_t)kr,
-                                                    .accumulate = k0 != 0U};
-                                const sulfur_scheduler_workload workload = {
-                                    .program = program, .element_count = mr,
-                                    .bindings = bindings, .binding_count = 3U,
-                                    .partition = gemm_partition, .user = &state,
-                                    .profile_key = ((uint64_t)fp64 << 48U) ^
-                                                   (kr << 32U) ^ (nr << 16U) ^ mr,
-                                };
-                                const sulfur_status sched = sulfur_math_execute_scheduled(
-                                    context, SULFUR_MATH_CLASS_MATRIX_GEMM, fp64,
-                                    2.0 * (double)mr * (double)kr * (double)nr,
-                                    ab + bb + mr * nr * elem, &workload);
-                                free(a_tile); free(b_tile);
-                                if (sched != SULFUR_STATUS_SUCCESS) {
-                                    complete = false;
-                                    if (sched != SULFUR_STATUS_UNSUPPORTED) {
-                                        free(c_tile); return sched;
-                                    }
-                                }
-                            }
-                            if (complete) {
-                                for (uint64_t r = 0U; r < mr; ++r) {
-                                    memcpy((char *)out->data + (m0 + r) * out->cols * elem + n0 * elem,
-                                           (const char *)c_tile + r * nr * elem,
-                                           (size_t)(nr * elem));
-                                }
-                            }
-                            free(c_tile);
-                        }
-                    }
-                    if (complete) return SULFUR_STATUS_SUCCESS;
-                }
+    if (forced_tile_dim > 0U ||
+        sulfur_math_should_schedule(context, SULFUR_MATH_CLASS_MATRIX_GEMM, fp64, work_ops, xfer)) {
+        const sulfur_compute_binding_desc descs[3] = {
+            {.binding = 0U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_READ},
+            {.binding = 1U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_READ},
+            {.binding = 2U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER,
+             .access = SULFUR_COMPUTE_READ | SULFUR_COMPUTE_WRITE},
+        };
+        const sulfur_compute_program_desc prog_desc = {
+            .spirv = fp64 ? (const void *)sulfur_math_matrix_gemm_fp64_spirv :
+                            (const void *)sulfur_math_matrix_gemm_fp32_spirv,
+            .spirv_size = fp64 ? sizeof(sulfur_math_matrix_gemm_fp64_spirv) :
+                                 sizeof(sulfur_math_matrix_gemm_fp32_spirv),
+            .entry_point = "main",
+            .bindings = descs,
+            .binding_count = 3U,
+            .push_constant_size = sizeof(gemm_push),
+            .local_size = {16U, 16U, 1U},
+            .shared_memory_bytes = (uint32_t)(2U * 256U * elem),
+            .required_features = {.float_64 = fp64},
+        };
+        const sulfur_math_program_id id = fp64 ? SULFUR_MATH_PROG_MATRIX_GEMM_F64 :
+                                                 SULFUR_MATH_PROG_MATRIX_GEMM_F32;
+        sulfur_compute_program *program = NULL;
+        if (context != NULL &&
+            sulfur_math_get_program(context, id, &prog_desc, &program) == SULFUR_STATUS_SUCCESS) {
+            const sulfur_status res_stat = gemm_execute_resident(
+                context, fp64, program, a, b, out, a_bytes, b_bytes, out_bytes,
+                work_ops, forced_tile_dim, operation_started);
+            if (res_stat == SULFUR_STATUS_SUCCESS) {
+                return SULFUR_STATUS_SUCCESS;
+            }
+            if (res_stat != SULFUR_STATUS_UNSUPPORTED) {
+                return res_stat;
+            }
         }
     }
     const double started = sulfur_math_now();
@@ -1246,6 +1591,21 @@ sulfur_status sulfur_matrix_multiply(sulfur_math_context *context, const sulfur_
     sulfur_math_record_native(context, SULFUR_MATH_CLASS_MATRIX_GEMM, fp64,
                               work_ops, xfer, sulfur_math_now() - started);
     return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_matrix_multiply_tiled_resident(sulfur_math_context *context,
+                                                    const sulfur_matrix *a,
+                                                    const sulfur_matrix *b,
+                                                    sulfur_matrix *out,
+                                                    uint64_t tile_dim)
+{
+    return matrix_multiply_impl(context, a, b, out, tile_dim > 0U ? tile_dim : 64U);
+}
+
+sulfur_status sulfur_matrix_multiply(sulfur_math_context *context, const sulfur_matrix *a,
+                                     const sulfur_matrix *b, sulfur_matrix *out)
+{
+    return matrix_multiply_impl(context, a, b, out, 0U);
 }
 
 sulfur_status sulfur_matrix_determinant(const sulfur_matrix *a, double *out)

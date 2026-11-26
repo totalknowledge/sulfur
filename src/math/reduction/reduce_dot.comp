@@ -1,5 +1,10 @@
 #version 450
 
+#if SUBGROUP
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#endif
+
 #if FP64
 #extension GL_ARB_gpu_shader_fp64 : require
 #define scalar double
@@ -48,6 +53,28 @@ void main()
         }
         acc = t;
     }
+#if SUBGROUP
+    scalar sg_sum = subgroupAdd(acc + comp);
+    if (subgroupElect()) {
+        sdata[gl_SubgroupID] = sg_sum;
+    }
+    barrier();
+    if (lid == 0u) {
+        scalar total = sdata[0];
+        scalar comp2 = scalar(0.0);
+        for (uint i = 1u; i < gl_NumSubgroups; ++i) {
+            scalar x = sdata[i];
+            scalar t = total + x;
+            if (abs(total) >= abs(x)) {
+                comp2 += (total - t) + x;
+            } else {
+                comp2 += (x - t) + total;
+            }
+            total = t;
+        }
+        out_buf.values[gid] = total + comp2;
+    }
+#else
     sdata[lid] = acc + comp;
     barrier();
     for (uint s = 128u; s > 0u; s >>= 1u) {
@@ -59,4 +86,5 @@ void main()
     if (lid == 0u) {
         out_buf.values[gid] = sdata[0];
     }
+#endif
 }

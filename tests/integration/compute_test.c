@@ -219,6 +219,101 @@ int main(void)
              resources.submissions != 3U)) {
             status = SULFUR_STATUS_COMPUTE_FAILED;
         }
+        if (status == SULFUR_STATUS_SUCCESS) {
+            /* Test multi-stage dependent batch with multiple pipelines, ping-pong bindings,
+             * RAW/WAR/WAW barriers, per-stage timestamps, async submit/wait, and reuse. */
+            sulfur_compute_pipeline *pipe2 = NULL;
+            status = sulfur_compute_prepare(program, current->device, &pipe2);
+            if (status == SULFUR_STATUS_SUCCESS) {
+                const uint32_t p0[2] = {VALUE_COUNT, 3U};
+                const uint32_t p1[2] = {VALUE_COUNT, 4U};
+                const uint32_t p2[2] = {VALUE_COUNT, 2U};
+                const uint32_t p3[2] = {VALUE_COUNT, 6U};
+                sulfur_compute_buffer_binding b0[3] = {
+                    {.binding = 0U, .buffer = current->input, .offset = 0U, .size = sizeof(input)},
+                    {.binding = 1U, .buffer = current->output, .offset = 0U, .size = sizeof(input)},
+                    {.binding = 2U, .buffer = current->uniform, .offset = 0U, .size = sizeof(factor)},
+                };
+                sulfur_compute_buffer_binding b1[3] = {
+                    {.binding = 0U, .buffer = current->output, .offset = 0U, .size = sizeof(input)},
+                    {.binding = 1U, .buffer = current->dependent, .offset = 0U, .size = sizeof(input)},
+                    {.binding = 2U, .buffer = current->uniform, .offset = 0U, .size = sizeof(factor)},
+                };
+                sulfur_compute_buffer_binding b2[3] = {
+                    {.binding = 0U, .buffer = current->dependent, .offset = 0U, .size = sizeof(input)},
+                    {.binding = 1U, .buffer = current->output, .offset = 0U, .size = sizeof(input)},
+                    {.binding = 2U, .buffer = current->uniform, .offset = 0U, .size = sizeof(factor)},
+                };
+                const sulfur_compute_stage stages[4] = {
+                    {.pipeline = current->pipeline,
+                     .dispatch = {.bindings = b0, .binding_count = 3U, .push_constants = p0,
+                                  .push_constant_size = sizeof(p0), .workgroups = {8U, 1U, 1U}},
+                     .dependencies = SULFUR_COMPUTE_DEPENDENCY_NONE},
+                    {.pipeline = current->pipeline,
+                     .dispatch = {.bindings = b1, .binding_count = 3U, .push_constants = p1,
+                                  .push_constant_size = sizeof(p1), .workgroups = {8U, 1U, 1U}},
+                     .dependencies = SULFUR_COMPUTE_DEPENDENCY_READ_AFTER_WRITE},
+                    {.pipeline = pipe2,
+                     .dispatch = {.bindings = b2, .binding_count = 3U, .push_constants = p2,
+                                  .push_constant_size = sizeof(p2), .workgroups = {8U, 1U, 1U}},
+                     .dependencies = SULFUR_COMPUTE_DEPENDENCY_READ_AFTER_WRITE |
+                                     SULFUR_COMPUTE_DEPENDENCY_WRITE_AFTER_READ},
+                    {.pipeline = current->pipeline,
+                     .dispatch = {.bindings = b1, .binding_count = 3U, .push_constants = p3,
+                                  .push_constant_size = sizeof(p3), .workgroups = {8U, 1U, 1U}},
+                     .dependencies = SULFUR_COMPUTE_DEPENDENCY_ALL},
+                };
+                const sulfur_compute_batch batch = {
+                    .stages = stages,
+                    .stage_count = 4U,
+                    .measure_stages = true,
+                };
+                double stage_times[4] = {0.0, 0.0, 0.0, 0.0};
+                sulfur_compute_timing btiming = {
+                    .stage_device_seconds = stage_times,
+                    .stage_device_capacity = 4U,
+                };
+                sulfur_compute_resource_stats before_batch = {0};
+                sulfur_compute_resource_stats after_batch1 = {0};
+                sulfur_compute_resource_stats after_batch2 = {0};
+                (void)sulfur_compute_device_stats(current->device, &before_batch);
+                status = sulfur_compute_execute_batch(&batch, &btiming);
+                (void)sulfur_compute_device_stats(current->device, &after_batch1);
+                if (status == SULFUR_STATUS_SUCCESS &&
+                    (btiming.stage_count != 4U || btiming.barrier_count != 3U ||
+                     after_batch1.submissions != before_batch.submissions + 1U ||
+                     !check_values(current->dependent, 35U))) {
+                    status = SULFUR_STATUS_COMPUTE_FAILED;
+                }
+                if (status == SULFUR_STATUS_SUCCESS) {
+                    sulfur_compute_execution *bexec = NULL;
+                    status = sulfur_compute_submit_batch(&batch, &bexec);
+                    if (status == SULFUR_STATUS_SUCCESS) {
+                        if (sulfur_compute_pipeline_destroy(pipe2) != SULFUR_STATUS_RESOURCE_BUSY) {
+                            status = SULFUR_STATUS_COMPUTE_FAILED;
+                        }
+                        const sulfur_status wst = sulfur_compute_wait(bexec, &btiming);
+                        const sulfur_status dst = sulfur_compute_execution_destroy(bexec);
+                        if (status == SULFUR_STATUS_SUCCESS) {
+                            status = wst != SULFUR_STATUS_SUCCESS ? wst : dst;
+                        }
+                    }
+                    (void)sulfur_compute_device_stats(current->device, &after_batch2);
+                    if (status == SULFUR_STATUS_SUCCESS &&
+                        (after_batch2.submissions != after_batch1.submissions + 1U ||
+                         after_batch2.descriptor_pool_creations != after_batch1.descriptor_pool_creations ||
+                         after_batch2.descriptor_set_allocations != after_batch1.descriptor_set_allocations ||
+                         after_batch2.descriptor_set_reuses <= after_batch1.descriptor_set_reuses ||
+                         !check_values(current->dependent, 35U))) {
+                        status = SULFUR_STATUS_COMPUTE_FAILED;
+                    }
+                }
+                const sulfur_status p2_destroy = sulfur_compute_pipeline_destroy(pipe2);
+                if (status == SULFUR_STATUS_SUCCESS) {
+                    status = p2_destroy;
+                }
+            }
+        }
         if (status != SULFUR_STATUS_SUCCESS) {
             fprintf(stderr, "Device %zu compute: %s\n", index, sulfur_status_string(status));
             passed = false;

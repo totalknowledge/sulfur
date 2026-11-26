@@ -427,21 +427,32 @@ static bool gravity_run_once(void *raw_ctx, bench_backend_id backend, void *raw_
         const void *push = ctx->fp64 ? (const void *)&pf64 : (const void *)&pf32;
         const uint32_t psz = ctx->fp64 ? (uint32_t)sizeof(pf64) : (uint32_t)sizeof(pf32);
         const uint32_t wg = (uint32_t)((ctx->count - 1U) / 128U + 1U);
+        raw_vk_dispatch_step *steps = calloc(ctx->steps, sizeof(*steps));
+        raw_vk_buffer *(*bufs)[4] = calloc(ctx->steps, sizeof(*bufs));
+        if (steps == NULL || bufs == NULL) {
+            free(steps); free(bufs);
+            snprintf(err, err_size, "allocation failed");
+            return false;
+        }
         uint32_t cur = 0U;
         for (uint32_t s = 0U; s < ctx->steps; ++s) {
             const uint32_t nxt = cur ^ 1U;
-            raw_vk_buffer *bufs[4] = {be->vk_pos[cur], be->vk_vel[cur],
-                                      be->vk_pos[nxt], be->vk_vel[nxt]};
-            const raw_vk_dispatch_step step = {
-                .pipeline = be->vk_pipe, .buffers = bufs, .buffer_count = 4U,
+            bufs[s][0] = be->vk_pos[cur];
+            bufs[s][1] = be->vk_vel[cur];
+            bufs[s][2] = be->vk_pos[nxt];
+            bufs[s][3] = be->vk_vel[nxt];
+            steps[s] = (raw_vk_dispatch_step){
+                .pipeline = be->vk_pipe, .buffers = bufs[s], .buffer_count = 4U,
                 .push_constants = push, .push_constant_size = psz, .workgroups = {wg, 1U, 1U},
             };
-            if (!raw_vk_execute_steps(be->vk, &step, 1U, &timing->compute_host_s,
-                                      &timing->compute_device_s)) {
-                snprintf(err, err_size, "dispatch failed");
-                return false;
-            }
             cur = nxt;
+        }
+        const bool ok = raw_vk_execute_steps(be->vk, steps, ctx->steps,
+                                             &timing->compute_host_s, &timing->compute_device_s);
+        free(steps); free(bufs);
+        if (!ok) {
+            snprintf(err, err_size, "dispatch failed");
+            return false;
         }
         timing->has_device_time = raw_vk_info(be->vk)->supports_timestamps;
         if (!raw_vk_readback(be->vk, be->vk_pos[cur], be->pos4, ctx->vec4_bytes, &timing->readback_s) ||
@@ -468,21 +479,33 @@ static bool gravity_run_once(void *raw_ctx, bench_backend_id backend, void *raw_
         const uint32_t wg = (uint32_t)((ctx->count - 1U) / 128U + 1U);
         const uint64_t sizes[4] = {ctx->vec4_bytes, ctx->vec4_bytes,
                                    ctx->vec4_bytes, ctx->vec4_bytes};
+        sulfur_bench_step *steps = calloc(ctx->steps, sizeof(*steps));
+        sulfur_buffer *(*bufs)[4] = calloc(ctx->steps, sizeof(*bufs));
+        if (steps == NULL || bufs == NULL) {
+            free(steps); free(bufs);
+            snprintf(err, err_size, "allocation failed");
+            return false;
+        }
         uint32_t cur = 0U;
         for (uint32_t s = 0U; s < ctx->steps; ++s) {
             const uint32_t nxt = cur ^ 1U;
-            sulfur_buffer *bufs[4] = {be->sc_pos[cur], be->sc_vel[cur],
-                                      be->sc_pos[nxt], be->sc_vel[nxt]};
-            const sulfur_bench_step step = {
-                .pipe = &be->sc_pipe, .buffers = bufs, .sizes = sizes, .buffer_count = 4U,
+            bufs[s][0] = be->sc_pos[cur];
+            bufs[s][1] = be->sc_vel[cur];
+            bufs[s][2] = be->sc_pos[nxt];
+            bufs[s][3] = be->sc_vel[nxt];
+            steps[s] = (sulfur_bench_step){
+                .pipe = &be->sc_pipe, .buffers = bufs[s], .sizes = sizes, .buffer_count = 4U,
                 .push_constants = push, .push_constant_size = psz, .workgroups = {wg, 1U, 1U},
             };
-            if (!sulfur_bench_execute_steps(&step, 1U, &timing->compute_host_s,
-                                            &timing->compute_device_s, &timing->has_device_time)) {
-                snprintf(err, err_size, "dispatch failed");
-                return false;
-            }
             cur = nxt;
+        }
+        const bool ok = sulfur_bench_execute_steps(steps, ctx->steps, &timing->compute_host_s,
+                                                   &timing->compute_device_s,
+                                                   &timing->has_device_time);
+        free(steps); free(bufs);
+        if (!ok) {
+            snprintf(err, err_size, "dispatch failed");
+            return false;
         }
         if (!sulfur_bench_readback(be->sc, be->sc_pos[cur], be->pos4, ctx->vec4_bytes, &timing->readback_s) ||
             !sulfur_bench_readback(be->sc, be->sc_vel[cur], be->vel4, ctx->vec4_bytes, &timing->readback_s)) {
