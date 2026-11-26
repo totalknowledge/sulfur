@@ -91,6 +91,17 @@ const char *bench_sort_dist_name(bench_sort_dist d)
     }
 }
 
+const char *bench_sort_algo_name(bench_sort_algo a)
+{
+    switch (a) {
+        case BENCH_SORT_ALGO_AUTO: return "auto";
+        case BENCH_SORT_ALGO_BITONIC: return "bitonic";
+        case BENCH_SORT_ALGO_RADIX: return "radix";
+        case BENCH_SORT_ALGO_RADIX4: return "radix4";
+        default: return "unknown";
+    }
+}
+
 static uint32_t default_thread_count(void)
 {
     const long n = sysconf(_SC_NPROCESSORS_ONLN);
@@ -346,6 +357,20 @@ bool bench_parse_args(int argc, char **argv, bench_config *cfg, char *err, size_
                          val);
                 return false;
             }
+        } else if (strcmp(arg, "--sort-algo") == 0) {
+            if (strcmp(val, "auto") == 0) {
+                cfg->sort_algo = BENCH_SORT_ALGO_AUTO;
+            } else if (strcmp(val, "bitonic") == 0) {
+                cfg->sort_algo = BENCH_SORT_ALGO_BITONIC;
+            } else if (strcmp(val, "radix") == 0) {
+                cfg->sort_algo = BENCH_SORT_ALGO_RADIX;
+            } else if (strcmp(val, "radix4") == 0) {
+                cfg->sort_algo = BENCH_SORT_ALGO_RADIX4;
+            } else {
+                snprintf(err, err_size,
+                         "invalid --sort-algo '%s' (auto|bitonic|radix|radix4)", val);
+                return false;
+            }
         } else if (strcmp(arg, "--width") == 0) {
             if (!parse_u32(val, &cfg->conv_width) || cfg->conv_width == 0U) {
                 snprintf(err, err_size, "invalid --width '%s'", val);
@@ -554,6 +579,7 @@ static void print_usage(void)
     puts("  monte-carlo:   --trials <n> --steps <n>");
     puts("  sorting:       --elements <n> --type <u32|u64|f32|f64>");
     puts("                 --dist <uniform|sorted|reverse|duplicates>");
+    puts("                 --sort-algo <auto|bitonic|radix|radix4>");
     puts("  convolution:   --width <n> --height <n> --radius <n> --sigma <f> --passes <n>");
 }
 
@@ -787,6 +813,59 @@ static void print_benchmark_report(const bench_descriptor *desc,
                    (unsigned long long)d->retained_allocated_bytes,
                    (unsigned long long)d->peak_allocated_bytes);
         }
+        if (r->has_sort_diag) {
+            const bench_sort_diag *sd = &r->sort_diag;
+            char thost[32], tdev[32];
+            format_bytes(sd->temp_host_bytes, thost, sizeof(thost));
+            format_bytes(sd->temp_device_bytes, tdev, sizeof(tdev));
+            printf("                  sort-diag: algo=%s type=%s dist=%s",
+                   sd->algorithm, sd->key_type, sd->distribution);
+            if (sd->has_radix) {
+                printf(" radix=%ubx%up", sd->radix_bits, sd->radix_passes);
+            } else {
+                printf(" radix=unavailable");
+            }
+            if (sd->has_histogram) {
+                printf(" hist=%.2fms", sd->histogram_host_s * 1000.0);
+                if (sd->has_device_time) {
+                    printf("(gpu=%.2fms)", sd->histogram_device_s * 1000.0);
+                }
+            } else {
+                printf(" hist=unavailable");
+            }
+            if (sd->has_prefix) {
+                printf(" prefix=%.2fms", sd->prefix_host_s * 1000.0);
+                if (sd->has_device_time) {
+                    printf("(gpu=%.2fms)", sd->prefix_device_s * 1000.0);
+                }
+            } else {
+                printf(" prefix=unavailable");
+            }
+            if (sd->has_scatter) {
+                printf(" scatter=%.2fms", sd->scatter_host_s * 1000.0);
+                if (sd->has_device_time) {
+                    printf("(gpu=%.2fms)", sd->scatter_device_s * 1000.0);
+                }
+            } else {
+                printf(" scatter=unavailable");
+            }
+            printf(" conv=%.2fms recon=%.2fms", sd->convert_s * 1000.0, sd->reconstruct_s * 1000.0);
+            if (sd->has_merge) {
+                printf(" merge=%.2fms", sd->merge_s * 1000.0);
+            } else {
+                printf(" merge=unavailable");
+            }
+            printf(" disp=%u sub=%u dev=%u temp_host=%s temp_dev=%s",
+                   sd->dispatches, sd->submissions, sd->participating_devices, thost, tdev);
+            if (sd->has_buffer_counts) {
+                printf(" alloc=%llu reuse=%llu",
+                       (unsigned long long)sd->buffer_allocations,
+                       (unsigned long long)sd->buffer_reuses);
+            } else {
+                printf(" alloc=unavailable reuse=unavailable");
+            }
+            putchar('\n');
+        }
     }
 }
 
@@ -917,6 +996,77 @@ static bool write_json_report(const char *path, const bench_config *cfg,
                 } else {
                     fputs("          \"device_bytes\": null,\n", fp);
                 }
+                if (r->has_sort_diag) {
+                    const bench_sort_diag *sd = &r->sort_diag;
+                    fputs("          \"sort_diagnostics\": {\n", fp);
+                    fputs("            \"algorithm\": ", fp); json_escape(fp, sd->algorithm); fputs(",\n", fp);
+                    fputs("            \"key_type\": ", fp); json_escape(fp, sd->key_type); fputs(",\n", fp);
+                    fputs("            \"distribution\": ", fp); json_escape(fp, sd->distribution); fputs(",\n", fp);
+                    if (sd->has_radix) {
+                        fprintf(fp, "            \"radix_bits\": %u,\n", sd->radix_bits);
+                        fprintf(fp, "            \"radix_passes\": %u,\n", sd->radix_passes);
+                    } else {
+                        fputs("            \"radix_bits\": null,\n", fp);
+                        fputs("            \"radix_passes\": null,\n", fp);
+                    }
+                    if (sd->has_histogram) {
+                        fprintf(fp, "            \"histogram_host_ms\": %.6f,\n", sd->histogram_host_s * 1000.0);
+                        if (sd->has_device_time) {
+                            fprintf(fp, "            \"histogram_device_ms\": %.6f,\n", sd->histogram_device_s * 1000.0);
+                        } else {
+                            fputs("            \"histogram_device_ms\": null,\n", fp);
+                        }
+                    } else {
+                        fputs("            \"histogram_host_ms\": null,\n", fp);
+                        fputs("            \"histogram_device_ms\": null,\n", fp);
+                    }
+                    if (sd->has_prefix) {
+                        fprintf(fp, "            \"prefix_host_ms\": %.6f,\n", sd->prefix_host_s * 1000.0);
+                        if (sd->has_device_time) {
+                            fprintf(fp, "            \"prefix_device_ms\": %.6f,\n", sd->prefix_device_s * 1000.0);
+                        } else {
+                            fputs("            \"prefix_device_ms\": null,\n", fp);
+                        }
+                    } else {
+                        fputs("            \"prefix_host_ms\": null,\n", fp);
+                        fputs("            \"prefix_device_ms\": null,\n", fp);
+                    }
+                    if (sd->has_scatter) {
+                        fprintf(fp, "            \"scatter_host_ms\": %.6f,\n", sd->scatter_host_s * 1000.0);
+                        if (sd->has_device_time) {
+                            fprintf(fp, "            \"scatter_device_ms\": %.6f,\n", sd->scatter_device_s * 1000.0);
+                        } else {
+                            fputs("            \"scatter_device_ms\": null,\n", fp);
+                        }
+                    } else {
+                        fputs("            \"scatter_host_ms\": null,\n", fp);
+                        fputs("            \"scatter_device_ms\": null,\n", fp);
+                    }
+                    fprintf(fp, "            \"convert_ms\": %.6f,\n", sd->convert_s * 1000.0);
+                    fprintf(fp, "            \"reconstruct_ms\": %.6f,\n", sd->reconstruct_s * 1000.0);
+                    if (sd->has_merge) {
+                        fprintf(fp, "            \"merge_ms\": %.6f,\n", sd->merge_s * 1000.0);
+                    } else {
+                        fputs("            \"merge_ms\": null,\n", fp);
+                    }
+                    fprintf(fp, "            \"dispatches\": %u,\n", sd->dispatches);
+                    fprintf(fp, "            \"submissions\": %u,\n", sd->submissions);
+                    fprintf(fp, "            \"participating_devices\": %u,\n", sd->participating_devices);
+                    fprintf(fp, "            \"temp_host_bytes\": %llu,\n",
+                            (unsigned long long)sd->temp_host_bytes);
+                    fprintf(fp, "            \"temp_device_bytes\": %llu,\n",
+                            (unsigned long long)sd->temp_device_bytes);
+                    if (sd->has_buffer_counts) {
+                        fprintf(fp, "            \"buffer_allocations\": %llu,\n",
+                                (unsigned long long)sd->buffer_allocations);
+                        fprintf(fp, "            \"buffer_reuses\": %llu\n",
+                                (unsigned long long)sd->buffer_reuses);
+                    } else {
+                        fputs("            \"buffer_allocations\": null,\n", fp);
+                        fputs("            \"buffer_reuses\": null\n", fp);
+                    }
+                    fputs("          },\n", fp);
+                }
                 fputs("          \"verify_summary\": ", fp);
                 json_escape(fp, r->verify.summary); fputs("\n", fp);
             }
@@ -1016,6 +1166,10 @@ static bool execute_single_benchmark(const bench_descriptor *desc, const bench_c
             if (rt.has_sulfur_diag) {
                 rec->results[b].has_sulfur_diag = true;
                 rec->results[b].sulfur_diag = rt.sulfur_diag;
+            }
+            if (rt.has_sort_diag) {
+                rec->results[b].has_sort_diag = true;
+                rec->results[b].sort_diag = rt.sort_diag;
             }
         }
     }

@@ -96,8 +96,12 @@ void sulfur_math_context_destroy(sulfur_math_context *context)
     }
     for (size_t i = 0U; i < 4U; ++i) {
         sulfur_buffer_destroy(context->sort_buffers[i]);
+        sulfur_buffer_destroy(context->sort_scan_buffers[i]);
     }
-    for (size_t i = 0U; i < 2U; ++i) {
+    sulfur_buffer_destroy(context->sort_upload_staging);
+    sulfur_buffer_destroy(context->sort_readback_staging);
+    sulfur_buffer_destroy(context->sort_flag_buffer);
+    for (size_t i = 0U; i < 4U; ++i) {
         if (context->sort_pipelines[i] != NULL) {
             (void)sulfur_compute_pipeline_destroy(context->sort_pipelines[i]);
         }
@@ -121,6 +125,16 @@ sulfur_status sulfur_math_last_diagnostics(const sulfur_math_context *context,
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     *diagnostics = context->last_diagnostics;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_math_last_sort_diagnostics(const sulfur_math_context *context,
+                                                sulfur_sort_diagnostics *diagnostics)
+{
+    if (context == NULL || diagnostics == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *diagnostics = context->last_sort_diagnostics;
     return SULFUR_STATUS_SUCCESS;
 }
 

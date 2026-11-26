@@ -90,23 +90,24 @@ _MATH_SHADER_EMBEDS.append(":math_bitonic_block_u32_embed")
 [
     [
         genrule(
-            name = "math_radix_%s_spv" % suffix,
+            name = "math_%s_%s_spv" % (name, suffix),
             srcs = ["src/math/sort/bitonic_block.comp"],
-            outs = ["src/math/sort/radix_%s.spv" % suffix],
+            outs = ["src/math/sort/%s_%s.spv" % (name, suffix)],
             tools = [
                 "@vulkan_sdk_tools//:bin/glslc",
                 "@vulkan_sdk_tools//:bin/spirv-val",
             ],
-            cmd = "$(location @vulkan_sdk_tools//:bin/glslc) --target-env=vulkan1.0 -fshader-stage=compute -DRADIX=1 -DKEY64=%s $(location src/math/sort/bitonic_block.comp) -o $@ && $(location @vulkan_sdk_tools//:bin/spirv-val) --target-env vulkan1.0 $@" % key64,
+            cmd = "$(location @vulkan_sdk_tools//:bin/glslc) --target-env=vulkan1.0 -fshader-stage=compute -DRADIX=1 -DRADIX_BITS=%s -DKEY64=%s $(location src/math/sort/bitonic_block.comp) -o $@ && $(location @vulkan_sdk_tools//:bin/spirv-val) --target-env vulkan1.0 $@" % (bits, key64),
         ),
         genrule(
-            name = "math_radix_%s_embed" % suffix,
-            srcs = [":math_radix_%s_spv" % suffix],
-            outs = ["src/math/sort/radix_%s.inc" % suffix],
-            cmd = "xxd -i -n sulfur_math_radix_%s_spirv $(location :math_radix_%s_spv) | sed -e 's/^unsigned char/static const unsigned char/' -e '/^unsigned int /d' > $@" % (suffix, suffix),
+            name = "math_%s_%s_embed" % (name, suffix),
+            srcs = [":math_%s_%s_spv" % (name, suffix)],
+            outs = ["src/math/sort/%s_%s.inc" % (name, suffix)],
+            cmd = "xxd -i -n sulfur_math_%s_%s_spirv $(location :math_%s_%s_spv) | sed -e 's/^unsigned char/static const unsigned char/' -e '/^unsigned int /d' > $@" % (name, suffix, name, suffix),
         ),
-        _MATH_SHADER_EMBEDS.append(":math_radix_%s_embed" % suffix),
+        _MATH_SHADER_EMBEDS.append(":math_%s_%s_embed" % (name, suffix)),
     ]
+    for name, bits in [("radix", "8"), ("radix4", "4")]
     for suffix, key64 in [("u32", "0"), ("u64", "1")]
 ]
 

@@ -1,5 +1,8 @@
+#include <float.h>
 #include <limits.h>
 #include <math.h>
+#include <stdlib.h>
+#include <string.h>
 #include <setjmp.h>
 #include <stdarg.h>
 #include <stddef.h>
@@ -324,6 +327,229 @@ static void test_scientific_math_modules(void **state)
     }
 }
 
+static void test_convolution_aliasing_and_edge_cases(void **state)
+{
+    (void)state;
+    const uint32_t radii[] = {0U, 1U, 15U, 16U, 17U, 20U};
+    /* Image smaller than kernel diameter (5x7) + irregular dimensions */
+    const uint32_t w = 5U;
+    const uint32_t h = 7U;
+    const size_t n = (size_t)w * (size_t)h;
+    float in_f[35];
+    float out_f[35];
+    float ip_f[35];
+    double in_d[35];
+    double out_d[35];
+    double ip_d[35];
+    for (size_t i = 0U; i < n; ++i) {
+        in_f[i] = (i == n / 2U) ? 10.0f : ((i & 1U) ? 1.0f : -1.0f);
+        in_d[i] = (double)in_f[i];
+    }
+    for (size_t ri = 0U; ri < sizeof(radii) / sizeof(radii[0]); ++ri) {
+        const uint32_t r = radii[ri];
+        const float sf = r == 0U ? 1.0f : (float)r / 3.0f;
+        const double sd = r == 0U ? 1.0 : (double)r / 3.0;
+        for (uint32_t passes = 1U; passes <= 3U; ++passes) {
+            memcpy(ip_f, in_f, sizeof(in_f));
+            memcpy(ip_d, in_d, sizeof(in_d));
+            assert_int_equal(sulfur_convolve_gaussian_2d_f32(NULL, in_f, out_f, w, h, r, sf, passes),
+                             SULFUR_STATUS_SUCCESS);
+            assert_int_equal(sulfur_convolve_gaussian_2d_f32(NULL, ip_f, ip_f, w, h, r, sf, passes),
+                             SULFUR_STATUS_SUCCESS);
+            assert_int_equal(sulfur_convolve_gaussian_2d_f64(NULL, in_d, out_d, w, h, r, sd, passes),
+                             SULFUR_STATUS_SUCCESS);
+            assert_int_equal(sulfur_convolve_gaussian_2d_f64(NULL, ip_d, ip_d, w, h, r, sd, passes),
+                             SULFUR_STATUS_SUCCESS);
+            for (size_t i = 0U; i < n; ++i) {
+                assert_true(sulfur_math_approx_equal_f32(out_f[i], ip_f[i], 1.0e-6f, 1.0e-6f));
+                assert_true(sulfur_math_approx_equal_f64(out_d[i], ip_d[i], 1.0e-13, 1.0e-13));
+                if (r == 0U) {
+                    assert_true(sulfur_math_approx_equal_f32(out_f[i], in_f[i], 1.0e-6f, 1.0e-6f));
+                    assert_true(sulfur_math_approx_equal_f64(out_d[i], in_d[i], 1.0e-13, 1.0e-13));
+                }
+            }
+        }
+    }
+    /* Partial overlap must be explicitly rejected */
+    float overlap_buf[64] = {0};
+    double overlap_buf_d[64] = {0};
+    assert_int_equal(sulfur_convolve_gaussian_2d_f32(
+        NULL, overlap_buf, overlap_buf + 3, w, h, 3U, 1.0f, 1U), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_convolve_gaussian_2d_f64(
+        NULL, overlap_buf_d, overlap_buf_d + 5, w, h, 3U, 1.0, 2U), SULFUR_STATUS_INVALID_ARGUMENT);
+}
+
+static uint32_t test_f32_key(float v)
+{
+    uint32_t b = 0U;
+    memcpy(&b, &v, sizeof(b));
+    return b ^ ((b & 0x80000000U) != 0U ? 0xFFFFFFFFU : 0x80000000U);
+}
+
+static uint64_t test_f64_key(double v)
+{
+    uint64_t b = 0U;
+    memcpy(&b, &v, sizeof(b));
+    return b ^ ((b & 0x8000000000000000ULL) != 0U ? 0xFFFFFFFFFFFFFFFFULL : 0x8000000000000000ULL);
+}
+
+static int cmp_u32_ref(const void *a, const void *b)
+{
+    const uint32_t va = *(const uint32_t *)a, vb = *(const uint32_t *)b;
+    return (va > vb) - (va < vb);
+}
+
+static int cmp_u64_ref(const void *a, const void *b)
+{
+    const uint64_t va = *(const uint64_t *)a, vb = *(const uint64_t *)b;
+    return (va > vb) - (va < vb);
+}
+
+static int cmp_f32_total_ref(const void *a, const void *b)
+{
+    const uint32_t ka = test_f32_key(*(const float *)a);
+    const uint32_t kb = test_f32_key(*(const float *)b);
+    return (ka > kb) - (ka < kb);
+}
+
+static int cmp_f64_total_ref(const void *a, const void *b)
+{
+    const uint64_t ka = test_f64_key(*(const double *)a);
+    const uint64_t kb = test_f64_key(*(const double *)b);
+    return (ka > kb) - (ka < kb);
+}
+
+static void test_sorting_comprehensive(void **state)
+{
+    (void)state;
+    /* Invalid arguments */
+    uint32_t dummy32 = 1U;
+    uint64_t dummy64 = 1U;
+    float dummyf = 1.0f;
+    double dummyd = 1.0;
+    assert_int_equal(sulfur_sort_u32(NULL, NULL, 4U), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_sort_u32(NULL, &dummy32, 0U), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_sort_u64(NULL, NULL, 4U), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_sort_u64(NULL, &dummy64, 0U), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_sort_f32(NULL, NULL, 4U), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_sort_f32(NULL, &dummyf, 0U), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_sort_f64(NULL, NULL, 4U), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_sort_f64(NULL, &dummyd, 0U), SULFUR_STATUS_INVALID_ARGUMENT);
+
+    /* NaN rejection preserves input unmodified */
+    float f_nan[5] = {5.0f, -1.0f, 3.0f, -NAN, 2.0f};
+    float f_nan_copy[5];
+    memcpy(f_nan_copy, f_nan, sizeof(f_nan));
+    assert_int_equal(sulfur_sort_f32(NULL, f_nan, 5U), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_memory_equal(f_nan, f_nan_copy, sizeof(f_nan));
+    float single_nan = NAN;
+    assert_int_equal(sulfur_sort_f32(NULL, &single_nan, 1U), SULFUR_STATUS_INVALID_ARGUMENT);
+
+    double d_nan[5] = {5.0, -1.0, 3.0, NAN, 2.0};
+    double d_nan_copy[5];
+    memcpy(d_nan_copy, d_nan, sizeof(d_nan));
+    assert_int_equal(sulfur_sort_f64(NULL, d_nan, 5U), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_memory_equal(d_nan, d_nan_copy, sizeof(d_nan));
+    double single_dnan = -NAN;
+    assert_int_equal(sulfur_sort_f64(NULL, &single_dnan, 1U), SULFUR_STATUS_INVALID_ARGUMENT);
+
+    /* Exact IEEE-754 total ordering: -Inf < -max < -subnormal < -0.0 < +0.0 < +subnormal < +Inf */
+    float f_special[] = {
+        INFINITY, 0.0f, -0.0f, -INFINITY, FLT_TRUE_MIN, -FLT_TRUE_MIN,
+        FLT_MAX, -FLT_MAX, 1.0f, -1.0f, 0.0f, -0.0f,
+    };
+    const size_t f_sp_n = sizeof(f_special) / sizeof(f_special[0]);
+    float f_special_ref[12];
+    memcpy(f_special_ref, f_special, sizeof(f_special));
+    qsort(f_special_ref, f_sp_n, sizeof(float), cmp_f32_total_ref);
+    assert_int_equal(sulfur_sort_f32(NULL, f_special, f_sp_n), SULFUR_STATUS_SUCCESS);
+    assert_memory_equal(f_special, f_special_ref, sizeof(f_special));
+
+    double d_special[] = {
+        INFINITY, 0.0, -0.0, -INFINITY, DBL_TRUE_MIN, -DBL_TRUE_MIN,
+        DBL_MAX, -DBL_MAX, 1.0, -1.0, 0.0, -0.0,
+    };
+    const size_t d_sp_n = sizeof(d_special) / sizeof(d_special[0]);
+    double d_special_ref[12];
+    memcpy(d_special_ref, d_special, sizeof(d_special));
+    qsort(d_special_ref, d_sp_n, sizeof(double), cmp_f64_total_ref);
+    assert_int_equal(sulfur_sort_f64(NULL, d_special, d_sp_n), SULFUR_STATUS_SUCCESS);
+    assert_memory_equal(d_special, d_special_ref, sizeof(d_special));
+
+    /* 64-bit high/low word boundary values */
+    uint64_t u64_edges[] = {
+        UINT64_MAX, 0ULL, 0x0000000200000000ULL, 0x00000001FFFFFFFFULL,
+        0x0000000100000000ULL, 0x00000000FFFFFFFFULL, 0xFFFFFFFF00000000ULL,
+        0x8000000000000000ULL, 0x7FFFFFFFFFFFFFFFULL, 1ULL,
+    };
+    const size_t u64_en = sizeof(u64_edges) / sizeof(u64_edges[0]);
+    uint64_t u64_edges_ref[10];
+    memcpy(u64_edges_ref, u64_edges, sizeof(u64_edges));
+    qsort(u64_edges_ref, u64_en, sizeof(uint64_t), cmp_u64_ref);
+    assert_int_equal(sulfur_sort_u64(NULL, u64_edges, u64_en), SULFUR_STATUS_SUCCESS);
+    assert_memory_equal(u64_edges, u64_edges_ref, sizeof(u64_edges));
+
+    /* Sizes & distributions across all 4 types */
+    const uint64_t sizes[] = {1U, 2U, 17U, 256U, 1024U, 1025U, 4097U};
+    for (size_t si = 0U; si < sizeof(sizes) / sizeof(sizes[0]); ++si) {
+        const uint64_t n = sizes[si];
+        uint32_t *u32_a = malloc((size_t)n * sizeof(*u32_a));
+        uint32_t *u32_r = malloc((size_t)n * sizeof(*u32_r));
+        uint64_t *u64_a = malloc((size_t)n * sizeof(*u64_a));
+        uint64_t *u64_r = malloc((size_t)n * sizeof(*u64_r));
+        float *f32_a = malloc((size_t)n * sizeof(*f32_a));
+        float *f32_r = malloc((size_t)n * sizeof(*f32_r));
+        double *f64_a = malloc((size_t)n * sizeof(*f64_a));
+        double *f64_r = malloc((size_t)n * sizeof(*f64_r));
+        assert_non_null(u32_a); assert_non_null(u32_r);
+        assert_non_null(u64_a); assert_non_null(u64_r);
+        assert_non_null(f32_a); assert_non_null(f32_r);
+        assert_non_null(f64_a); assert_non_null(f64_r);
+
+        for (uint32_t dist = 0U; dist < 8U; ++dist) {
+            uint64_t rng = 0x123456789ABCDEF0ULL ^ ((uint64_t)si << 8U) ^ dist;
+            for (uint64_t i = 0U; i < n; ++i) {
+                rng = rng * 6364136223846793005ULL + 1442695040888963407ULL;
+                uint64_t v = rng;
+                if (dist == 1U) v = i; /* sorted */
+                else if (dist == 2U) v = n - 1U - i; /* reverse */
+                else if (dist == 3U) v = (i % 64U == 0U) ? (rng % n) : i; /* nearly sorted */
+                else if (dist == 4U) v = 0x4242424242424242ULL; /* identical */
+                else if (dist == 5U) v = rng % 7U; /* many duplicates */
+                else if (dist == 6U) v = 0xAABBCC0000000000ULL | (rng & 0xFFU); /* skewed radix */
+                else if (dist == 7U) v = (i & 1U) ? UINT64_MAX : 0ULL; /* alternating min/max */
+
+                u32_a[i] = u32_r[i] = (uint32_t)v;
+                u64_a[i] = u64_r[i] = v;
+                float fv = (float)((int32_t)(v & 0xFFFFU) - 32768) * 0.125f;
+                double dv = (double)((int64_t)(v & 0xFFFFFU) - 524288) * 0.0625;
+                if (dist == 7U) {
+                    fv = (i & 1U) ? INFINITY : -INFINITY;
+                    dv = (i & 1U) ? 0.0 : -0.0;
+                }
+                f32_a[i] = f32_r[i] = fv;
+                f64_a[i] = f64_r[i] = dv;
+            }
+            qsort(u32_r, (size_t)n, sizeof(uint32_t), cmp_u32_ref);
+            qsort(u64_r, (size_t)n, sizeof(uint64_t), cmp_u64_ref);
+            qsort(f32_r, (size_t)n, sizeof(float), cmp_f32_total_ref);
+            qsort(f64_r, (size_t)n, sizeof(double), cmp_f64_total_ref);
+
+            assert_int_equal(sulfur_sort_u32(NULL, u32_a, n), SULFUR_STATUS_SUCCESS);
+            assert_int_equal(sulfur_sort_u64(NULL, u64_a, n), SULFUR_STATUS_SUCCESS);
+            assert_int_equal(sulfur_sort_f32(NULL, f32_a, n), SULFUR_STATUS_SUCCESS);
+            assert_int_equal(sulfur_sort_f64(NULL, f64_a, n), SULFUR_STATUS_SUCCESS);
+
+            assert_memory_equal(u32_a, u32_r, (size_t)n * sizeof(uint32_t));
+            assert_memory_equal(u64_a, u64_r, (size_t)n * sizeof(uint64_t));
+            assert_memory_equal(f32_a, f32_r, (size_t)n * sizeof(float));
+            assert_memory_equal(f64_a, f64_r, (size_t)n * sizeof(double));
+        }
+        free(u32_a); free(u32_r); free(u64_a); free(u64_r);
+        free(f32_a); free(f32_r); free(f64_a); free(f64_r);
+    }
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
@@ -334,6 +560,8 @@ int main(void)
         cmocka_unit_test(test_quaternion_and_transform_conventions),
         cmocka_unit_test(test_reductions_and_lazy_context),
         cmocka_unit_test(test_scientific_math_modules),
+        cmocka_unit_test(test_convolution_aliasing_and_edge_cases),
+        cmocka_unit_test(test_sorting_comprehensive),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);
 }

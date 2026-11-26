@@ -63,7 +63,8 @@ static sulfur_status gauss_v_partition(void *user, uint64_t first, uint32_t coun
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     const uint64_t first_halo = first > state->radius ? first - state->radius : 0U;
-    const uint64_t end_halo = first + count + state->radius < state->height
+    const uint64_t tail = state->height - (first + count);
+    const uint64_t end_halo = state->radius < tail
         ? first + count + state->radius : state->height;
     gauss_v_push *p = push;
     p->width = state->width;
@@ -140,12 +141,17 @@ static sulfur_status convolve_gaussian_run(sulfur_math_context *context, bool fp
         !sulfur_math_mul_u64(pixels, elem, &image_bytes) || image_bytes > SIZE_MAX) {
         return SULFUR_STATUS_INVALID_RANGE;
     }
+    if (sulfur_math_ranges_partial_overlap(in, out, image_bytes)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    const bool in_place = in == out;
     const uint32_t taps = 2U * radius + 1U;
     const uint64_t kernel_bytes = (uint64_t)taps * elem;
     void *weights = malloc((size_t)kernel_bytes);
     const bool fused = radius <= 16U;
-    void *temp = fused ? NULL : malloc((size_t)image_bytes);
-    if (weights == NULL || (!fused && temp == NULL)) {
+    const bool need_temp = !fused || passes > 1U || in_place;
+    void *temp = need_temp ? malloc((size_t)image_bytes) : NULL;
+    if (weights == NULL || (need_temp && temp == NULL)) {
         free(weights);
         free(temp);
         return SULFUR_STATUS_ALLOCATION_FAILED;
@@ -216,12 +222,14 @@ static sulfur_status convolve_gaussian_run(sulfur_math_context *context, bool fp
                 sulfur_math_begin_operation(context);
                 gauss_state state = {.width = width, .height = height, .radius = radius};
                 sulfur_status sched = SULFUR_STATUS_SUCCESS;
+                const void *src_buf = in;
+                void *dst_buf = in_place ? temp : (((passes & 1U) != 0U) ? out : temp);
                 for (uint32_t p = 0U; p < passes; ++p) {
                     const sulfur_scheduler_binding bindings[3] = {
-                        {.binding = 0U, .input = p == 0U ? in : out,
+                        {.binding = 0U, .input = src_buf,
                          .bytes_per_element = row_bytes, .halo_elements = radius},
                         {.binding = 1U, .input = weights, .shared_bytes = kernel_bytes},
-                        {.binding = 2U, .output = out, .bytes_per_element = row_bytes},
+                        {.binding = 2U, .output = dst_buf, .bytes_per_element = row_bytes},
                     };
                     const sulfur_scheduler_workload workload = {
                         .program = program,
@@ -239,14 +247,23 @@ static sulfur_status convolve_gaussian_run(sulfur_math_context *context, bool fp
                     if (sched != SULFUR_STATUS_SUCCESS) {
                         break;
                     }
+                    if (p + 1U < passes) {
+                        src_buf = dst_buf;
+                        dst_buf = (dst_buf == out) ? temp : out;
+                    }
+                }
+                if (sched == SULFUR_STATUS_SUCCESS && dst_buf != out) {
+                    memcpy(out, dst_buf, (size_t)image_bytes);
                 }
                 sulfur_math_end_operation(context, operation_started);
                 if (sched == SULFUR_STATUS_SUCCESS) {
                     free(weights);
+                    free(temp);
                     return SULFUR_STATUS_SUCCESS;
                 }
                 if (sched != SULFUR_STATUS_UNSUPPORTED) {
                     free(weights);
+                    free(temp);
                     return sched;
                 }
             }

@@ -7,75 +7,413 @@
 #define KEY uint
 #endif
 
+#ifndef RADIX_BITS
+#define RADIX_BITS 8u
+#endif
+
+#define RADIX_BINS (1u << RADIX_BITS)
+#define RADIX_MASK (RADIX_BINS - 1u)
+
 layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
 layout(std430, set = 0, binding = 0) readonly buffer SourceBuf { KEY source[]; };
 layout(std430, set = 0, binding = 1) writeonly buffer TargetBuf { KEY target[]; };
-layout(std430, set = 0, binding = 2) buffer CountBuf { uint counts[]; };
-layout(std430, set = 0, binding = 3) buffer OffsetBuf { uint offsets[]; };
+layout(std430, set = 0, binding = 2) buffer ScanInBuf { uint scan_in[]; };
+layout(std430, set = 0, binding = 3) buffer ScanOutBuf { uint scan_out[]; };
+layout(std430, set = 0, binding = 4) buffer ScanSumsBuf { uint scan_sums[]; };
 
 layout(push_constant) uniform Params {
     uint count;
     uint shift;
     uint blocks;
     uint phase;
+    uint flags;
+    uint pad;
 } params;
 
-shared uint histogram[16];
+shared uint s_scratch[1024];
+shared KEY s_keys[1024];
+shared uint s_bin_base[256];
+shared uint s_block_offsets[256];
+shared uint s_nan_flag;
 
-uint digit(KEY value)
+bool is_nan_key(KEY v)
 {
 #if KEY64
-    return params.shift < 32u ? (value.x >> params.shift) & 15u :
-           (value.y >> (params.shift - 32u)) & 15u;
+    const uint hi = v.y & 0x7FFFFFFFu;
+    return (hi > 0x7FF00000u) || (hi == 0x7FF00000u && v.x != 0u);
 #else
-    return (value >> params.shift) & 15u;
+    return (v & 0x7FFFFFFFu) > 0x7F800000u;
 #endif
+}
+
+KEY float_to_sortable(KEY v)
+{
+#if KEY64
+    const uint neg = (v.y & 0x80000000u) != 0u ? 0xFFFFFFFFu : 0u;
+    return uvec2(v.x ^ neg, v.y ^ (neg | 0x80000000u));
+#else
+    const uint mask = (v & 0x80000000u) != 0u ? 0xFFFFFFFFu : 0x80000000u;
+    return v ^ mask;
+#endif
+}
+
+KEY sortable_to_float(KEY v)
+{
+#if KEY64
+    const uint pos = (v.y & 0x80000000u) != 0u ? 0u : 0xFFFFFFFFu;
+    return uvec2(v.x ^ pos, v.y ^ (pos | 0x80000000u));
+#else
+    const uint mask = (v & 0x80000000u) != 0u ? 0x80000000u : 0xFFFFFFFFu;
+    return v ^ mask;
+#endif
+}
+
+uint digit_full(KEY v, uint shift)
+{
+#if KEY64
+    return shift < 32u ? ((v.x >> shift) & RADIX_MASK)
+                       : ((v.y >> (shift - 32u)) & RADIX_MASK);
+#else
+    return (v >> shift) & RADIX_MASK;
+#endif
+}
+
+uint digit4(KEY v, uint shift)
+{
+#if KEY64
+    return shift < 32u ? ((v.x >> shift) & 15u)
+                       : ((v.y >> (shift - 32u)) & 15u);
+#else
+    return (v >> shift) & 15u;
+#endif
+}
+
+void scan_packed4_blelloch(uint lane, inout uint v0, inout uint v1, inout uint v2, inout uint v3,
+                           uint bin_offset)
+{
+    const uint base = lane * 4u;
+    s_scratch[base + 0u] = v0;
+    s_scratch[base + 1u] = v1;
+    s_scratch[base + 2u] = v2;
+    s_scratch[base + 3u] = v3;
+    barrier();
+
+    for (uint step = 1u; step < 256u; step <<= 1u) {
+        const uint idx = (lane + 1u) * (step << 1u) - 1u;
+        if (idx < 256u) {
+            const uint dst = idx * 4u;
+            const uint src = (idx - step) * 4u;
+            s_scratch[dst + 0u] += s_scratch[src + 0u];
+            s_scratch[dst + 1u] += s_scratch[src + 1u];
+            s_scratch[dst + 2u] += s_scratch[src + 2u];
+            s_scratch[dst + 3u] += s_scratch[src + 3u];
+        }
+        barrier();
+    }
+
+    if (lane == 0u) {
+        const uint last = 255u * 4u;
+        const uint t0 = s_scratch[last + 0u];
+        const uint t1 = s_scratch[last + 1u];
+        const uint t2 = s_scratch[last + 2u];
+        const uint t3 = s_scratch[last + 3u];
+        s_bin_base[bin_offset + 0u] = t0 & 0xFFFFu;
+        s_bin_base[bin_offset + 1u] = t0 >> 16u;
+        s_bin_base[bin_offset + 2u] = t1 & 0xFFFFu;
+        s_bin_base[bin_offset + 3u] = t1 >> 16u;
+        s_bin_base[bin_offset + 4u] = t2 & 0xFFFFu;
+        s_bin_base[bin_offset + 5u] = t2 >> 16u;
+        s_bin_base[bin_offset + 6u] = t3 & 0xFFFFu;
+        s_bin_base[bin_offset + 7u] = t3 >> 16u;
+        s_scratch[last + 0u] = 0u;
+        s_scratch[last + 1u] = 0u;
+        s_scratch[last + 2u] = 0u;
+        s_scratch[last + 3u] = 0u;
+    }
+    barrier();
+
+    for (uint step = 128u; step > 0u; step >>= 1u) {
+        const uint idx = (lane + 1u) * (step << 1u) - 1u;
+        if (idx < 256u) {
+            const uint dst = idx * 4u;
+            const uint src = (idx - step) * 4u;
+            uint a0 = s_scratch[src + 0u];
+            uint a1 = s_scratch[src + 1u];
+            uint a2 = s_scratch[src + 2u];
+            uint a3 = s_scratch[src + 3u];
+            s_scratch[src + 0u] = s_scratch[dst + 0u];
+            s_scratch[src + 1u] = s_scratch[dst + 1u];
+            s_scratch[src + 2u] = s_scratch[dst + 2u];
+            s_scratch[src + 3u] = s_scratch[dst + 3u];
+            s_scratch[dst + 0u] += a0;
+            s_scratch[dst + 1u] += a1;
+            s_scratch[dst + 2u] += a2;
+            s_scratch[dst + 3u] += a3;
+        }
+        barrier();
+    }
+
+    v0 = s_scratch[base + 0u];
+    v1 = s_scratch[base + 1u];
+    v2 = s_scratch[base + 2u];
+    v3 = s_scratch[base + 3u];
+    barrier();
+}
+
+void local_radix4_subpass(uint lane, uint valid_count, uint sub_shift)
+{
+    KEY k[4];
+    uint d[4];
+    for (uint j = 0u; j < 4u; ++j) {
+        const uint li = lane * 4u + j;
+        if (li < valid_count) {
+            k[j] = s_keys[li];
+            d[j] = digit4(k[j], sub_shift);
+        } else {
+            d[j] = 16u;
+        }
+    }
+
+    const uint r0 = 0u;
+    const uint r1 = (d[1] == d[0]) ? 1u : 0u;
+    const uint r2 = ((d[2] == d[0]) ? 1u : 0u) + ((d[2] == d[1]) ? 1u : 0u);
+    const uint r3 = ((d[3] == d[0]) ? 1u : 0u) + ((d[3] == d[1]) ? 1u : 0u) +
+                    ((d[3] == d[2]) ? 1u : 0u);
+
+    uint c0 = 0u, c1 = 0u, c2 = 0u, c3 = 0u;
+    uint c4 = 0u, c5 = 0u, c6 = 0u, c7 = 0u;
+    for (uint j = 0u; j < 4u; ++j) {
+        const uint dj = d[j];
+        if (dj < 16u) {
+            const uint inc = (dj & 1u) != 0u ? 0x10000u : 1u;
+            const uint pair = dj >> 1u;
+            if (pair == 0u) c0 += inc;
+            else if (pair == 1u) c1 += inc;
+            else if (pair == 2u) c2 += inc;
+            else if (pair == 3u) c3 += inc;
+            else if (pair == 4u) c4 += inc;
+            else if (pair == 5u) c5 += inc;
+            else if (pair == 6u) c6 += inc;
+            else c7 += inc;
+        }
+    }
+
+    scan_packed4_blelloch(lane, c0, c1, c2, c3, 0u);
+    scan_packed4_blelloch(lane, c4, c5, c6, c7, 8u);
+
+    if (lane == 0u) {
+        uint sum = 0u;
+        for (uint b = 0u; b < 16u; ++b) {
+            const uint cnt = s_bin_base[b];
+            s_bin_base[b] = sum;
+            sum += cnt;
+        }
+    }
+    barrier();
+
+    const uint ranks[4] = uint[4](r0, r1, r2, r3);
+    for (uint j = 0u; j < 4u; ++j) {
+        const uint dj = d[j];
+        if (dj < 16u) {
+            const uint pair = dj >> 1u;
+            uint pword = 0u;
+            if (pair == 0u) pword = c0;
+            else if (pair == 1u) pword = c1;
+            else if (pair == 2u) pword = c2;
+            else if (pair == 3u) pword = c3;
+            else if (pair == 4u) pword = c4;
+            else if (pair == 5u) pword = c5;
+            else if (pair == 6u) pword = c6;
+            else pword = c7;
+            const uint thread_pref = (dj & 1u) != 0u ? (pword >> 16u) : (pword & 0xFFFFu);
+            s_keys[s_bin_base[dj] + thread_pref + ranks[j]] = k[j];
+        }
+    }
+    barrier();
 }
 
 void main()
 {
     const uint lane = gl_LocalInvocationID.x;
     const uint block = gl_WorkGroupID.x;
+
     if (params.phase == 0u) {
-        if (lane < 16u) {
-            histogram[lane] = 0u;
+        /* Phase 0: Privatized workgroup histogram -> SoA scan_in[bin * blocks + block] */
+        if (lane == 0u) {
+            s_nan_flag = 0u;
+        }
+#if RADIX_BITS == 8
+        for (uint p = 0u; p < 4u; ++p) {
+            s_scratch[p * 256u + lane] = 0u;
         }
         barrier();
+        const uint sub = (lane & 3u) * 256u;
         for (uint i = lane; i < 1024u; i += 256u) {
             const uint index = block * 1024u + i;
             if (index < params.count) {
-                atomicAdd(histogram[digit(source[index])], 1u);
+                KEY val = source[index];
+                if ((params.flags & 1u) != 0u) {
+                    if (is_nan_key(val)) {
+                        atomicOr(s_nan_flag, 1u);
+                    }
+                    val = float_to_sortable(val);
+                }
+                atomicAdd(s_scratch[sub + digit_full(val, params.shift)], 1u);
+            }
+        }
+        barrier();
+        const uint total = s_scratch[lane] + s_scratch[256u + lane] +
+                           s_scratch[512u + lane] + s_scratch[768u + lane];
+        scan_in[lane * params.blocks + block] = total;
+#else
+        s_scratch[lane] = 0u;
+        barrier();
+        const uint sub = lane & 15u;
+        for (uint i = lane; i < 1024u; i += 256u) {
+            const uint index = block * 1024u + i;
+            if (index < params.count) {
+                KEY val = source[index];
+                if ((params.flags & 1u) != 0u) {
+                    if (is_nan_key(val)) {
+                        atomicOr(s_nan_flag, 1u);
+                    }
+                    val = float_to_sortable(val);
+                }
+                atomicAdd(s_scratch[digit_full(val, params.shift) * 16u + sub], 1u);
             }
         }
         barrier();
         if (lane < 16u) {
-            counts[block * 16u + lane] = histogram[lane];
+            uint total = 0u;
+            const uint row = lane * 16u;
+            for (uint s = 0u; s < 16u; ++s) {
+                total += s_scratch[row + s];
+            }
+            scan_in[lane * params.blocks + block] = total;
+        }
+#endif
+        if ((params.flags & 1u) != 0u && lane == 0u && s_nan_flag != 0u) {
+            atomicOr(scan_sums[0], 1u);
         }
     } else if (params.phase == 1u) {
-        if (lane >= 16u) {
+        /* Phase 1: Parallel Blelloch exclusive prefix scan of 1024 uint32s per workgroup */
+        const uint base = block * 1024u;
+        for (uint j = 0u; j < 4u; ++j) {
+            const uint off = j * 256u + lane;
+            const uint gi = base + off;
+            s_scratch[off] = gi < params.count ? scan_in[gi] : 0u;
+        }
+        barrier();
+
+        const uint v0 = s_scratch[lane * 4u + 0u];
+        const uint v1 = s_scratch[lane * 4u + 1u];
+        const uint v2 = s_scratch[lane * 4u + 2u];
+        const uint v3 = s_scratch[lane * 4u + 3u];
+        const uint tsum = v0 + v1 + v2 + v3;
+        barrier();
+
+        s_scratch[lane] = tsum;
+        barrier();
+        for (uint step = 1u; step < 256u; step <<= 1u) {
+            const uint idx = (lane + 1u) * (step << 1u) - 1u;
+            if (idx < 256u) {
+                s_scratch[idx] += s_scratch[idx - step];
+            }
+            barrier();
+        }
+        if (lane == 0u) {
+            scan_sums[block] = s_scratch[255];
+            s_scratch[255] = 0u;
+        }
+        barrier();
+        for (uint step = 128u; step > 0u; step >>= 1u) {
+            const uint idx = (lane + 1u) * (step << 1u) - 1u;
+            if (idx < 256u) {
+                const uint t = s_scratch[idx - step];
+                s_scratch[idx - step] = s_scratch[idx];
+                s_scratch[idx] += t;
+            }
+            barrier();
+        }
+        const uint pref = s_scratch[lane];
+        barrier();
+
+        s_scratch[lane * 4u + 0u] = pref;
+        s_scratch[lane * 4u + 1u] = pref + v0;
+        s_scratch[lane * 4u + 2u] = pref + v0 + v1;
+        s_scratch[lane * 4u + 3u] = pref + v0 + v1 + v2;
+        barrier();
+
+        for (uint j = 0u; j < 4u; ++j) {
+            const uint off = j * 256u + lane;
+            const uint gi = base + off;
+            if (gi < params.count) {
+                scan_out[gi] = s_scratch[off];
+            }
+        }
+    } else if (params.phase == 2u) {
+        /* Phase 2: Add scanned block offset back to each 1024-element tile */
+        if (block == 0u) {
             return;
         }
-        uint start = 0u;
-        for (uint bin = 0u; bin < lane; ++bin) {
-            for (uint group = 0u; group < params.blocks; ++group) {
-                start += counts[group * 16u + bin];
+        const uint add = scan_in[block];
+        const uint base = block * 1024u;
+        for (uint j = 0u; j < 4u; ++j) {
+            const uint gi = base + j * 256u + lane;
+            if (gi < params.count) {
+                scan_out[gi] += add;
             }
         }
-        for (uint group = 0u; group < params.blocks; ++group) {
-            const uint index = group * 16u + lane;
-            offsets[index] = start;
-            start += counts[index];
-        }
-    } else if (lane < 16u) {
-        uint position = offsets[block * 16u + lane];
-        for (uint i = 0u; i < 1024u; ++i) {
-            const uint index = block * 1024u + i;
-            if (index >= params.count) {
-                break;
+    } else {
+        /* Phase 3: Parallel stable local radix sort in shared memory + coalesced global scatter */
+        const uint base = block * 1024u;
+        const uint valid_count = params.count > base ? min(1024u, params.count - base) : 0u;
+        for (uint j = 0u; j < 4u; ++j) {
+            const uint li = j * 256u + lane;
+            if (li < valid_count) {
+                KEY val = source[base + li];
+                if ((params.flags & 1u) != 0u) {
+                    val = float_to_sortable(val);
+                }
+                s_keys[li] = val;
             }
-            const KEY value = source[index];
-            if (digit(value) == lane) {
-                target[position++] = value;
+        }
+        barrier();
+
+        local_radix4_subpass(lane, valid_count, params.shift);
+#if RADIX_BITS == 8
+        local_radix4_subpass(lane, valid_count, params.shift + 4u);
+        s_bin_base[lane] = 0u;
+        s_block_offsets[lane] = scan_in[lane * params.blocks + block];
+        barrier();
+        for (uint j = 0u; j < 4u; ++j) {
+            const uint li = j * 256u + lane;
+            if (li < valid_count) {
+                const uint cur_d = digit_full(s_keys[li], params.shift);
+                if (li == 0u || cur_d != digit_full(s_keys[li - 1u], params.shift)) {
+                    s_bin_base[cur_d] = li;
+                }
+            }
+        }
+        barrier();
+#else
+        if (lane < 16u) {
+            s_block_offsets[lane] = scan_in[lane * params.blocks + block];
+        }
+        barrier();
+#endif
+
+        for (uint j = 0u; j < 4u; ++j) {
+            const uint li = j * 256u + lane;
+            if (li < valid_count) {
+                KEY val = s_keys[li];
+                const uint d_full = digit_full(val, params.shift);
+                const uint global_pos = s_block_offsets[d_full] + (li - s_bin_base[d_full]);
+                if ((params.flags & 2u) != 0u) {
+                    val = sortable_to_float(val);
+                }
+                target[global_pos] = val;
             }
         }
     }

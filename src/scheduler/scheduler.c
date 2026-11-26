@@ -244,9 +244,11 @@ sulfur_status sulfur_scheduler_resident_device(sulfur_scheduler *scheduler,
     }
     *device = NULL;
     *index = SIZE_MAX;
-    sulfur_scheduler_workload workload = {.program = (sulfur_compute_program *)program};
+    sulfur_scheduler_workload workload = {.program = (sulfur_compute_program *)program,
+                                          .element_count = largest_buffer_bytes != 0U
+                                              ? total_buffer_bytes / largest_buffer_bytes : 1U};
     size_t preferred = SIZE_MAX;
-    uint32_t best_rank = 0U;
+    double fastest = INFINITY;
     for (size_t i = 0U; i < scheduler->count; ++i) {
         sulfur_scheduler_device *candidate = &scheduler->devices[i];
         if (!scheduler_supported(candidate, &workload) ||
@@ -267,12 +269,23 @@ sulfur_status sulfur_scheduler_resident_device(sulfur_scheduler *scheduler,
             available < total_buffer_bytes * 2U) {
             continue;
         }
-        const uint32_t rank = candidate->info.type == SULFUR_DEVICE_TYPE_DISCRETE_GPU ? 3U :
-                              candidate->info.type == SULFUR_DEVICE_TYPE_INTEGRATED_GPU ? 2U :
-                              candidate->info.type == SULFUR_DEVICE_TYPE_VIRTUAL_GPU ? 1U : 0U;
-        if (preferred == SIZE_MAX || rank > best_rank) {
+        double estimate = candidate->info.type == SULFUR_DEVICE_TYPE_DISCRETE_GPU
+            ? 0.0010 + (double)total_buffer_bytes / 32.0e9
+            : candidate->info.type == SULFUR_DEVICE_TYPE_INTEGRATED_GPU
+                ? 0.0012 + (double)total_buffer_bytes / 16.0e9
+                : 0.0015 + (double)total_buffer_bytes / 8.0e9;
+        for (uint32_t p = 0U; p < candidate->profile_count; ++p) {
+            const sulfur_scheduler_profile *profile = &candidate->profiles[p];
+            if (profile->program == program && profile->samples != 0U) {
+                estimate = profile->fixed_seconds +
+                           profile->variable_seconds_per_element *
+                           (double)workload.element_count;
+                break;
+            }
+        }
+        if (preferred == SIZE_MAX || estimate < fastest) {
             preferred = i;
-            best_rank = rank;
+            fastest = estimate;
         }
     }
     if (preferred == SIZE_MAX) {
@@ -280,9 +293,13 @@ sulfur_status sulfur_scheduler_resident_device(sulfur_scheduler *scheduler,
     }
     sulfur_scheduler_device *selected = &scheduler->devices[preferred];
     if (selected->device == NULL) {
+        sulfur_compute_capabilities open_features = program->required_features;
+        open_features.float_64 |= selected->info.capabilities.float_64;
+        open_features.integer_64 |= selected->info.capabilities.integer_64;
+        open_features.storage_buffer_float_64 |= selected->info.capabilities.storage_buffer_float_64;
+        open_features.storage_buffer_integer_64 |= selected->info.capabilities.storage_buffer_integer_64;
         sulfur_status status = sulfur_device_open(scheduler->context, preferred,
-                                                  &program->required_features,
-                                                  &selected->device);
+                                                  &open_features, &selected->device);
         if (status != SULFUR_STATUS_SUCCESS) {
             return status;
         }
@@ -337,9 +354,7 @@ sulfur_status sulfur_scheduler_execute(sulfur_scheduler *scheduler,
         workers[i].capacity = sulfur_scheduler_capacity(&device->info, workload);
         for (uint32_t j = 0U; j < workload->binding_count; ++j) {
             const uint64_t bytes = workload->bindings[j].bytes_per_element;
-            if (bytes != 0U && workers[i].capacity > SULFUR_SCHEDULER_BUFFER_BYTES / bytes) {
-                workers[i].capacity = SULFUR_SCHEDULER_BUFFER_BYTES / bytes;
-            }
+            (void)bytes;
         }
         if (workers[i].capacity == 0U) {
             detail->exclusion_reason = "partition buffer or memory limits";
@@ -391,8 +406,13 @@ sulfur_status sulfur_scheduler_execute(sulfur_scheduler *scheduler,
             device->program = NULL;
         }
         if (device->device == NULL) {
+            sulfur_compute_capabilities open_features = workload->program->required_features;
+            open_features.float_64 |= device->info.capabilities.float_64;
+            open_features.integer_64 |= device->info.capabilities.integer_64;
+            open_features.storage_buffer_float_64 |= device->info.capabilities.storage_buffer_float_64;
+            open_features.storage_buffer_integer_64 |= device->info.capabilities.storage_buffer_integer_64;
             status = sulfur_device_open(scheduler->context, i,
-                                        &workload->program->required_features, &device->device);
+                                        &open_features, &device->device);
         }
         if (status == SULFUR_STATUS_SUCCESS && device->pipeline == NULL) {
             status = sulfur_compute_prepare(workload->program, device->device, &device->pipeline);
@@ -406,6 +426,8 @@ sulfur_status sulfur_scheduler_execute(sulfur_scheduler *scheduler,
             status = SULFUR_STATUS_SUCCESS;
             continue;
         }
+        sulfur_scheduler_profile_load(device, workload->program,
+                                     workload->profile_key, layout);
         if (device->profile_key != workload->profile_key ||
             device->profile_program != workload->program ||
             device->profile_layout != layout) {

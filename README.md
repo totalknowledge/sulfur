@@ -238,10 +238,10 @@ The [mathematics API](include/sulfur/math.h) provides hardware-independent mathe
 - `include/sulfur/math/physics.h` — direct all-pairs gravitational N-body leapfrog integration
 - `include/sulfur/math/geometry.h` — Möller-Trumbore ray-triangle intersection (scalar and batch)
 - `include/sulfur/math/statistics.h` — deterministic 2D random walk ensembles with portable counter-based PRNG
-- `include/sulfur/math/sort.h` — global sorting for `u32`, `u64`, `f32`, and `f64`
-- `include/sulfur/math/convolution.h` — normalized Gaussian kernels and 2D separable Gaussian convolution with clamp-to-edge boundaries and halo-aware partitioning
+- `include/sulfur/math/sort.h` — global sorting for `u32`, `u64`, `f32`, and `f64` with total IEEE-754 float ordering (`-Inf < negative < -0.0 < +0.0 < positive < +Inf`, `NaN` rejected without modifying input) and per-stage diagnostics via `sulfur_math_last_sort_diagnostics`
+- `include/sulfur/math/convolution.h` — normalized Gaussian kernels and 2D separable Gaussian convolution with clamp-to-edge boundaries, halo-aware partitioning, multi-pass safety, and explicit input/output aliasing guarantees (distinct buffers supported directly with no extra single-pass temporary allocation; exact in-place `input == output` supported safely; partial overlap rejected with `SULFUR_STATUS_INVALID_ARGUMENT`)
 
-Applications pass an optional `sulfur_math_context *` (which lazily initializes the adaptive scheduler only when beneficial) or `NULL` for direct native CPU execution. Small workloads execute natively without GPU setup overhead; larger workloads automatically route through the adaptive scheduler and built-in validated SPIR-V shaders. Diagnostics for scheduled convolution and multistep physics include all scheduled stages and host-side work; sorting diagnostics include the host merge. Transfer and compute phase times accumulate per stage and can overlap across devices, so their sum is not the operation's wall-clock time. Memory counters sum per-device Sulfur allocations and may overlap shared physical memory.
+Applications pass an optional `sulfur_math_context *` (which lazily initializes the adaptive scheduler only when beneficial) or `NULL` for direct native CPU execution. Small workloads execute natively without GPU setup overhead; larger workloads automatically route through the adaptive scheduler and built-in validated SPIR-V shaders. Large sorting workloads execute device-resident parallel GPU radix sort (8-bit primary with automatic 4-bit low-memory fallback, privatized histograms, hierarchical multi-level parallel prefix scan, parallel stable local sort and coalesced scatter, and in-shader IEEE-754 float bijection and pass-0 NaN detection; 64-bit keys use Vulkan 1.0 `uvec2` pairs without requiring `shaderInt64`), falling back automatically to GPU block-bitonic + merge or native 8-bit radix sort when device limits are exceeded. The adaptive scheduler validates input/output binding overlap and rejects halo-dependent or partial aliasing across partitions. Diagnostics for scheduled convolution and multistep physics include all scheduled stages and host-side work; sorting diagnostics report per-stage histogram, prefix scan, scatter, conversion, reconstruction, merge, dispatch, and memory metrics. Transfer and compute phase times accumulate per stage and can overlap across devices, so their sum is not the operation's wall-clock time. Memory counters sum per-device Sulfur allocations and may overlap shared physical memory.
 
 ## Computational Benchmark Suite
 
@@ -266,9 +266,11 @@ bazel build --config=release //benchmarks:benchmark
 ./bazel-bin/benchmarks/benchmark --size medium --repeat 5
 ./bazel-bin/benchmarks/benchmark matrix convolution --size large --precision fp32 --json results.json
 ./bazel-bin/benchmarks/benchmark sorting --size medium --type u32 --dist uniform
+./bazel-bin/benchmarks/benchmark sorting --size large --precision fp64 --sort-algo radix
+./bazel-bin/benchmarks/benchmark sorting --size medium --precision fp64 --sort-algo bitonic
 ```
 
-Note: `raw-vulkan` and `sulfur-compute` use a 32-bit shared-memory/global GPU bitonic sort shader for `sorting`, so `u64` and `f64` sorting are reported as unsupported on those two GPU backends while executing normally on `native-single`, `native-multi`, and `sulfur-math`.
+For `sorting`, `raw-vulkan` and `sulfur-compute` support equivalent 32-bit (`u32`, `f32`) and 64-bit (`u64`, `f64`) GPU sorting via Vulkan 1.0 shaders. Use `--sort-algo auto|radix|radix4|bitonic` to select between equivalent 8-bit parallel GPU radix (default for `auto`), 4-bit parallel GPU radix, and GPU bitonic sorting for `raw-vulkan` and `sulfur-compute`, while `sulfur-math` always exercises automatic public `<sulfur/math.h>` selection. Sorting reports per-stage diagnostics (algorithm, key type, distribution, radix width/passes, histogram/prefix/scatter/convert/reconstruct/merge timings, dispatch/submission counts, temporary memory, and allocation/reuse counts) in both console and JSON output, distinguishing `unavailable` from `0.00ms`. Remaining limitations include synchronous per-dispatch Vulkan submission (multi-dispatch command batching is out of scope) and single-device execution for global radix sort.
 
 ## Current Status
 

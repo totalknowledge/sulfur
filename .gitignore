@@ -37,3 +37,6 @@
 # Editor configuration
 .idea/
 .vscode/
+
+/AGENTS.md
+/.agents/

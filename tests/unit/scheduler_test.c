@@ -53,7 +53,7 @@ static void test_large_workload_partition_capacity(void **state)
     const uint64_t capacity = sulfur_scheduler_capacity(&info, &workload);
     assert_true(capacity > 0U);
     assert_true(capacity < workload.element_count);
-    assert_int_equal(capacity, (512ULL * 1024ULL * 1024ULL / 4ULL) / 288ULL);
+    assert_int_equal(capacity, (512ULL * 1024ULL * 1024ULL / 2ULL) / 288ULL);
     info.limits.max_workgroup_count[0] = 1U;
     assert_int_equal(sulfur_scheduler_capacity(&info, &workload), 64U);
 }
@@ -523,12 +523,84 @@ static void test_profile_separates_costs(void **state)
     assert_true(cold.submission_fixed < 0.001);
 }
 
+static void test_input_output_overlap_validation(void **state)
+{
+    (void)state;
+    uint32_t data[64] = {0};
+    const sulfur_compute_binding_desc halo_desc[2] = {
+        {.binding = 0U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_READ},
+        {.binding = 1U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_WRITE},
+    };
+    sulfur_compute_program halo_prog = {
+        .bindings = (sulfur_compute_binding_desc *)halo_desc,
+        .binding_count = 2U,
+        .local_size = {16U, 1U, 1U},
+    };
+    const sulfur_scheduler_binding halo_alias[2] = {
+        {.binding = 0U, .input = data, .bytes_per_element = 4U, .halo_elements = 2U},
+        {.binding = 1U, .output = data, .bytes_per_element = 4U},
+    };
+    const sulfur_scheduler_workload halo_wl = {
+        .program = &halo_prog, .element_count = 32U,
+        .bindings = halo_alias, .binding_count = 2U, .partition = partition,
+    };
+    assert_int_equal(sulfur_scheduler_validate(&halo_wl), SULFUR_STATUS_INVALID_ARGUMENT);
+
+    const sulfur_scheduler_binding shared_alias[2] = {
+        {.binding = 0U, .input = data, .shared_bytes = 64U},
+        {.binding = 1U, .output = data, .bytes_per_element = 4U},
+    };
+    const sulfur_scheduler_workload shared_wl = {
+        .program = &halo_prog, .element_count = 16U,
+        .bindings = shared_alias, .binding_count = 2U, .partition = partition,
+    };
+    assert_int_equal(sulfur_scheduler_validate(&shared_wl), SULFUR_STATUS_INVALID_ARGUMENT);
+
+    const sulfur_scheduler_binding partial_alias[2] = {
+        {.binding = 0U, .input = data, .bytes_per_element = 4U},
+        {.binding = 1U, .output = &data[4], .bytes_per_element = 4U},
+    };
+    const sulfur_scheduler_workload partial_wl = {
+        .program = &halo_prog, .element_count = 16U,
+        .bindings = partial_alias, .binding_count = 2U, .partition = partition,
+    };
+    assert_int_equal(sulfur_scheduler_validate(&partial_wl), SULFUR_STATUS_INVALID_ARGUMENT);
+
+    const sulfur_scheduler_binding exact_inplace[2] = {
+        {.binding = 0U, .input = data, .bytes_per_element = 4U},
+        {.binding = 1U, .output = data, .bytes_per_element = 4U},
+    };
+    const sulfur_scheduler_workload inplace_wl = {
+        .program = &halo_prog, .element_count = 16U,
+        .bindings = exact_inplace, .binding_count = 2U, .partition = partition,
+    };
+    assert_int_equal(sulfur_scheduler_validate(&inplace_wl), SULFUR_STATUS_SUCCESS);
+
+    const sulfur_compute_binding_desc rw_desc[1] = {
+        {.binding = 0U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_READ_WRITE},
+    };
+    sulfur_compute_program rw_prog = {
+        .bindings = (sulfur_compute_binding_desc *)rw_desc,
+        .binding_count = 1U,
+        .local_size = {16U, 1U, 1U},
+    };
+    const sulfur_scheduler_binding rw_inplace[1] = {
+        {.binding = 0U, .input = data, .output = data, .bytes_per_element = 4U},
+    };
+    const sulfur_scheduler_workload rw_wl = {
+        .program = &rw_prog, .element_count = 16U,
+        .bindings = rw_inplace, .binding_count = 1U, .partition = partition,
+    };
+    assert_int_equal(sulfur_scheduler_validate(&rw_wl), SULFUR_STATUS_SUCCESS);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
         cmocka_unit_test(test_large_workload_partition_capacity),
         cmocka_unit_test(test_invalid_workloads),
         cmocka_unit_test(test_overlapping_outputs),
+        cmocka_unit_test(test_input_output_overlap_validation),
         cmocka_unit_test(test_cost_based_plan),
         cmocka_unit_test(test_tail_and_capacity),
         cmocka_unit_test(test_transfer_model_reconciles_cold_start),

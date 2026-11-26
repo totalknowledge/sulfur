@@ -608,8 +608,8 @@ static sulfur_status scheduler_partition(sulfur_scheduler_worker *worker, uint64
         } else if (binding->halo_elements != 0U) {
             const uint64_t start_elem = first > binding->halo_elements
                 ? first - binding->halo_elements : 0U;
-            const uint64_t end_elem = first + count + binding->halo_elements <
-                                      workload->element_count
+            const uint64_t tail = workload->element_count - (first + count);
+            const uint64_t end_elem = binding->halo_elements < tail
                 ? first + count + binding->halo_elements : workload->element_count;
             size = (end_elem - start_elem) * binding->bytes_per_element;
             offset = start_elem * binding->bytes_per_element;
@@ -975,6 +975,13 @@ void sulfur_scheduler_evaluate(sulfur_scheduler *scheduler,
     }
     history->last_elapsed = result->execution_seconds;
     ++history->warm_runs;
+
+    for (size_t i = 0U; i < scheduler->count; ++i) {
+        if (result->devices[i].participated) {
+            sulfur_scheduler_profile_store(&scheduler->devices[i], workload->program,
+                                           workload->profile_key, layout);
+        }
+    }
 }
 
 void *sulfur_scheduler_worker_run(void *argument)
@@ -1067,4 +1074,85 @@ void *sulfur_scheduler_worker_run(void *argument)
         }
     }
     return NULL;
+}
+
+void sulfur_scheduler_profile_load(sulfur_scheduler_device *device,
+                                   const sulfur_compute_program *program,
+                                   uint64_t profile_key, uint64_t layout)
+{
+    if (device == NULL || program == NULL) {
+        return;
+    }
+    for (uint32_t i = 0U; i < device->profile_count; ++i) {
+        sulfur_scheduler_profile *profile = &device->profiles[i];
+        if (profile->program == program && profile->profile_key == profile_key &&
+            profile->layout == layout) {
+            device->profile_program = (sulfur_compute_program *)program;
+            device->profile_key = profile_key;
+            device->profile_layout = layout;
+            device->profile_samples = profile->samples;
+            device->seconds_per_element = profile->seconds_per_element;
+            device->fixed_seconds = profile->fixed_seconds;
+            device->variable_seconds_per_element = profile->variable_seconds_per_element;
+            device->upload_fixed = profile->upload_fixed;
+            device->upload_per_element = profile->upload_per_element;
+            device->readback_fixed = profile->readback_fixed;
+            device->readback_per_element = profile->readback_per_element;
+            device->compute_per_element = profile->compute_per_element;
+            device->submission_fixed = profile->submission_fixed;
+            device->relative_variability = profile->relative_variability;
+            device->bias_scale = profile->bias_scale;
+            device->shift_streak = profile->shift_streak;
+            return;
+        }
+    }
+    device->profile_samples = 0U;
+}
+
+void sulfur_scheduler_profile_store(sulfur_scheduler_device *device,
+                                    const sulfur_compute_program *program,
+                                    uint64_t profile_key, uint64_t layout)
+{
+    if (device == NULL || program == NULL || device->profile_samples == 0U) {
+        return;
+    }
+    uint32_t index = SULFUR_SCHEDULER_PROFILE_MAX;
+    for (uint32_t i = 0U; i < device->profile_count; ++i) {
+        if (device->profiles[i].program == program &&
+            device->profiles[i].profile_key == profile_key &&
+            device->profiles[i].layout == layout) {
+            index = i;
+            break;
+        }
+    }
+    if (index == SULFUR_SCHEDULER_PROFILE_MAX) {
+        if (device->profile_count < SULFUR_SCHEDULER_PROFILE_MAX) {
+            index = device->profile_count++;
+        } else {
+            index = device->profile_next++;
+            if (device->profile_next >= SULFUR_SCHEDULER_PROFILE_MAX) {
+                device->profile_next = 0U;
+            }
+        }
+    }
+    sulfur_scheduler_profile *profile = &device->profiles[index];
+    *profile = (sulfur_scheduler_profile){
+        .program = program,
+        .profile_key = profile_key,
+        .layout = layout,
+        .element_count = device->previous_profile_elements,
+        .samples = device->profile_samples,
+        .fixed_seconds = device->fixed_seconds,
+        .variable_seconds_per_element = device->variable_seconds_per_element,
+        .seconds_per_element = device->seconds_per_element,
+        .upload_fixed = device->upload_fixed,
+        .upload_per_element = device->upload_per_element,
+        .readback_fixed = device->readback_fixed,
+        .readback_per_element = device->readback_per_element,
+        .compute_per_element = device->compute_per_element,
+        .submission_fixed = device->submission_fixed,
+        .relative_variability = device->relative_variability,
+        .bias_scale = device->bias_scale,
+        .shift_streak = device->shift_streak,
+    };
 }

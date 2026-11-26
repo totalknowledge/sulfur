@@ -45,6 +45,44 @@ typedef enum bench_sort_dist {
     BENCH_DIST_DUPLICATES,
 } bench_sort_dist;
 
+typedef enum bench_sort_algo {
+    BENCH_SORT_ALGO_AUTO = 0,
+    BENCH_SORT_ALGO_BITONIC,
+    BENCH_SORT_ALGO_RADIX,
+    BENCH_SORT_ALGO_RADIX4,
+} bench_sort_algo;
+
+typedef struct bench_sort_diag {
+    char algorithm[48];
+    char key_type[16];
+    char distribution[24];
+    uint32_t radix_bits;
+    uint32_t radix_passes;
+    uint32_t dispatches;
+    uint32_t submissions;
+    uint32_t participating_devices;
+    uint64_t temp_host_bytes;
+    uint64_t temp_device_bytes;
+    uint64_t buffer_allocations;
+    uint64_t buffer_reuses;
+    double histogram_host_s;
+    double histogram_device_s;
+    double prefix_host_s;
+    double prefix_device_s;
+    double scatter_host_s;
+    double scatter_device_s;
+    double convert_s;
+    double reconstruct_s;
+    double merge_s;
+    bool has_radix;
+    bool has_histogram;
+    bool has_prefix;
+    bool has_scatter;
+    bool has_merge;
+    bool has_device_time;
+    bool has_buffer_counts;
+} bench_sort_diag;
+
 typedef struct bench_config {
     bool list_only;
     bool help_only;
@@ -76,6 +114,7 @@ typedef struct bench_config {
     bench_sort_type sort_type;
     bool sort_type_explicit;
     bench_sort_dist sort_dist;
+    bench_sort_algo sort_algo;
     uint32_t conv_width;
     uint32_t conv_height;
     uint32_t conv_radius;
@@ -93,6 +132,8 @@ typedef struct bench_run_timing {
     bool has_device_time;
     bool has_sulfur_diag;
     sulfur_math_diagnostics sulfur_diag;
+    bool has_sort_diag;
+    bench_sort_diag sort_diag;
 } bench_run_timing;
 
 typedef struct bench_init_info {
@@ -138,6 +179,8 @@ typedef struct bench_backend_result {
     bench_verify_info verify;
     bool has_sulfur_diag;
     sulfur_math_diagnostics sulfur_diag;
+    bool has_sort_diag;
+    bench_sort_diag sort_diag;
 } bench_backend_result;
 
 typedef struct bench_workload_info {
@@ -178,6 +221,7 @@ const char *bench_size_name(bench_size_preset size);
 const char *bench_precision_name(bench_precision prec);
 const char *bench_sort_type_name(bench_sort_type t);
 const char *bench_sort_dist_name(bench_sort_dist d);
+const char *bench_sort_algo_name(bench_sort_algo a);
 
 void bench_config_init(bench_config *cfg);
 bool bench_parse_args(int argc, char **argv, bench_config *cfg, char *err, size_t err_size);

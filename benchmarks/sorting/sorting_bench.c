@@ -10,10 +10,26 @@
 #include <string.h>
 
 #include "benchmarks/sorting/bitonic_sort_u32.inc"
+#include "benchmarks/sorting/bitonic_sort_u64.inc"
+#include "benchmarks/sorting/radix_sort_u32.inc"
+#include "benchmarks/sorting/radix_sort_u64.inc"
+#include "benchmarks/sorting/radix4_sort_u32.inc"
+#include "benchmarks/sorting/radix4_sort_u64.inc"
 
-typedef struct sort_push {
+#if defined(__BYTE_ORDER__) && defined(__ORDER_LITTLE_ENDIAN__) && \
+    (__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__)
+#define BENCH_SORT_LITTLE_ENDIAN 1
+#else
+#define BENCH_SORT_LITTLE_ENDIAN 0
+#endif
+
+typedef struct bitonic_push {
     uint32_t padded_count, mode, stage_k, step_j;
-} sort_push;
+} bitonic_push;
+
+typedef struct radix_push {
+    uint32_t count, shift, blocks, phase, flags, reserved;
+} radix_push;
 
 typedef struct sort_checksum {
     uint64_t xor_hash;
@@ -26,6 +42,7 @@ typedef struct sorting_ctx {
     uint64_t padded_count;
     bench_sort_type type;
     bench_sort_dist dist;
+    bench_sort_algo algo;
     uint64_t elem_size;
     uint64_t data_bytes;
     void *input;
@@ -35,13 +52,25 @@ typedef struct sorting_ctx {
 typedef struct sorting_be {
     void *data;
     void *tmp;
-    uint32_t *gpu_keys;
+    void *gpu_keys;
+    bool use_radix;
+    uint32_t radix_bits;
+    uint64_t gpu_buf_count;
+    uint64_t gpu_device_bytes;
+    uint64_t gpu_host_bytes;
+    uint64_t blocks;
+    uint64_t hist_elems;
+    uint64_t g0;
+    uint64_t g1;
+    uint64_t hist_bytes;
+    uint64_t scan0_bytes;
+    uint64_t scan1_bytes;
     bench_thread_pool *pool;
     raw_vk_context *vk;
-    raw_vk_buffer *vk_buf;
+    raw_vk_buffer *vk_bufs[8];
     raw_vk_pipeline *vk_pipe;
     sulfur_bench_compute *sc;
-    sulfur_buffer *sc_buf;
+    sulfur_buffer *sc_bufs[8];
     sulfur_bench_pipeline sc_pipe;
     sulfur_math_context *math_ctx;
 } sorting_be;
@@ -176,12 +205,12 @@ static void merge_two_ranges(const void *src, void *dst, uint64_t l, uint64_t m,
         while (j < r) d[k++] = s[j++];
     } else if (type == BENCH_SORT_F32) {
         const float *s = src; float *d = dst;
-        while (i < m && j < r) d[k++] = s[i] <= s[j] ? s[i++] : s[j++];
+        while (i < m && j < r) d[k++] = f32_to_u32(s[i]) <= f32_to_u32(s[j]) ? s[i++] : s[j++];
         while (i < m) d[k++] = s[i++];
         while (j < r) d[k++] = s[j++];
     } else {
         const double *s = src; double *d = dst;
-        while (i < m && j < r) d[k++] = s[i] <= s[j] ? s[i++] : s[j++];
+        while (i < m && j < r) d[k++] = f64_to_u64(s[i]) <= f64_to_u64(s[j]) ? s[i++] : s[j++];
         while (i < m) d[k++] = s[i++];
         while (j < r) d[k++] = s[j++];
     }
@@ -255,6 +284,14 @@ static uint64_t next_pow2_min1024(uint64_t n)
     return p;
 }
 
+static void init_sort_diag_common(const sorting_ctx *ctx, bench_sort_diag *sd, const char *algo)
+{
+    memset(sd, 0, sizeof(*sd));
+    (void)snprintf(sd->algorithm, sizeof(sd->algorithm), "%.47s", algo);
+    snprintf(sd->key_type, sizeof(sd->key_type), "%s", bench_sort_type_name(ctx->type));
+    snprintf(sd->distribution, sizeof(sd->distribution), "%s", bench_sort_dist_name(ctx->dist));
+}
+
 static bool sorting_prepare(const bench_config *cfg, void **bench_ctx, bench_workload_info *info,
                             char *err, size_t err_size)
 {
@@ -275,6 +312,7 @@ static bool sorting_prepare(const bench_config *cfg, void **bench_ctx, bench_wor
     ctx->padded_count = next_pow2_min1024(count);
     ctx->type = type;
     ctx->dist = cfg->sort_dist;
+    ctx->algo = cfg->sort_algo;
     ctx->elem_size = esz;
     ctx->data_bytes = bytes;
     ctx->input = malloc((size_t)bytes);
@@ -315,9 +353,9 @@ static bool sorting_prepare(const bench_config *cfg, void **bench_ctx, bench_wor
     ctx->ref_hash = compute_checksum(ctx->input, count, type);
 
     snprintf(info->description, sizeof(info->description),
-             "%llu %s elements (dist=%s)",
+             "%llu %s elements (dist=%s, gpu-algo=%s)",
              (unsigned long long)count, bench_sort_type_name(type),
-             bench_sort_dist_name(ctx->dist));
+             bench_sort_dist_name(ctx->dist), bench_sort_algo_name(ctx->algo));
     snprintf(info->precision_label, sizeof(info->precision_label), "%s",
              bench_sort_type_name(type));
     info->primary_work = (double)count * 1.0e-6;
@@ -339,12 +377,16 @@ static void sorting_cleanup_backend(void *raw_ctx, bench_backend_id backend, voi
     bench_pool_destroy(be->pool);
     if (be->vk != NULL) {
         raw_vk_pipeline_destroy(be->vk, be->vk_pipe);
-        raw_vk_buffer_destroy(be->vk, be->vk_buf);
+        for (size_t i = 0U; i < 8U; ++i) {
+            raw_vk_buffer_destroy(be->vk, be->vk_bufs[i]);
+        }
         raw_vk_destroy(be->vk);
     }
     if (be->sc != NULL) {
         sulfur_bench_pipeline_destroy(&be->sc_pipe);
-        sulfur_buffer_destroy(be->sc_buf);
+        for (size_t i = 0U; i < 8U; ++i) {
+            sulfur_buffer_destroy(be->sc_bufs[i]);
+        }
         sulfur_bench_compute_destroy(be->sc);
     }
     sulfur_math_context_destroy(be->math_ctx);
@@ -382,24 +424,106 @@ static bool sorting_init_backend(void *raw_ctx, bench_backend_id backend, void *
             }
         }
     } else if (backend == BENCH_BACKEND_RAW_VULKAN || backend == BENCH_BACKEND_SULFUR_COMPUTE) {
-        if (ctx->type == BENCH_SORT_U64 || ctx->type == BENCH_SORT_F64) {
-            sorting_cleanup_backend(raw_ctx, backend, be);
-            snprintf(skip_reason, skip_size, "32-bit GPU bitonic shader does not support %s",
-                     bench_sort_type_name(ctx->type));
-            return false;
+        const bool wide = (ctx->type == BENCH_SORT_U64 || ctx->type == BENCH_SORT_F64);
+        be->use_radix = (ctx->algo != BENCH_SORT_ALGO_BITONIC);
+        be->radix_bits = (ctx->algo == BENCH_SORT_ALGO_RADIX4) ? 4U : 8U;
+
+        const void *spirv = NULL;
+        size_t spirv_size = 0U;
+        uint32_t binding_count = 1U;
+        uint32_t push_size = (uint32_t)sizeof(bitonic_push);
+        uint32_t shared_mem = (uint32_t)(1024U * ctx->elem_size);
+        uint64_t buf_sizes[8] = {0};
+        uint64_t largest_buf = 0U;
+        uint64_t max_wg_needed = 1U;
+
+        if (!be->use_radix) {
+            uint64_t gpu_bytes = 0U;
+            if (ctx->padded_count > UINT32_MAX ||
+                !bench_mul_u64(ctx->padded_count, ctx->elem_size, &gpu_bytes) ||
+                gpu_bytes > SIZE_MAX) {
+                sorting_cleanup_backend(raw_ctx, backend, be);
+                snprintf(skip_reason, skip_size, "padded bitonic sort size exceeds GPU limit");
+                return false;
+            }
+            be->gpu_keys = malloc((size_t)gpu_bytes);
+            if (be->gpu_keys == NULL) {
+                sorting_cleanup_backend(raw_ctx, backend, be);
+                snprintf(skip_reason, skip_size, "host staging key allocation failed");
+                return false;
+            }
+            be->gpu_host_bytes = gpu_bytes;
+            be->gpu_buf_count = 1U;
+            be->gpu_device_bytes = gpu_bytes;
+            buf_sizes[0] = gpu_bytes;
+            largest_buf = gpu_bytes;
+            max_wg_needed = (ctx->padded_count / 2U) / 256U;
+            spirv = wide ? (const void *)bench_bitonic_sort_u64_spirv :
+                           (const void *)bench_bitonic_sort_u32_spirv;
+            spirv_size = wide ? sizeof(bench_bitonic_sort_u64_spirv) :
+                                sizeof(bench_bitonic_sort_u32_spirv);
+        } else {
+            if (ctx->count > UINT32_MAX) {
+                sorting_cleanup_backend(raw_ctx, backend, be);
+                snprintf(skip_reason, skip_size, "radix sort count exceeds 32-bit shader indexing");
+                return false;
+            }
+            const uint64_t bins = 1ULL << be->radix_bits;
+            be->blocks = (ctx->count + 1023U) / 1024U;
+            be->hist_elems = be->blocks * bins;
+            be->g0 = (be->hist_elems + 1023U) / 1024U;
+            be->g1 = (be->g0 + 1023U) / 1024U;
+            if (be->hist_elems > UINT32_MAX || be->g1 > 1024U) {
+                sorting_cleanup_backend(raw_ctx, backend, be);
+                snprintf(skip_reason, skip_size, "radix histogram exceeds scan hierarchy limit");
+                return false;
+            }
+            be->hist_bytes = be->hist_elems * sizeof(uint32_t);
+            be->scan0_bytes = (be->g0 > 0U ? be->g0 : 1U) * sizeof(uint32_t);
+            be->scan1_bytes = (be->g1 > 0U ? be->g1 : 1U) * sizeof(uint32_t);
+            buf_sizes[0] = ctx->data_bytes;
+            buf_sizes[1] = ctx->data_bytes;
+            buf_sizes[2] = be->hist_bytes;
+            buf_sizes[3] = be->hist_bytes;
+            buf_sizes[4] = be->scan0_bytes;
+            buf_sizes[5] = be->scan0_bytes;
+            buf_sizes[6] = be->scan1_bytes;
+            buf_sizes[7] = be->scan1_bytes;
+            be->gpu_buf_count = 8U;
+            be->gpu_device_bytes = 0U;
+            for (size_t i = 0U; i < 8U; ++i) {
+                be->gpu_device_bytes += buf_sizes[i];
+                if (buf_sizes[i] > largest_buf) largest_buf = buf_sizes[i];
+            }
+            max_wg_needed = be->blocks > be->g0 ? be->blocks : be->g0;
+            binding_count = 5U;
+            push_size = (uint32_t)sizeof(radix_push);
+            shared_mem = (uint32_t)(1024U * sizeof(uint32_t) + 1024U * ctx->elem_size +
+                                    512U * sizeof(uint32_t));
+            if (be->radix_bits == 8U) {
+                spirv = wide ? (const void *)bench_radix_sort_u64_spirv :
+                               (const void *)bench_radix_sort_u32_spirv;
+                spirv_size = wide ? sizeof(bench_radix_sort_u64_spirv) :
+                                    sizeof(bench_radix_sort_u32_spirv);
+            } else {
+                spirv = wide ? (const void *)bench_radix4_sort_u64_spirv :
+                               (const void *)bench_radix4_sort_u32_spirv;
+                spirv_size = wide ? sizeof(bench_radix4_sort_u64_spirv) :
+                                    sizeof(bench_radix4_sort_u32_spirv);
+            }
+#if !BENCH_SORT_LITTLE_ENDIAN
+            if (wide) {
+                be->gpu_keys = malloc((size_t)ctx->data_bytes);
+                if (be->gpu_keys == NULL) {
+                    sorting_cleanup_backend(raw_ctx, backend, be);
+                    snprintf(skip_reason, skip_size, "host 64-bit pack buffer allocation failed");
+                    return false;
+                }
+                be->gpu_host_bytes = ctx->data_bytes;
+            }
+#endif
         }
-        if (ctx->padded_count > UINT32_MAX || ctx->padded_count * 4U > SIZE_MAX) {
-            sorting_cleanup_backend(raw_ctx, backend, be);
-            snprintf(skip_reason, skip_size, "padded sort size exceeds 32-bit GPU limit");
-            return false;
-        }
-        const uint64_t gpu_bytes = ctx->padded_count * 4U;
-        be->gpu_keys = malloc((size_t)gpu_bytes);
-        if (be->gpu_keys == NULL) {
-            sorting_cleanup_backend(raw_ctx, backend, be);
-            snprintf(skip_reason, skip_size, "host staging key allocation failed");
-            return false;
-        }
+
         if (backend == BENCH_BACKEND_RAW_VULKAN) {
             raw_vk_device_info vinfo;
             if (!raw_vk_create(ctx->cfg.gpu_index, false, &be->vk, &vinfo,
@@ -407,17 +531,22 @@ static bool sorting_init_backend(void *raw_ctx, bench_backend_id backend, void *
                 sorting_cleanup_backend(raw_ctx, backend, be);
                 return false;
             }
-            if (gpu_bytes > vinfo.max_storage_range) {
+            if (largest_buf > vinfo.max_storage_range || max_wg_needed > vinfo.max_workgroups[0]) {
                 sorting_cleanup_backend(raw_ctx, backend, be);
-                snprintf(skip_reason, skip_size, "padded buffer exceeds maxStorageBufferRange");
+                snprintf(skip_reason, skip_size, "buffer or dispatch exceeds Vulkan device limits");
                 return false;
             }
-            if (!raw_vk_buffer_create(be->vk, gpu_bytes, true, &be->vk_buf) ||
-                !raw_vk_pipeline_create(be->vk, bench_bitonic_sort_u32_spirv,
-                                        sizeof(bench_bitonic_sort_u32_spirv), 1U,
-                                        sizeof(sort_push), &be->vk_pipe)) {
+            for (size_t i = 0U; i < be->gpu_buf_count; ++i) {
+                if (!raw_vk_buffer_create(be->vk, buf_sizes[i], true, &be->vk_bufs[i])) {
+                    sorting_cleanup_backend(raw_ctx, backend, be);
+                    snprintf(skip_reason, skip_size, "raw Vulkan buffer creation failed");
+                    return false;
+                }
+            }
+            if (!raw_vk_pipeline_create(be->vk, spirv, spirv_size, binding_count, push_size,
+                                        &be->vk_pipe)) {
                 sorting_cleanup_backend(raw_ctx, backend, be);
-                snprintf(skip_reason, skip_size, "raw Vulkan setup failed");
+                snprintf(skip_reason, skip_size, "raw Vulkan pipeline creation failed");
                 return false;
             }
         } else {
@@ -427,27 +556,43 @@ static bool sorting_init_backend(void *raw_ctx, bench_backend_id backend, void *
                 sorting_cleanup_backend(raw_ctx, backend, be);
                 return false;
             }
-            if (gpu_bytes > sinfo.limits.max_storage_buffer_range) {
+            if (largest_buf > sinfo.limits.max_storage_buffer_range ||
+                max_wg_needed > sinfo.limits.max_workgroup_count[0] ||
+                shared_mem > sinfo.limits.max_shared_memory_size) {
                 sorting_cleanup_backend(raw_ctx, backend, be);
-                snprintf(skip_reason, skip_size, "padded buffer exceeds max_storage_buffer_range");
+                snprintf(skip_reason, skip_size, "buffer, dispatch or shared memory exceeds device limits");
                 return false;
             }
-            const sulfur_compute_binding_desc descs[1] = {
+            const sulfur_compute_binding_desc descs[5] = {
                 {.binding = 0U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER,
+                 .access = be->use_radix ? SULFUR_COMPUTE_READ :
+                           (SULFUR_COMPUTE_READ | SULFUR_COMPUTE_WRITE)},
+                {.binding = 1U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER,
+                 .access = SULFUR_COMPUTE_WRITE},
+                {.binding = 2U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER,
+                 .access = SULFUR_COMPUTE_READ | SULFUR_COMPUTE_WRITE},
+                {.binding = 3U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER,
+                 .access = SULFUR_COMPUTE_READ | SULFUR_COMPUTE_WRITE},
+                {.binding = 4U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER,
                  .access = SULFUR_COMPUTE_READ | SULFUR_COMPUTE_WRITE},
             };
             const uint32_t local[3] = {256U, 1U, 1U};
-            if (!sulfur_bench_buffer_create(be->sc, gpu_bytes, &be->sc_buf) ||
-                !sulfur_bench_pipeline_create(be->sc, bench_bitonic_sort_u32_spirv,
-                                              sizeof(bench_bitonic_sort_u32_spirv), descs, 1U,
-                                              sizeof(sort_push), local, 1024U * 4U, false,
-                                              &be->sc_pipe)) {
+            for (size_t i = 0U; i < be->gpu_buf_count; ++i) {
+                if (!sulfur_bench_buffer_create(be->sc, buf_sizes[i], &be->sc_bufs[i])) {
+                    sorting_cleanup_backend(raw_ctx, backend, be);
+                    snprintf(skip_reason, skip_size, "Sulfur compute buffer creation failed");
+                    return false;
+                }
+            }
+            if (!sulfur_bench_pipeline_create(be->sc, spirv, spirv_size, descs, binding_count,
+                                              push_size, local, shared_mem, false, &be->sc_pipe)) {
                 sorting_cleanup_backend(raw_ctx, backend, be);
-                snprintf(skip_reason, skip_size, "Sulfur compute setup failed");
+                snprintf(skip_reason, skip_size, "Sulfur compute pipeline creation failed");
                 return false;
             }
         }
-        init_info->device_bytes = gpu_bytes;
+        init_info->host_bytes += be->gpu_host_bytes;
+        init_info->device_bytes = be->gpu_device_bytes;
     } else if (backend == BENCH_BACKEND_SULFUR_MATH) {
         if (sulfur_math_context_create(&be->math_ctx) != SULFUR_STATUS_SUCCESS) {
             sorting_cleanup_backend(raw_ctx, backend, be);
@@ -459,129 +604,539 @@ static bool sorting_init_backend(void *raw_ctx, bench_backend_id backend, void *
     return true;
 }
 
+static bool run_vk_radix_step(raw_vk_context *vk, raw_vk_pipeline *pipe,
+                              raw_vk_buffer *b0, raw_vk_buffer *b1, raw_vk_buffer *b2,
+                              raw_vk_buffer *b3, raw_vk_buffer *b4,
+                              const radix_push *push, uint32_t wg,
+                              double *host_s, double *dev_s, uint32_t *dispatches)
+{
+    raw_vk_buffer *bufs[5] = {b0, b1, b2, b3, b4};
+    const raw_vk_dispatch_step step = {pipe, bufs, 5U, push, sizeof(*push), {wg, 1U, 1U}};
+    if (!raw_vk_execute_steps(vk, &step, 1U, host_s, dev_s)) {
+        return false;
+    }
+    ++(*dispatches);
+    return true;
+}
+
+static bool run_sc_radix_step(const sulfur_bench_pipeline *pipe,
+                              sulfur_buffer *b0, sulfur_buffer *b1, uint64_t data_bytes,
+                              sulfur_buffer *b2, uint64_t s2,
+                              sulfur_buffer *b3, uint64_t s3,
+                              sulfur_buffer *b4, uint64_t s4,
+                              const radix_push *push, uint32_t wg,
+                              double *host_s, double *dev_s, bool *has_dev, uint32_t *dispatches)
+{
+    sulfur_buffer *bufs[5] = {b0, b1, b2, b3, b4};
+    const uint64_t sizes[5] = {data_bytes, data_bytes, s2, s3, s4};
+    const sulfur_bench_step step = {pipe, bufs, sizes, 5U, push, sizeof(*push), {wg, 1U, 1U}};
+    if (!sulfur_bench_execute_steps(&step, 1U, host_s, dev_s, has_dev)) {
+        return false;
+    }
+    ++(*dispatches);
+    return true;
+}
+
 static bool sorting_run_once(void *raw_ctx, bench_backend_id backend, void *raw_be,
                              bench_run_timing *timing, char *err, size_t err_size)
 {
     const sorting_ctx *ctx = raw_ctx;
     sorting_be *be = raw_be;
+    const bool wide = (ctx->type == BENCH_SORT_U64 || ctx->type == BENCH_SORT_F64);
+    const bool is_float = (ctx->type == BENCH_SORT_F32 || ctx->type == BENCH_SORT_F64);
     memcpy(be->data, ctx->input, (size_t)ctx->data_bytes);
 
     const double t0 = bench_now_seconds();
     if (backend == BENCH_BACKEND_NATIVE_SINGLE) {
-        sort_mt_arg arg = {ctx->type, be->data, be->tmp};
-        sort_mt_chunk(&arg, 0U, ctx->count, 0U);
+        double conv_s = 0.0, rec_s = 0.0;
+        if (ctx->type == BENCH_SORT_U32) {
+            radix_u32_range(be->data, be->tmp, ctx->count);
+        } else if (ctx->type == BENCH_SORT_U64) {
+            radix_u64_range(be->data, be->tmp, ctx->count);
+        } else if (ctx->type == BENCH_SORT_F32) {
+            const double ct0 = bench_now_seconds();
+            float *f = be->data;
+            uint32_t *k = be->data;
+            for (uint64_t i = 0U; i < ctx->count; ++i) k[i] = f32_to_u32(f[i]);
+            conv_s = bench_now_seconds() - ct0;
+            radix_u32_range(k, be->tmp, ctx->count);
+            const double rt0 = bench_now_seconds();
+            for (uint64_t i = 0U; i < ctx->count; ++i) f[i] = u32_to_f32(k[i]);
+            rec_s = bench_now_seconds() - rt0;
+        } else {
+            const double ct0 = bench_now_seconds();
+            double *d = be->data;
+            uint64_t *k = be->data;
+            for (uint64_t i = 0U; i < ctx->count; ++i) k[i] = f64_to_u64(d[i]);
+            conv_s = bench_now_seconds() - ct0;
+            radix_u64_range(k, be->tmp, ctx->count);
+            const double rt0 = bench_now_seconds();
+            for (uint64_t i = 0U; i < ctx->count; ++i) d[i] = u64_to_f64(k[i]);
+            rec_s = bench_now_seconds() - rt0;
+        }
         timing->total_s = bench_now_seconds() - t0;
         timing->compute_host_s = timing->total_s;
+        timing->has_sort_diag = true;
+        init_sort_diag_common(ctx, &timing->sort_diag, "native-radix-8bit");
+        timing->sort_diag.has_radix = true;
+        timing->sort_diag.radix_bits = 8U;
+        timing->sort_diag.radix_passes = wide ? 8U : 4U;
+        timing->sort_diag.participating_devices = 1U;
+        timing->sort_diag.temp_host_bytes = ctx->data_bytes;
+        timing->sort_diag.convert_s = conv_s;
+        timing->sort_diag.reconstruct_s = rec_s;
         return true;
     }
     if (backend == BENCH_BACKEND_NATIVE_MULTI) {
         sort_mt_arg arg = {ctx->type, be->data, be->tmp};
         bench_pool_parallel_for(be->pool, ctx->count, sort_mt_chunk, &arg);
+        const double mt0 = bench_now_seconds();
         merge_chunks(be->pool, be->data, be->tmp, ctx->count, bench_pool_size(be->pool),
                      ctx->type, ctx->elem_size);
+        const double merge_s = bench_now_seconds() - mt0;
         timing->total_s = bench_now_seconds() - t0;
         timing->compute_host_s = timing->total_s;
+        timing->has_sort_diag = true;
+        init_sort_diag_common(ctx, &timing->sort_diag, "native-mt-radix-8bit+merge");
+        timing->sort_diag.has_radix = true;
+        timing->sort_diag.radix_bits = 8U;
+        timing->sort_diag.radix_passes = wide ? 8U : 4U;
+        timing->sort_diag.participating_devices = 1U;
+        timing->sort_diag.temp_host_bytes = ctx->data_bytes;
+        timing->sort_diag.has_merge = true;
+        timing->sort_diag.merge_s = merge_s;
         return true;
     }
     if (backend == BENCH_BACKEND_RAW_VULKAN || backend == BENCH_BACKEND_SULFUR_COMPUTE) {
-        const uint32_t p = (uint32_t)ctx->padded_count;
-        const uint64_t gpu_bytes = (uint64_t)p * 4U;
-        if (ctx->type == BENCH_SORT_U32) {
-            memcpy(be->gpu_keys, be->data, (size_t)ctx->data_bytes);
-        } else {
-            const float *src = be->data;
-            for (uint64_t i = 0U; i < ctx->count; ++i) be->gpu_keys[i] = f32_to_u32(src[i]);
-        }
-        for (uint64_t i = ctx->count; i < ctx->padded_count; ++i) be->gpu_keys[i] = 0xFFFFFFFFU;
-
-        if (backend == BENCH_BACKEND_RAW_VULKAN) {
-            if (!raw_vk_upload(be->vk, be->vk_buf, be->gpu_keys, gpu_bytes, &timing->upload_s)) {
-                snprintf(err, err_size, "upload failed");
-                return false;
-            }
-            raw_vk_buffer *bufs[1] = {be->vk_buf};
-            const sort_push p0 = {p, 0U, 0U, 0U};
-            const raw_vk_dispatch_step s0 = {be->vk_pipe, bufs, 1U, &p0, sizeof(p0), {p / 1024U, 1U, 1U}};
-            if (!raw_vk_execute_steps(be->vk, &s0, 1U, &timing->compute_host_s,
-                                      &timing->compute_device_s)) {
-                snprintf(err, err_size, "local block sort failed");
-                return false;
-            }
-            for (uint32_t k = 2048U; k <= p; k <<= 1U) {
-                for (uint32_t j = k >> 1U; j >= 1024U; j >>= 1U) {
-                    const sort_push pg = {p, 1U, k, j};
-                    const raw_vk_dispatch_step sg = {
-                        be->vk_pipe, bufs, 1U, &pg, sizeof(pg), {(p / 2U) / 256U, 1U, 1U}};
-                    if (!raw_vk_execute_steps(be->vk, &sg, 1U, &timing->compute_host_s,
-                                              &timing->compute_device_s)) {
-                        snprintf(err, err_size, "global bitonic step failed");
-                        return false;
-                    }
+        if (!be->use_radix) {
+            const uint32_t p = (uint32_t)ctx->padded_count;
+            const uint64_t gpu_bytes = (uint64_t)p * ctx->elem_size;
+            const double ct0 = bench_now_seconds();
+            if (ctx->type == BENCH_SORT_U32) {
+                uint32_t *keys = be->gpu_keys;
+                memcpy(keys, be->data, (size_t)ctx->data_bytes);
+                for (uint64_t i = ctx->count; i < ctx->padded_count; ++i) keys[i] = 0xFFFFFFFFU;
+            } else if (ctx->type == BENCH_SORT_F32) {
+                uint32_t *keys = be->gpu_keys;
+                const float *src = be->data;
+                for (uint64_t i = 0U; i < ctx->count; ++i) keys[i] = f32_to_u32(src[i]);
+                for (uint64_t i = ctx->count; i < ctx->padded_count; ++i) keys[i] = 0xFFFFFFFFU;
+            } else if (ctx->type == BENCH_SORT_U64) {
+                const uint64_t *src = be->data;
+#if BENCH_SORT_LITTLE_ENDIAN
+                uint64_t *k64 = be->gpu_keys;
+                memcpy(k64, src, (size_t)ctx->data_bytes);
+                for (uint64_t i = ctx->count; i < ctx->padded_count; ++i) k64[i] = UINT64_MAX;
+#else
+                uint32_t *pairs = be->gpu_keys;
+                for (uint64_t i = 0U; i < ctx->count; ++i) {
+                    pairs[i * 2U + 0U] = (uint32_t)src[i];
+                    pairs[i * 2U + 1U] = (uint32_t)(src[i] >> 32U);
                 }
-                const sort_push pl = {p, 2U, k, 512U};
-                const raw_vk_dispatch_step sl = {
-                    be->vk_pipe, bufs, 1U, &pl, sizeof(pl), {p / 1024U, 1U, 1U}};
-                if (!raw_vk_execute_steps(be->vk, &sl, 1U, &timing->compute_host_s,
-                                          &timing->compute_device_s)) {
-                    snprintf(err, err_size, "local bitonic merge failed");
+                for (uint64_t i = ctx->count; i < ctx->padded_count; ++i) {
+                    pairs[i * 2U + 0U] = 0xFFFFFFFFU;
+                    pairs[i * 2U + 1U] = 0xFFFFFFFFU;
+                }
+#endif
+            } else {
+                const double *src = be->data;
+#if BENCH_SORT_LITTLE_ENDIAN
+                uint64_t *k64 = be->gpu_keys;
+                for (uint64_t i = 0U; i < ctx->count; ++i) k64[i] = f64_to_u64(src[i]);
+                for (uint64_t i = ctx->count; i < ctx->padded_count; ++i) k64[i] = UINT64_MAX;
+#else
+                uint32_t *pairs = be->gpu_keys;
+                for (uint64_t i = 0U; i < ctx->count; ++i) {
+                    const uint64_t k = f64_to_u64(src[i]);
+                    pairs[i * 2U + 0U] = (uint32_t)k;
+                    pairs[i * 2U + 1U] = (uint32_t)(k >> 32U);
+                }
+                for (uint64_t i = ctx->count; i < ctx->padded_count; ++i) {
+                    pairs[i * 2U + 0U] = 0xFFFFFFFFU;
+                    pairs[i * 2U + 1U] = 0xFFFFFFFFU;
+                }
+#endif
+            }
+            const double conv_s = bench_now_seconds() - ct0;
+            uint32_t dispatches = 0U;
+
+            if (backend == BENCH_BACKEND_RAW_VULKAN) {
+                if (!raw_vk_upload(be->vk, be->vk_bufs[0], be->gpu_keys, gpu_bytes,
+                                   &timing->upload_s)) {
+                    snprintf(err, err_size, "upload failed");
                     return false;
                 }
-                if (k == p) break;
-            }
-            timing->has_device_time = raw_vk_info(be->vk)->supports_timestamps;
-            if (!raw_vk_readback(be->vk, be->vk_buf, be->gpu_keys, gpu_bytes, &timing->readback_s)) {
-                snprintf(err, err_size, "readback failed");
-                return false;
-            }
-        } else {
-            if (!sulfur_bench_upload(be->sc, be->sc_buf, be->gpu_keys, gpu_bytes, &timing->upload_s)) {
-                snprintf(err, err_size, "upload failed");
-                return false;
-            }
-            sulfur_buffer *bufs[1] = {be->sc_buf};
-            const uint64_t sizes[1] = {gpu_bytes};
-            const sort_push p0 = {p, 0U, 0U, 0U};
-            const sulfur_bench_step s0 = {&be->sc_pipe, bufs, sizes, 1U, &p0, sizeof(p0), {p / 1024U, 1U, 1U}};
-            if (!sulfur_bench_execute_steps(&s0, 1U, &timing->compute_host_s,
-                                            &timing->compute_device_s, &timing->has_device_time)) {
-                snprintf(err, err_size, "local block sort failed");
-                return false;
-            }
-            for (uint32_t k = 2048U; k <= p; k <<= 1U) {
-                for (uint32_t j = k >> 1U; j >= 1024U; j >>= 1U) {
-                    const sort_push pg = {p, 1U, k, j};
-                    const sulfur_bench_step sg = {
-                        &be->sc_pipe, bufs, sizes, 1U, &pg, sizeof(pg), {(p / 2U) / 256U, 1U, 1U}};
-                    if (!sulfur_bench_execute_steps(&sg, 1U, &timing->compute_host_s,
-                                                    &timing->compute_device_s,
-                                                    &timing->has_device_time)) {
-                        snprintf(err, err_size, "global bitonic step failed");
+                raw_vk_buffer *bufs[1] = {be->vk_bufs[0]};
+                const bitonic_push p0 = {p, 0U, 0U, 0U};
+                const raw_vk_dispatch_step s0 = {
+                    be->vk_pipe, bufs, 1U, &p0, sizeof(p0), {p / 1024U, 1U, 1U}};
+                if (!raw_vk_execute_steps(be->vk, &s0, 1U, &timing->compute_host_s,
+                                          &timing->compute_device_s)) {
+                    snprintf(err, err_size, "local block sort failed");
+                    return false;
+                }
+                ++dispatches;
+                for (uint32_t k = 2048U; k <= p; k <<= 1U) {
+                    for (uint32_t j = k >> 1U; j >= 1024U; j >>= 1U) {
+                        const bitonic_push pg = {p, 1U, k, j};
+                        const raw_vk_dispatch_step sg = {
+                            be->vk_pipe, bufs, 1U, &pg, sizeof(pg), {(p / 2U) / 256U, 1U, 1U}};
+                        if (!raw_vk_execute_steps(be->vk, &sg, 1U, &timing->compute_host_s,
+                                                  &timing->compute_device_s)) {
+                            snprintf(err, err_size, "global bitonic step failed");
+                            return false;
+                        }
+                        ++dispatches;
+                    }
+                    const bitonic_push pl = {p, 2U, k, 512U};
+                    const raw_vk_dispatch_step sl = {
+                        be->vk_pipe, bufs, 1U, &pl, sizeof(pl), {p / 1024U, 1U, 1U}};
+                    if (!raw_vk_execute_steps(be->vk, &sl, 1U, &timing->compute_host_s,
+                                              &timing->compute_device_s)) {
+                        snprintf(err, err_size, "local bitonic merge failed");
                         return false;
                     }
+                    ++dispatches;
+                    if (k == p) break;
                 }
-                const sort_push pl = {p, 2U, k, 512U};
-                const sulfur_bench_step sl = {
-                    &be->sc_pipe, bufs, sizes, 1U, &pl, sizeof(pl), {p / 1024U, 1U, 1U}};
-                if (!sulfur_bench_execute_steps(&sl, 1U, &timing->compute_host_s,
+                timing->has_device_time = raw_vk_info(be->vk)->supports_timestamps;
+                if (!raw_vk_readback(be->vk, be->vk_bufs[0], be->gpu_keys, gpu_bytes,
+                                     &timing->readback_s)) {
+                    snprintf(err, err_size, "readback failed");
+                    return false;
+                }
+            } else {
+                if (!sulfur_bench_upload(be->sc, be->sc_bufs[0], be->gpu_keys, gpu_bytes,
+                                         &timing->upload_s)) {
+                    snprintf(err, err_size, "upload failed");
+                    return false;
+                }
+                sulfur_buffer *bufs[1] = {be->sc_bufs[0]};
+                const uint64_t sizes[1] = {gpu_bytes};
+                const bitonic_push p0 = {p, 0U, 0U, 0U};
+                const sulfur_bench_step s0 = {
+                    &be->sc_pipe, bufs, sizes, 1U, &p0, sizeof(p0), {p / 1024U, 1U, 1U}};
+                if (!sulfur_bench_execute_steps(&s0, 1U, &timing->compute_host_s,
                                                 &timing->compute_device_s,
                                                 &timing->has_device_time)) {
-                    snprintf(err, err_size, "local bitonic merge failed");
+                    snprintf(err, err_size, "local block sort failed");
                     return false;
                 }
-                if (k == p) break;
+                ++dispatches;
+                for (uint32_t k = 2048U; k <= p; k <<= 1U) {
+                    for (uint32_t j = k >> 1U; j >= 1024U; j >>= 1U) {
+                        const bitonic_push pg = {p, 1U, k, j};
+                        const sulfur_bench_step sg = {
+                            &be->sc_pipe, bufs, sizes, 1U, &pg, sizeof(pg),
+                            {(p / 2U) / 256U, 1U, 1U}};
+                        if (!sulfur_bench_execute_steps(&sg, 1U, &timing->compute_host_s,
+                                                        &timing->compute_device_s,
+                                                        &timing->has_device_time)) {
+                            snprintf(err, err_size, "global bitonic step failed");
+                            return false;
+                        }
+                        ++dispatches;
+                    }
+                    const bitonic_push pl = {p, 2U, k, 512U};
+                    const sulfur_bench_step sl = {
+                        &be->sc_pipe, bufs, sizes, 1U, &pl, sizeof(pl), {p / 1024U, 1U, 1U}};
+                    if (!sulfur_bench_execute_steps(&sl, 1U, &timing->compute_host_s,
+                                                    &timing->compute_device_s,
+                                                    &timing->has_device_time)) {
+                        snprintf(err, err_size, "local bitonic merge failed");
+                        return false;
+                    }
+                    ++dispatches;
+                    if (k == p) break;
+                }
+                if (!sulfur_bench_readback(be->sc, be->sc_bufs[0], be->gpu_keys, gpu_bytes,
+                                           &timing->readback_s)) {
+                    snprintf(err, err_size, "readback failed");
+                    return false;
+                }
             }
-            if (!sulfur_bench_readback(be->sc, be->sc_buf, be->gpu_keys, gpu_bytes, &timing->readback_s)) {
+
+            const double rt0 = bench_now_seconds();
+            if (ctx->type == BENCH_SORT_U32) {
+                memcpy(be->data, be->gpu_keys, (size_t)ctx->data_bytes);
+            } else if (ctx->type == BENCH_SORT_F32) {
+                const uint32_t *keys = be->gpu_keys;
+                float *dst = be->data;
+                for (uint64_t i = 0U; i < ctx->count; ++i) dst[i] = u32_to_f32(keys[i]);
+            } else if (ctx->type == BENCH_SORT_U64) {
+#if BENCH_SORT_LITTLE_ENDIAN
+                memcpy(be->data, be->gpu_keys, (size_t)ctx->data_bytes);
+#else
+                const uint32_t *pairs = be->gpu_keys;
+                uint64_t *dst = be->data;
+                for (uint64_t i = 0U; i < ctx->count; ++i) {
+                    dst[i] = ((uint64_t)pairs[i * 2U + 1U] << 32U) | pairs[i * 2U + 0U];
+                }
+#endif
+            } else {
+                double *dst = be->data;
+#if BENCH_SORT_LITTLE_ENDIAN
+                const uint64_t *k64 = be->gpu_keys;
+                for (uint64_t i = 0U; i < ctx->count; ++i) dst[i] = u64_to_f64(k64[i]);
+#else
+                const uint32_t *pairs = be->gpu_keys;
+                for (uint64_t i = 0U; i < ctx->count; ++i) {
+                    const uint64_t k = ((uint64_t)pairs[i * 2U + 1U] << 32U) | pairs[i * 2U + 0U];
+                    dst[i] = u64_to_f64(k);
+                }
+#endif
+            }
+            const double rec_s = bench_now_seconds() - rt0;
+            timing->total_s = bench_now_seconds() - t0;
+            timing->has_sort_diag = true;
+            init_sort_diag_common(ctx, &timing->sort_diag, "gpu-bitonic");
+            timing->sort_diag.dispatches = dispatches;
+            timing->sort_diag.submissions = dispatches;
+            timing->sort_diag.participating_devices = 1U;
+            timing->sort_diag.temp_host_bytes = be->gpu_host_bytes;
+            timing->sort_diag.temp_device_bytes = be->gpu_device_bytes;
+            timing->sort_diag.convert_s = conv_s;
+            timing->sort_diag.reconstruct_s = rec_s;
+            timing->sort_diag.has_device_time = timing->has_device_time;
+            timing->sort_diag.has_buffer_counts = true;
+            timing->sort_diag.buffer_allocations = 0U;
+            timing->sort_diag.buffer_reuses = be->gpu_buf_count;
+            return true;
+        }
+
+        /* Parallel GPU Radix Sort (8-bit or 4-bit, 32-bit or 64-bit) */
+        double conv_s = 0.0, rec_s = 0.0;
+        void *xfer_ptr = be->data;
+#if !BENCH_SORT_LITTLE_ENDIAN
+        if (wide) {
+            const double ct0 = bench_now_seconds();
+            uint32_t *pairs = be->gpu_keys;
+            const uint64_t *src64 = be->data;
+            for (uint64_t i = 0U; i < ctx->count; ++i) {
+                pairs[i * 2U + 0U] = (uint32_t)src64[i];
+                pairs[i * 2U + 1U] = (uint32_t)(src64[i] >> 32U);
+            }
+            xfer_ptr = pairs;
+            conv_s = bench_now_seconds() - ct0;
+        }
+#endif
+        const uint32_t pass_count = (wide ? 64U : 32U) / be->radix_bits;
+        double hist_h = 0.0, hist_d = 0.0;
+        double pref_h = 0.0, pref_d = 0.0;
+        double scat_h = 0.0, scat_d = 0.0;
+        uint32_t dispatches = 0U;
+
+        if (backend == BENCH_BACKEND_RAW_VULKAN) {
+            if (!raw_vk_upload(be->vk, be->vk_bufs[0], xfer_ptr, ctx->data_bytes,
+                               &timing->upload_s)) {
+                snprintf(err, err_size, "upload failed");
+                return false;
+            }
+            raw_vk_buffer *src_b = be->vk_bufs[0];
+            raw_vk_buffer *dst_b = be->vk_bufs[1];
+            raw_vk_buffer *cnt_b = be->vk_bufs[2];
+            raw_vk_buffer *off_b = be->vk_bufs[3];
+            raw_vk_buffer *s0_b = be->vk_bufs[4];
+            raw_vk_buffer *sc0_b = be->vk_bufs[5];
+            raw_vk_buffer *s1_b = be->vk_bufs[6];
+            raw_vk_buffer *sc1_b = be->vk_bufs[7];
+
+            for (uint32_t pass = 0U; pass < pass_count; ++pass) {
+                const uint32_t shift = pass * be->radix_bits;
+                const uint32_t in_f = (is_float && pass == 0U) ? 1U : 0U;
+                const uint32_t out_f = (is_float && pass + 1U == pass_count) ? 2U : 0U;
+                const radix_push ph = {(uint32_t)ctx->count, shift, (uint32_t)be->blocks, 0U, in_f, 0U};
+                if (!run_vk_radix_step(be->vk, be->vk_pipe, src_b, dst_b, cnt_b, off_b, s0_b,
+                                       &ph, (uint32_t)be->blocks, &hist_h, &hist_d, &dispatches)) {
+                    snprintf(err, err_size, "radix histogram failed");
+                    return false;
+                }
+                const radix_push ps0 = {(uint32_t)be->hist_elems, 0U, (uint32_t)be->g0, 1U, 0U, 0U};
+                if (!run_vk_radix_step(be->vk, be->vk_pipe, src_b, dst_b, cnt_b, off_b, s0_b,
+                                       &ps0, (uint32_t)be->g0, &pref_h, &pref_d, &dispatches)) {
+                    snprintf(err, err_size, "radix scan0 failed");
+                    return false;
+                }
+                if (be->g0 > 1U) {
+                    const radix_push ps1 = {(uint32_t)be->g0, 0U, (uint32_t)be->g1, 1U, 0U, 0U};
+                    if (!run_vk_radix_step(be->vk, be->vk_pipe, src_b, dst_b, s0_b, sc0_b, s1_b,
+                                           &ps1, (uint32_t)be->g1, &pref_h, &pref_d, &dispatches)) {
+                        snprintf(err, err_size, "radix scan1 failed");
+                        return false;
+                    }
+                    if (be->g1 > 1U) {
+                        const radix_push ps2 = {(uint32_t)be->g1, 0U, 1U, 1U, 0U, 0U};
+                        const radix_push pa1 = {(uint32_t)be->g0, 0U, (uint32_t)be->g1, 2U, 0U, 0U};
+                        if (!run_vk_radix_step(be->vk, be->vk_pipe, src_b, dst_b, s1_b, sc1_b, cnt_b,
+                                               &ps2, 1U, &pref_h, &pref_d, &dispatches) ||
+                            !run_vk_radix_step(be->vk, be->vk_pipe, src_b, dst_b, sc1_b, sc0_b, s1_b,
+                                               &pa1, (uint32_t)be->g1, &pref_h, &pref_d, &dispatches)) {
+                            snprintf(err, err_size, "radix scan2 failed");
+                            return false;
+                        }
+                    }
+                    const radix_push pa0 = {(uint32_t)be->hist_elems, 0U, (uint32_t)be->g0, 2U, 0U, 0U};
+                    if (!run_vk_radix_step(be->vk, be->vk_pipe, src_b, dst_b, sc0_b, off_b, s0_b,
+                                           &pa0, (uint32_t)be->g0, &pref_h, &pref_d, &dispatches)) {
+                        snprintf(err, err_size, "radix add0 failed");
+                        return false;
+                    }
+                }
+                const radix_push psc = {(uint32_t)ctx->count, shift, (uint32_t)be->blocks, 3U,
+                                        in_f | out_f, 0U};
+                if (!run_vk_radix_step(be->vk, be->vk_pipe, src_b, dst_b, off_b, off_b, s0_b,
+                                       &psc, (uint32_t)be->blocks, &scat_h, &scat_d, &dispatches)) {
+                    snprintf(err, err_size, "radix scatter failed");
+                    return false;
+                }
+                raw_vk_buffer *sw = src_b; src_b = dst_b; dst_b = sw;
+            }
+            timing->has_device_time = raw_vk_info(be->vk)->supports_timestamps;
+            if (!raw_vk_readback(be->vk, src_b, xfer_ptr, ctx->data_bytes, &timing->readback_s)) {
+                snprintf(err, err_size, "readback failed");
+                return false;
+            }
+        } else {
+            if (!sulfur_bench_upload(be->sc, be->sc_bufs[0], xfer_ptr, ctx->data_bytes,
+                                     &timing->upload_s)) {
+                snprintf(err, err_size, "upload failed");
+                return false;
+            }
+            sulfur_buffer *src_b = be->sc_bufs[0];
+            sulfur_buffer *dst_b = be->sc_bufs[1];
+            sulfur_buffer *cnt_b = be->sc_bufs[2];
+            sulfur_buffer *off_b = be->sc_bufs[3];
+            sulfur_buffer *s0_b = be->sc_bufs[4];
+            sulfur_buffer *sc0_b = be->sc_bufs[5];
+            sulfur_buffer *s1_b = be->sc_bufs[6];
+            sulfur_buffer *sc1_b = be->sc_bufs[7];
+            bool dev_ok = true;
+
+            for (uint32_t pass = 0U; pass < pass_count; ++pass) {
+                const uint32_t shift = pass * be->radix_bits;
+                const uint32_t in_f = (is_float && pass == 0U) ? 1U : 0U;
+                const uint32_t out_f = (is_float && pass + 1U == pass_count) ? 2U : 0U;
+                bool step_dev = false;
+                const radix_push ph = {(uint32_t)ctx->count, shift, (uint32_t)be->blocks, 0U, in_f, 0U};
+                if (!run_sc_radix_step(&be->sc_pipe, src_b, dst_b, ctx->data_bytes,
+                                       cnt_b, be->hist_bytes, off_b, be->hist_bytes,
+                                       s0_b, be->scan0_bytes, &ph, (uint32_t)be->blocks,
+                                       &hist_h, &hist_d, &step_dev, &dispatches)) {
+                    snprintf(err, err_size, "radix histogram failed");
+                    return false;
+                }
+                dev_ok = dev_ok && step_dev;
+
+                const radix_push ps0 = {(uint32_t)be->hist_elems, 0U, (uint32_t)be->g0, 1U, 0U, 0U};
+                if (!run_sc_radix_step(&be->sc_pipe, src_b, dst_b, ctx->data_bytes,
+                                       cnt_b, be->hist_bytes, off_b, be->hist_bytes,
+                                       s0_b, be->scan0_bytes, &ps0, (uint32_t)be->g0,
+                                       &pref_h, &pref_d, &step_dev, &dispatches)) {
+                    snprintf(err, err_size, "radix scan0 failed");
+                    return false;
+                }
+                dev_ok = dev_ok && step_dev;
+
+                if (be->g0 > 1U) {
+                    const radix_push ps1 = {(uint32_t)be->g0, 0U, (uint32_t)be->g1, 1U, 0U, 0U};
+                    if (!run_sc_radix_step(&be->sc_pipe, src_b, dst_b, ctx->data_bytes,
+                                           s0_b, be->scan0_bytes, sc0_b, be->scan0_bytes,
+                                           s1_b, be->scan1_bytes, &ps1, (uint32_t)be->g1,
+                                           &pref_h, &pref_d, &step_dev, &dispatches)) {
+                        snprintf(err, err_size, "radix scan1 failed");
+                        return false;
+                    }
+                    dev_ok = dev_ok && step_dev;
+                    if (be->g1 > 1U) {
+                        const radix_push ps2 = {(uint32_t)be->g1, 0U, 1U, 1U, 0U, 0U};
+                        const radix_push pa1 = {(uint32_t)be->g0, 0U, (uint32_t)be->g1, 2U, 0U, 0U};
+                        if (!run_sc_radix_step(&be->sc_pipe, src_b, dst_b, ctx->data_bytes,
+                                               s1_b, be->scan1_bytes, sc1_b, be->scan1_bytes,
+                                               cnt_b, be->hist_bytes, &ps2, 1U,
+                                               &pref_h, &pref_d, &step_dev, &dispatches)) {
+                            snprintf(err, err_size, "radix scan2 failed");
+                            return false;
+                        }
+                        dev_ok = dev_ok && step_dev;
+                        if (!run_sc_radix_step(&be->sc_pipe, src_b, dst_b, ctx->data_bytes,
+                                               sc1_b, be->scan1_bytes, sc0_b, be->scan0_bytes,
+                                               s1_b, be->scan1_bytes, &pa1, (uint32_t)be->g1,
+                                               &pref_h, &pref_d, &step_dev, &dispatches)) {
+                            snprintf(err, err_size, "radix add1 failed");
+                            return false;
+                        }
+                        dev_ok = dev_ok && step_dev;
+                    }
+                    const radix_push pa0 = {(uint32_t)be->hist_elems, 0U, (uint32_t)be->g0, 2U, 0U, 0U};
+                    if (!run_sc_radix_step(&be->sc_pipe, src_b, dst_b, ctx->data_bytes,
+                                           sc0_b, be->scan0_bytes, off_b, be->hist_bytes,
+                                           s0_b, be->scan0_bytes, &pa0, (uint32_t)be->g0,
+                                           &pref_h, &pref_d, &step_dev, &dispatches)) {
+                        snprintf(err, err_size, "radix add0 failed");
+                        return false;
+                    }
+                    dev_ok = dev_ok && step_dev;
+                }
+                const radix_push psc = {(uint32_t)ctx->count, shift, (uint32_t)be->blocks, 3U,
+                                        in_f | out_f, 0U};
+                if (!run_sc_radix_step(&be->sc_pipe, src_b, dst_b, ctx->data_bytes,
+                                       off_b, be->hist_bytes, off_b, be->hist_bytes,
+                                       s0_b, be->scan0_bytes, &psc, (uint32_t)be->blocks,
+                                       &scat_h, &scat_d, &step_dev, &dispatches)) {
+                    snprintf(err, err_size, "radix scatter failed");
+                    return false;
+                }
+                dev_ok = dev_ok && step_dev;
+                sulfur_buffer *sw = src_b; src_b = dst_b; dst_b = sw;
+            }
+            timing->has_device_time = dev_ok;
+            if (!sulfur_bench_readback(be->sc, src_b, xfer_ptr, ctx->data_bytes,
+                                       &timing->readback_s)) {
                 snprintf(err, err_size, "readback failed");
                 return false;
             }
         }
-        if (ctx->type == BENCH_SORT_U32) {
-            memcpy(be->data, be->gpu_keys, (size_t)ctx->data_bytes);
-        } else {
-            float *dst = be->data;
-            for (uint64_t i = 0U; i < ctx->count; ++i) dst[i] = u32_to_f32(be->gpu_keys[i]);
+#if !BENCH_SORT_LITTLE_ENDIAN
+        if (wide) {
+            const double rt0 = bench_now_seconds();
+            const uint32_t *pairs = be->gpu_keys;
+            uint64_t *dst64 = be->data;
+            for (uint64_t i = 0U; i < ctx->count; ++i) {
+                dst64[i] = ((uint64_t)pairs[i * 2U + 1U] << 32U) | pairs[i * 2U + 0U];
+            }
+            rec_s = bench_now_seconds() - rt0;
         }
+#endif
+        timing->compute_host_s = hist_h + pref_h + scat_h;
+        timing->compute_device_s = timing->has_device_time ? (hist_d + pref_d + scat_d) : 0.0;
         timing->total_s = bench_now_seconds() - t0;
+        timing->has_sort_diag = true;
+        char algo_label[48];
+        snprintf(algo_label, sizeof(algo_label), "gpu-radix-%ubit", be->radix_bits);
+        init_sort_diag_common(ctx, &timing->sort_diag, algo_label);
+        timing->sort_diag.has_radix = true;
+        timing->sort_diag.radix_bits = be->radix_bits;
+        timing->sort_diag.radix_passes = pass_count;
+        timing->sort_diag.has_histogram = true;
+        timing->sort_diag.has_prefix = true;
+        timing->sort_diag.has_scatter = true;
+        timing->sort_diag.has_device_time = timing->has_device_time;
+        timing->sort_diag.histogram_host_s = hist_h;
+        timing->sort_diag.histogram_device_s = hist_d;
+        timing->sort_diag.prefix_host_s = pref_h;
+        timing->sort_diag.prefix_device_s = pref_d;
+        timing->sort_diag.scatter_host_s = scat_h;
+        timing->sort_diag.scatter_device_s = scat_d;
+        timing->sort_diag.convert_s = conv_s;
+        timing->sort_diag.reconstruct_s = rec_s;
+        timing->sort_diag.dispatches = dispatches;
+        timing->sort_diag.submissions = dispatches;
+        timing->sort_diag.participating_devices = 1U;
+        timing->sort_diag.temp_host_bytes = be->gpu_host_bytes;
+        timing->sort_diag.temp_device_bytes = be->gpu_device_bytes;
+        timing->sort_diag.has_buffer_counts = true;
+        timing->sort_diag.buffer_allocations = 0U;
+        timing->sort_diag.buffer_reuses = be->gpu_buf_count;
         return true;
     }
     if (backend == BENCH_BACKEND_SULFUR_MATH) {
@@ -597,6 +1152,43 @@ static bool sorting_run_once(void *raw_ctx, bench_backend_id backend, void *raw_
             return false;
         }
         bench_apply_sulfur_diag(be->math_ctx, timing);
+        sulfur_sort_diagnostics sdiag = {0};
+        if (sulfur_math_last_sort_diagnostics(be->math_ctx, &sdiag) == SULFUR_STATUS_SUCCESS &&
+            sdiag.algorithm[0] != '\0') {
+            timing->has_sort_diag = true;
+            init_sort_diag_common(ctx, &timing->sort_diag, sdiag.algorithm);
+            timing->sort_diag.has_radix = sdiag.radix_bits > 0U;
+            timing->sort_diag.radix_bits = sdiag.radix_bits;
+            timing->sort_diag.radix_passes = sdiag.radix_passes;
+            timing->sort_diag.has_histogram = sdiag.has_histogram_time;
+            timing->sort_diag.has_prefix = sdiag.has_prefix_time;
+            timing->sort_diag.has_scatter = sdiag.has_scatter_time;
+            timing->sort_diag.has_merge = sdiag.merge_seconds > 0.0;
+            timing->sort_diag.has_device_time = sdiag.has_device_time;
+            timing->sort_diag.histogram_host_s = sdiag.histogram_host_seconds;
+            timing->sort_diag.histogram_device_s = sdiag.histogram_device_seconds;
+            timing->sort_diag.prefix_host_s = sdiag.prefix_host_seconds;
+            timing->sort_diag.prefix_device_s = sdiag.prefix_device_seconds;
+            timing->sort_diag.scatter_host_s = sdiag.scatter_host_seconds;
+            timing->sort_diag.scatter_device_s = sdiag.scatter_device_seconds;
+            timing->sort_diag.convert_s = sdiag.convert_seconds;
+            timing->sort_diag.reconstruct_s = sdiag.reconstruct_seconds;
+            timing->sort_diag.merge_s = sdiag.merge_seconds;
+            timing->sort_diag.dispatches = sdiag.dispatches;
+            timing->sort_diag.submissions = sdiag.submissions;
+            timing->sort_diag.temp_host_bytes = sdiag.temp_host_bytes;
+            timing->sort_diag.temp_device_bytes = sdiag.temp_device_bytes;
+            timing->sort_diag.participating_devices =
+                (timing->has_sulfur_diag &&
+                 timing->sulfur_diag.path == SULFUR_MATH_EXECUTION_SCHEDULED)
+                ? (uint32_t)timing->sulfur_diag.participating_devices : 1U;
+            if (timing->has_sulfur_diag &&
+                timing->sulfur_diag.path == SULFUR_MATH_EXECUTION_SCHEDULED) {
+                timing->sort_diag.has_buffer_counts = true;
+                timing->sort_diag.buffer_allocations = timing->sulfur_diag.buffer_allocations;
+                timing->sort_diag.buffer_reuses = timing->sulfur_diag.buffer_reuses;
+            }
+        }
         return true;
     }
     return false;
@@ -617,13 +1209,21 @@ static void sorting_verify(void *raw_ctx, bench_backend_id backend, void *raw_be
         for (uint64_t i = 1U; i < ctx->count; ++i) if (a[i] < a[i - 1U]) { ordered = false; break; }
     } else if (ctx->type == BENCH_SORT_F32) {
         const float *a = be->data;
-        for (uint64_t i = 1U; i < ctx->count; ++i) {
-            if (isnan(a[i]) || a[i] < a[i - 1U]) { ordered = false; break; }
+        if (ctx->count > 0U && isnan(a[0])) ordered = false;
+        for (uint64_t i = 1U; i < ctx->count && ordered; ++i) {
+            if (isnan(a[i]) || f32_to_u32(a[i]) < f32_to_u32(a[i - 1U])) {
+                ordered = false;
+                break;
+            }
         }
     } else {
         const double *a = be->data;
-        for (uint64_t i = 1U; i < ctx->count; ++i) {
-            if (isnan(a[i]) || a[i] < a[i - 1U]) { ordered = false; break; }
+        if (ctx->count > 0U && isnan(a[0])) ordered = false;
+        for (uint64_t i = 1U; i < ctx->count && ordered; ++i) {
+            if (isnan(a[i]) || f64_to_u64(a[i]) < f64_to_u64(a[i - 1U])) {
+                ordered = false;
+                break;
+            }
         }
     }
     const sort_checksum h = compute_checksum(be->data, ctx->count, ctx->type);

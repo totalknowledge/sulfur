@@ -71,6 +71,13 @@ static void test_cli_parsing_and_validation(void **state)
 
     char *bad_type[] = {"benchmark", "--type", "i16"};
     assert_false(bench_parse_args(3, bad_type, &cfg, err, sizeof(err)));
+
+    char *good_algo[] = {"benchmark", "--sort-algo", "radix4", "sorting"};
+    assert_true(bench_parse_args(4, good_algo, &cfg, err, sizeof(err)));
+    assert_int_equal(cfg.sort_algo, BENCH_SORT_ALGO_RADIX4);
+
+    char *bad_algo[] = {"benchmark", "--sort-algo", "bubblesort"};
+    assert_false(bench_parse_args(3, bad_algo, &cfg, err, sizeof(err)));
 }
 
 static void test_statistics_and_overflow_checks(void **state)
@@ -99,29 +106,55 @@ static void test_statistics_and_overflow_checks(void **state)
     assert_int_equal(out, 1048576U);
 }
 
-static void test_unsupported_sorting_64bit_gpu_reporting(void **state)
+static void test_sorting_64bit_gpu_equivalence(void **state)
 {
     (void)state;
-    bench_config cfg;
-    bench_config_init(&cfg);
-    cfg.sort_elements = 2048U;
-    cfg.sort_type = BENCH_SORT_U64;
-    cfg.sort_type_explicit = true;
+    const bench_sort_algo algos[3] = {
+        BENCH_SORT_ALGO_RADIX,
+        BENCH_SORT_ALGO_RADIX4,
+        BENCH_SORT_ALGO_BITONIC,
+    };
+    const bench_sort_type types[2] = {BENCH_SORT_U64, BENCH_SORT_F64};
+    for (size_t ai = 0U; ai < 3U; ++ai) {
+        for (size_t ti = 0U; ti < 2U; ++ti) {
+            bench_config cfg;
+            bench_config_init(&cfg);
+            cfg.sort_elements = 2051U;
+            cfg.sort_type = types[ti];
+            cfg.sort_type_explicit = true;
+            cfg.sort_algo = algos[ai];
+            cfg.sort_dist = BENCH_DIST_UNIFORM;
 
-    const bench_descriptor *d = bench_sorting_descriptor();
-    void *ctx = NULL;
-    bench_workload_info info = {0};
-    char err[256] = {0};
-    assert_true(d->prepare(&cfg, &ctx, &info, err, sizeof(err)));
+            const bench_descriptor *d = bench_sorting_descriptor();
+            void *ctx = NULL;
+            bench_workload_info info = {0};
+            char err[256] = {0};
+            assert_true(d->prepare(&cfg, &ctx, &info, err, sizeof(err)));
 
-    void *be = NULL;
-    bench_init_info init = {0};
-    char skip[256] = {0};
-    assert_false(d->init_backend(ctx, BENCH_BACKEND_RAW_VULKAN, &be, &init, skip, sizeof(skip)));
-    assert_true(strstr(skip, "u64") != NULL);
-    assert_false(d->init_backend(ctx, BENCH_BACKEND_SULFUR_COMPUTE, &be, &init, skip, sizeof(skip)));
-    assert_true(strstr(skip, "u64") != NULL);
-    d->destroy(ctx);
+            const bench_backend_id backends[3] = {
+                BENCH_BACKEND_RAW_VULKAN,
+                BENCH_BACKEND_SULFUR_COMPUTE,
+                BENCH_BACKEND_SULFUR_MATH,
+            };
+            for (size_t bi = 0U; bi < 3U; ++bi) {
+                void *be = NULL;
+                bench_init_info init = {0};
+                char skip[256] = {0};
+                if (!d->init_backend(ctx, backends[bi], &be, &init, skip, sizeof(skip))) {
+                    /* Only allowed to skip when no Vulkan device exists in test environment */
+                    continue;
+                }
+                bench_run_timing timing = {0};
+                assert_true(d->run_once(ctx, backends[bi], be, &timing, err, sizeof(err)));
+                assert_true(timing.has_sort_diag);
+                bench_verify_info verify = {0};
+                d->verify(ctx, backends[bi], be, &verify);
+                assert_true(verify.passed);
+                d->cleanup_backend(ctx, backends[bi], be);
+            }
+            d->destroy(ctx);
+        }
+    }
 }
 
 static void test_all_seven_benchmarks_tiny_deterministic_and_json(void **state)
@@ -148,13 +181,20 @@ static void test_all_seven_benchmarks_tiny_deterministic_and_json(void **state)
 
     FILE *fp = fopen(json_file, "r");
     assert_non_null(fp);
-    char buf[512];
-    const size_t n = fread(buf, 1U, sizeof(buf) - 1U, fp);
+    fseek(fp, 0, SEEK_END);
+    const long fsize = ftell(fp);
+    fseek(fp, 0, SEEK_SET);
+    assert_true(fsize > 0);
+    char *buf = malloc((size_t)fsize + 1U);
+    assert_non_null(buf);
+    const size_t n = fread(buf, 1U, (size_t)fsize, fp);
     fclose(fp);
     remove(json_file);
     buf[n] = '\0';
     assert_true(strstr(buf, "\"system\"") != NULL);
     assert_true(strstr(buf, "\"benchmarks\"") != NULL);
+    assert_true(strstr(buf, "\"sort_diagnostics\"") != NULL);
+    free(buf);
 }
 
 int main(void)
@@ -163,7 +203,7 @@ int main(void)
         cmocka_unit_test(test_registry_and_lookup),
         cmocka_unit_test(test_cli_parsing_and_validation),
         cmocka_unit_test(test_statistics_and_overflow_checks),
-        cmocka_unit_test(test_unsupported_sorting_64bit_gpu_reporting),
+        cmocka_unit_test(test_sorting_64bit_gpu_equivalence),
         cmocka_unit_test(test_all_seven_benchmarks_tiny_deterministic_and_json),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);

@@ -34,6 +34,8 @@ typedef enum sulfur_math_program_id {
     SULFUR_MATH_PROG_SORT_U32,
     SULFUR_MATH_PROG_RADIX_U32,
     SULFUR_MATH_PROG_RADIX_U64,
+    SULFUR_MATH_PROG_RADIX4_U32,
+    SULFUR_MATH_PROG_RADIX4_U64,
     SULFUR_MATH_PROG_GAUSS_H_F32,
     SULFUR_MATH_PROG_GAUSS_H_F64,
     SULFUR_MATH_PROG_GAUSS_V_F32,
@@ -76,12 +78,19 @@ struct sulfur_math_context {
     bool scheduler_unavailable;
     sulfur_compute_program *programs[SULFUR_MATH_PROG_COUNT];
     sulfur_device *sort_device;
-    sulfur_compute_pipeline *sort_pipelines[2];
+    sulfur_compute_pipeline *sort_pipelines[4];
     sulfur_buffer *sort_buffers[4];
+    sulfur_buffer *sort_scan_buffers[4];
+    sulfur_buffer *sort_upload_staging;
+    sulfur_buffer *sort_readback_staging;
+    sulfur_buffer *sort_flag_buffer;
     uint64_t sort_data_capacity;
     uint64_t sort_histogram_capacity;
+    uint64_t sort_scan_capacity[2];
+    uint64_t sort_staging_capacity;
     sulfur_math_class_profile profiles[SULFUR_MATH_CLASS_COUNT][2];
     sulfur_math_diagnostics last_diagnostics;
+    sulfur_sort_diagnostics last_sort_diagnostics;
     bool operation_active;
     bool *operation_devices;
     size_t operation_device_count;
@@ -115,5 +124,8 @@ void sulfur_math_record_native(sulfur_math_context *context,
                                double work_ops,
                                uint64_t transfer_bytes,
                                double elapsed_seconds);
+sulfur_status sulfur_sort_device_radix(sulfur_math_context *context, void *values,
+                                       uint64_t count, bool wide, bool is_float,
+                                       uint32_t radix_bits);
 
 #endif

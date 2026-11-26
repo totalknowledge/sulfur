@@ -77,7 +77,7 @@ static void fill_device_info(VkPhysicalDevice pd, uint32_t idx, raw_vk_device_in
     vkGetPhysicalDeviceMemoryProperties(pd, &mem);
     memset(info, 0, sizeof(*info));
     info->index = idx;
-    strncpy(info->name, props.deviceName, sizeof(info->name) - 1U);
+    (void)snprintf(info->name, sizeof(info->name), "%s", props.deviceName);
     info->device_type = (uint32_t)props.deviceType;
     info->supports_fp64 = feats.shaderFloat64 == VK_TRUE;
     info->supports_timestamps = props.limits.timestampComputeAndGraphics == VK_TRUE &&

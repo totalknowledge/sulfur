@@ -6,7 +6,28 @@
 
 #include <pthread.h>
 
-#define SULFUR_SCHEDULER_BUFFER_BYTES (32ULL * 1024ULL * 1024ULL)
+
+#define SULFUR_SCHEDULER_PROFILE_MAX 8U
+
+typedef struct sulfur_scheduler_profile {
+    const sulfur_compute_program *program;
+    uint64_t profile_key;
+    uint64_t layout;
+    uint64_t element_count;
+    uint64_t samples;
+    double fixed_seconds;
+    double variable_seconds_per_element;
+    double seconds_per_element;
+    double upload_fixed;
+    double upload_per_element;
+    double readback_fixed;
+    double readback_per_element;
+    double compute_per_element;
+    double submission_fixed;
+    double relative_variability;
+    double bias_scale;
+    int32_t shift_streak;
+} sulfur_scheduler_profile;
 
 typedef struct sulfur_scheduler_device {
     sulfur_device_info info;
@@ -46,6 +67,9 @@ typedef struct sulfur_scheduler_device {
     double relative_variability;
     double bias_scale;
     int32_t shift_streak;
+    sulfur_scheduler_profile profiles[SULFUR_SCHEDULER_PROFILE_MAX];
+    uint32_t profile_count;
+    uint32_t profile_next;
 } sulfur_scheduler_device;
 
 typedef struct sulfur_scheduler_history {
@@ -148,5 +172,10 @@ void sulfur_scheduler_evaluate(sulfur_scheduler *scheduler,
                                const sulfur_scheduler_result *result,
                                bool explored);
 void *sulfur_scheduler_worker_run(void *argument);
-
+void sulfur_scheduler_profile_load(sulfur_scheduler_device *device,
+                                   const sulfur_compute_program *program,
+                                   uint64_t profile_key, uint64_t layout);
+void sulfur_scheduler_profile_store(sulfur_scheduler_device *device,
+                                    const sulfur_compute_program *program,
+                                    uint64_t profile_key, uint64_t layout);
 #endif

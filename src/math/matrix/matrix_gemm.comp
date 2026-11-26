@@ -59,6 +59,10 @@ void main()
         barrier();
     }
     if (row < params.rows && col < params.cols) {
-        c_buf.values[row * params.cols + col] = sum;
+        if (params.pad != 0u) {
+            c_buf.values[row * params.cols + col] += sum;
+        } else {
+            c_buf.values[row * params.cols + col] = sum;
+        }
     }
 }

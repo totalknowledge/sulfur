@@ -66,6 +66,38 @@ sulfur_status sulfur_scheduler_validate(const sulfur_scheduler_workload *workloa
             }
         }
     }
+    for (uint32_t i = 0U; i < workload->binding_count; ++i) {
+        const sulfur_scheduler_binding *in_b = &workload->bindings[i];
+        if (in_b->input == NULL) {
+            continue;
+        }
+        const uintptr_t in_start = (uintptr_t)in_b->input;
+        const uint64_t in_bytes = in_b->shared_bytes != 0U
+            ? in_b->shared_bytes : workload->element_count * in_b->bytes_per_element;
+        if (in_bytes > UINTPTR_MAX - in_start) {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        for (uint32_t j = 0U; j < workload->binding_count; ++j) {
+            const sulfur_scheduler_binding *out_b = &workload->bindings[j];
+            if (out_b->output == NULL) {
+                continue;
+            }
+            const uintptr_t out_start = (uintptr_t)out_b->output;
+            const uint64_t out_bytes = workload->element_count * out_b->bytes_per_element;
+            if (out_bytes > UINTPTR_MAX - out_start) {
+                return SULFUR_STATUS_INVALID_ARGUMENT;
+            }
+            if (in_start < out_start + out_bytes && out_start < in_start + in_bytes) {
+                const bool safe_inplace = in_b->shared_bytes == 0U &&
+                                          in_b->halo_elements == 0U &&
+                                          in_b->input == out_b->output &&
+                                          in_b->bytes_per_element == out_b->bytes_per_element;
+                if (!safe_inplace) {
+                    return SULFUR_STATUS_INVALID_ARGUMENT;
+                }
+            }
+        }
+    }
     return SULFUR_STATUS_SUCCESS;
 }
 
@@ -133,15 +165,27 @@ uint64_t sulfur_scheduler_capacity(const sulfur_device_info *info,
     uint64_t free_bytes = 0U;
     for (uint32_t i = 0U; i < info->memory_heap_count; ++i) {
         const sulfur_memory_heap *heap = &info->memory_heaps[i];
+        if (!heap->available && info->memory_type_count != 0U) {
+            continue;
+        }
         uint64_t available = heap->size;
         if (heap->budget_available) {
             available = heap->budget > heap->usage ? heap->budget - heap->usage : 0U;
         }
-        if (available > free_bytes) {
+        bool compatible = info->memory_type_count == 0U;
+        for (uint32_t t = 0U; t < info->memory_type_count; ++t) {
+            const sulfur_memory_type *type = &info->memory_types[t];
+            if (type->available && type->heap_index == heap->index &&
+                (type->device_local || type->host_visible)) {
+                compatible = true;
+                break;
+            }
+        }
+        if (compatible && available > free_bytes) {
             free_bytes = available;
         }
     }
-    const uint64_t allowance = free_bytes / 4U;
+    const uint64_t allowance = free_bytes > 1U ? free_bytes - free_bytes / 2U : 0U;
     if (shared > allowance) {
         return 0U;
     }
