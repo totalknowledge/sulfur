@@ -263,16 +263,16 @@ int main(void)
                                   .push_constant_size = sizeof(p3), .workgroups = {8U, 1U, 1U}},
                      .dependencies = SULFUR_COMPUTE_DEPENDENCY_ALL},
                 };
+                double stage_times[4] = {0.0, 0.0, 0.0, 0.0};
                 const sulfur_compute_batch batch = {
                     .stages = stages,
                     .stage_count = 4U,
                     .measure_stages = true,
-                };
-                double stage_times[4] = {0.0, 0.0, 0.0, 0.0};
-                sulfur_compute_timing btiming = {
                     .stage_device_seconds = stage_times,
                     .stage_device_capacity = 4U,
                 };
+                sulfur_compute_timing btiming;
+                memset(&btiming, 0xA5, sizeof(btiming));
                 sulfur_compute_resource_stats before_batch = {0};
                 sulfur_compute_resource_stats after_batch1 = {0};
                 sulfur_compute_resource_stats after_batch2 = {0};
@@ -292,7 +292,17 @@ int main(void)
                         if (sulfur_compute_pipeline_destroy(pipe2) != SULFUR_STATUS_RESOURCE_BUSY) {
                             status = SULFUR_STATUS_COMPUTE_FAILED;
                         }
-                        const sulfur_status wst = sulfur_compute_wait(bexec, &btiming);
+                        sulfur_compute_timing async_timing;
+                        memset(&async_timing, 0x5A, sizeof(async_timing));
+                        const sulfur_status wst = sulfur_compute_wait(bexec, &async_timing);
+                        double async_stages[4] = {0.0, 0.0, 0.0, 0.0};
+                        uint32_t async_stage_count = 0U;
+                        const sulfur_status st_stat = sulfur_compute_execution_stage_times(
+                            bexec, async_stages, 4U, &async_stage_count);
+                        if (wst == SULFUR_STATUS_SUCCESS && async_timing.device_time_available &&
+                            (st_stat != SULFUR_STATUS_SUCCESS || async_stage_count != 4U)) {
+                            status = SULFUR_STATUS_COMPUTE_FAILED;
+                        }
                         const sulfur_status dst = sulfur_compute_execution_destroy(bexec);
                         if (status == SULFUR_STATUS_SUCCESS) {
                             status = wst != SULFUR_STATUS_SUCCESS ? wst : dst;

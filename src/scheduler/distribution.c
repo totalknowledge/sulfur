@@ -44,7 +44,7 @@ static double clamp_anomaly(double observed, double predicted, bool isolated)
 }
 
 static void update_transfer_model(double *fixed, double *per_element,
-                                  double observed, uint32_t count,
+                                  double observed, uint64_t count,
                                   double previous_observed, uint64_t previous_count,
                                   double alpha, bool allow_slope, bool cold_recovery)
 {
@@ -120,10 +120,11 @@ static bool history_matches(const sulfur_scheduler_history *history,
                             const sulfur_scheduler_worker *workers,
                             size_t worker_count)
 {
-    if (history == NULL || history->active_mask == NULL ||
+    if (history == NULL || !history->used || workload == NULL || workload->program == NULL ||
+        history->active_mask == NULL ||
         history->last_shares == NULL || history->best_shares == NULL ||
         history->device_count != worker_count ||
-        history->program != workload->program ||
+        history->program_id != workload->program->id ||
         history->profile_key != workload->profile_key ||
         history->element_count != workload->element_count ||
         history->layout != layout) {
@@ -135,6 +136,70 @@ static bool history_matches(const sulfur_scheduler_history *history,
         }
     }
     return true;
+}
+
+static sulfur_scheduler_history *scheduler_find_history(sulfur_scheduler *scheduler,
+                                                        const sulfur_scheduler_workload *workload,
+                                                        uint64_t layout,
+                                                        const sulfur_scheduler_worker *workers,
+                                                        size_t worker_count)
+{
+    if (scheduler == NULL) {
+        return NULL;
+    }
+    for (uint32_t i = 0U; i < scheduler->history_count; ++i) {
+        if (history_matches(&scheduler->histories[i], workload, layout, workers, worker_count)) {
+            return &scheduler->histories[i];
+        }
+    }
+    return NULL;
+}
+
+static sulfur_scheduler_history *scheduler_acquire_history(sulfur_scheduler *scheduler,
+                                                           const sulfur_scheduler_workload *workload,
+                                                           uint64_t layout,
+                                                           const sulfur_scheduler_worker *workers,
+                                                           size_t worker_count)
+{
+    sulfur_scheduler_history *found = scheduler_find_history(scheduler, workload, layout,
+                                                             workers, worker_count);
+    if (found != NULL) {
+        return found;
+    }
+    uint32_t slot = 0U;
+    if (scheduler->history_count < SULFUR_SCHEDULER_HISTORY_MAX) {
+        slot = scheduler->history_count++;
+    } else {
+        slot = scheduler->history_next++;
+        if (scheduler->history_next >= SULFUR_SCHEDULER_HISTORY_MAX) {
+            scheduler->history_next = 0U;
+        }
+    }
+    sulfur_scheduler_history *history = &scheduler->histories[slot];
+    if (history->active_mask == NULL || history->last_shares == NULL ||
+        history->best_shares == NULL) {
+        return NULL;
+    }
+    history->program_id = workload->program->id;
+    history->profile_key = workload->profile_key;
+    history->element_count = workload->element_count;
+    history->layout = layout;
+    history->device_count = worker_count;
+    for (size_t i = 0U; i < worker_count; ++i) {
+        history->active_mask[i] = workers[i].target != 0U;
+        history->last_shares[i] = 0.0;
+        history->best_shares[i] = 0.0;
+    }
+    history->last_elapsed = 0.0;
+    history->best_elapsed = 0.0;
+    history->ema_elapsed = 0.0;
+    history->warm_runs = 0U;
+    history->regression_streak = 0U;
+    history->imbalance_streak = 0U;
+    history->last_bottleneck = SIZE_MAX;
+    history->revert_to_best = false;
+    history->used = true;
+    return history;
 }
 
 double sulfur_scheduler_cost(const sulfur_scheduler_device *device, uint64_t elements)
@@ -265,9 +330,9 @@ void sulfur_scheduler_plan(sulfur_scheduler_run *run)
             run->workers[i].reserved_count = i == best_single ? remaining : 0U;
         }
     }
-    sulfur_scheduler_history *history = &run->scheduler->history;
-    if (run->next == 0U && !run->exploring && history->warm_runs > 0U &&
-        history_matches(history, run->workload, run->layout, run->workers, run->worker_count)) {
+    sulfur_scheduler_history *history = scheduler_find_history(
+        run->scheduler, run->workload, run->layout, run->workers, run->worker_count);
+    if (run->next == 0U && !run->exploring && history != NULL && history->warm_runs > 0U) {
         bool sustained_shift = false;
         bool trend_shift = false;
         for (size_t i = 0U; i < run->worker_count; ++i) {
@@ -438,8 +503,10 @@ sulfur_status sulfur_scheduler_buffers(sulfur_scheduler_device *device,
         if (buffers == NULL) {
             return SULFUR_STATUS_ALLOCATION_FAILED;
         }
-        const uint64_t reserved = capacity < workload->element_count ? capacity :
-                                  workload->element_count;
+        const uint64_t requested = elements != 0U ? elements : 1U;
+        const uint64_t bounded = requested < workload->element_count ? requested :
+                                 workload->element_count;
+        const uint64_t reserved = capacity < bounded ? capacity : bounded;
         sulfur_status status = SULFUR_STATUS_SUCCESS;
         uint32_t created = 0U;
         for (uint32_t i = 0U; i < workload->binding_count; ++i) {
@@ -719,7 +786,7 @@ static sulfur_status scheduler_partition(sulfur_scheduler_worker *worker, uint64
     return SULFUR_STATUS_SUCCESS;
 }
 
-void sulfur_scheduler_observe(sulfur_scheduler_device *device, uint32_t count,
+void sulfur_scheduler_observe(sulfur_scheduler_device *device, uint64_t count,
                               double upload, double host_compute, double device_compute,
                               double readback, bool device_time_available)
 {
@@ -821,6 +888,19 @@ void sulfur_scheduler_observe(sulfur_scheduler_device *device, uint32_t count,
     ++device->profile_samples;
 }
 
+static void store_participating_profiles(sulfur_scheduler *scheduler,
+                                         const sulfur_scheduler_workload *workload,
+                                         uint64_t layout,
+                                         const sulfur_scheduler_result *result)
+{
+    for (size_t i = 0U; i < scheduler->count; ++i) {
+        if (result->devices[i].participated && scheduler->devices[i].profile_samples != 0U) {
+            sulfur_scheduler_profile_store(&scheduler->devices[i], workload->program,
+                                           workload->profile_key, layout);
+        }
+    }
+}
+
 void sulfur_scheduler_evaluate(sulfur_scheduler *scheduler,
                                const sulfur_scheduler_workload *workload,
                                uint64_t layout,
@@ -829,33 +909,18 @@ void sulfur_scheduler_evaluate(sulfur_scheduler *scheduler,
                                bool explored)
 {
     if (scheduler == NULL || workload == NULL || workers == NULL || result == NULL ||
-        scheduler->count == 0U || scheduler->history.active_mask == NULL ||
-        scheduler->history.last_shares == NULL || scheduler->history.best_shares == NULL ||
-        result->total_elements == 0U || !(result->execution_seconds > 0.0)) {
+        scheduler->count == 0U || result->total_elements == 0U ||
+        !(result->execution_seconds > 0.0)) {
         return;
     }
-    sulfur_scheduler_history *history = &scheduler->history;
-    if (!history_matches(history, workload, layout, workers, scheduler->count)) {
-        history->program = workload->program;
-        history->profile_key = workload->profile_key;
-        history->element_count = workload->element_count;
-        history->layout = layout;
-        history->device_count = scheduler->count;
-        for (size_t i = 0U; i < scheduler->count; ++i) {
-            history->active_mask[i] = workers[i].target != 0U;
-            history->last_shares[i] = 0.0;
-            history->best_shares[i] = 0.0;
-        }
-        history->last_elapsed = 0.0;
-        history->best_elapsed = 0.0;
-        history->ema_elapsed = 0.0;
-        history->warm_runs = 0U;
-        history->regression_streak = 0U;
-        history->imbalance_streak = 0U;
-        history->last_bottleneck = SIZE_MAX;
-        history->revert_to_best = false;
+    sulfur_scheduler_history *history = scheduler_acquire_history(
+        scheduler, workload, layout, workers, scheduler->count);
+    if (history == NULL) {
+        store_participating_profiles(scheduler, workload, layout, result);
+        return;
     }
     if (explored) {
+        store_participating_profiles(scheduler, workload, layout, result);
         return;
     }
     double max_obs = 0.0;
@@ -934,6 +999,7 @@ void sulfur_scheduler_evaluate(sulfur_scheduler *scheduler,
         }
         history->last_elapsed = result->execution_seconds;
         ++history->warm_runs;
+        store_participating_profiles(scheduler, workload, layout, result);
         return;
     }
     double max_diff_from_best = 0.0;
@@ -975,13 +1041,7 @@ void sulfur_scheduler_evaluate(sulfur_scheduler *scheduler,
     }
     history->last_elapsed = result->execution_seconds;
     ++history->warm_runs;
-
-    for (size_t i = 0U; i < scheduler->count; ++i) {
-        if (result->devices[i].participated) {
-            sulfur_scheduler_profile_store(&scheduler->devices[i], workload->program,
-                                           workload->profile_key, layout);
-        }
-    }
+    store_participating_profiles(scheduler, workload, layout, result);
 }
 
 void *sulfur_scheduler_worker_run(void *argument)
@@ -1024,13 +1084,13 @@ void *sulfur_scheduler_worker_run(void *argument)
     for (;;) {
         pthread_mutex_lock(run->mutex);
         if (run->error != SULFUR_STATUS_SUCCESS ||
-            (worker->reserved_count == 0U && run->next == workload->element_count)) {
+            (worker->reserved_count == 0U &&
+             (run->exploring || run->next == workload->element_count))) {
             pthread_mutex_unlock(run->mutex);
             break;
         }
         uint64_t first;
         uint64_t count;
-        const bool probe = run->exploring && worker->reserved_count != 0U;
         if (worker->reserved_count != 0U) {
             first = worker->reserved_first;
             count = worker->reserved_count > worker->capacity
@@ -1058,67 +1118,20 @@ void *sulfur_scheduler_worker_run(void *argument)
             pthread_mutex_unlock(run->mutex);
             break;
         }
-        if (probe) {
-            pthread_mutex_lock(run->mutex);
-            ++run->arrived;
-            if (run->arrived == run->active_workers) {
-                run->exploring = false;
-                sulfur_scheduler_plan(run);
-                (void)pthread_cond_broadcast(run->phase);
-            } else {
-                while (run->exploring && run->error == SULFUR_STATUS_SUCCESS) {
-                    (void)pthread_cond_wait(run->phase, run->mutex);
-                }
-            }
-            pthread_mutex_unlock(run->mutex);
-        }
     }
     return NULL;
 }
 
-void sulfur_scheduler_profile_load(sulfur_scheduler_device *device,
-                                   const sulfur_compute_program *program,
-                                   uint64_t profile_key, uint64_t layout)
+static void profile_store_by_id(sulfur_scheduler_device *device,
+                                uint64_t program_id,
+                                uint64_t profile_key, uint64_t layout)
 {
-    if (device == NULL || program == NULL) {
-        return;
-    }
-    for (uint32_t i = 0U; i < device->profile_count; ++i) {
-        sulfur_scheduler_profile *profile = &device->profiles[i];
-        if (profile->program == program && profile->profile_key == profile_key &&
-            profile->layout == layout) {
-            device->profile_program = (sulfur_compute_program *)program;
-            device->profile_key = profile_key;
-            device->profile_layout = layout;
-            device->profile_samples = profile->samples;
-            device->seconds_per_element = profile->seconds_per_element;
-            device->fixed_seconds = profile->fixed_seconds;
-            device->variable_seconds_per_element = profile->variable_seconds_per_element;
-            device->upload_fixed = profile->upload_fixed;
-            device->upload_per_element = profile->upload_per_element;
-            device->readback_fixed = profile->readback_fixed;
-            device->readback_per_element = profile->readback_per_element;
-            device->compute_per_element = profile->compute_per_element;
-            device->submission_fixed = profile->submission_fixed;
-            device->relative_variability = profile->relative_variability;
-            device->bias_scale = profile->bias_scale;
-            device->shift_streak = profile->shift_streak;
-            return;
-        }
-    }
-    device->profile_samples = 0U;
-}
-
-void sulfur_scheduler_profile_store(sulfur_scheduler_device *device,
-                                    const sulfur_compute_program *program,
-                                    uint64_t profile_key, uint64_t layout)
-{
-    if (device == NULL || program == NULL || device->profile_samples == 0U) {
+    if (device == NULL || program_id == 0U || device->profile_samples == 0U) {
         return;
     }
     uint32_t index = SULFUR_SCHEDULER_PROFILE_MAX;
     for (uint32_t i = 0U; i < device->profile_count; ++i) {
-        if (device->profiles[i].program == program &&
+        if (device->profiles[i].program_id == program_id &&
             device->profiles[i].profile_key == profile_key &&
             device->profiles[i].layout == layout) {
             index = i;
@@ -1137,7 +1150,7 @@ void sulfur_scheduler_profile_store(sulfur_scheduler_device *device,
     }
     sulfur_scheduler_profile *profile = &device->profiles[index];
     *profile = (sulfur_scheduler_profile){
-        .program = program,
+        .program_id = program_id,
         .profile_key = profile_key,
         .layout = layout,
         .element_count = device->previous_profile_elements,
@@ -1151,8 +1164,84 @@ void sulfur_scheduler_profile_store(sulfur_scheduler_device *device,
         .readback_per_element = device->readback_per_element,
         .compute_per_element = device->compute_per_element,
         .submission_fixed = device->submission_fixed,
+        .previous_upload = device->previous_upload,
+        .previous_readback = device->previous_readback,
         .relative_variability = device->relative_variability,
         .bias_scale = device->bias_scale,
         .shift_streak = device->shift_streak,
     };
+}
+
+void sulfur_scheduler_profile_load(sulfur_scheduler_device *device,
+                                   const sulfur_compute_program *program,
+                                   uint64_t profile_key, uint64_t layout)
+{
+    if (device == NULL || program == NULL) {
+        return;
+    }
+    const uint64_t pid = program->id;
+    if (device->profile_program_id == pid &&
+        device->profile_key == profile_key &&
+        device->profile_layout == layout) {
+        return;
+    }
+    if (device->profile_program_id != 0U && device->profile_samples != 0U) {
+        profile_store_by_id(device, device->profile_program_id,
+                            device->profile_key, device->profile_layout);
+    }
+    for (uint32_t i = 0U; i < device->profile_count; ++i) {
+        const sulfur_scheduler_profile *profile = &device->profiles[i];
+        if (profile->program_id == pid && profile->profile_key == profile_key &&
+            profile->layout == layout) {
+            device->profile_program_id = pid;
+            device->profile_key = profile_key;
+            device->profile_layout = layout;
+            device->profile_samples = profile->samples;
+            device->seconds_per_element = profile->seconds_per_element;
+            device->fixed_seconds = profile->fixed_seconds;
+            device->variable_seconds_per_element = profile->variable_seconds_per_element;
+            device->upload_fixed = profile->upload_fixed;
+            device->upload_per_element = profile->upload_per_element;
+            device->readback_fixed = profile->readback_fixed;
+            device->readback_per_element = profile->readback_per_element;
+            device->compute_per_element = profile->compute_per_element;
+            device->submission_fixed = profile->submission_fixed;
+            device->previous_profile_elements = profile->element_count;
+            device->previous_upload = profile->previous_upload;
+            device->previous_readback = profile->previous_readback;
+            device->relative_variability = profile->relative_variability;
+            device->bias_scale = profile->bias_scale;
+            device->shift_streak = profile->shift_streak;
+            return;
+        }
+    }
+    device->profile_program_id = pid;
+    device->profile_key = profile_key;
+    device->profile_layout = layout;
+    device->seconds_per_element = 0.0;
+    device->fixed_seconds = 0.0;
+    device->variable_seconds_per_element = 0.0;
+    device->upload_fixed = 0.0;
+    device->upload_per_element = 0.0;
+    device->readback_fixed = 0.0;
+    device->readback_per_element = 0.0;
+    device->compute_per_element = 0.0;
+    device->submission_fixed = 0.0;
+    device->previous_upload = 0.0;
+    device->previous_readback = 0.0;
+    device->previous_profile_elements = 0U;
+    device->profile_samples = 0U;
+    device->relative_variability = 0.0;
+    device->bias_scale = 1.0;
+    device->shift_streak = 0;
+}
+
+void sulfur_scheduler_profile_store(sulfur_scheduler_device *device,
+                                    const sulfur_compute_program *program,
+                                    uint64_t profile_key, uint64_t layout)
+{
+    if (device == NULL || program == NULL) {
+        return;
+    }
+    profile_store_by_id(device, program->id, profile_key, layout);
 }

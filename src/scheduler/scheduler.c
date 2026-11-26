@@ -44,6 +44,93 @@ static void *scheduler_thread_run(void *argument)
     return NULL;
 }
 
+static void resident_slot_clear_ranges(sulfur_resident_slot *slot)
+{
+    slot->valid_range_count = 0U;
+    slot->state = SULFUR_RESIDENT_UNINITIALIZED;
+}
+
+static bool resident_slot_range_valid(const sulfur_resident_slot *slot,
+                                      uint64_t offset, uint64_t size)
+{
+    if (slot == NULL || size == 0U || offset > slot->capacity ||
+        size > slot->capacity - offset) {
+        return false;
+    }
+    const uint64_t end = offset + size;
+    for (uint32_t i = 0U; i < slot->valid_range_count; ++i) {
+        const sulfur_byte_range r = slot->valid_ranges[i];
+        if (offset >= r.offset && end <= r.offset + r.size) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static sulfur_status resident_slot_add_range(sulfur_resident_slot *slot,
+                                             uint64_t offset, uint64_t size)
+{
+    if (slot == NULL || size == 0U || offset > slot->capacity ||
+        size > slot->capacity - offset) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    uint64_t new_start = offset;
+    uint64_t new_end = offset + size;
+    uint32_t first_merge = 0U;
+    while (first_merge < slot->valid_range_count &&
+           slot->valid_ranges[first_merge].offset + slot->valid_ranges[first_merge].size <
+               new_start) {
+        ++first_merge;
+    }
+    uint32_t last_merge = first_merge;
+    while (last_merge < slot->valid_range_count &&
+           slot->valid_ranges[last_merge].offset <= new_end) {
+        if (slot->valid_ranges[last_merge].offset < new_start) {
+            new_start = slot->valid_ranges[last_merge].offset;
+        }
+        const uint64_t cand_end = slot->valid_ranges[last_merge].offset +
+                                  slot->valid_ranges[last_merge].size;
+        if (cand_end > new_end) {
+            new_end = cand_end;
+        }
+        ++last_merge;
+    }
+    const uint32_t merged_removed = last_merge - first_merge;
+    if (merged_removed == 0U) {
+        if (slot->valid_range_count >= slot->valid_range_capacity) {
+            const uint32_t next_cap = slot->valid_range_capacity == 0U
+                ? 4U : slot->valid_range_capacity * 2U;
+            sulfur_byte_range *grown = realloc(slot->valid_ranges,
+                                               (size_t)next_cap * sizeof(*grown));
+            if (grown == NULL) {
+                return SULFUR_STATUS_ALLOCATION_FAILED;
+            }
+            slot->valid_ranges = grown;
+            slot->valid_range_capacity = next_cap;
+        }
+        if (first_merge < slot->valid_range_count) {
+            memmove(&slot->valid_ranges[first_merge + 1U], &slot->valid_ranges[first_merge],
+                    (size_t)(slot->valid_range_count - first_merge) * sizeof(*slot->valid_ranges));
+        }
+        slot->valid_ranges[first_merge] = (sulfur_byte_range){
+            .offset = new_start,
+            .size = new_end - new_start,
+        };
+        ++slot->valid_range_count;
+    } else {
+        slot->valid_ranges[first_merge] = (sulfur_byte_range){
+            .offset = new_start,
+            .size = new_end - new_start,
+        };
+        if (merged_removed > 1U && last_merge < slot->valid_range_count) {
+            memmove(&slot->valid_ranges[first_merge + 1U], &slot->valid_ranges[last_merge],
+                    (size_t)(slot->valid_range_count - last_merge) * sizeof(*slot->valid_ranges));
+        }
+        slot->valid_range_count -= (merged_removed - 1U);
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
 static void scheduler_clear_buffers(sulfur_scheduler_device *device)
 {
     sulfur_buffer_destroy(device->upload_staging);
@@ -75,6 +162,7 @@ static void scheduler_clear_buffers(sulfur_scheduler_device *device)
     device->binding_capacity = 0U;
     for (uint32_t i = 0U; i < SULFUR_SCHEDULER_RESIDENT_SLOTS; ++i) {
         sulfur_buffer_destroy(device->resident_slots[i].buffer);
+        free(device->resident_slots[i].valid_ranges);
         device->resident_slots[i] = (sulfur_resident_slot){0};
     }
     sulfur_buffer_destroy(device->resident_upload_staging);
@@ -82,6 +170,48 @@ static void scheduler_clear_buffers(sulfur_scheduler_device *device)
     device->resident_upload_staging = NULL;
     device->resident_readback_staging = NULL;
     device->resident_staging_capacity = 0U;
+}
+
+void sulfur_scheduler_evict_idle(sulfur_scheduler *scheduler, size_t device_index,
+                                 bool evict_ordinary, bool evict_resident)
+{
+    if (scheduler == NULL || device_index >= scheduler->count) {
+        return;
+    }
+    sulfur_scheduler_device *dev = &scheduler->devices[device_index];
+    for (uint32_t i = 0U; i < dev->cached_count; ++i) {
+        sulfur_buffer_destroy(dev->cached_buffers[i]);
+    }
+    free(dev->cached_buffers);
+    dev->cached_buffers = NULL;
+    dev->cached_count = 0U;
+    dev->cached_elements = 0U;
+    if (evict_ordinary) {
+        for (uint32_t i = 0U; i < dev->buffer_count; ++i) {
+            sulfur_buffer_destroy(dev->buffers[i]);
+        }
+        free(dev->buffers);
+        dev->buffers = NULL;
+        dev->buffer_count = 0U;
+        dev->buffer_elements = 0U;
+        sulfur_buffer_destroy(dev->upload_staging);
+        sulfur_buffer_destroy(dev->readback_staging);
+        dev->upload_staging = NULL;
+        dev->readback_staging = NULL;
+    }
+    if (evict_resident) {
+        for (uint32_t i = 0U; i < SULFUR_SCHEDULER_RESIDENT_SLOTS; ++i) {
+            sulfur_buffer_destroy(dev->resident_slots[i].buffer);
+            dev->resident_slots[i].buffer = NULL;
+            dev->resident_slots[i].capacity = 0U;
+            resident_slot_clear_ranges(&dev->resident_slots[i]);
+        }
+        sulfur_buffer_destroy(dev->resident_upload_staging);
+        sulfur_buffer_destroy(dev->resident_readback_staging);
+        dev->resident_upload_staging = NULL;
+        dev->resident_readback_staging = NULL;
+        dev->resident_staging_capacity = 0U;
+    }
 }
 
 sulfur_status sulfur_scheduler_create(sulfur_scheduler **scheduler)
@@ -100,19 +230,22 @@ sulfur_status sulfur_scheduler_create(sulfur_scheduler **scheduler)
     }
     if (status == SULFUR_STATUS_SUCCESS) {
         created->devices = calloc(created->count, sizeof(*created->devices));
-        created->history.active_mask = calloc(created->count,
-                                              sizeof(*created->history.active_mask));
-        created->history.last_shares = calloc(created->count,
-                                              sizeof(*created->history.last_shares));
-        created->history.best_shares = calloc(created->count,
-                                              sizeof(*created->history.best_shares));
-        if (created->count != 0U &&
-            (created->devices == NULL || created->history.active_mask == NULL ||
-             created->history.last_shares == NULL || created->history.best_shares == NULL)) {
+        if (created->count != 0U && created->devices == NULL) {
             status = SULFUR_STATUS_ALLOCATION_FAILED;
-        } else {
-            created->history.device_count = created->count;
-            created->history.last_bottleneck = SIZE_MAX;
+        }
+        for (uint32_t h = 0U; status == SULFUR_STATUS_SUCCESS && h < SULFUR_SCHEDULER_HISTORY_MAX; ++h) {
+            sulfur_scheduler_history *hist = &created->histories[h];
+            hist->active_mask = calloc(created->count, sizeof(*hist->active_mask));
+            hist->last_shares = calloc(created->count, sizeof(*hist->last_shares));
+            hist->best_shares = calloc(created->count, sizeof(*hist->best_shares));
+            if (created->count != 0U &&
+                (hist->active_mask == NULL || hist->last_shares == NULL ||
+                 hist->best_shares == NULL)) {
+                status = SULFUR_STATUS_ALLOCATION_FAILED;
+            } else {
+                hist->device_count = created->count;
+                hist->last_bottleneck = SIZE_MAX;
+            }
         }
     }
     for (size_t i = 0U; status == SULFUR_STATUS_SUCCESS && i < created->count; ++i) {
@@ -206,9 +339,11 @@ void sulfur_scheduler_destroy(sulfur_scheduler *scheduler)
             (void)sulfur_device_close(device->device);
         }
     }
-    free(scheduler->history.best_shares);
-    free(scheduler->history.last_shares);
-    free(scheduler->history.active_mask);
+    for (uint32_t h = 0U; h < SULFUR_SCHEDULER_HISTORY_MAX; ++h) {
+        free(scheduler->histories[h].best_shares);
+        free(scheduler->histories[h].last_shares);
+        free(scheduler->histories[h].active_mask);
+    }
     free(scheduler->threads);
     free(scheduler->workers);
     free(scheduler->devices);
@@ -343,7 +478,7 @@ sulfur_status sulfur_scheduler_resident_pipeline(sulfur_scheduler *scheduler,
     }
     sulfur_scheduler_device *dev = &scheduler->devices[device_index];
     for (uint32_t i = 0U; i < dev->resident_pipeline_count; ++i) {
-        if (dev->resident_pipelines[i].program == program &&
+        if (dev->resident_pipelines[i].program_id == program->id &&
             dev->resident_pipelines[i].pipeline != NULL) {
             *pipeline = dev->resident_pipelines[i].pipeline;
             return SULFUR_STATUS_SUCCESS;
@@ -363,7 +498,7 @@ sulfur_status sulfur_scheduler_resident_pipeline(sulfur_scheduler *scheduler,
             (void)sulfur_compute_pipeline_destroy(dev->resident_pipelines[slot].pipeline);
         }
     }
-    dev->resident_pipelines[slot].program = program;
+    dev->resident_pipelines[slot].program_id = program->id;
     dev->resident_pipelines[slot].pipeline = prepared;
     *pipeline = prepared;
     return SULFUR_STATUS_SUCCESS;
@@ -376,8 +511,7 @@ void sulfur_scheduler_resident_begin(sulfur_scheduler *scheduler, size_t device_
     }
     sulfur_scheduler_device *dev = &scheduler->devices[device_index];
     for (uint32_t i = 0U; i < SULFUR_SCHEDULER_RESIDENT_SLOTS; ++i) {
-        dev->resident_slots[i].state = SULFUR_RESIDENT_UNINITIALIZED;
-        dev->resident_slots[i].valid_bytes = 0U;
+        resident_slot_clear_ranges(&dev->resident_slots[i]);
     }
 }
 
@@ -400,13 +534,32 @@ sulfur_status sulfur_scheduler_resident_acquire(sulfur_scheduler *scheduler,
     }
     sulfur_resident_slot *slot = &dev->resident_slots[slot_index];
     if (slot->buffer != NULL && slot->capacity >= bytes) {
-        slot->state = SULFUR_RESIDENT_UNINITIALIZED;
-        slot->valid_bytes = 0U;
+        resident_slot_clear_ranges(slot);
         if (reuses != NULL) {
             ++(*reuses);
         }
         *buffer_out = slot->buffer;
         return SULFUR_STATUS_SUCCESS;
+    }
+    if (dev->memory_budget_override != 0U) {
+        sulfur_memory_stats stats = {0};
+        if (sulfur_device_memory_stats(dev->device, &stats) == SULFUR_STATUS_SUCCESS) {
+            const uint64_t existing = slot->buffer != NULL ? slot->capacity : 0U;
+            uint64_t projected = stats.allocated_bytes > existing
+                ? stats.allocated_bytes - existing : 0U;
+            if (projected > dev->memory_budget_override ||
+                bytes > dev->memory_budget_override - projected) {
+                sulfur_scheduler_evict_idle(scheduler, device_index, true, false);
+                if (sulfur_device_memory_stats(dev->device, &stats) == SULFUR_STATUS_SUCCESS) {
+                    projected = stats.allocated_bytes > existing
+                        ? stats.allocated_bytes - existing : 0U;
+                    if (projected > dev->memory_budget_override ||
+                        bytes > dev->memory_budget_override - projected) {
+                        return SULFUR_STATUS_ALLOCATION_FAILED;
+                    }
+                }
+            }
+        }
     }
     const sulfur_buffer_desc desc = {
         .size = bytes,
@@ -415,21 +568,76 @@ sulfur_status sulfur_scheduler_resident_acquire(sulfur_scheduler *scheduler,
         .preference = SULFUR_MEMORY_DEVICE,
     };
     sulfur_buffer *created = NULL;
-    const sulfur_status status = sulfur_buffer_create(dev->device, &desc, &created);
+    sulfur_status status = sulfur_buffer_create(dev->device, &desc, &created);
+    if (status == SULFUR_STATUS_ALLOCATION_FAILED) {
+        sulfur_scheduler_evict_idle(scheduler, device_index, true, false);
+        if (slot->buffer != NULL) {
+            sulfur_buffer_destroy(slot->buffer);
+            slot->buffer = NULL;
+            slot->capacity = 0U;
+            resident_slot_clear_ranges(slot);
+        }
+        status = sulfur_buffer_create(dev->device, &desc, &created);
+    }
     if (status != SULFUR_STATUS_SUCCESS) {
         return status;
     }
     sulfur_buffer_destroy(slot->buffer);
     slot->buffer = created;
     slot->capacity = bytes;
-    slot->valid_bytes = 0U;
-    slot->state = SULFUR_RESIDENT_UNINITIALIZED;
+    resident_slot_clear_ranges(slot);
     ++slot->generation;
     if (allocations != NULL) {
         ++(*allocations);
     }
     *buffer_out = created;
     return SULFUR_STATUS_SUCCESS;
+}
+
+static sulfur_status resident_raw_upload(sulfur_scheduler_device *dev, sulfur_buffer *buffer,
+                                         const void *src, uint64_t offset, uint64_t size)
+{
+    sulfur_status status = SULFUR_STATUS_SUCCESS;
+    sulfur_buffer_info binfo = {0};
+    if (sulfur_buffer_get_info(buffer, &binfo) == SULFUR_STATUS_SUCCESS &&
+        !binfo.memory.host_visible &&
+        ensure_resident_staging(dev, size) == SULFUR_STATUS_SUCCESS) {
+        uint64_t done = 0U;
+        while (done < size && status == SULFUR_STATUS_SUCCESS) {
+            const uint64_t chunk = (size - done) < dev->resident_staging_capacity
+                ? (size - done) : dev->resident_staging_capacity;
+            status = sulfur_buffer_write_staged(buffer, offset + done,
+                                                (const char *)src + (size_t)done,
+                                                chunk, dev->resident_upload_staging);
+            done += chunk;
+        }
+    } else {
+        status = sulfur_buffer_write(buffer, offset, src, size);
+    }
+    return status;
+}
+
+static sulfur_status resident_raw_readback(sulfur_scheduler_device *dev, sulfur_buffer *buffer,
+                                           void *dst, uint64_t offset, uint64_t size)
+{
+    sulfur_status status = SULFUR_STATUS_SUCCESS;
+    sulfur_buffer_info binfo = {0};
+    if (sulfur_buffer_get_info(buffer, &binfo) == SULFUR_STATUS_SUCCESS &&
+        !binfo.memory.host_visible &&
+        ensure_resident_staging(dev, size) == SULFUR_STATUS_SUCCESS) {
+        uint64_t done = 0U;
+        while (done < size && status == SULFUR_STATUS_SUCCESS) {
+            const uint64_t chunk = (size - done) < dev->resident_staging_capacity
+                ? (size - done) : dev->resident_staging_capacity;
+            status = sulfur_buffer_read_staged(buffer, offset + done,
+                                               (char *)dst + (size_t)done,
+                                               chunk, dev->resident_readback_staging);
+            done += chunk;
+        }
+    } else {
+        status = sulfur_buffer_read(buffer, offset, dst, size);
+    }
+    return status;
 }
 
 sulfur_status sulfur_scheduler_resident_upload(sulfur_scheduler *scheduler,
@@ -451,34 +659,18 @@ sulfur_status sulfur_scheduler_resident_upload(sulfur_scheduler *scheduler,
         return SULFUR_STATUS_INVALID_RANGE;
     }
     const double t0 = scheduler_now();
-    sulfur_status status = SULFUR_STATUS_SUCCESS;
-    sulfur_buffer_info binfo = {0};
-    if (sulfur_buffer_get_info(slot->buffer, &binfo) == SULFUR_STATUS_SUCCESS &&
-        !binfo.memory.host_visible &&
-        ensure_resident_staging(dev, size) == SULFUR_STATUS_SUCCESS) {
-        uint64_t done = 0U;
-        while (done < size && status == SULFUR_STATUS_SUCCESS) {
-            const uint64_t chunk = (size - done) < dev->resident_staging_capacity
-                ? (size - done) : dev->resident_staging_capacity;
-            status = sulfur_buffer_write_staged(slot->buffer, offset + done,
-                                                (const char *)src + (size_t)done,
-                                                chunk, dev->resident_upload_staging);
-            done += chunk;
-        }
-    } else {
-        status = sulfur_buffer_write(slot->buffer, offset, src, size);
-    }
+    sulfur_status status = resident_raw_upload(dev, slot->buffer, src, offset, size);
     if (status == SULFUR_STATUS_SUCCESS) {
-        slot->state = SULFUR_RESIDENT_VALID;
-        if (offset + size > slot->valid_bytes) {
-            slot->valid_bytes = offset + size;
-        }
-        ++slot->generation;
-        if (elapsed_seconds != NULL) {
-            *elapsed_seconds += scheduler_now() - t0;
-        }
-        if (bytes_transferred != NULL) {
-            *bytes_transferred += size;
+        status = resident_slot_add_range(slot, offset, size);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            slot->state = SULFUR_RESIDENT_VALID;
+            ++slot->generation;
+            if (elapsed_seconds != NULL) {
+                *elapsed_seconds += scheduler_now() - t0;
+            }
+            if (bytes_transferred != NULL) {
+                *bytes_transferred += size;
+            }
         }
     }
     return status;
@@ -502,27 +694,11 @@ sulfur_status sulfur_scheduler_resident_readback(sulfur_scheduler *scheduler,
     if (slot->buffer == NULL || slot->state == SULFUR_RESIDENT_UNINITIALIZED) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    if (offset > slot->valid_bytes || size > slot->valid_bytes - offset) {
+    if (!resident_slot_range_valid(slot, offset, size)) {
         return SULFUR_STATUS_INVALID_RANGE;
     }
     const double t0 = scheduler_now();
-    sulfur_status status = SULFUR_STATUS_SUCCESS;
-    sulfur_buffer_info binfo = {0};
-    if (sulfur_buffer_get_info(slot->buffer, &binfo) == SULFUR_STATUS_SUCCESS &&
-        !binfo.memory.host_visible &&
-        ensure_resident_staging(dev, size) == SULFUR_STATUS_SUCCESS) {
-        uint64_t done = 0U;
-        while (done < size && status == SULFUR_STATUS_SUCCESS) {
-            const uint64_t chunk = (size - done) < dev->resident_staging_capacity
-                ? (size - done) : dev->resident_staging_capacity;
-            status = sulfur_buffer_read_staged(slot->buffer, offset + done,
-                                               (char *)dst + (size_t)done,
-                                               chunk, dev->resident_readback_staging);
-            done += chunk;
-        }
-    } else {
-        status = sulfur_buffer_read(slot->buffer, offset, dst, size);
-    }
+    const sulfur_status status = resident_raw_readback(dev, slot->buffer, dst, offset, size);
     if (status == SULFUR_STATUS_SUCCESS) {
         if (elapsed_seconds != NULL) {
             *elapsed_seconds += scheduler_now() - t0;
@@ -544,9 +720,36 @@ void sulfur_scheduler_resident_mark_written(sulfur_scheduler *scheduler,
         return;
     }
     sulfur_resident_slot *slot = &scheduler->devices[device_index].resident_slots[slot_index];
-    slot->state = SULFUR_RESIDENT_DIRTY;
-    slot->valid_bytes = valid_bytes <= slot->capacity ? valid_bytes : slot->capacity;
+    slot->valid_range_count = 0U;
+    const uint64_t clamped = valid_bytes <= slot->capacity ? valid_bytes : slot->capacity;
+    if (clamped > 0U && resident_slot_add_range(slot, 0U, clamped) == SULFUR_STATUS_SUCCESS) {
+        slot->state = SULFUR_RESIDENT_DIRTY;
+    } else {
+        slot->state = SULFUR_RESIDENT_UNINITIALIZED;
+    }
     ++slot->generation;
+}
+
+sulfur_status sulfur_scheduler_resident_mark_range(sulfur_scheduler *scheduler,
+                                                   size_t device_index,
+                                                   uint32_t slot_index,
+                                                   uint64_t offset,
+                                                   uint64_t size)
+{
+    if (scheduler == NULL || device_index >= scheduler->count ||
+        slot_index >= SULFUR_SCHEDULER_RESIDENT_SLOTS || size == 0U) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    sulfur_resident_slot *slot = &scheduler->devices[device_index].resident_slots[slot_index];
+    if (slot->buffer == NULL || offset > slot->capacity || size > slot->capacity - offset) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    const sulfur_status st = resident_slot_add_range(slot, offset, size);
+    if (st == SULFUR_STATUS_SUCCESS) {
+        slot->state = SULFUR_RESIDENT_DIRTY;
+        ++slot->generation;
+    }
+    return st;
 }
 
 sulfur_status sulfur_scheduler_resident_exchange(sulfur_scheduler *scheduler,
@@ -566,28 +769,30 @@ sulfur_status sulfur_scheduler_resident_exchange(sulfur_scheduler *scheduler,
         dst_slot >= SULFUR_SCHEDULER_RESIDENT_SLOTS || size == 0U) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    sulfur_resident_slot *src = &scheduler->devices[src_device_index].resident_slots[src_slot];
-    sulfur_resident_slot *dst = &scheduler->devices[dst_device_index].resident_slots[dst_slot];
+    sulfur_scheduler_device *src_dev = &scheduler->devices[src_device_index];
+    sulfur_scheduler_device *dst_dev = &scheduler->devices[dst_device_index];
+    sulfur_resident_slot *src = &src_dev->resident_slots[src_slot];
+    sulfur_resident_slot *dst = &dst_dev->resident_slots[dst_slot];
     if (src->buffer == NULL || dst->buffer == NULL ||
         src->state == SULFUR_RESIDENT_UNINITIALIZED) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    if (src_offset > src->valid_bytes || size > src->valid_bytes - src_offset ||
+    if (!resident_slot_range_valid(src, src_offset, size) ||
         dst_offset > dst->capacity || size > dst->capacity - dst_offset) {
         return SULFUR_STATUS_INVALID_RANGE;
     }
     const double t0 = scheduler_now();
     if (src_device_index == dst_device_index) {
-        const sulfur_status st = sulfur_buffer_copy(src->buffer, src_offset,
-                                                    dst->buffer, dst_offset, size);
+        sulfur_status st = sulfur_buffer_copy(src->buffer, src_offset,
+                                              dst->buffer, dst_offset, size);
         if (st == SULFUR_STATUS_SUCCESS) {
-            dst->state = SULFUR_RESIDENT_VALID;
-            if (dst_offset + size > dst->valid_bytes) {
-                dst->valid_bytes = dst_offset + size;
-            }
-            ++dst->generation;
-            if (elapsed_seconds != NULL) {
-                *elapsed_seconds += scheduler_now() - t0;
+            st = resident_slot_add_range(dst, dst_offset, size);
+            if (st == SULFUR_STATUS_SUCCESS) {
+                dst->state = SULFUR_RESIDENT_VALID;
+                ++dst->generation;
+                if (elapsed_seconds != NULL) {
+                    *elapsed_seconds += scheduler_now() - t0;
+                }
             }
         }
         return st;
@@ -602,28 +807,82 @@ sulfur_status sulfur_scheduler_resident_exchange(sulfur_scheduler *scheduler,
     uint64_t done = 0U;
     while (done < size && status == SULFUR_STATUS_SUCCESS) {
         const uint64_t chunk = (size - done) < chunk_cap ? (size - done) : chunk_cap;
-        status = sulfur_scheduler_resident_readback(scheduler, src_device_index, src_slot,
-                                                    bounce, src_offset + done, chunk, NULL, NULL);
+        status = resident_raw_readback(src_dev, src->buffer, bounce, src_offset + done, chunk);
         if (status == SULFUR_STATUS_SUCCESS) {
-            status = sulfur_scheduler_resident_upload(scheduler, dst_device_index, dst_slot,
-                                                      bounce, dst_offset + done, chunk, NULL, NULL);
+            status = resident_raw_upload(dst_dev, dst->buffer, bounce, dst_offset + done, chunk);
         }
         done += chunk;
     }
     free(bounce);
     if (status == SULFUR_STATUS_SUCCESS) {
-        if (elapsed_seconds != NULL) {
-            *elapsed_seconds += scheduler_now() - t0;
-        }
-        if (cross_device_bytes != NULL) {
-            *cross_device_bytes += size;
+        status = resident_slot_add_range(dst, dst_offset, size);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            dst->state = SULFUR_RESIDENT_VALID;
+            ++dst->generation;
+            if (elapsed_seconds != NULL) {
+                *elapsed_seconds += scheduler_now() - t0;
+            }
+            if (cross_device_bytes != NULL) {
+                *cross_device_bytes += size;
+            }
         }
     }
     return status;
 }
 
+static double resident_device_estimate(const sulfur_scheduler_device *cand,
+                                       const sulfur_compute_program *program,
+                                       uint64_t profile_key,
+                                       uint64_t element_count,
+                                       uint64_t total_buffer_bytes)
+{
+    for (uint32_t p = 0U; p < cand->profile_count; ++p) {
+        const sulfur_scheduler_profile *prof = &cand->profiles[p];
+        if (prof->program_id == program->id && prof->profile_key == profile_key &&
+            prof->layout == SULFUR_SCHEDULER_RESIDENT_LAYOUT && prof->samples != 0U) {
+            const double bias = prof->bias_scale > 0.0 ? prof->bias_scale : 1.0;
+            const double var = fmax(prof->variable_seconds_per_element,
+                                    prof->seconds_per_element / 64.0);
+            const double est = bias * (prof->fixed_seconds + var * (double)element_count);
+            return est > 1.0e-6 ? est : 1.0e-6;
+        }
+    }
+    for (uint32_t p = 0U; p < cand->profile_count; ++p) {
+        const sulfur_scheduler_profile *prof = &cand->profiles[p];
+        if (prof->program_id == program->id && prof->profile_key == profile_key &&
+            prof->samples != 0U) {
+            const double bias = prof->bias_scale > 0.0 ? prof->bias_scale : 1.0;
+            const double var = fmax(prof->variable_seconds_per_element,
+                                    prof->seconds_per_element / 64.0);
+            const double est = bias * (prof->fixed_seconds + var * (double)element_count);
+            return est > 1.0e-6 ? est : 1.0e-6;
+        }
+    }
+    const double base_fixed = cand->info.type == SULFUR_DEVICE_TYPE_DISCRETE_GPU ? 0.0008
+                            : cand->info.type == SULFUR_DEVICE_TYPE_INTEGRATED_GPU ? 0.0020
+                            : 0.0150;
+    const double bw = cand->info.type == SULFUR_DEVICE_TYPE_DISCRETE_GPU ? 32.0e9
+                    : cand->info.type == SULFUR_DEVICE_TYPE_INTEGRATED_GPU ? 12.0e9
+                    : 4.0e9;
+    const double est = base_fixed + (double)total_buffer_bytes / bw;
+    return est > 1.0e-6 ? est : 1.0e-6;
+}
+
+static uint64_t resident_reusable_bytes(const sulfur_scheduler_device *cand)
+{
+    uint64_t sum = 0U;
+    for (uint32_t s = 0U; s < SULFUR_SCHEDULER_RESIDENT_SLOTS; ++s) {
+        if (cand->resident_slots[s].buffer != NULL) {
+            sum += cand->resident_slots[s].capacity;
+        }
+    }
+    return sum;
+}
+
 sulfur_status sulfur_scheduler_select_devices(sulfur_scheduler *scheduler,
                                               const sulfur_compute_program *program,
+                                              uint64_t profile_key,
+                                              uint64_t element_count,
                                               uint64_t largest_buffer_bytes,
                                               uint64_t total_buffer_bytes,
                                               uint64_t comm_bytes_per_step,
@@ -635,74 +894,86 @@ sulfur_status sulfur_scheduler_select_devices(sulfur_scheduler *scheduler,
                                               size_t *out_count)
 {
     if (scheduler == NULL || program == NULL || out_indices == NULL || out_shares == NULL ||
-        out_count == NULL || max_devices == 0U || largest_buffer_bytes == 0U ||
-        total_buffer_bytes < largest_buffer_bytes) {
+        out_count == NULL || max_devices == 0U || element_count == 0U ||
+        largest_buffer_bytes == 0U || total_buffer_bytes < largest_buffer_bytes) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     *out_count = 0U;
-    sulfur_scheduler_workload workload = {
+    if (scheduler->count == 0U) {
+        return SULFUR_STATUS_UNSUPPORTED;
+    }
+    size_t *eligible_idx = calloc(scheduler->count, sizeof(*eligible_idx));
+    double *eligible_est = calloc(scheduler->count, sizeof(*eligible_est));
+    if (eligible_idx == NULL || eligible_est == NULL) {
+        free(eligible_idx);
+        free(eligible_est);
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    const sulfur_scheduler_workload workload = {
         .program = (sulfur_compute_program *)program,
-        .element_count = total_buffer_bytes / largest_buffer_bytes,
+        .element_count = element_count,
+        .profile_key = profile_key,
     };
-    size_t eligible_idx[16];
-    double eligible_est[16];
     size_t eligible_n = 0U;
-    for (size_t i = 0U; i < scheduler->count && eligible_n < 16U; ++i) {
+    for (size_t i = 0U; i < scheduler->count; ++i) {
         const sulfur_scheduler_device *cand = &scheduler->devices[i];
         if (!scheduler_supported(cand, &workload) ||
             cand->info.limits.max_storage_buffer_range < largest_buffer_bytes) {
             continue;
         }
-        uint64_t available = 0U;
-        for (uint32_t j = 0U; j < cand->info.memory_heap_count; ++j) {
-            const sulfur_memory_heap *heap = &cand->info.memory_heaps[j];
-            const uint64_t free_bytes = heap->budget_available
-                ? (heap->budget > heap->usage ? heap->budget - heap->usage : 0U)
-                : heap->size;
-            if (heap->device_local && free_bytes > available) {
-                available = free_bytes;
-            }
+        uint64_t available = sulfur_scheduler_device_available_bytes(cand, true);
+        const uint64_t reusable = resident_reusable_bytes(cand);
+        if (cand->memory_budget_override == 0U) {
+            available = available > UINT64_MAX - reusable ? UINT64_MAX : available + reusable;
+        } else {
+            const uint64_t cap = cand->memory_budget_override;
+            const uint64_t plus = available > UINT64_MAX - reusable
+                ? UINT64_MAX : available + reusable;
+            available = plus < cap ? plus : cap;
         }
-        if (total_buffer_bytes > UINT64_MAX / 2U || available < total_buffer_bytes * 2U) {
+        /* Account for resident buffers + staging headroom when device-local is not host-visible. */
+        const uint64_t staging_need = largest_buffer_bytes < (64ULL * 1024ULL * 1024ULL)
+            ? largest_buffer_bytes : (64ULL * 1024ULL * 1024ULL);
+        const bool shared_physical = cand->info.type != SULFUR_DEVICE_TYPE_DISCRETE_GPU;
+        const uint64_t required_bytes = shared_physical && total_buffer_bytes <= UINT64_MAX - staging_need
+            ? total_buffer_bytes + staging_need : total_buffer_bytes;
+        if (available < required_bytes) {
             continue;
         }
-        double est = cand->info.type == SULFUR_DEVICE_TYPE_DISCRETE_GPU
-            ? 0.0010 + (double)total_buffer_bytes / 32.0e9
-            : cand->info.type == SULFUR_DEVICE_TYPE_INTEGRATED_GPU
-                ? 0.0030 + (double)total_buffer_bytes / 12.0e9
-                : 0.0200 + (double)total_buffer_bytes / 4.0e9;
-        for (uint32_t p = 0U; p < cand->profile_count; ++p) {
-            const sulfur_scheduler_profile *prof = &cand->profiles[p];
-            if (prof->program == program && prof->samples != 0U) {
-                est = prof->fixed_seconds +
-                      prof->variable_seconds_per_element * (double)workload.element_count;
-                break;
-            }
-        }
         eligible_idx[eligible_n] = i;
-        eligible_est[eligible_n] = est > 1.0e-6 ? est : 1.0e-6;
+        eligible_est[eligible_n] = resident_device_estimate(cand, program, profile_key,
+                                                            element_count, total_buffer_bytes);
         ++eligible_n;
     }
     if (eligible_n == 0U) {
+        free(eligible_idx);
+        free(eligible_est);
         return SULFUR_STATUS_UNSUPPORTED;
     }
-    /* Sort eligible devices by ascending estimated completion time */
     for (size_t i = 0U; i < eligible_n; ++i) {
         for (size_t j = i + 1U; j < eligible_n; ++j) {
             if (eligible_est[j] < eligible_est[i]) {
-                const double te = eligible_est[i]; eligible_est[i] = eligible_est[j]; eligible_est[j] = te;
-                const size_t ti = eligible_idx[i]; eligible_idx[i] = eligible_idx[j]; eligible_idx[j] = ti;
+                const double te = eligible_est[i];
+                eligible_est[i] = eligible_est[j];
+                eligible_est[j] = te;
+                const size_t ti = eligible_idx[i];
+                eligible_idx[i] = eligible_idx[j];
+                eligible_idx[j] = ti;
             }
         }
     }
     const double best_single = eligible_est[0];
     size_t chosen = 1U;
-    if (allow_heterogeneous && eligible_n >= 2U && max_devices >= 2U) {
+    if (allow_heterogeneous && eligible_n >= 2U && max_devices >= 2U && element_count >= 2U) {
         const double comm_cost = (double)comm_bytes_per_step * (double)steps / 6.0e9 +
                                  0.00025 * (double)steps;
         double rate_sum = 1.0 / eligible_est[0];
-        for (size_t k = 1U; k < eligible_n && k < max_devices; ++k) {
+        for (size_t k = 1U; k < eligible_n && k < max_devices && (k + 1U) <= element_count; ++k) {
             const double new_rate = rate_sum + 1.0 / eligible_est[k];
+            const double candidate_share = (1.0 / eligible_est[k]) / new_rate;
+            if ((uint64_t)llround((double)element_count * candidate_share) == 0U) {
+                break;
+            }
             const double hetero_time = (1.0 / new_rate) + comm_cost;
             if (hetero_time < best_single * 0.92) {
                 rate_sum = new_rate;
@@ -712,96 +983,214 @@ sulfur_status sulfur_scheduler_select_devices(sulfur_scheduler *scheduler,
             }
         }
     }
+    size_t opened = 0U;
     double total_rate = 0.0;
     for (size_t i = 0U; i < chosen; ++i) {
         const sulfur_status st = scheduler_ensure_device_open(scheduler, eligible_idx[i],
                                                               program->required_features);
         if (st != SULFUR_STATUS_SUCCESS) {
-            if (i == 0U) {
+            if (opened == 0U && i + 1U == chosen) {
+                free(eligible_idx);
+                free(eligible_est);
                 return st;
             }
-            chosen = i;
+            continue;
+        }
+        eligible_idx[opened] = eligible_idx[i];
+        eligible_est[opened] = eligible_est[i];
+        total_rate += 1.0 / eligible_est[opened];
+        ++opened;
+    }
+    if (opened == 0U) {
+        free(eligible_idx);
+        free(eligible_est);
+        return SULFUR_STATUS_UNSUPPORTED;
+    }
+    /* Drop any trailing devices that would receive zero elements after rounding. */
+    while (opened > 1U) {
+        const double last_share = (1.0 / eligible_est[opened - 1U]) / total_rate;
+        if ((uint64_t)llround((double)element_count * last_share) >= 1U) {
             break;
         }
-        total_rate += 1.0 / eligible_est[i];
+        total_rate -= 1.0 / eligible_est[opened - 1U];
+        --opened;
     }
-    for (size_t i = 0U; i < chosen; ++i) {
+    for (size_t i = 0U; i < opened; ++i) {
         out_indices[i] = eligible_idx[i];
         out_shares[i] = (1.0 / eligible_est[i]) / total_rate;
     }
-    *out_count = chosen;
+    *out_count = opened;
+    free(eligible_idx);
+    free(eligible_est);
     return SULFUR_STATUS_SUCCESS;
 }
 
 sulfur_status sulfur_scheduler_resident_device(sulfur_scheduler *scheduler,
                                               const sulfur_compute_program *program,
+                                              uint64_t profile_key,
+                                              uint64_t element_count,
                                               uint64_t largest_buffer_bytes,
                                               uint64_t total_buffer_bytes,
                                               sulfur_device **device,
                                               size_t *index)
 {
     if (scheduler == NULL || program == NULL || device == NULL || index == NULL ||
-        largest_buffer_bytes == 0U || total_buffer_bytes < largest_buffer_bytes) {
+        element_count == 0U || largest_buffer_bytes == 0U ||
+        total_buffer_bytes < largest_buffer_bytes) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     *device = NULL;
     *index = SIZE_MAX;
-    sulfur_scheduler_workload workload = {.program = (sulfur_compute_program *)program,
-                                          .element_count = largest_buffer_bytes != 0U
-                                              ? total_buffer_bytes / largest_buffer_bytes : 1U};
-    size_t preferred = SIZE_MAX;
-    double fastest = INFINITY;
+    size_t selected_idx = SIZE_MAX;
+    double share = 0.0;
+    size_t count = 0U;
+    const sulfur_status st = sulfur_scheduler_select_devices(
+        scheduler, program, profile_key, element_count, largest_buffer_bytes,
+        total_buffer_bytes, 0U, 1U, false, 1U, &selected_idx, &share, &count);
+    if (st != SULFUR_STATUS_SUCCESS || count == 0U) {
+        return st == SULFUR_STATUS_SUCCESS ? SULFUR_STATUS_UNSUPPORTED : st;
+    }
+    *device = scheduler->devices[selected_idx].device;
+    *index = selected_idx;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+void sulfur_scheduler_resident_observe(sulfur_scheduler *scheduler,
+                                       size_t device_index,
+                                       const sulfur_compute_program *program,
+                                       uint64_t profile_key,
+                                       uint64_t element_count,
+                                       double upload_seconds,
+                                       double compute_host_seconds,
+                                       double compute_device_seconds,
+                                       double readback_seconds,
+                                       bool device_time_available)
+{
+    if (scheduler == NULL || program == NULL || device_index >= scheduler->count ||
+        element_count == 0U) {
+        return;
+    }
+    sulfur_scheduler_device *dev = &scheduler->devices[device_index];
+    sulfur_scheduler_profile_load(dev, program, profile_key, SULFUR_SCHEDULER_RESIDENT_LAYOUT);
+    sulfur_scheduler_observe(dev, element_count, upload_seconds, compute_host_seconds,
+                             compute_device_seconds, readback_seconds, device_time_available);
+    sulfur_scheduler_profile_store(dev, program, profile_key, SULFUR_SCHEDULER_RESIDENT_LAYOUT);
+}
+
+static void scheduler_dispatch_phase(sulfur_scheduler *scheduler,
+                                     sulfur_scheduler_run *run,
+                                     sulfur_scheduler_result *result,
+                                     double *exec_seconds)
+{
+    size_t participants = 0U;
     for (size_t i = 0U; i < scheduler->count; ++i) {
-        sulfur_scheduler_device *candidate = &scheduler->devices[i];
-        if (!scheduler_supported(candidate, &workload) ||
-            candidate->info.limits.max_storage_buffer_range < largest_buffer_bytes) {
+        run->workers[i].started = false;
+        if (!result->devices[i].eligible || run->workers[i].target == 0U) {
             continue;
         }
-        uint64_t available = 0U;
-        for (uint32_t j = 0U; j < candidate->info.memory_heap_count; ++j) {
-            const sulfur_memory_heap *heap = &candidate->info.memory_heaps[j];
-            const uint64_t free_bytes = heap->budget_available
-                ? (heap->budget > heap->usage ? heap->budget - heap->usage : 0U)
-                : heap->size;
-            if (heap->device_local && free_bytes > available) {
-                available = free_bytes;
-            }
-        }
-        if (total_buffer_bytes > UINT64_MAX / 2U ||
-            available < total_buffer_bytes * 2U) {
+        if (run->workers[i].reserved_count == 0U &&
+            (run->exploring || run->next == run->workload->element_count)) {
             continue;
         }
-        double estimate = candidate->info.type == SULFUR_DEVICE_TYPE_DISCRETE_GPU
-            ? 0.0010 + (double)total_buffer_bytes / 32.0e9
-            : candidate->info.type == SULFUR_DEVICE_TYPE_INTEGRATED_GPU
-                ? 0.0012 + (double)total_buffer_bytes / 16.0e9
-                : 0.0015 + (double)total_buffer_bytes / 8.0e9;
-        for (uint32_t p = 0U; p < candidate->profile_count; ++p) {
-            const sulfur_scheduler_profile *profile = &candidate->profiles[p];
-            if (profile->program == program && profile->samples != 0U) {
-                estimate = profile->fixed_seconds +
-                           profile->variable_seconds_per_element *
-                           (double)workload.element_count;
+        run->workers[i].run = run;
+        run->workers[i].index = i;
+        run->workers[i].started = true;
+        ++participants;
+    }
+    if (participants == 0U) {
+        return;
+    }
+    const double phase_started = scheduler_now();
+    if (participants == 1U) {
+        for (size_t i = 0U; i < scheduler->count; ++i) {
+            if (run->workers[i].started) {
+                (void)sulfur_scheduler_worker_run(&run->workers[i]);
                 break;
             }
         }
-        if (preferred == SIZE_MAX || estimate < fastest) {
-            preferred = i;
-            fastest = estimate;
+    } else {
+        pthread_mutex_lock(&scheduler->worker_mutex);
+        for (size_t i = 0U; i < scheduler->count; ++i) {
+            if (!run->workers[i].started || scheduler->threads[i].started) {
+                continue;
+            }
+            sulfur_scheduler_thread *thread = &scheduler->threads[i];
+            thread->scheduler = scheduler;
+            thread->index = i;
+            thread->seen_generation = scheduler->generation;
+            if (pthread_create(&thread->handle, NULL, scheduler_thread_run, thread) != 0) {
+                run->error = SULFUR_STATUS_INITIALIZATION_FAILED;
+                break;
+            }
+            thread->started = true;
+            ++result->worker_creations;
+        }
+        if (run->error == SULFUR_STATUS_SUCCESS) {
+            scheduler->pending = participants;
+            ++scheduler->generation;
+            (void)pthread_cond_broadcast(&scheduler->worker_ready);
+            while (scheduler->pending != 0U) {
+                (void)pthread_cond_wait(&scheduler->worker_done, &scheduler->worker_mutex);
+            }
+        }
+        pthread_mutex_unlock(&scheduler->worker_mutex);
+    }
+    *exec_seconds += scheduler_now() - phase_started;
+}
+
+static bool scheduler_allocate_assigned_buffers(sulfur_scheduler *scheduler,
+                                                const sulfur_scheduler_workload *workload,
+                                                sulfur_scheduler_worker *workers,
+                                                sulfur_scheduler_result *result,
+                                                uint64_t remaining_denominator,
+                                                bool *capacity_changed)
+{
+    bool any_failed = false;
+    *capacity_changed = false;
+    for (size_t i = 0U; i < scheduler->count; ++i) {
+        if (!result->devices[i].eligible || workers[i].target == 0U ||
+            workers[i].reserved_count == 0U) {
+            continue;
+        }
+        sulfur_scheduler_device *device = &scheduler->devices[i];
+        const double buffer_started = scheduler_now();
+        uint64_t capacity = workers[i].capacity;
+        uint64_t target_elements = workers[i].reserved_count;
+        if (remaining_denominator > 0U && remaining_denominator < workload->element_count) {
+            const double share = (double)workers[i].reserved_count / (double)remaining_denominator;
+            const uint64_t projected = (uint64_t)ceil(share * (double)workload->element_count);
+            if (projected > target_elements) {
+                target_elements = projected < workload->element_count
+                    ? projected : workload->element_count;
+            }
+        }
+        uint64_t needed = target_elements < capacity ? target_elements : capacity;
+        sulfur_status st = sulfur_scheduler_buffers(device, workload, needed, capacity,
+                                                    &result->devices[i]);
+        if (st == SULFUR_STATUS_ALLOCATION_FAILED) {
+            sulfur_scheduler_evict_idle(scheduler, i, false, true);
+            st = sulfur_scheduler_buffers(device, workload, needed, capacity, &result->devices[i]);
+        }
+        while (st == SULFUR_STATUS_ALLOCATION_FAILED && capacity > 1U) {
+            capacity /= 2U;
+            needed = workers[i].reserved_count < capacity ? workers[i].reserved_count : capacity;
+            st = sulfur_scheduler_buffers(device, workload, needed, capacity, &result->devices[i]);
+            *capacity_changed = true;
+        }
+        const double setup_dt = scheduler_now() - buffer_started;
+        result->devices[i].buffer_setup_seconds += setup_dt;
+        result->initialization_seconds += setup_dt;
+        if (st != SULFUR_STATUS_SUCCESS) {
+            result->devices[i].exclusion_reason = "partition allocation failed";
+            workers[i].target = 0U;
+            workers[i].reserved_count = 0U;
+            any_failed = true;
+        } else {
+            workers[i].capacity = capacity;
+            workers[i].target = capacity;
         }
     }
-    if (preferred == SIZE_MAX) {
-        return SULFUR_STATUS_UNSUPPORTED;
-    }
-    sulfur_scheduler_device *selected = &scheduler->devices[preferred];
-    const sulfur_status open_status = scheduler_ensure_device_open(scheduler, preferred,
-                                                                   program->required_features);
-    if (open_status != SULFUR_STATUS_SUCCESS) {
-        return open_status;
-    }
-    *device = selected->device;
-    *index = preferred;
-    return SULFUR_STATUS_SUCCESS;
+    return !any_failed;
 }
 
 sulfur_status sulfur_scheduler_execute(sulfur_scheduler *scheduler,
@@ -846,15 +1235,14 @@ sulfur_status sulfur_scheduler_execute(sulfur_scheduler *scheduler,
             detail->exclusion_reason = "compute features or workgroup limits";
             continue;
         }
-        workers[i].capacity = sulfur_scheduler_capacity(&device->info, workload);
-        for (uint32_t j = 0U; j < workload->binding_count; ++j) {
-            const uint64_t bytes = workload->bindings[j].bytes_per_element;
-            (void)bytes;
-        }
-        if (workers[i].capacity == 0U) {
+        uint64_t preferred_cap = 0U;
+        const uint64_t legal_cap = sulfur_scheduler_device_capacity(device, workload, &preferred_cap);
+        if (legal_cap == 0U) {
             detail->exclusion_reason = "partition buffer or memory limits";
             continue;
         }
+        workers[i].capacity = preferred_cap != 0U ? preferred_cap : legal_cap;
+        sulfur_scheduler_profile_load(device, workload->program, workload->profile_key, layout);
         detail->eligible = true;
         ++result->eligible_devices;
     }
@@ -873,7 +1261,7 @@ sulfur_status sulfur_scheduler_execute(sulfur_scheduler *scheduler,
         if (preferred == SIZE_MAX) {
             preferred = i;
         }
-        if (device->profile_program == workload->program &&
+        if (device->profile_program_id == workload->program->id &&
             device->profile_key == workload->profile_key &&
             device->profile_layout == layout &&
             device->profile_samples != 0U) {
@@ -895,10 +1283,10 @@ sulfur_status sulfur_scheduler_execute(sulfur_scheduler *scheduler,
             continue;
         }
         sulfur_scheduler_device *device = &scheduler->devices[i];
-        if (device->program != workload->program && device->pipeline != NULL) {
+        if (device->program_id != workload->program->id && device->pipeline != NULL) {
             (void)sulfur_compute_pipeline_destroy(device->pipeline);
             device->pipeline = NULL;
-            device->program = NULL;
+            device->program_id = 0U;
         }
         if (device->device == NULL) {
             status = scheduler_ensure_device_open(scheduler, i,
@@ -907,7 +1295,7 @@ sulfur_status sulfur_scheduler_execute(sulfur_scheduler *scheduler,
         if (status == SULFUR_STATUS_SUCCESS && device->pipeline == NULL) {
             status = sulfur_compute_prepare(workload->program, device->device, &device->pipeline);
             if (status == SULFUR_STATUS_SUCCESS) {
-                device->program = workload->program;
+                device->program_id = workload->program->id;
             }
         }
         if (status != SULFUR_STATUS_SUCCESS) {
@@ -916,52 +1304,7 @@ sulfur_status sulfur_scheduler_execute(sulfur_scheduler *scheduler,
             status = SULFUR_STATUS_SUCCESS;
             continue;
         }
-        sulfur_scheduler_profile_load(device, workload->program,
-                                     workload->profile_key, layout);
-        if (device->profile_key != workload->profile_key ||
-            device->profile_program != workload->program ||
-            device->profile_layout != layout) {
-            device->seconds_per_element = 0.0;
-            device->fixed_seconds = 0.0;
-            device->variable_seconds_per_element = 0.0;
-            device->upload_fixed = 0.0;
-            device->upload_per_element = 0.0;
-            device->readback_fixed = 0.0;
-            device->readback_per_element = 0.0;
-            device->compute_per_element = 0.0;
-            device->submission_fixed = 0.0;
-            device->previous_upload = 0.0;
-            device->previous_readback = 0.0;
-            device->previous_profile_elements = 0U;
-            device->profile_samples = 0U;
-            device->relative_variability = 0.0;
-            device->bias_scale = 1.0;
-            device->shift_streak = 0;
-            device->profile_key = workload->profile_key;
-            device->profile_program = workload->program;
-            device->profile_layout = layout;
-        }
-        const double buffer_started = scheduler_now();
-        uint64_t capacity = workers[i].capacity;
-        uint64_t needed = capacity < workload->element_count ? capacity :
-                          workload->element_count;
-        status = sulfur_scheduler_buffers(device, workload, needed, capacity,
-                                          &result->devices[i]);
-        while (status == SULFUR_STATUS_ALLOCATION_FAILED && capacity > 1U) {
-            capacity /= 2U;
-            needed = capacity < workload->element_count ? capacity : workload->element_count;
-            status = sulfur_scheduler_buffers(device, workload, needed, capacity,
-                                              &result->devices[i]);
-        }
-        result->devices[i].buffer_setup_seconds += scheduler_now() - buffer_started;
-        if (status != SULFUR_STATUS_SUCCESS) {
-            result->devices[i].exclusion_reason = "partition allocation failed";
-            workers[i].target = 0U;
-            status = SULFUR_STATUS_SUCCESS;
-            continue;
-        }
-        workers[i].capacity = capacity;
-        workers[i].target = capacity;
+        workers[i].target = workers[i].capacity;
         ++active;
     }
     if (active == 0U) {
@@ -980,32 +1323,79 @@ sulfur_status sulfur_scheduler_execute(sulfur_scheduler *scheduler,
         .mutex = &scheduler->phase_mutex,
         .phase = &scheduler->phase_cond,
     };
-    const double started = scheduler_now();
     bool unprofiled = false;
     for (size_t i = 0U; i < scheduler->count; ++i) {
         unprofiled |= workers[i].target != 0U &&
                       scheduler->devices[i].profile_samples == 0U;
     }
-    const bool explored = active > 1U && unprofiled;
-    run.exploring = explored;
-    if (run.exploring) {
-        for (size_t i = 0U; i < scheduler->count; ++i) {
+    const bool explored = active > 1U && unprofiled && workload->element_count >= 2U;
+    double exec_seconds = 0.0;
+    if (explored) {
+        run.exploring = true;
+        uint64_t probe_target = workload->element_count / (2U * active);
+        if (probe_target == 0U) {
+            probe_target = 1U;
+        }
+        if (probe_target > 4096U) {
+            probe_target = 4096U;
+        }
+        for (size_t i = 0U; i < scheduler->count && run.next < workload->element_count; ++i) {
             if (workers[i].target == 0U) {
                 continue;
             }
-            workers[i].reserved_first = run.next;
-            const uint64_t probe = workload->element_count / (2U * active);
-            workers[i].reserved_count = workers[i].capacity < 4096U
-                ? workers[i].capacity : 4096U;
-            if (workers[i].reserved_count > probe) {
-                workers[i].reserved_count = probe;
+            uint64_t probe = probe_target;
+            if (probe > workers[i].capacity) {
+                probe = workers[i].capacity;
             }
-            run.next += workers[i].reserved_count;
-            result->devices[i].assigned_elements += workers[i].reserved_count;
+            if (probe > workload->element_count - run.next) {
+                probe = workload->element_count - run.next;
+            }
+            workers[i].reserved_first = run.next;
+            workers[i].reserved_count = probe;
+            run.next += probe;
+            result->devices[i].assigned_elements += probe;
         }
-    } else if (active == 1U && unprofiled) {
+        bool cap_changed = false;
+        (void)scheduler_allocate_assigned_buffers(scheduler, workload, workers, result, 0U,
+                                                  &cap_changed);
+        /* Reconcile if any device failed probe buffer allocation before executing probes. */
+        uint64_t assigned_probe = 0U;
+        for (size_t i = 0U; i < scheduler->count; ++i) {
+            if (workers[i].target == 0U) {
+                workers[i].reserved_count = 0U;
+                result->devices[i].assigned_elements = 0U;
+            } else {
+                workers[i].reserved_first = assigned_probe;
+                assigned_probe += workers[i].reserved_count;
+                result->devices[i].assigned_elements = workers[i].reserved_count;
+            }
+        }
+        run.next = assigned_probe;
+        if (assigned_probe == 0U) {
+            return SULFUR_STATUS_UNSUPPORTED;
+        }
+        scheduler_dispatch_phase(scheduler, &run, result, &exec_seconds);
+        if (run.error == SULFUR_STATUS_SUCCESS && run.next < workload->element_count) {
+            const uint64_t remaining = workload->element_count - run.next;
+            run.exploring = false;
+            sulfur_scheduler_plan(&run);
+            if (!scheduler_allocate_assigned_buffers(scheduler, workload, workers, result,
+                                                     remaining, &cap_changed)) {
+                /* Re-plan remaining elements onto surviving devices if any device failed alloc. */
+                run.next = assigned_probe;
+                for (size_t i = 0U; i < scheduler->count; ++i) {
+                    result->devices[i].assigned_elements = result->devices[i].completed_elements;
+                }
+                sulfur_scheduler_plan(&run);
+                (void)scheduler_allocate_assigned_buffers(scheduler, workload, workers, result,
+                                                          remaining, &cap_changed);
+            }
+            scheduler_dispatch_phase(scheduler, &run, result, &exec_seconds);
+        }
+    } else if (unprofiled) {
         for (size_t i = 0U; i < scheduler->count; ++i) {
             if (workers[i].target != 0U) {
+                workers[i].reserved_first = 0U;
                 workers[i].reserved_count = workers[i].capacity < workload->element_count
                     ? workers[i].capacity : workload->element_count;
                 run.next = workers[i].reserved_count;
@@ -1013,56 +1403,40 @@ sulfur_status sulfur_scheduler_execute(sulfur_scheduler *scheduler,
                 break;
             }
         }
+        bool cap_changed = false;
+        if (!scheduler_allocate_assigned_buffers(scheduler, workload, workers, result, 0U,
+                                                 &cap_changed)) {
+            return SULFUR_STATUS_UNSUPPORTED;
+        }
+        if (cap_changed) {
+            for (size_t i = 0U; i < scheduler->count; ++i) {
+                if (workers[i].target != 0U && workers[i].reserved_count != 0U) {
+                    workers[i].reserved_count = workers[i].capacity < workload->element_count
+                        ? workers[i].capacity : workload->element_count;
+                    run.next = workers[i].reserved_count;
+                    result->devices[i].assigned_elements = workers[i].reserved_count;
+                }
+            }
+        }
+        scheduler_dispatch_phase(scheduler, &run, result, &exec_seconds);
     } else {
         sulfur_scheduler_plan(&run);
+        bool cap_changed = false;
+        if (!scheduler_allocate_assigned_buffers(scheduler, workload, workers, result, 0U,
+                                                 &cap_changed)) {
+            run.next = 0U;
+            for (size_t i = 0U; i < scheduler->count; ++i) {
+                result->devices[i].assigned_elements = 0U;
+            }
+            sulfur_scheduler_plan(&run);
+            if (!scheduler_allocate_assigned_buffers(scheduler, workload, workers, result, 0U,
+                                                     &cap_changed)) {
+                return SULFUR_STATUS_UNSUPPORTED;
+            }
+        }
+        scheduler_dispatch_phase(scheduler, &run, result, &exec_seconds);
     }
-    size_t participants = 0U;
-    for (size_t i = 0U; i < scheduler->count; ++i) {
-        if (!result->devices[i].eligible || workers[i].target == 0U ||
-            (workers[i].reserved_count == 0U && run.next == workload->element_count)) {
-            continue;
-        }
-        workers[i].run = &run;
-        workers[i].index = i;
-        workers[i].started = true;
-        ++participants;
-    }
-    if (participants == 1U) {
-        for (size_t i = 0U; i < scheduler->count; ++i) {
-            if (workers[i].started) {
-                (void)sulfur_scheduler_worker_run(&workers[i]);
-                break;
-            }
-        }
-    } else if (participants > 1U) {
-        pthread_mutex_lock(&scheduler->worker_mutex);
-        for (size_t i = 0U; i < scheduler->count; ++i) {
-            if (!workers[i].started || scheduler->threads[i].started) {
-                continue;
-            }
-            sulfur_scheduler_thread *thread = &scheduler->threads[i];
-            thread->scheduler = scheduler;
-            thread->index = i;
-            thread->seen_generation = scheduler->generation;
-            if (pthread_create(&thread->handle, NULL, scheduler_thread_run, thread) != 0) {
-                run.error = SULFUR_STATUS_INITIALIZATION_FAILED;
-                break;
-            }
-            thread->started = true;
-            ++result->worker_creations;
-        }
-        if (run.error == SULFUR_STATUS_SUCCESS) {
-            scheduler->pending = participants;
-            ++scheduler->generation;
-            (void)pthread_cond_broadcast(&scheduler->worker_ready);
-            while (scheduler->pending != 0U) {
-                (void)pthread_cond_wait(&scheduler->worker_done, &scheduler->worker_mutex);
-            }
-        }
-        pthread_mutex_unlock(&scheduler->worker_mutex);
-    }
-    const double finished = scheduler_now();
-    result->execution_seconds = finished - started;
+    result->execution_seconds = exec_seconds;
     for (size_t i = 0U; i < scheduler->count; ++i) {
         sulfur_scheduler_device_result *detail = &result->devices[i];
         result->completed_elements += detail->completed_elements;
@@ -1070,14 +1444,24 @@ sulfur_status sulfur_scheduler_execute(sulfur_scheduler *scheduler,
         if (detail->partitions != 0U) {
             detail->participated = true;
             ++result->participating_devices;
-            detail->observed_elements_per_second = detail->completed_elements /
-                (detail->upload_seconds + detail->compute_host_seconds + detail->readback_seconds);
+            const double active_time = detail->upload_seconds + detail->compute_host_seconds +
+                                       detail->readback_seconds;
+            if (active_time > 0.0) {
+                detail->observed_elements_per_second = detail->completed_elements / active_time;
+            }
         }
         if (scheduler->devices[i].device != NULL) {
             sulfur_scheduler_device *device = &scheduler->devices[i];
             sulfur_buffer_info info;
             for (uint32_t j = 0U; j < device->buffer_count; ++j) {
                 if (sulfur_buffer_get_info(device->buffers[j], &info) == SULFUR_STATUS_SUCCESS) {
+                    detail->active_buffer_bytes += info.allocated_size;
+                }
+            }
+            for (uint32_t j = 0U; j < SULFUR_SCHEDULER_RESIDENT_SLOTS; ++j) {
+                if (device->resident_slots[j].buffer != NULL &&
+                    sulfur_buffer_get_info(device->resident_slots[j].buffer, &info) ==
+                        SULFUR_STATUS_SUCCESS) {
                     detail->active_buffer_bytes += info.allocated_size;
                 }
             }
@@ -1093,6 +1477,16 @@ sulfur_status sulfur_scheduler_execute(sulfur_scheduler *scheduler,
             }
             if (device->readback_staging != NULL &&
                 sulfur_buffer_get_info(device->readback_staging, &info) == SULFUR_STATUS_SUCCESS) {
+                detail->staging_bytes += info.allocated_size;
+            }
+            if (device->resident_upload_staging != NULL &&
+                sulfur_buffer_get_info(device->resident_upload_staging, &info) ==
+                    SULFUR_STATUS_SUCCESS) {
+                detail->staging_bytes += info.allocated_size;
+            }
+            if (device->resident_readback_staging != NULL &&
+                sulfur_buffer_get_info(device->resident_readback_staging, &info) ==
+                    SULFUR_STATUS_SUCCESS) {
                 detail->staging_bytes += info.allocated_size;
             }
             sulfur_memory_stats stats;

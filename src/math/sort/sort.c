@@ -152,8 +152,8 @@ static void append_radix_stage(radix_batch_builder *builder, sulfur_compute_pipe
 
 static sulfur_status radix_sort_device_impl(sulfur_math_context *context, void *values,
                                             uint64_t count, bool wide, bool is_float,
-                                            uint32_t radix_bits, double pre_host_seconds,
-                                            bool record_profile)
+                                            uint32_t radix_bits, int force_subgroup,
+                                            double pre_host_seconds, bool record_profile)
 {
     if (context == NULL || context->scheduler_unavailable || count > UINT32_MAX ||
         (radix_bits != 4U && radix_bits != 8U)) {
@@ -213,7 +213,11 @@ static sulfur_status radix_sort_device_impl(sulfur_math_context *context, void *
     size_t device_index = SIZE_MAX;
     size_t pipe_idx = 0U;
     sulfur_status status = SULFUR_STATUS_UNSUPPORTED;
-    for (int pass_sg = 1; pass_sg >= 0; --pass_sg) {
+    const uint64_t sort_profile_key = ((uint64_t)wide << 48U) ^ (1001ULL << 32U) ^
+                                      ((uint64_t)radix_bits << 8U);
+    const int sg_start = force_subgroup == 0 ? 0 : 1;
+    const int sg_end = force_subgroup == 1 ? 1 : 0;
+    for (int pass_sg = sg_start; pass_sg >= sg_end; --pass_sg) {
         const bool try_sg = pass_sg != 0;
         const void *spirv = NULL;
         size_t spirv_size = 0U;
@@ -268,6 +272,7 @@ static sulfur_status radix_sort_device_impl(sulfur_math_context *context, void *
             return status;
         }
         status = sulfur_scheduler_resident_device(context->scheduler, program,
+                                                  sort_profile_key ^ (uint64_t)try_sg, count,
                                                   largest_buffer, total_device_bytes,
                                                   &device, &device_index);
         if (status == SULFUR_STATUS_SUCCESS) {
@@ -321,6 +326,10 @@ static sulfur_status radix_sort_device_impl(sulfur_math_context *context, void *
                 .preference = SULFUR_MEMORY_DEVICE,
             };
             status = sulfur_buffer_create(device, &desc, &context->sort_buffers[i]);
+            if (status == SULFUR_STATUS_ALLOCATION_FAILED) {
+                sulfur_math_evict_idle(context, device_index);
+                status = sulfur_buffer_create(device, &desc, &context->sort_buffers[i]);
+            }
             if (status != SULFUR_STATUS_SUCCESS) {
                 destroy_sort_buffers(context);
                 return status == SULFUR_STATUS_ALLOCATION_FAILED ?
@@ -534,11 +543,10 @@ static sulfur_status radix_sort_device_impl(sulfur_math_context *context, void *
         .stages = builder.stages,
         .stage_count = builder.count,
         .measure_stages = true,
-    };
-    sulfur_compute_timing batch_timing = {
         .stage_device_seconds = stage_dev_seconds,
         .stage_device_capacity = builder.count,
     };
+    sulfur_compute_timing batch_timing;
     status = sulfur_compute_execute_batch(&batch, &batch_timing);
     if (status != SULFUR_STATUS_SUCCESS) {
         free(packed);
@@ -664,7 +672,9 @@ static sulfur_status radix_sort_device_impl(sulfur_math_context *context, void *
     if (!use_sg) {
         snprintf(context->last_diagnostics.exclusion_reason,
                  sizeof(context->last_diagnostics.exclusion_reason),
-                 "device lacks subgroup arithmetic/compute");
+                 "%s", force_subgroup == 0
+                     ? "ordinary radix selected by measured recurring cost"
+                     : "device lacks subgroup arithmetic/compute");
     }
     context->last_sort_diagnostics = (sulfur_sort_diagnostics){
         .radix_bits = radix_bits,
@@ -690,6 +700,10 @@ static sulfur_status radix_sort_device_impl(sulfur_math_context *context, void *
              sizeof(context->last_sort_diagnostics.algorithm),
              "gpu-radix-%ubit", radix_bits);
 
+    sulfur_scheduler_resident_observe(context->scheduler, device_index, program,
+                                      sort_profile_key ^ (uint64_t)use_sg, count,
+                                      upload_seconds, compute_host, compute_device,
+                                      readback_seconds, has_dev_time);
     /* Record COMPLETE recurring caller-visible cost decomposed into fixed, transfer, and compute */
     const double work_ops = count > 1U ? (double)count * log2((double)count) : 0.0;
     const double xfer_bytes = (double)(data_bytes * 2U);
@@ -732,7 +746,42 @@ sulfur_status sulfur_sort_device_radix(sulfur_math_context *context, void *value
         (radix_bits != 4U && radix_bits != 8U)) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    return radix_sort_device_impl(context, values, count, wide, is_float, radix_bits, 0.0, false);
+    return radix_sort_device_impl(context, values, count, wide, is_float, radix_bits, -1, 0.0, false);
+}
+
+static sulfur_status sort_select_radix_device(sulfur_math_context *context, void *values,
+                                              uint64_t count, bool wide, bool is_float,
+                                              double pre_host_seconds)
+{
+    const uint64_t size_bucket = count < 65536U ? 0U :
+                                 count < 524288U ? 1U :
+                                 count < 4194304U ? 2U : 3U;
+    const uint64_t variant_key = (0xA00ULL << 32U) | ((uint64_t)wide << 16U) | size_bucket;
+    /* 0 = 8-bit subgroup, 1 = 8-bit ordinary, 2 = 4-bit subgroup, 3 = 4-bit ordinary */
+    const uint32_t cands[4] = {0U, 1U, 2U, 3U};
+    for (uint32_t attempt = 0U; attempt < 4U; ++attempt) {
+        const uint32_t chosen = sulfur_math_variant_choose(context, variant_key, cands, 4U);
+        const uint32_t bits = chosen < 2U ? 8U : 4U;
+        const int force_sg = (chosen & 1U) == 0U ? 1 : 0;
+        const sulfur_status st = radix_sort_device_impl(context, values, count, wide, is_float,
+                                                        bits, force_sg, pre_host_seconds, true);
+        if (st == SULFUR_STATUS_SUCCESS) {
+            const double rec = context->last_diagnostics.elapsed_seconds -
+                               context->last_diagnostics.initialization_seconds;
+            const bool cold = context->last_diagnostics.buffer_allocations > 0U ||
+                              context->last_diagnostics.initialization_seconds > 0.01;
+            sulfur_math_variant_observe_ex(
+                context, variant_key, chosen,
+                rec > 0.0 ? rec : context->last_diagnostics.elapsed_seconds, cold);
+            return SULFUR_STATUS_SUCCESS;
+        }
+        if (st == SULFUR_STATUS_UNSUPPORTED) {
+            sulfur_math_variant_mark_unavailable(context, variant_key, chosen);
+            continue;
+        }
+        return st;
+    }
+    return SULFUR_STATUS_UNSUPPORTED;
 }
 
 typedef struct sort_push {
@@ -965,12 +1014,8 @@ static sulfur_status sort_u32_core(sulfur_math_context *context, void *values,
 
     if (context != NULL &&
         sulfur_math_should_schedule(context, SULFUR_MATH_CLASS_SORT, false, work_ops, xfer)) {
-        sulfur_status accelerated = radix_sort_device_impl(context, values, count, false,
-                                                           is_float, 8U, pre_host_seconds, true);
-        if (accelerated == SULFUR_STATUS_UNSUPPORTED) {
-            accelerated = radix_sort_device_impl(context, values, count, false,
-                                                 is_float, 4U, pre_host_seconds, true);
-        }
+        const sulfur_status accelerated = sort_select_radix_device(
+            context, values, count, false, is_float, pre_host_seconds);
         if (accelerated == SULFUR_STATUS_SUCCESS) {
             return SULFUR_STATUS_SUCCESS;
         }
@@ -1082,12 +1127,8 @@ static sulfur_status sort_u64_core(sulfur_math_context *context, void *values,
 
     if (context != NULL &&
         sulfur_math_should_schedule(context, SULFUR_MATH_CLASS_SORT, true, work_ops, xfer)) {
-        sulfur_status accelerated = radix_sort_device_impl(context, values, count, true,
-                                                           is_float, 8U, pre_host_seconds, true);
-        if (accelerated == SULFUR_STATUS_UNSUPPORTED) {
-            accelerated = radix_sort_device_impl(context, values, count, true,
-                                                 is_float, 4U, pre_host_seconds, true);
-        }
+        const sulfur_status accelerated = sort_select_radix_device(
+            context, values, count, true, is_float, pre_host_seconds);
         if (accelerated == SULFUR_STATUS_SUCCESS) {
             return SULFUR_STATUS_SUCCESS;
         }

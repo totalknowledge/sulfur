@@ -1,7 +1,10 @@
 #include "compute_internal.h"
 
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
+
+static _Atomic uint64_t sulfur_next_program_id = 0U;
 
 bool sulfur_compute_features_supported(sulfur_compute_capabilities required,
                                         sulfur_compute_capabilities enabled)
@@ -134,6 +137,7 @@ sulfur_status sulfur_compute_program_create(const sulfur_compute_program_desc *d
         memcpy(created->bindings, desc->bindings,
                (size_t)desc->binding_count * sizeof(*created->bindings));
     }
+    created->id = atomic_fetch_add_explicit(&sulfur_next_program_id, 1U, memory_order_relaxed) + 1U;
     created->binding_count = desc->binding_count;
     created->push_constant_size = desc->push_constant_size;
     memcpy(created->local_size, desc->local_size, sizeof(created->local_size));

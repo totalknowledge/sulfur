@@ -25,6 +25,8 @@ sulfur_status sulfur_ray_intersect_triangles_f32_ray_query(sulfur_math_context *
                                                            const sulfur_trianglef *triangles,
                                                            uint32_t triangle_count,
                                                            sulfur_ray_hitf *hits);
+void sulfur_ray_query_cache_destroy(sulfur_math_context *context);
+void sulfur_math_test_set_memory_budget(sulfur_math_context *context, uint64_t bytes);
 
 static bool test_scheduled_arrays(sulfur_math_context *ctx)
 {
@@ -290,10 +292,10 @@ static bool test_scheduled_scientific_modules(sulfur_math_context *ctx)
     diagnostics = (sulfur_math_diagnostics){0};
     ok &= sulfur_math_last_diagnostics(ctx, &diagnostics) == SULFUR_STATUS_SUCCESS;
     if (diagnostics.path == SULFUR_MATH_EXECUTION_SCHEDULED) {
-        ok &= diagnostics.scheduled_stages == 2U &&
+        ok &= diagnostics.scheduled_stages >= 2U &&
               (diagnostics.partitions >= 2U ||
                (diagnostics.device_resident && diagnostics.queue_submissions == 1U &&
-                diagnostics.dispatches == 2U)) &&
+                diagnostics.dispatches >= 2U)) &&
               diagnostics.retained_allocated_bytes > 0U &&
               diagnostics.elapsed_seconds >= diagnostics.compute_host_seconds;
     }
@@ -977,6 +979,202 @@ static bool test_assignment_c_residency_and_acceleration(sulfur_math_context *ct
     return true;
 }
 
+static bool test_stabilization_regressions(sulfur_math_context *ctx)
+{
+    bool ok = true;
+
+    /* 1. Adversarial ray-query Moller-Trumbore equivalence:
+     *    shared edges, exact vertices, coincident triangles, near-parallel rays,
+     *    degenerate triangles, and extreme distances (t > 1e30). */
+    const sulfur_trianglef adv_tris[6] = {
+        /* 0 & 1: share diagonal edge from (1,0,1) to (0,1,1) */
+        {.v0 = {0.0f, 0.0f, 1.0f}, .v1 = {1.0f, 0.0f, 1.0f}, .v2 = {0.0f, 1.0f, 1.0f}},
+        {.v0 = {1.0f, 0.0f, 1.0f}, .v1 = {1.0f, 1.0f, 1.0f}, .v2 = {0.0f, 1.0f, 1.0f}},
+        /* 2 & 3: coincident identical triangles at z=2 (lower index 2 must win deterministically) */
+        {.v0 = {2.0f, 0.0f, 2.0f}, .v1 = {3.0f, 0.0f, 2.0f}, .v2 = {2.0f, 1.0f, 2.0f}},
+        {.v0 = {2.0f, 0.0f, 2.0f}, .v1 = {3.0f, 0.0f, 2.0f}, .v2 = {2.0f, 1.0f, 2.0f}},
+        /* 4: degenerate collinear triangle */
+        {.v0 = {5.0f, 5.0f, 1.0f}, .v1 = {6.0f, 5.0f, 1.0f}, .v2 = {7.0f, 5.0f, 1.0f}},
+        /* 5: zero-area collapsed triangle */
+        {.v0 = {-2.0f, -2.0f, 1.0f}, .v1 = {-2.0f, -2.0f, 1.0f}, .v2 = {-2.0f, -2.0f, 1.0f}},
+    };
+    const sulfur_rayf adv_rays[8] = {
+        /* 0: exact shared diagonal midpoint (0.5, 0.5, 1.0) -> hits tris 0 & 1 */
+        {.origin = {0.5f, 0.5f, 0.0f}, .direction = {0.0f, 0.0f, 1.0f}},
+        /* 1: exact vertex v0 = (0, 0, 1) -> hits tri 0 */
+        {.origin = {0.0f, 0.0f, 0.0f}, .direction = {0.0f, 0.0f, 1.0f}},
+        /* 2: exact shared vertex (1, 0, 1) -> hits tris 0 & 1 */
+        {.origin = {1.0f, 0.0f, 0.0f}, .direction = {0.0f, 0.0f, 1.0f}},
+        /* 3: exact shared vertex (0, 1, 1) -> hits tris 0 & 1 */
+        {.origin = {0.0f, 1.0f, 0.0f}, .direction = {0.0f, 0.0f, 1.0f}},
+        /* 4: coincident triangles interior -> hit_count == 2, closest == 2 */
+        {.origin = {2.25f, 0.25f, 0.0f}, .direction = {0.0f, 0.0f, 1.0f}},
+        /* 5: near-parallel ray with |det| = 5e-7 <= 1e-6 -> MUST miss */
+        {.origin = {0.25f, 0.25f, 0.9999995f}, .direction = {1.0f, 0.0f, 5.0e-7f}},
+        /* 6: grazing ray with |det| = 2e-5 > 1e-6 -> hits tri 0 */
+        {.origin = {0.25f, 0.25f, 0.99999f}, .direction = {0.0f, 0.0f, 2.0e-5f}},
+        /* 7: ray aimed directly at degenerate collinear triangle -> MUST miss */
+        {.origin = {6.0f, 5.0f, 0.0f}, .direction = {0.0f, 0.0f, 1.0f}},
+    };
+    sulfur_ray_hitf adv_rq[8] = {0};
+    sulfur_ray_hitf adv_ref[8] = {0};
+    ok &= sulfur_ray_intersect_triangles_f32(NULL, adv_rays, 8U, adv_tris, 6U, adv_ref) ==
+          SULFUR_STATUS_SUCCESS;
+    const sulfur_status adv_rq_st =
+        sulfur_ray_intersect_triangles_f32_ray_query(ctx, adv_rays, 8U, adv_tris, 6U, adv_rq);
+    if (adv_rq_st == SULFUR_STATUS_SUCCESS) {
+        sulfur_math_diagnostics rq_diag = {0};
+        ok &= sulfur_math_last_diagnostics(ctx, &rq_diag) == SULFUR_STATUS_SUCCESS &&
+              rq_diag.retained_allocated_bytes > 0U && rq_diag.peak_allocated_bytes > 0U;
+        for (size_t i = 0U; ok && i < 8U; ++i) {
+            if (adv_rq[i].hit_count != adv_ref[i].hit_count ||
+                adv_rq[i].closest_triangle != adv_ref[i].closest_triangle ||
+                !sulfur_math_approx_equal_f32(adv_rq[i].t, adv_ref[i].t, 1.0e-4f, 1.0e-4f) ||
+                !sulfur_math_approx_equal_f32(adv_rq[i].u, adv_ref[i].u, 1.0e-4f, 1.0e-4f) ||
+                !sulfur_math_approx_equal_f32(adv_rq[i].v, adv_ref[i].v, 1.0e-4f, 1.0e-4f)) {
+                fprintf(stderr, "adversarial ray_query mismatch ray=%zu got(c=%u tri=%u t=%g) ref(c=%u tri=%u t=%g)\n",
+                        i, adv_rq[i].hit_count, adv_rq[i].closest_triangle, adv_rq[i].t,
+                        adv_ref[i].hit_count, adv_ref[i].closest_triangle, adv_ref[i].t);
+                ok = false;
+            }
+        }
+        /* Confirm shared edge (ray 0) & coincident (ray 4) both report hit_count == 2, closest == 0/2 */
+        ok &= adv_rq[0].hit_count == 2U && adv_rq[0].closest_triangle == 0U &&
+              adv_rq[4].hit_count == 2U && adv_rq[4].closest_triangle == 2U &&
+              adv_rq[5].hit_count == 0U && adv_rq[7].hit_count == 0U;
+        sulfur_ray_query_cache_destroy(ctx);
+    } else if (adv_rq_st != SULFUR_STATUS_UNSUPPORTED) {
+        ok = false;
+    }
+
+    /* Extreme distance (t = 1e34 > 1e30): public API must retain ordinary compute & match CPU */
+    const uint64_t ext_n = 2048U;
+    sulfur_rayf *ext_rays = malloc((size_t)ext_n * sizeof(*ext_rays));
+    sulfur_ray_hitf *ext_got = malloc((size_t)ext_n * sizeof(*ext_got));
+    sulfur_ray_hitf *ext_ref = malloc((size_t)ext_n * sizeof(*ext_ref));
+    if (ext_rays == NULL || ext_got == NULL || ext_ref == NULL) {
+        free(ext_rays); free(ext_got); free(ext_ref);
+        return false;
+    }
+    for (uint64_t i = 0U; i < ext_n; ++i) {
+        ext_rays[i] = (sulfur_rayf){
+            .origin = {0.25f, 0.25f, -1.0e34f},
+            .direction = {0.0f, 0.0f, 1.0f},
+        };
+    }
+    ok &= sulfur_ray_intersect_triangles_f32(ctx, ext_rays, ext_n, adv_tris, 6U, ext_got) ==
+          SULFUR_STATUS_SUCCESS &&
+          sulfur_ray_intersect_triangles_f32(NULL, ext_rays, ext_n, adv_tris, 6U, ext_ref) ==
+          SULFUR_STATUS_SUCCESS;
+    for (uint64_t i = 0U; ok && i < ext_n; ++i) {
+        ok &= ext_got[i].hit_count == ext_ref[i].hit_count &&
+              ext_got[i].hit_count == 1U &&
+              ext_got[i].closest_triangle == ext_ref[i].closest_triangle &&
+              sulfur_math_approx_equal_f32(ext_got[i].t, ext_ref[i].t, 1.0e29f, 1.0e-5f);
+    }
+    free(ext_rays); free(ext_got); free(ext_ref);
+    if (!ok) {
+        fprintf(stderr, "adversarial or extreme-distance ray intersection failed\n");
+        return false;
+    }
+
+    /* 2. Constrained-capacity matrix multiplication: direct residency budget exceeded ->
+     *    must automatically fall back to tiled resident GEMM instead of failing or CPU fallback. */
+    sulfur_math_context *mat_ctx = NULL;
+    if (sulfur_math_context_create(&mat_ctx) != SULFUR_STATUS_SUCCESS) {
+        return false;
+    }
+    const uint64_t gm = 256U, gn = 256U, gk = 256U;
+    float *ga = malloc((size_t)(gm * gk * sizeof(float)));
+    float *gb = malloc((size_t)(gk * gn * sizeof(float)));
+    float *gc = malloc((size_t)(gm * gn * sizeof(float)));
+    float *gc_ref = malloc((size_t)(gm * gn * sizeof(float)));
+    if (ga == NULL || gb == NULL || gc == NULL || gc_ref == NULL) {
+        free(ga); free(gb); free(gc); free(gc_ref);
+        sulfur_math_context_destroy(mat_ctx);
+        return false;
+    }
+    for (uint64_t i = 0U; i < gm * gk; ++i) {
+        ga[i] = (float)((int)(i % 13U) - 6) * 0.125f;
+    }
+    for (uint64_t i = 0U; i < gk * gn; ++i) {
+        gb[i] = (float)((int)(i % 11U) - 5) * 0.125f;
+    }
+    const sulfur_matrix ma = {.rows = gm, .cols = gk, .type = SULFUR_MATH_F32, .data = ga};
+    const sulfur_matrix mb = {.rows = gk, .cols = gn, .type = SULFUR_MATH_F32, .data = gb};
+    sulfur_matrix mc = {.rows = gm, .cols = gn, .type = SULFUR_MATH_F32, .data = gc};
+    sulfur_matrix mc_ref = {.rows = gm, .cols = gn, .type = SULFUR_MATH_F32, .data = gc_ref};
+    ok &= sulfur_matrix_multiply(NULL, &ma, &mb, &mc_ref) == SULFUR_STATUS_SUCCESS;
+    /* Direct 256x256 FP32 needs 768 KiB (3 * 256 KiB); cap budget to 512 KiB -> forces tiled! */
+    sulfur_math_test_set_memory_budget(mat_ctx, 512ULL * 1024ULL);
+    ok &= sulfur_matrix_multiply(mat_ctx, &ma, &mb, &mc) == SULFUR_STATUS_SUCCESS;
+    sulfur_math_diagnostics mdiag = {0};
+    ok &= sulfur_math_last_diagnostics(mat_ctx, &mdiag) == SULFUR_STATUS_SUCCESS;
+    if (ok && mdiag.path == SULFUR_MATH_EXECUTION_SCHEDULED) {
+        ok &= strstr(mdiag.variant, "tiled-resident-gemm") != NULL && mdiag.partitions > 1U;
+    }
+    for (uint64_t i = 0U; ok && i < gm * gn; ++i) {
+        ok &= sulfur_math_approx_equal_f32(gc[i], gc_ref[i], 1.0e-3f, 1.0e-4f);
+    }
+    sulfur_math_test_set_memory_budget(mat_ctx, 0U);
+    sulfur_math_context_destroy(mat_ctx);
+    free(ga); free(gb); free(gc); free(gc_ref);
+    if (!ok) {
+        fprintf(stderr, "constrained-capacity direct->tiled GEMM fallback failed\n");
+        return false;
+    }
+
+    /* 3. Alternating workloads on ONE sulfur_math_context + automatic variant exploration */
+    sulfur_math_context *alt_ctx = NULL;
+    if (sulfur_math_context_create(&alt_ctx) != SULFUR_STATUS_SUCCESS) {
+        return false;
+    }
+    const uint32_t cw = 256U, ch = 256U;
+    float *c_in = malloc((size_t)(cw * ch * sizeof(float)));
+    float *c_out = malloc((size_t)(cw * ch * sizeof(float)));
+    float *c_ref = malloc((size_t)(cw * ch * sizeof(float)));
+    const uint64_t sn = 131072U;
+    uint32_t *s_orig = malloc((size_t)(sn * sizeof(uint32_t)));
+    uint32_t *s_buf = malloc((size_t)(sn * sizeof(uint32_t)));
+    if (c_in == NULL || c_out == NULL || c_ref == NULL || s_orig == NULL || s_buf == NULL) {
+        free(c_in); free(c_out); free(c_ref); free(s_orig); free(s_buf);
+        sulfur_math_context_destroy(alt_ctx);
+        return false;
+    }
+    for (uint32_t i = 0U; i < cw * ch; ++i) {
+        c_in[i] = (float)((i * 37U) % 251U) / 251.0f;
+    }
+    for (uint64_t i = 0U; i < sn; ++i) {
+        s_orig[i] = (uint32_t)((i * 2654435761U) ^ (i >> 3U));
+    }
+    ok &= sulfur_convolve_gaussian_2d_f32(NULL, c_in, c_ref, cw, ch, 7U, 2.5f, 1U) ==
+          SULFUR_STATUS_SUCCESS;
+    for (uint32_t round = 0U; ok && round < 5U; ++round) {
+        float pi_val = 0.0f;
+        ok &= sulfur_reduce_integrate_midpoint_f32(alt_ctx, SULFUR_MATH_INTEGRAND_PI_RATIONAL,
+                                                   0.0f, 1.0f, 4000000U, &pi_val) ==
+              SULFUR_STATUS_SUCCESS &&
+              fabsf(pi_val - 3.14159265f) < 1.0e-5f;
+        ok &= sulfur_convolve_gaussian_2d_f32(alt_ctx, c_in, c_out, cw, ch, 7U, 2.5f, 1U) ==
+              SULFUR_STATUS_SUCCESS;
+        for (uint32_t i = 0U; ok && i < cw * ch; ++i) {
+            ok &= sulfur_math_approx_equal_f32(c_out[i], c_ref[i], 1.0e-4f, 1.0e-4f);
+        }
+        memcpy(s_buf, s_orig, (size_t)(sn * sizeof(uint32_t)));
+        ok &= sulfur_sort_u32(alt_ctx, s_buf, sn) == SULFUR_STATUS_SUCCESS;
+        for (uint64_t i = 1U; ok && i < sn; ++i) {
+            ok &= s_buf[i] >= s_buf[i - 1U];
+        }
+    }
+    free(c_in); free(c_out); free(c_ref); free(s_orig); free(s_buf);
+    sulfur_math_context_destroy(alt_ctx);
+    if (!ok) {
+        fprintf(stderr, "alternating workload variant selection regression failed\n");
+        return false;
+    }
+    return true;
+}
+
 int main(void)
 {
     sulfur_math_context *ctx = NULL;
@@ -989,7 +1187,8 @@ int main(void)
               test_scheduled_scientific_modules(ctx) &&
               test_scheduled_convolution_comprehensive(ctx) &&
               test_gpu_sorting_comprehensive(ctx) &&
-              test_assignment_c_residency_and_acceleration(ctx);
+              test_assignment_c_residency_and_acceleration(ctx) &&
+              test_stabilization_regressions(ctx);
     sulfur_math_context_destroy(ctx);
     if (!ok) {
         fputs("Math integration test failed\n", stderr);

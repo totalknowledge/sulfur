@@ -532,20 +532,38 @@ sulfur_status sulfur_compute_wait(sulfur_compute_execution *execution,
         execution->buffers = NULL;
     }
     if (timing != NULL) {
-        double *caller_stages = timing->stage_device_seconds;
-        const uint32_t caller_cap = timing->stage_device_capacity;
         *timing = execution->timing;
-        timing->stage_device_seconds = caller_stages;
-        timing->stage_device_capacity = caller_cap;
-        if (caller_stages != NULL && execution->measure_stages &&
-            execution->stage_device_seconds != NULL &&
-            execution->timing.device_time_available) {
-            const uint32_t n = execution->stage_count < caller_cap
-                ? execution->stage_count : caller_cap;
-            memcpy(caller_stages, execution->stage_device_seconds, (size_t)n * sizeof(double));
-        }
     }
     return execution->result;
+}
+
+sulfur_status sulfur_compute_execution_stage_times(const sulfur_compute_execution *execution,
+                                                   double *stage_device_seconds,
+                                                   uint32_t capacity,
+                                                   uint32_t *stage_count)
+{
+    if (execution == NULL || (capacity != 0U && stage_device_seconds == NULL)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (!execution->completed) {
+        return SULFUR_STATUS_RESOURCE_BUSY;
+    }
+    if (!execution->measure_stages || execution->stage_device_seconds == NULL ||
+        !execution->timing.device_time_available) {
+        if (stage_count != NULL) {
+            *stage_count = 0U;
+        }
+        return SULFUR_STATUS_UNSUPPORTED;
+    }
+    const uint32_t count = execution->stage_count < capacity ? execution->stage_count : capacity;
+    if (count != 0U) {
+        memcpy(stage_device_seconds, execution->stage_device_seconds,
+               (size_t)count * sizeof(double));
+    }
+    if (stage_count != NULL) {
+        *stage_count = count;
+    }
+    return SULFUR_STATUS_SUCCESS;
 }
 
 sulfur_status sulfur_compute_execution_destroy(sulfur_compute_execution *execution)
@@ -574,6 +592,9 @@ sulfur_status sulfur_compute_execution_destroy(sulfur_compute_execution *executi
 sulfur_status sulfur_compute_execute_batch(const sulfur_compute_batch *batch,
                                            sulfur_compute_timing *timing)
 {
+    if (batch == NULL || (batch->stage_device_capacity != 0U && batch->stage_device_seconds == NULL)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
     struct timespec started_at;
     if (clock_gettime(CLOCK_MONOTONIC, &started_at) != 0) {
         return SULFUR_STATUS_COMPUTE_FAILED;
@@ -584,6 +605,11 @@ sulfur_status sulfur_compute_execute_batch(const sulfur_compute_batch *batch,
         return status;
     }
     status = sulfur_compute_wait(execution, timing);
+    if (status == SULFUR_STATUS_SUCCESS && batch->measure_stages &&
+        batch->stage_device_seconds != NULL && batch->stage_device_capacity != 0U) {
+        (void)sulfur_compute_execution_stage_times(execution, batch->stage_device_seconds,
+                                                   batch->stage_device_capacity, NULL);
+    }
     const double cleanup_started = sulfur_compute_now();
     const sulfur_status cleanup = sulfur_compute_execution_destroy(execution);
     if (timing != NULL) {

@@ -83,6 +83,24 @@ typedef struct sulfur_math_class_profile {
     uint64_t scheduled_samples;
 } sulfur_math_class_profile;
 
+#define SULFUR_MATH_VARIANT_SLOTS 64U
+#define SULFUR_MATH_VARIANT_CANDIDATES 8U
+
+typedef struct sulfur_math_variant_candidate {
+    uint32_t id;
+    uint32_t samples;
+    double ema_seconds;
+    bool unavailable;
+    bool cold_only;
+} sulfur_math_variant_candidate;
+
+typedef struct sulfur_math_variant_entry {
+    uint64_t key;
+    sulfur_math_variant_candidate candidates[SULFUR_MATH_VARIANT_CANDIDATES];
+    uint32_t candidate_count;
+    bool used;
+} sulfur_math_variant_entry;
+
 struct sulfur_ray_query_state;
 
 struct sulfur_math_context {
@@ -101,10 +119,9 @@ struct sulfur_math_context {
     uint64_t sort_scan_capacity[2];
     uint64_t sort_staging_capacity;
     struct sulfur_ray_query_state *ray_query;
-    double ray_compute_ema[4];
-    double ray_query_ema[4];
-    uint32_t ray_compute_samples[4];
-    uint32_t ray_query_samples[4];
+    sulfur_math_variant_entry variants[SULFUR_MATH_VARIANT_SLOTS];
+    uint32_t variant_count;
+    uint32_t variant_next;
     sulfur_math_class_profile profiles[SULFUR_MATH_CLASS_COUNT][2];
     sulfur_math_diagnostics last_diagnostics;
     sulfur_sort_diagnostics last_sort_diagnostics;
@@ -153,6 +170,18 @@ sulfur_status sulfur_matrix_multiply_tiled_resident(sulfur_math_context *context
                                                     const sulfur_matrix *b,
                                                     sulfur_matrix *out,
                                                     uint64_t tile_dim);
+void sulfur_math_evict_idle(sulfur_math_context *context, size_t device_index);
+uint32_t sulfur_math_variant_choose(sulfur_math_context *context, uint64_t key,
+                                    const uint32_t *candidate_ids, uint32_t candidate_count);
+void sulfur_math_variant_observe(sulfur_math_context *context, uint64_t key,
+                                 uint32_t candidate_id, double recurring_seconds);
+void sulfur_math_variant_observe_ex(sulfur_math_context *context, uint64_t key,
+                                    uint32_t candidate_id, double recurring_seconds,
+                                    bool was_cold);
+void sulfur_math_variant_mark_unavailable(sulfur_math_context *context, uint64_t key,
+                                          uint32_t candidate_id);
+bool sulfur_math_variant_has_winner(const sulfur_math_context *context, uint64_t key,
+                                    uint32_t *winner_id_out);
 void sulfur_ray_query_cache_destroy(sulfur_math_context *context);
 sulfur_status sulfur_ray_intersect_triangles_f32_ray_query(sulfur_math_context *context,
                                                            const sulfur_rayf *rays,

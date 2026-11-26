@@ -120,8 +120,16 @@ static sulfur_status reduce_run(sulfur_math_context *context, uint32_t opcode, b
             {.binding = 0U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_READ},
             {.binding = 1U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_WRITE},
         };
-        for (int pass_sg = 1; pass_sg >= 0; --pass_sg) {
-            const bool use_sg = pass_sg != 0;
+        const uint64_t size_bucket = count < 65536U ? 0U :
+                                     count < 1048576U ? 1U :
+                                     count < 8388608U ? 2U : 3U;
+        const uint64_t variant_key = (0x500ULL << 32U) | ((uint64_t)fp64 << 24U) |
+                                     ((uint64_t)opcode << 8U) | size_bucket;
+        const uint32_t cands[2] = {1U, 0U}; /* 1 = subgroup, 0 = ordinary shared */
+        const uint32_t preferred = sulfur_math_variant_choose(context, variant_key, cands, 2U);
+        const uint32_t order[2] = {preferred, preferred == 1U ? 0U : 1U};
+        for (uint32_t attempt = 0U; attempt < 2U; ++attempt) {
+            const bool use_sg = order[attempt] != 0U;
             const sulfur_compute_program_desc prog_desc = {
                 .spirv = use_sg
                     ? (fp64 ? (const void *)sulfur_math_reduce_op_sg_fp64_spirv
@@ -174,10 +182,15 @@ static sulfur_status reduce_run(sulfur_math_context *context, uint32_t opcode, b
                 const sulfur_status sched = sulfur_math_execute_scheduled(
                     context, SULFUR_MATH_CLASS_REDUCTION, fp64, work_ops, bytes, &workload);
                 if (sched == SULFUR_STATUS_SUCCESS) {
+                    const double rec = context->last_diagnostics.upload_seconds +
+                                       context->last_diagnostics.compute_host_seconds +
+                                       context->last_diagnostics.readback_seconds;
+                    sulfur_math_variant_observe(context, variant_key, order[attempt],
+                                                rec > 0.0 ? rec : context->last_diagnostics.elapsed_seconds);
                     snprintf(context->last_diagnostics.variant,
                              sizeof(context->last_diagnostics.variant),
                              "%s", use_sg ? "subgroup-reduce" : "shared-reduce");
-                    if (!use_sg) {
+                    if (!use_sg && attempt > 0U) {
                         snprintf(context->last_diagnostics.exclusion_reason,
                                  sizeof(context->last_diagnostics.exclusion_reason),
                                  "device lacks subgroup arithmetic/compute");
@@ -185,9 +198,11 @@ static sulfur_status reduce_run(sulfur_math_context *context, uint32_t opcode, b
                     *out = opcode == REDUCE_OP_SUM ? state.acc + state.comp : state.acc;
                     return SULFUR_STATUS_SUCCESS;
                 }
-                if (sched != SULFUR_STATUS_UNSUPPORTED) {
-                    return sched;
+                if (sched == SULFUR_STATUS_UNSUPPORTED) {
+                    sulfur_math_variant_mark_unavailable(context, variant_key, order[attempt]);
+                    continue;
                 }
+                return sched;
             }
         }
     }
@@ -287,8 +302,15 @@ static sulfur_status reduce_dot_run(sulfur_math_context *context, bool fp64,
             {.binding = 1U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_READ},
             {.binding = 2U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_WRITE},
         };
-        for (int pass_sg = 1; pass_sg >= 0; --pass_sg) {
-            const bool use_sg = pass_sg != 0;
+        const uint64_t size_bucket = count < 65536U ? 0U :
+                                     count < 1048576U ? 1U :
+                                     count < 8388608U ? 2U : 3U;
+        const uint64_t variant_key = (0x520ULL << 32U) | ((uint64_t)fp64 << 24U) | size_bucket;
+        const uint32_t cands[2] = {1U, 0U};
+        const uint32_t preferred = sulfur_math_variant_choose(context, variant_key, cands, 2U);
+        const uint32_t order[2] = {preferred, preferred == 1U ? 0U : 1U};
+        for (uint32_t attempt = 0U; attempt < 2U; ++attempt) {
+            const bool use_sg = order[attempt] != 0U;
             const sulfur_compute_program_desc prog_desc = {
                 .spirv = use_sg
                     ? (fp64 ? (const void *)sulfur_math_reduce_dot_sg_fp64_spirv
@@ -337,10 +359,15 @@ static sulfur_status reduce_dot_run(sulfur_math_context *context, bool fp64,
                 const sulfur_status sched = sulfur_math_execute_scheduled(
                     context, SULFUR_MATH_CLASS_REDUCTION, fp64, work_ops, bytes, &workload);
                 if (sched == SULFUR_STATUS_SUCCESS) {
+                    const double rec = context->last_diagnostics.upload_seconds +
+                                       context->last_diagnostics.compute_host_seconds +
+                                       context->last_diagnostics.readback_seconds;
+                    sulfur_math_variant_observe(context, variant_key, order[attempt],
+                                                rec > 0.0 ? rec : context->last_diagnostics.elapsed_seconds);
                     snprintf(context->last_diagnostics.variant,
                              sizeof(context->last_diagnostics.variant),
                              "%s", use_sg ? "subgroup-dot" : "shared-dot");
-                    if (!use_sg) {
+                    if (!use_sg && attempt > 0U) {
                         snprintf(context->last_diagnostics.exclusion_reason,
                                  sizeof(context->last_diagnostics.exclusion_reason),
                                  "device lacks subgroup arithmetic/compute");
@@ -348,9 +375,11 @@ static sulfur_status reduce_dot_run(sulfur_math_context *context, bool fp64,
                     *out = state.acc + state.comp;
                     return SULFUR_STATUS_SUCCESS;
                 }
-                if (sched != SULFUR_STATUS_UNSUPPORTED) {
-                    return sched;
+                if (sched == SULFUR_STATUS_UNSUPPORTED) {
+                    sulfur_math_variant_mark_unavailable(context, variant_key, order[attempt]);
+                    continue;
                 }
+                return sched;
             }
         }
     }
@@ -849,8 +878,15 @@ static sulfur_status integrate_run(sulfur_math_context *context, sulfur_math_int
         const sulfur_compute_binding_desc descs[1] = {
             {.binding = 0U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_WRITE},
         };
-        for (int pass_sg = 1; pass_sg >= 0; --pass_sg) {
-            const bool use_sg = pass_sg != 0;
+        const uint64_t size_bucket = intervals < 1000000U ? 0U :
+                                     intervals < 8000000U ? 1U :
+                                     intervals < 64000000U ? 2U : 3U;
+        const uint64_t variant_key = (0x600ULL << 32U) | ((uint64_t)fp64 << 24U) | size_bucket;
+        const uint32_t cands[2] = {1U, 0U};
+        const uint32_t preferred = sulfur_math_variant_choose(context, variant_key, cands, 2U);
+        const uint32_t order[2] = {preferred, preferred == 1U ? 0U : 1U};
+        for (uint32_t attempt = 0U; attempt < 2U; ++attempt) {
+            const bool use_sg = order[attempt] != 0U;
             const sulfur_compute_program_desc prog_desc = {
                 .spirv = use_sg
                     ? (fp64 ? (const void *)sulfur_math_integrate_midpoint_sg_fp64_spirv
@@ -902,10 +938,15 @@ static sulfur_status integrate_run(sulfur_math_context *context, sulfur_math_int
                 const sulfur_status sched = sulfur_math_execute_scheduled(
                     context, SULFUR_MATH_CLASS_REDUCTION, fp64, work_ops, partial_bytes, &workload);
                 if (sched == SULFUR_STATUS_SUCCESS) {
+                    const double rec = context->last_diagnostics.upload_seconds +
+                                       context->last_diagnostics.compute_host_seconds +
+                                       context->last_diagnostics.readback_seconds;
+                    sulfur_math_variant_observe(context, variant_key, order[attempt],
+                                                rec > 0.0 ? rec : context->last_diagnostics.elapsed_seconds);
                     snprintf(context->last_diagnostics.variant,
                              sizeof(context->last_diagnostics.variant),
                              "%s", use_sg ? "subgroup-integrate" : "shared-integrate");
-                    if (!use_sg) {
+                    if (!use_sg && attempt > 0U) {
                         snprintf(context->last_diagnostics.exclusion_reason,
                                  sizeof(context->last_diagnostics.exclusion_reason),
                                  "device lacks subgroup arithmetic/compute");
@@ -913,9 +954,11 @@ static sulfur_status integrate_run(sulfur_math_context *context, sulfur_math_int
                     *out = (state.acc + state.comp) * h;
                     return SULFUR_STATUS_SUCCESS;
                 }
-                if (sched != SULFUR_STATUS_UNSUPPORTED) {
-                    return sched;
+                if (sched == SULFUR_STATUS_UNSUPPORTED) {
+                    sulfur_math_variant_mark_unavailable(context, variant_key, order[attempt]);
+                    continue;
                 }
+                return sched;
             }
         }
     }

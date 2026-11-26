@@ -7,9 +7,11 @@
 #include <pthread.h>
 
 
-#define SULFUR_SCHEDULER_PROFILE_MAX 8U
+#define SULFUR_SCHEDULER_PROFILE_MAX 32U
+#define SULFUR_SCHEDULER_HISTORY_MAX 16U
 #define SULFUR_SCHEDULER_RESIDENT_SLOTS 8U
 #define SULFUR_SCHEDULER_PIPELINE_CACHE 16U
+#define SULFUR_SCHEDULER_RESIDENT_LAYOUT 0x5245534944454E54ULL
 
 typedef enum sulfur_resident_state {
     SULFUR_RESIDENT_UNINITIALIZED = 0,
@@ -17,21 +19,28 @@ typedef enum sulfur_resident_state {
     SULFUR_RESIDENT_DIRTY,
 } sulfur_resident_state;
 
+typedef struct sulfur_byte_range {
+    uint64_t offset;
+    uint64_t size;
+} sulfur_byte_range;
+
 typedef struct sulfur_resident_slot {
     sulfur_buffer *buffer;
     uint64_t capacity;
-    uint64_t valid_bytes;
+    sulfur_byte_range *valid_ranges;
+    uint32_t valid_range_count;
+    uint32_t valid_range_capacity;
     sulfur_resident_state state;
     uint64_t generation;
 } sulfur_resident_slot;
 
 typedef struct sulfur_pipeline_cache_entry {
-    sulfur_compute_program *program;
+    uint64_t program_id;
     sulfur_compute_pipeline *pipeline;
 } sulfur_pipeline_cache_entry;
 
 typedef struct sulfur_scheduler_profile {
-    const sulfur_compute_program *program;
+    uint64_t program_id;
     uint64_t profile_key;
     uint64_t layout;
     uint64_t element_count;
@@ -45,6 +54,8 @@ typedef struct sulfur_scheduler_profile {
     double readback_per_element;
     double compute_per_element;
     double submission_fixed;
+    double previous_upload;
+    double previous_readback;
     double relative_variability;
     double bias_scale;
     int32_t shift_streak;
@@ -53,8 +64,8 @@ typedef struct sulfur_scheduler_profile {
 typedef struct sulfur_scheduler_device {
     sulfur_device_info info;
     sulfur_device *device;
-    sulfur_compute_program *program;
-    sulfur_compute_program *profile_program;
+    uint64_t program_id;
+    uint64_t profile_program_id;
     sulfur_compute_pipeline *pipeline;
     sulfur_buffer **buffers;
     sulfur_buffer **cached_buffers;
@@ -98,10 +109,11 @@ typedef struct sulfur_scheduler_device {
     sulfur_pipeline_cache_entry resident_pipelines[SULFUR_SCHEDULER_PIPELINE_CACHE];
     uint32_t resident_pipeline_count;
     uint32_t resident_pipeline_next;
+    uint64_t memory_budget_override;
 } sulfur_scheduler_device;
 
 typedef struct sulfur_scheduler_history {
-    const sulfur_compute_program *program;
+    uint64_t program_id;
     uint64_t profile_key;
     uint64_t element_count;
     uint64_t layout;
@@ -117,6 +129,7 @@ typedef struct sulfur_scheduler_history {
     uint32_t imbalance_streak;
     size_t last_bottleneck;
     bool revert_to_best;
+    bool used;
 } sulfur_scheduler_history;
 
 typedef struct sulfur_scheduler_thread {
@@ -131,7 +144,9 @@ struct sulfur_scheduler {
     sulfur_device_context *context;
     sulfur_scheduler_device *devices;
     size_t count;
-    sulfur_scheduler_history history;
+    sulfur_scheduler_history histories[SULFUR_SCHEDULER_HISTORY_MAX];
+    uint32_t history_count;
+    uint32_t history_next;
     struct sulfur_scheduler_worker *workers;
     sulfur_scheduler_thread *threads;
     pthread_mutex_t worker_mutex;
@@ -175,9 +190,18 @@ typedef struct sulfur_scheduler_worker {
 
 uint64_t sulfur_scheduler_capacity(const sulfur_device_info *info,
                                    const sulfur_scheduler_workload *workload);
+uint64_t sulfur_scheduler_device_available_bytes(const sulfur_scheduler_device *dev,
+                                                 bool prefer_device_local);
+uint64_t sulfur_scheduler_device_capacity(const sulfur_scheduler_device *dev,
+                                          const sulfur_scheduler_workload *workload,
+                                          uint64_t *preferred_out);
+void sulfur_scheduler_evict_idle(sulfur_scheduler *scheduler, size_t device_index,
+                                 bool evict_ordinary, bool evict_resident);
 sulfur_status sulfur_scheduler_validate(const sulfur_scheduler_workload *workload);
 sulfur_status sulfur_scheduler_resident_device(sulfur_scheduler *scheduler,
                                               const sulfur_compute_program *program,
+                                              uint64_t profile_key,
+                                              uint64_t element_count,
                                               uint64_t largest_buffer_bytes,
                                               uint64_t total_buffer_bytes,
                                               sulfur_device **device,
@@ -214,6 +238,11 @@ void sulfur_scheduler_resident_mark_written(sulfur_scheduler *scheduler,
                                             size_t device_index,
                                             uint32_t slot_index,
                                             uint64_t valid_bytes);
+sulfur_status sulfur_scheduler_resident_mark_range(sulfur_scheduler *scheduler,
+                                                   size_t device_index,
+                                                   uint32_t slot_index,
+                                                   uint64_t offset,
+                                                   uint64_t size);
 sulfur_status sulfur_scheduler_resident_exchange(sulfur_scheduler *scheduler,
                                                  size_t src_device_index,
                                                  uint32_t src_slot,
@@ -226,6 +255,8 @@ sulfur_status sulfur_scheduler_resident_exchange(sulfur_scheduler *scheduler,
                                                  uint64_t *cross_device_bytes);
 sulfur_status sulfur_scheduler_select_devices(sulfur_scheduler *scheduler,
                                               const sulfur_compute_program *program,
+                                              uint64_t profile_key,
+                                              uint64_t element_count,
                                               uint64_t largest_buffer_bytes,
                                               uint64_t total_buffer_bytes,
                                               uint64_t comm_bytes_per_step,
@@ -235,6 +266,16 @@ sulfur_status sulfur_scheduler_select_devices(sulfur_scheduler *scheduler,
                                               size_t *out_indices,
                                               double *out_shares,
                                               size_t *out_count);
+void sulfur_scheduler_resident_observe(sulfur_scheduler *scheduler,
+                                       size_t device_index,
+                                       const sulfur_compute_program *program,
+                                       uint64_t profile_key,
+                                       uint64_t element_count,
+                                       double upload_seconds,
+                                       double compute_host_seconds,
+                                       double compute_device_seconds,
+                                       double readback_seconds,
+                                       bool device_time_available);
 sulfur_status sulfur_scheduler_buffers(sulfur_scheduler_device *device,
                                       const sulfur_scheduler_workload *workload,
                                       uint64_t elements, uint64_t capacity,
@@ -243,7 +284,7 @@ void sulfur_scheduler_plan(sulfur_scheduler_run *run);
 double sulfur_scheduler_cost(const sulfur_scheduler_device *device, uint64_t elements);
 double sulfur_scheduler_completion_time(const sulfur_scheduler_device *device,
                                         uint64_t elements, uint64_t capacity);
-void sulfur_scheduler_observe(sulfur_scheduler_device *device, uint32_t count,
+void sulfur_scheduler_observe(sulfur_scheduler_device *device, uint64_t count,
                               double upload, double host_compute, double device_compute,
                               double readback, bool device_time_available);
 void sulfur_scheduler_evaluate(sulfur_scheduler *scheduler,

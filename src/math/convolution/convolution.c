@@ -150,12 +150,16 @@ static sulfur_status convolve_execute_resident(sulfur_math_context *context, boo
         }
     }
     const uint64_t total_device_bytes = image_bytes * 2U + kernel_bytes;
+    const uint64_t conv_elements = (uint64_t)width * (uint64_t)height * (uint64_t)passes;
+    const uint64_t conv_profile_key = ((uint64_t)fp64 << 48U) ^
+                                      ((fused ? 1102ULL : 1100ULL) << 32U) ^
+                                      ((uint64_t)radius << 12U) ^ passes;
     size_t dev_idx = SIZE_MAX;
     double dev_share = 0.0;
     size_t dev_count = 0U;
     sulfur_status status = sulfur_scheduler_select_devices(
-        context->scheduler, prog_a, image_bytes, total_device_bytes, 0U, passes,
-        false, 1U, &dev_idx, &dev_share, &dev_count);
+        context->scheduler, prog_a, conv_profile_key, conv_elements, image_bytes,
+        total_device_bytes, 0U, passes, false, 1U, &dev_idx, &dev_share, &dev_count);
     if (status != SULFUR_STATUS_SUCCESS || dev_count == 0U) {
         return SULFUR_STATUS_UNSUPPORTED;
     }
@@ -196,6 +200,20 @@ static sulfur_status convolve_execute_resident(sulfur_math_context *context, boo
     if (status == SULFUR_STATUS_SUCCESS) {
         status = sulfur_scheduler_resident_acquire(context->scheduler, dev_idx, 2U, kernel_bytes,
                                                    &buf_w, &allocs, &reuses);
+    }
+    if (status == SULFUR_STATUS_ALLOCATION_FAILED) {
+        sulfur_math_evict_idle(context, dev_idx);
+        sulfur_scheduler_resident_begin(context->scheduler, dev_idx);
+        status = sulfur_scheduler_resident_acquire(context->scheduler, dev_idx, 0U, image_bytes,
+                                                   &buf_a, &allocs, &reuses);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_scheduler_resident_acquire(context->scheduler, dev_idx, 1U, image_bytes,
+                                                       &buf_b, &allocs, &reuses);
+        }
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_scheduler_resident_acquire(context->scheduler, dev_idx, 2U, kernel_bytes,
+                                                       &buf_w, &allocs, &reuses);
+        }
     }
     if (status != SULFUR_STATUS_SUCCESS) {
         return status == SULFUR_STATUS_ALLOCATION_FAILED ? SULFUR_STATUS_UNSUPPORTED : status;
@@ -357,6 +375,9 @@ static sulfur_status convolve_execute_resident(sulfur_math_context *context, boo
         return status;
     }
 
+    if (context->scheduler->devices[dev_idx].buffer_count > 0U) {
+        sulfur_scheduler_evict_idle(context->scheduler, dev_idx, true, false);
+    }
     sulfur_memory_stats memory = {0};
     (void)sulfur_device_memory_stats(context->scheduler->devices[dev_idx].device, &memory);
     const double recurring_elapsed = sulfur_math_now() - recurring_started;
@@ -393,6 +414,10 @@ static sulfur_status convolve_execute_resident(sulfur_math_context *context, boo
     snprintf(context->last_diagnostics.variant, sizeof(context->last_diagnostics.variant),
              "%s", fused ? "batched-resident-conv-fused" : "batched-resident-conv-sep");
 
+    sulfur_scheduler_resident_observe(context->scheduler, dev_idx, prog_a, conv_profile_key,
+                                      conv_elements, upload_seconds, timing.complete_host_seconds,
+                                      timing.device_seconds, readback_seconds,
+                                      timing.device_time_available);
     const double total_ops = pass_ops * 2.0 * (double)passes;
     const double total_xfer = (double)(upload_bytes + readback_bytes);
     if (total_ops > 0.0 && total_xfer > 0.0 && isfinite(recurring_elapsed)) {
@@ -462,7 +487,7 @@ static sulfur_status convolve_gaussian_run(sulfur_math_context *context, bool fp
         return kstat;
     }
 
-    const bool fused = radius <= 16U;
+    const bool fused_eligible = radius <= 16U;
     const double pass_ops = (double)pixels * (double)taps * 2.0;
     const uint64_t pass_xfer = image_bytes * 2U + kernel_bytes;
     const uint64_t row_bytes = (uint64_t)width * elem;
@@ -499,178 +524,187 @@ static sulfur_status convolve_gaussian_run(sulfur_math_context *context, bool fp
             .local_size = {16U, 16U, 1U},
             .required_features = {.float_64 = fp64},
         };
-        if (fused) {
-            const sulfur_compute_program_desc fused_desc = {
-                .spirv = fp64 ? (const void *)sulfur_math_gaussian_fused_fp64_spirv :
-                                (const void *)sulfur_math_gaussian_fused_fp32_spirv,
-                .spirv_size = fp64 ? sizeof(sulfur_math_gaussian_fused_fp64_spirv) :
-                                     sizeof(sulfur_math_gaussian_fused_fp32_spirv),
-                .entry_point = "main",
-                .bindings = descs,
-                .binding_count = 3U,
-                .push_constant_size = sizeof(gauss_v_push),
-                .local_size = {16U, 16U, 1U},
-                .shared_memory_bytes = 48U * 16U * (uint32_t)elem,
-                .required_features = {.float_64 = fp64},
-            };
-            sulfur_compute_program *program = NULL;
-            const sulfur_math_program_id id = fp64 ? SULFUR_MATH_PROG_GAUSS_FUSED_F64 :
-                                                  SULFUR_MATH_PROG_GAUSS_FUSED_F32;
-            if (sulfur_math_get_program(context, id, &fused_desc, &program) ==
-                SULFUR_STATUS_SUCCESS) {
-                const sulfur_status res_stat = convolve_execute_resident(
-                    context, fp64, true, program, NULL, in, out, weights, image_bytes,
-                    kernel_bytes, width, height, radius, passes, pass_ops, operation_started);
-                if (res_stat == SULFUR_STATUS_SUCCESS) {
-                    free(weights);
-                    return SULFUR_STATUS_SUCCESS;
-                }
-                if (res_stat != SULFUR_STATUS_UNSUPPORTED) {
-                    free(weights);
-                    return res_stat;
-                }
-                const bool need_temp = passes > 1U || in_place;
-                if (need_temp) {
-                    temp = malloc((size_t)image_bytes);
-                    if (temp == NULL) {
-                        free(weights);
-                        return SULFUR_STATUS_ALLOCATION_FAILED;
-                    }
-                }
-                sulfur_math_begin_operation(context);
-                gauss_state state = {.width = width, .height = height, .radius = radius};
-                sulfur_status sched = SULFUR_STATUS_SUCCESS;
-                const void *src_buf = in;
-                void *dst_buf = in_place ? temp : (((passes & 1U) != 0U) ? out : temp);
-                for (uint32_t p = 0U; p < passes; ++p) {
-                    const sulfur_scheduler_binding bindings[3] = {
-                        {.binding = 0U, .input = src_buf,
-                         .bytes_per_element = row_bytes, .halo_elements = radius},
-                        {.binding = 1U, .input = weights, .shared_bytes = kernel_bytes},
-                        {.binding = 2U, .output = dst_buf, .bytes_per_element = row_bytes},
-                    };
-                    const sulfur_scheduler_workload workload = {
-                        .program = program,
-                        .element_count = height,
-                        .bindings = bindings,
-                        .binding_count = 3U,
-                        .partition = gauss_v_partition,
-                        .user = &state,
-                        .profile_key = ((uint64_t)fp64 << 48U) ^ (1102ULL << 32U) ^
-                                       ((uint64_t)width << 12U) ^ radius,
-                    };
-                    sched = sulfur_math_execute_scheduled(context, SULFUR_MATH_CLASS_CONVOLUTION,
-                                                          fp64, pass_ops * 2.0, pass_xfer,
-                                                          &workload);
-                    if (sched != SULFUR_STATUS_SUCCESS) {
-                        break;
-                    }
-                    if (p + 1U < passes) {
-                        src_buf = dst_buf;
-                        dst_buf = (dst_buf == out) ? temp : out;
-                    }
-                }
-                if (sched == SULFUR_STATUS_SUCCESS && dst_buf != out) {
-                    memcpy(out, dst_buf, (size_t)image_bytes);
-                }
-                sulfur_math_end_operation(context, operation_started);
-                if (sched == SULFUR_STATUS_SUCCESS) {
-                    free(weights);
-                    free(temp);
-                    return SULFUR_STATUS_SUCCESS;
-                }
-                if (sched != SULFUR_STATUS_UNSUPPORTED) {
-                    free(weights);
-                    free(temp);
-                    return sched;
-                }
-            }
+        const sulfur_compute_program_desc fused_desc = {
+            .spirv = fp64 ? (const void *)sulfur_math_gaussian_fused_fp64_spirv :
+                            (const void *)sulfur_math_gaussian_fused_fp32_spirv,
+            .spirv_size = fp64 ? sizeof(sulfur_math_gaussian_fused_fp64_spirv) :
+                                 sizeof(sulfur_math_gaussian_fused_fp32_spirv),
+            .entry_point = "main",
+            .bindings = descs,
+            .binding_count = 3U,
+            .push_constant_size = sizeof(gauss_v_push),
+            .local_size = {16U, 16U, 1U},
+            .shared_memory_bytes = 48U * 16U * (uint32_t)elem,
+            .required_features = {.float_64 = fp64},
+        };
+        const uint64_t size_bucket = pixels < 262144U ? 0U :
+                                     pixels < 2097152U ? 1U :
+                                     pixels < 16777216U ? 2U : 3U;
+        const uint64_t rad_bucket = radius <= 4U ? 0U : radius <= 10U ? 1U :
+                                    radius <= 16U ? 2U : 3U;
+        const uint64_t variant_key = (0xB00ULL << 32U) | ((uint64_t)fp64 << 24U) |
+                                     ((uint64_t)(passes > 1U) << 16U) | (rad_bucket << 8U) |
+                                     size_bucket;
+        /* 0 = resident-separable, 1 = resident-fused (r<=16), 2 = partitioned-separable */
+        uint32_t cands[3] = {0U, 1U, 2U};
+        uint32_t cand_count = fused_eligible ? 3U : 2U;
+        if (!fused_eligible) {
+            cands[1] = 2U;
         }
-        sulfur_compute_program *prog_h = NULL;
-        sulfur_compute_program *prog_v = NULL;
         const sulfur_math_program_id id_h = fp64 ? SULFUR_MATH_PROG_GAUSS_H_F64 :
                                                    SULFUR_MATH_PROG_GAUSS_H_F32;
         const sulfur_math_program_id id_v = fp64 ? SULFUR_MATH_PROG_GAUSS_V_F64 :
                                                    SULFUR_MATH_PROG_GAUSS_V_F32;
-        if (!fused &&
-            sulfur_math_get_program(context, id_h, &h_desc, &prog_h) == SULFUR_STATUS_SUCCESS &&
-            sulfur_math_get_program(context, id_v, &v_desc, &prog_v) == SULFUR_STATUS_SUCCESS) {
-            const sulfur_status res_stat = convolve_execute_resident(
-                context, fp64, false, prog_h, prog_v, in, out, weights, image_bytes,
-                kernel_bytes, width, height, radius, passes, pass_ops, operation_started);
-            if (res_stat == SULFUR_STATUS_SUCCESS) {
-                free(weights);
-                return SULFUR_STATUS_SUCCESS;
-            }
-            if (res_stat != SULFUR_STATUS_UNSUPPORTED) {
-                free(weights);
-                return res_stat;
-            }
-            temp = malloc((size_t)image_bytes);
-            if (temp == NULL) {
-                free(weights);
-                return SULFUR_STATUS_ALLOCATION_FAILED;
-            }
-            sulfur_math_begin_operation(context);
-            gauss_state state = {.width = width, .height = height, .radius = radius};
-            sulfur_status sched = SULFUR_STATUS_SUCCESS;
-            for (uint32_t p = 0U; p < passes; ++p) {
-                const void *src_img = (p == 0U) ? in : out;
-                const sulfur_scheduler_binding h_bindings[3] = {
-                    {.binding = 0U, .input = src_img, .bytes_per_element = row_bytes},
-                    {.binding = 1U, .input = weights, .shared_bytes = kernel_bytes},
-                    {.binding = 2U, .output = temp, .bytes_per_element = row_bytes},
-                };
-                const sulfur_scheduler_workload h_work = {
-                    .program = prog_h,
-                    .element_count = height,
-                    .bindings = h_bindings,
-                    .binding_count = 3U,
-                    .partition = gauss_h_partition,
-                    .user = &state,
-                    .profile_key = ((uint64_t)fp64 << 48U) ^ (1100ULL << 32U) ^
-                                   ((uint64_t)width << 12U) ^ radius,
-                };
-                sched = sulfur_math_execute_scheduled(
-                    context, SULFUR_MATH_CLASS_CONVOLUTION, fp64, pass_ops, pass_xfer, &h_work);
-                if (sched != SULFUR_STATUS_SUCCESS) {
-                    break;
+        const sulfur_math_program_id id_f = fp64 ? SULFUR_MATH_PROG_GAUSS_FUSED_F64 :
+                                                   SULFUR_MATH_PROG_GAUSS_FUSED_F32;
+        for (uint32_t attempt = 0U; attempt < cand_count; ++attempt) {
+            const uint32_t chosen = sulfur_math_variant_choose(context, variant_key,
+                                                               cands, cand_count);
+            if (chosen == 1U && fused_eligible) {
+                sulfur_compute_program *program = NULL;
+                if (sulfur_math_get_program(context, id_f, &fused_desc, &program) ==
+                    SULFUR_STATUS_SUCCESS) {
+                    const sulfur_status res_stat = convolve_execute_resident(
+                        context, fp64, true, program, NULL, in, out, weights, image_bytes,
+                        kernel_bytes, width, height, radius, passes, pass_ops, operation_started);
+                    if (res_stat == SULFUR_STATUS_SUCCESS) {
+                        const double rec = context->last_diagnostics.upload_seconds +
+                                           context->last_diagnostics.compute_host_seconds +
+                                           context->last_diagnostics.readback_seconds;
+                        const bool cold = context->last_diagnostics.buffer_allocations > 0U ||
+                                          context->last_diagnostics.initialization_seconds > 0.01;
+                        sulfur_math_variant_observe_ex(
+                            context, variant_key, 1U,
+                            rec > 0.0 ? rec : context->last_diagnostics.elapsed_seconds, cold);
+                        free(weights);
+                        free(temp);
+                        return SULFUR_STATUS_SUCCESS;
+                    }
+                    if (res_stat != SULFUR_STATUS_UNSUPPORTED) {
+                        free(weights);
+                        free(temp);
+                        return res_stat;
+                    }
                 }
-                const sulfur_scheduler_binding v_bindings[3] = {
-                    {.binding = 0U, .input = temp, .bytes_per_element = row_bytes,
-                     .halo_elements = radius},
-                    {.binding = 1U, .input = weights, .shared_bytes = kernel_bytes},
-                    {.binding = 2U, .output = out, .bytes_per_element = row_bytes},
-                };
-                const sulfur_scheduler_workload v_work = {
-                    .program = prog_v,
-                    .element_count = height,
-                    .bindings = v_bindings,
-                    .binding_count = 3U,
-                    .partition = gauss_v_partition,
-                    .user = &state,
-                    .profile_key = ((uint64_t)fp64 << 48U) ^ (1101ULL << 32U) ^
-                                   ((uint64_t)width << 12U) ^ radius,
-                };
-                sched = sulfur_math_execute_scheduled(
-                    context, SULFUR_MATH_CLASS_CONVOLUTION, fp64, pass_ops, pass_xfer, &v_work);
-                if (sched != SULFUR_STATUS_SUCCESS) {
-                    break;
+                sulfur_math_variant_mark_unavailable(context, variant_key, 1U);
+            } else if (chosen == 0U) {
+                sulfur_compute_program *prog_h = NULL;
+                sulfur_compute_program *prog_v = NULL;
+                if (sulfur_math_get_program(context, id_h, &h_desc, &prog_h) ==
+                        SULFUR_STATUS_SUCCESS &&
+                    sulfur_math_get_program(context, id_v, &v_desc, &prog_v) ==
+                        SULFUR_STATUS_SUCCESS) {
+                    const sulfur_status res_stat = convolve_execute_resident(
+                        context, fp64, false, prog_h, prog_v, in, out, weights, image_bytes,
+                        kernel_bytes, width, height, radius, passes, pass_ops, operation_started);
+                    if (res_stat == SULFUR_STATUS_SUCCESS) {
+                        const double rec = context->last_diagnostics.upload_seconds +
+                                           context->last_diagnostics.compute_host_seconds +
+                                           context->last_diagnostics.readback_seconds;
+                        const bool cold = context->last_diagnostics.buffer_allocations > 0U ||
+                                          context->last_diagnostics.initialization_seconds > 0.01;
+                        sulfur_math_variant_observe_ex(
+                            context, variant_key, 0U,
+                            rec > 0.0 ? rec : context->last_diagnostics.elapsed_seconds, cold);
+                        free(weights);
+                        free(temp);
+                        return SULFUR_STATUS_SUCCESS;
+                    }
+                    if (res_stat != SULFUR_STATUS_UNSUPPORTED) {
+                        free(weights);
+                        free(temp);
+                        return res_stat;
+                    }
                 }
-            }
-            sulfur_math_end_operation(context, operation_started);
-            if (sched == SULFUR_STATUS_SUCCESS) {
-                free(weights);
-                free(temp);
-                return SULFUR_STATUS_SUCCESS;
-            }
-            if (sched != SULFUR_STATUS_UNSUPPORTED) {
-                free(weights);
-                free(temp);
-                return sched;
+                sulfur_math_variant_mark_unavailable(context, variant_key, 0U);
+            } else {
+                sulfur_compute_program *prog_h = NULL;
+                sulfur_compute_program *prog_v = NULL;
+                if (sulfur_math_get_program(context, id_h, &h_desc, &prog_h) ==
+                        SULFUR_STATUS_SUCCESS &&
+                    sulfur_math_get_program(context, id_v, &v_desc, &prog_v) ==
+                        SULFUR_STATUS_SUCCESS) {
+                    if (temp == NULL) {
+                        temp = malloc((size_t)image_bytes);
+                        if (temp == NULL) {
+                            free(weights);
+                            return SULFUR_STATUS_ALLOCATION_FAILED;
+                        }
+                    }
+                    sulfur_math_begin_operation(context);
+                    gauss_state state = {.width = width, .height = height, .radius = radius};
+                    sulfur_status sched = SULFUR_STATUS_SUCCESS;
+                    for (uint32_t p = 0U; p < passes; ++p) {
+                        const void *src_img = (p == 0U) ? in : out;
+                        const sulfur_scheduler_binding h_bindings[3] = {
+                            {.binding = 0U, .input = src_img, .bytes_per_element = row_bytes},
+                            {.binding = 1U, .input = weights, .shared_bytes = kernel_bytes},
+                            {.binding = 2U, .output = temp, .bytes_per_element = row_bytes},
+                        };
+                        const sulfur_scheduler_workload h_work = {
+                            .program = prog_h,
+                            .element_count = height,
+                            .bindings = h_bindings,
+                            .binding_count = 3U,
+                            .partition = gauss_h_partition,
+                            .user = &state,
+                            .profile_key = ((uint64_t)fp64 << 48U) ^ (1100ULL << 32U) ^
+                                           ((uint64_t)width << 12U) ^ radius,
+                        };
+                        sched = sulfur_math_execute_scheduled(
+                            context, SULFUR_MATH_CLASS_CONVOLUTION, fp64, pass_ops, pass_xfer,
+                            &h_work);
+                        if (sched != SULFUR_STATUS_SUCCESS) {
+                            break;
+                        }
+                        const sulfur_scheduler_binding v_bindings[3] = {
+                            {.binding = 0U, .input = temp, .bytes_per_element = row_bytes,
+                             .halo_elements = radius},
+                            {.binding = 1U, .input = weights, .shared_bytes = kernel_bytes},
+                            {.binding = 2U, .output = out, .bytes_per_element = row_bytes},
+                        };
+                        const sulfur_scheduler_workload v_work = {
+                            .program = prog_v,
+                            .element_count = height,
+                            .bindings = v_bindings,
+                            .binding_count = 3U,
+                            .partition = gauss_v_partition,
+                            .user = &state,
+                            .profile_key = ((uint64_t)fp64 << 48U) ^ (1101ULL << 32U) ^
+                                           ((uint64_t)width << 12U) ^ radius,
+                        };
+                        sched = sulfur_math_execute_scheduled(
+                            context, SULFUR_MATH_CLASS_CONVOLUTION, fp64, pass_ops, pass_xfer,
+                            &v_work);
+                        if (sched != SULFUR_STATUS_SUCCESS) {
+                            break;
+                        }
+                    }
+                    sulfur_math_end_operation(context, operation_started);
+                    if (sched == SULFUR_STATUS_SUCCESS) {
+                        const double rec = context->last_diagnostics.upload_seconds +
+                                           context->last_diagnostics.compute_host_seconds +
+                                           context->last_diagnostics.readback_seconds;
+                        sulfur_math_variant_observe(context, variant_key, 2U,
+                                                    rec > 0.0 ? rec : context->last_diagnostics.elapsed_seconds);
+                        snprintf(context->last_diagnostics.variant,
+                                 sizeof(context->last_diagnostics.variant),
+                                 "partitioned-conv-sep");
+                        free(weights);
+                        free(temp);
+                        return SULFUR_STATUS_SUCCESS;
+                    }
+                    if (sched != SULFUR_STATUS_UNSUPPORTED) {
+                        free(weights);
+                        free(temp);
+                        return sched;
+                    }
+                }
+                sulfur_math_variant_mark_unavailable(context, variant_key, 2U);
             }
         }
     }
+    (void)in_place;
 
     if (temp == NULL) {
         temp = malloc((size_t)image_bytes);

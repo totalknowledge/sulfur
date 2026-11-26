@@ -72,6 +72,11 @@ typedef struct sulfur_compute_batch {
     const sulfur_compute_stage *stages;
     uint32_t stage_count;
     bool measure_stages;
+    /* Optional caller-supplied output array populated by sulfur_compute_execute_batch
+     * when measure_stages is true. Ignored by sulfur_compute_submit_batch; use
+     * sulfur_compute_execution_stage_times after sulfur_compute_wait for async batches. */
+    double *stage_device_seconds;
+    uint32_t stage_device_capacity;
 } sulfur_compute_batch;
 
 typedef struct sulfur_compute_timing {
@@ -92,9 +97,6 @@ typedef struct sulfur_compute_timing {
     double cleanup_seconds;
     uint32_t stage_count;
     uint32_t barrier_count;
-    /* Optional caller-supplied array filled when measure_stages is enabled on a batch. */
-    double *stage_device_seconds;
-    uint32_t stage_device_capacity;
 } sulfur_compute_timing;
 
 typedef struct sulfur_compute_resource_stats {
@@ -124,6 +126,10 @@ sulfur_status sulfur_compute_submit_batch(const sulfur_compute_batch *batch,
                                           sulfur_compute_execution **execution);
 sulfur_status sulfur_compute_wait(sulfur_compute_execution *execution,
                                    sulfur_compute_timing *timing);
+sulfur_status sulfur_compute_execution_stage_times(const sulfur_compute_execution *execution,
+                                                   double *stage_device_seconds,
+                                                   uint32_t capacity,
+                                                   uint32_t *stage_count);
 sulfur_status sulfur_compute_execution_destroy(sulfur_compute_execution *execution);
 sulfur_status sulfur_compute_execute(sulfur_compute_pipeline *pipeline,
                                       const sulfur_compute_dispatch *dispatch,

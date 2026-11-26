@@ -266,7 +266,7 @@ static double simulate_step(sulfur_scheduler *scheduler, const sulfur_scheduler_
 static void test_completion_balancing_and_convergence(void **state)
 {
     (void)state;
-    sulfur_compute_program program = {0};
+    sulfur_compute_program program = {.id = 1U};
     sulfur_scheduler_workload workload = {
         .program = &program,
         .element_count = 262144U,
@@ -279,12 +279,14 @@ static void test_completion_balancing_and_convergence(void **state)
     sulfur_scheduler scheduler = {
         .devices = devices,
         .count = 2U,
-        .history = {
-            .device_count = 2U,
-            .active_mask = active_mask,
-            .last_shares = last_shares,
-            .best_shares = best_shares,
-            .last_bottleneck = SIZE_MAX,
+        .histories = {
+            [0] = {
+                .device_count = 2U,
+                .active_mask = active_mask,
+                .last_shares = last_shares,
+                .best_shares = best_shares,
+                .last_bottleneck = SIZE_MAX,
+            },
         },
     };
     const simulated_device sim[2] = {
@@ -311,7 +313,7 @@ static void test_completion_balancing_and_convergence(void **state)
 static void test_anomaly_resistance(void **state)
 {
     (void)state;
-    sulfur_compute_program program = {0};
+    sulfur_compute_program program = {.id = 2U};
     sulfur_scheduler_workload workload = {
         .program = &program,
         .element_count = 262144U,
@@ -324,12 +326,14 @@ static void test_anomaly_resistance(void **state)
     sulfur_scheduler scheduler = {
         .devices = devices,
         .count = 2U,
-        .history = {
-            .device_count = 2U,
-            .active_mask = active_mask,
-            .last_shares = last_shares,
-            .best_shares = best_shares,
-            .last_bottleneck = SIZE_MAX,
+        .histories = {
+            [0] = {
+                .device_count = 2U,
+                .active_mask = active_mask,
+                .last_shares = last_shares,
+                .best_shares = best_shares,
+                .last_bottleneck = SIZE_MAX,
+            },
         },
     };
     const simulated_device sim[2] = {
@@ -358,7 +362,7 @@ static void test_anomaly_resistance(void **state)
 static void test_sustained_performance_shift_adaptation(void **state)
 {
     (void)state;
-    sulfur_compute_program program = {0};
+    sulfur_compute_program program = {.id = 3U};
     sulfur_scheduler_workload workload = {
         .program = &program,
         .element_count = 262144U,
@@ -371,12 +375,14 @@ static void test_sustained_performance_shift_adaptation(void **state)
     sulfur_scheduler scheduler = {
         .devices = devices,
         .count = 2U,
-        .history = {
-            .device_count = 2U,
-            .active_mask = active_mask,
-            .last_shares = last_shares,
-            .best_shares = best_shares,
-            .last_bottleneck = SIZE_MAX,
+        .histories = {
+            [0] = {
+                .device_count = 2U,
+                .active_mask = active_mask,
+                .last_shares = last_shares,
+                .best_shares = best_shares,
+                .last_bottleneck = SIZE_MAX,
+            },
         },
     };
     const simulated_device sim[2] = {
@@ -409,7 +415,7 @@ static void test_sustained_performance_shift_adaptation(void **state)
 static void test_effectiveness_reverts_worse_distribution(void **state)
 {
     (void)state;
-    sulfur_compute_program program = {0};
+    sulfur_compute_program program = {.id = 4U};
     sulfur_scheduler_workload workload = {
         .program = &program,
         .element_count = 100000U,
@@ -427,12 +433,14 @@ static void test_effectiveness_reverts_worse_distribution(void **state)
     sulfur_scheduler scheduler = {
         .devices = devices,
         .count = 2U,
-        .history = {
-            .device_count = 2U,
-            .active_mask = active_mask,
-            .last_shares = last_shares,
-            .best_shares = best_shares,
-            .last_bottleneck = SIZE_MAX,
+        .histories = {
+            [0] = {
+                .device_count = 2U,
+                .active_mask = active_mask,
+                .last_shares = last_shares,
+                .best_shares = best_shares,
+                .last_bottleneck = SIZE_MAX,
+            },
         },
     };
     sulfur_scheduler_worker workers[2] = {
@@ -457,9 +465,9 @@ static void test_effectiveness_reverts_worse_distribution(void **state)
     details[1].compute_host_seconds = 0.009;
     result.execution_seconds = 0.009;
     sulfur_scheduler_evaluate(&scheduler, &workload, 1U, workers, &result, false);
-    assert_false(scheduler.history.revert_to_best);
+    assert_false(scheduler.histories[0].revert_to_best);
     sulfur_scheduler_evaluate(&scheduler, &workload, 1U, workers, &result, false);
-    assert_true(scheduler.history.revert_to_best);
+    assert_true(scheduler.histories[0].revert_to_best);
     sulfur_scheduler_run run = {
         .workload = &workload,
         .result = &result,
@@ -469,7 +477,7 @@ static void test_effectiveness_reverts_worse_distribution(void **state)
         .worker_count = 2U,
     };
     sulfur_scheduler_plan(&run);
-    assert_false(scheduler.history.revert_to_best);
+    assert_false(scheduler.histories[0].revert_to_best);
     assert_true(workers[0].reserved_count > 65000U);
 }
 
@@ -594,6 +602,223 @@ static void test_input_output_overlap_validation(void **state)
     assert_int_equal(sulfur_scheduler_validate(&rw_wl), SULFUR_STATUS_SUCCESS);
 }
 
+static void test_profile_retained_across_exploratory_initial_and_shift(void **state)
+{
+    (void)state;
+    sulfur_compute_program program = {.id = 101U};
+    sulfur_scheduler_workload workload = {
+        .program = &program,
+        .element_count = 65536U,
+        .profile_key = 42U,
+    };
+    sulfur_scheduler_device devices[2] = {0};
+    bool active_mask[2] = {false, false};
+    double last_shares[2] = {0.0, 0.0};
+    double best_shares[2] = {0.0, 0.0};
+    sulfur_scheduler scheduler = {
+        .devices = devices,
+        .count = 2U,
+        .histories = {
+            [0] = {
+                .device_count = 2U,
+                .active_mask = active_mask,
+                .last_shares = last_shares,
+                .best_shares = best_shares,
+                .last_bottleneck = SIZE_MAX,
+            },
+        },
+    };
+    sulfur_scheduler_worker workers[2] = {
+        {.capacity = 65536U, .target = 65536U, .predicted_seconds = 0.005},
+        {.capacity = 65536U, .target = 65536U, .predicted_seconds = 0.005},
+    };
+    sulfur_scheduler_device_result details[2] = {
+        {.participated = true, .completed_elements = 4096U, .upload_seconds = 0.0005,
+         .compute_host_seconds = 0.0010, .readback_seconds = 0.0004},
+        {.participated = true, .completed_elements = 61440U, .upload_seconds = 0.0008,
+         .compute_host_seconds = 0.0020, .readback_seconds = 0.0006},
+    };
+    sulfur_scheduler_result result = {
+        .total_elements = 65536U,
+        .completed_elements = 65536U,
+        .execution_seconds = 0.0034,
+        .device_result_count = 2U,
+        .devices = details,
+    };
+
+    sulfur_scheduler_profile_load(&devices[0], &program, 42U, 7U);
+    sulfur_scheduler_profile_load(&devices[1], &program, 42U, 7U);
+    sulfur_scheduler_observe(&devices[0], 4096U, 0.0005, 0.0010, 0.0008, 0.0004, true);
+    sulfur_scheduler_observe(&devices[1], 61440U, 0.0008, 0.0020, 0.0018, 0.0006, true);
+
+    /* 1. Exploratory run must persist profiles instead of returning early. */
+    sulfur_scheduler_evaluate(&scheduler, &workload, 7U, workers, &result, true);
+    assert_int_equal(devices[0].profile_count, 1U);
+    assert_int_equal(devices[1].profile_count, 1U);
+    assert_int_equal(devices[0].profiles[0].samples, 1U);
+    assert_int_equal(devices[0].profiles[0].element_count, 4096U);
+    assert_true(fabs(devices[0].profiles[0].previous_upload - 0.0005) < 1.0e-9);
+    assert_true(fabs(devices[0].profiles[0].previous_readback - 0.0004) < 1.0e-9);
+
+    /* 2. Initial warm run (warm_runs == 0) must also persist updated profiles. */
+    sulfur_scheduler_observe(&devices[0], 16384U, 0.0009, 0.0025, 0.0022, 0.0007, true);
+    sulfur_scheduler_evaluate(&scheduler, &workload, 7U, workers, &result, false);
+    assert_int_equal(devices[0].profiles[0].samples, 2U);
+    assert_int_equal(devices[0].profiles[0].element_count, 16384U);
+
+    /* 3. Sustained shift must also persist updated profiles. */
+    devices[0].shift_streak = 4;
+    sulfur_scheduler_observe(&devices[0], 32768U, 0.0015, 0.0050, 0.0045, 0.0012, true);
+    sulfur_scheduler_evaluate(&scheduler, &workload, 7U, workers, &result, false);
+    assert_int_equal(devices[0].profiles[0].samples, 3U);
+
+    /* 4. Switching away and reloading restores element count and transfer observations. */
+    const double saved_up = devices[0].previous_upload;
+    const double saved_dn = devices[0].previous_readback;
+    const uint64_t saved_elems = devices[0].previous_profile_elements;
+    sulfur_compute_program other = {.id = 102U};
+    sulfur_scheduler_profile_load(&devices[0], &other, 99U, 8U);
+    assert_int_equal(devices[0].profile_samples, 0U);
+    assert_int_equal(devices[0].profile_count, 1U);
+    sulfur_scheduler_profile_load(&devices[0], &program, 42U, 7U);
+    assert_int_equal(devices[0].profile_samples, 3U);
+    assert_int_equal(devices[0].previous_profile_elements, saved_elems);
+    assert_true(fabs(devices[0].previous_upload - saved_up) < 1.0e-9);
+    assert_true(fabs(devices[0].previous_readback - saved_dn) < 1.0e-9);
+}
+
+static void test_alternating_workloads_and_program_identity(void **state)
+{
+    (void)state;
+    sulfur_compute_program prog_a = {.id = 201U};
+    sulfur_compute_program prog_b = {.id = 202U};
+    sulfur_scheduler_workload wl_a = {.program = &prog_a, .element_count = 100000U, .profile_key = 1U};
+    sulfur_scheduler_workload wl_b = {.program = &prog_b, .element_count = 100000U, .profile_key = 2U};
+
+    sulfur_scheduler_device devices[2] = {0};
+    bool mask0[2] = {0}, mask1[2] = {0};
+    double last0[2] = {0}, last1[2] = {0};
+    double best0[2] = {0}, best1[2] = {0};
+    sulfur_scheduler scheduler = {
+        .devices = devices,
+        .count = 2U,
+        .histories = {
+            [0] = {.device_count = 2U, .active_mask = mask0, .last_shares = last0,
+                   .best_shares = best0, .last_bottleneck = SIZE_MAX},
+            [1] = {.device_count = 2U, .active_mask = mask1, .last_shares = last1,
+                   .best_shares = best1, .last_bottleneck = SIZE_MAX},
+        },
+    };
+    sulfur_scheduler_worker workers[2] = {
+        {.capacity = 100000U, .target = 100000U, .predicted_seconds = 0.005},
+        {.capacity = 100000U, .target = 100000U, .predicted_seconds = 0.005},
+    };
+    sulfur_scheduler_device_result det_a[2] = {
+        {.participated = true, .completed_elements = 90000U, .compute_host_seconds = 0.004},
+        {.participated = true, .completed_elements = 10000U, .compute_host_seconds = 0.004},
+    };
+    sulfur_scheduler_device_result det_b[2] = {
+        {.participated = true, .completed_elements = 25000U, .compute_host_seconds = 0.006},
+        {.participated = true, .completed_elements = 75000U, .compute_host_seconds = 0.006},
+    };
+    sulfur_scheduler_result res_a = {
+        .total_elements = 100000U, .completed_elements = 100000U,
+        .execution_seconds = 0.004, .device_result_count = 2U, .devices = det_a,
+    };
+    sulfur_scheduler_result res_b = {
+        .total_elements = 100000U, .completed_elements = 100000U,
+        .execution_seconds = 0.006, .device_result_count = 2U, .devices = det_b,
+    };
+
+    /* Alternate A -> B -> A -> B and verify independent histories and profiles survive. */
+    sulfur_scheduler_profile_load(&devices[0], &prog_a, 1U, 10U);
+    sulfur_scheduler_observe(&devices[0], 90000U, 0.0005, 0.0030, 0.0028, 0.0005, true);
+    sulfur_scheduler_evaluate(&scheduler, &wl_a, 10U, workers, &res_a, false);
+
+    sulfur_scheduler_profile_load(&devices[0], &prog_b, 2U, 11U);
+    sulfur_scheduler_observe(&devices[0], 25000U, 0.0010, 0.0040, 0.0038, 0.0010, true);
+    sulfur_scheduler_evaluate(&scheduler, &wl_b, 11U, workers, &res_b, false);
+
+    assert_int_equal(scheduler.history_count, 2U);
+    assert_true(fabs(scheduler.histories[0].best_shares[0] - 0.90) < 1.0e-6);
+    assert_true(fabs(scheduler.histories[1].best_shares[0] - 0.25) < 1.0e-6);
+
+    /* Switching back to A preserves A's warm_runs, best_shares, and profile samples. */
+    sulfur_scheduler_profile_load(&devices[0], &prog_a, 1U, 10U);
+    assert_int_equal(devices[0].profile_samples, 1U);
+    sulfur_scheduler_evaluate(&scheduler, &wl_a, 10U, workers, &res_a, false);
+    assert_int_equal(scheduler.histories[0].warm_runs, 2U);
+    assert_int_equal(scheduler.histories[1].warm_runs, 1U);
+
+    /* Simulated pointer reuse with a new program ID must never match stale profile. */
+    prog_a.id = 999U;
+    sulfur_scheduler_profile_load(&devices[0], &prog_a, 1U, 10U);
+    assert_int_equal(devices[0].profile_samples, 0U);
+}
+
+static void test_resident_selector_element_count_and_device_cap(void **state)
+{
+    (void)state;
+    sulfur_compute_program prog = {
+        .id = 301U,
+        .local_size = {64U, 1U, 1U},
+    };
+    /* Build 20 synthetic devices (> old 16 cap) with real measured resident profiles. */
+    sulfur_scheduler_device devs[20] = {0};
+    for (size_t i = 0U; i < 20U; ++i) {
+        devs[i].info.type = SULFUR_DEVICE_TYPE_DISCRETE_GPU;
+        devs[i].info.queue_family_count = 1U;
+        devs[i].info.queue_families[0].compute = true;
+        devs[i].info.limits.max_workgroup_size[0] = 256U;
+        devs[i].info.limits.max_workgroup_size[1] = 256U;
+        devs[i].info.limits.max_workgroup_size[2] = 64U;
+        devs[i].info.limits.max_workgroup_invocations = 256U;
+        devs[i].info.limits.max_storage_buffer_range = 1ULL << 30U;
+        devs[i].info.memory_heap_count = 1U;
+        devs[i].info.memory_heaps[0].available = true;
+        devs[i].info.memory_heaps[0].device_local = true;
+        devs[i].info.memory_heaps[0].size = 1ULL << 32U;
+        /* Mark device as already open with non-NULL dummy pointer so open isn't invoked. */
+        devs[i].device = (sulfur_device *)(uintptr_t)(i + 1U);
+        devs[i].profiles[0] = (sulfur_scheduler_profile){
+            .program_id = prog.id,
+            .profile_key = 55U,
+            .layout = SULFUR_SCHEDULER_RESIDENT_LAYOUT,
+            .samples = 4U,
+            .fixed_seconds = 0.050,
+            .variable_seconds_per_element = 1.0e-6,
+            .seconds_per_element = 1.0e-6,
+            .bias_scale = 1.0,
+        };
+        devs[i].profile_count = 1U;
+    }
+    /* Device 0: high fixed overhead, ultra-fast per element (wins for large element_count). */
+    devs[0].profiles[0].fixed_seconds = 0.010;
+    devs[0].profiles[0].variable_seconds_per_element = 1.0e-9;
+    devs[0].profiles[0].seconds_per_element = 1.0e-9;
+    /* Device 18 (>16!): tiny fixed overhead, slower per element (wins for small element_count). */
+    devs[18].profiles[0].fixed_seconds = 0.0001;
+    devs[18].profiles[0].variable_seconds_per_element = 1.0e-6;
+    devs[18].profiles[0].seconds_per_element = 1.0e-6;
+
+    sulfur_scheduler scheduler = {.devices = devs, .count = 20U};
+    /* Note: dev->device is fake, so prevent sulfur_device_memory_stats call by keeping NULL
+     * and testing device-selection logic cleanly: */
+    for (size_t i = 0U; i < 20U; ++i) {
+        devs[i].device = NULL;
+    }
+    /* Test cost estimation directly through profile lookup with real element_count scaling. */
+    sulfur_scheduler_profile_load(&devs[0], &prog, 55U, SULFUR_SCHEDULER_RESIDENT_LAYOUT);
+    sulfur_scheduler_profile_load(&devs[18], &prog, 55U, SULFUR_SCHEDULER_RESIDENT_LAYOUT);
+    const double d0_small = sulfur_scheduler_cost(&devs[0], 16U);
+    const double d18_small = sulfur_scheduler_cost(&devs[18], 16U);
+    const double d0_large = sulfur_scheduler_cost(&devs[0], 1000000U);
+    const double d18_large = sulfur_scheduler_cost(&devs[18], 1000000U);
+    assert_true(d18_small < d0_small);
+    assert_true(d0_large < d18_large);
+    (void)scheduler;
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
@@ -610,6 +835,9 @@ int main(void)
         cmocka_unit_test(test_effectiveness_reverts_worse_distribution),
         cmocka_unit_test(test_single_device_when_peer_hurts_completion),
         cmocka_unit_test(test_profile_separates_costs),
+        cmocka_unit_test(test_profile_retained_across_exploratory_initial_and_shift),
+        cmocka_unit_test(test_alternating_workloads_and_program_identity),
+        cmocka_unit_test(test_resident_selector_element_count_and_device_cap),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);
 }

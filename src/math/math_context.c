@@ -1,6 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include "math_internal.h"
+#include "scheduler/scheduler_internal.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -167,7 +168,7 @@ bool sulfur_math_should_schedule(sulfur_math_context *context,
     if (profile->scheduled_samples == 0U) {
         return est_native >= 0.0010 && est_scheduled < est_native * 1.15;
     }
-    if (profile->scheduled_samples == 1U && work_ops >= profile->max_scheduled_work_ops * 1.5) {
+    if (work_ops >= profile->max_scheduled_work_ops * 2.0 && est_native >= 0.0010) {
         return true;
     }
     return est_scheduled < est_native * 1.05;
@@ -384,5 +385,226 @@ void sulfur_math_record_native(sulfur_math_context *context,
                                              alpha * rate;
         }
         ++profile->native_samples;
+    }
+}
+
+void sulfur_math_evict_idle(sulfur_math_context *context, size_t device_index)
+{
+    if (context == NULL) {
+        return;
+    }
+    sulfur_ray_query_cache_destroy(context);
+    for (size_t i = 0U; i < 4U; ++i) {
+        sulfur_buffer_destroy(context->sort_buffers[i]);
+        sulfur_buffer_destroy(context->sort_scan_buffers[i]);
+        context->sort_buffers[i] = NULL;
+        context->sort_scan_buffers[i] = NULL;
+    }
+    sulfur_buffer_destroy(context->sort_upload_staging);
+    sulfur_buffer_destroy(context->sort_readback_staging);
+    sulfur_buffer_destroy(context->sort_flag_buffer);
+    context->sort_upload_staging = NULL;
+    context->sort_readback_staging = NULL;
+    context->sort_flag_buffer = NULL;
+    context->sort_data_capacity = 0U;
+    context->sort_histogram_capacity = 0U;
+    context->sort_scan_capacity[0] = 0U;
+    context->sort_scan_capacity[1] = 0U;
+    context->sort_staging_capacity = 0U;
+    if (context->scheduler != NULL) {
+        if (device_index < context->scheduler->count) {
+            sulfur_scheduler_evict_idle(context->scheduler, device_index, true, true);
+        } else {
+            for (size_t i = 0U; i < context->scheduler->count; ++i) {
+                sulfur_scheduler_evict_idle(context->scheduler, i, true, true);
+            }
+        }
+    }
+}
+
+static sulfur_math_variant_entry *variant_find_or_create(sulfur_math_context *context,
+                                                         uint64_t key)
+{
+    if (context == NULL) {
+        return NULL;
+    }
+    for (uint32_t i = 0U; i < context->variant_count; ++i) {
+        if (context->variants[i].used && context->variants[i].key == key) {
+            return &context->variants[i];
+        }
+    }
+    uint32_t slot = 0U;
+    if (context->variant_count < SULFUR_MATH_VARIANT_SLOTS) {
+        slot = context->variant_count++;
+    } else {
+        slot = context->variant_next++;
+        if (context->variant_next >= SULFUR_MATH_VARIANT_SLOTS) {
+            context->variant_next = 0U;
+        }
+    }
+    context->variants[slot] = (sulfur_math_variant_entry){
+        .key = key,
+        .used = true,
+    };
+    return &context->variants[slot];
+}
+
+static sulfur_math_variant_candidate *variant_get_candidate(sulfur_math_variant_entry *entry,
+                                                            uint32_t candidate_id,
+                                                            bool create)
+{
+    if (entry == NULL) {
+        return NULL;
+    }
+    for (uint32_t i = 0U; i < entry->candidate_count; ++i) {
+        if (entry->candidates[i].id == candidate_id) {
+            return &entry->candidates[i];
+        }
+    }
+    if (!create || entry->candidate_count >= SULFUR_MATH_VARIANT_CANDIDATES) {
+        return NULL;
+    }
+    sulfur_math_variant_candidate *c = &entry->candidates[entry->candidate_count++];
+    *c = (sulfur_math_variant_candidate){.id = candidate_id};
+    return c;
+}
+
+uint32_t sulfur_math_variant_choose(sulfur_math_context *context, uint64_t key,
+                                    const uint32_t *candidate_ids, uint32_t candidate_count)
+{
+    if (candidate_ids == NULL || candidate_count == 0U) {
+        return 0U;
+    }
+    if (context == NULL || candidate_count == 1U) {
+        return candidate_ids[0];
+    }
+    sulfur_math_variant_entry *entry = variant_find_or_create(context, key);
+    if (entry == NULL) {
+        return candidate_ids[0];
+    }
+    /* Bounded exploration: measure each eligible candidate once before selecting lowest cost. */
+    for (uint32_t i = 0U; i < candidate_count; ++i) {
+        sulfur_math_variant_candidate *cand = variant_get_candidate(entry, candidate_ids[i], true);
+        if (cand != NULL && !cand->unavailable && cand->samples == 0U) {
+            return candidate_ids[i];
+        }
+    }
+    uint32_t best_id = candidate_ids[0];
+    double best_cost = INFINITY;
+    for (uint32_t i = 0U; i < candidate_count; ++i) {
+        const sulfur_math_variant_candidate *cand =
+            variant_get_candidate(entry, candidate_ids[i], false);
+        if (cand == NULL || cand->unavailable || cand->samples == 0U) {
+            continue;
+        }
+        if (cand->ema_seconds < best_cost) {
+            best_cost = cand->ema_seconds;
+            best_id = candidate_ids[i];
+        }
+    }
+    /* Re-measure a candidate once warm if its sole sample had cold-start allocation/clock bias. */
+    for (uint32_t i = 0U; i < candidate_count; ++i) {
+        const sulfur_math_variant_candidate *cand =
+            variant_get_candidate(entry, candidate_ids[i], false);
+        if (cand != NULL && !cand->unavailable && cand->cold_only &&
+            cand->ema_seconds <= best_cost * 4.0) {
+            return candidate_ids[i];
+        }
+    }
+    return best_id;
+}
+
+void sulfur_math_variant_observe_ex(sulfur_math_context *context, uint64_t key,
+                                    uint32_t candidate_id, double recurring_seconds,
+                                    bool was_cold)
+{
+    if (context == NULL || !isfinite(recurring_seconds) || recurring_seconds <= 0.0) {
+        return;
+    }
+    sulfur_math_variant_entry *entry = variant_find_or_create(context, key);
+    sulfur_math_variant_candidate *cand = variant_get_candidate(entry, candidate_id, true);
+    if (cand == NULL) {
+        return;
+    }
+    if (cand->samples == 0U) {
+        cand->ema_seconds = recurring_seconds;
+        cand->cold_only = was_cold;
+    } else if (cand->cold_only && !was_cold) {
+        cand->ema_seconds = recurring_seconds;
+        cand->cold_only = false;
+    } else {
+        const double alpha = cand->samples < 3U ? 0.45 : 0.25;
+        cand->ema_seconds = (1.0 - alpha) * cand->ema_seconds + alpha * recurring_seconds;
+        if (!was_cold) {
+            cand->cold_only = false;
+        }
+    }
+    ++cand->samples;
+}
+
+void sulfur_math_variant_observe(sulfur_math_context *context, uint64_t key,
+                                 uint32_t candidate_id, double recurring_seconds)
+{
+    sulfur_math_variant_observe_ex(context, key, candidate_id, recurring_seconds, false);
+}
+
+void sulfur_math_variant_mark_unavailable(sulfur_math_context *context, uint64_t key,
+                                          uint32_t candidate_id)
+{
+    if (context == NULL) {
+        return;
+    }
+    sulfur_math_variant_entry *entry = variant_find_or_create(context, key);
+    sulfur_math_variant_candidate *cand = variant_get_candidate(entry, candidate_id, true);
+    if (cand != NULL) {
+        cand->unavailable = true;
+    }
+}
+
+bool sulfur_math_variant_has_winner(const sulfur_math_context *context, uint64_t key,
+                                    uint32_t *winner_id_out)
+{
+    if (context == NULL) {
+        return false;
+    }
+    for (uint32_t i = 0U; i < context->variant_count; ++i) {
+        const sulfur_math_variant_entry *entry = &context->variants[i];
+        if (!entry->used || entry->key != key) {
+            continue;
+        }
+        uint32_t best_id = 0U;
+        double best_cost = INFINITY;
+        bool found = false;
+        for (uint32_t c = 0U; c < entry->candidate_count; ++c) {
+            if (!entry->candidates[c].unavailable && entry->candidates[c].samples > 0U &&
+                entry->candidates[c].ema_seconds < best_cost) {
+                best_cost = entry->candidates[c].ema_seconds;
+                best_id = entry->candidates[c].id;
+                found = true;
+            }
+        }
+        if (found && winner_id_out != NULL) {
+            *winner_id_out = best_id;
+        }
+        return found;
+    }
+    return false;
+}
+
+void sulfur_math_test_set_memory_budget(sulfur_math_context *context, uint64_t bytes)
+{
+    if (context == NULL) {
+        return;
+    }
+    if (context->scheduler == NULL && !context->scheduler_unavailable) {
+        if (sulfur_scheduler_create(&context->scheduler) != SULFUR_STATUS_SUCCESS) {
+            return;
+        }
+    }
+    if (context->scheduler == NULL) {
+        return;
+    }
+    for (size_t i = 0U; i < context->scheduler->count; ++i) {
+        context->scheduler->devices[i].memory_budget_override = bytes;
     }
 }

@@ -7,6 +7,7 @@
 #include <time.h>
 
 struct sulfur_compute_program {
+    uint64_t id;
     uint32_t *words;
     size_t word_count;
     char *entry_point;
