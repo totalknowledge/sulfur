@@ -6,6 +6,7 @@
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "benchmarks/reduction/reduce_op_fp32.inc"
 #include "benchmarks/reduction/reduce_op_fp64.inc"
@@ -57,6 +58,8 @@ static const char *reduction_name(bench_reduction_op op)
         case BENCH_REDUCE_MIN: return "min";
         case BENCH_REDUCE_MAX: return "max";
         case BENCH_REDUCE_DOT: return "dot";
+        case BENCH_REDUCE_MEAN: return "mean";
+        case BENCH_REDUCE_PRODUCT: return "product";
         default: return "unknown";
     }
 }
@@ -67,13 +70,15 @@ static long double reduction_slice(const reduction_bench *bench, uint64_t first,
     long double value = 0.0L;
     if (op == BENCH_REDUCE_MIN) value = INFINITY;
     if (op == BENCH_REDUCE_MAX) value = -INFINITY;
+    if (op == BENCH_REDUCE_PRODUCT) value = 1.0L;
     for (uint64_t i = first; i < end; ++i) {
         const long double a = bench->wide ? ((const double *)bench->a)[i] :
                                              ((const float *)bench->a)[i];
         const long double b = op == BENCH_REDUCE_DOT
             ? (bench->wide ? ((const double *)bench->b)[i] : ((const float *)bench->b)[i])
             : 0.0L;
-        if (op == BENCH_REDUCE_SUM) value += a;
+        if (op == BENCH_REDUCE_SUM || op == BENCH_REDUCE_MEAN) value += a;
+        else if (op == BENCH_REDUCE_PRODUCT) value *= a;
         else if (op == BENCH_REDUCE_MIN) value = fminl(value, a);
         else if (op == BENCH_REDUCE_MAX) value = fmaxl(value, a);
         else value += a * b;
@@ -118,7 +123,9 @@ static bool reduction_prepare(const bench_config *cfg, void **raw, bench_workloa
     }
     uint64_t seed = cfg->seed ^ 0x524544554345ULL;
     for (uint64_t i = 0U; i < count; ++i) {
-        const double a = (bench_rand_unit(&seed) - 0.5) * 2.0;
+        const double a = cfg->reduction_op == BENCH_REDUCE_PRODUCT
+            ? (i % 4096U == 0U ? 2.0 : i % 4096U == 1U ? 0.5 : 1.0)
+            : (bench_rand_unit(&seed) - 0.5) * 2.0;
         const double b = (bench_rand_unit(&seed) - 0.5) * 2.0;
         if (wide) {
             ((double *)bench->a)[i] = a;
@@ -129,6 +136,7 @@ static bool reduction_prepare(const bench_config *cfg, void **raw, bench_workloa
         }
     }
     bench->reference = reduction_slice(bench, 0U, count);
+    if (cfg->reduction_op == BENCH_REDUCE_MEAN) bench->reference /= (long double)count;
     snprintf(info->description, sizeof(info->description), "%llu elements, %s",
              (unsigned long long)count, reduction_name(cfg->reduction_op));
     snprintf(info->precision_label, sizeof(info->precision_label), "%s", wide ? "FP64" : "FP32");
@@ -138,6 +146,24 @@ static bool reduction_prepare(const bench_config *cfg, void **raw, bench_workloa
     info->output_host_bytes = wide ? sizeof(double) : sizeof(float);
     *raw = bench;
     return true;
+}
+
+static bool descriptive_float_prepare(const bench_config *cfg, void **raw,
+                                      bench_workload_info *info,
+                                      char *error, size_t error_size)
+{
+    bench_config selected = *cfg;
+    const char *operation = cfg->operation == NULL ? "mean" : cfg->operation;
+    if (strcmp(operation, "mean") == 0) selected.reduction_op = BENCH_REDUCE_MEAN;
+    else if (strcmp(operation, "product") == 0) selected.reduction_op = BENCH_REDUCE_PRODUCT;
+    else if (strcmp(operation, "sum") == 0) selected.reduction_op = BENCH_REDUCE_SUM;
+    else if (strcmp(operation, "min") == 0) selected.reduction_op = BENCH_REDUCE_MIN;
+    else if (strcmp(operation, "max") == 0) selected.reduction_op = BENCH_REDUCE_MAX;
+    else {
+        snprintf(error, error_size, "unsupported descriptive-float operation '%s'", operation);
+        return false;
+    }
+    return reduction_prepare(&selected, raw, info, error, error_size);
 }
 
 static void reduction_cleanup_backend(void *raw, bench_backend_id kind, void *pointer)
@@ -292,12 +318,15 @@ static bool reduction_run_once(void *raw, bench_backend_id kind, void *pointer,
         const uint32_t workers = kind == BENCH_BACKEND_NATIVE_MULTI
             ? bench_pool_size(backend->pool) : 1U;
         long double result = op == BENCH_REDUCE_MIN ? INFINITY :
-                             op == BENCH_REDUCE_MAX ? -INFINITY : 0.0L;
+                             op == BENCH_REDUCE_MAX ? -INFINITY :
+                             op == BENCH_REDUCE_PRODUCT ? 1.0L : 0.0L;
         for (uint32_t i = 0U; i < workers; ++i) {
             if (op == BENCH_REDUCE_MIN) result = fminl(result, backend->thread_results[i]);
             else if (op == BENCH_REDUCE_MAX) result = fmaxl(result, backend->thread_results[i]);
+            else if (op == BENCH_REDUCE_PRODUCT) result *= backend->thread_results[i];
             else result += backend->thread_results[i];
         }
+        if (op == BENCH_REDUCE_MEAN) result /= (long double)bench->count;
         backend->result = result;
         timing->total_s = bench_now_seconds() - started;
         timing->compute_host_s = timing->total_s;
@@ -307,7 +336,8 @@ static bool reduction_run_once(void *raw, bench_backend_id kind, void *pointer,
         const bool dot = op == BENCH_REDUCE_DOT;
         const reduction_push push = {(uint32_t)bench->count,
                                      op == BENCH_REDUCE_MIN ? 2U :
-                                     op == BENCH_REDUCE_MAX ? 3U : 0U,
+                                     op == BENCH_REDUCE_MAX ? 3U :
+                                     op == BENCH_REDUCE_PRODUCT ? 1U : 0U,
                                      bench->groups, 0U};
         bool success = false;
         if (kind == BENCH_BACKEND_RAW_VULKAN) {
@@ -355,15 +385,18 @@ static bool reduction_run_once(void *raw, bench_backend_id kind, void *pointer,
             return false;
         }
         long double result = op == BENCH_REDUCE_MIN ? INFINITY :
-                             op == BENCH_REDUCE_MAX ? -INFINITY : 0.0L;
+                             op == BENCH_REDUCE_MAX ? -INFINITY :
+                             op == BENCH_REDUCE_PRODUCT ? 1.0L : 0.0L;
         for (uint32_t i = 0U; i < bench->groups; ++i) {
             const long double value = bench->wide
                 ? ((const double *)backend->partials)[i] :
                   ((const float *)backend->partials)[i];
             if (op == BENCH_REDUCE_MIN) result = fminl(result, value);
             else if (op == BENCH_REDUCE_MAX) result = fmaxl(result, value);
+            else if (op == BENCH_REDUCE_PRODUCT) result *= value;
             else result += value;
         }
+        if (op == BENCH_REDUCE_MEAN) result /= (long double)bench->count;
         backend->result = result;
         timing->total_s = bench_now_seconds() - started;
         return true;
@@ -374,6 +407,8 @@ static bool reduction_run_once(void *raw, bench_backend_id kind, void *pointer,
         if (op == BENCH_REDUCE_SUM) status = sulfur_reduce_sum_f64(backend->math, bench->a, bench->count, &result);
         else if (op == BENCH_REDUCE_MIN) status = sulfur_reduce_min_f64(backend->math, bench->a, bench->count, &result);
         else if (op == BENCH_REDUCE_MAX) status = sulfur_reduce_max_f64(backend->math, bench->a, bench->count, &result);
+        else if (op == BENCH_REDUCE_MEAN) status = sulfur_reduce_mean_f64(backend->math, bench->a, bench->count, &result);
+        else if (op == BENCH_REDUCE_PRODUCT) status = sulfur_reduce_product_f64(backend->math, bench->a, bench->count, &result);
         else status = sulfur_reduce_dot_f64(backend->math, bench->a, bench->b, bench->count, &result);
         backend->result = result;
     } else {
@@ -381,6 +416,8 @@ static bool reduction_run_once(void *raw, bench_backend_id kind, void *pointer,
         if (op == BENCH_REDUCE_SUM) status = sulfur_reduce_sum_f32(backend->math, bench->a, bench->count, &result);
         else if (op == BENCH_REDUCE_MIN) status = sulfur_reduce_min_f32(backend->math, bench->a, bench->count, &result);
         else if (op == BENCH_REDUCE_MAX) status = sulfur_reduce_max_f32(backend->math, bench->a, bench->count, &result);
+        else if (op == BENCH_REDUCE_MEAN) status = sulfur_reduce_mean_f32(backend->math, bench->a, bench->count, &result);
+        else if (op == BENCH_REDUCE_PRODUCT) status = sulfur_reduce_product_f32(backend->math, bench->a, bench->count, &result);
         else status = sulfur_reduce_dot_f32(backend->math, bench->a, bench->b, bench->count, &result);
         backend->result = result;
     }
@@ -427,6 +464,23 @@ const bench_descriptor *bench_reduction_descriptor(void)
         .discipline = "Parallel Algorithms",
         .size_summary = "small=1M, medium=16M, large=128M, extreme=512M elements",
         .prepare = reduction_prepare,
+        .init_backend = reduction_init_backend,
+        .run_once = reduction_run_once,
+        .verify = reduction_verify,
+        .cleanup_backend = reduction_cleanup_backend,
+        .destroy = reduction_destroy,
+    };
+    return &descriptor;
+}
+
+const bench_descriptor *bench_descriptive_float_descriptor(void)
+{
+    static const bench_descriptor descriptor = {
+        .name = "descriptive-float",
+        .title = "Floating-Point Descriptive Statistics",
+        .discipline = "Statistics",
+        .size_summary = "small=1M, medium=16M, large=128M, extreme=512M elements",
+        .prepare = descriptive_float_prepare,
         .init_backend = reduction_init_backend,
         .run_once = reduction_run_once,
         .verify = reduction_verify,

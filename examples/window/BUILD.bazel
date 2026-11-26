@@ -1,0 +1,8 @@
+load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
+
+cc_binary(
+    name = "native",
+    srcs = ["native.c"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    deps = ["//:sulfur_window", "//:window_internal_headers"],
+)

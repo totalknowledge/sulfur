@@ -1,0 +1,78 @@
+#version 450
+
+#if FP64
+#extension GL_ARB_gpu_shader_fp64 : require
+#define SCALAR double
+#else
+#define SCALAR float
+#endif
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer GridIn {
+    SCALAR grid_in[];
+};
+
+layout(std430, set = 0, binding = 1) writeonly buffer GridOut {
+    SCALAR grid_out[];
+};
+
+layout(push_constant) uniform Params {
+    uint width;
+    uint row_start;
+    uint row_count;
+    uint global_height;
+    uint halo_top;
+    uint halo_bottom;
+    uint boundary_mode;
+    uint pad0;
+    SCALAR rx;
+    SCALAR ry;
+} params;
+
+shared SCALAR tile[18][18];
+
+void main()
+{
+    const uint lx = gl_LocalInvocationID.x;
+    const uint ly = gl_LocalInvocationID.y;
+    const uint lid = ly * 16u + lx;
+    const int base_x = int(gl_WorkGroupID.x * 16u) - 1;
+    const int base_y = int(gl_WorkGroupID.y * 16u) - 1 + int(params.halo_top);
+    const int max_x = int(params.width) - 1;
+    const int max_y = int(params.halo_top + params.row_count + params.halo_bottom) - 1;
+
+    for (uint i = lid; i < 324u; i += 256u) {
+        const uint ty = i / 18u;
+        const uint tx = i - ty * 18u;
+        const int sx = clamp(base_x + int(tx), 0, max_x);
+        const int sy = clamp(base_y + int(ty), 0, max_y);
+        tile[ty][tx] = grid_in[uint(sy) * params.width + uint(sx)];
+    }
+    barrier();
+
+    const uint x = gl_WorkGroupID.x * 16u + lx;
+    const uint local_row = gl_WorkGroupID.y * 16u + ly;
+    if (x >= params.width || local_row >= params.row_count) {
+        return;
+    }
+
+    const uint gy = params.row_start + local_row;
+    const uint out_idx = (params.halo_top + local_row) * params.width + x;
+    const SCALAR center = tile[ly + 1u][lx + 1u];
+
+    if (params.boundary_mode == 0u &&
+        (x == 0u || x + 1u == params.width || gy == 0u || gy + 1u == params.global_height)) {
+        grid_out[out_idx] = center;
+        return;
+    }
+
+    const SCALAR left = tile[ly + 1u][lx];
+    const SCALAR right = tile[ly + 1u][lx + 2u];
+    const SCALAR up = tile[ly][lx + 1u];
+    const SCALAR down = tile[ly + 2u][lx + 1u];
+
+    grid_out[out_idx] = center +
+                        params.rx * ((left - center) + (right - center)) +
+                        params.ry * ((up - center) + (down - center));
+}

@@ -14,13 +14,18 @@
 static void test_registry_and_lookup(void **state)
 {
     (void)state;
-    assert_int_equal(bench_registry_count(), 12U);
-    const char *expected[12] = {
+    assert_int_equal(bench_registry_count(), 31U);
+    const char *expected[31] = {
         "matrix", "gravity", "intersection", "integration",
         "monte-carlo", "sorting", "convolution", "ray-sphere", "nearest",
         "reduction", "mandelbrot", "solar",
+        "linear-solve", "cholesky", "electrostatic", "heat-diffusion",
+        "collision", "distance-field", "fft", "runge-kutta", "k-means",
+        "histogram", "compaction", "sha256", "fir", "dct",
+        "array-float", "array-integer", "scalar-math", "descriptive-float",
+        "descriptive-integer",
     };
-    for (uint32_t i = 0U; i < 12U; ++i) {
+    for (uint32_t i = 0U; i < 31U; ++i) {
         const bench_descriptor *d = bench_registry_get(i);
         assert_non_null(d);
         assert_string_equal(d->name, expected[i]);
@@ -79,6 +84,20 @@ static void test_cli_parsing_and_validation(void **state)
 
     char *bad_algo[] = {"benchmark", "--sort-algo", "bubblesort"};
     assert_false(bench_parse_args(3, bad_algo, &cfg, err, sizeof(err)));
+
+    char *expanded[] = {
+        "benchmark", "--nrhs", "3", "--charges", "9", "--observations", "17",
+        "--fft-length", "1024", "--trajectories", "13", "--data-type", "i64",
+        "--density", "25", "--messages", "8", "--taps", "7", "--block-size", "8",
+        "fft", "histogram",
+    };
+    assert_true(bench_parse_args((int)(sizeof(expanded) / sizeof(expanded[0])), expanded,
+                                 &cfg, err, sizeof(err)));
+    assert_int_equal(cfg.linear_nrhs, 3U);
+    assert_int_equal(cfg.fft_length, 1024U);
+    assert_int_equal(cfg.data_type, SULFUR_MATH_I64);
+    assert_int_equal(cfg.compact_density, 25U);
+    assert_int_equal(cfg.selected_count, 2U);
 }
 
 static void test_statistics_and_overflow_checks(void **state)
@@ -105,6 +124,49 @@ static void test_statistics_and_overflow_checks(void **state)
     assert_false(bench_mul_u64(UINT64_MAX, 2U, &out));
     assert_true(bench_mul_u64(1024U, 1024U, &out));
     assert_int_equal(out, 1048576U);
+}
+
+static void test_scoring_and_comparability(void **state)
+{
+    (void)state;
+    bench_backend_result results[BENCH_BACKEND_COUNT] = {0};
+    bool enabled[BENCH_BACKEND_COUNT] = {true, true, false, false, false};
+    results[0].executed = true;
+    results[0].verify.passed = true;
+    results[0].stats.mean_s = 0.000125;
+    results[1].executed = true;
+    results[1].verify.passed = true;
+    results[1].stats.mean_s = 1.5;
+    assert_true(fabs(bench_workload_score(&results[0]) - 999.875) < 1.0e-12);
+    assert_true(fabs(bench_workload_score(&results[1]) - 1.0) < 1.0e-12);
+    assert_true(bench_common_verified(results, enabled));
+    bench_score_totals totals = {0};
+    bench_score_accumulate(&totals, &results[0]);
+    bench_score_accumulate(&totals, &results[1]);
+    assert_int_equal(totals.verified, 2U);
+    assert_int_equal(totals.floor_count, 1U);
+    assert_true(fabs(totals.score - 1000.875) < 1.0e-12);
+    assert_true(fabs(totals.total_mean_ms - 1500.125) < 1.0e-9);
+    results[1].verify.passed = false;
+    assert_false(bench_common_verified(results, enabled));
+    bench_score_accumulate(&totals, &results[1]);
+    assert_int_equal(totals.failed, 1U);
+    results[1].executed = false;
+    bench_score_accumulate(&totals, &results[1]);
+    assert_int_equal(totals.skipped, 1U);
+    enabled[2] = true;
+    assert_false(bench_common_verified(results, enabled));
+    enabled[2] = false;
+    snprintf(results[1].skip_reason, sizeof(results[1].skip_reason), "warm-up failed");
+    bench_score_accumulate(&totals, &results[1]);
+    assert_int_equal(totals.failed, 2U);
+    snprintf(results[1].skip_reason, sizeof(results[1].skip_reason), "prepare failed: allocation");
+    bench_score_accumulate(&totals, &results[1]);
+    assert_int_equal(totals.failed, 3U);
+    enabled[1] = false;
+    assert_true(bench_common_verified(results, enabled));
+    enabled[0] = false;
+    assert_false(bench_common_verified(results, enabled));
 }
 
 static void test_sorting_64bit_gpu_equivalence(void **state)
@@ -198,6 +260,9 @@ static void test_all_benchmarks_tiny_deterministic_and_json(void **state)
     assert_true(strstr(buf, "\"system\"") != NULL);
     assert_true(strstr(buf, "\"benchmarks\"") != NULL);
     assert_true(strstr(buf, "\"sort_diagnostics\"") != NULL);
+    assert_true(strstr(buf, "\"scoring_version\": 1") != NULL);
+    assert_true(strstr(buf, "\"score_summary\"") != NULL);
+    assert_true(strstr(buf, "\"common_verified_count\"") != NULL);
     free(buf);
 }
 
@@ -207,6 +272,7 @@ int main(void)
         cmocka_unit_test(test_registry_and_lookup),
         cmocka_unit_test(test_cli_parsing_and_validation),
         cmocka_unit_test(test_statistics_and_overflow_checks),
+        cmocka_unit_test(test_scoring_and_comparability),
         cmocka_unit_test(test_sorting_64bit_gpu_equivalence),
         cmocka_unit_test(test_all_benchmarks_tiny_deterministic_and_json),
     };

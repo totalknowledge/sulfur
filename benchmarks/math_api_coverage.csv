@@ -1,0 +1,471 @@
+module,function,numerical_types,accepts_math_context,direct_benchmark_sources,indirect_public_operation_coverage,test_sources,execution_paths_verified
+arithmetic,sulfur_math_abs_f32,FP32,no,benchmarks/arithmetic/scalar_bench.c,no observed direct public caller,,"native-single; Sulfur Math (1024 elements, selected operation); raw Vulkan and Sulfur Compute nonapplicable"
+arithmetic,sulfur_math_abs_f64,FP64,no,benchmarks/arithmetic/scalar_bench.c,no observed direct public caller,tests/unit/math/math_test.c,"native-single; Sulfur Math (1024 elements, selected operation); raw Vulkan and Sulfur Compute nonapplicable"
+arithmetic,sulfur_math_min_f32,FP32,no,benchmarks/arithmetic/scalar_bench.c,no observed direct public caller,,"native-single; Sulfur Math (1024 elements, selected operation); raw Vulkan and Sulfur Compute nonapplicable"
+arithmetic,sulfur_math_min_f64,FP64,no,benchmarks/arithmetic/scalar_bench.c,no observed direct public caller,,"native-single; Sulfur Math (1024 elements, selected operation); raw Vulkan and Sulfur Compute nonapplicable"
+arithmetic,sulfur_math_max_f32,FP32,no,benchmarks/arithmetic/scalar_bench.c,no observed direct public caller,,"native-single; Sulfur Math (1024 elements, selected operation); raw Vulkan and Sulfur Compute nonapplicable"
+arithmetic,sulfur_math_max_f64,FP64,no,benchmarks/arithmetic/scalar_bench.c,no observed direct public caller,,"native-single; Sulfur Math (1024 elements, selected operation); raw Vulkan and Sulfur Compute nonapplicable"
+arithmetic,sulfur_math_clamp_f32,FP32,no,benchmarks/arithmetic/scalar_bench.c,no observed direct public caller,tests/unit/math/math_test.c,"native-single; Sulfur Math (1024 elements, selected operation); raw Vulkan and Sulfur Compute nonapplicable"
+arithmetic,sulfur_math_clamp_f64,FP64,no,benchmarks/arithmetic/scalar_bench.c,no observed direct public caller,tests/unit/math/math_test.c,"native-single; Sulfur Math (1024 elements, selected operation); raw Vulkan and Sulfur Compute nonapplicable"
+arithmetic,sulfur_math_lerp_f32,FP32,no,benchmarks/arithmetic/scalar_bench.c,no observed direct public caller,,"native-single; Sulfur Math (1024 elements, selected operation); raw Vulkan and Sulfur Compute nonapplicable"
+arithmetic,sulfur_math_lerp_f64,FP64,no,benchmarks/arithmetic/scalar_bench.c,no observed direct public caller,tests/unit/math/math_test.c,"native-single; Sulfur Math (1024 elements, selected operation); raw Vulkan and Sulfur Compute nonapplicable"
+arithmetic,sulfur_math_approx_equal_f32,FP32,no,benchmarks/arithmetic/scalar_bench.c,no observed direct public caller,tests/integration/math/math_test.c;tests/unit/math/math_test.c,"native-single; Sulfur Math (1024 elements, selected operation); raw Vulkan and Sulfur Compute nonapplicable"
+arithmetic,sulfur_math_approx_equal_f64,FP64,no,benchmarks/arithmetic/scalar_bench.c,no observed direct public caller,tests/integration/math/math_test.c;tests/unit/math/math_test.c,"native-single; Sulfur Math (1024 elements, selected operation); raw Vulkan and Sulfur Compute nonapplicable"
+arithmetic,sulfur_math_deg_to_rad_f32,FP32,no,benchmarks/arithmetic/scalar_bench.c,no observed direct public caller,,"native-single; Sulfur Math (1024 elements, selected operation); raw Vulkan and Sulfur Compute nonapplicable"
+arithmetic,sulfur_math_deg_to_rad_f64,FP64,no,benchmarks/arithmetic/scalar_bench.c,no observed direct public caller,tests/unit/math/math_test.c,"native-single; Sulfur Math (1024 elements, selected operation); raw Vulkan and Sulfur Compute nonapplicable"
+arithmetic,sulfur_math_rad_to_deg_f32,FP32,no,benchmarks/arithmetic/scalar_bench.c,no observed direct public caller,,"native-single; Sulfur Math (1024 elements, selected operation); raw Vulkan and Sulfur Compute nonapplicable"
+arithmetic,sulfur_math_rad_to_deg_f64,FP64,no,benchmarks/arithmetic/scalar_bench.c,no observed direct public caller,tests/unit/math/math_test.c,"native-single; Sulfur Math (1024 elements, selected operation); raw Vulkan and Sulfur Compute nonapplicable"
+arithmetic,sulfur_math_wrap_angle_f32,FP32,no,benchmarks/arithmetic/scalar_bench.c,no observed direct public caller,,"native-single; Sulfur Math (1024 elements, selected operation); raw Vulkan and Sulfur Compute nonapplicable"
+arithmetic,sulfur_math_wrap_angle_f64,FP64,no,benchmarks/arithmetic/scalar_bench.c,no observed direct public caller,tests/unit/math/math_test.c,"native-single; Sulfur Math (1024 elements, selected operation); raw Vulkan and Sulfur Compute nonapplicable"
+arithmetic,sulfur_math_min_i32,I32,no,benchmarks/arithmetic/scalar_bench.c,no observed direct public caller,,"native-single; Sulfur Math (1024 elements, selected operation); raw Vulkan and Sulfur Compute nonapplicable"
+arithmetic,sulfur_math_max_i32,I32,no,benchmarks/arithmetic/scalar_bench.c,no observed direct public caller,,"native-single; Sulfur Math (1024 elements, selected operation); raw Vulkan and Sulfur Compute nonapplicable"
+arithmetic,sulfur_math_clamp_i32,I32,no,benchmarks/arithmetic/scalar_bench.c,no observed direct public caller,,"native-single; Sulfur Math (1024 elements, selected operation); raw Vulkan and Sulfur Compute nonapplicable"
+arithmetic,sulfur_math_abs_i32,I32,no,benchmarks/arithmetic/scalar_bench.c,no observed direct public caller,tests/unit/math/math_test.c,"native-single; Sulfur Math (1024 elements, selected operation); raw Vulkan and Sulfur Compute nonapplicable"
+arithmetic,sulfur_math_min_u32,U32,no,benchmarks/arithmetic/scalar_bench.c,no observed direct public caller,,"native-single; Sulfur Math (1024 elements, selected operation); raw Vulkan and Sulfur Compute nonapplicable"
+arithmetic,sulfur_math_max_u32,U32,no,benchmarks/arithmetic/scalar_bench.c,no observed direct public caller,,"native-single; Sulfur Math (1024 elements, selected operation); raw Vulkan and Sulfur Compute nonapplicable"
+arithmetic,sulfur_math_clamp_u32,U32,no,benchmarks/arithmetic/scalar_bench.c,no observed direct public caller,,"native-single; Sulfur Math (1024 elements, selected operation); raw Vulkan and Sulfur Compute nonapplicable"
+arithmetic,sulfur_math_min_i64,I64,no,benchmarks/arithmetic/scalar_bench.c,no observed direct public caller,,"native-single; Sulfur Math (1024 elements, selected operation); raw Vulkan and Sulfur Compute nonapplicable"
+arithmetic,sulfur_math_max_i64,I64,no,benchmarks/arithmetic/scalar_bench.c,no observed direct public caller,,"native-single; Sulfur Math (1024 elements, selected operation); raw Vulkan and Sulfur Compute nonapplicable"
+arithmetic,sulfur_math_clamp_i64,I64,no,benchmarks/arithmetic/scalar_bench.c,no observed direct public caller,,"native-single; Sulfur Math (1024 elements, selected operation); raw Vulkan and Sulfur Compute nonapplicable"
+arithmetic,sulfur_math_abs_i64,I64,no,benchmarks/arithmetic/scalar_bench.c,no observed direct public caller,tests/unit/math/math_test.c,"native-single; Sulfur Math (1024 elements, selected operation); raw Vulkan and Sulfur Compute nonapplicable"
+arithmetic,sulfur_math_min_u64,U64,no,benchmarks/arithmetic/scalar_bench.c,no observed direct public caller,,"native-single; Sulfur Math (1024 elements, selected operation); raw Vulkan and Sulfur Compute nonapplicable"
+arithmetic,sulfur_math_max_u64,U64,no,benchmarks/arithmetic/scalar_bench.c,no observed direct public caller,,"native-single; Sulfur Math (1024 elements, selected operation); raw Vulkan and Sulfur Compute nonapplicable"
+arithmetic,sulfur_math_clamp_u64,U64,no,benchmarks/arithmetic/scalar_bench.c,no observed direct public caller,,"native-single; Sulfur Math (1024 elements, selected operation); raw Vulkan and Sulfur Compute nonapplicable"
+arithmetic,sulfur_array_add_f32,FP32,yes,benchmarks/arithmetic/array_bench.c,no observed direct public caller,tests/integration/math/math_test.c,"native-single; native-multi; raw Vulkan; Sulfur Compute; Sulfur Math (256 elements, selected operation)"
+arithmetic,sulfur_array_add_f64,FP64,yes,benchmarks/arithmetic/array_bench.c,no observed direct public caller,tests/unit/math/math_test.c,"native-single; native-multi; raw Vulkan; Sulfur Compute; Sulfur Math (256 elements, selected operation)"
+arithmetic,sulfur_array_sub_f32,FP32,yes,benchmarks/arithmetic/array_bench.c,no observed direct public caller,,"native-single; native-multi; raw Vulkan; Sulfur Compute; Sulfur Math (256 elements, selected operation)"
+arithmetic,sulfur_array_sub_f64,FP64,yes,benchmarks/arithmetic/array_bench.c,no observed direct public caller,,"native-single; native-multi; raw Vulkan; Sulfur Compute; Sulfur Math (256 elements, selected operation)"
+arithmetic,sulfur_array_mul_f32,FP32,yes,benchmarks/arithmetic/array_bench.c,no observed direct public caller,,"native-single; native-multi; raw Vulkan; Sulfur Compute; Sulfur Math (256 elements, selected operation)"
+arithmetic,sulfur_array_mul_f64,FP64,yes,benchmarks/arithmetic/array_bench.c,no observed direct public caller,,"native-single; native-multi; raw Vulkan; Sulfur Compute; Sulfur Math (256 elements, selected operation)"
+arithmetic,sulfur_array_div_f32,FP32,yes,benchmarks/arithmetic/array_bench.c,no observed direct public caller,,"native-single; native-multi; raw Vulkan; Sulfur Compute; Sulfur Math (256 elements, selected operation)"
+arithmetic,sulfur_array_div_f64,FP64,yes,benchmarks/arithmetic/array_bench.c,no observed direct public caller,,"native-single; native-multi; raw Vulkan; Sulfur Compute; Sulfur Math (256 elements, selected operation)"
+arithmetic,sulfur_array_neg_f32,FP32,yes,benchmarks/arithmetic/array_bench.c,no observed direct public caller,,"native-single; native-multi; raw Vulkan; Sulfur Compute; Sulfur Math (256 elements, selected operation)"
+arithmetic,sulfur_array_neg_f64,FP64,yes,benchmarks/arithmetic/array_bench.c,no observed direct public caller,,"native-single; native-multi; raw Vulkan; Sulfur Compute; Sulfur Math (256 elements, selected operation)"
+arithmetic,sulfur_array_abs_f32,FP32,yes,benchmarks/arithmetic/array_bench.c,no observed direct public caller,,"native-single; native-multi; raw Vulkan; Sulfur Compute; Sulfur Math (256 elements, selected operation)"
+arithmetic,sulfur_array_abs_f64,FP64,yes,benchmarks/arithmetic/array_bench.c,no observed direct public caller,tests/unit/math/math_test.c,"native-single; native-multi; raw Vulkan; Sulfur Compute; Sulfur Math (256 elements, selected operation)"
+arithmetic,sulfur_array_min_f32,FP32,yes,benchmarks/arithmetic/array_bench.c,no observed direct public caller,,"native-single; native-multi; raw Vulkan; Sulfur Compute; Sulfur Math (256 elements, selected operation)"
+arithmetic,sulfur_array_min_f64,FP64,yes,benchmarks/arithmetic/array_bench.c,no observed direct public caller,,"native-single; native-multi; raw Vulkan; Sulfur Compute; Sulfur Math (256 elements, selected operation)"
+arithmetic,sulfur_array_max_f32,FP32,yes,benchmarks/arithmetic/array_bench.c,no observed direct public caller,,"native-single; native-multi; raw Vulkan; Sulfur Compute; Sulfur Math (256 elements, selected operation)"
+arithmetic,sulfur_array_max_f64,FP64,yes,benchmarks/arithmetic/array_bench.c,no observed direct public caller,,"native-single; native-multi; raw Vulkan; Sulfur Compute; Sulfur Math (256 elements, selected operation)"
+arithmetic,sulfur_array_scale_f32,FP32,yes,benchmarks/arithmetic/array_bench.c,no observed direct public caller,tests/integration/math/math_test.c;tests/unit/math/math_test.c,"native-single; native-multi; raw Vulkan; Sulfur Compute; Sulfur Math (256 elements, selected operation)"
+arithmetic,sulfur_array_scale_f64,FP64,yes,benchmarks/arithmetic/array_bench.c,no observed direct public caller,,"native-single; native-multi; raw Vulkan; Sulfur Compute; Sulfur Math (256 elements, selected operation)"
+arithmetic,sulfur_array_add_scalar_f32,FP32,yes,benchmarks/arithmetic/array_bench.c,no observed direct public caller,,"native-single; native-multi; raw Vulkan; Sulfur Compute; Sulfur Math (256 elements, selected operation)"
+arithmetic,sulfur_array_add_scalar_f64,FP64,yes,benchmarks/arithmetic/array_bench.c,no observed direct public caller,,"native-single; native-multi; raw Vulkan; Sulfur Compute; Sulfur Math (256 elements, selected operation)"
+arithmetic,sulfur_array_scalar_div_f32,FP32,yes,benchmarks/arithmetic/array_bench.c,no observed direct public caller,,"native-single; native-multi; raw Vulkan; Sulfur Compute; Sulfur Math (256 elements, selected operation)"
+arithmetic,sulfur_array_scalar_div_f64,FP64,yes,benchmarks/arithmetic/array_bench.c,no observed direct public caller,,"native-single; native-multi; raw Vulkan; Sulfur Compute; Sulfur Math (256 elements, selected operation)"
+arithmetic,sulfur_array_clamp_f32,FP32,yes,benchmarks/arithmetic/array_bench.c,no observed direct public caller,,"native-single; native-multi; raw Vulkan; Sulfur Compute; Sulfur Math (256 elements, selected operation)"
+arithmetic,sulfur_array_clamp_f64,FP64,yes,benchmarks/arithmetic/array_bench.c,no observed direct public caller,tests/unit/math/math_test.c,"native-single; native-multi; raw Vulkan; Sulfur Compute; Sulfur Math (256 elements, selected operation)"
+arithmetic,sulfur_array_lerp_f32,FP32,yes,benchmarks/arithmetic/array_bench.c,no observed direct public caller,,"native-single; native-multi; raw Vulkan; Sulfur Compute; Sulfur Math (256 elements, selected operation)"
+arithmetic,sulfur_array_lerp_f64,FP64,yes,benchmarks/arithmetic/array_bench.c,no observed direct public caller,tests/integration/math/math_test.c,"native-single; native-multi; raw Vulkan; Sulfur Compute; Sulfur Math (256 elements, selected operation)"
+arithmetic,sulfur_array_add_i32,I32,yes,benchmarks/arithmetic/array_bench.c,no observed direct public caller,tests/unit/math/math_test.c,"native-single; native-multi; raw Vulkan; Sulfur Compute; Sulfur Math (256 elements, selected operation)"
+arithmetic,sulfur_array_sub_i32,I32,yes,benchmarks/arithmetic/array_bench.c,no observed direct public caller,,"native-single; native-multi; raw Vulkan; Sulfur Compute; Sulfur Math (256 elements, selected operation)"
+arithmetic,sulfur_array_mul_i32,I32,yes,benchmarks/arithmetic/array_bench.c,no observed direct public caller,,"native-single; native-multi; raw Vulkan; Sulfur Compute; Sulfur Math (256 elements, selected operation)"
+arithmetic,sulfur_array_div_i32,I32,yes,benchmarks/arithmetic/array_bench.c,no observed direct public caller,tests/unit/math/math_test.c,"native-single; native-multi; raw Vulkan; Sulfur Compute; Sulfur Math (256 elements, selected operation)"
+arithmetic,sulfur_array_add_u32,U32,yes,benchmarks/arithmetic/array_bench.c,no observed direct public caller,tests/unit/math/math_test.c,"native-single; native-multi; raw Vulkan; Sulfur Compute; Sulfur Math (256 elements, selected operation)"
+arithmetic,sulfur_array_sub_u32,U32,yes,benchmarks/arithmetic/array_bench.c,no observed direct public caller,,"native-single; native-multi; raw Vulkan; Sulfur Compute; Sulfur Math (256 elements, selected operation)"
+arithmetic,sulfur_array_mul_u32,U32,yes,benchmarks/arithmetic/array_bench.c,no observed direct public caller,,"native-single; native-multi; raw Vulkan; Sulfur Compute; Sulfur Math (256 elements, selected operation)"
+arithmetic,sulfur_array_div_u32,U32,yes,benchmarks/arithmetic/array_bench.c,no observed direct public caller,tests/unit/math/math_test.c,"native-single; native-multi; raw Vulkan; Sulfur Compute; Sulfur Math (256 elements, selected operation)"
+arithmetic,sulfur_array_add_i64,I64,yes,benchmarks/arithmetic/array_bench.c,no observed direct public caller,tests/unit/math/math_test.c,"native-single; native-multi; raw Vulkan; Sulfur Compute; Sulfur Math (256 elements, selected operation)"
+arithmetic,sulfur_array_sub_i64,I64,yes,benchmarks/arithmetic/array_bench.c,no observed direct public caller,,"native-single; native-multi; raw Vulkan; Sulfur Compute; Sulfur Math (256 elements, selected operation)"
+arithmetic,sulfur_array_mul_i64,I64,yes,benchmarks/arithmetic/array_bench.c,no observed direct public caller,,"native-single; native-multi; raw Vulkan; Sulfur Compute; Sulfur Math (256 elements, selected operation)"
+arithmetic,sulfur_array_div_i64,I64,yes,benchmarks/arithmetic/array_bench.c,no observed direct public caller,tests/unit/math/math_test.c,"native-single; native-multi; raw Vulkan; Sulfur Compute; Sulfur Math (256 elements, selected operation)"
+arithmetic,sulfur_array_add_u64,U64,yes,benchmarks/arithmetic/array_bench.c,no observed direct public caller,,"native-single; native-multi; raw Vulkan; Sulfur Compute; Sulfur Math (256 elements, selected operation)"
+arithmetic,sulfur_array_sub_u64,U64,yes,benchmarks/arithmetic/array_bench.c,no observed direct public caller,tests/unit/math/math_test.c,"native-single; native-multi; raw Vulkan; Sulfur Compute; Sulfur Math (256 elements, selected operation)"
+arithmetic,sulfur_array_mul_u64,U64,yes,benchmarks/arithmetic/array_bench.c,no observed direct public caller,,"native-single; native-multi; raw Vulkan; Sulfur Compute; Sulfur Math (256 elements, selected operation)"
+arithmetic,sulfur_array_div_u64,U64,yes,benchmarks/arithmetic/array_bench.c,no observed direct public caller,,"native-single; native-multi; raw Vulkan; Sulfur Compute; Sulfur Math (256 elements, selected operation)"
+compaction,sulfur_compact_i32,I32,yes,benchmarks/sorting/compaction_bench.c,no observed direct public caller,,not yet verified
+compaction,sulfur_compact_u32,U32,yes,benchmarks/sorting/compaction_bench.c,no observed direct public caller,,not yet verified
+compaction,sulfur_compact_i64,I64,yes,benchmarks/sorting/compaction_bench.c,no observed direct public caller,,not yet verified
+compaction,sulfur_compact_u64,U64,yes,benchmarks/sorting/compaction_bench.c,no observed direct public caller,,not yet verified
+compaction,sulfur_compact_f32,FP32,yes,benchmarks/sorting/compaction_bench.c,no observed direct public caller,,not yet verified
+compaction,sulfur_compact_f64,FP64,yes,benchmarks/sorting/compaction_bench.c,no observed direct public caller,,not yet verified
+convolution,sulfur_gaussian_kernel_f32,FP32,no,benchmarks/convolution/convolution_bench.c,no observed direct public caller,,not yet verified
+convolution,sulfur_gaussian_kernel_f64,FP64,no,benchmarks/convolution/convolution_bench.c,sulfur_gaussian_kernel_f32,,not yet verified
+convolution,sulfur_convolve_gaussian_2d_f32,FP32,yes,benchmarks/convolution/convolution_bench.c,no observed direct public caller,tests/integration/math/math_test.c;tests/unit/math/math_test.c,not yet verified
+convolution,sulfur_convolve_gaussian_2d_f64,FP64,yes,benchmarks/convolution/convolution_bench.c,no observed direct public caller,tests/integration/math/math_test.c;tests/unit/math/math_test.c,not yet verified
+convolution,sulfur_fir_lowpass_f32,FP32,no,benchmarks/convolution/fir_bench.c,no observed direct public caller,,not yet verified
+convolution,sulfur_fir_lowpass_f64,FP64,no,benchmarks/convolution/fir_bench.c,sulfur_fir_highpass_f64;sulfur_fir_lowpass_f32,,not yet verified
+convolution,sulfur_fir_highpass_f32,FP32,no,benchmarks/convolution/fir_bench.c,no observed direct public caller,,not yet verified
+convolution,sulfur_fir_highpass_f64,FP64,no,benchmarks/convolution/fir_bench.c,sulfur_fir_highpass_f32,,not yet verified
+convolution,sulfur_fir_filter_f32,FP32,yes,benchmarks/convolution/fir_bench.c,no observed direct public caller,,not yet verified
+convolution,sulfur_fir_filter_f64,FP64,yes,benchmarks/convolution/fir_bench.c,no observed direct public caller,,not yet verified
+convolution,sulfur_dct2d_block_f32,FP32,yes,benchmarks/convolution/dct_bench.c,no observed direct public caller,,not yet verified
+convolution,sulfur_dct2d_block_f64,FP64,yes,benchmarks/convolution/dct_bench.c,no observed direct public caller,,not yet verified
+fft,sulfur_fft_1d_f32,FP32,yes,benchmarks/integration/fft_bench.c,no observed direct public caller,,not yet verified
+fft,sulfur_fft_1d_f64,FP64,yes,benchmarks/integration/fft_bench.c,no observed direct public caller,,not yet verified
+fractal,sulfur_mandelbrot_f32,FP32,yes,benchmarks/integration/mandelbrot_bench.c,no observed direct public caller,tests/integration/math/math_test.c;tests/unit/math/math_test.c,not yet verified
+fractal,sulfur_mandelbrot_f64,FP64,yes,benchmarks/integration/mandelbrot_bench.c,no observed direct public caller,tests/integration/math/math_test.c;tests/unit/math/math_test.c,not yet verified
+geometry,sulfur_nearest_neighbors_f32,FP32,yes,benchmarks/intersection/nearest_bench.c,no observed direct public caller,tests/integration/math/math_test.c;tests/unit/math/math_test.c,not yet verified
+geometry,sulfur_nearest_neighbors_f64,FP64,yes,benchmarks/intersection/nearest_bench.c,no observed direct public caller,tests/integration/math/math_test.c;tests/unit/math/math_test.c,not yet verified
+geometry,sulfur_ray_intersect_sphere_f32,FP32,no,,no observed direct public caller,tests/unit/math/math_test.c,not yet verified
+geometry,sulfur_ray_intersect_sphere_f64,FP64,no,,no observed direct public caller,tests/unit/math/math_test.c,not yet verified
+geometry,sulfur_ray_intersect_spheres_f32,FP32,yes,benchmarks/intersection/ray_sphere_bench.c,no observed direct public caller,tests/integration/math/math_test.c,not yet verified
+geometry,sulfur_ray_intersect_spheres_f64,FP64,yes,benchmarks/intersection/ray_sphere_bench.c,no observed direct public caller,tests/integration/math/math_test.c;tests/unit/math/math_test.c,not yet verified
+geometry,sulfur_ray_intersect_triangle_f32,FP32,no,benchmarks/intersection/intersection_bench.c,no observed direct public caller,,not yet verified
+geometry,sulfur_ray_intersect_triangle_f64,FP64,no,benchmarks/intersection/intersection_bench.c,no observed direct public caller,,not yet verified
+geometry,sulfur_ray_intersect_triangles_f32,FP32,yes,benchmarks/intersection/intersection_bench.c,no observed direct public caller,tests/integration/math/math_test.c,not yet verified
+geometry,sulfur_ray_intersect_triangles_f64,FP64,yes,benchmarks/intersection/intersection_bench.c,no observed direct public caller,tests/integration/math/math_test.c;tests/unit/math/math_test.c,not yet verified
+geometry,sulfur_aabb_detect_collisions_f32,FP32,yes,benchmarks/intersection/collision_bench.c,no observed direct public caller,,not yet verified
+geometry,sulfur_aabb_detect_collisions_f64,FP64,yes,benchmarks/intersection/collision_bench.c,no observed direct public caller,,not yet verified
+geometry,sulfur_sdf_eval_point_f32,FP32,no,benchmarks/intersection/distance_field_bench.c,no observed direct public caller,,not yet verified
+geometry,sulfur_sdf_eval_point_f64,FP64,no,benchmarks/intersection/distance_field_bench.c,no observed direct public caller,,not yet verified
+geometry,sulfur_sdf_grid_f32,FP32,yes,benchmarks/intersection/distance_field_bench.c,no observed direct public caller,,not yet verified
+geometry,sulfur_sdf_grid_f64,FP64,yes,benchmarks/intersection/distance_field_bench.c,no observed direct public caller,,not yet verified
+hash,sulfur_sha256_single,signature dependent,no,benchmarks/sorting/sha256_bench.c,no observed direct public caller,,not yet verified
+hash,sulfur_sha256_batch_fixed,signature dependent,yes,benchmarks/sorting/sha256_bench.c,no observed direct public caller,,not yet verified
+hash,sulfur_sha256_batch_variable,signature dependent,yes,benchmarks/sorting/sha256_bench.c,no observed direct public caller,,not yet verified
+matrix,sulfur_mat2f_identity,signature dependent,no,,no observed direct public caller,,not yet verified
+matrix,sulfur_mat2f_add,signature dependent,no,,no observed direct public caller,,not yet verified
+matrix,sulfur_mat2f_sub,signature dependent,no,,no observed direct public caller,,not yet verified
+matrix,sulfur_mat2f_scale,signature dependent,no,,no observed direct public caller,,not yet verified
+matrix,sulfur_mat2f_component_mul,signature dependent,no,,no observed direct public caller,,not yet verified
+matrix,sulfur_mat2f_transpose,signature dependent,no,,no observed direct public caller,,not yet verified
+matrix,sulfur_mat2f_mul_vec,signature dependent,no,,no observed direct public caller,,not yet verified
+matrix,sulfur_mat2f_mul,signature dependent,no,,no observed direct public caller,,not yet verified
+matrix,sulfur_mat2f_determinant,signature dependent,no,,no observed direct public caller,,not yet verified
+matrix,sulfur_mat2f_trace,signature dependent,no,,no observed direct public caller,,not yet verified
+matrix,sulfur_mat2f_inverse,signature dependent,no,,no observed direct public caller,,not yet verified
+matrix,sulfur_mat2f_approx_equal,signature dependent,no,,no observed direct public caller,,not yet verified
+matrix,sulfur_mat2d_identity,signature dependent,no,,no observed direct public caller,,not yet verified
+matrix,sulfur_mat2d_add,signature dependent,no,,no observed direct public caller,,not yet verified
+matrix,sulfur_mat2d_sub,signature dependent,no,,no observed direct public caller,,not yet verified
+matrix,sulfur_mat2d_scale,signature dependent,no,,no observed direct public caller,,not yet verified
+matrix,sulfur_mat2d_component_mul,signature dependent,no,,no observed direct public caller,,not yet verified
+matrix,sulfur_mat2d_transpose,signature dependent,no,,no observed direct public caller,,not yet verified
+matrix,sulfur_mat2d_mul_vec,signature dependent,no,,no observed direct public caller,,not yet verified
+matrix,sulfur_mat2d_mul,signature dependent,no,,no observed direct public caller,,not yet verified
+matrix,sulfur_mat2d_determinant,signature dependent,no,,no observed direct public caller,,not yet verified
+matrix,sulfur_mat2d_trace,signature dependent,no,,no observed direct public caller,,not yet verified
+matrix,sulfur_mat2d_inverse,signature dependent,no,,no observed direct public caller,,not yet verified
+matrix,sulfur_mat2d_approx_equal,signature dependent,no,,no observed direct public caller,,not yet verified
+matrix,sulfur_mat3f_identity,signature dependent,no,,no observed direct public caller,,not yet verified
+matrix,sulfur_mat3f_add,signature dependent,no,,no observed direct public caller,,not yet verified
+matrix,sulfur_mat3f_sub,signature dependent,no,,no observed direct public caller,,not yet verified
+matrix,sulfur_mat3f_scale,signature dependent,no,,no observed direct public caller,,not yet verified
+matrix,sulfur_mat3f_component_mul,signature dependent,no,,no observed direct public caller,,not yet verified
+matrix,sulfur_mat3f_transpose,signature dependent,no,,no observed direct public caller,,not yet verified
+matrix,sulfur_mat3f_mul_vec,signature dependent,no,,no observed direct public caller,,not yet verified
+matrix,sulfur_mat3f_mul,signature dependent,no,,no observed direct public caller,,not yet verified
+matrix,sulfur_mat3f_determinant,signature dependent,no,,no observed direct public caller,,not yet verified
+matrix,sulfur_mat3f_trace,signature dependent,no,,no observed direct public caller,,not yet verified
+matrix,sulfur_mat3f_inverse,signature dependent,no,,no observed direct public caller,,not yet verified
+matrix,sulfur_mat3f_approx_equal,signature dependent,no,,no observed direct public caller,,not yet verified
+matrix,sulfur_mat3d_identity,signature dependent,no,,no observed direct public caller,tests/unit/math/math_test.c,not yet verified
+matrix,sulfur_mat3d_add,signature dependent,no,,no observed direct public caller,,not yet verified
+matrix,sulfur_mat3d_sub,signature dependent,no,,no observed direct public caller,,not yet verified
+matrix,sulfur_mat3d_scale,signature dependent,no,,no observed direct public caller,,not yet verified
+matrix,sulfur_mat3d_component_mul,signature dependent,no,,no observed direct public caller,,not yet verified
+matrix,sulfur_mat3d_transpose,signature dependent,no,,no observed direct public caller,tests/unit/math/math_test.c,not yet verified
+matrix,sulfur_mat3d_mul_vec,signature dependent,no,,no observed direct public caller,tests/unit/math/math_test.c,not yet verified
+matrix,sulfur_mat3d_mul,signature dependent,no,,no observed direct public caller,tests/unit/math/math_test.c,not yet verified
+matrix,sulfur_mat3d_determinant,signature dependent,no,,no observed direct public caller,tests/unit/math/math_test.c,not yet verified
+matrix,sulfur_mat3d_trace,signature dependent,no,,no observed direct public caller,tests/unit/math/math_test.c,not yet verified
+matrix,sulfur_mat3d_inverse,signature dependent,no,,no observed direct public caller,tests/unit/math/math_test.c,not yet verified
+matrix,sulfur_mat3d_approx_equal,signature dependent,no,,no observed direct public caller,tests/unit/math/math_test.c,not yet verified
+matrix,sulfur_mat4f_identity,signature dependent,no,,no observed direct public caller,,not yet verified
+matrix,sulfur_mat4f_add,signature dependent,no,,no observed direct public caller,,not yet verified
+matrix,sulfur_mat4f_sub,signature dependent,no,,no observed direct public caller,,not yet verified
+matrix,sulfur_mat4f_scale,signature dependent,no,,no observed direct public caller,,not yet verified
+matrix,sulfur_mat4f_component_mul,signature dependent,no,,no observed direct public caller,,not yet verified
+matrix,sulfur_mat4f_transpose,signature dependent,no,,no observed direct public caller,,not yet verified
+matrix,sulfur_mat4f_mul_vec,signature dependent,no,,no observed direct public caller,,not yet verified
+matrix,sulfur_mat4f_mul,signature dependent,no,,no observed direct public caller,,not yet verified
+matrix,sulfur_mat4f_determinant,signature dependent,no,,no observed direct public caller,,not yet verified
+matrix,sulfur_mat4f_trace,signature dependent,no,,no observed direct public caller,,not yet verified
+matrix,sulfur_mat4f_inverse,signature dependent,no,,no observed direct public caller,,not yet verified
+matrix,sulfur_mat4f_approx_equal,signature dependent,no,,no observed direct public caller,,not yet verified
+matrix,sulfur_mat4d_identity,signature dependent,no,,no observed direct public caller,,not yet verified
+matrix,sulfur_mat4d_add,signature dependent,no,,no observed direct public caller,,not yet verified
+matrix,sulfur_mat4d_sub,signature dependent,no,,no observed direct public caller,,not yet verified
+matrix,sulfur_mat4d_scale,signature dependent,no,,no observed direct public caller,,not yet verified
+matrix,sulfur_mat4d_component_mul,signature dependent,no,,no observed direct public caller,,not yet verified
+matrix,sulfur_mat4d_transpose,signature dependent,no,,no observed direct public caller,,not yet verified
+matrix,sulfur_mat4d_mul_vec,signature dependent,no,,no observed direct public caller,,not yet verified
+matrix,sulfur_mat4d_mul,signature dependent,no,,no observed direct public caller,,not yet verified
+matrix,sulfur_mat4d_determinant,signature dependent,no,,no observed direct public caller,,not yet verified
+matrix,sulfur_mat4d_trace,signature dependent,no,,no observed direct public caller,,not yet verified
+matrix,sulfur_mat4d_inverse,signature dependent,no,,no observed direct public caller,,not yet verified
+matrix,sulfur_mat4d_approx_equal,signature dependent,no,,no observed direct public caller,,not yet verified
+matrix,sulfur_matrix_create,runtime type,no,,no observed direct public caller,tests/integration/math/math_test.c;tests/unit/math/math_test.c,not yet verified
+matrix,sulfur_matrix_view,runtime type,no,,no observed direct public caller,,not yet verified
+matrix,sulfur_matrix_destroy,signature dependent,no,,no observed direct public caller,tests/integration/math/math_test.c;tests/unit/math/math_test.c,not yet verified
+matrix,sulfur_matrix_set_identity,signature dependent,no,,no observed direct public caller,tests/unit/math/math_test.c,not yet verified
+matrix,sulfur_matrix_add,signature dependent,yes,,no observed direct public caller,,not yet verified
+matrix,sulfur_matrix_sub,signature dependent,yes,,no observed direct public caller,,not yet verified
+matrix,sulfur_matrix_scale,signature dependent,yes,,no observed direct public caller,,not yet verified
+matrix,sulfur_matrix_component_mul,signature dependent,yes,,no observed direct public caller,,not yet verified
+matrix,sulfur_matrix_transpose,signature dependent,no,,no observed direct public caller,,not yet verified
+matrix,sulfur_matrix_mul_vec,signature dependent,no,,no observed direct public caller,,not yet verified
+matrix,sulfur_matrix_multiply,signature dependent,yes,benchmarks/matrix/matrix_bench.c,no observed direct public caller,tests/integration/math/math_test.c;tests/unit/math/math_test.c,not yet verified
+matrix,sulfur_matrix_determinant,signature dependent,no,,no observed direct public caller,tests/unit/math/math_test.c,not yet verified
+matrix,sulfur_matrix_trace,signature dependent,no,,no observed direct public caller,,not yet verified
+matrix,sulfur_matrix_inverse,signature dependent,no,,no observed direct public caller,tests/unit/math/math_test.c,not yet verified
+matrix,sulfur_matrix_approx_equal,signature dependent,no,,no observed direct public caller,tests/integration/math/math_test.c;tests/unit/math/math_test.c,not yet verified
+matrix,sulfur_mat3f_batch_mul,signature dependent,yes,,no observed direct public caller,,not yet verified
+matrix,sulfur_mat3d_batch_mul,signature dependent,yes,,no observed direct public caller,,not yet verified
+matrix,sulfur_mat4f_batch_mul,signature dependent,yes,,no observed direct public caller,,not yet verified
+matrix,sulfur_mat4d_batch_mul,signature dependent,yes,,no observed direct public caller,,not yet verified
+matrix,sulfur_matrix_lu_factor,signature dependent,yes,,no observed direct public caller,,not yet verified
+matrix,sulfur_matrix_lu_solve,signature dependent,yes,,no observed direct public caller,,not yet verified
+matrix,sulfur_matrix_solve,signature dependent,yes,benchmarks/matrix/linear_solve_bench.c,no observed direct public caller,,not yet verified
+matrix,sulfur_matrix_cholesky,signature dependent,yes,benchmarks/matrix/cholesky_bench.c,no observed direct public caller,,not yet verified
+ode,sulfur_ode_rk4_f32,FP32,yes,benchmarks/integration/runge_kutta_bench.c,no observed direct public caller,,not yet verified
+ode,sulfur_ode_rk4_f64,FP64,yes,benchmarks/integration/runge_kutta_bench.c,no observed direct public caller,,not yet verified
+physics,sulfur_nbody_step_f32,FP32,yes,benchmarks/gravity/gravity_bench.c,no observed direct public caller,tests/integration/math/math_test.c,not yet verified
+physics,sulfur_nbody_step_f64,FP64,yes,benchmarks/gravity/gravity_bench.c,no observed direct public caller,tests/unit/math/math_test.c,not yet verified
+physics,sulfur_electrostatic_field_f32,FP32,yes,benchmarks/gravity/electrostatic_bench.c,no observed direct public caller,,not yet verified
+physics,sulfur_electrostatic_field_f64,FP64,yes,benchmarks/gravity/electrostatic_bench.c,no observed direct public caller,,not yet verified
+physics,sulfur_heat_diffusion_2d_f32,FP32,yes,benchmarks/gravity/heat_diffusion_bench.c,no observed direct public caller,,not yet verified
+physics,sulfur_heat_diffusion_2d_f64,FP64,yes,benchmarks/gravity/heat_diffusion_bench.c,no observed direct public caller,,not yet verified
+quaternion,sulfur_quatf_make,signature dependent,no,,no observed direct public caller,,not yet verified
+quaternion,sulfur_quatf_identity,signature dependent,no,,no observed direct public caller,,not yet verified
+quaternion,sulfur_quatf_add,signature dependent,no,,no observed direct public caller,,not yet verified
+quaternion,sulfur_quatf_sub,signature dependent,no,,no observed direct public caller,,not yet verified
+quaternion,sulfur_quatf_scale,signature dependent,no,,no observed direct public caller,,not yet verified
+quaternion,sulfur_quatf_mul,signature dependent,no,,no observed direct public caller,,not yet verified
+quaternion,sulfur_quatf_length_sq,signature dependent,no,,no observed direct public caller,,not yet verified
+quaternion,sulfur_quatf_length,signature dependent,no,,no observed direct public caller,,not yet verified
+quaternion,sulfur_quatf_normalize,signature dependent,no,,no observed direct public caller,,not yet verified
+quaternion,sulfur_quatf_conjugate,signature dependent,no,,no observed direct public caller,,not yet verified
+quaternion,sulfur_quatf_inverse,signature dependent,no,,no observed direct public caller,,not yet verified
+quaternion,sulfur_quatf_dot,signature dependent,no,,no observed direct public caller,,not yet verified
+quaternion,sulfur_quatf_from_axis_angle,signature dependent,no,,no observed direct public caller,tests/integration/math/math_test.c,not yet verified
+quaternion,sulfur_quatf_to_axis_angle,signature dependent,no,,no observed direct public caller,,not yet verified
+quaternion,sulfur_quatf_to_mat3,signature dependent,no,,no observed direct public caller,,not yet verified
+quaternion,sulfur_quatf_to_mat4,signature dependent,no,,no observed direct public caller,,not yet verified
+quaternion,sulfur_quatf_from_mat3,signature dependent,no,,no observed direct public caller,,not yet verified
+quaternion,sulfur_quatf_rotate_vec3,signature dependent,no,,no observed direct public caller,tests/integration/math/math_test.c,not yet verified
+quaternion,sulfur_quatf_nlerp,signature dependent,no,,no observed direct public caller,,not yet verified
+quaternion,sulfur_quatf_slerp,signature dependent,no,,no observed direct public caller,,not yet verified
+quaternion,sulfur_quatf_approx_equal,signature dependent,no,,no observed direct public caller,,not yet verified
+quaternion,sulfur_quatd_make,signature dependent,no,,no observed direct public caller,tests/unit/math/math_test.c,not yet verified
+quaternion,sulfur_quatd_identity,signature dependent,no,,no observed direct public caller,,not yet verified
+quaternion,sulfur_quatd_add,signature dependent,no,,no observed direct public caller,,not yet verified
+quaternion,sulfur_quatd_sub,signature dependent,no,,no observed direct public caller,,not yet verified
+quaternion,sulfur_quatd_scale,signature dependent,no,,no observed direct public caller,tests/unit/math/math_test.c,not yet verified
+quaternion,sulfur_quatd_mul,signature dependent,no,,no observed direct public caller,,not yet verified
+quaternion,sulfur_quatd_length_sq,signature dependent,no,,no observed direct public caller,,not yet verified
+quaternion,sulfur_quatd_length,signature dependent,no,,no observed direct public caller,,not yet verified
+quaternion,sulfur_quatd_normalize,signature dependent,no,,no observed direct public caller,,not yet verified
+quaternion,sulfur_quatd_conjugate,signature dependent,no,,no observed direct public caller,,not yet verified
+quaternion,sulfur_quatd_inverse,signature dependent,no,,no observed direct public caller,,not yet verified
+quaternion,sulfur_quatd_dot,signature dependent,no,,no observed direct public caller,,not yet verified
+quaternion,sulfur_quatd_from_axis_angle,signature dependent,no,,no observed direct public caller,tests/unit/math/math_test.c,not yet verified
+quaternion,sulfur_quatd_to_axis_angle,signature dependent,no,,no observed direct public caller,,not yet verified
+quaternion,sulfur_quatd_to_mat3,signature dependent,no,,no observed direct public caller,tests/unit/math/math_test.c,not yet verified
+quaternion,sulfur_quatd_to_mat4,signature dependent,no,,no observed direct public caller,,not yet verified
+quaternion,sulfur_quatd_from_mat3,signature dependent,no,,no observed direct public caller,,not yet verified
+quaternion,sulfur_quatd_rotate_vec3,signature dependent,no,,no observed direct public caller,tests/unit/math/math_test.c,not yet verified
+quaternion,sulfur_quatd_nlerp,signature dependent,no,,no observed direct public caller,,not yet verified
+quaternion,sulfur_quatd_slerp,signature dependent,no,,no observed direct public caller,tests/unit/math/math_test.c,not yet verified
+quaternion,sulfur_quatd_approx_equal,signature dependent,no,,no observed direct public caller,,not yet verified
+quaternion,sulfur_quatf_batch_mul,signature dependent,yes,,no observed direct public caller,,not yet verified
+quaternion,sulfur_quatd_batch_mul,signature dependent,yes,,no observed direct public caller,,not yet verified
+quaternion,sulfur_quatf_batch_rotate_vec3,signature dependent,yes,,no observed direct public caller,tests/integration/math/math_test.c,not yet verified
+quaternion,sulfur_quatd_batch_rotate_vec3,signature dependent,yes,,no observed direct public caller,,not yet verified
+reduction,sulfur_reduce_sum_f32,FP32,yes,benchmarks/reduction/reduction_bench.c,no observed direct public caller,,not yet verified
+reduction,sulfur_reduce_sum_f64,FP64,yes,benchmarks/reduction/reduction_bench.c,no observed direct public caller,tests/integration/math/math_test.c;tests/unit/math/math_test.c,not yet verified
+reduction,sulfur_reduce_product_f32,FP32,yes,benchmarks/reduction/reduction_bench.c,no observed direct public caller,,"native-single; native-multi; raw Vulkan; Sulfur Compute; Sulfur Math (4096 elements, selected operation)"
+reduction,sulfur_reduce_product_f64,FP64,yes,benchmarks/reduction/reduction_bench.c,no observed direct public caller,tests/unit/math/math_test.c,"native-single; native-multi; raw Vulkan; Sulfur Compute; Sulfur Math (4096 elements, selected operation)"
+reduction,sulfur_reduce_min_f32,FP32,yes,benchmarks/reduction/reduction_bench.c,no observed direct public caller,,not yet verified
+reduction,sulfur_reduce_min_f64,FP64,yes,benchmarks/reduction/reduction_bench.c,no observed direct public caller,tests/integration/math/math_test.c;tests/unit/math/math_test.c,not yet verified
+reduction,sulfur_reduce_max_f32,FP32,yes,benchmarks/reduction/reduction_bench.c,no observed direct public caller,,not yet verified
+reduction,sulfur_reduce_max_f64,FP64,yes,benchmarks/reduction/reduction_bench.c,no observed direct public caller,tests/integration/math/math_test.c;tests/unit/math/math_test.c,not yet verified
+reduction,sulfur_reduce_mean_f32,FP32,yes,benchmarks/reduction/reduction_bench.c,no observed direct public caller,,"native-single; native-multi; raw Vulkan; Sulfur Compute; Sulfur Math (4096 elements, selected operation)"
+reduction,sulfur_reduce_mean_f64,FP64,yes,benchmarks/reduction/reduction_bench.c,no observed direct public caller,tests/unit/math/math_test.c,"native-single; native-multi; raw Vulkan; Sulfur Compute; Sulfur Math (4096 elements, selected operation)"
+reduction,sulfur_reduce_dot_f32,FP32,yes,benchmarks/reduction/reduction_bench.c,no observed direct public caller,,not yet verified
+reduction,sulfur_reduce_dot_f64,FP64,yes,benchmarks/reduction/reduction_bench.c,no observed direct public caller,tests/integration/math/math_test.c,not yet verified
+reduction,sulfur_reduce_sum_i32,I32,yes,benchmarks/reduction/integer_bench.c,no observed direct public caller,tests/unit/math/math_test.c,"native-single; native-multi; raw Vulkan; Sulfur Compute; Sulfur Math (4096 elements, selected operation)"
+reduction,sulfur_reduce_min_i32,I32,yes,benchmarks/reduction/integer_bench.c,no observed direct public caller,,"native-single; native-multi; raw Vulkan; Sulfur Compute; Sulfur Math (4096 elements, selected operation)"
+reduction,sulfur_reduce_max_i32,I32,yes,benchmarks/reduction/integer_bench.c,no observed direct public caller,,"native-single; native-multi; raw Vulkan; Sulfur Compute; Sulfur Math (4096 elements, selected operation)"
+reduction,sulfur_reduce_sum_u32,U32,yes,benchmarks/reduction/integer_bench.c,no observed direct public caller,,"native-single; native-multi; raw Vulkan; Sulfur Compute; Sulfur Math (4096 elements, selected operation)"
+reduction,sulfur_reduce_min_u32,U32,yes,benchmarks/reduction/integer_bench.c,no observed direct public caller,,"native-single; native-multi; raw Vulkan; Sulfur Compute; Sulfur Math (4096 elements, selected operation)"
+reduction,sulfur_reduce_max_u32,U32,yes,benchmarks/reduction/integer_bench.c,no observed direct public caller,,"native-single; native-multi; raw Vulkan; Sulfur Compute; Sulfur Math (4096 elements, selected operation)"
+reduction,sulfur_reduce_sum_i64,I64,yes,benchmarks/reduction/integer_bench.c,no observed direct public caller,,"native-single; native-multi; raw Vulkan; Sulfur Compute; Sulfur Math (4096 elements, selected operation)"
+reduction,sulfur_reduce_min_i64,I64,yes,benchmarks/reduction/integer_bench.c,no observed direct public caller,,"native-single; native-multi; raw Vulkan; Sulfur Compute; Sulfur Math (4096 elements, selected operation)"
+reduction,sulfur_reduce_max_i64,I64,yes,benchmarks/reduction/integer_bench.c,no observed direct public caller,,"native-single; native-multi; raw Vulkan; Sulfur Compute; Sulfur Math (4096 elements, selected operation)"
+reduction,sulfur_reduce_sum_u64,U64,yes,benchmarks/reduction/integer_bench.c,no observed direct public caller,,"native-single; native-multi; raw Vulkan; Sulfur Compute; Sulfur Math (4096 elements, selected operation)"
+reduction,sulfur_reduce_min_u64,U64,yes,benchmarks/reduction/integer_bench.c,no observed direct public caller,,"native-single; native-multi; raw Vulkan; Sulfur Compute; Sulfur Math (4096 elements, selected operation)"
+reduction,sulfur_reduce_max_u64,U64,yes,benchmarks/reduction/integer_bench.c,no observed direct public caller,,"native-single; native-multi; raw Vulkan; Sulfur Compute; Sulfur Math (4096 elements, selected operation)"
+reduction,sulfur_reduce_integrate_midpoint_f32,FP32,yes,benchmarks/integration/integration_bench.c,no observed direct public caller,tests/integration/math/math_test.c;tests/unit/math/math_test.c,not yet verified
+reduction,sulfur_reduce_integrate_midpoint_f64,FP64,yes,benchmarks/integration/integration_bench.c,no observed direct public caller,tests/integration/math/math_test.c;tests/unit/math/math_test.c,not yet verified
+sort,sulfur_sort_u32,U32,yes,benchmarks/sorting/sorting_bench.c,no observed direct public caller,tests/integration/math/math_test.c;tests/unit/math/math_test.c,not yet verified
+sort,sulfur_sort_u64,U64,yes,benchmarks/sorting/sorting_bench.c,no observed direct public caller,tests/unit/math/math_test.c,not yet verified
+sort,sulfur_sort_f32,FP32,yes,benchmarks/sorting/sorting_bench.c,no observed direct public caller,tests/unit/math/math_test.c,not yet verified
+sort,sulfur_sort_f64,FP64,yes,benchmarks/sorting/sorting_bench.c,no observed direct public caller,tests/integration/math/math_test.c;tests/unit/math/math_test.c,not yet verified
+sort,sulfur_math_last_sort_diagnostics,signature dependent,yes,benchmarks/sorting/sorting_bench.c,no observed direct public caller,tests/integration/math/math_test.c,not yet verified
+statistics,sulfur_random_walk_2d_f32,FP32,yes,benchmarks/monte_carlo/monte_carlo_bench.c,no observed direct public caller,,not yet verified
+statistics,sulfur_random_walk_2d_f64,FP64,yes,benchmarks/monte_carlo/monte_carlo_bench.c,no observed direct public caller,tests/integration/math/math_test.c;tests/unit/math/math_test.c,not yet verified
+statistics,sulfur_kmeans_f32,FP32,yes,benchmarks/monte_carlo/kmeans_bench.c,no observed direct public caller,,not yet verified
+statistics,sulfur_kmeans_f64,FP64,yes,benchmarks/monte_carlo/kmeans_bench.c,no observed direct public caller,,not yet verified
+statistics,sulfur_histogram_i32,I32,yes,benchmarks/monte_carlo/histogram_bench.c,no observed direct public caller,,not yet verified
+statistics,sulfur_histogram_u32,U32,yes,benchmarks/monte_carlo/histogram_bench.c,no observed direct public caller,,not yet verified
+statistics,sulfur_histogram_i64,I64,yes,benchmarks/monte_carlo/histogram_bench.c,no observed direct public caller,,not yet verified
+statistics,sulfur_histogram_u64,U64,yes,benchmarks/monte_carlo/histogram_bench.c,no observed direct public caller,,not yet verified
+statistics,sulfur_histogram_f32,FP32,yes,benchmarks/monte_carlo/histogram_bench.c,no observed direct public caller,,not yet verified
+statistics,sulfur_histogram_f64,FP64,yes,benchmarks/monte_carlo/histogram_bench.c,no observed direct public caller,,not yet verified
+transform,sulfur_transform_translation_f32,FP32,no,,no observed direct public caller,tests/integration/math/math_test.c,not yet verified
+transform,sulfur_transform_translation_f64,FP64,no,,no observed direct public caller,tests/unit/math/math_test.c,not yet verified
+transform,sulfur_transform_scale_uniform_f32,FP32,no,,no observed direct public caller,,not yet verified
+transform,sulfur_transform_scale_uniform_f64,FP64,no,,no observed direct public caller,,not yet verified
+transform,sulfur_transform_scale_f32,FP32,no,,no observed direct public caller,,not yet verified
+transform,sulfur_transform_scale_f64,FP64,no,,no observed direct public caller,,not yet verified
+transform,sulfur_transform_rotate_x_f32,FP32,no,,no observed direct public caller,tests/integration/math/math_test.c,not yet verified
+transform,sulfur_transform_rotate_x_f64,FP64,no,,no observed direct public caller,,not yet verified
+transform,sulfur_transform_rotate_y_f32,FP32,no,,no observed direct public caller,,not yet verified
+transform,sulfur_transform_rotate_y_f64,FP64,no,,no observed direct public caller,,not yet verified
+transform,sulfur_transform_rotate_z_f32,FP32,no,,no observed direct public caller,,not yet verified
+transform,sulfur_transform_rotate_z_f64,FP64,no,,no observed direct public caller,tests/unit/math/math_test.c,not yet verified
+transform,sulfur_transform_rotate_axis_f32,FP32,no,,no observed direct public caller,,not yet verified
+transform,sulfur_transform_rotate_axis_f64,FP64,no,,no observed direct public caller,,not yet verified
+transform,sulfur_transform_from_quat_f32,FP32,no,,no observed direct public caller,,not yet verified
+transform,sulfur_transform_from_quat_f64,FP64,no,,no observed direct public caller,,not yet verified
+transform,sulfur_transform_compose_f32,FP32,no,,no observed direct public caller,tests/integration/math/math_test.c,not yet verified
+transform,sulfur_transform_compose_f64,FP64,no,,no observed direct public caller,tests/unit/math/math_test.c,not yet verified
+transform,sulfur_transform_inverse_f32,FP32,no,,no observed direct public caller,,not yet verified
+transform,sulfur_transform_inverse_f64,FP64,no,,no observed direct public caller,tests/unit/math/math_test.c,not yet verified
+transform,sulfur_transform_point_f32,FP32,no,,no observed direct public caller,tests/integration/math/math_test.c,not yet verified
+transform,sulfur_transform_point_f64,FP64,no,,no observed direct public caller,tests/unit/math/math_test.c,not yet verified
+transform,sulfur_transform_direction_f32,FP32,no,,no observed direct public caller,tests/integration/math/math_test.c,not yet verified
+transform,sulfur_transform_direction_f64,FP64,no,,no observed direct public caller,tests/unit/math/math_test.c,not yet verified
+transform,sulfur_transform_points_f32,FP32,yes,,no observed direct public caller,tests/integration/math/math_test.c,not yet verified
+transform,sulfur_transform_points_f64,FP64,yes,,no observed direct public caller,,not yet verified
+transform,sulfur_transform_directions_f32,FP32,yes,,no observed direct public caller,tests/integration/math/math_test.c,not yet verified
+transform,sulfur_transform_directions_f64,FP64,yes,,no observed direct public caller,,not yet verified
+transform,sulfur_transform_rotate_mat3_batch_f32,FP32,yes,,no observed direct public caller,,not yet verified
+transform,sulfur_transform_rotate_mat3_batch_f64,FP64,yes,,no observed direct public caller,,not yet verified
+vector,sulfur_vec2f_make,signature dependent,no,,no observed direct public caller,,not yet verified
+vector,sulfur_vec2f_add,signature dependent,no,,no observed direct public caller,,not yet verified
+vector,sulfur_vec2f_sub,signature dependent,no,,no observed direct public caller,,not yet verified
+vector,sulfur_vec2f_neg,signature dependent,no,,no observed direct public caller,,not yet verified
+vector,sulfur_vec2f_scale,signature dependent,no,,no observed direct public caller,,not yet verified
+vector,sulfur_vec2f_div_scalar,signature dependent,no,,no observed direct public caller,,not yet verified
+vector,sulfur_vec2f_mul,signature dependent,no,,no observed direct public caller,,not yet verified
+vector,sulfur_vec2f_div,signature dependent,no,,no observed direct public caller,,not yet verified
+vector,sulfur_vec2f_dot,signature dependent,no,,no observed direct public caller,,not yet verified
+vector,sulfur_vec2f_length_sq,signature dependent,no,,no observed direct public caller,,not yet verified
+vector,sulfur_vec2f_length,signature dependent,no,,no observed direct public caller,,not yet verified
+vector,sulfur_vec2f_distance_sq,signature dependent,no,,no observed direct public caller,,not yet verified
+vector,sulfur_vec2f_distance,signature dependent,no,,no observed direct public caller,,not yet verified
+vector,sulfur_vec2f_normalize,signature dependent,no,,no observed direct public caller,,not yet verified
+vector,sulfur_vec2f_project,signature dependent,no,,no observed direct public caller,,not yet verified
+vector,sulfur_vec2f_reject,signature dependent,no,,no observed direct public caller,,not yet verified
+vector,sulfur_vec2f_lerp,signature dependent,no,,no observed direct public caller,,not yet verified
+vector,sulfur_vec2f_angle,signature dependent,no,,no observed direct public caller,,not yet verified
+vector,sulfur_vec2f_approx_equal,signature dependent,no,,no observed direct public caller,,not yet verified
+vector,sulfur_vec2d_make,signature dependent,no,,no observed direct public caller,,not yet verified
+vector,sulfur_vec2d_add,signature dependent,no,,no observed direct public caller,,not yet verified
+vector,sulfur_vec2d_sub,signature dependent,no,,no observed direct public caller,,not yet verified
+vector,sulfur_vec2d_neg,signature dependent,no,,no observed direct public caller,,not yet verified
+vector,sulfur_vec2d_scale,signature dependent,no,,no observed direct public caller,,not yet verified
+vector,sulfur_vec2d_div_scalar,signature dependent,no,,no observed direct public caller,,not yet verified
+vector,sulfur_vec2d_mul,signature dependent,no,,no observed direct public caller,,not yet verified
+vector,sulfur_vec2d_div,signature dependent,no,,no observed direct public caller,,not yet verified
+vector,sulfur_vec2d_dot,signature dependent,no,,no observed direct public caller,,not yet verified
+vector,sulfur_vec2d_length_sq,signature dependent,no,,no observed direct public caller,,not yet verified
+vector,sulfur_vec2d_length,signature dependent,no,,no observed direct public caller,,not yet verified
+vector,sulfur_vec2d_distance_sq,signature dependent,no,,no observed direct public caller,,not yet verified
+vector,sulfur_vec2d_distance,signature dependent,no,,no observed direct public caller,,not yet verified
+vector,sulfur_vec2d_normalize,signature dependent,no,,no observed direct public caller,,not yet verified
+vector,sulfur_vec2d_project,signature dependent,no,,no observed direct public caller,,not yet verified
+vector,sulfur_vec2d_reject,signature dependent,no,,no observed direct public caller,,not yet verified
+vector,sulfur_vec2d_lerp,signature dependent,no,,no observed direct public caller,,not yet verified
+vector,sulfur_vec2d_angle,signature dependent,no,,no observed direct public caller,,not yet verified
+vector,sulfur_vec2d_approx_equal,signature dependent,no,,no observed direct public caller,,not yet verified
+vector,sulfur_vec3f_make,signature dependent,no,,no observed direct public caller,tests/integration/math/math_test.c,not yet verified
+vector,sulfur_vec3f_add,signature dependent,no,,no observed direct public caller,,not yet verified
+vector,sulfur_vec3f_sub,signature dependent,no,,sulfur_ray_intersect_triangle_f32,,not yet verified
+vector,sulfur_vec3f_neg,signature dependent,no,,no observed direct public caller,,not yet verified
+vector,sulfur_vec3f_scale,signature dependent,no,,no observed direct public caller,,not yet verified
+vector,sulfur_vec3f_div_scalar,signature dependent,no,,no observed direct public caller,,not yet verified
+vector,sulfur_vec3f_mul,signature dependent,no,,no observed direct public caller,,not yet verified
+vector,sulfur_vec3f_div,signature dependent,no,,no observed direct public caller,,not yet verified
+vector,sulfur_vec3f_dot,signature dependent,no,,sulfur_ray_intersect_triangle_f32,,not yet verified
+vector,sulfur_vec3f_cross,signature dependent,no,,sulfur_ray_intersect_triangle_f32,tests/integration/math/math_test.c,not yet verified
+vector,sulfur_vec3f_length_sq,signature dependent,no,,no observed direct public caller,,not yet verified
+vector,sulfur_vec3f_length,signature dependent,no,,no observed direct public caller,,not yet verified
+vector,sulfur_vec3f_distance_sq,signature dependent,no,,no observed direct public caller,,not yet verified
+vector,sulfur_vec3f_distance,signature dependent,no,,no observed direct public caller,,not yet verified
+vector,sulfur_vec3f_normalize,signature dependent,no,,no observed direct public caller,tests/integration/math/math_test.c,not yet verified
+vector,sulfur_vec3f_project,signature dependent,no,,no observed direct public caller,,not yet verified
+vector,sulfur_vec3f_reject,signature dependent,no,,no observed direct public caller,,not yet verified
+vector,sulfur_vec3f_lerp,signature dependent,no,,no observed direct public caller,,not yet verified
+vector,sulfur_vec3f_angle,signature dependent,no,,no observed direct public caller,,not yet verified
+vector,sulfur_vec3f_approx_equal,signature dependent,no,,no observed direct public caller,tests/integration/math/math_test.c,not yet verified
+vector,sulfur_vec3d_make,signature dependent,no,,no observed direct public caller,tests/integration/math/math_test.c;tests/unit/math/math_test.c,not yet verified
+vector,sulfur_vec3d_add,signature dependent,no,,no observed direct public caller,tests/unit/math/math_test.c,not yet verified
+vector,sulfur_vec3d_sub,signature dependent,no,,sulfur_ray_intersect_triangle_f64,,not yet verified
+vector,sulfur_vec3d_neg,signature dependent,no,,no observed direct public caller,,not yet verified
+vector,sulfur_vec3d_scale,signature dependent,no,,no observed direct public caller,,not yet verified
+vector,sulfur_vec3d_div_scalar,signature dependent,no,,no observed direct public caller,,not yet verified
+vector,sulfur_vec3d_mul,signature dependent,no,,no observed direct public caller,,not yet verified
+vector,sulfur_vec3d_div,signature dependent,no,,no observed direct public caller,,not yet verified
+vector,sulfur_vec3d_dot,signature dependent,no,,sulfur_ray_intersect_triangle_f64,tests/unit/math/math_test.c,not yet verified
+vector,sulfur_vec3d_cross,signature dependent,no,,sulfur_ray_intersect_triangle_f64,tests/unit/math/math_test.c,not yet verified
+vector,sulfur_vec3d_length_sq,signature dependent,no,,no observed direct public caller,,not yet verified
+vector,sulfur_vec3d_length,signature dependent,no,,no observed direct public caller,tests/unit/math/math_test.c,not yet verified
+vector,sulfur_vec3d_distance_sq,signature dependent,no,,no observed direct public caller,,not yet verified
+vector,sulfur_vec3d_distance,signature dependent,no,,no observed direct public caller,,not yet verified
+vector,sulfur_vec3d_normalize,signature dependent,no,,no observed direct public caller,tests/integration/math/math_test.c;tests/unit/math/math_test.c,not yet verified
+vector,sulfur_vec3d_project,signature dependent,no,,no observed direct public caller,tests/unit/math/math_test.c,not yet verified
+vector,sulfur_vec3d_reject,signature dependent,no,,no observed direct public caller,tests/unit/math/math_test.c,not yet verified
+vector,sulfur_vec3d_lerp,signature dependent,no,,no observed direct public caller,,not yet verified
+vector,sulfur_vec3d_angle,signature dependent,no,,no observed direct public caller,tests/unit/math/math_test.c,not yet verified
+vector,sulfur_vec3d_approx_equal,signature dependent,no,,no observed direct public caller,tests/unit/math/math_test.c,not yet verified
+vector,sulfur_vec4f_make,signature dependent,no,,no observed direct public caller,,not yet verified
+vector,sulfur_vec4f_add,signature dependent,no,,no observed direct public caller,,not yet verified
+vector,sulfur_vec4f_sub,signature dependent,no,,no observed direct public caller,,not yet verified
+vector,sulfur_vec4f_neg,signature dependent,no,,no observed direct public caller,,not yet verified
+vector,sulfur_vec4f_scale,signature dependent,no,,no observed direct public caller,,not yet verified
+vector,sulfur_vec4f_div_scalar,signature dependent,no,,no observed direct public caller,,not yet verified
+vector,sulfur_vec4f_mul,signature dependent,no,,no observed direct public caller,,not yet verified
+vector,sulfur_vec4f_div,signature dependent,no,,no observed direct public caller,,not yet verified
+vector,sulfur_vec4f_dot,signature dependent,no,,no observed direct public caller,,not yet verified
+vector,sulfur_vec4f_length_sq,signature dependent,no,,no observed direct public caller,,not yet verified
+vector,sulfur_vec4f_length,signature dependent,no,,no observed direct public caller,,not yet verified
+vector,sulfur_vec4f_distance_sq,signature dependent,no,,no observed direct public caller,,not yet verified
+vector,sulfur_vec4f_distance,signature dependent,no,,no observed direct public caller,,not yet verified
+vector,sulfur_vec4f_normalize,signature dependent,no,,no observed direct public caller,,not yet verified
+vector,sulfur_vec4f_project,signature dependent,no,,no observed direct public caller,,not yet verified
+vector,sulfur_vec4f_reject,signature dependent,no,,no observed direct public caller,,not yet verified
+vector,sulfur_vec4f_lerp,signature dependent,no,,no observed direct public caller,,not yet verified
+vector,sulfur_vec4f_angle,signature dependent,no,,no observed direct public caller,,not yet verified
+vector,sulfur_vec4f_approx_equal,signature dependent,no,,no observed direct public caller,,not yet verified
+vector,sulfur_vec4d_make,signature dependent,no,,no observed direct public caller,,not yet verified
+vector,sulfur_vec4d_add,signature dependent,no,,no observed direct public caller,,not yet verified
+vector,sulfur_vec4d_sub,signature dependent,no,,no observed direct public caller,,not yet verified
+vector,sulfur_vec4d_neg,signature dependent,no,,no observed direct public caller,,not yet verified
+vector,sulfur_vec4d_scale,signature dependent,no,,no observed direct public caller,,not yet verified
+vector,sulfur_vec4d_div_scalar,signature dependent,no,,no observed direct public caller,,not yet verified
+vector,sulfur_vec4d_mul,signature dependent,no,,no observed direct public caller,,not yet verified
+vector,sulfur_vec4d_div,signature dependent,no,,no observed direct public caller,,not yet verified
+vector,sulfur_vec4d_dot,signature dependent,no,,no observed direct public caller,,not yet verified
+vector,sulfur_vec4d_length_sq,signature dependent,no,,no observed direct public caller,,not yet verified
+vector,sulfur_vec4d_length,signature dependent,no,,no observed direct public caller,,not yet verified
+vector,sulfur_vec4d_distance_sq,signature dependent,no,,no observed direct public caller,,not yet verified
+vector,sulfur_vec4d_distance,signature dependent,no,,no observed direct public caller,,not yet verified
+vector,sulfur_vec4d_normalize,signature dependent,no,,no observed direct public caller,,not yet verified
+vector,sulfur_vec4d_project,signature dependent,no,,no observed direct public caller,,not yet verified
+vector,sulfur_vec4d_reject,signature dependent,no,,no observed direct public caller,,not yet verified
+vector,sulfur_vec4d_lerp,signature dependent,no,,no observed direct public caller,,not yet verified
+vector,sulfur_vec4d_angle,signature dependent,no,,no observed direct public caller,,not yet verified
+vector,sulfur_vec4d_approx_equal,signature dependent,no,,no observed direct public caller,,not yet verified
+vector,sulfur_vec3f_array_add,signature dependent,yes,,no observed direct public caller,,not yet verified
+vector,sulfur_vec3d_array_add,signature dependent,yes,,no observed direct public caller,,not yet verified
+vector,sulfur_vec3f_array_sub,signature dependent,yes,,no observed direct public caller,,not yet verified
+vector,sulfur_vec3d_array_sub,signature dependent,yes,,no observed direct public caller,,not yet verified
+vector,sulfur_vec3f_array_scale,signature dependent,yes,,no observed direct public caller,,not yet verified
+vector,sulfur_vec3d_array_scale,signature dependent,yes,,no observed direct public caller,,not yet verified
+vector,sulfur_vec3f_array_normalize,signature dependent,yes,,no observed direct public caller,,not yet verified
+vector,sulfur_vec3d_array_normalize,signature dependent,yes,,no observed direct public caller,,not yet verified
+vector,sulfur_vec3f_array_dot,signature dependent,yes,,no observed direct public caller,,not yet verified
+vector,sulfur_vec3d_array_dot,signature dependent,yes,,no observed direct public caller,,not yet verified
+vector,sulfur_vec3f_array_cross,signature dependent,yes,,no observed direct public caller,tests/integration/math/math_test.c,not yet verified
+vector,sulfur_vec3d_array_cross,signature dependent,yes,,no observed direct public caller,,not yet verified
+vector,sulfur_vec3f_array_length,signature dependent,yes,,no observed direct public caller,,not yet verified
+vector,sulfur_vec3d_array_length,signature dependent,yes,,no observed direct public caller,,not yet verified
+vector,sulfur_vec3f_array_lerp,signature dependent,yes,,no observed direct public caller,,not yet verified
+vector,sulfur_vec3d_array_lerp,signature dependent,yes,,no observed direct public caller,,not yet verified
+math context,sulfur_math_context_create,signature dependent,yes,benchmarks/arithmetic/array_bench.c;benchmarks/convolution/convolution_bench.c;benchmarks/convolution/dct_bench.c;benchmarks/convolution/fir_bench.c;benchmarks/gravity/electrostatic_bench.c;benchmarks/gravity/gravity_bench.c;benchmarks/gravity/heat_diffusion_bench.c;benchmarks/integration/fft_bench.c;benchmarks/integration/integration_bench.c;benchmarks/integration/mandelbrot_bench.c;benchmarks/integration/runge_kutta_bench.c;benchmarks/intersection/collision_bench.c;benchmarks/intersection/distance_field_bench.c;benchmarks/intersection/intersection_bench.c;benchmarks/intersection/nearest_bench.c;benchmarks/intersection/ray_sphere_bench.c;benchmarks/matrix/cholesky_bench.c;benchmarks/matrix/linear_solve_bench.c;benchmarks/matrix/matrix_bench.c;benchmarks/monte_carlo/histogram_bench.c;benchmarks/monte_carlo/kmeans_bench.c;benchmarks/monte_carlo/monte_carlo_bench.c;benchmarks/reduction/reduction_bench.c;benchmarks/sorting/compaction_bench.c;benchmarks/sorting/sha256_bench.c;benchmarks/sorting/sorting_bench.c,no observed direct public caller,tests/integration/math/math_test.c;tests/unit/math/math_test.c,not yet verified
+math context,sulfur_math_context_destroy,signature dependent,yes,benchmarks/arithmetic/array_bench.c;benchmarks/convolution/convolution_bench.c;benchmarks/convolution/dct_bench.c;benchmarks/convolution/fir_bench.c;benchmarks/gravity/electrostatic_bench.c;benchmarks/gravity/gravity_bench.c;benchmarks/gravity/heat_diffusion_bench.c;benchmarks/integration/fft_bench.c;benchmarks/integration/integration_bench.c;benchmarks/integration/mandelbrot_bench.c;benchmarks/integration/runge_kutta_bench.c;benchmarks/intersection/collision_bench.c;benchmarks/intersection/distance_field_bench.c;benchmarks/intersection/intersection_bench.c;benchmarks/intersection/nearest_bench.c;benchmarks/intersection/ray_sphere_bench.c;benchmarks/matrix/cholesky_bench.c;benchmarks/matrix/linear_solve_bench.c;benchmarks/matrix/matrix_bench.c;benchmarks/monte_carlo/histogram_bench.c;benchmarks/monte_carlo/kmeans_bench.c;benchmarks/monte_carlo/monte_carlo_bench.c;benchmarks/reduction/reduction_bench.c;benchmarks/sorting/compaction_bench.c;benchmarks/sorting/sha256_bench.c;benchmarks/sorting/sorting_bench.c,no observed direct public caller,tests/integration/math/math_test.c;tests/unit/math/math_test.c,not yet verified
+math context,sulfur_math_last_diagnostics,signature dependent,yes,benchmarks/benchmark.c,no observed direct public caller,tests/integration/math/math_test.c;tests/unit/math/math_test.c,not yet verified

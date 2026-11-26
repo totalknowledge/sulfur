@@ -83,6 +83,7 @@ static void fill_device_info(VkPhysicalDevice pd, uint32_t idx, raw_vk_device_in
     (void)snprintf(info->name, sizeof(info->name), "%s", props.deviceName);
     info->device_type = (uint32_t)props.deviceType;
     info->supports_fp64 = feats.shaderFloat64 == VK_TRUE;
+    info->supports_int64 = feats.shaderInt64 == VK_TRUE;
     info->supports_timestamps = props.limits.timestampComputeAndGraphics == VK_TRUE &&
                                 props.limits.timestampPeriod > 0.0f;
     info->max_storage_range = props.limits.maxStorageBufferRange;
@@ -170,6 +171,13 @@ static uint32_t find_memory_type(const VkPhysicalDeviceMemoryProperties *props, 
 bool raw_vk_create(int32_t gpu_index, bool require_fp64, raw_vk_context **out,
                    raw_vk_device_info *info_out, char *err, size_t err_size)
 {
+    return raw_vk_create_features(gpu_index, require_fp64, false, out, info_out, err, err_size);
+}
+
+bool raw_vk_create_features(int32_t gpu_index, bool require_fp64, bool require_int64,
+                            raw_vk_context **out, raw_vk_device_info *info_out,
+                            char *err, size_t err_size)
+{
     if (out == NULL) {
         return false;
     }
@@ -233,6 +241,13 @@ bool raw_vk_create(int32_t gpu_index, bool require_fp64, raw_vk_context **out,
         raw_vk_destroy(ctx);
         return false;
     }
+    if (require_int64 && !ctx->info.supports_int64) {
+        if (err != NULL) {
+            snprintf(err, err_size, "GPU %u (%s) lacks shaderInt64", chosen, ctx->info.name);
+        }
+        raw_vk_destroy(ctx);
+        return false;
+    }
 
     uint32_t qcount = 0U;
     vkGetPhysicalDeviceQueueFamilyProperties(ctx->physical_device, &qcount, NULL);
@@ -273,6 +288,7 @@ bool raw_vk_create(int32_t gpu_index, bool require_fp64, raw_vk_context **out,
     };
     const VkPhysicalDeviceFeatures enabled = {
         .shaderFloat64 = require_fp64 ? VK_TRUE : VK_FALSE,
+        .shaderInt64 = require_int64 ? VK_TRUE : VK_FALSE,
     };
     const VkDeviceCreateInfo dinfo = {
         .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,

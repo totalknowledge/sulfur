@@ -1,0 +1,190 @@
+#version 450
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer MsgData {
+    uint data[];
+};
+
+layout(std430, set = 0, binding = 1) readonly buffer MetaBuf {
+    uvec2 meta[];
+};
+
+layout(std430, set = 0, binding = 2) writeonly buffer DigestOut {
+    uint digests[];
+};
+
+layout(push_constant, std430) uniform Params {
+    uint message_count;
+    uint fixed_length;
+    uint fixed_stride;
+    uint mode;
+} params;
+
+const uint K[64] = uint[64](
+    0x428a2f98u, 0x71374491u, 0xb5c0fbcfu, 0xe9b5dba5u,
+    0x3956c25bu, 0x59f111f1u, 0x923f82a4u, 0xab1c5ed5u,
+    0xd807aa98u, 0x12835b01u, 0x243185beu, 0x550c7dc3u,
+    0x72be5d74u, 0x80deb1feu, 0x9bdc06a7u, 0xc19bf174u,
+    0xe49b69c1u, 0xefbe4786u, 0x0fc19dc6u, 0x240ca1ccu,
+    0x2de92c6fu, 0x4a7484aau, 0x5cb0a9dcu, 0x76f988dau,
+    0x983e5152u, 0xa831c66du, 0xb00327c8u, 0xbf597fc7u,
+    0xc6e00bf3u, 0xd5a79147u, 0x06ca6351u, 0x14292967u,
+    0x27b70a85u, 0x2e1b2138u, 0x4d2c6dfcu, 0x53380d13u,
+    0x650a7354u, 0x766a0abbu, 0x81c2c92eu, 0x92722c85u,
+    0xa2bfe8a1u, 0xa81a664bu, 0xc24b8b70u, 0xc76c51a3u,
+    0xd192e819u, 0xd6990624u, 0xf40e3585u, 0x106aa070u,
+    0x19a4c116u, 0x1e376c08u, 0x2748774cu, 0x34b0bcb5u,
+    0x391c0cb3u, 0x4ed8aa4au, 0x5b9cca4fu, 0x682e6ff3u,
+    0x748f82eeu, 0x78a5636fu, 0x84c87814u, 0x8cc70208u,
+    0x90befffau, 0xa4506cebu, 0xbef9a3f7u, 0xc67178f2u
+);
+
+uint rotr(uint x, uint n)
+{
+    return (x >> n) | (x << (32u - n));
+}
+
+uint bswap32(uint x)
+{
+    return ((x & 0x000000FFu) << 24u) |
+           ((x & 0x0000FF00u) << 8u)  |
+           ((x & 0x00FF0000u) >> 8u)  |
+           ((x & 0xFF000000u) >> 24u);
+}
+
+uint load_padded_word(uint msg_off, uint msg_len, uint w_start)
+{
+    if (w_start + 4u <= msg_len) {
+        const uint bp = msg_off + w_start;
+        const uint wi = bp >> 2u;
+        const uint rem = bp & 3u;
+        if (rem == 0u) {
+            return bswap32(data[wi]);
+        }
+        const uint shift = rem << 3u;
+        const uint lo = data[wi];
+        const uint hi = data[wi + 1u];
+        return bswap32((lo >> shift) | (hi << (32u - shift)));
+    }
+    if (w_start > msg_len) {
+        return 0u;
+    }
+    uint w = 0u;
+    for (uint k = 0u; k < 4u; ++k) {
+        const uint p = w_start + k;
+        uint b = 0u;
+        if (p < msg_len) {
+            const uint bp = msg_off + p;
+            b = (data[bp >> 2u] >> ((bp & 3u) << 3u)) & 0xFFu;
+        } else if (p == msg_len) {
+            b = 0x80u;
+        }
+        w = (w << 8u) | b;
+    }
+    return w;
+}
+
+void main()
+{
+    const uint wg = gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x;
+    const uint gid = wg * 256u + gl_LocalInvocationID.x;
+    if (gid >= params.message_count) {
+        return;
+    }
+
+    uint msg_off = 0u;
+    uint msg_len = 0u;
+    if (params.mode == 0u) {
+        msg_off = gid * params.fixed_stride;
+        msg_len = params.fixed_length;
+    } else {
+        const uvec2 m = meta[gid];
+        msg_off = m.x;
+        msg_len = m.y;
+    }
+
+    uint h0 = 0x6a09e667u;
+    uint h1 = 0xbb67ae85u;
+    uint h2 = 0x3c6ef372u;
+    uint h3 = 0xa54ff53au;
+    uint h4 = 0x510e527fu;
+    uint h5 = 0x9b05688cu;
+    uint h6 = 0x1f83d9abu;
+    uint h7 = 0x5be0cd19u;
+
+    const uint num_blocks = ((msg_len + 8u) >> 6u) + 1u;
+    const uint bit_len_hi = msg_len >> 29u;
+    const uint bit_len_lo = msg_len << 3u;
+
+    uint W[16];
+    for (uint blk = 0u; blk < num_blocks; ++blk) {
+        const uint blk_base = blk << 6u;
+        const bool is_last = (blk + 1u == num_blocks);
+
+        for (uint t = 0u; t < 16u; ++t) {
+            W[t] = load_padded_word(msg_off, msg_len, blk_base + (t << 2u));
+        }
+        if (is_last) {
+            W[14] = bit_len_hi;
+            W[15] = bit_len_lo;
+        }
+
+        uint a = h0;
+        uint b = h1;
+        uint c = h2;
+        uint d = h3;
+        uint e = h4;
+        uint f = h5;
+        uint g = h6;
+        uint h = h7;
+
+        for (uint i = 0u; i < 64u; ++i) {
+            uint wi;
+            if (i < 16u) {
+                wi = W[i];
+            } else {
+                const uint w15 = W[(i - 15u) & 15u];
+                const uint w2 = W[(i - 2u) & 15u];
+                const uint s0 = rotr(w15, 7u) ^ rotr(w15, 18u) ^ (w15 >> 3u);
+                const uint s1 = rotr(w2, 17u) ^ rotr(w2, 19u) ^ (w2 >> 10u);
+                wi = W[i & 15u] + s0 + W[(i - 7u) & 15u] + s1;
+                W[i & 15u] = wi;
+            }
+            const uint S1 = rotr(e, 6u) ^ rotr(e, 11u) ^ rotr(e, 25u);
+            const uint ch = (e & f) ^ ((~e) & g);
+            const uint temp1 = h + S1 + ch + K[i] + wi;
+            const uint S0 = rotr(a, 2u) ^ rotr(a, 13u) ^ rotr(a, 22u);
+            const uint maj = (a & b) ^ (a & c) ^ (b & c);
+            const uint temp2 = S0 + maj;
+
+            h = g;
+            g = f;
+            f = e;
+            e = d + temp1;
+            d = c;
+            c = b;
+            b = a;
+            a = temp1 + temp2;
+        }
+
+        h0 += a;
+        h1 += b;
+        h2 += c;
+        h3 += d;
+        h4 += e;
+        h5 += f;
+        h6 += g;
+        h7 += h;
+    }
+
+    const uint out_base = gid * 8u;
+    digests[out_base + 0u] = bswap32(h0);
+    digests[out_base + 1u] = bswap32(h1);
+    digests[out_base + 2u] = bswap32(h2);
+    digests[out_base + 3u] = bswap32(h3);
+    digests[out_base + 4u] = bswap32(h4);
+    digests[out_base + 5u] = bswap32(h5);
+    digests[out_base + 6u] = bswap32(h6);
+    digests[out_base + 7u] = bswap32(h7);
+}

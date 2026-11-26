@@ -1,0 +1,104 @@
+#version 450
+
+#if FP64
+#extension GL_ARB_gpu_shader_fp64 : require
+#define SCALAR double
+#define VEC3 dvec3
+#define VEC4 dvec4
+#else
+#define SCALAR float
+#define VEC3 vec3
+#define VEC4 vec4
+#endif
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+struct Primitive {
+    VEC4 p0_radius;
+    VEC3 p1;
+    uint type;
+#if FP64
+    uint pad;
+#endif
+};
+
+layout(std430, set = 0, binding = 0) readonly buffer PrimBuf { Primitive primitives[]; };
+layout(std430, set = 0, binding = 1) writeonly buffer GridBuf { SCALAR out_grid[]; };
+
+layout(push_constant) uniform Params {
+    SCALAR origin_x;
+    SCALAR origin_y;
+    SCALAR origin_z;
+    SCALAR spacing_x;
+    SCALAR spacing_y;
+    SCALAR spacing_z;
+    uint nx;
+    uint ny;
+    uint nz_slice;
+    uint z_offset;
+    uint primitive_count;
+    uint pad;
+} params;
+
+shared Primitive s_prims[64];
+
+SCALAR eval_primitive(VEC3 p, Primitive prim)
+{
+    if (prim.type == 0u) {
+        return length(p - prim.p0_radius.xyz) - prim.p0_radius.w;
+    }
+    if (prim.type == 1u) {
+        const VEC3 q = abs(p - prim.p0_radius.xyz) - prim.p1;
+        const VEC3 q_pos = max(q, VEC3(0.0));
+        const SCALAR outside_dist = length(q_pos);
+        const SCALAR inside_dist = min(max(q.x, max(q.y, q.z)), SCALAR(0.0));
+        return outside_dist + inside_dist;
+    }
+    const VEC3 a = prim.p0_radius.xyz;
+    const VEC3 b = prim.p1;
+    const VEC3 pa = p - a;
+    const VEC3 ba = b - a;
+    const SCALAR denom = dot(ba, ba);
+    const SCALAR h = denom > SCALAR(0.0)
+        ? clamp(dot(pa, ba) / denom, SCALAR(0.0), SCALAR(1.0))
+        : SCALAR(0.0);
+    return length(pa - ba * h) - prim.p0_radius.w;
+}
+
+void main()
+{
+    const uint x = gl_GlobalInvocationID.x;
+    const uint y = gl_GlobalInvocationID.y;
+    const uint local_z = gl_GlobalInvocationID.z;
+    const bool valid = x < params.nx && y < params.ny && local_z < params.nz_slice;
+    const uint global_z = params.z_offset + local_z;
+    const VEC3 p = VEC3(
+        params.origin_x + SCALAR(x) * params.spacing_x,
+        params.origin_y + SCALAR(y) * params.spacing_y,
+        params.origin_z + SCALAR(global_z) * params.spacing_z
+    );
+    const uint lidx = gl_LocalInvocationIndex;
+    bool has_value = false;
+    SCALAR best = SCALAR(0.0);
+    for (uint base = 0u; base < params.primitive_count; base += 64u) {
+        if (lidx < 64u && base + lidx < params.primitive_count) {
+            s_prims[lidx] = primitives[base + lidx];
+        }
+        barrier();
+        if (valid) {
+            const uint tile_end = min(64u, params.primitive_count - base);
+            for (uint k = 0u; k < tile_end; ++k) {
+                const SCALAR d = eval_primitive(p, s_prims[k]);
+                if (!has_value || d < best) {
+                    best = d;
+                    has_value = true;
+                }
+            }
+        }
+        barrier();
+    }
+    if (valid) {
+        const uint flat_idx = (local_z * params.ny + y) * params.nx + x;
+        out_grid[flat_idx] = best;
+    }
+}

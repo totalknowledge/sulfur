@@ -1,0 +1,141 @@
+#version 450
+
+#if FP64
+#extension GL_ARB_gpu_shader_fp64 : require
+#define SCALAR double
+#else
+#define SCALAR float
+#endif
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+struct Complex {
+    SCALAR re;
+    SCALAR im;
+};
+
+layout(std430, set = 0, binding = 0) readonly buffer InputBuf {
+    Complex data[];
+} src;
+
+layout(std430, set = 0, binding = 1) writeonly buffer OutputBuf {
+    Complex data[];
+} dst;
+
+layout(push_constant) uniform Params {
+    uint half_length;
+    uint log2_half;
+    uint log2_length;
+    uint stage;
+    uint total_butterflies;
+    uint inverse;
+    SCALAR scale;
+    SCALAR pad;
+} params;
+
+#if FP64
+void compute_twiddle(uint k, uint m, uint inverse, out double w_re, out double w_im)
+{
+    const double pi = 3.14159265358979323846lf;
+    const double frac = double(k) / double(m);
+    double r;
+    int octant;
+    if (frac <= 0.25lf) {
+        r = pi * frac;
+        octant = 0;
+    } else if (frac <= 0.5lf) {
+        r = pi * (0.5lf - frac);
+        octant = 1;
+    } else if (frac <= 0.75lf) {
+        r = pi * (frac - 0.5lf);
+        octant = 2;
+    } else {
+        r = pi * (1.0lf - frac);
+        octant = 3;
+    }
+    const double r2 = r * r;
+    double c = -1.56192069685862264622e-16lf;
+    c = c * r2 + 4.77947733238738529744e-14lf;
+    c = c * r2 - 1.14707455977297247139e-11lf;
+    c = c * r2 + 2.08767569878680989792e-9lf;
+    c = c * r2 - 2.75573192239858906526e-7lf;
+    c = c * r2 + 2.48015873015873015873e-5lf;
+    c = c * r2 - 1.38888888888888888889e-3lf;
+    c = c * r2 + 4.16666666666666666667e-2lf;
+    c = c * r2 - 0.5lf;
+    c = c * r2 + 1.0lf;
+
+    double s = 2.81145725434552076320e-15lf;
+    s = s * r2 - 7.64716373181981647590e-13lf;
+    s = s * r2 + 1.60590438368216145994e-10lf;
+    s = s * r2 - 2.50521083854417187751e-8lf;
+    s = s * r2 + 2.75573192239858906526e-6lf;
+    s = s * r2 - 1.98412698412698412698e-4lf;
+    s = s * r2 + 8.33333333333333333333e-3lf;
+    s = s * r2 - 1.66666666666666666667e-1lf;
+    s = r * (s * r2 + 1.0lf);
+
+    double cos_val;
+    double sin_val;
+    if (octant == 0) {
+        cos_val = c;
+        sin_val = s;
+    } else if (octant == 1) {
+        cos_val = s;
+        sin_val = c;
+    } else if (octant == 2) {
+        cos_val = -s;
+        sin_val = c;
+    } else {
+        cos_val = -c;
+        sin_val = s;
+    }
+    w_re = cos_val;
+    w_im = inverse != 0u ? sin_val : -sin_val;
+}
+#else
+void compute_twiddle(uint k, uint m, uint inverse, out float w_re, out float w_im)
+{
+    const float pi = 3.14159265358979323846;
+    const float sign = inverse != 0u ? 1.0 : -1.0;
+    const float angle = sign * pi * (float(k) / float(m));
+    w_re = cos(angle);
+    w_im = sin(angle);
+}
+#endif
+
+void main()
+{
+    const uint idx = gl_GlobalInvocationID.x +
+                     gl_WorkGroupID.y * gl_NumWorkGroups.x * 256u;
+    if (idx >= params.total_butterflies) {
+        return;
+    }
+
+    const uint batch = idx >> params.log2_half;
+    const uint b = idx & (params.half_length - 1u);
+    const uint base = batch << params.log2_length;
+
+    const uint m = 1u << params.stage;
+    const uint k = b & (m - 1u);
+
+    const uint in0 = base + b;
+    const uint in1 = in0 + params.half_length;
+
+    const uint out0 = base + ((b - k) << 1u) + k;
+    const uint out1 = out0 + m;
+
+    const Complex u = src.data[in0];
+    const Complex v = src.data[in1];
+
+    SCALAR w_re;
+    SCALAR w_im;
+    compute_twiddle(k, m, params.inverse, w_re, w_im);
+
+    const SCALAR t_re = w_re * v.re - w_im * v.im;
+    const SCALAR t_im = w_re * v.im + w_im * v.re;
+
+    const SCALAR sc = params.scale;
+    dst.data[out0] = Complex((u.re + t_re) * sc, (u.im + t_im) * sc);
+    dst.data[out1] = Complex((u.re - t_re) * sc, (u.im - t_im) * sc);
+}

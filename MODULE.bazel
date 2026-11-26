@@ -15,6 +15,12 @@ new_local_repository(
     build_file_content = "exports_files(['bin/glslc', 'bin/spirv-val', 'bin/spirv-dis'])",
 )
 
+new_local_repository(
+    name = "wayland_protocols",
+    path = "/usr/share/wayland-protocols",
+    build_file_content = "exports_files(['stable/xdg-shell/xdg-shell.xml'])",
+)
+
 http_archive(
     name = "cmocka",
     build_file = "//third_party/cmocka:BUILD.cmocka.bazel",

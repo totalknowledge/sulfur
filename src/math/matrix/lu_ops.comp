@@ -1,0 +1,503 @@
+#version 450
+
+#if FP64
+#extension GL_ARB_gpu_shader_fp64 : require
+#define scalar double
+#else
+#define scalar float
+#endif
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(std430, set = 0, binding = 0) buffer MatrixA {
+    scalar values[];
+} a_buf;
+
+layout(std430, set = 0, binding = 1) buffer MatrixX {
+    scalar values[];
+} x_buf;
+
+layout(std430, set = 0, binding = 2) buffer PivotBuf {
+    uint values[];
+} piv_buf;
+
+layout(std430, set = 0, binding = 3) buffer StatusBuf {
+    uint data[];
+} status_buf;
+
+layout(push_constant, std430) uniform Parameters {
+    uint n;
+    uint nrhs;
+    uint k0;
+    uint bs;
+    uint mode;
+    uint pad0;
+    uint pad1;
+    uint pad2;
+} params;
+
+shared scalar s_l11[32][33];
+shared scalar s_panel[32][17];
+shared uint s_piv[256];
+
+void main()
+{
+    uint lx = gl_LocalInvocationID.x;
+    uint ly = gl_LocalInvocationID.y;
+    uint tid = ly * 16u + lx;
+
+    if (params.mode == 9u) {
+        scalar local_max = scalar(0.0);
+        for (uint r = gl_WorkGroupID.x; r < params.n; r += gl_NumWorkGroups.x) {
+            uint row_off = r * params.n;
+            for (uint c = tid; c < params.n; c += 256u) {
+                scalar v = abs(a_buf.values[row_off + c]);
+                if (isnan(v) || isinf(v)) {
+                    atomicOr(status_buf.data[0], 1u);
+                } else if (v > local_max) {
+                    local_max = v;
+                }
+            }
+        }
+        s_l11[tid >> 5u][tid & 31u] = local_max;
+        barrier();
+
+        for (uint stride = 128u; stride > 0u; stride >>= 1u) {
+            if (tid < stride) {
+                scalar v0 = s_l11[tid >> 5u][tid & 31u];
+                scalar v1 = s_l11[(tid + stride) >> 5u][(tid + stride) & 31u];
+                if (v1 > v0) {
+                    s_l11[tid >> 5u][tid & 31u] = v1;
+                }
+            }
+            barrier();
+        }
+        if (tid == 0u) {
+            scalar wg_max = s_l11[0][0];
+            #if FP64
+            uint bits = unpackDouble2x32(wg_max).y;
+            #else
+            uint bits = floatBitsToUint(wg_max);
+            #endif
+            atomicMax(status_buf.data[2], bits);
+        }
+        return;
+    }
+
+    if (params.mode == 0u) {
+        #if FP64
+        scalar max_a = packDouble2x32(uvec2(0u, status_buf.data[2]));
+        scalar piv_tol = scalar(1.0e-13) * max_a;
+        #else
+        scalar max_a = uintBitsToFloat(status_buf.data[2]);
+        scalar piv_tol = scalar(1.0e-6) * max_a;
+        #endif
+
+        for (uint j = 0u; j < params.bs; ++j) {
+            uint k = params.k0 + j;
+            scalar best_v = scalar(-1.0);
+            uint best_r = k;
+            for (uint r = k + tid; r < params.n; r += 256u) {
+                scalar v = abs(a_buf.values[r * params.n + k]);
+                if (isnan(v) || isinf(v)) {
+                    atomicOr(status_buf.data[0], 1u);
+                } else if (v > best_v) {
+                    best_v = v;
+                    best_r = r;
+                }
+            }
+            s_l11[tid >> 5u][tid & 31u] = best_v;
+            s_piv[tid] = best_r;
+            barrier();
+
+            for (uint stride = 128u; stride > 0u; stride >>= 1u) {
+                if (tid < stride) {
+                    scalar v0 = s_l11[tid >> 5u][tid & 31u];
+                    scalar v1 = s_l11[(tid + stride) >> 5u][(tid + stride) & 31u];
+                    uint r0 = s_piv[tid];
+                    uint r1 = s_piv[tid + stride];
+                    if (v1 > v0 || (v1 == v0 && r1 < r0)) {
+                        s_l11[tid >> 5u][tid & 31u] = v1;
+                        s_piv[tid] = r1;
+                    }
+                }
+                barrier();
+            }
+
+            uint piv_row = s_piv[0];
+            scalar piv_abs = s_l11[0][0];
+            if (tid == 0u) {
+                piv_buf.values[k] = piv_row;
+                if (piv_row != k) {
+                    status_buf.data[1] += 1u;
+                }
+                if (!(piv_abs > piv_tol) || isnan(piv_abs) || isinf(piv_abs)) {
+                    atomicOr(status_buf.data[0], 1u);
+                }
+            }
+            barrier();
+
+            if (piv_row != k && tid < params.bs) {
+                uint c = params.k0 + tid;
+                scalar tmp = a_buf.values[k * params.n + c];
+                a_buf.values[k * params.n + c] = a_buf.values[piv_row * params.n + c];
+                a_buf.values[piv_row * params.n + c] = tmp;
+            }
+            barrier();
+
+            if (tid < params.bs) {
+                s_l11[8][tid] = a_buf.values[k * params.n + params.k0 + tid];
+            }
+            barrier();
+
+            scalar diag = s_l11[8][j];
+            scalar inv_diag = (abs(diag) > piv_tol && !isnan(diag) && !isinf(diag))
+                ? (scalar(1.0) / diag) : scalar(0.0);
+
+            for (uint r = k + 1u + tid; r < params.n; r += 256u) {
+                uint roff = r * params.n;
+                scalar lik = a_buf.values[roff + k] * inv_diag;
+                a_buf.values[roff + k] = lik;
+                for (uint c = j + 1u; c < params.bs; ++c) {
+                    a_buf.values[roff + params.k0 + c] -= lik * s_l11[8][c];
+                }
+            }
+            barrier();
+        }
+        return;
+    }
+
+    if (params.mode == 1u) {
+        if (tid < params.bs) {
+            s_piv[tid] = piv_buf.values[params.k0 + tid];
+        }
+        barrier();
+
+        uint col = gl_WorkGroupID.x * 256u + tid;
+        if (col < params.n && (col < params.k0 || col >= params.k0 + params.bs)) {
+            for (uint j = 0u; j < params.bs; ++j) {
+                uint p = s_piv[j];
+                uint r = params.k0 + j;
+                if (p != r) {
+                    scalar tmp = a_buf.values[r * params.n + col];
+                    a_buf.values[r * params.n + col] = a_buf.values[p * params.n + col];
+                    a_buf.values[p * params.n + col] = tmp;
+                }
+            }
+        }
+        return;
+    }
+
+    if (params.mode == 2u) {
+        for (uint dy = 0u; dy < 32u; dy += 16u) {
+            uint r = ly + dy;
+            for (uint dx = 0u; dx < 32u; dx += 16u) {
+                uint c = lx + dx;
+                if (r < params.bs && c < params.bs) {
+                    s_l11[r][c] = a_buf.values[(params.k0 + r) * params.n + (params.k0 + c)];
+                } else {
+                    s_l11[r][c] = scalar(0.0);
+                }
+            }
+        }
+
+        uint col = params.k0 + params.bs + gl_WorkGroupID.x * 16u + lx;
+        for (uint dy = 0u; dy < 32u; dy += 16u) {
+            uint r = ly + dy;
+            if (r < params.bs && col < params.n) {
+                s_panel[r][lx] = a_buf.values[(params.k0 + r) * params.n + col];
+            } else {
+                s_panel[r][lx] = scalar(0.0);
+            }
+        }
+        barrier();
+
+        for (uint i = 0u; i < params.bs; ++i) {
+            scalar ui = s_panel[i][lx];
+            if (ly > i && ly < params.bs) {
+                s_panel[ly][lx] -= s_l11[ly][i] * ui;
+            }
+            if (ly + 16u > i && ly + 16u < params.bs) {
+                s_panel[ly + 16u][lx] -= s_l11[ly + 16u][i] * ui;
+            }
+            barrier();
+        }
+
+        if (col < params.n) {
+            if (ly < params.bs) {
+                a_buf.values[(params.k0 + ly) * params.n + col] = s_panel[ly][lx];
+            }
+            if (ly + 16u < params.bs) {
+                a_buf.values[(params.k0 + ly + 16u) * params.n + col] = s_panel[ly + 16u][lx];
+            }
+        }
+        return;
+    }
+
+    if (params.mode == 3u) {
+        uint base_r = params.k0 + params.bs + gl_WorkGroupID.y * 32u;
+        uint base_c = params.k0 + params.bs + gl_WorkGroupID.x * 32u;
+
+        scalar s00 = scalar(0.0);
+        scalar s01 = scalar(0.0);
+        scalar s10 = scalar(0.0);
+        scalar s11 = scalar(0.0);
+
+        for (uint t = 0u; t < params.bs; t += 16u) {
+            uint px = t + lx;
+            uint py = t + ly;
+            bool px_ok = px < params.bs;
+            bool py_ok = py < params.bs;
+
+            uint lr0 = base_r + ly;
+            uint lr1 = base_r + ly + 16u;
+            s_l11[ly][lx] = (lr0 < params.n && px_ok)
+                ? a_buf.values[lr0 * params.n + params.k0 + px] : scalar(0.0);
+            s_l11[ly + 16u][lx] = (lr1 < params.n && px_ok)
+                ? a_buf.values[lr1 * params.n + params.k0 + px] : scalar(0.0);
+
+            uint uc0 = base_c + lx;
+            uint uc1 = base_c + lx + 16u;
+            uint u_row = params.k0 + py;
+            s_l11[ly][16u + lx] = (py_ok && uc0 < params.n)
+                ? a_buf.values[u_row * params.n + uc0] : scalar(0.0);
+            s_panel[ly][lx] = (py_ok && uc1 < params.n)
+                ? a_buf.values[u_row * params.n + uc1] : scalar(0.0);
+            barrier();
+
+            for (uint p = 0u; p < 16u; ++p) {
+                scalar a0 = s_l11[ly][p];
+                scalar a1 = s_l11[ly + 16u][p];
+                scalar b0 = s_l11[p][16u + lx];
+                scalar b1 = s_panel[p][lx];
+                s00 += a0 * b0;
+                s01 += a0 * b1;
+                s10 += a1 * b0;
+                s11 += a1 * b1;
+            }
+            barrier();
+        }
+
+        uint r0 = base_r + ly;
+        uint r1 = base_r + ly + 16u;
+        uint c0 = base_c + lx;
+        uint c1 = base_c + lx + 16u;
+        if (r0 < params.n && c0 < params.n) {
+            a_buf.values[r0 * params.n + c0] -= s00;
+        }
+        if (r0 < params.n && c1 < params.n) {
+            a_buf.values[r0 * params.n + c1] -= s01;
+        }
+        if (r1 < params.n && c0 < params.n) {
+            a_buf.values[r1 * params.n + c0] -= s10;
+        }
+        if (r1 < params.n && c1 < params.n) {
+            a_buf.values[r1 * params.n + c1] -= s11;
+        }
+        return;
+    }
+
+    if (params.mode == 4u) {
+        uint col = gl_WorkGroupID.x * 256u + tid;
+        if (col < params.nrhs) {
+            for (uint k = 0u; k < params.n; ++k) {
+                uint p = piv_buf.values[k];
+                if (p != k) {
+                    scalar tmp = x_buf.values[k * params.nrhs + col];
+                    x_buf.values[k * params.nrhs + col] = x_buf.values[p * params.nrhs + col];
+                    x_buf.values[p * params.nrhs + col] = tmp;
+                }
+            }
+        }
+        return;
+    }
+
+    if (params.mode == 5u) {
+        for (uint dy = 0u; dy < 32u; dy += 16u) {
+            uint r = ly + dy;
+            for (uint dx = 0u; dx < 32u; dx += 16u) {
+                uint c = lx + dx;
+                if (r < params.bs && c < params.bs) {
+                    s_l11[r][c] = a_buf.values[(params.k0 + r) * params.n + (params.k0 + c)];
+                } else {
+                    s_l11[r][c] = scalar(0.0);
+                }
+            }
+        }
+
+        uint col = gl_WorkGroupID.x * 16u + lx;
+        for (uint dy = 0u; dy < 32u; dy += 16u) {
+            uint r = ly + dy;
+            if (r < params.bs && col < params.nrhs) {
+                s_panel[r][lx] = x_buf.values[(params.k0 + r) * params.nrhs + col];
+            } else {
+                s_panel[r][lx] = scalar(0.0);
+            }
+        }
+        barrier();
+
+        for (uint i = 0u; i < params.bs; ++i) {
+            scalar yi = s_panel[i][lx];
+            if (ly > i && ly < params.bs) {
+                s_panel[ly][lx] -= s_l11[ly][i] * yi;
+            }
+            if (ly + 16u > i && ly + 16u < params.bs) {
+                s_panel[ly + 16u][lx] -= s_l11[ly + 16u][i] * yi;
+            }
+            barrier();
+        }
+
+        if (col < params.nrhs) {
+            if (ly < params.bs) {
+                x_buf.values[(params.k0 + ly) * params.nrhs + col] = s_panel[ly][lx];
+            }
+            if (ly + 16u < params.bs) {
+                x_buf.values[(params.k0 + ly + 16u) * params.nrhs + col] = s_panel[ly + 16u][lx];
+            }
+        }
+        return;
+    }
+
+    if (params.mode == 6u) {
+        uint base_r = params.k0 + params.bs + gl_WorkGroupID.y * 32u;
+        uint col = gl_WorkGroupID.x * 16u + lx;
+        scalar s0 = scalar(0.0);
+        scalar s1 = scalar(0.0);
+
+        for (uint t = 0u; t < params.bs; t += 16u) {
+            uint px = t + lx;
+            uint py = t + ly;
+            bool px_ok = px < params.bs;
+            bool py_ok = py < params.bs;
+
+            uint r0 = base_r + ly;
+            uint r1 = base_r + ly + 16u;
+            s_l11[ly][lx] = (r0 < params.n && px_ok)
+                ? a_buf.values[r0 * params.n + params.k0 + px] : scalar(0.0);
+            s_l11[ly + 16u][lx] = (r1 < params.n && px_ok)
+                ? a_buf.values[r1 * params.n + params.k0 + px] : scalar(0.0);
+            s_panel[ly][lx] = (py_ok && col < params.nrhs)
+                ? x_buf.values[(params.k0 + py) * params.nrhs + col] : scalar(0.0);
+            barrier();
+
+            for (uint p = 0u; p < 16u; ++p) {
+                scalar yv = s_panel[p][lx];
+                s0 += s_l11[ly][p] * yv;
+                s1 += s_l11[ly + 16u][p] * yv;
+            }
+            barrier();
+        }
+
+        uint r0 = base_r + ly;
+        uint r1 = base_r + ly + 16u;
+        if (col < params.nrhs) {
+            if (r0 < params.n) {
+                x_buf.values[r0 * params.nrhs + col] -= s0;
+            }
+            if (r1 < params.n) {
+                x_buf.values[r1 * params.nrhs + col] -= s1;
+            }
+        }
+        return;
+    }
+
+    if (params.mode == 7u) {
+        for (uint dy = 0u; dy < 32u; dy += 16u) {
+            uint r = ly + dy;
+            for (uint dx = 0u; dx < 32u; dx += 16u) {
+                uint c = lx + dx;
+                if (r < params.bs && c < params.bs) {
+                    s_l11[r][c] = a_buf.values[(params.k0 + r) * params.n + (params.k0 + c)];
+                } else {
+                    s_l11[r][c] = scalar(0.0);
+                }
+            }
+        }
+
+        uint col = gl_WorkGroupID.x * 16u + lx;
+        for (uint dy = 0u; dy < 32u; dy += 16u) {
+            uint r = ly + dy;
+            if (r < params.bs && col < params.nrhs) {
+                s_panel[r][lx] = x_buf.values[(params.k0 + r) * params.nrhs + col];
+            } else {
+                s_panel[r][lx] = scalar(0.0);
+            }
+        }
+        barrier();
+
+        for (uint step = 0u; step < params.bs; ++step) {
+            uint i = params.bs - 1u - step;
+            scalar diag = s_l11[i][i];
+            bool ok_diag = (diag != scalar(0.0)) && !isnan(diag) && !isinf(diag);
+            if (tid == 0u && !ok_diag) {
+                atomicOr(status_buf.data[0], 1u);
+            }
+            scalar inv_d = ok_diag ? (scalar(1.0) / diag) : scalar(0.0);
+            if (ly == 0u && col < params.nrhs) {
+                s_panel[i][lx] *= inv_d;
+            }
+            barrier();
+
+            scalar xi = s_panel[i][lx];
+            if (ly < i) {
+                s_panel[ly][lx] -= s_l11[ly][i] * xi;
+            }
+            if (ly + 16u < i) {
+                s_panel[ly + 16u][lx] -= s_l11[ly + 16u][i] * xi;
+            }
+            barrier();
+        }
+
+        if (col < params.nrhs) {
+            if (ly < params.bs) {
+                x_buf.values[(params.k0 + ly) * params.nrhs + col] = s_panel[ly][lx];
+            }
+            if (ly + 16u < params.bs) {
+                x_buf.values[(params.k0 + ly + 16u) * params.nrhs + col] = s_panel[ly + 16u][lx];
+            }
+        }
+        return;
+    }
+
+    if (params.mode == 8u) {
+        uint base_r = gl_WorkGroupID.y * 32u;
+        uint col = gl_WorkGroupID.x * 16u + lx;
+        scalar s0 = scalar(0.0);
+        scalar s1 = scalar(0.0);
+
+        for (uint t = 0u; t < params.bs; t += 16u) {
+            uint px = t + lx;
+            uint py = t + ly;
+            bool px_ok = px < params.bs;
+            bool py_ok = py < params.bs;
+
+            uint r0 = base_r + ly;
+            uint r1 = base_r + ly + 16u;
+            s_l11[ly][lx] = (r0 < params.k0 && px_ok)
+                ? a_buf.values[r0 * params.n + params.k0 + px] : scalar(0.0);
+            s_l11[ly + 16u][lx] = (r1 < params.k0 && px_ok)
+                ? a_buf.values[r1 * params.n + params.k0 + px] : scalar(0.0);
+            s_panel[ly][lx] = (py_ok && col < params.nrhs)
+                ? x_buf.values[(params.k0 + py) * params.nrhs + col] : scalar(0.0);
+            barrier();
+
+            for (uint p = 0u; p < 16u; ++p) {
+                scalar xv = s_panel[p][lx];
+                s0 += s_l11[ly][p] * xv;
+                s1 += s_l11[ly + 16u][p] * xv;
+            }
+            barrier();
+        }
+
+        uint r0 = base_r + ly;
+        uint r1 = base_r + ly + 16u;
+        if (col < params.nrhs) {
+            if (r0 < params.k0) {
+                x_buf.values[r0 * params.nrhs + col] -= s0;
+            }
+            if (r1 < params.k0) {
+                x_buf.values[r1 * params.nrhs + col] -= s1;
+            }
+        }
+    }
+}

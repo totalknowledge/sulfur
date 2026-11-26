@@ -1,0 +1,90 @@
+#version 450
+
+#if FP64
+#extension GL_ARB_gpu_shader_fp64 : require
+#define SCALAR double
+#define ZERO 0.0lf
+#else
+#define SCALAR float
+#define ZERO 0.0
+#endif
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer InBuf {
+    SCALAR src[];
+};
+
+layout(std430, set = 0, binding = 1) readonly buffer CoeffBuf {
+    SCALAR coeffs[];
+};
+
+layout(std430, set = 0, binding = 2) writeonly buffer OutBuf {
+    SCALAR dst[];
+};
+
+layout(push_constant) uniform Params {
+    uint out_len;
+    uint in_offset;
+    uint in_avail;
+    uint taps;
+    uint in_stride;
+    uint out_stride;
+    uint grid_x;
+    uint pad;
+} params;
+
+shared SCALAR s_tile[768];
+shared SCALAR s_coeffs[512];
+
+void main()
+{
+    const uint total_wg = (params.out_len - 1u) / 256u + 1u;
+    const uint wg_linear = gl_WorkGroupID.y * params.grid_x + gl_WorkGroupID.x;
+    if (wg_linear >= total_wg) {
+        return;
+    }
+    const uint base_out = wg_linear * 256u;
+    const uint lid = gl_LocalInvocationID.x;
+    const uint out_idx = base_out + lid;
+    const uint batch_idx = gl_WorkGroupID.z;
+    const uint in_base = batch_idx * params.in_stride;
+    const uint out_base = batch_idx * params.out_stride;
+
+    if (params.taps <= 512u) {
+        const uint halo = params.taps - 1u;
+        const uint wg_valid = min(256u, params.out_len - base_out);
+        const uint tile_len = wg_valid + halo;
+        const uint center_in = params.in_offset + base_out;
+        for (uint idx = lid; idx < tile_len; idx += 256u) {
+            const uint shifted = center_in + idx;
+            if (shifted >= halo && (shifted - halo) < params.in_avail) {
+                s_tile[idx] = src[in_base + (shifted - halo)];
+            } else {
+                s_tile[idx] = ZERO;
+            }
+        }
+        for (uint k = lid; k < params.taps; k += 256u) {
+            s_coeffs[k] = coeffs[k];
+        }
+        barrier();
+        if (out_idx < params.out_len) {
+            const uint tile_pos = lid + halo;
+            SCALAR acc = ZERO;
+            for (uint k = 0u; k < params.taps; ++k) {
+                acc += s_tile[tile_pos - k] * s_coeffs[k];
+            }
+            dst[out_base + out_idx] = acc;
+        }
+    } else {
+        if (out_idx < params.out_len) {
+            const uint in_pos = params.in_offset + out_idx;
+            const uint max_k = min(params.taps - 1u, in_pos);
+            SCALAR acc = ZERO;
+            for (uint k = 0u; k <= max_k; ++k) {
+                acc += src[in_base + (in_pos - k)] * coeffs[k];
+            }
+            dst[out_base + out_idx] = acc;
+        }
+    }
+}

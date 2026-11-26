@@ -1,0 +1,105 @@
+#version 450
+
+#if FP64
+#extension GL_ARB_gpu_shader_fp64 : require
+#define SCALAR double
+#define VEC3 dvec3
+#define VEC4 dvec4
+#define ZERO 0.0lf
+#define ONE 1.0lf
+#else
+#define SCALAR float
+#define VEC3 vec3
+#define VEC4 vec4
+#define ZERO 0.0
+#define ONE 1.0
+#endif
+
+layout(local_size_x = 128, local_size_y = 1, local_size_z = 1) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer ObsPosBuf {
+    SCALAR obs_pos[];
+};
+
+layout(std430, set = 0, binding = 1) readonly buffer ChargePosBuf {
+    SCALAR charge_pos[];
+};
+
+layout(std430, set = 0, binding = 2) readonly buffer ChargeQBuf {
+    SCALAR charge_q[];
+};
+
+layout(std430, set = 0, binding = 3) writeonly buffer FieldOutBuf {
+    SCALAR field_out[];
+};
+
+layout(std430, set = 0, binding = 4) writeonly buffer PotOutBuf {
+    SCALAR pot_out[];
+};
+
+layout(push_constant) uniform Params {
+    uint obs_count;
+    uint charge_count;
+    uint pad0;
+    uint pad1;
+    SCALAR k_e;
+    SCALAR softening_sq;
+} params;
+
+shared VEC4 tile[128];
+
+void main()
+{
+    const uint lid = gl_LocalInvocationID.x;
+    const uint idx = gl_WorkGroupID.x * 128u + lid;
+    const bool valid = idx < params.obs_count;
+
+    VEC3 obs = VEC3(ZERO);
+    if (valid) {
+        const uint base = idx * 3u;
+        obs = VEC3(obs_pos[base], obs_pos[base + 1u], obs_pos[base + 2u]);
+    }
+
+    VEC3 field_acc = VEC3(ZERO);
+    SCALAR pot_acc = ZERO;
+    const uint tiles = (params.charge_count + 127u) / 128u;
+    for (uint t = 0u; t < tiles; ++t) {
+        const uint j = t * 128u + lid;
+        if (j < params.charge_count) {
+            const uint cbase = j * 3u;
+            tile[lid] = VEC4(charge_pos[cbase], charge_pos[cbase + 1u],
+                             charge_pos[cbase + 2u], charge_q[j]);
+        } else {
+            tile[lid] = VEC4(ZERO);
+        }
+        barrier();
+
+        if (valid) {
+            const uint limit = min(128u, params.charge_count - t * 128u);
+            for (uint k = 0u; k < limit; ++k) {
+                const VEC4 ch = tile[k];
+                const VEC3 d = obs - ch.xyz;
+                const SCALAR dist_sq = dot(d, d) + params.softening_sq;
+#if FP64
+                const SCALAR inv_r = ONE / sqrt(dist_sq);
+#else
+                const SCALAR inv_r = inversesqrt(dist_sq);
+#endif
+                const SCALAR q_inv_r = ch.w * inv_r;
+                const SCALAR q_inv_r3 = q_inv_r * inv_r * inv_r;
+                field_acc += d * q_inv_r3;
+                pot_acc += q_inv_r;
+            }
+        }
+        barrier();
+    }
+
+    if (valid) {
+        const VEC3 e_val = field_acc * params.k_e;
+        const uint base = idx * 3u;
+        field_out[base] = e_val.x;
+        field_out[base + 1u] = e_val.y;
+        field_out[base + 2u] = e_val.z;
+        pot_out[idx] = pot_acc * params.k_e;
+    }
+}

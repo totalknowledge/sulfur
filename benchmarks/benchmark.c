@@ -439,6 +439,99 @@ bool bench_parse_args(int argc, char **argv, bench_config *cfg, char *err, size_
             if (!parse_f64(val, &cfg->fractal_min_y)) return false;
         } else if (strcmp(arg, "--max-y") == 0) {
             if (!parse_f64(val, &cfg->fractal_max_y)) return false;
+        } else if (strcmp(arg, "--nrhs") == 0) {
+            if (!parse_u64(val, &cfg->linear_nrhs) || cfg->linear_nrhs == 0U) return false;
+        } else if (strcmp(arg, "--charges") == 0) {
+            if (!parse_u32(val, &cfg->electrostatic_charges) ||
+                cfg->electrostatic_charges == 0U) return false;
+        } else if (strcmp(arg, "--observations") == 0) {
+            if (!parse_u64(val, &cfg->electrostatic_obs) || cfg->electrostatic_obs == 0U)
+                return false;
+        } else if (strcmp(arg, "--softening") == 0) {
+            if (!parse_f64(val, &cfg->softening) || cfg->softening < 0.0) return false;
+        } else if (strcmp(arg, "--heat-bc") == 0) {
+            if (strcmp(val, "dirichlet") == 0) cfg->heat_bc = 0U;
+            else if (strcmp(val, "neumann") == 0) cfg->heat_bc = 1U;
+            else {
+                snprintf(err, err_size, "invalid --heat-bc '%s'", val);
+                return false;
+            }
+        } else if (strcmp(arg, "--collision-objects") == 0) {
+            if (!parse_u32(val, &cfg->collision_objects) || cfg->collision_objects == 0U)
+                return false;
+        } else if (strcmp(arg, "--collision-dist") == 0) {
+            if (!parse_u32(val, &cfg->collision_dist) || cfg->collision_dist > 2U)
+                return false;
+        } else if (strcmp(arg, "--sdf-dim") == 0) {
+            if (!parse_u32(val, &cfg->sdf_dim) || cfg->sdf_dim == 0U) return false;
+        } else if (strcmp(arg, "--sdf-primitives") == 0) {
+            if (!parse_u32(val, &cfg->sdf_primitives) || cfg->sdf_primitives == 0U)
+                return false;
+        } else if (strcmp(arg, "--fft-length") == 0) {
+            if (!parse_u64(val, &cfg->fft_length) || cfg->fft_length == 0U) return false;
+        } else if (strcmp(arg, "--fft-batch") == 0) {
+            if (!parse_u64(val, &cfg->fft_batch) || cfg->fft_batch == 0U) return false;
+        } else if (strcmp(arg, "--trajectories") == 0) {
+            if (!parse_u64(val, &cfg->ode_trajectories) || cfg->ode_trajectories == 0U)
+                return false;
+        } else if (strcmp(arg, "--ode-steps") == 0) {
+            if (!parse_u32(val, &cfg->ode_steps) || cfg->ode_steps == 0U) return false;
+        } else if (strcmp(arg, "--ode-system") == 0) {
+            if (!parse_u32(val, &cfg->ode_system) || cfg->ode_system > 3U) return false;
+        } else if (strcmp(arg, "--kmeans-points") == 0) {
+            if (!parse_u64(val, &cfg->kmeans_points) || cfg->kmeans_points == 0U)
+                return false;
+        } else if (strcmp(arg, "--kmeans-dim") == 0) {
+            if (!parse_u32(val, &cfg->kmeans_dim) || cfg->kmeans_dim == 0U) return false;
+        } else if (strcmp(arg, "--clusters") == 0) {
+            if (!parse_u32(val, &cfg->kmeans_clusters) || cfg->kmeans_clusters == 0U)
+                return false;
+        } else if (strcmp(arg, "--max-iter") == 0) {
+            if (!parse_u32(val, &cfg->kmeans_max_iter) || cfg->kmeans_max_iter == 0U)
+                return false;
+        } else if (strcmp(arg, "--bins") == 0) {
+            if (!parse_u32(val, &cfg->hist_bins) || cfg->hist_bins == 0U) return false;
+        } else if (strcmp(arg, "--hist-dist") == 0) {
+            if (!parse_u32(val, &cfg->hist_dist) || cfg->hist_dist > 2U) return false;
+        } else if (strcmp(arg, "--data-type") == 0) {
+            cfg->data_type_explicit = true;
+            if (strcmp(val, "i32") == 0) cfg->data_type = SULFUR_MATH_I32;
+            else if (strcmp(val, "u32") == 0) cfg->data_type = SULFUR_MATH_U32;
+            else if (strcmp(val, "i64") == 0) cfg->data_type = SULFUR_MATH_I64;
+            else if (strcmp(val, "u64") == 0) cfg->data_type = SULFUR_MATH_U64;
+            else if (strcmp(val, "f32") == 0) cfg->data_type = SULFUR_MATH_F32;
+            else if (strcmp(val, "f64") == 0) cfg->data_type = SULFUR_MATH_F64;
+            else {
+                snprintf(err, err_size,
+                         "invalid --data-type '%s' (f32|f64|i32|u32|i64|u64)", val);
+                return false;
+            }
+        } else if (strcmp(arg, "--operation") == 0) {
+            cfg->operation = val;
+        } else if (strcmp(arg, "--in-place") == 0) {
+            uint32_t enabled = 0U;
+            if (!parse_u32(val, &enabled) || enabled > 1U) return false;
+            cfg->in_place = enabled != 0U;
+        } else if (strcmp(arg, "--density") == 0) {
+            if (!parse_u32(val, &cfg->compact_density) || cfg->compact_density > 100U)
+                return false;
+            cfg->compact_density_explicit = true;
+        } else if (strcmp(arg, "--messages") == 0) {
+            if (!parse_u64(val, &cfg->sha256_messages) || cfg->sha256_messages == 0U)
+                return false;
+        } else if (strcmp(arg, "--message-length") == 0) {
+            if (!parse_u32(val, &cfg->sha256_msg_len)) return false;
+        } else if (strcmp(arg, "--fir-length") == 0) {
+            if (!parse_u64(val, &cfg->fir_length) || cfg->fir_length == 0U) return false;
+        } else if (strcmp(arg, "--taps") == 0) {
+            if (!parse_u32(val, &cfg->fir_taps) || cfg->fir_taps == 0U) return false;
+        } else if (strcmp(arg, "--fir-batch") == 0) {
+            if (!parse_u32(val, &cfg->fir_batch) || cfg->fir_batch == 0U) return false;
+        } else if (strcmp(arg, "--fir-filter") == 0) {
+            if (!parse_u32(val, &cfg->fir_filter) || cfg->fir_filter > 2U) return false;
+        } else if (strcmp(arg, "--block-size") == 0) {
+            if (!parse_u32(val, &cfg->dct_block_size) || cfg->dct_block_size == 0U)
+                return false;
         } else {
             snprintf(err, err_size, "unknown option '%s' (use --help)", arg);
             return false;
@@ -565,9 +658,60 @@ void bench_apply_sulfur_diag(sulfur_math_context *ctx, bench_run_timing *timing)
     }
 }
 
+double bench_workload_score(const bench_backend_result *result)
+{
+    if (result == NULL || !result->executed || !result->verify.passed ||
+        !isfinite(result->stats.mean_s) || result->stats.mean_s < 0.0) {
+        return 0.0;
+    }
+    return fmax(1.0, 1000.0 - result->stats.mean_s * 1000.0);
+}
+
+void bench_score_accumulate(bench_score_totals *totals,
+                            const bench_backend_result *result)
+{
+    if (totals == NULL || result == NULL) {
+        return;
+    }
+    double score = bench_workload_score(result);
+    if (score > 0.0) {
+        ++totals->verified;
+        totals->score += score;
+        totals->total_mean_ms += result->stats.mean_s * 1000.0;
+        if (score == 1.0) {
+            ++totals->floor_count;
+        }
+    } else if (result->executed ||
+               strncmp(result->skip_reason, "prepare failed", 14U) == 0 ||
+               strncmp(result->skip_reason, "warm-up failed", 14U) == 0 ||
+               strncmp(result->skip_reason, "run ", 4U) == 0) {
+        ++totals->failed;
+    } else {
+        ++totals->skipped;
+    }
+}
+
+bool bench_common_verified(const bench_backend_result results[BENCH_BACKEND_COUNT],
+                           const bool enabled[BENCH_BACKEND_COUNT])
+{
+    if (results == NULL || enabled == NULL) {
+        return false;
+    }
+    bool any_enabled = false;
+    for (uint32_t i = 0U; i < BENCH_BACKEND_COUNT; ++i) {
+        if (enabled[i]) {
+            any_enabled = true;
+            if (bench_workload_score(&results[i]) == 0.0) {
+                return false;
+            }
+        }
+    }
+    return any_enabled;
+}
+
 uint32_t bench_registry_count(void)
 {
-    return 12U;
+    return 31U;
 }
 
 const bench_descriptor *bench_registry_get(uint32_t index)
@@ -585,6 +729,25 @@ const bench_descriptor *bench_registry_get(uint32_t index)
         case 9U: return bench_reduction_descriptor();
         case 10U: return bench_mandelbrot_descriptor();
         case 11U: return bench_solar_descriptor();
+        case 12U: return bench_linear_solve_descriptor();
+        case 13U: return bench_cholesky_descriptor();
+        case 14U: return bench_electrostatic_descriptor();
+        case 15U: return bench_heat_diffusion_descriptor();
+        case 16U: return bench_collision_descriptor();
+        case 17U: return bench_distance_field_descriptor();
+        case 18U: return bench_fft_descriptor();
+        case 19U: return bench_runge_kutta_descriptor();
+        case 20U: return bench_kmeans_descriptor();
+        case 21U: return bench_histogram_descriptor();
+        case 22U: return bench_compaction_descriptor();
+        case 23U: return bench_sha256_descriptor();
+        case 24U: return bench_fir_descriptor();
+        case 25U: return bench_dct_descriptor();
+        case 26U: return bench_array_float_descriptor();
+        case 27U: return bench_array_integer_descriptor();
+        case 28U: return bench_scalar_math_descriptor();
+        case 29U: return bench_descriptive_float_descriptor();
+        case 30U: return bench_descriptive_integer_descriptor();
         default: return NULL;
     }
 }
@@ -639,6 +802,29 @@ static void print_usage(void)
     puts("                 --dist <uniform|sorted|reverse|duplicates>");
     puts("                 --sort-algo <auto|bitonic|radix|radix4>");
     puts("  convolution:   --width <n> --height <n> --radius <n> --sigma <f> --passes <n>");
+    puts("  linear-solve:  --m <n> --nrhs <n>");
+    puts("  electrostatic: --charges <n> --observations <n> --softening <f>");
+    puts("  heat-diffusion: --width <n> --height <n> --steps <n> --heat-bc <dirichlet|neumann>");
+    puts("  collision:     --collision-objects <n> --collision-dist <0|1|2>");
+    puts("  distance-field: --sdf-dim <n> --sdf-primitives <n>");
+    puts("  fft:           --fft-length <power-of-two> --fft-batch <n>");
+    puts("  runge-kutta:   --trajectories <n> --ode-steps <n> --ode-system <0..3>");
+    puts("  k-means:       --kmeans-points <n> --kmeans-dim <n> --clusters <n> --max-iter <n>");
+    puts("  histogram:     --elements <n> --bins <n> --hist-dist <0..2> --data-type <type>");
+    puts("  compaction:    --elements <n> --density <0..100> --data-type <type>");
+    puts("  sha256:        --messages <n> --message-length <n>");
+    puts("  fir:           --fir-length <n> --taps <n> --fir-batch <n> --fir-filter <0..2>");
+    puts("  dct:           --width <n> --height <n> --block-size <n>");
+    puts("  array-float:   --elements <n> --operation <add|sub|mul|div|neg|abs|min|max|");
+    puts("                 scale|add-scalar|scalar-div|clamp|lerp> --in-place <0|1>");
+    puts("  array-integer: --elements <n> --data-type <i32|u32|i64|u64>");
+    puts("                 --operation <add|sub|mul|div> --in-place <0|1>");
+    puts("  scalar-math:   --elements <n> --data-type <f32|f64|i32|u32|i64|u64>");
+    puts("                 --operation <abs|min|max|clamp|lerp|approx|deg-to-rad|");
+    puts("                 rad-to-deg|wrap-angle> (type restrictions apply)");
+    puts("  descriptive-float: --elements <n> --operation <mean|product|sum|min|max>");
+    puts("  descriptive-integer: --elements <n> --data-type <i32|u32|i64|u64>");
+    puts("                 --operation <sum|min|max>");
 }
 
 static void print_list(void)
@@ -975,6 +1161,8 @@ typedef struct bench_json_record {
     bench_backend_result results[BENCH_BACKEND_COUNT];
 } bench_json_record;
 
+static const char *bench_category(const char *discipline);
+
 static bool write_json_report(const char *path, const bench_config *cfg,
                               const bench_json_record *recs, uint32_t rec_count)
 {
@@ -996,7 +1184,14 @@ static bool write_json_report(const char *path, const bench_config *cfg,
     fputs(",\n", fp);
     fprintf(fp, "    \"repeat\": %u,\n", cfg->repeat);
     fprintf(fp, "    \"warmup\": %u,\n", cfg->warmup);
-    fprintf(fp, "    \"seed\": %llu\n", (unsigned long long)cfg->seed);
+    fprintf(fp, "    \"seed\": %llu,\n", (unsigned long long)cfg->seed);
+    fputs("    \"operation\": ", fp);
+    if (cfg->operation != NULL) json_escape(fp, cfg->operation);
+    else fputs("null", fp);
+    fputs(",\n", fp);
+    fprintf(fp, "    \"in_place\": %s,\n", cfg->in_place ? "true" : "false");
+    fputs("    \"scoring_version\": 1,\n", fp);
+    fputs("    \"score_reference_ms\": 1000.0\n", fp);
     fputs("  },\n", fp);
     fputs("  \"benchmarks\": [\n", fp);
     for (uint32_t i = 0U; i < rec_count; ++i) {
@@ -1029,6 +1224,17 @@ static bool write_json_report(const char *path, const bench_config *cfg,
             fprintf(fp, "          \"executed\": %s,\n", r->executed ? "true" : "false");
             fprintf(fp, "          \"verified\": %s,\n",
                     (r->executed && r->verify.passed) ? "true" : "false");
+            double score = bench_workload_score(r);
+            if (score > 0.0) {
+                fprintf(fp, "          \"score\": %.6f,\n", score);
+            } else if (r->executed ||
+                       strncmp(r->skip_reason, "prepare failed", 14U) == 0 ||
+                       strncmp(r->skip_reason, "warm-up failed", 14U) == 0 ||
+                       strncmp(r->skip_reason, "run ", 4U) == 0) {
+                fputs("          \"score\": 0.0,\n", fp);
+            } else {
+                fputs("          \"score\": null,\n", fp);
+            }
             if (!r->supported || !r->executed) {
                 fputs("          \"reason\": ", fp); json_escape(fp, r->skip_reason); fputs("\n", fp);
             } else {
@@ -1187,7 +1393,88 @@ static bool write_json_report(const char *path, const bench_config *cfg,
         fputs("\n      ]\n", fp);
         fprintf(fp, "    }%s\n", (i + 1U < rec_count) ? "," : "");
     }
-    fputs("  ]\n", fp);
+    fputs("  ],\n", fp);
+    fprintf(fp, "  \"score_summary\": {\n    \"partial\": %s,\n",
+            rec_count == 49U && cfg->selected_count == 0U ? "false" : "true");
+    fputs("    \"backends\": [\n", fp);
+    bool first_score_backend = true;
+    for (uint32_t b = 0U; b < BENCH_BACKEND_COUNT; ++b) {
+        if (!cfg->backend_enabled[b]) continue;
+        bench_score_totals totals = {0};
+        for (uint32_t i = 0U; i < rec_count; ++i) {
+            bench_score_accumulate(&totals, &recs[i].results[b]);
+        }
+        if (!first_score_backend) fputs(",\n", fp);
+        first_score_backend = false;
+        fputs("      {\"name\": ", fp);
+        json_escape(fp, bench_backend_name((bench_backend_id)b));
+        fprintf(fp, ", \"verified\": %u, \"failed\": %u, \"skipped\": %u, "
+                    "\"floor_count\": %u, \"total_mean_ms\": ",
+                totals.verified, totals.failed, totals.skipped, totals.floor_count);
+        if (totals.verified != 0U) fprintf(fp, "%.6f", totals.total_mean_ms);
+        else fputs("null", fp);
+        fprintf(fp, ", \"score\": %.6f, \"theoretical_max\": %.6f}",
+                totals.score, 1000.0 * (double)(totals.verified + totals.failed));
+    }
+    fputs("\n    ],\n", fp);
+    uint32_t common_count = 0U;
+    double common_scores[BENCH_BACKEND_COUNT] = {0};
+    for (uint32_t i = 0U; i < rec_count; ++i) {
+        if (!bench_common_verified(recs[i].results, cfg->backend_enabled)) continue;
+        ++common_count;
+        for (uint32_t b = 0U; b < BENCH_BACKEND_COUNT; ++b) {
+            if (cfg->backend_enabled[b]) {
+                common_scores[b] += bench_workload_score(&recs[i].results[b]);
+            }
+        }
+    }
+    fprintf(fp, "    \"common_verified_count\": %u,\n"
+                "    \"common_theoretical_max\": %.6f,\n"
+                "    \"common_scores\": {", common_count, 1000.0 * (double)common_count);
+    bool first_common = true;
+    for (uint32_t b = 0U; b < BENCH_BACKEND_COUNT; ++b) {
+        if (!cfg->backend_enabled[b]) continue;
+        if (!first_common) fputs(",", fp);
+        first_common = false;
+        fputs("\n      ", fp);
+        json_escape(fp, bench_backend_name((bench_backend_id)b));
+        fprintf(fp, ": %.6f", common_scores[b]);
+    }
+    fputs("\n    },\n    \"categories\": [\n", fp);
+    static const char *categories[] = {
+        "Linear Algebra", "Physics", "Computational Geometry", "Numerical Mathematics",
+        "Statistics", "Parallel Algorithms", "Signal / Image Processing", "Other",
+    };
+    bool first_category = true;
+    for (size_t c = 0U; c < sizeof(categories) / sizeof(categories[0]); ++c) {
+        double category_scores[BENCH_BACKEND_COUNT] = {0};
+        bool present = false;
+        for (uint32_t i = 0U; i < rec_count; ++i) {
+            if (strcmp(bench_category(recs[i].desc->discipline), categories[c]) != 0) continue;
+            present = true;
+            for (uint32_t b = 0U; b < BENCH_BACKEND_COUNT; ++b) {
+                if (cfg->backend_enabled[b]) {
+                    category_scores[b] += bench_workload_score(&recs[i].results[b]);
+                }
+            }
+        }
+        if (!present) continue;
+        if (!first_category) fputs(",\n", fp);
+        first_category = false;
+        fputs("      {\"name\": ", fp);
+        json_escape(fp, categories[c]);
+        fputs(", \"scores\": {", fp);
+        bool first_backend = true;
+        for (uint32_t b = 0U; b < BENCH_BACKEND_COUNT; ++b) {
+            if (!cfg->backend_enabled[b]) continue;
+            if (!first_backend) fputs(", ", fp);
+            first_backend = false;
+            json_escape(fp, bench_backend_name((bench_backend_id)b));
+            fprintf(fp, ": %.6f", category_scores[b]);
+        }
+        fputs("}}", fp);
+    }
+    fputs("\n    ]\n  }\n", fp);
     fputs("}\n", fp);
     fclose(fp);
     printf("\nWrote JSON report to %s\n", path);
@@ -1203,6 +1490,10 @@ static bool execute_single_benchmark(const bench_descriptor *desc, const bench_c
     char err[256] = {0};
     if (!desc->prepare(cfg, &bench_ctx, &rec->info, err, sizeof(err))) {
         fprintf(stderr, "error: benchmark '%s' prepare failed: %s\n", desc->name, err);
+        for (uint32_t b = 0U; b < BENCH_BACKEND_COUNT; ++b) {
+            snprintf(rec->results[b].skip_reason, sizeof(rec->results[b].skip_reason),
+                     "prepare failed: %.200s", err);
+        }
         return false;
     }
 
@@ -1312,6 +1603,189 @@ static bool execute_single_benchmark(const bench_descriptor *desc, const bench_c
     return all_ok;
 }
 
+static const char *bench_category(const char *discipline)
+{
+    if (strncmp(discipline, "Linear Algebra", 14U) == 0) return "Linear Algebra";
+    if (strncmp(discipline, "Physics", 7U) == 0) return "Physics";
+    if (strncmp(discipline, "Computational Geometry", 22U) == 0) return "Computational Geometry";
+    if (strncmp(discipline, "Numerical Mathematics", 21U) == 0 ||
+        strncmp(discipline, "Calculus", 8U) == 0) return "Numerical Mathematics";
+    if (strncmp(discipline, "Statistics", 10U) == 0 ||
+        strncmp(discipline, "Stochastic", 10U) == 0) return "Statistics";
+    if (strncmp(discipline, "Parallel Algorithms", 19U) == 0) return "Parallel Algorithms";
+    if (strncmp(discipline, "Signal / Image Processing", 25U) == 0)
+        return "Signal / Image Processing";
+    return "Other";
+}
+
+static void print_suite_tables(const bench_config *cfg, const bench_json_record *recs,
+                               uint32_t rec_count)
+{
+    static const char *categories[] = {
+        "Linear Algebra", "Physics", "Computational Geometry", "Numerical Mathematics",
+        "Statistics", "Parallel Algorithms", "Signal / Image Processing", "Other",
+    };
+    bench_score_totals totals[BENCH_BACKEND_COUNT] = {0};
+    double common_scores[BENCH_BACKEND_COUNT] = {0};
+    double common_means[BENCH_BACKEND_COUNT] = {0};
+    uint32_t common_count = 0U;
+    printf("\nConsolidated summary | scoring v1 | reference=1000.000 ms | precision=%s "
+           "| size=%s | repeat=%u | warmup=%u | operation=%s | in-place=%s | %s\n",
+           bench_precision_name(cfg->precision), bench_size_name(cfg->size),
+           cfg->repeat, cfg->warmup, cfg->operation == NULL ? "default" : cfg->operation,
+           cfg->in_place ? "yes" : "no",
+           rec_count == 49U && cfg->selected_count == 0U ? "complete" : "partial");
+    printf("%-24s %11s %11s %11s %11s %11s %10s %9s %15s\n",
+           "Benchmark", "CPU1 ms", "CPU-MT ms", "RawVK ms", "Compute ms",
+           "Math ms", "Math/Raw", "Verify", "Fastest");
+    for (size_t c = 0U; c < sizeof(categories) / sizeof(categories[0]); ++c) {
+        double category_means[BENCH_BACKEND_COUNT] = {0};
+        uint32_t category_common = 0U;
+        bool any = false;
+        for (uint32_t i = 0U; i < rec_count; ++i) {
+            if (strcmp(bench_category(recs[i].desc->discipline), categories[c]) != 0) {
+                continue;
+            }
+            any = true;
+            char cells[BENCH_BACKEND_COUNT][24];
+            const char *fastest = "-";
+            double fastest_time = INFINITY;
+            bool failed = false;
+            bool skipped = false;
+            for (uint32_t b = 0U; b < BENCH_BACKEND_COUNT; ++b) {
+                if (!cfg->backend_enabled[b]) {
+                    snprintf(cells[b], sizeof(cells[b]), "n/a");
+                    continue;
+                }
+                const bench_backend_result *result = &recs[i].results[b];
+                bench_score_totals one = {0};
+                bench_score_accumulate(&one, result);
+                if (one.verified != 0U) {
+                    snprintf(cells[b], sizeof(cells[b]), "%.3f", result->stats.mean_s * 1000.0);
+                    if (result->stats.mean_s < fastest_time) {
+                        fastest_time = result->stats.mean_s;
+                        fastest = bench_backend_name((bench_backend_id)b);
+                    }
+                } else {
+                    snprintf(cells[b], sizeof(cells[b]), "%s",
+                             one.failed != 0U ? "failed" : "skipped");
+                    failed |= one.failed != 0U;
+                    skipped |= one.skipped != 0U;
+                }
+            }
+            char speedup[24] = "n/a";
+            const bench_backend_result *raw = &recs[i].results[BENCH_BACKEND_RAW_VULKAN];
+            const bench_backend_result *math = &recs[i].results[BENCH_BACKEND_SULFUR_MATH];
+            if (cfg->backend_enabled[BENCH_BACKEND_RAW_VULKAN] &&
+                cfg->backend_enabled[BENCH_BACKEND_SULFUR_MATH] &&
+                bench_workload_score(raw) > 0.0 && bench_workload_score(math) > 0.0 &&
+                math->stats.mean_s > 0.0) {
+                snprintf(speedup, sizeof(speedup), "%.3fx",
+                         raw->stats.mean_s / math->stats.mean_s);
+            }
+            printf("%-24s %11s %11s %11s %11s %11s %10s %9s %15s\n",
+                   recs[i].desc->name, cells[0], cells[1], cells[2], cells[3], cells[4],
+                   speedup, failed ? "FAIL" : skipped ? "PARTIAL" : "PASS", fastest);
+            if (bench_common_verified(recs[i].results, cfg->backend_enabled)) {
+                ++category_common;
+                ++common_count;
+                for (uint32_t b = 0U; b < BENCH_BACKEND_COUNT; ++b) {
+                    if (cfg->backend_enabled[b]) {
+                        double mean_ms = recs[i].results[b].stats.mean_s * 1000.0;
+                        category_means[b] += mean_ms;
+                        common_means[b] += mean_ms;
+                        common_scores[b] += bench_workload_score(&recs[i].results[b]);
+                    }
+                }
+            }
+            for (uint32_t b = 0U; b < BENCH_BACKEND_COUNT; ++b) {
+                if (cfg->backend_enabled[b]) {
+                    bench_score_accumulate(&totals[b], &recs[i].results[b]);
+                }
+            }
+        }
+        if (any) {
+            printf("  %-22s common=%u", categories[c], category_common);
+            for (uint32_t b = 0U; b < BENCH_BACKEND_COUNT; ++b) {
+                if (cfg->backend_enabled[b]) {
+                    if (category_common != 0U) {
+                        printf(" | %s %.3f ms", bench_backend_name((bench_backend_id)b),
+                               category_means[b]);
+                    } else {
+                        printf(" | %s n/a", bench_backend_name((bench_backend_id)b));
+                    }
+                }
+            }
+            putchar('\n');
+        }
+    }
+    printf("Overall comparable set: %u workload(s)", common_count);
+    for (uint32_t b = 0U; b < BENCH_BACKEND_COUNT; ++b) {
+        if (cfg->backend_enabled[b]) {
+            if (common_count != 0U) {
+                printf(" | %s %.3f ms", bench_backend_name((bench_backend_id)b), common_means[b]);
+            } else {
+                printf(" | %s n/a", bench_backend_name((bench_backend_id)b));
+            }
+        }
+    }
+    putchar('\n');
+    puts("\nBenchmark score (verified workloads only):");
+    printf("%-15s %8s %8s %8s %7s %13s %13s %13s\n",
+           "Backend", "Verified", "Failed", "Skipped", "Floor", "Mean total ms",
+           "Score", "Max score");
+    for (uint32_t b = 0U; b < BENCH_BACKEND_COUNT; ++b) {
+        if (!cfg->backend_enabled[b]) continue;
+        const bench_score_totals *t = &totals[b];
+        char total_mean[24];
+        if (t->verified != 0U) {
+            snprintf(total_mean, sizeof(total_mean), "%.3f", t->total_mean_ms);
+        } else {
+            snprintf(total_mean, sizeof(total_mean), "n/a");
+        }
+        printf("%-15s %8u %8u %8u %7u %13s %13.3f %13.3f%s\n",
+               bench_backend_name((bench_backend_id)b), t->verified, t->failed, t->skipped,
+               t->floor_count, total_mean, t->score,
+               1000.0 * (double)(t->verified + t->failed),
+               t->failed != 0U ? " INVALID" : "");
+    }
+    puts("Category scores:");
+    for (size_t c = 0U; c < sizeof(categories) / sizeof(categories[0]); ++c) {
+        double scores[BENCH_BACKEND_COUNT] = {0};
+        bool any = false;
+        for (uint32_t i = 0U; i < rec_count; ++i) {
+            if (strcmp(bench_category(recs[i].desc->discipline), categories[c]) != 0) continue;
+            any = true;
+            for (uint32_t b = 0U; b < BENCH_BACKEND_COUNT; ++b) {
+                if (cfg->backend_enabled[b]) scores[b] += bench_workload_score(&recs[i].results[b]);
+            }
+        }
+        if (!any) continue;
+        printf("  %-24s", categories[c]);
+        for (uint32_t b = 0U; b < BENCH_BACKEND_COUNT; ++b) {
+            if (cfg->backend_enabled[b]) {
+                printf(" %s=%.3f", bench_backend_name((bench_backend_id)b), scores[b]);
+            }
+        }
+        putchar('\n');
+    }
+    const char *winner = "-";
+    double best = -1.0;
+    for (uint32_t b = 0U; b < BENCH_BACKEND_COUNT; ++b) {
+        if (cfg->backend_enabled[b] && common_count != 0U && common_scores[b] > best) {
+            best = common_scores[b];
+            winner = bench_backend_name((bench_backend_id)b);
+        }
+    }
+    printf("Common verified set: %u workload(s), maximum %.3f, highest score %s",
+           common_count, 1000.0 * (double)common_count, winner);
+    if (common_count != 0U) printf(" (%.3f)", best);
+    putchar('\n');
+    uint32_t floors = 0U;
+    for (uint32_t b = 0U; b < BENCH_BACKEND_COUNT; ++b) floors += totals[b].floor_count;
+    printf("Score floor reached by %u verified backend workload(s).\n", floors);
+}
+
 int bench_run_cli(int argc, char **argv)
 {
     bench_config cfg;
@@ -1355,6 +1829,7 @@ int bench_run_cli(int argc, char **argv)
             all_passed = false;
         }
     }
+    print_suite_tables(&cfg, recs, run_count);
     if (cfg.json_path != NULL) {
         if (!write_json_report(cfg.json_path, &cfg, recs, run_count)) {
             all_passed = false;
@@ -1369,17 +1844,11 @@ int bench_run_cli(int argc, char **argv)
                 continue;
             }
             const bench_backend_result *result = &recs[i].results[b];
-            if (!result->executed &&
-                (strncmp(result->skip_reason, "warm-up failed", 14U) == 0 ||
-                 strncmp(result->skip_reason, "run ", 4U) == 0)) {
-                ++failed;
-            } else if (!result->executed) {
-                ++skipped;
-            } else if (result->verify.passed) {
-                ++passed;
-            } else {
-                ++failed;
-            }
+            bench_score_totals one = {0};
+            bench_score_accumulate(&one, result);
+            passed += one.verified;
+            failed += one.failed;
+            skipped += one.skipped;
         }
     }
     printf("\nSuite summary: %u workload(s), %u backend run(s) passed, "

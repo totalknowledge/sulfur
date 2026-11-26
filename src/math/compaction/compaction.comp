@@ -1,0 +1,306 @@
+#version 450
+
+#ifndef TYPE_ID
+#define TYPE_ID 0
+#endif
+
+#if TYPE_ID == 0
+#define ELEM int
+#elif TYPE_ID == 1
+#define ELEM uint
+#elif TYPE_ID == 2
+#define ELEM uvec2
+#elif TYPE_ID == 3
+#define ELEM uvec2
+#elif TYPE_ID == 4
+#define ELEM float
+#elif TYPE_ID == 5
+#extension GL_ARB_gpu_shader_fp64 : require
+#define ELEM double
+#else
+#error "Unsupported TYPE_ID"
+#endif
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer InputBuf {
+    ELEM in_data[];
+};
+
+layout(std430, set = 0, binding = 1) writeonly buffer OutputBuf {
+    ELEM out_data[];
+};
+
+layout(std430, set = 0, binding = 2) buffer FlagsBuf {
+    uint flags[];
+};
+
+layout(std430, set = 0, binding = 3) buffer ScanDataBuf {
+    uint scan_data[];
+};
+
+layout(std430, set = 0, binding = 4) buffer ScanAuxBuf {
+    uint scan_aux[];
+};
+
+layout(push_constant, std430) uniform Params {
+    uint count;
+    uint blocks;
+    uint mode;
+    uint op;
+    uint out_capacity;
+    uint pad0;
+    ELEM thresh_a;
+    ELEM thresh_b;
+} params;
+
+shared uint s_flags[1024];
+shared uint s_scan[256];
+shared uint s_words[32];
+
+#if TYPE_ID == 2
+bool cmp_lt(uvec2 a, uvec2 b)
+{
+    const uint ah = a.y ^ 0x80000000u;
+    const uint bh = b.y ^ 0x80000000u;
+    return (ah < bh) || (ah == bh && a.x < b.x);
+}
+
+bool cmp_le(uvec2 a, uvec2 b)
+{
+    const uint ah = a.y ^ 0x80000000u;
+    const uint bh = b.y ^ 0x80000000u;
+    return (ah < bh) || (ah == bh && a.x <= b.x);
+}
+
+bool cmp_gt(uvec2 a, uvec2 b)
+{
+    const uint ah = a.y ^ 0x80000000u;
+    const uint bh = b.y ^ 0x80000000u;
+    return (ah > bh) || (ah == bh && a.x > b.x);
+}
+
+bool cmp_ge(uvec2 a, uvec2 b)
+{
+    const uint ah = a.y ^ 0x80000000u;
+    const uint bh = b.y ^ 0x80000000u;
+    return (ah > bh) || (ah == bh && a.x >= b.x);
+}
+
+bool cmp_eq(uvec2 a, uvec2 b)
+{
+    return a.y == b.y && a.x == b.x;
+}
+#elif TYPE_ID == 3
+bool cmp_lt(uvec2 a, uvec2 b)
+{
+    return (a.y < b.y) || (a.y == b.y && a.x < b.x);
+}
+
+bool cmp_le(uvec2 a, uvec2 b)
+{
+    return (a.y < b.y) || (a.y == b.y && a.x <= b.x);
+}
+
+bool cmp_gt(uvec2 a, uvec2 b)
+{
+    return (a.y > b.y) || (a.y == b.y && a.x > b.x);
+}
+
+bool cmp_ge(uvec2 a, uvec2 b)
+{
+    return (a.y > b.y) || (a.y == b.y && a.x >= b.x);
+}
+
+bool cmp_eq(uvec2 a, uvec2 b)
+{
+    return a.y == b.y && a.x == b.x;
+}
+#endif
+
+bool eval_predicate(ELEM x)
+{
+#if TYPE_ID == 2 || TYPE_ID == 3
+    if (params.op == 0u) return cmp_gt(x, params.thresh_a);
+    if (params.op == 1u) return cmp_ge(x, params.thresh_a);
+    if (params.op == 2u) return cmp_lt(x, params.thresh_a);
+    if (params.op == 3u) return cmp_le(x, params.thresh_a);
+    if (params.op == 4u) return cmp_eq(x, params.thresh_a);
+    if (params.op == 5u) return !cmp_eq(x, params.thresh_a);
+    return cmp_ge(x, params.thresh_a) && cmp_le(x, params.thresh_b);
+#else
+    if (params.op == 0u) return x > params.thresh_a;
+    if (params.op == 1u) return x >= params.thresh_a;
+    if (params.op == 2u) return x < params.thresh_a;
+    if (params.op == 3u) return x <= params.thresh_a;
+    if (params.op == 4u) return x == params.thresh_a;
+    if (params.op == 5u) return x != params.thresh_a;
+    return (params.thresh_a <= x) && (x <= params.thresh_b);
+#endif
+}
+
+uint blelloch_exclusive_256(uint lane, uint val, out uint total_out)
+{
+    s_scan[lane] = val;
+    barrier();
+
+    for (uint step = 1u; step < 256u; step <<= 1u) {
+        const uint idx = (lane + 1u) * (step << 1u) - 1u;
+        if (idx < 256u) {
+            s_scan[idx] += s_scan[idx - step];
+        }
+        barrier();
+    }
+
+    total_out = s_scan[255];
+    barrier();
+    if (lane == 0u) {
+        s_scan[255] = 0u;
+    }
+    barrier();
+
+    for (uint step = 128u; step > 0u; step >>= 1u) {
+        const uint idx = (lane + 1u) * (step << 1u) - 1u;
+        if (idx < 256u) {
+            const uint t = s_scan[idx - step];
+            s_scan[idx - step] = s_scan[idx];
+            s_scan[idx] += t;
+        }
+        barrier();
+    }
+
+    const uint pref = s_scan[lane];
+    barrier();
+    return pref;
+}
+
+void main()
+{
+    const uint lane = gl_LocalInvocationID.x;
+    const uint block = gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x;
+    if (block >= params.blocks) {
+        return;
+    }
+
+    if (params.mode == 0u) {
+        const uint base = block * 1024u;
+        for (uint j = 0u; j < 4u; ++j) {
+            const uint li = j * 256u + lane;
+            const uint gi = base + li;
+            s_flags[li] = (gi < params.count && eval_predicate(in_data[gi])) ? 1u : 0u;
+        }
+        barrier();
+
+        if (lane < 32u) {
+            uint word = 0u;
+            const uint fbase = lane * 32u;
+            for (uint b = 0u; b < 32u; ++b) {
+                word |= (s_flags[fbase + b] << b);
+            }
+            flags[block * 32u + lane] = word;
+        }
+
+        const uint l4 = lane * 4u;
+        s_scan[lane] = s_flags[l4 + 0u] + s_flags[l4 + 1u] +
+                       s_flags[l4 + 2u] + s_flags[l4 + 3u];
+        barrier();
+
+        for (uint stride = 128u; stride > 0u; stride >>= 1u) {
+            if (lane < stride) {
+                s_scan[lane] += s_scan[lane + stride];
+            }
+            barrier();
+        }
+        if (lane == 0u) {
+            scan_data[block] = s_scan[0];
+        }
+    } else if (params.mode == 1u) {
+        const uint base = block * 1024u;
+        for (uint j = 0u; j < 4u; ++j) {
+            const uint off = j * 256u + lane;
+            const uint gi = base + off;
+            s_flags[off] = gi < params.count ? scan_data[gi] : 0u;
+        }
+        barrier();
+
+        const uint l4 = lane * 4u;
+        const uint v0 = s_flags[l4 + 0u];
+        const uint v1 = s_flags[l4 + 1u];
+        const uint v2 = s_flags[l4 + 2u];
+        const uint v3 = s_flags[l4 + 3u];
+        const uint tsum = v0 + v1 + v2 + v3;
+        barrier();
+
+        uint total = 0u;
+        const uint pref = blelloch_exclusive_256(lane, tsum, total);
+        if (lane == 0u) {
+            scan_aux[block] = total;
+        }
+
+        s_flags[l4 + 0u] = pref;
+        s_flags[l4 + 1u] = pref + v0;
+        s_flags[l4 + 2u] = pref + v0 + v1;
+        s_flags[l4 + 3u] = pref + v0 + v1 + v2;
+        barrier();
+
+        for (uint j = 0u; j < 4u; ++j) {
+            const uint off = j * 256u + lane;
+            const uint gi = base + off;
+            if (gi < params.count) {
+                scan_data[gi] = s_flags[off];
+            }
+        }
+    } else if (params.mode == 2u) {
+        if (block == 0u) {
+            return;
+        }
+        const uint add = scan_aux[block];
+        const uint base = block * 1024u;
+        for (uint j = 0u; j < 4u; ++j) {
+            const uint gi = base + j * 256u + lane;
+            if (gi < params.count) {
+                scan_data[gi] += add;
+            }
+        }
+    } else {
+        if (lane < 32u) {
+            s_words[lane] = flags[block * 32u + lane];
+        }
+        barrier();
+
+        const uint word = s_words[lane >> 3u];
+        const uint shift = (lane & 7u) * 4u;
+        const uint nibble = (word >> shift) & 15u;
+        const uint f0 = nibble & 1u;
+        const uint f1 = (nibble >> 1u) & 1u;
+        const uint f2 = (nibble >> 2u) & 1u;
+        const uint f3 = (nibble >> 3u) & 1u;
+        const uint tsum = f0 + f1 + f2 + f3;
+
+        uint total = 0u;
+        const uint pref = blelloch_exclusive_256(lane, tsum, total);
+        if (total == 0u) {
+            return;
+        }
+
+        const uint l4 = lane * 4u;
+        s_flags[l4 + 0u] = f0 != 0u ? pref : 0xFFFFFFFFu;
+        s_flags[l4 + 1u] = f1 != 0u ? (pref + f0) : 0xFFFFFFFFu;
+        s_flags[l4 + 2u] = f2 != 0u ? (pref + f0 + f1) : 0xFFFFFFFFu;
+        s_flags[l4 + 3u] = f3 != 0u ? (pref + f0 + f1 + f2) : 0xFFFFFFFFu;
+        barrier();
+
+        const uint block_base = scan_data[block];
+        const uint base = block * 1024u;
+        for (uint j = 0u; j < 4u; ++j) {
+            const uint li = j * 256u + lane;
+            const uint loff = s_flags[li];
+            if (loff != 0xFFFFFFFFu) {
+                const uint dst = block_base + loff;
+                if (dst < params.out_capacity) {
+                    out_data[dst] = in_data[base + li];
+                }
+            }
+        }
+    }
+}

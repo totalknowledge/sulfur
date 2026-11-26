@@ -19,6 +19,42 @@ _MATH_SHADERS = [
     ("random_walk", "src/math/statistics/random_walk"),
     ("gaussian_h", "src/math/convolution/gaussian_h"),
     ("gaussian_v", "src/math/convolution/gaussian_v"),
+    ("lu_ops", "src/math/matrix/lu_ops"),
+    ("chol_ops", "src/math/matrix/chol_ops"),
+    ("electrostatic", "src/math/physics/electrostatic"),
+    ("heat_diffusion", "src/math/physics/heat_diffusion"),
+    ("collision", "src/math/geometry/collision"),
+    ("distance_field", "src/math/geometry/distance_field"),
+    ("fft", "src/math/fft/fft"),
+    ("runge_kutta", "src/math/ode/runge_kutta"),
+    ("kmeans", "src/math/statistics/kmeans"),
+    ("fir", "src/math/convolution/fir"),
+    ("dct", "src/math/convolution/dct"),
+]
+
+_BENCH_VISIBLE_SHADERS = [
+    "ray_sphere",
+    "nearest",
+    "reduce_op",
+    "reduce_dot",
+    "mandelbrot",
+    "array_unary",
+    "array_binary",
+    "vector_op",
+    "matrix_batch_mul",
+    "quat_op",
+    "transform_op",
+    "lu_ops",
+    "chol_ops",
+    "electrostatic",
+    "heat_diffusion",
+    "collision",
+    "distance_field",
+    "fft",
+    "runge_kutta",
+    "kmeans",
+    "fir",
+    "dct",
 ]
 
 _MATH_SHADER_EMBEDS = []
@@ -33,7 +69,7 @@ _MATH_SHADER_EMBEDS = []
                 "@vulkan_sdk_tools//:bin/glslc",
                 "@vulkan_sdk_tools//:bin/spirv-val",
             ],
-            visibility = ["//benchmarks:__pkg__"] if name in ["ray_sphere", "nearest", "reduce_op", "reduce_dot", "mandelbrot"] else ["//visibility:private"],
+            visibility = ["//benchmarks:__pkg__"] if name in _BENCH_VISIBLE_SHADERS else ["//visibility:private"],
             cmd = "$(location @vulkan_sdk_tools//:bin/glslc) --target-env=vulkan1.0 -fshader-stage=compute -DFP64=%s -DFUSED=0 $(location %s.comp) -o $@ && $(location @vulkan_sdk_tools//:bin/spirv-val) --target-env vulkan1.0 $@" % (fp64, path),
         ),
         genrule(
@@ -189,6 +225,71 @@ genrule(
 
 _MATH_SHADER_EMBEDS.append(":math_ray_query_fp32_embed")
 
+_TYPED_SHADERS = [
+    ("histogram", "src/math/statistics/histogram"),
+    ("compaction", "src/math/compaction/compaction"),
+]
+
+[
+    [
+        genrule(
+            name = "math_%s_%s_spv" % (name, suffix),
+            srcs = [path + ".comp"],
+            outs = ["%s_%s.spv" % (path, suffix)],
+            tools = [
+                "@vulkan_sdk_tools//:bin/glslc",
+                "@vulkan_sdk_tools//:bin/spirv-val",
+            ],
+            visibility = ["//benchmarks:__pkg__"],
+            cmd = "$(location @vulkan_sdk_tools//:bin/glslc) --target-env=vulkan1.0 -fshader-stage=compute -DTYPE_ID=%s $(location %s.comp) -o $@ && $(location @vulkan_sdk_tools//:bin/spirv-val) --target-env vulkan1.0 $@" % (type_id, path),
+        ),
+        genrule(
+            name = "math_%s_%s_embed" % (name, suffix),
+            srcs = [":math_%s_%s_spv" % (name, suffix)],
+            outs = ["%s_%s.inc" % (path, suffix)],
+            cmd = "xxd -i -n sulfur_math_%s_%s_spirv $(location :math_%s_%s_spv) | sed -e 's/^unsigned char/static const unsigned char/' -e '/^unsigned int /d' > $@" % (name, suffix, name, suffix),
+        ),
+        _MATH_SHADER_EMBEDS.append(":math_%s_%s_embed" % (name, suffix)),
+    ]
+    for name, path in _TYPED_SHADERS
+    for suffix, type_id in [("i32", "0"), ("u32", "1"), ("i64", "2"), ("u64", "3"), ("f32", "4"), ("f64", "5")]
+]
+
+genrule(
+    name = "math_sha256_spv",
+    srcs = ["src/math/hash/sha256.comp"],
+    outs = ["src/math/hash/sha256.spv"],
+    tools = [
+        "@vulkan_sdk_tools//:bin/glslc",
+        "@vulkan_sdk_tools//:bin/spirv-val",
+    ],
+    visibility = ["//benchmarks:__pkg__"],
+    cmd = "$(location @vulkan_sdk_tools//:bin/glslc) --target-env=vulkan1.0 -fshader-stage=compute $(location src/math/hash/sha256.comp) -o $@ && $(location @vulkan_sdk_tools//:bin/spirv-val) --target-env vulkan1.0 $@",
+)
+
+genrule(
+    name = "math_sha256_embed",
+    srcs = [":math_sha256_spv"],
+    outs = ["src/math/hash/sha256.inc"],
+    cmd = "xxd -i -n sulfur_math_sha256_spirv $(location :math_sha256_spv) | sed -e 's/^unsigned char/static const unsigned char/' -e '/^unsigned int /d' > $@",
+)
+
+_MATH_SHADER_EMBEDS.append(":math_sha256_embed")
+
+genrule(
+    name = "xdg_shell_protocol_header",
+    srcs = ["@wayland_protocols//:stable/xdg-shell/xdg-shell.xml"],
+    outs = ["src/window/xdg-shell-client-protocol.h"],
+    cmd = "wayland-scanner client-header $(location @wayland_protocols//:stable/xdg-shell/xdg-shell.xml) $@",
+)
+
+genrule(
+    name = "xdg_shell_protocol_source",
+    srcs = ["@wayland_protocols//:stable/xdg-shell/xdg-shell.xml"],
+    outs = ["src/window/xdg-shell-protocol.c"],
+    cmd = "wayland-scanner private-code $(location @wayland_protocols//:stable/xdg-shell/xdg-shell.xml) $@",
+)
+
 cc_library(
     name = "sulfur",
     srcs = [
@@ -218,6 +319,20 @@ cc_library(
         "src/math/statistics/statistics.c",
         "src/math/sort/sort.c",
         "src/math/convolution/convolution.c",
+        "src/math/matrix/linear_solve.c",
+        "src/math/matrix/cholesky.c",
+        "src/math/physics/electrostatic.c",
+        "src/math/physics/heat_diffusion.c",
+        "src/math/geometry/collision.c",
+        "src/math/geometry/distance_field.c",
+        "src/math/fft/fft.c",
+        "src/math/ode/runge_kutta.c",
+        "src/math/statistics/kmeans.c",
+        "src/math/statistics/histogram.c",
+        "src/math/compaction/compaction.c",
+        "src/math/hash/sha256.c",
+        "src/math/convolution/fir.c",
+        "src/math/convolution/dct.c",
     ] + _MATH_SHADER_EMBEDS,
     hdrs = [
         "include/sulfur/device.h",
@@ -237,6 +352,10 @@ cc_library(
         "include/sulfur/math/statistics.h",
         "include/sulfur/math/sort.h",
         "include/sulfur/math/convolution.h",
+        "include/sulfur/math/fft.h",
+        "include/sulfur/math/ode.h",
+        "include/sulfur/math/compaction.h",
+        "include/sulfur/math/hash.h",
         "src/device/device_internal.h",
         "src/memory/memory_internal.h",
         "src/compute/compute_internal.h",
@@ -259,6 +378,34 @@ cc_library(
     ],
     linkstatic = True,
     visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "sulfur_window",
+    srcs = [
+        "src/window/window.c",
+        "src/window/wayland.c",
+        ":xdg_shell_protocol_source",
+    ],
+    hdrs = [
+        "include/sulfur/window.h",
+        "src/window/window_internal.h",
+        ":xdg_shell_protocol_header",
+    ],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    includes = ["include", "src"],
+    linkopts = ["-lwayland-client"],
+    deps = [":sulfur"],
+    linkstatic = True,
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "window_internal_headers",
+    hdrs = ["src/window/window_internal.h"],
+    strip_include_prefix = "src",
+    deps = [":sulfur_window"],
+    visibility = ["//examples/window:__pkg__", "//tests/unit:__pkg__"],
 )
 
 cc_library(

@@ -1,0 +1,81 @@
+#version 450
+
+#if FP64
+#extension GL_ARB_gpu_shader_fp64 : require
+#define SCALAR double
+#define VEC4 dvec4
+#else
+#define SCALAR float
+#define VEC4 vec4
+#endif
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer InitialBuf {
+    VEC4 states[];
+} input_data;
+
+layout(std430, set = 0, binding = 1) writeonly buffer OutputBuf {
+    VEC4 states[];
+} output_data;
+
+layout(push_constant) uniform Params {
+    uint count;
+    uint system_id;
+    uint steps;
+    uint pad;
+    SCALAR dt;
+    SCALAR p0;
+    SCALAR p1;
+    SCALAR p2;
+    SCALAR p3;
+    SCALAR pad2;
+} params;
+
+VEC4 ode_rhs(VEC4 y)
+{
+    if (params.system_id == 0u) {
+        const SCALAR w2 = params.p0 * params.p0;
+        return VEC4(y.y, -w2 * y.x, SCALAR(0.0), SCALAR(0.0));
+    }
+    if (params.system_id == 1u) {
+        const SCALAR w = params.p0;
+        const SCALAR zeta = params.p1;
+        return VEC4(y.y, SCALAR(-2.0) * zeta * w * y.y - (w * w) * y.x,
+                    SCALAR(0.0), SCALAR(0.0));
+    }
+    if (params.system_id == 2u) {
+        return VEC4(params.p0 * (y.y - y.x),
+                    y.x * (params.p1 - y.z) - y.y,
+                    y.x * y.y - params.p2 * y.z,
+                    SCALAR(0.0));
+    }
+    const SCALAR xy = y.x * y.y;
+    return VEC4(params.p0 * y.x - params.p1 * xy,
+                params.p2 * xy - params.p3 * y.y,
+                SCALAR(0.0), SCALAR(0.0));
+}
+
+void main()
+{
+    const uint idx = gl_GlobalInvocationID.x +
+                     gl_WorkGroupID.y * gl_NumWorkGroups.x * 256u;
+    if (idx >= params.count) {
+        return;
+    }
+
+    VEC4 y = input_data.states[idx];
+    const SCALAR dt = params.dt;
+    const SCALAR half_dt = dt * SCALAR(0.5);
+    const SCALAR sixth_dt = dt / SCALAR(6.0);
+
+    for (uint s = 0u; s < params.steps; ++s) {
+        const VEC4 k1 = ode_rhs(y);
+        const VEC4 k2 = ode_rhs(y + half_dt * k1);
+        const VEC4 k3 = ode_rhs(y + half_dt * k2);
+        const VEC4 k4 = ode_rhs(y + dt * k3);
+        y = y + sixth_dt * (k1 + SCALAR(2.0) * k2 + SCALAR(2.0) * k3 + k4);
+    }
+
+    output_data.states[idx] = y;
+}

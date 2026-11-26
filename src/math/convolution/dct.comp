@@ -1,0 +1,88 @@
+#version 450
+
+#if FP64
+#extension GL_ARB_gpu_shader_fp64 : require
+#define SCALAR double
+#define ZERO 0.0lf
+#else
+#define SCALAR float
+#define ZERO 0.0
+#endif
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer InBuf {
+    SCALAR src[];
+};
+
+layout(std430, set = 0, binding = 1) readonly buffer MatBuf {
+    SCALAR mat_t[];
+};
+
+layout(std430, set = 0, binding = 2) writeonly buffer OutBuf {
+    SCALAR dst[];
+};
+
+layout(push_constant) uniform Params {
+    uint width;
+    uint block_size;
+    uint blocks_x;
+    uint blocks_y;
+} params;
+
+shared SCALAR s_tile[1024];
+shared SCALAR s_mat[1024];
+
+void main()
+{
+    const uint bx = gl_WorkGroupID.x;
+    const uint by = gl_WorkGroupID.y;
+    if (bx >= params.blocks_x || by >= params.blocks_y) {
+        return;
+    }
+    const uint n = params.block_size;
+    const uint nn = n * n;
+    const uint elems = nn >> 6u;
+    const uint tid = gl_LocalInvocationID.x;
+    const uint base_y = by * n;
+    const uint base_x = bx * n;
+
+    for (uint p = 0u; p < elems; ++p) {
+        const uint idx = tid + p * 64u;
+        const uint r = idx / n;
+        const uint c = idx - r * n;
+        s_tile[idx] = src[(base_y + r) * params.width + (base_x + c)];
+        s_mat[idx] = mat_t[idx];
+    }
+    barrier();
+
+    SCALAR reg[16];
+    for (uint p = 0u; p < elems; ++p) {
+        const uint idx = tid + p * 64u;
+        const uint r = idx / n;
+        const uint u = idx - r * n;
+        const uint row_base = r * n;
+        SCALAR acc = ZERO;
+        for (uint c = 0u; c < n; ++c) {
+            acc += s_tile[row_base + c] * s_mat[c * n + u];
+        }
+        reg[p] = acc;
+    }
+    barrier();
+
+    for (uint p = 0u; p < elems; ++p) {
+        s_tile[tid + p * 64u] = reg[p];
+    }
+    barrier();
+
+    for (uint p = 0u; p < elems; ++p) {
+        const uint idx = tid + p * 64u;
+        const uint v = idx / n;
+        const uint u = idx - v * n;
+        SCALAR acc = ZERO;
+        for (uint r = 0u; r < n; ++r) {
+            acc += s_mat[r * n + v] * s_tile[r * n + u];
+        }
+        dst[(base_y + v) * params.width + (base_x + u)] = acc;
+    }
+}

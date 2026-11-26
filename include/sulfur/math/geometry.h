@@ -122,6 +122,80 @@ sulfur_status sulfur_ray_intersect_triangles_f64(sulfur_math_context *context,
                                                  uint32_t triangle_count,
                                                  sulfur_ray_hitd *hits);
 
+typedef struct sulfur_aabbf {
+    sulfur_vec3f min;
+    sulfur_vec3f max;
+} sulfur_aabbf;
+
+typedef struct sulfur_aabbd {
+    sulfur_vec3d min;
+    sulfur_vec3d max;
+} sulfur_aabbd;
+
+typedef struct sulfur_collision_pair {
+    uint32_t a;
+    uint32_t b;
+} sulfur_collision_pair;
+
+/* Exact closed-interval AABB-AABB broad-phase collision detection. Pairs are
+ * canonical (a < b) and sorted ascending by (a, b). Writes total count to
+ * *pair_count_out; when pairs == NULL && pair_capacity == 0 performs a count
+ * query. Returns SULFUR_STATUS_INVALID_RANGE if pair_capacity < total. */
+sulfur_status sulfur_aabb_detect_collisions_f32(sulfur_math_context *context,
+                                                const sulfur_aabbf *boxes, uint32_t box_count,
+                                                sulfur_collision_pair *pairs,
+                                                uint64_t pair_capacity,
+                                                uint64_t *pair_count_out);
+sulfur_status sulfur_aabb_detect_collisions_f64(sulfur_math_context *context,
+                                                const sulfur_aabbd *boxes, uint32_t box_count,
+                                                sulfur_collision_pair *pairs,
+                                                uint64_t pair_capacity,
+                                                uint64_t *pair_count_out);
+
+typedef enum sulfur_sdf_primitive_type {
+    SULFUR_SDF_SPHERE = 0,
+    SULFUR_SDF_BOX = 1,
+    SULFUR_SDF_CAPSULE = 2,
+} sulfur_sdf_primitive_type;
+
+typedef struct sulfur_sdf_primitivef {
+    uint32_t type;
+    float radius;
+    sulfur_vec3f p0;
+    sulfur_vec3f p1;
+} sulfur_sdf_primitivef;
+
+typedef struct sulfur_sdf_primitived {
+    uint32_t type;
+    double radius;
+    sulfur_vec3d p0;
+    sulfur_vec3d p1;
+} sulfur_sdf_primitived;
+
+/* Exact 3D signed distance field evaluation (CSG union via min). Returns NAN
+ * for invalid inputs. */
+float sulfur_sdf_eval_point_f32(sulfur_vec3f point,
+                                const sulfur_sdf_primitivef *primitives,
+                                uint32_t primitive_count);
+double sulfur_sdf_eval_point_f64(sulfur_vec3d point,
+                                 const sulfur_sdf_primitived *primitives,
+                                 uint32_t primitive_count);
+
+/* Evaluates the 3D SDF on a regular grid at origin + (x*spacing.x, y*spacing.y,
+ * z*spacing.z), writing flat index (z * ny + y) * nx + x. */
+sulfur_status sulfur_sdf_grid_f32(sulfur_math_context *context,
+                                  const sulfur_sdf_primitivef *primitives,
+                                  uint32_t primitive_count,
+                                  sulfur_vec3f origin, sulfur_vec3f spacing,
+                                  uint32_t nx, uint32_t ny, uint32_t nz,
+                                  float *out);
+sulfur_status sulfur_sdf_grid_f64(sulfur_math_context *context,
+                                  const sulfur_sdf_primitived *primitives,
+                                  uint32_t primitive_count,
+                                  sulfur_vec3d origin, sulfur_vec3d spacing,
+                                  uint32_t nx, uint32_t ny, uint32_t nz,
+                                  double *out);
+
 #ifdef __cplusplus
 }
 #endif

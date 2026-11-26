@@ -1,0 +1,51 @@
+#version 450
+
+#if TYPE_ID == 0
+#define scalar int
+#elif TYPE_ID == 1
+#define scalar uint
+#elif TYPE_ID == 2
+#extension GL_ARB_gpu_shader_int64 : require
+#define scalar int64_t
+#else
+#extension GL_ARB_gpu_shader_int64 : require
+#define scalar uint64_t
+#endif
+
+layout(local_size_x = 256) in;
+layout(std430, set = 0, binding = 0) readonly buffer Inputs { scalar values[]; } in_buf;
+layout(std430, set = 0, binding = 1) writeonly buffer Partials { scalar values[]; } out_buf;
+layout(push_constant, std430) uniform Params {
+    uint count;
+    uint opcode;
+    uint workgroups;
+    uint pad;
+} params;
+
+shared scalar values[256];
+
+void main()
+{
+    uint lid = gl_LocalInvocationID.x;
+    uint gid = gl_WorkGroupID.x;
+    uint idx = gid * 256u + lid;
+    uint stride = params.workgroups * 256u;
+    scalar value = params.opcode == 0u ? scalar(0) : in_buf.values[0];
+    for (uint i = idx; i < params.count; i += stride) {
+        scalar x = in_buf.values[i];
+        if (params.opcode == 0u) value += x;
+        else if (params.opcode == 1u) value = min(value, x);
+        else value = max(value, x);
+    }
+    values[lid] = value;
+    barrier();
+    for (uint step = 128u; step > 0u; step >>= 1u) {
+        if (lid < step) {
+            if (params.opcode == 0u) values[lid] += values[lid + step];
+            else if (params.opcode == 1u) values[lid] = min(values[lid], values[lid + step]);
+            else values[lid] = max(values[lid], values[lid + step]);
+        }
+        barrier();
+    }
+    if (lid == 0u) out_buf.values[gid] = values[0];
+}

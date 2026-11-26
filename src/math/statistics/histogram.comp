@@ -1,0 +1,299 @@
+#version 450
+
+#if TYPE_ID == 0
+#define ELEM_TYPE int
+#elif TYPE_ID == 1
+#define ELEM_TYPE uint
+#elif TYPE_ID == 2
+#define ELEM_TYPE uvec2
+#elif TYPE_ID == 3
+#define ELEM_TYPE uvec2
+#elif TYPE_ID == 4
+#define ELEM_TYPE float
+#elif TYPE_ID == 5
+#extension GL_ARB_gpu_shader_fp64 : require
+#define ELEM_TYPE double
+#else
+#error "Unsupported TYPE_ID"
+#endif
+
+#define HIST_SHARED_BINS 1024u
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer InputBuf {
+    ELEM_TYPE values[];
+};
+
+layout(std430, set = 0, binding = 1) buffer OutputBuf {
+    uint out_data[];
+};
+
+layout(push_constant) uniform Params {
+    uint count;
+    uint bin_count;
+    uint workgroups;
+    uint mode;
+    uint flags;
+    uint pad0;
+    uint min_lo;
+    uint min_hi;
+    uint max_lo;
+    uint max_hi;
+    uint scale_lo;
+    uint scale_hi;
+} params;
+
+shared uint s_bins[HIST_SHARED_BINS];
+
+#if TYPE_ID == 0 || TYPE_ID == 1 || TYPE_ID == 2 || TYPE_ID == 3
+uint udiv64_32(uint hi, uint lo, uint d)
+{
+    uint rem = hi;
+    uint q = lo;
+    for (int i = 0; i < 32; ++i) {
+        const uint carry = rem >> 31u;
+        rem = (rem << 1u) | (q >> 31u);
+        q <<= 1u;
+        if (carry != 0u || rem >= d) {
+            rem -= d;
+            q |= 1u;
+        }
+    }
+    return q;
+}
+#endif
+
+#if TYPE_ID == 2 || TYPE_ID == 3
+uvec2 u64_order(uvec2 v)
+{
+#if TYPE_ID == 2
+    return uvec2(v.x, v.y ^ 0x80000000u);
+#else
+    return v;
+#endif
+}
+
+bool u64_lt(uvec2 a, uvec2 b)
+{
+    return (a.y < b.y) || (a.y == b.y && a.x < b.x);
+}
+
+uvec2 u64_sub(uvec2 a, uvec2 b)
+{
+    const uint borrow = (a.x < b.x) ? 1u : 0u;
+    return uvec2(a.x - b.x, a.y - b.y - borrow);
+}
+
+uint udiv96_64(uint rem_hi, uint rem_lo, uint lo, uvec2 d)
+{
+    uint r_hi = rem_hi;
+    uint r_lo = rem_lo;
+    uint q = lo;
+    for (int i = 0; i < 32; ++i) {
+        const uint carry = r_hi >> 31u;
+        r_hi = (r_hi << 1u) | (r_lo >> 31u);
+        r_lo = (r_lo << 1u) | (q >> 31u);
+        q <<= 1u;
+        const bool ge = (carry != 0u) || (r_hi > d.y) || (r_hi == d.y && r_lo >= d.x);
+        if (ge) {
+            const uint borrow = (r_lo < d.x) ? 1u : 0u;
+            r_lo -= d.x;
+            r_hi = r_hi - d.y - borrow;
+            q |= 1u;
+        }
+    }
+    return q;
+}
+#endif
+
+bool compute_bin(ELEM_TYPE val, out uint bin)
+{
+#if TYPE_ID == 0
+    const int mn = int(params.min_lo);
+    const int mx = int(params.max_lo);
+    if (val < mn || val > mx) {
+        return false;
+    }
+    if (val == mx) {
+        bin = params.bin_count - 1u;
+        return true;
+    }
+    const uint offset = uint(val) - uint(mn);
+    const uint span = uint(mx) - uint(mn);
+    uint hi = 0u;
+    uint lo = 0u;
+    umulExtended(offset, params.bin_count, hi, lo);
+    bin = (hi == 0u) ? (lo / span) : udiv64_32(hi, lo, span);
+    return true;
+#elif TYPE_ID == 1
+    const uint mn = params.min_lo;
+    const uint mx = params.max_lo;
+    if (val < mn || val > mx) {
+        return false;
+    }
+    if (val == mx) {
+        bin = params.bin_count - 1u;
+        return true;
+    }
+    const uint offset = val - mn;
+    const uint span = mx - mn;
+    uint hi = 0u;
+    uint lo = 0u;
+    umulExtended(offset, params.bin_count, hi, lo);
+    bin = (hi == 0u) ? (lo / span) : udiv64_32(hi, lo, span);
+    return true;
+#elif TYPE_ID == 2 || TYPE_ID == 3
+    const uvec2 v = u64_order(val);
+    const uvec2 mn = u64_order(uvec2(params.min_lo, params.min_hi));
+    const uvec2 mx = u64_order(uvec2(params.max_lo, params.max_hi));
+    if (u64_lt(v, mn) || u64_lt(mx, v)) {
+        return false;
+    }
+    if (v.x == mx.x && v.y == mx.y) {
+        bin = params.bin_count - 1u;
+        return true;
+    }
+    const uvec2 offset = u64_sub(v, mn);
+    const uvec2 span = u64_sub(mx, mn);
+    uint p0_hi = 0u;
+    uint p0_lo = 0u;
+    uint p1_hi = 0u;
+    uint p1_lo = 0u;
+    umulExtended(offset.x, params.bin_count, p0_hi, p0_lo);
+    umulExtended(offset.y, params.bin_count, p1_hi, p1_lo);
+    const uint p0 = p0_lo;
+    const uint p1 = p0_hi + p1_lo;
+    const uint c1 = (p1 < p0_hi) ? 1u : 0u;
+    const uint p2 = p1_hi + c1;
+    if (span.y == 0u) {
+        bin = (p1 == 0u) ? (p0 / span.x) : udiv64_32(p1, p0, span.x);
+    } else {
+        bin = udiv96_64(p2, p1, p0, span);
+    }
+    return true;
+#elif TYPE_ID == 4
+    const float mn = uintBitsToFloat(params.min_lo);
+    const float mx = uintBitsToFloat(params.max_lo);
+    if (!(val >= mn && val <= mx)) {
+        return false;
+    }
+    if (val == mx) {
+        bin = params.bin_count - 1u;
+        return true;
+    }
+    const float scale = uintBitsToFloat(params.scale_lo);
+    const float diff = (params.flags != 0u) ? (val * 0.5 - mn * 0.5) : (val - mn);
+    const float scaled = floor(diff * scale);
+    if (scaled <= 0.0) {
+        bin = 0u;
+    } else if (scaled >= float(params.bin_count)) {
+        bin = params.bin_count - 1u;
+    } else {
+        bin = uint(scaled);
+        if (bin >= params.bin_count) {
+            bin = params.bin_count - 1u;
+        }
+    }
+    return true;
+#elif TYPE_ID == 5
+    const double mn = packDouble2x32(uvec2(params.min_lo, params.min_hi));
+    const double mx = packDouble2x32(uvec2(params.max_lo, params.max_hi));
+    if (!(val >= mn && val <= mx)) {
+        return false;
+    }
+    if (val == mx) {
+        bin = params.bin_count - 1u;
+        return true;
+    }
+    const double scale = packDouble2x32(uvec2(params.scale_lo, params.scale_hi));
+    const double diff = (params.flags != 0u) ? (val * 0.5lf - mn * 0.5lf) : (val - mn);
+    const double scaled = floor(diff * scale);
+    if (scaled <= 0.0lf) {
+        bin = 0u;
+    } else if (scaled >= double(params.bin_count)) {
+        bin = params.bin_count - 1u;
+    } else {
+        bin = uint(scaled);
+        if (bin >= params.bin_count) {
+            bin = params.bin_count - 1u;
+        }
+    }
+    return true;
+#endif
+}
+
+void atomic_add_u64(uint bin_idx, uint delta)
+{
+    if (delta == 0u) {
+        return;
+    }
+    const uint old = atomicAdd(out_data[bin_idx * 2u], delta);
+    if (old > 0xFFFFFFFFu - delta) {
+        atomicAdd(out_data[bin_idx * 2u + 1u], 1u);
+    }
+}
+
+void main()
+{
+    const uint lid = gl_LocalInvocationID.x;
+    const uint wg = gl_WorkGroupID.x;
+    const uint gid = wg * 256u + lid;
+
+    if (params.mode == 1u) {
+        if (gid < params.bin_count) {
+            out_data[gid * 2u] = 0u;
+            out_data[gid * 2u + 1u] = 0u;
+        }
+        return;
+    }
+
+    const uint stride = params.workgroups * 256u;
+
+    if (params.mode == 0u) {
+        for (uint b = lid; b < params.bin_count; b += 256u) {
+            s_bins[b] = 0u;
+        }
+        barrier();
+
+        for (uint i = gid; i < params.count; i += stride) {
+            uint bin = 0u;
+            if (compute_bin(values[i], bin)) {
+                atomicAdd(s_bins[bin], 1u);
+            }
+        }
+        barrier();
+
+        const uint base = wg * params.bin_count;
+        for (uint b = lid; b < params.bin_count; b += 256u) {
+            out_data[base + b] = s_bins[b];
+        }
+        return;
+    }
+
+    if (params.bin_count <= HIST_SHARED_BINS) {
+        for (uint b = lid; b < params.bin_count; b += 256u) {
+            s_bins[b] = 0u;
+        }
+        barrier();
+
+        for (uint i = gid; i < params.count; i += stride) {
+            uint bin = 0u;
+            if (compute_bin(values[i], bin)) {
+                atomicAdd(s_bins[bin], 1u);
+            }
+        }
+        barrier();
+
+        for (uint b = lid; b < params.bin_count; b += 256u) {
+            atomic_add_u64(b, s_bins[b]);
+        }
+    } else {
+        for (uint i = gid; i < params.count; i += stride) {
+            uint bin = 0u;
+            if (compute_bin(values[i], bin)) {
+                atomic_add_u64(bin, 1u);
+            }
+        }
+    }
+}

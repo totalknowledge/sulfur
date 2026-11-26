@@ -17,6 +17,29 @@ _BENCH_SHADER_EMBEDS = []
 [
     [
         genrule(
+            name = "bench_integer_reduce_%s_spv" % suffix,
+            srcs = ["reduction/integer_reduce.comp"],
+            outs = ["reduction/integer_reduce_%s.spv" % suffix],
+            tools = [
+                "@vulkan_sdk_tools//:bin/glslc",
+                "@vulkan_sdk_tools//:bin/spirv-val",
+            ],
+            cmd = "$(location @vulkan_sdk_tools//:bin/glslc) --target-env=vulkan1.0 -fshader-stage=compute -DTYPE_ID=%d $(location reduction/integer_reduce.comp) -o $@ && $(location @vulkan_sdk_tools//:bin/spirv-val) --target-env vulkan1.0 $@" % type_id,
+        ),
+        genrule(
+            name = "bench_integer_reduce_%s_embed" % suffix,
+            srcs = [":bench_integer_reduce_%s_spv" % suffix],
+            outs = ["reduction/integer_reduce_%s.inc" % suffix],
+            cmd = "xxd -i -n bench_integer_reduce_%s_spirv $(location :bench_integer_reduce_%s_spv) | sed -e 's/^unsigned char/static const unsigned char/' -e '/^unsigned int /d' > $@" % (suffix, suffix),
+        ),
+        _BENCH_SHADER_EMBEDS.append(":bench_integer_reduce_%s_embed" % suffix),
+    ]
+    for suffix, type_id in [("i32", 0), ("u32", 1), ("i64", 2), ("u64", 3)]
+]
+
+[
+    [
+        genrule(
             name = "bench_%s_%s_spv" % (name, suffix),
             srcs = [path + ".comp"],
             outs = ["%s_%s.spv" % (path, suffix)],
@@ -123,6 +146,77 @@ _SORT_SHADER_VARIANTS = [
     for suffix in ["fp32", "fp64"]
 ]
 
+_LIBRARY_SHADER_EMBEDS = [
+    (name, suffix, directory)
+    for name, directory in [
+        ("lu_ops", "matrix"),
+        ("chol_ops", "matrix"),
+        ("electrostatic", "gravity"),
+        ("heat_diffusion", "gravity"),
+        ("collision", "intersection"),
+        ("distance_field", "intersection"),
+        ("fft", "integration"),
+        ("runge_kutta", "integration"),
+        ("kmeans", "monte_carlo"),
+        ("fir", "convolution"),
+        ("dct", "convolution"),
+    ]
+    for suffix in ["fp32", "fp64"]
+] + [
+    (name, suffix, directory)
+    for name, directory in [
+        ("histogram", "monte_carlo"),
+        ("compaction", "sorting"),
+    ]
+    for suffix in ["i32", "u32", "i64", "u64", "f32", "f64"]
+]
+
+[
+    [
+        genrule(
+            name = "bench_lib_%s_%s_embed" % (name, suffix),
+            srcs = ["//:math_%s_%s_spv" % (name, suffix)],
+            outs = ["%s/%s_%s.inc" % (directory, name, suffix)],
+            cmd = "xxd -i -n bench_%s_%s_spirv $(location //:math_%s_%s_spv) | sed -e 's/^unsigned char/static const unsigned char/' -e '/^unsigned int /d' > $@" % (name, suffix, name, suffix),
+        ),
+        _BENCH_SHADER_EMBEDS.append(":bench_lib_%s_%s_embed" % (name, suffix)),
+    ]
+    for name, suffix, directory in _LIBRARY_SHADER_EMBEDS
+]
+
+genrule(
+    name = "bench_lib_sha256_embed",
+    srcs = ["//:math_sha256_spv"],
+    outs = ["sorting/sha256.inc"],
+    cmd = "xxd -i -n bench_sha256_spirv $(location //:math_sha256_spv) | sed -e 's/^unsigned char/static const unsigned char/' -e '/^unsigned int /d' > $@",
+)
+
+_BENCH_SHADER_EMBEDS.append(":bench_lib_sha256_embed")
+
+[
+    [
+        genrule(
+            name = "bench_array_%s_spv" % suffix,
+            srcs = ["arithmetic/array_ops.comp"],
+            outs = ["arithmetic/array_%s.spv" % suffix],
+            tools = [
+                "@vulkan_sdk_tools//:bin/glslc",
+                "@vulkan_sdk_tools//:bin/spirv-val",
+            ],
+            cmd = "$(location @vulkan_sdk_tools//:bin/glslc) --target-env=vulkan1.0 -fshader-stage=compute -DTYPE_ID=%s $(location arithmetic/array_ops.comp) -o $@ && $(location @vulkan_sdk_tools//:bin/spirv-val) --target-env vulkan1.0 $@" % (type_id),
+        ),
+        genrule(
+            name = "bench_array_%s_embed" % suffix,
+            srcs = [":bench_array_%s_spv" % suffix],
+            outs = ["arithmetic/array_%s.inc" % suffix],
+            cmd = "xxd -i -n bench_array_%s_spirv $(location :bench_array_%s_spv) | sed -e 's/^unsigned char/static const unsigned char/' -e '/^unsigned int /d' > $@" % (suffix, suffix),
+        ),
+        _BENCH_SHADER_EMBEDS.append(":bench_array_%s_embed" % suffix),
+    ]
+    for suffix, type_id in [("f32", "0"), ("f64", "1"), ("i32", "2"),
+                            ("u32", "3"), ("i64", "4"), ("u64", "5")]
+]
+
 _COMMON_COPTS = [
     "-std=c23",
     "-Wall",
@@ -157,11 +251,28 @@ cc_library(
         "intersection/ray_sphere_bench.c",
         "intersection/nearest_bench.c",
         "reduction/reduction_bench.c",
+        "reduction/integer_bench.c",
         "integration/mandelbrot_bench.c",
         "integration/integration_bench.c",
         "monte_carlo/monte_carlo_bench.c",
         "sorting/sorting_bench.c",
         "convolution/convolution_bench.c",
+        "matrix/linear_solve_bench.c",
+        "matrix/cholesky_bench.c",
+        "gravity/electrostatic_bench.c",
+        "gravity/heat_diffusion_bench.c",
+        "intersection/collision_bench.c",
+        "intersection/distance_field_bench.c",
+        "integration/fft_bench.c",
+        "integration/runge_kutta_bench.c",
+        "monte_carlo/kmeans_bench.c",
+        "monte_carlo/histogram_bench.c",
+        "sorting/compaction_bench.c",
+        "sorting/sha256_bench.c",
+        "convolution/fir_bench.c",
+        "convolution/dct_bench.c",
+        "arithmetic/array_bench.c",
+        "arithmetic/scalar_bench.c",
     ] + _BENCH_SHADER_EMBEDS,
     hdrs = [
         "benchmark.h",

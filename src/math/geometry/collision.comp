@@ -1,0 +1,206 @@
+#version 450
+
+#if FP64
+#extension GL_ARB_gpu_shader_fp64 : require
+#define VEC4 dvec4
+#else
+#define VEC4 vec4
+#endif
+
+layout(local_size_x = 128, local_size_y = 1, local_size_z = 1) in;
+
+struct Box {
+    VEC4 bmin;
+    VEC4 bmax;
+};
+
+layout(std430, set = 0, binding = 0) readonly buffer BoxBuf { Box boxes[]; };
+layout(std430, set = 0, binding = 1) buffer CountBuf { uint counts[]; };
+layout(std430, set = 0, binding = 2) buffer OffsetBuf { uint offsets[]; };
+layout(std430, set = 0, binding = 3) buffer BlockBuf { uint block_sums[]; };
+layout(std430, set = 0, binding = 4) writeonly buffer PairBuf { uvec2 pairs[]; };
+
+layout(push_constant) uniform Params {
+    uint box_count;
+    uint num_blocks;
+    uint pair_capacity;
+    uint mode;
+} params;
+
+shared VEC4 s_min[128];
+shared VEC4 s_max[128];
+shared uint s_scan[128];
+shared uint s_chunk_total;
+
+void run_count(void)
+{
+    const uint tid = gl_LocalInvocationID.x;
+    const uint wg_base = gl_WorkGroupID.x * 128u;
+    const uint i = wg_base + tid;
+    const bool active_i = i < params.box_count;
+    VEC4 my_min = VEC4(0.0);
+    VEC4 my_max = VEC4(0.0);
+    if (active_i) {
+        my_min = boxes[i].bmin;
+        my_max = boxes[i].bmax;
+    }
+    uint count = 0u;
+    for (uint tile = wg_base; tile < params.box_count; tile += 128u) {
+        const uint load_idx = tile + tid;
+        if (load_idx < params.box_count) {
+            s_min[tid] = boxes[load_idx].bmin;
+            s_max[tid] = boxes[load_idx].bmax;
+        }
+        barrier();
+        if (active_i) {
+            const uint tile_end = min(128u, params.box_count - tile);
+            const uint k_start = (tile == wg_base) ? (tid + 1u) : 0u;
+            for (uint k = k_start; k < tile_end; ++k) {
+                const VEC4 omin = s_min[k];
+                const VEC4 omax = s_max[k];
+                if (my_min.x <= omax.x && my_max.x >= omin.x &&
+                    my_min.y <= omax.y && my_max.y >= omin.y &&
+                    my_min.z <= omax.z && my_max.z >= omin.z) {
+                    ++count;
+                }
+            }
+        }
+        barrier();
+    }
+    if (active_i) {
+        counts[i] = count;
+    }
+}
+
+void run_local_scan(void)
+{
+    const uint tid = gl_LocalInvocationID.x;
+    const uint wg = gl_WorkGroupID.x;
+    const uint i = wg * 128u + tid;
+    s_scan[tid] = (i < params.box_count) ? counts[i] : 0u;
+    barrier();
+    for (uint stride = 1u; stride < 128u; stride <<= 1u) {
+        const uint k = (tid + 1u) * (stride << 1u) - 1u;
+        if (k < 128u) {
+            s_scan[k] += s_scan[k - stride];
+        }
+        barrier();
+    }
+    if (tid == 0u) {
+        block_sums[wg] = s_scan[127u];
+        s_scan[127u] = 0u;
+    }
+    barrier();
+    for (uint stride = 64u; stride >= 1u; stride >>= 1u) {
+        const uint k = (tid + 1u) * (stride << 1u) - 1u;
+        if (k < 128u) {
+            const uint t = s_scan[k - stride];
+            s_scan[k - stride] = s_scan[k];
+            s_scan[k] += t;
+        }
+        barrier();
+    }
+    if (i < params.box_count) {
+        offsets[i] = s_scan[tid];
+    }
+}
+
+void run_block_scan(void)
+{
+    const uint tid = gl_LocalInvocationID.x;
+    uint carry = 0u;
+    for (uint base = 0u; base < params.num_blocks; base += 128u) {
+        const uint idx = base + tid;
+        s_scan[tid] = (idx < params.num_blocks) ? block_sums[idx] : 0u;
+        barrier();
+        for (uint stride = 1u; stride < 128u; stride <<= 1u) {
+            const uint k = (tid + 1u) * (stride << 1u) - 1u;
+            if (k < 128u) {
+                s_scan[k] += s_scan[k - stride];
+            }
+            barrier();
+        }
+        if (tid == 0u) {
+            s_chunk_total = s_scan[127u];
+            s_scan[127u] = 0u;
+        }
+        barrier();
+        for (uint stride = 64u; stride >= 1u; stride >>= 1u) {
+            const uint k = (tid + 1u) * (stride << 1u) - 1u;
+            if (k < 128u) {
+                const uint t = s_scan[k - stride];
+                s_scan[k - stride] = s_scan[k];
+                s_scan[k] += t;
+            }
+            barrier();
+        }
+        if (idx < params.num_blocks) {
+            block_sums[idx] = s_scan[tid] + carry;
+        }
+        carry += s_chunk_total;
+        barrier();
+    }
+    if (tid == 0u) {
+        block_sums[params.num_blocks] = carry;
+    }
+}
+
+void run_emit(void)
+{
+    const uint tid = gl_LocalInvocationID.x;
+    const uint wg = gl_WorkGroupID.x;
+    const uint wg_base = wg * 128u;
+    const uint i = wg_base + tid;
+    const bool active_i = i < params.box_count;
+    VEC4 my_min = VEC4(0.0);
+    VEC4 my_max = VEC4(0.0);
+    uint base_offset = 0u;
+    uint expected = 0u;
+    if (active_i) {
+        my_min = boxes[i].bmin;
+        my_max = boxes[i].bmax;
+        base_offset = offsets[i] + block_sums[wg];
+        expected = counts[i];
+    }
+    const bool need_emit = active_i && expected > 0u && base_offset < params.pair_capacity;
+    uint local_idx = 0u;
+    for (uint tile = wg_base; tile < params.box_count; tile += 128u) {
+        const uint load_idx = tile + tid;
+        if (load_idx < params.box_count) {
+            s_min[tid] = boxes[load_idx].bmin;
+            s_max[tid] = boxes[load_idx].bmax;
+        }
+        barrier();
+        if (need_emit) {
+            const uint tile_end = min(128u, params.box_count - tile);
+            const uint k_start = (tile == wg_base) ? (tid + 1u) : 0u;
+            for (uint k = k_start; k < tile_end; ++k) {
+                const VEC4 omin = s_min[k];
+                const VEC4 omax = s_max[k];
+                if (my_min.x <= omax.x && my_max.x >= omin.x &&
+                    my_min.y <= omax.y && my_max.y >= omin.y &&
+                    my_min.z <= omax.z && my_max.z >= omin.z) {
+                    const uint dst = base_offset + local_idx;
+                    if (dst < params.pair_capacity) {
+                        pairs[dst] = uvec2(i, tile + k);
+                    }
+                    ++local_idx;
+                }
+            }
+        }
+        barrier();
+    }
+}
+
+void main()
+{
+    if (params.mode == 0u) {
+        run_count();
+    } else if (params.mode == 1u) {
+        run_local_scan();
+    } else if (params.mode == 2u) {
+        run_block_scan();
+    } else if (params.mode == 3u) {
+        run_emit();
+    }
+}

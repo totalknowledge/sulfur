@@ -1,0 +1,260 @@
+#version 450
+
+#if FP64
+#extension GL_ARB_gpu_shader_fp64 : require
+#define scalar double
+#else
+#define scalar float
+#endif
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(std430, set = 0, binding = 0) buffer MatrixA {
+    scalar values[];
+} a_buf;
+
+layout(std430, set = 0, binding = 1) buffer StatusBuf {
+    uint flag;
+} status_buf;
+
+layout(push_constant, std430) uniform Parameters {
+    uint n;
+    uint k0;
+    uint bs;
+    uint mode;
+} params;
+
+shared scalar s_l11[32][33];
+shared scalar s_panel[16][33];
+
+void main()
+{
+    uint lx = gl_LocalInvocationID.x;
+    uint ly = gl_LocalInvocationID.y;
+    uint tid = ly * 16u + lx;
+
+    if (params.mode == 0u) {
+        for (uint dy = 0u; dy < 32u; dy += 16u) {
+            uint r = ly + dy;
+            for (uint dx = 0u; dx < 32u; dx += 16u) {
+                uint c = lx + dx;
+                if (r < params.bs && c < params.bs) {
+                    s_l11[r][c] = a_buf.values[(params.k0 + r) * params.n + (params.k0 + c)];
+                } else {
+                    s_l11[r][c] = scalar(0.0);
+                }
+            }
+        }
+        barrier();
+
+        for (uint j = 0u; j < params.bs; ++j) {
+            if (tid == 0u) {
+                scalar diag = s_l11[j][j];
+                if (!(diag > scalar(0.0)) || isnan(diag) || isinf(diag)) {
+                    atomicOr(status_buf.flag, 1u);
+                    s_l11[j][j] = scalar(1.0);
+                } else {
+                    s_l11[j][j] = sqrt(diag);
+                }
+            }
+            barrier();
+
+            scalar inv_d = scalar(1.0) / s_l11[j][j];
+            if (tid > j && tid < params.bs) {
+                s_l11[tid][j] *= inv_d;
+            }
+            barrier();
+
+            for (uint dy = 0u; dy < 32u; dy += 16u) {
+                uint r = ly + dy;
+                for (uint dx = 0u; dx < 32u; dx += 16u) {
+                    uint c = lx + dx;
+                    if (r > j && r < params.bs && c > j && c <= r) {
+                        s_l11[r][c] -= s_l11[r][j] * s_l11[c][j];
+                    }
+                }
+            }
+            barrier();
+        }
+
+        for (uint dy = 0u; dy < 32u; dy += 16u) {
+            uint r = ly + dy;
+            for (uint dx = 0u; dx < 32u; dx += 16u) {
+                uint c = lx + dx;
+                if (r < params.bs && c < params.bs) {
+                    a_buf.values[(params.k0 + r) * params.n + (params.k0 + c)] =
+                        (c <= r) ? s_l11[r][c] : scalar(0.0);
+                }
+            }
+        }
+        return;
+    }
+
+    if (params.mode == 1u) {
+        for (uint dy = 0u; dy < 32u; dy += 16u) {
+            uint r = ly + dy;
+            for (uint dx = 0u; dx < 32u; dx += 16u) {
+                uint c = lx + dx;
+                if (r < params.bs && c < params.bs) {
+                    s_l11[r][c] = a_buf.values[(params.k0 + r) * params.n + (params.k0 + c)];
+                } else {
+                    s_l11[r][c] = scalar(0.0);
+                }
+            }
+        }
+
+        uint row = params.k0 + params.bs + gl_WorkGroupID.x * 16u + ly;
+        for (uint dx = 0u; dx < 32u; dx += 16u) {
+            uint c = lx + dx;
+            if (row < params.n && c < params.bs) {
+                s_panel[ly][c] = a_buf.values[row * params.n + (params.k0 + c)];
+            } else {
+                s_panel[ly][c] = scalar(0.0);
+            }
+        }
+        barrier();
+
+        for (uint c = 0u; c < params.bs; ++c) {
+            if (lx == 0u) {
+                s_panel[ly][c] /= s_l11[c][c];
+            }
+            barrier();
+
+            scalar val_c = s_panel[ly][c];
+            if (lx > c && lx < params.bs) {
+                s_panel[ly][lx] -= val_c * s_l11[lx][c];
+            }
+            if (lx + 16u > c && lx + 16u < params.bs) {
+                s_panel[ly][lx + 16u] -= val_c * s_l11[lx + 16u][c];
+            }
+            barrier();
+        }
+
+        if (row < params.n) {
+            if (lx < params.bs) {
+                a_buf.values[row * params.n + (params.k0 + lx)] = s_panel[ly][lx];
+                a_buf.values[(params.k0 + lx) * params.n + row] = scalar(0.0);
+            }
+            if (lx + 16u < params.bs) {
+                a_buf.values[row * params.n + (params.k0 + lx + 16u)] = s_panel[ly][lx + 16u];
+                a_buf.values[(params.k0 + lx + 16u) * params.n + row] = scalar(0.0);
+            }
+        }
+        return;
+    }
+
+    if (params.mode == 2u) {
+        if (gl_WorkGroupID.x > gl_WorkGroupID.y) {
+            return;
+        }
+        uint base_r = params.k0 + params.bs + gl_WorkGroupID.y * 32u;
+        uint base_c = params.k0 + params.bs + gl_WorkGroupID.x * 32u;
+
+        scalar s00 = scalar(0.0);
+        scalar s01 = scalar(0.0);
+        scalar s10 = scalar(0.0);
+        scalar s11 = scalar(0.0);
+
+        for (uint t = 0u; t < params.bs; t += 16u) {
+            uint p_idx = t + lx;
+            uint p_col = params.k0 + p_idx;
+            bool p_ok = p_idx < params.bs;
+
+            uint ar0 = base_r + ly;
+            uint ar1 = base_r + ly + 16u;
+            s_l11[ly][lx] = (ar0 < params.n && p_ok)
+                ? a_buf.values[ar0 * params.n + p_col] : scalar(0.0);
+            s_l11[ly + 16u][lx] = (ar1 < params.n && p_ok)
+                ? a_buf.values[ar1 * params.n + p_col] : scalar(0.0);
+
+            uint bc0 = base_c + ly;
+            uint bc1 = base_c + ly + 16u;
+            s_l11[ly][16u + lx] = (bc0 < params.n && p_ok)
+                ? a_buf.values[bc0 * params.n + p_col] : scalar(0.0);
+            s_l11[ly + 16u][16u + lx] = (bc1 < params.n && p_ok)
+                ? a_buf.values[bc1 * params.n + p_col] : scalar(0.0);
+            barrier();
+
+            for (uint p = 0u; p < 16u; ++p) {
+                scalar a0 = s_l11[ly][p];
+                scalar a1 = s_l11[ly + 16u][p];
+                scalar b0 = s_l11[lx][16u + p];
+                scalar b1 = s_l11[lx + 16u][16u + p];
+                s00 += a0 * b0;
+                s01 += a0 * b1;
+                s10 += a1 * b0;
+                s11 += a1 * b1;
+            }
+            barrier();
+        }
+
+        uint r0 = base_r + ly;
+        uint r1 = base_r + ly + 16u;
+        uint c0 = base_c + lx;
+        uint c1 = base_c + lx + 16u;
+        if (r0 < params.n && c0 <= r0) {
+            a_buf.values[r0 * params.n + c0] -= s00;
+        }
+        if (r0 < params.n && c1 <= r0) {
+            a_buf.values[r0 * params.n + c1] -= s01;
+        }
+        if (r1 < params.n && c0 <= r1) {
+            a_buf.values[r1 * params.n + c0] -= s10;
+        }
+        if (r1 < params.n && c1 <= r1) {
+            a_buf.values[r1 * params.n + c1] -= s11;
+        }
+        return;
+    }
+
+    if (params.mode == 3u) {
+        if (gl_WorkGroupID.x > gl_WorkGroupID.y) {
+            return;
+        }
+        uint base_r = gl_WorkGroupID.y * 16u;
+        uint base_c = gl_WorkGroupID.x * 16u;
+        uint r = base_r + ly;
+        uint c = base_c + lx;
+
+        s_l11[ly][lx] = (r < params.n && c < params.n)
+            ? a_buf.values[r * params.n + c] : scalar(0.0);
+        uint tr = base_c + ly;
+        uint tc = base_r + lx;
+        s_panel[ly][lx] = (tr < params.n && tc < params.n)
+            ? a_buf.values[tr * params.n + tc] : scalar(0.0);
+        if (ly == 0u) {
+            uint dr = base_r + lx;
+            s_l11[16][lx] = dr < params.n ? a_buf.values[dr * params.n + dr] : scalar(0.0);
+        }
+        if (ly == 1u) {
+            uint dc = base_c + lx;
+            s_l11[17][lx] = dc < params.n ? a_buf.values[dc * params.n + dc] : scalar(0.0);
+        }
+        barrier();
+
+        if (r < params.n && c < params.n) {
+            scalar a_rc = s_l11[ly][lx];
+            scalar a_cr = s_panel[lx][ly];
+            bool bad = isnan(a_rc) || isinf(a_rc) || isnan(a_cr) || isinf(a_cr);
+            if (!bad && r == c && !(a_rc > scalar(0.0))) {
+                bad = true;
+            }
+            if (!bad && c < r) {
+                #if FP64
+                scalar sym_tol = scalar(1.0e-12);
+                #else
+                scalar sym_tol = scalar(1.0e-5);
+                #endif
+                scalar d0 = abs(s_l11[16][ly]);
+                scalar d1 = abs(s_l11[17][lx]);
+                scalar local_scale = max(max(abs(a_rc), abs(a_cr)), max(d0, d1));
+                if (abs(a_rc - a_cr) > sym_tol * local_scale) {
+                    bad = true;
+                }
+            }
+            if (bad) {
+                atomicOr(status_buf.flag, 1u);
+            }
+        }
+    }
+}

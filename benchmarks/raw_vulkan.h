@@ -10,6 +10,7 @@ typedef struct raw_vk_device_info {
     char name[256];
     uint32_t device_type;
     bool supports_fp64;
+    bool supports_int64;
     bool supports_timestamps;
     uint64_t device_local_bytes;
     uint64_t max_storage_range;
@@ -34,6 +35,9 @@ int32_t raw_vk_default_gpu_index(void);
 
 bool raw_vk_create(int32_t gpu_index, bool require_fp64, raw_vk_context **out,
                    raw_vk_device_info *info_out, char *err, size_t err_size);
+bool raw_vk_create_features(int32_t gpu_index, bool require_fp64, bool require_int64,
+                            raw_vk_context **out, raw_vk_device_info *info_out,
+                            char *err, size_t err_size);
 void raw_vk_destroy(raw_vk_context *ctx);
 const raw_vk_device_info *raw_vk_info(const raw_vk_context *ctx);
 

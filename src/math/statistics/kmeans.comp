@@ -1,0 +1,398 @@
+#version 450
+
+#if FP64
+#extension GL_ARB_gpu_shader_fp64 : require
+#define SCALAR double
+#define ZERO 0.0lf
+#else
+#define SCALAR float
+#define ZERO 0.0
+#endif
+
+#define KMEANS_CENT_CAP 512u
+#define KMEANS_DIM_TILE 8u
+
+layout(local_size_x = 128, local_size_y = 1, local_size_z = 1) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer PointsBuf {
+    SCALAR points[];
+};
+
+layout(std430, set = 0, binding = 1) buffer CentroidsBuf {
+    SCALAR centroids[];
+};
+
+layout(std430, set = 0, binding = 2) buffer AssignBuf {
+    uint assignments[];
+};
+
+layout(std430, set = 0, binding = 3) buffer PartialSumsBuf {
+    SCALAR partial_sums[];
+};
+
+layout(std430, set = 0, binding = 4) buffer PartialCountsBuf {
+    uint partial_counts[];
+};
+
+layout(std430, set = 0, binding = 5) buffer MetaScalarBuf {
+    SCALAR meta_scalars[];
+};
+
+layout(std430, set = 0, binding = 6) buffer MetaUintBuf {
+    uint meta_uints[];
+};
+
+layout(push_constant) uniform Params {
+    uint count;
+    uint dims;
+    uint k;
+    uint workgroups;
+    uint mode;
+    uint iter;
+    uint tol_lo;
+    uint tol_hi;
+} params;
+
+shared SCALAR s_centroids[KMEANS_CENT_CAP];
+shared SCALAR s_pts[128u * KMEANS_DIM_TILE];
+shared uint s_cid[128u];
+shared SCALAR s_inertia[128u];
+shared uint s_changed[128u];
+
+SCALAR unpack_tol()
+{
+#if FP64
+    return packDouble2x32(uvec2(params.tol_lo, params.tol_hi));
+#else
+    return uintBitsToFloat(params.tol_lo);
+#endif
+}
+
+void run_assign_mode(uint lid, uint wg)
+{
+    const uint dims = params.dims;
+    const uint k = params.k;
+    const uint kd = k * dims;
+    const uint stride = params.workgroups * 128u;
+    const bool use_scent = (kd <= KMEANS_CENT_CAP);
+
+    if (use_scent) {
+        for (uint i = lid; i < kd; i += 128u) {
+            s_centroids[i] = centroids[i];
+        }
+    }
+    barrier();
+
+    SCALAR local_inertia = ZERO;
+    uint local_changed = 0u;
+    const bool fast_path = (kd <= 128u) && (dims <= KMEANS_DIM_TILE);
+
+    if (fast_path) {
+        SCALAR acc_sum = ZERO;
+        uint acc_cnt = 0u;
+        const uint my_c = (lid < kd) ? (lid / dims) : 0xFFFFFFFFu;
+        const uint my_d = (lid < kd) ? (lid - my_c * dims) : 0u;
+
+        for (uint base = wg * 128u; base < params.count; base += stride) {
+            const uint idx = base + lid;
+            if (idx < params.count) {
+                SCALAR pt[KMEANS_DIM_TILE];
+                const uint p_off = idx * dims;
+                for (uint d = 0u; d < dims; ++d) {
+                    const SCALAR val = points[p_off + d];
+                    pt[d] = val;
+                    s_pts[lid * KMEANS_DIM_TILE + d] = val;
+                }
+                uint best_c = 0u;
+                SCALAR best_dist = ZERO;
+                for (uint d = 0u; d < dims; ++d) {
+                    const SCALAR diff = pt[d] - s_centroids[d];
+                    best_dist += diff * diff;
+                }
+                for (uint c = 1u; c < k; ++c) {
+                    const uint c_off = c * dims;
+                    SCALAR dist = ZERO;
+                    for (uint d = 0u; d < dims; ++d) {
+                        const SCALAR diff = pt[d] - s_centroids[c_off + d];
+                        dist += diff * diff;
+                    }
+                    if (dist < best_dist) {
+                        best_dist = dist;
+                        best_c = c;
+                    }
+                }
+                if (params.iter > 0u && assignments[idx] != best_c) {
+                    local_changed += 1u;
+                }
+                assignments[idx] = best_c;
+                local_inertia += best_dist;
+                s_cid[lid] = best_c;
+            } else {
+                s_cid[lid] = 0xFFFFFFFFu;
+            }
+            barrier();
+
+            if (lid < kd) {
+                for (uint j = 0u; j < 128u; ++j) {
+                    if (s_cid[j] == my_c) {
+                        acc_sum += s_pts[j * KMEANS_DIM_TILE + my_d];
+                        acc_cnt += 1u;
+                    }
+                }
+            }
+            barrier();
+        }
+
+        if (lid < kd) {
+            partial_sums[wg * kd + lid] = acc_sum;
+            if (my_d == 0u) {
+                partial_counts[wg * k + my_c] = acc_cnt;
+            }
+        }
+    } else {
+        const uint sum_base = wg * kd;
+        const uint cnt_base = wg * k;
+        for (uint s = lid; s < kd; s += 128u) {
+            partial_sums[sum_base + s] = ZERO;
+        }
+        for (uint c = lid; c < k; c += 128u) {
+            partial_counts[cnt_base + c] = 0u;
+        }
+
+        for (uint base = wg * 128u; base < params.count; base += stride) {
+            const uint idx = base + lid;
+            if (idx < params.count) {
+                const uint p_off = idx * dims;
+                uint best_c = 0u;
+                SCALAR best_dist = ZERO;
+                if (use_scent) {
+                    for (uint d = 0u; d < dims; ++d) {
+                        const SCALAR diff = points[p_off + d] - s_centroids[d];
+                        best_dist += diff * diff;
+                    }
+                    for (uint c = 1u; c < k; ++c) {
+                        const uint c_off = c * dims;
+                        SCALAR dist = ZERO;
+                        for (uint d = 0u; d < dims; ++d) {
+                            const SCALAR diff = points[p_off + d] - s_centroids[c_off + d];
+                            dist += diff * diff;
+                        }
+                        if (dist < best_dist) {
+                            best_dist = dist;
+                            best_c = c;
+                        }
+                    }
+                } else {
+                    for (uint d = 0u; d < dims; ++d) {
+                        const SCALAR diff = points[p_off + d] - centroids[d];
+                        best_dist += diff * diff;
+                    }
+                    for (uint c = 1u; c < k; ++c) {
+                        const uint c_off = c * dims;
+                        SCALAR dist = ZERO;
+                        for (uint d = 0u; d < dims; ++d) {
+                            const SCALAR diff = points[p_off + d] - centroids[c_off + d];
+                            dist += diff * diff;
+                        }
+                        if (dist < best_dist) {
+                            best_dist = dist;
+                            best_c = c;
+                        }
+                    }
+                }
+                if (params.iter > 0u && assignments[idx] != best_c) {
+                    local_changed += 1u;
+                }
+                assignments[idx] = best_c;
+                local_inertia += best_dist;
+                s_cid[lid] = best_c;
+            } else {
+                s_cid[lid] = 0xFFFFFFFFu;
+            }
+            barrier();
+
+            for (uint d0 = 0u; d0 < dims; d0 += KMEANS_DIM_TILE) {
+                const uint d_chunk = min(KMEANS_DIM_TILE, dims - d0);
+                if (idx < params.count) {
+                    const uint p_off = idx * dims + d0;
+                    for (uint dd = 0u; dd < d_chunk; ++dd) {
+                        s_pts[lid * KMEANS_DIM_TILE + dd] = points[p_off + dd];
+                    }
+                }
+                barrier();
+
+                const uint slots = k * d_chunk;
+                for (uint s = lid; s < slots; s += 128u) {
+                    const uint my_c = s / d_chunk;
+                    const uint my_dd = s - my_c * d_chunk;
+                    const uint my_d = d0 + my_dd;
+                    SCALAR ds = ZERO;
+                    uint dc = 0u;
+                    for (uint j = 0u; j < 128u; ++j) {
+                        if (s_cid[j] == my_c) {
+                            ds += s_pts[j * KMEANS_DIM_TILE + my_dd];
+                            dc += 1u;
+                        }
+                    }
+                    if (dc != 0u) {
+                        partial_sums[sum_base + my_c * dims + my_d] += ds;
+                        if (my_d == 0u) {
+                            partial_counts[cnt_base + my_c] += dc;
+                        }
+                    }
+                }
+                barrier();
+            }
+        }
+    }
+
+    s_inertia[lid] = local_inertia;
+    s_changed[lid] = local_changed;
+    barrier();
+
+    for (uint off = 64u; off > 0u; off >>= 1u) {
+        if (lid < off) {
+            s_inertia[lid] += s_inertia[lid + off];
+            s_changed[lid] += s_changed[lid + off];
+        }
+        barrier();
+    }
+
+    if (lid == 0u) {
+        meta_scalars[wg] = s_inertia[0];
+        meta_uints[wg] = s_changed[0];
+    }
+}
+
+void run_update_mode(uint lid)
+{
+    const uint G = params.workgroups;
+    const uint dims = params.dims;
+    const uint k = params.k;
+    const uint kd = k * dims;
+
+    for (uint slot = lid; slot < kd; slot += 128u) {
+        const uint c = slot / dims;
+        SCALAR sum_val = ZERO;
+        uint cnt = 0u;
+        for (uint g = 0u; g < G; ++g) {
+            sum_val += partial_sums[g * kd + slot];
+            cnt += partial_counts[g * k + c];
+        }
+        SCALAR diff_sq = ZERO;
+        if (cnt > 0u) {
+            const SCALAR old_v = centroids[slot];
+            const SCALAR new_v = sum_val / SCALAR(cnt);
+            centroids[slot] = new_v;
+            const SCALAR diff = new_v - old_v;
+            diff_sq = diff * diff;
+        }
+        partial_sums[slot] = diff_sq;
+    }
+
+    memoryBarrierBuffer();
+    barrier();
+
+    SCALAR local_max_shift_sq = ZERO;
+    for (uint c = lid; c < k; c += 128u) {
+        SCALAR shift_sq = ZERO;
+        const uint base = c * dims;
+        for (uint d = 0u; d < dims; ++d) {
+            shift_sq += partial_sums[base + d];
+        }
+        local_max_shift_sq = max(local_max_shift_sq, shift_sq);
+    }
+
+    SCALAR local_inertia = ZERO;
+    uint local_changed = 0u;
+    for (uint g = lid; g < G; g += 128u) {
+        local_inertia += meta_scalars[g];
+        local_changed += meta_uints[g];
+    }
+
+    s_inertia[lid] = local_inertia;
+    s_changed[lid] = local_changed;
+    s_pts[lid] = local_max_shift_sq;
+    barrier();
+
+    for (uint off = 64u; off > 0u; off >>= 1u) {
+        if (lid < off) {
+            s_inertia[lid] += s_inertia[lid + off];
+            s_changed[lid] += s_changed[lid + off];
+            s_pts[lid] = max(s_pts[lid], s_pts[lid + off]);
+        }
+        barrier();
+    }
+
+    if (lid == 0u) {
+        const SCALAR tol = unpack_tol();
+        const SCALAR max_shift_sq = s_pts[0];
+        const uint total_changed = s_changed[0];
+        const bool conv = (params.iter > 0u && total_changed == 0u) ||
+                          (sqrt(max_shift_sq) <= tol);
+        meta_scalars[0] = s_inertia[0];
+        meta_scalars[1] = max_shift_sq;
+        meta_uints[0] = total_changed;
+        meta_uints[1] = conv ? 1u : 0u;
+    }
+}
+
+void run_reduce_only_mode(uint lid)
+{
+    const uint G = params.workgroups;
+    const uint dims = params.dims;
+    const uint k = params.k;
+    const uint kd = k * dims;
+
+    for (uint slot = lid; slot < kd; slot += 128u) {
+        SCALAR sum_val = ZERO;
+        for (uint g = 0u; g < G; ++g) {
+            sum_val += partial_sums[g * kd + slot];
+        }
+        partial_sums[slot] = sum_val;
+    }
+
+    for (uint c = lid; c < k; c += 128u) {
+        uint cnt = 0u;
+        for (uint g = 0u; g < G; ++g) {
+            cnt += partial_counts[g * k + c];
+        }
+        partial_counts[c] = cnt;
+    }
+
+    SCALAR local_inertia = ZERO;
+    uint local_changed = 0u;
+    for (uint g = lid; g < G; g += 128u) {
+        local_inertia += meta_scalars[g];
+        local_changed += meta_uints[g];
+    }
+
+    s_inertia[lid] = local_inertia;
+    s_changed[lid] = local_changed;
+    barrier();
+
+    for (uint off = 64u; off > 0u; off >>= 1u) {
+        if (lid < off) {
+            s_inertia[lid] += s_inertia[lid + off];
+            s_changed[lid] += s_changed[lid + off];
+        }
+        barrier();
+    }
+
+    if (lid == 0u) {
+        meta_scalars[0] = s_inertia[0];
+        meta_uints[0] = s_changed[0];
+    }
+}
+
+void main()
+{
+    const uint lid = gl_LocalInvocationID.x;
+    if (params.mode == 0u) {
+        run_assign_mode(lid, gl_WorkGroupID.x);
+    } else if (params.mode == 1u) {
+        run_update_mode(lid);
+    } else {
+        run_reduce_only_mode(lid);
+    }
+}

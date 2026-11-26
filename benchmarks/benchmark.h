@@ -7,8 +7,8 @@
 #include <sulfur/math.h>
 
 #define BENCH_MAX_BACKENDS 5U
-#define BENCH_MAX_SELECTED 32U
-#define BENCH_MAX_BENCHMARKS 32U
+#define BENCH_MAX_SELECTED 64U
+#define BENCH_MAX_BENCHMARKS 64U
 
 typedef enum bench_size_preset {
     BENCH_SIZE_SMALL = 0,
@@ -57,6 +57,8 @@ typedef enum bench_reduction_op {
     BENCH_REDUCE_MIN,
     BENCH_REDUCE_MAX,
     BENCH_REDUCE_DOT,
+    BENCH_REDUCE_MEAN,
+    BENCH_REDUCE_PRODUCT,
 } bench_reduction_op;
 
 typedef struct bench_sort_diag {
@@ -138,6 +140,39 @@ typedef struct bench_config {
     double fractal_max_x;
     double fractal_min_y;
     double fractal_max_y;
+    uint64_t linear_nrhs;
+    uint32_t electrostatic_charges;
+    uint64_t electrostatic_obs;
+    double softening;
+    uint32_t heat_bc;
+    uint32_t collision_objects;
+    uint32_t collision_dist;
+    uint32_t sdf_dim;
+    uint32_t sdf_primitives;
+    uint64_t fft_length;
+    uint64_t fft_batch;
+    uint64_t ode_trajectories;
+    uint32_t ode_steps;
+    uint32_t ode_system;
+    uint64_t kmeans_points;
+    uint32_t kmeans_dim;
+    uint32_t kmeans_clusters;
+    uint32_t kmeans_max_iter;
+    uint32_t hist_bins;
+    uint32_t hist_dist;
+    sulfur_math_type data_type;
+    bool data_type_explicit;
+    const char *operation;
+    bool in_place;
+    uint32_t compact_density;
+    bool compact_density_explicit;
+    uint64_t sha256_messages;
+    uint32_t sha256_msg_len;
+    uint64_t fir_length;
+    uint32_t fir_taps;
+    uint32_t fir_batch;
+    uint32_t fir_filter;
+    uint32_t dct_block_size;
 } bench_config;
 
 typedef struct bench_run_timing {
@@ -200,6 +235,15 @@ typedef struct bench_backend_result {
     bench_sort_diag sort_diag;
 } bench_backend_result;
 
+typedef struct bench_score_totals {
+    uint32_t verified;
+    uint32_t failed;
+    uint32_t skipped;
+    uint32_t floor_count;
+    double total_mean_ms;
+    double score;
+} bench_score_totals;
+
 typedef struct bench_workload_info {
     char description[256];
     char precision_label[32];
@@ -244,6 +288,11 @@ void bench_config_init(bench_config *cfg);
 bool bench_parse_args(int argc, char **argv, bench_config *cfg, char *err, size_t err_size);
 void bench_compute_stats(const bench_run_timing *samples, uint32_t count,
                          double primary_work, double secondary_work, bench_stats *out);
+double bench_workload_score(const bench_backend_result *result);
+void bench_score_accumulate(bench_score_totals *totals,
+                            const bench_backend_result *result);
+bool bench_common_verified(const bench_backend_result results[BENCH_BACKEND_COUNT],
+                           const bool enabled[BENCH_BACKEND_COUNT]);
 void bench_apply_sulfur_diag(sulfur_math_context *ctx, bench_run_timing *timing);
 
 uint32_t bench_registry_count(void);
@@ -265,5 +314,24 @@ const bench_descriptor *bench_integration_descriptor(void);
 const bench_descriptor *bench_monte_carlo_descriptor(void);
 const bench_descriptor *bench_sorting_descriptor(void);
 const bench_descriptor *bench_convolution_descriptor(void);
+const bench_descriptor *bench_linear_solve_descriptor(void);
+const bench_descriptor *bench_cholesky_descriptor(void);
+const bench_descriptor *bench_electrostatic_descriptor(void);
+const bench_descriptor *bench_heat_diffusion_descriptor(void);
+const bench_descriptor *bench_collision_descriptor(void);
+const bench_descriptor *bench_distance_field_descriptor(void);
+const bench_descriptor *bench_fft_descriptor(void);
+const bench_descriptor *bench_runge_kutta_descriptor(void);
+const bench_descriptor *bench_kmeans_descriptor(void);
+const bench_descriptor *bench_histogram_descriptor(void);
+const bench_descriptor *bench_compaction_descriptor(void);
+const bench_descriptor *bench_sha256_descriptor(void);
+const bench_descriptor *bench_fir_descriptor(void);
+const bench_descriptor *bench_dct_descriptor(void);
+const bench_descriptor *bench_array_float_descriptor(void);
+const bench_descriptor *bench_array_integer_descriptor(void);
+const bench_descriptor *bench_scalar_math_descriptor(void);
+const bench_descriptor *bench_descriptive_float_descriptor(void);
+const bench_descriptor *bench_descriptive_integer_descriptor(void);
 
 #endif

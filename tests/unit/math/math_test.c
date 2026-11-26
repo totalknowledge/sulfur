@@ -68,6 +68,24 @@ static void test_array_arithmetic_and_aliasing(void **state)
     uint64_t ub[2] = {15U, 5U};
     uint64_t uo[2] = {0};
     assert_int_equal(sulfur_array_sub_u64(NULL, ua, ub, uo, 2U), SULFUR_STATUS_INVALID_RANGE);
+    int64_t i64_a[2] = {INT64_MAX, INT64_MIN};
+    int64_t i64_b[2] = {1, -1};
+    int64_t i64_out[2] = {0};
+    assert_int_equal(sulfur_array_add_i64(NULL, i64_a, i64_b, i64_out, 2U),
+                     SULFUR_STATUS_INVALID_RANGE);
+    assert_int_equal(sulfur_array_div_i64(NULL, i64_a, i64_b, i64_out, 2U),
+                     SULFUR_STATUS_INVALID_RANGE);
+    uint32_t u32_a[2] = {UINT32_MAX, 20U};
+    uint32_t u32_b[2] = {1U, 0U};
+    uint32_t u32_out[2] = {0};
+    assert_int_equal(sulfur_array_add_u32(NULL, u32_a, u32_b, u32_out, 2U),
+                     SULFUR_STATUS_INVALID_RANGE);
+    assert_int_equal(sulfur_array_div_u32(NULL, u32_a, u32_b, u32_out, 2U),
+                     SULFUR_STATUS_INVALID_RANGE);
+    uint32_t overlap_u32[3] = {1U, 2U, 3U};
+    assert_int_equal(sulfur_array_add_u32(NULL, overlap_u32, u32_b,
+                                          overlap_u32 + 1U, 2U),
+                     SULFUR_STATUS_INVALID_ARGUMENT);
 }
 
 static void test_vector_operations(void **state)

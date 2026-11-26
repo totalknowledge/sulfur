@@ -27,6 +27,14 @@ bool sulfur_bench_compute_create(int32_t gpu_index, bool require_fp64,
                                  sulfur_bench_compute **out, sulfur_device_info *info_out,
                                  char *err, size_t err_size)
 {
+    return sulfur_bench_compute_create_features(gpu_index, require_fp64, false,
+                                                out, info_out, err, err_size);
+}
+
+bool sulfur_bench_compute_create_features(int32_t gpu_index, bool require_fp64,
+                                          bool require_int64, sulfur_bench_compute **out,
+                                          sulfur_device_info *info_out, char *err, size_t err_size)
+{
     if (out == NULL) {
         return false;
     }
@@ -100,8 +108,19 @@ bool sulfur_bench_compute_create(int32_t gpu_index, bool require_fp64,
         sulfur_bench_compute_destroy(sc);
         return false;
     }
-    const sulfur_compute_capabilities req = {.float_64 = require_fp64};
-    status = sulfur_device_open(sc->ctx, chosen, require_fp64 ? &req : NULL, &sc->device);
+    if (require_int64 && !sc->info.capabilities.integer_64) {
+        if (err != NULL) {
+            snprintf(err, err_size, "device %zu (%s) lacks integer_64", chosen, sc->info.name);
+        }
+        sulfur_bench_compute_destroy(sc);
+        return false;
+    }
+    const sulfur_compute_capabilities req = {
+        .float_64 = require_fp64, .integer_64 = require_int64,
+        .storage_buffer_integer_64 = require_int64,
+    };
+    status = sulfur_device_open(sc->ctx, chosen,
+                                require_fp64 || require_int64 ? &req : NULL, &sc->device);
     if (status != SULFUR_STATUS_SUCCESS) {
         if (err != NULL) {
             snprintf(err, err_size, "sulfur_device_open: %s", sulfur_status_string(status));
@@ -243,6 +262,19 @@ bool sulfur_bench_pipeline_create(sulfur_bench_compute *sc, const void *spirv, s
                                   const uint32_t local_size[3], uint32_t shared_mem_bytes,
                                   bool fp64, sulfur_bench_pipeline *out)
 {
+    return sulfur_bench_pipeline_create_features(sc, spirv, spirv_size, bindings,
+                                                  binding_count, push_constant_size,
+                                                  local_size, shared_mem_bytes,
+                                                  fp64, false, out);
+}
+
+bool sulfur_bench_pipeline_create_features(sulfur_bench_compute *sc, const void *spirv,
+                                           size_t spirv_size,
+                                           const sulfur_compute_binding_desc *bindings,
+                                           uint32_t binding_count, uint32_t push_constant_size,
+                                           const uint32_t local_size[3], uint32_t shared_mem_bytes,
+                                           bool fp64, bool int64, sulfur_bench_pipeline *out)
+{
     if (sc == NULL || out == NULL) {
         return false;
     }
@@ -256,7 +288,10 @@ bool sulfur_bench_pipeline_create(sulfur_bench_compute *sc, const void *spirv, s
         .push_constant_size = push_constant_size,
         .local_size = {local_size[0], local_size[1], local_size[2]},
         .shared_memory_bytes = shared_mem_bytes,
-        .required_features = {.float_64 = fp64},
+        .required_features = {
+            .float_64 = fp64, .integer_64 = int64,
+            .storage_buffer_integer_64 = int64,
+        },
     };
     if (sulfur_compute_program_create(&desc, &out->program) != SULFUR_STATUS_SUCCESS) {
         return false;
