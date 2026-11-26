@@ -151,6 +151,12 @@ int main(void)
         };
         sulfur_compute_timing timing = {0};
         status = sulfur_compute_execute(current->pipeline, &dispatch, &timing);
+        if (status == SULFUR_STATUS_SUCCESS &&
+            (!(timing.complete_host_seconds > 0.0) ||
+             timing.complete_host_seconds < timing.host_seconds ||
+             !(timing.preparation_seconds >= 0.0))) {
+            status = SULFUR_STATUS_COMPUTE_FAILED;
+        }
         if (status == SULFUR_STATUS_SUCCESS && !check_values(current->output, 8U)) {
             status = SULFUR_STATUS_COMPUTE_FAILED;
         }
@@ -169,10 +175,8 @@ int main(void)
         }
         if (current->execution != NULL) {
             const sulfur_status waited = sulfur_compute_wait(current->execution, &timing);
-            const sulfur_status released = sulfur_compute_execution_destroy(current->execution);
-            current->execution = NULL;
             if (status == SULFUR_STATUS_SUCCESS) {
-                status = waited != SULFUR_STATUS_SUCCESS ? waited : released;
+                status = waited;
             }
         }
         if (status == SULFUR_STATUS_SUCCESS && !check_values(current->output, 8U)) {
@@ -185,7 +189,28 @@ int main(void)
         if (status == SULFUR_STATUS_SUCCESS) {
             status = sulfur_compute_execute(current->pipeline, &dispatch, &timing);
         }
+        if (current->execution != NULL) {
+            const sulfur_status released = sulfur_compute_execution_destroy(current->execution);
+            current->execution = NULL;
+            if (status == SULFUR_STATUS_SUCCESS) {
+                status = released;
+            }
+        }
         if (status == SULFUR_STATUS_SUCCESS && !check_values(current->dependent, 16U)) {
+            status = SULFUR_STATUS_COMPUTE_FAILED;
+        }
+        sulfur_compute_resource_stats resources = {0};
+        if (status == SULFUR_STATUS_SUCCESS &&
+            (sulfur_compute_device_stats(current->device, &resources) != SULFUR_STATUS_SUCCESS ||
+             resources.descriptor_pool_creations != 1U ||
+             resources.descriptor_set_allocations != 1U ||
+             resources.descriptor_set_reuses < 2U ||
+             resources.command_buffer_allocations != 1U ||
+             resources.command_buffer_reuses < 2U ||
+             resources.fence_creations != 1U || resources.fence_reuses < 2U ||
+             resources.query_pool_creations > 1U ||
+             (resources.query_pool_creations != 0U && resources.query_pool_reuses < 2U) ||
+             resources.submissions != 3U)) {
             status = SULFUR_STATUS_COMPUTE_FAILED;
         }
         if (status != SULFUR_STATUS_SUCCESS) {

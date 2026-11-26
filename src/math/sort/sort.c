@@ -218,6 +218,7 @@ sulfur_status sulfur_sort_u32(sulfur_math_context *context, uint32_t *values, ui
     if (!sulfur_math_mul_u64(count, sizeof(uint32_t), &bytes) || bytes > SIZE_MAX) {
         return SULFUR_STATUS_INVALID_RANGE;
     }
+    const double operation_started = sulfur_math_now();
     const double work_ops = (double)count * log2((double)count);
     const uint64_t xfer = bytes * 2U;
 
@@ -252,11 +253,15 @@ sulfur_status sulfur_sort_u32(sulfur_math_context *context, uint32_t *values, ui
                 .partition = sort_block_partition,
                 .profile_key = 1000U,
             };
+            sulfur_math_begin_operation(context);
             const sulfur_status sched = sulfur_math_execute_scheduled(
                 context, SULFUR_MATH_CLASS_SORT, false, work_ops, xfer, &workload);
             if (sched == SULFUR_STATUS_SUCCESS) {
-                return merge_natural_runs_u32(values, count);
+                const sulfur_status merged = merge_natural_runs_u32(values, count);
+                sulfur_math_end_operation(context, operation_started);
+                return merged;
             }
+            sulfur_math_end_operation(context, operation_started);
             if (sched != SULFUR_STATUS_UNSUPPORTED) {
                 return sched;
             }

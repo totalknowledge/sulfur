@@ -73,9 +73,14 @@ struct sulfur_math_context {
     sulfur_compute_program *programs[SULFUR_MATH_PROG_COUNT];
     sulfur_math_class_profile profiles[SULFUR_MATH_CLASS_COUNT][2];
     sulfur_math_diagnostics last_diagnostics;
+    bool operation_active;
+    bool *operation_devices;
+    size_t operation_device_count;
 };
 
 double sulfur_math_now(void);
+void sulfur_math_begin_operation(sulfur_math_context *context);
+void sulfur_math_end_operation(sulfur_math_context *context, double started);
 bool sulfur_math_mul_u64(uint64_t a, uint64_t b, uint64_t *out);
 bool sulfur_math_ranges_partial_overlap(const void *a, const void *b, uint64_t bytes);
 bool sulfur_math_ranges_overlap(const void *a, uint64_t a_bytes,

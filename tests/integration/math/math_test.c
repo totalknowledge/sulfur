@@ -176,6 +176,12 @@ static bool test_scheduled_scientific_modules(sulfur_math_context *ctx)
           SULFUR_STATUS_SUCCESS &&
           sulfur_nbody_step_f32(NULL, bodies, p_n, v_n, masses, 1.0f, 0.1f, 0.01f, 2U) ==
           SULFUR_STATUS_SUCCESS;
+    sulfur_math_diagnostics diagnostics = {0};
+    ok &= sulfur_math_last_diagnostics(ctx, &diagnostics) == SULFUR_STATUS_SUCCESS;
+    if (diagnostics.path == SULFUR_MATH_EXECUTION_SCHEDULED) {
+        ok &= diagnostics.scheduled_stages == 2U && diagnostics.partitions >= 2U &&
+              diagnostics.elapsed_seconds >= diagnostics.compute_host_seconds;
+    }
     for (uint64_t i = 0U; ok && i < bodies; ++i) {
         ok &= sulfur_vec3f_approx_equal(p_s[i], p_n[i], 1.0e-3f, 1.0e-3f) &&
               sulfur_vec3f_approx_equal(v_s[i], v_n[i], 1.0e-3f, 1.0e-3f);
@@ -251,6 +257,13 @@ static bool test_scheduled_scientific_modules(sulfur_math_context *ctx)
           SULFUR_STATUS_SUCCESS &&
           sulfur_convolve_gaussian_2d_f32(NULL, img, b_n, w, h, 7U, 2.5f, 1U) ==
           SULFUR_STATUS_SUCCESS;
+    diagnostics = (sulfur_math_diagnostics){0};
+    ok &= sulfur_math_last_diagnostics(ctx, &diagnostics) == SULFUR_STATUS_SUCCESS;
+    if (diagnostics.path == SULFUR_MATH_EXECUTION_SCHEDULED) {
+        ok &= diagnostics.scheduled_stages == 2U && diagnostics.partitions >= 2U &&
+              diagnostics.retained_allocated_bytes > 0U &&
+              diagnostics.elapsed_seconds >= diagnostics.compute_host_seconds;
+    }
     for (size_t i = 0U; ok && i < (size_t)w * (size_t)h; ++i) {
         ok &= sulfur_math_approx_equal_f32(b_s[i], b_n[i], 1.0e-4f, 1.0e-4f);
     }

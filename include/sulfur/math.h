@@ -45,6 +45,7 @@ typedef enum sulfur_math_execution_path {
 
 typedef struct sulfur_math_diagnostics {
     sulfur_math_execution_path path;
+    /* Complete public operation for multi-stage scheduled operations. */
     double elapsed_seconds;
     double initialization_seconds;
     double upload_seconds;
@@ -55,6 +56,17 @@ typedef struct sulfur_math_diagnostics {
     size_t eligible_devices;
     size_t participating_devices;
     uint64_t partitions;
+    uint64_t scheduled_stages;
+    uint64_t buffer_allocations;
+    uint64_t buffer_reuses;
+    uint64_t worker_creations;
+    uint64_t peak_allocated_bytes;
+    /* Sums of per-device Sulfur allocations; shared physical memory may overlap. */
+    uint64_t retained_allocated_bytes;
+    uint64_t active_buffer_bytes;
+    uint64_t cached_buffer_bytes;
+    uint64_t staging_bytes;
+    double buffer_setup_seconds;
 } sulfur_math_diagnostics;
 
 typedef struct sulfur_math_context sulfur_math_context;

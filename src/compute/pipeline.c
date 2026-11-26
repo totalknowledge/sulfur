@@ -131,6 +131,50 @@ sulfur_status sulfur_compute_prepare(sulfur_compute_program *program, sulfur_dev
         return mapped == SULFUR_STATUS_INITIALIZATION_FAILED ? SULFUR_STATUS_COMPUTE_FAILED : mapped;
     }
 
+    if (program->binding_count != 0U) {
+        VkDescriptorPoolSize pool_sizes[2] = {0};
+        uint32_t pool_size_count = 0U;
+        if (storage_count != 0U) {
+            pool_sizes[pool_size_count++] = (VkDescriptorPoolSize){
+                .type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+                .descriptorCount = storage_count,
+            };
+        }
+        if (uniform_count != 0U) {
+            pool_sizes[pool_size_count++] = (VkDescriptorPoolSize){
+                .type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+                .descriptorCount = uniform_count,
+            };
+        }
+        const VkDescriptorPoolCreateInfo pool_info = {
+            .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
+            .maxSets = 1U,
+            .poolSizeCount = pool_size_count,
+            .pPoolSizes = pool_sizes,
+        };
+        result = vkCreateDescriptorPool(device->logical, &pool_info, NULL,
+                                        &created->descriptor_pool);
+        if (result == VK_SUCCESS) {
+            ++device->compute_descriptor_pool_creations;
+            const VkDescriptorSetAllocateInfo set_info = {
+                .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+                .descriptorPool = created->descriptor_pool,
+                .descriptorSetCount = 1U,
+                .pSetLayouts = &created->descriptor_layout,
+            };
+            result = vkAllocateDescriptorSets(device->logical, &set_info,
+                                              &created->descriptor_set);
+            if (result == VK_SUCCESS) {
+                ++device->compute_descriptor_set_allocations;
+            }
+        }
+        if (result != VK_SUCCESS) {
+            (void)sulfur_compute_pipeline_destroy(created);
+            const sulfur_status mapped = sulfur_vk_status(result);
+            return mapped == SULFUR_STATUS_INITIALIZATION_FAILED ? SULFUR_STATUS_COMPUTE_FAILED : mapped;
+        }
+    }
+
     uint32_t family_count = device->queue_family + 1U;
     VkQueueFamilyProperties families[SULFUR_DEVICE_MAX_QUEUE_FAMILIES] = {0};
     vkGetPhysicalDeviceQueueFamilyProperties(device->physical, &family_count, families);
@@ -149,6 +193,9 @@ sulfur_status sulfur_compute_pipeline_destroy(sulfur_compute_pipeline *pipeline)
         return SULFUR_STATUS_RESOURCE_BUSY;
     }
     sulfur_device *device = pipeline->device;
+    if (pipeline->descriptor_pool != VK_NULL_HANDLE) {
+        vkDestroyDescriptorPool(device->logical, pipeline->descriptor_pool, NULL);
+    }
     if (pipeline->handle != VK_NULL_HANDLE) {
         vkDestroyPipeline(device->logical, pipeline->handle, NULL);
     }

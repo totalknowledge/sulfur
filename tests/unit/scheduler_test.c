@@ -258,7 +258,7 @@ static double simulate_step(sulfur_scheduler *scheduler, const sulfur_scheduler_
         }
         result.completed_elements += details[i].completed_elements;
     }
-    result.elapsed_seconds = elapsed;
+    result.execution_seconds = elapsed;
     sulfur_scheduler_evaluate(scheduler, workload, 1U, workers, &result, false);
     return elapsed;
 }
@@ -446,7 +446,7 @@ static void test_effectiveness_reverts_worse_distribution(void **state)
     sulfur_scheduler_result result = {
         .total_elements = 100000U,
         .completed_elements = 100000U,
-        .elapsed_seconds = 0.005,
+        .execution_seconds = 0.005,
         .device_result_count = 2U,
         .devices = details,
     };
@@ -455,7 +455,7 @@ static void test_effectiveness_reverts_worse_distribution(void **state)
     details[1].completed_elements = 50000U;
     details[0].compute_host_seconds = 0.009;
     details[1].compute_host_seconds = 0.009;
-    result.elapsed_seconds = 0.009;
+    result.execution_seconds = 0.009;
     sulfur_scheduler_evaluate(&scheduler, &workload, 1U, workers, &result, false);
     assert_false(scheduler.history.revert_to_best);
     sulfur_scheduler_evaluate(&scheduler, &workload, 1U, workers, &result, false);

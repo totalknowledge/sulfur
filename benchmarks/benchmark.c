@@ -743,7 +743,14 @@ static void print_benchmark_report(const bench_descriptor *desc,
         }
         const bench_backend_result *r = &results[b];
         char dmem[32];
-        format_bytes(r->init.device_bytes, dmem, sizeof(dmem));
+        if (r->has_sulfur_diag &&
+            r->sulfur_diag.path == SULFUR_MATH_EXECUTION_SCHEDULED) {
+            format_bytes(r->sulfur_diag.retained_allocated_bytes, dmem, sizeof(dmem));
+        } else if (r->init.device_bytes != 0U) {
+            format_bytes(r->init.device_bytes, dmem, sizeof(dmem));
+        } else {
+            snprintf(dmem, sizeof(dmem), "unavailable");
+        }
         printf("  %-15s init=%.2fms cold=%.2fms up=%.2fms comp=%.2fms",
                bench_backend_name((bench_backend_id)b),
                r->init.init_s * 1000.0,
@@ -763,10 +770,19 @@ static void print_benchmark_report(const bench_descriptor *desc,
         putchar('\n');
         if (r->has_sulfur_diag) {
             const sulfur_math_diagnostics *d = &r->sulfur_diag;
-            printf("                  sulfur-math: path=%s discovered=%zu eligible=%zu participating=%zu partitions=%llu\n",
+            printf("                  sulfur-math: path=%s discovered=%zu eligible=%zu participating=%zu stages=%llu partitions=%llu workers=%llu alloc=%llu reuse=%llu active=%llu cached=%llu staging=%llu retained=%llu peak=%llu bytes\n",
                    d->path == SULFUR_MATH_EXECUTION_SCHEDULED ? "scheduled" : "native",
                    d->discovered_devices, d->eligible_devices, d->participating_devices,
-                   (unsigned long long)d->partitions);
+                   (unsigned long long)d->scheduled_stages,
+                   (unsigned long long)d->partitions,
+                   (unsigned long long)d->worker_creations,
+                   (unsigned long long)d->buffer_allocations,
+                   (unsigned long long)d->buffer_reuses,
+                   (unsigned long long)d->active_buffer_bytes,
+                   (unsigned long long)d->cached_buffer_bytes,
+                   (unsigned long long)d->staging_bytes,
+                   (unsigned long long)d->retained_allocated_bytes,
+                   (unsigned long long)d->peak_allocated_bytes);
         }
     }
 }
@@ -868,8 +884,33 @@ static bool write_json_report(const char *path, const bench_config *cfg,
                         r->verify.passed ? r->stats.primary_throughput : 0.0);
                 fprintf(fp, "          \"secondary_throughput\": %.6f,\n",
                         r->verify.passed ? r->stats.secondary_throughput : 0.0);
-                fprintf(fp, "          \"device_bytes\": %llu,\n",
-                        (unsigned long long)r->init.device_bytes);
+                if (r->has_sulfur_diag &&
+                    r->sulfur_diag.path == SULFUR_MATH_EXECUTION_SCHEDULED) {
+                    const sulfur_math_diagnostics *d = &r->sulfur_diag;
+                    fprintf(fp, "          \"device_bytes\": %llu,\n",
+                            (unsigned long long)d->retained_allocated_bytes);
+                    fprintf(fp, "          \"active_buffer_bytes\": %llu,\n",
+                            (unsigned long long)d->active_buffer_bytes);
+                    fprintf(fp, "          \"cached_buffer_bytes\": %llu,\n",
+                            (unsigned long long)d->cached_buffer_bytes);
+                    fprintf(fp, "          \"staging_bytes\": %llu,\n",
+                            (unsigned long long)d->staging_bytes);
+                    fprintf(fp, "          \"peak_allocated_bytes\": %llu,\n",
+                            (unsigned long long)d->peak_allocated_bytes);
+                    fprintf(fp, "          \"scheduled_stages\": %llu,\n",
+                            (unsigned long long)d->scheduled_stages);
+                    fprintf(fp, "          \"buffer_allocations\": %llu,\n",
+                            (unsigned long long)d->buffer_allocations);
+                    fprintf(fp, "          \"buffer_reuses\": %llu,\n",
+                            (unsigned long long)d->buffer_reuses);
+                    fprintf(fp, "          \"worker_creations\": %llu,\n",
+                            (unsigned long long)d->worker_creations);
+                } else if (r->init.device_bytes != 0U) {
+                    fprintf(fp, "          \"device_bytes\": %llu,\n",
+                            (unsigned long long)r->init.device_bytes);
+                } else {
+                    fputs("          \"device_bytes\": null,\n", fp);
+                }
                 fputs("          \"verify_summary\": ", fp);
                 json_escape(fp, r->verify.summary); fputs("\n", fp);
             }

@@ -130,6 +130,7 @@ static sulfur_status convolve_gaussian_run(sulfur_math_context *context, bool fp
         !isfinite(sigma) || sigma <= 0.0 || radius > 1024U) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
+    const double operation_started = sulfur_math_now();
     const uint64_t elem = fp64 ? sizeof(double) : sizeof(float);
     uint64_t pixels = 0U;
     uint64_t image_bytes = 0U;
@@ -198,6 +199,7 @@ static sulfur_status convolve_gaussian_run(sulfur_math_context *context, bool fp
                                                    SULFUR_MATH_PROG_GAUSS_V_F32;
         if (sulfur_math_get_program(context, id_h, &h_desc, &prog_h) == SULFUR_STATUS_SUCCESS &&
             sulfur_math_get_program(context, id_v, &v_desc, &prog_v) == SULFUR_STATUS_SUCCESS) {
+            sulfur_math_begin_operation(context);
             gauss_state state = {.width = width, .height = height, .radius = radius};
             sulfur_status sched = SULFUR_STATUS_SUCCESS;
             for (uint32_t p = 0U; p < passes; ++p) {
@@ -244,6 +246,7 @@ static sulfur_status convolve_gaussian_run(sulfur_math_context *context, bool fp
                     break;
                 }
             }
+            sulfur_math_end_operation(context, operation_started);
             if (sched == SULFUR_STATUS_SUCCESS) {
                 free(weights);
                 free(temp);

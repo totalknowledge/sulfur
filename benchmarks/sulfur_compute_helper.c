@@ -319,7 +319,7 @@ bool sulfur_bench_execute_steps(const sulfur_bench_step *steps, uint32_t step_co
             SULFUR_STATUS_SUCCESS) {
             return false;
         }
-        total_host += timing.host_seconds;
+        total_host += timing.complete_host_seconds;
         if (timing.device_time_available) {
             total_dev += timing.device_seconds;
         } else {

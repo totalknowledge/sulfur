@@ -52,10 +52,29 @@ typedef struct sulfur_compute_dispatch {
 } sulfur_compute_dispatch;
 
 typedef struct sulfur_compute_timing {
+    /* Submission through fence completion for both synchronous and asynchronous calls. */
     double host_seconds;
     double device_seconds;
     bool device_time_available;
+    /* Validation, resource acquisition, command recording, and queue submission. */
+    double preparation_seconds;
+    /* Full sulfur_compute_execute call, including cleanup; zero after submit/wait. */
+    double complete_host_seconds;
 } sulfur_compute_timing;
+
+typedef struct sulfur_compute_resource_stats {
+    /* Cumulative counts for one logical device's lifetime. */
+    uint64_t descriptor_pool_creations;
+    uint64_t descriptor_set_allocations;
+    uint64_t descriptor_set_reuses;
+    uint64_t command_buffer_allocations;
+    uint64_t command_buffer_reuses;
+    uint64_t fence_creations;
+    uint64_t fence_reuses;
+    uint64_t query_pool_creations;
+    uint64_t query_pool_reuses;
+    uint64_t submissions;
+} sulfur_compute_resource_stats;
 
 sulfur_status sulfur_compute_program_create(const sulfur_compute_program_desc *desc,
                                              sulfur_compute_program **program);
@@ -72,5 +91,7 @@ sulfur_status sulfur_compute_execution_destroy(sulfur_compute_execution *executi
 sulfur_status sulfur_compute_execute(sulfur_compute_pipeline *pipeline,
                                       const sulfur_compute_dispatch *dispatch,
                                       sulfur_compute_timing *timing);
+sulfur_status sulfur_compute_device_stats(const sulfur_device *device,
+                                          sulfur_compute_resource_stats *stats);
 
 #endif

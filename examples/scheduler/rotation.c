@@ -147,18 +147,20 @@ static void print_result(const rotation_options *options, const sulfur_scheduler
                "\nBuffer reuses: %" PRIu64 "\n"
                "Upload: %.6f s\nHost compute: %.6f s\nDevice compute: %.6f s\n"
                "Readback: %.6f s\nEstimated matrices/sec: %.0f\n"
-               "Observed matrices/sec: %.0f\nPeak allocated memory: %" PRIu64 " bytes\n",
+               "Observed matrices/sec: %.0f\nPeak allocated memory: %" PRIu64
+               " bytes\nRetained memory: %" PRIu64 " bytes\n",
                device->buffer_setup_seconds, device->buffer_allocations,
                device->buffer_reuses, device->upload_seconds, device->compute_host_seconds,
                device->compute_device_seconds, device->readback_seconds,
                device->estimated_elements_per_second, device->observed_elements_per_second,
-               device->peak_allocated_bytes);
+               device->peak_allocated_bytes, device->retained_allocated_bytes);
     }
     printf("\nScheduler Results\nCompleted matrices: %" PRIu64 "\nTotal partitions: %" PRIu64
-           "\nInitialization: %.6f s\nTotal elapsed: %.6f s\n"
+           "\nWorker threads created: %" PRIu64 "\nInitialization: %.6f s\n"
+           "Execution: %.6f s\nTotal elapsed: %.6f s\n"
            "Aggregate rotations/sec: %.3f\n",
-           result->completed_elements, result->partitions,
-           result->initialization_seconds, result->elapsed_seconds,
+           result->completed_elements, result->partitions, result->worker_creations,
+           result->initialization_seconds, result->execution_seconds, result->elapsed_seconds,
            result->elements_per_second * options->iterations);
 }
 

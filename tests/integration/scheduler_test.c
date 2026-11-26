@@ -112,8 +112,11 @@ int main(void)
         passed &= result.initialization_seconds + 1.0e-6 >= buffer_setup_total;
         if (repeat == 0U) {
             passed &= allocations != 0U;
+            passed &= result.participating_devices > 1U
+                ? result.worker_creations == result.participating_devices
+                : result.worker_creations == 0U;
         } else {
-            passed &= allocations == 0U && reuses != 0U;
+            passed &= allocations == 0U && reuses != 0U && result.worker_creations == 0U;
         }
         if (!passed) {
             fprintf(stderr, "Repeat %u: status %s, completed %llu, partitions %llu, reuses %llu\n",
@@ -127,6 +130,53 @@ int main(void)
         }
         sulfur_scheduler_result_destroy(&result);
     }
+    sulfur_scheduler *cache_scheduler = NULL;
+    uint32_t *cache_input = calloc(ELEMENT_COUNT * 2U, sizeof(uint32_t));
+    uint32_t *cache_output = calloc(ELEMENT_COUNT * 2U, sizeof(uint32_t));
+    if (cache_input == NULL || cache_output == NULL ||
+        sulfur_scheduler_create(&cache_scheduler) != SULFUR_STATUS_SUCCESS) {
+        passed = false;
+    } else {
+        for (uint32_t i = 0U; i < 4096U; ++i) {
+            cache_input[i] = i * 7U;
+        }
+        sulfur_scheduler_binding cache_bindings[3] = {
+            {.binding = 0U, .input = cache_input, .bytes_per_element = 8U * sizeof(uint32_t)},
+            {.binding = 1U, .output = cache_output, .bytes_per_element = sizeof(uint32_t)},
+            {.binding = 2U, .input = &factor, .shared_bytes = sizeof(factor)},
+        };
+        sulfur_scheduler_workload cache_workload = workload;
+        cache_workload.element_count = 4096U;
+        cache_workload.bindings = cache_bindings;
+        for (uint32_t repeat = 0U; repeat < 6U; ++repeat) {
+            const bool first_layout = repeat == 0U || repeat == 2U || repeat == 5U;
+            const bool third_layout = repeat == 4U;
+            cache_bindings[0].bytes_per_element =
+                (first_layout ? 8U : third_layout ? 4U : 1U) * sizeof(uint32_t);
+            cache_bindings[1].bytes_per_element =
+                (first_layout ? 1U : third_layout ? 4U : 8U) * sizeof(uint32_t);
+            sulfur_scheduler_result result = {0};
+            status = sulfur_scheduler_execute(cache_scheduler, &cache_workload, &result);
+            uint64_t allocations = 0U;
+            uint64_t reuses = 0U;
+            for (size_t i = 0U; i < result.device_result_count; ++i) {
+                allocations += result.devices[i].buffer_allocations;
+                reuses += result.devices[i].buffer_reuses;
+            }
+            passed &= status == SULFUR_STATUS_SUCCESS &&
+                      result.completed_elements == 4096U &&
+                      result.worker_creations == 0U &&
+                      (repeat == 0U || repeat == 1U || repeat >= 4U
+                           ? allocations > 0U : allocations == 0U && reuses > 0U);
+            for (uint32_t i = 0U; i < 4096U; ++i) {
+                passed &= cache_output[i] == i * 7U + factor + add;
+            }
+            sulfur_scheduler_result_destroy(&result);
+        }
+    }
+    sulfur_scheduler_destroy(cache_scheduler);
+    free(cache_output);
+    free(cache_input);
     sulfur_scheduler_destroy(scheduler);
     passed &= sulfur_compute_program_destroy(program) == SULFUR_STATUS_SUCCESS;
     if (!passed) {

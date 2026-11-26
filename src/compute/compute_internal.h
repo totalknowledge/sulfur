@@ -25,7 +25,10 @@ struct sulfur_compute_pipeline {
     VkDescriptorSetLayout descriptor_layout;
     VkPipelineLayout layout;
     VkPipeline handle;
+    VkDescriptorPool descriptor_pool;
+    VkDescriptorSet descriptor_set;
     uint32_t executions;
+    uint64_t submissions;
     uint32_t timestamp_bits;
     double timestamp_period;
 };
@@ -34,11 +37,6 @@ struct sulfur_compute_execution {
     sulfur_compute_pipeline *pipeline;
     sulfur_buffer **buffers;
     uint32_t buffer_count;
-    VkDescriptorPool descriptor_pool;
-    VkDescriptorSet descriptor_set;
-    VkCommandBuffer command_buffer;
-    VkFence fence;
-    VkQueryPool query_pool;
     struct timespec submitted_at;
     sulfur_compute_timing timing;
     sulfur_status result;

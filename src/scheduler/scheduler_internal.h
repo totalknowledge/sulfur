@@ -15,10 +15,19 @@ typedef struct sulfur_scheduler_device {
     sulfur_compute_program *profile_program;
     sulfur_compute_pipeline *pipeline;
     sulfur_buffer **buffers;
+    sulfur_buffer **cached_buffers;
     sulfur_buffer *upload_staging;
     sulfur_buffer *readback_staging;
+    void *partial_scratch;
+    uint64_t partial_scratch_size;
+    void *push_storage;
+    uint32_t push_capacity;
+    sulfur_compute_buffer_binding *binding_storage;
+    uint32_t binding_capacity;
     uint64_t buffer_elements;
+    uint64_t cached_elements;
     uint32_t buffer_count;
+    uint32_t cached_count;
     uint64_t profile_key;
     uint64_t profile_layout;
     double seconds_per_element;
@@ -58,11 +67,30 @@ typedef struct sulfur_scheduler_history {
     bool revert_to_best;
 } sulfur_scheduler_history;
 
+typedef struct sulfur_scheduler_thread {
+    struct sulfur_scheduler *scheduler;
+    size_t index;
+    pthread_t handle;
+    uint64_t seen_generation;
+    bool started;
+} sulfur_scheduler_thread;
+
 struct sulfur_scheduler {
     sulfur_device_context *context;
     sulfur_scheduler_device *devices;
     size_t count;
     sulfur_scheduler_history history;
+    struct sulfur_scheduler_worker *workers;
+    sulfur_scheduler_thread *threads;
+    pthread_mutex_t worker_mutex;
+    pthread_cond_t worker_ready;
+    pthread_cond_t worker_done;
+    pthread_mutex_t phase_mutex;
+    pthread_cond_t phase_cond;
+    bool worker_sync_ready;
+    bool stopping;
+    uint64_t generation;
+    size_t pending;
 };
 
 typedef struct sulfur_scheduler_run {
@@ -70,8 +98,8 @@ typedef struct sulfur_scheduler_run {
     sulfur_scheduler_result *result;
     sulfur_scheduler *scheduler;
     uint64_t layout;
-    pthread_mutex_t mutex;
-    pthread_cond_t phase;
+    pthread_mutex_t *mutex;
+    pthread_cond_t *phase;
     uint64_t next;
     struct sulfur_scheduler_worker *workers;
     size_t worker_count;
@@ -90,7 +118,6 @@ typedef struct sulfur_scheduler_worker {
     uint64_t reserved_count;
     uint64_t planned_elements;
     double predicted_seconds;
-    pthread_t thread;
     bool started;
 } sulfur_scheduler_worker;
 

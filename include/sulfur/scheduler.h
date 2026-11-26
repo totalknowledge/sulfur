@@ -56,6 +56,10 @@ typedef struct sulfur_scheduler_device_result {
     double estimated_elements_per_second;
     double observed_elements_per_second;
     uint64_t peak_allocated_bytes;
+    uint64_t retained_allocated_bytes;
+    uint64_t active_buffer_bytes;
+    uint64_t cached_buffer_bytes;
+    uint64_t staging_bytes;
 } sulfur_scheduler_device_result;
 
 typedef struct sulfur_scheduler_result {
@@ -65,10 +69,14 @@ typedef struct sulfur_scheduler_result {
     size_t discovered_devices;
     size_t eligible_devices;
     size_t participating_devices;
+    /* Complete successful call latency, including preparation and result construction. */
     double elapsed_seconds;
+    /* Worker execution interval; useful for excluding one-time initialization from profiles. */
+    double execution_seconds;
     double initialization_seconds;
     double elements_per_second;
     uint64_t failed_partitions;
+    uint64_t worker_creations;
     size_t device_result_count;
     sulfur_scheduler_device_result *devices;
 } sulfur_scheduler_result;

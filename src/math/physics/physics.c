@@ -83,6 +83,7 @@ static sulfur_status nbody_run(sulfur_math_context *context, bool fp64, uint64_t
         !isfinite(g) || !isfinite(softening) || !isfinite(dt) || softening <= 0.0) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
+    const double operation_started = sulfur_math_now();
     const uint64_t vec4_bytes = fp64 ? (4U * sizeof(double)) : (4U * sizeof(float));
     uint64_t buf_bytes = 0U;
     if (!sulfur_math_mul_u64(count, vec4_bytes, &buf_bytes) || buf_bytes > SIZE_MAX) {
@@ -173,6 +174,7 @@ static sulfur_status nbody_run(sulfur_math_context *context, bool fp64, uint64_t
             void *cur_v = vel_a;
             void *nxt_p = pos_b;
             void *nxt_v = vel_b;
+            sulfur_math_begin_operation(context);
             for (uint32_t s = 0U; s < steps; ++s) {
                 const sulfur_scheduler_binding bindings[4] = {
                     {.binding = 0U, .input = cur_p, .shared_bytes = buf_bytes},
@@ -225,8 +227,10 @@ static sulfur_status nbody_run(sulfur_math_context *context, bool fp64, uint64_t
                 free(vel_a);
                 free(pos_b);
                 free(vel_b);
+                sulfur_math_end_operation(context, operation_started);
                 return SULFUR_STATUS_SUCCESS;
             }
+            sulfur_math_end_operation(context, operation_started);
             free(pos_a);
             free(vel_a);
             free(pos_b);

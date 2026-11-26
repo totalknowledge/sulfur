@@ -596,6 +596,15 @@ sulfur_status sulfur_device_close(sulfur_device *device)
         device->active_pipelines != 0U || device->active_compute != NULL) {
         return SULFUR_STATUS_RESOURCE_BUSY;
     }
+    if (device->compute_query_pool != VK_NULL_HANDLE) {
+        vkDestroyQueryPool(device->logical, device->compute_query_pool, NULL);
+    }
+    if (device->compute_fence != VK_NULL_HANDLE) {
+        vkDestroyFence(device->logical, device->compute_fence, NULL);
+    }
+    free(device->compute_buffers);
+    free(device->compute_buffer_infos);
+    free(device->compute_writes);
     vkDestroyFence(device->logical, device->transfer_fence, NULL);
     vkDestroyCommandPool(device->logical, device->command_pool, NULL);
     vkDestroyDevice(device->logical, NULL);

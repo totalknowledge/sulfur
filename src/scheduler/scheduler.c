@@ -16,6 +16,34 @@ static double scheduler_now(void)
     return (double)time.tv_sec + (double)time.tv_nsec / 1.0e9;
 }
 
+static void *scheduler_thread_run(void *argument)
+{
+    sulfur_scheduler_thread *thread = argument;
+    sulfur_scheduler *scheduler = thread->scheduler;
+    pthread_mutex_lock(&scheduler->worker_mutex);
+    for (;;) {
+        while (!scheduler->stopping && thread->seen_generation == scheduler->generation) {
+            (void)pthread_cond_wait(&scheduler->worker_ready, &scheduler->worker_mutex);
+        }
+        if (scheduler->stopping) {
+            break;
+        }
+        thread->seen_generation = scheduler->generation;
+        sulfur_scheduler_worker *worker = &scheduler->workers[thread->index];
+        const bool assigned = worker->started;
+        pthread_mutex_unlock(&scheduler->worker_mutex);
+        if (assigned) {
+            (void)sulfur_scheduler_worker_run(worker);
+        }
+        pthread_mutex_lock(&scheduler->worker_mutex);
+        if (assigned && --scheduler->pending == 0U) {
+            (void)pthread_cond_signal(&scheduler->worker_done);
+        }
+    }
+    pthread_mutex_unlock(&scheduler->worker_mutex);
+    return NULL;
+}
+
 static void scheduler_clear_buffers(sulfur_scheduler_device *device)
 {
     sulfur_buffer_destroy(device->upload_staging);
@@ -29,6 +57,22 @@ static void scheduler_clear_buffers(sulfur_scheduler_device *device)
     device->buffers = NULL;
     device->buffer_count = 0U;
     device->buffer_elements = 0U;
+    for (uint32_t i = 0U; i < device->cached_count; ++i) {
+        sulfur_buffer_destroy(device->cached_buffers[i]);
+    }
+    free(device->cached_buffers);
+    device->cached_buffers = NULL;
+    device->cached_count = 0U;
+    device->cached_elements = 0U;
+    free(device->partial_scratch);
+    device->partial_scratch = NULL;
+    device->partial_scratch_size = 0U;
+    free(device->push_storage);
+    free(device->binding_storage);
+    device->push_storage = NULL;
+    device->binding_storage = NULL;
+    device->push_capacity = 0U;
+    device->binding_capacity = 0U;
 }
 
 sulfur_status sulfur_scheduler_create(sulfur_scheduler **scheduler)
@@ -65,6 +109,48 @@ sulfur_status sulfur_scheduler_create(sulfur_scheduler **scheduler)
     for (size_t i = 0U; status == SULFUR_STATUS_SUCCESS && i < created->count; ++i) {
         status = sulfur_device_get(created->context, i, &created->devices[i].info);
     }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        created->workers = calloc(created->count, sizeof(*created->workers));
+        created->threads = calloc(created->count, sizeof(*created->threads));
+        if (created->workers == NULL || created->threads == NULL) {
+            status = SULFUR_STATUS_ALLOCATION_FAILED;
+        }
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        int initialized = 0;
+        if (pthread_mutex_init(&created->worker_mutex, NULL) == 0) {
+            initialized = 1;
+            if (pthread_cond_init(&created->worker_ready, NULL) == 0) {
+                initialized = 2;
+                if (pthread_cond_init(&created->worker_done, NULL) == 0) {
+                    initialized = 3;
+                    if (pthread_mutex_init(&created->phase_mutex, NULL) == 0) {
+                        initialized = 4;
+                        if (pthread_cond_init(&created->phase_cond, NULL) == 0) {
+                            initialized = 5;
+                        }
+                    }
+                }
+            }
+        }
+        if (initialized == 5) {
+            created->worker_sync_ready = true;
+        } else {
+            if (initialized >= 4) {
+                (void)pthread_mutex_destroy(&created->phase_mutex);
+            }
+            if (initialized >= 3) {
+                (void)pthread_cond_destroy(&created->worker_done);
+            }
+            if (initialized >= 2) {
+                (void)pthread_cond_destroy(&created->worker_ready);
+            }
+            if (initialized >= 1) {
+                (void)pthread_mutex_destroy(&created->worker_mutex);
+            }
+            status = SULFUR_STATUS_INITIALIZATION_FAILED;
+        }
+    }
     if (status != SULFUR_STATUS_SUCCESS) {
         sulfur_scheduler_destroy(created);
         return status;
@@ -77,6 +163,22 @@ void sulfur_scheduler_destroy(sulfur_scheduler *scheduler)
 {
     if (scheduler == NULL) {
         return;
+    }
+    if (scheduler->worker_sync_ready) {
+        pthread_mutex_lock(&scheduler->worker_mutex);
+        scheduler->stopping = true;
+        (void)pthread_cond_broadcast(&scheduler->worker_ready);
+        pthread_mutex_unlock(&scheduler->worker_mutex);
+        for (size_t i = 0U; i < scheduler->count; ++i) {
+            if (scheduler->threads[i].started) {
+                (void)pthread_join(scheduler->threads[i].handle, NULL);
+            }
+        }
+        (void)pthread_cond_destroy(&scheduler->phase_cond);
+        (void)pthread_mutex_destroy(&scheduler->phase_mutex);
+        (void)pthread_cond_destroy(&scheduler->worker_done);
+        (void)pthread_cond_destroy(&scheduler->worker_ready);
+        (void)pthread_mutex_destroy(&scheduler->worker_mutex);
     }
     for (size_t i = 0U; i < scheduler->count; ++i) {
         sulfur_scheduler_device *device = &scheduler->devices[i];
@@ -91,6 +193,8 @@ void sulfur_scheduler_destroy(sulfur_scheduler *scheduler)
     free(scheduler->history.best_shares);
     free(scheduler->history.last_shares);
     free(scheduler->history.active_mask);
+    free(scheduler->threads);
+    free(scheduler->workers);
     free(scheduler->devices);
     sulfur_device_destroy(scheduler->context);
     free(scheduler);
@@ -134,6 +238,7 @@ sulfur_status sulfur_scheduler_execute(sulfur_scheduler *scheduler,
     if (scheduler == NULL || result == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
+    const double call_started = scheduler_now();
     sulfur_status status = sulfur_scheduler_validate(workload);
     if (status != SULFUR_STATUS_SUCCESS) {
         return status;
@@ -157,11 +262,8 @@ sulfur_status sulfur_scheduler_execute(sulfur_scheduler *scheduler,
         layout = (layout ^ (binding->input != NULL)) * 1099511628211ULL;
         layout = (layout ^ (binding->output != NULL)) * 1099511628211ULL;
     }
-    sulfur_scheduler_worker *workers = calloc(scheduler->count, sizeof(*workers));
-    if (workers == NULL) {
-        sulfur_scheduler_result_destroy(result);
-        return SULFUR_STATUS_ALLOCATION_FAILED;
-    }
+    sulfur_scheduler_worker *workers = scheduler->workers;
+    memset(workers, 0, scheduler->count * sizeof(*workers));
     for (size_t i = 0U; i < scheduler->count; ++i) {
         sulfur_scheduler_device *device = &scheduler->devices[i];
         sulfur_scheduler_device_result *detail = &result->devices[i];
@@ -186,7 +288,6 @@ sulfur_status sulfur_scheduler_execute(sulfur_scheduler *scheduler,
         ++result->eligible_devices;
     }
     if (result->eligible_devices == 0U) {
-        free(workers);
         return SULFUR_STATUS_UNSUPPORTED;
     }
     const double initialized_at = scheduler_now();
@@ -224,7 +325,6 @@ sulfur_status sulfur_scheduler_execute(sulfur_scheduler *scheduler,
         }
         sulfur_scheduler_device *device = &scheduler->devices[i];
         if (device->program != workload->program && device->pipeline != NULL) {
-            scheduler_clear_buffers(device);
             (void)sulfur_compute_pipeline_destroy(device->pipeline);
             device->pipeline = NULL;
             device->program = NULL;
@@ -292,7 +392,6 @@ sulfur_status sulfur_scheduler_execute(sulfur_scheduler *scheduler,
         ++active;
     }
     if (active == 0U) {
-        free(workers);
         return SULFUR_STATUS_UNSUPPORTED;
     }
     result->initialization_seconds = scheduler_now() - initialized_at;
@@ -305,16 +404,9 @@ sulfur_status sulfur_scheduler_execute(sulfur_scheduler *scheduler,
         .worker_count = scheduler->count,
         .active_workers = active,
         .error = SULFUR_STATUS_SUCCESS,
+        .mutex = &scheduler->phase_mutex,
+        .phase = &scheduler->phase_cond,
     };
-    if (pthread_mutex_init(&run.mutex, NULL) != 0) {
-        free(workers);
-        return SULFUR_STATUS_INITIALIZATION_FAILED;
-    }
-    if (pthread_cond_init(&run.phase, NULL) != 0) {
-        (void)pthread_mutex_destroy(&run.mutex);
-        free(workers);
-        return SULFUR_STATUS_INITIALIZATION_FAILED;
-    }
     const double started = scheduler_now();
     bool unprofiled = false;
     for (size_t i = 0U; i < scheduler->count; ++i) {
@@ -351,6 +443,7 @@ sulfur_status sulfur_scheduler_execute(sulfur_scheduler *scheduler,
     } else {
         sulfur_scheduler_plan(&run);
     }
+    size_t participants = 0U;
     for (size_t i = 0U; i < scheduler->count; ++i) {
         if (!result->devices[i].eligible || workers[i].target == 0U ||
             (workers[i].reserved_count == 0U && run.next == workload->element_count)) {
@@ -358,24 +451,45 @@ sulfur_status sulfur_scheduler_execute(sulfur_scheduler *scheduler,
         }
         workers[i].run = &run;
         workers[i].index = i;
-        if (pthread_create(&workers[i].thread, NULL, sulfur_scheduler_worker_run, &workers[i]) != 0) {
-            pthread_mutex_lock(&run.mutex);
-            run.error = SULFUR_STATUS_INITIALIZATION_FAILED;
-            (void)pthread_cond_broadcast(&run.phase);
-            pthread_mutex_unlock(&run.mutex);
-            break;
-        }
         workers[i].started = true;
+        ++participants;
     }
-    for (size_t i = 0U; i < scheduler->count; ++i) {
-        if (workers[i].started) {
-            (void)pthread_join(workers[i].thread, NULL);
+    if (participants == 1U) {
+        for (size_t i = 0U; i < scheduler->count; ++i) {
+            if (workers[i].started) {
+                (void)sulfur_scheduler_worker_run(&workers[i]);
+                break;
+            }
         }
+    } else if (participants > 1U) {
+        pthread_mutex_lock(&scheduler->worker_mutex);
+        for (size_t i = 0U; i < scheduler->count; ++i) {
+            if (!workers[i].started || scheduler->threads[i].started) {
+                continue;
+            }
+            sulfur_scheduler_thread *thread = &scheduler->threads[i];
+            thread->scheduler = scheduler;
+            thread->index = i;
+            thread->seen_generation = scheduler->generation;
+            if (pthread_create(&thread->handle, NULL, scheduler_thread_run, thread) != 0) {
+                run.error = SULFUR_STATUS_INITIALIZATION_FAILED;
+                break;
+            }
+            thread->started = true;
+            ++result->worker_creations;
+        }
+        if (run.error == SULFUR_STATUS_SUCCESS) {
+            scheduler->pending = participants;
+            ++scheduler->generation;
+            (void)pthread_cond_broadcast(&scheduler->worker_ready);
+            while (scheduler->pending != 0U) {
+                (void)pthread_cond_wait(&scheduler->worker_done, &scheduler->worker_mutex);
+            }
+        }
+        pthread_mutex_unlock(&scheduler->worker_mutex);
     }
     const double finished = scheduler_now();
-    (void)pthread_cond_destroy(&run.phase);
-    (void)pthread_mutex_destroy(&run.mutex);
-    result->elapsed_seconds = finished - started;
+    result->execution_seconds = finished - started;
     for (size_t i = 0U; i < scheduler->count; ++i) {
         sulfur_scheduler_device_result *detail = &result->devices[i];
         result->completed_elements += detail->completed_elements;
@@ -386,9 +500,35 @@ sulfur_status sulfur_scheduler_execute(sulfur_scheduler *scheduler,
             detail->observed_elements_per_second = detail->completed_elements /
                 (detail->upload_seconds + detail->compute_host_seconds + detail->readback_seconds);
         }
-    }
-    if (result->elapsed_seconds > 0.0) {
-        result->elements_per_second = result->completed_elements / result->elapsed_seconds;
+        if (scheduler->devices[i].device != NULL) {
+            sulfur_scheduler_device *device = &scheduler->devices[i];
+            sulfur_buffer_info info;
+            for (uint32_t j = 0U; j < device->buffer_count; ++j) {
+                if (sulfur_buffer_get_info(device->buffers[j], &info) == SULFUR_STATUS_SUCCESS) {
+                    detail->active_buffer_bytes += info.allocated_size;
+                }
+            }
+            for (uint32_t j = 0U; j < device->cached_count; ++j) {
+                if (sulfur_buffer_get_info(device->cached_buffers[j], &info) ==
+                    SULFUR_STATUS_SUCCESS) {
+                    detail->cached_buffer_bytes += info.allocated_size;
+                }
+            }
+            if (device->upload_staging != NULL &&
+                sulfur_buffer_get_info(device->upload_staging, &info) == SULFUR_STATUS_SUCCESS) {
+                detail->staging_bytes += info.allocated_size;
+            }
+            if (device->readback_staging != NULL &&
+                sulfur_buffer_get_info(device->readback_staging, &info) == SULFUR_STATUS_SUCCESS) {
+                detail->staging_bytes += info.allocated_size;
+            }
+            sulfur_memory_stats stats;
+            if (sulfur_device_memory_stats(device->device, &stats) ==
+                SULFUR_STATUS_SUCCESS) {
+                detail->retained_allocated_bytes = stats.allocated_bytes;
+                detail->peak_allocated_bytes = stats.peak_allocated_bytes;
+            }
+        }
     }
     const sulfur_status outcome = run.error != SULFUR_STATUS_SUCCESS ? run.error :
         result->completed_elements == workload->element_count ? SULFUR_STATUS_SUCCESS :
@@ -396,6 +536,9 @@ sulfur_status sulfur_scheduler_execute(sulfur_scheduler *scheduler,
     if (outcome == SULFUR_STATUS_SUCCESS) {
         sulfur_scheduler_evaluate(scheduler, workload, layout, workers, result, explored);
     }
-    free(workers);
+    result->elapsed_seconds = scheduler_now() - call_started;
+    if (result->elapsed_seconds > 0.0) {
+        result->elements_per_second = result->completed_elements / result->elapsed_seconds;
+    }
     return outcome;
 }

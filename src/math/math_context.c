@@ -4,6 +4,7 @@
 
 #include <math.h>
 #include <stdlib.h>
+#include <string.h>
 #include <time.h>
 
 double sulfur_math_now(void)
@@ -13,6 +14,29 @@ double sulfur_math_now(void)
         return 0.0;
     }
     return (double)now.tv_sec + (double)now.tv_nsec / 1.0e9;
+}
+
+void sulfur_math_begin_operation(sulfur_math_context *context)
+{
+    if (context == NULL) {
+        return;
+    }
+    context->operation_active = true;
+    context->last_diagnostics = (sulfur_math_diagnostics){0};
+    if (context->operation_devices != NULL) {
+        memset(context->operation_devices, 0, context->operation_device_count * sizeof(bool));
+    }
+}
+
+void sulfur_math_end_operation(sulfur_math_context *context, double started)
+{
+    if (context == NULL) {
+        return;
+    }
+    context->operation_active = false;
+    if (context->last_diagnostics.path != SULFUR_MATH_EXECUTION_NONE) {
+        context->last_diagnostics.elapsed_seconds = sulfur_math_now() - started;
+    }
 }
 
 bool sulfur_math_mul_u64(uint64_t a, uint64_t b, uint64_t *out)
@@ -78,6 +102,7 @@ void sulfur_math_context_destroy(sulfur_math_context *context)
             context->programs[i] = NULL;
         }
     }
+    free(context->operation_devices);
     free(context);
 }
 
@@ -193,7 +218,7 @@ sulfur_status sulfur_math_execute_scheduled(sulfur_math_context *context,
             readback = result.devices[i].readback_seconds;
         }
     }
-    context->last_diagnostics = (sulfur_math_diagnostics){
+    sulfur_math_diagnostics stage = (sulfur_math_diagnostics){
         .path = SULFUR_MATH_EXECUTION_SCHEDULED,
         .elapsed_seconds = result.elapsed_seconds,
         .initialization_seconds = result.initialization_seconds,
@@ -205,7 +230,72 @@ sulfur_status sulfur_math_execute_scheduled(sulfur_math_context *context,
         .eligible_devices = result.eligible_devices,
         .participating_devices = result.participating_devices,
         .partitions = result.partitions,
+        .scheduled_stages = 1U,
+        .worker_creations = result.worker_creations,
     };
+    for (size_t i = 0U; i < result.device_result_count; ++i) {
+        const sulfur_scheduler_device_result *device = &result.devices[i];
+        stage.buffer_allocations += device->buffer_allocations;
+        stage.buffer_reuses += device->buffer_reuses;
+        stage.buffer_setup_seconds += device->buffer_setup_seconds;
+        stage.peak_allocated_bytes += device->peak_allocated_bytes;
+        stage.retained_allocated_bytes += device->retained_allocated_bytes;
+        stage.active_buffer_bytes += device->active_buffer_bytes;
+        stage.cached_buffer_bytes += device->cached_buffer_bytes;
+        stage.staging_bytes += device->staging_bytes;
+    }
+    if (context->operation_active) {
+        sulfur_math_diagnostics *aggregate = &context->last_diagnostics;
+        aggregate->path = SULFUR_MATH_EXECUTION_SCHEDULED;
+        aggregate->elapsed_seconds += stage.elapsed_seconds;
+        aggregate->initialization_seconds += stage.initialization_seconds;
+        aggregate->upload_seconds += stage.upload_seconds;
+        aggregate->compute_host_seconds += stage.compute_host_seconds;
+        aggregate->compute_device_seconds += stage.compute_device_seconds;
+        aggregate->readback_seconds += stage.readback_seconds;
+        aggregate->partitions += stage.partitions;
+        aggregate->scheduled_stages += 1U;
+        aggregate->buffer_allocations += stage.buffer_allocations;
+        aggregate->buffer_reuses += stage.buffer_reuses;
+        aggregate->worker_creations += stage.worker_creations;
+        aggregate->buffer_setup_seconds += stage.buffer_setup_seconds;
+        aggregate->retained_allocated_bytes = stage.retained_allocated_bytes;
+        aggregate->active_buffer_bytes = stage.active_buffer_bytes;
+        aggregate->cached_buffer_bytes = stage.cached_buffer_bytes;
+        aggregate->staging_bytes = stage.staging_bytes;
+        if (stage.peak_allocated_bytes > aggregate->peak_allocated_bytes) {
+            aggregate->peak_allocated_bytes = stage.peak_allocated_bytes;
+        }
+        if (stage.discovered_devices > aggregate->discovered_devices) {
+            aggregate->discovered_devices = stage.discovered_devices;
+        }
+        if (stage.eligible_devices > aggregate->eligible_devices) {
+            aggregate->eligible_devices = stage.eligible_devices;
+        }
+        if (result.device_result_count > context->operation_device_count) {
+            bool *devices = realloc(context->operation_devices,
+                                    result.device_result_count * sizeof(*devices));
+            if (devices != NULL) {
+                memset(devices + context->operation_device_count, 0,
+                       (result.device_result_count - context->operation_device_count) *
+                       sizeof(*devices));
+                context->operation_devices = devices;
+                context->operation_device_count = result.device_result_count;
+            }
+        }
+        if (context->operation_device_count >= result.device_result_count) {
+            for (size_t i = 0U; i < result.device_result_count; ++i) {
+                if (result.devices[i].participated && !context->operation_devices[i]) {
+                    context->operation_devices[i] = true;
+                    ++aggregate->participating_devices;
+                }
+            }
+        } else if (stage.participating_devices > aggregate->participating_devices) {
+            aggregate->participating_devices = stage.participating_devices;
+        }
+    } else {
+        context->last_diagnostics = stage;
+    }
     if (work_ops > 0.0 && result.elapsed_seconds > 0.0) {
         const size_t precision = fp64 ? 1U : 0U;
         sulfur_math_class_profile *profile = &context->profiles[op_class][precision];
