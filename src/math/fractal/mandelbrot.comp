@@ -1,0 +1,42 @@
+#version 450
+
+#if FP64
+#extension GL_ARB_gpu_shader_fp64 : require
+#define SCALAR double
+#else
+#define SCALAR float
+#endif
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+layout(std430, set = 0, binding = 0) writeonly buffer Output { uint values[]; } output_data;
+layout(push_constant) uniform Params {
+    uint width;
+    uint rows;
+    uint max_iterations;
+    uint base_row;
+    SCALAR min_x;
+    SCALAR step_x;
+    SCALAR min_y;
+    SCALAR step_y;
+} params;
+
+void main()
+{
+    const uint index = gl_GlobalInvocationID.x +
+                       gl_WorkGroupID.y * gl_NumWorkGroups.x * 256u;
+    if (index >= params.width * params.rows) return;
+    const uint x = index % params.width;
+    const uint y = index / params.width + params.base_row;
+    precise SCALAR cx = params.min_x + (SCALAR(x) + SCALAR(0.5)) * params.step_x;
+    precise SCALAR cy = params.min_y + (SCALAR(y) + SCALAR(0.5)) * params.step_y;
+    precise SCALAR zx = SCALAR(0.0);
+    precise SCALAR zy = SCALAR(0.0);
+    uint iteration = 0u;
+    while (iteration < params.max_iterations && zx * zx + zy * zy <= SCALAR(4.0)) {
+        precise SCALAR next_x = zx * zx - zy * zy + cx;
+        zy = SCALAR(2.0) * zx * zy + cy;
+        zx = next_x;
+        ++iteration;
+    }
+    output_data.values[index] = iteration;
+}

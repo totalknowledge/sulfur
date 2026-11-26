@@ -133,6 +133,11 @@ typedef struct bench_config {
     bool conv_radius_explicit;
     double conv_sigma;
     uint32_t conv_passes;
+    uint32_t fractal_iterations;
+    double fractal_min_x;
+    double fractal_max_x;
+    double fractal_min_y;
+    double fractal_max_y;
 } bench_config;
 
 typedef struct bench_run_timing {
@@ -250,10 +255,12 @@ int bench_run_cli(int argc, char **argv);
 /* Individual benchmark descriptors */
 const bench_descriptor *bench_matrix_descriptor(void);
 const bench_descriptor *bench_gravity_descriptor(void);
+const bench_descriptor *bench_solar_descriptor(void);
 const bench_descriptor *bench_intersection_descriptor(void);
 const bench_descriptor *bench_ray_sphere_descriptor(void);
 const bench_descriptor *bench_nearest_descriptor(void);
 const bench_descriptor *bench_reduction_descriptor(void);
+const bench_descriptor *bench_mandelbrot_descriptor(void);
 const bench_descriptor *bench_integration_descriptor(void);
 const bench_descriptor *bench_monte_carlo_descriptor(void);
 const bench_descriptor *bench_sorting_descriptor(void);

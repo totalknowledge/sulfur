@@ -110,6 +110,19 @@ _SORT_SHADER_VARIANTS = [
     for suffix in ["fp32", "fp64"]
 ]
 
+[
+    [
+        genrule(
+            name = "bench_mandelbrot_%s_embed" % suffix,
+            srcs = ["//:math_mandelbrot_%s_spv" % suffix],
+            outs = ["integration/mandelbrot_%s.inc" % suffix],
+            cmd = "xxd -i -n bench_mandelbrot_%s_spirv $(location //:math_mandelbrot_%s_spv) | sed -e 's/^unsigned char/static const unsigned char/' -e '/^unsigned int /d' > $@" % (suffix, suffix),
+        ),
+        _BENCH_SHADER_EMBEDS.append(":bench_mandelbrot_%s_embed" % suffix),
+    ]
+    for suffix in ["fp32", "fp64"]
+]
+
 _COMMON_COPTS = [
     "-std=c23",
     "-Wall",
@@ -144,6 +157,7 @@ cc_library(
         "intersection/ray_sphere_bench.c",
         "intersection/nearest_bench.c",
         "reduction/reduction_bench.c",
+        "integration/mandelbrot_bench.c",
         "integration/integration_bench.c",
         "monte_carlo/monte_carlo_bench.c",
         "sorting/sorting_bench.c",

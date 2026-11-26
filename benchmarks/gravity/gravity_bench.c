@@ -27,6 +27,7 @@ typedef struct gravity_ctx {
     uint64_t count;
     uint32_t steps;
     bool fp64;
+    bool solar;
     double g;
     double softening;
     double dt;
@@ -130,13 +131,18 @@ static void nbody_step_slice(void *raw, uint64_t begin, uint64_t end, uint32_t w
     }
 }
 
-static bool gravity_prepare(const bench_config *cfg, void **bench_ctx, bench_workload_info *info,
-                            char *err, size_t err_size)
+static bool gravity_prepare_shared(const bench_config *cfg, bool solar,
+                                   void **bench_ctx, bench_workload_info *info,
+                                   char *err, size_t err_size)
 {
     static const uint64_t body_presets[4] = {1024U, 4096U, 16384U, 65536U};
     static const uint32_t step_presets[4] = {10U, 10U, 4U, 2U};
-    const uint64_t count = cfg->gravity_bodies != 0U ? cfg->gravity_bodies : body_presets[cfg->size];
-    const uint32_t steps = cfg->gravity_steps != 0U ? cfg->gravity_steps : step_presets[cfg->size];
+    static const uint64_t solar_body_presets[4] = {10U, 100U, 1000U, 10000U};
+    static const uint32_t solar_step_presets[4] = {365U, 365U, 180U, 90U};
+    const uint64_t count = cfg->gravity_bodies != 0U ? cfg->gravity_bodies :
+        (solar ? solar_body_presets[cfg->size] : body_presets[cfg->size]);
+    const uint32_t steps = cfg->gravity_steps != 0U ? cfg->gravity_steps :
+        (solar ? solar_step_presets[cfg->size] : step_presets[cfg->size]);
     const bool fp64 = cfg->precision == BENCH_PREC_FP64;
     const uint64_t vec3_sz = fp64 ? sizeof(sulfur_vec3d) : sizeof(sulfur_vec3f);
     const uint64_t elem_sz = fp64 ? sizeof(double) : sizeof(float);
@@ -158,9 +164,10 @@ static bool gravity_prepare(const bench_config *cfg, void **bench_ctx, bench_wor
     ctx->count = count;
     ctx->steps = steps;
     ctx->fp64 = fp64;
-    ctx->g = 1.0;
-    ctx->softening = 0.05;
-    ctx->dt = 0.005;
+    ctx->solar = solar;
+    ctx->g = solar ? 39.47841760435743 : 1.0;
+    ctx->softening = solar ? 0.001 : 0.05;
+    ctx->dt = solar ? 1.0 / 365.25 : 0.005;
     ctx->vec4_bytes = vec4_bytes;
     ctx->init_pos3 = malloc((size_t)vec3_bytes);
     ctx->init_vel3 = malloc((size_t)vec3_bytes);
@@ -177,13 +184,38 @@ static bool gravity_prepare(const bench_config *cfg, void **bench_ctx, bench_wor
 
     uint64_t rng = cfg->seed ^ 0x9B0D1E5ULL;
     for (uint64_t i = 0U; i < count; ++i) {
-        const double px = bench_rand_unit(&rng) * 4.0 - 2.0;
-        const double py = bench_rand_unit(&rng) * 4.0 - 2.0;
-        const double pz = bench_rand_unit(&rng) * 4.0 - 2.0;
-        const double vx = bench_rand_unit(&rng) * 0.2 - 0.1;
-        const double vy = bench_rand_unit(&rng) * 0.2 - 0.1;
-        const double vz = bench_rand_unit(&rng) * 0.2 - 0.1;
-        const double ms = 0.5 + bench_rand_unit(&rng) * 2.0;
+        double px, py, pz, vx, vy, vz, ms;
+        if (solar) {
+            static const double radii[8] = {0.387, 0.723, 1.0, 1.524, 5.203,
+                                            9.58, 19.2, 30.05};
+            static const double planet_masses[8] = {1.66e-7, 2.45e-6, 3.00e-6,
+                                                     3.23e-7, 9.55e-4, 2.86e-4,
+                                                     4.37e-5, 5.15e-5};
+            if (i == 0U) {
+                px = py = pz = vx = vy = vz = 0.0;
+                ms = 1.0;
+            } else {
+                const double radius = i <= 8U ? radii[i - 1U] :
+                                      2.1 + 1.2 * bench_rand_unit(&rng);
+                const double angle = 6.283185307179586 * bench_rand_unit(&rng);
+                const double speed = sqrt(ctx->g / radius);
+                px = radius * cos(angle);
+                py = radius * sin(angle);
+                pz = 0.0;
+                vx = -speed * sin(angle);
+                vy = speed * cos(angle);
+                vz = 0.0;
+                ms = i <= 8U ? planet_masses[i - 1U] : 1.0e-12;
+            }
+        } else {
+            px = bench_rand_unit(&rng) * 4.0 - 2.0;
+            py = bench_rand_unit(&rng) * 4.0 - 2.0;
+            pz = bench_rand_unit(&rng) * 4.0 - 2.0;
+            vx = bench_rand_unit(&rng) * 0.2 - 0.1;
+            vy = bench_rand_unit(&rng) * 0.2 - 0.1;
+            vz = bench_rand_unit(&rng) * 0.2 - 0.1;
+            ms = 0.5 + bench_rand_unit(&rng) * 2.0;
+        }
         if (fp64) {
             ((sulfur_vec3d *)ctx->init_pos3)[i] = (sulfur_vec3d){px, py, pz};
             ((sulfur_vec3d *)ctx->init_vel3)[i] = (sulfur_vec3d){vx, vy, vz};
@@ -200,6 +232,30 @@ static bool gravity_prepare(const bench_config *cfg, void **bench_ctx, bench_wor
             float *v4 = (float *)ctx->init_vel4 + i * 4U;
             p4[0] = (float)px; p4[1] = (float)py; p4[2] = (float)pz; p4[3] = (float)ms;
             v4[0] = (float)vx; v4[1] = (float)vy; v4[2] = (float)vz; v4[3] = 0.0f;
+        }
+    }
+
+    if (solar) {
+        double star_vx = 0.0, star_vy = 0.0;
+        for (uint64_t i = 1U; i < count; ++i) {
+            const double mass = fp64 ? ((const double *)ctx->masses)[i] :
+                                       ((const float *)ctx->masses)[i];
+            const double vx = fp64 ? ((const sulfur_vec3d *)ctx->init_vel3)[i].x :
+                                     ((const sulfur_vec3f *)ctx->init_vel3)[i].x;
+            const double vy = fp64 ? ((const sulfur_vec3d *)ctx->init_vel3)[i].y :
+                                     ((const sulfur_vec3f *)ctx->init_vel3)[i].y;
+            star_vx -= mass * vx;
+            star_vy -= mass * vy;
+        }
+        if (fp64) {
+            ((sulfur_vec3d *)ctx->init_vel3)[0] = (sulfur_vec3d){star_vx, star_vy, 0.0};
+            ((double *)ctx->init_vel4)[0] = star_vx;
+            ((double *)ctx->init_vel4)[1] = star_vy;
+        } else {
+            ((sulfur_vec3f *)ctx->init_vel3)[0] =
+                (sulfur_vec3f){(float)star_vx, (float)star_vy, 0.0f};
+            ((float *)ctx->init_vel4)[0] = (float)star_vx;
+            ((float *)ctx->init_vel4)[1] = (float)star_vy;
         }
     }
 
@@ -222,17 +278,34 @@ static bool gravity_prepare(const bench_config *cfg, void **bench_ctx, bench_wor
     }
 
     snprintf(info->description, sizeof(info->description),
-             "%llu bodies x %u steps (all-pairs leapfrog)",
+             solar ? "%llu bodies x %u orbital steps (AU, years, solar masses)" :
+                     "%llu bodies x %u steps (all-pairs leapfrog)",
              (unsigned long long)count, steps);
     snprintf(info->precision_label, sizeof(info->precision_label), "%s", fp64 ? "FP64" : "FP32");
-    info->primary_work = (double)count * (double)count * (double)steps * 1.0e-9;
-    snprintf(info->primary_unit, sizeof(info->primary_unit), "GInteract/s");
-    info->secondary_work = 20.0 * (double)count * (double)count * (double)steps * 1.0e-9;
-    snprintf(info->secondary_unit, sizeof(info->secondary_unit), "GFLOP/s");
+    info->primary_work = solar ? (double)count * steps * 1.0e-6 :
+                                 (double)count * count * steps * 1.0e-9;
+    snprintf(info->primary_unit, sizeof(info->primary_unit), "%s",
+             solar ? "MUpdates/s" : "GInteract/s");
+    info->secondary_work = solar ? (double)steps :
+                                   20.0 * (double)count * count * steps * 1.0e-9;
+    snprintf(info->secondary_unit, sizeof(info->secondary_unit), "%s",
+             solar ? "Steps/s" : "GFLOP/s");
     info->input_host_bytes = vec3_bytes * 2U + mass_bytes;
     info->output_host_bytes = vec3_bytes * 2U;
     *bench_ctx = ctx;
     return true;
+}
+
+static bool gravity_prepare(const bench_config *cfg, void **bench_ctx,
+                            bench_workload_info *info, char *err, size_t err_size)
+{
+    return gravity_prepare_shared(cfg, false, bench_ctx, info, err, err_size);
+}
+
+static bool solar_prepare(const bench_config *cfg, void **bench_ctx,
+                          bench_workload_info *info, char *err, size_t err_size)
+{
+    return gravity_prepare_shared(cfg, true, bench_ctx, info, err, err_size);
 }
 
 static void gravity_cleanup_backend(void *raw_ctx, bench_backend_id backend, void *raw_be)
@@ -534,6 +607,40 @@ static bool gravity_run_once(void *raw_ctx, bench_backend_id backend, void *raw_
     return false;
 }
 
+static void solar_invariants(const gravity_ctx *ctx, const void *positions,
+                             const void *velocities, double *energy, double *angular)
+{
+    long double kinetic = 0.0L, potential = 0.0L, momentum_z = 0.0L;
+    const double eps2 = ctx->softening * ctx->softening;
+    for (uint64_t i = 0U; i < ctx->count; ++i) {
+        const sulfur_vec3d p = ctx->fp64 ? ((const sulfur_vec3d *)positions)[i] :
+            (sulfur_vec3d){((const sulfur_vec3f *)positions)[i].x,
+                            ((const sulfur_vec3f *)positions)[i].y,
+                            ((const sulfur_vec3f *)positions)[i].z};
+        const sulfur_vec3d v = ctx->fp64 ? ((const sulfur_vec3d *)velocities)[i] :
+            (sulfur_vec3d){((const sulfur_vec3f *)velocities)[i].x,
+                            ((const sulfur_vec3f *)velocities)[i].y,
+                            ((const sulfur_vec3f *)velocities)[i].z};
+        const double mass = ctx->fp64 ? ((const double *)ctx->masses)[i] :
+                                       ((const float *)ctx->masses)[i];
+        kinetic += 0.5L * mass * (v.x * v.x + v.y * v.y + v.z * v.z);
+        momentum_z += mass * (p.x * v.y - p.y * v.x);
+        for (uint64_t j = i + 1U; j < ctx->count; ++j) {
+            const sulfur_vec3d other = ctx->fp64 ? ((const sulfur_vec3d *)positions)[j] :
+                (sulfur_vec3d){((const sulfur_vec3f *)positions)[j].x,
+                                ((const sulfur_vec3f *)positions)[j].y,
+                                ((const sulfur_vec3f *)positions)[j].z};
+            const double other_mass = ctx->fp64 ? ((const double *)ctx->masses)[j] :
+                                                 ((const float *)ctx->masses)[j];
+            const double dx = other.x - p.x, dy = other.y - p.y, dz = other.z - p.z;
+            potential -= ctx->g * mass * other_mass /
+                         sqrt(dx * dx + dy * dy + dz * dz + eps2);
+        }
+    }
+    *energy = (double)(kinetic + potential);
+    *angular = (double)momentum_z;
+}
+
 static void gravity_verify(void *raw_ctx, bench_backend_id backend, void *raw_be,
                            bench_verify_info *out)
 {
@@ -588,8 +695,24 @@ static void gravity_verify(void *raw_ctx, bench_backend_id backend, void *raw_be
     out->passed = ok;
     out->max_abs_err = max_abs;
     out->max_rel_err = max_rel;
-    snprintf(out->summary, sizeof(out->summary), "max_pos_err=%.2e mom_drift=%.2e",
-             max_abs, mom_err);
+    if (ctx->solar && ok) {
+        double initial_energy = 0.0, final_energy = 0.0;
+        double initial_angular = 0.0, final_angular = 0.0;
+        solar_invariants(ctx, ctx->init_pos3, ctx->init_vel3,
+                         &initial_energy, &initial_angular);
+        solar_invariants(ctx, be->pos3, be->vel3, &final_energy, &final_angular);
+        const double energy_drift = fabs(final_energy - initial_energy) /
+                                    fmax(1.0e-12, fabs(initial_energy));
+        const double angular_drift = fabs(final_angular - initial_angular) /
+                                     fmax(1.0e-12, fabs(initial_angular));
+        out->passed = energy_drift < 0.05 && angular_drift < 0.05;
+        snprintf(out->summary, sizeof(out->summary),
+                 "max_pos_err=%.2e energy_drift=%.2e angular_drift=%.2e",
+                 max_abs, energy_drift, angular_drift);
+    } else {
+        snprintf(out->summary, sizeof(out->summary), "max_pos_err=%.2e mom_drift=%.2e",
+                 max_abs, mom_err);
+    }
 }
 
 static void gravity_destroy(void *raw_ctx)
@@ -612,6 +735,23 @@ const bench_descriptor *bench_gravity_descriptor(void)
         .discipline = "Physics / N-Body",
         .size_summary = "small=1024, medium=4096, large=16384, extreme=65536 bodies",
         .prepare = gravity_prepare,
+        .init_backend = gravity_init_backend,
+        .run_once = gravity_run_once,
+        .verify = gravity_verify,
+        .cleanup_backend = gravity_cleanup_backend,
+        .destroy = gravity_destroy,
+    };
+    return &desc;
+}
+
+const bench_descriptor *bench_solar_descriptor(void)
+{
+    static const bench_descriptor desc = {
+        .name = "solar",
+        .title = "Solar-System Orbital Simulation",
+        .discipline = "Physics / Astronomy",
+        .size_summary = "small=10, medium=100, large=1000, extreme=10000 bodies",
+        .prepare = solar_prepare,
         .init_backend = gravity_init_backend,
         .run_once = gravity_run_once,
         .verify = gravity_verify,

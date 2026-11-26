@@ -120,6 +120,10 @@ void bench_config_init(bench_config *cfg)
     cfg->gpu_index = -1;
     cfg->sort_type = BENCH_SORT_F32;
     cfg->sort_dist = BENCH_DIST_UNIFORM;
+    cfg->fractal_min_x = -2.0;
+    cfg->fractal_max_x = 1.0;
+    cfg->fractal_min_y = -1.5;
+    cfg->fractal_max_y = 1.5;
     for (uint32_t i = 0U; i < BENCH_BACKEND_COUNT; ++i) {
         cfg->backend_enabled[i] = true;
     }
@@ -422,6 +426,19 @@ bool bench_parse_args(int argc, char **argv, bench_config *cfg, char *err, size_
                 snprintf(err, err_size, "invalid --passes '%s' (>= 1)", val);
                 return false;
             }
+        } else if (strcmp(arg, "--iterations") == 0) {
+            if (!parse_u32(val, &cfg->fractal_iterations) || cfg->fractal_iterations == 0U) {
+                snprintf(err, err_size, "invalid --iterations '%s'", val);
+                return false;
+            }
+        } else if (strcmp(arg, "--min-x") == 0) {
+            if (!parse_f64(val, &cfg->fractal_min_x)) return false;
+        } else if (strcmp(arg, "--max-x") == 0) {
+            if (!parse_f64(val, &cfg->fractal_max_x)) return false;
+        } else if (strcmp(arg, "--min-y") == 0) {
+            if (!parse_f64(val, &cfg->fractal_min_y)) return false;
+        } else if (strcmp(arg, "--max-y") == 0) {
+            if (!parse_f64(val, &cfg->fractal_max_y)) return false;
         } else {
             snprintf(err, err_size, "unknown option '%s' (use --help)", arg);
             return false;
@@ -429,6 +446,11 @@ bool bench_parse_args(int argc, char **argv, bench_config *cfg, char *err, size_
     }
     if (!cfg->sort_type_explicit) {
         cfg->sort_type = cfg->precision == BENCH_PREC_FP64 ? BENCH_SORT_F64 : BENCH_SORT_F32;
+    }
+    if (!(cfg->fractal_max_x > cfg->fractal_min_x) ||
+        !(cfg->fractal_max_y > cfg->fractal_min_y)) {
+        snprintf(err, err_size, "invalid Mandelbrot coordinate bounds");
+        return false;
     }
     return true;
 }
@@ -545,7 +567,7 @@ void bench_apply_sulfur_diag(sulfur_math_context *ctx, bench_run_timing *timing)
 
 uint32_t bench_registry_count(void)
 {
-    return 10U;
+    return 12U;
 }
 
 const bench_descriptor *bench_registry_get(uint32_t index)
@@ -561,6 +583,8 @@ const bench_descriptor *bench_registry_get(uint32_t index)
         case 7U: return bench_ray_sphere_descriptor();
         case 8U: return bench_nearest_descriptor();
         case 9U: return bench_reduction_descriptor();
+        case 10U: return bench_mandelbrot_descriptor();
+        case 11U: return bench_solar_descriptor();
         default: return NULL;
     }
 }
@@ -602,10 +626,13 @@ static void print_usage(void)
     puts("Benchmark-specific options:");
     puts("  matrix:        --m <n> --k <n> --n <n>");
     puts("  gravity:       --bodies <n> --steps <n>");
+    puts("  solar:         --bodies <n> --steps <n>");
     puts("  intersection:  --rays <n> --triangles <n>");
     puts("  ray-sphere:    --rays <n> --spheres <n>");
     puts("  nearest:       --points <n> --queries <n>");
     puts("  reduction:     --elements <n> --reduce-op <sum|min|max|dot>");
+    puts("  mandelbrot:    --width <n> --height <n> --iterations <n>");
+    puts("                 --min-x <f> --max-x <f> --min-y <f> --max-y <f>");
     puts("  integration:   --intervals <n>");
     puts("  monte-carlo:   --trials <n> --steps <n>");
     puts("  sorting:       --elements <n> --type <u32|u64|f32|f64>");
@@ -1204,6 +1231,7 @@ static bool execute_single_benchmark(const bench_descriptor *desc, const bench_c
         }
     }
 
+    bool all_ok = true;
     /* Warm-up pass (records cold time on first execution) */
     for (uint32_t b = 0U; b < BENCH_BACKEND_COUNT; ++b) {
         if (!cfg->backend_enabled[b] || !rec->results[b].supported) {
@@ -1217,6 +1245,7 @@ static bool execute_single_benchmark(const bench_descriptor *desc, const bench_c
                 rec->results[b].supported = false;
                 snprintf(rec->results[b].skip_reason, sizeof(rec->results[b].skip_reason),
                          "warm-up failed: %.200s", rerr);
+                all_ok = false;
                 break;
             }
             if (w == 0U) {
@@ -1226,7 +1255,6 @@ static bool execute_single_benchmark(const bench_descriptor *desc, const bench_c
     }
 
     /* Alternating measured runs across enabled backends */
-    bool all_ok = true;
     for (uint32_t r = 0U; r < cfg->repeat; ++r) {
         for (uint32_t b = 0U; b < BENCH_BACKEND_COUNT; ++b) {
             if (!cfg->backend_enabled[b] || !rec->results[b].supported) {
@@ -1341,7 +1369,11 @@ int bench_run_cli(int argc, char **argv)
                 continue;
             }
             const bench_backend_result *result = &recs[i].results[b];
-            if (!result->executed) {
+            if (!result->executed &&
+                (strncmp(result->skip_reason, "warm-up failed", 14U) == 0 ||
+                 strncmp(result->skip_reason, "run ", 4U) == 0)) {
+                ++failed;
+            } else if (!result->executed) {
                 ++skipped;
             } else if (result->verify.passed) {
                 ++passed;

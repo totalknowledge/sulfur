@@ -625,6 +625,28 @@ static void test_nearest_neighbors(void **state)
                                                    hits_f), SULFUR_STATUS_INVALID_ARGUMENT);
 }
 
+static void test_mandelbrot(void **state)
+{
+    (void)state;
+    uint32_t iterations[2] = {0U, 0U};
+    assert_int_equal(sulfur_mandelbrot_f32(NULL, 2U, 1U, -2.0f, 2.0f,
+                                           -1.0f, 1.0f, 32U, iterations),
+                     SULFUR_STATUS_SUCCESS);
+    assert_int_equal(iterations[0], 32U);
+    assert_int_equal(iterations[1], 3U);
+    assert_int_equal(sulfur_mandelbrot_f64(NULL, 2U, 1U, -2.0, 2.0,
+                                           -1.0, 1.0, 32U, iterations),
+                     SULFUR_STATUS_SUCCESS);
+    assert_int_equal(iterations[0], 32U);
+    assert_int_equal(iterations[1], 3U);
+    assert_int_equal(sulfur_mandelbrot_f32(NULL, 0U, 1U, -2.0f, 2.0f,
+                                           -1.0f, 1.0f, 32U, iterations),
+                     SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_mandelbrot_f64(NULL, 2U, 1U, 2.0, -2.0,
+                                           -1.0, 1.0, 32U, iterations),
+                     SULFUR_STATUS_INVALID_ARGUMENT);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
@@ -639,6 +661,7 @@ int main(void)
         cmocka_unit_test(test_sorting_comprehensive),
         cmocka_unit_test(test_ray_sphere_intersection),
         cmocka_unit_test(test_nearest_neighbors),
+        cmocka_unit_test(test_mandelbrot),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);
 }

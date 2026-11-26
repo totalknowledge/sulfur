@@ -14,13 +14,13 @@
 static void test_registry_and_lookup(void **state)
 {
     (void)state;
-    assert_int_equal(bench_registry_count(), 10U);
-    const char *expected[10] = {
+    assert_int_equal(bench_registry_count(), 12U);
+    const char *expected[12] = {
         "matrix", "gravity", "intersection", "integration",
         "monte-carlo", "sorting", "convolution", "ray-sphere", "nearest",
-        "reduction",
+        "reduction", "mandelbrot", "solar",
     };
-    for (uint32_t i = 0U; i < 10U; ++i) {
+    for (uint32_t i = 0U; i < 12U; ++i) {
         const bench_descriptor *d = bench_registry_get(i);
         assert_non_null(d);
         assert_string_equal(d->name, expected[i]);
@@ -178,6 +178,7 @@ static void test_all_benchmarks_tiny_deterministic_and_json(void **state)
         "--elements", "2048", "--type", "u32", "--dist", "duplicates",
         "--reduce-op", "dot",
         "--width", "64", "--height", "48", "--radius", "3", "--passes", "1",
+        "--iterations", "32",
         "--json", (char *)json_file,
     };
     assert_int_equal(bench_run_cli((int)(sizeof(argv) / sizeof(argv[0])), argv), 0);

@@ -100,5 +100,6 @@ sulfur_status sulfur_math_last_diagnostics(const sulfur_math_context *context,
 #include <sulfur/math/statistics.h>
 #include <sulfur/math/sort.h>
 #include <sulfur/math/convolution.h>
+#include <sulfur/math/fractal.h>
 
 #endif

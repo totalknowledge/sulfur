@@ -1289,6 +1289,40 @@ static bool test_nearest_neighbors(void)
     return ok;
 }
 
+static bool test_mandelbrot(void)
+{
+    const uint32_t width = 512U, height = 512U;
+    const size_t bytes = (size_t)width * height * sizeof(uint32_t);
+    sulfur_math_context *context = NULL;
+    if (sulfur_math_context_create(&context) != SULFUR_STATUS_SUCCESS) return false;
+    uint32_t *actual = malloc(bytes);
+    uint32_t *reference = malloc(bytes);
+    bool ok = actual != NULL && reference != NULL;
+    if (ok) {
+        ok = sulfur_mandelbrot_f32(context, width, height, -2.0f, 1.0f,
+                                   -1.5f, 1.5f, 128U, actual) == SULFUR_STATUS_SUCCESS &&
+             sulfur_mandelbrot_f32(NULL, width, height, -2.0f, 1.0f,
+                                   -1.5f, 1.5f, 128U, reference) == SULFUR_STATUS_SUCCESS;
+        for (size_t i = 0U; ok && i < (size_t)width * height; ++i) {
+            ok = actual[i] == reference[i];
+        }
+        sulfur_math_diagnostics diagnostics = {0};
+        ok &= sulfur_math_last_diagnostics(context, &diagnostics) == SULFUR_STATUS_SUCCESS;
+        if (ok) ok &= diagnostics.path == SULFUR_MATH_EXECUTION_SCHEDULED;
+        ok &= sulfur_mandelbrot_f64(context, width, height, -2.0, 1.0,
+                                    -1.5, 1.5, 128U, actual) == SULFUR_STATUS_SUCCESS &&
+              sulfur_mandelbrot_f64(NULL, width, height, -2.0, 1.0,
+                                    -1.5, 1.5, 128U, reference) == SULFUR_STATUS_SUCCESS;
+        for (size_t i = 0U; ok && i < (size_t)width * height; ++i) {
+            ok = actual[i] == reference[i];
+        }
+    }
+    free(actual);
+    free(reference);
+    sulfur_math_context_destroy(context);
+    return ok;
+}
+
 int main(void)
 {
     sulfur_math_context *ctx = NULL;
@@ -1304,7 +1338,8 @@ int main(void)
               test_assignment_c_residency_and_acceleration(ctx) &&
               test_stabilization_regressions(ctx) &&
               test_ray_spheres() &&
-              test_nearest_neighbors();
+              test_nearest_neighbors() &&
+              test_mandelbrot();
     sulfur_math_context_destroy(ctx);
     if (!ok) {
         fputs("Math integration test failed\n", stderr);
