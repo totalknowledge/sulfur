@@ -30,7 +30,7 @@ _MATH_SHADER_EMBEDS = []
                 "@vulkan_sdk_tools//:bin/glslc",
                 "@vulkan_sdk_tools//:bin/spirv-val",
             ],
-            cmd = "$(location @vulkan_sdk_tools//:bin/glslc) --target-env=vulkan1.0 -fshader-stage=compute -DFP64=%s $(location %s.comp) -o $@ && $(location @vulkan_sdk_tools//:bin/spirv-val) --target-env vulkan1.0 $@" % (fp64, path),
+            cmd = "$(location @vulkan_sdk_tools//:bin/glslc) --target-env=vulkan1.0 -fshader-stage=compute -DFP64=%s -DFUSED=0 $(location %s.comp) -o $@ && $(location @vulkan_sdk_tools//:bin/spirv-val) --target-env vulkan1.0 $@" % (fp64, path),
         ),
         genrule(
             name = "math_%s_%s_embed" % (name, suffix),
@@ -41,6 +41,29 @@ _MATH_SHADER_EMBEDS = []
         _MATH_SHADER_EMBEDS.append(":math_%s_%s_embed" % (name, suffix)),
     ]
     for name, path in _MATH_SHADERS
+    for suffix, fp64 in [("fp32", "0"), ("fp64", "1")]
+]
+
+[
+    [
+        genrule(
+            name = "math_gaussian_fused_%s_spv" % suffix,
+            srcs = ["src/math/convolution/gaussian_h.comp"],
+            outs = ["src/math/convolution/gaussian_fused_%s.spv" % suffix],
+            tools = [
+                "@vulkan_sdk_tools//:bin/glslc",
+                "@vulkan_sdk_tools//:bin/spirv-val",
+            ],
+            cmd = "$(location @vulkan_sdk_tools//:bin/glslc) --target-env=vulkan1.0 -fshader-stage=compute -DFP64=%s -DFUSED=1 $(location src/math/convolution/gaussian_h.comp) -o $@ && $(location @vulkan_sdk_tools//:bin/spirv-val) --target-env vulkan1.0 $@" % fp64,
+        ),
+        genrule(
+            name = "math_gaussian_fused_%s_embed" % suffix,
+            srcs = [":math_gaussian_fused_%s_spv" % suffix],
+            outs = ["src/math/convolution/gaussian_fused_%s.inc" % suffix],
+            cmd = "xxd -i -n sulfur_math_gaussian_fused_%s_spirv $(location :math_gaussian_fused_%s_spv) | sed -e 's/^unsigned char/static const unsigned char/' -e '/^unsigned int /d' > $@" % (suffix, suffix),
+        ),
+        _MATH_SHADER_EMBEDS.append(":math_gaussian_fused_%s_embed" % suffix),
+    ]
     for suffix, fp64 in [("fp32", "0"), ("fp64", "1")]
 ]
 
@@ -63,6 +86,29 @@ genrule(
 )
 
 _MATH_SHADER_EMBEDS.append(":math_bitonic_block_u32_embed")
+
+[
+    [
+        genrule(
+            name = "math_radix_%s_spv" % suffix,
+            srcs = ["src/math/sort/bitonic_block.comp"],
+            outs = ["src/math/sort/radix_%s.spv" % suffix],
+            tools = [
+                "@vulkan_sdk_tools//:bin/glslc",
+                "@vulkan_sdk_tools//:bin/spirv-val",
+            ],
+            cmd = "$(location @vulkan_sdk_tools//:bin/glslc) --target-env=vulkan1.0 -fshader-stage=compute -DRADIX=1 -DKEY64=%s $(location src/math/sort/bitonic_block.comp) -o $@ && $(location @vulkan_sdk_tools//:bin/spirv-val) --target-env vulkan1.0 $@" % key64,
+        ),
+        genrule(
+            name = "math_radix_%s_embed" % suffix,
+            srcs = [":math_radix_%s_spv" % suffix],
+            outs = ["src/math/sort/radix_%s.inc" % suffix],
+            cmd = "xxd -i -n sulfur_math_radix_%s_spirv $(location :math_radix_%s_spv) | sed -e 's/^unsigned char/static const unsigned char/' -e '/^unsigned int /d' > $@" % (suffix, suffix),
+        ),
+        _MATH_SHADER_EMBEDS.append(":math_radix_%s_embed" % suffix),
+    ]
+    for suffix, key64 in [("u32", "0"), ("u64", "1")]
+]
 
 cc_library(
     name = "sulfur",

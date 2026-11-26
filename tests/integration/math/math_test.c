@@ -239,8 +239,8 @@ static bool test_scheduled_scientific_modules(sulfur_math_context *ctx)
           sulfur_math_approx_equal_f64(ws_s.max_displacement, ws_n.max_displacement,
                                        1.0e-9, 1.0e-9);
 
-    const uint32_t w = 256U;
-    const uint32_t h = 256U;
+    const uint32_t w = 513U;
+    const uint32_t h = 509U;
     float *img = malloc((size_t)w * (size_t)h * sizeof(*img));
     float *b_s = malloc((size_t)w * (size_t)h * sizeof(*b_s));
     float *b_n = malloc((size_t)w * (size_t)h * sizeof(*b_n));
@@ -253,9 +253,9 @@ static bool test_scheduled_scientific_modules(sulfur_math_context *ctx)
             img[(size_t)y * w + x] = (float)(((x * 13U + y * 29U) % 97U)) / 97.0f;
         }
     }
-    ok &= sulfur_convolve_gaussian_2d_f32(ctx, img, b_s, w, h, 7U, 2.5f, 1U) ==
+    ok &= sulfur_convolve_gaussian_2d_f32(ctx, img, b_s, w, h, 7U, 2.5f, 2U) ==
           SULFUR_STATUS_SUCCESS &&
-          sulfur_convolve_gaussian_2d_f32(NULL, img, b_n, w, h, 7U, 2.5f, 1U) ==
+          sulfur_convolve_gaussian_2d_f32(NULL, img, b_n, w, h, 7U, 2.5f, 2U) ==
           SULFUR_STATUS_SUCCESS;
     diagnostics = (sulfur_math_diagnostics){0};
     ok &= sulfur_math_last_diagnostics(ctx, &diagnostics) == SULFUR_STATUS_SUCCESS;

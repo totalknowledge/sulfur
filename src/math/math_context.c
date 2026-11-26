@@ -94,6 +94,14 @@ void sulfur_math_context_destroy(sulfur_math_context *context)
     if (context == NULL) {
         return;
     }
+    for (size_t i = 0U; i < 4U; ++i) {
+        sulfur_buffer_destroy(context->sort_buffers[i]);
+    }
+    for (size_t i = 0U; i < 2U; ++i) {
+        if (context->sort_pipelines[i] != NULL) {
+            (void)sulfur_compute_pipeline_destroy(context->sort_pipelines[i]);
+        }
+    }
     sulfur_scheduler_destroy(context->scheduler);
     context->scheduler = NULL;
     for (size_t i = 0U; i < SULFUR_MATH_PROG_COUNT; ++i) {
@@ -127,7 +135,8 @@ bool sulfur_math_should_schedule(sulfur_math_context *context,
     }
     const size_t precision = fp64 ? 1U : 0U;
     const sulfur_math_class_profile *profile = &context->profiles[op_class][precision];
-    const double native_rate = fp64 ? 4.0e9 : 8.0e9;
+    const double native_rate = op_class == SULFUR_MATH_CLASS_SORT
+        ? (fp64 ? 1.0e9 : 2.0e9) : (fp64 ? 4.0e9 : 8.0e9);
     const double native_bw = 25.0e9;
     double est_native = work_ops / native_rate + (double)transfer_bytes / native_bw;
     if (profile->native_samples > 0U && profile->native_seconds_per_op > 0.0) {

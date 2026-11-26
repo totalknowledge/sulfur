@@ -9,6 +9,8 @@
 #include "src/math/convolution/gaussian_h_fp64.inc"
 #include "src/math/convolution/gaussian_v_fp32.inc"
 #include "src/math/convolution/gaussian_v_fp64.inc"
+#include "src/math/convolution/gaussian_fused_fp32.inc"
+#include "src/math/convolution/gaussian_fused_fp64.inc"
 
 typedef struct gauss_h_push {
     uint32_t width;
@@ -141,8 +143,9 @@ static sulfur_status convolve_gaussian_run(sulfur_math_context *context, bool fp
     const uint32_t taps = 2U * radius + 1U;
     const uint64_t kernel_bytes = (uint64_t)taps * elem;
     void *weights = malloc((size_t)kernel_bytes);
-    void *temp = malloc((size_t)image_bytes);
-    if (weights == NULL || temp == NULL) {
+    const bool fused = radius <= 16U;
+    void *temp = fused ? NULL : malloc((size_t)image_bytes);
+    if (weights == NULL || (!fused && temp == NULL)) {
         free(weights);
         free(temp);
         return SULFUR_STATUS_ALLOCATION_FAILED;
@@ -191,13 +194,71 @@ static sulfur_status convolve_gaussian_run(sulfur_math_context *context, bool fp
             .local_size = {16U, 16U, 1U},
             .required_features = {.float_64 = fp64},
         };
+        if (fused) {
+            const sulfur_compute_program_desc fused_desc = {
+                .spirv = fp64 ? (const void *)sulfur_math_gaussian_fused_fp64_spirv :
+                                (const void *)sulfur_math_gaussian_fused_fp32_spirv,
+                .spirv_size = fp64 ? sizeof(sulfur_math_gaussian_fused_fp64_spirv) :
+                                     sizeof(sulfur_math_gaussian_fused_fp32_spirv),
+                .entry_point = "main",
+                .bindings = descs,
+                .binding_count = 3U,
+                .push_constant_size = sizeof(gauss_v_push),
+                .local_size = {16U, 16U, 1U},
+                .shared_memory_bytes = 48U * 16U * (uint32_t)elem,
+                .required_features = {.float_64 = fp64},
+            };
+            sulfur_compute_program *program = NULL;
+            const sulfur_math_program_id id = fp64 ? SULFUR_MATH_PROG_GAUSS_FUSED_F64 :
+                                                  SULFUR_MATH_PROG_GAUSS_FUSED_F32;
+            if (sulfur_math_get_program(context, id, &fused_desc, &program) ==
+                SULFUR_STATUS_SUCCESS) {
+                sulfur_math_begin_operation(context);
+                gauss_state state = {.width = width, .height = height, .radius = radius};
+                sulfur_status sched = SULFUR_STATUS_SUCCESS;
+                for (uint32_t p = 0U; p < passes; ++p) {
+                    const sulfur_scheduler_binding bindings[3] = {
+                        {.binding = 0U, .input = p == 0U ? in : out,
+                         .bytes_per_element = row_bytes, .halo_elements = radius},
+                        {.binding = 1U, .input = weights, .shared_bytes = kernel_bytes},
+                        {.binding = 2U, .output = out, .bytes_per_element = row_bytes},
+                    };
+                    const sulfur_scheduler_workload workload = {
+                        .program = program,
+                        .element_count = height,
+                        .bindings = bindings,
+                        .binding_count = 3U,
+                        .partition = gauss_v_partition,
+                        .user = &state,
+                        .profile_key = ((uint64_t)fp64 << 48U) ^ (1102ULL << 32U) ^
+                                       ((uint64_t)width << 12U) ^ radius,
+                    };
+                    sched = sulfur_math_execute_scheduled(context, SULFUR_MATH_CLASS_CONVOLUTION,
+                                                          fp64, pass_ops * 2.0, pass_xfer,
+                                                          &workload);
+                    if (sched != SULFUR_STATUS_SUCCESS) {
+                        break;
+                    }
+                }
+                sulfur_math_end_operation(context, operation_started);
+                if (sched == SULFUR_STATUS_SUCCESS) {
+                    free(weights);
+                    return SULFUR_STATUS_SUCCESS;
+                }
+                if (sched != SULFUR_STATUS_UNSUPPORTED) {
+                    free(weights);
+                    return sched;
+                }
+            }
+        }
         sulfur_compute_program *prog_h = NULL;
         sulfur_compute_program *prog_v = NULL;
         const sulfur_math_program_id id_h = fp64 ? SULFUR_MATH_PROG_GAUSS_H_F64 :
                                                    SULFUR_MATH_PROG_GAUSS_H_F32;
         const sulfur_math_program_id id_v = fp64 ? SULFUR_MATH_PROG_GAUSS_V_F64 :
                                                    SULFUR_MATH_PROG_GAUSS_V_F32;
-        if (sulfur_math_get_program(context, id_h, &h_desc, &prog_h) == SULFUR_STATUS_SUCCESS &&
+        if (!fused &&
+            sulfur_math_get_program(context, id_h, &h_desc, &prog_h) == SULFUR_STATUS_SUCCESS &&
             sulfur_math_get_program(context, id_v, &v_desc, &prog_v) == SULFUR_STATUS_SUCCESS) {
             sulfur_math_begin_operation(context);
             gauss_state state = {.width = width, .height = height, .radius = radius};
@@ -260,6 +321,13 @@ static sulfur_status convolve_gaussian_run(sulfur_math_context *context, bool fp
         }
     }
 
+    if (temp == NULL) {
+        temp = malloc((size_t)image_bytes);
+        if (temp == NULL) {
+            free(weights);
+            return SULFUR_STATUS_ALLOCATION_FAILED;
+        }
+    }
     const double started = sulfur_math_now();
     const int r = (int)radius;
     const int w = (int)width;

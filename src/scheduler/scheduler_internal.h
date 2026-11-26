@@ -124,6 +124,12 @@ typedef struct sulfur_scheduler_worker {
 uint64_t sulfur_scheduler_capacity(const sulfur_device_info *info,
                                    const sulfur_scheduler_workload *workload);
 sulfur_status sulfur_scheduler_validate(const sulfur_scheduler_workload *workload);
+sulfur_status sulfur_scheduler_resident_device(sulfur_scheduler *scheduler,
+                                              const sulfur_compute_program *program,
+                                              uint64_t largest_buffer_bytes,
+                                              uint64_t total_buffer_bytes,
+                                              sulfur_device **device,
+                                              size_t *index);
 sulfur_status sulfur_scheduler_buffers(sulfur_scheduler_device *device,
                                       const sulfur_scheduler_workload *workload,
                                       uint64_t elements, uint64_t capacity,

@@ -1,5 +1,86 @@
 #version 450
 
+#if RADIX
+#if KEY64
+#define KEY uvec2
+#else
+#define KEY uint
+#endif
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+layout(std430, set = 0, binding = 0) readonly buffer SourceBuf { KEY source[]; };
+layout(std430, set = 0, binding = 1) writeonly buffer TargetBuf { KEY target[]; };
+layout(std430, set = 0, binding = 2) buffer CountBuf { uint counts[]; };
+layout(std430, set = 0, binding = 3) buffer OffsetBuf { uint offsets[]; };
+
+layout(push_constant) uniform Params {
+    uint count;
+    uint shift;
+    uint blocks;
+    uint phase;
+} params;
+
+shared uint histogram[16];
+
+uint digit(KEY value)
+{
+#if KEY64
+    return params.shift < 32u ? (value.x >> params.shift) & 15u :
+           (value.y >> (params.shift - 32u)) & 15u;
+#else
+    return (value >> params.shift) & 15u;
+#endif
+}
+
+void main()
+{
+    const uint lane = gl_LocalInvocationID.x;
+    const uint block = gl_WorkGroupID.x;
+    if (params.phase == 0u) {
+        if (lane < 16u) {
+            histogram[lane] = 0u;
+        }
+        barrier();
+        for (uint i = lane; i < 1024u; i += 256u) {
+            const uint index = block * 1024u + i;
+            if (index < params.count) {
+                atomicAdd(histogram[digit(source[index])], 1u);
+            }
+        }
+        barrier();
+        if (lane < 16u) {
+            counts[block * 16u + lane] = histogram[lane];
+        }
+    } else if (params.phase == 1u) {
+        if (lane >= 16u) {
+            return;
+        }
+        uint start = 0u;
+        for (uint bin = 0u; bin < lane; ++bin) {
+            for (uint group = 0u; group < params.blocks; ++group) {
+                start += counts[group * 16u + bin];
+            }
+        }
+        for (uint group = 0u; group < params.blocks; ++group) {
+            const uint index = group * 16u + lane;
+            offsets[index] = start;
+            start += counts[index];
+        }
+    } else if (lane < 16u) {
+        uint position = offsets[block * 16u + lane];
+        for (uint i = 0u; i < 1024u; ++i) {
+            const uint index = block * 1024u + i;
+            if (index >= params.count) {
+                break;
+            }
+            const KEY value = source[index];
+            if (digit(value) == lane) {
+                target[position++] = value;
+            }
+        }
+    }
+}
+#else
 layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
 
 layout(std430, set = 0, binding = 0) buffer DataBuf {
@@ -93,3 +174,4 @@ void main()
         }
     }
 }
+#endif

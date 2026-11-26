@@ -231,6 +231,67 @@ static bool scheduler_supported(const sulfur_scheduler_device *device,
            workload->program->shared_memory_bytes <= device->info.limits.max_shared_memory_size;
 }
 
+sulfur_status sulfur_scheduler_resident_device(sulfur_scheduler *scheduler,
+                                              const sulfur_compute_program *program,
+                                              uint64_t largest_buffer_bytes,
+                                              uint64_t total_buffer_bytes,
+                                              sulfur_device **device,
+                                              size_t *index)
+{
+    if (scheduler == NULL || program == NULL || device == NULL || index == NULL ||
+        largest_buffer_bytes == 0U || total_buffer_bytes < largest_buffer_bytes) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *device = NULL;
+    *index = SIZE_MAX;
+    sulfur_scheduler_workload workload = {.program = (sulfur_compute_program *)program};
+    size_t preferred = SIZE_MAX;
+    uint32_t best_rank = 0U;
+    for (size_t i = 0U; i < scheduler->count; ++i) {
+        sulfur_scheduler_device *candidate = &scheduler->devices[i];
+        if (!scheduler_supported(candidate, &workload) ||
+            candidate->info.limits.max_storage_buffer_range < largest_buffer_bytes) {
+            continue;
+        }
+        uint64_t available = 0U;
+        for (uint32_t j = 0U; j < candidate->info.memory_heap_count; ++j) {
+            const sulfur_memory_heap *heap = &candidate->info.memory_heaps[j];
+            const uint64_t free_bytes = heap->budget_available
+                ? (heap->budget > heap->usage ? heap->budget - heap->usage : 0U)
+                : heap->size;
+            if (heap->device_local && free_bytes > available) {
+                available = free_bytes;
+            }
+        }
+        if (total_buffer_bytes > UINT64_MAX / 2U ||
+            available < total_buffer_bytes * 2U) {
+            continue;
+        }
+        const uint32_t rank = candidate->info.type == SULFUR_DEVICE_TYPE_DISCRETE_GPU ? 3U :
+                              candidate->info.type == SULFUR_DEVICE_TYPE_INTEGRATED_GPU ? 2U :
+                              candidate->info.type == SULFUR_DEVICE_TYPE_VIRTUAL_GPU ? 1U : 0U;
+        if (preferred == SIZE_MAX || rank > best_rank) {
+            preferred = i;
+            best_rank = rank;
+        }
+    }
+    if (preferred == SIZE_MAX) {
+        return SULFUR_STATUS_UNSUPPORTED;
+    }
+    sulfur_scheduler_device *selected = &scheduler->devices[preferred];
+    if (selected->device == NULL) {
+        sulfur_status status = sulfur_device_open(scheduler->context, preferred,
+                                                  &program->required_features,
+                                                  &selected->device);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            return status;
+        }
+    }
+    *device = selected->device;
+    *index = preferred;
+    return SULFUR_STATUS_SUCCESS;
+}
+
 sulfur_status sulfur_scheduler_execute(sulfur_scheduler *scheduler,
                                        const sulfur_scheduler_workload *workload,
                                        sulfur_scheduler_result *result)

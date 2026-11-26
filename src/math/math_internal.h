@@ -32,10 +32,14 @@ typedef enum sulfur_math_program_id {
     SULFUR_MATH_PROG_RANDOM_WALK_F32,
     SULFUR_MATH_PROG_RANDOM_WALK_F64,
     SULFUR_MATH_PROG_SORT_U32,
+    SULFUR_MATH_PROG_RADIX_U32,
+    SULFUR_MATH_PROG_RADIX_U64,
     SULFUR_MATH_PROG_GAUSS_H_F32,
     SULFUR_MATH_PROG_GAUSS_H_F64,
     SULFUR_MATH_PROG_GAUSS_V_F32,
     SULFUR_MATH_PROG_GAUSS_V_F64,
+    SULFUR_MATH_PROG_GAUSS_FUSED_F32,
+    SULFUR_MATH_PROG_GAUSS_FUSED_F64,
     SULFUR_MATH_PROG_COUNT,
 } sulfur_math_program_id;
 
@@ -71,6 +75,11 @@ struct sulfur_math_context {
     sulfur_scheduler *scheduler;
     bool scheduler_unavailable;
     sulfur_compute_program *programs[SULFUR_MATH_PROG_COUNT];
+    sulfur_device *sort_device;
+    sulfur_compute_pipeline *sort_pipelines[2];
+    sulfur_buffer *sort_buffers[4];
+    uint64_t sort_data_capacity;
+    uint64_t sort_histogram_capacity;
     sulfur_math_class_profile profiles[SULFUR_MATH_CLASS_COUNT][2];
     sulfur_math_diagnostics last_diagnostics;
     bool operation_active;

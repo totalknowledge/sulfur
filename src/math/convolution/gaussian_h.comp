@@ -23,6 +23,51 @@ layout(std430, set = 0, binding = 2) writeonly buffer OutBuf {
     SCALAR dst[];
 };
 
+#if FUSED
+layout(push_constant) uniform Params {
+    uint width;
+    uint rows;
+    uint radius;
+    uint row_offset;
+    uint avail_rows;
+    uint pad0;
+    uint pad1;
+    uint pad2;
+} params;
+
+shared SCALAR horizontal[48][16];
+
+void main()
+{
+    const uint x = gl_GlobalInvocationID.x;
+    const uint y = gl_GlobalInvocationID.y;
+    const uint local_x = gl_LocalInvocationID.x;
+    const uint local_y = gl_LocalInvocationID.y;
+    const uint sample_x = min(x, params.width - 1u);
+    const int width = int(params.width);
+    const int radius = int(params.radius);
+    for (uint row = local_y; row < 16u + 2u * params.radius; row += 16u) {
+        const int sample_y = clamp(int(params.row_offset + gl_WorkGroupID.y * 16u + row) -
+                                   radius, 0, int(params.avail_rows) - 1);
+        const uint base = uint(sample_y) * params.width;
+        SCALAR value = ZERO;
+        for (int k = -radius; k <= radius; ++k) {
+            const uint sample_column = uint(clamp(int(sample_x) + k, 0, width - 1));
+            value += src[base + sample_column] * weights[k + radius];
+        }
+        horizontal[row][local_x] = value;
+    }
+    barrier();
+    if (x >= params.width || y >= params.rows) {
+        return;
+    }
+    SCALAR value = ZERO;
+    for (int k = -radius; k <= radius; ++k) {
+        value += horizontal[local_y + uint(k + radius)][local_x] * weights[k + radius];
+    }
+    dst[y * params.width + x] = value;
+}
+#else
 layout(push_constant) uniform Params {
     uint width;
     uint rows;
@@ -47,3 +92,4 @@ void main()
     }
     dst[row_base + x] = acc;
 }
+#endif
