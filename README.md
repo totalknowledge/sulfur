@@ -255,6 +255,7 @@ The standalone [benchmark utility](benchmarks/BUILD.bazel) (`//benchmarks:benchm
 Seven registered benchmarks: `matrix`, `gravity`, `intersection`, `integration`, `monte-carlo`, `sorting`, and `convolution`. Each benchmark supports deterministic seeded input generation, `small|medium|large|extreme` size presets, FP32/FP64 precision (plus `u32`/`u64`/`f32`/`f64` and four distributions for `sorting`), warm-up and alternating repeated measurement, detailed timing breakdowns, numerical verification, console comparison tables, and optional structured JSON output (`--json`).
 
 Sulfur Compute host timing now includes its full synchronous execution call, matching the raw Vulkan runner's execution boundary. Scheduled Sulfur Math reports active, cached, staging, retained, and peak allocation bytes when available. A missing memory measurement is shown as unavailable. Phase timings may not add up to total latency because host preparation and postprocessing are separate costs and concurrent device phases overlap. Multi-stage operations report their complete public-call time.
+The signed `phase-gap` field shows the median total minus the separately reported median upload, compute, and readback phases. A positive value includes host work and other unmeasured costs; a negative value can reflect overlap or differences between independently calculated medians. It is not an additional execution phase.
 
 Build in release mode and run:
 

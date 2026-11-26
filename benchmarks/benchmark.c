@@ -760,7 +760,10 @@ static void print_benchmark_report(const bench_descriptor *desc,
         if (r->stats.has_device_time) {
             printf(" (gpu=%.2fms)", r->stats.median_compute_device_s * 1000.0);
         }
-        printf(" down=%.2fms devmem=%s", r->stats.median_readback_s * 1000.0, dmem);
+        const double phase_gap = r->stats.median_s - r->stats.median_upload_s -
+                                 r->stats.median_compute_host_s - r->stats.median_readback_s;
+        printf(" down=%.2fms phase-gap=%+.2fms devmem=%s",
+               r->stats.median_readback_s * 1000.0, phase_gap * 1000.0, dmem);
         if (info->secondary_unit[0] != '\0' && r->verify.passed) {
             printf(" | %.2f %s", r->stats.secondary_throughput, info->secondary_unit);
         }
@@ -880,6 +883,9 @@ static bool write_json_report(const char *path, const bench_config *cfg,
                         r->stats.median_compute_device_s * 1000.0);
                 fprintf(fp, "          \"readback_ms\": %.6f,\n",
                         r->stats.median_readback_s * 1000.0);
+                fprintf(fp, "          \"phase_gap_ms\": %.6f,\n",
+                        (r->stats.median_s - r->stats.median_upload_s -
+                         r->stats.median_compute_host_s - r->stats.median_readback_s) * 1000.0);
                 fprintf(fp, "          \"primary_throughput\": %.6f,\n",
                         r->verify.passed ? r->stats.primary_throughput : 0.0);
                 fprintf(fp, "          \"secondary_throughput\": %.6f,\n",
