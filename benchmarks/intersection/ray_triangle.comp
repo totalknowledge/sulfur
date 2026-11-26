@@ -1,0 +1,112 @@
+#version 450
+
+#if FP64
+#extension GL_ARB_gpu_shader_fp64 : require
+#define SCALAR double
+#define VEC3 dvec3
+#define VEC4 dvec4
+#define ZERO 0.0lf
+#define ONE 1.0lf
+#define EPS 1.0e-12lf
+#define HUGE 1.0e300lf
+#else
+#define SCALAR float
+#define VEC3 vec3
+#define VEC4 vec4
+#define ZERO 0.0
+#define ONE 1.0
+#define EPS 1.0e-6
+#define HUGE 1.0e38
+#endif
+
+layout(local_size_x = 128, local_size_y = 1, local_size_z = 1) in;
+
+struct RayData { VEC4 origin; VEC4 direction; };
+struct TriData { VEC4 v0; VEC4 e1; VEC4 e2; };
+struct HitData {
+    SCALAR t; SCALAR u; SCALAR v; SCALAR pad;
+    uint hit_count; uint closest_triangle; uint pad2; uint pad3;
+};
+
+layout(std430, set = 0, binding = 0) readonly buffer RayBuf { RayData rays[]; };
+layout(std430, set = 0, binding = 1) readonly buffer TriBuf { TriData tris[]; };
+layout(std430, set = 0, binding = 2) writeonly buffer HitBuf { HitData hits[]; };
+
+layout(push_constant) uniform Params {
+    uint ray_count;
+    uint tri_count;
+    uint pad0;
+    uint pad1;
+} params;
+
+shared VEC3 s_v0[64];
+shared VEC3 s_e1[64];
+shared VEC3 s_e2[64];
+
+void main()
+{
+    const uint lid = gl_LocalInvocationID.x;
+    const uint idx = gl_WorkGroupID.x * 128u + lid;
+    const bool valid = idx < params.ray_count;
+
+    VEC3 ro = valid ? rays[idx].origin.xyz : VEC3(ZERO);
+    VEC3 rd = valid ? rays[idx].direction.xyz : VEC3(ZERO);
+    SCALAR best_t = HUGE;
+    SCALAR best_u = ZERO;
+    SCALAR best_v = ZERO;
+    uint hit_count = 0u;
+    uint closest = 0xFFFFFFFFu;
+
+    const uint tiles = (params.tri_count + 63u) / 64u;
+    for (uint t = 0u; t < tiles; ++t) {
+        if (lid < 64u) {
+            const uint ti = t * 64u + lid;
+            if (ti < params.tri_count) {
+                s_v0[lid] = tris[ti].v0.xyz;
+                s_e1[lid] = tris[ti].e1.xyz;
+                s_e2[lid] = tris[ti].e2.xyz;
+            }
+        }
+        barrier();
+        if (valid) {
+            const uint base = t * 64u;
+            const uint limit = min(64u, params.tri_count - base);
+            for (uint k = 0u; k < limit; ++k) {
+                const VEC3 e1 = s_e1[k];
+                const VEC3 e2 = s_e2[k];
+                const VEC3 h = cross(rd, e2);
+                const SCALAR a = dot(e1, h);
+                if (abs(a) <= EPS) continue;
+                const SCALAR f = ONE / a;
+                const VEC3 s = ro - s_v0[k];
+                const SCALAR u = f * dot(s, h);
+                if (u < ZERO || u > ONE) continue;
+                const VEC3 q = cross(s, e1);
+                const SCALAR v = f * dot(rd, q);
+                if (v < ZERO || (u + v) > ONE) continue;
+                const SCALAR dist = f * dot(e2, q);
+                if (dist > EPS) {
+                    ++hit_count;
+                    if (dist < best_t) {
+                        best_t = dist;
+                        best_u = u;
+                        best_v = v;
+                        closest = base + k;
+                    }
+                }
+            }
+        }
+        barrier();
+    }
+
+    if (valid) {
+        hits[idx].t = hit_count > 0u ? best_t : ZERO;
+        hits[idx].u = best_u;
+        hits[idx].v = best_v;
+        hits[idx].pad = ZERO;
+        hits[idx].hit_count = hit_count;
+        hits[idx].closest_triangle = closest;
+        hits[idx].pad2 = 0u;
+        hits[idx].pad3 = 0u;
+    }
+}

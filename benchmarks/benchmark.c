@@ -1,0 +1,1056 @@
+#define _POSIX_C_SOURCE 200809L
+#include "benchmarks/benchmark.h"
+
+#include "benchmarks/raw_vulkan.h"
+
+#include <errno.h>
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sulfur/device.h>
+#include <time.h>
+#include <unistd.h>
+
+double bench_now_seconds(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec + (double)ts.tv_nsec * 1.0e-9;
+}
+
+uint64_t bench_splitmix64(uint64_t *state)
+{
+    uint64_t z = (*state += 0x9E3779B97F4A7C15ULL);
+    z = (z ^ (z >> 30U)) * 0xBF58476D1CE4E5B9ULL;
+    z = (z ^ (z >> 27U)) * 0x94D049BB133111EBULL;
+    return z ^ (z >> 31U);
+}
+
+double bench_rand_unit(uint64_t *state)
+{
+    return (double)(bench_splitmix64(state) >> 11U) * (1.0 / 9007199254740992.0);
+}
+
+bool bench_mul_u64(uint64_t a, uint64_t b, uint64_t *out)
+{
+    if (a != 0U && b > UINT64_MAX / a) {
+        return false;
+    }
+    *out = a * b;
+    return true;
+}
+
+const char *bench_backend_name(bench_backend_id id)
+{
+    switch (id) {
+        case BENCH_BACKEND_NATIVE_SINGLE: return "native-single";
+        case BENCH_BACKEND_NATIVE_MULTI: return "native-multi";
+        case BENCH_BACKEND_RAW_VULKAN: return "raw-vulkan";
+        case BENCH_BACKEND_SULFUR_COMPUTE: return "sulfur-compute";
+        case BENCH_BACKEND_SULFUR_MATH: return "sulfur-math";
+        default: return "unknown";
+    }
+}
+
+const char *bench_size_name(bench_size_preset size)
+{
+    switch (size) {
+        case BENCH_SIZE_SMALL: return "small";
+        case BENCH_SIZE_MEDIUM: return "medium";
+        case BENCH_SIZE_LARGE: return "large";
+        case BENCH_SIZE_EXTREME: return "extreme";
+        default: return "unknown";
+    }
+}
+
+const char *bench_precision_name(bench_precision prec)
+{
+    return prec == BENCH_PREC_FP64 ? "fp64" : "fp32";
+}
+
+const char *bench_sort_type_name(bench_sort_type t)
+{
+    switch (t) {
+        case BENCH_SORT_U32: return "u32";
+        case BENCH_SORT_U64: return "u64";
+        case BENCH_SORT_F32: return "f32";
+        case BENCH_SORT_F64: return "f64";
+        default: return "unknown";
+    }
+}
+
+const char *bench_sort_dist_name(bench_sort_dist d)
+{
+    switch (d) {
+        case BENCH_DIST_UNIFORM: return "uniform";
+        case BENCH_DIST_SORTED: return "sorted";
+        case BENCH_DIST_REVERSE: return "reverse";
+        case BENCH_DIST_DUPLICATES: return "duplicates";
+        default: return "unknown";
+    }
+}
+
+static uint32_t default_thread_count(void)
+{
+    const long n = sysconf(_SC_NPROCESSORS_ONLN);
+    return (n > 0 && n <= 1024) ? (uint32_t)n : 1U;
+}
+
+void bench_config_init(bench_config *cfg)
+{
+    memset(cfg, 0, sizeof(*cfg));
+    cfg->size = BENCH_SIZE_MEDIUM;
+    cfg->precision = BENCH_PREC_FP32;
+    cfg->repeat = 5U;
+    cfg->warmup = 1U;
+    cfg->threads = default_thread_count();
+    cfg->seed = 42ULL;
+    cfg->gpu_index = -1;
+    cfg->sort_type = BENCH_SORT_F32;
+    cfg->sort_dist = BENCH_DIST_UNIFORM;
+    for (uint32_t i = 0U; i < BENCH_BACKEND_COUNT; ++i) {
+        cfg->backend_enabled[i] = true;
+    }
+}
+
+static bool parse_u64(const char *s, uint64_t *out)
+{
+    if (s == NULL || *s == '\0' || *s == '-') {
+        return false;
+    }
+    errno = 0;
+    char *end = NULL;
+    const unsigned long long val = strtoull(s, &end, 10);
+    if (errno != 0 || end == s || *end != '\0') {
+        return false;
+    }
+    *out = (uint64_t)val;
+    return true;
+}
+
+static bool parse_u32(const char *s, uint32_t *out)
+{
+    uint64_t v = 0U;
+    if (!parse_u64(s, &v) || v > UINT32_MAX) {
+        return false;
+    }
+    *out = (uint32_t)v;
+    return true;
+}
+
+static bool parse_f64(const char *s, double *out)
+{
+    if (s == NULL || *s == '\0') {
+        return false;
+    }
+    errno = 0;
+    char *end = NULL;
+    const double val = strtod(s, &end);
+    if (errno != 0 || end == s || *end != '\0' || !isfinite(val)) {
+        return false;
+    }
+    *out = val;
+    return true;
+}
+
+static bool parse_backend_name(const char *s, bench_backend_id *out)
+{
+    for (uint32_t i = 0U; i < BENCH_BACKEND_COUNT; ++i) {
+        if (strcmp(s, bench_backend_name((bench_backend_id)i)) == 0) {
+            *out = (bench_backend_id)i;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool bench_parse_args(int argc, char **argv, bench_config *cfg, char *err, size_t err_size)
+{
+    bench_config_init(cfg);
+    for (int i = 1; i < argc; ++i) {
+        const char *arg = argv[i];
+        if (strcmp(arg, "--help") == 0 || strcmp(arg, "-h") == 0) {
+            cfg->help_only = true;
+            return true;
+        }
+        if (strcmp(arg, "--list") == 0) {
+            cfg->list_only = true;
+            return true;
+        }
+        if (arg[0] != '-') {
+            if (bench_registry_find(arg) == NULL) {
+                snprintf(err, err_size, "unknown benchmark '%s' (use --list)", arg);
+                return false;
+            }
+            if (cfg->selected_count >= BENCH_MAX_SELECTED) {
+                snprintf(err, err_size, "too many benchmarks selected");
+                return false;
+            }
+            cfg->selected[cfg->selected_count++] = arg;
+            continue;
+        }
+        if (i + 1 >= argc) {
+            snprintf(err, err_size, "missing value for option '%s'", arg);
+            return false;
+        }
+        const char *val = argv[++i];
+        if (strcmp(arg, "--size") == 0) {
+            if (strcmp(val, "small") == 0) {
+                cfg->size = BENCH_SIZE_SMALL;
+            } else if (strcmp(val, "medium") == 0) {
+                cfg->size = BENCH_SIZE_MEDIUM;
+            } else if (strcmp(val, "large") == 0) {
+                cfg->size = BENCH_SIZE_LARGE;
+            } else if (strcmp(val, "extreme") == 0) {
+                cfg->size = BENCH_SIZE_EXTREME;
+            } else {
+                snprintf(err, err_size, "invalid --size '%s' (small|medium|large|extreme)", val);
+                return false;
+            }
+        } else if (strcmp(arg, "--precision") == 0) {
+            if (strcmp(val, "fp32") == 0) {
+                cfg->precision = BENCH_PREC_FP32;
+            } else if (strcmp(val, "fp64") == 0) {
+                cfg->precision = BENCH_PREC_FP64;
+            } else {
+                snprintf(err, err_size, "invalid --precision '%s' (fp32|fp64)", val);
+                return false;
+            }
+        } else if (strcmp(arg, "--repeat") == 0) {
+            if (!parse_u32(val, &cfg->repeat) || cfg->repeat == 0U) {
+                snprintf(err, err_size, "invalid --repeat '%s' (must be >= 1)", val);
+                return false;
+            }
+        } else if (strcmp(arg, "--warmup") == 0) {
+            if (!parse_u32(val, &cfg->warmup)) {
+                snprintf(err, err_size, "invalid --warmup '%s'", val);
+                return false;
+            }
+        } else if (strcmp(arg, "--threads") == 0) {
+            if (!parse_u32(val, &cfg->threads) || cfg->threads == 0U) {
+                snprintf(err, err_size, "invalid --threads '%s' (must be >= 1)", val);
+                return false;
+            }
+        } else if (strcmp(arg, "--seed") == 0) {
+            if (!parse_u64(val, &cfg->seed)) {
+                snprintf(err, err_size, "invalid --seed '%s'", val);
+                return false;
+            }
+        } else if (strcmp(arg, "--gpu") == 0) {
+            uint32_t g = 0U;
+            if (!parse_u32(val, &g) || g > INT32_MAX) {
+                snprintf(err, err_size, "invalid --gpu '%s'", val);
+                return false;
+            }
+            cfg->gpu_index = (int32_t)g;
+        } else if (strcmp(arg, "--backend") == 0) {
+            if (!cfg->backend_explicit) {
+                for (uint32_t b = 0U; b < BENCH_BACKEND_COUNT; ++b) {
+                    cfg->backend_enabled[b] = false;
+                }
+                cfg->backend_explicit = true;
+            }
+            if (strcmp(val, "all") == 0) {
+                for (uint32_t b = 0U; b < BENCH_BACKEND_COUNT; ++b) {
+                    cfg->backend_enabled[b] = true;
+                }
+            } else {
+                bench_backend_id bid = BENCH_BACKEND_NATIVE_SINGLE;
+                if (!parse_backend_name(val, &bid)) {
+                    snprintf(err, err_size, "unknown --backend '%s'", val);
+                    return false;
+                }
+                cfg->backend_enabled[bid] = true;
+            }
+        } else if (strcmp(arg, "--json") == 0) {
+            cfg->json_path = val;
+        } else if (strcmp(arg, "--m") == 0) {
+            if (!parse_u64(val, &cfg->mat_m) || cfg->mat_m == 0U) {
+                snprintf(err, err_size, "invalid --m '%s'", val);
+                return false;
+            }
+        } else if (strcmp(arg, "--k") == 0) {
+            if (!parse_u64(val, &cfg->mat_k) || cfg->mat_k == 0U) {
+                snprintf(err, err_size, "invalid --k '%s'", val);
+                return false;
+            }
+        } else if (strcmp(arg, "--n") == 0) {
+            if (!parse_u64(val, &cfg->mat_n) || cfg->mat_n == 0U) {
+                snprintf(err, err_size, "invalid --n '%s'", val);
+                return false;
+            }
+        } else if (strcmp(arg, "--bodies") == 0) {
+            if (!parse_u64(val, &cfg->gravity_bodies) || cfg->gravity_bodies == 0U) {
+                snprintf(err, err_size, "invalid --bodies '%s'", val);
+                return false;
+            }
+        } else if (strcmp(arg, "--steps") == 0) {
+            uint32_t s = 0U;
+            if (!parse_u32(val, &s) || s == 0U) {
+                snprintf(err, err_size, "invalid --steps '%s'", val);
+                return false;
+            }
+            cfg->gravity_steps = s;
+            cfg->mc_steps = s;
+        } else if (strcmp(arg, "--rays") == 0) {
+            if (!parse_u64(val, &cfg->intersect_rays) || cfg->intersect_rays == 0U) {
+                snprintf(err, err_size, "invalid --rays '%s'", val);
+                return false;
+            }
+        } else if (strcmp(arg, "--triangles") == 0) {
+            if (!parse_u32(val, &cfg->intersect_triangles) || cfg->intersect_triangles == 0U) {
+                snprintf(err, err_size, "invalid --triangles '%s'", val);
+                return false;
+            }
+        } else if (strcmp(arg, "--intervals") == 0) {
+            if (!parse_u64(val, &cfg->integrate_intervals) || cfg->integrate_intervals == 0U) {
+                snprintf(err, err_size, "invalid --intervals '%s'", val);
+                return false;
+            }
+        } else if (strcmp(arg, "--trials") == 0) {
+            if (!parse_u64(val, &cfg->mc_trials) || cfg->mc_trials == 0U) {
+                snprintf(err, err_size, "invalid --trials '%s'", val);
+                return false;
+            }
+        } else if (strcmp(arg, "--elements") == 0) {
+            if (!parse_u64(val, &cfg->sort_elements) || cfg->sort_elements == 0U) {
+                snprintf(err, err_size, "invalid --elements '%s'", val);
+                return false;
+            }
+        } else if (strcmp(arg, "--type") == 0) {
+            cfg->sort_type_explicit = true;
+            if (strcmp(val, "u32") == 0) {
+                cfg->sort_type = BENCH_SORT_U32;
+            } else if (strcmp(val, "u64") == 0) {
+                cfg->sort_type = BENCH_SORT_U64;
+            } else if (strcmp(val, "f32") == 0) {
+                cfg->sort_type = BENCH_SORT_F32;
+            } else if (strcmp(val, "f64") == 0) {
+                cfg->sort_type = BENCH_SORT_F64;
+            } else {
+                snprintf(err, err_size, "invalid --type '%s' (u32|u64|f32|f64)", val);
+                return false;
+            }
+        } else if (strcmp(arg, "--dist") == 0) {
+            if (strcmp(val, "uniform") == 0) {
+                cfg->sort_dist = BENCH_DIST_UNIFORM;
+            } else if (strcmp(val, "sorted") == 0) {
+                cfg->sort_dist = BENCH_DIST_SORTED;
+            } else if (strcmp(val, "reverse") == 0) {
+                cfg->sort_dist = BENCH_DIST_REVERSE;
+            } else if (strcmp(val, "duplicates") == 0) {
+                cfg->sort_dist = BENCH_DIST_DUPLICATES;
+            } else {
+                snprintf(err, err_size, "invalid --dist '%s' (uniform|sorted|reverse|duplicates)",
+                         val);
+                return false;
+            }
+        } else if (strcmp(arg, "--width") == 0) {
+            if (!parse_u32(val, &cfg->conv_width) || cfg->conv_width == 0U) {
+                snprintf(err, err_size, "invalid --width '%s'", val);
+                return false;
+            }
+        } else if (strcmp(arg, "--height") == 0) {
+            if (!parse_u32(val, &cfg->conv_height) || cfg->conv_height == 0U) {
+                snprintf(err, err_size, "invalid --height '%s'", val);
+                return false;
+            }
+        } else if (strcmp(arg, "--radius") == 0) {
+            if (!parse_u32(val, &cfg->conv_radius) || cfg->conv_radius > 512U) {
+                snprintf(err, err_size, "invalid --radius '%s' (0..512)", val);
+                return false;
+            }
+            cfg->conv_radius_explicit = true;
+        } else if (strcmp(arg, "--sigma") == 0) {
+            if (!parse_f64(val, &cfg->conv_sigma) || cfg->conv_sigma <= 0.0) {
+                snprintf(err, err_size, "invalid --sigma '%s' (> 0)", val);
+                return false;
+            }
+        } else if (strcmp(arg, "--passes") == 0) {
+            if (!parse_u32(val, &cfg->conv_passes) || cfg->conv_passes == 0U) {
+                snprintf(err, err_size, "invalid --passes '%s' (>= 1)", val);
+                return false;
+            }
+        } else {
+            snprintf(err, err_size, "unknown option '%s' (use --help)", arg);
+            return false;
+        }
+    }
+    if (!cfg->sort_type_explicit) {
+        cfg->sort_type = cfg->precision == BENCH_PREC_FP64 ? BENCH_SORT_F64 : BENCH_SORT_F32;
+    }
+    return true;
+}
+
+static int cmp_double(const void *a, const void *b)
+{
+    const double da = *(const double *)a;
+    const double db = *(const double *)b;
+    return (da > db) - (da < db);
+}
+
+static double median_of(double *arr, uint32_t count)
+{
+    if (count == 0U) {
+        return 0.0;
+    }
+    qsort(arr, count, sizeof(double), cmp_double);
+    if ((count & 1U) != 0U) {
+        return arr[count / 2U];
+    }
+    return 0.5 * (arr[count / 2U - 1U] + arr[count / 2U]);
+}
+
+void bench_compute_stats(const bench_run_timing *samples, uint32_t count,
+                         double primary_work, double secondary_work, bench_stats *out)
+{
+    memset(out, 0, sizeof(*out));
+    if (samples == NULL || count == 0U) {
+        return;
+    }
+    double *totals = malloc(count * sizeof(double));
+    double *uploads = malloc(count * sizeof(double));
+    double *chosts = malloc(count * sizeof(double));
+    double *cdevs = malloc(count * sizeof(double));
+    double *reads = malloc(count * sizeof(double));
+    if (totals == NULL || uploads == NULL || chosts == NULL || cdevs == NULL || reads == NULL) {
+        free(totals);
+        free(uploads);
+        free(chosts);
+        free(cdevs);
+        free(reads);
+        return;
+    }
+    double sum = 0.0;
+    double mn = samples[0].total_s;
+    double mx = samples[0].total_s;
+    uint32_t dev_count = 0U;
+    for (uint32_t i = 0U; i < count; ++i) {
+        const double t = samples[i].total_s;
+        totals[i] = t;
+        uploads[i] = samples[i].upload_s;
+        chosts[i] = samples[i].compute_host_s;
+        reads[i] = samples[i].readback_s;
+        if (samples[i].has_device_time) {
+            cdevs[dev_count++] = samples[i].compute_device_s;
+        }
+        sum += t;
+        if (t < mn) {
+            mn = t;
+        }
+        if (t > mx) {
+            mx = t;
+        }
+    }
+    const double mean = sum / (double)count;
+    double var = 0.0;
+    for (uint32_t i = 0U; i < count; ++i) {
+        const double d = samples[i].total_s - mean;
+        var += d * d;
+    }
+    const double stddev = count > 1U ? sqrt(var / (double)(count - 1U)) : 0.0;
+
+    out->first_s = samples[0].total_s;
+    out->min_s = mn;
+    out->max_s = mx;
+    out->median_s = median_of(totals, count);
+    out->mean_s = mean;
+    out->stddev_s = stddev;
+    out->median_upload_s = median_of(uploads, count);
+    out->median_compute_host_s = median_of(chosts, count);
+    out->median_readback_s = median_of(reads, count);
+    out->has_device_time = dev_count > 0U;
+    out->median_compute_device_s = dev_count > 0U ? median_of(cdevs, dev_count) : 0.0;
+    if (out->median_s > 0.0) {
+        out->primary_throughput = primary_work / out->median_s;
+        out->secondary_throughput = secondary_work / out->median_s;
+    }
+    free(totals);
+    free(uploads);
+    free(chosts);
+    free(cdevs);
+    free(reads);
+}
+
+void bench_apply_sulfur_diag(sulfur_math_context *ctx, bench_run_timing *timing)
+{
+    if (ctx == NULL || timing == NULL) {
+        return;
+    }
+    if (sulfur_math_last_diagnostics(ctx, &timing->sulfur_diag) != SULFUR_STATUS_SUCCESS) {
+        return;
+    }
+    timing->has_sulfur_diag = true;
+    if (timing->sulfur_diag.path == SULFUR_MATH_EXECUTION_SCHEDULED) {
+        timing->upload_s = timing->sulfur_diag.upload_seconds;
+        timing->compute_host_s = timing->sulfur_diag.compute_host_seconds;
+        timing->readback_s = timing->sulfur_diag.readback_seconds;
+        if (timing->sulfur_diag.compute_device_seconds > 0.0) {
+            timing->compute_device_s = timing->sulfur_diag.compute_device_seconds;
+            timing->has_device_time = true;
+        }
+    }
+}
+
+uint32_t bench_registry_count(void)
+{
+    return 7U;
+}
+
+const bench_descriptor *bench_registry_get(uint32_t index)
+{
+    switch (index) {
+        case 0U: return bench_matrix_descriptor();
+        case 1U: return bench_gravity_descriptor();
+        case 2U: return bench_intersection_descriptor();
+        case 3U: return bench_integration_descriptor();
+        case 4U: return bench_monte_carlo_descriptor();
+        case 5U: return bench_sorting_descriptor();
+        case 6U: return bench_convolution_descriptor();
+        default: return NULL;
+    }
+}
+
+const bench_descriptor *bench_registry_find(const char *name)
+{
+    if (name == NULL) {
+        return NULL;
+    }
+    const uint32_t count = bench_registry_count();
+    for (uint32_t i = 0U; i < count; ++i) {
+        const bench_descriptor *desc = bench_registry_get(i);
+        if (desc != NULL && strcmp(desc->name, name) == 0) {
+            return desc;
+        }
+    }
+    return NULL;
+}
+
+static void print_usage(void)
+{
+    puts("Sulfur Computational Benchmark Suite");
+    puts("Usage: benchmark [options] [benchmark ...]");
+    puts("");
+    puts("General options:");
+    puts("  --list                     List available benchmarks and exit");
+    puts("  --help, -h                 Show this help message and exit");
+    puts("  --size <preset>            small | medium (default) | large | extreme");
+    puts("  --precision <prec>         fp32 (default) | fp64");
+    puts("  --repeat <n>               Measured iterations per backend (default: 5)");
+    puts("  --warmup <n>               Warm-up iterations per backend (default: 1)");
+    puts("  --backend <name>           Repeatable: native-single | native-multi |");
+    puts("                             raw-vulkan | sulfur-compute | sulfur-math | all");
+    puts("  --threads <n>              Worker threads for native-multi (default: online cores)");
+    puts("  --seed <n>                 Deterministic RNG seed (default: 42)");
+    puts("  --gpu <index>              Vulkan GPU index for raw-vulkan and sulfur-compute");
+    puts("  --json <path>              Write structured JSON report to file");
+    puts("");
+    puts("Benchmark-specific options:");
+    puts("  matrix:        --m <n> --k <n> --n <n>");
+    puts("  gravity:       --bodies <n> --steps <n>");
+    puts("  intersection:  --rays <n> --triangles <n>");
+    puts("  integration:   --intervals <n>");
+    puts("  monte-carlo:   --trials <n> --steps <n>");
+    puts("  sorting:       --elements <n> --type <u32|u64|f32|f64>");
+    puts("                 --dist <uniform|sorted|reverse|duplicates>");
+    puts("  convolution:   --width <n> --height <n> --radius <n> --sigma <f> --passes <n>");
+}
+
+static void print_list(void)
+{
+    puts("Available Sulfur benchmarks:");
+    puts("------------------------------------------------------------------------------");
+    const uint32_t count = bench_registry_count();
+    for (uint32_t i = 0U; i < count; ++i) {
+        const bench_descriptor *d = bench_registry_get(i);
+        printf("  %-14s %-22s %s\n", d->name, d->discipline, d->title);
+        printf("                 Sizes: %s\n", d->size_summary);
+    }
+}
+
+static void read_cpu_model(char *out, size_t out_size)
+{
+    snprintf(out, out_size, "Unknown CPU");
+    FILE *fp = fopen("/proc/cpuinfo", "r");
+    if (fp == NULL) {
+        return;
+    }
+    char line[256];
+    while (fgets(line, sizeof(line), fp) != NULL) {
+        if (strncmp(line, "model name", 10U) == 0) {
+            const char *colon = strchr(line, ':');
+            if (colon != NULL) {
+                ++colon;
+                while (*colon == ' ' || *colon == '\t') {
+                    ++colon;
+                }
+                size_t len = strlen(colon);
+                while (len > 0U && (colon[len - 1U] == '\n' || colon[len - 1U] == '\r')) {
+                    --len;
+                }
+                if (len >= out_size) {
+                    len = out_size - 1U;
+                }
+                memcpy(out, colon, len);
+                out[len] = '\0';
+                break;
+            }
+        }
+    }
+    fclose(fp);
+}
+
+static const char *compiler_string(void)
+{
+#if defined(__clang__)
+    return "Clang " __clang_version__;
+#elif defined(__GNUC__)
+    return "GCC " __VERSION__;
+#else
+    return "Unknown C compiler";
+#endif
+}
+
+static const char *build_mode_string(void)
+{
+#if defined(NDEBUG)
+    return "optimized (NDEBUG)";
+#else
+    return "non-release (assertions enabled)";
+#endif
+}
+
+static void print_system_banner(const bench_config *cfg)
+{
+    char cpu[128];
+    read_cpu_model(cpu, sizeof(cpu));
+    puts("==============================================================================");
+    puts("Sulfur Computational Benchmark Suite");
+    puts("==============================================================================");
+    printf("CPU:        %s (%u threads configured, %u online)\n",
+           cpu, cfg->threads, default_thread_count());
+    printf("Compiler:   %s | Build: %s\n", compiler_string(), build_mode_string());
+    printf("Config:     size=%s precision=%s warmup=%u repeat=%u seed=%llu\n",
+           bench_size_name(cfg->size), bench_precision_name(cfg->precision),
+           cfg->warmup, cfg->repeat, (unsigned long long)cfg->seed);
+
+    raw_vk_device_info vk_devs[16];
+    const uint32_t vk_count = raw_vk_enumerate_devices(vk_devs, 16U);
+    const int32_t sel_gpu = cfg->gpu_index >= 0 ? cfg->gpu_index : raw_vk_default_gpu_index();
+    printf("Vulkan:     %u physical device(s) discovered (selected --gpu=%d for raw-vulkan/sulfur-compute)\n",
+           vk_count, sel_gpu);
+    for (uint32_t i = 0U; i < vk_count && i < 16U; ++i) {
+        printf("  [%u] %s | VRAM=%.2f GiB | FP64=%s | Timestamps=%s%s\n",
+               vk_devs[i].index, vk_devs[i].name,
+               (double)vk_devs[i].device_local_bytes / (1024.0 * 1024.0 * 1024.0),
+               vk_devs[i].supports_fp64 ? "yes" : "no",
+               vk_devs[i].supports_timestamps ? "yes" : "no",
+               (int32_t)vk_devs[i].index == sel_gpu ? "  <-- selected" : "");
+    }
+    sulfur_device_context *sctx = NULL;
+    if (sulfur_device_init(&sctx) == SULFUR_STATUS_SUCCESS) {
+        size_t scount = 0U;
+        if (sulfur_device_count(sctx, &scount) == SULFUR_STATUS_SUCCESS) {
+            printf("Sulfur:     %zu compute device(s) available for automatic scheduling\n", scount);
+        }
+        sulfur_device_destroy(sctx);
+    }
+    puts("==============================================================================");
+}
+
+static void format_bytes(uint64_t bytes, char *out, size_t out_size)
+{
+    if (bytes >= (1024ULL * 1024ULL * 1024ULL)) {
+        snprintf(out, out_size, "%.2f GiB", (double)bytes / (1024.0 * 1024.0 * 1024.0));
+    } else if (bytes >= (1024ULL * 1024ULL)) {
+        snprintf(out, out_size, "%.2f MiB", (double)bytes / (1024.0 * 1024.0));
+    } else if (bytes >= 1024ULL) {
+        snprintf(out, out_size, "%.2f KiB", (double)bytes / 1024.0);
+    } else {
+        snprintf(out, out_size, "%llu B", (unsigned long long)bytes);
+    }
+}
+
+static void print_benchmark_report(const bench_descriptor *desc,
+                                   const bench_workload_info *info,
+                                   const bench_backend_result results[BENCH_BACKEND_COUNT],
+                                   const bench_config *cfg)
+{
+    char in_mem[32];
+    char out_mem[32];
+    format_bytes(info->input_host_bytes, in_mem, sizeof(in_mem));
+    format_bytes(info->output_host_bytes, out_mem, sizeof(out_mem));
+
+    printf("\n[%s] %s (%s)\n", desc->name, desc->title, desc->discipline);
+    printf("Workload:   %s | Precision: %s | Input: %s | Output: %s\n",
+           info->description, info->precision_label, in_mem, out_mem);
+    puts("----------------------------------------------------------------------------------------------------");
+    printf("%-15s %9s %9s %9s %9s %13s %9s %9s %7s\n",
+           "Backend", "Median ms", "Min ms", "Mean ms", "Std ms",
+           info->primary_unit, "vs CPU1", "vs RawVK", "Verify");
+    puts("----------------------------------------------------------------------------------------------------");
+
+    const double base_cpu = (results[BENCH_BACKEND_NATIVE_SINGLE].executed &&
+                             results[BENCH_BACKEND_NATIVE_SINGLE].verify.passed)
+        ? results[BENCH_BACKEND_NATIVE_SINGLE].stats.median_s : 0.0;
+    const double base_vk = (results[BENCH_BACKEND_RAW_VULKAN].executed &&
+                            results[BENCH_BACKEND_RAW_VULKAN].verify.passed)
+        ? results[BENCH_BACKEND_RAW_VULKAN].stats.median_s : 0.0;
+
+    for (uint32_t b = 0U; b < BENCH_BACKEND_COUNT; ++b) {
+        if (!cfg->backend_enabled[b]) {
+            continue;
+        }
+        const bench_backend_result *r = &results[b];
+        if (!r->supported) {
+            printf("%-15s SKIPPED (%s)\n", bench_backend_name((bench_backend_id)b), r->skip_reason);
+            continue;
+        }
+        if (!r->executed) {
+            printf("%-15s FAILED (%s)\n", bench_backend_name((bench_backend_id)b), r->skip_reason);
+            continue;
+        }
+        if (!r->verify.passed) {
+            printf("%-15s %9s %9s %9s %9s %13s %9s %9s %7s\n",
+                   bench_backend_name((bench_backend_id)b), "-", "-", "-", "-", "-", "-", "-",
+                   "FAIL");
+            printf("                Verification failed: %s\n", r->verify.summary);
+            continue;
+        }
+        char vs_cpu[16] = "-";
+        char vs_vk[16] = "-";
+        if (base_cpu > 0.0 && r->stats.median_s > 0.0) {
+            snprintf(vs_cpu, sizeof(vs_cpu), "%.2fx", base_cpu / r->stats.median_s);
+        }
+        if (base_vk > 0.0 && r->stats.median_s > 0.0) {
+            snprintf(vs_vk, sizeof(vs_vk), "%.2fx", base_vk / r->stats.median_s);
+        }
+        printf("%-15s %9.3f %9.3f %9.3f %9.3f %13.2f %9s %9s %7s\n",
+               bench_backend_name((bench_backend_id)b),
+               r->stats.median_s * 1000.0,
+               r->stats.min_s * 1000.0,
+               r->stats.mean_s * 1000.0,
+               r->stats.stddev_s * 1000.0,
+               r->stats.primary_throughput,
+               vs_cpu, vs_vk, "PASS");
+    }
+    puts("----------------------------------------------------------------------------------------------------");
+    puts("Breakdown & Diagnostics:");
+    for (uint32_t b = 0U; b < BENCH_BACKEND_COUNT; ++b) {
+        if (!cfg->backend_enabled[b] || !results[b].supported || !results[b].executed) {
+            continue;
+        }
+        const bench_backend_result *r = &results[b];
+        char dmem[32];
+        format_bytes(r->init.device_bytes, dmem, sizeof(dmem));
+        printf("  %-15s init=%.2fms cold=%.2fms up=%.2fms comp=%.2fms",
+               bench_backend_name((bench_backend_id)b),
+               r->init.init_s * 1000.0,
+               r->cold_s * 1000.0,
+               r->stats.median_upload_s * 1000.0,
+               r->stats.median_compute_host_s * 1000.0);
+        if (r->stats.has_device_time) {
+            printf(" (gpu=%.2fms)", r->stats.median_compute_device_s * 1000.0);
+        }
+        printf(" down=%.2fms devmem=%s", r->stats.median_readback_s * 1000.0, dmem);
+        if (info->secondary_unit[0] != '\0' && r->verify.passed) {
+            printf(" | %.2f %s", r->stats.secondary_throughput, info->secondary_unit);
+        }
+        if (r->verify.summary[0] != '\0') {
+            printf(" | %s", r->verify.summary);
+        }
+        putchar('\n');
+        if (r->has_sulfur_diag) {
+            const sulfur_math_diagnostics *d = &r->sulfur_diag;
+            printf("                  sulfur-math: path=%s discovered=%zu eligible=%zu participating=%zu partitions=%llu\n",
+                   d->path == SULFUR_MATH_EXECUTION_SCHEDULED ? "scheduled" : "native",
+                   d->discovered_devices, d->eligible_devices, d->participating_devices,
+                   (unsigned long long)d->partitions);
+        }
+    }
+}
+
+static void json_escape(FILE *fp, const char *s)
+{
+    fputc('"', fp);
+    for (const char *p = s; p != NULL && *p != '\0'; ++p) {
+        if (*p == '"' || *p == '\\') {
+            fputc('\\', fp);
+            fputc(*p, fp);
+        } else if (*p == '\n') {
+            fputs("\\n", fp);
+        } else {
+            fputc(*p, fp);
+        }
+    }
+    fputc('"', fp);
+}
+
+typedef struct bench_json_record {
+    const bench_descriptor *desc;
+    bench_workload_info info;
+    bench_backend_result results[BENCH_BACKEND_COUNT];
+} bench_json_record;
+
+static bool write_json_report(const char *path, const bench_config *cfg,
+                              const bench_json_record *recs, uint32_t rec_count)
+{
+    FILE *fp = fopen(path, "w");
+    if (fp == NULL) {
+        fprintf(stderr, "error: could not open JSON output '%s'\n", path);
+        return false;
+    }
+    char cpu[128];
+    read_cpu_model(cpu, sizeof(cpu));
+    fputs("{\n", fp);
+    fputs("  \"system\": {\n", fp);
+    fputs("    \"cpu\": ", fp); json_escape(fp, cpu); fputs(",\n", fp);
+    fprintf(fp, "    \"threads\": %u,\n", cfg->threads);
+    fputs("    \"compiler\": ", fp); json_escape(fp, compiler_string()); fputs(",\n", fp);
+    fputs("    \"build_mode\": ", fp); json_escape(fp, build_mode_string()); fputs(",\n", fp);
+    fputs("    \"size\": ", fp); json_escape(fp, bench_size_name(cfg->size)); fputs(",\n", fp);
+    fputs("    \"precision\": ", fp); json_escape(fp, bench_precision_name(cfg->precision));
+    fputs(",\n", fp);
+    fprintf(fp, "    \"repeat\": %u,\n", cfg->repeat);
+    fprintf(fp, "    \"warmup\": %u,\n", cfg->warmup);
+    fprintf(fp, "    \"seed\": %llu\n", (unsigned long long)cfg->seed);
+    fputs("  },\n", fp);
+    fputs("  \"benchmarks\": [\n", fp);
+    for (uint32_t i = 0U; i < rec_count; ++i) {
+        const bench_json_record *rec = &recs[i];
+        fputs("    {\n", fp);
+        fputs("      \"name\": ", fp); json_escape(fp, rec->desc->name); fputs(",\n", fp);
+        fputs("      \"discipline\": ", fp); json_escape(fp, rec->desc->discipline); fputs(",\n", fp);
+        fputs("      \"workload\": ", fp); json_escape(fp, rec->info.description); fputs(",\n", fp);
+        fputs("      \"precision\": ", fp); json_escape(fp, rec->info.precision_label);
+        fputs(",\n", fp);
+        fputs("      \"primary_unit\": ", fp); json_escape(fp, rec->info.primary_unit);
+        fputs(",\n", fp);
+        fputs("      \"secondary_unit\": ", fp); json_escape(fp, rec->info.secondary_unit);
+        fputs(",\n", fp);
+        fputs("      \"backends\": [\n", fp);
+        bool first_be = true;
+        for (uint32_t b = 0U; b < BENCH_BACKEND_COUNT; ++b) {
+            if (!cfg->backend_enabled[b]) {
+                continue;
+            }
+            const bench_backend_result *r = &rec->results[b];
+            if (!first_be) {
+                fputs(",\n", fp);
+            }
+            first_be = false;
+            fputs("        {\n", fp);
+            fputs("          \"backend\": ", fp);
+            json_escape(fp, bench_backend_name((bench_backend_id)b)); fputs(",\n", fp);
+            fprintf(fp, "          \"supported\": %s,\n", r->supported ? "true" : "false");
+            fprintf(fp, "          \"executed\": %s,\n", r->executed ? "true" : "false");
+            fprintf(fp, "          \"verified\": %s,\n",
+                    (r->executed && r->verify.passed) ? "true" : "false");
+            if (!r->supported || !r->executed) {
+                fputs("          \"reason\": ", fp); json_escape(fp, r->skip_reason); fputs("\n", fp);
+            } else {
+                fprintf(fp, "          \"init_ms\": %.6f,\n", r->init.init_s * 1000.0);
+                fprintf(fp, "          \"cold_ms\": %.6f,\n", r->cold_s * 1000.0);
+                fprintf(fp, "          \"median_ms\": %.6f,\n", r->stats.median_s * 1000.0);
+                fprintf(fp, "          \"min_ms\": %.6f,\n", r->stats.min_s * 1000.0);
+                fprintf(fp, "          \"max_ms\": %.6f,\n", r->stats.max_s * 1000.0);
+                fprintf(fp, "          \"mean_ms\": %.6f,\n", r->stats.mean_s * 1000.0);
+                fprintf(fp, "          \"stddev_ms\": %.6f,\n", r->stats.stddev_s * 1000.0);
+                fprintf(fp, "          \"upload_ms\": %.6f,\n", r->stats.median_upload_s * 1000.0);
+                fprintf(fp, "          \"compute_host_ms\": %.6f,\n",
+                        r->stats.median_compute_host_s * 1000.0);
+                fprintf(fp, "          \"compute_device_ms\": %.6f,\n",
+                        r->stats.median_compute_device_s * 1000.0);
+                fprintf(fp, "          \"readback_ms\": %.6f,\n",
+                        r->stats.median_readback_s * 1000.0);
+                fprintf(fp, "          \"primary_throughput\": %.6f,\n",
+                        r->verify.passed ? r->stats.primary_throughput : 0.0);
+                fprintf(fp, "          \"secondary_throughput\": %.6f,\n",
+                        r->verify.passed ? r->stats.secondary_throughput : 0.0);
+                fprintf(fp, "          \"device_bytes\": %llu,\n",
+                        (unsigned long long)r->init.device_bytes);
+                fputs("          \"verify_summary\": ", fp);
+                json_escape(fp, r->verify.summary); fputs("\n", fp);
+            }
+            fputs("        }", fp);
+        }
+        fputs("\n      ]\n", fp);
+        fprintf(fp, "    }%s\n", (i + 1U < rec_count) ? "," : "");
+    }
+    fputs("  ]\n", fp);
+    fputs("}\n", fp);
+    fclose(fp);
+    printf("\nWrote JSON report to %s\n", path);
+    return true;
+}
+
+static bool execute_single_benchmark(const bench_descriptor *desc, const bench_config *cfg,
+                                     bench_json_record *rec)
+{
+    memset(rec, 0, sizeof(*rec));
+    rec->desc = desc;
+    void *bench_ctx = NULL;
+    char err[256] = {0};
+    if (!desc->prepare(cfg, &bench_ctx, &rec->info, err, sizeof(err))) {
+        fprintf(stderr, "error: benchmark '%s' prepare failed: %s\n", desc->name, err);
+        return false;
+    }
+
+    void *be_ctx[BENCH_BACKEND_COUNT] = {0};
+    for (uint32_t b = 0U; b < BENCH_BACKEND_COUNT; ++b) {
+        rec->results[b].backend = (bench_backend_id)b;
+        if (!cfg->backend_enabled[b]) {
+            continue;
+        }
+        const double t0 = bench_now_seconds();
+        char skip[256] = {0};
+        if (!desc->init_backend(bench_ctx, (bench_backend_id)b, &be_ctx[b],
+                                &rec->results[b].init, skip, sizeof(skip))) {
+            rec->results[b].supported = false;
+            snprintf(rec->results[b].skip_reason, sizeof(rec->results[b].skip_reason), "%s",
+                     skip[0] != '\0' ? skip : "unsupported");
+            continue;
+        }
+        rec->results[b].init.init_s = bench_now_seconds() - t0;
+        rec->results[b].supported = true;
+        rec->results[b].samples = calloc(cfg->repeat, sizeof(bench_run_timing));
+        if (rec->results[b].samples == NULL) {
+            rec->results[b].supported = false;
+            snprintf(rec->results[b].skip_reason, sizeof(rec->results[b].skip_reason),
+                     "sample buffer allocation failed");
+        }
+    }
+
+    /* Warm-up pass (records cold time on first execution) */
+    for (uint32_t b = 0U; b < BENCH_BACKEND_COUNT; ++b) {
+        if (!cfg->backend_enabled[b] || !rec->results[b].supported) {
+            continue;
+        }
+        for (uint32_t w = 0U; w < cfg->warmup; ++w) {
+            bench_run_timing wt = {0};
+            char rerr[256] = {0};
+            if (!desc->run_once(bench_ctx, (bench_backend_id)b, be_ctx[b], &wt,
+                                rerr, sizeof(rerr))) {
+                rec->results[b].supported = false;
+                snprintf(rec->results[b].skip_reason, sizeof(rec->results[b].skip_reason),
+                         "warm-up failed: %.200s", rerr);
+                break;
+            }
+            if (w == 0U) {
+                rec->results[b].cold_s = wt.total_s;
+            }
+        }
+    }
+
+    /* Alternating measured runs across enabled backends */
+    bool all_ok = true;
+    for (uint32_t r = 0U; r < cfg->repeat; ++r) {
+        for (uint32_t b = 0U; b < BENCH_BACKEND_COUNT; ++b) {
+            if (!cfg->backend_enabled[b] || !rec->results[b].supported) {
+                continue;
+            }
+            bench_run_timing rt = {0};
+            char rerr[256] = {0};
+            if (!desc->run_once(bench_ctx, (bench_backend_id)b, be_ctx[b], &rt,
+                                rerr, sizeof(rerr))) {
+                rec->results[b].executed = false;
+                snprintf(rec->results[b].skip_reason, sizeof(rec->results[b].skip_reason),
+                         "run %u failed: %.200s", r, rerr);
+                rec->results[b].supported = false;
+                all_ok = false;
+                continue;
+            }
+            if (cfg->warmup == 0U && r == 0U) {
+                rec->results[b].cold_s = rt.total_s;
+            }
+            rec->results[b].samples[rec->results[b].sample_count++] = rt;
+            rec->results[b].executed = true;
+            if (rt.has_sulfur_diag) {
+                rec->results[b].has_sulfur_diag = true;
+                rec->results[b].sulfur_diag = rt.sulfur_diag;
+            }
+        }
+    }
+
+    /* Verify and compute statistics */
+    for (uint32_t b = 0U; b < BENCH_BACKEND_COUNT; ++b) {
+        if (!cfg->backend_enabled[b] || !rec->results[b].executed) {
+            continue;
+        }
+        desc->verify(bench_ctx, (bench_backend_id)b, be_ctx[b], &rec->results[b].verify);
+        if (!rec->results[b].verify.passed) {
+            all_ok = false;
+        }
+        bench_compute_stats(rec->results[b].samples, rec->results[b].sample_count,
+                            rec->info.primary_work, rec->info.secondary_work,
+                            &rec->results[b].stats);
+    }
+
+    print_benchmark_report(desc, &rec->info, rec->results, cfg);
+
+    for (uint32_t b = 0U; b < BENCH_BACKEND_COUNT; ++b) {
+        if (be_ctx[b] != NULL) {
+            desc->cleanup_backend(bench_ctx, (bench_backend_id)b, be_ctx[b]);
+        }
+    }
+    desc->destroy(bench_ctx);
+    return all_ok;
+}
+
+int bench_run_cli(int argc, char **argv)
+{
+    bench_config cfg;
+    char err[256] = {0};
+    if (!bench_parse_args(argc, argv, &cfg, err, sizeof(err))) {
+        fprintf(stderr, "error: %s\n", err);
+        return 2;
+    }
+    if (cfg.help_only) {
+        print_usage();
+        return 0;
+    }
+    if (cfg.list_only) {
+        print_list();
+        return 0;
+    }
+
+    const bench_descriptor *to_run[BENCH_MAX_SELECTED];
+    uint32_t run_count = 0U;
+    if (cfg.selected_count == 0U) {
+        const uint32_t total = bench_registry_count();
+        for (uint32_t i = 0U; i < total; ++i) {
+            to_run[run_count++] = bench_registry_get(i);
+        }
+    } else {
+        for (uint32_t i = 0U; i < cfg.selected_count; ++i) {
+            to_run[run_count++] = bench_registry_find(cfg.selected[i]);
+        }
+    }
+
+    print_system_banner(&cfg);
+
+    bench_json_record *recs = calloc(run_count == 0U ? 1U : run_count, sizeof(*recs));
+    if (recs == NULL) {
+        fprintf(stderr, "error: allocation failed\n");
+        return 1;
+    }
+    bool all_passed = true;
+    for (uint32_t i = 0U; i < run_count; ++i) {
+        if (!execute_single_benchmark(to_run[i], &cfg, &recs[i])) {
+            all_passed = false;
+        }
+    }
+    if (cfg.json_path != NULL) {
+        if (!write_json_report(cfg.json_path, &cfg, recs, run_count)) {
+            all_passed = false;
+        }
+    }
+    for (uint32_t i = 0U; i < run_count; ++i) {
+        for (uint32_t b = 0U; b < BENCH_BACKEND_COUNT; ++b) {
+            free(recs[i].results[b].samples);
+        }
+    }
+    free(recs);
+    return all_passed ? 0 : 1;
+}

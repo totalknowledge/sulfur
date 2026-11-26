@@ -1,0 +1,3 @@
+interface:
+  display_name: "Wardrobe Database"
+  short_description: "Use Wardrobe persistence without invented ORM behavior"

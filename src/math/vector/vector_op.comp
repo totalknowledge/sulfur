@@ -1,0 +1,86 @@
+#version 450
+
+#if FP64
+#extension GL_ARB_gpu_shader_fp64 : require
+#define scalar double
+#else
+#define scalar float
+#endif
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer InputA {
+    scalar values[];
+} a_buf;
+
+layout(std430, set = 0, binding = 1) readonly buffer InputB {
+    scalar values[];
+} b_buf;
+
+layout(std430, set = 0, binding = 2) writeonly buffer Output {
+    scalar values[];
+} out_buf;
+
+layout(push_constant, std430) uniform Parameters {
+    uint count;
+    uint opcode;
+    scalar param;
+    scalar pad;
+} params;
+
+void main()
+{
+    uint index = gl_GlobalInvocationID.x;
+    if (index >= params.count) {
+        return;
+    }
+    uint base = index * 3u;
+    scalar ax = a_buf.values[base + 0u];
+    scalar ay = a_buf.values[base + 1u];
+    scalar az = a_buf.values[base + 2u];
+    if (params.opcode == 0u) {
+        out_buf.values[base + 0u] = ax + b_buf.values[base + 0u];
+        out_buf.values[base + 1u] = ay + b_buf.values[base + 1u];
+        out_buf.values[base + 2u] = az + b_buf.values[base + 2u];
+    } else if (params.opcode == 1u) {
+        out_buf.values[base + 0u] = ax - b_buf.values[base + 0u];
+        out_buf.values[base + 1u] = ay - b_buf.values[base + 1u];
+        out_buf.values[base + 2u] = az - b_buf.values[base + 2u];
+    } else if (params.opcode == 2u) {
+        out_buf.values[base + 0u] = ax * params.param;
+        out_buf.values[base + 1u] = ay * params.param;
+        out_buf.values[base + 2u] = az * params.param;
+    } else if (params.opcode == 3u) {
+        scalar len = sqrt(ax * ax + ay * ay + az * az);
+        if (len > scalar(0.0)) {
+            out_buf.values[base + 0u] = ax / len;
+            out_buf.values[base + 1u] = ay / len;
+            out_buf.values[base + 2u] = az / len;
+        } else {
+            out_buf.values[base + 0u] = scalar(0.0);
+            out_buf.values[base + 1u] = scalar(0.0);
+            out_buf.values[base + 2u] = scalar(0.0);
+        }
+    } else if (params.opcode == 4u) {
+        scalar bx = b_buf.values[base + 0u];
+        scalar by = b_buf.values[base + 1u];
+        scalar bz = b_buf.values[base + 2u];
+        out_buf.values[index] = ax * bx + ay * by + az * bz;
+    } else if (params.opcode == 5u) {
+        scalar bx = b_buf.values[base + 0u];
+        scalar by = b_buf.values[base + 1u];
+        scalar bz = b_buf.values[base + 2u];
+        out_buf.values[base + 0u] = ay * bz - az * by;
+        out_buf.values[base + 1u] = az * bx - ax * bz;
+        out_buf.values[base + 2u] = ax * by - ay * bx;
+    } else if (params.opcode == 6u) {
+        out_buf.values[index] = sqrt(ax * ax + ay * ay + az * az);
+    } else if (params.opcode == 7u) {
+        scalar bx = b_buf.values[base + 0u];
+        scalar by = b_buf.values[base + 1u];
+        scalar bz = b_buf.values[base + 2u];
+        out_buf.values[base + 0u] = ax + (bx - ax) * params.param;
+        out_buf.values[base + 1u] = ay + (by - ay) * params.param;
+        out_buf.values[base + 2u] = az + (bz - az) * params.param;
+    }
+}

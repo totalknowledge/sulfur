@@ -1,0 +1,23 @@
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+
+cc_library(
+    name = "cmocka",
+    srcs = ["src/cmocka.c"],
+    hdrs = [
+        "include/cmocka.h",
+        "include/cmocka_private.h",
+        "include/cmocka_pbc.h",
+    ],
+    includes = ["include"],
+    copts = [
+        "-DHAVE_CLOCK_REALTIME=1",
+        "-DHAVE_MALLOC_H=1",
+        "-DHAVE_INTTYPES_H=1",
+        "-DHAVE_SIGNAL_H=1",
+        "-DHAVE_STRINGS_H=1",
+        "-DHAVE_STRUCT_TIMESPEC=1",
+        "-D_POSIX_C_SOURCE=200809L",
+    ],
+    linkopts = ["-pthread"],
+    visibility = ["//visibility:public"],
+)

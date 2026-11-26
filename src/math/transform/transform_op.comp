@@ -1,0 +1,86 @@
+#version 450
+
+#if FP64
+#extension GL_ARB_gpu_shader_fp64 : require
+#define scalar double
+#else
+#define scalar float
+#endif
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer Inputs {
+    scalar values[];
+} in_buf;
+
+layout(std430, set = 0, binding = 1) readonly buffer Matrix {
+    scalar m[];
+} mat_buf;
+
+layout(std430, set = 0, binding = 2) writeonly buffer Outputs {
+    scalar values[];
+} out_buf;
+
+layout(push_constant, std430) uniform Parameters {
+    uint count;
+    uint opcode;
+    uint iterations;
+    uint pad;
+} params;
+
+void main()
+{
+    uint index = gl_GlobalInvocationID.x;
+    if (index >= params.count) {
+        return;
+    }
+    if (params.opcode == 0u) {
+        uint b = index * 3u;
+        scalar x = in_buf.values[b + 0u];
+        scalar y = in_buf.values[b + 1u];
+        scalar z = in_buf.values[b + 2u];
+        scalar rx = mat_buf.m[0] * x + mat_buf.m[1] * y + mat_buf.m[2] * z + mat_buf.m[3];
+        scalar ry = mat_buf.m[4] * x + mat_buf.m[5] * y + mat_buf.m[6] * z + mat_buf.m[7];
+        scalar rz = mat_buf.m[8] * x + mat_buf.m[9] * y + mat_buf.m[10] * z + mat_buf.m[11];
+        scalar rw = mat_buf.m[12] * x + mat_buf.m[13] * y + mat_buf.m[14] * z + mat_buf.m[15];
+        if (rw != scalar(1.0) && rw != scalar(0.0)) {
+            rx /= rw;
+            ry /= rw;
+            rz /= rw;
+        }
+        out_buf.values[b + 0u] = rx;
+        out_buf.values[b + 1u] = ry;
+        out_buf.values[b + 2u] = rz;
+    } else if (params.opcode == 1u) {
+        uint b = index * 3u;
+        scalar x = in_buf.values[b + 0u];
+        scalar y = in_buf.values[b + 1u];
+        scalar z = in_buf.values[b + 2u];
+        out_buf.values[b + 0u] = mat_buf.m[0] * x + mat_buf.m[1] * y + mat_buf.m[2] * z;
+        out_buf.values[b + 1u] = mat_buf.m[4] * x + mat_buf.m[5] * y + mat_buf.m[6] * z;
+        out_buf.values[b + 2u] = mat_buf.m[8] * x + mat_buf.m[9] * y + mat_buf.m[10] * z;
+    } else {
+        uint b = index * 9u;
+        scalar mat[9];
+        for (uint i = 0u; i < 9u; ++i) {
+            mat[i] = in_buf.values[b + i];
+        }
+        for (uint it = 0u; it < params.iterations; ++it) {
+            scalar next_m[9];
+            for (uint r = 0u; r < 3u; ++r) {
+                for (uint c = 0u; c < 3u; ++c) {
+                    next_m[r * 3u + c] =
+                        mat_buf.m[r * 3u + 0u] * mat[0u * 3u + c] +
+                        mat_buf.m[r * 3u + 1u] * mat[1u * 3u + c] +
+                        mat_buf.m[r * 3u + 2u] * mat[2u * 3u + c];
+                }
+            }
+            for (uint i = 0u; i < 9u; ++i) {
+                mat[i] = next_m[i];
+            }
+        }
+        for (uint i = 0u; i < 9u; ++i) {
+            out_buf.values[b + i] = mat[i];
+        }
+    }
+}

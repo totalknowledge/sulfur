@@ -1,0 +1,120 @@
+#version 450
+
+#if FP64
+#extension GL_ARB_gpu_shader_fp64 : require
+#define SCALAR double
+#define VEC4 dvec4
+#define ZERO 0.0lf
+#define HALF 0.5lf
+#define PI_QUARTER 0.78539816339744830962lf
+#define STEP_SCALE 1.46291807926715968105e-9lf
+#else
+#define SCALAR float
+#define VEC4 vec4
+#define ZERO 0.0
+#define HALF 0.5
+#define PI_QUARTER 0.7853981633974483
+#define STEP_SCALE 1.4629180792671597e-9
+#endif
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+layout(std430, set = 0, binding = 0) writeonly buffer PartialBuf { VEC4 partials[]; };
+
+layout(push_constant) uniform Params {
+    uint count;
+    uint steps;
+    uint seed_lo;
+    uint seed_hi;
+    uint workgroups;
+    uint pad0;
+    uint pad1;
+    uint pad2;
+} params;
+
+shared SCALAR s_sum_r[256];
+shared SCALAR s_sum_r2[256];
+shared SCALAR s_max_r[256];
+
+uint walk_hash(uint s0, uint s1, uint t_lo, uint step)
+{
+    uint x = t_lo ^ (step * 0x9E3779B9u) ^ s0;
+    uint y = (step * 0x85EBCA6Bu) ^ s1;
+    x ^= x >> 16u;
+    x *= 0x7FEB352Du;
+    x ^= y;
+    x ^= x >> 15u;
+    x *= 0x846CA68Bu;
+    x ^= x >> 16u;
+    return x;
+}
+
+void unit_dir(uint h, out SCALAR dx, out SCALAR dy)
+{
+    const uint q = h >> 30u;
+    const SCALAR u = (SCALAR(h & 0x3FFFFFFFu) + HALF) * STEP_SCALE - PI_QUARTER;
+    const SCALAR u2 = u * u;
+#if FP64
+    const SCALAR s = u * (1.0lf + u2 * (-1.0lf / 6.0lf + u2 * (1.0lf / 120.0lf +
+        u2 * (-1.0lf / 5040.0lf + u2 * (1.0lf / 362880.0lf +
+        u2 * (-1.0lf / 39916800.0lf + u2 * (1.0lf / 6227020800.0lf -
+        u2 * (1.0lf / 1307674368000.0lf))))))));
+    const SCALAR c = 1.0lf + u2 * (-0.5lf + u2 * (1.0lf / 24.0lf +
+        u2 * (-1.0lf / 720.0lf + u2 * (1.0lf / 40320.0lf +
+        u2 * (-1.0lf / 3628800.0lf + u2 * (1.0lf / 479001600.0lf -
+        u2 * (1.0lf / 87178291200.0lf)))))));
+#else
+    const SCALAR s = u * (1.0 + u2 * (-1.0 / 6.0 + u2 * (1.0 / 120.0 - u2 * (1.0 / 5040.0))));
+    const SCALAR c = 1.0 + u2 * (-0.5 + u2 * (1.0 / 24.0 - u2 * (1.0 / 720.0)));
+#endif
+    if (q == 0u) { dx = c; dy = s; }
+    else if (q == 1u) { dx = -s; dy = c; }
+    else if (q == 2u) { dx = -c; dy = -s; }
+    else { dx = s; dy = -c; }
+}
+
+void main()
+{
+    const uint lid = gl_LocalInvocationID.x;
+    const uint gid = gl_WorkGroupID.x * 256u + lid;
+    const uint stride = params.workgroups * 256u;
+
+    SCALAR sum_r = ZERO, comp_r = ZERO;
+    SCALAR sum_r2 = ZERO, comp_r2 = ZERO;
+    SCALAR max_r = ZERO;
+
+    for (uint i = gid; i < params.count; i += stride) {
+        SCALAR px = ZERO, py = ZERO;
+        for (uint step = 0u; step < params.steps; ++step) {
+            SCALAR dx, dy;
+            unit_dir(walk_hash(params.seed_lo, params.seed_hi, i, step), dx, dy);
+            px += dx;
+            py += dy;
+        }
+        const SCALAR r2 = px * px + py * py;
+        const SCALAR r = sqrt(r2);
+        const SCALAR tr = sum_r + r;
+        comp_r += abs(sum_r) >= abs(r) ? (sum_r - tr) + r : (r - tr) + sum_r;
+        sum_r = tr;
+        const SCALAR tr2 = sum_r2 + r2;
+        comp_r2 += abs(sum_r2) >= abs(r2) ? (sum_r2 - tr2) + r2 : (r2 - tr2) + sum_r2;
+        sum_r2 = tr2;
+        if (r > max_r) max_r = r;
+    }
+
+    s_sum_r[lid] = sum_r + comp_r;
+    s_sum_r2[lid] = sum_r2 + comp_r2;
+    s_max_r[lid] = max_r;
+    barrier();
+    for (uint offset = 128u; offset > 0u; offset >>= 1u) {
+        if (lid < offset) {
+            s_sum_r[lid] += s_sum_r[lid + offset];
+            s_sum_r2[lid] += s_sum_r2[lid + offset];
+            s_max_r[lid] = max(s_max_r[lid], s_max_r[lid + offset]);
+        }
+        barrier();
+    }
+    if (lid == 0u) {
+        partials[gl_WorkGroupID.x] = VEC4(s_sum_r[0], s_sum_r2[0], s_max_r[0], ZERO);
+    }
+}

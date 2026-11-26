@@ -1,0 +1,72 @@
+#version 450
+
+#if FP64
+#extension GL_ARB_gpu_shader_fp64 : require
+#define SCALAR double
+#define VEC3 dvec3
+#define VEC4 dvec4
+#define ZERO 0.0lf
+#else
+#define SCALAR float
+#define VEC3 vec3
+#define VEC4 vec4
+#define ZERO 0.0
+#endif
+
+layout(local_size_x = 128, local_size_y = 1, local_size_z = 1) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer PosIn { VEC4 pos_in[]; };
+layout(std430, set = 0, binding = 1) readonly buffer VelIn { VEC4 vel_in[]; };
+layout(std430, set = 0, binding = 2) writeonly buffer PosOut { VEC4 pos_out[]; };
+layout(std430, set = 0, binding = 3) writeonly buffer VelOut { VEC4 vel_out[]; };
+
+layout(push_constant) uniform Params {
+    uint count;
+    uint pad0;
+    uint pad1;
+    uint pad2;
+    SCALAR g;
+    SCALAR softening_sq;
+    SCALAR dt;
+    SCALAR pad3;
+} params;
+
+shared VEC4 tile[128];
+
+void main()
+{
+    const uint lid = gl_LocalInvocationID.x;
+    const uint idx = gl_WorkGroupID.x * 128u + lid;
+    const bool valid = idx < params.count;
+
+    VEC4 my_pm = valid ? pos_in[idx] : VEC4(ZERO);
+    VEC3 my_vel = valid ? vel_in[idx].xyz : VEC3(ZERO);
+    VEC3 acc = VEC3(ZERO);
+
+    const uint tiles = (params.count + 127u) / 128u;
+    for (uint t = 0u; t < tiles; ++t) {
+        const uint j = t * 128u + lid;
+        tile[lid] = j < params.count ? pos_in[j] : VEC4(ZERO);
+        barrier();
+
+        if (valid) {
+            const uint limit = min(128u, params.count - t * 128u);
+            for (uint k = 0u; k < limit; ++k) {
+                const VEC4 other = tile[k];
+                const VEC3 d = other.xyz - my_pm.xyz;
+                const SCALAR dist_sq = dot(d, d) + params.softening_sq;
+                const SCALAR inv = inversesqrt(dist_sq);
+                acc += d * (other.w * inv * inv * inv);
+            }
+        }
+        barrier();
+    }
+
+    if (valid) {
+        acc *= params.g;
+        const VEC3 nv = my_vel + acc * params.dt;
+        const VEC3 np = my_pm.xyz + nv * params.dt;
+        pos_out[idx] = VEC4(np, my_pm.w);
+        vel_out[idx] = VEC4(nv, ZERO);
+    }
+}

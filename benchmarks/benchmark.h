@@ -1,0 +1,203 @@
+#ifndef SULFUR_BENCHMARK_H
+#define SULFUR_BENCHMARK_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <sulfur/math.h>
+
+#define BENCH_MAX_BACKENDS 5U
+#define BENCH_MAX_SELECTED 16U
+#define BENCH_MAX_BENCHMARKS 16U
+
+typedef enum bench_size_preset {
+    BENCH_SIZE_SMALL = 0,
+    BENCH_SIZE_MEDIUM,
+    BENCH_SIZE_LARGE,
+    BENCH_SIZE_EXTREME,
+} bench_size_preset;
+
+typedef enum bench_precision {
+    BENCH_PREC_FP32 = 0,
+    BENCH_PREC_FP64,
+} bench_precision;
+
+typedef enum bench_backend_id {
+    BENCH_BACKEND_NATIVE_SINGLE = 0,
+    BENCH_BACKEND_NATIVE_MULTI,
+    BENCH_BACKEND_RAW_VULKAN,
+    BENCH_BACKEND_SULFUR_COMPUTE,
+    BENCH_BACKEND_SULFUR_MATH,
+    BENCH_BACKEND_COUNT,
+} bench_backend_id;
+
+typedef enum bench_sort_type {
+    BENCH_SORT_U32 = 0,
+    BENCH_SORT_U64,
+    BENCH_SORT_F32,
+    BENCH_SORT_F64,
+} bench_sort_type;
+
+typedef enum bench_sort_dist {
+    BENCH_DIST_UNIFORM = 0,
+    BENCH_DIST_SORTED,
+    BENCH_DIST_REVERSE,
+    BENCH_DIST_DUPLICATES,
+} bench_sort_dist;
+
+typedef struct bench_config {
+    bool list_only;
+    bool help_only;
+    bench_size_preset size;
+    bench_precision precision;
+    uint32_t repeat;
+    uint32_t warmup;
+    uint32_t threads;
+    uint64_t seed;
+    int32_t gpu_index;
+    bool backend_enabled[BENCH_BACKEND_COUNT];
+    bool backend_explicit;
+    const char *selected[BENCH_MAX_SELECTED];
+    uint32_t selected_count;
+    const char *json_path;
+
+    /* Benchmark-specific overrides (0 = preset default) */
+    uint64_t mat_m;
+    uint64_t mat_k;
+    uint64_t mat_n;
+    uint64_t gravity_bodies;
+    uint32_t gravity_steps;
+    uint64_t intersect_rays;
+    uint32_t intersect_triangles;
+    uint64_t integrate_intervals;
+    uint64_t mc_trials;
+    uint32_t mc_steps;
+    uint64_t sort_elements;
+    bench_sort_type sort_type;
+    bool sort_type_explicit;
+    bench_sort_dist sort_dist;
+    uint32_t conv_width;
+    uint32_t conv_height;
+    uint32_t conv_radius;
+    bool conv_radius_explicit;
+    double conv_sigma;
+    uint32_t conv_passes;
+} bench_config;
+
+typedef struct bench_run_timing {
+    double total_s;
+    double upload_s;
+    double compute_host_s;
+    double compute_device_s;
+    double readback_s;
+    bool has_device_time;
+    bool has_sulfur_diag;
+    sulfur_math_diagnostics sulfur_diag;
+} bench_run_timing;
+
+typedef struct bench_init_info {
+    double init_s;
+    uint64_t host_bytes;
+    uint64_t device_bytes;
+    char device_label[128];
+} bench_init_info;
+
+typedef struct bench_verify_info {
+    bool passed;
+    double max_abs_err;
+    double max_rel_err;
+    char summary[256];
+} bench_verify_info;
+
+typedef struct bench_stats {
+    double first_s;
+    double min_s;
+    double max_s;
+    double median_s;
+    double mean_s;
+    double stddev_s;
+    double median_upload_s;
+    double median_compute_host_s;
+    double median_compute_device_s;
+    double median_readback_s;
+    bool has_device_time;
+    double primary_throughput;
+    double secondary_throughput;
+} bench_stats;
+
+typedef struct bench_backend_result {
+    bench_backend_id backend;
+    bool supported;
+    bool executed;
+    char skip_reason[256];
+    bench_init_info init;
+    double cold_s;
+    bench_run_timing *samples;
+    uint32_t sample_count;
+    bench_stats stats;
+    bench_verify_info verify;
+    bool has_sulfur_diag;
+    sulfur_math_diagnostics sulfur_diag;
+} bench_backend_result;
+
+typedef struct bench_workload_info {
+    char description[256];
+    char precision_label[32];
+    double primary_work;
+    char primary_unit[32];
+    double secondary_work;
+    char secondary_unit[32];
+    uint64_t input_host_bytes;
+    uint64_t output_host_bytes;
+} bench_workload_info;
+
+typedef struct bench_descriptor {
+    const char *name;
+    const char *title;
+    const char *discipline;
+    const char *size_summary;
+    bool (*prepare)(const bench_config *cfg, void **bench_ctx, bench_workload_info *info,
+                    char *err, size_t err_size);
+    bool (*init_backend)(void *bench_ctx, bench_backend_id backend, void **be_ctx,
+                         bench_init_info *init_info, char *skip_reason, size_t skip_size);
+    bool (*run_once)(void *bench_ctx, bench_backend_id backend, void *be_ctx,
+                     bench_run_timing *timing, char *err, size_t err_size);
+    void (*verify)(void *bench_ctx, bench_backend_id backend, void *be_ctx,
+                   bench_verify_info *out);
+    void (*cleanup_backend)(void *bench_ctx, bench_backend_id backend, void *be_ctx);
+    void (*destroy)(void *bench_ctx);
+} bench_descriptor;
+
+double bench_now_seconds(void);
+uint64_t bench_splitmix64(uint64_t *state);
+double bench_rand_unit(uint64_t *state);
+bool bench_mul_u64(uint64_t a, uint64_t b, uint64_t *out);
+
+const char *bench_backend_name(bench_backend_id id);
+const char *bench_size_name(bench_size_preset size);
+const char *bench_precision_name(bench_precision prec);
+const char *bench_sort_type_name(bench_sort_type t);
+const char *bench_sort_dist_name(bench_sort_dist d);
+
+void bench_config_init(bench_config *cfg);
+bool bench_parse_args(int argc, char **argv, bench_config *cfg, char *err, size_t err_size);
+void bench_compute_stats(const bench_run_timing *samples, uint32_t count,
+                         double primary_work, double secondary_work, bench_stats *out);
+void bench_apply_sulfur_diag(sulfur_math_context *ctx, bench_run_timing *timing);
+
+uint32_t bench_registry_count(void);
+const bench_descriptor *bench_registry_get(uint32_t index);
+const bench_descriptor *bench_registry_find(const char *name);
+
+int bench_run_cli(int argc, char **argv);
+
+/* Individual benchmark descriptors */
+const bench_descriptor *bench_matrix_descriptor(void);
+const bench_descriptor *bench_gravity_descriptor(void);
+const bench_descriptor *bench_intersection_descriptor(void);
+const bench_descriptor *bench_integration_descriptor(void);
+const bench_descriptor *bench_monte_carlo_descriptor(void);
+const bench_descriptor *bench_sorting_descriptor(void);
+const bench_descriptor *bench_convolution_descriptor(void);
+
+#endif

@@ -1,0 +1,13 @@
+load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
+
+cc_binary(
+    name = "rotation",
+    srcs = [
+        "rotation.c",
+        "//examples/compute:rotation_fp32_embed",
+        "//examples/compute:rotation_fp64_embed",
+    ],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    linkopts = ["-lm"],
+    deps = ["//:sulfur"],
+)

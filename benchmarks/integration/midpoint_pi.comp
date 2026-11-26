@@ -1,0 +1,72 @@
+#version 450
+
+#if FP64
+#extension GL_ARB_gpu_shader_fp64 : require
+#define SCALAR double
+#define ZERO 0.0lf
+#define HALF 0.5lf
+#define ONE 1.0lf
+#define FOUR 4.0lf
+#else
+#define SCALAR float
+#define ZERO 0.0
+#define HALF 0.5
+#define ONE 1.0
+#define FOUR 4.0
+#endif
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+layout(std430, set = 0, binding = 0) writeonly buffer OutBuf { SCALAR partials[]; };
+
+layout(push_constant) uniform Params {
+    uint count;
+    uint workgroups;
+    uint pad0;
+    uint pad1;
+    SCALAR h;
+    SCALAR h_chunk;
+    SCALAR pad2;
+    SCALAR pad3;
+} params;
+
+shared SCALAR scratch[256];
+
+void main()
+{
+    const uint lid = gl_LocalInvocationID.x;
+    const uint gid = gl_WorkGroupID.x * 256u + lid;
+    const uint stride = params.workgroups * 256u;
+
+    SCALAR sum = ZERO;
+    SCALAR comp = ZERO;
+    for (uint i = gid; i < params.count; i += stride) {
+#if FP64
+        const SCALAR x = (SCALAR(i) + HALF) * params.h;
+#else
+        const uint hi = i >> 10u;
+        const uint lo = i & 1023u;
+        const SCALAR x = SCALAR(hi) * params.h_chunk + (SCALAR(lo) + HALF) * params.h;
+#endif
+        const SCALAR val = FOUR / (ONE + x * x);
+        const SCALAR t = sum + val;
+        if (abs(sum) >= abs(val)) {
+            comp += (sum - t) + val;
+        } else {
+            comp += (val - t) + sum;
+        }
+        sum = t;
+    }
+
+    scratch[lid] = sum + comp;
+    barrier();
+    for (uint offset = 128u; offset > 0u; offset >>= 1u) {
+        if (lid < offset) {
+            scratch[lid] += scratch[lid + offset];
+        }
+        barrier();
+    }
+    if (lid == 0u) {
+        partials[gl_WorkGroupID.x] = scratch[0];
+    }
+}

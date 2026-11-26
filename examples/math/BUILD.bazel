@@ -1,0 +1,22 @@
+load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
+
+_EXAMPLES = [
+    "arithmetic",
+    "vector",
+    "matrix",
+    "quaternion",
+    "transform",
+    "reduction",
+    "pi",
+]
+
+[
+    cc_binary(
+        name = name,
+        srcs = [name + ".c"],
+        copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+        linkopts = ["-lm"],
+        deps = ["//:sulfur"],
+    )
+    for name in _EXAMPLES
+]

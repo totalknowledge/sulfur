@@ -1,0 +1,271 @@
+# Sulfur
+
+Sulfur is a general-purpose, high-performance application development framework written in C. It is designed to provide an integrated foundation for computation, scientific modeling, physics, graphics, windowing, user interfaces, and native system interaction.
+
+Sulfur uses Vulkan as its primary GPU execution foundation while supporting native CPU execution and operating system functionality. It is not limited to a graphics framework, game engine, mathematical library, or Vulkan wrapper.
+
+## Capabilities
+
+Sulfur is intended to support:
+
+- Parallel and general-purpose computation
+- Mathematical and numerical operations
+- Scientific and physics simulation
+- Vulkan graphics and visualization
+- Native and offscreen rendering
+- Window creation and presentation
+- Keyboard, pointer, touch, and controller input
+- General-purpose desktop user interfaces
+- CPU and GPU resource discovery and utilization
+
+Capabilities are independent. A command-line numerical application should not require windowing or graphics initialization, and an offscreen graphics application should not require a window or UI.
+
+## Architectural Direction
+
+- Computation is a fundamental capability, independent of graphics.
+- Graphics, windowing, input, and UI are independent subsystems.
+- Native CPU execution and Vulkan execution may coexist.
+- GPU acceleration is not assumed to be preferable for every workload.
+- Unnecessary CPU/GPU data transfers and unused subsystem initialization should be avoided.
+- Platform-specific functionality should remain isolated.
+- Public APIs should provide access to native functionality where appropriate.
+- Framework dependencies should reflect actual functional requirements, not subsystem membership.
+
+Sulfur does not establish a central application object, mandatory event loop, game-engine entity model, or application-specific execution architecture during initialization.
+
+## Project Layout
+
+```text
+include/sulfur/    Public Sulfur headers
+src/device/       Vulkan device discovery and logical devices
+src/core/          Framework infrastructure
+src/system/        Operating system and hardware integration
+src/memory/        Vulkan buffer allocation, mapping and transfers
+src/compute/       Vulkan computational programs and execution
+src/scheduler/     Adaptive partitioning across computational devices
+src/math/          Mathematical and numerical computation
+src/physics/       Physics and scientific simulation
+src/graphics/      Vulkan graphics and visualization
+src/window/        Native window and presentation support
+src/input/         Input discovery and event handling
+src/ui/            General-purpose user interface support
+src/internal/      Private implementation definitions
+tests/unit/        Isolated unit tests
+tests/integration/ Cross-subsystem integration tests
+examples/          Independent supported examples
+sandbox/           Experimental and exploratory applications
+benchmarks/        Performance benchmarks
+docs/              Documentation
+external/vulkan/   Project-local Vulkan SDK components
+third_party/cmocka/ Native Bazel cmocka build metadata
+```
+
+The source directories define organizational boundaries, not mandatory implementation dependencies.
+
+## Technology
+
+- C23
+- Bazel 9.3.3
+- Bzlmod
+- `rules_cc`
+- Clang by default; GCC remains supported
+- Vulkan 1.4 SDK tooling
+- cmocka
+
+The primary target is `//:sulfur`. Public headers live under `include/sulfur/`, and public symbols use the `sulfur_` prefix.
+The Bazel toolchain selects Clang through `.bazelrc`. To build with GCC instead, pass `--repo_env=CC=gcc` to Bazel.
+
+## Building
+
+Install the Vulkan SDK 1.4.363.1 for Linux x86_64 at `external/vulkan/1.4.363.1/x86_64` before building. The SDK binaries are kept out of Git; `external/vulkan/BUILD.bazel` supplies their Bazel targets.
+
+```bash
+bazel build //...
+bazel build --config=debug //...
+bazel build --config=release //...
+bazel build --config=asan //...
+bazel build --config=tsan //...
+bazel clean
+```
+
+## Testing
+
+```bash
+bazel test //...
+bazel test --config=debug //...
+bazel test --config=asan //...
+bazel test --config=tsan //...
+```
+
+Unit tests use cmocka and must not require physical Vulkan hardware. Integration tests may require a local Vulkan implementation and should be run with current hardware discovery enabled.
+
+## Examples
+
+```bash
+bazel run //examples/device:discovery
+bazel run //examples/memory:buffer
+bazel run //examples/compute:rotation
+bazel run //examples/scheduler:rotation
+bazel run //examples/math:arithmetic
+bazel run //examples/math:vectors
+bazel run //examples/math:matrices
+bazel run //examples/math:quaternions
+bazel run //examples/math:transforms
+bazel run //examples/math:reductions
+bazel run //examples/math:benchmark
+```
+
+All examples depend only on Sulfur's public API.
+
+## Device Discovery
+
+The first implemented capability is hardware-independent Vulkan device discovery.
+
+Public API:
+
+```c
+sulfur_status sulfur_device_init(sulfur_device_context **context);
+sulfur_status sulfur_device_count(const sulfur_device_context *context, size_t *count);
+sulfur_status sulfur_device_get(const sulfur_device_context *context, size_t index,
+                                sulfur_device_info *info);
+void sulfur_device_destroy(sulfur_device_context *context);
+```
+
+The API reports device identity, memory heaps and types, queue families, computational capabilities and device limits. Vulkan types and state remain internal. Device information is valid for the lifetime of the owning discovery context.
+
+Discovery itself does not create logical devices, acquire queues or require presentation surfaces. CPU, integrated GPU, discrete GPU, virtual GPU and other Vulkan implementations are eligible for discovery.
+
+Run the discovery example with:
+
+```bash
+bazel run //examples/device:discovery
+```
+
+## Logical Devices and Buffers
+
+Open a discovered device with `sulfur_device_open(context, index, requested_features, &device)`. A null feature request enables only the built-in capabilities needed for memory transfers. Requested optional features must be available or opening returns `SULFUR_STATUS_UNSUPPORTED`. `sulfur_device_enabled_features` reports the enabled set separately from the discovered capabilities. Opening requires a transfer-capable queue, with a compute-capable queue preferred; graphics and presentation are not required. Multiple logical devices can be open at once.
+
+Create a buffer with `sulfur_buffer_create(device, &description, &buffer)`. `description.usage` specifies one or more of storage, uniform, transfer source, transfer destination, vertex, index and indirect use. The implementation enables transfer access internally for reads, writes and copies regardless of the declared usage. `description.preference` selects automatic, host, device, shared, upload or readback placement. Host, shared, upload and readback require host-visible memory. Device and automatic prefer device-local memory. `description.required` specifies mandatory device-local, host-visible, coherent or cached properties; `description.preferred` only affects selection. A request with no compatible memory type returns `SULFUR_STATUS_UNSUPPORTED`. Device-local does not necessarily mean dedicated GPU memory, and shared placement does not make unsynchronized simultaneous host and device access safe.
+
+`sulfur_buffer_get_info` returns the requested size, actual allocation size, usage, actual memory properties and owning logical device. `sulfur_device_memory_stats` reports active buffers and allocations, current and peak bytes allocated by Sulfur, transfer totals, and per-heap budget and usage where supported. The allocation totals include temporary staging allocations while they exist; they are not total system GPU consumption. Vulkan memory budgets are advisory and can change before an allocation.
+
+```c
+uint32_t values[4] = {1, 2, 3, 4};
+uint32_t output[4] = {0};
+sulfur_buffer_desc description = {
+    .size = sizeof(values),
+    .usage = SULFUR_BUFFER_STORAGE,
+    .preference = SULFUR_MEMORY_DEVICE,
+};
+sulfur_buffer *buffer = NULL;
+sulfur_status status = sulfur_buffer_create(device, &description, &buffer);
+if (status == SULFUR_STATUS_SUCCESS) {
+    status = sulfur_buffer_write(buffer, 0, values, sizeof(values));
+}
+if (status == SULFUR_STATUS_SUCCESS) {
+    status = sulfur_buffer_read(buffer, 0, output, sizeof(output));
+}
+sulfur_buffer_destroy(buffer);
+```
+
+`sulfur_buffer_write`, `sulfur_buffer_read` and `sulfur_buffer_copy` take byte offsets and a nonzero byte length. They validate ranges without overflowing. A successful call has completed its transfer before returning. Host-visible buffers use mapping; other buffers use bounded staging transfers. Cross-device copies use bounded host memory and synchronize both devices. Same-buffer copies with overlapping ranges are rejected. These calls are synchronous, and they do not synchronize external compute work; a future compute caller must complete its writes before transferring and establish the required dependency before device reads.
+
+`sulfur_buffer_map` maps a host-visible range for read, write or read-write access. The pointer is valid only until `sulfur_buffer_unmap`, which flushes noncoherent writes. Mapping for reading invalidates noncoherent data. Only one mapping per buffer is allowed, and buffer reads, writes and copies are rejected while mapped. The caller must avoid concurrent host and device access to mapped memory, even when it is host-coherent. Explicitly unmap before destroying a buffer if the unmap result matters.
+
+The caller owns each buffer and must destroy it before closing its logical device. `sulfur_device_close` returns `SULFUR_STATUS_RESOURCE_BUSY` while buffers remain. The discovery context may be destroyed after opening devices; its Vulkan instance remains alive until the last logical device closes. Do not use the discovery context again after destroying it. Calls that mutate a discovery context or a given logical device, its queue, command pool or buffers must be serialized by the caller; independent logical devices may be used concurrently. Null pointers, invalid ranges, unsupported properties, allocation failures, transfer failures and device loss return `sulfur_status` values where the API has a return value. Stale or fabricated non-null handles cannot be validated.
+
+Run the memory example with:
+
+```bash
+bazel run //examples/memory:buffer
+```
+
+## Compute Execution
+
+The public [compute API](include/sulfur/compute.h) accepts SPIR-V bytes in memory. A program description names a `GLCompute` entry point, declares its local workgroup dimensions, descriptor bindings, push constant size, shared memory use and required device features. Sulfur validates the SPIR-V header, instruction boundaries, entry point and declared static `LocalSize` before passing the module to Vulkan. Programs using specialization-constant `LocalSizeId` are not supported. Applications must declare metadata that matches their shader; Sulfur does not perform general SPIR-V reflection or compile shader source at runtime.
+
+Prepare a program for each chosen logical device with `sulfur_compute_prepare`. The resulting pipeline owns device-specific Vulkan resources and can be reused across dispatches. Storage and uniform bindings accept Sulfur buffers with byte offsets and ranges. The library checks ownership, usage, ranges, alignment and device limits. It also checks requested features against the logical device's **enabled** features. A program can be prepared on multiple devices, but pipelines, descriptors and buffers belong to their individual devices.
+
+`sulfur_compute_submit` records and submits workgroup counts supplied by the caller, then returns an execution handle without waiting. `sulfur_compute_wait` waits on that operation's fence and reports host submission-to-wait time plus device timestamp time when supported. `sulfur_compute_execution_destroy` waits if needed and releases the execution resources. `sulfur_compute_execute` combines submit, wait and cleanup for synchronous use. The shader must handle invocations outside its application-level element count. Sulfur does not select devices or split workgroups.
+
+Pending execution keeps its bound buffers alive. A buffer destroy during a pending execution is deferred until completion; that pointer becomes invalid immediately for the caller. Pipeline and program destruction return `SULFUR_STATUS_RESOURCE_BUSY` while dependent objects exist. Buffer reads, writes, mapping and copies on a device with pending compute work return `SULFUR_STATUS_RESOURCE_BUSY`. A successful wait makes shader writes available to subsequent Sulfur memory reads and dependent compute submissions. Calls that mutate a logical device, its command pool or queue must be serialized by the caller. Separate logical devices can submit work concurrently. Program preparation and destruction must also be serialized by the caller. The compute API returns status values for malformed programs, unsupported features, invalid bindings or dispatch sizes, allocation and pipeline failures, submission failures and device loss.
+
+The [rotation example](examples/compute/rotation.c) uses row-major 3 × 3 matrices stored as nine tightly packed FP32 or FP64 scalars. It computes `R × M` for each independent matrix, keeping intermediate values within one shader invocation. It accepts `--matrices`, `--iterations`, `--precision fp32|fp64`, `--axis X|Y|Z`, `--angle` in radians, `--device` as a discovered index and `--repeat`. Defaults are 262144 matrices, 1024 rotations per matrix, FP32, Z axis, 0.01 radians and one measured repetition. When two compatible devices are available, the example also runs equal and throughput-weighted partitions with both devices submitted before either is waited on. It reports upload, host execution, device timestamp where available, readback and end-to-end times separately; repeated runs report medians. A sampled native C reference verifies finite results with an absolute tolerance of `2e-4 + iterations × 5e-7` and relative tolerance `1e-4` for FP32, or `1e-10 + iterations × 1e-12` and `1e-9` for FP64.
+
+Bazel compiles `examples/compute/rotation.comp` to FP32 and FP64 SPIR-V with the project-local SDK's `glslc`, validates each binary with `spirv-val`, and embeds generated C byte arrays in the executable. Changing the shader rebuilds those outputs. No shader file or compiler is needed at runtime. The SDK tools are exposed to Bazel through a local repository in `MODULE.bazel` because the SDK resides under the workspace's `external/` directory.
+
+Build first, then run the resulting executable:
+
+```bash
+bazel build --config=release //examples/compute:rotation
+./bazel-bin/examples/compute/rotation --matrices 262144 --iterations 1024 --precision fp32 --repeat 3
+./bazel-bin/examples/compute/rotation --matrices 262144 --iterations 1024 --precision fp64 --repeat 3
+```
+
+Use `bazel run --config=release //examples/compute:rotation -- <options>` when you want Bazel to build and run it in one command. The release configuration is recommended for performance comparisons.
+
+## Adaptive Scheduler
+
+The [scheduler API](include/sulfur/scheduler.h) executes independently partitionable, host-resident workloads across compatible Vulkan compute devices. Create one `sulfur_scheduler` and reuse it across executions. A workload supplies a compute program, a 64-bit logical element count, binding descriptions, and a partition callback. Each binding describes either a per-element host input/output range or a read-only shared input. The callback receives a contiguous logical offset and count and fills the program's push constants and three dispatch dimensions. The shader must limit accesses to that partition and produce the same result as processing the corresponding range in the full workload. Sequential dependencies between partitions are unsupported.
+
+`sulfur_scheduler_execute` is synchronous and returns a result with per-device allocation, partition, transfer and timing diagnostics. The caller owns the host data and program and must keep them alive until execution finishes. Destroy the result with `sulfur_scheduler_result_destroy`, then destroy the scheduler before destroying a program it has used. A scheduler and its program must not be used concurrently by multiple host threads. On failure, output ranges from completed partitions remain written; other ranges are unspecified. Callbacks must be safe to invoke concurrently and must not have externally visible side effects because a failed partition may be incomplete. FP32 and FP64 results may differ slightly across devices and dispatch sizes.
+
+The scheduler discovers devices once, retains logical devices and pipelines, and reuses bounded partition and staging buffers. It respects workgroup, buffer binding and available memory limits; allocation failure reduces a device's partition capacity. For unfamiliar large workloads, devices complete useful exploratory partitions before receiving larger assignments. Subsequent assignments use separate estimates for upload, device computation, host submission overhead and readback. Compatible repeated workloads reuse their measured profiles, pipelines and buffers; `profile_key` should represent execution-relevant parameters such as iteration count and precision. The current implementation supports 1D independent ranges and host-resident data; it does not manage arbitrary device-resident data or dependent workloads. Memory transfers remain synchronous per device, while separate devices can progress concurrently.
+
+The [scheduler rotation example](examples/scheduler/rotation.c) uses the same generated shaders as the explicit-device compute example. It accepts `--matrices`, `--iterations`, `--precision fp32|fp64`, `--axis X|Y|Z`, `--angle`, and `--repeat`. It chooses devices and partitions automatically, verifies sampled results against a native C reference, and prints diagnostics for each run. Initialization and buffer setup are reported separately from execution time. Repeated executions report the median and range of subsequent elapsed times separately from the first execution.
+
+Build first, then run:
+
+```bash
+bazel build --config=release //examples/scheduler:rotation
+./bazel-bin/examples/scheduler/rotation --matrices 262144 --iterations 1024 --precision fp32 --repeat 10
+./bazel-bin/examples/scheduler/rotation --matrices 262144 --iterations 1024 --precision fp64 --repeat 10
+```
+
+## Mathematics Library
+
+The [mathematics API](include/sulfur/math.h) provides hardware-independent mathematical operations across scalar, vector, matrix, quaternion, transform, reduction, physics, computational geometry, statistics, sorting and convolution disciplines:
+
+- `include/sulfur/math/arithmetic.h` — FP32/FP64 and integer scalar utilities and bulk array operations
+- `include/sulfur/math/vector.h` — 2D/3D/4D vector algebra and batch operations
+- `include/sulfur/math/matrix.h` — fixed 2×2/3×3/4×4 and general row-major matrices, dense multiplication, transpose, inverse, determinant, and linear solvers
+- `include/sulfur/math/quaternion.h` — unit quaternion conventions (`{x, y, z, w}`), rotations, SLERP/NLERP, and batch vector rotation
+- `include/sulfur/math/transform.h` — right-handed 4×4 affine/projection transforms and batch point/direction transforms
+- `include/sulfur/math/reduction.h` — compensated sum, product, min, max, mean, dot product, and composite midpoint numerical integration
+- `include/sulfur/math/physics.h` — direct all-pairs gravitational N-body leapfrog integration
+- `include/sulfur/math/geometry.h` — Möller-Trumbore ray-triangle intersection (scalar and batch)
+- `include/sulfur/math/statistics.h` — deterministic 2D random walk ensembles with portable counter-based PRNG
+- `include/sulfur/math/sort.h` — global sorting for `u32`, `u64`, `f32`, and `f64`
+- `include/sulfur/math/convolution.h` — normalized Gaussian kernels and 2D separable Gaussian convolution with clamp-to-edge boundaries and halo-aware partitioning
+
+Applications pass an optional `sulfur_math_context *` (which lazily initializes the adaptive scheduler only when beneficial) or `NULL` for direct native CPU execution. Small workloads execute natively without GPU setup overhead; larger workloads automatically route through the adaptive scheduler and built-in validated SPIR-V shaders.
+
+## Computational Benchmark Suite
+
+The standalone [benchmark utility](benchmarks/BUILD.bazel) (`//benchmarks:benchmark`) compares five execution backends across seven computational disciplines without becoming a dependency of `//:sulfur`:
+
+- `native-single` — single-threaded native C23 baseline
+- `native-multi` — multithreaded native C23 using a persistent POSIX thread pool scoped to `benchmarks/`
+- `raw-vulkan` — standalone Vulkan 1.0 compute runner with no Sulfur dependencies
+- `sulfur-compute` — direct Sulfur Device/Memory/Compute execution on the same selected GPU using the exact same SPIR-V binary as `raw-vulkan`
+- `sulfur-math` — exclusively Sulfur's public `<sulfur/math.h>` API with automatic hardware and execution-path selection
+
+Seven registered benchmarks: `matrix`, `gravity`, `intersection`, `integration`, `monte-carlo`, `sorting`, and `convolution`. Each benchmark supports deterministic seeded input generation, `small|medium|large|extreme` size presets, FP32/FP64 precision (plus `u32`/`u64`/`f32`/`f64` and four distributions for `sorting`), warm-up and alternating repeated measurement, detailed timing breakdowns, numerical verification, console comparison tables, and optional structured JSON output (`--json`).
+
+Build in release mode and run:
+
+```bash
+bazel build --config=release //benchmarks:benchmark
+./bazel-bin/benchmarks/benchmark --list
+./bazel-bin/benchmarks/benchmark --size medium --repeat 5
+./bazel-bin/benchmarks/benchmark matrix convolution --size large --precision fp32 --json results.json
+./bazel-bin/benchmarks/benchmark sorting --size medium --type u32 --dist uniform
+```
+
+Note: `raw-vulkan` and `sulfur-compute` use a 32-bit shared-memory/global GPU bitonic sort shader for `sorting`, so `u64` and `f64` sorting are reported as unsupported on those two GPU backends while executing normally on `native-single`, `native-multi`, and `sulfur-math`.
+
+## Current Status
+
+Bazel is the sole supported build system. Device discovery, logical devices, buffers, transfers, compute execution, the adaptive scheduler (with partial reduction collection and halo-enabled partitioning), the mathematics library, the standalone computational benchmark suite, unit tests, integration tests and all examples are registered as native Bazel targets. Bazel tests rerun instead of reusing cached results, so integration results reflect the current device environment.
+
+Graphics, windowing, input and UI subsystems are not yet implemented. Verification availability depends on the local Vulkan implementation and validation layers.

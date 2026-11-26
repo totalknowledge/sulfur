@@ -1,0 +1,46 @@
+#version 450
+
+#if FP64
+#extension GL_ARB_gpu_shader_fp64 : require
+#define scalar double
+#else
+#define scalar float
+#endif
+
+layout(local_size_x = 128, local_size_y = 1, local_size_z = 1) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer MatricesA {
+    scalar values[];
+} a_buf;
+
+layout(std430, set = 0, binding = 1) readonly buffer MatricesB {
+    scalar values[];
+} b_buf;
+
+layout(std430, set = 0, binding = 2) writeonly buffer MatricesC {
+    scalar values[];
+} c_buf;
+
+layout(push_constant, std430) uniform Parameters {
+    uint count;
+    uint dim;
+} params;
+
+void main()
+{
+    uint index = gl_GlobalInvocationID.x;
+    if (index >= params.count) {
+        return;
+    }
+    uint d = params.dim;
+    uint base = index * d * d;
+    for (uint r = 0u; r < d; ++r) {
+        for (uint c = 0u; c < d; ++c) {
+            scalar sum = scalar(0.0);
+            for (uint k = 0u; k < d; ++k) {
+                sum += a_buf.values[base + r * d + k] * b_buf.values[base + k * d + c];
+            }
+            c_buf.values[base + r * d + c] = sum;
+        }
+    }
+}

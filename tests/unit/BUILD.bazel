@@ -1,0 +1,45 @@
+load("@rules_cc//cc:cc_test.bzl", "cc_test")
+
+cc_test(
+    name = "device_test",
+    srcs = ["device_test.c"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    deps = [
+        "//:sulfur",
+        "//:device_internal_headers",
+        "@cmocka//:cmocka",
+    ],
+)
+
+cc_test(
+    name = "memory_test",
+    srcs = ["memory_test.c"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    deps = [
+        "//:sulfur",
+        "//:memory_internal_headers",
+        "@cmocka//:cmocka",
+    ],
+)
+
+cc_test(
+    name = "compute_test",
+    srcs = ["compute_test.c"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    deps = [
+        "//:sulfur",
+        "//:compute_internal_headers",
+        "@cmocka//:cmocka",
+    ],
+)
+
+cc_test(
+    name = "scheduler_test",
+    srcs = ["scheduler_test.c"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    deps = [
+        "//:sulfur",
+        "//:scheduler_internal_headers",
+        "@cmocka//:cmocka",
+    ],
+)

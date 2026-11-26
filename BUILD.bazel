@@ -1,0 +1,171 @@
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+
+_MATH_SHADERS = [
+    ("array_unary", "src/math/arithmetic/array_unary"),
+    ("array_binary", "src/math/arithmetic/array_binary"),
+    ("vector_op", "src/math/vector/vector_op"),
+    ("matrix_gemm", "src/math/matrix/matrix_gemm"),
+    ("matrix_batch_mul", "src/math/matrix/matrix_batch_mul"),
+    ("quat_op", "src/math/quaternion/quat_op"),
+    ("transform_op", "src/math/transform/transform_op"),
+    ("reduce_op", "src/math/reduction/reduce_op"),
+    ("reduce_dot", "src/math/reduction/reduce_dot"),
+    ("integrate_midpoint", "src/math/reduction/integrate_midpoint"),
+    ("nbody", "src/math/physics/nbody"),
+    ("ray_triangle", "src/math/geometry/ray_triangle"),
+    ("random_walk", "src/math/statistics/random_walk"),
+    ("gaussian_h", "src/math/convolution/gaussian_h"),
+    ("gaussian_v", "src/math/convolution/gaussian_v"),
+]
+
+_MATH_SHADER_EMBEDS = []
+
+[
+    [
+        genrule(
+            name = "math_%s_%s_spv" % (name, suffix),
+            srcs = [path + ".comp"],
+            outs = ["%s_%s.spv" % (path, suffix)],
+            tools = [
+                "@vulkan_sdk_tools//:bin/glslc",
+                "@vulkan_sdk_tools//:bin/spirv-val",
+            ],
+            cmd = "$(location @vulkan_sdk_tools//:bin/glslc) --target-env=vulkan1.0 -fshader-stage=compute -DFP64=%s $(location %s.comp) -o $@ && $(location @vulkan_sdk_tools//:bin/spirv-val) --target-env vulkan1.0 $@" % (fp64, path),
+        ),
+        genrule(
+            name = "math_%s_%s_embed" % (name, suffix),
+            srcs = [":math_%s_%s_spv" % (name, suffix)],
+            outs = ["%s_%s.inc" % (path, suffix)],
+            cmd = "xxd -i -n sulfur_math_%s_%s_spirv $(location :math_%s_%s_spv) | sed -e 's/^unsigned char/static const unsigned char/' -e '/^unsigned int /d' > $@" % (name, suffix, name, suffix),
+        ),
+        _MATH_SHADER_EMBEDS.append(":math_%s_%s_embed" % (name, suffix)),
+    ]
+    for name, path in _MATH_SHADERS
+    for suffix, fp64 in [("fp32", "0"), ("fp64", "1")]
+]
+
+genrule(
+    name = "math_bitonic_block_u32_spv",
+    srcs = ["src/math/sort/bitonic_block.comp"],
+    outs = ["src/math/sort/bitonic_block_u32.spv"],
+    tools = [
+        "@vulkan_sdk_tools//:bin/glslc",
+        "@vulkan_sdk_tools//:bin/spirv-val",
+    ],
+    cmd = "$(location @vulkan_sdk_tools//:bin/glslc) --target-env=vulkan1.0 -fshader-stage=compute $(location src/math/sort/bitonic_block.comp) -o $@ && $(location @vulkan_sdk_tools//:bin/spirv-val) --target-env vulkan1.0 $@",
+)
+
+genrule(
+    name = "math_bitonic_block_u32_embed",
+    srcs = [":math_bitonic_block_u32_spv"],
+    outs = ["src/math/sort/bitonic_block_u32.inc"],
+    cmd = "xxd -i -n sulfur_math_bitonic_block_u32_spirv $(location :math_bitonic_block_u32_spv) | sed -e 's/^unsigned char/static const unsigned char/' -e '/^unsigned int /d' > $@",
+)
+
+_MATH_SHADER_EMBEDS.append(":math_bitonic_block_u32_embed")
+
+cc_library(
+    name = "sulfur",
+    srcs = [
+        "src/device/device.c",
+        "src/memory/memory.c",
+        "src/memory/buffer.c",
+        "src/memory/transfer.c",
+        "src/compute/program.c",
+        "src/compute/pipeline.c",
+        "src/compute/dispatch.c",
+        "src/compute/execution.c",
+        "src/scheduler/scheduler.c",
+        "src/scheduler/workload.c",
+        "src/scheduler/distribution.c",
+        "src/math/math_context.c",
+        "src/math/arithmetic/arithmetic.c",
+        "src/math/vector/vector.c",
+        "src/math/matrix/matrix.c",
+        "src/math/quaternion/quaternion.c",
+        "src/math/transform/transform.c",
+        "src/math/reduction/reduction.c",
+        "src/math/physics/physics.c",
+        "src/math/geometry/geometry.c",
+        "src/math/statistics/statistics.c",
+        "src/math/sort/sort.c",
+        "src/math/convolution/convolution.c",
+    ] + _MATH_SHADER_EMBEDS,
+    hdrs = [
+        "include/sulfur/device.h",
+        "include/sulfur/memory.h",
+        "include/sulfur/compute.h",
+        "include/sulfur/scheduler.h",
+        "include/sulfur/math.h",
+        "include/sulfur/math/arithmetic.h",
+        "include/sulfur/math/vector.h",
+        "include/sulfur/math/matrix.h",
+        "include/sulfur/math/quaternion.h",
+        "include/sulfur/math/transform.h",
+        "include/sulfur/math/reduction.h",
+        "include/sulfur/math/physics.h",
+        "include/sulfur/math/geometry.h",
+        "include/sulfur/math/statistics.h",
+        "include/sulfur/math/sort.h",
+        "include/sulfur/math/convolution.h",
+        "src/device/device_internal.h",
+        "src/memory/memory_internal.h",
+        "src/compute/compute_internal.h",
+        "src/scheduler/scheduler_internal.h",
+        "src/math/math_internal.h",
+    ],
+    copts = [
+        "-std=c23",
+        "-Wall",
+        "-Wextra",
+        "-Wpedantic",
+        "-Werror",
+        "-Iexternal/vulkan/1.4.363.1/x86_64/include",
+    ],
+    includes = ["include", "src", "src/device", "src/memory", "src/compute", "src/scheduler", "src/math"],
+    linkopts = ["-lm"],
+    deps = [
+        "//external/vulkan:vulkan_headers",
+        "//external/vulkan:vulkan_loader",
+    ],
+    linkstatic = True,
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "scheduler_internal_headers",
+    hdrs = ["src/scheduler/scheduler_internal.h"],
+    strip_include_prefix = "src",
+    deps = [":compute_internal_headers"],
+    visibility = ["//tests/unit:__pkg__"],
+)
+
+cc_library(
+    name = "device_internal_headers",
+    hdrs = ["src/device/device_internal.h"],
+    strip_include_prefix = "src",
+    deps = ["//external/vulkan:vulkan_headers"],
+    visibility = ["//tests/unit:__pkg__"],
+)
+
+cc_library(
+    name = "compute_internal_headers",
+    hdrs = ["src/compute/compute_internal.h"],
+    strip_include_prefix = "src",
+    deps = [
+        ":memory_internal_headers",
+        "//external/vulkan:vulkan_headers",
+    ],
+    visibility = ["//tests/unit:__pkg__"],
+)
+
+cc_library(
+    name = "memory_internal_headers",
+    hdrs = ["src/memory/memory_internal.h"],
+    strip_include_prefix = "src",
+    deps = [
+        ":device_internal_headers",
+        "//external/vulkan:vulkan_headers",
+    ],
+    visibility = ["//tests/unit:__pkg__"],
+)

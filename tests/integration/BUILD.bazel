@@ -1,0 +1,47 @@
+load("@rules_cc//cc:cc_test.bzl", "cc_test")
+
+genrule(
+    name = "compute_spv",
+    srcs = ["compute.comp"],
+    outs = ["compute.spv"],
+    tools = [
+        "@vulkan_sdk_tools//:bin/glslc",
+        "@vulkan_sdk_tools//:bin/spirv-val",
+    ],
+    cmd = "$(location @vulkan_sdk_tools//:bin/glslc) --target-env=vulkan1.0 -fshader-stage=compute $(location compute.comp) -o $@ && $(location @vulkan_sdk_tools//:bin/spirv-val) --target-env vulkan1.0 $@",
+)
+
+genrule(
+    name = "compute_embed",
+    srcs = [":compute_spv"],
+    outs = ["compute.inc"],
+    cmd = "xxd -i -n sulfur_test_spirv $(location :compute_spv) | sed -e 's/^unsigned char/static const unsigned char/' -e '/^unsigned int /d' > $@",
+)
+
+cc_test(
+    name = "device_test",
+    srcs = ["device_test.c"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    deps = ["//:sulfur"],
+)
+
+cc_test(
+    name = "memory_test",
+    srcs = ["memory_test.c"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    deps = ["//:sulfur"],
+)
+
+cc_test(
+    name = "compute_test",
+    srcs = ["compute_test.c", ":compute_embed"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    deps = ["//:sulfur"],
+)
+
+cc_test(
+    name = "scheduler_test",
+    srcs = ["scheduler_test.c", ":compute_embed"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    deps = ["//:sulfur"],
+)

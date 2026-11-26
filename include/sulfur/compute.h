@@ -1,0 +1,76 @@
+#ifndef SULFUR_COMPUTE_H
+#define SULFUR_COMPUTE_H
+
+#include <sulfur/memory.h>
+
+typedef struct sulfur_compute_program sulfur_compute_program;
+typedef struct sulfur_compute_pipeline sulfur_compute_pipeline;
+typedef struct sulfur_compute_execution sulfur_compute_execution;
+
+typedef enum sulfur_compute_binding_kind {
+    SULFUR_COMPUTE_STORAGE_BUFFER,
+    SULFUR_COMPUTE_UNIFORM_BUFFER,
+} sulfur_compute_binding_kind;
+
+typedef enum sulfur_compute_access {
+    SULFUR_COMPUTE_READ = 1U,
+    SULFUR_COMPUTE_WRITE = 2U,
+    SULFUR_COMPUTE_READ_WRITE = 3U,
+} sulfur_compute_access;
+
+typedef struct sulfur_compute_binding_desc {
+    uint32_t binding;
+    sulfur_compute_binding_kind kind;
+    sulfur_compute_access access;
+} sulfur_compute_binding_desc;
+
+typedef struct sulfur_compute_program_desc {
+    const void *spirv;
+    size_t spirv_size;
+    const char *entry_point;
+    const sulfur_compute_binding_desc *bindings;
+    uint32_t binding_count;
+    uint32_t push_constant_size;
+    uint32_t local_size[3];
+    uint32_t shared_memory_bytes;
+    sulfur_compute_capabilities required_features;
+} sulfur_compute_program_desc;
+
+typedef struct sulfur_compute_buffer_binding {
+    uint32_t binding;
+    sulfur_buffer *buffer;
+    uint64_t offset;
+    uint64_t size;
+} sulfur_compute_buffer_binding;
+
+typedef struct sulfur_compute_dispatch {
+    const sulfur_compute_buffer_binding *bindings;
+    uint32_t binding_count;
+    const void *push_constants;
+    uint32_t push_constant_size;
+    uint32_t workgroups[3];
+} sulfur_compute_dispatch;
+
+typedef struct sulfur_compute_timing {
+    double host_seconds;
+    double device_seconds;
+    bool device_time_available;
+} sulfur_compute_timing;
+
+sulfur_status sulfur_compute_program_create(const sulfur_compute_program_desc *desc,
+                                             sulfur_compute_program **program);
+sulfur_status sulfur_compute_program_destroy(sulfur_compute_program *program);
+sulfur_status sulfur_compute_prepare(sulfur_compute_program *program, sulfur_device *device,
+                                      sulfur_compute_pipeline **pipeline);
+sulfur_status sulfur_compute_pipeline_destroy(sulfur_compute_pipeline *pipeline);
+sulfur_status sulfur_compute_submit(sulfur_compute_pipeline *pipeline,
+                                     const sulfur_compute_dispatch *dispatch,
+                                     sulfur_compute_execution **execution);
+sulfur_status sulfur_compute_wait(sulfur_compute_execution *execution,
+                                   sulfur_compute_timing *timing);
+sulfur_status sulfur_compute_execution_destroy(sulfur_compute_execution *execution);
+sulfur_status sulfur_compute_execute(sulfur_compute_pipeline *pipeline,
+                                      const sulfur_compute_dispatch *dispatch,
+                                      sulfur_compute_timing *timing);
+
+#endif

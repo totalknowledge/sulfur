@@ -1,0 +1,39 @@
+# Build artifacts
+/build/
+/build-*/
+
+# Vulkan SDK
+/external/vulkan/*
+!/external/vulkan/BUILD.bazel
+/vulkansdk-*.tar.xz
+/config.json
+/.aws/
+/.codex/
+
+# Bazel artifacts
+/bazel-*
+
+# Compiled objects and libraries
+*.o
+*.obj
+*.a
+*.so
+*.so.*
+*.dll
+*.dylib
+*.exe
+
+# Coverage and profiling artifacts
+*.gcda
+*.gcno
+*.gcov
+*.profraw
+*.profdata
+
+# Core dumps
+/core
+/core.*
+
+# Editor configuration
+.idea/
+.vscode/

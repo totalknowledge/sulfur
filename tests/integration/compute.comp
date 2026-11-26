@@ -1,0 +1,29 @@
+#version 450
+
+layout(local_size_x = 4, local_size_y = 1, local_size_z = 1) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer Inputs {
+    uint values[];
+} inputs;
+
+layout(std430, set = 0, binding = 1) writeonly buffer Outputs {
+    uint values[];
+} outputs;
+
+layout(std140, set = 0, binding = 2) uniform Factor {
+    uint value;
+} factor;
+
+layout(push_constant) uniform Parameters {
+    uint count;
+    uint add;
+} parameters;
+
+void main()
+{
+    uint index = gl_GlobalInvocationID.x + gl_NumWorkGroups.x * 4u *
+                 (gl_GlobalInvocationID.y + gl_NumWorkGroups.y * gl_GlobalInvocationID.z);
+    if (index < parameters.count) {
+        outputs.values[index] = inputs.values[index] + factor.value + parameters.add;
+    }
+}

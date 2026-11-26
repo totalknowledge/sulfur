@@ -1,0 +1,83 @@
+#ifndef SULFUR_MATH_H
+#define SULFUR_MATH_H
+
+/*
+ * Sulfur Mathematics Library
+ *
+ * Conventions:
+ * - Coordinate system: right-handed 3D Cartesian (+X right, +Y up, +Z out of page).
+ * - Matrix storage: row-major (element (r, c) at index r * cols + c).
+ * - Multiplication: column-vector convention (v' = M * v); matrix composition A * B
+ *   applies B first and then A: (A * B) * v = A * (B * v).
+ * - Angles: radians. Positive rotation follows the right-hand rule around the axis.
+ * - Quaternions: (x, y, z, w) with vector part (x, y, z) and scalar part w; identity
+ *   is (0, 0, 0, 1). Quaternion product q1 * q2 applies q2 first and then q1.
+ * - Floating-point comparisons: approx_equal returns false for NaN, true for matching
+ *   signed infinities, and checks |a - b| <= abs_tol + rel_tol * max(|a|, |b|).
+ * - Numerical integrity: requested precision (FP32/FP64) is never silently reduced.
+ *   In-place aliasing (output == input) is permitted for element-wise array ops;
+ *   partial overlaps are rejected with SULFUR_STATUS_INVALID_ARGUMENT.
+ * - Data residency: bulk operations operate on host-resident storage and reuse
+ *   internal scheduler pipelines and device buffers across invocations on a context.
+ *   Transparent cross-operation device-resident scheduling is not implemented.
+ */
+
+#include <sulfur/device.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef enum sulfur_math_type {
+    SULFUR_MATH_I32 = 0,
+    SULFUR_MATH_U32,
+    SULFUR_MATH_I64,
+    SULFUR_MATH_U64,
+    SULFUR_MATH_F32,
+    SULFUR_MATH_F64,
+} sulfur_math_type;
+
+typedef enum sulfur_math_execution_path {
+    SULFUR_MATH_EXECUTION_NONE = 0,
+    SULFUR_MATH_EXECUTION_NATIVE,
+    SULFUR_MATH_EXECUTION_SCHEDULED,
+} sulfur_math_execution_path;
+
+typedef struct sulfur_math_diagnostics {
+    sulfur_math_execution_path path;
+    double elapsed_seconds;
+    double initialization_seconds;
+    double upload_seconds;
+    double compute_host_seconds;
+    double compute_device_seconds;
+    double readback_seconds;
+    size_t discovered_devices;
+    size_t eligible_devices;
+    size_t participating_devices;
+    uint64_t partitions;
+} sulfur_math_diagnostics;
+
+typedef struct sulfur_math_context sulfur_math_context;
+
+sulfur_status sulfur_math_context_create(sulfur_math_context **context);
+void sulfur_math_context_destroy(sulfur_math_context *context);
+sulfur_status sulfur_math_last_diagnostics(const sulfur_math_context *context,
+                                           sulfur_math_diagnostics *diagnostics);
+
+#ifdef __cplusplus
+}
+#endif
+
+#include <sulfur/math/arithmetic.h>
+#include <sulfur/math/vector.h>
+#include <sulfur/math/matrix.h>
+#include <sulfur/math/quaternion.h>
+#include <sulfur/math/transform.h>
+#include <sulfur/math/reduction.h>
+#include <sulfur/math/physics.h>
+#include <sulfur/math/geometry.h>
+#include <sulfur/math/statistics.h>
+#include <sulfur/math/sort.h>
+#include <sulfur/math/convolution.h>
+
+#endif

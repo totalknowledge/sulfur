@@ -1,0 +1,94 @@
+#version 450
+
+#if FP64
+#extension GL_ARB_gpu_shader_fp64 : require
+#define scalar double
+#else
+#define scalar float
+#endif
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer Inputs {
+    scalar values[];
+} in_buf;
+
+layout(std430, set = 0, binding = 1) writeonly buffer Partials {
+    scalar values[];
+} out_buf;
+
+layout(push_constant, std430) uniform Parameters {
+    uint count;
+    uint opcode;
+    uint workgroups;
+    uint pad;
+} params;
+
+shared scalar sdata[256];
+
+void main()
+{
+    uint lid = gl_LocalInvocationID.x;
+    uint gid = gl_WorkGroupID.x;
+    uint idx = gid * 256u + lid;
+    uint stride = params.workgroups * 256u;
+    scalar acc = scalar(0.0);
+    if (params.opcode == 0u) {
+        scalar comp = scalar(0.0);
+        for (uint i = idx; i < params.count; i += stride) {
+            scalar x = in_buf.values[i];
+            scalar t = acc + x;
+            if (abs(acc) >= abs(x)) {
+                comp += (acc - t) + x;
+            } else {
+                comp += (x - t) + acc;
+            }
+            acc = t;
+        }
+        acc += comp;
+    } else if (params.opcode == 1u) {
+        acc = scalar(1.0);
+        for (uint i = idx; i < params.count; i += stride) {
+            acc *= in_buf.values[i];
+        }
+    } else if (params.opcode == 2u) {
+        bool has_val = false;
+        for (uint i = idx; i < params.count; i += stride) {
+            scalar x = in_buf.values[i];
+            acc = has_val ? min(acc, x) : x;
+            has_val = true;
+        }
+        if (!has_val) {
+            acc = in_buf.values[0];
+        }
+    } else {
+        bool has_val = false;
+        for (uint i = idx; i < params.count; i += stride) {
+            scalar x = in_buf.values[i];
+            acc = has_val ? max(acc, x) : x;
+            has_val = true;
+        }
+        if (!has_val) {
+            acc = in_buf.values[0];
+        }
+    }
+    sdata[lid] = acc;
+    barrier();
+    for (uint s = 128u; s > 0u; s >>= 1u) {
+        if (lid < s) {
+            if (params.opcode == 0u) {
+                sdata[lid] += sdata[lid + s];
+            } else if (params.opcode == 1u) {
+                sdata[lid] *= sdata[lid + s];
+            } else if (params.opcode == 2u) {
+                sdata[lid] = min(sdata[lid], sdata[lid + s]);
+            } else {
+                sdata[lid] = max(sdata[lid], sdata[lid + s]);
+            }
+        }
+        barrier();
+    }
+    if (lid == 0u) {
+        out_buf.values[gid] = sdata[0];
+    }
+}

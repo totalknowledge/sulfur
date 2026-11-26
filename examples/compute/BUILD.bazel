@@ -1,0 +1,47 @@
+load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
+
+genrule(
+    name = "rotation_fp32_spv",
+    srcs = ["rotation.comp"],
+    outs = ["rotation_fp32.spv"],
+    tools = [
+        "@vulkan_sdk_tools//:bin/glslc",
+        "@vulkan_sdk_tools//:bin/spirv-val",
+    ],
+    cmd = "$(location @vulkan_sdk_tools//:bin/glslc) --target-env=vulkan1.0 -fshader-stage=compute -DFP64=0 $(location rotation.comp) -o $@ && $(location @vulkan_sdk_tools//:bin/spirv-val) --target-env vulkan1.0 $@",
+)
+
+genrule(
+    name = "rotation_fp64_spv",
+    srcs = ["rotation.comp"],
+    outs = ["rotation_fp64.spv"],
+    tools = [
+        "@vulkan_sdk_tools//:bin/glslc",
+        "@vulkan_sdk_tools//:bin/spirv-val",
+    ],
+    cmd = "$(location @vulkan_sdk_tools//:bin/glslc) --target-env=vulkan1.0 -fshader-stage=compute -DFP64=1 $(location rotation.comp) -o $@ && $(location @vulkan_sdk_tools//:bin/spirv-val) --target-env vulkan1.0 $@",
+)
+
+genrule(
+    name = "rotation_fp32_embed",
+    srcs = [":rotation_fp32_spv"],
+    outs = ["rotation_fp32.inc"],
+    cmd = "xxd -i -n sulfur_rotation_fp32_spirv $(location :rotation_fp32_spv) | sed -e 's/^unsigned char/static const unsigned char/' -e '/^unsigned int /d' > $@",
+    visibility = ["//visibility:public"],
+)
+
+genrule(
+    name = "rotation_fp64_embed",
+    srcs = [":rotation_fp64_spv"],
+    outs = ["rotation_fp64.inc"],
+    cmd = "xxd -i -n sulfur_rotation_fp64_spirv $(location :rotation_fp64_spv) | sed -e 's/^unsigned char/static const unsigned char/' -e '/^unsigned int /d' > $@",
+    visibility = ["//visibility:public"],
+)
+
+cc_binary(
+    name = "rotation",
+    srcs = ["rotation.c", ":rotation_fp32_embed", ":rotation_fp64_embed"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    linkopts = ["-lm"],
+    deps = ["//:sulfur"],
+)

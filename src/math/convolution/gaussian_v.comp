@@ -1,0 +1,53 @@
+#version 450
+
+#if FP64
+#extension GL_ARB_gpu_shader_fp64 : require
+#define SCALAR double
+#define ZERO 0.0lf
+#else
+#define SCALAR float
+#define ZERO 0.0
+#endif
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer InBuf {
+    SCALAR src[];
+};
+
+layout(std430, set = 0, binding = 1) readonly buffer KernelBuf {
+    SCALAR weights[];
+};
+
+layout(std430, set = 0, binding = 2) writeonly buffer OutBuf {
+    SCALAR dst[];
+};
+
+layout(push_constant) uniform Params {
+    uint width;
+    uint rows;
+    uint radius;
+    uint row_offset;
+    uint avail_rows;
+    uint pad0;
+    uint pad1;
+    uint pad2;
+} params;
+
+void main()
+{
+    const uint x = gl_GlobalInvocationID.x;
+    const uint y = gl_GlobalInvocationID.y;
+    if (x >= params.width || y >= params.rows) {
+        return;
+    }
+    const int max_row = int(params.avail_rows) - 1;
+    const int r = int(params.radius);
+    const int center = int(params.row_offset + y);
+    SCALAR acc = ZERO;
+    for (int k = -r; k <= r; ++k) {
+        const int sy = clamp(center + k, 0, max_row);
+        acc += src[uint(sy) * params.width + x] * weights[k + r];
+    }
+    dst[y * params.width + x] = acc;
+}

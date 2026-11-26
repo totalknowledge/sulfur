@@ -1,0 +1,95 @@
+#version 450
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+layout(std430, set = 0, binding = 0) buffer DataBuf {
+    uint data[];
+};
+
+layout(push_constant) uniform Params {
+    uint count;
+    uint mode;
+    uint stage_k;
+    uint step_j;
+} params;
+
+shared uint s_data[1024];
+
+void main()
+{
+    const uint lid = gl_LocalInvocationID.x;
+    if (params.mode == 1u) {
+        const uint pair = gl_WorkGroupID.x * 256u + lid;
+        const uint j = params.step_j;
+        const uint block_idx = pair / j;
+        const uint offset = pair - block_idx * j;
+        const uint idx0 = block_idx * (j << 1u) + offset;
+        const uint idx1 = idx0 + j;
+        if (idx1 < params.count) {
+            const bool asc = ((idx0 & params.stage_k) == 0u);
+            const uint a = data[idx0];
+            const uint b = data[idx1];
+            if ((a > b) == asc) {
+                data[idx0] = b;
+                data[idx1] = a;
+            }
+        }
+        return;
+    }
+
+    const uint base = gl_WorkGroupID.x * 1024u;
+    for (uint e = 0u; e < 4u; ++e) {
+        const uint local_i = lid + e * 256u;
+        const uint global_i = base + local_i;
+        s_data[local_i] = global_i < params.count ? data[global_i] : 0xFFFFFFFFu;
+    }
+    barrier();
+
+    if (params.mode == 0u) {
+        for (uint k = 2u; k <= 1024u; k <<= 1u) {
+            for (uint j = k >> 1u; j > 0u; j >>= 1u) {
+                for (uint p = 0u; p < 2u; ++p) {
+                    const uint pair = lid + p * 256u;
+                    const uint block_idx = pair / j;
+                    const uint offset = pair - block_idx * j;
+                    const uint idx0 = block_idx * (j << 1u) + offset;
+                    const uint idx1 = idx0 + j;
+                    const bool asc = ((idx0 & k) == 0u);
+                    const uint a = s_data[idx0];
+                    const uint b = s_data[idx1];
+                    if ((a > b) == asc) {
+                        s_data[idx0] = b;
+                        s_data[idx1] = a;
+                    }
+                }
+                barrier();
+            }
+        }
+    } else {
+        const bool block_asc = ((base & params.stage_k) == 0u);
+        for (uint j = 512u; j > 0u; j >>= 1u) {
+            for (uint p = 0u; p < 2u; ++p) {
+                const uint pair = lid + p * 256u;
+                const uint block_idx = pair / j;
+                const uint offset = pair - block_idx * j;
+                const uint idx0 = block_idx * (j << 1u) + offset;
+                const uint idx1 = idx0 + j;
+                const uint a = s_data[idx0];
+                const uint b = s_data[idx1];
+                if ((a > b) == block_asc) {
+                    s_data[idx0] = b;
+                    s_data[idx1] = a;
+                }
+            }
+            barrier();
+        }
+    }
+
+    for (uint e = 0u; e < 4u; ++e) {
+        const uint local_i = lid + e * 256u;
+        const uint global_i = base + local_i;
+        if (global_i < params.count) {
+            data[global_i] = s_data[local_i];
+        }
+    }
+}

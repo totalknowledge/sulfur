@@ -1,0 +1,50 @@
+#ifndef SULFUR_DEVICE_INTERNAL_H
+#define SULFUR_DEVICE_INTERNAL_H
+
+#include <sulfur/device.h>
+
+#include <vulkan/vulkan.h>
+
+#include <stdint.h>
+
+struct sulfur_device_context {
+    VkInstance instance;
+    uint32_t device_count;
+    VkPhysicalDevice *physical_devices;
+    sulfur_device_info *devices;
+    uint32_t references;
+};
+
+struct sulfur_compute_execution;
+
+struct sulfur_device {
+    sulfur_device_context *context;
+    VkPhysicalDevice physical;
+    const sulfur_device_info *info;
+    VkDevice logical;
+    VkQueue queue;
+    uint32_t queue_family;
+    VkCommandPool command_pool;
+    VkCommandBuffer command_buffer;
+    VkFence transfer_fence;
+    VkPhysicalDeviceMemoryProperties memory_properties;
+    VkDeviceSize non_coherent_atom_size;
+    sulfur_compute_capabilities enabled_features;
+    uint32_t active_buffers;
+    uint32_t active_allocations;
+    uint64_t allocated_bytes;
+    uint64_t peak_allocated_bytes;
+    uint64_t uploaded_bytes;
+    uint64_t downloaded_bytes;
+    uint64_t same_device_copied_bytes;
+    uint64_t cross_device_copied_bytes;
+    uint32_t active_pipelines;
+    struct sulfur_compute_execution *active_compute;
+};
+
+sulfur_status sulfur_vk_status(VkResult result);
+
+sulfur_device_type sulfur_device_type_from_vulkan(VkPhysicalDeviceType type);
+uint32_t sulfur_device_decode_vulkan_version(uint32_t encoded_version);
+
+#endif

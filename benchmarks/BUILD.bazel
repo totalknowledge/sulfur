@@ -1,0 +1,128 @@
+load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+load("@rules_cc//cc:cc_test.bzl", "cc_test")
+
+_BENCH_SHADERS = [
+    ("gemm", "matrix/gemm"),
+    ("nbody", "gravity/nbody"),
+    ("ray_triangle", "intersection/ray_triangle"),
+    ("midpoint_pi", "integration/midpoint_pi"),
+    ("random_walk", "monte_carlo/random_walk"),
+    ("gauss_h", "convolution/gauss_h"),
+    ("gauss_v", "convolution/gauss_v"),
+]
+
+_BENCH_SHADER_EMBEDS = []
+
+[
+    [
+        genrule(
+            name = "bench_%s_%s_spv" % (name, suffix),
+            srcs = [path + ".comp"],
+            outs = ["%s_%s.spv" % (path, suffix)],
+            tools = [
+                "@vulkan_sdk_tools//:bin/glslc",
+                "@vulkan_sdk_tools//:bin/spirv-val",
+            ],
+            cmd = "$(location @vulkan_sdk_tools//:bin/glslc) --target-env=vulkan1.0 -fshader-stage=compute -DFP64=%s $(location %s.comp) -o $@ && $(location @vulkan_sdk_tools//:bin/spirv-val) --target-env vulkan1.0 $@" % (fp64, path),
+        ),
+        genrule(
+            name = "bench_%s_%s_embed" % (name, suffix),
+            srcs = [":bench_%s_%s_spv" % (name, suffix)],
+            outs = ["%s_%s.inc" % (path, suffix)],
+            cmd = "xxd -i -n bench_%s_%s_spirv $(location :bench_%s_%s_spv) | sed -e 's/^unsigned char/static const unsigned char/' -e '/^unsigned int /d' > $@" % (name, suffix, name, suffix),
+        ),
+        _BENCH_SHADER_EMBEDS.append(":bench_%s_%s_embed" % (name, suffix)),
+    ]
+    for name, path in _BENCH_SHADERS
+    for suffix, fp64 in [("fp32", "0"), ("fp64", "1")]
+]
+
+genrule(
+    name = "bench_bitonic_sort_u32_spv",
+    srcs = ["sorting/bitonic_sort.comp"],
+    outs = ["sorting/bitonic_sort_u32.spv"],
+    tools = [
+        "@vulkan_sdk_tools//:bin/glslc",
+        "@vulkan_sdk_tools//:bin/spirv-val",
+    ],
+    cmd = "$(location @vulkan_sdk_tools//:bin/glslc) --target-env=vulkan1.0 -fshader-stage=compute $(location sorting/bitonic_sort.comp) -o $@ && $(location @vulkan_sdk_tools//:bin/spirv-val) --target-env vulkan1.0 $@",
+)
+
+genrule(
+    name = "bench_bitonic_sort_u32_embed",
+    srcs = [":bench_bitonic_sort_u32_spv"],
+    outs = ["sorting/bitonic_sort_u32.inc"],
+    cmd = "xxd -i -n bench_bitonic_sort_u32_spirv $(location :bench_bitonic_sort_u32_spv) | sed -e 's/^unsigned char/static const unsigned char/' -e '/^unsigned int /d' > $@",
+)
+
+_BENCH_SHADER_EMBEDS.append(":bench_bitonic_sort_u32_embed")
+
+_COMMON_COPTS = [
+    "-std=c23",
+    "-Wall",
+    "-Wextra",
+    "-Wpedantic",
+    "-Werror",
+    "-Iexternal/vulkan/1.4.363.1/x86_64/include",
+]
+
+# Standalone raw Vulkan helper with NO Sulfur dependency
+cc_library(
+    name = "raw_vulkan_runner",
+    srcs = ["raw_vulkan.c"],
+    hdrs = ["raw_vulkan.h"],
+    copts = _COMMON_COPTS,
+    deps = [
+        "//external/vulkan:vulkan_headers",
+        "//external/vulkan:vulkan_loader",
+    ],
+    visibility = ["//visibility:private"],
+)
+
+cc_library(
+    name = "benchmark_core",
+    srcs = [
+        "benchmark.c",
+        "thread_pool.c",
+        "sulfur_compute_helper.c",
+        "matrix/matrix_bench.c",
+        "gravity/gravity_bench.c",
+        "intersection/intersection_bench.c",
+        "integration/integration_bench.c",
+        "monte_carlo/monte_carlo_bench.c",
+        "sorting/sorting_bench.c",
+        "convolution/convolution_bench.c",
+    ] + _BENCH_SHADER_EMBEDS,
+    hdrs = [
+        "benchmark.h",
+        "thread_pool.h",
+        "sulfur_compute_helper.h",
+    ],
+    copts = _COMMON_COPTS,
+    linkopts = ["-lm", "-lpthread"],
+    deps = [
+        ":raw_vulkan_runner",
+        "//:sulfur",
+    ],
+    visibility = ["//visibility:private"],
+)
+
+cc_binary(
+    name = "benchmark",
+    srcs = ["main.c"],
+    copts = _COMMON_COPTS,
+    linkopts = ["-lm", "-lpthread"],
+    deps = [":benchmark_core"],
+)
+
+cc_test(
+    name = "benchmark_test",
+    srcs = ["benchmark_test.c"],
+    copts = _COMMON_COPTS,
+    linkopts = ["-lm", "-lpthread"],
+    deps = [
+        ":benchmark_core",
+        "@cmocka",
+    ],
+)
