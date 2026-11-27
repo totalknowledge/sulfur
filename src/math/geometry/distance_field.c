@@ -1,6 +1,8 @@
 #include "math/math_internal.h"
+#include "scheduler/scheduler_internal.h"
 
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 
 #include "src/math/geometry/distance_field_fp32.inc"
@@ -297,6 +299,76 @@ static sulfur_status sdf_partition(void *user, uint64_t first, uint32_t count,
     return SULFUR_STATUS_SUCCESS;
 }
 
+typedef struct sdf_mt_args {
+    bool wide;
+    const void *primitives;
+    uint32_t primitive_count;
+    double origin[3];
+    double spacing[3];
+    uint32_t nx;
+    uint32_t ny;
+    void *out;
+} sdf_mt_args;
+
+static void sdf_native_rows(const sdf_mt_args *a, uint64_t row_start, uint64_t row_end)
+{
+    if (a->wide) {
+        const sulfur_sdf_primitived *prims = a->primitives;
+        double *dst = a->out;
+        for (uint64_t r = row_start; r < row_end; ++r) {
+            const uint32_t z = (uint32_t)(r / a->ny);
+            const uint32_t y = (uint32_t)(r % a->ny);
+            const double pz = a->origin[2] + (double)z * a->spacing[2];
+            const double py = a->origin[1] + (double)y * a->spacing[1];
+            const uint64_t row_base = r * a->nx;
+            for (uint32_t x = 0U; x < a->nx; ++x) {
+                const sulfur_vec3d p = {a->origin[0] + (double)x * a->spacing[0], py, pz};
+                double best = sdf_eval_one_f64(p, &prims[0]);
+                for (uint32_t k = 1U; k < a->primitive_count; ++k) {
+                    const double d = sdf_eval_one_f64(p, &prims[k]);
+                    if (d < best) {
+                        best = d;
+                    }
+                }
+                dst[row_base + x] = best;
+            }
+        }
+    } else {
+        const sulfur_sdf_primitivef *prims = a->primitives;
+        float *dst = a->out;
+        const float ox = (float)a->origin[0];
+        const float oy = (float)a->origin[1];
+        const float oz = (float)a->origin[2];
+        const float sx = (float)a->spacing[0];
+        const float sy = (float)a->spacing[1];
+        const float sz = (float)a->spacing[2];
+        for (uint64_t r = row_start; r < row_end; ++r) {
+            const uint32_t z = (uint32_t)(r / a->ny);
+            const uint32_t y = (uint32_t)(r % a->ny);
+            const float pz = oz + (float)z * sz;
+            const float py = oy + (float)y * sy;
+            const uint64_t row_base = r * a->nx;
+            for (uint32_t x = 0U; x < a->nx; ++x) {
+                const sulfur_vec3f p = {ox + (float)x * sx, py, pz};
+                float best = sdf_eval_one_f32(p, &prims[0]);
+                for (uint32_t k = 1U; k < a->primitive_count; ++k) {
+                    const float d = sdf_eval_one_f32(p, &prims[k]);
+                    if (d < best) {
+                        best = d;
+                    }
+                }
+                dst[row_base + x] = best;
+            }
+        }
+    }
+}
+
+static void sdf_mt_fn(void *raw, uint64_t start, uint64_t end, uint32_t worker_index)
+{
+    (void)worker_index;
+    sdf_native_rows((const sdf_mt_args *)raw, start, end);
+}
+
 static sulfur_status sdf_grid_batch(sulfur_math_context *context, bool wide,
                                     const void *primitives, uint32_t primitive_count,
                                     const double origin[3], const double spacing[3],
@@ -355,10 +427,20 @@ static sulfur_status sdf_grid_batch(sulfur_math_context *context, bool wide,
         ? prim_bytes + out_bytes : UINT64_MAX;
     const uint32_t wg_x = (nx - 1U) / 16U + 1U;
     const uint32_t wg_y = (ny - 1U) / 16U + 1U;
+    const uint64_t total_rows = (uint64_t)ny * (uint64_t)nz;
+    const uint64_t strat_key = sulfur_math_workload_key(
+        SULFUR_MATH_CLASS_DISTANCE_FIELD, 0U, wide ? SULFUR_MATH_F64 : SULFUR_MATH_F32,
+        total_voxels, primitive_count);
+    const bool allow_multi = total_rows >= 32U && work_ops >= 2.0e5;
+    const bool allow_sched = context != NULL && !context->scheduler_unavailable &&
+                             wg_x <= 65535U && wg_y <= 65535U;
+    char reason[128] = {0};
+    sulfur_math_strategy strat = sulfur_math_choose_strategy(
+        context, strat_key, work_ops, transfer, allow_multi, allow_sched,
+        reason, sizeof(reason));
+    const char *exclusion = "";
 
-    if (context != NULL && wg_x <= 65535U && wg_y <= 65535U &&
-        sulfur_math_should_schedule(context, SULFUR_MATH_CLASS_DISTANCE_FIELD,
-                                    wide, work_ops, transfer)) {
+    if (strat == SULFUR_MATH_STRATEGY_SCHEDULED && allow_sched) {
         void *packed = malloc((size_t)gpu_prim_bytes);
         if (packed == NULL) {
             return SULFUR_STATUS_ALLOCATION_FAILED;
@@ -436,6 +518,17 @@ static sulfur_status sdf_grid_batch(sulfur_math_context *context, bool wide,
                                                    wide, work_ops, transfer, &workload);
             if (status == SULFUR_STATUS_SUCCESS) {
                 sulfur_math_end_operation(context, operation_started);
+                snprintf(context->last_diagnostics.selection_reason,
+                         sizeof(context->last_diagnostics.selection_reason), "%s", reason);
+                const double rec = context->last_diagnostics.upload_seconds +
+                                   context->last_diagnostics.compute_host_seconds +
+                                   context->last_diagnostics.readback_seconds;
+                const bool cold = context->last_diagnostics.initialization_seconds > 0.0005 ||
+                                  context->last_diagnostics.buffer_allocations > 0U ||
+                                  context->last_diagnostics.participating_devices > 1U;
+                sulfur_math_observe_strategy(
+                    context, strat_key, SULFUR_MATH_STRATEGY_SCHEDULED,
+                    rec > 0.0 ? rec : context->last_diagnostics.elapsed_seconds, cold);
             }
         }
         free(packed);
@@ -445,60 +538,43 @@ static sulfur_status sdf_grid_batch(sulfur_math_context *context, bool wide,
         if (status != SULFUR_STATUS_UNSUPPORTED) {
             return status;
         }
+        sulfur_math_mark_strategy_unavailable(context, strat_key, SULFUR_MATH_STRATEGY_SCHEDULED);
+        exclusion = "scheduled-sdf-unsupported";
+        strat = allow_multi ? SULFUR_MATH_STRATEGY_NATIVE_MULTI
+                            : SULFUR_MATH_STRATEGY_NATIVE_SINGLE;
     }
 
     const double native_started = sulfur_math_now();
-    if (wide) {
-        const sulfur_sdf_primitived *prims = primitives;
-        double *dst = out;
-        for (uint32_t z = 0U; z < nz; ++z) {
-            const double pz = origin[2] + (double)z * spacing[2];
-            for (uint32_t y = 0U; y < ny; ++y) {
-                const double py = origin[1] + (double)y * spacing[1];
-                const uint64_t row_base = ((uint64_t)z * ny + y) * nx;
-                for (uint32_t x = 0U; x < nx; ++x) {
-                    const sulfur_vec3d p = {origin[0] + (double)x * spacing[0], py, pz};
-                    double best = sdf_eval_one_f64(p, &prims[0]);
-                    for (uint32_t k = 1U; k < primitive_count; ++k) {
-                        const double d = sdf_eval_one_f64(p, &prims[k]);
-                        if (d < best) {
-                            best = d;
-                        }
-                    }
-                    dst[row_base + x] = best;
-                }
-            }
-        }
-    } else {
-        const sulfur_sdf_primitivef *prims = primitives;
-        float *dst = out;
-        const float ox = (float)origin[0];
-        const float oy = (float)origin[1];
-        const float oz = (float)origin[2];
-        const float sx = (float)spacing[0];
-        const float sy = (float)spacing[1];
-        const float sz = (float)spacing[2];
-        for (uint32_t z = 0U; z < nz; ++z) {
-            const float pz = oz + (float)z * sz;
-            for (uint32_t y = 0U; y < ny; ++y) {
-                const float py = oy + (float)y * sy;
-                const uint64_t row_base = ((uint64_t)z * ny + y) * nx;
-                for (uint32_t x = 0U; x < nx; ++x) {
-                    const sulfur_vec3f p = {ox + (float)x * sx, py, pz};
-                    float best = sdf_eval_one_f32(p, &prims[0]);
-                    for (uint32_t k = 1U; k < primitive_count; ++k) {
-                        const float d = sdf_eval_one_f32(p, &prims[k]);
-                        if (d < best) {
-                            best = d;
-                        }
-                    }
-                    dst[row_base + x] = best;
-                }
-            }
+    sdf_mt_args args = {
+        .wide = wide,
+        .primitives = primitives,
+        .primitive_count = primitive_count,
+        .origin = {origin[0], origin[1], origin[2]},
+        .spacing = {spacing[0], spacing[1], spacing[2]},
+        .nx = nx,
+        .ny = ny,
+        .out = out,
+    };
+    uint32_t workers_used = 1U;
+    if (strat == SULFUR_MATH_STRATEGY_NATIVE_MULTI && allow_multi) {
+        sulfur_native_pool *pool = sulfur_math_get_native_pool(context);
+        if (pool != NULL && sulfur_native_pool_size(pool) > 1U) {
+            workers_used = sulfur_native_pool_parallel_for(
+                pool, total_rows, 8U, sdf_mt_fn, &args);
         }
     }
-    sulfur_math_record_native(context, SULFUR_MATH_CLASS_DISTANCE_FIELD, wide, work_ops,
-                              transfer, sulfur_math_now() - native_started);
+    if (workers_used <= 1U) {
+        sdf_native_rows(&args, 0U, total_rows);
+    }
+    const double native_elapsed = sulfur_math_now() - native_started;
+    const sulfur_math_strategy actual_strat = workers_used > 1U
+        ? SULFUR_MATH_STRATEGY_NATIVE_MULTI : SULFUR_MATH_STRATEGY_NATIVE_SINGLE;
+    sulfur_math_observe_strategy(context, strat_key, actual_strat, native_elapsed, false);
+    sulfur_math_record_native_ex(context, SULFUR_MATH_CLASS_DISTANCE_FIELD, wide, work_ops,
+                                 transfer, native_elapsed, workers_used,
+                                 workers_used > 1U ? "native-multi-sdf"
+                                                   : "native-single-sdf",
+                                 reason, exclusion);
     return SULFUR_STATUS_SUCCESS;
 }
 

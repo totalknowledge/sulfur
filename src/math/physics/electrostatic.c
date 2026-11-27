@@ -1,4 +1,5 @@
 #include "math/math_internal.h"
+#include "scheduler/scheduler_internal.h"
 
 #include <limits.h>
 #include <math.h>
@@ -70,6 +71,93 @@ static sulfur_status electrostatic_partition(void *user, uint64_t first, uint32_
     return SULFUR_STATUS_SUCCESS;
 }
 
+typedef struct electrostatic_mt_args {
+    bool fp64;
+    const void *charge_positions;
+    const void *charges;
+    uint32_t charge_count;
+    const void *obs_positions;
+    double k_e;
+    double softening;
+    void *field_out;
+    void *potential_out;
+} electrostatic_mt_args;
+
+static void electrostatic_native_range(const electrostatic_mt_args *a, uint64_t start, uint64_t end)
+{
+    if (a->fp64) {
+        const sulfur_vec3d *cpos = a->charge_positions;
+        const double *q = a->charges;
+        const sulfur_vec3d *opos = a->obs_positions;
+        sulfur_vec3d *fout = a->field_out;
+        double *vout = a->potential_out;
+        const double eps2 = a->softening * a->softening;
+        const double k_e = a->k_e;
+        for (uint64_t i = start; i < end; ++i) {
+            const double ox = opos[i].x;
+            const double oy = opos[i].y;
+            const double oz = opos[i].z;
+            double ex = 0.0;
+            double ey = 0.0;
+            double ez = 0.0;
+            double pot = 0.0;
+            for (uint32_t j = 0U; j < a->charge_count; ++j) {
+                const double dx = ox - cpos[j].x;
+                const double dy = oy - cpos[j].y;
+                const double dz = oz - cpos[j].z;
+                const double dist_sq = dx * dx + dy * dy + dz * dz + eps2;
+                const double inv_r = 1.0 / sqrt(dist_sq);
+                const double q_inv_r = q[j] * inv_r;
+                const double q_inv_r3 = q_inv_r * inv_r * inv_r;
+                ex += dx * q_inv_r3;
+                ey += dy * q_inv_r3;
+                ez += dz * q_inv_r3;
+                pot += q_inv_r;
+            }
+            fout[i] = (sulfur_vec3d){ex * k_e, ey * k_e, ez * k_e};
+            vout[i] = pot * k_e;
+        }
+    } else {
+        const sulfur_vec3f *cpos = a->charge_positions;
+        const float *q = a->charges;
+        const sulfur_vec3f *opos = a->obs_positions;
+        sulfur_vec3f *fout = a->field_out;
+        float *vout = a->potential_out;
+        const float ke = (float)a->k_e;
+        const float eps2 = (float)(a->softening * a->softening);
+        for (uint64_t i = start; i < end; ++i) {
+            const float ox = opos[i].x;
+            const float oy = opos[i].y;
+            const float oz = opos[i].z;
+            float ex = 0.0f;
+            float ey = 0.0f;
+            float ez = 0.0f;
+            float pot = 0.0f;
+            for (uint32_t j = 0U; j < a->charge_count; ++j) {
+                const float dx = ox - cpos[j].x;
+                const float dy = oy - cpos[j].y;
+                const float dz = oz - cpos[j].z;
+                const float dist_sq = dx * dx + dy * dy + dz * dz + eps2;
+                const float inv_r = 1.0f / sqrtf(dist_sq);
+                const float q_inv_r = q[j] * inv_r;
+                const float q_inv_r3 = q_inv_r * inv_r * inv_r;
+                ex += dx * q_inv_r3;
+                ey += dy * q_inv_r3;
+                ez += dz * q_inv_r3;
+                pot += q_inv_r;
+            }
+            fout[i] = (sulfur_vec3f){ex * ke, ey * ke, ez * ke};
+            vout[i] = pot * ke;
+        }
+    }
+}
+
+static void electrostatic_mt_fn(void *raw, uint64_t start, uint64_t end, uint32_t worker_index)
+{
+    (void)worker_index;
+    electrostatic_native_range((const electrostatic_mt_args *)raw, start, end);
+}
+
 static sulfur_status electrostatic_run(sulfur_math_context *context, bool fp64,
                                        const void *charge_positions, const void *charges,
                                        uint32_t charge_count, const void *obs_positions,
@@ -118,9 +206,19 @@ static sulfur_status electrostatic_run(sulfur_math_context *context, bool fp64,
     transfer = transfer <= UINT64_MAX - field_bytes ? transfer + field_bytes : UINT64_MAX;
     transfer = transfer <= UINT64_MAX - pot_bytes ? transfer + pot_bytes : UINT64_MAX;
 
-    if (context != NULL && charge_count <= UINT32_MAX / 3U &&
-        sulfur_math_should_schedule(context, SULFUR_MATH_CLASS_ELECTROSTATIC,
-                                    fp64, work_ops, transfer)) {
+    const uint64_t strat_key = sulfur_math_workload_key(
+        SULFUR_MATH_CLASS_ELECTROSTATIC, 0U, fp64 ? SULFUR_MATH_F64 : SULFUR_MATH_F32,
+        obs_count, charge_count);
+    const bool allow_multi = obs_count >= 128U && work_ops >= 2.0e5;
+    const bool allow_sched = context != NULL && !context->scheduler_unavailable &&
+                             charge_count <= UINT32_MAX / 3U;
+    char reason[128] = {0};
+    sulfur_math_strategy strat = sulfur_math_choose_strategy(
+        context, strat_key, work_ops, transfer, allow_multi, allow_sched,
+        reason, sizeof(reason));
+    const char *exclusion = "";
+
+    if (strat == SULFUR_MATH_STRATEGY_SCHEDULED && allow_sched) {
         const sulfur_compute_binding_desc descs[5] = {
             {.binding = 0U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_READ},
             {.binding = 1U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_READ},
@@ -176,81 +274,61 @@ static sulfur_status electrostatic_run(sulfur_math_context *context, bool fp64,
             if (status == SULFUR_STATUS_SUCCESS) {
                 snprintf(context->last_diagnostics.variant,
                          sizeof(context->last_diagnostics.variant), "tiled-electrostatic");
+                snprintf(context->last_diagnostics.selection_reason,
+                         sizeof(context->last_diagnostics.selection_reason), "%s", reason);
+                const double rec = context->last_diagnostics.upload_seconds +
+                                   context->last_diagnostics.compute_host_seconds +
+                                   context->last_diagnostics.readback_seconds;
+                const bool cold = context->last_diagnostics.initialization_seconds > 0.0005 ||
+                                  context->last_diagnostics.buffer_allocations > 0U ||
+                                  context->last_diagnostics.participating_devices > 1U;
+                sulfur_math_observe_strategy(
+                    context, strat_key, SULFUR_MATH_STRATEGY_SCHEDULED,
+                    rec > 0.0 ? rec : context->last_diagnostics.elapsed_seconds, cold);
                 return SULFUR_STATUS_SUCCESS;
             }
             if (status != SULFUR_STATUS_UNSUPPORTED) {
                 return status;
             }
         }
+        sulfur_math_mark_strategy_unavailable(context, strat_key, SULFUR_MATH_STRATEGY_SCHEDULED);
+        exclusion = "scheduled-electrostatic-unsupported";
+        strat = allow_multi ? SULFUR_MATH_STRATEGY_NATIVE_MULTI
+                            : SULFUR_MATH_STRATEGY_NATIVE_SINGLE;
     }
 
     const double native_started = sulfur_math_now();
-    if (fp64) {
-        const sulfur_vec3d *cpos = charge_positions;
-        const double *q = charges;
-        const sulfur_vec3d *opos = obs_positions;
-        sulfur_vec3d *fout = field_out;
-        double *vout = potential_out;
-        const double eps2 = softening * softening;
-        for (uint64_t i = 0U; i < obs_count; ++i) {
-            const double ox = opos[i].x;
-            const double oy = opos[i].y;
-            const double oz = opos[i].z;
-            double ex = 0.0;
-            double ey = 0.0;
-            double ez = 0.0;
-            double pot = 0.0;
-            for (uint32_t j = 0U; j < charge_count; ++j) {
-                const double dx = ox - cpos[j].x;
-                const double dy = oy - cpos[j].y;
-                const double dz = oz - cpos[j].z;
-                const double dist_sq = dx * dx + dy * dy + dz * dz + eps2;
-                const double inv_r = 1.0 / sqrt(dist_sq);
-                const double q_inv_r = q[j] * inv_r;
-                const double q_inv_r3 = q_inv_r * inv_r * inv_r;
-                ex += dx * q_inv_r3;
-                ey += dy * q_inv_r3;
-                ez += dz * q_inv_r3;
-                pot += q_inv_r;
-            }
-            fout[i] = (sulfur_vec3d){ex * k_e, ey * k_e, ez * k_e};
-            vout[i] = pot * k_e;
-        }
-    } else {
-        const sulfur_vec3f *cpos = charge_positions;
-        const float *q = charges;
-        const sulfur_vec3f *opos = obs_positions;
-        sulfur_vec3f *fout = field_out;
-        float *vout = potential_out;
-        const float ke = (float)k_e;
-        const float eps2 = (float)(softening * softening);
-        for (uint64_t i = 0U; i < obs_count; ++i) {
-            const float ox = opos[i].x;
-            const float oy = opos[i].y;
-            const float oz = opos[i].z;
-            float ex = 0.0f;
-            float ey = 0.0f;
-            float ez = 0.0f;
-            float pot = 0.0f;
-            for (uint32_t j = 0U; j < charge_count; ++j) {
-                const float dx = ox - cpos[j].x;
-                const float dy = oy - cpos[j].y;
-                const float dz = oz - cpos[j].z;
-                const float dist_sq = dx * dx + dy * dy + dz * dz + eps2;
-                const float inv_r = 1.0f / sqrtf(dist_sq);
-                const float q_inv_r = q[j] * inv_r;
-                const float q_inv_r3 = q_inv_r * inv_r * inv_r;
-                ex += dx * q_inv_r3;
-                ey += dy * q_inv_r3;
-                ez += dz * q_inv_r3;
-                pot += q_inv_r;
-            }
-            fout[i] = (sulfur_vec3f){ex * ke, ey * ke, ez * ke};
-            vout[i] = pot * ke;
+    electrostatic_mt_args args = {
+        .fp64 = fp64,
+        .charge_positions = charge_positions,
+        .charges = charges,
+        .charge_count = charge_count,
+        .obs_positions = obs_positions,
+        .k_e = k_e,
+        .softening = softening,
+        .field_out = field_out,
+        .potential_out = potential_out,
+    };
+    uint32_t workers_used = 1U;
+    if (strat == SULFUR_MATH_STRATEGY_NATIVE_MULTI && allow_multi) {
+        sulfur_native_pool *pool = sulfur_math_get_native_pool(context);
+        if (pool != NULL && sulfur_native_pool_size(pool) > 1U) {
+            workers_used = sulfur_native_pool_parallel_for(
+                pool, obs_count, 64U, electrostatic_mt_fn, &args);
         }
     }
-    sulfur_math_record_native(context, SULFUR_MATH_CLASS_ELECTROSTATIC, fp64, work_ops,
-                              transfer, sulfur_math_now() - native_started);
+    if (workers_used <= 1U) {
+        electrostatic_native_range(&args, 0U, obs_count);
+    }
+    const double native_elapsed = sulfur_math_now() - native_started;
+    const sulfur_math_strategy actual_strat = workers_used > 1U
+        ? SULFUR_MATH_STRATEGY_NATIVE_MULTI : SULFUR_MATH_STRATEGY_NATIVE_SINGLE;
+    sulfur_math_observe_strategy(context, strat_key, actual_strat, native_elapsed, false);
+    sulfur_math_record_native_ex(context, SULFUR_MATH_CLASS_ELECTROSTATIC, fp64, work_ops,
+                                 transfer, native_elapsed, workers_used,
+                                 workers_used > 1U ? "native-multi-electrostatic"
+                                                   : "native-single-electrostatic",
+                                 reason, exclusion);
     return SULFUR_STATUS_SUCCESS;
 }
 

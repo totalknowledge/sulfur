@@ -678,6 +678,36 @@ static sulfur_status fft_execute_gpu(sulfur_math_context *context, bool fp64,
     return SULFUR_STATUS_SUCCESS;
 }
 
+typedef struct fft_mt_batch_args {
+    bool fp64;
+    const void *in;
+    void *out;
+    uint64_t length;
+    uint32_t log2_n;
+    bool inverse;
+} fft_mt_batch_args;
+
+static void fft_mt_batch_fn(void *raw, uint64_t start, uint64_t end, uint32_t worker_index)
+{
+    (void)worker_index;
+    const fft_mt_batch_args *a = raw;
+    if (a->fp64) {
+        const sulfur_complexd *src = a->in;
+        sulfur_complexd *dst = a->out;
+        for (uint64_t b = start; b < end; ++b) {
+            fft_native_one_f64(src + b * a->length, dst + b * a->length,
+                               a->length, a->log2_n, a->inverse);
+        }
+    } else {
+        const sulfur_complexf *src = a->in;
+        sulfur_complexf *dst = a->out;
+        for (uint64_t b = start; b < end; ++b) {
+            fft_native_one_f32(src + b * a->length, dst + b * a->length,
+                               a->length, a->log2_n, a->inverse);
+        }
+    }
+}
+
 static sulfur_status fft_run(sulfur_math_context *context, bool fp64,
                              const void *in, void *out,
                              uint64_t length, uint64_t batch_count,
@@ -716,36 +746,82 @@ static sulfur_status fft_run(sulfur_math_context *context, bool fp64,
     const uint32_t log2_n = fft_log2_u64(length);
     const bool inverse = direction == SULFUR_FFT_INVERSE;
     const double work_ops = 5.0 * (double)batch_count * (double)length * (double)log2_n;
+    const uint64_t strat_key = sulfur_math_workload_key(
+        SULFUR_MATH_CLASS_FFT, inverse ? 1U : 0U, fp64 ? SULFUR_MATH_F64 : SULFUR_MATH_F32,
+        total_elements, batch_count);
+    const bool allow_multi = batch_count >= 2U && work_ops >= 2.0e5;
+    const bool allow_sched = context != NULL && !context->scheduler_unavailable && log2_n <= 30U;
+    char reason[128] = {0};
+    sulfur_math_strategy strat = sulfur_math_choose_strategy(
+        context, strat_key, work_ops, transfer_bytes, allow_multi, allow_sched,
+        reason, sizeof(reason));
+    const char *exclusion = "";
 
-    if (context != NULL && log2_n <= 30U &&
-        sulfur_math_should_schedule(context, SULFUR_MATH_CLASS_FFT, fp64,
-                                    work_ops, transfer_bytes)) {
+    if (strat == SULFUR_MATH_STRATEGY_SCHEDULED && allow_sched) {
         const sulfur_status st = fft_execute_gpu(context, fp64, in, out, length, log2_n,
                                                  batch_count, inverse, work_ops, started);
         if (st == SULFUR_STATUS_SUCCESS) {
+            const double rec = context->last_diagnostics.upload_seconds +
+                               context->last_diagnostics.compute_host_seconds +
+                               context->last_diagnostics.readback_seconds;
+            const bool cold = context->last_diagnostics.buffer_allocations > 0U ||
+                              context->last_diagnostics.initialization_seconds > 0.0005;
+            sulfur_math_observe_strategy(
+                context, strat_key, SULFUR_MATH_STRATEGY_SCHEDULED,
+                rec > 0.0 ? rec : context->last_diagnostics.elapsed_seconds, cold);
+            snprintf(context->last_diagnostics.selection_reason,
+                     sizeof(context->last_diagnostics.selection_reason), "%s", reason);
             return SULFUR_STATUS_SUCCESS;
         }
         if (st != SULFUR_STATUS_UNSUPPORTED) {
             return st;
         }
+        sulfur_math_mark_strategy_unavailable(context, strat_key, SULFUR_MATH_STRATEGY_SCHEDULED);
+        exclusion = "scheduled-fft-unsupported";
+        strat = allow_multi ? SULFUR_MATH_STRATEGY_NATIVE_MULTI
+                            : SULFUR_MATH_STRATEGY_NATIVE_SINGLE;
     }
 
     const double native_started = sulfur_math_now();
-    if (fp64) {
-        const sulfur_complexd *src = in;
-        sulfur_complexd *dst = out;
-        for (uint64_t b = 0U; b < batch_count; ++b) {
-            fft_native_one_f64(src + b * length, dst + b * length, length, log2_n, inverse);
-        }
-    } else {
-        const sulfur_complexf *src = in;
-        sulfur_complexf *dst = out;
-        for (uint64_t b = 0U; b < batch_count; ++b) {
-            fft_native_one_f32(src + b * length, dst + b * length, length, log2_n, inverse);
+    uint32_t workers_used = 1U;
+    if (strat == SULFUR_MATH_STRATEGY_NATIVE_MULTI && allow_multi) {
+        sulfur_native_pool *pool = sulfur_math_get_native_pool(context);
+        if (pool != NULL && sulfur_native_pool_size(pool) > 1U) {
+            fft_mt_batch_args args = {
+                .fp64 = fp64,
+                .in = in,
+                .out = out,
+                .length = length,
+                .log2_n = log2_n,
+                .inverse = inverse,
+            };
+            workers_used = sulfur_native_pool_parallel_for(
+                pool, batch_count, 1U, fft_mt_batch_fn, &args);
         }
     }
-    sulfur_math_record_native(context, SULFUR_MATH_CLASS_FFT, fp64,
-                              work_ops, transfer_bytes, sulfur_math_now() - native_started);
+    if (workers_used <= 1U) {
+        if (fp64) {
+            const sulfur_complexd *src = in;
+            sulfur_complexd *dst = out;
+            for (uint64_t b = 0U; b < batch_count; ++b) {
+                fft_native_one_f64(src + b * length, dst + b * length, length, log2_n, inverse);
+            }
+        } else {
+            const sulfur_complexf *src = in;
+            sulfur_complexf *dst = out;
+            for (uint64_t b = 0U; b < batch_count; ++b) {
+                fft_native_one_f32(src + b * length, dst + b * length, length, log2_n, inverse);
+            }
+        }
+    }
+    const double native_elapsed = sulfur_math_now() - native_started;
+    const sulfur_math_strategy actual_strat = workers_used > 1U
+        ? SULFUR_MATH_STRATEGY_NATIVE_MULTI : SULFUR_MATH_STRATEGY_NATIVE_SINGLE;
+    sulfur_math_observe_strategy(context, strat_key, actual_strat, native_elapsed, false);
+    sulfur_math_record_native_ex(context, SULFUR_MATH_CLASS_FFT, fp64,
+                                 work_ops, transfer_bytes, native_elapsed, workers_used,
+                                 workers_used > 1U ? "native-multi-fft" : "native-single-fft",
+                                 reason, exclusion);
     return SULFUR_STATUS_SUCCESS;
 }
 

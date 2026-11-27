@@ -1323,6 +1323,108 @@ static bool test_mandelbrot(void)
     return ok;
 }
 
+static bool test_execution_optimization_regressions(void)
+{
+    sulfur_math_context *ctx = NULL;
+    if (sulfur_math_context_create(&ctx) != SULFUR_STATUS_SUCCESS) {
+        return false;
+    }
+    bool ok = true;
+
+    /* 1. Runge-Kutta must not be poisoned by exploratory cold GPU runs. */
+    const uint64_t ntraj = 16384U;
+    sulfur_ode_statef *rk_in = calloc(ntraj, sizeof(*rk_in));
+    sulfur_ode_statef *rk_out = calloc(ntraj, sizeof(*rk_out));
+    sulfur_ode_statef *rk_ref = calloc(ntraj, sizeof(*rk_ref));
+    if (rk_in == NULL || rk_out == NULL || rk_ref == NULL) {
+        ok = false;
+    } else {
+        for (uint64_t i = 0U; i < ntraj; ++i) {
+            rk_in[i] = (sulfur_ode_statef){{1.0f + (float)(i % 17U) * 0.05f, 0.5f, 0.25f, 0.0f}};
+        }
+        const sulfur_ode_paramsf params = {{2.0f, 0.0f, 0.0f, 0.0f}};
+        ok &= sulfur_ode_rk4_f32(NULL, SULFUR_ODE_HARMONIC, rk_in, &params, rk_ref,
+                                 ntraj, 0.005f, 200U) == SULFUR_STATUS_SUCCESS;
+        for (uint32_t r = 0U; ok && r < 6U; ++r) {
+            ok &= sulfur_ode_rk4_f32(ctx, SULFUR_ODE_HARMONIC, rk_in, &params, rk_out,
+                                     ntraj, 0.005f, 200U) == SULFUR_STATUS_SUCCESS;
+        }
+        for (uint64_t i = 0U; ok && i < 64U; ++i) {
+            for (uint32_t c = 0U; c < 2U; ++c) {
+                ok &= fabsf(rk_out[i].y[c] - rk_ref[i].y[c]) < 1.0e-4f;
+            }
+        }
+        sulfur_math_diagnostics diag = {0};
+        ok &= sulfur_math_last_diagnostics(ctx, &diag) == SULFUR_STATUS_SUCCESS;
+        if (!ok || diag.path != SULFUR_MATH_EXECUTION_SCHEDULED) {
+            fprintf(stderr, "RK4 regression failed: ok=%d path=%d var=%s reason=%s\n",
+                    (int)ok, (int)diag.path, diag.variant, diag.selection_reason);
+            ok = false;
+        }
+    }
+    free(rk_in);
+    free(rk_out);
+    free(rk_ref);
+
+    /* 2. Multi-step solar N-body (100 bodies x 200 steps) must consider total steps. */
+    const uint64_t nb = 100U;
+    sulfur_vec3f *pos = calloc(nb, sizeof(*pos));
+    sulfur_vec3f *vel = calloc(nb, sizeof(*vel));
+    float *mass = calloc(nb, sizeof(*mass));
+    if (pos == NULL || vel == NULL || mass == NULL) {
+        ok = false;
+    } else {
+        for (uint64_t i = 0U; i < nb; ++i) {
+            pos[i] = (sulfur_vec3f){(float)i * 0.1f, (float)(i % 7U) * 0.2f, 0.0f};
+            vel[i] = (sulfur_vec3f){0.0f, 0.01f, 0.0f};
+            mass[i] = 1.0f;
+        }
+        for (uint32_t r = 0U; ok && r < 5U; ++r) {
+            ok &= sulfur_nbody_step_f32(ctx, nb, pos, vel, mass, 1.0f, 0.1f, 0.001f, 200U) ==
+                  SULFUR_STATUS_SUCCESS;
+        }
+        sulfur_math_diagnostics diag = {0};
+        ok &= sulfur_math_last_diagnostics(ctx, &diag) == SULFUR_STATUS_SUCCESS;
+        if (!ok || diag.selection_reason[0] == '\0') {
+            fprintf(stderr, "Solar regression failed: ok=%d path=%d var=%s\n",
+                    (int)ok, (int)diag.path, diag.variant);
+            ok = false;
+        }
+    }
+    free(pos);
+    free(vel);
+    free(mass);
+
+    /* 3. Gaussian convolution (1024x1024, radius=7) selects faster separable variant once warm. */
+    const uint32_t gw = 1024U, gh = 1024U;
+    float *gin = calloc((size_t)gw * gh, sizeof(float));
+    float *gout = calloc((size_t)gw * gh, sizeof(float));
+    if (gin == NULL || gout == NULL) {
+        ok = false;
+    } else {
+        for (size_t i = 0U; i < (size_t)gw * gh; ++i) {
+            gin[i] = (float)(i & 255U) * 0.01f;
+        }
+        for (uint32_t r = 0U; ok && r < 4U; ++r) {
+            ok &= sulfur_convolve_gaussian_2d_f32(ctx, gin, gout, gw, gh, 7U, 2.5f, 2U) ==
+                  SULFUR_STATUS_SUCCESS;
+        }
+        sulfur_math_diagnostics diag = {0};
+        ok &= sulfur_math_last_diagnostics(ctx, &diag) == SULFUR_STATUS_SUCCESS;
+        if (!ok || diag.path != SULFUR_MATH_EXECUTION_SCHEDULED || !diag.device_resident ||
+            strncmp(diag.variant, "batched-resident-conv-", 22U) != 0) {
+            fprintf(stderr, "Conv regression failed: ok=%d path=%d var=%s\n",
+                    (int)ok, (int)diag.path, diag.variant);
+            ok = false;
+        }
+    }
+    free(gin);
+    free(gout);
+
+    sulfur_math_context_destroy(ctx);
+    return ok;
+}
+
 int main(void)
 {
     sulfur_math_context *ctx = NULL;
@@ -1339,7 +1441,8 @@ int main(void)
               test_stabilization_regressions(ctx) &&
               test_ray_spheres() &&
               test_nearest_neighbors() &&
-              test_mandelbrot();
+              test_mandelbrot() &&
+              test_execution_optimization_regressions();
     sulfur_math_context_destroy(ctx);
     if (!ok) {
         fputs("Math integration test failed\n", stderr);

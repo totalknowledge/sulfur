@@ -3,6 +3,7 @@
 #include <stdarg.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 #include <cmocka.h>
 
 #include "scheduler/scheduler_internal.h"
@@ -819,6 +820,53 @@ static void test_resident_selector_element_count_and_device_cap(void **state)
     (void)scheduler;
 }
 
+typedef struct pool_test_state {
+    uint64_t *slots;
+    uint32_t worker_hits[64];
+} pool_test_state;
+
+static void pool_test_fn(void *raw, uint64_t start, uint64_t end, uint32_t worker_index)
+{
+    pool_test_state *s = raw;
+    s->worker_hits[worker_index] += 1U;
+    for (uint64_t i = start; i < end; ++i) {
+        s->slots[i] = i * 3U + 7U;
+    }
+}
+
+static void test_native_worker_pool_behavior(void **state)
+{
+    (void)state;
+    sulfur_native_pool *pool = sulfur_native_pool_create(4U);
+    assert_non_null(pool);
+    assert_int_equal(sulfur_native_pool_size(pool), 4U);
+
+    /* Zero items and small min_items clamping */
+    uint64_t buf[1024] = {0};
+    pool_test_state st = {.slots = buf};
+    assert_int_equal(sulfur_native_pool_parallel_for(pool, 0U, 1U, pool_test_fn, &st), 0U);
+    assert_int_equal(sulfur_native_pool_parallel_for(pool, 64U, 128U, pool_test_fn, &st), 1U);
+    for (uint64_t i = 0U; i < 64U; ++i) {
+        assert_int_equal(buf[i], i * 3U + 7U);
+    }
+
+    /* Multi-worker reuse across repeated calls */
+    memset(buf, 0, sizeof(buf));
+    memset(st.worker_hits, 0, sizeof(st.worker_hits));
+    for (uint32_t rep = 0U; rep < 3U; ++rep) {
+        const uint32_t active = sulfur_native_pool_parallel_for(
+            pool, 1024U, 64U, pool_test_fn, &st);
+        assert_int_equal(active, 4U);
+        for (uint64_t i = 0U; i < 1024U; ++i) {
+            assert_int_equal(buf[i], i * 3U + 7U);
+        }
+    }
+    for (uint32_t w = 0U; w < 4U; ++w) {
+        assert_int_equal(st.worker_hits[w], 3U);
+    }
+    sulfur_native_pool_destroy(pool);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
@@ -838,6 +886,7 @@ int main(void)
         cmocka_unit_test(test_profile_retained_across_exploratory_initial_and_shift),
         cmocka_unit_test(test_alternating_workloads_and_program_identity),
         cmocka_unit_test(test_resident_selector_element_count_and_device_cap),
+        cmocka_unit_test(test_native_worker_pool_behavior),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);
 }

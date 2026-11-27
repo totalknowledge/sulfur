@@ -160,9 +160,9 @@ static bool sphere_prepare(const bench_config *cfg, void **raw, bench_workload_i
     const uint64_t ray_size = wide ? sizeof(sulfur_rayd) : sizeof(sulfur_rayf);
     const uint64_t sphere_size = wide ? sizeof(sulfur_sphered) : sizeof(sulfur_spheref);
     const uint64_t hit_size = wide ? sizeof(sulfur_sphere_hitd) : sizeof(sulfur_sphere_hitf);
-    const uint64_t gpu_ray_size = wide ? sizeof(sphere_ray_f64) : sizeof(sphere_ray_f32);
-    const uint64_t gpu_sphere_size = wide ? 4U * sizeof(double) : 4U * sizeof(float);
-    const uint64_t gpu_hit_size = wide ? sizeof(sphere_hit_f64) : sizeof(sphere_hit_f32);
+    const uint64_t gpu_ray_size = ray_size;
+    const uint64_t gpu_sphere_size = sphere_size;
+    const uint64_t gpu_hit_size = hit_size;
     uint64_t ray_bytes = 0U, sphere_bytes = 0U, hit_bytes = 0U;
     uint64_t gpu_ray_bytes = 0U, gpu_sphere_bytes = 0U, gpu_hit_bytes = 0U;
     if (ray_count == 0U || !bench_mul_u64(ray_count, ray_size, &ray_bytes) ||
@@ -224,18 +224,14 @@ static bool sphere_prepare(const bench_config *cfg, void **raw, bench_workload_i
         if (wide) {
             ((sulfur_rayd *)bench->rays)[i] =
                 (sulfur_rayd){.origin = {rx, y, -5.0}, .direction = {0.0, 0.0, 1.0}};
-            ((sphere_ray_f64 *)bench->gpu_rays)[i] =
-                (sphere_ray_f64){.origin = {rx, y, -5.0, 0.0},
-                                 .direction = {0.0, 0.0, 1.0, 0.0}};
         } else {
             ((sulfur_rayf *)bench->rays)[i] =
                 (sulfur_rayf){.origin = {(float)rx, (float)y, -5.0f},
                               .direction = {0.0f, 0.0f, 1.0f}};
-            ((sphere_ray_f32 *)bench->gpu_rays)[i] =
-                (sphere_ray_f32){.origin = {(float)rx, (float)y, -5.0f, 0.0f},
-                                 .direction = {0.0f, 0.0f, 1.0f, 0.0f}};
         }
     }
+    memcpy(bench->gpu_rays, bench->rays, (size_t)ray_bytes);
+    memcpy(bench->gpu_spheres, bench->spheres, (size_t)sphere_bytes);
     snprintf(info->description, sizeof(info->description), "%llu rays x %u spheres",
              (unsigned long long)ray_count, sphere_count);
     snprintf(info->precision_label, sizeof(info->precision_label), "%s", wide ? "FP64" : "FP32");
@@ -446,21 +442,7 @@ static bool sphere_run_once(void *raw, bench_backend_id kind, void *pointer,
             snprintf(error, error_size, "ray-sphere GPU execution failed");
             return false;
         }
-        if (bench->wide) {
-            sulfur_sphere_hitd *destination = backend->hits;
-            const sphere_hit_f64 *source = backend->gpu_hits;
-            for (uint64_t i = 0U; i < bench->ray_count; ++i) {
-                destination[i] = (sulfur_sphere_hitd){source[i].t, source[i].count,
-                                                      source[i].sphere};
-            }
-        } else {
-            sulfur_sphere_hitf *destination = backend->hits;
-            const sphere_hit_f32 *source = backend->gpu_hits;
-            for (uint64_t i = 0U; i < bench->ray_count; ++i) {
-                destination[i] = (sulfur_sphere_hitf){source[i].t, source[i].count,
-                                                      source[i].sphere};
-            }
-        }
+        memcpy(backend->hits, backend->gpu_hits, (size_t)bench->hit_bytes);
         timing->total_s = bench_now_seconds() - started;
         return true;
     }

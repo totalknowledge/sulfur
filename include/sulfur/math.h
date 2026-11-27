@@ -74,8 +74,11 @@ typedef struct sulfur_math_diagnostics {
     uint64_t readback_bytes;
     uint64_t cross_device_bytes;
     bool device_resident;
+    uint32_t native_workers;
+    double preparation_seconds;
     char variant[64];
     char exclusion_reason[128];
+    char selection_reason[128];
 } sulfur_math_diagnostics;
 
 typedef struct sulfur_math_context sulfur_math_context;

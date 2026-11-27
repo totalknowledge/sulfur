@@ -300,4 +300,17 @@ void sulfur_scheduler_profile_load(sulfur_scheduler_device *device,
 void sulfur_scheduler_profile_store(sulfur_scheduler_device *device,
                                     const sulfur_compute_program *program,
                                     uint64_t profile_key, uint64_t layout);
+
+typedef struct sulfur_native_pool sulfur_native_pool;
+typedef void (*sulfur_native_parallel_fn)(void *user, uint64_t begin, uint64_t end,
+                                          uint32_t worker_idx);
+
+sulfur_native_pool *sulfur_native_pool_create(uint32_t thread_count);
+void sulfur_native_pool_destroy(sulfur_native_pool *pool);
+uint32_t sulfur_native_pool_size(const sulfur_native_pool *pool);
+uint32_t sulfur_native_pool_parallel_for(sulfur_native_pool *pool,
+                                         uint64_t total_items,
+                                         uint64_t min_items_per_worker,
+                                         sulfur_native_parallel_fn fn,
+                                         void *user);
 #endif

@@ -611,6 +611,79 @@ static sulfur_status nbody_execute_resident(sulfur_math_context *context,
     return status;
 }
 
+typedef struct nbody_mt_args {
+    bool fp64;
+    uint64_t count;
+    const void *p_in;
+    void *p_out;
+    void *velocities;
+    const void *masses;
+    double g;
+    double softening;
+    double dt;
+} nbody_mt_args;
+
+static void nbody_mt_step_fn(void *raw, uint64_t start, uint64_t end, uint32_t worker_index)
+{
+    (void)worker_index;
+    const nbody_mt_args *a = raw;
+    if (a->fp64) {
+        const sulfur_vec3d *p = a->p_in;
+        sulfur_vec3d *next_p = a->p_out;
+        sulfur_vec3d *v = a->velocities;
+        const double *m = a->masses;
+        const double eps2 = a->softening * a->softening;
+        const double gdt = a->g * a->dt;
+        const double dt = a->dt;
+        for (uint64_t i = start; i < end; ++i) {
+            double ax = 0.0, ay = 0.0, az = 0.0;
+            const double px = p[i].x, py = p[i].y, pz = p[i].z;
+            for (uint64_t j = 0U; j < a->count; ++j) {
+                const double dx = p[j].x - px, dy = p[j].y - py, dz = p[j].z - pz;
+                const double dist2 = dx * dx + dy * dy + dz * dz + eps2;
+                const double inv = 1.0 / sqrt(dist2);
+                const double inv3 = inv * inv * inv * m[j];
+                ax += dx * inv3;
+                ay += dy * inv3;
+                az += dz * inv3;
+            }
+            v[i].x += ax * gdt;
+            v[i].y += ay * gdt;
+            v[i].z += az * gdt;
+            next_p[i].x = px + v[i].x * dt;
+            next_p[i].y = py + v[i].y * dt;
+            next_p[i].z = pz + v[i].z * dt;
+        }
+    } else {
+        const sulfur_vec3f *p = a->p_in;
+        sulfur_vec3f *next_p = a->p_out;
+        sulfur_vec3f *v = a->velocities;
+        const float *m = a->masses;
+        const float gdt = (float)(a->g * a->dt);
+        const float dtf = (float)a->dt;
+        const float eps2 = (float)(a->softening * a->softening);
+        for (uint64_t i = start; i < end; ++i) {
+            float ax = 0.0f, ay = 0.0f, az = 0.0f;
+            const float px = p[i].x, py = p[i].y, pz = p[i].z;
+            for (uint64_t j = 0U; j < a->count; ++j) {
+                const float dx = p[j].x - px, dy = p[j].y - py, dz = p[j].z - pz;
+                const float dist2 = dx * dx + dy * dy + dz * dz + eps2;
+                const float inv = 1.0f / sqrtf(dist2);
+                const float inv3 = inv * inv * inv * m[j];
+                ax += dx * inv3;
+                ay += dy * inv3;
+                az += dz * inv3;
+            }
+            v[i].x += ax * gdt;
+            v[i].y += ay * gdt;
+            v[i].z += az * gdt;
+            next_p[i].x = px + v[i].x * dtf;
+            next_p[i].y = py + v[i].y * dtf;
+            next_p[i].z = pz + v[i].z * dtf;
+        }
+    }
+}
+
 static sulfur_status nbody_run_internal(sulfur_math_context *context, bool fp64, uint64_t count,
                                         void *positions, void *velocities, const void *masses,
                                         double g, double softening, double dt, uint32_t steps,
@@ -626,12 +699,25 @@ static sulfur_status nbody_run_internal(sulfur_math_context *context, bool fp64,
     if (!sulfur_math_mul_u64(count, vec4_bytes, &buf_bytes) || buf_bytes > SIZE_MAX) {
         return SULFUR_STATUS_INVALID_RANGE;
     }
-    const double work_ops = (double)count * (double)count * 20.0;
+    const double step_ops = (double)count * (double)count * 20.0;
+    const double total_work_ops = step_ops * (double)steps;
     const uint64_t xfer = buf_bytes * 4U;
 
+    const uint64_t strat_key = sulfur_math_workload_key(
+        SULFUR_MATH_CLASS_NBODY, 0U, fp64 ? SULFUR_MATH_F64 : SULFUR_MATH_F32,
+        count, steps);
+    const bool allow_multi = !force_heterogeneous && count >= 64U && total_work_ops >= 2.0e5;
+    const bool allow_sched = context != NULL && !context->scheduler_unavailable &&
+                             count <= UINT32_MAX;
+    char reason[128] = {0};
+    sulfur_math_strategy strat = force_heterogeneous
+        ? SULFUR_MATH_STRATEGY_SCHEDULED
+        : sulfur_math_choose_strategy(context, strat_key, total_work_ops, xfer,
+                                      allow_multi, allow_sched, reason, sizeof(reason));
+    const char *exclusion = "";
+
     if (count <= UINT32_MAX &&
-        (force_heterogeneous ||
-         sulfur_math_should_schedule(context, SULFUR_MATH_CLASS_NBODY, fp64, work_ops, xfer))) {
+        (force_heterogeneous || strat == SULFUR_MATH_STRATEGY_SCHEDULED)) {
         const sulfur_compute_binding_desc descs[4] = {
             {.binding = 0U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_READ},
             {.binding = 1U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_READ},
@@ -662,7 +748,7 @@ static sulfur_status nbody_run_internal(sulfur_math_context *context, bool fp64,
             const uint64_t variant_key = (0x700ULL << 32U) | ((uint64_t)fp64 << 24U) |
                                          (step_bucket << 8U) | body_bucket;
             const uint32_t cands[2] = {0U, 1U}; /* 0 = resident, 1 = partitioned */
-            const uint32_t pref = force_heterogeneous
+            const uint32_t pref = (force_heterogeneous || steps > 1U)
                 ? 0U : sulfur_math_variant_choose(context, variant_key, cands, 2U);
             const uint32_t order[2] = {pref, pref == 0U ? 1U : 0U};
             const uint32_t tries = force_heterogeneous ? 1U : 2U;
@@ -676,9 +762,17 @@ static sulfur_status nbody_run_internal(sulfur_math_context *context, bool fp64,
                             const double rec = context->last_diagnostics.upload_seconds +
                                                context->last_diagnostics.compute_host_seconds +
                                                context->last_diagnostics.readback_seconds;
-                            sulfur_math_variant_observe(
+                            const bool cold = context->last_diagnostics.buffer_allocations > 0U ||
+                                              context->last_diagnostics.initialization_seconds > 0.0005;
+                            sulfur_math_variant_observe_ex(
                                 context, variant_key, 0U,
-                                rec > 0.0 ? rec : context->last_diagnostics.elapsed_seconds);
+                                rec > 0.0 ? rec : context->last_diagnostics.elapsed_seconds, cold);
+                            sulfur_math_observe_strategy(
+                                context, strat_key, SULFUR_MATH_STRATEGY_SCHEDULED,
+                                rec > 0.0 ? rec : context->last_diagnostics.elapsed_seconds, cold);
+                            snprintf(context->last_diagnostics.selection_reason,
+                                     sizeof(context->last_diagnostics.selection_reason),
+                                     "%s", reason);
                         }
                         return SULFUR_STATUS_SUCCESS;
                     }
@@ -716,7 +810,7 @@ static sulfur_status nbody_run_internal(sulfur_math_context *context, bool fp64,
                             .profile_key = ((uint64_t)fp64 << 48U) ^ (700ULL << 32U) ^ count,
                         };
                         sched = sulfur_math_execute_scheduled(
-                            context, SULFUR_MATH_CLASS_NBODY, fp64, work_ops, xfer, &workload);
+                            context, SULFUR_MATH_CLASS_NBODY, fp64, step_ops, xfer, &workload);
                         if (sched != SULFUR_STATUS_SUCCESS) {
                             break;
                         }
@@ -730,11 +824,20 @@ static sulfur_status nbody_run_internal(sulfur_math_context *context, bool fp64,
                         const double rec = context->last_diagnostics.upload_seconds +
                                            context->last_diagnostics.compute_host_seconds +
                                            context->last_diagnostics.readback_seconds;
-                        sulfur_math_variant_observe(
+                        const bool cold = context->last_diagnostics.buffer_allocations > 0U ||
+                                          context->last_diagnostics.initialization_seconds > 0.0005 ||
+                                          context->last_diagnostics.participating_devices > 1U;
+                        sulfur_math_variant_observe_ex(
                             context, variant_key, 1U,
-                            rec > 0.0 ? rec : context->last_diagnostics.elapsed_seconds);
+                            rec > 0.0 ? rec : context->last_diagnostics.elapsed_seconds, cold);
+                        sulfur_math_observe_strategy(
+                            context, strat_key, SULFUR_MATH_STRATEGY_SCHEDULED,
+                            rec > 0.0 ? rec : context->last_diagnostics.elapsed_seconds, cold);
                         snprintf(context->last_diagnostics.variant,
                                  sizeof(context->last_diagnostics.variant), "partitioned-nbody");
+                        snprintf(context->last_diagnostics.selection_reason,
+                                 sizeof(context->last_diagnostics.selection_reason),
+                                 "%s", reason);
                         return SULFUR_STATUS_SUCCESS;
                     }
                     sulfur_math_end_operation(context, operation_started);
@@ -746,79 +849,54 @@ static sulfur_status nbody_run_internal(sulfur_math_context *context, bool fp64,
                 }
             }
         }
+        if (!force_heterogeneous) {
+            sulfur_math_mark_strategy_unavailable(context, strat_key, SULFUR_MATH_STRATEGY_SCHEDULED);
+            exclusion = "scheduled-nbody-unsupported";
+            strat = allow_multi ? SULFUR_MATH_STRATEGY_NATIVE_MULTI
+                                : SULFUR_MATH_STRATEGY_NATIVE_SINGLE;
+        }
     }
 
     const double started = sulfur_math_now();
-    if (fp64) {
-        sulfur_vec3d *p = positions;
-        sulfur_vec3d *v = velocities;
-        const double *m = masses;
-        sulfur_vec3d *next_p = malloc((size_t)(count * sizeof(*next_p)));
-        if (next_p == NULL) {
-            return SULFUR_STATUS_ALLOCATION_FAILED;
-        }
-        const double eps2 = softening * softening;
-        for (uint32_t s = 0U; s < steps; ++s) {
-            for (uint64_t i = 0U; i < count; ++i) {
-                double ax = 0.0, ay = 0.0, az = 0.0;
-                const double px = p[i].x, py = p[i].y, pz = p[i].z;
-                for (uint64_t j = 0U; j < count; ++j) {
-                    const double dx = p[j].x - px, dy = p[j].y - py, dz = p[j].z - pz;
-                    const double dist2 = dx * dx + dy * dy + dz * dz + eps2;
-                    const double inv = 1.0 / sqrt(dist2);
-                    const double inv3 = inv * inv * inv * m[j];
-                    ax += dx * inv3;
-                    ay += dy * inv3;
-                    az += dz * inv3;
-                }
-                v[i].x += ax * g * dt;
-                v[i].y += ay * g * dt;
-                v[i].z += az * g * dt;
-                next_p[i].x = px + v[i].x * dt;
-                next_p[i].y = py + v[i].y * dt;
-                next_p[i].z = pz + v[i].z * dt;
-            }
-            memcpy(p, next_p, (size_t)(count * sizeof(*next_p)));
-        }
-        free(next_p);
-    } else {
-        sulfur_vec3f *p = positions;
-        sulfur_vec3f *v = velocities;
-        const float *m = masses;
-        sulfur_vec3f *next_p = malloc((size_t)(count * sizeof(*next_p)));
-        if (next_p == NULL) {
-            return SULFUR_STATUS_ALLOCATION_FAILED;
-        }
-        const float gf = (float)g;
-        const float dtf = (float)dt;
-        const float eps2 = (float)(softening * softening);
-        for (uint32_t s = 0U; s < steps; ++s) {
-            for (uint64_t i = 0U; i < count; ++i) {
-                float ax = 0.0f, ay = 0.0f, az = 0.0f;
-                const float px = p[i].x, py = p[i].y, pz = p[i].z;
-                for (uint64_t j = 0U; j < count; ++j) {
-                    const float dx = p[j].x - px, dy = p[j].y - py, dz = p[j].z - pz;
-                    const float dist2 = dx * dx + dy * dy + dz * dz + eps2;
-                    const float inv = 1.0f / sqrtf(dist2);
-                    const float inv3 = inv * inv * inv * m[j];
-                    ax += dx * inv3;
-                    ay += dy * inv3;
-                    az += dz * inv3;
-                }
-                v[i].x += ax * gf * dtf;
-                v[i].y += ay * gf * dtf;
-                v[i].z += az * gf * dtf;
-                next_p[i].x = px + v[i].x * dtf;
-                next_p[i].y = py + v[i].y * dtf;
-                next_p[i].z = pz + v[i].z * dtf;
-            }
-            memcpy(p, next_p, (size_t)(count * sizeof(*next_p)));
-        }
-        free(next_p);
+    sulfur_native_pool *pool = (strat == SULFUR_MATH_STRATEGY_NATIVE_MULTI && allow_multi)
+        ? sulfur_math_get_native_pool(context) : NULL;
+    const bool use_mt = pool != NULL && sulfur_native_pool_size(pool) > 1U;
+    uint32_t workers_used = 1U;
+
+    const uint64_t pos_bytes = count * (fp64 ? sizeof(sulfur_vec3d) : sizeof(sulfur_vec3f));
+    void *next_p = malloc((size_t)pos_bytes);
+    if (next_p == NULL) {
+        return SULFUR_STATUS_ALLOCATION_FAILED;
     }
-    sulfur_math_record_native(context, SULFUR_MATH_CLASS_NBODY, fp64,
-                              work_ops * (double)steps, xfer * steps,
-                              sulfur_math_now() - started);
+    nbody_mt_args args = {
+        .fp64 = fp64,
+        .count = count,
+        .p_in = positions,
+        .p_out = next_p,
+        .velocities = velocities,
+        .masses = masses,
+        .g = g,
+        .softening = softening,
+        .dt = dt,
+    };
+    for (uint32_t s = 0U; s < steps; ++s) {
+        if (use_mt) {
+            workers_used = sulfur_native_pool_parallel_for(
+                pool, count, 16U, nbody_mt_step_fn, &args);
+        } else {
+            nbody_mt_step_fn(&args, 0U, count, 0U);
+        }
+        memcpy(positions, next_p, (size_t)pos_bytes);
+    }
+    free(next_p);
+    const double native_elapsed = sulfur_math_now() - started;
+    const sulfur_math_strategy actual_strat = workers_used > 1U
+        ? SULFUR_MATH_STRATEGY_NATIVE_MULTI : SULFUR_MATH_STRATEGY_NATIVE_SINGLE;
+    sulfur_math_observe_strategy(context, strat_key, actual_strat, native_elapsed, false);
+    sulfur_math_record_native_ex(context, SULFUR_MATH_CLASS_NBODY, fp64, total_work_ops,
+                                 xfer * steps, native_elapsed, workers_used,
+                                 workers_used > 1U ? "native-multi-nbody" : "native-single-nbody",
+                                 reason, exclusion);
     return SULFUR_STATUS_SUCCESS;
 }
 

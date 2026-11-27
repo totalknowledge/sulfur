@@ -296,6 +296,105 @@ static sulfur_status dct_execute_resident(sulfur_math_context *context, bool fp6
     return SULFUR_STATUS_SUCCESS;
 }
 
+typedef struct dct_native_ctx {
+    const void *in;
+    void *out;
+    const double *mat_f64;
+    const float *mat_f32;
+    uint32_t width;
+    uint32_t blocks_x;
+    uint32_t block_size;
+    bool fp64;
+} dct_native_ctx;
+
+static void dct_native_slice(void *user, uint64_t begin, uint64_t end, uint32_t worker_idx)
+{
+    (void)worker_idx;
+    const dct_native_ctx *c = user;
+    const uint32_t n = c->block_size;
+    const uint32_t width = c->width;
+    const uint32_t blocks_x = c->blocks_x;
+    if (c->fp64) {
+        const double *src = c->in;
+        double *dst = c->out;
+        const double *mat = c->mat_f64;
+        double tile[1024];
+        double temp[1024];
+        for (uint64_t by = begin; by < end; ++by) {
+            const uint32_t base_y = (uint32_t)by * n;
+            for (uint32_t bx = 0U; bx < blocks_x; ++bx) {
+                const uint32_t base_x = bx * n;
+                for (uint32_t r = 0U; r < n; ++r) {
+                    const size_t srow = (size_t)(base_y + r) * (size_t)width + (size_t)base_x;
+                    for (uint32_t col = 0U; col < n; ++col) {
+                        tile[r * n + col] = src[srow + col];
+                    }
+                }
+                for (uint32_t r = 0U; r < n; ++r) {
+                    const double *trow = &tile[r * n];
+                    double *drow = &temp[r * n];
+                    for (uint32_t u = 0U; u < n; ++u) {
+                        double acc = 0.0;
+                        for (uint32_t col = 0U; col < n; ++col) {
+                            acc += trow[col] * mat[col * n + u];
+                        }
+                        drow[u] = acc;
+                    }
+                }
+                for (uint32_t v = 0U; v < n; ++v) {
+                    double *orow = &dst[(size_t)(base_y + v) * (size_t)width + (size_t)base_x];
+                    for (uint32_t u = 0U; u < n; ++u) {
+                        double acc = 0.0;
+                        for (uint32_t r = 0U; r < n; ++r) {
+                            acc += mat[r * n + v] * temp[r * n + u];
+                        }
+                        orow[u] = acc;
+                    }
+                }
+            }
+        }
+    } else {
+        const float *src = c->in;
+        float *dst = c->out;
+        const float *mat = c->mat_f32;
+        float tile[1024];
+        float temp[1024];
+        for (uint64_t by = begin; by < end; ++by) {
+            const uint32_t base_y = (uint32_t)by * n;
+            for (uint32_t bx = 0U; bx < blocks_x; ++bx) {
+                const uint32_t base_x = bx * n;
+                for (uint32_t r = 0U; r < n; ++r) {
+                    const size_t srow = (size_t)(base_y + r) * (size_t)width + (size_t)base_x;
+                    for (uint32_t col = 0U; col < n; ++col) {
+                        tile[r * n + col] = src[srow + col];
+                    }
+                }
+                for (uint32_t r = 0U; r < n; ++r) {
+                    const float *trow = &tile[r * n];
+                    float *drow = &temp[r * n];
+                    for (uint32_t u = 0U; u < n; ++u) {
+                        float acc = 0.0f;
+                        for (uint32_t col = 0U; col < n; ++col) {
+                            acc += trow[col] * mat[col * n + u];
+                        }
+                        drow[u] = acc;
+                    }
+                }
+                for (uint32_t v = 0U; v < n; ++v) {
+                    float *orow = &dst[(size_t)(base_y + v) * (size_t)width + (size_t)base_x];
+                    for (uint32_t u = 0U; u < n; ++u) {
+                        float acc = 0.0f;
+                        for (uint32_t r = 0U; r < n; ++r) {
+                            acc += mat[r * n + v] * temp[r * n + u];
+                        }
+                        orow[u] = acc;
+                    }
+                }
+            }
+        }
+    }
+}
+
 static sulfur_status dct2d_block_run(sulfur_math_context *context, bool fp64,
                                      const void *in, void *out,
                                      uint32_t width, uint32_t height,
@@ -338,8 +437,16 @@ static sulfur_status dct2d_block_run(sulfur_math_context *context, bool fp64,
     const double work_ops = 2.0 * (double)pixels * (2.0 * (double)block_size);
     const uint64_t transfer_bytes = image_bytes * 2U + mat_bytes;
 
-    if (sulfur_math_should_schedule(context, SULFUR_MATH_CLASS_DCT, fp64,
-                                    work_ops, transfer_bytes)) {
+    const uint64_t strat_key = sulfur_math_workload_key(
+        SULFUR_MATH_CLASS_DCT, (uint32_t)direction, fp64 ? SULFUR_MATH_F64 : SULFUR_MATH_F32,
+        pixels, block_size);
+    char reason[128] = {0};
+    const sulfur_math_strategy strat = sulfur_math_choose_strategy(
+        context, strat_key, work_ops, transfer_bytes, blocks_y >= 2U, true,
+        reason, sizeof(reason));
+    const char *excl = NULL;
+
+    if (strat == SULFUR_MATH_STRATEGY_SCHEDULED) {
         const sulfur_compute_binding_desc descs[3] = {
             {.binding = 0U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_READ},
             {.binding = 1U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_READ},
@@ -385,6 +492,11 @@ static sulfur_status dct2d_block_run(sulfur_math_context *context, bool fp64,
                         sulfur_math_variant_observe_ex(
                             context, variant_key, 0U,
                             rec > 0.0 ? rec : context->last_diagnostics.elapsed_seconds, cold);
+                        sulfur_math_observe_strategy(
+                            context, strat_key, SULFUR_MATH_STRATEGY_SCHEDULED,
+                            rec > 0.0 ? rec : context->last_diagnostics.elapsed_seconds, cold);
+                        snprintf(context->last_diagnostics.selection_reason,
+                                 sizeof(context->last_diagnostics.selection_reason), "%s", reason);
                         return SULFUR_STATUS_SUCCESS;
                     }
                     if (st != SULFUR_STATUS_UNSUPPORTED) {
@@ -421,12 +533,21 @@ static sulfur_status dct2d_block_run(sulfur_math_context *context, bool fp64,
                         const double rec = context->last_diagnostics.upload_seconds +
                                            context->last_diagnostics.compute_host_seconds +
                                            context->last_diagnostics.readback_seconds;
-                        sulfur_math_variant_observe(
+                        const bool was_cold = context->last_diagnostics.buffer_allocations > 0U ||
+                                              context->last_diagnostics.initialization_seconds > 0.005 ||
+                                              context->last_diagnostics.partitions >
+                                                  context->last_diagnostics.participating_devices;
+                        sulfur_math_variant_observe_ex(
                             context, variant_key, 1U,
-                            rec > 0.0 ? rec : context->last_diagnostics.elapsed_seconds);
+                            rec > 0.0 ? rec : context->last_diagnostics.elapsed_seconds, was_cold);
+                        sulfur_math_observe_strategy(
+                            context, strat_key, SULFUR_MATH_STRATEGY_SCHEDULED,
+                            rec > 0.0 ? rec : context->last_diagnostics.elapsed_seconds, was_cold);
                         snprintf(context->last_diagnostics.variant,
                                  sizeof(context->last_diagnostics.variant),
                                  "partitioned-dct");
+                        snprintf(context->last_diagnostics.selection_reason,
+                                 sizeof(context->last_diagnostics.selection_reason), "%s", reason);
                         return SULFUR_STATUS_SUCCESS;
                     }
                     if (sched != SULFUR_STATUS_UNSUPPORTED) {
@@ -436,89 +557,30 @@ static sulfur_status dct2d_block_run(sulfur_math_context *context, bool fp64,
                 }
             }
         }
+        sulfur_math_mark_strategy_unavailable(context, strat_key, SULFUR_MATH_STRATEGY_SCHEDULED);
+        excl = "scheduled DCT execution unsupported";
     }
 
     const double started = sulfur_math_now();
-    const uint32_t n = block_size;
-    if (fp64) {
-        const double *src = in;
-        double *dst = out;
-        double tile[1024];
-        double temp[1024];
-        for (uint32_t by = 0U; by < blocks_y; ++by) {
-            const uint32_t base_y = by * n;
-            for (uint32_t bx = 0U; bx < blocks_x; ++bx) {
-                const uint32_t base_x = bx * n;
-                for (uint32_t r = 0U; r < n; ++r) {
-                    const size_t srow = (size_t)(base_y + r) * (size_t)width + (size_t)base_x;
-                    for (uint32_t c = 0U; c < n; ++c) {
-                        tile[r * n + c] = src[srow + c];
-                    }
-                }
-                for (uint32_t r = 0U; r < n; ++r) {
-                    const double *trow = &tile[r * n];
-                    double *drow = &temp[r * n];
-                    for (uint32_t u = 0U; u < n; ++u) {
-                        double acc = 0.0;
-                        for (uint32_t c = 0U; c < n; ++c) {
-                            acc += trow[c] * mat_f64[c * n + u];
-                        }
-                        drow[u] = acc;
-                    }
-                }
-                for (uint32_t v = 0U; v < n; ++v) {
-                    double *orow = &dst[(size_t)(base_y + v) * (size_t)width + (size_t)base_x];
-                    for (uint32_t u = 0U; u < n; ++u) {
-                        double acc = 0.0;
-                        for (uint32_t r = 0U; r < n; ++r) {
-                            acc += mat_f64[r * n + v] * temp[r * n + u];
-                        }
-                        orow[u] = acc;
-                    }
-                }
-            }
-        }
+    dct_native_ctx nctx = {
+        .in = in, .out = out, .mat_f64 = mat_f64, .mat_f32 = mat_f32,
+        .width = width, .blocks_x = blocks_x, .block_size = block_size, .fp64 = fp64,
+    };
+    uint32_t workers = 1U;
+    if (strat == SULFUR_MATH_STRATEGY_NATIVE_MULTI ||
+        (strat == SULFUR_MATH_STRATEGY_SCHEDULED && blocks_y >= 2U)) {
+        workers = sulfur_native_pool_parallel_for(
+            sulfur_math_get_native_pool(context), blocks_y, 1U, dct_native_slice, &nctx);
     } else {
-        const float *src = in;
-        float *dst = out;
-        float tile[1024];
-        float temp[1024];
-        for (uint32_t by = 0U; by < blocks_y; ++by) {
-            const uint32_t base_y = by * n;
-            for (uint32_t bx = 0U; bx < blocks_x; ++bx) {
-                const uint32_t base_x = bx * n;
-                for (uint32_t r = 0U; r < n; ++r) {
-                    const size_t srow = (size_t)(base_y + r) * (size_t)width + (size_t)base_x;
-                    for (uint32_t c = 0U; c < n; ++c) {
-                        tile[r * n + c] = src[srow + c];
-                    }
-                }
-                for (uint32_t r = 0U; r < n; ++r) {
-                    const float *trow = &tile[r * n];
-                    float *drow = &temp[r * n];
-                    for (uint32_t u = 0U; u < n; ++u) {
-                        float acc = 0.0f;
-                        for (uint32_t c = 0U; c < n; ++c) {
-                            acc += trow[c] * mat_f32[c * n + u];
-                        }
-                        drow[u] = acc;
-                    }
-                }
-                for (uint32_t v = 0U; v < n; ++v) {
-                    float *orow = &dst[(size_t)(base_y + v) * (size_t)width + (size_t)base_x];
-                    for (uint32_t u = 0U; u < n; ++u) {
-                        float acc = 0.0f;
-                        for (uint32_t r = 0U; r < n; ++r) {
-                            acc += mat_f32[r * n + v] * temp[r * n + u];
-                        }
-                        orow[u] = acc;
-                    }
-                }
-            }
-        }
+        dct_native_slice(&nctx, 0U, blocks_y, 0U);
     }
-    sulfur_math_record_native(context, SULFUR_MATH_CLASS_DCT, fp64, work_ops,
-                              transfer_bytes, sulfur_math_now() - started);
+    const double elapsed = sulfur_math_now() - started;
+    const sulfur_math_strategy actual = workers > 1U ? SULFUR_MATH_STRATEGY_NATIVE_MULTI
+                                                     : SULFUR_MATH_STRATEGY_NATIVE_SINGLE;
+    sulfur_math_observe_strategy(context, strat_key, actual, elapsed, false);
+    sulfur_math_record_native_ex(context, SULFUR_MATH_CLASS_DCT, fp64, work_ops,
+                                 transfer_bytes, elapsed, workers,
+                                 workers > 1U ? "native-multi" : "native-single", reason, excl);
     return SULFUR_STATUS_SUCCESS;
 }
 

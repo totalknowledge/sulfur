@@ -594,6 +594,25 @@ static void hist_run_native(const hist_params *hp, const void *values, uint64_t 
     }
 }
 
+typedef struct hist_native_parallel_ctx {
+    const hist_params *hp;
+    const void *values;
+    uint64_t elem_size;
+    uint64_t *worker_bins;
+} hist_native_parallel_ctx;
+
+static void hist_native_parallel_slice(void *user, uint64_t begin, uint64_t end,
+                                       uint32_t worker_idx)
+{
+    const hist_native_parallel_ctx *c = user;
+    if (begin >= end) {
+        return;
+    }
+    uint64_t *dst = c->worker_bins + (size_t)worker_idx * (size_t)c->hp->bin_count;
+    hist_run_native(c->hp, (const char *)c->values + (size_t)(begin * c->elem_size),
+                    end - begin, dst);
+}
+
 static sulfur_status histogram_run(sulfur_math_context *context, const hist_params *hp,
                                    const void *values, uint64_t count, uint64_t *bins_out)
 {
@@ -622,10 +641,16 @@ static sulfur_status histogram_run(sulfur_math_context *context, const hist_para
     const double operation_started = sulfur_math_now();
     const double work_ops = (double)count * 8.0;
     const uint64_t xfer_bytes = input_bytes + bins_bytes;
+    const uint64_t strat_key = sulfur_math_workload_key(
+        SULFUR_MATH_CLASS_HISTOGRAM, 0U, hp->type, count, hp->bin_count);
+    char reason[128] = {0};
+    const bool allow_mt = count >= 32768U && hp->bin_count <= 65536U;
+    const sulfur_math_strategy strat = sulfur_math_choose_strategy(
+        context, strat_key, work_ops, xfer_bytes, allow_mt, hp->gpu_scale_valid,
+        reason, sizeof(reason));
+    const char *excl = hp->gpu_scale_valid ? NULL : "histogram range requires native precision";
 
-    if (hp->gpu_scale_valid &&
-        sulfur_math_should_schedule(context, SULFUR_MATH_CLASS_HISTOGRAM, needs_fp64,
-                                    work_ops, xfer_bytes)) {
+    if (hp->gpu_scale_valid && strat == SULFUR_MATH_STRATEGY_SCHEDULED) {
         const sulfur_compute_binding_desc descs[2] = {
             {.binding = 0U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_READ},
             {.binding = 1U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_WRITE},
@@ -678,8 +703,20 @@ static sulfur_status histogram_run(sulfur_math_context *context, const hist_para
                     context, SULFUR_MATH_CLASS_HISTOGRAM, needs_fp64,
                     work_ops, xfer_bytes, &workload);
                 if (sched == SULFUR_STATUS_SUCCESS) {
+                    const bool was_cold = context->last_diagnostics.buffer_allocations > 0U ||
+                                          context->last_diagnostics.initialization_seconds > 0.005 ||
+                                          context->last_diagnostics.partitions >
+                                              context->last_diagnostics.participating_devices;
+                    const double rec = context->last_diagnostics.upload_seconds +
+                                       context->last_diagnostics.compute_host_seconds +
+                                       context->last_diagnostics.readback_seconds;
+                    sulfur_math_observe_strategy(
+                        context, strat_key, SULFUR_MATH_STRATEGY_SCHEDULED,
+                        rec > 0.0 ? rec : context->last_diagnostics.elapsed_seconds, was_cold);
                     snprintf(context->last_diagnostics.variant,
                              sizeof(context->last_diagnostics.variant), "privatized-histogram");
+                    snprintf(context->last_diagnostics.selection_reason,
+                             sizeof(context->last_diagnostics.selection_reason), "%s", reason);
                     return SULFUR_STATUS_SUCCESS;
                 }
                 if (sched != SULFUR_STATUS_UNSUPPORTED) {
@@ -688,17 +725,62 @@ static sulfur_status histogram_run(sulfur_math_context *context, const hist_para
             } else {
                 const sulfur_status st = hist_execute_large_bins(
                     context, program, hp, values, count, elem_size, bins_out, operation_started);
-                if (st == SULFUR_STATUS_SUCCESS || st != SULFUR_STATUS_UNSUPPORTED) {
+                if (st == SULFUR_STATUS_SUCCESS) {
+                    const bool was_cold = context->last_diagnostics.buffer_allocations > 0U ||
+                                          context->last_diagnostics.initialization_seconds > 0.005;
+                    const double rec = context->last_diagnostics.upload_seconds +
+                                       context->last_diagnostics.compute_host_seconds +
+                                       context->last_diagnostics.readback_seconds;
+                    sulfur_math_observe_strategy(
+                        context, strat_key, SULFUR_MATH_STRATEGY_SCHEDULED,
+                        rec > 0.0 ? rec : context->last_diagnostics.elapsed_seconds, was_cold);
+                    snprintf(context->last_diagnostics.selection_reason,
+                             sizeof(context->last_diagnostics.selection_reason), "%s", reason);
+                    return SULFUR_STATUS_SUCCESS;
+                }
+                if (st != SULFUR_STATUS_UNSUPPORTED) {
                     return st;
                 }
             }
         }
+        sulfur_math_mark_strategy_unavailable(context, strat_key, SULFUR_MATH_STRATEGY_SCHEDULED);
+        excl = "scheduled histogram execution unsupported";
     }
 
     const double started = sulfur_math_now();
-    hist_run_native(hp, values, count, bins_out);
-    sulfur_math_record_native(context, SULFUR_MATH_CLASS_HISTOGRAM, needs_fp64,
-                              work_ops, xfer_bytes, sulfur_math_now() - started);
+    uint32_t workers = 1U;
+    if (allow_mt && (strat == SULFUR_MATH_STRATEGY_NATIVE_MULTI ||
+                     strat == SULFUR_MATH_STRATEGY_SCHEDULED)) {
+        sulfur_native_pool *pool = sulfur_math_get_native_pool(context);
+        const uint32_t max_w = sulfur_native_pool_size(pool);
+        uint64_t *worker_bins = max_w > 1U
+            ? calloc((size_t)max_w * (size_t)hp->bin_count, sizeof(uint64_t))
+            : NULL;
+        if (worker_bins != NULL) {
+            hist_native_parallel_ctx pctx = {hp, values, elem_size, worker_bins};
+            workers = sulfur_native_pool_parallel_for(
+                pool, count, 16384U, hist_native_parallel_slice, &pctx);
+            memset(bins_out, 0, (size_t)bins_bytes);
+            for (uint32_t w = 0U; w < workers; ++w) {
+                const uint64_t *wb = worker_bins + (size_t)w * (size_t)hp->bin_count;
+                for (uint32_t b = 0U; b < hp->bin_count; ++b) {
+                    bins_out[b] += wb[b];
+                }
+            }
+            free(worker_bins);
+        } else {
+            hist_run_native(hp, values, count, bins_out);
+        }
+    } else {
+        hist_run_native(hp, values, count, bins_out);
+    }
+    const double elapsed = sulfur_math_now() - started;
+    const sulfur_math_strategy actual = workers > 1U ? SULFUR_MATH_STRATEGY_NATIVE_MULTI
+                                                     : SULFUR_MATH_STRATEGY_NATIVE_SINGLE;
+    sulfur_math_observe_strategy(context, strat_key, actual, elapsed, false);
+    sulfur_math_record_native_ex(context, SULFUR_MATH_CLASS_HISTOGRAM, needs_fp64,
+                                 work_ops, xfer_bytes, elapsed, workers,
+                                 workers > 1U ? "native-multi" : "native-single", reason, excl);
     return SULFUR_STATUS_SUCCESS;
 }
 

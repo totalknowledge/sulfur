@@ -4,6 +4,7 @@
 #include "scheduler/scheduler_internal.h"
 
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -108,6 +109,8 @@ void sulfur_math_context_destroy(sulfur_math_context *context)
         }
     }
     sulfur_ray_query_cache_destroy(context);
+    sulfur_native_pool_destroy(context->native_pool);
+    context->native_pool = NULL;
     sulfur_scheduler_destroy(context->scheduler);
     context->scheduler = NULL;
     for (size_t i = 0U; i < SULFUR_MATH_PROG_COUNT; ++i) {
@@ -169,6 +172,9 @@ bool sulfur_math_should_schedule(sulfur_math_context *context,
     }
     if (profile->scheduled_samples == 0U) {
         return est_native >= 0.0010 && est_scheduled < est_native * 1.15;
+    }
+    if (profile->scheduled_cold_only) {
+        return true;
     }
     if (work_ops >= profile->max_scheduled_work_ops * 2.0 && est_native >= 0.0010) {
         return true;
@@ -333,15 +339,19 @@ sulfur_status sulfur_math_execute_scheduled(sulfur_math_context *context,
     if (work_ops > 0.0 && result.elapsed_seconds > 0.0) {
         const size_t precision = fp64 ? 1U : 0U;
         sulfur_math_class_profile *profile = &context->profiles[op_class][precision];
+        const bool was_cold = stage.buffer_allocations > 0U ||
+                              result.initialization_seconds > 0.005 ||
+                              result.partitions > result.participating_devices;
         const double comp_time = compute_device > 0.0 ? compute_device : compute_host;
         const double fixed_obs = fmax(0.0002, compute_host - comp_time);
         const double op_rate = comp_time / work_ops;
         const double byte_rate = transfer_bytes > 0U
             ? (upload + readback) / (double)transfer_bytes : 0.0;
-        if (profile->scheduled_samples == 0U) {
+        if (profile->scheduled_samples == 0U || (profile->scheduled_cold_only && !was_cold)) {
             profile->scheduled_fixed_seconds = fmin(fixed_obs, 0.002);
             profile->scheduled_seconds_per_op = op_rate;
             profile->scheduled_seconds_per_byte = byte_rate;
+            profile->scheduled_cold_only = was_cold;
         } else {
             const double alpha = profile->scheduled_samples < 4U ? 0.40 : 0.15;
             profile->scheduled_fixed_seconds = (1.0 - alpha) * profile->scheduled_fixed_seconds +
@@ -350,6 +360,9 @@ sulfur_status sulfur_math_execute_scheduled(sulfur_math_context *context,
                                                 alpha * op_rate;
             profile->scheduled_seconds_per_byte =
                 (1.0 - alpha) * profile->scheduled_seconds_per_byte + alpha * byte_rate;
+            if (!was_cold) {
+                profile->scheduled_cold_only = false;
+            }
         }
         if (work_ops > profile->max_scheduled_work_ops) {
             profile->max_scheduled_work_ops = work_ops;
@@ -360,21 +373,50 @@ sulfur_status sulfur_math_execute_scheduled(sulfur_math_context *context,
     return SULFUR_STATUS_SUCCESS;
 }
 
-void sulfur_math_record_native(sulfur_math_context *context,
-                               sulfur_math_op_class op_class,
-                               bool fp64,
-                               double work_ops,
-                               uint64_t transfer_bytes,
-                               double elapsed_seconds)
+void sulfur_math_record_native_ex(sulfur_math_context *context,
+                                  sulfur_math_op_class op_class,
+                                  bool fp64,
+                                  double work_ops,
+                                  uint64_t transfer_bytes,
+                                  double elapsed_seconds,
+                                  uint32_t native_workers,
+                                  const char *variant,
+                                  const char *selection_reason,
+                                  const char *exclusion_reason)
 {
     if (context == NULL) {
         return;
     }
     (void)transfer_bytes;
+    char saved_exclusion[128] = {0};
+    if (exclusion_reason != NULL && exclusion_reason[0] != '\0') {
+        snprintf(saved_exclusion, sizeof(saved_exclusion), "%s", exclusion_reason);
+    } else if (context->last_diagnostics.exclusion_reason[0] != '\0') {
+        snprintf(saved_exclusion, sizeof(saved_exclusion), "%s",
+                 context->last_diagnostics.exclusion_reason);
+    }
     context->last_diagnostics = (sulfur_math_diagnostics){
         .path = SULFUR_MATH_EXECUTION_NATIVE,
         .elapsed_seconds = elapsed_seconds,
+        .native_workers = native_workers > 0U ? native_workers : 1U,
     };
+    snprintf(context->last_diagnostics.variant, sizeof(context->last_diagnostics.variant), "%s",
+             (variant != NULL && variant[0] != '\0')
+                 ? variant
+                 : (native_workers > 1U ? "native-multi" : "native-single"));
+    if (selection_reason != NULL && selection_reason[0] != '\0') {
+        snprintf(context->last_diagnostics.selection_reason,
+                 sizeof(context->last_diagnostics.selection_reason), "%s", selection_reason);
+    } else {
+        snprintf(context->last_diagnostics.selection_reason,
+                 sizeof(context->last_diagnostics.selection_reason), "%s",
+                 native_workers > 1U ? "selected native multithreaded execution"
+                                     : "selected native single-threaded execution");
+    }
+    if (saved_exclusion[0] != '\0') {
+        snprintf(context->last_diagnostics.exclusion_reason,
+                 sizeof(context->last_diagnostics.exclusion_reason), "%s", saved_exclusion);
+    }
     if (work_ops > 0.0 && elapsed_seconds > 0.0) {
         const size_t precision = fp64 ? 1U : 0U;
         sulfur_math_class_profile *profile = &context->profiles[op_class][precision];
@@ -388,6 +430,122 @@ void sulfur_math_record_native(sulfur_math_context *context,
         }
         ++profile->native_samples;
     }
+}
+
+void sulfur_math_record_native(sulfur_math_context *context,
+                               sulfur_math_op_class op_class,
+                               bool fp64,
+                               double work_ops,
+                               uint64_t transfer_bytes,
+                               double elapsed_seconds)
+{
+    sulfur_math_record_native_ex(context, op_class, fp64, work_ops, transfer_bytes,
+                                 elapsed_seconds, 1U, "native-single", NULL, NULL);
+}
+
+struct sulfur_native_pool *sulfur_math_get_native_pool(sulfur_math_context *context)
+{
+    if (context == NULL) {
+        return NULL;
+    }
+    if (context->native_pool == NULL) {
+        context->native_pool = sulfur_native_pool_create(0U);
+    }
+    return context->native_pool;
+}
+
+static uint64_t math_log2_bucket(uint64_t v)
+{
+    uint64_t b = 0U;
+    while (v > 1U) {
+        v >>= 1U;
+        ++b;
+    }
+    return b;
+}
+
+uint64_t sulfur_math_workload_key(sulfur_math_op_class op_class,
+                                  uint32_t sub_op,
+                                  sulfur_math_type type,
+                                  uint64_t elements,
+                                  uint64_t aux_dim)
+{
+    const uint64_t eb = math_log2_bucket(elements);
+    const uint64_t ab = math_log2_bucket(aux_dim);
+    uint64_t k = 0x5354524154ULL; /* "STRAT" namespace distinct from module variant keys */
+    k = (k * 1099511628211ULL) ^ (uint64_t)op_class;
+    k = (k * 1099511628211ULL) ^ (uint64_t)sub_op;
+    k = (k * 1099511628211ULL) ^ (uint64_t)type;
+    k = (k * 1099511628211ULL) ^ eb;
+    k = (k * 1099511628211ULL) ^ ab;
+    return k | (1ULL << 63U);
+}
+
+sulfur_math_strategy sulfur_math_choose_strategy(sulfur_math_context *context,
+                                                 uint64_t key,
+                                                 double work_ops,
+                                                 uint64_t transfer_bytes,
+                                                 bool allow_native_multi,
+                                                 bool allow_scheduled,
+                                                 char *reason_out,
+                                                 size_t reason_size)
+{
+    if (context == NULL) {
+        if (reason_out != NULL && reason_size > 0U) {
+            snprintf(reason_out, reason_size, "null context: native single-threaded");
+        }
+        return SULFUR_MATH_STRATEGY_NATIVE_SINGLE;
+    }
+    if (work_ops < 16384.0 && transfer_bytes < 65536U) {
+        if (reason_out != NULL && reason_size > 0U) {
+            snprintf(reason_out, reason_size, "trivial workload: avoided thread/device overhead");
+        }
+        return SULFUR_MATH_STRATEGY_NATIVE_SINGLE;
+    }
+    uint32_t cands[3];
+    uint32_t count = 0U;
+    const bool include_single = (!allow_native_multi && !allow_scheduled) ||
+                                (work_ops < 4.0e6 && transfer_bytes < 512ULL * 1024ULL);
+    if (allow_native_multi) {
+        cands[count++] = (uint32_t)SULFUR_MATH_STRATEGY_NATIVE_MULTI;
+    }
+    if (allow_scheduled && !context->scheduler_unavailable) {
+        cands[count++] = (uint32_t)SULFUR_MATH_STRATEGY_SCHEDULED;
+    }
+    if (include_single || count == 0U) {
+        cands[count++] = (uint32_t)SULFUR_MATH_STRATEGY_NATIVE_SINGLE;
+    }
+    const sulfur_math_strategy chosen =
+        (sulfur_math_strategy)sulfur_math_variant_choose(context, key, cands, count);
+    if (reason_out != NULL && reason_size > 0U) {
+        const char *label = chosen == SULFUR_MATH_STRATEGY_SCHEDULED ? "scheduled"
+                          : chosen == SULFUR_MATH_STRATEGY_NATIVE_MULTI ? "native-multi"
+                          : "native-single";
+        uint32_t winner = 0U;
+        if (sulfur_math_variant_has_winner(context, key, &winner) &&
+            winner == (uint32_t)chosen) {
+            snprintf(reason_out, reason_size, "measured fastest strategy: %s", label);
+        } else {
+            snprintf(reason_out, reason_size, "bounded exploration: evaluating %s", label);
+        }
+    }
+    return chosen;
+}
+
+void sulfur_math_observe_strategy(sulfur_math_context *context,
+                                  uint64_t key,
+                                  sulfur_math_strategy strategy,
+                                  double recurring_seconds,
+                                  bool was_cold)
+{
+    sulfur_math_variant_observe_ex(context, key, (uint32_t)strategy, recurring_seconds, was_cold);
+}
+
+void sulfur_math_mark_strategy_unavailable(sulfur_math_context *context,
+                                           uint64_t key,
+                                           sulfur_math_strategy strategy)
+{
+    sulfur_math_variant_mark_unavailable(context, key, (uint32_t)strategy);
 }
 
 void sulfur_math_evict_idle(sulfur_math_context *context, size_t device_index)

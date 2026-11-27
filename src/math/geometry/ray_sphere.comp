@@ -3,18 +3,16 @@
 #if FP64
 #extension GL_ARB_gpu_shader_fp64 : require
 #define SCALAR double
-#define VEC4 dvec4
+#define VEC3 dvec3
 #else
 #define SCALAR float
-#define VEC4 vec4
+#define VEC3 vec3
 #endif
 
 layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
-struct Ray { VEC4 origin; VEC4 direction; };
-struct Sphere { VEC4 center_radius; };
 struct Hit { SCALAR t; uint count; uint sphere; };
-layout(std430, set = 0, binding = 0) readonly buffer RayBuf { Ray rays[]; };
-layout(std430, set = 0, binding = 1) readonly buffer SphereBuf { Sphere spheres[]; };
+layout(std430, set = 0, binding = 0) readonly buffer RayBuf { SCALAR rays[]; };
+layout(std430, set = 0, binding = 1) readonly buffer SphereBuf { SCALAR spheres[]; };
 layout(std430, set = 0, binding = 2) writeonly buffer HitBuf { Hit hits[]; };
 layout(push_constant) uniform Params { uint ray_count; uint sphere_count; } params;
 
@@ -24,25 +22,29 @@ void main()
     if (i >= params.ray_count) {
         return;
     }
-    const VEC4 origin = rays[i].origin;
-    const VEC4 direction = rays[i].direction;
-    const SCALAR a = dot(direction.xyz, direction.xyz);
+    const uint rb = i * 6u;
+    const VEC3 origin = VEC3(rays[rb + 0u], rays[rb + 1u], rays[rb + 2u]);
+    const VEC3 direction = VEC3(rays[rb + 3u], rays[rb + 4u], rays[rb + 5u]);
+    const SCALAR a = dot(direction, direction);
     SCALAR closest = SCALAR(3.402823466e38);
 #if FP64
     closest = SCALAR(1.7976931348623157e308);
 #endif
     uint count = 0u;
     uint closest_sphere = 0xffffffffu;
-    if (a > SCALAR(0.0) && !any(isnan(origin.xyz)) && !any(isinf(origin.xyz)) &&
-        !any(isnan(direction.xyz)) && !any(isinf(direction.xyz))) {
+    if (a > SCALAR(0.0) && !any(isnan(origin)) && !any(isinf(origin)) &&
+        !any(isnan(direction)) && !any(isinf(direction))) {
         for (uint s = 0u; s < params.sphere_count; ++s) {
-            const VEC4 sphere = spheres[s].center_radius;
-            if (!(sphere.w > SCALAR(0.0)) || any(isnan(sphere)) || any(isinf(sphere))) {
+            const uint sb = s * 4u;
+            const VEC3 center = VEC3(spheres[sb + 0u], spheres[sb + 1u], spheres[sb + 2u]);
+            const SCALAR radius = spheres[sb + 3u];
+            if (!(radius > SCALAR(0.0)) || isnan(radius) || isinf(radius) ||
+                any(isnan(center)) || any(isinf(center))) {
                 continue;
             }
-            const VEC4 delta = origin - sphere;
-            const SCALAR half_b = dot(delta.xyz, direction.xyz);
-            const SCALAR c = dot(delta.xyz, delta.xyz) - sphere.w * sphere.w;
+            const VEC3 delta = origin - center;
+            const SCALAR half_b = dot(delta, direction);
+            const SCALAR c = dot(delta, delta) - radius * radius;
             const SCALAR discriminant = half_b * half_b - a * c;
             if (discriminant < SCALAR(0.0)) {
                 continue;

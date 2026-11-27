@@ -709,6 +709,112 @@ static sulfur_status kmeans_execute_resident(sulfur_math_context *context,
     return status;
 }
 
+typedef struct kmeans_mt_args {
+    bool fp64;
+    const void *points;
+    const void *centroids;
+    uint32_t *assign_buf;
+    uint32_t dims;
+    uint32_t k;
+    uint32_t iter;
+    uint64_t cent_elems;
+    double *worker_sums;
+    uint64_t *worker_counts;
+    double worker_inertia[64];
+    uint64_t worker_changed[64];
+} kmeans_mt_args;
+
+static void kmeans_mt_assign_fn(void *raw, uint64_t start, uint64_t end, uint32_t worker_index)
+{
+    kmeans_mt_args *a = raw;
+    double *sums = a->worker_sums + (size_t)((uint64_t)worker_index * a->cent_elems);
+    uint64_t *counts = a->worker_counts + (size_t)((uint64_t)worker_index * (uint64_t)a->k);
+    memset(sums, 0, (size_t)a->cent_elems * sizeof(double));
+    memset(counts, 0, (size_t)a->k * sizeof(uint64_t));
+    double iter_inertia = 0.0;
+    uint64_t changed = 0U;
+    const uint32_t dims = a->dims;
+    const uint32_t k = a->k;
+    const uint32_t iter = a->iter;
+    uint32_t *assign_buf = a->assign_buf;
+
+    if (a->fp64) {
+        const double *pts = a->points;
+        const double *cents = a->centroids;
+        for (uint64_t i = start; i < end; ++i) {
+            const double *p = pts + (size_t)(i * (uint64_t)dims);
+            uint32_t best_c = 0U;
+            double best_dist = 0.0;
+            for (uint32_t d = 0U; d < dims; ++d) {
+                const double diff = p[d] - cents[d];
+                best_dist += diff * diff;
+            }
+            for (uint32_t c = 1U; c < k; ++c) {
+                const double *cc = cents + (size_t)((uint64_t)c * (uint64_t)dims);
+                double dist = 0.0;
+                for (uint32_t d = 0U; d < dims; ++d) {
+                    const double diff = p[d] - cc[d];
+                    dist += diff * diff;
+                }
+                if (dist < best_dist) {
+                    best_dist = dist;
+                    best_c = c;
+                }
+            }
+            if (assign_buf != NULL) {
+                if (iter > 0U && assign_buf[i] != best_c) {
+                    ++changed;
+                }
+                assign_buf[i] = best_c;
+            }
+            iter_inertia += best_dist;
+            counts[best_c] += 1U;
+            double *sc = sums + (size_t)((uint64_t)best_c * (uint64_t)dims);
+            for (uint32_t d = 0U; d < dims; ++d) {
+                sc[d] += p[d];
+            }
+        }
+    } else {
+        const float *pts = a->points;
+        const float *cents = a->centroids;
+        for (uint64_t i = start; i < end; ++i) {
+            const float *p = pts + (size_t)(i * (uint64_t)dims);
+            uint32_t best_c = 0U;
+            float best_dist = 0.0f;
+            for (uint32_t d = 0U; d < dims; ++d) {
+                const float diff = p[d] - cents[d];
+                best_dist += diff * diff;
+            }
+            for (uint32_t c = 1U; c < k; ++c) {
+                const float *cc = cents + (size_t)((uint64_t)c * (uint64_t)dims);
+                float dist = 0.0f;
+                for (uint32_t d = 0U; d < dims; ++d) {
+                    const float diff = p[d] - cc[d];
+                    dist += diff * diff;
+                }
+                if (dist < best_dist) {
+                    best_dist = dist;
+                    best_c = c;
+                }
+            }
+            if (assign_buf != NULL) {
+                if (iter > 0U && assign_buf[i] != best_c) {
+                    ++changed;
+                }
+                assign_buf[i] = best_c;
+            }
+            iter_inertia += (double)best_dist;
+            counts[best_c] += 1U;
+            double *sc = sums + (size_t)((uint64_t)best_c * (uint64_t)dims);
+            for (uint32_t d = 0U; d < dims; ++d) {
+                sc[d] += (double)p[d];
+            }
+        }
+    }
+    a->worker_inertia[worker_index] = iter_inertia;
+    a->worker_changed[worker_index] = changed;
+}
+
 static sulfur_status kmeans_run(sulfur_math_context *context, bool fp64, const void *points,
                                 uint64_t point_count, uint32_t dims, uint32_t k,
                                 uint32_t max_iterations, double tolerance,
@@ -750,10 +856,21 @@ static sulfur_status kmeans_run(sulfur_math_context *context, bool fp64, const v
                             (double)max_iterations * 3.0;
     const uint64_t xfer_bytes = point_bytes + cent_bytes * 2U +
                                 (assignments != NULL ? assign_bytes : 0U);
+    const uint64_t strat_key = sulfur_math_workload_key(
+        SULFUR_MATH_CLASS_KMEANS, 0U, fp64 ? SULFUR_MATH_F64 : SULFUR_MATH_F32,
+        point_count, ((uint64_t)k << 16U) ^ dims);
+    const bool allow_multi = point_count >= 512U && work_ops >= 2.0e5 &&
+                             cent_elems <= (16ULL * 1024ULL * 1024ULL) / (64U * sizeof(double));
+    const bool allow_sched = context != NULL && !context->scheduler_unavailable &&
+                             point_count <= UINT32_MAX && point_elems <= UINT32_MAX &&
+                             cent_elems <= UINT32_MAX;
+    char reason[128] = {0};
+    sulfur_math_strategy strat = sulfur_math_choose_strategy(
+        context, strat_key, work_ops, xfer_bytes, allow_multi, allow_sched,
+        reason, sizeof(reason));
+    const char *exclusion = "";
 
-    if (point_count <= UINT32_MAX && point_elems <= UINT32_MAX && cent_elems <= UINT32_MAX &&
-        sulfur_math_should_schedule(context, SULFUR_MATH_CLASS_KMEANS, fp64,
-                                    work_ops, xfer_bytes)) {
+    if (strat == SULFUR_MATH_STRATEGY_SCHEDULED && allow_sched) {
         const sulfur_compute_binding_desc descs[7] = {
             {.binding = 0U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_READ},
             {.binding = 1U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_READ_WRITE},
@@ -783,15 +900,39 @@ static sulfur_status kmeans_run(sulfur_math_context *context, bool fp64, const v
             const sulfur_status st = kmeans_execute_resident(
                 context, program, fp64, points, point_count, dims, k, max_iterations,
                 tolerance, centroids, assignments, result_out, operation_started);
-            if (st == SULFUR_STATUS_SUCCESS || st != SULFUR_STATUS_UNSUPPORTED) {
+            if (st == SULFUR_STATUS_SUCCESS) {
+                const double rec = context->last_diagnostics.upload_seconds +
+                                   context->last_diagnostics.compute_host_seconds +
+                                   context->last_diagnostics.readback_seconds;
+                const bool cold = context->last_diagnostics.buffer_allocations > 0U ||
+                                  context->last_diagnostics.initialization_seconds > 0.0005;
+                sulfur_math_observe_strategy(
+                    context, strat_key, SULFUR_MATH_STRATEGY_SCHEDULED,
+                    rec > 0.0 ? rec : context->last_diagnostics.elapsed_seconds, cold);
+                snprintf(context->last_diagnostics.selection_reason,
+                         sizeof(context->last_diagnostics.selection_reason), "%s", reason);
+                return st;
+            }
+            if (st != SULFUR_STATUS_UNSUPPORTED) {
                 return st;
             }
         }
+        sulfur_math_mark_strategy_unavailable(context, strat_key, SULFUR_MATH_STRATEGY_SCHEDULED);
+        exclusion = "scheduled-kmeans-unsupported";
+        strat = allow_multi ? SULFUR_MATH_STRATEGY_NATIVE_MULTI
+                            : SULFUR_MATH_STRATEGY_NATIVE_SINGLE;
     }
 
     const double started = sulfur_math_now();
+    sulfur_native_pool *pool = (strat == SULFUR_MATH_STRATEGY_NATIVE_MULTI && allow_multi)
+        ? sulfur_math_get_native_pool(context) : NULL;
+    const uint32_t pool_sz = pool != NULL ? sulfur_native_pool_size(pool) : 1U;
+    const bool use_mt = pool != NULL && pool_sz > 1U;
+
     double *sums = malloc((size_t)cent_elems * sizeof(double));
     uint64_t *counts = malloc((size_t)k * sizeof(uint64_t));
+    double *worker_sums = use_mt ? malloc((size_t)(pool_sz * cent_elems) * sizeof(double)) : NULL;
+    uint64_t *worker_counts = use_mt ? malloc((size_t)((uint64_t)pool_sz * (uint64_t)k) * sizeof(uint64_t)) : NULL;
     uint32_t *owned_assign = NULL;
     uint32_t *assign_buf = assignments;
     if (assign_buf == NULL && max_iterations > 1U) {
@@ -799,9 +940,12 @@ static sulfur_status kmeans_run(sulfur_math_context *context, bool fp64, const v
         assign_buf = owned_assign;
     }
     if (sums == NULL || counts == NULL ||
+        (use_mt && (worker_sums == NULL || worker_counts == NULL)) ||
         (assignments == NULL && max_iterations > 1U && owned_assign == NULL)) {
         free(sums);
         free(counts);
+        free(worker_sums);
+        free(worker_counts);
         free(owned_assign);
         return SULFUR_STATUS_ALLOCATION_FAILED;
     }
@@ -809,6 +953,7 @@ static sulfur_status kmeans_run(sulfur_math_context *context, bool fp64, const v
     uint32_t iterations_run = 0U;
     double inertia = 0.0;
     bool converged = false;
+    uint32_t workers_used = 1U;
 
     for (uint32_t iter = 0U; iter < max_iterations; ++iter) {
         memset(sums, 0, (size_t)cent_elems * sizeof(double));
@@ -816,7 +961,34 @@ static sulfur_status kmeans_run(sulfur_math_context *context, bool fp64, const v
         double iter_inertia = 0.0;
         uint64_t changed = 0U;
 
-        if (fp64) {
+        if (use_mt) {
+            kmeans_mt_args args = {
+                .fp64 = fp64,
+                .points = points,
+                .centroids = centroids,
+                .assign_buf = assign_buf,
+                .dims = dims,
+                .k = k,
+                .iter = iter,
+                .cent_elems = cent_elems,
+                .worker_sums = worker_sums,
+                .worker_counts = worker_counts,
+            };
+            workers_used = sulfur_native_pool_parallel_for(
+                pool, point_count, 256U, kmeans_mt_assign_fn, &args);
+            for (uint32_t w = 0U; w < workers_used; ++w) {
+                iter_inertia += args.worker_inertia[w];
+                changed += args.worker_changed[w];
+                const double *ws = worker_sums + (size_t)((uint64_t)w * cent_elems);
+                const uint64_t *wc = worker_counts + (size_t)((uint64_t)w * (uint64_t)k);
+                for (uint64_t j = 0U; j < cent_elems; ++j) {
+                    sums[j] += ws[j];
+                }
+                for (uint32_t c = 0U; c < k; ++c) {
+                    counts[c] += wc[c];
+                }
+            }
+        } else if (fp64) {
             const double *pts = points;
             const double *cents = centroids;
             for (uint64_t i = 0U; i < point_count; ++i) {
@@ -928,6 +1100,8 @@ static sulfur_status kmeans_run(sulfur_math_context *context, bool fp64, const v
 
     free(sums);
     free(counts);
+    free(worker_sums);
+    free(worker_counts);
     free(owned_assign);
 
     if (result_out != NULL) {
@@ -935,10 +1109,17 @@ static sulfur_status kmeans_run(sulfur_math_context *context, bool fp64, const v
         result_out->inertia = inertia;
         result_out->converged = converged;
     }
+    const double native_elapsed = sulfur_math_now() - started;
     const double actual_ops = (double)point_count * (double)k * (double)dims *
                               (double)iterations_run * 3.0;
-    sulfur_math_record_native(context, SULFUR_MATH_CLASS_KMEANS, fp64,
-                              actual_ops, xfer_bytes, sulfur_math_now() - started);
+    const sulfur_math_strategy actual_strat = workers_used > 1U
+        ? SULFUR_MATH_STRATEGY_NATIVE_MULTI : SULFUR_MATH_STRATEGY_NATIVE_SINGLE;
+    sulfur_math_observe_strategy(context, strat_key, actual_strat, native_elapsed, false);
+    sulfur_math_record_native_ex(context, SULFUR_MATH_CLASS_KMEANS, fp64,
+                                 actual_ops, xfer_bytes, native_elapsed, workers_used,
+                                 workers_used > 1U ? "native-multi-kmeans"
+                                                   : "native-single-kmeans",
+                                 reason, exclusion);
     return SULFUR_STATUS_SUCCESS;
 }
 

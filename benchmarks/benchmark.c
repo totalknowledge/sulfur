@@ -1057,9 +1057,38 @@ static void print_benchmark_report(const bench_descriptor *desc,
         putchar('\n');
         if (r->has_sulfur_diag) {
             const sulfur_math_diagnostics *d = &r->sulfur_diag;
-            printf("                  sulfur-math: path=%s discovered=%zu eligible=%zu participating=%zu stages=%llu partitions=%llu subs=%llu disp=%llu barriers=%llu resident=%s variant=%s",
+            uint32_t sched_reps = 0U;
+            uint32_t multi_reps = 0U;
+            uint32_t single_reps = 0U;
+            uint32_t variant_switches = 0U;
+            uint32_t max_native_workers = d->native_workers;
+            const char *prev_var = NULL;
+            for (uint32_t si = 0U; si < r->sample_count; ++si) {
+                if (!r->samples[si].has_sulfur_diag) {
+                    continue;
+                }
+                const sulfur_math_diagnostics *sd = &r->samples[si].sulfur_diag;
+                if (sd->path == SULFUR_MATH_EXECUTION_SCHEDULED) {
+                    ++sched_reps;
+                } else if (sd->native_workers > 1U) {
+                    ++multi_reps;
+                } else {
+                    ++single_reps;
+                }
+                if (sd->native_workers > max_native_workers) {
+                    max_native_workers = sd->native_workers;
+                }
+                if (prev_var != NULL && strcmp(prev_var, sd->variant) != 0) {
+                    ++variant_switches;
+                }
+                prev_var = sd->variant;
+            }
+            const uint32_t total_diag_reps = sched_reps + multi_reps + single_reps;
+            printf("                  sulfur-math: path=%s reps=%u(sched=%u,mt=%u,st=%u,sw=%u) discovered=%zu eligible=%zu participating=%zu nworkers=%u stages=%llu partitions=%llu subs=%llu disp=%llu barriers=%llu resident=%s variant=%s",
                    d->path == SULFUR_MATH_EXECUTION_SCHEDULED ? "scheduled" : "native",
+                   total_diag_reps, sched_reps, multi_reps, single_reps, variant_switches,
                    d->discovered_devices, d->eligible_devices, d->participating_devices,
+                   max_native_workers,
                    (unsigned long long)d->scheduled_stages,
                    (unsigned long long)d->partitions,
                    (unsigned long long)d->queue_submissions,
@@ -1067,6 +1096,12 @@ static void print_benchmark_report(const bench_descriptor *desc,
                    (unsigned long long)d->memory_barriers,
                    d->device_resident ? "yes" : "no",
                    d->variant[0] != '\0' ? d->variant : "default");
+            if (d->preparation_seconds > 0.0) {
+                printf(" prep=%.2fms", d->preparation_seconds * 1000.0);
+            }
+            if (d->selection_reason[0] != '\0') {
+                printf(" reason=\"%s\"", d->selection_reason);
+            }
             if (d->exclusion_reason[0] != '\0') {
                 printf(" excl=\"%s\"", d->exclusion_reason);
             }
@@ -1259,6 +1294,65 @@ static bool write_json_report(const char *path, const bench_config *cfg,
                         r->verify.passed ? r->stats.primary_throughput : 0.0);
                 fprintf(fp, "          \"secondary_throughput\": %.6f,\n",
                         r->verify.passed ? r->stats.secondary_throughput : 0.0);
+                if (r->has_sulfur_diag) {
+                    const sulfur_math_diagnostics *d = &r->sulfur_diag;
+                    uint32_t sched_reps = 0U;
+                    uint32_t multi_reps = 0U;
+                    uint32_t single_reps = 0U;
+                    uint32_t variant_switches = 0U;
+                    uint32_t max_native_workers = d->native_workers;
+                    const char *prev_var = NULL;
+                    for (uint32_t si = 0U; si < r->sample_count; ++si) {
+                        if (!r->samples[si].has_sulfur_diag) {
+                            continue;
+                        }
+                        const sulfur_math_diagnostics *sd = &r->samples[si].sulfur_diag;
+                        if (sd->path == SULFUR_MATH_EXECUTION_SCHEDULED) {
+                            ++sched_reps;
+                        } else if (sd->native_workers > 1U) {
+                            ++multi_reps;
+                        } else {
+                            ++single_reps;
+                        }
+                        if (sd->native_workers > max_native_workers) {
+                            max_native_workers = sd->native_workers;
+                        }
+                        if (prev_var != NULL && strcmp(prev_var, sd->variant) != 0) {
+                            ++variant_switches;
+                        }
+                        prev_var = sd->variant;
+                    }
+                    fputs("          \"execution_path\": ", fp);
+                    json_escape(fp, d->path == SULFUR_MATH_EXECUTION_SCHEDULED ? "scheduled" : "native");
+                    fputs(",\n", fp);
+                    fprintf(fp, "          \"scheduled_reps\": %u,\n", sched_reps);
+                    fprintf(fp, "          \"native_multi_reps\": %u,\n", multi_reps);
+                    fprintf(fp, "          \"native_single_reps\": %u,\n", single_reps);
+                    fprintf(fp, "          \"variant_switches\": %u,\n", variant_switches);
+                    fprintf(fp, "          \"native_workers\": %u,\n", max_native_workers);
+                    fprintf(fp, "          \"preparation_ms\": %.6f,\n", d->preparation_seconds * 1000.0);
+                    fputs("          \"selection_reason\": ", fp);
+                    if (d->selection_reason[0] != '\0') {
+                        json_escape(fp, d->selection_reason);
+                    } else {
+                        fputs("null", fp);
+                    }
+                    fputs(",\n", fp);
+                    fputs("          \"variant\": ", fp);
+                    if (d->variant[0] != '\0') {
+                        json_escape(fp, d->variant);
+                    } else {
+                        fputs("null", fp);
+                    }
+                    fputs(",\n", fp);
+                    fputs("          \"exclusion_reason\": ", fp);
+                    if (d->exclusion_reason[0] != '\0') {
+                        json_escape(fp, d->exclusion_reason);
+                    } else {
+                        fputs("null", fp);
+                    }
+                    fputs(",\n", fp);
+                }
                 if (r->has_sulfur_diag &&
                     r->sulfur_diag.path == SULFUR_MATH_EXECUTION_SCHEDULED) {
                     const sulfur_math_diagnostics *d = &r->sulfur_diag;
@@ -1288,20 +1382,6 @@ static bool write_json_report(const char *path, const bench_config *cfg,
                             (unsigned long long)d->cross_device_bytes);
                     fprintf(fp, "          \"device_resident\": %s,\n",
                             d->device_resident ? "true" : "false");
-                    fputs("          \"variant\": ", fp);
-                    if (d->variant[0] != '\0') {
-                        json_escape(fp, d->variant);
-                    } else {
-                        fputs("null", fp);
-                    }
-                    fputs(",\n", fp);
-                    fputs("          \"exclusion_reason\": ", fp);
-                    if (d->exclusion_reason[0] != '\0') {
-                        json_escape(fp, d->exclusion_reason);
-                    } else {
-                        fputs("null", fp);
-                    }
-                    fputs(",\n", fp);
                     fprintf(fp, "          \"buffer_allocations\": %llu,\n",
                             (unsigned long long)d->buffer_allocations);
                     fprintf(fp, "          \"buffer_reuses\": %llu,\n",

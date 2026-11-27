@@ -1,7 +1,9 @@
 #include "sulfur/math/ode.h"
 #include "math/math_internal.h"
+#include "scheduler/scheduler_internal.h"
 
 #include <math.h>
+#include <stdio.h>
 #include <string.h>
 
 #include "src/math/ode/runge_kutta_fp32.inc"
@@ -165,6 +167,90 @@ static bool params_valid(sulfur_ode_system system, const double p[4])
     }
 }
 
+typedef struct rk4_mt_args {
+    bool fp64;
+    sulfur_ode_system system;
+    const void *initial;
+    void *out;
+    double p[4];
+    double dt;
+    uint32_t steps;
+} rk4_mt_args;
+
+static void rk4_native_range(const rk4_mt_args *a, uint64_t start, uint64_t end)
+{
+    if (a->fp64) {
+        const sulfur_ode_stated *src = a->initial;
+        sulfur_ode_stated *dst = a->out;
+        const sulfur_ode_paramsd pd = {{a->p[0], a->p[1], a->p[2], a->p[3]}};
+        const double half_dt = a->dt * 0.5;
+        const double sixth_dt = a->dt / 6.0;
+        for (uint64_t i = start; i < end; ++i) {
+            sulfur_ode_stated y = src[i];
+            for (uint32_t s = 0U; s < a->steps; ++s) {
+                const sulfur_ode_stated k1 = ode_rhs_f64(a->system, y, &pd);
+                const sulfur_ode_stated y2 = {{
+                    y.y[0] + half_dt * k1.y[0], y.y[1] + half_dt * k1.y[1],
+                    y.y[2] + half_dt * k1.y[2], y.y[3] + half_dt * k1.y[3],
+                }};
+                const sulfur_ode_stated k2 = ode_rhs_f64(a->system, y2, &pd);
+                const sulfur_ode_stated y3 = {{
+                    y.y[0] + half_dt * k2.y[0], y.y[1] + half_dt * k2.y[1],
+                    y.y[2] + half_dt * k2.y[2], y.y[3] + half_dt * k2.y[3],
+                }};
+                const sulfur_ode_stated k3 = ode_rhs_f64(a->system, y3, &pd);
+                const sulfur_ode_stated y4 = {{
+                    y.y[0] + a->dt * k3.y[0], y.y[1] + a->dt * k3.y[1],
+                    y.y[2] + a->dt * k3.y[2], y.y[3] + a->dt * k3.y[3],
+                }};
+                const sulfur_ode_stated k4 = ode_rhs_f64(a->system, y4, &pd);
+                for (uint32_t c = 0U; c < 4U; ++c) {
+                    y.y[c] += sixth_dt * (k1.y[c] + 2.0 * k2.y[c] + 2.0 * k3.y[c] + k4.y[c]);
+                }
+            }
+            dst[i] = y;
+        }
+    } else {
+        const sulfur_ode_statef *src = a->initial;
+        sulfur_ode_statef *dst = a->out;
+        const sulfur_ode_paramsf pf = {{(float)a->p[0], (float)a->p[1], (float)a->p[2], (float)a->p[3]}};
+        const float dtf = (float)a->dt;
+        const float half_dt = dtf * 0.5f;
+        const float sixth_dt = dtf / 6.0f;
+        for (uint64_t i = start; i < end; ++i) {
+            sulfur_ode_statef y = src[i];
+            for (uint32_t s = 0U; s < a->steps; ++s) {
+                const sulfur_ode_statef k1 = ode_rhs_f32(a->system, y, &pf);
+                const sulfur_ode_statef y2 = {{
+                    y.y[0] + half_dt * k1.y[0], y.y[1] + half_dt * k1.y[1],
+                    y.y[2] + half_dt * k1.y[2], y.y[3] + half_dt * k1.y[3],
+                }};
+                const sulfur_ode_statef k2 = ode_rhs_f32(a->system, y2, &pf);
+                const sulfur_ode_statef y3 = {{
+                    y.y[0] + half_dt * k2.y[0], y.y[1] + half_dt * k2.y[1],
+                    y.y[2] + half_dt * k2.y[2], y.y[3] + half_dt * k2.y[3],
+                }};
+                const sulfur_ode_statef k3 = ode_rhs_f32(a->system, y3, &pf);
+                const sulfur_ode_statef y4 = {{
+                    y.y[0] + dtf * k3.y[0], y.y[1] + dtf * k3.y[1],
+                    y.y[2] + dtf * k3.y[2], y.y[3] + dtf * k3.y[3],
+                }};
+                const sulfur_ode_statef k4 = ode_rhs_f32(a->system, y4, &pf);
+                for (uint32_t c = 0U; c < 4U; ++c) {
+                    y.y[c] += sixth_dt * (k1.y[c] + 2.0f * k2.y[c] + 2.0f * k3.y[c] + k4.y[c]);
+                }
+            }
+            dst[i] = y;
+        }
+    }
+}
+
+static void rk4_mt_fn(void *raw, uint64_t start, uint64_t end, uint32_t worker_index)
+{
+    (void)worker_index;
+    rk4_native_range((const rk4_mt_args *)raw, start, end);
+}
+
 static sulfur_status rk4_run(sulfur_math_context *context, bool fp64,
                              sulfur_ode_system system,
                              const void *initial, const double p[4],
@@ -199,10 +285,18 @@ static sulfur_status rk4_run(sulfur_math_context *context, bool fp64,
     }
 
     const double work_ops = (double)trajectory_count * (double)steps * 48.0;
+    const uint64_t strat_key = sulfur_math_workload_key(
+        SULFUR_MATH_CLASS_ODE, (uint32_t)system, fp64 ? SULFUR_MATH_F64 : SULFUR_MATH_F32,
+        trajectory_count, steps);
+    const bool allow_multi = trajectory_count >= 128U && work_ops >= 2.0e5;
+    const bool allow_sched = context != NULL && !context->scheduler_unavailable;
+    char reason[128] = {0};
+    sulfur_math_strategy strat = sulfur_math_choose_strategy(
+        context, strat_key, work_ops, transfer_bytes, allow_multi, allow_sched,
+        reason, sizeof(reason));
+    const char *exclusion = "";
 
-    if (context != NULL &&
-        sulfur_math_should_schedule(context, SULFUR_MATH_CLASS_ODE, fp64,
-                                    work_ops, transfer_bytes)) {
+    if (strat == SULFUR_MATH_STRATEGY_SCHEDULED && allow_sched) {
         const sulfur_compute_binding_desc bindings[2] = {
             {.binding = 0U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_READ},
             {.binding = 1U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_WRITE},
@@ -251,81 +345,58 @@ static sulfur_status rk4_run(sulfur_math_context *context, bool fp64,
                                                    fp64, work_ops, transfer_bytes, &workload);
             sulfur_math_end_operation(context, started);
             if (status == SULFUR_STATUS_SUCCESS) {
+                snprintf(context->last_diagnostics.selection_reason,
+                         sizeof(context->last_diagnostics.selection_reason), "%s", reason);
+                const double rec = context->last_diagnostics.upload_seconds +
+                                   context->last_diagnostics.compute_host_seconds +
+                                   context->last_diagnostics.readback_seconds;
+                const bool cold = context->last_diagnostics.initialization_seconds > 0.0005 ||
+                                  context->last_diagnostics.buffer_allocations > 0U ||
+                                  context->last_diagnostics.participating_devices > 1U;
+                sulfur_math_observe_strategy(
+                    context, strat_key, SULFUR_MATH_STRATEGY_SCHEDULED,
+                    rec > 0.0 ? rec : context->last_diagnostics.elapsed_seconds, cold);
                 return status;
             }
             if (status != SULFUR_STATUS_UNSUPPORTED) {
                 return status;
             }
         }
+        sulfur_math_mark_strategy_unavailable(context, strat_key, SULFUR_MATH_STRATEGY_SCHEDULED);
+        exclusion = "scheduled-rk4-unsupported";
+        strat = allow_multi ? SULFUR_MATH_STRATEGY_NATIVE_MULTI
+                            : SULFUR_MATH_STRATEGY_NATIVE_SINGLE;
     }
 
     const double native_started = sulfur_math_now();
-    if (fp64) {
-        const sulfur_ode_stated *src = initial;
-        sulfur_ode_stated *dst = out;
-        const sulfur_ode_paramsd pd = {{p[0], p[1], p[2], p[3]}};
-        const double half_dt = dt * 0.5;
-        const double sixth_dt = dt / 6.0;
-        for (uint64_t i = 0U; i < trajectory_count; ++i) {
-            sulfur_ode_stated y = src[i];
-            for (uint32_t s = 0U; s < steps; ++s) {
-                const sulfur_ode_stated k1 = ode_rhs_f64(system, y, &pd);
-                const sulfur_ode_stated y2 = {{
-                    y.y[0] + half_dt * k1.y[0], y.y[1] + half_dt * k1.y[1],
-                    y.y[2] + half_dt * k1.y[2], y.y[3] + half_dt * k1.y[3],
-                }};
-                const sulfur_ode_stated k2 = ode_rhs_f64(system, y2, &pd);
-                const sulfur_ode_stated y3 = {{
-                    y.y[0] + half_dt * k2.y[0], y.y[1] + half_dt * k2.y[1],
-                    y.y[2] + half_dt * k2.y[2], y.y[3] + half_dt * k2.y[3],
-                }};
-                const sulfur_ode_stated k3 = ode_rhs_f64(system, y3, &pd);
-                const sulfur_ode_stated y4 = {{
-                    y.y[0] + dt * k3.y[0], y.y[1] + dt * k3.y[1],
-                    y.y[2] + dt * k3.y[2], y.y[3] + dt * k3.y[3],
-                }};
-                const sulfur_ode_stated k4 = ode_rhs_f64(system, y4, &pd);
-                for (uint32_t c = 0U; c < 4U; ++c) {
-                    y.y[c] += sixth_dt * (k1.y[c] + 2.0 * k2.y[c] + 2.0 * k3.y[c] + k4.y[c]);
-                }
-            }
-            dst[i] = y;
-        }
-    } else {
-        const sulfur_ode_statef *src = initial;
-        sulfur_ode_statef *dst = out;
-        const sulfur_ode_paramsf pf = {{(float)p[0], (float)p[1], (float)p[2], (float)p[3]}};
-        const float dtf = (float)dt;
-        const float half_dt = dtf * 0.5f;
-        const float sixth_dt = dtf / 6.0f;
-        for (uint64_t i = 0U; i < trajectory_count; ++i) {
-            sulfur_ode_statef y = src[i];
-            for (uint32_t s = 0U; s < steps; ++s) {
-                const sulfur_ode_statef k1 = ode_rhs_f32(system, y, &pf);
-                const sulfur_ode_statef y2 = {{
-                    y.y[0] + half_dt * k1.y[0], y.y[1] + half_dt * k1.y[1],
-                    y.y[2] + half_dt * k1.y[2], y.y[3] + half_dt * k1.y[3],
-                }};
-                const sulfur_ode_statef k2 = ode_rhs_f32(system, y2, &pf);
-                const sulfur_ode_statef y3 = {{
-                    y.y[0] + half_dt * k2.y[0], y.y[1] + half_dt * k2.y[1],
-                    y.y[2] + half_dt * k2.y[2], y.y[3] + half_dt * k2.y[3],
-                }};
-                const sulfur_ode_statef k3 = ode_rhs_f32(system, y3, &pf);
-                const sulfur_ode_statef y4 = {{
-                    y.y[0] + dtf * k3.y[0], y.y[1] + dtf * k3.y[1],
-                    y.y[2] + dtf * k3.y[2], y.y[3] + dtf * k3.y[3],
-                }};
-                const sulfur_ode_statef k4 = ode_rhs_f32(system, y4, &pf);
-                for (uint32_t c = 0U; c < 4U; ++c) {
-                    y.y[c] += sixth_dt * (k1.y[c] + 2.0f * k2.y[c] + 2.0f * k3.y[c] + k4.y[c]);
-                }
-            }
-            dst[i] = y;
+    rk4_mt_args args = {
+        .fp64 = fp64,
+        .system = system,
+        .initial = initial,
+        .out = out,
+        .p = {p[0], p[1], p[2], p[3]},
+        .dt = dt,
+        .steps = steps,
+    };
+    uint32_t workers_used = 1U;
+    if (strat == SULFUR_MATH_STRATEGY_NATIVE_MULTI && allow_multi) {
+        sulfur_native_pool *pool = sulfur_math_get_native_pool(context);
+        if (pool != NULL && sulfur_native_pool_size(pool) > 1U) {
+            workers_used = sulfur_native_pool_parallel_for(
+                pool, trajectory_count, 64U, rk4_mt_fn, &args);
         }
     }
-    sulfur_math_record_native(context, SULFUR_MATH_CLASS_ODE, fp64,
-                              work_ops, transfer_bytes, sulfur_math_now() - native_started);
+    if (workers_used <= 1U) {
+        rk4_native_range(&args, 0U, trajectory_count);
+    }
+    const double native_elapsed = sulfur_math_now() - native_started;
+    const sulfur_math_strategy actual_strat = workers_used > 1U
+        ? SULFUR_MATH_STRATEGY_NATIVE_MULTI : SULFUR_MATH_STRATEGY_NATIVE_SINGLE;
+    sulfur_math_observe_strategy(context, strat_key, actual_strat, native_elapsed, false);
+    sulfur_math_record_native_ex(context, SULFUR_MATH_CLASS_ODE, fp64,
+                                 work_ops, transfer_bytes, native_elapsed, workers_used,
+                                 workers_used > 1U ? "native-multi-rk4" : "native-single-rk4",
+                                 reason, exclusion);
     return SULFUR_STATUS_SUCCESS;
 }
 

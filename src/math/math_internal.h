@@ -138,10 +138,17 @@ typedef struct sulfur_math_class_profile {
     double scheduled_seconds_per_byte;
     double max_scheduled_work_ops;
     uint64_t scheduled_samples;
+    bool scheduled_cold_only;
 } sulfur_math_class_profile;
 
-#define SULFUR_MATH_VARIANT_SLOTS 64U
+#define SULFUR_MATH_VARIANT_SLOTS 256U
 #define SULFUR_MATH_VARIANT_CANDIDATES 8U
+
+typedef enum sulfur_math_strategy {
+    SULFUR_MATH_STRATEGY_NATIVE_SINGLE = 0U,
+    SULFUR_MATH_STRATEGY_NATIVE_MULTI = 1U,
+    SULFUR_MATH_STRATEGY_SCHEDULED = 2U,
+} sulfur_math_strategy;
 
 typedef struct sulfur_math_variant_candidate {
     uint32_t id;
@@ -159,9 +166,11 @@ typedef struct sulfur_math_variant_entry {
 } sulfur_math_variant_entry;
 
 struct sulfur_ray_query_state;
+struct sulfur_native_pool;
 
 struct sulfur_math_context {
     sulfur_scheduler *scheduler;
+    struct sulfur_native_pool *native_pool;
     bool scheduler_unavailable;
     sulfur_compute_program *programs[SULFUR_MATH_PROG_COUNT];
     sulfur_device *sort_device;
@@ -215,6 +224,38 @@ void sulfur_math_record_native(sulfur_math_context *context,
                                double work_ops,
                                uint64_t transfer_bytes,
                                double elapsed_seconds);
+void sulfur_math_record_native_ex(sulfur_math_context *context,
+                                  sulfur_math_op_class op_class,
+                                  bool fp64,
+                                  double work_ops,
+                                  uint64_t transfer_bytes,
+                                  double elapsed_seconds,
+                                  uint32_t native_workers,
+                                  const char *variant,
+                                  const char *selection_reason,
+                                  const char *exclusion_reason);
+struct sulfur_native_pool *sulfur_math_get_native_pool(sulfur_math_context *context);
+uint64_t sulfur_math_workload_key(sulfur_math_op_class op_class,
+                                  uint32_t sub_op,
+                                  sulfur_math_type type,
+                                  uint64_t elements,
+                                  uint64_t aux_dim);
+sulfur_math_strategy sulfur_math_choose_strategy(sulfur_math_context *context,
+                                                 uint64_t key,
+                                                 double work_ops,
+                                                 uint64_t transfer_bytes,
+                                                 bool allow_native_multi,
+                                                 bool allow_scheduled,
+                                                 char *reason_out,
+                                                 size_t reason_size);
+void sulfur_math_observe_strategy(sulfur_math_context *context,
+                                  uint64_t key,
+                                  sulfur_math_strategy strategy,
+                                  double recurring_seconds,
+                                  bool was_cold);
+void sulfur_math_mark_strategy_unavailable(sulfur_math_context *context,
+                                           uint64_t key,
+                                           sulfur_math_strategy strategy);
 sulfur_status sulfur_sort_device_radix(sulfur_math_context *context, void *values,
                                        uint64_t count, bool wide, bool is_float,
                                        uint32_t radix_bits);

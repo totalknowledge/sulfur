@@ -1,7 +1,9 @@
 #include "sulfur/math/hash.h"
 #include "math/math_internal.h"
+#include "scheduler/scheduler_internal.h"
 
 #include <limits.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -215,6 +217,32 @@ sulfur_status sulfur_sha256_single(const void *data, uint64_t length,
     return SULFUR_STATUS_SUCCESS;
 }
 
+typedef struct sha256_native_ctx {
+    const uint8_t *buffer;
+    const uint64_t *offsets;
+    const uint64_t *lengths;
+    uint64_t fixed_length;
+    sulfur_sha256_digest *digests_out;
+    bool variable;
+} sha256_native_ctx;
+
+static void sha256_native_slice(void *user, uint64_t begin, uint64_t end, uint32_t worker_idx)
+{
+    (void)worker_idx;
+    const sha256_native_ctx *c = user;
+    if (c->variable) {
+        for (uint64_t i = begin; i < end; ++i) {
+            const uint8_t *msg = c->lengths[i] > 0U ? (c->buffer + (size_t)c->offsets[i]) : NULL;
+            sha256_compute_native(msg, c->lengths[i], &c->digests_out[i]);
+        }
+    } else {
+        for (uint64_t i = begin; i < end; ++i) {
+            sha256_compute_native(c->buffer + (size_t)(i * c->fixed_length),
+                                  c->fixed_length, &c->digests_out[i]);
+        }
+    }
+}
+
 sulfur_status sulfur_sha256_batch_fixed(sulfur_math_context *context,
                                         const void *messages,
                                         uint64_t message_count,
@@ -261,9 +289,15 @@ sulfur_status sulfur_sha256_batch_fixed(sulfur_math_context *context,
     }
 
     const double op_started = sulfur_math_now();
+    const uint64_t strat_key = sulfur_math_workload_key(
+        SULFUR_MATH_CLASS_HASH, 0U, SULFUR_MATH_U32, message_count, message_length);
+    char reason[128] = {0};
+    const sulfur_math_strategy strat = sulfur_math_choose_strategy(
+        context, strat_key, work_ops, transfer_bytes, message_count >= 256U,
+        message_length <= UINT32_MAX - 8U, reason, sizeof(reason));
+    const char *excl = NULL;
     if (context != NULL && message_length <= UINT32_MAX - 8U &&
-        sulfur_math_should_schedule(context, SULFUR_MATH_CLASS_HASH, false,
-                                    work_ops, transfer_bytes)) {
+        strat == SULFUR_MATH_STRATEGY_SCHEDULED) {
         sulfur_compute_program *program = NULL;
         sulfur_status status = sha256_get_program(context, &program);
         if (status == SULFUR_STATUS_SUCCESS) {
@@ -318,6 +352,18 @@ sulfur_status sulfur_sha256_batch_fixed(sulfur_math_context *context,
                 free(padded);
                 if (status == SULFUR_STATUS_SUCCESS) {
                     sulfur_math_end_operation(context, op_started);
+                    const bool was_cold = context->last_diagnostics.buffer_allocations > 0U ||
+                                          context->last_diagnostics.initialization_seconds > 0.005 ||
+                                          context->last_diagnostics.partitions >
+                                              context->last_diagnostics.participating_devices;
+                    const double rec = context->last_diagnostics.upload_seconds +
+                                       context->last_diagnostics.compute_host_seconds +
+                                       context->last_diagnostics.readback_seconds;
+                    sulfur_math_observe_strategy(
+                        context, strat_key, SULFUR_MATH_STRATEGY_SCHEDULED,
+                        rec > 0.0 ? rec : context->last_diagnostics.elapsed_seconds, was_cold);
+                    snprintf(context->last_diagnostics.selection_reason,
+                             sizeof(context->last_diagnostics.selection_reason), "%s", reason);
                     return SULFUR_STATUS_SUCCESS;
                 }
                 sulfur_math_end_operation(context, op_started);
@@ -328,15 +374,32 @@ sulfur_status sulfur_sha256_batch_fixed(sulfur_math_context *context,
                 free(padded);
             }
         }
+        sulfur_math_mark_strategy_unavailable(context, strat_key, SULFUR_MATH_STRATEGY_SCHEDULED);
+        excl = "scheduled SHA-256 execution unsupported";
     }
 
     const double native_started = sulfur_math_now();
-    const uint8_t *src = messages;
-    for (uint64_t i = 0U; i < message_count; ++i) {
-        sha256_compute_native(src + (size_t)(i * message_length), message_length, &digests_out[i]);
+    sha256_native_ctx nctx = {
+        .buffer = messages,
+        .fixed_length = message_length,
+        .digests_out = digests_out,
+        .variable = false,
+    };
+    uint32_t workers = 1U;
+    if (strat == SULFUR_MATH_STRATEGY_NATIVE_MULTI ||
+        (strat == SULFUR_MATH_STRATEGY_SCHEDULED && message_count >= 256U)) {
+        workers = sulfur_native_pool_parallel_for(
+            sulfur_math_get_native_pool(context), message_count, 128U, sha256_native_slice, &nctx);
+    } else {
+        sha256_native_slice(&nctx, 0U, message_count, 0U);
     }
-    sulfur_math_record_native(context, SULFUR_MATH_CLASS_HASH, false,
-                              work_ops, transfer_bytes, sulfur_math_now() - native_started);
+    const double elapsed = sulfur_math_now() - native_started;
+    const sulfur_math_strategy actual = workers > 1U ? SULFUR_MATH_STRATEGY_NATIVE_MULTI
+                                                     : SULFUR_MATH_STRATEGY_NATIVE_SINGLE;
+    sulfur_math_observe_strategy(context, strat_key, actual, elapsed, false);
+    sulfur_math_record_native_ex(context, SULFUR_MATH_CLASS_HASH, false, work_ops,
+                                 transfer_bytes, elapsed, workers,
+                                 workers > 1U ? "native-multi" : "native-single", reason, excl);
     return SULFUR_STATUS_SUCCESS;
 }
 
@@ -389,10 +452,16 @@ sulfur_status sulfur_sha256_batch_variable(sulfur_math_context *context,
     const uint64_t transfer_bytes = buffer_bytes + message_count * sizeof(sha256_meta_entry) +
                                     total_out_bytes;
     const double op_started = sulfur_math_now();
+    const uint64_t strat_key = sulfur_math_workload_key(
+        SULFUR_MATH_CLASS_HASH, 1U, SULFUR_MATH_U32, message_count, total_blocks);
+    char reason[128] = {0};
+    const sulfur_math_strategy strat = sulfur_math_choose_strategy(
+        context, strat_key, work_ops, transfer_bytes, message_count >= 256U,
+        max_len <= UINT32_MAX - 8U, reason, sizeof(reason));
+    const char *excl = NULL;
 
     if (context != NULL && max_len <= UINT32_MAX - 8U &&
-        sulfur_math_should_schedule(context, SULFUR_MATH_CLASS_HASH, false,
-                                    work_ops, transfer_bytes)) {
+        strat == SULFUR_MATH_STRATEGY_SCHEDULED) {
         sulfur_compute_program *program = NULL;
         sulfur_status status = sha256_get_program(context, &program);
         if (status == SULFUR_STATUS_SUCCESS) {
@@ -448,6 +517,18 @@ sulfur_status sulfur_sha256_batch_variable(sulfur_math_context *context,
                 free(padded_buf);
                 if (status == SULFUR_STATUS_SUCCESS) {
                     sulfur_math_end_operation(context, op_started);
+                    const bool was_cold = context->last_diagnostics.buffer_allocations > 0U ||
+                                          context->last_diagnostics.initialization_seconds > 0.005 ||
+                                          context->last_diagnostics.partitions >
+                                              context->last_diagnostics.participating_devices;
+                    const double rec = context->last_diagnostics.upload_seconds +
+                                       context->last_diagnostics.compute_host_seconds +
+                                       context->last_diagnostics.readback_seconds;
+                    sulfur_math_observe_strategy(
+                        context, strat_key, SULFUR_MATH_STRATEGY_SCHEDULED,
+                        rec > 0.0 ? rec : context->last_diagnostics.elapsed_seconds, was_cold);
+                    snprintf(context->last_diagnostics.selection_reason,
+                             sizeof(context->last_diagnostics.selection_reason), "%s", reason);
                     return SULFUR_STATUS_SUCCESS;
                 }
                 sulfur_math_end_operation(context, op_started);
@@ -541,15 +622,32 @@ sulfur_status sulfur_sha256_batch_variable(sulfur_math_context *context,
                 }
             }
         }
+        sulfur_math_mark_strategy_unavailable(context, strat_key, SULFUR_MATH_STRATEGY_SCHEDULED);
+        excl = "scheduled variable SHA-256 execution unsupported";
     }
 
     const double native_started = sulfur_math_now();
-    const uint8_t *src = buffer;
-    for (uint64_t i = 0U; i < message_count; ++i) {
-        const uint8_t *msg = lengths[i] > 0U ? (src + (size_t)offsets[i]) : NULL;
-        sha256_compute_native(msg, lengths[i], &digests_out[i]);
+    sha256_native_ctx nctx = {
+        .buffer = buffer,
+        .offsets = offsets,
+        .lengths = lengths,
+        .digests_out = digests_out,
+        .variable = true,
+    };
+    uint32_t workers = 1U;
+    if (strat == SULFUR_MATH_STRATEGY_NATIVE_MULTI ||
+        (strat == SULFUR_MATH_STRATEGY_SCHEDULED && message_count >= 256U)) {
+        workers = sulfur_native_pool_parallel_for(
+            sulfur_math_get_native_pool(context), message_count, 128U, sha256_native_slice, &nctx);
+    } else {
+        sha256_native_slice(&nctx, 0U, message_count, 0U);
     }
-    sulfur_math_record_native(context, SULFUR_MATH_CLASS_HASH, false,
-                              work_ops, transfer_bytes, sulfur_math_now() - native_started);
+    const double elapsed = sulfur_math_now() - native_started;
+    const sulfur_math_strategy actual = workers > 1U ? SULFUR_MATH_STRATEGY_NATIVE_MULTI
+                                                     : SULFUR_MATH_STRATEGY_NATIVE_SINGLE;
+    sulfur_math_observe_strategy(context, strat_key, actual, elapsed, false);
+    sulfur_math_record_native_ex(context, SULFUR_MATH_CLASS_HASH, false, work_ops,
+                                 transfer_bytes, elapsed, workers,
+                                 workers > 1U ? "native-multi" : "native-single", reason, excl);
     return SULFUR_STATUS_SUCCESS;
 }

@@ -757,19 +757,18 @@ static sulfur_status sort_select_radix_device(sulfur_math_context *context, void
                                  count < 524288U ? 1U :
                                  count < 4194304U ? 2U : 3U;
     const uint64_t variant_key = (0xA00ULL << 32U) | ((uint64_t)wide << 16U) | size_bucket;
-    /* 0 = 8-bit subgroup, 1 = 8-bit ordinary, 2 = 4-bit subgroup, 3 = 4-bit ordinary */
-    const uint32_t cands[4] = {0U, 1U, 2U, 3U};
-    for (uint32_t attempt = 0U; attempt < 4U; ++attempt) {
-        const uint32_t chosen = sulfur_math_variant_choose(context, variant_key, cands, 4U);
-        const uint32_t bits = chosen < 2U ? 8U : 4U;
-        const int force_sg = (chosen & 1U) == 0U ? 1 : 0;
+    /* 0 = 8-bit (auto subgroup -> ordinary), 1 = 4-bit (auto subgroup -> ordinary) */
+    const uint32_t cands[2] = {0U, 1U};
+    for (uint32_t attempt = 0U; attempt < 2U; ++attempt) {
+        const uint32_t chosen = sulfur_math_variant_choose(context, variant_key, cands, 2U);
+        const uint32_t bits = chosen == 0U ? 8U : 4U;
         const sulfur_status st = radix_sort_device_impl(context, values, count, wide, is_float,
-                                                        bits, force_sg, pre_host_seconds, true);
+                                                        bits, -1, pre_host_seconds, true);
         if (st == SULFUR_STATUS_SUCCESS) {
             const double rec = context->last_diagnostics.elapsed_seconds -
                                context->last_diagnostics.initialization_seconds;
             const bool cold = context->last_diagnostics.buffer_allocations > 0U ||
-                              context->last_diagnostics.initialization_seconds > 0.01;
+                              context->last_diagnostics.initialization_seconds > 0.0005;
             sulfur_math_variant_observe_ex(
                 context, variant_key, chosen,
                 rec > 0.0 ? rec : context->last_diagnostics.elapsed_seconds, cold);

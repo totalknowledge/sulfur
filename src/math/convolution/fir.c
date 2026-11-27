@@ -536,6 +536,64 @@ static sulfur_status fir_execute_partitioned(sulfur_math_context *context, bool 
     return sched;
 }
 
+typedef struct fir_native_ctx {
+    const void *in;
+    void *out;
+    const void *coeffs;
+    uint64_t signal_length;
+    uint32_t tap_count;
+    bool fp64;
+} fir_native_ctx;
+
+static void fir_native_slice(void *user, uint64_t begin, uint64_t end, uint32_t worker_idx)
+{
+    (void)worker_idx;
+    const fir_native_ctx *c = user;
+    const uint64_t slen = c->signal_length;
+    const uint32_t taps = c->tap_count;
+    if (c->fp64) {
+        const double *in = c->in;
+        double *out = c->out;
+        const double *k = c->coeffs;
+        for (uint64_t g = begin; g < end; ++g) {
+            const uint64_t b = g / slen;
+            const uint64_t n = g % slen;
+            const double *src = in + (size_t)(b * slen);
+            double acc = 0.0;
+            if (n + 1U >= (uint64_t)taps) {
+                for (uint32_t t = 0U; t < taps; ++t) {
+                    acc += src[n - t] * k[t];
+                }
+            } else {
+                for (uint32_t t = 0U; t <= (uint32_t)n; ++t) {
+                    acc += src[n - t] * k[t];
+                }
+            }
+            out[g] = acc;
+        }
+    } else {
+        const float *in = c->in;
+        float *out = c->out;
+        const float *k = c->coeffs;
+        for (uint64_t g = begin; g < end; ++g) {
+            const uint64_t b = g / slen;
+            const uint64_t n = g % slen;
+            const float *src = in + (size_t)(b * slen);
+            float acc = 0.0f;
+            if (n + 1U >= (uint64_t)taps) {
+                for (uint32_t t = 0U; t < taps; ++t) {
+                    acc += src[n - t] * k[t];
+                }
+            } else {
+                for (uint32_t t = 0U; t <= (uint32_t)n; ++t) {
+                    acc += src[n - t] * k[t];
+                }
+            }
+            out[g] = acc;
+        }
+    }
+}
+
 static sulfur_status fir_filter_run(sulfur_math_context *context, bool fp64,
                                     const void *in, void *out,
                                     uint64_t signal_length, uint32_t batch_count,
@@ -578,9 +636,17 @@ static sulfur_status fir_filter_run(sulfur_math_context *context, bool fp64,
 
     const double work_ops = 2.0 * (double)total_samples * (double)tap_count;
     const uint64_t transfer_bytes = signal_bytes * 2U + coeff_bytes;
+    const bool in_place = in == out;
+    const uint64_t strat_key = sulfur_math_workload_key(
+        SULFUR_MATH_CLASS_FIR, in_place ? 1U : 0U, fp64 ? SULFUR_MATH_F64 : SULFUR_MATH_F32,
+        total_samples, tap_count);
+    char reason[128] = {0};
+    const bool allow_mt = !in_place && total_samples >= 4096U;
+    const sulfur_math_strategy strat = sulfur_math_choose_strategy(
+        context, strat_key, work_ops, transfer_bytes, allow_mt, true, reason, sizeof(reason));
+    const char *excl = NULL;
 
-    if (sulfur_math_should_schedule(context, SULFUR_MATH_CLASS_FIR, fp64,
-                                    work_ops, transfer_bytes)) {
+    if (strat == SULFUR_MATH_STRATEGY_SCHEDULED) {
         const sulfur_compute_binding_desc descs[3] = {
             {.binding = 0U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_READ},
             {.binding = 1U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_READ},
@@ -630,6 +696,11 @@ static sulfur_status fir_filter_run(sulfur_math_context *context, bool fp64,
                         sulfur_math_variant_observe_ex(
                             context, variant_key, 0U,
                             rec > 0.0 ? rec : context->last_diagnostics.elapsed_seconds, cold);
+                        sulfur_math_observe_strategy(
+                            context, strat_key, SULFUR_MATH_STRATEGY_SCHEDULED,
+                            rec > 0.0 ? rec : context->last_diagnostics.elapsed_seconds, cold);
+                        snprintf(context->last_diagnostics.selection_reason,
+                                 sizeof(context->last_diagnostics.selection_reason), "%s", reason);
                         return SULFUR_STATUS_SUCCESS;
                     }
                     if (st != SULFUR_STATUS_UNSUPPORTED) {
@@ -645,9 +716,18 @@ static sulfur_status fir_filter_run(sulfur_math_context *context, bool fp64,
                         const double rec = context->last_diagnostics.upload_seconds +
                                            context->last_diagnostics.compute_host_seconds +
                                            context->last_diagnostics.readback_seconds;
-                        sulfur_math_variant_observe(
+                        const bool was_cold = context->last_diagnostics.buffer_allocations > 0U ||
+                                              context->last_diagnostics.initialization_seconds > 0.005 ||
+                                              context->last_diagnostics.partitions >
+                                                  context->last_diagnostics.participating_devices;
+                        sulfur_math_variant_observe_ex(
                             context, variant_key, 1U,
-                            rec > 0.0 ? rec : context->last_diagnostics.elapsed_seconds);
+                            rec > 0.0 ? rec : context->last_diagnostics.elapsed_seconds, was_cold);
+                        sulfur_math_observe_strategy(
+                            context, strat_key, SULFUR_MATH_STRATEGY_SCHEDULED,
+                            rec > 0.0 ? rec : context->last_diagnostics.elapsed_seconds, was_cold);
+                        snprintf(context->last_diagnostics.selection_reason,
+                                 sizeof(context->last_diagnostics.selection_reason), "%s", reason);
                         return SULFUR_STATUS_SUCCESS;
                     }
                     if (st != SULFUR_STATUS_UNSUPPORTED) {
@@ -657,11 +737,18 @@ static sulfur_status fir_filter_run(sulfur_math_context *context, bool fp64,
                 }
             }
         }
+        sulfur_math_mark_strategy_unavailable(context, strat_key, SULFUR_MATH_STRATEGY_SCHEDULED);
+        excl = "scheduled FIR execution unsupported";
     }
 
     const double started = sulfur_math_now();
-    const bool in_place = in == out;
-    if (fp64) {
+    uint32_t workers = 1U;
+    if (allow_mt && (strat == SULFUR_MATH_STRATEGY_NATIVE_MULTI ||
+                     strat == SULFUR_MATH_STRATEGY_SCHEDULED)) {
+        fir_native_ctx nctx = {in, out, coeffs, signal_length, tap_count, fp64};
+        workers = sulfur_native_pool_parallel_for(
+            sulfur_math_get_native_pool(context), total_samples, 2048U, fir_native_slice, &nctx);
+    } else if (fp64) {
         const double *c = coeffs;
         for (uint32_t b = 0U; b < batch_count; ++b) {
             const double *src = (const double *)in + (size_t)((uint64_t)b * signal_length);
@@ -732,8 +819,13 @@ static sulfur_status fir_filter_run(sulfur_math_context *context, bool fp64,
             }
         }
     }
-    sulfur_math_record_native(context, SULFUR_MATH_CLASS_FIR, fp64, work_ops,
-                              transfer_bytes, sulfur_math_now() - started);
+    const double elapsed = sulfur_math_now() - started;
+    const sulfur_math_strategy actual = workers > 1U ? SULFUR_MATH_STRATEGY_NATIVE_MULTI
+                                                     : SULFUR_MATH_STRATEGY_NATIVE_SINGLE;
+    sulfur_math_observe_strategy(context, strat_key, actual, elapsed, false);
+    sulfur_math_record_native_ex(context, SULFUR_MATH_CLASS_FIR, fp64, work_ops,
+                                 transfer_bytes, elapsed, workers,
+                                 workers > 1U ? "native-multi" : "native-single", reason, excl);
     return SULFUR_STATUS_SUCCESS;
 }
 

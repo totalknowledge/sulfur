@@ -544,11 +544,23 @@ static sulfur_status heat_execute_hetero_resident(sulfur_math_context *context,
     return status;
 }
 
-static void heat_step_cpu_f32(const float *src, float *dst, uint32_t width, uint32_t height,
-                              float rx, float ry, sulfur_heat_boundary boundary)
+typedef struct heat_mt_args {
+    bool fp64;
+    const void *src;
+    void *dst;
+    uint32_t width;
+    uint32_t height;
+    double rx;
+    double ry;
+    sulfur_heat_boundary boundary;
+} heat_mt_args;
+
+static void heat_step_cpu_f32_range(const float *src, float *dst, uint32_t width, uint32_t height,
+                                    uint32_t y_start, uint32_t y_end,
+                                    float rx, float ry, sulfur_heat_boundary boundary)
 {
     const size_t w = width;
-    for (uint32_t y = 0U; y < height; ++y) {
+    for (uint32_t y = y_start; y < y_end; ++y) {
         const size_t row = (size_t)y * w;
         const bool is_y_edge = (y == 0U || y + 1U == height);
         if (boundary == SULFUR_HEAT_BC_DIRICHLET && is_y_edge) {
@@ -577,11 +589,12 @@ static void heat_step_cpu_f32(const float *src, float *dst, uint32_t width, uint
     }
 }
 
-static void heat_step_cpu_f64(const double *src, double *dst, uint32_t width, uint32_t height,
-                              double rx, double ry, sulfur_heat_boundary boundary)
+static void heat_step_cpu_f64_range(const double *src, double *dst, uint32_t width, uint32_t height,
+                                    uint32_t y_start, uint32_t y_end,
+                                    double rx, double ry, sulfur_heat_boundary boundary)
 {
     const size_t w = width;
-    for (uint32_t y = 0U; y < height; ++y) {
+    for (uint32_t y = y_start; y < y_end; ++y) {
         const size_t row = (size_t)y * w;
         const bool is_y_edge = (y == 0U || y + 1U == height);
         if (boundary == SULFUR_HEAT_BC_DIRICHLET && is_y_edge) {
@@ -607,6 +620,20 @@ static void heat_step_cpu_f64(const double *src, double *dst, uint32_t width, ui
                            rx * ((src[row + x - 1U] - c) + (src[row + x + 1U] - c)) +
                            ry * ((src[up_row + x] - c) + (src[dn_row + x] - c));
         }
+    }
+}
+
+static void heat_mt_fn(void *raw, uint64_t start, uint64_t end, uint32_t worker_index)
+{
+    (void)worker_index;
+    const heat_mt_args *a = raw;
+    if (a->fp64) {
+        heat_step_cpu_f64_range(a->src, a->dst, a->width, a->height,
+                                (uint32_t)start, (uint32_t)end, a->rx, a->ry, a->boundary);
+    } else {
+        heat_step_cpu_f32_range(a->src, a->dst, a->width, a->height,
+                                (uint32_t)start, (uint32_t)end,
+                                (float)a->rx, (float)a->ry, a->boundary);
     }
 }
 
@@ -666,11 +693,20 @@ static sulfur_status heat_run_internal(sulfur_math_context *context, bool fp64,
     const double operation_started = sulfur_math_now();
     const double work_ops = (double)cells * (double)steps * 8.0;
     const uint64_t xfer = grid_bytes <= UINT64_MAX / 2U ? grid_bytes * 2U : UINT64_MAX;
+    const uint64_t strat_key = sulfur_math_workload_key(
+        SULFUR_MATH_CLASS_HEAT_DIFFUSION, (uint32_t)boundary,
+        fp64 ? SULFUR_MATH_F64 : SULFUR_MATH_F32, cells, steps);
+    const bool allow_multi = !force_heterogeneous && height >= 32U && work_ops >= 2.0e5;
+    const bool allow_sched = context != NULL && !context->scheduler_unavailable;
+    char reason[128] = {0};
+    sulfur_math_strategy strat = force_heterogeneous
+        ? SULFUR_MATH_STRATEGY_SCHEDULED
+        : sulfur_math_choose_strategy(context, strat_key, work_ops, xfer,
+                                      allow_multi, allow_sched, reason, sizeof(reason));
+    const char *exclusion = "";
 
     if (context != NULL && !context->scheduler_unavailable &&
-        (force_heterogeneous ||
-         sulfur_math_should_schedule(context, SULFUR_MATH_CLASS_HEAT_DIFFUSION,
-                                     fp64, work_ops, xfer))) {
+        (force_heterogeneous || strat == SULFUR_MATH_STRATEGY_SCHEDULED)) {
         if (context->scheduler == NULL) {
             const sulfur_status st = sulfur_scheduler_create(&context->scheduler);
             if (st == SULFUR_STATUS_NO_VULKAN_IMPLEMENTATION ||
@@ -778,9 +814,19 @@ static sulfur_status heat_run_internal(sulfur_math_context *context, bool fp64,
                                 const double rec = context->last_diagnostics.upload_seconds +
                                                    context->last_diagnostics.compute_host_seconds +
                                                    context->last_diagnostics.readback_seconds;
-                                sulfur_math_variant_observe(
+                                const bool cold = context->last_diagnostics.buffer_allocations > 0U ||
+                                                  context->last_diagnostics.initialization_seconds > 0.0005;
+                                sulfur_math_variant_observe_ex(
                                     context, variant_key, cand,
-                                    rec > 0.0 ? rec : context->last_diagnostics.elapsed_seconds);
+                                    rec > 0.0 ? rec : context->last_diagnostics.elapsed_seconds,
+                                    cold);
+                                sulfur_math_observe_strategy(
+                                    context, strat_key, SULFUR_MATH_STRATEGY_SCHEDULED,
+                                    rec > 0.0 ? rec : context->last_diagnostics.elapsed_seconds,
+                                    cold);
+                                snprintf(context->last_diagnostics.selection_reason,
+                                         sizeof(context->last_diagnostics.selection_reason),
+                                         "%s", reason);
                                 return SULFUR_STATUS_SUCCESS;
                             }
                             if (st != SULFUR_STATUS_UNSUPPORTED) {
@@ -794,6 +840,17 @@ static sulfur_status heat_run_internal(sulfur_math_context *context, bool fp64,
                             rx, ry, steps, boundary, grid_bytes, work_ops, profile_key,
                             operation_started);
                         if (st == SULFUR_STATUS_SUCCESS) {
+                            const double rec = context->last_diagnostics.upload_seconds +
+                                               context->last_diagnostics.compute_host_seconds +
+                                               context->last_diagnostics.readback_seconds;
+                            const bool cold = context->last_diagnostics.buffer_allocations > 0U ||
+                                              context->last_diagnostics.initialization_seconds > 0.0005;
+                            sulfur_math_observe_strategy(
+                                context, strat_key, SULFUR_MATH_STRATEGY_SCHEDULED,
+                                rec > 0.0 ? rec : context->last_diagnostics.elapsed_seconds, cold);
+                            snprintf(context->last_diagnostics.selection_reason,
+                                     sizeof(context->last_diagnostics.selection_reason),
+                                     "%s", reason);
                             return SULFUR_STATUS_SUCCESS;
                         }
                         if (st != SULFUR_STATUS_UNSUPPORTED) {
@@ -804,6 +861,12 @@ static sulfur_status heat_run_internal(sulfur_math_context *context, bool fp64,
                     return sel == SULFUR_STATUS_SUCCESS ? SULFUR_STATUS_UNSUPPORTED : sel;
                 }
             }
+        }
+        if (!force_heterogeneous) {
+            sulfur_math_mark_strategy_unavailable(context, strat_key, SULFUR_MATH_STRATEGY_SCHEDULED);
+            exclusion = "scheduled-heat-unsupported";
+            strat = allow_multi ? SULFUR_MATH_STRATEGY_NATIVE_MULTI
+                                : SULFUR_MATH_STRATEGY_NATIVE_SINGLE;
         }
     } else if (force_heterogeneous) {
         return SULFUR_STATUS_UNSUPPORTED;
@@ -826,11 +889,30 @@ static sulfur_status heat_run_internal(sulfur_math_context *context, bool fp64,
         dst = (steps & 1U) != 0U ? out : tmp;
     }
 
+    sulfur_native_pool *pool = (strat == SULFUR_MATH_STRATEGY_NATIVE_MULTI && allow_multi)
+        ? sulfur_math_get_native_pool(context) : NULL;
+    const bool use_mt = pool != NULL && sulfur_native_pool_size(pool) > 1U;
+    uint32_t workers_used = 1U;
+
     for (uint32_t s = 0U; s < steps; ++s) {
-        if (fp64) {
-            heat_step_cpu_f64(cur, dst, width, height, rx, ry, boundary);
+        if (use_mt) {
+            heat_mt_args args = {
+                .fp64 = fp64,
+                .src = cur,
+                .dst = dst,
+                .width = width,
+                .height = height,
+                .rx = rx,
+                .ry = ry,
+                .boundary = boundary,
+            };
+            workers_used = sulfur_native_pool_parallel_for(
+                pool, height, 8U, heat_mt_fn, &args);
+        } else if (fp64) {
+            heat_step_cpu_f64_range(cur, dst, width, height, 0U, height, rx, ry, boundary);
         } else {
-            heat_step_cpu_f32(cur, dst, width, height, (float)rx, (float)ry, boundary);
+            heat_step_cpu_f32_range(cur, dst, width, height, 0U, height,
+                                    (float)rx, (float)ry, boundary);
         }
         cur = dst;
         dst = (dst == out) ? tmp : out;
@@ -841,8 +923,14 @@ static sulfur_status heat_run_internal(sulfur_math_context *context, bool fp64,
     }
     free(tmp);
 
-    sulfur_math_record_native(context, SULFUR_MATH_CLASS_HEAT_DIFFUSION, fp64, work_ops, xfer,
-                              sulfur_math_now() - native_started);
+    const double native_elapsed = sulfur_math_now() - native_started;
+    const sulfur_math_strategy actual_strat = workers_used > 1U
+        ? SULFUR_MATH_STRATEGY_NATIVE_MULTI : SULFUR_MATH_STRATEGY_NATIVE_SINGLE;
+    sulfur_math_observe_strategy(context, strat_key, actual_strat, native_elapsed, false);
+    sulfur_math_record_native_ex(context, SULFUR_MATH_CLASS_HEAT_DIFFUSION, fp64, work_ops, xfer,
+                                 native_elapsed, workers_used,
+                                 workers_used > 1U ? "native-multi-heat" : "native-single-heat",
+                                 reason, exclusion);
     return SULFUR_STATUS_SUCCESS;
 }
 

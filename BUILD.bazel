@@ -290,6 +290,41 @@ genrule(
     cmd = "wayland-scanner private-code $(location @wayland_protocols//:stable/xdg-shell/xdg-shell.xml) $@",
 )
 
+genrule(
+    name = "xdg_decoration_protocol_header",
+    srcs = ["@wayland_protocols//:unstable/xdg-decoration/xdg-decoration-unstable-v1.xml"],
+    outs = ["src/window/xdg-decoration-client-protocol.h"],
+    cmd = "wayland-scanner client-header $(location @wayland_protocols//:unstable/xdg-decoration/xdg-decoration-unstable-v1.xml) $@",
+)
+
+genrule(
+    name = "xdg_decoration_protocol_source",
+    srcs = ["@wayland_protocols//:unstable/xdg-decoration/xdg-decoration-unstable-v1.xml"],
+    outs = ["src/window/xdg-decoration-protocol.c"],
+    cmd = "wayland-scanner private-code $(location @wayland_protocols//:unstable/xdg-decoration/xdg-decoration-unstable-v1.xml) $@",
+)
+
+genrule(
+    name = "cursor_shape_protocol_header",
+    srcs = ["@wayland_protocols//:staging/cursor-shape/cursor-shape-v1.xml"],
+    outs = ["src/window/cursor-shape-client-protocol.h"],
+    cmd = "wayland-scanner client-header $(location @wayland_protocols//:staging/cursor-shape/cursor-shape-v1.xml) $@",
+)
+
+genrule(
+    name = "cursor_shape_protocol_source",
+    srcs = ["@wayland_protocols//:staging/cursor-shape/cursor-shape-v1.xml"],
+    outs = ["src/window/cursor-shape-protocol.c"],
+    cmd = "wayland-scanner private-code $(location @wayland_protocols//:staging/cursor-shape/cursor-shape-v1.xml) $@",
+)
+
+genrule(
+    name = "tablet_protocol_source",
+    srcs = ["@wayland_protocols//:stable/tablet/tablet-v2.xml"],
+    outs = ["src/window/tablet-protocol.c"],
+    cmd = "wayland-scanner private-code $(location @wayland_protocols//:stable/tablet/tablet-v2.xml) $@",
+)
+
 cc_library(
     name = "sulfur",
     srcs = [
@@ -371,7 +406,7 @@ cc_library(
         "-Iexternal/vulkan/1.4.363.1/x86_64/include",
     ],
     includes = ["include", "src", "src/device", "src/memory", "src/compute", "src/scheduler", "src/math"],
-    linkopts = ["-lm"],
+    linkopts = ["-lm", "-lpthread"],
     deps = [
         "//external/vulkan:vulkan_headers",
         "//external/vulkan:vulkan_loader",
@@ -386,11 +421,16 @@ cc_library(
         "src/window/window.c",
         "src/window/wayland.c",
         ":xdg_shell_protocol_source",
+        ":xdg_decoration_protocol_source",
+        ":cursor_shape_protocol_source",
+        ":tablet_protocol_source",
     ],
     hdrs = [
         "include/sulfur/window.h",
         "src/window/window_internal.h",
         ":xdg_shell_protocol_header",
+        ":xdg_decoration_protocol_header",
+        ":cursor_shape_protocol_header",
     ],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     includes = ["include", "src"],

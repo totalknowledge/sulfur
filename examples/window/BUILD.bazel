@@ -6,3 +6,15 @@ cc_binary(
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     deps = ["//:sulfur_window", "//:window_internal_headers"],
 )
+
+cc_binary(
+    name = "borderless",
+    srcs = ["borderless.c"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    deps = ["//:sulfur_window"],
+)
+
+alias(
+    name = "window",
+    actual = ":native",
+)

@@ -769,6 +769,20 @@ static sulfur_status compact_execute_gpu(sulfur_math_context *context, sulfur_ma
 }
 
 #define DEFINE_COMPACT_NATIVE(SUFFIX, CTYPE)                                                     \
+static inline bool compact_pred_##SUFFIX(CTYPE x, sulfur_compact_op op,                          \
+                                         CTYPE thresh_a, CTYPE thresh_b)                         \
+{                                                                                                \
+    switch (op) {                                                                                \
+        case SULFUR_COMPACT_GT: return x > thresh_a;                                             \
+        case SULFUR_COMPACT_GE: return x >= thresh_a;                                            \
+        case SULFUR_COMPACT_LT: return x < thresh_a;                                             \
+        case SULFUR_COMPACT_LE: return x <= thresh_a;                                            \
+        case SULFUR_COMPACT_EQ: return x == thresh_a;                                            \
+        case SULFUR_COMPACT_NE: return x != thresh_a;                                            \
+        case SULFUR_COMPACT_RANGE: return (thresh_a <= x) && (x <= thresh_b);                    \
+        default: return false;                                                                   \
+    }                                                                                            \
+}                                                                                                \
 static uint64_t compact_native_##SUFFIX(const CTYPE *in, uint64_t count, sulfur_compact_op op,   \
                                         CTYPE thresh_a, CTYPE thresh_b,                          \
                                         CTYPE *out, uint64_t out_capacity)                       \
@@ -776,18 +790,7 @@ static uint64_t compact_native_##SUFFIX(const CTYPE *in, uint64_t count, sulfur_
     uint64_t selected = 0U;                                                                      \
     for (uint64_t i = 0U; i < count; ++i) {                                                      \
         const CTYPE x = in[i];                                                                   \
-        bool keep = false;                                                                       \
-        switch (op) {                                                                            \
-            case SULFUR_COMPACT_GT: keep = x > thresh_a; break;                                  \
-            case SULFUR_COMPACT_GE: keep = x >= thresh_a; break;                                 \
-            case SULFUR_COMPACT_LT: keep = x < thresh_a; break;                                  \
-            case SULFUR_COMPACT_LE: keep = x <= thresh_a; break;                                 \
-            case SULFUR_COMPACT_EQ: keep = x == thresh_a; break;                                 \
-            case SULFUR_COMPACT_NE: keep = x != thresh_a; break;                                 \
-            case SULFUR_COMPACT_RANGE: keep = (thresh_a <= x) && (x <= thresh_b); break;         \
-            default: break;                                                                      \
-        }                                                                                        \
-        if (keep) {                                                                              \
+        if (compact_pred_##SUFFIX(x, op, thresh_a, thresh_b)) {                                  \
             if (out != NULL && selected < out_capacity) {                                        \
                 out[selected] = x;                                                               \
             }                                                                                    \
@@ -803,6 +806,165 @@ DEFINE_COMPACT_NATIVE(i64, int64_t)
 DEFINE_COMPACT_NATIVE(u64, uint64_t)
 DEFINE_COMPACT_NATIVE(f32, float)
 DEFINE_COMPACT_NATIVE(f64, double)
+
+typedef struct compact_mt_args {
+    sulfur_math_type type;
+    const void *in;
+    void *out;
+    uint64_t out_capacity;
+    sulfur_compact_op op;
+    compact_value thresh_a;
+    compact_value thresh_b;
+    uint64_t starts[64];
+    uint64_t ends[64];
+    uint64_t counts[64];
+    uint64_t offsets[64];
+} compact_mt_args;
+
+static void compact_mt_count_fn(void *raw, uint64_t start, uint64_t end, uint32_t worker_index)
+{
+    compact_mt_args *a = raw;
+    a->starts[worker_index] = start;
+    a->ends[worker_index] = end;
+    uint64_t n = 0U;
+    switch (a->type) {
+        case SULFUR_MATH_I32: {
+            const int32_t *in = a->in;
+            for (uint64_t i = start; i < end; ++i) {
+                if (compact_pred_i32(in[i], a->op, a->thresh_a.i32, a->thresh_b.i32)) {
+                    ++n;
+                }
+            }
+            break;
+        }
+        case SULFUR_MATH_U32: {
+            const uint32_t *in = a->in;
+            for (uint64_t i = start; i < end; ++i) {
+                if (compact_pred_u32(in[i], a->op, a->thresh_a.u32, a->thresh_b.u32)) {
+                    ++n;
+                }
+            }
+            break;
+        }
+        case SULFUR_MATH_I64: {
+            const int64_t *in = a->in;
+            for (uint64_t i = start; i < end; ++i) {
+                if (compact_pred_i64(in[i], a->op, a->thresh_a.i64, a->thresh_b.i64)) {
+                    ++n;
+                }
+            }
+            break;
+        }
+        case SULFUR_MATH_U64: {
+            const uint64_t *in = a->in;
+            for (uint64_t i = start; i < end; ++i) {
+                if (compact_pred_u64(in[i], a->op, a->thresh_a.u64, a->thresh_b.u64)) {
+                    ++n;
+                }
+            }
+            break;
+        }
+        case SULFUR_MATH_F32: {
+            const float *in = a->in;
+            for (uint64_t i = start; i < end; ++i) {
+                if (compact_pred_f32(in[i], a->op, a->thresh_a.f32, a->thresh_b.f32)) {
+                    ++n;
+                }
+            }
+            break;
+        }
+        case SULFUR_MATH_F64: {
+            const double *in = a->in;
+            for (uint64_t i = start; i < end; ++i) {
+                if (compact_pred_f64(in[i], a->op, a->thresh_a.f64, a->thresh_b.f64)) {
+                    ++n;
+                }
+            }
+            break;
+        }
+        default:
+            break;
+    }
+    a->counts[worker_index] = n;
+}
+
+static void compact_mt_scatter_fn(void *raw, uint64_t start, uint64_t end, uint32_t worker_index)
+{
+    (void)start;
+    (void)end;
+    compact_mt_args *a = raw;
+    const uint64_t s = a->starts[worker_index];
+    const uint64_t e = a->ends[worker_index];
+    uint64_t pos = a->offsets[worker_index];
+    const uint64_t cap = a->out_capacity;
+    if (pos >= cap || a->counts[worker_index] == 0U) {
+        return;
+    }
+    switch (a->type) {
+        case SULFUR_MATH_I32: {
+            const int32_t *in = a->in;
+            int32_t *out = a->out;
+            for (uint64_t i = s; i < e && pos < cap; ++i) {
+                if (compact_pred_i32(in[i], a->op, a->thresh_a.i32, a->thresh_b.i32)) {
+                    out[pos++] = in[i];
+                }
+            }
+            break;
+        }
+        case SULFUR_MATH_U32: {
+            const uint32_t *in = a->in;
+            uint32_t *out = a->out;
+            for (uint64_t i = s; i < e && pos < cap; ++i) {
+                if (compact_pred_u32(in[i], a->op, a->thresh_a.u32, a->thresh_b.u32)) {
+                    out[pos++] = in[i];
+                }
+            }
+            break;
+        }
+        case SULFUR_MATH_I64: {
+            const int64_t *in = a->in;
+            int64_t *out = a->out;
+            for (uint64_t i = s; i < e && pos < cap; ++i) {
+                if (compact_pred_i64(in[i], a->op, a->thresh_a.i64, a->thresh_b.i64)) {
+                    out[pos++] = in[i];
+                }
+            }
+            break;
+        }
+        case SULFUR_MATH_U64: {
+            const uint64_t *in = a->in;
+            uint64_t *out = a->out;
+            for (uint64_t i = s; i < e && pos < cap; ++i) {
+                if (compact_pred_u64(in[i], a->op, a->thresh_a.u64, a->thresh_b.u64)) {
+                    out[pos++] = in[i];
+                }
+            }
+            break;
+        }
+        case SULFUR_MATH_F32: {
+            const float *in = a->in;
+            float *out = a->out;
+            for (uint64_t i = s; i < e && pos < cap; ++i) {
+                if (compact_pred_f32(in[i], a->op, a->thresh_a.f32, a->thresh_b.f32)) {
+                    out[pos++] = in[i];
+                }
+            }
+            break;
+        }
+        case SULFUR_MATH_F64: {
+            const double *in = a->in;
+            double *out = a->out;
+            for (uint64_t i = s; i < e && pos < cap; ++i) {
+                if (compact_pred_f64(in[i], a->op, a->thresh_a.f64, a->thresh_b.f64)) {
+                    out[pos++] = in[i];
+                }
+            }
+            break;
+        }
+        default:
+            break;
+    }
+}
 
 static sulfur_status compact_dispatch(sulfur_math_context *context, sulfur_math_type type,
                                       const void *in, uint64_t count, sulfur_compact_op op,
@@ -834,51 +996,112 @@ static sulfur_status compact_dispatch(sulfur_math_context *context, sulfur_math_
     const bool is_f64 = (type == SULFUR_MATH_F64);
     const double work_ops = (double)count * 12.0;
     const double op_started = sulfur_math_now();
+    const uint64_t strat_key = sulfur_math_workload_key(
+        SULFUR_MATH_CLASS_COMPACTION, (uint32_t)op, type, count,
+        (out == NULL || out_capacity == 0U) ? 0U : (out == in ? 2U : 1U));
+    const bool allow_multi = (out != in) && count >= 16384U;
+    const bool allow_sched = (context != NULL) && !context->scheduler_unavailable;
+    char reason[128] = {0};
+    sulfur_math_strategy strat = sulfur_math_choose_strategy(
+        context, strat_key, work_ops, in_bytes, allow_multi, allow_sched,
+        reason, sizeof(reason));
+    const char *exclusion = "";
 
-    if (context != NULL &&
-        sulfur_math_should_schedule(context, SULFUR_MATH_CLASS_COMPACTION, is_f64,
-                                    work_ops, in_bytes)) {
+    if (strat == SULFUR_MATH_STRATEGY_SCHEDULED && context != NULL) {
         const sulfur_status gpu_status = compact_execute_gpu(
             context, type, in, count, op, thresh_a, thresh_b,
             out, out_capacity, out_count, op_started);
+        if (gpu_status == SULFUR_STATUS_SUCCESS || gpu_status == SULFUR_STATUS_INVALID_RANGE) {
+            const double rec = context->last_diagnostics.upload_seconds +
+                               context->last_diagnostics.compute_host_seconds +
+                               context->last_diagnostics.readback_seconds;
+            const bool cold = context->last_diagnostics.buffer_allocations > 0U ||
+                              context->last_diagnostics.initialization_seconds > 0.0005;
+            sulfur_math_observe_strategy(
+                context, strat_key, SULFUR_MATH_STRATEGY_SCHEDULED,
+                rec > 0.0 ? rec : context->last_diagnostics.elapsed_seconds, cold);
+            snprintf(context->last_diagnostics.selection_reason,
+                     sizeof(context->last_diagnostics.selection_reason), "%s", reason);
+            return gpu_status;
+        }
         if (gpu_status != SULFUR_STATUS_UNSUPPORTED) {
             return gpu_status;
         }
+        sulfur_math_mark_strategy_unavailable(context, strat_key, SULFUR_MATH_STRATEGY_SCHEDULED);
+        exclusion = "scheduled-compaction-unsupported";
+        strat = allow_multi ? SULFUR_MATH_STRATEGY_NATIVE_MULTI
+                            : SULFUR_MATH_STRATEGY_NATIVE_SINGLE;
     }
 
     const double native_started = sulfur_math_now();
     uint64_t selected = 0U;
-    switch (type) {
-        case SULFUR_MATH_I32:
-            selected = compact_native_i32(in, count, op, thresh_a.i32, thresh_b.i32,
-                                          out, out_capacity);
-            break;
-        case SULFUR_MATH_U32:
-            selected = compact_native_u32(in, count, op, thresh_a.u32, thresh_b.u32,
-                                          out, out_capacity);
-            break;
-        case SULFUR_MATH_I64:
-            selected = compact_native_i64(in, count, op, thresh_a.i64, thresh_b.i64,
-                                          out, out_capacity);
-            break;
-        case SULFUR_MATH_U64:
-            selected = compact_native_u64(in, count, op, thresh_a.u64, thresh_b.u64,
-                                          out, out_capacity);
-            break;
-        case SULFUR_MATH_F32:
-            selected = compact_native_f32(in, count, op, thresh_a.f32, thresh_b.f32,
-                                          out, out_capacity);
-            break;
-        case SULFUR_MATH_F64:
-            selected = compact_native_f64(in, count, op, thresh_a.f64, thresh_b.f64,
-                                          out, out_capacity);
-            break;
-        default:
-            return SULFUR_STATUS_INVALID_ARGUMENT;
+    uint32_t workers_used = 1U;
+    if (strat == SULFUR_MATH_STRATEGY_NATIVE_MULTI && allow_multi) {
+        sulfur_native_pool *pool = sulfur_math_get_native_pool(context);
+        if (pool != NULL && sulfur_native_pool_size(pool) > 1U) {
+            compact_mt_args args = {
+                .type = type,
+                .in = in,
+                .out = out,
+                .out_capacity = out_capacity,
+                .op = op,
+                .thresh_a = thresh_a,
+                .thresh_b = thresh_b,
+            };
+            workers_used = sulfur_native_pool_parallel_for(
+                pool, count, 8192U, compact_mt_count_fn, &args);
+            uint64_t running = 0U;
+            for (uint32_t w = 0U; w < workers_used; ++w) {
+                args.offsets[w] = running;
+                running += args.counts[w];
+            }
+            selected = running;
+            if (out != NULL && out_capacity > 0U && selected > 0U) {
+                (void)sulfur_native_pool_parallel_for(
+                    pool, workers_used, 1U, compact_mt_scatter_fn, &args);
+            }
+        }
     }
+    if (workers_used <= 1U) {
+        switch (type) {
+            case SULFUR_MATH_I32:
+                selected = compact_native_i32(in, count, op, thresh_a.i32, thresh_b.i32,
+                                              out, out_capacity);
+                break;
+            case SULFUR_MATH_U32:
+                selected = compact_native_u32(in, count, op, thresh_a.u32, thresh_b.u32,
+                                              out, out_capacity);
+                break;
+            case SULFUR_MATH_I64:
+                selected = compact_native_i64(in, count, op, thresh_a.i64, thresh_b.i64,
+                                              out, out_capacity);
+                break;
+            case SULFUR_MATH_U64:
+                selected = compact_native_u64(in, count, op, thresh_a.u64, thresh_b.u64,
+                                              out, out_capacity);
+                break;
+            case SULFUR_MATH_F32:
+                selected = compact_native_f32(in, count, op, thresh_a.f32, thresh_b.f32,
+                                              out, out_capacity);
+                break;
+            case SULFUR_MATH_F64:
+                selected = compact_native_f64(in, count, op, thresh_a.f64, thresh_b.f64,
+                                              out, out_capacity);
+                break;
+            default:
+                return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+    }
+    const double native_elapsed = sulfur_math_now() - native_started;
     *out_count = selected;
-    sulfur_math_record_native(context, SULFUR_MATH_CLASS_COMPACTION, is_f64,
-                              work_ops, in_bytes, sulfur_math_now() - native_started);
+    const sulfur_math_strategy actual_strat = workers_used > 1U
+        ? SULFUR_MATH_STRATEGY_NATIVE_MULTI : SULFUR_MATH_STRATEGY_NATIVE_SINGLE;
+    sulfur_math_observe_strategy(context, strat_key, actual_strat, native_elapsed, false);
+    sulfur_math_record_native_ex(context, SULFUR_MATH_CLASS_COMPACTION, is_f64,
+                                 work_ops, in_bytes, native_elapsed, workers_used,
+                                 workers_used > 1U ? "native-multi-compaction"
+                                                   : "native-single-compaction",
+                                 reason, exclusion);
 
     if (out == NULL && out_capacity == 0U) {
         return SULFUR_STATUS_SUCCESS;

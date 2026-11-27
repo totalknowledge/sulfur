@@ -18,7 +18,7 @@ new_local_repository(
 new_local_repository(
     name = "wayland_protocols",
     path = "/usr/share/wayland-protocols",
-    build_file_content = "exports_files(['stable/xdg-shell/xdg-shell.xml'])",
+    build_file_content = "exports_files(['stable/xdg-shell/xdg-shell.xml', 'unstable/xdg-decoration/xdg-decoration-unstable-v1.xml', 'staging/cursor-shape/cursor-shape-v1.xml', 'stable/tablet/tablet-v2.xml'])",
 )
 
 http_archive(

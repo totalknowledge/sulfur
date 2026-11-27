@@ -1,7 +1,10 @@
 #include "math/math_internal.h"
+#include "scheduler/scheduler_internal.h"
 
 #include <limits.h>
 #include <math.h>
+#include <stdatomic.h>
+#include <stdio.h>
 #include <string.h>
 
 #include "src/math/arithmetic/array_binary_fp32.inc"
@@ -297,6 +300,148 @@ static sulfur_status array_partition(void *user, uint64_t first, uint32_t count,
     return SULFUR_STATUS_SUCCESS;
 }
 
+typedef struct array_unary_native_ctx {
+    const void *in;
+    void *out;
+    uint32_t opcode;
+    bool fp64;
+    double p0;
+    double p1;
+} array_unary_native_ctx;
+
+static void array_unary_native_slice(void *user, uint64_t begin, uint64_t end, uint32_t worker_idx)
+{
+    (void)worker_idx;
+    const array_unary_native_ctx *c = user;
+    if (c->fp64) {
+        const double *src = c->in;
+        double *dst = c->out;
+        const double p0 = c->p0;
+        const double p1 = c->p1;
+        switch (c->opcode) {
+            case ARRAY_UNARY_NEG:
+                for (uint64_t i = begin; i < end; ++i) dst[i] = -src[i];
+                break;
+            case ARRAY_UNARY_ABS:
+                for (uint64_t i = begin; i < end; ++i) dst[i] = fabs(src[i]);
+                break;
+            case ARRAY_UNARY_SCALE:
+                for (uint64_t i = begin; i < end; ++i) dst[i] = src[i] * p0;
+                break;
+            case ARRAY_UNARY_ADD_SCALAR:
+                for (uint64_t i = begin; i < end; ++i) dst[i] = src[i] + p0;
+                break;
+            case ARRAY_UNARY_SCALAR_DIV:
+                for (uint64_t i = begin; i < end; ++i) dst[i] = p0 / src[i];
+                break;
+            case ARRAY_UNARY_CLAMP:
+                for (uint64_t i = begin; i < end; ++i) dst[i] = sulfur_math_clamp_f64(src[i], p0, p1);
+                break;
+            default: break;
+        }
+    } else {
+        const float *src = c->in;
+        float *dst = c->out;
+        const float fp0 = (float)c->p0;
+        const float fp1 = (float)c->p1;
+        switch (c->opcode) {
+            case ARRAY_UNARY_NEG:
+                for (uint64_t i = begin; i < end; ++i) dst[i] = -src[i];
+                break;
+            case ARRAY_UNARY_ABS:
+                for (uint64_t i = begin; i < end; ++i) dst[i] = fabsf(src[i]);
+                break;
+            case ARRAY_UNARY_SCALE:
+                for (uint64_t i = begin; i < end; ++i) dst[i] = src[i] * fp0;
+                break;
+            case ARRAY_UNARY_ADD_SCALAR:
+                for (uint64_t i = begin; i < end; ++i) dst[i] = src[i] + fp0;
+                break;
+            case ARRAY_UNARY_SCALAR_DIV:
+                for (uint64_t i = begin; i < end; ++i) dst[i] = fp0 / src[i];
+                break;
+            case ARRAY_UNARY_CLAMP:
+                for (uint64_t i = begin; i < end; ++i) dst[i] = sulfur_math_clamp_f32(src[i], fp0, fp1);
+                break;
+            default: break;
+        }
+    }
+}
+
+typedef struct array_binary_native_ctx {
+    const void *a;
+    const void *b;
+    void *out;
+    uint32_t opcode;
+    bool fp64;
+    double p0;
+} array_binary_native_ctx;
+
+static void array_binary_native_slice(void *user, uint64_t begin, uint64_t end, uint32_t worker_idx)
+{
+    (void)worker_idx;
+    const array_binary_native_ctx *c = user;
+    if (c->fp64) {
+        const double *sa = c->a;
+        const double *sb = c->b;
+        double *dst = c->out;
+        const double t = c->p0;
+        switch (c->opcode) {
+            case ARRAY_BINARY_ADD:
+                for (uint64_t i = begin; i < end; ++i) dst[i] = sa[i] + sb[i];
+                break;
+            case ARRAY_BINARY_SUB:
+                for (uint64_t i = begin; i < end; ++i) dst[i] = sa[i] - sb[i];
+                break;
+            case ARRAY_BINARY_MUL:
+                for (uint64_t i = begin; i < end; ++i) dst[i] = sa[i] * sb[i];
+                break;
+            case ARRAY_BINARY_DIV:
+                for (uint64_t i = begin; i < end; ++i) dst[i] = sa[i] / sb[i];
+                break;
+            case ARRAY_BINARY_MIN:
+                for (uint64_t i = begin; i < end; ++i) dst[i] = fmin(sa[i], sb[i]);
+                break;
+            case ARRAY_BINARY_MAX:
+                for (uint64_t i = begin; i < end; ++i) dst[i] = fmax(sa[i], sb[i]);
+                break;
+            case ARRAY_BINARY_LERP:
+                for (uint64_t i = begin; i < end; ++i) dst[i] = sa[i] + (sb[i] - sa[i]) * t;
+                break;
+            default: break;
+        }
+    } else {
+        const float *sa = c->a;
+        const float *sb = c->b;
+        float *dst = c->out;
+        const float t = (float)c->p0;
+        switch (c->opcode) {
+            case ARRAY_BINARY_ADD:
+                for (uint64_t i = begin; i < end; ++i) dst[i] = sa[i] + sb[i];
+                break;
+            case ARRAY_BINARY_SUB:
+                for (uint64_t i = begin; i < end; ++i) dst[i] = sa[i] - sb[i];
+                break;
+            case ARRAY_BINARY_MUL:
+                for (uint64_t i = begin; i < end; ++i) dst[i] = sa[i] * sb[i];
+                break;
+            case ARRAY_BINARY_DIV:
+                for (uint64_t i = begin; i < end; ++i) dst[i] = sa[i] / sb[i];
+                break;
+            case ARRAY_BINARY_MIN:
+                for (uint64_t i = begin; i < end; ++i) dst[i] = fminf(sa[i], sb[i]);
+                break;
+            case ARRAY_BINARY_MAX:
+                for (uint64_t i = begin; i < end; ++i) dst[i] = fmaxf(sa[i], sb[i]);
+                break;
+            case ARRAY_BINARY_LERP:
+                for (uint64_t i = begin; i < end; ++i) dst[i] = sa[i] + (sb[i] - sa[i]) * t;
+                break;
+            default: break;
+        }
+    }
+}
+
 static sulfur_status array_run_unary(sulfur_math_context *context, uint32_t opcode,
                                      bool fp64, const void *in, void *out, uint64_t count,
                                      double p0, double p1)
@@ -316,8 +461,13 @@ static sulfur_status array_run_unary(sulfur_math_context *context, uint32_t opco
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     const double work_ops = (double)count * (opcode == ARRAY_UNARY_CLAMP ? 2.0 : 1.0);
-    if (sulfur_math_should_schedule(context, SULFUR_MATH_CLASS_ARRAY_UNARY, fp64,
-                                    work_ops, bytes * 2U)) {
+    const uint64_t strat_key = sulfur_math_workload_key(
+        SULFUR_MATH_CLASS_ARRAY_UNARY, opcode, fp64 ? SULFUR_MATH_F64 : SULFUR_MATH_F32, count, 1U);
+    char reason[128] = {0};
+    const sulfur_math_strategy strat = sulfur_math_choose_strategy(
+        context, strat_key, work_ops, bytes * 2U, count >= 32768U, true, reason, sizeof(reason));
+    const char *excl = NULL;
+    if (strat == SULFUR_MATH_STRATEGY_SCHEDULED) {
         const sulfur_compute_binding_desc descs[2] = {
             {.binding = 0U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_READ},
             {.binding = 1U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_WRITE},
@@ -355,49 +505,44 @@ static sulfur_status array_run_unary(sulfur_math_context *context, uint32_t opco
             const sulfur_status sched = sulfur_math_execute_scheduled(
                 context, SULFUR_MATH_CLASS_ARRAY_UNARY, fp64, work_ops, bytes * 2U, &workload);
             if (sched == SULFUR_STATUS_SUCCESS) {
+                const bool was_cold = context->last_diagnostics.buffer_allocations > 0U ||
+                                      context->last_diagnostics.initialization_seconds > 0.005 ||
+                                      context->last_diagnostics.partitions >
+                                          context->last_diagnostics.participating_devices;
+                const double rec = context->last_diagnostics.upload_seconds +
+                                   context->last_diagnostics.compute_host_seconds +
+                                   context->last_diagnostics.readback_seconds;
+                sulfur_math_observe_strategy(context, strat_key, SULFUR_MATH_STRATEGY_SCHEDULED,
+                                             rec > 0.0 ? rec : context->last_diagnostics.elapsed_seconds,
+                                             was_cold);
+                snprintf(context->last_diagnostics.selection_reason,
+                         sizeof(context->last_diagnostics.selection_reason), "%s", reason);
                 return SULFUR_STATUS_SUCCESS;
             }
             if (sched != SULFUR_STATUS_UNSUPPORTED) {
                 return sched;
             }
         }
+        sulfur_math_mark_strategy_unavailable(context, strat_key, SULFUR_MATH_STRATEGY_SCHEDULED);
+        excl = "scheduled execution unsupported";
     }
     const double started = sulfur_math_now();
-    if (fp64) {
-        const double *src = in;
-        double *dst = out;
-        for (uint64_t i = 0U; i < count; ++i) {
-            const double x = src[i];
-            switch (opcode) {
-                case ARRAY_UNARY_NEG: dst[i] = -x; break;
-                case ARRAY_UNARY_ABS: dst[i] = fabs(x); break;
-                case ARRAY_UNARY_SCALE: dst[i] = x * p0; break;
-                case ARRAY_UNARY_ADD_SCALAR: dst[i] = x + p0; break;
-                case ARRAY_UNARY_SCALAR_DIV: dst[i] = p0 / x; break;
-                case ARRAY_UNARY_CLAMP: dst[i] = sulfur_math_clamp_f64(x, p0, p1); break;
-                default: break;
-            }
-        }
+    array_unary_native_ctx nctx = {in, out, opcode, fp64, p0, p1};
+    uint32_t workers = 1U;
+    if (strat == SULFUR_MATH_STRATEGY_NATIVE_MULTI ||
+        (strat == SULFUR_MATH_STRATEGY_SCHEDULED && count >= 32768U)) {
+        workers = sulfur_native_pool_parallel_for(
+            sulfur_math_get_native_pool(context), count, 16384U, array_unary_native_slice, &nctx);
     } else {
-        const float *src = in;
-        float *dst = out;
-        const float fp0 = (float)p0;
-        const float fp1 = (float)p1;
-        for (uint64_t i = 0U; i < count; ++i) {
-            const float x = src[i];
-            switch (opcode) {
-                case ARRAY_UNARY_NEG: dst[i] = -x; break;
-                case ARRAY_UNARY_ABS: dst[i] = fabsf(x); break;
-                case ARRAY_UNARY_SCALE: dst[i] = x * fp0; break;
-                case ARRAY_UNARY_ADD_SCALAR: dst[i] = x + fp0; break;
-                case ARRAY_UNARY_SCALAR_DIV: dst[i] = fp0 / x; break;
-                case ARRAY_UNARY_CLAMP: dst[i] = sulfur_math_clamp_f32(x, fp0, fp1); break;
-                default: break;
-            }
-        }
+        array_unary_native_slice(&nctx, 0U, count, 0U);
     }
-    sulfur_math_record_native(context, SULFUR_MATH_CLASS_ARRAY_UNARY, fp64,
-                              work_ops, bytes * 2U, sulfur_math_now() - started);
+    const double elapsed = sulfur_math_now() - started;
+    const sulfur_math_strategy actual = workers > 1U ? SULFUR_MATH_STRATEGY_NATIVE_MULTI
+                                                     : SULFUR_MATH_STRATEGY_NATIVE_SINGLE;
+    sulfur_math_observe_strategy(context, strat_key, actual, elapsed, false);
+    sulfur_math_record_native_ex(context, SULFUR_MATH_CLASS_ARRAY_UNARY, fp64, work_ops,
+                                 bytes * 2U, elapsed, workers,
+                                 workers > 1U ? "native-multi" : "native-single", reason, excl);
     return SULFUR_STATUS_SUCCESS;
 }
 
@@ -418,8 +563,13 @@ static sulfur_status array_run_binary(sulfur_math_context *context, uint32_t opc
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     const double work_ops = (double)count * (opcode == ARRAY_BINARY_LERP ? 3.0 : 1.0);
-    if (sulfur_math_should_schedule(context, SULFUR_MATH_CLASS_ARRAY_BINARY, fp64,
-                                    work_ops, bytes * 3U)) {
+    const uint64_t strat_key = sulfur_math_workload_key(
+        SULFUR_MATH_CLASS_ARRAY_BINARY, opcode, fp64 ? SULFUR_MATH_F64 : SULFUR_MATH_F32, count, 1U);
+    char reason[128] = {0};
+    const sulfur_math_strategy strat = sulfur_math_choose_strategy(
+        context, strat_key, work_ops, bytes * 3U, count >= 32768U, true, reason, sizeof(reason));
+    const char *excl = NULL;
+    if (strat == SULFUR_MATH_STRATEGY_SCHEDULED) {
         const sulfur_compute_binding_desc descs[3] = {
             {.binding = 0U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_READ},
             {.binding = 1U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_READ},
@@ -459,50 +609,44 @@ static sulfur_status array_run_binary(sulfur_math_context *context, uint32_t opc
             const sulfur_status sched = sulfur_math_execute_scheduled(
                 context, SULFUR_MATH_CLASS_ARRAY_BINARY, fp64, work_ops, bytes * 3U, &workload);
             if (sched == SULFUR_STATUS_SUCCESS) {
+                const bool was_cold = context->last_diagnostics.buffer_allocations > 0U ||
+                                      context->last_diagnostics.initialization_seconds > 0.005 ||
+                                      context->last_diagnostics.partitions >
+                                          context->last_diagnostics.participating_devices;
+                const double rec = context->last_diagnostics.upload_seconds +
+                                   context->last_diagnostics.compute_host_seconds +
+                                   context->last_diagnostics.readback_seconds;
+                sulfur_math_observe_strategy(context, strat_key, SULFUR_MATH_STRATEGY_SCHEDULED,
+                                             rec > 0.0 ? rec : context->last_diagnostics.elapsed_seconds,
+                                             was_cold);
+                snprintf(context->last_diagnostics.selection_reason,
+                         sizeof(context->last_diagnostics.selection_reason), "%s", reason);
                 return SULFUR_STATUS_SUCCESS;
             }
             if (sched != SULFUR_STATUS_UNSUPPORTED) {
                 return sched;
             }
         }
+        sulfur_math_mark_strategy_unavailable(context, strat_key, SULFUR_MATH_STRATEGY_SCHEDULED);
+        excl = "scheduled execution unsupported";
     }
     const double started = sulfur_math_now();
-    if (fp64) {
-        const double *sa = a;
-        const double *sb = b;
-        double *dst = out;
-        for (uint64_t i = 0U; i < count; ++i) {
-            switch (opcode) {
-                case ARRAY_BINARY_ADD: dst[i] = sa[i] + sb[i]; break;
-                case ARRAY_BINARY_SUB: dst[i] = sa[i] - sb[i]; break;
-                case ARRAY_BINARY_MUL: dst[i] = sa[i] * sb[i]; break;
-                case ARRAY_BINARY_DIV: dst[i] = sa[i] / sb[i]; break;
-                case ARRAY_BINARY_MIN: dst[i] = fmin(sa[i], sb[i]); break;
-                case ARRAY_BINARY_MAX: dst[i] = fmax(sa[i], sb[i]); break;
-                case ARRAY_BINARY_LERP: dst[i] = sa[i] + (sb[i] - sa[i]) * p0; break;
-                default: break;
-            }
-        }
+    array_binary_native_ctx nctx = {a, b, out, opcode, fp64, p0};
+    uint32_t workers = 1U;
+    if (strat == SULFUR_MATH_STRATEGY_NATIVE_MULTI ||
+        (strat == SULFUR_MATH_STRATEGY_SCHEDULED && count >= 32768U)) {
+        workers = sulfur_native_pool_parallel_for(
+            sulfur_math_get_native_pool(context), count, 16384U, array_binary_native_slice, &nctx);
     } else {
-        const float *sa = a;
-        const float *sb = b;
-        float *dst = out;
-        const float t = (float)p0;
-        for (uint64_t i = 0U; i < count; ++i) {
-            switch (opcode) {
-                case ARRAY_BINARY_ADD: dst[i] = sa[i] + sb[i]; break;
-                case ARRAY_BINARY_SUB: dst[i] = sa[i] - sb[i]; break;
-                case ARRAY_BINARY_MUL: dst[i] = sa[i] * sb[i]; break;
-                case ARRAY_BINARY_DIV: dst[i] = sa[i] / sb[i]; break;
-                case ARRAY_BINARY_MIN: dst[i] = fminf(sa[i], sb[i]); break;
-                case ARRAY_BINARY_MAX: dst[i] = fmaxf(sa[i], sb[i]); break;
-                case ARRAY_BINARY_LERP: dst[i] = sa[i] + (sb[i] - sa[i]) * t; break;
-                default: break;
-            }
-        }
+        array_binary_native_slice(&nctx, 0U, count, 0U);
     }
-    sulfur_math_record_native(context, SULFUR_MATH_CLASS_ARRAY_BINARY, fp64,
-                              work_ops, bytes * 3U, sulfur_math_now() - started);
+    const double elapsed = sulfur_math_now() - started;
+    const sulfur_math_strategy actual = workers > 1U ? SULFUR_MATH_STRATEGY_NATIVE_MULTI
+                                                     : SULFUR_MATH_STRATEGY_NATIVE_SINGLE;
+    sulfur_math_observe_strategy(context, strat_key, actual, elapsed, false);
+    sulfur_math_record_native_ex(context, SULFUR_MATH_CLASS_ARRAY_BINARY, fp64, work_ops,
+                                 bytes * 3U, elapsed, workers,
+                                 workers > 1U ? "native-multi" : "native-single", reason, excl);
     return SULFUR_STATUS_SUCCESS;
 }
 
@@ -679,313 +823,332 @@ static sulfur_status validate_int_arrays(const void *a, const void *b, void *out
     return SULFUR_STATUS_SUCCESS;
 }
 
-sulfur_status sulfur_array_add_i32(sulfur_math_context *context, const int32_t *a, const int32_t *b,
-                                   int32_t *out, uint64_t count)
+enum {
+    ARRAY_INT_ADD = 0U,
+    ARRAY_INT_SUB = 1U,
+    ARRAY_INT_MUL = 2U,
+    ARRAY_INT_DIV = 3U,
+};
+
+typedef struct array_int_native_ctx {
+    const void *a;
+    const void *b;
+    void *out;
+    sulfur_math_type type;
+    uint32_t opcode;
+    atomic_int overflow;
+} array_int_native_ctx;
+
+static void array_int_native_slice(void *user, uint64_t begin, uint64_t end, uint32_t worker_idx)
 {
-    const sulfur_status valid = validate_int_arrays(a, b, out, count, sizeof(*out));
+    (void)worker_idx;
+    array_int_native_ctx *c = user;
+    if (atomic_load_explicit(&c->overflow, memory_order_relaxed) != 0) {
+        return;
+    }
+    switch (c->type) {
+        case SULFUR_MATH_I32: {
+            const int32_t *sa = c->a;
+            const int32_t *sb = c->b;
+            int32_t *dst = c->out;
+            if (c->opcode == ARRAY_INT_ADD) {
+                for (uint64_t i = begin; i < end; ++i) {
+                    int32_t v = 0;
+                    if (__builtin_add_overflow(sa[i], sb[i], &v)) {
+                        atomic_store_explicit(&c->overflow, 1, memory_order_relaxed);
+                        return;
+                    }
+                    dst[i] = v;
+                }
+            } else if (c->opcode == ARRAY_INT_SUB) {
+                for (uint64_t i = begin; i < end; ++i) {
+                    int32_t v = 0;
+                    if (__builtin_sub_overflow(sa[i], sb[i], &v)) {
+                        atomic_store_explicit(&c->overflow, 1, memory_order_relaxed);
+                        return;
+                    }
+                    dst[i] = v;
+                }
+            } else if (c->opcode == ARRAY_INT_MUL) {
+                for (uint64_t i = begin; i < end; ++i) {
+                    int32_t v = 0;
+                    if (__builtin_mul_overflow(sa[i], sb[i], &v)) {
+                        atomic_store_explicit(&c->overflow, 1, memory_order_relaxed);
+                        return;
+                    }
+                    dst[i] = v;
+                }
+            } else {
+                for (uint64_t i = begin; i < end; ++i) {
+                    if (sb[i] == 0 || (sa[i] == INT32_MIN && sb[i] == -1)) {
+                        atomic_store_explicit(&c->overflow, 1, memory_order_relaxed);
+                        return;
+                    }
+                    dst[i] = sa[i] / sb[i];
+                }
+            }
+            break;
+        }
+        case SULFUR_MATH_U32: {
+            const uint32_t *sa = c->a;
+            const uint32_t *sb = c->b;
+            uint32_t *dst = c->out;
+            if (c->opcode == ARRAY_INT_ADD) {
+                for (uint64_t i = begin; i < end; ++i) {
+                    if (sa[i] > UINT32_MAX - sb[i]) {
+                        atomic_store_explicit(&c->overflow, 1, memory_order_relaxed);
+                        return;
+                    }
+                    dst[i] = sa[i] + sb[i];
+                }
+            } else if (c->opcode == ARRAY_INT_SUB) {
+                for (uint64_t i = begin; i < end; ++i) {
+                    if (sa[i] < sb[i]) {
+                        atomic_store_explicit(&c->overflow, 1, memory_order_relaxed);
+                        return;
+                    }
+                    dst[i] = sa[i] - sb[i];
+                }
+            } else if (c->opcode == ARRAY_INT_MUL) {
+                for (uint64_t i = begin; i < end; ++i) {
+                    if (sb[i] != 0U && sa[i] > UINT32_MAX / sb[i]) {
+                        atomic_store_explicit(&c->overflow, 1, memory_order_relaxed);
+                        return;
+                    }
+                    dst[i] = sa[i] * sb[i];
+                }
+            } else {
+                for (uint64_t i = begin; i < end; ++i) {
+                    if (sb[i] == 0U) {
+                        atomic_store_explicit(&c->overflow, 1, memory_order_relaxed);
+                        return;
+                    }
+                    dst[i] = sa[i] / sb[i];
+                }
+            }
+            break;
+        }
+        case SULFUR_MATH_I64: {
+            const int64_t *sa = c->a;
+            const int64_t *sb = c->b;
+            int64_t *dst = c->out;
+            if (c->opcode == ARRAY_INT_ADD) {
+                for (uint64_t i = begin; i < end; ++i) {
+                    int64_t v = 0;
+                    if (__builtin_add_overflow(sa[i], sb[i], &v)) {
+                        atomic_store_explicit(&c->overflow, 1, memory_order_relaxed);
+                        return;
+                    }
+                    dst[i] = v;
+                }
+            } else if (c->opcode == ARRAY_INT_SUB) {
+                for (uint64_t i = begin; i < end; ++i) {
+                    int64_t v = 0;
+                    if (__builtin_sub_overflow(sa[i], sb[i], &v)) {
+                        atomic_store_explicit(&c->overflow, 1, memory_order_relaxed);
+                        return;
+                    }
+                    dst[i] = v;
+                }
+            } else if (c->opcode == ARRAY_INT_MUL) {
+                for (uint64_t i = begin; i < end; ++i) {
+                    int64_t v = 0;
+                    if (__builtin_mul_overflow(sa[i], sb[i], &v)) {
+                        atomic_store_explicit(&c->overflow, 1, memory_order_relaxed);
+                        return;
+                    }
+                    dst[i] = v;
+                }
+            } else {
+                for (uint64_t i = begin; i < end; ++i) {
+                    if (sb[i] == 0 || (sa[i] == INT64_MIN && sb[i] == -1)) {
+                        atomic_store_explicit(&c->overflow, 1, memory_order_relaxed);
+                        return;
+                    }
+                    dst[i] = sa[i] / sb[i];
+                }
+            }
+            break;
+        }
+        case SULFUR_MATH_U64: {
+            const uint64_t *sa = c->a;
+            const uint64_t *sb = c->b;
+            uint64_t *dst = c->out;
+            if (c->opcode == ARRAY_INT_ADD) {
+                for (uint64_t i = begin; i < end; ++i) {
+                    if (sa[i] > UINT64_MAX - sb[i]) {
+                        atomic_store_explicit(&c->overflow, 1, memory_order_relaxed);
+                        return;
+                    }
+                    dst[i] = sa[i] + sb[i];
+                }
+            } else if (c->opcode == ARRAY_INT_SUB) {
+                for (uint64_t i = begin; i < end; ++i) {
+                    if (sa[i] < sb[i]) {
+                        atomic_store_explicit(&c->overflow, 1, memory_order_relaxed);
+                        return;
+                    }
+                    dst[i] = sa[i] - sb[i];
+                }
+            } else if (c->opcode == ARRAY_INT_MUL) {
+                for (uint64_t i = begin; i < end; ++i) {
+                    uint64_t prod = 0U;
+                    if (!sulfur_math_mul_u64(sa[i], sb[i], &prod)) {
+                        atomic_store_explicit(&c->overflow, 1, memory_order_relaxed);
+                        return;
+                    }
+                    dst[i] = prod;
+                }
+            } else {
+                for (uint64_t i = begin; i < end; ++i) {
+                    if (sb[i] == 0U) {
+                        atomic_store_explicit(&c->overflow, 1, memory_order_relaxed);
+                        return;
+                    }
+                    dst[i] = sa[i] / sb[i];
+                }
+            }
+            break;
+        }
+        default: break;
+    }
+}
+
+static sulfur_status array_run_int_binary(sulfur_math_context *context, sulfur_math_type type,
+                                          uint32_t opcode, const void *a, const void *b,
+                                          void *out, uint64_t count)
+{
+    const uint64_t elem_size = (type == SULFUR_MATH_I64 || type == SULFUR_MATH_U64) ? 8U : 4U;
+    const sulfur_status valid = validate_int_arrays(a, b, out, count, elem_size);
     if (valid != SULFUR_STATUS_SUCCESS) {
         return valid;
     }
+    const bool wide = elem_size == 8U;
+    const uint64_t transfer = count * elem_size * 3U;
+    const uint64_t strat_key = sulfur_math_workload_key(
+        SULFUR_MATH_CLASS_ARRAY_BINARY, 32U + opcode, type, count, 1U);
+    char reason[128] = {0};
+    const sulfur_math_strategy strat = sulfur_math_choose_strategy(
+        context, strat_key, (double)count, transfer, count >= 32768U, false,
+        reason, sizeof(reason));
     const double started = sulfur_math_now();
-    for (uint64_t i = 0U; i < count; ++i) {
-        int32_t sum = 0;
-        if (__builtin_add_overflow(a[i], b[i], &sum)) {
-            return SULFUR_STATUS_INVALID_RANGE;
-        }
-        out[i] = sum;
+    array_int_native_ctx nctx = {
+        .a = a, .b = b, .out = out, .type = type, .opcode = opcode,
+    };
+    atomic_init(&nctx.overflow, 0);
+    uint32_t workers = 1U;
+    if (strat == SULFUR_MATH_STRATEGY_NATIVE_MULTI) {
+        workers = sulfur_native_pool_parallel_for(
+            sulfur_math_get_native_pool(context), count, 16384U, array_int_native_slice, &nctx);
+    } else {
+        array_int_native_slice(&nctx, 0U, count, 0U);
     }
-    sulfur_math_record_native(context, SULFUR_MATH_CLASS_ARRAY_BINARY, false,
-                              (double)count, count * 12U, sulfur_math_now() - started);
+    if (atomic_load_explicit(&nctx.overflow, memory_order_relaxed) != 0) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    const double elapsed = sulfur_math_now() - started;
+    const sulfur_math_strategy actual = workers > 1U ? SULFUR_MATH_STRATEGY_NATIVE_MULTI
+                                                     : SULFUR_MATH_STRATEGY_NATIVE_SINGLE;
+    sulfur_math_observe_strategy(context, strat_key, actual, elapsed, false);
+    sulfur_math_record_native_ex(context, SULFUR_MATH_CLASS_ARRAY_BINARY, wide, (double)count,
+                                 transfer, elapsed, workers,
+                                 workers > 1U ? "native-multi" : "native-single", reason,
+                                 "checked integer overflow semantics handled natively");
     return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_array_add_i32(sulfur_math_context *context, const int32_t *a, const int32_t *b,
+                                   int32_t *out, uint64_t count)
+{
+    return array_run_int_binary(context, SULFUR_MATH_I32, ARRAY_INT_ADD, a, b, out, count);
 }
 
 sulfur_status sulfur_array_sub_i32(sulfur_math_context *context, const int32_t *a, const int32_t *b,
                                    int32_t *out, uint64_t count)
 {
-    const sulfur_status valid = validate_int_arrays(a, b, out, count, sizeof(*out));
-    if (valid != SULFUR_STATUS_SUCCESS) {
-        return valid;
-    }
-    const double started = sulfur_math_now();
-    for (uint64_t i = 0U; i < count; ++i) {
-        int32_t diff = 0;
-        if (__builtin_sub_overflow(a[i], b[i], &diff)) {
-            return SULFUR_STATUS_INVALID_RANGE;
-        }
-        out[i] = diff;
-    }
-    sulfur_math_record_native(context, SULFUR_MATH_CLASS_ARRAY_BINARY, false,
-                              (double)count, count * 12U, sulfur_math_now() - started);
-    return SULFUR_STATUS_SUCCESS;
+    return array_run_int_binary(context, SULFUR_MATH_I32, ARRAY_INT_SUB, a, b, out, count);
 }
 
 sulfur_status sulfur_array_mul_i32(sulfur_math_context *context, const int32_t *a, const int32_t *b,
                                    int32_t *out, uint64_t count)
 {
-    const sulfur_status valid = validate_int_arrays(a, b, out, count, sizeof(*out));
-    if (valid != SULFUR_STATUS_SUCCESS) {
-        return valid;
-    }
-    const double started = sulfur_math_now();
-    for (uint64_t i = 0U; i < count; ++i) {
-        int32_t prod = 0;
-        if (__builtin_mul_overflow(a[i], b[i], &prod)) {
-            return SULFUR_STATUS_INVALID_RANGE;
-        }
-        out[i] = prod;
-    }
-    sulfur_math_record_native(context, SULFUR_MATH_CLASS_ARRAY_BINARY, false,
-                              (double)count, count * 12U, sulfur_math_now() - started);
-    return SULFUR_STATUS_SUCCESS;
+    return array_run_int_binary(context, SULFUR_MATH_I32, ARRAY_INT_MUL, a, b, out, count);
 }
 
 sulfur_status sulfur_array_div_i32(sulfur_math_context *context, const int32_t *a, const int32_t *b,
                                    int32_t *out, uint64_t count)
 {
-    const sulfur_status valid = validate_int_arrays(a, b, out, count, sizeof(*out));
-    if (valid != SULFUR_STATUS_SUCCESS) {
-        return valid;
-    }
-    const double started = sulfur_math_now();
-    for (uint64_t i = 0U; i < count; ++i) {
-        if (b[i] == 0 || (a[i] == INT32_MIN && b[i] == -1)) {
-            return SULFUR_STATUS_INVALID_RANGE;
-        }
-        out[i] = a[i] / b[i];
-    }
-    sulfur_math_record_native(context, SULFUR_MATH_CLASS_ARRAY_BINARY, false,
-                              (double)count, count * 12U, sulfur_math_now() - started);
-    return SULFUR_STATUS_SUCCESS;
+    return array_run_int_binary(context, SULFUR_MATH_I32, ARRAY_INT_DIV, a, b, out, count);
 }
 
 sulfur_status sulfur_array_add_u32(sulfur_math_context *context, const uint32_t *a,
                                    const uint32_t *b, uint32_t *out, uint64_t count)
 {
-    const sulfur_status valid = validate_int_arrays(a, b, out, count, sizeof(*out));
-    if (valid != SULFUR_STATUS_SUCCESS) {
-        return valid;
-    }
-    const double started = sulfur_math_now();
-    for (uint64_t i = 0U; i < count; ++i) {
-        if (a[i] > UINT32_MAX - b[i]) {
-            return SULFUR_STATUS_INVALID_RANGE;
-        }
-        out[i] = a[i] + b[i];
-    }
-    sulfur_math_record_native(context, SULFUR_MATH_CLASS_ARRAY_BINARY, false,
-                              (double)count, count * 12U, sulfur_math_now() - started);
-    return SULFUR_STATUS_SUCCESS;
+    return array_run_int_binary(context, SULFUR_MATH_U32, ARRAY_INT_ADD, a, b, out, count);
 }
 
 sulfur_status sulfur_array_sub_u32(sulfur_math_context *context, const uint32_t *a,
                                    const uint32_t *b, uint32_t *out, uint64_t count)
 {
-    const sulfur_status valid = validate_int_arrays(a, b, out, count, sizeof(*out));
-    if (valid != SULFUR_STATUS_SUCCESS) {
-        return valid;
-    }
-    const double started = sulfur_math_now();
-    for (uint64_t i = 0U; i < count; ++i) {
-        if (a[i] < b[i]) {
-            return SULFUR_STATUS_INVALID_RANGE;
-        }
-        out[i] = a[i] - b[i];
-    }
-    sulfur_math_record_native(context, SULFUR_MATH_CLASS_ARRAY_BINARY, false,
-                              (double)count, count * 12U, sulfur_math_now() - started);
-    return SULFUR_STATUS_SUCCESS;
+    return array_run_int_binary(context, SULFUR_MATH_U32, ARRAY_INT_SUB, a, b, out, count);
 }
 
 sulfur_status sulfur_array_mul_u32(sulfur_math_context *context, const uint32_t *a,
                                    const uint32_t *b, uint32_t *out, uint64_t count)
 {
-    const sulfur_status valid = validate_int_arrays(a, b, out, count, sizeof(*out));
-    if (valid != SULFUR_STATUS_SUCCESS) {
-        return valid;
-    }
-    const double started = sulfur_math_now();
-    for (uint64_t i = 0U; i < count; ++i) {
-        if (b[i] != 0U && a[i] > UINT32_MAX / b[i]) {
-            return SULFUR_STATUS_INVALID_RANGE;
-        }
-        out[i] = a[i] * b[i];
-    }
-    sulfur_math_record_native(context, SULFUR_MATH_CLASS_ARRAY_BINARY, false,
-                              (double)count, count * 12U, sulfur_math_now() - started);
-    return SULFUR_STATUS_SUCCESS;
+    return array_run_int_binary(context, SULFUR_MATH_U32, ARRAY_INT_MUL, a, b, out, count);
 }
 
 sulfur_status sulfur_array_div_u32(sulfur_math_context *context, const uint32_t *a,
                                    const uint32_t *b, uint32_t *out, uint64_t count)
 {
-    const sulfur_status valid = validate_int_arrays(a, b, out, count, sizeof(*out));
-    if (valid != SULFUR_STATUS_SUCCESS) {
-        return valid;
-    }
-    const double started = sulfur_math_now();
-    for (uint64_t i = 0U; i < count; ++i) {
-        if (b[i] == 0U) {
-            return SULFUR_STATUS_INVALID_RANGE;
-        }
-        out[i] = a[i] / b[i];
-    }
-    sulfur_math_record_native(context, SULFUR_MATH_CLASS_ARRAY_BINARY, false,
-                              (double)count, count * 12U, sulfur_math_now() - started);
-    return SULFUR_STATUS_SUCCESS;
+    return array_run_int_binary(context, SULFUR_MATH_U32, ARRAY_INT_DIV, a, b, out, count);
 }
 
 sulfur_status sulfur_array_add_i64(sulfur_math_context *context, const int64_t *a, const int64_t *b,
                                    int64_t *out, uint64_t count)
 {
-    const sulfur_status valid = validate_int_arrays(a, b, out, count, sizeof(*out));
-    if (valid != SULFUR_STATUS_SUCCESS) {
-        return valid;
-    }
-    const double started = sulfur_math_now();
-    for (uint64_t i = 0U; i < count; ++i) {
-        int64_t sum = 0;
-        if (__builtin_add_overflow(a[i], b[i], &sum)) {
-            return SULFUR_STATUS_INVALID_RANGE;
-        }
-        out[i] = sum;
-    }
-    sulfur_math_record_native(context, SULFUR_MATH_CLASS_ARRAY_BINARY, true,
-                              (double)count, count * 24U, sulfur_math_now() - started);
-    return SULFUR_STATUS_SUCCESS;
+    return array_run_int_binary(context, SULFUR_MATH_I64, ARRAY_INT_ADD, a, b, out, count);
 }
 
 sulfur_status sulfur_array_sub_i64(sulfur_math_context *context, const int64_t *a, const int64_t *b,
                                    int64_t *out, uint64_t count)
 {
-    const sulfur_status valid = validate_int_arrays(a, b, out, count, sizeof(*out));
-    if (valid != SULFUR_STATUS_SUCCESS) {
-        return valid;
-    }
-    const double started = sulfur_math_now();
-    for (uint64_t i = 0U; i < count; ++i) {
-        int64_t diff = 0;
-        if (__builtin_sub_overflow(a[i], b[i], &diff)) {
-            return SULFUR_STATUS_INVALID_RANGE;
-        }
-        out[i] = diff;
-    }
-    sulfur_math_record_native(context, SULFUR_MATH_CLASS_ARRAY_BINARY, true,
-                              (double)count, count * 24U, sulfur_math_now() - started);
-    return SULFUR_STATUS_SUCCESS;
+    return array_run_int_binary(context, SULFUR_MATH_I64, ARRAY_INT_SUB, a, b, out, count);
 }
 
 sulfur_status sulfur_array_mul_i64(sulfur_math_context *context, const int64_t *a, const int64_t *b,
                                    int64_t *out, uint64_t count)
 {
-    const sulfur_status valid = validate_int_arrays(a, b, out, count, sizeof(*out));
-    if (valid != SULFUR_STATUS_SUCCESS) {
-        return valid;
-    }
-    const double started = sulfur_math_now();
-    for (uint64_t i = 0U; i < count; ++i) {
-        int64_t prod = 0;
-        if (__builtin_mul_overflow(a[i], b[i], &prod)) {
-            return SULFUR_STATUS_INVALID_RANGE;
-        }
-        out[i] = prod;
-    }
-    sulfur_math_record_native(context, SULFUR_MATH_CLASS_ARRAY_BINARY, true,
-                              (double)count, count * 24U, sulfur_math_now() - started);
-    return SULFUR_STATUS_SUCCESS;
+    return array_run_int_binary(context, SULFUR_MATH_I64, ARRAY_INT_MUL, a, b, out, count);
 }
 
 sulfur_status sulfur_array_div_i64(sulfur_math_context *context, const int64_t *a, const int64_t *b,
                                    int64_t *out, uint64_t count)
 {
-    const sulfur_status valid = validate_int_arrays(a, b, out, count, sizeof(*out));
-    if (valid != SULFUR_STATUS_SUCCESS) {
-        return valid;
-    }
-    const double started = sulfur_math_now();
-    for (uint64_t i = 0U; i < count; ++i) {
-        if (b[i] == 0 || (a[i] == INT64_MIN && b[i] == -1)) {
-            return SULFUR_STATUS_INVALID_RANGE;
-        }
-        out[i] = a[i] / b[i];
-    }
-    sulfur_math_record_native(context, SULFUR_MATH_CLASS_ARRAY_BINARY, true,
-                              (double)count, count * 24U, sulfur_math_now() - started);
-    return SULFUR_STATUS_SUCCESS;
+    return array_run_int_binary(context, SULFUR_MATH_I64, ARRAY_INT_DIV, a, b, out, count);
 }
 
 sulfur_status sulfur_array_add_u64(sulfur_math_context *context, const uint64_t *a,
                                    const uint64_t *b, uint64_t *out, uint64_t count)
 {
-    const sulfur_status valid = validate_int_arrays(a, b, out, count, sizeof(*out));
-    if (valid != SULFUR_STATUS_SUCCESS) {
-        return valid;
-    }
-    const double started = sulfur_math_now();
-    for (uint64_t i = 0U; i < count; ++i) {
-        if (a[i] > UINT64_MAX - b[i]) {
-            return SULFUR_STATUS_INVALID_RANGE;
-        }
-        out[i] = a[i] + b[i];
-    }
-    sulfur_math_record_native(context, SULFUR_MATH_CLASS_ARRAY_BINARY, true,
-                              (double)count, count * 24U, sulfur_math_now() - started);
-    return SULFUR_STATUS_SUCCESS;
+    return array_run_int_binary(context, SULFUR_MATH_U64, ARRAY_INT_ADD, a, b, out, count);
 }
 
 sulfur_status sulfur_array_sub_u64(sulfur_math_context *context, const uint64_t *a,
                                    const uint64_t *b, uint64_t *out, uint64_t count)
 {
-    const sulfur_status valid = validate_int_arrays(a, b, out, count, sizeof(*out));
-    if (valid != SULFUR_STATUS_SUCCESS) {
-        return valid;
-    }
-    const double started = sulfur_math_now();
-    for (uint64_t i = 0U; i < count; ++i) {
-        if (a[i] < b[i]) {
-            return SULFUR_STATUS_INVALID_RANGE;
-        }
-        out[i] = a[i] - b[i];
-    }
-    sulfur_math_record_native(context, SULFUR_MATH_CLASS_ARRAY_BINARY, true,
-                              (double)count, count * 24U, sulfur_math_now() - started);
-    return SULFUR_STATUS_SUCCESS;
+    return array_run_int_binary(context, SULFUR_MATH_U64, ARRAY_INT_SUB, a, b, out, count);
 }
 
 sulfur_status sulfur_array_mul_u64(sulfur_math_context *context, const uint64_t *a,
                                    const uint64_t *b, uint64_t *out, uint64_t count)
 {
-    const sulfur_status valid = validate_int_arrays(a, b, out, count, sizeof(*out));
-    if (valid != SULFUR_STATUS_SUCCESS) {
-        return valid;
-    }
-    const double started = sulfur_math_now();
-    for (uint64_t i = 0U; i < count; ++i) {
-        uint64_t prod = 0U;
-        if (!sulfur_math_mul_u64(a[i], b[i], &prod)) {
-            return SULFUR_STATUS_INVALID_RANGE;
-        }
-        out[i] = prod;
-    }
-    sulfur_math_record_native(context, SULFUR_MATH_CLASS_ARRAY_BINARY, true,
-                              (double)count, count * 24U, sulfur_math_now() - started);
-    return SULFUR_STATUS_SUCCESS;
+    return array_run_int_binary(context, SULFUR_MATH_U64, ARRAY_INT_MUL, a, b, out, count);
 }
 
 sulfur_status sulfur_array_div_u64(sulfur_math_context *context, const uint64_t *a,
                                    const uint64_t *b, uint64_t *out, uint64_t count)
 {
-    const sulfur_status valid = validate_int_arrays(a, b, out, count, sizeof(*out));
-    if (valid != SULFUR_STATUS_SUCCESS) {
-        return valid;
-    }
-    const double started = sulfur_math_now();
-    for (uint64_t i = 0U; i < count; ++i) {
-        if (b[i] == 0U) {
-            return SULFUR_STATUS_INVALID_RANGE;
-        }
-        out[i] = a[i] / b[i];
-    }
-    sulfur_math_record_native(context, SULFUR_MATH_CLASS_ARRAY_BINARY, true,
-                              (double)count, count * 24U, sulfur_math_now() - started);
-    return SULFUR_STATUS_SUCCESS;
+    return array_run_int_binary(context, SULFUR_MATH_U64, ARRAY_INT_DIV, a, b, out, count);
 }

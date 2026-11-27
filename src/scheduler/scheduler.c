@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 
 static double scheduler_now(void)
 {
@@ -1508,4 +1509,208 @@ sulfur_status sulfur_scheduler_execute(sulfur_scheduler *scheduler,
         result->elements_per_second = result->completed_elements / result->elapsed_seconds;
     }
     return outcome;
+}
+
+struct sulfur_native_pool {
+    pthread_t *threads;
+    uint32_t thread_count;
+    pthread_mutex_t call_mutex;
+    pthread_mutex_t mutex;
+    pthread_cond_t work_cv;
+    pthread_cond_t done_cv;
+    uint64_t generation;
+    bool shutdown;
+    sulfur_native_parallel_fn current_fn;
+    void *current_user;
+    uint64_t current_total;
+    uint32_t current_workers;
+    uint32_t active_workers;
+};
+
+typedef struct native_pool_worker_arg {
+    sulfur_native_pool *pool;
+    uint32_t index;
+} native_pool_worker_arg;
+
+static void native_pool_run_slice(sulfur_native_parallel_fn fn, void *user, uint64_t total,
+                                  uint32_t worker_idx, uint32_t worker_count)
+{
+    const uint64_t base = total / worker_count;
+    const uint64_t rem = total % worker_count;
+    const uint64_t begin = (uint64_t)worker_idx * base +
+                           (worker_idx < rem ? worker_idx : rem);
+    const uint64_t count = base + (worker_idx < rem ? 1U : 0U);
+    if (count > 0U) {
+        fn(user, begin, begin + count, worker_idx);
+    }
+}
+
+static void *native_pool_worker_main(void *raw)
+{
+    const native_pool_worker_arg arg = *(const native_pool_worker_arg *)raw;
+    free(raw);
+    sulfur_native_pool *pool = arg.pool;
+    uint64_t seen_gen = 0U;
+
+    for (;;) {
+        pthread_mutex_lock(&pool->mutex);
+        while (!pool->shutdown && pool->generation == seen_gen) {
+            pthread_cond_wait(&pool->work_cv, &pool->mutex);
+        }
+        if (pool->shutdown) {
+            pthread_mutex_unlock(&pool->mutex);
+            break;
+        }
+        seen_gen = pool->generation;
+        const sulfur_native_parallel_fn fn = pool->current_fn;
+        void *user = pool->current_user;
+        const uint64_t total = pool->current_total;
+        const uint32_t nworkers = pool->current_workers;
+        pthread_mutex_unlock(&pool->mutex);
+
+        if (arg.index < nworkers) {
+            native_pool_run_slice(fn, user, total, arg.index, nworkers);
+        }
+
+        pthread_mutex_lock(&pool->mutex);
+        if (--pool->active_workers == 0U) {
+            pthread_cond_signal(&pool->done_cv);
+        }
+        pthread_mutex_unlock(&pool->mutex);
+    }
+    return NULL;
+}
+
+sulfur_native_pool *sulfur_native_pool_create(uint32_t thread_count)
+{
+    if (thread_count == 0U) {
+        const long online = sysconf(_SC_NPROCESSORS_ONLN);
+        thread_count = (online > 0 && online <= 64) ? (uint32_t)online :
+                       (online > 64 ? 64U : 1U);
+    }
+    if (thread_count > 64U) {
+        thread_count = 64U;
+    }
+    sulfur_native_pool *pool = calloc(1U, sizeof(*pool));
+    if (pool == NULL) {
+        return NULL;
+    }
+    pool->thread_count = thread_count;
+    if (pthread_mutex_init(&pool->call_mutex, NULL) != 0) {
+        free(pool);
+        return NULL;
+    }
+    if (pthread_mutex_init(&pool->mutex, NULL) != 0) {
+        pthread_mutex_destroy(&pool->call_mutex);
+        free(pool);
+        return NULL;
+    }
+    if (pthread_cond_init(&pool->work_cv, NULL) != 0) {
+        pthread_mutex_destroy(&pool->mutex);
+        pthread_mutex_destroy(&pool->call_mutex);
+        free(pool);
+        return NULL;
+    }
+    if (pthread_cond_init(&pool->done_cv, NULL) != 0) {
+        pthread_cond_destroy(&pool->work_cv);
+        pthread_mutex_destroy(&pool->mutex);
+        pthread_mutex_destroy(&pool->call_mutex);
+        free(pool);
+        return NULL;
+    }
+    if (thread_count > 1U) {
+        pool->threads = calloc(thread_count - 1U, sizeof(*pool->threads));
+        if (pool->threads == NULL) {
+            sulfur_native_pool_destroy(pool);
+            return NULL;
+        }
+        for (uint32_t i = 1U; i < thread_count; ++i) {
+            native_pool_worker_arg *arg = malloc(sizeof(*arg));
+            if (arg == NULL) {
+                pool->thread_count = i;
+                sulfur_native_pool_destroy(pool);
+                return NULL;
+            }
+            arg->pool = pool;
+            arg->index = i;
+            if (pthread_create(&pool->threads[i - 1U], NULL, native_pool_worker_main, arg) != 0) {
+                free(arg);
+                pool->thread_count = i;
+                sulfur_native_pool_destroy(pool);
+                return NULL;
+            }
+        }
+    }
+    return pool;
+}
+
+void sulfur_native_pool_destroy(sulfur_native_pool *pool)
+{
+    if (pool == NULL) {
+        return;
+    }
+    if (pool->threads != NULL) {
+        pthread_mutex_lock(&pool->mutex);
+        pool->shutdown = true;
+        pthread_cond_broadcast(&pool->work_cv);
+        pthread_mutex_unlock(&pool->mutex);
+        for (uint32_t i = 1U; i < pool->thread_count; ++i) {
+            pthread_join(pool->threads[i - 1U], NULL);
+        }
+        free(pool->threads);
+    }
+    pthread_cond_destroy(&pool->done_cv);
+    pthread_cond_destroy(&pool->work_cv);
+    pthread_mutex_destroy(&pool->mutex);
+    pthread_mutex_destroy(&pool->call_mutex);
+    free(pool);
+}
+
+uint32_t sulfur_native_pool_size(const sulfur_native_pool *pool)
+{
+    return pool != NULL ? pool->thread_count : 1U;
+}
+
+uint32_t sulfur_native_pool_parallel_for(sulfur_native_pool *pool,
+                                         uint64_t total_items,
+                                         uint64_t min_items_per_worker,
+                                         sulfur_native_parallel_fn fn,
+                                         void *user)
+{
+    if (fn == NULL || total_items == 0U) {
+        return 0U;
+    }
+    if (min_items_per_worker == 0U) {
+        min_items_per_worker = 1U;
+    }
+    uint32_t workers = pool != NULL ? pool->thread_count : 1U;
+    const uint64_t max_useful = (total_items + min_items_per_worker - 1U) / min_items_per_worker;
+    if (max_useful < (uint64_t)workers) {
+        workers = (uint32_t)max_useful;
+    }
+    if (workers <= 1U || pool == NULL || pool->thread_count <= 1U) {
+        fn(user, 0U, total_items, 0U);
+        return 1U;
+    }
+
+    pthread_mutex_lock(&pool->call_mutex);
+    pthread_mutex_lock(&pool->mutex);
+    pool->current_fn = fn;
+    pool->current_user = user;
+    pool->current_total = total_items;
+    pool->current_workers = workers;
+    pool->active_workers = pool->thread_count - 1U;
+    ++pool->generation;
+    pthread_cond_broadcast(&pool->work_cv);
+    pthread_mutex_unlock(&pool->mutex);
+
+    native_pool_run_slice(fn, user, total_items, 0U, workers);
+
+    pthread_mutex_lock(&pool->mutex);
+    while (pool->active_workers > 0U) {
+        pthread_cond_wait(&pool->done_cv, &pool->mutex);
+    }
+    pthread_mutex_unlock(&pool->mutex);
+    pthread_mutex_unlock(&pool->call_mutex);
+    return workers;
 }

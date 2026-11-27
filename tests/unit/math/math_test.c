@@ -665,6 +665,70 @@ static void test_mandelbrot(void **state)
                      SULFUR_STATUS_INVALID_ARGUMENT);
 }
 
+static void test_parallel_integer_and_strategy_regressions(void **state)
+{
+    (void)state;
+    sulfur_math_context *ctx = NULL;
+    assert_int_equal(sulfur_math_context_create(&ctx), SULFUR_STATUS_SUCCESS);
+
+    const uint64_t n = 131072U;
+    int32_t *a32 = calloc(n, sizeof(int32_t));
+    int32_t *b32 = calloc(n, sizeof(int32_t));
+    int32_t *o32 = calloc(n, sizeof(int32_t));
+    assert_non_null(a32);
+    assert_non_null(b32);
+    assert_non_null(o32);
+
+    for (uint64_t i = 0U; i < n; ++i) {
+        a32[i] = (int32_t)((i % 100U) + 1U);
+        b32[i] = (int32_t)((i % 50U) + 1U);
+    }
+    /* Repeated calls allow strategy exploration to exercise native-multi cleanly. */
+    for (uint32_t r = 0U; r < 4U; ++r) {
+        assert_int_equal(sulfur_array_add_i32(ctx, a32, b32, o32, n), SULFUR_STATUS_SUCCESS);
+    }
+    for (uint64_t i = 0U; i < n; ++i) {
+        assert_int_equal(o32[i], a32[i] + b32[i]);
+    }
+
+    /* Overflow in a later parallel chunk must be detected deterministically. */
+    a32[n - 17U] = INT32_MAX;
+    b32[n - 17U] = 1;
+    assert_int_equal(sulfur_array_add_i32(ctx, a32, b32, o32, n), SULFUR_STATUS_INVALID_RANGE);
+    a32[n - 17U] = 10;
+    b32[n - 17U] = 0;
+    assert_int_equal(sulfur_array_div_i32(ctx, a32, b32, o32, n), SULFUR_STATUS_INVALID_RANGE);
+
+    /* Exact sequential-prefix signed sum overflow in a later chunk ([INT32_MAX, 1, -1]). */
+    memset(a32, 0, n * sizeof(int32_t));
+    a32[n - 100U] = INT32_MAX;
+    a32[n - 99U] = 1;
+    a32[n - 98U] = -1;
+    int32_t sum32 = 0;
+    for (uint32_t r = 0U; r < 3U; ++r) {
+        assert_int_equal(sulfur_reduce_sum_i32(ctx, a32, n, &sum32), SULFUR_STATUS_INVALID_RANGE);
+    }
+    /* Without intermediate overflow, sum succeeds and equals exact value. */
+    a32[n - 100U] = 100;
+    a32[n - 99U] = 200;
+    a32[n - 98U] = -50;
+    for (uint32_t r = 0U; r < 4U; ++r) {
+        assert_int_equal(sulfur_reduce_sum_i32(ctx, a32, n, &sum32), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sum32, 250);
+    }
+
+    /* Diagnostics must report selection_reason and native_workers >= 1. */
+    sulfur_math_diagnostics diag = {0};
+    assert_int_equal(sulfur_math_last_diagnostics(ctx, &diag), SULFUR_STATUS_SUCCESS);
+    assert_true(diag.native_workers >= 1U);
+    assert_true(diag.selection_reason[0] != '\0');
+
+    free(a32);
+    free(b32);
+    free(o32);
+    sulfur_math_context_destroy(ctx);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
@@ -680,6 +744,7 @@ int main(void)
         cmocka_unit_test(test_ray_sphere_intersection),
         cmocka_unit_test(test_nearest_neighbors),
         cmocka_unit_test(test_mandelbrot),
+        cmocka_unit_test(test_parallel_integer_and_strategy_regressions),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);
 }

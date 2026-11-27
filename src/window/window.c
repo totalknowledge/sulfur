@@ -43,6 +43,7 @@ void sulfur_window_config_default(sulfur_window_config *config)
         .visible = true,
         .fullscreen = false,
         .maximized = false,
+        .decorated = true,
     };
 }
 
@@ -198,6 +199,7 @@ sulfur_status sulfur_window_create(sulfur_window_context *context,
     created->confirmed.visible = false;
     created->confirmed.fullscreen = effective.fullscreen;
     created->confirmed.maximized = effective.maximized;
+    created->confirmed.decorated = false;
     created->confirmed.logical_width = effective.width;
     created->confirmed.logical_height = effective.height;
     created->confirmed.framebuffer_width = effective.width;
@@ -205,6 +207,7 @@ sulfur_status sulfur_window_create(sulfur_window_context *context,
     created->confirmed.display_scale = 1.0;
     created->requested = created->confirmed;
     created->requested.visible = effective.visible;
+    created->requested.decorated = effective.decorated;
 
     sulfur_pane *default_pane = calloc(1U, sizeof(*default_pane));
     if (default_pane == NULL) {

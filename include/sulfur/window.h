@@ -33,6 +33,7 @@ typedef struct sulfur_window_config {
     bool visible;
     bool fullscreen;
     bool maximized;
+    bool decorated;
 } sulfur_window_config;
 
 typedef struct sulfur_window_info {
@@ -49,6 +50,9 @@ typedef struct sulfur_window_info {
     bool maximized;
     bool minimized;
     bool close_requested;
+    bool decorated;
+    uint32_t outer_width;
+    uint32_t outer_height;
     uint32_t logical_width;
     uint32_t logical_height;
     uint32_t framebuffer_width;

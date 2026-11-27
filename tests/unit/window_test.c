@@ -19,6 +19,7 @@ static void test_defaults_and_invalid_arguments(void **state)
     assert_int_equal(config.height, 720U);
     assert_true(config.resizable);
     assert_true(config.visible);
+    assert_true(config.decorated);
     assert_false(config.fullscreen);
     assert_false(config.maximized);
     sulfur_window_config resolved = {0};
@@ -28,10 +29,12 @@ static void test_defaults_and_invalid_arguments(void **state)
     config.width = 900U;
     config.height = 700U;
     config.resizable = false;
+    config.decorated = false;
     assert_int_equal(sulfur_window_config_resolve(&config, &resolved), SULFUR_STATUS_SUCCESS);
     assert_string_equal(resolved.title, "Custom");
     assert_int_equal(resolved.width, 900U);
     assert_false(resolved.resizable);
+    assert_false(resolved.decorated);
     config.max_width = 800U;
     assert_int_equal(sulfur_window_config_resolve(&config, &resolved), SULFUR_STATUS_INVALID_RANGE);
     assert_int_equal(sulfur_window_config_resolve(NULL, NULL), SULFUR_STATUS_INVALID_ARGUMENT);
@@ -100,6 +103,7 @@ static void test_pane_geometry_and_lifecycle(void **state)
     sulfur_window_configure(&window, 640U, 480U, false, true);
     assert_int_equal(default_pane.bounds.width, 640U);
     assert_int_equal(default_pane.bounds.height, 480U);
+    assert_int_equal(window.confirmed.logical_width, 640U);
     assert_int_equal(first->bounds.width, 900U);
     assert_true(window.confirmed.maximized);
     sulfur_pane_destroy(&default_pane);

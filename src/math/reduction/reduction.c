@@ -1,8 +1,10 @@
 #include "math/math_internal.h"
+#include "scheduler/scheduler_internal.h"
 
 #include <limits.h>
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 
 #include "src/math/reduction/integrate_midpoint_fp32.inc"
 #include "src/math/reduction/integrate_midpoint_fp64.inc"
@@ -103,6 +105,165 @@ static sulfur_status reduce_collect(void *user, uint64_t first, uint32_t count,
     return SULFUR_STATUS_SUCCESS;
 }
 
+typedef struct reduce_fp_worker_res {
+    double acc;
+    double comp;
+    bool has_value;
+} reduce_fp_worker_res;
+
+typedef struct reduce_fp_native_ctx {
+    const void *values;
+    const void *b;
+    uint32_t opcode;
+    bool fp64;
+    bool is_dot;
+    reduce_fp_worker_res partial[64];
+} reduce_fp_native_ctx;
+
+static void reduce_fp_native_slice(void *user, uint64_t begin, uint64_t end, uint32_t worker_idx)
+{
+    reduce_fp_native_ctx *c = user;
+    if (begin >= end) {
+        c->partial[worker_idx].has_value = false;
+        return;
+    }
+    c->partial[worker_idx].has_value = true;
+    c->partial[worker_idx].comp = 0.0;
+    if (c->is_dot) {
+        if (c->fp64) {
+            const double *sa = c->values;
+            const double *sb = c->b;
+            double sum = 0.0, comp = 0.0;
+            for (uint64_t i = begin; i < end; ++i) {
+                const double x = sa[i] * sb[i];
+                const double t = sum + x;
+                comp += fabs(sum) >= fabs(x) ? ((sum - t) + x) : ((x - t) + sum);
+                sum = t;
+            }
+            c->partial[worker_idx].acc = sum;
+            c->partial[worker_idx].comp = comp;
+        } else {
+            const float *sa = c->values;
+            const float *sb = c->b;
+            double sum = 0.0, comp = 0.0;
+            for (uint64_t i = begin; i < end; ++i) {
+                const double x = (double)sa[i] * (double)sb[i];
+                const double t = sum + x;
+                comp += fabs(sum) >= fabs(x) ? ((sum - t) + x) : ((x - t) + sum);
+                sum = t;
+            }
+            c->partial[worker_idx].acc = sum;
+            c->partial[worker_idx].comp = comp;
+        }
+        return;
+    }
+    if (c->fp64) {
+        const double *v = c->values;
+        if (c->opcode == REDUCE_OP_SUM) {
+            double sum = 0.0, comp = 0.0;
+            for (uint64_t i = begin; i < end; ++i) {
+                const double x = v[i];
+                const double t = sum + x;
+                comp += fabs(sum) >= fabs(x) ? ((sum - t) + x) : ((x - t) + sum);
+                sum = t;
+            }
+            c->partial[worker_idx].acc = sum;
+            c->partial[worker_idx].comp = comp;
+        } else if (c->opcode == REDUCE_OP_PRODUCT) {
+            double prod = 1.0;
+            for (uint64_t i = begin; i < end; ++i) {
+                prod *= v[i];
+            }
+            c->partial[worker_idx].acc = prod;
+        } else if (c->opcode == REDUCE_OP_MIN) {
+            double best = v[begin];
+            for (uint64_t i = begin + 1U; i < end; ++i) {
+                best = fmin(best, v[i]);
+            }
+            c->partial[worker_idx].acc = best;
+        } else {
+            double best = v[begin];
+            for (uint64_t i = begin + 1U; i < end; ++i) {
+                best = fmax(best, v[i]);
+            }
+            c->partial[worker_idx].acc = best;
+        }
+    } else {
+        const float *v = c->values;
+        if (c->opcode == REDUCE_OP_SUM) {
+            double sum = 0.0, comp = 0.0;
+            for (uint64_t i = begin; i < end; ++i) {
+                const double x = (double)v[i];
+                const double t = sum + x;
+                comp += fabs(sum) >= fabs(x) ? ((sum - t) + x) : ((x - t) + sum);
+                sum = t;
+            }
+            c->partial[worker_idx].acc = sum;
+            c->partial[worker_idx].comp = comp;
+        } else if (c->opcode == REDUCE_OP_PRODUCT) {
+            float prod = 1.0f;
+            for (uint64_t i = begin; i < end; ++i) {
+                prod *= v[i];
+            }
+            c->partial[worker_idx].acc = (double)prod;
+        } else if (c->opcode == REDUCE_OP_MIN) {
+            float best = v[begin];
+            for (uint64_t i = begin + 1U; i < end; ++i) {
+                best = fminf(best, v[i]);
+            }
+            c->partial[worker_idx].acc = (double)best;
+        } else {
+            float best = v[begin];
+            for (uint64_t i = begin + 1U; i < end; ++i) {
+                best = fmaxf(best, v[i]);
+            }
+            c->partial[worker_idx].acc = (double)best;
+        }
+    }
+}
+
+static double reduce_fp_combine(const reduce_fp_native_ctx *c, uint32_t workers)
+{
+    if (c->is_dot || c->opcode == REDUCE_OP_SUM) {
+        double sum = 0.0, comp = 0.0;
+        for (uint32_t w = 0U; w < workers; ++w) {
+            if (!c->partial[w].has_value) {
+                continue;
+            }
+            const double val = c->partial[w].acc + c->partial[w].comp;
+            const double t = sum + val;
+            comp += fabs(sum) >= fabs(val) ? ((sum - t) + val) : ((val - t) + sum);
+            sum = t;
+        }
+        return sum + comp;
+    }
+    if (c->opcode == REDUCE_OP_PRODUCT) {
+        double prod = 1.0;
+        for (uint32_t w = 0U; w < workers; ++w) {
+            if (c->partial[w].has_value) {
+                prod *= c->partial[w].acc;
+            }
+        }
+        return prod;
+    }
+    double best = 0.0;
+    bool have = false;
+    for (uint32_t w = 0U; w < workers; ++w) {
+        if (!c->partial[w].has_value) {
+            continue;
+        }
+        if (!have) {
+            best = c->partial[w].acc;
+            have = true;
+        } else if (c->opcode == REDUCE_OP_MIN) {
+            best = fmin(best, c->partial[w].acc);
+        } else {
+            best = fmax(best, c->partial[w].acc);
+        }
+    }
+    return best;
+}
+
 static sulfur_status reduce_run(sulfur_math_context *context, uint32_t opcode, bool fp64,
                                 const void *values, uint64_t count, double *out)
 {
@@ -115,7 +276,13 @@ static sulfur_status reduce_run(sulfur_math_context *context, uint32_t opcode, b
         return SULFUR_STATUS_INVALID_RANGE;
     }
     const double work_ops = (double)count * (opcode == REDUCE_OP_SUM ? 2.0 : 1.0);
-    if (sulfur_math_should_schedule(context, SULFUR_MATH_CLASS_REDUCTION, fp64, work_ops, bytes)) {
+    const uint64_t strat_key = sulfur_math_workload_key(
+        SULFUR_MATH_CLASS_REDUCTION, opcode, fp64 ? SULFUR_MATH_F64 : SULFUR_MATH_F32, count, 1U);
+    char reason[128] = {0};
+    const sulfur_math_strategy strat = sulfur_math_choose_strategy(
+        context, strat_key, work_ops, bytes, count >= 32768U, true, reason, sizeof(reason));
+    const char *excl = NULL;
+    if (strat == SULFUR_MATH_STRATEGY_SCHEDULED) {
         const sulfur_compute_binding_desc descs[2] = {
             {.binding = 0U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_READ},
             {.binding = 1U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_WRITE},
@@ -185,11 +352,19 @@ static sulfur_status reduce_run(sulfur_math_context *context, uint32_t opcode, b
                     const double rec = context->last_diagnostics.upload_seconds +
                                        context->last_diagnostics.compute_host_seconds +
                                        context->last_diagnostics.readback_seconds;
-                    sulfur_math_variant_observe(context, variant_key, order[attempt],
-                                                rec > 0.0 ? rec : context->last_diagnostics.elapsed_seconds);
+                    const bool was_cold = context->last_diagnostics.buffer_allocations > 0U ||
+                                          context->last_diagnostics.initialization_seconds > 0.005 ||
+                                          context->last_diagnostics.partitions >
+                                              context->last_diagnostics.participating_devices;
+                    const double obs = rec > 0.0 ? rec : context->last_diagnostics.elapsed_seconds;
+                    sulfur_math_variant_observe_ex(context, variant_key, order[attempt], obs, was_cold);
+                    sulfur_math_observe_strategy(context, strat_key, SULFUR_MATH_STRATEGY_SCHEDULED,
+                                                 obs, was_cold);
                     snprintf(context->last_diagnostics.variant,
                              sizeof(context->last_diagnostics.variant),
                              "%s", use_sg ? "subgroup-reduce" : "shared-reduce");
+                    snprintf(context->last_diagnostics.selection_reason,
+                             sizeof(context->last_diagnostics.selection_reason), "%s", reason);
                     if (!use_sg && attempt > 0U) {
                         snprintf(context->last_diagnostics.exclusion_reason,
                                  sizeof(context->last_diagnostics.exclusion_reason),
@@ -205,81 +380,28 @@ static sulfur_status reduce_run(sulfur_math_context *context, uint32_t opcode, b
                 return sched;
             }
         }
+        sulfur_math_mark_strategy_unavailable(context, strat_key, SULFUR_MATH_STRATEGY_SCHEDULED);
+        excl = "scheduled execution unsupported";
     }
     const double started = sulfur_math_now();
-    if (fp64) {
-        const double *v = values;
-        if (opcode == REDUCE_OP_SUM) {
-            double sum = 0.0;
-            double comp = 0.0;
-            for (uint64_t i = 0U; i < count; ++i) {
-                const double x = v[i];
-                const double t = sum + x;
-                if (fabs(sum) >= fabs(x)) {
-                    comp += (sum - t) + x;
-                } else {
-                    comp += (x - t) + sum;
-                }
-                sum = t;
-            }
-            *out = sum + comp;
-        } else if (opcode == REDUCE_OP_PRODUCT) {
-            double prod = 1.0;
-            for (uint64_t i = 0U; i < count; ++i) {
-                prod *= v[i];
-            }
-            *out = prod;
-        } else if (opcode == REDUCE_OP_MIN) {
-            double best = v[0];
-            for (uint64_t i = 1U; i < count; ++i) {
-                best = fmin(best, v[i]);
-            }
-            *out = best;
-        } else {
-            double best = v[0];
-            for (uint64_t i = 1U; i < count; ++i) {
-                best = fmax(best, v[i]);
-            }
-            *out = best;
-        }
+    reduce_fp_native_ctx nctx = {.values = values, .opcode = opcode, .fp64 = fp64, .is_dot = false};
+    uint32_t workers = 1U;
+    if (strat == SULFUR_MATH_STRATEGY_NATIVE_MULTI ||
+        (strat == SULFUR_MATH_STRATEGY_SCHEDULED && count >= 32768U)) {
+        workers = sulfur_native_pool_parallel_for(
+            sulfur_math_get_native_pool(context), count, 16384U, reduce_fp_native_slice, &nctx);
+        *out = reduce_fp_combine(&nctx, workers);
     } else {
-        const float *v = values;
-        if (opcode == REDUCE_OP_SUM) {
-            float sum = 0.0f;
-            float comp = 0.0f;
-            for (uint64_t i = 0U; i < count; ++i) {
-                const float x = v[i];
-                const float t = sum + x;
-                if (fabsf(sum) >= fabsf(x)) {
-                    comp += (sum - t) + x;
-                } else {
-                    comp += (x - t) + sum;
-                }
-                sum = t;
-            }
-            *out = (double)(sum + comp);
-        } else if (opcode == REDUCE_OP_PRODUCT) {
-            float prod = 1.0f;
-            for (uint64_t i = 0U; i < count; ++i) {
-                prod *= v[i];
-            }
-            *out = (double)prod;
-        } else if (opcode == REDUCE_OP_MIN) {
-            float best = v[0];
-            for (uint64_t i = 1U; i < count; ++i) {
-                best = fminf(best, v[i]);
-            }
-            *out = (double)best;
-        } else {
-            float best = v[0];
-            for (uint64_t i = 1U; i < count; ++i) {
-                best = fmaxf(best, v[i]);
-            }
-            *out = (double)best;
-        }
+        reduce_fp_native_slice(&nctx, 0U, count, 0U);
+        *out = reduce_fp_combine(&nctx, 1U);
     }
-    sulfur_math_record_native(context, SULFUR_MATH_CLASS_REDUCTION, fp64,
-                              work_ops, bytes, sulfur_math_now() - started);
+    const double elapsed = sulfur_math_now() - started;
+    const sulfur_math_strategy actual = workers > 1U ? SULFUR_MATH_STRATEGY_NATIVE_MULTI
+                                                     : SULFUR_MATH_STRATEGY_NATIVE_SINGLE;
+    sulfur_math_observe_strategy(context, strat_key, actual, elapsed, false);
+    sulfur_math_record_native_ex(context, SULFUR_MATH_CLASS_REDUCTION, fp64, work_ops, bytes,
+                                 elapsed, workers,
+                                 workers > 1U ? "native-multi" : "native-single", reason, excl);
     return SULFUR_STATUS_SUCCESS;
 }
 
@@ -295,8 +417,13 @@ static sulfur_status reduce_dot_run(sulfur_math_context *context, bool fp64,
         return SULFUR_STATUS_INVALID_RANGE;
     }
     const double work_ops = (double)count * 3.0;
-    if (sulfur_math_should_schedule(context, SULFUR_MATH_CLASS_REDUCTION, fp64,
-                                    work_ops, bytes * 2U)) {
+    const uint64_t strat_key = sulfur_math_workload_key(
+        SULFUR_MATH_CLASS_REDUCTION, 10U, fp64 ? SULFUR_MATH_F64 : SULFUR_MATH_F32, count, 2U);
+    char reason[128] = {0};
+    const sulfur_math_strategy strat = sulfur_math_choose_strategy(
+        context, strat_key, work_ops, bytes * 2U, count >= 32768U, true, reason, sizeof(reason));
+    const char *excl = NULL;
+    if (strat == SULFUR_MATH_STRATEGY_SCHEDULED) {
         const sulfur_compute_binding_desc descs[3] = {
             {.binding = 0U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_READ},
             {.binding = 1U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER, .access = SULFUR_COMPUTE_READ},
@@ -362,11 +489,19 @@ static sulfur_status reduce_dot_run(sulfur_math_context *context, bool fp64,
                     const double rec = context->last_diagnostics.upload_seconds +
                                        context->last_diagnostics.compute_host_seconds +
                                        context->last_diagnostics.readback_seconds;
-                    sulfur_math_variant_observe(context, variant_key, order[attempt],
-                                                rec > 0.0 ? rec : context->last_diagnostics.elapsed_seconds);
+                    const bool was_cold = context->last_diagnostics.buffer_allocations > 0U ||
+                                          context->last_diagnostics.initialization_seconds > 0.005 ||
+                                          context->last_diagnostics.partitions >
+                                              context->last_diagnostics.participating_devices;
+                    const double obs = rec > 0.0 ? rec : context->last_diagnostics.elapsed_seconds;
+                    sulfur_math_variant_observe_ex(context, variant_key, order[attempt], obs, was_cold);
+                    sulfur_math_observe_strategy(context, strat_key, SULFUR_MATH_STRATEGY_SCHEDULED,
+                                                 obs, was_cold);
                     snprintf(context->last_diagnostics.variant,
                              sizeof(context->last_diagnostics.variant),
                              "%s", use_sg ? "subgroup-dot" : "shared-dot");
+                    snprintf(context->last_diagnostics.selection_reason,
+                             sizeof(context->last_diagnostics.selection_reason), "%s", reason);
                     if (!use_sg && attempt > 0U) {
                         snprintf(context->last_diagnostics.exclusion_reason,
                                  sizeof(context->last_diagnostics.exclusion_reason),
@@ -382,43 +517,28 @@ static sulfur_status reduce_dot_run(sulfur_math_context *context, bool fp64,
                 return sched;
             }
         }
+        sulfur_math_mark_strategy_unavailable(context, strat_key, SULFUR_MATH_STRATEGY_SCHEDULED);
+        excl = "scheduled execution unsupported";
     }
     const double started = sulfur_math_now();
-    if (fp64) {
-        const double *sa = a;
-        const double *sb = b;
-        double sum = 0.0;
-        double comp = 0.0;
-        for (uint64_t i = 0U; i < count; ++i) {
-            const double x = sa[i] * sb[i];
-            const double t = sum + x;
-            if (fabs(sum) >= fabs(x)) {
-                comp += (sum - t) + x;
-            } else {
-                comp += (x - t) + sum;
-            }
-            sum = t;
-        }
-        *out = sum + comp;
+    reduce_fp_native_ctx nctx = {.values = a, .b = b, .opcode = REDUCE_OP_SUM, .fp64 = fp64, .is_dot = true};
+    uint32_t workers = 1U;
+    if (strat == SULFUR_MATH_STRATEGY_NATIVE_MULTI ||
+        (strat == SULFUR_MATH_STRATEGY_SCHEDULED && count >= 32768U)) {
+        workers = sulfur_native_pool_parallel_for(
+            sulfur_math_get_native_pool(context), count, 16384U, reduce_fp_native_slice, &nctx);
+        *out = reduce_fp_combine(&nctx, workers);
     } else {
-        const float *sa = a;
-        const float *sb = b;
-        float sum = 0.0f;
-        float comp = 0.0f;
-        for (uint64_t i = 0U; i < count; ++i) {
-            const float x = sa[i] * sb[i];
-            const float t = sum + x;
-            if (fabsf(sum) >= fabsf(x)) {
-                comp += (sum - t) + x;
-            } else {
-                comp += (x - t) + sum;
-            }
-            sum = t;
-        }
-        *out = (double)(sum + comp);
+        reduce_fp_native_slice(&nctx, 0U, count, 0U);
+        *out = reduce_fp_combine(&nctx, 1U);
     }
-    sulfur_math_record_native(context, SULFUR_MATH_CLASS_REDUCTION, fp64,
-                              work_ops, bytes, sulfur_math_now() - started);
+    const double elapsed = sulfur_math_now() - started;
+    const sulfur_math_strategy actual = workers > 1U ? SULFUR_MATH_STRATEGY_NATIVE_MULTI
+                                                     : SULFUR_MATH_STRATEGY_NATIVE_SINGLE;
+    sulfur_math_observe_strategy(context, strat_key, actual, elapsed, false);
+    sulfur_math_record_native_ex(context, SULFUR_MATH_CLASS_REDUCTION, fp64, work_ops, bytes * 2U,
+                                 elapsed, workers,
+                                 workers > 1U ? "native-multi" : "native-single", reason, excl);
     return SULFUR_STATUS_SUCCESS;
 }
 
@@ -529,234 +649,403 @@ sulfur_status sulfur_reduce_dot_f64(sulfur_math_context *context, const double *
     return reduce_dot_run(context, true, a, b, count, out);
 }
 
+#if defined(__SIZEOF_INT128__)
+__extension__ typedef __int128 sulfur_i128;
+#endif
+
+typedef struct reduce_int_chunk {
+    int64_t i64_val;
+    int64_t i64_min_p;
+    int64_t i64_max_p;
+#if defined(__SIZEOF_INT128__)
+    sulfur_i128 i128_sum;
+    sulfur_i128 i128_min_p;
+    sulfur_i128 i128_max_p;
+#endif
+    uint64_t u64_val;
+    bool overflow;
+    bool has_value;
+} reduce_int_chunk;
+
+typedef struct reduce_int_native_ctx {
+    const void *values;
+    sulfur_math_type type;
+    uint32_t opcode;
+    reduce_int_chunk chunks[64];
+} reduce_int_native_ctx;
+
+static void reduce_int_native_slice(void *user, uint64_t begin, uint64_t end, uint32_t worker_idx)
+{
+    reduce_int_native_ctx *c = user;
+    reduce_int_chunk *out = &c->chunks[worker_idx];
+    *out = (reduce_int_chunk){0};
+    if (begin >= end) {
+        return;
+    }
+    out->has_value = true;
+    switch (c->type) {
+        case SULFUR_MATH_I32: {
+            const int32_t *v = c->values;
+            if (c->opcode == REDUCE_OP_SUM) {
+                int64_t acc = 0, min_p = 0, max_p = 0;
+                for (uint64_t i = begin; i < end; ++i) {
+                    acc += (int64_t)v[i];
+                    if (acc < min_p) min_p = acc;
+                    if (acc > max_p) max_p = acc;
+                }
+                out->i64_val = acc;
+                out->i64_min_p = min_p;
+                out->i64_max_p = max_p;
+            } else if (c->opcode == REDUCE_OP_MIN) {
+                int32_t best = v[begin];
+                for (uint64_t i = begin + 1U; i < end; ++i) {
+                    if (v[i] < best) best = v[i];
+                }
+                out->i64_val = best;
+            } else {
+                int32_t best = v[begin];
+                for (uint64_t i = begin + 1U; i < end; ++i) {
+                    if (v[i] > best) best = v[i];
+                }
+                out->i64_val = best;
+            }
+            break;
+        }
+        case SULFUR_MATH_U32: {
+            const uint32_t *v = c->values;
+            if (c->opcode == REDUCE_OP_SUM) {
+                uint64_t acc = 0U;
+                for (uint64_t i = begin; i < end; ++i) {
+                    acc += (uint64_t)v[i];
+                    if (acc > UINT32_MAX) {
+                        out->overflow = true;
+                        return;
+                    }
+                }
+                out->u64_val = acc;
+            } else if (c->opcode == REDUCE_OP_MIN) {
+                uint32_t best = v[begin];
+                for (uint64_t i = begin + 1U; i < end; ++i) {
+                    if (v[i] < best) best = v[i];
+                }
+                out->u64_val = best;
+            } else {
+                uint32_t best = v[begin];
+                for (uint64_t i = begin + 1U; i < end; ++i) {
+                    if (v[i] > best) best = v[i];
+                }
+                out->u64_val = best;
+            }
+            break;
+        }
+        case SULFUR_MATH_I64: {
+            const int64_t *v = c->values;
+            if (c->opcode == REDUCE_OP_SUM) {
+#if defined(__SIZEOF_INT128__)
+                sulfur_i128 acc = 0, min_p = 0, max_p = 0;
+                for (uint64_t i = begin; i < end; ++i) {
+                    acc += (sulfur_i128)v[i];
+                    if (acc < min_p) min_p = acc;
+                    if (acc > max_p) max_p = acc;
+                }
+                out->i128_sum = acc;
+                out->i128_min_p = min_p;
+                out->i128_max_p = max_p;
+#else
+                int64_t acc = 0;
+                for (uint64_t i = begin; i < end; ++i) {
+                    if (__builtin_add_overflow(acc, v[i], &acc)) {
+                        out->overflow = true;
+                        return;
+                    }
+                }
+                out->i64_val = acc;
+#endif
+            } else if (c->opcode == REDUCE_OP_MIN) {
+                int64_t best = v[begin];
+                for (uint64_t i = begin + 1U; i < end; ++i) {
+                    if (v[i] < best) best = v[i];
+                }
+                out->i64_val = best;
+            } else {
+                int64_t best = v[begin];
+                for (uint64_t i = begin + 1U; i < end; ++i) {
+                    if (v[i] > best) best = v[i];
+                }
+                out->i64_val = best;
+            }
+            break;
+        }
+        case SULFUR_MATH_U64: {
+            const uint64_t *v = c->values;
+            if (c->opcode == REDUCE_OP_SUM) {
+                uint64_t acc = 0U;
+                for (uint64_t i = begin; i < end; ++i) {
+                    if (acc > UINT64_MAX - v[i]) {
+                        out->overflow = true;
+                        return;
+                    }
+                    acc += v[i];
+                }
+                out->u64_val = acc;
+            } else if (c->opcode == REDUCE_OP_MIN) {
+                uint64_t best = v[begin];
+                for (uint64_t i = begin + 1U; i < end; ++i) {
+                    if (v[i] < best) best = v[i];
+                }
+                out->u64_val = best;
+            } else {
+                uint64_t best = v[begin];
+                for (uint64_t i = begin + 1U; i < end; ++i) {
+                    if (v[i] > best) best = v[i];
+                }
+                out->u64_val = best;
+            }
+            break;
+        }
+        default: break;
+    }
+}
+
+static sulfur_status reduce_int_run(sulfur_math_context *context, sulfur_math_type type,
+                                    uint32_t opcode, const void *values, uint64_t count,
+                                    void *out_val)
+{
+    if (values == NULL || out_val == NULL || count == 0U) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    const uint64_t elem = (type == SULFUR_MATH_I64 || type == SULFUR_MATH_U64) ? 8U : 4U;
+    const bool wide = elem == 8U;
+    uint64_t bytes = 0U;
+    if (!sulfur_math_mul_u64(count, elem, &bytes) || bytes > SIZE_MAX) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    bool allow_mt = count >= 32768U;
+#if !defined(__SIZEOF_INT128__)
+    if (type == SULFUR_MATH_I64 && opcode == REDUCE_OP_SUM) {
+        allow_mt = false;
+    }
+#endif
+    const uint64_t strat_key = sulfur_math_workload_key(
+        SULFUR_MATH_CLASS_REDUCTION, 32U + opcode, type, count, 1U);
+    char reason[128] = {0};
+    const sulfur_math_strategy strat = sulfur_math_choose_strategy(
+        context, strat_key, (double)count, bytes, allow_mt, false, reason, sizeof(reason));
+    const double started = sulfur_math_now();
+    reduce_int_native_ctx nctx = {.values = values, .type = type, .opcode = opcode};
+    uint32_t workers = 1U;
+    if (strat == SULFUR_MATH_STRATEGY_NATIVE_MULTI && allow_mt) {
+        workers = sulfur_native_pool_parallel_for(
+            sulfur_math_get_native_pool(context), count, 16384U, reduce_int_native_slice, &nctx);
+    } else {
+        reduce_int_native_slice(&nctx, 0U, count, 0U);
+    }
+
+    switch (type) {
+        case SULFUR_MATH_I32: {
+            if (opcode == REDUCE_OP_SUM) {
+                int64_t prefix = 0;
+                for (uint32_t w = 0U; w < workers; ++w) {
+                    if (!nctx.chunks[w].has_value) continue;
+                    if (prefix + nctx.chunks[w].i64_min_p < (int64_t)INT32_MIN ||
+                        prefix + nctx.chunks[w].i64_max_p > (int64_t)INT32_MAX) {
+                        return SULFUR_STATUS_INVALID_RANGE;
+                    }
+                    prefix += nctx.chunks[w].i64_val;
+                    if (prefix < (int64_t)INT32_MIN || prefix > (int64_t)INT32_MAX) {
+                        return SULFUR_STATUS_INVALID_RANGE;
+                    }
+                }
+                *(int32_t *)out_val = (int32_t)prefix;
+            } else {
+                int64_t best = 0;
+                bool have = false;
+                for (uint32_t w = 0U; w < workers; ++w) {
+                    if (!nctx.chunks[w].has_value) continue;
+                    if (!have || (opcode == REDUCE_OP_MIN ? (nctx.chunks[w].i64_val < best)
+                                                          : (nctx.chunks[w].i64_val > best))) {
+                        best = nctx.chunks[w].i64_val;
+                        have = true;
+                    }
+                }
+                *(int32_t *)out_val = (int32_t)best;
+            }
+            break;
+        }
+        case SULFUR_MATH_U32: {
+            if (opcode == REDUCE_OP_SUM) {
+                uint64_t sum = 0U;
+                for (uint32_t w = 0U; w < workers; ++w) {
+                    if (!nctx.chunks[w].has_value) continue;
+                    if (nctx.chunks[w].overflow || sum + nctx.chunks[w].u64_val > UINT32_MAX) {
+                        return SULFUR_STATUS_INVALID_RANGE;
+                    }
+                    sum += nctx.chunks[w].u64_val;
+                }
+                *(uint32_t *)out_val = (uint32_t)sum;
+            } else {
+                uint64_t best = 0U;
+                bool have = false;
+                for (uint32_t w = 0U; w < workers; ++w) {
+                    if (!nctx.chunks[w].has_value) continue;
+                    if (!have || (opcode == REDUCE_OP_MIN ? (nctx.chunks[w].u64_val < best)
+                                                          : (nctx.chunks[w].u64_val > best))) {
+                        best = nctx.chunks[w].u64_val;
+                        have = true;
+                    }
+                }
+                *(uint32_t *)out_val = (uint32_t)best;
+            }
+            break;
+        }
+        case SULFUR_MATH_I64: {
+            if (opcode == REDUCE_OP_SUM) {
+#if defined(__SIZEOF_INT128__)
+                sulfur_i128 prefix = 0;
+                for (uint32_t w = 0U; w < workers; ++w) {
+                    if (!nctx.chunks[w].has_value) continue;
+                    if (prefix + nctx.chunks[w].i128_min_p < (sulfur_i128)INT64_MIN ||
+                        prefix + nctx.chunks[w].i128_max_p > (sulfur_i128)INT64_MAX) {
+                        return SULFUR_STATUS_INVALID_RANGE;
+                    }
+                    prefix += nctx.chunks[w].i128_sum;
+                    if (prefix < (sulfur_i128)INT64_MIN || prefix > (sulfur_i128)INT64_MAX) {
+                        return SULFUR_STATUS_INVALID_RANGE;
+                    }
+                }
+                *(int64_t *)out_val = (int64_t)prefix;
+#else
+                if (nctx.chunks[0].overflow) {
+                    return SULFUR_STATUS_INVALID_RANGE;
+                }
+                *(int64_t *)out_val = nctx.chunks[0].i64_val;
+#endif
+            } else {
+                int64_t best = 0;
+                bool have = false;
+                for (uint32_t w = 0U; w < workers; ++w) {
+                    if (!nctx.chunks[w].has_value) continue;
+                    if (!have || (opcode == REDUCE_OP_MIN ? (nctx.chunks[w].i64_val < best)
+                                                          : (nctx.chunks[w].i64_val > best))) {
+                        best = nctx.chunks[w].i64_val;
+                        have = true;
+                    }
+                }
+                *(int64_t *)out_val = best;
+            }
+            break;
+        }
+        case SULFUR_MATH_U64: {
+            if (opcode == REDUCE_OP_SUM) {
+                uint64_t sum = 0U;
+                for (uint32_t w = 0U; w < workers; ++w) {
+                    if (!nctx.chunks[w].has_value) continue;
+                    if (nctx.chunks[w].overflow || sum > UINT64_MAX - nctx.chunks[w].u64_val) {
+                        return SULFUR_STATUS_INVALID_RANGE;
+                    }
+                    sum += nctx.chunks[w].u64_val;
+                }
+                *(uint64_t *)out_val = sum;
+            } else {
+                uint64_t best = 0U;
+                bool have = false;
+                for (uint32_t w = 0U; w < workers; ++w) {
+                    if (!nctx.chunks[w].has_value) continue;
+                    if (!have || (opcode == REDUCE_OP_MIN ? (nctx.chunks[w].u64_val < best)
+                                                          : (nctx.chunks[w].u64_val > best))) {
+                        best = nctx.chunks[w].u64_val;
+                        have = true;
+                    }
+                }
+                *(uint64_t *)out_val = best;
+            }
+            break;
+        }
+        default:
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+
+    const double elapsed = sulfur_math_now() - started;
+    const sulfur_math_strategy actual = workers > 1U ? SULFUR_MATH_STRATEGY_NATIVE_MULTI
+                                                     : SULFUR_MATH_STRATEGY_NATIVE_SINGLE;
+    sulfur_math_observe_strategy(context, strat_key, actual, elapsed, false);
+    sulfur_math_record_native_ex(context, SULFUR_MATH_CLASS_REDUCTION, wide, (double)count,
+                                 bytes, elapsed, workers,
+                                 workers > 1U ? "native-multi" : "native-single", reason,
+                                 "exact sequential-overflow integer reduction handled natively");
+    return SULFUR_STATUS_SUCCESS;
+}
+
 sulfur_status sulfur_reduce_sum_i32(sulfur_math_context *context, const int32_t *values,
                                     uint64_t count, int32_t *out)
 {
-    if (values == NULL || out == NULL || count == 0U) {
-        return SULFUR_STATUS_INVALID_ARGUMENT;
-    }
-    const double started = sulfur_math_now();
-    int32_t sum = 0;
-    for (uint64_t i = 0U; i < count; ++i) {
-        if (__builtin_add_overflow(sum, values[i], &sum)) {
-            return SULFUR_STATUS_INVALID_RANGE;
-        }
-    }
-    *out = sum;
-    sulfur_math_record_native(context, SULFUR_MATH_CLASS_REDUCTION, false,
-                              (double)count, count * 4U, sulfur_math_now() - started);
-    return SULFUR_STATUS_SUCCESS;
+    return reduce_int_run(context, SULFUR_MATH_I32, REDUCE_OP_SUM, values, count, out);
 }
 
 sulfur_status sulfur_reduce_min_i32(sulfur_math_context *context, const int32_t *values,
                                     uint64_t count, int32_t *out)
 {
-    if (values == NULL || out == NULL || count == 0U) {
-        return SULFUR_STATUS_INVALID_ARGUMENT;
-    }
-    const double started = sulfur_math_now();
-    int32_t best = values[0];
-    for (uint64_t i = 1U; i < count; ++i) {
-        if (values[i] < best) {
-            best = values[i];
-        }
-    }
-    *out = best;
-    sulfur_math_record_native(context, SULFUR_MATH_CLASS_REDUCTION, false,
-                              (double)count, count * 4U, sulfur_math_now() - started);
-    return SULFUR_STATUS_SUCCESS;
+    return reduce_int_run(context, SULFUR_MATH_I32, REDUCE_OP_MIN, values, count, out);
 }
 
 sulfur_status sulfur_reduce_max_i32(sulfur_math_context *context, const int32_t *values,
                                     uint64_t count, int32_t *out)
 {
-    if (values == NULL || out == NULL || count == 0U) {
-        return SULFUR_STATUS_INVALID_ARGUMENT;
-    }
-    const double started = sulfur_math_now();
-    int32_t best = values[0];
-    for (uint64_t i = 1U; i < count; ++i) {
-        if (values[i] > best) {
-            best = values[i];
-        }
-    }
-    *out = best;
-    sulfur_math_record_native(context, SULFUR_MATH_CLASS_REDUCTION, false,
-                              (double)count, count * 4U, sulfur_math_now() - started);
-    return SULFUR_STATUS_SUCCESS;
+    return reduce_int_run(context, SULFUR_MATH_I32, REDUCE_OP_MAX, values, count, out);
 }
 
 sulfur_status sulfur_reduce_sum_u32(sulfur_math_context *context, const uint32_t *values,
                                     uint64_t count, uint32_t *out)
 {
-    if (values == NULL || out == NULL || count == 0U) {
-        return SULFUR_STATUS_INVALID_ARGUMENT;
-    }
-    const double started = sulfur_math_now();
-    uint32_t sum = 0U;
-    for (uint64_t i = 0U; i < count; ++i) {
-        if (sum > UINT32_MAX - values[i]) {
-            return SULFUR_STATUS_INVALID_RANGE;
-        }
-        sum += values[i];
-    }
-    *out = sum;
-    sulfur_math_record_native(context, SULFUR_MATH_CLASS_REDUCTION, false,
-                              (double)count, count * 4U, sulfur_math_now() - started);
-    return SULFUR_STATUS_SUCCESS;
+    return reduce_int_run(context, SULFUR_MATH_U32, REDUCE_OP_SUM, values, count, out);
 }
 
 sulfur_status sulfur_reduce_min_u32(sulfur_math_context *context, const uint32_t *values,
                                     uint64_t count, uint32_t *out)
 {
-    if (values == NULL || out == NULL || count == 0U) {
-        return SULFUR_STATUS_INVALID_ARGUMENT;
-    }
-    const double started = sulfur_math_now();
-    uint32_t best = values[0];
-    for (uint64_t i = 1U; i < count; ++i) {
-        if (values[i] < best) {
-            best = values[i];
-        }
-    }
-    *out = best;
-    sulfur_math_record_native(context, SULFUR_MATH_CLASS_REDUCTION, false,
-                              (double)count, count * 4U, sulfur_math_now() - started);
-    return SULFUR_STATUS_SUCCESS;
+    return reduce_int_run(context, SULFUR_MATH_U32, REDUCE_OP_MIN, values, count, out);
 }
 
 sulfur_status sulfur_reduce_max_u32(sulfur_math_context *context, const uint32_t *values,
                                     uint64_t count, uint32_t *out)
 {
-    if (values == NULL || out == NULL || count == 0U) {
-        return SULFUR_STATUS_INVALID_ARGUMENT;
-    }
-    const double started = sulfur_math_now();
-    uint32_t best = values[0];
-    for (uint64_t i = 1U; i < count; ++i) {
-        if (values[i] > best) {
-            best = values[i];
-        }
-    }
-    *out = best;
-    sulfur_math_record_native(context, SULFUR_MATH_CLASS_REDUCTION, false,
-                              (double)count, count * 4U, sulfur_math_now() - started);
-    return SULFUR_STATUS_SUCCESS;
+    return reduce_int_run(context, SULFUR_MATH_U32, REDUCE_OP_MAX, values, count, out);
 }
 
 sulfur_status sulfur_reduce_sum_i64(sulfur_math_context *context, const int64_t *values,
                                     uint64_t count, int64_t *out)
 {
-    if (values == NULL || out == NULL || count == 0U) {
-        return SULFUR_STATUS_INVALID_ARGUMENT;
-    }
-    const double started = sulfur_math_now();
-    int64_t sum = 0;
-    for (uint64_t i = 0U; i < count; ++i) {
-        if (__builtin_add_overflow(sum, values[i], &sum)) {
-            return SULFUR_STATUS_INVALID_RANGE;
-        }
-    }
-    *out = sum;
-    sulfur_math_record_native(context, SULFUR_MATH_CLASS_REDUCTION, true,
-                              (double)count, count * 8U, sulfur_math_now() - started);
-    return SULFUR_STATUS_SUCCESS;
+    return reduce_int_run(context, SULFUR_MATH_I64, REDUCE_OP_SUM, values, count, out);
 }
 
 sulfur_status sulfur_reduce_min_i64(sulfur_math_context *context, const int64_t *values,
                                     uint64_t count, int64_t *out)
 {
-    if (values == NULL || out == NULL || count == 0U) {
-        return SULFUR_STATUS_INVALID_ARGUMENT;
-    }
-    const double started = sulfur_math_now();
-    int64_t best = values[0];
-    for (uint64_t i = 1U; i < count; ++i) {
-        if (values[i] < best) {
-            best = values[i];
-        }
-    }
-    *out = best;
-    sulfur_math_record_native(context, SULFUR_MATH_CLASS_REDUCTION, true,
-                              (double)count, count * 8U, sulfur_math_now() - started);
-    return SULFUR_STATUS_SUCCESS;
+    return reduce_int_run(context, SULFUR_MATH_I64, REDUCE_OP_MIN, values, count, out);
 }
 
 sulfur_status sulfur_reduce_max_i64(sulfur_math_context *context, const int64_t *values,
                                     uint64_t count, int64_t *out)
 {
-    if (values == NULL || out == NULL || count == 0U) {
-        return SULFUR_STATUS_INVALID_ARGUMENT;
-    }
-    const double started = sulfur_math_now();
-    int64_t best = values[0];
-    for (uint64_t i = 1U; i < count; ++i) {
-        if (values[i] > best) {
-            best = values[i];
-        }
-    }
-    *out = best;
-    sulfur_math_record_native(context, SULFUR_MATH_CLASS_REDUCTION, true,
-                              (double)count, count * 8U, sulfur_math_now() - started);
-    return SULFUR_STATUS_SUCCESS;
+    return reduce_int_run(context, SULFUR_MATH_I64, REDUCE_OP_MAX, values, count, out);
 }
 
 sulfur_status sulfur_reduce_sum_u64(sulfur_math_context *context, const uint64_t *values,
                                     uint64_t count, uint64_t *out)
 {
-    if (values == NULL || out == NULL || count == 0U) {
-        return SULFUR_STATUS_INVALID_ARGUMENT;
-    }
-    const double started = sulfur_math_now();
-    uint64_t sum = 0U;
-    for (uint64_t i = 0U; i < count; ++i) {
-        if (sum > UINT64_MAX - values[i]) {
-            return SULFUR_STATUS_INVALID_RANGE;
-        }
-        sum += values[i];
-    }
-    *out = sum;
-    sulfur_math_record_native(context, SULFUR_MATH_CLASS_REDUCTION, true,
-                              (double)count, count * 8U, sulfur_math_now() - started);
-    return SULFUR_STATUS_SUCCESS;
+    return reduce_int_run(context, SULFUR_MATH_U64, REDUCE_OP_SUM, values, count, out);
 }
 
 sulfur_status sulfur_reduce_min_u64(sulfur_math_context *context, const uint64_t *values,
                                     uint64_t count, uint64_t *out)
 {
-    if (values == NULL || out == NULL || count == 0U) {
-        return SULFUR_STATUS_INVALID_ARGUMENT;
-    }
-    const double started = sulfur_math_now();
-    uint64_t best = values[0];
-    for (uint64_t i = 1U; i < count; ++i) {
-        if (values[i] < best) {
-            best = values[i];
-        }
-    }
-    *out = best;
-    sulfur_math_record_native(context, SULFUR_MATH_CLASS_REDUCTION, true,
-                              (double)count, count * 8U, sulfur_math_now() - started);
-    return SULFUR_STATUS_SUCCESS;
+    return reduce_int_run(context, SULFUR_MATH_U64, REDUCE_OP_MIN, values, count, out);
 }
 
 sulfur_status sulfur_reduce_max_u64(sulfur_math_context *context, const uint64_t *values,
                                     uint64_t count, uint64_t *out)
 {
-    if (values == NULL || out == NULL || count == 0U) {
-        return SULFUR_STATUS_INVALID_ARGUMENT;
-    }
-    const double started = sulfur_math_now();
-    uint64_t best = values[0];
-    for (uint64_t i = 1U; i < count; ++i) {
-        if (values[i] > best) {
-            best = values[i];
-        }
-    }
-    *out = best;
-    sulfur_math_record_native(context, SULFUR_MATH_CLASS_REDUCTION, true,
-                              (double)count, count * 8U, sulfur_math_now() - started);
-    return SULFUR_STATUS_SUCCESS;
+    return reduce_int_run(context, SULFUR_MATH_U64, REDUCE_OP_MAX, values, count, out);
 }
 
 #define SULFUR_INTEGRATE_MAX_WORKGROUPS 1024U
