@@ -4,12 +4,22 @@
 #include <sulfur/memory.h>
 #include "device/device_internal.h"
 
+struct sulfur_memory_budget {
+    uint64_t limit;
+    uint64_t used;
+    size_t references;
+};
+
+bool sulfur_memory_budget_acquire(struct sulfur_memory_budget *budget, uint64_t bytes);
+void sulfur_memory_budget_release(struct sulfur_memory_budget *budget, uint64_t bytes);
+
 struct sulfur_buffer {
     sulfur_device *device;
     VkBuffer handle;
     VkDeviceMemory allocation;
     uint64_t size;
     uint64_t allocated_size;
+    struct sulfur_memory_budget *budget;
     uint32_t usage;
     uint32_t memory_type;
     sulfur_memory_properties properties;
@@ -21,6 +31,9 @@ struct sulfur_buffer {
     bool destroy_pending;
 };
 
+sulfur_status sulfur_buffer_create_budgeted(sulfur_device *device,
+    const sulfur_buffer_desc *desc, struct sulfur_memory_budget *budget,
+    sulfur_buffer **buffer);
 void sulfur_buffer_release_compute(sulfur_buffer *buffer);
 
 bool sulfur_buffer_range_valid(uint64_t buffer_size, uint64_t offset, uint64_t size);

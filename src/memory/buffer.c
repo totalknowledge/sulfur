@@ -3,8 +3,9 @@
 #include <stdlib.h>
 #include <string.h>
 
-sulfur_status sulfur_buffer_create(sulfur_device *device, const sulfur_buffer_desc *desc,
-                                   sulfur_buffer **buffer)
+sulfur_status sulfur_buffer_create_budgeted(sulfur_device *device,
+    const sulfur_buffer_desc *desc, struct sulfur_memory_budget *budget,
+    sulfur_buffer **buffer)
 {
     if (device == NULL || desc == NULL || buffer == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
@@ -67,6 +68,11 @@ sulfur_status sulfur_buffer_create(sulfur_device *device, const sulfur_buffer_de
         free(created);
         return SULFUR_STATUS_ALLOCATION_FAILED;
     }
+    if (!sulfur_memory_budget_acquire(budget, requirements.size)) {
+        vkDestroyBuffer(device->logical, created->handle, NULL);
+        free(created);
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
     const VkMemoryAllocateInfo allocation_info = {
         .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
         .allocationSize = requirements.size,
@@ -81,6 +87,7 @@ sulfur_status sulfur_buffer_create(sulfur_device *device, const sulfur_buffer_de
             vkFreeMemory(device->logical, created->allocation, NULL);
         }
         vkDestroyBuffer(device->logical, created->handle, NULL);
+        sulfur_memory_budget_release(budget, requirements.size);
         free(created);
         return sulfur_vk_status(result);
     }
@@ -92,6 +99,7 @@ sulfur_status sulfur_buffer_create(sulfur_device *device, const sulfur_buffer_de
         .host_cached = type->host_cached,
     };
     created->allocated_size = requirements.size;
+    created->budget = budget;
     ++device->active_buffers;
     ++device->active_allocations;
     device->allocated_bytes += requirements.size;
@@ -100,6 +108,12 @@ sulfur_status sulfur_buffer_create(sulfur_device *device, const sulfur_buffer_de
     }
     *buffer = created;
     return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_buffer_create(sulfur_device *device, const sulfur_buffer_desc *desc,
+                                   sulfur_buffer **buffer)
+{
+    return sulfur_buffer_create_budgeted(device, desc, NULL, buffer);
 }
 
 void sulfur_buffer_destroy(sulfur_buffer *buffer)
@@ -120,6 +134,7 @@ void sulfur_buffer_destroy(sulfur_buffer *buffer)
     --device->active_buffers;
     --device->active_allocations;
     device->allocated_bytes -= buffer->allocated_size;
+    sulfur_memory_budget_release(buffer->budget, buffer->allocated_size);
     free(buffer);
 }
 

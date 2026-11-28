@@ -118,7 +118,19 @@ typedef enum sulfur_input_event_kind {
     SULFUR_INPUT_STATE_SYNCHRONIZED,
     SULFUR_INPUT_EVENTS_LOST,
     SULFUR_INPUT_NATIVE,
+    SULFUR_INPUT_POINTER_ENTERED,
+    SULFUR_INPUT_POINTER_LEFT,
+    SULFUR_INPUT_MODIFIERS_CHANGED,
 } sulfur_input_event_kind;
+
+enum {
+    SULFUR_INPUT_MOD_SHIFT = 1U << 0,
+    SULFUR_INPUT_MOD_CONTROL = 1U << 1,
+    SULFUR_INPUT_MOD_ALT = 1U << 2,
+    SULFUR_INPUT_MOD_SUPER = 1U << 3,
+    SULFUR_INPUT_MOD_CAPS_LOCK = 1U << 4,
+    SULFUR_INPUT_MOD_NUM_LOCK = 1U << 5,
+};
 
 typedef struct sulfur_input_event {
     sulfur_input_event_kind kind;
@@ -137,6 +149,7 @@ typedef struct sulfur_input_event {
     const char *text;
     const void *native_data;
     size_t native_size;
+    uint32_t modifiers;
 } sulfur_input_event;
 
 typedef struct sulfur_input_diagnostics {

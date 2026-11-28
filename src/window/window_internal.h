@@ -54,6 +54,8 @@ struct sulfur_window_context {
     sulfur_event_loop *event_loop;
     sulfur_event_source event_source;
     sulfur_status event_status;
+    sulfur_input_context *input;
+    uint64_t next_window_id;
 };
 
 sulfur_status sulfur_window_wayland_context_init(sulfur_window_context *context);
@@ -66,6 +68,8 @@ sulfur_status sulfur_window_wayland_wait(sulfur_window_context *context);
 sulfur_status sulfur_window_wayland_attach_event_loop(sulfur_window_context *context,
                                                        sulfur_event_loop *loop,
                                                        sulfur_event_source *source);
+sulfur_status sulfur_window_wayland_attach_input(sulfur_window_context *context);
+void sulfur_window_wayland_detach_input(sulfur_window_context *context);
 sulfur_status sulfur_window_wayland_present_solid(sulfur_window *window,
                                                    uint32_t red,
                                                    uint32_t green,

@@ -80,6 +80,8 @@ typedef struct sulfur_svg_raster_options {
     sulfur_svg_element_mode element_mode;
     bool background_enabled;
     uint8_t background_rgba[4];
+    /* Stretch the root viewport across the requested dimensions. */
+    bool stretch;
 } sulfur_svg_raster_options;
 
 void sulfur_svg_config_default(sulfur_svg_config *config);
@@ -97,6 +99,7 @@ void sulfur_svg_destroy(sulfur_svg *svg);
 sulfur_status sulfur_svg_get_info(const sulfur_svg *svg, sulfur_svg_info *info);
 sulfur_status sulfur_svg_has_element(const sulfur_svg *svg, const char *id,
                                       bool *exists);
+/* Geometric path and stroke extents before clipping, masking, and filter effects. */
 sulfur_status sulfur_svg_get_bounds(const sulfur_svg *svg, const char *id,
     sulfur_svg_element_mode mode, uint32_t viewport_width,
     uint32_t viewport_height, sulfur_svg_rect *bounds);
@@ -104,6 +107,7 @@ sulfur_status sulfur_svg_set_stylesheet(sulfur_svg *svg, const void *css,
                                          size_t byte_count);
 sulfur_status sulfur_svg_validate_output(const sulfur_svg *svg,
                                           uint32_t width, uint32_t height);
+/* A geometric point test. Use Graphics for rendered coverage and pixel alpha. */
 sulfur_status sulfur_svg_hit_test(const sulfur_svg *svg,
     const char *element_id, double viewport_width, double viewport_height,
     double x, double y, uint8_t alpha_threshold, bool *inside);

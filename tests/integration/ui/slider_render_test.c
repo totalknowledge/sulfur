@@ -10,9 +10,9 @@ static bool unavailable(sulfur_status status)
 }
 
 static sulfur_status draw_frame(sulfur_ui_context *ui,
-    sulfur_graphics_target *target)
+    sulfur_graphics_target *target, uint32_t scale)
 {
-    sulfur_status status = sulfur_graphics_begin(target, 200U, 200U, 1U);
+    sulfur_status status = sulfur_graphics_begin(target, 200U, 200U, scale);
     bool active = status == SULFUR_STATUS_SUCCESS;
     if (status == SULFUR_STATUS_SUCCESS) {
         status = sulfur_graphics_set_orthographic(target,
@@ -23,7 +23,7 @@ static sulfur_status draw_frame(sulfur_ui_context *ui,
             (sulfur_graphics_color){1.0f, 1.0f, 1.0f, 1.0f});
     }
     if (status == SULFUR_STATUS_SUCCESS) {
-        status = sulfur_ui_render(ui, target, 1.0);
+        status = sulfur_ui_render(ui, target, (double)scale);
     }
     if (active) {
         sulfur_status end = sulfur_graphics_end(target);
@@ -35,6 +35,23 @@ static sulfur_status draw_frame(sulfur_ui_context *ui,
     return status;
 }
 
+static sulfur_status check_pixel(sulfur_graphics_target *target,
+    uint32_t size, uint32_t x, uint32_t y, uint8_t red, uint8_t green, uint8_t blue)
+{
+    uint8_t pixels[400U * 400U * 4U];
+    sulfur_status status = sulfur_graphics_target_read_rgba8(
+        target, pixels, (size_t)size * size * 4U);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        const uint8_t *pixel = pixels + ((size_t)y * size + x) * 4U;
+        if (pixel[0] != red || pixel[1] != green || pixel[2] != blue || pixel[3] != 255U) {
+            fprintf(stderr, "slider pixel %u,%u was %u,%u,%u,%u\n",
+                x, y, pixel[0], pixel[1], pixel[2], pixel[3]);
+            status = SULFUR_STATUS_INITIALIZATION_FAILED;
+        }
+    }
+    return status;
+}
+
 int main(void)
 {
     sulfur_graphics_context *graphics = NULL;
@@ -42,6 +59,7 @@ int main(void)
     sulfur_event_context *events = NULL;
     sulfur_ui_context *ui = NULL;
     sulfur_ui_slider *slider = NULL;
+    sulfur_svg *svg = NULL;
     sulfur_status status = sulfur_graphics_context_create(&graphics);
     if (status == SULFUR_STATUS_SUCCESS) {
         status = sulfur_graphics_offscreen_target_create(graphics, 200U, 200U,
@@ -72,8 +90,54 @@ int main(void)
     if (status == SULFUR_STATUS_SUCCESS) {
         status = sulfur_ui_slider_set_value(slider, 50.0, false);
     }
+    const char artwork[] =
+        "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10' preserveAspectRatio='none'>"
+        "<rect id='track' width='10' height='10' fill='blue'/>"
+        "<rect id='fill' width='10' height='10' fill='red'/></svg>";
     if (status == SULFUR_STATUS_SUCCESS) {
-        status = draw_frame(ui, target);
+        status = sulfur_svg_load_string(artwork, &svg);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_ui_slider_set_skin_svg(slider, SULFUR_UI_SLIDER_TRACK,
+            SULFUR_UI_VISUAL_NORMAL, svg, "track", SULFUR_UI_SKIN_STRETCH, (sulfur_ui_insets){0});
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_ui_slider_set_skin_svg(slider, SULFUR_UI_SLIDER_FILLED_TRACK,
+            SULFUR_UI_VISUAL_NORMAL, svg, "fill", SULFUR_UI_SKIN_STRETCH, (sulfur_ui_insets){0});
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = draw_frame(ui, target, 1U);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = check_pixel(target, 200U, 45U, 36U, 255U, 0U, 0U);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = check_pixel(target, 200U, 145U, 36U, 0U, 0U, 255U);
+    }
+    const char css[] = "#fill { fill: lime; }";
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_svg_set_stylesheet(svg, css, sizeof(css) - 1U);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_ui_slider_set_value(slider, 90.0, false);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = draw_frame(ui, target, 1U);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = check_pixel(target, 200U, 145U, 36U, 0U, 255U, 0U);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_graphics_target_resize(target, 400U, 400U);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = draw_frame(ui, target, 2U);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = check_pixel(target, 400U, 290U, 72U, 0U, 255U, 0U);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_graphics_target_resize(target, 200U, 200U);
     }
     if (status == SULFUR_STATUS_SUCCESS) {
         status = sulfur_ui_set_theme(ui, SULFUR_UI_THEME_DARK);
@@ -94,9 +158,16 @@ int main(void)
             true);
     }
     if (status == SULFUR_STATUS_SUCCESS) {
-        status = draw_frame(ui, target);
+        status = sulfur_ui_slider_set_ticks(slider, 5U, true);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_ui_slider_set_value_display(slider, true);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = draw_frame(ui, target, 1U);
     }
     sulfur_ui_context_destroy(ui);
+    sulfur_svg_destroy(svg);
     sulfur_event_context_destroy(events);
     sulfur_graphics_target_destroy(target);
     if (graphics != NULL) {

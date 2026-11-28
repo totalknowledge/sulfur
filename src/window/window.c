@@ -1,5 +1,6 @@
 #include "window/window_internal.h"
 #include <sulfur/graphics.h>
+#include <sulfur/input.h>
 #include "graphics/graphics_internal.h"
 
 #include <limits.h>
@@ -234,6 +235,9 @@ sulfur_status sulfur_window_create(sulfur_window_context *context,
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     *window = NULL;
+    if (context->next_window_id == UINT64_MAX) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
     sulfur_window_config effective;
     sulfur_status status = sulfur_window_config_resolve(config, &effective);
     if (status != SULFUR_STATUS_SUCCESS) {
@@ -248,6 +252,7 @@ sulfur_status sulfur_window_create(sulfur_window_context *context,
         return SULFUR_STATUS_ALLOCATION_FAILED;
     }
     created->context = context;
+    created->confirmed.id = ++context->next_window_id;
     created->confirmed.title[0] = '\0';
     if (effective.title != NULL) {
         (void)snprintf(created->confirmed.title, sizeof(created->confirmed.title), "%s", effective.title);
@@ -799,6 +804,12 @@ sulfur_status sulfur_window_detach_event_loop(sulfur_window_context *context)
     if (context == NULL || context->event_loop == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
+    if (context->input != NULL) {
+        sulfur_status status = sulfur_window_detach_input(context);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            return status;
+        }
+    }
     sulfur_status status = sulfur_event_loop_remove_source(context->event_loop,
                                                             context->event_source);
     if (status == SULFUR_STATUS_SUCCESS) {
@@ -806,5 +817,41 @@ sulfur_status sulfur_window_detach_event_loop(sulfur_window_context *context)
         context->event_loop = NULL;
         context->event_source = 0U;
     }
+    return status;
+}
+
+sulfur_status sulfur_window_attach_input(sulfur_window_context *context,
+                                         sulfur_input_context *input)
+{
+    if (context == NULL || context->event_loop == NULL || input == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (context->input != NULL) {
+        return SULFUR_STATUS_RESOURCE_BUSY;
+    }
+    sulfur_status status = sulfur_input_backend_initialize(input, SULFUR_INPUT_BACKEND_WAYLAND);
+    if (status != SULFUR_STATUS_SUCCESS && status != SULFUR_STATUS_RESOURCE_BUSY) {
+        return status;
+    }
+    status = sulfur_input_attach_event_loop(input, context->event_loop);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    context->input = input;
+    status = sulfur_window_wayland_attach_input(context);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        (void)sulfur_window_detach_input(context);
+    }
+    return status;
+}
+
+sulfur_status sulfur_window_detach_input(sulfur_window_context *context)
+{
+    if (context == NULL || context->input == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    sulfur_window_wayland_detach_input(context);
+    sulfur_status status = sulfur_input_detach_event_loop(context->input);
+    context->input = NULL;
     return status;
 }

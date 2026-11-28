@@ -1,6 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include "ui/ui_internal.h"
+#include <sulfur/graphics_svg.h>
 
 #include <math.h>
 #include <stdlib.h>
@@ -249,6 +250,10 @@ sulfur_status sulfur_ui_control_set_hit_shape(sulfur_ui_control *control,
     }
     control->hit_shape = shape;
     control->hit_radius = radius;
+    if (shape != SULFUR_UI_HIT_SVG_ALPHA) {
+        sulfur_image_destroy(control->hit_mask);
+        control->hit_mask = NULL;
+    }
     return SULFUR_STATUS_SUCCESS;
 }
 
@@ -259,6 +264,8 @@ sulfur_status sulfur_ui_control_set_hit_callback(sulfur_ui_control *control,
     control->hit_shape = SULFUR_UI_HIT_CALLBACK;
     control->hit_callback = callback;
     control->hit_user = user;
+    sulfur_image_destroy(control->hit_mask);
+    control->hit_mask = NULL;
     return SULFUR_STATUS_SUCCESS;
 }
 
@@ -275,6 +282,8 @@ sulfur_status sulfur_ui_control_set_hit_svg(sulfur_ui_control *control,
     control->hit_shape = SULFUR_UI_HIT_SVG_ALPHA;
     sulfur_image_destroy(control->hit_mask);
     control->hit_mask = NULL;
+    sulfur_ui_mark_dirty(control->context);
+    sulfur_ui_notify_dirty(control->context);
     return SULFUR_STATUS_SUCCESS;
 }
 
@@ -305,8 +314,45 @@ sulfur_status sulfur_ui_hit_control(sulfur_ui_control *control,
     } else if (control->hit_shape == SULFUR_UI_HIT_CALLBACK) {
         *inside = control->hit_callback(control, local_x, local_y, control->hit_user);
     } else if (control->hit_shape == SULFUR_UI_HIT_SVG_ALPHA) {
-        return sulfur_svg_hit_test(control->hit_svg, control->hit_element_id,
-            width, height, local_x, local_y, control->hit_threshold, inside);
+        if (control->context->config.graphics == NULL) {
+            return SULFUR_STATUS_UNSUPPORTED;
+        }
+        if (control->hit_threshold == UINT8_MAX) {
+            return SULFUR_STATUS_SUCCESS;
+        }
+        double scale = control->context->render_scale;
+        if (scale == 0.0) {
+            scale = 1.0;
+        }
+        double pixels_wide = ceil(width * scale);
+        double pixels_high = ceil(height * scale);
+        if (pixels_wide > UINT32_MAX || pixels_high > UINT32_MAX) {
+            return SULFUR_STATUS_INVALID_RANGE;
+        }
+        uint32_t raster_width = (uint32_t)pixels_wide;
+        uint32_t raster_height = (uint32_t)pixels_high;
+        uint64_t revision = sulfur_svg_revision(control->hit_svg);
+        if (control->hit_mask == NULL || control->hit_mask_revision != revision ||
+            control->hit_mask_width != raster_width || control->hit_mask_height != raster_height) {
+            const sulfur_svg_raster_options options = {
+                .width = raster_width, .height = raster_height,
+                .element_id = control->hit_element_id, .element_mode = SULFUR_SVG_ELEMENT_LAYER,
+            };
+            sulfur_image *mask = NULL;
+            sulfur_status status = sulfur_graphics_svg_rasterize(
+                control->context->config.graphics, control->hit_svg, &options, &mask);
+            if (status != SULFUR_STATUS_SUCCESS) {
+                return status;
+            }
+            sulfur_image_destroy(control->hit_mask);
+            control->hit_mask = mask;
+            control->hit_mask_width = raster_width;
+            control->hit_mask_height = raster_height;
+            control->hit_mask_revision = revision;
+        }
+        uint32_t px = (uint32_t)fmin(raster_width - 1U, local_x / width * raster_width);
+        uint32_t py = (uint32_t)fmin(raster_height - 1U, local_y / height * raster_height);
+        return sulfur_image_alpha_hit_test(control->hit_mask, px, py, control->hit_threshold, inside);
     }
     return SULFUR_STATUS_SUCCESS;
 }

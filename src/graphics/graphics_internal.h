@@ -105,8 +105,11 @@ struct sulfur_graphics_texture {
     uint32_t frame_references;
     bool initialized;
     bool premultiplied;
+    bool frame_owned;
     struct sulfur_graphics_texture_watcher *watchers;
     VkDeviceSize allocated_size;
+    struct sulfur_memory_budget *budget;
+    sulfur_graphics_texture *deferred_next;
 };
 
 struct sulfur_graphics_texture_watcher {
@@ -150,7 +153,6 @@ struct sulfur_graphics_draw {
     float clip[4];
     sulfur_mat4f transform;
     uint32_t pipeline_state;
-    uint32_t alpha_mode;
     uint32_t composite_mode;
     uint32_t aux_offset;
     uint32_t clip_head;
@@ -221,6 +223,8 @@ struct sulfur_graphics_target {
     VkPipeline texture_pipelines[5][32];
     VkImage depth_image;
     VkDeviceMemory depth_memory;
+    VkDeviceSize depth_allocated_size;
+    struct sulfur_memory_budget *budget;
     VkImageView depth_view;
     VkFormat depth_format;
     VkPipelineLayout texture_pipeline_layout;
@@ -253,12 +257,8 @@ struct sulfur_graphics_target {
     uint32_t clip_path_head;
     uint32_t clip_path_stack[32];
     uint32_t clip_path_depth;
-    sulfur_graphics_texture **deferred_textures;
-    size_t deferred_texture_count;
-    size_t deferred_texture_capacity;
-    sulfur_graphics_texture **in_flight_textures;
-    size_t in_flight_texture_count;
-    size_t in_flight_texture_capacity;
+    sulfur_graphics_texture *deferred_textures;
+    sulfur_graphics_texture *in_flight_textures;
     struct sulfur_graphics_draw *draws;
     size_t draw_count;
     size_t draw_capacity;
@@ -295,6 +295,10 @@ sulfur_status sulfur_graphics_sprite_mesh_build(
     uint32_t *required_vertices, struct sulfur_graphics_sprite_mesh *mesh);
 void sulfur_graphics_sprite_mesh_free(struct sulfur_graphics_sprite_mesh *mesh);
 void sulfur_graphics_font_release(sulfur_graphics_font *font);
+sulfur_status sulfur_graphics_push_clip_union_with_shape_clips(
+    sulfur_graphics_target *target, const sulfur_graphics_path_contour *const *shape_contours,
+    const size_t *shape_contour_counts, const sulfur_graphics_fill_rule *shape_rules,
+    const uint32_t *shape_clips, size_t shape_count);
 sulfur_status sulfur_graphics_add_edge(sulfur_graphics_target *target,
                                        struct sulfur_graphics_edge edge);
 sulfur_status sulfur_graphics_pane_begin(sulfur_graphics_target *target,
@@ -313,8 +317,17 @@ sulfur_status sulfur_graphics_watch_draw_textures(sulfur_graphics_target *target
     size_t draw_start, struct sulfur_graphics_texture_watcher **watchers,
     void *owner, void (*invalidate)(void *owner));
 void sulfur_graphics_unwatch_textures(struct sulfur_graphics_texture_watcher **watchers);
-sulfur_status sulfur_graphics_target_defer_texture_destroy(
+sulfur_status sulfur_graphics_geometry_create_budgeted(sulfur_graphics_context *context,
+    const sulfur_graphics_geometry_desc *desc, struct sulfur_memory_budget *budget,
+    sulfur_graphics_geometry **geometry);
+sulfur_status sulfur_graphics_texture_create_budgeted(sulfur_graphics_context *context,
+    uint32_t width, uint32_t height, const uint8_t *rgba, bool premultiplied,
+    struct sulfur_memory_budget *budget, sulfur_graphics_texture **texture);
+sulfur_status sulfur_graphics_offscreen_target_create_budgeted(
+    sulfur_graphics_context *context, uint32_t width, uint32_t height,
+    struct sulfur_memory_budget *budget, sulfur_graphics_target **target);
+void sulfur_graphics_target_defer_texture_destroy(
     sulfur_graphics_target *target, sulfur_graphics_texture *texture);
 void sulfur_graphics_target_reclaim_deferred(
-    sulfur_graphics_target *target, size_t from_index);
+    sulfur_graphics_target *target, sulfur_graphics_texture *stop);
 #endif

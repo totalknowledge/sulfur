@@ -13,6 +13,7 @@ typedef struct sulfur_ui_skin {
     uint32_t raster_width;
     uint32_t raster_height;
     double scale;
+    uint64_t revision;
 } sulfur_ui_skin;
 
 typedef struct sulfur_ui_checkbox_skin_entry {
@@ -60,6 +61,10 @@ struct sulfur_ui_slider {
     sulfur_ui_slider_track_click track_click;
     bool reversed;
     bool dragging;
+    uint32_t tick_count;
+    bool show_tick_labels;
+    bool show_value;
+    sulfur_ui_skin skins[SULFUR_UI_SLIDER_LAYER_COUNT][SULFUR_UI_VISUAL_STATE_COUNT];
 };
 
 struct sulfur_ui_control {
@@ -92,6 +97,7 @@ struct sulfur_ui_control {
     sulfur_image *hit_mask;
     uint32_t hit_mask_width;
     uint32_t hit_mask_height;
+    uint64_t hit_mask_revision;
 };
 
 struct sulfur_ui_button {
@@ -110,6 +116,7 @@ struct sulfur_ui_button {
     sulfur_graphics_texture *cached_icon;
     uint32_t cached_icon_width;
     uint32_t cached_icon_height;
+    uint64_t cached_icon_revision;
     double image_width;
     double image_height;
     sulfur_ui_skin skins[SULFUR_UI_VISUAL_STATE_COUNT];
@@ -146,6 +153,7 @@ struct sulfur_ui_context {
     bool pointer_known;
     bool dirty;
     bool notification_pending;
+    double render_scale;
     sulfur_status last_error;
     sulfur_graphics_geometry *quad;
 };
@@ -168,6 +176,10 @@ sulfur_status sulfur_ui_button_render(sulfur_ui_button *button,
     sulfur_graphics_target *target, double scale);
 void sulfur_ui_button_release_resources(sulfur_ui_button *button);
 void sulfur_ui_skin_release(sulfur_ui_skin *skin);
+sulfur_ui_skin *sulfur_ui_skin_active(sulfur_ui_button *button, sulfur_ui_skin *slots);
+sulfur_status sulfur_ui_skin_replace(sulfur_ui_context *context, sulfur_ui_skin *skin,
+    const sulfur_svg *document, sulfur_svg *owned, const char *element_id,
+    sulfur_ui_skin_sizing sizing, sulfur_ui_insets nine_slice);
 sulfur_status sulfur_ui_skin_draw(sulfur_ui_context *context,
     sulfur_ui_skin *skin, sulfur_ui_rect bounds, sulfur_graphics_target *target,
     double scale, sulfur_graphics_color tint);
@@ -183,6 +195,7 @@ sulfur_status sulfur_ui_checkbox_activate_internal(sulfur_ui_checkbox *checkbox,
 sulfur_status sulfur_ui_checkbox_render(sulfur_ui_checkbox *checkbox,
     sulfur_graphics_target *target, double scale);
 void sulfur_ui_slider_release(sulfur_ui_slider *slider);
+void sulfur_ui_slider_release_resources(sulfur_ui_slider *slider);
 sulfur_status sulfur_ui_slider_begin(sulfur_ui_slider *slider, double x,
     double y, sulfur_ui_activation_source source, sulfur_input_device_id device,
     uint64_t contact, uint64_t timestamp);

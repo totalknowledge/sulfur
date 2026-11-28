@@ -17,6 +17,7 @@ typedef struct sulfur_pane sulfur_pane;
 typedef struct sulfur_graphics_context sulfur_graphics_context;
 typedef struct sulfur_graphics_target sulfur_graphics_target;
 typedef struct sulfur_graphics_texture sulfur_graphics_texture;
+typedef struct sulfur_input_context sulfur_input_context;
 
 typedef struct sulfur_window_rect {
     int32_t x;
@@ -62,6 +63,7 @@ typedef struct sulfur_window_info {
     uint32_t framebuffer_width;
     uint32_t framebuffer_height;
     double display_scale;
+    uint64_t id;
 } sulfur_window_info;
 
 typedef struct sulfur_pane_config {
@@ -114,6 +116,10 @@ sulfur_status sulfur_window_wait_events(sulfur_window_context *context);
 sulfur_status sulfur_window_attach_event_loop(sulfur_window_context *context,
                                                sulfur_event_loop *loop);
 sulfur_status sulfur_window_detach_event_loop(sulfur_window_context *context);
+/* Attach borrowed Input to the Window context's existing Event Loop. */
+sulfur_status sulfur_window_attach_input(sulfur_window_context *context,
+                                         sulfur_input_context *input);
+sulfur_status sulfur_window_detach_input(sulfur_window_context *context);
 sulfur_status sulfur_window_create(sulfur_window_context *context,
                                    const sulfur_window_config *config,
                                    sulfur_window **window);

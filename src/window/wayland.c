@@ -2,6 +2,7 @@
 #define VK_USE_PLATFORM_WAYLAND_KHR
 
 #include <sulfur/graphics.h>
+#include <sulfur/input.h>
 #include "graphics/graphics_internal.h"
 #include "window/window_internal.h"
 #include "window/cursor-shape-client-protocol.h"
@@ -9,6 +10,8 @@
 #include "window/xdg-shell-client-protocol.h"
 
 #include <wayland-client.h>
+#include <xkbcommon/xkbcommon.h>
+#include <xkbcommon/xkbcommon-names.h>
 
 #include <errno.h>
 #include <limits.h>
@@ -16,6 +19,7 @@
 #include <poll.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <unistd.h>
 
 enum {
@@ -35,7 +39,16 @@ enum decoration_target {
 static const struct wl_pointer_listener pointer_listener;
 static const struct wl_keyboard_listener keyboard_listener;
 static const struct wl_seat_listener seat_listener;
+static const struct wl_touch_listener touch_listener;
 static sulfur_status redraw_decoration(sulfur_window *window);
+static void publish_window_event(sulfur_window *window, sulfur_window_event_kind kind);
+
+struct wayland_contact {
+    sulfur_window *window;
+    int32_t id;
+    double x;
+    double y;
+};
 
 struct sulfur_wayland_context {
     struct wl_display *display;
@@ -47,10 +60,29 @@ struct sulfur_wayland_context {
     struct wl_seat *seat;
     struct wl_pointer *pointer;
     struct wl_keyboard *keyboard;
+    struct wl_touch *touch;
     struct wp_cursor_shape_manager_v1 *cursor_manager;
     struct wp_cursor_shape_device_v1 *cursor_device;
     sulfur_window_context *owner;
     sulfur_window *pointer_window;
+    sulfur_window *pointer_content_window;
+    sulfur_window *keyboard_window;
+    sulfur_input_device_id pointer_id;
+    sulfur_input_device_id keyboard_id;
+    sulfur_input_device_id touch_id;
+    double content_x;
+    double content_y;
+    double scroll[2];
+    int32_t scroll_steps[2];
+    uint32_t scroll_time;
+    struct xkb_state *key_state;
+    uint32_t modifiers;
+    uint32_t repeat_key;
+    int32_t repeat_rate;
+    int32_t repeat_delay;
+    sulfur_event_timer repeat_timer;
+    struct wayland_contact *contacts;
+    size_t contact_count;
     uint32_t pointer_serial;
     int32_t pointer_x;
     int32_t pointer_y;
@@ -91,6 +123,7 @@ struct sulfur_wayland_window {
     uint32_t pending_height;
     bool pending_fullscreen;
     bool pending_maximized;
+    bool pending_suspended;
     uint32_t red;
     uint32_t green;
     uint32_t blue;
@@ -190,6 +223,126 @@ static const struct xdg_wm_base_listener wm_base_listener = {
     .ping = wm_base_ping,
 };
 
+static void publish_input(struct sulfur_wayland_context *native, sulfur_window *window,
+                          sulfur_input_device_id device, sulfur_input_event event)
+{
+    if (native->owner->input == NULL || device == 0U || window == NULL) {
+        return;
+    }
+    event.window_id = window->confirmed.id;
+    event.device_id = device;
+    event.modifiers = native->modifiers;
+    sulfur_status status = sulfur_input_publish(native->owner->input, &event);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        (void)sulfur_event_loop_wake(native->owner->event_loop);
+    } else if (native->owner->event_status == SULFUR_STATUS_SUCCESS) {
+        native->owner->event_status = status;
+    }
+}
+
+static sulfur_window *window_for_surface(struct sulfur_wayland_context *native,
+                                          struct wl_surface *surface, bool content)
+{
+    for (size_t i = 0U; i < native->owner->window_count; ++i) {
+        sulfur_window *window = native->owner->windows[i];
+        const struct sulfur_wayland_window *state = window->native;
+        if (state != NULL && (state->content_surface == surface ||
+            (state->surface == surface && (!content || !state->client_decoration)))) {
+            return window;
+        }
+    }
+    return NULL;
+}
+
+static void cancel_repeat(struct sulfur_wayland_context *native)
+{
+    if (native->repeat_timer != 0U) {
+        (void)sulfur_event_loop_cancel_timer(native->owner->event_loop, native->repeat_timer);
+        native->repeat_timer = 0U;
+    }
+}
+
+static void remove_device(struct sulfur_wayland_context *native, sulfur_input_device_id *device)
+{
+    if (*device != 0U) {
+        (void)sulfur_input_device_remove(native->owner->input, *device);
+        *device = 0U;
+    }
+}
+
+static void cancel_contacts(struct sulfur_wayland_context *native, const sulfur_window *window)
+{
+    for (size_t i = 0U; i < native->contact_count;) {
+        struct wayland_contact contact = native->contacts[i];
+        if (window != NULL && contact.window != window) {
+            ++i;
+            continue;
+        }
+        publish_input(native, contact.window, native->touch_id, (sulfur_input_event){
+            .kind = SULFUR_INPUT_CONTACT_CANCELLED, .contact_id = (uint32_t)contact.id,
+            .x = contact.x, .y = contact.y,
+        });
+        native->contacts[i] = native->contacts[--native->contact_count];
+    }
+}
+
+sulfur_status sulfur_window_wayland_attach_input(sulfur_window_context *context)
+{
+    struct sulfur_wayland_context *native = context->native;
+    if (native == NULL || native->seat == NULL) {
+        return SULFUR_STATUS_UNSUPPORTED;
+    }
+    const struct {
+        sulfur_input_device_id *id;
+        bool present;
+        const char *name;
+        sulfur_input_classification classification;
+        uint32_t first_code;
+        size_t count;
+        sulfur_input_control_kind kind;
+    } devices[] = {
+        {&native->pointer_id, native->pointer != NULL, "Wayland pointer",
+         SULFUR_INPUT_CLASS_POINTER, BTN_MOUSE, BTN_JOYSTICK - BTN_MOUSE, SULFUR_INPUT_CONTROL_BUTTON},
+        {&native->keyboard_id, native->keyboard != NULL, "Wayland keyboard",
+         SULFUR_INPUT_CLASS_KEYBOARD, 0, KEY_MAX + 1U, SULFUR_INPUT_CONTROL_KEY},
+        {&native->touch_id, native->touch != NULL, "Wayland touch",
+         SULFUR_INPUT_CLASS_TOUCH, 0, 0, SULFUR_INPUT_CONTROL_CONTACT},
+    };
+    sulfur_input_control controls[KEY_MAX + 1U] = {0};
+    for (size_t i = 0U; i < sizeof(devices) / sizeof(devices[0]); ++i) {
+        if (!devices[i].present || *devices[i].id != 0U) {
+            continue;
+        }
+        for (size_t j = 0U; j < devices[i].count; ++j) {
+            controls[j] = (sulfur_input_control){
+                .kind = devices[i].kind, .native_code = devices[i].first_code + (uint32_t)j,
+                .maximum = 1.0,
+            };
+        }
+        const sulfur_input_device_info info = {
+            .backend = SULFUR_INPUT_BACKEND_WAYLAND,
+            .classification = devices[i].classification,
+            .name = devices[i].name, .seat_id = 1U, .logical_source = true,
+        };
+        sulfur_status status = sulfur_input_device_register(context->input, &info, controls,
+            devices[i].count, devices[i].id);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            return status;
+        }
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
+void sulfur_window_wayland_detach_input(sulfur_window_context *context)
+{
+    struct sulfur_wayland_context *native = context->native;
+    cancel_repeat(native);
+    cancel_contacts(native, NULL);
+    remove_device(native, &native->touch_id);
+    remove_device(native, &native->pointer_id);
+    remove_device(native, &native->keyboard_id);
+}
+
 static void seat_capabilities(void *data, struct wl_seat *seat, uint32_t capabilities)
 {
     struct sulfur_wayland_context *native = data;
@@ -209,7 +362,11 @@ static void seat_capabilities(void *data, struct wl_seat *seat, uint32_t capabil
             }
         }
     } else if ((capabilities & WL_SEAT_CAPABILITY_POINTER) == 0U && native->pointer != NULL) {
+        publish_input(native, native->pointer_content_window, native->pointer_id,
+                      (sulfur_input_event){.kind = SULFUR_INPUT_POINTER_LEFT});
         native->pointer_window = NULL;
+        native->pointer_content_window = NULL;
+        remove_device(native, &native->pointer_id);
         if (native->cursor_device != NULL) {
             wp_cursor_shape_device_v1_destroy(native->cursor_device);
             native->cursor_device = NULL;
@@ -233,12 +390,39 @@ static void seat_capabilities(void *data, struct wl_seat *seat, uint32_t capabil
             native->keyboard = NULL;
         }
     } else if ((capabilities & WL_SEAT_CAPABILITY_KEYBOARD) == 0U && native->keyboard != NULL) {
+        cancel_repeat(native);
+        publish_input(native, native->keyboard_window, native->keyboard_id,
+                      (sulfur_input_event){.kind = SULFUR_INPUT_FOCUS_CHANGED});
+        native->keyboard_window = NULL;
+        remove_device(native, &native->keyboard_id);
         if (wl_keyboard_get_version(native->keyboard) >= 3U) {
             wl_keyboard_release(native->keyboard);
         } else {
             wl_keyboard_destroy(native->keyboard);
         }
         native->keyboard = NULL;
+    }
+    if ((capabilities & WL_SEAT_CAPABILITY_TOUCH) != 0U && native->touch == NULL) {
+        native->touch = wl_seat_get_touch(seat);
+        if (native->touch != NULL && wl_touch_add_listener(native->touch, &touch_listener, native) < 0) {
+            wl_touch_destroy(native->touch);
+            native->touch = NULL;
+        }
+    } else if ((capabilities & WL_SEAT_CAPABILITY_TOUCH) == 0U && native->touch != NULL) {
+        cancel_contacts(native, NULL);
+        remove_device(native, &native->touch_id);
+        if (wl_touch_get_version(native->touch) >= 3U) {
+            wl_touch_release(native->touch);
+        } else {
+            wl_touch_destroy(native->touch);
+        }
+        native->touch = NULL;
+    }
+    if (native->owner->input != NULL) {
+        sulfur_status status = sulfur_window_wayland_attach_input(native->owner);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            native->owner->event_status = status;
+        }
     }
 }
 
@@ -316,6 +500,15 @@ void sulfur_window_wayland_context_destroy(sulfur_window_context *context)
             wl_keyboard_release(native->keyboard);
         } else {
             wl_keyboard_destroy(native->keyboard);
+        }
+    }
+    xkb_state_unref(native->key_state);
+    free(native->contacts);
+    if (native->touch != NULL) {
+        if (wl_touch_get_version(native->touch) >= 3U) {
+            wl_touch_release(native->touch);
+        } else {
+            wl_touch_destroy(native->touch);
         }
     }
     if (native->seat != NULL) {
@@ -1858,6 +2051,12 @@ sulfur_status sulfur_pane_frame_end(sulfur_pane *pane)
     (void)sulfur_pane_invalidate(pane);
     if (status != SULFUR_STATUS_SUCCESS) {
         return status;
+    }
+    if (cache == NULL) {
+        if (pane->visible) {
+            ++pane->render_count;
+        }
+        return SULFUR_STATUS_SUCCESS;
     }
     pane->direct_cache = cache;
     status = sulfur_graphics_watch_draw_textures(content, segment->draw_start,

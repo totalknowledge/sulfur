@@ -41,6 +41,7 @@ struct sulfur_input_context {
     sulfur_event_timer retry_timer;
     uint64_t retry_delay_ns;
     bool application_initialized;
+    bool wayland_initialized;
 };
 
 static sulfur_status copy_event(void *destination, const void *source, void *user)
@@ -334,7 +335,8 @@ sulfur_status sulfur_input_backend_available(sulfur_input_backend backend,
         backend > SULFUR_INPUT_BACKEND_EVDEV) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    *available = backend == SULFUR_INPUT_BACKEND_APPLICATION;
+    *available = backend == SULFUR_INPUT_BACKEND_APPLICATION ||
+                 backend == SULFUR_INPUT_BACKEND_WAYLAND;
     return SULFUR_STATUS_SUCCESS;
 }
 
@@ -344,13 +346,15 @@ sulfur_status sulfur_input_backend_initialize(sulfur_input_context *context,
     if (context == NULL || !owner_thread(context)) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    if (backend != SULFUR_INPUT_BACKEND_APPLICATION) {
+    if (backend != SULFUR_INPUT_BACKEND_APPLICATION && backend != SULFUR_INPUT_BACKEND_WAYLAND) {
         return SULFUR_STATUS_UNSUPPORTED;
     }
-    if (context->application_initialized) {
+    bool *initialized = backend == SULFUR_INPUT_BACKEND_APPLICATION
+        ? &context->application_initialized : &context->wayland_initialized;
+    if (*initialized) {
         return SULFUR_STATUS_RESOURCE_BUSY;
     }
-    context->application_initialized = true;
+    *initialized = true;
     return SULFUR_STATUS_SUCCESS;
 }
 
@@ -362,7 +366,8 @@ sulfur_status sulfur_input_device_register(sulfur_input_context *context,
         (control_count != 0U && controls == NULL) || !owner_thread(context)) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    if (!context->application_initialized || info->backend != SULFUR_INPUT_BACKEND_APPLICATION) {
+    if (!((info->backend == SULFUR_INPUT_BACKEND_APPLICATION && context->application_initialized) ||
+          (info->backend == SULFUR_INPUT_BACKEND_WAYLAND && context->wayland_initialized))) {
         return SULFUR_STATUS_UNSUPPORTED;
     }
     if (info->physical_device && info->virtual_device) {
@@ -643,7 +648,7 @@ sulfur_status sulfur_input_publish(sulfur_input_context *context,
     if (context == NULL || event == NULL || !owner_thread(context) ||
         (event->native_size != 0U && event->native_data == NULL) ||
         event->kind < SULFUR_INPUT_DEVICE_CONNECTED ||
-        event->kind > SULFUR_INPUT_NATIVE) {
+        event->kind > SULFUR_INPUT_MODIFIERS_CHANGED) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     if (event->kind == SULFUR_INPUT_DEVICE_CONNECTED ||

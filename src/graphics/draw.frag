@@ -53,16 +53,6 @@ void main()
                     parameters.region.xy + texel,
                     parameters.region.xy + parameters.region.zw - texel);
     vec4 sampled = texture(image_sampler, uv);
-    if (parameters.premultiplied == 2u) {
-        vec3 straight = sampled.a > (0.5 / 255.0)
-            ? clamp(sampled.rgb / sampled.a, vec3(0.0), vec3(1.0))
-            : vec3(0.0);
-        if (parameters.srgb_attachment == 0u) {
-            straight = sulfur_linear_to_srgb(straight);
-        }
-        output_color = vec4(straight * color, sampled.a * interpolated_color.a);
-        return;
-    }
     if (parameters.srgb_attachment == 0u) {
         vec3 straight = parameters.premultiplied != 0u && sampled.a > 0.0
             ? sampled.rgb / sampled.a : sampled.rgb;
@@ -102,42 +92,61 @@ layout(std430, set = 0, binding = 2) readonly buffer Aux {
 bool sample_in_clip_stack(vec2 sample_pt, uint clip_head)
 {
     uint cur = clip_head;
-    for (uint depth = 0u; depth < 32u && cur != 0u; ++depth) {
+    uint shape_index = 0u;
+    uint depth = 0u;
+    uvec2 resume[32];
+    for (;;) {
+        if (cur == 0u) {
+            if (depth == 0u) {
+                return true;
+            }
+            cur = uint(aux[resume[--depth].x - 1u].y + 0.5);
+            shape_index = 0u;
+            continue;
+        }
         uint base = cur - 1u;
         vec4 hdr = aux[base];
         vec4 cb = aux[base + 1u];
-        if (sample_pt.x < cb.x || sample_pt.y < cb.y ||
-            sample_pt.x > cb.z || sample_pt.y > cb.w) {
-            return false;
-        }
         uint scount = uint(hdr.x + 0.5);
-        bool any_shape = false;
-        for (uint s = 0u; s < scount && !any_shape; ++s) {
-            vec4 sh = aux[base + 2u + s];
-            uint estart = uint(sh.x + 0.5);
-            uint ecount = uint(sh.y + 0.5);
-            int winding = 0;
-            for (uint e = estart; e < estart + ecount; ++e) {
-                vec4 edge = edges[e];
-                if ((edge.y <= sample_pt.y && edge.w > sample_pt.y) ||
-                    (edge.w <= sample_pt.y && edge.y > sample_pt.y)) {
-                    float cx = edge.x + (sample_pt.y - edge.y) *
-                        (edge.z - edge.x) / (edge.w - edge.y);
-                    if (sample_pt.x < cx) {
-                        winding += edge.w > edge.y ? 1 : -1;
-                    }
+        if (sample_pt.x < cb.x || sample_pt.y < cb.y ||
+            sample_pt.x > cb.z || sample_pt.y > cb.w || shape_index >= scount) {
+            if (depth == 0u) {
+                return false;
+            }
+            uvec2 parent = resume[--depth];
+            cur = parent.x;
+            shape_index = parent.y;
+            continue;
+        }
+        vec4 sh = aux[base + 2u + shape_index++];
+        uint estart = uint(sh.x + 0.5);
+        uint ecount = uint(sh.y + 0.5);
+        int winding = 0;
+        for (uint e = estart; e < estart + ecount; ++e) {
+            vec4 edge = edges[e];
+            if ((edge.y <= sample_pt.y && edge.w > sample_pt.y) ||
+                (edge.w <= sample_pt.y && edge.y > sample_pt.y)) {
+                float cx = edge.x + (sample_pt.y - edge.y) *
+                    (edge.z - edge.x) / (edge.w - edge.y);
+                if (sample_pt.x < cx) {
+                    winding += edge.w > edge.y ? 1 : -1;
                 }
             }
-            if (sh.z > 0.5 ? (winding & 1) != 0 : winding != 0) {
-                any_shape = true;
+        }
+        if (sh.z > 0.5 ? (winding & 1) != 0 : winding != 0) {
+            uint local_clip = uint(sh.w + 0.5);
+            if (local_clip == 0u) {
+                cur = uint(hdr.y + 0.5);
+            } else {
+                if (depth == 32u) {
+                    return false;
+                }
+                resume[depth++] = uvec2(cur, shape_index);
+                cur = local_clip;
             }
+            shape_index = 0u;
         }
-        if (!any_shape) {
-            return false;
-        }
-        cur = uint(hdr.y + 0.5);
     }
-    return true;
 }
 
 float eval_clip_coverage(vec2 pixel, uint clip_head)
@@ -236,6 +245,16 @@ void main()
     bool in2_premul = (pc.flags & 4u) != 0u;
     bool linear_cs = (pc.flags & 8u) != 0u;
     bool has_mask = (pc.flags & 16u) != 0u;
+
+    if (pc.mode == 3u) {
+        vec4 sample_color = texelFetch(tex_in1, ivec2(pt), 0);
+        vec3 straight = sample_color.a > 0.0
+            ? clamp(sample_color.rgb / sample_color.a, vec3(0.0), vec3(1.0))
+            : vec3(0.0);
+        output_color = vec4(srgb_att ? straight : sulfur_linear_to_srgb(straight),
+                            sample_color.a);
+        return;
+    }
 
     if (pc.mode <= 2u) {
         if (pt.x < pc.rect.x || pt.y < pc.rect.y ||
@@ -410,7 +429,7 @@ void main()
         int oy = int(meta0.y + 0.5);
         int tx = int(meta0.z + 0.5);
         int ty = int(meta0.w + 0.5);
-        float divisor = abs(meta1.x) > 1e-7 ? meta1.x : 1.0;
+        float divisor = meta1.x;
         float bias = meta1.y;
         int edge_m = int(meta1.z + 0.5);
         bool preserve_a = meta1.w > 0.5;
@@ -657,13 +676,13 @@ vec4 eval_gradient_paint(vec2 fb_pt, uint grad_head, bool srgb_att)
 
     vec4 premul = aux[g + 5u];
     float prev_off = aux[g + 6u].x;
-    if (t <= prev_off) {
+    if (t < prev_off) {
         premul = aux[g + 5u];
     } else {
         for (uint s = 1u; s < stop_count && s < 256u; ++s) {
             vec4 col_s = aux[g + 5u + 2u * s];
             float off_s = aux[g + 6u + 2u * s].x;
-            if (t <= off_s) {
+            if (t < off_s) {
                 float span = off_s - prev_off;
                 float f = span > 1e-7 ? clamp((t - prev_off) / span, 0.0, 1.0) : 1.0;
                 premul = mix(premul, col_s, f);

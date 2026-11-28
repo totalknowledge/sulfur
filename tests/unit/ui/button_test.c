@@ -214,6 +214,10 @@ static void test_touch_and_svg_hit_mask(void **state)
         sulfur_ui_button_control(test->first), svg, NULL, 128U),
         SULFUR_STATUS_SUCCESS);
     sulfur_ui_control *hit = NULL;
+    assert_int_equal(sulfur_ui_hit_test(test->ui, 11.0, 11.0, &hit), SULFUR_STATUS_UNSUPPORTED);
+    assert_null(hit);
+    assert_int_equal(sulfur_ui_control_set_hit_shape(sulfur_ui_button_control(test->first),
+        SULFUR_UI_HIT_ELLIPSE, 0.0), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_ui_hit_test(test->ui, 11.0, 11.0, &hit), SULFUR_STATUS_SUCCESS);
     assert_null(hit);
     assert_int_equal(sulfur_ui_hit_test(test->ui, 60.0, 30.0, &hit), SULFUR_STATUS_SUCCESS);

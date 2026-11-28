@@ -1,6 +1,7 @@
 #include "format/image/image_internal.h"
 
 #include <ctype.h>
+#include <errno.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -66,6 +67,18 @@ void sulfur_image_destroy(sulfur_image *image)
     }
     free(image->pixels);
     free(image);
+}
+
+sulfur_status sulfur_image_alpha_hit_test(const sulfur_image *image, uint32_t x, uint32_t y,
+                                           uint8_t alpha_threshold, bool *inside)
+{
+    if (image == NULL || inside == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *inside = x < image->info.width && y < image->info.height &&
+              image->pixels[(size_t)y * image->info.stride + (size_t)x * 4U + 3U] >
+                  alpha_threshold;
+    return SULFUR_STATUS_SUCCESS;
 }
 
 static uint32_t read_be32(const uint8_t *p)
@@ -142,7 +155,8 @@ typedef struct huff_table {
     uint16_t symbols[288];
 } huff_table;
 
-static bool huff_build(huff_table *h, const uint8_t *lengths, size_t num_syms)
+static bool huff_build(huff_table *h, const uint8_t *lengths, size_t num_syms,
+                       bool allow_single, bool allow_empty)
 {
     memset(h, 0, sizeof(*h));
     for (size_t i = 0U; i < num_syms; ++i) {
@@ -161,6 +175,13 @@ static bool huff_build(huff_table *h, const uint8_t *lengths, size_t num_syms)
             return false;
         }
         offsets[bits] = (uint16_t)(offsets[bits - 1U] + h->counts[bits - 1U]);
+    }
+    if (code + h->counts[15] != (1U << 15U)) {
+        size_t symbol_count = (size_t)offsets[15] + h->counts[15];
+        if (!(allow_single && symbol_count == 1U && h->counts[1] == 1U) &&
+            !(allow_empty && symbol_count == 0U)) {
+            return false;
+        }
     }
     for (size_t i = 0U; i < num_syms; ++i) {
         uint8_t len = lengths[i];
@@ -209,6 +230,7 @@ static sulfur_status zlib_inflate(const uint8_t *src, size_t src_len,
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     deflate_bits bits = {.data = src, .size = src_len - 4U, .byte_pos = 2U};
+    size_t window_size = (size_t)1U << ((cmf >> 4U) + 8U);
     size_t out_pos = 0U;
 
     static const uint16_t len_base[29] = {
@@ -241,13 +263,13 @@ static sulfur_status zlib_inflate(const uint8_t *src, size_t src_len,
         if (btype == 0U) {
             bits.bit_buf = 0U;
             bits.bit_count = 0U;
-            if (bits.byte_pos + 4U > bits.size) {
+            if (bits.size - bits.byte_pos < 4U) {
                 return SULFUR_STATUS_INVALID_ARGUMENT;
             }
             uint16_t len = read_le16(&bits.data[bits.byte_pos]);
             uint16_t nlen = read_le16(&bits.data[bits.byte_pos + 2U]);
             bits.byte_pos += 4U;
-            if ((uint16_t)~nlen != len || bits.byte_pos + len > bits.size) {
+            if ((uint16_t)~nlen != len || len > bits.size - bits.byte_pos) {
                 return SULFUR_STATUS_INVALID_ARGUMENT;
             }
             if (len > dst_cap - out_pos) {
@@ -267,8 +289,8 @@ static sulfur_status zlib_inflate(const uint8_t *src, size_t src_len,
                 for (size_t i = 256U; i < 280U; ++i) lit_lens[i] = 7U;
                 for (size_t i = 280U; i < 288U; ++i) lit_lens[i] = 8U;
                 for (size_t i = 0U; i < 32U; ++i) dist_lens[i] = 5U;
-                if (!huff_build(&lit_huff, lit_lens, 288U) ||
-                    !huff_build(&dist_huff, dist_lens, 32U)) {
+                if (!huff_build(&lit_huff, lit_lens, 288U, false, false) ||
+                    !huff_build(&dist_huff, dist_lens, 32U, false, false)) {
                     return SULFUR_STATUS_INVALID_ARGUMENT;
                 }
             } else {
@@ -281,7 +303,7 @@ static sulfur_status zlib_inflate(const uint8_t *src, size_t src_len,
                 hlit += 257U;
                 hdist += 1U;
                 hclen += 4U;
-                if (hlit > 286U || hdist > 30U) {
+                if (hlit > 286U || hdist > 32U) {
                     return SULFUR_STATUS_INVALID_ARGUMENT;
                 }
                 uint8_t clens[19] = {0};
@@ -293,7 +315,7 @@ static sulfur_status zlib_inflate(const uint8_t *src, size_t src_len,
                     clens[clen_order[i]] = (uint8_t)v;
                 }
                 huff_table code_huff;
-                if (!huff_build(&code_huff, clens, 19U)) {
+                if (!huff_build(&code_huff, clens, 19U, false, false)) {
                     return SULFUR_STATUS_INVALID_ARGUMENT;
                 }
                 uint8_t all_lens[320] = {0};
@@ -336,8 +358,8 @@ static sulfur_status zlib_inflate(const uint8_t *src, size_t src_len,
                         }
                     }
                 }
-                if (!huff_build(&lit_huff, all_lens, hlit) ||
-                    !huff_build(&dist_huff, &all_lens[hlit], hdist)) {
+                if (all_lens[256] == 0U || !huff_build(&lit_huff, all_lens, hlit, true, false) ||
+                    !huff_build(&dist_huff, &all_lens[hlit], hdist, true, true)) {
                     return SULFUR_STATUS_INVALID_ARGUMENT;
                 }
             }
@@ -368,7 +390,8 @@ static sulfur_status zlib_inflate(const uint8_t *src, size_t src_len,
                         return SULFUR_STATUS_INVALID_ARGUMENT;
                     }
                     size_t distance = (size_t)dist_base[dsym] + dextra;
-                    if (distance > out_pos || length > dst_cap - out_pos) {
+                    if (distance > window_size || distance > out_pos ||
+                        length > dst_cap - out_pos) {
                         return SULFUR_STATUS_INVALID_ARGUMENT;
                     }
                     for (size_t k = 0U; k < length; ++k) {
@@ -384,6 +407,9 @@ static sulfur_status zlib_inflate(const uint8_t *src, size_t src_len,
         }
     } while (bfinal == 0U);
 
+    if (bits.byte_pos != bits.size) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
     uint32_t s1 = 1U, s2 = 0U;
     for (size_t i = 0U; i < out_pos; ++i) {
         s1 = (s1 + dst[i]) % 65521U;
@@ -407,6 +433,18 @@ static uint8_t paeth_predictor(int a, int b, int c)
     return (uint8_t)c;
 }
 
+static uint32_t png_crc(const uint8_t *bytes, size_t size)
+{
+    uint32_t crc = UINT32_MAX;
+    for (size_t i = 0U; i < size; ++i) {
+        crc ^= bytes[i];
+        for (unsigned bit = 0U; bit < 8U; ++bit) {
+            crc = (crc >> 1U) ^ ((crc & 1U) != 0U ? 0xedb88320U : 0U);
+        }
+    }
+    return ~crc;
+}
+
 static sulfur_status decode_png(const uint8_t *bytes, size_t size,
                                 uint32_t max_dimension, uint64_t max_pixels,
                                 sulfur_image **image)
@@ -416,6 +454,7 @@ static sulfur_status decode_png(const uint8_t *bytes, size_t size,
     }
     size_t pos = 8U;
     bool have_ihdr = false, seen_iend = false;
+    bool have_palette = false, have_transparency = false, have_idat = false, end_idat = false;
     uint32_t width = 0U, height = 0U;
     uint8_t bit_depth = 0U, color_type = 0U, interlace = 0U;
     uint8_t palette[256][4];
@@ -430,15 +469,23 @@ static sulfur_status decode_png(const uint8_t *bytes, size_t size,
     size_t idat_len = 0U, idat_cap = 0U;
     sulfur_status status = SULFUR_STATUS_SUCCESS;
 
-    while (pos + 12U <= size) {
+    while (size - pos >= 12U) {
         uint32_t chunk_len = read_be32(&bytes[pos]);
         const uint8_t *type = &bytes[pos + 4U];
         pos += 8U;
-        if (chunk_len > size - pos - 4U) {
+        if (chunk_len > INT32_MAX || chunk_len > size - pos - 4U) {
             status = SULFUR_STATUS_INVALID_ARGUMENT;
             break;
         }
         const uint8_t *cdata = &bytes[pos];
+        if (png_crc(type, (size_t)chunk_len + 4U) != read_be32(cdata + chunk_len) ||
+            (!have_ihdr && memcmp(type, "IHDR", 4U) != 0)) {
+            status = SULFUR_STATUS_INVALID_ARGUMENT;
+            break;
+        }
+        if (have_idat && memcmp(type, "IDAT", 4U) != 0) {
+            end_idat = true;
+        }
         if (memcmp(type, "IHDR", 4U) == 0) {
             if (have_ihdr || chunk_len != 13U) {
                 status = SULFUR_STATUS_INVALID_ARGUMENT;
@@ -451,7 +498,8 @@ static sulfur_status decode_png(const uint8_t *bytes, size_t size,
             uint8_t comp = cdata[10];
             uint8_t filt = cdata[11];
             interlace = cdata[12];
-            if (comp != 0U || filt != 0U) {
+            if (comp != 0U || filt != 0U || interlace > 1U ||
+                width > INT32_MAX || height > INT32_MAX) {
                 status = SULFUR_STATUS_INVALID_ARGUMENT;
                 break;
             }
@@ -474,7 +522,9 @@ static sulfur_status decode_png(const uint8_t *bytes, size_t size,
             }
             have_ihdr = true;
         } else if (memcmp(type, "PLTE", 4U) == 0) {
-            if (chunk_len % 3U != 0U || chunk_len / 3U > 256U) {
+            if (have_palette || have_transparency || have_idat || color_type == 0U ||
+                color_type == 4U || chunk_len == 0U || chunk_len % 3U != 0U ||
+                chunk_len / 3U > (color_type == 3U ? 1U << bit_depth : 256U)) {
                 status = SULFUR_STATUS_INVALID_ARGUMENT;
                 break;
             }
@@ -484,9 +534,18 @@ static sulfur_status decode_png(const uint8_t *bytes, size_t size,
                 palette[i][1] = cdata[i * 3U + 1U];
                 palette[i][2] = cdata[i * 3U + 2U];
             }
+            have_palette = true;
         } else if (memcmp(type, "tRNS", 4U) == 0) {
+            if (have_transparency || have_idat) {
+                status = SULFUR_STATUS_INVALID_ARGUMENT;
+                break;
+            }
             if (color_type == 3U) {
-                for (size_t i = 0U; i < chunk_len && i < 256U; ++i) {
+                if (!have_palette || chunk_len == 0U || chunk_len > palette_count) {
+                    status = SULFUR_STATUS_INVALID_ARGUMENT;
+                    break;
+                }
+                for (size_t i = 0U; i < chunk_len; ++i) {
                     palette[i][3] = cdata[i];
                 }
             } else if (color_type == 0U && chunk_len == 2U) {
@@ -497,14 +556,23 @@ static sulfur_status decode_png(const uint8_t *bytes, size_t size,
                 trns_r = (uint16_t)((cdata[0] << 8U) | cdata[1]);
                 trns_g = (uint16_t)((cdata[2] << 8U) | cdata[3]);
                 trns_b = (uint16_t)((cdata[4] << 8U) | cdata[5]);
+            } else {
+                status = SULFUR_STATUS_INVALID_ARGUMENT;
+                break;
             }
+            have_transparency = true;
         } else if (memcmp(type, "IDAT", 4U) == 0) {
+            if (end_idat || (color_type == 3U && !have_palette)) {
+                status = SULFUR_STATUS_INVALID_ARGUMENT;
+                break;
+            }
+            have_idat = true;
             if (chunk_len > SIZE_MAX - idat_len) {
                 status = SULFUR_STATUS_INVALID_RANGE;
                 break;
             }
             if (idat_len + chunk_len > idat_cap) {
-                size_t next = idat_cap == 0U ? 4096U : idat_cap * 2U;
+                size_t next = idat_cap == 0U ? 4096U : idat_cap;
                 while (next < idat_len + chunk_len) {
                     next = next > SIZE_MAX / 2U ? idat_len + chunk_len : next * 2U;
                 }
@@ -516,10 +584,15 @@ static sulfur_status decode_png(const uint8_t *bytes, size_t size,
                 idat = grown;
                 idat_cap = next;
             }
-            memcpy(&idat[idat_len], cdata, chunk_len);
-            idat_len += chunk_len;
+            if (chunk_len != 0U) {
+                memcpy(&idat[idat_len], cdata, chunk_len);
+                idat_len += chunk_len;
+            }
         } else if (memcmp(type, "IEND", 4U) == 0) {
-            seen_iend = true;
+            seen_iend = chunk_len == 0U && size - pos == 4U;
+            break;
+        } else if ((type[0] & 0x20U) == 0U) {
+            status = SULFUR_STATUS_UNSUPPORTED;
             break;
         }
         pos += chunk_len + 4U;
@@ -539,7 +612,8 @@ static sulfur_status decode_png(const uint8_t *bytes, size_t size,
                     : color_type == 6U ? 4U : 1U;
     size_t bits_per_pixel = channels * bit_depth;
     size_t filter_bpp = (bits_per_pixel + 7U) / 8U;
-    size_t row_bytes = ((size_t)width * bits_per_pixel + 7U) / 8U;
+    size_t row_bytes = (size_t)(width / 8U) * bits_per_pixel +
+        (((size_t)(width % 8U) * bits_per_pixel + 7U) / 8U);
     if ((size_t)height > SIZE_MAX / (row_bytes + 1U)) {
         free(idat);
         return SULFUR_STATUS_INVALID_RANGE;
@@ -642,7 +716,8 @@ static sulfur_status decode_bmp(const uint8_t *bytes, size_t size,
     }
     uint32_t pixel_offset = read_le32(&bytes[10]);
     uint32_t header_size = read_le32(&bytes[14]);
-    if (header_size < 40U || pixel_offset >= size) {
+    if (header_size < 40U || pixel_offset < 14U || header_size > pixel_offset - 14U ||
+        pixel_offset >= size) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     int32_t raw_w = (int32_t)read_le32(&bytes[18]);
@@ -653,7 +728,7 @@ static sulfur_status decode_bmp(const uint8_t *bytes, size_t size,
     if (raw_w <= 0 || raw_h == 0 || raw_h == INT32_MIN || planes != 1U) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    if ((bpp != 24U && bpp != 32U) || (compression != 0U && compression != 3U)) {
+    if ((bpp != 24U && bpp != 32U) || compression != 0U) {
         return SULFUR_STATUS_UNSUPPORTED;
     }
     bool top_down = raw_h < 0;
@@ -702,6 +777,9 @@ static bool pnm_next_token(const uint8_t *bytes, size_t size, size_t *pos,
     size_t len = 0U;
     while (*pos < size && !isspace(bytes[*pos]) && bytes[*pos] != '#') {
         if (len + 1U >= tok_cap) return false;
+        if (bytes[*pos] == 0U) {
+            return false;
+        }
         tok[len++] = (char)bytes[(*pos)++];
     }
     tok[len] = '\0';
@@ -728,11 +806,19 @@ static sulfur_status decode_pnm(const uint8_t *bytes, size_t size,
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     ++pos;
+    if (w_tok[strspn(w_tok, "0123456789")] != '\0' ||
+        h_tok[strspn(h_tok, "0123456789")] != '\0' ||
+        m_tok[strspn(m_tok, "0123456789")] != '\0') {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    errno = 0;
     unsigned long w_ul = strtoul(w_tok, NULL, 10);
     unsigned long h_ul = strtoul(h_tok, NULL, 10);
     unsigned long maxv = strtoul(m_tok, NULL, 10);
-    if (w_ul == 0UL || h_ul == 0UL || w_ul > UINT32_MAX || h_ul > UINT32_MAX ||
-        maxv != 255UL) {
+    if (errno == ERANGE || w_ul > UINT32_MAX || h_ul > UINT32_MAX) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    if (w_ul == 0UL || h_ul == 0UL || maxv != 255UL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     uint32_t width = (uint32_t)w_ul, height = (uint32_t)h_ul;
@@ -840,11 +926,11 @@ sulfur_status sulfur_data_uri_decode(const char *uri, size_t max_bytes,
     size_t limit = max_bytes == 0U ? (64U * 1024U * 1024U) : max_bytes;
 
     if (is_base64) {
-        size_t alloc = (payload_len / 4U + 1U) * 3U + 1U;
-        if (alloc > limit + 4U) {
-            return SULFUR_STATUS_INVALID_RANGE;
+        size_t capacity = (payload_len / 4U) * 3U + 3U;
+        if (capacity > limit) {
+            capacity = limit;
         }
-        uint8_t *buf = malloc(alloc);
+        uint8_t *buf = malloc(capacity + 1U);
         if (buf == NULL) {
             return SULFUR_STATUS_ALLOCATION_FAILED;
         }
@@ -868,10 +954,14 @@ sulfur_status sulfur_data_uri_decode(const char *uri, size_t max_bytes,
                 ++qcount;
             }
             if (qcount == 4U) {
-                if (pad > 2U || out + (3U - pad) > limit) {
+                if (pad > 2U || (pad != 0U &&
+                    (quad & (pad == 2U ? 0xffffU : 0xffU)) != 0U)) {
                     free(buf);
-                    return pad > 2U ? SULFUR_STATUS_INVALID_ARGUMENT
-                                    : SULFUR_STATUS_INVALID_RANGE;
+                    return SULFUR_STATUS_INVALID_ARGUMENT;
+                }
+                if (3U - pad > capacity - out) {
+                    free(buf);
+                    return SULFUR_STATUS_INVALID_RANGE;
                 }
                 buf[out++] = (uint8_t)((quad >> 16U) & 0xFFU);
                 if (pad < 2U) buf[out++] = (uint8_t)((quad >> 8U) & 0xFFU);
@@ -889,15 +979,17 @@ sulfur_status sulfur_data_uri_decode(const char *uri, size_t max_bytes,
                 }
             }
         }
-        if (qcount == 1U) {
+        if (qcount == 1U || (qcount != 0U && pad != 0U) ||
+            (qcount == 2U && (quad & 15U) != 0U) ||
+            (qcount == 3U && (quad & 3U) != 0U)) {
             free(buf);
             return SULFUR_STATUS_INVALID_ARGUMENT;
         }
         if (qcount == 2U) {
-            if (out + 1U > limit) { free(buf); return SULFUR_STATUS_INVALID_RANGE; }
+            if (capacity - out < 1U) { free(buf); return SULFUR_STATUS_INVALID_RANGE; }
             buf[out++] = (uint8_t)((quad >> 4U) & 0xFFU);
         } else if (qcount == 3U) {
-            if (out + 2U > limit) { free(buf); return SULFUR_STATUS_INVALID_RANGE; }
+            if (capacity - out < 2U) { free(buf); return SULFUR_STATUS_INVALID_RANGE; }
             buf[out++] = (uint8_t)((quad >> 10U) & 0xFFU);
             buf[out++] = (uint8_t)((quad >> 2U) & 0xFFU);
         }
@@ -907,18 +999,23 @@ sulfur_status sulfur_data_uri_decode(const char *uri, size_t max_bytes,
         return SULFUR_STATUS_SUCCESS;
     }
 
-    if (payload_len > limit) {
-        return SULFUR_STATUS_INVALID_RANGE;
-    }
-    uint8_t *buf = malloc(payload_len + 1U);
+    size_t capacity = payload_len < limit ? payload_len : limit;
+    uint8_t *buf = malloc(capacity + 1U);
     if (buf == NULL) {
         return SULFUR_STATUS_ALLOCATION_FAILED;
     }
     size_t out = 0U;
     for (size_t i = 0U; i < payload_len; ++i) {
-        if (payload[i] == '%' && i + 2U < payload_len &&
-            isxdigit((unsigned char)payload[i + 1U]) &&
-            isxdigit((unsigned char)payload[i + 2U])) {
+        if (out == capacity) {
+            free(buf);
+            return SULFUR_STATUS_INVALID_RANGE;
+        }
+        if (payload[i] == '%') {
+            if (payload_len - i < 3U || !isxdigit((unsigned char)payload[i + 1U]) ||
+                !isxdigit((unsigned char)payload[i + 2U])) {
+                free(buf);
+                return SULFUR_STATUS_INVALID_ARGUMENT;
+            }
             unsigned hi = isdigit((unsigned char)payload[i + 1U])
                 ? (unsigned)(payload[i + 1U] - '0')
                 : (unsigned)(tolower((unsigned char)payload[i + 1U]) - 'a' + 10);

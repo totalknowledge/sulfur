@@ -72,6 +72,7 @@ cc_library(
     hdrs = [
         "include/sulfur/format.h",
         "include/sulfur/format/svg.h",
+        "src/format/svg/svg_internal.h",
     ],
     copts = [
         "-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror",
@@ -637,8 +638,8 @@ cc_library(
     ],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     includes = ["include", "src"],
-    linkopts = ["-lwayland-client"],
-    deps = [":sulfur", ":sulfur_event", ":sulfur_graphics"],
+    linkopts = ["-lwayland-client", "-lxkbcommon"],
+    deps = [":sulfur", ":sulfur_event", ":sulfur_graphics", ":sulfur_input"],
     linkstatic = True,
     visibility = ["//visibility:public"],
 )

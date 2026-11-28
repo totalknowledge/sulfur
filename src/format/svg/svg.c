@@ -1,5 +1,4 @@
-#define SULFUR_SVG_INTERNAL
-#include "format/image/image_internal.h"
+#include "svg_internal.h"
 
 #include <expat.h>
 
@@ -2280,20 +2279,20 @@ static sulfur_status svg_apply_property(
     } else if (strcmp(name, "clip-path") == 0) {
         if (vlen == 4U && svg_strncasecmp(val, "none", 4U) == 0) {
             style->clip_path_id[0] = '\0';
-        } else {
-            (void)sulfur_svg_parse_url_id(val, style->clip_path_id, NULL);
+        } else if (!sulfur_svg_parse_url_id(val, style->clip_path_id, NULL)) {
+            return SULFUR_STATUS_UNSUPPORTED;
         }
     } else if (strcmp(name, "mask") == 0) {
         if (vlen == 4U && svg_strncasecmp(val, "none", 4U) == 0) {
             style->mask_id[0] = '\0';
-        } else {
-            (void)sulfur_svg_parse_url_id(val, style->mask_id, NULL);
+        } else if (!sulfur_svg_parse_url_id(val, style->mask_id, NULL)) {
+            return SULFUR_STATUS_UNSUPPORTED;
         }
     } else if (strcmp(name, "filter") == 0) {
         if (vlen == 4U && svg_strncasecmp(val, "none", 4U) == 0) {
             style->filter_id[0] = '\0';
-        } else {
-            (void)sulfur_svg_parse_url_id(val, style->filter_id, NULL);
+        } else if (!sulfur_svg_parse_url_id(val, style->filter_id, NULL)) {
+            return SULFUR_STATUS_UNSUPPORTED;
         }
     } else if (strcmp(name, "marker") == 0) {
         char id[128] = {0};
@@ -2326,10 +2325,15 @@ static sulfur_status svg_apply_property(
         }
     } else if (strcmp(name, "transform") == 0) {
         sulfur_mat3d m;
-        if (sulfur_svg_parse_transform(val, &m) == SULFUR_STATUS_SUCCESS) {
-            style->has_css_transform = true;
-            style->css_transform = m;
+        if (sulfur_svg_parse_transform(val, &m) != SULFUR_STATUS_SUCCESS) {
+            return SULFUR_STATUS_UNSUPPORTED;
         }
+        style->has_css_transform = true;
+        style->css_transform = m;
+    } else if (strcmp(name, "paint-order") == 0 || strcmp(name, "mix-blend-mode") == 0 ||
+               strcmp(name, "transform-origin") == 0 || strcmp(name, "transform-box") == 0 ||
+               strcmp(name, "isolation") == 0 || strcmp(name, "mask-image") == 0) {
+        return SULFUR_STATUS_UNSUPPORTED;
     }
     return SULFUR_STATUS_SUCCESS;
 }
@@ -2355,6 +2359,9 @@ static bool svg_is_presentation_attr(const char *name)
         "mask",                       "filter",
         "marker",                     "marker-start",
         "marker-mid",                 "marker-end",
+        "paint-order",                "mix-blend-mode",
+        "transform-origin",           "transform-box",
+        "isolation",                  "mask-image",
     };
     for (size_t i = 0U; i < sizeof(k_attrs) / sizeof(k_attrs[0]); ++i) {
         if (strcmp(name, k_attrs[i]) == 0) {
@@ -2556,6 +2563,10 @@ sulfur_status sulfur_svg_resolve_node_style(
             st = svg_apply_property(svg, &computed, parent_style, pname, expanded);
             free(expanded);
             if (st != SULFUR_STATUS_SUCCESS) {
+                if (st == SULFUR_STATUS_UNSUPPORTED && svg != NULL) {
+                    svg_set_diag(((sulfur_svg *)svg)->diagnostic,
+                                 "unsupported SVG graphical property: %s", pname);
+                }
                 svg_free_vars(vars, var_count);
                 goto done;
             }
@@ -4687,52 +4698,343 @@ sulfur_status sulfur_svg_get_bounds(const sulfur_svg *svg, const char *id,
     return SULFUR_STATUS_SUCCESS;
 }
 
-static float svg_resolve_paint_alpha(const sulfur_svg *svg, sulfur_svg_paint paint)
+const char *svg_grad_attr(const sulfur_svg_node *const *chain,
+                                 size_t chain_len, const char *name)
 {
+    for (size_t i = 0U; i < chain_len; ++i) {
+        const char *v = sulfur_svg_node_attribute(chain[i], name);
+        if (v != NULL) {
+            return v;
+        }
+    }
+    return NULL;
+}
+
+double svg_grad_coord(const sulfur_svg_node *const *chain, size_t chain_len,
+                             const char *name, bool obj_bbox, double dpi,
+                             double font_size, double ref_ext, double fallback)
+{
+    const char *v = svg_grad_attr(chain, chain_len, name);
+    if (v == NULL) {
+        return fallback;
+    }
+    sulfur_svg_length len;
+    if (!sulfur_svg_parse_length(v, true, &len)) {
+        return fallback;
+    }
+    if (obj_bbox) {
+        return len.unit == SULFUR_SVG_UNIT_PERCENT ? len.value * 0.01 : len.value;
+    }
+    return sulfur_svg_resolve_length(len, dpi, font_size, ref_ext);
+}
+
+sulfur_status svg_build_gradient_desc(
+    const sulfur_svg *svg, const sulfur_svg_node *grad_node,
+    const sulfur_svg_node *painted_node, const sulfur_svg_computed_style *painted_style,
+    double vw, double vh, sulfur_svg_gradient *gradient)
+{
+    *gradient = (sulfur_svg_gradient){0};
+
+    const sulfur_svg_node *chain[16];
+    size_t chain_len = 0U;
+    const sulfur_svg_node *cur = grad_node;
+    while (cur != NULL && chain_len < 16U) {
+        for (size_t i = 0U; i < chain_len; ++i) {
+            if (chain[i] == cur) {
+                return SULFUR_STATUS_INVALID_ARGUMENT;
+            }
+        }
+        chain[chain_len++] = cur;
+        const char *href = sulfur_svg_node_href(cur);
+        cur = (href != NULL && href[0] == '#')
+                  ? sulfur_svg_find_element(svg, href + 1)
+                  : NULL;
+    }
+
+    if (cur != NULL) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    bool is_radial = strcmp(sulfur_svg_node_name(grad_node), "radialGradient") == 0;
+    const char *units_s = svg_grad_attr(chain, chain_len, "gradientUnits");
+    bool obj_bbox = (units_s == NULL || strcmp(units_s, "userSpaceOnUse") != 0);
+
+    sulfur_svg_rect bbox = {0.0, 0.0, vw, vh};
+    if (obj_bbox) {
+        bool has_bbox = false;
+        sulfur_status bst = sulfur_svg_subtree_local_bbox(
+            svg, painted_node, painted_style, vw, vh, &bbox, &has_bbox);
+        if (bst != SULFUR_STATUS_SUCCESS) {
+            return bst;
+        }
+        if (!has_bbox) {
+            return SULFUR_STATUS_SUCCESS;
+        }
+    }
+
+    const sulfur_svg_node *stops_parent = NULL;
+    for (size_t i = 0U; i < chain_len; ++i) {
+        for (const sulfur_svg_node *ch = sulfur_svg_node_children(chain[i]);
+             ch != NULL; ch = sulfur_svg_node_next(ch)) {
+            if (sulfur_svg_node_is_svg_ns(ch) &&
+                strcmp(sulfur_svg_node_name(ch), "stop") == 0) {
+                stops_parent = chain[i];
+                break;
+            }
+        }
+        if (stops_parent != NULL) {
+            break;
+        }
+    }
+    if (stops_parent == NULL) {
+        return SULFUR_STATUS_SUCCESS;
+    }
+
+    sulfur_svg_computed_style grad_style = {0};
+    sulfur_status gst = sulfur_svg_resolve_node_style(
+        svg, grad_node, NULL, NULL, &grad_style);
+    if (gst != SULFUR_STATUS_SUCCESS) {
+        return gst;
+    }
+
+    size_t stop_count = 0U;
+    float prev_off = 0.0f;
+
+    for (const sulfur_svg_node *ch = sulfur_svg_node_children(stops_parent);
+         ch != NULL; ch = sulfur_svg_node_next(ch)) {
+        if (!sulfur_svg_node_is_svg_ns(ch) ||
+            strcmp(sulfur_svg_node_name(ch), "stop") != 0) {
+            continue;
+        }
+        sulfur_svg_computed_style st_stop = {0};
+        sulfur_status sst = sulfur_svg_resolve_node_style(
+            svg, ch, stops_parent == grad_node ? &grad_style : NULL, NULL, &st_stop);
+        if (sst != SULFUR_STATUS_SUCCESS) {
+            sulfur_svg_style_free(&grad_style);
+            return sst;
+        }
+        float off = 0.0f;
+        const char *off_s = sulfur_svg_node_attribute(ch, "offset");
+        if (off_s != NULL) {
+            sulfur_svg_length ol;
+            if (sulfur_svg_parse_length(off_s, true, &ol)) {
+                double ov = ol.unit == SULFUR_SVG_UNIT_PERCENT
+                                ? ol.value * 0.01
+                                : ol.value;
+                off = (float)sulfur_math_clamp_f64(ov, 0.0, 1.0);
+            }
+        }
+        if (stop_count > 0U && off < prev_off) {
+            off = prev_off;
+        }
+        prev_off = off;
+        if (stop_count == 256U) {
+            sulfur_svg_style_free(&st_stop);
+            sulfur_svg_style_free(&grad_style);
+            return SULFUR_STATUS_INVALID_RANGE;
+        }
+        gradient->stops[stop_count++] = (sulfur_svg_gradient_stop){
+            .offset = off,
+            .rgba = {
+                st_stop.stop_color_rgba[0],
+                st_stop.stop_color_rgba[1],
+                st_stop.stop_color_rgba[2],
+                st_stop.stop_color_rgba[3] * st_stop.stop_opacity,
+            },
+        };
+        sulfur_svg_style_free(&st_stop);
+    }
+
+    if (stop_count == 0U) {
+        sulfur_svg_style_free(&grad_style);
+        return SULFUR_STATUS_SUCCESS;
+    }
+    if (stop_count == 1U || (obj_bbox && (bbox.width <= 0.0 || bbox.height <= 0.0))) {
+        gradient->stops[0] = gradient->stops[stop_count - 1U];
+        gradient->stop_count = 1U;
+        sulfur_svg_style_free(&grad_style);
+        return SULFUR_STATUS_SUCCESS;
+    }
+
+    sulfur_mat3d gtrans = sulfur_mat3d_identity();
+    const char *gt_s = svg_grad_attr(chain, chain_len, "gradientTransform");
+    if (gt_s != NULL) {
+        sulfur_status tst = sulfur_svg_parse_transform(gt_s, &gtrans);
+        if (tst != SULFUR_STATUS_SUCCESS) {
+            sulfur_svg_style_free(&grad_style);
+            return tst;
+        }
+    }
+    sulfur_mat3d grad_to_geom = gtrans;
+    if (obj_bbox) {
+        sulfur_mat3d bbox_m = sulfur_transform_2d_matrix_f64(
+            bbox.width, 0.0, 0.0, bbox.height, bbox.x, bbox.y);
+        grad_to_geom = sulfur_mat3d_mul(bbox_m, gtrans);
+    }
+
+    sulfur_svg_gradient_spread spread = SULFUR_SVG_SPREAD_PAD;
+    const char *sp_s = svg_grad_attr(chain, chain_len, "spreadMethod");
+    if (sp_s != NULL) {
+        if (strcmp(sp_s, "repeat") == 0) {
+            spread = SULFUR_SVG_SPREAD_REPEAT;
+        } else if (strcmp(sp_s, "reflect") == 0) {
+            spread = SULFUR_SVG_SPREAD_REFLECT;
+        }
+    }
+
+    double dpi = sulfur_svg_get_config(svg)->dpi;
+    double fs = grad_style.font_size;
+    double diag = sulfur_svg_viewport_diag(vw, vh);
+
+    gradient->radial = is_radial;
+    gradient->spread = spread;
+    gradient->linear_interpolation = grad_style.color_interpolation == 1;
+    gradient->gradient_to_geometry = grad_to_geom;
+    gradient->stop_count = stop_count;
+
+    if (!is_radial) {
+        double x1 = svg_grad_coord(chain, chain_len, "x1", obj_bbox, dpi, fs, vw, 0.0);
+        double y1 = svg_grad_coord(chain, chain_len, "y1", obj_bbox, dpi, fs, vh, 0.0);
+        double x2 = svg_grad_coord(chain, chain_len, "x2", obj_bbox, dpi, fs, vw,
+                                   obj_bbox ? 1.0 : vw);
+        double y2 = svg_grad_coord(chain, chain_len, "y2", obj_bbox, dpi, fs, vh, 0.0);
+        gradient->p0[0] = (float)x1;
+        gradient->p0[1] = (float)y1;
+        gradient->p1[0] = (float)x2;
+        gradient->p1[1] = (float)y2;
+        if (x1 == x2 && y1 == y2) {
+            gradient->stops[0] = gradient->stops[stop_count - 1U];
+            gradient->stop_count = 1U;
+        }
+    } else {
+        double cx = svg_grad_coord(chain, chain_len, "cx", obj_bbox, dpi, fs, vw,
+                                   obj_bbox ? 0.5 : 0.5 * vw);
+        double cy = svg_grad_coord(chain, chain_len, "cy", obj_bbox, dpi, fs, vh,
+                                   obj_bbox ? 0.5 : 0.5 * vh);
+        double r = svg_grad_coord(chain, chain_len, "r", obj_bbox, dpi, fs, diag,
+                                  obj_bbox ? 0.5 : 0.5 * diag);
+        double fx = svg_grad_coord(chain, chain_len, "fx", obj_bbox, dpi, fs, vw, cx);
+        double fy = svg_grad_coord(chain, chain_len, "fy", obj_bbox, dpi, fs, vh, cy);
+        double fr = svg_grad_coord(chain, chain_len, "fr", obj_bbox, dpi, fs, diag, 0.0);
+        if (r < 0.0 || fr < 0.0) {
+            sulfur_svg_style_free(&grad_style);
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        gradient->p0[0] = (float)fx;
+        gradient->p0[1] = (float)fy;
+        gradient->p1[0] = (float)cx;
+        gradient->p1[1] = (float)cy;
+        gradient->r0 = (float)fr;
+        gradient->r1 = (float)r;
+        if (r == 0.0) {
+            gradient->stops[0] = gradient->stops[stop_count - 1U];
+            gradient->stop_count = 1U;
+        }
+    }
+
+    sulfur_svg_style_free(&grad_style);
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static sulfur_status svg_resolve_paint_alpha(
+    const sulfur_svg *svg, const sulfur_svg_node *node, const sulfur_svg_computed_style *style,
+    sulfur_svg_paint paint, sulfur_mat3d transform, double vw, double vh,
+    sulfur_vec2d point, float *alpha)
+{
+    *alpha = 0.0f;
     if (paint.kind == SULFUR_SVG_PAINT_NONE) {
-        return 0.0f;
+        return SULFUR_STATUS_SUCCESS;
     }
     if (paint.kind == SULFUR_SVG_PAINT_COLOR) {
-        return paint.rgba[3];
+        *alpha = paint.rgba[3];
+        return SULFUR_STATUS_SUCCESS;
     }
-    const sulfur_svg_node *srv = svg_xml_find_id(svg, paint.ref_id);
-    if (srv == NULL) {
-        if (paint.has_fallback && paint.fallback_kind == SULFUR_SVG_PAINT_COLOR) {
-            return paint.rgba[3];
+    const sulfur_svg_node *server = svg_xml_find_id(svg, paint.ref_id);
+    if (server == NULL) {
+        if (paint.has_fallback) {
+            *alpha = paint.fallback_kind == SULFUR_SVG_PAINT_COLOR ? paint.rgba[3] : 0.0f;
+            return SULFUR_STATUS_SUCCESS;
         }
-        return 0.0f;
+        return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    if (strcmp(srv->local_name, "linearGradient") == 0 ||
-        strcmp(srv->local_name, "radialGradient") == 0) {
-        const sulfur_svg_node *stops_src = srv;
-        for (size_t hop = 0U; hop < 16U && stops_src != NULL; ++hop) {
-            bool has_stop = false;
-            float max_a = 0.0f;
-            for (const sulfur_svg_node *ch = stops_src->children; ch != NULL; ch = ch->next) {
-                if (ch->is_svg_ns && strcmp(ch->local_name, "stop") == 0) {
-                    has_stop = true;
-                    sulfur_svg_computed_style st = {0};
-                    if (sulfur_svg_resolve_node_style(svg, ch, NULL, NULL, &st) ==
-                        SULFUR_STATUS_SUCCESS) {
-                        float a = st.stop_color_rgba[3] * st.stop_opacity;
-                        if (a > max_a) {
-                            max_a = a;
-                        }
-                        sulfur_svg_style_free(&st);
-                    }
-                }
+    if (strcmp(server->local_name, "linearGradient") != 0 &&
+        strcmp(server->local_name, "radialGradient") != 0) {
+        return SULFUR_STATUS_UNSUPPORTED;
+    }
+
+    sulfur_svg_gradient gradient;
+    sulfur_status st = svg_build_gradient_desc(svg, server, node, style, vw, vh, &gradient);
+    if (st != SULFUR_STATUS_SUCCESS || gradient.stop_count == 0U) {
+        return st;
+    }
+    *alpha = gradient.stops[0].rgba[3];
+    if (gradient.stop_count == 1U) {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    sulfur_mat3d inverse;
+    st = sulfur_mat3d_inverse(sulfur_mat3d_mul(transform, gradient.gradient_to_geometry), &inverse);
+    if (st != SULFUR_STATUS_SUCCESS) {
+        return st;
+    }
+    sulfur_vec2d p = sulfur_transform_2d_point_f64(inverse, point);
+    sulfur_vec2d offset = {p.x - gradient.p0[0], p.y - gradient.p0[1]};
+    sulfur_vec2d direction = {gradient.p1[0] - gradient.p0[0],
+                              gradient.p1[1] - gradient.p0[1]};
+    double length_squared = sulfur_vec2d_dot(direction, direction);
+    double t;
+    if (!gradient.radial) {
+        t = length_squared > 1e-12 ? sulfur_vec2d_dot(offset, direction) / length_squared : 1.0;
+    } else {
+        double radius0 = gradient.r0;
+        double delta = (double)gradient.r1 - radius0;
+        double a = length_squared - delta * delta;
+        double b = sulfur_vec2d_dot(offset, direction) + radius0 * delta;
+        double c = sulfur_vec2d_dot(offset, offset) - radius0 * radius0;
+        *alpha = 0.0f;
+        if (fabs(a) < 1e-7) {
+            if (fabs(b) < 1e-7) {
+                return SULFUR_STATUS_SUCCESS;
             }
-            if (has_stop) {
-                return max_a;
+            t = c / (2.0 * b);
+        } else {
+            double discriminant = b * b - a * c;
+            if (discriminant < 0.0) {
+                return SULFUR_STATUS_SUCCESS;
             }
-            const char *href = sulfur_svg_node_href(stops_src);
-            stops_src = (href != NULL && href[0] == '#')
-                            ? svg_xml_find_id(svg, href + 1)
-                            : NULL;
+            double root = sqrt(discriminant);
+            double first = (b + root) / a;
+            double second = (b - root) / a;
+            t = fmax(first, second);
+            if (radius0 + t * delta < 0.0) {
+                t = fmin(first, second);
+            }
         }
-        return 0.0f;
+        if (radius0 + t * delta < 0.0) {
+            return SULFUR_STATUS_SUCCESS;
+        }
+        *alpha = gradient.stops[0].rgba[3];
     }
-    return 1.0f;
+    if (gradient.spread == SULFUR_SVG_SPREAD_REPEAT) {
+        t -= floor(t);
+    } else if (gradient.spread == SULFUR_SVG_SPREAD_REFLECT) {
+        t -= 2.0 * floor(t * 0.5);
+        t = t > 1.0 ? 2.0 - t : t;
+    } else {
+        t = sulfur_math_clamp_f64(t, 0.0, 1.0);
+    }
+
+    double previous_offset = gradient.stops[0].offset;
+    for (size_t i = 1U; t >= previous_offset && i < gradient.stop_count; ++i) {
+        const sulfur_svg_gradient_stop *stop = &gradient.stops[i];
+        if (t < stop->offset) {
+            double span = stop->offset - previous_offset;
+            double fraction = span > 1e-7 ? (t - previous_offset) / span : 1.0;
+            *alpha = (float)(*alpha + (stop->rgba[3] - *alpha) * fraction);
+            break;
+        }
+        previous_offset = stop->offset;
+        *alpha = stop->rgba[3];
+    }
+    return SULFUR_STATUS_SUCCESS;
 }
 
 static sulfur_status svg_point_in_clip_path(
@@ -5047,8 +5349,13 @@ static sulfur_status svg_hit_eval(
     st = sulfur_svg_path_flatten(&path, m, 0.25, &flat, &flat_n);
     if (st == SULFUR_STATUS_SUCCESS && flat_n > 0U) {
         double shape_a = 0.0;
-        float fill_pa = svg_resolve_paint_alpha(svg, style.fill) * style.fill_opacity;
-        if (fill_pa > 0.0f && strcmp(tag, "line") != 0) {
+        float fill_pa = 0.0f;
+        if (style.fill_opacity > 0.0f && strcmp(tag, "line") != 0) {
+            st = svg_resolve_paint_alpha(svg, node, &style, style.fill, m, vw, vh,
+                                         screen_pt, &fill_pa);
+            fill_pa *= style.fill_opacity;
+        }
+        if (st == SULFUR_STATUS_SUCCESS && fill_pa > 0.0f) {
             sulfur_contour_f64 *screen_c = calloc(flat_n, sizeof(*screen_c));
             if (screen_c == NULL) {
                 st = SULFUR_STATUS_ALLOCATION_FAILED;
@@ -5077,7 +5384,12 @@ static sulfur_status svg_hit_eval(
 
         double diag = sulfur_svg_viewport_diag(vw, vh);
         double sw = sulfur_svg_resolve_length(style.stroke_width, dpi, style.font_size, diag);
-        float stroke_pa = svg_resolve_paint_alpha(svg, style.stroke) * style.stroke_opacity;
+        float stroke_pa = 0.0f;
+        if (st == SULFUR_STATUS_SUCCESS && style.stroke_opacity > 0.0f && sw > 0.0) {
+            st = svg_resolve_paint_alpha(svg, node, &style, style.stroke, m, vw, vh,
+                                         screen_pt, &stroke_pa);
+            stroke_pa *= style.stroke_opacity;
+        }
         if (st == SULFUR_STATUS_SUCCESS && stroke_pa > 0.0f && sw > 0.0) {
             if (style.non_scaling_stroke) {
                 for (size_t c = 0U; c < flat_n; ++c) {
@@ -5342,4 +5654,9 @@ const char *sulfur_svg_node_href(const sulfur_svg_node *node)
 const sulfur_svg_config *sulfur_svg_get_config(const sulfur_svg *svg)
 {
     return svg == NULL ? NULL : &svg->config;
+}
+
+size_t sulfur_svg_retained_xml_bytes(const sulfur_svg *svg)
+{
+    return svg->base_retained_bytes;
 }

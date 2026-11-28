@@ -45,7 +45,7 @@ cc_binary(
     name = "sliders",
     srcs = ["sliders.c"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
-    deps = ["//:sulfur_ui"],
+    deps = ["//:sulfur_ui", "//:sulfur_window"],
     visibility = ["//examples:__pkg__"],
 )
 

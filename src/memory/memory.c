@@ -1,7 +1,31 @@
 #include "memory_internal.h"
 
 #include <limits.h>
+#include <stdlib.h>
 #include <string.h>
+
+bool sulfur_memory_budget_acquire(struct sulfur_memory_budget *budget, uint64_t bytes)
+{
+    if (budget == NULL) {
+        return true;
+    }
+    if (bytes > budget->limit - budget->used || budget->references == SIZE_MAX) {
+        return false;
+    }
+    budget->used += bytes;
+    ++budget->references;
+    return true;
+}
+
+void sulfur_memory_budget_release(struct sulfur_memory_budget *budget, uint64_t bytes)
+{
+    if (budget != NULL) {
+        budget->used -= bytes;
+        if (--budget->references == 0U) {
+            free(budget);
+        }
+    }
+}
 
 bool sulfur_buffer_range_valid(uint64_t buffer_size, uint64_t offset, uint64_t size)
 {

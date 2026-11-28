@@ -4,6 +4,7 @@
 #include <sulfur/window.h>
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
@@ -14,7 +15,7 @@ static bool unavailable(sulfur_status status)
            status == SULFUR_STATUS_UNSUPPORTED_VULKAN_VERSION;
 }
 
-static int run_window_example(const char *icon_markup)
+static int run_window_example(const char *icon_markup, uint32_t max_frames)
 {
     sulfur_svg *icon = NULL;
     sulfur_svg *artwork = NULL;
@@ -27,6 +28,7 @@ static int run_window_example(const char *icon_markup)
     sulfur_graphics_texture *artwork_texture = NULL;
     uint32_t artwork_width = 0U;
     uint32_t artwork_height = 0U;
+    uint32_t presented = 0U;
     sulfur_status status = sulfur_svg_load_string(icon_markup, &icon);
     if (status == SULFUR_STATUS_SUCCESS) {
         status = sulfur_svg_load_file("examples/format/sample.svg", &artwork);
@@ -165,10 +167,16 @@ static int run_window_example(const char *icon_markup)
             if (status == SULFUR_STATUS_SUCCESS) {
                 status = end;
             }
+            if (status == SULFUR_STATUS_SUCCESS && ++presented == max_frames) {
+                break;
+            }
         }
         (void)nanosleep(&delay, NULL);
     }
 cleanup:
+    if (presented > 0U) {
+        printf("Presented %u SVG frames\n", presented);
+    }
     sulfur_window_destroy(window);
     if (quad != NULL) {
         sulfur_status end = sulfur_graphics_geometry_destroy(quad);
@@ -204,11 +212,22 @@ int main(int argc, char **argv)
         "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'>"
         "<circle id='icon' class='theme' cx='32' cy='32' r='27' "
         "fill='#ffb540' stroke='#ffffff' stroke-width='3'/></svg>";
-    if (argc == 2 && strcmp(argv[1], "--window") == 0) {
-        return run_window_example(icon_markup);
+    if (argc >= 2 && strcmp(argv[1], "--window") == 0) {
+        uint32_t frames = 0U;
+        if (argc == 4 && strcmp(argv[2], "--frames") == 0) {
+            char *end = NULL;
+            unsigned long count = strtoul(argv[3], &end, 10);
+            if (argv[3][0] >= '0' && argv[3][0] <= '9' && *end == '\0' &&
+                count > 0UL && count < UINT32_MAX) {
+                frames = (uint32_t)count;
+            }
+        }
+        if (argc == 2 || frames != 0U) {
+            return run_window_example(icon_markup, frames);
+        }
     }
     if (argc != 1) {
-        fputs("Usage: svg [--window]\n", stderr);
+        fputs("Usage: svg [--window [--frames N]]\n", stderr);
         return 1;
     }
     sulfur_svg *icon = NULL;

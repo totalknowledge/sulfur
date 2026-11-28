@@ -51,6 +51,7 @@ int main(void)
     sulfur_ui_context *ui = NULL;
     sulfur_ui_button *button = NULL;
     sulfur_ui_checkbox *checkbox = NULL;
+    sulfur_svg *hit_svg = NULL;
     sulfur_status status = sulfur_graphics_context_create(&graphics);
     if (status == SULFUR_STATUS_SUCCESS) {
         status = sulfur_graphics_offscreen_target_create(graphics, 160U, 100U,
@@ -139,6 +140,41 @@ int main(void)
         status = SULFUR_STATUS_INITIALIZATION_FAILED;
     }
     if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_svg_load_string(
+            "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 80 40'>"
+            "<defs><mask id='m' mask-type='alpha'><rect width='40' height='40'/></mask></defs>"
+            "<rect id='hit' width='80' height='40' mask='url(#m)'/></svg>", &hit_svg);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_ui_control_set_hit_svg(sulfur_ui_button_control(button), hit_svg, "hit", 127U);
+    }
+    sulfur_ui_control *hit = NULL;
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_ui_hit_test(ui, 40.0, 40.0, &hit);
+        if (status == SULFUR_STATUS_SUCCESS && hit != sulfur_ui_button_control(button)) {
+            status = SULFUR_STATUS_INITIALIZATION_FAILED;
+        }
+    }
+    sulfur_image *cached_hit = button == NULL ? NULL : button->control.hit_mask;
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_ui_hit_test(ui, 80.0, 40.0, &hit);
+        if (status == SULFUR_STATUS_SUCCESS &&
+            (hit != NULL || cached_hit == NULL || cached_hit != button->control.hit_mask ||
+             button->control.hit_mask_width != 160U)) {
+            status = SULFUR_STATUS_INITIALIZATION_FAILED;
+        }
+    }
+    const char css[] = "#hit { mask: none; }";
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_svg_set_stylesheet(hit_svg, css, sizeof(css) - 1U);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_ui_hit_test(ui, 80.0, 40.0, &hit);
+        if (status == SULFUR_STATUS_SUCCESS && hit != sulfur_ui_button_control(button)) {
+            status = SULFUR_STATUS_INITIALIZATION_FAILED;
+        }
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
         status = sulfur_ui_focus_control(ui, sulfur_ui_button_control(button), true);
     }
     if (status == SULFUR_STATUS_SUCCESS) status = frame(ui, target, 2.0);
@@ -159,6 +195,7 @@ int main(void)
     }
     if (status == SULFUR_STATUS_SUCCESS) status = frame(ui, target, 2.0);
     sulfur_ui_context_destroy(ui);
+    sulfur_svg_destroy(hit_svg);
     sulfur_event_context_destroy(events);
     sulfur_graphics_target_destroy(target);
     if (graphics != NULL) {

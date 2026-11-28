@@ -109,9 +109,9 @@ sulfur_status sulfur_graphics_get_retention_preference(
     return SULFUR_STATUS_SUCCESS;
 }
 
-sulfur_status sulfur_graphics_geometry_create(sulfur_graphics_context *context,
-                                              const sulfur_graphics_geometry_desc *desc,
-                                              sulfur_graphics_geometry **geometry)
+sulfur_status sulfur_graphics_geometry_create_budgeted(sulfur_graphics_context *context,
+    const sulfur_graphics_geometry_desc *desc, struct sulfur_memory_budget *budget,
+    sulfur_graphics_geometry **geometry)
 {
     if (context == NULL || desc == NULL || geometry == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
@@ -190,7 +190,8 @@ sulfur_status sulfur_graphics_geometry_create(sulfur_graphics_context *context,
         .preferred = {.host_coherent = true},
     };
     if (status == SULFUR_STATUS_SUCCESS) {
-        status = sulfur_buffer_create(context->device, &vertex_desc, &created->vertices);
+        status = sulfur_buffer_create_budgeted(context->device, &vertex_desc, budget,
+                                                &created->vertices);
     }
     if (status == SULFUR_STATUS_SUCCESS) {
         status = sulfur_buffer_write(created->vertices, 0U, vertices, vertex_desc.size);
@@ -204,7 +205,8 @@ sulfur_status sulfur_graphics_geometry_create(sulfur_graphics_context *context,
             .required = {.host_visible = true},
             .preferred = {.host_coherent = true},
         };
-        status = sulfur_buffer_create(context->device, &index_desc, &created->indices);
+        status = sulfur_buffer_create_budgeted(context->device, &index_desc, budget,
+                                                &created->indices);
         if (status == SULFUR_STATUS_SUCCESS) {
             status = sulfur_buffer_write(created->indices, 0U, desc->indices,
                                          index_desc.size);
@@ -219,6 +221,13 @@ sulfur_status sulfur_graphics_geometry_create(sulfur_graphics_context *context,
     ++context->geometry_count;
     *geometry = created;
     return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_graphics_geometry_create(sulfur_graphics_context *context,
+                                              const sulfur_graphics_geometry_desc *desc,
+                                              sulfur_graphics_geometry **geometry)
+{
+    return sulfur_graphics_geometry_create_budgeted(context, desc, NULL, geometry);
 }
 
 sulfur_status sulfur_graphics_geometry_destroy(sulfur_graphics_geometry *geometry)
@@ -1655,6 +1664,7 @@ static void graphics_texture_cleanup(sulfur_graphics_texture *texture)
     if (texture->memory != VK_NULL_HANDLE) {
         vkFreeMemory(device, texture->memory, NULL);
     }
+    sulfur_memory_budget_release(texture->budget, texture->allocated_size);
     free(texture);
 }
 
@@ -1722,7 +1732,8 @@ sulfur_status sulfur_graphics_texture_update(sulfur_graphics_texture *texture,
         }
         upload_bytes = converted;
     }
-    status = sulfur_buffer_create(sulfur, &staging_desc, &staging);
+    status = sulfur_buffer_create_budgeted(sulfur, &staging_desc, texture->budget,
+                                           &staging);
     if (status == SULFUR_STATUS_SUCCESS) {
         status = sulfur_buffer_write(staging, 0U, upload_bytes, staging_desc.size);
     }
@@ -1809,10 +1820,9 @@ sulfur_status sulfur_graphics_texture_update(sulfur_graphics_texture *texture,
     return status;
 }
 
-sulfur_status sulfur_graphics_texture_create(sulfur_graphics_context *context,
-                                             uint32_t width, uint32_t height,
-                                             const uint8_t *rgba,
-                                             sulfur_graphics_texture **texture)
+sulfur_status sulfur_graphics_texture_create_budgeted(sulfur_graphics_context *context,
+    uint32_t width, uint32_t height, const uint8_t *rgba, bool premultiplied,
+    struct sulfur_memory_budget *budget, sulfur_graphics_texture **texture)
 {
     if (context == NULL || texture == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
@@ -1853,6 +1863,7 @@ sulfur_status sulfur_graphics_texture_create(sulfur_graphics_context *context,
     created->context = context;
     created->width = width;
     created->height = height;
+    created->premultiplied = premultiplied;
     const VkImageCreateInfo image_info = {
         .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
         .imageType = VK_IMAGE_TYPE_2D,
@@ -1890,6 +1901,12 @@ sulfur_status sulfur_graphics_texture_create(sulfur_graphics_context *context,
             .allocationSize = requirements.size,
             .memoryTypeIndex = memory_type,
         };
+        if (!sulfur_memory_budget_acquire(budget, requirements.size)) {
+            graphics_texture_cleanup(created);
+            return SULFUR_STATUS_INVALID_RANGE;
+        }
+        created->budget = budget;
+        created->allocated_size = requirements.size;
         result = vkAllocateMemory(device, &allocation, NULL, &created->memory);
     }
     if (result == VK_SUCCESS) {
@@ -1998,6 +2015,15 @@ sulfur_status sulfur_graphics_texture_create(sulfur_graphics_context *context,
     ++context->texture_count;
     *texture = created;
     return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_graphics_texture_create(sulfur_graphics_context *context,
+                                             uint32_t width, uint32_t height,
+                                             const uint8_t *rgba,
+                                             sulfur_graphics_texture **texture)
+{
+    return sulfur_graphics_texture_create_budgeted(context, width, height, rgba, false, NULL,
+                                                    texture);
 }
 
 sulfur_status sulfur_graphics_texture_destroy(sulfur_graphics_texture *texture)
@@ -2116,7 +2142,15 @@ static sulfur_status graphics_make_depth(sulfur_graphics_target *target,
         .allocationSize = requirements.size,
         .memoryTypeIndex = memory_type,
     };
+    if (target->budget != NULL && !sulfur_memory_budget_acquire(target->budget, requirements.size)) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
     result = vkAllocateMemory(device, &allocation, NULL, &target->depth_memory);
+    if (result == VK_SUCCESS) {
+        target->depth_allocated_size = requirements.size;
+    } else {
+        sulfur_memory_budget_release(target->budget, requirements.size);
+    }
     if (result == VK_SUCCESS) {
         result = vkBindImageMemory(device, target->depth_image, target->depth_memory, 0U);
     }
@@ -2161,6 +2195,8 @@ static void graphics_destroy_swapchain(sulfur_graphics_target *target)
     if (target->depth_memory != VK_NULL_HANDLE) {
         vkFreeMemory(device, target->depth_memory, NULL);
         target->depth_memory = VK_NULL_HANDLE;
+        sulfur_memory_budget_release(target->budget, target->depth_allocated_size);
+        target->depth_allocated_size = 0U;
     }
     target->depth_format = VK_FORMAT_UNDEFINED;
     if (target->rendered != NULL) {
@@ -3133,10 +3169,13 @@ static sulfur_status graphics_make_offscreen_resources(sulfur_graphics_target *t
             .allocationSize = requirements.size,
             .memoryTypeIndex = memory_type,
         };
-        result = vkAllocateMemory(device, &allocation, NULL, &tex->memory);
-        if (result == VK_SUCCESS) {
-            tex->allocated_size = requirements.size;
+        if (!sulfur_memory_budget_acquire(target->budget, requirements.size)) {
+            graphics_texture_cleanup(tex);
+            return SULFUR_STATUS_INVALID_RANGE;
         }
+        tex->budget = target->budget;
+        tex->allocated_size = requirements.size;
+        result = vkAllocateMemory(device, &allocation, NULL, &tex->memory);
     }
     if (result == VK_SUCCESS) {
         result = vkBindImageMemory(device, tex->image, tex->memory, 0U);
@@ -3403,9 +3442,9 @@ static sulfur_status graphics_make_offscreen_resources(sulfur_graphics_target *t
     return SULFUR_STATUS_SUCCESS;
 }
 
-sulfur_status sulfur_graphics_offscreen_target_create(sulfur_graphics_context *context,
-                                                      uint32_t width, uint32_t height,
-                                                      sulfur_graphics_target **target)
+sulfur_status sulfur_graphics_offscreen_target_create_budgeted(
+    sulfur_graphics_context *context, uint32_t width, uint32_t height,
+    struct sulfur_memory_budget *budget, sulfur_graphics_target **target)
 {
     if (context == NULL || target == NULL || width == 0U || height == 0U ||
         width > INT32_MAX || height > INT32_MAX || context->target_count == UINT32_MAX) {
@@ -3441,6 +3480,11 @@ sulfur_status sulfur_graphics_offscreen_target_create(sulfur_graphics_context *c
     }
     created->context = context;
     created->offscreen = true;
+    if (!sulfur_memory_budget_acquire(budget, 0U)) {
+        free(created);
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    created->budget = budget;
     const VkDescriptorSetLayoutBinding bindings[3] = {
         {.binding = 0U, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
          .descriptorCount = 1U, .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT},
@@ -3517,6 +3561,14 @@ sulfur_status sulfur_graphics_offscreen_target_create(sulfur_graphics_context *c
     ++context->target_count;
     *target = created;
     return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_graphics_offscreen_target_create(sulfur_graphics_context *context,
+                                                      uint32_t width, uint32_t height,
+                                                      sulfur_graphics_target **target)
+{
+    return sulfur_graphics_offscreen_target_create_budgeted(context, width, height, NULL,
+                                                             target);
 }
 
 sulfur_status sulfur_graphics_target_get_texture(sulfur_graphics_target *target,
@@ -3678,53 +3730,28 @@ static sulfur_status graphics_convert_target_to_straight(
 {
     *converted = NULL;
     sulfur_graphics_target *temp = NULL;
-    sulfur_graphics_geometry *quad = NULL;
-    const float positions[] = {0.0f, 0.0f, (float)width, 0.0f,
-                               (float)width, (float)height, 0.0f, (float)height};
-    const float texcoords[] = {0.0f, 0.0f, 1.0f, 0.0f, 1.0f, 1.0f, 0.0f, 1.0f};
-    const uint32_t indices[] = {0U, 1U, 2U, 0U, 2U, 3U};
-    const sulfur_graphics_geometry_desc desc = {
-        .positions = positions, .position_components = 2U,
-        .vertex_count = 4U, .texcoords = texcoords,
-        .indices = indices, .index_count = 6U,
-        .topology = SULFUR_GRAPHICS_TRIANGLES,
-    };
     sulfur_status status = sulfur_graphics_offscreen_target_create(
         source->context, width, height, &temp);
     if (status == SULFUR_STATUS_SUCCESS) {
         temp->offscreen_texture->premultiplied = false;
-        status = sulfur_graphics_geometry_create(source->context, &desc, &quad);
-    }
-    bool active = false;
-    if (status == SULFUR_STATUS_SUCCESS) {
         status = sulfur_graphics_begin(temp, width, height, 1U);
-        active = status == SULFUR_STATUS_SUCCESS;
     }
     if (status == SULFUR_STATUS_SUCCESS) {
-        status = sulfur_graphics_clear(temp, (sulfur_graphics_color){0.0f, 0.0f, 0.0f, 0.0f});
-    }
-    if (status == SULFUR_STATUS_SUCCESS) {
-        status = sulfur_graphics_set_orthographic(temp, 0.0f, (float)width, 0.0f, (float)height);
-    }
-    if (status == SULFUR_STATUS_SUCCESS) {
-        sulfur_graphics_image_region sub = {0U, 0U, width, height};
-        status = sulfur_graphics_draw_textured(temp, quad,
-            source->offscreen_texture, &sub, SULFUR_GRAPHICS_FILTER_NEAREST,
-            (sulfur_graphics_color){1.0f, 1.0f, 1.0f, 1.0f});
+        status = sulfur_graphics_draw_masked(temp, 0.0f, 0.0f, (float)width, (float)height,
+            source->offscreen_texture, SULFUR_GRAPHICS_FILTER_NEAREST,
+            NULL, SULFUR_GRAPHICS_FILTER_NEAREST, SULFUR_GRAPHICS_MASK_ALPHA, 1.0f);
         if (status == SULFUR_STATUS_SUCCESS) {
-            temp->draws[temp->draw_count - 1U].alpha_mode = 2U;
+            struct sulfur_graphics_draw *draw = &temp->draws[temp->draw_count - 1U];
+            draw->composite_mode = 4U;
+            draw->composite_replace = true;
         }
-    }
-    if (active) {
         sulfur_status end = sulfur_graphics_end(temp);
-        if (status == SULFUR_STATUS_SUCCESS) status = end;
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = end;
+        }
     }
     if (status == SULFUR_STATUS_SUCCESS) {
         status = sulfur_graphics_target_wait(temp);
-    }
-    if (quad != NULL) {
-        sulfur_status end = sulfur_graphics_geometry_destroy(quad);
-        if (status == SULFUR_STATUS_SUCCESS) status = end;
     }
     if (status != SULFUR_STATUS_SUCCESS) {
         sulfur_graphics_target_destroy(temp);
@@ -3891,52 +3918,34 @@ sulfur_status sulfur_graphics_target_resize(sulfur_graphics_target *target,
     return graphics_make_offscreen_resources(target, width, height);
 }
 
+static void graphics_reclaim_textures(sulfur_graphics_texture **head,
+                                      sulfur_graphics_texture *stop)
+{
+    while (*head != stop) {
+        sulfur_graphics_texture *texture = *head;
+        *head = texture->deferred_next;
+        --texture->context->texture_count;
+        graphics_texture_cleanup(texture);
+    }
+}
+
 static void graphics_reclaim_in_flight(sulfur_graphics_target *target)
 {
-    for (size_t i = 0U; i < target->in_flight_texture_count; ++i) {
-        if (target->in_flight_textures[i] != NULL) {
-            (void)sulfur_graphics_texture_destroy(target->in_flight_textures[i]);
-            target->in_flight_textures[i] = NULL;
-        }
-    }
-    target->in_flight_texture_count = 0U;
+    graphics_reclaim_textures(&target->in_flight_textures, NULL);
 }
 
 void sulfur_graphics_target_reclaim_deferred(
-    sulfur_graphics_target *target, size_t from_index)
+    sulfur_graphics_target *target, sulfur_graphics_texture *stop)
 {
-    if (target == NULL || from_index >= target->deferred_texture_count) {
-        return;
-    }
-    for (size_t i = from_index; i < target->deferred_texture_count; ++i) {
-        if (target->deferred_textures[i] != NULL) {
-            (void)sulfur_graphics_texture_destroy(target->deferred_textures[i]);
-            target->deferred_textures[i] = NULL;
-        }
-    }
-    target->deferred_texture_count = from_index;
+    graphics_reclaim_textures(&target->deferred_textures, stop);
 }
 
-sulfur_status sulfur_graphics_target_defer_texture_destroy(
+void sulfur_graphics_target_defer_texture_destroy(
     sulfur_graphics_target *target, sulfur_graphics_texture *texture)
 {
-    if (target == NULL || texture == NULL) {
-        return SULFUR_STATUS_INVALID_ARGUMENT;
-    }
-    if (target->deferred_texture_count == target->deferred_texture_capacity) {
-        size_t ncap = target->deferred_texture_capacity == 0U
-                          ? 16U
-                          : target->deferred_texture_capacity * 2U;
-        sulfur_graphics_texture **grown = realloc(
-            target->deferred_textures, ncap * sizeof(*grown));
-        if (grown == NULL) {
-            return SULFUR_STATUS_ALLOCATION_FAILED;
-        }
-        target->deferred_textures = grown;
-        target->deferred_texture_capacity = ncap;
-    }
-    target->deferred_textures[target->deferred_texture_count++] = texture;
-    return SULFUR_STATUS_SUCCESS;
+    texture->frame_owned = true;
+    texture->deferred_next = target->deferred_textures;
+    target->deferred_textures = texture;
 }
 
 static void graphics_release_draws(sulfur_graphics_target *target)
@@ -3962,12 +3971,12 @@ void sulfur_graphics_target_destroy(sulfur_graphics_target *target)
     }
     sulfur_graphics_context *context = target->context;
     VkDevice device = context->device->logical;
-    (void)vkQueueWaitIdle(context->device->queue);
+    if (!target->offscreen || target->offscreen_texture != NULL) {
+        (void)vkQueueWaitIdle(context->device->queue);
+    }
     graphics_release_draws(target);
-    sulfur_graphics_target_reclaim_deferred(target, 0U);
+    sulfur_graphics_target_reclaim_deferred(target, NULL);
     graphics_reclaim_in_flight(target);
-    free(target->deferred_textures);
-    free(target->in_flight_textures);
     graphics_destroy_swapchain(target);
     if (target->offscreen_texture != NULL) {
         graphics_texture_cleanup(target->offscreen_texture);
@@ -4007,6 +4016,7 @@ void sulfur_graphics_target_destroy(sulfur_graphics_target *target)
     if (target->registered) {
         --context->target_count;
     }
+    sulfur_memory_budget_release(target->budget, 0U);
     free(target);
 }
 
@@ -4088,7 +4098,7 @@ sulfur_status sulfur_graphics_watch_draw_textures(sulfur_graphics_target *target
         };
         for (size_t t = 0U; t < 2U; ++t) {
             sulfur_graphics_texture *texture = textures[t];
-            if (texture == NULL) {
+            if (texture == NULL || texture->frame_owned) {
                 continue;
             }
             bool found = false;
@@ -4154,6 +4164,13 @@ sulfur_status sulfur_graphics_pane_cache_capture(sulfur_graphics_target *target,
     *cache = NULL;
     const struct sulfur_graphics_pane_segment *segment =
         &target->pane_segments[target->pane_segment_count - 1U];
+    for (size_t i = segment->draw_start; i < segment->draw_end; ++i) {
+        const struct sulfur_graphics_draw *draw = &target->draws[i];
+        if ((draw->texture != NULL && draw->texture->frame_owned) ||
+            (draw->texture2 != NULL && draw->texture2->frame_owned)) {
+            return SULFUR_STATUS_SUCCESS;
+        }
+    }
     struct sulfur_graphics_pane_cache *created = calloc(1U, sizeof(*created));
     if (created == NULL) {
         return SULFUR_STATUS_ALLOCATION_FAILED;
@@ -4220,6 +4237,9 @@ sulfur_status sulfur_graphics_pane_cache_capture(sulfur_graphics_target *target,
                 created->aux[i].v[1] -= (float)segment->aux_start;
             } else if (created->aux_tags[i] == SULFUR_AUX_TAG_CLIP_SHAPE) {
                 created->aux[i].v[0] -= (float)segment->edge_start;
+                if (created->aux[i].v[3] > 0.5f) {
+                    created->aux[i].v[3] -= (float)segment->aux_start;
+                }
             }
         }
     }
@@ -4285,6 +4305,7 @@ sulfur_status sulfur_graphics_pane_cache_replay(sulfur_graphics_target *target,
         if (status == SULFUR_STATUS_SUCCESS && target->aux_capacity != old_cap) {
             uint8_t *grown_tags = realloc(target->aux_tags, target->aux_capacity);
             if (grown_tags == NULL) {
+                target->aux_capacity = old_cap;
                 return SULFUR_STATUS_ALLOCATION_FAILED;
             }
             target->aux_tags = grown_tags;
@@ -4349,6 +4370,9 @@ sulfur_status sulfur_graphics_pane_cache_replay(sulfur_graphics_target *target,
             av->v[3] += shift_y;
         } else if (tag == SULFUR_AUX_TAG_CLIP_SHAPE) {
             av->v[0] += (float)edge_start;
+            if (av->v[3] > 0.5f) {
+                av->v[3] += (float)aux_start;
+            }
         } else if (tag == SULFUR_AUX_TAG_PATTERN_ROW) {
             av->v[2] -= av->v[0] * shift_x + av->v[1] * shift_y;
         }
@@ -4987,6 +5011,7 @@ static sulfur_status graphics_add_aux(sulfur_graphics_target *target,
     if (target->aux_capacity != old_cap) {
         uint8_t *grown = realloc(target->aux_tags, target->aux_capacity);
         if (grown == NULL) {
+            target->aux_capacity = old_cap;
             return SULFUR_STATUS_ALLOCATION_FAILED;
         }
         target->aux_tags = grown;
@@ -5458,11 +5483,12 @@ sulfur_status sulfur_graphics_stroke_path_gradient(
         (sulfur_graphics_color){1.0f, 1.0f, 1.0f, 1.0f}, gradient);
 }
 
-sulfur_status sulfur_graphics_push_clip_union(
+sulfur_status sulfur_graphics_push_clip_union_with_shape_clips(
     sulfur_graphics_target *target,
     const sulfur_graphics_path_contour *const *shape_contours,
     const size_t *shape_contour_counts,
-    const sulfur_graphics_fill_rule *shape_rules, size_t shape_count)
+    const sulfur_graphics_fill_rule *shape_rules, const uint32_t *shape_clips,
+    size_t shape_count)
 {
     if (target == NULL || !target->frame_active ||
         (shape_count > 0U &&
@@ -5566,7 +5592,7 @@ sulfur_status sulfur_graphics_push_clip_union(
             st = graphics_add_aux(target, (struct sulfur_graphics_aux_vec4){{
                 (float)starts[s], (float)counts[s],
                 shape_rules[s] == SULFUR_GRAPHICS_FILL_EVEN_ODD ? 1.0f : 0.0f,
-                0.0f}}, SULFUR_AUX_TAG_CLIP_SHAPE);
+                shape_clips != NULL ? (float)shape_clips[s] : 0.0f}}, SULFUR_AUX_TAG_CLIP_SHAPE);
         }
         if (st == SULFUR_STATUS_SUCCESS) {
             target->clip_path_stack[target->clip_path_depth++] = target->clip_path_head;
@@ -5581,6 +5607,15 @@ sulfur_status sulfur_graphics_push_clip_union(
         target->aux_count = aux_save;
     }
     return st;
+}
+
+sulfur_status sulfur_graphics_push_clip_union(
+    sulfur_graphics_target *target, const sulfur_graphics_path_contour *const *shape_contours,
+    const size_t *shape_contour_counts, const sulfur_graphics_fill_rule *shape_rules,
+    size_t shape_count)
+{
+    return sulfur_graphics_push_clip_union_with_shape_clips(
+        target, shape_contours, shape_contour_counts, shape_rules, NULL, shape_count);
 }
 
 sulfur_status sulfur_graphics_push_clip_path(
@@ -5801,6 +5836,50 @@ sulfur_status sulfur_graphics_apply_filter(
         (desc->param_count > 0U && desc->params == NULL)) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
+    static const size_t minimum_params[] = {
+        [SULFUR_GRAPHICS_FILTER_COLOR_MATRIX] = 20U,
+        [SULFUR_GRAPHICS_FILTER_COMPONENT_TRANSFER] = 1024U,
+        [SULFUR_GRAPHICS_FILTER_COMPOSITE] = 1U,
+        [SULFUR_GRAPHICS_FILTER_CONVOLVE_MATRIX] = 8U,
+        [SULFUR_GRAPHICS_FILTER_LIGHTING] = 16U,
+    };
+    size_t required = minimum_params[desc->op];
+    for (size_t i = 0U; i < 4U; ++i) {
+        if (!isfinite(desc->subregion[i]) || !isfinite(desc->scalar_params[i])) {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+    }
+    if (desc->param_count < required || desc->param_count > 1032U) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    for (size_t i = 0U; i < desc->param_count; ++i) {
+        if (!isfinite(desc->params[i])) {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+    }
+    if (desc->op == SULFUR_GRAPHICS_FILTER_GAUSSIAN_BLUR_H ||
+        desc->op == SULFUR_GRAPHICS_FILTER_GAUSSIAN_BLUR_V) {
+        float radius = desc->scalar_params[0];
+        if (radius < 0.0f || radius > 256.0f || truncf(radius) != radius ||
+            desc->param_count < 2U * (size_t)radius + 1U) {
+            return SULFUR_STATUS_INVALID_RANGE;
+        }
+    } else if (desc->op == SULFUR_GRAPHICS_FILTER_CONVOLVE_MATRIX) {
+        float columns = desc->params[0];
+        float rows = desc->params[1];
+        if (columns < 1.0f || rows < 1.0f || columns > 32.0f || rows > 32.0f ||
+            truncf(columns) != columns || truncf(rows) != rows ||
+            desc->params[2] < 0.0f || desc->params[2] >= columns ||
+            desc->params[3] < 0.0f || desc->params[3] >= rows ||
+            desc->params[4] == 0.0f ||
+            desc->param_count < 8U + (size_t)columns * (size_t)rows) {
+            return SULFUR_STATUS_INVALID_RANGE;
+        }
+    } else if (desc->op == SULFUR_GRAPHICS_FILTER_MORPHOLOGY &&
+               (desc->scalar_params[0] < 0.0f || desc->scalar_params[0] > 64.0f ||
+                desc->scalar_params[1] < 0.0f || desc->scalar_params[1] > 64.0f)) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
     sulfur_status st = graphics_validate_composite_tex(target, desc->in1);
     sulfur_graphics_texture *tex2 = desc->in2 != NULL ? desc->in2 : desc->in1;
     if (st == SULFUR_STATUS_SUCCESS && desc->in2 != NULL) {
@@ -5883,7 +5962,8 @@ static sulfur_status graphics_buffer(sulfur_graphics_target *target, sulfur_buff
         .required = {.host_visible = true},
         .preferred = {.host_coherent = true},
     };
-    return sulfur_buffer_create(target->context->device, &desc, buffer);
+    return sulfur_buffer_create_budgeted(target->context->device, &desc, target->budget,
+                                          buffer);
 }
 
 static void graphics_record_primitives(sulfur_graphics_target *target,
@@ -5934,9 +6014,7 @@ static void graphics_record_geometry(sulfur_graphics_target *target,
         .color = {draw->color.red, draw->color.green,
                   draw->color.blue, draw->color.alpha},
         .srgb = srgb,
-        .premultiplied = draw->alpha_mode != 0U
-            ? draw->alpha_mode
-            : (draw->texture != NULL && draw->texture->premultiplied ? 1U : 0U),
+        .premultiplied = draw->texture != NULL && draw->texture->premultiplied ? 1U : 0U,
     };
     memcpy(push.clip, draw->clip, sizeof(push.clip));
     push.transform = sulfur_mat4f_transpose(draw->transform);
@@ -6087,7 +6165,7 @@ static int graphics_compare_panes(const void *left, const void *right)
     return 0;
 }
 
-static sulfur_status graphics_present_frame(sulfur_graphics_target *target)
+static sulfur_status graphics_present_frame(sulfur_graphics_target *target, bool *submitted)
 {
     if (target == NULL || !target->frame_active) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
@@ -6341,6 +6419,7 @@ static sulfur_status graphics_present_frame(sulfur_graphics_target *target)
             target->failure_status = sulfur_vk_status(result);
             return sulfur_vk_status(result);
         }
+        *submitted = true;
         while (target->offscreen_texture->watchers != NULL) {
             struct sulfur_graphics_texture_watcher *watcher =
                 target->offscreen_texture->watchers;
@@ -6364,6 +6443,7 @@ static sulfur_status graphics_present_frame(sulfur_graphics_target *target)
         target->failure_status = sulfur_vk_status(result);
         return sulfur_vk_status(result);
     }
+    *submitted = true;
     const VkPresentInfoKHR present = {
         .sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,
         .waitSemaphoreCount = 1U,
@@ -6388,23 +6468,15 @@ sulfur_status sulfur_graphics_present(sulfur_graphics_target *target)
     if (target == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    sulfur_status status = graphics_present_frame(target);
+    bool submitted = false;
+    sulfur_status status = graphics_present_frame(target, &submitted);
     if (!target->frame_active) {
         graphics_release_draws(target);
-        if (target->deferred_texture_count > 0U) {
-            if (status != SULFUR_STATUS_SUCCESS) {
-                sulfur_graphics_target_reclaim_deferred(target, 0U);
-            } else {
-                graphics_reclaim_in_flight(target);
-                sulfur_graphics_texture **tmp_arr = target->in_flight_textures;
-                size_t tmp_cap = target->in_flight_texture_capacity;
-                target->in_flight_textures = target->deferred_textures;
-                target->in_flight_texture_count = target->deferred_texture_count;
-                target->in_flight_texture_capacity = target->deferred_texture_capacity;
-                target->deferred_textures = tmp_arr;
-                target->deferred_texture_count = 0U;
-                target->deferred_texture_capacity = tmp_cap;
-            }
+        if (submitted) {
+            target->in_flight_textures = target->deferred_textures;
+            target->deferred_textures = NULL;
+        } else {
+            sulfur_graphics_target_reclaim_deferred(target, NULL);
         }
     }
     return status;

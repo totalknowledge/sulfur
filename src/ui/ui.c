@@ -785,6 +785,7 @@ sulfur_status sulfur_ui_render(sulfur_ui_context *context,
         !isfinite(scale) || scale <= 0.0) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
+    context->render_scale = scale;
     sulfur_mat4f previous = {0};
     sulfur_status status = sulfur_graphics_get_mapping(target, &previous);
     if (status != SULFUR_STATUS_SUCCESS) return status;
