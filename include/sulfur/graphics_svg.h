@@ -11,6 +11,9 @@ extern "C" {
 sulfur_status sulfur_graphics_draw_svg(sulfur_graphics_target *target,
     const sulfur_svg *svg, const sulfur_svg_raster_options *options,
     float x, float y, float width, float height);
+sulfur_status sulfur_graphics_draw_svg_with_font(sulfur_graphics_target *target,
+    const sulfur_svg *svg, const sulfur_svg_raster_options *options,
+    sulfur_graphics_font *font, float x, float y, float width, float height);
 sulfur_status sulfur_graphics_svg_rasterize(sulfur_graphics_context *context,
     const sulfur_svg *svg, const sulfur_svg_raster_options *options,
     sulfur_image **image);

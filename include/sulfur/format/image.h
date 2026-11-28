@@ -38,6 +38,14 @@ sulfur_status sulfur_image_get_info(const sulfur_image *image,
                                     sulfur_image_info *info);
 sulfur_status sulfur_image_get_pixels(const sulfur_image *image,
                                       const uint8_t **pixels);
+sulfur_status sulfur_image_decode_memory(const void *data, size_t byte_count,
+                                         uint32_t max_dimension,
+                                         uint64_t max_pixels,
+                                         sulfur_image **image);
+sulfur_status sulfur_image_decode_data_uri(const char *uri,
+                                           uint32_t max_dimension,
+                                           uint64_t max_pixels,
+                                           sulfur_image **image);
 void sulfur_image_destroy(sulfur_image *image);
 
 #ifdef __cplusplus

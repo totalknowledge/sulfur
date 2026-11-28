@@ -117,6 +117,8 @@ const char *sulfur_svg_node_attribute(const sulfur_svg_node *node,
                                       const char *name);
 const char *sulfur_svg_node_text(const sulfur_svg_node *node);
 const char *sulfur_svg_stylesheet(const sulfur_svg *svg);
+uint64_t sulfur_svg_revision(const sulfur_svg *svg);
+const char *sulfur_svg_last_diagnostic(const sulfur_svg *svg);
 
 #ifdef __cplusplus
 }

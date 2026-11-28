@@ -21,6 +21,10 @@ struct sulfur_graphics_edge {
     float y2;
 };
 
+struct sulfur_graphics_aux_vec4 {
+    float v[4];
+};
+
 struct sulfur_graphics_font {
     sulfur_graphics_context *context;
     unsigned char *data;
@@ -100,6 +104,7 @@ struct sulfur_graphics_texture {
     uint32_t height;
     uint32_t frame_references;
     bool initialized;
+    bool premultiplied;
     struct sulfur_graphics_texture_watcher *watchers;
     VkDeviceSize allocated_size;
 };
@@ -115,9 +120,12 @@ struct sulfur_graphics_texture_watcher {
 struct sulfur_graphics_pane_cache {
     struct sulfur_graphics_primitive *primitives;
     struct sulfur_graphics_edge *edges;
+    struct sulfur_graphics_aux_vec4 *aux;
+    uint8_t *aux_tags;
     struct sulfur_graphics_draw *draws;
     size_t primitive_count;
     size_t edge_count;
+    size_t aux_count;
     size_t draw_count;
     int32_t x;
     int32_t y;
@@ -133,13 +141,23 @@ struct sulfur_graphics_draw {
     sulfur_graphics_record_fn native_record;
     void *native_user;
     sulfur_graphics_texture *texture;
+    sulfur_graphics_texture *texture2;
     sulfur_graphics_image_region region;
     sulfur_graphics_filter filter;
+    sulfur_graphics_filter filter2;
     sulfur_graphics_color color;
     uint32_t primitive_end;
     float clip[4];
     sulfur_mat4f transform;
     uint32_t pipeline_state;
+    uint32_t alpha_mode;
+    uint32_t composite_mode;
+    uint32_t aux_offset;
+    uint32_t clip_head;
+    uint32_t composite_flags;
+    float composite_rect[4];
+    float composite_extra[4];
+    bool composite_replace;
 };
 
 struct sulfur_graphics_pane_segment {
@@ -151,6 +169,8 @@ struct sulfur_graphics_pane_segment {
     size_t primitive_end;
     size_t edge_start;
     size_t edge_end;
+    size_t aux_start;
+    size_t aux_end;
     size_t draw_start;
     size_t draw_end;
     size_t pane_index;
@@ -204,6 +224,9 @@ struct sulfur_graphics_target {
     VkImageView depth_view;
     VkFormat depth_format;
     VkPipelineLayout texture_pipeline_layout;
+    VkPipelineLayout composite_pipeline_layout;
+    VkPipeline composite_blend_pipeline;
+    VkPipeline composite_replace_pipeline;
     VkDescriptorSetLayout descriptor_layout;
     VkDescriptorPool descriptor_pool;
     VkDescriptorSet descriptor_set;
@@ -216,12 +239,26 @@ struct sulfur_graphics_target {
     VkFence acquire_fence;
     sulfur_buffer *primitives_buffer;
     sulfur_buffer *edges_buffer;
+    sulfur_buffer *aux_buffer;
     struct sulfur_graphics_primitive *primitives;
     size_t primitive_count;
     size_t primitive_capacity;
     struct sulfur_graphics_edge *edges;
     size_t edge_count;
     size_t edge_capacity;
+    struct sulfur_graphics_aux_vec4 *aux;
+    uint8_t *aux_tags;
+    size_t aux_count;
+    size_t aux_capacity;
+    uint32_t clip_path_head;
+    uint32_t clip_path_stack[32];
+    uint32_t clip_path_depth;
+    sulfur_graphics_texture **deferred_textures;
+    size_t deferred_texture_count;
+    size_t deferred_texture_capacity;
+    sulfur_graphics_texture **in_flight_textures;
+    size_t in_flight_texture_count;
+    size_t in_flight_texture_capacity;
     struct sulfur_graphics_draw *draws;
     size_t draw_count;
     size_t draw_capacity;
@@ -276,4 +313,8 @@ sulfur_status sulfur_graphics_watch_draw_textures(sulfur_graphics_target *target
     size_t draw_start, struct sulfur_graphics_texture_watcher **watchers,
     void *owner, void (*invalidate)(void *owner));
 void sulfur_graphics_unwatch_textures(struct sulfur_graphics_texture_watcher **watchers);
+sulfur_status sulfur_graphics_target_defer_texture_destroy(
+    sulfur_graphics_target *target, sulfur_graphics_texture *texture);
+void sulfur_graphics_target_reclaim_deferred(
+    sulfur_graphics_target *target, size_t from_index);
 #endif

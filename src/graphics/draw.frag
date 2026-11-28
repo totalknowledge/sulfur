@@ -1,6 +1,22 @@
 #version 450
 
-#ifdef SULFUR_GEOMETRY
+vec3 sulfur_srgb_to_linear(vec3 c)
+{
+    c = clamp(c, vec3(0.0), vec3(1.0));
+    vec3 low = c / 12.92;
+    vec3 high = pow((c + vec3(0.055)) / 1.055, vec3(2.4));
+    return mix(low, high, step(vec3(0.04045), c));
+}
+
+vec3 sulfur_linear_to_srgb(vec3 c)
+{
+    c = clamp(c, vec3(0.0), vec3(1.0));
+    vec3 low = c * 12.92;
+    vec3 high = 1.055 * pow(c, vec3(1.0 / 2.4)) - vec3(0.055);
+    return mix(low, high, step(vec3(0.0031308), c));
+}
+
+#if defined(SULFUR_GEOMETRY)
 layout(location = 0) in vec4 interpolated_color;
 #ifdef SULFUR_TEXTURE
 layout(location = 1) in vec2 interpolated_texcoord;
@@ -28,9 +44,7 @@ void main()
     }
     vec3 color = interpolated_color.rgb;
     if (parameters.srgb_attachment != 0u) {
-        vec3 low = color / 12.92;
-        vec3 high = pow((color + vec3(0.055)) / 1.055, vec3(2.4));
-        color = mix(low, high, step(vec3(0.04045), color));
+        color = sulfur_srgb_to_linear(color);
     }
 #ifdef SULFUR_TEXTURE
     vec2 texel = 0.5 / vec2(textureSize(image_sampler, 0));
@@ -39,16 +53,21 @@ void main()
                     parameters.region.xy + texel,
                     parameters.region.xy + parameters.region.zw - texel);
     vec4 sampled = texture(image_sampler, uv);
+    if (parameters.premultiplied == 2u) {
+        vec3 straight = sampled.a > (0.5 / 255.0)
+            ? clamp(sampled.rgb / sampled.a, vec3(0.0), vec3(1.0))
+            : vec3(0.0);
+        if (parameters.srgb_attachment == 0u) {
+            straight = sulfur_linear_to_srgb(straight);
+        }
+        output_color = vec4(straight * color, sampled.a * interpolated_color.a);
+        return;
+    }
     if (parameters.srgb_attachment == 0u) {
         vec3 straight = parameters.premultiplied != 0u && sampled.a > 0.0
             ? sampled.rgb / sampled.a : sampled.rgb;
-        straight = clamp(straight, vec3(0.0), vec3(1.0));
-        vec3 low = straight * 12.92;
-        vec3 high = 1.055 * pow(straight, vec3(1.0 / 2.4)) - vec3(0.055);
-        sampled.rgb = mix(low, high, step(vec3(0.0031308), straight));
-        if (parameters.premultiplied != 0u) {
-            sampled.rgb *= sampled.a;
-        }
+        straight = sulfur_linear_to_srgb(straight);
+        sampled.rgb = parameters.premultiplied != 0u ? straight * sampled.a : straight;
     }
     float alpha = sampled.a * interpolated_color.a;
     vec3 source = parameters.premultiplied != 0u
@@ -59,7 +78,9 @@ void main()
     output_color = vec4(color * interpolated_color.a, interpolated_color.a);
 #endif
 }
+
 #else
+
 struct Primitive {
     vec4 bounds;
     vec4 color;
@@ -74,6 +95,419 @@ layout(std430, set = 0, binding = 0) readonly buffer Primitives {
 layout(std430, set = 0, binding = 1) readonly buffer Edges {
     vec4 edges[];
 };
+layout(std430, set = 0, binding = 2) readonly buffer Aux {
+    vec4 aux[];
+};
+
+bool sample_in_clip_stack(vec2 sample_pt, uint clip_head)
+{
+    uint cur = clip_head;
+    for (uint depth = 0u; depth < 32u && cur != 0u; ++depth) {
+        uint base = cur - 1u;
+        vec4 hdr = aux[base];
+        vec4 cb = aux[base + 1u];
+        if (sample_pt.x < cb.x || sample_pt.y < cb.y ||
+            sample_pt.x > cb.z || sample_pt.y > cb.w) {
+            return false;
+        }
+        uint scount = uint(hdr.x + 0.5);
+        bool any_shape = false;
+        for (uint s = 0u; s < scount && !any_shape; ++s) {
+            vec4 sh = aux[base + 2u + s];
+            uint estart = uint(sh.x + 0.5);
+            uint ecount = uint(sh.y + 0.5);
+            int winding = 0;
+            for (uint e = estart; e < estart + ecount; ++e) {
+                vec4 edge = edges[e];
+                if ((edge.y <= sample_pt.y && edge.w > sample_pt.y) ||
+                    (edge.w <= sample_pt.y && edge.y > sample_pt.y)) {
+                    float cx = edge.x + (sample_pt.y - edge.y) *
+                        (edge.z - edge.x) / (edge.w - edge.y);
+                    if (sample_pt.x < cx) {
+                        winding += edge.w > edge.y ? 1 : -1;
+                    }
+                }
+            }
+            if (sh.z > 0.5 ? (winding & 1) != 0 : winding != 0) {
+                any_shape = true;
+            }
+        }
+        if (!any_shape) {
+            return false;
+        }
+        cur = uint(hdr.y + 0.5);
+    }
+    return true;
+}
+
+float eval_clip_coverage(vec2 pixel, uint clip_head)
+{
+    if (clip_head == 0u) {
+        return 1.0;
+    }
+    uint inside = 0u;
+    for (uint sy = 0u; sy < 4u; ++sy) {
+        for (uint sx = 0u; sx < 4u; ++sx) {
+            vec2 sp = floor(pixel) + (vec2(sx, sy) + vec2(0.5)) * 0.25;
+            if (sample_in_clip_stack(sp, clip_head)) {
+                ++inside;
+            }
+        }
+    }
+    return float(inside) / 16.0;
+}
+
+#if defined(SULFUR_COMPOSITE)
+
+layout(set = 1, binding = 0) uniform sampler2D tex_in1;
+layout(set = 2, binding = 0) uniform sampler2D tex_in2;
+layout(location = 0) out vec4 output_color;
+
+layout(push_constant) uniform CompositeParams {
+    vec4 clip;
+    vec4 rect;
+    uint mode;
+    uint aux_offset;
+    uint clip_head;
+    uint flags;
+    vec4 extra;
+} pc;
+
+vec4 sample_premul_linear(sampler2D s, vec2 uv, bool is_premul)
+{
+    ivec2 sz = textureSize(s, 0);
+    vec2 half_texel = 0.5 / vec2(max(sz, ivec2(1)));
+    vec2 cuv = clamp(uv, half_texel, vec2(1.0) - half_texel);
+    vec4 c = texture(s, cuv);
+    if (!is_premul) {
+        c.rgb *= c.a;
+    }
+    return c;
+}
+
+vec4 fetch_filter_px(sampler2D s, vec2 fb_xy, ivec2 sz, bool is_premul,
+                     bool linear_cs, int edge_mode)
+{
+    vec2 p = fb_xy;
+    vec2 fsz = vec2(max(sz, ivec2(1)));
+    if (edge_mode == 0) {
+        if (p.x < 0.0 || p.y < 0.0 || p.x >= fsz.x || p.y >= fsz.y) {
+            return vec4(0.0);
+        }
+    } else if (edge_mode == 1) {
+        p = clamp(p, vec2(0.5), fsz - vec2(0.5));
+    } else {
+        p = p - fsz * floor(p / fsz);
+    }
+    vec4 c = texture(s, p / fsz);
+    if (!is_premul) {
+        c.rgb *= c.a;
+    }
+    if (!linear_cs) {
+        vec3 st = c.a > 1e-6 ? clamp(c.rgb / c.a, vec3(0.0), vec3(1.0)) : vec3(0.0);
+        c.rgb = sulfur_linear_to_srgb(st) * c.a;
+    }
+    return c;
+}
+
+vec4 finalize_filter_px(vec4 fs_premul, bool linear_cs, bool srgb_att)
+{
+    fs_premul.a = clamp(fs_premul.a, 0.0, 1.0);
+    fs_premul.rgb = clamp(fs_premul.rgb, vec3(0.0), vec3(fs_premul.a));
+    vec3 st = fs_premul.a > 1e-6 ? fs_premul.rgb / fs_premul.a : vec3(0.0);
+    if (linear_cs && !srgb_att) {
+        st = sulfur_linear_to_srgb(st);
+    } else if (!linear_cs && srgb_att) {
+        st = sulfur_srgb_to_linear(st);
+    }
+    return vec4(st * fs_premul.a, fs_premul.a);
+}
+
+void main()
+{
+    vec2 pt = gl_FragCoord.xy;
+    if (pt.x < pc.clip.x || pt.y < pc.clip.y ||
+        pt.x >= pc.clip.z || pt.y >= pc.clip.w) {
+        discard;
+    }
+
+    bool srgb_att = (pc.flags & 1u) != 0u;
+    bool in1_premul = (pc.flags & 2u) != 0u;
+    bool in2_premul = (pc.flags & 4u) != 0u;
+    bool linear_cs = (pc.flags & 8u) != 0u;
+    bool has_mask = (pc.flags & 16u) != 0u;
+
+    if (pc.mode <= 2u) {
+        if (pt.x < pc.rect.x || pt.y < pc.rect.y ||
+            pt.x >= pc.rect.x + pc.rect.z || pt.y >= pc.rect.y + pc.rect.w ||
+            pc.rect.z <= 0.0 || pc.rect.w <= 0.0) {
+            discard;
+        }
+        float clip_cov = eval_clip_coverage(pt, pc.clip_head);
+        if (clip_cov <= 0.0) {
+            discard;
+        }
+        vec2 rect_uv = (pt - pc.rect.xy) / pc.rect.zw;
+        vec4 src = vec4(0.0);
+        if (pc.mode == 2u) {
+            vec4 r0 = aux[pc.aux_offset];
+            vec4 r1 = aux[pc.aux_offset + 1u];
+            ivec2 tsz = textureSize(tex_in1, 0);
+            vec2 htex = 0.5 / vec2(max(tsz, ivec2(1)));
+            for (uint sy = 0u; sy < 2u; ++sy) {
+                for (uint sx = 0u; sx < 2u; ++sx) {
+                    vec2 sp = floor(pt) + (vec2(sx, sy) + vec2(0.5)) * 0.5;
+                    vec2 tuv = vec2(dot(r0.xy, sp) + r0.z, dot(r1.xy, sp) + r1.z);
+                    tuv = tuv - floor(tuv);
+                    tuv = clamp(tuv, htex, vec2(1.0) - htex);
+                    vec4 ts = texture(tex_in1, tuv);
+                    if (!in1_premul) {
+                        ts.rgb *= ts.a;
+                    }
+                    src += ts * 0.25;
+                }
+            }
+        } else {
+            src = sample_premul_linear(tex_in1, rect_uv, in1_premul);
+        }
+        float weight = clamp(pc.extra.x, 0.0, 1.0) * clip_cov;
+        if (has_mask) {
+            vec4 msk = sample_premul_linear(tex_in2, rect_uv, in2_premul);
+            if (pc.mode == 1u) {
+                vec3 m_lin = msk.a > 1e-6 ? clamp(msk.rgb / msk.a, vec3(0.0), vec3(1.0)) : vec3(0.0);
+                vec3 m_srgb = sulfur_linear_to_srgb(m_lin);
+                weight *= dot(m_srgb, vec3(0.2125, 0.7154, 0.0721)) * msk.a;
+            } else {
+                weight *= msk.a;
+            }
+        }
+        if (!srgb_att && src.a > 1e-6) {
+            vec3 st = sulfur_linear_to_srgb(clamp(src.rgb / src.a, vec3(0.0), vec3(1.0)));
+            src.rgb = st * src.a;
+        }
+        output_color = src * weight;
+        return;
+    }
+
+    if (pt.x < pc.rect.x || pt.y < pc.rect.y ||
+        pt.x >= pc.rect.x + pc.rect.z || pt.y >= pc.rect.y + pc.rect.w) {
+        output_color = vec4(0.0);
+        return;
+    }
+
+    ivec2 sz1 = textureSize(tex_in1, 0);
+    ivec2 sz2 = textureSize(tex_in2, 0);
+    vec4 res = vec4(0.0);
+
+    if (pc.mode == 10u) {
+        vec3 fc = pc.extra.rgb;
+        float fa = clamp(pc.extra.a, 0.0, 1.0);
+        if (linear_cs) {
+            fc = sulfur_srgb_to_linear(fc);
+        }
+        res = vec4(fc * fa, fa);
+    } else if (pc.mode == 11u) {
+        res = fetch_filter_px(tex_in1, pt - pc.extra.xy, sz1, in1_premul, linear_cs, 0);
+    } else if (pc.mode == 12u || pc.mode == 13u) {
+        int rad = int(pc.extra.x + 0.5);
+        int edge_m = int(pc.extra.y + 0.5);
+        vec2 dir = pc.mode == 12u ? vec2(1.0, 0.0) : vec2(0.0, 1.0);
+        if (rad <= 0) {
+            res = fetch_filter_px(tex_in1, pt, sz1, in1_premul, linear_cs, edge_m);
+        } else {
+            int taps = 2 * rad + 1;
+            for (int k = 0; k < taps && k < 513; ++k) {
+                uint uk = uint(k);
+                float w = aux[pc.aux_offset + (uk >> 2u)][uk & 3u];
+                res += w * fetch_filter_px(tex_in1, pt + dir * float(k - rad),
+                                           sz1, in1_premul, linear_cs, edge_m);
+            }
+        }
+    } else if (pc.mode == 14u) {
+        vec4 s = fetch_filter_px(tex_in1, pt, sz1, in1_premul, linear_cs, 0);
+        vec3 st = s.a > 1e-6 ? clamp(s.rgb / s.a, vec3(0.0), vec3(1.0)) : vec3(0.0);
+        vec4 unp = vec4(st, s.a);
+        vec4 r0 = aux[pc.aux_offset + 0u];
+        vec4 r1 = aux[pc.aux_offset + 1u];
+        vec4 r2 = aux[pc.aux_offset + 2u];
+        vec4 r3 = aux[pc.aux_offset + 3u];
+        vec4 off = aux[pc.aux_offset + 4u];
+        vec4 m_out = clamp(vec4(
+            dot(r0, unp) + off.x,
+            dot(r1, unp) + off.y,
+            dot(r2, unp) + off.z,
+            dot(r3, unp) + off.w), vec4(0.0), vec4(1.0));
+        res = vec4(m_out.rgb * m_out.a, m_out.a);
+    } else if (pc.mode == 15u) {
+        vec4 s = fetch_filter_px(tex_in1, pt, sz1, in1_premul, linear_cs, 0);
+        vec3 st = s.a > 1e-6 ? clamp(s.rgb / s.a, vec3(0.0), vec3(1.0)) : vec3(0.0);
+        vec4 unp = clamp(vec4(st, s.a), vec4(0.0), vec4(1.0));
+        vec4 mapped = vec4(0.0);
+        for (int ch = 0; ch < 4; ++ch) {
+            float pos = unp[ch] * 255.0;
+            uint i0 = min(uint(floor(pos)), 255u);
+            uint i1 = min(i0 + 1u, 255u);
+            float f = pos - float(i0);
+            mapped[ch] = mix(aux[pc.aux_offset + i0][ch],
+                             aux[pc.aux_offset + i1][ch], f);
+        }
+        mapped = clamp(mapped, vec4(0.0), vec4(1.0));
+        res = vec4(mapped.rgb * mapped.a, mapped.a);
+    } else if (pc.mode == 16u) {
+        vec4 a = fetch_filter_px(tex_in1, pt, sz1, in1_premul, linear_cs, 0);
+        vec4 b = fetch_filter_px(tex_in2, pt, sz2, in2_premul, linear_cs, 0);
+        uint bm = uint(pc.extra.x + 0.5);
+        float out_a = a.a + b.a - a.a * b.a;
+        vec3 out_rgb;
+        if (bm == 1u) {
+            out_rgb = (1.0 - a.a) * b.rgb + (1.0 - b.a) * a.rgb + a.rgb * b.rgb;
+        } else if (bm == 2u) {
+            out_rgb = a.rgb + b.rgb - a.rgb * b.rgb;
+        } else if (bm == 3u) {
+            out_rgb = min((1.0 - a.a) * b.rgb + a.rgb, (1.0 - b.a) * a.rgb + b.rgb);
+        } else if (bm == 4u) {
+            out_rgb = max((1.0 - a.a) * b.rgb + a.rgb, (1.0 - b.a) * a.rgb + b.rgb);
+        } else {
+            out_rgb = a.rgb + b.rgb * (1.0 - a.a);
+        }
+        res = vec4(out_rgb, out_a);
+    } else if (pc.mode == 17u) {
+        vec4 a = fetch_filter_px(tex_in1, pt, sz1, in1_premul, linear_cs, 0);
+        vec4 b = fetch_filter_px(tex_in2, pt, sz2, in2_premul, linear_cs, 0);
+        uint op = uint(aux[pc.aux_offset].x + 0.5);
+        if (op == 1u) {
+            res = a * b.a;
+        } else if (op == 2u) {
+            res = a * (1.0 - b.a);
+        } else if (op == 3u) {
+            res = a * b.a + b * (1.0 - a.a);
+        } else if (op == 4u) {
+            res = a * (1.0 - b.a) + b * (1.0 - a.a);
+        } else if (op == 5u) {
+            res = clamp(a + b, vec4(0.0), vec4(1.0));
+        } else if (op == 6u) {
+            res = clamp(pc.extra.x * a * b + pc.extra.y * a +
+                        pc.extra.z * b + vec4(pc.extra.w), vec4(0.0), vec4(1.0));
+        } else {
+            res = a + b * (1.0 - a.a);
+        }
+    } else if (pc.mode == 18u) {
+        int rx = int(pc.extra.x + 0.5);
+        int ry = int(pc.extra.y + 0.5);
+        bool dilate = pc.extra.z > 0.5;
+        res = dilate ? vec4(0.0) : vec4(1.0);
+        for (int dy = -ry; dy <= ry && dy <= 64; ++dy) {
+            for (int dx = -rx; dx <= rx && dx <= 64; ++dx) {
+                vec4 s = fetch_filter_px(tex_in1, pt + vec2(dx, dy),
+                                         sz1, in1_premul, linear_cs, 0);
+                res = dilate ? max(res, s) : min(res, s);
+            }
+        }
+    } else if (pc.mode == 19u) {
+        vec4 meta0 = aux[pc.aux_offset];
+        vec4 meta1 = aux[pc.aux_offset + 1u];
+        int ox = int(meta0.x + 0.5);
+        int oy = int(meta0.y + 0.5);
+        int tx = int(meta0.z + 0.5);
+        int ty = int(meta0.w + 0.5);
+        float divisor = abs(meta1.x) > 1e-7 ? meta1.x : 1.0;
+        float bias = meta1.y;
+        int edge_m = int(meta1.z + 0.5);
+        bool preserve_a = meta1.w > 0.5;
+        vec4 acc = vec4(0.0);
+        for (int j = 0; j < oy && j < 32; ++j) {
+            for (int i = 0; i < ox && i < 32; ++i) {
+                uint kidx = uint((oy - 1 - j) * ox + (ox - 1 - i));
+                float kw = aux[pc.aux_offset + 2u + (kidx >> 2u)][kidx & 3u];
+                vec4 spx = fetch_filter_px(tex_in1, pt + vec2(i - tx, j - ty),
+                                           sz1, in1_premul, linear_cs, edge_m);
+                if (preserve_a && spx.a > 1e-6) {
+                    spx.rgb /= spx.a;
+                }
+                acc += kw * spx;
+            }
+        }
+        acc = acc / divisor + vec4(bias);
+        if (preserve_a) {
+            vec4 orig = fetch_filter_px(tex_in1, pt, sz1, in1_premul, linear_cs, edge_m);
+            vec3 c = clamp(acc.rgb, vec3(0.0), vec3(1.0));
+            res = vec4(c * orig.a, orig.a);
+        } else {
+            float oa = clamp(acc.a, 0.0, 1.0);
+            res = vec4(clamp(acc.rgb, vec3(0.0), vec3(oa)), oa);
+        }
+    } else if (pc.mode == 20u) {
+        vec4 disp = fetch_filter_px(tex_in2, pt, sz2, in2_premul, linear_cs, 0);
+        vec3 dst_u = disp.a > 1e-6 ? clamp(disp.rgb / disp.a, vec3(0.0), vec3(1.0)) : vec3(0.0);
+        vec4 chans = vec4(dst_u, disp.a);
+        int xc = clamp(int(pc.extra.y + 0.5), 0, 3);
+        int yc = clamp(int(pc.extra.z + 0.5), 0, 3);
+        vec2 delta = pc.extra.x * (vec2(chans[xc], chans[yc]) - vec2(0.5));
+        res = fetch_filter_px(tex_in1, pt + delta, sz1, in1_premul, linear_cs, 0);
+    } else if (pc.mode == 21u) {
+        vec4 l0 = aux[pc.aux_offset + 0u];
+        vec4 l1 = aux[pc.aux_offset + 1u];
+        vec4 l2 = aux[pc.aux_offset + 2u];
+        vec4 l3 = aux[pc.aux_offset + 3u];
+        float surface_scale = l0.x;
+        float kd_or_ks = l0.y;
+        float spec_exp = l0.z;
+        bool is_spec = l0.w > 0.5;
+        vec3 light_col = l1.rgb;
+        int light_type = int(l1.w + 0.5);
+
+        float a00 = fetch_filter_px(tex_in1, pt + vec2(-1.0, -1.0), sz1, in1_premul, linear_cs, 1).a;
+        float a10 = fetch_filter_px(tex_in1, pt + vec2( 0.0, -1.0), sz1, in1_premul, linear_cs, 1).a;
+        float a20 = fetch_filter_px(tex_in1, pt + vec2( 1.0, -1.0), sz1, in1_premul, linear_cs, 1).a;
+        float a01 = fetch_filter_px(tex_in1, pt + vec2(-1.0,  0.0), sz1, in1_premul, linear_cs, 1).a;
+        float a11 = fetch_filter_px(tex_in1, pt,                    sz1, in1_premul, linear_cs, 1).a;
+        float a21 = fetch_filter_px(tex_in1, pt + vec2( 1.0,  0.0), sz1, in1_premul, linear_cs, 1).a;
+        float a02 = fetch_filter_px(tex_in1, pt + vec2(-1.0,  1.0), sz1, in1_premul, linear_cs, 1).a;
+        float a12 = fetch_filter_px(tex_in1, pt + vec2( 0.0,  1.0), sz1, in1_premul, linear_cs, 1).a;
+        float a22 = fetch_filter_px(tex_in1, pt + vec2( 1.0,  1.0), sz1, in1_premul, linear_cs, 1).a;
+
+        float gx = -surface_scale * 0.25 * ((a20 + 2.0 * a21 + a22) - (a00 + 2.0 * a01 + a02));
+        float gy = -surface_scale * 0.25 * ((a02 + 2.0 * a12 + a22) - (a00 + 2.0 * a10 + a20));
+        vec3 N = normalize(vec3(gx, gy, 1.0));
+        vec3 pos3 = vec3(pt, surface_scale * a11);
+        vec3 L = vec3(0.0, 0.0, 1.0);
+        float spot = 1.0;
+        if (light_type == 0) {
+            L = normalize(l2.xyz);
+        } else {
+            L = normalize(l2.xyz - pos3);
+            if (light_type == 2) {
+                vec3 S = normalize(l3.xyz - l2.xyz);
+                float cos_a = dot(-L, S);
+                float cos_cone = l2.w;
+                if (cos_cone > 0.0 && cos_a < cos_cone) {
+                    spot = 0.0;
+                } else if (cos_a > 0.0) {
+                    spot = pow(cos_a, max(l3.w, 0.0));
+                } else {
+                    spot = 0.0;
+                }
+            }
+        }
+        vec3 lc = linear_cs ? sulfur_srgb_to_linear(light_col) : light_col;
+        if (!is_spec) {
+            float nl = max(dot(N, L), 0.0);
+            vec3 c = clamp(kd_or_ks * nl * lc * spot, vec3(0.0), vec3(1.0));
+            res = vec4(c, 1.0);
+        } else {
+            vec3 H = normalize(L + vec3(0.0, 0.0, 1.0));
+            float nh = max(dot(N, H), 0.0);
+            vec3 c = clamp(kd_or_ks * pow(nh, max(spec_exp, 1.0)) * lc * spot, vec3(0.0), vec3(1.0));
+            float oa = max(c.r, max(c.g, c.b));
+            res = vec4(c, oa);
+        }
+    }
+
+    output_color = finalize_filter_px(res, linear_cs, srgb_att);
+}
+
+#else
+
 layout(push_constant) uniform Parameters {
     uint primitive_start;
     uint primitive_count;
@@ -111,7 +545,7 @@ float ellipse_coverage(vec2 point, vec4 bounds)
     return clamp(0.5 - distance, 0.0, 1.0);
 }
 
-float glyph_coverage(vec2 pixel, Primitive primitive)
+float glyph_coverage(vec2 pixel, Primitive primitive, uint clip_head)
 {
     if (pixel.x < primitive.bounds.x - 1.0 ||
         pixel.y < primitive.bounds.y - 1.0 ||
@@ -119,13 +553,16 @@ float glyph_coverage(vec2 pixel, Primitive primitive)
         pixel.y > primitive.bounds.w + 1.0) {
         return 0.0;
     }
-    uint start = uint(primitive.detail.x);
-    uint count = uint(primitive.detail.y);
+    uint start = uint(primitive.detail.x + 0.5);
+    uint count = uint(primitive.detail.y + 0.5);
     uint inside = 0u;
     for (uint sample_y = 0u; sample_y < 4u; ++sample_y) {
         for (uint sample_x = 0u; sample_x < 4u; ++sample_x) {
             vec2 point = floor(pixel) +
                 (vec2(sample_x, sample_y) + vec2(0.5)) * 0.25;
+            if (clip_head != 0u && !sample_in_clip_stack(point, clip_head)) {
+                continue;
+            }
             int winding = 0;
             for (uint i = start; i < start + count; ++i) {
                 vec4 edge = edges[i];
@@ -146,11 +583,114 @@ float glyph_coverage(vec2 pixel, Primitive primitive)
     return float(inside) / 16.0;
 }
 
+vec4 eval_gradient_paint(vec2 fb_pt, uint grad_head, bool srgb_att)
+{
+    uint g = grad_head - 1u;
+    vec4 h0 = aux[g + 0u];
+    vec4 row0 = aux[g + 1u];
+    vec4 row1 = aux[g + 2u];
+    vec4 pts = aux[g + 3u];
+    vec4 rads = aux[g + 4u];
+
+    uint gtype = uint(h0.x + 0.5);
+    uint stop_count = uint(h0.y + 0.5);
+    uint spread = uint(h0.z + 0.5);
+    float opacity = h0.w;
+    bool linear_interp = row0.w > 0.5;
+
+    if (stop_count == 0u) {
+        return vec4(0.0);
+    }
+
+    vec2 rel = fb_pt - rads.zw;
+    vec2 gp = vec2(dot(row0.xy, rel) + row0.z, dot(row1.xy, rel) + row1.z);
+
+    float t = 0.0;
+    if (gtype == 0u) {
+        vec2 d = pts.zw - pts.xy;
+        float len2 = dot(d, d);
+        t = len2 > 1e-12 ? dot(gp - pts.xy, d) / len2 : 1.0;
+    } else {
+        vec2 x = gp - pts.xy;
+        vec2 d = pts.zw - pts.xy;
+        float r0 = rads.x;
+        float dr = rads.y - r0;
+        float A = dot(d, d) - dr * dr;
+        float B = dot(x, d) + r0 * dr;
+        float C = dot(x, x) - r0 * r0;
+        if (abs(A) < 1e-7) {
+            if (abs(B) < 1e-7) {
+                return vec4(0.0);
+            }
+            t = C / (2.0 * B);
+            if (r0 + t * dr < 0.0) {
+                return vec4(0.0);
+            }
+        } else {
+            float disc = B * B - A * C;
+            if (disc < 0.0) {
+                return vec4(0.0);
+            }
+            float sq = sqrt(disc);
+            float t1 = (B + sq) / A;
+            float t2 = (B - sq) / A;
+            float hi = max(t1, t2);
+            float lo = min(t1, t2);
+            if (r0 + hi * dr >= 0.0) {
+                t = hi;
+            } else if (r0 + lo * dr >= 0.0) {
+                t = lo;
+            } else {
+                return vec4(0.0);
+            }
+        }
+    }
+
+    if (spread == 1u) {
+        t = t - floor(t);
+    } else if (spread == 2u) {
+        float t2 = t - 2.0 * floor(t * 0.5);
+        t = t2 > 1.0 ? 2.0 - t2 : t2;
+    } else {
+        t = clamp(t, 0.0, 1.0);
+    }
+
+    vec4 premul = aux[g + 5u];
+    float prev_off = aux[g + 6u].x;
+    if (t <= prev_off) {
+        premul = aux[g + 5u];
+    } else {
+        for (uint s = 1u; s < stop_count && s < 256u; ++s) {
+            vec4 col_s = aux[g + 5u + 2u * s];
+            float off_s = aux[g + 6u + 2u * s].x;
+            if (t <= off_s) {
+                float span = off_s - prev_off;
+                float f = span > 1e-7 ? clamp((t - prev_off) / span, 0.0, 1.0) : 1.0;
+                premul = mix(premul, col_s, f);
+                break;
+            }
+            premul = col_s;
+            prev_off = off_s;
+        }
+    }
+
+    float a = clamp(premul.a, 0.0, 1.0);
+    vec3 st = a > 1e-6 ? clamp(premul.rgb / a, vec3(0.0), vec3(1.0)) : vec3(0.0);
+    if (!linear_interp && srgb_att) {
+        st = sulfur_srgb_to_linear(st);
+    } else if (linear_interp && !srgb_att) {
+        st = sulfur_linear_to_srgb(st);
+    }
+    a *= opacity;
+    return vec4(st, a);
+}
+
 void main()
 {
     vec2 point = gl_FragCoord.xy;
     vec3 color = vec3(0.0);
     float total_alpha = 0.0;
+    bool srgb_att = parameters.srgb_attachment != 0u;
     for (uint i = parameters.primitive_start;
          i < parameters.primitive_start + parameters.primitive_count; ++i) {
         Primitive primitive = primitives[i];
@@ -158,28 +698,49 @@ void main()
             point.x >= primitive.clip.z || point.y >= primitive.clip.w) {
             continue;
         }
-        uint kind = uint(primitive.extra.x);
+        uint kind = uint(primitive.extra.x + 0.5);
+        uint grad_head = uint(primitive.extra.z + 0.5);
+        uint clip_head = uint(primitive.extra.w + 0.5);
         float coverage = 0.0;
         if (kind == 0u || kind == 1u) {
             coverage = rectangle_coverage(point, primitive.bounds,
                                           kind == 1u ? primitive.detail.x : 0.0);
+            if (coverage > 0.0 && clip_head != 0u) {
+                coverage *= eval_clip_coverage(point, clip_head);
+            }
         } else if (kind == 2u) {
             coverage = line_coverage(point, primitive.bounds, primitive.detail.x);
+            if (coverage > 0.0 && clip_head != 0u) {
+                coverage *= eval_clip_coverage(point, clip_head);
+            }
         } else if (kind == 4u) {
             coverage = ellipse_coverage(point, primitive.bounds);
+            if (coverage > 0.0 && clip_head != 0u) {
+                coverage *= eval_clip_coverage(point, clip_head);
+            }
         } else if (kind == 3u) {
-            coverage = glyph_coverage(point, primitive);
+            coverage = glyph_coverage(point, primitive, clip_head);
         }
-        float alpha = primitive.color.a * coverage;
-        vec3 source = primitive.color.rgb;
-        if (parameters.srgb_attachment != 0u) {
-            vec3 low = source / 12.92;
-            vec3 high = pow((source + vec3(0.055)) / 1.055, vec3(2.4));
-            source = mix(low, high, step(vec3(0.04045), source));
+        if (coverage <= 0.0) {
+            continue;
+        }
+        vec3 source;
+        float alpha;
+        if (grad_head != 0u) {
+            vec4 gp = eval_gradient_paint(point, grad_head, srgb_att);
+            source = gp.rgb;
+            alpha = gp.a * coverage;
+        } else {
+            source = primitive.color.rgb;
+            if (srgb_att) {
+                source = sulfur_srgb_to_linear(source);
+            }
+            alpha = primitive.color.a * coverage;
         }
         color = source * alpha + color * (1.0 - alpha);
         total_alpha = alpha + total_alpha * (1.0 - alpha);
     }
     output_color = vec4(color, total_alpha);
 }
+#endif
 #endif

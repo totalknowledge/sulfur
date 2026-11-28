@@ -1,3 +1,8 @@
+#ifdef SULFUR_CURVES_ONLY
+#include <sulfur/math/arithmetic.h>
+#include <limits.h>
+#include <math.h>
+#else
 #include "math/math_internal.h"
 #include "scheduler/scheduler_internal.h"
 
@@ -11,7 +16,9 @@
 #include "src/math/arithmetic/array_binary_fp64.inc"
 #include "src/math/arithmetic/array_unary_fp32.inc"
 #include "src/math/arithmetic/array_unary_fp64.inc"
+#endif
 
+#ifndef SULFUR_CURVES_ONLY
 enum {
     ARRAY_UNARY_NEG = 0U,
     ARRAY_UNARY_ABS = 1U,
@@ -51,7 +58,9 @@ typedef struct array_dispatch_state {
     double p0;
     double p1;
 } array_dispatch_state;
+#endif
 
+#ifdef SULFUR_CURVES_ONLY
 float sulfur_math_abs_f32(float value)
 {
     return fabsf(value);
@@ -269,7 +278,9 @@ uint64_t sulfur_math_clamp_u64(uint64_t value, uint64_t low, uint64_t high)
 {
     return value < low ? low : (value > high ? high : value);
 }
+#endif
 
+#ifndef SULFUR_CURVES_ONLY
 static sulfur_status array_partition(void *user, uint64_t first, uint32_t count,
                                      void *push, uint32_t size, uint32_t workgroups[3])
 {
@@ -1152,3 +1163,4 @@ sulfur_status sulfur_array_div_u64(sulfur_math_context *context, const uint64_t 
 {
     return array_run_int_binary(context, SULFUR_MATH_U64, ARRAY_INT_DIV, a, b, out, count);
 }
+#endif

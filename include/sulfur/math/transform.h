@@ -45,6 +45,23 @@ sulfur_status sulfur_transform_point_f64(sulfur_mat4d transform, sulfur_vec3d po
 sulfur_vec3f sulfur_transform_direction_f32(sulfur_mat4f transform, sulfur_vec3f direction);
 sulfur_vec3d sulfur_transform_direction_f64(sulfur_mat4d transform, sulfur_vec3d direction);
 
+sulfur_mat3d sulfur_transform_2d_translation_f64(double tx, double ty);
+sulfur_mat3d sulfur_transform_2d_scale_f64(double sx, double sy);
+sulfur_mat3d sulfur_transform_2d_rotation_f64(double radians);
+sulfur_mat3d sulfur_transform_2d_rotation_about_f64(double radians, double cx, double cy);
+sulfur_mat3d sulfur_transform_2d_skew_x_f64(double radians);
+sulfur_mat3d sulfur_transform_2d_skew_y_f64(double radians);
+sulfur_mat3d sulfur_transform_2d_matrix_f64(double a, double b, double c,
+                                            double d, double e, double f);
+sulfur_vec2d sulfur_transform_2d_point_f64(sulfur_mat3d transform, sulfur_vec2d point);
+sulfur_vec2d sulfur_transform_2d_direction_f64(sulfur_mat3d transform, sulfur_vec2d direction);
+void sulfur_transform_2d_bounds_f64(sulfur_mat3d transform,
+                                    double min_x, double min_y,
+                                    double max_x, double max_y,
+                                    double *out_min_x, double *out_min_y,
+                                    double *out_max_x, double *out_max_y);
+sulfur_mat4f sulfur_transform_2d_to_mat4f(sulfur_mat3d transform);
+
 sulfur_status sulfur_transform_points_f32(sulfur_math_context *context, sulfur_mat4f transform,
                                           const sulfur_vec3f *points, sulfur_vec3f *out,
                                           uint64_t count);

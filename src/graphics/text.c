@@ -755,7 +755,7 @@ static sulfur_status graphics_emit_glyph(sulfur_graphics_target *target,
         .bounds = {min_x, min_y, max_x, max_y},
         .color = {color.red, color.green, color.blue, color.alpha},
         .detail = {(float)edge_start, (float)outline->count},
-        .extra = {3.0f},
+        .extra = {3.0f, 0.0f, 0.0f, (float)target->clip_path_head},
     };
     memcpy(primitive.clip, target->clip, sizeof(primitive.clip));
     status = sulfur_graphics_add_primitive(target, primitive);
@@ -803,7 +803,7 @@ sulfur_status sulfur_graphics_draw_text(sulfur_graphics_target *target, const ch
     }
     sulfur_graphics_context *context = target->context;
     struct sulfur_graphics_text_cache *cache = &target->text_cache;
-    if (cache->text != NULL && strcmp(cache->text, text) == 0 &&
+    if (target->clip_path_head == 0U && cache->text != NULL && strcmp(cache->text, text) == 0 &&
         cache->x == x && cache->baseline == baseline && cache->size == size &&
         cache->max_width == max_width && cache->scale == target->scale &&
         memcmp(cache->clip, target->clip, sizeof(cache->clip)) == 0 &&
@@ -1027,5 +1027,100 @@ sulfur_status sulfur_graphics_draw_font_text(
         target->edge_count = edge_start;
     }
     return status;
+}
+
+sulfur_status sulfur_graphics_font_text_contours(
+    sulfur_graphics_font *font, const char *utf8, float x, float baseline,
+    float size, sulfur_contour_f64 **contours_out, size_t *count_out,
+    float *advance_out)
+{
+    if (font == NULL || utf8 == NULL || contours_out == NULL || count_out == NULL ||
+        !isfinite(x) || !isfinite(baseline) || !isfinite(size) || size <= 0.0f) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *contours_out = NULL;
+    *count_out = 0U;
+    if (advance_out != NULL) {
+        *advance_out = 0.0f;
+    }
+    float pixels_per_unit = size / (float)font->units_per_em;
+    if (!isfinite(pixels_per_unit)) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+
+    sulfur_contour_f64 *contours = NULL;
+    size_t c_count = 0U;
+    size_t c_cap = 0U;
+    float pen_x = x;
+    const char *cursor = utf8;
+
+    while (*cursor != '\0') {
+        uint16_t glyph = font_glyph(font, next_codepoint(&cursor));
+        if (glyph == 0U) {
+            glyph = font_glyph(font, '?');
+        }
+        const struct sulfur_graphics_cached_glyph *outline = NULL;
+        sulfur_status st = font_cached_outline(font, glyph, &outline);
+        if (st != SULFUR_STATUS_SUCCESS) {
+            sulfur_contours_free_f64(contours, c_count);
+            return st;
+        }
+        size_t i = 0U;
+        while (i < outline->count) {
+            size_t loop_start = i;
+            float sx = outline->edges[i].x1;
+            float sy = outline->edges[i].y1;
+            while (i < outline->count) {
+                float ex = outline->edges[i].x2;
+                float ey = outline->edges[i].y2;
+                ++i;
+                if (fabsf(ex - sx) <= 1e-3f && fabsf(ey - sy) <= 1e-3f) {
+                    break;
+                }
+                if (i < outline->count &&
+                    (fabsf(outline->edges[i].x1 - ex) > 1e-3f ||
+                     fabsf(outline->edges[i].y1 - ey) > 1e-3f)) {
+                    break;
+                }
+            }
+            size_t segs = i - loop_start;
+            if (segs >= 3U) {
+                if (c_count == c_cap) {
+                    size_t ncap = c_cap == 0U ? 16U : c_cap * 2U;
+                    sulfur_contour_f64 *grown = realloc(contours, ncap * sizeof(*grown));
+                    if (grown == NULL) {
+                        sulfur_contours_free_f64(contours, c_count);
+                        return SULFUR_STATUS_ALLOCATION_FAILED;
+                    }
+                    contours = grown;
+                    c_cap = ncap;
+                }
+                sulfur_vec2d *pts = malloc(segs * sizeof(*pts));
+                if (pts == NULL) {
+                    sulfur_contours_free_f64(contours, c_count);
+                    return SULFUR_STATUS_ALLOCATION_FAILED;
+                }
+                for (size_t k = 0U; k < segs; ++k) {
+                    struct glyph_edge e = outline->edges[loop_start + k];
+                    pts[k] = (sulfur_vec2d){
+                        (double)pen_x + (double)e.x1 * (double)pixels_per_unit,
+                        (double)baseline - (double)e.y1 * (double)pixels_per_unit,
+                    };
+                }
+                contours[c_count++] = (sulfur_contour_f64){
+                    .points = pts,
+                    .count = segs,
+                    .closed = true,
+                };
+            }
+        }
+        pen_x += (float)font_advance(font, glyph) * pixels_per_unit;
+    }
+    if (advance_out != NULL) {
+        *advance_out = pen_x - x;
+    }
+    *contours_out = contours;
+    *count_out = c_count;
+    return SULFUR_STATUS_SUCCESS;
 }
 

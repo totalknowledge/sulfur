@@ -1,3 +1,9 @@
+#ifdef SULFUR_CURVES_ONLY
+#include <sulfur/math/arithmetic.h>
+#include <sulfur/math/vector.h>
+#include <math.h>
+#include <stddef.h>
+#else
 #include "math/math_internal.h"
 
 #include <math.h>
@@ -36,7 +42,9 @@ typedef struct vector_dispatch_state {
     bool fp64;
     double param;
 } vector_dispatch_state;
+#endif
 
+#ifdef SULFUR_CURVES_ONLY
 sulfur_vec2f sulfur_vec2f_make(float x, float y) { return (sulfur_vec2f){x, y}; }
 sulfur_vec2f sulfur_vec2f_add(sulfur_vec2f a, sulfur_vec2f b) { return (sulfur_vec2f){a.x + b.x, a.y + b.y}; }
 sulfur_vec2f sulfur_vec2f_sub(sulfur_vec2f a, sulfur_vec2f b) { return (sulfur_vec2f){a.x - b.x, a.y - b.y}; }
@@ -650,7 +658,9 @@ bool sulfur_vec4d_approx_equal(sulfur_vec4d a, sulfur_vec4d b, double abs_tol, d
            sulfur_math_approx_equal_f64(a.z, b.z, abs_tol, rel_tol) &&
            sulfur_math_approx_equal_f64(a.w, b.w, abs_tol, rel_tol);
 }
+#endif
 
+#ifndef SULFUR_CURVES_ONLY
 static sulfur_status vector_partition(void *user, uint64_t first, uint32_t count,
                                       void *push, uint32_t size, uint32_t workgroups[3])
 {
@@ -916,3 +926,4 @@ sulfur_status sulfur_vec3d_array_lerp(sulfur_math_context *context, const sulfur
 {
     return vec3_array_run(context, VEC3_OP_LERP, true, a, b, out, count, t);
 }
+#endif

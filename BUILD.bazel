@@ -44,6 +44,29 @@ cc_library(
 )
 
 cc_library(
+    name = "sulfur_math_curves",
+    srcs = [
+        "src/math/arithmetic/arithmetic.c",
+        "src/math/vector/vector.c",
+        "src/math/matrix/matrix.c",
+        "src/math/transform/transform.c",
+        "src/math/geometry/geometry.c",
+    ],
+    hdrs = [
+        "include/sulfur/compute.h",
+        "include/sulfur/device.h",
+        "include/sulfur/math.h",
+        "include/sulfur/memory.h",
+        "include/sulfur/scheduler.h",
+    ] + glob(["include/sulfur/math/*.h"]),
+    local_defines = ["SULFUR_CURVES_ONLY"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    includes = ["include"],
+    linkopts = ["-lm"],
+    linkstatic = True,
+)
+
+cc_library(
     name = "sulfur_format_svg",
     srcs = ["src/format/svg/svg.c"],
     hdrs = [
@@ -53,9 +76,9 @@ cc_library(
     copts = [
         "-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror",
     ],
-    includes = ["include"],
+    includes = ["include", "src"],
     linkopts = ["-lm"],
-    deps = [":sulfur_format_image", "@expat//:expat"],
+    deps = [":sulfur_format_image", ":sulfur_math_curves", "@expat//:expat"],
     visibility = ["//visibility:public"],
 )
 
@@ -489,6 +512,21 @@ genrule(
     for stage in ["vert", "frag"]
 ]
 
+genrule(
+    name = "graphics_composite_frag_spv",
+    srcs = ["src/graphics/draw.frag"],
+    outs = ["src/graphics/composite.frag.spv"],
+    tools = ["@vulkan_sdk_tools//:bin/glslc", "@vulkan_sdk_tools//:bin/spirv-val"],
+    cmd = "$(location @vulkan_sdk_tools//:bin/glslc) --target-env=vulkan1.0 -DSULFUR_COMPOSITE $(location src/graphics/draw.frag) -o $@ && $(location @vulkan_sdk_tools//:bin/spirv-val) --target-env vulkan1.0 $@",
+)
+
+genrule(
+    name = "graphics_composite_frag_embed",
+    srcs = [":graphics_composite_frag_spv"],
+    outs = ["src/graphics/composite_frag_spirv.h"],
+    cmd = "xxd -i -n sulfur_graphics_composite_frag_spirv $(location :graphics_composite_frag_spv) | sed -e 's/^unsigned char/alignas(4) static const unsigned char/' -e '/^unsigned int /d' > $@",
+)
+
 cc_library(
     name = "sulfur",
     srcs = [
@@ -572,6 +610,7 @@ cc_library(
     includes = ["include", "src", "src/device", "src/memory", "src/compute", "src/scheduler", "src/math"],
     linkopts = ["-lm", "-lpthread"],
     deps = [
+        ":sulfur_math_curves",
         "//external/vulkan:vulkan_headers",
         "//external/vulkan:vulkan_loader",
     ],
@@ -616,6 +655,7 @@ cc_library(
         ":graphics_geometry_frag_embed",
         ":graphics_texture_vert_embed",
         ":graphics_texture_frag_embed",
+        ":graphics_composite_frag_embed",
     ],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     includes = ["include", "src"],

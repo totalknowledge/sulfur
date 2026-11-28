@@ -2,6 +2,7 @@
 #define SULFUR_GRAPHICS_H
 
 #include <sulfur/device.h>
+#include <sulfur/math/geometry.h>
 #include <sulfur/math/transform.h>
 
 #include <vulkan/vulkan.h>
@@ -114,6 +115,68 @@ typedef struct sulfur_graphics_path_contour {
     uint32_t point_count;
 } sulfur_graphics_path_contour;
 
+typedef enum sulfur_graphics_gradient_type {
+    SULFUR_GRAPHICS_GRADIENT_LINEAR = 0,
+    SULFUR_GRAPHICS_GRADIENT_RADIAL = 1,
+} sulfur_graphics_gradient_type;
+
+typedef enum sulfur_graphics_spread_mode {
+    SULFUR_GRAPHICS_SPREAD_PAD = 0,
+    SULFUR_GRAPHICS_SPREAD_REPEAT = 1,
+    SULFUR_GRAPHICS_SPREAD_REFLECT = 2,
+} sulfur_graphics_spread_mode;
+
+typedef struct sulfur_graphics_gradient_stop {
+    float offset;
+    sulfur_graphics_color color;
+} sulfur_graphics_gradient_stop;
+
+typedef struct sulfur_graphics_gradient_desc {
+    sulfur_graphics_gradient_type type;
+    sulfur_graphics_spread_mode spread;
+    bool linear_interpolation;
+    float p0[2];
+    float p1[2];
+    float r0;
+    float r1;
+    float opacity;
+    sulfur_mat3d gradient_to_geometry;
+    const sulfur_graphics_gradient_stop *stops;
+    size_t stop_count;
+} sulfur_graphics_gradient_desc;
+
+typedef enum sulfur_graphics_mask_mode {
+    SULFUR_GRAPHICS_MASK_ALPHA = 0,
+    SULFUR_GRAPHICS_MASK_LUMINANCE = 1,
+} sulfur_graphics_mask_mode;
+
+typedef enum sulfur_graphics_filter_op {
+    SULFUR_GRAPHICS_FILTER_FLOOD = 0,
+    SULFUR_GRAPHICS_FILTER_OFFSET = 1,
+    SULFUR_GRAPHICS_FILTER_GAUSSIAN_BLUR_H = 2,
+    SULFUR_GRAPHICS_FILTER_GAUSSIAN_BLUR_V = 3,
+    SULFUR_GRAPHICS_FILTER_COLOR_MATRIX = 4,
+    SULFUR_GRAPHICS_FILTER_COMPONENT_TRANSFER = 5,
+    SULFUR_GRAPHICS_FILTER_BLEND = 6,
+    SULFUR_GRAPHICS_FILTER_COMPOSITE = 7,
+    SULFUR_GRAPHICS_FILTER_MORPHOLOGY = 8,
+    SULFUR_GRAPHICS_FILTER_CONVOLVE_MATRIX = 9,
+    SULFUR_GRAPHICS_FILTER_DISPLACEMENT_MAP = 10,
+    SULFUR_GRAPHICS_FILTER_LIGHTING = 11,
+} sulfur_graphics_filter_op;
+
+typedef struct sulfur_graphics_filter_desc {
+    sulfur_graphics_filter_op op;
+    sulfur_graphics_texture *in1;
+    sulfur_graphics_texture *in2;
+    sulfur_graphics_filter sampler_filter;
+    bool linear_color_space;
+    float subregion[4];
+    float scalar_params[4];
+    const float *params;
+    size_t param_count;
+} sulfur_graphics_filter_desc;
+
 typedef struct sulfur_graphics_native {
     VkInstance instance;
     VkPhysicalDevice physical_device;
@@ -202,6 +265,10 @@ sulfur_status sulfur_graphics_draw_font_text(
     sulfur_graphics_target *target, sulfur_graphics_font *font,
     const char *utf8, float x, float baseline, float size, float max_width,
     sulfur_graphics_text_alignment alignment, sulfur_graphics_color color);
+sulfur_status sulfur_graphics_font_text_contours(
+    sulfur_graphics_font *font, const char *utf8, float x, float baseline,
+    float size, sulfur_contour_f64 **contours_out, size_t *count_out,
+    float *advance_out);
 sulfur_status sulfur_graphics_geometry_destroy(sulfur_graphics_geometry *geometry);
 sulfur_status sulfur_graphics_geometry_get_native(
     const sulfur_graphics_geometry *geometry,
@@ -297,6 +364,45 @@ sulfur_status sulfur_graphics_stroke_line(sulfur_graphics_target *target,
 sulfur_status sulfur_graphics_stroke_rect(sulfur_graphics_target *target,
                                           float x, float y, float width, float height,
                                           float thickness, sulfur_graphics_color color);
+sulfur_status sulfur_graphics_fill_rect_gradient(
+    sulfur_graphics_target *target, float x, float y, float width, float height,
+    float radius, const sulfur_graphics_gradient_desc *gradient);
+sulfur_status sulfur_graphics_fill_ellipse_gradient(
+    sulfur_graphics_target *target, float x, float y, float width, float height,
+    const sulfur_graphics_gradient_desc *gradient);
+sulfur_status sulfur_graphics_fill_path_gradient(
+    sulfur_graphics_target *target, const sulfur_graphics_path_contour *contours,
+    size_t contour_count, sulfur_graphics_fill_rule rule,
+    const sulfur_graphics_gradient_desc *gradient);
+sulfur_status sulfur_graphics_stroke_path(
+    sulfur_graphics_target *target, const sulfur_contour_f64 *contours,
+    size_t contour_count, const sulfur_stroke_style_f64 *stroke_style,
+    sulfur_graphics_color color);
+sulfur_status sulfur_graphics_stroke_path_gradient(
+    sulfur_graphics_target *target, const sulfur_contour_f64 *contours,
+    size_t contour_count, const sulfur_stroke_style_f64 *stroke_style,
+    const sulfur_graphics_gradient_desc *gradient);
+sulfur_status sulfur_graphics_push_clip_path(
+    sulfur_graphics_target *target, const sulfur_graphics_path_contour *contours,
+    size_t contour_count, sulfur_graphics_fill_rule rule);
+sulfur_status sulfur_graphics_push_clip_union(
+    sulfur_graphics_target *target,
+    const sulfur_graphics_path_contour *const *shape_contours,
+    const size_t *shape_contour_counts,
+    const sulfur_graphics_fill_rule *shape_rules, size_t shape_count);
+sulfur_status sulfur_graphics_pop_clip_path(sulfur_graphics_target *target);
+sulfur_status sulfur_graphics_draw_masked(
+    sulfur_graphics_target *target, float x, float y, float width, float height,
+    sulfur_graphics_texture *source, sulfur_graphics_filter source_filter,
+    sulfur_graphics_texture *mask, sulfur_graphics_filter mask_filter,
+    sulfur_graphics_mask_mode mask_mode, float opacity);
+sulfur_status sulfur_graphics_draw_pattern_masked(
+    sulfur_graphics_target *target, float x, float y, float width, float height,
+    sulfur_graphics_texture *tile, sulfur_graphics_filter tile_filter,
+    sulfur_mat3d tile_to_geometry, float tile_width, float tile_height,
+    sulfur_graphics_texture *mask, float opacity);
+sulfur_status sulfur_graphics_apply_filter(
+    sulfur_graphics_target *target, const sulfur_graphics_filter_desc *desc);
 sulfur_status sulfur_graphics_draw_text(sulfur_graphics_target *target, const char *text,
                                         float x, float baseline, float size,
                                         float max_width, sulfur_graphics_color color);

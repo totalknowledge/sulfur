@@ -1,3 +1,10 @@
+#ifdef SULFUR_CURVES_ONLY
+#include <sulfur/math/arithmetic.h>
+#include <sulfur/math/matrix.h>
+#include <math.h>
+#include <stddef.h>
+#include <string.h>
+#else
 #include "math/math_internal.h"
 #include "scheduler/scheduler_internal.h"
 
@@ -29,7 +36,9 @@ typedef struct batch_mul_push {
     uint32_t count;
     uint32_t dim;
 } batch_mul_push;
+#endif
 
+#ifdef SULFUR_CURVES_ONLY
 static sulfur_status invert_small_f64(const double *src, double *dst, size_t n)
 {
     double aug[16 * 2];
@@ -800,7 +809,9 @@ bool sulfur_mat4d_approx_equal(sulfur_mat4d a, sulfur_mat4d b, double abs_tol, d
     }
     return true;
 }
+#endif
 
+#ifndef SULFUR_CURVES_ONLY
 static uint64_t matrix_elem_size(sulfur_math_type type)
 {
     if (type == SULFUR_MATH_F32) {
@@ -2320,3 +2331,4 @@ sulfur_status sulfur_mat4d_batch_mul(sulfur_math_context *context, const sulfur_
 {
     return matrix_batch_mul_run(context, 4U, true, a, b, out, count);
 }
+#endif

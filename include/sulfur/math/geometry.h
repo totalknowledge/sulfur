@@ -196,6 +196,65 @@ sulfur_status sulfur_sdf_grid_f64(sulfur_math_context *context,
                                   uint32_t nx, uint32_t ny, uint32_t nz,
                                   double *out);
 
+typedef enum sulfur_line_cap {
+    SULFUR_LINE_CAP_BUTT = 0,
+    SULFUR_LINE_CAP_ROUND = 1,
+    SULFUR_LINE_CAP_SQUARE = 2,
+} sulfur_line_cap;
+
+typedef enum sulfur_line_join {
+    SULFUR_LINE_JOIN_MITER = 0,
+    SULFUR_LINE_JOIN_ROUND = 1,
+    SULFUR_LINE_JOIN_BEVEL = 2,
+} sulfur_line_join;
+
+typedef struct sulfur_stroke_style_f64 {
+    double width;
+    double miter_limit;
+    sulfur_line_cap cap;
+    sulfur_line_join join;
+    const double *dash_array;
+    size_t dash_count;
+    double dash_offset;
+    double tolerance;
+} sulfur_stroke_style_f64;
+
+typedef struct sulfur_contour_f64 {
+    sulfur_vec2d *points;
+    size_t count;
+    bool closed;
+} sulfur_contour_f64;
+
+sulfur_status sulfur_arc_to_cubics_f64(sulfur_vec2d start, double rx, double ry,
+                                       double x_axis_rotation_deg,
+                                       bool large_arc, bool sweep,
+                                       sulfur_vec2d end,
+                                       sulfur_vec2d cubics_out[12],
+                                       size_t *segment_count_out);
+void sulfur_bezier_quadratic_bounds_f64(sulfur_vec2d p0, sulfur_vec2d p1,
+                                        sulfur_vec2d p2, sulfur_vec2d *min_out,
+                                        sulfur_vec2d *max_out);
+void sulfur_bezier_cubic_bounds_f64(sulfur_vec2d p0, sulfur_vec2d p1,
+                                    sulfur_vec2d p2, sulfur_vec2d p3,
+                                    sulfur_vec2d *min_out,
+                                    sulfur_vec2d *max_out);
+sulfur_status sulfur_bezier_quadratic_flatten_f64(
+    sulfur_vec2d p0, sulfur_vec2d p1, sulfur_vec2d p2,
+    const double transform_2x3[6], double tolerance,
+    sulfur_vec2d **points, size_t *count, size_t *capacity, size_t max_points);
+sulfur_status sulfur_bezier_cubic_flatten_f64(
+    sulfur_vec2d p0, sulfur_vec2d p1, sulfur_vec2d p2, sulfur_vec2d p3,
+    const double transform_2x3[6], double tolerance,
+    sulfur_vec2d **points, size_t *count, size_t *capacity, size_t max_points);
+sulfur_status sulfur_stroke_expand_contours_f64(
+    const sulfur_contour_f64 *input_contours, size_t input_count,
+    const sulfur_stroke_style_f64 *style, sulfur_contour_f64 **out_contours,
+    size_t *out_count, size_t max_points);
+void sulfur_contours_free_f64(sulfur_contour_f64 *contours, size_t count);
+bool sulfur_point_in_contours_f64(sulfur_vec2d point,
+                                  const sulfur_contour_f64 *contours,
+                                  size_t contour_count, bool even_odd);
+
 #ifdef __cplusplus
 }
 #endif

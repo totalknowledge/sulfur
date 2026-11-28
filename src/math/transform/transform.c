@@ -1,3 +1,143 @@
+#ifdef SULFUR_CURVES_ONLY
+#include <sulfur/math/transform.h>
+#include <math.h>
+
+sulfur_mat3d sulfur_transform_2d_translation_f64(double tx, double ty)
+{
+    return (sulfur_mat3d){{
+        1.0, 0.0, tx,
+        0.0, 1.0, ty,
+        0.0, 0.0, 1.0,
+    }};
+}
+
+sulfur_mat3d sulfur_transform_2d_scale_f64(double sx, double sy)
+{
+    return (sulfur_mat3d){{
+        sx,  0.0, 0.0,
+        0.0, sy,  0.0,
+        0.0, 0.0, 1.0,
+    }};
+}
+
+sulfur_mat3d sulfur_transform_2d_rotation_f64(double radians)
+{
+    const double c = cos(radians);
+    const double s = sin(radians);
+    return (sulfur_mat3d){{
+        c,   -s,  0.0,
+        s,   c,   0.0,
+        0.0, 0.0, 1.0,
+    }};
+}
+
+sulfur_mat3d sulfur_transform_2d_rotation_about_f64(double radians, double cx, double cy)
+{
+    return sulfur_mat3d_mul(
+        sulfur_transform_2d_translation_f64(cx, cy),
+        sulfur_mat3d_mul(
+            sulfur_transform_2d_rotation_f64(radians),
+            sulfur_transform_2d_translation_f64(-cx, -cy)));
+}
+
+sulfur_mat3d sulfur_transform_2d_skew_x_f64(double radians)
+{
+    return (sulfur_mat3d){{
+        1.0, tan(radians), 0.0,
+        0.0, 1.0,          0.0,
+        0.0, 0.0,          1.0,
+    }};
+}
+
+sulfur_mat3d sulfur_transform_2d_skew_y_f64(double radians)
+{
+    return (sulfur_mat3d){{
+        1.0,          0.0, 0.0,
+        tan(radians), 1.0, 0.0,
+        0.0,          0.0, 1.0,
+    }};
+}
+
+sulfur_mat3d sulfur_transform_2d_matrix_f64(double a, double b, double c,
+                                            double d, double e, double f)
+{
+    return (sulfur_mat3d){{
+        a,   c,   e,
+        b,   d,   f,
+        0.0, 0.0, 1.0,
+    }};
+}
+
+sulfur_vec2d sulfur_transform_2d_point_f64(sulfur_mat3d transform, sulfur_vec2d point)
+{
+    return (sulfur_vec2d){
+        transform.m[0] * point.x + transform.m[1] * point.y + transform.m[2],
+        transform.m[3] * point.x + transform.m[4] * point.y + transform.m[5],
+    };
+}
+
+sulfur_vec2d sulfur_transform_2d_direction_f64(sulfur_mat3d transform, sulfur_vec2d direction)
+{
+    return (sulfur_vec2d){
+        transform.m[0] * direction.x + transform.m[1] * direction.y,
+        transform.m[3] * direction.x + transform.m[4] * direction.y,
+    };
+}
+
+void sulfur_transform_2d_bounds_f64(sulfur_mat3d transform,
+                                    double min_x, double min_y,
+                                    double max_x, double max_y,
+                                    double *out_min_x, double *out_min_y,
+                                    double *out_max_x, double *out_max_y)
+{
+    const sulfur_vec2d corners[4] = {
+        sulfur_transform_2d_point_f64(transform, (sulfur_vec2d){min_x, min_y}),
+        sulfur_transform_2d_point_f64(transform, (sulfur_vec2d){max_x, min_y}),
+        sulfur_transform_2d_point_f64(transform, (sulfur_vec2d){min_x, max_y}),
+        sulfur_transform_2d_point_f64(transform, (sulfur_vec2d){max_x, max_y}),
+    };
+    double bx0 = corners[0].x;
+    double by0 = corners[0].y;
+    double bx1 = corners[0].x;
+    double by1 = corners[0].y;
+    for (size_t i = 1U; i < 4U; ++i) {
+        if (corners[i].x < bx0) {
+            bx0 = corners[i].x;
+        }
+        if (corners[i].y < by0) {
+            by0 = corners[i].y;
+        }
+        if (corners[i].x > bx1) {
+            bx1 = corners[i].x;
+        }
+        if (corners[i].y > by1) {
+            by1 = corners[i].y;
+        }
+    }
+    if (out_min_x != NULL) {
+        *out_min_x = bx0;
+    }
+    if (out_min_y != NULL) {
+        *out_min_y = by0;
+    }
+    if (out_max_x != NULL) {
+        *out_max_x = bx1;
+    }
+    if (out_max_y != NULL) {
+        *out_max_y = by1;
+    }
+}
+
+sulfur_mat4f sulfur_transform_2d_to_mat4f(sulfur_mat3d transform)
+{
+    return (sulfur_mat4f){{
+        (float)transform.m[0], (float)transform.m[1], 0.0f, (float)transform.m[2],
+        (float)transform.m[3], (float)transform.m[4], 0.0f, (float)transform.m[5],
+        0.0f,                  0.0f,                  1.0f, 0.0f,
+        0.0f,                  0.0f,                  0.0f, 1.0f,
+    }};
+}
+#else
 #include "math/math_internal.h"
 
 #include <math.h>
@@ -513,3 +653,4 @@ sulfur_status sulfur_transform_rotate_mat3_batch_f64(sulfur_math_context *contex
     return transform_bulk_run(context, TRANSFORM_OP_ROTATE_MAT3, true, &rotation,
                               sizeof(rotation), iterations, in, out, count);
 }
+#endif
