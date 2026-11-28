@@ -355,13 +355,11 @@ Graphics provides Vulkan presentation, 2D primitives, blending, and TrueType tex
 
 ## Formats and SVG
 
-`//:sulfur_format_svg` loads and rasterizes static SVG without Graphics, Windowing, Runtime, or Vulkan. Include `<sulfur/format/svg.h>` or `<sulfur/format.h>`. Load a document with `sulfur_svg_load_string`, `sulfur_svg_load_memory` using an explicit byte count, or `sulfur_svg_load_file`. The document owns its parsed content after loading and remains reusable after the source buffer or file is released. Destroy it with `sulfur_svg_destroy`. `sulfur_svg_get_info` reports intrinsic CSS lengths and units, the ViewBox, pixel dimensions when resolvable, and aspect ratio. A ViewBox alone does not define natural pixel dimensions; use an explicit raster viewport in that case. The default physical-unit resolution is 96 DPI; `sulfur_svg_load_memory_config` and `sulfur_svg_load_file_config` accept a different DPI and resource limits.
+`//:sulfur_format_svg` uses pinned Expat 2.10.0 for namespace-aware XML parsing. It retains a Sulfur-owned element tree, text, attributes, dimensions, ViewBox, and an ID index. Loading from strings, explicit-length memory, and files does not initialize or link Vulkan. The parser rejects document types and external entities and enforces source, retained-storage, depth, element, attribute, and ID limits. `sulfur_svg_get_info` and `sulfur_svg_has_element` are available without Graphics.
 
-`sulfur_svg_rasterize` renders the parsed document into a new, tightly packed RGBA8 image at the requested resolution. `sulfur_svg_rasterize_natural` uses intrinsic pixel dimensions when available. `sulfur_svg_rasterize_with_options` adds an optional background and element selection. Element IDs are passed without `#`; `SULFUR_SVG_ELEMENT_ISOLATED` extracts an element into its own viewport, while `SULFUR_SVG_ELEMENT_LAYER` preserves its position in the document viewport. `sulfur_svg_has_element` and `sulfur_svg_get_bounds` query IDs and ink bounds. `sulfur_svg_set_stylesheet` applies a user-origin CSS stylesheet to subsequent renders of that document. Image pixels returned by `sulfur_image_get_pixels` are borrowed until `sulfur_image_destroy`, and each raster image remains valid after its SVG document is destroyed. One SVG document must not be mutated or rendered concurrently; separate documents may be used on separate threads.
+The previous librsvg and Cairo backend and its SVG-specific build dependencies have been removed. Native Vulkan SVG drawing, raster output, texture generation, element bounds, and stylesheet interpretation are still incomplete. Those operations return `SULFUR_STATUS_UNSUPPORTED`; SVG-based UI artwork cannot render until the Vulkan implementation is complete. No CPU rasterization fallback is provided.
 
-Raster output is straight-alpha RGBA8 with sRGB-style byte encoding. The implementation converts Cairo's native-endian premultiplied ARGB32 pixels, including partially transparent edges, before passing them to Graphics. It does not perform ICC color management. `//:sulfur_graphics_svg` is an optional bridge declared in `<sulfur/graphics_svg.h>`; it rasterizes through Formats, then calls existing Graphics texture and sprite geometry APIs. Create an offscreen or window target first so the Graphics context has selected its device before creating textures. Reuse the SVG document, and rerasterize at the framebuffer size required by the current display scale when that size changes.
-
-The SVG wrapper uses librsvg 2.61.3 with Cairo and GLib. The matching LGPL-licensed librsvg C headers and package copyright notice are in `third_party/librsvg/`; Bazel links the system `librsvg-2.so.2` and uses system Cairo, GLib, Gio, and GdkPixbuf headers and libraries through `@system_svg_headers`. This Linux x86_64 setup requires a compatible, security-maintained runtime. Rendering relies on librsvg's static SVG support; it does not implement animation, scripting, browser behavior, or the whole SVG 1.1/2 specification. Documents are loaded without a base URI, including file loads, so relative and absolute external file references cannot resolve; supported `data:` resources and same-document references remain available. The default limits are 16 MiB of SVG source, 16,384 pixels per output dimension, 64 million output pixels, and 256 MiB per output buffer. These limits do not bound librsvg's internal memory use, embedded resource expansion, or execution time; render hostile content in an isolated worker process when stronger limits are required.
+The SVG rendering examples listed below compile but cannot complete until that renderer is available.
 
 ```bash
 bazel run //examples/format:svg
@@ -396,6 +394,19 @@ bazel run //benchmarks:ui_benchmark -- --render
 ```
 
 The benchmark measures button creation, preferred-size measurement, hit testing, normalized event handling, optional offscreen rendering, resident-memory change, and idle thread CPU time at 10, 100, 1,000, and 10,000 buttons. GPU results depend on the available Vulkan device and fonts.
+
+## UI sliders
+
+Create a slider with `sulfur_ui_slider_create` and use `sulfur_ui_slider_control` for shared bounds, visibility, enabled state, focus, padding, and accessibility. The default range is 0 to 100. A zero step is continuous; a positive step snaps to increments anchored at the minimum, with the maximum always reachable. Values halfway between permitted points snap upward. Range and step changes normalize the current value. `sulfur_ui_slider_set_value` can publish a value-change event or update silently.
+
+Sliders support horizontal and vertical layouts, reversed direction, pointer and touch dragging, arrow and Home/End/Page keys, configurable controller button bindings, and optional wheel adjustment. The wheel is disabled until its increment is set. Live updates are the default; commit-on-release retains a preview value until release and discards it on cancellation. Subscribe to `sulfur_ui_slider_event_type` for slider events, and dispatch the Event queue after input handling. The default track, fill, handle, and focus indicator draw through Vulkan Graphics in light or dark themes. The accessible slider record includes its numeric range, value, step, and orientation; operating-system screen-reader integration is not implemented.
+
+The current slider does not render SVG skins, ticks, or value labels. SVG artwork depends on the unfinished native Vulkan SVG renderer described above; no Cairo or software rendering path is used.
+
+```bash
+bazel run //examples/ui:sliders
+bazel test //tests/unit/ui:slider_test //tests/integration/ui:slider_render_test
+```
 
 ## Graphics
 

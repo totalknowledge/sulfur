@@ -8,9 +8,22 @@
 extern "C" {
 #endif
 
+sulfur_status sulfur_graphics_draw_svg(sulfur_graphics_target *target,
+    const sulfur_svg *svg, const sulfur_svg_raster_options *options,
+    float x, float y, float width, float height);
+sulfur_status sulfur_graphics_svg_rasterize(sulfur_graphics_context *context,
+    const sulfur_svg *svg, const sulfur_svg_raster_options *options,
+    sulfur_image **image);
+sulfur_status sulfur_graphics_svg_rasterize_natural(
+    sulfur_graphics_context *context, const sulfur_svg *svg,
+    sulfur_image **image);
 sulfur_status sulfur_graphics_texture_create_from_svg(
     sulfur_graphics_context *context, const sulfur_svg *svg,
     uint32_t width, uint32_t height, sulfur_graphics_texture **texture);
+sulfur_status sulfur_graphics_texture_create_from_svg_options(
+    sulfur_graphics_context *context, const sulfur_svg *svg,
+    const sulfur_svg_raster_options *options,
+    sulfur_graphics_texture **texture);
 sulfur_status sulfur_graphics_texture_update_from_svg(
     sulfur_graphics_texture *texture, sulfur_graphics_image_region region,
     const sulfur_svg *svg);

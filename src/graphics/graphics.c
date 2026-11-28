@@ -2890,7 +2890,8 @@ static sulfur_status graphics_make_offscreen_resources(sulfur_graphics_target *t
     VkResult format_result = vkGetPhysicalDeviceImageFormatProperties(sulfur->physical,
         VK_FORMAT_R8G8B8A8_SRGB, VK_IMAGE_TYPE_2D, VK_IMAGE_TILING_OPTIMAL,
         VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
-        VK_IMAGE_USAGE_TRANSFER_DST_BIT, 0U, &image_properties);
+        VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+        0U, &image_properties);
     if (format_result != VK_SUCCESS || width > image_properties.maxExtent.width ||
         height > image_properties.maxExtent.height) {
         return SULFUR_STATUS_UNSUPPORTED;
@@ -2915,7 +2916,7 @@ static sulfur_status graphics_make_offscreen_resources(sulfur_graphics_target *t
         .samples = VK_SAMPLE_COUNT_1_BIT,
         .tiling = VK_IMAGE_TILING_OPTIMAL,
         .usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
-                 VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+                 VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
         .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
         .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
     };
@@ -3316,6 +3317,239 @@ sulfur_status sulfur_graphics_target_get_texture(sulfur_graphics_target *target,
     }
     *borrowed_texture = target->offscreen_texture;
     return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_graphics_target_take_texture(sulfur_graphics_target *target,
+                                                 sulfur_graphics_texture **texture)
+{
+    if (target == NULL || texture == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
+    *texture = NULL;
+    if (!target->offscreen || target->offscreen_texture == NULL ||
+        target->frame_active || target->offscreen_texture->frame_references != 0U) {
+        return SULFUR_STATUS_RESOURCE_BUSY;
+    }
+    sulfur_status status = sulfur_graphics_target_wait(target);
+    if (status != SULFUR_STATUS_SUCCESS) return status;
+    if (target->context->texture_count == UINT32_MAX) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    *texture = target->offscreen_texture;
+    target->offscreen_texture = NULL;
+    (*texture)->owner_target = NULL;
+    (*texture)->initialized = true;
+    ++target->context->texture_count;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_graphics_target_read_rgba8(sulfur_graphics_target *target,
+                                                uint8_t *pixels, size_t byte_count)
+{
+    if (target == NULL || pixels == NULL || !target->offscreen ||
+        target->offscreen_texture == NULL || target->frame_active) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    uint64_t required = (uint64_t)target->extent.width * target->extent.height * 4U;
+    if (required > SIZE_MAX || byte_count < (size_t)required) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    sulfur_status status = sulfur_graphics_target_wait(target);
+    if (status != SULFUR_STATUS_SUCCESS) return status;
+    sulfur_device *sulfur = target->context->device;
+    sulfur_buffer *staging = NULL;
+    sulfur_buffer_desc desc = {
+        .size = required,
+        .usage = SULFUR_BUFFER_TRANSFER_DESTINATION,
+        .preference = SULFUR_MEMORY_HOST,
+        .required = {.host_visible = true},
+        .preferred = {.host_coherent = true},
+    };
+    status = sulfur_buffer_create(sulfur, &desc, &staging);
+    if (status != SULFUR_STATUS_SUCCESS) return status;
+    VkDevice device = sulfur->logical;
+    VkCommandPool pool = VK_NULL_HANDLE;
+    VkCommandBuffer command = VK_NULL_HANDLE;
+    VkCommandPoolCreateInfo pool_info = {
+        .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
+        .queueFamilyIndex = sulfur->queue_family,
+    };
+    VkResult result = vkCreateCommandPool(device, &pool_info, NULL, &pool);
+    if (result == VK_SUCCESS) {
+        VkCommandBufferAllocateInfo allocation = {
+            .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
+            .commandPool = pool,
+            .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
+            .commandBufferCount = 1U,
+        };
+        result = vkAllocateCommandBuffers(device, &allocation, &command);
+    }
+    if (result == VK_SUCCESS) {
+        VkCommandBufferBeginInfo begin = {
+            .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+            .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
+        };
+        result = vkBeginCommandBuffer(command, &begin);
+    }
+    if (result == VK_SUCCESS) {
+        VkImageMemoryBarrier barrier = {
+            .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+            .srcAccessMask = VK_ACCESS_SHADER_READ_BIT,
+            .dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT,
+            .oldLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            .newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .image = target->offscreen_texture->image,
+            .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0U, 1U, 0U, 1U},
+        };
+        vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+            VK_PIPELINE_STAGE_TRANSFER_BIT, 0U, 0U, NULL, 0U, NULL, 1U, &barrier);
+        VkBufferImageCopy copy = {
+            .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0U, 0U, 1U},
+            .imageExtent = {target->extent.width, target->extent.height, 1U},
+        };
+        vkCmdCopyImageToBuffer(command, target->offscreen_texture->image,
+            VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, staging->handle, 1U, &copy);
+        barrier.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+        barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+        barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+        barrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT,
+            VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0U, 0U, NULL, 0U, NULL,
+            1U, &barrier);
+        result = vkEndCommandBuffer(command);
+    }
+    if (result == VK_SUCCESS) {
+        VkSubmitInfo submit = {
+            .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
+            .commandBufferCount = 1U,
+            .pCommandBuffers = &command,
+        };
+        result = vkQueueSubmit(sulfur->queue, 1U, &submit, VK_NULL_HANDLE);
+    }
+    if (result == VK_SUCCESS) result = vkQueueWaitIdle(sulfur->queue);
+    status = sulfur_vk_status(result);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_buffer_read(staging, 0U, pixels, required);
+    }
+    if (pool != VK_NULL_HANDLE) vkDestroyCommandPool(device, pool, NULL);
+    sulfur_buffer_destroy(staging);
+    return status;
+}
+
+sulfur_status sulfur_graphics_texture_copy_from_target(
+    sulfur_graphics_texture *texture, sulfur_graphics_image_region region,
+    sulfur_graphics_target *source)
+{
+    if (texture == NULL || source == NULL || texture->owner_target != NULL ||
+        source->offscreen_texture == NULL || source->frame_active ||
+        texture->context != source->context ||
+        texture->frame_references != 0U || region.width == 0U ||
+        region.height == 0U || region.x >= texture->width ||
+        region.y >= texture->height ||
+        region.width > texture->width - region.x ||
+        region.height > texture->height - region.y ||
+        region.width > source->extent.width ||
+        region.height > source->extent.height) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    sulfur_status status = sulfur_graphics_target_wait(source);
+    if (status != SULFUR_STATUS_SUCCESS) return status;
+    sulfur_device *sulfur = texture->context->device;
+    VkDevice device = sulfur->logical;
+    VkCommandPool pool = VK_NULL_HANDLE;
+    VkCommandBuffer command = VK_NULL_HANDLE;
+    VkCommandPoolCreateInfo pool_info = {
+        .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
+        .queueFamilyIndex = sulfur->queue_family,
+    };
+    VkResult result = vkCreateCommandPool(device, &pool_info, NULL, &pool);
+    if (result == VK_SUCCESS) {
+        VkCommandBufferAllocateInfo allocation = {
+            .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
+            .commandPool = pool,
+            .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
+            .commandBufferCount = 1U,
+        };
+        result = vkAllocateCommandBuffers(device, &allocation, &command);
+    }
+    if (result == VK_SUCCESS) {
+        VkCommandBufferBeginInfo begin = {
+            .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+            .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
+        };
+        result = vkBeginCommandBuffer(command, &begin);
+    }
+    if (result == VK_SUCCESS) {
+        VkImageMemoryBarrier barriers[2] = {
+            {
+                .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+                .srcAccessMask = VK_ACCESS_SHADER_READ_BIT,
+                .dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT,
+                .oldLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                .newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                .image = source->offscreen_texture->image,
+                .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0U, 1U, 0U, 1U},
+            },
+            {
+                .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+                .srcAccessMask = texture->initialized ? VK_ACCESS_SHADER_READ_BIT : 0U,
+                .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+                .oldLayout = texture->initialized
+                    ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+                    : VK_IMAGE_LAYOUT_UNDEFINED,
+                .newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                .image = texture->image,
+                .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0U, 1U, 0U, 1U},
+            },
+        };
+        vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+            VK_PIPELINE_STAGE_TRANSFER_BIT, 0U, 0U, NULL, 0U, NULL,
+            2U, barriers);
+        VkImageCopy copy = {
+            .srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0U, 0U, 1U},
+            .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0U, 0U, 1U},
+            .dstOffset = {(int32_t)region.x, (int32_t)region.y, 0},
+            .extent = {region.width, region.height, 1U},
+        };
+        vkCmdCopyImage(command, source->offscreen_texture->image,
+            VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, texture->image,
+            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1U, &copy);
+        barriers[0].srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+        barriers[0].dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+        barriers[0].oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+        barriers[0].newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        barriers[1].srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        barriers[1].dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+        barriers[1].oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+        barriers[1].newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT,
+            VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0U, 0U, NULL, 0U, NULL,
+            2U, barriers);
+        result = vkEndCommandBuffer(command);
+    }
+    if (result == VK_SUCCESS) {
+        VkSubmitInfo submit = {
+            .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
+            .commandBufferCount = 1U,
+            .pCommandBuffers = &command,
+        };
+        result = vkQueueSubmit(sulfur->queue, 1U, &submit, VK_NULL_HANDLE);
+    }
+    if (result == VK_SUCCESS) result = vkQueueWaitIdle(sulfur->queue);
+    status = sulfur_vk_status(result);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        texture->initialized = true;
+        while (texture->watchers != NULL) {
+            struct sulfur_graphics_texture_watcher *watcher = texture->watchers;
+            watcher->invalidate(watcher->owner);
+        }
+    }
+    if (pool != VK_NULL_HANDLE) vkDestroyCommandPool(device, pool, NULL);
+    return status;
 }
 
 sulfur_status sulfur_graphics_target_resize(sulfur_graphics_target *target,
@@ -4234,6 +4468,22 @@ sulfur_status sulfur_graphics_set_clip(sulfur_graphics_target *target,
     return SULFUR_STATUS_SUCCESS;
 }
 
+sulfur_status sulfur_graphics_get_clip(const sulfur_graphics_target *target,
+                                       float *x, float *y, float *width,
+                                       float *height)
+{
+    if (target == NULL || !target->frame_active || x == NULL || y == NULL ||
+        width == NULL || height == NULL || target->scale == 0U) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    float scale = (float)target->scale;
+    *x = target->clip[0] / scale - target->pane_origin[0];
+    *y = target->clip[1] / scale - target->pane_origin[1];
+    *width = (target->clip[2] - target->clip[0]) / scale;
+    *height = (target->clip[3] - target->clip[1]) / scale;
+    return SULFUR_STATUS_SUCCESS;
+}
+
 static sulfur_status graphics_shape(sulfur_graphics_target *target, uint32_t kind,
                                     float a, float b, float c, float d, float detail,
                                     sulfur_graphics_color color)
@@ -4288,6 +4538,90 @@ sulfur_status sulfur_graphics_fill_rounded_rect(sulfur_graphics_target *target,
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     return graphics_shape(target, 1U, x, y, width, height, radius, color);
+}
+
+sulfur_status sulfur_graphics_fill_ellipse(sulfur_graphics_target *target,
+                                           float x, float y, float width,
+                                           float height, sulfur_graphics_color color)
+{
+    if (width < 0.0f || height < 0.0f) return SULFUR_STATUS_INVALID_ARGUMENT;
+    return graphics_shape(target, 4U, x, y, width, height, 0.0f, color);
+}
+
+sulfur_status sulfur_graphics_fill_path(sulfur_graphics_target *target,
+    const sulfur_graphics_path_contour *contours, size_t contour_count,
+    sulfur_graphics_fill_rule rule, sulfur_graphics_color color)
+{
+    if (target == NULL || !target->frame_active || contours == NULL ||
+        contour_count == 0U || contour_count > 100000U ||
+        (rule != SULFUR_GRAPHICS_FILL_NONZERO &&
+         rule != SULFUR_GRAPHICS_FILL_EVEN_ODD) ||
+        !isfinite(color.red) || !isfinite(color.green) ||
+        !isfinite(color.blue) || !isfinite(color.alpha) ||
+        color.red < 0.0f || color.red > 1.0f ||
+        color.green < 0.0f || color.green > 1.0f ||
+        color.blue < 0.0f || color.blue > 1.0f ||
+        color.alpha < 0.0f || color.alpha > 1.0f) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    size_t start = target->edge_count;
+    float min_x = INFINITY, min_y = INFINITY;
+    float max_x = -INFINITY, max_y = -INFINITY;
+    sulfur_status status = SULFUR_STATUS_SUCCESS;
+    for (size_t contour = 0U; contour < contour_count &&
+         status == SULFUR_STATUS_SUCCESS; ++contour) {
+        const sulfur_graphics_path_contour *path = &contours[contour];
+        if (path->points == NULL || path->point_count < 3U ||
+            path->point_count > 1000000U) {
+            status = SULFUR_STATUS_INVALID_ARGUMENT;
+            break;
+        }
+        for (uint32_t i = 0U; i < path->point_count; ++i) {
+            uint32_t next = (i + 1U) % path->point_count;
+            sulfur_vec3f first = {path->points[i * 2U],
+                path->points[i * 2U + 1U], 0.0f};
+            sulfur_vec3f last = {path->points[next * 2U],
+                path->points[next * 2U + 1U], 0.0f};
+            sulfur_vec3f mapped_first = {0}, mapped_last = {0};
+            status = sulfur_transform_point_f32(target->mapping,
+                first, &mapped_first);
+            if (status == SULFUR_STATUS_SUCCESS) {
+                status = sulfur_transform_point_f32(target->mapping,
+                    last, &mapped_last);
+            }
+            if (status != SULFUR_STATUS_SUCCESS) break;
+            float scale = (float)target->scale;
+            struct sulfur_graphics_edge edge = {
+                .x1 = (mapped_first.x + target->pane_origin[0]) * scale,
+                .y1 = (mapped_first.y + target->pane_origin[1]) * scale,
+                .x2 = (mapped_last.x + target->pane_origin[0]) * scale,
+                .y2 = (mapped_last.y + target->pane_origin[1]) * scale,
+            };
+            if (!isfinite(edge.x1) || !isfinite(edge.y1) ||
+                !isfinite(edge.x2) || !isfinite(edge.y2)) {
+                status = SULFUR_STATUS_INVALID_RANGE;
+                break;
+            }
+            min_x = fminf(min_x, fminf(edge.x1, edge.x2));
+            min_y = fminf(min_y, fminf(edge.y1, edge.y2));
+            max_x = fmaxf(max_x, fmaxf(edge.x1, edge.x2));
+            max_y = fmaxf(max_y, fmaxf(edge.y1, edge.y2));
+            status = sulfur_graphics_add_edge(target, edge);
+            if (status != SULFUR_STATUS_SUCCESS) break;
+        }
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        struct sulfur_graphics_primitive primitive = {
+            .bounds = {min_x, min_y, max_x, max_y},
+            .color = {color.red, color.green, color.blue, color.alpha},
+            .detail = {(float)start, (float)(target->edge_count - start)},
+            .extra = {3.0f, rule == SULFUR_GRAPHICS_FILL_EVEN_ODD ? 1.0f : 0.0f},
+        };
+        memcpy(primitive.clip, target->clip, sizeof(primitive.clip));
+        status = sulfur_graphics_add_primitive(target, primitive);
+    }
+    if (status != SULFUR_STATUS_SUCCESS) target->edge_count = start;
+    return status;
 }
 
 sulfur_status sulfur_graphics_stroke_line(sulfur_graphics_target *target,

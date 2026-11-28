@@ -6,6 +6,7 @@
 #include <sulfur/ui/theme.h>
 #include <sulfur/ui/button.h>
 #include <sulfur/ui/checkbox.h>
+#include <sulfur/ui/slider.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -45,9 +46,21 @@ typedef struct sulfur_ui_input_bindings {
     uint32_t space;
     uint32_t enter;
     uint32_t escape;
+    uint32_t left;
+    uint32_t right;
+    uint32_t up;
+    uint32_t down;
+    uint32_t home;
+    uint32_t end;
+    uint32_t page_up;
+    uint32_t page_down;
     uint32_t controller_activate;
     uint32_t controller_next;
     uint32_t controller_previous;
+    uint32_t slider_increase;
+    uint32_t slider_decrease;
+    uint32_t slider_page_increase;
+    uint32_t slider_page_decrease;
 } sulfur_ui_input_bindings;
 
 typedef struct sulfur_ui_config {

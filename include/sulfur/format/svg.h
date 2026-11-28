@@ -12,6 +12,7 @@ extern "C" {
 #endif
 
 typedef struct sulfur_svg sulfur_svg;
+typedef struct sulfur_svg_node sulfur_svg_node;
 
 typedef enum sulfur_svg_unit {
     SULFUR_SVG_UNIT_PERCENT,
@@ -56,6 +57,11 @@ typedef struct sulfur_svg_info {
 
 typedef struct sulfur_svg_config {
     size_t max_source_bytes;
+    size_t max_retained_bytes;
+    size_t max_elements;
+    size_t max_identifiers;
+    size_t max_xml_depth;
+    size_t max_attributes_per_element;
     uint32_t max_output_dimension;
     uint64_t max_output_pixels;
     size_t max_output_bytes;
@@ -96,12 +102,21 @@ sulfur_status sulfur_svg_get_bounds(const sulfur_svg *svg, const char *id,
     uint32_t viewport_height, sulfur_svg_rect *bounds);
 sulfur_status sulfur_svg_set_stylesheet(sulfur_svg *svg, const void *css,
                                          size_t byte_count);
-sulfur_status sulfur_svg_rasterize(const sulfur_svg *svg, uint32_t width,
-                                    uint32_t height, sulfur_image **image);
-sulfur_status sulfur_svg_rasterize_natural(const sulfur_svg *svg,
-                                            sulfur_image **image);
-sulfur_status sulfur_svg_rasterize_with_options(const sulfur_svg *svg,
-    const sulfur_svg_raster_options *options, sulfur_image **image);
+sulfur_status sulfur_svg_validate_output(const sulfur_svg *svg,
+                                          uint32_t width, uint32_t height);
+sulfur_status sulfur_svg_hit_test(const sulfur_svg *svg,
+    const char *element_id, double viewport_width, double viewport_height,
+    double x, double y, uint8_t alpha_threshold, bool *inside);
+const sulfur_svg_node *sulfur_svg_root(const sulfur_svg *svg);
+const sulfur_svg_node *sulfur_svg_node_children(const sulfur_svg_node *node);
+const sulfur_svg_node *sulfur_svg_node_next(const sulfur_svg_node *node);
+const sulfur_svg_node *sulfur_svg_find_element(const sulfur_svg *svg,
+                                               const char *id);
+const char *sulfur_svg_node_name(const sulfur_svg_node *node);
+const char *sulfur_svg_node_attribute(const sulfur_svg_node *node,
+                                      const char *name);
+const char *sulfur_svg_node_text(const sulfur_svg_node *node);
+const char *sulfur_svg_stylesheet(const sulfur_svg *svg);
 
 #ifdef __cplusplus
 }

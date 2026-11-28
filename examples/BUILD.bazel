@@ -74,6 +74,16 @@ alias(
 )
 
 alias(
+    name = "ui_checkboxes",
+    actual = "//examples/ui:checkboxes",
+)
+
+alias(
+    name = "ui_svg_checkboxes",
+    actual = "//examples/ui:svg_checkboxes",
+)
+
+alias(
     name = "event_timers",
     actual = "//examples/event:timers",
 )
@@ -167,6 +177,8 @@ filegroup(
         "//examples/ui:svg_buttons",
         "//examples/ui:runtime",
         "//examples/ui:panes",
+        "//examples/ui:checkboxes",
+        "//examples/ui:svg_checkboxes",
         "//examples/runtime:headless",
         "//examples/window:polygons",
         "//examples/window:sprite_geometry",

@@ -9,6 +9,33 @@ bazel_dep(name = "platforms", version = "1.0.0")
 http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
 new_local_repository = use_repo_rule("@bazel_tools//tools/build_defs/repo:local.bzl", "new_local_repository")
 
+http_archive(
+    name = "expat",
+    urls = ["https://github.com/libexpat/libexpat/releases/download/R_2_10_0/expat-2.10.0.tar.xz"],
+    sha256 = "c624ba2998fc65df1163a49641ff3f9ab73138b11641d92c86bee0fb01b1bc7f",
+    strip_prefix = "expat-2.10.0",
+    build_file_content = """
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+
+licenses(["notice"])
+
+cc_library(
+    name = "expat",
+    srcs = [
+        "lib/random_arc4random_buf.c",
+        "lib/xmlparse.c",
+        "lib/xmlrole.c",
+        "lib/xmltok.c",
+        "lib/xcs.c",
+    ],
+    hdrs = glob(["lib/*.h"]) + ["lib/xmltok_impl.c", "lib/xmltok_ns.c", "expat_config.h", "COPYING"],
+    includes = ["lib", "."],
+    linkopts = ["-lm"],
+    visibility = ["//visibility:public"],
+)
+""",
+)
+
 new_local_repository(
     name = "vulkan_sdk_tools",
     path = "external/vulkan/1.4.363.1/x86_64",
@@ -19,41 +46,6 @@ new_local_repository(
     name = "wayland_protocols",
     path = "/usr/share/wayland-protocols",
     build_file_content = "exports_files(['stable/xdg-shell/xdg-shell.xml', 'unstable/xdg-decoration/xdg-decoration-unstable-v1.xml', 'staging/cursor-shape/cursor-shape-v1.xml', 'stable/tablet/tablet-v2.xml'])",
-)
-
-new_local_repository(
-    name = "system_svg_headers",
-    path = "/usr",
-    build_file_content = """
-load("@rules_cc//cc:cc_library.bzl", "cc_library")
-
-cc_library(
-    name = "headers",
-    hdrs = glob([
-        "include/glib-2.0/**/*.h",
-        "lib/x86_64-linux-gnu/glib-2.0/include/**/*.h",
-        "include/cairo/**/*.h",
-        "include/pixman-1/**/*.h",
-        "include/gdk-pixbuf-2.0/**/*.h",
-        "include/freetype2/**/*.h",
-        "include/libpng16/**/*.h",
-        "include/libmount/**/*.h",
-        "include/blkid/**/*.h",
-    ]),
-    includes = [
-        "include/glib-2.0",
-        "lib/x86_64-linux-gnu/glib-2.0/include",
-        "include/cairo",
-        "include/pixman-1",
-        "include/gdk-pixbuf-2.0",
-        "include/freetype2",
-        "include/libpng16",
-        "include/libmount",
-        "include/blkid",
-    ],
-    visibility = ["//visibility:public"],
-)
-""",
 )
 
 http_archive(

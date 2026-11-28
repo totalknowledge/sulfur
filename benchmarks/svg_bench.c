@@ -1,6 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 
-#include <sulfur/format/svg.h>
+#include <sulfur/graphics_svg.h>
 
 #include <stdint.h>
 #include <stdio.h>
@@ -34,14 +34,23 @@ static int measure(const char *name, const char *markup)
     }
     printf("%s parse_ms=%.3f\n", name,
            (double)parse_ns / (double)iterations / 1000000.0);
+    sulfur_graphics_context *graphics = NULL;
+    if (sulfur_graphics_context_create(&graphics) != SULFUR_STATUS_SUCCESS) {
+        sulfur_svg_destroy(svg);
+        return 1;
+    }
     for (size_t size = 0U; size < sizeof(sizes) / sizeof(sizes[0]); ++size) {
         start = now_ns();
         for (uint32_t i = 0U; i < iterations; ++i) {
             sulfur_image *image = NULL;
-            sulfur_status status = sulfur_svg_rasterize(svg, sizes[size],
-                                                         sizes[size], &image);
+            sulfur_svg_raster_options options = {
+                .width = sizes[size], .height = sizes[size],
+            };
+            sulfur_status status = sulfur_graphics_svg_rasterize(graphics,
+                svg, &options, &image);
             if (status != SULFUR_STATUS_SUCCESS) {
                 fprintf(stderr, "%s: rasterization failed: %d\n", name, status);
+                (void)sulfur_graphics_context_destroy(graphics);
                 sulfur_svg_destroy(svg);
                 return 1;
             }
@@ -50,6 +59,7 @@ static int measure(const char *name, const char *markup)
         printf("%s raster_%u_ms=%.3f\n", name, sizes[size],
                (double)(now_ns() - start) / (double)iterations / 1000000.0);
     }
+    (void)sulfur_graphics_context_destroy(graphics);
     sulfur_svg_destroy(svg);
     return 0;
 }

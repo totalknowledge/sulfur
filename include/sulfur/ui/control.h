@@ -39,6 +39,7 @@ typedef struct sulfur_ui_insets {
 typedef enum sulfur_ui_role {
     SULFUR_UI_ROLE_BUTTON,
     SULFUR_UI_ROLE_CHECKBOX,
+    SULFUR_UI_ROLE_SLIDER,
 } sulfur_ui_role;
 
 typedef struct sulfur_ui_accessibility {
@@ -52,6 +53,12 @@ typedef struct sulfur_ui_accessibility {
     bool selected;
     bool mixed;
     bool can_activate;
+    bool has_numeric_value;
+    double minimum_value;
+    double maximum_value;
+    double current_value;
+    double step_size;
+    bool vertical;
 } sulfur_ui_accessibility;
 
 typedef bool (*sulfur_ui_hit_callback)(const sulfur_ui_control *control,

@@ -32,3 +32,28 @@ cc_binary(
     deps = ["//:sulfur_ui", "//:sulfur_window"],
     visibility = ["//examples:__pkg__"],
 )
+
+cc_binary(
+    name = "checkboxes",
+    srcs = ["checkboxes.c"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    deps = ["//:sulfur_ui"],
+    visibility = ["//examples:__pkg__"],
+)
+
+cc_binary(
+    name = "sliders",
+    srcs = ["sliders.c"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    deps = ["//:sulfur_ui"],
+    visibility = ["//examples:__pkg__"],
+)
+
+cc_binary(
+    name = "svg_checkboxes",
+    srcs = ["svg_checkboxes.c"],
+    data = ["game_checkbox.svg"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    deps = ["//:sulfur_ui"],
+    visibility = ["//examples:__pkg__"],
+)

@@ -6,3 +6,17 @@ cc_test(
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     deps = ["//:sulfur_ui", "@cmocka//:cmocka"],
 )
+
+cc_test(
+    name = "checkbox_test",
+    srcs = ["checkbox_test.c"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    deps = ["//:sulfur_ui", "@cmocka//:cmocka"],
+)
+
+cc_test(
+    name = "slider_test",
+    srcs = ["slider_test.c"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    deps = ["//:sulfur_ui", "@cmocka//:cmocka"],
+)

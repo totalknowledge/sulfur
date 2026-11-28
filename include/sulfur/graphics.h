@@ -104,6 +104,16 @@ typedef struct sulfur_graphics_color {
     float alpha;
 } sulfur_graphics_color;
 
+typedef enum sulfur_graphics_fill_rule {
+    SULFUR_GRAPHICS_FILL_NONZERO,
+    SULFUR_GRAPHICS_FILL_EVEN_ODD,
+} sulfur_graphics_fill_rule;
+
+typedef struct sulfur_graphics_path_contour {
+    const float *points;
+    uint32_t point_count;
+} sulfur_graphics_path_contour;
+
 typedef struct sulfur_graphics_native {
     VkInstance instance;
     VkPhysicalDevice physical_device;
@@ -212,6 +222,13 @@ sulfur_status sulfur_graphics_offscreen_target_create(sulfur_graphics_context *c
                                                       sulfur_graphics_target **target);
 sulfur_status sulfur_graphics_target_get_texture(sulfur_graphics_target *target,
                                                  sulfur_graphics_texture **borrowed_texture);
+sulfur_status sulfur_graphics_target_take_texture(sulfur_graphics_target *target,
+                                                 sulfur_graphics_texture **texture);
+sulfur_status sulfur_graphics_target_read_rgba8(sulfur_graphics_target *target,
+                                                uint8_t *pixels, size_t byte_count);
+sulfur_status sulfur_graphics_texture_copy_from_target(
+    sulfur_graphics_texture *texture, sulfur_graphics_image_region region,
+    sulfur_graphics_target *source);
 sulfur_status sulfur_graphics_target_resize(sulfur_graphics_target *target,
                                             uint32_t width, uint32_t height);
 void sulfur_graphics_target_destroy(sulfur_graphics_target *target);
@@ -259,12 +276,21 @@ sulfur_status sulfur_graphics_convert(sulfur_graphics_target *target,
                                       sulfur_vec3f point, sulfur_vec3f *result);
 sulfur_status sulfur_graphics_set_clip(sulfur_graphics_target *target,
                                        float x, float y, float width, float height);
+sulfur_status sulfur_graphics_get_clip(const sulfur_graphics_target *target,
+                                       float *x, float *y, float *width,
+                                       float *height);
 sulfur_status sulfur_graphics_fill_rect(sulfur_graphics_target *target,
                                         float x, float y, float width, float height,
                                         sulfur_graphics_color color);
 sulfur_status sulfur_graphics_fill_rounded_rect(sulfur_graphics_target *target,
                                                 float x, float y, float width, float height,
                                                 float radius, sulfur_graphics_color color);
+sulfur_status sulfur_graphics_fill_ellipse(sulfur_graphics_target *target,
+                                           float x, float y, float width,
+                                           float height, sulfur_graphics_color color);
+sulfur_status sulfur_graphics_fill_path(sulfur_graphics_target *target,
+    const sulfur_graphics_path_contour *contours, size_t contour_count,
+    sulfur_graphics_fill_rule rule, sulfur_graphics_color color);
 sulfur_status sulfur_graphics_stroke_line(sulfur_graphics_target *target,
                                           float x1, float y1, float x2, float y2,
                                           float thickness, sulfur_graphics_color color);

@@ -12,24 +12,6 @@ static sulfur_status report_document(const char *name, sulfur_svg *svg)
     printf("%s: viewBox=%g,%g %g x %g intrinsic=%s\n", name,
         info.viewbox.x, info.viewbox.y, info.viewbox.width, info.viewbox.height,
         info.has_intrinsic_pixels ? "yes" : "no");
-    const uint32_t sizes[] = {16U, 64U, 256U};
-    for (size_t i = 0U; i < sizeof(sizes) / sizeof(sizes[0]); ++i) {
-        sulfur_image *image = NULL;
-        status = sulfur_svg_rasterize(svg, sizes[i], sizes[i], &image);
-        if (status != SULFUR_STATUS_SUCCESS) {
-            return status;
-        }
-        sulfur_image_info image_info = {0};
-        status = sulfur_image_get_info(image, &image_info);
-        if (status == SULFUR_STATUS_SUCCESS) {
-            printf("  %u x %u: %zu RGBA8 bytes\n", image_info.width,
-                   image_info.height, image_info.byte_count);
-        }
-        sulfur_image_destroy(image);
-        if (status != SULFUR_STATUS_SUCCESS) {
-            return status;
-        }
-    }
     return SULFUR_STATUS_SUCCESS;
 }
 

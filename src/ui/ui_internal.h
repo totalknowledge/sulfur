@@ -38,6 +38,30 @@ struct sulfur_ui_checkbox {
     size_t skin_capacity;
 };
 
+struct sulfur_ui_slider {
+    sulfur_ui_button *button;
+    double minimum;
+    double maximum;
+    double value;
+    double preview;
+    double step;
+    double keyboard_increment;
+    double page_increment;
+    double wheel_increment;
+    double track_thickness;
+    double handle_width;
+    double handle_height;
+    double drag_offset;
+    sulfur_input_device_id drag_device;
+    uint64_t drag_contact;
+    sulfur_ui_activation_source drag_source;
+    sulfur_ui_slider_orientation orientation;
+    sulfur_ui_slider_update_mode update_mode;
+    sulfur_ui_slider_track_click track_click;
+    bool reversed;
+    bool dragging;
+};
+
 struct sulfur_ui_control {
     sulfur_ui_context *context;
     sulfur_ui_button *button;
@@ -73,6 +97,7 @@ struct sulfur_ui_control {
 struct sulfur_ui_button {
     sulfur_ui_control control;
     sulfur_ui_checkbox *checkbox;
+    sulfur_ui_slider *slider;
     char *text;
     sulfur_ui_style style;
     sulfur_ui_content_layout content_layout;
@@ -156,6 +181,23 @@ void sulfur_ui_checkbox_release_resources(sulfur_ui_checkbox *checkbox);
 sulfur_status sulfur_ui_checkbox_activate_internal(sulfur_ui_checkbox *checkbox,
     sulfur_ui_activation_source source, uint64_t timestamp);
 sulfur_status sulfur_ui_checkbox_render(sulfur_ui_checkbox *checkbox,
+    sulfur_graphics_target *target, double scale);
+void sulfur_ui_slider_release(sulfur_ui_slider *slider);
+sulfur_status sulfur_ui_slider_begin(sulfur_ui_slider *slider, double x,
+    double y, sulfur_ui_activation_source source, sulfur_input_device_id device,
+    uint64_t contact, uint64_t timestamp);
+sulfur_status sulfur_ui_slider_drag(sulfur_ui_slider *slider, double x,
+    double y, sulfur_input_device_id device, uint64_t contact,
+    uint64_t timestamp);
+sulfur_status sulfur_ui_slider_finish(sulfur_ui_slider *slider, bool complete,
+    uint64_t timestamp);
+sulfur_status sulfur_ui_slider_key(sulfur_ui_slider *slider, uint32_t code,
+    uint64_t timestamp, bool *handled);
+sulfur_status sulfur_ui_slider_adjust(sulfur_ui_slider *slider, int direction,
+    bool page, sulfur_ui_activation_source source, uint64_t timestamp);
+sulfur_status sulfur_ui_slider_wheel(sulfur_ui_slider *slider, double delta,
+    uint64_t timestamp, bool *handled);
+sulfur_status sulfur_ui_slider_render(sulfur_ui_slider *slider,
     sulfur_graphics_target *target, double scale);
 void sulfur_ui_style_resolve(sulfur_ui_theme theme,
     const sulfur_ui_style *style, const sulfur_ui_button_state *state,

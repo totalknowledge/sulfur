@@ -6,3 +6,10 @@ cc_test(
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     deps = ["//:sulfur_ui"],
 )
+
+cc_test(
+    name = "slider_render_test",
+    srcs = ["slider_render_test.c"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    deps = ["//:sulfur_ui"],
+)

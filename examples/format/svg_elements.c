@@ -18,25 +18,10 @@ int main(void)
         if (status == SULFUR_STATUS_SUCCESS && !exists) {
             status = SULFUR_STATUS_INVALID_ARGUMENT;
         }
-        sulfur_svg_raster_options options = {
-            .width = 64U,
-            .height = 64U,
-            .element_id = ids[i],
-            .element_mode = SULFUR_SVG_ELEMENT_ISOLATED,
-        };
-        sulfur_image *image = NULL;
         if (status == SULFUR_STATUS_SUCCESS) {
-            status = sulfur_svg_rasterize_with_options(svg, &options, &image);
+            const sulfur_svg_node *node = sulfur_svg_find_element(svg, ids[i]);
+            printf("element %s: %s\n", ids[i], sulfur_svg_node_name(node));
         }
-        if (status == SULFUR_STATUS_SUCCESS) {
-            sulfur_image_info info = {0};
-            status = sulfur_image_get_info(image, &info);
-            if (status == SULFUR_STATUS_SUCCESS) {
-                printf("element %s: %u x %u, %zu bytes\n", ids[i],
-                       info.width, info.height, info.byte_count);
-            }
-        }
-        sulfur_image_destroy(image);
     }
     sulfur_svg_destroy(svg);
     if (status != SULFUR_STATUS_SUCCESS) {

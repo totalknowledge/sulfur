@@ -70,6 +70,8 @@ sulfur_status sulfur_ui_checkbox_set_svg_icon(sulfur_ui_checkbox *checkbox,
     const sulfur_svg *document, double width, double height);
 sulfur_status sulfur_ui_checkbox_set_content_layout(sulfur_ui_checkbox *checkbox,
                                                      sulfur_ui_content_layout layout);
+sulfur_status sulfur_ui_checkbox_set_alignment(sulfur_ui_checkbox *checkbox,
+    sulfur_ui_alignment horizontal, sulfur_ui_alignment vertical);
 sulfur_status sulfur_ui_checkbox_set_style(sulfur_ui_checkbox *checkbox,
                                             const sulfur_ui_style *style);
 sulfur_status sulfur_ui_checkbox_set_placement(sulfur_ui_checkbox *checkbox,

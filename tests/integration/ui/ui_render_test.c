@@ -50,6 +50,7 @@ int main(void)
     sulfur_event_context *events = NULL;
     sulfur_ui_context *ui = NULL;
     sulfur_ui_button *button = NULL;
+    sulfur_ui_checkbox *checkbox = NULL;
     sulfur_status status = sulfur_graphics_context_create(&graphics);
     if (status == SULFUR_STATUS_SUCCESS) {
         status = sulfur_graphics_offscreen_target_create(graphics, 160U, 100U,
@@ -70,6 +71,29 @@ int main(void)
     if (status == SULFUR_STATUS_SUCCESS) status = sulfur_ui_button_set_bounds(button,
         (sulfur_ui_rect){20.0, 20.0, 80.0, 40.0});
     if (status == SULFUR_STATUS_SUCCESS) status = sulfur_ui_button_set_text(button, "Go");
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_ui_checkbox_create(ui, &checkbox);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_ui_control_set_bounds(sulfur_ui_checkbox_control(checkbox),
+            (sulfur_ui_rect){110.0, 20.0, 40.0, 40.0});
+    }
+    const char checkbox_skin[] =
+        "<svg xmlns='http://www.w3.org/2000/svg' width='18' height='18'>"
+        "<rect width='18' height='18' rx='4' fill='#2679c2'/>"
+        "<path d='m4 9 3 3 7-7' fill='none' stroke='white' stroke-width='2'/>"
+        "</svg>";
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_ui_checkbox_set_skin_memory(checkbox,
+            SULFUR_UI_CHECKBOX_INDICATOR, SULFUR_UI_CHECKBOX_CHECKED,
+            SULFUR_UI_CHECKBOX_NORMAL, checkbox_skin,
+            sizeof(checkbox_skin) - 1U, NULL,
+            SULFUR_UI_SKIN_STRETCH, (sulfur_ui_insets){0});
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_ui_checkbox_set_value(checkbox,
+            SULFUR_UI_CHECKBOX_CHECKED, false);
+    }
     const char skin[] =
         "<svg xmlns='http://www.w3.org/2000/svg' width='80' height='40'>"
         "<rect width='80' height='40' rx='8' fill='#3998cf'/></svg>";
@@ -89,24 +113,29 @@ int main(void)
     if (status == SULFUR_STATUS_SUCCESS) status = frame(ui, target, 1.0);
     sulfur_graphics_texture *cached = NULL;
     sulfur_graphics_texture *cached_overlay = NULL;
+    sulfur_graphics_texture *cached_checkbox = NULL;
     if (status == SULFUR_STATUS_SUCCESS) {
         cached = button->skins[SULFUR_UI_VISUAL_NORMAL].texture;
         cached_overlay = button->overlays[SULFUR_UI_VISUAL_NORMAL].texture;
+        cached_checkbox = checkbox->skins[0].skin.texture;
         if (cached == NULL || button->skins[SULFUR_UI_VISUAL_NORMAL].raster_width != 80U ||
             cached_overlay == NULL ||
             button->overlays[SULFUR_UI_VISUAL_NORMAL].raster_width != 80U ||
+            cached_checkbox == NULL ||
             sulfur_ui_is_dirty(ui)) status = SULFUR_STATUS_INITIALIZATION_FAILED;
     }
     if (status == SULFUR_STATUS_SUCCESS) status = frame(ui, target, 1.0);
     if (status == SULFUR_STATUS_SUCCESS &&
         (button->skins[SULFUR_UI_VISUAL_NORMAL].texture != cached ||
-         button->overlays[SULFUR_UI_VISUAL_NORMAL].texture != cached_overlay)) {
+         button->overlays[SULFUR_UI_VISUAL_NORMAL].texture != cached_overlay ||
+         checkbox->skins[0].skin.texture != cached_checkbox)) {
         status = SULFUR_STATUS_INITIALIZATION_FAILED;
     }
     if (status == SULFUR_STATUS_SUCCESS) status = frame(ui, target, 2.0);
     if (status == SULFUR_STATUS_SUCCESS &&
         (button->skins[SULFUR_UI_VISUAL_NORMAL].raster_width != 160U ||
-         button->overlays[SULFUR_UI_VISUAL_NORMAL].raster_width != 160U)) {
+         button->overlays[SULFUR_UI_VISUAL_NORMAL].raster_width != 160U ||
+         checkbox->skins[0].skin.raster_width != 36U)) {
         status = SULFUR_STATUS_INITIALIZATION_FAILED;
     }
     if (status == SULFUR_STATUS_SUCCESS) {
@@ -114,6 +143,20 @@ int main(void)
     }
     if (status == SULFUR_STATUS_SUCCESS) status = frame(ui, target, 2.0);
     if (status == SULFUR_STATUS_SUCCESS) status = sulfur_ui_button_set_enabled(button, false);
+    if (status == SULFUR_STATUS_SUCCESS) status = frame(ui, target, 2.0);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_ui_checkbox_set_value(checkbox,
+            SULFUR_UI_CHECKBOX_INDETERMINATE, false);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) status = frame(ui, target, 2.0);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_ui_set_theme(ui, SULFUR_UI_THEME_DARK);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) status = frame(ui, target, 2.0);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_ui_focus_control(ui,
+            sulfur_ui_checkbox_control(checkbox), true);
+    }
     if (status == SULFUR_STATUS_SUCCESS) status = frame(ui, target, 2.0);
     sulfur_ui_context_destroy(ui);
     sulfur_event_context_destroy(events);

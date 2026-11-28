@@ -14,7 +14,7 @@ cc_binary(
     srcs = ["svg_bench.c"],
     data = ["//examples/format:sample.svg"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
-    deps = ["//:sulfur_format_svg"],
+    deps = ["//:sulfur_graphics_svg"],
 )
 
 cc_binary(

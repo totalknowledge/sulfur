@@ -30,8 +30,14 @@ sulfur_status sulfur_ui_control_set_bounds(sulfur_ui_control *control,
     if (bounds.width == 0.0 || bounds.height == 0.0) {
         double preferred_width = 0.0;
         double preferred_height = 0.0;
-        sulfur_status status = sulfur_ui_button_measure(control->button,
-            &preferred_width, &preferred_height);
+        sulfur_status status = control->button->slider != NULL
+            ? sulfur_ui_slider_measure(control->button->slider,
+                &preferred_width, &preferred_height)
+            : control->button->checkbox == NULL
+                ? sulfur_ui_button_measure(control->button,
+                    &preferred_width, &preferred_height)
+                : sulfur_ui_checkbox_measure(control->button->checkbox,
+                    &preferred_width, &preferred_height);
         if (status != SULFUR_STATUS_SUCCESS) {
             return status;
         }
@@ -190,7 +196,9 @@ sulfur_status sulfur_ui_control_get_accessibility(const sulfur_ui_control *contr
 {
     if (control == NULL || info == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
     *info = (sulfur_ui_accessibility){
-        .role = SULFUR_UI_ROLE_BUTTON,
+        .role = control->button->slider != NULL ? SULFUR_UI_ROLE_SLIDER
+            : control->button->checkbox == NULL
+                ? SULFUR_UI_ROLE_BUTTON : SULFUR_UI_ROLE_CHECKBOX,
         .name = control->accessible_name != NULL ? control->accessible_name
                                                  : control->button->text,
         .description = control->description,
@@ -198,8 +206,23 @@ sulfur_status sulfur_ui_control_get_accessibility(const sulfur_ui_control *contr
         .enabled = control->enabled,
         .visible = control->visible,
         .focused = control->focused,
-        .selected = control->button->selected,
+        .selected = control->button->checkbox == NULL
+            ? control->button->selected
+            : control->button->checkbox->value == SULFUR_UI_CHECKBOX_CHECKED,
+        .mixed = control->button->checkbox != NULL &&
+            control->button->checkbox->value == SULFUR_UI_CHECKBOX_INDETERMINATE,
         .can_activate = control->enabled && control->visible,
+        .has_numeric_value = control->button->slider != NULL,
+        .minimum_value = control->button->slider == NULL ? 0.0
+            : control->button->slider->minimum,
+        .maximum_value = control->button->slider == NULL ? 0.0
+            : control->button->slider->maximum,
+        .current_value = control->button->slider == NULL ? 0.0
+            : control->button->slider->value,
+        .step_size = control->button->slider == NULL ? 0.0
+            : control->button->slider->step,
+        .vertical = control->button->slider != NULL &&
+            control->button->slider->orientation == SULFUR_UI_SLIDER_VERTICAL,
     };
     return SULFUR_STATUS_SUCCESS;
 }
@@ -282,34 +305,8 @@ sulfur_status sulfur_ui_hit_control(sulfur_ui_control *control,
     } else if (control->hit_shape == SULFUR_UI_HIT_CALLBACK) {
         *inside = control->hit_callback(control, local_x, local_y, control->hit_user);
     } else if (control->hit_shape == SULFUR_UI_HIT_SVG_ALPHA) {
-        if (width > 16384.0 || height > 16384.0) return SULFUR_STATUS_INVALID_RANGE;
-        uint32_t raster_width = (uint32_t)ceil(width);
-        uint32_t raster_height = (uint32_t)ceil(height);
-        if (control->hit_mask == NULL || control->hit_mask_width != raster_width ||
-            control->hit_mask_height != raster_height) {
-            sulfur_svg_raster_options options = {
-                .width = raster_width, .height = raster_height,
-                .element_id = control->hit_element_id,
-                .element_mode = SULFUR_SVG_ELEMENT_LAYER,
-            };
-            sulfur_image *mask = NULL;
-            sulfur_status status = sulfur_svg_rasterize_with_options(
-                control->hit_svg, &options, &mask);
-            if (status != SULFUR_STATUS_SUCCESS) return status;
-            sulfur_image_destroy(control->hit_mask);
-            control->hit_mask = mask;
-            control->hit_mask_width = raster_width;
-            control->hit_mask_height = raster_height;
-        }
-        sulfur_image_info info = {0};
-        const uint8_t *pixels = NULL;
-        sulfur_status status = sulfur_image_get_info(control->hit_mask, &info);
-        if (status == SULFUR_STATUS_SUCCESS) {
-            status = sulfur_image_get_pixels(control->hit_mask, &pixels);
-        }
-        if (status != SULFUR_STATUS_SUCCESS) return status;
-        size_t index = (size_t)local_y * info.stride + (size_t)local_x * 4U + 3U;
-        *inside = pixels[index] > control->hit_threshold;
+        return sulfur_svg_hit_test(control->hit_svg, control->hit_element_id,
+            width, height, local_x, local_y, control->hit_threshold, inside);
     }
     return SULFUR_STATUS_SUCCESS;
 }

@@ -1,6 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include "ui/ui_internal.h"
+#include <sulfur/graphics_svg.h>
 
 #include <math.h>
 #include <stdlib.h>
@@ -114,6 +115,7 @@ void sulfur_ui_button_destroy(sulfur_ui_button *button)
         sulfur_ui_skin_release(&button->overlays[i]);
     }
     if (button->checkbox != NULL) sulfur_ui_checkbox_release(button->checkbox);
+    if (button->slider != NULL) sulfur_ui_slider_release(button->slider);
     sulfur_image_destroy(button->control.hit_mask);
     free(button->control.hit_element_id);
     free(button->control.accessible_name);
@@ -688,48 +690,10 @@ static sulfur_ui_skin *active_skin(sulfur_ui_button *button,
     return skin->document == NULL ? NULL : skin;
 }
 
-static sulfur_status skin_image(sulfur_ui_skin *skin, sulfur_ui_rect bounds,
-    double scale, sulfur_image **image, double *draw_width, double *draw_height)
+static sulfur_status ensure_skin_texture(sulfur_ui_context *context,
+    sulfur_ui_skin *skin, sulfur_ui_rect bounds, double scale,
+    double *draw_width, double *draw_height)
 {
-    sulfur_svg_info info = {0};
-    sulfur_status status = sulfur_svg_get_info(skin->document, &info);
-    if (status != SULFUR_STATUS_SUCCESS) return status;
-    *draw_width = bounds.width;
-    *draw_height = bounds.height;
-    double aspect = info.has_aspect_ratio ? info.aspect_ratio
-        : bounds.width / bounds.height;
-    if ((skin->sizing == SULFUR_UI_SKIN_CONTAIN ||
-         skin->sizing == SULFUR_UI_SKIN_COVER) && aspect > 0.0) {
-        double current = bounds.width / bounds.height;
-        bool constrain_width = skin->sizing == SULFUR_UI_SKIN_CONTAIN
-            ? aspect > current : aspect < current;
-        if (constrain_width) *draw_height = bounds.width / aspect;
-        else *draw_width = bounds.height * aspect;
-    } else if (skin->sizing == SULFUR_UI_SKIN_NATURAL ||
-               skin->sizing == SULFUR_UI_SKIN_NINE_SLICE) {
-        if (!info.has_intrinsic_pixels) return SULFUR_STATUS_INVALID_RANGE;
-        *draw_width = info.intrinsic_pixel_width;
-        *draw_height = info.intrinsic_pixel_height;
-    }
-    double raster_width = ceil(*draw_width * scale);
-    double raster_height = ceil(*draw_height * scale);
-    if (raster_width < 1.0 || raster_height < 1.0 ||
-        raster_width > UINT32_MAX || raster_height > UINT32_MAX) {
-        return SULFUR_STATUS_INVALID_RANGE;
-    }
-    sulfur_svg_raster_options options = {
-        .width = (uint32_t)raster_width,
-        .height = (uint32_t)raster_height,
-        .element_id = skin->element_id,
-        .element_mode = SULFUR_SVG_ELEMENT_LAYER,
-    };
-    return sulfur_svg_rasterize_with_options(skin->document, &options, image);
-}
-
-static sulfur_status ensure_skin_texture(sulfur_ui_button *button,
-    sulfur_ui_skin *skin, double scale, double *draw_width, double *draw_height)
-{
-    sulfur_ui_rect bounds = button->control.bounds;
     sulfur_svg_info info = {0};
     sulfur_status status = sulfur_svg_get_info(skin->document, &info);
     if (status != SULFUR_STATUS_SUCCESS) return status;
@@ -761,17 +725,14 @@ static sulfur_status ensure_skin_texture(sulfur_ui_button *button,
         skin->raster_height == raster_height && skin->scale == scale) {
         return SULFUR_STATUS_SUCCESS;
     }
-    sulfur_image *image = NULL;
-    status = skin_image(skin, bounds, scale, &image, draw_width, draw_height);
-    if (status != SULFUR_STATUS_SUCCESS) return status;
-    const uint8_t *pixels = NULL;
-    status = sulfur_image_get_pixels(image, &pixels);
+    sulfur_svg_raster_options options = {
+        .width = raster_width, .height = raster_height,
+        .element_id = skin->element_id,
+        .element_mode = SULFUR_SVG_ELEMENT_LAYER,
+    };
     sulfur_graphics_texture *texture = NULL;
-    if (status == SULFUR_STATUS_SUCCESS) {
-        status = sulfur_graphics_texture_create(button->control.context->config.graphics,
-            raster_width, raster_height, pixels, &texture);
-    }
-    sulfur_image_destroy(image);
+    status = sulfur_graphics_texture_create_from_svg_options(
+        context->config.graphics, skin->document, &options, &texture);
     if (status != SULFUR_STATUS_SUCCESS) return status;
     if (skin->texture != NULL) {
         status = sulfur_graphics_texture_destroy(skin->texture);
@@ -787,8 +748,8 @@ static sulfur_status ensure_skin_texture(sulfur_ui_button *button,
     return SULFUR_STATUS_SUCCESS;
 }
 
-static sulfur_status draw_nine_slice(sulfur_ui_button *button,
-    sulfur_ui_skin *skin, sulfur_graphics_target *target,
+static sulfur_status draw_nine_slice(sulfur_ui_context *context,
+    sulfur_ui_skin *skin, sulfur_ui_rect bounds, sulfur_graphics_target *target,
     sulfur_graphics_color tint, double scale)
 {
     double source_width = skin->raster_width / scale;
@@ -798,7 +759,6 @@ static sulfur_status draw_nine_slice(sulfur_ui_button *button,
         insets.top + insets.bottom > source_height) {
         return SULFUR_STATUS_INVALID_RANGE;
     }
-    sulfur_ui_rect bounds = button->control.bounds;
     double left = fmin(insets.left, bounds.width * 0.5);
     double right = fmin(insets.right, bounds.width - left);
     double top = fmin(insets.top, bounds.height * 0.5);
@@ -827,7 +787,7 @@ static sulfur_status draw_nine_slice(sulfur_ui_button *button,
                 .height = sy[row + 1U] - sy[row],
             };
             if (region.width == 0U || region.height == 0U) continue;
-            sulfur_status status = draw_texture(button->control.context, target,
+            sulfur_status status = draw_texture(context, target,
                 skin->texture, &region, SULFUR_GRAPHICS_FILTER_LINEAR,
                 xs[column], ys[row], xs[column + 1U] - xs[column],
                 ys[row + 1U] - ys[row], tint);
@@ -837,18 +797,18 @@ static sulfur_status draw_nine_slice(sulfur_ui_button *button,
     return SULFUR_STATUS_SUCCESS;
 }
 
-static sulfur_status draw_skin(sulfur_ui_button *button,
-    sulfur_ui_skin *skin, sulfur_graphics_target *target, double scale,
-    sulfur_graphics_color tint)
+sulfur_status sulfur_ui_skin_draw(sulfur_ui_context *context,
+    sulfur_ui_skin *skin, sulfur_ui_rect bounds, sulfur_graphics_target *target,
+    double scale, sulfur_graphics_color tint)
 {
     double width = 0.0;
     double height = 0.0;
-    sulfur_status status = ensure_skin_texture(button, skin, scale, &width, &height);
+    sulfur_status status = ensure_skin_texture(context, skin, bounds, scale,
+        &width, &height);
     if (status != SULFUR_STATUS_SUCCESS) return status;
     if (skin->sizing == SULFUR_UI_SKIN_NINE_SLICE) {
-        return draw_nine_slice(button, skin, target, tint, scale);
+        return draw_nine_slice(context, skin, bounds, target, tint, scale);
     }
-    sulfur_ui_rect bounds = button->control.bounds;
     double x = bounds.x + (bounds.width - width) * 0.5;
     double y = bounds.y + (bounds.height - height) * 0.5;
     sulfur_graphics_image_region crop = {0U, 0U,
@@ -869,7 +829,7 @@ static sulfur_status draw_skin(sulfur_ui_button *button,
         height = bounds.height;
         region = &crop;
     }
-    return draw_texture(button->control.context, target, skin->texture,
+    return draw_texture(context, target, skin->texture,
         region, SULFUR_GRAPHICS_FILTER_LINEAR, x, y, width, height, tint);
 }
 
@@ -899,8 +859,24 @@ static sulfur_status ensure_icon_texture(sulfur_ui_button *button, double scale,
     const sulfur_image *source = button->image_data;
     sulfur_status status = SULFUR_STATUS_SUCCESS;
     if (button->icon_svg != NULL) {
-        status = sulfur_svg_rasterize(button->icon_svg, width, height, &raster);
-        source = raster;
+        sulfur_graphics_texture *created = NULL;
+        status = sulfur_graphics_texture_create_from_svg(
+            button->control.context->config.graphics, button->icon_svg,
+            width, height, &created);
+        if (status != SULFUR_STATUS_SUCCESS) return status;
+        if (button->cached_icon != NULL) {
+            status = sulfur_graphics_texture_destroy(button->cached_icon);
+            if (status != SULFUR_STATUS_SUCCESS) {
+                (void)sulfur_graphics_texture_destroy(created);
+                return status;
+            }
+        }
+        button->cached_icon = created;
+        button->cached_icon_width = width;
+        button->cached_icon_height = height;
+        *texture = created;
+        *region = (sulfur_graphics_image_region){0U, 0U, width, height};
+        return SULFUR_STATUS_SUCCESS;
     }
     sulfur_image_info info = {0};
     const uint8_t *pixels = NULL;
@@ -930,8 +906,8 @@ static sulfur_status ensure_icon_texture(sulfur_ui_button *button, double scale,
     return SULFUR_STATUS_SUCCESS;
 }
 
-static sulfur_status draw_content(sulfur_ui_button *button,
-    sulfur_graphics_target *target, double scale,
+sulfur_status sulfur_ui_button_draw_content(sulfur_ui_button *button,
+    sulfur_ui_rect bounds, sulfur_graphics_target *target, double scale,
     const sulfur_ui_style_values *values)
 {
     bool has_text = button->text != NULL && button->text[0] != '\0' &&
@@ -959,7 +935,6 @@ static sulfur_status draw_content(sulfur_ui_button *button,
     double group_height = vertical
         ? text_height + (has_image ? button->image_height : 0.0) + gap
         : fmax(text_height, has_image ? button->image_height : 0.0);
-    sulfur_ui_rect bounds = button->control.bounds;
     double inner_x = bounds.x + values->padding_x + button->control.padding.left;
     double inner_y = bounds.y + values->padding_y + button->control.padding.top;
     double inner_width = fmax(0.0, bounds.width - 2.0 * values->padding_x -
@@ -1052,28 +1027,30 @@ sulfur_status sulfur_ui_button_render(sulfur_ui_button *button,
                 fmaxf(0.0f, radius - 1.0f), background);
         }
     } else {
-        status = draw_skin(button, skin, target, scale,
+        status = sulfur_ui_skin_draw(button->control.context, skin, bounds, target, scale,
             (sulfur_graphics_color){1.0f, 1.0f, 1.0f, (float)values.opacity});
     }
     if (status == SULFUR_STATUS_SUCCESS) {
-        status = draw_content(button, target, scale, &values);
+        status = sulfur_ui_button_draw_content(button, bounds, target, scale, &values);
     }
     sulfur_ui_skin *overlay = active_skin(button, button->overlays);
     if (status == SULFUR_STATUS_SUCCESS && overlay != NULL) {
-        status = draw_skin(button, overlay, target, scale,
+        status = sulfur_ui_skin_draw(button->control.context, overlay, bounds, target, scale,
             (sulfur_graphics_color){1.0f, 1.0f, 1.0f, (float)values.opacity});
     }
     if (status == SULFUR_STATUS_SUCCESS && state.focus_visible) {
         sulfur_ui_skin *focus_overlay = &button->overlays[SULFUR_UI_VISUAL_FOCUS];
         if (focus_overlay->document != NULL) {
-            status = draw_skin(button, focus_overlay, target, scale,
+            status = sulfur_ui_skin_draw(button->control.context, focus_overlay,
+                bounds, target, scale,
                 (sulfur_graphics_color){1.0f, 1.0f, 1.0f, 1.0f});
         }
     }
     if (status == SULFUR_STATUS_SUCCESS && state.focus_visible) {
         sulfur_ui_skin *focus = &button->skins[SULFUR_UI_VISUAL_FOCUS];
         if (focus->document != NULL) {
-            status = draw_skin(button, focus, target, scale,
+            status = sulfur_ui_skin_draw(button->control.context, focus,
+                bounds, target, scale,
                 (sulfur_graphics_color){1.0f, 1.0f, 1.0f, 1.0f});
         } else {
             status = sulfur_graphics_stroke_rect(target,

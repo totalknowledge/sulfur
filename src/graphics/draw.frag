@@ -102,6 +102,15 @@ float line_coverage(vec2 point, vec4 endpoints, float thickness)
     return clamp(thickness * 0.5 + 0.5 - distance, 0.0, 1.0);
 }
 
+float ellipse_coverage(vec2 point, vec4 bounds)
+{
+    vec2 radius = max(bounds.zw * 0.5, vec2(0.0001));
+    vec2 center = bounds.xy + radius;
+    float distance = (length((point - center) / radius) - 1.0) *
+        min(radius.x, radius.y);
+    return clamp(0.5 - distance, 0.0, 1.0);
+}
+
 float glyph_coverage(vec2 pixel, Primitive primitive)
 {
     if (pixel.x < primitive.bounds.x - 1.0 ||
@@ -129,7 +138,7 @@ float glyph_coverage(vec2 pixel, Primitive primitive)
                     }
                 }
             }
-            if (winding != 0) {
+            if (primitive.extra.y > 0.5 ? (winding & 1) != 0 : winding != 0) {
                 ++inside;
             }
         }
@@ -156,6 +165,8 @@ void main()
                                           kind == 1u ? primitive.detail.x : 0.0);
         } else if (kind == 2u) {
             coverage = line_coverage(point, primitive.bounds, primitive.detail.x);
+        } else if (kind == 4u) {
+            coverage = ellipse_coverage(point, primitive.bounds);
         } else if (kind == 3u) {
             coverage = glyph_coverage(point, primitive);
         }

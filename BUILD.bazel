@@ -49,16 +49,13 @@ cc_library(
     hdrs = [
         "include/sulfur/format.h",
         "include/sulfur/format/svg.h",
-    ] + glob(["third_party/librsvg/include/librsvg/*.h"]),
+    ],
     copts = [
         "-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror",
     ],
-    includes = ["include", "src", "third_party/librsvg/include"],
-    linkopts = [
-        "-l:librsvg-2.so.2", "-lcairo", "-lgio-2.0",
-        "-lgobject-2.0", "-lglib-2.0", "-lm",
-    ],
-    deps = [":sulfur_format_image", "@system_svg_headers//:headers"],
+    includes = ["include"],
+    linkopts = ["-lm"],
+    deps = [":sulfur_format_image", "@expat//:expat"],
     visibility = ["//visibility:public"],
 )
 
@@ -67,8 +64,8 @@ cc_library(
     srcs = ["src/format/svg/graphics_svg.c"],
     hdrs = ["include/sulfur/graphics_svg.h"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
-    includes = ["include"],
-    deps = [":sulfur_format_svg", ":sulfur_graphics"],
+    includes = ["include", "src"],
+    deps = [":sulfur_format_image", ":sulfur_format_svg", ":sulfur_graphics"],
     visibility = ["//visibility:public"],
 )
 
@@ -79,6 +76,8 @@ cc_library(
         "src/ui/control.c",
         "src/ui/style.c",
         "src/ui/button.c",
+        "src/ui/checkbox.c",
+        "src/ui/slider.c",
     ],
     hdrs = [
         "include/sulfur/ui.h",
@@ -86,6 +85,8 @@ cc_library(
         "include/sulfur/ui/style.h",
         "include/sulfur/ui/theme.h",
         "include/sulfur/ui/button.h",
+        "include/sulfur/ui/checkbox.h",
+        "include/sulfur/ui/slider.h",
         "src/ui/ui_internal.h",
     ],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
@@ -96,6 +97,7 @@ cc_library(
         ":sulfur_input",
         ":sulfur_format_svg",
         ":sulfur_graphics",
+        ":sulfur_graphics_svg",
     ],
     visibility = ["//visibility:public"],
 )
