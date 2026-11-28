@@ -69,6 +69,11 @@ static bool owner_thread(const sulfur_event_loop *loop)
     return loop != NULL && pthread_equal(loop->owner, pthread_self()) != 0;
 }
 
+bool sulfur_event_loop_is_owner_thread(const sulfur_event_loop *loop)
+{
+    return owner_thread(loop);
+}
+
 static uint32_t epoll_interest(uint32_t interest)
 {
     uint32_t flags = EPOLLERR | EPOLLHUP;
@@ -548,8 +553,13 @@ static sulfur_status add_timer(sulfur_event_loop *loop, uint64_t delay_ns,
     if (slot == loop->timer_count) {
         ++loop->timer_count;
     }
+    sulfur_status status = arm_timer(loop);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        loop->timers[slot].active = false;
+        return status;
+    }
     *timer = id;
-    return arm_timer(loop);
+    return SULFUR_STATUS_SUCCESS;
 }
 
 sulfur_status sulfur_event_loop_after(sulfur_event_loop *loop, uint64_t delay_ns,

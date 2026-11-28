@@ -4032,6 +4032,16 @@ sulfur_status sulfur_graphics_set_mapping(sulfur_graphics_target *target,
     return SULFUR_STATUS_SUCCESS;
 }
 
+sulfur_status sulfur_graphics_get_mapping(const sulfur_graphics_target *target,
+                                          sulfur_mat4f *geometry_to_pane)
+{
+    if (target == NULL || geometry_to_pane == NULL || !target->frame_active) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *geometry_to_pane = target->mapping;
+    return SULFUR_STATUS_SUCCESS;
+}
+
 sulfur_status sulfur_graphics_apply_transform(sulfur_graphics_target *target,
                                               sulfur_mat4f transform)
 {

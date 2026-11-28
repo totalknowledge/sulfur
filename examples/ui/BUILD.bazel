@@ -1,0 +1,34 @@
+load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
+
+cc_binary(
+    name = "buttons",
+    srcs = ["buttons.c"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    deps = ["//:sulfur_ui", "//:sulfur_window"],
+    visibility = ["//examples:__pkg__"],
+)
+
+cc_binary(
+    name = "svg_buttons",
+    srcs = ["svg_buttons.c"],
+    data = ["game_button.svg"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    deps = ["//:sulfur_ui"],
+    visibility = ["//examples:__pkg__"],
+)
+
+cc_binary(
+    name = "runtime",
+    srcs = ["runtime.c"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    deps = ["//:sulfur_ui", "//:sulfur_runtime"],
+    visibility = ["//examples:__pkg__"],
+)
+
+cc_binary(
+    name = "panes",
+    srcs = ["panes.c"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    deps = ["//:sulfur_ui", "//:sulfur_window"],
+    visibility = ["//examples:__pkg__"],
+)

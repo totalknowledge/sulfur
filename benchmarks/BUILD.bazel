@@ -9,6 +9,21 @@ cc_binary(
     deps = ["//:sulfur_runtime"],
 )
 
+cc_binary(
+    name = "svg_benchmark",
+    srcs = ["svg_bench.c"],
+    data = ["//examples/format:sample.svg"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    deps = ["//:sulfur_format_svg"],
+)
+
+cc_binary(
+    name = "ui_benchmark",
+    srcs = ["ui_bench.c"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    deps = ["//:sulfur_ui"],
+)
+
 _BENCH_SHADERS = [
     ("gemm", "matrix/gemm"),
     ("nbody", "gravity/nbody"),

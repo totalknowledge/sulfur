@@ -351,6 +351,79 @@ static void test_pacing_catchup_and_run_modes(void **state)
     sulfur_runtime_destroy(runtime);
 }
 
+typedef struct render_request_state {
+    sulfur_runtime *runtime;
+    uint64_t now;
+    size_t renders;
+} render_request_state;
+
+static const sulfur_event_type render_request_type = {0};
+
+static uint64_t render_request_clock(void *user)
+{
+    return ((render_request_state *)user)->now;
+}
+
+static sulfur_event_flow request_during_dispatch(const void *payload, void *user)
+{
+    (void)payload;
+    render_request_state *state = user;
+    assert_int_equal(sulfur_runtime_request_render(state->runtime),
+                     SULFUR_STATUS_SUCCESS);
+    return SULFUR_EVENT_CONTINUE;
+}
+
+static sulfur_status request_during_render(sulfur_runtime *runtime,
+    const sulfur_runtime_context *context, void *user)
+{
+    (void)context;
+    render_request_state *state = user;
+    ++state->renders;
+    if (state->renders == 1U) {
+        return sulfur_runtime_request_render(runtime);
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static void test_render_requests_during_dispatch_and_render(void **state)
+{
+    (void)state;
+    render_request_state observed = {0};
+    sulfur_runtime_config config = {
+        .mode = SULFUR_RUNTIME_MANUAL,
+        .render_on_demand = true,
+        .clock = render_request_clock,
+        .clock_user = &observed,
+    };
+    assert_int_equal(sulfur_runtime_create(&config, &observed.runtime),
+                     SULFUR_STATUS_SUCCESS);
+    sulfur_event_context *events = NULL;
+    assert_int_equal(sulfur_runtime_get_events(observed.runtime, &events),
+                     SULFUR_STATUS_SUCCESS);
+    sulfur_event_subscription subscription = 0U;
+    assert_int_equal(sulfur_runtime_on(observed.runtime, &render_request_type,
+        0, request_during_dispatch, &observed, &subscription),
+        SULFUR_STATUS_SUCCESS);
+    sulfur_runtime_hook hook = 0U;
+    assert_int_equal(sulfur_runtime_hook_add(observed.runtime,
+        SULFUR_RUNTIME_RENDER, 0, request_during_render, &observed, &hook),
+        SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_runtime_initialize(observed.runtime), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_event_enqueue(events, &render_request_type, NULL),
+                     SULFUR_STATUS_SUCCESS);
+    ++observed.now;
+    assert_int_equal(sulfur_runtime_tick(observed.runtime), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(observed.renders, 1U);
+    ++observed.now;
+    assert_int_equal(sulfur_runtime_tick(observed.runtime), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(observed.renders, 2U);
+    ++observed.now;
+    assert_int_equal(sulfur_runtime_tick(observed.runtime), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(observed.renders, 2U);
+    assert_int_equal(sulfur_runtime_shutdown(observed.runtime), SULFUR_STATUS_SUCCESS);
+    sulfur_runtime_destroy(observed.runtime);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
@@ -358,6 +431,7 @@ int main(void)
         cmocka_unit_test(test_initialization_failure_cleanup),
         cmocka_unit_test(test_hook_priorities_enable_and_removal),
         cmocka_unit_test(test_pacing_catchup_and_run_modes),
+        cmocka_unit_test(test_render_requests_during_dispatch_and_render),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);
 }

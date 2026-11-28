@@ -1,0 +1,103 @@
+#ifndef SULFUR_UI_CONTROL_H
+#define SULFUR_UI_CONTROL_H
+
+#include <sulfur/graphics.h>
+#include <sulfur/input.h>
+#include <sulfur/format/svg.h>
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct sulfur_ui_control sulfur_ui_control;
+
+typedef enum sulfur_ui_activation_source {
+    SULFUR_UI_SOURCE_POINTER,
+    SULFUR_UI_SOURCE_TOUCH,
+    SULFUR_UI_SOURCE_KEYBOARD,
+    SULFUR_UI_SOURCE_CONTROLLER,
+    SULFUR_UI_SOURCE_PROGRAMMATIC,
+} sulfur_ui_activation_source;
+
+typedef struct sulfur_ui_rect {
+    double x;
+    double y;
+    double width;
+    double height;
+} sulfur_ui_rect;
+
+typedef struct sulfur_ui_insets {
+    double left;
+    double top;
+    double right;
+    double bottom;
+} sulfur_ui_insets;
+
+typedef enum sulfur_ui_role {
+    SULFUR_UI_ROLE_BUTTON,
+    SULFUR_UI_ROLE_CHECKBOX,
+} sulfur_ui_role;
+
+typedef struct sulfur_ui_accessibility {
+    sulfur_ui_role role;
+    const char *name;
+    const char *description;
+    sulfur_ui_rect bounds;
+    bool enabled;
+    bool visible;
+    bool focused;
+    bool selected;
+    bool mixed;
+    bool can_activate;
+} sulfur_ui_accessibility;
+
+typedef bool (*sulfur_ui_hit_callback)(const sulfur_ui_control *control,
+    double local_x, double local_y, void *user);
+
+typedef enum sulfur_ui_hit_shape {
+    SULFUR_UI_HIT_RECTANGLE,
+    SULFUR_UI_HIT_ROUNDED,
+    SULFUR_UI_HIT_ELLIPSE,
+    SULFUR_UI_HIT_SVG_ALPHA,
+    SULFUR_UI_HIT_CALLBACK,
+} sulfur_ui_hit_shape;
+
+uint64_t sulfur_ui_control_id(const sulfur_ui_control *control);
+sulfur_status sulfur_ui_control_set_bounds(sulfur_ui_control *control,
+                                            sulfur_ui_rect bounds);
+sulfur_status sulfur_ui_control_get_bounds(const sulfur_ui_control *control,
+                                            sulfur_ui_rect *bounds);
+sulfur_status sulfur_ui_control_set_size_limits(sulfur_ui_control *control,
+    double min_width, double min_height, double max_width, double max_height);
+sulfur_status sulfur_ui_control_set_visible(sulfur_ui_control *control, bool visible);
+sulfur_status sulfur_ui_control_set_enabled(sulfur_ui_control *control, bool enabled);
+sulfur_status sulfur_ui_control_set_focusable(sulfur_ui_control *control,
+                                               bool focusable);
+sulfur_status sulfur_ui_control_set_stacking(sulfur_ui_control *control,
+                                              int32_t stacking);
+sulfur_status sulfur_ui_control_set_padding(sulfur_ui_control *control,
+                                             sulfur_ui_insets padding);
+sulfur_status sulfur_ui_control_set_margin(sulfur_ui_control *control,
+                                            sulfur_ui_insets margin);
+sulfur_status sulfur_ui_control_set_accessibility(sulfur_ui_control *control,
+    const char *name, const char *description);
+sulfur_status sulfur_ui_control_get_accessibility(const sulfur_ui_control *control,
+                                                   sulfur_ui_accessibility *info);
+sulfur_status sulfur_ui_control_set_user_data(sulfur_ui_control *control,
+                                               void *user_data);
+void *sulfur_ui_control_user_data(const sulfur_ui_control *control);
+sulfur_status sulfur_ui_control_set_hit_shape(sulfur_ui_control *control,
+    sulfur_ui_hit_shape shape, double radius);
+sulfur_status sulfur_ui_control_set_hit_callback(sulfur_ui_control *control,
+    sulfur_ui_hit_callback callback, void *user);
+sulfur_status sulfur_ui_control_set_hit_svg(sulfur_ui_control *control,
+    const sulfur_svg *document, const char *element_id, uint8_t alpha_threshold);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

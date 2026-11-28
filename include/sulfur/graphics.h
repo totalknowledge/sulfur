@@ -246,6 +246,8 @@ sulfur_status sulfur_graphics_draw_spatial_textured(
     sulfur_graphics_depth_state depth);
 sulfur_status sulfur_graphics_set_mapping(sulfur_graphics_target *target,
                                           sulfur_mat4f geometry_to_pane);
+sulfur_status sulfur_graphics_get_mapping(const sulfur_graphics_target *target,
+                                          sulfur_mat4f *geometry_to_pane);
 sulfur_status sulfur_graphics_apply_transform(sulfur_graphics_target *target,
                                               sulfur_mat4f transform);
 sulfur_status sulfur_graphics_set_orthographic(sulfur_graphics_target *target,

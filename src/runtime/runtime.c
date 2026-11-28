@@ -459,13 +459,7 @@ sulfur_status sulfur_runtime_tick(sulfur_runtime *runtime)
         ? elapsed : runtime->config.max_elapsed_ns;
     runtime->accumulator = UINT64_MAX - runtime->accumulator < clamped
         ? UINT64_MAX : runtime->accumulator + clamped;
-    bool render = !runtime->config.render_on_demand ||
-        atomic_load(&runtime->render_requested);
-    if (runtime->config.frame_interval_ns != 0U &&
-        now >= runtime->last_frame_at &&
-        now - runtime->last_frame_at < runtime->config.frame_interval_ns) {
-        render = false;
-    }
+    bool render = false;
     sulfur_status status = SULFUR_STATUS_SUCCESS;
     bool in_tick = false;
     for (size_t i = 0U; i < runtime->phase_count; ++i) {
@@ -501,8 +495,18 @@ sulfur_status sulfur_runtime_tick(sulfur_runtime *runtime)
             runtime->current.interpolation = runtime->config.fixed_delta_ns == 0U
                 ? 0.0 : (double)runtime->accumulator /
                         (double)runtime->config.fixed_delta_ns;
-        } else if ((phase == SULFUR_RUNTIME_PREPARE ||
-                    phase == SULFUR_RUNTIME_RENDER ||
+        } else if (phase == SULFUR_RUNTIME_PREPARE) {
+            bool frame_allowed = runtime->config.frame_interval_ns == 0U ||
+                now < runtime->last_frame_at ||
+                now - runtime->last_frame_at >= runtime->config.frame_interval_ns;
+            if (frame_allowed) {
+                render = !runtime->config.render_on_demand ||
+                    atomic_exchange(&runtime->render_requested, false);
+            }
+            if (render) {
+                status = execute_phase(runtime, phase);
+            }
+        } else if ((phase == SULFUR_RUNTIME_RENDER ||
                     phase == SULFUR_RUNTIME_PRESENT) && !render) {
             continue;
         } else {
@@ -526,7 +530,6 @@ sulfur_status sulfur_runtime_tick(sulfur_runtime *runtime)
     if (render && status == SULFUR_STATUS_SUCCESS) {
         runtime->last_frame_at = now;
         ++runtime->current.frame;
-        atomic_store(&runtime->render_requested, false);
     }
     ++runtime->current.tick;
     if (status != SULFUR_STATUS_SUCCESS) {

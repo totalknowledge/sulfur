@@ -21,6 +21,41 @@ new_local_repository(
     build_file_content = "exports_files(['stable/xdg-shell/xdg-shell.xml', 'unstable/xdg-decoration/xdg-decoration-unstable-v1.xml', 'staging/cursor-shape/cursor-shape-v1.xml', 'stable/tablet/tablet-v2.xml'])",
 )
 
+new_local_repository(
+    name = "system_svg_headers",
+    path = "/usr",
+    build_file_content = """
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+
+cc_library(
+    name = "headers",
+    hdrs = glob([
+        "include/glib-2.0/**/*.h",
+        "lib/x86_64-linux-gnu/glib-2.0/include/**/*.h",
+        "include/cairo/**/*.h",
+        "include/pixman-1/**/*.h",
+        "include/gdk-pixbuf-2.0/**/*.h",
+        "include/freetype2/**/*.h",
+        "include/libpng16/**/*.h",
+        "include/libmount/**/*.h",
+        "include/blkid/**/*.h",
+    ]),
+    includes = [
+        "include/glib-2.0",
+        "lib/x86_64-linux-gnu/glib-2.0/include",
+        "include/cairo",
+        "include/pixman-1",
+        "include/gdk-pixbuf-2.0",
+        "include/freetype2",
+        "include/libpng16",
+        "include/libmount",
+        "include/blkid",
+    ],
+    visibility = ["//visibility:public"],
+)
+""",
+)
+
 http_archive(
     name = "cmocka",
     build_file = "//third_party/cmocka:BUILD.cmocka.bazel",

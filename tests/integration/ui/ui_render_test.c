@@ -1,0 +1,130 @@
+#include <sulfur/ui.h>
+
+#include "ui/ui_internal.h"
+
+#include <stdio.h>
+#include <string.h>
+
+static bool unavailable(sulfur_status status)
+{
+    return status == SULFUR_STATUS_NO_VULKAN_IMPLEMENTATION ||
+        status == SULFUR_STATUS_NO_PHYSICAL_DEVICES ||
+        status == SULFUR_STATUS_UNSUPPORTED_VULKAN_VERSION;
+}
+
+static sulfur_status frame(sulfur_ui_context *ui, sulfur_graphics_target *target,
+                            double scale)
+{
+    sulfur_status status = sulfur_graphics_begin(target, 160U, 100U, 1U);
+    bool active = status == SULFUR_STATUS_SUCCESS;
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_graphics_set_orthographic(target,
+            0.0f, 160.0f, 0.0f, 100.0f);
+    }
+    sulfur_mat4f mapping = sulfur_transform_translation_f32(
+        (sulfur_vec3f){5.0f, 7.0f, 0.0f});
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_graphics_set_mapping(target, mapping);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_ui_render(ui, target, scale);
+    sulfur_mat4f after = {0};
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_graphics_get_mapping(target, &after);
+    }
+    if (status == SULFUR_STATUS_SUCCESS &&
+        memcmp(&mapping, &after, sizeof(mapping)) != 0) {
+        status = SULFUR_STATUS_INITIALIZATION_FAILED;
+    }
+    if (active) {
+        sulfur_status end = sulfur_graphics_end(target);
+        if (status == SULFUR_STATUS_SUCCESS) status = end;
+    }
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_graphics_target_wait(target);
+    return status;
+}
+
+int main(void)
+{
+    sulfur_graphics_context *graphics = NULL;
+    sulfur_graphics_target *target = NULL;
+    sulfur_event_context *events = NULL;
+    sulfur_ui_context *ui = NULL;
+    sulfur_ui_button *button = NULL;
+    sulfur_status status = sulfur_graphics_context_create(&graphics);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_graphics_offscreen_target_create(graphics, 160U, 100U,
+                                                          &target);
+    }
+    if (unavailable(status)) {
+        puts("SKIP: no Vulkan graphics device is available");
+        if (graphics != NULL) (void)sulfur_graphics_context_destroy(graphics);
+        return 0;
+    }
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_event_context_create(NULL, &events);
+    sulfur_ui_config config = {
+        .events = events, .graphics = graphics,
+        .context_id = 55U, .width = 160.0, .height = 100.0,
+    };
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_ui_context_create(&config, &ui);
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_ui_button_create(ui, &button);
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_ui_button_set_bounds(button,
+        (sulfur_ui_rect){20.0, 20.0, 80.0, 40.0});
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_ui_button_set_text(button, "Go");
+    const char skin[] =
+        "<svg xmlns='http://www.w3.org/2000/svg' width='80' height='40'>"
+        "<rect width='80' height='40' rx='8' fill='#3998cf'/></svg>";
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_ui_button_set_skin_memory(button,
+            SULFUR_UI_VISUAL_NORMAL, skin, sizeof(skin) - 1U, NULL,
+            SULFUR_UI_SKIN_STRETCH, (sulfur_ui_insets){0});
+    }
+    const char overlay[] =
+        "<svg xmlns='http://www.w3.org/2000/svg' width='80' height='40'>"
+        "<path d='M10 5H70' stroke='#ffffff' stroke-width='2'/></svg>";
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_ui_button_set_overlay_memory(button,
+            SULFUR_UI_VISUAL_NORMAL, overlay, sizeof(overlay) - 1U, NULL,
+            SULFUR_UI_SKIN_STRETCH, (sulfur_ui_insets){0});
+    }
+    if (status == SULFUR_STATUS_SUCCESS) status = frame(ui, target, 1.0);
+    sulfur_graphics_texture *cached = NULL;
+    sulfur_graphics_texture *cached_overlay = NULL;
+    if (status == SULFUR_STATUS_SUCCESS) {
+        cached = button->skins[SULFUR_UI_VISUAL_NORMAL].texture;
+        cached_overlay = button->overlays[SULFUR_UI_VISUAL_NORMAL].texture;
+        if (cached == NULL || button->skins[SULFUR_UI_VISUAL_NORMAL].raster_width != 80U ||
+            cached_overlay == NULL ||
+            button->overlays[SULFUR_UI_VISUAL_NORMAL].raster_width != 80U ||
+            sulfur_ui_is_dirty(ui)) status = SULFUR_STATUS_INITIALIZATION_FAILED;
+    }
+    if (status == SULFUR_STATUS_SUCCESS) status = frame(ui, target, 1.0);
+    if (status == SULFUR_STATUS_SUCCESS &&
+        (button->skins[SULFUR_UI_VISUAL_NORMAL].texture != cached ||
+         button->overlays[SULFUR_UI_VISUAL_NORMAL].texture != cached_overlay)) {
+        status = SULFUR_STATUS_INITIALIZATION_FAILED;
+    }
+    if (status == SULFUR_STATUS_SUCCESS) status = frame(ui, target, 2.0);
+    if (status == SULFUR_STATUS_SUCCESS &&
+        (button->skins[SULFUR_UI_VISUAL_NORMAL].raster_width != 160U ||
+         button->overlays[SULFUR_UI_VISUAL_NORMAL].raster_width != 160U)) {
+        status = SULFUR_STATUS_INITIALIZATION_FAILED;
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_ui_focus_control(ui, sulfur_ui_button_control(button), true);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) status = frame(ui, target, 2.0);
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_ui_button_set_enabled(button, false);
+    if (status == SULFUR_STATUS_SUCCESS) status = frame(ui, target, 2.0);
+    sulfur_ui_context_destroy(ui);
+    sulfur_event_context_destroy(events);
+    sulfur_graphics_target_destroy(target);
+    if (graphics != NULL) {
+        sulfur_status end = sulfur_graphics_context_destroy(graphics);
+        if (status == SULFUR_STATUS_SUCCESS) status = end;
+    }
+    if (status != SULFUR_STATUS_SUCCESS) {
+        fprintf(stderr, "UI render integration failed: %d\n", status);
+        return 1;
+    }
+    return 0;
+}

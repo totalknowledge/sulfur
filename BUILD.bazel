@@ -20,6 +20,86 @@ cc_library(
     visibility = ["//visibility:public"],
 )
 
+cc_library(
+    name = "sulfur_input",
+    srcs = ["src/input/input.c"],
+    hdrs = ["include/sulfur/input.h"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    includes = ["include"],
+    deps = [":sulfur_event"],
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "sulfur_format_image",
+    srcs = ["src/format/image/image.c"],
+    hdrs = [
+        "include/sulfur/device.h",
+        "include/sulfur/format/image.h",
+        "src/format/image/image_internal.h",
+    ],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    includes = ["include", "src"],
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "sulfur_format_svg",
+    srcs = ["src/format/svg/svg.c"],
+    hdrs = [
+        "include/sulfur/format.h",
+        "include/sulfur/format/svg.h",
+    ] + glob(["third_party/librsvg/include/librsvg/*.h"]),
+    copts = [
+        "-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror",
+    ],
+    includes = ["include", "src", "third_party/librsvg/include"],
+    linkopts = [
+        "-l:librsvg-2.so.2", "-lcairo", "-lgio-2.0",
+        "-lgobject-2.0", "-lglib-2.0", "-lm",
+    ],
+    deps = [":sulfur_format_image", "@system_svg_headers//:headers"],
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "sulfur_graphics_svg",
+    srcs = ["src/format/svg/graphics_svg.c"],
+    hdrs = ["include/sulfur/graphics_svg.h"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    includes = ["include"],
+    deps = [":sulfur_format_svg", ":sulfur_graphics"],
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "sulfur_ui",
+    srcs = [
+        "src/ui/ui.c",
+        "src/ui/control.c",
+        "src/ui/style.c",
+        "src/ui/button.c",
+    ],
+    hdrs = [
+        "include/sulfur/ui.h",
+        "include/sulfur/ui/control.h",
+        "include/sulfur/ui/style.h",
+        "include/sulfur/ui/theme.h",
+        "include/sulfur/ui/button.h",
+        "src/ui/ui_internal.h",
+    ],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    includes = ["include", "src"],
+    linkopts = ["-lm"],
+    deps = [
+        ":sulfur_event",
+        ":sulfur_input",
+        ":sulfur_format_svg",
+        ":sulfur_graphics",
+    ],
+    visibility = ["//visibility:public"],
+)
+
 filegroup(
     name = "all_examples",
     srcs = ["//examples:all_examples"],

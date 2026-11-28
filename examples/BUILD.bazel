@@ -29,8 +29,48 @@ alias(
 )
 
 alias(
+    name = "svg_graphics",
+    actual = "//examples/graphics:svg",
+)
+
+alias(
     name = "event_dispatcher",
     actual = "//examples/event:dispatcher",
+)
+
+alias(
+    name = "input_discovery",
+    actual = "//examples/input:discovery",
+)
+
+alias(
+    name = "svg",
+    actual = "//examples/format:svg",
+)
+
+alias(
+    name = "svg_elements",
+    actual = "//examples/format:svg_elements",
+)
+
+alias(
+    name = "ui_buttons",
+    actual = "//examples/ui:buttons",
+)
+
+alias(
+    name = "ui_svg_buttons",
+    actual = "//examples/ui:svg_buttons",
+)
+
+alias(
+    name = "ui_runtime",
+    actual = "//examples/ui:runtime",
+)
+
+alias(
+    name = "ui_panes",
+    actual = "//examples/ui:panes",
 )
 
 alias(
@@ -117,8 +157,16 @@ filegroup(
         "//examples/window:dimensions",
         "//examples/window:vulkan_interop",
         "//examples/graphics:graphics_demo",
+        "//examples/graphics:svg",
         "//examples/event:dispatcher",
         "//examples/event:timers",
+        "//examples/input:discovery",
+        "//examples/format:svg",
+        "//examples/format:svg_elements",
+        "//examples/ui:buttons",
+        "//examples/ui:svg_buttons",
+        "//examples/ui:runtime",
+        "//examples/ui:panes",
         "//examples/runtime:headless",
         "//examples/window:polygons",
         "//examples/window:sprite_geometry",

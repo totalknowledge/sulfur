@@ -1,0 +1,20 @@
+load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
+
+exports_files(["sample.svg"], visibility = ["//examples/graphics:__pkg__", "//benchmarks:__pkg__"])
+
+cc_binary(
+    name = "svg",
+    srcs = ["svg.c"],
+    data = ["sample.svg"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    deps = ["//:sulfur_format_svg"],
+    visibility = ["//examples:__pkg__"],
+)
+
+cc_binary(
+    name = "svg_elements",
+    srcs = ["svg_elements.c"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    deps = ["//:sulfur_format_svg"],
+    visibility = ["//examples:__pkg__"],
+)

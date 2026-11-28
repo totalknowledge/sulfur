@@ -351,7 +351,51 @@ For `sorting`, `gravity`, and `convolution`, `raw-vulkan` and `sulfur-compute` u
 
 Bazel is the sole supported build system. Device discovery, logical devices, buffers, transfers, compute execution, the adaptive scheduler (with partial reduction collection and halo-enabled partitioning), the mathematics library, the standalone computational benchmark suite, unit tests, integration tests and all examples are registered as native Bazel targets. Bazel tests rerun instead of reusing cached results, so integration results reflect the current device environment.
 
-Graphics provides Vulkan presentation, 2D primitives, blending, and TrueType text for native Linux Wayland windows. Input and UI subsystems are not yet implemented. Verification availability depends on the local Vulkan implementation and validation layers.
+Graphics provides Vulkan presentation, 2D primitives, blending, and TrueType text for native Linux Wayland windows. Input has a headless foundation for application-provided virtual devices; native Wayland and Linux device backends are still pending. UI provides reusable button controls, styles, and SVG skins. Verification availability depends on the local Vulkan implementation and validation layers.
+
+## Formats and SVG
+
+`//:sulfur_format_svg` loads and rasterizes static SVG without Graphics, Windowing, Runtime, or Vulkan. Include `<sulfur/format/svg.h>` or `<sulfur/format.h>`. Load a document with `sulfur_svg_load_string`, `sulfur_svg_load_memory` using an explicit byte count, or `sulfur_svg_load_file`. The document owns its parsed content after loading and remains reusable after the source buffer or file is released. Destroy it with `sulfur_svg_destroy`. `sulfur_svg_get_info` reports intrinsic CSS lengths and units, the ViewBox, pixel dimensions when resolvable, and aspect ratio. A ViewBox alone does not define natural pixel dimensions; use an explicit raster viewport in that case. The default physical-unit resolution is 96 DPI; `sulfur_svg_load_memory_config` and `sulfur_svg_load_file_config` accept a different DPI and resource limits.
+
+`sulfur_svg_rasterize` renders the parsed document into a new, tightly packed RGBA8 image at the requested resolution. `sulfur_svg_rasterize_natural` uses intrinsic pixel dimensions when available. `sulfur_svg_rasterize_with_options` adds an optional background and element selection. Element IDs are passed without `#`; `SULFUR_SVG_ELEMENT_ISOLATED` extracts an element into its own viewport, while `SULFUR_SVG_ELEMENT_LAYER` preserves its position in the document viewport. `sulfur_svg_has_element` and `sulfur_svg_get_bounds` query IDs and ink bounds. `sulfur_svg_set_stylesheet` applies a user-origin CSS stylesheet to subsequent renders of that document. Image pixels returned by `sulfur_image_get_pixels` are borrowed until `sulfur_image_destroy`, and each raster image remains valid after its SVG document is destroyed. One SVG document must not be mutated or rendered concurrently; separate documents may be used on separate threads.
+
+Raster output is straight-alpha RGBA8 with sRGB-style byte encoding. The implementation converts Cairo's native-endian premultiplied ARGB32 pixels, including partially transparent edges, before passing them to Graphics. It does not perform ICC color management. `//:sulfur_graphics_svg` is an optional bridge declared in `<sulfur/graphics_svg.h>`; it rasterizes through Formats, then calls existing Graphics texture and sprite geometry APIs. Create an offscreen or window target first so the Graphics context has selected its device before creating textures. Reuse the SVG document, and rerasterize at the framebuffer size required by the current display scale when that size changes.
+
+The SVG wrapper uses librsvg 2.61.3 with Cairo and GLib. The matching LGPL-licensed librsvg C headers and package copyright notice are in `third_party/librsvg/`; Bazel links the system `librsvg-2.so.2` and uses system Cairo, GLib, Gio, and GdkPixbuf headers and libraries through `@system_svg_headers`. This Linux x86_64 setup requires a compatible, security-maintained runtime. Rendering relies on librsvg's static SVG support; it does not implement animation, scripting, browser behavior, or the whole SVG 1.1/2 specification. Documents are loaded without a base URI, including file loads, so relative and absolute external file references cannot resolve; supported `data:` resources and same-document references remain available. The default limits are 16 MiB of SVG source, 16,384 pixels per output dimension, 64 million output pixels, and 256 MiB per output buffer. These limits do not bound librsvg's internal memory use, embedded resource expansion, or execution time; render hostile content in an isolated worker process when stronger limits are required.
+
+```bash
+bazel run //examples/format:svg
+bazel run //examples/format:svg_elements
+bazel run //examples/graphics:svg
+bazel run //examples/graphics:svg -- --window
+bazel test //tests/unit/format:svg_test //tests/integration/format:svg_graphics_test
+bazel run //benchmarks:svg_benchmark
+```
+
+The Graphics example defaults to an offscreen target. `--window` opens a Wayland window and rerasterizes its retained SVG artwork only when the display scale changes. The benchmark reports file input, parsing, and repeated rasterization times for simple, moderately complex, and bundled sample artwork at three resolutions.
+
+## UI buttons
+
+`//:sulfur_ui` provides a separate button and shared-control subsystem through [include/sulfur/ui.h](include/sulfur/ui.h). Create a `sulfur_ui_context` with a borrowed Event context, an optional borrowed Input context and Graphics context, an application-chosen nonzero context ID, and a logical input region. Create buttons with `sulfur_ui_button_create`; the UI context owns their registration, while applications may destroy individual buttons. Shared control operations set bounds, visibility, enabled state, stacking, focusability, accessible names, and hit regions. Zero width or height in `sulfur_ui_button_set_bounds` requests a measured preferred size. Button state keeps hover, press, arm, focus, focus-visible, selected, enabled, and visible flags independent. Toggle behavior is opt-in.
+
+When supplied an Input context, UI subscribes to normalized Input events through Sulfur Event at the configured priority. Configure `window_id` and each context's region to route overlapping panes or windows; higher priority UI contexts receive overlapping input first. The default bindings use Linux input codes for primary pointer button, Tab, Shift, Space, Enter, and Escape; `sulfur_ui_input_bindings` can replace them and add controller activation or navigation codes. A primary pointer press captures its original button until release or cancellation. Touch uses the same interaction path with a contact ID. `sulfur_ui_button_activate` is available for application commands. `sulfur_ui_button_set_repeat` enables held activation only when the context is given an Event Loop; ordinary buttons activate once on release. UI queues semantic events with numeric context and control IDs, never control pointers; dispatch the Event queue again after Input dispatch to deliver those events. Handler changes to buttons take effect after the state transition that queued the event.
+
+`sulfur_ui_style` supports light and dark themes, standard, suggested, destructive, flat, pill, and circular variants, and partial overrides for normal, selected, hover, press, disabled, compound selected states, and focus. The default style has a neutral rounded surface and a visible keyboard focus outline. Button content can be text, a borrowed Graphics texture or decoded image, an SVG icon, or an image and text together, with configurable order and alignment. The same button behavior works with SVG skins loaded from memory, files, or borrowed parsed documents, with named elements for individual states. Skins form the background; optional state-specific SVG overlays render after text and images, before the focus indicator. Both layers support stretch, contain, cover, natural, and nine-slice sizing. SVG alpha-mask, rectangle, rounded, ellipse, or application callback hit regions are independent of the visible skin. Parsed SVG documents and borrowed image sources must outlive the buttons that use them; memory and file setters instead transfer internally owned SVG documents to the button. Use `sulfur_ui_button_invalidate_skin` after changing a borrowed SVG document's stylesheet.
+
+Call `sulfur_ui_render` inside an active Graphics frame after setting a logical-coordinate orthographic projection. UI uses existing Graphics shapes, text, textures, and pane clipping; it restores the caller's Graphics mapping. Render the UI after application content when it should appear on top. SVG skin textures and image resources are retained until their content, size, scale, Graphics context, or owning button changes. An invalidation callback can request a Runtime render, or an application can check `sulfur_ui_is_dirty` itself. UI does not create an event loop or require Runtime. Native input backends and an operating-system accessibility bridge are not yet available; the examples use application-provided Input events and do not claim screen-reader support.
+
+```bash
+bazel run //examples/ui:buttons
+bazel run //examples/ui:buttons -- --window
+bazel run //examples/ui:svg_buttons
+bazel run //examples/ui:runtime
+bazel run //examples/ui:panes
+bazel test //tests/unit/ui:button_test //tests/integration/ui:ui_render_test
+bazel run //benchmarks:ui_benchmark
+bazel run //benchmarks:ui_benchmark -- --render
+```
+
+The benchmark measures button creation, preferred-size measurement, hit testing, normalized event handling, optional offscreen rendering, resident-memory change, and idle thread CPU time at 10, 100, 1,000, and 10,000 buttons. GPU results depend on the available Vulkan device and fonts.
 
 ## Graphics
 
@@ -400,6 +444,23 @@ Run `bazel run //examples/window:native` under Wayland for two decorated windows
 Run `bazel run //examples/window:frame` under Wayland for a decorated window whose content background changes every frame. The example uses the public Graphics frame lifecycle and keeps window decorations separate from content.
 
 Wayland does not support application-controlled absolute desktop positions. The compositor chooses the final window size and may ignore maximize or fullscreen requests. Visibility cannot currently be changed to hidden after creation, and xdg-shell has no general restore request for a minimized window; these calls return `SULFUR_STATUS_UNSUPPORTED`. Minimize is a request without a corresponding compositor-confirmed state, so `minimized` is not reported as true. General Input and pane compositing remain outside Windowing.
+
+## Input
+
+Link `//:sulfur_input` and include `<sulfur/input.h>`. This target depends on Sulfur Event and can run without Vulkan, Windowing, or Runtime. Create a `sulfur_event_context` and `sulfur_event_loop`, create an Input context, initialize `SULFUR_INPUT_BACKEND_APPLICATION`, and attach Input to the loop. Subscribe to `sulfur_input_event_type` with `sulfur_event_on` or `sulfur_event_once`; collect native sources with the existing Event Loop and deliver queued events with `sulfur_event_loop_dispatch`. The application backend lets an application register virtual or remote input sources with an arbitrary number of controls and publish their events. `//examples/input:discovery` demonstrates the current API without a compositor or graphics device.
+
+Device IDs increase for the lifetime of an Input context and do not silently refer to a different device after removal. Device descriptions copy name, manufacturer, persistent ID, and controls at registration. Enumeration and `sulfur_input_device_get` return borrowed string pointers, valid until that device is removed or the Input context is destroyed. Events contain IDs rather than borrowed device or window pointers; queued text and native byte payloads are copied and released after dispatch. State is updated before event publication, so a query may show an event that subscribers have not received yet. Key and button values are 0 or 1 after their first event; controls and focus with no observed state return `SULFUR_STATUS_RESOURCE_BUSY`. Relative controls are event data and return `SULFUR_STATUS_UNSUPPORTED` from `sulfur_input_state_get`. Contact and focus queries return the current state. Consuming an event does not undo its state change.
+
+Input contexts and their state operations belong to the thread that created them. Create and use the attached Event Loop on that same thread. The caller owns the Event context and Event Loop; detach and destroy Input before destroying either. Duplicate attachments return `SULFUR_STATUS_RESOURCE_BUSY`; detaching an unattached Input context returns `SULFUR_STATUS_INVALID_ARGUMENT`. Input events are queued into the shared Event context. On queue saturation, Input retains state, records dropped event counts, and schedules retry with bounded Event Loop timer backoff. `sulfur_input_get_diagnostics` also reports timer registration failures. A later `SULFUR_INPUT_EVENTS_LOST` event reports the gap before `SULFUR_INPUT_STATE_SYNCHRONIZED`; subscribers should query current state after synchronization. Lost text, gestures, and relative movement cannot be reconstructed. Event `monotonic_ns` uses `CLOCK_MONOTONIC` unless the publisher provides a timestamp. `native_timestamp` is supplied by the source and its clock domain is source-specific; sequence numbers describe publication order in one Input context, not exact chronology across devices.
+
+The current target does not discover OS devices. `SULFUR_INPUT_BACKEND_WAYLAND` and `SULFUR_INPUT_BACKEND_EVDEV` report unavailable, and initialization returns `SULFUR_STATUS_UNSUPPORTED`. Keyboard layout and IME handling, pointer and touch protocols, tablet tools, independent Linux input devices, feedback, and action mapping remain to be implemented. The application backend permits headless integration work without asserting hardware compatibility.
+
+Runtime applications can obtain the existing loop with `sulfur_runtime_get_event_loop`, attach Input to it, and subscribe with `sulfur_runtime_on`. Input needs no Runtime hooks. In on-demand mode, a subscriber may call `sulfur_runtime_request_render` during Dispatch; Runtime evaluates that request before Prepare and renders in the same tick. A request made during Render remains pending for the next eligible tick.
+
+```bash
+bazel run //examples/input:discovery
+bazel test //tests/unit/input:input_test //tests/integration/input:event_loop_test //tests/integration/input:runtime_test
+```
 
 ## Event System and Runtime
 

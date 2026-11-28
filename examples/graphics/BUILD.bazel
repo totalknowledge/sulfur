@@ -10,6 +10,15 @@ cc_binary(
     visibility = ["//examples:__pkg__"],
 )
 
+cc_binary(
+    name = "svg",
+    srcs = ["svg.c"],
+    data = ["//examples/format:sample.svg"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    deps = ["//:sulfur_graphics_svg", "//:sulfur_window"],
+    visibility = ["//examples:__pkg__"],
+)
+
 cc_test(
     name = "graphics_demo_test",
     srcs = ["graphics_demo_test.c"],

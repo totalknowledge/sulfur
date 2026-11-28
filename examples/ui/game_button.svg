@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="200" height="60" viewBox="0 0 200 60">
+  <defs>
+    <linearGradient id="normal-gradient" x2="0" y2="1">
+      <stop stop-color="#4b267e"/>
+      <stop offset="1" stop-color="#19113a"/>
+    </linearGradient>
+    <linearGradient id="hover-gradient" x2="0" y2="1">
+      <stop stop-color="#7940bd"/>
+      <stop offset="1" stop-color="#36206d"/>
+    </linearGradient>
+    <linearGradient id="pressed-gradient" x2="0" y2="1">
+      <stop stop-color="#1d1443"/>
+      <stop offset="1" stop-color="#482675"/>
+    </linearGradient>
+  </defs>
+  <g id="normal">
+    <rect x="2" y="2" width="196" height="56" rx="14" fill="url(#normal-gradient)" stroke="#bd8eff" stroke-width="3"/>
+    <path d="M13 28 L27 12 L43 28 L27 44 Z M157 28 L173 12 L188 28 L173 44 Z" fill="#6be6f0" opacity="0.55"/>
+  </g>
+  <g id="hovered">
+    <rect x="2" y="2" width="196" height="56" rx="14" fill="url(#hover-gradient)" stroke="#dbb6ff" stroke-width="3"/>
+    <path d="M13 28 L27 12 L43 28 L27 44 Z M157 28 L173 12 L188 28 L173 44 Z" fill="#8cffff" opacity="0.85"/>
+  </g>
+  <g id="pressed">
+    <rect x="2" y="2" width="196" height="56" rx="14" fill="url(#pressed-gradient)" stroke="#8b66d1" stroke-width="3"/>
+    <path d="M13 28 L27 12 L43 28 L27 44 Z M157 28 L173 12 L188 28 L173 44 Z" fill="#62acbc" opacity="0.65"/>
+  </g>
+  <g id="focus"><rect x="1" y="1" width="198" height="58" rx="15" fill="none" stroke="#fff4b0" stroke-width="2"/></g>
+  <g id="hit"><rect x="2" y="2" width="196" height="56" rx="14" fill="white"/></g>
+</svg>

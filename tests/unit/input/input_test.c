@@ -1,0 +1,364 @@
+#define _POSIX_C_SOURCE 200809L
+
+#include <stdarg.h>
+#include <stddef.h>
+#include <setjmp.h>
+#include <cmocka.h>
+
+#include <sulfur/input.h>
+
+#include <pthread.h>
+#include <stdio.h>
+#include <string.h>
+
+typedef struct observations {
+    sulfur_input_event_kind kinds[16];
+    uint64_t device_ids[16];
+    uint64_t lost_count;
+    char text[32];
+    char native_first;
+    size_t count;
+    size_t lower_priority_calls;
+} observations;
+
+static uint64_t fake_clock(void *user)
+{
+    return *(uint64_t *)user;
+}
+
+static sulfur_event_flow high_handler(const void *payload, void *user)
+{
+    observations *observed = user;
+    const sulfur_input_event *event = payload;
+    observed->kinds[observed->count] = event->kind;
+    observed->device_ids[observed->count++] = event->device_id;
+    if (event->kind == SULFUR_INPUT_EVENTS_LOST) {
+        observed->lost_count += event->lost_count;
+    }
+    if (event->text != NULL) {
+        (void)snprintf(observed->text, sizeof(observed->text), "%s", event->text);
+    }
+    if (event->native_size != 0U) {
+        observed->native_first = ((const char *)event->native_data)[0];
+    }
+    return event->kind == SULFUR_INPUT_KEY_PRESSED
+        ? SULFUR_EVENT_STOP : SULFUR_EVENT_CONTINUE;
+}
+
+static sulfur_event_flow low_handler(const void *payload, void *user)
+{
+    (void)payload;
+    ++((observations *)user)->lower_priority_calls;
+    return SULFUR_EVENT_CONTINUE;
+}
+
+static void test_state_and_ownership(void **state)
+{
+    (void)state;
+    sulfur_event_context *events = NULL;
+    sulfur_event_loop *loop = NULL;
+    sulfur_input_context *input = NULL;
+    assert_int_equal(sulfur_event_context_create(NULL, &events), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_event_loop_create(events, NULL, &loop), SULFUR_STATUS_SUCCESS);
+    assert_true(sulfur_event_loop_is_owner_thread(loop));
+    assert_int_equal(sulfur_input_context_create(&input), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_input_backend_initialize(input, SULFUR_INPUT_BACKEND_APPLICATION),
+                     SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_input_attach_event_loop(input, loop), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_input_attach_event_loop(input, loop), SULFUR_STATUS_RESOURCE_BUSY);
+    observations observed = {0};
+    sulfur_event_subscription high = 0U;
+    sulfur_event_subscription low = 0U;
+    assert_int_equal(sulfur_event_on(events, &sulfur_input_event_type, 10,
+                                    high_handler, &observed, &high), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_event_on(events, &sulfur_input_event_type, 0,
+                                    low_handler, &observed, &low), SULFUR_STATUS_SUCCESS);
+    sulfur_input_control controls[70] = {0};
+    controls[0] = (sulfur_input_control){.kind = SULFUR_INPUT_CONTROL_KEY, .native_code = 500U};
+    controls[69] = (sulfur_input_control){.kind = SULFUR_INPUT_CONTROL_NATIVE,
+                                           .native_type = 99U, .native_code = 200U};
+    sulfur_input_device_info description = {
+        .backend = SULFUR_INPUT_BACKEND_APPLICATION,
+        .name = "Test device",
+        .virtual_device = true,
+    };
+    sulfur_input_device_id id = 0U;
+    assert_int_equal(sulfur_input_device_register(input, &description, controls, 70U, &id),
+                     SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_event_loop_dispatch(loop, 0U, NULL), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(observed.kinds[0], SULFUR_INPUT_DEVICE_CONNECTED);
+    sulfur_input_device_info current = {0};
+    assert_int_equal(sulfur_input_device_get(input, id, &current), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(current.control_count, 70U);
+    assert_string_equal(current.name, "Test device");
+    sulfur_input_control unknown = {0};
+    assert_int_equal(sulfur_input_control_get(input, id, 69U, &unknown), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(unknown.native_code, 200U);
+    double value = 0.0;
+    assert_int_equal(sulfur_input_state_get(input, id, 0U, &value), SULFUR_STATUS_RESOURCE_BUSY);
+    bool focused = false;
+    assert_int_equal(sulfur_input_focus_get(input, id, &focused), SULFUR_STATUS_RESOURCE_BUSY);
+    sulfur_input_event key = {
+        .kind = SULFUR_INPUT_KEY_PRESSED,
+        .device_id = id,
+        .control_index = 0U,
+        .value = 1.0,
+    };
+    assert_int_equal(sulfur_input_publish(input, &key), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_input_state_get(input, id, 0U, &value), SULFUR_STATUS_SUCCESS);
+    assert_true(value == 1.0);
+    char text[] = "hello";
+    sulfur_input_event message = {
+        .kind = SULFUR_INPUT_TEXT_COMMITTED,
+        .device_id = id,
+        .text = text,
+    };
+    assert_int_equal(sulfur_input_publish(input, &message), SULFUR_STATUS_SUCCESS);
+    (void)strcpy(text, "gone");
+    char native[] = "raw";
+    sulfur_input_event unknown_event = {
+        .kind = SULFUR_INPUT_NATIVE,
+        .device_id = id,
+        .control_index = 69U,
+        .native_data = native,
+        .native_size = sizeof(native),
+    };
+    assert_int_equal(sulfur_input_publish(input, &unknown_event), SULFUR_STATUS_SUCCESS);
+    native[0] = 'x';
+    assert_int_equal(sulfur_event_loop_dispatch(loop, 0U, NULL), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(observed.kinds[1], SULFUR_INPUT_KEY_PRESSED);
+    assert_string_equal(observed.text, "hello");
+    assert_int_equal(observed.native_first, 'r');
+    assert_int_equal(observed.lower_priority_calls, 3U);
+    sulfur_input_event contact = {
+        .kind = SULFUR_INPUT_CONTACT_BEGAN,
+        .device_id = id,
+        .contact_id = 123U,
+        .x = 12.5,
+        .y = 19.0,
+    };
+    assert_int_equal(sulfur_input_publish(input, &contact), SULFUR_STATUS_SUCCESS);
+    size_t contact_count = 0U;
+    assert_int_equal(sulfur_input_contact_count(input, id, &contact_count), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(contact_count, 1U);
+    sulfur_input_contact active = {0};
+    assert_int_equal(sulfur_input_contact_at(input, id, 0U, &active), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(active.id, 123U);
+    sulfur_input_event focus = {.kind = SULFUR_INPUT_FOCUS_CHANGED,
+                                .device_id = id, .focused = false};
+    assert_int_equal(sulfur_input_publish(input, &focus), SULFUR_STATUS_SUCCESS);
+    focused = true;
+    assert_int_equal(sulfur_input_focus_get(input, id, &focused), SULFUR_STATUS_SUCCESS);
+    assert_false(focused);
+    assert_int_equal(sulfur_input_contact_count(input, id, &contact_count), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(contact_count, 0U);
+    assert_int_equal(sulfur_input_state_get(input, id, 0U, &value), SULFUR_STATUS_SUCCESS);
+    assert_true(value == 0.0);
+    assert_int_equal(sulfur_input_device_remove(input, id), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_input_state_get(input, id, 0U, &value), SULFUR_STATUS_INVALID_RANGE);
+    sulfur_input_device_id next = 0U;
+    assert_int_equal(sulfur_input_device_register(input, &description, controls, 70U, &next),
+                     SULFUR_STATUS_SUCCESS);
+    assert_true(next != id);
+    assert_int_equal(sulfur_input_detach_event_loop(input), SULFUR_STATUS_SUCCESS);
+    sulfur_input_context_destroy(input);
+    sulfur_event_loop_destroy(loop);
+    sulfur_event_context_destroy(events);
+}
+
+static void test_queue_recovery(void **state)
+{
+    (void)state;
+    sulfur_event_config config = {.queue_capacity = 3U};
+    uint64_t now = 100U;
+    sulfur_event_loop_config loop_config = {.clock = fake_clock, .clock_user = &now};
+    sulfur_event_context *events = NULL;
+    sulfur_event_loop *loop = NULL;
+    sulfur_input_context *input = NULL;
+    assert_int_equal(sulfur_event_context_create(&config, &events), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_event_loop_create(events, &loop_config, &loop), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_input_context_create(&input), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_input_backend_initialize(input, SULFUR_INPUT_BACKEND_APPLICATION),
+                     SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_input_attach_event_loop(input, loop), SULFUR_STATUS_SUCCESS);
+    observations observed = {0};
+    sulfur_event_subscription subscription = 0U;
+    assert_int_equal(sulfur_event_on(events, &sulfur_input_event_type, 0,
+                                    high_handler, &observed, &subscription), SULFUR_STATUS_SUCCESS);
+    sulfur_input_control control = {.kind = SULFUR_INPUT_CONTROL_BUTTON};
+    sulfur_input_device_info info = {.backend = SULFUR_INPUT_BACKEND_APPLICATION};
+    sulfur_input_device_id id = 0U;
+    assert_int_equal(sulfur_input_device_register(input, &info, &control, 1U, &id),
+                     SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_event_loop_dispatch(loop, 0U, NULL), SULFUR_STATUS_SUCCESS);
+    sulfur_input_event press = {
+        .kind = SULFUR_INPUT_BUTTON_PRESSED, .device_id = id,
+        .control_index = 0U, .value = 1.0,
+    };
+    for (size_t i = 0U; i < 4U; ++i) {
+        assert_int_equal(sulfur_input_publish(input, &press), SULFUR_STATUS_SUCCESS);
+    }
+    sulfur_input_diagnostics diagnostics = {0};
+    assert_int_equal(sulfur_input_get_diagnostics(input, &diagnostics), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(diagnostics.dropped_events, 1U);
+    assert_int_equal(diagnostics.unsynchronized_devices, 1U);
+    assert_int_equal(sulfur_event_loop_dispatch(loop, 0U, NULL), SULFUR_STATUS_SUCCESS);
+    now += 1000000U;
+    assert_int_equal(sulfur_event_loop_poll(loop), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_event_loop_dispatch(loop, 0U, NULL), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(observed.lost_count, 1U);
+    assert_int_equal(observed.kinds[4], SULFUR_INPUT_EVENTS_LOST);
+    assert_int_equal(observed.kinds[5], SULFUR_INPUT_STATE_SYNCHRONIZED);
+    assert_int_equal(sulfur_input_get_diagnostics(input, &diagnostics), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(diagnostics.unsynchronized_devices, 0U);
+    assert_int_equal(diagnostics.synchronization_events, 1U);
+    sulfur_input_context_destroy(input);
+    sulfur_event_loop_destroy(loop);
+    sulfur_event_context_destroy(events);
+}
+
+typedef struct thread_query {
+    sulfur_input_context *input;
+    sulfur_event_loop *loop;
+    sulfur_status status;
+    sulfur_status attach_status;
+    bool loop_owner;
+} thread_query;
+
+static void *query_from_thread(void *user)
+{
+    thread_query *query = user;
+    size_t count = 0U;
+    query->status = sulfur_input_device_count(query->input, &count);
+    query->loop_owner = sulfur_event_loop_is_owner_thread(query->loop);
+    query->attach_status = sulfur_input_attach_event_loop(query->input, query->loop);
+    return NULL;
+}
+
+static void *attach_foreign_loop(void *user)
+{
+    thread_query *query = user;
+    sulfur_input_context *input = NULL;
+    query->status = sulfur_input_context_create(&input);
+    if (query->status == SULFUR_STATUS_SUCCESS) {
+        query->attach_status = sulfur_input_attach_event_loop(input, query->loop);
+    }
+    sulfur_input_context_destroy(input);
+    return NULL;
+}
+
+static void test_owner_thread(void **state)
+{
+    (void)state;
+    sulfur_input_context *input = NULL;
+    sulfur_event_context *events = NULL;
+    sulfur_event_loop *loop = NULL;
+    assert_int_equal(sulfur_event_context_create(NULL, &events), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_event_loop_create(events, NULL, &loop), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_input_context_create(&input), SULFUR_STATUS_SUCCESS);
+    thread_query query = {.input = input, .loop = loop};
+    pthread_t thread;
+    assert_int_equal(pthread_create(&thread, NULL, query_from_thread, &query), 0);
+    assert_int_equal(pthread_join(thread, NULL), 0);
+    assert_int_equal(query.status, SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(query.attach_status, SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_false(query.loop_owner);
+    assert_int_equal(pthread_create(&thread, NULL, attach_foreign_loop, &query), 0);
+    assert_int_equal(pthread_join(thread, NULL), 0);
+    assert_int_equal(query.status, SULFUR_STATUS_SUCCESS);
+    assert_int_equal(query.attach_status, SULFUR_STATUS_INVALID_ARGUMENT);
+    sulfur_input_context_destroy(input);
+    sulfur_event_loop_destroy(loop);
+    sulfur_event_context_destroy(events);
+}
+
+static void test_pending_retry_cancellation(void **state)
+{
+    (void)state;
+    sulfur_event_config config = {.queue_capacity = 1U};
+    uint64_t now = 100U;
+    sulfur_event_loop_config loop_config = {.clock = fake_clock, .clock_user = &now};
+    sulfur_event_context *events = NULL;
+    sulfur_event_loop *loop = NULL;
+    sulfur_input_context *input = NULL;
+    assert_int_equal(sulfur_event_context_create(&config, &events), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_event_loop_create(events, &loop_config, &loop), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_input_context_create(&input), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_input_backend_initialize(input, SULFUR_INPUT_BACKEND_APPLICATION),
+                     SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_input_attach_event_loop(input, loop), SULFUR_STATUS_SUCCESS);
+    sulfur_input_control control = {.kind = SULFUR_INPUT_CONTROL_BUTTON};
+    sulfur_input_device_info info = {.backend = SULFUR_INPUT_BACKEND_APPLICATION};
+    sulfur_input_device_id id = 0U;
+    assert_int_equal(sulfur_input_device_register(input, &info, &control, 1U, &id),
+                     SULFUR_STATUS_SUCCESS);
+    sulfur_input_event pressed = {
+        .kind = SULFUR_INPUT_BUTTON_PRESSED, .device_id = id, .control_index = 0U,
+    };
+    assert_int_equal(sulfur_input_publish(input, &pressed), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_event_loop_dispatch(loop, 0U, NULL), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_input_publish(input, &pressed), SULFUR_STATUS_SUCCESS);
+    sulfur_input_context_destroy(input);
+    now += 1000000U;
+    assert_int_equal(sulfur_event_loop_poll(loop), SULFUR_STATUS_SUCCESS);
+    sulfur_event_loop_destroy(loop);
+    sulfur_event_context_destroy(events);
+}
+
+static void test_disconnection_after_loss(void **state)
+{
+    (void)state;
+    sulfur_event_config config = {.queue_capacity = 1U};
+    uint64_t now = 100U;
+    sulfur_event_loop_config loop_config = {.clock = fake_clock, .clock_user = &now};
+    sulfur_event_context *events = NULL;
+    sulfur_event_loop *loop = NULL;
+    sulfur_input_context *input = NULL;
+    assert_int_equal(sulfur_event_context_create(&config, &events), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_event_loop_create(events, &loop_config, &loop), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_input_context_create(&input), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_input_backend_initialize(input, SULFUR_INPUT_BACKEND_APPLICATION),
+                     SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_input_attach_event_loop(input, loop), SULFUR_STATUS_SUCCESS);
+    observations observed = {0};
+    sulfur_event_subscription subscription = 0U;
+    assert_int_equal(sulfur_event_on(events, &sulfur_input_event_type, 0,
+                                    high_handler, &observed, &subscription), SULFUR_STATUS_SUCCESS);
+    sulfur_input_control control = {.kind = SULFUR_INPUT_CONTROL_BUTTON};
+    sulfur_input_device_info info = {.backend = SULFUR_INPUT_BACKEND_APPLICATION};
+    sulfur_input_device_id id = 0U;
+    assert_int_equal(sulfur_input_device_register(input, &info, &control, 1U, &id),
+                     SULFUR_STATUS_SUCCESS);
+    sulfur_input_event pressed = {.kind = SULFUR_INPUT_BUTTON_PRESSED, .device_id = id};
+    assert_int_equal(sulfur_input_publish(input, &pressed), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_input_device_remove(input, id), SULFUR_STATUS_SUCCESS);
+    size_t count = 1U;
+    assert_int_equal(sulfur_input_device_count(input, &count), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(count, 0U);
+    assert_int_equal(sulfur_event_loop_dispatch(loop, 0U, NULL), SULFUR_STATUS_SUCCESS);
+    for (size_t i = 0U; i < 3U; ++i) {
+        now += 128000000U;
+        assert_int_equal(sulfur_event_loop_poll(loop), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_event_loop_dispatch(loop, 0U, NULL), SULFUR_STATUS_SUCCESS);
+    }
+    assert_int_equal(observed.count, 4U);
+    assert_int_equal(observed.kinds[0], SULFUR_INPUT_DEVICE_CONNECTED);
+    assert_int_equal(observed.kinds[1], SULFUR_INPUT_EVENTS_LOST);
+    assert_int_equal(observed.kinds[2], SULFUR_INPUT_DEVICE_DISCONNECTED);
+    assert_int_equal(observed.kinds[3], SULFUR_INPUT_STATE_SYNCHRONIZED);
+    sulfur_input_context_destroy(input);
+    sulfur_event_loop_destroy(loop);
+    sulfur_event_context_destroy(events);
+}
+
+int main(void)
+{
+    const struct CMUnitTest tests[] = {
+        cmocka_unit_test(test_state_and_ownership),
+        cmocka_unit_test(test_queue_recovery),
+        cmocka_unit_test(test_owner_thread),
+        cmocka_unit_test(test_pending_retry_cancellation),
+        cmocka_unit_test(test_disconnection_after_loss),
+    };
+    return cmocka_run_group_tests(tests, NULL, NULL);
+}
