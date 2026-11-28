@@ -213,6 +213,8 @@ ode,sulfur_ode_rk4_f32,FP32,yes,benchmarks/integration/runge_kutta_bench.c,no ob
 ode,sulfur_ode_rk4_f64,FP64,yes,benchmarks/integration/runge_kutta_bench.c,no observed direct public caller,,not yet verified
 physics,sulfur_nbody_step_f32,FP32,yes,benchmarks/gravity/gravity_bench.c,no observed direct public caller,tests/integration/math/math_test.c,not yet verified
 physics,sulfur_nbody_step_f64,FP64,yes,benchmarks/gravity/gravity_bench.c,no observed direct public caller,tests/unit/math/math_test.c,not yet verified
+physics,sulfur_circles_step_f32,FP32,no,,examples/window/balls.c,tests/unit/math/math_test.c,native-single unit tested
+physics,sulfur_circles_step_f64,FP64,no,,no observed direct public caller,tests/unit/math/math_test.c,native-single unit tested
 physics,sulfur_electrostatic_field_f32,FP32,yes,benchmarks/gravity/electrostatic_bench.c,no observed direct public caller,,not yet verified
 physics,sulfur_electrostatic_field_f64,FP64,yes,benchmarks/gravity/electrostatic_bench.c,no observed direct public caller,,not yet verified
 physics,sulfur_heat_diffusion_2d_f32,FP32,yes,benchmarks/gravity/heat_diffusion_bench.c,no observed direct public caller,,not yet verified

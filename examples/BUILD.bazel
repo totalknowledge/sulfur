@@ -1,0 +1,133 @@
+alias(
+    name = "frame",
+    actual = "//examples/window:frame",
+)
+
+alias(
+    name = "geometry",
+    actual = "//examples/window:geometry",
+)
+
+alias(
+    name = "spatial",
+    actual = "//examples/window:spatial",
+)
+
+alias(
+    name = "dimensions",
+    actual = "//examples/window:dimensions",
+)
+
+alias(
+    name = "vulkan_interop",
+    actual = "//examples/window:vulkan_interop",
+)
+
+alias(
+    name = "graphics_demo",
+    actual = "//examples/graphics:graphics_demo",
+)
+
+alias(
+    name = "event_dispatcher",
+    actual = "//examples/event:dispatcher",
+)
+
+alias(
+    name = "event_timers",
+    actual = "//examples/event:timers",
+)
+
+alias(
+    name = "runtime_headless",
+    actual = "//examples/runtime:headless",
+)
+
+alias(
+    name = "polygons",
+    actual = "//examples/window:polygons",
+)
+
+alias(
+    name = "sprite_geometry",
+    actual = "//examples/window:sprite_geometry",
+)
+
+alias(
+    name = "panes",
+    actual = "//examples/window:panes",
+)
+
+alias(
+    name = "coordinates",
+    actual = "//examples/window:coordinates",
+)
+
+alias(
+    name = "balls",
+    actual = "//examples/window:balls",
+)
+
+alias(
+    name = "textures",
+    actual = "//examples/window:textures",
+)
+
+alias(
+    name = "buffered_panes",
+    actual = "//examples/window:buffered_panes",
+)
+
+alias(
+    name = "hybrid",
+    actual = "//examples/window:hybrid",
+)
+
+alias(
+    name = "virtual_pane",
+    actual = "//examples/window:virtual_pane",
+)
+
+alias(
+    name = "text",
+    actual = "//examples/window:text",
+)
+
+filegroup(
+    name = "all_examples",
+    srcs = [
+        "//examples/compute:rotation",
+        "//examples/device:discovery",
+        "//examples/math:arithmetic",
+        "//examples/math:matrix",
+        "//examples/math:pi",
+        "//examples/math:quaternion",
+        "//examples/math:reduction",
+        "//examples/math:transform",
+        "//examples/math:vector",
+        "//examples/memory:buffer",
+        "//examples/scheduler:rotation",
+        "//examples/window:borderless",
+        "//examples/window:balls",
+        "//examples/window:buffered_panes",
+        "//examples/window:coordinates",
+        "//examples/window:frame",
+        "//examples/window:geometry",
+        "//examples/window:spatial",
+        "//examples/window:dimensions",
+        "//examples/window:vulkan_interop",
+        "//examples/graphics:graphics_demo",
+        "//examples/event:dispatcher",
+        "//examples/event:timers",
+        "//examples/runtime:headless",
+        "//examples/window:polygons",
+        "//examples/window:sprite_geometry",
+        "//examples/window:hybrid",
+        "//examples/window:native",
+        "//examples/window:panes",
+        "//examples/window:textures",
+        "//examples/window:virtual_pane",
+        "//examples/window:text",
+    ],
+    visibility = ["//visibility:public"],
+)

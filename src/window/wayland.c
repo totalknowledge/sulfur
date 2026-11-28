@@ -1,5 +1,8 @@
 #define _POSIX_C_SOURCE 200809L
+#define VK_USE_PLATFORM_WAYLAND_KHR
 
+#include <sulfur/graphics.h>
+#include "graphics/graphics_internal.h"
 #include "window/window_internal.h"
 #include "window/cursor-shape-client-protocol.h"
 #include "window/xdg-decoration-client-protocol.h"
@@ -10,12 +13,9 @@
 #include <errno.h>
 #include <limits.h>
 #include <linux/input-event-codes.h>
-#include <math.h>
 #include <poll.h>
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/mman.h>
 #include <unistd.h>
 
 enum {
@@ -37,30 +37,13 @@ static const struct wl_keyboard_listener keyboard_listener;
 static const struct wl_seat_listener seat_listener;
 static sulfur_status redraw_decoration(sulfur_window *window);
 
-struct title_font {
-    unsigned char *data;
-    size_t size;
-    uint32_t cmap;
-    uint32_t glyf;
-    uint32_t loca;
-    uint32_t hmtx;
-    uint32_t glyf_length;
-    uint32_t loca_length;
-    uint16_t units_per_em;
-    uint16_t glyph_count;
-    uint16_t metric_count;
-    int16_t ascent;
-    int16_t descent;
-    bool short_loca;
-};
-
 struct sulfur_wayland_context {
     struct wl_display *display;
     struct wl_registry *registry;
     struct wl_compositor *compositor;
     struct xdg_wm_base *wm_base;
-    struct wl_shm *shm;
     struct wl_subcompositor *subcompositor;
+    sulfur_graphics_context *graphics;
     struct wl_seat *seat;
     struct wl_pointer *pointer;
     struct wl_keyboard *keyboard;
@@ -71,8 +54,8 @@ struct sulfur_wayland_context {
     uint32_t pointer_serial;
     int32_t pointer_x;
     int32_t pointer_y;
-    struct title_font font;
     struct zxdg_decoration_manager_v1 *decoration_manager;
+    bool read_prepared;
 };
 
 struct sulfur_wayland_window {
@@ -82,8 +65,13 @@ struct sulfur_wayland_window {
     struct wl_surface *content_surface;
     struct wl_subsurface *content_subsurface;
     struct zxdg_toplevel_decoration_v1 *decoration;
-    struct wl_buffer *buffer;
-    struct wl_buffer *decoration_buffer;
+    VkSurfaceKHR vulkan_surface;
+    VkSurfaceKHR vulkan_content_surface;
+    sulfur_graphics_target *graphics_target;
+    sulfur_graphics_target *graphics_content_target;
+    bool content_rendered;
+    bool custom_content;
+    bool decoration_rendered;
     bool configured;
     bool decoration_configured;
     bool pending_server_decoration;
@@ -99,10 +87,6 @@ struct sulfur_wayland_window {
     uint32_t last_title_click_time;
     int32_t last_title_click_x;
     int32_t last_title_click_y;
-    uint8_t *title_mask;
-    uint32_t title_mask_width;
-    uint32_t title_mask_height;
-    char title_mask_text[128];
     uint32_t pending_width;
     uint32_t pending_height;
     bool pending_fullscreen;
@@ -112,6 +96,49 @@ struct sulfur_wayland_window {
     uint32_t blue;
     sulfur_status presentation_status;
 };
+
+static sulfur_status create_graphics_surface(struct sulfur_wayland_context *context,
+                                             struct wl_surface *surface,
+                                             VkSurfaceKHR *vulkan_surface,
+                                             sulfur_graphics_target **target)
+{
+    sulfur_graphics_native graphics_native;
+    sulfur_status status = sulfur_graphics_get_native(context->graphics, &graphics_native);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    const VkWaylandSurfaceCreateInfoKHR surface_info = {
+        .sType = VK_STRUCTURE_TYPE_WAYLAND_SURFACE_CREATE_INFO_KHR,
+        .display = context->display,
+        .surface = surface,
+    };
+    if (vkCreateWaylandSurfaceKHR(graphics_native.instance, &surface_info, NULL,
+                                 vulkan_surface) != VK_SUCCESS) {
+        return SULFUR_STATUS_INITIALIZATION_FAILED;
+    }
+    status = sulfur_graphics_target_create(context->graphics, *vulkan_surface, target);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        vkDestroySurfaceKHR(graphics_native.instance, *vulkan_surface, NULL);
+        *vulkan_surface = VK_NULL_HANDLE;
+    }
+    return status;
+}
+
+static void destroy_graphics_surface(struct sulfur_wayland_context *context,
+                                     VkSurfaceKHR *vulkan_surface,
+                                     sulfur_graphics_target **target)
+{
+    sulfur_graphics_target_destroy(*target);
+    *target = NULL;
+    if (*vulkan_surface != VK_NULL_HANDLE) {
+        sulfur_graphics_native graphics_native;
+        if (sulfur_graphics_get_native(context->graphics, &graphics_native) ==
+            SULFUR_STATUS_SUCCESS) {
+            vkDestroySurfaceKHR(graphics_native.instance, *vulkan_surface, NULL);
+        }
+        *vulkan_surface = VK_NULL_HANDLE;
+    }
+}
 
 static void registry_global(void *data, struct wl_registry *registry,
                             uint32_t name, const char *interface, uint32_t version)
@@ -123,8 +150,6 @@ static void registry_global(void *data, struct wl_registry *registry,
     } else if (strcmp(interface, xdg_wm_base_interface.name) == 0 && native->wm_base == NULL) {
         native->wm_base = wl_registry_bind(registry, name, &xdg_wm_base_interface,
                                            version < 6U ? version : 6U);
-    } else if (strcmp(interface, wl_shm_interface.name) == 0 && native->shm == NULL) {
-        native->shm = wl_registry_bind(registry, name, &wl_shm_interface, 1U);
     } else if (strcmp(interface, zxdg_decoration_manager_v1_interface.name) == 0 &&
                native->decoration_manager == NULL) {
         native->decoration_manager = wl_registry_bind(
@@ -259,6 +284,11 @@ sulfur_status sulfur_window_wayland_context_init(sulfur_window_context *context)
         sulfur_window_wayland_context_destroy(context);
         return SULFUR_STATUS_INITIALIZATION_FAILED;
     }
+    sulfur_status status = sulfur_graphics_context_create(&native->graphics);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        sulfur_window_wayland_context_destroy(context);
+        return status;
+    }
     return SULFUR_STATUS_SUCCESS;
 }
 
@@ -301,9 +331,6 @@ void sulfur_window_wayland_context_destroy(sulfur_window_context *context)
     if (native->decoration_manager != NULL) {
         zxdg_decoration_manager_v1_destroy(native->decoration_manager);
     }
-    if (native->shm != NULL) {
-        wl_shm_destroy(native->shm);
-    }
     if (native->wm_base != NULL) {
         xdg_wm_base_destroy(native->wm_base);
     }
@@ -316,7 +343,7 @@ void sulfur_window_wayland_context_destroy(sulfur_window_context *context)
     if (native->display != NULL) {
         wl_display_disconnect(native->display);
     }
-    free(native->font.data);
+    sulfur_graphics_context_destroy(native->graphics);
     free(native);
     context->native = NULL;
 }
@@ -347,15 +374,17 @@ static void surface_preferred_scale(void *data, struct wl_surface *surface, int3
         window->confirmed.framebuffer_height = height > UINT32_MAX ? UINT32_MAX : (uint32_t)height;
         wl_surface_set_buffer_scale(surface, factor);
         struct sulfur_wayland_window *native = window->native;
-        if (native->buffer != NULL && previous_scale != factor) {
+        if (native->content_rendered && previous_scale != factor) {
             if (native->client_decoration) {
                 native->presentation_status = redraw_decoration(window);
                 if (native->presentation_status != SULFUR_STATUS_SUCCESS) {
                     return;
                 }
             }
-            native->presentation_status = sulfur_window_wayland_present_solid(
-                window, native->red, native->green, native->blue);
+            if (!native->custom_content) {
+                native->presentation_status = sulfur_window_wayland_present_solid(
+                    window, native->red, native->green, native->blue);
+            }
         }
     }
 }
@@ -423,6 +452,23 @@ static void set_size_limits(sulfur_window *window)
                               geometry_limit(max_height, extra_height));
 }
 
+static void publish_window_event(sulfur_window *window,
+                                 sulfur_window_event_kind kind)
+{
+    sulfur_window_context *context = window->context;
+    if (context->events == NULL) {
+        return;
+    }
+    sulfur_window_event event = {
+        .kind = kind, .window = window, .info = window->confirmed,
+    };
+    sulfur_status status = sulfur_event_enqueue(context->events,
+        &sulfur_window_event_type, &event);
+    if (context->event_status == SULFUR_STATUS_SUCCESS) {
+        context->event_status = status;
+    }
+}
+
 static void xdg_surface_configure_event(void *data, struct xdg_surface *xdg_surface,
                                         uint32_t serial)
 {
@@ -436,6 +482,9 @@ static void xdg_surface_configure_event(void *data, struct xdg_surface *xdg_surf
     bool client_decoration = window->requested.decorated &&
         !native->pending_server_decoration && !native->pending_fullscreen;
     if (client_decoration != previous_client_decoration) {
+        struct sulfur_wayland_context *context = window->context->native;
+        destroy_graphics_surface(context, &native->vulkan_content_surface,
+                                 &native->graphics_content_target);
         if (native->content_subsurface != NULL) {
             wl_subsurface_destroy(native->content_subsurface);
             native->content_subsurface = NULL;
@@ -444,16 +493,9 @@ static void xdg_surface_configure_event(void *data, struct xdg_surface *xdg_surf
             wl_surface_destroy(native->content_surface);
             native->content_surface = NULL;
         }
-        if (native->buffer != NULL) {
-            wl_buffer_destroy(native->buffer);
-            native->buffer = NULL;
-        }
-        if (native->decoration_buffer != NULL) {
-            wl_buffer_destroy(native->decoration_buffer);
-            native->decoration_buffer = NULL;
-        }
+        native->content_rendered = false;
+        native->decoration_rendered = false;
         if (client_decoration) {
-            struct sulfur_wayland_context *context = window->context->native;
             if (context->subcompositor == NULL) {
                 native->presentation_status = SULFUR_STATUS_UNSUPPORTED;
                 native->configured = true;
@@ -466,6 +508,13 @@ static void xdg_surface_configure_event(void *data, struct xdg_surface *xdg_surf
             }
             if (native->content_subsurface == NULL) {
                 native->presentation_status = SULFUR_STATUS_INITIALIZATION_FAILED;
+                native->configured = true;
+                return;
+            }
+            native->presentation_status = create_graphics_surface(
+                context, native->content_surface, &native->vulkan_content_surface,
+                &native->graphics_content_target);
+            if (native->presentation_status != SULFUR_STATUS_SUCCESS) {
                 native->configured = true;
                 return;
             }
@@ -511,18 +560,19 @@ static void xdg_surface_configure_event(void *data, struct xdg_surface *xdg_surf
     native->configured = true;
     bool size_changed = previous_width != window->confirmed.logical_width ||
         previous_height != window->confirmed.logical_height;
-    if (client_decoration && native->decoration_buffer != NULL &&
+    if (client_decoration && native->decoration_rendered &&
         (size_changed || previous_maximized != window->confirmed.maximized)) {
         native->presentation_status = redraw_decoration(window);
         if (native->presentation_status != SULFUR_STATUS_SUCCESS) {
             return;
         }
     }
-    if (window->confirmed.visible && (size_changed ||
+    if (!native->custom_content && window->confirmed.visible && (size_changed ||
                                       previous_client_decoration != client_decoration)) {
         native->presentation_status = sulfur_window_wayland_present_solid(
             window, native->red, native->green, native->blue);
     }
+    publish_window_event(window, SULFUR_WINDOW_CONFIGURED);
 }
 
 static const struct xdg_surface_listener xdg_surface_listener = {
@@ -555,6 +605,7 @@ static void toplevel_close(void *data, struct xdg_toplevel *toplevel)
     (void)toplevel;
     sulfur_window *window = data;
     (void)sulfur_window_request_close(window);
+    publish_window_event(window, SULFUR_WINDOW_CLOSE_REQUESTED);
 }
 
 static void toplevel_configure_bounds(void *data, struct xdg_toplevel *toplevel,
@@ -582,7 +633,7 @@ static void toplevel_wm_capabilities(void *data, struct xdg_toplevel *toplevel,
             native->can_minimize = true;
         }
     }
-    if (native->decoration_buffer != NULL) {
+    if (native->decoration_rendered) {
         native->presentation_status = redraw_decoration(window);
     }
 }
@@ -971,6 +1022,11 @@ sulfur_status sulfur_window_wayland_create(sulfur_window *window,
             config->decorated ? ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE
                               : ZXDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE);
     }
+    sulfur_status graphics_status = create_graphics_surface(
+        context, native->surface, &native->vulkan_surface, &native->graphics_target);
+    if (graphics_status != SULFUR_STATUS_SUCCESS) {
+        return graphics_status;
+    }
     xdg_toplevel_set_title(native->toplevel, config->title);
     set_size_limits(window);
     if (config->fullscreen) {
@@ -1009,19 +1065,15 @@ void sulfur_window_wayland_destroy(sulfur_window *window)
     if (context != NULL && context->pointer_window == window) {
         context->pointer_window = NULL;
     }
-    if (native->buffer != NULL) {
-        wl_buffer_destroy(native->buffer);
-    }
-    if (native->decoration_buffer != NULL) {
-        wl_buffer_destroy(native->decoration_buffer);
-    }
+    destroy_graphics_surface(context, &native->vulkan_content_surface,
+                             &native->graphics_content_target);
+    destroy_graphics_surface(context, &native->vulkan_surface, &native->graphics_target);
     if (native->content_subsurface != NULL) {
         wl_subsurface_destroy(native->content_subsurface);
     }
     if (native->content_surface != NULL) {
         wl_surface_destroy(native->content_surface);
     }
-    free(native->title_mask);
     if (native->decoration != NULL) {
         zxdg_toplevel_decoration_v1_destroy(native->decoration);
     }
@@ -1038,12 +1090,14 @@ void sulfur_window_wayland_destroy(sulfur_window *window)
     window->native = NULL;
 }
 
-static sulfur_status dispatch_events(sulfur_window_context *context, int timeout)
+static sulfur_status wayland_source_prepare(void *user, uint32_t *interest)
 {
+    sulfur_window_context *context = user;
     struct sulfur_wayland_context *native = context->native;
-    if (native == NULL || native->display == NULL) {
+    if (native == NULL || native->display == NULL || interest == NULL) {
         return SULFUR_STATUS_UNSUPPORTED;
     }
+    context->event_status = SULFUR_STATUS_SUCCESS;
     while (wl_display_prepare_read(native->display) != 0) {
         if (wl_display_dispatch_pending(native->display) < 0) {
             return SULFUR_STATUS_INITIALIZATION_FAILED;
@@ -1055,31 +1109,49 @@ static sulfur_status dispatch_events(sulfur_window_context *context, int timeout
             }
         }
     }
-    struct pollfd descriptor = {.fd = wl_display_get_fd(native->display), .events = POLLIN};
+    native->read_prepared = true;
+    *interest = SULFUR_EVENT_READABLE;
     if (wl_display_flush(native->display) < 0) {
         if (errno == EAGAIN) {
-            descriptor.events |= POLLOUT;
+            *interest |= SULFUR_EVENT_WRITABLE;
         } else {
             wl_display_cancel_read(native->display);
+            native->read_prepared = false;
             return SULFUR_STATUS_INITIALIZATION_FAILED;
         }
     }
-    int result = poll(&descriptor, 1U, timeout);
-    if (result <= 0) {
+    return context->event_status;
+}
+
+static void wayland_source_cancel(void *user)
+{
+    sulfur_window_context *context = user;
+    struct sulfur_wayland_context *native = context->native;
+    if (native != NULL && native->read_prepared) {
         wl_display_cancel_read(native->display);
-        return result == 0 || errno == EINTR ? SULFUR_STATUS_SUCCESS
-                                             : SULFUR_STATUS_INITIALIZATION_FAILED;
+        native->read_prepared = false;
     }
-    if ((descriptor.revents & POLLOUT) != 0) {
+}
+
+static sulfur_status wayland_source_ready(void *user, uint32_t readiness)
+{
+    sulfur_window_context *context = user;
+    struct sulfur_wayland_context *native = context->native;
+    if (native == NULL || !native->read_prepared) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if ((readiness & SULFUR_EVENT_WRITABLE) != 0U) {
         if (wl_display_flush(native->display) < 0 && errno != EAGAIN) {
-            wl_display_cancel_read(native->display);
+            wayland_source_cancel(context);
             return SULFUR_STATUS_INITIALIZATION_FAILED;
         }
     }
-    if ((descriptor.revents & POLLIN) == 0) {
-        wl_display_cancel_read(native->display);
-        return SULFUR_STATUS_SUCCESS;
+    if ((readiness & SULFUR_EVENT_READABLE) == 0U) {
+        wayland_source_cancel(context);
+        return (readiness & SULFUR_EVENT_ERROR) == 0U
+            ? context->event_status : SULFUR_STATUS_INITIALIZATION_FAILED;
     }
+    native->read_prepared = false;
     if (wl_display_read_events(native->display) < 0 ||
         wl_display_dispatch_pending(native->display) < 0) {
         return SULFUR_STATUS_INITIALIZATION_FAILED;
@@ -1090,7 +1162,53 @@ static sulfur_status dispatch_events(sulfur_window_context *context, int timeout
             return window->presentation_status;
         }
     }
-    return SULFUR_STATUS_SUCCESS;
+    return context->event_status;
+}
+
+static sulfur_status dispatch_events(sulfur_window_context *context, int timeout)
+{
+    uint32_t interest = 0U;
+    sulfur_status status = wayland_source_prepare(context, &interest);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        wayland_source_cancel(context);
+        return status;
+    }
+    struct sulfur_wayland_context *native = context->native;
+    struct pollfd descriptor = {
+        .fd = wl_display_get_fd(native->display),
+        .events = POLLIN | ((interest & SULFUR_EVENT_WRITABLE) != 0U
+            ? POLLOUT : 0),
+    };
+    int result = poll(&descriptor, 1U, timeout);
+    if (result <= 0) {
+        wayland_source_cancel(context);
+        return result == 0 || errno == EINTR ? SULFUR_STATUS_SUCCESS
+                                             : SULFUR_STATUS_INITIALIZATION_FAILED;
+    }
+    uint32_t readiness = 0U;
+    if ((descriptor.revents & POLLIN) != 0) {
+        readiness |= SULFUR_EVENT_READABLE;
+    }
+    if ((descriptor.revents & POLLOUT) != 0) {
+        readiness |= SULFUR_EVENT_WRITABLE;
+    }
+    if ((descriptor.revents & (POLLERR | POLLHUP)) != 0) {
+        readiness |= SULFUR_EVENT_ERROR;
+    }
+    return wayland_source_ready(context, readiness);
+}
+
+sulfur_status sulfur_window_wayland_attach_event_loop(sulfur_window_context *context,
+                                                       sulfur_event_loop *loop,
+                                                       sulfur_event_source *source)
+{
+    struct sulfur_wayland_context *native = context->native;
+    if (native == NULL || native->display == NULL) {
+        return SULFUR_STATUS_UNSUPPORTED;
+    }
+    return sulfur_event_loop_add_source(loop, wl_display_get_fd(native->display),
+        SULFUR_EVENT_READABLE, wayland_source_prepare, wayland_source_ready,
+        wayland_source_cancel, context, source);
 }
 
 sulfur_status sulfur_window_wayland_poll(sulfur_window_context *context)
@@ -1116,7 +1234,7 @@ sulfur_status sulfur_window_wayland_set_title(sulfur_window *window)
 {
     struct sulfur_wayland_window *native = window->native;
     xdg_toplevel_set_title(native->toplevel, window->requested.title);
-    if (native->client_decoration && native->decoration_buffer != NULL) {
+    if (native->client_decoration && native->decoration_rendered) {
         sulfur_status status = redraw_decoration(window);
         if (status != SULFUR_STATUS_SUCCESS) {
             return status;
@@ -1130,7 +1248,7 @@ sulfur_status sulfur_window_wayland_set_resizable(sulfur_window *window)
     struct sulfur_wayland_window *native = window->native;
     set_size_limits(window);
     wl_surface_commit(native->surface);
-    if (native->client_decoration && native->decoration_buffer != NULL) {
+    if (native->client_decoration && native->decoration_rendered) {
         sulfur_status status = redraw_decoration(window);
         if (status != SULFUR_STATUS_SUCCESS) {
             return status;
@@ -1168,883 +1286,74 @@ sulfur_status sulfur_window_wayland_minimize(sulfur_window *window)
     return flush_window(window);
 }
 
-struct decoration_image {
-    uint32_t *pixels;
-    size_t length;
-    struct wl_buffer *buffer;
-};
-
-static sulfur_status create_image(struct sulfur_wayland_context *context,
-                                  uint32_t width, uint32_t height,
-                                  struct decoration_image *image);
-
-struct decoration_canvas {
-    uint32_t *pixels;
-    uint32_t width;
-    uint32_t height;
-    uint32_t scale;
-};
-
-static float clamp_unit(float value)
+static sulfur_graphics_color graphics_color(uint32_t rgb)
 {
-    return value < 0.0f ? 0.0f : value > 1.0f ? 1.0f : value;
-}
-
-static void blend_pixel(struct decoration_canvas *canvas, uint32_t x, uint32_t y,
-                        uint32_t color, float coverage)
-{
-    if (x >= canvas->width || y >= canvas->height) {
-        return;
-    }
-    uint32_t alpha = (uint32_t)(clamp_unit(coverage) * 255.0f + 0.5f);
-    if (alpha == 0U) {
-        return;
-    }
-    uint32_t *pixel = &canvas->pixels[(size_t)y * canvas->width + x];
-    uint32_t prior = *pixel;
-    uint32_t red = (((color >> 16U) & 255U) * alpha +
-                    ((prior >> 16U) & 255U) * (255U - alpha) + 127U) / 255U;
-    uint32_t green = (((color >> 8U) & 255U) * alpha +
-                      ((prior >> 8U) & 255U) * (255U - alpha) + 127U) / 255U;
-    uint32_t blue = ((color & 255U) * alpha + (prior & 255U) * (255U - alpha)
-                     + 127U) / 255U;
-    *pixel = (red << 16U) | (green << 8U) | blue;
-}
-
-static void fill_canvas(struct decoration_canvas *canvas, uint32_t color)
-{
-    for (size_t i = 0U; i < (size_t)canvas->width * canvas->height; ++i) {
-        canvas->pixels[i] = color;
-    }
-}
-
-static void fill_rect(struct decoration_canvas *canvas, float x, float y,
-                      float width, float height, uint32_t color)
-{
-    int32_t left = (int32_t)floorf(x * canvas->scale);
-    int32_t top = (int32_t)floorf(y * canvas->scale);
-    int32_t right = (int32_t)ceilf((x + width) * canvas->scale);
-    int32_t bottom = (int32_t)ceilf((y + height) * canvas->scale);
-    if (left < 0) {
-        left = 0;
-    }
-    if (top < 0) {
-        top = 0;
-    }
-    if (right > (int32_t)canvas->width) {
-        right = (int32_t)canvas->width;
-    }
-    if (bottom > (int32_t)canvas->height) {
-        bottom = (int32_t)canvas->height;
-    }
-    for (int32_t row = top; row < bottom; ++row) {
-        for (int32_t column = left; column < right; ++column) {
-            blend_pixel(canvas, (uint32_t)column, (uint32_t)row, color, 1.0f);
-        }
-    }
-}
-
-static void fill_rounded_rect(struct decoration_canvas *canvas, float x, float y,
-                              float width, float height, float radius, uint32_t color)
-{
-    float scale = (float)canvas->scale;
-    float left = x * scale;
-    float top = y * scale;
-    float right = (x + width) * scale;
-    float bottom = (y + height) * scale;
-    float corner = radius * scale;
-    int32_t first_x = (int32_t)floorf(left);
-    int32_t first_y = (int32_t)floorf(top);
-    int32_t last_x = (int32_t)ceilf(right);
-    int32_t last_y = (int32_t)ceilf(bottom);
-    if (first_x < 0) {
-        first_x = 0;
-    }
-    if (first_y < 0) {
-        first_y = 0;
-    }
-    if (last_x > (int32_t)canvas->width) {
-        last_x = (int32_t)canvas->width;
-    }
-    if (last_y > (int32_t)canvas->height) {
-        last_y = (int32_t)canvas->height;
-    }
-    float center_x = (left + right) * 0.5f;
-    float center_y = (top + bottom) * 0.5f;
-    float half_width = (right - left) * 0.5f - corner;
-    float half_height = (bottom - top) * 0.5f - corner;
-    for (int32_t row = first_y; row < last_y; ++row) {
-        for (int32_t column = first_x; column < last_x; ++column) {
-            float dx = fabsf((float)column + 0.5f - center_x) - half_width;
-            float dy = fabsf((float)row + 0.5f - center_y) - half_height;
-            float outside_x = fmaxf(dx, 0.0f);
-            float outside_y = fmaxf(dy, 0.0f);
-            float distance = sqrtf(outside_x * outside_x + outside_y * outside_y) +
-                fminf(fmaxf(dx, dy), 0.0f) - corner;
-            blend_pixel(canvas, (uint32_t)column, (uint32_t)row, color,
-                        0.5f - distance);
-        }
-    }
-}
-
-static void stroke_line(struct decoration_canvas *canvas, float x1, float y1,
-                        float x2, float y2, float thickness, uint32_t color)
-{
-    float scale = (float)canvas->scale;
-    x1 *= scale;
-    y1 *= scale;
-    x2 *= scale;
-    y2 *= scale;
-    float radius = thickness * scale * 0.5f;
-    int32_t left = (int32_t)floorf(fminf(x1, x2) - radius - 1.0f);
-    int32_t top = (int32_t)floorf(fminf(y1, y2) - radius - 1.0f);
-    int32_t right = (int32_t)ceilf(fmaxf(x1, x2) + radius + 1.0f);
-    int32_t bottom = (int32_t)ceilf(fmaxf(y1, y2) + radius + 1.0f);
-    if (left < 0) {
-        left = 0;
-    }
-    if (top < 0) {
-        top = 0;
-    }
-    if (right > (int32_t)canvas->width) {
-        right = (int32_t)canvas->width;
-    }
-    if (bottom > (int32_t)canvas->height) {
-        bottom = (int32_t)canvas->height;
-    }
-    float length_squared = (x2 - x1) * (x2 - x1) + (y2 - y1) * (y2 - y1);
-    for (int32_t row = top; row < bottom; ++row) {
-        for (int32_t column = left; column < right; ++column) {
-            float px = (float)column + 0.5f - x1;
-            float py = (float)row + 0.5f - y1;
-            float t = length_squared > 0.0f
-                ? clamp_unit((px * (x2 - x1) + py * (y2 - y1)) / length_squared) : 0.0f;
-            float dx = px - t * (x2 - x1);
-            float dy = py - t * (y2 - y1);
-            float distance = sqrtf(dx * dx + dy * dy);
-            blend_pixel(canvas, (uint32_t)column, (uint32_t)row, color,
-                        radius + 0.5f - distance);
-        }
-    }
-}
-
-static void stroke_rect(struct decoration_canvas *canvas, float x, float y,
-                        float width, float height, float thickness, uint32_t color)
-{
-    stroke_line(canvas, x, y, x + width, y, thickness, color);
-    stroke_line(canvas, x + width, y, x + width, y + height, thickness, color);
-    stroke_line(canvas, x + width, y + height, x, y + height, thickness, color);
-    stroke_line(canvas, x, y + height, x, y, thickness, color);
-}
-
-static uint16_t font_u16(const struct title_font *font, size_t offset)
-{
-    if (offset > font->size || font->size - offset < 2U) {
-        return 0U;
-    }
-    return (uint16_t)((uint16_t)font->data[offset] << 8U | font->data[offset + 1U]);
-}
-
-static uint32_t font_u32(const struct title_font *font, size_t offset)
-{
-    if (offset > font->size || font->size - offset < 4U) {
-        return 0U;
-    }
-    return (uint32_t)font->data[offset] << 24U |
-           (uint32_t)font->data[offset + 1U] << 16U |
-           (uint32_t)font->data[offset + 2U] << 8U |
-           font->data[offset + 3U];
-}
-
-static bool font_parse(struct title_font *font)
-{
-    if (font->size < 12U || font_u32(font, 0U) != 0x00010000U) {
-        return false;
-    }
-    uint16_t table_count = font_u16(font, 4U);
-    if (table_count > (font->size - 12U) / 16U) {
-        return false;
-    }
-    uint32_t head = 0U;
-    uint32_t hhea = 0U;
-    uint32_t maxp = 0U;
-    uint32_t cmap = 0U;
-    uint32_t cmap_length = 0U;
-    uint32_t hmtx_length = 0U;
-    for (uint16_t i = 0U; i < table_count; ++i) {
-        size_t record = 12U + (size_t)i * 16U;
-        uint32_t tag = font_u32(font, record);
-        uint32_t offset = font_u32(font, record + 8U);
-        uint32_t length = font_u32(font, record + 12U);
-        if (offset > font->size || length > font->size - offset) {
-            return false;
-        }
-        if (tag == 0x68656164U) {
-            head = offset;
-        } else if (tag == 0x68686561U) {
-            hhea = offset;
-        } else if (tag == 0x6d617870U) {
-            maxp = offset;
-        } else if (tag == 0x636d6170U) {
-            cmap = offset;
-            cmap_length = length;
-        } else if (tag == 0x676c7966U) {
-            font->glyf = offset;
-            font->glyf_length = length;
-        } else if (tag == 0x6c6f6361U) {
-            font->loca = offset;
-            font->loca_length = length;
-        } else if (tag == 0x686d7478U) {
-            font->hmtx = offset;
-            hmtx_length = length;
-        }
-    }
-    if (head == 0U || hhea == 0U || maxp == 0U || cmap == 0U ||
-        font->glyf == 0U || font->loca == 0U || font->hmtx == 0U ||
-        head + 54U > font->size || hhea + 36U > font->size ||
-        maxp + 6U > font->size || cmap_length < 4U) {
-        return false;
-    }
-    font->units_per_em = font_u16(font, head + 18U);
-    font->short_loca = font_u16(font, head + 50U) == 0U;
-    font->ascent = (int16_t)font_u16(font, hhea + 4U);
-    font->descent = (int16_t)font_u16(font, hhea + 6U);
-    font->metric_count = font_u16(font, hhea + 34U);
-    font->glyph_count = font_u16(font, maxp + 4U);
-    size_t loca_entry = font->short_loca ? 2U : 4U;
-    if (font->units_per_em == 0U || font->glyph_count == 0U ||
-        font->metric_count == 0U || font->metric_count > font->glyph_count ||
-        font->loca_length < ((size_t)font->glyph_count + 1U) * loca_entry ||
-        hmtx_length < (size_t)font->metric_count * 4U) {
-        return false;
-    }
-    uint16_t encoding_count = font_u16(font, cmap + 2U);
-    if (encoding_count > (cmap_length - 4U) / 8U) {
-        return false;
-    }
-    for (uint16_t i = 0U; i < encoding_count; ++i) {
-        size_t record = (size_t)cmap + 4U + (size_t)i * 8U;
-        uint16_t platform = font_u16(font, record);
-        uint16_t encoding = font_u16(font, record + 2U);
-        uint32_t offset = font_u32(font, record + 4U);
-        if ((platform == 3U && encoding == 1U) || platform == 0U) {
-            size_t subtable = (size_t)cmap + offset;
-            if (offset < cmap_length && subtable + 16U <= font->size &&
-                font_u16(font, subtable) == 4U &&
-                font_u16(font, subtable + 2U) <= cmap_length - offset) {
-                font->cmap = (uint32_t)subtable;
-                return true;
-            }
-        }
-    }
-    return false;
-}
-
-static bool font_load(struct title_font *font)
-{
-    static const char *const paths[] = {
-        "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
-        "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf",
-        "/usr/share/fonts/TTF/DejaVuSans.ttf",
-        "/usr/share/fonts/TTF/NotoSans-Regular.ttf",
-    };
-    for (size_t i = 0U; i < sizeof(paths) / sizeof(paths[0]); ++i) {
-        FILE *file = fopen(paths[i], "rb");
-        if (file == NULL) {
-            continue;
-        }
-        if (fseek(file, 0, SEEK_END) != 0) {
-            fclose(file);
-            continue;
-        }
-        long length = ftell(file);
-        if (length <= 0L || length > 16L * 1024L * 1024L ||
-            fseek(file, 0, SEEK_SET) != 0) {
-            fclose(file);
-            continue;
-        }
-        font->data = malloc((size_t)length);
-        if (font->data == NULL) {
-            fclose(file);
-            return false;
-        }
-        font->size = (size_t)length;
-        size_t read_bytes = fread(font->data, 1U, font->size, file);
-        fclose(file);
-        if (read_bytes == font->size && font_parse(font)) {
-            return true;
-        }
-        free(font->data);
-        *font = (struct title_font){0};
-    }
-    return false;
-}
-
-static uint16_t font_glyph(const struct title_font *font, uint32_t codepoint)
-{
-    if (codepoint > UINT16_MAX) {
-        return 0U;
-    }
-    size_t cmap = font->cmap;
-    uint16_t segment_count = font_u16(font, cmap + 6U) / 2U;
-    size_t end_codes = cmap + 14U;
-    size_t start_codes = end_codes + (size_t)segment_count * 2U + 2U;
-    size_t deltas = start_codes + (size_t)segment_count * 2U;
-    size_t ranges = deltas + (size_t)segment_count * 2U;
-    size_t cmap_end = cmap + font_u16(font, cmap + 2U);
-    if (segment_count == 0U || ranges + (size_t)segment_count * 2U > cmap_end) {
-        return 0U;
-    }
-    for (uint16_t i = 0U; i < segment_count; ++i) {
-        uint16_t end = font_u16(font, end_codes + (size_t)i * 2U);
-        if (codepoint > end) {
-            continue;
-        }
-        uint16_t start = font_u16(font, start_codes + (size_t)i * 2U);
-        if (codepoint < start) {
-            return 0U;
-        }
-        uint16_t delta = font_u16(font, deltas + (size_t)i * 2U);
-        size_t range_address = ranges + (size_t)i * 2U;
-        uint16_t range = font_u16(font, range_address);
-        uint16_t glyph = range == 0U ? (uint16_t)codepoint :
-            font_u16(font, range_address + range + (codepoint - start) * 2U);
-        if (glyph == 0U) {
-            return 0U;
-        }
-        glyph = (uint16_t)(glyph + delta);
-        return glyph < font->glyph_count ? glyph : 0U;
-    }
-    return 0U;
-}
-
-static uint16_t font_advance(const struct title_font *font, uint16_t glyph)
-{
-    uint16_t metric = glyph < font->metric_count ? glyph : font->metric_count - 1U;
-    return font_u16(font, font->hmtx + (size_t)metric * 4U);
-}
-
-struct glyph_point {
-    float x;
-    float y;
-    uint8_t flags;
-};
-
-struct glyph_edge {
-    float x1;
-    float y1;
-    float x2;
-    float y2;
-};
-
-struct glyph_outline {
-    struct glyph_edge *edges;
-    size_t count;
-    size_t capacity;
-};
-
-struct glyph_transform {
-    float xx;
-    float xy;
-    float yx;
-    float yy;
-    float dx;
-    float dy;
-};
-
-static bool add_glyph_edge(struct glyph_outline *outline,
-                           struct glyph_transform transform,
-                           float x1, float y1, float x2, float y2)
-{
-    if (outline->count == outline->capacity) {
-        size_t capacity = outline->capacity == 0U ? 128U : outline->capacity * 2U;
-        if (capacity > 32768U) {
-            return false;
-        }
-        struct glyph_edge *edges = realloc(outline->edges, capacity * sizeof(*edges));
-        if (edges == NULL) {
-            return false;
-        }
-        outline->edges = edges;
-        outline->capacity = capacity;
-    }
-    outline->edges[outline->count++] = (struct glyph_edge){
-        .x1 = transform.xx * x1 + transform.xy * y1 + transform.dx,
-        .y1 = transform.yx * x1 + transform.yy * y1 + transform.dy,
-        .x2 = transform.xx * x2 + transform.xy * y2 + transform.dx,
-        .y2 = transform.yx * x2 + transform.yy * y2 + transform.dy,
-    };
-    return true;
-}
-
-static bool add_glyph_curve(struct glyph_outline *outline,
-                            struct glyph_transform transform,
-                            struct glyph_point start, struct glyph_point control,
-                            struct glyph_point end)
-{
-    float previous_x = start.x;
-    float previous_y = start.y;
-    for (uint32_t step = 1U; step <= 12U; ++step) {
-        float t = (float)step / 12.0f;
-        float opposite = 1.0f - t;
-        float x = opposite * opposite * start.x + 2.0f * opposite * t * control.x +
-                  t * t * end.x;
-        float y = opposite * opposite * start.y + 2.0f * opposite * t * control.y +
-                  t * t * end.y;
-        if (!add_glyph_edge(outline, transform, previous_x, previous_y, x, y)) {
-            return false;
-        }
-        previous_x = x;
-        previous_y = y;
-    }
-    return true;
-}
-
-static struct glyph_point midpoint(struct glyph_point first, struct glyph_point second)
-{
-    return (struct glyph_point){
-        .x = (first.x + second.x) * 0.5f,
-        .y = (first.y + second.y) * 0.5f,
-        .flags = 1U,
+    return (sulfur_graphics_color){
+        .red = (float)((rgb >> 16U) & 255U) / 255.0f,
+        .green = (float)((rgb >> 8U) & 255U) / 255.0f,
+        .blue = (float)(rgb & 255U) / 255.0f,
+        .alpha = 1.0f,
     };
 }
 
-static bool flatten_contour(struct glyph_outline *outline,
-                            struct glyph_transform transform,
-                            const struct glyph_point *points,
-                            uint16_t first, uint16_t count)
-{
-    struct glyph_point start = points[first];
-    struct glyph_point last = points[first + count - 1U];
-    struct glyph_point current = (start.flags & 1U) != 0U ? start :
-        (last.flags & 1U) != 0U ? last : midpoint(start, last);
-    uint16_t index = (start.flags & 1U) != 0U ? 1U : 0U;
-    uint16_t processed = 0U;
-    while (processed < count) {
-        struct glyph_point point = points[first + index % count];
-        if ((point.flags & 1U) != 0U) {
-            if (!add_glyph_edge(outline, transform, current.x, current.y,
-                                point.x, point.y)) {
-                return false;
-            }
-            current = point;
-            ++index;
-            ++processed;
-        } else {
-            struct glyph_point next = points[first + (index + 1U) % count];
-            bool next_on_curve = (next.flags & 1U) != 0U;
-            struct glyph_point end = next_on_curve ? next : midpoint(point, next);
-            if (!add_glyph_curve(outline, transform, current, point, end)) {
-                return false;
-            }
-            current = end;
-            index += next_on_curve ? 2U : 1U;
-            processed += next_on_curve ? 2U : 1U;
-        }
-    }
-    return true;
-}
-
-static bool flatten_glyph(const struct title_font *font, uint16_t glyph,
-                           struct glyph_transform transform,
-                           struct glyph_outline *outline, uint32_t depth)
-{
-    if (glyph >= font->glyph_count || depth > 4U) {
-        return false;
-    }
-    size_t loca = font->loca + (size_t)glyph * (font->short_loca ? 2U : 4U);
-    uint32_t start_offset = font->short_loca ? (uint32_t)font_u16(font, loca) * 2U
-        : font_u32(font, loca);
-    size_t next_loca = loca + (font->short_loca ? 2U : 4U);
-    uint32_t end_offset = font->short_loca ? (uint32_t)font_u16(font, next_loca) * 2U
-        : font_u32(font, next_loca);
-    if (start_offset == end_offset) {
-        return true;
-    }
-    if (start_offset > end_offset || end_offset > font->glyf_length ||
-        end_offset - start_offset < 10U) {
-        return false;
-    }
-    size_t offset = font->glyf + start_offset;
-    size_t limit = font->glyf + end_offset;
-    int16_t contour_count = (int16_t)font_u16(font, offset);
-    size_t cursor = offset + 10U;
-    if (contour_count < 0) {
-        uint16_t flags = 0U;
-        do {
-            if (cursor + 4U > limit) {
-                return false;
-            }
-            flags = font_u16(font, cursor);
-            uint16_t component = font_u16(font, cursor + 2U);
-            cursor += 4U;
-            bool wide = (flags & 1U) != 0U;
-            if ((flags & 2U) == 0U || cursor + (wide ? 4U : 2U) > limit) {
-                return false;
-            }
-            int16_t dx = wide ? (int16_t)font_u16(font, cursor)
-                : (int8_t)font->data[cursor];
-            int16_t dy = wide ? (int16_t)font_u16(font, cursor + 2U)
-                : (int8_t)font->data[cursor + 1U];
-            cursor += wide ? 4U : 2U;
-            struct glyph_transform local = {.xx = 1.0f, .yy = 1.0f,
-                                            .dx = (float)dx, .dy = (float)dy};
-            if ((flags & 0x0008U) != 0U) {
-                if (cursor + 2U > limit) {
-                    return false;
-                }
-                local.xx = local.yy = (float)(int16_t)font_u16(font, cursor) / 16384.0f;
-                cursor += 2U;
-            } else if ((flags & 0x0040U) != 0U) {
-                if (cursor + 4U > limit) {
-                    return false;
-                }
-                local.xx = (float)(int16_t)font_u16(font, cursor) / 16384.0f;
-                local.yy = (float)(int16_t)font_u16(font, cursor + 2U) / 16384.0f;
-                cursor += 4U;
-            } else if ((flags & 0x0080U) != 0U) {
-                if (cursor + 8U > limit) {
-                    return false;
-                }
-                local.xx = (float)(int16_t)font_u16(font, cursor) / 16384.0f;
-                local.xy = (float)(int16_t)font_u16(font, cursor + 2U) / 16384.0f;
-                local.yx = (float)(int16_t)font_u16(font, cursor + 4U) / 16384.0f;
-                local.yy = (float)(int16_t)font_u16(font, cursor + 6U) / 16384.0f;
-                cursor += 8U;
-            }
-            struct glyph_transform combined = {
-                .xx = transform.xx * local.xx + transform.xy * local.yx,
-                .xy = transform.xx * local.xy + transform.xy * local.yy,
-                .yx = transform.yx * local.xx + transform.yy * local.yx,
-                .yy = transform.yx * local.xy + transform.yy * local.yy,
-                .dx = transform.xx * local.dx + transform.xy * local.dy + transform.dx,
-                .dy = transform.yx * local.dx + transform.yy * local.dy + transform.dy,
-            };
-            if (!flatten_glyph(font, component, combined, outline, depth + 1U)) {
-                return false;
-            }
-        } while ((flags & 0x0020U) != 0U);
-        return true;
-    }
-    if (contour_count == 0) {
-        return true;
-    }
-    if (contour_count > 1024 || cursor + (size_t)contour_count * 2U + 2U > limit) {
-        return false;
-    }
-    uint16_t point_count = font_u16(font, cursor + ((size_t)contour_count - 1U) * 2U) + 1U;
-    if (point_count == 0U || point_count > 8192U) {
-        return false;
-    }
-    size_t endpoints = cursor;
-    cursor += (size_t)contour_count * 2U;
-    uint16_t instructions = font_u16(font, cursor);
-    cursor += 2U + instructions;
-    if (cursor >= limit) {
-        return false;
-    }
-    struct glyph_point *points = calloc(point_count, sizeof(*points));
-    if (points == NULL) {
-        return false;
-    }
-    bool valid = true;
-    for (uint16_t i = 0U; i < point_count && valid; ++i) {
-        if (cursor >= limit) {
-            valid = false;
-            break;
-        }
-        uint8_t flags = font->data[cursor++];
-        points[i].flags = flags;
-        if ((flags & 8U) != 0U) {
-            if (cursor >= limit || i + font->data[cursor] >= point_count) {
-                valid = false;
-                break;
-            }
-            uint8_t repeat = font->data[cursor++];
-            for (uint8_t j = 0U; j < repeat; ++j) {
-                points[++i].flags = flags;
-            }
-        }
-    }
-    int32_t position = 0;
-    for (uint16_t i = 0U; i < point_count && valid; ++i) {
-        uint8_t flags = points[i].flags;
-        if ((flags & 2U) != 0U) {
-            if (cursor >= limit) {
-                valid = false;
-                break;
-            }
-            int32_t delta = font->data[cursor++];
-            position += (flags & 16U) != 0U ? delta : -delta;
-        } else if ((flags & 16U) == 0U) {
-            if (cursor + 2U > limit) {
-                valid = false;
-                break;
-            }
-            position += (int16_t)font_u16(font, cursor);
-            cursor += 2U;
-        }
-        points[i].x = (float)position;
-    }
-    position = 0;
-    for (uint16_t i = 0U; i < point_count && valid; ++i) {
-        uint8_t flags = points[i].flags;
-        if ((flags & 4U) != 0U) {
-            if (cursor >= limit) {
-                valid = false;
-                break;
-            }
-            int32_t delta = font->data[cursor++];
-            position += (flags & 32U) != 0U ? delta : -delta;
-        } else if ((flags & 32U) == 0U) {
-            if (cursor + 2U > limit) {
-                valid = false;
-                break;
-            }
-            position += (int16_t)font_u16(font, cursor);
-            cursor += 2U;
-        }
-        points[i].y = (float)position;
-    }
-    uint16_t first = 0U;
-    for (int32_t i = 0; i < contour_count && valid; ++i) {
-        uint16_t end = font_u16(font, endpoints + (size_t)i * 2U);
-        if (end < first || end >= point_count) {
-            valid = false;
-            break;
-        }
-        valid = flatten_contour(outline, transform, points, first, end - first + 1U);
-        first = end + 1U;
-    }
-    free(points);
-    return valid && first == point_count;
-}
-
-static uint32_t next_codepoint(const char **cursor)
-{
-    const unsigned char *bytes = (const unsigned char *)*cursor;
-    uint32_t codepoint = *bytes++;
-    if (codepoint < 0x80U) {
-        *cursor = (const char *)bytes;
-        return codepoint;
-    }
-    uint32_t remaining = codepoint >= 0xf0U && codepoint <= 0xf4U ? 3U :
-        codepoint >= 0xe0U && codepoint <= 0xefU ? 2U :
-        codepoint >= 0xc2U && codepoint <= 0xdfU ? 1U : 0U;
-    if (remaining == 0U) {
-        *cursor = (const char *)bytes;
-        return '?';
-    }
-    codepoint &= (1U << (6U - remaining)) - 1U;
-    for (uint32_t i = 0U; i < remaining; ++i) {
-        if ((bytes[i] & 0xc0U) != 0x80U) {
-            *cursor = (const char *)bytes;
-            return '?';
-        }
-        codepoint = codepoint << 6U | (bytes[i] & 0x3fU);
-    }
-    bytes += remaining;
-    *cursor = (const char *)bytes;
-    return codepoint;
-}
-
-static bool raster_glyph(const struct title_font *font, uint16_t glyph,
-                         uint8_t *mask, uint32_t width, uint32_t height,
-                         float origin_x, float baseline, float pixels_per_unit)
-{
-    struct glyph_outline outline = {0};
-    bool valid = flatten_glyph(font, glyph,
-        (struct glyph_transform){.xx = 1.0f, .yy = 1.0f}, &outline, 0U);
-    if (!valid) {
-        free(outline.edges);
-        return false;
-    }
-    if (outline.count == 0U) {
-        free(outline.edges);
-        return true;
-    }
-    float min_x = (float)width;
-    float min_y = (float)height;
-    float max_x = 0.0f;
-    float max_y = 0.0f;
-    for (size_t i = 0U; i < outline.count; ++i) {
-        struct glyph_edge *edge = &outline.edges[i];
-        edge->x1 = origin_x + edge->x1 * pixels_per_unit;
-        edge->x2 = origin_x + edge->x2 * pixels_per_unit;
-        edge->y1 = baseline - edge->y1 * pixels_per_unit;
-        edge->y2 = baseline - edge->y2 * pixels_per_unit;
-        min_x = fminf(min_x, fminf(edge->x1, edge->x2));
-        min_y = fminf(min_y, fminf(edge->y1, edge->y2));
-        max_x = fmaxf(max_x, fmaxf(edge->x1, edge->x2));
-        max_y = fmaxf(max_y, fmaxf(edge->y1, edge->y2));
-    }
-    int32_t left = (int32_t)floorf(min_x) - 1;
-    int32_t top = (int32_t)floorf(min_y) - 1;
-    int32_t right = (int32_t)ceilf(max_x) + 1;
-    int32_t bottom = (int32_t)ceilf(max_y) + 1;
-    if (left < 0) {
-        left = 0;
-    }
-    if (top < 0) {
-        top = 0;
-    }
-    if (right > (int32_t)width) {
-        right = (int32_t)width;
-    }
-    if (bottom > (int32_t)height) {
-        bottom = (int32_t)height;
-    }
-    for (int32_t row = top; row < bottom; ++row) {
-        for (int32_t column = left; column < right; ++column) {
-            uint32_t inside = 0U;
-            for (uint32_t sample_y = 0U; sample_y < 4U; ++sample_y) {
-                float y = (float)row + ((float)sample_y + 0.5f) * 0.25f;
-                for (uint32_t sample_x = 0U; sample_x < 4U; ++sample_x) {
-                    float x = (float)column + ((float)sample_x + 0.5f) * 0.25f;
-                    int32_t winding = 0;
-                    for (size_t i = 0U; i < outline.count; ++i) {
-                        const struct glyph_edge *edge = &outline.edges[i];
-                        if ((edge->y1 <= y && edge->y2 > y) ||
-                            (edge->y2 <= y && edge->y1 > y)) {
-                            float crossing = edge->x1 +
-                                (y - edge->y1) * (edge->x2 - edge->x1) /
-                                (edge->y2 - edge->y1);
-                            if (x < crossing) {
-                                winding += edge->y2 > edge->y1 ? 1 : -1;
-                            }
-                        }
-                    }
-                    if (winding != 0) {
-                        ++inside;
-                    }
-                }
-            }
-            uint8_t coverage = (uint8_t)((inside * 255U + 8U) / 16U);
-            size_t position = (size_t)row * width + (uint32_t)column;
-            if (coverage > mask[position]) {
-                mask[position] = coverage;
-            }
-        }
-    }
-    free(outline.edges);
-    return true;
-}
-
-static sulfur_status draw_title_text(struct decoration_canvas *canvas,
-                                     const sulfur_window *window)
-{
-    struct sulfur_wayland_window *native = window->native;
-    struct sulfur_wayland_context *context = window->context->native;
-    if (context->font.data == NULL && !font_load(&context->font)) {
-        return SULFUR_STATUS_UNSUPPORTED;
-    }
-    uint32_t height = DECORATION_TITLE * canvas->scale;
-    if (native->title_mask == NULL || native->title_mask_width != canvas->width ||
-        native->title_mask_height != height ||
-        strcmp(native->title_mask_text, window->requested.title) != 0) {
-        if ((size_t)canvas->width > SIZE_MAX / height) {
-            return SULFUR_STATUS_INVALID_RANGE;
-        }
-        uint8_t *mask = calloc((size_t)canvas->width * height, 1U);
-        if (mask == NULL) {
-            return SULFUR_STATUS_ALLOCATION_FAILED;
-        }
-        const struct title_font *font = &context->font;
-        float font_scale = 13.5f * (float)canvas->scale / font->units_per_em;
-        float baseline = (float)height * 0.5f +
-            (font->ascent + font->descent) * font_scale * 0.5f;
-        float right = ((float)native->outer_width -
-                       (window->confirmed.maximized ? 0.0f : DECORATION_BORDER) -
-                       3.0f * DECORATION_BUTTON - 16.0f) * canvas->scale;
-        float x = 16.0f * canvas->scale;
-        uint16_t glyphs[128] = {0};
-        uint32_t count = 0U;
-        float total = 0.0f;
-        const char *cursor = window->requested.title;
-        while (*cursor != '\0' && count < 128U) {
-            uint32_t codepoint = next_codepoint(&cursor);
-            uint16_t glyph = font_glyph(font, codepoint);
-            glyphs[count++] = glyph != 0U ? glyph : font_glyph(font, '?');
-            total += font_advance(font, glyphs[count - 1U]) * font_scale;
-        }
-        uint16_t ellipsis = font_glyph(font, 0x2026U);
-        float ellipsis_width = font_advance(font, ellipsis) * font_scale;
-        bool truncated = total > right - x;
-        if (truncated) {
-            while (count != 0U && total + ellipsis_width > right - x) {
-                total -= font_advance(font, glyphs[--count]) * font_scale;
-            }
-        }
-        for (uint32_t i = 0U; i < count; ++i) {
-            if (!raster_glyph(font, glyphs[i], mask, canvas->width, height,
-                              x, baseline, font_scale)) {
-                free(mask);
-                return SULFUR_STATUS_INITIALIZATION_FAILED;
-            }
-            x += font_advance(font, glyphs[i]) * font_scale;
-        }
-        if (truncated && ellipsis != 0U && x + ellipsis_width <= right) {
-            if (!raster_glyph(font, ellipsis, mask, canvas->width, height,
-                              x, baseline, font_scale)) {
-                free(mask);
-                return SULFUR_STATUS_INITIALIZATION_FAILED;
-            }
-        }
-        free(native->title_mask);
-        native->title_mask = mask;
-        native->title_mask_width = canvas->width;
-        native->title_mask_height = height;
-        (void)snprintf(native->title_mask_text, sizeof(native->title_mask_text), "%s",
-                       window->requested.title);
-    }
-    uint32_t color = native->focused ? 0x00f0f2f4U : 0x00b9bec5U;
-    for (uint32_t row = 0U; row < height; ++row) {
-        for (uint32_t column = 0U; column < canvas->width; ++column) {
-            uint8_t alpha = native->title_mask[(size_t)row * canvas->width + column];
-            if (alpha != 0U) {
-                blend_pixel(canvas, column, row, color, (float)alpha / 255.0f);
-            }
-        }
-    }
-    return SULFUR_STATUS_SUCCESS;
-}
-
-static void draw_button(struct decoration_canvas *canvas, const sulfur_window *window,
-                        enum decoration_target target, float x, uint32_t text_color)
+static sulfur_status draw_button(sulfur_graphics_target *target,
+                                  const sulfur_window *window,
+                                  enum decoration_target button, float x,
+                                  sulfur_graphics_color foreground)
 {
     const struct sulfur_wayland_window *native = window->native;
-    bool hovered = native->hovered_target == target;
-    bool pressed = native->pressed && native->pressed_target == target && hovered;
+    bool hovered = native->hovered_target == button;
+    bool pressed = native->pressed && native->pressed_target == button && hovered;
     uint32_t background = native->focused ? 0x0031363eU : 0x003a3e44U;
+    sulfur_status status = SULFUR_STATUS_SUCCESS;
     if (hovered) {
-        background = target == DECORATION_TARGET_CLOSE
+        background = button == DECORATION_TARGET_CLOSE
             ? (pressed ? 0x008c343cU : 0x00a84750U)
             : (pressed ? 0x005d646eU : 0x00484e57U);
-        fill_rounded_rect(canvas, x + 2.0f, 4.0f, 32.0f, 32.0f, 6.0f, background);
+        status = sulfur_graphics_fill_rounded_rect(target, x + 2.0f, 4.0f,
+                                                    32.0f, 32.0f, 6.0f,
+                                                    graphics_color(background));
+        if (status != SULFUR_STATUS_SUCCESS) {
+            return status;
+        }
     }
     float center_x = x + 18.0f;
-    if (target == DECORATION_TARGET_MINIMIZE) {
-        stroke_line(canvas, center_x - 5.0f, 21.0f,
-                    center_x + 5.0f, 21.0f, 1.4f, text_color);
-    } else if (target == DECORATION_TARGET_MAXIMIZE) {
-        if (window->confirmed.maximized) {
-            stroke_rect(canvas, center_x - 3.0f, 14.5f, 9.0f, 8.0f,
-                        1.35f, text_color);
-            fill_rect(canvas, center_x - 6.0f, 17.0f, 9.0f, 8.0f, background);
-            stroke_rect(canvas, center_x - 6.0f, 17.0f, 9.0f, 8.0f,
-                        1.35f, text_color);
-        } else {
-            stroke_rect(canvas, center_x - 5.0f, 15.0f, 10.0f, 9.0f,
-                        1.35f, text_color);
-        }
-    } else if (target == DECORATION_TARGET_CLOSE) {
-        stroke_line(canvas, center_x - 4.5f, 15.5f,
-                    center_x + 4.5f, 24.5f, 1.5f, text_color);
-        stroke_line(canvas, center_x + 4.5f, 15.5f,
-                    center_x - 4.5f, 24.5f, 1.5f, text_color);
+    if (button == DECORATION_TARGET_MINIMIZE) {
+        return sulfur_graphics_stroke_line(target, center_x - 5.0f, 21.0f,
+                                            center_x + 5.0f, 21.0f, 1.4f,
+                                            foreground);
     }
+    if (button == DECORATION_TARGET_MAXIMIZE) {
+        if (window->confirmed.maximized) {
+            status = sulfur_graphics_stroke_rect(target, center_x - 3.0f, 14.5f,
+                                                  9.0f, 8.0f, 1.35f, foreground);
+            if (status == SULFUR_STATUS_SUCCESS) {
+                status = sulfur_graphics_fill_rect(target, center_x - 6.0f, 17.0f,
+                                                    9.0f, 8.0f,
+                                                    graphics_color(background));
+            }
+            if (status == SULFUR_STATUS_SUCCESS) {
+                status = sulfur_graphics_stroke_rect(target, center_x - 6.0f,
+                                                      17.0f, 9.0f, 8.0f, 1.35f,
+                                                      foreground);
+            }
+        } else {
+            status = sulfur_graphics_stroke_rect(target, center_x - 5.0f, 15.0f,
+                                                  10.0f, 9.0f, 1.35f, foreground);
+        }
+        return status;
+    }
+    if (button == DECORATION_TARGET_CLOSE) {
+        status = sulfur_graphics_stroke_line(target, center_x - 4.5f, 15.5f,
+                                              center_x + 4.5f, 24.5f, 1.5f,
+                                              foreground);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_graphics_stroke_line(target, center_x + 4.5f, 15.5f,
+                                                  center_x - 4.5f, 24.5f, 1.5f,
+                                                  foreground);
+        }
+    }
+    return status;
 }
 
 static sulfur_status redraw_decoration(sulfur_window *window)
@@ -2053,107 +1362,73 @@ static sulfur_status redraw_decoration(sulfur_window *window)
     if (!native->client_decoration) {
         return SULFUR_STATUS_SUCCESS;
     }
-    uint32_t scale = (uint32_t)window->confirmed.display_scale;
-    uint64_t width = (uint64_t)native->outer_width * scale;
-    uint64_t height = (uint64_t)native->outer_height * scale;
-    if (width > UINT32_MAX || height > UINT32_MAX) {
-        return SULFUR_STATUS_INVALID_RANGE;
-    }
     struct sulfur_wayland_context *context = window->context->native;
-    struct decoration_image image = {0};
-    sulfur_status status = create_image(context, (uint32_t)width, (uint32_t)height, &image);
+    sulfur_graphics_target *target = native->graphics_target;
+    uint32_t scale = (uint32_t)window->confirmed.display_scale;
+    sulfur_status status = sulfur_graphics_begin(target, native->outer_width,
+                                                 native->outer_height, scale);
     if (status != SULFUR_STATUS_SUCCESS) {
         return status;
     }
-    struct decoration_canvas canvas = {
-        .pixels = image.pixels,
-        .width = (uint32_t)width,
-        .height = (uint32_t)height,
-        .scale = scale,
-    };
     uint32_t base = native->focused ? 0x002d323aU : 0x00363a40U;
     uint32_t title = native->focused ? 0x0031363eU : 0x003a3e44U;
     uint32_t foreground = native->focused ? 0x00f0f2f4U : 0x00b9bec5U;
-    fill_canvas(&canvas, base);
-    fill_rect(&canvas, 0.0f, 0.0f, (float)native->outer_width,
-              (float)DECORATION_TITLE, title);
-    fill_rect(&canvas, 0.0f, (float)DECORATION_TITLE - 1.0f,
-              (float)native->outer_width, 1.0f, 0x00454b54U);
+    status = sulfur_graphics_fill_rect(target, 0.0f, 0.0f,
+                                       (float)native->outer_width,
+                                       (float)native->outer_height,
+                                       graphics_color(base));
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_graphics_fill_rect(target, 0.0f, 0.0f,
+                                           (float)native->outer_width,
+                                           (float)DECORATION_TITLE,
+                                           graphics_color(title));
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_graphics_fill_rect(target, 0.0f,
+                                           (float)DECORATION_TITLE - 1.0f,
+                                           (float)native->outer_width, 1.0f,
+                                           graphics_color(0x00454b54U));
+    }
     uint32_t border = decoration_border(window, window->confirmed.maximized);
     float right = (float)native->outer_width - (float)border;
-    if (right >= 3.0f * DECORATION_BUTTON) {
+    if (status == SULFUR_STATUS_SUCCESS && right >= 3.0f * DECORATION_BUTTON) {
         if (native->can_minimize) {
-            draw_button(&canvas, window, DECORATION_TARGET_MINIMIZE,
-                        right - 3.0f * DECORATION_BUTTON, foreground);
+            status = draw_button(target, window, DECORATION_TARGET_MINIMIZE,
+                                 right - 3.0f * DECORATION_BUTTON,
+                                 graphics_color(foreground));
         }
-        if (native->can_maximize && window->requested.resizable) {
-            draw_button(&canvas, window, DECORATION_TARGET_MAXIMIZE,
-                        right - 2.0f * DECORATION_BUTTON, foreground);
+        if (status == SULFUR_STATUS_SUCCESS && native->can_maximize &&
+            window->requested.resizable) {
+            status = draw_button(target, window, DECORATION_TARGET_MAXIMIZE,
+                                 right - 2.0f * DECORATION_BUTTON,
+                                 graphics_color(foreground));
         }
-        draw_button(&canvas, window, DECORATION_TARGET_CLOSE,
-                    right - DECORATION_BUTTON, foreground);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = draw_button(target, window, DECORATION_TARGET_CLOSE,
+                                 right - DECORATION_BUTTON,
+                                 graphics_color(foreground));
+        }
     }
-    status = draw_title_text(&canvas, window);
-    munmap(image.pixels, image.length);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        float baseline = sulfur_graphics_text_baseline(
+            context->graphics, 0.0f, (float)DECORATION_TITLE, 13.5f);
+        float available = right - 3.0f * DECORATION_BUTTON - 32.0f;
+        status = sulfur_graphics_draw_text(target, window->requested.title,
+                                            16.0f, baseline, 13.5f,
+                                            available > 0.0f ? available : 0.0f,
+                                            graphics_color(foreground));
+    }
     if (status != SULFUR_STATUS_SUCCESS) {
-        wl_buffer_destroy(image.buffer);
         return status;
     }
-    if (native->decoration_buffer != NULL) {
-        wl_buffer_destroy(native->decoration_buffer);
-    }
-    native->decoration_buffer = image.buffer;
-    wl_surface_attach(native->surface, image.buffer, 0, 0);
     if (wl_surface_get_version(native->surface) >= 3U) {
         wl_surface_set_buffer_scale(native->surface, (int32_t)scale);
     }
-    wl_surface_damage(native->surface, 0, 0, INT32_MAX, INT32_MAX);
-    wl_surface_commit(native->surface);
-    return flush_window(window);
-}
-
-static sulfur_status create_image(struct sulfur_wayland_context *context,
-                                  uint32_t width, uint32_t height,
-                                  struct decoration_image *image)
-{
-    if (context->shm == NULL) {
-        return SULFUR_STATUS_UNSUPPORTED;
+    status = sulfur_graphics_present(target);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        native->decoration_rendered = true;
     }
-    if (width == 0U || height == 0U || width > INT32_MAX / 4U ||
-        (uint64_t)width * height * 4U > INT32_MAX) {
-        return SULFUR_STATUS_INVALID_RANGE;
-    }
-    image->length = (size_t)width * height * 4U;
-    char path[] = "/tmp/sulfur-window-XXXXXX";
-    int fd = mkstemp(path);
-    if (fd < 0) {
-        return SULFUR_STATUS_INITIALIZATION_FAILED;
-    }
-    unlink(path);
-    if (ftruncate(fd, (off_t)image->length) < 0) {
-        close(fd);
-        return SULFUR_STATUS_INITIALIZATION_FAILED;
-    }
-    image->pixels = mmap(NULL, image->length, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-    if (image->pixels == MAP_FAILED) {
-        image->pixels = NULL;
-        close(fd);
-        return SULFUR_STATUS_INITIALIZATION_FAILED;
-    }
-    struct wl_shm_pool *pool = wl_shm_create_pool(context->shm, fd, (int32_t)image->length);
-    if (pool != NULL) {
-        image->buffer = wl_shm_pool_create_buffer(pool, 0, (int32_t)width,
-                                                  (int32_t)height, (int32_t)(width * 4U),
-                                                  WL_SHM_FORMAT_XRGB8888);
-        wl_shm_pool_destroy(pool);
-    }
-    close(fd);
-    if (image->buffer == NULL) {
-        munmap(image->pixels, image->length);
-        image->pixels = NULL;
-        return SULFUR_STATUS_INITIALIZATION_FAILED;
-    }
-    return SULFUR_STATUS_SUCCESS;
+    return status;
 }
 
 sulfur_status sulfur_window_wayland_present_solid(sulfur_window *window,
@@ -2163,37 +1438,39 @@ sulfur_status sulfur_window_wayland_present_solid(sulfur_window *window,
     if (window == NULL || window->native == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    struct sulfur_wayland_context *context = window->context->native;
     struct sulfur_wayland_window *native = window->native;
-    uint32_t width = window->confirmed.framebuffer_width;
-    uint32_t height = window->confirmed.framebuffer_height;
-    struct decoration_image image = {0};
-    sulfur_status status = create_image(context, width, height, &image);
+    sulfur_graphics_target *target = native->client_decoration
+        ? native->graphics_content_target : native->graphics_target;
+    uint32_t scale = (uint32_t)window->confirmed.display_scale;
+    uint32_t width = window->confirmed.logical_width;
+    uint32_t height = window->confirmed.logical_height;
+    sulfur_status status = sulfur_graphics_begin(target, width, height, scale);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        uint32_t color = ((red & 255U) << 16U) | ((green & 255U) << 8U) |
+                         (blue & 255U);
+        status = sulfur_graphics_fill_rect(target, 0.0f, 0.0f,
+                                           (float)width, (float)height,
+                                           graphics_color(color));
+    }
     if (status != SULFUR_STATUS_SUCCESS) {
         return status;
     }
-    uint32_t color = ((red & 255U) << 16U) | ((green & 255U) << 8U) | (blue & 255U);
-    for (size_t i = 0U; i < (size_t)width * height; ++i) {
-        image.pixels[i] = color;
+    struct wl_surface *surface = native->client_decoration
+        ? native->content_surface : native->surface;
+    if (wl_surface_get_version(surface) >= 3U) {
+        wl_surface_set_buffer_scale(surface, (int32_t)scale);
     }
-    munmap(image.pixels, image.length);
-    if (native->buffer != NULL) {
-        wl_buffer_destroy(native->buffer);
+    status = sulfur_graphics_present(target);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
     }
-    native->buffer = image.buffer;
+    native->content_rendered = true;
+    native->custom_content = false;
     native->red = red;
     native->green = green;
     native->blue = blue;
-    struct wl_surface *surface = native->client_decoration
-        ? native->content_surface : native->surface;
-    wl_surface_attach(surface, image.buffer, 0, 0);
-    if (wl_surface_get_version(surface) >= 3U) {
-        wl_surface_set_buffer_scale(surface, (int32_t)window->confirmed.display_scale);
-    }
-    wl_surface_damage(surface, 0, 0, INT32_MAX, INT32_MAX);
-    wl_surface_commit(surface);
     if (native->client_decoration) {
-        if (native->decoration_buffer == NULL) {
+        if (!native->decoration_rendered) {
             status = redraw_decoration(window);
             if (status != SULFUR_STATUS_SUCCESS) {
                 return status;
@@ -2205,6 +1482,454 @@ sulfur_status sulfur_window_wayland_present_solid(sulfur_window *window,
     status = flush_window(window);
     if (status == SULFUR_STATUS_SUCCESS) {
         window->confirmed.visible = true;
+    }
+    return status;
+}
+
+sulfur_status sulfur_window_context_get_graphics(sulfur_window_context *context,
+                                                  sulfur_graphics_context **graphics)
+{
+    if (context == NULL || context->native == NULL || graphics == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    struct sulfur_wayland_context *native = context->native;
+    *graphics = native->graphics;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_window_frame_begin(sulfur_window *window,
+                                         sulfur_graphics_target **target)
+{
+    if (window == NULL || window->native == NULL || target == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *target = NULL;
+    struct sulfur_wayland_window *native = window->native;
+    sulfur_graphics_target *content = native->client_decoration
+        ? native->graphics_content_target : native->graphics_target;
+    if (content == NULL) {
+        return SULFUR_STATUS_UNSUPPORTED;
+    }
+    sulfur_status status = sulfur_graphics_begin(content,
+        window->confirmed.logical_width, window->confirmed.logical_height,
+        (uint32_t)window->confirmed.display_scale);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        for (size_t i = 0U; i < window->pane_count; ++i) {
+            sulfur_pane *pane = window->panes[i];
+            float preference = pane->retention_override_set
+                ? pane->retention_override : content->context->retention_preference;
+            if (!pane->buffered && pane->policy_buffered &&
+                (!pane->visible || preference == 0.0f) &&
+                sulfur_window_pane_release_buffer(pane) == SULFUR_STATUS_SUCCESS) {
+                pane->policy_buffered = false;
+            }
+        }
+        native->custom_content = true;
+        *target = content;
+    }
+    return status;
+}
+
+sulfur_status sulfur_window_frame_end(sulfur_window *window)
+{
+    if (window == NULL || window->native == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    struct sulfur_wayland_window *native = window->native;
+    sulfur_graphics_target *target = native->client_decoration
+        ? native->graphics_content_target : native->graphics_target;
+    struct wl_surface *surface = native->client_decoration
+        ? native->content_surface : native->surface;
+    if (target == NULL || surface == NULL) {
+        return SULFUR_STATUS_UNSUPPORTED;
+    }
+    if (wl_surface_get_version(surface) >= 3U) {
+        wl_surface_set_buffer_scale(surface,
+                                    (int32_t)window->confirmed.display_scale);
+    }
+    sulfur_status status = sulfur_graphics_end(target);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    for (size_t i = 0U; i < window->pane_count;) {
+        sulfur_pane *pane = window->panes[i];
+        if (pane->destroy_pending && pane->buffer_target != NULL &&
+            pane->buffer_target->offscreen_texture != NULL &&
+            pane->buffer_target->offscreen_texture->frame_references == 0U) {
+            sulfur_pane_destroy(pane);
+        } else {
+            ++i;
+        }
+    }
+    native->content_rendered = true;
+    if (native->client_decoration) {
+        if (!native->decoration_rendered) {
+            status = redraw_decoration(window);
+            if (status != SULFUR_STATUS_SUCCESS) {
+                return status;
+            }
+        } else {
+            wl_surface_commit(native->surface);
+        }
+    }
+    status = flush_window(window);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        window->confirmed.visible = true;
+    }
+    return status;
+}
+
+static void wayland_invalidate_pane(void *owner)
+{
+    (void)sulfur_pane_invalidate(owner);
+}
+
+static sulfur_graphics_target *wayland_pane_window_target(sulfur_pane *pane)
+{
+    struct sulfur_wayland_window *native = pane->window->native;
+    return native->client_decoration ? native->graphics_content_target
+                                     : native->graphics_target;
+}
+
+static uint64_t wayland_retention_budget(const sulfur_graphics_context *graphics)
+{
+    const VkPhysicalDeviceMemoryProperties *memory =
+        &graphics->device->memory_properties;
+    uint64_t largest = 0U;
+    for (uint32_t i = 0U; i < memory->memoryHeapCount; ++i) {
+        if ((memory->memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) != 0U &&
+            memory->memoryHeaps[i].size > largest) {
+            largest = memory->memoryHeaps[i].size;
+        }
+    }
+    if (largest == 0U) {
+        for (uint32_t i = 0U; i < memory->memoryHeapCount; ++i) {
+            if (memory->memoryHeaps[i].size > largest) {
+                largest = memory->memoryHeaps[i].size;
+            }
+        }
+    }
+    uint64_t budget = largest / 16U;
+    return budget < 64U * 1024U * 1024U ? budget : 64U * 1024U * 1024U;
+}
+
+static sulfur_status wayland_pane_select_retention(sulfur_pane *pane,
+                                                   bool reuse_requested)
+{
+    if (pane->buffered) {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    if (pane->mode_pending_redraw && !reuse_requested) {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    pane->reuse_tendency = pane->reuse_tendency * 0.75f +
+        (reuse_requested ? 0.25f : 0.0f);
+    sulfur_graphics_context *graphics = wayland_pane_window_target(pane)->context;
+    float preference = pane->retention_override_set ? pane->retention_override
+                                                     : graphics->retention_preference;
+    bool desired = false;
+    if (preference > 0.0f && pane->visible) {
+        uint32_t scale = (uint32_t)pane->window->confirmed.display_scale;
+        uint64_t budget = wayland_retention_budget(graphics);
+        if (scale != 0U && pane->bounds.width != 0U && pane->bounds.height != 0U &&
+            pane->bounds.width <= INT32_MAX / scale &&
+            pane->bounds.height <= INT32_MAX / scale && budget != 0U) {
+            uint64_t estimated = (uint64_t)(pane->bounds.width * scale) *
+                                 (pane->bounds.height * scale) * 4U;
+            uint64_t other = graphics->retained_pane_bytes - pane->retained_bytes;
+            desired = sulfur_window_pane_prefers_buffer(pane, preference,
+                estimated, budget, other);
+        }
+    }
+    if (desired == pane->policy_buffered) {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    sulfur_status status = desired ? sulfur_pane_invalidate(pane)
+                                   : sulfur_window_pane_release_buffer(pane);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    pane->policy_buffered = desired;
+    if (reuse_requested) {
+        pane->mode_pending_redraw = true;
+        return SULFUR_STATUS_RESOURCE_BUSY;
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static sulfur_status wayland_composite_buffered_pane(sulfur_pane *pane)
+{
+    sulfur_graphics_target *content = wayland_pane_window_target(pane);
+    sulfur_graphics_texture *texture = NULL;
+    sulfur_status status = sulfur_graphics_target_get_texture(pane->buffer_target,
+                                                              &texture);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    size_t pane_index = 0U;
+    while (pane_index < pane->window->pane_count &&
+           pane->window->panes[pane_index] != pane) {
+        ++pane_index;
+    }
+    if (pane_index == pane->window->pane_count) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    status = sulfur_graphics_pane_begin(content, pane, pane->bounds.x, pane->bounds.y,
+        pane->bounds.width, pane->bounds.height, pane->stacking_order,
+        pane_index, pane->visible);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    status = sulfur_graphics_set_mapping(content,
+        sulfur_transform_scale_f32((sulfur_vec3f){
+            (float)pane->bounds.width, (float)pane->bounds.height, 1.0f}));
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_graphics_draw_textured(content, pane->buffer_quad, texture,
+            NULL, SULFUR_GRAPHICS_FILTER_NEAREST,
+            (sulfur_graphics_color){1.0f, 1.0f, 1.0f, 1.0f});
+    }
+    sulfur_status end = sulfur_graphics_pane_end(content, pane);
+    return status == SULFUR_STATUS_SUCCESS ? end : status;
+}
+
+sulfur_status sulfur_pane_frame_begin(sulfur_pane *pane,
+                                      sulfur_graphics_target **target)
+{
+    if (pane == NULL || target == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *target = NULL;
+    if (pane->virtual_target != NULL) {
+        sulfur_status status = sulfur_graphics_begin(pane->virtual_target,
+            pane->bounds.width, pane->bounds.height, 1U);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            *target = pane->virtual_target;
+        }
+        return status;
+    }
+    if (pane->window == NULL || pane->window->native == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    sulfur_graphics_target *window_target = wayland_pane_window_target(pane);
+    if (window_target == NULL || !window_target->frame_active) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (window_target->active_pane != NULL) {
+        return SULFUR_STATUS_RESOURCE_BUSY;
+    }
+    sulfur_status selection = wayland_pane_select_retention(pane, false);
+    if (selection != SULFUR_STATUS_SUCCESS) {
+        return selection;
+    }
+    if (pane->buffered || pane->policy_buffered) {
+        sulfur_graphics_target *content = wayland_pane_window_target(pane);
+        uint32_t scale = (uint32_t)pane->window->confirmed.display_scale;
+        if (content == NULL || !content->frame_active ||
+            content->active_pane != NULL || scale == 0U ||
+            pane->bounds.width == 0U || pane->bounds.height == 0U ||
+            (uint64_t)pane->bounds.width * scale > INT32_MAX ||
+            (uint64_t)pane->bounds.height * scale > INT32_MAX) {
+            return SULFUR_STATUS_INVALID_RANGE;
+        }
+        sulfur_status status = SULFUR_STATUS_SUCCESS;
+        if (pane->buffer_target == NULL) {
+            sulfur_graphics_context *graphics = content->context;
+            status = sulfur_graphics_offscreen_target_create(graphics,
+                pane->bounds.width * scale, pane->bounds.height * scale,
+                &pane->buffer_target);
+            const float positions[] = {0.0f, 0.0f, 1.0f, 0.0f,
+                                       1.0f, 1.0f, 0.0f, 1.0f};
+            const float texcoords[] = {0.0f, 0.0f, 1.0f, 0.0f,
+                                       1.0f, 1.0f, 0.0f, 1.0f};
+            const uint32_t indices[] = {0U, 1U, 2U, 0U, 2U, 3U};
+            const sulfur_graphics_geometry_desc desc = {
+                .positions = positions, .position_components = 2U,
+                .vertex_count = 4U, .texcoords = texcoords,
+                .indices = indices, .index_count = 6U,
+                .topology = SULFUR_GRAPHICS_TRIANGLES,
+            };
+            if (status == SULFUR_STATUS_SUCCESS) {
+                status = sulfur_graphics_geometry_create(graphics, &desc,
+                                                         &pane->buffer_quad);
+            }
+            if (status != SULFUR_STATUS_SUCCESS) {
+                sulfur_graphics_target_destroy(pane->buffer_target);
+                pane->buffer_target = NULL;
+                return status;
+            }
+        }
+        (void)sulfur_pane_invalidate(pane);
+        status = sulfur_graphics_target_resize(pane->buffer_target,
+            pane->bounds.width * scale, pane->bounds.height * scale);
+        sulfur_graphics_context *graphics = content->context;
+        graphics->retained_pane_bytes -= pane->retained_bytes;
+        pane->retained_bytes = pane->buffer_target->offscreen_texture != NULL
+            ? pane->buffer_target->offscreen_texture->allocated_size : 0U;
+        graphics->retained_pane_bytes += pane->retained_bytes;
+        if (status == SULFUR_STATUS_SUCCESS && !pane->buffered &&
+            graphics->retained_pane_bytes > wayland_retention_budget(graphics)) {
+            status = sulfur_window_pane_release_buffer(pane);
+            if (status != SULFUR_STATUS_SUCCESS) {
+                return status;
+            }
+            pane->policy_buffered = false;
+            goto direct_pane;
+        }
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_graphics_begin(pane->buffer_target,
+                pane->bounds.width, pane->bounds.height, scale);
+        }
+        if (status == SULFUR_STATUS_SUCCESS) {
+            *target = pane->buffer_target;
+            pane->mode_pending_redraw = false;
+        }
+        return status;
+    }
+direct_pane:
+    sulfur_window *window = pane->window;
+    size_t pane_index = 0U;
+    while (pane_index < window->pane_count && window->panes[pane_index] != pane) {
+        ++pane_index;
+    }
+    if (pane_index == window->pane_count) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    struct sulfur_wayland_window *native = window->native;
+    sulfur_graphics_target *content = native->client_decoration
+        ? native->graphics_content_target : native->graphics_target;
+    sulfur_status status = sulfur_graphics_pane_begin(content, pane,
+        pane->bounds.x, pane->bounds.y, pane->bounds.width, pane->bounds.height,
+        pane->stacking_order, pane_index, pane->visible);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        *target = content;
+        pane->mode_pending_redraw = false;
+    }
+    return status;
+}
+
+sulfur_status sulfur_pane_frame_end(sulfur_pane *pane)
+{
+    if (pane == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (pane->virtual_target != NULL) {
+        return sulfur_graphics_end(pane->virtual_target);
+    }
+    if (pane->window == NULL || pane->window->native == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (pane->buffered || pane->policy_buffered) {
+        if (pane->buffer_target == NULL || !pane->buffer_target->frame_active) {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        uint64_t cost = pane->buffer_target->primitive_count +
+            pane->buffer_target->draw_count * 8U +
+            pane->buffer_target->edge_count / 16U;
+        pane->last_content_cost = cost > UINT32_MAX ? UINT32_MAX : (uint32_t)cost;
+        sulfur_status watch = sulfur_graphics_watch_draw_textures(
+            pane->buffer_target, 0U, &pane->watchers, pane, wayland_invalidate_pane);
+        sulfur_status status = sulfur_graphics_end(pane->buffer_target);
+        if (status != SULFUR_STATUS_SUCCESS || watch != SULFUR_STATUS_SUCCESS) {
+            (void)sulfur_pane_invalidate(pane);
+            return status == SULFUR_STATUS_SUCCESS ? watch : status;
+        }
+        pane->cache_valid = true;
+        pane->cache_width = pane->bounds.width;
+        pane->cache_height = pane->bounds.height;
+        pane->cache_scale = (uint32_t)pane->window->confirmed.display_scale;
+        ++pane->render_count;
+        return wayland_composite_buffered_pane(pane);
+    }
+    struct sulfur_wayland_window *native = pane->window->native;
+    sulfur_graphics_target *content = native->client_decoration
+        ? native->graphics_content_target : native->graphics_target;
+    sulfur_status status = sulfur_graphics_pane_end(content, pane);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    const struct sulfur_graphics_pane_segment *segment =
+        &content->pane_segments[content->pane_segment_count - 1U];
+    uint64_t cost = segment->primitive_end - segment->primitive_start +
+        (segment->draw_end - segment->draw_start) * 8U +
+        (segment->edge_end - segment->edge_start) / 16U;
+    pane->last_content_cost = cost > UINT32_MAX ? UINT32_MAX : (uint32_t)cost;
+    struct sulfur_graphics_pane_cache *cache = NULL;
+    status = sulfur_graphics_pane_cache_capture(content, &cache);
+    (void)sulfur_pane_invalidate(pane);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    pane->direct_cache = cache;
+    status = sulfur_graphics_watch_draw_textures(content, segment->draw_start,
+        &pane->watchers, pane, wayland_invalidate_pane);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        (void)sulfur_pane_invalidate(pane);
+        return status;
+    }
+    pane->cache_valid = true;
+    pane->cache_width = pane->bounds.width;
+    pane->cache_height = pane->bounds.height;
+    pane->cache_scale = (uint32_t)pane->window->confirmed.display_scale;
+    if (pane->visible) {
+        ++pane->render_count;
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_pane_frame_reuse(sulfur_pane *pane)
+{
+    if (pane == NULL || pane->window == NULL || pane->window->native == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    sulfur_graphics_target *content = wayland_pane_window_target(pane);
+    uint32_t scale = (uint32_t)pane->window->confirmed.display_scale;
+    if (content == NULL || !content->frame_active || content->active_pane != NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    sulfur_status selection = wayland_pane_select_retention(pane, true);
+    if (selection != SULFUR_STATUS_SUCCESS) {
+        return selection;
+    }
+    if (!pane->cache_valid || pane->cache_width != pane->bounds.width ||
+        pane->cache_height != pane->bounds.height || pane->cache_scale != scale) {
+        (void)sulfur_pane_invalidate(pane);
+        return SULFUR_STATUS_RESOURCE_BUSY;
+    }
+    if (!pane->buffered && !pane->policy_buffered &&
+        (pane->direct_cache == NULL ||
+        pane->direct_cache->frame_width != content->width ||
+        pane->direct_cache->frame_height != content->height)) {
+        (void)sulfur_pane_invalidate(pane);
+        return SULFUR_STATUS_RESOURCE_BUSY;
+    }
+    sulfur_status status;
+    if (pane->buffered || pane->policy_buffered) {
+        status = wayland_composite_buffered_pane(pane);
+    } else {
+        size_t pane_index = 0U;
+        while (pane_index < pane->window->pane_count &&
+               pane->window->panes[pane_index] != pane) {
+            ++pane_index;
+        }
+        if (pane_index == pane->window->pane_count) {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        status = sulfur_graphics_pane_begin(content, pane, pane->bounds.x,
+            pane->bounds.y, pane->bounds.width, pane->bounds.height,
+            pane->stacking_order, pane_index, pane->visible);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_graphics_pane_cache_replay(content, pane->direct_cache);
+            sulfur_status end = sulfur_graphics_pane_end(content, pane);
+            if (status == SULFUR_STATUS_SUCCESS) {
+                status = end;
+            }
+        }
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        ++pane->reuse_count;
+        if (!pane->buffered && !pane->policy_buffered && pane->visible) {
+            ++pane->render_count;
+        }
     }
     return status;
 }

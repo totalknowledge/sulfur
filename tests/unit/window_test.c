@@ -4,9 +4,12 @@
 #include <cmocka.h>
 
 #include <sulfur/window.h>
+#include "graphics/graphics_internal.h"
 #include "window/window_internal.h"
 
 #include <stdlib.h>
+#include <stdio.h>
+#include <math.h>
 #include <string.h>
 
 static void test_defaults_and_invalid_arguments(void **state)
@@ -46,6 +49,54 @@ static void test_defaults_and_invalid_arguments(void **state)
     assert_int_equal(sulfur_window_set_size_limits(NULL, 0U, 0U, 0U, 0U),
                      SULFUR_STATUS_INVALID_ARGUMENT);
     assert_int_equal(sulfur_pane_create(NULL, NULL, NULL), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_graphics_geometry_get_native(NULL, NULL),
+                     SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_graphics_target_wait(NULL), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_graphics_draw_native(NULL, NULL, NULL),
+                     SULFUR_STATUS_INVALID_ARGUMENT);
+}
+
+static void record_native_for_test(const sulfur_graphics_recording *recording,
+                                   void *user)
+{
+    (void)recording;
+    (void)user;
+}
+
+static void test_native_draw_order(void **state)
+{
+    (void)state;
+    sulfur_graphics_context context = {0};
+    sulfur_graphics_target target = {.context = &context};
+    sulfur_graphics_geometry geometry = {.context = &context};
+    const sulfur_graphics_color white = {1.0f, 1.0f, 1.0f, 1.0f};
+    int user = 7;
+    assert_int_equal(sulfur_graphics_begin(&target, 120U, 100U, 1U),
+                     SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_draw_native(&target, NULL, &user),
+                     SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_graphics_target_wait(&target),
+                     SULFUR_STATUS_RESOURCE_BUSY);
+    assert_int_equal(sulfur_graphics_draw(&target, &geometry, white),
+                     SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_fill_rect(&target, 10.0f, 10.0f,
+                     20.0f, 20.0f, white), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_draw_native(&target, record_native_for_test, &user),
+                     SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_draw(&target, &geometry, white),
+                     SULFUR_STATUS_SUCCESS);
+    assert_int_equal(target.draw_count, 3U);
+    assert_ptr_equal(target.draws[0].geometry, &geometry);
+    assert_int_equal(target.draws[0].primitive_end, 0U);
+    assert_null(target.draws[1].geometry);
+    assert_ptr_equal(target.draws[1].native_record, record_native_for_test);
+    assert_ptr_equal(target.draws[1].native_user, &user);
+    assert_int_equal(target.draws[1].primitive_end, 1U);
+    assert_ptr_equal(target.draws[2].geometry, &geometry);
+    assert_int_equal(target.draws[2].primitive_end, 1U);
+    assert_int_equal(geometry.frame_references, 2U);
+    free(target.draws);
+    free(target.primitives);
 }
 
 static void test_pane_geometry_and_lifecycle(void **state)
@@ -136,12 +187,936 @@ static void test_panes_keep_window_ownership(void **state)
     free(second.panes);
 }
 
+static void test_pane_render_bounds(void **state)
+{
+    (void)state;
+    sulfur_graphics_target target = {0};
+    sulfur_pane back = {0};
+    sulfur_pane front = {0};
+    assert_int_equal(sulfur_graphics_begin(&target, 120U, 100U, 2U),
+                     SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_pane_begin(&target, &front, -40, 20,
+                                               180U, 100U, 2, 2U, true),
+                     SULFUR_STATUS_SUCCESS);
+    assert_int_equal(target.pane_segments[0].scissor.offset.x, 0);
+    assert_int_equal(target.pane_segments[0].scissor.offset.y, 40);
+    assert_int_equal(target.pane_segments[0].scissor.extent.width, 240U);
+    assert_int_equal(target.pane_segments[0].scissor.extent.height, 160U);
+    assert_int_equal(sulfur_graphics_clear(&target,
+                     (sulfur_graphics_color){.red = 1.0f, .alpha = 0.0f}),
+                     SULFUR_STATUS_SUCCESS);
+    assert_int_equal(target.primitive_count, 1U);
+    assert_float_equal(target.primitives[0].color[3], 0.0f, 0.001f);
+    assert_int_equal(sulfur_graphics_pane_end(&target, &front),
+                     SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_pane_begin(&target, &back, 0, 0,
+                                               120U, 100U, 1, 1U, false),
+                     SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_fill_rect(&target, -20.0f, -20.0f,
+                                              160.0f, 140.0f,
+                     (sulfur_graphics_color){.blue = 1.0f, .alpha = 1.0f}),
+                     SULFUR_STATUS_SUCCESS);
+    assert_int_equal(target.primitives[1].clip[0], 0.0f);
+    assert_int_equal(target.primitives[1].clip[2], 240.0f);
+    assert_false(target.pane_segments[1].visible);
+    assert_int_equal(target.pane_segments[1].stacking_order, 1);
+    assert_int_equal(sulfur_graphics_pane_end(&target, &back),
+                     SULFUR_STATUS_SUCCESS);
+    free(target.pane_segments);
+    free(target.primitives);
+}
+
+static void test_coordinate_mapping(void **state)
+{
+    (void)state;
+    sulfur_graphics_target target = {0};
+    sulfur_pane pane = {0};
+    sulfur_vec3f converted = {0};
+    const sulfur_vec3f point = {12.0f, -7.0f, 0.0f};
+    assert_int_equal(sulfur_graphics_begin(&target, 120U, 100U, 2U),
+                     SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_pane_begin(&target, &pane, 10, 20,
+                                               80U, 60U, 1, 1U, true),
+                     SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_convert(&target, SULFUR_GRAPHICS_GEOMETRY_SPACE,
+                     SULFUR_GRAPHICS_PANE_SPACE, point, &converted),
+                     SULFUR_STATUS_SUCCESS);
+    assert_float_equal(converted.x, point.x, 0.001f);
+    assert_float_equal(converted.y, point.y, 0.001f);
+    assert_int_equal(sulfur_graphics_set_orthographic(&target,
+                     -40.0f, 40.0f, 30.0f, -30.0f), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_convert(&target, SULFUR_GRAPHICS_GEOMETRY_SPACE,
+                     SULFUR_GRAPHICS_FRAMEBUFFER_SPACE,
+                     (sulfur_vec3f){0.0f, 0.0f, 0.0f}, &converted),
+                     SULFUR_STATUS_SUCCESS);
+    assert_float_equal(converted.x, 100.0f, 0.001f);
+    assert_float_equal(converted.y, 100.0f, 0.001f);
+    assert_int_equal(sulfur_graphics_convert(&target, SULFUR_GRAPHICS_FRAMEBUFFER_SPACE,
+                     SULFUR_GRAPHICS_GEOMETRY_SPACE, converted, &converted),
+                     SULFUR_STATUS_SUCCESS);
+    assert_float_equal(converted.x, 0.0f, 0.001f);
+    assert_float_equal(converted.y, 0.0f, 0.001f);
+    sulfur_mat4f transform = sulfur_transform_compose_f32(
+        sulfur_transform_translation_f32((sulfur_vec3f){40.0f, 30.0f, 0.0f}),
+        sulfur_transform_compose_f32(sulfur_transform_rotate_z_f32(0.4f),
+            sulfur_transform_scale_f32((sulfur_vec3f){2.0f, 0.5f, 1.0f})));
+    assert_int_equal(sulfur_graphics_set_mapping(&target, transform),
+                     SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_convert(&target, SULFUR_GRAPHICS_GEOMETRY_SPACE,
+                     SULFUR_GRAPHICS_WINDOW_SPACE, point, &converted),
+                     SULFUR_STATUS_SUCCESS);
+    sulfur_vec3f window_point = converted;
+    sulfur_graphics_geometry geometry = {0};
+    assert_int_equal(sulfur_graphics_draw(&target, &geometry,
+                     (sulfur_graphics_color){.alpha = 1.0f}),
+                     SULFUR_STATUS_SUCCESS);
+    sulfur_vec3f clip_point = {0};
+    assert_int_equal(sulfur_transform_point_f32(target.draws[0].transform,
+                     point, &clip_point), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(clip_point.x, 2.0f * window_point.x / 120.0f - 1.0f,
+                       0.001f);
+    assert_float_equal(clip_point.y, 2.0f * window_point.y / 100.0f - 1.0f,
+                       0.001f);
+    sulfur_mat4f identity = sulfur_mat4f_identity();
+    sulfur_graphics_depth_state depth = {
+        .test = true, .write = true, .cull = SULFUR_GRAPHICS_CULL_BACK,
+        .clockwise_front = true,
+    };
+    assert_int_equal(sulfur_graphics_draw_spatial(&target, &geometry,
+        (sulfur_graphics_color){.alpha = 1.0f}, identity, identity, identity,
+        depth), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(target.draws[1].pipeline_state, 27U);
+    assert_int_equal(sulfur_transform_point_f32(target.draws[1].transform,
+        (sulfur_vec3f){0.0f, 0.0f, 0.5f}, &clip_point), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(clip_point.x, -1.0f / 6.0f, 0.001f);
+    assert_float_equal(clip_point.y, 0.0f, 0.001f);
+    assert_float_equal(clip_point.z, 0.5f, 0.001f);
+    depth.write = false;
+    assert_int_equal(sulfur_graphics_draw_spatial(&target, &geometry,
+        (sulfur_graphics_color){.alpha = 1.0f}, identity, identity, identity,
+        depth), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(target.draws[2].pipeline_state, 25U);
+    depth.test = false;
+    depth.write = true;
+    assert_int_equal(sulfur_graphics_draw_spatial(&target, &geometry,
+        (sulfur_graphics_color){.alpha = 1.0f}, identity, identity, identity,
+        depth), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_graphics_fill_rect(&target, 3.0f, 4.0f,
+        18.0f, 12.0f, (sulfur_graphics_color){.alpha = 1.0f}),
+        SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_draw(&target, &geometry,
+        (sulfur_graphics_color){.alpha = 1.0f}), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(target.draws[3].pipeline_state, 0U);
+    assert_int_equal(target.draws[3].primitive_end, target.primitive_count);
+    assert_int_equal(sulfur_graphics_convert(&target, SULFUR_GRAPHICS_WINDOW_SPACE,
+                     SULFUR_GRAPHICS_GEOMETRY_SPACE, converted, &converted),
+                     SULFUR_STATUS_SUCCESS);
+    assert_float_equal(converted.x, point.x, 0.001f);
+    assert_float_equal(converted.y, point.y, 0.001f);
+    assert_int_equal(sulfur_graphics_set_orthographic(&target,
+                     0.0f, 0.0f, 0.0f, 1.0f), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_graphics_set_mapping(&target,
+                     sulfur_transform_scale_f32((sulfur_vec3f){0.0f, 1.0f, 1.0f})),
+                     SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_transform_point_f32(target.draws[0].transform,
+                     point, &clip_point), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(clip_point.x, 2.0f * window_point.x / 120.0f - 1.0f,
+                       0.001f);
+    assert_int_equal(sulfur_graphics_convert(&target, SULFUR_GRAPHICS_PANE_SPACE,
+                     SULFUR_GRAPHICS_GEOMETRY_SPACE, point, &converted),
+                     SULFUR_STATUS_INVALID_RANGE);
+    assert_int_equal(sulfur_graphics_pane_end(&target, &pane),
+                     SULFUR_STATUS_SUCCESS);
+    free(target.pane_segments);
+    free(target.draws);
+    free(target.primitives);
+}
+
+static void test_textured_draw_resources(void **state)
+{
+    (void)state;
+    sulfur_graphics_context context = {0};
+    sulfur_graphics_target target = {.context = &context};
+    sulfur_graphics_geometry quad = {.context = &context, .has_texcoords = true};
+    sulfur_graphics_geometry triangle = {.context = &context, .has_texcoords = true};
+    sulfur_graphics_texture texture = {
+        .context = &context, .width = 128U, .height = 128U, .initialized = true,
+    };
+    sulfur_graphics_image_region region = {64U, 0U, 64U, 64U};
+    const sulfur_graphics_color white = {1.0f, 1.0f, 1.0f, 1.0f};
+    const uint8_t pixels[4] = {0U};
+    assert_int_equal(sulfur_graphics_texture_create(NULL, 4U, 4U, pixels, NULL),
+                     SULFUR_STATUS_INVALID_ARGUMENT);
+    sulfur_graphics_texture *created_texture = NULL;
+    assert_int_equal(sulfur_graphics_texture_create(&context, 0U, 4U, pixels,
+                     &created_texture), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_graphics_texture_create(&context, 4U, 4U, NULL,
+                     &created_texture), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_graphics_texture_destroy(NULL),
+                     SULFUR_STATUS_INVALID_ARGUMENT);
+    context.texture_count = 1U;
+    assert_int_equal(sulfur_graphics_context_destroy(&context),
+                     SULFUR_STATUS_RESOURCE_BUSY);
+    context.texture_count = 0U;
+    assert_int_equal(sulfur_graphics_begin(&target, 320U, 240U, 2U),
+                     SULFUR_STATUS_SUCCESS);
+    quad.has_texcoords = false;
+    assert_int_equal(sulfur_graphics_draw_textured(&target, &quad, &texture,
+                     &region, SULFUR_GRAPHICS_FILTER_NEAREST, white),
+                     SULFUR_STATUS_INVALID_ARGUMENT);
+    quad.has_texcoords = true;
+    region.width = 65U;
+    assert_int_equal(sulfur_graphics_draw_textured(&target, &quad, &texture,
+                     &region, SULFUR_GRAPHICS_FILTER_NEAREST, white),
+                     SULFUR_STATUS_INVALID_ARGUMENT);
+    region.width = 64U;
+    assert_int_equal(sulfur_graphics_draw_textured(&target, &quad, &texture,
+                     &region, (sulfur_graphics_filter)4, white),
+                     SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_graphics_draw_textured(&target, &quad, &texture,
+                     &region, SULFUR_GRAPHICS_FILTER_NEAREST, white),
+                     SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_draw_textured(&target, &triangle, &texture,
+                     NULL, SULFUR_GRAPHICS_FILTER_LINEAR, white),
+                     SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_draw_spatial_textured(&target, &quad,
+        &texture, NULL, SULFUR_GRAPHICS_FILTER_LINEAR, white,
+        sulfur_mat4f_identity(), sulfur_mat4f_identity(),
+        sulfur_mat4f_identity(),
+        (sulfur_graphics_depth_state){.test = true, .write = false}),
+        SULFUR_STATUS_SUCCESS);
+    assert_int_equal(target.draw_count, 3U);
+    assert_ptr_equal(target.draws[0].texture, &texture);
+    assert_int_equal(target.draws[0].region.x, 64U);
+    assert_int_equal(target.draws[1].region.width, 128U);
+    assert_int_equal(target.draws[2].pipeline_state, 1U);
+    assert_int_equal(texture.frame_references, 3U);
+    assert_int_equal(sulfur_graphics_texture_update(&texture,
+                     (sulfur_graphics_image_region){0U, 0U, 1U, 1U}, pixels),
+                     SULFUR_STATUS_RESOURCE_BUSY);
+    assert_int_equal(sulfur_graphics_texture_destroy(&texture),
+                     SULFUR_STATUS_RESOURCE_BUSY);
+    target.frame_active = false;
+    assert_int_equal(sulfur_graphics_begin(&target, 320U, 240U, 2U),
+                     SULFUR_STATUS_SUCCESS);
+    assert_int_equal(texture.frame_references, 0U);
+    assert_int_equal(quad.frame_references, 0U);
+    assert_int_equal(triangle.frame_references, 0U);
+    free(target.draws);
+}
+
+static void test_direct_pane_command_reuse(void **state)
+{
+    (void)state;
+    sulfur_graphics_context context = {0};
+    sulfur_graphics_target target = {.context = &context};
+    sulfur_graphics_geometry geometry = {.context = &context};
+    sulfur_pane pane = {0};
+    struct sulfur_graphics_pane_cache *cache = NULL;
+    assert_int_equal(sulfur_graphics_begin(&target, 200U, 150U, 2U),
+                     SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_pane_begin(&target, &pane, 10, 20,
+                     100U, 90U, 1, 1U, true), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_fill_rect(&target, 5.0f, 7.0f,
+                     10.0f, 11.0f,
+                     (sulfur_graphics_color){.red = 1.0f, .alpha = 1.0f}),
+                     SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_draw(&target, &geometry,
+                     (sulfur_graphics_color){.alpha = 1.0f}),
+                     SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_pane_end(&target, &pane),
+                     SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_pane_cache_capture(&target, &cache),
+                     SULFUR_STATUS_SUCCESS);
+    assert_non_null(cache);
+    assert_int_equal(geometry.frame_references, 2U);
+    target.frame_active = false;
+    assert_int_equal(sulfur_graphics_begin(&target, 200U, 150U, 2U),
+                     SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_pane_begin(&target, &pane, 35, 30,
+                     100U, 90U, 1, 1U, true), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_pane_cache_replay(&target, cache),
+                     SULFUR_STATUS_SUCCESS);
+    assert_float_equal(target.primitives[0].bounds[0], 80.0f, 0.001f);
+    assert_float_equal(target.primitives[0].bounds[1], 74.0f, 0.001f);
+    assert_int_equal(target.draw_count, 1U);
+    assert_int_equal(geometry.frame_references, 2U);
+    assert_int_equal(sulfur_graphics_pane_end(&target, &pane),
+                     SULFUR_STATUS_SUCCESS);
+    sulfur_graphics_pane_cache_destroy(cache);
+    target.frame_active = false;
+    assert_int_equal(sulfur_graphics_begin(&target, 200U, 150U, 2U),
+                     SULFUR_STATUS_SUCCESS);
+    assert_int_equal(geometry.frame_references, 0U);
+    free(target.pane_segments);
+    free(target.primitives);
+    free(target.draws);
+}
+
+static void invalidate_test_pane(void *owner)
+{
+    (void)sulfur_pane_invalidate(owner);
+}
+
+static void test_pane_texture_invalidation(void **state)
+{
+    (void)state;
+    sulfur_graphics_texture texture = {0};
+    struct sulfur_graphics_draw draw = {.texture = &texture};
+    sulfur_graphics_target target = {.draws = &draw, .draw_count = 1U};
+    sulfur_pane pane = {.cache_valid = true};
+    assert_int_equal(sulfur_graphics_watch_draw_textures(&target, 0U,
+                     &pane.watchers, &pane, invalidate_test_pane),
+                     SULFUR_STATUS_SUCCESS);
+    assert_non_null(texture.watchers);
+    texture.watchers->invalidate(texture.watchers->owner);
+    assert_null(texture.watchers);
+    assert_null(pane.watchers);
+    assert_false(pane.cache_valid);
+}
+
+static void test_virtual_pane_contracts_and_feedback_loops(void **state)
+{
+    (void)state;
+    sulfur_graphics_context context = {0};
+    sulfur_graphics_target vp1_target = {.context = &context, .offscreen = true};
+    sulfur_graphics_target vp2_target = {.context = &context, .offscreen = true};
+    sulfur_graphics_texture vp1_tex = {
+        .context = &context, .owner_target = &vp1_target,
+        .width = 128U, .height = 128U, .initialized = true,
+    };
+    sulfur_graphics_texture vp2_tex = {
+        .context = &context, .owner_target = &vp2_target,
+        .width = 128U, .height = 128U, .initialized = true,
+    };
+    vp1_target.offscreen_texture = &vp1_tex;
+    vp2_target.offscreen_texture = &vp2_tex;
+    sulfur_pane vp1 = {
+        .virtual_target = &vp1_target,
+        .bounds = {0, 0, 128U, 128U},
+        .visible = true,
+    };
+    sulfur_pane ordinary = {.bounds = {0, 0, 100U, 100U}, .visible = true};
+    sulfur_graphics_geometry quad = {.context = &context, .has_texcoords = true};
+    const sulfur_graphics_color white = {1.0f, 1.0f, 1.0f, 1.0f};
+    const uint8_t pixel[4] = {255U, 255U, 255U, 255U};
+
+    /* Invalid arguments and virtual pane metadata contracts. */
+    sulfur_pane *created = NULL;
+    assert_int_equal(sulfur_pane_create_virtual(NULL, 64U, 64U, &created),
+                     SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_pane_create_virtual(&context, 0U, 64U, &created),
+                     SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_null(sulfur_pane_get_window(&vp1));
+    sulfur_graphics_texture *borrowed = NULL;
+    assert_int_equal(sulfur_pane_get_texture(&ordinary, &borrowed),
+                     SULFUR_STATUS_UNSUPPORTED);
+    assert_int_equal(sulfur_pane_get_texture(&vp1, &borrowed),
+                     SULFUR_STATUS_SUCCESS);
+    assert_ptr_equal(borrowed, &vp1_tex);
+    const sulfur_window_rect rect = {10, 20, 64U, 64U};
+    assert_int_equal(sulfur_pane_set_bounds(&vp1, &rect),
+                     SULFUR_STATUS_UNSUPPORTED);
+    assert_int_equal(sulfur_pane_set_stacking_order(&vp1, 5),
+                     SULFUR_STATUS_UNSUPPORTED);
+    assert_int_equal(sulfur_pane_set_visible(&vp1, false),
+                     SULFUR_STATUS_UNSUPPORTED);
+
+    /* Borrowed offscreen texture cannot be directly destroyed or CPU-updated. */
+    assert_int_equal(sulfur_graphics_texture_destroy(&vp1_tex),
+                     SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_graphics_texture_update(&vp1_tex,
+                     (sulfur_graphics_image_region){0U, 0U, 1U, 1U}, pixel),
+                     SULFUR_STATUS_INVALID_ARGUMENT);
+
+    /* Direct self-feedback (vp1 -> vp1) must be rejected. */
+    assert_int_equal(sulfur_graphics_begin(&vp1_target, 128U, 128U, 1U),
+                     SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_draw_textured(&vp1_target, &quad, &vp1_tex,
+                     NULL, SULFUR_GRAPHICS_FILTER_LINEAR, white),
+                     SULFUR_STATUS_INVALID_ARGUMENT);
+
+    /* Sampling vp1 while vp1 is still active (concurrent / cyclic feedback) must be rejected. */
+    assert_int_equal(sulfur_graphics_begin(&vp2_target, 128U, 128U, 1U),
+                     SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_draw_textured(&vp2_target, &quad, &vp1_tex,
+                     NULL, SULFUR_GRAPHICS_FILTER_LINEAR, white),
+                     SULFUR_STATUS_RESOURCE_BUSY);
+
+    /* Once vp1 finishes its frame, vp2 can sample vp1_tex directly. */
+    vp1_target.frame_active = false;
+    assert_int_equal(sulfur_graphics_draw_textured(&vp2_target, &quad, &vp1_tex,
+                     NULL, SULFUR_GRAPHICS_FILTER_LINEAR, white),
+                     SULFUR_STATUS_SUCCESS);
+    assert_int_equal(vp1_tex.frame_references, 1U);
+
+    /* Starting vp1 while vp2's active frame references vp1_tex must be rejected. */
+    assert_int_equal(sulfur_graphics_begin(&vp1_target, 128U, 128U, 1U),
+                     SULFUR_STATUS_RESOURCE_BUSY);
+    assert_int_equal(sulfur_graphics_target_resize(&vp1_target, 64U, 64U),
+                     SULFUR_STATUS_RESOURCE_BUSY);
+
+    /* Releasing vp2's draws frees vp1_tex references. */
+    vp2_target.frame_active = false;
+    assert_int_equal(sulfur_graphics_begin(&vp2_target, 128U, 128U, 1U),
+                     SULFUR_STATUS_SUCCESS);
+    assert_int_equal(vp1_tex.frame_references, 0U);
+    assert_int_equal(quad.frame_references, 0U);
+    free(vp1_target.draws);
+    free(vp2_target.draws);
+}
+
+static void test_hybrid_retention_policy(void **state)
+{
+    (void)state;
+    sulfur_graphics_context graphics = {0};
+    float preference = -1.0f;
+    assert_int_equal(sulfur_graphics_get_retention_preference(&graphics, &preference),
+                     SULFUR_STATUS_SUCCESS);
+    assert_float_equal(preference, 0.0f, 0.001f);
+    assert_int_equal(sulfur_graphics_set_retention_preference(&graphics, 0.5f),
+                     SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_set_retention_preference(&graphics, NAN),
+                     SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_graphics_set_retention_preference(&graphics, -0.1f),
+                     SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_graphics_set_retention_preference(&graphics, 1.1f),
+                     SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_graphics_get_retention_preference(&graphics, &preference),
+                     SULFUR_STATUS_SUCCESS);
+    assert_float_equal(preference, 0.5f, 0.001f);
+    assert_int_equal(sulfur_graphics_set_retention_preference(&graphics, 0.0f),
+                     SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_get_retention_preference(&graphics, &preference),
+                     SULFUR_STATUS_SUCCESS);
+    assert_float_equal(preference, 0.0f, 0.001f);
+    assert_int_equal(sulfur_graphics_set_retention_preference(&graphics, 1.0f),
+                     SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_get_retention_preference(&graphics, &preference),
+                     SULFUR_STATUS_SUCCESS);
+    assert_float_equal(preference, 1.0f, 0.001f);
+
+    sulfur_pane static_pane = {
+        .visible = true, .last_content_cost = 200U, .reuse_tendency = 0.75f,
+    };
+    sulfur_pane animated_pane = {.visible = true, .last_content_cost = 20U};
+    assert_false(sulfur_window_pane_prefers_buffer(&static_pane, 0.0f,
+                 1024U, 1024U * 1024U, 0U));
+    assert_true(sulfur_window_pane_prefers_buffer(&static_pane, 1.0f,
+                1024U, 1024U * 1024U, 0U));
+    assert_true(sulfur_window_pane_prefers_buffer(&static_pane, 0.5f,
+                1024U, 1024U * 1024U, 0U));
+    assert_false(sulfur_window_pane_prefers_buffer(&animated_pane, 0.5f,
+                 1024U, 1024U * 1024U, 0U));
+    animated_pane.policy_buffered = true;
+    animated_pane.last_content_cost = 200U;
+    assert_false(sulfur_window_pane_prefers_buffer(&animated_pane, 0.5f,
+                 1024U, 1024U * 1024U, 0U));
+    animated_pane.policy_buffered = false;
+    assert_false(sulfur_window_pane_prefers_buffer(&static_pane, 1.0f,
+                 1024U * 1024U, 1024U, 0U));
+    static_pane.visible = false;
+    assert_false(sulfur_window_pane_prefers_buffer(&static_pane, 1.0f,
+                 1024U, 1024U * 1024U, 0U));
+    assert_int_equal(sulfur_pane_set_retention_override(&static_pane, 0.8f),
+                     SULFUR_STATUS_SUCCESS);
+    assert_true(static_pane.retention_override_set);
+    assert_float_equal(static_pane.retention_override, 0.8f, 0.001f);
+    assert_int_equal(sulfur_pane_set_retention_override(&static_pane, -0.1f),
+                     SULFUR_STATUS_INVALID_ARGUMENT);
+    sulfur_graphics_target virtual_target = {0};
+    sulfur_pane virtual_pane = {.virtual_target = &virtual_target};
+    assert_int_equal(sulfur_pane_set_retention_override(&virtual_pane, 1.0f),
+                     SULFUR_STATUS_UNSUPPORTED);
+    assert_int_equal(sulfur_pane_clear_retention_override(&static_pane),
+                     SULFUR_STATUS_SUCCESS);
+    assert_false(static_pane.retention_override_set);
+
+    static_pane.visible = true;
+    static_pane.policy_buffered = true;
+    static_pane.render_count = 2U;
+    static_pane.reuse_count = 5U;
+    static_pane.retained_bytes = 8192U;
+    animated_pane.render_count = 7U;
+    sulfur_pane *panes[] = {&static_pane, &animated_pane};
+    sulfur_window window = {.panes = panes, .pane_count = 2U};
+    sulfur_window_render_stats stats = {0};
+    assert_int_equal(sulfur_window_get_render_stats(&window, &stats),
+                     SULFUR_STATUS_SUCCESS);
+    assert_int_equal(stats.direct_panes, 1U);
+    assert_int_equal(stats.buffered_panes, 1U);
+    assert_int_equal(stats.cache_hits, 5U);
+    assert_int_equal(stats.pane_redraws, 9U);
+    assert_int_equal(stats.retained_gpu_bytes, 8192U);
+}
+
+static double triangulated_area(const float *positions, const uint32_t *indices,
+                                uint32_t count)
+{
+    double area = 0.0;
+    for (uint32_t i = 0U; i < count; i += 3U) {
+        uint32_t a = indices[i];
+        uint32_t b = indices[i + 1U];
+        uint32_t c = indices[i + 2U];
+        double ab_x = positions[(size_t)b * 2U] - positions[(size_t)a * 2U];
+        double ab_y = positions[(size_t)b * 2U + 1U] - positions[(size_t)a * 2U + 1U];
+        double ac_x = positions[(size_t)c * 2U] - positions[(size_t)a * 2U];
+        double ac_y = positions[(size_t)c * 2U + 1U] - positions[(size_t)a * 2U + 1U];
+        double triangle_area = (ab_x * ac_y - ab_y * ac_x) * 0.5;
+        assert_true(triangle_area > 0.0);
+        area += triangle_area;
+    }
+    return area;
+}
+
+static void test_polygon_triangulation(void **state)
+{
+    (void)state;
+    uint32_t *indices = NULL;
+    uint32_t index_count = 0U;
+    const uint32_t one_contour[] = {4U};
+    const float rectangle[] = {0.0f, 0.0f, 10.0f, 0.0f,
+                               10.0f, 10.0f, 0.0f, 10.0f};
+    sulfur_graphics_polygon_desc desc = {
+        .positions = rectangle, .contour_vertex_counts = one_contour,
+        .contour_count = 1U, .generate_texcoords = true,
+    };
+    assert_int_equal(sulfur_graphics_polygon_triangulate(&desc, &indices, &index_count),
+                     SULFUR_STATUS_SUCCESS);
+    assert_int_equal(index_count, 6U);
+    assert_float_equal(triangulated_area(rectangle, indices, index_count), 100.0, 0.001);
+    free(indices);
+    const float concave[] = {0.0f, 0.0f, 8.0f, 0.0f, 8.0f, 8.0f,
+                             4.0f, 3.0f, 0.0f, 8.0f};
+    const uint32_t concave_count[] = {5U};
+    desc.positions = concave;
+    desc.contour_vertex_counts = concave_count;
+    assert_int_equal(sulfur_graphics_polygon_triangulate(&desc, &indices, &index_count),
+                     SULFUR_STATUS_SUCCESS);
+    assert_int_equal(index_count, 9U);
+    assert_float_equal(triangulated_area(concave, indices, index_count), 44.0, 0.001);
+    free(indices);
+    const float star[] = {690.0f, 65.0f, 728.0f, 142.0f, 815.0f, 153.0f,
+                          752.0f, 215.0f, 767.0f, 300.0f, 690.0f, 260.0f,
+                          613.0f, 300.0f, 628.0f, 215.0f, 565.0f, 153.0f,
+                          652.0f, 142.0f};
+    const uint32_t star_count[] = {10U};
+    desc.positions = star;
+    desc.contour_vertex_counts = star_count;
+    assert_int_equal(sulfur_graphics_polygon_triangulate(&desc, &indices, &index_count),
+                     SULFUR_STATUS_SUCCESS);
+    assert_int_equal(index_count, 24U);
+    assert_true(triangulated_area(star, indices, index_count) > 0.0);
+    free(indices);
+    const float irregular[] = {95.0f, 365.0f, 400.0f, 350.0f,
+                               350.0f, 420.0f, 280.0f, 405.0f,
+                               370.0f, 545.0f, 175.0f, 575.0f,
+                               210.0f, 460.0f, 95.0f, 510.0f};
+    const uint32_t irregular_count[] = {8U};
+    desc.positions = irregular;
+    desc.contour_vertex_counts = irregular_count;
+    assert_int_equal(sulfur_graphics_polygon_triangulate(&desc, &indices, &index_count),
+                     SULFUR_STATUS_SUCCESS);
+    assert_int_equal(index_count, 18U);
+    assert_true(triangulated_area(irregular, indices, index_count) > 0.0);
+    free(indices);
+    const float holed[] = {0.0f, 0.0f, 10.0f, 0.0f, 10.0f, 10.0f,
+                           0.0f, 10.0f, 3.0f, 3.0f, 3.0f, 7.0f,
+                           7.0f, 7.0f, 7.0f, 3.0f};
+    const uint32_t holed_counts[] = {4U, 4U};
+    desc.positions = holed;
+    desc.contour_vertex_counts = holed_counts;
+    desc.contour_count = 2U;
+    assert_int_equal(sulfur_graphics_polygon_triangulate(&desc, &indices, &index_count),
+                     SULFUR_STATUS_SUCCESS);
+    assert_int_equal(index_count, 24U);
+    assert_float_equal(triangulated_area(holed, indices, index_count), 84.0, 0.001);
+    for (uint32_t i = 0U; i < index_count; i += 3U) {
+        for (uint32_t y = 0U; y < 4U; ++y) {
+            for (uint32_t x = 0U; x < 4U; ++x) {
+                double px = 3.5 + x;
+                double py = 3.5 + y;
+                bool inside = true;
+                for (uint32_t edge = 0U; edge < 3U; ++edge) {
+                    uint32_t a = indices[i + edge];
+                    uint32_t b = indices[i + (edge + 1U) % 3U];
+                    double ax = holed[(size_t)a * 2U];
+                    double ay = holed[(size_t)a * 2U + 1U];
+                    double bx = holed[(size_t)b * 2U];
+                    double by = holed[(size_t)b * 2U + 1U];
+                    if ((bx - ax) * (py - ay) - (by - ay) * (px - ax) < 0.0) {
+                        inside = false;
+                        break;
+                    }
+                }
+                assert_false(inside);
+            }
+        }
+    }
+    free(indices);
+    const float two_holes[] = {
+        0.0f, 0.0f, 20.0f, 0.0f, 20.0f, 10.0f, 0.0f, 10.0f,
+        3.0f, 3.0f, 3.0f, 6.0f, 6.0f, 6.0f, 6.0f, 3.0f,
+        13.0f, 3.0f, 13.0f, 6.0f, 16.0f, 6.0f, 16.0f, 3.0f,
+    };
+    const uint32_t two_hole_counts[] = {4U, 4U, 4U};
+    desc.positions = two_holes;
+    desc.contour_vertex_counts = two_hole_counts;
+    desc.contour_count = 3U;
+    assert_int_equal(sulfur_graphics_polygon_triangulate(&desc, &indices, &index_count),
+                     SULFUR_STATUS_SUCCESS);
+    assert_int_equal(index_count, 42U);
+    assert_float_equal(triangulated_area(two_holes, indices, index_count), 182.0, 0.001);
+    free(indices);
+    const float reversed[] = {
+        0.0f, 10.0f, 10.0f, 10.0f, 10.0f, 0.0f, 0.0f, 0.0f,
+        7.0f, 3.0f, 7.0f, 7.0f, 3.0f, 7.0f, 3.0f, 3.0f,
+    };
+    desc.positions = reversed;
+    desc.contour_vertex_counts = holed_counts;
+    desc.contour_count = 2U;
+    assert_int_equal(sulfur_graphics_polygon_triangulate(&desc, &indices, &index_count),
+                     SULFUR_STATUS_SUCCESS);
+    assert_float_equal(triangulated_area(reversed, indices, index_count), 84.0, 0.001);
+    free(indices);
+    const float concave_hole[] = {
+        0.0f, 0.0f, 12.0f, 0.0f, 12.0f, 12.0f,
+        8.0f, 12.0f, 8.0f, 5.0f, 4.0f, 5.0f,
+        4.0f, 12.0f, 0.0f, 12.0f,
+        1.0f, 7.0f, 1.0f, 9.0f, 3.0f, 9.0f, 3.0f, 7.0f,
+    };
+    const uint32_t concave_hole_counts[] = {8U, 4U};
+    desc.positions = concave_hole;
+    desc.contour_vertex_counts = concave_hole_counts;
+    desc.contour_count = 2U;
+    assert_int_equal(sulfur_graphics_polygon_triangulate(&desc, &indices, &index_count),
+                     SULFUR_STATUS_SUCCESS);
+    assert_float_equal(triangulated_area(concave_hole, indices, index_count),
+                       112.0, 0.001);
+    free(indices);
+    const float bow_tie[] = {0.0f, 0.0f, 5.0f, 5.0f,
+                             0.0f, 5.0f, 5.0f, 0.0f};
+    desc.positions = bow_tie;
+    desc.contour_vertex_counts = one_contour;
+    desc.contour_count = 1U;
+    assert_int_equal(sulfur_graphics_polygon_triangulate(&desc, &indices, &index_count),
+                     SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_null(indices);
+    assert_int_equal(index_count, 0U);
+    const float outside_hole[] = {
+        0.0f, 0.0f, 10.0f, 0.0f, 10.0f, 10.0f, 0.0f, 10.0f,
+        12.0f, 2.0f, 12.0f, 4.0f, 14.0f, 4.0f, 14.0f, 2.0f,
+    };
+    desc.positions = outside_hole;
+    desc.contour_vertex_counts = holed_counts;
+    desc.contour_count = 2U;
+    assert_int_equal(sulfur_graphics_polygon_triangulate(&desc, &indices, &index_count),
+                     SULFUR_STATUS_INVALID_ARGUMENT);
+    const float degenerate[] = {0.0f, 0.0f, 4.0f, 0.0f,
+                                8.0f, 0.0f, 0.0f, 5.0f};
+    desc.positions = degenerate;
+    desc.contour_vertex_counts = one_contour;
+    desc.contour_count = 1U;
+    assert_int_equal(sulfur_graphics_polygon_triangulate(&desc, &indices, &index_count),
+                     SULFUR_STATUS_INVALID_ARGUMENT);
+    desc.positions = rectangle;
+    desc.texcoords = rectangle;
+    assert_int_equal(sulfur_graphics_polygon_triangulate(&desc, &indices, &index_count),
+                     SULFUR_STATUS_INVALID_ARGUMENT);
+}
+
+static void test_sprite_mesh_generation(void **state)
+{
+    (void)state;
+    uint8_t pixels[16U * 16U * 4U] = {0};
+    for (uint32_t y = 2U; y < 14U; ++y) {
+        for (uint32_t x = 2U; x < 14U; ++x) {
+            pixels[((size_t)y * 16U + x) * 4U + 3U] = 255U;
+        }
+    }
+    for (uint32_t y = 6U; y < 10U; ++y) {
+        for (uint32_t x = 6U; x < 10U; ++x) {
+            pixels[((size_t)y * 16U + x) * 4U + 3U] = 0U;
+        }
+    }
+    sulfur_graphics_sprite_settings settings = {
+        .alpha_threshold = 127U, .max_error = 0.0f,
+        .max_vertices = 1000U, .edge_padding = 0.0f,
+    };
+    struct sulfur_graphics_sprite_mesh mesh = {0};
+    uint32_t required = 0U;
+    assert_int_equal(sulfur_graphics_sprite_mesh_build(16U, 16U, pixels,
+                     &settings, &required, &mesh), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(required, 8U);
+    assert_int_equal(mesh.vertex_count, 8U);
+    assert_int_equal(mesh.index_count, 24U);
+    assert_float_equal(triangulated_area(mesh.positions, mesh.indices,
+                       mesh.index_count), 128.0, 0.001);
+    for (uint32_t i = 0U; i < mesh.vertex_count; ++i) {
+        assert_float_equal(mesh.texcoords[(size_t)i * 2U],
+                           mesh.positions[(size_t)i * 2U] / 16.0f, 0.0001f);
+    }
+    sulfur_graphics_sprite_mesh_free(&mesh);
+    pixels[((size_t)0U * 16U + 0U) * 4U + 3U] = 255U;
+    assert_int_equal(sulfur_graphics_sprite_mesh_build(16U, 16U, pixels,
+                     &settings, &required, &mesh), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(mesh.vertex_count, 12U);
+    assert_int_equal(mesh.index_count, 30U);
+    assert_float_equal(triangulated_area(mesh.positions, mesh.indices,
+                       mesh.index_count), 129.0, 0.001);
+    sulfur_graphics_sprite_mesh_free(&mesh);
+    pixels[((size_t)0U * 16U + 0U) * 4U + 3U] = 0U;
+    settings.max_vertices = 7U;
+    assert_int_equal(sulfur_graphics_sprite_mesh_build(16U, 16U, pixels,
+                     &settings, &required, &mesh), SULFUR_STATUS_INVALID_RANGE);
+    assert_int_equal(required, 8U);
+    assert_null(mesh.positions);
+    settings.max_vertices = 1000U;
+    for (uint32_t y = 2U; y < 14U; ++y) {
+        for (uint32_t x = 2U; x < 14U; ++x) {
+            pixels[((size_t)y * 16U + x) * 4U + 3U] = 0U;
+        }
+    }
+    pixels[((size_t)3U * 16U + 3U) * 4U + 3U] = 255U;
+    pixels[((size_t)12U * 16U + 12U) * 4U + 3U] = 255U;
+    assert_int_equal(sulfur_graphics_sprite_mesh_build(16U, 16U, pixels,
+                     &settings, &required, &mesh), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(mesh.vertex_count, 8U);
+    assert_int_equal(mesh.index_count, 12U);
+    sulfur_graphics_sprite_mesh_free(&mesh);
+    settings.edge_padding = 1.0f;
+    assert_int_equal(sulfur_graphics_sprite_mesh_build(16U, 16U, pixels,
+                     &settings, &required, &mesh), SULFUR_STATUS_SUCCESS);
+    assert_true(triangulated_area(mesh.positions, mesh.indices,
+                mesh.index_count) > 2.0);
+    sulfur_graphics_sprite_mesh_free(&mesh);
+    settings.edge_padding = 0.0f;
+    memset(pixels, 0, sizeof(pixels));
+    assert_int_equal(sulfur_graphics_sprite_mesh_build(16U, 16U, pixels,
+                     &settings, &required, &mesh), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(mesh.vertex_count, 0U);
+    settings.max_error = -1.0f;
+    assert_int_equal(sulfur_graphics_sprite_mesh_build(16U, 16U, pixels,
+                     &settings, &required, &mesh), SULFUR_STATUS_INVALID_ARGUMENT);
+    uint8_t rounded[64U * 64U * 4U] = {0};
+    for (uint32_t y = 0U; y < 64U; ++y) {
+        for (uint32_t x = 0U; x < 64U; ++x) {
+            int32_t dx = (int32_t)x - 31;
+            int32_t dy = (int32_t)y - 31;
+            rounded[((size_t)y * 64U + x) * 4U + 3U] =
+                dx * dx + dy * dy < 23 * 23 ? 255U : 0U;
+        }
+    }
+    settings.max_error = 5.0f;
+    assert_int_equal(sulfur_graphics_sprite_mesh_build(64U, 64U, rounded,
+                     &settings, &required, &mesh), SULFUR_STATUS_SUCCESS);
+    uint32_t low_vertices = mesh.vertex_count;
+    sulfur_graphics_sprite_mesh_free(&mesh);
+    settings.max_error = 1.5f;
+    assert_int_equal(sulfur_graphics_sprite_mesh_build(64U, 64U, rounded,
+                     &settings, &required, &mesh), SULFUR_STATUS_SUCCESS);
+    uint32_t medium_vertices = mesh.vertex_count;
+    sulfur_graphics_sprite_mesh_free(&mesh);
+    settings.max_error = 0.0f;
+    assert_int_equal(sulfur_graphics_sprite_mesh_build(64U, 64U, rounded,
+                     &settings, &required, &mesh), SULFUR_STATUS_SUCCESS);
+    assert_true(low_vertices < medium_vertices);
+    assert_true(medium_vertices < mesh.vertex_count);
+    sulfur_graphics_sprite_mesh_free(&mesh);
+    uint8_t patterns[8U * 8U * 4U] = {0};
+    for (uint32_t pattern = 0U; pattern < 20U; ++pattern) {
+        uint32_t visible = 0U;
+        for (uint32_t y = 0U; y < 8U; ++y) {
+            for (uint32_t x = 0U; x < 8U; ++x) {
+                bool filled = ((x * 11U + y * 17U + pattern * 13U +
+                                x * y * 3U) % 9U) < 4U;
+                patterns[((size_t)y * 8U + x) * 4U + 3U] = filled ? 255U : 0U;
+                visible += filled;
+            }
+        }
+        sulfur_status generated = sulfur_graphics_sprite_mesh_build(8U, 8U,
+            patterns, &settings, &required, &mesh);
+        if (generated != SULFUR_STATUS_SUCCESS) {
+            fprintf(stderr, "Pattern %u failed with status %u\n", pattern, generated);
+        }
+        assert_int_equal(generated, SULFUR_STATUS_SUCCESS);
+        assert_float_equal(triangulated_area(mesh.positions, mesh.indices,
+                           mesh.index_count), (double)visible, 0.001);
+        sulfur_graphics_sprite_mesh_free(&mesh);
+    }
+}
+
+static void test_general_text_and_fonts(void **state)
+{
+    (void)state;
+    sulfur_graphics_context context = {0};
+    sulfur_graphics_context other_context = {0};
+    sulfur_graphics_font *font = NULL;
+    const uint8_t invalid_ttf[] = {0U, 1U, 2U, 3U, 4U, 5U};
+
+    assert_int_equal(sulfur_graphics_font_create(NULL, invalid_ttf,
+        sizeof(invalid_ttf), &font), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_graphics_font_create(&context, NULL,
+        sizeof(invalid_ttf), &font), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_graphics_font_create(&context, invalid_ttf, 0U, &font),
+        SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_graphics_font_create(&context, invalid_ttf,
+        sizeof(invalid_ttf), &font), SULFUR_STATUS_UNSUPPORTED);
+    assert_null(font);
+    assert_int_equal(sulfur_graphics_font_destroy(NULL), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_graphics_get_default_font(NULL, &font),
+        SULFUR_STATUS_INVALID_ARGUMENT);
+
+    sulfur_graphics_font *default_font = NULL;
+    sulfur_status default_status = sulfur_graphics_get_default_font(&context,
+                                                                    &default_font);
+    if (default_status == SULFUR_STATUS_UNSUPPORTED) {
+        return;
+    }
+    assert_int_equal(default_status, SULFUR_STATUS_SUCCESS);
+    assert_non_null(default_font);
+    assert_int_equal(sulfur_graphics_font_destroy(default_font),
+        SULFUR_STATUS_INVALID_ARGUMENT);
+
+    assert_int_equal(sulfur_graphics_font_create(&context, default_font->data,
+        default_font->size, &font), SULFUR_STATUS_SUCCESS);
+    assert_non_null(font);
+    assert_int_equal(context.font_count, 1U);
+
+    sulfur_graphics_font_metrics metrics_small = {0};
+    sulfur_graphics_font_metrics metrics_large = {0};
+    assert_int_equal(sulfur_graphics_font_get_metrics(font, 0.0f, &metrics_small),
+        SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_graphics_font_get_metrics(font, 16.0f, &metrics_small),
+        SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_font_get_metrics(font, 32.0f, &metrics_large),
+        SULFUR_STATUS_SUCCESS);
+    assert_true(metrics_small.ascent > 0.0f);
+    assert_true(metrics_small.line_height > 0.0f);
+    assert_float_equal(metrics_large.line_height, metrics_small.line_height * 2.0f,
+        0.01);
+
+    bool supported = false;
+    assert_int_equal(sulfur_graphics_font_has_glyph(font, 'A', &supported),
+        SULFUR_STATUS_SUCCESS);
+    assert_true(supported);
+    assert_int_equal(sulfur_graphics_font_has_glyph(font, 0x1F600U, &supported),
+        SULFUR_STATUS_SUCCESS);
+    assert_false(supported);
+    assert_int_equal(sulfur_graphics_font_has_glyph(font, 0xD800U, &supported),
+        SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_graphics_font_has_glyph(font, 0x110000U, &supported),
+        SULFUR_STATUS_INVALID_ARGUMENT);
+
+    float width_empty = -1.0f;
+    float width_16 = 0.0f;
+    float width_32 = 0.0f;
+    float width_utf8 = 0.0f;
+    float width_q = 0.0f;
+    float width_invalid_utf8 = 0.0f;
+    assert_int_equal(sulfur_graphics_font_measure(font, "", 16.0f, &width_empty),
+        SULFUR_STATUS_SUCCESS);
+    assert_float_equal(width_empty, 0.0f, 0.0001);
+    assert_int_equal(sulfur_graphics_font_measure(font, "Sulfur", 16.0f, &width_16),
+        SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_font_measure(font, "Sulfur", 32.0f, &width_32),
+        SULFUR_STATUS_SUCCESS);
+    assert_true(width_16 > 0.0f);
+    assert_float_equal(width_32, width_16 * 2.0f, 0.01);
+    assert_int_equal(sulfur_graphics_font_measure(font, "Caf\xC3\xA9", 20.0f,
+        &width_utf8), SULFUR_STATUS_SUCCESS);
+    assert_true(width_utf8 > 0.0f);
+    assert_int_equal(sulfur_graphics_font_measure(font, "?", 20.0f, &width_q),
+        SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_font_measure(font, "\xFF", 20.0f,
+        &width_invalid_utf8), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(width_invalid_utf8, width_q, 0.001);
+
+    sulfur_graphics_target target = {
+        .context = &context,
+        .width = 400U,
+        .height = 300U,
+        .scale = 1U,
+        .pane_size = {400.0f, 300.0f},
+        .clip = {0.0f, 0.0f, 400.0f, 300.0f},
+        .pane_clip = {0.0f, 0.0f, 400.0f, 300.0f},
+        .mapping = sulfur_mat4f_identity(),
+        .frame_active = true,
+    };
+    const sulfur_graphics_color white = {1.0f, 1.0f, 1.0f, 1.0f};
+    assert_int_equal(sulfur_graphics_draw_font_text(&target, font, "A", 100.0f,
+        120.0f, 24.0f, 0.0f, SULFUR_GRAPHICS_TEXT_LEFT, white),
+        SULFUR_STATUS_SUCCESS);
+    assert_int_equal(target.primitive_count, 1U);
+    float left_min_x = target.primitives[0].bounds[0];
+
+    float width_a = 0.0f;
+    assert_int_equal(sulfur_graphics_font_measure(font, "A", 24.0f, &width_a),
+        SULFUR_STATUS_SUCCESS);
+
+    assert_int_equal(sulfur_graphics_draw_font_text(&target, font, "A", 100.0f,
+        120.0f, 24.0f, 0.0f, SULFUR_GRAPHICS_TEXT_CENTER, white),
+        SULFUR_STATUS_SUCCESS);
+    assert_int_equal(target.primitive_count, 2U);
+    assert_float_equal(target.primitives[1].bounds[0],
+        left_min_x - width_a * 0.5f, 0.05);
+
+    assert_int_equal(sulfur_graphics_draw_font_text(&target, font, "A", 100.0f,
+        120.0f, 24.0f, 0.0f, SULFUR_GRAPHICS_TEXT_RIGHT, white),
+        SULFUR_STATUS_SUCCESS);
+    assert_int_equal(target.primitive_count, 3U);
+    assert_float_equal(target.primitives[2].bounds[0],
+        left_min_x - width_a, 0.05);
+
+    assert_non_null(font->glyph_cache);
+    size_t cached_entries = 0U;
+    for (uint32_t i = 0U; i < font->glyph_count; ++i) {
+        if (font->glyph_cache[i] != NULL) {
+            ++cached_entries;
+        }
+    }
+    assert_int_equal(cached_entries, 1U);
+
+    assert_int_equal(sulfur_graphics_set_mapping(&target,
+        sulfur_transform_rotate_z_f32(1.5707963f)), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_draw_font_text(&target, font, "AA", 100.0f,
+        120.0f, 24.0f, 0.0f, SULFUR_GRAPHICS_TEXT_LEFT,
+        (sulfur_graphics_color){0.4f, 0.6f, 0.8f, 0.5f}), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(target.primitive_count, 5U);
+    assert_float_equal(target.primitives[3].color[3], 0.5f, 0.001);
+
+    sulfur_graphics_font *other_font = NULL;
+    assert_int_equal(sulfur_graphics_font_create(&other_context, default_font->data,
+        default_font->size, &other_font), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_draw_font_text(&target, other_font, "X",
+        10.0f, 20.0f, 16.0f, 0.0f, SULFUR_GRAPHICS_TEXT_LEFT, white),
+        SULFUR_STATUS_INVALID_ARGUMENT);
+
+    assert_int_equal(sulfur_graphics_font_destroy(other_font), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_font_destroy(font), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(context.font_count, 0U);
+    free(target.primitives);
+    free(target.edges);
+    sulfur_graphics_font_release(&context.font);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
         cmocka_unit_test(test_defaults_and_invalid_arguments),
+        cmocka_unit_test(test_native_draw_order),
         cmocka_unit_test(test_pane_geometry_and_lifecycle),
         cmocka_unit_test(test_panes_keep_window_ownership),
+        cmocka_unit_test(test_pane_render_bounds),
+        cmocka_unit_test(test_coordinate_mapping),
+        cmocka_unit_test(test_textured_draw_resources),
+        cmocka_unit_test(test_direct_pane_command_reuse),
+        cmocka_unit_test(test_pane_texture_invalidation),
+        cmocka_unit_test(test_virtual_pane_contracts_and_feedback_loops),
+        cmocka_unit_test(test_hybrid_retention_policy),
+        cmocka_unit_test(test_polygon_triangulation),
+        cmocka_unit_test(test_sprite_mesh_generation),
+        cmocka_unit_test(test_general_text_and_fonts),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);
 }

@@ -1,0 +1,17 @@
+load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
+
+cc_binary(
+    name = "dispatcher",
+    srcs = ["dispatcher.c"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    deps = ["//:sulfur_event"],
+    visibility = ["//examples:__pkg__"],
+)
+
+cc_binary(
+    name = "timers",
+    srcs = ["timers.c"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    deps = ["//:sulfur_event"],
+    visibility = ["//examples:__pkg__"],
+)

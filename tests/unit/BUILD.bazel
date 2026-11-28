@@ -1,10 +1,24 @@
 load("@rules_cc//cc:cc_test.bzl", "cc_test")
 
 cc_test(
+    name = "event_test",
+    srcs = ["event_test.c"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    deps = ["//:sulfur_event", "@cmocka//:cmocka"],
+)
+
+cc_test(
+    name = "runtime_test",
+    srcs = ["runtime_test.c"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    deps = ["//:sulfur_runtime", "@cmocka//:cmocka"],
+)
+
+cc_test(
     name = "window_test",
     srcs = ["window_test.c"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
-    deps = ["//:sulfur_window", "//:window_internal_headers", "@cmocka//:cmocka"],
+    deps = ["//:sulfur_graphics", "//:sulfur_window", "//:window_internal_headers", "@cmocka//:cmocka"],
 )
 
 cc_test(

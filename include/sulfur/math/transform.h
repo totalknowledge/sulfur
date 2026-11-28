@@ -28,6 +28,13 @@ sulfur_status sulfur_transform_rotate_axis_f64(sulfur_vec3d axis, double radians
 sulfur_status sulfur_transform_from_quat_f32(sulfur_quatf rotation, sulfur_mat4f *out);
 sulfur_status sulfur_transform_from_quat_f64(sulfur_quatd rotation, sulfur_mat4d *out);
 sulfur_mat4f sulfur_transform_compose_f32(sulfur_mat4f outer, sulfur_mat4f inner);
+sulfur_status sulfur_transform_perspective_f32(float vertical_fov_radians,
+                                               float aspect, float near_plane,
+                                               float far_plane, sulfur_mat4f *out);
+sulfur_status sulfur_transform_orthographic_f32(float left, float right,
+                                                float bottom, float top,
+                                                float near_plane, float far_plane,
+                                                sulfur_mat4f *out);
 sulfur_mat4d sulfur_transform_compose_f64(sulfur_mat4d outer, sulfur_mat4d inner);
 sulfur_status sulfur_transform_inverse_f32(sulfur_mat4f transform, sulfur_mat4f *out);
 sulfur_status sulfur_transform_inverse_f64(sulfur_mat4d transform, sulfur_mat4d *out);

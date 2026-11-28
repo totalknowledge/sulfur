@@ -1,0 +1,279 @@
+#ifndef SULFUR_GRAPHICS_INTERNAL_H
+#define SULFUR_GRAPHICS_INTERNAL_H
+
+#include <sulfur/graphics.h>
+
+#include "device/device_internal.h"
+#include "memory/memory_internal.h"
+
+struct sulfur_graphics_primitive {
+    float bounds[4];
+    float color[4];
+    float detail[4];
+    float extra[4];
+    float clip[4];
+};
+
+struct sulfur_graphics_edge {
+    float x1;
+    float y1;
+    float x2;
+    float y2;
+};
+
+struct sulfur_graphics_font {
+    sulfur_graphics_context *context;
+    unsigned char *data;
+    size_t size;
+    uint32_t cmap;
+    uint32_t glyf;
+    uint32_t loca;
+    uint32_t hmtx;
+    uint32_t glyf_length;
+    uint32_t loca_length;
+    uint16_t units_per_em;
+    uint16_t glyph_count;
+    uint16_t metric_count;
+    int16_t ascent;
+    int16_t descent;
+    int16_t line_gap;
+    bool short_loca;
+    bool owned;
+    struct sulfur_graphics_cached_glyph **glyph_cache;
+};
+
+struct sulfur_graphics_context {
+    sulfur_device_context *device_context;
+    sulfur_device *device;
+    struct sulfur_graphics_font font;
+    uint32_t font_count;
+    uint32_t target_count;
+    uint32_t geometry_count;
+    uint32_t texture_count;
+    VkDescriptorSetLayout texture_descriptor_layout;
+    float retention_preference;
+    uint64_t retained_pane_bytes;
+};
+
+struct sulfur_graphics_geometry {
+    sulfur_graphics_context *context;
+    sulfur_buffer *vertices;
+    sulfur_buffer *indices;
+    uint32_t vertex_count;
+    uint32_t index_count;
+    sulfur_graphics_topology topology;
+    uint32_t frame_references;
+    bool has_texcoords;
+};
+
+struct sulfur_graphics_sprite_mesh {
+    float *positions;
+    float *texcoords;
+    uint32_t *indices;
+    uint32_t vertex_count;
+    uint32_t index_count;
+};
+
+struct sulfur_graphics_sprite_geometry {
+    sulfur_graphics_context *context;
+    sulfur_graphics_geometry *geometry;
+    struct sulfur_graphics_sprite_mesh mesh;
+    uint8_t *rgba;
+    uint32_t width;
+    uint32_t height;
+    sulfur_graphics_sprite_settings settings;
+};
+
+struct sulfur_graphics_texture {
+    sulfur_graphics_context *context;
+    sulfur_graphics_target *owner_target;
+    VkImage image;
+    VkDeviceMemory memory;
+    VkImageView view;
+    VkSampler samplers[2];
+    VkDescriptorPool descriptor_pool;
+    VkDescriptorSet descriptor_sets[2];
+    VkCommandPool upload_pool;
+    VkCommandBuffer upload_command;
+    VkFence upload_fence;
+    uint32_t width;
+    uint32_t height;
+    uint32_t frame_references;
+    bool initialized;
+    struct sulfur_graphics_texture_watcher *watchers;
+    VkDeviceSize allocated_size;
+};
+
+struct sulfur_graphics_texture_watcher {
+    sulfur_graphics_texture *texture;
+    void *owner;
+    void (*invalidate)(void *owner);
+    struct sulfur_graphics_texture_watcher *texture_next;
+    struct sulfur_graphics_texture_watcher *owner_next;
+};
+
+struct sulfur_graphics_pane_cache {
+    struct sulfur_graphics_primitive *primitives;
+    struct sulfur_graphics_edge *edges;
+    struct sulfur_graphics_draw *draws;
+    size_t primitive_count;
+    size_t edge_count;
+    size_t draw_count;
+    int32_t x;
+    int32_t y;
+    uint32_t frame_width;
+    uint32_t frame_height;
+    uint32_t pane_width;
+    uint32_t pane_height;
+    uint32_t scale;
+};
+
+struct sulfur_graphics_draw {
+    sulfur_graphics_geometry *geometry;
+    sulfur_graphics_record_fn native_record;
+    void *native_user;
+    sulfur_graphics_texture *texture;
+    sulfur_graphics_image_region region;
+    sulfur_graphics_filter filter;
+    sulfur_graphics_color color;
+    uint32_t primitive_end;
+    float clip[4];
+    sulfur_mat4f transform;
+    uint32_t pipeline_state;
+};
+
+struct sulfur_graphics_pane_segment {
+    int32_t x;
+    int32_t y;
+    uint32_t width;
+    uint32_t height;
+    size_t primitive_start;
+    size_t primitive_end;
+    size_t edge_start;
+    size_t edge_end;
+    size_t draw_start;
+    size_t draw_end;
+    size_t pane_index;
+    size_t sequence;
+    int32_t stacking_order;
+    bool visible;
+    VkRect2D scissor;
+};
+
+struct sulfur_graphics_text_cache {
+    char *text;
+    float x;
+    float baseline;
+    float size;
+    float max_width;
+    float clip[4];
+    float pane_origin[2];
+    uint32_t scale;
+    sulfur_mat4f mapping;
+    struct sulfur_graphics_primitive *primitives;
+    size_t primitive_count;
+    struct sulfur_graphics_edge *edges;
+    size_t edge_count;
+};
+
+struct sulfur_graphics_retired_swapchain {
+    VkSwapchainKHR swapchain;
+    VkSemaphore *rendered;
+    uint32_t image_count;
+    struct sulfur_graphics_retired_swapchain *next;
+};
+
+struct sulfur_graphics_target {
+    sulfur_graphics_context *context;
+    VkSurfaceKHR surface;
+    VkSwapchainKHR swapchain;
+    VkFormat format;
+    VkExtent2D extent;
+    VkImage *images;
+    VkImageView *views;
+    VkFramebuffer *framebuffers;
+    uint32_t image_count;
+    VkRenderPass render_pass;
+    VkPipelineLayout pipeline_layout;
+    VkPipeline pipeline;
+    VkPipeline geometry_pipelines[5][32];
+    VkPipelineLayout geometry_pipeline_layout;
+    VkPipeline texture_pipelines[5][32];
+    VkImage depth_image;
+    VkDeviceMemory depth_memory;
+    VkImageView depth_view;
+    VkFormat depth_format;
+    VkPipelineLayout texture_pipeline_layout;
+    VkDescriptorSetLayout descriptor_layout;
+    VkDescriptorPool descriptor_pool;
+    VkDescriptorSet descriptor_set;
+    VkCommandPool command_pool;
+    VkCommandBuffer command_buffer;
+    VkSemaphore acquired;
+    VkSemaphore *rendered;
+    bool *presented;
+    VkFence fence;
+    VkFence acquire_fence;
+    sulfur_buffer *primitives_buffer;
+    sulfur_buffer *edges_buffer;
+    struct sulfur_graphics_primitive *primitives;
+    size_t primitive_count;
+    size_t primitive_capacity;
+    struct sulfur_graphics_edge *edges;
+    size_t edge_count;
+    size_t edge_capacity;
+    struct sulfur_graphics_draw *draws;
+    size_t draw_count;
+    size_t draw_capacity;
+    struct sulfur_graphics_pane_segment *pane_segments;
+    size_t pane_segment_count;
+    size_t pane_segment_capacity;
+    const void *active_pane;
+    float pane_origin[2];
+    float pane_size[2];
+    float pane_clip[4];
+    sulfur_mat4f mapping;
+    uint32_t width;
+    uint32_t height;
+    uint32_t scale;
+    float clip[4];
+    struct sulfur_graphics_text_cache text_cache;
+    struct sulfur_graphics_retired_swapchain *retired;
+    sulfur_status failure_status;
+    bool frame_active;
+    bool suspended;
+    bool registered;
+    bool offscreen;
+    sulfur_graphics_texture *offscreen_texture;
+};
+
+sulfur_status sulfur_graphics_add_primitive(sulfur_graphics_target *target,
+                                            struct sulfur_graphics_primitive primitive);
+sulfur_status sulfur_graphics_polygon_triangulate(
+    const sulfur_graphics_polygon_desc *desc, uint32_t **indices,
+    uint32_t *index_count);
+sulfur_status sulfur_graphics_sprite_mesh_build(
+    uint32_t width, uint32_t height, const uint8_t *rgba,
+    const sulfur_graphics_sprite_settings *settings,
+    uint32_t *required_vertices, struct sulfur_graphics_sprite_mesh *mesh);
+void sulfur_graphics_sprite_mesh_free(struct sulfur_graphics_sprite_mesh *mesh);
+void sulfur_graphics_font_release(sulfur_graphics_font *font);
+sulfur_status sulfur_graphics_add_edge(sulfur_graphics_target *target,
+                                       struct sulfur_graphics_edge edge);
+sulfur_status sulfur_graphics_pane_begin(sulfur_graphics_target *target,
+                                         const void *pane, int32_t x, int32_t y,
+                                         uint32_t width, uint32_t height,
+                                         int32_t stacking_order, size_t pane_index,
+                                         bool visible);
+sulfur_status sulfur_graphics_pane_end(sulfur_graphics_target *target,
+                                       const void *pane);
+sulfur_status sulfur_graphics_pane_cache_capture(sulfur_graphics_target *target,
+    struct sulfur_graphics_pane_cache **cache);
+sulfur_status sulfur_graphics_pane_cache_replay(sulfur_graphics_target *target,
+    const struct sulfur_graphics_pane_cache *cache);
+void sulfur_graphics_pane_cache_destroy(struct sulfur_graphics_pane_cache *cache);
+sulfur_status sulfur_graphics_watch_draw_textures(sulfur_graphics_target *target,
+    size_t draw_start, struct sulfur_graphics_texture_watcher **watchers,
+    void *owner, void (*invalidate)(void *owner));
+void sulfur_graphics_unwatch_textures(struct sulfur_graphics_texture_watcher **watchers);
+#endif

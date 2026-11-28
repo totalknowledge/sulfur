@@ -181,6 +181,60 @@ sulfur_status sulfur_transform_from_quat_f64(sulfur_quatd rotation, sulfur_mat4d
     return sulfur_quatd_to_mat4(rotation, out);
 }
 
+sulfur_status sulfur_transform_perspective_f32(float vertical_fov_radians,
+                                               float aspect, float near_plane,
+                                               float far_plane, sulfur_mat4f *out)
+{
+    if (out == NULL || !isfinite(vertical_fov_radians) ||
+        !isfinite(aspect) || !isfinite(near_plane) || !isfinite(far_plane) ||
+        vertical_fov_radians <= 0.0f || vertical_fov_radians >= 3.14159265f ||
+        aspect <= 0.0f || near_plane <= 0.0f || far_plane <= near_plane) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    float focal = 1.0f / tanf(vertical_fov_radians * 0.5f);
+    sulfur_mat4f projection = {{
+        focal / aspect, 0.0f, 0.0f, 0.0f,
+        0.0f, -focal, 0.0f, 0.0f,
+        0.0f, 0.0f, far_plane / (near_plane - far_plane),
+        far_plane * near_plane / (near_plane - far_plane),
+        0.0f, 0.0f, -1.0f, 0.0f,
+    }};
+    for (size_t i = 0U; i < 16U; ++i) {
+        if (!isfinite(projection.m[i])) {
+            return SULFUR_STATUS_INVALID_RANGE;
+        }
+    }
+    *out = projection;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_transform_orthographic_f32(float left, float right,
+                                                float bottom, float top,
+                                                float near_plane, float far_plane,
+                                                sulfur_mat4f *out)
+{
+    if (out == NULL || !isfinite(left) || !isfinite(right) ||
+        !isfinite(bottom) || !isfinite(top) || !isfinite(near_plane) ||
+        !isfinite(far_plane) || left == right || bottom == top ||
+        near_plane <= 0.0f || far_plane <= near_plane) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    sulfur_mat4f projection = {{
+        2.0f / (right - left), 0.0f, 0.0f, -(right + left) / (right - left),
+        0.0f, -2.0f / (top - bottom), 0.0f, (top + bottom) / (top - bottom),
+        0.0f, 0.0f, 1.0f / (near_plane - far_plane),
+        near_plane / (near_plane - far_plane),
+        0.0f, 0.0f, 0.0f, 1.0f,
+    }};
+    for (size_t i = 0U; i < 16U; ++i) {
+        if (!isfinite(projection.m[i])) {
+            return SULFUR_STATUS_INVALID_RANGE;
+        }
+    }
+    *out = projection;
+    return SULFUR_STATUS_SUCCESS;
+}
+
 sulfur_mat4f sulfur_transform_compose_f32(sulfur_mat4f outer, sulfur_mat4f inner)
 {
     return sulfur_mat4f_mul(outer, inner);

@@ -17,6 +17,7 @@ _EXAMPLES = [
         copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
         linkopts = ["-lm"],
         deps = ["//:sulfur"],
+        visibility = ["//examples:__pkg__"],
     )
     for name in _EXAMPLES
 ]

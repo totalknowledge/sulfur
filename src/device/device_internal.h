@@ -61,6 +61,9 @@ struct sulfur_device {
 };
 
 sulfur_status sulfur_vk_status(VkResult result);
+sulfur_status sulfur_device_init_graphics(sulfur_device_context **context);
+sulfur_status sulfur_device_open_graphics(sulfur_device_context *context, size_t index,
+                                          VkSurfaceKHR surface, sulfur_device **device);
 
 sulfur_device_type sulfur_device_type_from_vulkan(VkPhysicalDeviceType type);
 uint32_t sulfur_device_decode_vulkan_version(uint32_t encoded_version);

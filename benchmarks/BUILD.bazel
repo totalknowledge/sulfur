@@ -2,6 +2,13 @@ load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("@rules_cc//cc:cc_test.bzl", "cc_test")
 
+cc_binary(
+    name = "event_benchmark",
+    srcs = ["event_bench.c"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    deps = ["//:sulfur_runtime"],
+)
+
 _BENCH_SHADERS = [
     ("gemm", "matrix/gemm"),
     ("nbody", "gravity/nbody"),

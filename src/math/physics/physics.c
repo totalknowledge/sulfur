@@ -926,3 +926,305 @@ sulfur_status sulfur_nbody_step_f64(sulfur_math_context *context, uint64_t count
     return nbody_run_internal(context, true, count, positions, velocities, masses,
                               g, softening, dt, steps, false);
 }
+
+static void circles_solve_f32(sulfur_vec2f *positions, sulfur_vec2f *velocities,
+                              const float *radii, const float *inverse_masses,
+                              uint32_t count, const sulfur_circle_step_config_f32 *config)
+{
+    for (uint32_t iteration = 0U; iteration < config->solver_iterations; ++iteration) {
+        for (uint32_t i = 0U; i < count; ++i) {
+            for (uint32_t j = i + 1U; j < count; ++j) {
+                float inverse_mass_sum = inverse_masses[i] + inverse_masses[j];
+                if (inverse_mass_sum == 0.0f) {
+                    continue;
+                }
+                sulfur_vec2f displacement = sulfur_vec2f_sub(positions[j], positions[i]);
+                float distance = sulfur_vec2f_length(displacement);
+                float minimum_distance = radii[i] + radii[j];
+                if (distance > minimum_distance) {
+                    continue;
+                }
+                float nx = distance > 0.0f ? displacement.x / distance : 1.0f;
+                float ny = distance > 0.0f ? displacement.y / distance : 0.0f;
+                float penetration = minimum_distance - distance;
+                float correction = penetration / inverse_mass_sum;
+                positions[i].x -= nx * correction * inverse_masses[i];
+                positions[i].y -= ny * correction * inverse_masses[i];
+                positions[j].x += nx * correction * inverse_masses[j];
+                positions[j].y += ny * correction * inverse_masses[j];
+                float normal_speed = sulfur_vec2f_dot(
+                    sulfur_vec2f_sub(velocities[j], velocities[i]),
+                    (sulfur_vec2f){nx, ny});
+                if (normal_speed < 0.0f) {
+                    float restitution = -normal_speed < config->restitution_velocity_threshold
+                        ? 0.0f : config->restitution;
+                    float impulse = -(1.0f + restitution) * normal_speed / inverse_mass_sum;
+                    velocities[i].x -= nx * impulse * inverse_masses[i];
+                    velocities[i].y -= ny * impulse * inverse_masses[i];
+                    velocities[j].x += nx * impulse * inverse_masses[j];
+                    velocities[j].y += ny * impulse * inverse_masses[j];
+                }
+            }
+        }
+        for (uint32_t i = 0U; i < count; ++i) {
+            if (inverse_masses[i] == 0.0f) {
+                continue;
+            }
+            float left = config->min.x + radii[i];
+            float right = config->max.x - radii[i];
+            float top = config->min.y + radii[i];
+            float bottom = config->max.y - radii[i];
+            if (positions[i].x <= left) {
+                positions[i].x = left;
+                if (velocities[i].x < 0.0f) {
+                    velocities[i].x = -velocities[i].x < config->restitution_velocity_threshold
+                        ? 0.0f : -velocities[i].x * config->restitution;
+                }
+            } else if (positions[i].x >= right) {
+                positions[i].x = right;
+                if (velocities[i].x > 0.0f) {
+                    velocities[i].x = velocities[i].x < config->restitution_velocity_threshold
+                        ? 0.0f : -velocities[i].x * config->restitution;
+                }
+            }
+            if (positions[i].y <= top) {
+                positions[i].y = top;
+                if (velocities[i].y < 0.0f) {
+                    velocities[i].y = -velocities[i].y < config->restitution_velocity_threshold
+                        ? 0.0f : -velocities[i].y * config->restitution;
+                }
+            } else if (positions[i].y >= bottom) {
+                positions[i].y = bottom;
+                if (velocities[i].y > 0.0f) {
+                    velocities[i].y = velocities[i].y < config->restitution_velocity_threshold
+                        ? 0.0f : -velocities[i].y * config->restitution;
+                }
+            }
+        }
+    }
+}
+
+sulfur_status sulfur_circles_step_f32(sulfur_vec2f *positions,
+                                      sulfur_vec2f *velocities,
+                                      const float *radii,
+                                      const float *inverse_masses,
+                                      uint32_t count,
+                                      const sulfur_circle_step_config_f32 *config)
+{
+    if (positions == NULL || velocities == NULL || radii == NULL ||
+        inverse_masses == NULL || config == NULL || count == 0U ||
+        config->substeps == 0U || config->solver_iterations == 0U ||
+        !isfinite(config->min.x) || !isfinite(config->min.y) ||
+        !isfinite(config->max.x) || !isfinite(config->max.y) ||
+        !isfinite(config->acceleration.x) || !isfinite(config->acceleration.y) ||
+        !isfinite(config->dt) || config->dt <= 0.0f ||
+        !isfinite(config->restitution) || config->restitution < 0.0f ||
+        config->restitution > 1.0f ||
+        !isfinite(config->restitution_velocity_threshold) ||
+        config->restitution_velocity_threshold < 0.0f ||
+        config->min.x >= config->max.x || config->min.y >= config->max.y) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (!isfinite(config->max.x - config->min.x) ||
+        !isfinite(config->max.y - config->min.y)) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    for (uint32_t i = 0U; i < count; ++i) {
+        if (!isfinite(positions[i].x) || !isfinite(positions[i].y) ||
+            !isfinite(velocities[i].x) || !isfinite(velocities[i].y) ||
+            !isfinite(radii[i]) || radii[i] <= 0.0f ||
+            !isfinite(inverse_masses[i]) || inverse_masses[i] < 0.0f ||
+            radii[i] > (config->max.x - config->min.x) * 0.5f ||
+            radii[i] > (config->max.y - config->min.y) * 0.5f) {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+    }
+    float step = config->dt / config->substeps;
+    float half_step_squared = 0.5f * step * step;
+    if (!isfinite(step) || !isfinite(half_step_squared) || step == 0.0f) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    for (uint32_t substep = 0U; substep < config->substeps; ++substep) {
+        for (uint32_t i = 0U; i < count; ++i) {
+            if (inverse_masses[i] != 0.0f &&
+                (!isfinite(velocities[i].x * step +
+                           config->acceleration.x * half_step_squared) ||
+                 !isfinite(velocities[i].y * step +
+                           config->acceleration.y * half_step_squared) ||
+                 !isfinite(velocities[i].x + config->acceleration.x * step) ||
+                 !isfinite(velocities[i].y + config->acceleration.y * step))) {
+                return SULFUR_STATUS_INVALID_RANGE;
+            }
+        }
+        for (uint32_t i = 0U; i < count; ++i) {
+            if (inverse_masses[i] == 0.0f) {
+                continue;
+            }
+            positions[i].x += velocities[i].x * step +
+                              config->acceleration.x * half_step_squared;
+            positions[i].y += velocities[i].y * step +
+                              config->acceleration.y * half_step_squared;
+            velocities[i].x += config->acceleration.x * step;
+            velocities[i].y += config->acceleration.y * step;
+        }
+        circles_solve_f32(positions, velocities, radii, inverse_masses, count, config);
+        for (uint32_t i = 0U; i < count; ++i) {
+            if (!isfinite(positions[i].x) || !isfinite(positions[i].y) ||
+                !isfinite(velocities[i].x) || !isfinite(velocities[i].y)) {
+                return SULFUR_STATUS_INVALID_RANGE;
+            }
+        }
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static void circles_solve_f64(sulfur_vec2d *positions, sulfur_vec2d *velocities,
+                              const double *radii, const double *inverse_masses,
+                              uint32_t count, const sulfur_circle_step_config_f64 *config)
+{
+    for (uint32_t iteration = 0U; iteration < config->solver_iterations; ++iteration) {
+        for (uint32_t i = 0U; i < count; ++i) {
+            for (uint32_t j = i + 1U; j < count; ++j) {
+                double inverse_mass_sum = inverse_masses[i] + inverse_masses[j];
+                if (inverse_mass_sum == 0.0) {
+                    continue;
+                }
+                sulfur_vec2d displacement = sulfur_vec2d_sub(positions[j], positions[i]);
+                double distance = sulfur_vec2d_length(displacement);
+                double minimum_distance = radii[i] + radii[j];
+                if (distance > minimum_distance) {
+                    continue;
+                }
+                double nx = distance > 0.0 ? displacement.x / distance : 1.0;
+                double ny = distance > 0.0 ? displacement.y / distance : 0.0;
+                double penetration = minimum_distance - distance;
+                double correction = penetration / inverse_mass_sum;
+                positions[i].x -= nx * correction * inverse_masses[i];
+                positions[i].y -= ny * correction * inverse_masses[i];
+                positions[j].x += nx * correction * inverse_masses[j];
+                positions[j].y += ny * correction * inverse_masses[j];
+                double normal_speed = sulfur_vec2d_dot(
+                    sulfur_vec2d_sub(velocities[j], velocities[i]),
+                    (sulfur_vec2d){nx, ny});
+                if (normal_speed < 0.0) {
+                    double restitution = -normal_speed < config->restitution_velocity_threshold
+                        ? 0.0 : config->restitution;
+                    double impulse = -(1.0 + restitution) * normal_speed / inverse_mass_sum;
+                    velocities[i].x -= nx * impulse * inverse_masses[i];
+                    velocities[i].y -= ny * impulse * inverse_masses[i];
+                    velocities[j].x += nx * impulse * inverse_masses[j];
+                    velocities[j].y += ny * impulse * inverse_masses[j];
+                }
+            }
+        }
+        for (uint32_t i = 0U; i < count; ++i) {
+            if (inverse_masses[i] == 0.0) {
+                continue;
+            }
+            double left = config->min.x + radii[i];
+            double right = config->max.x - radii[i];
+            double top = config->min.y + radii[i];
+            double bottom = config->max.y - radii[i];
+            if (positions[i].x <= left) {
+                positions[i].x = left;
+                if (velocities[i].x < 0.0) {
+                    velocities[i].x = -velocities[i].x < config->restitution_velocity_threshold
+                        ? 0.0 : -velocities[i].x * config->restitution;
+                }
+            } else if (positions[i].x >= right) {
+                positions[i].x = right;
+                if (velocities[i].x > 0.0) {
+                    velocities[i].x = velocities[i].x < config->restitution_velocity_threshold
+                        ? 0.0 : -velocities[i].x * config->restitution;
+                }
+            }
+            if (positions[i].y <= top) {
+                positions[i].y = top;
+                if (velocities[i].y < 0.0) {
+                    velocities[i].y = -velocities[i].y < config->restitution_velocity_threshold
+                        ? 0.0 : -velocities[i].y * config->restitution;
+                }
+            } else if (positions[i].y >= bottom) {
+                positions[i].y = bottom;
+                if (velocities[i].y > 0.0) {
+                    velocities[i].y = velocities[i].y < config->restitution_velocity_threshold
+                        ? 0.0 : -velocities[i].y * config->restitution;
+                }
+            }
+        }
+    }
+}
+
+sulfur_status sulfur_circles_step_f64(sulfur_vec2d *positions,
+                                      sulfur_vec2d *velocities,
+                                      const double *radii,
+                                      const double *inverse_masses,
+                                      uint32_t count,
+                                      const sulfur_circle_step_config_f64 *config)
+{
+    if (positions == NULL || velocities == NULL || radii == NULL ||
+        inverse_masses == NULL || config == NULL || count == 0U ||
+        config->substeps == 0U || config->solver_iterations == 0U ||
+        !isfinite(config->min.x) || !isfinite(config->min.y) ||
+        !isfinite(config->max.x) || !isfinite(config->max.y) ||
+        !isfinite(config->acceleration.x) || !isfinite(config->acceleration.y) ||
+        !isfinite(config->dt) || config->dt <= 0.0 ||
+        !isfinite(config->restitution) || config->restitution < 0.0 ||
+        config->restitution > 1.0 ||
+        !isfinite(config->restitution_velocity_threshold) ||
+        config->restitution_velocity_threshold < 0.0 ||
+        config->min.x >= config->max.x || config->min.y >= config->max.y) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (!isfinite(config->max.x - config->min.x) ||
+        !isfinite(config->max.y - config->min.y)) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    for (uint32_t i = 0U; i < count; ++i) {
+        if (!isfinite(positions[i].x) || !isfinite(positions[i].y) ||
+            !isfinite(velocities[i].x) || !isfinite(velocities[i].y) ||
+            !isfinite(radii[i]) || radii[i] <= 0.0 ||
+            !isfinite(inverse_masses[i]) || inverse_masses[i] < 0.0 ||
+            radii[i] > (config->max.x - config->min.x) * 0.5 ||
+            radii[i] > (config->max.y - config->min.y) * 0.5) {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+    }
+    double step = config->dt / config->substeps;
+    double half_step_squared = 0.5 * step * step;
+    if (!isfinite(step) || !isfinite(half_step_squared) || step == 0.0) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    for (uint32_t substep = 0U; substep < config->substeps; ++substep) {
+        for (uint32_t i = 0U; i < count; ++i) {
+            if (inverse_masses[i] != 0.0 &&
+                (!isfinite(velocities[i].x * step +
+                           config->acceleration.x * half_step_squared) ||
+                 !isfinite(velocities[i].y * step +
+                           config->acceleration.y * half_step_squared) ||
+                 !isfinite(velocities[i].x + config->acceleration.x * step) ||
+                 !isfinite(velocities[i].y + config->acceleration.y * step))) {
+                return SULFUR_STATUS_INVALID_RANGE;
+            }
+        }
+        for (uint32_t i = 0U; i < count; ++i) {
+            if (inverse_masses[i] == 0.0) {
+                continue;
+            }
+            positions[i].x += velocities[i].x * step +
+                              config->acceleration.x * half_step_squared;
+            positions[i].y += velocities[i].y * step +
+                              config->acceleration.y * half_step_squared;
+            velocities[i].x += config->acceleration.x * step;
+            velocities[i].y += config->acceleration.y * step;
+        }
+        circles_solve_f64(positions, velocities, radii, inverse_masses, count, config);
+        for (uint32_t i = 0U; i < count; ++i) {
+            if (!isfinite(positions[i].x) || !isfinite(positions[i].y) ||
+                !isfinite(velocities[i].x) || !isfinite(velocities[i].y)) {
+                return SULFUR_STATUS_INVALID_RANGE;
+            }
+        }
+    }
+    return SULFUR_STATUS_SUCCESS;
+}

@@ -5,4 +5,5 @@ cc_binary(
     srcs = ["buffer.c"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     deps = ["//:sulfur"],
+    visibility = ["//examples:__pkg__"],
 )

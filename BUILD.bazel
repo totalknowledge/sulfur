@@ -1,5 +1,30 @@
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 
+cc_library(
+    name = "sulfur_event",
+    srcs = ["src/event/event.c", "src/event/loop_linux.c"],
+    hdrs = ["include/sulfur/event.h", "include/sulfur/device.h", "src/event/event_internal.h"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    includes = ["include", "src"],
+    linkopts = ["-lpthread"],
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "sulfur_runtime",
+    srcs = ["src/runtime/runtime.c"],
+    hdrs = ["include/sulfur/runtime.h"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    includes = ["include"],
+    deps = [":sulfur_event"],
+    visibility = ["//visibility:public"],
+)
+
+filegroup(
+    name = "all_examples",
+    srcs = ["//examples:all_examples"],
+)
+
 _MATH_SHADERS = [
     ("array_unary", "src/math/arithmetic/array_unary"),
     ("array_binary", "src/math/arithmetic/array_binary"),
@@ -325,6 +350,63 @@ genrule(
     cmd = "wayland-scanner private-code $(location @wayland_protocols//:stable/tablet/tablet-v2.xml) $@",
 )
 
+[
+    [
+        genrule(
+            name = "graphics_%s_spv" % stage,
+            srcs = ["src/graphics/draw.%s" % stage],
+            outs = ["src/graphics/draw.%s.spv" % stage],
+            tools = ["@vulkan_sdk_tools//:bin/glslc", "@vulkan_sdk_tools//:bin/spirv-val"],
+            cmd = "$(location @vulkan_sdk_tools//:bin/glslc) --target-env=vulkan1.0 $(location src/graphics/draw.%s) -o $@ && $(location @vulkan_sdk_tools//:bin/spirv-val) --target-env vulkan1.0 $@" % stage,
+        ),
+        genrule(
+            name = "graphics_%s_embed" % stage,
+            srcs = [":graphics_%s_spv" % stage],
+            outs = ["src/graphics/draw_%s_spirv.h" % stage],
+            cmd = "xxd -i -n sulfur_graphics_%s_spirv $(location :graphics_%s_spv) | sed -e 's/^unsigned char/alignas(4) static const unsigned char/' -e '/^unsigned int /d' > $@" % (stage, stage),
+        ),
+    ]
+    for stage in ["vert", "frag"]
+]
+
+[
+    [
+        genrule(
+            name = "graphics_geometry_%s_spv" % stage,
+            srcs = ["src/graphics/draw.%s" % stage],
+            outs = ["src/graphics/geometry.%s.spv" % stage],
+            tools = ["@vulkan_sdk_tools//:bin/glslc", "@vulkan_sdk_tools//:bin/spirv-val"],
+            cmd = "$(location @vulkan_sdk_tools//:bin/glslc) --target-env=vulkan1.0 -DSULFUR_GEOMETRY $(location src/graphics/draw.%s) -o $@ && $(location @vulkan_sdk_tools//:bin/spirv-val) --target-env vulkan1.0 $@" % stage,
+        ),
+        genrule(
+            name = "graphics_geometry_%s_embed" % stage,
+            srcs = [":graphics_geometry_%s_spv" % stage],
+            outs = ["src/graphics/geometry_%s_spirv.h" % stage],
+            cmd = "xxd -i -n sulfur_graphics_geometry_%s_spirv $(location :graphics_geometry_%s_spv) | sed -e 's/^unsigned char/alignas(4) static const unsigned char/' -e '/^unsigned int /d' > $@" % (stage, stage),
+        ),
+    ]
+    for stage in ["vert", "frag"]
+]
+
+[
+    [
+        genrule(
+            name = "graphics_texture_%s_spv" % stage,
+            srcs = ["src/graphics/draw.%s" % stage],
+            outs = ["src/graphics/texture.%s.spv" % stage],
+            tools = ["@vulkan_sdk_tools//:bin/glslc", "@vulkan_sdk_tools//:bin/spirv-val"],
+            cmd = "$(location @vulkan_sdk_tools//:bin/glslc) --target-env=vulkan1.0 -DSULFUR_GEOMETRY -DSULFUR_TEXTURE $(location src/graphics/draw.%s) -o $@ && $(location @vulkan_sdk_tools//:bin/spirv-val) --target-env vulkan1.0 $@" % stage,
+        ),
+        genrule(
+            name = "graphics_texture_%s_embed" % stage,
+            srcs = [":graphics_texture_%s_spv" % stage],
+            outs = ["src/graphics/texture_%s_spirv.h" % stage],
+            cmd = "xxd -i -n sulfur_graphics_texture_%s_spirv $(location :graphics_texture_%s_spv) | sed -e 's/^unsigned char/alignas(4) static const unsigned char/' -e '/^unsigned int /d' > $@" % (stage, stage),
+        ),
+    ]
+    for stage in ["vert", "frag"]
+]
+
 cc_library(
     name = "sulfur",
     srcs = [
@@ -435,6 +517,26 @@ cc_library(
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     includes = ["include", "src"],
     linkopts = ["-lwayland-client"],
+    deps = [":sulfur", ":sulfur_event", ":sulfur_graphics"],
+    linkstatic = True,
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "sulfur_graphics",
+    srcs = ["src/graphics/graphics.c", "src/graphics/text.c"],
+    hdrs = [
+        "include/sulfur/graphics.h",
+        "src/graphics/graphics_internal.h",
+        ":graphics_vert_embed",
+        ":graphics_frag_embed",
+        ":graphics_geometry_vert_embed",
+        ":graphics_geometry_frag_embed",
+        ":graphics_texture_vert_embed",
+        ":graphics_texture_frag_embed",
+    ],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    includes = ["include", "src"],
     deps = [":sulfur"],
     linkstatic = True,
     visibility = ["//visibility:public"],

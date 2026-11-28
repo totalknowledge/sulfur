@@ -1,0 +1,123 @@
+#ifndef SULFUR_EVENT_H
+#define SULFUR_EVENT_H
+
+#include <sulfur/device.h>
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct sulfur_event_context sulfur_event_context;
+typedef struct sulfur_event_loop sulfur_event_loop;
+typedef uint64_t sulfur_event_subscription;
+typedef uint64_t sulfur_event_source;
+typedef uint64_t sulfur_event_timer;
+
+typedef enum sulfur_event_flow {
+    SULFUR_EVENT_CONTINUE,
+    SULFUR_EVENT_STOP,
+} sulfur_event_flow;
+
+typedef sulfur_status (*sulfur_event_copy_fn)(void *destination,
+                                              const void *source, void *user);
+typedef void (*sulfur_event_destroy_fn)(void *payload, void *user);
+
+typedef struct sulfur_event_type {
+    size_t size;
+    sulfur_event_copy_fn copy;
+    sulfur_event_destroy_fn destroy;
+    void *user;
+} sulfur_event_type;
+
+typedef sulfur_event_flow (*sulfur_event_handler_fn)(const void *payload,
+                                                      void *user);
+
+typedef struct sulfur_event_config {
+    size_t queue_capacity;
+    size_t dispatch_limit;
+} sulfur_event_config;
+
+sulfur_status sulfur_event_context_create(const sulfur_event_config *config,
+                                           sulfur_event_context **context);
+void sulfur_event_context_destroy(sulfur_event_context *context);
+sulfur_status sulfur_event_on(sulfur_event_context *context,
+                              const sulfur_event_type *type, int priority,
+                              sulfur_event_handler_fn handler, void *user,
+                              sulfur_event_subscription *subscription);
+sulfur_status sulfur_event_once(sulfur_event_context *context,
+                                const sulfur_event_type *type, int priority,
+                                sulfur_event_handler_fn handler, void *user,
+                                sulfur_event_subscription *subscription);
+sulfur_status sulfur_event_off(sulfur_event_context *context,
+                               sulfur_event_subscription subscription);
+sulfur_status sulfur_event_emit(sulfur_event_context *context,
+                                const sulfur_event_type *type,
+                                const void *payload);
+sulfur_status sulfur_event_enqueue(sulfur_event_context *context,
+                                   const sulfur_event_type *type,
+                                   const void *payload);
+sulfur_status sulfur_event_dispatch(sulfur_event_context *context,
+                                    size_t limit, size_t *dispatched);
+sulfur_status sulfur_event_pending(sulfur_event_context *context,
+                                   size_t *pending, size_t *capacity);
+
+typedef uint64_t (*sulfur_event_clock_fn)(void *user);
+typedef sulfur_status (*sulfur_event_source_prepare_fn)(void *user,
+                                                        uint32_t *interest);
+typedef sulfur_status (*sulfur_event_source_ready_fn)(void *user,
+                                                      uint32_t readiness);
+typedef void (*sulfur_event_source_cancel_fn)(void *user);
+typedef void (*sulfur_event_timer_fn)(void *user);
+
+enum {
+    SULFUR_EVENT_READABLE = 1U,
+    SULFUR_EVENT_WRITABLE = 2U,
+    SULFUR_EVENT_ERROR = 4U,
+};
+
+typedef struct sulfur_event_loop_config {
+    sulfur_event_clock_fn clock;
+    void *clock_user;
+} sulfur_event_loop_config;
+
+sulfur_status sulfur_event_loop_create(sulfur_event_context *context,
+                                        const sulfur_event_loop_config *config,
+                                        sulfur_event_loop **loop);
+void sulfur_event_loop_destroy(sulfur_event_loop *loop);
+sulfur_status sulfur_event_loop_get_events(sulfur_event_loop *loop,
+                                            sulfur_event_context **events);
+sulfur_status sulfur_event_loop_add_source(sulfur_event_loop *loop, int fd,
+    uint32_t interest, sulfur_event_source_prepare_fn prepare,
+    sulfur_event_source_ready_fn ready, sulfur_event_source_cancel_fn cancel,
+    void *user, sulfur_event_source *source);
+sulfur_status sulfur_event_loop_update_source(sulfur_event_loop *loop,
+    sulfur_event_source source, uint32_t interest);
+sulfur_status sulfur_event_loop_remove_source(sulfur_event_loop *loop,
+    sulfur_event_source source);
+sulfur_status sulfur_event_loop_poll(sulfur_event_loop *loop);
+sulfur_status sulfur_event_loop_wait(sulfur_event_loop *loop);
+sulfur_status sulfur_event_loop_wait_timeout(sulfur_event_loop *loop,
+                                              uint64_t timeout_ns);
+sulfur_status sulfur_event_loop_dispatch(sulfur_event_loop *loop,
+                                          size_t limit, size_t *dispatched);
+sulfur_status sulfur_event_loop_wake(sulfur_event_loop *loop);
+sulfur_status sulfur_event_loop_stop(sulfur_event_loop *loop);
+bool sulfur_event_loop_stopped(const sulfur_event_loop *loop);
+sulfur_status sulfur_event_loop_after(sulfur_event_loop *loop, uint64_t delay_ns,
+    sulfur_event_timer_fn callback, void *user, sulfur_event_timer *timer);
+sulfur_status sulfur_event_loop_every(sulfur_event_loop *loop, uint64_t interval_ns,
+    sulfur_event_timer_fn callback, void *user, sulfur_event_timer *timer);
+sulfur_status sulfur_event_loop_cancel_timer(sulfur_event_loop *loop,
+                                              sulfur_event_timer timer);
+sulfur_status sulfur_event_loop_reschedule_timer(sulfur_event_loop *loop,
+    sulfur_event_timer timer, uint64_t delay_ns);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

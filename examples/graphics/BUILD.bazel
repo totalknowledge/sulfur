@@ -1,0 +1,19 @@
+load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
+load("@rules_cc//cc:cc_test.bzl", "cc_test")
+
+cc_binary(
+    name = "graphics_demo",
+    srcs = ["graphics_demo.c"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    linkopts = ["-lm"],
+    deps = ["//:sulfur_graphics", "//:sulfur_window"],
+    visibility = ["//examples:__pkg__"],
+)
+
+cc_test(
+    name = "graphics_demo_test",
+    srcs = ["graphics_demo_test.c"],
+    args = ["$(rootpath :graphics_demo)"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    data = [":graphics_demo"],
+)

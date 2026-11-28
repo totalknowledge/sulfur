@@ -469,7 +469,8 @@ static sulfur_status sulfur_fill_device(VkInstance instance, VkPhysicalDevice ph
     return SULFUR_STATUS_SUCCESS;
 }
 
-sulfur_status sulfur_device_init(sulfur_device_context **context)
+static sulfur_status sulfur_device_init_internal(sulfur_device_context **context,
+                                                 bool graphics)
 {
     if (context == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
@@ -494,9 +495,44 @@ sulfur_status sulfur_device_init(sulfur_device_context **context)
         .engineVersion = VK_MAKE_API_VERSION(0, 1, 0, 0),
         .apiVersion = api_version,
     };
+    const char *instance_extensions[] = {
+        VK_KHR_SURFACE_EXTENSION_NAME,
+        "VK_KHR_wayland_surface",
+    };
+    if (graphics) {
+        uint32_t extension_count = 0U;
+        if (vkEnumerateInstanceExtensionProperties(NULL, &extension_count, NULL) != VK_SUCCESS) {
+            return SULFUR_STATUS_ENUMERATION_FAILED;
+        }
+        if (extension_count == 0U) {
+            return SULFUR_STATUS_UNSUPPORTED;
+        }
+        VkExtensionProperties *available = calloc(extension_count, sizeof(*available));
+        if (available == NULL) {
+            return SULFUR_STATUS_ALLOCATION_FAILED;
+        }
+        VkResult extension_result = vkEnumerateInstanceExtensionProperties(
+            NULL, &extension_count, available);
+        bool found[2] = {false, false};
+        if (extension_result == VK_SUCCESS) {
+            for (uint32_t i = 0U; i < extension_count; ++i) {
+                for (size_t j = 0U; j < 2U; ++j) {
+                    if (strcmp(available[i].extensionName, instance_extensions[j]) == 0) {
+                        found[j] = true;
+                    }
+                }
+            }
+        }
+        free(available);
+        if (extension_result != VK_SUCCESS || !found[0] || !found[1]) {
+            return SULFUR_STATUS_UNSUPPORTED;
+        }
+    }
     const VkInstanceCreateInfo instance_info = {
         .sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
         .pApplicationInfo = &application_info,
+        .enabledExtensionCount = graphics ? 2U : 0U,
+        .ppEnabledExtensionNames = graphics ? instance_extensions : NULL,
     };
 
     sulfur_device_context *created = calloc(1U, sizeof(*created));
@@ -506,6 +542,13 @@ sulfur_status sulfur_device_init(sulfur_device_context **context)
     created->references = 1U;
 
     VkResult result = vkCreateInstance(&instance_info, NULL, &created->instance);
+    if (result == VK_ERROR_EXTENSION_NOT_PRESENT && graphics) {
+        const VkInstanceCreateInfo fallback_info = {
+            .sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
+            .pApplicationInfo = &application_info,
+        };
+        result = vkCreateInstance(&fallback_info, NULL, &created->instance);
+    }
     if (result == VK_ERROR_INCOMPATIBLE_DRIVER || result == VK_ERROR_INITIALIZATION_FAILED) {
         free(created);
         return SULFUR_STATUS_NO_VULKAN_IMPLEMENTATION;
@@ -568,6 +611,16 @@ sulfur_status sulfur_device_init(sulfur_device_context **context)
     return SULFUR_STATUS_SUCCESS;
 }
 
+sulfur_status sulfur_device_init(sulfur_device_context **context)
+{
+    return sulfur_device_init_internal(context, false);
+}
+
+sulfur_status sulfur_device_init_graphics(sulfur_device_context **context)
+{
+    return sulfur_device_init_internal(context, true);
+}
+
 sulfur_status sulfur_device_count(const sulfur_device_context *context, size_t *count)
 {
     if (context == NULL || count == NULL) {
@@ -622,9 +675,10 @@ sulfur_status sulfur_vk_status(VkResult result)
     return SULFUR_STATUS_INITIALIZATION_FAILED;
 }
 
-sulfur_status sulfur_device_open(sulfur_device_context *context, size_t index,
-                                 const sulfur_compute_capabilities *requested_features,
-                                 sulfur_device **device)
+static sulfur_status sulfur_device_open_internal(
+    sulfur_device_context *context, size_t index,
+    const sulfur_compute_capabilities *requested_features, VkSurfaceKHR surface,
+    bool require_graphics, sulfur_device **device)
 {
     if (context == NULL || device == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
@@ -637,7 +691,16 @@ sulfur_status sulfur_device_open(sulfur_device_context *context, size_t index,
     const sulfur_device_info *info = &context->devices[index];
     uint32_t family = UINT32_MAX;
     for (uint32_t i = 0U; i < info->queue_family_count; ++i) {
-        if (info->queue_families[i].queue_count > 0U && info->queue_families[i].transfer) {
+        VkBool32 present = VK_FALSE;
+        if (surface != VK_NULL_HANDLE &&
+            vkGetPhysicalDeviceSurfaceSupportKHR(context->physical_devices[index], i,
+                                                 surface, &present) != VK_SUCCESS) {
+            continue;
+        }
+        if (info->queue_families[i].queue_count > 0U && info->queue_families[i].transfer &&
+            (!require_graphics || info->queue_families[i].graphics) &&
+            (surface == VK_NULL_HANDLE || (info->queue_families[i].graphics &&
+                                           info->queue_families[i].compute && present))) {
             family = i;
             if (info->queue_families[i].compute) {
                 break;
@@ -645,6 +708,11 @@ sulfur_status sulfur_device_open(sulfur_device_context *context, size_t index,
         }
     }
     if (family == UINT32_MAX) {
+        return SULFUR_STATUS_UNSUPPORTED;
+    }
+    const bool has_swapchain = sulfur_extension_available(context->physical_devices[index],
+                                                          VK_KHR_SWAPCHAIN_EXTENSION_NAME);
+    if (surface != VK_NULL_HANDLE && !has_swapchain) {
         return SULFUR_STATUS_UNSUPPORTED;
     }
 
@@ -672,8 +740,11 @@ sulfur_status sulfur_device_open(sulfur_device_context *context, size_t index,
     VkPhysicalDeviceShaderIntegerDotProductFeatures int_dot_features = {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_INTEGER_DOT_PRODUCT_FEATURES,
     };
-    const char *enabled_extensions[8] = {0};
+    const char *enabled_extensions[9] = {0};
     uint32_t enabled_extension_count = 0U;
+    if (surface != VK_NULL_HANDLE || (require_graphics && has_swapchain)) {
+        enabled_extensions[enabled_extension_count++] = VK_KHR_SWAPCHAIN_EXTENSION_NAME;
+    }
     const bool api_1_3 = info->vulkan_api_major > 1U ||
                          (info->vulkan_api_major == 1U && info->vulkan_api_minor >= 3U);
 
@@ -870,6 +941,20 @@ sulfur_status sulfur_device_open(sulfur_device_context *context, size_t index,
     ++context->references;
     *device = created;
     return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_device_open(sulfur_device_context *context, size_t index,
+                                 const sulfur_compute_capabilities *requested_features,
+                                 sulfur_device **device)
+{
+    return sulfur_device_open_internal(context, index, requested_features,
+                                       VK_NULL_HANDLE, false, device);
+}
+
+sulfur_status sulfur_device_open_graphics(sulfur_device_context *context, size_t index,
+                                          VkSurfaceKHR surface, sulfur_device **device)
+{
+    return sulfur_device_open_internal(context, index, NULL, surface, true, device);
 }
 
 sulfur_status sulfur_device_close(sulfur_device *device)

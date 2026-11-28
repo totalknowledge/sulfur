@@ -234,6 +234,35 @@ static void test_quaternion_and_transform_conventions(void **state)
     assert_true(sulfur_vec3d_approx_equal(back, sulfur_vec3d_make(1.0, 0.0, 0.0), 1.0e-12, 1.0e-12));
 }
 
+static void test_spatial_projections(void **state)
+{
+    (void)state;
+    sulfur_mat4f projection;
+    sulfur_vec3f point;
+    assert_int_equal(sulfur_transform_perspective_f32(1.5707963f, 1.0f,
+        1.0f, 11.0f, &projection), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_transform_point_f32(projection,
+        (sulfur_vec3f){0.0f, 0.0f, -1.0f}, &point), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(point.z, 0.0f, 0.0001f);
+    assert_int_equal(sulfur_transform_point_f32(projection,
+        (sulfur_vec3f){0.0f, 1.0f, -1.0f}, &point), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(point.y, -1.0f, 0.0001f);
+    assert_int_equal(sulfur_transform_point_f32(projection,
+        (sulfur_vec3f){0.0f, 0.0f, -11.0f}, &point), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(point.z, 1.0f, 0.0001f);
+    assert_int_equal(sulfur_transform_orthographic_f32(-2.0f, 2.0f,
+        -2.0f, 2.0f, 1.0f, 11.0f, &projection), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_transform_point_f32(projection,
+        (sulfur_vec3f){2.0f, 2.0f, -11.0f}, &point), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(point.x, 1.0f, 0.0001f);
+    assert_float_equal(point.y, -1.0f, 0.0001f);
+    assert_float_equal(point.z, 1.0f, 0.0001f);
+    assert_int_equal(sulfur_transform_perspective_f32(0.0f, 1.0f,
+        1.0f, 11.0f, &projection), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_transform_orthographic_f32(-2.0f, 2.0f,
+        -2.0f, 2.0f, 11.0f, 1.0f, &projection), SULFUR_STATUS_INVALID_ARGUMENT);
+}
+
 static void test_reductions_and_lazy_context(void **state)
 {
     (void)state;
@@ -729,6 +758,85 @@ static void test_parallel_integer_and_strategy_regressions(void **state)
     sulfur_math_context_destroy(ctx);
 }
 
+static void test_circle_motion_and_contacts(void **state)
+{
+    (void)state;
+    sulfur_circle_step_config_f32 config = {
+        .min = {0.0f, 0.0f}, .max = {20.0f, 20.0f},
+        .acceleration = {0.0f, 0.0f}, .dt = 0.5f,
+        .restitution = 1.0f, .substeps = 1U, .solver_iterations = 2U,
+    };
+    sulfur_vec2f positions[2] = {{5.0f, 5.0f}, {15.0f, 5.0f}};
+    sulfur_vec2f velocities[2] = {{-10.0f, 0.0f}, {0.0f, 0.0f}};
+    float radii[2] = {1.0f, 1.0f};
+    float inverse_masses[2] = {1.0f, 0.0f};
+    assert_int_equal(sulfur_circles_step_f32(positions, velocities, radii,
+                     inverse_masses, 2U, &config), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(positions[0].x, 1.0f, 0.001f);
+    assert_float_equal(velocities[0].x, 10.0f, 0.001f);
+    assert_float_equal(positions[1].x, 15.0f, 0.001f);
+    config.dt = 1.0f;
+    config.acceleration.y = 2.0f;
+    positions[0] = (sulfur_vec2f){2.0f, 2.0f};
+    velocities[0] = (sulfur_vec2f){0.0f, 0.0f};
+    assert_int_equal(sulfur_circles_step_f32(positions, velocities, radii,
+                     inverse_masses, 1U, &config), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(positions[0].y, 3.0f, 0.001f);
+    assert_float_equal(velocities[0].y, 2.0f, 0.001f);
+    config.dt = 0.5f;
+    config.acceleration.y = 0.0f;
+    positions[0] = (sulfur_vec2f){5.0f, 5.0f};
+    positions[1] = (sulfur_vec2f){7.0f, 5.0f};
+    velocities[0] = (sulfur_vec2f){0.0f, 0.0f};
+    velocities[1] = (sulfur_vec2f){-2.0f, 0.0f};
+    inverse_masses[0] = 0.0f;
+    inverse_masses[1] = 1.0f;
+    assert_int_equal(sulfur_circles_step_f32(positions, velocities, radii,
+                     inverse_masses, 2U, &config), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(positions[0].x, 5.0f, 0.001f);
+    assert_float_equal(positions[1].x, 7.0f, 0.001f);
+    assert_float_equal(velocities[1].x, 2.0f, 0.001f);
+    positions[0] = (sulfur_vec2f){5.0f, 5.0f};
+    positions[1] = positions[0];
+    inverse_masses[1] = 0.0f;
+    assert_int_equal(sulfur_circles_step_f32(positions, velocities, radii,
+                     inverse_masses, 2U, &config), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(positions[0].x, 5.0f, 0.001f);
+    assert_float_equal(positions[1].x, 5.0f, 0.001f);
+    inverse_masses[0] = 1.0f;
+    positions[0] = (sulfur_vec2f){1.5f, 5.0f};
+    velocities[0] = (sulfur_vec2f){-1.0f, 0.0f};
+    config.restitution_velocity_threshold = 2.0f;
+    assert_int_equal(sulfur_circles_step_f32(positions, velocities, radii,
+                     inverse_masses, 1U, &config), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(positions[0].x, 1.0f, 0.001f);
+    assert_float_equal(velocities[0].x, 0.0f, 0.001f);
+    config.substeps = 0U;
+    assert_int_equal(sulfur_circles_step_f32(positions, velocities, radii,
+                     inverse_masses, 2U, &config), SULFUR_STATUS_INVALID_ARGUMENT);
+    config.substeps = 1U;
+    config.dt = 2.0f;
+    velocities[0].x = FLT_MAX;
+    assert_int_equal(sulfur_circles_step_f32(positions, velocities, radii,
+                     inverse_masses, 1U, &config), SULFUR_STATUS_INVALID_RANGE);
+
+    sulfur_circle_step_config_f64 precise = {
+        .min = {0.0, 0.0}, .max = {20.0, 20.0},
+        .dt = 0.1, .restitution = 1.0,
+        .substeps = 1U, .solver_iterations = 2U,
+    };
+    sulfur_vec2d points[2] = {{4.0, 5.0}, {6.0, 5.0}};
+    sulfur_vec2d speeds[2] = {{1.0, 0.0}, {-1.0, 0.0}};
+    double sizes[2] = {1.0, 1.0};
+    double masses[2] = {1.0, 1.0};
+    assert_int_equal(sulfur_circles_step_f64(points, speeds, sizes,
+                     masses, 2U, &precise), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(speeds[0].x, -1.0, 1.0e-12);
+    assert_float_equal(speeds[1].x, 1.0, 1.0e-12);
+    assert_float_equal(points[0].x, 4.0, 1.0e-12);
+    assert_float_equal(points[1].x, 6.0, 1.0e-12);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
@@ -737,6 +845,7 @@ int main(void)
         cmocka_unit_test(test_vector_operations),
         cmocka_unit_test(test_matrix_algebra_and_solvers),
         cmocka_unit_test(test_quaternion_and_transform_conventions),
+        cmocka_unit_test(test_spatial_projections),
         cmocka_unit_test(test_reductions_and_lazy_context),
         cmocka_unit_test(test_scientific_math_modules),
         cmocka_unit_test(test_convolution_aliasing_and_edge_cases),
@@ -745,6 +854,7 @@ int main(void)
         cmocka_unit_test(test_nearest_neighbors),
         cmocka_unit_test(test_mandelbrot),
         cmocka_unit_test(test_parallel_integer_and_strategy_regressions),
+        cmocka_unit_test(test_circle_motion_and_contacts),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);
 }

@@ -1,10 +1,38 @@
 load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
 
+[
+    [
+        genrule(
+            name = "vulkan_interop_%s_spv" % stage,
+            srcs = ["vulkan_interop.%s" % stage],
+            outs = ["vulkan_interop.%s.spv" % stage],
+            tools = ["@vulkan_sdk_tools//:bin/glslc", "@vulkan_sdk_tools//:bin/spirv-val"],
+            cmd = "$(location @vulkan_sdk_tools//:bin/glslc) --target-env=vulkan1.0 $(location vulkan_interop.%s) -o $@ && $(location @vulkan_sdk_tools//:bin/spirv-val) --target-env vulkan1.0 $@" % stage,
+        ),
+        genrule(
+            name = "vulkan_interop_%s_embed" % stage,
+            srcs = [":vulkan_interop_%s_spv" % stage],
+            outs = ["vulkan_interop_%s_spirv.h" % stage],
+            cmd = "xxd -i -n vulkan_interop_%s_spirv $(location :vulkan_interop_%s_spv) | sed -e 's/^unsigned char/alignas(4) static const unsigned char/' -e '/^unsigned int /d' > $@" % (stage, stage),
+        ),
+    ]
+    for stage in ["vert", "frag"]
+]
+
+cc_binary(
+    name = "vulkan_interop",
+    srcs = ["vulkan_interop.c", ":vulkan_interop_vert_embed", ":vulkan_interop_frag_embed"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    deps = ["//:sulfur_graphics", "//:sulfur_window"],
+    visibility = ["//examples:__pkg__"],
+)
+
 cc_binary(
     name = "native",
     srcs = ["native.c"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     deps = ["//:sulfur_window", "//:window_internal_headers"],
+    visibility = ["//examples:__pkg__"],
 )
 
 cc_binary(
@@ -12,6 +40,130 @@ cc_binary(
     srcs = ["borderless.c"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     deps = ["//:sulfur_window"],
+    visibility = ["//examples:__pkg__"],
+)
+
+cc_binary(
+    name = "frame",
+    srcs = ["frame.c"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    deps = ["//:sulfur_graphics", "//:sulfur_window"],
+    visibility = ["//examples:__pkg__"],
+)
+
+cc_binary(
+    name = "geometry",
+    srcs = ["geometry.c"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    deps = ["//:sulfur_graphics", "//:sulfur_window"],
+    visibility = ["//examples:__pkg__"],
+)
+
+cc_binary(
+    name = "spatial",
+    srcs = ["spatial.c"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    linkopts = ["-lm"],
+    deps = ["//:sulfur_graphics", "//:sulfur_window"],
+    visibility = ["//examples:__pkg__"],
+)
+
+cc_binary(
+    name = "dimensions",
+    srcs = ["dimensions.c"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    linkopts = ["-lm"],
+    deps = ["//:sulfur_graphics", "//:sulfur_window"],
+    visibility = ["//examples:__pkg__"],
+)
+
+cc_binary(
+    name = "polygons",
+    srcs = ["polygons.c"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    deps = ["//:sulfur_graphics", "//:sulfur_window"],
+    visibility = ["//examples:__pkg__"],
+)
+
+cc_binary(
+    name = "sprite_geometry",
+    srcs = ["sprite_geometry.c"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    linkopts = ["-lm"],
+    deps = ["//:sulfur_graphics", "//:sulfur_window"],
+    visibility = ["//examples:__pkg__"],
+)
+
+cc_binary(
+    name = "panes",
+    srcs = ["panes.c"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    linkopts = ["-lm"],
+    deps = ["//:sulfur_graphics", "//:sulfur_window"],
+    visibility = ["//examples:__pkg__"],
+)
+
+cc_binary(
+    name = "coordinates",
+    srcs = ["coordinates.c"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    linkopts = ["-lm"],
+    deps = ["//:sulfur_graphics", "//:sulfur_window"],
+    visibility = ["//examples:__pkg__"],
+)
+
+cc_binary(
+    name = "balls",
+    srcs = ["balls.c"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    linkopts = ["-lm"],
+    deps = ["//:sulfur", "//:sulfur_graphics", "//:sulfur_window"],
+    visibility = ["//examples:__pkg__"],
+)
+
+cc_binary(
+    name = "textures",
+    srcs = ["textures.c"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    linkopts = ["-lm"],
+    deps = ["//:sulfur_graphics", "//:sulfur_window"],
+    visibility = ["//examples:__pkg__"],
+)
+
+cc_binary(
+    name = "buffered_panes",
+    srcs = ["buffered_panes.c"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    linkopts = ["-lm"],
+    deps = ["//:sulfur_graphics", "//:sulfur_window"],
+    visibility = ["//examples:__pkg__"],
+)
+
+cc_binary(
+    name = "hybrid",
+    srcs = ["hybrid.c"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    linkopts = ["-lm"],
+    deps = ["//:sulfur_graphics", "//:sulfur_window"],
+    visibility = ["//examples:__pkg__"],
+)
+
+cc_binary(
+    name = "virtual_pane",
+    srcs = ["virtual_pane.c"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    linkopts = ["-lm"],
+    deps = ["//:sulfur_graphics", "//:sulfur_window"],
+    visibility = ["//examples:__pkg__"],
+)
+
+cc_binary(
+    name = "text",
+    srcs = ["text.c"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    linkopts = ["-lm"],
+    deps = ["//:sulfur", "//:sulfur_graphics", "//:sulfur_window"],
+    visibility = ["//examples:__pkg__"],
 )
 
 alias(
