@@ -5635,6 +5635,39 @@ sulfur_status sulfur_graphics_material_validate(const sulfur_graphics_material *
     return SULFUR_STATUS_SUCCESS;
 }
 
+static sulfur_status graphics_validate_light(const sulfur_graphics_light *light, sulfur_vec3d *direction)
+{
+    if (light == NULL || light->type < SULFUR_GRAPHICS_LIGHT_AMBIENT ||
+        light->type > SULFUR_GRAPHICS_LIGHT_SPOT || !graphics_material_color(light->color) ||
+        !isfinite(light->intensity) || light->intensity < 0.f) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    const bool spot = light->type == SULFUR_GRAPHICS_LIGHT_SPOT;
+    if ((light->type == SULFUR_GRAPHICS_LIGHT_DIRECTIONAL || spot) &&
+        sulfur_vec3d_normalize((sulfur_vec3d){-light->direction.x, -light->direction.y,
+            -light->direction.z}, direction) != SULFUR_STATUS_SUCCESS) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if ((light->type == SULFUR_GRAPHICS_LIGHT_POINT || spot) &&
+        (!isfinite(light->position.x) || !isfinite(light->position.y) ||
+         !isfinite(light->position.z) || !isfinite(light->range) || light->range < 0.f ||
+         !isfinite(light->minimum_distance) || light->minimum_distance < 0.f)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (spot && (!isfinite(light->inner_cone) || !isfinite(light->outer_cone) ||
+                 light->inner_cone < 0.f || light->inner_cone > light->outer_cone ||
+                 light->outer_cone > SULFUR_MATH_PI_F32 * .5f)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_graphics_light_validate(const sulfur_graphics_light *light)
+{
+    sulfur_vec3d direction;
+    return graphics_validate_light(light, &direction);
+}
+
 sulfur_status sulfur_graphics_draw_material_range(sulfur_graphics_target *target,
     sulfur_graphics_geometry *geometry, const sulfur_graphics_material *material,
     const sulfur_graphics_light *lights, size_t light_count, sulfur_mat4f model,
@@ -5737,37 +5770,27 @@ sulfur_status sulfur_graphics_draw_material_range(sulfur_graphics_target *target
         for (size_t i = 0U; i < light_count && status == SULFUR_STATUS_SUCCESS; ++i) {
             const sulfur_graphics_light *light = lights + i;
             sulfur_vec3d direction = {0};
+            struct sulfur_graphics_aux_vec4 data[4] = {0};
             if (light->enabled) {
-                if (!graphics_material_color(light->color) || !isfinite(light->intensity) ||
-                    light->intensity < 0.f || light->type < SULFUR_GRAPHICS_LIGHT_AMBIENT ||
-                    light->type > SULFUR_GRAPHICS_LIGHT_POINT) {
-                    status = SULFUR_STATUS_INVALID_ARGUMENT;
+                status = graphics_validate_light(light, &direction);
+                if (status != SULFUR_STATUS_SUCCESS) {
                     break;
                 }
-                if (light->type == SULFUR_GRAPHICS_LIGHT_DIRECTIONAL &&
-                    sulfur_vec3d_normalize((sulfur_vec3d){-light->direction.x, -light->direction.y,
-                        -light->direction.z}, &direction) != SULFUR_STATUS_SUCCESS) {
-                    status = SULFUR_STATUS_INVALID_ARGUMENT;
-                    break;
-                }
-                if (light->type == SULFUR_GRAPHICS_LIGHT_POINT &&
-                    (!isfinite(light->position.x) || !isfinite(light->position.y) ||
-                     !isfinite(light->position.z) || !isfinite(light->range) || light->range < 0.f ||
-                     !isfinite(light->minimum_distance) || light->minimum_distance < 0.f)) {
-                    status = SULFUR_STATUS_INVALID_ARGUMENT;
-                    break;
+                const bool spot = light->type == SULFUR_GRAPHICS_LIGHT_SPOT;
+                const bool positional = light->type == SULFUR_GRAPHICS_LIGHT_POINT || spot;
+                const sulfur_vec3f axis = {(float)direction.x, (float)direction.y, (float)direction.z};
+                const sulfur_vec3f source = positional ? light->position : axis;
+                data[0] = (struct sulfur_graphics_aux_vec4){{light->color.x, light->color.y,
+                    light->color.z, light->intensity}};
+                data[1] = (struct sulfur_graphics_aux_vec4){{source.x, source.y, source.z, (float)light->type}};
+                if (positional) {
+                    data[2] = (struct sulfur_graphics_aux_vec4){{light->range,
+                        light->minimum_distance > 0.f ? light->minimum_distance : 1.f,
+                        spot ? fmaxf(0.f, cosf(light->inner_cone)) : 0.f,
+                        spot ? fmaxf(0.f, cosf(light->outer_cone)) : 0.f}};
+                    data[3] = (struct sulfur_graphics_aux_vec4){{axis.x, axis.y, axis.z, 0.f}};
                 }
             }
-            const bool point = light->type == SULFUR_GRAPHICS_LIGHT_POINT && light->enabled;
-            const struct sulfur_graphics_aux_vec4 data[] = {
-                {{light->enabled ? light->color.x : 0.f, light->enabled ? light->color.y : 0.f,
-                  light->enabled ? light->color.z : 0.f, light->enabled ? light->intensity : 0.f}},
-                {{point ? light->position.x : (float)direction.x,
-                  point ? light->position.y : (float)direction.y,
-                  point ? light->position.z : (float)direction.z, light->enabled ? (float)light->type : 0.f}},
-                {{point ? light->range : 0.f,
-                  point ? (light->minimum_distance > 0.f ? light->minimum_distance : 1.f) : 0.f, 0.f, 0.f}},
-            };
             for (size_t j = 0U; j < sizeof(data) / sizeof(data[0]) && status == SULFUR_STATUS_SUCCESS; ++j) {
                 status = graphics_add_aux(target, data[j], SULFUR_AUX_TAG_PLAIN);
             }

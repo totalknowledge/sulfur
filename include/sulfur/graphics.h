@@ -488,8 +488,12 @@ sulfur_status sulfur_graphics_draw_spatial_material(sulfur_graphics_target *targ
     sulfur_graphics_geometry *geometry, const sulfur_graphics_material *material,
     const sulfur_graphics_directional_light *light, sulfur_mat4f model,
     sulfur_mat4f view, sulfur_mat4f projection, sulfur_graphics_depth_state depth);
+/* Validates the applicable fields of an ambient, directional, point or spot
+ * light. Spot directions point outward in world space. Cone angles are
+ * half-angles in radians with 0 <= inner <= outer <= pi/2. */
 sulfur_status sulfur_graphics_light_validate(const sulfur_graphics_light *light);
-/* Up to 64 enabled ambient, directional and point lights. */
+/* Up to 64 light records. Disabled entries are ignored. Draws snapshot light
+ * values. Invalidate a retained pane and redraw it after changing its lights. */
 sulfur_status sulfur_graphics_draw_spatial_material_lights(sulfur_graphics_target *target,
     sulfur_graphics_geometry *geometry, const sulfur_graphics_material *material,
     const sulfur_graphics_light *lights, size_t light_count, sulfur_mat4f model,

@@ -3,6 +3,7 @@
 #include <sulfur/graphics.h>
 #include <sulfur/window.h>
 
+#include <float.h>
 #include <math.h>
 #include <stdlib.h>
 #include <stdio.h>
@@ -1208,6 +1209,146 @@ static sulfur_status render_material_depth(sulfur_pane *pane, sulfur_graphics_ge
     return status;
 }
 
+static sulfur_status render_spotlight_samples(sulfur_pane *pane, sulfur_graphics_geometry *quad,
+    const sulfur_graphics_material *material, const sulfur_graphics_light *lights, size_t count,
+    sulfur_mat4f view, sulfur_mat4f projection, uint8_t *pixels)
+{
+    sulfur_graphics_target *target = NULL;
+    sulfur_status status = sulfur_pane_frame_begin(pane, &target);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    status = sulfur_graphics_clear(target, (sulfur_graphics_color){0, 0, 0, 1});
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_graphics_draw_spatial_material_lights(target, quad, material, lights, count,
+            sulfur_mat4f_identity(), view, projection, (sulfur_graphics_depth_state){0});
+    }
+    sulfur_status end = sulfur_pane_frame_end(pane);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = end;
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_graphics_target_read_rgba8(target, pixels, MATERIAL_TEST_WIDTH * MATERIAL_TEST_HEIGHT * 4U);
+    }
+    return status;
+}
+
+static sulfur_status test_spotlight_samples(sulfur_pane *pane, sulfur_graphics_geometry *quad,
+    sulfur_graphics_texture *green)
+{
+    const sulfur_mat4f identity = sulfur_mat4f_identity();
+    const sulfur_graphics_light base = {
+        .type = SULFUR_GRAPHICS_LIGHT_SPOT, .enabled = true, .color = {1, 1, 1},
+        .position = {0, 0, 1}, .direction = {0, 0, -1}, .intensity = .64f,
+        .range = 4.f, .inner_cone = .2f, .outer_cone = .6f,
+    };
+    sulfur_graphics_material material;
+    (void)sulfur_graphics_material_init(&material, SULFUR_GRAPHICS_SHADING_TRADITIONAL);
+    uint8_t pixels[MATERIAL_TEST_WIDTH * MATERIAL_TEST_HEIGHT * 4U];
+    uint8_t normalized[sizeof(pixels)];
+    const uint32_t y = 30;
+    sulfur_status status = render_spotlight_samples(pane, quad, &material, &base, 1, identity, identity, normalized);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    const uint8_t *row = normalized + (size_t)y * MATERIAL_TEST_WIDTH * 4U;
+    if (!material_pixel(normalized, 40, y, 209, 209, 209) ||
+        row[55 * 4] <= row[60 * 4] + 20 || row[55 * 4] >= row[40 * 4] - 20 ||
+        row[60 * 4] < 60 || !material_pixel(normalized, 71, y, 0, 0, 0)) {
+        fprintf(stderr, "Soft spotlight samples: center %u, falloff %u and %u\n",
+            row[40 * 4], row[55 * 4], row[60 * 4]);
+        return SULFUR_STATUS_INITIALIZATION_FAILED;
+    }
+    sulfur_graphics_light spot = base;
+    spot.direction.z = -37.f;
+    status = render_spotlight_samples(pane, quad, &material, &spot, 1, identity, identity, pixels);
+    if (status != SULFUR_STATUS_SUCCESS || memcmp(normalized, pixels, sizeof(pixels)) != 0) {
+        fprintf(stderr, "Spotlight direction scale changed the render\n");
+        return status == SULFUR_STATUS_SUCCESS ? SULFUR_STATUS_INITIALIZATION_FAILED : status;
+    }
+    struct spotlight_sample {
+        const char *name;
+        sulfur_vec3f position;
+        sulfur_vec3f direction;
+        float intensity, range, minimum_distance, inner, outer;
+        uint32_t x;
+        uint8_t expected;
+    };
+    const struct spotlight_sample cases[] = {
+        {"hard cone inside", {0, 0, 1}, {0, 0, -1}, .64f, 4, 0, .5f, .5f, 59, 179},
+        {"hard cone outside", {0, 0, 1}, {0, 0, -1}, .64f, 4, 0, .5f, .5f, 65, 0},
+        {"inverse-square attenuation", {0, 0, 2}, {0, 0, -1}, .64f, 4, 0, .2f, .6f, 40, 111},
+        {"minimum distance", {0, 0, 1}, {0, 0, -1}, .64f, 4, 2, .2f, .6f, 40, 111},
+        {"range cutoff", {0, 0, 1}, {0, 0, -1}, .64f, .9f, 0, .2f, .6f, 40, 0},
+        {"unlimited range", {0, 0, 1}, {0, 0, -1}, .64f, 0, 0, .2f, .6f, 40, 209},
+        {"moved", {.7f, 0, 1}, {0, 0, -1}, .64f, 4, 0, .2f, .6f, 68, 209},
+        {"rotated and dimmed", {.7f, 0, 1}, {-.7f, 0, -1}, .32f, 4, 0, .2f, .6f, 40, 117},
+        {"source on surface", {.0125f, .016667f, 0}, {0, 0, -1}, .64f, 4, 0, .2f, .6f, 40, 0},
+        {"distance overflow", {FLT_MAX, FLT_MAX, FLT_MAX}, {-1, -1, -1}, .64f, 4, 0, .2f, .6f, 40, 0},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        const struct spotlight_sample *sample = cases + i;
+        spot.position = sample->position;
+        spot.direction = sample->direction;
+        spot.intensity = sample->intensity;
+        spot.range = sample->range;
+        spot.minimum_distance = sample->minimum_distance;
+        spot.inner_cone = sample->inner;
+        spot.outer_cone = sample->outer;
+        status = render_spotlight_samples(pane, quad, &material, &spot, 1, identity, identity, pixels);
+        uint8_t expected = sample->expected;
+        if (status != SULFUR_STATUS_SUCCESS || !material_pixel(pixels, sample->x, y, expected, expected, expected)) {
+            fprintf(stderr, "Failed spotlight case %s\n", sample->name);
+            return status == SULFUR_STATUS_SUCCESS ? SULFUR_STATUS_INITIALIZATION_FAILED : status;
+        }
+    }
+    sulfur_graphics_light lights[] = {
+        base, base,
+        {.type = SULFUR_GRAPHICS_LIGHT_AMBIENT, .enabled = true, .color = {0, 1, 0}, .intensity = .5f},
+        {.type = SULFUR_GRAPHICS_LIGHT_DIRECTIONAL, .enabled = true, .color = {0, 1, 0},
+         .direction = {0, 0, -1}, .intensity = .1f},
+        {.type = SULFUR_GRAPHICS_LIGHT_POINT, .enabled = true, .color = {0, 1, 0},
+         .position = {0, 0, 1}, .intensity = .06f},
+        {.type = SULFUR_GRAPHICS_LIGHT_SPOT, .intensity = NAN},
+    };
+    lights[0].intensity = lights[1].intensity = .4f;
+    lights[0].color = (sulfur_vec3f){1, 0, 0};
+    lights[1].color = (sulfur_vec3f){0, 0, 1};
+    status = render_spotlight_samples(pane, quad, &material, lights, sizeof(lights) / sizeof(lights[0]),
+        identity, identity, pixels);
+    if (status != SULFUR_STATUS_SUCCESS || !material_pixel(pixels, 40, y, 170, 139, 170)) {
+        return status == SULFUR_STATUS_SUCCESS ? SULFUR_STATUS_INITIALIZATION_FAILED : status;
+    }
+    material.diffuse_map.texture = green;
+    sulfur_mat4f view = sulfur_transform_translation_f32((sulfur_vec3f){0, 0, -3});
+    sulfur_mat4f projection;
+    status = sulfur_transform_perspective_f32(.67f, 4.f / 3.f, .1f, 10.f, &projection);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = render_spotlight_samples(pane, quad, &material, &base, 1, view, projection, pixels);
+    }
+    if (status != SULFUR_STATUS_SUCCESS || !material_pixel(pixels, 40, y, 0, 209, 0)) {
+        return status == SULFUR_STATUS_SUCCESS ? SULFUR_STATUS_INITIALIZATION_FAILED : status;
+    }
+    material.diffuse_map.texture = NULL;
+    const sulfur_mat4f isometric_view = sulfur_transform_compose_f32(view,
+        sulfur_transform_compose_f32(sulfur_transform_rotate_x_f32(.61548f),
+                                      sulfur_transform_rotate_y_f32(SULFUR_MATH_PI_F32 * .25f)));
+    status = sulfur_transform_orthographic_f32(-1, 1, -1, 1, .1f, 10.f, &projection);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = render_spotlight_samples(pane, quad, &material, &base, 1, isometric_view, projection, pixels);
+    }
+    if (status != SULFUR_STATUS_SUCCESS || !material_pixel(pixels, 40, y, 209, 209, 209)) {
+        return status == SULFUR_STATUS_SUCCESS ? SULFUR_STATUS_INITIALIZATION_FAILED : status;
+    }
+    material.diffuse = (sulfur_vec3f){0};
+    material.properties.traditional.specular = (sulfur_vec3f){1, 1, 1};
+    status = render_spotlight_samples(pane, quad, &material, &base, 1, identity, identity, pixels);
+    if (status == SULFUR_STATUS_SUCCESS && !material_pixel(pixels, 40, y, 209, 209, 209)) {
+        status = SULFUR_STATUS_INITIALIZATION_FAILED;
+    }
+    return status;
+}
+
 static sulfur_status test_headless_materials(void)
 {
     sulfur_graphics_context *graphics = NULL;
@@ -1253,6 +1394,9 @@ static sulfur_status test_headless_materials(void)
     if (status == SULFUR_STATUS_SUCCESS) {
         status = render_material_depth(pane, geometry[1], textures[4]);
     }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = test_spotlight_samples(pane, geometry[1], textures[1]);
+    }
     sulfur_pane_destroy(pane);
     for (size_t i = 0U; i < 5U; ++i) {
         if (textures[i] != NULL) {
@@ -1280,7 +1424,7 @@ static sulfur_status test_headless_materials(void)
 }
 
 static sulfur_status test_retained_material(sulfur_window *window,
-    sulfur_graphics_context *graphics, bool buffered)
+    sulfur_graphics_context *graphics, bool buffered, bool spotlight)
 {
     sulfur_pane *pane = NULL;
     sulfur_graphics_geometry *quad = NULL;
@@ -1294,10 +1438,11 @@ static sulfur_status test_retained_material(sulfur_window *window,
     }
     const float positions[] = {-1, -1, 1, -1, 1, 1, -1, 1};
     const float uv[] = {0, 0, 1, 0, 1, 1, 0, 1};
+    const float normals[] = {0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1};
     const uint32_t indices[] = {0, 1, 2, 0, 2, 3};
     const sulfur_graphics_geometry_desc desc = {
         .positions = positions, .position_components = 2U, .vertex_count = 4U, .texcoords = uv,
-        .indices = indices, .index_count = 6U, .topology = SULFUR_GRAPHICS_TRIANGLES,
+        .indices = indices, .index_count = 6U, .topology = SULFUR_GRAPHICS_TRIANGLES, .normals = normals,
     };
     if (status == SULFUR_STATUS_SUCCESS) {
         status = sulfur_graphics_geometry_create(graphics, &desc, &quad);
@@ -1311,13 +1456,26 @@ static sulfur_status test_retained_material(sulfur_window *window,
     (void)sulfur_graphics_material_init(&material, SULFUR_GRAPHICS_SHADING_UNLIT);
     sulfur_graphics_material background = material;
     background.diffuse = (sulfur_vec3f){0, 0, 0};
-    material.diffuse = (sulfur_vec3f){1, 0, 0};
+    sulfur_graphics_light light = {
+        .type = SULFUR_GRAPHICS_LIGHT_SPOT, .enabled = true, .color = {1, 0, 0},
+        .position = {0, 0, 50}, .direction = {0, 0, -4}, .intensity = 5000.f,
+        .range = 100.f, .inner_cone = .4f, .outer_cone = .6f,
+    };
+    if (spotlight) {
+        (void)sulfur_graphics_material_init(&material, SULFUR_GRAPHICS_SHADING_TRADITIONAL);
+    } else {
+        material.diffuse = (sulfur_vec3f){1, 0, 0};
+    }
     material.diffuse_map.texture = map;
     const sulfur_mat4f identity = sulfur_mat4f_identity();
     sulfur_graphics_target *buffer_target = NULL;
     for (uint32_t frame = 0U; frame < 6U && status == SULFUR_STATUS_SUCCESS; ++frame) {
         if (frame == 1U) {
-            material.diffuse = (sulfur_vec3f){1, 1, 1};
+            if (spotlight) {
+                light.color = (sulfur_vec3f){1, 1, 1};
+            } else {
+                material.diffuse = (sulfur_vec3f){1, 1, 1};
+            }
         } else if (frame == 2U) {
             status = sulfur_pane_invalidate(pane);
         } else if (frame == 3U) {
@@ -1352,7 +1510,8 @@ static sulfur_status test_retained_material(sulfur_window *window,
                 status = sulfur_pane_frame_begin(pane, &target);
                 if (status == SULFUR_STATUS_SUCCESS) {
                     buffer_target = buffered ? target : NULL;
-                    status = sulfur_graphics_draw_spatial_material(target, quad, &material, NULL,
+                    status = sulfur_graphics_draw_spatial_material_lights(target, quad, &material,
+                        &light, spotlight ? 1U : 0U,
                         identity, identity, identity, (sulfur_graphics_depth_state){0});
                     sulfur_status end = sulfur_pane_frame_end(pane);
                     if (status == SULFUR_STATUS_SUCCESS) {
@@ -1655,16 +1814,13 @@ int main(void)
     if (status == SULFUR_STATUS_SUCCESS) {
         status = test_buffered_pane(first, shared_graphics);
     }
-    if (status == SULFUR_STATUS_SUCCESS) {
-        status = test_retained_material(first, shared_graphics, false);
+    for (unsigned i = 0; i < 4 && status == SULFUR_STATUS_SUCCESS; ++i) {
+        bool buffered = (i & 1U) != 0U;
+        bool spotlight = (i & 2U) != 0U;
+        status = test_retained_material(first, shared_graphics, buffered, spotlight);
         if (status != SULFUR_STATUS_SUCCESS) {
-            fprintf(stderr, "Direct material pane test failed: %s\n", sulfur_status_string(status));
-        }
-    }
-    if (status == SULFUR_STATUS_SUCCESS) {
-        status = test_retained_material(first, shared_graphics, true);
-        if (status != SULFUR_STATUS_SUCCESS) {
-            fprintf(stderr, "Buffered material pane test failed: %s\n", sulfur_status_string(status));
+            fprintf(stderr, "%s %s pane test failed: %s\n", buffered ? "Buffered" : "Direct",
+                spotlight ? "spotlight" : "material", sulfur_status_string(status));
         }
     }
     if (status == SULFUR_STATUS_SUCCESS) {

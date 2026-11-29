@@ -84,7 +84,7 @@ static sulfur_status benchmark(sulfur_graphics_context *graphics, const char *pa
         }
     }
     sulfur_graphics_mesh *mesh = NULL;
-    uint64_t upload_time = 0, render_time = 0, gpu_bytes = 0;
+    uint64_t upload_time = 0, gpu_bytes = 0;
     uint32_t vertices = 0, indices = 0;
     sulfur_mesh_bounds bounds = {0};
     if (status == SULFUR_STATUS_SUCCESS) {
@@ -104,7 +104,22 @@ static sulfur_status benchmark(sulfur_graphics_context *graphics, const char *pa
         {.type = SULFUR_GRAPHICS_LIGHT_AMBIENT, .color = {1, 1, 1}, .intensity = .6f, .enabled = true},
         {.type = SULFUR_GRAPHICS_LIGHT_DIRECTIONAL, .color = {1, 1, 1}, .intensity = .8f,
          .direction = {-.3f, -.4f, -1}, .enabled = true},
+        {.type = SULFUR_GRAPHICS_LIGHT_SPOT, .color = {1, .65f, .45f}, .intensity = 2.f,
+         .position = {-.5f, .2f, 1.7f}, .direction = {.3f, -.15f, -1}, .range = 3.5f,
+         .inner_cone = .22f, .outer_cone = .55f, .enabled = true},
+        {.type = SULFUR_GRAPHICS_LIGHT_SPOT, .color = {.4f, .65f, 1}, .intensity = 1.5f,
+         .position = {.5f, .2f, 1.7f}, .direction = {-.3f, -.15f, -1}, .range = 3.5f,
+         .inner_cone = .38f, .outer_cone = .38f, .enabled = true},
+        {.type = SULFUR_GRAPHICS_LIGHT_SPOT, .color = {1, .4f, .65f}, .intensity = 1.5f,
+         .position = {0, -.6f, 1.6f}, .direction = {0, .3f, -1}, .range = 3.5f,
+         .inner_cone = .25f, .outer_cone = .5f, .enabled = true},
+        {.type = SULFUR_GRAPHICS_LIGHT_SPOT, .color = {.4f, 1, .65f}, .intensity = 1.5f,
+         .position = {0, .6f, 1.6f}, .direction = {0, -.3f, -1}, .range = 3.5f,
+         .inner_cone = .25f, .outer_cone = .5f, .enabled = true},
     };
+    const size_t baseline_lights = 2U;
+    const size_t spotlight_counts[] = {0, 1, sizeof(lights) / sizeof(lights[0]) - baseline_lights};
+    uint64_t render_times[sizeof(spotlight_counts) / sizeof(spotlight_counts[0])] = {0};
     float scale = bounds.radius > 0.0 ? (float)(1.0 / bounds.radius) : 1.f;
     sulfur_graphics_mesh_draw draw = {
         .model = sulfur_transform_compose_f32(sulfur_transform_scale_uniform_f32(scale),
@@ -112,28 +127,32 @@ static sulfur_status benchmark(sulfur_graphics_context *graphics, const char *pa
                 (float)-bounds.center.y, (float)-bounds.center.z})),
         .view = sulfur_transform_translation_f32((sulfur_vec3f){0, 0, -3}),
         .depth = {.test = true, .write = true, .cull = SULFUR_GRAPHICS_CULL_BACK},
-        .lights = lights, .light_count = sizeof(lights) / sizeof(lights[0]),
+        .lights = lights,
     };
     if (status == SULFUR_STATUS_SUCCESS) {
         status = sulfur_transform_perspective_f32(.85f, 1.f, .1f, 10.f, &draw.projection);
     }
-    for (unsigned i = 0; i < WARMUP + FRAMES && status == SULFUR_STATUS_SUCCESS; ++i) {
-        uint64_t start = now();
-        status = sulfur_graphics_begin(target, WIDTH, HEIGHT, 1);
-        if (status == SULFUR_STATUS_SUCCESS) {
-            status = sulfur_graphics_clear(target, (sulfur_graphics_color){.05f, .07f, .1f, 1});
-        }
-        if (status == SULFUR_STATUS_SUCCESS) {
-            status = sulfur_graphics_draw_mesh(target, mesh, &draw);
-        }
-        if (status == SULFUR_STATUS_SUCCESS) {
-            status = sulfur_graphics_end(target);
-        }
-        if (status == SULFUR_STATUS_SUCCESS) {
-            status = sulfur_graphics_target_wait(target);
-        }
-        if (i >= WARMUP) {
-            render_time += now() - start;
+    for (size_t configuration = 0; configuration < sizeof(spotlight_counts) / sizeof(spotlight_counts[0]) &&
+            status == SULFUR_STATUS_SUCCESS; ++configuration) {
+        draw.light_count = baseline_lights + spotlight_counts[configuration];
+        for (unsigned i = 0; i < WARMUP + FRAMES && status == SULFUR_STATUS_SUCCESS; ++i) {
+            uint64_t start = now();
+            status = sulfur_graphics_begin(target, WIDTH, HEIGHT, 1);
+            if (status == SULFUR_STATUS_SUCCESS) {
+                status = sulfur_graphics_clear(target, (sulfur_graphics_color){.05f, .07f, .1f, 1});
+            }
+            if (status == SULFUR_STATUS_SUCCESS) {
+                status = sulfur_graphics_draw_mesh(target, mesh, &draw);
+            }
+            if (status == SULFUR_STATUS_SUCCESS) {
+                status = sulfur_graphics_end(target);
+            }
+            if (status == SULFUR_STATUS_SUCCESS) {
+                status = sulfur_graphics_target_wait(target);
+            }
+            if (i >= WARMUP) {
+                render_times[configuration] += now() - start;
+            }
         }
     }
     sulfur_graphics_target_destroy(target);
@@ -147,13 +166,61 @@ static sulfur_status benchmark(sulfur_graphics_context *graphics, const char *pa
         printf("%s (%u vertices, %u indices)\n"
             "  read %.3f ms, parse %.3f ms, triangulate %.3f ms, deduplicate %.3f ms,\n"
             "  generate normals %.3f ms, decode textures %.3f ms, upload %.3f ms,\n"
-            "  render %.3f ms/frame (%u frames at %ux%u including Vulkan completion),\n"
             "  CPU peak %zu B, retained %zu B, Vulkan allocations %" PRIu64 " B\n",
             label, vertices, indices, profile.read_ns * 1e-6, profile.parse_ns * 1e-6,
             profile.triangulate_ns * 1e-6, profile.deduplicate_ns * 1e-6, profile.normals_ns * 1e-6,
-            profile.decode_ns * 1e-6, upload_time * 1e-6, render_time * 1e-6 / FRAMES,
-            FRAMES, WIDTH, HEIGHT, profile.peak_bytes, profile.retained_bytes, gpu_bytes);
+            profile.decode_ns * 1e-6, upload_time * 1e-6, profile.peak_bytes, profile.retained_bytes, gpu_bytes);
+        for (size_t i = 0; i < sizeof(spotlight_counts) / sizeof(spotlight_counts[0]); ++i) {
+            printf("  render with %zu spotlights: %.3f ms/frame (%u frames at %ux%u including Vulkan completion)\n",
+                spotlight_counts[i], render_times[i] * 1e-6 / FRAMES, FRAMES, WIDTH, HEIGHT);
+        }
     }
+    return status;
+}
+
+static sulfur_status benchmark_normalization(void)
+{
+    const uint32_t counts[] = {42, (GRID + 1U) * (GRID + 1U), 1048576};
+    size_t maximum = counts[sizeof(counts) / sizeof(counts[0]) - 1U];
+    sulfur_vec3d *sums = calloc(maximum, sizeof(*sums));
+    sulfur_vec3d *normals = calloc(maximum, sizeof(*normals));
+    if (sums == NULL || normals == NULL) {
+        free(sums);
+        free(normals);
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    for (size_t i = 0; i < maximum; ++i) {
+        sums[i] = (sulfur_vec3d){(double)(i % 29U) - 14.0, (double)(i % 31U) - 15.0, 16.0};
+    }
+    sulfur_math_context *math = NULL;
+    sulfur_status status = sulfur_math_context_create(&math);
+    for (size_t i = 0; status == SULFUR_STATUS_SUCCESS && i < sizeof(counts) / sizeof(counts[0]); ++i) {
+        for (unsigned adaptive = 0; adaptive < 2 && status == SULFUR_STATUS_SUCCESS; ++adaptive) {
+            uint64_t elapsed = 0;
+            sulfur_math_context *context = adaptive ? math : NULL;
+            enum { REPEATS = 6 };
+            for (unsigned j = 0; j <= REPEATS && status == SULFUR_STATUS_SUCCESS; ++j) {
+                uint64_t start = now();
+                status = sulfur_vec3d_array_normalize(context, sums, normals, counts[i]);
+                if (j != 0) {
+                    elapsed += now() - start;
+                }
+            }
+            if (status == SULFUR_STATUS_SUCCESS) {
+                sulfur_math_diagnostics diagnostics = {0};
+                if (adaptive) {
+                    status = sulfur_math_last_diagnostics(math, &diagnostics);
+                }
+                const char *path = diagnostics.path == SULFUR_MATH_EXECUTION_SCHEDULED ? "scheduled" : "CPU";
+                printf("  %u normals, %s (%s): %.3f ms, %" PRIu64 " B uploaded, %" PRIu64 " B read back\n",
+                    counts[i], adaptive ? "adaptive" : "direct", path, elapsed * 1e-6 / REPEATS,
+                    diagnostics.upload_bytes, diagnostics.readback_bytes);
+            }
+        }
+    }
+    sulfur_math_context_destroy(math);
+    free(sums);
+    free(normals);
     return status;
 }
 
@@ -190,6 +257,10 @@ int main(void)
         if (status == SULFUR_STATUS_SUCCESS) {
             status = destroyed;
         }
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        puts("Math array normalization, mean after warmup");
+        status = benchmark_normalization();
     }
     unlink(grid);
     unlink(mtl);

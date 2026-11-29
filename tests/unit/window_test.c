@@ -500,6 +500,60 @@ static void test_material_defaults_and_validation(void **state)
     }
 }
 
+static void test_spotlight_validation(void **state)
+{
+    (void)state;
+    const sulfur_graphics_light spot = {
+        .type = SULFUR_GRAPHICS_LIGHT_SPOT, .enabled = true, .color = {0, .5f, 1},
+        .position = {-1, 0, 2}, .direction = {0, 0, -7}, .intensity = 2.f,
+        .range = 9.f, .minimum_distance = .25f, .inner_cone = .2f, .outer_cone = .6f,
+    };
+    assert_int_equal(sulfur_graphics_light_validate(NULL), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_graphics_light_validate(&spot), SULFUR_STATUS_SUCCESS);
+    sulfur_graphics_light boundary = spot;
+    boundary.inner_cone = boundary.outer_cone = SULFUR_MATH_PI_F32 * .5f;
+    boundary.range = boundary.minimum_distance = boundary.intensity = 0.f;
+    boundary.enabled = false;
+    assert_int_equal(sulfur_graphics_light_validate(&boundary), SULFUR_STATUS_SUCCESS);
+    boundary.inner_cone = boundary.outer_cone = 0.f;
+    assert_int_equal(sulfur_graphics_light_validate(&boundary), SULFUR_STATUS_SUCCESS);
+
+    sulfur_graphics_light invalid[] = {
+        spot, spot, spot, spot, spot, spot, spot, spot, spot,
+        spot, spot, spot, spot, spot, spot, spot, spot,
+    };
+    invalid[0].position.x = NAN;
+    invalid[1].position.y = INFINITY;
+    invalid[2].direction = (sulfur_vec3f){0};
+    invalid[3].direction.z = NAN;
+    invalid[4].direction.x = INFINITY;
+    invalid[5].color.y = 1.1f;
+    invalid[6].color.x = NAN;
+    invalid[7].intensity = INFINITY;
+    invalid[8].intensity = -.1f;
+    invalid[9].range = NAN;
+    invalid[10].range = -.1f;
+    invalid[11].minimum_distance = INFINITY;
+    invalid[12].minimum_distance = -.1f;
+    invalid[13].inner_cone = -.1f;
+    invalid[14].inner_cone = .7f;
+    invalid[15].outer_cone = 1.6f;
+    invalid[16].outer_cone = NAN;
+    for (size_t i = 0U; i < sizeof(invalid) / sizeof(invalid[0]); ++i) {
+        assert_int_equal(sulfur_graphics_light_validate(&invalid[i]), SULFUR_STATUS_INVALID_ARGUMENT);
+    }
+    const sulfur_graphics_light ambient = {.type = SULFUR_GRAPHICS_LIGHT_AMBIENT};
+    assert_int_equal(sulfur_graphics_light_validate(&ambient), SULFUR_STATUS_SUCCESS);
+    boundary = spot;
+    boundary.type = SULFUR_GRAPHICS_LIGHT_POINT;
+    boundary.direction = (sulfur_vec3f){0};
+    assert_int_equal(sulfur_graphics_light_validate(&boundary), SULFUR_STATUS_SUCCESS);
+    boundary.type = SULFUR_GRAPHICS_LIGHT_DIRECTIONAL;
+    assert_int_equal(sulfur_graphics_light_validate(&boundary), SULFUR_STATUS_INVALID_ARGUMENT);
+    boundary.type = SULFUR_GRAPHICS_LIGHT_AREA;
+    assert_int_equal(sulfur_graphics_light_validate(&boundary), SULFUR_STATUS_INVALID_ARGUMENT);
+}
+
 static void test_retained_material_snapshot(void **state)
 {
     (void)state;
@@ -1218,6 +1272,7 @@ int main(void)
         cmocka_unit_test(test_textured_draw_resources),
         cmocka_unit_test(test_direct_pane_command_reuse),
         cmocka_unit_test(test_material_defaults_and_validation),
+        cmocka_unit_test(test_spotlight_validation),
         cmocka_unit_test(test_retained_material_snapshot),
         cmocka_unit_test(test_pane_texture_invalidation),
         cmocka_unit_test(test_virtual_pane_contracts_and_feedback_loops),

@@ -109,29 +109,45 @@ void main()
                      material_sample(specular_map, 4u, flags.xy, surface_uv).rgb;
     uint light_count = uint(material[base + 4u].x);
     for (uint i = 0u; i < light_count; ++i) {
-        uint light_base = base + 15u + 3u * i;
+        uint light_base = base + 15u + 4u * i;
         vec4 light = material[light_base];
         if (light.w == 0.0) {
             continue;
         }
         vec4 source = material[light_base + 1u];
-        vec3 light_color = sulfur_srgb_to_linear(light.rgb) * light.w;
+        vec3 light_color = sulfur_srgb_to_linear(light.rgb);
         uint kind = uint(source.w);
         if (kind == 0u) {
-            color += ambient_color * light_color;
+            color += ambient_color * (light_color * light.w);
             continue;
         }
         vec3 direction = source.xyz;
-        if (kind == 2u) {
-            vec2 limits = material[light_base + 2u].xy;
+        float distance_clamped = 1.0;
+        float strength = light.w;
+        if (kind == 2u || kind == 3u) {
+            vec4 limits = material[light_base + 2u];
             vec3 delta = source.xyz - world_position;
-            float distance_to_light = length(delta);
-            if (limits.x > 0.0 && distance_to_light >= limits.x) {
+            float magnitude = max(abs(delta.x), max(abs(delta.y), abs(delta.z)));
+            if (!(magnitude > 0.0) || any(isinf(delta)) || any(isnan(delta))) {
                 continue;
             }
-            direction = material_unit(delta);
-            float distance_clamped = max(max(distance_to_light, limits.y), 1e-6);
-            light_color /= distance_clamped * distance_clamped;
+            vec3 scaled = delta / magnitude;
+            float scaled_length = length(scaled);
+            float distance_to_light = magnitude * scaled_length;
+            if (isinf(distance_to_light) || (limits.x > 0.0 && distance_to_light >= limits.x)) {
+                continue;
+            }
+            direction = scaled / scaled_length;
+            if (kind == 3u) {
+                float angle_cos = clamp(dot(direction, material[light_base + 3u].xyz), -1.0, 1.0);
+                if (angle_cos < limits.w) {
+                    continue;
+                }
+                if (limits.z > limits.w) {
+                    strength *= smoothstep(limits.w, limits.z, angle_cos);
+                }
+            }
+            distance_clamped = max(max(distance_to_light, limits.y), 1e-6);
         }
         float incidence = dot(normal, direction);
         if (incidence > 0.0) {
@@ -139,7 +155,13 @@ void main()
             float highlight = dot(normal, towards_view) > 0.0
                 ? pow(max(dot(normal, halfway), 0.0), max(1.0, specular.w * shine))
                 : 0.0;
-            color += light_color * (base_color * incidence + reflected * highlight);
+            vec3 response = light_color * (base_color * incidence + reflected * highlight);
+            if (distance_clamped < 1.0) {
+                response /= distance_clamped * distance_clamped;
+            } else {
+                strength = (strength / distance_clamped) / distance_clamped;
+            }
+            color += min(response * strength, vec3(1.0));
         }
     }
 #else
