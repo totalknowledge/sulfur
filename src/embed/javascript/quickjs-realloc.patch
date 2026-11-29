@@ -1,0 +1,36 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -1932,9 +1932,14 @@
+         return 0;
+ }
+ 
++static void *js_realloc_opaque(void *opaque, void *ptr, size_t size)
++{
++    return js_realloc_rt(opaque, ptr, size);
++}
++
+ static inline void js_dbuf_init(JSContext *ctx, DynBuf *s)
+ {
+-    dbuf_init2(s, ctx->rt, (DynBufReallocFunc *)js_realloc_rt);
++    dbuf_init2(s, ctx->rt, js_realloc_opaque);
+ }
+ 
+ static void *js_realloc_bytecode_rt(void *opaque, void *ptr, size_t size)
+@@ -29840,5 +29845,5 @@
+-    p = strrchr(base_name, '/');
+-    if (p)
+-        len = p - base_name;
++    const char *base_slash = strrchr(base_name, '/');
++    if (base_slash)
++        len = base_slash - base_name;
+     else
+         len = 0;
+@@ -46361,7 +46366,7 @@
+     if (buf_len < 0)
+         return -1;
+     out_len = unicode_normalize(&out_buf, buf, buf_len, n_type,
+-                                ctx->rt, (DynBufReallocFunc *)js_realloc_rt);
++                                ctx->rt, js_realloc_opaque);
+     js_free(ctx, buf);
+     if (out_len < 0)
+         return -1;

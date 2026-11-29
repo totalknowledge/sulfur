@@ -52,6 +52,20 @@ static sulfur_status check_pixel(sulfur_graphics_target *target,
     return status;
 }
 
+static sulfur_status check_value_label(sulfur_graphics_target *target)
+{
+    uint8_t pixels[200U * 200U * 4U];
+    sulfur_status status = sulfur_graphics_target_read_rgba8(target, pixels, sizeof pixels);
+    if (status != SULFUR_STATUS_SUCCESS) return status;
+    for (size_t y = 20U; y < 32U; ++y) {
+        for (size_t x = 160U; x < 180U; ++x) {
+            if (pixels[(y * 200U + x) * 4U] < 200U) return SULFUR_STATUS_SUCCESS;
+        }
+    }
+    fputs("Slider value label did not render inside the control's right edge\n", stderr);
+    return SULFUR_STATUS_INITIALIZATION_FAILED;
+}
+
 int main(void)
 {
     sulfur_graphics_context *graphics = NULL;
@@ -90,6 +104,9 @@ int main(void)
     if (status == SULFUR_STATUS_SUCCESS) {
         status = sulfur_ui_slider_set_value(slider, 50.0, false);
     }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_ui_slider_set_value_display(slider, true);
+    }
     const char artwork[] =
         "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10' preserveAspectRatio='none'>"
         "<rect id='track' width='10' height='10' fill='blue'/>"
@@ -113,6 +130,9 @@ int main(void)
     }
     if (status == SULFUR_STATUS_SUCCESS) {
         status = check_pixel(target, 200U, 145U, 36U, 0U, 0U, 255U);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = check_value_label(target);
     }
     const char css[] = "#fill { fill: lime; }";
     if (status == SULFUR_STATUS_SUCCESS) {
@@ -159,9 +179,6 @@ int main(void)
     }
     if (status == SULFUR_STATUS_SUCCESS) {
         status = sulfur_ui_slider_set_ticks(slider, 5U, true);
-    }
-    if (status == SULFUR_STATUS_SUCCESS) {
-        status = sulfur_ui_slider_set_value_display(slider, true);
     }
     if (status == SULFUR_STATUS_SUCCESS) {
         status = draw_frame(ui, target, 1U);

@@ -1,0 +1,22 @@
+newmtl Ceramic
+Ka 0.38 0.46 0.60
+Kd 0.93 0.95 1.0
+Ks 0.44 0.51 0.60
+Ns 45
+illum 2
+map_Kd -s 2 2 -clamp off sample.png
+
+newmtl Copper
+Ka 0.45 0.24 0.12
+Kd 0.88 0.46 0.24
+Ks 0.72 0.51 0.37
+Ns 38
+illum 2
+
+newmtl Teal
+Ka 0.11 0.35 0.35
+Kd 0.15 0.73 0.64
+Ks 0.57 0.65 0.59
+Ke 0.015 0.06 0.055
+Ns 64
+illum 2

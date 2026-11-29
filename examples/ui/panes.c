@@ -2,6 +2,14 @@
 #include <sulfur/window.h>
 
 #include <stdio.h>
+#include <string.h>
+
+sulfur_status sulfur_ui_example_open(const char *title, uint32_t width, uint32_t height,
+    sulfur_event_loop *loop, sulfur_window_context **windows, sulfur_window **window,
+    sulfur_input_context **input, sulfur_graphics_context **graphics);
+sulfur_status sulfur_ui_example_label(sulfur_graphics_target *target, const char *text,
+    float x, float baseline, float size, bool dark);
+sulfur_status sulfur_ui_example_dispatch(sulfur_event_loop *loop, sulfur_event_context *events);
 
 typedef struct observations {
     uint64_t context_id;
@@ -42,7 +50,7 @@ static sulfur_status render_pane(sulfur_pane *pane, sulfur_ui_context *ui,
     return status;
 }
 
-int main(void)
+static int run_headless(void)
 {
     sulfur_graphics_context *graphics = NULL;
     sulfur_pane *lower = NULL;
@@ -212,5 +220,243 @@ int main(void)
         return 1;
     }
     puts("Rendered overlapping virtual panes; the front UI context received input");
+    return 0;
+}
+
+typedef struct pane_demo {
+    const char *name;
+    sulfur_window_rect bounds;
+    sulfur_graphics_color color;
+    sulfur_ui_rect button_bounds;
+    sulfur_pane *pane;
+    sulfur_ui_context *ui;
+} pane_demo;
+
+typedef struct pane_gallery {
+    sulfur_window *window;
+    sulfur_pane *background;
+    sulfur_pane *texture_view;
+    pane_demo panels[3];
+    const char *last_activation;
+    size_t activations;
+    bool redraw;
+} pane_gallery;
+
+static sulfur_event_flow pane_window_changed(const void *payload, void *user)
+{
+    const sulfur_window_event *event = payload;
+    pane_gallery *gallery = user;
+    if (event->window == gallery->window) gallery->redraw = true;
+    return SULFUR_EVENT_CONTINUE;
+}
+
+static sulfur_event_flow pane_interacted(const void *payload, void *user)
+{
+    const sulfur_ui_event *event = payload;
+    pane_gallery *gallery = user;
+    if (event->context_id < 1U || event->context_id > 3U) return SULFUR_EVENT_CONTINUE;
+    size_t panel = (size_t)event->context_id - 1U;
+    if (event->kind == SULFUR_UI_FOCUS_GAINED) {
+        for (size_t i = 0U; i < 3U; ++i) {
+            if (i != panel) (void)sulfur_ui_focus_control(gallery->panels[i].ui, NULL, false);
+        }
+    } else if (event->kind == SULFUR_UI_ACTIVATED) {
+        gallery->last_activation = gallery->panels[panel].name;
+        ++gallery->activations;
+        gallery->redraw = true;
+    }
+    return SULFUR_EVENT_CONTINUE;
+}
+
+static sulfur_status draw_panel(pane_demo *panel, double scale, bool window_pane)
+{
+    if (window_pane && !sulfur_ui_is_dirty(panel->ui)) {
+        sulfur_status status = sulfur_pane_frame_reuse(panel->pane);
+        if (status != SULFUR_STATUS_RESOURCE_BUSY) return status;
+    }
+    sulfur_graphics_target *target = NULL;
+    sulfur_status status = sulfur_pane_frame_begin(panel->pane, &target);
+    if (status != SULFUR_STATUS_SUCCESS) return status;
+    float width = (float)panel->bounds.width;
+    float height = (float)panel->bounds.height;
+    status = sulfur_graphics_clear(target, panel->color);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_graphics_set_orthographic(target, 0, width, 0, height);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_graphics_fill_ellipse(target, width - 70, window_pane ? -54 : height - 58,
+            136, 114, (sulfur_graphics_color){.80f, .88f, 1, .16f});
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_ui_example_label(target, panel->name, 16, 29, 20, true);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_ui_render(panel->ui, target, scale);
+    sulfur_status end = sulfur_pane_frame_end(panel->pane);
+    return status == SULFUR_STATUS_SUCCESS ? end : status;
+}
+
+static sulfur_status draw_background(const pane_gallery *gallery, const sulfur_window_info *info)
+{
+    sulfur_graphics_target *target = NULL;
+    sulfur_status status = sulfur_pane_frame_begin(gallery->background, &target);
+    if (status != SULFUR_STATUS_SUCCESS) return status;
+    status = sulfur_graphics_clear(target, (sulfur_graphics_color){.08f, .11f, .17f, 1});
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_graphics_set_orthographic(target, 0, (float)info->logical_width,
+                                                  0, (float)info->logical_height);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_ui_example_label(target, "Pane composition", 24, 39, 25, true);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_ui_example_label(target,
+            "Select a pane's button. The circles show clipping at the pane edges.", 24, 68, 15, true);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        sulfur_window_render_stats stats;
+        status = sulfur_window_get_render_stats(gallery->window, &stats);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            char result[180];
+            snprintf(result, sizeof result, "Last activation %s   |   Activations %zu   |   Retained pane hits %llu",
+                gallery->last_activation, gallery->activations, (unsigned long long)stats.cache_hits);
+            status = sulfur_ui_example_label(target, result, 24, 453, 15, true);
+        }
+    }
+    sulfur_status end = sulfur_pane_frame_end(gallery->background);
+    return status == SULFUR_STATUS_SUCCESS ? end : status;
+}
+
+static sulfur_status draw_panes(pane_gallery *gallery, const sulfur_window_info *info)
+{
+    pane_demo *virtual_panel = &gallery->panels[2];
+    bool refresh_texture = sulfur_ui_is_dirty(virtual_panel->ui);
+    sulfur_status status = refresh_texture ? draw_panel(virtual_panel, 1.0, false)
+                                           : SULFUR_STATUS_SUCCESS;
+    if (status == SULFUR_STATUS_SUCCESS && refresh_texture) {
+        status = sulfur_pane_invalidate(gallery->texture_view);
+    }
+    sulfur_graphics_target *target = NULL;
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_window_frame_begin(gallery->window, &target);
+    if (status != SULFUR_STATUS_SUCCESS) return status;
+    status = draw_background(gallery, info);
+    for (size_t i = 0U; i < 2U && status == SULFUR_STATUS_SUCCESS; ++i) {
+        status = draw_panel(&gallery->panels[i], info->display_scale, true);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_pane_frame_reuse(gallery->texture_view);
+        if (status == SULFUR_STATUS_RESOURCE_BUSY) {
+            sulfur_graphics_texture *texture = NULL;
+            status = sulfur_pane_get_texture(virtual_panel->pane, &texture);
+            if (status == SULFUR_STATUS_SUCCESS) status = sulfur_pane_frame_begin(gallery->texture_view, &target);
+            if (status == SULFUR_STATUS_SUCCESS) {
+                float width = (float)virtual_panel->bounds.width;
+                float height = (float)virtual_panel->bounds.height;
+                status = sulfur_graphics_set_orthographic(target, 0, width, 0, height);
+                if (status == SULFUR_STATUS_SUCCESS) {
+                    status = sulfur_graphics_draw_masked(target, 0, 0, width, height, texture,
+                        SULFUR_GRAPHICS_FILTER_LINEAR, NULL, SULFUR_GRAPHICS_FILTER_LINEAR,
+                        SULFUR_GRAPHICS_MASK_ALPHA, 1);
+                }
+                sulfur_status end = sulfur_pane_frame_end(gallery->texture_view);
+                if (status == SULFUR_STATUS_SUCCESS) status = end;
+            }
+        }
+    }
+    sulfur_status end = sulfur_window_frame_end(gallery->window);
+    return status == SULFUR_STATUS_SUCCESS ? end : status;
+}
+
+int main(int argc, char **argv)
+{
+    if (argc == 2 && strcmp(argv[1], "--headless") == 0) return run_headless();
+    bool one_frame = argc == 2 && strcmp(argv[1], "--once") == 0;
+    if (argc != 1 && !one_frame && (argc != 2 || strcmp(argv[1], "--window") != 0)) {
+        fputs("Usage: panes [--headless | --window | --once]\n", stderr);
+        return 1;
+    }
+    pane_gallery gallery = {
+        .panels = {
+            {.name = "Direct pane", .bounds = {24, 96, 342, 164},
+             .color = {.14f, .27f, .43f, 1}, .button_bounds = {28, 109, 260, 43}},
+            {.name = "Buffered pane", .bounds = {224, 167, 348, 167},
+             .color = {.23f, .20f, .42f, 1}, .button_bounds = {12, 34, 146, 50}},
+            {.name = "Virtual pane texture", .bounds = {480, 267, 256, 149},
+             .color = {.13f, .37f, .34f, 1}, .button_bounds = {18, 66, 161, 44}},
+        },
+        .last_activation = "none", .redraw = true,
+    };
+    sulfur_event_context *events = NULL;
+    sulfur_event_loop *loop = NULL;
+    sulfur_input_context *input = NULL;
+    sulfur_window_context *windows = NULL;
+    sulfur_graphics_context *graphics = NULL;
+    sulfur_window_info info = {0};
+    sulfur_status status = sulfur_event_context_create(NULL, &events);
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_event_loop_create(events, NULL, &loop);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_ui_example_open("Sulfur UI Panes", 760U, 477U, loop, &windows,
+                                       &gallery.window, &input, &graphics);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_window_get_info(gallery.window, &info);
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_window_get_default_pane(gallery.window, &gallery.background);
+    for (size_t i = 0U; i < 3U && status == SULFUR_STATUS_SUCCESS; ++i) {
+        pane_demo *panel = &gallery.panels[i];
+        const sulfur_pane_config pane_config = {
+            .bounds = panel->bounds, .stacking_order = (int32_t)i + 1,
+            .visible = true, .buffered = i == 1U,
+        };
+        status = sulfur_pane_create(gallery.window, &pane_config,
+            i == 2U ? &gallery.texture_view : &panel->pane);
+        if (status == SULFUR_STATUS_SUCCESS && i == 2U) {
+            status = sulfur_pane_create_virtual(graphics, panel->bounds.width,
+                panel->bounds.height, &panel->pane);
+        }
+        const sulfur_ui_config ui_config = {
+            .events = events, .loop = loop, .input = input, .graphics = graphics,
+            .context_id = i + 1U, .window_id = info.id, .input_priority = (int)i + 1,
+            .origin_x = panel->bounds.x, .origin_y = panel->bounds.y,
+            .width = panel->bounds.width, .height = panel->bounds.height,
+        };
+        if (status == SULFUR_STATUS_SUCCESS) status = sulfur_ui_context_create(&ui_config, &panel->ui);
+        sulfur_ui_button *button = NULL;
+        if (status == SULFUR_STATUS_SUCCESS) status = sulfur_ui_button_create(panel->ui, &button);
+        if (status == SULFUR_STATUS_SUCCESS) status = sulfur_ui_button_set_text(button, "Activate");
+        if (status == SULFUR_STATUS_SUCCESS) status = sulfur_ui_button_set_bounds(button, panel->button_bounds);
+    }
+    sulfur_event_subscription subscription = 0U;
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_event_on(events, &sulfur_window_event_type,
+        0, pane_window_changed, &gallery, &subscription);
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_event_on(events, &sulfur_ui_event_type,
+        0, pane_interacted, &gallery, &subscription);
+    size_t frames = 0U;
+    while (status == SULFUR_STATUS_SUCCESS && !sulfur_window_should_close(gallery.window)) {
+        status = sulfur_window_get_info(gallery.window, &info);
+        bool dirty = gallery.redraw;
+        for (size_t i = 0U; i < 3U && status == SULFUR_STATUS_SUCCESS; ++i) {
+            status = sulfur_ui_last_error(gallery.panels[i].ui);
+            dirty |= sulfur_ui_is_dirty(gallery.panels[i].ui);
+        }
+        if (status == SULFUR_STATUS_SUCCESS && !info.minimized && dirty) {
+            status = draw_panes(&gallery, &info);
+            if (status == SULFUR_STATUS_SUCCESS) ++frames;
+            gallery.redraw = false;
+            if (one_frame) break;
+        }
+        if (status == SULFUR_STATUS_SUCCESS) status = sulfur_event_loop_wait(loop);
+        if (status == SULFUR_STATUS_SUCCESS) status = sulfur_ui_example_dispatch(loop, events);
+    }
+    sulfur_window_destroy(gallery.window);
+    sulfur_pane_destroy(gallery.panels[2].pane);
+    for (size_t i = 0U; i < 3U; ++i) sulfur_ui_context_destroy(gallery.panels[i].ui);
+    sulfur_window_context_destroy(windows);
+    sulfur_input_context_destroy(input);
+    sulfur_event_loop_destroy(loop);
+    sulfur_event_context_destroy(events);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        fprintf(stderr, "Sulfur UI Panes failed: %s. Window mode requires Wayland and Vulkan.\n",
+            sulfur_status_string(status));
+        return 1;
+    }
+    printf("Sulfur UI Panes: %zu window frames at %.1fx\n", frames, info.display_scale);
     return 0;
 }

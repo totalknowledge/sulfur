@@ -140,6 +140,7 @@ sulfur_mat4f sulfur_transform_2d_to_mat4f(sulfur_mat3d transform)
 #else
 #include "math/math_internal.h"
 
+#include <float.h>
 #include <math.h>
 
 #include "src/math/transform/transform_op_fp32.inc"
@@ -440,6 +441,46 @@ sulfur_vec3f sulfur_transform_direction_f32(sulfur_mat4f transform, sulfur_vec3f
         transform.m[4] * direction.x + transform.m[5] * direction.y + transform.m[6] * direction.z,
         transform.m[8] * direction.x + transform.m[9] * direction.y + transform.m[10] * direction.z,
     };
+}
+
+sulfur_status sulfur_transform_normal_matrix_f32(sulfur_mat4f transform, sulfur_mat3f *out)
+{
+    if (out == NULL || transform.m[12] != 0.0f || transform.m[13] != 0.0f ||
+        transform.m[14] != 0.0f || transform.m[15] != 1.0f) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    for (size_t i = 0U; i < 12U; ++i) {
+        if (!isfinite(transform.m[i])) {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+    }
+    const sulfur_vec3d first = {transform.m[0], transform.m[4], transform.m[8]};
+    const sulfur_vec3d second = {transform.m[1], transform.m[5], transform.m[9]};
+    const sulfur_vec3d third = {transform.m[2], transform.m[6], transform.m[10]};
+    const sulfur_vec3d first_cofactor = sulfur_vec3d_cross(second, third);
+    const sulfur_vec3d second_cofactor = sulfur_vec3d_cross(third, first);
+    const sulfur_vec3d third_cofactor = sulfur_vec3d_cross(first, second);
+    const double determinant = sulfur_vec3d_dot(first, first_cofactor);
+    const double scale = fabs(first.x * first_cofactor.x) + fabs(first.y * first_cofactor.y) +
+                         fabs(first.z * first_cofactor.z);
+    if (fabs(determinant) <= 8.0 * DBL_EPSILON * scale) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    const double values[] = {
+        first_cofactor.x, second_cofactor.x, third_cofactor.x,
+        first_cofactor.y, second_cofactor.y, third_cofactor.y,
+        first_cofactor.z, second_cofactor.z, third_cofactor.z,
+    };
+    sulfur_mat3f matrix;
+    for (size_t i = 0U; i < 9U; ++i) {
+        double component = values[i] / determinant;
+        if (!isfinite(component) || fabs(component) > FLT_MAX) {
+            return SULFUR_STATUS_INVALID_RANGE;
+        }
+        matrix.m[i] = (float)component;
+    }
+    *out = matrix;
+    return SULFUR_STATUS_SUCCESS;
 }
 
 sulfur_vec3d sulfur_transform_direction_f64(sulfur_mat4d transform, sulfur_vec3d direction)

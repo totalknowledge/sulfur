@@ -1,27 +1,27 @@
 load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
 
 cc_binary(
     name = "buttons",
     srcs = ["buttons.c"],
+    data = ["game_button.svg"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
-    deps = ["//:sulfur_ui", "//:sulfur_window"],
+    deps = [":gallery_support", "//:sulfur_ui"],
     visibility = ["//examples:__pkg__"],
 )
 
-cc_binary(
-    name = "svg_buttons",
+cc_library(
+    name = "gallery_support",
     srcs = ["svg_buttons.c"],
-    data = ["game_button.svg"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
-    deps = ["//:sulfur_ui"],
-    visibility = ["//examples:__pkg__"],
+    deps = ["//:sulfur_ui", "//:sulfur_window"],
 )
 
 cc_binary(
     name = "runtime",
     srcs = ["runtime.c"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
-    deps = ["//:sulfur_ui", "//:sulfur_runtime"],
+    deps = [":gallery_support", "//:sulfur_ui", "//:sulfur_runtime", "//:sulfur_window"],
     visibility = ["//examples:__pkg__"],
 )
 
@@ -29,15 +29,16 @@ cc_binary(
     name = "panes",
     srcs = ["panes.c"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
-    deps = ["//:sulfur_ui", "//:sulfur_window"],
+    deps = [":gallery_support", "//:sulfur_ui", "//:sulfur_window"],
     visibility = ["//examples:__pkg__"],
 )
 
 cc_binary(
     name = "checkboxes",
     srcs = ["checkboxes.c"],
+    data = ["game_checkbox.svg"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
-    deps = ["//:sulfur_ui"],
+    deps = [":gallery_support", "//:sulfur_ui"],
     visibility = ["//examples:__pkg__"],
 )
 
@@ -45,15 +46,6 @@ cc_binary(
     name = "sliders",
     srcs = ["sliders.c"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
-    deps = ["//:sulfur_ui", "//:sulfur_window"],
-    visibility = ["//examples:__pkg__"],
-)
-
-cc_binary(
-    name = "svg_checkboxes",
-    srcs = ["svg_checkboxes.c"],
-    data = ["game_checkbox.svg"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
-    deps = ["//:sulfur_ui"],
+    deps = [":gallery_support", "//:sulfur_ui"],
     visibility = ["//examples:__pkg__"],
 )

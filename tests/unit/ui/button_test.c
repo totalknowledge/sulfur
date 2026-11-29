@@ -304,6 +304,23 @@ static void test_focus_loss_cancels_press(void **state)
     assert_false(current.focused);
 }
 
+static void test_pointer_departure_cancels_capture(void **state)
+{
+    fixture *test = *state;
+    sulfur_ui_button_state current = {0};
+    input(test, SULFUR_INPUT_POINTER_ENTERED, 0U, 20.0, 20.0, 0U);
+    assert_int_equal(sulfur_ui_button_get_state(test->first, &current), SULFUR_STATUS_SUCCESS);
+    assert_true(current.hovered);
+    input(test, SULFUR_INPUT_BUTTON_PRESSED, 272U, 20.0, 20.0, 0U);
+    input(test, SULFUR_INPUT_POINTER_LEFT, 0U, 20.0, 20.0, 0U);
+    input(test, SULFUR_INPUT_BUTTON_RELEASED, 272U, 20.0, 20.0, 0U);
+    assert_int_equal(sulfur_ui_button_get_state(test->first, &current), SULFUR_STATUS_SUCCESS);
+    assert_false(current.hovered || current.pressed || current.armed);
+    dispatch(test);
+    assert_int_equal(count_kind(test, SULFUR_UI_CANCELLED), 1U);
+    assert_int_equal(count_kind(test, SULFUR_UI_ACTIVATED), 0U);
+}
+
 static void test_style_resolution(void **state)
 {
     (void)state;
@@ -390,6 +407,7 @@ int main(void)
         cmocka_unit_test_setup_teardown(test_measure_and_accessibility, setup, teardown),
         cmocka_unit_test_setup_teardown(test_empty_region_and_disable_during_press, setup, teardown),
         cmocka_unit_test_setup_teardown(test_focus_loss_cancels_press, setup, teardown),
+        cmocka_unit_test_setup_teardown(test_pointer_departure_cancels_capture, setup, teardown),
         cmocka_unit_test_setup_teardown(test_style_resolution, setup, teardown),
         cmocka_unit_test(test_explicit_repeat),
     };

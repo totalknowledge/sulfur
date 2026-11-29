@@ -19,6 +19,8 @@ typedef struct observations {
     char native_first;
     size_t count;
     size_t lower_priority_calls;
+    uint64_t window_id;
+    uint32_t modifiers;
 } observations;
 
 static uint64_t fake_clock(void *user)
@@ -32,6 +34,8 @@ static sulfur_event_flow high_handler(const void *payload, void *user)
     const sulfur_input_event *event = payload;
     observed->kinds[observed->count] = event->kind;
     observed->device_ids[observed->count++] = event->device_id;
+    observed->window_id = event->window_id;
+    observed->modifiers = event->modifiers;
     if (event->kind == SULFUR_INPUT_EVENTS_LOST) {
         observed->lost_count += event->lost_count;
     }
@@ -351,6 +355,50 @@ static void test_disconnection_after_loss(void **state)
     sulfur_event_context_destroy(events);
 }
 
+static void test_wayland_events(void **state)
+{
+    (void)state;
+    sulfur_event_context *events = NULL;
+    sulfur_event_loop *loop = NULL;
+    sulfur_input_context *input = NULL;
+    assert_int_equal(sulfur_event_context_create(NULL, &events), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_event_loop_create(events, NULL, &loop), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_input_context_create(&input), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_input_backend_initialize(input, SULFUR_INPUT_BACKEND_WAYLAND),
+                     SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_input_attach_event_loop(input, loop), SULFUR_STATUS_SUCCESS);
+    const sulfur_input_device_info info = {
+        .backend = SULFUR_INPUT_BACKEND_WAYLAND,
+        .classification = SULFUR_INPUT_CLASS_POINTER,
+        .logical_source = true,
+    };
+    observations observed = {0};
+    sulfur_event_subscription subscription = 0U;
+    assert_int_equal(sulfur_event_on(events, &sulfur_input_event_type, 0,
+        high_handler, &observed, &subscription), SULFUR_STATUS_SUCCESS);
+    sulfur_input_device_id id = 0U;
+    assert_int_equal(sulfur_input_device_register(input, &info, NULL, 0U, &id),
+                     SULFUR_STATUS_SUCCESS);
+    sulfur_input_event event = {
+        .kind = SULFUR_INPUT_POINTER_ENTERED, .device_id = id, .window_id = 42U,
+        .modifiers = SULFUR_INPUT_MOD_SHIFT | SULFUR_INPUT_MOD_CONTROL,
+    };
+    assert_int_equal(sulfur_input_publish(input, &event), SULFUR_STATUS_SUCCESS);
+    event.kind = SULFUR_INPUT_POINTER_LEFT;
+    assert_int_equal(sulfur_input_publish(input, &event), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_event_loop_dispatch(loop, 0U, NULL), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(observed.count, 3U);
+    assert_int_equal(observed.kinds[0], SULFUR_INPUT_DEVICE_CONNECTED);
+    assert_int_equal(observed.kinds[1], SULFUR_INPUT_POINTER_ENTERED);
+    assert_int_equal(observed.kinds[2], SULFUR_INPUT_POINTER_LEFT);
+    assert_int_equal(observed.device_ids[2], id);
+    assert_int_equal(observed.window_id, 42U);
+    assert_int_equal(observed.modifiers, event.modifiers);
+    sulfur_input_context_destroy(input);
+    sulfur_event_loop_destroy(loop);
+    sulfur_event_context_destroy(events);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
@@ -359,6 +407,7 @@ int main(void)
         cmocka_unit_test(test_owner_thread),
         cmocka_unit_test(test_pending_retry_cancellation),
         cmocka_unit_test(test_disconnection_after_loss),
+        cmocka_unit_test(test_wayland_events),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);
 }

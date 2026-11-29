@@ -2,6 +2,24 @@ load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
 load("@rules_cc//cc:cc_test.bzl", "cc_test")
 
 cc_binary(
+    name = "normals",
+    srcs = ["normals.c"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    linkopts = ["-lm"],
+    deps = ["//:sulfur_graphics", "//:sulfur_window"],
+    visibility = ["//examples:__pkg__"],
+)
+
+cc_binary(
+    name = "materials",
+    srcs = ["materials.c"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    linkopts = ["-lm"],
+    deps = ["//:sulfur_graphics", "//:sulfur_window"],
+    visibility = ["//examples:__pkg__"],
+)
+
+cc_binary(
     name = "graphics_demo",
     srcs = ["graphics_demo.c"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
@@ -25,4 +43,20 @@ cc_test(
     args = ["$(rootpath :graphics_demo)"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     data = [":graphics_demo"],
+)
+
+cc_binary(
+    name = "obj",
+    srcs = ["obj.c"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    data = [":obj_assets"],
+    linkopts = ["-lm"],
+    deps = ["//:sulfur_graphics_obj", "//:sulfur_window", "//:sulfur_input"],
+    visibility = ["//examples:__pkg__"],
+)
+
+filegroup(
+    name = "obj_assets",
+    srcs = ["sample.obj", "sample.mtl", "sample.png"],
+    visibility = ["//benchmarks:__pkg__"],
 )

@@ -17,6 +17,7 @@ artifacts/
 # Compiled objects and libraries
 *.o
 *.obj
+!/examples/graphics/sample.obj
 *.a
 *.so
 *.so.*
@@ -39,5 +40,5 @@ artifacts/
 .idea/
 .vscode/
 
-/AGENTS.md
-/.agents/
+AGENTS.md
+.agents/

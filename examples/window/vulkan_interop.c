@@ -77,9 +77,9 @@ static sulfur_status create_pipeline(interop_state *state,
     };
     const VkVertexInputAttributeDescription attributes[2] = {
         {.location = 0U, .binding = 0U, .format = VK_FORMAT_R32G32B32_SFLOAT,
-         .offset = 0U},
+         .offset = SULFUR_GRAPHICS_VERTEX_POSITION_OFFSET},
         {.location = 1U, .binding = 0U, .format = VK_FORMAT_R32G32B32A32_SFLOAT,
-         .offset = sizeof(float) * 3U},
+         .offset = SULFUR_GRAPHICS_VERTEX_COLOR_OFFSET},
     };
     const VkPipelineVertexInputStateCreateInfo vertex = {
         .sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,

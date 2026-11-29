@@ -60,6 +60,7 @@ typedef struct sulfur_graphics_geometry_desc {
     const uint32_t *indices;
     uint32_t index_count;
     sulfur_graphics_topology topology;
+    const float *normals;
 } sulfur_graphics_geometry_desc;
 
 typedef enum sulfur_graphics_cull_mode {
@@ -74,6 +75,155 @@ typedef struct sulfur_graphics_depth_state {
     sulfur_graphics_cull_mode cull;
     bool clockwise_front;
 } sulfur_graphics_depth_state;
+
+typedef enum sulfur_graphics_shading_model {
+    SULFUR_GRAPHICS_SHADING_UNLIT,
+    SULFUR_GRAPHICS_SHADING_TRADITIONAL,
+    SULFUR_GRAPHICS_SHADING_LAMBERT,
+    SULFUR_GRAPHICS_SHADING_PBR,
+} sulfur_graphics_shading_model;
+
+typedef enum sulfur_graphics_coverage {
+    SULFUR_GRAPHICS_COVERAGE_OPAQUE,
+    SULFUR_GRAPHICS_COVERAGE_MASKED,
+    SULFUR_GRAPHICS_COVERAGE_BLENDED,
+} sulfur_graphics_coverage;
+
+typedef struct sulfur_graphics_material_map {
+    sulfur_graphics_texture *texture;
+    sulfur_graphics_filter filter;
+} sulfur_graphics_material_map;
+
+typedef struct sulfur_graphics_map_sampling {
+    sulfur_vec2f scale;
+    sulfur_vec2f offset;
+    bool transform;
+    bool flip_v;
+    bool repeat;
+} sulfur_graphics_map_sampling;
+
+typedef enum sulfur_graphics_opacity_channel {
+    SULFUR_GRAPHICS_OPACITY_LUMINANCE,
+    SULFUR_GRAPHICS_OPACITY_RED,
+    SULFUR_GRAPHICS_OPACITY_GREEN,
+    SULFUR_GRAPHICS_OPACITY_BLUE,
+    SULFUR_GRAPHICS_OPACITY_ALPHA,
+} sulfur_graphics_opacity_channel;
+
+typedef struct sulfur_graphics_traditional_material {
+    sulfur_vec3f specular;
+    float ambient_intensity;
+    float shininess;
+    sulfur_graphics_material_map specular_map;
+    sulfur_graphics_material_map shininess_map;
+    float specular_exponent;
+    sulfur_vec3f ambient_color;
+    bool use_ambient_color;
+} sulfur_graphics_traditional_material;
+
+typedef struct sulfur_graphics_material {
+    sulfur_graphics_shading_model shading;
+    sulfur_graphics_coverage coverage;
+    sulfur_vec3f diffuse;
+    sulfur_vec3f emissive;
+    float opacity;
+    float alpha_cutoff;
+    bool double_sided;
+    sulfur_graphics_material_map diffuse_map;
+    sulfur_graphics_material_map emissive_map;
+    union {
+        sulfur_graphics_traditional_material traditional;
+    } properties;
+    sulfur_graphics_map_sampling diffuse_sampling;
+    sulfur_graphics_material_map opacity_map;
+    sulfur_graphics_map_sampling opacity_sampling;
+    sulfur_graphics_opacity_channel opacity_channel;
+} sulfur_graphics_material;
+
+typedef struct sulfur_graphics_directional_light {
+    sulfur_vec3f direction;
+    sulfur_vec3f color;
+    float diffuse_intensity;
+    float ambient_intensity;
+    bool enabled;
+} sulfur_graphics_directional_light;
+
+typedef enum sulfur_graphics_light_type {
+    SULFUR_GRAPHICS_LIGHT_AMBIENT,
+    SULFUR_GRAPHICS_LIGHT_DIRECTIONAL,
+    SULFUR_GRAPHICS_LIGHT_POINT,
+    SULFUR_GRAPHICS_LIGHT_SPOT,
+    SULFUR_GRAPHICS_LIGHT_AREA,
+    SULFUR_GRAPHICS_LIGHT_ENVIRONMENT,
+} sulfur_graphics_light_type;
+
+typedef struct sulfur_graphics_light {
+    sulfur_graphics_light_type type;
+    sulfur_vec3f color;
+    sulfur_vec3f position;
+    sulfur_vec3f direction;
+    sulfur_vec3f up;
+    float intensity;
+    float range;
+    float minimum_distance;
+    float inner_cone;
+    float outer_cone;
+    float width;
+    float height;
+    uint32_t first_shadow_view;
+    uint32_t shadow_view_count;
+    float shadow_depth_bias;
+    float shadow_normal_bias;
+    uint32_t shadow_filter_radius;
+    bool enabled;
+} sulfur_graphics_light;
+
+typedef struct sulfur_graphics_lit_material {
+    sulfur_graphics_material surface;
+    float metallic;
+    float roughness;
+    float specular_reflectance;
+    float emissive_intensity;
+    float occlusion;
+    float normal_strength;
+    sulfur_graphics_material_map metallic_map;
+    sulfur_graphics_material_map roughness_map;
+    sulfur_graphics_material_map occlusion_map;
+    sulfur_graphics_material_map normal_map;
+    bool receive_shadows;
+} sulfur_graphics_lit_material;
+
+typedef enum sulfur_graphics_tone_map {
+    SULFUR_GRAPHICS_TONE_MAP_NONE,
+    SULFUR_GRAPHICS_TONE_MAP_REINHARD,
+    SULFUR_GRAPHICS_TONE_MAP_ACES,
+} sulfur_graphics_tone_map;
+
+typedef struct sulfur_graphics_shadow_view {
+    sulfur_mat4f view;
+    sulfur_mat4f projection;
+    sulfur_graphics_image_region region;
+} sulfur_graphics_shadow_view;
+
+typedef struct sulfur_graphics_shadow_caster {
+    sulfur_graphics_geometry *geometry;
+    sulfur_mat4f model;
+    sulfur_graphics_cull_mode cull;
+    bool clockwise_front;
+} sulfur_graphics_shadow_caster;
+
+typedef struct sulfur_graphics_lighting {
+    const sulfur_graphics_light *lights;
+    size_t light_count;
+    sulfur_graphics_texture *environment;
+    uint32_t environment_specular_levels;
+    sulfur_graphics_texture *environment_brdf;
+    sulfur_graphics_texture *shadow_atlas;
+    const sulfur_graphics_shadow_view *shadow_views;
+    size_t shadow_view_count;
+    float exposure_ev;
+    sulfur_graphics_tone_map tone_map;
+} sulfur_graphics_lighting;
 
 typedef struct sulfur_graphics_polygon_desc {
     const float *positions;
@@ -185,6 +335,15 @@ typedef struct sulfur_graphics_native {
     uint32_t queue_family;
 } sulfur_graphics_native;
 
+enum {
+    SULFUR_GRAPHICS_VERTEX_POSITION_OFFSET = 0U,
+    SULFUR_GRAPHICS_VERTEX_COLOR_OFFSET = 12U,
+    SULFUR_GRAPHICS_VERTEX_TEXCOORD_OFFSET = 28U,
+    SULFUR_GRAPHICS_VERTEX_NORMAL_OFFSET = 36U,
+    SULFUR_GRAPHICS_VERTEX_STRIDE = 48U,
+    SULFUR_GRAPHICS_VERTEX_STRIDE_WITHOUT_NORMALS = 36U,
+};
+
 typedef struct sulfur_graphics_native_geometry {
     VkBuffer vertices;
     VkBuffer indices;
@@ -193,6 +352,7 @@ typedef struct sulfur_graphics_native_geometry {
     VkPrimitiveTopology topology;
     VkIndexType index_type;
     uint32_t vertex_stride;
+    bool has_normals;
 } sulfur_graphics_native_geometry;
 
 typedef struct sulfur_graphics_recording {
@@ -316,6 +476,33 @@ sulfur_status sulfur_graphics_draw_spatial(sulfur_graphics_target *target,
                                            sulfur_mat4f model, sulfur_mat4f view,
                                            sulfur_mat4f projection,
                                            sulfur_graphics_depth_state depth);
+/* Visualize normalized, interpolated world-space normals as RGB. The model
+ * must be affine and invertible and the geometry must supply normals. */
+sulfur_status sulfur_graphics_draw_spatial_normals(sulfur_graphics_target *target,
+    sulfur_graphics_geometry *geometry, sulfur_mat4f model, sulfur_mat4f view,
+    sulfur_mat4f projection, sulfur_graphics_depth_state depth);
+sulfur_status sulfur_graphics_material_init(sulfur_graphics_material *material,
+    sulfur_graphics_shading_model shading);
+sulfur_status sulfur_graphics_material_validate(const sulfur_graphics_material *material);
+sulfur_status sulfur_graphics_draw_spatial_material(sulfur_graphics_target *target,
+    sulfur_graphics_geometry *geometry, const sulfur_graphics_material *material,
+    const sulfur_graphics_directional_light *light, sulfur_mat4f model,
+    sulfur_mat4f view, sulfur_mat4f projection, sulfur_graphics_depth_state depth);
+sulfur_status sulfur_graphics_light_validate(const sulfur_graphics_light *light);
+/* Up to 64 enabled ambient, directional and point lights. */
+sulfur_status sulfur_graphics_draw_spatial_material_lights(sulfur_graphics_target *target,
+    sulfur_graphics_geometry *geometry, const sulfur_graphics_material *material,
+    const sulfur_graphics_light *lights, size_t light_count, sulfur_mat4f model,
+    sulfur_mat4f view, sulfur_mat4f projection, sulfur_graphics_depth_state depth);
+sulfur_status sulfur_graphics_lit_material_init(sulfur_graphics_lit_material *material,
+    sulfur_graphics_shading_model shading);
+sulfur_status sulfur_graphics_draw_spatial_lit(sulfur_graphics_target *target,
+    sulfur_graphics_geometry *geometry, const sulfur_graphics_lit_material *material,
+    const sulfur_graphics_lighting *lighting, sulfur_mat4f model, sulfur_mat4f view,
+    sulfur_mat4f projection, sulfur_graphics_depth_state depth);
+sulfur_status sulfur_graphics_shadow_render(sulfur_graphics_target *atlas,
+    const sulfur_graphics_shadow_view *views, size_t view_count,
+    const sulfur_graphics_shadow_caster *casters, size_t caster_count);
 sulfur_status sulfur_graphics_draw_textured(sulfur_graphics_target *target,
                                             sulfur_graphics_geometry *geometry,
                                             sulfur_graphics_texture *texture,

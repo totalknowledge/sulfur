@@ -4,6 +4,7 @@
 #include "memory/memory_internal.h"
 #include "scheduler/scheduler_internal.h"
 
+#include <float.h>
 #include <limits.h>
 #include <math.h>
 #include <stdio.h>
@@ -1456,6 +1457,7 @@ sulfur_status sulfur_ray_intersect_triangles_f64(sulfur_math_context *context,
     return ray_intersect_batch(context, true, rays, ray_count, triangles, triangle_count,
                                hits, false);
 }
+
 #else
 #include <sulfur/math/geometry.h>
 

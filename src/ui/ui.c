@@ -366,7 +366,17 @@ static sulfur_status pointer_event(sulfur_ui_context *context,
 {
     double x = context->pointer_x - context->config.origin_x;
     double y = context->pointer_y - context->config.origin_y;
-    if (event->kind == SULFUR_INPUT_POINTER_MOVED) {
+    if (event->kind == SULFUR_INPUT_POINTER_LEFT) {
+        context->pointer_known = false;
+        bool over_control = false;
+        sulfur_status status = hover_at(context, -1.0, -1.0, event->monotonic_ns, &over_control);
+        if (status == SULFUR_STATUS_SUCCESS && context->capture != NULL &&
+            context->capture_source == SULFUR_UI_SOURCE_POINTER) {
+            status = sulfur_ui_cancel_button(context->capture, event->monotonic_ns);
+        }
+        return status;
+    }
+    if (event->kind == SULFUR_INPUT_POINTER_MOVED || event->kind == SULFUR_INPUT_POINTER_ENTERED) {
         context->pointer_x = event->x;
         context->pointer_y = event->y;
         context->pointer_known = true;
@@ -661,11 +671,14 @@ sulfur_status sulfur_ui_handle_input(sulfur_ui_context *context,
     }
     *handled = false;
     if (context->config.window_id != 0U &&
-        event->window_id != context->config.window_id) {
+        event->window_id != context->config.window_id &&
+        event->kind != SULFUR_INPUT_EVENTS_LOST && event->kind != SULFUR_INPUT_DEVICE_DISCONNECTED) {
         return SULFUR_STATUS_SUCCESS;
     }
     sulfur_status status = SULFUR_STATUS_SUCCESS;
-    if (event->kind == SULFUR_INPUT_FOCUS_CHANGED && !event->focused) {
+    if (event->kind == SULFUR_INPUT_MODIFIERS_CHANGED) {
+        context->shift_down = (event->modifiers & SULFUR_INPUT_MOD_SHIFT) != 0U;
+    } else if (event->kind == SULFUR_INPUT_FOCUS_CHANGED && !event->focused) {
         if (context->capture != NULL) {
             status = sulfur_ui_cancel_button(context->capture, event->monotonic_ns);
         }
@@ -701,7 +714,7 @@ sulfur_status sulfur_ui_handle_input(sulfur_ui_context *context,
             code = input_control.meaning != 0U
                 ? input_control.meaning : input_control.native_code;
         }
-        if (event->kind == SULFUR_INPUT_SCROLLED && context->pointer_known) {
+        if (event->kind == SULFUR_INPUT_SCROLLED && event->control_index == 0U && context->pointer_known) {
             sulfur_ui_control *hit = NULL;
             status = sulfur_ui_hit_test(context,
                 context->pointer_x - context->config.origin_x,
@@ -712,11 +725,14 @@ sulfur_status sulfur_ui_handle_input(sulfur_ui_context *context,
                     event->value, event->monotonic_ns, handled);
             }
         } else if (event->kind == SULFUR_INPUT_POINTER_MOVED ||
+            event->kind == SULFUR_INPUT_POINTER_ENTERED ||
+            event->kind == SULFUR_INPUT_POINTER_LEFT ||
             event->kind == SULFUR_INPUT_BUTTON_PRESSED ||
             event->kind == SULFUR_INPUT_BUTTON_RELEASED) {
             bool controller = false;
             if (context->config.input != NULL &&
-                event->kind != SULFUR_INPUT_POINTER_MOVED) {
+                (event->kind == SULFUR_INPUT_BUTTON_PRESSED ||
+                 event->kind == SULFUR_INPUT_BUTTON_RELEASED)) {
                 sulfur_input_device_info info = {0};
                 status = sulfur_input_device_get(context->config.input,
                     event->device_id, &info);

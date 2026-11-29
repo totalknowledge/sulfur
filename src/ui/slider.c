@@ -889,7 +889,7 @@ sulfur_status sulfur_ui_slider_render(sulfur_ui_slider *slider,
         char label[32];
         (void)snprintf(label, sizeof(label), "%.6g", slider_display(slider));
         status = sulfur_graphics_draw_font_text(target, font, label,
-            (float)(bounds.x + bounds.width), (float)(bounds.y + label_size),
+            (float)bounds.x, (float)(bounds.y + label_size),
             label_size, (float)bounds.width, SULFUR_GRAPHICS_TEXT_RIGHT, text);
     }
     if (status == SULFUR_STATUS_SUCCESS) {

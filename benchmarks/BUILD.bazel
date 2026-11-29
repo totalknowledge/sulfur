@@ -328,3 +328,11 @@ cc_test(
         "@cmocka",
     ],
 )
+
+cc_binary(
+    name = "obj_benchmark",
+    srcs = ["obj_bench.c"],
+    data = ["//examples/graphics:obj_assets"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    deps = ["//:sulfur_graphics_obj"],
+)

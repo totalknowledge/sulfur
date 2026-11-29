@@ -1,3 +1,4 @@
+#include <sulfur/format/mesh.h>
 #include "graphics_internal.h"
 #include "graphics/draw_vert_spirv.h"
 #include "graphics/draw_frag_spirv.h"
@@ -5,12 +6,39 @@
 #include "graphics/geometry_frag_spirv.h"
 #include "graphics/texture_vert_spirv.h"
 #include "graphics/texture_frag_spirv.h"
+#include "graphics/normal_vert_spirv.h"
+#include "graphics/normal_frag_spirv.h"
 #include "graphics/composite_frag_spirv.h"
+#include "graphics/material_unlit_vert_spirv.h"
+#include "graphics/material_unlit_frag_spirv.h"
+#include "graphics/material_traditional_vert_spirv.h"
+#include "graphics/material_traditional_frag_spirv.h"
+#include "graphics/material_lighting_vert_spirv.h"
+#include "graphics/material_lighting_frag_spirv.h"
+#include "graphics/material_shadow_vert_spirv.h"
+#include "graphics/material_shadow_frag_spirv.h"
 
 #include <math.h>
 #include <limits.h>
 #include <stdlib.h>
 #include <string.h>
+
+struct graphics_normal_push {
+    sulfur_mat4f transform;
+    float normal_rows[3][4];
+    float clip[4];
+};
+
+static_assert(sizeof(struct graphics_normal_push) == 128U);
+
+struct graphics_material_push {
+    sulfur_mat4f transform;
+    float clip[4];
+    uint32_t base;
+    uint32_t srgb_attachment;
+};
+
+static_assert(sizeof(struct graphics_material_push) == 88U);
 
 static sulfur_status graphics_result(VkResult result)
 {
@@ -43,13 +71,31 @@ sulfur_status sulfur_graphics_context_destroy(sulfur_graphics_context *context)
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     if (context->target_count != 0U || context->geometry_count != 0U ||
-        context->texture_count != 0U || context->font_count != 0U) {
+        context->texture_count != (context->material_neutral != NULL ? 1U : 0U) ||
+        context->font_count != 0U) {
         return SULFUR_STATUS_RESOURCE_BUSY;
     }
     if (context->device != NULL) {
+        if (context->material_neutral != NULL) {
+            sulfur_status status = sulfur_graphics_texture_destroy(context->material_neutral);
+            if (status != SULFUR_STATUS_SUCCESS) {
+                return status;
+            }
+            context->material_neutral = NULL;
+        }
+        for (size_t i = 0; i < 2; ++i) {
+            vkDestroySampler(context->device->logical, context->material_repeat_samplers[i], NULL);
+            context->material_repeat_samplers[i] = VK_NULL_HANDLE;
+        }
+        if (context->material_descriptor_layout != VK_NULL_HANDLE) {
+            vkDestroyDescriptorSetLayout(context->device->logical,
+                                         context->material_descriptor_layout, NULL);
+            context->material_descriptor_layout = VK_NULL_HANDLE;
+        }
         if (context->texture_descriptor_layout != VK_NULL_HANDLE) {
             vkDestroyDescriptorSetLayout(context->device->logical,
                                          context->texture_descriptor_layout, NULL);
+            context->texture_descriptor_layout = VK_NULL_HANDLE;
         }
         sulfur_status status = sulfur_device_close(context->device);
         if (status != SULFUR_STATUS_SUCCESS) {
@@ -109,15 +155,16 @@ sulfur_status sulfur_graphics_get_retention_preference(
     return SULFUR_STATUS_SUCCESS;
 }
 
-sulfur_status sulfur_graphics_geometry_create_budgeted(sulfur_graphics_context *context,
-    const sulfur_graphics_geometry_desc *desc, struct sulfur_memory_budget *budget,
+static sulfur_status graphics_geometry_create(sulfur_graphics_context *context,
+    const sulfur_graphics_geometry_desc *desc, const sulfur_mesh_asset *mesh,
+    struct sulfur_memory_budget *budget,
     sulfur_graphics_geometry **geometry)
 {
     if (context == NULL || desc == NULL || geometry == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     *geometry = NULL;
-    if (context->device == NULL || desc->positions == NULL ||
+    if (context->device == NULL || (mesh == NULL && desc->positions == NULL) ||
         (desc->position_components != 2U && desc->position_components != 3U) ||
         desc->vertex_count == 0U ||
         desc->topology < SULFUR_GRAPHICS_TRIANGLES ||
@@ -133,7 +180,13 @@ sulfur_status sulfur_graphics_geometry_create_budgeted(sulfur_graphics_context *
         (desc->topology == SULFUR_GRAPHICS_LINE_STRIP && count < 2U)) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    float (*vertices)[9] = calloc(desc->vertex_count, sizeof(*vertices));
+    bool has_normals = mesh != NULL ? mesh->normals != NULL : desc->normals != NULL;
+    size_t stride = has_normals ? SULFUR_GRAPHICS_VERTEX_STRIDE :
+        SULFUR_GRAPHICS_VERTEX_STRIDE_WITHOUT_NORMALS;
+    if (desc->vertex_count > SIZE_MAX / stride) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    float *vertices = calloc(desc->vertex_count, stride);
     sulfur_graphics_geometry *created = calloc(1U, sizeof(*created));
     if (vertices == NULL || created == NULL) {
         free(vertices);
@@ -144,33 +197,60 @@ sulfur_status sulfur_graphics_geometry_create_budgeted(sulfur_graphics_context *
     created->vertex_count = desc->vertex_count;
     created->index_count = desc->index_count;
     created->topology = desc->topology;
-    created->has_texcoords = desc->texcoords != NULL;
+    created->has_texcoords = mesh != NULL ? mesh->texcoords != NULL : desc->texcoords != NULL;
+    created->has_normals = has_normals;
     sulfur_status status = SULFUR_STATUS_SUCCESS;
     for (uint32_t i = 0U; i < desc->vertex_count; ++i) {
+        float *vertex = vertices + (size_t)i * (stride / sizeof(float));
+        sulfur_vec3f position = mesh != NULL ? mesh->positions[i] : (sulfur_vec3f){0};
+        const float coordinates[] = {position.x, position.y, position.z};
         for (uint32_t component = 0U; component < desc->position_components; ++component) {
-            float value = desc->positions[(size_t)i * desc->position_components + component];
+            float value = mesh != NULL ? coordinates[component] :
+                desc->positions[(size_t)i * desc->position_components + component];
             if (!isfinite(value)) {
                 status = SULFUR_STATUS_INVALID_ARGUMENT;
                 break;
             }
-            vertices[i][component] = value;
+            vertex[component] = value;
         }
+        sulfur_vec4f color = mesh != NULL && mesh->colors != NULL ?
+            mesh->colors[i] : (sulfur_vec4f){1, 1, 1, 1};
+        const float channels[] = {color.x, color.y, color.z, color.w};
         for (uint32_t component = 0U; component < 4U; ++component) {
-            float value = desc->colors != NULL ? desc->colors[(size_t)i * 4U + component] : 1.0f;
+            float value = desc->colors != NULL ? desc->colors[(size_t)i * 4U + component] : channels[component];
             if (!isfinite(value) || value < 0.0f || value > 1.0f) {
                 status = SULFUR_STATUS_INVALID_ARGUMENT;
                 break;
             }
-            vertices[i][3U + component] = value;
+            vertex[3U + component] = value;
         }
-        if (desc->texcoords != NULL) {
+        if (created->has_texcoords) {
+            sulfur_vec2f uv = mesh != NULL ? mesh->texcoords[i] : (sulfur_vec2f){0};
+            const float components[] = {uv.x, uv.y};
             for (uint32_t component = 0U; component < 2U; ++component) {
-                float value = desc->texcoords[(size_t)i * 2U + component];
+                float value = mesh != NULL ? components[component] : desc->texcoords[(size_t)i * 2U + component];
                 if (!isfinite(value)) {
                     status = SULFUR_STATUS_INVALID_ARGUMENT;
                     break;
                 }
-                vertices[i][7U + component] = value;
+                vertex[7U + component] = value;
+            }
+        }
+        if (status == SULFUR_STATUS_SUCCESS && has_normals) {
+            sulfur_vec3f input;
+            if (mesh != NULL) {
+                input = mesh->normals[i];
+            } else {
+                const float *source = &desc->normals[(size_t)i * 3U];
+                input = (sulfur_vec3f){source[0], source[1], source[2]};
+            }
+            sulfur_vec3d unit;
+            status = sulfur_vec3d_normalize((sulfur_vec3d){input.x, input.y, input.z}, &unit);
+            if (status == SULFUR_STATUS_SUCCESS) {
+                const size_t normal = SULFUR_GRAPHICS_VERTEX_NORMAL_OFFSET / sizeof(float);
+                vertex[normal] = (float)unit.x;
+                vertex[normal + 1U] = (float)unit.y;
+                vertex[normal + 2U] = (float)unit.z;
             }
         }
         if (status != SULFUR_STATUS_SUCCESS) {
@@ -183,7 +263,7 @@ sulfur_status sulfur_graphics_geometry_create_budgeted(sulfur_graphics_context *
         }
     }
     const sulfur_buffer_desc vertex_desc = {
-        .size = (uint64_t)desc->vertex_count * sizeof(*vertices),
+        .size = (uint64_t)desc->vertex_count * stride,
         .usage = SULFUR_BUFFER_VERTEX,
         .preference = SULFUR_MEMORY_HOST,
         .required = {.host_visible = true},
@@ -223,6 +303,24 @@ sulfur_status sulfur_graphics_geometry_create_budgeted(sulfur_graphics_context *
     return SULFUR_STATUS_SUCCESS;
 }
 
+sulfur_status sulfur_graphics_geometry_create_budgeted(sulfur_graphics_context *context,
+    const sulfur_graphics_geometry_desc *desc, struct sulfur_memory_budget *budget,
+    sulfur_graphics_geometry **geometry)
+{
+    return graphics_geometry_create(context, desc, NULL, budget, geometry);
+}
+
+sulfur_status sulfur_graphics_geometry_create_mesh(sulfur_graphics_context *context,
+    const sulfur_mesh_asset *mesh, sulfur_graphics_geometry **geometry)
+{
+    const sulfur_graphics_geometry_desc desc = {
+        .position_components = 3U, .vertex_count = mesh->vertex_count,
+        .indices = mesh->indices, .index_count = mesh->index_count,
+        .topology = SULFUR_GRAPHICS_POINTS,
+    };
+    return graphics_geometry_create(context, &desc, mesh, NULL, geometry);
+}
+
 sulfur_status sulfur_graphics_geometry_create(sulfur_graphics_context *context,
                                               const sulfur_graphics_geometry_desc *desc,
                                               sulfur_graphics_geometry **geometry)
@@ -243,11 +341,16 @@ sulfur_status sulfur_graphics_geometry_destroy(sulfur_graphics_geometry *geometr
     if (result != VK_SUCCESS) {
         return sulfur_vk_status(result);
     }
+    sulfur_graphics_geometry_release_idle(geometry);
+    return SULFUR_STATUS_SUCCESS;
+}
+
+void sulfur_graphics_geometry_release_idle(sulfur_graphics_geometry *geometry)
+{
     sulfur_buffer_destroy(geometry->indices);
     sulfur_buffer_destroy(geometry->vertices);
-    --context->geometry_count;
+    --geometry->context->geometry_count;
     free(geometry);
-    return SULFUR_STATUS_SUCCESS;
 }
 
 sulfur_status sulfur_graphics_geometry_get_native(
@@ -271,362 +374,28 @@ sulfur_status sulfur_graphics_geometry_get_native(
         .index_count = geometry->index_count,
         .topology = topologies[geometry->topology],
         .index_type = VK_INDEX_TYPE_UINT32,
-        .vertex_stride = 9U * sizeof(float),
+        .vertex_stride = geometry->has_normals ? SULFUR_GRAPHICS_VERTEX_STRIDE :
+            SULFUR_GRAPHICS_VERTEX_STRIDE_WITHOUT_NORMALS,
+        .has_normals = geometry->has_normals,
     };
     return SULFUR_STATUS_SUCCESS;
 }
 
-static double polygon_cross(const float *positions, uint32_t first,
-                            uint32_t second, uint32_t third)
-{
-    double ax = (double)positions[(size_t)second * 2U] - positions[(size_t)first * 2U];
-    double ay = (double)positions[(size_t)second * 2U + 1U] - positions[(size_t)first * 2U + 1U];
-    double bx = (double)positions[(size_t)third * 2U] - positions[(size_t)first * 2U];
-    double by = (double)positions[(size_t)third * 2U + 1U] - positions[(size_t)first * 2U + 1U];
-    return ax * by - ay * bx;
-}
-
-static bool polygon_same_point(const float *positions, uint32_t first,
-                               uint32_t second)
-{
-    return positions[(size_t)first * 2U] == positions[(size_t)second * 2U] &&
-           positions[(size_t)first * 2U + 1U] == positions[(size_t)second * 2U + 1U];
-}
-
-static bool polygon_on_segment(const float *positions, uint32_t first,
-                               uint32_t middle, uint32_t last)
-{
-    double x = positions[(size_t)middle * 2U];
-    double y = positions[(size_t)middle * 2U + 1U];
-    double ax = positions[(size_t)first * 2U];
-    double ay = positions[(size_t)first * 2U + 1U];
-    double bx = positions[(size_t)last * 2U];
-    double by = positions[(size_t)last * 2U + 1U];
-    return polygon_cross(positions, first, middle, last) == 0.0 &&
-           x >= fmin(ax, bx) && x <= fmax(ax, bx) &&
-           y >= fmin(ay, by) && y <= fmax(ay, by);
-}
-
-static bool polygon_edges_intersect(const float *positions, uint32_t a,
-                                    uint32_t b, uint32_t c, uint32_t d)
-{
-    double ab_c = polygon_cross(positions, a, b, c);
-    double ab_d = polygon_cross(positions, a, b, d);
-    double cd_a = polygon_cross(positions, c, d, a);
-    double cd_b = polygon_cross(positions, c, d, b);
-    if (((ab_c > 0.0 && ab_d < 0.0) || (ab_c < 0.0 && ab_d > 0.0)) &&
-        ((cd_a > 0.0 && cd_b < 0.0) || (cd_a < 0.0 && cd_b > 0.0))) {
-        return true;
-    }
-    return (ab_c == 0.0 && polygon_on_segment(positions, a, c, b)) ||
-           (ab_d == 0.0 && polygon_on_segment(positions, a, d, b)) ||
-           (cd_a == 0.0 && polygon_on_segment(positions, c, a, d)) ||
-           (cd_b == 0.0 && polygon_on_segment(positions, c, b, d));
-}
-
-static bool polygon_contains(const float *positions, const uint32_t *contour,
-                             uint32_t count, double x, double y)
-{
-    bool inside = false;
-    for (uint32_t i = 0U, previous = count - 1U; i < count; previous = i++) {
-        double ax = positions[(size_t)contour[i] * 2U];
-        double ay = positions[(size_t)contour[i] * 2U + 1U];
-        double bx = positions[(size_t)contour[previous] * 2U];
-        double by = positions[(size_t)contour[previous] * 2U + 1U];
-        if ((ay > y) != (by > y) &&
-            x < ax + (y - ay) * (bx - ax) / (by - ay)) {
-            inside = !inside;
-        }
-    }
-    return inside;
-}
-
-static bool polygon_bridge_visible(const float *positions,
-                                   const uint32_t *ring, uint32_t ring_count,
-                                   const uint32_t *offsets,
-                                   const sulfur_graphics_polygon_desc *desc,
-                                   uint32_t outer, uint32_t hole)
-{
-    for (uint32_t i = 0U; i < ring_count; ++i) {
-        uint32_t a = ring[i];
-        uint32_t b = ring[(i + 1U) % ring_count];
-        if (a != outer && b != outer &&
-            polygon_edges_intersect(positions, outer, hole, a, b)) {
-            return false;
-        }
-    }
-    for (uint32_t contour = 1U; contour < desc->contour_count; ++contour) {
-        for (uint32_t i = offsets[contour]; i < offsets[contour + 1U]; ++i) {
-            uint32_t next = i + 1U == offsets[contour + 1U] ? offsets[contour] : i + 1U;
-            if (i != hole && next != hole &&
-                polygon_edges_intersect(positions, outer, hole, i, next)) {
-                return false;
-            }
-        }
-    }
-    double midpoint_x = ((double)positions[(size_t)outer * 2U] +
-                         positions[(size_t)hole * 2U]) * 0.5;
-    double midpoint_y = ((double)positions[(size_t)outer * 2U + 1U] +
-                         positions[(size_t)hole * 2U + 1U]) * 0.5;
-    if (!polygon_contains(positions, ring, ring_count, midpoint_x, midpoint_y)) {
-        return false;
-    }
-    for (uint32_t contour = 1U; contour < desc->contour_count; ++contour) {
-        bool inside = false;
-        for (uint32_t i = offsets[contour], previous = offsets[contour + 1U] - 1U;
-             i < offsets[contour + 1U]; previous = i++) {
-            double ax = positions[(size_t)i * 2U];
-            double ay = positions[(size_t)i * 2U + 1U];
-            double bx = positions[(size_t)previous * 2U];
-            double by = positions[(size_t)previous * 2U + 1U];
-            if ((ay > midpoint_y) != (by > midpoint_y) &&
-                midpoint_x < ax + (midpoint_y - ay) * (bx - ax) / (by - ay)) {
-                inside = !inside;
-            }
-        }
-        if (inside) {
-            return false;
-        }
-    }
-    return true;
-}
-
 sulfur_status sulfur_graphics_polygon_triangulate(
-    const sulfur_graphics_polygon_desc *desc, uint32_t **indices,
-    uint32_t *index_count)
+    const sulfur_graphics_polygon_desc *desc, uint32_t **indices, uint32_t *index_count)
 {
     if (indices == NULL || index_count == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    *indices = NULL;
-    *index_count = 0U;
-    if (desc == NULL || desc->positions == NULL || desc->contour_vertex_counts == NULL ||
-        desc->contour_count == 0U ||
-        (desc->generate_texcoords && desc->texcoords != NULL) ||
-        desc->contour_count > (UINT32_MAX - 2U) / 2U) {
+    if (desc == NULL || (desc->generate_texcoords && desc->texcoords != NULL)) {
+        *indices = NULL;
+        *index_count = 0U;
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    uint64_t total = 0U;
-    for (uint32_t i = 0U; i < desc->contour_count; ++i) {
-        if (desc->contour_vertex_counts[i] < 3U) {
-            return SULFUR_STATUS_INVALID_ARGUMENT;
-        }
-        total += desc->contour_vertex_counts[i];
-    }
-    uint64_t ring_size = total + 2U * (desc->contour_count - 1U);
-    if (total > UINT32_MAX || ring_size > UINT32_MAX / 3U ||
-        ring_size > SIZE_MAX / sizeof(uint32_t)) {
-        return SULFUR_STATUS_INVALID_RANGE;
-    }
-    const float *positions = desc->positions;
-    uint32_t *offsets = calloc((size_t)desc->contour_count + 1U, sizeof(*offsets));
-    uint32_t *ring = calloc((size_t)ring_size, sizeof(*ring));
-    uint32_t *result = calloc((size_t)(ring_size - 2U) * 3U, sizeof(*result));
-    if (offsets == NULL || ring == NULL || result == NULL) {
-        free(offsets);
-        free(ring);
-        free(result);
-        return SULFUR_STATUS_ALLOCATION_FAILED;
-    }
-    sulfur_status status = SULFUR_STATUS_SUCCESS;
-    double *areas = calloc(desc->contour_count, sizeof(*areas));
-    if (areas == NULL) {
-        status = SULFUR_STATUS_ALLOCATION_FAILED;
-        goto cleanup;
-    }
-    for (uint32_t contour = 0U; contour < desc->contour_count; ++contour) {
-        offsets[contour + 1U] = offsets[contour] + desc->contour_vertex_counts[contour];
-        uint32_t start = offsets[contour];
-        uint32_t count = desc->contour_vertex_counts[contour];
-        for (uint32_t i = 0U; i < count; ++i) {
-            uint32_t a = start + i;
-            uint32_t b = start + (i + 1U) % count;
-            uint32_t c = start + (i + 2U) % count;
-            if (!isfinite(positions[(size_t)a * 2U]) ||
-                !isfinite(positions[(size_t)a * 2U + 1U]) ||
-                polygon_same_point(positions, a, b) ||
-                polygon_cross(positions, a, b, c) == 0.0) {
-                status = SULFUR_STATUS_INVALID_ARGUMENT;
-                goto cleanup;
-            }
-            areas[contour] += (double)positions[(size_t)a * 2U] *
-                              positions[(size_t)b * 2U + 1U] -
-                              (double)positions[(size_t)b * 2U] *
-                              positions[(size_t)a * 2U + 1U];
-            for (uint32_t j = i + 1U; j < count; ++j) {
-                if (j == i + 1U || (i == 0U && j == count - 1U)) {
-                    continue;
-                }
-                uint32_t d = start + j;
-                uint32_t e = start + (j + 1U) % count;
-                if (polygon_edges_intersect(positions, a, b, d, e)) {
-                    status = SULFUR_STATUS_INVALID_ARGUMENT;
-                    goto cleanup;
-                }
-            }
-        }
-        if (areas[contour] == 0.0) {
-            status = SULFUR_STATUS_INVALID_ARGUMENT;
-            goto cleanup;
-        }
-    }
-    for (uint32_t first = 0U; first < desc->contour_count; ++first) {
-        for (uint32_t second = first + 1U; second < desc->contour_count; ++second) {
-            for (uint32_t a = offsets[first]; a < offsets[first + 1U]; ++a) {
-                uint32_t b = a + 1U == offsets[first + 1U] ? offsets[first] : a + 1U;
-                for (uint32_t c = offsets[second]; c < offsets[second + 1U]; ++c) {
-                    uint32_t d = c + 1U == offsets[second + 1U] ? offsets[second] : c + 1U;
-                    if (polygon_edges_intersect(positions, a, b, c, d)) {
-                        status = SULFUR_STATUS_INVALID_ARGUMENT;
-                        goto cleanup;
-                    }
-                }
-            }
-        }
-    }
-    uint32_t outer_count = desc->contour_vertex_counts[0];
-    for (uint32_t contour = 1U; contour < desc->contour_count; ++contour) {
-        double x = positions[(size_t)offsets[contour] * 2U];
-        double y = positions[(size_t)offsets[contour] * 2U + 1U];
-        for (uint32_t i = 0U; i < outer_count; ++i) {
-            ring[i] = i;
-        }
-        if (!polygon_contains(positions, ring, outer_count, x, y)) {
-            status = SULFUR_STATUS_INVALID_ARGUMENT;
-            goto cleanup;
-        }
-        for (uint32_t other = 1U; other < desc->contour_count; ++other) {
-            if (other == contour) {
-                continue;
-            }
-            bool inside = false;
-            for (uint32_t i = offsets[other], previous = offsets[other + 1U] - 1U;
-                 i < offsets[other + 1U]; previous = i++) {
-                double ax = positions[(size_t)i * 2U];
-                double ay = positions[(size_t)i * 2U + 1U];
-                double bx = positions[(size_t)previous * 2U];
-                double by = positions[(size_t)previous * 2U + 1U];
-                if ((ay > y) != (by > y) &&
-                    x < ax + (y - ay) * (bx - ax) / (by - ay)) {
-                    inside = !inside;
-                }
-            }
-            if (inside) {
-                status = SULFUR_STATUS_UNSUPPORTED;
-                goto cleanup;
-            }
-        }
-    }
-    uint32_t ring_count = outer_count;
-    for (uint32_t i = 0U; i < outer_count; ++i) {
-        ring[i] = areas[0] > 0.0 ? i : outer_count - 1U - i;
-    }
-    for (uint32_t contour = 1U; contour < desc->contour_count; ++contour) {
-        uint32_t start = offsets[contour];
-        uint32_t count = desc->contour_vertex_counts[contour];
-        uint32_t hole = start;
-        for (uint32_t i = start + 1U; i < start + count; ++i) {
-            if (positions[(size_t)i * 2U] > positions[(size_t)hole * 2U]) {
-                hole = i;
-            }
-        }
-        uint32_t bridge = UINT32_MAX;
-        double shortest = INFINITY;
-        for (uint32_t i = 0U; i < ring_count; ++i) {
-            uint32_t candidate = ring[i];
-            if (candidate >= outer_count || !polygon_bridge_visible(
-                    positions, ring, ring_count, offsets, desc, candidate, hole)) {
-                continue;
-            }
-            double dx = (double)positions[(size_t)candidate * 2U] -
-                        positions[(size_t)hole * 2U];
-            double dy = (double)positions[(size_t)candidate * 2U + 1U] -
-                        positions[(size_t)hole * 2U + 1U];
-            double distance = dx * dx + dy * dy;
-            if (distance < shortest) {
-                shortest = distance;
-                bridge = i;
-            }
-        }
-        if (bridge == UINT32_MAX) {
-            status = SULFUR_STATUS_UNSUPPORTED;
-            goto cleanup;
-        }
-        memmove(ring + bridge + count + 3U, ring + bridge + 1U,
-                (size_t)(ring_count - bridge - 1U) * sizeof(*ring));
-        for (uint32_t i = 0U; i < count; ++i) {
-            uint32_t local = (hole - start + i) % count;
-            if (areas[contour] > 0.0) {
-                local = (hole - start + count - i) % count;
-            }
-            ring[bridge + 1U + i] = start + local;
-        }
-        ring[bridge + count + 1U] = hole;
-        ring[bridge + count + 2U] = ring[bridge];
-        ring_count += count + 2U;
-    }
-    uint32_t written = 0U;
-    while (ring_count > 3U) {
-        bool clipped = false;
-        for (uint32_t i = 0U; i < ring_count; ++i) {
-            uint32_t previous = ring[(i + ring_count - 1U) % ring_count];
-            uint32_t current = ring[i];
-            uint32_t next = ring[(i + 1U) % ring_count];
-            if (polygon_cross(positions, previous, current, next) <= 0.0) {
-                continue;
-            }
-            bool contains_vertex = false;
-            for (uint32_t j = 0U; j < ring_count; ++j) {
-                uint32_t vertex = ring[j];
-                if (j == i || j == (i + 1U) % ring_count ||
-                    j == (i + ring_count - 1U) % ring_count ||
-                    polygon_same_point(positions, vertex, previous) ||
-                    polygon_same_point(positions, vertex, current) ||
-                    polygon_same_point(positions, vertex, next)) {
-                    continue;
-                }
-                double ab = polygon_cross(positions, previous, current, vertex);
-                double bc = polygon_cross(positions, current, next, vertex);
-                double ca = polygon_cross(positions, next, previous, vertex);
-                if (ab >= 0.0 && bc >= 0.0 && ca >= 0.0) {
-                    contains_vertex = true;
-                    break;
-                }
-            }
-            if (contains_vertex) {
-                continue;
-            }
-            result[written++] = previous;
-            result[written++] = current;
-            result[written++] = next;
-            memmove(ring + i, ring + i + 1U,
-                    (size_t)(ring_count - i - 1U) * sizeof(*ring));
-            --ring_count;
-            clipped = true;
-            break;
-        }
-        if (!clipped) {
-            status = SULFUR_STATUS_UNSUPPORTED;
-            goto cleanup;
-        }
-    }
-    if (polygon_cross(positions, ring[0], ring[1], ring[2]) <= 0.0) {
-        status = SULFUR_STATUS_UNSUPPORTED;
-        goto cleanup;
-    }
-    result[written++] = ring[0];
-    result[written++] = ring[1];
-    result[written++] = ring[2];
-    *indices = result;
-    *index_count = written;
-    result = NULL;
-
-cleanup:
-    free(areas);
-    free(result);
-    free(ring);
-    free(offsets);
-    return status;
+    const sulfur_polygon_desc polygon = {
+        desc->positions, desc->contour_vertex_counts, desc->contour_count,
+    };
+    return sulfur_polygon_triangulate_f32(&polygon, indices, index_count);
 }
 
 sulfur_status sulfur_graphics_polygon_create(sulfur_graphics_context *context,
@@ -1162,7 +931,11 @@ static sulfur_status sprite_simplify(const sprite_point *points,
                 uint32_t previous = start + (i + count - 1U) % count;
                 uint32_t current = start + i;
                 uint32_t next = start + (i + 1U) % count;
-                if (polygon_on_segment(created_positions, previous, current, next)) {
+                const float *point = created_positions + (size_t)current * 2U;
+                const float *start = created_positions + (size_t)previous * 2U;
+                const float *end = created_positions + (size_t)next * 2U;
+                if (sulfur_point_on_segment_f32((sulfur_vec2f){point[0], point[1]},
+                        (sulfur_vec2f){start[0], start[1]}, (sulfur_vec2f){end[0], end[1]})) {
                     memmove(created_positions + (size_t)current * 2U,
                             created_positions + (size_t)(current + 1U) * 2U,
                             (size_t)(written - current - 1U) * 2U * sizeof(float));
@@ -1655,6 +1428,7 @@ static void graphics_texture_cleanup(sulfur_graphics_texture *texture)
             vkDestroySampler(device, texture->samplers[i], NULL);
         }
     }
+    vkDestroyImageView(device, texture->data_view, NULL);
     if (texture->view != VK_NULL_HANDLE) {
         vkDestroyImageView(device, texture->view, NULL);
     }
@@ -1864,8 +1638,10 @@ sulfur_status sulfur_graphics_texture_create_budgeted(sulfur_graphics_context *c
     created->width = width;
     created->height = height;
     created->premultiplied = premultiplied;
+    created->supports_data_view = !premultiplied;
     const VkImageCreateInfo image_info = {
         .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+        .flags = created->supports_data_view ? VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT : 0U,
         .imageType = VK_IMAGE_TYPE_2D,
         .format = VK_FORMAT_R8G8B8A8_SRGB,
         .extent = {width, height, 1U},
@@ -2038,9 +1814,14 @@ sulfur_status sulfur_graphics_texture_destroy(sulfur_graphics_texture *texture)
     if (result != VK_SUCCESS) {
         return sulfur_vk_status(result);
     }
+    sulfur_graphics_texture_release_idle(texture);
+    return SULFUR_STATUS_SUCCESS;
+}
+
+void sulfur_graphics_texture_release_idle(sulfur_graphics_texture *texture)
+{
     --texture->context->texture_count;
     graphics_texture_cleanup(texture);
-    return SULFUR_STATUS_SUCCESS;
 }
 
 static sulfur_status graphics_select_device(sulfur_graphics_context *context,
@@ -2221,21 +2002,23 @@ static void graphics_destroy_swapchain(sulfur_graphics_target *target)
         vkDestroyPipeline(device, target->pipeline, NULL);
         target->pipeline = VK_NULL_HANDLE;
     }
-    for (size_t i = 0U; i < 5U; ++i) {
-        for (size_t state = 0U; state < 32U; ++state) {
-            if (target->geometry_pipelines[i][state] != VK_NULL_HANDLE) {
-                vkDestroyPipeline(device, target->geometry_pipelines[i][state], NULL);
-                target->geometry_pipelines[i][state] = VK_NULL_HANDLE;
-            }
-            if (target->texture_pipelines[i][state] != VK_NULL_HANDLE) {
-                vkDestroyPipeline(device, target->texture_pipelines[i][state], NULL);
-                target->texture_pipelines[i][state] = VK_NULL_HANDLE;
+    for (size_t kind = 0U; kind < SULFUR_GRAPHICS_GEOMETRY_PIPELINE_COUNT; ++kind) {
+        for (size_t i = 0U; i < 5U; ++i) {
+            for (size_t state = 0U; state < 32U; ++state) {
+                for (size_t normals = 0; normals < 2; ++normals) {
+                    VkPipeline *pipeline = &target->geometry_pipelines[kind][i][state][normals];
+                    if (*pipeline != VK_NULL_HANDLE) {
+                        vkDestroyPipeline(device, *pipeline, NULL);
+                        *pipeline = VK_NULL_HANDLE;
+                    }
+                }
             }
         }
-    }
-    if (target->texture_pipeline_layout != VK_NULL_HANDLE) {
-        vkDestroyPipelineLayout(device, target->texture_pipeline_layout, NULL);
-        target->texture_pipeline_layout = VK_NULL_HANDLE;
+        VkPipelineLayout *layout = &target->geometry_pipeline_layouts[kind];
+        if (*layout != VK_NULL_HANDLE) {
+            vkDestroyPipelineLayout(device, *layout, NULL);
+            *layout = VK_NULL_HANDLE;
+        }
     }
     if (target->composite_blend_pipeline != VK_NULL_HANDLE) {
         vkDestroyPipeline(device, target->composite_blend_pipeline, NULL);
@@ -2248,10 +2031,6 @@ static void graphics_destroy_swapchain(sulfur_graphics_target *target)
     if (target->composite_pipeline_layout != VK_NULL_HANDLE) {
         vkDestroyPipelineLayout(device, target->composite_pipeline_layout, NULL);
         target->composite_pipeline_layout = VK_NULL_HANDLE;
-    }
-    if (target->geometry_pipeline_layout != VK_NULL_HANDLE) {
-        vkDestroyPipelineLayout(device, target->geometry_pipeline_layout, NULL);
-        target->geometry_pipeline_layout = VK_NULL_HANDLE;
     }
     if (target->pipeline_layout != VK_NULL_HANDLE) {
         vkDestroyPipelineLayout(device, target->pipeline_layout, NULL);
@@ -2614,27 +2393,33 @@ static sulfur_status graphics_make_composite_pipelines(sulfur_graphics_target *t
 }
 
 static sulfur_status graphics_make_geometry_pipelines(sulfur_graphics_target *target,
-                                                       bool textured, uint32_t topology,
-                                                       uint32_t state)
+    enum sulfur_graphics_geometry_pipeline kind, uint32_t topology, uint32_t state, bool has_normals)
 {
     VkDevice device = target->context->device->logical;
-    VkPipelineLayout *pipeline_layout = textured ? &target->texture_pipeline_layout
-                                                   : &target->geometry_pipeline_layout;
-    VkPipeline *pipeline = textured ? &target->texture_pipelines[topology][state]
-                                    : &target->geometry_pipelines[topology][state];
+    bool textured = kind == SULFUR_GRAPHICS_PIPELINE_TEXTURE;
+    bool normals = kind == SULFUR_GRAPHICS_PIPELINE_NORMAL;
+    bool traditional = kind == SULFUR_GRAPHICS_PIPELINE_MATERIAL_TRADITIONAL ||
+                       kind == SULFUR_GRAPHICS_PIPELINE_SPATIAL_LIGHTING;
+    bool material = traditional || kind == SULFUR_GRAPHICS_PIPELINE_MATERIAL_UNLIT;
+    bool shadow = kind == SULFUR_GRAPHICS_PIPELINE_SHADOW;
+    VkPipelineLayout *pipeline_layout = &target->geometry_pipeline_layouts[kind];
+    VkPipeline *pipeline = &target->geometry_pipelines[kind][topology][state][has_normals];
     if (*pipeline != VK_NULL_HANDLE) {
         return SULFUR_STATUS_SUCCESS;
     }
     const VkPushConstantRange push_range = {
         .stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
-        .size = (textured ? 32U : 25U) * sizeof(uint32_t),
+        .size = material || shadow ? sizeof(struct graphics_material_push) :
+            normals ? sizeof(struct graphics_normal_push) :
+            (textured ? 32U : 25U) * sizeof(uint32_t),
     };
     const VkPipelineLayoutCreateInfo layout_info = {
         .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
         .pushConstantRangeCount = 1U,
         .pPushConstantRanges = &push_range,
-        .setLayoutCount = textured ? 1U : 0U,
-        .pSetLayouts = textured ? &target->context->texture_descriptor_layout : NULL,
+        .setLayoutCount = textured || material ? 1U : 0U,
+        .pSetLayouts = material ? &target->context->material_descriptor_layout :
+                       textured ? &target->context->texture_descriptor_layout : NULL,
     };
     VkResult result = VK_SUCCESS;
     if (*pipeline_layout == VK_NULL_HANDLE) {
@@ -2643,19 +2428,50 @@ static sulfur_status graphics_make_geometry_pipelines(sulfur_graphics_target *ta
             return sulfur_vk_status(result);
         }
     }
+    static const struct {
+        const unsigned char *vertex;
+        size_t vertex_size;
+        const unsigned char *fragment;
+        size_t fragment_size;
+    } shaders[] = {
+        [SULFUR_GRAPHICS_PIPELINE_UNLIT] = {
+            sulfur_graphics_geometry_vert_spirv, sizeof(sulfur_graphics_geometry_vert_spirv),
+            sulfur_graphics_geometry_frag_spirv, sizeof(sulfur_graphics_geometry_frag_spirv),
+        },
+        [SULFUR_GRAPHICS_PIPELINE_TEXTURE] = {
+            sulfur_graphics_texture_vert_spirv, sizeof(sulfur_graphics_texture_vert_spirv),
+            sulfur_graphics_texture_frag_spirv, sizeof(sulfur_graphics_texture_frag_spirv),
+        },
+        [SULFUR_GRAPHICS_PIPELINE_NORMAL] = {
+            sulfur_graphics_normal_vert_spirv, sizeof(sulfur_graphics_normal_vert_spirv),
+            sulfur_graphics_normal_frag_spirv, sizeof(sulfur_graphics_normal_frag_spirv),
+        },
+        [SULFUR_GRAPHICS_PIPELINE_MATERIAL_UNLIT] = {
+            sulfur_graphics_material_unlit_vert_spirv, sizeof(sulfur_graphics_material_unlit_vert_spirv),
+            sulfur_graphics_material_unlit_frag_spirv, sizeof(sulfur_graphics_material_unlit_frag_spirv),
+        },
+        [SULFUR_GRAPHICS_PIPELINE_MATERIAL_TRADITIONAL] = {
+            sulfur_graphics_material_traditional_vert_spirv, sizeof(sulfur_graphics_material_traditional_vert_spirv),
+            sulfur_graphics_material_traditional_frag_spirv, sizeof(sulfur_graphics_material_traditional_frag_spirv),
+        },
+        [SULFUR_GRAPHICS_PIPELINE_SPATIAL_LIGHTING] = {
+            sulfur_graphics_material_lighting_vert_spirv, sizeof(sulfur_graphics_material_lighting_vert_spirv),
+            sulfur_graphics_material_lighting_frag_spirv, sizeof(sulfur_graphics_material_lighting_frag_spirv),
+        },
+        [SULFUR_GRAPHICS_PIPELINE_SHADOW] = {
+            sulfur_graphics_material_shadow_vert_spirv, sizeof(sulfur_graphics_material_shadow_vert_spirv),
+            sulfur_graphics_material_shadow_frag_spirv, sizeof(sulfur_graphics_material_shadow_frag_spirv),
+        },
+    };
     const VkShaderModuleCreateInfo vertex_info = {
         .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
-        .codeSize = textured ? sizeof(sulfur_graphics_texture_vert_spirv)
-                             : sizeof(sulfur_graphics_geometry_vert_spirv),
-        .pCode = textured ? (const uint32_t *)sulfur_graphics_texture_vert_spirv
-                          : (const uint32_t *)sulfur_graphics_geometry_vert_spirv,
+        .codeSize = shaders[kind].vertex_size,
+        .pCode = (const uint32_t *)shaders[kind].vertex,
     };
     const VkShaderModuleCreateInfo fragment_info = {
         .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
-        .codeSize = textured ? sizeof(sulfur_graphics_texture_frag_spirv)
-                             : sizeof(sulfur_graphics_geometry_frag_spirv),
-        .pCode = textured ? (const uint32_t *)sulfur_graphics_texture_frag_spirv
-                          : (const uint32_t *)sulfur_graphics_geometry_frag_spirv,
+        .codeSize = shaders[kind].fragment_size,
+        .pCode = (const uint32_t *)shaders[kind].fragment,
     };
     VkShaderModule vertex = VK_NULL_HANDLE;
     VkShaderModule fragment = VK_NULL_HANDLE;
@@ -2676,22 +2492,33 @@ static sulfur_status graphics_make_geometry_pipelines(sulfur_graphics_target *ta
          .stage = VK_SHADER_STAGE_FRAGMENT_BIT, .module = fragment, .pName = "main"},
     };
     const VkVertexInputBindingDescription binding = {
-        .binding = 0U, .stride = 9U * sizeof(float), .inputRate = VK_VERTEX_INPUT_RATE_VERTEX,
+        .binding = 0U, .stride = has_normals ? SULFUR_GRAPHICS_VERTEX_STRIDE :
+            SULFUR_GRAPHICS_VERTEX_STRIDE_WITHOUT_NORMALS, .inputRate = VK_VERTEX_INPUT_RATE_VERTEX,
     };
-    const VkVertexInputAttributeDescription attributes[3] = {
-        {.location = 0U, .binding = 0U, .format = VK_FORMAT_R32G32B32_SFLOAT,
-         .offset = 0U},
+    const VkVertexInputAttributeDescription position = {
+        .location = 0U, .binding = 0U, .format = VK_FORMAT_R32G32B32_SFLOAT,
+        .offset = SULFUR_GRAPHICS_VERTEX_POSITION_OFFSET,
+    };
+    const VkVertexInputAttributeDescription attributes[4] = {
+        position,
         {.location = 1U, .binding = 0U, .format = VK_FORMAT_R32G32B32A32_SFLOAT,
-         .offset = 3U * sizeof(float)},
+         .offset = SULFUR_GRAPHICS_VERTEX_COLOR_OFFSET},
         {.location = 2U, .binding = 0U, .format = VK_FORMAT_R32G32_SFLOAT,
-         .offset = 7U * sizeof(float)},
+         .offset = SULFUR_GRAPHICS_VERTEX_TEXCOORD_OFFSET},
+        {.location = 3U, .binding = 0U, .format = VK_FORMAT_R32G32B32_SFLOAT,
+         .offset = SULFUR_GRAPHICS_VERTEX_NORMAL_OFFSET},
+    };
+    const VkVertexInputAttributeDescription normal_attributes[2] = {
+        position,
+        {.location = 3U, .binding = 0U, .format = VK_FORMAT_R32G32B32_SFLOAT,
+         .offset = SULFUR_GRAPHICS_VERTEX_NORMAL_OFFSET},
     };
     const VkPipelineVertexInputStateCreateInfo vertex_input = {
         .sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
         .vertexBindingDescriptionCount = 1U,
         .pVertexBindingDescriptions = &binding,
-        .vertexAttributeDescriptionCount = textured ? 3U : 2U,
-        .pVertexAttributeDescriptions = attributes,
+        .vertexAttributeDescriptionCount = shadow ? 1U : traditional ? 4U : (textured || material ? 3U : 2U),
+        .pVertexAttributeDescriptions = normals ? normal_attributes : attributes,
     };
     const VkPipelineViewportStateCreateInfo viewport = {
         .sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO,
@@ -2924,9 +2751,9 @@ static sulfur_status graphics_make_swapchain(sulfur_graphics_target *target)
         status = graphics_make_pipeline(target);
     }
     for (uint32_t i = 0U; i < 5U && status == SULFUR_STATUS_SUCCESS; ++i) {
-        status = graphics_make_geometry_pipelines(target, false, i, 0U);
+        status = graphics_make_geometry_pipelines(target, SULFUR_GRAPHICS_PIPELINE_UNLIT, i, 0U, false);
         if (status == SULFUR_STATUS_SUCCESS) {
-            status = graphics_make_geometry_pipelines(target, true, i, 0U);
+            status = graphics_make_geometry_pipelines(target, SULFUR_GRAPHICS_PIPELINE_TEXTURE, i, 0U, false);
         }
     }
     if (status != SULFUR_STATUS_SUCCESS) {
@@ -3367,9 +3194,9 @@ static sulfur_status graphics_make_offscreen_resources(sulfur_graphics_target *t
     }
     sulfur_status status = graphics_make_pipeline(target);
     for (uint32_t i = 0U; i < 5U && status == SULFUR_STATUS_SUCCESS; ++i) {
-        status = graphics_make_geometry_pipelines(target, false, i, 0U);
+        status = graphics_make_geometry_pipelines(target, SULFUR_GRAPHICS_PIPELINE_UNLIT, i, 0U, false);
         if (status == SULFUR_STATUS_SUCCESS) {
-            status = graphics_make_geometry_pipelines(target, true, i, 0U);
+            status = graphics_make_geometry_pipelines(target, SULFUR_GRAPHICS_PIPELINE_TEXTURE, i, 0U, false);
         }
     }
     if (status != SULFUR_STATUS_SUCCESS) {
@@ -3948,9 +3775,9 @@ void sulfur_graphics_target_defer_texture_destroy(
     target->deferred_textures = texture;
 }
 
-static void graphics_release_draws(sulfur_graphics_target *target)
+void sulfur_graphics_release_draws_from(sulfur_graphics_target *target, size_t first)
 {
-    for (size_t i = 0U; i < target->draw_count; ++i) {
+    for (size_t i = first; i < target->draw_count; ++i) {
         if (target->draws[i].geometry != NULL) {
             --target->draws[i].geometry->frame_references;
         }
@@ -3960,8 +3787,16 @@ static void graphics_release_draws(sulfur_graphics_target *target)
         if (target->draws[i].texture2 != NULL) {
             --target->draws[i].texture2->frame_references;
         }
+        if (target->draws[i].use_material) {
+            for (size_t j = 0U; j < SULFUR_GRAPHICS_MATERIAL_MAP_COUNT; ++j) {
+                sulfur_graphics_texture *map = target->draws[i].material_maps[j].texture;
+                if (map != NULL) {
+                    --map->frame_references;
+                }
+            }
+        }
     }
-    target->draw_count = 0U;
+    target->draw_count = first;
 }
 
 void sulfur_graphics_target_destroy(sulfur_graphics_target *target)
@@ -3974,7 +3809,7 @@ void sulfur_graphics_target_destroy(sulfur_graphics_target *target)
     if (!target->offscreen || target->offscreen_texture != NULL) {
         (void)vkQueueWaitIdle(context->device->queue);
     }
-    graphics_release_draws(target);
+    sulfur_graphics_release_draws_from(target, 0U);
     sulfur_graphics_target_reclaim_deferred(target, NULL);
     graphics_reclaim_in_flight(target);
     graphics_destroy_swapchain(target);
@@ -3997,6 +3832,9 @@ void sulfur_graphics_target_destroy(sulfur_graphics_target *target)
     }
     if (target->command_pool != VK_NULL_HANDLE) {
         vkDestroyCommandPool(device, target->command_pool, NULL);
+    }
+    if (target->material_descriptor_pool != VK_NULL_HANDLE) {
+        vkDestroyDescriptorPool(device, target->material_descriptor_pool, NULL);
     }
     if (target->descriptor_pool != VK_NULL_HANDLE) {
         vkDestroyDescriptorPool(device, target->descriptor_pool, NULL);
@@ -4092,11 +3930,17 @@ sulfur_status sulfur_graphics_watch_draw_textures(sulfur_graphics_target *target
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     for (size_t i = draw_start; i < target->draw_count; ++i) {
-        sulfur_graphics_texture *textures[2] = {
-            target->draws[i].texture,
-            target->draws[i].texture2,
+        const struct sulfur_graphics_draw *draw = &target->draws[i];
+        sulfur_graphics_texture *textures[2U + SULFUR_GRAPHICS_MATERIAL_MAP_COUNT] = {
+            draw->texture, draw->texture2,
         };
-        for (size_t t = 0U; t < 2U; ++t) {
+        size_t count = 2U;
+        if (draw->use_material) {
+            for (size_t map = 0U; map < SULFUR_GRAPHICS_MATERIAL_MAP_COUNT; ++map) {
+                textures[count++] = draw->material_maps[map].texture;
+            }
+        }
+        for (size_t t = 0U; t < count; ++t) {
             sulfur_graphics_texture *texture = textures[t];
             if (texture == NULL || texture->frame_owned) {
                 continue;
@@ -4169,6 +4013,14 @@ sulfur_status sulfur_graphics_pane_cache_capture(sulfur_graphics_target *target,
         if ((draw->texture != NULL && draw->texture->frame_owned) ||
             (draw->texture2 != NULL && draw->texture2->frame_owned)) {
             return SULFUR_STATUS_SUCCESS;
+        }
+        if (draw->use_material) {
+            for (size_t map = 0U; map < SULFUR_GRAPHICS_MATERIAL_MAP_COUNT; ++map) {
+                if (draw->material_maps[map].texture != NULL &&
+                    draw->material_maps[map].texture->frame_owned) {
+                    return SULFUR_STATUS_SUCCESS;
+                }
+            }
         }
     }
     struct sulfur_graphics_pane_cache *created = calloc(1U, sizeof(*created));
@@ -4248,6 +4100,9 @@ sulfur_status sulfur_graphics_pane_cache_capture(sulfur_graphics_target *target,
                created->draw_count * sizeof(*created->draws));
         for (size_t i = 0U; i < created->draw_count; ++i) {
             created->draws[i].primitive_end -= (uint32_t)segment->primitive_start;
+            if (created->draws[i].use_material) {
+                created->draws[i].aux_offset -= (uint32_t)segment->aux_start;
+            }
             if (created->draws[i].composite_mode != 0U) {
                 created->draws[i].aux_offset -= (uint32_t)segment->aux_start;
                 if (created->draws[i].clip_head != 0U) {
@@ -4285,7 +4140,7 @@ sulfur_status sulfur_graphics_pane_cache_replay(sulfur_graphics_target *target,
     size_t draw_start = target->draw_count;
     if (cache->primitive_count > UINT32_MAX - primitive_start ||
         cache->edge_count > SIZE_MAX - edge_start ||
-        cache->aux_count > SIZE_MAX - aux_start ||
+        cache->aux_count > 16777215U || aux_start > 16777215U - cache->aux_count ||
         cache->draw_count > SIZE_MAX - draw_start) {
         return SULFUR_STATUS_INVALID_RANGE;
     }
@@ -4407,6 +4262,14 @@ sulfur_status sulfur_graphics_pane_cache_replay(sulfur_graphics_target *target,
         }
         if (draw->texture2 != NULL) {
             ++draw->texture2->frame_references;
+        }
+        if (draw->use_material) {
+            draw->aux_offset += (uint32_t)aux_start;
+            for (size_t map = 0U; map < SULFUR_GRAPHICS_MATERIAL_MAP_COUNT; ++map) {
+                if (draw->material_maps[map].texture != NULL) {
+                    ++draw->material_maps[map].texture->frame_references;
+                }
+            }
         }
     }
     target->primitive_count += cache->primitive_count;
@@ -4586,6 +4449,8 @@ sulfur_status sulfur_graphics_draw(sulfur_graphics_target *target,
     struct sulfur_graphics_draw *draw = &target->draws[target->draw_count++];
     *draw = (struct sulfur_graphics_draw){
         .geometry = geometry,
+        .topology = geometry->topology,
+        .index_count = geometry->index_count,
         .color = color,
         .primitive_end = (uint32_t)target->primitive_count,
         .transform = transform,
@@ -4685,6 +4550,44 @@ sulfur_status sulfur_graphics_draw_spatial(sulfur_graphics_target *target,
     struct sulfur_graphics_draw *draw = &target->draws[target->draw_count - 1U];
     draw->transform = transform;
     draw->pipeline_state = pipeline_state;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static sulfur_status graphics_normal_matrix(sulfur_mat4f model, sulfur_mat3f *matrix)
+{
+    sulfur_status status = sulfur_transform_normal_matrix_f32(model, matrix);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    float maximum = 0.0f;
+    for (size_t i = 0U; i < 9U; ++i) {
+        maximum = fmaxf(maximum, fabsf(matrix->m[i]));
+    }
+    for (size_t i = 0U; i < 9U; ++i) {
+        matrix->m[i] /= maximum;
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_graphics_draw_spatial_normals(sulfur_graphics_target *target,
+    sulfur_graphics_geometry *geometry, sulfur_mat4f model, sulfur_mat4f view,
+    sulfur_mat4f projection, sulfur_graphics_depth_state depth)
+{
+    if (geometry == NULL || !geometry->has_normals) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    sulfur_mat3f matrix;
+    sulfur_status status = graphics_normal_matrix(model, &matrix);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_graphics_draw_spatial(target, geometry, (sulfur_graphics_color){1, 1, 1, 1},
+                                               model, view, projection, depth);
+    }
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    struct sulfur_graphics_draw *draw = &target->draws[target->draw_count - 1U];
+    draw->normal_matrix = matrix;
+    draw->visualize_normals = true;
     return SULFUR_STATUS_SUCCESS;
 }
 
@@ -4891,7 +4794,7 @@ sulfur_status sulfur_graphics_begin(sulfur_graphics_target *target,
     target->aux_count = 0U;
     target->clip_path_head = 0U;
     target->clip_path_depth = 0U;
-    graphics_release_draws(target);
+    sulfur_graphics_release_draws_from(target, 0U);
     target->pane_segment_count = 0U;
     target->active_pane = NULL;
     target->pane_origin[0] = 0.0f;
@@ -4932,7 +4835,7 @@ sulfur_status sulfur_graphics_clear(sulfur_graphics_target *target,
         (float)target->width, (float)target->height, color);
     memcpy(target->clip, previous_clip, sizeof(previous_clip));
     if (status == SULFUR_STATUS_SUCCESS) {
-        graphics_release_draws(target);
+        sulfur_graphics_release_draws_from(target, 0U);
         target->primitives[0] = target->primitives[target->primitive_count - 1U];
         target->primitives[0].extra[2] = 0.0f;
         target->primitives[0].extra[3] = 0.0f;
@@ -5653,6 +5556,285 @@ static sulfur_status graphics_validate_composite_tex(
     return SULFUR_STATUS_SUCCESS;
 }
 
+static bool graphics_unit_interval(float value)
+{
+    return value >= 0.0f && value <= 1.0f;
+}
+
+static bool graphics_material_color(sulfur_vec3f color)
+{
+    return graphics_unit_interval(color.x) && graphics_unit_interval(color.y) &&
+           graphics_unit_interval(color.z);
+}
+
+static bool graphics_material_map_valid(sulfur_graphics_material_map map)
+{
+    return map.texture == NULL || map.filter == SULFUR_GRAPHICS_FILTER_NEAREST ||
+           map.filter == SULFUR_GRAPHICS_FILTER_LINEAR;
+}
+
+static bool graphics_sampling_valid(sulfur_graphics_map_sampling sampling)
+{
+    return !sampling.transform || (isfinite(sampling.scale.x) && isfinite(sampling.scale.y) &&
+        isfinite(sampling.offset.x) && isfinite(sampling.offset.y));
+}
+
+sulfur_status sulfur_graphics_material_init(sulfur_graphics_material *material,
+    sulfur_graphics_shading_model shading)
+{
+    if (material == NULL || (shading != SULFUR_GRAPHICS_SHADING_UNLIT &&
+        shading != SULFUR_GRAPHICS_SHADING_TRADITIONAL)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *material = (sulfur_graphics_material){
+        .shading = shading,
+        .coverage = SULFUR_GRAPHICS_COVERAGE_OPAQUE,
+        .diffuse = {1.f, 1.f, 1.f},
+        .opacity = 1.f,
+        .alpha_cutoff = .5f,
+    };
+    if (shading == SULFUR_GRAPHICS_SHADING_TRADITIONAL) {
+        material->properties.traditional = (sulfur_graphics_traditional_material){
+            .ambient_intensity = .2f,
+            .shininess = .2f,
+        };
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_graphics_material_validate(const sulfur_graphics_material *material)
+{
+    if (material == NULL ||
+        (material->shading != SULFUR_GRAPHICS_SHADING_UNLIT &&
+         material->shading != SULFUR_GRAPHICS_SHADING_TRADITIONAL) ||
+        material->coverage < SULFUR_GRAPHICS_COVERAGE_OPAQUE ||
+        material->coverage > SULFUR_GRAPHICS_COVERAGE_BLENDED ||
+        !graphics_material_color(material->diffuse) || !graphics_material_color(material->emissive) ||
+        !graphics_unit_interval(material->opacity) || !graphics_unit_interval(material->alpha_cutoff) ||
+        !graphics_material_map_valid(material->diffuse_map) ||
+        !graphics_material_map_valid(material->emissive_map) ||
+        !graphics_material_map_valid(material->opacity_map) ||
+        !graphics_sampling_valid(material->diffuse_sampling) ||
+        !graphics_sampling_valid(material->opacity_sampling) ||
+        material->opacity_channel < SULFUR_GRAPHICS_OPACITY_LUMINANCE ||
+        material->opacity_channel > SULFUR_GRAPHICS_OPACITY_ALPHA) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (material->shading == SULFUR_GRAPHICS_SHADING_TRADITIONAL) {
+        const sulfur_graphics_traditional_material *traditional = &material->properties.traditional;
+        if (!graphics_material_color(traditional->specular) ||
+            !graphics_unit_interval(traditional->ambient_intensity) ||
+            !graphics_unit_interval(traditional->shininess) ||
+            !isfinite(traditional->specular_exponent) || traditional->specular_exponent < 0.f ||
+            (traditional->use_ambient_color && !graphics_material_color(traditional->ambient_color)) ||
+            !graphics_material_map_valid(traditional->specular_map) ||
+            !graphics_material_map_valid(traditional->shininess_map)) {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_graphics_draw_material_range(sulfur_graphics_target *target,
+    sulfur_graphics_geometry *geometry, const sulfur_graphics_material *material,
+    const sulfur_graphics_light *lights, size_t light_count, sulfur_mat4f model,
+    sulfur_mat4f view, sulfur_mat4f projection, sulfur_graphics_depth_state depth,
+    sulfur_graphics_topology topology, uint32_t first_index, uint32_t index_count)
+{
+    if (target == NULL || !target->frame_active || geometry == NULL ||
+        geometry->context != target->context || first_index > geometry->index_count ||
+        index_count > geometry->index_count - first_index ||
+        topology < SULFUR_GRAPHICS_TRIANGLES || topology > SULFUR_GRAPHICS_POINTS ||
+        light_count > 64U || (light_count != 0U && lights == NULL) ||
+        sulfur_graphics_material_validate(material) != SULFUR_STATUS_SUCCESS) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    const bool lit = material->shading == SULFUR_GRAPHICS_SHADING_TRADITIONAL;
+    const bool orthographic = projection.m[12] == 0.f && projection.m[13] == 0.f &&
+        projection.m[14] == 0.f && projection.m[15] != 0.f;
+    sulfur_graphics_traditional_material traditional = {0};
+    sulfur_vec3f camera = {0};
+    sulfur_mat3f normal = {0};
+    if (lit) {
+        if (!geometry->has_normals ||
+            view.m[12] != 0.f || view.m[13] != 0.f || view.m[14] != 0.f || view.m[15] != 1.f) {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        sulfur_status status = graphics_normal_matrix(model, &normal);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            return status;
+        }
+        sulfur_mat4f inverse;
+        status = sulfur_mat4f_inverse(view, &inverse);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            return status;
+        }
+        camera = orthographic ? (sulfur_vec3f){inverse.m[2], inverse.m[6], inverse.m[10]}
+                              : (sulfur_vec3f){inverse.m[3], inverse.m[7], inverse.m[11]};
+        if (!isfinite(camera.x) || !isfinite(camera.y) || !isfinite(camera.z)) {
+            return SULFUR_STATUS_INVALID_RANGE;
+        }
+        traditional = material->properties.traditional;
+    }
+    const sulfur_graphics_material_map maps[SULFUR_GRAPHICS_MATERIAL_MAP_COUNT] = {
+        material->diffuse_map, material->emissive_map, traditional.specular_map,
+        traditional.shininess_map, material->opacity_map,
+    };
+    unsigned presence = 0U, premultiplied = 0U;
+    for (size_t i = 0U; i < SULFUR_GRAPHICS_MATERIAL_MAP_COUNT; ++i) {
+        sulfur_graphics_texture *texture = maps[i].texture;
+        if (texture == NULL) {
+            continue;
+        }
+        sulfur_status status = graphics_validate_composite_tex(target, texture);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            return status;
+        }
+        if (!geometry->has_texcoords ||
+            texture->frame_references > UINT32_MAX - SULFUR_GRAPHICS_MATERIAL_MAP_COUNT) {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        presence |= 1U << i;
+        if (texture->premultiplied) {
+            premultiplied |= 1U << i;
+        }
+    }
+    const sulfur_graphics_map_sampling diffuse = material->diffuse_sampling;
+    const sulfur_graphics_map_sampling opacity = material->opacity_sampling;
+    const bool opacity_as_data = material->opacity_map.texture != NULL &&
+        material->opacity_map.texture->supports_data_view &&
+        material->opacity_channel != SULFUR_GRAPHICS_OPACITY_ALPHA;
+    const float exponent = traditional.specular_exponent > 0.f ?
+        traditional.specular_exponent : 128.f * traditional.shininess;
+    const sulfur_vec3f ambient = traditional.ambient_color;
+    const struct sulfur_graphics_aux_vec4 values[] = {
+        {{material->diffuse.x, material->diffuse.y, material->diffuse.z, material->opacity}},
+        {{material->emissive.x, material->emissive.y, material->emissive.z, traditional.ambient_intensity}},
+        {{traditional.specular.x, traditional.specular.y, traditional.specular.z, exponent}},
+        {{ambient.x, ambient.y, ambient.z, traditional.use_ambient_color}},
+        {{lit ? (float)light_count : 0.f, (float)material->opacity_channel, 0.f, 0.f}},
+        {{camera.x, camera.y, camera.z, material->alpha_cutoff}},
+        {{(float)presence, (float)premultiplied, (float)material->coverage,
+          (float)((material->double_sided ? 1U : 0U) | (orthographic ? 2U : 0U) |
+                  (diffuse.flip_v ? 4U : 0U) | (opacity.flip_v ? 8U : 0U) | (opacity_as_data ? 16U : 0U))}},
+        {{model.m[0], model.m[1], model.m[2], model.m[3]}},
+        {{model.m[4], model.m[5], model.m[6], model.m[7]}},
+        {{model.m[8], model.m[9], model.m[10], model.m[11]}},
+        {{normal.m[0], normal.m[1], normal.m[2], 0.f}},
+        {{normal.m[3], normal.m[4], normal.m[5], 0.f}},
+        {{normal.m[6], normal.m[7], normal.m[8], 0.f}},
+        {{diffuse.transform ? diffuse.scale.x : 1.f, diffuse.transform ? diffuse.scale.y : 1.f,
+          diffuse.transform ? diffuse.offset.x : 0.f, diffuse.transform ? diffuse.offset.y : 0.f}},
+        {{opacity.transform ? opacity.scale.x : 1.f, opacity.transform ? opacity.scale.y : 1.f,
+          opacity.transform ? opacity.offset.x : 0.f, opacity.transform ? opacity.offset.y : 0.f}},
+    };
+    size_t aux_start = target->aux_count;
+    sulfur_status status = SULFUR_STATUS_SUCCESS;
+    for (size_t i = 0U; i < sizeof(values) / sizeof(values[0]) && status == SULFUR_STATUS_SUCCESS; ++i) {
+        status = graphics_add_aux(target, values[i], SULFUR_AUX_TAG_PLAIN);
+    }
+    if (lit) {
+        for (size_t i = 0U; i < light_count && status == SULFUR_STATUS_SUCCESS; ++i) {
+            const sulfur_graphics_light *light = lights + i;
+            sulfur_vec3d direction = {0};
+            if (light->enabled) {
+                if (!graphics_material_color(light->color) || !isfinite(light->intensity) ||
+                    light->intensity < 0.f || light->type < SULFUR_GRAPHICS_LIGHT_AMBIENT ||
+                    light->type > SULFUR_GRAPHICS_LIGHT_POINT) {
+                    status = SULFUR_STATUS_INVALID_ARGUMENT;
+                    break;
+                }
+                if (light->type == SULFUR_GRAPHICS_LIGHT_DIRECTIONAL &&
+                    sulfur_vec3d_normalize((sulfur_vec3d){-light->direction.x, -light->direction.y,
+                        -light->direction.z}, &direction) != SULFUR_STATUS_SUCCESS) {
+                    status = SULFUR_STATUS_INVALID_ARGUMENT;
+                    break;
+                }
+                if (light->type == SULFUR_GRAPHICS_LIGHT_POINT &&
+                    (!isfinite(light->position.x) || !isfinite(light->position.y) ||
+                     !isfinite(light->position.z) || !isfinite(light->range) || light->range < 0.f ||
+                     !isfinite(light->minimum_distance) || light->minimum_distance < 0.f)) {
+                    status = SULFUR_STATUS_INVALID_ARGUMENT;
+                    break;
+                }
+            }
+            const bool point = light->type == SULFUR_GRAPHICS_LIGHT_POINT && light->enabled;
+            const struct sulfur_graphics_aux_vec4 data[] = {
+                {{light->enabled ? light->color.x : 0.f, light->enabled ? light->color.y : 0.f,
+                  light->enabled ? light->color.z : 0.f, light->enabled ? light->intensity : 0.f}},
+                {{point ? light->position.x : (float)direction.x,
+                  point ? light->position.y : (float)direction.y,
+                  point ? light->position.z : (float)direction.z, light->enabled ? (float)light->type : 0.f}},
+                {{point ? light->range : 0.f,
+                  point ? (light->minimum_distance > 0.f ? light->minimum_distance : 1.f) : 0.f, 0.f, 0.f}},
+            };
+            for (size_t j = 0U; j < sizeof(data) / sizeof(data[0]) && status == SULFUR_STATUS_SUCCESS; ++j) {
+                status = graphics_add_aux(target, data[j], SULFUR_AUX_TAG_PLAIN);
+            }
+        }
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_graphics_draw_spatial(target, geometry, (sulfur_graphics_color){1, 1, 1, 1},
+                                               model, view, projection, depth);
+    }
+    if (status != SULFUR_STATUS_SUCCESS) {
+        target->aux_count = aux_start;
+        return status;
+    }
+    struct sulfur_graphics_draw *draw = &target->draws[target->draw_count - 1U];
+    draw->topology = topology;
+    draw->first_index = first_index;
+    draw->index_count = index_count;
+    draw->use_material = true;
+    draw->repeat_diffuse = diffuse.repeat;
+    draw->repeat_opacity = opacity.repeat;
+    draw->opacity_as_data = opacity_as_data;
+    draw->material_shading = material->shading;
+    draw->aux_offset = (uint32_t)aux_start;
+    memcpy(draw->material_maps, maps, sizeof(maps));
+    for (size_t i = 0U; i < SULFUR_GRAPHICS_MATERIAL_MAP_COUNT; ++i) {
+        if (maps[i].texture != NULL) {
+            ++maps[i].texture->frame_references;
+        }
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_graphics_draw_spatial_material_lights(sulfur_graphics_target *target,
+    sulfur_graphics_geometry *geometry, const sulfur_graphics_material *material,
+    const sulfur_graphics_light *lights, size_t light_count, sulfur_mat4f model,
+    sulfur_mat4f view, sulfur_mat4f projection, sulfur_graphics_depth_state depth)
+{
+    if (geometry == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    return sulfur_graphics_draw_material_range(target, geometry, material, lights, light_count,
+        model, view, projection, depth, geometry->topology, 0, geometry->index_count);
+}
+
+sulfur_status sulfur_graphics_draw_spatial_material(sulfur_graphics_target *target,
+    sulfur_graphics_geometry *geometry, const sulfur_graphics_material *material,
+    const sulfur_graphics_directional_light *light, sulfur_mat4f model,
+    sulfur_mat4f view, sulfur_mat4f projection, sulfur_graphics_depth_state depth)
+{
+    sulfur_graphics_light lights[2] = {0};
+    size_t count = 0;
+    if (material != NULL && material->shading == SULFUR_GRAPHICS_SHADING_TRADITIONAL &&
+        light != NULL && light->enabled) {
+        if (!graphics_unit_interval(light->ambient_intensity) ||
+            !graphics_unit_interval(light->diffuse_intensity)) {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        lights[count++] = (sulfur_graphics_light){.type = SULFUR_GRAPHICS_LIGHT_AMBIENT,
+            .enabled = true, .color = light->color, .intensity = light->ambient_intensity};
+        lights[count++] = (sulfur_graphics_light){.type = SULFUR_GRAPHICS_LIGHT_DIRECTIONAL,
+            .enabled = true, .color = light->color, .intensity = light->diffuse_intensity,
+            .direction = light->direction};
+    }
+    return sulfur_graphics_draw_spatial_material_lights(target, geometry, material, lights, count,
+        model, view, projection, depth);
+}
+
 sulfur_status sulfur_graphics_draw_masked(
     sulfur_graphics_target *target, float x, float y, float width, float height,
     sulfur_graphics_texture *source, sulfur_graphics_filter source_filter,
@@ -5983,17 +6165,33 @@ static void graphics_record_primitives(sulfur_graphics_target *target,
     vkCmdDraw(target->command_buffer, 3U, 1U, 0U, 0U);
 }
 
+static enum sulfur_graphics_geometry_pipeline geometry_pipeline(const struct sulfur_graphics_draw *draw)
+{
+    if (draw->shadow_depth) {
+        return SULFUR_GRAPHICS_PIPELINE_SHADOW;
+    }
+    if (draw->use_lighting) {
+        return SULFUR_GRAPHICS_PIPELINE_SPATIAL_LIGHTING;
+    }
+    if (draw->use_material) {
+        return draw->material_shading == SULFUR_GRAPHICS_SHADING_TRADITIONAL
+            ? SULFUR_GRAPHICS_PIPELINE_MATERIAL_TRADITIONAL : SULFUR_GRAPHICS_PIPELINE_MATERIAL_UNLIT;
+    }
+    if (draw->visualize_normals) {
+        return SULFUR_GRAPHICS_PIPELINE_NORMAL;
+    }
+    return draw->texture != NULL ? SULFUR_GRAPHICS_PIPELINE_TEXTURE : SULFUR_GRAPHICS_PIPELINE_UNLIT;
+}
+
 static void graphics_record_geometry(sulfur_graphics_target *target,
                                      const struct sulfur_graphics_draw *draw,
                                      uint32_t srgb)
 {
     sulfur_graphics_geometry *geometry = draw->geometry;
+    enum sulfur_graphics_geometry_pipeline kind = geometry_pipeline(draw);
     vkCmdBindPipeline(target->command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                      draw->texture != NULL
-                          ? target->texture_pipelines[geometry->topology][draw->pipeline_state]
-                          : target->geometry_pipelines[geometry->topology][draw->pipeline_state]);
-    VkPipelineLayout layout = draw->texture != NULL ? target->texture_pipeline_layout
-                                                   : target->geometry_pipeline_layout;
+                      target->geometry_pipelines[kind][draw->topology][draw->pipeline_state][geometry->has_normals]);
+    VkPipelineLayout layout = target->geometry_pipeline_layouts[kind];
     if (draw->texture != NULL) {
         VkDescriptorSet descriptor = draw->texture->descriptor_sets[draw->filter];
         vkCmdBindDescriptorSets(target->command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
@@ -6002,37 +6200,62 @@ static void graphics_record_geometry(sulfur_graphics_target *target,
     const VkDeviceSize offset = 0U;
     vkCmdBindVertexBuffers(target->command_buffer, 0U, 1U,
                            &geometry->vertices->handle, &offset);
-    struct {
-        float color[4];
-        float clip[4];
-        sulfur_mat4f transform;
-        uint32_t srgb;
-        uint32_t premultiplied;
-        uint32_t padding[2];
-        float region[4];
-    } push = {
-        .color = {draw->color.red, draw->color.green,
-                  draw->color.blue, draw->color.alpha},
-        .srgb = srgb,
-        .premultiplied = draw->texture != NULL && draw->texture->premultiplied ? 1U : 0U,
-    };
-    memcpy(push.clip, draw->clip, sizeof(push.clip));
-    push.transform = sulfur_mat4f_transpose(draw->transform);
-    if (draw->texture != NULL) {
-        push.region[0] = (float)draw->region.x / (float)draw->texture->width;
-        push.region[1] = (float)draw->region.y / (float)draw->texture->height;
-        push.region[2] = (float)draw->region.width / (float)draw->texture->width;
-        push.region[3] = (float)draw->region.height / (float)draw->texture->height;
+    if (draw->use_material || draw->shadow_depth) {
+        struct graphics_material_push push = {
+            .transform = sulfur_mat4f_transpose(draw->transform),
+            .base = draw->aux_offset,
+            .srgb_attachment = srgb,
+        };
+        memcpy(push.clip, draw->clip, sizeof(push.clip));
+        if (draw->use_material) {
+            vkCmdBindDescriptorSets(target->command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                    layout, 0U, 1U, &draw->material_set, 0U, NULL);
+        }
+        vkCmdPushConstants(target->command_buffer, layout, VK_SHADER_STAGE_VERTEX_BIT |
+            VK_SHADER_STAGE_FRAGMENT_BIT, 0U, sizeof(push), &push);
+    } else if (kind == SULFUR_GRAPHICS_PIPELINE_NORMAL) {
+        struct graphics_normal_push push = {
+            .transform = sulfur_mat4f_transpose(draw->transform),
+        };
+        for (size_t row = 0U; row < 3U; ++row) {
+            memcpy(push.normal_rows[row], draw->normal_matrix.m + row * 3U, 3U * sizeof(float));
+        }
+        push.normal_rows[0][3] = (float)srgb;
+        memcpy(push.clip, draw->clip, sizeof(push.clip));
+        vkCmdPushConstants(target->command_buffer, layout,
+            VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0U, sizeof(push), &push);
+    } else {
+        struct {
+            float color[4];
+            float clip[4];
+            sulfur_mat4f transform;
+            uint32_t srgb;
+            uint32_t premultiplied;
+            uint32_t padding[2];
+            float region[4];
+        } push = {
+            .color = {draw->color.red, draw->color.green,
+                      draw->color.blue, draw->color.alpha},
+            .srgb = srgb,
+            .premultiplied = draw->texture != NULL && draw->texture->premultiplied ? 1U : 0U,
+        };
+        memcpy(push.clip, draw->clip, sizeof(push.clip));
+        push.transform = sulfur_mat4f_transpose(draw->transform);
+        if (draw->texture != NULL) {
+            push.region[0] = (float)draw->region.x / (float)draw->texture->width;
+            push.region[1] = (float)draw->region.y / (float)draw->texture->height;
+            push.region[2] = (float)draw->region.width / (float)draw->texture->width;
+            push.region[3] = (float)draw->region.height / (float)draw->texture->height;
+        }
+        vkCmdPushConstants(target->command_buffer, layout,
+            VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+            0U, draw->texture != NULL ? sizeof(push) : 25U * sizeof(uint32_t), &push);
     }
-    vkCmdPushConstants(target->command_buffer, layout,
-                       VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
-                       0U, draw->texture != NULL ? sizeof(push) : 25U * sizeof(uint32_t),
-                       &push);
     if (geometry->indices != NULL) {
         vkCmdBindIndexBuffer(target->command_buffer, geometry->indices->handle,
                              0U, VK_INDEX_TYPE_UINT32);
-        vkCmdDrawIndexed(target->command_buffer, geometry->index_count,
-                          1U, 0U, 0, 0U);
+        vkCmdDrawIndexed(target->command_buffer, draw->index_count,
+                          1U, draw->first_index, 0, 0U);
     } else {
         vkCmdDraw(target->command_buffer, geometry->vertex_count,
                    1U, 0U, 0U);
@@ -6165,6 +6388,158 @@ static int graphics_compare_panes(const void *left, const void *right)
     return 0;
 }
 
+static sulfur_status graphics_prepare_materials(sulfur_graphics_target *target,
+    const VkDescriptorBufferInfo *aux)
+{
+    size_t count = 0U;
+    for (size_t i = 0U; i < target->draw_count; ++i) {
+        count += target->draws[i].use_material;
+    }
+    if (count == 0U) {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    if (count > UINT32_MAX / SULFUR_GRAPHICS_MATERIAL_MAP_COUNT) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    sulfur_graphics_context *context = target->context;
+    VkDevice device = context->device->logical;
+    if (context->material_descriptor_layout == VK_NULL_HANDLE) {
+        VkDescriptorSetLayoutBinding bindings[1U + SULFUR_GRAPHICS_MATERIAL_MAP_COUNT] = {
+            {.binding = 0U, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .descriptorCount = 1U,
+             .stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT},
+        };
+        for (uint32_t i = 1U; i <= SULFUR_GRAPHICS_MATERIAL_MAP_COUNT; ++i) {
+            bindings[i] = (VkDescriptorSetLayoutBinding){
+                .binding = i, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                .descriptorCount = 1U, .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT,
+            };
+        }
+        const VkDescriptorSetLayoutCreateInfo info = {
+            .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+            .bindingCount = 1U + SULFUR_GRAPHICS_MATERIAL_MAP_COUNT, .pBindings = bindings,
+        };
+        VkResult result = vkCreateDescriptorSetLayout(device, &info, NULL,
+                                                       &context->material_descriptor_layout);
+        if (result != VK_SUCCESS) {
+            return sulfur_vk_status(result);
+        }
+    }
+    for (uint32_t i = 0; i < 2; ++i) {
+        if (context->material_repeat_samplers[i] == VK_NULL_HANDLE) {
+            const VkSamplerCreateInfo info = {
+                .sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
+                .magFilter = i == 0U ? VK_FILTER_NEAREST : VK_FILTER_LINEAR,
+                .minFilter = i == 0U ? VK_FILTER_NEAREST : VK_FILTER_LINEAR,
+                .mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST,
+                .addressModeU = VK_SAMPLER_ADDRESS_MODE_REPEAT,
+                .addressModeV = VK_SAMPLER_ADDRESS_MODE_REPEAT,
+                .addressModeW = VK_SAMPLER_ADDRESS_MODE_REPEAT,
+            };
+            VkResult result = vkCreateSampler(device, &info, NULL, &context->material_repeat_samplers[i]);
+            if (result != VK_SUCCESS) {
+                return sulfur_vk_status(result);
+            }
+        }
+    }
+    if (context->material_neutral == NULL) {
+        const uint8_t white[] = {255U, 255U, 255U, 255U};
+        sulfur_status status = sulfur_graphics_texture_create(context, 1U, 1U, white,
+                                                              &context->material_neutral);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            return status;
+        }
+    }
+    VkResult result;
+    if (count > target->material_descriptor_capacity) {
+        uint32_t capacity = (uint32_t)count;
+        if (capacity < 16U) {
+            capacity = 16U;
+        } else if (capacity <= UINT32_MAX / (2U * SULFUR_GRAPHICS_MATERIAL_MAP_COUNT)) {
+            capacity *= 2U;
+        }
+        const VkDescriptorPoolSize sizes[] = {
+            {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, capacity},
+            {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, capacity * SULFUR_GRAPHICS_MATERIAL_MAP_COUNT},
+        };
+        const VkDescriptorPoolCreateInfo info = {
+            .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
+            .maxSets = capacity, .poolSizeCount = 2U, .pPoolSizes = sizes,
+        };
+        VkDescriptorPool pool = VK_NULL_HANDLE;
+        result = vkCreateDescriptorPool(device, &info, NULL, &pool);
+        if (result != VK_SUCCESS) {
+            return sulfur_vk_status(result);
+        }
+        if (target->material_descriptor_pool != VK_NULL_HANDLE) {
+            vkDestroyDescriptorPool(device, target->material_descriptor_pool, NULL);
+        }
+        target->material_descriptor_pool = pool;
+        target->material_descriptor_capacity = capacity;
+    } else {
+        result = vkResetDescriptorPool(device, target->material_descriptor_pool, 0U);
+        if (result != VK_SUCCESS) {
+            return sulfur_vk_status(result);
+        }
+    }
+    const VkDescriptorSetAllocateInfo allocate = {
+        .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+        .descriptorPool = target->material_descriptor_pool, .descriptorSetCount = 1U,
+        .pSetLayouts = &context->material_descriptor_layout,
+    };
+    for (size_t i = 0U; i < target->draw_count; ++i) {
+        struct sulfur_graphics_draw *draw = &target->draws[i];
+        if (!draw->use_material) {
+            continue;
+        }
+        result = vkAllocateDescriptorSets(device, &allocate, &draw->material_set);
+        if (result != VK_SUCCESS) {
+            return sulfur_vk_status(result);
+        }
+        VkDescriptorImageInfo images[SULFUR_GRAPHICS_MATERIAL_MAP_COUNT];
+        VkWriteDescriptorSet writes[1U + SULFUR_GRAPHICS_MATERIAL_MAP_COUNT] = {
+            {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = draw->material_set,
+             .dstBinding = 0U, .descriptorCount = 1U, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+             .pBufferInfo = aux},
+        };
+        for (uint32_t j = 0U; j < SULFUR_GRAPHICS_MATERIAL_MAP_COUNT; ++j) {
+            sulfur_graphics_material_map map = draw->material_maps[j];
+            if (map.texture == NULL) {
+                map = (sulfur_graphics_material_map){context->material_neutral, SULFUR_GRAPHICS_FILTER_NEAREST};
+            }
+            bool repeat = (j == 0U && draw->repeat_diffuse) || (j == 4U && draw->repeat_opacity);
+            VkImageView view = map.texture->view;
+            if (j == 4U && draw->opacity_as_data) {
+                if (map.texture->data_view == VK_NULL_HANDLE) {
+                    const VkImageViewCreateInfo info = {
+                        .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+                        .image = map.texture->image,
+                        .viewType = VK_IMAGE_VIEW_TYPE_2D,
+                        .format = VK_FORMAT_R8G8B8A8_UNORM,
+                        .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0U, 1U, 0U, 1U},
+                    };
+                    result = vkCreateImageView(device, &info, NULL, &map.texture->data_view);
+                    if (result != VK_SUCCESS) {
+                        return sulfur_vk_status(result);
+                    }
+                }
+                view = map.texture->data_view;
+            }
+            images[j] = (VkDescriptorImageInfo){
+                .sampler = repeat ? context->material_repeat_samplers[map.filter] :
+                    map.texture->samplers[map.filter], .imageView = view,
+                .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            };
+            writes[j + 1U] = (VkWriteDescriptorSet){
+                .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = draw->material_set,
+                .dstBinding = j + 1U, .descriptorCount = 1U,
+                .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &images[j],
+            };
+        }
+        vkUpdateDescriptorSets(device, 1U + SULFUR_GRAPHICS_MATERIAL_MAP_COUNT, writes, 0U, NULL);
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
 static sulfur_status graphics_present_frame(sulfur_graphics_target *target, bool *submitted)
 {
     if (target == NULL || !target->frame_active) {
@@ -6269,6 +6644,10 @@ static sulfur_status graphics_present_frame(sulfur_graphics_target *target, bool
          .pBufferInfo = &buffer_infos[2]},
     };
     vkUpdateDescriptorSets(device, 3U, writes, 0U, NULL);
+    status = graphics_prepare_materials(target, &buffer_infos[2]);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
     uint32_t image_index = 0U;
     if (!target->offscreen) {
         VkFence ready = target->retired != NULL ? target->acquire_fence : VK_NULL_HANDLE;
@@ -6317,8 +6696,8 @@ static sulfur_status graphics_present_frame(sulfur_graphics_target *target, bool
         sulfur_status pipeline_status = draw->composite_mode != 0U
             ? graphics_make_composite_pipelines(target)
             : graphics_make_geometry_pipelines(
-                  target, draw->texture != NULL, draw->geometry->topology,
-                  draw->pipeline_state);
+                  target, geometry_pipeline(draw), draw->topology,
+                  draw->pipeline_state, draw->geometry->has_normals);
         if (pipeline_status != SULFUR_STATUS_SUCCESS) {
             return pipeline_status;
         }
@@ -6471,7 +6850,7 @@ sulfur_status sulfur_graphics_present(sulfur_graphics_target *target)
     bool submitted = false;
     sulfur_status status = graphics_present_frame(target, &submitted);
     if (!target->frame_active) {
-        graphics_release_draws(target);
+        sulfur_graphics_release_draws_from(target, 0U);
         if (submitted) {
             target->in_flight_textures = target->deferred_textures;
             target->deferred_textures = NULL;

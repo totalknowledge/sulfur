@@ -1,0 +1,497 @@
+#include <Python.h>
+#include <marshal.h>
+
+#include <stdarg.h>
+#include <stddef.h>
+#include <setjmp.h>
+#include <cmocka.h>
+
+#include <sulfur/embed/binding.h>
+#include <sulfur/embed/javascript.h>
+#include <sulfur/embed/python.h>
+#include <sulfur/embed/runtime.h>
+
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-parameter"
+#pragma GCC diagnostic ignored "-Wpedantic"
+#include <quickjs.h>
+#pragma GCC diagnostic pop
+
+#include <stdatomic.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <threads.h>
+#include <unistd.h>
+
+typedef struct fixture {
+    sulfur_embed_context *context;
+    const sulfur_embed_native_class *type;
+    atomic_bool entered;
+    unsigned objects;
+    unsigned releases;
+} fixture;
+
+static sulfur_status evaluate(sulfur_embed_context *context, const char *source,
+    bool expression, sulfur_embed_value *result)
+{
+    const sulfur_embed_request request = {
+        .operation = SULFUR_EMBED_EVALUATE, .as.evaluate = {source, strlen(source), "test-script", expression},
+    };
+    return sulfur_embed_execute(context, &request, result);
+}
+
+static void expect(sulfur_embed_context *context, sulfur_status status)
+{
+    if (status != SULFUR_STATUS_SUCCESS) {
+        const sulfur_embed_diagnostic *error = sulfur_embed_last_diagnostic(context);
+        print_error("adapter: %d %s\n%s\n", status, error->message, error->detail);
+    }
+    assert_int_equal(status, SULFUR_STATUS_SUCCESS);
+}
+
+static sulfur_embed_context *open_context(const sulfur_embed_adapter *adapter, const sulfur_embed_config *config)
+{
+    sulfur_embed_context *context = NULL;
+    sulfur_embed_diagnostic diagnostic = {0};
+    sulfur_status status = sulfur_embed_context_create(adapter, config, &context, &diagnostic);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        print_error("create: %d %s\n", status, diagnostic.message);
+    }
+    assert_int_equal(status, SULFUR_STATUS_SUCCESS);
+    expect(context, sulfur_embed_context_initialize(context));
+    return context;
+}
+
+static sulfur_status add(sulfur_embed_context *context, void *object,
+    const sulfur_embed_value *args, size_t count, sulfur_embed_value *out,
+    sulfur_embed_diagnostic *diagnostic, void *user)
+{
+    (void)context;
+    (void)object;
+    (void)user;
+    int64_t a = 0, b = 0;
+    if (count != 2U || sulfur_embed_value_to_i64(&args[0], &a) != SULFUR_STATUS_SUCCESS ||
+        sulfur_embed_value_to_i64(&args[1], &b) != SULFUR_STATUS_SUCCESS ||
+        (b > 0 && a > INT64_MAX - b) || (b < 0 && a < INT64_MIN - b)) {
+        snprintf(diagnostic->message, sizeof(diagnostic->message), "add requires two bounded integers");
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    *out = (sulfur_embed_value){.kind = SULFUR_EMBED_I64, .as.i64 = a + b};
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static sulfur_status invoke(sulfur_embed_context *context, void *object,
+    const sulfur_embed_value *args, size_t count, sulfur_embed_value *out,
+    sulfur_embed_diagnostic *diagnostic, void *user)
+{
+    (void)object;
+    (void)diagnostic;
+    (void)user;
+    if (count != 2U) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    const sulfur_embed_request request = {
+        .operation = SULFUR_EMBED_CALL, .as.call = {.callable = &args[0], .arguments = &args[1], .count = 1U},
+    };
+    return sulfur_embed_execute(context, &request, out);
+}
+
+static sulfur_status construct(sulfur_embed_context *context, void *object,
+    const sulfur_embed_value *args, size_t count, sulfur_embed_value *out,
+    sulfur_embed_diagnostic *diagnostic, void *user)
+{
+    (void)context;
+    (void)object;
+    (void)diagnostic;
+    fixture *test = user;
+    int64_t initial = 0;
+    if (count != 1U || sulfur_embed_value_to_i64(args, &initial) != SULFUR_STATUS_SUCCESS) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    int64_t *counter = malloc(sizeof(*counter));
+    if (counter == NULL) {
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    *counter = initial;
+    sulfur_status status = sulfur_embed_value_native_object(test->type, counter, out);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        free(counter);
+    } else {
+        ++test->objects;
+    }
+    return status;
+}
+
+static void destroy_object(void *object, void *user)
+{
+    --((fixture *)user)->objects;
+    free(object);
+}
+
+static sulfur_status read_object(sulfur_embed_context *context, void *object,
+    const sulfur_embed_value *args, size_t count, sulfur_embed_value *out,
+    sulfur_embed_diagnostic *diagnostic, void *user)
+{
+    (void)context;
+    (void)args;
+    (void)diagnostic;
+    (void)user;
+    if (count != 0U) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *out = (sulfur_embed_value){.kind = SULFUR_EMBED_I64, .as.i64 = *(const int64_t *)object};
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static sulfur_status write_object(sulfur_embed_context *context, void *object,
+    const sulfur_embed_value *args, size_t count, sulfur_embed_value *out,
+    sulfur_embed_diagnostic *diagnostic, void *user)
+{
+    (void)context;
+    (void)out;
+    (void)diagnostic;
+    (void)user;
+    return count == 1U ? sulfur_embed_value_to_i64(args, object) : SULFUR_STATUS_INVALID_ARGUMENT;
+}
+
+static sulfur_status signal_entered(sulfur_embed_context *context, void *object,
+    const sulfur_embed_value *args, size_t count, sulfur_embed_value *out,
+    sulfur_embed_diagnostic *diagnostic, void *user)
+{
+    (void)context;
+    (void)object;
+    (void)args;
+    (void)count;
+    (void)out;
+    (void)diagnostic;
+    atomic_store(&((fixture *)user)->entered, true);
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static int request_interrupt(void *user)
+{
+    fixture *test = user;
+    struct timespec interval = {.tv_nsec = 1000000L};
+    for (unsigned i = 0U; i < 3000U; ++i) {
+        if (atomic_load(&test->entered)) {
+            return sulfur_embed_interrupt(test->context) == SULFUR_STATUS_SUCCESS ? 0 : 1;
+        }
+        thrd_sleep(&interval, NULL);
+    }
+    return 1;
+}
+
+static void release_buffer(void *user)
+{
+    ++((fixture *)user)->releases;
+}
+
+static void test_language(const sulfur_embed_adapter *adapter, bool python)
+{
+    const sulfur_embed_config config = {
+        .time_limit_ns = UINT64_C(2000000000), .require_isolated_context = true,
+        .require_concurrent_contexts = true,
+    };
+    sulfur_embed_context *context = open_context(adapter, &config);
+    assert_non_null(sulfur_embed_native(context));
+    fixture test = {.context = context};
+    const sulfur_embed_native_method methods[] = {{.name = "get", .call = read_object}};
+    const sulfur_embed_native_property properties[] = {{.name = "value", .get = read_object, .set = write_object}};
+    const sulfur_embed_native_class type = {
+        .construct = construct, .destroy = destroy_object, .user = &test,
+        .methods = methods, .method_count = 1U, .properties = properties, .property_count = 1U,
+    };
+    test.type = &type;
+    const sulfur_embed_binding bindings[] = {
+        {.space = "host", .name = "add", .kind = SULFUR_EMBED_BIND_FUNCTION, .as.function = {add, NULL}},
+        {.space = "host", .name = "invoke", .kind = SULFUR_EMBED_BIND_FUNCTION, .as.function = {invoke, NULL}},
+        {.space = "host", .name = "Counter", .kind = SULFUR_EMBED_BIND_CLASS, .as.native_class = &type},
+        {.space = "host", .name = "answer", .kind = SULFUR_EMBED_BIND_CONSTANT,
+            .as.constant = {.kind = SULFUR_EMBED_U64, .as.u64 = UINT64_MAX}},
+        {.name = "signal", .kind = SULFUR_EMBED_BIND_FUNCTION, .as.function = {signal_entered, &test}},
+    };
+    expect(context, sulfur_embed_register_bindings(context, bindings, sizeof(bindings) / sizeof(bindings[0])));
+    sulfur_embed_value value = {0};
+    expect(context, evaluate(context, python ? "def call_host(a, b):\n    return host.add(a, b)\n" :
+        "function call_host(a,b) { return host.add(a,b); }", false, NULL));
+    const sulfur_embed_value arguments[] = {
+        {.kind = SULFUR_EMBED_I64, .as.i64 = 23}, {.kind = SULFUR_EMBED_U64, .as.u64 = 19},
+    };
+    sulfur_embed_request request = {.operation = SULFUR_EMBED_CALL, .as.call = {"call_host", NULL, arguments, 2U}};
+    expect(context, sulfur_embed_execute(context, &request, &value));
+    assert_int_equal(value.kind, SULFUR_EMBED_I64);
+    assert_int_equal(value.as.i64, 42);
+    sulfur_embed_value_release(&value);
+    expect(context, evaluate(context, python ? "host.invoke(lambda x: x + 2, 40)" :
+        "host.invoke(x => x + 2, 40)", true, &value));
+    assert_int_equal(value.as.i64, 42);
+    sulfur_embed_value_release(&value);
+    expect(context, evaluate(context, "host.answer", true, &value));
+    assert_int_equal(value.kind, SULFUR_EMBED_U64);
+    assert_int_equal(value.as.u64, UINT64_MAX);
+    sulfur_embed_value_release(&value);
+
+    expect(context, evaluate(context, python ? "counter = host.Counter(7)\ncounter.value = 20\n" :
+        "var counter = new host.Counter(7); counter.value = 20;", false, NULL));
+    expect(context, evaluate(context, "counter.get() + counter.value", true, &value));
+    assert_int_equal(value.as.i64, 40);
+    sulfur_embed_value_release(&value);
+    assert_int_equal(test.objects, 1U);
+
+    size_t shape[] = {2U, 3U};
+    double array[] = {0, 1, 2, 3, 4, 5};
+    sulfur_embed_value buffer = {
+        .kind = SULFUR_EMBED_BUFFER, .as.buffer = {
+            .data = array, .size = sizeof array, .element = SULFUR_EMBED_F64_ELEMENT,
+            .alignment = alignof(double), .dimensions = python ? 2U : 1U,
+            .shape = python ? shape : &shape[1], .writable = true,
+        },
+    };
+    assert_int_equal(sulfur_embed_value_own(&buffer, release_buffer, &test), SULFUR_STATUS_SUCCESS);
+    request = (sulfur_embed_request){.operation = SULFUR_EMBED_WRITE, .as.variable = {"vector", &buffer}};
+    expect(context, sulfur_embed_execute(context, &request, NULL));
+    sulfur_embed_value_release(&buffer);
+    assert_int_equal(test.releases, 0U);
+    expect(context, evaluate(context, python ? "vector[0, 1] = 12.5\n" : "vector[1] = 12.5;", false, NULL));
+    assert_true(array[1] == 12.5);
+    expect(context, evaluate(context, "vector", true, &value));
+    assert_int_equal(value.kind, SULFUR_EMBED_BUFFER);
+    assert_int_equal(value.as.buffer.dimensions, python ? 2U : 1U);
+    assert_ptr_equal(value.as.buffer.data, array);
+    assert_true(((const double *)value.as.buffer.data)[1] == 12.5);
+    sulfur_embed_value_release(&value);
+
+    const char *module = python ? "answer = 77\n" : "export const answer = 77;";
+    request = (sulfur_embed_request){.operation = SULFUR_EMBED_LOAD_MODULE, .as.module = {"embedded", module, strlen(module)}};
+    expect(context, sulfur_embed_execute(context, &request, NULL));
+    if (python) {
+        expect(context, evaluate(context, "embedded.answer", true, &value));
+    } else {
+        const char *imports = "import { answer } from 'embedded'; import { add } from 'host'; globalThis.answer = add(answer, 0);";
+        request.as.module.name = "entry";
+        request.as.module.source = imports;
+        request.as.module.size = strlen(imports);
+        expect(context, sulfur_embed_execute(context, &request, NULL));
+        expect(context, evaluate(context, "answer", true, &value));
+    }
+    assert_int_equal(value.as.i64, 77);
+    sulfur_embed_value_release(&value);
+    assert_int_equal(evaluate(context, "host.add('bad', 1)", true, NULL),
+        SULFUR_STATUS_INVALID_PROGRAM);
+    assert_non_null(strstr(sulfur_embed_last_diagnostic(context)->message, "add requires two bounded integers"));
+
+    thrd_t worker;
+    assert_int_equal(thrd_create(&worker, request_interrupt, &test), thrd_success);
+    assert_int_equal(evaluate(context, python ? "signal()\nwhile True:\n    pass\n" :
+        "signal(); while (true) {}", false, NULL), SULFUR_STATUS_INVALID_PROGRAM);
+    assert_int_equal(sulfur_embed_last_diagnostic(context)->kind, SULFUR_EMBED_ERROR_INTERRUPTED);
+    int worker_status = 1;
+    assert_int_equal(thrd_join(worker, &worker_status), thrd_success);
+    assert_int_equal(worker_status, 0);
+
+    expect(context, evaluate(context, python ? "lambda: 7" : "() => 7", true, &value));
+    assert_int_equal(value.kind, SULFUR_EMBED_CALLABLE);
+    assert_int_equal(sulfur_embed_context_destroy(context), SULFUR_STATUS_RESOURCE_BUSY);
+    sulfur_embed_value_release(&value);
+    assert_int_equal(sulfur_embed_context_destroy(context), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(test.objects, 0U);
+    assert_int_equal(test.releases, 1U);
+}
+
+static void test_python(void **unused)
+{
+    (void)unused;
+    test_language(sulfur_embed_python_adapter(), true);
+}
+
+static void test_javascript(void **unused)
+{
+    (void)unused;
+    test_language(sulfur_embed_javascript_adapter(), false);
+}
+
+static void test_coexistence(void **unused)
+{
+    (void)unused;
+    sulfur_embed_registry *registry = NULL;
+    assert_int_equal(sulfur_embed_registry_create(&registry), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_embed_registry_register(registry, sulfur_embed_python_adapter()), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_embed_registry_register(registry, sulfur_embed_javascript_adapter()), SULFUR_STATUS_SUCCESS);
+    sulfur_embed_context *a = open_context(sulfur_embed_registry_find(registry, "python"), NULL);
+    sulfur_embed_context *b = open_context(sulfur_embed_registry_find(registry, "python"), NULL);
+    sulfur_embed_context *c = open_context(sulfur_embed_registry_find(registry, "javascript"), NULL);
+    expect(a, evaluate(a, "answer = 4\n", false, NULL));
+    expect(b, evaluate(b, "answer = 5\n", false, NULL));
+    expect(c, evaluate(c, "var answer = 6; Promise.resolve(2).then(x => {answer += x;});", false, NULL));
+    size_t processed = 0U;
+    const sulfur_embed_request jobs = {.operation = SULFUR_EMBED_PROCESS_TASKS, .as.tasks = {2U, &processed}};
+    assert_int_equal(sulfur_embed_execute(a, &jobs, NULL), SULFUR_STATUS_UNSUPPORTED);
+    expect(c, sulfur_embed_execute(c, &jobs, NULL));
+    assert_int_equal(processed, 1U);
+    const sulfur_embed_request read = {.operation = SULFUR_EMBED_READ, .as.variable.name = "answer"};
+    sulfur_embed_value result = {0};
+    expect(a, sulfur_embed_execute(a, &read, &result));
+    assert_int_equal(result.as.i64, 4);
+    expect(b, sulfur_embed_execute(b, &read, &result));
+    assert_int_equal(result.as.i64, 5);
+    expect(c, sulfur_embed_execute(c, &read, &result));
+    assert_int_equal(result.as.i64, 8);
+    sulfur_embed_value_release(&result);
+    assert_int_equal(sulfur_embed_context_destroy(b), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_embed_context_destroy(c), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_embed_context_destroy(a), SULFUR_STATUS_SUCCESS);
+    sulfur_embed_registry_destroy(registry);
+}
+
+typedef struct concurrent_run {
+    const sulfur_embed_adapter *adapter;
+    atomic_uint *ready;
+    int64_t expected;
+} concurrent_run;
+
+static int run_concurrently(void *user)
+{
+    concurrent_run *work = user;
+    sulfur_embed_context *context = NULL;
+    sulfur_status status = sulfur_embed_context_create(work->adapter, NULL, &context, NULL);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_embed_context_initialize(context);
+    }
+    (void)atomic_fetch_add(work->ready, 1U);
+    while (atomic_load(work->ready) != 2U) {
+        thrd_yield();
+    }
+    sulfur_embed_value result = {0};
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = evaluate(context, work->expected == 40 ? "38 + 2" : "40 + 2", true, &result);
+    }
+    bool valid = status == SULFUR_STATUS_SUCCESS && result.kind == SULFUR_EMBED_I64 &&
+        result.as.i64 == work->expected;
+    sulfur_embed_value_release(&result);
+    return sulfur_embed_context_destroy(context) == SULFUR_STATUS_SUCCESS && valid ? 0 : 1;
+}
+
+static void test_concurrency(void **unused)
+{
+    (void)unused;
+    const sulfur_embed_adapter *adapters[] = {sulfur_embed_python_adapter(), sulfur_embed_javascript_adapter()};
+    for (size_t i = 0U; i < 2U; ++i) {
+        atomic_uint ready = 0U;
+        concurrent_run tasks[] = {{adapters[i], &ready, 40}, {adapters[i], &ready, 42}};
+        thrd_t workers[2];
+        assert_int_equal(thrd_create(&workers[0], run_concurrently, &tasks[0]), thrd_success);
+        int created = thrd_create(&workers[1], run_concurrently, &tasks[1]);
+        if (created != thrd_success) {
+            (void)atomic_fetch_add(&ready, 1U);
+        }
+        int result = 1;
+        assert_int_equal(thrd_join(workers[0], &result), thrd_success);
+        assert_int_equal(result, 0);
+        assert_int_equal(created, thrd_success);
+        assert_int_equal(thrd_join(workers[1], &result), thrd_success);
+        assert_int_equal(result, 0);
+    }
+}
+
+static bool allow_module(const char *name, void *user)
+{
+    (void)user;
+    return strcmp(name, "allowed") == 0;
+}
+
+static void test_execution_controls(void **unused)
+{
+    (void)unused;
+    const sulfur_embed_adapter *adapters[] = {sulfur_embed_python_adapter(), sulfur_embed_javascript_adapter()};
+    for (size_t i = 0U; i < 2U; ++i) {
+        sulfur_embed_config config = {.time_limit_ns = UINT64_C(10000000)};
+        sulfur_embed_context *context = open_context(adapters[i], &config);
+        assert_int_equal(evaluate(context, i == 0U ? "while True:\n    pass\n" : "while (true) {}", false, NULL),
+            SULFUR_STATUS_INVALID_PROGRAM);
+        assert_int_equal(sulfur_embed_last_diagnostic(context)->kind, SULFUR_EMBED_ERROR_TIME_LIMIT);
+        assert_int_equal(sulfur_embed_context_destroy(context), SULFUR_STATUS_SUCCESS);
+    }
+    sulfur_embed_config config = {.allow_module = allow_module};
+    sulfur_embed_context *context = open_context(adapters[1], &config);
+    const char *source = "import 'denied';";
+    const sulfur_embed_request module = {
+        .operation = SULFUR_EMBED_LOAD_MODULE, .as.module = {"allowed", source, strlen(source)},
+    };
+    assert_int_not_equal(sulfur_embed_execute(context, &module, NULL), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_embed_last_diagnostic(context)->kind, SULFUR_EMBED_ERROR_POLICY);
+    assert_int_equal(sulfur_embed_context_destroy(context), SULFUR_STATUS_SUCCESS);
+}
+
+static void test_artifacts_and_files(void **unused)
+{
+    (void)unused;
+    const sulfur_embed_adapter *adapters[] = {sulfur_embed_python_adapter(), sulfur_embed_javascript_adapter()};
+    for (size_t i = 0U; i < 2U; ++i) {
+        sulfur_embed_context *context = open_context(adapters[i], NULL);
+        const char *source = i == 0U ? "file_value = 19\n" : "globalThis.file_value = 19;";
+        char path[] = "/tmp/sulfur-embed-test-XXXXXX";
+        int fd = mkstemp(path);
+        assert_true(fd >= 0);
+        ssize_t length = write(fd, source, strlen(source));
+        close(fd);
+        const sulfur_embed_request file = {.operation = SULFUR_EMBED_LOAD_SOURCE_FILE, .as.file.path = path};
+        sulfur_status loaded = sulfur_embed_execute(context, &file, NULL);
+        assert_int_equal(unlink(path), 0);
+        assert_int_equal(length, strlen(source));
+        expect(context, loaded);
+        sulfur_embed_value result = {0};
+        expect(context, evaluate(context, "file_value", true, &result));
+        assert_int_equal(result.as.i64, 19);
+        sulfur_embed_value_release(&result);
+
+        sulfur_embed_request artifact = {.operation = SULFUR_EMBED_LOAD_ARTIFACT};
+        if (i == 0U) {
+            PyThreadState *thread = sulfur_embed_native(context);
+            PyEval_AcquireThread(thread);
+            PyObject *code = Py_CompileString("40 + 2", "<artifact>", Py_eval_input);
+            PyObject *buffer = code == NULL ? NULL : PyMarshal_WriteObjectToString(code, Py_MARSHAL_VERSION);
+            Py_XDECREF(code);
+            if (buffer != NULL) {
+                artifact.as.artifact.data = PyBytes_AS_STRING(buffer);
+                artifact.as.artifact.size = (size_t)PyBytes_GET_SIZE(buffer);
+            }
+            PyEval_ReleaseThread(thread);
+            loaded = sulfur_embed_execute(context, &artifact, &result);
+            PyEval_AcquireThread(thread);
+            Py_XDECREF(buffer);
+            PyEval_ReleaseThread(thread);
+        } else {
+            JSContext *js = sulfur_embed_native(context);
+            const char *script = "40 + 2";
+            JSValue code = JS_Eval(js, script, strlen(script), "<artifact>", JS_EVAL_FLAG_COMPILE_ONLY);
+            size_t size = 0U;
+            uint8_t *bytes = JS_IsException(code) ? NULL : JS_WriteObject(js, &size, code, JS_WRITE_OBJ_BYTECODE);
+            JS_FreeValue(js, code);
+            artifact.as.artifact.data = bytes;
+            artifact.as.artifact.size = size;
+            loaded = sulfur_embed_execute(context, &artifact, &result);
+            js_free(js, bytes);
+        }
+        expect(context, loaded);
+        assert_int_equal(result.as.i64, 42);
+        sulfur_embed_value_release(&result);
+        assert_int_equal(sulfur_embed_context_destroy(context), SULFUR_STATUS_SUCCESS);
+    }
+}
+
+int main(void)
+{
+    const struct CMUnitTest tests[] = {
+        cmocka_unit_test(test_python), cmocka_unit_test(test_javascript), cmocka_unit_test(test_coexistence),
+        cmocka_unit_test(test_concurrency), cmocka_unit_test(test_execution_controls),
+        cmocka_unit_test(test_artifacts_and_files),
+    };
+    int failures = cmocka_run_group_tests(tests, NULL, NULL);
+    if (failures == 0 && Py_IsInitialized()) {
+        if (sulfur_embed_python_finalize() != SULFUR_STATUS_SUCCESS) {
+            return 1;
+        }
+    }
+    return failures;
+}

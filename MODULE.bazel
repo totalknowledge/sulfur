@@ -55,3 +55,61 @@ http_archive(
     strip_prefix = "cmocka-1.1.7",
     urls = ["https://cmocka.org/files/1.1/cmocka-1.1.7.tar.xz"],
 )
+
+http_archive(
+    name = "quickjs",
+    urls = ["https://bellard.org/quickjs/quickjs-2026-06-04.tar.xz"],
+    integrity = "sha256-s3boObMil4MT2Sn9IGY7EbpYt131pGwSbdGeovpwrSo=",
+    strip_prefix = "quickjs-2026-06-04",
+    patches = ["//:src/embed/javascript/quickjs-realloc.patch"],
+    patch_args = ["-p1"],
+    build_file_content = """
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+
+cc_library(
+    name = "quickjs",
+    srcs = ["quickjs.c", "dtoa.c", "libregexp.c", "libunicode.c", "cutils.c"],
+    hdrs = glob(["*.h"]),
+    includes = ["."],
+    copts = ["-std=gnu11", "-fwrapv", "-Wno-error", "-Wno-extra", "-Wno-pedantic"],
+    local_defines = ["_GNU_SOURCE", "CONFIG_VERSION='\\\"2026-06-04\\\"'"],
+    linkopts = ["-lm", "-lpthread"],
+    visibility = ["//visibility:public"],
+)
+""",
+)
+
+python_embed_build = """
+load("@rules_cc//cc:cc_import.bzl", "cc_import")
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+
+cc_import(
+    name = "shared",
+    shared_library = "lib/libpython@ABI@.so.1.0",
+)
+
+cc_library(
+    name = "python",
+    hdrs = glob(["include/python@ABI@/**/*.h"]),
+    includes = ["include/python@ABI@"],
+    data = glob(["lib/python@ABI@/**"]),
+    deps = [":shared"],
+    visibility = ["//visibility:public"],
+)
+"""
+
+http_archive(
+    name = "cpython_embed",
+    urls = ["https://github.com/astral-sh/python-build-standalone/releases/download/20261124/cpython-3.15.2%2B20261124-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz"],
+    sha256 = "d94bcba1ca1c63f591fa63109c3eeaacc76ee6796844ac7bdf2ae10715646f05",
+    strip_prefix = "python",
+    build_file_content = python_embed_build.replace("@ABI@", "3.15"),
+)
+
+http_archive(
+    name = "cpython_embed_free_threaded",
+    urls = ["https://github.com/astral-sh/python-build-standalone/releases/download/20261124/cpython-3.15.2%2B20261124-x86_64-unknown-linux-gnu-freethreaded-install_only_stripped.tar.gz"],
+    sha256 = "56735dd1ff4f87803027fbae75c035bf3c4f9da725cdefdfa6262d25077c13a0",
+    strip_prefix = "python",
+    build_file_content = python_embed_build.replace("@ABI@", "3.15t"),
+)

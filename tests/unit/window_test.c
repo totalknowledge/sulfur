@@ -458,6 +458,112 @@ static void invalidate_test_pane(void *owner)
     (void)sulfur_pane_invalidate(owner);
 }
 
+static void test_material_defaults_and_validation(void **state)
+{
+    (void)state;
+    sulfur_graphics_material unlit, lit;
+    assert_int_equal(sulfur_graphics_material_init(NULL, SULFUR_GRAPHICS_SHADING_UNLIT),
+                     SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_graphics_material_init(&unlit, SULFUR_GRAPHICS_SHADING_UNLIT),
+                     SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_material_init(&lit, SULFUR_GRAPHICS_SHADING_TRADITIONAL),
+                     SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_material_validate(&unlit), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_material_validate(&lit), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_material_init(&lit, (sulfur_graphics_shading_model)88),
+                     SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(unlit.coverage, SULFUR_GRAPHICS_COVERAGE_OPAQUE);
+    assert_false(unlit.double_sided);
+    assert_true(unlit.opacity == 1.f && unlit.alpha_cutoff == .5f);
+    assert_true(unlit.diffuse.x == 1.f && unlit.diffuse.y == 1.f && unlit.diffuse.z == 1.f);
+    assert_true(unlit.emissive.x == 0.f && unlit.emissive.y == 0.f && unlit.emissive.z == 0.f);
+    assert_null(unlit.diffuse_map.texture);
+    assert_null(unlit.emissive_map.texture);
+    assert_true(lit.properties.traditional.ambient_intensity == .2f);
+    assert_true(lit.properties.traditional.shininess == .2f);
+    sulfur_vec3f specular = lit.properties.traditional.specular;
+    assert_true(specular.x == 0.f && specular.y == 0.f && specular.z == 0.f);
+    assert_null(lit.properties.traditional.specular_map.texture);
+    assert_null(lit.properties.traditional.shininess_map.texture);
+
+    sulfur_graphics_material invalid[] = {unlit, unlit, unlit, unlit, unlit, lit, lit, lit};
+    invalid[0].coverage = (sulfur_graphics_coverage)-1;
+    invalid[1].opacity = NAN;
+    invalid[2].alpha_cutoff = 1.01f;
+    invalid[3].diffuse.x = -.01f;
+    invalid[4].emissive.z = INFINITY;
+    invalid[5].properties.traditional.ambient_intensity = -1.f;
+    invalid[6].properties.traditional.shininess = INFINITY;
+    invalid[7].properties.traditional.specular.y = NAN;
+    for (size_t j = 0U; j < sizeof(invalid) / sizeof(invalid[0]); ++j) {
+        assert_int_equal(sulfur_graphics_material_validate(&invalid[j]), SULFUR_STATUS_INVALID_ARGUMENT);
+    }
+}
+
+static void test_retained_material_snapshot(void **state)
+{
+    (void)state;
+    sulfur_graphics_context context = {0};
+    sulfur_graphics_target target = {.context = &context};
+    sulfur_graphics_geometry geometry = {.context = &context, .has_texcoords = true};
+    sulfur_graphics_texture texture = {.context = &context, .initialized = true};
+    sulfur_pane pane = {.cache_valid = true};
+    sulfur_graphics_material material;
+    assert_int_equal(sulfur_graphics_material_init(&material, SULFUR_GRAPHICS_SHADING_UNLIT),
+                     SULFUR_STATUS_SUCCESS);
+    sulfur_graphics_material background = material;
+    material.diffuse = (sulfur_vec3f){.25f, .5f, 1.f};
+    material.diffuse_map.texture = &texture;
+    material.emissive_map.texture = &texture;
+    const sulfur_mat4f identity = sulfur_mat4f_identity();
+    const sulfur_graphics_depth_state depth = {0};
+    assert_int_equal(sulfur_graphics_begin(&target, 100U, 100U, 1U), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_draw_spatial_material(&target, &geometry, &background,
+        NULL, identity, identity, identity, depth), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_pane_begin(&target, &pane, 10, 10, 40U, 40U, 1, 1U, true),
+                     SULFUR_STATUS_SUCCESS);
+    size_t original_base = target.aux_count;
+    assert_int_equal(sulfur_graphics_draw_spatial_material(&target, &geometry, &material,
+        NULL, identity, identity, identity, depth), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(texture.frame_references, 2U);
+    assert_int_equal(target.draws[1].aux_offset, original_base);
+    assert_int_equal(sulfur_graphics_pane_end(&target, &pane), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_pane_cache_capture(&target, &pane.direct_cache),
+                     SULFUR_STATUS_SUCCESS);
+    assert_non_null(pane.direct_cache);
+    assert_int_equal(sulfur_graphics_watch_draw_textures(&target, 1U,
+        &pane.watchers, &pane, invalidate_test_pane), SULFUR_STATUS_SUCCESS);
+    assert_non_null(texture.watchers);
+    assert_null(texture.watchers->owner_next);
+
+    material.diffuse.x = 1.f;
+    material.diffuse_map.texture = NULL;
+    target.frame_active = false;
+    assert_int_equal(sulfur_graphics_begin(&target, 100U, 100U, 1U), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(texture.frame_references, 0U);
+    assert_int_equal(sulfur_graphics_pane_begin(&target, &pane, 15, 10, 40U, 40U, 1, 1U, true),
+                     SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_pane_cache_replay(&target, pane.direct_cache),
+                     SULFUR_STATUS_SUCCESS);
+    assert_int_equal(target.draws[0].aux_offset, 0U);
+    assert_true(target.aux[target.draws[0].aux_offset].v[0] == .25f);
+    assert_ptr_equal(target.draws[0].material_maps[0].texture, &texture);
+    assert_int_equal(texture.frame_references, 2U);
+    assert_int_equal(sulfur_graphics_pane_end(&target, &pane), SULFUR_STATUS_SUCCESS);
+    texture.watchers->invalidate(texture.watchers->owner);
+    assert_null(pane.direct_cache);
+    assert_null(texture.watchers);
+    assert_false(pane.cache_valid);
+    target.frame_active = false;
+    assert_int_equal(sulfur_graphics_begin(&target, 100U, 100U, 1U), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(texture.frame_references, 0U);
+    assert_int_equal(geometry.frame_references, 0U);
+    free(target.pane_segments);
+    free(target.draws);
+    free(target.aux);
+    free(target.aux_tags);
+}
+
 static void test_pane_texture_invalidation(void **state)
 {
     (void)state;
@@ -1111,6 +1217,8 @@ int main(void)
         cmocka_unit_test(test_coordinate_mapping),
         cmocka_unit_test(test_textured_draw_resources),
         cmocka_unit_test(test_direct_pane_command_reuse),
+        cmocka_unit_test(test_material_defaults_and_validation),
+        cmocka_unit_test(test_retained_material_snapshot),
         cmocka_unit_test(test_pane_texture_invalidation),
         cmocka_unit_test(test_virtual_pane_contracts_and_feedback_loops),
         cmocka_unit_test(test_hybrid_retention_policy),

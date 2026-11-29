@@ -837,6 +837,134 @@ static void test_circle_motion_and_contacts(void **state)
     assert_float_equal(points[1].x, 6.0, 1.0e-12);
 }
 
+static void test_mesh_triangulation_and_bounds(void **state)
+{
+    (void)state;
+    const sulfur_vec3f points[] = {{0, 2, 5}, {1, 1, 5}, {2, 2, 5}, {2, 0, 5}, {0, 0, 5}};
+    uint32_t indices[9];
+    sulfur_vec3d area;
+    assert_int_equal(sulfur_polygon_triangulate_3d_f32(points, 5, indices, &area), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(area.z, -6.0, 1e-6);
+    double generated_area = 0;
+    for (size_t i = 0; i < 9; i += 3) {
+        const sulfur_vec3f triangle[] = {points[indices[i]], points[indices[i + 1]], points[indices[i + 2]]};
+        sulfur_vec3d part;
+        assert_int_equal(sulfur_face_area_f32(triangle, 3, &part), SULFUR_STATUS_SUCCESS);
+        assert_true(part.z < 0);
+        generated_area += part.z;
+    }
+    assert_float_equal(generated_area, area.z, 1e-6);
+    const sulfur_vec3f crossed[] = {{0, 0, 0}, {3, 2, 0}, {0, 3, 0}, {2, 0, 0}};
+    assert_int_equal(sulfur_polygon_triangulate_3d_f32(crossed, 4, indices, &area),
+        SULFUR_STATUS_INVALID_ARGUMENT);
+    sulfur_mesh_bounds bounds;
+    assert_int_equal(sulfur_mesh_bounds_f32(points, 5, &bounds), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(bounds.center.z, 5.0, 1e-6);
+    assert_float_equal(bounds.dimensions.x, 2.0, 1e-6);
+    assert_float_equal(bounds.radius, sqrt(2.0), 1e-6);
+}
+
+static void test_surface_normals(void **state)
+{
+    (void)state;
+    const sulfur_vec3f quad[] = {{0, 0, 0}, {3, 0, 0}, {3, 2, 0}, {0, 2, 0}};
+    const sulfur_vec3f reverse[] = {{0, 0, 0}, {0, 2, 0}, {3, 2, 0}, {3, 0, 0}};
+    sulfur_vec3f normal;
+    assert_int_equal(sulfur_face_normal_f32(quad, 4U, &normal), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(normal.z, 1.0f, 1.0e-6f);
+    assert_int_equal(sulfur_face_normal_f32(reverse, 4U, &normal), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(normal.z, -1.0f, 1.0e-6f);
+
+    const sulfur_vec3f points[] = {{0, 0, 0}, {1, 0, 0}, {0, 2, 0}, {0, 0, 1}};
+    const uint32_t indices[] = {0U, 1U, 2U, 1U, 0U, 3U};
+    sulfur_surface_normal_desc desc = {
+        .positions = points, .vertex_count = 4U, .indices = indices, .index_count = 6U,
+    };
+    sulfur_surface_normals mesh = {0};
+    assert_int_equal(sulfur_surface_normals_generate(&desc, &mesh), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(mesh.vertex_count, 6U);
+    assert_int_not_equal(mesh.indices[0], mesh.indices[4]);
+    assert_float_equal(mesh.normals[mesh.indices[0]].z, 1.0f, 1.0e-6f);
+    assert_float_equal(mesh.normals[mesh.indices[4]].y, 1.0f, 1.0e-6f);
+    sulfur_surface_normals_destroy(&mesh);
+    desc.smooth = true;
+    for (size_t i = 0U; i < 2U; ++i) {
+        desc.crease_radians = i == 0U ? 0.0 : SULFUR_MATH_PI_F64 / 2.0;
+        assert_int_equal(sulfur_surface_normals_generate(&desc, &mesh), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(mesh.vertex_count, i == 0U ? 6U : 4U);
+        if (i != 0U) {
+            assert_int_equal(mesh.indices[0], mesh.indices[4]);
+            normal = mesh.normals[mesh.indices[0]];
+            assert_float_equal(normal.y, 1.0f / sqrtf(5.0f), 1.0e-6f);
+            assert_float_equal(normal.z, 2.0f / sqrtf(5.0f), 1.0e-6f);
+            assert_float_equal(sulfur_vec3f_length(normal), 1.0f, 1.0e-6f);
+        }
+        sulfur_surface_normals_destroy(&mesh);
+    }
+
+    const sulfur_vec3f unindexed[] = {points[0], points[1], points[2], points[1], points[0], points[3]};
+    const uint32_t seams[] = {0U, 1U, 2U, 1U, 0U, 3U};
+    desc.positions = unindexed;
+    desc.vertex_count = 6U;
+    desc.indices = NULL;
+    desc.index_count = 0U;
+    desc.position_ids = seams;
+    assert_int_equal(sulfur_surface_normals_generate(&desc, &mesh), SULFUR_STATUS_SUCCESS);
+    assert_int_not_equal(mesh.indices[0], mesh.indices[4]);
+    assert_int_equal(mesh.source_vertices[mesh.indices[0]], 0U);
+    assert_int_equal(mesh.source_vertices[mesh.indices[4]], 4U);
+    assert_float_equal(mesh.normals[mesh.indices[0]].y, mesh.normals[mesh.indices[4]].y, 1.0e-6f);
+    sulfur_surface_normals_destroy(&mesh);
+    desc.position_ids = NULL;
+    assert_int_equal(sulfur_surface_normals_generate(&desc, &mesh), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(mesh.normals[mesh.indices[0]].y, 0.0f, 1.0e-6f);
+    sulfur_surface_normals_destroy(&mesh);
+
+    const uint32_t planar_triangles[] = {0U, 1U, 2U, 0U, 2U, 3U};
+    const uint32_t faces[] = {17U, 17U};
+    desc = (sulfur_surface_normal_desc){
+        .positions = quad, .vertex_count = 4U, .indices = planar_triangles, .index_count = 6U, .face_ids = faces,
+    };
+    assert_int_equal(sulfur_surface_normals_generate(&desc, &mesh), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(mesh.vertex_count, 4U);
+    sulfur_surface_normals_destroy(&mesh);
+    const uint32_t inconsistent[] = {0U, 1U, 2U, 0U, 1U, 3U};
+    desc = (sulfur_surface_normal_desc){
+        .positions = points, .vertex_count = 4U, .indices = inconsistent, .index_count = 6U,
+        .smooth = true, .crease_radians = SULFUR_MATH_PI_F64,
+    };
+    assert_int_equal(sulfur_surface_normals_generate(&desc, &mesh), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(mesh.vertex_count, 6U);
+    sulfur_surface_normals_destroy(&mesh);
+    const uint32_t degenerate[] = {0U, 0U, 2U};
+    desc.indices = degenerate;
+    desc.index_count = 3U;
+    assert_int_equal(sulfur_surface_normals_generate(&desc, &mesh), SULFUR_STATUS_INVALID_RANGE);
+    assert_null(mesh.normals);
+    const uint32_t invalid[] = {0U, 1U, 4U};
+    desc.indices = invalid;
+    assert_int_equal(sulfur_surface_normals_generate(&desc, &mesh), SULFUR_STATUS_INVALID_ARGUMENT);
+}
+
+static void test_normal_matrix(void **state)
+{
+    (void)state;
+    const sulfur_mat4f model = sulfur_transform_compose_f32(
+        sulfur_transform_translation_f32((sulfur_vec3f){40, 50, 60}),
+        sulfur_transform_compose_f32(sulfur_transform_rotate_z_f32(SULFUR_MATH_PI_F32 / 2.0f),
+            sulfur_transform_scale_f32((sulfur_vec3f){-2, 4, 1})));
+    sulfur_mat3f normal_matrix;
+    assert_int_equal(sulfur_transform_normal_matrix_f32(model, &normal_matrix), SULFUR_STATUS_SUCCESS);
+    const sulfur_vec3f plane_normal = {1.0f, 1.0f, 0.0f};
+    const sulfur_vec3f transformed = sulfur_mat3f_mul_vec(normal_matrix, plane_normal);
+    const sulfur_vec3f transformed_tangent = sulfur_transform_direction_f32(model, (sulfur_vec3f){1, -1, 0});
+    assert_float_equal(sulfur_vec3f_dot(transformed, transformed_tangent), 0.0f, 1.0e-6f);
+    assert_float_equal(transformed.x, -0.25f, 1.0e-6f);
+    assert_float_equal(transformed.y, -0.5f, 1.0e-6f);
+    assert_int_equal(sulfur_transform_normal_matrix_f32(
+        sulfur_transform_scale_f32((sulfur_vec3f){1, 0, 1}), &normal_matrix), SULFUR_STATUS_INVALID_RANGE);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
@@ -846,6 +974,9 @@ int main(void)
         cmocka_unit_test(test_matrix_algebra_and_solvers),
         cmocka_unit_test(test_quaternion_and_transform_conventions),
         cmocka_unit_test(test_spatial_projections),
+        cmocka_unit_test(test_surface_normals),
+        cmocka_unit_test(test_mesh_triangulation_and_bounds),
+        cmocka_unit_test(test_normal_matrix),
         cmocka_unit_test(test_reductions_and_lazy_context),
         cmocka_unit_test(test_scientific_math_modules),
         cmocka_unit_test(test_convolution_aliasing_and_edge_cases),

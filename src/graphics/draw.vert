@@ -1,6 +1,66 @@
 #version 450
 
-#ifdef SULFUR_GEOMETRY
+#if defined(SULFUR_MATERIAL)
+layout(location = 0) in vec3 position;
+layout(location = 1) in vec4 vertex_color;
+layout(location = 2) in vec2 vertex_texcoord;
+layout(location = 0) out vec4 surface_color;
+layout(location = 1) out vec2 surface_uv;
+#ifdef SULFUR_MATERIAL_TRADITIONAL
+layout(location = 3) in vec3 vertex_normal;
+layout(location = 2) out vec3 world_position;
+layout(location = 3) out vec3 world_normal;
+layout(std430, set = 0, binding = 0) readonly buffer MaterialData {
+    vec4 material[];
+};
+#endif
+layout(push_constant) uniform MaterialParameters {
+    mat4 transform;
+    vec4 clip;
+    uint base;
+    uint srgb_attachment;
+} parameters;
+
+void main()
+{
+    vec4 point = vec4(position, 1.0);
+    gl_Position = parameters.transform * point;
+    gl_PointSize = 1.0;
+    vec3 low = vertex_color.rgb / 12.92;
+    vec3 high = pow((vertex_color.rgb + 0.055) / 1.055, vec3(2.4));
+    surface_color = vec4(mix(low, high, step(vec3(0.04045), vertex_color.rgb)), vertex_color.a);
+    surface_uv = vertex_texcoord;
+#ifdef SULFUR_MATERIAL_TRADITIONAL
+    uint base = parameters.base;
+    world_position = vec3(dot(material[base + 7u], point),
+                          dot(material[base + 8u], point),
+                          dot(material[base + 9u], point));
+    world_normal = vec3(dot(material[base + 10u].xyz, vertex_normal),
+                        dot(material[base + 11u].xyz, vertex_normal),
+                        dot(material[base + 12u].xyz, vertex_normal));
+#endif
+}
+#elif defined(SULFUR_NORMAL)
+layout(location = 0) in vec3 position;
+layout(location = 3) in vec3 normal;
+layout(location = 0) out vec3 interpolated_normal;
+layout(push_constant) uniform Parameters {
+    mat4 transform;
+    vec4 normal_rows[3];
+    vec4 clip;
+} parameters;
+
+void main()
+{
+    gl_Position = parameters.transform * vec4(position, 1.0);
+    gl_PointSize = 1.0;
+    vec3 direction = vec3(dot(parameters.normal_rows[0].xyz, normal),
+                          dot(parameters.normal_rows[1].xyz, normal),
+                          dot(parameters.normal_rows[2].xyz, normal));
+    float magnitude = max(abs(direction.x), max(abs(direction.y), abs(direction.z)));
+    interpolated_normal = magnitude > 0.0 ? normalize(direction / magnitude) : vec3(0.0);
+}
+#elif defined(SULFUR_GEOMETRY)
 layout(location = 0) in vec3 position;
 layout(location = 1) in vec4 vertex_color;
 layout(location = 0) out vec4 interpolated_color;

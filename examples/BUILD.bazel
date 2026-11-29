@@ -29,6 +29,11 @@ alias(
 )
 
 alias(
+    name = "obj",
+    actual = "//examples/graphics:obj",
+)
+
+alias(
     name = "svg_graphics",
     actual = "//examples/graphics:svg",
 )
@@ -59,11 +64,6 @@ alias(
 )
 
 alias(
-    name = "ui_svg_buttons",
-    actual = "//examples/ui:svg_buttons",
-)
-
-alias(
     name = "ui_runtime",
     actual = "//examples/ui:runtime",
 )
@@ -79,8 +79,8 @@ alias(
 )
 
 alias(
-    name = "ui_svg_checkboxes",
-    actual = "//examples/ui:svg_checkboxes",
+    name = "ui_sliders",
+    actual = "//examples/ui:sliders",
 )
 
 alias(
@@ -167,18 +167,20 @@ filegroup(
         "//examples/window:dimensions",
         "//examples/window:vulkan_interop",
         "//examples/graphics:graphics_demo",
+        "//examples/graphics:normals",
+        "//examples/graphics:materials",
         "//examples/graphics:svg",
+        "//examples/graphics:obj",
         "//examples/event:dispatcher",
         "//examples/event:timers",
         "//examples/input:discovery",
         "//examples/format:svg",
         "//examples/format:svg_elements",
         "//examples/ui:buttons",
-        "//examples/ui:svg_buttons",
         "//examples/ui:runtime",
         "//examples/ui:panes",
         "//examples/ui:checkboxes",
-        "//examples/ui:svg_checkboxes",
+        "//examples/ui:sliders",
         "//examples/runtime:headless",
         "//examples/window:polygons",
         "//examples/window:sprite_geometry",

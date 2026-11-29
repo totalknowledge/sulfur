@@ -16,7 +16,165 @@ vec3 sulfur_linear_to_srgb(vec3 c)
     return mix(low, high, step(vec3(0.0031308), c));
 }
 
-#if defined(SULFUR_GEOMETRY)
+#if defined(SULFUR_MATERIAL)
+layout(location = 0) in vec4 surface_color;
+layout(location = 1) in vec2 surface_uv;
+layout(location = 0) out vec4 output_color;
+layout(std430, set = 0, binding = 0) readonly buffer MaterialData {
+    vec4 material[];
+};
+layout(set = 0, binding = 1) uniform sampler2D diffuse_map;
+layout(set = 0, binding = 2) uniform sampler2D emissive_map;
+layout(set = 0, binding = 5) uniform sampler2D opacity_map;
+#ifdef SULFUR_MATERIAL_TRADITIONAL
+layout(location = 2) in vec3 world_position;
+layout(location = 3) in vec3 world_normal;
+layout(set = 0, binding = 3) uniform sampler2D specular_map;
+layout(set = 0, binding = 4) uniform sampler2D shininess_map;
+#endif
+layout(push_constant) uniform MaterialParameters {
+    mat4 transform;
+    vec4 clip;
+    uint base;
+    uint srgb_attachment;
+} parameters;
+
+vec4 material_sample(sampler2D map, uint map_bit, uvec2 maps, vec2 uv)
+{
+    if ((maps.x & map_bit) == 0u) {
+        return vec4(1.0);
+    }
+    vec4 sample_color = textureLod(map, uv, 0.0);
+    if ((maps.y & map_bit) != 0u) {
+        sample_color.rgb = sample_color.a > 0.0 ? sample_color.rgb / sample_color.a : vec3(0.0);
+    }
+    return sample_color;
+}
+
+vec3 material_unit(vec3 direction)
+{
+    float magnitude = max(abs(direction.x), max(abs(direction.y), abs(direction.z)));
+    return magnitude > 0.0 ? normalize(direction / magnitude) : vec3(0.0);
+}
+
+vec2 material_uv(vec4 transform, bool flip_v)
+{
+    vec2 uv = surface_uv * transform.xy + transform.zw;
+    return flip_v ? vec2(uv.x, 1.0 - uv.y) : uv;
+}
+
+void main()
+{
+    if (gl_FragCoord.x < parameters.clip.x || gl_FragCoord.y < parameters.clip.y ||
+        gl_FragCoord.x >= parameters.clip.z || gl_FragCoord.y >= parameters.clip.w) {
+        discard;
+    }
+    uint base = parameters.base;
+    vec4 diffuse = material[base];
+    vec4 emission = material[base + 1u];
+    uvec4 flags = uvec4(material[base + 6u]);
+    vec4 sampled_diffuse = material_sample(diffuse_map, 1u, flags.xy,
+        material_uv(material[base + 13u], (flags.w & 4u) != 0u));
+    float alpha = diffuse.a * surface_color.a * sampled_diffuse.a;
+    if ((flags.x & 16u) != 0u) {
+        vec4 opacity = material_sample(opacity_map, 16u, flags.xy,
+            material_uv(material[base + 14u], (flags.w & 8u) != 0u));
+        uint channel = uint(material[base + 4u].y);
+        vec3 scalar = (flags.w & 16u) != 0u ? opacity.rgb : sulfur_linear_to_srgb(opacity.rgb);
+        alpha *= channel == 4u ? opacity.a :
+            channel == 0u ? dot(scalar, vec3(0.2126, 0.7152, 0.0722)) : scalar[channel - 1u];
+    }
+    if (flags.z == 1u && alpha < material[base + 5u].w) {
+        discard;
+    }
+    if (flags.z != 2u) {
+        alpha = 1.0;
+    }
+    vec3 base_color = sulfur_srgb_to_linear(diffuse.rgb) * surface_color.rgb * sampled_diffuse.rgb;
+    vec3 color = sulfur_srgb_to_linear(emission.rgb) * material_sample(emissive_map, 2u, flags.xy, surface_uv).rgb;
+#ifdef SULFUR_MATERIAL_TRADITIONAL
+    vec4 specular = material[base + 2u];
+    vec4 ambient = material[base + 3u];
+    vec3 ambient_color = ambient.w != 0.0
+        ? sulfur_srgb_to_linear(ambient.rgb) * surface_color.rgb * sampled_diffuse.rgb
+        : base_color * emission.w;
+    vec3 normal = material_unit(world_normal);
+    if ((flags.w & 1u) != 0u && !gl_FrontFacing) {
+        normal = -normal;
+    }
+    vec3 view_position = material[base + 5u].xyz;
+    vec3 towards_view = material_unit((flags.w & 2u) != 0u ? view_position : view_position - world_position);
+    float shine = sulfur_linear_to_srgb(material_sample(shininess_map, 8u, flags.xy, surface_uv).rgb).r;
+    vec3 reflected = sulfur_srgb_to_linear(specular.rgb) *
+                     material_sample(specular_map, 4u, flags.xy, surface_uv).rgb;
+    uint light_count = uint(material[base + 4u].x);
+    for (uint i = 0u; i < light_count; ++i) {
+        uint light_base = base + 15u + 3u * i;
+        vec4 light = material[light_base];
+        if (light.w == 0.0) {
+            continue;
+        }
+        vec4 source = material[light_base + 1u];
+        vec3 light_color = sulfur_srgb_to_linear(light.rgb) * light.w;
+        uint kind = uint(source.w);
+        if (kind == 0u) {
+            color += ambient_color * light_color;
+            continue;
+        }
+        vec3 direction = source.xyz;
+        if (kind == 2u) {
+            vec2 limits = material[light_base + 2u].xy;
+            vec3 delta = source.xyz - world_position;
+            float distance_to_light = length(delta);
+            if (limits.x > 0.0 && distance_to_light >= limits.x) {
+                continue;
+            }
+            direction = material_unit(delta);
+            float distance_clamped = max(max(distance_to_light, limits.y), 1e-6);
+            light_color /= distance_clamped * distance_clamped;
+        }
+        float incidence = dot(normal, direction);
+        if (incidence > 0.0) {
+            vec3 halfway = material_unit(direction + towards_view);
+            float highlight = dot(normal, towards_view) > 0.0
+                ? pow(max(dot(normal, halfway), 0.0), max(1.0, specular.w * shine))
+                : 0.0;
+            color += light_color * (base_color * incidence + reflected * highlight);
+        }
+    }
+#else
+    color += base_color;
+#endif
+    color = clamp(color, 0.0, 1.0);
+    if (parameters.srgb_attachment == 0u) {
+        color = sulfur_linear_to_srgb(color);
+    }
+    output_color = vec4(color * alpha, alpha);
+}
+#elif defined(SULFUR_NORMAL)
+layout(location = 0) in vec3 interpolated_normal;
+layout(location = 0) out vec4 output_color;
+layout(push_constant) uniform Parameters {
+    mat4 transform;
+    vec4 normal_rows[3];
+    vec4 clip;
+} parameters;
+
+void main()
+{
+    if (gl_FragCoord.x < parameters.clip.x ||
+        gl_FragCoord.y < parameters.clip.y ||
+        gl_FragCoord.x >= parameters.clip.z ||
+        gl_FragCoord.y >= parameters.clip.w) {
+        discard;
+    }
+    float magnitude = max(abs(interpolated_normal.x),
+                          max(abs(interpolated_normal.y), abs(interpolated_normal.z)));
+    vec3 unit = magnitude > 0.0 ? normalize(interpolated_normal / magnitude) : vec3(0.0);
+    vec3 color = 0.5 * unit + 0.5;
+    output_color = vec4(parameters.normal_rows[0].w != 0.0 ? sulfur_srgb_to_linear(color) : color, 1.0);
+}
+#elif defined(SULFUR_GEOMETRY)
 layout(location = 0) in vec4 interpolated_color;
 #ifdef SULFUR_TEXTURE
 layout(location = 1) in vec2 interpolated_texcoord;

@@ -6,3 +6,10 @@ cc_test(
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     deps = ["//:sulfur_graphics_svg"],
 )
+
+cc_test(
+    name = "obj_graphics_test",
+    srcs = ["obj_graphics_test.c"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    deps = ["//:sulfur_graphics_obj", "@cmocka//:cmocka"],
+)

@@ -1,0 +1,357 @@
+#include "embed_internal.h"
+
+#include <sulfur/embed/binding.h>
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+struct sulfur_embed_registry {
+    const sulfur_embed_adapter **adapters;
+    size_t count;
+};
+
+static bool valid_adapter(const sulfur_embed_adapter *adapter)
+{
+    return adapter != NULL && adapter->abi_version == SULFUR_EMBED_ABI_VERSION &&
+        adapter->struct_size >= sizeof(*adapter) && adapter->name != NULL &&
+        adapter->name[0] != '\0' && adapter->version != NULL &&
+        adapter->create != NULL && adapter->initialize != NULL &&
+        adapter->destroy != NULL && adapter->execute != NULL &&
+        ((adapter->capabilities & SULFUR_EMBED_INTERRUPTIBLE) == 0U ||
+         adapter->interrupt != NULL);
+}
+
+sulfur_status sulfur_embed_registry_create(sulfur_embed_registry **registry)
+{
+    if (registry == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *registry = calloc(1U, sizeof(**registry));
+    return *registry == NULL ? SULFUR_STATUS_ALLOCATION_FAILED : SULFUR_STATUS_SUCCESS;
+}
+
+void sulfur_embed_registry_destroy(sulfur_embed_registry *registry)
+{
+    if (registry != NULL) {
+        free(registry->adapters);
+        free(registry);
+    }
+}
+
+sulfur_status sulfur_embed_registry_register(sulfur_embed_registry *registry,
+                                             const sulfur_embed_adapter *adapter)
+{
+    if (registry == NULL || !valid_adapter(adapter)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (sulfur_embed_registry_find(registry, adapter->name) != NULL) {
+        return SULFUR_STATUS_RESOURCE_BUSY;
+    }
+    if (registry->count == SIZE_MAX / sizeof(*registry->adapters)) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    const sulfur_embed_adapter **adapters = realloc(registry->adapters,
+        (registry->count + 1U) * sizeof(*adapters));
+    if (adapters == NULL) {
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    registry->adapters = adapters;
+    registry->adapters[registry->count++] = adapter;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+const sulfur_embed_adapter *sulfur_embed_registry_find(const sulfur_embed_registry *registry,
+                                                        const char *name)
+{
+    if (registry != NULL && name != NULL) {
+        for (size_t i = 0U; i < registry->count; ++i) {
+            if (strcmp(registry->adapters[i]->name, name) == 0) {
+                return registry->adapters[i];
+            }
+        }
+    }
+    return NULL;
+}
+
+size_t sulfur_embed_registry_count(const sulfur_embed_registry *registry)
+{
+    return registry == NULL ? 0U : registry->count;
+}
+
+const sulfur_embed_adapter *sulfur_embed_registry_at(const sulfur_embed_registry *registry,
+                                                      size_t index)
+{
+    return index < sulfur_embed_registry_count(registry) ? registry->adapters[index] : NULL;
+}
+
+sulfur_status sulfur_embed_context_create(const sulfur_embed_adapter *adapter,
+    const sulfur_embed_config *config, sulfur_embed_context **context,
+    sulfur_embed_diagnostic *diagnostic)
+{
+    sulfur_embed_diagnostic local = {0};
+    if (diagnostic == NULL) {
+        diagnostic = &local;
+    }
+    *diagnostic = (sulfur_embed_diagnostic){0};
+    if (context == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *context = NULL;
+    if (!valid_adapter(adapter)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    sulfur_embed_config requested = config == NULL ? (sulfur_embed_config){0} : *config;
+    uint64_t required = (requested.time_limit_ns != 0U ? SULFUR_EMBED_TIME_LIMIT : 0U) |
+        (requested.memory_limit_bytes != 0U ? SULFUR_EMBED_MEMORY_LIMIT : 0U) |
+        (requested.allow_module != NULL ? SULFUR_EMBED_MODULE_POLICY : 0U) |
+        (requested.require_isolated_context ? SULFUR_EMBED_ISOLATED_CONTEXTS : 0U) |
+        (requested.require_concurrent_contexts ? SULFUR_EMBED_CONCURRENT_CONTEXTS : 0U);
+    if ((required & ~adapter->capabilities) != 0U) {
+        return SULFUR_STATUS_UNSUPPORTED;
+    }
+    sulfur_embed_context *created = calloc(1U, sizeof(*created));
+    if (created == NULL) {
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    created->adapter = adapter;
+    created->config = requested;
+    created->owner = thrd_current();
+    sulfur_status status = adapter->create(created, &created->config, &created->state, diagnostic);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        if (created->state != NULL) {
+            adapter->destroy(created->state);
+        }
+        free(created);
+        return status;
+    }
+    *context = created;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+bool sulfur_embed_context_is_owner(const sulfur_embed_context *context)
+{
+    return context != NULL && thrd_equal(context->owner, thrd_current());
+}
+
+const sulfur_embed_adapter *sulfur_embed_context_adapter(const sulfur_embed_context *context)
+{
+    return context == NULL ? NULL : context->adapter;
+}
+
+sulfur_status sulfur_embed_context_initialize(sulfur_embed_context *context)
+{
+    if (!sulfur_embed_context_is_owner(context)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (context->initialized || context->execution_depth != 0U) {
+        return SULFUR_STATUS_RESOURCE_BUSY;
+    }
+    context->diagnostic = (sulfur_embed_diagnostic){0};
+    ++context->execution_depth;
+    sulfur_status status = context->adapter->initialize(context->state, &context->diagnostic);
+    --context->execution_depth;
+    context->initialized = status == SULFUR_STATUS_SUCCESS;
+    return status;
+}
+
+sulfur_status sulfur_embed_context_destroy(sulfur_embed_context *context)
+{
+    if (context == NULL) {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    if (!sulfur_embed_context_is_owner(context)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (context->execution_depth != 0U || context->dispatch_depth != 0U || context->destroying) {
+        return SULFUR_STATUS_RESOURCE_BUSY;
+    }
+    context->destroying = true;
+    while (context->attachments != NULL) {
+        sulfur_embed_attachment *attachment = context->attachments;
+        context->attachments = attachment->next;
+        attachment->detach(attachment);
+    }
+    if (context->references != 0U) {
+        context->destroying = false;
+        return SULFUR_STATUS_RESOURCE_BUSY;
+    }
+    context->adapter->destroy(context->state);
+    free(context);
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static bool name_present(const char *name)
+{
+    return name != NULL && name[0] != '\0';
+}
+
+static sulfur_status check_bindings(const sulfur_embed_request *request,
+    const sulfur_embed_config *config, sulfur_embed_diagnostic *diagnostic)
+{
+    if (request->as.bind.count != 0U && request->as.bind.bindings == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    for (size_t i = 0U; i < request->as.bind.count; ++i) {
+        const sulfur_embed_binding *binding = &request->as.bind.bindings[i];
+        if (!name_present(binding->name) || (binding->space != NULL && !name_present(binding->space)) ||
+            (unsigned int)binding->kind > SULFUR_EMBED_BIND_CLASS ||
+            (binding->kind == SULFUR_EMBED_BIND_FUNCTION && binding->as.function.call == NULL)) {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        if (binding->kind == SULFUR_EMBED_BIND_CLASS) {
+            const sulfur_embed_native_class *type = binding->as.native_class;
+            if (type == NULL || type->construct == NULL || type->destroy == NULL ||
+                (type->method_count != 0U && type->methods == NULL) ||
+                (type->property_count != 0U && type->properties == NULL)) {
+                return SULFUR_STATUS_INVALID_ARGUMENT;
+            }
+            for (size_t j = 0U; j < type->method_count; ++j) {
+                if (!name_present(type->methods[j].name) || type->methods[j].call == NULL) {
+                    return SULFUR_STATUS_INVALID_ARGUMENT;
+                }
+            }
+            for (size_t j = 0U; j < type->property_count; ++j) {
+                const sulfur_embed_native_property *property = &type->properties[j];
+                if (!name_present(property->name) || (property->get == NULL && property->set == NULL)) {
+                    return SULFUR_STATUS_INVALID_ARGUMENT;
+                }
+            }
+        }
+        if (config->allow_binding != NULL) {
+            const char *name = binding->name;
+            char *qualified = NULL;
+            if (binding->space != NULL) {
+                size_t space_size = strlen(binding->space);
+                size_t name_size = strlen(name);
+                if (space_size > SIZE_MAX - 2U || name_size > SIZE_MAX - 2U - space_size) {
+                    return SULFUR_STATUS_INVALID_RANGE;
+                }
+                qualified = malloc(space_size + name_size + 2U);
+                if (qualified == NULL) {
+                    return SULFUR_STATUS_ALLOCATION_FAILED;
+                }
+                memcpy(qualified, binding->space, space_size);
+                qualified[space_size] = '.';
+                memcpy(qualified + space_size + 1U, name, name_size + 1U);
+                name = qualified;
+            }
+            bool allowed = config->allow_binding(name, config->policy_user);
+            if (!allowed) {
+                diagnostic->kind = SULFUR_EMBED_ERROR_POLICY;
+                snprintf(diagnostic->message, sizeof(diagnostic->message), "Native binding denied: %s", name);
+            }
+            free(qualified);
+            if (!allowed) {
+                return SULFUR_STATUS_UNSUPPORTED;
+            }
+        }
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static sulfur_status check_request(const sulfur_embed_context *context,
+    const sulfur_embed_request *request, sulfur_embed_diagnostic *diagnostic)
+{
+    switch (request->operation) {
+    case SULFUR_EMBED_LOAD_SOURCE_FILE:
+        return name_present(request->as.file.path) ? SULFUR_STATUS_SUCCESS : SULFUR_STATUS_INVALID_ARGUMENT;
+    case SULFUR_EMBED_LOAD_MODULE:
+        return name_present(request->as.module.name) &&
+            (request->as.module.source != NULL || request->as.module.size == 0U)
+            ? SULFUR_STATUS_SUCCESS : SULFUR_STATUS_INVALID_ARGUMENT;
+    case SULFUR_EMBED_LOAD_ARTIFACT:
+        return request->as.artifact.data != NULL && request->as.artifact.size != 0U
+            ? SULFUR_STATUS_SUCCESS : SULFUR_STATUS_INVALID_ARGUMENT;
+    case SULFUR_EMBED_EVALUATE:
+        return request->as.evaluate.source != NULL ? SULFUR_STATUS_SUCCESS : SULFUR_STATUS_INVALID_ARGUMENT;
+    case SULFUR_EMBED_CALL: {
+        const sulfur_embed_value *callable = request->as.call.callable;
+        bool named_call = name_present(request->as.call.name) && callable == NULL;
+        bool handle_call = request->as.call.name == NULL && callable != NULL &&
+            (callable->kind == SULFUR_EMBED_CALLABLE ||
+             callable->kind == SULFUR_EMBED_RUNTIME_OBJECT) &&
+            callable->as.runtime_object.context == context && callable->as.runtime_object.object != NULL;
+        return (named_call || handle_call) && (request->as.call.count == 0U ||
+            request->as.call.arguments != NULL) ? SULFUR_STATUS_SUCCESS : SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    case SULFUR_EMBED_REGISTER_BINDINGS:
+        return check_bindings(request, &context->config, diagnostic);
+    case SULFUR_EMBED_READ:
+    case SULFUR_EMBED_WRITE:
+        return name_present(request->as.variable.name) &&
+            (request->operation == SULFUR_EMBED_READ || request->as.variable.value != NULL)
+            ? SULFUR_STATUS_SUCCESS : SULFUR_STATUS_INVALID_ARGUMENT;
+    default:
+        return SULFUR_STATUS_SUCCESS;
+    }
+}
+
+sulfur_status sulfur_embed_execute(sulfur_embed_context *context,
+    const sulfur_embed_request *request, sulfur_embed_value *result)
+{
+    if (!sulfur_embed_context_is_owner(context) || request == NULL ||
+        (result != NULL && result->owner != NULL) ||
+        (unsigned int)request->operation >= SULFUR_EMBED_OPERATION_COUNT) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (!context->initialized || context->destroying || (context->execution_depth != 0U &&
+        (context->adapter->capabilities & SULFUR_EMBED_REENTRANT) == 0U)) {
+        return SULFUR_STATUS_RESOURCE_BUSY;
+    }
+    context->diagnostic = (sulfur_embed_diagnostic){0};
+    if ((context->adapter->capabilities & SULFUR_EMBED_SUPPORTS(request->operation)) == 0U) {
+        return SULFUR_STATUS_UNSUPPORTED;
+    }
+    sulfur_embed_diagnostic diagnostic = {0};
+    sulfur_embed_value returned = {0};
+    ++context->execution_depth;
+    sulfur_status status = check_request(context, request, &diagnostic);
+    if (status == SULFUR_STATUS_SUCCESS && context->config.allow_module != NULL) {
+        const char *name = request->operation == SULFUR_EMBED_LOAD_MODULE ? request->as.module.name :
+            request->operation == SULFUR_EMBED_LOAD_SOURCE_FILE ? request->as.file.path : NULL;
+        if (name != NULL && !context->config.allow_module(name, context->config.policy_user)) {
+            diagnostic.kind = SULFUR_EMBED_ERROR_POLICY;
+            snprintf(diagnostic.message, sizeof(diagnostic.message), "Module loading denied: %s", name);
+            status = SULFUR_STATUS_UNSUPPORTED;
+        } else if (request->operation == SULFUR_EMBED_LOAD_ARTIFACT) {
+            diagnostic.kind = SULFUR_EMBED_ERROR_POLICY;
+            strcpy(diagnostic.message, "Module policy requires source with an explicit name");
+            status = SULFUR_STATUS_UNSUPPORTED;
+        }
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = context->adapter->execute(context->state, request, &returned, &diagnostic);
+    }
+    if (result != NULL && status == SULFUR_STATUS_SUCCESS) {
+        *result = returned;
+    } else {
+        sulfur_embed_value_release(&returned);
+    }
+    --context->execution_depth;
+    context->diagnostic = diagnostic;
+    return status;
+}
+
+sulfur_status sulfur_embed_interrupt(sulfur_embed_context *context)
+{
+    if (context == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if ((context->adapter->capabilities & SULFUR_EMBED_INTERRUPTIBLE) == 0U) {
+        return SULFUR_STATUS_UNSUPPORTED;
+    }
+    context->adapter->interrupt(context->state);
+    return SULFUR_STATUS_SUCCESS;
+}
+
+void *sulfur_embed_native(sulfur_embed_context *context)
+{
+    return sulfur_embed_context_is_owner(context) && context->initialized &&
+        context->adapter->native != NULL ? context->adapter->native(context->state) : NULL;
+}
+
+const sulfur_embed_diagnostic *sulfur_embed_last_diagnostic(const sulfur_embed_context *context)
+{
+    return sulfur_embed_context_is_owner(context) ? &context->diagnostic : NULL;
+}

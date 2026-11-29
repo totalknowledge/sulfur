@@ -1,0 +1,21 @@
+load("@rules_cc//cc:cc_test.bzl", "cc_test")
+
+cc_test(
+    name = "runtime_test",
+    srcs = ["runtime_test.c"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    deps = ["//:sulfur_embed_runtime", "@cmocka//:cmocka"],
+)
+
+cc_test(
+    name = "adapters_test",
+    srcs = ["adapters_test.c"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    deps = [
+        "//:sulfur_embed_javascript",
+        "//:sulfur_embed_python",
+        "//:sulfur_embed_runtime",
+        "@cmocka//:cmocka",
+    ],
+    target_compatible_with = ["@platforms//os:linux", "@platforms//cpu:x86_64"],
+)

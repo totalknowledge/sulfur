@@ -15,7 +15,7 @@ static bool unavailable(sulfur_status status)
 static sulfur_status frame(sulfur_ui_context *ui, sulfur_graphics_target *target,
                             double scale)
 {
-    sulfur_status status = sulfur_graphics_begin(target, 160U, 100U, 1U);
+    sulfur_status status = sulfur_graphics_begin(target, 160U, 100U, (uint32_t)scale);
     bool active = status == SULFUR_STATUS_SUCCESS;
     if (status == SULFUR_STATUS_SUCCESS) {
         status = sulfur_graphics_set_orthographic(target,
@@ -52,6 +52,7 @@ int main(void)
     sulfur_ui_button *button = NULL;
     sulfur_ui_checkbox *checkbox = NULL;
     sulfur_svg *hit_svg = NULL;
+    sulfur_image *icon = NULL;
     sulfur_status status = sulfur_graphics_context_create(&graphics);
     if (status == SULFUR_STATUS_SUCCESS) {
         status = sulfur_graphics_offscreen_target_create(graphics, 160U, 100U,
@@ -72,6 +73,14 @@ int main(void)
     if (status == SULFUR_STATUS_SUCCESS) status = sulfur_ui_button_set_bounds(button,
         (sulfur_ui_rect){20.0, 20.0, 80.0, 40.0});
     if (status == SULFUR_STATUS_SUCCESS) status = sulfur_ui_button_set_text(button, "Go");
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_image_decode_data_uri(
+            "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABgAAAASCAIAAADOjonJAAAAUUlEQVR4nGPQbjlOIdIsDwIiBqqYQqlBcFNINuj/RW9kNMgNAmKqGUS8WYQNIsYsZG2YiAGZQ7Yp6AbhMougKVgMwjSLGFOwG0QeGjWIjgYBANbxC5w2/f1BAAAAAElFTkSuQmCC", 24U, 432U, &icon);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_ui_button_set_image_data(button, icon);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_ui_button_set_content_layout(button, SULFUR_UI_CONTENT_IMAGE_BEFORE_TEXT);
+    }
     if (status == SULFUR_STATUS_SUCCESS) {
         status = sulfur_ui_checkbox_create(ui, &checkbox);
     }
@@ -132,6 +141,7 @@ int main(void)
          checkbox->skins[0].skin.texture != cached_checkbox)) {
         status = SULFUR_STATUS_INITIALIZATION_FAILED;
     }
+    if (status == SULFUR_STATUS_SUCCESS) status = frame(ui, target, 2.0);
     if (status == SULFUR_STATUS_SUCCESS) status = frame(ui, target, 2.0);
     if (status == SULFUR_STATUS_SUCCESS &&
         (button->skins[SULFUR_UI_VISUAL_NORMAL].raster_width != 160U ||
@@ -195,6 +205,7 @@ int main(void)
     }
     if (status == SULFUR_STATUS_SUCCESS) status = frame(ui, target, 2.0);
     sulfur_ui_context_destroy(ui);
+    sulfur_image_destroy(icon);
     sulfur_svg_destroy(hit_svg);
     sulfur_event_context_destroy(events);
     sulfur_graphics_target_destroy(target);

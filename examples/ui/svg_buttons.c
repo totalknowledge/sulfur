@@ -1,156 +1,300 @@
+#define _POSIX_C_SOURCE 200809L
+
 #include <sulfur/ui.h>
+#include <sulfur/window.h>
 
+#include <float.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
-static sulfur_status render(sulfur_ui_context *ui, sulfur_graphics_target *target)
+typedef struct gallery {
+    sulfur_window *window;
+    sulfur_ui_context *ui;
+    sulfur_ui_button *theme;
+    bool dark;
+    bool redraw;
+} gallery;
+
+static sulfur_event_flow window_changed(const void *payload, void *user)
 {
-    sulfur_status status = sulfur_graphics_begin(target, 640U, 360U, 1U);
-    if (status == SULFUR_STATUS_SUCCESS) {
-        status = sulfur_graphics_clear(target,
-            (sulfur_graphics_color){0.06f, 0.05f, 0.13f, 1.0f});
+    const sulfur_window_event *event = payload;
+    gallery *demo = user;
+    if (event->window == demo->window) {
+        demo->redraw = true;
     }
-    if (status == SULFUR_STATUS_SUCCESS) {
-        status = sulfur_graphics_set_orthographic(target,
-            0.0f, 640.0f, 0.0f, 360.0f);
+    return SULFUR_EVENT_CONTINUE;
+}
+
+static sulfur_event_flow change_theme(const void *payload, void *user)
+{
+    const sulfur_ui_event *event = payload;
+    gallery *demo = user;
+    if (event->kind == SULFUR_UI_ACTIVATED && event->control_id ==
+        sulfur_ui_control_id(sulfur_ui_button_control(demo->theme))) {
+        demo->dark = !demo->dark;
+        (void)sulfur_ui_set_theme(demo->ui, demo->dark ? SULFUR_UI_THEME_DARK : SULFUR_UI_THEME_LIGHT);
+        (void)sulfur_ui_button_set_text(demo->theme, demo->dark ? "Light theme" : "Dark theme");
     }
-    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_ui_render(ui, target, 1.0);
-    sulfur_status end = sulfur_graphics_end(target);
-    if (status == SULFUR_STATUS_SUCCESS) status = end;
-    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_graphics_target_wait(target);
+    return SULFUR_EVENT_CONTINUE;
+}
+
+sulfur_status sulfur_ui_example_asset(const char *file, char *path, size_t capacity)
+{
+    char executable[4096];
+    ssize_t executable_length = readlink("/proc/self/exe", executable, sizeof(executable) - 1U);
+    const char *runfiles = getenv("RUNFILES_DIR");
+    const char *workspace = getenv("BUILD_WORKSPACE_DIRECTORY");
+    if (executable_length > 0 && (size_t)executable_length < sizeof(executable) - 1U) {
+        executable[executable_length] = '\0';
+    } else {
+        executable[0] = '\0';
+    }
+    const char *roots[] = {runfiles, executable, workspace, "."};
+    const char *formats[] = {
+        "%s/_main/examples/ui/%s", "%s.runfiles/_main/examples/ui/%s",
+        "%s/examples/ui/%s", "%s/examples/ui/%s",
+    };
+    for (size_t i = 0U; i < sizeof(roots) / sizeof(roots[0]); ++i) {
+        if (roots[i] == NULL || roots[i][0] == '\0') {
+            continue;
+        }
+        int length = snprintf(path, capacity, formats[i], roots[i], file);
+        if (length >= 0 && (size_t)length < capacity && access(path, R_OK) == 0) {
+            return SULFUR_STATUS_SUCCESS;
+        }
+    }
+    fprintf(stderr, "Could not find the UI example asset %s in the Bazel runfiles or workspace.\n", file);
+    return SULFUR_STATUS_INITIALIZATION_FAILED;
+}
+
+sulfur_status sulfur_ui_example_image(sulfur_image **image)
+{
+    return sulfur_image_decode_data_uri(
+        "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABgAAAASCAIAAADOjonJAAAAUUlEQVR4nGPQbjlOI"
+        "dIsDwIiBqqYQqlBcFNINuj/RW9kNMgNAmKqGUS8WYQNIsYsZG2YiAGZQ7Yp6AbhMo"
+        "ugKVgMwjSLGFOwG0QeGjWIjgYBANbxC5w2/f1BAAAAAElFTkSuQmCC", 24U, 24U * 18U, image);
+}
+
+sulfur_status sulfur_ui_example_label(sulfur_graphics_target *target, const char *text,
+    float x, float baseline, float size, bool dark)
+{
+    sulfur_graphics_color color = dark
+        ? (sulfur_graphics_color){.86f, .90f, .96f, 1}
+        : (sulfur_graphics_color){.12f, .19f, .28f, 1};
+    return sulfur_graphics_draw_text(target, text, x, baseline, size, FLT_MAX, color);
+}
+
+sulfur_status sulfur_ui_example_dispatch(sulfur_event_loop *loop, sulfur_event_context *events)
+{
+    size_t pending = 0U;
+    sulfur_status status;
+    do {
+        status = sulfur_event_loop_dispatch(loop, 0U, NULL);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_event_pending(events, &pending, NULL);
+        }
+    } while (status == SULFUR_STATUS_SUCCESS && pending > 0U);
     return status;
 }
 
-int main(void)
+sulfur_status sulfur_ui_example_open(const char *title, uint32_t width, uint32_t height,
+    sulfur_event_loop *loop, sulfur_window_context **windows, sulfur_window **window,
+    sulfur_input_context **input, sulfur_graphics_context **graphics)
 {
-    sulfur_graphics_context *graphics = NULL;
-    sulfur_graphics_target *target = NULL;
-    sulfur_event_context *events = NULL;
-    sulfur_ui_context *ui = NULL;
-    sulfur_ui_button *game = NULL;
-    sulfur_ui_button *wide = NULL;
-    sulfur_ui_button *round = NULL;
-    sulfur_svg *skin = NULL;
-    sulfur_svg *circle = NULL;
-    sulfur_status status = sulfur_graphics_context_create(&graphics);
+    sulfur_status status = sulfur_window_context_create(windows);
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_window_attach_event_loop(*windows, loop);
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_input_context_create(input);
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_window_attach_input(*windows, *input);
     if (status == SULFUR_STATUS_SUCCESS) {
-        status = sulfur_graphics_offscreen_target_create(graphics, 640U, 360U,
-                                                          &target);
+        sulfur_window_config config;
+        sulfur_window_config_default(&config);
+        config.title = title;
+        config.width = config.min_width = width;
+        config.height = config.min_height = height;
+        status = sulfur_window_create(*windows, &config, window);
     }
-    if (status == SULFUR_STATUS_NO_VULKAN_IMPLEMENTATION ||
-        status == SULFUR_STATUS_NO_PHYSICAL_DEVICES ||
-        status == SULFUR_STATUS_UNSUPPORTED_VULKAN_VERSION) {
-        puts("SKIP: no Vulkan graphics device is available");
-        if (graphics != NULL) (void)sulfur_graphics_context_destroy(graphics);
-        return 0;
-    }
-    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_event_context_create(NULL, &events);
-    sulfur_ui_config config = {
-        .events = events, .graphics = graphics, .context_id = 2U,
-        .width = 640.0, .height = 360.0,
-    };
-    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_ui_context_create(&config, &ui);
-    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_svg_load_file("examples/ui/game_button.svg", &skin);
-    const char *circle_markup =
-        "<svg xmlns='http://www.w3.org/2000/svg' width='64' height='64' viewBox='0 0 64 64'>"
-        "<defs><radialGradient id='g'><stop stop-color='#f7c251'/>"
-        "<stop offset='1' stop-color='#a53b1b'/></radialGradient></defs>"
-        "<circle cx='32' cy='32' r='29' fill='url(#g)' stroke='#ffe6a5' "
-        "stroke-width='3'/></svg>";
-    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_svg_load_string(circle_markup, &circle);
-    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_ui_button_create(ui, &game);
-    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_ui_button_set_bounds(game,
-        (sulfur_ui_rect){40.0, 60.0, 240.0, 72.0});
-    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_ui_button_set_text(game, "LAUNCH");
-    sulfur_ui_style style;
-    sulfur_ui_style_init(&style, SULFUR_UI_STYLE_STANDARD);
-    style.states[SULFUR_UI_VISUAL_NORMAL].fields = SULFUR_UI_STYLE_TEXT | SULFUR_UI_STYLE_FONT_SIZE;
-    style.states[SULFUR_UI_VISUAL_NORMAL].values.text =
-        (sulfur_graphics_color){1.0f, 0.96f, 0.82f, 1.0f};
-    style.states[SULFUR_UI_VISUAL_NORMAL].values.font_size = 20.0;
-    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_ui_button_set_style(game, &style);
-    sulfur_ui_insets slices = {16.0, 15.0, 16.0, 15.0};
-    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_ui_button_set_skin_svg(game,
-        SULFUR_UI_VISUAL_NORMAL, skin, "normal", SULFUR_UI_SKIN_NINE_SLICE, slices);
-    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_ui_button_set_skin_svg(game,
-        SULFUR_UI_VISUAL_HOVERED, skin, "hovered", SULFUR_UI_SKIN_NINE_SLICE, slices);
-    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_ui_button_set_skin_svg(game,
-        SULFUR_UI_VISUAL_PRESSED, skin, "pressed", SULFUR_UI_SKIN_NINE_SLICE, slices);
-    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_ui_button_set_skin_svg(game,
-        SULFUR_UI_VISUAL_FOCUS, skin, "focus", SULFUR_UI_SKIN_NINE_SLICE, slices);
-    const char *overlay_markup =
-        "<svg xmlns='http://www.w3.org/2000/svg' width='240' height='72'>"
-        "<path d='M24 8H216' stroke='#fff4a0' stroke-opacity='.65' stroke-width='2'/>"
-        "<circle cx='18' cy='36' r='3' fill='#ffffff'/>"
-        "<circle cx='222' cy='36' r='3' fill='#ffffff'/></svg>";
-    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_ui_button_set_overlay_memory(game,
-        SULFUR_UI_VISUAL_NORMAL, overlay_markup, strlen(overlay_markup), NULL,
-        SULFUR_UI_SKIN_STRETCH, (sulfur_ui_insets){0});
-    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_ui_control_set_hit_svg(
-        sulfur_ui_button_control(game), skin, "hit", 128U);
-    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_ui_button_create(ui, &wide);
-    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_ui_button_set_bounds(wide,
-        (sulfur_ui_rect){310.0, 60.0, 290.0, 72.0});
-    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_ui_button_set_text(wide, "LONGER ACTION");
-    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_ui_button_set_style(wide, &style);
-    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_ui_button_set_skin_file(wide,
-        SULFUR_UI_VISUAL_NORMAL, "examples/ui/game_button.svg", "normal",
-        SULFUR_UI_SKIN_NINE_SLICE, slices);
-    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_ui_button_create(ui, &round);
-    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_ui_button_set_bounds(round,
-        (sulfur_ui_rect){274.0, 190.0, 92.0, 92.0});
-    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_ui_button_set_skin_memory(round,
-        SULFUR_UI_VISUAL_NORMAL, circle_markup, strlen(circle_markup), NULL,
-        SULFUR_UI_SKIN_CONTAIN, (sulfur_ui_insets){0});
-    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_ui_control_set_hit_svg(
-        sulfur_ui_button_control(round), circle, NULL, 128U);
-    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_ui_control_set_accessibility(
-        sulfur_ui_button_control(round), "Fire", "Fires the ship's weapon");
-    if (status == SULFUR_STATUS_SUCCESS) status = render(ui, target);
-    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_ui_focus_control(ui,
-        sulfur_ui_button_control(game), true);
-    if (status == SULFUR_STATUS_SUCCESS) status = render(ui, target);
-    sulfur_input_event moved = {
-        .kind = SULFUR_INPUT_POINTER_MOVED, .x = 80.0, .y = 90.0,
-    };
-    sulfur_input_event pressed = {
-        .kind = SULFUR_INPUT_BUTTON_PRESSED, .control_index = 272U,
-    };
-    sulfur_input_event released = pressed;
-    released.kind = SULFUR_INPUT_BUTTON_RELEASED;
-    bool handled = false;
     if (status == SULFUR_STATUS_SUCCESS) {
-        status = sulfur_ui_handle_input(ui, &moved, &handled);
+        status = sulfur_window_context_get_graphics(*windows, graphics);
     }
-    if (status == SULFUR_STATUS_SUCCESS) status = render(ui, target);
-    if (status == SULFUR_STATUS_SUCCESS) {
-        status = sulfur_ui_handle_input(ui, &pressed, &handled);
-    }
-    if (status == SULFUR_STATUS_SUCCESS) status = render(ui, target);
-    if (status == SULFUR_STATUS_SUCCESS) {
-        status = sulfur_ui_handle_input(ui, &released, &handled);
-    }
-    if (status == SULFUR_STATUS_SUCCESS) status = render(ui, target);
-    sulfur_ui_control *hit = NULL;
-    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_ui_hit_test(ui, 275.0, 191.0, &hit);
-    if (status == SULFUR_STATUS_SUCCESS && hit != NULL) status = SULFUR_STATUS_INITIALIZATION_FAILED;
-    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_ui_hit_test(ui, 320.0, 235.0, &hit);
-    if (status == SULFUR_STATUS_SUCCESS && hit != sulfur_ui_button_control(round)) {
-        status = SULFUR_STATUS_INITIALIZATION_FAILED;
-    }
-    sulfur_ui_context_destroy(ui);
-    sulfur_svg_destroy(skin);
-    sulfur_svg_destroy(circle);
-    sulfur_event_context_destroy(events);
-    sulfur_graphics_target_destroy(target);
-    if (graphics != NULL) {
-        sulfur_status end = sulfur_graphics_context_destroy(graphics);
-        if (status == SULFUR_STATUS_SUCCESS) status = end;
-    }
-    if (status != SULFUR_STATUS_SUCCESS) {
-        fprintf(stderr, "UI SVG buttons example failed: %d\n", status);
+    return status;
+}
+
+int sulfur_ui_example_run(int argc, char **argv, const char *title, uint32_t width, uint32_t height,
+    sulfur_status (*setup)(sulfur_ui_context *, sulfur_graphics_context *, sulfur_event_context *, void *),
+    sulfur_status (*labels)(sulfur_graphics_target *, bool, void *), void *user)
+{
+    bool headless = argc == 2 && strcmp(argv[1], "--headless") == 0;
+    bool one_frame = argc == 2 && strcmp(argv[1], "--once") == 0;
+    if (argc != 1 && !headless && !one_frame &&
+        (argc != 2 || strcmp(argv[1], "--window") != 0)) {
+        fputs("Usage: example [--headless | --window | --once]\n", stderr);
         return 1;
     }
-    puts("Rendered SVG skins and foreground artwork with nine-slice sizes");
-    return 0;
+
+    gallery demo = {.redraw = true};
+    sulfur_event_subscription subscription = 0U;
+    sulfur_window_context *windows = NULL;
+    sulfur_graphics_context *graphics = NULL;
+    sulfur_graphics_target *offscreen = NULL;
+    sulfur_pane *pane = NULL;
+    sulfur_event_context *events = NULL;
+    sulfur_event_loop *loop = NULL;
+    sulfur_input_context *input = NULL;
+    sulfur_window_info info = {.logical_width = width, .logical_height = height, .display_scale = 1};
+    const char *stage = "starting the event loop";
+    sulfur_status status = sulfur_event_context_create(NULL, &events);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_event_loop_create(events, NULL, &loop);
+    }
+    if (status == SULFUR_STATUS_SUCCESS && headless) {
+        stage = "creating an offscreen Vulkan target";
+        status = sulfur_graphics_context_create(&graphics);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_graphics_offscreen_target_create(graphics, width, height, &offscreen);
+        }
+    } else if (status == SULFUR_STATUS_SUCCESS) {
+        stage = "opening the Wayland window";
+        status = sulfur_ui_example_open(title, width, height, loop, &windows,
+                                        &demo.window, &input, &graphics);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_window_get_default_pane(demo.window, &pane);
+        }
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_window_get_info(demo.window, &info);
+        }
+    }
+    uint32_t region_width = info.logical_width;
+    uint32_t region_height = info.logical_height;
+    if (status == SULFUR_STATUS_SUCCESS) {
+        stage = "creating the controls";
+        const sulfur_ui_config config = {
+            .events = events, .loop = loop, .input = input, .graphics = graphics,
+            .context_id = 1U, .window_id = info.id, .width = region_width, .height = region_height,
+        };
+        status = sulfur_ui_context_create(&config, &demo.ui);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_ui_button_create(demo.ui, &demo.theme);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_ui_button_set_text(demo.theme, "Dark theme");
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_ui_button_set_bounds(demo.theme, (sulfur_ui_rect){width - 136, 19, 112, 36});
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_event_on(events, &sulfur_ui_event_type, 0, change_theme, &demo, &subscription);
+    }
+    if (status == SULFUR_STATUS_SUCCESS && !headless) {
+        status = sulfur_event_on(events, &sulfur_window_event_type, 0, window_changed, &demo, &subscription);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        stage = "loading the gallery";
+        status = setup(demo.ui, graphics, events, user);
+    }
+    size_t rendered = 0U;
+    while (status == SULFUR_STATUS_SUCCESS && !sulfur_window_should_close(demo.window)) {
+        if (!headless) {
+            stage = "reading the window state";
+            status = sulfur_window_get_info(demo.window, &info);
+        }
+        if (status == SULFUR_STATUS_SUCCESS && !info.minimized && info.logical_width > 0U &&
+            info.logical_height > 0U && (demo.redraw || sulfur_ui_is_dirty(demo.ui))) {
+            stage = "setting the gallery region";
+            if (region_width != info.logical_width || region_height != info.logical_height) {
+                region_width = info.logical_width;
+                region_height = info.logical_height;
+                status = sulfur_ui_set_region(demo.ui, info.id, 0, 0, region_width, region_height);
+            }
+            sulfur_graphics_target *target = offscreen;
+            if (status == SULFUR_STATUS_SUCCESS) {
+                stage = "beginning the window frame";
+                status = headless ? sulfur_graphics_begin(target, region_width, region_height, 1U)
+                                  : sulfur_window_frame_begin(demo.window, &target);
+            }
+            if (status == SULFUR_STATUS_SUCCESS) {
+                stage = "beginning the gallery pane";
+                status = headless ? SULFUR_STATUS_SUCCESS : sulfur_pane_frame_begin(pane, &target);
+                if (status == SULFUR_STATUS_SUCCESS) {
+                    sulfur_graphics_color background = demo.dark
+                        ? (sulfur_graphics_color){.08f, .10f, .15f, 1}
+                        : (sulfur_graphics_color){.94f, .96f, .98f, 1};
+                    stage = "drawing the gallery background and labels";
+                    status = sulfur_graphics_clear(target, background);
+                    if (status == SULFUR_STATUS_SUCCESS) {
+                        status = sulfur_graphics_set_orthographic(target, 0, (float)region_width,
+                                                                  0, (float)region_height);
+                    }
+                    if (status == SULFUR_STATUS_SUCCESS) {
+                        status = sulfur_ui_example_label(target, title, 24, 43, 24, demo.dark);
+                    }
+                    if (status == SULFUR_STATUS_SUCCESS) {
+                        status = labels(target, demo.dark, user);
+                    }
+                    if (status == SULFUR_STATUS_SUCCESS) {
+                        stage = "drawing the gallery controls";
+                        status = sulfur_ui_render(demo.ui, target, info.display_scale);
+                    }
+                    if (!headless) {
+                        sulfur_status end = sulfur_pane_frame_end(pane);
+                        if (status == SULFUR_STATUS_SUCCESS) {
+                            stage = "ending the gallery pane";
+                            status = end;
+                        }
+                    }
+                }
+                sulfur_status end = headless ? sulfur_graphics_end(target) : sulfur_window_frame_end(demo.window);
+                if (status == SULFUR_STATUS_SUCCESS) {
+                    stage = "presenting the window frame";
+                    status = end;
+                }
+            }
+            if (status == SULFUR_STATUS_SUCCESS) {
+                ++rendered;
+                demo.redraw = false;
+            }
+            if (headless && status == SULFUR_STATUS_SUCCESS) {
+                status = sulfur_graphics_target_wait(offscreen);
+            }
+            if (headless || one_frame) {
+                break;
+            }
+        }
+        if (status == SULFUR_STATUS_SUCCESS) {
+            stage = "waiting for Wayland events";
+            status = sulfur_event_loop_wait(loop);
+        }
+        if (status == SULFUR_STATUS_SUCCESS) {
+            stage = "dispatching Wayland events";
+            status = sulfur_ui_example_dispatch(loop, events);
+        }
+        if (status == SULFUR_STATUS_SUCCESS) {
+            stage = "handling UI input";
+            status = sulfur_ui_last_error(demo.ui);
+        }
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        printf("%s: %zu %s frame%s at %.1fx\n", title, rendered,
+            headless ? "offscreen" : "window", rendered == 1U ? "" : "s", info.display_scale);
+    }
+    sulfur_window_destroy(demo.window);
+    sulfur_graphics_target_destroy(offscreen);
+    sulfur_ui_context_destroy(demo.ui);
+    sulfur_window_context_destroy(windows);
+    if (headless && graphics != NULL) {
+        sulfur_status released = sulfur_graphics_context_destroy(graphics);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            stage = "releasing Vulkan resources";
+            status = released;
+        }
+    }
+    sulfur_input_context_destroy(input);
+    sulfur_event_loop_destroy(loop);
+    sulfur_event_context_destroy(events);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        fprintf(stderr, "%s failed while %s: %s.\n", title, stage, sulfur_status_string(status));
+    }
+    return status == SULFUR_STATUS_SUCCESS ? 0 : 1;
 }

@@ -4,6 +4,7 @@
 #include <sulfur/window.h>
 
 #include <math.h>
+#include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
@@ -898,6 +899,522 @@ static sulfur_status test_headless_text_rendering(void)
     return status;
 }
 
+static sulfur_status test_headless_normals(void)
+{
+    sulfur_graphics_context *graphics = NULL;
+    sulfur_pane *pane = NULL;
+    sulfur_graphics_geometry *geometries[3] = {0};
+    sulfur_status status = sulfur_graphics_context_create(&graphics);
+    if (status == SULFUR_STATUS_NO_VULKAN_IMPLEMENTATION ||
+        status == SULFUR_STATUS_NO_PHYSICAL_DEVICES ||
+        status == SULFUR_STATUS_UNSUPPORTED_VULKAN_VERSION) {
+        puts("SKIP: no Vulkan graphics device for surface normals");
+        return SULFUR_STATUS_SUCCESS;
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_pane_create_virtual(graphics, 64U, 64U, &pane);
+    }
+    const float positions[] = {-.5f, -.5f, .5f, .5f, -.5f, .5f, -.5f, .5f, .5f};
+    const float normals[] = {2, 0, 0, 0, 3, 0, 0, 0, 4};
+    const float constant[] = {2, 2, 0, 2, 2, 0, 2, 2, 0};
+    const uint32_t indices[] = {0U, 1U, 2U};
+    sulfur_graphics_geometry_desc desc = {
+        .positions = positions, .position_components = 3U, .vertex_count = 3U,
+        .indices = indices, .index_count = 3U, .topology = SULFUR_GRAPHICS_TRIANGLES,
+        .normals = normals,
+    };
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_graphics_geometry_create(graphics, &desc, &geometries[0]);
+        desc.normals = constant;
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_graphics_geometry_create(graphics, &desc, &geometries[1]);
+        desc.normals = NULL;
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_graphics_geometry_create(graphics, &desc, &geometries[2]);
+    }
+    sulfur_graphics_native_geometry native;
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_graphics_geometry_get_native(geometries[0], &native);
+        if (status == SULFUR_STATUS_SUCCESS && (!native.has_normals ||
+            native.vertex_stride != SULFUR_GRAPHICS_VERTEX_STRIDE ||
+            native.indices == VK_NULL_HANDLE || native.vertices == VK_NULL_HANDLE)) {
+            status = SULFUR_STATUS_INITIALIZATION_FAILED;
+        }
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        static const float invalid[][9] = {{0}, {NAN, 0, 1, 0, 0, 1, 0, 0, 1}};
+        for (size_t i = 0U; i < sizeof(invalid) / sizeof(invalid[0]); ++i) {
+            sulfur_graphics_geometry *rejected = NULL;
+            desc.normals = invalid[i];
+            if (sulfur_graphics_geometry_create(graphics, &desc, &rejected) != SULFUR_STATUS_INVALID_ARGUMENT ||
+                rejected != NULL) {
+                (void)sulfur_graphics_geometry_destroy(rejected);
+                status = SULFUR_STATUS_INITIALIZATION_FAILED;
+                break;
+            }
+        }
+    }
+    const sulfur_mat4f identity = sulfur_mat4f_identity();
+    const sulfur_mat4f singular = sulfur_transform_scale_f32((sulfur_vec3f){1, 0, 1});
+    const sulfur_mat4f reflected = sulfur_transform_compose_f32(
+        sulfur_transform_translation_f32((sulfur_vec3f){-.2f, .15f, 0}),
+        sulfur_transform_compose_f32(sulfur_transform_rotate_z_f32(SULFUR_MATH_PI_F32 / 2.0f),
+            sulfur_transform_scale_f32((sulfur_vec3f){-2, 4, 1})));
+    const sulfur_graphics_depth_state depth = {.test = true, .write = true};
+    for (size_t i = 0U; i < 2U && status == SULFUR_STATUS_SUCCESS; ++i) {
+        sulfur_graphics_target *target = NULL;
+        status = sulfur_pane_frame_begin(pane, &target);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            break;
+        }
+        status = sulfur_graphics_clear(target, (sulfur_graphics_color){0, 0, 0, 1});
+        if (status == SULFUR_STATUS_SUCCESS && i == 0U) {
+            if (sulfur_graphics_draw_spatial_normals(target, geometries[2], identity, identity, identity, depth) !=
+                SULFUR_STATUS_INVALID_ARGUMENT ||
+                sulfur_graphics_draw_spatial_normals(target, geometries[0], singular, identity, identity, depth) !=
+                SULFUR_STATUS_INVALID_RANGE) {
+                status = SULFUR_STATUS_INITIALIZATION_FAILED;
+            } else {
+                status = sulfur_graphics_draw_spatial(target, geometries[2], (sulfur_graphics_color){1, 1, 1, 1},
+                                                       singular, identity, identity, depth);
+            }
+        }
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_graphics_draw_spatial_normals(target, geometries[i],
+                i == 0U ? identity : reflected, identity, identity, depth);
+        }
+        if (status == SULFUR_STATUS_SUCCESS &&
+            sulfur_graphics_geometry_destroy(geometries[i]) != SULFUR_STATUS_RESOURCE_BUSY) {
+            status = SULFUR_STATUS_INITIALIZATION_FAILED;
+        }
+        sulfur_status end = sulfur_pane_frame_end(pane);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = end;
+        }
+        if (status == SULFUR_STATUS_SUCCESS) {
+            uint8_t pixels[64U * 64U * 4U];
+            status = sulfur_graphics_target_read_rgba8(target, pixels, sizeof pixels);
+            uint32_t x = i == 0U ? 24U : 39U;
+            uint32_t y = i == 0U ? 24U : 43U;
+            const uint8_t *pixel = pixels + (64U * y + x) * 4U;
+            const int expected[2][3] = {{227, 184, 184}, {70, 13, 128}};
+            if (status == SULFUR_STATUS_SUCCESS &&
+                (abs(pixel[0] - expected[i][0]) > 2 || abs(pixel[1] - expected[i][1]) > 2 ||
+                 abs(pixel[2] - expected[i][2]) > 2 || pixel[3] != 255U)) {
+                fprintf(stderr, "Normal pixel %zu at (%u, %u): %u %u %u %u\n",
+                        i, x, y, pixel[0], pixel[1], pixel[2], pixel[3]);
+                status = SULFUR_STATUS_INITIALIZATION_FAILED;
+            }
+        }
+    }
+    sulfur_pane_destroy(pane);
+    for (size_t i = 0U; i < 3U; ++i) {
+        if (geometries[i] != NULL) {
+            sulfur_status end = sulfur_graphics_geometry_destroy(geometries[i]);
+            if (status == SULFUR_STATUS_SUCCESS) {
+                status = end;
+            }
+        }
+    }
+    if (graphics != NULL) {
+        sulfur_status end = sulfur_graphics_context_destroy(graphics);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = end;
+        }
+    }
+    return status;
+}
+
+enum { MATERIAL_TEST_WIDTH = 80U, MATERIAL_TEST_HEIGHT = 60U };
+
+static bool material_pixel(const uint8_t *pixels, uint32_t x, uint32_t y,
+    uint8_t red, uint8_t green, uint8_t blue)
+{
+    const uint8_t *pixel = pixels + ((size_t)y * MATERIAL_TEST_WIDTH + x) * 4U;
+    if (abs(pixel[0] - red) <= 2 && abs(pixel[1] - green) <= 2 &&
+        abs(pixel[2] - blue) <= 2 && pixel[3] == 255U) {
+        return true;
+    }
+    fprintf(stderr, "Material pixel (%u, %u): got %u %u %u %u, expected %u %u %u 255\n",
+        x, y, pixel[0], pixel[1], pixel[2], pixel[3], red, green, blue);
+    return false;
+}
+
+static sulfur_status render_material_samples(sulfur_pane *pane, sulfur_graphics_geometry **geometry,
+    sulfur_graphics_texture **textures)
+{
+    const sulfur_mat4f identity = sulfur_mat4f_identity();
+    const sulfur_graphics_directional_light white = {
+        .direction = {0, 0, -1}, .color = {1, 1, 1}, .diffuse_intensity = 1.f, .enabled = true,
+    };
+    sulfur_graphics_material unlit, lit;
+    (void)sulfur_graphics_material_init(&unlit, SULFUR_GRAPHICS_SHADING_UNLIT);
+    (void)sulfur_graphics_material_init(&lit, SULFUR_GRAPHICS_SHADING_TRADITIONAL);
+    unlit.diffuse = (sulfur_vec3f){.5f, .5f, 1.f};
+    unlit.emissive = (sulfur_vec3f){.25f, .25f, .25f};
+    unlit.diffuse_map.texture = textures[0];
+    unlit.emissive_map.texture = textures[1];
+    sulfur_graphics_material specular = lit;
+    specular.diffuse = (sulfur_vec3f){0, 0, 0};
+    specular.properties.traditional.specular = (sulfur_vec3f){1, 1, 1};
+    specular.properties.traditional.shininess = .8f;
+    sulfur_graphics_material mapped = specular;
+    mapped.properties.traditional.specular_map.texture = textures[2];
+    sulfur_graphics_material shine = specular;
+    shine.properties.traditional.shininess_map.texture = textures[3];
+    sulfur_graphics_material blended = unlit;
+    blended.coverage = SULFUR_GRAPHICS_COVERAGE_BLENDED;
+    blended.opacity = .5f;
+    sulfur_graphics_material ambient = lit;
+    ambient.properties.traditional.ambient_intensity = .5f;
+    sulfur_graphics_material emissive = specular;
+    emissive.emissive = (sulfur_vec3f){0, .6f, 0};
+    sulfur_graphics_material two_sided = lit;
+    two_sided.double_sided = true;
+    sulfur_graphics_directional_light low_diffuse = white;
+    low_diffuse.diffuse_intensity = .25f;
+    sulfur_graphics_directional_light ambient_only = white;
+    ambient_only.diffuse_intensity = 0.f;
+    ambient_only.ambient_intensity = .5f;
+    sulfur_graphics_directional_light back = white;
+    back.direction.z = 1.f;
+    sulfur_graphics_directional_light disabled = white;
+    disabled.enabled = false;
+
+    const struct {
+        sulfur_graphics_material *material;
+        const sulfur_graphics_directional_light *light;
+        size_t geometry;
+        sulfur_mat4f model;
+        sulfur_graphics_depth_state depth;
+        uint8_t rgb[3];
+    } cases[] = {
+        {&unlit, &white, 0U, identity, {0}, {25, 88, 255}},
+        {&unlit, NULL, 1U, identity, {0}, {61, 88, 255}},
+        {&ambient, &ambient_only, 1U, identity, {0}, {137, 137, 137}},
+        {&lit, &low_diffuse, 1U, identity, {0}, {137, 137, 137}},
+        {&mapped, &low_diffuse, 1U, identity, {0}, {137, 0, 0}},
+        {&emissive, &disabled, 1U, identity, {0}, {0, 153, 0}},
+        {&specular, &back, 1U, identity, {0}, {0, 0, 0}},
+        {&two_sided, &back, 1U, identity, {0}, {255, 255, 255}},
+        {&specular, &white, 2U, identity, {0}, {0, 0, 0}},
+        {&shine, &white, 2U, identity, {0}, {92, 92, 92}},
+        {&lit, &white, 2U, sulfur_transform_scale_f32((sulfur_vec3f){2, 1, .5f}), {0}, {252, 252, 252}},
+        {&blended, NULL, 0U, identity, {0}, {4, 29, 255}},
+    };
+    sulfur_graphics_target *target = NULL;
+    sulfur_status status = sulfur_pane_frame_begin(pane, &target);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    status = sulfur_graphics_clear(target, (sulfur_graphics_color){0, 0, 1, 1});
+    if (status == SULFUR_STATUS_SUCCESS) {
+        sulfur_graphics_material invalid = unlit;
+        invalid.diffuse_map.filter = (sulfur_graphics_filter)42;
+        sulfur_graphics_directional_light invalid_light = white;
+        invalid_light.direction = (sulfur_vec3f){0};
+        if (sulfur_graphics_draw_spatial_material(target, geometry[0], &lit, &white,
+                identity, identity, identity, (sulfur_graphics_depth_state){0}) != SULFUR_STATUS_INVALID_ARGUMENT ||
+            sulfur_graphics_material_validate(&invalid) != SULFUR_STATUS_INVALID_ARGUMENT ||
+            sulfur_graphics_draw_spatial_material(target, geometry[1], &lit, &invalid_light,
+                identity, identity, identity, (sulfur_graphics_depth_state){0}) != SULFUR_STATUS_INVALID_ARGUMENT) {
+            status = SULFUR_STATUS_INITIALIZATION_FAILED;
+        }
+    }
+    for (size_t i = 0U; status == SULFUR_STATUS_SUCCESS && i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        status = sulfur_graphics_set_clip(target, (float)(i % 4U) * 20.f, (float)(i / 4U) * 20.f, 20.f, 20.f);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_graphics_draw_spatial_material(target, geometry[cases[i].geometry],
+                cases[i].material, cases[i].light, cases[i].model, identity, identity, cases[i].depth);
+        }
+    }
+    if (status == SULFUR_STATUS_SUCCESS && sulfur_graphics_texture_destroy(textures[0]) != SULFUR_STATUS_RESOURCE_BUSY) {
+        textures[0] = NULL;
+        status = SULFUR_STATUS_INITIALIZATION_FAILED;
+    }
+    unlit.diffuse = (sulfur_vec3f){0, 0, 0};
+    unlit.emissive_map.texture = NULL;
+    low_diffuse.diffuse_intensity = 0.f;
+    sulfur_status end = sulfur_pane_frame_end(pane);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = end;
+    }
+    uint8_t pixels[MATERIAL_TEST_WIDTH * MATERIAL_TEST_HEIGHT * 4U];
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_graphics_target_read_rgba8(target, pixels, sizeof(pixels));
+    }
+    for (size_t i = 0U; status == SULFUR_STATUS_SUCCESS && i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        const uint8_t *rgb = cases[i].rgb;
+        if (!material_pixel(pixels, (uint32_t)(i % 4U) * 20U + 10U, (uint32_t)(i / 4U) * 20U + 10U,
+                            rgb[0], rgb[1], rgb[2])) {
+            status = SULFUR_STATUS_INITIALIZATION_FAILED;
+        }
+    }
+    return status;
+}
+
+static sulfur_status render_material_depth(sulfur_pane *pane, sulfur_graphics_geometry *geometry,
+    sulfur_graphics_texture *mask)
+{
+    const sulfur_mat4f identity = sulfur_mat4f_identity();
+    sulfur_graphics_material layers[5];
+    for (size_t i = 0U; i < 5U; ++i) {
+        (void)sulfur_graphics_material_init(&layers[i], SULFUR_GRAPHICS_SHADING_UNLIT);
+    }
+    layers[0].diffuse = (sulfur_vec3f){0, 0, 1};
+    layers[1].diffuse = (sulfur_vec3f){0, 1, 0};
+    layers[1].coverage = SULFUR_GRAPHICS_COVERAGE_MASKED;
+    layers[1].diffuse_map.texture = mask;
+    layers[2].diffuse = (sulfur_vec3f){1, 0, 0};
+    layers[3] = layers[0];
+    layers[3].coverage = SULFUR_GRAPHICS_COVERAGE_BLENDED;
+    layers[3].opacity = .5f;
+    layers[4].coverage = SULFUR_GRAPHICS_COVERAGE_BLENDED;
+    layers[4].opacity = .5f;
+    const float distances[] = {.8f, .2f, .5f, .4f, .45f};
+    sulfur_graphics_target *target = NULL;
+    sulfur_status status = sulfur_pane_frame_begin(pane, &target);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    status = sulfur_graphics_clear(target, (sulfur_graphics_color){0, 0, 0, 1});
+    for (size_t i = 0U; status == SULFUR_STATUS_SUCCESS && i < 5U; ++i) {
+        if (i == 4U) {
+            status = sulfur_graphics_set_clip(target, 0.f, 30.f, 80.f, 30.f);
+        }
+        if (status == SULFUR_STATUS_SUCCESS) {
+            sulfur_mat4f model = sulfur_transform_translation_f32((sulfur_vec3f){0, 0, distances[i]});
+            status = sulfur_graphics_draw_spatial_material(target, geometry, &layers[i], NULL,
+                model, identity, identity, (sulfur_graphics_depth_state){.test = true, .write = i < 3U});
+        }
+    }
+    sulfur_status end = sulfur_pane_frame_end(pane);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = end;
+    }
+    uint8_t pixels[MATERIAL_TEST_WIDTH * MATERIAL_TEST_HEIGHT * 4U];
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_graphics_target_read_rgba8(target, pixels, sizeof(pixels));
+    }
+    if (status == SULFUR_STATUS_SUCCESS &&
+        (!material_pixel(pixels, 20U, 15U, 188, 0, 188) ||
+         !material_pixel(pixels, 60U, 15U, 0, 255, 0) ||
+         !material_pixel(pixels, 20U, 45U, 225, 188, 225) ||
+         !material_pixel(pixels, 60U, 45U, 0, 255, 0))) {
+        status = SULFUR_STATUS_INITIALIZATION_FAILED;
+    }
+    return status;
+}
+
+static sulfur_status test_headless_materials(void)
+{
+    sulfur_graphics_context *graphics = NULL;
+    sulfur_pane *pane = NULL;
+    sulfur_graphics_geometry *geometry[3] = {0};
+    sulfur_graphics_texture *textures[5] = {0};
+    sulfur_status status = sulfur_graphics_context_create(&graphics);
+    if (status == SULFUR_STATUS_NO_VULKAN_IMPLEMENTATION ||
+        status == SULFUR_STATUS_NO_PHYSICAL_DEVICES ||
+        status == SULFUR_STATUS_UNSUPPORTED_VULKAN_VERSION) {
+        puts("SKIP: no Vulkan graphics device for surface materials");
+        return SULFUR_STATUS_SUCCESS;
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_pane_create_virtual(graphics, MATERIAL_TEST_WIDTH, MATERIAL_TEST_HEIGHT, &pane);
+    }
+    const float positions[] = {-1, -1, 1, -1, 1, 1, -1, 1};
+    const float uv[] = {0, 0, 1, 0, 1, 1, 0, 1};
+    const float colors[] = {.5f, 1, 1, .5f, .5f, 1, 1, .5f, .5f, 1, 1, .5f, .5f, 1, 1, .5f};
+    const float forward[] = {0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1};
+    const float tilted[] = {1, 0, 1, 1, 0, 1, 1, 0, 1, 1, 0, 1};
+    const uint32_t indices[] = {0, 1, 2, 0, 2, 3};
+    sulfur_graphics_geometry_desc desc = {
+        .positions = positions, .position_components = 2U, .vertex_count = 4U, .texcoords = uv,
+        .indices = indices, .index_count = 6U, .topology = SULFUR_GRAPHICS_TRIANGLES,
+    };
+    const float *normals[] = {NULL, forward, tilted};
+    for (size_t i = 0U; i < 3U && status == SULFUR_STATUS_SUCCESS; ++i) {
+        desc.colors = i == 0U ? colors : NULL;
+        desc.normals = normals[i];
+        status = sulfur_graphics_geometry_create(graphics, &desc, &geometry[i]);
+    }
+    const uint8_t pixels[5][8] = {
+        {128, 128, 255, 128}, {0, 255, 0, 255}, {255, 0, 0, 255}, {16, 16, 16, 255},
+        {255, 255, 255, 0, 255, 255, 255, 255},
+    };
+    for (size_t i = 0U; i < 5U && status == SULFUR_STATUS_SUCCESS; ++i) {
+        status = sulfur_graphics_texture_create(graphics, i == 4U ? 2U : 1U, 1U, pixels[i], &textures[i]);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = render_material_samples(pane, geometry, textures);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = render_material_depth(pane, geometry[1], textures[4]);
+    }
+    sulfur_pane_destroy(pane);
+    for (size_t i = 0U; i < 5U; ++i) {
+        if (textures[i] != NULL) {
+            sulfur_status end = sulfur_graphics_texture_destroy(textures[i]);
+            if (status == SULFUR_STATUS_SUCCESS) {
+                status = end;
+            }
+        }
+    }
+    for (size_t i = 0U; i < 3U; ++i) {
+        if (geometry[i] != NULL) {
+            sulfur_status end = sulfur_graphics_geometry_destroy(geometry[i]);
+            if (status == SULFUR_STATUS_SUCCESS) {
+                status = end;
+            }
+        }
+    }
+    if (graphics != NULL) {
+        sulfur_status end = sulfur_graphics_context_destroy(graphics);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = end;
+        }
+    }
+    return status;
+}
+
+static sulfur_status test_retained_material(sulfur_window *window,
+    sulfur_graphics_context *graphics, bool buffered)
+{
+    sulfur_pane *pane = NULL;
+    sulfur_graphics_geometry *quad = NULL;
+    sulfur_graphics_texture *map = NULL;
+    const sulfur_pane_config config = {
+        .bounds = {35, 35, 80U, 60U}, .stacking_order = 5, .visible = true, .buffered = buffered,
+    };
+    sulfur_status status = sulfur_pane_create(window, &config, &pane);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_pane_set_retention_override(pane, 0.f);
+    }
+    const float positions[] = {-1, -1, 1, -1, 1, 1, -1, 1};
+    const float uv[] = {0, 0, 1, 0, 1, 1, 0, 1};
+    const uint32_t indices[] = {0, 1, 2, 0, 2, 3};
+    const sulfur_graphics_geometry_desc desc = {
+        .positions = positions, .position_components = 2U, .vertex_count = 4U, .texcoords = uv,
+        .indices = indices, .index_count = 6U, .topology = SULFUR_GRAPHICS_TRIANGLES,
+    };
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_graphics_geometry_create(graphics, &desc, &quad);
+    }
+    const uint8_t white[] = {255, 255, 255, 255};
+    const uint8_t green[] = {0, 255, 0, 255};
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_graphics_texture_create(graphics, 1U, 1U, white, &map);
+    }
+    sulfur_graphics_material material;
+    (void)sulfur_graphics_material_init(&material, SULFUR_GRAPHICS_SHADING_UNLIT);
+    sulfur_graphics_material background = material;
+    background.diffuse = (sulfur_vec3f){0, 0, 0};
+    material.diffuse = (sulfur_vec3f){1, 0, 0};
+    material.diffuse_map.texture = map;
+    const sulfur_mat4f identity = sulfur_mat4f_identity();
+    sulfur_graphics_target *buffer_target = NULL;
+    for (uint32_t frame = 0U; frame < 6U && status == SULFUR_STATUS_SUCCESS; ++frame) {
+        if (frame == 1U) {
+            material.diffuse = (sulfur_vec3f){1, 1, 1};
+        } else if (frame == 2U) {
+            status = sulfur_pane_invalidate(pane);
+        } else if (frame == 3U) {
+            status = sulfur_graphics_texture_update(map, (sulfur_graphics_image_region){0, 0, 1, 1}, green);
+        } else if (frame == 4U) {
+            status = sulfur_graphics_texture_destroy(map);
+            if (status == SULFUR_STATUS_SUCCESS) {
+                map = NULL;
+                material.diffuse_map.texture = NULL;
+            }
+        }
+        sulfur_graphics_target *target = NULL;
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_window_frame_begin(window, &target);
+        }
+        if (status != SULFUR_STATUS_SUCCESS) {
+            break;
+        }
+        status = sulfur_graphics_clear(target, (sulfur_graphics_color){0, 0, 0, 1});
+        if (status == SULFUR_STATUS_SUCCESS && frame == 1U) {
+            status = sulfur_graphics_draw_spatial_material(target, quad, &background, NULL,
+                identity, identity, identity, (sulfur_graphics_depth_state){0});
+        }
+        if (status == SULFUR_STATUS_SUCCESS) {
+            sulfur_status reuse = sulfur_pane_frame_reuse(pane);
+            bool expect_reuse = frame == 1U || frame == 5U;
+            if (reuse != (expect_reuse ? SULFUR_STATUS_SUCCESS : SULFUR_STATUS_RESOURCE_BUSY)) {
+                fprintf(stderr, "Material pane reuse in frame %u (%s): %s\n",
+                    frame, buffered ? "buffered" : "direct", sulfur_status_string(reuse));
+                status = SULFUR_STATUS_INITIALIZATION_FAILED;
+            } else if (!expect_reuse) {
+                status = sulfur_pane_frame_begin(pane, &target);
+                if (status == SULFUR_STATUS_SUCCESS) {
+                    buffer_target = buffered ? target : NULL;
+                    status = sulfur_graphics_draw_spatial_material(target, quad, &material, NULL,
+                        identity, identity, identity, (sulfur_graphics_depth_state){0});
+                    sulfur_status end = sulfur_pane_frame_end(pane);
+                    if (status == SULFUR_STATUS_SUCCESS) {
+                        status = end;
+                    }
+                }
+            }
+        }
+        sulfur_status end = sulfur_window_frame_end(window);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = end;
+        }
+        if (status == SULFUR_STATUS_SUCCESS && buffered) {
+            sulfur_window_info info = {0};
+            status = sulfur_window_get_info(window, &info);
+            size_t scale = (size_t)info.display_scale;
+            size_t length = (size_t)config.bounds.width * config.bounds.height * scale * scale * 4U;
+            uint8_t *pixels = status == SULFUR_STATUS_SUCCESS ? malloc(length) : NULL;
+            if (pixels == NULL && status == SULFUR_STATUS_SUCCESS) {
+                status = SULFUR_STATUS_ALLOCATION_FAILED;
+            }
+            if (status == SULFUR_STATUS_SUCCESS) {
+                status = sulfur_graphics_target_read_rgba8(buffer_target, pixels, length);
+            }
+            if (status == SULFUR_STATUS_SUCCESS) {
+                const uint8_t expected[][4] = {
+                    {255, 0, 0, 255}, {255, 0, 0, 255}, {255, 255, 255, 255},
+                    {0, 255, 0, 255}, {255, 255, 255, 255}, {255, 255, 255, 255},
+                };
+                if (memcmp(pixels, expected[frame], 4U) != 0) {
+                    fprintf(stderr, "Buffered material pixel in frame %u: %u %u %u %u\n",
+                        frame, pixels[0], pixels[1], pixels[2], pixels[3]);
+                    status = SULFUR_STATUS_INITIALIZATION_FAILED;
+                }
+            }
+            free(pixels);
+        }
+    }
+    sulfur_pane_render_stats stats = {0};
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_pane_get_render_stats(pane, &stats);
+        if (status == SULFUR_STATUS_SUCCESS &&
+            (stats.render_count != (buffered ? 4U : 6U) || stats.reuse_count != 2U)) {
+            status = SULFUR_STATUS_INITIALIZATION_FAILED;
+        }
+    }
+    sulfur_pane_destroy(pane);
+    if (map != NULL) {
+        sulfur_status end = sulfur_graphics_texture_destroy(map);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = end;
+        }
+    }
+    if (quad != NULL) {
+        sulfur_status end = sulfur_graphics_geometry_destroy(quad);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = end;
+        }
+    }
+    return status;
+}
+
 int main(void)
 {
     sulfur_status headless_status = test_headless_virtual_pane();
@@ -916,6 +1433,16 @@ int main(void)
     if (headless_status != SULFUR_STATUS_SUCCESS) {
         fprintf(stderr, "Headless text rendering test failed: %s\n",
                 sulfur_status_string(headless_status));
+        return 1;
+    }
+    headless_status = test_headless_normals();
+    if (headless_status != SULFUR_STATUS_SUCCESS) {
+        fprintf(stderr, "Headless normal rendering test failed: %s\n", sulfur_status_string(headless_status));
+        return 1;
+    }
+    headless_status = test_headless_materials();
+    if (headless_status != SULFUR_STATUS_SUCCESS) {
+        fprintf(stderr, "Headless material rendering test failed: %s\n", sulfur_status_string(headless_status));
         return 1;
     }
     sulfur_window_context *context = NULL;
@@ -1127,6 +1654,18 @@ int main(void)
     }
     if (status == SULFUR_STATUS_SUCCESS) {
         status = test_buffered_pane(first, shared_graphics);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = test_retained_material(first, shared_graphics, false);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            fprintf(stderr, "Direct material pane test failed: %s\n", sulfur_status_string(status));
+        }
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = test_retained_material(first, shared_graphics, true);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            fprintf(stderr, "Buffered material pane test failed: %s\n", sulfur_status_string(status));
+        }
     }
     if (status == SULFUR_STATUS_SUCCESS) {
         status = test_hybrid_pane(first, shared_graphics, triangle);

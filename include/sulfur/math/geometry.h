@@ -24,6 +24,53 @@ typedef struct sulfur_trianglef {
     sulfur_vec3f v2;
 } sulfur_trianglef;
 
+/* Triangles may index rendering vertices, or use each input vertex once in
+ * order. Position IDs describe geometric connectivity across attribute seams.
+ * Triangles with the same face ID represent one triangulated planar face. */
+typedef struct sulfur_surface_normal_desc {
+    const sulfur_vec3f *positions;
+    uint32_t vertex_count;
+    const uint32_t *indices;
+    uint32_t index_count;
+    const uint32_t *position_ids;
+    const uint32_t *face_ids;
+    bool smooth;
+    double crease_radians;
+} sulfur_surface_normal_desc;
+
+typedef struct sulfur_surface_normals {
+    sulfur_vec3f *normals;
+    uint32_t *source_vertices;
+    uint32_t *indices;
+    uint32_t vertex_count;
+    uint32_t index_count;
+} sulfur_surface_normals;
+
+bool sulfur_point_on_segment_f32(sulfur_vec2f point, sulfur_vec2f start, sulfur_vec2f end);
+
+typedef struct sulfur_polygon_desc {
+    const float *positions;
+    const uint32_t *contour_vertex_counts;
+    uint32_t contour_count;
+} sulfur_polygon_desc;
+
+/* The caller frees the returned counterclockwise triangle indices. */
+sulfur_status sulfur_polygon_triangulate_f32(const sulfur_polygon_desc *desc,
+    uint32_t **indices, uint32_t *index_count);
+/* Indices has room for 3 * (count - 2) elements. Preserves the input winding.
+ * Rejects intersecting contours, collinear corners and nonplanar faces. */
+sulfur_status sulfur_polygon_triangulate_3d_f32(const sulfur_vec3f *points, uint32_t count,
+    uint32_t *indices, sulfur_vec3d *area);
+sulfur_status sulfur_face_area_f32(const sulfur_vec3f *points, size_t count, sulfur_vec3d *area);
+sulfur_status sulfur_face_normal_f32(const sulfur_vec3f *points, size_t count,
+                                     sulfur_vec3f *normal);
+/* Area-weighted smoothing follows consistently wound shared edges within the
+ * crease angle. Source vertices map each result back to its original attributes.
+ * Invalid indices and degenerate triangles fail the whole operation. */
+sulfur_status sulfur_surface_normals_generate(const sulfur_surface_normal_desc *desc,
+                                              sulfur_surface_normals *normals);
+void sulfur_surface_normals_destroy(sulfur_surface_normals *normals);
+
 typedef struct sulfur_triangled {
     sulfur_vec3d v0;
     sulfur_vec3d v1;
@@ -126,6 +173,16 @@ typedef struct sulfur_aabbf {
     sulfur_vec3f min;
     sulfur_vec3f max;
 } sulfur_aabbf;
+
+typedef struct sulfur_mesh_bounds {
+    sulfur_aabbf box;
+    sulfur_vec3d center;
+    sulfur_vec3d dimensions;
+    double radius;
+} sulfur_mesh_bounds;
+
+sulfur_status sulfur_mesh_bounds_f32(const sulfur_vec3f *positions, uint32_t count,
+                                      sulfur_mesh_bounds *bounds);
 
 typedef struct sulfur_aabbd {
     sulfur_vec3d min;

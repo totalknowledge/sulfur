@@ -865,58 +865,50 @@ static sulfur_status ensure_icon_texture(sulfur_ui_button *button, double scale,
     if (button->icon_svg == NULL && button->image_data == NULL) {
         return SULFUR_STATUS_SUCCESS;
     }
-    double width_pixels = ceil(button->image_width * scale);
-    double height_pixels = ceil(button->image_height * scale);
-    if (width_pixels < 1.0 || height_pixels < 1.0 ||
-        width_pixels > UINT32_MAX || height_pixels > UINT32_MAX) {
-        return SULFUR_STATUS_INVALID_RANGE;
+    uint32_t width;
+    uint32_t height;
+    uint64_t revision = 0U;
+    sulfur_status status;
+    if (button->icon_svg != NULL) {
+        double width_pixels = ceil(button->image_width * scale);
+        double height_pixels = ceil(button->image_height * scale);
+        if (width_pixels < 1.0 || height_pixels < 1.0 ||
+            width_pixels > UINT32_MAX || height_pixels > UINT32_MAX) {
+            return SULFUR_STATUS_INVALID_RANGE;
+        }
+        width = (uint32_t)width_pixels;
+        height = (uint32_t)height_pixels;
+        revision = sulfur_svg_revision(button->icon_svg);
+    } else {
+        sulfur_image_info info = {0};
+        status = sulfur_image_get_info(button->image_data, &info);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            return status;
+        }
+        width = info.width;
+        height = info.height;
     }
-    uint32_t width = (uint32_t)width_pixels;
-    uint32_t height = (uint32_t)height_pixels;
-    uint64_t revision = sulfur_svg_revision(button->icon_svg);
+    *region = (sulfur_graphics_image_region){0U, 0U, width, height};
     if (button->cached_icon != NULL && button->cached_icon_width == width &&
         button->cached_icon_height == height && button->cached_icon_revision == revision) {
         *texture = button->cached_icon;
-        *region = (sulfur_graphics_image_region){0U, 0U, width, height};
         return SULFUR_STATUS_SUCCESS;
-    }
-    sulfur_image *raster = NULL;
-    const sulfur_image *source = button->image_data;
-    sulfur_status status = SULFUR_STATUS_SUCCESS;
-    if (button->icon_svg != NULL) {
-        sulfur_graphics_texture *created = NULL;
-        status = sulfur_graphics_texture_create_from_svg(
-            button->control.context->config.graphics, button->icon_svg,
-            width, height, &created);
-        if (status != SULFUR_STATUS_SUCCESS) return status;
-        if (button->cached_icon != NULL) {
-            status = sulfur_graphics_texture_destroy(button->cached_icon);
-            if (status != SULFUR_STATUS_SUCCESS) {
-                (void)sulfur_graphics_texture_destroy(created);
-                return status;
-            }
-        }
-        button->cached_icon = created;
-        button->cached_icon_width = width;
-        button->cached_icon_height = height;
-        button->cached_icon_revision = revision;
-        *texture = created;
-        *region = (sulfur_graphics_image_region){0U, 0U, width, height};
-        return SULFUR_STATUS_SUCCESS;
-    }
-    sulfur_image_info info = {0};
-    const uint8_t *pixels = NULL;
-    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_image_get_info(source, &info);
-    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_image_get_pixels(source, &pixels);
-    if (status != SULFUR_STATUS_SUCCESS) {
-        sulfur_image_destroy(raster);
-        return status;
     }
     sulfur_graphics_texture *created = NULL;
-    status = sulfur_graphics_texture_create(button->control.context->config.graphics,
-        info.width, info.height, pixels, &created);
-    sulfur_image_destroy(raster);
-    if (status != SULFUR_STATUS_SUCCESS) return status;
+    if (button->icon_svg != NULL) {
+        status = sulfur_graphics_texture_create_from_svg(button->control.context->config.graphics,
+            button->icon_svg, width, height, &created);
+    } else {
+        const uint8_t *pixels = NULL;
+        status = sulfur_image_get_pixels(button->image_data, &pixels);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_graphics_texture_create(button->control.context->config.graphics,
+                width, height, pixels, &created);
+        }
+    }
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
     if (button->cached_icon != NULL) {
         status = sulfur_graphics_texture_destroy(button->cached_icon);
         if (status != SULFUR_STATUS_SUCCESS) {
@@ -929,7 +921,6 @@ static sulfur_status ensure_icon_texture(sulfur_ui_button *button, double scale,
     button->cached_icon_height = height;
     button->cached_icon_revision = revision;
     *texture = created;
-    *region = (sulfur_graphics_image_region){0U, 0U, info.width, info.height};
     return SULFUR_STATUS_SUCCESS;
 }
 

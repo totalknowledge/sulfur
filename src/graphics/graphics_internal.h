@@ -55,9 +55,14 @@ struct sulfur_graphics_context {
     uint32_t geometry_count;
     uint32_t texture_count;
     VkDescriptorSetLayout texture_descriptor_layout;
+    VkDescriptorSetLayout material_descriptor_layout;
+    VkSampler material_repeat_samplers[2];
+    sulfur_graphics_texture *material_neutral;
     float retention_preference;
     uint64_t retained_pane_bytes;
 };
+
+typedef struct sulfur_mesh_asset sulfur_mesh_asset;
 
 struct sulfur_graphics_geometry {
     sulfur_graphics_context *context;
@@ -68,6 +73,7 @@ struct sulfur_graphics_geometry {
     sulfur_graphics_topology topology;
     uint32_t frame_references;
     bool has_texcoords;
+    bool has_normals;
 };
 
 struct sulfur_graphics_sprite_mesh {
@@ -94,6 +100,7 @@ struct sulfur_graphics_texture {
     VkImage image;
     VkDeviceMemory memory;
     VkImageView view;
+    VkImageView data_view;
     VkSampler samplers[2];
     VkDescriptorPool descriptor_pool;
     VkDescriptorSet descriptor_sets[2];
@@ -105,6 +112,7 @@ struct sulfur_graphics_texture {
     uint32_t frame_references;
     bool initialized;
     bool premultiplied;
+    bool supports_data_view;
     bool frame_owned;
     struct sulfur_graphics_texture_watcher *watchers;
     VkDeviceSize allocated_size;
@@ -139,6 +147,19 @@ struct sulfur_graphics_pane_cache {
     uint32_t scale;
 };
 
+enum sulfur_graphics_geometry_pipeline {
+    SULFUR_GRAPHICS_PIPELINE_UNLIT,
+    SULFUR_GRAPHICS_PIPELINE_TEXTURE,
+    SULFUR_GRAPHICS_PIPELINE_NORMAL,
+    SULFUR_GRAPHICS_PIPELINE_MATERIAL_UNLIT,
+    SULFUR_GRAPHICS_PIPELINE_MATERIAL_TRADITIONAL,
+    SULFUR_GRAPHICS_PIPELINE_SPATIAL_LIGHTING,
+    SULFUR_GRAPHICS_PIPELINE_SHADOW,
+    SULFUR_GRAPHICS_GEOMETRY_PIPELINE_COUNT,
+};
+
+#define SULFUR_GRAPHICS_MATERIAL_MAP_COUNT 11U
+
 struct sulfur_graphics_draw {
     sulfur_graphics_geometry *geometry;
     sulfur_graphics_record_fn native_record;
@@ -152,7 +173,11 @@ struct sulfur_graphics_draw {
     uint32_t primitive_end;
     float clip[4];
     sulfur_mat4f transform;
+    sulfur_mat3f normal_matrix;
     uint32_t pipeline_state;
+    sulfur_graphics_topology topology;
+    uint32_t first_index;
+    uint32_t index_count;
     uint32_t composite_mode;
     uint32_t aux_offset;
     uint32_t clip_head;
@@ -160,6 +185,16 @@ struct sulfur_graphics_draw {
     float composite_rect[4];
     float composite_extra[4];
     bool composite_replace;
+    bool visualize_normals;
+    bool use_material;
+    bool repeat_diffuse;
+    bool repeat_opacity;
+    bool opacity_as_data;
+    bool use_lighting;
+    bool shadow_depth;
+    sulfur_graphics_shading_model material_shading;
+    sulfur_graphics_material_map material_maps[SULFUR_GRAPHICS_MATERIAL_MAP_COUNT];
+    VkDescriptorSet material_set;
 };
 
 struct sulfur_graphics_pane_segment {
@@ -218,22 +253,22 @@ struct sulfur_graphics_target {
     VkRenderPass render_pass;
     VkPipelineLayout pipeline_layout;
     VkPipeline pipeline;
-    VkPipeline geometry_pipelines[5][32];
-    VkPipelineLayout geometry_pipeline_layout;
-    VkPipeline texture_pipelines[5][32];
+    VkPipeline geometry_pipelines[SULFUR_GRAPHICS_GEOMETRY_PIPELINE_COUNT][5][32][2];
+    VkPipelineLayout geometry_pipeline_layouts[SULFUR_GRAPHICS_GEOMETRY_PIPELINE_COUNT];
     VkImage depth_image;
     VkDeviceMemory depth_memory;
     VkDeviceSize depth_allocated_size;
     struct sulfur_memory_budget *budget;
     VkImageView depth_view;
     VkFormat depth_format;
-    VkPipelineLayout texture_pipeline_layout;
     VkPipelineLayout composite_pipeline_layout;
     VkPipeline composite_blend_pipeline;
     VkPipeline composite_replace_pipeline;
     VkDescriptorSetLayout descriptor_layout;
     VkDescriptorPool descriptor_pool;
     VkDescriptorSet descriptor_set;
+    VkDescriptorPool material_descriptor_pool;
+    uint32_t material_descriptor_capacity;
     VkCommandPool command_pool;
     VkCommandBuffer command_buffer;
     VkSemaphore acquired;
@@ -317,6 +352,16 @@ sulfur_status sulfur_graphics_watch_draw_textures(sulfur_graphics_target *target
     size_t draw_start, struct sulfur_graphics_texture_watcher **watchers,
     void *owner, void (*invalidate)(void *owner));
 void sulfur_graphics_unwatch_textures(struct sulfur_graphics_texture_watcher **watchers);
+void sulfur_graphics_release_draws_from(sulfur_graphics_target *target, size_t first);
+void sulfur_graphics_geometry_release_idle(sulfur_graphics_geometry *geometry);
+void sulfur_graphics_texture_release_idle(sulfur_graphics_texture *texture);
+sulfur_status sulfur_graphics_geometry_create_mesh(sulfur_graphics_context *context,
+    const sulfur_mesh_asset *mesh, sulfur_graphics_geometry **geometry);
+sulfur_status sulfur_graphics_draw_material_range(sulfur_graphics_target *target,
+    sulfur_graphics_geometry *geometry, const sulfur_graphics_material *material,
+    const sulfur_graphics_light *lights, size_t light_count, sulfur_mat4f model,
+    sulfur_mat4f view, sulfur_mat4f projection, sulfur_graphics_depth_state depth,
+    sulfur_graphics_topology topology, uint32_t first_index, uint32_t index_count);
 sulfur_status sulfur_graphics_geometry_create_budgeted(sulfur_graphics_context *context,
     const sulfur_graphics_geometry_desc *desc, struct sulfur_memory_budget *budget,
     sulfur_graphics_geometry **geometry);
