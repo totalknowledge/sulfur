@@ -195,7 +195,9 @@ static void fbx_material(fbx_import *import, const ufbx_material *source, const 
     out->pbr.occlusion = fbx_factor(pbr.ambient_occlusion, 1.f);
     out->pbr.normal_strength = 1.f;
     out->pbr.alpha_cutoff = .5f;
-    out->pbr.double_sided = source->features.double_sided.enabled;
+    out->double_sided_explicit = true;
+    out->double_sided = source->features.double_sided.enabled;
+    out->pbr.double_sided = out->double_sided;
     out->pbr.metallic_map = fbx_map(import, pbr.metalness, ids, SULFUR_MESH_MAP_RED);
     out->pbr.roughness_map = fbx_map(import, pbr.roughness, ids, SULFUR_MESH_MAP_RED);
     out->pbr.occlusion_map = fbx_map(import, pbr.ambient_occlusion, ids, SULFUR_MESH_MAP_RED);

@@ -256,10 +256,125 @@ static void test_shared_scene_render(void **state)
     sulfur_scene_destroy(scene);
 }
 
+static void test_imported_appearance(void **state)
+{
+    fixture *f = *state;
+    static const char ascii[] =
+        "; FBX 7.4.0 project file\n"
+        "FBXHeaderExtension: {\n FBXHeaderVersion: 1003\n FBXVersion: 7400\n}\n"
+        "GlobalSettings: {\n Version: 1000\n Properties70: {\n"
+        " P: \"UnitScaleFactor\", \"double\", \"Number\", \"\", 100\n }\n}\n"
+        "Objects: {\n"
+        " Model: 1, \"Model::Surface\", \"Mesh\" {\n Version: 232\n }\n"
+        " Geometry: 2, \"Geometry::Surface\", \"Mesh\" {\n GeometryVersion: 124\n"
+        " Vertices: *9 {\n a: -1,-1,0,1,-1,0,0,1,0\n }\n"
+        " PolygonVertexIndex: *3 {\n a: 0,1,-3\n }\n"
+        " LayerElementMaterial: 0 {\n Version: 101\n Name: \"\"\n"
+        " MappingInformationType: \"AllSame\"\n ReferenceInformationType: \"IndexToDirect\"\n"
+        " Materials: *1 {\n a: 0\n }\n }\n"
+        " Layer: 0 {\n Version: 100\n LayerElement: {\n Type: \"LayerElementMaterial\"\n TypedIndex: 0\n }\n }\n }\n"
+        " Material: 3, \"Material::Physical\", \"\" {\n Version: 102\n ShadingModel: \"unknown\"\n Properties70: {\n"
+        " P: \"3dsMax|ClassIDa\", \"int\", \"Integer\", \"\", 1030429932\n"
+        " P: \"3dsMax|ClassIDb\", \"int\", \"Integer\", \"\", -559038463\n"
+        " P: \"3dsMax|Parameters|base_color\", \"Color\", \"\", \"A\", .72,.42,.2\n"
+        " P: \"3dsMax|Parameters|base_weight\", \"double\", \"Number\", \"\", 1\n"
+        " P: \"3dsMax|Parameters|roughness\", \"double\", \"Number\", \"\", .42\n"
+        " P: \"3dsMax|Parameters|metalness\", \"double\", \"Number\", \"\", .6\n"
+        " P: \"3dsMax|Parameters|reflectivity\", \"double\", \"Number\", \"\", .2\n }\n }\n"
+        " Model: 4, \"Model::Light\", \"Light\" {\n Version: 232\n Properties70: {\n"
+        " P: \"Lcl Translation\", \"Lcl Translation\", \"\", \"A\", 0,0,2\n }\n }\n"
+        " NodeAttribute: 5, \"NodeAttribute::Light\", \"Light\" {\n Properties70: {\n"
+        " P: \"LightType\", \"enum\", \"\", \"\", 0\n"
+        " P: \"DecayType\", \"enum\", \"\", \"\", 1\n"
+        " P: \"Intensity\", \"double\", \"Number\", \"\", 75\n"
+        " P: \"Color\", \"Color\", \"\", \"A\", 1,.85,.6\n }\n }\n }\n"
+        "Connections: {\n C: \"OO\",1,0\n C: \"OO\",2,1\n C: \"OO\",3,1\n C: \"OO\",4,0\n C: \"OO\",5,4\n }\n";
+    sulfur_fbx *fbx;
+    assert_int_equal(sulfur_fbx_load_memory(ascii,sizeof(ascii)-1U,"appearance.fbx",NULL,NULL,&fbx), SULFUR_STATUS_SUCCESS);
+    const sulfur_scene_asset *asset = sulfur_fbx_get_scene(fbx);
+    assert_int_equal(asset->mesh_count,1U);
+    assert_int_equal(asset->light_count,1U);
+    uint32_t light_node = UINT32_MAX;
+    for (uint32_t i = 0U; i < asset->node_count; ++i) {
+        if (asset->nodes[i].light == 0U) light_node = i;
+    }
+    assert_int_not_equal(light_node, UINT32_MAX);
+    sulfur_scene_instance *imported;
+    assert_int_equal(sulfur_scene_instance_create(asset,&imported), SULFUR_STATUS_SUCCESS);
+    sulfur_graphics_light imported_light;
+    assert_int_equal(sulfur_graphics_scene_light_prepare(imported,light_node,UINT32_MAX,(sulfur_vec3d){0},&imported_light),
+        SULFUR_STATUS_SUCCESS);
+    assert_true(imported_light.enabled);
+    assert_int_equal(imported_light.profile.attenuation,SULFUR_LIGHT_INVERSE_LINEAR);
+    assert_float_equal(imported_light.intensity,.75f,1e-7f);
+    assert_float_equal(imported_light.position.z,2.f,1e-7f);
+    assert_float_equal(imported_light.color.y,.85f,1e-7f);
+
+    sulfur_scene_light authored = sulfur_scene_light_default(SULFUR_LIGHT_POINT);
+    authored.intensity = .75f;
+    authored.color = (sulfur_vec3f){1,.85f,.6f};
+    authored.position.z = 2.;
+    authored.profile.attenuation = SULFUR_LIGHT_INVERSE_LINEAR;
+    sulfur_scene_node node = sulfur_scene_node_default();
+    node.light = 0U;
+    const sulfur_scene_asset native = {.nodes=&node,.node_count=1U,.lights=&authored,.light_count=1U,.unit_meters=1.};
+    sulfur_scene_instance *authored_scene;
+    assert_int_equal(sulfur_scene_instance_create(&native,&authored_scene),SULFUR_STATUS_SUCCESS);
+    sulfur_graphics_light authored_light;
+    assert_int_equal(sulfur_graphics_scene_light_prepare(authored_scene,0U,UINT32_MAX,(sulfur_vec3d){0},&authored_light),
+        SULFUR_STATUS_SUCCESS);
+    assert_int_equal(imported_light.type,authored_light.type);
+    assert_float_equal(imported_light.profile.distance_scale,authored_light.profile.distance_scale,1e-7f);
+
+    const sulfur_mesh_asset *geometry = &asset->meshes[0].geometry;
+    assert_int_equal(geometry->section_count,1U);
+    sulfur_mesh_material material = sulfur_mesh_material_default(SULFUR_SHADING_PBR);
+    material.diffuse = (sulfur_vec3f){.72f,.42f,.2f};
+    material.pbr.roughness = .42f;
+    material.pbr.metallic = .6f;
+    material.pbr.specular_reflectance = .2f;
+    sulfur_mesh_section section = geometry->sections[0];
+    section.material = 0U;
+    sulfur_mesh_asset mesh = *geometry;
+    mesh.sections = &section;
+    mesh.materials = &material;
+    mesh.material_count = 1U;
+    sulfur_graphics_mesh *prepared[2];
+    assert_int_equal(sulfur_graphics_mesh_create(f->graphics,geometry,&prepared[0]),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_mesh_create(f->graphics,&mesh,&prepared[1]),SULFUR_STATUS_SUCCESS);
+    sulfur_graphics_lit_material imported_material;
+    assert_int_equal(sulfur_graphics_mesh_get_material(prepared[0],0U,&imported_material),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(imported_material.surface.shading,SULFUR_SHADING_PBR);
+    assert_float_equal(imported_material.metallic,material.pbr.metallic,1e-7f);
+    assert_float_equal(imported_material.roughness,material.pbr.roughness,1e-7f);
+    assert_float_equal(imported_material.surface.diffuse.y,material.diffuse.y,1e-7f);
+
+    uint8_t pixels[2][WIDTH*HEIGHT*4U];
+    const sulfur_mat4f identity = sulfur_mat4f_identity();
+    const sulfur_graphics_light lamps[] = {imported_light,authored_light};
+    for (unsigned i = 0U; i < 2U; ++i) {
+        const sulfur_graphics_mesh_draw draw = {.model=identity,.view=identity,.projection=identity,
+            .lights=&lamps[i],.light_count=1U};
+        assert_int_equal(sulfur_graphics_begin(f->target,WIDTH,HEIGHT,1U),SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_graphics_clear(f->target,(sulfur_graphics_color){0,0,0,1}),SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_graphics_draw_mesh(f->target,prepared[i],&draw),SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_graphics_end(f->target),SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_graphics_target_read_rgba8(f->target,pixels[i],sizeof(pixels[i])),SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_graphics_mesh_destroy(prepared[i]),SULFUR_STATUS_SUCCESS);
+    }
+    const size_t center = 4U * ((HEIGHT/2U)*WIDTH+WIDTH/2U);
+    assert_true(pixels[0][center] > 2U);
+    assert_memory_equal(pixels[0],pixels[1],sizeof(pixels[0]));
+    sulfur_scene_instance_destroy(authored_scene);
+    sulfur_scene_instance_destroy(imported);
+    sulfur_fbx_destroy(fbx);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
         cmocka_unit_test(test_full_math_linkage), cmocka_unit_test_setup_teardown(test_deformation_render, setup, teardown),
-        cmocka_unit_test_setup_teardown(test_shared_scene_render, setup, teardown)};
+        cmocka_unit_test_setup_teardown(test_shared_scene_render, setup, teardown),
+        cmocka_unit_test_setup_teardown(test_imported_appearance, setup, teardown)};
     return cmocka_run_group_tests(tests,NULL,NULL);
 }

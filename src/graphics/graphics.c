@@ -6014,7 +6014,10 @@ sulfur_status sulfur_graphics_material_validate(const sulfur_graphics_material *
          material->shading != SULFUR_GRAPHICS_SHADING_PBR) ||
         material->coverage < SULFUR_GRAPHICS_COVERAGE_OPAQUE ||
         material->coverage > SULFUR_GRAPHICS_COVERAGE_BLENDED ||
-        !graphics_material_color(material->diffuse) || !graphics_material_color(material->emissive) ||
+        material->color_encoding < SULFUR_COLOR_SRGB || material->color_encoding > SULFUR_COLOR_LINEAR ||
+        !graphics_material_color(material->diffuse) ||
+        !(material->color_encoding == SULFUR_COLOR_LINEAR ? sulfur_appearance_color_valid(material->emissive) :
+            graphics_material_color(material->emissive)) ||
         !graphics_unit_interval(material->opacity) || !graphics_unit_interval(material->alpha_cutoff) ||
         !graphics_material_map_valid(material->diffuse_map) ||
         !graphics_material_map_valid(material->emissive_map) ||
@@ -6144,9 +6147,13 @@ static sulfur_status graphics_validate_light(const sulfur_graphics_light *light,
     sulfur_vec3d *up)
 {
     if (light == NULL || light->type < SULFUR_GRAPHICS_LIGHT_AMBIENT ||
-        light->type > SULFUR_GRAPHICS_LIGHT_AREA || !graphics_material_color(light->color) ||
+        light->type > SULFUR_GRAPHICS_LIGHT_AREA || !sulfur_light_color_valid(light->color, light->profile.color_encoding) ||
         !isfinite(light->intensity) || light->intensity < 0.f) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    const sulfur_status profile = sulfur_light_profile_validate(light->type, &light->profile);
+    if (profile != SULFUR_STATUS_SUCCESS) {
+        return profile;
     }
     if (light->type == SULFUR_GRAPHICS_LIGHT_AREA) {
         if (light->shadow_view_count != 0U || light->first_shadow_view != 0U || light->shadow_resolution != 0U ||
@@ -6187,20 +6194,17 @@ static sulfur_status graphics_validate_light(const sulfur_graphics_light *light,
                  light->outer_cone > SULFUR_MATH_PI_F32 * .5f)) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    if (light->shadow_view_count != 0U && (light->type == SULFUR_GRAPHICS_LIGHT_AMBIENT ||
-        light->shadow_view_count > 6U || (spot && light->shadow_view_count != 1U) ||
-        (light->type == SULFUR_GRAPHICS_LIGHT_POINT && light->shadow_view_count != 6U) ||
-        !isfinite(light->shadow_depth_bias) || light->shadow_depth_bias < 0.f ||
-        !isfinite(light->shadow_normal_bias) || light->shadow_normal_bias < 0.f ||
-        !isfinite(light->shadow_near) || light->shadow_near < 0.f ||
-        !isfinite(light->shadow_far) || light->shadow_far < 0.f ||
-        (light->shadow_far != 0.f && light->shadow_far <= light->shadow_near) ||
-        !isfinite(light->shadow_distance) || light->shadow_distance < 0.f ||
-        !graphics_unit_interval(light->shadow_intensity) || light->shadow_filter_radius > 8U ||
-        light->shadow_filter < SULFUR_GRAPHICS_SHADOW_HARD || light->shadow_filter > SULFUR_GRAPHICS_SHADOW_PCF ||
-        light->shadow_update < SULFUR_GRAPHICS_SHADOW_EVERY_FRAME ||
-        light->shadow_update > SULFUR_GRAPHICS_SHADOW_MANUAL)) {
-        return SULFUR_STATUS_INVALID_ARGUMENT;
+    if (light->shadow_view_count != 0U) {
+        if (light->type == SULFUR_GRAPHICS_LIGHT_AMBIENT || light->shadow_view_count > 6U ||
+            (spot && light->shadow_view_count != 1U) ||
+            (light->type == SULFUR_GRAPHICS_LIGHT_POINT && light->shadow_view_count != 6U)) {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        return sulfur_light_shadow_validate(&(sulfur_light_shadow){.requested = true,
+            .intensity = light->shadow_intensity, .depth_bias = light->shadow_depth_bias,
+            .normal_bias = light->shadow_normal_bias, .distance = light->shadow_distance,
+            .near_plane = light->shadow_near, .far_plane = light->shadow_far,
+            .filter_radius = light->shadow_filter_radius, .filter = light->shadow_filter, .update = light->shadow_update});
     }
     return SULFUR_STATUS_SUCCESS;
 }
@@ -6452,7 +6456,7 @@ static sulfur_status graphics_draw_material_range(sulfur_graphics_target *target
         if (reflection_only) default_environment.diffuse_intensity = 0.f;
         environment_settings = &default_environment;
     }
-    const size_t camera_offset = (pbr != NULL ? 20U : 15U) + 4U * light_count;
+    const size_t camera_offset = (pbr != NULL ? 20U : 15U) + 6U * light_count;
     const size_t settings_offset = shadows != NULL ? camera_offset + 1U + 6U * shadows->shadow_view_count : 0U;
     const size_t environment_offset = environment != NULL ?
         (shadows != NULL ? settings_offset + 2U * light_count : camera_offset) : 0U;
@@ -6571,13 +6575,15 @@ static sulfur_status graphics_draw_material_range(sulfur_graphics_target *target
             (struct sulfur_graphics_aux_vec4){{traditional.specular.x, traditional.specular.y, traditional.specular.z, exponent}},
         pbr != NULL ? (struct sulfur_graphics_aux_vec4){{(float)pbr->metallic_channel,
             (float)pbr->roughness_channel, (float)pbr->occlusion_channel, pbr->normal_strength}} :
-            (struct sulfur_graphics_aux_vec4){{ambient.x, ambient.y, ambient.z, traditional.use_ambient_color}},
+            (struct sulfur_graphics_aux_vec4){{ambient.x, ambient.y, ambient.z, !traditional.use_ambient_color ? 0.f :
+                traditional.scale_ambient_color ? 2.f : 1.f}},
         {{lit ? (float)light_count : 0.f, (float)material->opacity_channel, exposure_ev, (float)tone_map}},
         {{camera.x, camera.y, camera.z, material->alpha_cutoff}},
         {{(float)presence, (float)premultiplied, (float)material->coverage,
           (float)((material->double_sided ? 1U : 0U) | (orthographic ? 2U : 0U) |
                   (diffuse.flip_v ? 4U : 0U) | (opacity.flip_v ? 8U : 0U) |
-                  (opacity_as_data ? 16U : 0U) | (flip_v << 5U))}},
+                  (opacity_as_data ? 16U : 0U) | (flip_v << 5U) |
+                  (material->color_encoding == SULFUR_COLOR_LINEAR ? (1U << 14U) : 0U))}},
         {{model.m[0], model.m[1], model.m[2], model.m[3]}},
         {{model.m[4], model.m[5], model.m[6], model.m[7]}},
         {{model.m[8], model.m[9], model.m[10], model.m[11]}},
@@ -6608,7 +6614,7 @@ static sulfur_status graphics_draw_material_range(sulfur_graphics_target *target
         for (size_t i = 0U; i < light_count && status == SULFUR_STATUS_SUCCESS; ++i) {
             const sulfur_graphics_light *light = lights + i;
             sulfur_vec3d direction = {0}, up = {0};
-            struct sulfur_graphics_aux_vec4 data[4] = {0};
+            struct sulfur_graphics_aux_vec4 data[6] = {0};
             if (light->enabled) {
                 status = graphics_validate_light(light, &direction, &up);
                 if (status != SULFUR_STATUS_SUCCESS) {
@@ -6635,12 +6641,20 @@ static sulfur_status graphics_draw_material_range(sulfur_graphics_target *target
                     data[2] = (struct sulfur_graphics_aux_vec4){{(float)right.x, (float)right.y, (float)right.z, light->range}};
                     data[3] = (struct sulfur_graphics_aux_vec4){{(float)up.x, (float)up.y, (float)up.z, (float)flags}};
                 } else if (positional) {
+                    const float scale = light->profile.distance_scale > 0.f ? light->profile.distance_scale : 1.f;
+                    const bool legacy_minimum = light->profile.intensity_unit == SULFUR_LIGHT_INTENSITY_LEGACY &&
+                        light->profile.attenuation == SULFUR_LIGHT_INVERSE_SQUARE;
                     data[2] = (struct sulfur_graphics_aux_vec4){{light->range,
-                        light->minimum_distance > 0.f ? light->minimum_distance : 1.f,
+                        light->minimum_distance > 0.f ? light->minimum_distance : legacy_minimum ? 1.f / scale : 0.f,
                         spot ? fmaxf(0.f, cosf(light->inner_cone)) : 0.f,
                         spot ? fmaxf(0.f, cosf(light->outer_cone)) : 0.f}};
                     data[3] = (struct sulfur_graphics_aux_vec4){{axis.x, axis.y, axis.z, 0.f}};
                 }
+                data[4] = (struct sulfur_graphics_aux_vec4){{light->profile.coefficients.x,
+                    light->profile.coefficients.y, light->profile.coefficients.z, (float)light->profile.attenuation}};
+                data[5] = (struct sulfur_graphics_aux_vec4){{light->profile.distance_scale > 0.f ?
+                    light->profile.distance_scale : 1.f, (float)light->profile.falloff,
+                    (float)light->profile.color_encoding, light->profile.ambient}};
                 if (shadows != NULL && light->shadow_view_count != 0U && light->shadow_intensity > 0.f) {
                     data[3].v[3] = (float)(settings_offset + 2U * i);
                 }

@@ -51,6 +51,64 @@ sulfur_status sulfur_animation_track_sample(const sulfur_animation_track *track,
     return SULFUR_STATUS_SUCCESS;
 }
 
+sulfur_status sulfur_animation_apply_appearance(sulfur_scene_instance *instance,
+    sulfur_animation_appearance_target target, uint32_t index, uint32_t section,
+    sulfur_animation_appearance_property property, const sulfur_animation_track *track, double time)
+{
+    if (track == NULL || track->target != SULFUR_ANIMATION_SCALAR) return SULFUR_STATUS_INVALID_ARGUMENT;
+    sulfur_vec4f value;
+    sulfur_status status = sulfur_animation_track_sample(track, time, &value);
+    if (status != SULFUR_STATUS_SUCCESS) return status;
+    if (target == SULFUR_ANIMATION_SHARED_LIGHT || target == SULFUR_ANIMATION_OCCURRENCE_LIGHT) {
+        const sulfur_scene_light *source;
+        status = target == SULFUR_ANIMATION_SHARED_LIGHT ? sulfur_scene_instance_get_light(instance, index, &source) :
+            sulfur_scene_instance_get_occurrence_light_description(instance, index, &source);
+        if (status != SULFUR_STATUS_SUCCESS || source == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
+        sulfur_scene_light light = *source;
+        switch (property) {
+        case SULFUR_ANIMATION_LIGHT_COLOR: light.color = (sulfur_vec3f){value.x, value.y, value.z}; break;
+        case SULFUR_ANIMATION_LIGHT_INTENSITY: light.intensity = value.x; break;
+        case SULFUR_ANIMATION_LIGHT_CONES:
+            if (light.type != SULFUR_LIGHT_SPOT) return SULFUR_STATUS_INVALID_ARGUMENT;
+            light.inner_cone = value.x;
+            light.outer_cone = value.y;
+            break;
+        case SULFUR_ANIMATION_LIGHT_ENABLED: light.enabled = value.x >= .5f; break;
+        default: return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        return target == SULFUR_ANIMATION_SHARED_LIGHT ? sulfur_scene_instance_set_light(instance, index, &light) :
+            sulfur_scene_instance_set_occurrence_light(instance, index, &light);
+    }
+    const sulfur_mesh_material *source;
+    if (target == SULFUR_ANIMATION_SHARED_MATERIAL) {
+        status = sulfur_scene_instance_get_shared_material(instance, index, &source);
+    } else if (target == SULFUR_ANIMATION_OCCURRENCE_MATERIAL) {
+        status = sulfur_scene_instance_resolve_material(instance, index, section, NULL, &source);
+    } else {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (status != SULFUR_STATUS_SUCCESS || source == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
+    sulfur_mesh_material material = *source;
+    if (property >= SULFUR_ANIMATION_MATERIAL_METALLIC && property <= SULFUR_ANIMATION_MATERIAL_EMISSIVE_INTENSITY &&
+        material.shading != SULFUR_SHADING_PBR) return SULFUR_STATUS_INVALID_ARGUMENT;
+    switch (property) {
+    case SULFUR_ANIMATION_MATERIAL_COLOR: material.diffuse = (sulfur_vec3f){value.x, value.y, value.z}; break;
+    case SULFUR_ANIMATION_MATERIAL_OPACITY: material.opacity = value.x; break;
+    case SULFUR_ANIMATION_MATERIAL_METALLIC: material.pbr.metallic = value.x; break;
+    case SULFUR_ANIMATION_MATERIAL_ROUGHNESS: material.pbr.roughness = value.x; break;
+    case SULFUR_ANIMATION_MATERIAL_EMISSIVE_INTENSITY: material.pbr.emissive_intensity = value.x; break;
+    case SULFUR_ANIMATION_MATERIAL_DIFFUSE_UV_OFFSET:
+        material.diffuse_map.offset = (sulfur_vec2f){value.x, value.y};
+        break;
+    case SULFUR_ANIMATION_MATERIAL_DIFFUSE_UV_SCALE:
+        material.diffuse_map.scale = (sulfur_vec2f){value.x, value.y};
+        break;
+    default: return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    return target == SULFUR_ANIMATION_SHARED_MATERIAL ? sulfur_scene_instance_set_shared_material(instance, index, &material) :
+        sulfur_scene_instance_set_occurrence_material(instance, index, section, &material);
+}
+
 sulfur_status sulfur_animation_playback_advance(const sulfur_animation_clip *clip, double elapsed,
     sulfur_animation_playback *playback)
 {

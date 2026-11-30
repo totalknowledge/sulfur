@@ -1,5 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
-#include <sulfur/graphics.h>
+#include <sulfur/graphics_mesh.h>
+#include <sulfur/memory.h>
 #include <sulfur/scene.h>
 
 #include <inttypes.h>
@@ -219,12 +220,195 @@ static sulfur_status large_world(sulfur_graphics_target *target, sulfur_graphics
     return status;
 }
 
+static sulfur_status shared_appearance(sulfur_graphics_context *context, sulfur_graphics_target *target)
+{
+    enum { MATERIALS = 192, OCCURRENCES = 384, NODES = 2 * OCCURRENCES, ITERATIONS = 20, DRAWN = 24 };
+    sulfur_mesh_material *materials = calloc(MATERIALS, sizeof(*materials));
+    sulfur_scene_node *nodes = calloc(NODES, sizeof(*nodes));
+    uint32_t *bindings = calloc(OCCURRENCES, sizeof(*bindings));
+    sulfur_graphics_mesh **variants = calloc(OCCURRENCES, sizeof(*variants));
+    sulfur_status status = materials != NULL && nodes != NULL && bindings != NULL && variants != NULL ?
+        SULFUR_STATUS_SUCCESS : SULFUR_STATUS_ALLOCATION_FAILED;
+    sulfur_graphics_mesh *mesh = NULL;
+    sulfur_scene_instance *instance = NULL;
+    sulfur_graphics_environment *environment_map = NULL;
+    sulfur_image *image = NULL;
+    sulfur_device *device = NULL;
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_graphics_get_device(context,&device);
+    static const uint8_t image_bytes[] = "P6\n2 2\n255\n" "\x80\xc0\xf0\xac\x77\x55\x32\x98\xbe\xcf\x68\x8c";
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_image_decode_memory(image_bytes,sizeof(image_bytes)-1U,0U,0U,&image);
+    }
+    const sulfur_mesh_image texture = {.image = image};
+    const sulfur_vec3f positions[] = {{-.95f,-.95f,0},{.95f,-.95f,0},{.95f,.95f,0},{-.95f,.95f,0}};
+    const sulfur_vec3f normals[] = {{0,0,1},{0,0,1},{0,0,1},{0,0,1}};
+    const sulfur_vec2f uv[] = {{0,0},{1,0},{1,1},{0,1}};
+    const uint32_t indices[] = {0,1,2,0,2,3}, slot = 0U;
+    const sulfur_mesh_section section = {.topology=SULFUR_MESH_TRIANGLES,.index_count=6U,.material=0U};
+    const sulfur_scene_mesh geometry = {.geometry = {.positions=positions,.normals=normals,.texcoords=uv,
+        .vertex_count=4U,.indices=indices,.index_count=6U,.sections=&section,.section_count=1U,.materials=materials,
+        .material_count=MATERIALS,.images=&texture,.image_count=1U},.material_slots=&slot};
+    sulfur_scene_light light = sulfur_scene_light_default(SULFUR_LIGHT_POINT);
+    light.scope = SULFUR_SCENE_LIGHT_PARENT_SUBTREE;
+    light.position.z = 2.;
+    const sulfur_environment_source sky = {.color={.9f,.7f,.5f}};
+    sulfur_scene_environment environment = sulfur_scene_environment_default(&sky);
+    environment.quality = (sulfur_environment_quality){.face_size=16U,.diffuse_size=4U,.diffuse_samples=32U,.specular_samples=64U};
+    const sulfur_scene_asset asset = {.nodes=nodes,.node_count=NODES,.meshes=&geometry,.mesh_count=1U,
+        .lights=&light,.light_count=1U,.materials=materials,.material_count=MATERIALS,.material_images=&texture,
+        .material_image_count=1U,.environment=&environment,.unit_meters=1.};
+    for (uint32_t i = 0U; i < MATERIALS && status == SULFUR_STATUS_SUCCESS; ++i) {
+        materials[i] = sulfur_mesh_material_default(i%2U == 0U ? SULFUR_SHADING_PBR : SULFUR_SHADING_TRADITIONAL);
+        materials[i].diffuse_map.image = 0U;
+        materials[i].diffuse = (sulfur_vec3f){1.f,.5f+(float)(i%24U)/48.f,.75f};
+    }
+    for (uint32_t i = 0U; i < OCCURRENCES && status == SULFUR_STATUS_SUCCESS; ++i) {
+        nodes[2U*i] = sulfur_scene_node_default();
+        nodes[2U*i].mesh = 0U;
+        bindings[i] = i%MATERIALS;
+        nodes[2U*i].materials = &bindings[i];
+        nodes[2U*i].material_count = 1U;
+        nodes[2U*i+1U] = sulfur_scene_node_default();
+        nodes[2U*i+1U].parent = 2U*i;
+        nodes[2U*i+1U].light = 0U;
+    }
+    sulfur_memory_stats before = {0}, uploaded = {0}, prepared = {0}, after = {0};
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_device_memory_stats(device,&before);
+    const uint64_t upload_start = now();
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_graphics_mesh_create(context,&geometry.geometry,&mesh);
+    const uint64_t upload_time = now() - upload_start;
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_device_memory_stats(device,&uploaded);
+    const uint64_t prepare_start = now();
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_scene_instance_create(&asset,&instance);
+    for (uint32_t i = 0U; i < OCCURRENCES && status == SULFUR_STATUS_SUCCESS; ++i) {
+        const sulfur_mesh_material *material = &materials[bindings[i]];
+        if (i%4U == 0U) {
+            sulfur_mesh_material independent = *material;
+            independent.diffuse.z = .3f;
+            status = sulfur_scene_instance_set_occurrence_material(instance,2U*i,0U,&independent);
+        }
+        if (status == SULFUR_STATUS_SUCCESS) status = sulfur_graphics_mesh_create_occurrence_variant(mesh,instance,2U*i,&variants[i]);
+    }
+    const uint64_t prepare_time = now() - prepare_start;
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_graphics_scene_environment_create(context,instance,&environment_map);
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_device_memory_stats(device,&prepared);
+    uint64_t material_ns = 0U, dynamic_light_ns = 0U, static_light_ns = 0U, environment_ns = 0U;
+    sulfur_graphics_light light_buffer[DRAWN];
+    sulfur_graphics_scene_light_cache cached[DRAWN] = {0};
+    sulfur_graphics_lighting environment_lighting = {0};
+    for (uint32_t i = 0U; i < DRAWN; ++i) {
+        cached[i].lights = &light_buffer[i];
+        cached[i].capacity = 1U;
+    }
+    for (unsigned repeat = 0U; repeat < ITERATIONS && status == SULFUR_STATUS_SUCCESS; ++repeat) {
+        uint64_t start = now();
+        const float factor = (float)repeat / (float)ITERATIONS;
+        for (uint32_t i = 0U; i < MATERIALS && status == SULFUR_STATUS_SUCCESS; ++i) {
+            sulfur_mesh_material edit = materials[i];
+            edit.pbr.roughness = factor;
+            edit.diffuse.x = .5f + .5f*factor;
+            status = sulfur_scene_instance_set_shared_material(instance,i,&edit);
+        }
+        for (uint32_t i = 0U; i < OCCURRENCES && status == SULFUR_STATUS_SUCCESS; ++i) {
+            if (variants[i] == NULL) {
+                status = sulfur_graphics_mesh_create_occurrence_variant(mesh,instance,2U*i,&variants[i]);
+            } else {
+                status = sulfur_graphics_mesh_update_occurrence_variant(variants[i],instance,2U*i);
+            }
+        }
+        material_ns += now() - start;
+        start = now();
+        sulfur_scene_light edit = light;
+        edit.intensity = .75f + factor;
+        if (status == SULFUR_STATUS_SUCCESS) status = sulfur_scene_instance_set_light(instance,0U,&edit);
+        for (uint32_t i = 0U; i < DRAWN && status == SULFUR_STATUS_SUCCESS; ++i) {
+            status = sulfur_graphics_scene_lights_update(instance,2U*i,(sulfur_vec3d){0},&cached[i]);
+            if (status == SULFUR_STATUS_SUCCESS && cached[i].count != 1U) status = SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        dynamic_light_ns += now() - start;
+        start = now();
+        for (uint32_t i = 0U; i < DRAWN && status == SULFUR_STATUS_SUCCESS; ++i) {
+            status = sulfur_graphics_scene_lights_update(instance,2U*i,(sulfur_vec3d){0},&cached[i]);
+        }
+        static_light_ns += now() - start;
+        start = now();
+        environment.settings.intensity = .6f + factor;
+        if (status == SULFUR_STATUS_SUCCESS) status = sulfur_scene_instance_set_environment(instance,&environment);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_graphics_scene_environment_lighting(instance,environment_map,&environment_lighting);
+        }
+        environment_ns += now() - start;
+    }
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_device_memory_stats(device,&after);
+    if (status == SULFUR_STATUS_SUCCESS && (after.uploaded_bytes != prepared.uploaded_bytes ||
+        after.active_allocations != prepared.active_allocations || after.allocated_bytes != prepared.allocated_bytes)) {
+        status = SULFUR_STATUS_INVALID_RANGE;
+    }
+    uint64_t times[REPEATS];
+    const sulfur_mat4f identity = sulfur_mat4f_identity();
+    for (unsigned repeat = 0U; repeat <= REPEATS && status == SULFUR_STATUS_SUCCESS; ++repeat) {
+        const uint64_t start = now();
+        status = sulfur_graphics_begin(target,SIDE,SIDE,1U);
+        if (status != SULFUR_STATUS_SUCCESS) break;
+        const sulfur_mat4f scale = sulfur_transform_scale_f32((sulfur_vec3f){1.f/6.f,.25f,1.f});
+        for (uint32_t i = 0U; i < DRAWN && status == SULFUR_STATUS_SUCCESS; ++i) {
+            sulfur_graphics_lighting lighting = environment_lighting;
+            lighting.lights = cached[i].lights;
+            lighting.light_count = cached[i].count;
+            const sulfur_vec3f offset = {((float)(i%6U)-2.5f)/3.f,((float)(i/6U)-1.5f)*.5f,0.f};
+            const sulfur_graphics_mesh_draw draw = {.view=identity,
+                .projection=sulfur_mat4f_mul(sulfur_transform_translation_f32(offset),scale),.lighting=&lighting};
+            status = sulfur_graphics_draw_scene_mesh(target,variants[i],instance,2U*i,(sulfur_vec3d){0},&draw);
+        }
+        const sulfur_status end = sulfur_graphics_end(target);
+        if (status == SULFUR_STATUS_SUCCESS) status = end;
+        if (status == SULFUR_STATUS_SUCCESS) status = sulfur_graphics_target_wait(target);
+        if (repeat != 0U) times[repeat-1U] = now() - start;
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        uint64_t device_bytes;
+        sulfur_scene_stats scene_stats;
+        sulfur_graphics_environment_stats env_stats;
+        status = sulfur_graphics_mesh_get_allocation(mesh,&device_bytes);
+        if (status == SULFUR_STATUS_SUCCESS) status = sulfur_scene_instance_get_stats(instance,&scene_stats);
+        if (status == SULFUR_STATUS_SUCCESS) status = sulfur_graphics_environment_get_stats(environment_map,&env_stats);
+        qsort(times,REPEATS,sizeof(times[0]),compare);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            const double ms = 1e-6 / ITERATIONS;
+            printf("%u materials, %u mesh/light occurrences, %u independent overrides, %u draws/frame\n",
+                MATERIALS,OCCURRENCES,OCCURRENCES/4U,DRAWN);
+            printf("upload %.3f ms; initial Scene and material preparation %.3f ms; median frame %.3f ms\n",
+                upload_time*1e-6,prepare_time*1e-6,times[REPEATS/2U]*1e-6);
+            printf("updates %.3f ms materials, %.3f ms scoped lights, %.3f µs cached lights, %.3f µs environment\n",
+                material_ns*ms,dynamic_light_ns*ms,static_light_ns*ms*1e3,environment_ns*ms*1e3);
+            printf("host Scene %zu B; mesh device %" PRIu64 " B; buffer upload %" PRIu64 " B; buffer allocation delta %u\n",
+                scene_stats.owned_instance_bytes,device_bytes,uploaded.uploaded_bytes-before.uploaded_bytes,
+                uploaded.active_allocations-before.active_allocations);
+            printf("environment %" PRIu64 " B; convert %.3f ms, diffuse %.3f ms, specular %.3f ms; edit uploads and allocations zero\n",
+                env_stats.image_bytes,env_stats.conversion_ms,env_stats.diffuse_ms,env_stats.specular_ms);
+        }
+    }
+    if (environment_map != NULL) (void)sulfur_graphics_environment_destroy(environment_map);
+    if (variants != NULL) {
+        for (uint32_t i = 0U; i < OCCURRENCES; ++i) {
+            if (variants[i] != NULL) (void)sulfur_graphics_mesh_destroy(variants[i]);
+        }
+    }
+    if (mesh != NULL) (void)sulfur_graphics_mesh_destroy(mesh);
+    sulfur_scene_instance_destroy(instance);
+    sulfur_image_destroy(image);
+    free(variants);
+    free(bindings);
+    free(nodes);
+    free(materials);
+    return status;
+}
+
 int main(int argc, char **argv)
 {
-    if (argc > 2 || (argc == 2 && strcmp(argv[1], "--large-world") != 0)) {
-        return 2;
-    }
-    const bool worlds = argc == 2;
+    const bool worlds = argc == 2 && strcmp(argv[1], "--large-world") == 0;
+    const bool scene = argc == 2 && strcmp(argv[1], "--scene") == 0;
+    if (argc != 1 && !worlds && !scene) return 2;
     sulfur_graphics_context *context = NULL;
     sulfur_graphics_target *target = NULL;
     sulfur_graphics_geometry *quad = NULL;
@@ -237,8 +421,9 @@ int main(int argc, char **argv)
     if (status == SULFUR_STATUS_SUCCESS) status = sulfur_graphics_offscreen_target_create_hdr(context, SIDE, SIDE, &target);
     if (status == SULFUR_STATUS_SUCCESS) status = sulfur_graphics_geometry_create(context, &geometry, &quad);
     if (status == SULFUR_STATUS_SUCCESS && worlds) status = large_world(target, quad);
-    if (status == SULFUR_STATUS_SUCCESS && !worlds) status = area_cases(target, quad);
-    if (status == SULFUR_STATUS_SUCCESS && !worlds) status = environment_cases(context, target, quad);
+    if (status == SULFUR_STATUS_SUCCESS && scene) status = shared_appearance(context,target);
+    if (status == SULFUR_STATUS_SUCCESS && !worlds && !scene) status = area_cases(target, quad);
+    if (status == SULFUR_STATUS_SUCCESS && !worlds && !scene) status = environment_cases(context, target, quad);
     sulfur_graphics_target_destroy(target);
     if (quad != NULL) (void)sulfur_graphics_geometry_destroy(quad);
     if (context != NULL) (void)sulfur_graphics_context_destroy(context);

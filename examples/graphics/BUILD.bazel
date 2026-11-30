@@ -17,7 +17,7 @@ cc_binary(
     srcs = ["materials.c"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     linkopts = ["-lm"],
-    deps = ["//:sulfur_event", "//:sulfur_graphics", "//:sulfur_input", "//:sulfur_math_native", "//:sulfur_window"],
+    deps = ["//:sulfur_event", "//:sulfur_format_obj", "//:sulfur_graphics_mesh", "//:sulfur_input", "//:sulfur_math_native", "//:sulfur_window"],
     visibility = ["//examples:__pkg__"],
 )
 

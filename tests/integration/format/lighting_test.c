@@ -256,6 +256,158 @@ static void test_relative_scene_render(void **state)
     sulfur_scene_instance_destroy(instance);
 }
 
+static void test_scene_light_profiles(void **state)
+{
+    const struct fixture *fixture = *state;
+    sulfur_scene_node nodes[] = {sulfur_scene_node_default(), sulfur_scene_node_default(), sulfur_scene_node_default()};
+    nodes[1].parent = 0U;
+    nodes[1].light = 0U;
+    const sulfur_vec3d origin = {1e12, -1e12, 1e12};
+    sulfur_scene_light source = sulfur_scene_light_default(SULFUR_LIGHT_POINT);
+    source.color = (sulfur_vec3f){.5f, .5f, .5f};
+    source.profile.color_encoding = SULFUR_COLOR_LINEAR;
+    source.position.z = 2.;
+    source.position.x = .00001;
+    source.scope = SULFUR_SCENE_LIGHT_PARENT_SUBTREE;
+    sulfur_scene_asset asset = {.nodes = nodes, .node_count = 3U, .lights = &source, .light_count = 1U, .unit_meters = 1.};
+    sulfur_scene_instance *instance;
+    assert_int_equal(sulfur_scene_instance_create(&asset, &instance), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_set_root_f64(instance, sulfur_transform_translation_f64(origin)), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_update(instance), SULFUR_STATUS_SUCCESS);
+    sulfur_graphics_light light;
+    assert_int_equal(sulfur_graphics_scene_light_prepare(instance, 1U, 2U, origin, &light), SULFUR_STATUS_SUCCESS);
+    assert_false(light.enabled);
+    assert_int_equal(sulfur_graphics_scene_light_prepare(instance, 1U, 0U, origin, &light), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(light.position.x, .00001f, 1e-9f);
+    assert_float_equal(light.position.z, 2.f, 1e-7f);
+
+    sulfur_graphics_lit_material material;
+    assert_int_equal(sulfur_graphics_lit_material_init(&material, SULFUR_SHADING_LAMBERT), SULFUR_STATUS_SUCCESS);
+    const sulfur_graphics_lighting lighting = {.lights = &light, .light_count = 1U};
+    const sulfur_light_attenuation models[] = {SULFUR_LIGHT_INVERSE_SQUARE, SULFUR_LIGHT_CONSTANT,
+        SULFUR_LIGHT_INVERSE_LINEAR, SULFUR_LIGHT_INVERSE_CUBIC, SULFUR_LIGHT_POLYNOMIAL,
+        SULFUR_LIGHT_SMOOTH_INVERSE_SQUARE};
+    const float factors[] = {.25f, 1.f, .5f, .125f, 1.f / 7.f, .25f * 15.f / 16.f};
+    for (size_t i = 0U; i < sizeof(models) / sizeof(models[0]); ++i) {
+        source.profile.attenuation = models[i];
+        source.profile.coefficients = (sulfur_vec3f){1,1,1};
+        source.range = 4.f;
+        assert_int_equal(sulfur_scene_instance_set_light(instance, 0U, &source), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_graphics_scene_light_prepare(instance, 1U, 0U, origin, &light), SULFUR_STATUS_SUCCESS);
+        assert_float_equal(shade(fixture, &material, &lighting).x, .5f * factors[i], 1e-4f);
+    }
+
+    source.type = SULFUR_LIGHT_SPOT;
+    source.profile.attenuation = SULFUR_LIGHT_CONSTANT;
+    source.position = (sulfur_vec3d){0,0,2};
+    source.inner_cone = .2f;
+    source.outer_cone = .6f;
+    source.direction = (sulfur_vec3f){sinf(.4f), 0, -cosf(.4f)};
+    for (unsigned i = 0U; i < 3U; ++i) {
+        source.profile.falloff = (sulfur_spot_falloff)i;
+        assert_int_equal(sulfur_scene_instance_set_light(instance, 0U, &source), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_graphics_scene_light_prepare(instance, 1U, 0U, origin, &light), SULFUR_STATUS_SUCCESS);
+        const float ramp = (cosf(.4f) - cosf(.6f)) / (cosf(.2f) - cosf(.6f));
+        const float falloff = i == 0U ? ramp*ramp*(3.f - 2.f*ramp) : i == 1U ? .5f : ramp*ramp;
+        assert_float_equal(shade(fixture, &material, &lighting).x, .5f * falloff, 2e-4f);
+    }
+
+    source.type = SULFUR_LIGHT_POINT;
+    source.range = 0.f;
+    source.profile.attenuation = SULFUR_LIGHT_INVERSE_SQUARE;
+    source.profile.intensity_unit = SULFUR_LIGHT_INTENSITY_CANDELA;
+    assert_int_equal(sulfur_scene_instance_set_light(instance, 0U, &source), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_scene_light_prepare(instance, 1U, 0U, origin, &light), SULFUR_STATUS_SUCCESS);
+    const float meters = shade(fixture, &material, &lighting).x;
+    sulfur_scene_instance_destroy(instance);
+    asset.unit_meters = .01;
+    source.position.z = 200.;
+    assert_int_equal(sulfur_scene_instance_create(&asset, &instance), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_scene_light_prepare(instance, 1U, 0U, (sulfur_vec3d){0}, &light), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(shade(fixture, &material, &lighting).x, meters, 1e-5f);
+    sulfur_scene_instance_destroy(instance);
+}
+
+static void test_scene_material_updates(void **state)
+{
+    const struct fixture *fixture = *state;
+    const sulfur_vec3f positions[] = {{-1,-1,0}, {1,-1,0}, {1,1,0}, {-1,1,0}};
+    const sulfur_vec3f normals[] = {{0,0,1}, {0,0,1}, {0,0,1}, {0,0,1}};
+    const uint32_t indices[] = {0,1,2, 0,2,3};
+    const sulfur_mesh_section section = {.topology = SULFUR_MESH_TRIANGLES, .index_count = 6U, .material = 0U};
+    sulfur_mesh_material authored = sulfur_mesh_material_default(SULFUR_SHADING_UNLIT);
+    authored.color_encoding = SULFUR_COLOR_LINEAR;
+    authored.diffuse = (sulfur_vec3f){.5f, .15f, .05f};
+    sulfur_scene_mesh mesh = {.geometry = {.positions = positions, .normals = normals, .indices = indices,
+        .vertex_count = 4U, .index_count = 6U, .sections = &section, .section_count = 1U,
+        .materials = &authored, .material_count = 1U}};
+    sulfur_scene_node node = sulfur_scene_node_default();
+    node.mesh = 0U;
+    const sulfur_environment_source source = {.color = {2.f,1.f,1.f}};
+    sulfur_scene_environment environment = sulfur_scene_environment_default(&source);
+    environment.quality = (sulfur_environment_quality){.face_size=4U,.diffuse_size=2U,.diffuse_samples=16U,.specular_samples=16U};
+    const sulfur_scene_asset asset = {.nodes = &node, .node_count = 1U, .meshes = &mesh, .mesh_count = 1U,
+        .materials = &authored, .material_count = 1U, .environment = &environment};
+    sulfur_scene_instance *instance;
+    assert_int_equal(sulfur_scene_instance_create(&asset, &instance), SULFUR_STATUS_SUCCESS);
+    sulfur_graphics_mesh *graphics, *variant;
+    assert_int_equal(sulfur_graphics_mesh_create(fixture->context, &mesh.geometry, &graphics), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_mesh_create_occurrence_variant(graphics, instance, 0U, &variant), SULFUR_STATUS_SUCCESS);
+    assert_null(variant);
+
+    sulfur_mesh_material edited = authored;
+    edited.opacity = .3f;
+    edited.coverage = SULFUR_COVERAGE_MASKED;
+    assert_int_equal(sulfur_scene_instance_set_shared_material(instance, 0U, &edited), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_mesh_create_occurrence_variant(graphics, instance, 0U, &variant), SULFUR_STATUS_SUCCESS);
+    assert_non_null(variant);
+    uint64_t bytes;
+    assert_int_equal(sulfur_graphics_mesh_get_allocation(variant, &bytes), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(bytes, 0U);
+    assert_int_equal(sulfur_graphics_mesh_destroy(graphics), SULFUR_STATUS_RESOURCE_BUSY);
+    const sulfur_mat4f identity = sulfur_mat4f_identity();
+    const sulfur_graphics_mesh_draw draw = {.model = identity, .view = identity, .projection = identity};
+    for (unsigned i = 0U; i < 3U; ++i) {
+        assert_int_equal(sulfur_graphics_begin(fixture->target, SIDE, SIDE, 1U), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_graphics_clear(fixture->target, (sulfur_graphics_color){0,0,0,1}), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_graphics_draw_mesh(fixture->target, variant, &draw), SULFUR_STATUS_SUCCESS);
+        const float expected[] = {0.f, .5f, .15f};
+        assert_float_equal(read_center(fixture).x, expected[i], 1e-5f);
+        edited.coverage = i == 0U ? SULFUR_COVERAGE_OPAQUE : SULFUR_COVERAGE_BLENDED;
+        assert_int_equal(sulfur_scene_instance_set_occurrence_material(instance, 0U, 0U, &edited), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_graphics_mesh_update_occurrence_variant(variant, instance, 0U), SULFUR_STATUS_SUCCESS);
+    }
+    const sulfur_animation_key keys[] = {{.time = 0., .value = {.2f, 0, 0, 0}}, {.time = 1., .value = {.6f, 0, 0, 0}}};
+    const sulfur_animation_track track = {.target = SULFUR_ANIMATION_SCALAR, .keys = keys, .key_count = 2U};
+    assert_int_equal(sulfur_animation_apply_appearance(instance, SULFUR_ANIMATION_OCCURRENCE_MATERIAL, 0U, 0U,
+        SULFUR_ANIMATION_MATERIAL_OPACITY, &track, .5), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_mesh_update_occurrence_variant(variant, instance, 0U), SULFUR_STATUS_SUCCESS);
+    sulfur_graphics_lit_material prepared;
+    assert_int_equal(sulfur_graphics_mesh_get_material(variant, 0U, &prepared), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(prepared.surface.opacity, .4f, 1e-6f);
+
+    sulfur_graphics_environment *map;
+    assert_int_equal(sulfur_graphics_scene_environment_create(fixture->context, instance, &map), SULFUR_STATUS_SUCCESS);
+    sulfur_graphics_lighting lighting = {0};
+    assert_int_equal(sulfur_graphics_scene_environment_lighting(instance, map, &lighting), SULFUR_STATUS_SUCCESS);
+    assert_ptr_equal(lighting.environment_map, map);
+    sulfur_graphics_environment_stats before, after;
+    assert_int_equal(sulfur_graphics_environment_get_stats(map, &before), SULFUR_STATUS_SUCCESS);
+    environment.settings.background_visible = true;
+    environment.settings.diffuse_intensity = 0.f;
+    assert_int_equal(sulfur_scene_instance_set_environment(instance, &environment), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_scene_environment_lighting(instance, map, &lighting), SULFUR_STATUS_SUCCESS);
+    assert_true(lighting.environment_settings->background_visible);
+    assert_float_equal(lighting.environment_settings->diffuse_intensity, 0.f, 0.f);
+    assert_int_equal(sulfur_graphics_environment_get_stats(map, &after), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(before.image_bytes, after.image_bytes);
+    assert_true(before.diffuse_ms == after.diffuse_ms);
+    assert_int_equal(sulfur_graphics_environment_destroy(map), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_mesh_destroy(variant), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_mesh_destroy(graphics), SULFUR_STATUS_SUCCESS);
+    sulfur_scene_instance_destroy(instance);
+}
+
 static void test_pregenerated_environment(void **state)
 {
     (void)state;
@@ -420,6 +572,8 @@ int main(void)
 {
     const struct CMUnitTest tests[] = {
         cmocka_unit_test(test_configuration),
+        cmocka_unit_test_setup_teardown(test_scene_light_profiles, setup, teardown),
+        cmocka_unit_test_setup_teardown(test_scene_material_updates, setup, teardown),
         cmocka_unit_test(test_pregenerated_environment),
         cmocka_unit_test_setup_teardown(test_primitive_render, setup, teardown),
         cmocka_unit_test_setup_teardown(test_relative_scene_render, setup, teardown),

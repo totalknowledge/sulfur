@@ -33,8 +33,14 @@ def _assert_architecture(ctx):
         fail("Math Core depends on Math Geometry")
     scene_dependencies = _dependencies(ctx.attr.scene)
     for dep in scene_dependencies:
-        if dep not in allowed + [ctx.attr.scene.label, ctx.attr.mesh_types.label]:
+        if dep not in allowed + [ctx.attr.scene.label, ctx.attr.mesh_types.label, ctx.attr.appearance.label]:
             fail("Scene depends on %s" % dep)
+    for target in [ctx.attr.appearance, ctx.attr.mesh_types]:
+        for dep in _dependencies(target):
+            if dep not in allowed + [ctx.attr.appearance.label, ctx.attr.mesh_types.label]:
+                fail("Shared description target %s depends on %s" % (target.label, dep))
+    if ctx.attr.scene.label in _dependencies(ctx.attr.graphics):
+        fail("Direct Graphics depends on Scene")
     if ctx.attr.geometry.label not in scene_dependencies:
         fail("Scene must use native Math Geometry")
     if ctx.attr.scene.label not in _dependencies(ctx.attr.animation):
@@ -145,7 +151,9 @@ math_architecture_test = rule(
         "native": attr.label(aspects = [_graph]),
         "full": attr.label(aspects = [_graph]),
         "scene": attr.label(aspects = [_graph]),
-        "mesh_types": attr.label(),
+        "mesh_types": attr.label(aspects = [_graph]),
+        "appearance": attr.label(aspects = [_graph]),
+        "graphics": attr.label(aspects = [_graph]),
         "animation": attr.label(aspects = [_graph]),
         "fbx": attr.label(aspects = [_graph]),
         "status": attr.label(),

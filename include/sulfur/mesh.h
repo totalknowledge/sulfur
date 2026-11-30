@@ -1,6 +1,7 @@
 #ifndef SULFUR_MESH_H
 #define SULFUR_MESH_H
 
+#include <sulfur/appearance.h>
 #include <sulfur/math/geometry.h>
 
 #ifdef __cplusplus
@@ -23,13 +24,12 @@ typedef struct sulfur_mesh_section {
     uint32_t material;
 } sulfur_mesh_section;
 
-typedef enum sulfur_mesh_map_channel {
-    SULFUR_MESH_MAP_LUMINANCE,
-    SULFUR_MESH_MAP_RED,
-    SULFUR_MESH_MAP_GREEN,
-    SULFUR_MESH_MAP_BLUE,
-    SULFUR_MESH_MAP_ALPHA,
-} sulfur_mesh_map_channel;
+typedef sulfur_texture_channel sulfur_mesh_map_channel;
+#define SULFUR_MESH_MAP_LUMINANCE SULFUR_TEXTURE_LUMINANCE
+#define SULFUR_MESH_MAP_RED SULFUR_TEXTURE_RED
+#define SULFUR_MESH_MAP_GREEN SULFUR_TEXTURE_GREEN
+#define SULFUR_MESH_MAP_BLUE SULFUR_TEXTURE_BLUE
+#define SULFUR_MESH_MAP_ALPHA SULFUR_TEXTURE_ALPHA
 
 typedef enum sulfur_mesh_map_option {
     SULFUR_MESH_MAP_VALUE_RANGE = 1U,
@@ -66,20 +66,19 @@ typedef struct sulfur_mesh_map {
     uint32_t options;
     uint32_t requested_resolution;
     bool enabled;
+    uint32_t texcoord_set;
 } sulfur_mesh_map;
 
-typedef enum sulfur_mesh_shading {
-    SULFUR_MESH_SHADING_UNLIT,
-    SULFUR_MESH_SHADING_DIFFUSE,
-    SULFUR_MESH_SHADING_SPECULAR,
-    SULFUR_MESH_SHADING_PBR,
-} sulfur_mesh_shading;
+typedef sulfur_shading_model sulfur_mesh_shading;
+#define SULFUR_MESH_SHADING_UNLIT SULFUR_SHADING_UNLIT
+#define SULFUR_MESH_SHADING_DIFFUSE SULFUR_SHADING_LAMBERT
+#define SULFUR_MESH_SHADING_SPECULAR SULFUR_SHADING_TRADITIONAL
+#define SULFUR_MESH_SHADING_PBR SULFUR_SHADING_PBR
 
-typedef enum sulfur_mesh_coverage {
-    SULFUR_MESH_COVERAGE_OPAQUE,
-    SULFUR_MESH_COVERAGE_MASKED,
-    SULFUR_MESH_COVERAGE_BLENDED,
-} sulfur_mesh_coverage;
+typedef sulfur_coverage sulfur_mesh_coverage;
+#define SULFUR_MESH_COVERAGE_OPAQUE SULFUR_COVERAGE_OPAQUE
+#define SULFUR_MESH_COVERAGE_MASKED SULFUR_COVERAGE_MASKED
+#define SULFUR_MESH_COVERAGE_BLENDED SULFUR_COVERAGE_BLENDED
 
 typedef struct sulfur_mesh_pbr_material {
     float metallic;
@@ -120,7 +119,22 @@ typedef struct sulfur_mesh_material {
     sulfur_mesh_map normal_map;
     sulfur_mesh_map displacement_map;
     sulfur_mesh_map reflection_maps[SULFUR_MESH_REFLECTION_COUNT];
+    sulfur_color_encoding color_encoding;
+    sulfur_coverage coverage;
+    float alpha_cutoff;
+    float ambient_intensity;
+    float normalized_shininess;
+    bool coverage_explicit;
+    bool double_sided;
+    bool double_sided_explicit;
+    bool ambient_intensity_explicit;
+    bool normalized_shininess_explicit;
+    bool ignore_shadows;
 } sulfur_mesh_material;
+
+sulfur_mesh_map sulfur_mesh_map_default(void);
+sulfur_mesh_material sulfur_mesh_material_default(sulfur_shading_model shading);
+sulfur_status sulfur_mesh_material_validate(const sulfur_mesh_material *material, uint32_t image_count);
 
 typedef struct sulfur_mesh_image {
     const char *path;

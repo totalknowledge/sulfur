@@ -823,6 +823,17 @@ static void test_shared_builder_mtl_maps(void **state)
         assert_int_equal(sulfur_graphics_mesh_create_material_variant(fixture->mesh,asset,&entry,1U,&variants[i]),
             SULFUR_STATUS_SUCCESS);
     }
+    sulfur_mesh_material native = sulfur_mesh_material_default(SULFUR_SHADING_LAMBERT);
+    native.ambient = (sulfur_vec3f){1,1,1};
+    native.diffuse = (sulfur_vec3f){0};
+    native.ambient_map.enabled = true;
+    native.ambient_map.image = materials->materials[0].ambient_map.image;
+    sulfur_mesh_asset native_mesh = *asset;
+    native_mesh.materials = &native;
+    native_mesh.material_count = 1U;
+    sulfur_graphics_mesh *native_graphics;
+    assert_int_equal(sulfur_graphics_mesh_create_with_shared_images(fixture->mesh,&native_mesh,&native_graphics),
+        SULFUR_STATUS_SUCCESS);
     sulfur_mesh_destroy(mesh);
     sulfur_obj_destroy(library);
     sulfur_graphics_shadow_caster caster;
@@ -843,6 +854,11 @@ static void test_shared_builder_mtl_maps(void **state)
     assert_float_equal(linear_byte(pixels[offset]),.6f*.21586f,.005f);
     assert_float_equal(linear_byte(pixels[offset+1U]),.6f,.005f);
     assert_int_equal(pixels[offset+2U],0U);
+    uint8_t native_pixels[WIDTH*HEIGHT*4U];
+    render(fixture,native_graphics,&draw,native_pixels);
+    assert_memory_equal(pixels,native_pixels,sizeof(pixels));
+    assert_int_equal(sulfur_graphics_mesh_destroy(native_graphics),SULFUR_STATUS_SUCCESS);
+
 
     draw.light_count = 0U;
     render(fixture,variants[0],&draw,pixels);

@@ -54,53 +54,14 @@ struct environment_pass {
     sulfur_graphics_context *context;
 };
 
-static bool level_valid(float x)
-{
-    return isfinite(x) && x >= 0.f && x <= 1e30f;
-}
-
-static bool color_valid(sulfur_vec3f c)
-{
-    return level_valid(c.x) && level_valid(c.y) && level_valid(c.z);
-}
-
 sulfur_graphics_environment_settings sulfur_graphics_environment_default_settings(void)
 {
-    return (sulfur_graphics_environment_settings){
-        .orientation = {{1,0,0, 0,1,0, 0,0,1}},
-        .color = {1,1,1}, .intensity = 1.f, .diffuse_intensity = 1.f,
-        .specular_intensity = 1.f, .background_intensity = 1.f,
-    };
+    return sulfur_environment_default_settings();
 }
 
 bool sulfur_graphics_environment_settings_valid(const sulfur_graphics_environment_settings *settings)
 {
-    if (settings == NULL) return true;
-    if (!color_valid(settings->color) || !level_valid(settings->intensity) ||
-        !level_valid(settings->diffuse_intensity) || !level_valid(settings->specular_intensity) ||
-        !level_valid(settings->background_intensity) ||
-        settings->background_map < SULFUR_GRAPHICS_ENVIRONMENT_BACKGROUND_RADIANCE ||
-        settings->background_map > SULFUR_GRAPHICS_ENVIRONMENT_BACKGROUND_SPECULAR ||
-        !(settings->background_roughness >= 0.f && settings->background_roughness <= 1.f)) return false;
-    const float *m = settings->orientation.m;
-    const sulfur_vec3f rows[] = {{m[0],m[1],m[2]}, {m[3],m[4],m[5]}, {m[6],m[7],m[8]}};
-    for (size_t i = 0U; i < 3U; ++i) {
-        for (size_t j = 0U; j <= i; ++j) {
-            if (!(fabsf(sulfur_vec3f_dot(rows[i], rows[j]) - (i == j ? 1.f : 0.f)) <= 1e-4f)) return false;
-        }
-    }
-    return sulfur_vec3f_dot(rows[0], sulfur_vec3f_cross(rows[1], rows[2])) > 0.f;
-}
-
-static sulfur_graphics_environment_quality environment_quality(const sulfur_graphics_environment_quality *quality)
-{
-    sulfur_graphics_environment_quality result = quality != NULL ? *quality : (sulfur_graphics_environment_quality){0};
-    if (result.face_size == 0U) result.face_size = 128U;
-    if (result.diffuse_size == 0U) result.diffuse_size = 16U;
-    if (result.diffuse_samples == 0U) result.diffuse_samples = 128U;
-    if (result.specular_samples == 0U) result.specular_samples = 128U;
-    if (result.max_sample_evaluations == 0U) result.max_sample_evaluations = UINT64_C(100000000);
-    return result;
+    return settings == NULL || sulfur_environment_settings_valid(settings);
 }
 
 static sulfur_status environment_source(const sulfur_graphics_environment_source *source,
@@ -124,19 +85,19 @@ static sulfur_status environment_source(const sulfur_graphics_environment_source
         }
     }
     if (source->type <= SULFUR_GRAPHICS_ENVIRONMENT_PROCEDURAL) {
-        if (source->pixels != NULL || source->image != NULL || source->texture != NULL || !color_valid(source->color)) {
-            return SULFUR_STATUS_INVALID_ARGUMENT;
+        if (source->texture != NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
+        const sulfur_environment_source description = {
+            .type = source->type, .pixels = source->pixels, .image = source->image, .color = source->color,
+            .ground = source->ground, .sun_color = source->sun_color, .sun_direction = source->sun_direction,
+            .sun_exponent = source->sun_exponent,
+        };
+        const sulfur_status status = sulfur_environment_source_validate(&description);
+        resolved->sun_direction = (sulfur_vec3f){0};
+        if (status == SULFUR_STATUS_SUCCESS && source->type == SULFUR_ENVIRONMENT_PROCEDURAL &&
+            source->sun_exponent > 0.f) {
+            return sulfur_vec3f_normalize(source->sun_direction, &resolved->sun_direction);
         }
-        if (source->type == SULFUR_GRAPHICS_ENVIRONMENT_PROCEDURAL) {
-            sulfur_vec3f unit;
-            if (!color_valid(source->ground) || !color_valid(source->sun_color) || !level_valid(source->sun_exponent) ||
-                (source->sun_exponent != 0.f &&
-                 sulfur_vec3f_normalize(source->sun_direction, &unit) != SULFUR_STATUS_SUCCESS)) {
-                return SULFUR_STATUS_INVALID_ARGUMENT;
-            }
-            resolved->sun_direction = source->sun_exponent != 0.f ? unit : (sulfur_vec3f){0};
-        }
-        return SULFUR_STATUS_SUCCESS;
+        return status;
     }
     if (source->texture != NULL || source->image != NULL) {
         if ((source->type != SULFUR_GRAPHICS_ENVIRONMENT_PANORAMA && source->type != SULFUR_GRAPHICS_ENVIRONMENT_SPHERE) ||
@@ -169,39 +130,11 @@ static sulfur_status environment_source(const sulfur_graphics_environment_source
         resolved->byte_count = info.byte_count;
         if (info.stride != stride) return SULFUR_STATUS_UNSUPPORTED;
     }
-    if (resolved->pixels == NULL || resolved->encoding < SULFUR_GRAPHICS_ENVIRONMENT_RGBA8_SRGB ||
-        resolved->encoding > SULFUR_GRAPHICS_ENVIRONMENT_RGBA32F_LINEAR ||
-        resolved->width == 0U || resolved->height == 0U || resolved->width > 32768U || resolved->height > 32768U ||
-        (resolved->type == SULFUR_GRAPHICS_ENVIRONMENT_CUBEMAP && resolved->width != resolved->height)) {
-        return SULFUR_STATUS_INVALID_ARGUMENT;
-    }
-    const uint64_t bytes = (uint64_t)resolved->width * resolved->height *
-        (resolved->type == SULFUR_GRAPHICS_ENVIRONMENT_CUBEMAP ? 6U : 1U) *
-        (resolved->encoding == SULFUR_GRAPHICS_ENVIRONMENT_RGBA32F_LINEAR ? 16U : 4U);
-    return bytes == resolved->byte_count && bytes <= UINT32_MAX ? SULFUR_STATUS_SUCCESS : SULFUR_STATUS_INVALID_RANGE;
-}
-
-static bool power_of_two(uint32_t x)
-{
-    return (x & (x - 1U)) == 0U;
-}
-
-static sulfur_status validate_quality(sulfur_graphics_environment_quality quality)
-{
-    if (quality.face_size > 2048U || quality.diffuse_size > quality.face_size ||
-        !power_of_two(quality.face_size) || !power_of_two(quality.diffuse_size) ||
-        quality.diffuse_samples > 4096U || quality.specular_samples > 4096U) return SULFUR_STATUS_INVALID_RANGE;
-    uint64_t radiance_texels = 0U;
-    for (uint32_t size = quality.face_size; size != 0U; size /= 2U) radiance_texels += 6ULL * size * size;
-    const uint64_t base_texels = 6ULL * quality.face_size * quality.face_size;
-    const uint64_t diffuse_texels = 6ULL * quality.diffuse_size * quality.diffuse_size;
-    const uint64_t work = diffuse_texels * quality.diffuse_samples +
-        (radiance_texels - base_texels) * quality.specular_samples;
-    if (work > quality.max_sample_evaluations) return SULFUR_STATUS_INVALID_RANGE;
-    if (quality.max_gpu_bytes != 0U && (2U * radiance_texels + diffuse_texels) * 16U > quality.max_gpu_bytes) {
-        return SULFUR_STATUS_INVALID_RANGE;
-    }
-    return SULFUR_STATUS_SUCCESS;
+    const sulfur_environment_source description = {
+        .type = resolved->type, .encoding = resolved->encoding, .pixels = resolved->pixels,
+        .width = resolved->width, .height = resolved->height, .byte_count = resolved->byte_count,
+    };
+    return sulfur_environment_source_validate(&description);
 }
 
 sulfur_status sulfur_graphics_environment_validate(const sulfur_graphics_environment_source *source,
@@ -209,7 +142,7 @@ sulfur_status sulfur_graphics_environment_validate(const sulfur_graphics_environ
 {
     sulfur_graphics_environment_source resolved;
     const sulfur_status status = environment_source(source, &resolved);
-    return status == SULFUR_STATUS_SUCCESS ? validate_quality(environment_quality(quality)) : status;
+    return status == SULFUR_STATUS_SUCCESS ? sulfur_environment_validate_quality(sulfur_environment_resolve_quality(quality)) : status;
 }
 
 static void destroy_image(VkDevice device, struct sulfur_graphics_environment_image *image)
@@ -715,8 +648,8 @@ static sulfur_status build_environment(sulfur_graphics_environment *environment,
 {
     sulfur_graphics_environment_source source;
     sulfur_status status = environment_source(input, &source);
-    const sulfur_graphics_environment_quality quality = environment_quality(requested);
-    if (status == SULFUR_STATUS_SUCCESS) status = validate_quality(quality);
+    const sulfur_graphics_environment_quality quality = sulfur_environment_resolve_quality(requested);
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_environment_validate_quality(quality);
     if (status != SULFUR_STATUS_SUCCESS) return status;
     sulfur_graphics_context *context = environment->lifetime.context;
     if (source.texture != NULL) {

@@ -26,6 +26,8 @@ math_architecture_test(
     full_example = "//examples/math:transform",
     geometry = "//:sulfur_math_geometry",
     mesh_types = "//:sulfur_mesh_types",
+    appearance = "//:sulfur_appearance",
+    graphics = "//:sulfur_graphics",
     native = "//:sulfur_math_native",
     native_example = "//examples/math:primitives",
     runtime = "//:sulfur_execution_runtime",

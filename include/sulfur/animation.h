@@ -26,6 +26,27 @@ typedef enum sulfur_animation_target_scope {
     SULFUR_ANIMATION_DEFINITION,
 } sulfur_animation_target_scope;
 
+typedef enum sulfur_animation_appearance_target {
+    SULFUR_ANIMATION_SHARED_LIGHT,
+    SULFUR_ANIMATION_OCCURRENCE_LIGHT,
+    SULFUR_ANIMATION_SHARED_MATERIAL,
+    SULFUR_ANIMATION_OCCURRENCE_MATERIAL,
+} sulfur_animation_appearance_target;
+
+typedef enum sulfur_animation_appearance_property {
+    SULFUR_ANIMATION_LIGHT_COLOR,
+    SULFUR_ANIMATION_LIGHT_INTENSITY,
+    SULFUR_ANIMATION_LIGHT_CONES,
+    SULFUR_ANIMATION_LIGHT_ENABLED,
+    SULFUR_ANIMATION_MATERIAL_COLOR,
+    SULFUR_ANIMATION_MATERIAL_OPACITY,
+    SULFUR_ANIMATION_MATERIAL_METALLIC,
+    SULFUR_ANIMATION_MATERIAL_ROUGHNESS,
+    SULFUR_ANIMATION_MATERIAL_EMISSIVE_INTENSITY,
+    SULFUR_ANIMATION_MATERIAL_DIFFUSE_UV_OFFSET,
+    SULFUR_ANIMATION_MATERIAL_DIFFUSE_UV_SCALE,
+} sulfur_animation_appearance_property;
+
 typedef struct sulfur_animation_key {
     double time;
     sulfur_vec4f value;
@@ -107,6 +128,9 @@ sulfur_status sulfur_animation_apply_definition_position(sulfur_scene_instance *
     sulfur_animation_coordinate_fn custom, void *user);
 
 sulfur_status sulfur_animation_track_sample(const sulfur_animation_track *track, double time, sulfur_vec4f *value);
+sulfur_status sulfur_animation_apply_appearance(sulfur_scene_instance *instance,
+    sulfur_animation_appearance_target target, uint32_t index, uint32_t section,
+    sulfur_animation_appearance_property property, const sulfur_animation_track *track, double time);
 sulfur_status sulfur_animation_playback_advance(const sulfur_animation_clip *clip, double elapsed,
     sulfur_animation_playback *playback);
 sulfur_status sulfur_animation_bind(const sulfur_scene_asset *source, const sulfur_animation_clip *clip,

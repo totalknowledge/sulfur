@@ -66,12 +66,6 @@ struct sulfur_mesh_builder {
     bool sealed;
 };
 
-sulfur_mesh_map sulfur_mesh_map_default(void)
-{
-    return (sulfur_mesh_map){
-        .image = UINT32_MAX, .scale = {1, 1}, .value_gain = 1.f, .strength = 1.f, .depth_scale = 1.f};
-}
-
 static sulfur_mesh_limits mesh_limits(const sulfur_mesh_limits *limits)
 {
     sulfur_mesh_limits resolved = limits != NULL ? *limits : (sulfur_mesh_limits){0};
@@ -218,32 +212,8 @@ static bool materials_valid(const sulfur_mesh_material *materials, uint32_t coun
         }
     }
     for (uint32_t i = 0U; i < count; ++i) {
-        const sulfur_mesh_material *m = &materials[i];
-        if (m->shading < SULFUR_MESH_SHADING_UNLIT || m->shading > SULFUR_MESH_SHADING_PBR) {
+        if (sulfur_mesh_material_validate(&materials[i], image_count) != SULFUR_STATUS_SUCCESS) {
             return false;
-        }
-        const sulfur_mesh_map *maps[] = {&m->diffuse_map,      &m->opacity_map,       &m->bump_map,
-                                         &m->pbr.metallic_map, &m->pbr.roughness_map, &m->pbr.occlusion_map,
-                                         &m->pbr.emissive_map, &m->pbr.normal_map};
-        const unsigned count_maps = m->shading == SULFUR_MESH_SHADING_PBR ? 8U : 3U;
-        for (unsigned j = 0U; j < count_maps; ++j) {
-            if (maps[j]->image != UINT32_MAX && maps[j]->image >= image_count) {
-                return false;
-            }
-        }
-        const sulfur_mesh_map *extra[] = {&m->ambient_map,  &m->specular_map, &m->shininess_map,
-                                          &m->emissive_map, &m->normal_map,   &m->displacement_map};
-        for (size_t j = 0U; j < sizeof(extra) / sizeof(extra[0]); ++j) {
-            if ((extra[j]->enabled || extra[j]->path != NULL) && extra[j]->image != UINT32_MAX &&
-                extra[j]->image >= image_count) {
-                return false;
-            }
-        }
-        for (size_t j = 0U; j < SULFUR_MESH_REFLECTION_COUNT; ++j) {
-            const sulfur_mesh_map *map = &m->reflection_maps[j];
-            if ((map->enabled || map->path != NULL) && map->image != UINT32_MAX && map->image >= image_count) {
-                return false;
-            }
         }
     }
     return true;

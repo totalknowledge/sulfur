@@ -9,7 +9,6 @@
 extern "C" {
 #endif
 
-sulfur_mesh_map sulfur_mesh_map_default(void);
 
 sulfur_status sulfur_mesh_asset_from_primitive(const sulfur_primitive_mesh *mesh, sulfur_mesh_section *sections,
                                               uint32_t section_capacity, sulfur_mesh_asset *asset);

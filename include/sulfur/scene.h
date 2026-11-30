@@ -1,6 +1,7 @@
 #ifndef SULFUR_SCENE_H
 #define SULFUR_SCENE_H
 
+#include <sulfur/appearance.h>
 #include <sulfur/mesh.h>
 #include <sulfur/math/coordinate.h>
 #include <sulfur/math/quaternion.h>
@@ -95,6 +96,7 @@ typedef struct sulfur_scene_mesh {
     const sulfur_scene_skin *skin;
     const sulfur_scene_morph *morphs;
     uint32_t morph_count;
+    const uint32_t *shared_materials;
 } sulfur_scene_mesh;
 
 typedef struct sulfur_scene_camera {
@@ -109,12 +111,20 @@ typedef struct sulfur_scene_camera {
     sulfur_vec3f up;
 } sulfur_scene_camera;
 
-typedef enum sulfur_scene_light_type {
-    SULFUR_SCENE_LIGHT_POINT,
-    SULFUR_SCENE_LIGHT_DIRECTIONAL,
-    SULFUR_SCENE_LIGHT_SPOT,
-    SULFUR_SCENE_LIGHT_UNSUPPORTED,
-} sulfur_scene_light_type;
+typedef sulfur_light_type sulfur_scene_light_type;
+#define SULFUR_SCENE_LIGHT_POINT SULFUR_LIGHT_POINT
+#define SULFUR_SCENE_LIGHT_DIRECTIONAL SULFUR_LIGHT_DIRECTIONAL
+#define SULFUR_SCENE_LIGHT_SPOT SULFUR_LIGHT_SPOT
+#define SULFUR_SCENE_LIGHT_UNSUPPORTED SULFUR_LIGHT_UNSUPPORTED
+#define SULFUR_SCENE_LIGHT_AMBIENT SULFUR_LIGHT_AMBIENT
+#define SULFUR_SCENE_LIGHT_AREA SULFUR_LIGHT_AREA
+#define SULFUR_SCENE_LIGHT_ENVIRONMENT SULFUR_LIGHT_ENVIRONMENT
+
+typedef enum sulfur_scene_light_scope {
+    SULFUR_SCENE_LIGHT_GLOBAL,
+    SULFUR_SCENE_LIGHT_PARENT_SUBTREE,
+    SULFUR_SCENE_LIGHT_OBJECT,
+} sulfur_scene_light_scope;
 
 typedef struct sulfur_scene_light {
     const char *name;
@@ -127,6 +137,17 @@ typedef struct sulfur_scene_light {
     float outer_cone;
     unsigned decay;
     bool enabled;
+    sulfur_vec3d position;
+    sulfur_vec3f up;
+    float minimum_distance;
+    sulfur_light_area_shape area_shape;
+    float width, height, radius;
+    bool area_double_sided;
+    sulfur_light_profile profile;
+    double attenuation_unit_meters;
+    sulfur_scene_light_scope scope;
+    uint32_t scope_occurrence;
+    sulfur_light_shadow shadow;
 } sulfur_scene_light;
 
 typedef enum sulfur_scene_axis {
@@ -145,6 +166,14 @@ typedef struct sulfur_scene_axes {
     sulfur_scene_axis front;
 } sulfur_scene_axes;
 
+typedef struct sulfur_scene_environment {
+    const sulfur_environment_source *source;
+    sulfur_environment_quality quality;
+    sulfur_environment_settings settings;
+    float exposure_ev;
+    bool enabled;
+} sulfur_scene_environment;
+
 typedef struct sulfur_scene_asset {
     const sulfur_scene_node *nodes;
     uint32_t node_count;
@@ -160,6 +189,11 @@ typedef struct sulfur_scene_asset {
     sulfur_scene_axes axes;
     const sulfur_coordinate_system *coordinates;
     sulfur_scene *native_scene;
+    const sulfur_mesh_material *materials;
+    uint32_t material_count;
+    const sulfur_mesh_image *material_images;
+    uint32_t material_image_count;
+    const sulfur_scene_environment *environment;
 } sulfur_scene_asset;
 
 /* Native assets retain their owning Scene for the lifetime of each instance.
@@ -172,6 +206,14 @@ sulfur_status sulfur_scene_instance_set_local(sulfur_scene_instance *instance, u
 sulfur_status sulfur_scene_instance_update(sulfur_scene_instance *instance);
 sulfur_status sulfur_scene_instance_get_node(const sulfur_scene_instance *instance, uint32_t node,
     sulfur_mat4f *local, sulfur_mat4f *world, sulfur_mat4f *geometry_world);
+sulfur_status sulfur_scene_instance_get_shared_material(const sulfur_scene_instance *instance, uint32_t material,
+    const sulfur_mesh_material **value);
+sulfur_status sulfur_scene_instance_set_shared_material(sulfur_scene_instance *instance, uint32_t material,
+    const sulfur_mesh_material *value);
+sulfur_status sulfur_scene_instance_set_occurrence_material(sulfur_scene_instance *instance, uint32_t occurrence,
+    uint32_t section, const sulfur_mesh_material *value);
+sulfur_status sulfur_scene_instance_resolve_material(const sulfur_scene_instance *instance, uint32_t occurrence,
+    uint32_t section, uint32_t *shared, const sulfur_mesh_material **value);
 sulfur_status sulfur_scene_instance_set_material(sulfur_scene_instance *instance, uint32_t node,
     uint32_t section, uint32_t material);
 sulfur_status sulfur_scene_instance_get_material(const sulfur_scene_instance *instance, uint32_t node,
@@ -223,7 +265,30 @@ sulfur_status sulfur_scene_add_occurrence(sulfur_scene *scene, const sulfur_scen
     uint32_t parent, uint32_t *index);
 sulfur_status sulfur_scene_add_mesh(sulfur_scene *scene, const sulfur_scene_mesh *mesh, uint32_t *index);
 sulfur_status sulfur_scene_add_camera(sulfur_scene *scene, const sulfur_scene_camera *camera, uint32_t *index);
+sulfur_status sulfur_scene_set_unit_meters(sulfur_scene *scene, double unit_meters);
+sulfur_status sulfur_scene_add_material(sulfur_scene *scene, const sulfur_mesh_material *material,
+    const sulfur_mesh_image *images, uint32_t image_count, uint32_t *index);
+sulfur_scene_environment sulfur_scene_environment_default(const sulfur_environment_source *source);
+sulfur_status sulfur_scene_environment_validate(const sulfur_scene_environment *environment);
+sulfur_status sulfur_scene_set_environment(sulfur_scene *scene, const sulfur_scene_environment *environment);
+sulfur_status sulfur_scene_instance_set_environment(sulfur_scene_instance *instance,
+    const sulfur_scene_environment *environment);
+const sulfur_scene_environment *sulfur_scene_instance_get_environment(const sulfur_scene_instance *instance);
 sulfur_status sulfur_scene_add_light(sulfur_scene *scene, const sulfur_scene_light *light, uint32_t *index);
+sulfur_scene_light sulfur_scene_light_default(sulfur_light_type type);
+sulfur_status sulfur_scene_light_validate(const sulfur_scene_light *light);
+sulfur_status sulfur_scene_instance_set_light(sulfur_scene_instance *instance, uint32_t light,
+    const sulfur_scene_light *value);
+sulfur_status sulfur_scene_instance_set_occurrence_light(sulfur_scene_instance *instance, uint32_t occurrence,
+    const sulfur_scene_light *value);
+sulfur_status sulfur_scene_instance_get_light(const sulfur_scene_instance *instance, uint32_t light,
+    const sulfur_scene_light **value);
+sulfur_status sulfur_scene_instance_get_occurrence_light_description(const sulfur_scene_instance *instance,
+    uint32_t occurrence, const sulfur_scene_light **value);
+/* A null result denotes a missing, disabled, hidden or out-of-scope light.
+ * UINT32_MAX as recipient selects globally scoped lights. */
+sulfur_status sulfur_scene_instance_get_occurrence_light(const sulfur_scene_instance *instance, uint32_t occurrence,
+    uint32_t recipient, const sulfur_scene_light **value);
 const sulfur_scene_asset *sulfur_scene_get_asset(sulfur_scene *scene);
 
 /* Authored defaults are shared by all instances. Definition edits below affect
@@ -271,6 +336,8 @@ sulfur_status sulfur_scene_instance_get_world_f64(const sulfur_scene_instance *i
 sulfur_status sulfur_scene_instance_get_render_transform(const sulfur_scene_instance *instance, uint32_t node,
     sulfur_vec3d origin, sulfur_mat4f *geometry);
 uint64_t sulfur_scene_instance_revision(const sulfur_scene_instance *instance);
+uint64_t sulfur_scene_instance_material_revision(const sulfur_scene_instance *instance);
+uint64_t sulfur_scene_instance_lighting_revision(const sulfur_scene_instance *instance);
 uint32_t sulfur_scene_instance_updated_nodes(const sulfur_scene_instance *instance);
 typedef struct sulfur_scene_stats {
     uint32_t definitions, occurrences, mesh_resources;

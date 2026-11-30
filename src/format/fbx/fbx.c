@@ -199,14 +199,41 @@ static void fbx_cameras_lights(fbx_import *import, sulfur_scene_asset *scene)
             .color = fbx_vec3(source->color), .direction = fbx_vec3(source->local_direction),
             .intensity = (float)source->intensity, .inner_cone = radians * .5f * (float)source->inner_angle,
             .outer_cone = radians * .5f * (float)source->outer_angle, .decay = (unsigned)source->decay,
-            .range = (float)(unit_scale * range), .enabled = source->cast_light};
+            .range = (float)(unit_scale * range), .enabled = source->cast_light,
+            .attenuation_unit_meters = source_units > 0. ? source_units : 0.,
+            .minimum_distance = (float)(unit_scale * ufbx_find_real(&source->props, "DecayStart", 0.)),
+            .shadow = {.requested = source->cast_shadows, .intensity = 1.f}};
+        switch (source->decay) {
+        case UFBX_LIGHT_DECAY_NONE: value.profile.attenuation = SULFUR_LIGHT_CONSTANT; break;
+        case UFBX_LIGHT_DECAY_LINEAR: value.profile.attenuation = SULFUR_LIGHT_INVERSE_LINEAR; break;
+        case UFBX_LIGHT_DECAY_QUADRATIC: value.profile.attenuation = SULFUR_LIGHT_INVERSE_SQUARE; break;
+        case UFBX_LIGHT_DECAY_CUBIC: value.profile.attenuation = SULFUR_LIGHT_INVERSE_CUBIC; break;
+        default:
+            value.type = SULFUR_SCENE_LIGHT_UNSUPPORTED;
+            fbx_warn(import, SULFUR_FBX_DIAGNOSTIC_UNSUPPORTED, "unrecognized FBX light decay");
+            break;
+        }
+        if (source->type == UFBX_LIGHT_AREA) {
+            value.area_shape = source->area_shape == UFBX_LIGHT_AREA_SHAPE_SPHERE ?
+                SULFUR_LIGHT_AREA_SPHERE : SULFUR_LIGHT_AREA_RECTANGLE;
+        }
         if (!fbx_finite3(value.color) || !fbx_finite3(value.direction) || !isfinite(value.intensity) ||
             !isfinite(value.inner_cone) || !isfinite(value.outer_cone) || !isfinite(value.range) || value.range < 0.f) {
             fbx_fail(import, SULFUR_STATUS_INVALID_ARGUMENT, SULFUR_FBX_DIAGNOSTIC_GEOMETRY, "nonfinite light properties");
             return;
         }
         if (value.type == SULFUR_SCENE_LIGHT_UNSUPPORTED) {
-            fbx_warn(import, SULFUR_FBX_DIAGNOSTIC_UNSUPPORTED, "imported light type needs application-specific handling");
+            fbx_warn(import, SULFUR_FBX_DIAGNOSTIC_UNSUPPORTED, source->type == UFBX_LIGHT_AREA ?
+                "FBX area shape retained but ufbx does not supply reliable emitter dimensions" :
+                "imported light type needs application-specific handling");
+        } else if (sulfur_scene_light_validate(&value) != SULFUR_STATUS_SUCCESS) {
+            fbx_fail(import, SULFUR_STATUS_INVALID_ARGUMENT, SULFUR_FBX_DIAGNOSTIC_GEOMETRY, "invalid common light properties");
+            return;
+        }
+        if ((source->type == UFBX_LIGHT_POINT || source->type == UFBX_LIGHT_SPOT) &&
+            (ufbx_find_real(&source->props, "EnableNearAttenuation", 0.) != 0. ||
+            (range > 0. && ufbx_find_real(&source->props, "FarAttenuationStart", range) != range))) {
+            fbx_warn(import, SULFUR_FBX_DIAGNOSTIC_UNSUPPORTED, "FBX attenuation ramps are reported as a hard far cutoff");
         }
         light_data[i] = value;
     }
@@ -260,11 +287,15 @@ static sulfur_status fbx_convert(fbx_import *import)
     if (mesh_count != 0U && config->load_materials) {
         fbx_convert_materials(import, &materials, &images);
     }
+    scene->materials = materials;
+    scene->material_count = materials != NULL ? (uint32_t)source->materials.count : 0U;
+    scene->material_images = images;
+    scene->material_image_count = images != NULL ? import->asset->image_count : 0U;
     for (size_t i = 0U; i < mesh_count && import->status == SULFUR_STATUS_SUCCESS; ++i) {
         meshes[i].geometry.materials = materials;
-        meshes[i].geometry.material_count = materials != NULL ? (uint32_t)source->materials.count : 0U;
+        meshes[i].geometry.material_count = scene->material_count;
         meshes[i].geometry.images = images;
-        meshes[i].geometry.image_count = images != NULL ? import->asset->image_count : 0U;
+        meshes[i].geometry.image_count = scene->material_image_count;
         const double start = config->profile != NULL ? fbx_time() : 0.;
         const sulfur_status mesh_status = fbx_convert_mesh(import, source->meshes.data[i], &meshes[i]);
         if (config->profile != NULL) config->profile->geometry_seconds += fbx_time() - start;

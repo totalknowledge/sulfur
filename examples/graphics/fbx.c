@@ -30,7 +30,9 @@ typedef struct viewer {
     uint32_t clip, selected;
     float yaw, pitch, zoom, extent, morph;
     sulfur_vec3f center;
-    bool rest, bones, camera, use_morph, reset_clip;
+    bool rest, bones, camera, use_morph, reset_clip, animated;
+    sulfur_graphics_scene_light_cache light_cache;
+    sulfur_graphics_light illumination[64];
 } viewer;
 
 static sulfur_event_flow on_key(const void *payload, void *context)
@@ -123,10 +125,14 @@ static const sulfur_animation_clip *sample_pose(viewer *view, double delta, sulf
     const uint32_t local_count = view->scene->clip_count;
     const uint32_t clip_count = local_count + (view->motion != NULL ? view->motion->clip_count : 0U);
     if (clip_count == 0U || view->rest) {
-        sulfur_scene_instance_reset(view->pose);
+        if (view->animated) {
+            sulfur_scene_instance_reset(view->pose);
+            view->animated = false;
+        }
         *status = sulfur_scene_instance_update(view->pose);
         return NULL;
     }
+    view->animated = true;
     view->clip %= clip_count;
     const bool external = view->clip >= local_count;
     const sulfur_animation_clip *clip = external ? &view->motion->clips[view->clip - local_count] : &view->scene->clips[view->clip];
@@ -169,30 +175,6 @@ static sulfur_status camera_matrices(const viewer *view, float aspect, sulfur_ma
     return sulfur_transform_perspective_f32(.72f, aspect, .02f * view->extent, 100.f * view->extent, projection);
 }
 
-static size_t lights(const viewer *view, sulfur_graphics_light *out, size_t capacity)
-{
-    size_t count = 1U;
-    out[0] = (sulfur_graphics_light){.type = SULFUR_GRAPHICS_LIGHT_AMBIENT, .enabled = true, .color = {1,1,1}, .intensity = 1.f};
-    for (uint32_t i = 0U; i < view->scene->node_count && count < capacity; ++i) {
-        const uint32_t id = view->scene->nodes[i].light;
-        if (id >= view->scene->light_count) continue;
-        const sulfur_scene_light *s = &view->scene->lights[id];
-        if (!s->enabled || s->type == SULFUR_SCENE_LIGHT_UNSUPPORTED) continue;
-        sulfur_mat4f world;
-        sulfur_scene_instance_get_node(view->pose, i, NULL, &world, NULL);
-        out[count++] = (sulfur_graphics_light){.type = s->type == SULFUR_SCENE_LIGHT_POINT ? SULFUR_GRAPHICS_LIGHT_POINT :
-            s->type == SULFUR_SCENE_LIGHT_SPOT ? SULFUR_GRAPHICS_LIGHT_SPOT : SULFUR_GRAPHICS_LIGHT_DIRECTIONAL,
-            .position = {world.m[3],world.m[7],world.m[11]}, .direction = sulfur_transform_direction_f32(world, s->direction),
-            .color = s->color, .intensity = s->intensity, .enabled = true, .inner_cone = s->inner_cone,
-            .outer_cone = s->outer_cone, .range = s->range > 0.f ? s->range : 20.f * view->extent};
-    }
-    if (count == 1U && capacity > 1U) {
-        out[count++] = (sulfur_graphics_light){.type = SULFUR_GRAPHICS_LIGHT_DIRECTIONAL, .enabled = true,
-            .color = {.92f,.95f,1.f}, .direction = {-.4f,-.6f,-1.f}, .intensity = .85f};
-    }
-    return count;
-}
-
 static sulfur_status draw_bones(sulfur_graphics_target *target, const viewer *view,
     sulfur_mat4f projection, float width, float height)
 {
@@ -220,8 +202,20 @@ static sulfur_status draw(sulfur_graphics_target *target, viewer *view, float wi
     sulfur_status status = SULFUR_STATUS_SUCCESS;
     const sulfur_animation_clip *clip = sample_pose(view, elapsed, &status);
     if (status != SULFUR_STATUS_SUCCESS) return status;
-    sulfur_graphics_light illumination[8];
-    sulfur_graphics_mesh_draw params = {.lights = illumination, .light_count = lights(view, illumination, 8U),
+    sulfur_graphics_light *illumination = view->illumination;
+    illumination[0] = (sulfur_graphics_light){.type = SULFUR_LIGHT_AMBIENT, .enabled = true,
+        .color = {1,1,1}, .intensity = 1.f};
+    view->light_cache.lights = illumination + 1U;
+    view->light_cache.capacity = 63U;
+    status = sulfur_graphics_scene_lights_update(view->pose, UINT32_MAX, (sulfur_vec3d){0}, &view->light_cache);
+    size_t count = view->light_cache.count;
+    if (status != SULFUR_STATUS_SUCCESS && !(status == SULFUR_STATUS_INVALID_RANGE && count > 63U)) return status;
+    if (count > 63U) count = 63U;
+    if (count == 0U) {
+        illumination[++count] = (sulfur_graphics_light){.type = SULFUR_LIGHT_DIRECTIONAL, .enabled = true,
+            .color = {.92f,.95f,1.f}, .direction = {-.4f,-.6f,-1.f}, .intensity = .85f};
+    }
+    sulfur_graphics_mesh_draw params = {.lights = illumination, .light_count = count + 1U,
         .depth = {.test = true, .write = true, .cull = SULFUR_GRAPHICS_CULL_BACK}};
     status = camera_matrices(view, width / height, &params.view, &params.projection);
     if (status == SULFUR_STATUS_SUCCESS) status = sulfur_graphics_clear(target, (sulfur_graphics_color){.035f,.048f,.077f,1.f});

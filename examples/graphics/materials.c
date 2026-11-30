@@ -1,6 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 
-#include <sulfur/graphics.h>
+#include <sulfur/format/obj.h>
+#include <sulfur/graphics_mesh.h>
 #include <sulfur/math.h>
 #include <sulfur/input.h>
 #include <sulfur/window.h>
@@ -19,7 +20,24 @@ typedef enum lighting_demo {
     LIGHTING_DEMO_MATERIALS,
     LIGHTING_DEMO_AREA,
     LIGHTING_DEMO_ENVIRONMENT,
+    LIGHTING_DEMO_SCENE,
 } lighting_demo;
+
+enum { COMMON_CARDS = 12 };
+
+struct common_gallery {
+    sulfur_scene *scene;
+    sulfur_scene_instance *instance;
+    sulfur_primitive_mesh *sphere;
+    sulfur_obj *imported;
+    sulfur_graphics_mesh *meshes[3], *variants[10];
+    sulfur_graphics_environment *environment;
+    sulfur_mesh_material material, pair_material;
+    sulfur_mesh_section sections[2];
+    sulfur_vec3f positions[9], normals[9];
+    uint32_t indices[9];
+    uint32_t material_id, light_id, cards[COMMON_CARDS], lights[COMMON_CARDS];
+};
 
 typedef struct gallery {
     sulfur_graphics_geometry *sphere;
@@ -59,7 +77,57 @@ typedef struct spotlight_controls {
     float light_intensity;
     float diffuse_strength;
     float specular_strength;
+    float hue, shine, opacity, emission;
+    unsigned attenuation, falloff;
+    bool independent, disabled, dirty;
 } spotlight_controls;
+
+static spotlight_controls common_controls(uint64_t window_id)
+{
+    return (spotlight_controls){.window_id=window_id,.mode=LIGHTING_DEMO_SCENE,.selection=1U,
+        .attenuation=SULFUR_LIGHT_INVERSE_SQUARE,.inner=.22f,.outer=.62f,.light_intensity=2.2f,
+        .diffuse_strength=.45f,.specular_strength=.65f,.opacity=1.f,.shine=.4f,.dimension=1.f,
+        .independent=true,.background=true,.dirty=true};
+}
+
+static void common_key(spotlight_controls *controls, unsigned key)
+{
+    switch (key) {
+    case KEY_E: controls->selection = (controls->selection+1U)%8U; break;
+    case KEY_X: controls->attenuation = (controls->attenuation+1U)%6U; break;
+    case KEY_V: controls->falloff = (controls->falloff+1U)%3U; break;
+    case KEY_G: controls->disabled = !controls->disabled; break;
+    case KEY_B: controls->background = !controls->background; break;
+    case KEY_Y: controls->independent = !controls->independent; break;
+    case KEY_U: controls->light_x = fminf(2.f,controls->light_x+.18f); break;
+    case KEY_J: controls->light_x = fmaxf(-2.f,controls->light_x-.18f); break;
+    case KEY_C: controls->hue += .32f; break;
+    case KEY_H: controls->shine = controls->shine > .89f ? .06f : controls->shine+.1f; break;
+    case KEY_L: controls->emission = controls->emission >= 1.9f ? 0.f : controls->emission+.2f; break;
+    case KEY_O: controls->opacity = controls->opacity <= .32f ? 1.f : controls->opacity-.12f; break;
+    case KEY_1: controls->diffuse_strength = fmaxf(0.f,controls->diffuse_strength-.1f); break;
+    case KEY_2: controls->diffuse_strength = fminf(1.f,controls->diffuse_strength+.1f); break;
+    case KEY_3: controls->specular_strength = fmaxf(0.f,controls->specular_strength-.1f); break;
+    case KEY_4: controls->specular_strength = fminf(1.f,controls->specular_strength+.1f); break;
+    case KEY_R: controls->roughness_bias = fminf(.72f,controls->roughness_bias+.07f); break;
+    case KEY_F: controls->roughness_bias = fmaxf(-.24f,controls->roughness_bias-.07f); break;
+    case KEY_M: controls->metallic_bias = fminf(.66f,controls->metallic_bias+.07f); break;
+    case KEY_N: controls->metallic_bias = fmaxf(-.34f,controls->metallic_bias-.07f); break;
+    case KEY_Q: controls->angle += .1f; break;
+    case KEY_Z: controls->angle -= .1f; break;
+    case KEY_I: controls->dimension = fminf(4.f,controls->dimension+.1f); break;
+    case KEY_K: controls->dimension = fmaxf(.1f,controls->dimension-.1f); break;
+    case KEY_PAGEUP: controls->light_intensity = fminf(8.f,controls->light_intensity+.15f); break;
+    case KEY_PAGEDOWN: controls->light_intensity = fmaxf(0.f,controls->light_intensity-.15f); break;
+    case KEY_UP: controls->inner = fminf(controls->outer,controls->inner+.035f); break;
+    case KEY_DOWN: controls->inner = fmaxf(0.f,controls->inner-.035f); break;
+    case KEY_LEFT: controls->outer = fmaxf(controls->inner,controls->outer-.035f); break;
+    case KEY_RIGHT: controls->outer = fminf(1.3f,controls->outer+.035f); break;
+    case KEY_BACKSPACE: *controls = common_controls(controls->window_id); break;
+    default: return;
+    }
+    controls->dirty = true;
+}
 
 static sulfur_event_flow spotlight_key(const void *payload, void *user)
 {
@@ -67,6 +135,10 @@ static sulfur_event_flow spotlight_key(const void *payload, void *user)
     spotlight_controls *controls = user;
     if (event->window_id != controls->window_id ||
         (event->kind != SULFUR_INPUT_KEY_PRESSED && event->kind != SULFUR_INPUT_KEY_REPEATED)) {
+        return SULFUR_EVENT_CONTINUE;
+    }
+    if (controls->mode == LIGHTING_DEMO_SCENE) {
+        common_key(controls,event->control_index);
         return SULFUR_EVENT_CONTINUE;
     }
     if (controls->mode != LIGHTING_DEMO_MATERIALS) {
@@ -799,9 +871,261 @@ static sulfur_status draw_environment_demo(sulfur_graphics_target *target, const
     return status;
 }
 
+static sulfur_status common_mtl(const char *path, size_t max_bytes, void *user, sulfur_obj_resource *resource)
+{
+    (void)user;
+    static const char mtl[] = "newmtl Copper\nKa 0.16 0.09 0.04\nKd 0.81 0.49 0.30\nKs 0.8 0.6 0.35\nNs 38.4\nillum 2\n";
+    if (strcmp(path, "pair.mtl") != 0 || sizeof(mtl) - 1U > max_bytes) return SULFUR_STATUS_INVALID_ARGUMENT;
+    *resource = (sulfur_obj_resource){.data = mtl, .size = sizeof(mtl) - 1U};
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static sulfur_status common_pair(sulfur_graphics_context *graphics, struct common_gallery *demo)
+{
+    static const char obj[] = "mtllib pair.mtl\n"
+        "v 0 1 0\nv -0.95 -0.55 0\nv 0.95 -0.55 0\nv 0 -0.04 0.65\n"
+        "usemtl Copper\nf 1 2 4\nf 2 3 4\nf 3 1 4\n";
+    sulfur_obj_config config;
+    sulfur_obj_config_default(&config);
+    config.resolve = common_mtl;
+    sulfur_status status = sulfur_obj_load_string(obj, "pair.obj", &config, NULL, &demo->imported);
+    if (status != SULFUR_STATUS_SUCCESS) return status;
+
+    const sulfur_vec3f corners[] = {{0,1,0}, {-.95f,-.55f,0}, {.95f,-.55f,0}, {0,-.04f,.65f}};
+    for (uint32_t i = 0U; i < 3U; ++i) {
+        const sulfur_vec3f a = corners[i], b = corners[(i+1U)%3U], c = corners[3];
+        sulfur_vec3f normal;
+        status = sulfur_vec3f_normalize(sulfur_vec3f_cross(sulfur_vec3f_sub(b,a),sulfur_vec3f_sub(c,a)), &normal);
+        if (status != SULFUR_STATUS_SUCCESS) return status;
+        demo->positions[3U*i] = a;
+        demo->positions[3U*i+1U] = b;
+        demo->positions[3U*i+2U] = c;
+        for (uint32_t j = 3U*i; j < 3U*i+3U; ++j) {
+            demo->normals[j] = normal;
+            demo->indices[j] = j;
+        }
+    }
+    demo->pair_material = sulfur_mesh_material_default(SULFUR_SHADING_TRADITIONAL);
+    demo->pair_material.diffuse = (sulfur_vec3f){.81f,.49f,.30f};
+    demo->pair_material.ambient = (sulfur_vec3f){.16f,.09f,.04f};
+    demo->pair_material.specular = (sulfur_vec3f){.8f,.6f,.35f};
+    demo->pair_material.shininess = 38.4f;
+    demo->sections[1] = (sulfur_mesh_section){.topology=SULFUR_MESH_TRIANGLES, .index_count=9U, .material=0U};
+    const sulfur_mesh_asset native = {.positions=demo->positions, .normals=demo->normals, .indices=demo->indices,
+        .vertex_count=9U, .index_count=9U, .sections=&demo->sections[1], .section_count=1U,
+        .materials=&demo->pair_material, .material_count=1U};
+    const sulfur_mesh_asset *imported = sulfur_obj_get_mesh(demo->imported);
+    status = sulfur_graphics_mesh_create(graphics, &native, &demo->meshes[1]);
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_graphics_mesh_create(graphics, imported, &demo->meshes[2]);
+    uint32_t resource;
+    if (status == SULFUR_STATUS_SUCCESS) {
+        const sulfur_scene_mesh mesh = {.geometry = native};
+        status = sulfur_scene_add_mesh(demo->scene, &mesh, &resource);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        const sulfur_scene_mesh mesh = {.geometry = *imported};
+        status = sulfur_scene_add_mesh(demo->scene, &mesh, &resource);
+    }
+    return status;
+}
+
+static sulfur_status prepare_common(sulfur_graphics_context *graphics, struct common_gallery *demo)
+{
+    sulfur_status status = sulfur_scene_create(NULL, &demo->scene);
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_primitive_sphere(.97f,40U,20U,NULL,&demo->sphere);
+    sulfur_scene_mesh ball = {.shared_materials = &demo->material_id};
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_mesh_asset_from_primitive(demo->sphere,&demo->sections[0],1U,&ball.geometry);
+    }
+    demo->material = sulfur_mesh_material_default(SULFUR_SHADING_PBR);
+    demo->material.diffuse = (sulfur_vec3f){.45f,.75f,.93f};
+    demo->material.pbr.roughness = .28f;
+    demo->material.pbr.metallic = .34f;
+    demo->sections[0].material = 0U;
+    ball.geometry.materials = &demo->material;
+    ball.geometry.material_count = 1U;
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_scene_add_material(demo->scene,&demo->material,NULL,0U,&demo->material_id);
+    }
+    uint32_t resource;
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_scene_add_mesh(demo->scene,&ball,&resource);
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_graphics_mesh_create(graphics,&ball.geometry,&demo->meshes[0]);
+    if (status == SULFUR_STATUS_SUCCESS) status = common_pair(graphics,demo);
+
+    sulfur_scene_light light = sulfur_scene_light_default(SULFUR_LIGHT_DIRECTIONAL);
+    light.scope = SULFUR_SCENE_LIGHT_PARENT_SUBTREE;
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_scene_add_light(demo->scene,&light,&demo->light_id);
+    sulfur_scene_node node = sulfur_scene_node_default();
+    node.light = demo->light_id;
+    uint32_t definition;
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_scene_add_definition(demo->scene,&node,&definition);
+    for (uint32_t i = 0U; i < COMMON_CARDS && status == SULFUR_STATUS_SUCCESS; ++i) {
+        node = sulfur_scene_node_default();
+        node.mesh = i < 10U ? 0U : i - 9U;
+        status = sulfur_scene_add_node(demo->scene,&node,&demo->cards[i]);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_scene_instantiate(demo->scene,definition,demo->cards[i],&demo->lights[i]);
+        }
+    }
+    static const sulfur_environment_source sky = {.type=SULFUR_ENVIRONMENT_PROCEDURAL, .color={.2f,.58f,1.f},
+        .ground={.17f,.055f,.022f}, .sun_color={3.5f,2.f,.65f}, .sun_direction={-.3f,.7f,.5f}, .sun_exponent=150.f};
+    sulfur_scene_environment environment = sulfur_scene_environment_default(&sky);
+    environment.quality = (sulfur_environment_quality){.face_size=32U,.diffuse_size=8U,.diffuse_samples=64U,.specular_samples=64U};
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_scene_set_environment(demo->scene,&environment);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_scene_instance_create(sulfur_scene_get_asset(demo->scene),&demo->instance);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_graphics_scene_environment_create(graphics,demo->instance,&demo->environment);
+    return status;
+}
+
+static sulfur_status apply_common(struct common_gallery *demo, const spotlight_controls *controls)
+{
+    const sulfur_light_type types[] = {SULFUR_LIGHT_AMBIENT,SULFUR_LIGHT_DIRECTIONAL,SULFUR_LIGHT_POINT,SULFUR_LIGHT_SPOT,
+        SULFUR_LIGHT_AREA,SULFUR_LIGHT_AREA,SULFUR_LIGHT_AREA,SULFUR_LIGHT_DIRECTIONAL};
+    sulfur_mesh_material edited = demo->material;
+    const float hue = controls->hue;
+    edited.diffuse = (sulfur_vec3f){.52f+.32f*sinf(hue),.65f+.23f*cosf(hue),.74f-.22f*sinf(hue)};
+    edited.ambient = (sulfur_vec3f){.55f,.55f,.55f};
+    edited.ambient_intensity = controls->diffuse_strength;
+    edited.ambient_intensity_explicit = true;
+    edited.specular = (sulfur_vec3f){controls->specular_strength,.85f*controls->specular_strength,.65f*controls->specular_strength};
+    edited.normalized_shininess_explicit = true;
+    edited.normalized_shininess = controls->shine;
+    edited.pbr.roughness = fminf(1.f,fmaxf(.045f,.28f+controls->roughness_bias));
+    edited.pbr.metallic = fminf(1.f,fmaxf(0.f,.34f+controls->metallic_bias));
+    edited.emissive = (sulfur_vec3f){.6f,.18f,.08f};
+    edited.pbr.emissive_intensity = controls->emission;
+    edited.opacity = controls->opacity;
+    edited.coverage = edited.opacity < 1.f ? SULFUR_COVERAGE_BLENDED : SULFUR_COVERAGE_OPAQUE;
+    sulfur_status status = sulfur_scene_instance_set_shared_material(demo->instance,demo->material_id,&edited);
+    for (uint32_t i = 0U; i < 10U && status == SULFUR_STATUS_SUCCESS; ++i) {
+        sulfur_mesh_material material = edited;
+        if (i < 3U) {
+            const sulfur_shading_model models[] = {SULFUR_SHADING_UNLIT,SULFUR_SHADING_LAMBERT,SULFUR_SHADING_TRADITIONAL};
+            material.shading = models[i];
+            material.emissive = (sulfur_vec3f){0};
+            status = sulfur_scene_instance_set_occurrence_material(demo->instance,demo->cards[i],0U,&material);
+        } else if (i == 9U) {
+            if (controls->independent) material.diffuse = (sulfur_vec3f){.92f,.38f,.25f};
+            status = sulfur_scene_instance_set_occurrence_material(demo->instance,demo->cards[i],0U,
+                controls->independent ? &material : NULL);
+        }
+        if (status != SULFUR_STATUS_SUCCESS) break;
+        if (demo->variants[i] == NULL) {
+            status = sulfur_graphics_mesh_create_occurrence_variant(demo->meshes[0],demo->instance,demo->cards[i],&demo->variants[i]);
+        } else {
+            status = sulfur_graphics_mesh_update_occurrence_variant(demo->variants[i],demo->instance,demo->cards[i]);
+        }
+    }
+
+    sulfur_scene_light light = sulfur_scene_light_default(types[controls->selection]);
+    light.area_shape = controls->selection >= 4U && controls->selection <= 6U ?
+        (sulfur_light_area_shape)(controls->selection - 4U) : SULFUR_LIGHT_AREA_RECTANGLE;
+    light.scope = SULFUR_SCENE_LIGHT_PARENT_SUBTREE;
+    light.color = (sulfur_vec3f){1.f,.86f,.71f};
+    light.intensity = controls->light_intensity;
+    light.enabled = !controls->disabled && controls->selection != 7U;
+    light.position = (sulfur_vec3d){-.45,.45,2.2};
+    light.direction = (sulfur_vec3f){.22f,-.22f,-1.f};
+    light.width = controls->dimension;
+    light.height = .62f*controls->dimension;
+    light.radius = .52f*controls->dimension;
+    light.inner_cone = controls->inner;
+    light.outer_cone = controls->outer;
+    light.profile.attenuation = (sulfur_light_attenuation)controls->attenuation;
+    light.profile.coefficients = (sulfur_vec3f){1.f,.65f,.32f};
+    light.profile.falloff = (sulfur_spot_falloff)controls->falloff;
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_scene_instance_set_light(demo->instance,demo->light_id,&light);
+    for (uint32_t i = 4U; i < 8U && status == SULFUR_STATUS_SUCCESS; ++i) {
+        sulfur_scene_light test = light;
+        test.type = i == 7U ? SULFUR_LIGHT_SPOT : SULFUR_LIGHT_POINT;
+        test.enabled = !controls->disabled;
+        test.position.z = i == 7U ? 2.3 : 1.6 + .97*(i-4U);
+        test.range = 5.5f;
+        status = sulfur_scene_instance_set_occurrence_light(demo->instance,demo->lights[i],&test);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        const sulfur_mat4d shifted = sulfur_transform_translation_f64((sulfur_vec3d){controls->light_x,0,0});
+        status = sulfur_scene_instance_set_local_f64(demo->instance,demo->lights[9],shifted);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        sulfur_scene_environment environment = *sulfur_scene_instance_get_environment(demo->instance);
+        environment.enabled = controls->selection == 7U;
+        environment.settings.diffuse_intensity = controls->diffuse_strength;
+        environment.settings.specular_intensity = controls->specular_strength;
+        environment.settings.background_visible = controls->background;
+        environment.settings.intensity = controls->light_intensity;
+        const float c = cosf(controls->angle), s = sinf(controls->angle);
+        environment.settings.orientation = (sulfur_mat3f){{c,0,-s,0,1,0,s,0,c}};
+        status = sulfur_scene_instance_set_environment(demo->instance,&environment);
+    }
+    return status == SULFUR_STATUS_SUCCESS ? sulfur_scene_instance_update(demo->instance) : status;
+}
+
+static sulfur_status draw_common(sulfur_graphics_target *target, const struct common_gallery *demo,
+    float width, float height, const spotlight_controls *controls)
+{
+    const sulfur_graphics_color white = {.88f,.92f,.98f,1};
+    const char *const lights[] = {"Ambient","Directional","Point","Spot","Rectangle","Disk","Sphere","Environment"};
+    const char *const distance[] = {"Inverse square","Constant","Inverse linear","Inverse cubic",
+        "1/max(1, 1 + .65d + .32d²)","Smooth inverse square"};
+    const char *const falloff[] = {"Smooth cosine","Linear angle","Squared cosine"};
+    const char *const labels[] = {"Unlit","Diffuse","Traditional","PBR","Near","Middle","Far","Spot cone",
+        "Shared material","Occurrence edit","Native geometry","Imported OBJ / MTL"};
+    const float w = (width-45.f)/4.f, h = (height-107.f)/3.f;
+    const sulfur_mat4f view = sulfur_transform_translation_f32((sulfur_vec3f){0,0,-4.3f});
+    sulfur_mat4f projection;
+    sulfur_status status = sulfur_transform_perspective_f32(.73f,w/(h-28.f),.1f,25.f,&projection);
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_graphics_clear(target,(sulfur_graphics_color){.055f,.075f,.11f,1});
+    sulfur_graphics_lighting environment = {0};
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_graphics_scene_environment_lighting(demo->instance,demo->environment,&environment);
+    if (status == SULFUR_STATUS_SUCCESS && environment.environment_map != NULL && controls->background) {
+        status = sulfur_graphics_draw_environment(target,environment.environment_map,environment.environment_settings,
+            view,projection,0.f,SULFUR_GRAPHICS_TONE_MAP_NONE);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_graphics_set_orthographic(target,0,width,0,height);
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_graphics_fill_rect(target,0,0,width,78,(sulfur_graphics_color){.055f,.075f,.11f,.95f});
+    char title[240];
+    snprintf(title,sizeof(title),"%s | %s | %s | Cone %.2f / %.2f rad | Intensity %.1f",
+        lights[controls->selection],distance[controls->attenuation],falloff[controls->falloff],
+        controls->inner,controls->outer,controls->light_intensity);
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_graphics_draw_text(target,title,14,23,21,width-28,white);
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_graphics_draw_text(target,
+        "E Light   X Distance   V Falloff   Arrows Cone   PgUp/PgDn Intensity   G Enable   I/K Emitter   Y Override   J/U Move light",
+        14,46,14,width-28,white);
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_graphics_draw_text(target,
+        "C Color   1/2 Ambient   3/4 Specular   H Shine   R/F Roughness   M/N Metallic   O Opacity   L Emission   Q/Z Rotate   B Sky   Backspace Reset",
+        14,65,13,width-28,white);
+    for (uint32_t i = 0U; i < COMMON_CARDS && status == SULFUR_STATUS_SUCCESS; ++i) {
+        const float x = 12.f+(w+7.f)*(i%4U), y = 85.f+(h+6.f)*(i/4U);
+        status = sulfur_graphics_fill_rounded_rect(target,x,y,w,h,8,(sulfur_graphics_color){.125f,.16f,.22f,.91f});
+        if (status == SULFUR_STATUS_SUCCESS) status = sulfur_graphics_draw_text(target,labels[i],x+10,y+19,15,w-20,white);
+        if (status == SULFUR_STATUS_SUCCESS) status = sulfur_graphics_set_clip(target,x,y+25,w,h-28);
+        if (status != SULFUR_STATUS_SUCCESS) break;
+        const sulfur_mat4f viewport = {{w/width,0,0,(2*x+w)/width-1,0,(h-28)/height,0,(2*y+h+22)/height-1,
+            0,0,1,0,0,0,0,1}};
+        sulfur_graphics_light resolved[2];
+        size_t count;
+        status = sulfur_graphics_scene_lights(demo->instance,demo->cards[i],(sulfur_vec3d){0},resolved,2U,&count,NULL);
+        if (status != SULFUR_STATUS_SUCCESS) break;
+        sulfur_graphics_lighting lighting = i < 4U || i >= 8U ? environment : (sulfur_graphics_lighting){0};
+        lighting.lights = resolved;
+        lighting.light_count = count;
+        const sulfur_graphics_mesh_draw draw = {.view=view,.projection=sulfur_transform_compose_f32(viewport,projection),
+            .lighting=&lighting,.depth={.test=true,.write=true}};
+        const sulfur_graphics_mesh *mesh = i < 10U ? demo->variants[i] : demo->meshes[i-9U];
+        if (mesh == NULL) mesh = demo->meshes[0];
+        status = sulfur_graphics_draw_scene_mesh(target,mesh,demo->instance,demo->cards[i],(sulfur_vec3d){0},&draw);
+        if (status == SULFUR_STATUS_SUCCESS) status = sulfur_graphics_set_clip(target,0,0,width,height);
+    }
+    return status;
+}
+
 static sulfur_status run(bool headless, bool pbr, size_t limit, lighting_demo mode, const char *panorama)
 {
     gallery demo = {0};
+    struct common_gallery common = {0};
     sulfur_window_context *windows = NULL;
     sulfur_window *window = NULL;
     sulfur_pane *pane = NULL;
@@ -815,6 +1139,7 @@ static sulfur_status run(bool headless, bool pbr, size_t limit, lighting_demo mo
         .mode = mode, .selection = 1U, .background = true, .dimension = 1.f, .light_intensity = 1.f,
         .diffuse_strength = 1.f, .specular_strength = 1.f,
     };
+    if (mode == LIGHTING_DEMO_SCENE) controls = common_controls(0U);
     if (panorama != NULL) controls.selection = 2U;
     sulfur_status status;
     if (headless) {
@@ -826,7 +1151,8 @@ static sulfur_status run(bool headless, bool pbr, size_t limit, lighting_demo mo
         status = sulfur_window_context_create(&windows);
         sulfur_window_config config;
         sulfur_window_config_default(&config);
-        config.title = mode == LIGHTING_DEMO_ENVIRONMENT ? "Sulfur Environmental Lighting" :
+        config.title = mode == LIGHTING_DEMO_SCENE ? "Sulfur Scene Appearance" :
+            mode == LIGHTING_DEMO_ENVIRONMENT ? "Sulfur Environmental Lighting" :
             mode == LIGHTING_DEMO_AREA ? "Sulfur Area Lighting" : "Sulfur Surface Materials";
         config.width = WIDTH;
         config.height = HEIGHT;
@@ -866,8 +1192,12 @@ static sulfur_status run(bool headless, bool pbr, size_t limit, lighting_demo mo
         }
     }
     if (status == SULFUR_STATUS_SUCCESS) {
-        status = prepare(graphics, &demo);
-        if (status == SULFUR_STATUS_SUCCESS) status = prepare_lighting_demo(graphics, &demo, mode, panorama);
+        if (mode == LIGHTING_DEMO_SCENE) {
+            status = prepare_common(graphics,&common);
+        } else {
+            status = prepare(graphics, &demo);
+            if (status == SULFUR_STATUS_SUCCESS) status = prepare_lighting_demo(graphics, &demo, mode, panorama);
+        }
     }
     const struct timespec delay = {.tv_nsec = 16666667L};
     struct timespec started;
@@ -924,6 +1254,17 @@ static sulfur_status run(bool headless, bool pbr, size_t limit, lighting_demo mo
                 break;
             }
         }
+        if (mode == LIGHTING_DEMO_SCENE) {
+            if (headless && frames != 0U) {
+                controls.selection = (unsigned)((frames+1U)%8U);
+                controls.dirty = true;
+            }
+            if (controls.dirty) {
+                status = apply_common(&common,&controls);
+                controls.dirty = false;
+                if (status != SULFUR_STATUS_SUCCESS) break;
+            }
+        }
         sulfur_graphics_target *target = NULL;
         if (!headless) {
             status = sulfur_window_frame_begin(window, &target);
@@ -934,7 +1275,9 @@ static sulfur_status run(bool headless, bool pbr, size_t limit, lighting_demo mo
         status = sulfur_pane_frame_begin(pane, &target);
         if (status == SULFUR_STATUS_SUCCESS) {
             const float width = (float)info.logical_width, height = (float)info.logical_height;
-            if (mode == LIGHTING_DEMO_ENVIRONMENT) {
+            if (mode == LIGHTING_DEMO_SCENE) {
+                status = draw_common(target,&common,width,height,&controls);
+            } else if (mode == LIGHTING_DEMO_ENVIRONMENT) {
                 if (headless && panorama == NULL) controls.selection = (unsigned)((frames + 1U) % 4U);
                 status = draw_environment_demo(target, &demo, width, height, &controls);
             } else if (mode == LIGHTING_DEMO_AREA) {
@@ -964,6 +1307,24 @@ static sulfur_status run(bool headless, bool pbr, size_t limit, lighting_demo mo
     } else {
         sulfur_window_destroy(window);
     }
+    for (size_t i = 0U; i < 10U; ++i) {
+        if (common.variants[i] == NULL) continue;
+        const sulfur_status released = sulfur_graphics_mesh_destroy(common.variants[i]);
+        if (status == SULFUR_STATUS_SUCCESS) status = released;
+    }
+    for (size_t i = 0U; i < 3U; ++i) {
+        if (common.meshes[i] == NULL) continue;
+        const sulfur_status released = sulfur_graphics_mesh_destroy(common.meshes[i]);
+        if (status == SULFUR_STATUS_SUCCESS) status = released;
+    }
+    if (common.environment != NULL) {
+        const sulfur_status released = sulfur_graphics_environment_destroy(common.environment);
+        if (status == SULFUR_STATUS_SUCCESS) status = released;
+    }
+    sulfur_scene_instance_destroy(common.instance);
+    sulfur_scene_destroy(common.scene);
+    sulfur_primitive_mesh_destroy(common.sphere);
+    sulfur_obj_destroy(common.imported);
     sulfur_graphics_target_destroy(demo.hdr);
     sulfur_graphics_target_destroy(demo.shadow_atlas);
     for (size_t i = 0U; i < 4U; ++i) {
@@ -1021,6 +1382,8 @@ int main(int argc, char **argv)
     for (int i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--headless") == 0) {
             headless = true;
+        } else if (strcmp(argv[i], "--scene") == 0) {
+            mode = LIGHTING_DEMO_SCENE;
         } else if (strcmp(argv[i], "--area") == 0) {
             mode = LIGHTING_DEMO_AREA;
         } else if (strcmp(argv[i], "--environment") == 0) {
@@ -1035,12 +1398,12 @@ int main(int argc, char **argv)
             errno = 0;
             unsigned long long count = strtoull(argv[++i], &end, 10);
             if (count == 0U || count > SIZE_MAX || errno != 0 || *end != '\0') {
-                fputs("Usage: materials [--headless] [--traditional | --area | --environment | --panorama FILE] [--frames N]\n", stderr);
+                fputs("Usage: materials [--headless] [--traditional | --scene | --area | --environment | --panorama FILE] [--frames N]\n", stderr);
                 return 2;
             }
             limit = (size_t)count;
         } else {
-            fputs("Usage: materials [--headless] [--traditional | --area | --environment | --panorama FILE] [--frames N]\n", stderr);
+            fputs("Usage: materials [--headless] [--traditional | --scene | --area | --environment | --panorama FILE] [--frames N]\n", stderr);
             return 2;
         }
     }

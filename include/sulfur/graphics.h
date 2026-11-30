@@ -1,6 +1,7 @@
 #ifndef SULFUR_GRAPHICS_H
 #define SULFUR_GRAPHICS_H
 
+#include <sulfur/appearance.h>
 #include <sulfur/device.h>
 #include <sulfur/format/image.h>
 #include <sulfur/math/geometry.h>
@@ -78,18 +79,16 @@ typedef struct sulfur_graphics_depth_state {
     bool clockwise_front;
 } sulfur_graphics_depth_state;
 
-typedef enum sulfur_graphics_shading_model {
-    SULFUR_GRAPHICS_SHADING_UNLIT,
-    SULFUR_GRAPHICS_SHADING_TRADITIONAL,
-    SULFUR_GRAPHICS_SHADING_LAMBERT,
-    SULFUR_GRAPHICS_SHADING_PBR,
-} sulfur_graphics_shading_model;
+typedef sulfur_shading_model sulfur_graphics_shading_model;
+#define SULFUR_GRAPHICS_SHADING_UNLIT SULFUR_SHADING_UNLIT
+#define SULFUR_GRAPHICS_SHADING_TRADITIONAL SULFUR_SHADING_TRADITIONAL
+#define SULFUR_GRAPHICS_SHADING_LAMBERT SULFUR_SHADING_LAMBERT
+#define SULFUR_GRAPHICS_SHADING_PBR SULFUR_SHADING_PBR
 
-typedef enum sulfur_graphics_coverage {
-    SULFUR_GRAPHICS_COVERAGE_OPAQUE,
-    SULFUR_GRAPHICS_COVERAGE_MASKED,
-    SULFUR_GRAPHICS_COVERAGE_BLENDED,
-} sulfur_graphics_coverage;
+typedef sulfur_coverage sulfur_graphics_coverage;
+#define SULFUR_GRAPHICS_COVERAGE_OPAQUE SULFUR_COVERAGE_OPAQUE
+#define SULFUR_GRAPHICS_COVERAGE_MASKED SULFUR_COVERAGE_MASKED
+#define SULFUR_GRAPHICS_COVERAGE_BLENDED SULFUR_COVERAGE_BLENDED
 
 typedef struct sulfur_graphics_material_map {
     sulfur_graphics_texture *texture;
@@ -109,13 +108,12 @@ typedef struct sulfur_graphics_map_sampling {
     bool nearest_v;
 } sulfur_graphics_map_sampling;
 
-typedef enum sulfur_graphics_opacity_channel {
-    SULFUR_GRAPHICS_OPACITY_LUMINANCE,
-    SULFUR_GRAPHICS_OPACITY_RED,
-    SULFUR_GRAPHICS_OPACITY_GREEN,
-    SULFUR_GRAPHICS_OPACITY_BLUE,
-    SULFUR_GRAPHICS_OPACITY_ALPHA,
-} sulfur_graphics_opacity_channel;
+typedef sulfur_texture_channel sulfur_graphics_opacity_channel;
+#define SULFUR_GRAPHICS_OPACITY_LUMINANCE SULFUR_TEXTURE_LUMINANCE
+#define SULFUR_GRAPHICS_OPACITY_RED SULFUR_TEXTURE_RED
+#define SULFUR_GRAPHICS_OPACITY_GREEN SULFUR_TEXTURE_GREEN
+#define SULFUR_GRAPHICS_OPACITY_BLUE SULFUR_TEXTURE_BLUE
+#define SULFUR_GRAPHICS_OPACITY_ALPHA SULFUR_TEXTURE_ALPHA
 
 typedef struct sulfur_graphics_traditional_material {
     sulfur_vec3f specular;
@@ -126,6 +124,7 @@ typedef struct sulfur_graphics_traditional_material {
     float specular_exponent;
     sulfur_vec3f ambient_color;
     bool use_ambient_color;
+    bool scale_ambient_color;
     sulfur_graphics_material_map ambient_map;
     sulfur_graphics_material_map normal_map;
     sulfur_graphics_map_sampling ambient_sampling;
@@ -160,6 +159,7 @@ typedef struct sulfur_graphics_material {
     sulfur_graphics_opacity_channel bump_channel;
     float bump_strength;
     sulfur_graphics_environment *reflection_environment;
+    sulfur_color_encoding color_encoding;
 } sulfur_graphics_material;
 
 typedef struct sulfur_graphics_directional_light {
@@ -170,31 +170,27 @@ typedef struct sulfur_graphics_directional_light {
     bool enabled;
 } sulfur_graphics_directional_light;
 
-typedef enum sulfur_graphics_light_type {
-    SULFUR_GRAPHICS_LIGHT_AMBIENT,
-    SULFUR_GRAPHICS_LIGHT_DIRECTIONAL,
-    SULFUR_GRAPHICS_LIGHT_POINT,
-    SULFUR_GRAPHICS_LIGHT_SPOT,
-    SULFUR_GRAPHICS_LIGHT_AREA,
-    SULFUR_GRAPHICS_LIGHT_ENVIRONMENT,
-} sulfur_graphics_light_type;
+typedef sulfur_light_type sulfur_graphics_light_type;
+#define SULFUR_GRAPHICS_LIGHT_AMBIENT SULFUR_LIGHT_AMBIENT
+#define SULFUR_GRAPHICS_LIGHT_DIRECTIONAL SULFUR_LIGHT_DIRECTIONAL
+#define SULFUR_GRAPHICS_LIGHT_POINT SULFUR_LIGHT_POINT
+#define SULFUR_GRAPHICS_LIGHT_SPOT SULFUR_LIGHT_SPOT
+#define SULFUR_GRAPHICS_LIGHT_AREA SULFUR_LIGHT_AREA
+#define SULFUR_GRAPHICS_LIGHT_ENVIRONMENT SULFUR_LIGHT_ENVIRONMENT
 
-typedef enum sulfur_graphics_shadow_filter {
-    SULFUR_GRAPHICS_SHADOW_HARD,
-    SULFUR_GRAPHICS_SHADOW_PCF,
-} sulfur_graphics_shadow_filter;
+typedef sulfur_light_area_shape sulfur_graphics_area_shape;
+#define SULFUR_GRAPHICS_AREA_RECTANGLE SULFUR_LIGHT_AREA_RECTANGLE
+#define SULFUR_GRAPHICS_AREA_DISK SULFUR_LIGHT_AREA_DISK
+#define SULFUR_GRAPHICS_AREA_SPHERE SULFUR_LIGHT_AREA_SPHERE
 
-typedef enum sulfur_graphics_area_shape {
-    SULFUR_GRAPHICS_AREA_RECTANGLE,
-    SULFUR_GRAPHICS_AREA_DISK,
-    SULFUR_GRAPHICS_AREA_SPHERE,
-} sulfur_graphics_area_shape;
+typedef sulfur_shadow_filter sulfur_graphics_shadow_filter;
+#define SULFUR_GRAPHICS_SHADOW_HARD SULFUR_SHADOW_HARD
+#define SULFUR_GRAPHICS_SHADOW_PCF SULFUR_SHADOW_PCF
 
-typedef enum sulfur_graphics_shadow_update {
-    SULFUR_GRAPHICS_SHADOW_EVERY_FRAME,
-    SULFUR_GRAPHICS_SHADOW_WHEN_INVALIDATED,
-    SULFUR_GRAPHICS_SHADOW_MANUAL,
-} sulfur_graphics_shadow_update;
+typedef sulfur_shadow_update sulfur_graphics_shadow_update;
+#define SULFUR_GRAPHICS_SHADOW_EVERY_FRAME SULFUR_SHADOW_EVERY_FRAME
+#define SULFUR_GRAPHICS_SHADOW_WHEN_INVALIDATED SULFUR_SHADOW_WHEN_INVALIDATED
+#define SULFUR_GRAPHICS_SHADOW_MANUAL SULFUR_SHADOW_MANUAL
 
 typedef struct sulfur_graphics_light {
     sulfur_graphics_light_type type;
@@ -226,6 +222,8 @@ typedef struct sulfur_graphics_light {
     float radius;
     uint32_t area_samples;
     bool area_double_sided;
+    sulfur_light_profile profile;
+    bool shadow_requested;
 } sulfur_graphics_light;
 
 typedef struct sulfur_graphics_lit_material {
@@ -296,18 +294,16 @@ typedef struct sulfur_graphics_shadow_caster {
     bool skip;
 } sulfur_graphics_shadow_caster;
 
-typedef enum sulfur_graphics_environment_source_type {
-    SULFUR_GRAPHICS_ENVIRONMENT_UNIFORM,
-    SULFUR_GRAPHICS_ENVIRONMENT_PROCEDURAL,
-    SULFUR_GRAPHICS_ENVIRONMENT_PANORAMA,
-    SULFUR_GRAPHICS_ENVIRONMENT_CUBEMAP,
-    SULFUR_GRAPHICS_ENVIRONMENT_SPHERE,
-} sulfur_graphics_environment_source_type;
+typedef sulfur_environment_source_type sulfur_graphics_environment_source_type;
+#define SULFUR_GRAPHICS_ENVIRONMENT_UNIFORM SULFUR_ENVIRONMENT_UNIFORM
+#define SULFUR_GRAPHICS_ENVIRONMENT_PROCEDURAL SULFUR_ENVIRONMENT_PROCEDURAL
+#define SULFUR_GRAPHICS_ENVIRONMENT_PANORAMA SULFUR_ENVIRONMENT_PANORAMA
+#define SULFUR_GRAPHICS_ENVIRONMENT_CUBEMAP SULFUR_ENVIRONMENT_CUBEMAP
+#define SULFUR_GRAPHICS_ENVIRONMENT_SPHERE SULFUR_ENVIRONMENT_SPHERE
 
-typedef enum sulfur_graphics_environment_encoding {
-    SULFUR_GRAPHICS_ENVIRONMENT_RGBA8_SRGB,
-    SULFUR_GRAPHICS_ENVIRONMENT_RGBA32F_LINEAR,
-} sulfur_graphics_environment_encoding;
+typedef sulfur_environment_encoding sulfur_graphics_environment_encoding;
+#define SULFUR_GRAPHICS_ENVIRONMENT_RGBA8_SRGB SULFUR_ENVIRONMENT_RGBA8_SRGB
+#define SULFUR_GRAPHICS_ENVIRONMENT_RGBA32F_LINEAR SULFUR_ENVIRONMENT_RGBA32F_LINEAR
 
 typedef struct sulfur_graphics_environment_source {
     sulfur_graphics_environment_source_type type;
@@ -326,33 +322,14 @@ typedef struct sulfur_graphics_environment_source {
     const sulfur_graphics_map_sampling *source_sampling;
 } sulfur_graphics_environment_source;
 
-typedef struct sulfur_graphics_environment_quality {
-    uint32_t face_size;
-    uint32_t diffuse_size;
-    uint32_t diffuse_samples;
-    uint32_t specular_samples;
-    uint64_t max_gpu_bytes;
-    uint64_t max_sample_evaluations;
-} sulfur_graphics_environment_quality;
+typedef sulfur_environment_quality sulfur_graphics_environment_quality;
 
-typedef enum sulfur_graphics_environment_background {
-    SULFUR_GRAPHICS_ENVIRONMENT_BACKGROUND_RADIANCE,
-    SULFUR_GRAPHICS_ENVIRONMENT_BACKGROUND_IRRADIANCE,
-    SULFUR_GRAPHICS_ENVIRONMENT_BACKGROUND_SPECULAR,
-} sulfur_graphics_environment_background;
+typedef sulfur_environment_background sulfur_graphics_environment_background;
+#define SULFUR_GRAPHICS_ENVIRONMENT_BACKGROUND_RADIANCE SULFUR_ENVIRONMENT_BACKGROUND_RADIANCE
+#define SULFUR_GRAPHICS_ENVIRONMENT_BACKGROUND_IRRADIANCE SULFUR_ENVIRONMENT_BACKGROUND_IRRADIANCE
+#define SULFUR_GRAPHICS_ENVIRONMENT_BACKGROUND_SPECULAR SULFUR_ENVIRONMENT_BACKGROUND_SPECULAR
 
-typedef struct sulfur_graphics_environment_settings {
-    sulfur_mat3f orientation;
-    sulfur_vec3f color;
-    float intensity;
-    float diffuse_intensity;
-    float specular_intensity;
-    float background_intensity;
-    bool background_visible;
-    bool include_ambient;
-    sulfur_graphics_environment_background background_map;
-    float background_roughness;
-} sulfur_graphics_environment_settings;
+typedef sulfur_environment_settings sulfur_graphics_environment_settings;
 
 typedef struct sulfur_graphics_environment_stats {
     uint64_t image_bytes;

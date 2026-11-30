@@ -59,9 +59,37 @@ sulfur_status sulfur_graphics_draw_mesh(sulfur_graphics_target *target,
 sulfur_status sulfur_graphics_draw_scene_mesh(sulfur_graphics_target *target,
     const sulfur_graphics_mesh *mesh, const sulfur_scene_instance *instance, uint32_t occurrence,
     sulfur_vec3d origin, const sulfur_graphics_mesh_draw *draw);
+/* Resolve evaluated Scene lights in the same coordinate space as mesh draws.
+ * A disabled result represents a hidden or inapplicable occurrence. */
+sulfur_status sulfur_graphics_scene_light_prepare(const sulfur_scene_instance *instance,
+    uint32_t occurrence, uint32_t recipient, sulfur_vec3d origin, sulfur_graphics_light *light);
+sulfur_status sulfur_graphics_scene_lights(const sulfur_scene_instance *instance, uint32_t recipient,
+    sulfur_vec3d origin, sulfur_graphics_light *lights, size_t capacity, size_t *count, size_t *unsupported);
+typedef struct sulfur_graphics_scene_light_cache {
+    sulfur_graphics_light *lights;
+    size_t capacity;
+    size_t count, unsupported;
+    const sulfur_scene_instance *instance;
+    sulfur_graphics_light *prepared;
+    size_t prepared_capacity;
+    sulfur_vec3d origin;
+    uint64_t revision;
+    uint32_t recipient;
+} sulfur_graphics_scene_light_cache;
+
+sulfur_status sulfur_graphics_scene_lights_update(const sulfur_scene_instance *instance, uint32_t recipient,
+    sulfur_vec3d origin, sulfur_graphics_scene_light_cache *cache);
+sulfur_status sulfur_graphics_scene_environment_create(sulfur_graphics_context *context,
+    const sulfur_scene_instance *instance, sulfur_graphics_environment **environment);
+sulfur_status sulfur_graphics_scene_environment_lighting(const sulfur_scene_instance *instance,
+    sulfur_graphics_environment *environment, sulfur_graphics_lighting *lighting);
 /* Returns an owned variant, or NULL if the original section bindings match. */
 sulfur_status sulfur_graphics_mesh_create_occurrence_variant(sulfur_graphics_mesh *mesh,
     const sulfur_scene_instance *instance, uint32_t occurrence, sulfur_graphics_mesh **variant);
+sulfur_status sulfur_graphics_mesh_update_occurrence_variant(sulfur_graphics_mesh *variant,
+    const sulfur_scene_instance *instance, uint32_t occurrence);
+sulfur_status sulfur_graphics_mesh_get_material(const sulfur_graphics_mesh *mesh, uint32_t section,
+    sulfur_graphics_lit_material *material);
 sulfur_status sulfur_graphics_mesh_deformer_create(sulfur_graphics_mesh *mesh,
     const sulfur_scene_mesh *source, uint32_t gpu_vertex_threshold, sulfur_graphics_mesh_deformer **deformer);
 sulfur_status sulfur_graphics_mesh_deformer_update(sulfur_graphics_mesh_deformer *deformer,

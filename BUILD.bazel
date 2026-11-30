@@ -162,10 +162,24 @@ alias(
 )
 
 cc_library(
+    name = "sulfur_appearance",
+    srcs = ["src/appearance.c"],
+    hdrs = ["include/sulfur/appearance.h"],
+    includes = ["include"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    deps = [":sulfur_math_core"],
+    linkstatic = True,
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
     name = "sulfur_mesh_types",
+    srcs = ["src/mesh.c"],
     hdrs = ["include/sulfur/mesh.h"],
     includes = ["include"],
-    deps = [":sulfur_math_native"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    deps = [":sulfur_appearance", ":sulfur_math_native"],
+    linkstatic = True,
     visibility = ["//visibility:public"],
 )
 
@@ -175,7 +189,7 @@ cc_library(
     hdrs = ["include/sulfur/scene.h"],
     includes = ["include"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
-    deps = [":sulfur_mesh_types", ":sulfur_math_native"],
+    deps = [":sulfur_appearance", ":sulfur_mesh_types", ":sulfur_math_native"],
     visibility = ["//visibility:public"],
 )
 
@@ -910,7 +924,7 @@ cc_library(
     ],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     includes = ["include", "src"],
-    deps = [":sulfur", ":sulfur_format_image", ":sulfur_format_mesh"],
+    deps = [":sulfur", ":sulfur_appearance", ":sulfur_format_image", ":sulfur_format_mesh"],
     linkstatic = True,
     visibility = ["//visibility:public"],
 )

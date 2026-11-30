@@ -1,0 +1,179 @@
+#ifndef SULFUR_APPEARANCE_H
+#define SULFUR_APPEARANCE_H
+
+#include <sulfur/math/matrix.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef enum sulfur_color_encoding {
+    SULFUR_COLOR_SRGB,
+    SULFUR_COLOR_LINEAR,
+} sulfur_color_encoding;
+
+typedef enum sulfur_texture_channel {
+    SULFUR_TEXTURE_LUMINANCE,
+    SULFUR_TEXTURE_RED,
+    SULFUR_TEXTURE_GREEN,
+    SULFUR_TEXTURE_BLUE,
+    SULFUR_TEXTURE_ALPHA,
+} sulfur_texture_channel;
+
+typedef enum sulfur_shading_model {
+    SULFUR_SHADING_UNLIT,
+    SULFUR_SHADING_TRADITIONAL,
+    SULFUR_SHADING_LAMBERT,
+    SULFUR_SHADING_PBR,
+} sulfur_shading_model;
+
+typedef enum sulfur_coverage {
+    SULFUR_COVERAGE_OPAQUE,
+    SULFUR_COVERAGE_MASKED,
+    SULFUR_COVERAGE_BLENDED,
+} sulfur_coverage;
+
+typedef struct sulfur_image sulfur_image;
+
+typedef enum sulfur_environment_source_type {
+    SULFUR_ENVIRONMENT_UNIFORM,
+    SULFUR_ENVIRONMENT_PROCEDURAL,
+    SULFUR_ENVIRONMENT_PANORAMA,
+    SULFUR_ENVIRONMENT_CUBEMAP,
+    SULFUR_ENVIRONMENT_SPHERE,
+    SULFUR_ENVIRONMENT_PREPARED,
+} sulfur_environment_source_type;
+
+typedef enum sulfur_environment_encoding {
+    SULFUR_ENVIRONMENT_RGBA8_SRGB,
+    SULFUR_ENVIRONMENT_RGBA32F_LINEAR,
+} sulfur_environment_encoding;
+
+typedef struct sulfur_environment_source {
+    sulfur_environment_source_type type;
+    sulfur_environment_encoding encoding;
+    const void *pixels;
+    size_t byte_count;
+    uint32_t width, height;
+    const sulfur_image *image;
+    sulfur_vec3f color, ground, sun_color, sun_direction;
+    float sun_exponent;
+} sulfur_environment_source;
+
+typedef struct sulfur_environment_quality {
+    uint32_t face_size;
+    uint32_t diffuse_size;
+    uint32_t diffuse_samples;
+    uint32_t specular_samples;
+    uint64_t max_gpu_bytes;
+    uint64_t max_sample_evaluations;
+} sulfur_environment_quality;
+
+typedef enum sulfur_environment_background {
+    SULFUR_ENVIRONMENT_BACKGROUND_RADIANCE,
+    SULFUR_ENVIRONMENT_BACKGROUND_IRRADIANCE,
+    SULFUR_ENVIRONMENT_BACKGROUND_SPECULAR,
+} sulfur_environment_background;
+
+typedef struct sulfur_environment_settings {
+    sulfur_mat3f orientation;
+    sulfur_vec3f color;
+    float intensity;
+    float diffuse_intensity;
+    float specular_intensity;
+    float background_intensity;
+    bool background_visible;
+    bool include_ambient;
+    sulfur_environment_background background_map;
+    float background_roughness;
+} sulfur_environment_settings;
+
+sulfur_environment_settings sulfur_environment_default_settings(void);
+sulfur_environment_quality sulfur_environment_resolve_quality(const sulfur_environment_quality *quality);
+sulfur_status sulfur_environment_validate_quality(sulfur_environment_quality quality);
+bool sulfur_environment_settings_valid(const sulfur_environment_settings *settings);
+sulfur_status sulfur_environment_source_validate(const sulfur_environment_source *source);
+
+typedef enum sulfur_light_type {
+    SULFUR_LIGHT_AMBIENT,
+    SULFUR_LIGHT_DIRECTIONAL,
+    SULFUR_LIGHT_POINT,
+    SULFUR_LIGHT_SPOT,
+    SULFUR_LIGHT_AREA,
+    SULFUR_LIGHT_ENVIRONMENT,
+    SULFUR_LIGHT_UNSUPPORTED,
+} sulfur_light_type;
+
+typedef enum sulfur_light_area_shape {
+    SULFUR_LIGHT_AREA_RECTANGLE,
+    SULFUR_LIGHT_AREA_DISK,
+    SULFUR_LIGHT_AREA_SPHERE,
+} sulfur_light_area_shape;
+
+typedef enum sulfur_light_attenuation {
+    SULFUR_LIGHT_INVERSE_SQUARE,
+    SULFUR_LIGHT_CONSTANT,
+    SULFUR_LIGHT_INVERSE_LINEAR,
+    SULFUR_LIGHT_INVERSE_CUBIC,
+    SULFUR_LIGHT_POLYNOMIAL,
+    SULFUR_LIGHT_SMOOTH_INVERSE_SQUARE,
+} sulfur_light_attenuation;
+
+typedef enum sulfur_spot_falloff {
+    SULFUR_SPOT_SMOOTH_COSINE,
+    SULFUR_SPOT_LINEAR_ANGLE,
+    SULFUR_SPOT_SQUARED_COSINE,
+} sulfur_spot_falloff;
+
+typedef enum sulfur_light_intensity_unit {
+    SULFUR_LIGHT_INTENSITY_LEGACY,
+    SULFUR_LIGHT_INTENSITY_RADIANCE,
+    SULFUR_LIGHT_INTENSITY_RADIANT,
+    SULFUR_LIGHT_INTENSITY_IRRADIANCE,
+    SULFUR_LIGHT_INTENSITY_CANDELA,
+    SULFUR_LIGHT_INTENSITY_LUX,
+    SULFUR_LIGHT_INTENSITY_WATT,
+    SULFUR_LIGHT_INTENSITY_LUMEN,
+} sulfur_light_intensity_unit;
+
+typedef struct sulfur_light_profile {
+    sulfur_light_attenuation attenuation;
+    sulfur_spot_falloff falloff;
+    sulfur_light_intensity_unit intensity_unit;
+    sulfur_color_encoding color_encoding;
+    sulfur_vec3f coefficients;
+    float ambient;
+    float distance_scale;
+} sulfur_light_profile;
+
+typedef enum sulfur_shadow_filter {
+    SULFUR_SHADOW_HARD,
+    SULFUR_SHADOW_PCF,
+} sulfur_shadow_filter;
+
+typedef enum sulfur_shadow_update {
+    SULFUR_SHADOW_EVERY_FRAME,
+    SULFUR_SHADOW_WHEN_INVALIDATED,
+    SULFUR_SHADOW_MANUAL,
+} sulfur_shadow_update;
+
+typedef struct sulfur_light_shadow {
+    bool requested;
+    uint32_t resolution, filter_radius;
+    float intensity, depth_bias, normal_bias, distance, near_plane, far_plane;
+    sulfur_shadow_filter filter;
+    sulfur_shadow_update update;
+} sulfur_light_shadow;
+
+/* Zeroed profile selects legacy inverse-square and smooth cosine falloff.
+ * Polynomial attenuation divides by max(1, constant + linear*d + quadratic*d²).
+ * Distance scale converts render-space distances into the attenuation units. */
+sulfur_status sulfur_light_profile_validate(sulfur_light_type type, const sulfur_light_profile *profile);
+sulfur_status sulfur_light_shadow_validate(const sulfur_light_shadow *shadow);
+bool sulfur_appearance_color_valid(sulfur_vec3f color);
+bool sulfur_light_color_valid(sulfur_vec3f color, sulfur_color_encoding encoding);
+
+#ifdef __cplusplus
+}
+#endif
+#endif

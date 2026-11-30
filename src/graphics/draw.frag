@@ -564,8 +564,11 @@ void main()
     if (flags.z != 2u) {
         alpha = 1.0;
     }
-    vec3 base_color = sulfur_srgb_to_linear(diffuse.rgb) * surface_color.rgb * sampled_diffuse.rgb;
-    vec3 color = sulfur_srgb_to_linear(emission.rgb) * map_color(emissive_map,1u,base,extra,flags);
+    bool linear_factors = (flags.w & (1u << 14u)) != 0u;
+    vec3 base_color = (linear_factors ? diffuse.rgb : sulfur_srgb_to_linear(diffuse.rgb)) *
+        surface_color.rgb * sampled_diffuse.rgb;
+    vec3 color = (linear_factors ? emission.rgb : sulfur_srgb_to_linear(emission.rgb)) *
+        map_color(emissive_map,1u,base,extra,flags);
 #ifdef SULFUR_MATERIAL_TRADITIONAL
 #ifdef SULFUR_LIGHTING
     vec4 pbr = material[base + 2u];
@@ -580,7 +583,8 @@ void main()
     vec4 specular = material[base + 2u];
     vec4 ambient = material[base + 3u];
     vec3 ambient_color = ambient.w != 0.0
-        ? sulfur_srgb_to_linear(ambient.rgb) * surface_color.rgb * sampled_diffuse.rgb
+        ? (linear_factors ? ambient.rgb : sulfur_srgb_to_linear(ambient.rgb)) *
+            surface_color.rgb * sampled_diffuse.rgb * (ambient.w == 2.0 ? emission.w : 1.0)
         : base_color * emission.w;
     ambient_color *= map_color(ambient_map,5u,base,extra,flags);
     const uint header_size = 15u;
@@ -595,7 +599,8 @@ void main()
         uint channel = extra != 0u ? uint(material[extra].z) : 1u;
         shine = max(0.0,map_scalar(material_scalar(value,channel),3u,extra));
     }
-    vec3 reflected = sulfur_srgb_to_linear(specular.rgb) * map_color(specular_map,2u,base,extra,flags);
+    vec3 reflected = (linear_factors ? specular.rgb : sulfur_srgb_to_linear(specular.rgb)) *
+        map_color(specular_map,2u,base,extra,flags);
 #endif
 #ifdef SULFUR_IBL
     vec3 diffuse_scale = environment_scale(env, material[env].w);
@@ -628,13 +633,14 @@ void main()
 #endif
     uint light_count = uint(material[base + 4u].x);
     for (uint i = 0u; i < light_count; ++i) {
-        uint light_base = base + header_size + 4u * i;
+        uint light_base = base + header_size + 6u * i;
         vec4 light = material[light_base];
         if (light.w == 0.0) {
             continue;
         }
         vec4 source = material[light_base + 1u];
-        vec3 light_color = sulfur_srgb_to_linear(light.rgb);
+        vec4 profile = material[light_base + 5u];
+        vec3 light_color = profile.z == 0.0 ? sulfur_srgb_to_linear(light.rgb) : light.rgb;
         uint kind = uint(source.w);
         if (kind == 0u) {
 #ifdef SULFUR_IBL
@@ -659,6 +665,7 @@ void main()
         vec3 direction = source.xyz;
         float distance_clamped = 1.0;
         float strength = light.w;
+        bool inverse_square = false;
         if (kind == 2u || kind == 3u) {
             vec4 limits = material[light_base + 2u];
             vec3 delta = source.xyz - world_position;
@@ -679,10 +686,39 @@ void main()
                     continue;
                 }
                 if (limits.z > limits.w) {
-                    strength *= smoothstep(limits.w, limits.z, angle_cos);
+                    if (profile.y == 1.0) {
+                        float outer = acos(limits.w);
+                        strength *= clamp((outer - acos(angle_cos)) / (outer - acos(limits.z)), 0.0, 1.0);
+                    } else if (profile.y == 2.0) {
+                        float ramp = clamp((angle_cos - limits.w) / (limits.z - limits.w), 0.0, 1.0);
+                        strength *= ramp * ramp;
+                    } else {
+                        strength *= smoothstep(limits.w, limits.z, angle_cos);
+                    }
                 }
             }
-            distance_clamped = max(max(distance_to_light, limits.y), 1e-6);
+            distance_clamped = max(max(distance_to_light, limits.y) * profile.x, 1e-6);
+            vec4 attenuation = material[light_base + 4u];
+            inverse_square = attenuation.w == 0.0 || attenuation.w == 5.0;
+            if (attenuation.w == 2.0) {
+                strength /= distance_clamped;
+            } else if (attenuation.w == 3.0) {
+                strength = ((strength / distance_clamped) / distance_clamped) / distance_clamped;
+            } else if (attenuation.w == 4.0) {
+                float d = max(distance_to_light, limits.y) * profile.x;
+                float denominator = attenuation.x;
+                if (attenuation.y > 0.0) denominator += attenuation.y * d;
+                if (attenuation.z > 0.0) denominator += (attenuation.z * d) * d;
+                strength /= max(1.0, denominator);
+            } else if (attenuation.w == 5.0 && limits.x > 0.0) {
+                float ratio = distance_to_light / limits.x;
+                float squared = ratio * ratio;
+                strength *= max(0.0, 1.0 - squared * squared);
+            }
+        }
+        if (profile.w > 0.0) {
+            float ambient_strength = inverse_square ? (strength / distance_clamped) / distance_clamped : strength;
+            color += ambient_color * light_color * (profile.w * ambient_strength);
         }
         float incidence = dot(normal, direction);
         if (incidence > 0.0) {
@@ -702,10 +738,12 @@ void main()
                 : 0.0;
             vec3 response = light_color * (base_color * incidence + reflected * highlight);
 #endif
-            if (distance_clamped < 1.0) {
-                response /= distance_clamped * distance_clamped;
-            } else {
-                strength = (strength / distance_clamped) / distance_clamped;
+            if (inverse_square) {
+                if (distance_clamped < 1.0) {
+                    response /= distance_clamped * distance_clamped;
+                } else {
+                    strength = (strength / distance_clamped) / distance_clamped;
+                }
             }
 #ifdef SULFUR_LIGHTING
             color += response * (strength * visibility);
