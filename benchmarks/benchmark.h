@@ -353,6 +353,11 @@ const bench_descriptor *bench_coordinate_dynamic_scene_descriptor(void);
 const bench_descriptor *bench_coordinate_moving_descriptor(void);
 
 const bench_descriptor *bench_coordinate_full_scene_descriptor(void);
+const bench_descriptor *bench_scene_machinery_descriptor(void);
+const bench_descriptor *bench_scene_buildings_descriptor(void);
+const bench_descriptor *bench_scene_deep_descriptor(void);
+const bench_descriptor *bench_scene_mixed_descriptor(void);
+const bench_descriptor *bench_scene_animated_descriptor(void);
 
 const bench_descriptor *bench_native_vector_descriptor(void);
 const bench_descriptor *bench_native_fixed_matrix_descriptor(void);

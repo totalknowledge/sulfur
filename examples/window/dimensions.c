@@ -1,5 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 
+#include "examples/visual_example.h"
+
 #include <sulfur/graphics.h>
 #include <sulfur/window.h>
 
@@ -212,7 +214,12 @@ static sulfur_status render_scene(sulfur_pane *pane,
 
 int main(int argc, char **argv)
 {
-    bool headless = argc > 1 && strcmp(argv[1], "--headless") == 0;
+    const bool headless = argc == 2 && strcmp(argv[1], "--headless") == 0;
+    uint32_t frames = 0U;
+    if (!headless && !sulfur_example_frame_options(argc, argv, &frames)) {
+        fputs("Usage: dimensions [--frames N | --headless]\n", stderr);
+        return 2;
+    }
     sulfur_window_context *context = NULL;
     sulfur_window *window = NULL;
     sulfur_graphics_context *graphics = NULL;
@@ -226,10 +233,6 @@ int main(int argc, char **argv)
     sulfur_status status = SULFUR_STATUS_SUCCESS;
     if (!headless) {
         status = sulfur_window_context_create(&context);
-        if (status == SULFUR_STATUS_UNSUPPORTED) {
-            headless = true;
-            status = SULFUR_STATUS_SUCCESS;
-        }
     }
     if (status == SULFUR_STATUS_SUCCESS && !headless) {
         sulfur_window_config config;
@@ -348,8 +351,9 @@ int main(int argc, char **argv)
     if (status == SULFUR_STATUS_SUCCESS && !headless) {
         puts("Dimensions example: five pane approaches. Close the window to exit.");
     }
+    uint32_t presented = 0U;
     while (status == SULFUR_STATUS_SUCCESS &&
-           (headless || !sulfur_window_should_close(window))) {
+           (headless || !sulfur_window_should_close(window)) && (frames == 0U || presented < frames)) {
         if (!headless) {
             status = sulfur_window_poll_events(context);
             if (status != SULFUR_STATUS_SUCCESS || sulfur_window_should_close(window)) {
@@ -389,6 +393,7 @@ int main(int argc, char **argv)
         }
         if (status == SULFUR_STATUS_SUCCESS) {
             status = sulfur_window_frame_end(window);
+            presented += status == SULFUR_STATUS_SUCCESS;
         }
         phase += 0.016f;
         (void)nanosleep(&delay, NULL);

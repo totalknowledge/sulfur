@@ -78,7 +78,7 @@ Run `bazel run //examples:spatial` on a Wayland desktop. Three intersecting, rot
 
 Run `bazel run //examples:dimensions` on a Wayland desktop to see five panes built with the same Graphics API: traditional 2D, transformed 2D, an isometric scene in a buffered pane, camera-facing spatial sprites rendered into a virtual pane, and perspective meshes from a three-quarter camera with screen-coordinate text and planar overlays. The virtual pane is composited into the fourth window pane. Run `bazel run //examples:dimensions -- --headless` to render its mixed-dimensional virtual scene without a window. The source is [examples/window/dimensions.c](examples/window/dimensions.c).
 
-Run `bazel run --config=release //examples/graphics:graphics_demo` for the integrated decorated-window example. It combines animated depth-tested geometry, a scrolling planar map, an isometric view, sprite-derived textured geometry, text and shape overlays, a virtual pane shown as a texture, an independently buffered static pane, and partially and completely overlapping panes. Resize or move the window between displays to exercise logical sizing and display scaling; the map, spatial, and isometric panes keep independent mappings, while two panes move continuously. Set `--retention 0.0..1.0` after `--` to choose the hybrid rendering preference, and optionally `--frames N` to stop after a finite number of frames. With no Wayland compositor, the example runs a finite headless virtual-pane scene; `--headless --frames N` selects that path directly. The example creates its geometry and texture resources once, reuses them across frames, and prints pane retention and GPU memory statistics every 120 window frames. The source is [examples/graphics/graphics_demo.c](examples/graphics/graphics_demo.c); the smaller focused examples remain available.
+Run `bazel run --config=release //examples/graphics:graphics_demo` for the integrated decorated-window example. It combines animated depth-tested geometry, a scrolling planar map, an isometric view, sprite-derived textured geometry, text and shape overlays, a virtual pane shown as a texture, an independently buffered static pane, and partially and completely overlapping panes. Resize or move the window between displays to exercise logical sizing and display scaling; the map, spatial, and isometric panes keep independent mappings, while two panes move continuously. Set `--retention 0.0..1.0` after `--` to choose the hybrid rendering preference, and optionally `--frames N` to stop after a finite number of frames. Use `--headless --frames N` for the finite offscreen virtual-pane demonstration. The example creates its geometry and texture resources once, reuses them across frames, and prints pane retention and GPU memory statistics every 120 window frames. The source is [examples/graphics/graphics_demo.c](examples/graphics/graphics_demo.c); the smaller focused examples remain available.
 
 Run `bazel run //examples:vulkan_interop` to see Sulfur geometry, an application-owned Vulkan pipeline drawing the same indexed vertex buffer, and a later Sulfur overlay in one pane and frame. It first renders a headless virtual pane; pass `-- --headless` to exit after that frame. The source is [examples/window/vulkan_interop.c](examples/window/vulkan_interop.c).
 
@@ -167,7 +167,59 @@ bazel run //examples/math:reductions
 bazel run //examples/math:benchmark
 ```
 
-All examples depend only on Sulfur's public API.
+All examples depend only on Sulfur's public API. The Graphics, UI and Window executables open native Wayland windows and stay open until closed. Pass `--frames N` for finite execution. UI galleries still accept `--once`. Examples with an explicit `--headless` path exercise offscreen Vulkan or synthetic event handling. The virtual-pane and Vulkan interoperability examples present their work in a native window by default. The non-graphical machinery example and the headless Runtime example are outside the visual gallery.
+
+### Visual example audit
+
+The native checks requested two frames per executable on an isolated Wayland compositor, observed Vulkan buffer submissions to the Wayland surfaces, and checked process shutdown. Readback checks inspected actual pixels for the shared Scene demos and the offscreen Graphics integration fixtures. Input behavior and resize handling are implemented in the demos through the existing Window, Event and Input APIs. The finite run exercises initial configure, rendering and cleanup.
+
+| Example target | Previous behavior | Changes made | Visible window | Verification result |
+| --- | --- | --- | --- | --- |
+| `graphics:normals` | Lit surfaces and normal vectors | Existing native path retained | Yes | Two-frame native run |
+| `graphics:materials` | Material, PBR and lighting galleries | Existing native path retained | Yes | Two-frame native run |
+| `graphics:graphics_demo` | Pane gallery with automatic offscreen fallback | Native default and explicit offscreen selection | Yes | Two-frame native run and offscreen retention test |
+| `graphics:shadows` | Animated shadow scene | Existing native path retained | Yes | Two-frame native run |
+| `graphics:svg` | Offscreen default with optional window | Native default, explicit offscreen mode, redraw on size or scale change | Yes | Two-frame native run |
+| `graphics:png` | Static PNG gallery with continuous redraw | Redraw on size or scale change | Yes | Two-frame native run |
+| `graphics:jpeg` | Baseline, progressive and grayscale gallery | Existing rotating JPEG scene retained | Yes | Two-frame native run |
+| `graphics:obj` | Interactive imported OBJ viewer | Existing native path retained | Yes | Two-frame native run |
+| `graphics:fbx` | Imported meshes, skin and morph animation | Uses resolved visibility, bounds and shared material variants | Yes | Two-frame native run and offscreen deformation readback |
+| `graphics:mesh` | Procedural mesh gallery | Existing native path retained | Yes | Two-frame native run |
+| `graphics:mixed_coordinates` | Four independent marker definitions and meshes | One shared definition and mesh in three frames | Yes | Two-frame native run and offscreen readback |
+| `graphics:planetary_frames` | Moving and geodetic frames | Uses the resolved occurrence draw API | Yes | Two-frame native run |
+| `graphics:custom_coordinates` | Nonlinear mapping and warped geometry | Uses the resolved occurrence draw API | Yes | Two-frame native run |
+| `graphics:procedural_forest` | New executable | Shared trees with independent placement and density controls | Yes | Two-frame native run and offscreen readback |
+| `graphics:shared_buildings` | New executable | Repeated windows and doors with shared and per-building edits | Yes | Two-frame native run and offscreen readback |
+| `graphics:shared_animation` | New executable | Shared morph animation and independent playback phases | Yes | Two-frame native run and offscreen readback |
+| `ui:buttons` | Styled interactive gallery with `--once` | Added finite multi-frame execution | Yes | Two-frame native run |
+| `ui:checkboxes` | Styled checkboxes with `--once` | Added finite multi-frame execution | Yes | Two-frame native run |
+| `ui:sliders` | Continuous and stepped sliders with `--once` | Added finite multi-frame execution | Yes | Two-frame native run |
+| `ui:panes` | Direct, buffered and virtual UI panes with `--once` | Added finite multi-frame execution | Yes | Two-frame native run |
+| `ui:runtime` | Event-driven UI with `--once` | Runtime schedules successive frames in finite mode | Yes | Two-frame native run |
+| `window:native` and `window:window` | Two windows, solid fills and pane operations | Vulkan-rendered labels and overlapping panes | Yes, two | Two-frame native run |
+| `window:borderless` | Undecorated window with blank content | Visible Vulkan banner and resize redraw | Yes | Two-frame native run |
+| `window:frame` | Animated clear color | Visible frame count and finite mode | Yes | Two-frame native run |
+| `window:geometry` | Built-in shapes and indexed geometry | Redraw on size or scale change and finite mode | Yes | Two-frame native run |
+| `window:spatial` | Perspective and orthographic animation | Added finite mode | Yes | Two-frame native run |
+| `window:dimensions` | Five pane approaches with automatic headless fallback | Native default and finite mode | Yes | Two-frame native run |
+| `window:polygons` | Static triangulated shapes and textures | Redraw on size or scale change and finite mode | Yes | Two-frame native run |
+| `window:sprite_geometry` | Tessellation error comparison | Redraw on size or scale change and finite mode | Yes | Two-frame native run |
+| `window:panes` | Moving and overlapping panes | Added finite mode | Yes | Two-frame native run |
+| `window:coordinates` | Independent pane coordinate mappings | Added finite mode | Yes | Two-frame native run |
+| `window:balls` | Fixed-timestep bouncing balls | Added finite mode | Yes | Two-frame native run |
+| `window:textures` | Filtering and textured panes | Added finite mode | Yes | Two-frame native run |
+| `window:buffered_panes` | Direct and retained pane rendering | Added finite mode | Yes | Two-frame native run |
+| `window:hybrid` | Cached and direct panes with retention control | Finite mode can be combined with retention | Yes | Two-frame native run |
+| `window:virtual_pane` | Offscreen setup followed by window compositing | Direct native path and separate headless mode | Yes | Two-frame native run |
+| `window:text` | Font metrics and animated pane typography | Finite mode can be combined with a font path | Yes | Two-frame native run |
+| `window:vulkan_interop` | Offscreen setup followed by native interop | Direct native path and separate headless mode | Yes | Two-frame native run |
+
+Top-level example aliases delegate to the same executables. The test runs the readback cases by default. Set `SULFUR_TEST_WAYLAND_DISPLAY` to the socket of an isolated compositor to enable the native portion.
+
+```bash
+bazel test //examples:visual_examples_test --test_output=all
+bazel test //examples:visual_examples_test --strategy=TestRunner=local --test_env=SULFUR_TEST_WAYLAND_DISPLAY=/tmp/private-wayland
+```
 
 ## Device Discovery
 
@@ -462,12 +514,13 @@ Decoded images and Vulkan-read-back CPU images expose straight-alpha, sRGB RGBA8
 bazel run //examples/format:svg
 bazel run //examples/format:svg_elements
 bazel run //examples/graphics:svg
-bazel run //examples/graphics:svg -- --window --frames 3
+bazel run //examples/graphics:svg -- --frames 3
+bazel run //examples/graphics:svg -- --headless
 bazel test //tests/unit/format:svg_test //tests/integration/format:svg_graphics_test
 bazel run //benchmarks:svg_benchmark
 ```
 
-The Graphics example defaults to an offscreen target. `--window` opens a Wayland window and refreshes its cached SVG artwork when the display scale changes. The SVG benchmark reports file input, XML parsing, CSS interpretation, path preparation, draw recording, submit and wait, texture creation, readback, full rasterization, and cached UI rendering. Draw recording can include synchronous intermediate filter passes. `--trace` runs a short 128-pixel artwork case for Vulkan API tracing.
+The Graphics example opens a Wayland window by default and refreshes its cached SVG artwork when the display scale changes. Its explicit `--headless` mode exercises SVG textures, stylesheet replacement, and sprite geometry on an offscreen target. The SVG benchmark reports file input, XML parsing, CSS interpretation, path preparation, draw recording, submit and wait, texture creation, readback, full rasterization, and cached UI rendering. Draw recording can include synchronous intermediate filter passes. `--trace` runs a short 128-pixel artwork case for Vulkan API tracing.
 
 ## Loading and drawing JPEGs
 
@@ -805,22 +858,38 @@ Position mapping, local displacement and velocity, unit direction, normal, and l
 
 ### Scene assets and frames
 
-Build a native asset with `sulfur_scene_create`, the add operations, and `sulfur_scene_node_default`. Add referenced resources and parents before their nodes. Shared definitions can be used in multiple occurrences with different parents and independent instance state. The builder copies descriptors and owns its arrays. It borrows mesh data, definitions, names, frames, and callback contexts. Calling `sulfur_scene_get_asset` seals the builder. Assets and their borrowed data must outlive instances. Application-owned arrays can also be exposed directly as a read-only `sulfur_scene_asset`.
+Build a native asset with `sulfur_scene_create`. Add mesh, camera and light resources, then create definitions with `sulfur_scene_add_definition`. A definition owns its name and material-index array. Its address stays stable across insertions and authoring edits. Names and material-index arrays returned through a definition are borrowed until the next edit or removal. Mesh arrays, decoded images, coordinate systems, frames and callback contexts remain borrowed from their resource owners.
+
+Use `sulfur_scene_add_definition_child` to connect definitions in a directed acyclic graph. Duplicate edges are distinct uses. `sulfur_scene_instantiate` expands the graph into parent-first occurrence slots under the requested parent. Late edges expand only branches of existing occurrences that reference the edited definition. Removing an edge removes its expanded branches, and removing an occurrence removes its subtree. A definition with remaining references returns `SULFUR_STATUS_RESOURCE_BUSY` on removal. Native definition, edge and occurrence IDs are local and never recycled. A removed occurrence leaves a slot that can be checked with `sulfur_scene_occurrence_exists`. Expansion defaults to a depth of 256 and 1,048,576 occurrence slots, including removed slots. Set different limits before adding definitions. Invalid relationships and allocation failures leave the authored hierarchy usable.
+
+`sulfur_scene_add_node` creates a definition and its first occurrence in one call. `sulfur_scene_add_occurrence` reuses a Scene-owned definition pointer or copies an external descriptor into a new definition. Use the ID API to share a temporary descriptor across placements. `sulfur_scene_copy_definition` makes an independent definition and can copy each reachable definition once while preserving repeated edges within the copy.
+
+`sulfur_scene_get_asset` seals the authored topology. Instances retain native assets and can outlive disposal of the original Scene builder handle. Imported and application-authored flat assets remain borrowed and must outlive their instances. Structural authoring takes place before sealing. On an instance, a parent can change to a preceding, valid occurrence while retaining parent-first order and the depth limit.
+
+Each instance starts with authored defaults. Its definition edits override those defaults for every occurrence of that definition. Explicit occurrence overrides take precedence, and parent transforms and visibility resolve last. A definition's mutable matrices, placement, visibility, mesh, material assignments, morph weights, and camera or light associations belong only to that instance. Changing a mesh binding preserves unrelated occurrence overrides and resets material and morph overrides for occurrences of that definition. Reset restores the authored native state. `sulfur_scene_instance_get_bounds` returns an FP64 world box from the mesh's stored local bounds. Deformed vertex bounds can be computed from deformed geometry through the Math bounds APIs.
 
 An enabled placement retains the supplied FP64 native position. Resolution selects a chart from the node placement, its assigned frame, or the scene default. Placement adds a converted translation to the local affine matrix. A node with an explicit frame resolves relative to that frame and the scene root. Its parent still controls hierarchy and inherited visibility. Without an explicit frame, the parent's world transform supplies the spatial basis. Reference-frame origins use the parent's chart, orientations use quaternions, and units scale into the parent's units. The optional motion matrix is applied in local frame space at the caller's explicit time. Compatible frames convert through their common ancestor to avoid large shared translation cancellation.
 
 Legacy Cartesian instances use FP32 affine state. A coordinate placement, a frame association, or an explicit FP64 transform enables FP64 spatial evaluation. `sulfur_transform_spatial_f64` composes translation, center, rotation, oriented scale, and the inverse center shift. `sulfur_scene_instance_get_render_transform` subtracts a caller-supplied world origin in FP64 before narrowing the result to FP32 for Vulkan. Resolution is limited by the precision of the authoritative world representation. Local offsets smaller than its FP64 spacing cannot be recovered from an already rounded absolute position.
 
-Evaluate with `sulfur_scene_instance_update_at` after modifying state. Unchanged frame-free scenes return immediately. A dirty node and its descendants are reevaluated in parent order. Advancing time invalidates moving frames and their dependents. Increment a frame's revision after changing its published data or motion parameters. Increment the placement revision and set it again, or call `sulfur_scene_instance_invalidate`, after edits to a borrowed chart or geometry. GPU mesh uploads remain explicitly managed by the application. Read resolved state after a successful update. The owning thread supplies descriptor changes and should serialize access to each mutable instance.
+Evaluate with `sulfur_scene_instance_update_at` after modifying state. Unchanged frame-free scenes return immediately. A dirty node and its descendants are reevaluated in parent order. Advancing time invalidates moving frames and their dependents. Increment a frame's revision after changing its published data or motion parameters. Increment the placement revision and set it again, or call `sulfur_scene_instance_invalidate`, after edits to a borrowed chart or geometry. GPU mesh uploads remain explicitly managed by the application. Read resolved state after a successful update. Serialize authoring and access to each mutable instance. Separate threads may retain a published native asset for their own instances while a caller holds it alive.
 
 Mesh placement leaves vertex data Cartesian. For nonlinear vertex coordinates, call `sulfur_geometry_map_coordinates` with native FP64 samples and caller-owned position, index, normal, and tangent output arrays. The mapper handles differential normals and tangents, flips winding for a consistently orientation-reversing mapping, rejects singular or mixed-orientation indexed samples, and recomputes bounds. It maps an existing tessellation. Callers choose sufficient tessellation for curvature and split surfaces across discontinuities.
 
-Animation retains existing FP32 clip, blend, skin, and morph behavior. `sulfur_animation_apply_position` samples explicitly in native components, Cartesian space, periodic components by the shorter turn, spherical direction, or an application callback. A spherical-direction sample interpolates direction on a sphere and radius independently. Antipodal or zero directions can require a different policy. The resulting coordinate sample becomes the occurrence's native pose. Frame evaluation then follows the same Scene update path as a nonanimated position.
+Tracks target occurrences by default. Set the scope to `SULFUR_ANIMATION_DEFINITION` to animate shared definition state. Native clips can combine both scopes and preserve untargeted overrides. Occurrence mapping and explicit definition mapping are supplied separately in an animation sample. Automatically matching named external clips uses the existing occurrence binding API. A skin authored with definition identities resolves each joint within the nearest enclosing occurrence subtree that contains it. Ambiguous matches return an error. Imported skins keep their original occurrence bindings.
+
+`sulfur_animation_apply_position` and `sulfur_animation_apply_definition_position` select the same native, Cartesian, periodic, spherical-direction, or application callback interpolation policies. Frame evaluation follows the regular Scene update path. With one definition and multiple occurrences, X3D-style DEF/USE placements can share authored and animated state without independent property copies. X3D parsing, named scopes, prototypes and ROUTE processing remain future Format work.
+
+Graphics can draw one resolved occurrence with `sulfur_graphics_draw_scene_mesh`, using its effective visibility and camera-relative transform. Upload each mesh once and reuse it across occurrences. The occurrence material helper creates variants with shared vertex, index and image allocations. Give independently deformed occurrences their own existing mesh deformers, and prepare a new deformer when an occurrence uses a different mesh. Use the same occurrence IDs, world transforms and FP64 boxes with the existing Math intersection and collision APIs. The Scene architecture audit checks native target dependencies and runs the headless machinery example without a Vulkan driver.
 
 ### Examples and performance
 
 ```bash
 bazel run //examples/math:coordinates
+bazel run //examples/scene:shared_hierarchy
+bazel run //examples/graphics:procedural_forest
+bazel run //examples/graphics:shared_buildings
+bazel run //examples/graphics:shared_animation
 bazel run //examples/graphics:mixed_coordinates -- --headless --frames 3
 bazel run //examples/graphics:planetary_frames -- --headless --frames 3
 bazel run //examples/graphics:custom_coordinates -- --headless --frames 3
@@ -828,7 +897,38 @@ bazel run -c opt //benchmarks:benchmark -- coordinate-spherical coordinate-geode
 bazel run -c opt //benchmarks:lighting_bench -- --large-world
 ```
 
-Omit the headless options for interactive rendering. Tab selects an object. Up and Down select a native component, and Left and Right change it. The planetary example uses the existing FP64 N-body solver in a planet-centered frame and applies a rotating geodetic surface frame. The custom example implements parabolic shear entirely in application callbacks and uses it for placement and a tessellated surface.
+Omit the headless options for interactive rendering. The mixed-coordinate example uses one marker definition and one uploaded mesh at four independent positions in three frames. Tab selects a marker, Up and Down select a native component, and Left and Right change it. The planetary example uses the existing FP64 N-body solver in a planet-centered frame and applies a rotating geodetic surface frame. The custom example implements parabolic shear in application callbacks and uses it for placement and a tessellated surface.
+
+In the forest and building examples, **S** changes a shared component, **I** changes the selected occurrence, **Tab** selects it, and **R** resets the scene. Use **+** and **−** to change the number of trees. The animation example shows synchronized deformation on the left and independent phases on the right. Use **Space** to pause or resume and **R** to reset playback time.
+
+#### Shared Scene measurements
+
+```bash
+bazel run --config=release //benchmarks:benchmark -- shared-machinery shared-buildings shared-deep shared-mixed shared-animated --size extreme --backend native-single
+bazel run --config=release //benchmarks:fbx_benchmark -- --shared-occurrences
+```
+
+The CPU benchmark verified all five workloads at each scale. These optimized-run medians include authoring, expansion, structural edits, instance construction, evaluation and destruction. The runner reports those phases individually. The mixed workload includes the initial promotion of the full instance from Cartesian FP32 to FP64.
+
+| Occurrences | Machinery | Building components | Ten-level hierarchy | Mixed coordinates | Shared and independent animation |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 100 | 0.0106 ms | 0.0102 ms | 0.0107 ms | 0.0157 ms | 0.0115 ms |
+| 1,000 | 0.0894 ms | 0.0837 ms | 0.0829 ms | 0.4770 ms | 0.1031 ms |
+| 10,000 | 0.9018 ms | 0.8444 ms | 0.7844 ms | 5.1427 ms | 1.0170 ms |
+| 100,000 | 39.181 ms | 35.875 ms | 35.908 ms | 64.415 ms | 42.659 ms |
+
+At 100,000 machinery occurrences, the last measured phases were 0.003 ms for definitions, 12.689 ms for expansion, 3.556 ms for adding and removing a live edge, 14.784 ms for instance creation, 0.001 ms for a sparse transform update, 3.444 ms for the shared edit, and 4.266 ms for destruction. The instance owned 19,000,728 bytes and the asset owned 39,849,200 bytes with reserved capacity and retired slots. Its one mesh retained 48 borrowed bytes of positions and indices across all four scales.
+
+The Vulkan benchmark measured 181,168 bytes for one FBX mesh and two shared images, two buffer allocations, and 124,352 uploaded bytes at every scale. The runtime allocation below excludes the asset and GPU memory. Peak process RSS for this run was 225,596 KiB. The larger two cases limited recorded draws to 4,096 per frame and verified the rendered pixels after submission.
+
+| Occurrences in Scene | Draws per frame | Scene-owned instance bytes | Scene preparation | Mesh upload | Mean warm frame | Destruction |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 100 | 100 | 16,924 | 0.040 ms | 2.592 ms | 0.181 ms | 3.113 ms |
+| 1,000 | 1,000 | 165,424 | 0.205 ms | 2.370 ms | 1.480 ms | 3.612 ms |
+| 10,000 | 4,096 | 1,650,424 | 2.167 ms | 2.601 ms | 6.577 ms | 6.783 ms |
+| 100,000 | 4,096 | 16,500,424 | 27.977 ms | 2.986 ms | 6.506 ms | 10.509 ms |
+
+Alternating before-and-after runs of the existing Scene evaluator found the 262,144-node sparse update improved from 182.298 µs to 0.405 µs for 16 affected nodes. Tracking each subtree's last descendant let the existing parent-first traversal stop after the affected range. An unchanged scene stayed at 0.030 µs, full invalidation improved from 6.170 to 5.980 ms, and time-dependent frame evaluation went from 7.189 to 7.468 ms.
 
 Use the context-enabled bulk API from `//:sulfur` for the existing measured native strategy selection. The benchmark compares native single-threaded and multithreaded conversion and uses the existing Vulkan Compute affine point path to evaluate transfer costs for the Cartesian workload. Nonlinear built-in charts and custom callbacks execute natively. Applications with a matching Vulkan program can submit it through the existing Compute API and are responsible for validating its equivalence to their callbacks.
 

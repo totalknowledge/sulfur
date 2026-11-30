@@ -1,5 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 
+#include "examples/visual_example.h"
+
 #include <sulfur/graphics.h>
 #include <sulfur/window.h>
 
@@ -132,9 +134,10 @@ static sulfur_status draw_panel(sulfur_graphics_target *target,
 
 int main(int argc, char **argv)
 {
-    bool headless = argc == 2 && strcmp(argv[1], "--headless") == 0;
-    if (argc > 1 && !headless) {
-        fprintf(stderr, "Usage: sprite_geometry [--headless]\n");
+    const bool headless = argc == 2 && strcmp(argv[1], "--headless") == 0;
+    uint32_t frames = 0U;
+    if (!headless && !sulfur_example_frame_options(argc, argv, &frames)) {
+        fputs("Usage: sprite_geometry [--frames N | --headless]\n", stderr);
         return 2;
     }
     uint8_t star_pixels[64U * 64U * 4U];
@@ -244,9 +247,24 @@ int main(int argc, char **argv)
         status = sulfur_window_get_default_pane(window, &pane);
     }
     const struct timespec delay = {.tv_nsec = 16000000L};
+    uint32_t presented = 0U;
+    sulfur_window_info previous = {0};
     while (!headless && status == SULFUR_STATUS_SUCCESS &&
-           !sulfur_window_should_close(window)) {
+           !sulfur_window_should_close(window) && (frames == 0U || presented < frames)) {
         status = sulfur_window_poll_events(window_context);
+        sulfur_window_info info;
+        if (status == SULFUR_STATUS_SUCCESS && !sulfur_window_should_close(window)) {
+            status = sulfur_window_get_info(window, &info);
+        }
+        if (status != SULFUR_STATUS_SUCCESS || sulfur_window_should_close(window)) {
+            break;
+        }
+        if (info.minimized || (frames == 0U && presented != 0U &&
+            info.logical_width == previous.logical_width && info.logical_height == previous.logical_height &&
+            info.display_scale == previous.display_scale)) {
+            status = sulfur_window_wait_events(window_context);
+            continue;
+        }
         sulfur_graphics_target *target = NULL;
         if (status == SULFUR_STATUS_SUCCESS && !sulfur_window_should_close(window)) {
             status = sulfur_window_frame_begin(window, &target);
@@ -276,6 +294,10 @@ int main(int argc, char **argv)
         }
         if (status == SULFUR_STATUS_SUCCESS && target != NULL) {
             status = sulfur_window_frame_end(window);
+            if (status == SULFUR_STATUS_SUCCESS) {
+                previous = info;
+                ++presented;
+            }
         }
         (void)nanosleep(&delay, NULL);
     }

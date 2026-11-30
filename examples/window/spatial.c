@@ -1,13 +1,20 @@
 #define _POSIX_C_SOURCE 200809L
 
+#include "examples/visual_example.h"
+
 #include <sulfur/graphics.h>
 #include <sulfur/window.h>
 
 #include <stdio.h>
 #include <time.h>
 
-int main(void)
+int main(int argc, char **argv)
 {
+    uint32_t frames;
+    if (!sulfur_example_frame_options(argc, argv, &frames)) {
+        fputs("Usage: spatial [--frames N]\n", stderr);
+        return 2;
+    }
     sulfur_window_context *context = NULL;
     sulfur_window *window = NULL;
     sulfur_graphics_context *graphics = NULL;
@@ -67,7 +74,9 @@ int main(void)
     if (status == SULFUR_STATUS_SUCCESS) {
         puts("Spatial example: perspective and orthographic views alternate. Close the window to exit.");
     }
-    while (status == SULFUR_STATUS_SUCCESS && !sulfur_window_should_close(window)) {
+    uint32_t presented = 0U;
+    while (status == SULFUR_STATUS_SUCCESS && !sulfur_window_should_close(window) &&
+        (frames == 0U || presented < frames)) {
         status = sulfur_window_poll_events(context);
         sulfur_window_info info;
         if (status == SULFUR_STATUS_SUCCESS) {
@@ -123,6 +132,7 @@ int main(void)
         }
         if (status == SULFUR_STATUS_SUCCESS && target != NULL) {
             status = sulfur_window_frame_end(window);
+            presented += status == SULFUR_STATUS_SUCCESS;
         }
         phase += 0.016f;
         (void)nanosleep(&delay, NULL);

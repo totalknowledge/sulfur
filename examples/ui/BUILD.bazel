@@ -14,14 +14,14 @@ cc_library(
     name = "gallery_support",
     srcs = ["svg_buttons.c"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
-    deps = ["//:sulfur_ui", "//:sulfur_window"],
+    deps = ["//:sulfur_ui", "//:sulfur_window", "//examples:visual_options"],
 )
 
 cc_binary(
     name = "runtime",
     srcs = ["runtime.c"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
-    deps = [":gallery_support", "//:sulfur_ui", "//:sulfur_runtime", "//:sulfur_window"],
+    deps = [":gallery_support", "//:sulfur_ui", "//:sulfur_runtime", "//:sulfur_window", "//examples:visual_options"],
     visibility = ["//examples:__pkg__"],
 )
 
@@ -29,7 +29,7 @@ cc_binary(
     name = "panes",
     srcs = ["panes.c"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
-    deps = [":gallery_support", "//:sulfur_ui", "//:sulfur_window"],
+    deps = [":gallery_support", "//:sulfur_ui", "//:sulfur_window", "//examples:visual_options"],
     visibility = ["//examples:__pkg__"],
 )
 

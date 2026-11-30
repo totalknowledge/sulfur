@@ -1,5 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 
+#include "examples/visual_example.h"
+
 #include <sulfur/graphics.h>
 #include <sulfur/math/matrix.h>
 #include <sulfur/math/transform.h>
@@ -54,6 +56,19 @@ static sulfur_mat4f rotate_around(float pivot_x, float pivot_y, float radians)
 
 int main(int argc, char **argv)
 {
+    uint32_t frames = 0U;
+    const char *font_path = NULL;
+    for (int i = 1; i < argc; ++i) {
+        if (strcmp(argv[i], "--frames") == 0 && i + 1 < argc &&
+            sulfur_example_parse_frames(argv[i + 1], &frames)) {
+            ++i;
+        } else if (argv[i][0] != '-' && font_path == NULL) {
+            font_path = argv[i];
+        } else {
+            fputs("Usage: text [FONT] [--frames N]\n", stderr);
+            return 2;
+        }
+    }
     sulfur_window_context *context = NULL;
     sulfur_window *window = NULL;
     sulfur_graphics_context *graphics = NULL;
@@ -77,8 +92,8 @@ int main(int argc, char **argv)
         status = sulfur_window_context_get_graphics(context, &graphics);
     }
     if (status == SULFUR_STATUS_SUCCESS) {
-        if (argc > 1 && argv[1] != NULL) {
-            status = load_font_file(graphics, argv[1], &owned_font);
+        if (font_path != NULL) {
+            status = load_font_file(graphics, font_path, &owned_font);
             font = owned_font;
         } else {
             status = sulfur_graphics_get_default_font(graphics, &font);
@@ -153,7 +168,8 @@ int main(int argc, char **argv)
 
     const struct timespec delay = {.tv_nsec = 16000000L};
     float angle = 0.0f;
-    while (status == SULFUR_STATUS_SUCCESS && !sulfur_window_should_close(window)) {
+    uint32_t presented = 0U;
+    while (status == SULFUR_STATUS_SUCCESS && !sulfur_window_should_close(window) && (frames == 0U || presented < frames)) {
         status = sulfur_window_poll_events(context);
         sulfur_graphics_target *target = NULL;
         if (status == SULFUR_STATUS_SUCCESS && !sulfur_window_should_close(window)) {
@@ -270,6 +286,7 @@ int main(int argc, char **argv)
 
         if (status == SULFUR_STATUS_SUCCESS && target != NULL) {
             status = sulfur_window_frame_end(window);
+            presented += status == SULFUR_STATUS_SUCCESS;
         }
         angle += 0.025f;
         (void)nanosleep(&delay, NULL);

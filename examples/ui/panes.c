@@ -1,3 +1,5 @@
+#include "examples/visual_example.h"
+
 #include <sulfur/ui.h>
 #include <sulfur/window.h>
 
@@ -369,9 +371,9 @@ static sulfur_status draw_panes(pane_gallery *gallery, const sulfur_window_info 
 int main(int argc, char **argv)
 {
     if (argc == 2 && strcmp(argv[1], "--headless") == 0) return run_headless();
-    bool one_frame = argc == 2 && strcmp(argv[1], "--once") == 0;
-    if (argc != 1 && !one_frame && (argc != 2 || strcmp(argv[1], "--window") != 0)) {
-        fputs("Usage: panes [--headless | --window | --once]\n", stderr);
+    uint32_t limit;
+    if (!sulfur_example_frame_options(argc, argv, &limit)) {
+        fputs("Usage: panes [--headless | --window | --once | --frames N]\n", stderr);
         return 1;
     }
     pane_gallery gallery = {
@@ -436,13 +438,15 @@ int main(int argc, char **argv)
             status = sulfur_ui_last_error(gallery.panels[i].ui);
             dirty |= sulfur_ui_is_dirty(gallery.panels[i].ui);
         }
-        if (status == SULFUR_STATUS_SUCCESS && !info.minimized && dirty) {
+        if (status == SULFUR_STATUS_SUCCESS && !info.minimized && (limit != 0U || dirty)) {
             status = draw_panes(&gallery, &info);
             if (status == SULFUR_STATUS_SUCCESS) ++frames;
             gallery.redraw = false;
-            if (one_frame) break;
+            if (limit != 0U && frames >= limit) break;
         }
-        if (status == SULFUR_STATUS_SUCCESS) status = sulfur_event_loop_wait(loop);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = limit != 0U && !info.minimized ? sulfur_event_loop_poll(loop) : sulfur_event_loop_wait(loop);
+        }
         if (status == SULFUR_STATUS_SUCCESS) status = sulfur_ui_example_dispatch(loop, events);
     }
     sulfur_window_destroy(gallery.window);

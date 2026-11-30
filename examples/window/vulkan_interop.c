@@ -1,5 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 
+#include "examples/visual_example.h"
+
 #include <sulfur/graphics.h>
 #include <sulfur/window.h>
 
@@ -322,14 +324,19 @@ static sulfur_status run_headless(void)
 
 int main(int argc, char **argv)
 {
-    sulfur_status status = run_headless();
-    if (status != SULFUR_STATUS_SUCCESS) {
-        fprintf(stderr, "Vulkan interop headless frame failed: %s\n",
-                sulfur_status_string(status));
-        return 1;
+    const bool headless = argc == 2 && strcmp(argv[1], "--headless") == 0;
+    uint32_t frames = 0U;
+    if (!headless && !sulfur_example_frame_options(argc, argv, &frames)) {
+        fputs("Usage: vulkan_interop [--frames N | --headless]\n", stderr);
+        return 2;
     }
-    puts("Headless Vulkan interop frame completed.");
-    if (argc > 1 && strcmp(argv[1], "--headless") == 0) {
+    if (headless) {
+        const sulfur_status status = run_headless();
+        if (status != SULFUR_STATUS_SUCCESS) {
+            fprintf(stderr, "Offscreen frame failed: %s\n", sulfur_status_string(status));
+            return 1;
+        }
+        puts("Offscreen Vulkan frame completed.");
         return 0;
     }
     sulfur_window_context *context = NULL;
@@ -339,11 +346,7 @@ int main(int argc, char **argv)
     sulfur_graphics_target *target = NULL;
     sulfur_graphics_target *last_target = NULL;
     interop_state state = {0};
-    status = sulfur_window_context_create(&context);
-    if (status == SULFUR_STATUS_UNSUPPORTED) {
-        puts("No Wayland compositor available; headless frame succeeded.");
-        return 0;
-    }
+    sulfur_status status = sulfur_window_context_create(&context);
     sulfur_window_config config;
     sulfur_window_config_default(&config);
     config.title = "Sulfur Vulkan Interop";
@@ -362,7 +365,8 @@ int main(int argc, char **argv)
         status = prepare_state(graphics, geometry, &state);
     }
     const struct timespec delay = {.tv_nsec = 16000000L};
-    while (status == SULFUR_STATUS_SUCCESS && !sulfur_window_should_close(window)) {
+    uint32_t presented = 0U;
+    while (status == SULFUR_STATUS_SUCCESS && !sulfur_window_should_close(window) && (frames == 0U || presented < frames)) {
         status = sulfur_window_poll_events(context);
         target = NULL;
         if (status == SULFUR_STATUS_SUCCESS && !sulfur_window_should_close(window)) {
@@ -373,6 +377,7 @@ int main(int argc, char **argv)
         }
         if (status == SULFUR_STATUS_SUCCESS && target != NULL) {
             status = sulfur_window_frame_end(window);
+            presented += status == SULFUR_STATUS_SUCCESS;
             if (status == SULFUR_STATUS_SUCCESS) {
                 last_target = target;
             }

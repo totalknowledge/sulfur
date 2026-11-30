@@ -1,6 +1,7 @@
 #ifndef SULFUR_MATH_GEOMETRY_H
 #define SULFUR_MATH_GEOMETRY_H
 
+#include <sulfur/math/matrix.h>
 #include <sulfur/math/types.h>
 #include <sulfur/math/vector.h>
 
@@ -176,6 +177,13 @@ typedef struct sulfur_aabbf {
     sulfur_vec3f min;
     sulfur_vec3f max;
 } sulfur_aabbf;
+
+typedef struct sulfur_aabbd {
+    sulfur_vec3d min;
+    sulfur_vec3d max;
+} sulfur_aabbd;
+
+sulfur_status sulfur_aabb_transform_f64(sulfur_aabbd bounds, sulfur_mat4d transform, sulfur_aabbd *result);
 
 typedef struct sulfur_mesh_bounds {
     sulfur_aabbf box;
@@ -377,11 +385,6 @@ sulfur_status sulfur_primitive_elevation_grid(const sulfur_primitive_elevation_d
     const sulfur_primitive_options *options, sulfur_primitive_mesh **mesh);
 sulfur_status sulfur_primitive_mesh_update_bounds(sulfur_primitive_mesh *mesh);
 void sulfur_primitive_mesh_destroy(sulfur_primitive_mesh *mesh);
-
-typedef struct sulfur_aabbd {
-    sulfur_vec3d min;
-    sulfur_vec3d max;
-} sulfur_aabbd;
 
 typedef struct sulfur_collision_pair {
     uint32_t a;

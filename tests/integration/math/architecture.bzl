@@ -31,6 +31,16 @@ def _assert_architecture(ctx):
                 fail("Native Math target %s depends on %s" % (target.label, dep))
     if ctx.attr.geometry.label in _dependencies(ctx.attr.core):
         fail("Math Core depends on Math Geometry")
+    scene_dependencies = _dependencies(ctx.attr.scene)
+    for dep in scene_dependencies:
+        if dep not in allowed + [ctx.attr.scene.label, ctx.attr.mesh_types.label]:
+            fail("Scene depends on %s" % dep)
+    if ctx.attr.geometry.label not in scene_dependencies:
+        fail("Scene must use native Math Geometry")
+    if ctx.attr.scene.label not in _dependencies(ctx.attr.animation):
+        fail("Animation must use Scene")
+    if ctx.attr.scene.label not in _dependencies(ctx.attr.fbx):
+        fail("FBX must use Scene")
     for dep in _dependencies(ctx.attr.full):
         if dep.name.startswith(("sulfur_format", "sulfur_graphics", "sulfur_scene", "sulfur_animation", "sulfur_window", "sulfur_ui")):
             fail("Full Math depends on a higher-level subsystem %s" % dep)
@@ -65,6 +75,7 @@ def _test(ctx):
     _assert_architecture(ctx)
     archives = [_archive(target) for target in [ctx.attr.core, ctx.attr.geometry, ctx.attr.full, ctx.attr.runtime, ctx.attr.status]]
     native = ctx.executable.native_example
+    scene = ctx.executable.scene_example
     full = ctx.executable.full_example
     combined = ctx.executable.combined
     script = ctx.actions.declare_file(ctx.label.name + ".sh")
@@ -81,6 +92,12 @@ if grep -Eiq 'NEEDED.*vulkan' "$TEST_TMPDIR/native-dynamic"; then
     exit 1
 fi
 VK_DRIVER_FILES=/nonexistent "{native}"
+readelf -d "{scene}" > "$TEST_TMPDIR/scene-dynamic"
+if grep -Eiq 'NEEDED.*(vulkan|sulfur_U(graphics|format|animation|window|ui))' "$TEST_TMPDIR/scene-dynamic"; then
+    echo 'headless Scene example links an execution or consumer library'
+    exit 1
+fi
+VK_DRIVER_FILES=/nonexistent "{scene}"
 nm -g --defined-only {archives} > "$TEST_TMPDIR/math-symbols"
 awk '$2 ~ /^[TWBVDR]$/ && $3 ~ /^sulfur_/ {{ print $3 }}' "$TEST_TMPDIR/math-symbols" | sort > "$TEST_TMPDIR/archive-definitions"
 uniq -d "$TEST_TMPDIR/archive-definitions" > "$TEST_TMPDIR/duplicates"
@@ -114,9 +131,9 @@ if [[ -s "$TEST_TMPDIR/combined-duplicates" ]]; then
     cat "$TEST_TMPDIR/combined-duplicates"
     exit 1
 fi
-""".format(sources = _arguments(ctx.files.sources), native = native.short_path, archives = _arguments(archives),
+""".format(sources = _arguments(ctx.files.sources), native = native.short_path, scene = scene.short_path, archives = _arguments(archives),
            full = full.short_path, combined = combined.short_path), is_executable = True)
-    runfiles = ctx.runfiles(files = ctx.files.sources + archives + [native, full, combined])
+    runfiles = ctx.runfiles(files = ctx.files.sources + archives + [native, scene, full, combined])
     return [DefaultInfo(executable = script, runfiles = runfiles.merge(ctx.attr.combined[DefaultInfo].default_runfiles))]
 
 math_architecture_test = rule(
@@ -127,10 +144,15 @@ math_architecture_test = rule(
         "geometry": attr.label(aspects = [_graph]),
         "native": attr.label(aspects = [_graph]),
         "full": attr.label(aspects = [_graph]),
+        "scene": attr.label(aspects = [_graph]),
+        "mesh_types": attr.label(),
+        "animation": attr.label(aspects = [_graph]),
+        "fbx": attr.label(aspects = [_graph]),
         "status": attr.label(),
         "runtime": attr.label(),
         "sources": attr.label(),
         "native_example": attr.label(executable = True, cfg = "target"),
+        "scene_example": attr.label(executable = True, cfg = "target"),
         "full_example": attr.label(executable = True, cfg = "target"),
         "combined": attr.label(aspects = [_graph], executable = True, cfg = "target"),
     },

@@ -12,6 +12,7 @@ extern "C" {
 typedef struct sulfur_animation_clip sulfur_animation_clip;
 typedef struct sulfur_scene_skin sulfur_scene_skin;
 typedef struct sulfur_scene_morph sulfur_scene_morph;
+typedef struct sulfur_scene sulfur_scene;
 typedef struct sulfur_scene_instance sulfur_scene_instance;
 
 typedef struct sulfur_scene_transform {
@@ -64,6 +65,7 @@ struct sulfur_scene_skin {
     const uint32_t *first_influence;
     const sulfur_skin_influence *influences;
     uint32_t influence_count;
+    bool joints_are_definitions;
 };
 
 typedef struct sulfur_morph_shape {
@@ -157,8 +159,11 @@ typedef struct sulfur_scene_asset {
     double unit_meters;
     sulfur_scene_axes axes;
     const sulfur_coordinate_system *coordinates;
+    sulfur_scene *native_scene;
 } sulfur_scene_asset;
 
+/* Native assets retain their owning Scene for the lifetime of each instance.
+ * Caller-authored and imported assets and their referenced resources are borrowed. */
 sulfur_status sulfur_scene_instance_create(const sulfur_scene_asset *asset, sulfur_scene_instance **instance);
 void sulfur_scene_instance_destroy(sulfur_scene_instance *instance);
 void sulfur_scene_instance_reset(sulfur_scene_instance *instance);
@@ -173,18 +178,81 @@ sulfur_status sulfur_scene_instance_get_material(const sulfur_scene_instance *in
     uint32_t section, uint32_t *material);
 const sulfur_scene_asset *sulfur_scene_instance_get_asset(const sulfur_scene_instance *instance);
 
-typedef struct sulfur_scene sulfur_scene;
-
 sulfur_scene_node sulfur_scene_node_default(void);
 sulfur_status sulfur_scene_create(const sulfur_coordinate_system *coordinates, sulfur_scene **scene);
 void sulfur_scene_destroy(sulfur_scene *scene);
+
+typedef struct sulfur_scene_limits {
+    uint32_t max_depth;
+    uint32_t max_occurrences;
+} sulfur_scene_limits;
+
+/* Set limits before adding definitions. Depth counts the root as one.
+ * Defaults are 256 levels and 1,048,576 occurrence slots. */
+sulfur_status sulfur_scene_set_limits(sulfur_scene *scene, const sulfur_scene_limits *limits);
+
+/* Definitions own their name and material index array. Coordinate systems, frames
+ * and mesh resources are borrowed. Returned pointers remain valid until the
+ * definition is destroyed or its owning Scene is released. IDs are Scene-local. */
+sulfur_status sulfur_scene_add_definition(sulfur_scene *scene, const sulfur_scene_node *node, uint32_t *definition);
+const sulfur_scene_node *sulfur_scene_get_definition(const sulfur_scene *scene, uint32_t definition);
+sulfur_status sulfur_scene_set_definition(sulfur_scene *scene, uint32_t definition, const sulfur_scene_node *node);
+/* Copy the definition and its edges. Set descendants to copy each reachable
+ * definition once, preserving sharing within the copied hierarchy. */
+sulfur_status sulfur_scene_copy_definition(sulfur_scene *scene, uint32_t definition, bool descendants, uint32_t *copy);
+sulfur_status sulfur_scene_instantiate(sulfur_scene *scene, uint32_t definition, uint32_t parent, uint32_t *occurrence);
+sulfur_status sulfur_scene_get_occurrence_definition(const sulfur_scene_asset *asset, uint32_t occurrence,
+    uint32_t *definition);
+sulfur_status sulfur_scene_remove_occurrence(sulfur_scene *scene, uint32_t occurrence);
+sulfur_status sulfur_scene_remove_definition(sulfur_scene *scene, uint32_t definition);
+sulfur_status sulfur_scene_add_definition_child(sulfur_scene *scene, uint32_t parent, uint32_t child, uint32_t *edge);
+sulfur_status sulfur_scene_remove_definition_child(sulfur_scene *scene, uint32_t parent, uint32_t edge);
+/* The returned array is borrowed until the next edit to this definition.
+ * Removed edges are UINT32_MAX. IDs and occurrence slots are never recycled. */
+const uint32_t *sulfur_scene_get_definition_children(const sulfur_scene *scene, uint32_t definition,
+    uint32_t *slots);
+bool sulfur_scene_occurrence_exists(const sulfur_scene_asset *asset, uint32_t occurrence);
+uint32_t sulfur_scene_definition_slots(const sulfur_scene_asset *asset);
+/* Start enumeration with UINT32_MAX. The same value signals the end. */
+uint32_t sulfur_scene_next_occurrence(const sulfur_scene_asset *asset, uint32_t definition, uint32_t previous);
+uint32_t sulfur_scene_next_child(const sulfur_scene_asset *asset, uint32_t parent, uint32_t previous);
 sulfur_status sulfur_scene_add_node(sulfur_scene *scene, const sulfur_scene_node *node, uint32_t *index);
+/* Pass a Scene-owned definition to reuse it, or supply a descriptor to copy into
+ * a new definition. Reuse by ID through sulfur_scene_instantiate. */
 sulfur_status sulfur_scene_add_occurrence(sulfur_scene *scene, const sulfur_scene_node *definition,
     uint32_t parent, uint32_t *index);
 sulfur_status sulfur_scene_add_mesh(sulfur_scene *scene, const sulfur_scene_mesh *mesh, uint32_t *index);
 sulfur_status sulfur_scene_add_camera(sulfur_scene *scene, const sulfur_scene_camera *camera, uint32_t *index);
 sulfur_status sulfur_scene_add_light(sulfur_scene *scene, const sulfur_scene_light *light, uint32_t *index);
 const sulfur_scene_asset *sulfur_scene_get_asset(sulfur_scene *scene);
+
+/* Authored defaults are shared by all instances. Definition edits below affect
+ * one instance and are inherited until an occurrence explicitly overrides that
+ * property. Parent transforms and visibility are applied after local resolution. */
+sulfur_status sulfur_scene_instance_set_definition_local(sulfur_scene_instance *instance, uint32_t definition,
+    sulfur_mat4f transform);
+sulfur_status sulfur_scene_instance_set_definition_local_f64(sulfur_scene_instance *instance, uint32_t definition,
+    sulfur_mat4d transform);
+sulfur_status sulfur_scene_instance_set_definition_placement(sulfur_scene_instance *instance, uint32_t definition,
+    const sulfur_scene_placement *placement);
+sulfur_status sulfur_scene_instance_get_definition_placement(const sulfur_scene_instance *instance, uint32_t definition,
+    sulfur_scene_placement *placement);
+sulfur_status sulfur_scene_instance_set_definition_visible(sulfur_scene_instance *instance, uint32_t definition,
+    bool visible);
+sulfur_status sulfur_scene_instance_set_definition_material(sulfur_scene_instance *instance, uint32_t definition,
+    uint32_t section, uint32_t material);
+/* Select an existing resource. Use UINT32_MAX to clear an association. Changing
+ * meshes resets material and morph overrides for occurrences of this definition. */
+sulfur_status sulfur_scene_instance_set_definition_mesh(sulfur_scene_instance *instance, uint32_t definition,
+    uint32_t mesh);
+sulfur_status sulfur_scene_instance_set_definition_associations(sulfur_scene_instance *instance, uint32_t definition,
+    uint32_t camera, uint32_t light);
+sulfur_status sulfur_scene_instance_get_associations(const sulfur_scene_instance *instance, uint32_t occurrence,
+    uint32_t *mesh, uint32_t *camera, uint32_t *light);
+const sulfur_scene_mesh *sulfur_scene_node_mesh(const sulfur_scene_instance *instance, uint32_t occurrence);
+/* Transforms the mesh's stored local bounds by the evaluated geometry transform. */
+sulfur_status sulfur_scene_instance_get_bounds(const sulfur_scene_instance *instance, uint32_t occurrence,
+    sulfur_aabbd *bounds);
 
 sulfur_status sulfur_scene_instance_set_placement(sulfur_scene_instance *instance, uint32_t node,
     const sulfur_scene_placement *placement);
@@ -204,8 +272,18 @@ sulfur_status sulfur_scene_instance_get_render_transform(const sulfur_scene_inst
     sulfur_vec3d origin, sulfur_mat4f *geometry);
 uint64_t sulfur_scene_instance_revision(const sulfur_scene_instance *instance);
 uint32_t sulfur_scene_instance_updated_nodes(const sulfur_scene_instance *instance);
+typedef struct sulfur_scene_stats {
+    uint32_t definitions, occurrences, mesh_resources;
+    size_t owned_asset_bytes, owned_instance_bytes;
+} sulfur_scene_stats;
+
+/* Counts Scene-owned allocations, including reserved array capacity. Borrowed
+ * assets, allocator overhead and Animation or Graphics allocations are separate. */
+sulfur_status sulfur_scene_instance_get_stats(const sulfur_scene_instance *instance, sulfur_scene_stats *stats);
 sulfur_status sulfur_scene_instance_set_morph(sulfur_scene_instance *instance, uint32_t node, uint32_t channel, float weight);
 sulfur_status sulfur_scene_instance_get_morph(const sulfur_scene_instance *instance, uint32_t node, uint32_t channel, float *weight);
+sulfur_status sulfur_scene_instance_set_definition_morph(sulfur_scene_instance *instance, uint32_t definition,
+    uint32_t channel, float weight);
 
 #ifdef __cplusplus
 }

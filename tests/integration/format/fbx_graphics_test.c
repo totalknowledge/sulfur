@@ -124,7 +124,7 @@ static void test_deformation_render(void **state)
         if (strcmp(f->scene->clips[i].name, "Lift") == 0) clip = &f->scene->clips[i];
     }
     assert_non_null(clip);
-    const sulfur_animation_sample sample = {clip,.5,NULL,0U};
+    const sulfur_animation_sample sample = {.clip = clip, .time = .5};
     assert_int_equal(sulfur_animation_apply(f->pose,&sample,NULL,0.f), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_graphics_mesh_deformer_update(f->deformer,f->pose,f->node,SULFUR_DEFORMATION_CPU,NULL), SULFUR_STATUS_SUCCESS);
     capture(f,f->deformer,false,cpu);
@@ -181,9 +181,85 @@ static void test_full_math_linkage(void **state)
     sulfur_math_context_destroy(math);
 }
 
+static void test_shared_scene_render(void **state)
+{
+    fixture *f = *state;
+    const sulfur_vec3f vertices[] = {{-.5f, -.5f, 0}, {.5f, -.5f, 0}, {0, .65f, 0}};
+    const uint32_t indices[] = {0, 1, 2};
+    const sulfur_mesh_section section = {.index_count = 3U, .topology = SULFUR_MESH_TRIANGLES, .material = 0U};
+    const sulfur_mesh_map absent = sulfur_mesh_map_default();
+    const sulfur_mesh_material materials[] = {
+        {.diffuse = {1, .03f, .03f}, .opacity = 1.f, .shading = SULFUR_MESH_SHADING_DIFFUSE,
+            .diffuse_map = absent, .opacity_map = absent, .bump_map = absent},
+        {.diffuse = {.03f, 1, .03f}, .opacity = 1.f, .shading = SULFUR_MESH_SHADING_DIFFUSE,
+            .diffuse_map = absent, .opacity_map = absent, .bump_map = absent},
+    };
+    const sulfur_scene_mesh source = {.geometry = {.positions = vertices, .vertex_count = 3U,
+        .indices = indices, .index_count = 3U, .sections = &section, .section_count = 1U,
+        .materials = materials, .material_count = 2U}};
+    sulfur_scene *scene = NULL;
+    assert_int_equal(sulfur_scene_create(NULL, &scene), SULFUR_STATUS_SUCCESS);
+    uint32_t mesh_id, definition, a, b;
+    assert_int_equal(sulfur_scene_add_mesh(scene, &source, &mesh_id), SULFUR_STATUS_SUCCESS);
+    sulfur_scene_node node = sulfur_scene_node_default();
+    node.mesh = mesh_id;
+    assert_int_equal(sulfur_scene_add_definition(scene, &node, &definition), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instantiate(scene, definition, UINT32_MAX, &a), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instantiate(scene, definition, UINT32_MAX, &b), SULFUR_STATUS_SUCCESS);
+    sulfur_scene_instance *instance = NULL;
+    assert_int_equal(sulfur_scene_instance_create(sulfur_scene_get_asset(scene), &instance), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_set_local(instance, a,
+        sulfur_transform_translation_f32((sulfur_vec3f){-1, 0, -2})), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_set_local(instance, b,
+        sulfur_transform_translation_f32((sulfur_vec3f){1, 0, -2})), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_set_material(instance, b, 0U, 1U), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_set_visible(instance, b, true), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_update(instance), SULFUR_STATUS_SUCCESS);
+    sulfur_graphics_mesh *mesh = NULL, *variant = NULL;
+    assert_int_equal(sulfur_graphics_mesh_create(f->graphics, &source.geometry, &mesh), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_mesh_create_occurrence_variant(mesh, instance, a, &variant), SULFUR_STATUS_SUCCESS);
+    assert_null(variant);
+    assert_int_equal(sulfur_graphics_mesh_create_occurrence_variant(mesh, instance, b, &variant), SULFUR_STATUS_SUCCESS);
+    assert_non_null(variant);
+    uint64_t mesh_bytes, variant_bytes;
+    assert_int_equal(sulfur_graphics_mesh_get_allocation(mesh, &mesh_bytes), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_mesh_get_allocation(variant, &variant_bytes), SULFUR_STATUS_SUCCESS);
+    assert_true(mesh_bytes > 0U);
+    assert_int_equal(variant_bytes, 0U);
+    sulfur_graphics_mesh_draw draw = {.view = sulfur_mat4f_identity(), .unlit = true};
+    assert_int_equal(sulfur_transform_orthographic_f32(-2.f,2.f,-2.f,2.f,.1f,10.f,&draw.projection), SULFUR_STATUS_SUCCESS);
+    const size_t left = 4U * (HEIGHT / 2U * WIDTH + WIDTH / 4U);
+    const size_t right = 4U * (HEIGHT / 2U * WIDTH + 3U * WIDTH / 4U);
+    uint8_t pixels[WIDTH * HEIGHT * 4U];
+    for (unsigned frame = 0U; frame < 2U; ++frame) {
+        assert_int_equal(sulfur_graphics_begin(f->target, WIDTH, HEIGHT, 1U), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_graphics_clear(f->target, (sulfur_graphics_color){0,0,0,1}), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_graphics_draw_scene_mesh(f->target, mesh, instance, a, (sulfur_vec3d){0}, &draw),
+            SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_graphics_draw_scene_mesh(f->target, variant, instance, b, (sulfur_vec3d){0}, &draw),
+            SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_graphics_end(f->target), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_graphics_target_read_rgba8(f->target, pixels, sizeof(pixels)), SULFUR_STATUS_SUCCESS);
+        assert_true(pixels[right + 1U] > pixels[right] + 40);
+        if (frame == 0U) {
+            assert_true(pixels[left] > pixels[left + 1U] + 40);
+            assert_int_equal(sulfur_scene_instance_set_definition_visible(instance, definition, false), SULFUR_STATUS_SUCCESS);
+            assert_int_equal(sulfur_scene_instance_update(instance), SULFUR_STATUS_SUCCESS);
+        } else {
+            assert_int_equal(pixels[left], 0U);
+        }
+    }
+    assert_int_equal(sulfur_graphics_mesh_destroy(mesh), SULFUR_STATUS_RESOURCE_BUSY);
+    assert_int_equal(sulfur_graphics_mesh_destroy(variant), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_mesh_destroy(mesh), SULFUR_STATUS_SUCCESS);
+    sulfur_scene_instance_destroy(instance);
+    sulfur_scene_destroy(scene);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
-        cmocka_unit_test(test_full_math_linkage),cmocka_unit_test_setup_teardown(test_deformation_render,setup,teardown)};
+        cmocka_unit_test(test_full_math_linkage), cmocka_unit_test_setup_teardown(test_deformation_render, setup, teardown),
+        cmocka_unit_test_setup_teardown(test_shared_scene_render, setup, teardown)};
     return cmocka_run_group_tests(tests,NULL,NULL);
 }

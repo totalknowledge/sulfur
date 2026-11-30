@@ -39,10 +39,13 @@ static void test_native_scene(void **state)
     definition.mesh = mesh_id;
     definition.local = sulfur_transform_translation_f32((sulfur_vec3f){1, 0, 0});
     assert_int_equal(sulfur_scene_add_occurrence(scene, &definition, root_id, &child_id), SULFUR_STATUS_SUCCESS);
-    assert_int_equal(sulfur_scene_add_occurrence(scene, &definition, UINT32_MAX, &independent), SULFUR_STATUS_SUCCESS);
+    const sulfur_scene_node *owned = sulfur_scene_get_definition(scene, 1U);
+    assert_non_null(owned);
+    assert_int_equal(sulfur_scene_add_occurrence(scene, owned, UINT32_MAX, &independent), SULFUR_STATUS_SUCCESS);
     const sulfur_scene_asset *asset = sulfur_scene_get_asset(scene);
-    assert_ptr_equal(asset->nodes[child_id].definition, &definition);
-    assert_ptr_equal(asset->nodes[independent].definition, &definition);
+    assert_ptr_not_equal(owned, &definition);
+    assert_ptr_equal(asset->nodes[child_id].definition, owned);
+    assert_ptr_equal(asset->nodes[independent].definition, owned);
     assert_int_equal(sulfur_scene_add_node(scene, &root, &root_id), SULFUR_STATUS_INVALID_ARGUMENT);
     sulfur_scene_instance *first = NULL, *second = NULL;
     assert_int_equal(sulfur_scene_instance_create(asset, &first), SULFUR_STATUS_SUCCESS);
@@ -78,6 +81,287 @@ static void test_native_scene(void **state)
     assert_true(world.m[7] == 0);
     sulfur_scene_instance_destroy(first);
     sulfur_scene_instance_destroy(second);
+    sulfur_scene_destroy(scene);
+}
+
+static void test_definition_ownership(void **state)
+{
+    (void)state;
+    sulfur_scene *scene = NULL;
+    assert_int_equal(sulfur_scene_create(NULL, &scene), SULFUR_STATUS_SUCCESS);
+    uint32_t definition;
+    {
+        char name[] = "shared";
+        uint32_t materials[] = {3U, 5U};
+        sulfur_scene_node node = sulfur_scene_node_default();
+        node.name = name;
+        node.materials = materials;
+        node.material_count = 2U;
+        assert_int_equal(sulfur_scene_add_definition(scene, &node, &definition), SULFUR_STATUS_SUCCESS);
+        name[0] = 'x';
+        materials[0] = 9U;
+    }
+    const sulfur_scene_node *owned = sulfur_scene_get_definition(scene, definition);
+    assert_non_null(owned);
+    for (uint32_t i = 0; i < 40U; ++i) {
+        uint32_t unused;
+        assert_int_equal(sulfur_scene_add_definition(scene, owned, &unused), SULFUR_STATUS_SUCCESS);
+    }
+    assert_ptr_equal(sulfur_scene_get_definition(scene, definition), owned);
+    assert_string_equal(owned->name, "shared");
+    assert_int_equal(owned->materials[0], 3U);
+    for (uint32_t i = 0; i < 19U; ++i) {
+        uint32_t occurrence;
+        assert_int_equal(sulfur_scene_instantiate(scene, definition, UINT32_MAX, &occurrence), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(occurrence, i);
+    }
+    const sulfur_scene_asset *asset = sulfur_scene_get_asset(scene);
+    sulfur_scene_instance *first, *second;
+    assert_int_equal(sulfur_scene_instance_create(asset, &first), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_create(asset, &second), SULFUR_STATUS_SUCCESS);
+    sulfur_scene_destroy(scene);
+    sulfur_scene_instance_destroy(first);
+    uint32_t resolved;
+    assert_int_equal(sulfur_scene_get_occurrence_definition(sulfur_scene_instance_get_asset(second), 18U, &resolved),
+        SULFUR_STATUS_SUCCESS);
+    assert_int_equal(resolved, definition);
+    assert_ptr_equal(asset->nodes[18].definition, owned);
+    assert_string_equal(owned->name, "shared");
+    sulfur_scene_instance_destroy(second);
+}
+
+static void test_shared_hierarchy(void **state)
+{
+    (void)state;
+    sulfur_scene *scene = NULL;
+    assert_int_equal(sulfur_scene_create(NULL, &scene), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_set_limits(scene, &(sulfur_scene_limits){3U, 13U}), SULFUR_STATUS_SUCCESS);
+    uint32_t assembly, branch, leaf;
+    sulfur_scene_node node = sulfur_scene_node_default();
+    assert_int_equal(sulfur_scene_add_definition(scene, &node, &assembly), SULFUR_STATUS_SUCCESS);
+    node.local = sulfur_transform_translation_f32((sulfur_vec3f){0, 2, 0});
+    assert_int_equal(sulfur_scene_add_definition(scene, &node, &branch), SULFUR_STATUS_SUCCESS);
+    node.local = sulfur_transform_translation_f32((sulfur_vec3f){0, 0, 3});
+    assert_int_equal(sulfur_scene_add_definition(scene, &node, &leaf), SULFUR_STATUS_SUCCESS);
+    uint32_t root_a, root_b, root_c;
+    assert_int_equal(sulfur_scene_instantiate(scene, assembly, UINT32_MAX, &root_a), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instantiate(scene, assembly, UINT32_MAX, &root_b), SULFUR_STATUS_SUCCESS);
+    uint32_t edge, first_edge, second_edge;
+    assert_int_equal(sulfur_scene_add_definition_child(scene, branch, leaf, &edge), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_add_definition_child(scene, assembly, branch, &first_edge), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_add_definition_child(scene, assembly, branch, &second_edge), SULFUR_STATUS_SUCCESS);
+    assert_int_not_equal(first_edge, second_edge);
+    assert_int_equal(sulfur_scene_add_definition_child(scene, leaf, assembly, &edge), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_scene_add_definition_child(scene, leaf, leaf, &edge), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_scene_add_definition_child(scene, assembly, branch, &edge), SULFUR_STATUS_INVALID_RANGE);
+    uint32_t child_slots;
+    const uint32_t *children = sulfur_scene_get_definition_children(scene, assembly, &child_slots);
+    assert_int_equal(child_slots, 2U);
+    assert_int_equal(children[first_edge], branch);
+    assert_int_equal(children[second_edge], branch);
+    assert_int_equal(sulfur_scene_instantiate(scene, assembly, root_b, &root_c), SULFUR_STATUS_INVALID_RANGE);
+    assert_int_equal(sulfur_scene_remove_definition(scene, branch), SULFUR_STATUS_RESOURCE_BUSY);
+    assert_int_equal(sulfur_scene_remove_definition_child(scene, assembly, first_edge), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_remove_occurrence(scene, root_a), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_remove_occurrence(scene, root_a), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_scene_instantiate(scene, leaf, root_a, &root_c), SULFUR_STATUS_INVALID_ARGUMENT);
+    uint32_t obsolete, replacement;
+    assert_int_equal(sulfur_scene_add_definition(scene, &node, &obsolete), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_remove_definition(scene, obsolete), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_add_definition(scene, &node, &replacement), SULFUR_STATUS_SUCCESS);
+    assert_int_not_equal(obsolete, replacement);
+    assert_null(sulfur_scene_get_definition(scene, obsolete));
+    assert_int_equal(sulfur_scene_instantiate(scene, obsolete, UINT32_MAX, &root_c), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_scene_instantiate(scene, assembly, UINT32_MAX, &root_c), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(root_c, 10U);
+    assert_int_equal(sulfur_scene_instantiate(scene, leaf, UINT32_MAX, &edge), SULFUR_STATUS_INVALID_RANGE);
+    const sulfur_scene_asset *asset = sulfur_scene_get_asset(scene);
+    assert_int_equal(asset->node_count, 13U);
+    assert_false(sulfur_scene_occurrence_exists(asset, root_a));
+    assert_false(sulfur_scene_occurrence_exists(asset, 2U));
+    const uint32_t branch_b = sulfur_scene_next_child(asset, root_b, UINT32_MAX);
+    const uint32_t branch_c = sulfur_scene_next_child(asset, root_c, UINT32_MAX);
+    const uint32_t leaf_b = sulfur_scene_next_child(asset, branch_b, UINT32_MAX);
+    const uint32_t leaf_c = sulfur_scene_next_child(asset, branch_c, UINT32_MAX);
+    assert_int_equal(branch_b, 6U);
+    assert_int_equal(leaf_b, 7U);
+    assert_int_equal(leaf_c, 12U);
+    assert_int_equal(sulfur_scene_next_child(asset, root_b, branch_b), UINT32_MAX);
+    assert_int_equal(sulfur_scene_next_occurrence(asset, leaf, UINT32_MAX), leaf_c);
+    assert_int_equal(sulfur_scene_next_occurrence(asset, leaf, leaf_c), leaf_b);
+    assert_int_equal(sulfur_scene_next_occurrence(asset, leaf, leaf_b), UINT32_MAX);
+    sulfur_scene_instance *instance;
+    assert_int_equal(sulfur_scene_instance_create(asset, &instance), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_get_world_f64(instance, root_a, NULL, NULL), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_scene_instance_set_local(instance, root_b,
+        sulfur_transform_translation_f32((sulfur_vec3f){4, 0, 0})), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_update(instance), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_updated_nodes(instance), 3U);
+    sulfur_mat4d world;
+    assert_int_equal(sulfur_scene_instance_get_world_f64(instance, leaf_b, &world, NULL), SULFUR_STATUS_SUCCESS);
+    assert_true(world.m[3] == 4 && world.m[7] == 2 && world.m[11] == 3);
+    assert_int_equal(sulfur_scene_instance_get_world_f64(instance, leaf_c, &world, NULL), SULFUR_STATUS_SUCCESS);
+    assert_true(world.m[3] == 0 && world.m[7] == 2 && world.m[11] == 3);
+    sulfur_scene_instance_destroy(instance);
+    sulfur_scene_destroy(scene);
+}
+
+static void test_definition_state(void **state)
+{
+    (void)state;
+    sulfur_scene *scene = NULL;
+    assert_int_equal(sulfur_scene_create(NULL, &scene), SULFUR_STATUS_SUCCESS);
+    sulfur_scene_node node = sulfur_scene_node_default();
+    uint32_t definition, a, b, unrelated;
+    assert_int_equal(sulfur_scene_add_definition(scene, &node, &definition), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instantiate(scene, definition, UINT32_MAX, &a), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instantiate(scene, definition, UINT32_MAX, &b), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_add_node(scene, &node, &unrelated), SULFUR_STATUS_SUCCESS);
+    const sulfur_mat4f authored = sulfur_transform_translation_f32((sulfur_vec3f){0, 0, 2});
+    node.local = authored;
+    assert_int_equal(sulfur_scene_set_definition(scene, definition, &node), SULFUR_STATUS_SUCCESS);
+    const sulfur_scene_asset *asset = sulfur_scene_get_asset(scene);
+    sulfur_scene_instance *left, *right;
+    assert_int_equal(sulfur_scene_instance_create(asset, &left), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_create(asset, &right), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_set_local(left, a, authored), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_set_visible(left, a, true), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_set_definition_local(left, definition,
+        sulfur_transform_translation_f32((sulfur_vec3f){4, 0, 5})), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_set_definition_visible(left, definition, false), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_update(left), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_updated_nodes(left), 1U);
+    sulfur_mat4d world;
+    assert_int_equal(sulfur_scene_instance_get_world_f64(left, a, &world, NULL), SULFUR_STATUS_SUCCESS);
+    assert_true(world.m[3] == 0 && world.m[11] == 2);
+    assert_int_equal(sulfur_scene_instance_get_world_f64(left, b, &world, NULL), SULFUR_STATUS_SUCCESS);
+    assert_true(world.m[3] == 4 && world.m[11] == 5);
+    assert_int_equal(sulfur_scene_instance_get_world_f64(right, b, &world, NULL), SULFUR_STATUS_SUCCESS);
+    assert_true(world.m[3] == 0 && world.m[11] == 2);
+    bool visible;
+    assert_int_equal(sulfur_scene_instance_get_visible(left, a, &visible), SULFUR_STATUS_SUCCESS);
+    assert_true(visible);
+    assert_int_equal(sulfur_scene_instance_get_visible(left, b, &visible), SULFUR_STATUS_SUCCESS);
+    assert_false(visible);
+    assert_int_equal(sulfur_scene_instance_get_visible(right, b, &visible), SULFUR_STATUS_SUCCESS);
+    assert_true(visible);
+
+    const sulfur_coordinate_system cylindrical = {.kind = SULFUR_COORDINATE_CYLINDRICAL};
+    const sulfur_scene_placement cartesian = {.enabled = true, .position = {3, 0, 0}};
+    const sulfur_scene_placement native = {.enabled = true, .coordinates = &cylindrical,
+        .position = {2, SULFUR_MATH_PI_F64 / 2, 1}};
+    assert_int_equal(sulfur_scene_instance_set_placement(left, a, &cartesian), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_set_definition_placement(left, definition, &native), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_set_definition_local_f64(left, definition,
+        sulfur_transform_translation_f64((sulfur_vec3d){1e12 + .25, 0, 5})), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_update(left), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_get_world_f64(left, a, &world, NULL), SULFUR_STATUS_SUCCESS);
+    assert_true(world.m[3] == 3 && world.m[11] == 2);
+    assert_int_equal(sulfur_scene_instance_get_world_f64(left, b, &world, NULL), SULFUR_STATUS_SUCCESS);
+    assert_true(world.m[3] == 1e12 + .25 && world.m[7] == 2 && world.m[11] == 6);
+    sulfur_mat4f relative;
+    assert_int_equal(sulfur_scene_instance_get_render_transform(left, b, (sulfur_vec3d){1e12, 0, 0}, &relative),
+        SULFUR_STATUS_SUCCESS);
+    assert_float_equal(relative.m[3], .25f, 0.f);
+    assert_int_equal(sulfur_scene_instance_update(left), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_updated_nodes(left), 0U);
+    sulfur_scene_instance_reset(left);
+    assert_int_equal(sulfur_scene_instance_update(left), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_get_world_f64(left, b, &world, NULL), SULFUR_STATUS_SUCCESS);
+    assert_true(world.m[3] == 0 && world.m[11] == 2);
+    sulfur_scene_instance_destroy(right);
+    sulfur_scene_instance_destroy(left);
+    sulfur_scene_destroy(scene);
+}
+
+static void test_definition_copy(void **state)
+{
+    (void)state;
+    sulfur_scene *scene = NULL;
+    assert_int_equal(sulfur_scene_create(NULL, &scene), SULFUR_STATUS_SUCCESS);
+    sulfur_scene_node node = sulfur_scene_node_default();
+    uint32_t root, part, copy, edge;
+    assert_int_equal(sulfur_scene_add_definition(scene, &node, &root), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_add_definition(scene, &node, &part), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_add_definition_child(scene, root, part, &edge), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_add_definition_child(scene, root, part, &edge), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_copy_definition(scene, root, true, &copy), SULFUR_STATUS_SUCCESS);
+    uint32_t slots;
+    const uint32_t *children = sulfur_scene_get_definition_children(scene, copy, &slots);
+    assert_int_equal(slots, 2U);
+    assert_int_equal(children[0], children[1]);
+    assert_int_not_equal(children[0], part);
+    node.local = sulfur_transform_translation_f32((sulfur_vec3f){0, 0, 7});
+    assert_int_equal(sulfur_scene_set_definition(scene, children[0], &node), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(sulfur_scene_get_definition(scene, part)->local.m[11], 0.f, 0.f);
+    assert_float_equal(sulfur_scene_get_definition(scene, children[1])->local.m[11], 7.f, 0.f);
+    sulfur_scene_destroy(scene);
+}
+
+static void test_definition_resources(void **state)
+{
+    (void)state;
+    sulfur_scene *scene = NULL;
+    assert_int_equal(sulfur_scene_create(NULL, &scene), SULFUR_STATUS_SUCCESS);
+    const sulfur_mesh_section sections[] = {{.material = 0U}, {.material = 1U}};
+    const sulfur_scene_morph morph = {.default_weight = .25f, .min_weight = 0.f, .max_weight = 1.f};
+    sulfur_scene_mesh mesh = {.geometry = {.sections = sections, .section_count = 1U, .material_count = 2U,
+        .bounds.box = {{-1, -1, -1}, {1, 1, 1}}}};
+    uint32_t initial_mesh, replacement;
+    assert_int_equal(sulfur_scene_add_mesh(scene, &mesh, &initial_mesh), SULFUR_STATUS_SUCCESS);
+    mesh.geometry.section_count = 2U;
+    mesh.geometry.bounds.box.max = (sulfur_vec3f){2, 3, 4};
+    mesh.morphs = &morph;
+    mesh.morph_count = 1U;
+    assert_int_equal(sulfur_scene_add_mesh(scene, &mesh, &replacement), SULFUR_STATUS_SUCCESS);
+    sulfur_scene_node node = sulfur_scene_node_default();
+    node.mesh = initial_mesh;
+    uint32_t definition, a, b, separate;
+    assert_int_equal(sulfur_scene_add_definition(scene, &node, &definition), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instantiate(scene, definition, UINT32_MAX, &a), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instantiate(scene, definition, UINT32_MAX, &b), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_add_node(scene, &node, &separate), SULFUR_STATUS_SUCCESS);
+    const sulfur_scene_asset *asset = sulfur_scene_get_asset(scene);
+    sulfur_scene_instance *first, *second;
+    assert_int_equal(sulfur_scene_instance_create(asset, &first), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_create(asset, &second), SULFUR_STATUS_SUCCESS);
+    assert_ptr_equal(sulfur_scene_node_mesh(first, a), sulfur_scene_node_mesh(second, b));
+    assert_int_equal(sulfur_scene_instance_set_material(first, b, 0U, 0U), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_set_material(first, separate, 0U, 1U), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_set_definition_material(first, definition, 0U, 1U), SULFUR_STATUS_SUCCESS);
+    uint32_t material;
+    assert_int_equal(sulfur_scene_instance_get_material(first, a, 0U, &material), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(material, 1U);
+    assert_int_equal(sulfur_scene_instance_get_material(first, b, 0U, &material), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(material, 0U);
+    assert_int_equal(sulfur_scene_instance_get_material(second, a, 0U, &material), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(material, 0U);
+    assert_int_equal(sulfur_scene_instance_set_definition_mesh(first, definition, replacement), SULFUR_STATUS_SUCCESS);
+    assert_ptr_equal(sulfur_scene_node_mesh(first, a), &asset->meshes[replacement]);
+    assert_ptr_equal(sulfur_scene_node_mesh(first, b), &asset->meshes[replacement]);
+    assert_ptr_equal(sulfur_scene_node_mesh(second, a), &asset->meshes[initial_mesh]);
+    assert_int_equal(sulfur_scene_instance_get_material(first, separate, 0U, &material), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(material, 1U);
+    assert_int_equal(sulfur_scene_instance_get_material(first, b, 1U, &material), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(material, 1U);
+    float weight;
+    assert_int_equal(sulfur_scene_instance_get_morph(first, b, 0U, &weight), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(weight, .25f, 0.f);
+    assert_int_equal(sulfur_scene_instance_set_morph(first, b, 0U, 1.f), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_get_morph(first, a, 0U, &weight), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(weight, .25f, 0.f);
+    assert_int_equal(sulfur_scene_instance_update(first), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_updated_nodes(first), 2U);
+    sulfur_aabbd bounds;
+    assert_int_equal(sulfur_scene_instance_get_bounds(first, a, &bounds), SULFUR_STATUS_SUCCESS);
+    assert_true(bounds.max.x == 2 && bounds.max.y == 3 && bounds.max.z == 4);
+    sulfur_scene_instance_reset(first);
+    assert_int_equal(sulfur_scene_instance_update(first), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_get_material(first, b, 1U, &material), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_scene_instance_get_bounds(first, a, &bounds), SULFUR_STATUS_SUCCESS);
+    assert_true(bounds.max.x == 1 && bounds.max.y == 1 && bounds.max.z == 1);
+    sulfur_scene_instance_destroy(second);
+    sulfur_scene_instance_destroy(first);
     sulfur_scene_destroy(scene);
 }
 
@@ -121,6 +405,8 @@ static void test_frames_and_precision(void **state)
 #ifdef __linux__
 static unsigned remaining;
 static bool failing;
+static unsigned remaining_reserves;
+static bool failing_reserve;
 void *__real_calloc(size_t count, size_t size);
 void *__wrap_calloc(size_t count, size_t size)
 {
@@ -129,6 +415,46 @@ void *__wrap_calloc(size_t count, size_t size)
         return NULL;
     }
     return __real_calloc(count, size);
+}
+
+void *__real_realloc(void *pointer, size_t size);
+void *__wrap_realloc(void *pointer, size_t size)
+{
+    if (failing_reserve && remaining_reserves-- == 0U) {
+        failing_reserve = false;
+        return NULL;
+    }
+    return __real_realloc(pointer, size);
+}
+
+static void test_failed_expansion(void **state)
+{
+    (void)state;
+    for (unsigned failure = 0U; failure < 3U; ++failure) {
+        sulfur_scene *scene = NULL;
+        assert_int_equal(sulfur_scene_create(NULL, &scene), SULFUR_STATUS_SUCCESS);
+        const sulfur_scene_node node = sulfur_scene_node_default();
+        uint32_t root, leaf, edge, occurrence;
+        assert_int_equal(sulfur_scene_add_definition(scene, &node, &root), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_scene_add_definition(scene, &node, &leaf), SULFUR_STATUS_SUCCESS);
+        for (uint32_t i = 0U; i < 8U; ++i) {
+            assert_int_equal(sulfur_scene_instantiate(scene, root, UINT32_MAX, &occurrence), SULFUR_STATUS_SUCCESS);
+        }
+        remaining_reserves = failure;
+        failing_reserve = true;
+        const sulfur_status status = sulfur_scene_add_definition_child(scene, root, leaf, &edge);
+        failing_reserve = false;
+        assert_int_equal(status, SULFUR_STATUS_ALLOCATION_FAILED);
+        uint32_t slots;
+        sulfur_scene_get_definition_children(scene, root, &slots);
+        assert_int_equal(slots, 0U);
+        assert_int_equal(sulfur_scene_add_definition_child(scene, root, leaf, &edge), SULFUR_STATUS_SUCCESS);
+        const sulfur_scene_asset *asset = sulfur_scene_get_asset(scene);
+        assert_int_equal(edge, 0U);
+        assert_int_equal(asset->node_count, 16U);
+        assert_true(sulfur_scene_next_child(asset, 0U, UINT32_MAX) < asset->node_count);
+        sulfur_scene_destroy(scene);
+    }
 }
 
 static void test_allocation_failure(void **state)
@@ -158,9 +484,11 @@ static void test_allocation_failure(void **state)
 int main(void)
 {
     const struct CMUnitTest tests[] = {
-        cmocka_unit_test(test_native_scene), cmocka_unit_test(test_frames_and_precision),
+        cmocka_unit_test(test_native_scene), cmocka_unit_test(test_definition_ownership),
+        cmocka_unit_test(test_shared_hierarchy), cmocka_unit_test(test_definition_state), cmocka_unit_test(test_definition_copy),
+        cmocka_unit_test(test_definition_resources), cmocka_unit_test(test_frames_and_precision),
 #ifdef __linux__
-        cmocka_unit_test(test_allocation_failure),
+        cmocka_unit_test(test_allocation_failure), cmocka_unit_test(test_failed_expansion),
 #endif
     };
     return cmocka_run_group_tests(tests, NULL, NULL);

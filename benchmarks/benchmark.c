@@ -711,7 +711,7 @@ bool bench_common_verified(const bench_backend_result results[BENCH_BACKEND_COUN
 
 uint32_t bench_registry_count(void)
 {
-    return 53U;
+    return 58U;
 }
 
 const bench_descriptor *bench_registry_get(uint32_t index)
@@ -770,6 +770,11 @@ const bench_descriptor *bench_registry_get(uint32_t index)
         case 50U: return bench_native_inverse_descriptor();
         case 51U: return bench_native_quaternion_descriptor();
         case 52U: return bench_native_normals_descriptor();
+        case 53U: return bench_scene_machinery_descriptor();
+        case 54U: return bench_scene_buildings_descriptor();
+        case 55U: return bench_scene_deep_descriptor();
+        case 56U: return bench_scene_mixed_descriptor();
+        case 57U: return bench_scene_animated_descriptor();
         default: return NULL;
     }
 }

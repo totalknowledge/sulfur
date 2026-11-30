@@ -1,3 +1,5 @@
+#include "examples/visual_example.h"
+
 #include <sulfur/ui.h>
 #include <sulfur/runtime.h>
 #include <sulfur/window.h>
@@ -22,7 +24,7 @@ typedef struct demo_state {
     uint32_t region_height;
     size_t activations;
     size_t renders;
-    bool one_frame;
+    uint32_t frame_limit;
 } demo_state;
 
 static void invalidate(void *user)
@@ -210,7 +212,10 @@ static sulfur_status render_window(sulfur_runtime *runtime,
     if (status == SULFUR_STATUS_SUCCESS) status = end;
     if (status == SULFUR_STATUS_SUCCESS) {
         ++state->renders;
-        if (state->one_frame) status = sulfur_runtime_request_stop(runtime);
+        if (state->frame_limit != 0U) {
+            status = state->renders >= state->frame_limit ? sulfur_runtime_request_stop(runtime) :
+                sulfur_runtime_request_render(runtime);
+        }
     }
     return status;
 }
@@ -218,9 +223,9 @@ static sulfur_status render_window(sulfur_runtime *runtime,
 int main(int argc, char **argv)
 {
     if (argc == 2 && strcmp(argv[1], "--headless") == 0) return run_headless();
-    demo_state state = {.one_frame = argc == 2 && strcmp(argv[1], "--once") == 0};
-    if (argc != 1 && !state.one_frame && (argc != 2 || strcmp(argv[1], "--window") != 0)) {
-        fputs("Usage: runtime [--headless | --window | --once]\n", stderr);
+    demo_state state = {0};
+    if (!sulfur_example_frame_options(argc, argv, &state.frame_limit)) {
+        fputs("Usage: runtime [--headless | --window | --once | --frames N]\n", stderr);
         return 1;
     }
     sulfur_event_context *events = NULL;

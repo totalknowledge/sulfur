@@ -275,6 +275,7 @@ int main(int argc, char **argv)
     sulfur_image_destroy(image);
     const struct timespec delay = {.tv_nsec = 16666667L};
     size_t frames = 0U;
+    sulfur_window_info previous = {0};
     while (status == SULFUR_STATUS_SUCCESS && (limit == 0U || frames < limit)) {
         sulfur_graphics_target *target = offscreen;
         sulfur_window_info info = {.logical_width = WIDTH, .logical_height = HEIGHT};
@@ -288,8 +289,10 @@ int main(int argc, char **argv)
             if (status != SULFUR_STATUS_SUCCESS || sulfur_window_should_close(window)) {
                 break;
             }
-            if (info.minimized || info.logical_width == 0U || info.logical_height == 0U) {
-                (void)nanosleep(&delay, NULL);
+            if (info.minimized || info.logical_width == 0U || info.logical_height == 0U ||
+                (limit == 0U && frames != 0U && info.logical_width == previous.logical_width &&
+                info.logical_height == previous.logical_height && info.display_scale == previous.display_scale)) {
+                status = sulfur_window_wait_events(windows);
                 continue;
             }
             status = sulfur_window_frame_begin(window, &target);
@@ -299,6 +302,7 @@ int main(int argc, char **argv)
             const sulfur_status end = headless ? sulfur_graphics_end(target) : sulfur_window_frame_end(window);
             if (status == SULFUR_STATUS_SUCCESS) {
                 status = end;
+                previous = info;
                 ++frames;
             }
         }

@@ -93,38 +93,22 @@ static sulfur_status upload(viewer *view, sulfur_graphics_context *graphics)
         const sulfur_scene_node *node = &scene->nodes[i];
         if (node->mesh >= scene->mesh_count || view->meshes[node->mesh] == NULL) continue;
         const sulfur_scene_mesh *mesh = &scene->meshes[node->mesh];
-        const sulfur_mesh_asset *asset = &mesh->geometry;
         sulfur_graphics_mesh *graphics_mesh = view->meshes[node->mesh];
         if (node->materials != NULL && mesh->material_slots != NULL) {
-            uint32_t *ids = calloc(asset->section_count, sizeof(*ids));
-            if (ids == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
-            bool changed = false;
-            for (uint32_t j = 0U; j < asset->section_count; ++j) {
-                status = sulfur_scene_instance_get_material(view->pose,i,j,&ids[j]);
-                if (status != SULFUR_STATUS_SUCCESS) break;
-                changed |= ids[j] != asset->sections[j].material;
+            status = sulfur_graphics_mesh_create_occurrence_variant(graphics_mesh, view->pose, i, &view->variants[i]);
+            if (status == SULFUR_STATUS_SUCCESS && view->variants[i] != NULL) {
+                graphics_mesh = view->variants[i];
             }
-            if (status == SULFUR_STATUS_SUCCESS && changed) {
-                status = sulfur_graphics_mesh_create_material_variant(graphics_mesh, asset, ids, asset->section_count,
-                    &view->variants[i]);
-                if (status == SULFUR_STATUS_SUCCESS) graphics_mesh = view->variants[i];
-            }
-            free(ids);
         }
         if (status == SULFUR_STATUS_SUCCESS && (mesh->skin != NULL || mesh->morph_count != 0U)) {
             status = sulfur_graphics_mesh_deformer_create(graphics_mesh, mesh, 0U, &view->deformers[i]);
         }
-        sulfur_mat4f matrix;
-        sulfur_scene_instance_get_node(view->pose, i, NULL, NULL, &matrix);
-        for (unsigned corner = 0U; corner < 8U; ++corner) {
-            const sulfur_vec3f p = {corner & 1U ? asset->bounds.box.max.x : asset->bounds.box.min.x,
-                corner & 2U ? asset->bounds.box.max.y : asset->bounds.box.min.y,
-                corner & 4U ? asset->bounds.box.max.z : asset->bounds.box.min.z};
-            sulfur_vec3f world;
-            if (sulfur_transform_point_f32(matrix, p, &world) == SULFUR_STATUS_SUCCESS) {
-                min = (sulfur_vec3f){fminf(min.x,world.x), fminf(min.y,world.y), fminf(min.z,world.z)};
-                max = (sulfur_vec3f){fmaxf(max.x,world.x), fmaxf(max.y,world.y), fmaxf(max.z,world.z)};
-            }
+        sulfur_aabbd bounds;
+        if (sulfur_scene_instance_get_bounds(view->pose, i, &bounds) == SULFUR_STATUS_SUCCESS) {
+            min = (sulfur_vec3f){fminf(min.x,(float)bounds.min.x), fminf(min.y,(float)bounds.min.y),
+                fminf(min.z,(float)bounds.min.z)};
+            max = (sulfur_vec3f){fmaxf(max.x,(float)bounds.max.x), fmaxf(max.y,(float)bounds.max.y),
+                fmaxf(max.z,(float)bounds.max.z)};
         }
     }
     if (isfinite(min.x) && isfinite(max.x)) {
@@ -156,8 +140,8 @@ static const sulfur_animation_clip *sample_pose(viewer *view, double delta, sulf
     }
     view->playback.time = fmax(clip->start, fmin(clip->end, view->playback.time));
     *status = sulfur_animation_playback_advance(clip, delta, &view->playback);
-    const sulfur_animation_sample sample = {clip, view->playback.time, external ? view->binding : NULL,
-        external ? view->motion->node_count : 0U};
+    const sulfur_animation_sample sample = {.clip = clip, .time = view->playback.time,
+        .node_mapping = external ? view->binding : NULL, .mapping_count = external ? view->motion->node_count : 0U};
     if (*status == SULFUR_STATUS_SUCCESS) *status = sulfur_animation_apply(view->pose, &sample, NULL, 0.f);
     return clip;
 }
@@ -244,13 +228,9 @@ static sulfur_status draw(sulfur_graphics_target *target, viewer *view, float wi
     const uint32_t selected = view->selected % (view->scene->mesh_count + 1U);
     for (uint32_t i = 0U; i < view->scene->node_count && status == SULFUR_STATUS_SUCCESS; ++i) {
         const sulfur_scene_node *node = &view->scene->nodes[i];
-        if (!node->visible || node->mesh >= view->scene->mesh_count || (selected != 0U && node->mesh + 1U != selected)) continue;
+        if (node->mesh >= view->scene->mesh_count || (selected != 0U && node->mesh + 1U != selected)) continue;
         sulfur_graphics_mesh *mesh = view->variants[i] != NULL ? view->variants[i] : view->meshes[node->mesh];
         if (mesh == NULL) continue;
-        sulfur_scene_instance_get_node(view->pose, i, NULL, NULL, &params.model);
-        const float *m = params.model.m;
-        const sulfur_vec3f x = {m[0],m[4],m[8]}, y = {m[1],m[5],m[9]}, z = {m[2],m[6],m[10]};
-        params.depth.clockwise_front = sulfur_vec3f_dot(x, sulfur_vec3f_cross(y,z)) < 0.f;
         params.deformer = view->deformers[i];
         if (view->use_morph) {
             const sulfur_scene_mesh *source = &view->scene->meshes[node->mesh];
@@ -263,7 +243,9 @@ static sulfur_status draw(sulfur_graphics_target *target, viewer *view, float wi
         if (status == SULFUR_STATUS_SUCCESS && params.deformer != NULL) {
             status = sulfur_graphics_mesh_deformer_update(view->deformers[i], view->pose, i, view->policy, NULL);
         }
-        if (status == SULFUR_STATUS_SUCCESS) status = sulfur_graphics_draw_mesh(target, mesh, &params);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_graphics_draw_scene_mesh(target, mesh, view->pose, i, (sulfur_vec3d){0}, &params);
+        }
     }
     if (status == SULFUR_STATUS_SUCCESS && view->bones) {
         status = draw_bones(target, view, sulfur_mat4f_mul(params.projection, params.view), width, height);

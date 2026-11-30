@@ -343,9 +343,7 @@ static sulfur_status run_cpu(sulfur_graphics_mesh_deformer *deformer, const sulf
 sulfur_status sulfur_graphics_mesh_deformer_update(sulfur_graphics_mesh_deformer *deformer,
     const sulfur_scene_instance *instance, uint32_t node, sulfur_deformation_policy policy, sulfur_compute_timing *timing)
 {
-    const sulfur_scene_asset *asset = sulfur_scene_instance_get_asset(instance);
-    if (deformer == NULL || asset == NULL || node >= asset->node_count || asset->nodes[node].mesh >= asset->mesh_count ||
-        &asset->meshes[asset->nodes[node].mesh] != deformer->source || policy > SULFUR_DEFORMATION_VULKAN ||
+    if (deformer == NULL || sulfur_scene_node_mesh(instance, node) != deformer->source || policy > SULFUR_DEFORMATION_VULKAN ||
         policy < SULFUR_DEFORMATION_AUTO) return SULFUR_STATUS_INVALID_ARGUMENT;
     if (deformer->geometry.frame_references != 0U) return SULFUR_STATUS_RESOURCE_BUSY;
     if (timing != NULL) *timing = (sulfur_compute_timing){0};

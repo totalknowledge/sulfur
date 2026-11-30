@@ -10,6 +10,35 @@ const size_t sulfur_geometry_attribute_widths[ATTRIBUTE_COUNT] = {
     sizeof(sulfur_vec3f), sizeof(sulfur_vec3f), sizeof(sulfur_vec2f), sizeof(sulfur_vec4f), sizeof(sulfur_vec4f),
 };
 
+sulfur_status sulfur_aabb_transform_f64(sulfur_aabbd bounds, sulfur_mat4d transform, sulfur_aabbd *result)
+{
+    if (result == NULL || !sulfur_transform_is_affine_f64(transform)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    const double lower[] = {bounds.min.x, bounds.min.y, bounds.min.z};
+    const double upper[] = {bounds.max.x, bounds.max.y, bounds.max.z};
+    for (size_t i = 0U; i < 3U; ++i) {
+        if (!isfinite(lower[i]) || !isfinite(upper[i]) || lower[i] > upper[i]) {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+    }
+    double minimum[3], maximum[3];
+    for (size_t row = 0U; row < 3U; ++row) {
+        minimum[row] = transform.m[row * 4U + 3U];
+        maximum[row] = minimum[row];
+        for (size_t column = 0U; column < 3U; ++column) {
+            const double coefficient = transform.m[row * 4U + column];
+            minimum[row] += coefficient * (coefficient < 0.0 ? upper[column] : lower[column]);
+            maximum[row] += coefficient * (coefficient < 0.0 ? lower[column] : upper[column]);
+        }
+        if (!isfinite(minimum[row]) || !isfinite(maximum[row])) {
+            return SULFUR_STATUS_INVALID_RANGE;
+        }
+    }
+    *result = (sulfur_aabbd){.min = {minimum[0], minimum[1], minimum[2]}, .max = {maximum[0], maximum[1], maximum[2]}};
+    return SULFUR_STATUS_SUCCESS;
+}
+
 sulfur_status sulfur_geometry_allocate_array(size_t count, size_t width, size_t limit, size_t *allocated,
                                              void **output)
 {

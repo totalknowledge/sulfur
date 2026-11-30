@@ -1,5 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 
+#include "examples/visual_example.h"
+
 #include <sulfur/graphics.h>
 #include <sulfur/window.h>
 
@@ -61,8 +63,13 @@ static sulfur_status draw_at(sulfur_graphics_target *target,
     return status;
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
+    uint32_t frames;
+    if (!sulfur_example_frame_options(argc, argv, &frames)) {
+        fputs("Usage: textures [--frames N]\n", stderr);
+        return 2;
+    }
     sulfur_window_context *context = NULL;
     sulfur_window *window = NULL;
     sulfur_graphics_context *graphics = NULL;
@@ -145,7 +152,9 @@ int main(void)
     const sulfur_graphics_image_region animated = {64U, 64U, 64U, 64U};
     const struct timespec delay = {.tv_nsec = 16000000L};
     uint32_t tick = 0U;
-    while (status == SULFUR_STATUS_SUCCESS && !sulfur_window_should_close(window)) {
+    uint32_t presented = 0U;
+    while (status == SULFUR_STATUS_SUCCESS && !sulfur_window_should_close(window) &&
+        (frames == 0U || presented < frames)) {
         status = sulfur_window_poll_events(context);
         if (status != SULFUR_STATUS_SUCCESS || sulfur_window_should_close(window)) {
             break;
@@ -237,6 +246,7 @@ int main(void)
         }
         if (status == SULFUR_STATUS_SUCCESS) {
             status = sulfur_window_frame_end(window);
+            presented += status == SULFUR_STATUS_SUCCESS;
         }
         ++tick;
         (void)nanosleep(&delay, NULL);

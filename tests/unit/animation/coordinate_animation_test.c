@@ -50,8 +50,84 @@ static void test_policy(void **state)
     sulfur_scene_instance_destroy(scene);
 }
 
+static void test_shared_animation(void **state)
+{
+    (void)state;
+    sulfur_scene *scene = NULL;
+    assert_int_equal(sulfur_scene_create(NULL, &scene), SULFUR_STATUS_SUCCESS);
+    const sulfur_scene_node group = sulfur_scene_node_default();
+    uint32_t assembly, joint, shape, mesh_id, unused, edge;
+    assert_int_equal(sulfur_scene_add_definition(scene, &group, &assembly), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_add_definition(scene, &group, &joint), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instantiate(scene, assembly, UINT32_MAX, &unused), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_remove_occurrence(scene, unused), SULFUR_STATUS_SUCCESS);
+    const sulfur_skin_joint bone = {.node = joint, .geometry_to_joint = sulfur_mat4f_identity()};
+    const sulfur_scene_skin skin = {.joints = &bone, .joint_count = 1U, .joints_are_definitions = true};
+    const sulfur_scene_morph morph = {.min_weight = 0.f, .max_weight = 1.f};
+    const sulfur_scene_mesh mesh = {.skin = &skin, .morphs = &morph, .morph_count = 1U};
+    assert_int_equal(sulfur_scene_add_mesh(scene, &mesh, &mesh_id), SULFUR_STATUS_SUCCESS);
+    sulfur_scene_node node = group;
+    node.mesh = mesh_id;
+    assert_int_equal(sulfur_scene_add_definition(scene, &node, &shape), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_add_definition_child(scene, assembly, shape, &edge), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_add_definition_child(scene, assembly, joint, &edge), SULFUR_STATUS_SUCCESS);
+    uint32_t a, b;
+    assert_int_equal(sulfur_scene_instantiate(scene, assembly, UINT32_MAX, &a), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instantiate(scene, assembly, UINT32_MAX, &b), SULFUR_STATUS_SUCCESS);
+    const sulfur_scene_asset *asset = sulfur_scene_get_asset(scene);
+    const uint32_t shape_a = sulfur_scene_next_child(asset, a, UINT32_MAX);
+    const uint32_t shape_b = sulfur_scene_next_child(asset, b, UINT32_MAX);
+    const uint32_t bone_b = sulfur_scene_next_child(asset, b, shape_b);
+    sulfur_scene_instance *first, *second;
+    assert_int_equal(sulfur_scene_instance_create(asset, &first), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_create(asset, &second), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_set_local(first, b,
+        sulfur_transform_translation_f32((sulfur_vec3f){10, 0, 0})), SULFUR_STATUS_SUCCESS);
+    const sulfur_animation_key translation[] = {{.time = 0}, {.time = 1, .value = {2, 0, 0, 0}}};
+    const sulfur_animation_key weight[] = {{.time = 0}, {.time = 1, .value = {1, 0, 0, 0}}};
+    const sulfur_animation_track tracks[] = {
+        {.target = SULFUR_ANIMATION_TRANSLATION, .scope = SULFUR_ANIMATION_DEFINITION,
+            .index = joint, .keys = translation, .key_count = 2U},
+        {.target = SULFUR_ANIMATION_MORPH, .scope = SULFUR_ANIMATION_DEFINITION,
+            .index = shape, .keys = weight, .key_count = 2U},
+    };
+    const sulfur_animation_clip shared = {.tracks = tracks, .track_count = 2U, .end = 1.0};
+    const sulfur_animation_sample shared_a = {.clip = &shared, .time = .5};
+    const sulfur_animation_sample shared_b = {.clip = &shared, .time = 1.0};
+    assert_int_equal(sulfur_animation_apply(first, &shared_a, &shared_b, .5f), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_animation_apply(second, &shared_a, NULL, 0.f), SULFUR_STATUS_SUCCESS);
+    sulfur_mat4f palette;
+    assert_int_equal(sulfur_scene_skin_palette(first, shape_a, &palette, NULL, 1U), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(palette.m[3], 1.5f, 0.f);
+    assert_int_equal(sulfur_scene_skin_palette(first, shape_b, &palette, NULL, 1U), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(palette.m[3], 1.5f, 0.f);
+    const sulfur_animation_track independent = {.target = SULFUR_ANIMATION_TRANSLATION,
+        .index = bone_b, .keys = translation, .key_count = 2U};
+    const sulfur_animation_clip one_joint = {.tracks = &independent, .track_count = 1U, .end = 1.0};
+    const sulfur_animation_sample one_sample = {.clip = &one_joint, .time = .25};
+    assert_int_equal(sulfur_animation_apply(first, &one_sample, NULL, 0.f), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_skin_palette(first, shape_b, &palette, NULL, 1U), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(palette.m[3], .5f, 0.f);
+    assert_int_equal(sulfur_scene_skin_palette(first, shape_a, &palette, NULL, 1U), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(palette.m[3], 1.5f, 0.f);
+    assert_int_equal(sulfur_scene_skin_palette(second, shape_b, &palette, NULL, 1U), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(palette.m[3], 1.f, 0.f);
+    float measured;
+    assert_int_equal(sulfur_scene_instance_get_morph(first, shape_b, 0U, &measured), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(measured, .75f, 0.f);
+    assert_int_equal(sulfur_scene_instance_set_morph(first, shape_b, 0U, .25f), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_animation_apply(first, &shared_b, NULL, 0.f), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_get_morph(first, shape_b, 0U, &measured), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(measured, .25f, 0.f);
+    assert_int_equal(sulfur_scene_instance_get_morph(first, shape_a, 0U, &measured), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(measured, 1.f, 0.f);
+    sulfur_scene_instance_destroy(second);
+    sulfur_scene_instance_destroy(first);
+    sulfur_scene_destroy(scene);
+}
+
 int main(void)
 {
-    const struct CMUnitTest tests[] = {cmocka_unit_test(test_policy)};
+    const struct CMUnitTest tests[] = {cmocka_unit_test(test_policy), cmocka_unit_test(test_shared_animation)};
     return cmocka_run_group_tests(tests, NULL, NULL);
 }

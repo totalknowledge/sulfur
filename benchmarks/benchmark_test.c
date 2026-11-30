@@ -14,7 +14,7 @@
 static void test_registry_and_lookup(void **state)
 {
     (void)state;
-    assert_int_equal(bench_registry_count(), 53U);
+    assert_int_equal(bench_registry_count(), 58U);
     const char *expected[] = {
         "matrix", "gravity", "intersection", "integration",
         "monte-carlo", "sorting", "convolution", "ray-sphere", "nearest",

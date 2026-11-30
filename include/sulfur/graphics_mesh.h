@@ -54,6 +54,14 @@ sulfur_status sulfur_graphics_mesh_create_material_variant(sulfur_graphics_mesh 
     const uint32_t *section_materials, uint32_t section_count, sulfur_graphics_mesh **variant);
 sulfur_status sulfur_graphics_draw_mesh(sulfur_graphics_target *target,
     const sulfur_graphics_mesh *mesh, const sulfur_graphics_mesh_draw *draw);
+/* The caller supplies an uploaded mesh or material variant for this
+ * occurrence. The draw uses its effective visibility and relative transform. */
+sulfur_status sulfur_graphics_draw_scene_mesh(sulfur_graphics_target *target,
+    const sulfur_graphics_mesh *mesh, const sulfur_scene_instance *instance, uint32_t occurrence,
+    sulfur_vec3d origin, const sulfur_graphics_mesh_draw *draw);
+/* Returns an owned variant, or NULL if the original section bindings match. */
+sulfur_status sulfur_graphics_mesh_create_occurrence_variant(sulfur_graphics_mesh *mesh,
+    const sulfur_scene_instance *instance, uint32_t occurrence, sulfur_graphics_mesh **variant);
 sulfur_status sulfur_graphics_mesh_deformer_create(sulfur_graphics_mesh *mesh,
     const sulfur_scene_mesh *source, uint32_t gpu_vertex_threshold, sulfur_graphics_mesh_deformer **deformer);
 sulfur_status sulfur_graphics_mesh_deformer_update(sulfur_graphics_mesh_deformer *deformer,

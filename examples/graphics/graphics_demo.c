@@ -470,14 +470,10 @@ static sulfur_status run_demo(const demo_options *options)
     sulfur_pane *panes[6] = {0};
     sulfur_window_rect prior[6] = {0};
     demo_assets assets = {0};
-    bool headless = options->headless;
+    const bool headless = options->headless;
     sulfur_status status = SULFUR_STATUS_SUCCESS;
     if (!headless) {
         status = sulfur_window_context_create(&window_context);
-        if (status == SULFUR_STATUS_UNSUPPORTED) {
-            headless = true;
-            status = SULFUR_STATUS_SUCCESS;
-        }
     }
     if (status == SULFUR_STATUS_SUCCESS && !headless) {
         sulfur_window_config config;

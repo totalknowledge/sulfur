@@ -106,7 +106,7 @@ static void test_binary_scene(void **state)
 
     sulfur_vec3f first[8], second[8], normals[8];
     assert_int_equal(sulfur_scene_deform_cpu(pose, panel, first, normals, NULL, 8), SULFUR_STATUS_SUCCESS);
-    const sulfur_animation_sample lift = {&scene->clips[clip_named(scene, "Lift")], .5, NULL, 0};
+    const sulfur_animation_sample lift = {.clip = &scene->clips[clip_named(scene, "Lift")], .time = .5};
     assert_int_equal(sulfur_animation_apply(pose, &lift, NULL, 0.f), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_scene_deform_cpu(pose, panel, second, normals, NULL, 8), SULFUR_STATUS_SUCCESS);
     for (unsigned i = 0U; i < 8U; ++i) {
@@ -155,7 +155,7 @@ static void test_motion_binding(void **state)
     assert_int_equal(sulfur_scene_instance_get_material(rest,right,0,&current),SULFUR_STATUS_SUCCESS);
     assert_int_equal(current,original);
     const uint32_t tip = node_named(scene, "JointTip");
-    const sulfur_animation_sample sample = {clip, .25, mapping, source->node_count};
+    const sulfur_animation_sample sample = {.clip = clip, .time = .25, .node_mapping = mapping, .mapping_count = source->node_count};
     assert_int_equal(sulfur_animation_apply(pose, &sample, NULL, 0.f), SULFUR_STATUS_SUCCESS);
     sulfur_mat4f world;
     assert_int_equal(sulfur_scene_instance_get_node(pose, tip, NULL, &world, NULL), SULFUR_STATUS_SUCCESS);
@@ -198,7 +198,7 @@ static void test_ufbx_reference(void **state)
     assert_non_null(animation);
     const double times[] = {.125,.375,.5,.75};
     for (size_t i = 0U; i < sizeof(times)/sizeof(times[0]); ++i) {
-        const sulfur_animation_sample sample = {clip,times[i],NULL,0U};
+        const sulfur_animation_sample sample = {.clip = clip, .time = times[i]};
         assert_int_equal(sulfur_animation_apply(pose, &sample, NULL, 0.f), SULFUR_STATUS_SUCCESS);
         sulfur_mat4f matrix;
         assert_int_equal(sulfur_scene_instance_get_node(pose,badge,NULL,&matrix,NULL), SULFUR_STATUS_SUCCESS);

@@ -78,7 +78,8 @@ static sulfur_status fbx_skin(fbx_import *import, const ufbx_mesh *mesh, sulfur_
             weights[first + j] = (sulfur_skin_influence){weight.cluster_index, (float)(weight.weight / total)};
         }
     }
-    *output = (sulfur_scene_skin){joints, (uint32_t)skin->clusters.count, offsets, weights, offsets[vertex_count]};
+    *output = (sulfur_scene_skin){.joints = joints, .joint_count = (uint32_t)skin->clusters.count,
+        .first_influence = offsets, .influences = weights, .influence_count = offsets[vertex_count]};
     result->skin = output;
     return SULFUR_STATUS_SUCCESS;
 }

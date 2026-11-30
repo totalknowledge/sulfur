@@ -1,5 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 
+#include "examples/visual_example.h"
+
 #include <sulfur/graphics.h>
 #include <sulfur/window.h>
 
@@ -89,17 +91,22 @@ static double elapsed_ms(struct timespec start, struct timespec end)
 
 int main(int argc, char **argv)
 {
-    float retention = 0.5f;
-    if (argc != 1) {
-        if (argc != 3 || strcmp(argv[1], "--retention") != 0) {
-            fprintf(stderr, "Usage: hybrid [--retention 0.0..1.0]\n");
-            return 2;
-        }
-        char *end = NULL;
-        retention = strtof(argv[2], &end);
-        if (end == argv[2] || *end != '\0' || !isfinite(retention) ||
-            retention < 0.0f || retention > 1.0f) {
-            fprintf(stderr, "Retention must be between 0.0 and 1.0.\n");
+    float retention = .5f;
+    uint32_t frames = 0U;
+    for (int i = 1; i < argc; ++i) {
+        if (strcmp(argv[i], "--frames") == 0 && i + 1 < argc &&
+            sulfur_example_parse_frames(argv[i + 1], &frames)) {
+            ++i;
+        } else if (strcmp(argv[i], "--retention") == 0 && i + 1 < argc) {
+            char *end;
+            const char *text = argv[++i];
+            retention = strtof(text, &end);
+            if (end == text || *end != '\0' || !isfinite(retention) || retention < 0.f || retention > 1.f) {
+                fputs("Retention must be between 0 and 1.\n", stderr);
+                return 2;
+            }
+        } else {
+            fputs("Usage: hybrid [--retention 0.0..1.0] [--frames N]\n", stderr);
             return 2;
         }
     }
@@ -150,7 +157,8 @@ int main(int argc, char **argv)
     }
     const struct timespec delay = {.tv_nsec = 16000000L};
     uint32_t tick = 0U;
-    while (status == SULFUR_STATUS_SUCCESS && !sulfur_window_should_close(window)) {
+    uint32_t presented = 0U;
+    while (status == SULFUR_STATUS_SUCCESS && !sulfur_window_should_close(window) && (frames == 0U || presented < frames)) {
         status = sulfur_window_poll_events(context);
         if (status != SULFUR_STATUS_SUCCESS || sulfur_window_should_close(window)) {
             break;
@@ -190,6 +198,7 @@ int main(int argc, char **argv)
         }
         if (status == SULFUR_STATUS_SUCCESS) {
             status = sulfur_window_frame_end(window);
+            presented += status == SULFUR_STATUS_SUCCESS;
         }
         if (status == SULFUR_STATUS_SUCCESS) {
             (void)clock_gettime(CLOCK_MONOTONIC, &end);

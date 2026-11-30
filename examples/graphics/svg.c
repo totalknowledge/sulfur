@@ -1,5 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 
+#include "examples/visual_example.h"
+
 #include <sulfur/graphics_svg.h>
 #include <sulfur/window.h>
 
@@ -35,11 +37,6 @@ static int run_window_example(const char *icon_markup, uint32_t max_frames)
     }
     if (status == SULFUR_STATUS_SUCCESS) {
         status = sulfur_window_context_create(&context);
-    }
-    if (status == SULFUR_STATUS_UNSUPPORTED) {
-        puts("SKIP: no Wayland compositor is available");
-        status = SULFUR_STATUS_SUCCESS;
-        goto cleanup;
     }
     sulfur_window_config config;
     sulfur_window_config_default(&config);
@@ -80,6 +77,7 @@ static int run_window_example(const char *icon_markup, uint32_t max_frames)
             (sulfur_graphics_image_region){.width = 64U, .height = 64U}, icon);
     }
     const struct timespec delay = {.tv_nsec = 16000000L};
+    sulfur_window_info previous = {0};
     while (status == SULFUR_STATUS_SUCCESS && !sulfur_window_should_close(window)) {
         status = sulfur_window_poll_events(context);
         if (status != SULFUR_STATUS_SUCCESS || sulfur_window_should_close(window)) {
@@ -87,8 +85,13 @@ static int run_window_example(const char *icon_markup, uint32_t max_frames)
         }
         sulfur_window_info info = {0};
         status = sulfur_window_get_info(window, &info);
-        if (status != SULFUR_STATUS_SUCCESS || info.logical_width == 0U ||
-            info.logical_height == 0U) {
+        if (status != SULFUR_STATUS_SUCCESS) {
+            break;
+        }
+        if (info.minimized || info.logical_width == 0U || info.logical_height == 0U ||
+            (max_frames == 0U && presented != 0U && info.logical_width == previous.logical_width &&
+                info.logical_height == previous.logical_height && info.display_scale == previous.display_scale)) {
+            status = sulfur_window_wait_events(context);
             continue;
         }
         double scaled_width = 160.0 * info.display_scale;
@@ -167,13 +170,15 @@ static int run_window_example(const char *icon_markup, uint32_t max_frames)
             if (status == SULFUR_STATUS_SUCCESS) {
                 status = end;
             }
-            if (status == SULFUR_STATUS_SUCCESS && ++presented == max_frames) {
-                break;
+            if (status == SULFUR_STATUS_SUCCESS) {
+                previous = info;
+                if (++presented == max_frames) {
+                    break;
+                }
             }
         }
         (void)nanosleep(&delay, NULL);
     }
-cleanup:
     if (presented > 0U) {
         printf("Presented %u SVG frames\n", presented);
     }
@@ -212,22 +217,14 @@ int main(int argc, char **argv)
         "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'>"
         "<circle id='icon' class='theme' cx='32' cy='32' r='27' "
         "fill='#ffb540' stroke='#ffffff' stroke-width='3'/></svg>";
-    if (argc >= 2 && strcmp(argv[1], "--window") == 0) {
-        uint32_t frames = 0U;
-        if (argc == 4 && strcmp(argv[2], "--frames") == 0) {
-            char *end = NULL;
-            unsigned long count = strtoul(argv[3], &end, 10);
-            if (argv[3][0] >= '0' && argv[3][0] <= '9' && *end == '\0' &&
-                count > 0UL && count < UINT32_MAX) {
-                frames = (uint32_t)count;
-            }
-        }
-        if (argc == 2 || frames != 0U) {
+    if (argc != 2 || strcmp(argv[1], "--headless") != 0) {
+        uint32_t frames;
+        if (sulfur_example_frame_options(argc, argv, &frames) ||
+            (argc == 4 && strcmp(argv[1], "--window") == 0 && strcmp(argv[2], "--frames") == 0 &&
+                sulfur_example_parse_frames(argv[3], &frames))) {
             return run_window_example(icon_markup, frames);
         }
-    }
-    if (argc != 1) {
-        fputs("Usage: svg [--window [--frames N]]\n", stderr);
+        fputs("Usage: svg [--window] [--frames N] | --headless\n", stderr);
         return 1;
     }
     sulfur_svg *icon = NULL;

@@ -469,6 +469,39 @@ sulfur_status sulfur_graphics_mesh_create_material_variant(sulfur_graphics_mesh 
     return status;
 }
 
+sulfur_status sulfur_graphics_mesh_create_occurrence_variant(sulfur_graphics_mesh *mesh,
+    const sulfur_scene_instance *instance, uint32_t occurrence, sulfur_graphics_mesh **variant)
+{
+    if (variant == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *variant = NULL;
+    const sulfur_scene_mesh *source = sulfur_scene_node_mesh(instance, occurrence);
+    if (mesh == NULL || mesh->base != NULL || source == NULL || source->geometry.section_count != mesh->section_count ||
+        source->geometry.sections == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    const size_t count = source->geometry.section_count;
+    if (count > SIZE_MAX / sizeof(uint32_t)) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    uint32_t *materials = calloc(count, sizeof(*materials));
+    if (materials == NULL) {
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    bool changed = false;
+    sulfur_status status = SULFUR_STATUS_SUCCESS;
+    for (uint32_t i = 0U; i < count && status == SULFUR_STATUS_SUCCESS; ++i) {
+        status = sulfur_scene_instance_get_material(instance, occurrence, i, &materials[i]);
+        changed |= materials[i] != source->geometry.sections[i].material;
+    }
+    if (status == SULFUR_STATUS_SUCCESS && changed) {
+        status = sulfur_graphics_mesh_create_material_variant(mesh, &source->geometry, materials, (uint32_t)count, variant);
+    }
+    free(materials);
+    return status;
+}
+
 static int compare_depth(const void *left, const void *right)
 {
     const graphics_mesh_order *a = left, *b = right;
@@ -598,6 +631,29 @@ sulfur_status sulfur_graphics_draw_mesh(sulfur_graphics_target *target,
     if (status != SULFUR_STATUS_SUCCESS) {
         sulfur_graphics_release_draws_from(target, first_draw);
         target->aux_count = first_aux;
+    }
+    return status;
+}
+
+sulfur_status sulfur_graphics_draw_scene_mesh(sulfur_graphics_target *target,
+    const sulfur_graphics_mesh *mesh, const sulfur_scene_instance *instance, uint32_t occurrence,
+    sulfur_vec3d origin, const sulfur_graphics_mesh_draw *draw)
+{
+    if (target == NULL || mesh == NULL || draw == NULL || mesh->context != target->context) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    bool visible;
+    sulfur_status status = sulfur_scene_instance_get_visible(instance, occurrence, &visible);
+    if (status != SULFUR_STATUS_SUCCESS || !visible) {
+        return status;
+    }
+    sulfur_graphics_mesh_draw resolved = *draw;
+    status = sulfur_scene_instance_get_render_transform(instance, occurrence, origin, &resolved.model);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        const float *m = resolved.model.m;
+        const sulfur_vec3f x = {m[0], m[4], m[8]}, y = {m[1], m[5], m[9]}, z = {m[2], m[6], m[10]};
+        resolved.depth.clockwise_front ^= sulfur_vec3f_dot(x, sulfur_vec3f_cross(y, z)) < 0.f;
+        status = sulfur_graphics_draw_mesh(target, mesh, &resolved);
     }
     return status;
 }

@@ -7,7 +7,7 @@ cc_test(
     deps = ["//:sulfur_scene", "@cmocka//:cmocka"],
     linkstatic = True,
     linkopts = select({
-        "@platforms//os:linux": ["-Wl,--wrap=calloc"],
+        "@platforms//os:linux": ["-Wl,--wrap=calloc", "-Wl,--wrap=realloc"],
         "//conditions:default": [],
     }),
 )

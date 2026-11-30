@@ -1,5 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 
+#include "examples/visual_example.h"
+
 #include <sulfur/ui.h>
 #include <sulfur/window.h>
 
@@ -125,11 +127,10 @@ int sulfur_ui_example_run(int argc, char **argv, const char *title, uint32_t wid
     sulfur_status (*setup)(sulfur_ui_context *, sulfur_graphics_context *, sulfur_event_context *, void *),
     sulfur_status (*labels)(sulfur_graphics_target *, bool, void *), void *user)
 {
-    bool headless = argc == 2 && strcmp(argv[1], "--headless") == 0;
-    bool one_frame = argc == 2 && strcmp(argv[1], "--once") == 0;
-    if (argc != 1 && !headless && !one_frame &&
-        (argc != 2 || strcmp(argv[1], "--window") != 0)) {
-        fputs("Usage: example [--headless | --window | --once]\n", stderr);
+    const bool headless = argc == 2 && strcmp(argv[1], "--headless") == 0;
+    uint32_t limit = 0U;
+    if (!headless && !sulfur_example_frame_options(argc, argv, &limit)) {
+        fputs("Usage: example [--headless | --window | --once | --frames N]\n", stderr);
         return 1;
     }
 
@@ -201,7 +202,7 @@ int sulfur_ui_example_run(int argc, char **argv, const char *title, uint32_t wid
             status = sulfur_window_get_info(demo.window, &info);
         }
         if (status == SULFUR_STATUS_SUCCESS && !info.minimized && info.logical_width > 0U &&
-            info.logical_height > 0U && (demo.redraw || sulfur_ui_is_dirty(demo.ui))) {
+            info.logical_height > 0U && (limit != 0U || demo.redraw || sulfur_ui_is_dirty(demo.ui))) {
             stage = "setting the gallery region";
             if (region_width != info.logical_width || region_height != info.logical_height) {
                 region_width = info.logical_width;
@@ -258,13 +259,13 @@ int sulfur_ui_example_run(int argc, char **argv, const char *title, uint32_t wid
             if (headless && status == SULFUR_STATUS_SUCCESS) {
                 status = sulfur_graphics_target_wait(offscreen);
             }
-            if (headless || one_frame) {
+            if (headless || (limit != 0U && rendered >= limit)) {
                 break;
             }
         }
         if (status == SULFUR_STATUS_SUCCESS) {
             stage = "waiting for Wayland events";
-            status = sulfur_event_loop_wait(loop);
+            status = limit != 0U && !info.minimized ? sulfur_event_loop_poll(loop) : sulfur_event_loop_wait(loop);
         }
         if (status == SULFUR_STATUS_SUCCESS) {
             stage = "dispatching Wayland events";

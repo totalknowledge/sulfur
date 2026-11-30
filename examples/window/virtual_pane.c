@@ -1,5 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 
+#include "examples/visual_example.h"
+
 #include <sulfur/graphics.h>
 #include <sulfur/window.h>
 
@@ -101,29 +103,23 @@ static sulfur_status draw_transformed(sulfur_graphics_target *target,
 
 int main(int argc, char **argv)
 {
-    bool headless_only = false;
-    for (int i = 1; i < argc; ++i) {
-        if (strcmp(argv[i], "--headless") == 0) {
-            headless_only = true;
+    const bool headless = argc == 2 && strcmp(argv[1], "--headless") == 0;
+    uint32_t frames = 0U;
+    if (!headless && !sulfur_example_frame_options(argc, argv, &frames)) {
+        fputs("Usage: virtual_pane [--frames N | --headless]\n", stderr);
+        return 2;
+    }
+    if (headless) {
+        const sulfur_status status = run_headless_virtual_pane();
+        if (status != SULFUR_STATUS_SUCCESS) {
+            fprintf(stderr, "Offscreen frame failed: %s\n", sulfur_status_string(status));
+            return 1;
         }
-    }
-
-    sulfur_status status = run_headless_virtual_pane();
-    if (status != SULFUR_STATUS_SUCCESS) {
-        fprintf(stderr, "Headless virtual pane failed: %s\n",
-                sulfur_status_string(status));
-        return 1;
-    }
-    if (headless_only) {
+        puts("Offscreen Vulkan frame completed.");
         return 0;
     }
-
     sulfur_window_context *context = NULL;
-    status = sulfur_window_context_create(&context);
-    if (status == SULFUR_STATUS_UNSUPPORTED) {
-        puts("No Wayland compositor available; headless virtual pane demonstration succeeded.");
-        return 0;
-    }
+    sulfur_status status = sulfur_window_context_create(&context);
 
     sulfur_window *window = NULL;
     sulfur_graphics_context *graphics = NULL;
@@ -214,7 +210,8 @@ int main(int argc, char **argv)
     const sulfur_graphics_color white = {1.0f, 1.0f, 1.0f, 1.0f};
     const struct timespec delay = {.tv_nsec = 16000000L};
     uint32_t tick = 0U;
-    while (status == SULFUR_STATUS_SUCCESS && !sulfur_window_should_close(window)) {
+    uint32_t presented = 0U;
+    while (status == SULFUR_STATUS_SUCCESS && !sulfur_window_should_close(window) && (frames == 0U || presented < frames)) {
         status = sulfur_window_poll_events(context);
         if (status != SULFUR_STATUS_SUCCESS || sulfur_window_should_close(window)) {
             break;
@@ -305,6 +302,7 @@ int main(int argc, char **argv)
         }
         if (status == SULFUR_STATUS_SUCCESS) {
             status = sulfur_window_frame_end(window);
+            presented += status == SULFUR_STATUS_SUCCESS;
         }
         ++tick;
         (void)nanosleep(&delay, NULL);

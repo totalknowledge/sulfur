@@ -1,0 +1,9 @@
+load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
+
+cc_binary(
+    name = "shared_hierarchy",
+    srcs = ["shared_hierarchy.c"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    deps = ["//:sulfur_math_native", "//:sulfur_scene"],
+    visibility = ["//examples:__pkg__", "//tests/integration/math:__pkg__"],
+)

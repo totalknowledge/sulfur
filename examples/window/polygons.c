@@ -1,13 +1,20 @@
 #define _POSIX_C_SOURCE 200809L
 
+#include "examples/visual_example.h"
+
 #include <sulfur/graphics.h>
 #include <sulfur/window.h>
 
 #include <stdio.h>
 #include <time.h>
 
-int main(void)
+int main(int argc, char **argv)
 {
+    uint32_t frames;
+    if (!sulfur_example_frame_options(argc, argv, &frames)) {
+        fputs("Usage: polygons [--frames N]\n", stderr);
+        return 2;
+    }
     sulfur_window_context *context = NULL;
     sulfur_window *window = NULL;
     sulfur_graphics_context *graphics = NULL;
@@ -74,8 +81,24 @@ int main(void)
         puts("Polygon geometry was generated once; close the window to exit.");
     }
     const struct timespec delay = {.tv_nsec = 16000000L};
-    while (status == SULFUR_STATUS_SUCCESS && !sulfur_window_should_close(window)) {
+    uint32_t presented = 0U;
+    sulfur_window_info previous = {0};
+    while (status == SULFUR_STATUS_SUCCESS && !sulfur_window_should_close(window) &&
+        (frames == 0U || presented < frames)) {
         status = sulfur_window_poll_events(context);
+        sulfur_window_info info;
+        if (status == SULFUR_STATUS_SUCCESS && !sulfur_window_should_close(window)) {
+            status = sulfur_window_get_info(window, &info);
+        }
+        if (status != SULFUR_STATUS_SUCCESS || sulfur_window_should_close(window)) {
+            break;
+        }
+        if (info.minimized || (frames == 0U && presented != 0U &&
+            info.logical_width == previous.logical_width && info.logical_height == previous.logical_height &&
+            info.display_scale == previous.display_scale)) {
+            status = sulfur_window_wait_events(context);
+            continue;
+        }
         sulfur_graphics_target *target = NULL;
         if (status == SULFUR_STATUS_SUCCESS && !sulfur_window_should_close(window)) {
             status = sulfur_window_frame_begin(window, &target);
@@ -103,6 +126,10 @@ int main(void)
         }
         if (status == SULFUR_STATUS_SUCCESS && target != NULL) {
             status = sulfur_window_frame_end(window);
+            if (status == SULFUR_STATUS_SUCCESS) {
+                previous = info;
+                ++presented;
+            }
         }
         (void)nanosleep(&delay, NULL);
     }

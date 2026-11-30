@@ -14,6 +14,8 @@
 #include <time.h>
 
 enum { WIDTH = 870, HEIGHT = 650, MIXED = 0, PLANETARY = 1, CUSTOM = 2, OBJECTS = 4 };
+static const char *const coordinate_names[] = {"Cartesian", "Spherical", "Cylindrical", "Custom shear"};
+static const char *const planet_names[] = {"Planet-centered", "Satellite (N-body)", "City (geodetic)", "Object (local frame)"};
 
 struct demonstration {
     sulfur_scene *scene;
@@ -145,12 +147,17 @@ static sulfur_status prepare(struct demonstration *demo, sulfur_graphics_context
     demo->surface = (sulfur_reference_frame){.parent = &demo->planet, .coordinates = &demo->geodetic,
         .orientation = identity, .units = 1, .motion = rotate_planet};
     demo->city = (sulfur_reference_frame){.parent = &demo->surface, .origin = {1.1, .7, .2}, .orientation = identity, .units = 1};
+    if (COORDINATE_EXAMPLE == MIXED) {
+        demo->planet = (sulfur_reference_frame){.origin = {.16, -.3, 0}, .orientation = identity, .units = 1};
+        demo->surface = (sulfur_reference_frame){.parent = &demo->planet, .coordinates = &demo->cylinder,
+            .origin = {-.2, 0, 0}, .orientation = identity, .units = 1};
+    }
     demo->orbit[1] = (sulfur_vec3d){5.5, 0, 0};
     demo->velocity[1] = (sulfur_vec3d){0, 2.2, 0};
     const sulfur_scene_placement ordinary[] = {
         {true, {-3.6, .45, 0}, NULL, NULL, 0},
-        {true, {1.45, SULFUR_MATH_PI_F64 / 2, 2.3}, &demo->sphere, NULL, 0},
-        {true, {1.55, .42, 0}, &demo->cylinder, NULL, 0},
+        {true, {1.45, SULFUR_MATH_PI_F64 / 2, 2.3}, &demo->sphere, COORDINATE_EXAMPLE == MIXED ? &demo->planet : NULL, 0},
+        {true, {1.55, .42, 0}, &demo->cylinder, COORDINATE_EXAMPLE == MIXED ? &demo->surface : NULL, 0},
         {true, {3.55, -.55 * 3.55 * 3.55 - .5, 0}, &demo->custom, NULL, 0},
     };
     const sulfur_scene_placement orbital[] = {
@@ -159,13 +166,31 @@ static sulfur_status prepare(struct demonstration *demo, sulfur_graphics_context
         {true, {1.1, .7, .2}, NULL, &demo->surface, 0},
         {true, {1.35, .1, .7}, NULL, &demo->city, 0},
     };
-    const char *const names[] = {"Cartesian", "Spherical", "Cylindrical", "Custom shear"};
-    const char *const planet_names[] = {"Planet-centered", "Satellite (N-body)", "City (geodetic)", "Object (local frame)"};
     sulfur_status status = sulfur_scene_create(NULL, &demo->scene);
+    if (COORDINATE_EXAMPLE == MIXED) {
+        sulfur_scene_node shared = sulfur_scene_node_default();
+        shared.name = "Survey marker";
+        uint32_t definition, occurrences[OBJECTS];
+        if (status == SULFUR_STATUS_SUCCESS) status = upload(demo, graphics, 0U, &shared.mesh);
+        if (status == SULFUR_STATUS_SUCCESS) status = sulfur_scene_add_definition(demo->scene, &shared, &definition);
+        for (uint32_t i = 0U; i < OBJECTS && status == SULFUR_STATUS_SUCCESS; ++i) {
+            status = sulfur_scene_instantiate(demo->scene, definition, UINT32_MAX, &occurrences[i]);
+        }
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_scene_instance_create(sulfur_scene_get_asset(demo->scene), &demo->instance);
+        }
+        for (uint32_t i = 0U; i < OBJECTS && status == SULFUR_STATUS_SUCCESS; ++i) {
+            status = sulfur_scene_instance_set_placement(demo->instance, occurrences[i], &ordinary[i]);
+        }
+        if (status == SULFUR_STATUS_SUCCESS) {
+            puts("One marker definition and mesh, four independent positions in three reference frames.");
+        }
+        return status;
+    }
     for (unsigned i = 0U; i < OBJECTS && status == SULFUR_STATUS_SUCCESS; ++i) {
         const bool planetary = COORDINATE_EXAMPLE == PLANETARY;
         sulfur_scene_node node = sulfur_scene_node_default();
-        node.name = planetary ? planet_names[i] : names[i];
+        node.name = planetary ? planet_names[i] : coordinate_names[i];
         node.placement = planetary ? orbital[i] : ordinary[i];
         if (planetary) {
             const float scale = i == 0U ? 3.f / .65f : i == 1U ? .62f : .38f;
@@ -255,21 +280,18 @@ static sulfur_status draw(struct demonstration *demo, sulfur_graphics_target *ta
     for (uint32_t i = 0U; i < OBJECTS && status == SULFUR_STATUS_SUCCESS; ++i) {
         sulfur_graphics_mesh_draw command = {.view = view, .projection = projection, .depth = {.test = true, .write = true},
             .lights = lights, .light_count = 2U};
-        status = sulfur_scene_instance_get_render_transform(demo->instance, i, origin, &command.model);
-        if (status == SULFUR_STATUS_SUCCESS) {
-            status = sulfur_graphics_draw_mesh(target, demo->meshes[i], &command);
-        }
+        status = sulfur_graphics_draw_scene_mesh(target, demo->meshes[COORDINATE_EXAMPLE == MIXED ? 0U : i],
+            demo->instance, i, origin, &command);
     }
     if (status == SULFUR_STATUS_SUCCESS) {
         status = sulfur_graphics_set_orthographic(target, 0, (float)width, 0, (float)height);
     }
     const sulfur_graphics_color ink = {.88f, .93f, 1, 1}, accent = {.95f, .75f, .43f, 1};
     const char *title = COORDINATE_EXAMPLE == PLANETARY ? "Planetary reference frames" :
-        COORDINATE_EXAMPLE == CUSTOM ? "Application-defined coordinates" : "Mixed-coordinate scene";
+        COORDINATE_EXAMPLE == CUSTOM ? "Application-defined coordinates" : "One definition, four coordinate placements";
     if (status == SULFUR_STATUS_SUCCESS) {
         status = sulfur_graphics_draw_text(target, title, 26, 35, 24, (float)width - 52, ink);
     }
-    const sulfur_scene_asset *asset = sulfur_scene_instance_get_asset(demo->instance);
     for (uint32_t i = 0U; i < OBJECTS && status == SULFUR_STATUS_SUCCESS; ++i) {
         sulfur_scene_placement placement;
         sulfur_mat4d world;
@@ -279,7 +301,8 @@ static sulfur_status draw(struct demonstration *demo, sulfur_graphics_target *ta
         }
         if (status == SULFUR_STATUS_SUCCESS) {
             char label[170];
-            snprintf(label, sizeof(label), "%s  (%.3f, %.3f, %.3f)   →   (%.3f, %.3f, %.3f)%s", asset->nodes[i].name,
+            const char *name = (COORDINATE_EXAMPLE == PLANETARY ? planet_names : coordinate_names)[i];
+            snprintf(label, sizeof(label), "%s  (%.3f, %.3f, %.3f)   →   (%.3f, %.3f, %.3f)%s", name,
                 placement.position.x, placement.position.y, placement.position.z,
                 world.m[3] - origin.x, world.m[7] - origin.y, world.m[11] - origin.z,
                 COORDINATE_EXAMPLE == PLANETARY ? " relative" : "");
@@ -410,6 +433,23 @@ int main(int argc, char **argv)
         if (!headless) {
             nanosleep(&delay, NULL);
         }
+    }
+    if (headless && status == SULFUR_STATUS_SUCCESS && COORDINATE_EXAMPLE == MIXED) {
+        uint8_t *pixels = malloc(WIDTH * HEIGHT * 4U);
+        status = pixels != NULL ? sulfur_graphics_target_read_rgba8(offscreen, pixels, WIDTH * HEIGHT * 4U) :
+            SULFUR_STATUS_ALLOCATION_FAILED;
+        if (status == SULFUR_STATUS_SUCCESS) {
+            size_t colored = 0U;
+            for (size_t i = WIDTH * 110U * 4U; i < WIDTH * 480U * 4U; i += 4U) {
+                colored += memcmp(pixels, pixels + i, 3U) != 0;
+            }
+            if (colored < 400U) {
+                status = SULFUR_STATUS_COMPUTE_FAILED;
+            } else {
+                printf("Verified %zu non-background pixels in the marker region\n", colored);
+            }
+        }
+        free(pixels);
     }
     sulfur_graphics_target_destroy(offscreen);
     sulfur_window_destroy(window);

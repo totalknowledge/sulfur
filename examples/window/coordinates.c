@@ -1,5 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 
+#include "examples/visual_example.h"
+
 #include <sulfur/graphics.h>
 #include <sulfur/window.h>
 
@@ -67,8 +69,13 @@ static sulfur_status draw_pane(sulfur_pane *pane,
     return status == SULFUR_STATUS_SUCCESS ? end_status : status;
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
+    uint32_t frames;
+    if (!sulfur_example_frame_options(argc, argv, &frames)) {
+        fputs("Usage: coordinates [--frames N]\n", stderr);
+        return 2;
+    }
     sulfur_window_context *context = NULL;
     sulfur_window *window = NULL;
     sulfur_graphics_context *graphics = NULL;
@@ -121,7 +128,9 @@ int main(void)
     }
     const struct timespec delay = {.tv_nsec = 16000000L};
     uint32_t tick = 0U;
-    while (status == SULFUR_STATUS_SUCCESS && !sulfur_window_should_close(window)) {
+    uint32_t presented = 0U;
+    while (status == SULFUR_STATUS_SUCCESS && !sulfur_window_should_close(window) &&
+        (frames == 0U || presented < frames)) {
         status = sulfur_window_poll_events(context);
         sulfur_graphics_target *target = NULL;
         if (status == SULFUR_STATUS_SUCCESS && !sulfur_window_should_close(window)) {
@@ -144,6 +153,7 @@ int main(void)
         }
         if (status == SULFUR_STATUS_SUCCESS && target != NULL) {
             status = sulfur_window_frame_end(window);
+            presented += status == SULFUR_STATUS_SUCCESS;
         }
         ++tick;
         (void)nanosleep(&delay, NULL);

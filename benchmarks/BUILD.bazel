@@ -281,6 +281,7 @@ cc_library(
         "intersection/primitive_bench.c",
         "intersection/native_math_bench.c",
         "intersection/coordinate_bench.c",
+        "intersection/shared_scene_bench.c",
         "intersection/nearest_bench.c",
         "reduction/reduction_bench.c",
         "reduction/integer_bench.c",
@@ -316,6 +317,7 @@ cc_library(
     deps = [
         ":raw_vulkan_runner",
         "//:sulfur",
+        "//:sulfur_animation",
         "//:sulfur_scene",
     ],
     visibility = ["//visibility:private"],

@@ -1,5 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 
+#include "examples/visual_example.h"
+
 #include <sulfur/graphics.h>
 #include <sulfur/math/physics.h>
 #include <sulfur/window.h>
@@ -15,8 +17,13 @@ static double elapsed_seconds(struct timespec current, struct timespec previous)
            (double)(current.tv_nsec - previous.tv_nsec) * 1.0e-9;
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
+    uint32_t frames;
+    if (!sulfur_example_frame_options(argc, argv, &frames)) {
+        fputs("Usage: balls [--frames N]\n", stderr);
+        return 2;
+    }
     sulfur_vec2f positions[BALL_COUNT];
     sulfur_vec2f velocities[BALL_COUNT];
     float radii[BALL_COUNT];
@@ -85,7 +92,9 @@ int main(void)
     }
     double accumulated = 0.0;
     const struct timespec delay = {.tv_nsec = 16000000L};
-    while (status == SULFUR_STATUS_SUCCESS && !sulfur_window_should_close(window)) {
+    uint32_t presented = 0U;
+    while (status == SULFUR_STATUS_SUCCESS && !sulfur_window_should_close(window) &&
+        (frames == 0U || presented < frames)) {
         status = sulfur_window_poll_events(context);
         struct timespec current = {0};
         if (status == SULFUR_STATUS_SUCCESS &&
@@ -147,6 +156,7 @@ int main(void)
         }
         if (status == SULFUR_STATUS_SUCCESS) {
             status = sulfur_window_frame_end(window);
+            presented += status == SULFUR_STATUS_SUCCESS;
         }
         (void)nanosleep(&delay, NULL);
     }

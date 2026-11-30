@@ -1,3 +1,46 @@
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+load("@rules_cc//cc:cc_test.bzl", "cc_test")
+
+cc_library(
+    name = "visual_options",
+    hdrs = ["visual_example.h"],
+    visibility = ["//examples:__subpackages__"],
+)
+
+_READBACK_EXAMPLES = [
+    "//examples/graphics:" + name
+    for name in ["procedural_forest", "shared_buildings", "shared_animation", "mixed_coordinates"]
+]
+_VISUAL_EXAMPLES = _READBACK_EXAMPLES + [
+    "//examples/graphics:" + name
+    for name in [
+        "normals", "materials", "graphics_demo", "shadows", "svg", "png", "jpeg", "obj", "fbx", "mesh",
+        "planetary_frames", "custom_coordinates",
+    ]
+] + [
+    "//examples/ui:" + name
+    for name in ["buttons", "runtime", "panes", "checkboxes", "sliders"]
+] + [
+    "//examples/window:" + name
+    for name in [
+        "vulkan_interop", "native", "borderless", "frame", "geometry", "spatial", "dimensions", "polygons",
+        "sprite_geometry", "panes", "coordinates", "balls", "textures", "buffered_panes", "hybrid", "virtual_pane", "text",
+    ]
+]
+
+cc_test(
+    name = "visual_examples_test",
+    srcs = ["//examples/graphics:graphics_demo_test.c"],
+    args = ["--visual-suite"] +
+           ["$(rootpath " + target + ")" for target in _READBACK_EXAMPLES] +
+           ["--native"] +
+           ["$(rootpath " + target + ")" for target in _VISUAL_EXAMPLES],
+    data = _VISUAL_EXAMPLES,
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    timeout = "long",
+    target_compatible_with = ["@platforms//os:linux"],
+)
+
 alias(
     name = "frame",
     actual = "//examples/window:frame",
@@ -157,25 +200,6 @@ filegroup(
         "//examples/math:vector",
         "//examples/memory:buffer",
         "//examples/scheduler:rotation",
-        "//examples/window:borderless",
-        "//examples/window:balls",
-        "//examples/window:buffered_panes",
-        "//examples/window:coordinates",
-        "//examples/window:frame",
-        "//examples/window:geometry",
-        "//examples/window:spatial",
-        "//examples/window:dimensions",
-        "//examples/window:vulkan_interop",
-        "//examples/graphics:graphics_demo",
-        "//examples/graphics:normals",
-        "//examples/graphics:materials",
-        "//examples/graphics:mesh",
-        "//examples/graphics:shadows",
-        "//examples/graphics:svg",
-        "//examples/graphics:obj",
-        "//examples/graphics:png",
-        "//examples/graphics:jpeg",
-        "//examples/graphics:fbx",
         "//examples/event:dispatcher",
         "//examples/event:timers",
         "//examples/input:discovery",
@@ -183,20 +207,23 @@ filegroup(
         "//examples/format:png",
         "//examples/format:jpeg",
         "//examples/format:svg_elements",
-        "//examples/ui:buttons",
-        "//examples/ui:runtime",
-        "//examples/ui:panes",
-        "//examples/ui:checkboxes",
-        "//examples/ui:sliders",
         "//examples/runtime:headless",
-        "//examples/window:polygons",
-        "//examples/window:sprite_geometry",
-        "//examples/window:hybrid",
-        "//examples/window:native",
-        "//examples/window:panes",
-        "//examples/window:textures",
-        "//examples/window:virtual_pane",
-        "//examples/window:text",
-    ],
+        "//examples/scene:shared_hierarchy",
+    ] + _VISUAL_EXAMPLES,
     visibility = ["//visibility:public"],
 )
+
+alias(
+    name = "shared_hierarchy",
+    actual = "//examples/scene:shared_hierarchy",
+    visibility = ["//visibility:public"],
+)
+
+[
+    alias(
+        name = name,
+        actual = "//examples/graphics:" + name,
+        visibility = ["//visibility:public"],
+    )
+    for name in ["procedural_forest", "shared_buildings", "shared_animation"]
+]
