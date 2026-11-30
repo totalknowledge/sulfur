@@ -36,10 +36,20 @@ typedef struct sulfur_x3d_binding {
     uint32_t coord, normal, color, texcoord;
     bool has_bounds;
     sulfur_vec3f bounds_center, bounds_size;
+    uint32_t back_material;
+    sulfur_scene_material_coverage coverage;
 } sulfur_x3d_binding;
+
+typedef struct sulfur_x3d_material_texture {
+    const char *field;
+    const char *mapping;
+    uint32_t texture_node;
+} sulfur_x3d_material_texture;
 
 sulfur_status sulfur_x3d_get_binding(const sulfur_x3d *model, uint32_t source_node, sulfur_x3d_binding *binding);
 const sulfur_mesh *sulfur_x3d_get_explicit_mesh(const sulfur_x3d *model, uint32_t source_node);
+const sulfur_x3d_material_texture *sulfur_x3d_get_material_texture(
+    const sulfur_x3d *model, uint32_t material_node, const char *field);
 sulfur_status sulfur_x3d_document_convert(const sulfur_x3d_document *document,
     sulfur_x3d_document_diagnostic *diagnostic, sulfur_x3d **model);
 const sulfur_x3d_scene_info *sulfur_x3d_get_scene_info(const sulfur_x3d *model);

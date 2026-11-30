@@ -22,6 +22,7 @@ struct scene_draw_item {
     uint32_t occurrence, section;
     sulfur_coverage coverage;
     float depth;
+    bool back;
 };
 
 struct scene_light {
@@ -366,7 +367,8 @@ static int draw_order(const void *left, const void *right)
     if (a->coverage != b->coverage) return (a->coverage > b->coverage) - (a->coverage < b->coverage);
     if (a->coverage == SULFUR_COVERAGE_BLENDED && a->depth != b->depth) return (a->depth > b->depth) - (a->depth < b->depth);
     if (a->occurrence != b->occurrence) return (a->occurrence > b->occurrence) - (a->occurrence < b->occurrence);
-    return (a->section > b->section) - (a->section < b->section);
+    if (a->section != b->section) return (a->section > b->section) - (a->section < b->section);
+    return (int)b->back - (int)a->back;
 }
 
 static bool selected_mesh(const sulfur_graphics_scene_renderer *renderer, uint32_t id, uint32_t filter)
@@ -388,8 +390,10 @@ static sulfur_status build_items(sulfur_graphics_scene_renderer *renderer, const
         const uint32_t id = renderer->visible[i];
         if (!selected_mesh(renderer,id,filter)) continue;
         const sulfur_graphics_mesh *mesh = draw_mesh(renderer,id);
-        if (mesh->section_count > SIZE_MAX - total) return SULFUR_STATUS_INVALID_RANGE;
+        if (mesh->section_count > SIZE_MAX - total ||
+            mesh->back_count > SIZE_MAX - total - mesh->section_count) return SULFUR_STATUS_INVALID_RANGE;
         total += mesh->section_count;
+        total += mesh->back_count;
     }
     void *items;
     sulfur_status status = reserve(renderer->items,total,sizeof(*renderer->items),&renderer->item_capacity,&items);
@@ -403,16 +407,18 @@ static sulfur_status build_items(sulfur_graphics_scene_renderer *renderer, const
         if (status != SULFUR_STATUS_SUCCESS) return status;
         const sulfur_mat4f model_view = sulfur_transform_compose_f32(camera->view,occurrence_resource(renderer,id)->model);
         for (uint32_t j = 0U; j < mesh->section_count; ++j) {
-            const graphics_mesh_section *section = &mesh->sections[j];
-            const sulfur_coverage coverage = section->material.surface.coverage;
-            float depth = 0.f;
-            if (coverage == SULFUR_COVERAGE_BLENDED) {
-                sulfur_vec3f center;
-                status = sulfur_transform_point_f32(model_view,section->center,&center);
-                if (status != SULFUR_STATUS_SUCCESS) return status;
-                depth = center.z;
+            const graphics_mesh_section *sides[] = {&mesh->sections[j], sulfur_graphics_mesh_back(mesh, j)};
+            for (unsigned side = 0; side < 2 && sides[side] != NULL; ++side) {
+                const sulfur_coverage coverage = sides[side]->material.surface.coverage;
+                float depth = 0.f;
+                if (coverage == SULFUR_COVERAGE_BLENDED) {
+                    sulfur_vec3f center;
+                    status = sulfur_transform_point_f32(model_view,sides[side]->center,&center);
+                    if (status != SULFUR_STATUS_SUCCESS) return status;
+                    depth = center.z;
+                }
+                renderer->items[renderer->stats.draw_sections++] = (struct scene_draw_item){id,j,coverage,depth,side != 0};
             }
-            renderer->items[renderer->stats.draw_sections++] = (struct scene_draw_item){id,j,coverage,depth};
         }
     }
     if (total > 1U) qsort(renderer->items,total,sizeof(*renderer->items),draw_order);
@@ -640,7 +646,7 @@ sulfur_status sulfur_graphics_scene_renderer_draw(sulfur_graphics_scene_renderer
         const sulfur_graphics_mesh_draw mesh_draw = {.model=model,.view=draw->camera.view,.projection=draw->camera.projection,
             .lighting=&lighting,.disabled_maps=draw->disabled_maps,.unlit=draw->unlit,
             .depth=sulfur_graphics_mesh_transform_depth(model,draw->depth),.deformer=occurrence_resource(renderer,id)->deformer};
-        status = sulfur_graphics_mesh_draw_section(target,draw_mesh(renderer,id),item.section,&mesh_draw);
+        status = sulfur_graphics_mesh_draw_section(target,draw_mesh(renderer,id),item.section,item.back,&mesh_draw);
     }
     if (status != SULFUR_STATUS_SUCCESS) {
         sulfur_graphics_release_draws_from(target,first_draw);

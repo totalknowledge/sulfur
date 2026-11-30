@@ -16,7 +16,7 @@
 
 enum element {
     X3D_ROOT, X3D_HEAD, X3D_META, X3D_SCENE, X3D_GROUP, X3D_TRANSFORM, X3D_SHAPE,
-    X3D_APPEARANCE, X3D_MATERIAL, X3D_UNLIT, X3D_PHYSICAL,
+    X3D_APPEARANCE, X3D_MATERIAL, X3D_UNLIT, X3D_PHYSICAL, X3D_TWO_SIDED,
     X3D_BOX, X3D_SPHERE, X3D_CYLINDER, X3D_CONE, X3D_DIRECTIONAL, X3D_VIEWPOINT, X3D_UNKNOWN
 };
 
@@ -44,6 +44,8 @@ struct x3d_viewpoint {
 struct x3d_binding {
     sulfur_x3d_binding published;
     struct x3d_mesh *geometry;
+    sulfur_x3d_material_texture *textures;
+    uint32_t texture_count;
     uint32_t next_shape, root_definition;
     bool resource_ready;
 };
@@ -598,6 +600,13 @@ void sulfur_x3d_destroy(sulfur_x3d *document)
         free(document->viewpoints[i].description);
     }
     free(document->viewpoints);
+    for (uint32_t i = 0; i < document->binding_count; ++i) {
+        struct x3d_binding *binding = &document->bindings[i];
+        for (uint32_t t = 0; t < binding->texture_count; ++t) {
+            free((void *)binding->textures[t].mapping);
+        }
+        free(binding->textures);
+    }
     free(document->bindings);
     free((void *)document->info.title);
     free(document);
@@ -790,44 +799,181 @@ static sulfur_vec3f document_vector(const struct conversion *conversion, const s
         (float)field->value.numbers[1], (float)field->value.numbers[2]};
 }
 
-static sulfur_status material_from_document(struct conversion *conversion, const sulfur_x3d_node *node,
-    sulfur_mesh_material *material)
+static bool x3d_version_four(const struct conversion *conversion)
 {
-    const bool lit = node != NULL;
-    *material = sulfur_mesh_material_default(lit ? SULFUR_SHADING_TRADITIONAL : SULFUR_SHADING_UNLIT);
-    material->color_encoding = SULFUR_COLOR_LINEAR;
-    material->diffuse = (sulfur_vec3f){1, 1, 1};
-    if (!lit) {
-        return SULFUR_STATUS_SUCCESS;
-    }
+    return sulfur_x3d_get_info(conversion->document)->version[0] == '4';
+}
 
-    inspect_fields(conversion, node, "diffuseColor ambientIntensity specularColor emissiveColor shininess transparency");
-    inspect_children(conversion, node);
-    const float ambient = document_number(conversion, node, "ambientIntensity", .2f);
-    const float shininess = document_number(conversion, node, "shininess", .2f);
-    const float transparency = document_number(conversion, node, "transparency", 0);
-    if (ambient < 0 || ambient > 1) {
-        return invalid_field(conversion, node, "ambientIntensity", "Expected a value between zero and one");
-    }
-    if (shininess < 0 || shininess > 1) {
-        return invalid_field(conversion, node, "shininess", "Expected a value between zero and one");
-    }
-    if (transparency < 0 || transparency > 1) {
-        return invalid_field(conversion, node, "transparency", "Expected a value between zero and one");
-    }
+static enum element material_type(const sulfur_x3d_node *node)
+{
+    if (node == NULL) return X3D_UNKNOWN;
+    if (strcmp(node->type, "Material") == 0) return X3D_MATERIAL;
+    if (strcmp(node->type, "PhysicalMaterial") == 0) return X3D_PHYSICAL;
+    if (strcmp(node->type, "UnlitMaterial") == 0) return X3D_UNLIT;
+    if (strcmp(node->type, "TwoSidedMaterial") == 0) return X3D_TWO_SIDED;
+    return X3D_UNKNOWN;
+}
 
-    material->diffuse = document_vector(conversion, node, "diffuseColor", (sulfur_vec3f){.8f, .8f, .8f});
-    material->specular = document_vector(conversion, node, "specularColor", (sulfur_vec3f){0});
-    material->emissive = document_vector(conversion, node, "emissiveColor", (sulfur_vec3f){0});
+static sulfur_status traditional_material(const struct conversion *conversion, const sulfur_x3d_node *node,
+    bool back, sulfur_mesh_material *material)
+{
+    static const char *const fields[2][6] = {
+        {"ambientIntensity", "diffuseColor", "emissiveColor", "specularColor", "shininess", "transparency"},
+        {"backAmbientIntensity", "backDiffuseColor", "backEmissiveColor", "backSpecularColor", "backShininess", "backTransparency"},
+    };
+    const char *const *names = fields[back];
+    const float ambient = document_number(conversion, node, names[0], .2f);
+    const float shininess = document_number(conversion, node, names[4], .2f);
+    const float transparency = document_number(conversion, node, names[5], 0);
+    if (ambient < 0 || ambient > 1 || shininess < 0 || shininess > 1 || transparency < 0 || transparency > 1) {
+        conversion_diagnostic(conversion->diagnostic, SULFUR_X3D_DIAGNOSTIC_FIELD, node,
+            ambient < 0 || ambient > 1 ? names[0] : shininess < 0 || shininess > 1 ? names[4] : names[5],
+            "Expected a value between zero and one");
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    material->diffuse = document_vector(conversion, node, names[1], (sulfur_vec3f){.8f, .8f, .8f});
+    material->emissive = document_vector(conversion, node, names[2], (sulfur_vec3f){0});
+    material->specular = document_vector(conversion, node, names[3], (sulfur_vec3f){0});
+    material->ambient = sulfur_vec3f_scale(material->diffuse, ambient);
     material->ambient_intensity = ambient;
     material->ambient_intensity_explicit = true;
     material->ambient_uses_diffuse = true;
     material->normalized_shininess = shininess;
     material->normalized_shininess_explicit = true;
     material->opacity = 1 - transparency;
-    material->coverage = transparency > 0 ? SULFUR_COVERAGE_BLENDED : SULFUR_COVERAGE_OPAQUE;
-    material->coverage_explicit = true;
     return SULFUR_STATUS_SUCCESS;
+}
+
+static const struct x3d_texture_field {
+    const char *field, *mapping;
+    unsigned material_types;
+} material_texture_fields[] = {
+    {"emissiveTexture", "emissiveTextureMapping", (1U << X3D_MATERIAL) | (1U << X3D_PHYSICAL) | (1U << X3D_UNLIT)},
+    {"normalTexture", "normalTextureMapping", (1U << X3D_MATERIAL) | (1U << X3D_PHYSICAL) | (1U << X3D_UNLIT)},
+    {"occlusionTexture", "occlusionTextureMapping", (1U << X3D_MATERIAL) | (1U << X3D_PHYSICAL)},
+    {"baseTexture", "baseTextureMapping", 1U << X3D_PHYSICAL},
+    {"metallicRoughnessTexture", "metallicRoughnessTextureMapping", 1U << X3D_PHYSICAL},
+    {"ambientTexture", "ambientTextureMapping", 1U << X3D_MATERIAL},
+    {"diffuseTexture", "diffuseTextureMapping", 1U << X3D_MATERIAL},
+    {"shininessTexture", "shininessTextureMapping", 1U << X3D_MATERIAL},
+    {"specularTexture", "specularTextureMapping", 1U << X3D_MATERIAL},
+};
+
+static sulfur_status material_textures(struct conversion *conversion, const sulfur_x3d_node *node, enum element type)
+{
+    const sulfur_x3d_document *document = conversion->document;
+    enum { TEXTURE_FIELDS = sizeof(material_texture_fields) / sizeof(*material_texture_fields) };
+    const sulfur_x3d_node *sources[TEXTURE_FIELDS] = {0};
+    struct x3d_binding *binding = &conversion->model->bindings[node->id];
+    for (const sulfur_x3d_node *child = sulfur_x3d_get_node(document, node->first_child);
+         child != NULL; child = sulfur_x3d_get_node(document, child->next_sibling)) {
+        unsigned i = 0;
+        for (; i < TEXTURE_FIELDS; ++i) {
+            const struct x3d_texture_field *field = &material_texture_fields[i];
+            if ((field->material_types & (1U << type)) != 0 && child->container_field != NULL &&
+                strcmp(child->container_field, field->field) == 0) break;
+        }
+        if (i == TEXTURE_FIELDS) {
+            unsupported(conversion, child, NULL, "Unsupported material child");
+            continue;
+        }
+        if (!x3d_version_four(conversion)) {
+            return invalid_field(conversion, child, "containerField", "Material texture fields require X3D 4.0");
+        }
+        if (sources[i] != NULL) {
+            return invalid_field(conversion, child, "containerField", "Material texture field has more than one child");
+        }
+        sources[i] = resolved_node(conversion, child, material_texture_fields[i].field, true);
+        unsupported(conversion, child, material_texture_fields[i].field, "Material texture sampling is deferred");
+    }
+    sulfur_x3d_material_texture textures[TEXTURE_FIELDS] = {0};
+    uint32_t count = 0;
+    for (unsigned i = 0; i < TEXTURE_FIELDS; ++i) {
+        const struct x3d_texture_field *field = &material_texture_fields[i];
+        if ((field->material_types & (1U << type)) == 0) continue;
+        const sulfur_x3d_field *mapping = sulfur_x3d_find_field(document, node->id, field->mapping);
+        if (mapping != NULL && !x3d_version_four(conversion)) {
+            return invalid_field(conversion, node, field->mapping, "Material texture mappings require X3D 4.0");
+        }
+        const char *name = mapping != NULL ? mapping->value.strings[0] : "";
+        if (sources[i] != NULL || *name != '\0') {
+            textures[count++] = (sulfur_x3d_material_texture){field->field, name,
+                sources[i] != NULL ? sources[i]->id : UINT32_MAX};
+        }
+    }
+    if (count != 0) {
+        binding->textures = calloc(count, sizeof(*binding->textures));
+        if (binding->textures == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+        for (uint32_t i = 0; i < count; ++i) {
+            char *mapping = strdup(textures[i].mapping);
+            if (mapping == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+            binding->textures[i] = textures[i];
+            binding->textures[i].mapping = mapping;
+            ++binding->texture_count;
+        }
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static sulfur_status material_from_document(struct conversion *conversion, const sulfur_x3d_node *node, bool back,
+    sulfur_mesh_material *material)
+{
+    const enum element type = material_type(node);
+    *material = sulfur_mesh_material_default(type == X3D_PHYSICAL ? SULFUR_SHADING_PBR :
+        type == X3D_UNLIT || node == NULL ? SULFUR_SHADING_UNLIT : SULFUR_SHADING_TRADITIONAL);
+    material->color_encoding = SULFUR_COLOR_LINEAR;
+    material->coverage_explicit = false;
+    if (node == NULL) return SULFUR_STATUS_SUCCESS;
+
+    sulfur_status status = SULFUR_STATUS_SUCCESS;
+    if (type == X3D_MATERIAL || type == X3D_TWO_SIDED) {
+        status = traditional_material(conversion, node, back, material);
+    } else {
+        const float transparency = document_number(conversion, node, "transparency", 0);
+        if (transparency < 0 || transparency > 1) {
+            return invalid_field(conversion, node, "transparency", "Expected a value between zero and one");
+        }
+        material->opacity = 1 - transparency;
+        if (type == X3D_UNLIT) {
+            material->emissive = document_vector(conversion, node, "emissiveColor", (sulfur_vec3f){1, 1, 1});
+            material->diffuse = (sulfur_vec3f){0};
+            material->ignore_shadows = true;
+        } else {
+            material->diffuse = document_vector(conversion, node, "baseColor", (sulfur_vec3f){1, 1, 1});
+            material->emissive = document_vector(conversion, node, "emissiveColor", (sulfur_vec3f){0});
+            material->pbr.metallic = document_number(conversion, node, "metallic", 1);
+            material->pbr.roughness = document_number(conversion, node, "roughness", 1);
+            if (material->pbr.metallic < 0 || material->pbr.metallic > 1) {
+                return invalid_field(conversion, node, "metallic", "Expected a value between zero and one");
+            }
+            if (material->pbr.roughness < 0 || material->pbr.roughness > 1) {
+                return invalid_field(conversion, node, "roughness", "Expected a value between zero and one");
+            }
+        }
+    }
+    if (status != SULFUR_STATUS_SUCCESS) return status;
+    material->coverage = material->opacity < 1.f ? SULFUR_COVERAGE_BLENDED : SULFUR_COVERAGE_OPAQUE;
+    if (type != X3D_TWO_SIDED) {
+        const float scale = document_number(conversion, node, "normalScale", 1);
+        const float occlusion = type == X3D_UNLIT ? 1 : document_number(conversion, node, "occlusionStrength", 1);
+        if (!x3d_version_four(conversion)) {
+            const sulfur_x3d_document *document = conversion->document;
+            if (sulfur_x3d_find_field(document, node->id, "normalScale") != NULL ||
+                sulfur_x3d_find_field(document, node->id, "occlusionStrength") != NULL) {
+                return invalid_field(conversion, node, NULL, "Material normalScale and occlusionStrength require X3D 4.0");
+            }
+        }
+        if (scale < 0) return invalid_field(conversion, node, "normalScale", "Expected a nonnegative value");
+        if (occlusion < 0 || occlusion > 1) {
+            return invalid_field(conversion, node, "occlusionStrength", "Expected a value between zero and one");
+        }
+        material->normal_map.strength = scale;
+        material->normal_map.options |= SULFUR_MESH_MAP_STRENGTH;
+        material->pbr.normal_strength = scale;
+        material->pbr.occlusion_map.strength = occlusion;
+        material->pbr.occlusion_map.options |= SULFUR_MESH_MAP_STRENGTH;
+    }
+    return sulfur_mesh_material_validate(material, 0);
 }
 
 static enum element primitive_type(const char *type)
@@ -885,65 +1031,154 @@ static sulfur_status geometry_from_document(struct conversion *conversion, const
         make_primitive(type, (sulfur_vec3f){0}, radius, height, 64, surfaces, &mesh->primitive);
 }
 
-static sulfur_status resolve_material(struct conversion *conversion, const sulfur_x3d_node *node, uint32_t *material)
+static sulfur_status add_material(struct conversion *conversion, const sulfur_mesh_material *description, uint32_t *index)
 {
-    uint32_t *index = node == NULL ? &conversion->default_material :
-        &conversion->model->bindings[node->id].published.material;
+    sulfur_mesh_material *materials = grow(conversion->materials, conversion->material_count,
+        &conversion->material_capacity, sizeof(*materials));
+    if (materials == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+    conversion->materials = materials;
+    const sulfur_status status = sulfur_scene_add_material(conversion->model->scene, description, NULL, 0, index);
+    if (status == SULFUR_STATUS_SUCCESS) materials[conversion->material_count++] = *description;
+    return status;
+}
+
+static sulfur_status resolve_material(struct conversion *conversion, const sulfur_x3d_node *node,
+    uint32_t *material, uint32_t *back_material)
+{
+    sulfur_x3d_binding *binding = node == NULL ? NULL : &conversion->model->bindings[node->id].published;
+    uint32_t *index = node == NULL ? &conversion->default_material : &binding->material;
+    const enum element type = material_type(node);
     if (*index == UINT32_MAX) {
-        sulfur_mesh_material description;
-        sulfur_status status = material_from_document(conversion, node, &description);
-        if (status != SULFUR_STATUS_SUCCESS) {
-            return status;
+        if ((type == X3D_UNLIT || type == X3D_PHYSICAL) && !x3d_version_four(conversion)) {
+            return invalid_field(conversion, node, NULL, "This material node requires X3D 4.0");
         }
-        sulfur_mesh_material *materials = grow(conversion->materials, conversion->material_count,
-            &conversion->material_capacity, sizeof(*materials));
-        if (materials == NULL) {
-            return SULFUR_STATUS_ALLOCATION_FAILED;
+        sulfur_mesh_material description, back;
+        sulfur_status status = material_from_document(conversion, node, false, &description);
+        if (status == SULFUR_STATUS_SUCCESS && type == X3D_TWO_SIDED) {
+            status = material_from_document(conversion, node, true, &back);
         }
-        conversion->materials = materials;
-        status = sulfur_scene_add_material(conversion->model->scene, &description, NULL, 0, index);
-        if (status != SULFUR_STATUS_SUCCESS) {
-            return status;
+        if (status != SULFUR_STATUS_SUCCESS) return status;
+        if (node != NULL) {
+            const char *fields = type == X3D_TWO_SIDED ?
+                "ambientIntensity diffuseColor emissiveColor specularColor shininess transparency separateBackColor "
+                "backAmbientIntensity backDiffuseColor backEmissiveColor backSpecularColor backShininess backTransparency" :
+                type == X3D_PHYSICAL ?
+                "baseColor metallic roughness emissiveColor transparency normalScale occlusionStrength baseTextureMapping "
+                "metallicRoughnessTextureMapping emissiveTextureMapping normalTextureMapping occlusionTextureMapping" :
+                type == X3D_UNLIT ? "emissiveColor transparency normalScale emissiveTextureMapping normalTextureMapping" :
+                "ambientIntensity diffuseColor emissiveColor specularColor shininess transparency normalScale occlusionStrength "
+                "ambientTextureMapping diffuseTextureMapping emissiveTextureMapping specularTextureMapping shininessTextureMapping "
+                "normalTextureMapping occlusionTextureMapping";
+            inspect_fields(conversion, node, fields);
+            status = material_textures(conversion, node, type);
         }
-        materials[conversion->material_count++] = description;
+        if (status == SULFUR_STATUS_SUCCESS) status = add_material(conversion, &description, index);
+        if (status == SULFUR_STATUS_SUCCESS && type == X3D_TWO_SIDED) {
+            const sulfur_x3d_field *separate = sulfur_x3d_find_field(conversion->document, node->id, "separateBackColor");
+            if (separate != NULL && separate->value.boolean) {
+                status = add_material(conversion, &back, &binding->back_material);
+            }
+        }
+        if (status != SULFUR_STATUS_SUCCESS) return status;
     }
     *material = *index;
+    *back_material = binding != NULL ? binding->back_material : UINT32_MAX;
     return SULFUR_STATUS_SUCCESS;
 }
 
+static sulfur_status appearance_coverage(struct conversion *conversion, const sulfur_x3d_node *node,
+    sulfur_scene_material_coverage *coverage)
+{
+    const sulfur_x3d_document *document = conversion->document;
+    const sulfur_x3d_field *mode = sulfur_x3d_find_field(document, node->id, "alphaMode");
+    const sulfur_x3d_field *cutoff = sulfur_x3d_find_field(document, node->id, "alphaCutoff");
+    if ((mode != NULL || cutoff != NULL) && !x3d_version_four(conversion)) {
+        return invalid_field(conversion, node, mode != NULL ? "alphaMode" : "alphaCutoff", "Alpha coverage requires X3D 4.0");
+    }
+    *coverage = (sulfur_scene_material_coverage){.alpha_cutoff = document_number(conversion, node, "alphaCutoff", .5f)};
+    if (coverage->alpha_cutoff < 0 || coverage->alpha_cutoff > 1) {
+        return invalid_field(conversion, node, "alphaCutoff", "Expected a value between zero and one");
+    }
+    if (mode == NULL || strcmp(mode->value.strings[0], "AUTO") == 0) return SULFUR_STATUS_SUCCESS;
+    const char *name = mode->value.strings[0];
+    coverage->enabled = true;
+    if (strcmp(name, "OPAQUE") == 0) {
+        coverage->mode = SULFUR_COVERAGE_OPAQUE;
+    } else if (strcmp(name, "MASK") == 0) {
+        coverage->mode = SULFUR_COVERAGE_MASKED;
+    } else if (strcmp(name, "BLEND") == 0) {
+        coverage->mode = SULFUR_COVERAGE_BLENDED;
+    } else {
+        return invalid_field(conversion, node, "alphaMode", "Expected AUTO, OPAQUE, MASK or BLEND");
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static bool matching_material_textures(const struct x3d_binding *front, const struct x3d_binding *back)
+{
+    if (front->texture_count != back->texture_count) return false;
+    for (uint32_t i = 0; i < front->texture_count; ++i) {
+        const sulfur_x3d_material_texture a = front->textures[i], b = back->textures[i];
+        if (strcmp(a.field, b.field) != 0 || strcmp(a.mapping, b.mapping) != 0 || a.texture_node != b.texture_node) {
+            return false;
+        }
+    }
+    return true;
+}
+
 static sulfur_status resolve_appearance(struct conversion *conversion, const sulfur_x3d_node *appearance,
-    uint32_t *material)
+    sulfur_x3d_binding *target)
 {
     if (appearance == NULL) {
-        return resolve_material(conversion, NULL, material);
+        target->coverage.alpha_cutoff = .5f;
+        return resolve_material(conversion, NULL, &target->material, &target->back_material);
     }
-
     sulfur_x3d_binding *binding = &conversion->model->bindings[appearance->id].published;
     if (binding->appearance == UINT32_MAX) {
         const sulfur_x3d_document *document = conversion->document;
-        const sulfur_x3d_node *source = NULL;
-        inspect_fields(conversion, appearance, "");
+        const sulfur_x3d_node *front = NULL, *back = NULL;
+        inspect_fields(conversion, appearance, "alphaMode alphaCutoff");
+        sulfur_status status = appearance_coverage(conversion, appearance, &binding->coverage);
+        if (status != SULFUR_STATUS_SUCCESS) return status;
         for (const sulfur_x3d_node *child = sulfur_x3d_get_node(document, appearance->first_child);
              child != NULL; child = sulfur_x3d_get_node(document, child->next_sibling)) {
-            if (strcmp(child->type, "Material") != 0) {
+            if (material_type(child) == X3D_UNKNOWN) {
                 unsupported(conversion, child, NULL, "Unsupported Appearance child");
                 continue;
             }
-            const sulfur_x3d_node *resolved = resolved_node(conversion, child, "material", true);
-            if (resolved != NULL && source != NULL) {
-                return invalid_field(conversion, child, "containerField", "Appearance can contain only one Material");
+            const bool is_back = child->container_field != NULL && strcmp(child->container_field, "backMaterial") == 0;
+            const char *field = is_back ? "backMaterial" : "material";
+            if (is_back && !x3d_version_four(conversion)) {
+                return invalid_field(conversion, child, "containerField", "Appearance.backMaterial requires X3D 4.0");
             }
-            if (resolved != NULL) {
-                source = resolved;
+            const sulfur_x3d_node *resolved = resolved_node(conversion, child, field, true);
+            if (resolved == NULL) continue;
+            const sulfur_x3d_node **slot = is_back ? &back : &front;
+            if (*slot != NULL) {
+                return invalid_field(conversion, child, "containerField", "Appearance field has more than one material");
+            }
+            *slot = resolved;
+        }
+        if (back != NULL && (front == NULL || material_type(front) != material_type(back) ||
+            material_type(front) == X3D_TWO_SIDED)) {
+            return invalid_field(conversion, appearance, "backMaterial", "Back material requires a front material of the same one-sided type");
+        }
+        status = resolve_material(conversion, front, &binding->material, &binding->back_material);
+        if (status == SULFUR_STATUS_SUCCESS && back != NULL) {
+            uint32_t unused;
+            status = resolve_material(conversion, back, &binding->back_material, &unused);
+            if (status == SULFUR_STATUS_SUCCESS && !matching_material_textures(
+                &conversion->model->bindings[front->id], &conversion->model->bindings[back->id])) {
+                return invalid_field(conversion, appearance, "backMaterial", "Front and back textures and mappings must match");
             }
         }
-        sulfur_status status = resolve_material(conversion, source, &binding->material);
-        if (status != SULFUR_STATUS_SUCCESS) {
-            return status;
-        }
+        if (status != SULFUR_STATUS_SUCCESS) return status;
         binding->appearance = appearance->id;
     }
-    *material = binding->material;
+    target->material = binding->material;
+    target->back_material = binding->back_material;
+    target->appearance = binding->appearance;
+    target->coverage = binding->coverage;
     return SULFUR_STATUS_SUCCESS;
 }
 
@@ -1631,11 +1866,10 @@ static sulfur_status shape_resources(struct conversion *conversion, const sulfur
     }
 
     struct x3d_binding *binding = &conversion->model->bindings[shape->id];
-    sulfur_status status = resolve_appearance(conversion, appearance, &binding->published.material);
+    sulfur_status status = resolve_appearance(conversion, appearance, &binding->published);
     if (status != SULFUR_STATUS_SUCCESS || geometry == NULL) {
         return status;
     }
-    binding->published.appearance = appearance == NULL ? UINT32_MAX : appearance->id;
     status = resolve_geometry(conversion, geometry);
     if (status == SULFUR_STATUS_SUCCESS) {
         struct x3d_mesh *mesh = conversion->model->bindings[geometry->id].geometry;
@@ -1980,7 +2214,7 @@ sulfur_status sulfur_x3d_document_convert(const sulfur_x3d_document *document,
             model->bindings[i].root_definition = UINT32_MAX;
             model->bindings[i].published = (sulfur_x3d_binding){
                 .source_node = node->use == NULL ? i : node->use_target, .definition = UINT32_MAX,
-                .mesh = UINT32_MAX, .appearance = UINT32_MAX, .material = UINT32_MAX,
+                .mesh = UINT32_MAX, .appearance = UINT32_MAX, .material = UINT32_MAX, .back_material = UINT32_MAX,
                 .coord = UINT32_MAX, .normal = UINT32_MAX, .color = UINT32_MAX, .texcoord = UINT32_MAX};
         }
     }

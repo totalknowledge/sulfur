@@ -6922,7 +6922,8 @@ static uint64_t graphics_shadow_caster_hash(uint64_t hash, const sulfur_graphics
 {
     const sulfur_graphics_material *material = caster->material;
     const uint64_t state[] = {caster->geometry->revision,
-        material != NULL && material->double_sided ? SULFUR_GRAPHICS_CULL_NONE : (uint32_t)caster->cull,
+        !caster->cull_explicit && material != NULL && material->double_sided ?
+            SULFUR_GRAPHICS_CULL_NONE : (uint32_t)caster->cull,
         caster->clockwise_front, caster->first_index, caster->index_count};
     hash = graphics_shadow_hash(hash, state, sizeof(state));
     hash = graphics_shadow_hash(hash, caster->model.m, sizeof(caster->model.m));
@@ -7094,7 +7095,8 @@ sulfur_status sulfur_graphics_shadow_render(sulfur_graphics_target *atlas,
             atlas->clip[2] = (float)(region.x + region.width);
             atlas->clip[3] = (float)(region.y + region.height);
             const sulfur_graphics_depth_state depth = {.test = true, .write = true,
-                .cull = source != NULL && source->double_sided ? SULFUR_GRAPHICS_CULL_NONE : caster->cull,
+                .cull = !caster->cull_explicit && source != NULL && source->double_sided ?
+                    SULFUR_GRAPHICS_CULL_NONE : caster->cull,
                 .clockwise_front = caster->clockwise_front};
             const uint32_t count = caster->index_count == 0U ? caster->geometry->index_count - caster->first_index :
                 caster->index_count;

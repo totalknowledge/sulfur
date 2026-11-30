@@ -299,6 +299,7 @@ typedef struct sulfur_graphics_shadow_caster {
     uint32_t first_index;
     uint32_t index_count;
     bool skip;
+    bool cull_explicit;
 } sulfur_graphics_shadow_caster;
 
 typedef sulfur_environment_source_type sulfur_graphics_environment_source_type;

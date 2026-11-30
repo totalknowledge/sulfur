@@ -19,6 +19,7 @@ typedef struct graphics_mesh_section {
 typedef struct graphics_mesh_order {
     uint32_t index;
     float depth;
+    bool back;
 } graphics_mesh_order;
 
 typedef struct graphics_mesh_reflection {
@@ -30,13 +31,15 @@ struct sulfur_graphics_mesh {
     sulfur_graphics_context *context;
     sulfur_graphics_geometry *geometry;
     graphics_mesh_section *sections;
+    graphics_mesh_section *backs;
     graphics_mesh_order *order;
     sulfur_graphics_texture **images;
     graphics_mesh_reflection *reflections;
     uint32_t reflection_count, reflection_capacity;
     uint32_t section_count;
     uint32_t image_count;
-    uint32_t blended_count;
+    size_t blended_count;
+    uint32_t back_count;
     uint32_t deformers;
     uint32_t variants;
     sulfur_graphics_mesh *base;
@@ -50,8 +53,13 @@ struct sulfur_graphics_mesh {
     sulfur_graphics_mesh **image_sources;
 };
 
+static inline const graphics_mesh_section *sulfur_graphics_mesh_back(const sulfur_graphics_mesh *mesh, uint32_t index)
+{
+    return mesh->backs != NULL && mesh->backs[index].source_material != NULL ? &mesh->backs[index] : NULL;
+}
+
 sulfur_status sulfur_graphics_mesh_draw_section(sulfur_graphics_target *target, const sulfur_graphics_mesh *mesh,
-    uint32_t section, const sulfur_graphics_mesh_draw *draw);
+    uint32_t section, bool back, const sulfur_graphics_mesh_draw *draw);
 sulfur_graphics_depth_state sulfur_graphics_mesh_transform_depth(sulfur_mat4f model, sulfur_graphics_depth_state depth);
 sulfur_status sulfur_graphics_scene_light_resolve(const sulfur_scene_instance *instance, uint32_t occurrence,
     const sulfur_scene_light *source, sulfur_vec3d origin, sulfur_graphics_light *light);
