@@ -96,8 +96,15 @@ typedef struct sulfur_graphics_material_map {
 } sulfur_graphics_material_map;
 
 typedef struct sulfur_graphics_map_sampling {
-    sulfur_vec2f scale;
-    sulfur_vec2f offset;
+    union {
+        sulfur_texture_transform uv_transform;
+        struct {
+            sulfur_vec2f scale;
+            sulfur_vec2f offset;
+            sulfur_vec2f center;
+            float rotation;
+        };
+    };
     bool transform;
     bool flip_v;
     bool repeat;

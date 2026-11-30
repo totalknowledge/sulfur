@@ -41,12 +41,32 @@ def _assert_architecture(ctx):
                 fail("Shared description target %s depends on %s" % (target.label, dep))
     if ctx.attr.scene.label in _dependencies(ctx.attr.graphics):
         fail("Direct Graphics depends on Scene")
+    renderer_deps = _dependencies(ctx.attr.graphics_scene)
+    for dependency in [ctx.attr.scene, ctx.attr.graphics, ctx.attr.animation]:
+        if dependency.label not in renderer_deps:
+            fail("Graphics Scene must reuse %s" % dependency.label)
+    for dependency in renderer_deps:
+        if dependency.name.startswith(("sulfur_window", "sulfur_ui", "sulfur_input", "sulfur_event",
+                                       "sulfur_format_fbx", "sulfur_format_obj", "sulfur_format_x3d", "sulfur_format_gltf")):
+            fail("Graphics Scene depends on %s" % dependency)
+    if ctx.attr.graphics_scene.label in _dependencies(ctx.attr.graphics):
+        fail("Direct Graphics depends on scene rendering")
     if ctx.attr.geometry.label not in scene_dependencies:
         fail("Scene must use native Math Geometry")
     if ctx.attr.scene.label not in _dependencies(ctx.attr.animation):
         fail("Animation must use Scene")
     if ctx.attr.scene.label not in _dependencies(ctx.attr.fbx):
         fail("FBX must use Scene")
+    for dep in _dependencies(ctx.attr.x3d):
+        if dep.name.startswith(("sulfur_graphics", "sulfur_window", "sulfur_ui", "sulfur_format_fbx", "sulfur_format_obj",
+                                "sulfur_scene", "sulfur_network")):
+            fail("X3D parser depends on %s" % dep)
+    x3d_scene_dependencies = _dependencies(ctx.attr.x3d_scene)
+    if ctx.attr.x3d.label not in x3d_scene_dependencies or ctx.attr.scene.label not in x3d_scene_dependencies:
+        fail("X3D conversion must use the document parser and Scene")
+    for dep in x3d_scene_dependencies:
+        if dep == ctx.attr.full.label or dep.name.startswith(("sulfur_graphics", "sulfur_window", "sulfur_ui", "sulfur_network")):
+            fail("X3D conversion depends on %s" % dep)
     for dep in _dependencies(ctx.attr.full):
         if dep.name.startswith(("sulfur_format", "sulfur_graphics", "sulfur_scene", "sulfur_animation", "sulfur_window", "sulfur_ui")):
             fail("Full Math depends on a higher-level subsystem %s" % dep)
@@ -154,8 +174,11 @@ math_architecture_test = rule(
         "mesh_types": attr.label(aspects = [_graph]),
         "appearance": attr.label(aspects = [_graph]),
         "graphics": attr.label(aspects = [_graph]),
+        "graphics_scene": attr.label(aspects = [_graph]),
         "animation": attr.label(aspects = [_graph]),
         "fbx": attr.label(aspects = [_graph]),
+        "x3d": attr.label(aspects = [_graph]),
+        "x3d_scene": attr.label(aspects = [_graph]),
         "status": attr.label(),
         "runtime": attr.label(),
         "sources": attr.label(),

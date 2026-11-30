@@ -75,26 +75,53 @@ static int visual_suite(int argc, char **argv, const char *runfiles)
         if (!example_path(runfiles, argv[i], demo)) {
             return 1;
         }
-        char *readback[] = {demo, "--headless", "--frames", "2", NULL};
-        char *native[] = {demo, "--frames", "2", NULL};
-        FILE *trace = offscreen ? NULL : tmpfile();
-        const bool passed = (offscreen || trace != NULL) && run_case(demo, offscreen ? readback : native, 0, trace) &&
-            (offscreen || submitted_buffers(trace));
-        if (trace != NULL) {
-            if (!passed) {
-                rewind(trace);
-                char line[4096];
-                while (fgets(line, sizeof(line), trace) != NULL) {
-                    if (strstr(line, " -> ") == NULL && line[0] != '[') {
-                        fputs(line, stderr);
+        const bool images = strcmp(argv[i], "examples/graphics/images") == 0;
+        const bool geometry = strcmp(argv[i], "examples/graphics/geometry") == 0;
+        const bool x3d = strcmp(argv[i], "examples/graphics/x3d") == 0;
+        static const char *const image_demos[] = {"png", "jpeg", "svg"};
+        static const char *const geometry_demos[] = {
+            "primitives",
+            "mesh-construction",
+            "normals",
+            "materials-traditional",
+            "materials-pbr",
+            "lighting-area",
+            "lighting-environment",
+            "lighting-scene",
+            "shadows",
+        };
+        const char *const *sub_demos = images ? image_demos : (geometry ? geometry_demos : NULL);
+        const size_t case_count = images ? 3U : (geometry ? 9U : 1U);
+        for (size_t c = 0U; c < case_count; ++c) {
+            char *readback[] = {demo, "--headless", "--frames", "2",
+                sub_demos != NULL ? "--demo" : NULL,
+                sub_demos != NULL ? (char *)sub_demos[c] : NULL, NULL};
+            char *native[] = {demo, "--frames", x3d ? "3" : "2",
+                x3d ? "--offline" : (sub_demos != NULL ? "--demo" : NULL),
+                sub_demos != NULL ? (char *)sub_demos[c] : NULL, NULL};
+            FILE *trace = offscreen ? NULL : tmpfile();
+            const bool passed = (offscreen || trace != NULL) &&
+                run_case(demo, offscreen ? readback : native, 0, trace) &&
+                (offscreen || submitted_buffers(trace));
+            if (trace != NULL) {
+                if (!passed) {
+                    rewind(trace);
+                    char line[4096];
+                    while (fgets(line, sizeof(line), trace) != NULL) {
+                        if (strstr(line, " -> ") == NULL && line[0] != '[') {
+                            fputs(line, stderr);
+                        }
                     }
                 }
+                fclose(trace);
             }
-            fclose(trace);
-        }
-        if (!passed) {
-            fprintf(stderr, "%s failed in %s mode.\n", argv[i], offscreen ? "offscreen readback" : "native");
-            return 1;
+            if (!passed) {
+                fprintf(stderr, "%s%s%s failed in %s mode.\n", argv[i],
+                    sub_demos != NULL ? " --demo " : "",
+                    sub_demos != NULL ? sub_demos[c] : "",
+                    offscreen ? "offscreen readback" : "native");
+                return 1;
+            }
         }
     }
     return 0;

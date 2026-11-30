@@ -30,6 +30,12 @@ typedef struct sulfur_scene_placement {
     uint64_t revision;
 } sulfur_scene_placement;
 
+typedef struct sulfur_scene_material_coverage {
+    bool enabled;
+    sulfur_coverage mode;
+    float alpha_cutoff;
+} sulfur_scene_material_coverage;
+
 typedef struct sulfur_scene_node {
     const char *name;
     uint64_t id;
@@ -46,6 +52,7 @@ typedef struct sulfur_scene_node {
     uint32_t material_count;
     sulfur_scene_placement placement;
     const struct sulfur_scene_node *definition;
+    sulfur_scene_material_coverage material_coverage;
 } sulfur_scene_node;
 
 typedef struct sulfur_skin_joint {
@@ -97,6 +104,7 @@ typedef struct sulfur_scene_mesh {
     const sulfur_scene_morph *morphs;
     uint32_t morph_count;
     const uint32_t *shared_materials;
+    const uint32_t *back_material_slots;
 } sulfur_scene_mesh;
 
 typedef struct sulfur_scene_camera {
@@ -109,6 +117,7 @@ typedef struct sulfur_scene_camera {
     sulfur_vec2f orthographic_size;
     sulfur_vec3f forward;
     sulfur_vec3f up;
+    bool minimum_fov;
 } sulfur_scene_camera;
 
 typedef sulfur_light_type sulfur_scene_light_type;
@@ -214,6 +223,14 @@ sulfur_status sulfur_scene_instance_set_occurrence_material(sulfur_scene_instanc
     uint32_t section, const sulfur_mesh_material *value);
 sulfur_status sulfur_scene_instance_resolve_material(const sulfur_scene_instance *instance, uint32_t occurrence,
     uint32_t section, uint32_t *shared, const sulfur_mesh_material **value);
+sulfur_status sulfur_scene_instance_resolve_material_at_revision(const sulfur_scene_instance *instance, uint32_t occurrence,
+    uint32_t section, uint32_t *shared, const sulfur_mesh_material **value, uint64_t *revision);
+sulfur_status sulfur_scene_instance_set_occurrence_back_material(sulfur_scene_instance *instance, uint32_t occurrence,
+    uint32_t section, const sulfur_mesh_material *value);
+sulfur_status sulfur_scene_instance_resolve_back_material_at_revision(const sulfur_scene_instance *instance,
+    uint32_t occurrence, uint32_t section, uint32_t *shared, const sulfur_mesh_material **value, uint64_t *revision);
+sulfur_status sulfur_scene_instance_get_material_coverage(const sulfur_scene_instance *instance, uint32_t occurrence,
+    sulfur_scene_material_coverage *coverage);
 sulfur_status sulfur_scene_instance_set_material(sulfur_scene_instance *instance, uint32_t node,
     uint32_t section, uint32_t material);
 sulfur_status sulfur_scene_instance_get_material(const sulfur_scene_instance *instance, uint32_t node,
@@ -335,6 +352,9 @@ sulfur_status sulfur_scene_instance_get_world_f64(const sulfur_scene_instance *i
     sulfur_mat4d *world, sulfur_mat4d *geometry_world);
 sulfur_status sulfur_scene_instance_get_render_transform(const sulfur_scene_instance *instance, uint32_t node,
     sulfur_vec3d origin, sulfur_mat4f *geometry);
+bool sulfur_scene_instance_is_evaluated(const sulfur_scene_instance *instance);
+sulfur_status sulfur_scene_instance_visible_bounds(const sulfur_scene_instance *instance, sulfur_aabbd *bounds,
+    bool *found);
 uint64_t sulfur_scene_instance_revision(const sulfur_scene_instance *instance);
 uint64_t sulfur_scene_instance_material_revision(const sulfur_scene_instance *instance);
 uint64_t sulfur_scene_instance_lighting_revision(const sulfur_scene_instance *instance);

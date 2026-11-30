@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<X3D profile="Interchange" version="3.3">
+  <Scene>
+    <Background skyColor="1 1 1"/>
+    <Transform DEF="Left" translation="-2 0 0">
+      <Group DEF="Assembly" bboxCenter="0 1 0" bboxSize="2 4 2">
+        <Group DEF="Nested">
+          <Shape DEF="Body">
+            <Appearance DEF="SharedAppearance"><Material DEF="Pigment" diffuseColor="1 0 0"/></Appearance>
+            <Box DEF="UnitBox" size="1 1 1"/>
+          </Shape>
+          <Transform DEF="Upper" translation="0 2 0">
+            <Shape DEF="Cap"><Appearance><Material USE="Pigment"/></Appearance><Sphere radius="0.5" solid="false"/></Shape>
+          </Transform>
+        </Group>
+      </Group>
+    </Transform>
+    <Transform DEF="Right" translation="2 0 0"><Group USE="Assembly"/></Transform>
+    <Transform DEF="Lower" translation="0 -2 0"><Shape USE="Body"/><Transform USE="Upper"/></Transform>
+    <Transform scale="-1 1 1"><Shape DEF="BlueBox"><Appearance><Material diffuseColor="0 0 1"/></Appearance><Box USE="UnitBox"/></Shape></Transform>
+    <Transform translation="0 2 0"><Shape DEF="SharedCone"><Appearance USE="SharedAppearance"/><Cone height="1" bottomRadius="0.5"/></Shape></Transform>
+  </Scene>
+</X3D>

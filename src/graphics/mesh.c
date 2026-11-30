@@ -70,19 +70,21 @@ static sulfur_status scene_area_basis(const sulfur_scene_light *source, sulfur_m
 sulfur_status sulfur_graphics_scene_light_prepare(const sulfur_scene_instance *instance,
     uint32_t occurrence, uint32_t recipient, sulfur_vec3d origin, sulfur_graphics_light *light)
 {
-    if (light == NULL || !isfinite(origin.x) || !isfinite(origin.y) || !isfinite(origin.z)) {
-        return SULFUR_STATUS_INVALID_ARGUMENT;
-    }
-    const sulfur_scene_light *source = NULL;
-    sulfur_status status = sulfur_scene_instance_get_occurrence_light(instance, occurrence, recipient, &source);
-    if (status != SULFUR_STATUS_SUCCESS || source == NULL) {
-        *light = (sulfur_graphics_light){0};
-        return status;
-    }
-    status = sulfur_scene_light_validate(source);
-    if (status != SULFUR_STATUS_SUCCESS) {
-        return status;
-    }
+    if (light == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
+    *light = (sulfur_graphics_light){0};
+    if (!isfinite(origin.x) || !isfinite(origin.y) || !isfinite(origin.z)) return SULFUR_STATUS_INVALID_ARGUMENT;
+    const sulfur_scene_light *source;
+    const sulfur_status status = sulfur_scene_instance_get_occurrence_light(instance, occurrence, recipient, &source);
+    return status == SULFUR_STATUS_SUCCESS && source != NULL ?
+        sulfur_graphics_scene_light_resolve(instance,occurrence,source,origin,light) : status;
+}
+
+sulfur_status sulfur_graphics_scene_light_resolve(const sulfur_scene_instance *instance, uint32_t occurrence,
+    const sulfur_scene_light *source, sulfur_vec3d origin, sulfur_graphics_light *light)
+{
+    *light = (sulfur_graphics_light){0};
+    sulfur_status status = sulfur_scene_light_validate(source);
+    if (status != SULFUR_STATUS_SUCCESS) return status;
     const bool punctual = source->type == SULFUR_LIGHT_POINT || source->type == SULFUR_LIGHT_SPOT;
     const bool area = source->type == SULFUR_LIGHT_AREA;
     const bool oriented = source->type == SULFUR_LIGHT_DIRECTIONAL || source->type == SULFUR_LIGHT_SPOT;
@@ -176,7 +178,7 @@ sulfur_status sulfur_graphics_scene_lights(const sulfur_scene_instance *instance
         if (!sulfur_scene_occurrence_exists(asset, i)) {
             continue;
         }
-        sulfur_graphics_light light;
+        sulfur_graphics_light light = {0};
         const sulfur_status status = sulfur_graphics_scene_light_prepare(instance, i, recipient, origin, &light);
         if (status == SULFUR_STATUS_UNSUPPORTED && unsupported != NULL) {
             ++*unsupported;
@@ -213,6 +215,16 @@ sulfur_status sulfur_graphics_scene_lights_update(const sulfur_scene_instance *i
     return status;
 }
 
+static sulfur_graphics_environment_source scene_environment_description(const sulfur_environment_source *source)
+{
+    return (sulfur_graphics_environment_source){
+        .type = source->type, .encoding = source->encoding, .pixels = source->pixels, .byte_count = source->byte_count,
+        .width = source->width, .height = source->height, .image = source->image, .color = source->color,
+        .ground = source->ground, .sun_color = source->sun_color, .sun_direction = source->sun_direction,
+        .sun_exponent = source->sun_exponent,
+    };
+}
+
 sulfur_status sulfur_graphics_scene_environment_create(sulfur_graphics_context *context,
     const sulfur_scene_instance *instance, sulfur_graphics_environment **out)
 {
@@ -222,14 +234,18 @@ sulfur_status sulfur_graphics_scene_environment_create(sulfur_graphics_context *
     const sulfur_scene_environment *environment = sulfur_scene_instance_get_environment(instance);
     if (environment == NULL) return SULFUR_STATUS_SUCCESS;
     if (environment->source->type == SULFUR_ENVIRONMENT_PREPARED) return SULFUR_STATUS_UNSUPPORTED;
-    const sulfur_environment_source *source = environment->source;
-    const sulfur_graphics_environment_source graphics = {
-        .type = source->type, .encoding = source->encoding, .pixels = source->pixels, .byte_count = source->byte_count,
-        .width = source->width, .height = source->height, .image = source->image, .color = source->color,
-        .ground = source->ground, .sun_color = source->sun_color, .sun_direction = source->sun_direction,
-        .sun_exponent = source->sun_exponent,
-    };
-    return sulfur_graphics_environment_create(context, &graphics, &environment->quality, out);
+    const sulfur_graphics_environment_source graphics = scene_environment_description(environment->source);
+    return sulfur_graphics_environment_create(context,&graphics,&environment->quality,out);
+}
+
+sulfur_status sulfur_graphics_scene_environment_replace(const sulfur_scene_instance *instance,
+    sulfur_graphics_environment *resource)
+{
+    const sulfur_scene_environment *environment = sulfur_scene_instance_get_environment(instance);
+    if (environment == NULL || resource == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
+    if (environment->source->type == SULFUR_ENVIRONMENT_PREPARED) return SULFUR_STATUS_UNSUPPORTED;
+    const sulfur_graphics_environment_source graphics = scene_environment_description(environment->source);
+    return sulfur_graphics_environment_replace(resource,&graphics,&environment->quality);
 }
 
 sulfur_status sulfur_graphics_scene_environment_lighting(const sulfur_scene_instance *instance,
@@ -247,7 +263,7 @@ sulfur_status sulfur_graphics_scene_environment_lighting(const sulfur_scene_inst
 static sulfur_graphics_map_sampling mesh_sampling(const sulfur_mesh_map *map)
 {
     return (sulfur_graphics_map_sampling){
-        .scale = map->scale, .offset = map->offset, .transform = true,
+        .uv_transform = map->uv_transform, .transform = true,
         .flip_v = map->flip_v, .repeat = !map->clamp,
         .value_range = (map->options & SULFUR_MESH_MAP_VALUE_RANGE) != 0U,
         .value_base = map->value_base, .value_gain = map->value_gain,
@@ -281,6 +297,7 @@ static bool matching_reflections(const sulfur_mesh_map *first, const sulfur_mesh
         if (!active) continue;
         if (a->image != b->image || a->clamp != b->clamp || a->flip_v != b->flip_v ||
             a->scale.x != b->scale.x || a->scale.y != b->scale.y || a->offset.x != b->offset.x || a->offset.y != b->offset.y ||
+            a->rotation != b->rotation || a->center.x != b->center.x || a->center.y != b->center.y ||
             (a->options & render_options) != (b->options & render_options) ||
             ((a->options & SULFUR_MESH_MAP_VALUE_RANGE) != 0U &&
                 (a->value_base != b->value_base || a->value_gain != b->value_gain))) return false;
@@ -326,7 +343,7 @@ static sulfur_status mesh_reflection(sulfur_graphics_mesh *mesh, const sulfur_me
         if (cube) {
             VkPhysicalDeviceProperties device;
             vkGetPhysicalDeviceProperties(mesh->context->device->physical,&device);
-            if ((uint64_t)face_bytes*6U+192U > device.limits.maxStorageBufferRange) return SULFUR_STATUS_INVALID_RANGE;
+            if ((uint64_t)face_bytes*6U+288U > device.limits.maxStorageBufferRange) return SULFUR_STATUS_INVALID_RANGE;
             pixels = malloc(face_bytes*6U);
             if (pixels == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
             for (unsigned i = 0U; i < 6U; ++i) {
@@ -404,6 +421,7 @@ static sulfur_status section_material(sulfur_graphics_mesh *mesh, const sulfur_m
     if (status != SULFUR_STATUS_SUCCESS) {
         return status;
     }
+    material->double_sided = section->double_sided;
     if (source != NULL) {
         material->color_encoding = source->color_encoding;
         material->diffuse = pbr ? source->diffuse : clamp_color(source->diffuse);
@@ -411,7 +429,7 @@ static sulfur_status section_material(sulfur_graphics_mesh *mesh, const sulfur_m
             source->emissive : clamp_color(source->emissive);
         material->opacity = source->opacity;
         lit_material->receive_shadows = !source->ignore_shadows;
-        material->double_sided = source->double_sided ||
+        material->double_sided |= source->double_sided ||
             (pbr && !source->double_sided_explicit && source->pbr.double_sided);
         if (source->coverage_explicit) {
             material->coverage = source->coverage;
@@ -423,7 +441,7 @@ static sulfur_status section_material(sulfur_graphics_mesh *mesh, const sulfur_m
         if (lit && !pbr) {
             sulfur_graphics_traditional_material *traditional = &material->properties.traditional;
             traditional->ambient_color = clamp_color(source->ambient);
-            traditional->use_ambient_color = true;
+            traditional->use_ambient_color = !source->ambient_uses_diffuse;
             if (source->ambient_intensity_explicit) {
                 traditional->scale_ambient_color = true;
                 traditional->ambient_intensity = source->ambient_intensity;
@@ -493,8 +511,21 @@ static sulfur_status section_material(sulfur_graphics_mesh *mesh, const sulfur_m
             status = mesh_reflection(mesh, asset, source->reflection_maps, &material->reflection_environment);
         }
         if (status != SULFUR_STATUS_SUCCESS) return status;
-        transparent |= material->opacity < 1.f;
     }
+    if (section->unlit_uses_emissive && !lit) {
+        if (!section->vertex_color_replaces_diffuse && source != NULL && source->shading != SULFUR_SHADING_UNLIT) {
+            material->diffuse = material->emissive;
+        }
+        material->emissive = (sulfur_vec3f){0};
+    }
+    if (section->vertex_color_replaces_diffuse) {
+        material->diffuse = (sulfur_vec3f){1, 1, 1};
+    }
+    if (section->vertex_alpha_replaces_opacity) {
+        material->opacity = 1.f;
+        material->coverage = transparent ? SULFUR_COVERAGE_BLENDED : SULFUR_COVERAGE_OPAQUE;
+    }
+    transparent |= material->opacity < 1.f;
     if (pbr) {
         const sulfur_mesh_pbr_material *properties = &source->pbr;
         lit_material->metallic = properties->metallic;
@@ -552,29 +583,80 @@ static void release_mesh(sulfur_graphics_mesh *mesh)
     if (mesh->image_owner != NULL) --mesh->image_owner->variants;
     if (mesh->base == NULL && mesh->image_owner == NULL && mesh->images != NULL) {
         for (uint32_t i = 0; i < mesh->image_count; ++i) {
-            if (mesh->images[i] != NULL) {
+            sulfur_graphics_mesh *owner = mesh->image_sources != NULL ? mesh->image_sources[i] : NULL;
+            if (owner != NULL) {
+                if (owner != mesh) --owner->variants;
+            } else if (mesh->images[i] != NULL) {
                 sulfur_graphics_texture_release_idle(mesh->images[i]);
             }
         }
     }
+    free(mesh->image_sources);
     for (uint32_t i = 0U; i < mesh->reflection_count; ++i) {
         (void)sulfur_graphics_environment_destroy(mesh->reflections[i].environment);
     }
     free(mesh->reflections);
+    free(mesh->source_image_ids);
     free(mesh->sections);
     free(mesh->order);
     if (mesh->base == NULL && mesh->image_owner == NULL) free(mesh->images);
     free(mesh);
 }
 
+bool sulfur_graphics_mesh_images_match(const sulfur_graphics_mesh *mesh, const sulfur_mesh_asset *asset)
+{
+    if (mesh->image_count != asset->image_count || (asset->image_count != 0U && asset->images == NULL)) return false;
+    while (mesh->image_owner != NULL || mesh->base != NULL) {
+        mesh = mesh->base != NULL ? mesh->base : mesh->image_owner;
+    }
+    for (uint32_t i = 0U; i < asset->image_count; ++i) {
+        if (mesh->source_image_ids[i] != asset->images[i].image) return false;
+    }
+    return true;
+}
+
+static sulfur_status upload_images(sulfur_graphics_mesh *mesh, const sulfur_mesh_asset *asset,
+    sulfur_graphics_mesh *const *candidates, uint32_t candidate_count)
+{
+    for (uint32_t i = 0U; i < mesh->image_count; ++i) {
+        const sulfur_image *image = asset->images[i].image;
+        mesh->source_image_ids[i] = image;
+        for (uint32_t j = 0U; j < i; ++j) {
+            if (mesh->source_image_ids[j] == image) {
+                mesh->images[i] = mesh->images[j];
+                mesh->image_sources[i] = mesh;
+                break;
+            }
+        }
+        for (uint32_t j = 0U; j < candidate_count && mesh->images[i] == NULL; ++j) {
+            sulfur_graphics_mesh *candidate = candidates[j];
+            if (candidate == NULL || candidate->source_image_ids == NULL || candidate->variants == UINT32_MAX) continue;
+            for (uint32_t k = 0U; k < candidate->image_count; ++k) {
+                if (candidate->source_image_ids[k] == image) {
+                    mesh->images[i] = candidate->images[k];
+                    mesh->image_sources[i] = candidate;
+                    ++candidate->variants;
+                    break;
+                }
+            }
+        }
+        if (mesh->images[i] == NULL) {
+            const sulfur_status status = sulfur_graphics_texture_create_from_image(mesh->context,image,&mesh->images[i]);
+            if (status != SULFUR_STATUS_SUCCESS) return status;
+        }
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
 static sulfur_status mesh_create(sulfur_graphics_context *context,
-    const sulfur_mesh_asset *asset, sulfur_graphics_mesh *image_owner, sulfur_graphics_mesh **out)
+    const sulfur_mesh_asset *asset, sulfur_graphics_mesh *image_owner, sulfur_graphics_mesh *const *candidates,
+    uint32_t candidate_count, sulfur_graphics_mesh **out)
 {
     if (out == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     *out = NULL;
-    if ((image_owner != NULL && (asset == NULL || image_owner->image_count != asset->image_count ||
+    if ((image_owner != NULL && (asset == NULL || !sulfur_graphics_mesh_images_match(image_owner,asset) ||
         image_owner->variants == UINT32_MAX)) || context == NULL || asset == NULL || asset->positions == NULL || asset->vertex_count == 0 ||
         asset->indices == NULL || asset->index_count == 0 ||
         asset->sections == NULL || asset->section_count == 0 ||
@@ -589,7 +671,6 @@ static sulfur_status mesh_create(sulfur_graphics_context *context,
     mesh->context = context;
     mesh->source_positions = asset->positions;
     mesh->source_indices = asset->indices;
-    mesh->source_images = asset->images;
     mesh->section_count = asset->section_count;
     mesh->image_count = asset->image_count;
     mesh->sections = calloc(mesh->section_count, sizeof(*mesh->sections));
@@ -604,9 +685,17 @@ static sulfur_status mesh_create(sulfur_graphics_context *context,
         release_mesh(mesh);
         return SULFUR_STATUS_ALLOCATION_FAILED;
     }
+    if (image_owner == NULL && mesh->image_count != 0U) {
+        mesh->source_image_ids = calloc(mesh->image_count,sizeof(*mesh->source_image_ids));
+        mesh->image_sources = calloc(mesh->image_count,sizeof(*mesh->image_sources));
+        if (mesh->source_image_ids == NULL || mesh->image_sources == NULL) {
+            release_mesh(mesh);
+            return SULFUR_STATUS_ALLOCATION_FAILED;
+        }
+    }
     sulfur_status status = sulfur_graphics_geometry_create_mesh(context, asset, &mesh->geometry);
-    for (uint32_t i = 0; image_owner == NULL && i < mesh->image_count && status == SULFUR_STATUS_SUCCESS; ++i) {
-        status = sulfur_graphics_texture_create_from_image(context, asset->images[i].image, &mesh->images[i]);
+    if (status == SULFUR_STATUS_SUCCESS && image_owner == NULL) {
+        status = upload_images(mesh,asset,candidates,candidate_count);
     }
     for (uint32_t i = 0; i < mesh->section_count && status == SULFUR_STATUS_SUCCESS; ++i) {
         const sulfur_mesh_section *source = &asset->sections[i];
@@ -653,7 +742,7 @@ static sulfur_status mesh_create(sulfur_graphics_context *context,
 sulfur_status sulfur_graphics_mesh_create(sulfur_graphics_context *context,
     const sulfur_mesh_asset *asset, sulfur_graphics_mesh **out)
 {
-    return mesh_create(context, asset, NULL, out);
+    return mesh_create(context,asset,NULL,NULL,0U,out);
 }
 
 sulfur_status sulfur_graphics_mesh_create_with_shared_images(sulfur_graphics_mesh *owner, const sulfur_mesh_asset *asset,
@@ -663,11 +752,18 @@ sulfur_status sulfur_graphics_mesh_create_with_shared_images(sulfur_graphics_mes
         if (out != NULL) *out = NULL;
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    return mesh_create(owner->context, asset, owner, out);
+    return mesh_create(owner->context,asset,owner,NULL,0U,out);
+}
+
+sulfur_status sulfur_graphics_mesh_create_reusing_images(sulfur_graphics_context *context,
+    const sulfur_mesh_asset *asset, sulfur_graphics_mesh *const *candidates, uint32_t count, sulfur_graphics_mesh **out)
+{
+    return mesh_create(context,asset,NULL,candidates,count,out);
 }
 
 static sulfur_status prepare_variant(sulfur_graphics_mesh *mesh, const sulfur_mesh_asset *asset,
-    const uint32_t *materials, const sulfur_scene_instance *instance, uint32_t occurrence, sulfur_graphics_mesh *variant)
+    const uint32_t *materials, const sulfur_scene_instance *instance, uint32_t occurrence,
+    const sulfur_graphics_mesh *previous, sulfur_graphics_mesh *variant)
 {
     variant->sections = calloc(mesh->section_count, sizeof(*variant->sections));
     if (variant->sections == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
@@ -678,7 +774,6 @@ static sulfur_status prepare_variant(sulfur_graphics_mesh *mesh, const sulfur_me
     variant->image_count = mesh->image_count;
     variant->source_positions = mesh->source_positions;
     variant->source_indices = mesh->source_indices;
-    variant->source_images = mesh->source_images;
     variant->section_count = mesh->section_count;
     variant->instance = instance;
     variant->occurrence = occurrence;
@@ -693,16 +788,25 @@ static sulfur_status prepare_variant(sulfur_graphics_mesh *mesh, const sulfur_me
         }
         const sulfur_mesh_material *original = authored != UINT32_MAX ? &asset->materials[authored] : NULL;
         const sulfur_mesh_material *source = binding != UINT32_MAX ? &asset->materials[binding] : NULL;
+        uint64_t revision = 0U;
         if (instance != NULL) {
-            const sulfur_status status = sulfur_scene_instance_resolve_material(instance, occurrence, i, NULL, &source);
+            const sulfur_status status =
+                sulfur_scene_instance_resolve_material_at_revision(instance,occurrence,i,NULL,&source,&revision);
             if (status != SULFUR_STATUS_SUCCESS) return status;
         }
         graphics_mesh_section *prepared = &variant->sections[i];
-        *prepared = mesh->sections[i];
-        if (source != original || instance == NULL) {
-            const sulfur_status status = section_material(variant, asset, section, source,
-                prepared->transparent_vertices, &prepared->material);
-            if (status != SULFUR_STATUS_SUCCESS) return status;
+        if (previous != NULL && previous->sections[i].source_revision == revision &&
+            (revision != 0U || previous->sections[i].source_material == source)) {
+            *prepared = previous->sections[i];
+        } else {
+            *prepared = mesh->sections[i];
+            if (source != original || revision != 0U || instance == NULL) {
+                const sulfur_status status = section_material(variant,asset,section,source,
+                    prepared->transparent_vertices,&prepared->material);
+                if (status != SULFUR_STATUS_SUCCESS) return status;
+            }
+            prepared->source_material = source;
+            prepared->source_revision = revision;
         }
         variant->blended_count += prepared->material.surface.coverage == SULFUR_COVERAGE_BLENDED;
     }
@@ -718,7 +822,7 @@ static bool variant_compatible(const sulfur_graphics_mesh *mesh, const sulfur_me
     return mesh != NULL && asset != NULL && asset->sections != NULL &&
         asset->section_count == mesh->section_count && asset->image_count == mesh->image_count &&
         asset->positions == mesh->source_positions && asset->indices == mesh->source_indices &&
-        (asset->image_count == 0U || asset->images == mesh->source_images) &&
+        sulfur_graphics_mesh_images_match(mesh,asset) &&
         (asset->material_count == 0U || asset->materials != NULL);
 }
 
@@ -728,7 +832,7 @@ static sulfur_status create_variant(sulfur_graphics_mesh *mesh, const sulfur_mes
     if (mesh->variants == UINT32_MAX) return SULFUR_STATUS_INVALID_RANGE;
     sulfur_graphics_mesh *variant = calloc(1U, sizeof(*variant));
     if (variant == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
-    const sulfur_status status = prepare_variant(mesh, asset, materials, instance, occurrence, variant);
+    const sulfur_status status = prepare_variant(mesh, asset, materials, instance, occurrence, NULL, variant);
     if (status != SULFUR_STATUS_SUCCESS) {
         free(variant->sections);
         free(variant->order);
@@ -783,8 +887,22 @@ sulfur_status sulfur_graphics_mesh_update_occurrence_variant(sulfur_graphics_mes
     if (variant->material_revision == sulfur_scene_instance_material_revision(instance)) return SULFUR_STATUS_SUCCESS;
     const sulfur_scene_mesh *source = sulfur_scene_node_mesh(instance, occurrence);
     if (source == NULL || !variant_compatible(variant->base, &source->geometry)) return SULFUR_STATUS_INVALID_ARGUMENT;
+    bool changed = false;
+    for (uint32_t i = 0U; i < variant->section_count && !changed; ++i) {
+        const sulfur_mesh_material *description;
+        uint64_t revision;
+        const sulfur_status status =
+            sulfur_scene_instance_resolve_material_at_revision(instance,occurrence,i,NULL,&description,&revision);
+        if (status != SULFUR_STATUS_SUCCESS) return status;
+        changed = variant->sections[i].source_revision != revision ||
+            (revision == 0U && variant->sections[i].source_material != description);
+    }
+    if (!changed) {
+        variant->material_revision = sulfur_scene_instance_material_revision(instance);
+        return SULFUR_STATUS_SUCCESS;
+    }
     sulfur_graphics_mesh updated = {0};
-    const sulfur_status status = prepare_variant(variant->base, &source->geometry, NULL, instance, occurrence, &updated);
+    const sulfur_status status = prepare_variant(variant->base, &source->geometry, NULL, instance, occurrence, variant, &updated);
     if (status == SULFUR_STATUS_SUCCESS) {
         free(variant->sections);
         free(variant->order);
@@ -840,6 +958,9 @@ static sulfur_status draw_section(sulfur_graphics_target *target, sulfur_graphic
     }
     if ((disabled & SULFUR_GRAPHICS_MESH_MAP_REFLECTION) != 0U) material->reflection_environment = NULL;
     sulfur_graphics_depth_state depth = draw->depth;
+    if (depth.cull == SULFUR_GRAPHICS_CULL_BACK && material->double_sided) {
+        depth.cull = SULFUR_GRAPHICS_CULL_NONE;
+    }
     if (draw->unlit) {
         material->shading = SULFUR_GRAPHICS_SHADING_UNLIT;
     }
@@ -860,6 +981,22 @@ static sulfur_status draw_section(sulfur_graphics_target *target, sulfur_graphic
     return sulfur_graphics_draw_material_range(target, geometry, material,
         draw->lights, draw->light_count, draw->model, draw->view, draw->projection, depth,
         section->topology, section->first_index, section->index_count);
+}
+
+sulfur_status sulfur_graphics_mesh_draw_section(sulfur_graphics_target *target, const sulfur_graphics_mesh *mesh,
+    uint32_t section, const sulfur_graphics_mesh_draw *draw)
+{
+    sulfur_graphics_geometry *geometry = draw->deformer == NULL ? mesh->geometry :
+        sulfur_deformer_draw_geometry(draw->deformer,mesh);
+    return geometry != NULL ? draw_section(target,geometry,&mesh->sections[section],draw) : SULFUR_STATUS_INVALID_ARGUMENT;
+}
+
+sulfur_graphics_depth_state sulfur_graphics_mesh_transform_depth(sulfur_mat4f model, sulfur_graphics_depth_state depth)
+{
+    const float *m = model.m;
+    const sulfur_vec3f x = {m[0], m[4], m[8]}, y = {m[1], m[5], m[9]}, z = {m[2], m[6], m[10]};
+    depth.clockwise_front ^= sulfur_vec3f_dot(x, sulfur_vec3f_cross(y, z)) < 0.f;
+    return depth;
 }
 
 sulfur_status sulfur_graphics_mesh_shadow_casters(const sulfur_graphics_mesh *mesh,
@@ -955,9 +1092,7 @@ sulfur_status sulfur_graphics_draw_scene_mesh(sulfur_graphics_target *target,
     sulfur_graphics_mesh_draw resolved = *draw;
     status = sulfur_scene_instance_get_render_transform(instance, occurrence, origin, &resolved.model);
     if (status == SULFUR_STATUS_SUCCESS) {
-        const float *m = resolved.model.m;
-        const sulfur_vec3f x = {m[0], m[4], m[8]}, y = {m[1], m[5], m[9]}, z = {m[2], m[6], m[10]};
-        resolved.depth.clockwise_front ^= sulfur_vec3f_dot(x, sulfur_vec3f_cross(y, z)) < 0.f;
+        resolved.depth = sulfur_graphics_mesh_transform_depth(resolved.model,resolved.depth);
         status = sulfur_graphics_draw_mesh(target, mesh, &resolved);
     }
     return status;
@@ -972,7 +1107,7 @@ sulfur_status sulfur_graphics_mesh_get_allocation(const sulfur_graphics_mesh *me
     if (mesh->base == NULL) {
         total = mesh->geometry->vertices->allocated_size + mesh->geometry->indices->allocated_size;
         for (uint32_t i = 0; mesh->image_owner == NULL && i < mesh->image_count; ++i) {
-            total += mesh->images[i]->allocated_size;
+            if (mesh->image_sources[i] == NULL) total += mesh->images[i]->allocated_size;
         }
     }
     for (uint32_t i = 0U; i < mesh->reflection_count; ++i) {

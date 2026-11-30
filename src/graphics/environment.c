@@ -77,9 +77,9 @@ static sulfur_status environment_source(const sulfur_graphics_environment_source
         const uint32_t count = source->type == SULFUR_GRAPHICS_ENVIRONMENT_CUBEMAP ? 6U : 1U;
         for (uint32_t i = 0U; i < count; ++i) {
             const sulfur_graphics_map_sampling map = source->source_sampling[i];
-            if ((map.transform && (!isfinite(map.scale.x) || !isfinite(map.scale.y) ||
-                !isfinite(map.offset.x) || !isfinite(map.offset.y) || fabsf(map.scale.x) > 1e6f ||
-                fabsf(map.scale.y) > 1e6f || fabsf(map.offset.x) > 1e6f || fabsf(map.offset.y) > 1e6f)) ||
+            if ((map.transform && (!sulfur_texture_transform_valid(map.uv_transform) || fabsf(map.scale.x) > 1e6f ||
+                fabsf(map.scale.y) > 1e6f || fabsf(map.offset.x) > 1e6f || fabsf(map.offset.y) > 1e6f ||
+                fabsf(map.center.x) > 1e6f || fabsf(map.center.y) > 1e6f)) ||
                 (map.value_range && (!isfinite(map.value_base) || !isfinite(map.value_gain) ||
                     fabsf(map.value_base) > 1e6f || fabsf(map.value_gain) > 1e6f))) return SULFUR_STATUS_INVALID_ARGUMENT;
         }
@@ -447,12 +447,15 @@ static void mark_time(const struct sulfur_graphics_environment_backend *backend,
         index == 0U ? VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT : VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, backend->queries, index);
 }
 
-static void sampling_constants(sulfur_graphics_map_sampling sampling, float *transform, float *options)
+static void sampling_constants(sulfur_graphics_map_sampling sampling, float *transform, float *options, float *off_diagonal)
 {
-    transform[0] = sampling.transform ? sampling.scale.x : 1.f;
-    transform[1] = sampling.transform ? sampling.scale.y : 1.f;
-    transform[2] = sampling.transform ? sampling.offset.x : 0.f;
-    transform[3] = sampling.transform ? sampling.offset.y : 0.f;
+    const sulfur_mat3f uv = sampling.transform ? sulfur_texture_transform_matrix(sampling.uv_transform) : sulfur_mat3f_identity();
+    transform[0] = uv.m[0];
+    transform[1] = uv.m[4];
+    transform[2] = uv.m[2];
+    transform[3] = uv.m[5];
+    off_diagonal[0] = uv.m[1];
+    off_diagonal[1] = uv.m[3];
     options[0] = sampling.value_range ? sampling.value_base : 0.f;
     options[1] = sampling.value_range ? sampling.value_gain : 1.f;
     options[2] = sampling.repeat;
@@ -480,8 +483,10 @@ static VkResult record_environment(struct environment_pass *pass, sulfur_graphic
     };
     const sulfur_graphics_map_sampling sampling = source->source_sampling != NULL ?
         source->source_sampling[0] : (sulfur_graphics_map_sampling){0};
-    sampling_constants(sampling,pc.uv_transform,pc.sampling);
-    if (source->type == SULFUR_GRAPHICS_ENVIRONMENT_CUBEMAP && source->source_sampling != NULL) pc.work[1] = 48U;
+    if (source->type >= SULFUR_ENVIRONMENT_PANORAMA) {
+        sampling_constants(sampling,pc.uv_transform,pc.sampling,pc.color);
+    }
+    if (source->type == SULFUR_GRAPHICS_ENVIRONMENT_CUBEMAP && source->source_sampling != NULL) pc.work[1] = 72U;
     struct sulfur_graphics_environment_image *radiance = &environment->images[0];
     if (source->texture != NULL) {
         pc.data[1] = source->texture->premultiplied;
@@ -559,7 +564,7 @@ static sulfur_status preprocess(sulfur_graphics_environment *environment, const 
         VkPhysicalDeviceProperties properties;
         vkGetPhysicalDeviceProperties(device->physical, &properties);
         const size_t pixel_size = has_pixels ? source->byte_count : sizeof(dummy);
-        float face_parameters[6][8];
+        float face_parameters[6][12] = {0};
         const size_t header_size = source->type == SULFUR_GRAPHICS_ENVIRONMENT_CUBEMAP && source->source_sampling != NULL ?
             sizeof(face_parameters) : 0U;
         if (pixel_size > properties.limits.maxStorageBufferRange ||
@@ -569,7 +574,8 @@ static sulfur_status preprocess(sulfur_graphics_environment *environment, const 
         sulfur_status status = sulfur_buffer_create(device, &desc, &upload);
         if (status == SULFUR_STATUS_SUCCESS && header_size != 0U) {
             for (unsigned i = 0U; i < 6U; ++i) {
-                sampling_constants(source->source_sampling[i],face_parameters[i],face_parameters[i]+4U);
+                sampling_constants(source->source_sampling[i],face_parameters[i],face_parameters[i]+4U,
+                    face_parameters[i]+8U);
             }
             status = sulfur_buffer_write(upload,0U,face_parameters,header_size);
         }

@@ -1,6 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 #include <sulfur/format/fbx.h>
-#include <sulfur/graphics_mesh.h>
+#include <sulfur/graphics_scene.h>
 
 #include <math.h>
 #include <stdio.h>
@@ -71,8 +71,7 @@ static sulfur_status expand(const sulfur_scene_mesh *source, uint32_t multiplier
     w->skin = (sulfur_scene_skin){.joints = source->skin->joints, .joint_count = source->skin->joint_count,
         .first_influence = w->influence_starts, .influences = w->influences, .influence_count = replicated};
     w->section = (sulfur_mesh_section){.topology = SULFUR_MESH_TRIANGLES, .index_count = index_count, .material = 0U};
-    w->material = (sulfur_mesh_material){.diffuse = {1,1,1}, .opacity = 1.f, .shading = SULFUR_MESH_SHADING_UNLIT,
-        .diffuse_map = {.image = UINT32_MAX}, .opacity_map = {.image = UINT32_MAX}};
+    w->material = sulfur_mesh_material_default(SULFUR_SHADING_UNLIT);
     for (uint32_t i = 0U; i < 2U; ++i) {
         w->shapes[i] = (sulfur_morph_shape){.weight = source->morphs[0].shapes[i].weight,
             .positions = w->data + (i + 2U) * vertices};
@@ -187,12 +186,13 @@ static sulfur_status measure_deform(sulfur_graphics_context *graphics, const sul
     return status;
 }
 
-static sulfur_status measure_shared_geometry(sulfur_graphics_context *graphics, const sulfur_scene_mesh *source, uint32_t count)
+static sulfur_status measure_shared_geometry(sulfur_graphics_context *graphics, const sulfur_scene_mesh *source, uint32_t count, bool common)
 {
     const double start = seconds();
     sulfur_scene *scene = NULL;
     sulfur_scene_instance *instance = NULL;
     sulfur_graphics_mesh *mesh = NULL;
+    sulfur_graphics_scene_renderer *renderer = NULL;
     sulfur_graphics_target *target = NULL;
     const sulfur_scene_mesh immutable = {.geometry = source->geometry};
     sulfur_status status = sulfur_scene_create(NULL, &scene);
@@ -214,6 +214,9 @@ static sulfur_status measure_shared_geometry(sulfur_graphics_context *graphics, 
             sulfur_mat4f_mul(sulfur_transform_translation_f32((sulfur_vec3f){x,y,-3.f}),
                 sulfur_transform_scale_f32((sulfur_vec3f){size,size,size})));
     }
+    for (uint32_t i = submitted; i < count && status == SULFUR_STATUS_SUCCESS; ++i) {
+        status = sulfur_scene_instance_set_visible(instance,i,false);
+    }
     if (status == SULFUR_STATUS_SUCCESS) status = sulfur_scene_instance_update(instance);
     sulfur_scene_stats stats;
     if (status == SULFUR_STATUS_SUCCESS) status = sulfur_scene_instance_get_stats(instance, &stats);
@@ -222,26 +225,50 @@ static sulfur_status measure_shared_geometry(sulfur_graphics_context *graphics, 
     sulfur_memory_stats before, after;
     if (status == SULFUR_STATUS_SUCCESS) status = sulfur_graphics_get_device(graphics, &device);
     if (status == SULFUR_STATUS_SUCCESS) status = sulfur_device_memory_stats(device, &before);
-    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_graphics_mesh_create(graphics, &source->geometry, &mesh);
+    const double upload_start = seconds();
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = common ? sulfur_graphics_scene_renderer_create(graphics,instance,&renderer) :
+            sulfur_graphics_mesh_create(graphics,&source->geometry,&mesh);
+    }
+    if (status == SULFUR_STATUS_SUCCESS && common) {
+        status = sulfur_graphics_scene_renderer_prepare(renderer,SULFUR_DEFORMATION_AUTO);
+    }
     const double uploaded = seconds();
     if (status == SULFUR_STATUS_SUCCESS) status = sulfur_device_memory_stats(device, &after);
-    uint64_t bytes;
-    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_graphics_mesh_get_allocation(mesh, &bytes);
+    uint64_t bytes = 0U;
+    sulfur_graphics_scene_stats graphics_stats = {0};
+    if (status == SULFUR_STATUS_SUCCESS && common) {
+        status = sulfur_graphics_scene_renderer_get_stats(renderer,&graphics_stats);
+        bytes = graphics_stats.mesh_device_bytes;
+    } else if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_graphics_mesh_get_allocation(mesh,&bytes);
+    }
     if (status == SULFUR_STATUS_SUCCESS) status = sulfur_graphics_offscreen_target_create(graphics, 128U, 128U, &target);
     sulfur_graphics_mesh_draw draw = {.view = sulfur_mat4f_identity(), .unlit = true};
     if (status == SULFUR_STATUS_SUCCESS) {
         status = sulfur_transform_orthographic_f32(-2.f, 2.f, -2.f, 2.f, .1f, 10.f, &draw.projection);
     }
+    const sulfur_graphics_scene_draw scene_draw = {.camera={.view=draw.view,.projection=draw.projection},.unlit=true};
+    double sync_seconds = 0., record_seconds = 0.;
     double frame_seconds = 0.;
     const uint32_t repetitions = 4U;
     for (uint32_t frame = 0U; frame < repetitions && status == SULFUR_STATUS_SUCCESS; ++frame) {
         const double frame_start = seconds();
+        if (common) status = sulfur_graphics_scene_renderer_prepare(renderer,SULFUR_DEFORMATION_AUTO);
+        if (frame != 0U) sync_seconds += seconds()-frame_start;
+        if (status != SULFUR_STATUS_SUCCESS) break;
         status = sulfur_graphics_begin(target, 128U, 128U, 1U);
         if (status == SULFUR_STATUS_SUCCESS) {
             status = sulfur_graphics_clear(target, (sulfur_graphics_color){0,0,0,1});
-            for (uint32_t i = 0U; i < submitted && status == SULFUR_STATUS_SUCCESS; ++i) {
-                status = sulfur_graphics_draw_scene_mesh(target, mesh, instance, i, (sulfur_vec3d){0}, &draw);
+            const double record_start = seconds();
+            if (common && status == SULFUR_STATUS_SUCCESS) {
+                status = sulfur_graphics_scene_renderer_draw(renderer,target,&scene_draw);
+            } else {
+                for (uint32_t i = 0U; i < submitted && status == SULFUR_STATUS_SUCCESS; ++i) {
+                    status = sulfur_graphics_draw_scene_mesh(target,mesh,instance,i,(sulfur_vec3d){0},&draw);
+                }
             }
+            if (frame != 0U) record_seconds += seconds()-record_start;
             const sulfur_status end = sulfur_graphics_end(target);
             if (status == SULFUR_STATUS_SUCCESS) status = end;
         }
@@ -265,17 +292,94 @@ static sulfur_status measure_shared_geometry(sulfur_graphics_context *graphics, 
         const sulfur_status end = sulfur_graphics_mesh_destroy(mesh);
         if (status == SULFUR_STATUS_SUCCESS) status = end;
     }
+    if (renderer != NULL) {
+        const sulfur_status end = sulfur_graphics_scene_renderer_destroy(renderer);
+        if (status == SULFUR_STATUS_SUCCESS) status = end;
+    }
     sulfur_scene_instance_destroy(instance);
     sulfur_scene_destroy(scene);
     if (status == SULFUR_STATUS_SUCCESS) {
-        printf("%u occurrences, %u submitted per frame, 1 mesh, %u images, %zu colored pixels\n"
+        printf("%s: %u occurrences, %u submitted per frame, 1 mesh, %u images, %zu colored pixels\n"
             "  Scene %zu B, runtime %zu B, GPU mesh and images %llu B, %u buffer allocations, %llu B uploaded\n"
             "  prepare %.3f ms, upload %.3f ms, mean warm frame %.3f ms, destroy %.3f ms\n",
+            common ? "Common renderer" : "Direct mesh draws",
             count, submitted, source->geometry.image_count, visible, stats.owned_asset_bytes, stats.owned_instance_bytes,
             (unsigned long long)bytes, after.active_allocations - before.active_allocations,
             (unsigned long long)(after.uploaded_bytes - before.uploaded_bytes), (built-start)*1000.,
-            (uploaded-built)*1000., frame_seconds*1000./(repetitions-1U), (seconds()-disposal)*1000.);
+            (uploaded-upload_start)*1000., frame_seconds*1000./(repetitions-1U), (seconds()-disposal)*1000.);
+        printf("  renderer host %zu B, warm sync %.3f ms, CPU draw recording %.3f ms\n",graphics_stats.owned_host_bytes,
+            sync_seconds*1000./(repetitions-1U),record_seconds*1000./(repetitions-1U));
+        if (common) {
+            const uint64_t total_upload = after.uploaded_bytes-before.uploaded_bytes;
+            printf("  texture payload %llu B in %u images, geometry upload %llu B\n",
+                (unsigned long long)graphics_stats.texture_upload_bytes,graphics_stats.textures,
+                (unsigned long long)(total_upload > graphics_stats.texture_upload_bytes ?
+                    total_upload-graphics_stats.texture_upload_bytes : 0U));
+        }
     }
+    return status;
+}
+
+static sulfur_status measure_animated_scene(sulfur_graphics_context *graphics, const sulfur_scene_asset *asset)
+{
+    enum { SIZE = 128U, FRAMES = 12U };
+    sulfur_scene_instance *instance = NULL;
+    sulfur_graphics_scene_renderer *renderer = NULL;
+    sulfur_graphics_target *target = NULL;
+    sulfur_status status = sulfur_scene_instance_create(asset,&instance);
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_graphics_scene_renderer_create(graphics,instance,&renderer);
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_graphics_offscreen_target_create(graphics,SIZE,SIZE,&target);
+    sulfur_graphics_scene_draw draw = {.camera={.view=sulfur_transform_translation_f32((sulfur_vec3f){0,0,-5})},
+        .depth={.test=true,.write=true}};
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_transform_perspective_f32(.72f,1.f,.1f,15.f,&draw.camera.projection);
+    sulfur_device *device;
+    sulfur_memory_stats before = {0};
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_graphics_get_device(graphics,&device);
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_device_memory_stats(device,&before);
+    const sulfur_deformation_policy policies[] = {SULFUR_DEFORMATION_CPU,SULFUR_DEFORMATION_VULKAN};
+    for (unsigned mode = 0U; mode < 2U && status == SULFUR_STATUS_SUCCESS; ++mode) {
+        double animation = 0., prepare = 0., record = 0., frame_time = 0.;
+        for (unsigned i = 0U; i <= FRAMES && status == SULFUR_STATUS_SUCCESS; ++i) {
+            const double begin = seconds();
+            const sulfur_animation_sample sample = {.clip=&asset->clips[0],.time=(double)i/FRAMES};
+            status = sulfur_animation_apply(instance,&sample,NULL,0.f);
+            const double animated = seconds();
+            if (status == SULFUR_STATUS_SUCCESS) status = sulfur_graphics_scene_renderer_prepare(renderer,policies[mode]);
+            const double prepared = seconds();
+            if (status == SULFUR_STATUS_SUCCESS) status = sulfur_graphics_begin(target,SIZE,SIZE,1U);
+            if (status != SULFUR_STATUS_SUCCESS) break;
+            status = sulfur_graphics_clear(target,(sulfur_graphics_color){0,0,0,1});
+            if (status == SULFUR_STATUS_SUCCESS) status = sulfur_graphics_scene_renderer_draw(renderer,target,&draw);
+            const double recorded = seconds();
+            const sulfur_status end = sulfur_graphics_end(target);
+            if (status == SULFUR_STATUS_SUCCESS) status = end;
+            if (status == SULFUR_STATUS_SUCCESS) status = sulfur_graphics_target_wait(target);
+            if (i != 0U) {
+                animation += animated-begin;
+                prepare += prepared-animated;
+                record += recorded-prepared;
+                frame_time += seconds()-begin;
+            }
+        }
+        sulfur_graphics_scene_stats stats;
+        sulfur_memory_stats memory;
+        if (status == SULFUR_STATUS_SUCCESS) status = sulfur_graphics_scene_renderer_get_stats(renderer,&stats);
+        if (status == SULFUR_STATUS_SUCCESS) status = sulfur_device_memory_stats(device,&memory);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            const double ms = 1000./FRAMES;
+            printf("Animated FBX renderer %s: %.3f ms animation, %.3f ms synchronization, %.3f ms recording, %.3f ms completed frame\n",
+                mode == 0U ? "CPU" : "Vulkan",animation*ms,prepare*ms,record*ms,frame_time*ms);
+            printf("  %u meshes, %u deformers, %llu light resolutions, renderer host %zu B, device buffer delta %llu B in %u allocations\n",
+                stats.meshes,stats.deformers,(unsigned long long)stats.light_resolutions,stats.owned_host_bytes,
+                (unsigned long long)(memory.allocated_bytes-before.allocated_bytes),memory.active_allocations-before.active_allocations);
+        }
+    }
+    sulfur_graphics_target_destroy(target);
+    if (renderer != NULL) {
+        const sulfur_status end = sulfur_graphics_scene_renderer_destroy(renderer);
+        if (status == SULFUR_STATUS_SUCCESS) status = end;
+    }
+    sulfur_scene_instance_destroy(instance);
     return status;
 }
 
@@ -321,13 +425,18 @@ int main(int argc, char **argv)
     if (shared) {
         const uint32_t counts[] = {100U, 1000U, 10000U, 100000U};
         for (size_t i = 0U; i < sizeof(counts)/sizeof(counts[0]) && status == SULFUR_STATUS_SUCCESS; ++i) {
-            status = measure_shared_geometry(graphics, &scene->meshes[scene->nodes[panel].mesh], counts[i]);
+            const sulfur_scene_mesh *source = &scene->meshes[scene->nodes[panel].mesh];
+            status = measure_shared_geometry(graphics,source,counts[i],false);
+            if (status == SULFUR_STATUS_SUCCESS) status = measure_shared_geometry(graphics,source,counts[i],true);
         }
     } else {
         const uint32_t sizes[] = {32U,1024U,16384U};
         for (size_t i=0U;i<sizeof(sizes)/sizeof(sizes[0]) && status == SULFUR_STATUS_SUCCESS;++i) {
             status = measure_deform(graphics,scene,panel,sizes[i]);
         }
+    }
+    if (!shared && status == SULFUR_STATUS_SUCCESS && scene->clip_count != 0U) {
+        status = measure_animated_scene(graphics,scene);
     }
     struct rusage memory;
     if (getrusage(RUSAGE_SELF,&memory) == 0) printf("Peak host resident memory %ld KiB\n",memory.ru_maxrss);

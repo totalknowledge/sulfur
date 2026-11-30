@@ -77,7 +77,7 @@ sulfur_status sulfur_graphics_context_destroy(sulfur_graphics_context *context)
     if (context == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    if (context->target_count != 0U || context->geometry_count != 0U ||
+    if (context->target_count != 0U || context->geometry_count != 0U || context->scene_renderer_count != 0U ||
         context->texture_count != (context->material_neutral != NULL ? 1U : 0U) ||
         context->font_count != 0U) {
         return SULFUR_STATUS_RESOURCE_BUSY;
@@ -5974,8 +5974,7 @@ static bool graphics_material_map_valid(sulfur_graphics_material_map map)
 
 static bool graphics_sampling_valid(sulfur_graphics_map_sampling sampling)
 {
-    return (!sampling.transform || (isfinite(sampling.scale.x) && isfinite(sampling.scale.y) &&
-        isfinite(sampling.offset.x) && isfinite(sampling.offset.y))) &&
+    return (!sampling.transform || sulfur_texture_transform_valid(sampling.uv_transform)) &&
         (!sampling.value_range || (isfinite(sampling.value_base) && isfinite(sampling.value_gain) &&
             fabsf(sampling.value_base) <= 1e6f && fabsf(sampling.value_gain) <= 1e6f));
 }
@@ -6552,6 +6551,7 @@ static sulfur_status graphics_draw_material_range(sulfur_graphics_target *target
         if (((requires_data | optional_data) & bit) != 0U && texture->supports_data_view) data_maps |= bit;
         const sulfur_graphics_map_sampling map = sampling[i];
         extra_sampling |= map.value_range || map.nearest_u || map.nearest_v ||
+            (map.transform && (map.rotation != 0.f || map.center.x != 0.f || map.center.y != 0.f)) ||
             (pbr == NULL && (i == 1U || i == 2U || i == 3U) && (map.transform || map.flip_v));
         if (texture->premultiplied) {
             premultiplied |= 1U << i;
@@ -6654,7 +6654,7 @@ static sulfur_status graphics_draw_material_range(sulfur_graphics_target *target
                     light->profile.coefficients.y, light->profile.coefficients.z, (float)light->profile.attenuation}};
                 data[5] = (struct sulfur_graphics_aux_vec4){{light->profile.distance_scale > 0.f ?
                     light->profile.distance_scale : 1.f, (float)light->profile.falloff,
-                    (float)light->profile.color_encoding, light->profile.ambient}};
+                    (float)(light->profile.color_encoding + 2U * light->profile.ambient_mode), light->profile.ambient}};
                 if (shadows != NULL && light->shadow_view_count != 0U && light->shadow_intensity > 0.f) {
                     data[3].v[3] = (float)(settings_offset + 2U * i);
                 }
@@ -6734,15 +6734,17 @@ static sulfur_status graphics_draw_material_range(sulfur_graphics_target *target
         status = graphics_add_aux(target,strengths,SULFUR_AUX_TAG_PLAIN);
         for (size_t i = 0U; i < sizeof(sampling)/sizeof(sampling[0]) && status == SULFUR_STATUS_SUCCESS; ++i) {
             const sulfur_graphics_map_sampling map = sampling[i];
-            status = graphics_add_aux(target,(struct sulfur_graphics_aux_vec4){{
-                map.transform ? map.scale.x : 1.f,map.transform ? map.scale.y : 1.f,
-                map.transform ? map.offset.x : 0.f,map.transform ? map.offset.y : 0.f,
-            }},SULFUR_AUX_TAG_PLAIN);
+            const sulfur_mat3f uv = map.transform ? sulfur_texture_transform_matrix(map.uv_transform) : sulfur_mat3f_identity();
+            status = graphics_add_aux(target,(struct sulfur_graphics_aux_vec4){{uv.m[0],uv.m[4],uv.m[2],uv.m[5]}},
+                SULFUR_AUX_TAG_PLAIN);
             if (status == SULFUR_STATUS_SUCCESS) {
                 status = graphics_add_aux(target,(struct sulfur_graphics_aux_vec4){{
                     map.value_range ? map.value_base : 0.f,map.value_range ? map.value_gain : 1.f,
                     map.nearest_u,map.nearest_v,
                 }},SULFUR_AUX_TAG_PLAIN);
+            }
+            if (status == SULFUR_STATUS_SUCCESS) {
+                status = graphics_add_aux(target,(struct sulfur_graphics_aux_vec4){{uv.m[1],uv.m[3]}},SULFUR_AUX_TAG_PLAIN);
             }
         }
     }
@@ -6936,7 +6938,8 @@ static uint64_t graphics_shadow_caster_hash(uint64_t hash, const sulfur_graphics
                 sampling.value_range,sampling.nearest_u,sampling.nearest_v};
             hash = graphics_shadow_hash(hash, map_state, sizeof(map_state));
             if (sampling.transform) {
-                const float transform[] = {sampling.scale.x, sampling.scale.y, sampling.offset.x, sampling.offset.y};
+                const float transform[] = {sampling.scale.x, sampling.scale.y, sampling.offset.x, sampling.offset.y,
+                    sampling.center.x, sampling.center.y, sampling.rotation};
                 hash = graphics_shadow_hash(hash, transform, sizeof(transform));
             }
             if (sampling.value_range) {
@@ -6945,6 +6948,24 @@ static uint64_t graphics_shadow_caster_hash(uint64_t hash, const sulfur_graphics
             }
         }
     }
+    return hash;
+}
+
+uint64_t sulfur_graphics_shadow_content_hash(const sulfur_graphics_shadow_view *views, size_t view_count,
+    const sulfur_graphics_shadow_caster *casters, size_t caster_count)
+{
+    uint64_t hash = UINT64_C(14695981039346656037);
+    for (size_t i = 0U; i < view_count; ++i) {
+        const sulfur_graphics_shadow_view *view = &views[i];
+        hash = graphics_shadow_hash(hash,view->view.m,sizeof(view->view.m));
+        hash = graphics_shadow_hash(hash,view->projection.m,sizeof(view->projection.m));
+        const uint32_t region[] = {view->region.x,view->region.y,view->region.width,view->region.height,view->update};
+        const float bounds[] = {view->split_near,view->split_far,view->transition,view->caster_origin.x,
+            view->caster_origin.y,view->caster_origin.z,view->caster_distance};
+        hash = graphics_shadow_hash(hash,region,sizeof(region));
+        hash = graphics_shadow_hash(hash,bounds,sizeof(bounds));
+    }
+    for (size_t i = 0U; i < caster_count; ++i) hash = graphics_shadow_caster_hash(hash,&casters[i]);
     return hash;
 }
 
@@ -7172,7 +7193,9 @@ sulfur_status sulfur_graphics_draw_lit_range(sulfur_graphics_target *target,
         }
         for (size_t i = 0U; i < lighting->light_count; ++i) {
             const sulfur_graphics_light *light = &lighting->lights[i];
-            if (!light->enabled || light->intensity == 0.f || light->shadow_view_count == 0U || light->shadow_intensity == 0.f) {
+            if (!light->enabled || (light->intensity == 0.f && (light->profile.ambient == 0.f ||
+                light->profile.ambient_mode != SULFUR_LIGHT_AMBIENT_INDEPENDENT)) ||
+                light->shadow_view_count == 0U || light->shadow_intensity == 0.f) {
                 continue;
             }
             const size_t first = light->first_shadow_view;

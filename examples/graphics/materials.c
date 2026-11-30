@@ -1256,8 +1256,9 @@ static sulfur_status run(bool headless, bool pbr, size_t limit, lighting_demo mo
         }
         if (mode == LIGHTING_DEMO_SCENE) {
             if (headless && frames != 0U) {
-                controls.selection = (unsigned)((frames+1U)%8U);
-                controls.dirty = true;
+                const unsigned keys[] = {KEY_C,KEY_I,KEY_X,KEY_V,KEY_Y,KEY_U,KEY_B};
+                common_key(&controls,KEY_E);
+                common_key(&controls,keys[(frames-1U) % (sizeof(keys)/sizeof(keys[0]))]);
             }
             if (controls.dirty) {
                 status = apply_common(&common,&controls);

@@ -39,8 +39,7 @@ static sulfur_status validate_map(const sulfur_mesh_map *map, uint32_t image_cou
         return SULFUR_STATUS_SUCCESS;
     }
     if (map->image >= image_count || map->channel < SULFUR_TEXTURE_LUMINANCE ||
-        map->channel > SULFUR_TEXTURE_ALPHA || !isfinite(map->offset.x) ||
-        !isfinite(map->offset.y) || !isfinite(map->scale.x) || !isfinite(map->scale.y) ||
+        map->channel > SULFUR_TEXTURE_ALPHA || !sulfur_texture_transform_valid(map->uv_transform) ||
         ((map->options & SULFUR_MESH_MAP_VALUE_RANGE) != 0U &&
             (!isfinite(map->value_base) || !isfinite(map->value_gain))) ||
         ((map->options & SULFUR_MESH_MAP_STRENGTH) != 0U && !isfinite(map->strength))) {
@@ -81,7 +80,8 @@ sulfur_status sulfur_mesh_material_validate(const sulfur_mesh_material *material
         &material->emissive_map, &material->normal_map, &material->displacement_map};
     for (size_t i = 0U; i < sizeof(maps) / sizeof(maps[0]); ++i) {
         const sulfur_mesh_map *map = maps[i];
-        if ((i >= 3U && i < 8U && !pbr) || (i >= 8U && !map->enabled && map->path == NULL)) {
+        if ((i >= 3U && i < 8U && !pbr) ||
+            ((i == 2U || i >= 8U) && !map->enabled && map->path == NULL)) {
             continue;
         }
         const sulfur_status status = validate_map(map, image_count);

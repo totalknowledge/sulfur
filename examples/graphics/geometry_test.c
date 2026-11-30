@@ -1,0 +1,351 @@
+#define _POSIX_C_SOURCE 200809L
+
+#include "examples/graphics/geometry_gallery.h"
+
+#include <errno.h>
+#include <setjmp.h>
+#include <stdarg.h>
+#include <stddef.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#include <cmocka.h>
+
+static void resolve_test_binary(char *out, size_t capacity)
+{
+    static const char rel[] = "examples/graphics/geometry";
+    if (access(rel, X_OK) == 0) {
+        snprintf(out, capacity, "%s", rel);
+        return;
+    }
+    const char *srcdir = getenv("TEST_SRCDIR");
+    if (srcdir != NULL && srcdir[0] != '\0') {
+        snprintf(out, capacity, "%s/_main/%s", srcdir, rel);
+        if (access(out, X_OK) == 0) {
+            return;
+        }
+    }
+    const char *runfiles = getenv("RUNFILES_DIR");
+    if (runfiles != NULL && runfiles[0] != '\0') {
+        snprintf(out, capacity, "%s/_main/%s", runfiles, rel);
+        if (access(out, X_OK) == 0) {
+            return;
+        }
+    }
+    snprintf(out, capacity, "%s", rel);
+}
+
+static int run_binary(char *const argv[], bool clear_wayland)
+{
+    const pid_t pid = fork();
+    assert_true(pid >= 0);
+    if (pid == 0) {
+        if (clear_wayland) {
+            (void)unsetenv("WAYLAND_DISPLAY");
+            (void)unsetenv("WAYLAND_SOCKET");
+            (void)unsetenv("DISPLAY");
+        }
+        execv(argv[0], argv);
+        _exit(127);
+    }
+    int status = 0;
+    while (waitpid(pid, &status, 0) < 0) {
+        assert_int_equal(errno, EINTR);
+    }
+    assert_true(WIFEXITED(status));
+    return WEXITSTATUS(status);
+}
+
+static void dispatch_all(geom_gallery *gallery)
+{
+    size_t pending = 0U;
+    do {
+        assert_int_equal(sulfur_event_loop_dispatch(gallery->loop, 0U, NULL),
+            SULFUR_STATUS_SUCCESS);
+        assert_int_equal(gallery->pending_status, SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_event_pending(gallery->events, &pending, NULL),
+            SULFUR_STATUS_SUCCESS);
+    } while (pending != 0U);
+}
+
+static uint8_t *read_offscreen(const geom_gallery *gallery)
+{
+    const size_t bytes = (size_t)GEOM_DEFAULT_WIDTH * (size_t)GEOM_DEFAULT_HEIGHT * 4U;
+    uint8_t *pixels = malloc(bytes);
+    assert_non_null(pixels);
+    assert_int_equal(sulfur_graphics_target_read_rgba8(gallery->offscreen, pixels, bytes),
+        SULFUR_STATUS_SUCCESS);
+    return pixels;
+}
+
+static size_t count_content_pixels(const uint8_t *pixels)
+{
+    const size_t total = (size_t)GEOM_DEFAULT_WIDTH * (size_t)GEOM_DEFAULT_HEIGHT * 4U;
+    const size_t start = (size_t)GEOM_DEFAULT_WIDTH * ((size_t)GEOM_HEADER_HEIGHT + 6U) * 4U;
+    const uint8_t *ref = pixels + ((size_t)GEOM_DEFAULT_WIDTH * ((size_t)GEOM_DEFAULT_HEIGHT - 2U)) * 4U;
+    size_t non_bg = 0U;
+    for (size_t i = start; i < total; i += 8U) {
+        if (abs((int)pixels[i] - (int)ref[0]) > 4 ||
+            abs((int)pixels[i + 1U] - (int)ref[1]) > 4 ||
+            abs((int)pixels[i + 2U] - (int)ref[2]) > 4) {
+            ++non_bg;
+        }
+    }
+    return non_bg;
+}
+
+static size_t count_pixel_diffs(const uint8_t *a, const uint8_t *b)
+{
+    const size_t total = (size_t)GEOM_DEFAULT_WIDTH * (size_t)GEOM_DEFAULT_HEIGHT * 4U;
+    const size_t start = (size_t)GEOM_DEFAULT_WIDTH * ((size_t)GEOM_HEADER_HEIGHT + 6U) * 4U;
+    size_t diffs = 0U;
+    for (size_t i = start; i < total; i += 4U) {
+        if (memcmp(a + i, b + i, 3U) != 0) {
+            ++diffs;
+        }
+    }
+    return diffs;
+}
+
+static void test_cli_and_no_silent_fallback(void **state)
+{
+    (void)state;
+    char binary[4096];
+    resolve_test_binary(binary, sizeof(binary));
+    assert_int_equal(access(binary, X_OK), 0);
+
+    char *help_args[] = {binary, "--help", NULL};
+    assert_int_equal(run_binary(help_args, true), 0);
+
+    char *list_args[] = {binary, "--list", NULL};
+    assert_int_equal(run_binary(list_args, true), 0);
+
+    char *bad_demo[] = {binary, "--demo", "unknown-demo", "--headless", NULL};
+    assert_int_equal(run_binary(bad_demo, true), 2);
+
+    char *bad_frames[] = {binary, "--headless", "--frames", "0", NULL};
+    assert_int_equal(run_binary(bad_frames, true), 2);
+
+    char *conflict[] = {binary, "--window", "--headless", NULL};
+    assert_int_equal(run_binary(conflict, true), 2);
+
+    char *no_wayland[] = {binary, "--frames", "1", NULL};
+    assert_int_not_equal(run_binary(no_wayland, true), 0);
+
+    char *trad_shortcut[] = {binary, "--traditional", "--headless", "--frames", "1", NULL};
+    assert_int_equal(run_binary(trad_shortcut, true), 0);
+
+    char *scene_shortcut[] = {binary, "--scene", "--headless", "--frames", "3", NULL};
+    assert_int_equal(run_binary(scene_shortcut, true), 0);
+
+    const char *tmpdir = getenv("TEST_TMPDIR");
+    if (tmpdir == NULL || tmpdir[0] == '\0') {
+        tmpdir = "/tmp";
+    }
+    char hdr_path[4096];
+    snprintf(hdr_path, sizeof(hdr_path), "%s/test_env_pano.hdr", tmpdir);
+    FILE *hdr = fopen(hdr_path, "wb");
+    assert_non_null(hdr);
+    static const char header[] = "#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 2 +X 4\n";
+    unsigned char rgbe[sizeof(header) - 1U + 4U * 8U];
+    memcpy(rgbe, header, sizeof(header) - 1U);
+    for (unsigned i = 0U; i < 8U; ++i) {
+        unsigned char *p = rgbe + sizeof(header) - 1U + 4U * i;
+        p[0] = (unsigned char)(110U + 12U * i);
+        p[1] = 140U;
+        p[2] = 210U;
+        p[3] = 128U;
+    }
+    assert_int_equal(fwrite(rgbe, 1U, sizeof(rgbe), hdr), sizeof(rgbe));
+    assert_int_equal(fclose(hdr), 0);
+
+    char *pano_args[] = {binary, "--panorama", hdr_path, "--headless", "--frames", "1", NULL};
+    assert_int_equal(run_binary(pano_args, true), 0);
+    (void)unlink(hdr_path);
+}
+
+static void test_all_nine_demonstrations_and_controls(void **state)
+{
+    (void)state;
+    size_t count = 0U;
+    const geom_demo_entry *entries = geom_manifest(&count);
+    assert_int_equal(count, GEOM_DEMO_COUNT);
+
+    for (size_t i = 0U; i < count; ++i) {
+        const geom_cli_options opts = {
+            .initial_demo = entries[i].id,
+            .demo_specified = true,
+            .headless = true,
+            .max_frames = 1U,
+        };
+        geom_gallery gallery;
+        assert_int_equal(geom_gallery_init(&gallery, &opts, stderr), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(gallery.selected, entries[i].id);
+
+        sulfur_ui_accessibility acc_b = {0};
+        assert_int_equal(sulfur_ui_control_get_accessibility(
+            sulfur_ui_button_control(gallery.option_b_button), &acc_b), SULFUR_STATUS_SUCCESS);
+        if (entries[i].id == GEOM_DEMO_PRIMITIVES || entries[i].id == GEOM_DEMO_NORMALS ||
+            entries[i].id == GEOM_DEMO_MATERIALS_TRADITIONAL) {
+            assert_false(acc_b.visible);
+        } else {
+            assert_true(acc_b.visible);
+        }
+
+        assert_int_equal(geom_gallery_render_frame(&gallery), SULFUR_STATUS_SUCCESS);
+        uint8_t *before = read_offscreen(&gallery);
+        assert_true(count_content_pixels(before) > 600U);
+
+        gallery.paused = true;
+        assert_int_equal(sulfur_ui_button_activate(gallery.option_a_button),
+            SULFUR_STATUS_SUCCESS);
+        dispatch_all(&gallery);
+        assert_int_equal(geom_gallery_render_frame(&gallery), SULFUR_STATUS_SUCCESS);
+        uint8_t *after = read_offscreen(&gallery);
+        assert_true(count_pixel_diffs(before, after) > 50U);
+
+        free(before);
+        free(after);
+        assert_int_equal(geom_gallery_destroy(&gallery), SULFUR_STATUS_SUCCESS);
+    }
+}
+
+static void test_navigation_resource_reuse_and_switching(void **state)
+{
+    (void)state;
+    const geom_cli_options opts = {
+        .initial_demo = GEOM_DEMO_PRIMITIVES,
+        .headless = true,
+        .max_frames = 1U,
+    };
+    geom_gallery gallery;
+    assert_int_equal(geom_gallery_init(&gallery, &opts, stderr), SULFUR_STATUS_SUCCESS);
+
+    const sulfur_graphics_geometry *shared_sphere = gallery.shared.shapes[0];
+    const sulfur_graphics_geometry *shared_torus = gallery.shared.shapes[1];
+    const sulfur_graphics_geometry *shared_box = gallery.shared.shapes[2];
+    const sulfur_graphics_texture *shared_map0 = gallery.shared.maps[0];
+    const sulfur_graphics_texture *shared_checker = gallery.shared.checker;
+    assert_non_null(shared_sphere);
+    assert_non_null(shared_torus);
+    assert_non_null(shared_box);
+    assert_non_null(shared_map0);
+    assert_non_null(shared_checker);
+
+    for (size_t c = 0U; c < GEOM_CATEGORY_COUNT; ++c) {
+        assert_int_equal(sulfur_ui_button_activate(gallery.category_buttons[c]),
+            SULFUR_STATUS_SUCCESS);
+        dispatch_all(&gallery);
+        assert_int_equal(gallery.selected, geom_first_demo_in_category((geom_category)c));
+
+        sulfur_ui_button_state btn_state = {0};
+        assert_int_equal(sulfur_ui_button_get_state(gallery.category_buttons[c], &btn_state),
+            SULFUR_STATUS_SUCCESS);
+        assert_true(btn_state.selected);
+        assert_int_equal(geom_gallery_render_frame(&gallery), SULFUR_STATUS_SUCCESS);
+    }
+
+    assert_int_equal(geom_gallery_select(&gallery, GEOM_DEMO_PRIMITIVES), SULFUR_STATUS_SUCCESS);
+    for (size_t step = 0U; step < 2U * GEOM_DEMO_COUNT; ++step) {
+        assert_int_equal(sulfur_ui_button_activate(gallery.next_button), SULFUR_STATUS_SUCCESS);
+        dispatch_all(&gallery);
+        assert_int_equal(geom_gallery_render_frame(&gallery), SULFUR_STATUS_SUCCESS);
+
+        assert_ptr_equal(gallery.shared.shapes[0], shared_sphere);
+        assert_ptr_equal(gallery.shared.shapes[1], shared_torus);
+        assert_ptr_equal(gallery.shared.shapes[2], shared_box);
+        assert_ptr_equal(gallery.shared.maps[0], shared_map0);
+        assert_ptr_equal(gallery.shared.checker, shared_checker);
+
+        if (gallery.selected != GEOM_DEMO_NORMALS) {
+            assert_false(gallery.normals.active);
+            assert_null(gallery.normals.virtual_buffered);
+        }
+        if (gallery.selected != GEOM_DEMO_MATERIALS_PBR) {
+            assert_null(gallery.materials.hdr_target);
+        }
+        if (gallery.selected != GEOM_DEMO_SHADOWS) {
+            assert_false(gallery.shadows.active);
+            assert_null(gallery.shadows.atlas);
+        }
+        if (gallery.selected != GEOM_DEMO_LIGHTING_ENVIRONMENT) {
+            assert_false(gallery.env.active);
+            assert_null(gallery.env.environments[0]);
+        }
+        if (gallery.selected != GEOM_DEMO_LIGHTING_SCENE) {
+            assert_false(gallery.scene_lighting.active);
+            assert_null(gallery.scene_lighting.scene);
+        }
+    }
+
+    assert_int_equal(sulfur_ui_button_activate(gallery.prev_button), SULFUR_STATUS_SUCCESS);
+    dispatch_all(&gallery);
+    assert_int_equal(gallery.selected, GEOM_DEMO_SHADOWS);
+    assert_int_equal(geom_gallery_render_frame(&gallery), SULFUR_STATUS_SUCCESS);
+
+    uint64_t atlas_bytes = 0U;
+    assert_int_equal(sulfur_graphics_shadow_atlas_memory(gallery.shadows.atlas, &atlas_bytes),
+        SULFUR_STATUS_SUCCESS);
+    assert_true(atlas_bytes > 0U);
+
+    assert_int_equal(geom_gallery_destroy(&gallery), SULFUR_STATUS_SUCCESS);
+}
+
+static void test_native_window_if_available(void **state)
+{
+    (void)state;
+    const char *test_compositor = getenv("SULFUR_TEST_WAYLAND_DISPLAY");
+    if (test_compositor != NULL && test_compositor[0] != '\0') {
+        assert_int_equal(setenv("WAYLAND_DISPLAY", test_compositor, 1), 0);
+    }
+
+    const geom_cli_options opts = {
+        .initial_demo = GEOM_DEMO_PRIMITIVES,
+        .headless = false,
+        .max_frames = 3U,
+    };
+    geom_gallery gallery;
+    const sulfur_status init_status = geom_gallery_init(&gallery, &opts, NULL);
+    if (init_status == SULFUR_STATUS_UNSUPPORTED) {
+        return;
+    }
+    assert_int_equal(init_status, SULFUR_STATUS_SUCCESS);
+    assert_non_null(gallery.window);
+
+    sulfur_window_info info = {0};
+    assert_int_equal(sulfur_window_get_requested_info(gallery.window, &info),
+        SULFUR_STATUS_SUCCESS);
+    assert_string_equal(info.title, "Sulfur Geometry and Materials");
+
+    assert_int_equal(geom_gallery_render_frame(&gallery), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(geom_gallery_select(&gallery, GEOM_DEMO_NORMALS), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(geom_gallery_render_frame(&gallery), SULFUR_STATUS_SUCCESS);
+
+    sulfur_window_render_stats stats = {0};
+    assert_int_equal(sulfur_window_get_render_stats(gallery.window, &stats),
+        SULFUR_STATUS_SUCCESS);
+    assert_int_equal(stats.buffered_panes, 1U);
+
+    assert_int_equal(geom_gallery_select(&gallery, GEOM_DEMO_SHADOWS), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(geom_gallery_render_frame(&gallery), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_window_get_render_stats(gallery.window, &stats),
+        SULFUR_STATUS_SUCCESS);
+    assert_int_equal(stats.buffered_panes, 0U);
+
+    assert_int_equal(sulfur_window_request_close(gallery.window), SULFUR_STATUS_SUCCESS);
+    assert_true(sulfur_window_should_close(gallery.window));
+    assert_int_equal(geom_gallery_destroy(&gallery), SULFUR_STATUS_SUCCESS);
+}
+
+int main(void)
+{
+    const struct CMUnitTest tests[] = {
+        cmocka_unit_test(test_cli_and_no_silent_fallback),
+        cmocka_unit_test(test_all_nine_demonstrations_and_controls),
+        cmocka_unit_test(test_navigation_resource_reuse_and_switching),
+        cmocka_unit_test(test_native_window_if_available),
+    };
+    return cmocka_run_group_tests(tests, NULL, NULL);
+}

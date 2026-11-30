@@ -179,9 +179,7 @@ The native checks requested two frames per executable on an isolated Wayland com
 | `graphics:materials` | Material, PBR and lighting galleries | Existing native path retained | Yes | Two-frame native run |
 | `graphics:graphics_demo` | Pane gallery with automatic offscreen fallback | Native default and explicit offscreen selection | Yes | Two-frame native run and offscreen retention test |
 | `graphics:shadows` | Animated shadow scene | Existing native path retained | Yes | Two-frame native run |
-| `graphics:svg` | Offscreen default with optional window | Native default, explicit offscreen mode, redraw on size or scale change | Yes | Two-frame native run |
-| `graphics:png` | Static PNG gallery with continuous redraw | Redraw on size or scale change | Yes | Two-frame native run |
-| `graphics:jpeg` | Baseline, progressive and grayscale gallery | Existing rotating JPEG scene retained | Yes | Two-frame native run |
+| `graphics:images` | Separate `svg`, `png`, and `jpeg` executables | Consolidated PNG, JPEG, and SVG gallery with UI navigation, sampling/scale controls, and external image loading | Yes | Two-frame native run and offscreen readback per format (`png`, `jpeg`, `svg`) |
 | `graphics:obj` | Interactive imported OBJ viewer | Existing native path retained | Yes | Two-frame native run |
 | `graphics:fbx` | Imported meshes, skin and morph animation | Uses resolved visibility, bounds and shared material variants | Yes | Two-frame native run and offscreen deformation readback |
 | `graphics:mesh` | Procedural mesh gallery | Existing native path retained | Yes | Two-frame native run |
@@ -504,7 +502,7 @@ PNG supports all five standard color types at their legal bit depths, Adam7, the
 
 Create or update a texture with `sulfur_graphics_texture_create_from_image` or `sulfur_graphics_texture_update_from_image`, then destroy the decoded image when its pixels are no longer needed. Updates accept a destination region matching the decoded image dimensions and invalidate retained panes that use the texture. Use the same texture with ordinary or spatial geometry, surface materials, and UI controls. `sulfur_graphics_sprite_geometry_create_from_image` builds reusable silhouette geometry with the existing sprite settings. `sulfur_window_set_title_icon` uploads an image for Sulfur-drawn title bars and `NULL` clears it.
 
-Inspect an image with `bazel run //examples/format:png -- image.png`. Open the gallery with `bazel run --config=release //examples/graphics:png` and optionally pass an image path. Use `--edges` to show sprite triangles and `--headless --frames 3` to render offscreen.
+Inspect an image with `bazel run //examples/format:png -- image.png`. Open the consolidated image gallery with `bazel run --config=release //examples/graphics:images` (or `--demo png`) and optionally pass an image path (`.png`, `.jpg`, `.svg`). Use `--list` to inspect available demonstrations, `--edges` to show sprite triangles, and `--headless --frames 3` to render offscreen.
 
 Parse and render entry points apply the limits in `sulfur_svg_config`. Dimensions, pixel counts and output bytes are all checked before embedded raster allocation. Intermediate Vulkan images and buffers are charged against a per-draw budget of four times `max_output_bytes`, including resources awaiting deferred destruction. The caller owns returned documents, images and textures. An offscreen texture obtained with `sulfur_graphics_target_get_texture` is borrowed. `sulfur_graphics_target_take_texture` transfers ownership to the caller.
 
@@ -513,14 +511,14 @@ Decoded images and Vulkan-read-back CPU images expose straight-alpha, sRGB RGBA8
 ```bash
 bazel run //examples/format:svg
 bazel run //examples/format:svg_elements
-bazel run //examples/graphics:svg
-bazel run //examples/graphics:svg -- --frames 3
-bazel run //examples/graphics:svg -- --headless
-bazel test //tests/unit/format:svg_test //tests/integration/format:svg_graphics_test
+bazel run //examples/graphics:images -- --demo svg
+bazel run //examples/graphics:images -- --demo svg --frames 3
+bazel run //examples/graphics:images -- --demo svg --headless
+bazel test //tests/unit/format:svg_test //tests/integration/format:svg_graphics_test //examples/graphics:images_test
 bazel run //benchmarks:svg_benchmark
 ```
 
-The Graphics example opens a Wayland window by default and refreshes its cached SVG artwork when the display scale changes. Its explicit `--headless` mode exercises SVG textures, stylesheet replacement, and sprite geometry on an offscreen target. The SVG benchmark reports file input, XML parsing, CSS interpretation, path preparation, draw recording, submit and wait, texture creation, readback, full rasterization, and cached UI rendering. Draw recording can include synchronous intermediate filter passes. `--trace` runs a short 128-pixel artwork case for Vulkan API tracing.
+The consolidated `//examples/graphics:images` example opens a Wayland window by default, provides Previous/Next UI controls to cycle PNG, JPEG, and SVG demonstrations, and refreshes its cached SVG artwork when the display or zoom scale changes. Its explicit `--headless` mode exercises PNG, JPEG, and SVG textures, stylesheet replacement, and sprite geometry on an offscreen target. The SVG benchmark reports file input, XML parsing, CSS interpretation, path preparation, draw recording, submit and wait, texture creation, readback, full rasterization, and cached UI rendering. Draw recording can include synchronous intermediate filter passes. `--trace` runs a short 128-pixel artwork case for Vulkan API tracing.
 
 ## Loading and drawing JPEGs
 
@@ -536,8 +534,8 @@ On a Ryzen 9 3950X, the release inspector's median file load and decode time ove
 
 ```sh
 bazel run --config=release //examples/format:jpeg -- image.jpg
-bazel run --config=release //examples/graphics:jpeg
-bazel run --config=release //examples/graphics:jpeg -- image.jpeg --headless --frames 3
+bazel run --config=release //examples/graphics:images -- --demo jpeg
+bazel run --config=release //examples/graphics:images -- image.jpeg --headless --frames 3
 bazel test //tests/unit/format:jpeg_test //tests/integration/format:image_graphics_test
 
 corpus=$(mktemp -d)
@@ -774,6 +772,7 @@ Windowing depends on Graphics for decoration and content presentation. Graphics 
 - Punctual attenuation uses a hard range cutoff when range is positive. A zero range is unbounded. The common modes are constant, inverse distance, inverse square, inverse cubic, clamped polynomial `1 / max(1, c + l*d + q*d²)`, and inverse square with the smooth range multiplier `max(0, 1 - (d/range)^4)`. Legacy inverse square defaults to a minimum of one attenuation unit. Explicit minimum distance is expressed in world units. For physical inverse square, the implementation uses a small numerical safety floor in attenuation units.
 - Spot angles are half-angles in radians, with full strength inside the inner cone and zero outside the outer cone. The transition is smoothstep in cosine by default. Linear angle and squared cosine ramp are available. A pair of equal cone angles defines an abrupt edge.
 - Legacy intensity is artistic. Its attenuation unit defaults to the scene's unit. Importers and native applications that want unit-invariant legacy attenuation specify `attenuation_unit_meters`. Scene also resolves supported radiant intensity or candela for punctual lights, irradiance or lux for directional lights, and radiance for area lights. The shader uses these as scene-linear scalar strengths and does not infer a spectral or exposure calibration. Watts and lumens require an emission distribution or source calibration and return `SULFUR_STATUS_UNSUPPORTED`.
+- Directional, point and spot profiles can opt into independent ambient intensity. Traditional and Lambert materials multiply it by their ambient term and the light's applicable distance, cone and shadow factors. This allows an enabled light to supply ambient contribution at zero direct intensity. The default relative ambient mode preserves native Graphics behavior. PBR retains its existing relative ambient and environment paths. [X3D lighting](https://www.web3d.org/specifications/X3Dv4/ISO-IEC19775-1v4-IS/Part01/components/lighting.html)
 - Scope can be global, a light occurrence's parent subtree, or one named occurrence ID. A root-level parent-scoped light is global. Resolve lights after evaluating Scene transforms. The bridge supports caller-owned cached light arrays keyed by lighting revision, camera origin, and recipient. A capacity query omits the output array. When the output array is too small, the batch API returns `SULFUR_STATUS_INVALID_RANGE` and the complete required count.
 - Scene owns requested shadow settings. Graphics owns view indices, atlas allocation, and scheduling. Pass resolved eligible lights to `sulfur_graphics_shadow_views`, render and reuse the atlas, and supply its views alongside the lights. An area or ambient request can be reported as unsupported while still contributing unshadowed light. Changing a material scalar does not change its shadow geometry. Opaque and masked triangle sections contribute casters, while blended sections are skipped.
 
@@ -781,13 +780,242 @@ FBX light intensity retains the artistic interpretation supplied by ufbx. Its no
 
 ### Materials and updates
 
-- `sulfur_mesh_material_default` creates an inspectable reusable unlit, Lambert, traditional, or PBR descriptor. Traditional materials can distinguish a normalized shininess from a source exponent and can scale an independently authored ambient color. PBR maps select channels individually, including packed occlusion, roughness, and metallic textures. Scale, offset, V orientation, wrap and filtering are independent from image identity. Meshes currently expose a single UV stream. Displacement maps retain source metadata.
+- `sulfur_mesh_material_default` creates an inspectable reusable unlit, Lambert, traditional, or PBR descriptor. Traditional materials can distinguish a normalized shininess from a source exponent and can scale an independently authored ambient color. PBR maps select channels individually, including packed occlusion, roughness, and metallic textures. Map UVs use `offset + center + rotate(scale × (uv - center))` with rotation in radians. The optional V flip follows the affine transform. Addressing and filtering act on the resulting coordinates. FBX supports representable rotation and diagnoses shear or independently wrapped axes. [X3D texture transforms](https://www.web3d.org/specifications/X3Dv4/ISO-IEC19775-1v4-IS/Part01/components/texturing.html#TextureTransform) Meshes currently expose a single UV stream. Displacement maps retain source metadata.
 - Explicit coverage takes precedence over image transparency. Masked and blended coverage multiply material opacity by vertex alpha, diffuse texture alpha, and the selected opacity-map value. Masked pixels below the cutoff are discarded in color and shadow passes. Opaque coverage writes solid alpha. Blended mesh sections disable depth writes and sort back to front within the mesh. Imported materials can preserve their prior automatic coverage selection.
 - Scene's optional material table gives multiple meshes and definitions a shared material identity. Map local material indices to it through `sulfur_scene_mesh.shared_materials` or use the shared table itself as the mesh's material array as FBX does. Texture-bearing shared bindings use a compatible shared image table. Mesh-local section and occurrence associations are preserved. Shared edits are private to one Scene instance, and a per-occurrence section description can replace a shared value. Passing NULL to a property setter restores inheritance, and Scene reset returns to authored state.
 - Scene copies descriptor values. Referenced resources, strings, map paths, and mesh binding arrays are borrowed. Retain them for the lifetime of the descriptor. Effective description pointers are invalidated by the corresponding edit or reset. Graphics variants borrow the uploaded mesh, its images and compatible reflection resources. Refresh a prepared occurrence variant when its Scene material revision changes, and destroy variants before their base. Reprepare a variant when its occurrence switches geometry. `sulfur_animation_apply_appearance` uses existing scalar track sampling to update shared or occurrence light and material properties, including diffuse UV offset and scale.
-- Scene environments reference uniform, procedural, panorama, cubemap, spherical, or application-prepared resources. Prepare a Vulkan resource once and then bind the current Scene settings with `sulfur_graphics_scene_environment_lighting`. Applications can supply an existing compatible resource for a prepared association. Replace or reprepare the resource when its source or preprocessing quality changes. Orientation, exposure, intensity, and background settings update without preprocessing. Diffuse and specular intensities can both be zero while the background is visible. Environmental source and tint values are linear.
+- Scene environments reference uniform, procedural, panorama, cubemap, spherical, or application-prepared resources. Prepare a Vulkan resource once and then bind the current Scene settings with `sulfur_graphics_scene_environment_lighting`. Applications can supply an existing compatible resource for a prepared association. Use `sulfur_graphics_scene_environment_replace` or reprepare the resource when its source or preprocessing quality changes. The caller supplies a compatible prepared Vulkan resource for a preprocessed association. Orientation, exposure, intensity, and background settings update without preprocessing. Diffuse and specular intensities can both be zero while the background is visible. Environmental source and tint values are linear.
 
 Run `bazel run //examples/graphics:materials -- --scene` for common light types, attenuation and spot comparisons, four material models, shared and independent edits, and a matching native and OBJ/MTL pair. The gallery opens a window by default and displays its controls. `--headless --frames 8` cycles the light types through offscreen Vulkan. Run `bazel run --config=release //benchmarks:lighting_bench -- --scene` for timing and allocation checks on shared materials, scoped lights, and environment edits.
+
+## Format-independent scene renderer
+
+Link `//:sulfur_graphics_scene` to render an evaluated `sulfur_scene_instance`. The layer relies on Scene for authoritative definitions, visibility, transforms, and resource bindings. Applications own time, call Animation for playback and property application, and evaluate the Scene before renderer preparation. Graphics preparation never advances the simulation. The same evaluated instance can render to multiple active targets and can have a separate renderer for each Graphics context.
+
+1. Create a renderer with `sulfur_graphics_scene_renderer_create`. Keep the context, Scene instance and the asset's referenced CPU resources alive.
+2. Call `sulfur_graphics_scene_renderer_prepare` after Scene evaluation with the CPU, Vulkan or automatic deformation policy. It uploads visible referenced meshes on first use, shares uploaded geometry among occurrences, reuses compatible image identities even when image tables differ, and refreshes only changed section descriptors. Deformers are occurrence-specific. The renderer compares skin palettes and morph weights before dispatching deformation.
+3. Obtain `sulfur_graphics_scene_camera` from an effective Scene camera occurrence with `sulfur_graphics_scene_camera_prepare`, or supply explicit view and projection matrices and an FP64 origin. Scene cameras support perspective and orthographic projection. Camera orientation is resolved from the occurrence's forward and up directions. The renderer uses the same origin for geometry and lights.
+4. Inside the application's existing frame, call `sulfur_graphics_scene_renderer_draw`. The renderer can prepare and draw an environment background when enabled. Then it draws opaque and masked sections before sorting blended sections across the scene by their view-space centers. Intersecting transparent surfaces and deformed sections whose centers change substantially may need application-specific handling. The renderer preserves target clip and transform state and leaves color clearing, overlays, frame submission, and presentation to the application.
+5. Inspect counts and allocation diagnostics with `sulfur_graphics_scene_renderer_get_stats`. End any frames and release retained pane commands before calling `sulfur_graphics_scene_renderer_destroy`. `SULFUR_STATUS_RESOURCE_BUSY` indicates recorded frame references. The renderer owns meshes, texture retention, variants, deformers, generated environments, and the shadow atlas. An application-provided prepared environment is borrowed.
+
+A nonzero `shadow_atlas_size` enables existing directional, point and spot shadow scheduling, packing, rendering and invalidation. Directional shadows use the draw camera's near and far planes and one view per light. Point shadows use six views. The renderer uses the existing static mesh caster path, including masked materials. Area light shadows and animated caster correction remain unsupported. Scoped lights are filtered for each recipient, and excess applicable lights return an error at the existing 64-light Graphics limit. Viewer fill and fallback lights are opt-in.
+
+The FBX viewer, procedural forest, shared buildings, shared animation, mixed-coordinate scenes and planetary frames use this layer. The FBX viewer keeps orbit, zoom, clip and morph controls, its skeleton overlay and an explicitly requested fallback light. `shared_animation` demonstrates procedural meshes, traditional and PBR materials, a Scene camera, independent morph animation, and existing shadows in a native window. No format decoder or Window/UI dependency is required by the renderer. Direct Graphics and individual mesh draw APIs remain available.
+
+### Release benchmark results
+
+The existing lighting, FBX, OBJ, mesh and shadow benchmarks ran with two-thread lavapipe. `lighting_bench --scene` used 192 materials, 384 mesh/light pairs and 96 independent overrides. Initial Scene and material preparation took 0.469 ms. Per update, material edits took 0.105 ms, resolving 24 scoped light lists took 0.131 ms, cached queries took 0.126 μs, and environment setting edits took 0.077 μs. The median 24-draw frame took 2.372 ms. Scene state owned 707,408 bytes, the mesh and texture occupied 472 device bytes, and initial buffer uploads totalled 232 bytes in two buffer allocations. The property update loop left device upload bytes and active allocations unchanged. The environment occupied 72,192 bytes, with conversion, diffuse and specular stages measured at 4.643, 0.960 and 1.338 ms respectively.
+
+`fbx_benchmark --shared-occurrences` compared the previous per-occurrence mesh draws with the common renderer. With 100,000 occurrences and 4,096 submitted, both paths uploaded 432 geometry bytes and 123,920 texture bytes, used 124,592 device bytes, and colored the same 16,384 pixels. Common preparation after Scene creation took 2.166 ms and reported 973,948 bytes of renderer-owned host scratch and state. On that run, CPU draw recording took 2.553 ms through the renderer and 2.731 ms through direct draws. Mean completed frame times were 128.990 and 143.307 ms respectively. The animated FBX gallery used two meshes and one deformer. Completed 128 × 128 frames averaged 0.560 ms with CPU deformation and 0.710 ms with Vulkan deformation. Synchronization averaged 0.002 ms and 0.066 ms respectively. Both modes resolved the unchanged lights once. These are software Vulkan measurements from one run.
+
+The full Bazel suite passed 48 test targets, with four additional focused suites passing under AddressSanitizer and UndefinedBehaviorSanitizer. Offscreen integration tests verify material and lighting equations, shadowed pixels, native/imported equivalence, resource sharing, transparent draw order, and animated FBX output. Private Wayland runs verified eight native examples with Vulkan validation, and the appearance gallery received keyboard controls, resized, restored and closed cleanly.
+
+## X3D XML documents and gallery
+
+Link `//:sulfur_format_x3d` and include `<sulfur/format/x3d.h>`. Use
+`sulfur_x3d_document_load_file` for XML files or `sulfur_x3d_document_load_memory`
+for explicitly sized bytes and an optional source path or URL. The parser accepts
+X3D 3.0–3.3 and 4.0 XML. It uses Expat with bounded source, parser and retained
+memory, depth, node count, attributes per element, attribute length and values per typed field.
+A zero X3D configuration limit
+selects the default. X3D DOCTYPE declarations are accepted without fetching
+DTDs. Internal DTD subsets and external entities are disabled.
+[Web3D X3D XML encoding](https://www.web3d.org/standards/number/19776-1)
+
+Use `sulfur_x3d_get_info`, `sulfur_x3d_get_metadata`, `sulfur_x3d_get_node` and
+`sulfur_x3d_get_field` to inspect the document. Node IDs, child and sibling links,
+and `sulfur_x3d_find_def` identify nodes within that document.
+`SULFUR_X3D_NO_NODE` marks an absent link. A USE node stores its DEF node's ID.
+Each node identifies a contiguous range of authored fields.
+The document owns its strings, fields and other views until
+`sulfur_x3d_document_destroy`. A load failure reports a diagnostic category, line,
+column, element and field when available. Unrecognized nodes and raw fields stay
+available for inspection, with counts in the document summary.
+
+The typed field reader supports SFBool, SFInt32, SFFloat, SFDouble, SFString,
+SFVec2f, SFVec3f, SFVec3d, SFVec4f, SFRotation, SFColor, SFColorRGBA, SFImage, MFInt32,
+MFFloat, MFDouble, MFString, MFVec2f, MFVec3f, MFVec3d, MFColor and MFColorRGBA.
+For numeric arrays, `count` is the number of tuples and `tuple_size` is the
+number of components per tuple. Floating-point data uses a double array, with
+single-precision types rounded to float. Use `sulfur_x3d_field_parse` and
+`sulfur_x3d_field_destroy` for standalone values. Typed URL lists keep their authored
+order. `sulfur_x3d_resolve_resource` passes the selected URL to an explicitly
+configured `sulfur_asset_resolve_fn`. The application chooses how to interpret
+relative URLs using the retained source location and releases returned resources
+through their release callbacks.
+
+### X3D Scene conversion
+
+Link `//:sulfur_format_x3d_static_scene` and include
+`<sulfur/format/x3d_static_scene.h>` to call `sulfur_x3d_document_convert`
+on an existing parsed document. The returned model owns its generated geometry,
+Scene asset, materials and camera descriptions independently of the XML document.
+The converter bounds retained primitive geometry to 128 MiB and applies the
+native Scene depth and occurrence limits. Borrow the asset with
+`sulfur_x3d_get_scene`. Destroy the renderer and Scene instance before calling
+`sulfur_x3d_destroy`. Use
+`sulfur_x3d_get_scene_info` for the document title, background and unsupported-feature summary.
+`sulfur_x3d_get_viewpoint` maps a viewpoint index to its Scene occurrence.
+`sulfur_x3d_select_viewpoint` links the default headlight to the chosen camera
+and evaluates the instance. Prepare the common Scene renderer again after a
+viewpoint change.
+
+- **WorldInfo** contributes the title. **Scene, Shape and Appearance** associate
+  each supported Shape with a mesh and material while retaining its source node ID.
+- **Group** preserves child order, inherited coordinates and visibility. **Group**
+  and **Transform** retain the optional `bboxCenter` and `bboxSize` hints.
+- **Transform** supports `translation`, `rotation`, `scale`, `center` and
+  `scaleOrientation` in X3D composition order. Axis-angle rotations use the shared
+  quaternion functions. Negative scale reflects geometry. A zero scale preserves
+  the singular transform and hides its descendant geometry.
+- **DEF/USE** shares native Scene definitions for Group, Transform and Shape.
+  Each occurrence inherits its shared definition and resolves its own parent
+  transform. Box, Sphere, Cone and Cylinder share their geometry across Shapes
+  with different appearances. Appearance and Material uses retain their source
+  identities. Shared Material changes apply throughout the edited Scene instance.
+- **Box, Sphere, Cone and Cylinder** use the native Math generators. Box supports
+  `size`, Sphere supports `radius`, Cone supports `bottomRadius`, `height`,
+  `side` and `bottom`, and Cylinder supports `radius`, `height`, `side`,
+  `bottom` and `top`. All four support `solid`.
+- **Material** supports `diffuseColor`, `ambientIntensity`, `specularColor`,
+  `emissiveColor`, `shininess` and `transparency`. Colors are linear and shininess
+  uses Sulfur's normalized traditional material parameter. An absent Material
+  uses the X3D unlit white appearance.
+- **Viewpoint** supports `position`, `orientation`, `fieldOfView` and
+  `description`. The first authored camera is initially active. The default
+  camera is at (0, 0, 10) with a minimum field of view of π/4.
+- **Background** uses one `skyColor` value and defaults to black.
+  **NavigationInfo** supports `headlight`, which defaults to a white
+  directional light following the active viewpoint.
+
+| Explicit geometry | Static scene support |
+| --- | --- |
+| IndexedFaceSet | Convex and concave planar faces, independent normal, color and UV indices, per-face and per-corner attributes, crease-angle normals, bounding-box UVs, winding and solidity |
+| TriangleSet, IndexedTriangleSet | Sequential and indexed triangles, vertex attributes, authored or generated normals, winding and solidity |
+| TriangleStripSet, IndexedTriangleStripSet, TriangleFanSet, IndexedTriangleFanSet | Independent strips and fans, vertex attributes, authored or generated normals, winding and solidity |
+| QuadSet, IndexedQuadSet | Planar quads, vertex or face colors and normals, UVs, winding and solidity |
+| IndexedLineSet, LineSet, PointSet | Independent polylines and points, vertex colors, indexed per-polyline colors, emissive material colors and unlit white defaults |
+| Coordinate, CoordinateDouble, Normal, Color, ColorRGBA, TextureCoordinate | Typed data and DEF/USE source identity. Color replaces material diffuse RGB. ColorRGBA also replaces material opacity. |
+
+CoordinateDouble uses an FP64 origin in the Shape's parent coordinate system
+and FP32 mesh offsets. Conversion rejects local offsets outside FP32 range or
+distinct referenced positions that collapse to the same FP32 point. Meshes
+use the shared builder's limits along with a 128 MiB retained geometry budget
+per converted document and a 65,536-corner limit per polygon. The shared
+triangulator requires planar simple polygons with distinct, noncollinear
+corners. IndexedFaceSet accepts a repeated closing index when the closing
+corner agrees with the opening corner's attribute indices.
+
+Use `sulfur_x3d_get_binding` to map a parsed node ID or USE alias to its canonical
+source node, Scene definition, mesh, Appearance source node, shared Material
+index, geometry property source IDs and authored bounds hint where applicable.
+`sulfur_x3d_get_explicit_mesh` accepts a geometry node ID or its USE alias and
+returns a borrowed mesh valid until `sulfur_x3d_destroy`. Use
+`sulfur_mesh_get_mappings` to read the retained source position, attribute and
+face IDs. A DEF/USE geometry shares one mesh across its Shapes. Two geometry
+nodes can use the same Coordinate node with different topology. Unavailable IDs are
+`UINT32_MAX`. Runtime Scene material edits use
+`sulfur_scene_instance_set_shared_material` and are local to that instance.
+
+Authored lights, textures, background gradients, full bindable-node behavior
+and additional X3D grouping nodes remain outside this milestone.
+The earlier experimental `sulfur_x3d_load_file` and
+`sulfur_x3d_load_memory` entry points remain available separately in the same
+target. [X3D Grouping component](https://www.web3d.org/specifications/X3Dv4/ISO-IEC19775-1v4-IS/Part01/components/grouping.html) ·
+[X3D Geometry3D component](https://www.web3d.org/specifications/X3Dv4/ISO-IEC19775-1v4-IS/Part01/components/geometry3D.html) ·
+[X3D Rendering component](https://www.web3d.org/documents/specifications/19775-1/V4.0/Part01/components/rendering.html) ·
+[X3D Lighting component](https://www.web3d.org/documents/specifications/19775-1/V4.0/Part01/components/lighting.html) ·
+[X3D Navigation component](https://www.web3d.org/specifications/X3Dv4/ISO-IEC19775-1v4-IS/Part01/components/navigation.html)
+
+### Native X3D gallery
+
+```sh
+bazel run //examples/graphics:x3d
+bazel run //examples/graphics:x3d -- --offline --frames 3
+```
+
+Use the SVG arrow buttons or Tab and Space to cycle through the manifest. The
+feature category, filename and active viewpoint share a row above the viewport.
+Box, Sphere, Cylinder, Cone and the five Chapter 3 grouping examples render through
+the common Scene renderer. Press **V** to cycle
+authored viewpoints, including the Cone's Side View and Book View. Press **I** to
+inspect a rendered scene's XML. Use the mouse wheel to inspect additional rows.
+The gallery labels parsed-only and partially supported content and keeps the
+previous scene visible while a new selection loads or reports an error. Refresh
+retrieves the selected scene again.
+
+The manifest in [examples/graphics/x3d.c](examples/graphics/x3d.c) records the URLs,
+fixture names, categories, milestones and licensing. The grouping examples are
+`GroupExample.x3d`, `TransformExample.x3d`, `OrderOfOperations1.x3d`,
+`OrderOfOperations2.x3d` and `TransformCenterOffsetForRotation.x3d`.
+Web3D publishes the downloadable Transform model as `TransformExample.x3d`.
+The six Chapter 6 and ten Chapter 13 examples also use the original archive
+documents. The Chapter 6 status reflects the following unsupported content.
+
+| Example | Unsupported content |
+| --- | --- |
+| IndexedFaceSetExample | PositionInterpolator, OrientationInterpolator, TimeSensor and ROUTE |
+| IndexedLineSetExample, LineSetExample, PointSetExample | Inline shark model, PositionInterpolator, OrientationInterpolator, TimeSensor, Script and ROUTE |
+| LineSetComparison | Text and FontStyle labels |
+| ColorPerVertexExamples | Background groundColor |
+
+The archive documents are bundled for offline use. [Web3D archive](https://www.web3d.org/x3d/content/examples/X3dForWebAuthors/) ·
+[Official primitive viewpoints](https://www.web3d.org/x3d/content/examples/X3dForWebAuthors/Chapter02GeometryPrimitives/viewpointSlideshow.html) ·
+[Official grouping viewpoints](https://www.web3d.org/x3d/content/examples/X3dForWebAuthors/Chapter03Grouping/viewpointSlideshow.html) ·
+[Official Chapter 6 viewpoints](https://www.web3d.org/x3d/content/examples/X3dForWebAuthors/Chapter06GeometryPointsLinesPolygons/viewpointSlideshow.html) ·
+[Official Chapter 13 viewpoints](https://www.web3d.org/x3d/content/examples/X3dForWebAuthors/Chapter13GeometryTrianglesQuadrilaterals/viewpointSlideshow.html) ·
+[Fixture license](examples/graphics/x3d_fixtures/LICENSE)
+
+The gallery downloads only the selected scene and checks HTTPS redirects against
+its Web3D host allowlist. It caches successfully loaded documents in
+`$XDG_CACHE_HOME/sulfur/x3d` or `$HOME/.cache/sulfur/x3d`. Use
+`--cache-dir DIRECTORY` to choose another location. Each cache entry preserves
+the requested URL, effective URL and original XML bytes. Offline mode reads the
+cache, then the bundled fixture if needed, with networking disabled.
+
+**Repository rule.** All subsequent X3D visual demonstrations must extend
+this gallery manifest and executable. Mark examples as parsed, partially supported
+or fully rendered according to what the gallery demonstrates.
+
+### Indexed geometry benchmark
+
+Run `bazel run -c opt //benchmarks:mesh_benchmark -- --indexed-x3d` to measure an
+X3D grid of 65,025 quads shared by two occurrences. In one optimized Linux
+run with Lavapipe, XML parsing took 80.61 ms and Scene conversion took 178.97 ms.
+The mesh retained 65,536 vertices, 390,150 indices and 12,534,236 bytes.
+Peak builder scratch was 103,360,784 bytes.
+
+The separate triangle build took a median 63.62 ms with positions and
+70.48 ms with positions, UVs and colors. Both runs disabled deduplication and
+normal generation. The independent deduplication and smooth normal passes
+took 33.03 ms and 90.08 ms. The existing benchmark without the flag
+triangulated 4,096 concave polygons in 1.23 ms on the same host.
+
+The common renderer prepared the two occurrences in 7.05 ms with one upload.
+The upload used 3,145,728 vertex bytes and 1,560,600 index bytes.
+
+### HTTP and HTTPS client
+
+Link `//:sulfur_network` and include `<sulfur/network.h>`. On Linux, Bazel fetches
+the pinned libcurl public headers and links the system `libcurl.so.4` runtime
+(libcurl 7.85 or later, built with HTTPS support). TLS verification uses the
+runtime's system CA configuration. Initialize options with
+`sulfur_http_config_default` and submit a GET with `sulfur_http_get`.
+Timeout, body-size and redirect limits apply to each request. The transfer deadline
+covers the redirect chain and each connection has its own connection deadline.
+The optional host allowlist is checked at each hop. With both HTTPS and the
+allowlist enabled, requests use port 443.
+
+The client runs the transfer on a worker and does not require a Sulfur event loop.
+`sulfur_http_poll` returns `SULFUR_STATUS_RESOURCE_BUSY` during transfer. On
+success it delivers a response once, with separate transport result and HTTP status.
+A completed HTTP response can carry an HTTP error status and body.
+`sulfur_http_cancel` requests cancellation without waiting. Call
+`sulfur_http_request_destroy` after polling, or to cancel and join an outstanding
+worker. A completed response owns its sized body, media type and effective URL
+until `sulfur_http_response_destroy`. Keep polling and destruction on the caller's
+owning thread. The worker copies request options and URL data before submission returns.
+[libcurl API documentation](https://curl.se/libcurl/)
 
 ## Area and environmental lighting
 

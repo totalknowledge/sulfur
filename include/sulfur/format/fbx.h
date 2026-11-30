@@ -1,6 +1,7 @@
 #ifndef SULFUR_FORMAT_FBX_H
 #define SULFUR_FORMAT_FBX_H
 
+#include <sulfur/format/asset.h>
 #include <sulfur/format/scene.h>
 
 #ifdef __cplusplus
@@ -8,16 +9,6 @@ extern "C" {
 #endif
 
 typedef struct sulfur_fbx sulfur_fbx;
-
-typedef struct sulfur_asset_resource {
-    const void *data;
-    size_t size;
-    void (*release)(const void *data, void *user);
-    void *user;
-} sulfur_asset_resource;
-
-typedef sulfur_status (*sulfur_asset_resolve_fn)(const char *path, size_t max_bytes,
-    void *user, sulfur_asset_resource *resource);
 
 typedef enum sulfur_fbx_axis {
     SULFUR_FBX_AXIS_SOURCE,

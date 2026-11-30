@@ -46,10 +46,16 @@ struct resource_state {
     float *morphs;
 };
 
+struct material_edit {
+    sulfur_mesh_material value;
+    uint64_t revision;
+};
+
 struct section_material_edit {
     struct section_material_edit *next;
-    sulfur_mesh_material value;
+    struct material_edit material;
     uint32_t section;
+    bool back;
 };
 
 struct sulfur_scene_instance {
@@ -62,7 +68,7 @@ struct sulfur_scene_instance {
     struct spatial_state *spatial;
     struct definition_state **definitions;
     sulfur_scene_light **lights, **occurrence_lights;
-    sulfur_mesh_material **materials;
+    struct material_edit **materials;
     struct section_material_edit **section_materials;
     sulfur_scene_environment environment;
     bool environment_edited;
@@ -477,18 +483,30 @@ static sulfur_status enable_spatial(sulfur_scene_instance *instance)
 
 static bool valid_node_associations(const sulfur_scene_asset *asset, const sulfur_scene_node *node, uint32_t index)
 {
+    const sulfur_scene_material_coverage coverage = node->material_coverage;
     return (node->parent == UINT32_MAX || node->parent < index) &&
         (node->mesh == UINT32_MAX || node->mesh < asset->mesh_count) &&
         (node->camera == UINT32_MAX || node->camera < asset->camera_count) &&
         (node->light == UINT32_MAX || node->light < asset->light_count) &&
         sulfur_transform_is_affine_f32(node->local) && sulfur_transform_is_affine_f32(node->geometry_to_node) &&
-        valid_placement(&node->placement);
+        valid_placement(&node->placement) && (!coverage.enabled ||
+            (coverage.mode >= SULFUR_COVERAGE_OPAQUE && coverage.mode <= SULFUR_COVERAGE_BLENDED &&
+             coverage.alpha_cutoff >= 0.f && coverage.alpha_cutoff <= 1.f));
 }
 
 static uint32_t authored_material(const sulfur_scene_node *node, const sulfur_scene_mesh *mesh, uint32_t section)
 {
     const uint32_t slot = mesh->material_slots != NULL ? mesh->material_slots[section] : UINT32_MAX;
     return slot < node->material_count ? node->materials[slot] : mesh->geometry.sections[section].material;
+}
+
+static uint32_t authored_back_material(const sulfur_scene_node *node, const sulfur_scene_mesh *mesh, uint32_t section)
+{
+    const sulfur_mesh_section *source = &mesh->geometry.sections[section];
+    if (source->topology != SULFUR_MESH_TRIANGLES) return UINT32_MAX;
+    const uint32_t slot = mesh->back_material_slots != NULL ? mesh->back_material_slots[section] : UINT32_MAX;
+    return slot < node->material_count ? node->materials[slot] :
+        source->has_back_material ? source->back_material : UINT32_MAX;
 }
 
 static bool retain_scene(sulfur_scene *scene)
@@ -593,7 +611,9 @@ sulfur_status sulfur_scene_instance_create(const sulfur_scene_asset *asset, sulf
         for (uint32_t j = 0U; j < sections; ++j) {
             const sulfur_scene_node *node = &asset->nodes[i];
             const uint32_t material = authored_material(node, mesh, j);
-            if (material != UINT32_MAX && material >= mesh->geometry.material_count) {
+            const uint32_t back = authored_back_material(node, mesh, j);
+            if ((material != UINT32_MAX && material >= mesh->geometry.material_count) ||
+                (back != UINT32_MAX && back >= mesh->geometry.material_count)) {
                 sulfur_scene_instance_destroy(instance);
                 return SULFUR_STATUS_INVALID_ARGUMENT;
             }
@@ -1159,6 +1179,40 @@ sulfur_status sulfur_scene_instance_get_bounds(const sulfur_scene_instance *inst
         .max = {local.max.x, local.max.y, local.max.z}}, world, bounds);
 }
 
+bool sulfur_scene_instance_is_evaluated(const sulfur_scene_instance *instance)
+{
+    return instance != NULL && instance->dirty_from == UINT32_MAX;
+}
+
+sulfur_status sulfur_scene_instance_visible_bounds(const sulfur_scene_instance *instance, sulfur_aabbd *bounds,
+    bool *found)
+{
+    if (!sulfur_scene_instance_is_evaluated(instance) || bounds == NULL || found == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *found = false;
+    *bounds = (sulfur_aabbd){0};
+    for (uint32_t i = 0U; i < instance->asset->node_count; ++i) {
+        const sulfur_scene_mesh *mesh = sulfur_scene_node_mesh(instance,i);
+        if (mesh == NULL || mesh->geometry.vertex_count == 0U || !instance->nodes[i].resolved_visible) continue;
+        sulfur_aabbd node;
+        const sulfur_status status = sulfur_scene_instance_get_bounds(instance,i,&node);
+        if (status != SULFUR_STATUS_SUCCESS) return status;
+        if (!*found) {
+            *bounds = node;
+            *found = true;
+        } else {
+            bounds->min.x = fmin(bounds->min.x,node.min.x);
+            bounds->min.y = fmin(bounds->min.y,node.min.y);
+            bounds->min.z = fmin(bounds->min.z,node.min.z);
+            bounds->max.x = fmax(bounds->max.x,node.max.x);
+            bounds->max.y = fmax(bounds->max.y,node.max.y);
+            bounds->max.z = fmax(bounds->max.z,node.max.z);
+        }
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
 sulfur_status sulfur_scene_instance_get_node(const sulfur_scene_instance *instance, uint32_t node,
     sulfur_mat4f *local, sulfur_mat4f *world, sulfur_mat4f *geometry_world)
 {
@@ -1362,7 +1416,7 @@ sulfur_status sulfur_scene_instance_get_shared_material(const sulfur_scene_insta
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     *value = instance->materials != NULL && instance->materials[material] != NULL ?
-        instance->materials[material] : &instance->asset->materials[material];
+        &instance->materials[material]->value : &instance->asset->materials[material];
     return SULFUR_STATUS_SUCCESS;
 }
 
@@ -1380,10 +1434,10 @@ sulfur_status sulfur_scene_instance_set_shared_material(sulfur_scene_instance *i
             if (instance->materials == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
         }
         if (instance->materials[material] == NULL) {
-            instance->materials[material] = malloc(sizeof(*value));
+            instance->materials[material] = malloc(sizeof(*instance->materials[material]));
             if (instance->materials[material] == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
         }
-        *instance->materials[material] = *value;
+        *instance->materials[material] = (struct material_edit){*value,instance->material_revision+1U};
     } else {
         if (instance->materials == NULL || instance->materials[material] == NULL) return SULFUR_STATUS_SUCCESS;
         free(instance->materials[material]);
@@ -1394,11 +1448,14 @@ sulfur_status sulfur_scene_instance_set_shared_material(sulfur_scene_instance *i
     return SULFUR_STATUS_SUCCESS;
 }
 
-sulfur_status sulfur_scene_instance_set_occurrence_material(sulfur_scene_instance *instance, uint32_t occurrence,
-    uint32_t section, const sulfur_mesh_material *value)
+static sulfur_status set_occurrence_surface(sulfur_scene_instance *instance, uint32_t occurrence,
+    uint32_t section, bool back, const sulfur_mesh_material *value)
 {
     const sulfur_scene_mesh *mesh = sulfur_scene_node_mesh(instance, occurrence);
-    if (mesh == NULL || section >= mesh->geometry.section_count) return SULFUR_STATUS_INVALID_ARGUMENT;
+    if (mesh == NULL || section >= mesh->geometry.section_count ||
+        (back && mesh->geometry.sections[section].topology != SULFUR_MESH_TRIANGLES)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
     if (value != NULL) {
         const sulfur_status status = sulfur_mesh_material_validate(value, mesh->geometry.image_count);
         if (status != SULFUR_STATUS_SUCCESS) return status;
@@ -1409,14 +1466,15 @@ sulfur_status sulfur_scene_instance_set_occurrence_material(sulfur_scene_instanc
         if (instance->section_materials == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
     }
     struct section_material_edit **entry = &instance->section_materials[occurrence];
-    while (*entry != NULL && (*entry)->section != section) entry = &(*entry)->next;
+    while (*entry != NULL && ((*entry)->section != section || (*entry)->back != back)) entry = &(*entry)->next;
     if (value != NULL) {
         if (*entry == NULL) {
             *entry = calloc(1U, sizeof(**entry));
             if (*entry == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
             (*entry)->section = section;
+            (*entry)->back = back;
         }
-        (*entry)->value = *value;
+        (*entry)->material = (struct material_edit){*value,instance->material_revision+1U};
     } else {
         if (*entry == NULL) return SULFUR_STATUS_SUCCESS;
         struct section_material_edit *removed = *entry;
@@ -1428,15 +1486,39 @@ sulfur_status sulfur_scene_instance_set_occurrence_material(sulfur_scene_instanc
     return SULFUR_STATUS_SUCCESS;
 }
 
+sulfur_status sulfur_scene_instance_set_occurrence_material(sulfur_scene_instance *instance, uint32_t occurrence,
+    uint32_t section, const sulfur_mesh_material *value)
+{
+    return set_occurrence_surface(instance, occurrence, section, false, value);
+}
+
+sulfur_status sulfur_scene_instance_set_occurrence_back_material(sulfur_scene_instance *instance, uint32_t occurrence,
+    uint32_t section, const sulfur_mesh_material *value)
+{
+    return set_occurrence_surface(instance, occurrence, section, true, value);
+}
+
 sulfur_status sulfur_scene_instance_resolve_material(const sulfur_scene_instance *instance, uint32_t occurrence,
     uint32_t section, uint32_t *shared, const sulfur_mesh_material **value)
 {
-    uint32_t local;
-    const sulfur_status status = sulfur_scene_instance_get_material(instance, occurrence, section, &local);
-    if (status != SULFUR_STATUS_SUCCESS || value == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
+    return sulfur_scene_instance_resolve_material_at_revision(instance,occurrence,section,shared,value,NULL);
+}
+
+static sulfur_status resolve_surface(const sulfur_scene_instance *instance, uint32_t occurrence,
+    uint32_t section, bool back, uint32_t *shared, const sulfur_mesh_material **value, uint64_t *revision)
+{
     const sulfur_scene_mesh *mesh = sulfur_scene_node_mesh(instance, occurrence);
+    if (mesh == NULL || section >= mesh->geometry.section_count || value == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
+    uint32_t local = UINT32_MAX;
+    if (back) {
+        local = authored_back_material(&instance->asset->nodes[occurrence], mesh, section);
+    } else {
+        const sulfur_status status = sulfur_scene_instance_get_material(instance, occurrence, section, &local);
+        if (status != SULFUR_STATUS_SUCCESS) return status;
+    }
     uint32_t binding = UINT32_MAX;
     if (local != UINT32_MAX) {
+        if (local >= mesh->geometry.material_count) return SULFUR_STATUS_INVALID_ARGUMENT;
         if (mesh->shared_materials != NULL) {
             binding = mesh->shared_materials[local];
         } else if (mesh->geometry.materials == instance->asset->materials && local < instance->asset->material_count) {
@@ -1444,19 +1526,44 @@ sulfur_status sulfur_scene_instance_resolve_material(const sulfur_scene_instance
         }
     }
     if (shared != NULL) *shared = binding;
+    if (revision != NULL) *revision = 0U;
     if (instance->section_materials != NULL) {
         for (const struct section_material_edit *edit = instance->section_materials[occurrence]; edit != NULL; edit = edit->next) {
-            if (edit->section == section) {
-                *value = &edit->value;
+            if (edit->section == section && edit->back == back) {
+                *value = &edit->material.value;
+                if (revision != NULL) *revision = edit->material.revision;
                 return SULFUR_STATUS_SUCCESS;
             }
         }
     }
     if (binding != UINT32_MAX) {
+        if (revision != NULL && instance->materials != NULL && instance->materials[binding] != NULL) {
+            *revision = instance->materials[binding]->revision;
+        }
         return sulfur_scene_instance_get_shared_material(instance, binding, value);
     }
     if (local != UINT32_MAX && mesh->geometry.materials == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
     *value = local != UINT32_MAX ? &mesh->geometry.materials[local] : NULL;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_scene_instance_resolve_material_at_revision(const sulfur_scene_instance *instance, uint32_t occurrence,
+    uint32_t section, uint32_t *shared, const sulfur_mesh_material **value, uint64_t *revision)
+{
+    return resolve_surface(instance, occurrence, section, false, shared, value, revision);
+}
+
+sulfur_status sulfur_scene_instance_resolve_back_material_at_revision(const sulfur_scene_instance *instance,
+    uint32_t occurrence, uint32_t section, uint32_t *shared, const sulfur_mesh_material **value, uint64_t *revision)
+{
+    return resolve_surface(instance, occurrence, section, true, shared, value, revision);
+}
+
+sulfur_status sulfur_scene_instance_get_material_coverage(const sulfur_scene_instance *instance, uint32_t occurrence,
+    sulfur_scene_material_coverage *coverage)
+{
+    if (!valid_node(instance, occurrence) || coverage == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
+    *coverage = instance->asset->nodes[occurrence].material_coverage;
     return SULFUR_STATUS_SUCCESS;
 }
 
@@ -1582,7 +1689,9 @@ sulfur_status sulfur_scene_instance_set_definition_mesh(sulfur_scene_instance *i
         }
         for (uint32_t section = 0U; section < replacement->geometry.section_count; ++section) {
             const uint32_t material = authored_material(node, replacement, section);
-            if (material != UINT32_MAX && material >= replacement->geometry.material_count) {
+            const uint32_t back = authored_back_material(node, replacement, section);
+            if ((material != UINT32_MAX && material >= replacement->geometry.material_count) ||
+                (back != UINT32_MAX && back >= replacement->geometry.material_count)) {
                 return SULFUR_STATUS_INVALID_ARGUMENT;
             }
         }

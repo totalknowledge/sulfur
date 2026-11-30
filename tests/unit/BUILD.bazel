@@ -64,3 +64,12 @@ cc_test(
         "@cmocka//:cmocka",
     ],
 )
+
+cc_test(
+    name = "http_test",
+    srcs = ["http_test.c"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    deps = ["//:sulfur_network", "@cmocka//:cmocka"],
+    env = {"NO_PROXY": "127.0.0.1"},
+    target_compatible_with = ["@platforms//os:linux"],
+)

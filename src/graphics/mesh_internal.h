@@ -12,6 +12,8 @@ typedef struct graphics_mesh_section {
     uint32_t index_count;
     sulfur_vec3f center;
     bool transparent_vertices;
+    const sulfur_mesh_material *source_material;
+    uint64_t source_revision;
 } graphics_mesh_section;
 
 typedef struct graphics_mesh_order {
@@ -40,12 +42,23 @@ struct sulfur_graphics_mesh {
     sulfur_graphics_mesh *base;
     const sulfur_vec3f *source_positions;
     const uint32_t *source_indices;
-    const sulfur_mesh_image *source_images;
+    const sulfur_image **source_image_ids;
     const sulfur_scene_instance *instance;
     uint64_t material_revision;
     uint32_t occurrence;
     sulfur_graphics_mesh *image_owner;
+    sulfur_graphics_mesh **image_sources;
 };
+
+sulfur_status sulfur_graphics_mesh_draw_section(sulfur_graphics_target *target, const sulfur_graphics_mesh *mesh,
+    uint32_t section, const sulfur_graphics_mesh_draw *draw);
+sulfur_graphics_depth_state sulfur_graphics_mesh_transform_depth(sulfur_mat4f model, sulfur_graphics_depth_state depth);
+sulfur_status sulfur_graphics_scene_light_resolve(const sulfur_scene_instance *instance, uint32_t occurrence,
+    const sulfur_scene_light *source, sulfur_vec3d origin, sulfur_graphics_light *light);
+sulfur_status sulfur_graphics_mesh_create_reusing_images(sulfur_graphics_context *context,
+    const sulfur_mesh_asset *asset, sulfur_graphics_mesh *const *candidates, uint32_t count, sulfur_graphics_mesh **out);
+bool sulfur_graphics_mesh_images_match(const sulfur_graphics_mesh *mesh, const sulfur_mesh_asset *asset);
+bool sulfur_graphics_mesh_deformer_busy(const sulfur_graphics_mesh_deformer *deformer);
 
 sulfur_graphics_geometry *sulfur_deformer_draw_geometry(const sulfur_graphics_mesh_deformer *deformer,
     const sulfur_graphics_mesh *mesh);

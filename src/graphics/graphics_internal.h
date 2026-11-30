@@ -53,6 +53,7 @@ struct sulfur_graphics_context {
     uint32_t font_count;
     uint32_t target_count;
     uint32_t geometry_count;
+    uint32_t scene_renderer_count;
     uint32_t texture_count;
     uint64_t resource_revision;
     VkDescriptorSetLayout texture_descriptor_layout;
@@ -415,6 +416,8 @@ sulfur_status sulfur_graphics_watch_draw_textures(sulfur_graphics_target *target
     size_t draw_start, struct sulfur_graphics_texture_watcher **watchers,
     void *owner, void (*invalidate)(void *owner));
 void sulfur_graphics_unwatch_textures(struct sulfur_graphics_texture_watcher **watchers);
+uint64_t sulfur_graphics_shadow_content_hash(const sulfur_graphics_shadow_view *views, size_t view_count,
+    const sulfur_graphics_shadow_caster *casters, size_t caster_count);
 void sulfur_graphics_release_draws_from(sulfur_graphics_target *target, size_t first);
 void sulfur_graphics_target_cancel_frame(sulfur_graphics_target *target);
 sulfur_status sulfur_graphics_target_destroy_checked(sulfur_graphics_target **owner);

@@ -22,6 +22,12 @@ typedef struct sulfur_mesh_section {
         };
     };
     uint32_t material;
+    bool double_sided;
+    bool vertex_color_replaces_diffuse;
+    bool vertex_alpha_replaces_opacity;
+    bool unlit_uses_emissive;
+    bool has_back_material;
+    uint32_t back_material;
 } sulfur_mesh_section;
 
 typedef sulfur_texture_channel sulfur_mesh_map_channel;
@@ -53,8 +59,15 @@ typedef enum sulfur_mesh_reflection_type {
 typedef struct sulfur_mesh_map {
     const char *path;
     uint32_t image;
-    sulfur_vec2f offset;
-    sulfur_vec2f scale;
+    union {
+        sulfur_texture_transform uv_transform;
+        struct {
+            sulfur_vec2f scale;
+            sulfur_vec2f offset;
+            sulfur_vec2f center;
+            float rotation;
+        };
+    };
     bool clamp;
     bool flip_v;
     sulfur_mesh_map_channel channel;
@@ -128,6 +141,7 @@ typedef struct sulfur_mesh_material {
     bool double_sided;
     bool double_sided_explicit;
     bool ambient_intensity_explicit;
+    bool ambient_uses_diffuse;
     bool normalized_shininess_explicit;
     bool ignore_shadows;
 } sulfur_mesh_material;

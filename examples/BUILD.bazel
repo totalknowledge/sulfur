@@ -9,13 +9,13 @@ cc_library(
 
 _READBACK_EXAMPLES = [
     "//examples/graphics:" + name
-    for name in ["procedural_forest", "shared_buildings", "shared_animation", "mixed_coordinates"]
+    for name in ["procedural_forest", "shared_buildings", "shared_animation", "mixed_coordinates", "planetary_frames", "images", "geometry"]
 ]
 _VISUAL_EXAMPLES = _READBACK_EXAMPLES + [
     "//examples/graphics:" + name
     for name in [
-        "normals", "materials", "graphics_demo", "shadows", "svg", "png", "jpeg", "obj", "fbx", "mesh",
-        "planetary_frames", "custom_coordinates",
+        "graphics_demo", "obj", "fbx",
+        "custom_coordinates", "x3d",
     ]
 ] + [
     "//examples/ui:" + name
@@ -77,8 +77,8 @@ alias(
 )
 
 alias(
-    name = "svg_graphics",
-    actual = "//examples/graphics:svg",
+    name = "images",
+    actual = "//examples/graphics:images",
 )
 
 alias(

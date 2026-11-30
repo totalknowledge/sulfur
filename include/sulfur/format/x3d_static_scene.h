@@ -1,0 +1,62 @@
+#ifndef SULFUR_FORMAT_X3D_STATIC_SCENE_H
+#define SULFUR_FORMAT_X3D_STATIC_SCENE_H
+
+#include <sulfur/format/x3d.h>
+#include <sulfur/format/mesh.h>
+#include <sulfur/scene.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct sulfur_x3d sulfur_x3d;
+
+typedef struct sulfur_x3d_limits {
+    size_t max_bytes;
+    uint32_t max_elements;
+    uint32_t max_depth;
+    uint32_t max_occurrences;
+} sulfur_x3d_limits;
+
+typedef struct sulfur_x3d_diagnostic {
+    size_t line, column;
+    char reason[192];
+} sulfur_x3d_diagnostic;
+
+typedef struct sulfur_x3d_scene_info {
+    const char *title;
+    sulfur_vec3f background;
+    uint32_t viewpoint_count, authored_viewpoint_count;
+    size_t unsupported_count;
+    sulfur_x3d_document_diagnostic first_unsupported;
+} sulfur_x3d_scene_info;
+
+typedef struct sulfur_x3d_binding {
+    uint32_t source_node, definition, mesh, appearance, material;
+    uint32_t coord, normal, color, texcoord;
+    bool has_bounds;
+    sulfur_vec3f bounds_center, bounds_size;
+} sulfur_x3d_binding;
+
+sulfur_status sulfur_x3d_get_binding(const sulfur_x3d *model, uint32_t source_node, sulfur_x3d_binding *binding);
+const sulfur_mesh *sulfur_x3d_get_explicit_mesh(const sulfur_x3d *model, uint32_t source_node);
+sulfur_status sulfur_x3d_document_convert(const sulfur_x3d_document *document,
+    sulfur_x3d_document_diagnostic *diagnostic, sulfur_x3d **model);
+const sulfur_x3d_scene_info *sulfur_x3d_get_scene_info(const sulfur_x3d *model);
+sulfur_status sulfur_x3d_get_viewpoint(const sulfur_x3d *model, uint32_t index, uint32_t *occurrence);
+sulfur_status sulfur_x3d_select_viewpoint(const sulfur_x3d *model, sulfur_scene_instance *instance, uint32_t index);
+
+sulfur_status sulfur_x3d_load_memory(const void *data, size_t size, const sulfur_x3d_limits *limits,
+    sulfur_x3d_diagnostic *diagnostic, sulfur_x3d **document);
+sulfur_status sulfur_x3d_load_file(const char *path, const sulfur_x3d_limits *limits,
+    sulfur_x3d_diagnostic *diagnostic, sulfur_x3d **document);
+/* The asset and its mesh data are borrowed until sulfur_x3d_destroy. Destroy
+ * any instances and renderers using the asset before destroying the document. */
+const sulfur_scene_asset *sulfur_x3d_get_scene(const sulfur_x3d *document);
+void sulfur_x3d_destroy(sulfur_x3d *document);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

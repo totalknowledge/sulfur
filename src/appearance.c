@@ -1,4 +1,5 @@
 #include <sulfur/appearance.h>
+#include <sulfur/math/transform.h>
 
 #include <math.h>
 
@@ -13,6 +14,25 @@ bool sulfur_light_color_valid(sulfur_vec3f color, sulfur_color_encoding encoding
     return sulfur_appearance_color_valid(color) &&
         (encoding == SULFUR_COLOR_LINEAR ||
             (encoding == SULFUR_COLOR_SRGB && color.x <= 1.f && color.y <= 1.f && color.z <= 1.f));
+}
+
+bool sulfur_texture_transform_valid(sulfur_texture_transform transform)
+{
+    return isfinite(transform.scale.x) && isfinite(transform.scale.y) &&
+        isfinite(transform.offset.x) && isfinite(transform.offset.y) &&
+        isfinite(transform.center.x) && isfinite(transform.center.y) && isfinite(transform.rotation);
+}
+
+sulfur_mat3f sulfur_texture_transform_matrix(sulfur_texture_transform transform)
+{
+    const sulfur_mat4f rotation = sulfur_transform_rotate_z_f32(transform.rotation);
+    sulfur_mat3f result = {{rotation.m[0]*transform.scale.x,rotation.m[1]*transform.scale.y,0,
+        rotation.m[4]*transform.scale.x,rotation.m[5]*transform.scale.y,0, 0,0,1}};
+    result.m[2] = transform.offset.x + transform.center.x -
+        (result.m[0]*transform.center.x + result.m[1]*transform.center.y);
+    result.m[5] = transform.offset.y + transform.center.y -
+        (result.m[3]*transform.center.x + result.m[4]*transform.center.y);
+    return result;
 }
 
 static bool level_valid(float x)
@@ -128,7 +148,8 @@ sulfur_status sulfur_light_profile_validate(sulfur_light_type type, const sulfur
     if (profile == NULL || type < SULFUR_LIGHT_AMBIENT || type > SULFUR_LIGHT_ENVIRONMENT ||
         profile->color_encoding < SULFUR_COLOR_SRGB || profile->color_encoding > SULFUR_COLOR_LINEAR ||
         profile->intensity_unit < SULFUR_LIGHT_INTENSITY_LEGACY || profile->intensity_unit > SULFUR_LIGHT_INTENSITY_LUMEN ||
-        !isfinite(profile->ambient) || profile->ambient < 0.f) {
+        !isfinite(profile->ambient) || profile->ambient < 0.f ||
+        profile->ambient_mode < SULFUR_LIGHT_AMBIENT_RELATIVE || profile->ambient_mode > SULFUR_LIGHT_AMBIENT_INDEPENDENT) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     const bool punctual = type == SULFUR_LIGHT_POINT || type == SULFUR_LIGHT_SPOT;

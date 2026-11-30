@@ -103,7 +103,12 @@ static bool mesh_same_string(const char *a, const char *b)
 
 bool sulfur_mesh_sections_compatible(const sulfur_mesh_section *first, const sulfur_mesh_section *second)
 {
-    return first != NULL && second != NULL && first->material == second->material &&
+    return first != NULL && second != NULL && first->material == second->material && first->double_sided == second->double_sided &&
+           first->vertex_color_replaces_diffuse == second->vertex_color_replaces_diffuse &&
+           first->vertex_alpha_replaces_opacity == second->vertex_alpha_replaces_opacity &&
+           first->unlit_uses_emissive == second->unlit_uses_emissive &&
+           first->has_back_material == second->has_back_material &&
+           (!first->has_back_material || first->back_material == second->back_material) &&
            first->topology == second->topology && first->first_index <= second->first_index &&
            first->index_count == second->first_index - first->first_index &&
            mesh_same_string(first->object, second->object) && mesh_same_string(first->group, second->group);
@@ -197,7 +202,9 @@ bool sulfur_mesh_section_valid(const sulfur_mesh_asset *asset, const sulfur_mesh
     return stride != 0U && section->first_index < asset->index_count && section->index_count != 0U &&
            section->index_count <= asset->index_count - section->first_index &&
            section->index_count % stride == 0U &&
-           (section->material == UINT32_MAX || section->material < asset->material_count);
+           (section->material == UINT32_MAX || section->material < asset->material_count) &&
+           (!section->has_back_material ||
+            (section->topology == SULFUR_MESH_TRIANGLES && section->back_material < asset->material_count));
 }
 
 static bool materials_valid(const sulfur_mesh_material *materials, uint32_t count, const sulfur_mesh_image *images,

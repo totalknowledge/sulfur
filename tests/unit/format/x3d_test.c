@@ -1,0 +1,1103 @@
+#include <sulfur/format/x3d_static_scene.h>
+#include <sulfur/math/arithmetic.h>
+#include <sulfur/math/transform.h>
+
+#include <stdarg.h>
+#include <stddef.h>
+#include <setjmp.h>
+#include <cmocka.h>
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define OPEN_X3D "<X3D profile='Immersive' version='4.0'>"
+#define START OPEN_X3D "<Scene>"
+#define END "</Scene></X3D>"
+
+static sulfur_status load(const char *xml, const sulfur_x3d_config *config,
+    sulfur_x3d_document_diagnostic *diagnostic, sulfur_x3d_document **document)
+{
+    return sulfur_x3d_document_load_memory(xml, strlen(xml), "https://example.test/models/original.x3d",
+        config, diagnostic, document);
+}
+
+static void test_document(void **state)
+{
+    (void)state;
+    const char xml[] = "<?xml version='1.0' encoding='UTF-8'?>\n"
+        "<!DOCTYPE X3D SYSTEM 'https://127.0.0.1:1/unavailable.dtd'>"
+        OPEN_X3D "<head id='header'><component name='Lighting' level='3'/><unit name='feet' category='length' "
+        "conversionFactor='0.3048'/><meta name='title' content='Title &amp; more'/></head>"
+        "<Scene id='body'><Group DEF='Reusable'><Transform translation='1.25 -2 3' extra='retained'>"
+        "<Shape><Box size='1 1 2'/><Appearance><ImageTexture url='&quot;a.png&quot; &quot;b.png&quot;'/></Appearance></Shape>"
+        "</Transform><Unknown DEF='Foreign' arg='raw' containerField='children'><![CDATA[Sample <text>]]></Unknown>"
+        "</Group><Group USE='Reusable'/><Unknown USE='Foreign'/></Scene></X3D>";
+    sulfur_x3d_document_diagnostic diagnostic;
+    sulfur_x3d_document *document;
+    assert_int_equal(load(xml, NULL, &diagnostic, &document), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(diagnostic.kind, SULFUR_X3D_DIAGNOSTIC_NONE);
+    const sulfur_x3d_info *info = sulfur_x3d_get_info(document);
+    assert_string_equal(info->xml_version, "1.0");
+    assert_string_equal(info->xml_encoding, "UTF-8");
+    assert_string_equal(info->profile, "Immersive");
+    assert_string_equal(info->version, "4.0");
+    assert_string_equal(info->title, "Title & more");
+    assert_string_equal(info->source, "https://example.test/models/original.x3d");
+    assert_int_equal(info->metadata_count, 3);
+    assert_int_equal(info->root_field_count, 2);
+    assert_int_equal(info->head_field_count, 1);
+    assert_int_equal(info->scene_field_count, 1);
+    assert_string_equal(sulfur_x3d_get_field(document, info->head_first_field)->raw, "header");
+    assert_string_equal(sulfur_x3d_get_field(document, info->scene_first_field)->raw, "body");
+    assert_int_equal(info->node_count, 9);
+    assert_int_equal(info->unsupported_nodes, 2);
+    assert_int_equal(info->unsupported_fields, 2);
+    assert_int_equal(info->resource_count, 2);
+    assert_int_equal(info->first_node, 0);
+    assert_int_equal(sulfur_x3d_get_metadata(document, 0)->level, 3);
+    assert_float_equal(sulfur_x3d_get_metadata(document, 1)->conversion_factor, 0.3048, .000001);
+    assert_string_equal(sulfur_x3d_get_metadata(document, 1)->category, "length");
+    assert_string_equal(sulfur_x3d_get_metadata(document, 2)->content, "Title & more");
+    assert_string_equal(sulfur_x3d_get_field(document, 0)->raw, "Immersive");
+    const sulfur_x3d_node *root = sulfur_x3d_find_def(document, "Reusable");
+    assert_int_equal(root->parent, SULFUR_X3D_NO_NODE);
+    assert_int_equal(root->first_child, 1);
+    assert_int_equal(root->next_sibling, 7);
+    const sulfur_x3d_node *transform = sulfur_x3d_get_node(document, 1);
+    assert_int_equal(transform->parent, root->id);
+    assert_int_equal(transform->first_child, 2);
+    assert_int_equal(transform->next_sibling, 6);
+    assert_int_equal(transform->line, 2);
+    assert_true(transform->column > 0);
+    const sulfur_x3d_node *unknown = sulfur_x3d_get_node(document, 6);
+    assert_false(unknown->recognized);
+    assert_string_equal(unknown->container_field, "children");
+    assert_string_equal(unknown->text, "Sample <text>");
+    assert_int_equal(sulfur_x3d_get_node(document, 7)->use_target, root->id);
+    assert_int_equal(sulfur_x3d_get_node(document, 7)->first_child, SULFUR_X3D_NO_NODE);
+    assert_int_equal(sulfur_x3d_get_node(document, 8)->use_target, unknown->id);
+    const sulfur_x3d_field *field = sulfur_x3d_find_field(document, 1, "translation");
+    assert_int_equal(field->type, SULFUR_X3D_SFVEC3F);
+    assert_int_equal(field->count, 1);
+    assert_int_equal(field->tuple_size, 3);
+    assert_float_equal(field->value.numbers[0], 1.25, .000001);
+    assert_string_equal(sulfur_x3d_find_field(document, 1, "extra")->raw, "retained");
+    field = sulfur_x3d_find_field(document, 5, "url");
+    assert_int_equal(field->count, 2);
+    assert_string_equal(field->value.strings[0], "a.png");
+    assert_string_equal(field->value.strings[1], "b.png");
+    assert_null(sulfur_x3d_get_node(document, 9));
+    assert_null(sulfur_x3d_find_def(document, "Absent"));
+    sulfur_x3d_document_destroy(document);
+    sulfur_x3d_document_destroy(NULL);
+}
+
+static void test_field_types(void **state)
+{
+    (void)state;
+    static const struct {
+        sulfur_x3d_field_type type;
+        const char *value;
+        unsigned count, tuple;
+    } values[] = {
+        {SULFUR_X3D_SFBOOL, "true", 1, 1},
+        {SULFUR_X3D_SFINT32, "0xFFFFFFFF", 1, 1},
+        {SULFUR_X3D_SFFLOAT, "-1.25e-1", 1, 1},
+        {SULFUR_X3D_SFDOUBLE, "1.234567890123456", 1, 1},
+        {SULFUR_X3D_SFSTRING, "A \\\"quoted\\\" word", 1, 1},
+        {SULFUR_X3D_SFVEC2F, "1 -.2", 1, 2},
+        {SULFUR_X3D_SFVEC3F, ".2 1 3", 1, 3},
+        {SULFUR_X3D_SFVEC3D, "1e250 2 3", 1, 3},
+        {SULFUR_X3D_SFVEC4F, "0 1 2 3", 1, 4},
+        {SULFUR_X3D_SFROTATION, "0 0 1 1.57", 1, 4},
+        {SULFUR_X3D_SFCOLOR, "0 .5 1", 1, 3},
+        {SULFUR_X3D_SFCOLORRGBA, "1 .5 0 1", 1, 4},
+        {SULFUR_X3D_SFIMAGE, "2 1 4 0xff00ff80 4294967295", 2, 1},
+        {SULFUR_X3D_MFINT32, "-2147483648 0 2147483647", 3, 1},
+        {SULFUR_X3D_MFFLOAT, "0 -1 +1.", 3, 1},
+        {SULFUR_X3D_MFDOUBLE, "1e100,-1.5e-200", 2, 1},
+        {SULFUR_X3D_MFSTRING, "\"a\\\\b\" \"\\\"q\\\"\" \"\"", 3, 1},
+        {SULFUR_X3D_MFSTRING, "A single unquoted value", 1, 1},
+        {SULFUR_X3D_MFSTRING, "", 0, 1},
+        {SULFUR_X3D_MFVEC2F, "0 1, 2 3", 2, 2},
+        {SULFUR_X3D_MFVEC3F, "0 1 2", 1, 3},
+        {SULFUR_X3D_MFVEC3D, "0 1 1e53, 4 5 6", 2, 3},
+        {SULFUR_X3D_MFCOLOR, "0 0 0 1 1 1", 2, 3},
+        {SULFUR_X3D_MFCOLORRGBA, "0 0 0 0, 1 1 1 1", 2, 4},
+    };
+    for (size_t i = 0; i < sizeof(values) / sizeof(values[0]); ++i) {
+        sulfur_x3d_field *field;
+        assert_int_equal(sulfur_x3d_field_parse(values[i].type, values[i].value, 16, &field), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(field->count, values[i].count);
+        assert_int_equal(field->tuple_size, values[i].tuple);
+        assert_string_equal(field->raw, values[i].value);
+        if (field->type == SULFUR_X3D_SFBOOL) {
+            assert_true(field->value.boolean);
+        }
+        if (field->type == SULFUR_X3D_SFINT32) {
+            assert_int_equal(field->value.integers[0], -1);
+        }
+        if (field->type == SULFUR_X3D_SFIMAGE) {
+            assert_int_equal(field->value.image.width, 2);
+            assert_int_equal(field->value.image.height, 1);
+            assert_int_equal(field->value.image.components, 4);
+            assert_int_equal(field->value.image.pixels[0], 0xff00ff80U);
+            assert_int_equal(field->value.image.pixels[1], UINT32_MAX);
+        }
+        if (field->type == SULFUR_X3D_MFSTRING && field->count == 3) {
+            assert_string_equal(field->value.strings[0], "a\\b");
+            assert_string_equal(field->value.strings[1], "\"q\"");
+            assert_string_equal(field->value.strings[2], "");
+        }
+        sulfur_x3d_field_destroy(field);
+    }
+    const struct {
+        sulfur_x3d_field_type type;
+        const char *value;
+    } invalid[] = {
+        {SULFUR_X3D_SFBOOL, "TRUE"}, {SULFUR_X3D_SFINT32, "2147483648"},
+        {SULFUR_X3D_SFINT32, "0x100000000"}, {SULFUR_X3D_SFFLOAT, "1e100"},
+        {SULFUR_X3D_SFDOUBLE, "1e400"}, {SULFUR_X3D_SFDOUBLE, "NaN"},
+        {SULFUR_X3D_SFVEC2F, "0,1"}, {SULFUR_X3D_SFVEC3F, "0 1 2 3"},
+        {SULFUR_X3D_MFVEC3F, "0 1, 2 3 4 5"}, {SULFUR_X3D_MFFLOAT, "1,"},
+        {SULFUR_X3D_MFSTRING, "\"unclosed"}, {SULFUR_X3D_MFSTRING, "\"closed\"invalid"},
+        {SULFUR_X3D_SFCOLOR, "0 0 1.1"}, {SULFUR_X3D_SFIMAGE, "1 1 1 256"},
+        {SULFUR_X3D_SFIMAGE, "2 1 4 0xffffffff"}, {SULFUR_X3D_SFIMAGE, "0,0,0"},
+    };
+    for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); ++i) {
+        sulfur_x3d_field *field;
+        assert_int_equal(sulfur_x3d_field_parse(invalid[i].type, invalid[i].value, 16, &field), SULFUR_STATUS_INVALID_ARGUMENT);
+        assert_null(field);
+    }
+}
+
+static void test_invalid_documents(void **state)
+{
+    (void)state;
+    const struct {
+        const char *xml;
+        sulfur_x3d_diagnostic_kind diagnostic;
+    } invalid[] = {
+        {START "<Shape></Scene></X3D>", SULFUR_X3D_DIAGNOSTIC_XML},
+        {"<html/>", SULFUR_X3D_DIAGNOSTIC_STRUCTURE},
+        {OPEN_X3D "</X3D>", SULFUR_X3D_DIAGNOSTIC_STRUCTURE},
+        {OPEN_X3D "<Scene/><Scene/></X3D>", SULFUR_X3D_DIAGNOSTIC_STRUCTURE},
+        {OPEN_X3D "<head><component name='Time'/></head><Scene/></X3D>", SULFUR_X3D_DIAGNOSTIC_FIELD},
+        {START "<Box size='2 3'/>" END, SULFUR_X3D_DIAGNOSTIC_FIELD},
+        {START "<Group USE='Missing'/>" END, SULFUR_X3D_DIAGNOSTIC_REFERENCE},
+        {START "<Group DEF='Named'/><Transform USE='Named'/>" END, SULFUR_X3D_DIAGNOSTIC_REFERENCE},
+        {START "<Group DEF='Named'/><Group DEF='Named'/>" END, SULFUR_X3D_DIAGNOSTIC_REFERENCE},
+        {START "<Transform DEF='Named'/><Transform USE='Named' translation='1 0 0'/>" END, SULFUR_X3D_DIAGNOSTIC_REFERENCE},
+        {START "<Group DEF='Named'/><Group USE='Named'><Shape/></Group>" END, SULFUR_X3D_DIAGNOSTIC_REFERENCE},
+        {START "<Group DEF='Named'><Group USE='Named'/></Group>" END, SULFUR_X3D_DIAGNOSTIC_REFERENCE},
+        {START "<Group DEF='Named'><Group DEF='Nested'><Group USE='Named'/></Group></Group>" END,
+            SULFUR_X3D_DIAGNOSTIC_REFERENCE},
+        {START "<Group DEF='1Invalid'/>" END, SULFUR_X3D_DIAGNOSTIC_REFERENCE},
+        {START "<Shape><Box DEF='Geometry'/></Shape><Shape><Cone USE='Geometry'/></Shape>" END,
+            SULFUR_X3D_DIAGNOSTIC_REFERENCE},
+        {"<!DOCTYPE X3D [<!ENTITY e 'unsafe'>]>" START "&e;" END, SULFUR_X3D_DIAGNOSTIC_XML},
+        {"<!DOCTYPE X3D [<!ENTITY e SYSTEM 'file:///etc/hostname'>]>" START "&e;" END, SULFUR_X3D_DIAGNOSTIC_XML},
+        {"<!DOCTYPE X3D SYSTEM 'http://127.0.0.1:1/no.dtd'>" START "&external;" END, SULFUR_X3D_DIAGNOSTIC_XML},
+        {"<X3D profile='Full' version='5.0'><Scene/></X3D>", SULFUR_X3D_DIAGNOSTIC_UNSUPPORTED},
+    };
+    for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); ++i) {
+        sulfur_x3d_document *document;
+        sulfur_x3d_document_diagnostic diagnostic;
+        assert_int_not_equal(load(invalid[i].xml, NULL, &diagnostic, &document), SULFUR_STATUS_SUCCESS);
+        assert_null(document);
+        assert_int_equal(diagnostic.kind, invalid[i].diagnostic);
+        assert_true(diagnostic.line > 0);
+        assert_true(diagnostic.column > 0);
+        assert_true(diagnostic.reason[0] != '\0');
+    }
+}
+
+static void test_limits(void **state)
+{
+    (void)state;
+    static const sulfur_x3d_document_limits limits[] = {
+        {.max_bytes = 24}, {.max_depth = 3}, {.max_nodes = 1},
+        {.max_attributes = 1}, {.max_attribute_bytes = 2}, {.max_field_values = 2},
+        {.max_parser_bytes = 100}, {.max_parser_allocations = 2}, {.max_retained_bytes = 1024},
+    };
+    for (size_t i = 0; i < sizeof(limits) / sizeof(limits[0]); ++i) {
+        sulfur_x3d_document_diagnostic diagnostic;
+        sulfur_x3d_document *document;
+        sulfur_x3d_config config = {.limits = limits[i]};
+        assert_int_equal(load(START "<Group><Transform translation='0 0 0'/></Group>" END,
+            &config, &diagnostic, &document), SULFUR_STATUS_INVALID_RANGE);
+        assert_null(document);
+        assert_int_equal(diagnostic.kind, SULFUR_X3D_DIAGNOSTIC_LIMIT);
+    }
+}
+
+static void release_resource(const void *data, void *user)
+{
+    assert_string_equal(data, "image");
+    ++*(unsigned *)user;
+}
+
+static sulfur_status resolve(const char *path, size_t max_bytes, void *user, sulfur_asset_resource *resource)
+{
+    assert_string_equal(path, "b.png");
+    assert_true(max_bytes > 0);
+    *resource = (sulfur_asset_resource){"image", 5, release_resource, user};
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static void test_resource_resolution(void **state)
+{
+    (void)state;
+    unsigned releases = 0;
+    sulfur_x3d_config config = {.resolve = resolve, .resolve_user = &releases};
+    sulfur_x3d_document *document;
+    assert_int_equal(load(START "<ImageTexture DEF='Image' url='\"a.png\" \"b.png\"'/>"
+        "<ImageTexture USE='Image'/>" END, &config, NULL, &document), SULFUR_STATUS_SUCCESS);
+    sulfur_asset_resource resource;
+    assert_int_equal(releases, 0);
+    assert_int_equal(sulfur_x3d_resolve_resource(document, 1, 1, 2, &resource), SULFUR_STATUS_INVALID_RANGE);
+    assert_int_equal(releases, 1);
+    assert_null(resource.data);
+    assert_int_equal(sulfur_x3d_resolve_resource(document, 1, 1, 20, &resource), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(resource.size, 5);
+    sulfur_x3d_document_destroy(document);
+    resource.release(resource.data, resource.user);
+    assert_int_equal(releases, 2);
+}
+
+static void test_archive_fixtures(void **state)
+{
+    (void)state;
+    const char *files[] = {"EmptyScene", "HeaderProfileComponentUnitMetaExample", "BoxExample", "SphereExample",
+        "CylinderExample", "ConeExample", "GroupExample", "TransformExample"};
+    for (size_t i = 0; i < sizeof(files) / sizeof(files[0]); ++i) {
+        char path[256];
+        snprintf(path, sizeof(path), "examples/graphics/x3d_fixtures/%s.x3d", files[i]);
+        sulfur_x3d_document_diagnostic diagnostic;
+        sulfur_x3d_document *document;
+        const sulfur_status status = sulfur_x3d_document_load_file(path, NULL, &diagnostic, &document);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            print_error("%s:%zu:%zu %s %s %s\n", path, diagnostic.line, diagnostic.column,
+                diagnostic.node, diagnostic.field, diagnostic.reason);
+        }
+        assert_int_equal(status, SULFUR_STATUS_SUCCESS);
+        const sulfur_x3d_info *info = sulfur_x3d_get_info(document);
+        assert_string_equal(info->source, path);
+        if (i == 0) {
+            assert_int_equal(info->node_count, 0);
+        }
+        if (i == 1) {
+            assert_true(info->metadata_count > 8);
+            assert_string_equal(info->title, "HeaderProfileComponentUnitMetaExample.x3d");
+            assert_int_equal(info->unsupported_nodes, 2);
+        }
+        sulfur_x3d_document_destroy(document);
+    }
+}
+
+static sulfur_x3d *convert_xml(const char *xml)
+{
+    sulfur_x3d_document *document;
+    assert_int_equal(load(xml, NULL, NULL, &document), SULFUR_STATUS_SUCCESS);
+    sulfur_x3d *model;
+    assert_int_equal(sulfur_x3d_document_convert(document, NULL, &model), SULFUR_STATUS_SUCCESS);
+    sulfur_x3d_document_destroy(document);
+    return model;
+}
+
+static void test_explicit_archive_fixtures(void **state)
+{
+    (void)state;
+    const char *names[] = {"IndexedFaceSetExample", "IndexedLineSetExample", "LineSetExample", "LineSetComparison",
+        "PointSetExample", "ColorPerVertexExamples", "TriangleSetExample", "IndexedTriangleSetExample",
+        "TriangleStripSetExample", "IndexedTriangleStripSetExample", "TriangleFanSetExample",
+        "IndexedTriangleFanSetExample", "QuadSetExample", "IndexedQuadSetExample", "NormalExample",
+        "SummaryIndexedTriangleSets"};
+    unsigned failures = 0;
+    for (size_t i = 0; i < sizeof(names) / sizeof(*names); ++i) {
+        char path[160];
+        snprintf(path, sizeof(path), "examples/graphics/x3d_fixtures/%s.x3d", names[i]);
+        sulfur_x3d_document *document = NULL;
+        sulfur_x3d *model = NULL;
+        sulfur_x3d_document_diagnostic diagnostic;
+        sulfur_status status = sulfur_x3d_document_load_file(path, NULL, &diagnostic, &document);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_x3d_document_convert(document, &diagnostic, &model);
+        }
+        if (status != SULFUR_STATUS_SUCCESS) {
+            print_error("%s:%zu %s %s %s (%s)\n", names[i], diagnostic.line, diagnostic.node,
+                diagnostic.field, diagnostic.reason, sulfur_status_string(status));
+            ++failures;
+        } else {
+            assert_true(sulfur_x3d_get_scene(model)->mesh_count > 0);
+        }
+        sulfur_x3d_destroy(model);
+        sulfur_x3d_document_destroy(document);
+    }
+    assert_int_equal(failures, 0);
+}
+
+static void test_primitive_conversion(void **state)
+{
+    (void)state;
+    sulfur_x3d *model = convert_xml(START "<WorldInfo title='Owned title'/>"
+        "<Shape DEF='Original'><Box/><Appearance><Material/></Appearance></Shape>"
+        "<Shape><Sphere/></Shape><Shape><Cone/></Shape><Shape><Cylinder/></Shape>"
+        "<Shape><Box size='1 2 3' solid='false'/><Appearance><Material diffuseColor='0 .5 1' "
+        "ambientIntensity='.4' specularColor='.1 .2 .3' emissiveColor='.1 0 0' shininess='.65' transparency='.25'/>"
+        "</Appearance></Shape><Shape><Sphere radius='2'/></Shape>"
+        "<Shape><Cone bottomRadius='3' height='1' side='false'/></Shape>"
+        "<Shape><Cylinder radius='2' height='4' top='false'/></Shape>"
+        "<Shape><Cone side='false' bottom='false'/></Shape>"
+        "<Shape><Cylinder side='false' top='false' bottom='false'/></Shape>" END);
+    const sulfur_scene_asset *asset = sulfur_x3d_get_scene(model);
+    assert_int_equal(asset->mesh_count, 8);
+    assert_int_equal(asset->nodes[0].id, 1);
+    assert_string_equal(asset->nodes[0].name, "Original");
+    assert_string_equal(sulfur_x3d_get_scene_info(model)->title, "Owned title");
+    assert_int_equal(sulfur_x3d_get_scene_info(model)->unsupported_count, 0);
+    const sulfur_vec3d dimensions[] = {{2,2,2}, {2,2,2}, {2,2,2}, {2,2,2}, {1,2,3}, {4,4,4}, {6,0,6}, {4,4,4}};
+    const uint32_t sections[] = {6,1,2,3,6,1,1,2};
+    for (uint32_t i = 0; i < asset->mesh_count; ++i) {
+        const sulfur_mesh_asset *mesh = &asset->meshes[i].geometry;
+        assert_non_null(mesh->positions);
+        assert_non_null(mesh->normals);
+        assert_non_null(mesh->texcoords);
+        assert_non_null(mesh->indices);
+        assert_int_equal(mesh->section_count, sections[i]);
+        assert_float_equal(mesh->bounds.dimensions.x, dimensions[i].x, 1e-5);
+        assert_float_equal(mesh->bounds.dimensions.y, dimensions[i].y, 1e-5);
+        assert_float_equal(mesh->bounds.dimensions.z, dimensions[i].z, 1e-5);
+        assert_float_equal(mesh->bounds.center.x, 0, 1e-5);
+        assert_float_equal(mesh->bounds.center.y, i == 6 ? -.5 : 0, 1e-5);
+        assert_true(mesh->sections[0].double_sided == (i == 4));
+    }
+    const sulfur_mesh_asset *cone = &asset->meshes[6].geometry;
+    for (uint32_t i = 0; i < cone->vertex_count; ++i) {
+        assert_float_equal(cone->normals[i].y, -1, 1e-6f);
+    }
+    const sulfur_mesh_asset *cylinder = &asset->meshes[7].geometry;
+    for (uint32_t i = 0; i < cylinder->vertex_count; ++i) {
+        assert_true(cylinder->normals[i].y <= 0);
+    }
+    const sulfur_mesh_material *default_material = asset->meshes[0].geometry.materials;
+    assert_int_equal(default_material->shading, SULFUR_SHADING_TRADITIONAL);
+    assert_float_equal(default_material->diffuse.x, .8f, 1e-6f);
+    assert_float_equal(default_material->ambient_intensity, .2f, 1e-6f);
+    assert_float_equal(default_material->normalized_shininess, .2f, 1e-6f);
+    assert_float_equal(default_material->specular.x, 0, 1e-6f);
+    assert_float_equal(default_material->emissive.x, 0, 1e-6f);
+    assert_float_equal(default_material->opacity, 1, 1e-6f);
+    assert_true(default_material->ambient_uses_diffuse);
+    assert_true(default_material->normalized_shininess_explicit);
+    const sulfur_mesh_material *absent_material = asset->meshes[1].geometry.materials;
+    assert_int_equal(absent_material->shading, SULFUR_SHADING_UNLIT);
+    assert_float_equal(absent_material->diffuse.x, 1.f, 1e-6f);
+    const sulfur_mesh_material *explicit_material = asset->meshes[4].geometry.materials;
+    assert_int_equal(explicit_material->color_encoding, SULFUR_COLOR_LINEAR);
+    assert_int_equal(explicit_material->coverage, SULFUR_COVERAGE_BLENDED);
+    assert_float_equal(explicit_material->opacity, .75f, 1e-6f);
+    assert_float_equal(explicit_material->diffuse.y, .5f, 1e-6f);
+    assert_float_equal(explicit_material->diffuse.z, 1, 1e-6f);
+    assert_float_equal(explicit_material->ambient_intensity, .4f, 1e-6f);
+    assert_float_equal(explicit_material->specular.z, .3f, 1e-6f);
+    assert_float_equal(explicit_material->emissive.x, .1f, 1e-6f);
+    assert_float_equal(explicit_material->normalized_shininess, .65f, 1e-6f);
+    sulfur_x3d_destroy(model);
+}
+
+static void test_viewpoint_conversion(void **state)
+{
+    (void)state;
+    sulfur_x3d *model = convert_xml(START "<Viewpoint description='First'/>"
+        "<Viewpoint description='Second' position='1 2 3' orientation='0 1 0 1.5707963268' fieldOfView='1'/>"
+        "<Background skyColor='.1 .25 .5'/>" END);
+    const sulfur_x3d_scene_info *info = sulfur_x3d_get_scene_info(model);
+    const sulfur_scene_asset *asset = sulfur_x3d_get_scene(model);
+    assert_int_equal(info->authored_viewpoint_count, 2);
+    assert_float_equal(info->background.x, .1f, 1e-6f);
+    assert_float_equal(info->background.y, .25f, 1e-6f);
+    assert_float_equal(info->background.z, .5f, 1e-6f);
+    assert_int_equal(asset->camera_count, 2);
+    assert_string_equal(asset->cameras[0].name, "First");
+    assert_string_equal(asset->cameras[1].name, "Second");
+    assert_true(asset->cameras[0].minimum_fov);
+    assert_float_equal(asset->cameras[0].vertical_fov, SULFUR_MATH_PI_F32 / 4, 1e-6f);
+    assert_float_equal(asset->cameras[1].vertical_fov, 1, 1e-6f);
+    assert_int_equal(asset->light_count, 1);
+    const sulfur_scene_light *headlight = &asset->lights[0];
+    assert_int_equal(headlight->type, SULFUR_LIGHT_DIRECTIONAL);
+    assert_float_equal(headlight->intensity, 1, 1e-6f);
+    assert_float_equal(headlight->color.x, 1, 1e-6f);
+    assert_float_equal(headlight->profile.ambient, 0, 1e-6f);
+
+    sulfur_scene_instance *instance;
+    assert_int_equal(sulfur_scene_instance_create(asset, &instance), SULFUR_STATUS_SUCCESS);
+    const uint32_t light = asset->node_count - 1;
+    for (uint32_t i = 0; i < info->viewpoint_count; ++i) {
+        uint32_t camera;
+        assert_int_equal(sulfur_x3d_get_viewpoint(model, i, &camera), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_x3d_select_viewpoint(model, instance, i), SULFUR_STATUS_SUCCESS);
+        sulfur_mat4d world, light_world;
+        assert_int_equal(sulfur_scene_instance_get_world_f64(instance, camera, &world, NULL), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_scene_instance_get_world_f64(instance, light, &light_world, NULL), SULFUR_STATUS_SUCCESS);
+        const sulfur_vec3d direction = sulfur_transform_direction_f64(light_world, (sulfur_vec3d){0, 0, -1});
+        assert_float_equal(world.m[3], i == 0 ? 0 : 1, 1e-6);
+        assert_float_equal(world.m[7], i == 0 ? 0 : 2, 1e-6);
+        assert_float_equal(world.m[11], i == 0 ? 10 : 3, 1e-6);
+        assert_float_equal(direction.x, i == 0 ? 0 : -1, 1e-6);
+        assert_float_equal(direction.z, i == 0 ? -1 : 0, 1e-6);
+    }
+    assert_int_equal(sulfur_x3d_select_viewpoint(model, instance, 2), SULFUR_STATUS_INVALID_ARGUMENT);
+    sulfur_scene_instance_destroy(instance);
+    sulfur_x3d_destroy(model);
+
+    model = convert_xml(START "<NavigationInfo headlight='false'/><Shape><Box/></Shape>" END);
+    asset = sulfur_x3d_get_scene(model);
+    info = sulfur_x3d_get_scene_info(model);
+    assert_int_equal(info->authored_viewpoint_count, 0);
+    assert_int_equal(info->viewpoint_count, 1);
+    assert_int_equal(asset->light_count, 0);
+    assert_float_equal(info->background.x, 0, 1e-6f);
+    assert_float_equal(asset->nodes[1].local.m[11], 10, 1e-6f);
+    sulfur_x3d_destroy(model);
+}
+
+static void test_conversion_diagnostics(void **state)
+{
+    (void)state;
+    const char *const invalid[] = {
+        START "<Shape><Box size='0 2 2'/></Shape>" END,
+        START "<Shape><Sphere radius='-1'/></Shape>" END,
+        START "<Shape><Cone height='0'/></Shape>" END,
+        START "<Shape><Cylinder radius='0'/></Shape>" END,
+        START "<Shape><Box/><Appearance><Material transparency='2'/></Appearance></Shape>" END,
+        START "<Viewpoint orientation='0 0 0 1'/>" END,
+        START "<Viewpoint fieldOfView='3.5'/>" END,
+        START "<Shape><Box/><Sphere/></Shape>" END,
+    };
+    const char *const fields[] = {"size", "radius", "height", "radius", "transparency",
+        "orientation", "fieldOfView", "containerField"};
+    for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); ++i) {
+        sulfur_x3d_document *document;
+        assert_int_equal(load(invalid[i], NULL, NULL, &document), SULFUR_STATUS_SUCCESS);
+        sulfur_x3d *model;
+        sulfur_x3d_document_diagnostic diagnostic;
+        assert_int_equal(sulfur_x3d_document_convert(document, &diagnostic, &model), SULFUR_STATUS_INVALID_ARGUMENT);
+        assert_null(model);
+        assert_int_equal(diagnostic.kind, SULFUR_X3D_DIAGNOSTIC_FIELD);
+        assert_string_equal(diagnostic.field, fields[i]);
+        assert_true(diagnostic.line > 0);
+        sulfur_x3d_document_destroy(document);
+    }
+
+    sulfur_x3d *model = convert_xml(START "<Transform><Shape><Box/></Shape></Transform>"
+        "<Shape DEF='Simple'><Box/></Shape><Shape USE='Simple'/>"
+        "<Shape><Sphere/><Appearance><ImageTexture url='image.png'/></Appearance></Shape>" END);
+    const sulfur_x3d_scene_info *info = sulfur_x3d_get_scene_info(model);
+    assert_int_equal(sulfur_x3d_get_scene(model)->mesh_count, 3);
+    assert_int_equal(info->unsupported_count, 1);
+    assert_string_equal(info->first_unsupported.node, "ImageTexture");
+    sulfur_x3d_destroy(model);
+}
+
+static sulfur_x3d_binding named_binding(const sulfur_x3d_document *document, const sulfur_x3d *model, const char *name)
+{
+    const sulfur_x3d_node *node = sulfur_x3d_find_def(document, name);
+    assert_non_null(node);
+    sulfur_x3d_binding binding;
+    assert_int_equal(sulfur_x3d_get_binding(model, node->id, &binding), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(binding.source_node, node->id);
+    return binding;
+}
+
+static uint32_t first_occurrence(const sulfur_scene_asset *asset, sulfur_x3d_binding binding)
+{
+    const uint32_t occurrence = sulfur_scene_next_occurrence(asset, binding.definition, UINT32_MAX);
+    assert_int_not_equal(occurrence, UINT32_MAX);
+    uint32_t actual;
+    assert_int_equal(sulfur_scene_get_occurrence_definition(asset, occurrence, &actual), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(actual, binding.definition);
+    return occurrence;
+}
+
+static void verify_point(sulfur_scene_instance *instance, uint32_t occurrence, sulfur_vec3d point, sulfur_vec3d expected)
+{
+    sulfur_mat4d matrix;
+    sulfur_vec3d actual;
+    assert_int_equal(sulfur_scene_instance_get_world_f64(instance, occurrence, &matrix, NULL), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_transform_point_f64(matrix, point, &actual), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(actual.x, expected.x, 1e-5);
+    assert_float_equal(actual.y, expected.y, 1e-5);
+    assert_float_equal(actual.z, expected.z, 1e-5);
+}
+
+static void test_group_transforms(void **state)
+{
+    (void)state;
+    const char xml[] = START
+        "<Group DEF='Root'><Group DEF='Empty'/>"
+        "<Transform DEF='Outer' translation='10 20 30' rotation='0 0 4 1.57079632679' center='1 2 3'"
+        " scale='-2 3 4' scaleOrientation='0 0 2 1.57079632679'>"
+        "<Group DEF='Identity'><Transform DEF='Inner' translation='1 -2 3' scale='2 2 2'>"
+        "<Shape DEF='Body'><Box/></Shape></Transform></Group>"
+        "<Transform DEF='Zero' scale='1 0 1'><Shape DEF='Hidden'><Sphere/></Shape></Transform>"
+        "</Transform></Group>" END;
+    sulfur_x3d_document *document;
+    assert_int_equal(load(xml, NULL, NULL, &document), SULFUR_STATUS_SUCCESS);
+    sulfur_x3d *model;
+    assert_int_equal(sulfur_x3d_document_convert(document, NULL, &model), SULFUR_STATUS_SUCCESS);
+    const sulfur_scene_asset *asset = sulfur_x3d_get_scene(model);
+    const uint32_t root = first_occurrence(asset, named_binding(document, model, "Root"));
+    const uint32_t empty = first_occurrence(asset, named_binding(document, model, "Empty"));
+    const uint32_t outer = first_occurrence(asset, named_binding(document, model, "Outer"));
+    const uint32_t identity = first_occurrence(asset, named_binding(document, model, "Identity"));
+    const uint32_t body = first_occurrence(asset, named_binding(document, model, "Body"));
+    const uint32_t hidden = first_occurrence(asset, named_binding(document, model, "Hidden"));
+    assert_int_equal(sulfur_scene_next_child(asset, root, UINT32_MAX), empty);
+    assert_int_equal(sulfur_scene_next_child(asset, root, empty), outer);
+    assert_int_equal(sulfur_scene_next_child(asset, empty, UINT32_MAX), UINT32_MAX);
+    assert_int_equal(asset->nodes[root].mesh, UINT32_MAX);
+    assert_int_equal(asset->nodes[outer].mesh, UINT32_MAX);
+    sulfur_x3d_document_destroy(document);
+
+    sulfur_scene_instance *instance;
+    assert_int_equal(sulfur_scene_instance_create(asset, &instance), SULFUR_STATUS_SUCCESS);
+    verify_point(instance, root, (sulfur_vec3d){2, 3, 4}, (sulfur_vec3d){2, 3, 4});
+    verify_point(instance, outer, (sulfur_vec3d){2, 3, 4}, (sulfur_vec3d){13, 25, 37});
+    verify_point(instance, identity, (sulfur_vec3d){1, 2, 3}, (sulfur_vec3d){11, 22, 33});
+    verify_point(instance, body, (sulfur_vec3d){1, 1, 1}, (sulfur_vec3d){7, 28, 41});
+    bool visible;
+    assert_int_equal(sulfur_scene_instance_get_visible(instance, hidden, &visible), SULFUR_STATUS_SUCCESS);
+    assert_false(visible);
+    sulfur_mat4d collapsed;
+    assert_int_equal(sulfur_scene_instance_get_world_f64(instance, hidden, &collapsed, NULL), SULFUR_STATUS_SUCCESS);
+    const sulfur_vec3d vertical = sulfur_transform_direction_f64(collapsed, (sulfur_vec3d){0,1,0});
+    assert_float_equal(vertical.x, 0, 1e-9);
+    assert_float_equal(vertical.y, 0, 1e-9);
+    sulfur_scene_instance_destroy(instance);
+    sulfur_x3d_destroy(model);
+}
+
+static void test_shared_grouping(void **state)
+{
+    (void)state;
+    sulfur_x3d_document *document;
+    assert_int_equal(sulfur_x3d_document_load_file("examples/graphics/x3d_fixtures/SharedGrouping.x3d",
+        NULL, NULL, &document), SULFUR_STATUS_SUCCESS);
+    sulfur_x3d *model;
+    assert_int_equal(sulfur_x3d_document_convert(document, NULL, &model), SULFUR_STATUS_SUCCESS);
+    const sulfur_scene_asset *asset = sulfur_x3d_get_scene(model);
+    assert_int_equal(sulfur_x3d_get_scene_info(model)->unsupported_count, 0);
+    assert_int_equal(asset->mesh_count, 3);
+    assert_int_equal(asset->material_count, 2);
+    const sulfur_x3d_binding assembly = named_binding(document, model, "Assembly");
+    const sulfur_x3d_binding nested = named_binding(document, model, "Nested");
+    const sulfur_x3d_binding upper = named_binding(document, model, "Upper");
+    const sulfur_x3d_binding body = named_binding(document, model, "Body");
+    const sulfur_x3d_binding cap = named_binding(document, model, "Cap");
+    const sulfur_x3d_binding paint = named_binding(document, model, "Pigment");
+    const sulfur_x3d_binding blue = named_binding(document, model, "BlueBox");
+    const sulfur_x3d_binding cone = named_binding(document, model, "SharedCone");
+    const sulfur_x3d_binding box = named_binding(document, model, "UnitBox");
+    const sulfur_x3d_binding appearance = named_binding(document, model, "SharedAppearance");
+    assert_true(assembly.has_bounds);
+    assert_float_equal(assembly.bounds_center.y, 1, 1e-6);
+    assert_float_equal(assembly.bounds_size.y, 4, 1e-6);
+    assert_int_equal(body.mesh, blue.mesh);
+    assert_int_equal(body.mesh, box.mesh);
+    assert_int_equal(body.material, paint.material);
+    assert_int_equal(cap.material, paint.material);
+    assert_int_equal(cone.material, paint.material);
+    assert_int_equal(cone.appearance, body.appearance);
+    assert_int_equal(cone.appearance, appearance.source_node);
+    assert_int_not_equal(blue.material, paint.material);
+
+    const sulfur_x3d_info *parsed = sulfur_x3d_get_info(document);
+    for (uint32_t i = 0; i < parsed->node_count; ++i) {
+        const sulfur_x3d_node *node = sulfur_x3d_get_node(document, i);
+        if (node->use != NULL) {
+            sulfur_x3d_binding alias, original;
+            assert_int_equal(sulfur_x3d_get_binding(model, i, &alias), SULFUR_STATUS_SUCCESS);
+            assert_int_equal(sulfur_x3d_get_binding(model, node->use_target, &original), SULFUR_STATUS_SUCCESS);
+            assert_int_equal(alias.source_node, node->use_target);
+            assert_int_equal(alias.definition, original.definition);
+            assert_int_equal(alias.mesh, original.mesh);
+            assert_int_equal(alias.material, original.material);
+            assert_int_equal(alias.appearance, original.appearance);
+        }
+    }
+    sulfur_x3d_document_destroy(document);
+
+    sulfur_scene_instance *instance, *independent;
+    assert_int_equal(sulfur_scene_instance_create(asset, &instance), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_create(asset, &independent), SULFUR_STATUS_SUCCESS);
+    const sulfur_x3d_binding defs[] = {assembly, nested, upper, body, cap};
+    const uint32_t counts[] = {2, 2, 3, 3, 3};
+    for (size_t i = 0; i < sizeof(defs) / sizeof(*defs); ++i) {
+        uint32_t count = 0;
+        for (uint32_t current = first_occurrence(asset, defs[i]); current != UINT32_MAX;
+             current = sulfur_scene_next_occurrence(asset, defs[i].definition, current)) {
+            ++count;
+        }
+        assert_int_equal(count, counts[i]);
+    }
+    const sulfur_x3d_binding shapes[] = {body, cap};
+    for (size_t i = 0; i < sizeof(shapes) / sizeof(*shapes); ++i) {
+        bool placement[3] = {0};
+        for (uint32_t occurrence = first_occurrence(asset, shapes[i]); occurrence != UINT32_MAX;
+             occurrence = sulfur_scene_next_occurrence(asset, shapes[i].definition, occurrence)) {
+            uint32_t root = occurrence;
+            while (asset->nodes[root].parent != UINT32_MAX) {
+                root = asset->nodes[root].parent;
+            }
+            const char *name = asset->nodes[root].name;
+            const unsigned position = strcmp(name, "Left") == 0 ? 0 : strcmp(name, "Right") == 0 ? 1 : 2;
+            const sulfur_vec3d offsets[] = {{-2, 0, 0}, {2, 0, 0}, {0, -2, 0}};
+            sulfur_vec3d expected = offsets[position];
+            expected.y += i == 1 ? 2 : 0;
+            assert_false(placement[position]);
+            placement[position] = true;
+            verify_point(instance, occurrence, (sulfur_vec3d){0}, expected);
+        }
+        assert_true(placement[0] && placement[1] && placement[2]);
+    }
+    assert_ptr_equal(sulfur_scene_node_mesh(instance, first_occurrence(asset, body)),
+        sulfur_scene_node_mesh(instance, first_occurrence(asset, blue)));
+
+    sulfur_mesh_material altered = asset->materials[paint.material];
+    altered.diffuse = (sulfur_vec3f){0, 1, 0};
+    assert_int_equal(sulfur_scene_instance_set_shared_material(instance, paint.material, &altered), SULFUR_STATUS_SUCCESS);
+    const sulfur_x3d_binding affected[] = {body, cap, cone, blue};
+    for (size_t i = 0; i < sizeof(affected) / sizeof(*affected); ++i) {
+        for (uint32_t occurrence = first_occurrence(asset, affected[i]); occurrence != UINT32_MAX;
+             occurrence = sulfur_scene_next_occurrence(asset, affected[i].definition, occurrence)) {
+            const sulfur_mesh_material *mutated, *unchanged;
+            uint32_t material;
+            assert_int_equal(sulfur_scene_instance_resolve_material(instance, occurrence, 0, &material, &mutated),
+                SULFUR_STATUS_SUCCESS);
+            assert_int_equal(sulfur_scene_instance_resolve_material(independent, occurrence, 0, NULL, &unchanged),
+                SULFUR_STATUS_SUCCESS);
+            assert_int_equal(material, affected[i].material);
+            assert_float_equal(mutated->diffuse.y, i == 3 ? 0 : 1, 1e-6);
+            assert_float_equal(unchanged->diffuse.y, 0, 1e-6);
+        }
+    }
+    sulfur_scene_instance_destroy(independent);
+    sulfur_scene_instance_destroy(instance);
+    sulfur_x3d_destroy(model);
+}
+
+static void test_scene_expansion_limits(void **state)
+{
+    (void)state;
+    char input[6000];
+    size_t length = (size_t)snprintf(input, sizeof(input), START "<Group DEF='G0'/>");
+    for (unsigned i = 1; i < 23; ++i) {
+        length += (size_t)snprintf(input + length, sizeof(input) - length,
+            "<Group DEF='G%u'><Group USE='G%u'/><Group USE='G%u'/></Group>", i, i - 1, i - 1);
+    }
+    snprintf(input + length, sizeof(input) - length, END);
+    sulfur_x3d_document *document;
+    assert_int_equal(load(input, NULL, NULL, &document), SULFUR_STATUS_SUCCESS);
+    sulfur_x3d_document_diagnostic diagnostic;
+    sulfur_x3d *model;
+    assert_int_equal(sulfur_x3d_document_convert(document, &diagnostic, &model), SULFUR_STATUS_INVALID_RANGE);
+    assert_int_equal(diagnostic.kind, SULFUR_X3D_DIAGNOSTIC_LIMIT);
+    assert_null(model);
+    sulfur_x3d_document_destroy(document);
+
+    length = (size_t)snprintf(input, sizeof(input), START);
+    for (unsigned i = 0; i < 257; ++i) {
+        length += (size_t)snprintf(input + length, sizeof(input) - length, "<Group>");
+    }
+    for (unsigned i = 0; i < 257; ++i) {
+        length += (size_t)snprintf(input + length, sizeof(input) - length, "</Group>");
+    }
+    snprintf(input + length, sizeof(input) - length, END);
+    const sulfur_x3d_config config = {.limits.max_depth = 300};
+    assert_int_equal(load(input, &config, NULL, &document), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_document_convert(document, &diagnostic, &model), SULFUR_STATUS_INVALID_RANGE);
+    assert_int_equal(diagnostic.kind, SULFUR_X3D_DIAGNOSTIC_LIMIT);
+    assert_null(model);
+    sulfur_x3d_document_destroy(document);
+}
+
+static void test_indexed_attributes(void **state)
+{
+    (void)state;
+    const char *xml = START
+        "<Shape><IndexedFaceSet DEF='Mesh' ccw='false' solid='false' convex='false' "
+          "coordIndex='4 3 2 1 0 4 -1 0 1 5' normalPerVertex='false' normalIndex='1 0' "
+          "colorPerVertex='false' colorIndex='1 0' texCoordIndex='0 1 2 3 4 0 -1 5 3 6'>"
+          "<Coordinate DEF='Coord' point='0 0 0  2 0 0  2 2 0  1 1 0  0 2 0  0 0 2'/>"
+          "<Normal DEF='Normals' vector='0 -4 0  0 0 2'/>"
+          "<ColorRGBA DEF='Colors' color='1 0 0 .75  0 1 0 .25'/>"
+          "<TextureCoordinate DEF='UV' point='0 0  .25 .25  .5 .5  1 0  0 1  .3 .4  .7 .8'/>"
+        "</IndexedFaceSet></Shape>"
+        "<Transform translation='3 0 0'><Shape><IndexedFaceSet USE='Mesh'/></Shape></Transform>"
+        "<Shape><IndexedTriangleSet DEF='Other' index='0 1 2'><Coordinate USE='Coord'/></IndexedTriangleSet></Shape>"
+        END;
+    sulfur_x3d_document *document;
+    sulfur_x3d *model;
+    assert_int_equal(load(xml, NULL, NULL, &document), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_document_convert(document, NULL, &model), SULFUR_STATUS_SUCCESS);
+    const sulfur_x3d_binding mesh_binding = named_binding(document, model, "Mesh");
+    const sulfur_x3d_binding other = named_binding(document, model, "Other");
+    assert_int_equal(mesh_binding.coord, named_binding(document, model, "Coord").source_node);
+    assert_int_equal(mesh_binding.normal, named_binding(document, model, "Normals").source_node);
+    assert_int_equal(mesh_binding.color, named_binding(document, model, "Colors").source_node);
+    assert_int_equal(mesh_binding.texcoord, named_binding(document, model, "UV").source_node);
+    assert_int_equal(other.coord, mesh_binding.coord);
+    assert_int_not_equal(other.mesh, mesh_binding.mesh);
+    assert_int_equal(sulfur_x3d_get_scene(model)->mesh_count, 2);
+    const sulfur_mesh *mesh = sulfur_x3d_get_explicit_mesh(model, mesh_binding.source_node);
+    assert_non_null(mesh);
+    const sulfur_x3d_info *document_info = sulfur_x3d_get_info(document);
+    unsigned uses = 0;
+    for (uint32_t i = 0; i < document_info->node_count; ++i) {
+        const sulfur_x3d_node *node = sulfur_x3d_get_node(document, i);
+        if (node->use != NULL && strcmp(node->use, "Mesh") == 0) {
+            assert_ptr_equal(sulfur_x3d_get_explicit_mesh(model, i), mesh);
+            ++uses;
+        }
+    }
+    assert_int_equal(uses, 1);
+    sulfur_x3d_document_destroy(document);
+
+    const sulfur_mesh_asset *asset = sulfur_mesh_view(mesh);
+    assert_int_equal(sulfur_mesh_asset_validate(asset, NULL, NULL), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(asset->vertex_count, 8);
+    assert_int_equal(asset->index_count, 12);
+    assert_true(asset->sections[0].double_sided);
+    assert_true(asset->sections[0].vertex_color_replaces_diffuse);
+    assert_true(asset->sections[0].vertex_alpha_replaces_opacity);
+    sulfur_mesh_mappings mappings;
+    assert_int_equal(sulfur_mesh_get_mappings(mesh, &mappings), SULFUR_STATUS_SUCCESS);
+    const uint32_t first_uv[] = {4, 3, 2, 1, 0};
+    for (uint32_t i = 0; i < asset->index_count; ++i) {
+        const uint32_t vertex = asset->indices[i], face = mappings.corners[i].face;
+        const sulfur_mesh_vertex_origin origin = mappings.attribute_origins[vertex];
+        assert_int_equal(face, i / 9);
+        assert_int_equal(origin.position, mappings.vertices[vertex].position);
+        assert_int_equal(origin.normal, 1 - face);
+        assert_int_equal(origin.color, 1 - face);
+        assert_float_equal(asset->colors[vertex].w, face == 0 ? .25f : .75f, 1e-6f);
+        if (face == 0) {
+            assert_int_equal(origin.texcoord, first_uv[origin.position]);
+            assert_float_equal(asset->normals[vertex].z, 1, 1e-6f);
+        } else {
+            assert_int_equal(origin.texcoord, origin.position == 0 ? 5 : origin.position == 1 ? 3 : 6);
+            assert_float_equal(asset->normals[vertex].y, -1, 1e-6f);
+        }
+    }
+    float area = 0;
+    for (uint32_t i = 0; i < 9; i += 3) {
+        const sulfur_vec3f a = asset->positions[asset->indices[i]], b = asset->positions[asset->indices[i+1]],
+            c = asset->positions[asset->indices[i+2]];
+        const float cross = sulfur_vec3f_cross(sulfur_vec3f_sub(b, a), sulfur_vec3f_sub(c, a)).z;
+        assert_true(cross > 0);
+        area += .5f * cross;
+    }
+    assert_float_equal(area, 3, 1e-6f);
+    sulfur_x3d_destroy(model);
+}
+
+static void test_indexed_smoothing(void **state)
+{
+    (void)state;
+    for (unsigned smooth = 0; smooth < 2; ++smooth) {
+        char xml[800];
+        snprintf(xml, sizeof(xml), START
+            "<Shape><IndexedFaceSet DEF='Seam' coordIndex='0 1 2 -1 1 0 3' creaseAngle='%s' "
+                "texCoordIndex='0 1 2 -1 4 5 3'>"
+              "<Coordinate point='0 0 0  2 0 0  0 2 0  0 0 2'/>"
+              "<TextureCoordinate point='0 0  1 0  0 1  1 1  .5 0  0 .5'/>"
+            "</IndexedFaceSet></Shape>"
+            "<Shape><IndexedFaceSet DEF='DefaultUV' coordIndex='0 1 2 3'>"
+              "<Coordinate point='0 0 0  4 0 0  4 2 0  0 2 0  1 50 12'/>"
+            "</IndexedFaceSet></Shape>" END, smooth ? "2" : "0");
+        sulfur_x3d_document *document;
+        sulfur_x3d *model;
+        assert_int_equal(load(xml, NULL, NULL, &document), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_x3d_document_convert(document, NULL, &model), SULFUR_STATUS_SUCCESS);
+        const sulfur_mesh *mesh = sulfur_x3d_get_explicit_mesh(model, named_binding(document, model, "Seam").source_node);
+        const sulfur_mesh_asset *asset = sulfur_mesh_view(mesh);
+        assert_int_equal(asset->vertex_count, 6);
+        assert_false(asset->sections[0].double_sided);
+        sulfur_mesh_mappings mappings;
+        assert_int_equal(sulfur_mesh_get_mappings(mesh, &mappings), SULFUR_STATUS_SUCCESS);
+        unsigned seam_vertices = 0;
+        for (uint32_t i = 0; i < asset->index_count; ++i) {
+            const uint32_t vertex = asset->indices[i];
+            if (mappings.vertices[vertex].position == 0) {
+                const uint32_t face = mappings.corners[i].face;
+                assert_float_equal(asset->normals[vertex].y, smooth ? .7071068f : (float)face, 1e-5f);
+                assert_float_equal(asset->normals[vertex].z, smooth ? .7071068f : 1.f-face, 1e-5f);
+                assert_float_equal(asset->texcoords[vertex].y, .5f * face, 1e-6f);
+                ++seam_vertices;
+            }
+        }
+        assert_int_equal(seam_vertices, 2);
+        mesh = sulfur_x3d_get_explicit_mesh(model, named_binding(document, model, "DefaultUV").source_node);
+        asset = sulfur_mesh_view(mesh);
+        assert_int_equal(asset->index_count, 6);
+        assert_int_equal(sulfur_mesh_get_mappings(mesh, &mappings), SULFUR_STATUS_SUCCESS);
+        for (uint32_t i = 0; i < asset->vertex_count; ++i) {
+            assert_float_equal(asset->texcoords[i].x, asset->positions[i].x / 4, 1e-6f);
+            assert_float_equal(asset->texcoords[i].y, asset->positions[i].y / 4, 1e-6f);
+            assert_int_equal(mappings.attribute_origins[i].position, mappings.vertices[i].position);
+            assert_float_equal(asset->normals[i].z, 1, 1e-6f);
+        }
+        sulfur_x3d_destroy(model);
+        sulfur_x3d_document_destroy(document);
+    }
+}
+
+static void test_explicit_topologies(void **state)
+{
+    (void)state;
+    const struct {
+        const char *node, *fields, *extra;
+        sulfur_mesh_topology topology;
+        uint32_t indices, break_index;
+    } cases[] = {
+        {"TriangleSet", "", "", SULFUR_MESH_TRIANGLES, 6, 3},
+        {"IndexedTriangleSet", "index='0 1 2  4 5 6  1'", "", SULFUR_MESH_TRIANGLES, 6, 3},
+        {"TriangleStripSet", "stripCount='4 4'", "", SULFUR_MESH_TRIANGLES, 12, 6},
+        {"IndexedTriangleStripSet", "index='0 1 2 3 -1 4 5 6 7'", "", SULFUR_MESH_TRIANGLES, 12, 6},
+        {"TriangleFanSet", "fanCount='4 4'", "", SULFUR_MESH_TRIANGLES, 12, 6},
+        {"IndexedTriangleFanSet", "index='0 1 3 2 -1 4 5 7 6 -1'", "", SULFUR_MESH_TRIANGLES, 12, 6},
+        {"QuadSet", "colorPerVertex='false' normalPerVertex='false'",
+            "<Color color='1 0 0  0 1 0'/><Normal vector='0 0 1  0 0 2'/>", SULFUR_MESH_TRIANGLES, 12, 6},
+        {"IndexedQuadSet", "index='0 1 3 2  4 5 7 6' colorPerVertex='false' normalPerVertex='false'",
+            "<Color color='1 0 0  0 1 0'/><Normal vector='0 0 1  0 0 2'/>", SULFUR_MESH_TRIANGLES, 12, 6},
+        {"IndexedLineSet", "coordIndex='0 1 2 0 -1 4 5 6' colorPerVertex='false' colorIndex='1 0'",
+            "<Color color='0 1 0  1 0 0'/>", SULFUR_MESH_LINES, 10, 6},
+        {"LineSet", "vertexCount='4 4'", "", SULFUR_MESH_LINES, 12, 6},
+        {"PointSet", "", "<Color color='1 0 0  1 0 0  1 0 0  1 0 0  0 1 0  0 1 0  0 1 0  0 1 0'/>",
+            SULFUR_MESH_POINTS, 8, 4},
+        {"IndexedLineSet", "coordIndex='0 1 2 -1 4 5 6' colorIndex='1 1 1 -1 0 0 0'",
+            "<Color color='0 1 0  1 0 0'/>", SULFUR_MESH_LINES, 8, 4},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
+        const bool strip_order = strstr(cases[i].node, "Strip") != NULL ||
+            strcmp(cases[i].node, "IndexedQuadSet") == 0 || strcmp(cases[i].node, "IndexedTriangleFanSet") == 0;
+        const char *points = i == 0 ? "0 0 0 1 0 0 0 1 0  3 0 0 4 0 0 3 1 0" :
+            strip_order ? "0 0 0 1 0 0 0 1 0 1 1 0  3 0 0 4 0 0 3 1 0 4 1 0" :
+            "0 0 0 1 0 0 1 1 0 0 1 0  3 0 0 4 0 0 4 1 0 3 1 0";
+        char xml[800];
+        snprintf(xml, sizeof(xml), START "<Shape><%s DEF='Geometry' %s><Coordinate point='%s'/>%s</%s></Shape>" END,
+            cases[i].node, cases[i].fields, points, cases[i].extra, cases[i].node);
+        sulfur_x3d_document *document;
+        sulfur_x3d *model;
+        assert_int_equal(load(xml, NULL, NULL, &document), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_x3d_document_convert(document, NULL, &model), SULFUR_STATUS_SUCCESS);
+        const sulfur_mesh *mesh = sulfur_x3d_get_explicit_mesh(model, named_binding(document, model, "Geometry").source_node);
+        const sulfur_mesh_asset *asset = sulfur_mesh_view(mesh);
+        assert_int_equal(asset->section_count, 1);
+        assert_int_equal(asset->sections[0].topology, cases[i].topology);
+        assert_int_equal(asset->index_count, cases[i].indices);
+        assert_int_equal(asset->normals != NULL, cases[i].topology == SULFUR_MESH_TRIANGLES);
+        sulfur_mesh_mappings mappings;
+        assert_int_equal(sulfur_mesh_get_mappings(mesh, &mappings), SULFUR_STATUS_SUCCESS);
+        for (uint32_t j = 0; j < asset->index_count; ++j) {
+            const uint32_t vertex = asset->indices[j];
+            const bool second = j >= cases[i].break_index;
+            assert_int_equal(mappings.vertices[vertex].position >= (i == 0 ? 3 : 4), second);
+            if (asset->colors != NULL) {
+                assert_float_equal(asset->colors[vertex].y, second ? 1 : 0, 1e-6f);
+            }
+            if (asset->normals != NULL) {
+                assert_float_equal(asset->normals[vertex].z, 1, 1e-6f);
+            }
+            if (i == 8 || i == 11) {
+                assert_int_equal(mappings.corners[j].face, second ? 1 : 0);
+                assert_int_equal(mappings.attribute_origins[vertex].color, second ? 0 : 1);
+            }
+        }
+        if (i == 8) {
+            assert_int_equal(mappings.vertices[asset->indices[5]].position, 0);
+            assert_int_equal(mappings.vertices[asset->indices[9]].position, 6);
+        }
+        sulfur_x3d_destroy(model);
+        sulfur_x3d_document_destroy(document);
+    }
+}
+
+static void test_coordinate_double(void **state)
+{
+    (void)state;
+    const char *xml = START
+        "<Transform translation='2 0 0'><Shape DEF='Shape'><IndexedTriangleSet DEF='Triangle' index='0 1 2'>"
+        "<CoordinateDouble point='1000000000000.25 0 0  1000000000001.25 0 0  1000000000000.25 1 0'/>"
+        "</IndexedTriangleSet></Shape></Transform>" END;
+    sulfur_x3d_document *document;
+    sulfur_x3d *model;
+    assert_int_equal(load(xml, NULL, NULL, &document), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_document_convert(document, NULL, &model), SULFUR_STATUS_SUCCESS);
+    const sulfur_scene_asset *scene = sulfur_x3d_get_scene(model);
+    const uint32_t shape = first_occurrence(scene, named_binding(document, model, "Shape"));
+    const sulfur_mesh_asset *asset = &scene->meshes[scene->nodes[shape].mesh].geometry;
+    sulfur_scene_instance *instance;
+    assert_int_equal(sulfur_scene_instance_create(scene, &instance), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_update(instance), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(asset->bounds.box.max.x - asset->bounds.box.min.x, 1, 1e-6f);
+    const sulfur_vec3f local = asset->positions[asset->indices[0]];
+    verify_point(instance, shape, (sulfur_vec3d){local.x, local.y, local.z}, (sulfur_vec3d){1000000000002.25, 0, 0});
+    sulfur_scene_instance_destroy(instance);
+    sulfur_x3d_destroy(model);
+    sulfur_x3d_document_destroy(document);
+}
+
+static void test_invalid_explicit_geometry(void **state)
+{
+    (void)state;
+    const char *cases[] = {
+        "<IndexedFaceSet coordIndex='0 1 90'><Coordinate point='0 0 0 1 0 0 0 1 0'/></IndexedFaceSet>",
+        "<IndexedFaceSet coordIndex='0 -4 1'><Coordinate point='0 0 0 1 0 0 0 1 0'/></IndexedFaceSet>",
+        "<IndexedFaceSet coordIndex='0 1 2 -1 -1'><Coordinate point='0 0 0 1 0 0 0 1 0'/></IndexedFaceSet>",
+        "<IndexedFaceSet coordIndex='0 1 -1'><Coordinate point='0 0 0 1 0 0 0 1 0'/></IndexedFaceSet>",
+        "<IndexedFaceSet coordIndex='0 1 2 -1' colorIndex='0 -1 1 -1'><Coordinate point='0 0 0 1 0 0 0 1 0'/>"
+          "<Color color='1 0 0 0 1 0'/></IndexedFaceSet>",
+        "<IndexedFaceSet coordIndex='0 1 2' normalPerVertex='false' normalIndex='-1'>"
+          "<Coordinate point='0 0 0 1 0 0 0 1 0'/><Normal vector='0 0 1'/></IndexedFaceSet>",
+        "<IndexedFaceSet coordIndex='0 1 2' texCoordIndex='0 1'><Coordinate point='0 0 0 1 0 0 0 1 0'/>"
+          "<TextureCoordinate point='0 0 1 0'/></IndexedFaceSet>",
+        "<IndexedFaceSet coordIndex='0 1 2 3 0' texCoordIndex='0 1 2 3 1'>"
+          "<Coordinate point='0 0 0 1 0 0 1 1 0 0 1 0'/><TextureCoordinate point='0 0 1 0 1 1 0 1'/></IndexedFaceSet>",
+        "<IndexedFaceSet coordIndex='0 1 2 3'><Coordinate point='0 0 0  1 0 0  1 1 1  0 1 0'/></IndexedFaceSet>",
+        "<IndexedFaceSet coordIndex='0 1 2 3'><Coordinate point='0 0 0  1 1 0  0 1 0  1 0 0'/></IndexedFaceSet>",
+        "<IndexedFaceSet coordIndex='0 1 2 3 4'><Coordinate point='0 0 0  1 0 0  2 0 0  2 1 0  0 1 0'/></IndexedFaceSet>",
+        "<IndexedFaceSet coordIndex='0 1 2' creaseAngle='-1'><Coordinate point='0 0 0 1 0 0 0 1 0'/></IndexedFaceSet>",
+        "<IndexedTriangleSet index='0 1 2147483647'><Coordinate point='0 0 0 1 0 0 0 1 0'/></IndexedTriangleSet>",
+        "<TriangleStripSet stripCount='2'><Coordinate point='0 0 0 1 0 0 0 1 0'/></TriangleStripSet>",
+        "<TriangleFanSet fanCount='3 2147483647'><Coordinate point='0 0 0 1 0 0 0 1 0'/></TriangleFanSet>",
+        "<IndexedTriangleFanSet index='0 1 -1'><Coordinate point='0 0 0 1 0 0 0 1 0'/></IndexedTriangleFanSet>",
+        "<LineSet vertexCount='-2'><Coordinate point='0 0 0 1 0 0'/></LineSet>",
+        "<LineSet vertexCount='2 2'><Coordinate point='0 0 0 1 0 0'/></LineSet>",
+        "<LineSet vertexCount='2'/>",
+        "<PointSet><Coordinate point='0 0 0 1 0 0'/><Color color='1 0 0'/></PointSet>",
+        "<PointSet><CoordinateDouble point='0 0 0 1 0 0 1e20 0 0'/></PointSet>",
+        "<PointSet><CoordinateDouble point='-1e100 0 0 1e100 0 0'/></PointSet>",
+        "<TriangleSet><Coordinate point='0 0 0 1 0 0 0 1 0'/><Normal vector='0 0 0 0 0 1 0 0 1'/></TriangleSet>",
+    };
+    sulfur_x3d *previous = convert_xml(START "<Shape><Box/></Shape>" END);
+    for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
+        char xml[1200];
+        snprintf(xml, sizeof(xml), START "<Shape><Box/></Shape><Shape>%s</Shape>" END, cases[i]);
+        sulfur_x3d_document *document;
+        sulfur_x3d_document_diagnostic diagnostic;
+        sulfur_x3d *model = NULL;
+        assert_int_equal(load(xml, NULL, &diagnostic, &document), SULFUR_STATUS_SUCCESS);
+        const sulfur_status status = sulfur_x3d_document_convert(document, &diagnostic, &model);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            print_error("Invalid geometry case accepted: %s\n", cases[i]);
+        }
+        assert_true(status == SULFUR_STATUS_INVALID_ARGUMENT || status == SULFUR_STATUS_INVALID_RANGE);
+        assert_null(model);
+        assert_int_equal(diagnostic.kind, SULFUR_X3D_DIAGNOSTIC_FIELD);
+        assert_int_equal(sulfur_x3d_get_scene(previous)->mesh_count, 1);
+        sulfur_x3d_document_destroy(document);
+    }
+    sulfur_x3d_destroy(previous);
+
+    sulfur_x3d_document *document = NULL;
+    assert_int_not_equal(load(START "<Shape><PointSet><CoordinateDouble point='1e309 0 0'/></PointSet></Shape>" END,
+        NULL, NULL, &document), SULFUR_STATUS_SUCCESS);
+    assert_null(document);
+    const char *start = START "<Shape><IndexedFaceSet coordIndex='";
+    const char *end = "'><Coordinate point='0 0 0'/></IndexedFaceSet></Shape>" END;
+    const size_t count = 65538, length = strlen(start) + (2 * count) + strlen(end) + 1;
+    char *xml = malloc(length);
+    assert_non_null(xml);
+    memcpy(xml, start, strlen(start));
+    for (size_t i = 0; i < count; ++i) {
+        memcpy(xml + strlen(start) + 2 * i, "0 ", 2);
+    }
+    memcpy(xml + strlen(start) + 2 * count, end, strlen(end) + 1);
+    assert_int_equal(load(xml, NULL, NULL, &document), SULFUR_STATUS_SUCCESS);
+    free(xml);
+    sulfur_x3d_document_diagnostic diagnostic;
+    sulfur_x3d *model;
+    assert_int_equal(sulfur_x3d_document_convert(document, &diagnostic, &model), SULFUR_STATUS_INVALID_RANGE);
+    assert_int_equal(diagnostic.kind, SULFUR_X3D_DIAGNOSTIC_LIMIT);
+    assert_string_equal(diagnostic.field, "coordIndex");
+    assert_null(model);
+    sulfur_x3d_document_destroy(document);
+}
+
+#ifdef __linux__
+static bool inject_allocation_failure;
+static size_t remaining_allocations;
+
+void *__real_malloc(size_t size);
+void *__real_calloc(size_t count, size_t size);
+void *__real_realloc(void *allocation, size_t size);
+
+void *__wrap_malloc(size_t size)
+{
+    return inject_allocation_failure && remaining_allocations-- == 0 ? NULL : __real_malloc(size);
+}
+
+void *__wrap_calloc(size_t count, size_t size)
+{
+    return inject_allocation_failure && remaining_allocations-- == 0 ? NULL : __real_calloc(count, size);
+}
+
+void *__wrap_realloc(void *allocation, size_t size)
+{
+    return inject_allocation_failure && remaining_allocations-- == 0 ? NULL : __real_realloc(allocation, size);
+}
+
+static void test_explicit_allocation_cleanup(void **state)
+{
+    (void)state;
+    const char *xml = START
+        "<Shape><IndexedFaceSet coordIndex='0 1 2 3' colorIndex='0 1 2 3'>"
+        "<CoordinateDouble point='10000000001 0 0  10000000002 0 0  10000000002 1 0  10000000001 1 0'/>"
+        "<Color color='1 0 0  0 1 0  0 0 1  1 1 1'/></IndexedFaceSet></Shape>"
+        "<Shape><IndexedLineSet coordIndex='0 1 -1 2 3'><Coordinate point='0 0 0  1 0 0  0 1 0  1 1 0'/>"
+        "</IndexedLineSet></Shape>" END;
+    sulfur_x3d_document *document;
+    assert_int_equal(load(xml, NULL, NULL, &document), SULFUR_STATUS_SUCCESS);
+    size_t failures = 0;
+    for (size_t i = 0; i < 250; ++i) {
+        sulfur_x3d *model = NULL;
+        remaining_allocations = i;
+        inject_allocation_failure = true;
+        const sulfur_status status = sulfur_x3d_document_convert(document, NULL, &model);
+        inject_allocation_failure = false;
+        if (status == SULFUR_STATUS_SUCCESS) {
+            assert_int_equal(sulfur_x3d_get_scene(model)->mesh_count, 2);
+            sulfur_x3d_destroy(model);
+            break;
+        }
+        assert_null(model);
+        assert_int_equal(status, SULFUR_STATUS_ALLOCATION_FAILED);
+        ++failures;
+    }
+    assert_true(failures > 20 && failures < 250);
+    sulfur_x3d_document_destroy(document);
+}
+#endif
+
+int main(void)
+{
+    const struct CMUnitTest tests[] = {
+        cmocka_unit_test(test_document), cmocka_unit_test(test_field_types), cmocka_unit_test(test_invalid_documents),
+        cmocka_unit_test(test_limits), cmocka_unit_test(test_resource_resolution), cmocka_unit_test(test_archive_fixtures),
+        cmocka_unit_test(test_primitive_conversion), cmocka_unit_test(test_viewpoint_conversion),
+        cmocka_unit_test(test_conversion_diagnostics), cmocka_unit_test(test_group_transforms),
+        cmocka_unit_test(test_shared_grouping), cmocka_unit_test(test_scene_expansion_limits),
+        cmocka_unit_test(test_explicit_archive_fixtures),
+        cmocka_unit_test(test_indexed_attributes), cmocka_unit_test(test_indexed_smoothing),
+        cmocka_unit_test(test_explicit_topologies), cmocka_unit_test(test_coordinate_double),
+        cmocka_unit_test(test_invalid_explicit_geometry),
+#ifdef __linux__
+        cmocka_unit_test(test_explicit_allocation_cleanup),
+#endif
+    };
+    return cmocka_run_group_tests(tests, NULL, NULL);
+}

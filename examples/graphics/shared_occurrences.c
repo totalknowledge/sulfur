@@ -2,7 +2,7 @@
 
 #include "examples/visual_example.h"
 
-#include <sulfur/graphics_mesh.h>
+#include <sulfur/graphics_scene.h>
 #include <sulfur/input.h>
 #include <sulfur/window.h>
 
@@ -21,14 +21,14 @@ struct mesh_resource {
     sulfur_scene_morph morph;
     sulfur_morph_shape shape;
     sulfur_vec3f *delta;
-    sulfur_graphics_mesh *graphics;
 };
 
 struct demo {
     sulfur_scene *scene;
     sulfur_scene_instance *instances[2];
     struct mesh_resource resources[MAX_MESHES];
-    sulfur_graphics_mesh_deformer *deformers[2][2];
+    sulfur_graphics_scene_renderer *renderers[2];
+    uint32_t camera;
     uint32_t mesh_count, shared_definition, ceiling, count, selected;
     uint32_t placements[MAX_PLACEMENTS], objects[MAX_PLACEMENTS];
     sulfur_mat4f original;
@@ -49,7 +49,7 @@ static sulfur_status child(struct demo *demo, uint32_t parent, uint32_t definiti
     return sulfur_scene_add_definition_child(demo->scene, parent, definition, &edge);
 }
 
-static sulfur_status shape(struct demo *demo, sulfur_graphics_context *graphics, unsigned primitive,
+static sulfur_status shape(struct demo *demo, unsigned primitive,
     sulfur_vec3f color, const char *name, sulfur_mat4f local, uint32_t *definition)
 {
     struct mesh_resource *resource = &demo->resources[demo->mesh_count++];
@@ -66,16 +66,19 @@ static sulfur_status shape(struct demo *demo, sulfur_graphics_context *graphics,
     if (status == SULFUR_STATUS_SUCCESS) {
         status = sulfur_mesh_asset_from_primitive(resource->primitive, resource->sections, 6U, &source.geometry);
     }
-    const sulfur_mesh_map absent = sulfur_mesh_map_default();
-    resource->material = (sulfur_mesh_material){.diffuse = color, .ambient = {.4f,.4f,.4f},
-        .opacity = 1.f, .shading = SULFUR_MESH_SHADING_DIFFUSE, .diffuse_map = absent, .opacity_map = absent, .bump_map = absent};
+    const bool morph = SHARED_SCENE_EXAMPLE == ANIMATION && demo->mesh_count == 1U;
+    resource->material = sulfur_mesh_material_default(morph ? SULFUR_SHADING_PBR : SULFUR_SHADING_TRADITIONAL);
+    resource->material.diffuse = color;
+    resource->material.ambient = (sulfur_vec3f){.4f,.4f,.4f};
+    resource->material.pbr.roughness = .42f;
+    resource->material.pbr.metallic = .16f;
     if (status == SULFUR_STATUS_SUCCESS) {
         for (uint32_t i = 0U; i < source.geometry.section_count; ++i) {
             resource->sections[i].material = 0U;
         }
         source.geometry.materials = &resource->material;
         source.geometry.material_count = 1U;
-        if (SHARED_SCENE_EXAMPLE == ANIMATION) {
+        if (morph) {
             const uint32_t vertices = source.geometry.vertex_count;
             resource->delta = calloc(vertices, sizeof(*resource->delta));
             if (resource->delta == NULL) {
@@ -91,7 +94,6 @@ static sulfur_status shape(struct demo *demo, sulfur_graphics_context *graphics,
             source.morphs = &resource->morph;
             source.morph_count = 1U;
         }
-        status = sulfur_graphics_mesh_create(graphics, &source.geometry, &resource->graphics);
     }
     uint32_t mesh_id;
     if (status == SULFUR_STATUS_SUCCESS) {
@@ -120,35 +122,35 @@ static sulfur_status prepare(struct demo *demo, sulfur_graphics_context *graphic
         demo->count = 36U;
         demo->original = placement(0, 1.75f, 0, 1.55f, 1.75f, 1.55f);
         if (status == SULFUR_STATUS_SUCCESS) {
-            status = shape(demo, graphics, 1U, (sulfur_vec3f){.47f,.25f,.12f}, "Trunk",
+            status = shape(demo, 1U, (sulfur_vec3f){.47f,.25f,.12f}, "Trunk",
                 placement(0,.58f,0,.36f,1.3f,.36f), &part);
         }
         if (status == SULFUR_STATUS_SUCCESS) status = child(demo, assembly, part);
         if (status == SULFUR_STATUS_SUCCESS) {
-            status = shape(demo, graphics, 2U, (sulfur_vec3f){.23f,.68f,.38f}, "Crown", demo->original,
+            status = shape(demo, 2U, (sulfur_vec3f){.23f,.68f,.38f}, "Crown", demo->original,
                 &demo->shared_definition);
         }
     } else if (SHARED_SCENE_EXAMPLE == BUILDINGS) {
         demo->ceiling = demo->count = 4U;
         demo->original = placement(0,0,0,.6f,.64f,.12f);
         if (status == SULFUR_STATUS_SUCCESS) {
-            status = shape(demo, graphics, 0U, (sulfur_vec3f){.61f,.42f,.31f}, "Building shell",
+            status = shape(demo, 0U, (sulfur_vec3f){.61f,.42f,.31f}, "Building shell",
                 placement(0,1.22f,0,2.8f,2.45f,1.35f), &part);
         }
         if (status == SULFUR_STATUS_SUCCESS) status = child(demo, assembly, part);
         if (status == SULFUR_STATUS_SUCCESS) {
-            status = shape(demo, graphics, 0U, (sulfur_vec3f){.72f,.30f,.24f}, "Door",
+            status = shape(demo, 0U, (sulfur_vec3f){.72f,.30f,.24f}, "Door",
                 placement(0,.52f,.70f,.54f,1.04f,.13f), &part);
         }
         if (status == SULFUR_STATUS_SUCCESS) status = child(demo, assembly, part);
         if (status == SULFUR_STATUS_SUCCESS) {
-            status = shape(demo, graphics, 0U, (sulfur_vec3f){.45f,.80f,1}, "Window",
+            status = shape(demo, 0U, (sulfur_vec3f){.45f,.80f,1}, "Window",
                 demo->original, &demo->shared_definition);
         }
     } else {
         demo->ceiling = demo->count = 2U;
         if (status == SULFUR_STATUS_SUCCESS) {
-            status = shape(demo, graphics, 0U, (sulfur_vec3f){.34f,.72f,1}, "Animated mesh",
+            status = shape(demo, 0U, (sulfur_vec3f){.34f,.72f,1}, "Animated mesh",
                 sulfur_mat4f_identity(), &demo->shared_definition);
         }
     }
@@ -179,6 +181,41 @@ static sulfur_status prepare(struct demo *demo, sulfur_graphics_context *graphic
             status = sulfur_scene_instantiate(demo->scene, assembly, demo->placements[i], &demo->objects[i]);
         }
     }
+    sulfur_scene_light direct = sulfur_scene_light_default(SULFUR_LIGHT_DIRECTIONAL);
+    direct.direction = (sulfur_vec3f){-.35f,-1,-.5f};
+    direct.color = (sulfur_vec3f){1,.88f,.71f};
+    direct.shadow.requested = SHARED_SCENE_EXAMPLE == ANIMATION;
+    direct.shadow.resolution = 512U;
+    direct.shadow.distance = 24.f;
+    direct.shadow.depth_bias = .0008f;
+    direct.shadow.normal_bias = .014f;
+    direct.shadow.update = SULFUR_SHADOW_WHEN_INVALIDATED;
+    sulfur_scene_light ambient = sulfur_scene_light_default(SULFUR_LIGHT_AMBIENT);
+    ambient.color = (sulfur_vec3f){.84f,.92f,1};
+    ambient.intensity = .6f;
+    uint32_t id;
+    sulfur_scene_node light_node = sulfur_scene_node_default();
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_scene_add_light(demo->scene,&direct,&light_node.light);
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_scene_add_node(demo->scene,&light_node,&id);
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_scene_add_light(demo->scene,&ambient,&light_node.light);
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_scene_add_node(demo->scene,&light_node,&id);
+    if (status == SULFUR_STATUS_SUCCESS && SHARED_SCENE_EXAMPLE == ANIMATION) {
+        uint32_t ground;
+        status = shape(demo,0U,(sulfur_vec3f){.58f,.54f,.5f},"Shadow receiver",
+            placement(0,-.84f,0,6.8f,.12f,4.1f),&ground);
+        if (status == SULFUR_STATUS_SUCCESS) status = sulfur_scene_instantiate(demo->scene,ground,UINT32_MAX,&id);
+        const sulfur_scene_camera camera = {.vertical_fov=.67f,.near_plane=.1f,.far_plane=100.f,
+            .forward={0,0,-1},.up={0,1,0}};
+        sulfur_scene_node node = sulfur_scene_node_default();
+        if (status == SULFUR_STATUS_SUCCESS) status = sulfur_scene_add_camera(demo->scene,&camera,&node.camera);
+        const sulfur_mat4f view = sulfur_mat4f_mul(placement(0,-.6f,-16.f,1,1,1),sulfur_transform_rotate_x_f32(.28f));
+        sulfur_mat4f inverse;
+        if (status == SULFUR_STATUS_SUCCESS) status = sulfur_transform_inverse_f32(view,&inverse);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            node.local = sulfur_mat4f_mul(placement(3.5f,0,0,1,1,1),inverse);
+            status = sulfur_scene_add_node(demo->scene,&node,&demo->camera);
+        }
+    }
     const sulfur_scene_asset *asset = sulfur_scene_get_asset(demo->scene);
     if (status == SULFUR_STATUS_SUCCESS) status = sulfur_scene_instance_create(asset, &demo->instances[0]);
     if (status == SULFUR_STATUS_SUCCESS && SHARED_SCENE_EXAMPLE == ANIMATION) {
@@ -189,13 +226,14 @@ static sulfur_status prepare(struct demo *demo, sulfur_graphics_context *graphic
         for (unsigned j = 0U; j < 2U; ++j) {
             demo->objects[j] = sulfur_scene_next_child(asset, demo->objects[j], UINT32_MAX);
         }
-        for (unsigned i = 0U; i < 2U && status == SULFUR_STATUS_SUCCESS; ++i) {
-            for (unsigned j = 0U; j < 2U && status == SULFUR_STATUS_SUCCESS; ++j) {
-                status = sulfur_graphics_mesh_deformer_create(demo->resources[0].graphics, &asset->meshes[0],
-                    1U, &demo->deformers[i][j]);
-            }
-        }
         demo->playback = (sulfur_animation_playback){.speed = 1.0, .loop = true};
+    }
+    const unsigned count = SHARED_SCENE_EXAMPLE == ANIMATION ? 2U : 1U;
+    for (unsigned i = 0U; i < count && status == SULFUR_STATUS_SUCCESS; ++i) {
+        status = sulfur_scene_instance_update(demo->instances[i]);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_graphics_scene_renderer_create(graphics,demo->instances[i],&demo->renderers[i]);
+        }
     }
     return status;
 }
@@ -283,31 +321,17 @@ static sulfur_status draw(struct demo *demo, sulfur_graphics_target *target, uin
     const float center_z = SHARED_SCENE_EXAMPLE == FOREST ? 7.f : 0.f;
     const sulfur_mat4f view = sulfur_mat4f_mul(placement(0, -.6f, -distance,1,1,1),
         sulfur_mat4f_mul(sulfur_transform_rotate_x_f32(animated ? .28f : .48f), placement(0,0,center_z,1,1,1)));
-    const sulfur_graphics_light lights[] = {
-        {.type = SULFUR_GRAPHICS_LIGHT_AMBIENT, .color = {.84f,.92f,1}, .intensity = .6f, .enabled = true},
-        {.type = SULFUR_GRAPHICS_LIGHT_DIRECTIONAL, .color = {1,.88f,.71f}, .intensity = 1.f,
-          .direction = {-.35f,-1,-.5f}, .enabled = true},
-    };
-    sulfur_graphics_mesh_draw params = {.view = view, .lights = lights, .light_count = 2,
-        .depth = {.test = true, .write = true, .cull = SULFUR_GRAPHICS_CULL_BACK}};
-    sulfur_status status = sulfur_transform_perspective_f32(.67f, (float)width / (float)height, .1f, 100.f, &params.projection);
-    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_graphics_clear(target, (sulfur_graphics_color){.045f,.08f,.13f,1});
-    const sulfur_scene_asset *asset = sulfur_scene_instance_get_asset(demo->instances[0]);
+    sulfur_graphics_scene_draw params = {.camera={.view=view,.near_plane=.1f,.far_plane=100.f},
+        .shadow_atlas_size=animated ? 512U : 0U,
+        .depth={.test=true,.write=true,.cull=SULFUR_GRAPHICS_CULL_BACK}};
+    const float aspect = (float)width/(float)height;
+    sulfur_status status = animated ? sulfur_graphics_scene_camera_prepare(demo->instances[0],demo->camera,aspect,&params.camera) :
+        sulfur_transform_perspective_f32(.67f,aspect,.1f,100.f,&params.camera.projection);
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_graphics_clear(target,(sulfur_graphics_color){.045f,.08f,.13f,1});
     for (unsigned branch = 0U; branch < (animated ? 2U : 1U) && status == SULFUR_STATUS_SUCCESS; ++branch) {
-        for (uint32_t i = 0U; i < asset->node_count && status == SULFUR_STATUS_SUCCESS; ++i) {
-            const uint32_t mesh = asset->nodes[i].mesh;
-            if (mesh >= demo->mesh_count) continue;
-            params.deformer = NULL;
-            if (animated) {
-                const unsigned j = i == demo->objects[0] ? 0U : 1U;
-                params.deformer = demo->deformers[branch][j];
-                status = sulfur_graphics_mesh_deformer_update(demo->deformers[branch][j], demo->instances[branch],
-                    i, SULFUR_DEFORMATION_AUTO, NULL);
-            }
-            if (status == SULFUR_STATUS_SUCCESS) {
-                status = sulfur_graphics_draw_scene_mesh(target, demo->resources[mesh].graphics, demo->instances[branch],
-                    i, (sulfur_vec3d){0}, &params);
-            }
+        status = sulfur_graphics_scene_renderer_prepare(demo->renderers[branch],SULFUR_DEFORMATION_AUTO);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_graphics_scene_renderer_draw(demo->renderers[branch],target,&params);
         }
     }
     const sulfur_graphics_color white = {.9f,.95f,1,1};
@@ -436,21 +460,15 @@ int main(int argc, char **argv)
     if (status == SULFUR_STATUS_SUCCESS) status = window_end;
     sulfur_graphics_target_destroy(offscreen);
     for (unsigned i = 0U; i < 2U; ++i) {
-        for (unsigned j = 0U; j < 2U; ++j) {
-            if (demo.deformers[i][j] != NULL) {
-                const sulfur_status end = sulfur_graphics_mesh_deformer_destroy(demo.deformers[i][j]);
-                if (status == SULFUR_STATUS_SUCCESS) status = end;
-            }
+        if (demo.renderers[i] != NULL) {
+            const sulfur_status end = sulfur_graphics_scene_renderer_destroy(demo.renderers[i]);
+            if (status == SULFUR_STATUS_SUCCESS) status = end;
         }
         sulfur_scene_instance_destroy(demo.instances[i]);
     }
     sulfur_scene_destroy(demo.scene);
     for (uint32_t i = 0U; i < demo.mesh_count; ++i) {
         struct mesh_resource *resource = &demo.resources[i];
-        if (resource->graphics != NULL) {
-            const sulfur_status end = sulfur_graphics_mesh_destroy(resource->graphics);
-            if (status == SULFUR_STATUS_SUCCESS) status = end;
-        }
         sulfur_primitive_mesh_destroy(resource->primitive);
         free(resource->delta);
     }

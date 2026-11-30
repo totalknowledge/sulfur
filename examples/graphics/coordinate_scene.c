@@ -1,6 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 #include <sulfur/math.h>
-#include <sulfur/graphics_mesh.h>
+#include <sulfur/graphics_scene.h>
 #include <sulfur/input.h>
 #include <sulfur/scene.h>
 #include <sulfur/window.h>
@@ -20,7 +20,7 @@ static const char *const planet_names[] = {"Planet-centered", "Satellite (N-body
 struct demonstration {
     sulfur_scene *scene;
     sulfur_scene_instance *instance;
-    sulfur_graphics_mesh *meshes[OBJECTS];
+    sulfur_graphics_scene_renderer *renderer;
     sulfur_primitive_mesh *primitives[OBJECTS];
     sulfur_mesh_section sections[OBJECTS];
     sulfur_mesh_material materials[OBJECTS];
@@ -84,7 +84,7 @@ static sulfur_event_flow key(const void *payload, void *user)
     return SULFUR_EVENT_CONTINUE;
 }
 
-static sulfur_status upload(struct demonstration *demo, sulfur_graphics_context *graphics, unsigned object, uint32_t *mesh_id)
+static sulfur_status add_mesh(struct demonstration *demo, unsigned object, uint32_t *mesh_id)
 {
     sulfur_primitive_mesh *primitive = NULL;
     const sulfur_primitive_plane_desc patch = {.width = 2.4f, .height = 2.4f, .x_segments = 28U, .y_segments = 28U,
@@ -122,7 +122,6 @@ static sulfur_status upload(struct demonstration *demo, sulfur_graphics_context 
         section->material = 0U;
         scene_mesh.geometry.materials = &demo->materials[object];
         scene_mesh.geometry.material_count = 1U;
-        status = sulfur_graphics_mesh_create(graphics, &scene_mesh.geometry, &demo->meshes[object]);
     }
     demo->primitives[object] = primitive;
     if (status == SULFUR_STATUS_SUCCESS) {
@@ -171,7 +170,7 @@ static sulfur_status prepare(struct demonstration *demo, sulfur_graphics_context
         sulfur_scene_node shared = sulfur_scene_node_default();
         shared.name = "Survey marker";
         uint32_t definition, occurrences[OBJECTS];
-        if (status == SULFUR_STATUS_SUCCESS) status = upload(demo, graphics, 0U, &shared.mesh);
+        if (status == SULFUR_STATUS_SUCCESS) status = add_mesh(demo, 0U, &shared.mesh);
         if (status == SULFUR_STATUS_SUCCESS) status = sulfur_scene_add_definition(demo->scene, &shared, &definition);
         for (uint32_t i = 0U; i < OBJECTS && status == SULFUR_STATUS_SUCCESS; ++i) {
             status = sulfur_scene_instantiate(demo->scene, definition, UINT32_MAX, &occurrences[i]);
@@ -185,7 +184,8 @@ static sulfur_status prepare(struct demonstration *demo, sulfur_graphics_context
         if (status == SULFUR_STATUS_SUCCESS) {
             puts("One marker definition and mesh, four independent positions in three reference frames.");
         }
-        return status;
+        return status == SULFUR_STATUS_SUCCESS ?
+            sulfur_graphics_scene_renderer_create(graphics,demo->instance,&demo->renderer) : status;
     }
     for (unsigned i = 0U; i < OBJECTS && status == SULFUR_STATUS_SUCCESS; ++i) {
         const bool planetary = COORDINATE_EXAMPLE == PLANETARY;
@@ -210,14 +210,18 @@ static sulfur_status prepare(struct demonstration *demo, sulfur_graphics_context
             }
         }
         if (status == SULFUR_STATUS_SUCCESS) {
-            status = upload(demo, graphics, i, &node.mesh);
+            status = add_mesh(demo, i, &node.mesh);
         }
         uint32_t id;
         if (status == SULFUR_STATUS_SUCCESS) {
             status = sulfur_scene_add_node(demo->scene, &node, &id);
         }
     }
-    return status == SULFUR_STATUS_SUCCESS ? sulfur_scene_instance_create(sulfur_scene_get_asset(demo->scene), &demo->instance) : status;
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_scene_instance_create(sulfur_scene_get_asset(demo->scene),&demo->instance);
+    }
+    return status == SULFUR_STATUS_SUCCESS ?
+        sulfur_graphics_scene_renderer_create(graphics,demo->instance,&demo->renderer) : status;
 }
 
 static sulfur_status evaluate(struct demonstration *demo, double time)
@@ -277,11 +281,11 @@ static sulfur_status draw(struct demonstration *demo, sulfur_graphics_target *ta
     const sulfur_vec3d origin = COORDINATE_EXAMPLE == PLANETARY ? demo->planet.origin : (sulfur_vec3d){0};
     const sulfur_mat4f view = sulfur_transform_compose_f32(sulfur_transform_translation_f32((sulfur_vec3f){0, .55f, -15}),
         sulfur_transform_rotate_x_f32(COORDINATE_EXAMPLE == PLANETARY ? .32f : .1f));
-    for (uint32_t i = 0U; i < OBJECTS && status == SULFUR_STATUS_SUCCESS; ++i) {
-        sulfur_graphics_mesh_draw command = {.view = view, .projection = projection, .depth = {.test = true, .write = true},
-            .lights = lights, .light_count = 2U};
-        status = sulfur_graphics_draw_scene_mesh(target, demo->meshes[COORDINATE_EXAMPLE == MIXED ? 0U : i],
-            demo->instance, i, origin, &command);
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_graphics_scene_renderer_prepare(demo->renderer,SULFUR_DEFORMATION_AUTO);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        const sulfur_graphics_scene_draw command = {.camera={.view=view,.projection=projection,.origin=origin},
+            .depth={.test=true,.write=true},.additional_lights=lights,.additional_light_count=2U};
+        status = sulfur_graphics_scene_renderer_draw(demo->renderer,target,&command);
     }
     if (status == SULFUR_STATUS_SUCCESS) {
         status = sulfur_graphics_set_orthographic(target, 0, (float)width, 0, (float)height);
@@ -453,13 +457,9 @@ int main(int argc, char **argv)
     }
     sulfur_graphics_target_destroy(offscreen);
     sulfur_window_destroy(window);
-    for (unsigned i = 0U; i < OBJECTS; ++i) {
-        if (demo.meshes[i] != NULL) {
-            const sulfur_status released = sulfur_graphics_mesh_destroy(demo.meshes[i]);
-            if (status == SULFUR_STATUS_SUCCESS) {
-                status = released;
-            }
-        }
+    if (demo.renderer != NULL) {
+        const sulfur_status released = sulfur_graphics_scene_renderer_destroy(demo.renderer);
+        if (status == SULFUR_STATUS_SUCCESS) status = released;
     }
     sulfur_scene_instance_destroy(demo.instance);
     sulfur_scene_destroy(demo.scene);

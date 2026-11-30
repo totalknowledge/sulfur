@@ -366,7 +366,7 @@ sulfur_status sulfur_graphics_mesh_deformer_update(sulfur_graphics_mesh_deformer
 sulfur_graphics_geometry *sulfur_deformer_draw_geometry(const sulfur_graphics_mesh_deformer *deformer,
     const sulfur_graphics_mesh *mesh)
 {
-    return deformer != NULL && deformer->mesh == mesh && deformer->ready ?
+    return deformer != NULL && deformer->mesh->geometry == mesh->geometry && deformer->ready ?
         (sulfur_graphics_geometry *)&deformer->geometry : NULL;
 }
 
@@ -385,6 +385,11 @@ sulfur_status sulfur_graphics_mesh_deformer_get_tangents(const sulfur_graphics_m
     if (deformer == NULL || buffer == NULL || !deformer->ready) return SULFUR_STATUS_INVALID_ARGUMENT;
     *buffer = deformer->has_tangents ? deformer->buffers[6] : NULL;
     return deformer->has_tangents ? SULFUR_STATUS_SUCCESS : SULFUR_STATUS_UNSUPPORTED;
+}
+
+bool sulfur_graphics_mesh_deformer_busy(const sulfur_graphics_mesh_deformer *deformer)
+{
+    return deformer != NULL && deformer->geometry.frame_references != 0U;
 }
 
 sulfur_status sulfur_graphics_mesh_deformer_destroy(sulfur_graphics_mesh_deformer *deformer)

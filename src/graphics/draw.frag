@@ -113,7 +113,10 @@ vec2 material_uv(vec4 transform, bool flip_v)
 vec2 map_uv(uint base, uint extra, uint slot, uint flags)
 {
     if (extra != 0u) {
-        return material_uv(material[extra + 1u + 2u*slot], (flags & (32u<<slot)) != 0u);
+        vec4 m = material[extra + 1u + 3u*slot];
+        vec2 cross_uv = material[extra + 3u + 3u*slot].xy;
+        vec2 uv = surface_uv * m.xy + surface_uv.yx * cross_uv + m.zw;
+        return (flags & (32u<<slot)) != 0u ? vec2(uv.x, 1.0 - uv.y) : uv;
     }
     if (slot == 0u) return material_uv(material[base + 13u], (flags & 4u) != 0u);
     if (slot == 4u) return material_uv(material[base + 14u], (flags & 8u) != 0u);
@@ -129,7 +132,7 @@ vec2 map_uv(uint base, uint extra, uint slot, uint flags)
 vec4 map_sample(sampler2D image, uint slot, uint extra, uvec2 maps, vec2 uv)
 {
     if (extra != 0u && (maps.x & (1u<<slot)) != 0u) {
-        bvec2 nearest = greaterThan(material[extra + 2u + 2u*slot].zw, vec2(0.0));
+        bvec2 nearest = greaterThan(material[extra + 2u + 3u*slot].zw, vec2(0.0));
         if (any(nearest)) {
             vec2 size = vec2(textureSize(image,0));
             uv = mix(uv,(floor(uv*size)+0.5)/size,nearest);
@@ -143,7 +146,7 @@ vec3 map_color(sampler2D image, uint slot, uint base, uint extra, uvec4 flags)
     if ((flags.x & (1u<<slot)) == 0u) return vec3(1);
     vec3 rgb = map_sample(image,slot,extra,flags.xy,map_uv(base,extra,slot,flags.w)).rgb;
     if (extra != 0u) {
-        vec2 range = material[extra + 2u + 2u*slot].xy;
+        vec2 range = material[extra + 2u + 3u*slot].xy;
         return max(vec3(0), range.x + range.y*rgb);
     }
     return rgb;
@@ -157,7 +160,7 @@ float material_scalar(vec4 value, uint channel)
 float map_scalar(float scalar, uint slot, uint extra)
 {
     if (extra == 0u) return scalar;
-    vec2 range = material[extra + 2u + 2u*slot].xy;
+    vec2 range = material[extra + 2u + 3u*slot].xy;
     return range.x + range.y*scalar;
 }
 
@@ -319,7 +322,7 @@ vec3 material_bump(vec3 normal, uint slot, uint extra, uvec4 flags, vec2 uv)
     float up = material_scalar(map_sample(bump_map,slot,extra,flags.xy,uv-v),channel);
     float down = material_scalar(map_sample(bump_map,slot,extra,flags.xy,uv+v),channel);
     vec2 gradient = vec2(right-left,down-up)*(0.5/cell);
-    float gain = material[extra + 2u + 2u*slot].y * material[extra].x;
+    float gain = material[extra + 2u + 3u*slot].y * material[extra].x;
     vec3 result = material_unit(normal - (gain/det)*(cross_x*dot(gradient,du)+cross_y*dot(gradient,dv)));
     return dot(result,result) > 0.0 ? result : normal;
 }
@@ -635,12 +638,13 @@ void main()
     for (uint i = 0u; i < light_count; ++i) {
         uint light_base = base + header_size + 6u * i;
         vec4 light = material[light_base];
-        if (light.w == 0.0) {
-            continue;
-        }
         vec4 source = material[light_base + 1u];
         vec4 profile = material[light_base + 5u];
-        vec3 light_color = profile.z == 0.0 ? sulfur_srgb_to_linear(light.rgb) : light.rgb;
+        bool independent_ambient = profile.z >= 2.0;
+        if (light.w == 0.0 && (!independent_ambient || profile.w == 0.0)) {
+            continue;
+        }
+        vec3 light_color = (uint(profile.z) & 1u) == 0u ? sulfur_srgb_to_linear(light.rgb) : light.rgb;
         uint kind = uint(source.w);
         if (kind == 0u) {
 #ifdef SULFUR_IBL
@@ -664,7 +668,7 @@ void main()
         }
         vec3 direction = source.xyz;
         float distance_clamped = 1.0;
-        float strength = light.w;
+        float attenuation_factor = 1.0;
         bool inverse_square = false;
         if (kind == 2u || kind == 3u) {
             vec4 limits = material[light_base + 2u];
@@ -688,12 +692,12 @@ void main()
                 if (limits.z > limits.w) {
                     if (profile.y == 1.0) {
                         float outer = acos(limits.w);
-                        strength *= clamp((outer - acos(angle_cos)) / (outer - acos(limits.z)), 0.0, 1.0);
+                        attenuation_factor *= clamp((outer - acos(angle_cos)) / (outer - acos(limits.z)), 0.0, 1.0);
                     } else if (profile.y == 2.0) {
                         float ramp = clamp((angle_cos - limits.w) / (limits.z - limits.w), 0.0, 1.0);
-                        strength *= ramp * ramp;
+                        attenuation_factor *= ramp * ramp;
                     } else {
-                        strength *= smoothstep(limits.w, limits.z, angle_cos);
+                        attenuation_factor *= smoothstep(limits.w, limits.z, angle_cos);
                     }
                 }
             }
@@ -701,33 +705,38 @@ void main()
             vec4 attenuation = material[light_base + 4u];
             inverse_square = attenuation.w == 0.0 || attenuation.w == 5.0;
             if (attenuation.w == 2.0) {
-                strength /= distance_clamped;
+                attenuation_factor /= distance_clamped;
             } else if (attenuation.w == 3.0) {
-                strength = ((strength / distance_clamped) / distance_clamped) / distance_clamped;
+                attenuation_factor = ((attenuation_factor / distance_clamped) / distance_clamped) / distance_clamped;
             } else if (attenuation.w == 4.0) {
                 float d = max(distance_to_light, limits.y) * profile.x;
                 float denominator = attenuation.x;
                 if (attenuation.y > 0.0) denominator += attenuation.y * d;
                 if (attenuation.z > 0.0) denominator += (attenuation.z * d) * d;
-                strength /= max(1.0, denominator);
+                attenuation_factor /= max(1.0, denominator);
             } else if (attenuation.w == 5.0 && limits.x > 0.0) {
                 float ratio = distance_to_light / limits.x;
                 float squared = ratio * ratio;
-                strength *= max(0.0, 1.0 - squared * squared);
+                attenuation_factor *= max(0.0, 1.0 - squared * squared);
             }
         }
+        float strength = light.w * attenuation_factor;
+        float incidence = dot(normal, direction);
+        uint shadow_settings = uint(material[light_base + 3u].w);
+        float visibility = 1.0;
+        if (shadow_settings != 0u && (incidence > 0.0 || (independent_ambient && profile.w > 0.0))) {
+            visibility = shadow_visibility(base, shadow_settings, kind, world_position, shadow_normal, direction, source.xyz);
+        }
+#ifdef SULFUR_LIGHTING
+        if (profile.w > 0.0 && !independent_ambient) {
+#else
         if (profile.w > 0.0) {
-            float ambient_strength = inverse_square ? (strength / distance_clamped) / distance_clamped : strength;
+#endif
+            float ambient_strength = independent_ambient ? attenuation_factor * visibility : strength;
+            if (inverse_square) ambient_strength = (ambient_strength / distance_clamped) / distance_clamped;
             color += ambient_color * light_color * (profile.w * ambient_strength);
         }
-        float incidence = dot(normal, direction);
-        if (incidence > 0.0) {
-            uint shadow_settings = uint(material[light_base + 3u].w);
-            float visibility = shadow_settings == 0u ? 1.0 : shadow_visibility(base, shadow_settings,
-                kind, world_position, shadow_normal, direction, source.xyz);
-            if (visibility <= 0.0) {
-                continue;
-            }
+        if (incidence > 0.0 && strength > 0.0 && visibility > 0.0) {
 #ifdef SULFUR_LIGHTING
             vec3 response = light_color * material_brdf(normal, towards_view, direction, base_color, f0,
                 metallic, roughness, min(incidence, 1.0));

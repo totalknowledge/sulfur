@@ -81,6 +81,8 @@ sulfur_status sulfur_graphics_scene_lights_update(const sulfur_scene_instance *i
     sulfur_vec3d origin, sulfur_graphics_scene_light_cache *cache);
 sulfur_status sulfur_graphics_scene_environment_create(sulfur_graphics_context *context,
     const sulfur_scene_instance *instance, sulfur_graphics_environment **environment);
+sulfur_status sulfur_graphics_scene_environment_replace(const sulfur_scene_instance *instance,
+    sulfur_graphics_environment *environment);
 sulfur_status sulfur_graphics_scene_environment_lighting(const sulfur_scene_instance *instance,
     sulfur_graphics_environment *environment, sulfur_graphics_lighting *lighting);
 /* Returns an owned variant, or NULL if the original section bindings match. */

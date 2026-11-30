@@ -1,6 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 #include <sulfur/format/fbx.h>
-#include <sulfur/graphics_mesh.h>
+#include <sulfur/graphics_scene.h>
 #include <sulfur/input.h>
 #include <sulfur/window.h>
 
@@ -20,19 +20,15 @@ typedef struct viewer {
     const sulfur_scene_asset *scene;
     const sulfur_scene_asset *motion;
     sulfur_scene_instance *pose;
-    sulfur_graphics_mesh **meshes;
-    sulfur_graphics_mesh **variants;
-    sulfur_graphics_mesh_deformer **deformers;
+    sulfur_graphics_scene_renderer *renderer;
     uint32_t *binding;
     sulfur_animation_playback playback;
     sulfur_deformation_policy policy;
     uint64_t window_id;
     uint32_t clip, selected;
     float yaw, pitch, zoom, extent, morph;
-    sulfur_vec3f center;
+    sulfur_vec3d center;
     bool rest, bones, camera, use_morph, reset_clip, animated;
-    sulfur_graphics_scene_light_cache light_cache;
-    sulfur_graphics_light illumination[64];
 } viewer;
 
 static sulfur_event_flow on_key(const void *payload, void *context)
@@ -73,49 +69,22 @@ static sulfur_event_flow on_key(const void *payload, void *context)
     return SULFUR_EVENT_CONTINUE;
 }
 
-static sulfur_status upload(viewer *view, sulfur_graphics_context *graphics)
+static sulfur_status prepare(viewer *view, sulfur_graphics_context *graphics)
 {
-    const sulfur_scene_asset *scene = view->scene;
-    sulfur_status status = sulfur_scene_instance_create(scene, &view->pose);
-    if (status != SULFUR_STATUS_SUCCESS) return status;
-    view->meshes = calloc(scene->mesh_count == 0U ? 1U : scene->mesh_count, sizeof(*view->meshes));
-    view->variants = calloc(scene->node_count, sizeof(*view->variants));
-    view->deformers = calloc(scene->node_count, sizeof(*view->deformers));
-    if (view->meshes == NULL || view->variants == NULL || view->deformers == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
-    sulfur_graphics_mesh *image_owner = NULL;
-    for (uint32_t i = 0U; i < scene->mesh_count && status == SULFUR_STATUS_SUCCESS; ++i) {
-        const sulfur_mesh_asset *asset = &scene->meshes[i].geometry;
-        if (asset->vertex_count == 0U) continue;
-        status = image_owner != NULL ? sulfur_graphics_mesh_create_with_shared_images(image_owner, asset, &view->meshes[i]) :
-            sulfur_graphics_mesh_create(graphics, asset, &view->meshes[i]);
-        if (status == SULFUR_STATUS_SUCCESS && image_owner == NULL) image_owner = view->meshes[i];
+    sulfur_status status = sulfur_scene_instance_create(view->scene,&view->pose);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_graphics_scene_renderer_create(graphics,view->pose,&view->renderer);
     }
-    sulfur_vec3f min = {INFINITY,INFINITY,INFINITY}, max = {-INFINITY,-INFINITY,-INFINITY};
-    for (uint32_t i = 0U; i < scene->node_count && status == SULFUR_STATUS_SUCCESS; ++i) {
-        const sulfur_scene_node *node = &scene->nodes[i];
-        if (node->mesh >= scene->mesh_count || view->meshes[node->mesh] == NULL) continue;
-        const sulfur_scene_mesh *mesh = &scene->meshes[node->mesh];
-        sulfur_graphics_mesh *graphics_mesh = view->meshes[node->mesh];
-        if (node->materials != NULL && mesh->material_slots != NULL) {
-            status = sulfur_graphics_mesh_create_occurrence_variant(graphics_mesh, view->pose, i, &view->variants[i]);
-            if (status == SULFUR_STATUS_SUCCESS && view->variants[i] != NULL) {
-                graphics_mesh = view->variants[i];
-            }
-        }
-        if (status == SULFUR_STATUS_SUCCESS && (mesh->skin != NULL || mesh->morph_count != 0U)) {
-            status = sulfur_graphics_mesh_deformer_create(graphics_mesh, mesh, 0U, &view->deformers[i]);
-        }
-        sulfur_aabbd bounds;
-        if (sulfur_scene_instance_get_bounds(view->pose, i, &bounds) == SULFUR_STATUS_SUCCESS) {
-            min = (sulfur_vec3f){fminf(min.x,(float)bounds.min.x), fminf(min.y,(float)bounds.min.y),
-                fminf(min.z,(float)bounds.min.z)};
-            max = (sulfur_vec3f){fmaxf(max.x,(float)bounds.max.x), fmaxf(max.y,(float)bounds.max.y),
-                fmaxf(max.z,(float)bounds.max.z)};
-        }
+    if (status == SULFUR_STATUS_SUCCESS && view->motion != NULL) {
+        view->binding = calloc(view->motion->node_count,sizeof(*view->binding));
+        if (view->binding == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
     }
-    if (isfinite(min.x) && isfinite(max.x)) {
-        view->center = sulfur_vec3f_scale(sulfur_vec3f_add(min,max),.5f);
-        view->extent = fmaxf(.01f, .5f * sulfur_vec3f_length(sulfur_vec3f_sub(max,min)));
+    sulfur_aabbd bounds;
+    bool found;
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_scene_instance_visible_bounds(view->pose,&bounds,&found);
+    if (status == SULFUR_STATUS_SUCCESS && found) {
+        view->center = sulfur_vec3d_scale(sulfur_vec3d_add(bounds.min,bounds.max),.5);
+        view->extent = (float)fmax(.01,.5*sulfur_vec3d_length(sulfur_vec3d_sub(bounds.max,bounds.min)));
     }
     return status;
 }
@@ -152,42 +121,44 @@ static const sulfur_animation_clip *sample_pose(viewer *view, double delta, sulf
     return clip;
 }
 
-static sulfur_status camera_matrices(const viewer *view, float aspect, sulfur_mat4f *camera, sulfur_mat4f *projection)
+static sulfur_status camera_matrices(const viewer *view, float aspect, sulfur_graphics_scene_camera *camera)
 {
     if (view->camera) {
         for (uint32_t i = 0U; i < view->scene->node_count; ++i) {
-            const uint32_t index = view->scene->nodes[i].camera;
-            if (index >= view->scene->camera_count) continue;
-            const sulfur_scene_camera *c = &view->scene->cameras[index];
-            sulfur_mat4f world;
-            sulfur_scene_instance_get_node(view->pose, i, NULL, &world, NULL);
-            sulfur_status status = sulfur_mat4f_inverse(world, camera);
-            if (status != SULFUR_STATUS_SUCCESS) return status;
-            const float w = c->orthographic_size.x * .5f, h = c->orthographic_size.y * .5f;
-            return c->orthographic ? sulfur_transform_orthographic_f32(-w,w,-h,h,c->near_plane,c->far_plane,projection) :
-                sulfur_transform_perspective_f32(c->vertical_fov, aspect, c->near_plane, c->far_plane, projection);
+            uint32_t index;
+            if (sulfur_scene_instance_get_associations(view->pose,i,NULL,&index,NULL) == SULFUR_STATUS_SUCCESS &&
+                index != UINT32_MAX) {
+                return sulfur_graphics_scene_camera_prepare(view->pose,i,aspect,camera);
+            }
         }
     }
     const sulfur_mat4f rotation = sulfur_mat4f_mul(sulfur_transform_rotate_x_f32(view->pitch),
         sulfur_transform_rotate_y_f32(view->yaw));
-    *camera = sulfur_mat4f_mul(sulfur_transform_translation_f32((sulfur_vec3f){0,0,-3.3f * view->extent * view->zoom}),
-        sulfur_mat4f_mul(rotation, sulfur_transform_translation_f32(sulfur_vec3f_scale(view->center,-1.f))));
-    return sulfur_transform_perspective_f32(.72f, aspect, .02f * view->extent, 100.f * view->extent, projection);
+    camera->view = sulfur_mat4f_mul(
+        sulfur_transform_translation_f32((sulfur_vec3f){0,0,-3.3f*view->extent*view->zoom}),rotation);
+    camera->origin = view->center;
+    camera->near_plane = .02f*view->extent;
+    camera->far_plane = 100.f*view->extent;
+    return sulfur_transform_perspective_f32(.72f,aspect,camera->near_plane,camera->far_plane,&camera->projection);
 }
 
 static sulfur_status draw_bones(sulfur_graphics_target *target, const viewer *view,
-    sulfur_mat4f projection, float width, float height)
+    const sulfur_graphics_scene_camera *camera, float width, float height)
 {
     sulfur_status status = SULFUR_STATUS_SUCCESS;
     const sulfur_graphics_color accent = {.25f,.95f,.76f,1.f};
+    const sulfur_mat4f projection = sulfur_mat4f_mul(camera->projection,camera->view);
     for (uint32_t i = 0U; i < view->scene->node_count && status == SULFUR_STATUS_SUCCESS; ++i) {
         const sulfur_scene_node *node = &view->scene->nodes[i];
         if (!node->joint || node->parent == UINT32_MAX) continue;
-        sulfur_mat4f m, p;
-        sulfur_scene_instance_get_node(view->pose, i, NULL, &m, NULL);
-        sulfur_scene_instance_get_node(view->pose, node->parent, NULL, &p, NULL);
-        const sulfur_vec4f a = sulfur_mat4f_mul_vec(projection, (sulfur_vec4f){m.m[3],m.m[7],m.m[11],1.f});
-        const sulfur_vec4f b = sulfur_mat4f_mul_vec(projection, (sulfur_vec4f){p.m[3],p.m[7],p.m[11],1.f});
+        sulfur_mat4d m, p;
+        status = sulfur_scene_instance_get_world_f64(view->pose,i,&m,NULL);
+        if (status == SULFUR_STATUS_SUCCESS) status = sulfur_scene_instance_get_world_f64(view->pose,node->parent,&p,NULL);
+        if (status != SULFUR_STATUS_SUCCESS) return status;
+        const sulfur_vec4f a = sulfur_mat4f_mul_vec(projection,(sulfur_vec4f){(float)(m.m[3]-camera->origin.x),
+            (float)(m.m[7]-camera->origin.y),(float)(m.m[11]-camera->origin.z),1.f});
+        const sulfur_vec4f b = sulfur_mat4f_mul_vec(projection,(sulfur_vec4f){(float)(p.m[3]-camera->origin.x),
+            (float)(p.m[7]-camera->origin.y),(float)(p.m[11]-camera->origin.z),1.f});
         if (a.w <= .001f || b.w <= .001f) continue;
         const float x = (a.x / a.w + 1.f) * width * .5f, y = (a.y / a.w + 1.f) * height * .5f;
         status = sulfur_graphics_stroke_line(target, x,y, (b.x / b.w + 1.f) * width * .5f,
@@ -202,48 +173,28 @@ static sulfur_status draw(sulfur_graphics_target *target, viewer *view, float wi
     sulfur_status status = SULFUR_STATUS_SUCCESS;
     const sulfur_animation_clip *clip = sample_pose(view, elapsed, &status);
     if (status != SULFUR_STATUS_SUCCESS) return status;
-    sulfur_graphics_light *illumination = view->illumination;
-    illumination[0] = (sulfur_graphics_light){.type = SULFUR_LIGHT_AMBIENT, .enabled = true,
-        .color = {1,1,1}, .intensity = 1.f};
-    view->light_cache.lights = illumination + 1U;
-    view->light_cache.capacity = 63U;
-    status = sulfur_graphics_scene_lights_update(view->pose, UINT32_MAX, (sulfur_vec3d){0}, &view->light_cache);
-    size_t count = view->light_cache.count;
-    if (status != SULFUR_STATUS_SUCCESS && !(status == SULFUR_STATUS_INVALID_RANGE && count > 63U)) return status;
-    if (count > 63U) count = 63U;
-    if (count == 0U) {
-        illumination[++count] = (sulfur_graphics_light){.type = SULFUR_LIGHT_DIRECTIONAL, .enabled = true,
-            .color = {.92f,.95f,1.f}, .direction = {-.4f,-.6f,-1.f}, .intensity = .85f};
-    }
-    sulfur_graphics_mesh_draw params = {.lights = illumination, .light_count = count + 1U,
-        .depth = {.test = true, .write = true, .cull = SULFUR_GRAPHICS_CULL_BACK}};
-    status = camera_matrices(view, width / height, &params.view, &params.projection);
-    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_graphics_clear(target, (sulfur_graphics_color){.035f,.048f,.077f,1.f});
-    const uint32_t selected = view->selected % (view->scene->mesh_count + 1U);
-    for (uint32_t i = 0U; i < view->scene->node_count && status == SULFUR_STATUS_SUCCESS; ++i) {
-        const sulfur_scene_node *node = &view->scene->nodes[i];
-        if (node->mesh >= view->scene->mesh_count || (selected != 0U && node->mesh + 1U != selected)) continue;
-        sulfur_graphics_mesh *mesh = view->variants[i] != NULL ? view->variants[i] : view->meshes[node->mesh];
-        if (mesh == NULL) continue;
-        params.deformer = view->deformers[i];
-        if (view->use_morph) {
-            const sulfur_scene_mesh *source = &view->scene->meshes[node->mesh];
-            if (source->morph_count != 0U) {
+    if (view->use_morph) {
+        for (uint32_t i = 0U; i < view->scene->node_count && status == SULFUR_STATUS_SUCCESS; ++i) {
+            const sulfur_scene_mesh *source = sulfur_scene_node_mesh(view->pose,i);
+            if (source != NULL && source->morph_count != 0U) {
                 const sulfur_scene_morph *morph = &source->morphs[0];
-                status = sulfur_scene_instance_set_morph(view->pose, i, 0U,
-                    morph->min_weight + (morph->max_weight - morph->min_weight) * view->morph);
+                status = sulfur_scene_instance_set_morph(view->pose,i,0U,
+                    morph->min_weight+(morph->max_weight-morph->min_weight)*view->morph);
             }
         }
-        if (status == SULFUR_STATUS_SUCCESS && params.deformer != NULL) {
-            status = sulfur_graphics_mesh_deformer_update(view->deformers[i], view->pose, i, view->policy, NULL);
-        }
-        if (status == SULFUR_STATUS_SUCCESS) {
-            status = sulfur_graphics_draw_scene_mesh(target, mesh, view->pose, i, (sulfur_vec3d){0}, &params);
-        }
     }
-    if (status == SULFUR_STATUS_SUCCESS && view->bones) {
-        status = draw_bones(target, view, sulfur_mat4f_mul(params.projection, params.view), width, height);
-    }
+    const sulfur_graphics_light fill = {.type=SULFUR_LIGHT_AMBIENT,.enabled=true,.color={1,1,1},.intensity=1.f};
+    const sulfur_graphics_light fallback = {.type=SULFUR_LIGHT_DIRECTIONAL,.enabled=true,.color={.92f,.95f,1.f},
+        .direction={-.4f,-.6f,-1.f},.intensity=.85f};
+    sulfur_graphics_scene_draw params = {.additional_lights=&fill,.additional_light_count=1U,
+        .fallback_lights=&fallback,.fallback_light_count=1U,.shadow_atlas_size=2048U,
+        .mesh_filter=view->selected%(view->scene->mesh_count+1U),
+        .depth={.test=true,.write=true,.cull=SULFUR_GRAPHICS_CULL_BACK}};
+    if (status == SULFUR_STATUS_SUCCESS) status = camera_matrices(view,width/height,&params.camera);
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_graphics_scene_renderer_prepare(view->renderer,view->policy);
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_graphics_clear(target,(sulfur_graphics_color){.035f,.048f,.077f,1.f});
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_graphics_scene_renderer_draw(view->renderer,target,&params);
+    if (status == SULFUR_STATUS_SUCCESS && view->bones) status = draw_bones(target,view,&params.camera,width,height);
     const sulfur_graphics_color label = {.84f,.90f,.97f,1.f};
     if (status == SULFUR_STATUS_SUCCESS) {
         char text[224];
@@ -262,25 +213,10 @@ static sulfur_status draw(sulfur_graphics_target *target, viewer *view, float wi
 
 static sulfur_status release(viewer *view, sulfur_status status)
 {
-    for (uint32_t i = 0U; i < view->scene->node_count; ++i) {
-        if (view->deformers != NULL && view->deformers[i] != NULL) {
-            const sulfur_status done = sulfur_graphics_mesh_deformer_destroy(view->deformers[i]);
-            if (status == SULFUR_STATUS_SUCCESS) status = done;
-        }
-        if (view->variants != NULL && view->variants[i] != NULL) {
-            const sulfur_status done = sulfur_graphics_mesh_destroy(view->variants[i]);
-            if (status == SULFUR_STATUS_SUCCESS) status = done;
-        }
+    if (view->renderer != NULL) {
+        const sulfur_status released = sulfur_graphics_scene_renderer_destroy(view->renderer);
+        if (status == SULFUR_STATUS_SUCCESS) status = released;
     }
-    for (uint32_t i = view->scene->mesh_count; view->meshes != NULL && i != 0U; --i) {
-        if (view->meshes[i - 1U] != NULL) {
-            const sulfur_status done = sulfur_graphics_mesh_destroy(view->meshes[i - 1U]);
-            if (status == SULFUR_STATUS_SUCCESS) status = done;
-        }
-    }
-    free(view->deformers);
-    free(view->variants);
-    free(view->meshes);
     free(view->binding);
     sulfur_scene_instance_destroy(view->pose);
     return status;
@@ -382,7 +318,7 @@ int main(int argc, char **argv)
         if (status == SULFUR_STATUS_SUCCESS) status = sulfur_event_on(events,&sulfur_input_event_type,0,on_key,&view,&subscription);
         if (status == SULFUR_STATUS_SUCCESS) status = sulfur_window_attach_input(windows,input);
     }
-    if (status == SULFUR_STATUS_SUCCESS) status = upload(&view,graphics);
+    if (status == SULFUR_STATUS_SUCCESS) status = prepare(&view,graphics);
     const struct timespec delay = {.tv_nsec = 16666667L};
     size_t frames = 0U;
     while (status == SULFUR_STATUS_SUCCESS && (limit == 0U || frames < limit)) {

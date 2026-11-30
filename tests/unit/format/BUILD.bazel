@@ -60,3 +60,23 @@ cc_test(
         "//conditions:default": [],
     }),
 )
+
+cc_test(
+    name = "x3d_test",
+    srcs = ["x3d_test.c"],
+    data = ["//examples/graphics:x3d_fixtures"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    deps = ["//:sulfur_format_x3d_static_scene", "//:sulfur_math_native", "@cmocka//:cmocka"],
+    linkstatic = True,
+    linkopts = select({
+        "@platforms//os:linux": ["-Wl,--wrap=malloc", "-Wl,--wrap=calloc", "-Wl,--wrap=realloc"],
+        "//conditions:default": [],
+    }),
+)
+
+cc_test(
+    name = "x3d_static_scene_test",
+    srcs = ["x3d_static_scene_test.c"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    deps = ["//:sulfur_format_x3d_static_scene", "@cmocka//:cmocka"],
+)

@@ -135,21 +135,33 @@ static sulfur_mesh_map fbx_map(fbx_import *import, ufbx_material_map source, con
         return map;
     }
     const ufbx_matrix m = texture->uv_to_texture;
-    if (texture->wrap_u != texture->wrap_v || (texture->has_uv_transform && (fabs(m.m01) > 1e-7 || fabs(m.m10) > 1e-7))) {
-        fbx_warn(import, SULFUR_FBX_DIAGNOSTIC_UNSUPPORTED, "texture requires UV rotation or independent axis wrapping");
+    if (texture->wrap_u != texture->wrap_v) {
+        fbx_warn(import, SULFUR_FBX_DIAGNOSTIC_UNSUPPORTED, "texture requires independent axis wrapping");
         return map;
+    }
+    if (texture->has_uv_transform) {
+        map.offset = (sulfur_vec2f){(float)m.m03, (float)m.m13};
+        if (fabs(m.m01) <= 1e-7 && fabs(m.m10) <= 1e-7) {
+            map.scale = (sulfur_vec2f){(float)m.m00, (float)m.m11};
+        } else {
+            const double sx = hypot(m.m00,m.m10), sy = hypot(m.m01,m.m11);
+            const double dot = m.m00*m.m01 + m.m10*m.m11;
+            if (fabs(dot) > 1e-6*sx*sy) {
+                fbx_warn(import, SULFUR_FBX_DIAGNOSTIC_UNSUPPORTED, "texture UV shear is unsupported");
+                return map;
+            }
+            const double determinant = m.m00*m.m11 - m.m01*m.m10;
+            map.scale = (sulfur_vec2f){(float)sx, (float)(determinant < 0. ? -sy : sy)};
+            map.rotation = (float)(sx > 0. ? atan2(m.m10,m.m00) : atan2(-m.m01,m.m11));
+        }
+    }
+    if (!sulfur_texture_transform_valid(map.uv_transform)) {
+        fbx_fail(import, SULFUR_STATUS_INVALID_ARGUMENT, SULFUR_FBX_DIAGNOSTIC_GEOMETRY, "nonfinite texture transformation");
     }
     map.image = image;
     map.path = import->asset->images[image].path;
     map.clamp = texture->wrap_u == UFBX_WRAP_CLAMP;
     map.flip_v = true;
-    if (texture->has_uv_transform) {
-        map.scale = (sulfur_vec2f){(float)m.m00, (float)m.m11};
-        map.offset = (sulfur_vec2f){(float)m.m03, (float)m.m13};
-    }
-    if (!isfinite(map.scale.x) || !isfinite(map.scale.y) || !isfinite(map.offset.x) || !isfinite(map.offset.y)) {
-        fbx_fail(import, SULFUR_STATUS_INVALID_ARGUMENT, SULFUR_FBX_DIAGNOSTIC_GEOMETRY, "nonfinite texture transformation");
-    }
     return map;
 }
 

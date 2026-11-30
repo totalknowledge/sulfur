@@ -44,9 +44,9 @@ vec2 sphere_uv(vec3 n)
     return vec2(0.5)+0.5*vec2(p.x,-p.y);
 }
 
-vec2 source_uv(vec2 uv, vec4 transform, vec4 sampling, vec2 size)
+vec2 source_uv(vec2 uv, vec4 transform, vec2 off_diagonal, vec4 sampling, vec2 size)
 {
-    uv = uv*transform.xy + transform.zw;
+    uv = uv*transform.xy + uv.yx*off_diagonal + transform.zw;
     uint flags = uint(sampling.w);
     if ((flags & 4u) != 0u) uv.y = 1.0-uv.y;
     if ((flags & 3u) != 0u) {
@@ -81,12 +81,14 @@ vec4 load_options(uint index)
 vec3 source_sample(vec2 uv, uint face)
 {
     vec4 transform = pc.uv_transform, sampling = pc.sampling;
+    vec2 off_diagonal = pc.color.xy;
     if (pc.work.y != 0u) {
-        transform = load_options(8u*face);
-        sampling = load_options(8u*face+4u);
+        transform = load_options(12u*face);
+        sampling = load_options(12u*face+4u);
+        off_diagonal = load_options(12u*face+8u).xy;
     }
     vec2 size = vec2(pc.data.zw);
-    uv = source_uv(uv,transform,sampling,size);
+    uv = source_uv(uv,transform,off_diagonal,sampling,size);
     bool repeat_map = sampling.z != 0.0;
     if (repeat_map) uv = fract(uv);
     else uv = clamp(uv,vec2(0),vec2(1));
@@ -148,7 +150,7 @@ void main()
     }
 #elif MODE == 1
     vec2 source_coordinates = pc.data.x == 4u ? sphere_uv(n) : panorama_uv(n);
-    if (pc.data.x == 4u) source_coordinates = source_uv(source_coordinates,pc.uv_transform,pc.sampling,vec2(textureSize(source_texture,0)));
+    if (pc.data.x == 4u) source_coordinates = source_uv(source_coordinates,pc.uv_transform,pc.color.xy,pc.sampling,vec2(textureSize(source_texture,0)));
     vec4 sampled = textureLod(source_texture, source_coordinates, 0.0);
     result = pc.data.y == 0u ? sampled.rgb : sampled.a > 0.0 ? sampled.rgb / sampled.a : vec3(0);
     result = pc.sampling.x + pc.sampling.y*result;

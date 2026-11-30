@@ -35,6 +35,16 @@ typedef enum sulfur_coverage {
 
 typedef struct sulfur_image sulfur_image;
 
+typedef struct sulfur_texture_transform {
+    sulfur_vec2f scale;
+    sulfur_vec2f offset;
+    sulfur_vec2f center;
+    float rotation;
+} sulfur_texture_transform;
+
+bool sulfur_texture_transform_valid(sulfur_texture_transform transform);
+sulfur_mat3f sulfur_texture_transform_matrix(sulfur_texture_transform transform);
+
 typedef enum sulfur_environment_source_type {
     SULFUR_ENVIRONMENT_UNIFORM,
     SULFUR_ENVIRONMENT_PROCEDURAL,
@@ -136,6 +146,11 @@ typedef enum sulfur_light_intensity_unit {
     SULFUR_LIGHT_INTENSITY_LUMEN,
 } sulfur_light_intensity_unit;
 
+typedef enum sulfur_light_ambient_mode {
+    SULFUR_LIGHT_AMBIENT_RELATIVE,
+    SULFUR_LIGHT_AMBIENT_INDEPENDENT,
+} sulfur_light_ambient_mode;
+
 typedef struct sulfur_light_profile {
     sulfur_light_attenuation attenuation;
     sulfur_spot_falloff falloff;
@@ -144,6 +159,7 @@ typedef struct sulfur_light_profile {
     sulfur_vec3f coefficients;
     float ambient;
     float distance_scale;
+    sulfur_light_ambient_mode ambient_mode;
 } sulfur_light_profile;
 
 typedef enum sulfur_shadow_filter {

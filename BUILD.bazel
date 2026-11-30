@@ -237,7 +237,7 @@ cc_library(
     hdrs = ["include/sulfur/format/fbx.h", "include/sulfur/format/scene.h"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     includes = ["include"],
-    deps = [":sulfur_animation", ":sulfur_format_image", ":sulfur_format_mesh", ":sulfur_scene"],
+    deps = [":sulfur_format_asset", ":sulfur_animation", ":sulfur_format_image", ":sulfur_format_mesh", ":sulfur_scene"],
     implementation_deps = ["@ufbx//:ufbx"],
     visibility = ["//visibility:public"],
 )
@@ -249,6 +249,35 @@ cc_library(
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     includes = ["include"],
     deps = [":sulfur_format_fbx", ":sulfur_format_obj", ":sulfur_math_native"],
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "sulfur_format_asset",
+    hdrs = ["include/sulfur/format/asset.h"],
+    includes = ["include"],
+    deps = [":sulfur_status"],
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "sulfur_format_x3d",
+    srcs = ["src/format/x3d/document.c", "src/format/x3d/fields.c", "src/format/x3d/fields_internal.h",
+            "src/format/asset_io_internal.h"],
+    hdrs = ["include/sulfur/format/x3d.h"],
+    includes = ["include"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    deps = [":sulfur_format_asset", ":sulfur_format_image", "@expat//:expat"],
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "sulfur_format_x3d_static_scene",
+    srcs = ["src/format/x3d/x3d.c", "src/format/asset_io_internal.h"],
+    hdrs = ["include/sulfur/format/x3d_static_scene.h"],
+    includes = ["include"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    deps = [":sulfur_format_image", ":sulfur_format_mesh", ":sulfur_format_x3d", ":sulfur_scene", "@expat//:expat"],
     visibility = ["//visibility:public"],
 )
 
@@ -955,6 +984,16 @@ cc_library(
 )
 
 cc_library(
+    name = "sulfur_graphics_scene",
+    srcs = ["src/graphics/scene.c"],
+    hdrs = ["include/sulfur/graphics_scene.h"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    includes = ["include", "src"],
+    deps = [":sulfur_graphics_mesh"],
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
     name = "sulfur_graphics_obj",
     deps = [":sulfur_format_obj", ":sulfur_graphics_mesh"],
     visibility = ["//visibility:public"],
@@ -1011,4 +1050,16 @@ filegroup(
     srcs = ["BUILD.bazel", "include/sulfur/math.h"] +
            glob(["include/sulfur/math/*.h", "src/math/**/*.c", "src/math/**/*.h"]),
     visibility = ["//tests/integration/math:__pkg__"],
+)
+
+cc_library(
+    name = "sulfur_network",
+    srcs = ["src/network/http.c"],
+    hdrs = ["include/sulfur/network.h"],
+    includes = ["include"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    deps = [":sulfur_status", "@libcurl_headers//:libcurl"],
+    linkopts = ["-lpthread"],
+    target_compatible_with = ["@platforms//os:linux"],
+    visibility = ["//visibility:public"],
 )
