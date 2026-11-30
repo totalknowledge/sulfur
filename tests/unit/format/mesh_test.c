@@ -1,0 +1,393 @@
+#include <sulfur/format/mesh.h>
+
+#include <math.h>
+#include <setjmp.h>
+#include <stdarg.h>
+#include <cmocka.h>
+#include <stdlib.h>
+#include <string.h>
+
+static const sulfur_vec3f positions[] = {{0, 0, 0}, {1, 0, 0}, {0, 1, 0}, {0, 0, 1}, {-0.f, 0, 0}};
+static const uint32_t triangles[] = {0, 1, 2, 4, 3, 1};
+
+static sulfur_mesh_attribute stream(const void *data, size_t size, uint32_t count, sulfur_mesh_attribute_rate rate)
+{
+    return (sulfur_mesh_attribute){.data = data, .byte_count = size, .count = count, .rate = rate};
+}
+
+static sulfur_mesh_batch faces(void)
+{
+    return (sulfur_mesh_batch){.positions = stream(positions, sizeof(positions), 5, SULFUR_MESH_ATTRIBUTE_VERTEX),
+                               .vertices = triangles,
+                               .corner_count = 6,
+                               .material = UINT32_MAX};
+}
+
+static void test_attribute_consolidation(void **state)
+{
+    (void)state;
+    sulfur_mesh_batch batch = faces();
+    const sulfur_vec2f uv[] = {{0, 0}, {1, 0}, {0, 1}, {.5f, 0}};
+    const uint32_t uv_indices[] = {0, 1, 2, 3, 2, 1};
+    batch.texcoords = stream(uv, sizeof(uv), 4, SULFUR_MESH_ATTRIBUTE_CORNER);
+    batch.texcoords.indices = uv_indices;
+    batch.texcoords.index_count = 6;
+    const sulfur_vec4f colors[] = {{1, 1, 1, .2f}, {1, 1, 1, .8f}};
+    batch.colors = stream(colors, sizeof(colors), 2, SULFUR_MESH_ATTRIBUTE_FACE);
+    const sulfur_vec3f normal = {0, 0, 1};
+    batch.normals = stream(&normal, sizeof(normal), 1, SULFUR_MESH_ATTRIBUTE_CONSTANT);
+    sulfur_mesh *mesh = NULL;
+    assert_int_equal(sulfur_mesh_build(&batch, NULL, NULL, 0, NULL, 0, &mesh), SULFUR_STATUS_SUCCESS);
+    const sulfur_mesh_asset *asset = sulfur_mesh_view(mesh);
+    assert_int_equal(asset->vertex_count, 6);
+    assert_float_equal(asset->texcoords[asset->indices[3]].x, .5f, .0001f);
+    assert_float_equal(asset->colors[asset->indices[2]].w, .2f, .0001f);
+    assert_float_equal(asset->colors[asset->indices[3]].w, .8f, .0001f);
+    sulfur_mesh_destroy(mesh);
+
+    batch.colors = (sulfur_mesh_attribute){0};
+    assert_int_equal(sulfur_mesh_build(&batch, NULL, NULL, 0, NULL, 0, &mesh), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_mesh_view(mesh)->vertex_count, 5);
+    sulfur_mesh_destroy(mesh);
+    batch.texcoords = (sulfur_mesh_attribute){0};
+    assert_int_equal(sulfur_mesh_build(&batch, NULL, NULL, 0, NULL, 0, &mesh), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_mesh_view(mesh)->vertex_count, 4);
+    sulfur_mesh_mappings mappings;
+    assert_int_equal(sulfur_mesh_get_mappings(mesh, &mappings), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(mappings.vertices[0].position, 0);
+    assert_int_equal(mappings.corners[3].corner, 3);
+    assert_int_equal(mappings.corners[3].face, 1);
+    sulfur_mesh_destroy(mesh);
+
+    sulfur_mesh_vertex_source sources[] = {
+        {0, 7, 4, 2, 0}, {1, 8, 5, 3, 0}, {2, 9, 6, 4, 0}, {3, 10, 7, 5, 0}, {4, 11, 4, 2, 0}};
+    batch.position_sources = sources;
+    batch.position_source_count = 5;
+    assert_int_equal(sulfur_mesh_build(&batch, NULL, NULL, 0, NULL, 0, &mesh), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_mesh_view(mesh)->vertex_count, 5);
+    assert_int_equal(sulfur_mesh_get_mappings(mesh, &mappings), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(mappings.vertices[3].control_point, 11);
+    assert_int_equal(mappings.vertices[3].skin, 4);
+    assert_int_equal(mappings.vertices[3].morph, 2);
+    sulfur_mesh_destroy(mesh);
+
+    const sulfur_mesh_build_options identity = {.deduplication = SULFUR_MESH_DEDUP_SOURCE};
+    batch.position_sources = NULL;
+    batch.position_source_count = 0U;
+    assert_int_equal(sulfur_mesh_build(&batch, &identity, NULL, 0, NULL, 0, &mesh), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_mesh_view(mesh)->vertex_count, 5);
+    sulfur_mesh_destroy(mesh);
+}
+
+static void test_normal_generation(void **state)
+{
+    (void)state;
+    sulfur_mesh_batch batch = faces();
+    const uint32_t indices[] = {0, 1, 2, 0, 3, 1};
+    uint32_t groups[] = {2U, 2U};
+    batch.vertices = indices;
+    batch.face_count = 2;
+    batch.smoothing_groups = groups;
+    const sulfur_vec3f explicit_normal = {1, 0, 0};
+    const uint32_t explicit_indices[] = {UINT32_MAX, UINT32_MAX, 0, UINT32_MAX, UINT32_MAX, UINT32_MAX};
+    batch.normals = stream(&explicit_normal, sizeof(explicit_normal), 1, SULFUR_MESH_ATTRIBUTE_CORNER);
+    batch.normals.indices = explicit_indices;
+    batch.normals.index_count = 6;
+    const sulfur_vec2f uv[] = {{0, 0}, {1, 0}, {0, 1}, {.5f, 0}, {1, 1}, {1, 0}};
+    batch.texcoords = stream(uv, sizeof(uv), 6, SULFUR_MESH_ATTRIBUTE_CORNER);
+    sulfur_mesh_build_options options = {.normals = SULFUR_MESH_NORMAL_MISSING_SMOOTH, .crease_radians = 2.};
+    sulfur_mesh *mesh = NULL;
+    assert_int_equal(sulfur_mesh_build(&batch, &options, NULL, 0, NULL, 0, &mesh), SULFUR_STATUS_SUCCESS);
+    const sulfur_mesh_asset *asset = sulfur_mesh_view(mesh);
+    assert_int_equal(asset->vertex_count, 5);
+    assert_float_equal(asset->normals[asset->indices[0]].y, .707107f, .00001f);
+    assert_float_equal(asset->normals[asset->indices[3]].z, .707107f, .00001f);
+    assert_float_equal(asset->normals[asset->indices[2]].x, 1.f, .00001f);
+    sulfur_mesh_destroy(mesh);
+
+    options.crease_radians = .8;
+    assert_int_equal(sulfur_mesh_build(&batch, &options, NULL, 0, NULL, 0, &mesh), SULFUR_STATUS_SUCCESS);
+    asset = sulfur_mesh_view(mesh);
+    assert_float_equal(asset->normals[asset->indices[0]].z, 1.f, .00001f);
+    assert_float_equal(asset->normals[asset->indices[3]].y, 1.f, .00001f);
+    sulfur_mesh_destroy(mesh);
+    options.crease_radians = 2.;
+    groups[1] = 3U;
+    assert_int_equal(sulfur_mesh_build(&batch, &options, NULL, 0, NULL, 0, &mesh), SULFUR_STATUS_SUCCESS);
+    asset = sulfur_mesh_view(mesh);
+    assert_float_equal(asset->normals[asset->indices[0]].z, 1.f, .00001f);
+    assert_float_equal(asset->normals[asset->indices[3]].y, 1.f, .00001f);
+    uint32_t *mapping = NULL;
+    const uint32_t count = asset->vertex_count;
+    assert_int_equal(
+        sulfur_mesh_generate_normals(mesh, SULFUR_MESH_NORMAL_RECALCULATE_SMOOTH, 2., NULL, 0, &mapping),
+        SULFUR_STATUS_SUCCESS);
+    for (uint32_t i = 0; i < asset->vertex_count; ++i) {
+        assert_true(mapping[i] < count);
+    }
+    assert_float_equal(asset->normals[asset->indices[0]].y, .707107f, .00001f);
+    free(mapping);
+    sulfur_mesh_destroy(mesh);
+}
+
+static void test_topology_and_sections(void **state)
+{
+    (void)state;
+    struct vertex {
+        sulfur_vec3f position;
+        sulfur_vec4f color;
+    };
+    const struct vertex interleaved[] = {{{0, 0, 0}, {1, 0, 0, 1}},
+                                         {{2, 0, 0}, {1, 0, 0, 1}},
+                                         {{2, 2, 0}, {0, 1, 0, 1}},
+                                         {{1, .7f, 0}, {0, 1, 0, 1}},
+                                         {{0, 2, 0}, {0, 0, 1, 1}}};
+    const uint32_t polygon = 5, source_face = 65;
+    sulfur_mesh_batch batch = {.positions =
+                                   stream(interleaved, sizeof(interleaved), 5, SULFUR_MESH_ATTRIBUTE_VERTEX),
+                               .colors = stream(interleaved, sizeof(interleaved), 5, SULFUR_MESH_ATTRIBUTE_VERTEX),
+                               .topology = SULFUR_MESH_INPUT_POLYGONS,
+                               .polygon_sizes = &polygon,
+                               .polygon_count = 1,
+                               .face_ids = &source_face,
+                               .face_count = 1,
+                               .corner_count = 5,
+                               .material = UINT32_MAX,
+                               .section_identity = 9,
+                               .object = "object",
+                               .group = "mixed"};
+    batch.positions.stride = batch.colors.stride = sizeof(struct vertex);
+    batch.colors.offset = offsetof(struct vertex, color);
+    sulfur_mesh_builder *builder = NULL;
+    const sulfur_mesh_build_options options = {.combine_sections = true};
+    assert_int_equal(sulfur_mesh_builder_create(&options, NULL, 0, NULL, 0, &builder), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_mesh_builder_append(builder, &batch), SULFUR_STATUS_SUCCESS);
+    batch.polygon_sizes = batch.face_ids = NULL;
+    batch.polygon_count = batch.face_count = 0;
+    batch.topology = SULFUR_MESH_INPUT_LINE_LOOP;
+    assert_int_equal(sulfur_mesh_builder_append(builder, &batch), SULFUR_STATUS_SUCCESS);
+    batch.topology = SULFUR_MESH_INPUT_POINTS;
+    batch.corner_count = 1;
+    assert_int_equal(sulfur_mesh_builder_append(builder, &batch), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_mesh_builder_append(builder, &batch), SULFUR_STATUS_SUCCESS);
+    sulfur_mesh *mesh = NULL;
+    assert_int_equal(sulfur_mesh_builder_finish(builder, &mesh), SULFUR_STATUS_SUCCESS);
+    sulfur_mesh_builder_destroy(builder);
+    const sulfur_mesh_asset *asset = sulfur_mesh_view(mesh);
+    assert_int_equal(asset->vertex_count, 5);
+    assert_int_equal(asset->index_count, 21);
+    assert_int_equal(asset->section_count, 3);
+    assert_int_equal(asset->sections[0].index_count, 9);
+    assert_int_equal(asset->sections[1].topology, SULFUR_MESH_LINES);
+    assert_int_equal(asset->sections[1].index_count, 10);
+    assert_int_equal(asset->sections[2].first_index, 19);
+    sulfur_mesh_mappings mappings;
+    assert_int_equal(sulfur_mesh_get_mappings(mesh, &mappings), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(mappings.section_identities[0], 9);
+    for (unsigned i = 0; i < 9U; ++i) {
+        assert_int_equal(mappings.corners[i].face, 65);
+    }
+    sulfur_mesh_quality quality;
+    const sulfur_mesh_validation validation = {.checks = SULFUR_MESH_CHECK_BOUNDS | SULFUR_MESH_CHECK_GEOMETRY,
+                                               .mappings = &mappings};
+    assert_int_equal(sulfur_mesh_asset_validate(asset, &validation, &quality), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(quality.boundary_edges, 5);
+    assert_int_equal(quality.degenerate_triangles, 0);
+    sulfur_mesh_destroy(mesh);
+}
+
+static void test_processing_and_limits(void **state)
+{
+    (void)state;
+    const uint32_t indices[] = {0, 1, 2, 4, 1, 3};
+    sulfur_mesh_section sections[] = {{.index_count = 3, .material = UINT32_MAX},
+                                      {.first_index = 3, .index_count = 3, .material = UINT32_MAX}};
+    sulfur_mesh_asset source = {.positions = positions,
+                                .vertex_count = 5,
+                                .indices = indices,
+                                .index_count = 6,
+                                .sections = sections,
+                                .section_count = 2};
+    sulfur_mesh *mesh = NULL;
+    assert_int_equal(sulfur_mesh_copy(&source, NULL, NULL, &mesh), SULFUR_STATUS_SUCCESS);
+    uint32_t *map = NULL;
+    assert_int_equal(sulfur_mesh_deduplicate(mesh, SULFUR_MESH_DEDUP_EXACT, 0., &map), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(map[0], map[4]);
+    free(map);
+    assert_int_equal(sulfur_mesh_combine_sections(mesh), SULFUR_STATUS_SUCCESS);
+    const sulfur_mesh_asset *asset = sulfur_mesh_view(mesh);
+    assert_int_equal(asset->section_count, 1);
+    assert_int_equal(asset->vertex_count, 4);
+    const uint32_t reverse[] = {3, 2, 1, 0};
+    assert_int_equal(sulfur_mesh_remap_vertices(mesh, reverse, 4), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(asset->indices[0], 3);
+    assert_int_equal(sulfur_mesh_transform(mesh, sulfur_transform_scale_f32((sulfur_vec3f){-2, 3, 4})),
+                     SULFUR_STATUS_SUCCESS);
+    assert_int_equal(asset->indices[1], 1);
+    assert_float_equal(asset->bounds.box.min.x, -2.f, .0001f);
+    assert_float_equal(asset->bounds.box.max.y, 3.f, .0001f);
+    assert_float_equal(asset->bounds.box.max.z, 4.f, .0001f);
+    sulfur_mesh_memory sizes;
+    assert_int_equal(sulfur_mesh_get_memory(mesh, &sizes), SULFUR_STATUS_SUCCESS);
+    assert_true(sizes.retained_bytes > 0U);
+    sulfur_mesh_destroy(mesh);
+
+    source.index_count = 3U;
+    source.section_count = 1U;
+    assert_int_equal(sulfur_mesh_copy(&source, NULL, NULL, &mesh), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_mesh_remove_unreferenced(mesh, &map), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(map[3], UINT32_MAX);
+    assert_int_equal(map[4], UINT32_MAX);
+    assert_int_equal(sulfur_mesh_view(mesh)->vertex_count, 3);
+    free(map);
+    sulfur_mesh_destroy(mesh);
+
+    sulfur_mesh_batch batch = faces();
+    sulfur_mesh_build_options options = {.limits = {.max_vertices = 3}};
+    assert_int_equal(sulfur_mesh_build(&batch, &options, NULL, 0, NULL, 0, &mesh), SULFUR_STATUS_INVALID_RANGE);
+    assert_null(mesh);
+    options.limits = (sulfur_mesh_limits){.max_work = 2};
+    assert_int_equal(sulfur_mesh_build(&batch, &options, NULL, 0, NULL, 0, &mesh), SULFUR_STATUS_INVALID_RANGE);
+    assert_null(mesh);
+    options.limits = (sulfur_mesh_limits){.max_retained_bytes = 16};
+    assert_int_equal(sulfur_mesh_build(&batch, &options, NULL, 0, NULL, 0, &mesh), SULFUR_STATUS_INVALID_RANGE);
+    assert_null(mesh);
+    batch.positions.byte_count = 1;
+    assert_int_equal(sulfur_mesh_build(&batch, NULL, NULL, 0, NULL, 0, &mesh), SULFUR_STATUS_INVALID_RANGE);
+    assert_null(mesh);
+
+    const sulfur_vec3f close[] = {{.099f, 0, 0}, {.101f, 0, 0}, {.25f, 0, 0}};
+    batch = (sulfur_mesh_batch){.positions = stream(close, sizeof(close), 3, SULFUR_MESH_ATTRIBUTE_VERTEX),
+                                .corner_count = 3,
+                                .topology = SULFUR_MESH_INPUT_POINTS,
+                                .material = UINT32_MAX};
+    options = (sulfur_mesh_build_options){.deduplication = SULFUR_MESH_DEDUP_WELD, .weld_tolerance = .01};
+    assert_int_equal(sulfur_mesh_build(&batch, &options, NULL, 0, NULL, 0, &mesh), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_mesh_view(mesh)->vertex_count, 2);
+    sulfur_mesh_destroy(mesh);
+}
+
+#ifdef __linux__
+static bool inject_allocation_failure;
+static size_t remaining_allocations;
+
+void *__real_malloc(size_t size);
+void *__real_calloc(size_t count, size_t size);
+
+void *__wrap_malloc(size_t size)
+{
+    if (inject_allocation_failure && remaining_allocations-- == 0U) {
+        return NULL;
+    }
+    return __real_malloc(size);
+}
+
+void *__wrap_calloc(size_t count, size_t size)
+{
+    if (inject_allocation_failure && remaining_allocations-- == 0U) {
+        return NULL;
+    }
+    return __real_calloc(count, size);
+}
+
+static void test_allocation_failure_cleanup(void **state)
+{
+    (void)state;
+    const sulfur_mesh_batch batch = faces();
+    const sulfur_mesh_build_options options = {.normals = SULFUR_MESH_NORMAL_RECALCULATE_FLAT};
+    size_t failures = 0U;
+    for (size_t i = 0U; i < 100U; ++i) {
+        sulfur_mesh *mesh = NULL;
+        remaining_allocations = i;
+        inject_allocation_failure = true;
+        const sulfur_status status = sulfur_mesh_build(&batch, &options, NULL, 0U, NULL, 0U, &mesh);
+        inject_allocation_failure = false;
+        if (status == SULFUR_STATUS_SUCCESS) {
+            assert_non_null(mesh);
+            sulfur_mesh_destroy(mesh);
+            break;
+        }
+        assert_int_equal(status, SULFUR_STATUS_ALLOCATION_FAILED);
+        assert_null(mesh);
+        ++failures;
+    }
+    assert_true(failures > 10U && failures < 100U);
+}
+#endif
+
+static void test_append_rollback(void **state)
+{
+    (void)state;
+    sulfur_mesh_builder *builder = NULL;
+    assert_int_equal(sulfur_mesh_builder_create(NULL, NULL, 0, NULL, 0, &builder), SULFUR_STATUS_SUCCESS);
+    sulfur_mesh_batch batch = faces();
+    assert_int_equal(sulfur_mesh_builder_append(builder, &batch), SULFUR_STATUS_SUCCESS);
+    const uint32_t bad_indices[] = {0, 3, 2, 0, 1, 999};
+    batch.vertices = bad_indices;
+    assert_int_equal(sulfur_mesh_builder_append(builder, &batch), SULFUR_STATUS_INVALID_RANGE);
+    batch = faces();
+    assert_int_equal(sulfur_mesh_builder_append(builder, &batch), SULFUR_STATUS_SUCCESS);
+    sulfur_mesh *mesh = NULL;
+    assert_int_equal(sulfur_mesh_builder_finish(builder, &mesh), SULFUR_STATUS_SUCCESS);
+    const sulfur_mesh_asset *asset = sulfur_mesh_view(mesh);
+    assert_int_equal(asset->index_count, 12U);
+    assert_int_equal(asset->vertex_count, 4U);
+    assert_memory_equal(asset->indices, asset->indices + 6U, 6U * sizeof(uint32_t));
+    sulfur_mesh_destroy(mesh);
+    sulfur_mesh_builder_destroy(builder);
+}
+
+static void test_primitive_asset_view(void **state)
+{
+    (void)state;
+    const sulfur_primitive_options options = {.tangents = true};
+    sulfur_primitive_mesh *primitive = NULL;
+    assert_int_equal(sulfur_primitive_cylinder(1.f, 2.f, 8U, 2U, SULFUR_REVOLVED_ALL_SURFACES,
+                                               &options, &primitive), SULFUR_STATUS_SUCCESS);
+    sulfur_mesh_section sections[3] = {0};
+    sulfur_mesh_asset asset = {0};
+    assert_int_equal(sulfur_mesh_asset_from_primitive(primitive, sections, 2U, &asset), SULFUR_STATUS_INVALID_RANGE);
+    assert_null(asset.positions);
+    assert_int_equal(sulfur_mesh_asset_from_primitive(primitive, sections, 3U, &asset), SULFUR_STATUS_SUCCESS);
+    assert_ptr_equal(asset.geometry.positions, primitive->positions);
+    assert_ptr_equal(asset.geometry.indices, primitive->indices);
+    assert_ptr_equal(asset.tangents, primitive->tangents);
+    assert_ptr_equal(asset.sections, sections);
+    assert_int_equal(asset.section_count, 3U);
+    assert_string_equal(sections[0].group, "Side");
+    assert_string_equal(sections[1].group, "Top");
+    assert_string_equal(sections[2].group, "Bottom");
+    for (uint32_t i = 0U; i < asset.section_count; ++i) {
+        assert_int_equal(sections[i].material, UINT32_MAX);
+        assert_int_equal(sections[i].topology, SULFUR_MESH_TRIANGLES);
+        assert_int_equal(sections[i].geometry.first_index, primitive->sections[i].first_index);
+        assert_int_equal(sections[i].index_count, primitive->sections[i].index_count);
+    }
+    const sulfur_mesh_validation validation = {.checks = SULFUR_MESH_CHECK_BOUNDS};
+    assert_int_equal(sulfur_mesh_asset_validate(&asset, &validation, NULL), SULFUR_STATUS_SUCCESS);
+    sulfur_mesh *copy = NULL;
+    assert_int_equal(sulfur_mesh_copy(&asset, NULL, NULL, &copy), SULFUR_STATUS_SUCCESS);
+    const sulfur_mesh_asset *owned = sulfur_mesh_view(copy);
+    assert_non_null(owned->geometry.tangents);
+    assert_ptr_not_equal(owned->geometry.tangents, primitive->tangents);
+    assert_memory_equal(owned->geometry.tangents, primitive->tangents, asset.vertex_count * sizeof(*asset.tangents));
+    sulfur_primitive_mesh_destroy(primitive);
+    assert_int_equal(sulfur_mesh_asset_validate(owned, &validation, NULL), SULFUR_STATUS_SUCCESS);
+    sulfur_mesh_destroy(copy);
+}
+
+int main(void)
+{
+    const struct CMUnitTest tests[] = {
+        cmocka_unit_test(test_attribute_consolidation),
+        cmocka_unit_test(test_normal_generation),
+        cmocka_unit_test(test_topology_and_sections),
+        cmocka_unit_test(test_processing_and_limits),
+        cmocka_unit_test(test_append_rollback),
+        cmocka_unit_test(test_primitive_asset_view),
+#ifdef __linux__
+        cmocka_unit_test(test_allocation_failure_cleanup),
+#endif
+    };
+    return cmocka_run_group_tests(tests, NULL, NULL);
+}

@@ -1,7 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include <sulfur/graphics.h>
-#include <sulfur/format/model.h>
+#include <sulfur/math.h>
 #include <sulfur/input.h>
 #include <sulfur/window.h>
 
@@ -139,47 +139,30 @@ static sulfur_event_flow spotlight_key(const void *payload, void *user)
     return SULFUR_EVENT_CONTINUE;
 }
 
+static sulfur_status upload_primitive(sulfur_graphics_context *graphics, const sulfur_geometry_view *geometry,
+                                      sulfur_graphics_geometry **out)
+{
+    const sulfur_graphics_geometry_desc desc = {
+        .positions = (const float *)geometry->positions, .position_components = 3U,
+        .vertex_count = geometry->vertex_count, .normals = (const float *)geometry->normals,
+        .texcoords = (const float *)geometry->texcoords, .indices = geometry->indices,
+        .index_count = geometry->index_count, .topology = SULFUR_GRAPHICS_TRIANGLES,
+    };
+    return sulfur_graphics_geometry_create(graphics, &desc, out);
+}
+
 static sulfur_status make_sphere(sulfur_graphics_context *graphics, sulfur_graphics_geometry **sphere)
 {
-    enum { SIDES = 48, RINGS = 24, VERTICES = (SIDES + 1) * (RINGS + 1) };
-    float positions[VERTICES][3];
-    float uv[VERTICES][2];
-    uint32_t indices[(RINGS - 1U) * SIDES * 6U];
-    size_t count = 0U;
-    for (uint32_t i = 0U; i <= RINGS; ++i) {
-        float v = (float)i / RINGS;
-        float theta = SULFUR_MATH_PI_F32 * v;
-        for (uint32_t j = 0U; j <= SIDES; ++j) {
-            float u = (float)j / SIDES;
-            float phi = 2.0f * SULFUR_MATH_PI_F32 * u;
-            uint32_t a = i * (SIDES + 1U) + j;
-            positions[a][0] = sinf(theta) * cosf(phi);
-            positions[a][1] = cosf(theta);
-            positions[a][2] = sinf(theta) * sinf(phi);
-            uv[a][0] = u;
-            uv[a][1] = v;
-            if (i == RINGS || j == SIDES) {
-                continue;
-            }
-            uint32_t b = a + 1U, c = a + SIDES + 1U, d = c + 1U;
-            if (i != 0U) {
-                indices[count++] = a;
-                indices[count++] = b;
-                indices[count++] = c;
-            }
-            if (i + 1U != RINGS) {
-                indices[count++] = b;
-                indices[count++] = d;
-                indices[count++] = c;
-            }
+    sulfur_primitive_mesh *mesh = NULL;
+    sulfur_status status = sulfur_primitive_sphere(1.f, 48U, 24U, NULL, &mesh);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        for (uint32_t i = 0U; i < mesh->geometry.vertex_count; ++i) {
+            mesh->texcoords[i] = sulfur_vec2f_sub((sulfur_vec2f){1.f, 1.f}, mesh->texcoords[i]);
         }
+        status = upload_primitive(graphics, &mesh->geometry, sphere);
     }
-    const sulfur_graphics_geometry_desc desc = {
-        .positions = positions[0], .position_components = 3U, .vertex_count = VERTICES,
-        .normals = positions[0], .texcoords = uv[0], .indices = indices,
-        .index_count = (uint32_t)count, .topology = SULFUR_GRAPHICS_TRIANGLES,
-    };
-    return sulfur_graphics_geometry_create(graphics, &desc, sphere);
+    sulfur_primitive_mesh_destroy(mesh);
+    return status;
 }
 
 static sulfur_status make_maps(sulfur_graphics_context *graphics, gallery *demo)
@@ -604,11 +587,7 @@ static sulfur_status prepare_lighting_demo(sulfur_graphics_context *graphics, ga
             .angular_segments = 32U, .end_angle = 2.0 * SULFUR_MATH_PI_F32};
         sulfur_status status = sulfur_primitive_disk(&desc, NULL, &disk);
         if (status == SULFUR_STATUS_SUCCESS) {
-            const sulfur_graphics_geometry_desc geometry = {.positions = (const float *)disk->positions,
-                .position_components = 3U, .vertex_count = disk->asset.vertex_count, .indices = disk->indices,
-                .index_count = disk->asset.index_count, .normals = (const float *)disk->normals,
-                .texcoords = (const float *)disk->texcoords};
-            status = sulfur_graphics_geometry_create(graphics, &geometry, &demo->disk);
+            status = upload_primitive(graphics, &disk->geometry, &demo->disk);
         }
         sulfur_primitive_mesh_destroy(disk);
         return status;

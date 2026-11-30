@@ -1,3 +1,4 @@
+#include <sulfur/math/arithmetic.h>
 #include "svg_internal.h"
 
 #include <expat.h>

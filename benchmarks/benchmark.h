@@ -334,4 +334,30 @@ const bench_descriptor *bench_scalar_math_descriptor(void);
 const bench_descriptor *bench_descriptive_float_descriptor(void);
 const bench_descriptor *bench_descriptive_integer_descriptor(void);
 
+const bench_descriptor *bench_primitive_box_descriptor(void);
+const bench_descriptor *bench_primitive_sphere_descriptor(void);
+const bench_descriptor *bench_primitive_cylinder_descriptor(void);
+const bench_descriptor *bench_primitive_torus_descriptor(void);
+const bench_descriptor *bench_primitive_capsule_descriptor(void);
+const bench_descriptor *bench_primitive_elevation_descriptor(void);
+
+const bench_descriptor *bench_coordinate_single_descriptor(void);
+const bench_descriptor *bench_coordinate_cartesian_descriptor(void);
+const bench_descriptor *bench_coordinate_spherical_descriptor(void);
+const bench_descriptor *bench_coordinate_geodetic_descriptor(void);
+const bench_descriptor *bench_coordinate_mixed_descriptor(void);
+const bench_descriptor *bench_coordinate_custom_descriptor(void);
+const bench_descriptor *bench_coordinate_frames_descriptor(void);
+const bench_descriptor *bench_coordinate_static_scene_descriptor(void);
+const bench_descriptor *bench_coordinate_dynamic_scene_descriptor(void);
+const bench_descriptor *bench_coordinate_moving_descriptor(void);
+
+const bench_descriptor *bench_coordinate_full_scene_descriptor(void);
+
+const bench_descriptor *bench_native_vector_descriptor(void);
+const bench_descriptor *bench_native_fixed_matrix_descriptor(void);
+const bench_descriptor *bench_native_inverse_descriptor(void);
+const bench_descriptor *bench_native_quaternion_descriptor(void);
+const bench_descriptor *bench_native_normals_descriptor(void);
+
 #endif

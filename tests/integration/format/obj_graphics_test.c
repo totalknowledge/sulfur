@@ -1,3 +1,4 @@
+#include <sulfur/math/arithmetic.h>
 #include <sulfur/format/obj.h>
 #include <sulfur/graphics_mesh.h>
 
@@ -763,6 +764,163 @@ static void test_shadow_cascade_blend(void **state)
     assert_int_equal(sulfur_graphics_shadow_render(fixture->atlas, views, 3, &caster, 1), SULFUR_STATUS_SUCCESS);
 }
 
+static sulfur_status material_map_resource(const char *path, size_t max_size, void *user, sulfur_obj_resource *resource)
+{
+    (void)user;
+    static const unsigned char channels[] = "P6\n1 1\n255\n\x80\xff\x00";
+    static const unsigned char tilted[] = "P6\n1 1\n255\n\xda\x80\xda";
+    static const unsigned char gradient[] = "P5\n8 1\n255\n\x00\x20\x40\x60\x80\xa0\xc0\xe0";
+    const void *data = NULL;
+    size_t size = 0U;
+    if (strcmp(path,"channels.ppm") == 0) {
+        data = channels; size = sizeof(channels)-1U;
+    } else if (strcmp(path,"tilted.ppm") == 0) {
+        data = tilted; size = sizeof(tilted)-1U;
+    } else if (strcmp(path,"height.pgm") == 0) {
+        data = gradient; size = sizeof(gradient)-1U;
+    } else return SULFUR_STATUS_TRANSFER_FAILED;
+    if (size > max_size) return SULFUR_STATUS_INVALID_RANGE;
+    *resource = (sulfur_obj_resource){.data=data,.size=size};
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static void test_shared_builder_mtl_maps(void **state)
+{
+    graphics_fixture *fixture = *state;
+    const char mtl[] =
+        "newmtl Ambient\nKa 1 1 1\nKd 0 0 0\nmap_Ka channels.ppm\n"
+        "newmtl Emission\nKd 0 0 0\nKe .5 .5 .5\nmap_Ke channels.ppm\n"
+        "newmtl Gloss\nillum 2\nKd 0 0 0\nKs 1 1 1\nNs 100\nmap_Ks channels.ppm\nmap_Ns -imfchan r channels.ppm\n"
+        "newmtl Height\nKd 1 1 1\nbump -bm 2 -clamp on height.pgm\n"
+        "newmtl Normal\nKd 1 1 1\nnorm tilted.ppm\nbump -bm 4 -clamp on height.pgm\n"
+        "newmtl PBR\nKd 1 0 0\nPr .9\nPm .8\nmap_Pm -imfchan r channels.ppm\nmap_Pr -imfchan b channels.ppm\n"
+        "newmtl Reflection\nillum 2\nKd 0 0 0\nKs 1 1 1\nNs 100\nrefl -type sphere channels.ppm\n"
+        "newmtl Cube\nillum 2\nKd 0 0 0\nKs 1 1 1\nNs 100\n"
+        "refl -type cube_right channels.ppm\nrefl -type cube_left channels.ppm\n"
+        "refl -type cube_top channels.ppm\nrefl -type cube_bottom channels.ppm\n"
+        "refl -type cube_front -mm .1 .9 channels.ppm\nrefl -type cube_back channels.ppm\n";
+    sulfur_obj_config config;
+    sulfur_obj_config_default(&config);
+    config.resolve = material_map_resource;
+    sulfur_obj *library = NULL;
+    assert_int_equal(sulfur_mtl_load_memory(mtl,sizeof(mtl)-1U,"materials.mtl",&config,NULL,&library),SULFUR_STATUS_SUCCESS);
+    const sulfur_mesh_asset *materials = sulfur_obj_get_mesh(library);
+    assert_int_equal(materials->image_count,3U);
+    const sulfur_vec3f positions[] = {{-1,-1,-2},{1,-1,-2},{1,1,-2},{-1,1,-2}};
+    const sulfur_vec2f uv[] = {{0,0},{1,0},{1,1},{0,1}};
+    const uint32_t indices[] = {0,1,2,0,2,3};
+    const sulfur_mesh_build_options options = {.normals=SULFUR_MESH_NORMAL_RECALCULATE_SMOOTH};
+    const sulfur_mesh_batch batch = {.positions={.data=positions,.byte_count=sizeof(positions),.count=4U},
+        .texcoords={.data=uv,.byte_count=sizeof(uv),.count=4U},.vertices=indices,.corner_count=6U,.material=0U};
+    sulfur_mesh *mesh = NULL;
+    assert_int_equal(sulfur_mesh_build(&batch,&options,materials->materials,materials->material_count,
+        materials->images,materials->image_count,&mesh),SULFUR_STATUS_SUCCESS);
+    const sulfur_mesh_asset *asset = sulfur_mesh_view(mesh);
+    assert_int_equal(sulfur_graphics_mesh_create(fixture->graphics,asset,&fixture->mesh),SULFUR_STATUS_SUCCESS);
+    sulfur_graphics_mesh *variants[7] = {0};
+    for (uint32_t i = 0U; i < 7U; ++i) {
+        const uint32_t entry = i + 1U;
+        assert_int_equal(sulfur_graphics_mesh_create_material_variant(fixture->mesh,asset,&entry,1U,&variants[i]),
+            SULFUR_STATUS_SUCCESS);
+    }
+    sulfur_mesh_destroy(mesh);
+    sulfur_obj_destroy(library);
+    sulfur_graphics_shadow_caster caster;
+    size_t casters;
+    assert_int_equal(sulfur_graphics_mesh_shadow_casters(fixture->mesh,sulfur_mat4f_identity(),
+        (sulfur_graphics_depth_state){0},&caster,1U,&casters),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(casters,1U);
+    assert_int_equal(caster.index_count,6U);
+
+    sulfur_graphics_mesh_draw draw = draw_parameters();
+    draw.depth.cull = SULFUR_GRAPHICS_CULL_NONE;
+    sulfur_graphics_light light = {.type=SULFUR_GRAPHICS_LIGHT_AMBIENT,.color={1,1,1},.intensity=.6f,.enabled=true};
+    draw.lights = &light;
+    draw.light_count = 1;
+    uint8_t pixels[WIDTH*HEIGHT*4];
+    const size_t offset = 4U*((HEIGHT/2U)*WIDTH+WIDTH/2U);
+    render(fixture,fixture->mesh,&draw,pixels);
+    assert_float_equal(linear_byte(pixels[offset]),.6f*.21586f,.005f);
+    assert_float_equal(linear_byte(pixels[offset+1U]),.6f,.005f);
+    assert_int_equal(pixels[offset+2U],0U);
+
+    draw.light_count = 0U;
+    render(fixture,variants[0],&draw,pixels);
+    assert_float_equal(linear_byte(pixels[offset]),.21404f*.21586f,.005f);
+    assert_float_equal(linear_byte(pixels[offset+1U]),.21404f,.005f);
+
+    light.type = SULFUR_GRAPHICS_LIGHT_DIRECTIONAL;
+    light.direction = (sulfur_vec3f){-.6f,0,-.8f};
+    light.intensity = 1.f;
+    draw.light_count = 1U;
+    render(fixture,variants[1],&draw,pixels);
+    const float shininess = linear_byte(pixels[offset+1U]);
+    assert_true(shininess > .04f && shininess < .10f);
+    assert_float_equal(linear_byte(pixels[offset]),shininess*.21586f,.005f);
+    draw.disabled_maps = SULFUR_GRAPHICS_MESH_MAP_SURFACE;
+    render(fixture,variants[1],&draw,pixels);
+    assert_true(linear_byte(pixels[offset+1U]) < shininess*.2f);
+    draw.disabled_maps = 0U;
+
+    light.direction = (sulfur_vec3f){1,0,0};
+    render(fixture,variants[2],&draw,pixels);
+    assert_true(linear_byte(pixels[offset]) > .35f);
+    draw.disabled_maps = SULFUR_GRAPHICS_MESH_MAP_NORMALS;
+    render(fixture,variants[2],&draw,pixels);
+    assert_int_equal(pixels[offset],0U);
+    draw.disabled_maps = 0U;
+    render(fixture,variants[3],&draw,pixels);
+    assert_int_equal(pixels[offset],0U);
+    light.direction = (sulfur_vec3f){-1,0,0};
+    render(fixture,variants[3],&draw,pixels);
+    assert_float_equal(linear_byte(pixels[offset]),.7071f,.015f);
+
+    light.type = SULFUR_GRAPHICS_LIGHT_AMBIENT;
+    render(fixture,variants[4],&draw,pixels);
+    const float metallic = linear_byte(pixels[offset]);
+    assert_true(metallic > .2f);
+    draw.disabled_maps = SULFUR_GRAPHICS_MESH_MAP_SURFACE;
+    render(fixture,variants[4],&draw,pixels);
+    assert_true(linear_byte(pixels[offset]) < metallic*.25f);
+
+    draw.light_count = 0u;
+    draw.disabled_maps = 0U;
+    render(fixture,variants[5],&draw,pixels);
+    assert_float_equal(linear_byte(pixels[offset]),.21586f,.006f);
+    assert_float_equal(linear_byte(pixels[offset+1U]),1.f,.006f);
+    render(fixture,variants[6],&draw,pixels);
+    assert_true(linear_byte(pixels[offset]) > .21586f);
+    draw.disabled_maps = SULFUR_GRAPHICS_MESH_MAP_REFLECTION;
+    render(fixture,variants[6],&draw,pixels);
+    assert_int_equal(pixels[offset],0U);
+    const sulfur_mat4f caster_model = sulfur_transform_compose_f32(
+        sulfur_transform_translation_f32((sulfur_vec3f){0,0,2.5f}),
+        sulfur_transform_scale_f32((sulfur_vec3f){.55f,.55f,1.f}));
+    assert_int_equal(sulfur_graphics_mesh_shadow_casters(variants[2],caster_model,
+        (sulfur_graphics_depth_state){0},&caster,1U,&casters),SULFUR_STATUS_SUCCESS);
+    sulfur_graphics_light spot = {.type=SULFUR_GRAPHICS_LIGHT_SPOT,.enabled=true,.color={1,1,1},.intensity=3,
+        .position={0,0,2},.direction={0,0,-1},.inner_cone=.5f,.outer_cone=.6f,.range=5.f,
+        .shadow_view_count=1U,.shadow_resolution=64U,.shadow_intensity=1.f,.shadow_depth_bias=.0003f};
+    sulfur_graphics_shadow_view shadow = {0};
+    assert_int_equal(sulfur_graphics_shadow_views(&spot,NULL,NULL,&shadow,1U),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_shadow_pack(64U,64U,&shadow,1U),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_shadow_atlas_create(fixture->graphics,64U,64U,0U,&fixture->atlas),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_shadow_render(fixture->atlas,&shadow,1U,&caster,1U),SULFUR_STATUS_SUCCESS);
+    sulfur_graphics_lighting lit = {.lights=&spot,.light_count=1U,.shadow_views=&shadow,.shadow_view_count=1U};
+    assert_int_equal(sulfur_graphics_target_get_texture(fixture->atlas,&lit.shadow_atlas),SULFUR_STATUS_SUCCESS);
+    draw.lighting = &lit;
+    draw.model = sulfur_transform_translation_f32((sulfur_vec3f){0,0,2});
+    draw.projection = sulfur_mat4f_identity();
+    draw.disabled_maps = SULFUR_GRAPHICS_MESH_MAP_NORMALS;
+    draw.ignore_shadows = true;
+    render(fixture,variants[2],&draw,pixels);
+    assert_true(linear_byte(pixels[offset]) > .65f);
+    draw.ignore_shadows = false;
+    render(fixture,variants[2],&draw,pixels);
+    assert_int_equal(pixels[offset],0U);
+    for (unsigned i = 0U; i < 7U; ++i) assert_int_equal(sulfur_graphics_mesh_destroy(variants[i]),SULFUR_STATUS_SUCCESS);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
@@ -774,6 +932,7 @@ int main(void)
         cmocka_unit_test_setup_teardown(test_pbr_hdr_transparency, setup, teardown),
         cmocka_unit_test_setup_teardown(test_pbr_fresnel_and_roughness, setup, teardown),
         cmocka_unit_test_setup_teardown(test_pbr_mesh_material, setup, teardown),
+        cmocka_unit_test_setup_teardown(test_shared_builder_mtl_maps, setup, teardown),
         cmocka_unit_test_setup_teardown(test_shadow_views_and_cache, setup, teardown),
         cmocka_unit_test_setup_teardown(test_point_and_spot_shadows, setup, teardown),
         cmocka_unit_test_setup_teardown(test_shadow_cascade_blend, setup, teardown),

@@ -41,42 +41,6 @@ void sulfur_math_end_operation(sulfur_math_context *context, double started)
     }
 }
 
-bool sulfur_math_mul_u64(uint64_t a, uint64_t b, uint64_t *out)
-{
-    if (a != 0U && b > UINT64_MAX / a) {
-        return false;
-    }
-    *out = a * b;
-    return true;
-}
-
-bool sulfur_math_ranges_partial_overlap(const void *a, const void *b, uint64_t bytes)
-{
-    if (a == b || bytes == 0U || a == NULL || b == NULL) {
-        return false;
-    }
-    const uintptr_t pa = (uintptr_t)a;
-    const uintptr_t pb = (uintptr_t)b;
-    if (bytes > UINTPTR_MAX - pa || bytes > UINTPTR_MAX - pb) {
-        return true;
-    }
-    return pa < pb + bytes && pb < pa + bytes;
-}
-
-bool sulfur_math_ranges_overlap(const void *a, uint64_t a_bytes,
-                                const void *b, uint64_t b_bytes)
-{
-    if (a == NULL || b == NULL || a_bytes == 0U || b_bytes == 0U) {
-        return false;
-    }
-    const uintptr_t pa = (uintptr_t)a;
-    const uintptr_t pb = (uintptr_t)b;
-    if (a_bytes > UINTPTR_MAX - pa || b_bytes > UINTPTR_MAX - pb) {
-        return true;
-    }
-    return pa < pb + b_bytes && pb < pa + a_bytes;
-}
-
 sulfur_status sulfur_math_context_create(sulfur_math_context **context)
 {
     if (context == NULL) {

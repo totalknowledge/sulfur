@@ -129,7 +129,7 @@ The Bazel toolchain selects Clang through `.bazelrc`. To build with GCC instead,
 
 ## Building
 
-Install the Vulkan SDK 1.4.363.1 for Linux x86_64 at `external/vulkan/1.4.363.1/x86_64` before building. The SDK binaries are kept out of Git; `external/vulkan/BUILD.bazel` supplies their Bazel targets.
+For the full build, install the Vulkan SDK 1.4.363.1 for Linux x86_64 at `external/vulkan/1.4.363.1/x86_64`. The SDK binaries are kept out of Git. The native Mathematics target can be built independently with `bazel build //:sulfur_math_native`.
 
 ```bash
 bazel build //...
@@ -279,6 +279,66 @@ bazel build --config=release //examples/scheduler:rotation
 
 ## Mathematics Library
 
+### Build boundaries
+
+Use `<sulfur/math.h>` with either public Bazel target.
+
+- `//:sulfur_math_native` provides context-free arithmetic, vectors, fixed matrices, dynamic matrix storage and native operations such as inversion, quaternions, transformations, coordinate systems and reference frames, curves, scalar intersections, and native mesh geometry. It links the same Math Core and Geometry archives used by the full target. The previous `//:sulfur_math_curves` label is a compatibility alias.
+- `//:sulfur` provides the full Math API, including context-taking operations even when the caller opts into their native path by passing a null context. It owns bulk dispatch, the scheduler-enabled geometry operations, numerical solvers, reductions, and Math/Physics. Device, Compute, GPU memory and Scheduler are dependencies of the full target, through the existing execution runtime.
+
+The common Math status enum and messages live in `<sulfur/status.h>`. The device header still exposes them. Include `<sulfur/device.h>` explicitly for Device APIs. Individual Math headers can also be included directly from C23 or C++.
+
+Math Core depends on the common status declarations and the C runtime. Geometry consumes Core. Format, Scene and Animation use this native implementation. Full Math uses the same native objects and adds its execution layer. Keep one Bazel owner per native source. Optimized native and Vulkan execution variants must preserve the mathematical contract and be checked both numerically and with benchmarks.
+
+The previous build compiled six source files twice with mutually exclusive branches. Inspecting the two archives found no shared exported definitions in that configuration. The duplicated compilation and conditional ownership were removed as follows.
+
+| Source family | Native owner | Execution retained by the full target |
+| --- | --- | --- |
+| Arithmetic | Scalar FP32, FP64 and integer operations | Bulk arrays, worker partitions and shaders |
+| Vector | Fixed vector operations, normalization and validation | Bulk vector operations and shaders |
+| Matrix | Fixed matrices and context-free dynamic storage, transpose, trace, matrix-vector operations, determinant and inverse | Bulk matrix operations, direct and tiled GEMM, solvers and shaders |
+| Quaternion | Quaternion algebra, normalization, rotation and interpolation | Bulk quaternion products and rotations |
+| Transform | Scalar affine transforms, projections and conversion helpers | Bulk point, direction and matrix transforms |
+| Geometry | Curves, scalar ray tests, the shared native ray loops, mesh algorithms and primitives | Ray-query acceleration, shader dispatch and native fallback selection |
+
+Fixed-size 3×3 and 4×4 inversion and dynamic inversion now share the same pivoting and elimination loop. Fixed-size calls retain their stack storage and the FP64 scratch threshold of 1e−12. Dynamic FP32 retains its 1e−7 pivot threshold. The fixed-size 2×2 closed-form path remains intact. Fixed and dynamic determinants share their elimination loop while retaining their prior pivot handling and result types. Dynamic determinant now rejects dimensions whose FP64 scratch size would overflow. Scalar and native batch ray-triangle tests reject a NaN hit distance, matching the shader distance predicate. Shader algorithms, SPIR-V validation, device selection, adaptive policies, worker pools and GPU resource reuse retain their existing execution code.
+
+Coordinate conversion shares the native overlap and size validation helpers. The curve implementation uses Math Core's FP64 π constant. Both changes remove local copies of common definitions.
+
+The Bazel architecture test checks dependency direction, unique source ownership, obsolete build switches, archive symbol definitions, a native executable without Vulkan linkage, and combined full-Math, Graphics, Format, Scene and Animation linkage. The same native contract test runs against both public targets.
+
+```bash
+bazel run //examples/math:primitives
+bazel run //examples/math:transform
+bazel test //tests/integration/math:math_architecture_test
+```
+
+The first example uses scalar, vector, matrix, quaternion, transform and geometry routines without device discovery. The second compares scalar, native bulk and adaptive bulk results and reports partitions, transfer time and device participation when the scheduler selects Vulkan.
+
+### Build-boundary benchmark comparison
+
+Before and after builds used optimized Clang 21 on a Ryzen 9 3950X with an RTX 3080 Ti and llvmpipe available. The existing benchmark runner verified 51 applicable workload and backend combinations across native single-threaded, native multithreaded, raw Vulkan, Sulfur Compute and Sulfur Math execution. Twelve combinations were skipped because the selected backend did not support the workload.
+
+| Workload | Backend | Before median | After median |
+| --- | --- | ---: | ---: |
+| Scalar FP32 absolute value | Native single-threaded | 0.934 ms | 0.932 ms |
+| Vector FP64 cross product | Native single-threaded | 0.858 ms | 0.859 ms |
+| Fixed FP64 matrix multiplication | Native single-threaded | 1.979 ms | 1.931 ms |
+| Fixed FP64 matrix inversion | Native single-threaded | 3.618 ms | 3.446 ms |
+| FP64 quaternion rotation | Native single-threaded | 2.890 ms | 2.759 ms |
+| Dense FP32 matrix multiplication | Sulfur Math, tiled resident GEMM | 0.528 ms | 0.529 ms |
+| Ray–triangle intersection | Sulfur Math | 0.405 ms | 0.403 ms |
+| Composite midpoint integration | Sulfur Math | 0.258 ms | 0.248 ms |
+| N-body gravitational simulation | Sulfur Math | 0.586 ms | 0.549 ms |
+| Sphere mesh generation | Native single-threaded | 25.703 µs | 25.708 µs |
+| Surface normal generation | Native single-threaded | 9.875 ms | 9.834 ms |
+| Conversion of 1,048,576 affine points | Native multithreaded | 1.837 ms | 1.833 ms |
+| Conversion of 1,048,576 affine points | Sulfur Math, two devices | 5.328 ms | 5.298 ms |
+
+The sphere, surface-normal and inverse timings are medians of alternating runs. An initial normals measurement varied by over 20%. The isolated rerun with device discovery disabled did not reproduce the difference, and the optimized normal generator had identical machine code before and after.
+
+The two-device workload verified identical results, used two partitions and submissions, and uploaded 48 MiB in both builds. Its cold time was 386.09→385.37 ms, upload time 2.49→2.26 ms and readback time 2.20→2.19 ms. Peak device allocations were 116.37→114.64 MiB. The final warm sample recorded three allocations and one reuse, compared with zero allocations and two reuses before. The runner reports allocation counts and synchronization diagnostics with the phase timings. The mixed-workload run's process peak RSS was 396,196→394,068 KiB.
+
 The [mathematics API](include/sulfur/math.h) provides hardware-independent mathematical operations across scalar, vector, matrix, quaternion, transform, reduction, physics, computational geometry, statistics, sorting and convolution disciplines:
 
 - `include/sulfur/math/arithmetic.h` — FP32/FP64 and integer scalar utilities and bulk array operations
@@ -315,7 +375,7 @@ The standalone [benchmark utility](benchmarks/BUILD.bazel) (`//benchmarks:benchm
 - `sulfur-compute` — direct Sulfur Device/Memory/Compute execution on the same selected GPU using the exact same SPIR-V binary as `raw-vulkan`
 - `sulfur-math` — exclusively Sulfur's public `<sulfur/math.h>` API with automatic hardware and execution-path selection
 
-The registry currently contains 31 benchmarks; `--list` prints their names and size profiles. Each benchmark supports deterministic seeded input generation, `small|medium|large|extreme` size presets, warm-up and repeated measurement, detailed timing breakdowns, numerical verification, a consolidated summary, and optional structured JSON output (`--json`). The summary reports version 1 scores, calculated as `max(1, 1000 - mean milliseconds)` for verified runs, plus scores over the common verified workload set. The public Math function inventory is in [math_api_coverage.csv](benchmarks/math_api_coverage.csv).
+Use `--list` to print the registered benchmarks and their size profiles. Each benchmark supports deterministic seeded input generation, `small|medium|large|extreme` size presets, warm-up and repeated measurement, detailed timing breakdowns, numerical verification, a consolidated summary, and optional structured JSON output (`--json`). The summary reports version 1 scores, calculated as `max(1, 1000 - mean milliseconds)` for verified runs, plus scores over the common verified workload set. The public Math function inventory is in [math_api_coverage.csv](benchmarks/math_api_coverage.csv).
 
 Sulfur Compute host timing now includes its full synchronous execution call, matching the raw Vulkan runner's execution boundary. Scheduled Sulfur Math reports active, cached, staging, retained, and peak allocation bytes when available. A missing memory measurement is shown as unavailable. Phase timings may not add up to total latency because host preparation and postprocessing are separate costs and concurrent device phases overlap. Multi-stage operations report their complete public-call time.
 The signed `phase-gap` field shows the median total minus the separately reported median upload, compute, and readback phases. A positive value includes host work and other unmeasured costs; a negative value can reflect overlap or differences between independently calculated medians. It is not an additional execution phase.
@@ -443,7 +503,7 @@ bazel run //examples/graphics:obj -- --geometry-only /path/to/model.obj
 bazel run -c opt //benchmarks:obj_benchmark
 ```
 
-The viewer frames the model from its bounds and rotates it automatically. Drag with the left mouse button to orbit, scroll to zoom, press **R** to reset, **P** to switch projection, **L** to switch lighting, or **Esc** to close. The window stays open by default. `--frames N` runs a finite native session. The bundled OBJ, MTL, and texture are original Sulfur sample assets.
+The viewer frames the model from its bounds and rotates it automatically. Drag with the left mouse button to orbit, scroll to zoom, press **R** to reset, **P** to switch projection, **L** to switch lighting, **T** to toggle material maps, or **Esc** to close. The window stays open by default. `--frames N` runs a finite session. Use `--headless` for offscreen Vulkan rendering and `--without-maps` to start with the texture maps disabled. The bundled OBJ, MTL, and texture are original Sulfur sample assets.
 
 ### Loading and ownership
 
@@ -459,7 +519,34 @@ Link `//:sulfur_graphics_obj` for the loader and Graphics integration, or `//:su
 - Source positions, winding, scale, and axes are preserved. `v x y z w` accepts the rational weight and uses XYZ for polygonal geometry. `v x y z r g b` accepts RGB in [0, 1]. Seven-component vertex records are ambiguous and are rejected. Texture coordinates use U and V, with omitted V defaulting to zero. A third texture component is accepted and ignored for 2D sampling. Images retain their decoded row order, and OBJ maps flip V once after applying scale and offset. [Wavefront OBJ format appendix](https://paulbourke.net/dataformats/obj/obj_spec.pdf).
 - Supplied nonzero normals retain their source values in the CPU asset. Graphics normalizes them on upload. Missing normals use flat face normals with smoothing off. With smoothing enabled, they use an area-weighted sum keyed by source position and smoothing group, including across UV seams. If opposing contributions cancel, the first face normal supplies the direction. Explicit normals override generated values.
 - Math projects a polygon onto the dominant axis plane and triangulates concave faces while preserving winding. Self-intersection, repeated or collinear corners, and degenerate triangles produce diagnostics. A face is nonplanar when a vertex lies more than `1e-5` times the face extent away from its plane through the first vertex. Nonplanar faces are rejected. Free-form curves, surfaces, and execution directives such as `call` and `csh` are unsupported. The loader ignores unrelated metadata statements.
-- MTL supports `newmtl`, `Ka`, `Kd`, `Ks`, `Ke`, `Ns`, `d`, `Tr`, `illum`, `map_Kd`, and `map_d`. The last `d` or `Tr` determines opacity. Material names are case-sensitive and duplicate definitions fail. Unassigned geometry uses a white default material, and undefined material names retain their assignments with default values. Texture maps support `-s`, `-o`, `-clamp`, and `-imfchan` for luminance, RGB, or alpha where applicable. Bump and normal-map names and transforms are retained as metadata. Rendering bump maps, spectral and XYZ material colors, procedural maps, and advanced illumination effects is outside the supported subset. Unsupported options on recognized maps report errors. [Alias|Wavefront MTL format reference](https://github.com/Alhadis/language-wavefront/blob/master/docs/mtl-spec.rst).
+- MTL supports `newmtl`, `Ka`, `Kd`, `Ks`, `Ke`, `Ns`, `d`, `Tr`, `illum`, `Pr`, and `Pm`. The last `d` or `Tr` determines opacity. Material names are case-sensitive and duplicate definitions fail. Unassigned geometry uses a white default material, and undefined material names retain their assignments with default values. A material uses metallic–roughness PBR when it supplies `Pr`, `Pm`, `map_Pr`, or `map_Pm`. Other materials retain their traditional `illum` behavior. An untextured material defaults to roughness 1 and metallic 0. A metallic map with no explicit `Pm` uses a factor of 1 so the map supplies the full value. [Alias|Wavefront MTL reference](https://paulbourke.net/dataformats/mtl/) · [Original PBR extension proposal](https://ben3d.ca/blog/extended-wavefront-obj-mtl-for-pbr/)
+
+| MTL statement | Sulfur behavior |
+| --- | --- |
+| `map_Ka` | Modulates traditional ambient color in linear light. |
+| `map_Kd` | Modulates diffuse or PBR base color in linear light. Uses source alpha for coverage. |
+| `map_Ks` | Modulates traditional specular color in linear light. |
+| `map_Ns` | Multiplies the traditional `Ns` exponent by a sampled linear scalar. The highlight calculation uses a minimum exponent of 1. |
+| `map_Ke` | Modulates emissive color in linear light. Defaults to white emission when `Ke` is omitted. |
+| `map_d` | Multiplies opacity by a sampled scalar. |
+| `bump`, `map_Bump`, `map_bump` | Perturbs the shading normal from height gradients. |
+| `norm` | Samples linear RGB tangent-space normals with +X along U, +Y along the transformed V axis, and +Z along the surface normal. An active normal map takes precedence over bump. Both are retained. |
+| `map_Pr`, `map_Pm` | Multiply roughness and metallic factors by linear scalar channels, defaulting to red. Packed textures can share one decoded image and one Vulkan texture. |
+| `refl` | Preprocesses a material-specific reflection environment. `sphere` uses a mirror-ball projection. Six matching square `cube_*` faces take precedence over a sphere. Incomplete or incompatible face sets remain available as metadata. Material reflections override the specular environment for that material. Global diffuse environment lighting remains independent. |
+| `disp` | Retains the image and map options for geometry displacement. Displacement rendering is deferred. |
+
+| Texture option | Sulfur behavior |
+| --- | --- |
+| `-s`, `-o` | Independent U/V scale and offset. The optional third component is retained as metadata. |
+| `-clamp` | Selects edge clamping or repeat addressing. |
+| `-imfchan` | Selects scalar luminance (`l`), red, green, blue, or alpha (`m`). |
+| `-bm` | Sets bump or normal strength. Signed bump strength can invert the perturbation. Displacement strength is retained as metadata. |
+| `-mm` | Applies base plus gain times the sampled value, after decoding to linear light or linear scalar data. Invalid for RGB normal maps. |
+| `-blendu`, `-blendv` | Selects linear interpolation or nearest sampling independently along each axis. |
+| `-texres` | Retains the requested resolution as metadata. |
+| `-type` | Selects sphere or cube right, left, top, bottom, front, or back on `refl`. Cube order corresponds to +X, −X, +Y, −Y, +Z, −Z. |
+
+Map options are validated for the statement they modify. Later occurrences of an option set its value. Material paths may be quoted or contain spaces. Vendor-specific sheen, clearcoat and anisotropy statements, spectral and XYZ material colors, and procedural material maps are outside the supported subset.
 - Maps decode through the shared image loader, which supports JPEG, PNG, BMP, and binary portable graymap and pixmap. The shader modulates diffuse color with vertex colors and the diffuse map. It multiplies opacity by vertex alpha, diffuse alpha, and the selected opacity-map channel. Map transforms and repeat or clamp-to-edge addressing apply independently. Opacity-map color channels are sampled as scalar data. Graphics performs lighting and blending in linear light with sRGB input colors. `illum 0` uses unlit rendering, `illum 1` uses ambient and Lambert diffuse, and higher values enable Blinn-Phong specular highlights. Emission is supported in both paths.
 - Mesh drawing records opaque sections first. It sorts translucent sections back to front by view-space bounds center, retaining depth tests and disabling depth writes for those sections. Ordering is approximate for intersecting surfaces and triangles within one section. Applications drawing multiple translucent meshes control their mesh submission order.
 
@@ -641,11 +728,125 @@ Call `sulfur_graphics_draw_environment` before scene geometry to draw an optiona
 
 Run `bazel run //examples/graphics:materials -- --environment` for uniform, procedural, panoramic and cubemap lighting with a shadowed spotlight. Pass `--panorama FILE` to load an image. Both lighting examples accept `--headless --frames 3`. Run `bazel run //benchmarks:lighting_bench` to measure GPU preprocessing stages, image allocations, and frame times. On two-thread lavapipe, the 128/16 face configuration with 128 samples used 4,224,000 image bytes and a shared 262,144-byte BRDF lookup. Warm preprocessing took about 43 ms, and the sampled draw took 1.15 ms versus 0.68 ms without environmental lighting in the same benchmark.
 
+## Shared mesh construction
+
+Link `//:sulfur_format_mesh` and include `<sulfur/format/mesh.h>`. Use `sulfur_mesh_build` for a batch or `sulfur_mesh_builder_create`, `sulfur_mesh_builder_append`, and `sulfur_mesh_builder_finish` for mixed geometry. Attribute streams take an explicit byte count, optional stride and offset, and optional indices. Rates select source vertex, corner, face or a constant. A batch accepts triangles, strips, fans, polygon lists, lines, line strips and loops, or points. Each batch supplies its own section identity, names, and material index. Use `UINT32_MAX` for the default material or a missing optional independently indexed attribute.
+
+Use `sulfur_mesh_copy` to copy already indexed geometry. The owned object retains CPU arrays and copies section and material metadata strings. Decoded image objects are borrowed and must outlive uses of the CPU mesh that depend on them. `sulfur_mesh_view` returns the existing `sulfur_mesh_asset` view. `sulfur_mesh_get_edit` exposes writable array contents. Mutating operations can invalidate pointers to those arrays. Destroy the owner with `sulfur_mesh_destroy`. No graphics context is required. The Format builder and the Math primitive generators share the same native vertex buffer allocation routines.
+
+The builder defaults to deterministic exact-attribute deduplication. Source-identity mode preserves each batch's distinct indices. Enable `retain_attribute_origins` to keep the independent indices with other policies. Source-identity processing on an already owned mesh needs those origins. Explicit welding merges compatible vertices within the requested Euclidean tolerance and retains the first matching position. Source position, control-point, skin, morph, and boundary identities can be supplied before construction. Skin and morph identities reference caller-owned deformation data. The output maps triangle corners back to the batch, source corner and source face. When generating normals, equal explicit position identities preserve connectivity across attribute seams. Smoothing groups and crease angles apply together. Group zero separates adjacent faces. OBJ retains its source smoothing-group rules. FBX retains ufbx triangulation, indexing and control-point interpretation.
+
+Use `sulfur_mesh_asset_validate` with optional attribute lengths and mapping sizes for structural validation. Quality checks report degenerate triangles, duplicate and unreferenced vertices, inconsistent winding, nonmanifold edges and open boundaries. Bounds, normals, vertex compaction, winding and affine transforms are separate operations. Remapping calls that return arrays transfer those arrays to the caller, who frees them with `free`. Reflected affine transforms reverse triangle winding and tangent handedness. Construction limits bound counts, temporary and retained memory, and computational work.
+
+Run `bazel run //examples/graphics:mesh` to view the constructed, imported and procedural meshes. Add `-- --headless --frames 3` to render offscreen. Run `bazel run //benchmarks:mesh_benchmark` for the CPU construction benchmark.
+
+In one measured run, the exact policy consolidated 2,097,150 independently described entries to 1,048,575 vertices in 1.14 seconds, retaining about 75.5 MB. The 256×256 OBJ grid retained the same 66,049 vertices and 393,216 indices across the importer refactor. The measured parse, triangulation, deduplication and normal stages totaled about 199 ms before and 211 ms afterward on the same original grid. The bundled FBX gallery import measured about 5.23 ms before and 5.26 ms afterward. These are single-run timings. The OBJ benchmark also reports decoded image count, Vulkan allocations, and mapped and unmapped frame times for the expanded sample.
+
 ## Spatial primitive meshes
 
-Link `//:sulfur_format_model` and include `<sulfur/format/model.h>`. The box, sphere, cylinder, cone, frustum, plane, disk, torus, capsule, ellipsoid and elevation-grid functions return an owned `sulfur_primitive_mesh`. Its writable arrays back its `sulfur_mesh_asset` view. The asset can be uploaded directly through `sulfur_graphics_mesh_create` or referenced from a scene. Destroy it with `sulfur_primitive_mesh_destroy`. Call `sulfur_primitive_mesh_update_bounds` after editing positions. Vertex colors, sections and optional tangent frames are exposed on the owner. Tangents use XYZ and a handedness sign in W. Mesh rendering can reconstruct tangent frames from normals and UVs.
+Include `<sulfur/math.h>` and link `//:sulfur_math_native` for the native Math library. The full Math library also exposes these functions through `//:sulfur`. The box, sphere, cylinder, cone, frustum, plane, disk, torus, capsule, ellipsoid and elevation-grid generators return an owned `sulfur_primitive_mesh`. Its `geometry` view exposes the vertex attributes, indices and bounds. Its sections record triangle ranges and identify geometric surfaces such as caps and box faces. Generation and cleanup need only native Math.
+
+The writable arrays belong to the primitive. Call `sulfur_primitive_mesh_update_bounds` after editing positions and `sulfur_primitive_mesh_destroy` when finished. Optional tangent frames store the direction in XYZ and the handedness sign in W. Mesh rendering can reconstruct tangent frames from normals and UVs.
+
+Existing generator and cleanup function names are available through Math, including for code that still includes the Format model header. Replace uses of the former `primitive->asset` field with `primitive->geometry` for geometry inspection. If you need a `sulfur_mesh_asset` for Graphics or a scene, call `sulfur_mesh_asset_from_primitive` and supply a section array with at least `primitive->section_count` entries. The resulting asset borrows the primitive's arrays and the caller's section array. Populate materials on the asset as needed and pass it to `sulfur_graphics_mesh_create`. You can destroy the primitive once upload returns, or make an independent CPU copy with `sulfur_mesh_copy`.
 
 Revolved primitives and elevation grids use +Y up. The angular seam starts at +X and advances toward −Z. Disks lie in XZ with +Y normals. Plane normals and in-plane up vectors are supplied by the caller. Boxes expose independently selectable faces with sharp edges and separate UVs. Revolved caps have their own UVs and normal vertices. An elevation grid reads row-major samples from left to right along +X, with rows advancing along −Z. Forward diagonals join the next column to the next row. Backward diagonals connect the first and last corner of each cell. Alternating diagonals switch by cell parity. Smooth normals preserve shared indices and flat normals duplicate triangle corners.
+
+Run the Math-only example to print vertex and triangle counts, AABBs and bounding sphere radii. The Graphics example renders a generated torus with a material, ambient and directional lighting, and a camera. Omit the arguments to run the windowed example.
+
+```bash
+bazel run //examples/math:primitives
+bazel run //examples/graphics:mesh -- --headless --frames 3
+```
+
+The existing Math benchmark runner measures generation time, geometry bytes and verified surface, normal, UV, bounds and index results for six primitives. The small, medium, large and extreme presets use 8, 32, 128 and 384 base subdivisions. Select the native single-threaded backend and one or more workloads.
+
+```bash
+bazel run -c opt //benchmarks:benchmark -- primitive-box primitive-sphere primitive-cylinder primitive-torus primitive-capsule primitive-elevation --backend native-single --size extreme --repeat 15 --warmup 3
+```
+
+In a before-and-after optimized build on the same pinned CPU, all 24 workload and preset combinations passed numerical verification. The extreme preset reported these median generation times over 21 runs.
+
+| Primitive | Before (ms) | Math (ms) | Retained Math storage |
+| --- | ---: | ---: | ---: |
+| Box | 29.100 | 29.265 | 47.39 MiB |
+| Sphere | 3.450 | 3.449 | 3.95 MiB |
+| Cylinder | 2.872 | 2.876 | 4.01 MiB |
+| Torus | 3.453 | 3.452 | 3.96 MiB |
+| Capsule | 3.423 | 3.421 | 3.97 MiB |
+| Elevation grid | 250.089 | 250.916 | 7.90 MiB |
+
+Peak process memory for the extreme suite was about 166 MiB in both builds. Repeated medium sphere and torus timings ranged from about 21 to 27 microseconds in both builds, so that comparison is inconclusive.
+
+## Coordinate systems and scenes
+
+Include `<sulfur/math.h>` and link `//:sulfur_math_native` for native coordinate and reference-frame mathematics. Include `<sulfur/scene.h>` and link `//:sulfur_scene` for native scene construction and instance evaluation. Scene depends on native Math and neutral mesh declarations in `<sulfur/mesh.h>`. Format importers translate into the same scene types. `<sulfur/format/scene.h>` remains a forwarding header. Existing scene and animation function names remain available, and direct Graphics calls use the existing Vulkan APIs independently of Scene.
+
+### Coordinate conventions
+
+Angles are radians. All built-in charts map to a right-handed Cartesian embedding. For the angular charts the azimuth follows +X toward +Y viewed from +Z. This mathematical axis convention gives cylindrical height and geographical north the +Z axis. Choose scene orientation separately with a frame rotation. Lengths use the units of the chart, which are separate from a reference frame's scale. A null chart denotes Cartesian 3D.
+
+| Chart | Native order | Domain and equivalent values |
+| --- | --- | --- |
+| Cartesian 2D | X, Y | Finite coordinates in the XY plane. |
+| Cartesian 3D | X, Y, Z | Finite coordinates in space. |
+| Polar | Radius, azimuth | Radius ≥ 0. All azimuths are equivalent at radius zero. |
+| Cylindrical | Radius, azimuth, height | Radius ≥ 0. Azimuth is indeterminate on the +Z/−Z axis. |
+| Spherical | Radius, inclination, azimuth | Radius ≥ 0. Inclination is measured from +Z in [0, π]. Azimuth is indeterminate at either pole, and both angles are indeterminate at the origin. |
+| Geodetic | Latitude, longitude, altitude | Latitude is measured from the equator in [−π/2, π/2]. Longitude is indeterminate at the poles. Altitude is along the outward normal of a caller-supplied ellipsoid of revolution. |
+
+Azimuths and longitudes differing by a whole turn are equivalent. Inverse and normalization operations wrap periodic angles into [−π, π), with an inverse choosing zero for indeterminate angles. Geodetic equatorial and polar radii must be positive and use the same units as altitude. Spherical, oblate, and prolate ellipsoids are supported within FP64 range. To keep the inverse single-valued, altitude must exceed the negative of the shortest principal curvature radius. The center of the ellipsoid has no inverse. Near singularities, a stable physical position may have poorly determined angles and unavailable inverse derivatives.
+
+Use `sulfur_coordinate_convert_f64` or `sulfur_coordinate_convert_bulk_f64` to map between charts with the same embedding dimension. A 2D frame can embed a chart in its own XY plane in 3D. Resolving into a planar target requires the point to lie in that plane within roundoff. FP32 entry points use FP64 intermediates and round on output. Convert into separate storage to preserve authoritative samples. Bulk conversion may write output before a failed item. Exact in-place conversion is supported when input and output strides match, and partial overlap returns an error.
+
+Custom descriptors declare their native and embedding dimensions, callback availability, optional periods, and caller-owned context. Forward maps receive a native vector and write an embedding vector. Inverse maps receive an embedding vector and write a native vector. Normalization returns a native vector. Differential and metric callbacks receive a native point. Their row-major output shapes are embedding × native for the Jacobian, native × embedding for the inverse Jacobian, and native × native for the metric. Capabilities are queried with `sulfur_coordinate_supports`. A missing operation returns `SULFUR_STATUS_UNSUPPORTED`. Callbacks must fill every promised element on success and must not retain input or output pointers. Descriptors, period arrays, and user contexts must outlive their callers. Native calls are synchronous. The context-enabled bulk operation only partitions a custom mapping when the caller marks its callbacks thread-safe. General dimensions are supported by the Math mapping APIs. Scene placement accepts two or three native and embedding components.
+
+Position mapping, local displacement and velocity, unit direction, normal, and local measure use different operations. The Jacobian maps displacements and coordinate rates. Normal conversion uses the inverse transpose. The metric gives local length, area, and volume for supplied tangent vectors. It does not compute a global geodesic. Nonlinear native acceleration and generalized forces return unsupported. Reference-frame kinematics can add frame motion to velocities and Cartesian accelerations when the application supplies homogeneous matrix derivatives. Derivative matrices must have a zero bottom row. The optional second-derivative pointer is null when acceleration is not requested.
+
+### Scene assets and frames
+
+Build a native asset with `sulfur_scene_create`, the add operations, and `sulfur_scene_node_default`. Add referenced resources and parents before their nodes. Shared definitions can be used in multiple occurrences with different parents and independent instance state. The builder copies descriptors and owns its arrays. It borrows mesh data, definitions, names, frames, and callback contexts. Calling `sulfur_scene_get_asset` seals the builder. Assets and their borrowed data must outlive instances. Application-owned arrays can also be exposed directly as a read-only `sulfur_scene_asset`.
+
+An enabled placement retains the supplied FP64 native position. Resolution selects a chart from the node placement, its assigned frame, or the scene default. Placement adds a converted translation to the local affine matrix. A node with an explicit frame resolves relative to that frame and the scene root. Its parent still controls hierarchy and inherited visibility. Without an explicit frame, the parent's world transform supplies the spatial basis. Reference-frame origins use the parent's chart, orientations use quaternions, and units scale into the parent's units. The optional motion matrix is applied in local frame space at the caller's explicit time. Compatible frames convert through their common ancestor to avoid large shared translation cancellation.
+
+Legacy Cartesian instances use FP32 affine state. A coordinate placement, a frame association, or an explicit FP64 transform enables FP64 spatial evaluation. `sulfur_transform_spatial_f64` composes translation, center, rotation, oriented scale, and the inverse center shift. `sulfur_scene_instance_get_render_transform` subtracts a caller-supplied world origin in FP64 before narrowing the result to FP32 for Vulkan. Resolution is limited by the precision of the authoritative world representation. Local offsets smaller than its FP64 spacing cannot be recovered from an already rounded absolute position.
+
+Evaluate with `sulfur_scene_instance_update_at` after modifying state. Unchanged frame-free scenes return immediately. A dirty node and its descendants are reevaluated in parent order. Advancing time invalidates moving frames and their dependents. Increment a frame's revision after changing its published data or motion parameters. Increment the placement revision and set it again, or call `sulfur_scene_instance_invalidate`, after edits to a borrowed chart or geometry. GPU mesh uploads remain explicitly managed by the application. Read resolved state after a successful update. The owning thread supplies descriptor changes and should serialize access to each mutable instance.
+
+Mesh placement leaves vertex data Cartesian. For nonlinear vertex coordinates, call `sulfur_geometry_map_coordinates` with native FP64 samples and caller-owned position, index, normal, and tangent output arrays. The mapper handles differential normals and tangents, flips winding for a consistently orientation-reversing mapping, rejects singular or mixed-orientation indexed samples, and recomputes bounds. It maps an existing tessellation. Callers choose sufficient tessellation for curvature and split surfaces across discontinuities.
+
+Animation retains existing FP32 clip, blend, skin, and morph behavior. `sulfur_animation_apply_position` samples explicitly in native components, Cartesian space, periodic components by the shorter turn, spherical direction, or an application callback. A spherical-direction sample interpolates direction on a sphere and radius independently. Antipodal or zero directions can require a different policy. The resulting coordinate sample becomes the occurrence's native pose. Frame evaluation then follows the same Scene update path as a nonanimated position.
+
+### Examples and performance
+
+```bash
+bazel run //examples/math:coordinates
+bazel run //examples/graphics:mixed_coordinates -- --headless --frames 3
+bazel run //examples/graphics:planetary_frames -- --headless --frames 3
+bazel run //examples/graphics:custom_coordinates -- --headless --frames 3
+bazel run -c opt //benchmarks:benchmark -- coordinate-spherical coordinate-geodetic scene-dynamic scene-full --size extreme --backend native-single --backend native-multi --backend sulfur-math --threads 4
+bazel run -c opt //benchmarks:lighting_bench -- --large-world
+```
+
+Omit the headless options for interactive rendering. Tab selects an object. Up and Down select a native component, and Left and Right change it. The planetary example uses the existing FP64 N-body solver in a planet-centered frame and applies a rotating geodetic surface frame. The custom example implements parabolic shear entirely in application callbacks and uses it for placement and a tessellated surface.
+
+Use the context-enabled bulk API from `//:sulfur` for the existing measured native strategy selection. The benchmark compares native single-threaded and multithreaded conversion and uses the existing Vulkan Compute affine point path to evaluate transfer costs for the Cartesian workload. Nonlinear built-in charts and custom callbacks execute natively. Applications with a matching Vulkan program can submit it through the existing Compute API and are responsible for validating its equivalence to their callbacks.
+
+The optimized benchmark verified 27 backend runs in each of four presets, from 256 to 1,048,576 positions and up to 262,144 scene nodes. The largest run produced the following medians on this machine. The parent-first baseline reproduces the old Cartesian traversal without Scene's incremental cache.
+
+| Workload | Native single or parent-first baseline | Four CPU workers | Sulfur Math or Scene |
+| --- | ---: | ---: | ---: |
+| Cartesian, 1,048,576 positions | 2.86 ms | 1.89 ms | 5.42 ms, existing Vulkan affine path |
+| Spherical, 1,048,576 positions | 62.64 ms | 16.09 ms | 17.96 ms, native strategy |
+| Geodetic, 1,048,576 positions | 66.15 ms | 16.81 ms | 18.90 ms, native strategy |
+| Static scene, 262,144 nodes | 6.78 ms | — | 0.0005 ms, zero nodes evaluated |
+| Sparse change, 262,144 nodes | 6.84 ms | — | 0.193 ms, 16 nodes evaluated |
+| Full invalidation, 262,144 nodes | 6.72 ms | — | 6.16 ms |
+| Moving frames, 65,536 affected nodes | — | — | 7.19 ms |
+
+Peak process RSS for the extreme suite was about 433 MiB, including setup, coexisting benchmark buffers and device allocations. At one million Cartesian positions, the existing Vulkan path used two reported participants, two partitions and two submissions. It reported 48 MiB of upload and about 115 MiB peak device allocation, with about 2.38 ms upload and 2.19 ms readback. That workload favored native execution. The maximum measured absolute analytical error in the largest geodetic conversion was about 7 × 10⁻¹⁰ chart length units.
+
+The Vulkan large-world benchmark matched pixels exactly between equivalent scenes at the origin and a world offset of 10¹². It rendered 128 draws in 6.15 and 6.19 ms respectively, including submission and wait, and verified 589,824 bytes of FP32 pixel readback per case. These are workload-specific measurements.
 
 ## Windowing
 

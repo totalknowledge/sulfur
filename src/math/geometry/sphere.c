@@ -1,5 +1,6 @@
 #include "math/math_internal.h"
 #include "scheduler/scheduler_internal.h"
+#include "intersection_internal.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -20,73 +21,6 @@ typedef struct sphere_state {
     uint32_t count;
 } sphere_state;
 
-typedef struct sphere_native_ctx {
-    const void *rays;
-    const void *spheres;
-    void *hits;
-    uint32_t sphere_count;
-    bool wide;
-} sphere_native_ctx;
-
-static bool sphere_intersection(double ox, double oy, double oz,
-                                double dx, double dy, double dz,
-                                double cx, double cy, double cz, double radius,
-                                double *distance)
-{
-    if (!isfinite(ox) || !isfinite(oy) || !isfinite(oz) ||
-        !isfinite(dx) || !isfinite(dy) || !isfinite(dz) ||
-        !isfinite(cx) || !isfinite(cy) || !isfinite(cz) ||
-        !isfinite(radius) || radius <= 0.0) {
-        return false;
-    }
-    const double rx = ox - cx;
-    const double ry = oy - cy;
-    const double rz = oz - cz;
-    const double a = dx * dx + dy * dy + dz * dz;
-    if (!(a > 0.0)) {
-        return false;
-    }
-    const double half_b = rx * dx + ry * dy + rz * dz;
-    const double c = rx * rx + ry * ry + rz * rz - radius * radius;
-    const double discriminant = half_b * half_b - a * c;
-    if (!(discriminant >= 0.0)) {
-        return false;
-    }
-    const double root = sqrt(discriminant);
-    double t = (-half_b - root) / a;
-    if (t < 0.0) {
-        t = (-half_b + root) / a;
-    }
-    if (!(t >= 0.0) || !isfinite(t)) {
-        return false;
-    }
-    if (distance != NULL) {
-        *distance = t;
-    }
-    return true;
-}
-
-bool sulfur_ray_intersect_sphere_f32(sulfur_rayf ray, sulfur_spheref sphere, float *t_out)
-{
-    double distance = 0.0;
-    const bool hit = sphere_intersection(ray.origin.x, ray.origin.y, ray.origin.z,
-                                         ray.direction.x, ray.direction.y, ray.direction.z,
-                                         sphere.center.x, sphere.center.y, sphere.center.z,
-                                         sphere.radius, &distance);
-    if (hit && t_out != NULL) {
-        *t_out = (float)distance;
-    }
-    return hit;
-}
-
-bool sulfur_ray_intersect_sphere_f64(sulfur_rayd ray, sulfur_sphered sphere, double *t_out)
-{
-    return sphere_intersection(ray.origin.x, ray.origin.y, ray.origin.z,
-                               ray.direction.x, ray.direction.y, ray.direction.z,
-                               sphere.center.x, sphere.center.y, sphere.center.z,
-                               sphere.radius, t_out);
-}
-
 static sulfur_status sphere_partition(void *user, uint64_t first, uint32_t count,
                                       void *push, uint32_t size, uint32_t workgroups[3])
 {
@@ -101,49 +35,6 @@ static sulfur_status sphere_partition(void *user, uint64_t first, uint32_t count
     workgroups[1] = 1U;
     workgroups[2] = 1U;
     return SULFUR_STATUS_SUCCESS;
-}
-
-static void sphere_native_slice(void *user, uint64_t begin, uint64_t end, uint32_t worker_idx)
-{
-    (void)worker_idx;
-    const sphere_native_ctx *c = user;
-    if (c->wide) {
-        const sulfur_rayd *source_rays = c->rays;
-        const sulfur_sphered *source_spheres = c->spheres;
-        sulfur_sphere_hitd *destination = c->hits;
-        for (uint64_t i = begin; i < end; ++i) {
-            sulfur_sphere_hitd result = {.t = -1.0, .closest_sphere = UINT32_MAX};
-            for (uint32_t j = 0U; j < c->sphere_count; ++j) {
-                double t = 0.0;
-                if (sulfur_ray_intersect_sphere_f64(source_rays[i], source_spheres[j], &t)) {
-                    ++result.hit_count;
-                    if (result.closest_sphere == UINT32_MAX || t < result.t) {
-                        result.t = t;
-                        result.closest_sphere = j;
-                    }
-                }
-            }
-            destination[i] = result;
-        }
-    } else {
-        const sulfur_rayf *source_rays = c->rays;
-        const sulfur_spheref *source_spheres = c->spheres;
-        sulfur_sphere_hitf *destination = c->hits;
-        for (uint64_t i = begin; i < end; ++i) {
-            sulfur_sphere_hitf result = {.t = -1.0f, .closest_sphere = UINT32_MAX};
-            for (uint32_t j = 0U; j < c->sphere_count; ++j) {
-                float t = 0.0f;
-                if (sulfur_ray_intersect_sphere_f32(source_rays[i], source_spheres[j], &t)) {
-                    ++result.hit_count;
-                    if (result.closest_sphere == UINT32_MAX || t < result.t) {
-                        result.t = t;
-                        result.closest_sphere = j;
-                    }
-                }
-            }
-            destination[i] = result;
-        }
-    }
 }
 
 static sulfur_status sphere_batch(sulfur_math_context *context, bool wide,
@@ -257,9 +148,9 @@ static sulfur_status sphere_batch(sulfur_math_context *context, bool wide,
         (strat == SULFUR_MATH_STRATEGY_NATIVE_MULTI ||
          (strat == SULFUR_MATH_STRATEGY_SCHEDULED && ray_count >= 256U))) {
         workers = sulfur_native_pool_parallel_for(
-            sulfur_math_get_native_pool(context), ray_count, 256U, sphere_native_slice, &nctx);
+            sulfur_math_get_native_pool(context), ray_count, 256U, sulfur_ray_spheres_native_slice, &nctx);
     } else {
-        sphere_native_slice(&nctx, 0U, ray_count, 0U);
+        sulfur_ray_spheres_native_slice(&nctx, 0U, ray_count, 0U);
     }
     const double elapsed = sulfur_math_now() - native_started;
     const sulfur_math_strategy actual = workers > 1U ? SULFUR_MATH_STRATEGY_NATIVE_MULTI

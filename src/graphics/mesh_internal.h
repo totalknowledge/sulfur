@@ -19,12 +19,19 @@ typedef struct graphics_mesh_order {
     float depth;
 } graphics_mesh_order;
 
+typedef struct graphics_mesh_reflection {
+    sulfur_graphics_environment *environment;
+    bool owned;
+} graphics_mesh_reflection;
+
 struct sulfur_graphics_mesh {
     sulfur_graphics_context *context;
     sulfur_graphics_geometry *geometry;
     graphics_mesh_section *sections;
     graphics_mesh_order *order;
     sulfur_graphics_texture **images;
+    graphics_mesh_reflection *reflections;
+    uint32_t reflection_count;
     uint32_t section_count;
     uint32_t image_count;
     uint32_t blended_count;

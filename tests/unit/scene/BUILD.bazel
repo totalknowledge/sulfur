@@ -1,0 +1,13 @@
+load("@rules_cc//cc:cc_test.bzl", "cc_test")
+
+cc_test(
+    name = "scene_test",
+    srcs = ["scene_test.c"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    deps = ["//:sulfur_scene", "@cmocka//:cmocka"],
+    linkstatic = True,
+    linkopts = select({
+        "@platforms//os:linux": ["-Wl,--wrap=calloc"],
+        "//conditions:default": [],
+    }),
+)

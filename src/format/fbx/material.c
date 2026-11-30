@@ -8,35 +8,7 @@
 
 static bool fbx_relative_path(char *path)
 {
-    if (*path == '\0' || *path == '/' || *path == '\\') {
-        return false;
-    }
-    for (char *p = path; *p != '\0'; ++p) {
-        if (*p == ':' || (unsigned char)*p < 32U) {
-            return false;
-        }
-        if (*p == '\\') {
-            *p = '/';
-        }
-    }
-    char *write = path;
-    for (const char *p = path; *p != '\0';) {
-        const char *slash = strchr(p, '/');
-        const size_t len = slash != NULL ? (size_t)(slash - p) : strlen(p);
-        if (len == 2U && p[0] == '.' && p[1] == '.') {
-            return false;
-        }
-        if (len != 0U && !(len == 1U && p[0] == '.')) {
-            if (write != path) {
-                *write++ = '/';
-            }
-            memmove(write, p, len);
-            write += len;
-        }
-        p += len + (slash != NULL);
-    }
-    *write = '\0';
-    return write != path;
+    return asset_normalize_path(path,path,0U,false,true) == ASSET_PATH_VALID;
 }
 
 static uint32_t fbx_texture_image(fbx_import *import, uint32_t file_id)
@@ -132,19 +104,11 @@ static uint32_t fbx_texture_image(fbx_import *import, uint32_t file_id)
         return UINT32_MAX;
     }
     sulfur_image_info info;
-    const uint8_t *pixels;
-    sulfur_image_get_info(image, &info);
-    if (sulfur_image_get_pixels(image, &pixels) != SULFUR_STATUS_SUCCESS) {
+    bool transparent;
+    if (asset_image_info(image,&info,&transparent) != SULFUR_STATUS_SUCCESS) {
         sulfur_image_destroy(image);
-        fbx_warn(import, SULFUR_FBX_DIAGNOSTIC_RESOURCE, "material texture must use RGBA8");
+        fbx_warn(import,SULFUR_FBX_DIAGNOSTIC_RESOURCE,"material texture must use RGBA8");
         return UINT32_MAX;
-    }
-    bool transparent = false;
-    for (size_t i = 3U; i < info.byte_count; i += 4U) {
-        if (pixels[i] != 255U) {
-            transparent = true;
-            break;
-        }
     }
     sulfur_fbx *asset = import->asset;
     const uint32_t index = asset->image_count++;

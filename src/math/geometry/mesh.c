@@ -1,9 +1,58 @@
-#include <sulfur/math/geometry.h>
+#include "mesh_internal.h"
+#include <sulfur/math/coordinate.h>
 
 #include <float.h>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
+
+const size_t sulfur_geometry_attribute_widths[ATTRIBUTE_COUNT] = {
+    sizeof(sulfur_vec3f), sizeof(sulfur_vec3f), sizeof(sulfur_vec2f), sizeof(sulfur_vec4f), sizeof(sulfur_vec4f),
+};
+
+sulfur_status sulfur_geometry_allocate_array(size_t count, size_t width, size_t limit, size_t *allocated,
+                                             void **output)
+{
+    *output = NULL;
+    if (count == 0U) {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    if (width == 0U || *allocated > limit || count > (limit - *allocated) / width) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    void *data = calloc(count, width);
+    if (data == NULL) {
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    *allocated += count * width;
+    *output = data;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_geometry_allocate_vertices(uint32_t count, unsigned mask, size_t limit, size_t *allocated,
+                                                sulfur_geometry_vertices *vertices)
+{
+    void *arrays[ATTRIBUTE_COUNT] = {0};
+    sulfur_status status = SULFUR_STATUS_SUCCESS;
+    for (unsigned i = 0U; i < ATTRIBUTE_COUNT && status == SULFUR_STATUS_SUCCESS; ++i) {
+        if ((mask & (1U << i)) != 0U) {
+            status = sulfur_geometry_allocate_array(count, sulfur_geometry_attribute_widths[i], limit, allocated,
+                                                    &arrays[i]);
+        }
+    }
+    *vertices = (sulfur_geometry_vertices){.positions = arrays[POSITION], .normals = arrays[NORMAL],
+        .texcoords = arrays[TEXCOORD], .colors = arrays[COLOR], .tangents = arrays[TANGENT]};
+    return status;
+}
+
+void sulfur_geometry_free_vertices(sulfur_geometry_vertices vertices)
+{
+    free(vertices.positions);
+    free(vertices.normals);
+    free(vertices.texcoords);
+    free(vertices.colors);
+    free(vertices.tangents);
+}
 
 static double polygon_cross(const float *positions, uint32_t first,
                             uint32_t second, uint32_t third)
@@ -417,8 +466,8 @@ typedef struct surface_face {
 } surface_face;
 
 typedef struct surface_half_edge {
-    uint32_t low;
-    uint32_t high;
+    uint64_t low;
+    uint64_t high;
     uint32_t from;
     uint32_t to;
     bool forward;
@@ -446,11 +495,9 @@ static int compare_surface_faces(const void *left, const void *right)
 static int compare_surface_edges(const void *left, const void *right)
 {
     const surface_half_edge *a = left, *b = right;
-    int order = compare_u32(a->low, b->low);
-    if (order == 0) {
-        order = compare_u32(a->high, b->high);
-    }
-    return order != 0 ? order : compare_u32(a->from, b->from);
+    if (a->low != b->low) return a->low < b->low ? -1 : 1;
+    if (a->high != b->high) return a->high < b->high ? -1 : 1;
+    return compare_u32(a->from,b->from);
 }
 
 static int compare_corner_faces(const void *left, const void *right)
@@ -539,7 +586,7 @@ sulfur_status sulfur_surface_normals_generate(const sulfur_surface_normal_desc *
 
     for (uint32_t i = 0U; i < triangles; ++i) {
         sulfur_vec3f positions[3];
-        uint32_t ids[3];
+        uint64_t ids[3];
         uint32_t base = i * 3U;
         for (uint32_t j = 0U; j < 3U; ++j) {
             uint32_t index = base + j;
@@ -549,7 +596,9 @@ sulfur_status sulfur_surface_normals_generate(const sulfur_surface_normal_desc *
                 goto finish;
             }
             positions[j] = desc->positions[source];
-            ids[j] = desc->position_ids == NULL ? source : desc->position_ids[source];
+            const uint32_t position = desc->position_ids == NULL ? source : desc->position_ids[source];
+            const uint32_t domain = desc->position_domains == NULL ? 0U : desc->position_domains[source];
+            ids[j] = (uint64_t)position << 32U | domain;
             corners[index] = (surface_corner){.index = index, .source = source};
             parents[index] = index;
         }
@@ -746,4 +795,90 @@ sulfur_status sulfur_mesh_bounds_f32(const sulfur_vec3f *positions, uint32_t cou
     }
     *bounds = (sulfur_mesh_bounds){{min, max}, center, dimensions, sqrt(radius)};
     return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_geometry_map_coordinates(const sulfur_geometry_coordinate_map *source,
+    sulfur_geometry_vertices output, uint32_t *triangles, sulfur_mesh_bounds *bounds)
+{
+    if (source == NULL || source->positions == NULL || source->vertex_count == 0U || output.positions == NULL ||
+        bounds == NULL || (output.normals != NULL && source->normals == NULL) ||
+        (output.tangents != NULL && (source->tangents == NULL || output.normals == NULL)) ||
+        (source->index_count != 0U && (source->triangles == NULL || triangles == NULL || source->index_count % 3U != 0U))) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    const sulfur_coordinate_system *system = source->coordinates;
+    if (sulfur_coordinate_dimensions(system) != 3U || sulfur_coordinate_embedding_dimensions(system) != 3U) {
+        return SULFUR_STATUS_UNSUPPORTED;
+    }
+    for (uint32_t i = 0U; i < source->index_count; ++i) {
+        if (source->triangles[i] >= source->vertex_count) {
+            return SULFUR_STATUS_INVALID_RANGE;
+        }
+    }
+    int orientation = 0;
+    for (uint32_t i = 0U; i < source->vertex_count; ++i) {
+        const sulfur_vec3d p = source->positions[i];
+        const double point[] = {p.x, p.y, p.z};
+        double cartesian[3];
+        sulfur_status status = sulfur_coordinate_evaluate_f64(system, SULFUR_COORDINATE_FORWARD, point, cartesian);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            return status;
+        }
+        const sulfur_vec3d position = sulfur_vec3d_sub((sulfur_vec3d){cartesian[0], cartesian[1], cartesian[2]}, source->origin);
+        if (!isfinite(position.x) || !isfinite(position.y) || !isfinite(position.z) ||
+            fabs(position.x) > FLT_MAX || fabs(position.y) > FLT_MAX || fabs(position.z) > FLT_MAX) {
+            return SULFUR_STATUS_INVALID_RANGE;
+        }
+        output.positions[i] = (sulfur_vec3f){(float)position.x, (float)position.y, (float)position.z};
+        if (source->index_count != 0U || output.tangents != NULL) {
+            sulfur_mat3d jacobian;
+            status = sulfur_coordinate_evaluate_f64(system, SULFUR_COORDINATE_JACOBIAN, point, jacobian.m);
+            if (status != SULFUR_STATUS_SUCCESS) {
+                return status;
+            }
+            const double determinant = sulfur_mat3d_determinant(jacobian);
+            const int sign = determinant < 0.0 ? -1 : 1;
+            if (!isfinite(determinant) || determinant == 0.0 || (orientation != 0 && orientation != sign)) {
+                return SULFUR_STATUS_INVALID_RANGE;
+            }
+            orientation = sign;
+        }
+        if (output.normals != NULL) {
+            const sulfur_vec3f n = source->normals[i];
+            sulfur_vec3d normal;
+            status = sulfur_coordinate_vector_f64(system, p, SULFUR_COORDINATE_NORMAL,
+                (sulfur_vec3d){n.x, n.y, n.z}, &normal);
+            if (status != SULFUR_STATUS_SUCCESS) {
+                return status;
+            }
+            output.normals[i] = (sulfur_vec3f){(float)normal.x, (float)normal.y, (float)normal.z};
+            if (output.tangents != NULL) {
+                const sulfur_vec4f t = source->tangents[i];
+                sulfur_vec3d tangent;
+                status = sulfur_coordinate_vector_f64(system, p, SULFUR_COORDINATE_DISPLACEMENT,
+                    (sulfur_vec3d){t.x, t.y, t.z}, &tangent);
+                if (status == SULFUR_STATUS_SUCCESS) {
+                    status = sulfur_vec3d_normalize(sulfur_vec3d_sub(tangent,
+                        sulfur_vec3d_scale(normal, sulfur_vec3d_dot(tangent, normal))), &tangent);
+                }
+                if (status != SULFUR_STATUS_SUCCESS || (t.w != 1.f && t.w != -1.f)) {
+                    return status != SULFUR_STATUS_SUCCESS ? status : SULFUR_STATUS_INVALID_ARGUMENT;
+                }
+                output.tangents[i] = (sulfur_vec4f){(float)tangent.x, (float)tangent.y, (float)tangent.z, t.w * orientation};
+            }
+        }
+    }
+    for (uint32_t i = 0U; i < source->index_count; i += 3U) {
+        const uint32_t a = source->triangles[i], b = source->triangles[i + 1U], c = source->triangles[i + 2U];
+        const sulfur_vec3f vertices[] = {output.positions[a], output.positions[b], output.positions[c]};
+        sulfur_vec3f normal;
+        const sulfur_status status = sulfur_face_normal_f32(vertices, 3U, &normal);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            return status;
+        }
+        triangles[i] = a;
+        triangles[i + 1U] = orientation < 0 ? c : b;
+        triangles[i + 2U] = orientation < 0 ? b : c;
+    }
+    return sulfur_mesh_bounds_f32(output.positions, source->vertex_count, bounds);
 }

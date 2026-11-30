@@ -1,7 +1,7 @@
 #ifndef SULFUR_MATH_QUATERNION_H
 #define SULFUR_MATH_QUATERNION_H
 
-#include <sulfur/math.h>
+#include <sulfur/math/types.h>
 #include <sulfur/math/matrix.h>
 #include <sulfur/math/vector.h>
 

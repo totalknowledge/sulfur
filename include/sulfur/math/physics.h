@@ -1,7 +1,7 @@
 #ifndef SULFUR_MATH_PHYSICS_H
 #define SULFUR_MATH_PHYSICS_H
 
-#include <sulfur/math.h>
+#include <sulfur/math/types.h>
 #include <sulfur/math/vector.h>
 
 #ifdef __cplusplus

@@ -1,5 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 
+#include <sulfur/math/arithmetic.h>
 #include <sulfur/graphics.h>
 #include <sulfur/window.h>
 

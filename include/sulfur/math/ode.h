@@ -1,7 +1,7 @@
 #ifndef SULFUR_MATH_ODE_H
 #define SULFUR_MATH_ODE_H
 
-#include <sulfur/math.h>
+#include <sulfur/math/types.h>
 
 #ifdef __cplusplus
 extern "C" {

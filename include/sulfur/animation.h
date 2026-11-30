@@ -1,7 +1,7 @@
 #ifndef SULFUR_ANIMATION_H
 #define SULFUR_ANIMATION_H
 
-#include <sulfur/format/scene.h>
+#include <sulfur/scene.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -76,43 +76,24 @@ typedef struct sulfur_animation_binding_diagnostic {
     const char *property;
 } sulfur_animation_binding_diagnostic;
 
-typedef struct sulfur_skin_joint {
-    uint32_t node;
-    sulfur_mat4f bind_world;
-    sulfur_mat4f inverse_bind;
-    sulfur_mat4f geometry_to_joint;
-} sulfur_skin_joint;
+typedef enum sulfur_animation_coordinates {
+    SULFUR_ANIMATION_COORDINATES_NATIVE,
+    SULFUR_ANIMATION_COORDINATES_CARTESIAN,
+    SULFUR_ANIMATION_COORDINATES_PERIODIC,
+    SULFUR_ANIMATION_COORDINATES_SPHERICAL_DIRECTION,
+    SULFUR_ANIMATION_COORDINATES_CUSTOM,
+} sulfur_animation_coordinates;
 
-typedef struct sulfur_skin_influence {
-    uint32_t joint;
-    float weight;
-} sulfur_skin_influence;
+typedef sulfur_status (*sulfur_animation_coordinate_fn)(sulfur_vec3d first, sulfur_vec3d second,
+    double fraction, sulfur_vec3d *result, void *user);
 
-struct sulfur_scene_skin {
-    const sulfur_skin_joint *joints;
-    uint32_t joint_count;
-    const uint32_t *first_influence;
-    const sulfur_skin_influence *influences;
-    uint32_t influence_count;
-};
+sulfur_status sulfur_animation_interpolate_position(const sulfur_coordinate_system *system,
+    sulfur_animation_coordinates policy, sulfur_vec3d first, sulfur_vec3d second, double fraction,
+    sulfur_animation_coordinate_fn custom, void *user, sulfur_vec3d *result);
 
-typedef struct sulfur_morph_shape {
-    const char *name;
-    float weight;
-    const sulfur_vec3f *positions;
-    const sulfur_vec3f *normals;
-    const sulfur_vec3f *tangents;
-} sulfur_morph_shape;
-
-struct sulfur_scene_morph {
-    const char *name;
-    uint64_t id;
-    const sulfur_morph_shape *shapes;
-    uint32_t shape_count;
-    float default_weight;
-    float min_weight;
-    float max_weight;
-};
+sulfur_status sulfur_animation_apply_position(sulfur_scene_instance *instance, uint32_t node,
+    sulfur_animation_coordinates policy, sulfur_vec3d first, sulfur_vec3d second, double fraction,
+    sulfur_animation_coordinate_fn custom, void *user);
 
 sulfur_status sulfur_animation_track_sample(const sulfur_animation_track *track, double time, sulfur_vec4f *value);
 sulfur_status sulfur_animation_playback_advance(const sulfur_animation_clip *clip, double elapsed,
@@ -124,9 +105,6 @@ sulfur_status sulfur_animation_bind_with_diagnostic(const sulfur_scene_asset *so
     sulfur_animation_binding_diagnostic *diagnostic);
 sulfur_status sulfur_animation_apply(sulfur_scene_instance *instance, const sulfur_animation_sample *first,
     const sulfur_animation_sample *second, float blend);
-sulfur_status sulfur_scene_instance_set_morph(sulfur_scene_instance *instance, uint32_t node, uint32_t channel, float weight);
-sulfur_status sulfur_scene_instance_get_morph(const sulfur_scene_instance *instance, uint32_t node, uint32_t channel,
-    float *weight);
 sulfur_status sulfur_morph_sample(const sulfur_scene_morph *morph, float weight, uint32_t indices[2], float factors[2]);
 sulfur_status sulfur_scene_skin_palette(const sulfur_scene_instance *instance, uint32_t node,
     sulfur_mat4f *positions, sulfur_mat3f *normals, uint32_t capacity);

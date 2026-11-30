@@ -2,6 +2,7 @@
 #define SULFUR_MATH_INTERNAL_H
 
 #include <sulfur/math.h>
+#include "native_internal.h"
 #include <sulfur/scheduler.h>
 
 typedef enum sulfur_math_program_id {
@@ -199,10 +200,6 @@ struct sulfur_math_context {
 double sulfur_math_now(void);
 void sulfur_math_begin_operation(sulfur_math_context *context);
 void sulfur_math_end_operation(sulfur_math_context *context, double started);
-bool sulfur_math_mul_u64(uint64_t a, uint64_t b, uint64_t *out);
-bool sulfur_math_ranges_partial_overlap(const void *a, const void *b, uint64_t bytes);
-bool sulfur_math_ranges_overlap(const void *a, uint64_t a_bytes,
-                                const void *b, uint64_t b_bytes);
 bool sulfur_math_should_schedule(sulfur_math_context *context,
                                  sulfur_math_op_class op_class,
                                  bool fp64,

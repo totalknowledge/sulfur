@@ -48,3 +48,15 @@ cc_test(
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     deps = ["//:sulfur_format_model", "//:sulfur_animation", "@cmocka//:cmocka", "@ufbx//:ufbx"],
 )
+
+cc_test(
+    name = "mesh_test",
+    srcs = ["mesh_test.c"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    deps = ["//:sulfur_format_mesh", "@cmocka//:cmocka"],
+    linkstatic = True,
+    linkopts = select({
+        "@platforms//os:linux": ["-Wl,--wrap=malloc", "-Wl,--wrap=calloc"],
+        "//conditions:default": [],
+    }),
+)

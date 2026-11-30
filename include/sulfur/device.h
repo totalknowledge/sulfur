@@ -1,6 +1,8 @@
 #ifndef SULFUR_DEVICE_H
 #define SULFUR_DEVICE_H
 
+#include <sulfur/status.h>
+
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -14,25 +16,6 @@ extern "C" {
 #define SULFUR_DEVICE_MAX_MEMORY_TYPES 32
 #define SULFUR_DEVICE_MAX_QUEUE_FAMILIES 32
 #define SULFUR_DEVICE_MAX_COOP_MATRIX_MODES 32
-
-typedef enum sulfur_status {
-    SULFUR_STATUS_SUCCESS = 0,
-    SULFUR_STATUS_INVALID_ARGUMENT,
-    SULFUR_STATUS_INVALID_DEVICE_INDEX,
-    SULFUR_STATUS_NO_VULKAN_IMPLEMENTATION,
-    SULFUR_STATUS_UNSUPPORTED_VULKAN_VERSION,
-    SULFUR_STATUS_NO_PHYSICAL_DEVICES,
-    SULFUR_STATUS_ENUMERATION_FAILED,
-    SULFUR_STATUS_INITIALIZATION_FAILED,
-    SULFUR_STATUS_ALLOCATION_FAILED,
-    SULFUR_STATUS_UNSUPPORTED,
-    SULFUR_STATUS_RESOURCE_BUSY,
-    SULFUR_STATUS_INVALID_RANGE,
-    SULFUR_STATUS_DEVICE_LOST,
-    SULFUR_STATUS_TRANSFER_FAILED,
-    SULFUR_STATUS_INVALID_PROGRAM,
-    SULFUR_STATUS_COMPUTE_FAILED,
-} sulfur_status;
 
 typedef enum sulfur_device_type {
     SULFUR_DEVICE_TYPE_OTHER = 0,
@@ -189,8 +172,6 @@ sulfur_status sulfur_device_open(sulfur_device_context *context, size_t index,
 sulfur_status sulfur_device_close(sulfur_device *device);
 sulfur_status sulfur_device_enabled_features(const sulfur_device *device,
                                               sulfur_compute_capabilities *features);
-
-const char *sulfur_status_string(sulfur_status status);
 
 #ifdef __cplusplus
 }

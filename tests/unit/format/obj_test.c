@@ -122,7 +122,7 @@ static sulfur_status resolve_sample(const char *path, size_t max_bytes, void *us
     } else if (strcmp(path, "assets/extra.mtl") == 0) {
         data = extra;
         size = sizeof(extra) - 1;
-    } else if (!state->missing && strcmp(path, "assets/tex.bmp") == 0) {
+    } else if (!state->missing && (strcmp(path, "assets/tex.bmp") == 0 || strcmp(path,"assets/rough.bmp") == 0)) {
         data = pixel_bmp;
         size = sizeof(pixel_bmp);
     } else {
@@ -156,10 +156,10 @@ static void test_materials_and_resolver(void **state)
     assert_int_equal(library_count, 2);
     assert_string_equal(libraries[0], "assets/materials/base #1.mtl");
     assert_string_equal(libraries[1], "assets/extra.mtl");
-    assert_int_equal(mesh->image_count, 1);
+    assert_int_equal(mesh->image_count, 2);
     assert_int_equal(mesh->vertex_count, 3);
-    assert_int_equal(resources.opened, 3);
-    assert_int_equal(resources.released, 3);
+    assert_int_equal(resources.opened, 4);
+    assert_int_equal(resources.released, 4);
     const sulfur_mesh_material *red = &mesh->materials[mesh->sections[0].material];
     const sulfur_mesh_material *glass = &mesh->materials[mesh->sections[1].material];
     assert_string_equal(red->name, "Red Brick");
@@ -177,7 +177,8 @@ static void test_materials_and_resolver(void **state)
     assert_int_equal(red->opacity_map.channel, SULFUR_MESH_MAP_RED);
     assert_int_equal(red->opacity_map.image, glass->diffuse_map.image);
     assert_string_equal(red->bump_map.path, "assets/rough.bmp");
-    assert_int_equal(red->bump_map.image, UINT32_MAX);
+    assert_int_not_equal(red->bump_map.image, UINT32_MAX);
+    assert_float_equal(red->bump_map.strength,.5f,1e-6);
     sulfur_obj_destroy(obj);
 
     config.max_references = 2;
@@ -312,12 +313,101 @@ static void test_file_boundary(void **state)
     assert_int_equal(rmdir(directory), 0);
 }
 
+static sulfur_status resolve_maps(const char *path, size_t maximum, void *user, sulfur_obj_resource *resource)
+{
+    size_t *requests = user;
+    ++*requests;
+    if (strcmp(path,"assets/maps/shared image.bmp") != 0) return SULFUR_STATUS_TRANSFER_FAILED;
+    if (maximum < sizeof(pixel_bmp)) return SULFUR_STATUS_INVALID_RANGE;
+    *resource = (sulfur_obj_resource){.data=pixel_bmp,.size=sizeof(pixel_bmp)};
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static void test_additional_material_maps(void **state)
+{
+    (void)state;
+    const char source[] =
+        "newmtl Traditional\nillum 2\n"
+        "map_Ka -o -.25 .2 .3 -s 2 1 4 -texres 256 -blendu off -blendv on ../maps/shared image.bmp\n"
+        "map_Kd ../maps/shared image.bmp\n"
+        "map_Ks -clamp on -mm -.1 1.1 ../maps/shared image.bmp\n"
+        "map_Ns -imfchan g ../maps/shared image.bmp\n"
+        "map_Ke ../maps/shared image.bmp\nmap_d -imfchan m ../maps/shared image.bmp\n"
+        "map_Bump -bm -2 -imfchan b ../maps/shared image.bmp\n"
+        "norm -bm .6 -o .1 ../maps/shared image.bmp\n"
+        "disp -bm .25 ../maps/shared image.bmp\n"
+        "refl -type sphere -mm .1 .8 ../maps/shared image.bmp\n"
+        "refl -type cube_top ../maps/shared image.bmp\n"
+        "newmtl PBR\nmap_Pm -imfchan r ../maps/shared image.bmp\nillum 2\nPm .75\n"
+        "map_Pr -imfchan g -s 3 2 ../maps/shared image.bmp\nPr .55\n"
+        "newmtl Defaults\nmap_Pm ../maps/shared image.bmp\n";
+    sulfur_obj_config config;
+    sulfur_obj_config_default(&config);
+    size_t requests = 0U;
+    config.resolve = resolve_maps;
+    config.resolve_user = &requests;
+    sulfur_obj *library = NULL;
+    sulfur_obj_diagnostic diagnostic;
+    assert_int_equal(sulfur_mtl_load_memory(source,sizeof(source)-1U,"assets/materials/test.mtl",&config,&diagnostic,&library),
+        SULFUR_STATUS_SUCCESS);
+    const sulfur_mesh_asset *asset = sulfur_obj_get_mesh(library);
+    assert_int_equal(asset->material_count,3U);
+    assert_int_equal(asset->image_count,1U);
+    assert_int_equal(requests,1U);
+    const sulfur_mesh_material *trad = &asset->materials[0];
+    assert_int_equal(trad->shading,SULFUR_MESH_SHADING_SPECULAR);
+    assert_int_equal(trad->ambient_map.requested_resolution,256U);
+    assert_true(trad->ambient_map.options & SULFUR_MESH_MAP_NEAREST_U);
+    assert_false(trad->ambient_map.options & SULFUR_MESH_MAP_NEAREST_V);
+    assert_float_equal(trad->ambient_map.offset.x,-.25f,.00001f);
+    assert_float_equal(trad->ambient_map.depth_offset,.3f,.00001f);
+    assert_float_equal(trad->ambient_map.depth_scale,4.f,.00001f);
+    assert_true(trad->specular_map.clamp);
+    assert_float_equal(trad->specular_map.value_base,-.1f,.00001f);
+    assert_float_equal(trad->specular_map.value_gain,1.1f,.00001f);
+    assert_int_equal(trad->shininess_map.channel,SULFUR_MESH_MAP_GREEN);
+    assert_int_equal(trad->opacity_map.channel,SULFUR_MESH_MAP_ALPHA);
+    assert_float_equal(trad->bump_map.strength,-2.f,.00001f);
+    assert_float_equal(trad->normal_map.strength,.6f,.00001f);
+    assert_float_equal(trad->displacement_map.strength,.25f,.00001f);
+    assert_int_equal(trad->ambient_map.image,trad->bump_map.image);
+    assert_int_equal(trad->diffuse_map.image,trad->displacement_map.image);
+    assert_int_equal(trad->emissive_map.image,trad->normal_map.image);
+    assert_int_equal(trad->reflection_maps[SULFUR_MESH_REFLECTION_CUBE_TOP].image,0U);
+    assert_int_equal(trad->reflection_maps[SULFUR_MESH_REFLECTION_CUBE_LEFT].image,UINT32_MAX);
+    assert_string_equal(trad->reflection_maps[SULFUR_MESH_REFLECTION_SPHERE].path,"assets/maps/shared image.bmp");
+    const sulfur_mesh_material *pbr = &asset->materials[1];
+    assert_int_equal(pbr->shading,SULFUR_MESH_SHADING_PBR);
+    assert_float_equal(pbr->pbr.metallic,.75f,.00001f);
+    assert_float_equal(pbr->pbr.roughness,.55f,.00001f);
+    assert_int_equal(pbr->pbr.roughness_map.image,pbr->pbr.metallic_map.image);
+    assert_float_equal(asset->materials[2].pbr.metallic,1.f,.00001f);
+    sulfur_obj_destroy(library);
+
+    const char bad[] = "newmtl Bad\nmap_Ka -type sphere a.bmp\n";
+    assert_int_equal(sulfur_mtl_load_memory(bad,sizeof(bad)-1U,"assets/materials/bad.mtl",&config,&diagnostic,&library),
+        SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(diagnostic.line,2U);
+    assert_null(library);
+    const char missing[] = "newmtl Missing\nKa 1 1 1\nmap_Ka ../maps/missing.bmp\n";
+    assert_int_equal(sulfur_mtl_load_memory(missing,sizeof(missing)-1U,"assets/materials/bad.mtl",&config,&diagnostic,&library),
+        SULFUR_STATUS_TRANSFER_FAILED);
+    assert_int_equal(diagnostic.line,3U);
+    assert_string_equal(diagnostic.file,"assets/materials/bad.mtl");
+    config.load_textures = false;
+    assert_int_equal(sulfur_mtl_load_memory(missing,sizeof(missing)-1U,"assets/materials/bad.mtl",&config,&diagnostic,&library),
+        SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_obj_get_mesh(library)->materials[0].ambient_map.image,UINT32_MAX);
+    sulfur_obj_destroy(library);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
         cmocka_unit_test(test_geometry),
         cmocka_unit_test(test_smoothing_and_deduplication),
         cmocka_unit_test(test_materials_and_resolver),
+        cmocka_unit_test(test_additional_material_maps),
         cmocka_unit_test(test_malformed_and_limits),
         cmocka_unit_test(test_file_boundary),
     };

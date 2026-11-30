@@ -2,117 +2,17 @@
 #define SULFUR_FORMAT_MESH_H
 
 #include <sulfur/format/image.h>
-#include <sulfur/math/geometry.h>
+#include <sulfur/mesh.h>
 #include <sulfur/math/transform.h>
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-typedef enum sulfur_mesh_topology {
-    SULFUR_MESH_TRIANGLES,
-    SULFUR_MESH_LINES,
-    SULFUR_MESH_POINTS,
-} sulfur_mesh_topology;
+sulfur_mesh_map sulfur_mesh_map_default(void);
 
-typedef struct sulfur_mesh_section {
-    const char *object;
-    const char *group;
-    sulfur_mesh_topology topology;
-    uint32_t first_index;
-    uint32_t index_count;
-    uint32_t material;
-} sulfur_mesh_section;
-
-typedef enum sulfur_mesh_map_channel {
-    SULFUR_MESH_MAP_LUMINANCE,
-    SULFUR_MESH_MAP_RED,
-    SULFUR_MESH_MAP_GREEN,
-    SULFUR_MESH_MAP_BLUE,
-    SULFUR_MESH_MAP_ALPHA,
-} sulfur_mesh_map_channel;
-
-typedef struct sulfur_mesh_map {
-    const char *path;
-    uint32_t image;
-    sulfur_vec2f offset;
-    sulfur_vec2f scale;
-    bool clamp;
-    bool flip_v;
-    sulfur_mesh_map_channel channel;
-} sulfur_mesh_map;
-
-typedef enum sulfur_mesh_shading {
-    SULFUR_MESH_SHADING_UNLIT,
-    SULFUR_MESH_SHADING_DIFFUSE,
-    SULFUR_MESH_SHADING_SPECULAR,
-    SULFUR_MESH_SHADING_PBR,
-} sulfur_mesh_shading;
-
-typedef enum sulfur_mesh_coverage {
-    SULFUR_MESH_COVERAGE_OPAQUE,
-    SULFUR_MESH_COVERAGE_MASKED,
-    SULFUR_MESH_COVERAGE_BLENDED,
-} sulfur_mesh_coverage;
-
-typedef struct sulfur_mesh_pbr_material {
-    float metallic;
-    float roughness;
-    float specular_reflectance;
-    float emissive_intensity;
-    float occlusion;
-    float normal_strength;
-    sulfur_mesh_coverage coverage;
-    float alpha_cutoff;
-    bool double_sided;
-    sulfur_mesh_map metallic_map;
-    sulfur_mesh_map roughness_map;
-    sulfur_mesh_map occlusion_map;
-    sulfur_mesh_map emissive_map;
-    sulfur_mesh_map normal_map;
-} sulfur_mesh_pbr_material;
-
-typedef struct sulfur_mesh_material {
-    const char *name;
-    sulfur_vec3f ambient;
-    sulfur_vec3f diffuse;
-    sulfur_vec3f specular;
-    sulfur_vec3f emissive;
-    float shininess;
-    float opacity;
-    sulfur_mesh_shading shading;
-    /* Source illumination code when supplied by the importer. */
-    uint32_t illumination;
-    sulfur_mesh_map diffuse_map;
-    sulfur_mesh_map opacity_map;
-    sulfur_mesh_map bump_map;
-    sulfur_mesh_pbr_material pbr;
-} sulfur_mesh_material;
-
-typedef struct sulfur_mesh_image {
-    const char *path;
-    const sulfur_image *image;
-    bool has_transparency;
-} sulfur_mesh_image;
-
-/* All arrays are borrowed. Optional vertex arrays may be NULL. A section or
- * map uses UINT32_MAX for the default material or an absent image. */
-typedef struct sulfur_mesh_asset {
-    const sulfur_vec3f *positions;
-    const sulfur_vec3f *normals;
-    const sulfur_vec2f *texcoords;
-    const sulfur_vec4f *colors;
-    uint32_t vertex_count;
-    const uint32_t *indices;
-    uint32_t index_count;
-    const sulfur_mesh_section *sections;
-    uint32_t section_count;
-    const sulfur_mesh_material *materials;
-    uint32_t material_count;
-    const sulfur_mesh_image *images;
-    uint32_t image_count;
-    sulfur_mesh_bounds bounds;
-} sulfur_mesh_asset;
+sulfur_status sulfur_mesh_asset_from_primitive(const sulfur_primitive_mesh *mesh, sulfur_mesh_section *sections,
+                                              uint32_t section_capacity, sulfur_mesh_asset *asset);
 
 typedef struct sulfur_mesh sulfur_mesh;
 typedef struct sulfur_mesh_builder sulfur_mesh_builder;
@@ -217,6 +117,7 @@ typedef struct sulfur_mesh_build_options {
     double weld_tolerance;
     bool combine_sections;
     bool preserve_position_ids;
+    bool retain_attribute_origins;
 } sulfur_mesh_build_options;
 
 typedef struct sulfur_mesh_memory {
@@ -225,14 +126,24 @@ typedef struct sulfur_mesh_memory {
 } sulfur_mesh_memory;
 
 typedef struct sulfur_mesh_edit {
-    sulfur_vec3f *positions;
-    sulfur_vec3f *normals;
-    sulfur_vec2f *texcoords;
-    sulfur_vec4f *colors;
-    sulfur_vec4f *tangents;
+    union {
+        sulfur_geometry_vertices vertices;
+        struct {
+            sulfur_vec3f *positions;
+            sulfur_vec3f *normals;
+            sulfur_vec2f *texcoords;
+            sulfur_vec4f *colors;
+            sulfur_vec4f *tangents;
+        };
+    };
     uint32_t *indices;
     sulfur_mesh_section *sections;
 } sulfur_mesh_edit;
+
+typedef struct sulfur_mesh_vertex_origin {
+    uint32_t batch;
+    uint32_t position, normal, texcoord, color, tangent;
+} sulfur_mesh_vertex_origin;
 
 typedef struct sulfur_mesh_mappings {
     const sulfur_mesh_vertex_source *vertices;
@@ -242,6 +153,8 @@ typedef struct sulfur_mesh_mappings {
     uint32_t vertex_count;
     uint32_t corner_count;
     uint32_t section_count;
+    const sulfur_mesh_vertex_origin *attribute_origins;
+    const uint32_t *normal_domains;
 } sulfur_mesh_mappings;
 
 typedef enum sulfur_mesh_validation_check {
@@ -285,6 +198,7 @@ sulfur_status sulfur_mesh_get_edit(sulfur_mesh *mesh, sulfur_mesh_edit *edit);
 sulfur_status sulfur_mesh_get_memory(const sulfur_mesh *mesh, sulfur_mesh_memory *memory);
 void sulfur_mesh_destroy(sulfur_mesh *mesh);
 
+bool sulfur_mesh_section_valid(const sulfur_mesh_asset *asset, const sulfur_mesh_section *section);
 bool sulfur_mesh_sections_compatible(const sulfur_mesh_section *first, const sulfur_mesh_section *second);
 sulfur_status sulfur_mesh_asset_recalculate_bounds(sulfur_mesh_asset *asset);
 sulfur_status sulfur_mesh_asset_validate(const sulfur_mesh_asset *asset, const sulfur_mesh_validation *validation,

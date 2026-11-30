@@ -1,212 +1,10 @@
 #include <sulfur/animation.h>
 #include <sulfur/math/transform.h>
+#include "src/scene/scene_internal.h"
 
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
-
-struct sulfur_scene_instance {
-    const sulfur_scene_asset *asset;
-    sulfur_mat4f root;
-    sulfur_mat4f *local;
-    sulfur_mat4f *world;
-    sulfur_scene_transform *samples[2];
-    uint8_t *animated[2];
-    size_t *morph_offsets;
-    size_t *material_offsets;
-    uint32_t *materials;
-    float *morphs[2];
-};
-
-static bool valid_matrix(sulfur_mat4f m)
-{
-    for (unsigned i = 0U; i < 16U; ++i) if (!isfinite(m.m[i])) return false;
-    return m.m[12] == 0.f && m.m[13] == 0.f && m.m[14] == 0.f && m.m[15] == 1.f;
-}
-
-static const sulfur_scene_mesh *node_mesh(const sulfur_scene_instance *instance, uint32_t node)
-{
-    if (instance == NULL || node >= instance->asset->node_count) return NULL;
-    const uint32_t index = instance->asset->nodes[node].mesh;
-    return index < instance->asset->mesh_count ? &instance->asset->meshes[index] : NULL;
-}
-
-sulfur_status sulfur_scene_instance_create(const sulfur_scene_asset *asset, sulfur_scene_instance **out)
-{
-    if (out == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
-    *out = NULL;
-    if (asset == NULL || asset->node_count == 0U || asset->nodes == NULL ||
-        (asset->mesh_count != 0U && asset->meshes == NULL)) return SULFUR_STATUS_INVALID_ARGUMENT;
-    const size_t count = asset->node_count;
-    size_t morph_count = 0U, material_count = 0U;
-    for (size_t i = 0U; i < count; ++i) {
-        const sulfur_scene_node *node = &asset->nodes[i];
-        if ((node->parent != UINT32_MAX && node->parent >= i) || !valid_matrix(node->local) ||
-            !valid_matrix(node->geometry_to_node) || (node->mesh != UINT32_MAX && node->mesh >= asset->mesh_count)) {
-            return SULFUR_STATUS_INVALID_ARGUMENT;
-        }
-        if (node->mesh != UINT32_MAX) {
-            const sulfur_scene_mesh *mesh = &asset->meshes[node->mesh];
-            if (mesh->morph_count > SIZE_MAX / sizeof(float) - morph_count ||
-                (mesh->morph_count != 0U && mesh->morphs == NULL)) return SULFUR_STATUS_INVALID_RANGE;
-            if (mesh->geometry.section_count > SIZE_MAX / sizeof(uint32_t) - material_count ||
-                (mesh->geometry.section_count != 0U && mesh->geometry.sections == NULL) ||
-                (node->material_count != 0U && node->materials == NULL)) return SULFUR_STATUS_INVALID_ARGUMENT;
-            morph_count += mesh->morph_count;
-            material_count += mesh->geometry.section_count;
-        }
-    }
-    if (count >= SIZE_MAX / sizeof(sulfur_mat4f)) return SULFUR_STATUS_INVALID_RANGE;
-    sulfur_scene_instance *instance = calloc(1U, sizeof(*instance));
-    if (instance == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
-    instance->asset = asset;
-    instance->root = sulfur_mat4f_identity();
-    instance->local = calloc(count, sizeof(*instance->local));
-    instance->world = calloc(count, sizeof(*instance->world));
-    instance->morph_offsets = calloc(count + 1U, sizeof(*instance->morph_offsets));
-    instance->material_offsets = calloc(count + 1U, sizeof(*instance->material_offsets));
-    instance->materials = calloc(material_count == 0U ? 1U : material_count, sizeof(*instance->materials));
-    for (unsigned i = 0; i < 2U; ++i) {
-        instance->samples[i] = calloc(count, sizeof(*instance->samples[i]));
-        instance->animated[i] = calloc(count, sizeof(*instance->animated[i]));
-        instance->morphs[i] = calloc(morph_count == 0U ? 1U : morph_count, sizeof(*instance->morphs[i]));
-    }
-    if (instance->local == NULL || instance->world == NULL || instance->morph_offsets == NULL ||
-        instance->material_offsets == NULL || instance->materials == NULL ||
-        instance->samples[0] == NULL || instance->samples[1] == NULL ||
-        instance->animated[0] == NULL || instance->animated[1] == NULL ||
-        instance->morphs[0] == NULL || instance->morphs[1] == NULL) {
-        sulfur_scene_instance_destroy(instance);
-        return SULFUR_STATUS_ALLOCATION_FAILED;
-    }
-    for (uint32_t i = 0; i < count; ++i) {
-        const sulfur_scene_mesh *mesh = node_mesh(instance, i);
-        instance->morph_offsets[i + 1U] = instance->morph_offsets[i] + (mesh != NULL ? mesh->morph_count : 0U);
-        const uint32_t sections = mesh != NULL ? mesh->geometry.section_count : 0U;
-        instance->material_offsets[i + 1U] = instance->material_offsets[i] + sections;
-        for (uint32_t j = 0U; j < sections; ++j) {
-            const sulfur_scene_node *node = &asset->nodes[i];
-            const uint32_t slot = mesh->material_slots != NULL ? mesh->material_slots[j] : UINT32_MAX;
-            const uint32_t material = slot < node->material_count ? node->materials[slot] : mesh->geometry.sections[j].material;
-            if (material != UINT32_MAX && material >= mesh->geometry.material_count) {
-                sulfur_scene_instance_destroy(instance);
-                return SULFUR_STATUS_INVALID_ARGUMENT;
-            }
-            instance->materials[instance->material_offsets[i] + j] = material;
-        }
-    }
-    sulfur_scene_instance_reset(instance);
-    const sulfur_status status = sulfur_scene_instance_update(instance);
-    if (status != SULFUR_STATUS_SUCCESS) {
-        sulfur_scene_instance_destroy(instance);
-        return status;
-    }
-    *out = instance;
-    return SULFUR_STATUS_SUCCESS;
-}
-
-void sulfur_scene_instance_destroy(sulfur_scene_instance *instance)
-{
-    if (instance != NULL) {
-        for (unsigned i = 0; i < 2U; ++i) {
-            free(instance->samples[i]);
-            free(instance->animated[i]);
-            free(instance->morphs[i]);
-        }
-        free(instance->morph_offsets);
-        free(instance->materials);
-        free(instance->material_offsets);
-        free(instance->local);
-        free(instance->world);
-        free(instance);
-    }
-}
-
-static void reset_sample(sulfur_scene_instance *instance, unsigned sample)
-{
-    for (uint32_t i = 0; i < instance->asset->node_count; ++i) {
-        instance->samples[sample][i] = instance->asset->nodes[i].rest;
-        instance->animated[sample][i] = 0U;
-        const sulfur_scene_mesh *mesh = node_mesh(instance, i);
-        if (mesh == NULL) continue;
-        for (uint32_t j = 0; j < mesh->morph_count; ++j) {
-            instance->morphs[sample][instance->morph_offsets[i] + j] = mesh->morphs[j].default_weight;
-        }
-    }
-}
-
-void sulfur_scene_instance_reset(sulfur_scene_instance *instance)
-{
-    if (instance != NULL) {
-        reset_sample(instance, 0U);
-        for (uint32_t i = 0U; i < instance->asset->node_count; ++i) {
-            instance->local[i] = instance->asset->nodes[i].local;
-        }
-    }
-}
-
-sulfur_status sulfur_scene_instance_set_root(sulfur_scene_instance *instance, sulfur_mat4f transform)
-{
-    if (instance == NULL || !valid_matrix(transform)) return SULFUR_STATUS_INVALID_ARGUMENT;
-    instance->root = transform;
-    return SULFUR_STATUS_SUCCESS;
-}
-
-sulfur_status sulfur_scene_instance_set_local(sulfur_scene_instance *instance, uint32_t node, sulfur_mat4f transform)
-{
-    if (instance == NULL || node >= instance->asset->node_count || !valid_matrix(transform)) {
-        return SULFUR_STATUS_INVALID_ARGUMENT;
-    }
-    instance->local[node] = transform;
-    return SULFUR_STATUS_SUCCESS;
-}
-
-sulfur_status sulfur_scene_instance_update(sulfur_scene_instance *instance)
-{
-    if (instance == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
-    for (uint32_t i = 0; i < instance->asset->node_count; ++i) {
-        const uint32_t parent = instance->asset->nodes[i].parent;
-        instance->world[i] = sulfur_mat4f_mul(parent == UINT32_MAX ? instance->root : instance->world[parent], instance->local[i]);
-        if (!valid_matrix(instance->world[i])) return SULFUR_STATUS_INVALID_RANGE;
-    }
-    return SULFUR_STATUS_SUCCESS;
-}
-
-sulfur_status sulfur_scene_instance_get_node(const sulfur_scene_instance *instance, uint32_t node,
-    sulfur_mat4f *local, sulfur_mat4f *world, sulfur_mat4f *geometry_world)
-{
-    if (instance == NULL || node >= instance->asset->node_count) return SULFUR_STATUS_INVALID_ARGUMENT;
-    if (local != NULL) *local = instance->local[node];
-    if (world != NULL) *world = instance->world[node];
-    if (geometry_world != NULL) {
-        *geometry_world = sulfur_mat4f_mul(instance->world[node], instance->asset->nodes[node].geometry_to_node);
-    }
-    return SULFUR_STATUS_SUCCESS;
-}
-
-sulfur_status sulfur_scene_instance_set_material(sulfur_scene_instance *instance, uint32_t node,
-    uint32_t section, uint32_t material)
-{
-    const sulfur_scene_mesh *mesh = node_mesh(instance,node);
-    if (mesh == NULL || section >= mesh->geometry.section_count ||
-        (material != UINT32_MAX && material >= mesh->geometry.material_count)) return SULFUR_STATUS_INVALID_ARGUMENT;
-    instance->materials[instance->material_offsets[node] + section] = material;
-    return SULFUR_STATUS_SUCCESS;
-}
-
-sulfur_status sulfur_scene_instance_get_material(const sulfur_scene_instance *instance, uint32_t node,
-    uint32_t section, uint32_t *material)
-{
-    const sulfur_scene_mesh *mesh = node_mesh(instance,node);
-    if (mesh == NULL || material == NULL || section >= mesh->geometry.section_count) return SULFUR_STATUS_INVALID_ARGUMENT;
-    *material = instance->materials[instance->material_offsets[node] + section];
-    return SULFUR_STATUS_SUCCESS;
-}
-
-const sulfur_scene_asset *sulfur_scene_instance_get_asset(const sulfur_scene_instance *instance)
-{
-    return instance != NULL ? instance->asset : NULL;
-}
 
 static sulfur_vec4f combine(sulfur_vec4f a, double wa, sulfur_vec4f b, double wb)
 {
@@ -355,9 +153,41 @@ sulfur_status sulfur_animation_bind(const sulfur_scene_asset *source, const sulf
     return sulfur_animation_bind_with_diagnostic(source,clip,target,explicit_map,mapping,count,NULL);
 }
 
-static sulfur_status evaluate_sample(sulfur_scene_instance *instance, const sulfur_animation_sample *sample, unsigned slot)
+struct animation_pose {
+    sulfur_scene_transform *transforms;
+    uint8_t *animated;
+    float *weights;
+};
+
+struct animation_workspace {
+    sulfur_scene_transform *transforms;
+    uint8_t *animated;
+    float *morphs;
+};
+
+static void destroy_workspace(void *data)
 {
-    reset_sample(instance, slot);
+    struct animation_workspace *workspace = data;
+    free(workspace->morphs);
+    free(workspace->animated);
+    free(workspace->transforms);
+    free(workspace);
+}
+
+static sulfur_status evaluate_sample(sulfur_scene_instance *instance, const sulfur_animation_sample *sample, struct animation_pose *pose)
+{
+    const sulfur_scene_asset *asset = sulfur_scene_instance_get_asset(instance);
+    const size_t *offsets = sulfur_scene_morph_offsets(instance);
+    for (uint32_t node = 0U; node < asset->node_count; ++node) {
+        pose->transforms[node] = asset->nodes[node].rest;
+        pose->animated[node] = 0U;
+        const sulfur_scene_mesh *mesh = sulfur_scene_node_mesh(instance, node);
+        if (mesh != NULL) {
+            for (uint32_t i = 0U; i < mesh->morph_count; ++i) {
+                pose->weights[offsets[node] + i] = mesh->morphs[i].default_weight;
+            }
+        }
+    }
     if (sample == NULL || sample->clip == NULL) return SULFUR_STATUS_SUCCESS;
     const sulfur_animation_clip *clip = sample->clip;
     if (!isfinite(sample->time) || (clip->track_count != 0U && clip->tracks == NULL)) return SULFUR_STATUS_INVALID_ARGUMENT;
@@ -369,11 +199,11 @@ static sulfur_status evaluate_sample(sulfur_scene_instance *instance, const sulf
             if (node >= sample->mapping_count) return SULFUR_STATUS_INVALID_ARGUMENT;
             node = sample->node_mapping[node];
         }
-        if (node >= instance->asset->node_count) return SULFUR_STATUS_INVALID_ARGUMENT;
+        if (node >= asset->node_count) return SULFUR_STATUS_INVALID_ARGUMENT;
         sulfur_vec4f value;
         sulfur_status status = sulfur_animation_track_sample(track, sample->time, &value);
         if (status != SULFUR_STATUS_SUCCESS) return status;
-        sulfur_scene_transform *transform = &instance->samples[slot][node];
+        sulfur_scene_transform *transform = &pose->transforms[node];
         const sulfur_vec3f vector = {value.x, value.y, value.z};
         switch (track->target) {
         case SULFUR_ANIMATION_TRANSLATION: transform->translation = vector; break;
@@ -381,14 +211,14 @@ static sulfur_status evaluate_sample(sulfur_scene_instance *instance, const sulf
         case SULFUR_ANIMATION_ROTATION:
             transform->rotation = (sulfur_quatf){value.x, value.y, value.z, value.w}; break;
         case SULFUR_ANIMATION_MORPH: {
-            const sulfur_scene_mesh *mesh = node_mesh(instance, node);
+            const sulfur_scene_mesh *mesh = sulfur_scene_node_mesh(instance, node);
             if (mesh == NULL || track->channel >= mesh->morph_count || !isfinite(value.x)) return SULFUR_STATUS_INVALID_ARGUMENT;
-            instance->morphs[slot][instance->morph_offsets[node] + track->channel] = value.x;
+            pose->weights[offsets[node] + track->channel] = value.x;
             continue;
         }
         default: return SULFUR_STATUS_INVALID_ARGUMENT;
         }
-        instance->animated[slot][node] = 1U;
+        pose->animated[node] = 1U;
     }
     return SULFUR_STATUS_SUCCESS;
 }
@@ -401,73 +231,117 @@ static sulfur_vec3f mix(sulfur_vec3f a, sulfur_vec3f b, float t)
 sulfur_status sulfur_animation_apply(sulfur_scene_instance *instance, const sulfur_animation_sample *first,
     const sulfur_animation_sample *second, float blend)
 {
-    if (instance == NULL || !isfinite(blend) || blend < 0.f || blend > 1.f) return SULFUR_STATUS_INVALID_ARGUMENT;
-    sulfur_status status = evaluate_sample(instance, first, 0U);
-    if (status == SULFUR_STATUS_SUCCESS && blend != 0.f) status = evaluate_sample(instance, second, 1U);
-    if (status != SULFUR_STATUS_SUCCESS) return status;
-    for (uint32_t node = 0; node < instance->asset->node_count; ++node) {
-        if (instance->animated[0][node] == 0U && (blend == 0.f || instance->animated[1][node] == 0U)) {
-            instance->local[node] = instance->asset->nodes[node].local;
-            continue;
+    if (instance == NULL || !isfinite(blend) || blend < 0.f || blend > 1.f) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    const sulfur_scene_asset *asset = sulfur_scene_instance_get_asset(instance);
+    const size_t nodes = asset->node_count, weights = sulfur_scene_morph_offsets(instance)[nodes];
+    struct animation_workspace *workspace = sulfur_scene_get_evaluation_workspace(instance);
+    if (workspace == NULL) {
+        if (nodes > SIZE_MAX / 2U / sizeof(sulfur_scene_transform) || weights > SIZE_MAX / 2U / sizeof(float)) {
+            return SULFUR_STATUS_INVALID_RANGE;
         }
-        sulfur_scene_transform transform = instance->samples[0][node];
+        workspace = calloc(1U, sizeof(*workspace));
+        if (workspace == NULL) {
+            return SULFUR_STATUS_ALLOCATION_FAILED;
+        }
+        workspace->transforms = malloc(nodes * 2U * sizeof(*workspace->transforms));
+        workspace->animated = malloc(nodes * 2U * sizeof(*workspace->animated));
+        workspace->morphs = weights != 0U ? malloc(weights * 2U * sizeof(*workspace->morphs)) : NULL;
+        if (workspace->transforms == NULL || workspace->animated == NULL ||
+            (weights != 0U && workspace->morphs == NULL)) {
+            destroy_workspace(workspace);
+            return SULFUR_STATUS_ALLOCATION_FAILED;
+        }
+        sulfur_scene_set_evaluation_workspace(instance, workspace, destroy_workspace);
+    }
+    struct animation_pose a = {workspace->transforms, workspace->animated, workspace->morphs};
+    struct animation_pose b = {a.transforms + nodes, a.animated + nodes, a.weights != NULL ? a.weights + weights : NULL};
+    sulfur_status status = evaluate_sample(instance, first, &a);
+    if (status == SULFUR_STATUS_SUCCESS && blend != 0.f) {
+        status = evaluate_sample(instance, second, &b);
+    }
+    for (uint32_t node = 0U; node < nodes && status == SULFUR_STATUS_SUCCESS; ++node) {
+        sulfur_mat4f local = asset->nodes[node].local;
+        if (a.animated[node] != 0U || (blend != 0.f && b.animated[node] != 0U)) {
+            sulfur_scene_transform transform = a.transforms[node];
+            if (blend != 0.f) {
+                const sulfur_scene_transform other = b.transforms[node];
+                transform.translation = mix(transform.translation, other.translation, blend);
+                transform.scale = mix(transform.scale, other.scale, blend);
+                status = sulfur_quatf_slerp(transform.rotation, other.rotation, blend, &transform.rotation);
+                if (status != SULFUR_STATUS_SUCCESS) {
+                    break;
+                }
+            }
+            sulfur_mat4f rotation;
+            status = sulfur_quatf_to_mat4(transform.rotation, &rotation);
+            if (status != SULFUR_STATUS_SUCCESS) {
+                break;
+            }
+            local = sulfur_mat4f_mul(sulfur_transform_translation_f32(transform.translation),
+                sulfur_mat4f_mul(rotation, sulfur_transform_scale_f32(transform.scale)));
+        }
+        status = sulfur_scene_instance_set_local(instance, node, local);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
         if (blend != 0.f) {
-            const sulfur_scene_transform other = instance->samples[1][node];
-            transform.translation = mix(transform.translation, other.translation, blend);
-            transform.scale = mix(transform.scale, other.scale, blend);
-            status = sulfur_quatf_slerp(transform.rotation, other.rotation, blend, &transform.rotation);
-            if (status != SULFUR_STATUS_SUCCESS) return status;
+            for (size_t i = 0U; i < weights; ++i) {
+                a.weights[i] = a.weights[i] * (1.f - blend) + b.weights[i] * blend;
+            }
         }
-        sulfur_mat4f rotation;
-        status = sulfur_quatf_to_mat4(transform.rotation, &rotation);
-        if (status != SULFUR_STATUS_SUCCESS) return status;
-        instance->local[node] = sulfur_mat4f_mul(sulfur_transform_translation_f32(transform.translation),
-            sulfur_mat4f_mul(rotation, sulfur_transform_scale_f32(transform.scale)));
+        sulfur_scene_commit_morphs(instance, a.weights);
+        status = sulfur_scene_instance_update(instance);
     }
-    if (blend != 0.f) {
-        const size_t n = instance->morph_offsets[instance->asset->node_count];
-        for (size_t i = 0; i < n; ++i) {
-            instance->morphs[0][i] = instance->morphs[0][i] * (1.f - blend) + instance->morphs[1][i] * blend;
-        }
-    }
-    return sulfur_scene_instance_update(instance);
-}
-
-sulfur_status sulfur_scene_instance_set_morph(sulfur_scene_instance *instance, uint32_t node, uint32_t channel, float weight)
-{
-    const sulfur_scene_mesh *mesh = node_mesh(instance, node);
-    if (mesh == NULL || channel >= mesh->morph_count || !isfinite(weight)) return SULFUR_STATUS_INVALID_ARGUMENT;
-    const sulfur_scene_morph *morph = &mesh->morphs[channel];
-    if (weight < morph->min_weight || weight > morph->max_weight) return SULFUR_STATUS_INVALID_RANGE;
-    instance->morphs[0][instance->morph_offsets[node] + channel] = weight;
-    return SULFUR_STATUS_SUCCESS;
-}
-
-sulfur_status sulfur_scene_instance_get_morph(const sulfur_scene_instance *instance, uint32_t node, uint32_t channel, float *weight)
-{
-    const sulfur_scene_mesh *mesh = node_mesh(instance, node);
-    if (mesh == NULL || channel >= mesh->morph_count || weight == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
-    *weight = instance->morphs[0][instance->morph_offsets[node] + channel];
-    return SULFUR_STATUS_SUCCESS;
+    return status;
 }
 
 sulfur_status sulfur_scene_skin_palette(const sulfur_scene_instance *instance, uint32_t node,
     sulfur_mat4f *positions, sulfur_mat3f *normals, uint32_t capacity)
 {
-    const sulfur_scene_mesh *mesh = node_mesh(instance, node);
+    const sulfur_scene_mesh *mesh = sulfur_scene_node_mesh(instance, node);
     if (mesh == NULL || mesh->skin == NULL || positions == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
     const sulfur_scene_skin *skin = mesh->skin;
     if (capacity < skin->joint_count || (skin->joint_count != 0U && skin->joints == NULL)) return SULFUR_STATUS_INVALID_RANGE;
-    const sulfur_mat4f mesh_world = sulfur_mat4f_mul(instance->world[node], instance->asset->nodes[node].geometry_to_node);
-    sulfur_mat4f mesh_inverse;
-    sulfur_status status = sulfur_mat4f_inverse(mesh_world, &mesh_inverse);
+    const bool precise = sulfur_scene_has_precise_transforms(instance);
+    sulfur_mat4f inverse32;
+    sulfur_mat4d inverse64;
+    sulfur_status status;
+    if (precise) {
+        sulfur_mat4d world;
+        status = sulfur_scene_instance_get_world_f64(instance, node, NULL, &world);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_mat4d_inverse(world, &inverse64);
+        }
+    } else {
+        sulfur_mat4f world;
+        status = sulfur_scene_instance_get_node(instance, node, NULL, NULL, &world);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_mat4f_inverse(world, &inverse32);
+        }
+    }
     if (status != SULFUR_STATUS_SUCCESS) return status;
     for (uint32_t i = 0U; i < skin->joint_count; ++i) {
         const sulfur_skin_joint *joint = &skin->joints[i];
-        if (joint->node >= instance->asset->node_count) return SULFUR_STATUS_INVALID_ARGUMENT;
-        positions[i] = sulfur_mat4f_mul(mesh_inverse,
-            sulfur_mat4f_mul(instance->world[joint->node], joint->geometry_to_joint));
-        if (!valid_matrix(positions[i])) return SULFUR_STATUS_INVALID_RANGE;
+        if (precise) {
+            sulfur_mat4d world;
+            status = sulfur_scene_instance_get_world_f64(instance, joint->node, &world, NULL);
+            if (status == SULFUR_STATUS_SUCCESS) {
+                status = sulfur_transform_relative_f32(sulfur_mat4d_mul(inverse64,
+                    sulfur_mat4d_mul(world, sulfur_transform_widen_f32(joint->geometry_to_joint))),
+                    (sulfur_vec3d){0}, &positions[i]);
+            }
+        } else {
+            sulfur_mat4f world;
+            status = sulfur_scene_instance_get_node(instance, joint->node, NULL, &world, NULL);
+            if (status == SULFUR_STATUS_SUCCESS) {
+                positions[i] = sulfur_mat4f_mul(inverse32, sulfur_mat4f_mul(world, joint->geometry_to_joint));
+                if (!sulfur_transform_is_affine_f32(positions[i])) {
+                    return SULFUR_STATUS_INVALID_RANGE;
+                }
+            }
+        }
+        if (status != SULFUR_STATUS_SUCCESS) return status;
         if (normals != NULL) {
             status = sulfur_transform_normal_matrix_f32(positions[i], &normals[i]);
             if (status != SULFUR_STATUS_SUCCESS) return status;
@@ -532,7 +406,9 @@ static sulfur_status apply_morphs(const sulfur_scene_instance *instance, uint32_
 {
     for (uint32_t c = 0U; c < mesh->morph_count; ++c) {
         const sulfur_scene_morph *morph = &mesh->morphs[c];
-        const float weight = instance->morphs[0][instance->morph_offsets[node] + c];
+        float weight;
+        const sulfur_status weight_status = sulfur_scene_instance_get_morph(instance, node, c, &weight);
+        if (weight_status != SULFUR_STATUS_SUCCESS) return weight_status;
         uint32_t indices[2];
         float factors[2];
         const sulfur_status status = sulfur_morph_sample(morph, weight, indices, factors);
@@ -594,7 +470,7 @@ static sulfur_status skin_vertices(const sulfur_scene_skin *skin, const sulfur_m
 sulfur_status sulfur_scene_deform_cpu(const sulfur_scene_instance *instance, uint32_t node,
     sulfur_vec3f *positions, sulfur_vec3f *normals, sulfur_vec3f *tangents, uint32_t capacity)
 {
-    const sulfur_scene_mesh *mesh = node_mesh(instance, node);
+    const sulfur_scene_mesh *mesh = sulfur_scene_node_mesh(instance, node);
     if (mesh == NULL || positions == NULL || mesh->geometry.positions == NULL ||
         (normals != NULL && mesh->geometry.normals == NULL) || (tangents != NULL && mesh->tangents == NULL)) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
@@ -624,6 +500,117 @@ sulfur_status sulfur_scene_deform_cpu(const sulfur_scene_instance *instance, uin
     }
     if (tangents != NULL) {
         for (uint32_t i = 0; i < count; ++i) tangents[i] = skin_direction(tangents[i], mesh->tangents[i]);
+    }
+    return status;
+}
+
+sulfur_status sulfur_animation_interpolate_position(const sulfur_coordinate_system *system,
+    sulfur_animation_coordinates policy, sulfur_vec3d first, sulfur_vec3d second, double fraction,
+    sulfur_animation_coordinate_fn custom, void *user, sulfur_vec3d *result)
+{
+    if (result == NULL || !(fraction >= 0.0 && fraction <= 1.0) ||
+        policy < SULFUR_ANIMATION_COORDINATES_NATIVE || policy > SULFUR_ANIMATION_COORDINATES_CUSTOM) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    const size_t dimensions = sulfur_coordinate_dimensions(system);
+    const size_t embedding = sulfur_coordinate_embedding_dimensions(system);
+    if (dimensions < 2U || dimensions > 3U || embedding < 2U || embedding > 3U) {
+        return SULFUR_STATUS_UNSUPPORTED;
+    }
+    const double a[] = {first.x, first.y, first.z}, b[] = {second.x, second.y, second.z};
+    double value[3] = {0};
+    sulfur_status status;
+    if (policy == SULFUR_ANIMATION_COORDINATES_CUSTOM) {
+        if (custom == NULL) {
+            return SULFUR_STATUS_UNSUPPORTED;
+        }
+        sulfur_vec3d p;
+        status = custom(first, second, fraction, &p, user);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            return status;
+        }
+        value[0] = p.x; value[1] = p.y; value[2] = p.z;
+    } else if (policy == SULFUR_ANIMATION_COORDINATES_CARTESIAN ||
+               policy == SULFUR_ANIMATION_COORDINATES_SPHERICAL_DIRECTION) {
+        double x[3] = {0}, y[3] = {0};
+        status = sulfur_coordinate_evaluate_f64(system, SULFUR_COORDINATE_FORWARD, a, x);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_coordinate_evaluate_f64(system, SULFUR_COORDINATE_FORWARD, b, y);
+        }
+        if (status != SULFUR_STATUS_SUCCESS) {
+            return status;
+        }
+        const sulfur_vec3d left = {x[0], x[1], x[2]}, right = {y[0], y[1], y[2]};
+        sulfur_vec3d point = sulfur_vec3d_lerp(left, right, fraction);
+        if (policy == SULFUR_ANIMATION_COORDINATES_SPHERICAL_DIRECTION && fraction > 0.0 && fraction < 1.0) {
+            sulfur_vec3d u, v;
+            if (sulfur_vec3d_normalize(left, &u) != SULFUR_STATUS_SUCCESS ||
+                sulfur_vec3d_normalize(right, &v) != SULFUR_STATUS_SUCCESS) {
+                return SULFUR_STATUS_INVALID_RANGE;
+            }
+            const sulfur_vec3d axis = sulfur_vec3d_cross(u, v);
+            const double sine = sulfur_vec3d_length(axis), cosine = sulfur_vec3d_dot(u, v);
+            if (sine == 0.0 && cosine < 0.0) {
+                return SULFUR_STATUS_UNSUPPORTED;
+            }
+            sulfur_vec3d direction = u;
+            if (sine != 0.0) {
+                sulfur_quatd rotation;
+                status = sulfur_quatd_from_axis_angle(axis, fraction * atan2(sine, cosine), &rotation);
+                if (status == SULFUR_STATUS_SUCCESS) {
+                    status = sulfur_quatd_rotate_vec3(rotation, u, &direction);
+                }
+                if (status != SULFUR_STATUS_SUCCESS) {
+                    return status;
+                }
+            }
+            const double radius = (1.0 - fraction) * sulfur_vec3d_length(left) + fraction * sulfur_vec3d_length(right);
+            point = sulfur_vec3d_scale(direction, radius);
+        }
+        const double cartesian[] = {point.x, point.y, point.z};
+        status = sulfur_coordinate_evaluate_f64(system, SULFUR_COORDINATE_INVERSE, cartesian, value);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            return status;
+        }
+    } else {
+        for (size_t i = 0U; i < dimensions; ++i) {
+            if (!isfinite(a[i]) || !isfinite(b[i])) {
+                return SULFUR_STATUS_INVALID_ARGUMENT;
+            }
+            double period = 0.0;
+            if (policy == SULFUR_ANIMATION_COORDINATES_PERIODIC) {
+                status = sulfur_coordinate_period(system, i, &period);
+                if (status != SULFUR_STATUS_SUCCESS) {
+                    return status;
+                }
+            }
+            value[i] = period > 0.0
+                ? remainder(remainder(a[i], period) + fraction * remainder(remainder(b[i], period) - remainder(a[i], period), period), period)
+                : (1.0 - fraction) * a[i] + fraction * b[i];
+        }
+    }
+    double checked[3];
+    status = sulfur_coordinate_evaluate_f64(system, SULFUR_COORDINATE_FORWARD, value, checked);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        *result = (sulfur_vec3d){value[0], value[1], value[2]};
+    }
+    return status;
+}
+
+sulfur_status sulfur_animation_apply_position(sulfur_scene_instance *instance, uint32_t node,
+    sulfur_animation_coordinates policy, sulfur_vec3d first, sulfur_vec3d second, double fraction,
+    sulfur_animation_coordinate_fn custom, void *user)
+{
+    sulfur_scene_placement placement;
+    sulfur_status status = sulfur_scene_instance_get_placement(instance, node, &placement);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    const sulfur_coordinate_system *system = sulfur_scene_placement_system(sulfur_scene_instance_get_asset(instance), &placement);
+    status = sulfur_animation_interpolate_position(system, policy, first, second, fraction, custom, user, &placement.position);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        placement.enabled = true;
+        status = sulfur_scene_instance_set_placement(instance, node, &placement);
     }
     return status;
 }

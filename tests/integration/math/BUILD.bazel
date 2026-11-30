@@ -1,4 +1,5 @@
 load("@rules_cc//cc:cc_test.bzl", "cc_test")
+load(":architecture.bzl", "math_architecture_test")
 
 cc_test(
     name = "math_test",
@@ -6,4 +7,26 @@ cc_test(
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     linkopts = ["-lm"],
     deps = ["//:sulfur"],
+)
+
+cc_test(
+    name = "native_header_smoke",
+    srcs = ["native_header_smoke.cc"],
+    copts = ["-std=c++17", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    deps = ["//:sulfur_math_native"],
+)
+
+math_architecture_test(
+    name = "math_architecture_test",
+    combined = "//tests/integration/format:fbx_graphics_test",
+    core = "//:sulfur_math_core",
+    full = "//:sulfur",
+    full_example = "//examples/math:transform",
+    geometry = "//:sulfur_math_geometry",
+    native = "//:sulfur_math_native",
+    native_example = "//examples/math:primitives",
+    runtime = "//:sulfur_execution_runtime",
+    sources = "//:math_architecture_sources",
+    status = "//:sulfur_status",
+    target_compatible_with = ["@platforms//os:linux"],
 )

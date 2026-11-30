@@ -55,6 +55,8 @@ int main(void)
         sulfur_transform_translation_f32(sulfur_vec3f_make(3.0f, -4.0f, 5.0f)),
         sulfur_transform_rotate_y_f32(0.4f));
     sulfur_math_diagnostics diag = {0};
+    sulfur_vec3f *native = malloc((size_t)count * sizeof(*native));
+    ok &= native != NULL && sulfur_transform_points_f32(NULL, m, pts, native, count) == SULFUR_STATUS_SUCCESS;
     for (uint32_t rep = 0U; ok && rep < 2U; ++rep) {
         ok &= sulfur_transform_points_f32(ctx, m, pts, out, count) == SULFUR_STATUS_SUCCESS;
         (void)sulfur_math_last_diagnostics(ctx, &diag);
@@ -62,15 +64,16 @@ int main(void)
     for (uint64_t i = 0U; ok && i < count; ++i) {
         sulfur_vec3f ref = {0};
         (void)sulfur_transform_point_f32(m, pts[i], &ref);
-        ok &= sulfur_vec3f_approx_equal(out[i], ref, 1.0e-4f, 1.0e-4f);
+        ok &= sulfur_vec3f_approx_equal(out[i], ref, 1.0e-4f, 1.0e-4f) &&
+              sulfur_vec3f_approx_equal(out[i], native[i], 1.0e-4f, 1.0e-4f);
     }
     printf("Bulk point transform (%" PRIu64 " points, FP32): path=%s, elapsed=%.6f s, "
-           "rate=%.2f Mpts/s, devices=%zu\n",
+           "rate=%.2f Mpts/s, devices=%zu, partitions=%" PRIu64 ", upload=%.6f s, readback=%.6f s\n",
            count, path_name(diag.path), diag.elapsed_seconds,
            diag.elapsed_seconds > 0.0 ? (double)count / diag.elapsed_seconds / 1.0e6 : 0.0,
-           diag.participating_devices);
-    puts(ok ? "Verification: Passed" : "Verification: Failed");
-    free(pts); free(out);
+           diag.participating_devices, diag.partitions, diag.upload_seconds, diag.readback_seconds);
+    puts(ok ? "Scalar, native batch, and selected batch agree." : "Verification failed.");
+    free(native); free(pts); free(out);
     sulfur_math_context_destroy(ctx);
     return ok ? 0 : 1;
 }

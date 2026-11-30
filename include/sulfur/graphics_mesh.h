@@ -2,6 +2,7 @@
 #define SULFUR_GRAPHICS_MESH_H
 
 #include <sulfur/animation.h>
+#include <sulfur/format/mesh.h>
 #include <sulfur/graphics.h>
 #include <sulfur/compute.h>
 
@@ -18,6 +19,15 @@ typedef enum sulfur_deformation_policy {
     SULFUR_DEFORMATION_VULKAN,
 } sulfur_deformation_policy;
 
+typedef enum sulfur_graphics_mesh_map_group {
+    SULFUR_GRAPHICS_MESH_MAP_COLORS = 1U,
+    SULFUR_GRAPHICS_MESH_MAP_OPACITY = 2U,
+    SULFUR_GRAPHICS_MESH_MAP_NORMALS = 4U,
+    SULFUR_GRAPHICS_MESH_MAP_SURFACE = 8U,
+    SULFUR_GRAPHICS_MESH_MAP_REFLECTION = 16U,
+    SULFUR_GRAPHICS_MESH_MAP_ALL = 31U,
+} sulfur_graphics_mesh_map_group;
+
 typedef struct sulfur_graphics_mesh_draw {
     sulfur_mat4f model;
     sulfur_mat4f view;
@@ -31,6 +41,7 @@ typedef struct sulfur_graphics_mesh_draw {
     const sulfur_graphics_lighting *lighting;
     bool ignore_shadows;
     const sulfur_graphics_mesh_deformer *deformer;
+    uint32_t disabled_maps;
 } sulfur_graphics_mesh_draw;
 
 /* Uploads an indexed mesh and its images. The CPU asset may be destroyed after

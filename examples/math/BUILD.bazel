@@ -17,7 +17,23 @@ _EXAMPLES = [
         copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
         linkopts = ["-lm"],
         deps = ["//:sulfur"],
-        visibility = ["//examples:__pkg__"],
+        visibility = ["//examples:__pkg__", "//tests/integration/math:__pkg__"],
     )
     for name in _EXAMPLES
 ]
+
+cc_binary(
+    name = "primitives",
+    srcs = ["primitives.c"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    deps = ["//:sulfur_math_native"],
+    visibility = ["//examples:__pkg__", "//tests/integration/math:__pkg__"],
+)
+
+cc_binary(
+    name = "coordinates",
+    srcs = ["coordinates.c"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    deps = ["//:sulfur_math_native"],
+    visibility = ["//examples:__pkg__", "//tests/integration/math:__pkg__"],
+)

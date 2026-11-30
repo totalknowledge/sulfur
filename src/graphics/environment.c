@@ -30,6 +30,7 @@ struct sulfur_graphics_environment_backend {
     float timestamp_period;
     VkSampler cube_sampler;
     VkSampler panorama_sampler;
+    VkSampler repeat_sampler;
     struct sulfur_graphics_environment_image brdf;
     sulfur_graphics_geometry *quad;
 };
@@ -41,9 +42,11 @@ struct environment_parameters {
     float ground[4];
     float sun[4];
     float direction[4];
+    float uv_transform[4];
+    float sampling[4];
 };
 
-static_assert(sizeof(struct environment_parameters) == 96U);
+static_assert(sizeof(struct environment_parameters) == 128U);
 
 struct environment_pass {
     VkImageView views[ENV_DISPATCHES * 2U];
@@ -104,8 +107,22 @@ static sulfur_status environment_source(const sulfur_graphics_environment_source
     sulfur_graphics_environment_source *resolved)
 {
     if (source == NULL || source->type < SULFUR_GRAPHICS_ENVIRONMENT_UNIFORM ||
-        source->type > SULFUR_GRAPHICS_ENVIRONMENT_CUBEMAP) return SULFUR_STATUS_INVALID_ARGUMENT;
+        source->type > SULFUR_GRAPHICS_ENVIRONMENT_SPHERE) return SULFUR_STATUS_INVALID_ARGUMENT;
     *resolved = *source;
+    if (source->source_sampling != NULL) {
+        if (source->type != SULFUR_GRAPHICS_ENVIRONMENT_SPHERE && source->type != SULFUR_GRAPHICS_ENVIRONMENT_CUBEMAP) {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        const uint32_t count = source->type == SULFUR_GRAPHICS_ENVIRONMENT_CUBEMAP ? 6U : 1U;
+        for (uint32_t i = 0U; i < count; ++i) {
+            const sulfur_graphics_map_sampling map = source->source_sampling[i];
+            if ((map.transform && (!isfinite(map.scale.x) || !isfinite(map.scale.y) ||
+                !isfinite(map.offset.x) || !isfinite(map.offset.y) || fabsf(map.scale.x) > 1e6f ||
+                fabsf(map.scale.y) > 1e6f || fabsf(map.offset.x) > 1e6f || fabsf(map.offset.y) > 1e6f)) ||
+                (map.value_range && (!isfinite(map.value_base) || !isfinite(map.value_gain) ||
+                    fabsf(map.value_base) > 1e6f || fabsf(map.value_gain) > 1e6f))) return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+    }
     if (source->type <= SULFUR_GRAPHICS_ENVIRONMENT_PROCEDURAL) {
         if (source->pixels != NULL || source->image != NULL || source->texture != NULL || !color_valid(source->color)) {
             return SULFUR_STATUS_INVALID_ARGUMENT;
@@ -122,7 +139,8 @@ static sulfur_status environment_source(const sulfur_graphics_environment_source
         return SULFUR_STATUS_SUCCESS;
     }
     if (source->texture != NULL || source->image != NULL) {
-        if (source->type != SULFUR_GRAPHICS_ENVIRONMENT_PANORAMA || source->pixels != NULL ||
+        if ((source->type != SULFUR_GRAPHICS_ENVIRONMENT_PANORAMA && source->type != SULFUR_GRAPHICS_ENVIRONMENT_SPHERE) ||
+            source->pixels != NULL ||
             (source->texture != NULL && source->image != NULL)) return SULFUR_STATUS_INVALID_ARGUMENT;
         if (source->texture != NULL) {
             return source->texture->initialized && !source->texture->shadow ?
@@ -222,8 +240,15 @@ void sulfur_graphics_environment_backend_destroy(sulfur_graphics_context *contex
     destroy_image(device, &backend->brdf);
     vkDestroySampler(device, backend->cube_sampler, NULL);
     vkDestroySampler(device, backend->panorama_sampler, NULL);
+    vkDestroySampler(device, backend->repeat_sampler, NULL);
     free(backend);
     context->environment_backend = NULL;
+}
+
+VkDescriptorImageInfo sulfur_graphics_environment_specular(const sulfur_graphics_environment *environment)
+{
+    const struct sulfur_graphics_environment_backend *backend = environment->lifetime.context->environment_backend;
+    return (VkDescriptorImageInfo){backend->cube_sampler,environment->images[2].view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
 }
 
 VkDescriptorSetLayout sulfur_graphics_environment_layout(const sulfur_graphics_context *context)
@@ -341,6 +366,8 @@ static sulfur_status prepare_backend(sulfur_graphics_context *context)
     sampler.addressModeU = VK_SAMPLER_ADDRESS_MODE_REPEAT;
     sampler.maxLod = 0.f;
     if (result == VK_SUCCESS) result = vkCreateSampler(logical, &sampler, NULL, &backend->panorama_sampler);
+    sampler.addressModeV = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+    if (result == VK_SUCCESS) result = vkCreateSampler(logical, &sampler, NULL, &backend->repeat_sampler);
     if (result == VK_SUCCESS) {
         uint32_t count = 0U;
         vkGetPhysicalDeviceQueueFamilyProperties(device->physical, &count, NULL);
@@ -453,7 +480,12 @@ static VkResult dispatch(struct environment_pass *pass, unsigned mode, const str
     result = vkAllocateDescriptorSets(device, &allocate, &set);
     if (result != VK_SUCCESS) return result;
     const VkDescriptorImageInfo output_info = {.imageView = output_view, .imageLayout = VK_IMAGE_LAYOUT_GENERAL};
-    const VkDescriptorImageInfo input_info = {.sampler = mode == 1U ? backend->panorama_sampler : backend->cube_sampler,
+    VkSampler sampler = backend->cube_sampler;
+    if (mode == 1U) {
+        sampler = constants->data[0] != SULFUR_GRAPHICS_ENVIRONMENT_SPHERE ? backend->panorama_sampler :
+            constants->sampling[2] != 0.f ? backend->repeat_sampler : backend->cube_sampler;
+    }
+    const VkDescriptorImageInfo input_info = {.sampler = sampler,
         .imageView = input, .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
     const VkDescriptorBufferInfo storage = {.buffer = buffer != NULL ? buffer->handle : VK_NULL_HANDLE,
         .range = VK_WHOLE_SIZE};
@@ -482,6 +514,18 @@ static void mark_time(const struct sulfur_graphics_environment_backend *backend,
         index == 0U ? VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT : VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, backend->queries, index);
 }
 
+static void sampling_constants(sulfur_graphics_map_sampling sampling, float *transform, float *options)
+{
+    transform[0] = sampling.transform ? sampling.scale.x : 1.f;
+    transform[1] = sampling.transform ? sampling.scale.y : 1.f;
+    transform[2] = sampling.transform ? sampling.offset.x : 0.f;
+    transform[3] = sampling.transform ? sampling.offset.y : 0.f;
+    options[0] = sampling.value_range ? sampling.value_base : 0.f;
+    options[1] = sampling.value_range ? sampling.value_gain : 1.f;
+    options[2] = sampling.repeat;
+    options[3] = (sampling.nearest_u ? 1 : 0) | (sampling.nearest_v ? 2 : 0) | (sampling.flip_v ? 4 : 0);
+}
+
 static VkResult record_environment(struct environment_pass *pass, sulfur_graphics_environment *environment,
     const sulfur_graphics_environment_source *source, sulfur_graphics_environment_quality quality,
     sulfur_buffer *buffer, bool make_brdf)
@@ -501,6 +545,10 @@ static VkResult record_environment(struct environment_pass *pass, sulfur_graphic
         .sun = {source->sun_color.x, source->sun_color.y, source->sun_color.z, source->sun_exponent},
         .direction = {source->sun_direction.x, source->sun_direction.y, source->sun_direction.z},
     };
+    const sulfur_graphics_map_sampling sampling = source->source_sampling != NULL ?
+        source->source_sampling[0] : (sulfur_graphics_map_sampling){0};
+    sampling_constants(sampling,pc.uv_transform,pc.sampling);
+    if (source->type == SULFUR_GRAPHICS_ENVIRONMENT_CUBEMAP && source->source_sampling != NULL) pc.work[1] = 48U;
     struct sulfur_graphics_environment_image *radiance = &environment->images[0];
     if (source->texture != NULL) {
         pc.data[1] = source->texture->premultiplied;
@@ -577,12 +625,23 @@ static sulfur_status preprocess(sulfur_graphics_environment *environment, const 
         const bool has_pixels = source->type >= SULFUR_GRAPHICS_ENVIRONMENT_PANORAMA;
         VkPhysicalDeviceProperties properties;
         vkGetPhysicalDeviceProperties(device->physical, &properties);
-        const size_t size = has_pixels ? source->byte_count : sizeof(dummy);
-        if (size > properties.limits.maxStorageBufferRange) return SULFUR_STATUS_INVALID_RANGE;
-        const sulfur_buffer_desc desc = {.size = size, .usage = SULFUR_BUFFER_STORAGE, .preference = SULFUR_MEMORY_HOST,
+        const size_t pixel_size = has_pixels ? source->byte_count : sizeof(dummy);
+        float face_parameters[6][8];
+        const size_t header_size = source->type == SULFUR_GRAPHICS_ENVIRONMENT_CUBEMAP && source->source_sampling != NULL ?
+            sizeof(face_parameters) : 0U;
+        if (pixel_size > properties.limits.maxStorageBufferRange ||
+            header_size > properties.limits.maxStorageBufferRange-pixel_size) return SULFUR_STATUS_INVALID_RANGE;
+        const sulfur_buffer_desc desc = {.size = pixel_size+header_size, .usage = SULFUR_BUFFER_STORAGE, .preference = SULFUR_MEMORY_HOST,
             .required = {.host_visible = true}, .preferred = {.host_coherent = true}};
         sulfur_status status = sulfur_buffer_create(device, &desc, &upload);
-        if (status == SULFUR_STATUS_SUCCESS) status = sulfur_buffer_write(upload, 0U, has_pixels ? source->pixels : &dummy, size);
+        if (status == SULFUR_STATUS_SUCCESS && header_size != 0U) {
+            for (unsigned i = 0U; i < 6U; ++i) {
+                sampling_constants(source->source_sampling[i],face_parameters[i],face_parameters[i]+4U);
+            }
+            status = sulfur_buffer_write(upload,0U,face_parameters,header_size);
+        }
+        if (status == SULFUR_STATUS_SUCCESS) status = sulfur_buffer_write(upload,header_size,
+            has_pixels ? source->pixels : &dummy,pixel_size);
         if (status != SULFUR_STATUS_SUCCESS) {
             sulfur_buffer_destroy(upload);
             return status;

@@ -139,7 +139,7 @@ static void fbx_store_vertices(fbx_import *import, const ufbx_mesh *source, cons
     result->geometry.vertex_count = (uint32_t)count;
     result->tangents = tangents;
     result->control_points = points;
-    const sulfur_status status = sulfur_mesh_bounds_f32(positions, (uint32_t)count, &result->geometry.bounds);
+    const sulfur_status status = sulfur_mesh_asset_recalculate_bounds(&result->geometry);
     if (status != SULFUR_STATUS_SUCCESS) {
         fbx_fail(import, status, SULFUR_FBX_DIAGNOSTIC_GEOMETRY, "invalid mesh bounds");
     }

@@ -102,6 +102,11 @@ typedef struct sulfur_graphics_map_sampling {
     bool transform;
     bool flip_v;
     bool repeat;
+    bool value_range;
+    float value_base;
+    float value_gain;
+    bool nearest_u;
+    bool nearest_v;
 } sulfur_graphics_map_sampling;
 
 typedef enum sulfur_graphics_opacity_channel {
@@ -121,6 +126,15 @@ typedef struct sulfur_graphics_traditional_material {
     float specular_exponent;
     sulfur_vec3f ambient_color;
     bool use_ambient_color;
+    sulfur_graphics_material_map ambient_map;
+    sulfur_graphics_material_map normal_map;
+    sulfur_graphics_map_sampling ambient_sampling;
+    sulfur_graphics_map_sampling specular_sampling;
+    sulfur_graphics_map_sampling shininess_sampling;
+    sulfur_graphics_map_sampling normal_sampling;
+    sulfur_graphics_opacity_channel shininess_channel;
+    float normal_strength;
+    bool shininess_channel_set;
 } sulfur_graphics_traditional_material;
 
 typedef struct sulfur_graphics_material {
@@ -140,6 +154,12 @@ typedef struct sulfur_graphics_material {
     sulfur_graphics_material_map opacity_map;
     sulfur_graphics_map_sampling opacity_sampling;
     sulfur_graphics_opacity_channel opacity_channel;
+    sulfur_graphics_map_sampling emissive_sampling;
+    sulfur_graphics_material_map bump_map;
+    sulfur_graphics_map_sampling bump_sampling;
+    sulfur_graphics_opacity_channel bump_channel;
+    float bump_strength;
+    sulfur_graphics_environment *reflection_environment;
 } sulfur_graphics_material;
 
 typedef struct sulfur_graphics_directional_light {
@@ -281,6 +301,7 @@ typedef enum sulfur_graphics_environment_source_type {
     SULFUR_GRAPHICS_ENVIRONMENT_PROCEDURAL,
     SULFUR_GRAPHICS_ENVIRONMENT_PANORAMA,
     SULFUR_GRAPHICS_ENVIRONMENT_CUBEMAP,
+    SULFUR_GRAPHICS_ENVIRONMENT_SPHERE,
 } sulfur_graphics_environment_source_type;
 
 typedef enum sulfur_graphics_environment_encoding {
@@ -302,6 +323,7 @@ typedef struct sulfur_graphics_environment_source {
     sulfur_vec3f sun_color;
     sulfur_vec3f sun_direction;
     float sun_exponent;
+    const sulfur_graphics_map_sampling *source_sampling;
 } sulfur_graphics_environment_source;
 
 typedef struct sulfur_graphics_environment_quality {

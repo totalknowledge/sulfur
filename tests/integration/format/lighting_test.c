@@ -1,6 +1,7 @@
 #include <sulfur/graphics.h>
-#include <sulfur/format/model.h>
+#include <sulfur/math.h>
 #include <sulfur/graphics_mesh.h>
+#include <sulfur/scene.h>
 
 #include <math.h>
 #include <setjmp.h>
@@ -198,8 +199,11 @@ static void test_primitive_render(void **state)
     const sulfur_primitive_options options = {.vertex_colors=true,.color={1,0,0,1}};
     sulfur_primitive_mesh *primitive = NULL;
     assert_int_equal(sulfur_primitive_plane(&plane,&options,&primitive), SULFUR_STATUS_SUCCESS);
+    sulfur_mesh_section section;
+    sulfur_mesh_asset asset;
+    assert_int_equal(sulfur_mesh_asset_from_primitive(primitive, &section, 1U, &asset), SULFUR_STATUS_SUCCESS);
     sulfur_graphics_mesh *mesh = NULL;
-    assert_int_equal(sulfur_graphics_mesh_create(fixture->context,&primitive->asset,&mesh), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_mesh_create(fixture->context, &asset, &mesh), SULFUR_STATUS_SUCCESS);
     sulfur_primitive_mesh_destroy(primitive);
     const sulfur_mat4f identity = sulfur_mat4f_identity();
     const sulfur_graphics_mesh_draw draw = {.model=identity,.view=identity,.projection=identity,.unlit=true};
@@ -209,6 +213,47 @@ static void test_primitive_render(void **state)
     assert_float_equal(pixel.x,1.f,.0001f);
     assert_float_equal(pixel.y,0.f,.0001f);
     assert_int_equal(sulfur_graphics_mesh_destroy(mesh), SULFUR_STATUS_SUCCESS);
+}
+
+static void test_relative_scene_render(void **state)
+{
+    const struct fixture *fixture = *state;
+    const sulfur_vec3d origin = {1e12, -1e12, 0};
+    const sulfur_reference_frame frame = {.origin = origin, .orientation = {0,0,0,1}, .units = 1};
+    const sulfur_coordinate_system spherical = {.kind = SULFUR_COORDINATE_SPHERICAL};
+    sulfur_scene_node node = sulfur_scene_node_default();
+    node.local = sulfur_transform_scale_f32((sulfur_vec3f){.2f,.2f,1.f});
+    node.placement = (sulfur_scene_placement){.enabled = true, .position = {.5, SULFUR_MATH_PI_F64 / 2, 0},
+        .coordinates = &spherical, .frame = &frame};
+    const sulfur_scene_asset asset = {.nodes = &node, .node_count = 1};
+    sulfur_scene_instance *instance;
+    assert_int_equal(sulfur_scene_instance_create(&asset, &instance), SULFUR_STATUS_SUCCESS);
+    const sulfur_mat4f identity = sulfur_mat4f_identity();
+    sulfur_graphics_lit_material material;
+    assert_int_equal(sulfur_graphics_lit_material_init(&material, SULFUR_GRAPHICS_SHADING_TRADITIONAL), SULFUR_STATUS_SUCCESS);
+    material.surface.diffuse = (sulfur_vec3f){1.f,.25f,.1f};
+    const sulfur_graphics_light light = {.type = SULFUR_GRAPHICS_LIGHT_AMBIENT, .intensity = 1.f,
+        .color = {1,1,1}, .enabled = true};
+    const sulfur_graphics_lighting lighting = {.lights = &light, .light_count = 1};
+    for (unsigned i = 0U; i < 2U; ++i) {
+        sulfur_mat4f model;
+        assert_int_equal(sulfur_scene_instance_get_render_transform(instance, 0, origin, &model), SULFUR_STATUS_SUCCESS);
+        assert_float_equal(model.m[3], i == 0U ? .5f : 0.f, 1e-7f);
+        assert_int_equal(sulfur_graphics_begin(fixture->target, SIDE, SIDE, 1U), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_graphics_clear(fixture->target, (sulfur_graphics_color){0,0,0,1}), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_graphics_draw_spatial_lit(fixture->target, fixture->quad, &material, &lighting,
+            model, identity, identity, (sulfur_graphics_depth_state){0}), SULFUR_STATUS_SUCCESS);
+        const sulfur_vec4f pixel = read_center(fixture);
+        if (i == 0U) {
+            assert_float_equal(pixel.x, 0.f, 1e-7f);
+            node.placement.position.x = 0.0;
+            assert_int_equal(sulfur_scene_instance_set_placement(instance, 0, &node.placement), SULFUR_STATUS_SUCCESS);
+            assert_int_equal(sulfur_scene_instance_update(instance), SULFUR_STATUS_SUCCESS);
+        } else {
+            assert_true(pixel.x > .05f && pixel.x > pixel.y);
+        }
+    }
+    sulfur_scene_instance_destroy(instance);
 }
 
 static void test_pregenerated_environment(void **state)
@@ -377,6 +422,7 @@ int main(void)
         cmocka_unit_test(test_configuration),
         cmocka_unit_test(test_pregenerated_environment),
         cmocka_unit_test_setup_teardown(test_primitive_render, setup, teardown),
+        cmocka_unit_test_setup_teardown(test_relative_scene_render, setup, teardown),
         cmocka_unit_test_setup_teardown(test_area, setup, teardown),
         cmocka_unit_test_setup_teardown(test_environment, setup, teardown),
     };

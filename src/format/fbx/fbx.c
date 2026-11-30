@@ -1,5 +1,6 @@
 #define _XOPEN_SOURCE 700
 #include "fbx_internal.h"
+#include "../asset_io_internal.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -391,56 +392,18 @@ static sulfur_status fbx_load(fbx_import *import, const void *data, size_t size,
     return status;
 }
 
-static void fbx_release_file(const void *data, void *user)
-{
-    (void)user;
-    free((void *)data);
-}
-
 sulfur_status fbx_read(int fd, size_t limit, sulfur_asset_resource *resource)
 {
-    if (fd < 0) {
-        return SULFUR_STATUS_TRANSFER_FAILED;
+    void *data;
+    size_t size;
+    const asset_read_error result = asset_read_file(fd,limit,false,&data,&size);
+    if (result == ASSET_READ_OK) {
+        *resource = (sulfur_asset_resource){data,size,asset_release_buffer,NULL};
+        return SULFUR_STATUS_SUCCESS;
     }
-    struct stat info;
-    sulfur_status status = SULFUR_STATUS_SUCCESS;
-    if (fstat(fd, &info) != 0 || !S_ISREG(info.st_mode) || info.st_size <= 0) {
-        status = SULFUR_STATUS_TRANSFER_FAILED;
-    } else if ((uintmax_t)info.st_size > limit) {
-        status = SULFUR_STATUS_INVALID_RANGE;
-    } else {
-        const size_t size = (size_t)info.st_size;
-        uint8_t *bytes = malloc(size);
-        if (bytes == NULL) {
-            status = SULFUR_STATUS_ALLOCATION_FAILED;
-        } else {
-            size_t offset = 0U;
-            while (offset < size) {
-                const size_t chunk = size - offset > (1U << 20U) ? (1U << 20U) : size - offset;
-                const ssize_t count = read(fd, bytes + offset, chunk);
-                if (count < 0 && errno == EINTR) {
-                    continue;
-                }
-                if (count <= 0) {
-                    break;
-                }
-                offset += (size_t)count;
-            }
-            uint8_t extra;
-            ssize_t tail;
-            do {
-                tail = read(fd, &extra, 1U);
-            } while (tail < 0 && errno == EINTR);
-            if (offset != size || tail != 0) {
-                status = SULFUR_STATUS_TRANSFER_FAILED;
-                free(bytes);
-            } else {
-                *resource = (sulfur_asset_resource){bytes, size, fbx_release_file, NULL};
-            }
-        }
-    }
-    close(fd);
-    return status;
+    if (result == ASSET_READ_LIMIT) return SULFUR_STATUS_INVALID_RANGE;
+    if (result == ASSET_READ_ALLOCATE) return SULFUR_STATUS_ALLOCATION_FAILED;
+    return SULFUR_STATUS_TRANSFER_FAILED;
 }
 
 static fbx_import fbx_init(const sulfur_fbx_config *config, sulfur_fbx_diagnostic *diagnostic, const char *name)

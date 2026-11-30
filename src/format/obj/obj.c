@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "../asset_io_internal.h"
+#include "../mesh_internal.h"
 
 #include <sulfur/format/obj.h>
 
@@ -59,12 +60,32 @@ typedef struct obj_normal {
     sulfur_vec3d first;
 } obj_normal;
 
+typedef enum obj_map_kind {
+    OBJ_MAP_DIFFUSE,
+    OBJ_MAP_OPACITY,
+    OBJ_MAP_AMBIENT,
+    OBJ_MAP_SPECULAR,
+    OBJ_MAP_SHININESS,
+    OBJ_MAP_EMISSIVE,
+    OBJ_MAP_BUMP,
+    OBJ_MAP_NORMAL,
+    OBJ_MAP_ROUGHNESS,
+    OBJ_MAP_METALLIC,
+    OBJ_MAP_DISPLACEMENT,
+    OBJ_MAP_REFLECTION,
+    OBJ_MAP_COUNT = OBJ_MAP_REFLECTION + SULFUR_MESH_REFLECTION_COUNT,
+} obj_map_kind;
+
 typedef struct obj_material {
     sulfur_mesh_material material;
     const char *file;
     size_t line;
-    size_t map_lines[2];
+    size_t map_lines[OBJ_MAP_COUNT];
+    const char *map_files[OBJ_MAP_COUNT];
     bool defined;
+    bool pbr;
+    bool metallic_explicit;
+    bool emissive_explicit;
 } obj_material;
 
 struct sulfur_obj {
@@ -273,43 +294,28 @@ static sulfur_status intern(obj_parser *parser, const char *text, uint32_t *id)
     return SULFUR_STATUS_SUCCESS;
 }
 
-static uint64_t hash_word(uint64_t hash, uint32_t word)
-{
-    return (hash ^ word) * UINT64_C(0x9e3779b185ebca87);
-}
-
-static uint32_t float_key(float value)
-{
-    static_assert(sizeof(float) == sizeof(uint32_t));
-    uint32_t bits = 0;
-    if (value != 0.f) {
-        memcpy(&bits, &value, sizeof(bits));
-    }
-    return bits;
-}
-
 static uint64_t key_hash(const obj_parser *parser, obj_key key, bool vertex)
 {
-    uint64_t hash = hash_word(UINT64_C(0x85ebca77c2b2ae63), key.domain);
+    uint64_t hash = sulfur_mesh_hash_word(UINT64_C(0x85ebca77c2b2ae63), key.domain);
     if (!vertex) {
-        hash = hash_word(hash, key.position);
+        hash = sulfur_mesh_hash_word(hash, key.position);
     } else {
         const obj_position *position = (const obj_position *)parser->positions.data + key.position;
         const float attributes[] = {position->point.x, position->point.y, position->point.z,
             position->color.x, position->color.y, position->color.z, position->color.w};
         for (size_t i = 0; i < sizeof(attributes) / sizeof(attributes[0]); ++i) {
-            hash = hash_word(hash, float_key(attributes[i]));
+            hash = sulfur_mesh_hash_word(hash, sulfur_mesh_float_key(attributes[i]));
         }
         if (key.texcoord != OBJ_NONE) {
             sulfur_vec2f uv = ((const sulfur_vec2f *)parser->texcoords.data)[key.texcoord];
-            hash = hash_word(hash_word(hash, float_key(uv.x)), float_key(uv.y));
+            hash = sulfur_mesh_hash_word(sulfur_mesh_hash_word(hash, sulfur_mesh_float_key(uv.x)), sulfur_mesh_float_key(uv.y));
         }
         if (key.normal < OBJ_NONE - 1U) {
             sulfur_vec3f normal = ((const sulfur_vec3f *)parser->supplied.data)[key.normal];
-            hash = hash_word(hash_word(hash_word(hash, float_key(normal.x)), float_key(normal.y)),
-                             float_key(normal.z));
+            hash = sulfur_mesh_hash_word(sulfur_mesh_hash_word(sulfur_mesh_hash_word(hash, sulfur_mesh_float_key(normal.x)), sulfur_mesh_float_key(normal.y)),
+                             sulfur_mesh_float_key(normal.z));
         } else {
-            hash = hash_word(hash, key.normal);
+            hash = sulfur_mesh_hash_word(hash, key.normal);
         }
     }
     hash ^= hash >> 32;
@@ -707,10 +713,13 @@ static sulfur_status unified_vertex(obj_parser *parser, obj_key key,
 static sulfur_status append_section(obj_parser *parser, sulfur_mesh_topology topology, uint32_t count)
 {
     sulfur_mesh_section *sections = parser->sections.data;
-    if (parser->sections.count != 0) {
-        sulfur_mesh_section *last = &sections[parser->sections.count - 1];
-        if (last->object == parser->object && last->group == parser->group &&
-            last->topology == topology && last->material == parser->material) {
+    const sulfur_mesh_section entry = {
+        .object = parser->object, .group = parser->group,
+        .geometry = {topology, (uint32_t)parser->indices.count, count}, .material = parser->material,
+    };
+    if (parser->sections.count != 0U) {
+        sulfur_mesh_section *last = &sections[parser->sections.count - 1U];
+        if (sulfur_mesh_sections_compatible(last,&entry)) {
             last->index_count += count;
             return SULFUR_STATUS_SUCCESS;
         }
@@ -719,9 +728,7 @@ static sulfur_status append_section(obj_parser *parser, sulfur_mesh_topology top
         sizeof(sulfur_mesh_section), parser->config.max_indices);
     if (status == SULFUR_STATUS_SUCCESS) {
         sections = parser->sections.data;
-        sections[parser->sections.count++] = (sulfur_mesh_section){
-            parser->object, parser->group, topology, (uint32_t)parser->indices.count, count, parser->material,
-        };
+        sections[parser->sections.count++] = entry;
     }
     return status;
 }
@@ -762,7 +769,7 @@ static sulfur_status parse_primitive(obj_parser *parser, sulfur_mesh_topology to
             return fail(parser, SULFUR_STATUS_INVALID_RANGE, "face limit exceeded");
         }
         ++parser->faces;
-        uint64_t work = count <= 3U ? 0 : (uint64_t)count * count * count;
+        uint64_t work = sulfur_mesh_polygon_work(count);
         if (work > parser->config.max_polygon_work - parser->polygon_work) {
             return fail(parser, SULFUR_STATUS_INVALID_RANGE, "polygon work limit exceeded");
         }
@@ -840,9 +847,11 @@ static sulfur_status parse_primitive(obj_parser *parser, sulfur_mesh_topology to
             indices[i] = unified[triangles[i]];
         }
     } else if (topology == SULFUR_MESH_LINES) {
-        for (uint32_t i = 1; i < count; ++i) {
-            indices[(size_t)(i - 1U) * 2U] = unified[i - 1U];
-            indices[(size_t)(i - 1U) * 2U + 1U] = unified[i];
+        for (uint32_t i = 0U; i+1U < count; ++i) {
+            uint32_t segment[2];
+            sulfur_mesh_polyline_segment(i,count,segment);
+            indices[2U*(size_t)i] = unified[segment[0]];
+            indices[2U*(size_t)i+1U] = unified[segment[1]];
         }
     } else {
         memcpy(indices, unified, (size_t)count * sizeof(*indices));
@@ -873,36 +882,13 @@ static sulfur_status normalized_path(obj_parser *parser, const char *base, const
     if (prefix != 0) {
         memcpy(name, base, prefix);
     }
-    size_t written = prefix;
-    for (const char *start = path; *start != '\0';) {
-        const char *end = strchr(start, '/');
-        size_t count = end == NULL ? strlen(start) : (size_t)(end - start);
-        if (count == 2 && start[0] == '.' && start[1] == '.') {
-            if (written == 0) {
-                status = fail(parser, SULFUR_STATUS_INVALID_ARGUMENT, "asset path escapes its root");
-                break;
-            }
-            --written;
-            while (written && name[written - 1] != '/') {
-                --written;
-            }
-        } else if (count != 0 && (count != 1 || *start != '.')) {
-            memcpy(name + written, start, count);
-            written += count;
-            name[written++] = '/';
-        }
-        if (end == NULL) {
-            break;
-        }
-        start = end + 1;
-    }
-    if (status == SULFUR_STATUS_SUCCESS) {
-        if (written == 0) {
-            status = fail(parser, SULFUR_STATUS_INVALID_ARGUMENT, "asset path resolves to its root");
-        } else {
-            name[written - 1U] = '\0';
-            status = intern(parser, name, id);
-        }
+    const asset_path_result normalized = asset_normalize_path(name,path,prefix,true,false);
+    if (normalized == ASSET_PATH_VALID) {
+        status = intern(parser,name,id);
+    } else {
+        const char *reason = normalized == ASSET_PATH_ESCAPES_ROOT ? "asset path escapes its root" :
+            normalized == ASSET_PATH_EMPTY ? "asset path resolves to its root" : "expected a relative asset path";
+        status = fail(parser,SULFUR_STATUS_INVALID_ARGUMENT,reason);
     }
     discard(parser, &buffer, 1);
     return status;
@@ -928,13 +914,19 @@ static sulfur_status material_id(obj_parser *parser, const char *name, uint32_t 
             return status;
         }
         entry->material = (uint32_t)parser->materials.count++;
-        const sulfur_mesh_map empty = {.image = OBJ_NONE, .scale = {1, 1}};
+        const sulfur_mesh_map empty = sulfur_mesh_map_default();
         ((obj_material *)parser->materials.data)[entry->material] = (obj_material){
             .material = {.name = entry->text, .ambient = {.2f, .2f, .2f}, .diffuse = {1, 1, 1},
                          .opacity = 1, .shading = SULFUR_MESH_SHADING_DIFFUSE,
                          .illumination = 1, .diffuse_map = empty,
-                         .opacity_map = empty, .bump_map = empty},
+                         .opacity_map = empty, .bump_map = empty, .ambient_map = empty, .specular_map = empty,
+                         .shininess_map = empty, .emissive_map = empty, .normal_map = empty, .displacement_map = empty,
+                         .pbr = {.roughness=1.f,.specular_reflectance=.04f,.emissive_intensity=1.f,.occlusion=1.f,
+                            .normal_strength=1.f,.alpha_cutoff=.5f,.metallic_map=empty,.roughness_map=empty,
+                            .occlusion_map=empty,.emissive_map=empty,.normal_map=empty}},
         };
+        obj_material *created = (obj_material *)parser->materials.data + entry->material;
+        for (unsigned i = 0U; i < SULFUR_MESH_REFLECTION_COUNT; ++i) created->material.reflection_maps[i] = empty;
     }
     *id = entry->material;
     return SULFUR_STATUS_SUCCESS;
@@ -960,9 +952,23 @@ static char *path_token(char **cursor, bool remainder)
     return *text != '\0' ? text : NULL;
 }
 
-static sulfur_status parse_map(obj_parser *parser, char *cursor, sulfur_mesh_map *map)
+static sulfur_mesh_map *obj_material_map(sulfur_mesh_material *material, unsigned kind)
 {
-    sulfur_mesh_map result = {.image = OBJ_NONE, .scale = {1, 1}, .flip_v = true};
+    sulfur_mesh_map *maps[] = {&material->diffuse_map,&material->opacity_map,&material->ambient_map,
+        &material->specular_map,&material->shininess_map,&material->emissive_map,&material->bump_map,
+        &material->normal_map,&material->pbr.roughness_map,&material->pbr.metallic_map,&material->displacement_map};
+    return kind < OBJ_MAP_REFLECTION ? maps[kind] : &material->reflection_maps[kind-OBJ_MAP_REFLECTION];
+}
+
+static sulfur_status parse_map(obj_parser *parser, char *cursor, obj_material *material, obj_map_kind kind)
+{
+    sulfur_mesh_map result = sulfur_mesh_map_default();
+    result.flip_v = kind != OBJ_MAP_REFLECTION;
+    result.enabled = true;
+    const bool scalar = kind == OBJ_MAP_OPACITY || kind == OBJ_MAP_SHININESS || kind == OBJ_MAP_BUMP ||
+        kind == OBJ_MAP_ROUGHNESS || kind == OBJ_MAP_METALLIC || kind == OBJ_MAP_DISPLACEMENT;
+    unsigned slot = kind;
+    if (kind == OBJ_MAP_ROUGHNESS || kind == OBJ_MAP_METALLIC) result.channel = SULFUR_MESH_MAP_RED;
     cursor = trim(cursor);
     while (*cursor == '-') {
         char *option = word(&cursor);
@@ -992,12 +998,20 @@ static sulfur_status parse_map(obj_parser *parser, char *cursor, sulfur_mesh_map
             }
             sulfur_vec2f *target = scale ? &result.scale : &result.offset;
             *target = (sulfur_vec2f){values[0], values[1]};
-        } else if (strcmp(option, "-clamp") == 0) {
+            if (scale) result.depth_scale = values[2];
+            else result.depth_offset = values[2];
+        } else if (strcmp(option, "-clamp") == 0 || strcmp(option, "-blendu") == 0 || strcmp(option, "-blendv") == 0) {
             const char *value = word(&cursor);
             if (value == NULL || (strcmp(value, "on") != 0 && strcmp(value, "off") != 0)) {
-                return fail(parser, SULFUR_STATUS_INVALID_ARGUMENT, "expected -clamp on or off");
+                return fail(parser, SULFUR_STATUS_INVALID_ARGUMENT, "expected texture option on or off");
             }
-            result.clamp = strcmp(value, "on") == 0;
+            const bool enabled = strcmp(value,"on") == 0;
+            if (option[1] == 'c') {
+                result.clamp = enabled;
+            } else {
+                const unsigned flag = option[6] == 'u' ? SULFUR_MESH_MAP_NEAREST_U : SULFUR_MESH_MAP_NEAREST_V;
+                result.options = enabled ? result.options & ~flag : result.options | flag;
+            }
         } else if (strcmp(option, "-imfchan") == 0) {
             const char *value = word(&cursor);
             const char *channels = "lrgbm";
@@ -1006,13 +1020,39 @@ static sulfur_status parse_map(obj_parser *parser, char *cursor, sulfur_mesh_map
             if (channel == NULL) {
                 return fail(parser, SULFUR_STATUS_UNSUPPORTED, "unsupported texture channel");
             }
+            if (!scalar) return fail(parser,SULFUR_STATUS_INVALID_ARGUMENT,"-imfchan requires a scalar texture");
             result.channel = (sulfur_mesh_map_channel)(channel - channels);
         } else if (strcmp(option, "-bm") == 0) {
             const char *value = word(&cursor);
-            float ignored;
-            if (value == NULL || !number(parser, value, &ignored)) {
-                return fail(parser, SULFUR_STATUS_INVALID_ARGUMENT, "expected bump multiplier");
+            if ((kind != OBJ_MAP_BUMP && kind != OBJ_MAP_NORMAL && kind != OBJ_MAP_DISPLACEMENT) ||
+                value == NULL || !number(parser,value,&result.strength) ||
+                fabsf(result.strength) > 1e6f || (kind == OBJ_MAP_NORMAL && result.strength < 0.f)) {
+                return fail(parser, SULFUR_STATUS_INVALID_ARGUMENT, "invalid bump or normal multiplier");
             }
+            result.options |= SULFUR_MESH_MAP_STRENGTH;
+        } else if (strcmp(option,"-mm") == 0) {
+            const char *base = word(&cursor), *gain = word(&cursor);
+            if (kind == OBJ_MAP_NORMAL || base == NULL || gain == NULL || !number(parser,base,&result.value_base) ||
+                !number(parser,gain,&result.value_gain) || fabsf(result.value_base) > 1e6f || fabsf(result.value_gain) > 1e6f) {
+                return fail(parser,SULFUR_STATUS_INVALID_ARGUMENT,"invalid texture base and gain");
+            }
+            result.options |= SULFUR_MESH_MAP_VALUE_RANGE;
+        } else if (strcmp(option,"-texres") == 0) {
+            const char *value = word(&cursor);
+            if (value == NULL || !uint_value(value,UINT32_MAX,&result.requested_resolution) || result.requested_resolution == 0U) {
+                return fail(parser,SULFUR_STATUS_INVALID_ARGUMENT,"invalid requested texture resolution");
+            }
+            result.options |= SULFUR_MESH_MAP_REQUEST_RESOLUTION;
+        } else if (strcmp(option,"-type") == 0) {
+            const char *value = word(&cursor);
+            if (kind != OBJ_MAP_REFLECTION || value == NULL) {
+                return fail(parser,SULFUR_STATUS_INVALID_ARGUMENT,"-type requires a reflection map type");
+            }
+            static const char *const names[] = {"sphere","cube_right","cube_left","cube_top","cube_bottom","cube_front","cube_back"};
+            unsigned i = 0U;
+            while (i < SULFUR_MESH_REFLECTION_COUNT && strcmp(value,names[i]) != 0) ++i;
+            if (i == SULFUR_MESH_REFLECTION_COUNT) return fail(parser,SULFUR_STATUS_UNSUPPORTED,"unsupported reflection map type");
+            slot = OBJ_MAP_REFLECTION + i;
         } else {
             return fail(parser, SULFUR_STATUS_UNSUPPORTED, "unsupported texture map option");
         }
@@ -1026,7 +1066,9 @@ static sulfur_status parse_map(obj_parser *parser, char *cursor, sulfur_mesh_map
     sulfur_status status = normalized_path(parser, parser->file, path, &id);
     if (status == SULFUR_STATUS_SUCCESS) {
         result.path = name_at(parser, id);
-        *map = result;
+        *obj_material_map(&material->material,slot) = result;
+        material->map_lines[slot] = parser->line;
+        material->map_files[slot] = parser->file;
     }
     return status;
 }
@@ -1056,13 +1098,21 @@ static sulfur_status parse_mtl_line(obj_parser *parser, char *line, uint32_t *cu
     }
     bool color = strcmp(statement, "Ka") == 0 || strcmp(statement, "Kd") == 0 ||
         strcmp(statement, "Ks") == 0 || strcmp(statement, "Ke") == 0;
-    bool map = strcmp(statement, "map_Kd") == 0 || strcmp(statement, "map_d") == 0 ||
-        strcmp(statement, "bump") == 0 || strcmp(statement, "map_bump") == 0 ||
-        strcmp(statement, "map_Bump") == 0 || strcmp(statement, "norm") == 0;
+    static const struct {const char *statement; obj_map_kind kind;} entries[] = {
+        {"map_Kd",OBJ_MAP_DIFFUSE},{"map_d",OBJ_MAP_OPACITY},{"map_Ka",OBJ_MAP_AMBIENT},
+        {"map_Ks",OBJ_MAP_SPECULAR},{"map_Ns",OBJ_MAP_SHININESS},{"map_Ke",OBJ_MAP_EMISSIVE},
+        {"bump",OBJ_MAP_BUMP},{"map_Bump",OBJ_MAP_BUMP},{"map_bump",OBJ_MAP_BUMP},{"norm",OBJ_MAP_NORMAL},
+        {"map_Pr",OBJ_MAP_ROUGHNESS},{"map_Pm",OBJ_MAP_METALLIC},{"disp",OBJ_MAP_DISPLACEMENT},{"refl",OBJ_MAP_REFLECTION},
+    };
+    size_t entry_index = 0U;
+    while (entry_index < sizeof(entries)/sizeof(entries[0]) && strcmp(statement,entries[entry_index].statement) != 0) ++entry_index;
+    const bool map = entry_index < sizeof(entries)/sizeof(entries[0]);
+    const bool roughness = strcmp(statement,"Pr") == 0;
+    const bool metallic = strcmp(statement,"Pm") == 0;
     bool opacity = strcmp(statement, "d") == 0 || strcmp(statement, "Tr") == 0;
     bool shininess = strcmp(statement, "Ns") == 0;
     bool illumination = strcmp(statement, "illum") == 0;
-    if (!color && !map && !opacity && !shininess && !illumination) {
+    if (!color && !map && !opacity && !shininess && !illumination && !roughness && !metallic) {
         return SULFUR_STATUS_SUCCESS;
     }
     if (*current == OBJ_NONE) {
@@ -1071,13 +1121,14 @@ static sulfur_status parse_mtl_line(obj_parser *parser, char *line, uint32_t *cu
     obj_material *entry = (obj_material *)parser->materials.data + *current;
     sulfur_mesh_material *material = &entry->material;
     if (map) {
-        bool diffuse = strcmp(statement, "map_Kd") == 0;
-        bool dissolve = strcmp(statement, "map_d") == 0;
-        if (diffuse || dissolve) {
-            entry->map_lines[dissolve] = parser->line;
+        const obj_map_kind kind = entries[entry_index].kind;
+        const sulfur_status status = parse_map(parser,line,entry,kind);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            if (kind == OBJ_MAP_METALLIC || kind == OBJ_MAP_ROUGHNESS) entry->pbr = true;
+            if (kind == OBJ_MAP_METALLIC && !entry->metallic_explicit) material->pbr.metallic = 1.f;
+            if (kind == OBJ_MAP_EMISSIVE && !entry->emissive_explicit) material->emissive = (sulfur_vec3f){1,1,1};
         }
-        return parse_map(parser, line, diffuse ? &material->diffuse_map :
-            dissolve ? &material->opacity_map : &material->bump_map);
+        return status;
     }
     if (illumination) {
         const char *value = word(&line);
@@ -1093,7 +1144,7 @@ static sulfur_status parse_mtl_line(obj_parser *parser, char *line, uint32_t *cu
     for (size_t i = 0; i < count; ++i) {
         const char *value = word(&line);
         if (value == NULL || !number(parser, value, values + i) || values[i] < 0.f ||
-            (opacity && values[i] > 1.f)) {
+            ((opacity || metallic || roughness) && values[i] > 1.f)) {
             return fail(parser, SULFUR_STATUS_INVALID_ARGUMENT, "invalid material number");
         }
     }
@@ -1106,6 +1157,14 @@ static sulfur_status parse_mtl_line(obj_parser *parser, char *line, uint32_t *cu
             statement[1] == 'd' ? &material->diffuse :
             statement[1] == 's' ? &material->specular : &material->emissive;
         *target = value;
+        if (statement[1] == 'e') entry->emissive_explicit = true;
+    } else if (metallic) {
+        entry->pbr = true;
+        entry->metallic_explicit = true;
+        material->pbr.metallic = values[0];
+    } else if (roughness) {
+        entry->pbr = true;
+        material->pbr.roughness = values[0];
     } else if (shininess) {
         material->shininess = values[0];
     } else {
@@ -1114,62 +1173,28 @@ static sulfur_status parse_mtl_line(obj_parser *parser, char *line, uint32_t *cu
     return SULFUR_STATUS_SUCCESS;
 }
 
-static void release_file(const void *data, void *user)
-{
-    (void)user;
-    free((void *)data);
-}
-
 static sulfur_status read_file(obj_parser *parser, int fd, size_t limit, sulfur_obj_resource *resource)
 {
-    if (fd < 0) {
-        return fail(parser, SULFUR_STATUS_TRANSFER_FAILED, "cannot open asset file");
+    const size_t available = parser->config.max_retained_bytes - parser->bytes;
+    if (limit > available) limit = available;
+    void *data;
+    size_t size;
+    const asset_read_error result = asset_read_file(fd,limit,true,&data,&size);
+    switch (result) {
+    case ASSET_READ_OK:
+        *resource = (sulfur_obj_resource){data,size,asset_release_buffer,NULL};
+        return SULFUR_STATUS_SUCCESS;
+    case ASSET_READ_OPEN:
+        return fail(parser,SULFUR_STATUS_TRANSFER_FAILED,"cannot open asset file");
+    case ASSET_READ_REGULAR:
+        return fail(parser,SULFUR_STATUS_TRANSFER_FAILED,"expected a regular asset file");
+    case ASSET_READ_LIMIT:
+        return fail(parser,SULFUR_STATUS_INVALID_RANGE,"asset file exceeds byte limit");
+    case ASSET_READ_ALLOCATE:
+        return fail(parser,SULFUR_STATUS_ALLOCATION_FAILED,"cannot allocate file buffer");
+    default:
+        return fail(parser,SULFUR_STATUS_TRANSFER_FAILED,"asset changed or could not be read");
     }
-    struct stat info;
-    sulfur_status status = SULFUR_STATUS_SUCCESS;
-    if (fstat(fd, &info) != 0 || !S_ISREG(info.st_mode) || info.st_size < 0) {
-        status = fail(parser, SULFUR_STATUS_TRANSFER_FAILED, "expected a regular asset file");
-    } else if ((uintmax_t)info.st_size > limit ||
-               (uintmax_t)info.st_size > parser->config.max_retained_bytes - parser->bytes) {
-        status = fail(parser, SULFUR_STATUS_INVALID_RANGE, "asset file exceeds byte limit");
-    }
-    if (status != SULFUR_STATUS_SUCCESS) {
-        close(fd);
-        return status;
-    }
-    size_t size = (size_t)info.st_size;
-    char *data = malloc(size == 0 ? 1 : size);
-    if (data == NULL) {
-        close(fd);
-        return fail(parser, SULFUR_STATUS_ALLOCATION_FAILED, "cannot allocate file buffer");
-    }
-    size_t offset = 0;
-    while (offset < size) {
-        size_t chunk = size - offset;
-        if (chunk > 1024U * 1024U) {
-            chunk = 1024U * 1024U;
-        }
-        ssize_t count = read(fd, data + offset, chunk);
-        if (count < 0 && errno == EINTR) {
-            continue;
-        }
-        if (count <= 0) {
-            break;
-        }
-        offset += (size_t)count;
-    }
-    char extra;
-    ssize_t tail;
-    do {
-        tail = read(fd, &extra, 1);
-    } while (tail < 0 && errno == EINTR);
-    close(fd);
-    if (offset != size || tail != 0) {
-        free(data);
-        return fail(parser, SULFUR_STATUS_TRANSFER_FAILED, "asset changed or could not be read");
-    }
-    *resource = (sulfur_obj_resource){data, size, release_file, NULL};
-    return SULFUR_STATUS_SUCCESS;
 }
 
 static sulfur_status resolve(obj_parser *parser, const char *path, sulfur_obj_resource *resource)
@@ -1408,11 +1433,8 @@ static sulfur_status load_image(obj_parser *parser, sulfur_mesh_map *map)
         return fail(parser, status, "cannot decode material texture within image limits");
     }
     sulfur_image_info info;
-    const uint8_t *pixels;
-    status = sulfur_image_get_info(image, &info);
-    if (status == SULFUR_STATUS_SUCCESS) {
-        status = sulfur_image_get_pixels(image, &pixels);
-    }
+    bool alpha;
+    status = asset_image_info(image,&info,&alpha);
     if (status != SULFUR_STATUS_SUCCESS) {
         sulfur_image_destroy(image);
         return fail(parser, status, "material texture must use RGBA8");
@@ -1427,15 +1449,6 @@ static sulfur_status load_image(obj_parser *parser, sulfur_mesh_map *map)
     if (status != SULFUR_STATUS_SUCCESS) {
         sulfur_image_destroy(image);
         return status;
-    }
-    bool alpha = false;
-    for (uint32_t y = 0; y < info.height && !alpha; ++y) {
-        for (uint32_t x = 0; x < info.width; ++x) {
-            if (pixels[(size_t)y * info.stride + (size_t)x * 4U + 3U] != 255U) {
-                alpha = true;
-                break;
-            }
-        }
     }
     map->image = entry->image = (uint32_t)parser->images.count++;
     ((sulfur_mesh_image *)parser->images.data)[map->image] = (sulfur_mesh_image){map->path, image, alpha};
@@ -1453,15 +1466,12 @@ static sulfur_status load_images(obj_parser *parser)
     sulfur_status status = SULFUR_STATUS_SUCCESS;
     for (size_t i = 0; i < parser->materials.count && status == SULFUR_STATUS_SUCCESS; ++i) {
         obj_material *entry = materials + i;
-        sulfur_mesh_map *maps[] = {&entry->material.diffuse_map, &entry->material.opacity_map};
-        for (size_t j = 0; j < sizeof(maps) / sizeof(maps[0]); ++j) {
-            if (maps[j]->path != NULL) {
-                parser->file = entry->file;
+        for (unsigned j = 0U; j < OBJ_MAP_COUNT && status == SULFUR_STATUS_SUCCESS; ++j) {
+            sulfur_mesh_map *map = obj_material_map(&entry->material,j);
+            if (map->path != NULL) {
+                parser->file = entry->map_files[j];
                 parser->line = entry->map_lines[j];
-                status = load_image(parser, maps[j]);
-                if (status != SULFUR_STATUS_SUCCESS) {
-                    break;
-                }
+                status = load_image(parser,map);
             }
         }
     }
@@ -1559,7 +1569,7 @@ static sulfur_status finish_geometry(obj_parser *parser)
     mesh->section_count = (uint32_t)parser->sections.count;
     parser->indices = (obj_array){0};
     parser->sections = (obj_array){0};
-    return sulfur_mesh_bounds_f32(positions, count, &mesh->bounds);
+    return sulfur_mesh_asset_recalculate_bounds(mesh);
 }
 
 static void discard_geometry(obj_parser *parser)
@@ -1592,6 +1602,15 @@ static sulfur_status finish_materials(obj_parser *parser)
     const obj_material *parsed = parser->materials.data;
     for (size_t i = 0; i < parser->materials.count; ++i) {
         materials[i] = parsed[i].material;
+        sulfur_mesh_material *material = &materials[i];
+        if (parsed[i].pbr) {
+            material->shading = SULFUR_MESH_SHADING_PBR;
+            if (material->opacity < 1.f || material->opacity_map.path != NULL ||
+                (material->diffuse_map.image != OBJ_NONE &&
+                    ((const sulfur_mesh_image *)parser->images.data)[material->diffuse_map.image].has_transparency)) {
+                material->pbr.coverage = SULFUR_MESH_COVERAGE_BLENDED;
+            }
+        }
     }
     mesh->materials = materials;
     mesh->material_count = (uint32_t)parser->materials.count;

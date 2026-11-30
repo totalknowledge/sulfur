@@ -1,3 +1,4 @@
+#include <sulfur/math/arithmetic.h>
 #include <sulfur/graphics_svg.h>
 #include <sulfur/math/convolution.h>
 #include <sulfur/math/geometry.h>

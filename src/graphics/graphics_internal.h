@@ -187,6 +187,7 @@ enum sulfur_graphics_geometry_pipeline {
 };
 
 #define SULFUR_GRAPHICS_MATERIAL_MAP_COUNT 11U
+#define SULFUR_GRAPHICS_MATERIAL_REFERENCE_COUNT 12U
 
 struct sulfur_graphics_draw {
     sulfur_graphics_geometry *geometry;
@@ -219,14 +220,16 @@ struct sulfur_graphics_draw {
     uint32_t material_data_maps;
     bool shadow_depth;
     sulfur_graphics_shading_model material_shading;
-    sulfur_graphics_material_map material_maps[SULFUR_GRAPHICS_MATERIAL_MAP_COUNT];
+    sulfur_graphics_material_map material_maps[SULFUR_GRAPHICS_MATERIAL_REFERENCE_COUNT];
     VkDescriptorSet material_set;
     sulfur_graphics_environment *environment;
+    sulfur_graphics_environment *reflection;
 };
 
 sulfur_status graphics_select_device(sulfur_graphics_context *context, VkSurfaceKHR surface);
 void graphics_texture_invalidate(sulfur_graphics_texture *texture);
 void sulfur_graphics_environment_backend_destroy(sulfur_graphics_context *context);
+VkDescriptorImageInfo sulfur_graphics_environment_specular(const sulfur_graphics_environment *environment);
 VkDescriptorSetLayout sulfur_graphics_environment_layout(const sulfur_graphics_context *context);
 sulfur_graphics_geometry *sulfur_graphics_environment_quad(sulfur_graphics_context *context);
 bool sulfur_graphics_environment_settings_valid(const sulfur_graphics_environment_settings *settings);

@@ -1,3 +1,4 @@
+#include <sulfur/math.h>
 #include <sulfur/format/fbx.h>
 #include <sulfur/graphics_mesh.h>
 
@@ -167,8 +168,22 @@ static void test_deformation_render(void **state)
     assert_int_equal(sulfur_graphics_mesh_destroy(f->mesh), SULFUR_STATUS_RESOURCE_BUSY);
 }
 
+static void test_full_math_linkage(void **state)
+{
+    (void)state;
+    sulfur_math_context *math = NULL;
+    assert_int_equal(sulfur_math_context_create(&math), SULFUR_STATUS_SUCCESS);
+    const sulfur_vec3d point[] = {{1, 2, 3}};
+    const sulfur_mat4d translate = sulfur_transform_translation_f64((sulfur_vec3d){4, -2, 7});
+    sulfur_vec3d output[1];
+    assert_int_equal(sulfur_transform_points_f64(math, translate, point, output, 1), SULFUR_STATUS_SUCCESS);
+    assert_true(sulfur_vec3d_approx_equal(output[0], (sulfur_vec3d){5,0,10}, 1e-13, 1e-13));
+    sulfur_math_context_destroy(math);
+}
+
 int main(void)
 {
-    const struct CMUnitTest tests[] = {cmocka_unit_test_setup_teardown(test_deformation_render,setup,teardown)};
+    const struct CMUnitTest tests[] = {
+        cmocka_unit_test(test_full_math_linkage),cmocka_unit_test_setup_teardown(test_deformation_render,setup,teardown)};
     return cmocka_run_group_tests(tests,NULL,NULL);
 }

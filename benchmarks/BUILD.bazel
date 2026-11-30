@@ -278,6 +278,9 @@ cc_library(
         "gravity/gravity_bench.c",
         "intersection/intersection_bench.c",
         "intersection/ray_sphere_bench.c",
+        "intersection/primitive_bench.c",
+        "intersection/native_math_bench.c",
+        "intersection/coordinate_bench.c",
         "intersection/nearest_bench.c",
         "reduction/reduction_bench.c",
         "reduction/integer_bench.c",
@@ -313,6 +316,7 @@ cc_library(
     deps = [
         ":raw_vulkan_runner",
         "//:sulfur",
+        "//:sulfur_scene",
     ],
     visibility = ["//visibility:private"],
 )
@@ -356,5 +360,12 @@ cc_binary(
     name = "lighting_bench",
     srcs = ["lighting_bench.c"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
-    deps = ["//:sulfur_graphics"],
+    deps = ["//:sulfur_graphics", "//:sulfur_scene"],
+)
+
+cc_binary(
+    name = "mesh_benchmark",
+    srcs = ["mesh_bench.c"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    deps = ["//:sulfur_format_mesh"],
 )

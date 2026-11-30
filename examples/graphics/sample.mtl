@@ -5,6 +5,10 @@ Ks 0.44 0.51 0.60
 Ns 45
 illum 2
 map_Kd -s 2 2 -clamp off sample.png
+map_Ka -o .13 .2 sample.png
+map_Ks -s 3 2 sample.png
+map_Ns -imfchan g -mm .1 .9 sample_data.ppm
+bump -bm .16 -imfchan b -s 2 2 sample_data.ppm
 
 newmtl Copper
 Ka 0.45 0.24 0.12
@@ -12,6 +16,11 @@ Kd 0.88 0.46 0.24
 Ks 0.72 0.51 0.37
 Ns 38
 illum 2
+Pr .84
+Pm .92
+map_Pr -imfchan g -s 2 1 sample_data.ppm
+map_Pm -imfchan r -o .25 0 sample_data.ppm
+norm -bm .7 -s 2 1 sample_normal.ppm
 
 newmtl Teal
 Ka 0.11 0.35 0.35
@@ -20,3 +29,5 @@ Ks 0.57 0.65 0.59
 Ke 0.015 0.06 0.055
 Ns 64
 illum 2
+map_Ke -s 2 1 -mm .08 .92 sample.png
+map_d -imfchan g -mm .8 .2 sample_data.ppm

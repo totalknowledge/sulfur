@@ -14,6 +14,7 @@ cc_library(
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     includes = ["include"],
     linkopts = ["-lpthread"],
+    deps = [":sulfur_status"],
     visibility = ["//visibility:public"],
 )
 
@@ -64,6 +65,7 @@ cc_library(
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     includes = ["include", "src"],
     linkopts = ["-lpthread"],
+    deps = [":sulfur_status"],
     visibility = ["//visibility:public"],
 )
 
@@ -98,41 +100,92 @@ cc_library(
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     includes = ["include", "src"],
     linkopts = ["-lm"],
+    deps = [":sulfur_status"],
     visibility = ["//visibility:public"],
 )
 
 cc_library(
-    name = "sulfur_math_curves",
+    name = "sulfur_status",
+    srcs = ["src/status.c"],
+    hdrs = ["include/sulfur/status.h"],
+    includes = ["include"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    linkstatic = True,
+    visibility = ["//tests/integration/math:__pkg__"],
+)
+
+cc_library(
+    name = "sulfur_math_core",
     srcs = [
         "src/math/arithmetic/arithmetic.c",
         "src/math/vector/vector.c",
         "src/math/matrix/matrix.c",
-        "src/math/transform/transform.c",
-        "src/math/geometry/geometry.c",
-        "src/math/geometry/mesh.c",
         "src/math/quaternion/quaternion.c",
+        "src/math/transform/transform.c",
+        "src/math/coordinate/coordinate.c",
     ],
-    hdrs = [
-        "include/sulfur/compute.h",
-        "include/sulfur/device.h",
-        "include/sulfur/math.h",
-        "include/sulfur/memory.h",
-        "include/sulfur/scheduler.h",
-    ] + glob(["include/sulfur/math/*.h"]),
-    local_defines = ["SULFUR_CURVES_ONLY"],
+    hdrs = ["include/sulfur/math.h", "src/math/native_internal.h"] + glob(["include/sulfur/math/*.h"]),
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     includes = ["include"],
     linkopts = ["-lm"],
     linkstatic = True,
+    deps = [":sulfur_status"],
+    visibility = ["//tests/integration/math:__pkg__"],
+)
+
+cc_library(
+    name = "sulfur_math_geometry",
+    srcs = [
+        "src/math/geometry/geometry.c",
+        "src/math/geometry/intersection.c",
+        "src/math/geometry/mesh.c",
+        "src/math/geometry/primitive.c",
+    ],
+    hdrs = ["src/math/geometry/intersection_internal.h", "src/math/geometry/mesh_internal.h"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    includes = ["include"],
+    linkstatic = True,
+    deps = [":sulfur_math_core"],
+    visibility = ["//tests/integration/math:__pkg__"],
+)
+
+alias(
+    name = "sulfur_math_native",
+    actual = ":sulfur_math_geometry",
+    visibility = ["//visibility:public"],
+)
+
+alias(
+    name = "sulfur_math_curves",
+    actual = ":sulfur_math_native",
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "sulfur_mesh_types",
+    hdrs = ["include/sulfur/mesh.h"],
+    includes = ["include"],
+    deps = [":sulfur_math_native"],
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "sulfur_scene",
+    srcs = ["src/scene/scene.c", "src/scene/scene_internal.h"],
+    hdrs = ["include/sulfur/scene.h"],
+    includes = ["include"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    deps = [":sulfur_mesh_types", ":sulfur_math_native"],
+    visibility = ["//visibility:public"],
 )
 
 cc_library(
     name = "sulfur_format_mesh",
     srcs = ["src/format/mesh.c"],
-    hdrs = ["include/sulfur/format/mesh.h"],
+    hdrs = ["include/sulfur/format/mesh.h", "src/format/mesh_internal.h"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     includes = ["include"],
-    deps = [":sulfur_format_image", ":sulfur_math_curves"],
+    deps = [":sulfur_format_image", ":sulfur_math_native", ":sulfur_mesh_types"],
     visibility = ["//visibility:public"],
 )
 
@@ -142,17 +195,17 @@ cc_library(
     hdrs = ["include/sulfur/format/obj.h"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     includes = ["include"],
-    deps = [":sulfur_format_image", ":sulfur_format_mesh", ":sulfur_math_curves"],
+    deps = [":sulfur_format_image", ":sulfur_format_mesh", ":sulfur_math_native"],
     visibility = ["//visibility:public"],
 )
 
 cc_library(
     name = "sulfur_animation",
     srcs = ["src/animation/animation.c"],
-    hdrs = ["include/sulfur/animation.h", "include/sulfur/format/scene.h"],
+    hdrs = ["include/sulfur/animation.h"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     includes = ["include"],
-    deps = [":sulfur_format_mesh", ":sulfur_math_curves"],
+    deps = [":sulfur_scene", ":sulfur_math_native"],
     visibility = ["//visibility:public"],
 )
 
@@ -167,10 +220,10 @@ cc_library(
         "src/format/fbx/material.c",
         "src/format/fbx/mesh.c",
     ],
-    hdrs = ["include/sulfur/format/fbx.h"],
+    hdrs = ["include/sulfur/format/fbx.h", "include/sulfur/format/scene.h"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     includes = ["include"],
-    deps = [":sulfur_animation", ":sulfur_format_image"],
+    deps = [":sulfur_animation", ":sulfur_format_image", ":sulfur_format_mesh", ":sulfur_scene"],
     implementation_deps = ["@ufbx//:ufbx"],
     visibility = ["//visibility:public"],
 )
@@ -181,7 +234,7 @@ cc_library(
     hdrs = ["include/sulfur/format/model.h"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     includes = ["include"],
-    deps = [":sulfur_format_fbx", ":sulfur_format_obj", ":sulfur_math_curves"],
+    deps = [":sulfur_format_fbx", ":sulfur_format_obj", ":sulfur_math_native"],
     visibility = ["//visibility:public"],
 )
 
@@ -198,7 +251,7 @@ cc_library(
     ],
     includes = ["include", "src"],
     linkopts = ["-lm"],
-    deps = [":sulfur_format_image", ":sulfur_format_obj", ":sulfur_math_curves", "@expat//:expat"],
+    deps = [":sulfur_format_image", ":sulfur_format_obj", ":sulfur_math_native", "@expat//:expat"],
     visibility = ["//visibility:public"],
 )
 
@@ -694,7 +747,7 @@ genrule(
 )
 
 cc_library(
-    name = "sulfur",
+    name = "sulfur_execution_runtime",
     srcs = [
         "src/device/device.c",
         "src/memory/memory.c",
@@ -707,15 +760,42 @@ cc_library(
         "src/scheduler/scheduler.c",
         "src/scheduler/workload.c",
         "src/scheduler/distribution.c",
+    ],
+    hdrs = [
+        "include/sulfur/device.h",
+        "include/sulfur/memory.h",
+        "include/sulfur/compute.h",
+        "include/sulfur/scheduler.h",
+        "src/device/device_internal.h",
+        "src/memory/memory_internal.h",
+        "src/compute/compute_internal.h",
+        "src/scheduler/scheduler_internal.h",
+    ],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    includes = ["include", "src", "src/device", "src/memory", "src/compute", "src/scheduler"],
+    linkopts = ["-lm", "-lpthread"],
+    linkstatic = True,
+    deps = [
+        ":sulfur_status",
+        "//external/vulkan:vulkan_headers",
+        "//external/vulkan:vulkan_loader",
+    ],
+    visibility = ["//tests/integration/math:__pkg__"],
+)
+
+cc_library(
+    name = "sulfur",
+    srcs = [
         "src/math/math_context.c",
-        "src/math/arithmetic/arithmetic.c",
-        "src/math/vector/vector.c",
-        "src/math/matrix/matrix.c",
-        "src/math/quaternion/quaternion.c",
-        "src/math/transform/transform.c",
+        "src/math/arithmetic/scheduled.c",
+        "src/math/vector/scheduled.c",
+        "src/math/matrix/scheduled.c",
+        "src/math/quaternion/scheduled.c",
+        "src/math/transform/scheduled.c",
+        "src/math/coordinate/scheduled.c",
         "src/math/reduction/reduction.c",
         "src/math/physics/physics.c",
-        "src/math/geometry/geometry.c",
+        "src/math/geometry/ray_query.c",
         "src/math/geometry/sphere.c",
         "src/math/geometry/nearest.c",
         "src/math/fractal/mandelbrot.c",
@@ -737,34 +817,7 @@ cc_library(
         "src/math/convolution/fir.c",
         "src/math/convolution/dct.c",
     ] + _MATH_SHADER_EMBEDS,
-    hdrs = [
-        "include/sulfur/device.h",
-        "include/sulfur/memory.h",
-        "include/sulfur/compute.h",
-        "include/sulfur/scheduler.h",
-        "include/sulfur/math.h",
-        "include/sulfur/math/arithmetic.h",
-        "include/sulfur/math/vector.h",
-        "include/sulfur/math/matrix.h",
-        "include/sulfur/math/quaternion.h",
-        "include/sulfur/math/transform.h",
-        "include/sulfur/math/reduction.h",
-        "include/sulfur/math/physics.h",
-        "include/sulfur/math/geometry.h",
-        "include/sulfur/math/fractal.h",
-        "include/sulfur/math/statistics.h",
-        "include/sulfur/math/sort.h",
-        "include/sulfur/math/convolution.h",
-        "include/sulfur/math/fft.h",
-        "include/sulfur/math/ode.h",
-        "include/sulfur/math/compaction.h",
-        "include/sulfur/math/hash.h",
-        "src/device/device_internal.h",
-        "src/memory/memory_internal.h",
-        "src/compute/compute_internal.h",
-        "src/scheduler/scheduler_internal.h",
-        "src/math/math_internal.h",
-    ],
+    hdrs = ["src/math/math_internal.h"],
     copts = [
         "-std=c23",
         "-Wall",
@@ -776,9 +829,9 @@ cc_library(
     includes = ["include", "src", "src/device", "src/memory", "src/compute", "src/scheduler", "src/math"],
     linkopts = ["-lm", "-lpthread"],
     deps = [
-        ":sulfur_math_curves",
+        ":sulfur_execution_runtime",
+        ":sulfur_math_native",
         "//external/vulkan:vulkan_headers",
-        "//external/vulkan:vulkan_loader",
     ],
     linkstatic = True,
     visibility = ["//visibility:public"],
@@ -937,4 +990,11 @@ cc_library(
         "//external/vulkan:vulkan_headers",
     ],
     visibility = ["//tests/unit:__pkg__"],
+)
+
+filegroup(
+    name = "math_architecture_sources",
+    srcs = ["BUILD.bazel", "include/sulfur/math.h"] +
+           glob(["include/sulfur/math/*.h", "src/math/**/*.c", "src/math/**/*.h"]),
+    visibility = ["//tests/integration/math:__pkg__"],
 )

@@ -169,6 +169,7 @@ filegroup(
         "//examples/graphics:graphics_demo",
         "//examples/graphics:normals",
         "//examples/graphics:materials",
+        "//examples/graphics:mesh",
         "//examples/graphics:shadows",
         "//examples/graphics:svg",
         "//examples/graphics:obj",

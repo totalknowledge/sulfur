@@ -1,0 +1,137 @@
+_MathGraph = provider(fields = ["owners", "dependencies"])
+
+def _collect(target, ctx):
+    graph = []
+    owners = []
+    for attribute in ["deps", "implementation_deps"]:
+        for dependency in getattr(ctx.rule.attr, attribute, []) if ctx.rule else []:
+            if _MathGraph in dependency:
+                graph.append(dependency[_MathGraph])
+    if ctx.rule and target.label.workspace_name == "":
+        for source in getattr(ctx.rule.attr, "srcs", []):
+            for file in source.files.to_list():
+                if file.is_source and file.short_path.startswith("src/math/") and file.extension == "c":
+                    owners.append((file.short_path, str(target.label)))
+    return [_MathGraph(
+        owners = depset(owners, transitive = [entry.owners for entry in graph]),
+        dependencies = depset([target.label], transitive = [entry.dependencies for entry in graph]),
+    )]
+
+_graph = aspect(implementation = _collect, attr_aspects = ["deps", "implementation_deps"])
+
+def _dependencies(target):
+    return target[_MathGraph].dependencies.to_list()
+
+def _assert_architecture(ctx):
+    native = [ctx.attr.core, ctx.attr.geometry, ctx.attr.native]
+    allowed = [ctx.attr.core.label, ctx.attr.geometry.label, ctx.attr.native.label, ctx.attr.status.label]
+    for target in native:
+        for dep in _dependencies(target):
+            if dep not in allowed:
+                fail("Native Math target %s depends on %s" % (target.label, dep))
+    if ctx.attr.geometry.label in _dependencies(ctx.attr.core):
+        fail("Math Core depends on Math Geometry")
+    for dep in _dependencies(ctx.attr.full):
+        if dep.name.startswith(("sulfur_format", "sulfur_graphics", "sulfur_scene", "sulfur_animation", "sulfur_window", "sulfur_ui")):
+            fail("Full Math depends on a higher-level subsystem %s" % dep)
+
+    owners = {}
+    for path, owner in ctx.attr.full[_MathGraph].owners.to_list():
+        if path in owners:
+            fail("Math source %s has two owners: %s and %s" % (path, owners[path], owner))
+        owners[path] = owner
+    for source in ctx.files.sources:
+        if source.extension == "c" and source.short_path not in owners:
+            fail("No Math library owns %s" % source.short_path)
+    for path, owner in ctx.attr.native[_MathGraph].owners.to_list():
+        if owners.get(path) != owner:
+            fail("Native and full Math do not share %s" % path)
+    for path, owner in ctx.attr.combined[_MathGraph].owners.to_list():
+        if owners.get(path) != owner:
+            fail("Combined consumer compiles %s in %s" % (path, owner))
+
+def _archive(target):
+    normal = [file for file in target.files.to_list() if file.basename.endswith(".a") and not file.basename.endswith(".pic.a")]
+    pic = [file for file in target.files.to_list() if file.basename.endswith(".pic.a")]
+    choices = normal or pic
+    if len(choices) != 1:
+        fail("Expected one static archive for %s" % target.label)
+    return choices[0]
+
+def _arguments(files):
+    return " ".join(['"%s"' % file.short_path for file in files])
+
+def _test(ctx):
+    _assert_architecture(ctx)
+    archives = [_archive(target) for target in [ctx.attr.core, ctx.attr.geometry, ctx.attr.full, ctx.attr.runtime, ctx.attr.status]]
+    native = ctx.executable.native_example
+    full = ctx.executable.full_example
+    combined = ctx.executable.combined
+    script = ctx.actions.declare_file(ctx.label.name + ".sh")
+    ctx.actions.write(script, """#!/bin/bash
+set -euo pipefail
+cd "$TEST_SRCDIR/$TEST_WORKSPACE"
+if grep -n 'SULFUR_CURVES_ONLY' {sources}; then
+    echo 'obsolete Math selection macro'
+    exit 1
+fi
+readelf -d "{native}" > "$TEST_TMPDIR/native-dynamic"
+if grep -Eiq 'NEEDED.*vulkan' "$TEST_TMPDIR/native-dynamic"; then
+    echo 'native example links Vulkan'
+    exit 1
+fi
+VK_DRIVER_FILES=/nonexistent "{native}"
+nm -g --defined-only {archives} > "$TEST_TMPDIR/math-symbols"
+awk '$2 ~ /^[TWBVDR]$/ && $3 ~ /^sulfur_/ {{ print $3 }}' "$TEST_TMPDIR/math-symbols" | sort > "$TEST_TMPDIR/archive-definitions"
+uniq -d "$TEST_TMPDIR/archive-definitions" > "$TEST_TMPDIR/duplicates"
+if [[ -s "$TEST_TMPDIR/duplicates" ]]; then
+    cat "$TEST_TMPDIR/duplicates"
+    exit 1
+fi
+nm -g --defined-only "{full}" > "$TEST_TMPDIR/full-symbols"
+grep -qw sulfur_transform_points_f32 "$TEST_TMPDIR/full-symbols"
+grep -qw sulfur_mat4d_mul "$TEST_TMPDIR/full-symbols"
+nm -g "{combined}" > "$TEST_TMPDIR/combined-symbols"
+for symbol in sulfur_fbx_load_file sulfur_scene_instance_create sulfur_animation_apply \
+              sulfur_graphics_context_create sulfur_math_context_create sulfur_mat4f_mul; do
+    if ! grep -qw "$symbol" "$TEST_TMPDIR/combined-symbols"; then
+        echo "combined executable omits $symbol"
+        exit 1
+    fi
+done
+ldd "{combined}" > "$TEST_TMPDIR/combined-libraries"
+if grep -q '=> not found' "$TEST_TMPDIR/combined-libraries"; then
+    cat "$TEST_TMPDIR/combined-libraries"
+    exit 1
+fi
+nm -g --defined-only "{combined}" > "$TEST_TMPDIR/combined-definitions"
+while IFS= read -r library; do
+    nm -D -g --defined-only "$library" >> "$TEST_TMPDIR/combined-definitions"
+done < <(awk '$2 == "=>" && index($3, "/") == 1 {{ print $3 }}' "$TEST_TMPDIR/combined-libraries")
+awk '$2 ~ /^[TWBVDR]$/ && $3 ~ /^sulfur_/ {{ print $3 }}' "$TEST_TMPDIR/combined-definitions" | sort | uniq -d > "$TEST_TMPDIR/duplicates"
+comm -12 "$TEST_TMPDIR/archive-definitions" "$TEST_TMPDIR/duplicates" > "$TEST_TMPDIR/combined-duplicates"
+if [[ -s "$TEST_TMPDIR/combined-duplicates" ]]; then
+    cat "$TEST_TMPDIR/combined-duplicates"
+    exit 1
+fi
+""".format(sources = _arguments(ctx.files.sources), native = native.short_path, archives = _arguments(archives),
+           full = full.short_path, combined = combined.short_path), is_executable = True)
+    runfiles = ctx.runfiles(files = ctx.files.sources + archives + [native, full, combined])
+    return [DefaultInfo(executable = script, runfiles = runfiles.merge(ctx.attr.combined[DefaultInfo].default_runfiles))]
+
+math_architecture_test = rule(
+    implementation = _test,
+    test = True,
+    attrs = {
+        "core": attr.label(aspects = [_graph]),
+        "geometry": attr.label(aspects = [_graph]),
+        "native": attr.label(aspects = [_graph]),
+        "full": attr.label(aspects = [_graph]),
+        "status": attr.label(),
+        "runtime": attr.label(),
+        "sources": attr.label(),
+        "native_example": attr.label(executable = True, cfg = "target"),
+        "full_example": attr.label(executable = True, cfg = "target"),
+        "combined": attr.label(aspects = [_graph], executable = True, cfg = "target"),
+    },
+)

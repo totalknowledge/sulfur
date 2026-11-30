@@ -15,7 +15,7 @@ cc_binary(
     srcs = ["materials.c"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     linkopts = ["-lm"],
-    deps = ["//:sulfur_event", "//:sulfur_format_model", "//:sulfur_graphics", "//:sulfur_input", "//:sulfur_window"],
+    deps = ["//:sulfur_event", "//:sulfur_graphics", "//:sulfur_input", "//:sulfur_math_native", "//:sulfur_window"],
     visibility = ["//examples:__pkg__"],
 )
 
@@ -86,7 +86,7 @@ cc_binary(
 
 filegroup(
     name = "obj_assets",
-    srcs = ["sample.obj", "sample.mtl", "sample.png"],
+    srcs = ["sample.obj", "sample.mtl", "sample.png", "sample_data.ppm", "sample_normal.ppm"],
     visibility = ["//benchmarks:__pkg__"],
 )
 
@@ -104,3 +104,23 @@ cc_binary(
     deps = ["//:sulfur_event", "//:sulfur_format_fbx", "//:sulfur_graphics_mesh", "//:sulfur_input", "//:sulfur_window"],
     visibility = ["//examples:__pkg__"],
 )
+
+cc_binary(
+    name = "mesh",
+    srcs = ["mesh.c"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    deps = ["//:sulfur_format_obj", "//:sulfur_graphics_mesh", "//:sulfur_math_native", "//:sulfur_window"],
+    visibility = ["//examples:__pkg__"],
+)
+
+[
+    cc_binary(
+        name = name,
+        srcs = ["coordinate_scene.c"],
+        copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+        local_defines = ["COORDINATE_EXAMPLE=" + str(mode)],
+        deps = ["//:sulfur", "//:sulfur_event", "//:sulfur_graphics_mesh", "//:sulfur_input", "//:sulfur_scene", "//:sulfur_window"],
+        visibility = ["//examples:__pkg__"],
+    )
+    for name, mode in [("mixed_coordinates", 0), ("planetary_frames", 1), ("custom_coordinates", 2)]
+]

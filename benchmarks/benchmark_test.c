@@ -14,8 +14,8 @@
 static void test_registry_and_lookup(void **state)
 {
     (void)state;
-    assert_int_equal(bench_registry_count(), 31U);
-    const char *expected[31] = {
+    assert_int_equal(bench_registry_count(), 53U);
+    const char *expected[] = {
         "matrix", "gravity", "intersection", "integration",
         "monte-carlo", "sorting", "convolution", "ray-sphere", "nearest",
         "reduction", "mandelbrot", "solar",
@@ -23,9 +23,13 @@ static void test_registry_and_lookup(void **state)
         "collision", "distance-field", "fft", "runge-kutta", "k-means",
         "histogram", "compaction", "sha256", "fir", "dct",
         "array-float", "array-integer", "scalar-math", "descriptive-float",
-        "descriptive-integer",
+        "descriptive-integer", "primitive-box", "primitive-sphere", "primitive-cylinder",
+        "primitive-torus", "primitive-capsule", "primitive-elevation",
+        "coordinate-single", "coordinate-cartesian", "coordinate-spherical", "coordinate-geodetic",
+        "coordinate-mixed", "coordinate-custom", "coordinate-frames", "scene-static", "scene-dynamic", "scene-moving", "scene-full",
+        "native-vector", "native-fixed-matrix", "native-inverse", "native-quaternion", "native-normals",
     };
-    for (uint32_t i = 0U; i < 31U; ++i) {
+    for (uint32_t i = 0U; i < sizeof(expected) / sizeof(*expected); ++i) {
         const bench_descriptor *d = bench_registry_get(i);
         assert_non_null(d);
         assert_string_equal(d->name, expected[i]);

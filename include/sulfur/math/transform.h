@@ -1,7 +1,7 @@
 #ifndef SULFUR_MATH_TRANSFORM_H
 #define SULFUR_MATH_TRANSFORM_H
 
-#include <sulfur/math.h>
+#include <sulfur/math/types.h>
 #include <sulfur/math/matrix.h>
 #include <sulfur/math/quaternion.h>
 #include <sulfur/math/vector.h>
@@ -9,6 +9,17 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+typedef struct sulfur_spatial_transform {
+    sulfur_vec3d translation, center, scale;
+    sulfur_quatd rotation, scale_orientation;
+} sulfur_spatial_transform;
+
+bool sulfur_transform_is_affine_f32(sulfur_mat4f transform);
+bool sulfur_transform_is_affine_f64(sulfur_mat4d transform);
+sulfur_mat4d sulfur_transform_widen_f32(sulfur_mat4f transform);
+sulfur_status sulfur_transform_relative_f32(sulfur_mat4d transform, sulfur_vec3d origin, sulfur_mat4f *out);
+sulfur_status sulfur_transform_spatial_f64(const sulfur_spatial_transform *transform, sulfur_mat4d *out);
 
 sulfur_mat4f sulfur_transform_translation_f32(sulfur_vec3f offset);
 sulfur_mat4d sulfur_transform_translation_f64(sulfur_vec3d offset);

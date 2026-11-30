@@ -1,4 +1,5 @@
 #define _POSIX_C_SOURCE 200809L
+#include <sulfur/math.h>
 #include <sulfur/format/obj.h>
 #include <sulfur/graphics_mesh.h>
 
@@ -85,13 +86,14 @@ static sulfur_status benchmark(sulfur_graphics_context *graphics, const char *pa
     }
     sulfur_graphics_mesh *mesh = NULL;
     uint64_t upload_time = 0, gpu_bytes = 0;
-    uint32_t vertices = 0, indices = 0;
+    uint32_t vertices = 0, indices = 0, images = 0;
     sulfur_mesh_bounds bounds = {0};
     if (status == SULFUR_STATUS_SUCCESS) {
         const sulfur_mesh_asset *asset = sulfur_obj_get_mesh(obj);
         bounds = asset->bounds;
         vertices = asset->vertex_count;
         indices = asset->index_count;
+        images = asset->image_count;
         uint64_t start = now();
         status = sulfur_graphics_mesh_create(graphics, asset, &mesh);
         upload_time = now() - start;
@@ -119,7 +121,7 @@ static sulfur_status benchmark(sulfur_graphics_context *graphics, const char *pa
     };
     const size_t baseline_lights = 2U;
     const size_t spotlight_counts[] = {0, 1, sizeof(lights) / sizeof(lights[0]) - baseline_lights};
-    uint64_t render_times[sizeof(spotlight_counts) / sizeof(spotlight_counts[0])] = {0};
+    uint64_t render_times[1U + sizeof(spotlight_counts) / sizeof(spotlight_counts[0])] = {0};
     float scale = bounds.radius > 0.0 ? (float)(1.0 / bounds.radius) : 1.f;
     sulfur_graphics_mesh_draw draw = {
         .model = sulfur_transform_compose_f32(sulfur_transform_scale_uniform_f32(scale),
@@ -132,9 +134,11 @@ static sulfur_status benchmark(sulfur_graphics_context *graphics, const char *pa
     if (status == SULFUR_STATUS_SUCCESS) {
         status = sulfur_transform_perspective_f32(.85f, 1.f, .1f, 10.f, &draw.projection);
     }
-    for (size_t configuration = 0; configuration < sizeof(spotlight_counts) / sizeof(spotlight_counts[0]) &&
-            status == SULFUR_STATUS_SUCCESS; ++configuration) {
-        draw.light_count = baseline_lights + spotlight_counts[configuration];
+    const size_t combinations = sizeof(spotlight_counts)/sizeof(spotlight_counts[0]);
+    for (size_t configuration = 0; configuration <= combinations && status == SULFUR_STATUS_SUCCESS; ++configuration) {
+        const bool without_maps = configuration == combinations;
+        draw.disabled_maps = without_maps ? SULFUR_GRAPHICS_MESH_MAP_ALL : 0U;
+        draw.light_count = baseline_lights + (without_maps ? 0U : spotlight_counts[configuration]);
         for (unsigned i = 0; i < WARMUP + FRAMES && status == SULFUR_STATUS_SUCCESS; ++i) {
             uint64_t start = now();
             status = sulfur_graphics_begin(target, WIDTH, HEIGHT, 1);
@@ -163,17 +167,18 @@ static sulfur_status benchmark(sulfur_graphics_context *graphics, const char *pa
         }
     }
     if (status == SULFUR_STATUS_SUCCESS) {
-        printf("%s (%u vertices, %u indices)\n"
+        printf("%s (%u vertices, %u indices, %u shared decoded images)\n"
             "  read %.3f ms, parse %.3f ms, triangulate %.3f ms, deduplicate %.3f ms,\n"
             "  generate normals %.3f ms, decode textures %.3f ms, upload %.3f ms,\n"
             "  CPU peak %zu B, retained %zu B, Vulkan allocations %" PRIu64 " B\n",
-            label, vertices, indices, profile.read_ns * 1e-6, profile.parse_ns * 1e-6,
+            label, vertices, indices, images, profile.read_ns * 1e-6, profile.parse_ns * 1e-6,
             profile.triangulate_ns * 1e-6, profile.deduplicate_ns * 1e-6, profile.normals_ns * 1e-6,
             profile.decode_ns * 1e-6, upload_time * 1e-6, profile.peak_bytes, profile.retained_bytes, gpu_bytes);
         for (size_t i = 0; i < sizeof(spotlight_counts) / sizeof(spotlight_counts[0]); ++i) {
             printf("  render with %zu spotlights: %.3f ms/frame (%u frames at %ux%u including Vulkan completion)\n",
                 spotlight_counts[i], render_times[i] * 1e-6 / FRAMES, FRAMES, WIDTH, HEIGHT);
         }
+        printf("  render without maps and spotlights: %.3f ms/frame\n",render_times[combinations] * 1e-6 / FRAMES);
     }
     return status;
 }
@@ -317,11 +322,15 @@ int main(void)
         perror("OBJ benchmark temporary directory");
         return EXIT_FAILURE;
     }
-    char grid[128], mtl[128], texture[128];
+    char grid[128], mtl[128], texture[128], data_map[128], normal_map[128];
     snprintf(grid, sizeof(grid), "%s/grid.obj", directory);
     snprintf(mtl, sizeof(mtl), "%s/sample.mtl", directory);
     snprintf(texture, sizeof(texture), "%s/sample.png", directory);
+    snprintf(data_map,sizeof(data_map),"%s/sample_data.ppm",directory);
+    snprintf(normal_map,sizeof(normal_map),"%s/sample_normal.ppm",directory);
     bool prepared = copy_file("examples/graphics/sample.mtl", mtl) &&
+        copy_file("examples/graphics/sample_data.ppm",data_map) &&
+        copy_file("examples/graphics/sample_normal.ppm",normal_map) &&
         copy_file("examples/graphics/sample.png", texture) && make_grid(grid);
     sulfur_graphics_context *graphics = NULL;
     sulfur_status status = prepared ? sulfur_graphics_context_create(&graphics) : SULFUR_STATUS_TRANSFER_FAILED;
@@ -354,6 +363,8 @@ int main(void)
     unlink(grid);
     unlink(mtl);
     unlink(texture);
+    unlink(data_map);
+    unlink(normal_map);
     rmdir(directory);
     if (status != SULFUR_STATUS_SUCCESS) {
         fprintf(stderr, "OBJ benchmark: %s\n", sulfur_status_string(status));

@@ -27,12 +27,13 @@ cc_test(
     srcs = ["fbx_graphics_test.c"],
     data = ["//examples/graphics:fbx_assets"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
-    deps = ["//:sulfur_format_fbx", "//:sulfur_graphics_mesh", "@cmocka//:cmocka"],
+    deps = ["//:sulfur", "//:sulfur_format_fbx", "//:sulfur_graphics_mesh", "@cmocka//:cmocka"],
+    visibility = ["//tests/integration/math:__pkg__"],
 )
 
 cc_test(
     name = "lighting_test",
     srcs = ["lighting_test.c"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
-    deps = ["//:sulfur_format_model", "//:sulfur_graphics", "//:sulfur_graphics_mesh", "@cmocka//:cmocka"],
+    deps = ["//:sulfur_graphics", "//:sulfur_graphics_mesh", "//:sulfur_math_native", "//:sulfur_scene", "@cmocka//:cmocka"],
 )

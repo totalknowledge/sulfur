@@ -46,16 +46,21 @@ layout(set = 0, binding = 5) uniform sampler2D opacity_map;
 layout(location = 2) in vec3 world_position;
 layout(location = 3) in vec3 world_normal;
 layout(set = 0, binding = 3) uniform sampler2D specular_map;
-layout(set = 0, binding = 4) uniform sampler2D shininess_map;
+layout(set = 0, binding = 9) uniform sampler2D normal_map;
 layout(set = 0, binding = 10) uniform sampler2D shadow_atlas;
 #endif
 #ifdef SULFUR_LIGHTING
 layout(set = 0, binding = 6) uniform sampler2D metallic_map;
 layout(set = 0, binding = 7) uniform sampler2D roughness_map;
 layout(set = 0, binding = 8) uniform sampler2D occlusion_map;
-layout(set = 0, binding = 9) uniform sampler2D normal_map;
+layout(set = 0, binding = 4) uniform sampler2D bump_map;
+#elif defined(SULFUR_MATERIAL_TRADITIONAL)
+layout(set = 0, binding = 4) uniform sampler2D shininess_map;
+layout(set = 0, binding = 6) uniform sampler2D ambient_map;
+layout(set = 0, binding = 7) uniform sampler2D bump_map;
 #endif
 #ifdef SULFUR_IBL
+layout(set = 0, binding = 11) uniform samplerCube material_reflection;
 layout(set = 1, binding = 0) uniform samplerCube environment_radiance;
 layout(set = 1, binding = 1) uniform samplerCube environment_diffuse;
 layout(set = 1, binding = 2) uniform samplerCube environment_specular;
@@ -104,6 +109,66 @@ vec2 material_uv(vec4 transform, bool flip_v)
     vec2 uv = surface_uv * transform.xy + transform.zw;
     return flip_v ? vec2(uv.x, 1.0 - uv.y) : uv;
 }
+
+vec2 map_uv(uint base, uint extra, uint slot, uint flags)
+{
+    if (extra != 0u) {
+        return material_uv(material[extra + 1u + 2u*slot], (flags & (32u<<slot)) != 0u);
+    }
+    if (slot == 0u) return material_uv(material[base + 13u], (flags & 4u) != 0u);
+    if (slot == 4u) return material_uv(material[base + 14u], (flags & 8u) != 0u);
+#ifdef SULFUR_LIGHTING
+    if (slot == 1u || slot >= 5u) {
+        uint row = slot == 1u ? 15u : 11u + slot;
+        return material_uv(material[base+row], (flags & (32u<<slot)) != 0u);
+    }
+#endif
+    return surface_uv;
+}
+
+vec4 map_sample(sampler2D image, uint slot, uint extra, uvec2 maps, vec2 uv)
+{
+    if (extra != 0u && (maps.x & (1u<<slot)) != 0u) {
+        bvec2 nearest = greaterThan(material[extra + 2u + 2u*slot].zw, vec2(0.0));
+        if (any(nearest)) {
+            vec2 size = vec2(textureSize(image,0));
+            uv = mix(uv,(floor(uv*size)+0.5)/size,nearest);
+        }
+    }
+    return material_sample(image,1u<<slot,maps,uv);
+}
+
+vec3 map_color(sampler2D image, uint slot, uint base, uint extra, uvec4 flags)
+{
+    if ((flags.x & (1u<<slot)) == 0u) return vec3(1);
+    vec3 rgb = map_sample(image,slot,extra,flags.xy,map_uv(base,extra,slot,flags.w)).rgb;
+    if (extra != 0u) {
+        vec2 range = material[extra + 2u + 2u*slot].xy;
+        return max(vec3(0), range.x + range.y*rgb);
+    }
+    return rgb;
+}
+
+float material_scalar(vec4 value, uint channel)
+{
+    return channel == 0u ? dot(value.rgb, vec3(0.2126, 0.7152, 0.0722)) : value[channel - 1u];
+}
+
+float map_scalar(float scalar, uint slot, uint extra)
+{
+    if (extra == 0u) return scalar;
+    vec2 range = material[extra + 2u + 2u*slot].xy;
+    return range.x + range.y*scalar;
+}
+
+#ifdef SULFUR_LIGHTING
+float map_factor(sampler2D image, uint base, uint extra, uint slot, uvec4 flags, uint channel)
+{
+    if ((flags.x & (1u<<slot)) == 0u) return 1.0;
+    vec4 sample_value = map_sample(image,slot,extra,flags.xy,map_uv(base,extra,slot,flags.w));
+    return clamp(map_scalar(material_scalar(sample_value,channel),slot,extra),0.0,1.0);
+}
+#endif
 
 #ifdef SULFUR_MATERIAL_TRADITIONAL
 vec4 shadow_project(uint view, vec3 position)
@@ -210,17 +275,7 @@ float shadow_visibility(uint base, uint settings, uint kind, vec3 position, vec3
 }
 #endif
 
-#ifdef SULFUR_LIGHTING
-vec2 pbr_uv(uint base, uint row, uint flags, uint map_bit)
-{
-    return material_uv(material[base + row], (flags & (map_bit << 5u)) != 0u);
-}
-
-float material_scalar(vec4 value, uint channel)
-{
-    return channel == 0u ? dot(value.rgb, vec3(0.2126, 0.7152, 0.0722)) : value[channel - 1u];
-}
-
+#ifdef SULFUR_MATERIAL_TRADITIONAL
 vec3 material_normal(vec3 normal, vec2 uv, vec3 sample_normal, float strength)
 {
     vec3 dx = dFdx(world_position);
@@ -246,6 +301,31 @@ vec3 material_normal(vec3 normal, vec2 uv, vec3 sample_normal, float strength)
         : normal;
 }
 
+vec3 material_bump(vec3 normal, uint slot, uint extra, uvec4 flags, vec2 uv)
+{
+    vec3 dx = dFdx(world_position);
+    vec3 dy = dFdy(world_position);
+    vec2 du = dFdx(uv);
+    vec2 dv = dFdy(uv);
+    if (!(abs(du.x*dv.y-du.y*dv.x) > 1e-5*length(du)*length(dv))) return normal;
+    vec3 cross_x = cross(dy,normal), cross_y = cross(normal,dx);
+    float det = dot(dx,cross_x);
+    if (!(abs(det) > 1e-5*length(dx)*length(dy))) return normal;
+    vec2 cell = 1.0 / vec2(textureSize(bump_map,0));
+    vec2 u = vec2(cell.x,0), v = vec2(0,cell.y);
+    uint channel = uint(material[extra].w);
+    float left = material_scalar(map_sample(bump_map,slot,extra,flags.xy,uv-u),channel);
+    float right = material_scalar(map_sample(bump_map,slot,extra,flags.xy,uv+u),channel);
+    float up = material_scalar(map_sample(bump_map,slot,extra,flags.xy,uv-v),channel);
+    float down = material_scalar(map_sample(bump_map,slot,extra,flags.xy,uv+v),channel);
+    vec2 gradient = vec2(right-left,down-up)*(0.5/cell);
+    float gain = material[extra + 2u + 2u*slot].y * material[extra].x;
+    vec3 result = material_unit(normal - (gain/det)*(cross_x*dot(gradient,du)+cross_y*dot(gradient,dv)));
+    return dot(result,result) > 0.0 ? result : normal;
+}
+#endif
+
+#ifdef SULFUR_LIGHTING
 vec3 material_brdf(vec3 normal, vec3 view, vec3 direction, vec3 base_color, vec3 f0,
                    float metallic, float roughness, float nl)
 {
@@ -417,17 +497,25 @@ void main()
     vec4 diffuse = material[base];
     vec4 emission = material[base + 1u];
     uvec4 flags = uvec4(material[base + 6u]);
-#ifdef SULFUR_LIGHTING
-    vec2 normal_uv = pbr_uv(base, 19u, flags.w, 256u);
-    vec4 pbr_channels = material[base + 3u];
+    uint extra_offset = uint(material[base+11u].w);
+    uint extra = extra_offset != 0u ? base + extra_offset : 0u;
+#ifdef SULFUR_MATERIAL_TRADITIONAL
     vec3 normal = material_unit(world_normal);
-    if ((flags.w & 1u) != 0u && !gl_FrontFacing) {
-        normal = -normal;
-    }
+    if ((flags.w & 1u) != 0u && !gl_FrontFacing) normal = -normal;
     vec3 shadow_normal = normal;
-    if ((flags.x & 256u) != 0u && pbr_channels.w > 0.0) {
-        normal = material_normal(normal, normal_uv,
-            textureLod(normal_map, normal_uv, 0.0).rgb, pbr_channels.w);
+#ifdef SULFUR_LIGHTING
+    vec4 pbr_channels = material[base+3u];
+    float normal_strength = pbr_channels.w;
+    const uint bump_slot = 3u;
+#else
+    float normal_strength = extra != 0u ? material[extra].y : 0.0;
+    const uint bump_slot = 6u;
+#endif
+    if ((flags.x & 256u) != 0u && normal_strength > 0.0) {
+        vec2 normal_uv = map_uv(base,extra,8u,flags.w);
+        normal = material_normal(normal,normal_uv,map_sample(normal_map,8u,extra,flags.xy,normal_uv).rgb,normal_strength);
+    } else if ((flags.x & (1u<<bump_slot)) != 0u && extra != 0u && material[extra].x != 0.0) {
+        normal = material_bump(normal,bump_slot,extra,flags,map_uv(base,extra,bump_slot,flags.w));
     }
 #endif
     if (gl_FragCoord.x < parameters.clip.x || gl_FragCoord.y < parameters.clip.y ||
@@ -454,16 +542,20 @@ void main()
         return;
     }
 #endif
-    vec4 sampled_diffuse = material_sample(diffuse_map, 1u, flags.xy,
-        material_uv(material[base + 13u], (flags.w & 4u) != 0u));
+    vec4 sampled_diffuse = vec4(1);
+    if ((flags.x & 1u) != 0u) {
+        sampled_diffuse = map_sample(diffuse_map,0u,extra,flags.xy,map_uv(base,extra,0u,flags.w));
+        if (extra != 0u) {
+            vec2 range = material[extra+2u].xy;
+            sampled_diffuse.rgb = max(vec3(0),range.x+range.y*sampled_diffuse.rgb);
+        }
+    }
     float alpha = diffuse.a * surface_color.a * sampled_diffuse.a;
     if ((flags.x & 16u) != 0u) {
-        vec4 opacity = material_sample(opacity_map, 16u, flags.xy,
-            material_uv(material[base + 14u], (flags.w & 8u) != 0u));
+        vec4 opacity = map_sample(opacity_map,4u,extra,flags.xy,map_uv(base,extra,4u,flags.w));
         uint channel = uint(material[base + 4u].y);
         vec3 scalar = (flags.w & 16u) != 0u ? opacity.rgb : sulfur_linear_to_srgb(opacity.rgb);
-        alpha *= channel == 4u ? opacity.a :
-            channel == 0u ? dot(scalar, vec3(0.2126, 0.7152, 0.0722)) : scalar[channel - 1u];
+        alpha *= clamp(map_scalar(material_scalar(vec4(scalar,opacity.a),channel),4u,extra),0.0,1.0);
     }
     if (flags.z == 1u && alpha < material[base + 5u].w) {
         discard;
@@ -473,20 +565,13 @@ void main()
         alpha = 1.0;
     }
     vec3 base_color = sulfur_srgb_to_linear(diffuse.rgb) * surface_color.rgb * sampled_diffuse.rgb;
-    vec2 emission_uv = surface_uv;
-#ifdef SULFUR_LIGHTING
-    emission_uv = pbr_uv(base, 15u, flags.w, 2u);
-#endif
-    vec3 color = sulfur_srgb_to_linear(emission.rgb) * material_sample(emissive_map, 2u, flags.xy, emission_uv).rgb;
+    vec3 color = sulfur_srgb_to_linear(emission.rgb) * map_color(emissive_map,1u,base,extra,flags);
 #ifdef SULFUR_MATERIAL_TRADITIONAL
 #ifdef SULFUR_LIGHTING
     vec4 pbr = material[base + 2u];
-    float metallic = pbr.x * material_scalar(material_sample(metallic_map, 32u, flags.xy,
-        pbr_uv(base, 16u, flags.w, 32u)), uint(pbr_channels.x));
-    float roughness = max(0.045, pbr.y * material_scalar(material_sample(roughness_map, 64u, flags.xy,
-        pbr_uv(base, 17u, flags.w, 64u)), uint(pbr_channels.y)));
-    float occlusion = pbr.w * material_scalar(material_sample(occlusion_map, 128u, flags.xy,
-        pbr_uv(base, 18u, flags.w, 128u)), uint(pbr_channels.z));
+    float metallic = pbr.x * map_factor(metallic_map,base,extra,5u,flags,uint(pbr_channels.x));
+    float roughness = max(0.045,pbr.y * map_factor(roughness_map,base,extra,6u,flags,uint(pbr_channels.y)));
+    float occlusion = pbr.w * map_factor(occlusion_map,base,extra,7u,flags,uint(pbr_channels.z));
     vec3 f0 = mix(vec3(pbr.z), base_color, metallic);
     vec3 ambient_color = base_color * (1.0 - f0) * ((1.0 - metallic) * occlusion);
     color *= emission.w;
@@ -497,33 +582,37 @@ void main()
     vec3 ambient_color = ambient.w != 0.0
         ? sulfur_srgb_to_linear(ambient.rgb) * surface_color.rgb * sampled_diffuse.rgb
         : base_color * emission.w;
-    vec3 normal = material_unit(world_normal);
-    if ((flags.w & 1u) != 0u && !gl_FrontFacing) {
-        normal = -normal;
-    }
-    vec3 shadow_normal = normal;
+    ambient_color *= map_color(ambient_map,5u,base,extra,flags);
     const uint header_size = 15u;
 #endif
     vec3 view_position = material[base + 5u].xyz;
     vec3 towards_view = material_unit((flags.w & 2u) != 0u ? view_position : view_position - world_position);
 #ifndef SULFUR_LIGHTING
-    float shine = sulfur_linear_to_srgb(material_sample(shininess_map, 8u, flags.xy, surface_uv).rgb).r;
-    vec3 reflected = sulfur_srgb_to_linear(specular.rgb) *
-                     material_sample(specular_map, 4u, flags.xy, surface_uv).rgb;
+    float shine = 1.0;
+    if ((flags.x & 8u) != 0u) {
+        vec4 value = map_sample(shininess_map,3u,extra,flags.xy,map_uv(base,extra,3u,flags.w));
+        if ((uint(material[base+10u].w) & 8u) == 0u) value.rgb = sulfur_linear_to_srgb(value.rgb);
+        uint channel = extra != 0u ? uint(material[extra].z) : 1u;
+        shine = max(0.0,map_scalar(material_scalar(value,channel),3u,extra));
+    }
+    vec3 reflected = sulfur_srgb_to_linear(specular.rgb) * map_color(specular_map,2u,base,extra,flags);
 #endif
 #ifdef SULFUR_IBL
     vec3 diffuse_scale = environment_scale(env, material[env].w);
     if (dot(normal, normal) > 0.0) {
         float nv = clamp(dot(normal, towards_view), 0.0, 1.0);
-        vec3 specular_scale = environment_scale(env, material[env + 1u].w);
+        float local_levels = material[env + 4u].w;
+        vec3 specular_scale = local_levels > 0.0 ? vec3(1) : environment_scale(env, material[env + 1u].w);
         vec3 indirect_diffuse = textureLod(environment_diffuse, environment_direction(env, normal), 0.0).rgb;
 #ifndef SULFUR_LIGHTING
         float roughness = clamp(sqrt(2.0 / (2.0 + specular.w * shine)), 0.045, 1.0);
 #endif
         vec3 indirect_specular = vec3(0);
         if (nv > 0.0 && any(greaterThan(specular_scale, vec3(0)))) {
-            vec3 ray = environment_direction(env, reflect(-towards_view, normal));
-            indirect_specular = textureLod(environment_specular, ray, roughness * material[env + 4u].x).rgb;
+            vec3 ray = reflect(-towards_view, normal);
+            indirect_specular = local_levels > 0.0 ?
+                textureLod(material_reflection,ray,roughness*(local_levels-1.0)).rgb :
+                textureLod(environment_specular,environment_direction(env,ray),roughness*material[env+4u].x).rgb;
         }
 #ifdef SULFUR_LIGHTING
         vec2 brdf = textureLod(environment_brdf, vec2(nv, roughness), 0.0).rg;

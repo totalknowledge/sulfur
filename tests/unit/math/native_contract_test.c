@@ -1,0 +1,117 @@
+#include <sulfur/math.h>
+
+#include <float.h>
+#include <math.h>
+#include <setjmp.h>
+#include <stdarg.h>
+#include <stddef.h>
+#include <cmocka.h>
+
+static void test_scalar_vector_quaternion(void **state)
+{
+    (void)state;
+    assert_true(sulfur_math_approx_equal_f64(INFINITY, INFINITY, 0, 0));
+    assert_false(sulfur_math_approx_equal_f64(INFINITY, -INFINITY, 0, 0));
+    assert_false(sulfur_math_approx_equal_f32(NAN, NAN, 1.f, 1.f));
+    assert_float_equal(sulfur_math_wrap_angle_f32(SULFUR_MATH_PI_F32), -SULFUR_MATH_PI_F32, FLT_EPSILON);
+    int32_t magnitude;
+    assert_int_equal(sulfur_math_abs_i32(INT32_MIN, &magnitude), SULFUR_STATUS_INVALID_RANGE);
+
+    const sulfur_vec3d x = {1, 0, 0}, y = {0, 1, 0};
+    const sulfur_vec3d axis = sulfur_vec3d_cross(x, y);
+    assert_true(sulfur_vec3d_approx_equal(axis, (sulfur_vec3d){0,0,1}, 0, 0));
+    sulfur_vec3d vector;
+    assert_int_equal(sulfur_vec3d_normalize((sulfur_vec3d){INFINITY,0,0}, &vector), SULFUR_STATUS_INVALID_ARGUMENT);
+    sulfur_quatd half, end;
+    assert_int_equal(sulfur_quatd_from_axis_angle(axis, SULFUR_MATH_PI_F64 / 2, &end), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_quatd_slerp(sulfur_quatd_identity(), end, .5, &half), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_quatd_rotate_vec3(half, x, &vector), SULFUR_STATUS_SUCCESS);
+    const double diagonal = sqrt(.5);
+    assert_true(sulfur_vec3d_approx_equal(vector, (sulfur_vec3d){diagonal,diagonal,0}, 1e-13, 1e-13));
+}
+
+static void test_matrix_policies(void **state)
+{
+    (void)state;
+    const sulfur_mat3f small = {{1.e-9f,0,0, 0,1,0, 0,0,1}};
+    sulfur_mat3f inverse32;
+    assert_int_equal(sulfur_mat3f_inverse(small, &inverse32), SULFUR_STATUS_SUCCESS);
+    assert_true(sulfur_mat3f_approx_equal(sulfur_mat3f_mul(small, inverse32), sulfur_mat3f_identity(), 1e-6f, 1e-6f));
+    float dynamic_small[] = {1.e-9f,0,0, 0,1,0, 0,0,1};
+    sulfur_matrix a, b;
+    assert_int_equal(sulfur_matrix_view(3, 3, SULFUR_MATH_F32, dynamic_small, &a), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_matrix_create(3, 3, SULFUR_MATH_F32, &b), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_matrix_inverse(&a, &b), SULFUR_STATUS_INVALID_ARGUMENT);
+    sulfur_matrix_destroy(&b);
+    sulfur_matrix_destroy(&a);
+    assert_null(a.data);
+    assert_null(b.data);
+
+    sulfur_mat4d original = {{0,2,0,0, 1,0,0,0, 0,0,4,0, 0,0,0,1}};
+    sulfur_mat4d fixed, variable;
+    assert_int_equal(sulfur_mat4d_inverse(original, &fixed), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_matrix_view(4, 4, SULFUR_MATH_F64, original.m, &a), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_matrix_view(4, 4, SULFUR_MATH_F64, variable.m, &b), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_matrix_inverse(&a, &b), SULFUR_STATUS_SUCCESS);
+    assert_true(sulfur_mat4d_approx_equal(fixed, variable, 1e-13, 1e-13));
+    double det = 0;
+    assert_int_equal(sulfur_matrix_determinant(&a, &det), SULFUR_STATUS_SUCCESS);
+    assert_true(det == -8 && sulfur_mat4d_determinant(original) == det);
+    original.m[0] = NAN;
+    assert_int_equal(sulfur_matrix_determinant(&a, &det), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_true(isnan(det));
+    const uint64_t edge = UINT64_C(3) << (sizeof(size_t) * 4U - 3U);
+    float sentinel = 0;
+    assert_int_equal(sulfur_matrix_view(edge, edge, SULFUR_MATH_F32, &sentinel, &a), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_matrix_determinant(&a, &det), SULFUR_STATUS_INVALID_RANGE);
+}
+
+static void test_projection_and_geometry(void **state)
+{
+    (void)state;
+    sulfur_mat4f projection;
+    assert_int_equal(sulfur_transform_perspective_f32(SULFUR_MATH_PI_F32 / 2, 1, 1, 8, &projection), SULFUR_STATUS_SUCCESS);
+    sulfur_vec3f near, far;
+    assert_int_equal(sulfur_transform_point_f32(projection, (sulfur_vec3f){0,0,-1}, &near), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_transform_point_f32(projection, (sulfur_vec3f){0,0,-8}, &far), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(near.z, 0, 1e-6f);
+    assert_float_equal(far.z, 1, 1e-6f);
+
+    const sulfur_vec3f square[] = {{0,0,0}, {1,0,0}, {1,1,0}, {0,1,0}};
+    uint32_t indices[6];
+    sulfur_vec3d area;
+    assert_int_equal(sulfur_polygon_triangulate_3d_f32(square, 4, indices, &area), SULFUR_STATUS_SUCCESS);
+    const sulfur_surface_normal_desc desc = {.positions = square, .vertex_count = 4, .indices = indices, .index_count = 6,
+        .smooth = true, .crease_radians = SULFUR_MATH_PI_F64};
+    sulfur_surface_normals normals = {0};
+    assert_int_equal(sulfur_surface_normals_generate(&desc, &normals), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(normals.vertex_count, 4);
+    assert_float_equal(normals.normals[0].z, 1, FLT_EPSILON);
+    sulfur_surface_normals_destroy(&normals);
+    assert_null(normals.normals);
+    sulfur_mesh_bounds bounds;
+    assert_int_equal(sulfur_mesh_bounds_f32(square, 4, &bounds), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(bounds.box.max.y, 1, FLT_EPSILON);
+
+    const sulfur_trianglef triangle = {square[0], square[1], square[2]};
+    sulfur_rayf ray = {{.75f,.25f,1}, {0,0,-1}};
+    float t;
+    assert_true(sulfur_ray_intersect_triangle_f32(ray, triangle, &t, NULL, NULL));
+    assert_float_equal(t, 1, FLT_EPSILON);
+    ray.origin.x = NAN;
+    assert_false(sulfur_ray_intersect_triangle_f32(ray, triangle, &t, NULL, NULL));
+    assert_float_equal(t, 1, FLT_EPSILON);
+    const sulfur_rayd ray64 = {{NAN,.25,1}, {0,0,-1}};
+    const sulfur_triangled triangle64 = {{0,0,0}, {1,0,0}, {1,1,0}};
+    assert_false(sulfur_ray_intersect_triangle_f64(ray64, triangle64, NULL, NULL, NULL));
+}
+
+int main(void)
+{
+    const struct CMUnitTest tests[] = {
+        cmocka_unit_test(test_scalar_vector_quaternion),
+        cmocka_unit_test(test_matrix_policies),
+        cmocka_unit_test(test_projection_and_geometry),
+    };
+    return cmocka_run_group_tests(tests, NULL, NULL);
+}

@@ -1,7 +1,7 @@
 #ifndef SULFUR_MATH_GEOMETRY_H
 #define SULFUR_MATH_GEOMETRY_H
 
-#include <sulfur/math.h>
+#include <sulfur/math/types.h>
 #include <sulfur/math/vector.h>
 
 #ifdef __cplusplus
@@ -38,6 +38,7 @@ typedef struct sulfur_surface_normal_desc {
     double crease_radians;
     const bool *smooth_faces;
     const uint32_t *smoothing_groups;
+    const uint32_t *position_domains;
 } sulfur_surface_normal_desc;
 
 typedef struct sulfur_surface_normals {
@@ -185,6 +186,197 @@ typedef struct sulfur_mesh_bounds {
 
 sulfur_status sulfur_mesh_bounds_f32(const sulfur_vec3f *positions, uint32_t count,
                                       sulfur_mesh_bounds *bounds);
+
+typedef enum sulfur_mesh_topology {
+    SULFUR_MESH_TRIANGLES,
+    SULFUR_MESH_LINES,
+    SULFUR_MESH_POINTS,
+} sulfur_mesh_topology;
+
+typedef struct sulfur_geometry_section {
+    sulfur_mesh_topology topology;
+    uint32_t first_index;
+    uint32_t index_count;
+} sulfur_geometry_section;
+
+typedef struct sulfur_geometry_view {
+    const sulfur_vec3f *positions;
+    const sulfur_vec3f *normals;
+    const sulfur_vec2f *texcoords;
+    const sulfur_vec4f *colors;
+    uint32_t vertex_count;
+    const uint32_t *indices;
+    uint32_t index_count;
+    sulfur_mesh_bounds bounds;
+    const sulfur_vec4f *tangents;
+} sulfur_geometry_view;
+
+typedef struct sulfur_geometry_vertices {
+    sulfur_vec3f *positions;
+    sulfur_vec3f *normals;
+    sulfur_vec2f *texcoords;
+    sulfur_vec4f *colors;
+    sulfur_vec4f *tangents;
+} sulfur_geometry_vertices;
+
+typedef struct sulfur_coordinate_system sulfur_coordinate_system;
+
+typedef struct sulfur_geometry_coordinate_map {
+    const sulfur_coordinate_system *coordinates;
+    const sulfur_vec3d *positions;
+    const sulfur_vec3f *normals;
+    const sulfur_vec4f *tangents;
+    uint32_t vertex_count;
+    const uint32_t *triangles;
+    uint32_t index_count;
+    sulfur_vec3d origin;
+} sulfur_geometry_coordinate_map;
+
+sulfur_status sulfur_geometry_map_coordinates(const sulfur_geometry_coordinate_map *source,
+    sulfur_geometry_vertices output, uint32_t *triangles, sulfur_mesh_bounds *bounds);
+
+typedef enum sulfur_primitive_surface {
+    SULFUR_PRIMITIVE_SURFACE,
+    SULFUR_PRIMITIVE_POSITIVE_X,
+    SULFUR_PRIMITIVE_NEGATIVE_X,
+    SULFUR_PRIMITIVE_POSITIVE_Y,
+    SULFUR_PRIMITIVE_NEGATIVE_Y,
+    SULFUR_PRIMITIVE_POSITIVE_Z,
+    SULFUR_PRIMITIVE_NEGATIVE_Z,
+    SULFUR_PRIMITIVE_FRONT,
+    SULFUR_PRIMITIVE_BACK,
+    SULFUR_PRIMITIVE_DISK,
+    SULFUR_PRIMITIVE_SIDE,
+    SULFUR_PRIMITIVE_TOP,
+    SULFUR_PRIMITIVE_BOTTOM,
+    SULFUR_PRIMITIVE_ELEVATION,
+} sulfur_primitive_surface;
+
+typedef struct sulfur_primitive_section {
+#if defined(__cplusplus) && (defined(__GNUC__) || defined(__clang__))
+    __extension__
+#endif
+    union {
+        sulfur_geometry_section geometry;
+        struct {
+            sulfur_mesh_topology topology;
+            uint32_t first_index;
+            uint32_t index_count;
+        };
+    };
+    sulfur_primitive_surface surface;
+} sulfur_primitive_section;
+
+typedef struct sulfur_primitive_mesh {
+    sulfur_geometry_view geometry;
+#if defined(__cplusplus) && (defined(__GNUC__) || defined(__clang__))
+    __extension__
+#endif
+    union {
+        sulfur_geometry_vertices vertices;
+        struct {
+            sulfur_vec3f *positions;
+            sulfur_vec3f *normals;
+            sulfur_vec2f *texcoords;
+            sulfur_vec4f *colors;
+            sulfur_vec4f *tangents;
+        };
+    };
+    uint32_t *indices;
+    sulfur_primitive_section *sections;
+    uint32_t section_count;
+} sulfur_primitive_mesh;
+
+typedef struct sulfur_primitive_options {
+    bool vertex_colors;
+    sulfur_vec4f color;
+    bool tangents;
+} sulfur_primitive_options;
+
+typedef enum sulfur_box_faces {
+    SULFUR_BOX_POSITIVE_X = 1U << 0,
+    SULFUR_BOX_NEGATIVE_X = 1U << 1,
+    SULFUR_BOX_POSITIVE_Y = 1U << 2,
+    SULFUR_BOX_NEGATIVE_Y = 1U << 3,
+    SULFUR_BOX_POSITIVE_Z = 1U << 4,
+    SULFUR_BOX_NEGATIVE_Z = 1U << 5,
+    SULFUR_BOX_ALL_FACES = 63U,
+} sulfur_box_faces;
+
+typedef struct sulfur_primitive_box_desc {
+    float width, height, depth;
+    uint32_t x_segments, y_segments, z_segments;
+    uint32_t faces;
+} sulfur_primitive_box_desc;
+
+typedef enum sulfur_revolved_surfaces {
+    SULFUR_REVOLVED_SIDE = 1U,
+    SULFUR_REVOLVED_TOP = 2U,
+    SULFUR_REVOLVED_BOTTOM = 4U,
+    SULFUR_REVOLVED_ALL_SURFACES = 7U,
+} sulfur_revolved_surfaces;
+
+typedef struct sulfur_primitive_frustum_desc {
+    float bottom_radius, top_radius, height;
+    uint32_t radial_segments, vertical_segments;
+    uint32_t surfaces;
+} sulfur_primitive_frustum_desc;
+
+typedef struct sulfur_primitive_plane_desc {
+    float width, height;
+    uint32_t x_segments, y_segments;
+    sulfur_vec3f normal, up;
+    bool double_sided;
+} sulfur_primitive_plane_desc;
+
+typedef struct sulfur_primitive_disk_desc {
+    float inner_radius, outer_radius;
+    uint32_t radial_segments, angular_segments;
+    double start_angle, end_angle;
+} sulfur_primitive_disk_desc;
+
+typedef enum sulfur_elevation_diagonal {
+    SULFUR_ELEVATION_DIAGONAL_FORWARD,
+    SULFUR_ELEVATION_DIAGONAL_BACKWARD,
+    SULFUR_ELEVATION_DIAGONAL_ALTERNATING,
+} sulfur_elevation_diagonal;
+
+typedef struct sulfur_primitive_elevation_desc {
+    const float *samples;
+    size_t sample_count;
+    const sulfur_vec4f *colors;
+    size_t color_count;
+    uint32_t columns, rows;
+    float spacing_x, spacing_z;
+    float height_scale;
+    sulfur_elevation_diagonal diagonal;
+    bool flat_normals;
+} sulfur_primitive_elevation_desc;
+
+sulfur_status sulfur_primitive_box(const sulfur_primitive_box_desc *desc,
+    const sulfur_primitive_options *options, sulfur_primitive_mesh **mesh);
+sulfur_status sulfur_primitive_sphere(float radius, uint32_t longitude, uint32_t latitude,
+    const sulfur_primitive_options *options, sulfur_primitive_mesh **mesh);
+sulfur_status sulfur_primitive_ellipsoid(sulfur_vec3f radii, uint32_t longitude, uint32_t latitude,
+    const sulfur_primitive_options *options, sulfur_primitive_mesh **mesh);
+sulfur_status sulfur_primitive_cylinder(float radius, float height, uint32_t radial_segments,
+    uint32_t vertical_segments, uint32_t surfaces, const sulfur_primitive_options *options, sulfur_primitive_mesh **mesh);
+sulfur_status sulfur_primitive_cone(float radius, float height, uint32_t radial_segments,
+    uint32_t vertical_segments, uint32_t surfaces, const sulfur_primitive_options *options, sulfur_primitive_mesh **mesh);
+sulfur_status sulfur_primitive_frustum(const sulfur_primitive_frustum_desc *desc,
+    const sulfur_primitive_options *options, sulfur_primitive_mesh **mesh);
+sulfur_status sulfur_primitive_plane(const sulfur_primitive_plane_desc *desc,
+    const sulfur_primitive_options *options, sulfur_primitive_mesh **mesh);
+sulfur_status sulfur_primitive_disk(const sulfur_primitive_disk_desc *desc,
+    const sulfur_primitive_options *options, sulfur_primitive_mesh **mesh);
+sulfur_status sulfur_primitive_torus(float major_radius, float minor_radius, uint32_t major_segments,
+    uint32_t minor_segments, const sulfur_primitive_options *options, sulfur_primitive_mesh **mesh);
+sulfur_status sulfur_primitive_capsule(float radius, float cylinder_height, uint32_t radial_segments,
+    uint32_t hemisphere_segments, const sulfur_primitive_options *options, sulfur_primitive_mesh **mesh);
+sulfur_status sulfur_primitive_elevation_grid(const sulfur_primitive_elevation_desc *desc,
+    const sulfur_primitive_options *options, sulfur_primitive_mesh **mesh);
+sulfur_status sulfur_primitive_mesh_update_bounds(sulfur_primitive_mesh *mesh);
+void sulfur_primitive_mesh_destroy(sulfur_primitive_mesh *mesh);
 
 typedef struct sulfur_aabbd {
     sulfur_vec3d min;

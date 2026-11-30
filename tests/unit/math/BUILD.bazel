@@ -10,3 +10,35 @@ cc_test(
         "@cmocka//:cmocka",
     ],
 )
+
+cc_test(
+    name = "primitive_test",
+    srcs = ["primitive_test.c"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    deps = ["//:sulfur_math_native", "@cmocka//:cmocka"],
+    linkstatic = True,
+    linkopts = select({
+        "@platforms//os:linux": ["-Wl,--wrap=calloc"],
+        "//conditions:default": [],
+    }),
+)
+
+cc_test(
+    name = "coordinate_test",
+    srcs = ["coordinate_test.c"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    deps = ["//:sulfur_math_native", "@cmocka//:cmocka"],
+)
+
+[
+    cc_test(
+        name = name,
+        srcs = ["native_contract_test.c"],
+        copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+        deps = [math, "@cmocka//:cmocka"],
+    )
+    for name, math in [
+        ("native_contract_test", "//:sulfur_math_native"),
+        ("full_native_contract_test", "//:sulfur"),
+    ]
+]

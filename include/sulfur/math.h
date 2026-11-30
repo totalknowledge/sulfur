@@ -4,6 +4,11 @@
 /*
  * Sulfur Mathematics Library
  *
+ * Link //:sulfur_math_native for scalar, vector, matrix, quaternion, transform,
+ * coordinate and native geometry operations that take no execution context.
+ * Context-taking operations, even when called with NULL, require //:sulfur.
+ * Full computational modules such as reduction, solvers and physics also use //:sulfur.
+ *
  * Conventions:
  * - Coordinate system: right-handed 3D Cartesian (+X right, +Y up, +Z out of page).
  * - Matrix storage: row-major (element (r, c) at index r * cols + c).
@@ -22,20 +27,11 @@
  *   Transparent cross-operation device-resident scheduling is not implemented.
  */
 
-#include <sulfur/device.h>
+#include <sulfur/math/types.h>
 
 #ifdef __cplusplus
 extern "C" {
 #endif
-
-typedef enum sulfur_math_type {
-    SULFUR_MATH_I32 = 0,
-    SULFUR_MATH_U32,
-    SULFUR_MATH_I64,
-    SULFUR_MATH_U64,
-    SULFUR_MATH_F32,
-    SULFUR_MATH_F64,
-} sulfur_math_type;
 
 typedef enum sulfur_math_execution_path {
     SULFUR_MATH_EXECUTION_NONE = 0,
@@ -81,8 +77,6 @@ typedef struct sulfur_math_diagnostics {
     char selection_reason[128];
 } sulfur_math_diagnostics;
 
-typedef struct sulfur_math_context sulfur_math_context;
-
 sulfur_status sulfur_math_context_create(sulfur_math_context **context);
 void sulfur_math_context_destroy(sulfur_math_context *context);
 sulfur_status sulfur_math_last_diagnostics(const sulfur_math_context *context,
@@ -97,6 +91,7 @@ sulfur_status sulfur_math_last_diagnostics(const sulfur_math_context *context,
 #include <sulfur/math/matrix.h>
 #include <sulfur/math/quaternion.h>
 #include <sulfur/math/transform.h>
+#include <sulfur/math/coordinate.h>
 #include <sulfur/math/reduction.h>
 #include <sulfur/math/physics.h>
 #include <sulfur/math/geometry.h>

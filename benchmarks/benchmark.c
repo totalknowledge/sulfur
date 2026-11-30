@@ -711,7 +711,7 @@ bool bench_common_verified(const bench_backend_result results[BENCH_BACKEND_COUN
 
 uint32_t bench_registry_count(void)
 {
-    return 31U;
+    return 53U;
 }
 
 const bench_descriptor *bench_registry_get(uint32_t index)
@@ -748,6 +748,28 @@ const bench_descriptor *bench_registry_get(uint32_t index)
         case 28U: return bench_scalar_math_descriptor();
         case 29U: return bench_descriptive_float_descriptor();
         case 30U: return bench_descriptive_integer_descriptor();
+        case 31U: return bench_primitive_box_descriptor();
+        case 32U: return bench_primitive_sphere_descriptor();
+        case 33U: return bench_primitive_cylinder_descriptor();
+        case 34U: return bench_primitive_torus_descriptor();
+        case 35U: return bench_primitive_capsule_descriptor();
+        case 36U: return bench_primitive_elevation_descriptor();
+        case 37U: return bench_coordinate_single_descriptor();
+        case 38U: return bench_coordinate_cartesian_descriptor();
+        case 39U: return bench_coordinate_spherical_descriptor();
+        case 40U: return bench_coordinate_geodetic_descriptor();
+        case 41U: return bench_coordinate_mixed_descriptor();
+        case 42U: return bench_coordinate_custom_descriptor();
+        case 43U: return bench_coordinate_frames_descriptor();
+        case 44U: return bench_coordinate_static_scene_descriptor();
+        case 45U: return bench_coordinate_dynamic_scene_descriptor();
+        case 46U: return bench_coordinate_moving_descriptor();
+        case 47U: return bench_coordinate_full_scene_descriptor();
+        case 48U: return bench_native_vector_descriptor();
+        case 49U: return bench_native_fixed_matrix_descriptor();
+        case 50U: return bench_native_inverse_descriptor();
+        case 51U: return bench_native_quaternion_descriptor();
+        case 52U: return bench_native_normals_descriptor();
         default: return NULL;
     }
 }

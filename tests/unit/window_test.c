@@ -1,3 +1,4 @@
+#include <sulfur/math/arithmetic.h>
 #include <stdarg.h>
 #include <stddef.h>
 #include <setjmp.h>
