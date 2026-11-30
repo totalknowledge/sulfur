@@ -12,6 +12,46 @@
 #include <math.h>
 #include <string.h>
 
+static sulfur_event_flow check_close_snapshot(const void *payload, void *user)
+{
+    const sulfur_window_event *event = payload;
+    unsigned *seen = user;
+    assert_int_equal(event->kind, SULFUR_WINDOW_CLOSE_REQUESTED);
+    assert_true(event->info.close_requested);
+    assert_true(sulfur_window_should_close(event->window));
+    sulfur_window_info info;
+    assert_int_equal(sulfur_window_get_info(event->window, &info), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(info.id, 42U);
+    ++*seen;
+    return SULFUR_EVENT_CONTINUE;
+}
+
+static void test_close_keeps_queued_window_alive(void **state)
+{
+    (void)state;
+    sulfur_window_context context = {0};
+    sulfur_window *window = calloc(1U, sizeof(*window));
+    assert_non_null(window);
+    atomic_init(&window->references, 1U);
+    window->context = &context;
+    window->confirmed.id = 42U;
+    sulfur_window *windows[] = {window};
+    context.windows = windows;
+    context.window_count = 1U;
+    assert_int_equal(sulfur_event_context_create(NULL, &context.events), SULFUR_STATUS_SUCCESS);
+    unsigned seen = 0U;
+    sulfur_event_subscription subscription;
+    assert_int_equal(sulfur_event_on(context.events, &sulfur_window_event_type, 0,
+        check_close_snapshot, &seen, &subscription), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_window_request_close(window), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_window_request_close(window), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_window_destroy_checked(window), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(context.window_count, 0U);
+    assert_int_equal(sulfur_event_dispatch(context.events, 0U, NULL), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(seen, 1U);
+    sulfur_event_context_destroy(context.events);
+}
+
 static void test_defaults_and_invalid_arguments(void **state)
 {
     (void)state;
@@ -497,6 +537,35 @@ static void test_material_defaults_and_validation(void **state)
     invalid[7].properties.traditional.specular.y = NAN;
     for (size_t j = 0U; j < sizeof(invalid) / sizeof(invalid[0]); ++j) {
         assert_int_equal(sulfur_graphics_material_validate(&invalid[j]), SULFUR_STATUS_INVALID_ARGUMENT);
+    }
+}
+
+static void test_pbr_validation(void **state)
+{
+    (void)state;
+    sulfur_graphics_lit_material material;
+    assert_int_equal(sulfur_graphics_lit_material_init(&material, SULFUR_GRAPHICS_SHADING_PBR),
+        SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_lit_material_validate(&material), SULFUR_STATUS_SUCCESS);
+    assert_true(material.metallic == 0.f && material.roughness == 1.f);
+    assert_true(material.specular_reflectance == .04f && material.occlusion == 1.f);
+    assert_true(material.normal_strength == 1.f && material.emissive_intensity == 1.f);
+    assert_int_equal(material.surface.coverage, SULFUR_GRAPHICS_COVERAGE_OPAQUE);
+    assert_int_equal(material.metallic_channel, SULFUR_GRAPHICS_OPACITY_RED);
+    sulfur_graphics_lit_material invalid[] = {
+        material, material, material, material, material, material, material, material, material,
+    };
+    invalid[0].metallic = NAN;
+    invalid[1].roughness = -.1f;
+    invalid[2].specular_reflectance = 1.1f;
+    invalid[3].emissive_intensity = INFINITY;
+    invalid[4].normal_strength = -1.f;
+    invalid[5].occlusion = NAN;
+    invalid[6].roughness_channel = (sulfur_graphics_opacity_channel)7;
+    invalid[7].normal_sampling = (sulfur_graphics_map_sampling){.transform = true, .offset = {NAN, 0.f}};
+    invalid[8].surface.alpha_cutoff = INFINITY;
+    for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); ++i) {
+        assert_int_equal(sulfur_graphics_lit_material_validate(&invalid[i]), SULFUR_STATUS_INVALID_ARGUMENT);
     }
 }
 
@@ -1260,10 +1329,62 @@ static void test_general_text_and_fonts(void **state)
     sulfur_graphics_font_release(&context.font);
 }
 
+static void test_shadow_projection_and_regions(void **state)
+{
+    (void)state;
+    sulfur_graphics_light light = {.type = SULFUR_GRAPHICS_LIGHT_POINT, .position = {1, 2, 3},
+        .range = 10, .shadow_near = .2f, .shadow_view_count = 5, .shadow_resolution = 32};
+    sulfur_graphics_shadow_view views[6] = {0};
+    assert_int_equal(sulfur_graphics_light_validate(&light), SULFUR_STATUS_INVALID_ARGUMENT);
+    light.shadow_view_count = 6;
+    light.shadow_filter_radius = 9;
+    assert_int_equal(sulfur_graphics_light_validate(&light), SULFUR_STATUS_INVALID_ARGUMENT);
+    light.shadow_filter_radius = 2;
+    assert_int_equal(sulfur_graphics_shadow_views(&light, NULL, NULL, views, 6), SULFUR_STATUS_SUCCESS);
+    const sulfur_vec3f axes[] = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
+    for (size_t i = 0; i < 6U; ++i) {
+        const sulfur_mat4f matrix = sulfur_transform_compose_f32(views[i].projection, views[i].view);
+        sulfur_vec3f projected;
+        const sulfur_vec3f position = sulfur_vec3f_add(light.position, sulfur_vec3f_scale(axes[i], 2.f));
+        assert_int_equal(sulfur_transform_point_f32(matrix, position, &projected), SULFUR_STATUS_SUCCESS);
+        assert_float_equal(projected.x, 0.f, .00001f);
+        assert_float_equal(projected.y, 0.f, .00001f);
+        assert_true(projected.z > 0.f && projected.z < 1.f);
+    }
+    assert_int_equal(sulfur_graphics_shadow_pack(96, 32, views, 6), SULFUR_STATUS_INVALID_RANGE);
+    assert_int_equal(views[4].region.x, 0);
+    assert_int_equal(sulfur_graphics_shadow_pack(96, 64, views, 6), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(views[4].region.x, 32);
+    assert_int_equal(views[4].region.y, 32);
+
+    sulfur_graphics_shadow_camera camera = {.view = sulfur_mat4f_identity(), .near_plane = .5f,
+        .far_plane = 16.f, .split_balance = .5f, .transition_fraction = .2f};
+    assert_int_equal(sulfur_transform_perspective_f32(.9f, 1.5f, .5f, 16.f, &camera.projection), SULFUR_STATUS_SUCCESS);
+    light = (sulfur_graphics_light){.type = SULFUR_GRAPHICS_LIGHT_DIRECTIONAL, .direction = {0, 0, -1},
+        .shadow_view_count = 2, .shadow_resolution = 128, .shadow_distance = 12.f};
+    assert_int_equal(sulfur_graphics_shadow_views(&light, &camera, NULL, views, 2), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(views[0].split_near, .5f, .00001f);
+    assert_float_equal(views[0].split_far, views[1].split_near, .00001f);
+    assert_float_equal(views[1].split_far, 12.f, .00001f);
+    assert_true(views[0].transition > 0.f);
+    const float original_x = views[0].view.m[3];
+    camera.view = sulfur_transform_translation_f32((sulfur_vec3f){.0001f, 0, 0});
+    assert_int_equal(sulfur_graphics_shadow_views(&light, &camera, NULL, views, 2), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(views[0].view.m[3], original_x, .00001f);
+    const float splits[] = {4.f, 10.f};
+    camera.cascade_splits = splits;
+    views[0].region.width = 64U;
+    assert_int_equal(sulfur_graphics_shadow_views(&light, &camera, NULL, views, 2), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(views[0].split_far, 4.f, .00001f);
+    assert_float_equal(views[1].split_far, 10.f, .00001f);
+    assert_int_equal(views[0].region.width, 64U);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
         cmocka_unit_test(test_defaults_and_invalid_arguments),
+        cmocka_unit_test(test_close_keeps_queued_window_alive),
         cmocka_unit_test(test_native_draw_order),
         cmocka_unit_test(test_pane_geometry_and_lifecycle),
         cmocka_unit_test(test_panes_keep_window_ownership),
@@ -1272,6 +1393,8 @@ int main(void)
         cmocka_unit_test(test_textured_draw_resources),
         cmocka_unit_test(test_direct_pane_command_reuse),
         cmocka_unit_test(test_material_defaults_and_validation),
+        cmocka_unit_test(test_pbr_validation),
+        cmocka_unit_test(test_shadow_projection_and_regions),
         cmocka_unit_test(test_spotlight_validation),
         cmocka_unit_test(test_retained_material_snapshot),
         cmocka_unit_test(test_pane_texture_invalidation),

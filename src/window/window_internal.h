@@ -4,6 +4,7 @@
 #include <sulfur/window.h>
 
 #include <stddef.h>
+#include <stdatomic.h>
 
 typedef struct sulfur_graphics_geometry sulfur_graphics_geometry;
 
@@ -35,6 +36,7 @@ struct sulfur_pane {
 };
 
 struct sulfur_window {
+    atomic_size_t references;
     sulfur_window_context *context;
     sulfur_window_info requested;
     sulfur_window_info confirmed;
@@ -59,10 +61,12 @@ struct sulfur_window_context {
 };
 
 sulfur_status sulfur_window_wayland_context_init(sulfur_window_context *context);
-void sulfur_window_wayland_context_destroy(sulfur_window_context *context);
+sulfur_status sulfur_window_wayland_context_destroy(sulfur_window_context *context);
 sulfur_status sulfur_window_wayland_create(sulfur_window *window,
                                            const sulfur_window_config *config);
-void sulfur_window_wayland_destroy(sulfur_window *window);
+sulfur_status sulfur_window_wayland_destroy(sulfur_window *window);
+void sulfur_window_wayland_stop(sulfur_window *window);
+sulfur_status sulfur_window_wayland_close_event(sulfur_window *window);
 sulfur_status sulfur_window_wayland_poll(sulfur_window_context *context);
 sulfur_status sulfur_window_wayland_wait(sulfur_window_context *context);
 sulfur_status sulfur_window_wayland_attach_event_loop(sulfur_window_context *context,

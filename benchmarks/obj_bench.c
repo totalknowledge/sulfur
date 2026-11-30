@@ -178,6 +178,92 @@ static sulfur_status benchmark(sulfur_graphics_context *graphics, const char *pa
     return status;
 }
 
+static sulfur_status benchmark_pbr(sulfur_graphics_context *graphics)
+{
+    sulfur_graphics_target *target = NULL;
+    sulfur_graphics_geometry *quad = NULL;
+    sulfur_graphics_texture *packed = NULL;
+    sulfur_status status = sulfur_graphics_offscreen_target_create(graphics, WIDTH, HEIGHT, &target);
+    const float positions[] = {-1, -1, 1, -1, 1, 1, -1, 1};
+    const float normals[] = {0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1};
+    const float uv[] = {0, 0, 1, 0, 1, 1, 0, 1};
+    const uint32_t indices[] = {0, 1, 2, 0, 2, 3};
+    const sulfur_graphics_geometry_desc desc = {
+        .positions = positions, .position_components = 2, .vertex_count = 4, .texcoords = uv,
+        .normals = normals, .indices = indices, .index_count = 6,
+    };
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_graphics_geometry_create(graphics, &desc, &quad);
+    }
+    const uint8_t pixels[] = {52, 148, 110, 255, 235, 210, 192, 255, 140, 205, 33, 255, 255, 99, 128, 255};
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_graphics_texture_create(graphics, 2, 2, pixels, &packed);
+    }
+    sulfur_graphics_light lights[16];
+    for (size_t i = 0; i < sizeof(lights) / sizeof(lights[0]); ++i) {
+        lights[i] = (sulfur_graphics_light){
+            .type = SULFUR_GRAPHICS_LIGHT_POINT, .color = {1, .9f, .8f}, .intensity = .35f,
+            .position = {((float)(i % 4U) - 1.5f) / 2.f, ((float)(i / 4U) - 1.5f) / 2.f, 1.f},
+            .range = 5.f, .enabled = true,
+        };
+    }
+    sulfur_graphics_lit_material material;
+    (void)sulfur_graphics_lit_material_init(&material, SULFUR_GRAPHICS_SHADING_PBR);
+    material.roughness = .66f;
+    material.metallic = .6f;
+    const sulfur_mat4f identity = sulfur_mat4f_identity();
+    const size_t light_counts[] = {1, 4, 16};
+    for (unsigned textured = 0; textured < 2 && status == SULFUR_STATUS_SUCCESS; ++textured) {
+        if (textured) {
+            sulfur_graphics_material_map map = {packed, SULFUR_GRAPHICS_FILTER_LINEAR};
+            material.surface.diffuse_map = material.metallic_map = material.roughness_map = material.occlusion_map = map;
+            material.metallic_channel = SULFUR_GRAPHICS_OPACITY_BLUE;
+            material.roughness_channel = SULFUR_GRAPHICS_OPACITY_GREEN;
+        }
+        for (size_t configuration = 0; configuration < sizeof(light_counts) / sizeof(light_counts[0]) &&
+                status == SULFUR_STATUS_SUCCESS; ++configuration) {
+            const sulfur_graphics_lighting lighting = {.lights = lights, .light_count = light_counts[configuration]};
+            uint64_t elapsed = 0;
+            for (unsigned i = 0; i < WARMUP + FRAMES && status == SULFUR_STATUS_SUCCESS; ++i) {
+                const uint64_t start = now();
+                status = sulfur_graphics_begin(target, WIDTH, HEIGHT, 1);
+                if (status == SULFUR_STATUS_SUCCESS) {
+                    status = sulfur_graphics_draw_spatial_lit(target, quad, &material, &lighting,
+                        identity, identity, identity, (sulfur_graphics_depth_state){0});
+                }
+                if (status == SULFUR_STATUS_SUCCESS) {
+                    status = sulfur_graphics_end(target);
+                }
+                if (status == SULFUR_STATUS_SUCCESS) {
+                    status = sulfur_graphics_target_wait(target);
+                }
+                if (i >= WARMUP) {
+                    elapsed += now() - start;
+                }
+            }
+            if (status == SULFUR_STATUS_SUCCESS) {
+                printf("  PBR %s, %zu lights: %.3f ms/frame (%u frames at %ux%u including Vulkan completion)\n",
+                    textured ? "packed textures" : "untextured", lighting.light_count,
+                    elapsed * 1e-6 / FRAMES, FRAMES, WIDTH, HEIGHT);
+            }
+        }
+    }
+    sulfur_graphics_target_destroy(target);
+    if (packed != NULL) {
+        sulfur_status end = sulfur_graphics_texture_destroy(packed);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = end;
+        }
+    }
+    if (quad != NULL) {
+        sulfur_status end = sulfur_graphics_geometry_destroy(quad);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = end;
+        }
+    }
+    return status;
+}
+
 static sulfur_status benchmark_normalization(void)
 {
     const uint32_t counts[] = {42, (GRID + 1U) * (GRID + 1U), 1048576};
@@ -244,6 +330,9 @@ int main(void)
     }
     if (status == SULFUR_STATUS_SUCCESS) {
         status = benchmark(graphics, grid, "256 by 256 quad grid");
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = benchmark_pbr(graphics);
     }
     if (graphics != NULL) {
         sulfur_graphics_native native;

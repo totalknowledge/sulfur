@@ -1,7 +1,12 @@
+#ifdef SULFUR_CURVES_ONLY
+#include <sulfur/math.h>
+#else
 #include "math/math_internal.h"
+#endif
 
 #include <math.h>
 
+#ifndef SULFUR_CURVES_ONLY
 #include "src/math/quaternion/quat_op_fp32.inc"
 #include "src/math/quaternion/quat_op_fp64.inc"
 
@@ -14,6 +19,7 @@ typedef struct quat_push {
     uint32_t count;
     uint32_t opcode;
 } quat_push;
+#endif
 
 sulfur_quatf sulfur_quatf_make(float x, float y, float z, float w) { return (sulfur_quatf){x, y, z, w}; }
 sulfur_quatf sulfur_quatf_identity(void) { return (sulfur_quatf){0.0f, 0.0f, 0.0f, 1.0f}; }
@@ -523,6 +529,7 @@ bool sulfur_quatd_approx_equal(sulfur_quatd a, sulfur_quatd b, double abs_tol, d
            sulfur_math_approx_equal_f64(a.w, b.w, abs_tol, rel_tol);
 }
 
+#ifndef SULFUR_CURVES_ONLY
 static sulfur_status quat_partition(void *user, uint64_t first, uint32_t count,
                                     void *push, uint32_t size, uint32_t workgroups[3])
 {
@@ -678,3 +685,4 @@ sulfur_status sulfur_quatd_batch_rotate_vec3(sulfur_math_context *context, const
 {
     return quat_batch_run(context, QUAT_OP_ROTATE_VEC3, true, q, v, out, count);
 }
+#endif

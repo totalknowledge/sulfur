@@ -18,6 +18,7 @@ typedef struct sulfur_graphics_context sulfur_graphics_context;
 typedef struct sulfur_graphics_target sulfur_graphics_target;
 typedef struct sulfur_graphics_texture sulfur_graphics_texture;
 typedef struct sulfur_input_context sulfur_input_context;
+typedef struct sulfur_image sulfur_image;
 
 typedef struct sulfur_window_rect {
     int32_t x;
@@ -100,6 +101,7 @@ typedef enum sulfur_window_event_kind {
 
 typedef struct sulfur_window_event {
     sulfur_window_event_kind kind;
+    /* Borrowed for the callback. Native resources may already be closed. */
     sulfur_window *window;
     sulfur_window_info info;
 } sulfur_window_event;
@@ -109,6 +111,8 @@ extern const sulfur_event_type sulfur_window_event_type;
 void sulfur_window_config_default(sulfur_window_config *config);
 sulfur_status sulfur_window_context_create(sulfur_window_context **context);
 void sulfur_window_context_destroy(sulfur_window_context *context);
+/* RESOURCE_BUSY preserves ownership for a later cleanup attempt. */
+sulfur_status sulfur_window_context_destroy_checked(sulfur_window_context *context);
 sulfur_status sulfur_window_context_get_graphics(sulfur_window_context *context,
                                                   sulfur_graphics_context **graphics);
 sulfur_status sulfur_window_poll_events(sulfur_window_context *context);
@@ -124,11 +128,14 @@ sulfur_status sulfur_window_create(sulfur_window_context *context,
                                    const sulfur_window_config *config,
                                    sulfur_window **window);
 void sulfur_window_destroy(sulfur_window *window);
+/* RESOURCE_BUSY preserves ownership for a later cleanup attempt. */
+sulfur_status sulfur_window_destroy_checked(sulfur_window *window);
 sulfur_status sulfur_window_get_info(const sulfur_window *window,
                                      sulfur_window_info *info);
 sulfur_status sulfur_window_get_requested_info(const sulfur_window *window,
                                                sulfur_window_info *info);
 sulfur_status sulfur_window_set_title(sulfur_window *window, const char *title);
+sulfur_status sulfur_window_set_title_icon(sulfur_window *window, const sulfur_image *image);
 sulfur_status sulfur_window_set_resizable(sulfur_window *window, bool resizable);
 sulfur_status sulfur_window_set_size_limits(sulfur_window *window,
                                              uint32_t min_width, uint32_t min_height,

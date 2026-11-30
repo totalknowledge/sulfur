@@ -6,7 +6,7 @@
 #include <stdlib.h>
 
 typedef struct graphics_mesh_section {
-    sulfur_graphics_material material;
+    sulfur_graphics_lit_material material;
     sulfur_graphics_topology topology;
     uint32_t first_index;
     uint32_t index_count;
@@ -49,13 +49,18 @@ static sulfur_graphics_map_sampling mesh_sampling(const sulfur_mesh_map *map)
 }
 
 static sulfur_status section_material(const sulfur_graphics_mesh *mesh, const sulfur_mesh_asset *asset,
-    const sulfur_mesh_section *section, bool transparent, sulfur_graphics_material *material)
+    const sulfur_mesh_section *section, bool transparent, sulfur_graphics_lit_material *lit_material)
 {
     const sulfur_mesh_material *source = section->material == UINT32_MAX ? NULL :
         &asset->materials[section->material];
     bool lit = section->topology == SULFUR_MESH_TRIANGLES && asset->normals != NULL &&
                (source == NULL || source->shading != SULFUR_MESH_SHADING_UNLIT);
-    sulfur_status status = sulfur_graphics_material_init(material,
+    bool pbr = source != NULL && source->shading == SULFUR_MESH_SHADING_PBR;
+    if (pbr && !lit) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    sulfur_graphics_material *material = &lit_material->surface;
+    sulfur_status status = sulfur_graphics_lit_material_init(lit_material, pbr ? SULFUR_GRAPHICS_SHADING_PBR :
         lit ? SULFUR_GRAPHICS_SHADING_TRADITIONAL : SULFUR_GRAPHICS_SHADING_UNLIT);
     if (status != SULFUR_STATUS_SUCCESS) {
         return status;
@@ -64,13 +69,13 @@ static sulfur_status section_material(const sulfur_graphics_mesh *mesh, const su
         if (!valid_color(source->ambient) || !valid_color(source->diffuse) ||
             !valid_color(source->specular) || !valid_color(source->emissive) ||
             !isfinite(source->shininess) || source->shininess < 0.f ||
-            source->shading < SULFUR_MESH_SHADING_UNLIT || source->shading > SULFUR_MESH_SHADING_SPECULAR) {
+            source->shading < SULFUR_MESH_SHADING_UNLIT || source->shading > SULFUR_MESH_SHADING_PBR) {
             return SULFUR_STATUS_INVALID_ARGUMENT;
         }
-        material->diffuse = clamp_color(source->diffuse);
-        material->emissive = clamp_color(source->emissive);
+        material->diffuse = pbr ? source->diffuse : clamp_color(source->diffuse);
+        material->emissive = pbr ? source->emissive : clamp_color(source->emissive);
         material->opacity = source->opacity;
-        if (lit) {
+        if (lit && !pbr) {
             sulfur_graphics_traditional_material *traditional = &material->properties.traditional;
             traditional->ambient_color = clamp_color(source->ambient);
             traditional->use_ambient_color = true;
@@ -81,6 +86,9 @@ static sulfur_status section_material(const sulfur_graphics_mesh *mesh, const su
         }
         uint32_t diffuse = source->diffuse_map.image;
         uint32_t opacity = source->opacity_map.image;
+        if (pbr && asset->texcoords == NULL && (diffuse != UINT32_MAX || opacity != UINT32_MAX)) {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
         if (asset->texcoords != NULL) {
             if (diffuse != UINT32_MAX) {
                 if (diffuse >= asset->image_count) {
@@ -105,6 +113,50 @@ static sulfur_status section_material(const sulfur_graphics_mesh *mesh, const su
             }
         }
         transparent |= material->opacity < 1.f;
+    }
+    if (pbr) {
+        const sulfur_mesh_pbr_material *properties = &source->pbr;
+        switch (properties->coverage) {
+        case SULFUR_MESH_COVERAGE_OPAQUE: material->coverage = SULFUR_GRAPHICS_COVERAGE_OPAQUE; break;
+        case SULFUR_MESH_COVERAGE_MASKED: material->coverage = SULFUR_GRAPHICS_COVERAGE_MASKED; break;
+        case SULFUR_MESH_COVERAGE_BLENDED: material->coverage = SULFUR_GRAPHICS_COVERAGE_BLENDED; break;
+        default: return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        material->alpha_cutoff = properties->alpha_cutoff;
+        material->double_sided = properties->double_sided;
+        lit_material->metallic = properties->metallic;
+        lit_material->roughness = properties->roughness;
+        lit_material->specular_reflectance = properties->specular_reflectance;
+        lit_material->emissive_intensity = properties->emissive_intensity;
+        lit_material->occlusion = properties->occlusion;
+        lit_material->normal_strength = properties->normal_strength;
+        lit_material->metallic_channel = (sulfur_graphics_opacity_channel)properties->metallic_map.channel;
+        lit_material->roughness_channel = (sulfur_graphics_opacity_channel)properties->roughness_map.channel;
+        lit_material->occlusion_channel = (sulfur_graphics_opacity_channel)properties->occlusion_map.channel;
+        const sulfur_mesh_map *maps[] = {
+            &properties->metallic_map, &properties->roughness_map, &properties->occlusion_map,
+            &properties->normal_map, &properties->emissive_map,
+        };
+        sulfur_graphics_material_map *destination[] = {
+            &lit_material->metallic_map, &lit_material->roughness_map, &lit_material->occlusion_map,
+            &lit_material->normal_map, &material->emissive_map,
+        };
+        sulfur_graphics_map_sampling *sampling[] = {
+            &lit_material->metallic_sampling, &lit_material->roughness_sampling, &lit_material->occlusion_sampling,
+            &lit_material->normal_sampling, &lit_material->emissive_sampling,
+        };
+        for (size_t i = 0; i < sizeof(maps) / sizeof(maps[0]); ++i) {
+            const sulfur_mesh_map *map = maps[i];
+            if (map->image == UINT32_MAX) {
+                continue;
+            }
+            if (asset->texcoords == NULL || map->image >= asset->image_count) {
+                return SULFUR_STATUS_INVALID_ARGUMENT;
+            }
+            *destination[i] = (sulfur_graphics_material_map){mesh->images[map->image], SULFUR_GRAPHICS_FILTER_LINEAR};
+            *sampling[i] = mesh_sampling(map);
+        }
+        return sulfur_graphics_lit_material_validate(lit_material);
     }
     if (transparent) {
         material->coverage = SULFUR_GRAPHICS_COVERAGE_BLENDED;
@@ -161,15 +213,7 @@ sulfur_status sulfur_graphics_mesh_create(sulfur_graphics_context *context,
     }
     sulfur_status status = sulfur_graphics_geometry_create_mesh(context, asset, &mesh->geometry);
     for (uint32_t i = 0; i < mesh->image_count && status == SULFUR_STATUS_SUCCESS; ++i) {
-        sulfur_image_info info;
-        const uint8_t *pixels;
-        status = sulfur_image_get_info(asset->images[i].image, &info);
-        if (status == SULFUR_STATUS_SUCCESS) {
-            status = sulfur_image_get_pixels(asset->images[i].image, &pixels);
-        }
-        if (status == SULFUR_STATUS_SUCCESS) {
-            status = sulfur_graphics_texture_create(context, info.width, info.height, pixels, &mesh->images[i]);
-        }
+        status = sulfur_graphics_texture_create_from_image(context, asset->images[i].image, &mesh->images[i]);
     }
     for (uint32_t i = 0; i < mesh->section_count && status == SULFUR_STATUS_SUCCESS; ++i) {
         const sulfur_mesh_section *source = &asset->sections[i];
@@ -200,7 +244,7 @@ sulfur_status sulfur_graphics_mesh_create(sulfur_graphics_context *context,
         section->index_count = source->index_count;
         section->center = sulfur_vec3f_add(sulfur_vec3f_scale(min, .5f), sulfur_vec3f_scale(max, .5f));
         status = section_material(mesh, asset, source, transparency, &section->material);
-        mesh->blended_count += section->material.coverage == SULFUR_GRAPHICS_COVERAGE_BLENDED;
+        mesh->blended_count += section->material.surface.coverage == SULFUR_GRAPHICS_COVERAGE_BLENDED;
     }
     if (status == SULFUR_STATUS_SUCCESS && mesh->blended_count != 0) {
         mesh->order = calloc(mesh->blended_count, sizeof(*mesh->order));
@@ -228,7 +272,7 @@ static int compare_depth(const void *left, const void *right)
 static sulfur_status draw_section(sulfur_graphics_target *target, const sulfur_graphics_mesh *mesh,
     const graphics_mesh_section *section, const sulfur_graphics_mesh_draw *draw)
 {
-    sulfur_graphics_material material = section->material;
+    sulfur_graphics_material material = section->material.surface;
     sulfur_graphics_depth_state depth = draw->depth;
     if (draw->unlit) {
         material.shading = SULFUR_GRAPHICS_SHADING_UNLIT;
@@ -236,9 +280,56 @@ static sulfur_status draw_section(sulfur_graphics_target *target, const sulfur_g
     if (material.coverage == SULFUR_GRAPHICS_COVERAGE_BLENDED) {
         depth.write = false;
     }
+    if (material.shading != SULFUR_GRAPHICS_SHADING_UNLIT &&
+        (material.shading == SULFUR_GRAPHICS_SHADING_PBR || draw->lighting != NULL)) {
+        const sulfur_graphics_lighting lighting = {
+            .lights = draw->lights, .light_count = draw->light_count,
+            .exposure_ev = draw->exposure_ev, .tone_map = draw->tone_map,
+        };
+        sulfur_graphics_lit_material lit_material = section->material;
+        lit_material.receive_shadows &= !draw->ignore_shadows;
+        return sulfur_graphics_draw_lit_range(target, mesh->geometry, &lit_material,
+            draw->lighting != NULL ? draw->lighting : &lighting,
+            draw->model, draw->view, draw->projection, depth, section->topology, section->first_index, section->index_count);
+    }
     return sulfur_graphics_draw_material_range(target, mesh->geometry, &material,
         draw->lights, draw->light_count, draw->model, draw->view, draw->projection, depth,
         section->topology, section->first_index, section->index_count);
+}
+
+sulfur_status sulfur_graphics_mesh_shadow_casters(const sulfur_graphics_mesh *mesh,
+    sulfur_mat4f model, sulfur_graphics_depth_state depth,
+    sulfur_graphics_shadow_caster *casters, size_t capacity, size_t *count)
+{
+    if (mesh == NULL || count == NULL || (casters == NULL && capacity != 0U) ||
+        depth.cull < SULFUR_GRAPHICS_CULL_NONE || depth.cull > SULFUR_GRAPHICS_CULL_BACK) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *count = 0U;
+    for (uint32_t i = 0U; i < mesh->section_count; ++i) {
+        const graphics_mesh_section *section = &mesh->sections[i];
+        if (section->topology == SULFUR_GRAPHICS_TRIANGLES &&
+            section->material.surface.coverage != SULFUR_GRAPHICS_COVERAGE_BLENDED) {
+            ++*count;
+        }
+    }
+    if (casters == NULL) {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    if (capacity < *count) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    size_t next = 0U;
+    for (uint32_t i = 0U; i < mesh->section_count; ++i) {
+        const graphics_mesh_section *section = &mesh->sections[i];
+        if (section->topology == SULFUR_GRAPHICS_TRIANGLES &&
+            section->material.surface.coverage != SULFUR_GRAPHICS_COVERAGE_BLENDED) {
+            casters[next++] = (sulfur_graphics_shadow_caster){.geometry = mesh->geometry, .model = model,
+                .cull = depth.cull, .clockwise_front = depth.clockwise_front, .material = &section->material.surface,
+                .first_index = section->first_index, .index_count = section->index_count};
+        }
+    }
+    return SULFUR_STATUS_SUCCESS;
 }
 
 sulfur_status sulfur_graphics_draw_mesh(sulfur_graphics_target *target,
@@ -252,7 +343,7 @@ sulfur_status sulfur_graphics_draw_mesh(sulfur_graphics_target *target,
         uint32_t blended = 0;
         for (uint32_t i = 0; i < mesh->section_count; ++i) {
             const graphics_mesh_section *section = &mesh->sections[i];
-            if (section->material.coverage == SULFUR_GRAPHICS_COVERAGE_BLENDED) {
+            if (section->material.surface.coverage == SULFUR_GRAPHICS_COVERAGE_BLENDED) {
                 sulfur_vec3f point;
                 sulfur_status status = sulfur_transform_point_f32(view_model, section->center, &point);
                 if (status != SULFUR_STATUS_SUCCESS) {
@@ -267,7 +358,7 @@ sulfur_status sulfur_graphics_draw_mesh(sulfur_graphics_target *target,
     sulfur_status status = SULFUR_STATUS_SUCCESS;
     for (uint32_t i = 0; i < mesh->section_count && status == SULFUR_STATUS_SUCCESS; ++i) {
         const graphics_mesh_section *section = &mesh->sections[i];
-        if (section->material.coverage != SULFUR_GRAPHICS_COVERAGE_BLENDED) {
+        if (section->material.surface.coverage != SULFUR_GRAPHICS_COVERAGE_BLENDED) {
             status = draw_section(target, mesh, section, draw);
         }
     }

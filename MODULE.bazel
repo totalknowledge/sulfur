@@ -10,6 +10,31 @@ http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "ht
 new_local_repository = use_repo_rule("@bazel_tools//tools/build_defs/repo:local.bzl", "new_local_repository")
 
 http_archive(
+    name = "ufbx",
+    urls = ["https://codeload.github.com/ufbx/ufbx/tar.gz/refs/tags/v0.23.1"],
+    type = "tar.gz",
+    sha256 = "21edd1021dfb430e37aa6214c9b3bbaa5634b1859cbbef7231e738af4f19c956",
+    strip_prefix = "ufbx-0.23.1",
+    build_file_content = """
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+
+licenses(["notice"])
+
+cc_library(
+    name = "ufbx",
+    srcs = ["ufbx.c"],
+    hdrs = ["ufbx.h"],
+    data = ["LICENSE"],
+    copts = ["-std=c17", "-Wno-error"],
+    includes = ["."],
+    local_defines = ["UFBX_NO_FORMAT_OBJ", "UFBX_NO_GEOMETRY_CACHE", "UFBX_NO_UNALIGNED_LOADS"],
+    linkopts = ["-lm"],
+    visibility = ["//visibility:public"],
+)
+""",
+)
+
+http_archive(
     name = "expat",
     urls = ["https://github.com/libexpat/libexpat/releases/download/R_2_10_0/expat-2.10.0.tar.xz"],
     sha256 = "c624ba2998fc65df1163a49641ff3f9ab73138b11641d92c86bee0fb01b1bc7f",

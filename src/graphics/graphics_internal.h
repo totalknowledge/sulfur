@@ -54,6 +54,7 @@ struct sulfur_graphics_context {
     uint32_t target_count;
     uint32_t geometry_count;
     uint32_t texture_count;
+    uint64_t resource_revision;
     VkDescriptorSetLayout texture_descriptor_layout;
     VkDescriptorSetLayout material_descriptor_layout;
     VkSampler material_repeat_samplers[2];
@@ -74,6 +75,9 @@ struct sulfur_graphics_geometry {
     uint32_t frame_references;
     bool has_texcoords;
     bool has_normals;
+    uint64_t revision;
+    float bounds_min[3];
+    float bounds_max[3];
 };
 
 struct sulfur_graphics_sprite_mesh {
@@ -95,6 +99,9 @@ struct sulfur_graphics_sprite_geometry {
 };
 
 struct sulfur_graphics_texture {
+    bool hdr;
+    bool shadow;
+    uint64_t revision;
     sulfur_graphics_context *context;
     sulfur_graphics_target *owner_target;
     VkImage image;
@@ -155,6 +162,7 @@ enum sulfur_graphics_geometry_pipeline {
     SULFUR_GRAPHICS_PIPELINE_MATERIAL_TRADITIONAL,
     SULFUR_GRAPHICS_PIPELINE_SPATIAL_LIGHTING,
     SULFUR_GRAPHICS_PIPELINE_SHADOW,
+    SULFUR_GRAPHICS_PIPELINE_SHADOW_OPAQUE,
     SULFUR_GRAPHICS_GEOMETRY_PIPELINE_COUNT,
 };
 
@@ -187,10 +195,8 @@ struct sulfur_graphics_draw {
     bool composite_replace;
     bool visualize_normals;
     bool use_material;
-    bool repeat_diffuse;
-    bool repeat_opacity;
-    bool opacity_as_data;
-    bool use_lighting;
+    uint32_t material_repeat_maps;
+    uint32_t material_data_maps;
     bool shadow_depth;
     sulfur_graphics_shading_model material_shading;
     sulfur_graphics_material_map material_maps[SULFUR_GRAPHICS_MATERIAL_MAP_COUNT];
@@ -236,12 +242,30 @@ struct sulfur_graphics_text_cache {
 struct sulfur_graphics_retired_swapchain {
     VkSwapchainKHR swapchain;
     VkSemaphore *rendered;
+    VkFence *present_fences;
+    bool *presented;
     uint32_t image_count;
     struct sulfur_graphics_retired_swapchain *next;
 };
 
+struct sulfur_graphics_shadow_region {
+    sulfur_graphics_shadow_view view;
+    uint64_t signature;
+    size_t first_draw;
+    size_t end_draw;
+    bool dirty;
+};
+
 struct sulfur_graphics_target {
     sulfur_graphics_context *context;
+    bool shadow_atlas;
+    uint64_t shadow_max_bytes;
+    struct sulfur_graphics_shadow_region *shadow_regions;
+    size_t shadow_region_count;
+    size_t shadow_region_capacity;
+    struct sulfur_graphics_shadow_region *shadow_updates;
+    size_t shadow_update_count;
+    size_t shadow_update_capacity;
     VkSurfaceKHR surface;
     VkSwapchainKHR swapchain;
     VkFormat format;
@@ -273,9 +297,17 @@ struct sulfur_graphics_target {
     VkCommandBuffer command_buffer;
     VkSemaphore acquired;
     VkSemaphore *rendered;
+    VkFence *present_fences;
     bool *presented;
     VkFence fence;
     VkFence acquire_fence;
+    bool acquire_pending;
+    bool fence_submitted;
+    bool recreate_swapchain;
+    bool closing;
+    bool trace_wsi;
+    uint64_t swapchain_generation;
+    uint64_t submission_id;
     sulfur_buffer *primitives_buffer;
     sulfur_buffer *edges_buffer;
     sulfur_buffer *aux_buffer;
@@ -353,6 +385,8 @@ sulfur_status sulfur_graphics_watch_draw_textures(sulfur_graphics_target *target
     void *owner, void (*invalidate)(void *owner));
 void sulfur_graphics_unwatch_textures(struct sulfur_graphics_texture_watcher **watchers);
 void sulfur_graphics_release_draws_from(sulfur_graphics_target *target, size_t first);
+void sulfur_graphics_target_cancel_frame(sulfur_graphics_target *target);
+sulfur_status sulfur_graphics_target_destroy_checked(sulfur_graphics_target **owner);
 void sulfur_graphics_geometry_release_idle(sulfur_graphics_geometry *geometry);
 void sulfur_graphics_texture_release_idle(sulfur_graphics_texture *texture);
 sulfur_status sulfur_graphics_geometry_create_mesh(sulfur_graphics_context *context,
@@ -361,6 +395,11 @@ sulfur_status sulfur_graphics_draw_material_range(sulfur_graphics_target *target
     sulfur_graphics_geometry *geometry, const sulfur_graphics_material *material,
     const sulfur_graphics_light *lights, size_t light_count, sulfur_mat4f model,
     sulfur_mat4f view, sulfur_mat4f projection, sulfur_graphics_depth_state depth,
+    sulfur_graphics_topology topology, uint32_t first_index, uint32_t index_count);
+sulfur_status sulfur_graphics_draw_lit_range(sulfur_graphics_target *target,
+    sulfur_graphics_geometry *geometry, const sulfur_graphics_lit_material *material,
+    const sulfur_graphics_lighting *lighting, sulfur_mat4f model, sulfur_mat4f view,
+    sulfur_mat4f projection, sulfur_graphics_depth_state depth,
     sulfur_graphics_topology topology, uint32_t first_index, uint32_t index_count);
 sulfur_status sulfur_graphics_geometry_create_budgeted(sulfur_graphics_context *context,
     const sulfur_graphics_geometry_desc *desc, struct sulfur_memory_budget *budget,

@@ -1,3 +1,4 @@
+#define _POSIX_C_SOURCE 200809L
 #include <sulfur/format/mesh.h>
 #include "graphics_internal.h"
 #include "graphics/draw_vert_spirv.h"
@@ -20,8 +21,11 @@
 
 #include <math.h>
 #include <limits.h>
+#include <inttypes.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 struct graphics_normal_push {
     sulfur_mat4f transform;
@@ -78,7 +82,10 @@ sulfur_status sulfur_graphics_context_destroy(sulfur_graphics_context *context)
     if (context->device != NULL) {
         if (context->material_neutral != NULL) {
             sulfur_status status = sulfur_graphics_texture_destroy(context->material_neutral);
-            if (status != SULFUR_STATUS_SUCCESS) {
+            if (status == SULFUR_STATUS_DEVICE_LOST) {
+                fprintf(stderr, "Sulfur Graphics cleanup after device loss\n");
+                sulfur_graphics_texture_release_idle(context->material_neutral);
+            } else if (status != SULFUR_STATUS_SUCCESS) {
                 return status;
             }
             context->material_neutral = NULL;
@@ -213,6 +220,12 @@ static sulfur_status graphics_geometry_create(sulfur_graphics_context *context,
             }
             vertex[component] = value;
         }
+        for (uint32_t component = 0U; component < 3U; ++component) {
+            created->bounds_min[component] = i == 0U ? vertex[component] :
+                fminf(created->bounds_min[component], vertex[component]);
+            created->bounds_max[component] = i == 0U ? vertex[component] :
+                fmaxf(created->bounds_max[component], vertex[component]);
+        }
         sulfur_vec4f color = mesh != NULL && mesh->colors != NULL ?
             mesh->colors[i] : (sulfur_vec4f){1, 1, 1, 1};
         const float channels[] = {color.x, color.y, color.z, color.w};
@@ -298,6 +311,7 @@ static sulfur_status graphics_geometry_create(sulfur_graphics_context *context,
         free(created);
         return status;
     }
+    created->revision = ++context->resource_revision;
     ++context->geometry_count;
     *geometry = created;
     return SULFUR_STATUS_SUCCESS;
@@ -1362,6 +1376,23 @@ sulfur_status sulfur_graphics_sprite_geometry_update(
     return SULFUR_STATUS_SUCCESS;
 }
 
+sulfur_status sulfur_graphics_sprite_geometry_create_from_image(sulfur_graphics_context *context,
+    const sulfur_image *image, const sulfur_graphics_sprite_settings *settings,
+    uint32_t *required_vertices, sulfur_graphics_sprite_geometry **sprite)
+{
+    sulfur_image_info info;
+    const uint8_t *pixels;
+    sulfur_status status = sulfur_image_get_info(image, &info);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_image_get_pixels(image, &pixels);
+    }
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    return sulfur_graphics_sprite_geometry_create(context, info.width, info.height, pixels,
+        settings, required_vertices, sprite);
+}
+
 sulfur_status sulfur_graphics_sprite_geometry_get_mesh(
     const sulfur_graphics_sprite_geometry *sprite,
     sulfur_graphics_sprite_mesh_view *view)
@@ -1407,12 +1438,17 @@ sulfur_status sulfur_graphics_sprite_geometry_destroy(
     return SULFUR_STATUS_SUCCESS;
 }
 
-static void graphics_texture_cleanup(sulfur_graphics_texture *texture)
+static void graphics_texture_invalidate(sulfur_graphics_texture *texture)
 {
     while (texture->watchers != NULL) {
         struct sulfur_graphics_texture_watcher *watcher = texture->watchers;
         watcher->invalidate(watcher->owner);
     }
+}
+
+static void graphics_texture_cleanup(sulfur_graphics_texture *texture)
+{
+    graphics_texture_invalidate(texture);
     VkDevice device = texture->context->device->logical;
     if (texture->upload_fence != VK_NULL_HANDLE) {
         vkDestroyFence(device, texture->upload_fence, NULL);
@@ -1429,7 +1465,7 @@ static void graphics_texture_cleanup(sulfur_graphics_texture *texture)
         }
     }
     vkDestroyImageView(device, texture->data_view, NULL);
-    if (texture->view != VK_NULL_HANDLE) {
+    if (!texture->shadow && texture->view != VK_NULL_HANDLE) {
         vkDestroyImageView(device, texture->view, NULL);
     }
     if (texture->image != VK_NULL_HANDLE) {
@@ -1457,7 +1493,7 @@ sulfur_status sulfur_graphics_texture_update(sulfur_graphics_texture *texture,
                                              sulfur_graphics_image_region region,
                                              const uint8_t *rgba)
 {
-    if (texture == NULL || texture->owner_target != NULL || rgba == NULL ||
+    if (texture == NULL || texture->owner_target != NULL || texture->hdr || rgba == NULL ||
         region.width == 0U || region.height == 0U ||
         region.x >= texture->width || region.y >= texture->height ||
         region.width > texture->width - region.x ||
@@ -1584,10 +1620,8 @@ sulfur_status sulfur_graphics_texture_update(sulfur_graphics_texture *texture,
         status = sulfur_vk_status(result);
         if (status == SULFUR_STATUS_SUCCESS) {
             texture->initialized = true;
-            while (texture->watchers != NULL) {
-                struct sulfur_graphics_texture_watcher *watcher = texture->watchers;
-                watcher->invalidate(watcher->owner);
-            }
+            texture->revision = ++texture->context->resource_revision;
+            graphics_texture_invalidate(texture);
         }
     }
     sulfur_buffer_destroy(staging);
@@ -1802,6 +1836,40 @@ sulfur_status sulfur_graphics_texture_create(sulfur_graphics_context *context,
                                                     texture);
 }
 
+sulfur_status sulfur_graphics_texture_create_from_image(sulfur_graphics_context *context,
+    const sulfur_image *image, sulfur_graphics_texture **texture)
+{
+    sulfur_image_info info;
+    const uint8_t *pixels;
+    sulfur_status status = sulfur_image_get_info(image, &info);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_image_get_pixels(image, &pixels);
+    }
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    return sulfur_graphics_texture_create(context, info.width, info.height, pixels, texture);
+}
+
+sulfur_status sulfur_graphics_texture_update_from_image(sulfur_graphics_texture *texture,
+    sulfur_graphics_image_region region, const sulfur_image *image)
+{
+    sulfur_image_info info;
+    const uint8_t *pixels;
+    if (texture == NULL || texture->premultiplied) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    sulfur_status status = sulfur_image_get_info(image, &info);
+    if (status != SULFUR_STATUS_SUCCESS || region.width != info.width || region.height != info.height) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    status = sulfur_image_get_pixels(image, &pixels);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    return sulfur_graphics_texture_update(texture, region, pixels);
+}
+
 sulfur_status sulfur_graphics_texture_destroy(sulfur_graphics_texture *texture)
 {
     if (texture == NULL || texture->owner_target != NULL) {
@@ -1865,24 +1933,23 @@ static sulfur_status graphics_make_depth(sulfur_graphics_target *target,
     sulfur_device *sulfur = target->context->device;
     VkDevice device = sulfur->logical;
     const VkFormat formats[] = {VK_FORMAT_D32_SFLOAT, VK_FORMAT_D16_UNORM};
+    const VkImageUsageFlags usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT |
+        (target->shadow_atlas ? VK_IMAGE_USAGE_SAMPLED_BIT : 0U);
+    const VkFormatFeatureFlags features = VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT |
+        (target->shadow_atlas ? VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT : 0U);
     for (size_t i = 0U; i < 2U; ++i) {
         VkFormatProperties properties;
         vkGetPhysicalDeviceFormatProperties(sulfur->physical, formats[i], &properties);
-        if ((properties.optimalTilingFeatures &
-             VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT) != 0U) {
+        VkImageFormatProperties image_properties;
+        if ((properties.optimalTilingFeatures & features) == features &&
+            vkGetPhysicalDeviceImageFormatProperties(sulfur->physical, formats[i], VK_IMAGE_TYPE_2D,
+                VK_IMAGE_TILING_OPTIMAL, usage, 0U, &image_properties) == VK_SUCCESS &&
+            width <= image_properties.maxExtent.width && height <= image_properties.maxExtent.height) {
             target->depth_format = formats[i];
             break;
         }
     }
     if (target->depth_format == VK_FORMAT_UNDEFINED) {
-        return SULFUR_STATUS_UNSUPPORTED;
-    }
-    VkImageFormatProperties image_properties;
-    VkResult support = vkGetPhysicalDeviceImageFormatProperties(sulfur->physical,
-        target->depth_format, VK_IMAGE_TYPE_2D, VK_IMAGE_TILING_OPTIMAL,
-        VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, 0U, &image_properties);
-    if (support != VK_SUCCESS || width > image_properties.maxExtent.width ||
-        height > image_properties.maxExtent.height) {
         return SULFUR_STATUS_UNSUPPORTED;
     }
     const VkImageCreateInfo image_info = {
@@ -1894,7 +1961,7 @@ static sulfur_status graphics_make_depth(sulfur_graphics_target *target,
         .arrayLayers = 1U,
         .samples = VK_SAMPLE_COUNT_1_BIT,
         .tiling = VK_IMAGE_TILING_OPTIMAL,
-        .usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
+        .usage = usage,
         .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
         .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
     };
@@ -1904,6 +1971,9 @@ static sulfur_status graphics_make_depth(sulfur_graphics_target *target,
     }
     VkMemoryRequirements requirements;
     vkGetImageMemoryRequirements(device, target->depth_image, &requirements);
+    if (target->shadow_max_bytes != 0U && requirements.size > target->shadow_max_bytes) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
     uint32_t memory_type = UINT32_MAX;
     for (uint32_t pass = 0U; pass < 2U && memory_type == UINT32_MAX; ++pass) {
         for (uint32_t i = 0U; i < sulfur->memory_properties.memoryTypeCount; ++i) {
@@ -1948,6 +2018,53 @@ static sulfur_status graphics_make_depth(sulfur_graphics_target *target,
     return sulfur_vk_status(result);
 }
 
+static void graphics_trace_wsi(const sulfur_graphics_target *target,
+    const char *operation, uint32_t image, VkResult result)
+{
+    if (!target->trace_wsi) {
+        return;
+    }
+    struct timespec timestamp = {0};
+    (void)clock_gettime(CLOCK_MONOTONIC, &timestamp);
+    fprintf(stderr, "Sulfur WSI %jd.%09ld target=%p %s generation=%" PRIu64
+        " submission=%" PRIu64 " image=%" PRIu32 " result=%d acquire_pending=%d present_fences=%d\n",
+        (intmax_t)timestamp.tv_sec, timestamp.tv_nsec, (const void *)target, operation,
+        target->swapchain_generation, target->submission_id, image, (int)result,
+        target->acquire_pending, target->present_fences != NULL);
+    fflush(stderr);
+}
+
+static void graphics_destroy_present_sync(VkDevice device, uint32_t count,
+    VkSemaphore *rendered, VkFence *present_fences, bool *presented)
+{
+    for (uint32_t i = 0U; i < count; ++i) {
+        if (rendered != NULL) {
+            vkDestroySemaphore(device, rendered[i], NULL);
+        }
+        if (present_fences != NULL) {
+            vkDestroyFence(device, present_fences[i], NULL);
+        }
+    }
+    free(rendered);
+    free(present_fences);
+    free(presented);
+}
+
+static VkResult graphics_finish_presentations(VkDevice device, uint32_t count,
+    const VkFence *fences, const bool *presented, bool wait)
+{
+    for (uint32_t i = 0U; fences != NULL && presented != NULL && i < count; ++i) {
+        if (presented[i]) {
+            VkResult result = wait ? vkWaitForFences(device, 1U, &fences[i], VK_TRUE, UINT64_MAX) :
+                vkGetFenceStatus(device, fences[i]);
+            if (result != VK_SUCCESS) {
+                return result;
+            }
+        }
+    }
+    return VK_SUCCESS;
+}
+
 static void graphics_destroy_swapchain(sulfur_graphics_target *target)
 {
     VkDevice device = target->context->device->logical;
@@ -1980,22 +2097,16 @@ static void graphics_destroy_swapchain(sulfur_graphics_target *target)
         target->depth_allocated_size = 0U;
     }
     target->depth_format = VK_FORMAT_UNDEFINED;
-    if (target->rendered != NULL) {
-        for (uint32_t i = 0U; i < target->image_count; ++i) {
-            if (target->rendered[i] != VK_NULL_HANDLE) {
-                vkDestroySemaphore(device, target->rendered[i], NULL);
-            }
-        }
-    }
+    graphics_destroy_present_sync(device, target->image_count, target->rendered,
+                                  target->present_fences, target->presented);
     free(target->framebuffers);
     free(target->views);
     free(target->images);
-    free(target->rendered);
-    free(target->presented);
     target->framebuffers = NULL;
     target->views = NULL;
     target->images = NULL;
     target->rendered = NULL;
+    target->present_fences = NULL;
     target->presented = NULL;
     target->image_count = 0U;
     if (target->pipeline != VK_NULL_HANDLE) {
@@ -2046,23 +2157,28 @@ static void graphics_destroy_swapchain(sulfur_graphics_target *target)
     }
 }
 
-static void graphics_reclaim_retired(sulfur_graphics_target *target)
+static VkResult graphics_reclaim_retired(sulfur_graphics_target *target, bool wait, bool device_lost)
 {
     VkDevice device = target->context->device->logical;
-    while (target->retired != NULL) {
-        struct sulfur_graphics_retired_swapchain *retired = target->retired;
-        target->retired = retired->next;
-        if (retired->rendered != NULL) {
-            for (uint32_t i = 0U; i < retired->image_count; ++i) {
-                if (retired->rendered[i] != VK_NULL_HANDLE) {
-                    vkDestroySemaphore(device, retired->rendered[i], NULL);
-                }
-            }
+    struct sulfur_graphics_retired_swapchain **link = &target->retired;
+    while (*link != NULL) {
+        struct sulfur_graphics_retired_swapchain *retired = *link;
+        VkResult result = device_lost ? VK_SUCCESS : graphics_finish_presentations(device,
+            retired->image_count, retired->present_fences, retired->presented, wait);
+        if (result == VK_NOT_READY) {
+            link = &retired->next;
+            continue;
         }
-        free(retired->rendered);
+        if (result != VK_SUCCESS) {
+            return result;
+        }
+        *link = retired->next;
+        graphics_destroy_present_sync(device, retired->image_count, retired->rendered,
+                                      retired->present_fences, retired->presented);
         vkDestroySwapchainKHR(device, retired->swapchain, NULL);
         free(retired);
     }
+    return VK_SUCCESS;
 }
 
 static sulfur_status graphics_retire_swapchain(sulfur_graphics_target *target)
@@ -2073,11 +2189,15 @@ static sulfur_status graphics_retire_swapchain(sulfur_graphics_target *target)
     }
     retired->swapchain = target->swapchain;
     retired->rendered = target->rendered;
+    retired->present_fences = target->present_fences;
+    retired->presented = target->presented;
     retired->image_count = target->image_count;
     retired->next = target->retired;
     target->retired = retired;
     target->swapchain = VK_NULL_HANDLE;
     target->rendered = NULL;
+    target->present_fences = NULL;
+    target->presented = NULL;
     graphics_destroy_swapchain(target);
     return SULFUR_STATUS_SUCCESS;
 }
@@ -2400,8 +2520,9 @@ static sulfur_status graphics_make_geometry_pipelines(sulfur_graphics_target *ta
     bool normals = kind == SULFUR_GRAPHICS_PIPELINE_NORMAL;
     bool traditional = kind == SULFUR_GRAPHICS_PIPELINE_MATERIAL_TRADITIONAL ||
                        kind == SULFUR_GRAPHICS_PIPELINE_SPATIAL_LIGHTING;
-    bool material = traditional || kind == SULFUR_GRAPHICS_PIPELINE_MATERIAL_UNLIT;
-    bool shadow = kind == SULFUR_GRAPHICS_PIPELINE_SHADOW;
+    bool opaque_shadow = kind == SULFUR_GRAPHICS_PIPELINE_SHADOW_OPAQUE;
+    bool shadow = opaque_shadow || kind == SULFUR_GRAPHICS_PIPELINE_SHADOW;
+    bool material = traditional || kind == SULFUR_GRAPHICS_PIPELINE_SHADOW || kind == SULFUR_GRAPHICS_PIPELINE_MATERIAL_UNLIT;
     VkPipelineLayout *pipeline_layout = &target->geometry_pipeline_layouts[kind];
     VkPipeline *pipeline = &target->geometry_pipelines[kind][topology][state][has_normals];
     if (*pipeline != VK_NULL_HANDLE) {
@@ -2462,6 +2583,9 @@ static sulfur_status graphics_make_geometry_pipelines(sulfur_graphics_target *ta
             sulfur_graphics_material_shadow_vert_spirv, sizeof(sulfur_graphics_material_shadow_vert_spirv),
             sulfur_graphics_material_shadow_frag_spirv, sizeof(sulfur_graphics_material_shadow_frag_spirv),
         },
+        [SULFUR_GRAPHICS_PIPELINE_SHADOW_OPAQUE] = {
+            sulfur_graphics_material_shadow_vert_spirv, sizeof(sulfur_graphics_material_shadow_vert_spirv), NULL, 0U,
+        },
     };
     const VkShaderModuleCreateInfo vertex_info = {
         .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
@@ -2476,7 +2600,7 @@ static sulfur_status graphics_make_geometry_pipelines(sulfur_graphics_target *ta
     VkShaderModule vertex = VK_NULL_HANDLE;
     VkShaderModule fragment = VK_NULL_HANDLE;
     result = vkCreateShaderModule(device, &vertex_info, NULL, &vertex);
-    if (result == VK_SUCCESS) {
+    if (result == VK_SUCCESS && !opaque_shadow) {
         result = vkCreateShaderModule(device, &fragment_info, NULL, &fragment);
     }
     if (result != VK_SUCCESS) {
@@ -2517,7 +2641,7 @@ static sulfur_status graphics_make_geometry_pipelines(sulfur_graphics_target *ta
         .sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
         .vertexBindingDescriptionCount = 1U,
         .pVertexBindingDescriptions = &binding,
-        .vertexAttributeDescriptionCount = shadow ? 1U : traditional ? 4U : (textured || material ? 3U : 2U),
+        .vertexAttributeDescriptionCount = traditional ? 4U : (textured || material || shadow ? 3U : 2U),
         .pVertexAttributeDescriptions = normals ? normal_attributes : attributes,
     };
     const VkPipelineViewportStateCreateInfo viewport = {
@@ -2557,7 +2681,7 @@ static sulfur_status graphics_make_geometry_pipelines(sulfur_graphics_target *ta
     };
     const VkPipelineColorBlendStateCreateInfo blend = {
         .sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
-        .attachmentCount = 1U, .pAttachments = &attachment,
+        .attachmentCount = shadow ? 0U : 1U, .pAttachments = shadow ? NULL : &attachment,
     };
     const VkDynamicState states[2] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
     const VkPipelineDynamicStateCreateInfo dynamic = {
@@ -2577,7 +2701,7 @@ static sulfur_status graphics_make_geometry_pipelines(sulfur_graphics_target *ta
     };
     const VkGraphicsPipelineCreateInfo pipeline_info = {
         .sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
-        .stageCount = 2U, .pStages = stages,
+        .stageCount = opaque_shadow ? 1U : 2U, .pStages = stages,
         .pVertexInputState = &vertex_input,
         .pInputAssemblyState = &assembly,
         .pViewportState = &viewport,
@@ -2684,7 +2808,8 @@ static sulfur_status graphics_make_swapchain(sulfur_graphics_target *target)
     if (capabilities.maxImageCount != 0U && image_count > capabilities.maxImageCount) {
         image_count = capabilities.maxImageCount;
     }
-    if (target->swapchain != VK_NULL_HANDLE) {
+    const VkSwapchainKHR old_swapchain = target->swapchain;
+    if (old_swapchain != VK_NULL_HANDLE) {
         sulfur_status retirement_status = graphics_retire_swapchain(target);
         if (retirement_status != SULFUR_STATUS_SUCCESS) {
             return retirement_status;
@@ -2718,10 +2843,13 @@ static sulfur_status graphics_make_swapchain(sulfur_graphics_target *target)
         .compositeAlpha = composite_alpha,
         .presentMode = VK_PRESENT_MODE_FIFO_KHR,
         .clipped = VK_TRUE,
-        .oldSwapchain = target->retired != NULL ? target->retired->swapchain
-                                                 : VK_NULL_HANDLE,
+        .oldSwapchain = old_swapchain,
     };
     result = vkCreateSwapchainKHR(device, &swapchain_info, NULL, &target->swapchain);
+    if (result == VK_SUCCESS) {
+        ++target->swapchain_generation;
+    }
+    graphics_trace_wsi(target, "create", UINT32_MAX, result);
     if (result != VK_SUCCESS) {
         return sulfur_vk_status(result);
     }
@@ -2736,9 +2864,13 @@ static sulfur_status graphics_make_swapchain(sulfur_graphics_target *target)
     target->framebuffers = calloc(target->image_count, sizeof(*target->framebuffers));
     target->rendered = calloc(target->image_count, sizeof(*target->rendered));
     target->presented = calloc(target->image_count, sizeof(*target->presented));
+    if (target->context->device->present_fences) {
+        target->present_fences = calloc(target->image_count, sizeof(*target->present_fences));
+    }
     if (target->images == NULL || target->views == NULL ||
         target->framebuffers == NULL || target->rendered == NULL ||
-        target->presented == NULL) {
+        target->presented == NULL ||
+        (target->context->device->present_fences && target->present_fences == NULL)) {
         return SULFUR_STATUS_ALLOCATION_FAILED;
     }
     result = vkGetSwapchainImagesKHR(device, target->swapchain, &target->image_count,
@@ -2792,10 +2924,15 @@ static sulfur_status graphics_make_swapchain(sulfur_graphics_target *target)
             .sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO,
         };
         result = vkCreateSemaphore(device, &semaphore_info, NULL, &target->rendered[i]);
+        if (result == VK_SUCCESS && target->present_fences != NULL) {
+            const VkFenceCreateInfo fence_info = {.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+            result = vkCreateFence(device, &fence_info, NULL, &target->present_fences[i]);
+        }
         if (result != VK_SUCCESS) {
             return sulfur_vk_status(result);
         }
     }
+    target->recreate_swapchain = false;
     return SULFUR_STATUS_SUCCESS;
 }
 
@@ -2835,6 +2972,7 @@ sulfur_status sulfur_graphics_target_create(sulfur_graphics_context *context,
     }
     created->context = context;
     created->surface = borrowed_surface;
+    created->trace_wsi = getenv("SULFUR_WSI_TRACE") != NULL;
     VkDevice device = context->device->logical;
     const VkDescriptorSetLayoutBinding bindings[3] = {
         {.binding = 0U, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
@@ -2927,7 +3065,7 @@ static sulfur_status graphics_make_offscreen_resources(sulfur_graphics_target *t
     sulfur_device *sulfur = target->context->device;
     VkDevice device = sulfur->logical;
     VkFormatProperties properties;
-    vkGetPhysicalDeviceFormatProperties(sulfur->physical, VK_FORMAT_R8G8B8A8_SRGB,
+    vkGetPhysicalDeviceFormatProperties(sulfur->physical, target->format,
                                         &properties);
     const VkFormatFeatureFlags required_features =
         VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT |
@@ -2939,7 +3077,7 @@ static sulfur_status graphics_make_offscreen_resources(sulfur_graphics_target *t
     }
     VkImageFormatProperties image_properties;
     VkResult format_result = vkGetPhysicalDeviceImageFormatProperties(sulfur->physical,
-        VK_FORMAT_R8G8B8A8_SRGB, VK_IMAGE_TYPE_2D, VK_IMAGE_TILING_OPTIMAL,
+        target->format, VK_IMAGE_TYPE_2D, VK_IMAGE_TILING_OPTIMAL,
         VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
         VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
         0U, &image_properties);
@@ -2957,11 +3095,12 @@ static sulfur_status graphics_make_offscreen_resources(sulfur_graphics_target *t
     tex->width = width;
     tex->height = height;
     tex->premultiplied = true;
+    tex->hdr = target->format == VK_FORMAT_R32G32B32A32_SFLOAT;
 
     const VkImageCreateInfo image_info = {
         .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
         .imageType = VK_IMAGE_TYPE_2D,
-        .format = VK_FORMAT_R8G8B8A8_SRGB,
+        .format = target->format,
         .extent = {width, height, 1U},
         .mipLevels = 1U,
         .arrayLayers = 1U,
@@ -3012,7 +3151,7 @@ static sulfur_status graphics_make_offscreen_resources(sulfur_graphics_target *t
             .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
             .image = tex->image,
             .viewType = VK_IMAGE_VIEW_TYPE_2D,
-            .format = VK_FORMAT_R8G8B8A8_SRGB,
+            .format = target->format,
             .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0U, 1U, 0U, 1U},
         };
         result = vkCreateImageView(device, &view_info, NULL, &tex->view);
@@ -3101,7 +3240,6 @@ static sulfur_status graphics_make_offscreen_resources(sulfur_graphics_target *t
     }
 
     target->offscreen_texture = tex;
-    target->format = VK_FORMAT_R8G8B8A8_SRGB;
     target->extent = (VkExtent2D){width, height};
     target->image_count = 1U;
     target->framebuffers = calloc(1U, sizeof(*target->framebuffers));
@@ -3269,9 +3407,110 @@ static sulfur_status graphics_make_offscreen_resources(sulfur_graphics_target *t
     return SULFUR_STATUS_SUCCESS;
 }
 
-sulfur_status sulfur_graphics_offscreen_target_create_budgeted(
+static sulfur_status graphics_make_shadow_resources(sulfur_graphics_target *target,
+    uint32_t width, uint32_t height)
+{
+    const sulfur_device *sulfur = target->context->device;
+    VkPhysicalDeviceProperties properties;
+    vkGetPhysicalDeviceProperties(sulfur->physical, &properties);
+    if (width > properties.limits.maxFramebufferWidth || height > properties.limits.maxFramebufferHeight) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    sulfur_status status = graphics_make_depth(target, width, height);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    target->framebuffers = calloc(1U, sizeof(*target->framebuffers));
+    sulfur_graphics_texture *texture = calloc(1U, sizeof(*texture));
+    if (target->framebuffers == NULL || texture == NULL) {
+        free(texture);
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    *texture = (sulfur_graphics_texture){
+        .shadow = true, .context = target->context, .owner_target = target,
+        .width = width, .height = height, .view = target->depth_view,
+    };
+    target->offscreen_texture = texture;
+    target->image_count = 1U;
+    target->extent = (VkExtent2D){width, height};
+    const VkAttachmentDescription attachment = {
+        .format = target->depth_format, .samples = VK_SAMPLE_COUNT_1_BIT,
+        .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD, .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
+        .stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE, .stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
+        .initialLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL,
+        .finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL,
+    };
+    const VkAttachmentReference reference = {0U, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL};
+    const VkSubpassDescription subpass = {
+        .pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS, .pDepthStencilAttachment = &reference,
+    };
+    const VkPipelineStageFlags tests = VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+        VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+    const VkSubpassDependency dependencies[] = {
+        {.srcSubpass = VK_SUBPASS_EXTERNAL, .dstSubpass = 0U,
+         .srcStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | tests, .dstStageMask = tests,
+         .srcAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+         .dstAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT},
+        {.srcSubpass = 0U, .dstSubpass = VK_SUBPASS_EXTERNAL, .srcStageMask = tests,
+         .dstStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+         .srcAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, .dstAccessMask = VK_ACCESS_SHADER_READ_BIT},
+    };
+    const VkRenderPassCreateInfo render = {
+        .sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO, .attachmentCount = 1U, .pAttachments = &attachment,
+        .subpassCount = 1U, .pSubpasses = &subpass, .dependencyCount = 2U, .pDependencies = dependencies,
+    };
+    const VkDevice device = sulfur->logical;
+    VkResult result = vkCreateRenderPass(device, &render, NULL, &target->render_pass);
+    if (result == VK_SUCCESS) {
+        const VkFramebufferCreateInfo framebuffer = {
+            .sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO, .renderPass = target->render_pass,
+            .attachmentCount = 1U, .pAttachments = &target->depth_view, .width = width, .height = height, .layers = 1U,
+        };
+        result = vkCreateFramebuffer(device, &framebuffer, NULL, target->framebuffers);
+    }
+    if (result == VK_SUCCESS) {
+        const VkSamplerCreateInfo sampler = {
+            .sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO, .magFilter = VK_FILTER_NEAREST,
+            .minFilter = VK_FILTER_NEAREST, .mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST,
+            .addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+            .addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+            .addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+        };
+        result = vkCreateSampler(device, &sampler, NULL, &texture->samplers[SULFUR_GRAPHICS_FILTER_NEAREST]);
+    }
+    if (result == VK_SUCCESS) {
+        const VkDescriptorPoolSize size = {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1U};
+        const VkDescriptorPoolCreateInfo pool = {
+            .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, .maxSets = 1U,
+            .poolSizeCount = 1U, .pPoolSizes = &size,
+        };
+        result = vkCreateDescriptorPool(device, &pool, NULL, &texture->descriptor_pool);
+    }
+    if (result == VK_SUCCESS) {
+        const VkDescriptorSetAllocateInfo allocate = {
+            .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, .descriptorPool = texture->descriptor_pool,
+            .descriptorSetCount = 1U, .pSetLayouts = &target->context->texture_descriptor_layout,
+        };
+        result = vkAllocateDescriptorSets(device, &allocate, texture->descriptor_sets);
+    }
+    if (result == VK_SUCCESS) {
+        const VkDescriptorImageInfo image = {
+            .sampler = texture->samplers[0], .imageView = texture->view,
+            .imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL,
+        };
+        const VkWriteDescriptorSet write = {
+            .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = texture->descriptor_sets[0],
+            .descriptorCount = 1U, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &image,
+        };
+        vkUpdateDescriptorSets(device, 1U, &write, 0U, NULL);
+    }
+    return sulfur_vk_status(result);
+}
+
+static sulfur_status graphics_offscreen_target_create(
     sulfur_graphics_context *context, uint32_t width, uint32_t height,
-    struct sulfur_memory_budget *budget, sulfur_graphics_target **target)
+    VkFormat format, struct sulfur_memory_budget *budget, uint64_t shadow_max_bytes,
+    sulfur_graphics_target **target)
 {
     if (context == NULL || target == NULL || width == 0U || height == 0U ||
         width > INT32_MAX || height > INT32_MAX || context->target_count == UINT32_MAX) {
@@ -3307,6 +3546,9 @@ sulfur_status sulfur_graphics_offscreen_target_create_budgeted(
     }
     created->context = context;
     created->offscreen = true;
+    created->format = format;
+    created->shadow_atlas = format == VK_FORMAT_UNDEFINED;
+    created->shadow_max_bytes = shadow_max_bytes;
     if (!sulfur_memory_budget_acquire(budget, 0U)) {
         free(created);
         return SULFUR_STATUS_INVALID_RANGE;
@@ -3379,7 +3621,8 @@ sulfur_status sulfur_graphics_offscreen_target_create_budgeted(
         sulfur_graphics_target_destroy(created);
         return sulfur_vk_status(result);
     }
-    status = graphics_make_offscreen_resources(created, width, height);
+    status = created->shadow_atlas ? graphics_make_shadow_resources(created, width, height) :
+        graphics_make_offscreen_resources(created, width, height);
     if (status != SULFUR_STATUS_SUCCESS) {
         sulfur_graphics_target_destroy(created);
         return status;
@@ -3387,6 +3630,34 @@ sulfur_status sulfur_graphics_offscreen_target_create_budgeted(
     created->registered = true;
     ++context->target_count;
     *target = created;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_graphics_offscreen_target_create_budgeted(
+    sulfur_graphics_context *context, uint32_t width, uint32_t height,
+    struct sulfur_memory_budget *budget, sulfur_graphics_target **target)
+{
+    return graphics_offscreen_target_create(context, width, height, VK_FORMAT_R8G8B8A8_SRGB, budget, 0U, target);
+}
+
+sulfur_status sulfur_graphics_offscreen_target_create_hdr(sulfur_graphics_context *context,
+    uint32_t width, uint32_t height, sulfur_graphics_target **target)
+{
+    return graphics_offscreen_target_create(context, width, height, VK_FORMAT_R32G32B32A32_SFLOAT, NULL, 0U, target);
+}
+
+sulfur_status sulfur_graphics_shadow_atlas_create(sulfur_graphics_context *context,
+    uint32_t width, uint32_t height, uint64_t max_bytes, sulfur_graphics_target **atlas)
+{
+    return graphics_offscreen_target_create(context, width, height, VK_FORMAT_UNDEFINED, NULL, max_bytes, atlas);
+}
+
+sulfur_status sulfur_graphics_shadow_atlas_memory(const sulfur_graphics_target *atlas, uint64_t *bytes)
+{
+    if (atlas == NULL || !atlas->shadow_atlas || bytes == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *bytes = atlas->depth_allocated_size;
     return SULFUR_STATUS_SUCCESS;
 }
 
@@ -3417,6 +3688,9 @@ sulfur_status sulfur_graphics_target_take_texture(sulfur_graphics_target *target
 {
     if (target == NULL || texture == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
     *texture = NULL;
+    if (target->shadow_atlas) {
+        return SULFUR_STATUS_UNSUPPORTED;
+    }
     if (!target->offscreen || target->offscreen_texture == NULL ||
         target->frame_active || target->offscreen_texture->frame_references != 0U) {
         return SULFUR_STATUS_RESOURCE_BUSY;
@@ -3436,20 +3710,22 @@ sulfur_status sulfur_graphics_target_take_texture(sulfur_graphics_target *target
     return SULFUR_STATUS_SUCCESS;
 }
 
-sulfur_status sulfur_graphics_target_read_rgba8(sulfur_graphics_target *target,
-                                                uint8_t *pixels, size_t byte_count)
+static sulfur_status graphics_target_read(sulfur_graphics_target *target,
+    void *pixels, size_t byte_count, bool hdr)
 {
-    if (target == NULL || pixels == NULL || !target->offscreen ||
-        target->offscreen_texture == NULL) {
+    if (target == NULL || pixels == NULL || !target->offscreen || target->shadow_atlas ||
+        target->offscreen_texture == NULL || target->offscreen_texture->hdr != hdr) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     if (target->frame_active) {
         return SULFUR_STATUS_RESOURCE_BUSY;
     }
-    uint64_t required = (uint64_t)target->extent.width * target->extent.height * 4U;
-    if (required > SIZE_MAX || byte_count < (size_t)required) {
+    const uint64_t pixel_count = (uint64_t)target->extent.width * target->extent.height;
+    const size_t pixel_size = hdr ? 4U * sizeof(float) : 4U;
+    if (pixel_count > SIZE_MAX / pixel_size || byte_count < (size_t)pixel_count * pixel_size) {
         return SULFUR_STATUS_INVALID_RANGE;
     }
+    const size_t required = (size_t)pixel_count * pixel_size;
     sulfur_status status = sulfur_graphics_target_wait(target);
     if (status != SULFUR_STATUS_SUCCESS) return status;
     sulfur_device *sulfur = target->context->device;
@@ -3525,6 +3801,14 @@ sulfur_status sulfur_graphics_target_read_rgba8(sulfur_graphics_target *target,
     if (status == SULFUR_STATUS_SUCCESS) {
         status = sulfur_buffer_read(staging, 0U, pixels, required);
     }
+    sulfur_buffer_destroy(staging);
+    return status;
+}
+
+sulfur_status sulfur_graphics_target_read_rgba8(sulfur_graphics_target *target,
+                                                uint8_t *pixels, size_t byte_count)
+{
+    sulfur_status status = graphics_target_read(target, pixels, byte_count, false);
     if (status == SULFUR_STATUS_SUCCESS && target->offscreen_texture->premultiplied) {
         float srgb_table[256];
         for (size_t v = 0U; v < 256U; ++v) {
@@ -3547,8 +3831,16 @@ sulfur_status sulfur_graphics_target_read_rgba8(sulfur_graphics_target *target,
             }
         }
     }
-    sulfur_buffer_destroy(staging);
     return status;
+}
+
+sulfur_status sulfur_graphics_target_read_rgba32f(sulfur_graphics_target *target,
+    float *pixels, size_t value_count)
+{
+    if (value_count > SIZE_MAX / sizeof(*pixels)) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    return graphics_target_read(target, pixels, value_count * sizeof(*pixels), true);
 }
 
 static sulfur_status graphics_convert_target_to_straight(
@@ -3592,8 +3884,9 @@ sulfur_status sulfur_graphics_texture_copy_from_target(
     sulfur_graphics_texture *texture, sulfur_graphics_image_region region,
     sulfur_graphics_target *source)
 {
-    if (texture == NULL || source == NULL || texture->owner_target != NULL ||
+    if (texture == NULL || source == NULL || texture->owner_target != NULL || texture->hdr || source->shadow_atlas ||
         !source->offscreen || source->offscreen_texture == NULL ||
+        source->offscreen_texture->hdr ||
         texture->context != source->context || region.width == 0U ||
         region.height == 0U || region.x >= texture->width ||
         region.y >= texture->height ||
@@ -3698,10 +3991,8 @@ sulfur_status sulfur_graphics_texture_copy_from_target(
     status = sulfur_vk_status(result);
     if (status == SULFUR_STATUS_SUCCESS) {
         texture->initialized = true;
-        while (texture->watchers != NULL) {
-            struct sulfur_graphics_texture_watcher *watcher = texture->watchers;
-            watcher->invalidate(watcher->owner);
-        }
+        texture->revision = ++texture->context->resource_revision;
+        graphics_texture_invalidate(texture);
     }
     sulfur_graphics_target_destroy(converted);
     return status;
@@ -3736,6 +4027,36 @@ sulfur_status sulfur_graphics_target_resize(sulfur_graphics_target *target,
         if (result != VK_SUCCESS) {
             return sulfur_vk_status(result);
         }
+    }
+    if (target->shadow_atlas) {
+        sulfur_graphics_target replacement = {
+            .context = target->context, .shadow_atlas = true, .shadow_max_bytes = target->shadow_max_bytes,
+        };
+        sulfur_status status = graphics_make_shadow_resources(&replacement, width, height);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            graphics_destroy_swapchain(&replacement);
+            if (replacement.offscreen_texture != NULL) {
+                graphics_texture_cleanup(replacement.offscreen_texture);
+            }
+            return status;
+        }
+        graphics_destroy_swapchain(target);
+        if (target->offscreen_texture != NULL) {
+            graphics_texture_cleanup(target->offscreen_texture);
+        }
+        target->offscreen_texture = replacement.offscreen_texture;
+        target->offscreen_texture->owner_target = target;
+        target->framebuffers = replacement.framebuffers;
+        target->image_count = replacement.image_count;
+        target->depth_view = replacement.depth_view;
+        target->depth_image = replacement.depth_image;
+        target->depth_memory = replacement.depth_memory;
+        target->depth_format = replacement.depth_format;
+        target->depth_allocated_size = replacement.depth_allocated_size;
+        target->render_pass = replacement.render_pass;
+        target->extent = replacement.extent;
+        target->shadow_region_count = 0U;
+        return SULFUR_STATUS_SUCCESS;
     }
     graphics_destroy_swapchain(target);
     if (target->offscreen_texture != NULL) {
@@ -3799,25 +4120,64 @@ void sulfur_graphics_release_draws_from(sulfur_graphics_target *target, size_t f
     target->draw_count = first;
 }
 
-void sulfur_graphics_target_destroy(sulfur_graphics_target *target)
+void sulfur_graphics_target_cancel_frame(sulfur_graphics_target *target)
 {
     if (target == NULL) {
         return;
     }
-    sulfur_graphics_context *context = target->context;
-    VkDevice device = context->device->logical;
-    if (!target->offscreen || target->offscreen_texture != NULL) {
-        (void)vkQueueWaitIdle(context->device->queue);
-    }
+    target->frame_active = false;
+    target->active_pane = NULL;
     sulfur_graphics_release_draws_from(target, 0U);
     sulfur_graphics_target_reclaim_deferred(target, NULL);
+}
+
+sulfur_status sulfur_graphics_target_destroy_checked(sulfur_graphics_target **owner)
+{
+    sulfur_graphics_target *target = *owner;
+    if (target == NULL) {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    if (target->offscreen_texture != NULL && target->offscreen_texture->frame_references != 0U) {
+        return SULFUR_STATUS_RESOURCE_BUSY;
+    }
+    sulfur_graphics_context *context = target->context;
+    VkDevice device = context->device->logical;
+    graphics_trace_wsi(target, "destroy-wait", UINT32_MAX, VK_SUCCESS);
+    VkResult result = VK_SUCCESS;
+    if (target->acquire_pending) {
+        result = vkWaitForFences(device, 1U, &target->acquire_fence, VK_TRUE, UINT64_MAX);
+    }
+    if (result == VK_SUCCESS &&
+        (target->offscreen_texture != NULL || (!target->offscreen && !context->device->present_fences))) {
+        result = vkQueueWaitIdle(context->device->queue);
+    } else if (result == VK_SUCCESS && target->fence_submitted) {
+        result = vkWaitForFences(device, 1U, &target->fence, VK_TRUE, UINT64_MAX);
+    }
+    if (result == VK_SUCCESS) {
+        result = graphics_finish_presentations(device, target->image_count,
+            target->present_fences, target->presented, true);
+    }
+    if (result == VK_SUCCESS || result == VK_ERROR_DEVICE_LOST) {
+        VkResult retired = graphics_reclaim_retired(target, true, result == VK_ERROR_DEVICE_LOST);
+        if (retired == VK_ERROR_DEVICE_LOST) {
+            (void)graphics_reclaim_retired(target, true, true);
+        }
+        if (result == VK_SUCCESS) {
+            result = retired;
+        }
+    }
+    if (result != VK_SUCCESS && result != VK_ERROR_DEVICE_LOST) {
+        graphics_trace_wsi(target, "destroy-blocked", UINT32_MAX, result);
+        return sulfur_vk_status(result);
+    }
+    graphics_trace_wsi(target, "destroy-resources", UINT32_MAX, result);
+    sulfur_graphics_target_cancel_frame(target);
     graphics_reclaim_in_flight(target);
     graphics_destroy_swapchain(target);
     if (target->offscreen_texture != NULL) {
         graphics_texture_cleanup(target->offscreen_texture);
         target->offscreen_texture = NULL;
     }
-    graphics_reclaim_retired(target);
     sulfur_buffer_destroy(target->primitives_buffer);
     sulfur_buffer_destroy(target->edges_buffer);
     sulfur_buffer_destroy(target->aux_buffer);
@@ -3848,6 +4208,8 @@ void sulfur_graphics_target_destroy(sulfur_graphics_target *target)
     free(target->aux_tags);
     free(target->draws);
     free(target->pane_segments);
+    free(target->shadow_regions);
+    free(target->shadow_updates);
     free(target->text_cache.text);
     free(target->text_cache.primitives);
     free(target->text_cache.edges);
@@ -3856,6 +4218,16 @@ void sulfur_graphics_target_destroy(sulfur_graphics_target *target)
     }
     sulfur_memory_budget_release(target->budget, 0U);
     free(target);
+    *owner = NULL;
+    return sulfur_vk_status(result);
+}
+
+void sulfur_graphics_target_destroy(sulfur_graphics_target *target)
+{
+    sulfur_status status = sulfur_graphics_target_destroy_checked(&target);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        fprintf(stderr, "Sulfur Graphics target cleanup failed: %s\n", sulfur_status_string(status));
+    }
 }
 
 sulfur_status sulfur_graphics_target_wait(sulfur_graphics_target *target)
@@ -4598,7 +4970,7 @@ sulfur_status sulfur_graphics_draw_textured(sulfur_graphics_target *target,
                                             sulfur_graphics_filter filter,
                                             sulfur_graphics_color color)
 {
-    if (target == NULL || geometry == NULL || texture == NULL ||
+    if (target == NULL || geometry == NULL || texture == NULL || texture->shadow ||
         geometry->context != target->context || texture->context != target->context ||
         !geometry->has_texcoords || !texture->initialized ||
         texture->owner_target == target ||
@@ -4777,11 +5149,12 @@ sulfur_status sulfur_graphics_begin(sulfur_graphics_target *target,
                                     uint32_t width, uint32_t height, uint32_t scale)
 {
     if (target == NULL || scale == 0U ||
+        (target->shadow_atlas && target->shadow_update_count == 0U) ||
         (uint64_t)width * scale > INT32_MAX ||
         (uint64_t)height * scale > INT32_MAX) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    if (target->frame_active ||
+    if (target->closing || target->frame_active ||
         (target->offscreen && target->offscreen_texture != NULL &&
          target->offscreen_texture->frame_references != 0U)) {
         return SULFUR_STATUS_RESOURCE_BUSY;
@@ -5583,7 +5956,8 @@ sulfur_status sulfur_graphics_material_init(sulfur_graphics_material *material,
     sulfur_graphics_shading_model shading)
 {
     if (material == NULL || (shading != SULFUR_GRAPHICS_SHADING_UNLIT &&
-        shading != SULFUR_GRAPHICS_SHADING_TRADITIONAL)) {
+        shading != SULFUR_GRAPHICS_SHADING_TRADITIONAL && shading != SULFUR_GRAPHICS_SHADING_LAMBERT &&
+        shading != SULFUR_GRAPHICS_SHADING_PBR)) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     *material = (sulfur_graphics_material){
@@ -5593,7 +5967,7 @@ sulfur_status sulfur_graphics_material_init(sulfur_graphics_material *material,
         .opacity = 1.f,
         .alpha_cutoff = .5f,
     };
-    if (shading == SULFUR_GRAPHICS_SHADING_TRADITIONAL) {
+    if (shading == SULFUR_GRAPHICS_SHADING_TRADITIONAL || shading == SULFUR_GRAPHICS_SHADING_LAMBERT) {
         material->properties.traditional = (sulfur_graphics_traditional_material){
             .ambient_intensity = .2f,
             .shininess = .2f,
@@ -5606,7 +5980,9 @@ sulfur_status sulfur_graphics_material_validate(const sulfur_graphics_material *
 {
     if (material == NULL ||
         (material->shading != SULFUR_GRAPHICS_SHADING_UNLIT &&
-         material->shading != SULFUR_GRAPHICS_SHADING_TRADITIONAL) ||
+         material->shading != SULFUR_GRAPHICS_SHADING_TRADITIONAL &&
+         material->shading != SULFUR_GRAPHICS_SHADING_LAMBERT &&
+         material->shading != SULFUR_GRAPHICS_SHADING_PBR) ||
         material->coverage < SULFUR_GRAPHICS_COVERAGE_OPAQUE ||
         material->coverage > SULFUR_GRAPHICS_COVERAGE_BLENDED ||
         !graphics_material_color(material->diffuse) || !graphics_material_color(material->emissive) ||
@@ -5620,7 +5996,7 @@ sulfur_status sulfur_graphics_material_validate(const sulfur_graphics_material *
         material->opacity_channel > SULFUR_GRAPHICS_OPACITY_ALPHA) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    if (material->shading == SULFUR_GRAPHICS_SHADING_TRADITIONAL) {
+    if (material->shading == SULFUR_GRAPHICS_SHADING_TRADITIONAL || material->shading == SULFUR_GRAPHICS_SHADING_LAMBERT) {
         const sulfur_graphics_traditional_material *traditional = &material->properties.traditional;
         if (!graphics_material_color(traditional->specular) ||
             !graphics_unit_interval(traditional->ambient_intensity) ||
@@ -5633,6 +6009,69 @@ sulfur_status sulfur_graphics_material_validate(const sulfur_graphics_material *
         }
     }
     return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_graphics_lit_material_init(sulfur_graphics_lit_material *material,
+    sulfur_graphics_shading_model shading)
+{
+    if (material == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    sulfur_graphics_lit_material value = {
+        .roughness = 1.f, .specular_reflectance = .04f, .emissive_intensity = 1.f,
+        .occlusion = 1.f, .normal_strength = 1.f, .receive_shadows = true,
+        .metallic_channel = SULFUR_GRAPHICS_OPACITY_RED,
+        .roughness_channel = SULFUR_GRAPHICS_OPACITY_RED,
+        .occlusion_channel = SULFUR_GRAPHICS_OPACITY_RED,
+    };
+    sulfur_status status = sulfur_graphics_material_init(&value.surface, shading);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        *material = value;
+    }
+    return status;
+}
+
+sulfur_status sulfur_graphics_lit_material_validate(const sulfur_graphics_lit_material *material)
+{
+    if (material == NULL || sulfur_graphics_material_validate(&material->surface) != SULFUR_STATUS_SUCCESS) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (material->surface.shading != SULFUR_GRAPHICS_SHADING_PBR) {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    if (!graphics_unit_interval(material->metallic) || !graphics_unit_interval(material->roughness) ||
+        !graphics_unit_interval(material->specular_reflectance) || !graphics_unit_interval(material->occlusion) ||
+        !isfinite(material->emissive_intensity) || material->emissive_intensity < 0.f ||
+        !isfinite(material->normal_strength) || material->normal_strength < 0.f ||
+        !graphics_sampling_valid(material->emissive_sampling)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    const sulfur_graphics_material_map maps[] = {
+        material->metallic_map, material->roughness_map, material->occlusion_map, material->normal_map,
+    };
+    const sulfur_graphics_map_sampling sampling[] = {
+        material->metallic_sampling, material->roughness_sampling, material->occlusion_sampling, material->normal_sampling,
+    };
+    const sulfur_graphics_opacity_channel channels[] = {
+        material->metallic_channel, material->roughness_channel, material->occlusion_channel,
+    };
+    for (size_t i = 0U; i < sizeof(maps) / sizeof(maps[0]); ++i) {
+        if (!graphics_material_map_valid(maps[i]) || !graphics_sampling_valid(sampling[i])) {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+    }
+    for (size_t i = 0U; i < sizeof(channels) / sizeof(channels[0]); ++i) {
+        if (channels[i] < SULFUR_GRAPHICS_OPACITY_LUMINANCE || channels[i] > SULFUR_GRAPHICS_OPACITY_ALPHA) {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static bool graphics_output_valid(float exposure_ev, sulfur_graphics_tone_map tone_map)
+{
+    return isfinite(exposure_ev) && exposure_ev >= -126.f && exposure_ev <= 126.f &&
+        tone_map >= SULFUR_GRAPHICS_TONE_MAP_NONE && tone_map <= SULFUR_GRAPHICS_TONE_MAP_ACES;
 }
 
 static sulfur_status graphics_validate_light(const sulfur_graphics_light *light, sulfur_vec3d *direction)
@@ -5659,6 +6098,21 @@ static sulfur_status graphics_validate_light(const sulfur_graphics_light *light,
                  light->outer_cone > SULFUR_MATH_PI_F32 * .5f)) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
+    if (light->shadow_view_count != 0U && (light->type == SULFUR_GRAPHICS_LIGHT_AMBIENT ||
+        light->shadow_view_count > 6U || (spot && light->shadow_view_count != 1U) ||
+        (light->type == SULFUR_GRAPHICS_LIGHT_POINT && light->shadow_view_count != 6U) ||
+        !isfinite(light->shadow_depth_bias) || light->shadow_depth_bias < 0.f ||
+        !isfinite(light->shadow_normal_bias) || light->shadow_normal_bias < 0.f ||
+        !isfinite(light->shadow_near) || light->shadow_near < 0.f ||
+        !isfinite(light->shadow_far) || light->shadow_far < 0.f ||
+        (light->shadow_far != 0.f && light->shadow_far <= light->shadow_near) ||
+        !isfinite(light->shadow_distance) || light->shadow_distance < 0.f ||
+        !graphics_unit_interval(light->shadow_intensity) || light->shadow_filter_radius > 8U ||
+        light->shadow_filter < SULFUR_GRAPHICS_SHADOW_HARD || light->shadow_filter > SULFUR_GRAPHICS_SHADOW_PCF ||
+        light->shadow_update < SULFUR_GRAPHICS_SHADOW_EVERY_FRAME ||
+        light->shadow_update > SULFUR_GRAPHICS_SHADOW_MANUAL)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
     return SULFUR_STATUS_SUCCESS;
 }
 
@@ -5668,9 +6122,212 @@ sulfur_status sulfur_graphics_light_validate(const sulfur_graphics_light *light)
     return graphics_validate_light(light, &direction);
 }
 
-sulfur_status sulfur_graphics_draw_material_range(sulfur_graphics_target *target,
+static sulfur_status graphics_shadow_look(sulfur_vec3f position, sulfur_vec3f direction, sulfur_vec3f up,
+    sulfur_mat4f *view)
+{
+    sulfur_vec3f forward, right;
+    sulfur_status status = sulfur_vec3f_normalize(direction, &forward);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    if (sulfur_vec3f_normalize(up, &up) != SULFUR_STATUS_SUCCESS ||
+        fabsf(sulfur_vec3f_dot(forward, up)) > .999f) {
+        up = fabsf(forward.y) < .9f ? (sulfur_vec3f){0.f, 1.f, 0.f} : (sulfur_vec3f){0.f, 0.f, 1.f};
+    }
+    status = sulfur_vec3f_normalize(sulfur_vec3f_cross(forward, up), &right);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    const sulfur_vec3f vertical = sulfur_vec3f_cross(right, forward);
+    *view = (sulfur_mat4f){{right.x, right.y, right.z, -sulfur_vec3f_dot(right, position),
+        vertical.x, vertical.y, vertical.z, -sulfur_vec3f_dot(vertical, position),
+        -forward.x, -forward.y, -forward.z, sulfur_vec3f_dot(forward, position), 0.f, 0.f, 0.f, 1.f}};
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static sulfur_status graphics_shadow_directional_view(const sulfur_graphics_light *light,
+    const sulfur_vec3f corners[8], const sulfur_mat4f *world_from_camera, float padding,
+    sulfur_graphics_shadow_view *view)
+{
+    sulfur_vec3f center = {0};
+    for (size_t i = 0U; i < 8U; ++i) {
+        center = sulfur_vec3f_add(center, sulfur_vec3f_scale(corners[i], .125f));
+    }
+    float radius_squared = 0.f;
+    for (size_t i = 0U; i < 8U; ++i) {
+        const sulfur_vec3f offset = sulfur_vec3f_sub(corners[i], center);
+        radius_squared = fmaxf(radius_squared, sulfur_vec3f_dot(offset, offset));
+    }
+    const float radius = sqrtf(radius_squared) + padding;
+    if (!isfinite(radius) || !(radius > 0.f)) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    sulfur_status status = graphics_shadow_look((sulfur_vec3f){0}, light->direction, light->up, &view->view);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    const sulfur_mat4f from_corners = world_from_camera == NULL ? view->view :
+        sulfur_transform_compose_f32(view->view, *world_from_camera);
+    sulfur_vec3f aligned_center;
+    status = sulfur_transform_point_f32(from_corners, center, &aligned_center);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    float minimum_z = aligned_center.z, maximum_z = aligned_center.z;
+    for (size_t i = 0U; i < 8U; ++i) {
+        sulfur_vec3f aligned;
+        status = sulfur_transform_point_f32(from_corners, corners[i], &aligned);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            return status;
+        }
+        minimum_z = fminf(minimum_z, aligned.z);
+        maximum_z = fmaxf(maximum_z, aligned.z);
+    }
+    const float texel_x = view->region.width > 1U ? (2.f * radius) / (float)(view->region.width - 1U) : 0.f;
+    const float texel_y = view->region.height > 1U ? (2.f * radius) / (float)(view->region.height - 1U) : 0.f;
+    const float half_width = radius + .5f * texel_x, half_height = radius + .5f * texel_y;
+    view->view.m[3] = -(texel_x > 0.f ? roundf(aligned_center.x / texel_x) * texel_x : aligned_center.x);
+    view->view.m[7] = -(texel_y > 0.f ? roundf(aligned_center.y / texel_y) * texel_y : aligned_center.y);
+    const float near = light->shadow_near > 0.f ? light->shadow_near : .05f;
+    const float depth_padding = world_from_camera != NULL ? radius + padding : fmaxf(padding, .001f);
+    view->view.m[11] = -maximum_z - depth_padding - near;
+    const float far = light->shadow_far > 0.f ? light->shadow_far :
+        (maximum_z - minimum_z) + 2.f * depth_padding + near;
+    return sulfur_transform_orthographic_f32(-half_width, half_width, -half_height, half_height,
+        near, far, &view->projection);
+}
+
+sulfur_status sulfur_graphics_shadow_views(const sulfur_graphics_light *light,
+    const sulfur_graphics_shadow_camera *camera, const sulfur_graphics_shadow_bounds *bounds,
+    sulfur_graphics_shadow_view *views, size_t view_count)
+{
+    if (light == NULL || views == NULL || view_count == 0U || view_count > 6U ||
+        view_count != light->shadow_view_count || sulfur_graphics_light_validate(light) != SULFUR_STATUS_SUCCESS) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    sulfur_graphics_shadow_view generated[6] = {0};
+    for (size_t i = 0U; i < view_count; ++i) {
+        generated[i].region = views[i].region;
+        const uint32_t resolution = light->shadow_resolution != 0U ? light->shadow_resolution : 512U;
+        if (generated[i].region.width == 0U) {
+            generated[i].region.width = resolution;
+        }
+        if (generated[i].region.height == 0U) {
+            generated[i].region.height = resolution;
+        }
+        generated[i].update = light->shadow_update;
+    }
+    if (light->type == SULFUR_GRAPHICS_LIGHT_DIRECTIONAL) {
+        if ((camera == NULL) == (bounds == NULL) || (bounds != NULL && view_count != 1U)) {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        sulfur_vec3f corners[8];
+        if (bounds != NULL) {
+            if (!(bounds->min.x < bounds->max.x) || !(bounds->min.y < bounds->max.y) ||
+                !(bounds->min.z < bounds->max.z)) {
+                return SULFUR_STATUS_INVALID_ARGUMENT;
+            }
+            for (size_t i = 0U; i < 8U; ++i) {
+                corners[i] = (sulfur_vec3f){i & 1U ? bounds->max.x : bounds->min.x,
+                    i & 2U ? bounds->max.y : bounds->min.y, i & 4U ? bounds->max.z : bounds->min.z};
+            }
+            sulfur_status status = graphics_shadow_directional_view(light, corners, NULL, 0.f, &generated[0]);
+            if (status != SULFUR_STATUS_SUCCESS) {
+                return status;
+            }
+        } else {
+            const float near = camera->near_plane;
+            const float far = light->shadow_distance > 0.f ? fminf(camera->far_plane, light->shadow_distance) :
+                camera->far_plane;
+            if (!isfinite(near) || !isfinite(camera->far_plane) || !(near > 0.f && far > near) ||
+                !graphics_unit_interval(camera->split_balance) || !graphics_unit_interval(camera->transition_fraction)) {
+                return SULFUR_STATUS_INVALID_ARGUMENT;
+            }
+            sulfur_mat4f world_from_camera, camera_from_clip;
+            if (sulfur_transform_inverse_f32(camera->view, &world_from_camera) != SULFUR_STATUS_SUCCESS ||
+                sulfur_transform_inverse_f32(camera->projection, &camera_from_clip) != SULFUR_STATUS_SUCCESS) {
+                return SULFUR_STATUS_INVALID_ARGUMENT;
+            }
+            sulfur_vec3f rays[8];
+            for (size_t i = 0U; i < 8U; ++i) {
+                const sulfur_vec3f clip = {i & 1U ? 1.f : -1.f, i & 2U ? 1.f : -1.f, i & 4U ? 1.f : 0.f};
+                if (sulfur_transform_point_f32(camera_from_clip, clip, &rays[i]) != SULFUR_STATUS_SUCCESS) {
+                    return SULFUR_STATUS_INVALID_ARGUMENT;
+                }
+            }
+            float start = near, overlap = 0.f;
+            for (size_t cascade = 0U; cascade < view_count; ++cascade) {
+                const double fraction = (double)(cascade + 1U) / (double)view_count;
+                const double linear = near + ((double)far - near) * fraction;
+                const double logarithmic = near * pow((double)far / near, fraction);
+                const float end = camera->cascade_splits != NULL ? camera->cascade_splits[cascade] :
+                    cascade + 1U == view_count ? far :
+                    (float)(linear + (logarithmic - linear) * camera->split_balance);
+                const float padding = camera->cascade_padding == NULL ? 0.f : camera->cascade_padding[cascade];
+                if (!isfinite(end) || end <= start || end > far || !isfinite(padding) || padding < 0.f) {
+                    return SULFUR_STATUS_INVALID_ARGUMENT;
+                }
+                for (size_t i = 0U; i < 8U; ++i) {
+                    const sulfur_vec3f ray_start = rays[i % 4U];
+                    const sulfur_vec3f ray = sulfur_vec3f_sub(rays[i % 4U + 4U], ray_start);
+                    if (!(ray.z < 0.f)) {
+                        return SULFUR_STATUS_INVALID_ARGUMENT;
+                    }
+                    const float depth = i < 4U ? start - overlap : end;
+                    corners[i] = sulfur_vec3f_add(ray_start, sulfur_vec3f_scale(ray, (-depth - ray_start.z) / ray.z));
+                }
+                generated[cascade].split_near = start;
+                generated[cascade].split_far = end;
+                overlap = (end - start) * camera->transition_fraction;
+                generated[cascade].transition = cascade + 1U < view_count ? overlap : 0.f;
+                sulfur_status status = graphics_shadow_directional_view(light, corners, &world_from_camera,
+                    padding, &generated[cascade]);
+                if (status != SULFUR_STATUS_SUCCESS) {
+                    return status;
+                }
+                start = end;
+            }
+        }
+    } else {
+        const float near = light->shadow_near > 0.f ? light->shadow_near : .05f;
+        float far = light->shadow_far > 0.f ? light->shadow_far : light->range;
+        if (light->range > 0.f && far > 0.f) {
+            far = fminf(far, light->range);
+        }
+        if (light->shadow_distance > 0.f) {
+            far = far > 0.f ? fminf(far, light->shadow_distance) : light->shadow_distance;
+        }
+        const sulfur_vec3f directions[6] = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0},
+            {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
+        const bool point = light->type == SULFUR_GRAPHICS_LIGHT_POINT;
+        for (size_t i = 0U; i < view_count; ++i) {
+            const sulfur_vec3f up = point ? (i == 2U || i == 3U ? (sulfur_vec3f){0, 0, 1} :
+                (sulfur_vec3f){0, 1, 0}) : light->up;
+            sulfur_status status = graphics_shadow_look(light->position, point ? directions[i] : light->direction,
+                up, &generated[i].view);
+            if (status != SULFUR_STATUS_SUCCESS) {
+                return status;
+            }
+            if (point) {
+                generated[i].caster_origin = light->position;
+                generated[i].caster_distance = far;
+            }
+            const float angle = point ? .5f * SULFUR_MATH_PI_F32 :
+                fminf(.99999f * SULFUR_MATH_PI_F32, 2.f * light->outer_cone);
+            status = sulfur_transform_perspective_f32(angle, 1.f, near, far, &generated[i].projection);
+            if (status != SULFUR_STATUS_SUCCESS) {
+                return status;
+            }
+        }
+    }
+    memcpy(views, generated, view_count * sizeof(*views));
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static sulfur_status graphics_draw_material_range(sulfur_graphics_target *target,
     sulfur_graphics_geometry *geometry, const sulfur_graphics_material *material,
-    const sulfur_graphics_light *lights, size_t light_count, sulfur_mat4f model,
+    const sulfur_graphics_lit_material *pbr, float exposure_ev, sulfur_graphics_tone_map tone_map,
+    const sulfur_graphics_lighting *shadows, const sulfur_graphics_light *lights, size_t light_count, sulfur_mat4f model,
     sulfur_mat4f view, sulfur_mat4f projection, sulfur_graphics_depth_state depth,
     sulfur_graphics_topology topology, uint32_t first_index, uint32_t index_count)
 {
@@ -5679,10 +6336,11 @@ sulfur_status sulfur_graphics_draw_material_range(sulfur_graphics_target *target
         index_count > geometry->index_count - first_index ||
         topology < SULFUR_GRAPHICS_TRIANGLES || topology > SULFUR_GRAPHICS_POINTS ||
         light_count > 64U || (light_count != 0U && lights == NULL) ||
-        sulfur_graphics_material_validate(material) != SULFUR_STATUS_SUCCESS) {
+        sulfur_graphics_material_validate(material) != SULFUR_STATUS_SUCCESS ||
+        (material->shading == SULFUR_GRAPHICS_SHADING_PBR && pbr == NULL)) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    const bool lit = material->shading == SULFUR_GRAPHICS_SHADING_TRADITIONAL;
+    const bool lit = material->shading != SULFUR_GRAPHICS_SHADING_UNLIT;
     const bool orthographic = projection.m[12] == 0.f && projection.m[13] == 0.f &&
         projection.m[14] == 0.f && projection.m[15] != 0.f;
     sulfur_graphics_traditional_material traditional = {0};
@@ -5707,13 +6365,34 @@ sulfur_status sulfur_graphics_draw_material_range(sulfur_graphics_target *target
         if (!isfinite(camera.x) || !isfinite(camera.y) || !isfinite(camera.z)) {
             return SULFUR_STATUS_INVALID_RANGE;
         }
-        traditional = material->properties.traditional;
+        if (pbr == NULL) {
+            traditional = material->properties.traditional;
+            if (material->shading == SULFUR_GRAPHICS_SHADING_LAMBERT) {
+                traditional.specular = (sulfur_vec3f){0};
+                traditional.specular_map = (sulfur_graphics_material_map){0};
+                traditional.shininess_map = (sulfur_graphics_material_map){0};
+            }
+        }
     }
-    const sulfur_graphics_material_map maps[SULFUR_GRAPHICS_MATERIAL_MAP_COUNT] = {
+    sulfur_graphics_material_map maps[SULFUR_GRAPHICS_MATERIAL_MAP_COUNT] = {
         material->diffuse_map, material->emissive_map, traditional.specular_map,
         traditional.shininess_map, material->opacity_map,
     };
-    unsigned presence = 0U, premultiplied = 0U;
+    sulfur_graphics_map_sampling sampling[] = {
+        material->diffuse_sampling, {0}, {0}, {0}, material->opacity_sampling, {0}, {0}, {0}, {0},
+    };
+    if (pbr != NULL) {
+        maps[5] = pbr->metallic_map;
+        maps[6] = pbr->roughness_map;
+        maps[7] = pbr->occlusion_map;
+        maps[8] = pbr->normal_map;
+        sampling[1] = pbr->emissive_sampling;
+        sampling[5] = pbr->metallic_sampling;
+        sampling[6] = pbr->roughness_sampling;
+        sampling[7] = pbr->occlusion_sampling;
+        sampling[8] = pbr->normal_sampling;
+    }
+    uint32_t presence = 0U, premultiplied = 0U, repeat = 0U, data_maps = 0U, flip_v = 0U;
     for (size_t i = 0U; i < SULFUR_GRAPHICS_MATERIAL_MAP_COUNT; ++i) {
         sulfur_graphics_texture *texture = maps[i].texture;
         if (texture == NULL) {
@@ -5723,33 +6402,53 @@ sulfur_status sulfur_graphics_draw_material_range(sulfur_graphics_target *target
         if (status != SULFUR_STATUS_SUCCESS) {
             return status;
         }
-        if (!geometry->has_texcoords ||
+        if (texture->shadow || !geometry->has_texcoords ||
             texture->frame_references > UINT32_MAX - SULFUR_GRAPHICS_MATERIAL_MAP_COUNT) {
             return SULFUR_STATUS_INVALID_ARGUMENT;
         }
         presence |= 1U << i;
+        if (sampling[i].repeat) {
+            repeat |= 1U << i;
+        }
+        if (sampling[i].flip_v) {
+            flip_v |= 1U << i;
+        }
+        if (i >= 5U && !texture->supports_data_view) {
+            return SULFUR_STATUS_UNSUPPORTED;
+        }
+        if (i >= 5U || (i == 4U && texture->supports_data_view &&
+            material->opacity_channel != SULFUR_GRAPHICS_OPACITY_ALPHA)) {
+            data_maps |= 1U << i;
+        }
         if (texture->premultiplied) {
             premultiplied |= 1U << i;
         }
     }
+    if (shadows != NULL) {
+        maps[9] = (sulfur_graphics_material_map){shadows->shadow_atlas, SULFUR_GRAPHICS_FILTER_NEAREST};
+    }
     const sulfur_graphics_map_sampling diffuse = material->diffuse_sampling;
     const sulfur_graphics_map_sampling opacity = material->opacity_sampling;
-    const bool opacity_as_data = material->opacity_map.texture != NULL &&
-        material->opacity_map.texture->supports_data_view &&
-        material->opacity_channel != SULFUR_GRAPHICS_OPACITY_ALPHA;
+    const bool opacity_as_data = (data_maps & 16U) != 0U;
     const float exponent = traditional.specular_exponent > 0.f ?
         traditional.specular_exponent : 128.f * traditional.shininess;
     const sulfur_vec3f ambient = traditional.ambient_color;
     const struct sulfur_graphics_aux_vec4 values[] = {
         {{material->diffuse.x, material->diffuse.y, material->diffuse.z, material->opacity}},
-        {{material->emissive.x, material->emissive.y, material->emissive.z, traditional.ambient_intensity}},
-        {{traditional.specular.x, traditional.specular.y, traditional.specular.z, exponent}},
-        {{ambient.x, ambient.y, ambient.z, traditional.use_ambient_color}},
-        {{lit ? (float)light_count : 0.f, (float)material->opacity_channel, 0.f, 0.f}},
+        {{material->emissive.x, material->emissive.y, material->emissive.z,
+          pbr != NULL ? pbr->emissive_intensity : traditional.ambient_intensity}},
+        pbr != NULL ? (struct sulfur_graphics_aux_vec4){{pbr->metallic, pbr->roughness,
+            pbr->specular_reflectance, pbr->occlusion}} :
+            (struct sulfur_graphics_aux_vec4){{traditional.specular.x, traditional.specular.y, traditional.specular.z, exponent}},
+        pbr != NULL ? (struct sulfur_graphics_aux_vec4){{(float)pbr->metallic_channel,
+            (float)pbr->roughness_channel, (float)pbr->occlusion_channel, pbr->normal_strength}} :
+            (struct sulfur_graphics_aux_vec4){{ambient.x, ambient.y, ambient.z, traditional.use_ambient_color}},
+        {{lit ? (float)light_count : 0.f, (float)material->opacity_channel, exposure_ev, (float)tone_map}},
         {{camera.x, camera.y, camera.z, material->alpha_cutoff}},
         {{(float)presence, (float)premultiplied, (float)material->coverage,
           (float)((material->double_sided ? 1U : 0U) | (orthographic ? 2U : 0U) |
-                  (diffuse.flip_v ? 4U : 0U) | (opacity.flip_v ? 8U : 0U) | (opacity_as_data ? 16U : 0U))}},
+                  (diffuse.flip_v ? 4U : 0U) | (opacity.flip_v ? 8U : 0U) |
+                  (opacity_as_data ? 16U : 0U) | (flip_v << 5U))}},
         {{model.m[0], model.m[1], model.m[2], model.m[3]}},
         {{model.m[4], model.m[5], model.m[6], model.m[7]}},
         {{model.m[8], model.m[9], model.m[10], model.m[11]}},
@@ -5766,6 +6465,18 @@ sulfur_status sulfur_graphics_draw_material_range(sulfur_graphics_target *target
     for (size_t i = 0U; i < sizeof(values) / sizeof(values[0]) && status == SULFUR_STATUS_SUCCESS; ++i) {
         status = graphics_add_aux(target, values[i], SULFUR_AUX_TAG_PLAIN);
     }
+    if (pbr != NULL) {
+        const unsigned pbr_maps[] = {1U, 5U, 6U, 7U, 8U};
+        for (size_t i = 0U; i < sizeof(pbr_maps) / sizeof(pbr_maps[0]) && status == SULFUR_STATUS_SUCCESS; ++i) {
+            const sulfur_graphics_map_sampling map = sampling[pbr_maps[i]];
+            status = graphics_add_aux(target, (struct sulfur_graphics_aux_vec4){{
+                map.transform ? map.scale.x : 1.f, map.transform ? map.scale.y : 1.f,
+                map.transform ? map.offset.x : 0.f, map.transform ? map.offset.y : 0.f,
+            }}, SULFUR_AUX_TAG_PLAIN);
+        }
+    }
+    const size_t camera_offset = (pbr != NULL ? 20U : 15U) + 4U * light_count;
+    const size_t settings_offset = shadows != NULL ? camera_offset + 1U + 6U * shadows->shadow_view_count : 0U;
     if (lit) {
         for (size_t i = 0U; i < light_count && status == SULFUR_STATUS_SUCCESS; ++i) {
             const sulfur_graphics_light *light = lights + i;
@@ -5790,9 +6501,45 @@ sulfur_status sulfur_graphics_draw_material_range(sulfur_graphics_target *target
                         spot ? fmaxf(0.f, cosf(light->outer_cone)) : 0.f}};
                     data[3] = (struct sulfur_graphics_aux_vec4){{axis.x, axis.y, axis.z, 0.f}};
                 }
+                if (shadows != NULL && light->shadow_view_count != 0U && light->shadow_intensity > 0.f) {
+                    data[3].v[3] = (float)(settings_offset + 2U * i);
+                }
             }
             for (size_t j = 0U; j < sizeof(data) / sizeof(data[0]) && status == SULFUR_STATUS_SUCCESS; ++j) {
                 status = graphics_add_aux(target, data[j], SULFUR_AUX_TAG_PLAIN);
+            }
+        }
+    }
+    if (shadows != NULL && status == SULFUR_STATUS_SUCCESS) {
+        status = graphics_add_aux(target, (struct sulfur_graphics_aux_vec4){{
+            -view.m[8], -view.m[9], -view.m[10], -view.m[11]}}, SULFUR_AUX_TAG_PLAIN);
+        for (size_t i = 0U; i < shadows->shadow_view_count && status == SULFUR_STATUS_SUCCESS; ++i) {
+            const sulfur_graphics_shadow_view *shadow = &shadows->shadow_views[i];
+            const sulfur_mat4f transform = sulfur_transform_compose_f32(shadow->projection, shadow->view);
+            for (size_t row = 0U; row < 4U && status == SULFUR_STATUS_SUCCESS; ++row) {
+                struct sulfur_graphics_aux_vec4 entry;
+                memcpy(entry.v, transform.m + 4U * row, sizeof(entry.v));
+                status = graphics_add_aux(target, entry, SULFUR_AUX_TAG_PLAIN);
+            }
+            if (status == SULFUR_STATUS_SUCCESS) {
+                status = graphics_add_aux(target, (struct sulfur_graphics_aux_vec4){{(float)shadow->region.x,
+                    (float)shadow->region.y, (float)shadow->region.width, (float)shadow->region.height}}, SULFUR_AUX_TAG_PLAIN);
+            }
+            if (status == SULFUR_STATUS_SUCCESS) {
+                status = graphics_add_aux(target, (struct sulfur_graphics_aux_vec4){{shadow->split_near,
+                    shadow->split_far, shadow->transition, 0.f}}, SULFUR_AUX_TAG_PLAIN);
+            }
+        }
+        for (size_t i = 0U; i < light_count && status == SULFUR_STATUS_SUCCESS; ++i) {
+            const sulfur_graphics_light *light = &lights[i];
+            const uint32_t radius = light->shadow_filter == SULFUR_GRAPHICS_SHADOW_PCF ? light->shadow_filter_radius : 0U;
+            const struct sulfur_graphics_aux_vec4 settings[] = {
+                {{(float)(camera_offset + 1U + 6ULL * light->first_shadow_view),
+                    (float)light->shadow_view_count, (float)radius, light->shadow_intensity}},
+                {{light->shadow_depth_bias, light->shadow_normal_bias, light->shadow_distance, (float)camera_offset}},
+            };
+            for (size_t j = 0U; j < 2U && status == SULFUR_STATUS_SUCCESS; ++j) {
+                status = graphics_add_aux(target, settings[j], SULFUR_AUX_TAG_PLAIN);
             }
         }
     }
@@ -5809,9 +6556,8 @@ sulfur_status sulfur_graphics_draw_material_range(sulfur_graphics_target *target
     draw->first_index = first_index;
     draw->index_count = index_count;
     draw->use_material = true;
-    draw->repeat_diffuse = diffuse.repeat;
-    draw->repeat_opacity = opacity.repeat;
-    draw->opacity_as_data = opacity_as_data;
+    draw->material_repeat_maps = repeat;
+    draw->material_data_maps = data_maps;
     draw->material_shading = material->shading;
     draw->aux_offset = (uint32_t)aux_start;
     memcpy(draw->material_maps, maps, sizeof(maps));
@@ -5821,6 +6567,438 @@ sulfur_status sulfur_graphics_draw_material_range(sulfur_graphics_target *target
         }
     }
     return SULFUR_STATUS_SUCCESS;
+}
+
+static bool graphics_shadow_region_valid(sulfur_graphics_image_region region, uint32_t width, uint32_t height)
+{
+    return region.width != 0U && region.height != 0U && region.x < width && region.y < height &&
+        region.width <= width - region.x && region.height <= height - region.y;
+}
+
+static bool graphics_shadow_region_equal(sulfur_graphics_image_region a, sulfur_graphics_image_region b)
+{
+    return a.x == b.x && a.y == b.y && a.width == b.width && a.height == b.height;
+}
+
+static bool graphics_shadow_region_overlap(sulfur_graphics_image_region a, sulfur_graphics_image_region b)
+{
+    return a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
+}
+
+static bool graphics_shadow_projection_equal(const sulfur_graphics_shadow_view *a,
+    const sulfur_graphics_shadow_view *b)
+{
+    return graphics_shadow_region_equal(a->region, b->region) &&
+        memcmp(a->view.m, b->view.m, sizeof(a->view.m)) == 0 &&
+        memcmp(a->projection.m, b->projection.m, sizeof(a->projection.m)) == 0 &&
+        a->caster_distance == b->caster_distance && (a->caster_distance == 0.f ||
+        (a->caster_origin.x == b->caster_origin.x && a->caster_origin.y == b->caster_origin.y &&
+         a->caster_origin.z == b->caster_origin.z));
+}
+
+sulfur_status sulfur_graphics_shadow_pack(uint32_t width, uint32_t height,
+    sulfur_graphics_shadow_view *views, size_t view_count)
+{
+    if (width == 0U || height == 0U || (views == NULL && view_count != 0U)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    for (unsigned pass = 0U; pass < 2U; ++pass) {
+        uint32_t x = 0U, y = 0U, row_height = 0U;
+        for (size_t i = 0U; i < view_count; ++i) {
+            sulfur_graphics_image_region region = views[i].region;
+            if (region.width == 0U || region.height == 0U || region.width > width || region.height > height) {
+                return SULFUR_STATUS_INVALID_RANGE;
+            }
+            if (region.width > width - x) {
+                y += row_height;
+                x = row_height = 0U;
+            }
+            if (region.height > height - y) {
+                return SULFUR_STATUS_INVALID_RANGE;
+            }
+            if (pass != 0U) {
+                views[i].region.x = x;
+                views[i].region.y = y;
+            }
+            x += region.width;
+            if (region.height > row_height) {
+                row_height = region.height;
+            }
+        }
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_graphics_shadow_invalidate(sulfur_graphics_target *atlas,
+    const sulfur_graphics_image_region *region)
+{
+    if (atlas == NULL || !atlas->shadow_atlas || (region != NULL &&
+        !graphics_shadow_region_valid(*region, atlas->extent.width, atlas->extent.height))) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    for (size_t i = 0U; i < atlas->shadow_region_count; ++i) {
+        struct sulfur_graphics_shadow_region *entry = &atlas->shadow_regions[i];
+        if (region == NULL || graphics_shadow_region_overlap(*region, entry->view.region)) {
+            entry->dirty = true;
+        }
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static uint64_t graphics_shadow_hash(uint64_t hash, const void *values, size_t length)
+{
+    const unsigned char *bytes = values;
+    for (size_t i = 0U; i < length; ++i) {
+        hash = (hash ^ bytes[i]) * UINT64_C(1099511628211);
+    }
+    return hash;
+}
+
+static bool graphics_shadow_caster_visible(const sulfur_graphics_shadow_caster *caster,
+    sulfur_mat4f view_projection, const sulfur_graphics_shadow_view *view)
+{
+    const sulfur_graphics_geometry *geometry = caster->geometry;
+    if (view->caster_distance > 0.f && caster->model.m[12] == 0.f && caster->model.m[13] == 0.f &&
+        caster->model.m[14] == 0.f && caster->model.m[15] == 1.f) {
+        const double origin[] = {view->caster_origin.x, view->caster_origin.y, view->caster_origin.z};
+        double distance_squared = 0.0;
+        for (size_t axis = 0U; axis < 3U; ++axis) {
+            double minimum = caster->model.m[4U * axis + 3U], maximum = minimum;
+            for (size_t column = 0U; column < 3U; ++column) {
+                const double slope = caster->model.m[4U * axis + column];
+                const double a = slope * geometry->bounds_min[column];
+                const double b = slope * geometry->bounds_max[column];
+                minimum += fmin(a, b);
+                maximum += fmax(a, b);
+            }
+            const double delta = fmax(0.0, fmax(minimum - origin[axis], origin[axis] - maximum));
+            distance_squared += delta * delta;
+        }
+        if (distance_squared > (double)view->caster_distance * view->caster_distance) {
+            return false;
+        }
+    }
+    const sulfur_mat4f transform = sulfur_transform_compose_f32(view_projection, caster->model);
+    const float planes[][4] = {
+        {transform.m[12] + transform.m[0], transform.m[13] + transform.m[1],
+         transform.m[14] + transform.m[2], transform.m[15] + transform.m[3]},
+        {transform.m[12] - transform.m[0], transform.m[13] - transform.m[1],
+         transform.m[14] - transform.m[2], transform.m[15] - transform.m[3]},
+        {transform.m[12] + transform.m[4], transform.m[13] + transform.m[5],
+         transform.m[14] + transform.m[6], transform.m[15] + transform.m[7]},
+        {transform.m[12] - transform.m[4], transform.m[13] - transform.m[5],
+         transform.m[14] - transform.m[6], transform.m[15] - transform.m[7]},
+        {transform.m[8], transform.m[9], transform.m[10], transform.m[11]},
+        {transform.m[12] - transform.m[8], transform.m[13] - transform.m[9],
+         transform.m[14] - transform.m[10], transform.m[15] - transform.m[11]},
+    };
+    for (size_t i = 0U; i < sizeof(planes) / sizeof(planes[0]); ++i) {
+        double distance = planes[i][3];
+        for (size_t axis = 0U; axis < 3U; ++axis) {
+            const float normal = planes[i][axis];
+            distance += (double)normal * (normal >= 0.f ? geometry->bounds_max[axis] : geometry->bounds_min[axis]);
+        }
+        if (distance < 0.0) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool graphics_shadow_caster_skipped(const sulfur_graphics_shadow_caster *caster)
+{
+    return caster->skip || (caster->material != NULL &&
+        caster->material->coverage == SULFUR_GRAPHICS_COVERAGE_BLENDED);
+}
+
+static uint64_t graphics_shadow_caster_hash(uint64_t hash, const sulfur_graphics_shadow_caster *caster)
+{
+    const sulfur_graphics_material *material = caster->material;
+    const uint64_t state[] = {caster->geometry->revision,
+        material != NULL && material->double_sided ? SULFUR_GRAPHICS_CULL_NONE : (uint32_t)caster->cull,
+        caster->clockwise_front, caster->first_index, caster->index_count};
+    hash = graphics_shadow_hash(hash, state, sizeof(state));
+    hash = graphics_shadow_hash(hash, caster->model.m, sizeof(caster->model.m));
+    if (material != NULL && material->coverage == SULFUR_GRAPHICS_COVERAGE_MASKED) {
+        const sulfur_graphics_material_map maps[] = {material->diffuse_map, material->opacity_map};
+        const sulfur_graphics_map_sampling samplers[] = {material->diffuse_sampling, material->opacity_sampling};
+        const float coverage[] = {material->opacity, material->alpha_cutoff, (float)material->opacity_channel};
+        hash = graphics_shadow_hash(hash, coverage, sizeof(coverage));
+        for (size_t i = 0U; i < 2U; ++i) {
+            const sulfur_graphics_map_sampling sampling = samplers[i];
+            const uint64_t map_state[] = {maps[i].texture != NULL ? maps[i].texture->revision : 0U,
+                (uint32_t)maps[i].filter, sampling.flip_v, sampling.repeat, sampling.transform};
+            hash = graphics_shadow_hash(hash, map_state, sizeof(map_state));
+            if (sampling.transform) {
+                const float transform[] = {sampling.scale.x, sampling.scale.y, sampling.offset.x, sampling.offset.y};
+                hash = graphics_shadow_hash(hash, transform, sizeof(transform));
+            }
+        }
+    }
+    return hash;
+}
+
+sulfur_status sulfur_graphics_shadow_render(sulfur_graphics_target *atlas,
+    const sulfur_graphics_shadow_view *views, size_t view_count,
+    const sulfur_graphics_shadow_caster *casters, size_t caster_count)
+{
+    if (atlas == NULL || !atlas->shadow_atlas || view_count > 384U ||
+        (view_count != 0U && views == NULL) || (caster_count != 0U && casters == NULL)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (atlas->frame_active || atlas->offscreen_texture->frame_references != 0U) {
+        return SULFUR_STATUS_RESOURCE_BUSY;
+    }
+    if (view_count == 0U) {
+        if (atlas->shadow_region_count != 0U) {
+            graphics_texture_invalidate(atlas->offscreen_texture);
+        }
+        atlas->shadow_region_count = 0U;
+        return SULFUR_STATUS_SUCCESS;
+    }
+    for (size_t i = 0U; i < view_count; ++i) {
+        const sulfur_graphics_shadow_view *view = &views[i];
+        if (!graphics_shadow_region_valid(view->region, atlas->extent.width, atlas->extent.height) ||
+            view->update < SULFUR_GRAPHICS_SHADOW_EVERY_FRAME || view->update > SULFUR_GRAPHICS_SHADOW_MANUAL ||
+            !isfinite(view->split_near) || !isfinite(view->split_far) || !isfinite(view->transition) ||
+            view->split_near < 0.f || view->split_far < view->split_near || view->transition < 0.f ||
+            view->transition > view->split_far - view->split_near ||
+            !isfinite(view->caster_distance) || view->caster_distance < 0.f ||
+            (view->caster_distance > 0.f && (!isfinite(view->caster_origin.x) ||
+                !isfinite(view->caster_origin.y) || !isfinite(view->caster_origin.z)))) {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        for (size_t j = 0U; j < i; ++j) {
+            if (graphics_shadow_region_overlap(view->region, views[j].region)) {
+                return SULFUR_STATUS_INVALID_ARGUMENT;
+            }
+        }
+        for (size_t j = 0U; j < 16U; ++j) {
+            if (!isfinite(view->view.m[j]) || !isfinite(view->projection.m[j])) {
+                return SULFUR_STATUS_INVALID_ARGUMENT;
+            }
+        }
+    }
+    for (size_t i = 0U; i < caster_count; ++i) {
+        const sulfur_graphics_shadow_caster *caster = &casters[i];
+        if (graphics_shadow_caster_skipped(caster)) {
+            continue;
+        }
+        const sulfur_graphics_geometry *geometry = caster->geometry;
+        const sulfur_graphics_material *material = caster->material;
+        if (geometry == NULL || geometry->context != atlas->context ||
+            caster->cull < SULFUR_GRAPHICS_CULL_NONE || caster->cull > SULFUR_GRAPHICS_CULL_BACK ||
+            caster->first_index > geometry->index_count ||
+            caster->index_count > geometry->index_count - caster->first_index ||
+            (caster->first_index != 0U && caster->first_index == geometry->index_count) ||
+            (material != NULL && sulfur_graphics_material_validate(material) != SULFUR_STATUS_SUCCESS)) {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        for (size_t j = 0U; j < 16U; ++j) {
+            if (!isfinite(caster->model.m[j])) {
+                return SULFUR_STATUS_INVALID_ARGUMENT;
+            }
+        }
+    }
+    sulfur_status status = graphics_reserve((void **)&atlas->shadow_updates, &atlas->shadow_update_capacity,
+        view_count, sizeof(*atlas->shadow_updates));
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    atlas->shadow_update_count = view_count;
+    status = sulfur_graphics_begin(atlas, atlas->extent.width, atlas->extent.height, 1U);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        atlas->shadow_update_count = 0U;
+        return status;
+    }
+    bool changed = false;
+    for (size_t i = 0U; i < view_count && status == SULFUR_STATUS_SUCCESS; ++i) {
+        const sulfur_graphics_shadow_view *view = &views[i];
+        const struct sulfur_graphics_shadow_region *cached = NULL;
+        for (size_t j = 0U; j < atlas->shadow_region_count; ++j) {
+            if (graphics_shadow_projection_equal(view, &atlas->shadow_regions[j].view)) {
+                cached = &atlas->shadow_regions[j];
+                break;
+            }
+        }
+        const sulfur_mat4f view_projection = sulfur_transform_compose_f32(view->projection, view->view);
+        struct sulfur_graphics_shadow_region *update = &atlas->shadow_updates[i];
+        *update = (struct sulfur_graphics_shadow_region){.view = *view, .first_draw = atlas->draw_count};
+        if (view->update == SULFUR_GRAPHICS_SHADOW_WHEN_INVALIDATED) {
+            update->signature = UINT64_C(14695981039346656037);
+            for (size_t j = 0U; j < caster_count; ++j) {
+                if (!graphics_shadow_caster_skipped(&casters[j]) && graphics_shadow_caster_visible(&casters[j], view_projection, view)) {
+                    update->signature = graphics_shadow_caster_hash(update->signature, &casters[j]);
+                }
+            }
+        }
+        update->dirty = cached == NULL || cached->dirty || view->update == SULFUR_GRAPHICS_SHADOW_EVERY_FRAME ||
+            (view->update == SULFUR_GRAPHICS_SHADOW_WHEN_INVALIDATED &&
+             (cached->view.update != view->update || cached->signature != update->signature));
+        if (!update->dirty) {
+            continue;
+        }
+        changed = true;
+        for (size_t j = 0U; j < caster_count && status == SULFUR_STATUS_SUCCESS; ++j) {
+            const sulfur_graphics_shadow_caster *caster = &casters[j];
+            if (graphics_shadow_caster_skipped(caster) || !graphics_shadow_caster_visible(caster, view_projection, view)) {
+                continue;
+            }
+            const sulfur_graphics_material *source = caster->material;
+            sulfur_graphics_material material;
+            (void)sulfur_graphics_material_init(&material, SULFUR_GRAPHICS_SHADING_UNLIT);
+            if (source != NULL && source->coverage == SULFUR_GRAPHICS_COVERAGE_MASKED) {
+                material.coverage = source->coverage;
+                material.opacity = source->opacity;
+                material.alpha_cutoff = source->alpha_cutoff;
+                material.diffuse_map = source->diffuse_map;
+                material.opacity_map = source->opacity_map;
+                material.diffuse_sampling = source->diffuse_sampling;
+                material.opacity_sampling = source->opacity_sampling;
+                material.opacity_channel = source->opacity_channel;
+            }
+            const sulfur_graphics_image_region region = view->region;
+            atlas->clip[0] = (float)region.x;
+            atlas->clip[1] = (float)region.y;
+            atlas->clip[2] = (float)(region.x + region.width);
+            atlas->clip[3] = (float)(region.y + region.height);
+            const sulfur_graphics_depth_state depth = {.test = true, .write = true,
+                .cull = source != NULL && source->double_sided ? SULFUR_GRAPHICS_CULL_NONE : caster->cull,
+                .clockwise_front = caster->clockwise_front};
+            const uint32_t count = caster->index_count == 0U ? caster->geometry->index_count - caster->first_index :
+                caster->index_count;
+            if (material.coverage == SULFUR_GRAPHICS_COVERAGE_MASKED) {
+                status = graphics_draw_material_range(atlas, caster->geometry, &material, NULL, 0.f,
+                    SULFUR_GRAPHICS_TONE_MAP_NONE, NULL, NULL, 0U, caster->model, view->view, view->projection,
+                    depth, caster->geometry->topology, caster->first_index, count);
+            } else {
+                status = sulfur_graphics_draw_spatial(atlas, caster->geometry, (sulfur_graphics_color){1, 1, 1, 1},
+                    caster->model, view->view, view->projection, depth);
+            }
+            if (status == SULFUR_STATUS_SUCCESS) {
+                struct sulfur_graphics_draw *draw = &atlas->draws[atlas->draw_count - 1U];
+                draw->shadow_depth = true;
+                draw->first_index = caster->first_index;
+                draw->index_count = count;
+            }
+        }
+        update->end_draw = atlas->draw_count;
+    }
+    if (status == SULFUR_STATUS_SUCCESS && changed) {
+        status = sulfur_graphics_end(atlas);
+    } else {
+        sulfur_graphics_target_cancel_frame(atlas);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        if (!changed && view_count < atlas->shadow_region_count) {
+            graphics_texture_invalidate(atlas->offscreen_texture);
+        }
+        for (size_t i = 0U; i < view_count; ++i) {
+            atlas->shadow_updates[i].dirty = false;
+        }
+        struct sulfur_graphics_shadow_region *previous = atlas->shadow_regions;
+        const size_t capacity = atlas->shadow_region_capacity;
+        atlas->shadow_regions = atlas->shadow_updates;
+        atlas->shadow_region_count = view_count;
+        atlas->shadow_region_capacity = atlas->shadow_update_capacity;
+        atlas->shadow_updates = previous;
+        atlas->shadow_update_capacity = capacity;
+    }
+    atlas->shadow_update_count = 0U;
+    return status;
+}
+
+sulfur_status sulfur_graphics_draw_material_range(sulfur_graphics_target *target,
+    sulfur_graphics_geometry *geometry, const sulfur_graphics_material *material,
+    const sulfur_graphics_light *lights, size_t light_count, sulfur_mat4f model,
+    sulfur_mat4f view, sulfur_mat4f projection, sulfur_graphics_depth_state depth,
+    sulfur_graphics_topology topology, uint32_t first_index, uint32_t index_count)
+{
+    return graphics_draw_material_range(target, geometry, material, NULL, 0.f,
+        SULFUR_GRAPHICS_TONE_MAP_NONE, NULL, lights, light_count, model, view, projection, depth,
+        topology, first_index, index_count);
+}
+
+sulfur_status sulfur_graphics_draw_lit_range(sulfur_graphics_target *target,
+    sulfur_graphics_geometry *geometry, const sulfur_graphics_lit_material *material,
+    const sulfur_graphics_lighting *lighting, sulfur_mat4f model, sulfur_mat4f view,
+    sulfur_mat4f projection, sulfur_graphics_depth_state depth,
+    sulfur_graphics_topology topology, uint32_t first_index, uint32_t index_count)
+{
+    if (target == NULL || sulfur_graphics_lit_material_validate(material) != SULFUR_STATUS_SUCCESS) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    const sulfur_graphics_lighting defaults = {0};
+    if (lighting == NULL) {
+        lighting = &defaults;
+    }
+    if (lighting->environment != NULL || lighting->environment_brdf != NULL || lighting->environment_specular_levels != 0U) {
+        return SULFUR_STATUS_UNSUPPORTED;
+    }
+    if (lighting->light_count > 64U || (lighting->light_count != 0U && lighting->lights == NULL)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    const bool pbr = material->surface.shading == SULFUR_GRAPHICS_SHADING_PBR;
+    const bool hdr = target->format == VK_FORMAT_R32G32B32A32_SFLOAT;
+    if (pbr && (!graphics_output_valid(lighting->exposure_ev, lighting->tone_map) ||
+        (!hdr && material->surface.coverage == SULFUR_GRAPHICS_COVERAGE_BLENDED &&
+         (lighting->tone_map != SULFUR_GRAPHICS_TONE_MAP_NONE || lighting->exposure_ev != 0.f)))) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    const sulfur_graphics_lighting *shadows = NULL;
+    if (material->receive_shadows && material->surface.shading != SULFUR_GRAPHICS_SHADING_UNLIT &&
+        lighting->shadow_atlas != NULL) {
+        const sulfur_graphics_texture *atlas = lighting->shadow_atlas;
+        if (!atlas->shadow || lighting->shadow_views == NULL || lighting->shadow_view_count == 0U ||
+            lighting->shadow_view_count > 384U) {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        sulfur_status status = graphics_validate_composite_tex(target, atlas);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            return status;
+        }
+        for (size_t i = 0U; i < lighting->light_count; ++i) {
+            const sulfur_graphics_light *light = &lighting->lights[i];
+            if (!light->enabled || light->intensity == 0.f || light->shadow_view_count == 0U || light->shadow_intensity == 0.f) {
+                continue;
+            }
+            const size_t first = light->first_shadow_view;
+            if (sulfur_graphics_light_validate(light) != SULFUR_STATUS_SUCCESS || first >= lighting->shadow_view_count ||
+                light->shadow_view_count > lighting->shadow_view_count - first) {
+                return SULFUR_STATUS_INVALID_ARGUMENT;
+            }
+            for (size_t j = 0U; j < light->shadow_view_count; ++j) {
+                const sulfur_graphics_shadow_view *view = &lighting->shadow_views[first + j];
+                const sulfur_graphics_target *owner = atlas->owner_target;
+                bool rendered = false;
+                for (size_t k = 0U; k < owner->shadow_region_count && !rendered; ++k) {
+                    const sulfur_graphics_shadow_view *cached = &owner->shadow_regions[k].view;
+                    rendered = graphics_shadow_projection_equal(view, cached) && view->split_near == cached->split_near &&
+                        view->split_far == cached->split_far && view->transition == cached->transition;
+                }
+                if (!rendered || (light->type == SULFUR_GRAPHICS_LIGHT_DIRECTIONAL && light->shadow_view_count > 1U &&
+                    (view->split_far <= view->split_near || (j != 0U && view->split_near != lighting->shadow_views[first + j - 1U].split_far)))) {
+                    return SULFUR_STATUS_INVALID_ARGUMENT;
+                }
+            }
+            shadows = lighting;
+        }
+    }
+    return graphics_draw_material_range(target, geometry, &material->surface, pbr ? material : NULL,
+        hdr ? 0.f : lighting->exposure_ev, hdr ? SULFUR_GRAPHICS_TONE_MAP_NONE : lighting->tone_map,
+        shadows, lighting->lights, lighting->light_count, model, view, projection, depth, topology, first_index, index_count);
+}
+
+sulfur_status sulfur_graphics_draw_spatial_lit(sulfur_graphics_target *target,
+    sulfur_graphics_geometry *geometry, const sulfur_graphics_lit_material *material,
+    const sulfur_graphics_lighting *lighting, sulfur_mat4f model, sulfur_mat4f view,
+    sulfur_mat4f projection, sulfur_graphics_depth_state depth)
+{
+    if (geometry == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    return sulfur_graphics_draw_lit_range(target, geometry, material, lighting, model, view, projection,
+        depth, geometry->topology, 0U, geometry->index_count);
 }
 
 sulfur_status sulfur_graphics_draw_spatial_material_lights(sulfur_graphics_target *target,
@@ -5842,7 +7020,8 @@ sulfur_status sulfur_graphics_draw_spatial_material(sulfur_graphics_target *targ
 {
     sulfur_graphics_light lights[2] = {0};
     size_t count = 0;
-    if (material != NULL && material->shading == SULFUR_GRAPHICS_SHADING_TRADITIONAL &&
+    if (material != NULL && (material->shading == SULFUR_GRAPHICS_SHADING_TRADITIONAL ||
+        material->shading == SULFUR_GRAPHICS_SHADING_LAMBERT) &&
         light != NULL && light->enabled) {
         if (!graphics_unit_interval(light->ambient_intensity) ||
             !graphics_unit_interval(light->diffuse_intensity)) {
@@ -5858,15 +7037,16 @@ sulfur_status sulfur_graphics_draw_spatial_material(sulfur_graphics_target *targ
         model, view, projection, depth);
 }
 
-sulfur_status sulfur_graphics_draw_masked(
+static sulfur_status graphics_draw_masked(
     sulfur_graphics_target *target, float x, float y, float width, float height,
     sulfur_graphics_texture *source, sulfur_graphics_filter source_filter,
     sulfur_graphics_texture *mask, sulfur_graphics_filter mask_filter,
-    sulfur_graphics_mask_mode mask_mode, float opacity)
+    sulfur_graphics_mask_mode mask_mode, float opacity, bool visualize_depth)
 {
     if (target == NULL || !target->frame_active || !isfinite(x) || !isfinite(y) ||
         !isfinite(width) || !isfinite(height) || !isfinite(opacity) ||
-        width <= 0.0f || height <= 0.0f ||
+        width <= 0.0f || height <= 0.0f || source == NULL || source->shadow != visualize_depth ||
+        (mask != NULL && mask->shadow) ||
         (source_filter != SULFUR_GRAPHICS_FILTER_NEAREST &&
          source_filter != SULFUR_GRAPHICS_FILTER_LINEAR) ||
         (mask != NULL && mask_filter != SULFUR_GRAPHICS_FILTER_NEAREST &&
@@ -5920,7 +7100,7 @@ sulfur_status sulfur_graphics_draw_masked(
         .filter = source_filter,
         .filter2 = mask != NULL ? mask_filter : source_filter,
         .primitive_end = (uint32_t)target->primitive_count,
-        .composite_mode = (mask_mode == SULFUR_GRAPHICS_MASK_LUMINANCE ? 1U : 0U) + 1U,
+        .composite_mode = visualize_depth ? 6U : (mask_mode == SULFUR_GRAPHICS_MASK_LUMINANCE ? 1U : 0U) + 1U,
         .aux_offset = 0U,
         .clip_head = target->clip_path_head,
         .composite_flags = flags,
@@ -5932,6 +7112,38 @@ sulfur_status sulfur_graphics_draw_masked(
     ++source->frame_references;
     ++tex2->frame_references;
     return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_graphics_draw_masked(sulfur_graphics_target *target, float x, float y, float width, float height,
+    sulfur_graphics_texture *source, sulfur_graphics_filter source_filter,
+    sulfur_graphics_texture *mask, sulfur_graphics_filter mask_filter, sulfur_graphics_mask_mode mask_mode, float opacity)
+{
+    return graphics_draw_masked(target, x, y, width, height, source, source_filter, mask, mask_filter, mask_mode, opacity, false);
+}
+
+sulfur_status sulfur_graphics_draw_shadow_atlas(sulfur_graphics_target *target,
+    float x, float y, float width, float height, sulfur_graphics_texture *atlas)
+{
+    return graphics_draw_masked(target, x, y, width, height, atlas, SULFUR_GRAPHICS_FILTER_NEAREST,
+        NULL, SULFUR_GRAPHICS_FILTER_NEAREST, SULFUR_GRAPHICS_MASK_ALPHA, 1.f, true);
+}
+
+sulfur_status sulfur_graphics_draw_tone_mapped(sulfur_graphics_target *target,
+    float x, float y, float width, float height, sulfur_graphics_texture *source,
+    sulfur_graphics_filter filter, float exposure_ev, sulfur_graphics_tone_map tone_map)
+{
+    if (source == NULL || !source->hdr || !graphics_output_valid(exposure_ev, tone_map)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    sulfur_status status = sulfur_graphics_draw_masked(target, x, y, width, height, source, filter,
+        NULL, filter, SULFUR_GRAPHICS_MASK_ALPHA, 1.f);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        struct sulfur_graphics_draw *draw = &target->draws[target->draw_count - 1U];
+        draw->composite_mode = 5U;
+        draw->composite_extra[1] = exposure_ev;
+        draw->composite_extra[2] = (float)tone_map;
+    }
+    return status;
 }
 
 sulfur_status sulfur_graphics_draw_pattern_masked(
@@ -5946,6 +7158,9 @@ sulfur_status sulfur_graphics_draw_pattern_masked(
         width <= 0.0f || height <= 0.0f || tile_width <= 0.0f || tile_height <= 0.0f ||
         (tile_filter != SULFUR_GRAPHICS_FILTER_NEAREST &&
          tile_filter != SULFUR_GRAPHICS_FILTER_LINEAR)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if ((tile != NULL && tile->shadow) || (mask != NULL && mask->shadow)) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     sulfur_status st = graphics_validate_composite_tex(target, tile);
@@ -6085,6 +7300,9 @@ sulfur_status sulfur_graphics_apply_filter(
                 desc->scalar_params[1] < 0.0f || desc->scalar_params[1] > 64.0f)) {
         return SULFUR_STATUS_INVALID_RANGE;
     }
+    if ((desc->in1 != NULL && desc->in1->shadow) || (desc->in2 != NULL && desc->in2->shadow)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
     sulfur_status st = graphics_validate_composite_tex(target, desc->in1);
     sulfur_graphics_texture *tex2 = desc->in2 != NULL ? desc->in2 : desc->in1;
     if (st == SULFUR_STATUS_SUCCESS && desc->in2 != NULL) {
@@ -6191,13 +7409,14 @@ static void graphics_record_primitives(sulfur_graphics_target *target,
 static enum sulfur_graphics_geometry_pipeline geometry_pipeline(const struct sulfur_graphics_draw *draw)
 {
     if (draw->shadow_depth) {
-        return SULFUR_GRAPHICS_PIPELINE_SHADOW;
+        return draw->use_material ? SULFUR_GRAPHICS_PIPELINE_SHADOW : SULFUR_GRAPHICS_PIPELINE_SHADOW_OPAQUE;
     }
-    if (draw->use_lighting) {
+    if (draw->material_shading == SULFUR_GRAPHICS_SHADING_PBR) {
         return SULFUR_GRAPHICS_PIPELINE_SPATIAL_LIGHTING;
     }
     if (draw->use_material) {
-        return draw->material_shading == SULFUR_GRAPHICS_SHADING_TRADITIONAL
+        return draw->material_shading == SULFUR_GRAPHICS_SHADING_TRADITIONAL ||
+            draw->material_shading == SULFUR_GRAPHICS_SHADING_LAMBERT
             ? SULFUR_GRAPHICS_PIPELINE_MATERIAL_TRADITIONAL : SULFUR_GRAPHICS_PIPELINE_MATERIAL_UNLIT;
     }
     if (draw->visualize_normals) {
@@ -6260,7 +7479,8 @@ static void graphics_record_geometry(sulfur_graphics_target *target,
             .color = {draw->color.red, draw->color.green,
                       draw->color.blue, draw->color.alpha},
             .srgb = srgb,
-            .premultiplied = draw->texture != NULL && draw->texture->premultiplied ? 1U : 0U,
+            .premultiplied = draw->texture == NULL ? 0U : draw->texture->premultiplied ? 1U :
+                draw->filter == SULFUR_GRAPHICS_FILTER_LINEAR ? 2U : 0U,
         };
         memcpy(push.clip, draw->clip, sizeof(push.clip));
         push.transform = sulfur_mat4f_transpose(draw->transform);
@@ -6364,7 +7584,7 @@ static void graphics_record_composite(sulfur_graphics_target *target,
         .mode = draw->composite_mode - 1U,
         .aux_offset = draw->aux_offset,
         .clip_head = draw->clip_head,
-        .flags = draw->composite_flags | (srgb != 0U ? 1U : 0U),
+        .flags = draw->composite_flags | (srgb != 0U ? 1U : 0U) | (srgb == 2U ? 32U : 0U),
     };
     memcpy(push.clip, draw->clip, sizeof(push.clip));
     memcpy(push.rect, draw->composite_rect, sizeof(push.rect));
@@ -6529,9 +7749,9 @@ static sulfur_status graphics_prepare_materials(sulfur_graphics_target *target,
             if (map.texture == NULL) {
                 map = (sulfur_graphics_material_map){context->material_neutral, SULFUR_GRAPHICS_FILTER_NEAREST};
             }
-            bool repeat = (j == 0U && draw->repeat_diffuse) || (j == 4U && draw->repeat_opacity);
+            bool repeat = (draw->material_repeat_maps & (1U << j)) != 0U;
             VkImageView view = map.texture->view;
-            if (j == 4U && draw->opacity_as_data) {
+            if ((draw->material_data_maps & (1U << j)) != 0U) {
                 if (map.texture->data_view == VK_NULL_HANDLE) {
                     const VkImageViewCreateInfo info = {
                         .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
@@ -6550,7 +7770,8 @@ static sulfur_status graphics_prepare_materials(sulfur_graphics_target *target,
             images[j] = (VkDescriptorImageInfo){
                 .sampler = repeat ? context->material_repeat_samplers[map.filter] :
                     map.texture->samplers[map.filter], .imageView = view,
-                .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                .imageLayout = map.texture->shadow ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL :
+                    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
             };
             writes[j + 1U] = (VkWriteDescriptorSet){
                 .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = draw->material_set,
@@ -6575,7 +7796,7 @@ static sulfur_status graphics_present_frame(sulfur_graphics_target *target, bool
     if (target->width == 0U || target->height == 0U) {
         return SULFUR_STATUS_SUCCESS;
     }
-    if (target->primitive_count == 0U && target->draw_count == 0U &&
+    if (!target->shadow_atlas && target->primitive_count == 0U && target->draw_count == 0U &&
         target->pane_segment_count == 0U) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
@@ -6591,16 +7812,32 @@ static sulfur_status graphics_present_frame(sulfur_graphics_target *target, bool
     }
     graphics_reclaim_in_flight(target);
     if (!target->offscreen) {
-        if (target->suspended || target->swapchain == VK_NULL_HANDLE ||
+        if (target->acquire_pending) {
+            result = vkWaitForFences(device, 1U, &target->acquire_fence, VK_TRUE, UINT64_MAX);
+            if (result == VK_SUCCESS) {
+                result = vkResetFences(device, 1U, &target->acquire_fence);
+            }
+            if (result != VK_SUCCESS) {
+                return sulfur_vk_status(result);
+            }
+            target->acquire_pending = false;
+        }
+        if (target->suspended || target->recreate_swapchain || target->swapchain == VK_NULL_HANDLE ||
             target->extent.width != target->width * target->scale ||
             target->extent.height != target->height * target->scale) {
             sulfur_status status = graphics_make_swapchain(target);
             if (status != SULFUR_STATUS_SUCCESS) {
-                graphics_destroy_swapchain(target);
+                target->failure_status = status;
                 return status;
             }
             if (target->suspended) {
                 return SULFUR_STATUS_SUCCESS;
+            }
+        }
+        if (sulfur->present_fences) {
+            result = graphics_reclaim_retired(target, false, false);
+            if (result != VK_SUCCESS) {
+                return sulfur_vk_status(result);
             }
         }
     } else if (target->offscreen_texture == NULL || target->framebuffers == NULL ||
@@ -6673,21 +7910,25 @@ static sulfur_status graphics_present_frame(sulfur_graphics_target *target, bool
     }
     uint32_t image_index = 0U;
     if (!target->offscreen) {
-        VkFence ready = target->retired != NULL ? target->acquire_fence : VK_NULL_HANDLE;
         result = vkAcquireNextImageKHR(device, target->swapchain, 16000000U,
-                                       target->acquired, ready, &image_index);
+                                       target->acquired, target->acquire_fence, &image_index);
+        graphics_trace_wsi(target, "acquire", image_index, result);
         if (result == VK_ERROR_OUT_OF_DATE_KHR) {
             status = graphics_make_swapchain(target);
             if (status != SULFUR_STATUS_SUCCESS) {
-                graphics_destroy_swapchain(target);
+                target->failure_status = status;
                 return status;
             }
             if (target->suspended) {
                 return SULFUR_STATUS_SUCCESS;
             }
-            ready = target->retired != NULL ? target->acquire_fence : VK_NULL_HANDLE;
             result = vkAcquireNextImageKHR(device, target->swapchain, 16000000U,
-                                           target->acquired, ready, &image_index);
+                                           target->acquired, target->acquire_fence, &image_index);
+            graphics_trace_wsi(target, "acquire", image_index, result);
+            if (result == VK_ERROR_OUT_OF_DATE_KHR) {
+                target->recreate_swapchain = true;
+                return SULFUR_STATUS_SUCCESS;
+            }
         }
         if (result == VK_TIMEOUT || result == VK_NOT_READY) {
             return SULFUR_STATUS_SUCCESS;
@@ -6695,7 +7936,10 @@ static sulfur_status graphics_present_frame(sulfur_graphics_target *target, bool
         if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR) {
             return sulfur_vk_status(result);
         }
-        if (ready != VK_NULL_HANDLE) {
+        target->acquire_pending = true;
+        target->recreate_swapchain = result == VK_SUBOPTIMAL_KHR;
+        if (target->presented[image_index] && target->present_fences != NULL) {
+            VkFence ready = target->present_fences[image_index];
             result = vkWaitForFences(device, 1U, &ready, VK_TRUE, UINT64_MAX);
             if (result != VK_SUCCESS) {
                 target->failure_status = sulfur_vk_status(result);
@@ -6706,8 +7950,15 @@ static sulfur_status graphics_present_frame(sulfur_graphics_target *target, bool
                 target->failure_status = sulfur_vk_status(result);
                 return target->failure_status;
             }
-            if (target->presented[image_index]) {
-                graphics_reclaim_retired(target);
+            target->presented[image_index] = false;
+        } else if (!sulfur->present_fences && target->retired != NULL && target->presented[image_index]) {
+            result = vkWaitForFences(device, 1U, &target->acquire_fence, VK_TRUE, UINT64_MAX);
+            if (result != VK_SUCCESS) {
+                return sulfur_vk_status(result);
+            }
+            result = graphics_reclaim_retired(target, false, false);
+            if (result != VK_SUCCESS) {
+                return sulfur_vk_status(result);
             }
         }
     }
@@ -6748,9 +7999,21 @@ static sulfur_status graphics_present_frame(sulfur_graphics_target *target, bool
         .renderPass = target->render_pass,
         .framebuffer = target->framebuffers[image_index],
         .renderArea = {.extent = target->extent},
-        .clearValueCount = 2U,
+        .clearValueCount = target->shadow_atlas ? 0U : 2U,
         .pClearValues = clear,
     };
+    if (target->shadow_atlas && !target->offscreen_texture->initialized) {
+        const VkImageMemoryBarrier barrier = {
+            .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+            .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+            .newLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL,
+            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .image = target->depth_image, .subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0U, 1U, 0U, 1U},
+        };
+        const VkPipelineStageFlags tests = VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+        vkCmdPipelineBarrier(target->command_buffer, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, tests,
+            0U, 0U, NULL, 0U, NULL, 1U, &barrier);
+    }
     vkCmdBeginRenderPass(target->command_buffer, &render, VK_SUBPASS_CONTENTS_INLINE);
     const VkViewport viewport = {
         .x = 0.0f, .y = 0.0f,
@@ -6759,44 +8022,76 @@ static sulfur_status graphics_present_frame(sulfur_graphics_target *target, bool
         .minDepth = 0.0f, .maxDepth = 1.0f,
     };
     const VkRect2D scissor = {.extent = target->extent};
-    vkCmdSetViewport(target->command_buffer, 0U, 1U, &viewport);
-    vkCmdSetScissor(target->command_buffer, 0U, 1U, &scissor);
-    uint32_t srgb = target->format == VK_FORMAT_B8G8R8A8_SRGB ||
-                    target->format == VK_FORMAT_R8G8B8A8_SRGB ? 1U : 0U;
-    size_t primitive_start = 0U;
-    size_t draw_start = 0U;
-    for (size_t i = 0U; i < target->pane_segment_count; ++i) {
-        const struct sulfur_graphics_pane_segment *segment = &target->pane_segments[i];
-        graphics_record_range(target, primitive_start, segment->primitive_start,
-                              draw_start, segment->draw_start, srgb, scissor);
-        primitive_start = segment->primitive_end;
-        draw_start = segment->draw_end;
-    }
-    graphics_record_range(target, primitive_start, target->primitive_count,
-                          draw_start, target->draw_count, srgb, scissor);
-    qsort(target->pane_segments, target->pane_segment_count,
-          sizeof(*target->pane_segments), graphics_compare_panes);
-    for (size_t i = 0U; i < target->pane_segment_count; ++i) {
-        const struct sulfur_graphics_pane_segment *segment = &target->pane_segments[i];
-        if (segment->visible) {
-            if (segment->scissor.extent.width != 0U &&
-                segment->scissor.extent.height != 0U) {
-                const VkClearAttachment depth_clear = {
-                    .aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT,
-                    .clearValue = {.depthStencil = {1.0f, 0U}},
-                };
-                const VkClearRect clear_rect = {
-                    .rect = segment->scissor,
-                    .baseArrayLayer = 0U,
-                    .layerCount = 1U,
-                };
-                vkCmdClearAttachments(target->command_buffer, 1U, &depth_clear,
-                                      1U, &clear_rect);
+    if (target->shadow_atlas) {
+        const VkClearAttachment clear_depth = {
+            .aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT, .clearValue = {.depthStencil = {1.f, 0U}},
+        };
+        if (!target->offscreen_texture->initialized) {
+            const VkClearRect clear_atlas = {.rect = scissor, .layerCount = 1U};
+            vkCmdClearAttachments(target->command_buffer, 1U, &clear_depth, 1U, &clear_atlas);
+        }
+        for (size_t i = 0U; i < target->shadow_update_count; ++i) {
+            const struct sulfur_graphics_shadow_region *region = &target->shadow_updates[i];
+            if (!region->dirty) {
+                continue;
             }
-            vkCmdSetScissor(target->command_buffer, 0U, 1U, &segment->scissor);
-            graphics_record_range(target, segment->primitive_start, segment->primitive_end,
-                                  segment->draw_start, segment->draw_end, srgb,
-                                  segment->scissor);
+            const sulfur_graphics_image_region bounds = region->view.region;
+            const VkRect2D rect = {{(int32_t)bounds.x, (int32_t)bounds.y}, {bounds.width, bounds.height}};
+            const VkClearRect clear_view = {.rect = rect, .layerCount = 1U};
+            if (target->offscreen_texture->initialized) {
+                vkCmdClearAttachments(target->command_buffer, 1U, &clear_depth, 1U, &clear_view);
+            }
+            const VkViewport view = {(float)bounds.x, (float)bounds.y,
+                (float)bounds.width, (float)bounds.height, 0.f, 1.f};
+            vkCmdSetViewport(target->command_buffer, 0U, 1U, &view);
+            vkCmdSetScissor(target->command_buffer, 0U, 1U, &rect);
+            for (size_t j = region->first_draw; j < region->end_draw; ++j) {
+                graphics_record_geometry(target, &target->draws[j], 1U);
+            }
+        }
+    } else {
+        vkCmdSetViewport(target->command_buffer, 0U, 1U, &viewport);
+        vkCmdSetScissor(target->command_buffer, 0U, 1U, &scissor);
+        uint32_t srgb = target->format == VK_FORMAT_R32G32B32A32_SFLOAT ? 2U :
+            (target->format == VK_FORMAT_B8G8R8A8_SRGB ||
+             target->format == VK_FORMAT_R8G8B8A8_SRGB ? 1U : 0U);
+        size_t primitive_start = 0U;
+        size_t draw_start = 0U;
+        for (size_t i = 0U; i < target->pane_segment_count; ++i) {
+            const struct sulfur_graphics_pane_segment *segment = &target->pane_segments[i];
+            graphics_record_range(target, primitive_start, segment->primitive_start,
+                                  draw_start, segment->draw_start, srgb, scissor);
+            primitive_start = segment->primitive_end;
+            draw_start = segment->draw_end;
+        }
+        graphics_record_range(target, primitive_start, target->primitive_count,
+                              draw_start, target->draw_count, srgb, scissor);
+        if (target->pane_segment_count > 1U) {
+            qsort(target->pane_segments, target->pane_segment_count,
+                  sizeof(*target->pane_segments), graphics_compare_panes);
+        }
+        for (size_t i = 0U; i < target->pane_segment_count; ++i) {
+            const struct sulfur_graphics_pane_segment *segment = &target->pane_segments[i];
+            if (segment->visible) {
+                if (segment->scissor.extent.width != 0U &&
+                    segment->scissor.extent.height != 0U) {
+                    const VkClearAttachment depth_clear = {
+                        .aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT,
+                        .clearValue = {.depthStencil = {1.0f, 0U}},
+                    };
+                    const VkClearRect clear_rect = {
+                        .rect = segment->scissor,
+                        .baseArrayLayer = 0U,
+                        .layerCount = 1U,
+                    };
+                    vkCmdClearAttachments(target->command_buffer, 1U, &depth_clear,
+                                          1U, &clear_rect);
+                }
+                vkCmdSetScissor(target->command_buffer, 0U, 1U, &segment->scissor);
+                graphics_record_range(target, segment->primitive_start, segment->primitive_end,
+                                      segment->draw_start, segment->draw_end, srgb,
+                                      segment->scissor);
+            }
         }
     }
     vkCmdEndRenderPass(target->command_buffer);
@@ -6810,6 +8105,7 @@ static sulfur_status graphics_present_frame(sulfur_graphics_target *target, bool
         target->failure_status = sulfur_vk_status(result);
         return sulfur_vk_status(result);
     }
+    target->fence_submitted = false;
     if (target->offscreen) {
         const VkSubmitInfo submit = {
             .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
@@ -6822,11 +8118,10 @@ static sulfur_status graphics_present_frame(sulfur_graphics_target *target, bool
             return sulfur_vk_status(result);
         }
         *submitted = true;
-        while (target->offscreen_texture->watchers != NULL) {
-            struct sulfur_graphics_texture_watcher *watcher =
-                target->offscreen_texture->watchers;
-            watcher->invalidate(watcher->owner);
-        }
+        target->fence_submitted = true;
+        target->offscreen_texture->initialized = true;
+        target->offscreen_texture->revision = ++target->context->resource_revision;
+        graphics_texture_invalidate(target->offscreen_texture);
         return SULFUR_STATUS_SUCCESS;
     }
     const VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
@@ -6846,8 +8141,16 @@ static sulfur_status graphics_present_frame(sulfur_graphics_target *target, bool
         return sulfur_vk_status(result);
     }
     *submitted = true;
+    target->fence_submitted = true;
+    ++target->submission_id;
+    const VkSwapchainPresentFenceInfoKHR present_fence = {
+        .sType = VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_FENCE_INFO_KHR,
+        .swapchainCount = 1U,
+        .pFences = target->present_fences != NULL ? &target->present_fences[image_index] : NULL,
+    };
     const VkPresentInfoKHR present = {
         .sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,
+        .pNext = target->present_fences != NULL ? &present_fence : NULL,
         .waitSemaphoreCount = 1U,
         .pWaitSemaphores = &target->rendered[image_index],
         .swapchainCount = 1U,
@@ -6855,9 +8158,13 @@ static sulfur_status graphics_present_frame(sulfur_graphics_target *target, bool
         .pImageIndices = &image_index,
     };
     result = vkQueuePresentKHR(sulfur->queue, &present);
-    if (result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR) {
+    graphics_trace_wsi(target, "present", image_index, result);
+    if (result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR ||
+        (target->present_fences != NULL && (result == VK_ERROR_OUT_OF_DATE_KHR ||
+         result == VK_ERROR_SURFACE_LOST_KHR || result == VK_ERROR_FULL_SCREEN_EXCLUSIVE_MODE_LOST_EXT))) {
         target->presented[image_index] = true;
     }
+    target->recreate_swapchain |= result == VK_SUBOPTIMAL_KHR || result == VK_ERROR_OUT_OF_DATE_KHR;
     if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR &&
         result != VK_ERROR_OUT_OF_DATE_KHR) {
         target->failure_status = sulfur_vk_status(result);
@@ -6872,6 +8179,10 @@ sulfur_status sulfur_graphics_present(sulfur_graphics_target *target)
     }
     bool submitted = false;
     sulfur_status status = graphics_present_frame(target, &submitted);
+    if (!target->frame_active && !submitted && target->acquire_pending &&
+        status != SULFUR_STATUS_SUCCESS && target->failure_status == SULFUR_STATUS_SUCCESS) {
+        target->failure_status = status;
+    }
     if (!target->frame_active) {
         sulfur_graphics_release_draws_from(target, 0U);
         if (submitted) {

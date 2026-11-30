@@ -2,6 +2,8 @@
 
 #include <ctype.h>
 #include <errno.h>
+#include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -60,6 +62,30 @@ sulfur_status sulfur_image_get_pixels(const sulfur_image *image,
     return SULFUR_STATUS_SUCCESS;
 }
 
+sulfur_status sulfur_image_get_png_info(const sulfur_image *image, sulfur_image_png_info *info)
+{
+    if (image == NULL || info == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (image->png.bit_depth == 0U) {
+        return SULFUR_STATUS_UNSUPPORTED;
+    }
+    *info = image->png;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_image_get_jpeg_info(const sulfur_image *image, sulfur_image_jpeg_info *info)
+{
+    if (image == NULL || info == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (image->jpeg.precision == 0U) {
+        return SULFUR_STATUS_UNSUPPORTED;
+    }
+    *info = image->jpeg;
+    return SULFUR_STATUS_SUCCESS;
+}
+
 void sulfur_image_destroy(sulfur_image *image)
 {
     if (image == NULL) {
@@ -98,21 +124,31 @@ static uint16_t read_le16(const uint8_t *p)
     return (uint16_t)((uint16_t)p[0] | ((uint16_t)p[1] << 8U));
 }
 
-static sulfur_status check_image_limits(uint32_t width, uint32_t height,
-                                        uint32_t max_dimension,
-                                        uint64_t max_pixels)
+static sulfur_image_limits image_limits(const sulfur_image_limits *limits)
 {
-    if (width == 0U || height == 0U) {
-        return SULFUR_STATUS_INVALID_ARGUMENT;
+    sulfur_image_limits resolved = limits == NULL ? (sulfur_image_limits){0} : *limits;
+    if (resolved.max_source_bytes == 0U) {
+        resolved.max_source_bytes = 64U * 1024U * 1024U;
     }
-    uint32_t dim_limit = max_dimension == 0U ? 16384U : max_dimension;
-    uint64_t pix_limit = max_pixels == 0U ? (64ULL * 1024ULL * 1024ULL) : max_pixels;
-    uint64_t total = (uint64_t)width * (uint64_t)height;
-    if (width > dim_limit || height > dim_limit || total > pix_limit ||
-        total > SIZE_MAX / 4U) {
-        return SULFUR_STATUS_INVALID_RANGE;
+    if (resolved.max_dimension == 0U) {
+        resolved.max_dimension = 16384U;
     }
-    return SULFUR_STATUS_SUCCESS;
+    if (resolved.max_pixels == 0U) {
+        resolved.max_pixels = 64U * 1024U * 1024U;
+    }
+    if (resolved.max_decoded_bytes == 0U) {
+        resolved.max_decoded_bytes = 256U * 1024U * 1024U;
+    }
+    if (resolved.max_temporary_bytes == 0U) {
+        resolved.max_temporary_bytes = 640U * 1024U * 1024U;
+    }
+    if (resolved.max_jpeg_coefficient_bytes == 0U) {
+        resolved.max_jpeg_coefficient_bytes = 512U * 1024U * 1024U;
+    }
+    if (resolved.max_jpeg_scans == 0U) {
+        resolved.max_jpeg_scans = 256U;
+    }
+    return resolved;
 }
 
 typedef struct deflate_bits {
@@ -445,270 +481,436 @@ static uint32_t png_crc(const uint8_t *bytes, size_t size)
     return ~crc;
 }
 
-static sulfur_status decode_png(const uint8_t *bytes, size_t size,
-                                uint32_t max_dimension, uint64_t max_pixels,
-                                sulfur_image **image)
-{
-    if (size < 33U) {
-        return SULFUR_STATUS_INVALID_ARGUMENT;
-    }
-    size_t pos = 8U;
-    bool have_ihdr = false, seen_iend = false;
-    bool have_palette = false, have_transparency = false, have_idat = false, end_idat = false;
-    uint32_t width = 0U, height = 0U;
-    uint8_t bit_depth = 0U, color_type = 0U, interlace = 0U;
+typedef struct png_decoder {
+    sulfur_image_png_info info;
+    uint32_t width, height;
     uint8_t palette[256][4];
-    size_t palette_count = 0U;
-    bool has_trns_gray = false, has_trns_rgb = false;
-    uint16_t trns_gray = 0U, trns_r = 0U, trns_g = 0U, trns_b = 0U;
-    for (size_t i = 0U; i < 256U; ++i) {
-        palette[i][0] = palette[i][1] = palette[i][2] = 0U;
-        palette[i][3] = 255U;
-    }
-    uint8_t *idat = NULL;
-    size_t idat_len = 0U, idat_cap = 0U;
-    sulfur_status status = SULFUR_STATUS_SUCCESS;
+    size_t palette_count;
+    uint16_t key[3];
+    uint32_t chromaticities[8];
+    bool icc_profile;
+    bool cicp;
+    bool cicp_srgb;
+} png_decoder;
 
+typedef struct png_pass {
+    uint32_t x, y, step_x, step_y;
+    uint32_t width, height;
+    size_t row_bytes;
+} png_pass;
+
+static bool png_color_matrix(const uint32_t coordinates[8], double matrix[3][3])
+{
+    double primaries[3][3], white[3];
+    for (size_t i = 0U; i < 4U; ++i) {
+        const double x = coordinates[i * 2U] / 100000.0;
+        const double y = coordinates[i * 2U + 1U] / 100000.0;
+        const double z = 1.0 - x - y;
+        if (i == 0U) {
+            if (!(y > 0.0)) {
+                return false;
+            }
+            white[0] = x / y;
+            white[1] = 1.0;
+            white[2] = z / y;
+        } else {
+            primaries[0][i - 1U] = x;
+            primaries[1][i - 1U] = y;
+            primaries[2][i - 1U] = z;
+        }
+    }
+    double inverse[3][3];
+    for (size_t row = 0U; row < 3U; ++row) {
+        for (size_t column = 0U; column < 3U; ++column) {
+            inverse[row][column] = primaries[(column + 1U) % 3U][(row + 1U) % 3U] *
+                primaries[(column + 2U) % 3U][(row + 2U) % 3U] -
+                primaries[(column + 1U) % 3U][(row + 2U) % 3U] *
+                primaries[(column + 2U) % 3U][(row + 1U) % 3U];
+        }
+    }
+    const double determinant = primaries[0][0] * inverse[0][0] + primaries[0][1] * inverse[1][0] +
+        primaries[0][2] * inverse[2][0];
+    if (fabs(determinant) < 1e-12) {
+        return false;
+    }
+    const double bradford[3][3] = {{.8951, .2664, -.1614}, {-.7502, 1.7135, .0367}, {.0389, -.0685, 1.0296}};
+    const double from_bradford[3][3] = {{.9869929, -.1470543, .1599627},
+        {.4323053, .5183603, .0492912}, {-.0085287, .0400428, .9684867}};
+    const double to_srgb[3][3] = {{3.24096994, -1.53738318, -.49861076},
+        {-.96924364, 1.87596750, .04155506}, {.05563008, -.20397696, 1.05697151}};
+    const double d65[] = {.3127 / .3290, 1.0, (1.0 - .3127 - .3290) / .3290};
+    double adaptation[3];
+    for (size_t i = 0U; i < 3U; ++i) {
+        const double source = bradford[i][0] * white[0] + bradford[i][1] * white[1] + bradford[i][2] * white[2];
+        if (fabs(source) < 1e-12) {
+            return false;
+        }
+        adaptation[i] = (bradford[i][0] * d65[0] + bradford[i][1] * d65[1] + bradford[i][2] * d65[2]) / source;
+    }
+    for (size_t column = 0U; column < 3U; ++column) {
+        const double scale = (inverse[column][0] * white[0] + inverse[column][1] * white[1] +
+            inverse[column][2] * white[2]) / determinant;
+        double cones[3], xyz[3];
+        for (size_t i = 0U; i < 3U; ++i) {
+            cones[i] = (bradford[i][0] * primaries[0][column] + bradford[i][1] * primaries[1][column] +
+                bradford[i][2] * primaries[2][column]) * scale * adaptation[i];
+        }
+        for (size_t i = 0U; i < 3U; ++i) {
+            xyz[i] = from_bradford[i][0] * cones[0] + from_bradford[i][1] * cones[1] + from_bradford[i][2] * cones[2];
+        }
+        for (size_t i = 0U; i < 3U; ++i) {
+            matrix[i][column] = to_srgb[i][0] * xyz[0] + to_srgb[i][1] * xyz[1] + to_srgb[i][2] * xyz[2];
+        }
+    }
+    return true;
+}
+
+static void png_write_rgb(uint8_t *output, const uint16_t color[3], uint32_t maximum,
+    double gamma, const double (*matrix)[3])
+{
+    if (gamma == 0.0 && matrix == NULL) {
+        for (size_t c = 0U; c < 3U; ++c) {
+            output[c] = (uint8_t)(((uint32_t)color[c] * 255U + maximum / 2U) / maximum);
+        }
+        return;
+    }
+    double linear[3];
+    for (size_t c = 0U; c < 3U; ++c) {
+        const double value = (double)color[c] / maximum;
+        linear[c] = gamma != 0.0 ? pow(value, 1.0 / gamma) :
+            value <= .04045 ? value / 12.92 : pow((value + .055) / 1.055, 2.4);
+    }
+    for (size_t c = 0U; c < 3U; ++c) {
+        const double value = matrix != NULL ? matrix[c][0] * linear[0] + matrix[c][1] * linear[1] +
+            matrix[c][2] * linear[2] : linear[c];
+        const double clamped = fmin(1.0, fmax(0.0, value));
+        const double srgb = clamped <= .0031308 ? 12.92 * clamped : 1.055 * pow(clamped, 1.0 / 2.4) - .055;
+        output[c] = (uint8_t)lround(255.0 * srgb);
+    }
+}
+
+static bool png_valid_icc_header(const uint8_t *data, size_t length)
+{
+    size_t name = 0U;
+    while (name < length && name < 80U && data[name] != 0U) {
+        if (data[name] < 32U || (data[name] > 126U && data[name] < 161U) ||
+            (data[name] == 32U && (name == 0U || data[name - 1U] == 32U))) {
+            return false;
+        }
+        ++name;
+    }
+    return name > 0U && name <= 79U && length >= name + 8U &&
+        data[name - 1U] != 32U && data[name] == 0U && data[name + 1U] == 0U;
+}
+
+static bool png_chunk_type_valid(const uint8_t *type)
+{
+    for (size_t i = 0U; i < 4U; ++i) {
+        if ((type[i] < 'A' || type[i] > 'Z') && (type[i] < 'a' || type[i] > 'z')) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static sulfur_status png_chunks(const uint8_t *bytes, size_t size, const sulfur_image_limits *limits,
+    png_decoder *png, size_t *idat_length)
+{
+    bool header = false, data = false, ended_data = false;
+    size_t pos = 8U;
     while (size - pos >= 12U) {
-        uint32_t chunk_len = read_be32(&bytes[pos]);
-        const uint8_t *type = &bytes[pos + 4U];
-        pos += 8U;
-        if (chunk_len > INT32_MAX || chunk_len > size - pos - 4U) {
-            status = SULFUR_STATUS_INVALID_ARGUMENT;
-            break;
+        const uint32_t length = read_be32(bytes + pos);
+        const uint8_t *type = bytes + pos + 4U;
+        const uint8_t *chunk = type + 4U;
+        if (length > INT32_MAX || length > size - pos - 12U || !png_chunk_type_valid(type) ||
+            png_crc(type, (size_t)length + 4U) != read_be32(chunk + length) ||
+            (!header && memcmp(type, "IHDR", 4U) != 0)) {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
         }
-        const uint8_t *cdata = &bytes[pos];
-        if (png_crc(type, (size_t)chunk_len + 4U) != read_be32(cdata + chunk_len) ||
-            (!have_ihdr && memcmp(type, "IHDR", 4U) != 0)) {
-            status = SULFUR_STATUS_INVALID_ARGUMENT;
-            break;
-        }
-        if (have_idat && memcmp(type, "IDAT", 4U) != 0) {
-            end_idat = true;
+        if (data && memcmp(type, "IDAT", 4U) != 0) {
+            ended_data = true;
         }
         if (memcmp(type, "IHDR", 4U) == 0) {
-            if (have_ihdr || chunk_len != 13U) {
-                status = SULFUR_STATUS_INVALID_ARGUMENT;
-                break;
-            }
-            width = read_be32(&cdata[0]);
-            height = read_be32(&cdata[4]);
-            bit_depth = cdata[8];
-            color_type = cdata[9];
-            uint8_t comp = cdata[10];
-            uint8_t filt = cdata[11];
-            interlace = cdata[12];
-            if (comp != 0U || filt != 0U || interlace > 1U ||
-                width > INT32_MAX || height > INT32_MAX) {
-                status = SULFUR_STATUS_INVALID_ARGUMENT;
-                break;
-            }
-            if (interlace != 0U || bit_depth > 8U) {
-                status = SULFUR_STATUS_UNSUPPORTED;
-                break;
-            }
-            status = check_image_limits(width, height, max_dimension, max_pixels);
-            if (status != SULFUR_STATUS_SUCCESS) break;
-            bool depth_ok = false;
-            if (color_type == 0U || color_type == 3U) {
-                depth_ok = (bit_depth == 1U || bit_depth == 2U ||
-                            bit_depth == 4U || bit_depth == 8U);
-            } else if (color_type == 2U || color_type == 4U || color_type == 6U) {
-                depth_ok = (bit_depth == 8U);
-            }
-            if (!depth_ok) {
-                status = SULFUR_STATUS_UNSUPPORTED;
-                break;
-            }
-            have_ihdr = true;
-        } else if (memcmp(type, "PLTE", 4U) == 0) {
-            if (have_palette || have_transparency || have_idat || color_type == 0U ||
-                color_type == 4U || chunk_len == 0U || chunk_len % 3U != 0U ||
-                chunk_len / 3U > (color_type == 3U ? 1U << bit_depth : 256U)) {
-                status = SULFUR_STATUS_INVALID_ARGUMENT;
-                break;
-            }
-            palette_count = chunk_len / 3U;
-            for (size_t i = 0U; i < palette_count; ++i) {
-                palette[i][0] = cdata[i * 3U];
-                palette[i][1] = cdata[i * 3U + 1U];
-                palette[i][2] = cdata[i * 3U + 2U];
-            }
-            have_palette = true;
-        } else if (memcmp(type, "tRNS", 4U) == 0) {
-            if (have_transparency || have_idat) {
-                status = SULFUR_STATUS_INVALID_ARGUMENT;
-                break;
-            }
-            if (color_type == 3U) {
-                if (!have_palette || chunk_len == 0U || chunk_len > palette_count) {
-                    status = SULFUR_STATUS_INVALID_ARGUMENT;
-                    break;
-                }
-                for (size_t i = 0U; i < chunk_len; ++i) {
-                    palette[i][3] = cdata[i];
-                }
-            } else if (color_type == 0U && chunk_len == 2U) {
-                has_trns_gray = true;
-                trns_gray = (uint16_t)((cdata[0] << 8U) | cdata[1]);
-            } else if (color_type == 2U && chunk_len == 6U) {
-                has_trns_rgb = true;
-                trns_r = (uint16_t)((cdata[0] << 8U) | cdata[1]);
-                trns_g = (uint16_t)((cdata[2] << 8U) | cdata[3]);
-                trns_b = (uint16_t)((cdata[4] << 8U) | cdata[5]);
-            } else {
-                status = SULFUR_STATUS_INVALID_ARGUMENT;
-                break;
-            }
-            have_transparency = true;
-        } else if (memcmp(type, "IDAT", 4U) == 0) {
-            if (end_idat || (color_type == 3U && !have_palette)) {
-                status = SULFUR_STATUS_INVALID_ARGUMENT;
-                break;
-            }
-            have_idat = true;
-            if (chunk_len > SIZE_MAX - idat_len) {
-                status = SULFUR_STATUS_INVALID_RANGE;
-                break;
-            }
-            if (idat_len + chunk_len > idat_cap) {
-                size_t next = idat_cap == 0U ? 4096U : idat_cap;
-                while (next < idat_len + chunk_len) {
-                    next = next > SIZE_MAX / 2U ? idat_len + chunk_len : next * 2U;
-                }
-                uint8_t *grown = realloc(idat, next);
-                if (grown == NULL) {
-                    status = SULFUR_STATUS_ALLOCATION_FAILED;
-                    break;
-                }
-                idat = grown;
-                idat_cap = next;
-            }
-            if (chunk_len != 0U) {
-                memcpy(&idat[idat_len], cdata, chunk_len);
-                idat_len += chunk_len;
-            }
-        } else if (memcmp(type, "IEND", 4U) == 0) {
-            seen_iend = chunk_len == 0U && size - pos == 4U;
-            break;
-        } else if ((type[0] & 0x20U) == 0U) {
-            status = SULFUR_STATUS_UNSUPPORTED;
-            break;
-        }
-        pos += chunk_len + 4U;
-    }
-
-    if (status == SULFUR_STATUS_SUCCESS &&
-        (!have_ihdr || !seen_iend || idat_len == 0U ||
-         (color_type == 3U && palette_count == 0U))) {
-        status = SULFUR_STATUS_INVALID_ARGUMENT;
-    }
-    if (status != SULFUR_STATUS_SUCCESS) {
-        free(idat);
-        return status;
-    }
-
-    size_t channels = color_type == 2U ? 3U : color_type == 4U ? 2U
-                    : color_type == 6U ? 4U : 1U;
-    size_t bits_per_pixel = channels * bit_depth;
-    size_t filter_bpp = (bits_per_pixel + 7U) / 8U;
-    size_t row_bytes = (size_t)(width / 8U) * bits_per_pixel +
-        (((size_t)(width % 8U) * bits_per_pixel + 7U) / 8U);
-    if ((size_t)height > SIZE_MAX / (row_bytes + 1U)) {
-        free(idat);
-        return SULFUR_STATUS_INVALID_RANGE;
-    }
-    size_t raw_cap = (row_bytes + 1U) * (size_t)height;
-    uint8_t *raw = malloc(raw_cap);
-    if (raw == NULL) {
-        free(idat);
-        return SULFUR_STATUS_ALLOCATION_FAILED;
-    }
-    size_t raw_len = 0U;
-    status = zlib_inflate(idat, idat_len, raw, raw_cap, &raw_len);
-    free(idat);
-    if (status == SULFUR_STATUS_SUCCESS && raw_len != raw_cap) {
-        status = SULFUR_STATUS_INVALID_ARGUMENT;
-    }
-    if (status != SULFUR_STATUS_SUCCESS) {
-        free(raw);
-        return status;
-    }
-
-    status = sulfur_image_internal_create(width, height, image);
-    if (status != SULFUR_STATUS_SUCCESS) {
-        free(raw);
-        return status;
-    }
-
-    for (uint32_t y = 0U; y < height; ++y) {
-        uint8_t *scan = &raw[(size_t)y * (row_bytes + 1U)];
-        uint8_t ftype = scan[0];
-        uint8_t *cur = &scan[1];
-        const uint8_t *prev = y > 0U ? &raw[(size_t)(y - 1U) * (row_bytes + 1U) + 1U] : NULL;
-        for (size_t x = 0U; x < row_bytes; ++x) {
-            int a = x >= filter_bpp ? cur[x - filter_bpp] : 0;
-            int b = prev != NULL ? prev[x] : 0;
-            int c = (prev != NULL && x >= filter_bpp) ? prev[x - filter_bpp] : 0;
-            if (ftype == 0U) {
-                /* None */
-            } else if (ftype == 1U) {
-                cur[x] = (uint8_t)(cur[x] + a);
-            } else if (ftype == 2U) {
-                cur[x] = (uint8_t)(cur[x] + b);
-            } else if (ftype == 3U) {
-                cur[x] = (uint8_t)(cur[x] + ((a + b) >> 1));
-            } else if (ftype == 4U) {
-                cur[x] = (uint8_t)(cur[x] + paeth_predictor(a, b, c));
-            } else {
-                free(raw);
-                sulfur_image_destroy(*image);
-                *image = NULL;
+            if (header || length != 13U || chunk[9] > 6U || chunk[9] == 1U || chunk[9] == 5U ||
+                chunk[10] != 0U || chunk[11] != 0U || chunk[12] > 1U) {
                 return SULFUR_STATUS_INVALID_ARGUMENT;
             }
-        }
-        uint8_t *dst = &(*image)->pixels[(size_t)y * (size_t)width * 4U];
-        for (uint32_t x = 0U; x < width; ++x) {
-            uint8_t *out = &dst[(size_t)x * 4U];
-            if (color_type == 6U) {
-                memcpy(out, &cur[(size_t)x * 4U], 4U);
-            } else if (color_type == 2U) {
-                out[0] = cur[(size_t)x * 3U];
-                out[1] = cur[(size_t)x * 3U + 1U];
-                out[2] = cur[(size_t)x * 3U + 2U];
-                out[3] = (has_trns_rgb && out[0] == trns_r &&
-                          out[1] == trns_g && out[2] == trns_b) ? 0U : 255U;
-            } else if (color_type == 4U) {
-                out[0] = out[1] = out[2] = cur[(size_t)x * 2U];
-                out[3] = cur[(size_t)x * 2U + 1U];
+            png->width = read_be32(chunk);
+            png->height = read_be32(chunk + 4U);
+            png->info = (sulfur_image_png_info){.bit_depth = chunk[8], .color_type = chunk[9],
+                .interlaced = chunk[12] == 1U, .alpha_channel = (chunk[9] & 4U) != 0U};
+            const uint8_t depth = png->info.bit_depth, color = png->info.color_type;
+            if (png->width > INT32_MAX || png->height > INT32_MAX ||
+                !(depth == 8U || (depth == 16U && color != 3U) ||
+                ((depth == 1U || depth == 2U || depth == 4U) && (color == 0U || color == 3U)))) {
+                return SULFUR_STATUS_INVALID_ARGUMENT;
+            }
+            const sulfur_status status = check_image_limits(png->width, png->height, limits);
+            if (status != SULFUR_STATUS_SUCCESS) {
+                return status;
+            }
+            header = true;
+        } else if (memcmp(type, "PLTE", 4U) == 0) {
+            const uint8_t color = png->info.color_type;
+            const unsigned maximum = color == 3U ? 1U << png->info.bit_depth : 256U;
+            if (png->palette_count != 0U || png->info.transparency_chunk || data || color == 0U || color == 4U ||
+                length == 0U || length % 3U != 0U || length / 3U > maximum) {
+                return SULFUR_STATUS_INVALID_ARGUMENT;
+            }
+            png->palette_count = length / 3U;
+            for (size_t i = 0U; i < png->palette_count; ++i) {
+                memcpy(png->palette[i], chunk + 3U * i, 3U);
+                png->palette[i][3] = 255U;
+            }
+        } else if (memcmp(type, "tRNS", 4U) == 0) {
+            const uint8_t color = png->info.color_type;
+            if (png->info.transparency_chunk || data) {
+                return SULFUR_STATUS_INVALID_ARGUMENT;
+            }
+            if (color == 3U && length > 0U && length <= png->palette_count) {
+                for (size_t i = 0U; i < length; ++i) {
+                    png->palette[i][3] = chunk[i];
+                }
+            } else if ((color == 0U && length == 2U) || (color == 2U && length == 6U)) {
+                const uint32_t mask = (UINT32_C(1) << png->info.bit_depth) - 1U;
+                for (size_t i = 0U; i < length / 2U; ++i) {
+                    png->key[i] = (uint16_t)((((uint32_t)chunk[2U * i] << 8U) | chunk[2U * i + 1U]) & mask);
+                }
             } else {
-                size_t bit_idx = (size_t)x * bit_depth;
-                unsigned shift = 8U - bit_depth - (unsigned)(bit_idx & 7U);
-                uint8_t mask = (uint8_t)((1U << bit_depth) - 1U);
-                uint8_t sample = (uint8_t)((cur[bit_idx >> 3U] >> shift) & mask);
-                if (color_type == 3U) {
-                    if (sample >= palette_count) {
-                        free(raw);
-                        sulfur_image_destroy(*image);
-                        *image = NULL;
-                        return SULFUR_STATUS_INVALID_ARGUMENT;
-                    }
-                    memcpy(out, palette[sample], 4U);
-                } else {
-                    uint8_t scale = bit_depth == 1U ? 255U : bit_depth == 2U ? 85U
-                                  : bit_depth == 4U ? 17U : 1U;
-                    out[0] = out[1] = out[2] = (uint8_t)(sample * scale);
-                    out[3] = (has_trns_gray && sample == trns_gray) ? 0U : 255U;
+                return SULFUR_STATUS_INVALID_ARGUMENT;
+            }
+            png->info.transparency_chunk = true;
+        } else if (memcmp(type, "gAMA", 4U) == 0) {
+            if (png->info.gamma != 0.0 || data || png->palette_count != 0U || length != 4U ||
+                read_be32(chunk) == 0U || read_be32(chunk) > INT32_MAX) {
+                return SULFUR_STATUS_INVALID_ARGUMENT;
+            }
+            png->info.gamma = read_be32(chunk) / 100000.0;
+        } else if (memcmp(type, "cHRM", 4U) == 0) {
+            if (png->info.chromaticities || data || png->palette_count != 0U || length != 32U) {
+                return SULFUR_STATUS_INVALID_ARGUMENT;
+            }
+            for (size_t i = 0U; i < 8U; ++i) {
+                png->chromaticities[i] = read_be32(chunk + 4U * i);
+                if (png->chromaticities[i] > 100000U ||
+                    (i % 2U == 1U && png->chromaticities[i] + png->chromaticities[i - 1U] > 100000U)) {
+                    return SULFUR_STATUS_INVALID_ARGUMENT;
                 }
             }
+            if (png->chromaticities[1] == 0U) {
+                return SULFUR_STATUS_INVALID_ARGUMENT;
+            }
+            png->info.chromaticities = true;
+        } else if (memcmp(type, "sRGB", 4U) == 0) {
+            if (png->info.srgb || data || png->palette_count != 0U || length != 1U || chunk[0] > 3U) {
+                return SULFUR_STATUS_INVALID_ARGUMENT;
+            }
+            png->info.srgb = true;
+        } else if (memcmp(type, "iCCP", 4U) == 0) {
+            if (png->icc_profile || data || png->palette_count != 0U || !png_valid_icc_header(chunk, length)) {
+                return SULFUR_STATUS_INVALID_ARGUMENT;
+            }
+            png->icc_profile = true;
+        } else if (memcmp(type, "cICP", 4U) == 0) {
+            if (png->cicp || data || png->palette_count != 0U || length != 4U || chunk[2] != 0U || chunk[3] > 1U) {
+                return SULFUR_STATUS_INVALID_ARGUMENT;
+            }
+            png->cicp = true;
+            png->cicp_srgb = chunk[0] == 1U && chunk[1] == 13U && chunk[3] == 1U;
+        } else if (memcmp(type, "IDAT", 4U) == 0) {
+            if (ended_data || (png->info.color_type == 3U && png->palette_count == 0U)) {
+                return SULFUR_STATUS_INVALID_ARGUMENT;
+            }
+            data = true;
+            *idat_length += length;
+        } else if (memcmp(type, "IEND", 4U) == 0) {
+            if (length != 0U || size - pos != 12U || *idat_length == 0U) {
+                return SULFUR_STATUS_INVALID_ARGUMENT;
+            }
+            return SULFUR_STATUS_SUCCESS;
+        } else if ((type[0] & 0x20U) == 0U) {
+            return SULFUR_STATUS_UNSUPPORTED;
         }
+        pos += (size_t)length + 12U;
     }
-    free(raw);
+    return SULFUR_STATUS_INVALID_ARGUMENT;
+}
+
+static uint16_t png_sample(const uint8_t *row, size_t sample, uint8_t depth)
+{
+    if (depth == 16U) {
+        return (uint16_t)((uint16_t)row[sample * 2U] << 8U | row[sample * 2U + 1U]);
+    }
+    if (depth == 8U) {
+        return row[sample];
+    }
+    const size_t bit = sample * depth;
+    return (uint16_t)((row[bit / 8U] >> (8U - depth - (unsigned)(bit % 8U))) & ((1U << depth) - 1U));
+}
+
+static sulfur_status png_unfilter(uint8_t *current, const uint8_t *previous, size_t length,
+    size_t pixel_bytes, uint8_t filter)
+{
+    if (filter > 4U) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (filter == 0U) {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    for (size_t x = 0U; x < length; ++x) {
+        const int left = x >= pixel_bytes ? current[x - pixel_bytes] : 0;
+        const int above = previous != NULL ? previous[x] : 0;
+        const int diagonal = previous != NULL && x >= pixel_bytes ? previous[x - pixel_bytes] : 0;
+        const int predictor = filter == 1U ? left : filter == 2U ? above :
+            filter == 3U ? (left + above) / 2 : paeth_predictor(left, above, diagonal);
+        current[x] = (uint8_t)(current[x] + predictor);
+    }
     return SULFUR_STATUS_SUCCESS;
 }
 
+static sulfur_status png_pixels(png_decoder *png, const png_pass *passes, size_t pass_count,
+    size_t channels, uint8_t *raw, sulfur_image *image)
+{
+    const uint8_t type = png->info.color_type, depth = png->info.bit_depth;
+    const bool grayscale = type == 0U || type == 4U;
+    const uint32_t maximum = (UINT32_C(1) << depth) - 1U;
+    const bool srgb = png->info.srgb || png->cicp_srgb;
+    const double gamma = srgb ? 0.0 : png->info.gamma;
+    double transform[3][3];
+    const double (*matrix)[3] = NULL;
+    if (!srgb && png->info.chromaticities && !grayscale) {
+        if (!png_color_matrix(png->chromaticities, transform)) {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        matrix = transform;
+    }
+    for (size_t i = 0U; i < png->palette_count && type == 3U; ++i) {
+        uint8_t *entry = png->palette[i];
+        const uint16_t color[] = {entry[0], entry[1], entry[2]};
+        png_write_rgb(entry, color, 255U, gamma, matrix);
+    }
+    for (size_t pass = 0U; pass < pass_count; ++pass) {
+        const png_pass *layout = &passes[pass];
+        if (layout->width == 0U || layout->height == 0U) {
+            continue;
+        }
+        const uint8_t *previous = NULL;
+        for (uint32_t y = 0U; y < layout->height; ++y) {
+            const uint8_t filter = *raw++;
+            sulfur_status status = png_unfilter(raw, previous, layout->row_bytes, (channels * depth + 7U) / 8U, filter);
+            if (status != SULFUR_STATUS_SUCCESS) {
+                return status;
+            }
+            uint8_t *dest = image->pixels + (size_t)(layout->y + y * layout->step_y) * image->info.stride;
+            for (uint32_t x = 0U; x < layout->width; ++x) {
+                uint8_t *pixel = dest + (size_t)(layout->x + x * layout->step_x) * 4U;
+                const size_t index = (size_t)x * channels;
+                const uint16_t first = png_sample(raw, index, depth);
+                if (type == 3U) {
+                    if (first >= png->palette_count) {
+                        return SULFUR_STATUS_INVALID_ARGUMENT;
+                    }
+                    memcpy(pixel, png->palette[first], 4U);
+                    continue;
+                }
+                const uint16_t color[] = {first, grayscale ? first : png_sample(raw, index + 1U, depth),
+                    grayscale ? first : png_sample(raw, index + 2U, depth)};
+                uint32_t alpha = png->info.alpha_channel ? png_sample(raw, index + channels - 1U, depth) : maximum;
+                if (png->info.transparency_chunk && (grayscale ? first == png->key[0] :
+                    color[0] == png->key[0] && color[1] == png->key[1] && color[2] == png->key[2])) {
+                    alpha = 0U;
+                }
+                png_write_rgb(pixel, color, maximum, gamma, matrix);
+                pixel[3] = (uint8_t)((alpha * 255U + maximum / 2U) / maximum);
+            }
+            previous = raw;
+            raw += layout->row_bytes;
+        }
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static sulfur_status decode_png(const uint8_t *bytes, size_t size, const sulfur_image_limits *limits,
+    sulfur_image **image)
+{
+    png_decoder png = {0};
+    size_t idat_length = 0U;
+    sulfur_status status = png_chunks(bytes, size, limits, &png, &idat_length);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    if ((png.cicp && !png.cicp_srgb) || (png.icc_profile && !png.cicp_srgb)) {
+        return SULFUR_STATUS_UNSUPPORTED;
+    }
+    png_pass passes[7] = {
+        {.x = 0, .y = 0, .step_x = 8, .step_y = 8}, {.x = 4, .y = 0, .step_x = 8, .step_y = 8},
+        {.x = 0, .y = 4, .step_x = 4, .step_y = 8}, {.x = 2, .y = 0, .step_x = 4, .step_y = 4},
+        {.x = 0, .y = 2, .step_x = 2, .step_y = 4}, {.x = 1, .y = 0, .step_x = 2, .step_y = 2},
+        {.x = 0, .y = 1, .step_x = 1, .step_y = 2},
+    };
+    const size_t pass_count = png.info.interlaced ? 7U : 1U;
+    if (!png.info.interlaced) {
+        passes[0] = (png_pass){.step_x = 1U, .step_y = 1U};
+    }
+    const uint8_t type = png.info.color_type;
+    const size_t channels = type == 2U ? 3U : type == 4U ? 2U : type == 6U ? 4U : 1U;
+    size_t raw_size = 0U;
+    if (idat_length > limits->max_temporary_bytes) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    const size_t available = limits->max_temporary_bytes - idat_length;
+    for (size_t i = 0U; i < pass_count; ++i) {
+        png_pass *pass = &passes[i];
+        if (png.width <= pass->x || png.height <= pass->y) {
+            continue;
+        }
+        pass->width = 1U + (png.width - 1U - pass->x) / pass->step_x;
+        pass->height = 1U + (png.height - 1U - pass->y) / pass->step_y;
+        const uint64_t row = ((uint64_t)pass->width * channels * png.info.bit_depth + 7U) / 8U;
+        if (row >= SIZE_MAX || pass->height > (available - raw_size) / ((size_t)row + 1U)) {
+            return SULFUR_STATUS_INVALID_RANGE;
+        }
+        pass->row_bytes = (size_t)row;
+        raw_size += (pass->row_bytes + 1U) * pass->height;
+    }
+    uint8_t *idat = malloc(idat_length);
+    uint8_t *raw = malloc(raw_size);
+    if (idat == NULL || raw == NULL) {
+        free(idat);
+        free(raw);
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    size_t copied = 0U;
+    for (size_t pos = 8U; pos < size && copied < idat_length;) {
+        const uint32_t length = read_be32(bytes + pos);
+        if (memcmp(bytes + pos + 4U, "IDAT", 4U) == 0) {
+            memcpy(idat + copied, bytes + pos + 8U, length);
+            copied += length;
+        }
+        pos += (size_t)length + 12U;
+    }
+    size_t expanded = 0U;
+    status = zlib_inflate(idat, idat_length, raw, raw_size, &expanded);
+    free(idat);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = expanded == raw_size ? sulfur_image_internal_create(png.width, png.height, image) :
+            SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = png_pixels(&png, passes, pass_count, channels, raw, *image);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            (*image)->png = png.info;
+        } else {
+            sulfur_image_destroy(*image);
+            *image = NULL;
+        }
+    }
+    free(raw);
+    return status;
+}
+
 static sulfur_status decode_bmp(const uint8_t *bytes, size_t size,
-                                uint32_t max_dimension, uint64_t max_pixels,
+                                const sulfur_image_limits *limits,
                                 sulfur_image **image)
 {
     if (size < 54U) {
@@ -734,7 +936,7 @@ static sulfur_status decode_bmp(const uint8_t *bytes, size_t size,
     bool top_down = raw_h < 0;
     uint32_t width = (uint32_t)raw_w;
     uint32_t height = (uint32_t)(top_down ? -raw_h : raw_h);
-    sulfur_status status = check_image_limits(width, height, max_dimension, max_pixels);
+    sulfur_status status = check_image_limits(width, height, limits);
     if (status != SULFUR_STATUS_SUCCESS) {
         return status;
     }
@@ -787,7 +989,7 @@ static bool pnm_next_token(const uint8_t *bytes, size_t size, size_t *pos,
 }
 
 static sulfur_status decode_pnm(const uint8_t *bytes, size_t size,
-                                uint32_t max_dimension, uint64_t max_pixels,
+                                const sulfur_image_limits *limits,
                                 sulfur_image **image)
 {
     char magic[8];
@@ -822,7 +1024,7 @@ static sulfur_status decode_pnm(const uint8_t *bytes, size_t size,
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     uint32_t width = (uint32_t)w_ul, height = (uint32_t)h_ul;
-    sulfur_status status = check_image_limits(width, height, max_dimension, max_pixels);
+    sulfur_status status = check_image_limits(width, height, limits);
     if (status != SULFUR_STATUS_SUCCESS) return status;
     size_t channels = magic[1] == '6' ? 3U : 1U;
     size_t needed = (size_t)width * (size_t)height * channels;
@@ -847,28 +1049,87 @@ static sulfur_status decode_pnm(const uint8_t *bytes, size_t size,
     return SULFUR_STATUS_SUCCESS;
 }
 
-sulfur_status sulfur_image_decode_memory(const void *data, size_t byte_count,
-                                         uint32_t max_dimension,
-                                         uint64_t max_pixels,
-                                         sulfur_image **image)
+static sulfur_status image_decode(const void *data, size_t byte_count, const sulfur_image_limits *limits,
+    sulfur_image **image)
 {
     if (data == NULL || byte_count == 0U || image == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     *image = NULL;
+    if (byte_count > limits->max_source_bytes) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
     const uint8_t *bytes = data;
     static const uint8_t png_sig[8] = {137U, 80U, 78U, 71U, 13U, 10U, 26U, 10U};
     if (byte_count >= 8U && memcmp(bytes, png_sig, 8U) == 0) {
-        return decode_png(bytes, byte_count, max_dimension, max_pixels, image);
+        return decode_png(bytes, byte_count, limits, image);
+    }
+    if (byte_count >= 2U && bytes[0] == 0xffU && bytes[1] == 0xd8U) {
+        return sulfur_image_decode_jpeg(bytes, byte_count, limits, image);
     }
     if (byte_count >= 2U && bytes[0] == 'B' && bytes[1] == 'M') {
-        return decode_bmp(bytes, byte_count, max_dimension, max_pixels, image);
+        return decode_bmp(bytes, byte_count, limits, image);
     }
     if (byte_count >= 2U && bytes[0] == 'P' &&
         (bytes[1] == '5' || bytes[1] == '6')) {
-        return decode_pnm(bytes, byte_count, max_dimension, max_pixels, image);
+        return decode_pnm(bytes, byte_count, limits, image);
     }
     return SULFUR_STATUS_UNSUPPORTED;
+}
+
+sulfur_status sulfur_image_decode_memory_with_limits(const void *data, size_t byte_count,
+    const sulfur_image_limits *limits, sulfur_image **image)
+{
+    const sulfur_image_limits resolved = image_limits(limits);
+    return image_decode(data, byte_count, &resolved, image);
+}
+
+sulfur_status sulfur_image_decode_memory(const void *data, size_t byte_count, uint32_t max_dimension,
+    uint64_t max_pixels, sulfur_image **image)
+{
+    const sulfur_image_limits limits = {.max_dimension = max_dimension, .max_pixels = max_pixels};
+    return sulfur_image_decode_memory_with_limits(data, byte_count, &limits, image);
+}
+
+sulfur_status sulfur_image_load_file(const char *path, const sulfur_image_limits *limits, sulfur_image **image)
+{
+    if (path == NULL || path[0] == '\0' || image == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *image = NULL;
+    FILE *file = fopen(path, "rb");
+    if (file == NULL) {
+        return SULFUR_STATUS_TRANSFER_FAILED;
+    }
+    sulfur_image_limits resolved = image_limits(limits);
+    sulfur_status status = SULFUR_STATUS_TRANSFER_FAILED;
+    uint8_t *bytes = NULL;
+    size_t length = 0U;
+    if (fseek(file, 0L, SEEK_END) == 0) {
+        const long end = ftell(file);
+        if (end == 0L) {
+            status = SULFUR_STATUS_INVALID_ARGUMENT;
+        } else if (end > 0L && ((uintmax_t)end > resolved.max_source_bytes || (uintmax_t)end > resolved.max_temporary_bytes)) {
+            status = SULFUR_STATUS_INVALID_RANGE;
+        } else if (end > 0L && fseek(file, 0L, SEEK_SET) == 0) {
+            length = (size_t)end;
+            bytes = malloc(length);
+            if (bytes == NULL) {
+                status = SULFUR_STATUS_ALLOCATION_FAILED;
+            } else if (fread(bytes, 1U, length, file) == length && fgetc(file) == EOF && !ferror(file)) {
+                status = SULFUR_STATUS_SUCCESS;
+            }
+        }
+    }
+    if (fclose(file) != 0 && status == SULFUR_STATUS_SUCCESS) {
+        status = SULFUR_STATUS_TRANSFER_FAILED;
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        resolved.max_temporary_bytes -= length;
+        status = image_decode(bytes, length, &resolved, image);
+    }
+    free(bytes);
+    return status;
 }
 
 static int b64_val(unsigned char c)
@@ -881,9 +1142,9 @@ static int b64_val(unsigned char c)
     return -1;
 }
 
-sulfur_status sulfur_data_uri_decode(const char *uri, size_t max_bytes,
+static sulfur_status data_uri_decode(const char *uri, size_t max_bytes,
                                      char media_out[64], uint8_t **bytes_out,
-                                     size_t *length_out)
+                                     size_t *length_out, size_t *allocation)
 {
     if (uri == NULL || media_out == NULL || bytes_out == NULL ||
         length_out == NULL) {
@@ -923,7 +1184,7 @@ sulfur_status sulfur_data_uri_decode(const char *uri, size_t max_bytes,
     }
     const char *payload = comma + 1U;
     size_t payload_len = strlen(payload);
-    size_t limit = max_bytes == 0U ? (64U * 1024U * 1024U) : max_bytes;
+    size_t limit = max_bytes < SIZE_MAX ? max_bytes : SIZE_MAX - 1U;
 
     if (is_base64) {
         size_t capacity = (payload_len / 4U) * 3U + 3U;
@@ -996,6 +1257,9 @@ sulfur_status sulfur_data_uri_decode(const char *uri, size_t max_bytes,
         buf[out] = 0U;
         *bytes_out = buf;
         *length_out = out;
+        if (allocation != NULL) {
+            *allocation = capacity + 1U;
+        }
         return SULFUR_STATUS_SUCCESS;
     }
 
@@ -1031,13 +1295,21 @@ sulfur_status sulfur_data_uri_decode(const char *uri, size_t max_bytes,
     buf[out] = 0U;
     *bytes_out = buf;
     *length_out = out;
+    if (allocation != NULL) {
+        *allocation = capacity + 1U;
+    }
     return SULFUR_STATUS_SUCCESS;
 }
 
-sulfur_status sulfur_image_decode_data_uri(const char *uri,
-                                           uint32_t max_dimension,
-                                           uint64_t max_pixels,
-                                           sulfur_image **image)
+sulfur_status sulfur_data_uri_decode(const char *uri, size_t max_bytes,
+    char media_out[64], uint8_t **bytes_out, size_t *length_out)
+{
+    return data_uri_decode(uri, max_bytes != 0U ? max_bytes : 64U * 1024U * 1024U,
+        media_out, bytes_out, length_out, NULL);
+}
+
+sulfur_status sulfur_image_decode_data_uri_with_limits(const char *uri, const sulfur_image_limits *limits,
+    sulfur_image **image)
 {
     if (uri == NULL || image == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
@@ -1045,18 +1317,23 @@ sulfur_status sulfur_image_decode_data_uri(const char *uri,
     *image = NULL;
     char media[64];
     uint8_t *bytes = NULL;
-    size_t len = 0U;
-    sulfur_status status = sulfur_data_uri_decode(uri, 64U * 1024U * 1024U,
-                                                  media, &bytes, &len);
+    sulfur_image_limits resolved = image_limits(limits);
+    const size_t capacity = resolved.max_source_bytes < resolved.max_temporary_bytes ?
+        resolved.max_source_bytes : resolved.max_temporary_bytes - 1U;
+    size_t len = 0U, allocation = 0U;
+    sulfur_status status = data_uri_decode(uri, capacity, media, &bytes, &len, &allocation);
     if (status != SULFUR_STATUS_SUCCESS) {
         return status;
     }
-    if (strcmp(media, "image/svg+xml") == 0) {
-        free(bytes);
-        return SULFUR_STATUS_UNSUPPORTED;
-    }
-    status = sulfur_image_decode_memory(bytes, len, max_dimension, max_pixels,
-                                        image);
+    resolved.max_temporary_bytes -= allocation;
+    status = image_decode(bytes, len, &resolved, image);
     free(bytes);
     return status;
+}
+
+sulfur_status sulfur_image_decode_data_uri(const char *uri, uint32_t max_dimension, uint64_t max_pixels,
+    sulfur_image **image)
+{
+    const sulfur_image_limits limits = {.max_dimension = max_dimension, .max_pixels = max_pixels};
+    return sulfur_image_decode_data_uri_with_limits(uri, &limits, image);
 }

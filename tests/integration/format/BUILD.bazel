@@ -13,3 +13,11 @@ cc_test(
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     deps = ["//:sulfur_graphics_obj", "@cmocka//:cmocka"],
 )
+
+cc_test(
+    name = "image_graphics_test",
+    srcs = ["image_graphics_test.c"],
+    data = ["//tests/unit/format:jpeg_fixtures/rgb_scans.jpg"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    deps = ["//:sulfur_graphics", "//:sulfur_window", "@cmocka//:cmocka"],
+)

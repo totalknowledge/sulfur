@@ -12,12 +12,13 @@
 #include <string.h>
 #include <time.h>
 
-enum { MATERIAL_COUNT = 12, CARD_COUNT = 16, MAP_COUNT = 4, WIDTH = 1040, HEIGHT = 800 };
+enum { MATERIAL_COUNT = 12, CARD_COUNT = 16, MAP_COUNT = 6, WIDTH = 1040, HEIGHT = 800 };
 
 typedef struct gallery {
     sulfur_graphics_geometry *sphere;
     sulfur_graphics_geometry *receiver;
     sulfur_graphics_texture *maps[MAP_COUNT];
+    sulfur_graphics_target *hdr;
     sulfur_graphics_material materials[MATERIAL_COUNT];
 } gallery;
 
@@ -27,6 +28,14 @@ typedef struct spotlight_controls {
     float outer;
     float range;
     bool paused;
+    bool pbr;
+    bool key_only;
+    float exposure;
+    float yaw;
+    float pitch;
+    float roughness_bias;
+    float metallic_bias;
+    sulfur_graphics_tone_map tone_map;
 } spotlight_controls;
 
 static sulfur_event_flow spotlight_key(const void *payload, void *user)
@@ -36,6 +45,34 @@ static sulfur_event_flow spotlight_key(const void *payload, void *user)
     if (event->window_id != controls->window_id ||
         (event->kind != SULFUR_INPUT_KEY_PRESSED && event->kind != SULFUR_INPUT_KEY_REPEATED)) {
         return SULFUR_EVENT_CONTINUE;
+    }
+    if (event->control_index == KEY_P && event->kind == SULFUR_INPUT_KEY_PRESSED) {
+        controls->pbr = !controls->pbr;
+    }
+    if (controls->pbr) {
+        switch (event->control_index) {
+        case KEY_A: controls->yaw = remainderf(controls->yaw - .07f, 2.f * SULFUR_MATH_PI_F32); break;
+        case KEY_D: controls->yaw = remainderf(controls->yaw + .07f, 2.f * SULFUR_MATH_PI_F32); break;
+        case KEY_W: controls->pitch = fminf(1.3f, controls->pitch + .07f); break;
+        case KEY_S: controls->pitch = fmaxf(-1.3f, controls->pitch - .07f); break;
+        case KEY_R: controls->roughness_bias = fminf(1.f, controls->roughness_bias + .05f); break;
+        case KEY_F: controls->roughness_bias = fmaxf(-1.f, controls->roughness_bias - .05f); break;
+        case KEY_M: controls->metallic_bias = fminf(1.f, controls->metallic_bias + .05f); break;
+        case KEY_N: controls->metallic_bias = fmaxf(-1.f, controls->metallic_bias - .05f); break;
+        case KEY_MINUS: controls->exposure = fmaxf(-8.f, controls->exposure - .25f); break;
+        case KEY_EQUAL: controls->exposure = fminf(8.f, controls->exposure + .25f); break;
+        case KEY_T:
+            if (event->kind == SULFUR_INPUT_KEY_PRESSED) {
+                controls->tone_map = (sulfur_graphics_tone_map)((controls->tone_map + 1U) % 3U);
+            }
+            break;
+        case KEY_L:
+            if (event->kind == SULFUR_INPUT_KEY_PRESSED) {
+                controls->key_only = !controls->key_only;
+            }
+            break;
+        default: break;
+        }
     }
     switch (event->control_index) {
         case KEY_DOWN: controls->inner = fmaxf(0.f, controls->inner - .035f); break;
@@ -114,6 +151,14 @@ static sulfur_status make_maps(sulfur_graphics_context *graphics, gallery *demo)
                     pixel[0] = pixel[1] = pixel[2] = tile ? 255U : 0U;
                 } else if (map == 2U) {
                     pixel[0] = pixel[1] = pixel[2] = tile ? 255U : 12U;
+                } else if (map == 4U) {
+                    pixel[0] = tile ? 255U : 52U;
+                    pixel[1] = tile ? 74U : 178U;
+                    pixel[2] = tile ? 245U : 25U;
+                } else if (map == 5U) {
+                    pixel[0] = (uint8_t)(128.f + 90.f * sinf((float)x * .785f));
+                    pixel[1] = (uint8_t)(128.f + 55.f * sinf((float)y * .785f));
+                    pixel[2] = 235U;
                 } else {
                     pixel[0] = pixel[1] = pixel[2] = 255U;
                 }
@@ -340,7 +385,169 @@ static sulfur_status draw(sulfur_graphics_target *target, const gallery *demo,
     return status;
 }
 
-static sulfur_status run(bool headless, size_t limit)
+static sulfur_status draw_pbr_card(sulfur_graphics_target *target, const gallery *demo,
+    const spotlight_controls *controls, const sulfur_graphics_lighting *lighting, size_t index,
+    float x, float y, float w, float h)
+{
+    const sulfur_graphics_color panel = {.red = .14f, .green = .18f, .blue = .24f, .alpha = 1.f};
+    sulfur_status status = sulfur_graphics_fill_rounded_rect(target, x, y, w, h, 9.f, panel);
+    sulfur_mat4f projection;
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_transform_perspective_f32(.62f, w / (h - 27.f), .1f, 30.f, &projection);
+    }
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    const sulfur_mat4f card_to_window = {{
+        w / WIDTH, 0.f, 0.f, (2.f * x + w) / WIDTH - 1.f,
+        0.f, (h - 27.f) / HEIGHT, 0.f, (2.f * y + h + 24.f) / HEIGHT - 1.f,
+        0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f,
+    }};
+    projection = sulfur_transform_compose_f32(card_to_window, projection);
+    const sulfur_mat4f view = sulfur_transform_compose_f32(
+        sulfur_transform_translation_f32((sulfur_vec3f){0, 0, -4.35f}),
+        sulfur_transform_compose_f32(sulfur_transform_rotate_x_f32(controls->pitch),
+            sulfur_transform_rotate_y_f32(controls->yaw)));
+    sulfur_graphics_depth_state depth = {.test = true, .write = true, .cull = SULFUR_GRAPHICS_CULL_BACK};
+    const sulfur_mat4f model = sulfur_transform_rotate_x_f32(.2f);
+    if (index == 12U || index == 13U) {
+        return sulfur_graphics_draw_spatial_material_lights(target, demo->sphere,
+            &demo->materials[index == 12U ? 2U : 0U], lighting->lights, lighting->light_count,
+            model, view, projection, depth);
+    }
+    sulfur_graphics_lit_material material;
+    status = sulfur_graphics_lit_material_init(&material, SULFUR_GRAPHICS_SHADING_PBR);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    const sulfur_vec3f colors[] = {{.66f, .84f, 1.f}, {.97f, .65f, .35f}, {.81f, .38f, .56f}};
+    const size_t column = index % 4U, row = index / 4U;
+    material.surface.diffuse = colors[row % 3U];
+    material.metallic = fminf(1.f, fmaxf(0.f, .5f * (float)column + controls->metallic_bias));
+    material.roughness = fminf(1.f, fmaxf(.045f, .17f + .33f * (float)row + controls->roughness_bias));
+    if (index == 3U || index == 7U) {
+        sulfur_graphics_material_map packed = {demo->maps[4], SULFUR_GRAPHICS_FILTER_NEAREST};
+        material.surface.diffuse_map = (sulfur_graphics_material_map){demo->maps[0], SULFUR_GRAPHICS_FILTER_LINEAR};
+        material.metallic_map = material.roughness_map = material.occlusion_map = packed;
+        material.metallic_channel = SULFUR_GRAPHICS_OPACITY_BLUE;
+        material.roughness_channel = SULFUR_GRAPHICS_OPACITY_GREEN;
+        material.metallic = material.roughness = 1.f;
+        if (index == 7U) {
+            material.normal_map = (sulfur_graphics_material_map){demo->maps[5], SULFUR_GRAPHICS_FILTER_LINEAR};
+            material.normal_sampling = (sulfur_graphics_map_sampling){.transform = true, .repeat = true, .scale = {2, 2}};
+        }
+    } else if (index == 11U) {
+        material.surface.emissive = (sulfur_vec3f){.16f, .73f, .95f};
+        material.surface.emissive_map = (sulfur_graphics_material_map){demo->maps[2], SULFUR_GRAPHICS_FILTER_LINEAR};
+        material.emissive_intensity = 3.f;
+    } else if (index == 14U) {
+        material.surface.double_sided = true;
+        depth.cull = SULFUR_GRAPHICS_CULL_NONE;
+        material.surface.coverage = SULFUR_GRAPHICS_COVERAGE_MASKED;
+        material.surface.opacity_map = (sulfur_graphics_material_map){demo->maps[3], SULFUR_GRAPHICS_FILTER_NEAREST};
+        material.surface.opacity_channel = SULFUR_GRAPHICS_OPACITY_ALPHA;
+    } else if (index == 15U) {
+        sulfur_mat4f back = sulfur_transform_compose_f32(
+            sulfur_transform_translation_f32((sulfur_vec3f){-.42f, .12f, -.6f}),
+            sulfur_transform_scale_uniform_f32(.75f));
+        material.surface.emissive = (sulfur_vec3f){.87f, .33f, .16f};
+        material.emissive_intensity = 2.f;
+        status = sulfur_graphics_draw_spatial_lit(target, demo->sphere, &material, lighting, back, view, projection, depth);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            return status;
+        }
+        material.surface.emissive = (sulfur_vec3f){0};
+        material.surface.diffuse = (sulfur_vec3f){.48f, .84f, .96f};
+        material.surface.opacity = .5f;
+        material.surface.coverage = SULFUR_GRAPHICS_COVERAGE_BLENDED;
+        depth.write = false;
+    }
+    return sulfur_graphics_draw_spatial_lit(target, demo->sphere, &material, lighting, model, view, projection, depth);
+}
+
+static sulfur_status render_pbr(gallery *demo, const spotlight_controls *controls, float time)
+{
+    const sulfur_graphics_light lights[] = {
+        {.type = SULFUR_GRAPHICS_LIGHT_DIRECTIONAL, .enabled = true, .color = {1, .94f, .86f},
+         .direction = {-.9f * cosf(time), -.65f, -1.f}, .intensity = 2.5f},
+        {.type = SULFUR_GRAPHICS_LIGHT_AMBIENT, .enabled = !controls->key_only,
+         .color = {.63f, .72f, 1}, .intensity = .32f},
+        {.type = SULFUR_GRAPHICS_LIGHT_POINT, .enabled = !controls->key_only,
+         .color = {.47f, .74f, 1}, .position = {1.4f, .8f * sinf(time), 1.7f}, .intensity = 3.f},
+        {.type = SULFUR_GRAPHICS_LIGHT_SPOT, .enabled = !controls->key_only, .color = {1, .44f, .55f},
+         .position = {-.7f, .9f * cosf(time), 2.2f}, .direction = {.2f, -.2f, -1.f},
+         .inner_cone = .25f, .outer_cone = .72f, .range = 4.f, .intensity = 5.f},
+    };
+    const sulfur_graphics_lighting lighting = {.lights = lights, .light_count = sizeof(lights) / sizeof(lights[0])};
+    sulfur_status status = sulfur_graphics_begin(demo->hdr, WIDTH, HEIGHT, 1);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    status = sulfur_graphics_clear(demo->hdr, (sulfur_graphics_color){.08f, .105f, .15f, 1.f});
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_graphics_set_orthographic(demo->hdr, 0.f, WIDTH, 0.f, HEIGHT);
+    }
+    const float w = (WIDTH - 76.f) / 4.f, h = (HEIGHT - 140.f) / 4.f;
+    for (size_t i = 0; i < CARD_COUNT && status == SULFUR_STATUS_SUCCESS; ++i) {
+        status = draw_pbr_card(demo->hdr, demo, controls, &lighting, i,
+            20.f + (float)(i % 4U) * (w + 12.f), 84.f + (float)(i / 4U) * (h + 12.f), w, h);
+    }
+    sulfur_status end = sulfur_graphics_end(demo->hdr);
+    return status == SULFUR_STATUS_SUCCESS ? end : status;
+}
+
+static sulfur_status show_pbr(sulfur_graphics_target *target, const gallery *demo, float width, float height,
+    const spotlight_controls *controls)
+{
+    const sulfur_graphics_color ink = {.red = .92f, .green = .96f, .blue = 1.f, .alpha = 1.f};
+    sulfur_graphics_texture *image = NULL;
+    sulfur_status status = sulfur_graphics_target_get_texture(demo->hdr, &image);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_graphics_set_orthographic(target, 0.f, width, 0.f, height);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_graphics_draw_tone_mapped(target, 0.f, 0.f, width, height, image,
+            SULFUR_GRAPHICS_FILTER_LINEAR, controls->exposure, controls->tone_map);
+    }
+    const char *const tones[] = {"None", "Reinhard", "ACES"};
+    char settings[240];
+    snprintf(settings, sizeof(settings), "Exposure %+.2f EV   %s   %s   Space Pause   P Traditional and spotlights",
+        controls->exposure, tones[controls->tone_map], controls->key_only ? "Key light" : "All lights");
+    const float sx = width / WIDTH, sy = height / HEIGHT;
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_graphics_draw_text(target, "Metallic–roughness materials", 20.f * sx, 30.f * sy,
+            24.f * sy, width - 40.f * sx, ink);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_graphics_draw_text(target, settings, 20.f * sx, 53.f * sy, 15.f * sy, width - 40.f * sx, ink);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_graphics_draw_text(target, "WASD Orbit   R/F Roughness   M/N Metallic   L Lights   -/= Exposure   T Tone map",
+            20.f * sx, 73.f * sy, 14.f * sy, width - 40.f * sx, ink);
+    }
+    const char *const labels[CARD_COUNT] = {
+        NULL, NULL, NULL, "Packed metallic / roughness / AO",
+        NULL, NULL, NULL, "Packed maps and normal map",
+        NULL, NULL, NULL, "HDR emission",
+        "Traditional", "Unlit", "Alpha masked", "HDR alpha blended",
+    };
+    const float w = (WIDTH - 76.f) / 4.f, h = (HEIGHT - 140.f) / 4.f;
+    for (size_t i = 0; i < CARD_COUNT && status == SULFUR_STATUS_SUCCESS; ++i) {
+        char factors[64];
+        const char *label = labels[i];
+        if (label == NULL) {
+            snprintf(factors, sizeof(factors), "Metallic %.2f   Roughness %.2f",
+                fminf(1.f, fmaxf(0.f, .5f * (float)(i % 4U) + controls->metallic_bias)),
+                fminf(1.f, fmaxf(.045f, .17f + .33f * (float)(i / 4U) + controls->roughness_bias)));
+            label = factors;
+        }
+        status = sulfur_graphics_draw_text(target, label, (31.f + (float)(i % 4U) * (w + 12.f)) * sx,
+            (104.f + (float)(i / 4U) * (h + 12.f)) * sy, 14.f * sy, (w - 22.f) * sx, ink);
+    }
+    return status;
+}
+
+static sulfur_status run(bool headless, bool pbr, size_t limit)
 {
     gallery demo = {0};
     sulfur_window_context *windows = NULL;
@@ -351,7 +558,9 @@ static sulfur_status run(bool headless, size_t limit)
     sulfur_event_loop *loop = NULL;
     sulfur_input_context *input = NULL;
     sulfur_event_subscription subscription;
-    spotlight_controls controls = {.inner = .18f, .outer = .43f, .range = 3.1f};
+    spotlight_controls controls = {
+        .inner = .18f, .outer = .43f, .range = 3.1f, .pbr = pbr, .tone_map = SULFUR_GRAPHICS_TONE_MAP_ACES,
+    };
     sulfur_status status;
     if (headless) {
         status = sulfur_graphics_context_create(&graphics);
@@ -442,6 +651,22 @@ static sulfur_status run(bool headless, size_t limit)
                     (double)(now.tv_nsec - started.tv_nsec) * 1.0e-9));
         }
         started = now;
+        if (controls.pbr) {
+            if (demo.hdr == NULL) {
+                status = sulfur_graphics_offscreen_target_create_hdr(graphics, WIDTH, HEIGHT, &demo.hdr);
+            }
+            if (status == SULFUR_STATUS_SUCCESS) {
+                status = render_pbr(&demo, &controls, time);
+            }
+            if (status == SULFUR_STATUS_UNSUPPORTED && !headless) {
+                controls.pbr = false;
+                fputs("The selected Vulkan device cannot blend and sample an RGBA32F target.\n", stderr);
+                status = SULFUR_STATUS_SUCCESS;
+            }
+            if (status != SULFUR_STATUS_SUCCESS) {
+                break;
+            }
+        }
         sulfur_graphics_target *target = NULL;
         if (!headless) {
             status = sulfur_window_frame_begin(window, &target);
@@ -451,7 +676,9 @@ static sulfur_status run(bool headless, size_t limit)
         }
         status = sulfur_pane_frame_begin(pane, &target);
         if (status == SULFUR_STATUS_SUCCESS) {
-            status = draw(target, &demo, (float)info.logical_width, (float)info.logical_height, time, &controls);
+            status = controls.pbr
+                ? show_pbr(target, &demo, (float)info.logical_width, (float)info.logical_height, &controls)
+                : draw(target, &demo, (float)info.logical_width, (float)info.logical_height, time, &controls);
             sulfur_status end = sulfur_pane_frame_end(pane);
             if (status == SULFUR_STATUS_SUCCESS) {
                 status = end;
@@ -473,6 +700,7 @@ static sulfur_status run(bool headless, size_t limit)
     } else {
         sulfur_window_destroy(window);
     }
+    sulfur_graphics_target_destroy(demo.hdr);
     for (size_t i = 0U; i < MAP_COUNT; ++i) {
         if (demo.maps[i] != NULL) {
             sulfur_status end = sulfur_graphics_texture_destroy(demo.maps[i]);
@@ -512,25 +740,28 @@ static sulfur_status run(bool headless, size_t limit)
 int main(int argc, char **argv)
 {
     bool headless = false;
+    bool pbr = true;
     size_t limit = 0U;
     for (int i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--headless") == 0) {
             headless = true;
+        } else if (strcmp(argv[i], "--traditional") == 0) {
+            pbr = false;
         } else if (strcmp(argv[i], "--frames") == 0 && i + 1 < argc && argv[i + 1][0] != '-') {
             char *end = NULL;
             errno = 0;
             unsigned long long count = strtoull(argv[++i], &end, 10);
             if (count == 0U || count > SIZE_MAX || errno != 0 || *end != '\0') {
-                fputs("Usage: materials [--headless] [--frames N]\n", stderr);
+                fputs("Usage: materials [--headless] [--traditional] [--frames N]\n", stderr);
                 return 2;
             }
             limit = (size_t)count;
         } else {
-            fputs("Usage: materials [--headless] [--frames N]\n", stderr);
+            fputs("Usage: materials [--headless] [--traditional] [--frames N]\n", stderr);
             return 2;
         }
     }
-    sulfur_status status = run(headless, headless && limit == 0U ? 1U : limit);
+    sulfur_status status = run(headless, pbr, headless && limit == 0U ? 1U : limit);
     if (status != SULFUR_STATUS_SUCCESS) {
         fprintf(stderr, "Surface Materials failed: %s\n", sulfur_status_string(status));
         return 1;

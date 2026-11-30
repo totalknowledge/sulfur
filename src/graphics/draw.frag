@@ -16,10 +16,26 @@ vec3 sulfur_linear_to_srgb(vec3 c)
     return mix(low, high, step(vec3(0.0031308), c));
 }
 
+#if defined(SULFUR_LIGHTING) || defined(SULFUR_COMPOSITE)
+vec3 sulfur_tone_map(vec3 color, float exposure_ev, uint mode)
+{
+    vec3 x = min(max(color, vec3(0.0)) * exp2(exposure_ev), vec3(1e18));
+    if (mode == 1u) {
+        return x / (1.0 + x);
+    }
+    if (mode == 2u) {
+        return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
+    }
+    return x;
+}
+#endif
+
 #if defined(SULFUR_MATERIAL)
 layout(location = 0) in vec4 surface_color;
 layout(location = 1) in vec2 surface_uv;
+#ifndef SULFUR_SHADOW
 layout(location = 0) out vec4 output_color;
+#endif
 layout(std430, set = 0, binding = 0) readonly buffer MaterialData {
     vec4 material[];
 };
@@ -31,6 +47,13 @@ layout(location = 2) in vec3 world_position;
 layout(location = 3) in vec3 world_normal;
 layout(set = 0, binding = 3) uniform sampler2D specular_map;
 layout(set = 0, binding = 4) uniform sampler2D shininess_map;
+layout(set = 0, binding = 10) uniform sampler2D shadow_atlas;
+#endif
+#ifdef SULFUR_LIGHTING
+layout(set = 0, binding = 6) uniform sampler2D metallic_map;
+layout(set = 0, binding = 7) uniform sampler2D roughness_map;
+layout(set = 0, binding = 8) uniform sampler2D occlusion_map;
+layout(set = 0, binding = 9) uniform sampler2D normal_map;
 #endif
 layout(push_constant) uniform MaterialParameters {
     mat4 transform;
@@ -54,7 +77,8 @@ vec4 material_sample(sampler2D map, uint map_bit, uvec2 maps, vec2 uv)
 vec3 material_unit(vec3 direction)
 {
     float magnitude = max(abs(direction.x), max(abs(direction.y), abs(direction.z)));
-    return magnitude > 0.0 ? normalize(direction / magnitude) : vec3(0.0);
+    return magnitude > 0.0 && !any(isinf(direction)) && !any(isnan(direction))
+        ? normalize(direction / magnitude) : vec3(0.0);
 }
 
 vec2 material_uv(vec4 transform, bool flip_v)
@@ -63,16 +87,196 @@ vec2 material_uv(vec4 transform, bool flip_v)
     return flip_v ? vec2(uv.x, 1.0 - uv.y) : uv;
 }
 
+#ifdef SULFUR_MATERIAL_TRADITIONAL
+vec4 shadow_project(uint view, vec3 position)
+{
+    vec4 p = vec4(position, 1.0);
+    return vec4(dot(material[view], p), dot(material[view + 1u], p),
+        dot(material[view + 2u], p), dot(material[view + 3u], p));
+}
+
+uint shadow_face(vec3 direction)
+{
+    vec3 axis = abs(direction);
+    if (axis.x >= max(axis.y, axis.z)) {
+        return direction.x >= 0.0 ? 0u : 1u;
+    }
+    if (axis.y >= axis.z) {
+        return direction.y >= 0.0 ? 2u : 3u;
+    }
+    return direction.z >= 0.0 ? 4u : 5u;
+}
+
+float shadow_compare(ivec4 region, ivec2 pixel, float depth)
+{
+    return depth <= texelFetch(shadow_atlas, region.xy + clamp(pixel, ivec2(0), region.zw - 1), 0).r ? 1.0 : 0.0;
+}
+
+float shadow_sample(uint views, uint view, vec3 position, vec3 light_position, bool point, int radius, float bias)
+{
+    vec4 clip = shadow_project(view, position);
+    if (!(clip.w > 0.0)) {
+        return 1.0;
+    }
+    vec3 projected = clip.xyz / clip.w;
+    if (any(greaterThan(abs(projected.xy), vec2(1.000001))) || !(projected.z >= 0.0 && projected.z <= 1.0)) {
+        return 1.0;
+    }
+    vec2 uv = projected.xy * 0.5 + 0.5;
+    ivec4 region = ivec4(material[view + 4u]);
+    ivec2 pixel = clamp(ivec2(uv * vec2(region.zw)), ivec2(0), region.zw - 1);
+    float depth = projected.z - bias;
+    if (radius == 0) {
+        return shadow_compare(region, pixel, depth);
+    }
+    float visibility = 0.0;
+    for (int y = -radius; y <= radius; ++y) {
+        for (int x = -radius; x <= radius; ++x) {
+            ivec2 tap = pixel + ivec2(x, y);
+            if (!point || (all(greaterThanEqual(tap, ivec2(0))) && all(lessThan(tap, region.zw)))) {
+                visibility += shadow_compare(region, tap, depth);
+                continue;
+            }
+            vec2 delta = ((vec2(tap) + 0.5) / vec2(region.zw) - uv) * (2.0 * clip.w);
+            vec3 ray = position - light_position;
+            vec3 shifted = ray + material_unit(material[view].xyz) * delta.x +
+                material_unit(material[view + 1u].xyz) * delta.y;
+            uint adjacent = views + 6u * shadow_face(shifted);
+            vec4 adjacent_clip = shadow_project(adjacent, light_position + material_unit(shifted) * length(ray));
+            vec3 sample_point = adjacent_clip.xyz / adjacent_clip.w;
+            ivec4 adjacent_region = ivec4(material[adjacent + 4u]);
+            ivec2 adjacent_pixel = ivec2((sample_point.xy * 0.5 + 0.5) * vec2(adjacent_region.zw));
+            visibility += shadow_compare(adjacent_region, adjacent_pixel, sample_point.z - bias);
+        }
+    }
+    float taps = float(2 * radius + 1);
+    return visibility / (taps * taps);
+}
+
+float shadow_visibility(uint base, uint settings, uint kind, vec3 position, vec3 normal, vec3 direction, vec3 light_position)
+{
+    vec4 config = material[base + settings];
+    vec4 bias_config = material[base + settings + 1u];
+    float camera_depth = dot(material[base + uint(bias_config.w)], vec4(position, 1.0));
+    if (bias_config.z > 0.0 && (kind == 1u ? camera_depth : length(position - light_position)) > bias_config.z) {
+        return 1.0;
+    }
+    float facing = clamp(dot(normal, direction), 0.0, 1.0);
+    float depth_bias = bias_config.x * (1.0 + sqrt(1.0 - facing * facing));
+    position += normal * (bias_config.y * (1.0 - facing));
+    uint views = base + uint(config.x);
+    uint count = uint(config.y);
+    int radius = int(config.z);
+    float visibility = 1.0;
+    if (kind == 2u) {
+        uint face = shadow_face(position - light_position);
+        visibility = shadow_sample(views, views + 6u * face, position, light_position, true, radius, depth_bias);
+    } else if (kind == 3u || (count == 1u && material[views + 5u].y == 0.0)) {
+        visibility = shadow_sample(views, views, position, light_position, false, radius, depth_bias);
+    } else {
+        for (uint i = 0u; i < count; ++i) {
+            uint view = views + 6u * i;
+            vec3 split = material[view + 5u].xyz;
+            if (camera_depth < split.x || camera_depth > split.y) {
+                continue;
+            }
+            visibility = shadow_sample(views, view, position, light_position, false, radius, depth_bias);
+            if (i + 1u < count && split.z > 0.0 && camera_depth > split.y - split.z) {
+                float next = shadow_sample(views, view + 6u, position, light_position, false, radius, depth_bias);
+                visibility = mix(visibility, next, smoothstep(split.y - split.z, split.y, camera_depth));
+            }
+            break;
+        }
+    }
+    return mix(1.0, visibility, config.w);
+}
+#endif
+
+#ifdef SULFUR_LIGHTING
+vec2 pbr_uv(uint base, uint row, uint flags, uint map_bit)
+{
+    return material_uv(material[base + row], (flags & (map_bit << 5u)) != 0u);
+}
+
+float material_scalar(vec4 value, uint channel)
+{
+    return channel == 0u ? dot(value.rgb, vec3(0.2126, 0.7152, 0.0722)) : value[channel - 1u];
+}
+
+vec3 material_normal(vec3 normal, vec2 uv, vec3 sample_normal, float strength)
+{
+    vec3 dx = dFdx(world_position);
+    vec3 dy = dFdy(world_position);
+    vec2 du = dFdx(uv);
+    vec2 dv = dFdy(uv);
+    float determinant = du.x * dv.y - du.y * dv.x;
+    float uv_scale = length(du) * length(dv);
+    if (!(abs(determinant) > 1e-5 * uv_scale) || isinf(uv_scale)) {
+        return normal;
+    }
+    vec3 tangent = (dx * dv.y - dy * du.y) * sign(determinant);
+    vec3 bitangent = (dy * du.x - dx * dv.x) * sign(determinant);
+    tangent = material_unit(tangent - normal * dot(normal, tangent));
+    float handedness = dot(cross(normal, tangent), material_unit(bitangent));
+    if (!(abs(handedness) > 1e-5)) {
+        return normal;
+    }
+    vec3 n = sample_normal * 2.0 - 1.0;
+    n = material_unit(vec3(n.xy * strength, max(n.z, 0.0)));
+    return dot(n, n) > 0.0
+        ? material_unit(tangent * n.x + (cross(normal, tangent) * sign(handedness)) * n.y + normal * n.z)
+        : normal;
+}
+
+vec3 material_brdf(vec3 normal, vec3 view, vec3 direction, vec3 base_color, vec3 f0,
+                   float metallic, float roughness, float nl)
+{
+    const float inv_pi = 0.3183098861837907;
+    float nv = max(dot(normal, view), 0.0);
+    if (nv <= 0.0) {
+        return vec3(0.0);
+    }
+    vec3 halfway = material_unit(view + direction);
+    float nh = clamp(dot(normal, halfway), 0.0, 1.0);
+    float vh = clamp(dot(view, halfway), 0.0, 1.0);
+    float a = roughness * roughness;
+    float a2 = a * a;
+    float d = (1.0 - nh * nh) + nh * nh * a2;
+    float distribution = inv_pi * a2 / (d * d);
+    float smith_l = nv * sqrt(nl * nl * (1.0 - a2) + a2);
+    float smith_v = nl * sqrt(nv * nv * (1.0 - a2) + a2);
+    float visibility_times_nl = (0.5 * nl) / max(smith_l + smith_v, 1e-20);
+    float grazing = 1.0 - vh;
+    float grazing2 = grazing * grazing;
+    vec3 fresnel = f0 + (1.0 - f0) * (grazing2 * grazing2 * grazing);
+    vec3 diffuse = (1.0 - fresnel) * base_color * ((1.0 - metallic) * inv_pi * nl);
+    return diffuse + fresnel * distribution * visibility_times_nl;
+}
+#endif
+
 void main()
 {
-    if (gl_FragCoord.x < parameters.clip.x || gl_FragCoord.y < parameters.clip.y ||
-        gl_FragCoord.x >= parameters.clip.z || gl_FragCoord.y >= parameters.clip.w) {
-        discard;
-    }
     uint base = parameters.base;
     vec4 diffuse = material[base];
     vec4 emission = material[base + 1u];
     uvec4 flags = uvec4(material[base + 6u]);
+#ifdef SULFUR_LIGHTING
+    vec2 normal_uv = pbr_uv(base, 19u, flags.w, 256u);
+    vec4 pbr_channels = material[base + 3u];
+    vec3 normal = material_unit(world_normal);
+    if ((flags.w & 1u) != 0u && !gl_FrontFacing) {
+        normal = -normal;
+    }
+    vec3 shadow_normal = normal;
+    if ((flags.x & 256u) != 0u && pbr_channels.w > 0.0) {
+        normal = material_normal(normal, normal_uv,
+            textureLod(normal_map, normal_uv, 0.0).rgb, pbr_channels.w);
+    }
+#endif
+    if (gl_FragCoord.x < parameters.clip.x || gl_FragCoord.y < parameters.clip.y ||
+        gl_FragCoord.x >= parameters.clip.z || gl_FragCoord.y >= parameters.clip.w) {
+        discard;
+    }
     vec4 sampled_diffuse = material_sample(diffuse_map, 1u, flags.xy,
         material_uv(material[base + 13u], (flags.w & 4u) != 0u));
     float alpha = diffuse.a * surface_color.a * sampled_diffuse.a;
@@ -87,12 +291,30 @@ void main()
     if (flags.z == 1u && alpha < material[base + 5u].w) {
         discard;
     }
+#ifndef SULFUR_SHADOW
     if (flags.z != 2u) {
         alpha = 1.0;
     }
     vec3 base_color = sulfur_srgb_to_linear(diffuse.rgb) * surface_color.rgb * sampled_diffuse.rgb;
-    vec3 color = sulfur_srgb_to_linear(emission.rgb) * material_sample(emissive_map, 2u, flags.xy, surface_uv).rgb;
+    vec2 emission_uv = surface_uv;
+#ifdef SULFUR_LIGHTING
+    emission_uv = pbr_uv(base, 15u, flags.w, 2u);
+#endif
+    vec3 color = sulfur_srgb_to_linear(emission.rgb) * material_sample(emissive_map, 2u, flags.xy, emission_uv).rgb;
 #ifdef SULFUR_MATERIAL_TRADITIONAL
+#ifdef SULFUR_LIGHTING
+    vec4 pbr = material[base + 2u];
+    float metallic = pbr.x * material_scalar(material_sample(metallic_map, 32u, flags.xy,
+        pbr_uv(base, 16u, flags.w, 32u)), uint(pbr_channels.x));
+    float roughness = max(0.045, pbr.y * material_scalar(material_sample(roughness_map, 64u, flags.xy,
+        pbr_uv(base, 17u, flags.w, 64u)), uint(pbr_channels.y)));
+    float occlusion = pbr.w * material_scalar(material_sample(occlusion_map, 128u, flags.xy,
+        pbr_uv(base, 18u, flags.w, 128u)), uint(pbr_channels.z));
+    vec3 f0 = mix(vec3(pbr.z), base_color, metallic);
+    vec3 ambient_color = base_color * (1.0 - f0) * ((1.0 - metallic) * occlusion);
+    color *= emission.w;
+    const uint header_size = 20u;
+#else
     vec4 specular = material[base + 2u];
     vec4 ambient = material[base + 3u];
     vec3 ambient_color = ambient.w != 0.0
@@ -102,14 +324,19 @@ void main()
     if ((flags.w & 1u) != 0u && !gl_FrontFacing) {
         normal = -normal;
     }
+    vec3 shadow_normal = normal;
+    const uint header_size = 15u;
+#endif
     vec3 view_position = material[base + 5u].xyz;
     vec3 towards_view = material_unit((flags.w & 2u) != 0u ? view_position : view_position - world_position);
+#ifndef SULFUR_LIGHTING
     float shine = sulfur_linear_to_srgb(material_sample(shininess_map, 8u, flags.xy, surface_uv).rgb).r;
     vec3 reflected = sulfur_srgb_to_linear(specular.rgb) *
                      material_sample(specular_map, 4u, flags.xy, surface_uv).rgb;
+#endif
     uint light_count = uint(material[base + 4u].x);
     for (uint i = 0u; i < light_count; ++i) {
-        uint light_base = base + 15u + 4u * i;
+        uint light_base = base + header_size + 4u * i;
         vec4 light = material[light_base];
         if (light.w == 0.0) {
             continue;
@@ -151,27 +378,52 @@ void main()
         }
         float incidence = dot(normal, direction);
         if (incidence > 0.0) {
+            uint shadow_settings = uint(material[light_base + 3u].w);
+            float visibility = shadow_settings == 0u ? 1.0 : shadow_visibility(base, shadow_settings,
+                kind, world_position, shadow_normal, direction, source.xyz);
+            if (visibility <= 0.0) {
+                continue;
+            }
+#ifdef SULFUR_LIGHTING
+            vec3 response = light_color * material_brdf(normal, towards_view, direction, base_color, f0,
+                metallic, roughness, min(incidence, 1.0));
+#else
             vec3 halfway = material_unit(direction + towards_view);
             float highlight = dot(normal, towards_view) > 0.0
                 ? pow(max(dot(normal, halfway), 0.0), max(1.0, specular.w * shine))
                 : 0.0;
             vec3 response = light_color * (base_color * incidence + reflected * highlight);
+#endif
             if (distance_clamped < 1.0) {
                 response /= distance_clamped * distance_clamped;
             } else {
                 strength = (strength / distance_clamped) / distance_clamped;
             }
-            color += min(response * strength, vec3(1.0));
+#ifdef SULFUR_LIGHTING
+            color += response * (strength * visibility);
+#else
+            color += min(response * strength, vec3(1.0)) * visibility;
+#endif
         }
     }
 #else
     color += base_color;
 #endif
+#ifdef SULFUR_LIGHTING
+    if (parameters.srgb_attachment != 2u) {
+        vec4 settings = material[base + 4u];
+        color = min(sulfur_tone_map(color, settings.z, uint(settings.w)), vec3(1.0));
+    } else {
+        color = min(color, vec3(3.402823e38));
+    }
+#else
     color = clamp(color, 0.0, 1.0);
+#endif
     if (parameters.srgb_attachment == 0u) {
         color = sulfur_linear_to_srgb(color);
     }
     output_color = vec4(color * alpha, alpha);
+#endif
 }
 #elif defined(SULFUR_NORMAL)
 layout(location = 0) in vec3 interpolated_normal;
@@ -181,6 +433,7 @@ layout(push_constant) uniform Parameters {
     vec4 normal_rows[3];
     vec4 clip;
 } parameters;
+
 
 void main()
 {
@@ -214,6 +467,28 @@ layout(push_constant) uniform Parameters {
 #endif
 } parameters;
 
+#ifdef SULFUR_TEXTURE
+vec4 image_premultiplied_texel(ivec2 pixel, ivec2 first, ivec2 last)
+{
+    vec4 texel = texelFetch(image_sampler, clamp(pixel, first, last), 0);
+    return vec4(texel.rgb * texel.a, texel.a);
+}
+
+vec4 image_linear_sample(vec2 uv, vec2 size)
+{
+    vec2 coordinate = uv * size - 0.5;
+    ivec2 pixel = ivec2(floor(coordinate));
+    vec2 fraction = fract(coordinate);
+    ivec2 first = ivec2(round(parameters.region.xy * size));
+    ivec2 last = first + ivec2(round(parameters.region.zw * size)) - 1;
+    vec4 top = mix(image_premultiplied_texel(pixel, first, last),
+        image_premultiplied_texel(pixel + ivec2(1, 0), first, last), fraction.x);
+    vec4 bottom = mix(image_premultiplied_texel(pixel + ivec2(0, 1), first, last),
+        image_premultiplied_texel(pixel + ivec2(1, 1), first, last), fraction.x);
+    return mix(top, bottom, fraction.y);
+}
+#endif
+
 void main()
 {
     if (gl_FragCoord.x < parameters.clip.x ||
@@ -227,12 +502,13 @@ void main()
         color = sulfur_srgb_to_linear(color);
     }
 #ifdef SULFUR_TEXTURE
-    vec2 texel = 0.5 / vec2(textureSize(image_sampler, 0));
+    vec2 size = vec2(textureSize(image_sampler, 0));
+    vec2 texel = 0.5 / size;
     vec2 uv = clamp(parameters.region.xy + interpolated_texcoord *
                     parameters.region.zw,
                     parameters.region.xy + texel,
                     parameters.region.xy + parameters.region.zw - texel);
-    vec4 sampled = texture(image_sampler, uv);
+    vec4 sampled = parameters.premultiplied == 2u ? image_linear_sample(uv, size) : texture(image_sampler, uv);
     if (parameters.srgb_attachment == 0u) {
         vec3 straight = parameters.premultiplied != 0u && sampled.a > 0.0
             ? sampled.rgb / sampled.a : sampled.rgb;
@@ -436,7 +712,7 @@ void main()
         return;
     }
 
-    if (pc.mode <= 2u) {
+    if (pc.mode <= 2u || pc.mode == 4u || pc.mode == 5u) {
         if (pt.x < pc.rect.x || pt.y < pc.rect.y ||
             pt.x >= pc.rect.x + pc.rect.z || pt.y >= pc.rect.y + pc.rect.w ||
             pc.rect.z <= 0.0 || pc.rect.w <= 0.0) {
@@ -480,7 +756,17 @@ void main()
                 weight *= msk.a;
             }
         }
-        if (!srgb_att && src.a > 1e-6) {
+        if (pc.mode == 5u) {
+            float depth = sqrt(clamp(1.0 - src.r, 0.0, 1.0));
+            src = vec4(vec3(srgb_att ? depth : sulfur_linear_to_srgb(vec3(depth)).r), 1.0);
+        } else if (pc.mode == 4u) {
+            vec3 straight = src.a > 0.0 ? src.rgb / src.a : vec3(0.0);
+            straight = sulfur_tone_map(straight, pc.extra.y, uint(pc.extra.z));
+            if ((pc.flags & 32u) == 0u) {
+                straight = min(straight, vec3(1.0));
+            }
+            src.rgb = (srgb_att ? straight : sulfur_linear_to_srgb(straight)) * src.a;
+        } else if (!srgb_att && src.a > 1e-6) {
             vec3 st = sulfur_linear_to_srgb(clamp(src.rgb / src.a, vec3(0.0), vec3(1.0)));
             src.rgb = st * src.a;
         }

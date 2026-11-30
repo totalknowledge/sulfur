@@ -45,7 +45,31 @@ typedef enum sulfur_mesh_shading {
     SULFUR_MESH_SHADING_UNLIT,
     SULFUR_MESH_SHADING_DIFFUSE,
     SULFUR_MESH_SHADING_SPECULAR,
+    SULFUR_MESH_SHADING_PBR,
 } sulfur_mesh_shading;
+
+typedef enum sulfur_mesh_coverage {
+    SULFUR_MESH_COVERAGE_OPAQUE,
+    SULFUR_MESH_COVERAGE_MASKED,
+    SULFUR_MESH_COVERAGE_BLENDED,
+} sulfur_mesh_coverage;
+
+typedef struct sulfur_mesh_pbr_material {
+    float metallic;
+    float roughness;
+    float specular_reflectance;
+    float emissive_intensity;
+    float occlusion;
+    float normal_strength;
+    sulfur_mesh_coverage coverage;
+    float alpha_cutoff;
+    bool double_sided;
+    sulfur_mesh_map metallic_map;
+    sulfur_mesh_map roughness_map;
+    sulfur_mesh_map occlusion_map;
+    sulfur_mesh_map emissive_map;
+    sulfur_mesh_map normal_map;
+} sulfur_mesh_pbr_material;
 
 typedef struct sulfur_mesh_material {
     const char *name;
@@ -61,6 +85,7 @@ typedef struct sulfur_mesh_material {
     sulfur_mesh_map diffuse_map;
     sulfur_mesh_map opacity_map;
     sulfur_mesh_map bump_map;
+    sulfur_mesh_pbr_material pbr;
 } sulfur_mesh_material;
 
 typedef struct sulfur_mesh_image {

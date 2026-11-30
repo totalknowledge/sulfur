@@ -899,12 +899,7 @@ static sulfur_status ensure_icon_texture(sulfur_ui_button *button, double scale,
         status = sulfur_graphics_texture_create_from_svg(button->control.context->config.graphics,
             button->icon_svg, width, height, &created);
     } else {
-        const uint8_t *pixels = NULL;
-        status = sulfur_image_get_pixels(button->image_data, &pixels);
-        if (status == SULFUR_STATUS_SUCCESS) {
-            status = sulfur_graphics_texture_create(button->control.context->config.graphics,
-                width, height, pixels, &created);
-        }
+        status = sulfur_graphics_texture_create_from_image(button->control.context->config.graphics, button->image_data, &created);
     }
     if (status != SULFUR_STATUS_SUCCESS) {
         return status;

@@ -1,0 +1,211 @@
+#include <sulfur/graphics.h>
+#include <sulfur/window.h>
+
+#include <setjmp.h>
+#include <stdarg.h>
+#include <cmocka.h>
+
+#include <string.h>
+
+enum { WIDTH = 65, HEIGHT = 48 };
+
+typedef struct image_fixture {
+    sulfur_graphics_context *graphics;
+    sulfur_pane *pane;
+    sulfur_graphics_geometry *quad;
+    sulfur_graphics_texture *texture;
+    sulfur_graphics_sprite_geometry *sprite;
+} image_fixture;
+
+static const sulfur_graphics_color white = {1, 1, 1, 1};
+
+static int setup(void **state)
+{
+    static image_fixture fixture;
+    fixture = (image_fixture){0};
+    *state = &fixture;
+    assert_int_equal(sulfur_graphics_context_create(&fixture.graphics), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_pane_create_virtual(fixture.graphics, WIDTH, HEIGHT, &fixture.pane), SULFUR_STATUS_SUCCESS);
+    const float vertices[] = {0,0, 1,0, 1,1, 0,1};
+    const float normals[] = {0,0,1, 0,0,1, 0,0,1, 0,0,1};
+    const uint32_t indices[] = {0,1,2, 0,2,3};
+    const sulfur_graphics_geometry_desc quad = {.positions = vertices, .position_components = 2U, .vertex_count = 4U,
+        .texcoords = vertices, .normals = normals, .indices = indices, .index_count = 6U};
+    assert_int_equal(sulfur_graphics_geometry_create(fixture.graphics, &quad, &fixture.quad), SULFUR_STATUS_SUCCESS);
+    return 0;
+}
+
+static int teardown(void **state)
+{
+    image_fixture *fixture = *state;
+    sulfur_pane_destroy(fixture->pane);
+    if (fixture->sprite != NULL) {
+        assert_int_equal(sulfur_graphics_sprite_geometry_destroy(fixture->sprite), SULFUR_STATUS_SUCCESS);
+    }
+    if (fixture->texture != NULL) {
+        assert_int_equal(sulfur_graphics_texture_destroy(fixture->texture), SULFUR_STATUS_SUCCESS);
+    }
+    assert_int_equal(sulfur_graphics_geometry_destroy(fixture->quad), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_context_destroy(fixture->graphics), SULFUR_STATUS_SUCCESS);
+    return 0;
+}
+
+static const uint8_t *pixel(const uint8_t *pixels, unsigned x, unsigned y)
+{
+    return pixels + 4U * ((size_t)y * WIDTH + x);
+}
+
+static sulfur_graphics_target *begin(image_fixture *fixture, sulfur_graphics_color clear)
+{
+    sulfur_graphics_target *target = NULL;
+    assert_int_equal(sulfur_pane_frame_begin(fixture->pane, &target), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_clear(target, clear), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_set_mapping(target, sulfur_transform_scale_f32((sulfur_vec3f){WIDTH, HEIGHT, 1})),
+        SULFUR_STATUS_SUCCESS);
+    return target;
+}
+
+static void read_frame(image_fixture *fixture, sulfur_graphics_target *target, uint8_t *pixels)
+{
+    assert_int_equal(sulfur_pane_frame_end(fixture->pane), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_target_read_rgba8(target, pixels, WIDTH * HEIGHT * 4U), SULFUR_STATUS_SUCCESS);
+}
+
+static void test_decoded_texture_sampling(void **state)
+{
+    image_fixture *fixture = *state;
+    sulfur_image *image = NULL;
+    const char mixed[] = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAMAAAABCAYAAAAb4BS0AAAAEklEQVR4nGP4z8DQwPAfCIEIAB5zBH0WaUEaAAAAAElFTkSuQmCC";
+    assert_int_equal(sulfur_image_decode_data_uri(mixed, 0, 0, &image), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_texture_create_from_image(fixture->graphics, image, &fixture->texture), SULFUR_STATUS_SUCCESS);
+    sulfur_image_destroy(image);
+
+    sulfur_graphics_target *target = begin(fixture, (sulfur_graphics_color){0, 0, 1, 1});
+    assert_int_equal(sulfur_graphics_set_clip(target, 6, 0, WIDTH - 6, HEIGHT), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_draw_textured(target, fixture->quad, fixture->texture, NULL,
+        SULFUR_GRAPHICS_FILTER_NEAREST, white), SULFUR_STATUS_SUCCESS);
+    uint8_t pixels[WIDTH * HEIGHT * 4U];
+    read_frame(fixture, target, pixels);
+    const uint8_t *blended = pixel(pixels, 10, 24);
+    assert_in_range(blended[0], 186, 189);
+    assert_int_equal(blended[1], 0);
+    assert_in_range(blended[2], 186, 189);
+    assert_int_equal(blended[3], 255);
+    assert_memory_equal(pixel(pixels, 3, 24), ((const uint8_t[]){0,0,255,255}), 4);
+    assert_memory_equal(pixel(pixels, 30, 24), ((const uint8_t[]){0,255,0,255}), 4);
+    assert_memory_equal(pixel(pixels, 60, 24), ((const uint8_t[]){0,0,255,255}), 4);
+
+    target = begin(fixture, (sulfur_graphics_color){0, 0, 0, 1});
+    const sulfur_graphics_image_region subregion = {1, 0, 2, 1};
+    assert_int_equal(sulfur_graphics_draw_textured(target, fixture->quad, fixture->texture, &subregion,
+        SULFUR_GRAPHICS_FILTER_LINEAR, white), SULFUR_STATUS_SUCCESS);
+    read_frame(fixture, target, pixels);
+    const uint8_t *edge = pixel(pixels, 32, 24);
+    assert_int_equal(edge[0], 0);
+    assert_in_range(edge[1], 186, 189);
+    assert_int_equal(edge[2], 0);
+
+    const char gamma[] = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAABGdBTUEAAYagMeiWXwAAAA1JREFUeJxjaHBg+A8AA8QBwEAwXbUAAAAASUVORK5CYII=";
+    assert_int_equal(sulfur_image_decode_data_uri(gamma, 0, 0, &image), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_texture_update_from_image(fixture->texture, subregion, image), SULFUR_STATUS_INVALID_ARGUMENT);
+    const sulfur_graphics_image_region updated = {1, 0, 1, 1};
+    assert_int_equal(sulfur_graphics_texture_update_from_image(fixture->texture, updated, image), SULFUR_STATUS_SUCCESS);
+    sulfur_image_destroy(image);
+    target = begin(fixture, (sulfur_graphics_color){0, 0, 0, 1});
+    const sulfur_mat4f identity = sulfur_mat4f_identity();
+    const sulfur_mat4f model = sulfur_transform_compose_f32(sulfur_transform_translation_f32((sulfur_vec3f){-1,-1,.5f}),
+        sulfur_transform_scale_f32((sulfur_vec3f){2,2,1}));
+    assert_int_equal(sulfur_graphics_draw_spatial_textured(target, fixture->quad, fixture->texture, &updated,
+        SULFUR_GRAPHICS_FILTER_LINEAR, white, model, identity, identity,
+        (sulfur_graphics_depth_state){.test = true, .write = true}), SULFUR_STATUS_SUCCESS);
+    read_frame(fixture, target, pixels);
+    const uint8_t *normalized = pixel(pixels, 32, 24);
+    assert_in_range(normalized[0], 187, 189);
+    assert_in_range(normalized[1], 136, 138);
+    assert_int_equal(normalized[2], 0);
+    assert_int_equal(normalized[3], 255);
+}
+
+static void test_jpeg_texture_and_material(void **state)
+{
+    image_fixture *fixture = *state;
+    sulfur_image *image = NULL;
+    assert_int_equal(sulfur_image_load_file("tests/unit/format/jpeg_fixtures/rgb_scans.jpg", NULL, &image),
+        SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_texture_create_from_image(fixture->graphics, image, &fixture->texture),
+        SULFUR_STATUS_SUCCESS);
+    sulfur_image_destroy(image);
+
+    uint8_t pixels[WIDTH * HEIGHT * 4U];
+    sulfur_graphics_target *target = begin(fixture, (sulfur_graphics_color){0, 0, 0, 1});
+    const sulfur_graphics_image_region edge = {7, 0, 2, 1};
+    assert_int_equal(sulfur_graphics_draw_textured(target, fixture->quad, fixture->texture, &edge,
+        SULFUR_GRAPHICS_FILTER_NEAREST, white), SULFUR_STATUS_SUCCESS);
+    read_frame(fixture, target, pixels);
+    assert_memory_equal(pixel(pixels, 10, 24), ((const uint8_t[]){20,80,130,255}), 4U);
+    assert_memory_equal(pixel(pixels, 54, 24), ((const uint8_t[]){45,105,155,255}), 4U);
+
+    target = begin(fixture, (sulfur_graphics_color){0, 0, 0, 1});
+    assert_int_equal(sulfur_graphics_draw_textured(target, fixture->quad, fixture->texture, &edge,
+        SULFUR_GRAPHICS_FILTER_LINEAR, (sulfur_graphics_color){1, 1, 1, .5f}), SULFUR_STATUS_SUCCESS);
+    read_frame(fixture, target, pixels);
+    const uint8_t *blend = pixel(pixels, 32, 24);
+    assert_in_range(blend[0], 21, 25);
+    assert_in_range(blend[1], 65, 68);
+    assert_in_range(blend[2], 102, 106);
+    assert_int_equal(blend[3], 255);
+
+    target = begin(fixture, (sulfur_graphics_color){0, 0, 0, 1});
+    sulfur_graphics_material material;
+    assert_int_equal(sulfur_graphics_material_init(&material, SULFUR_GRAPHICS_SHADING_TRADITIONAL), SULFUR_STATUS_SUCCESS);
+    material.diffuse_map = (sulfur_graphics_material_map){fixture->texture, SULFUR_GRAPHICS_FILTER_NEAREST};
+    const sulfur_graphics_light light = {.type = SULFUR_GRAPHICS_LIGHT_DIRECTIONAL, .enabled = true,
+        .color = {1, 1, 1}, .direction = {0, 0, -1}, .intensity = 1.f};
+    const sulfur_mat4f identity = sulfur_mat4f_identity();
+    const sulfur_mat4f model = sulfur_transform_compose_f32(sulfur_transform_translation_f32((sulfur_vec3f){-1,-1,.5f}),
+        sulfur_transform_scale_f32((sulfur_vec3f){2,2,1}));
+    assert_int_equal(sulfur_graphics_draw_spatial_material_lights(target, fixture->quad, &material, &light, 1U,
+        model, identity, identity, (sulfur_graphics_depth_state){.test = true, .write = true}), SULFUR_STATUS_SUCCESS);
+    read_frame(fixture, target, pixels);
+    assert_memory_equal(pixel(pixels, 4, 4), ((const uint8_t[]){20,80,130,255}), 4U);
+}
+
+static void test_sprite_silhouette(void **state)
+{
+    image_fixture *fixture = *state;
+    const char encoded[] = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAwAAAAKCAYAAACALL/6AAAANElEQVR4nGP4z8DAQAoGE3LxHxqA+D82TJaGrwEi/0EYQwOySfTVgNMPJGugWihhaCAFAwCWpbpjCKNK1QAAAABJRU5ErkJggg==";
+    sulfur_image *image = NULL;
+    assert_int_equal(sulfur_image_decode_data_uri(encoded, 0, 0, &image), SULFUR_STATUS_SUCCESS);
+    const sulfur_graphics_sprite_settings settings = {.alpha_threshold = 32, .max_error = .1f,
+        .max_vertices = 512U, .edge_padding = .5f};
+    uint32_t vertices;
+    assert_int_equal(sulfur_graphics_sprite_geometry_create_from_image(fixture->graphics, image, &settings,
+        &vertices, &fixture->sprite), SULFUR_STATUS_SUCCESS);
+    assert_true(vertices >= 12U);
+    assert_int_equal(sulfur_graphics_texture_create_from_image(fixture->graphics, image, &fixture->texture), SULFUR_STATUS_SUCCESS);
+    sulfur_image_destroy(image);
+    sulfur_graphics_geometry *geometry;
+    assert_int_equal(sulfur_graphics_sprite_geometry_get_geometry(fixture->sprite, &geometry), SULFUR_STATUS_SUCCESS);
+    assert_non_null(geometry);
+    sulfur_graphics_target *target = begin(fixture, (sulfur_graphics_color){0, 0, 0, 0});
+    assert_int_equal(sulfur_graphics_set_mapping(target, sulfur_transform_scale_uniform_f32(4.f)), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_draw_textured(target, geometry, fixture->texture, NULL,
+        SULFUR_GRAPHICS_FILTER_NEAREST, white), SULFUR_STATUS_SUCCESS);
+    uint8_t pixels[WIDTH * HEIGHT * 4U];
+    read_frame(fixture, target, pixels);
+    assert_int_equal(pixel(pixels, 18, 18)[3], 0);
+    assert_int_equal(pixel(pixels, 34, 14)[3], 0);
+    assert_memory_equal(pixel(pixels, 10, 18), ((const uint8_t[]){30,95,240,255}), 4);
+    assert_memory_equal(pixel(pixels, 38, 14), ((const uint8_t[]){245,80,20,255}), 4);
+    assert_in_range(pixel(pixels, 6, 18)[3], 126, 129);
+}
+
+int main(void)
+{
+    const struct CMUnitTest tests[] = {
+        cmocka_unit_test_setup_teardown(test_decoded_texture_sampling, setup, teardown),
+        cmocka_unit_test_setup_teardown(test_jpeg_texture_and_material, setup, teardown),
+        cmocka_unit_test_setup_teardown(test_sprite_silhouette, setup, teardown),
+    };
+    return cmocka_run_group_tests(tests, NULL, NULL);
+}

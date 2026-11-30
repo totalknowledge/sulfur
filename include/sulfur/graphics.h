@@ -2,6 +2,7 @@
 #define SULFUR_GRAPHICS_H
 
 #include <sulfur/device.h>
+#include <sulfur/format/image.h>
 #include <sulfur/math/geometry.h>
 #include <sulfur/math/transform.h>
 
@@ -157,6 +158,17 @@ typedef enum sulfur_graphics_light_type {
     SULFUR_GRAPHICS_LIGHT_ENVIRONMENT,
 } sulfur_graphics_light_type;
 
+typedef enum sulfur_graphics_shadow_filter {
+    SULFUR_GRAPHICS_SHADOW_HARD,
+    SULFUR_GRAPHICS_SHADOW_PCF,
+} sulfur_graphics_shadow_filter;
+
+typedef enum sulfur_graphics_shadow_update {
+    SULFUR_GRAPHICS_SHADOW_EVERY_FRAME,
+    SULFUR_GRAPHICS_SHADOW_WHEN_INVALIDATED,
+    SULFUR_GRAPHICS_SHADOW_MANUAL,
+} sulfur_graphics_shadow_update;
+
 typedef struct sulfur_graphics_light {
     sulfur_graphics_light_type type;
     sulfur_vec3f color;
@@ -176,6 +188,13 @@ typedef struct sulfur_graphics_light {
     float shadow_normal_bias;
     uint32_t shadow_filter_radius;
     bool enabled;
+    uint32_t shadow_resolution;
+    float shadow_distance;
+    float shadow_near;
+    float shadow_far;
+    float shadow_intensity;
+    sulfur_graphics_shadow_filter shadow_filter;
+    sulfur_graphics_shadow_update shadow_update;
 } sulfur_graphics_light;
 
 typedef struct sulfur_graphics_lit_material {
@@ -191,6 +210,14 @@ typedef struct sulfur_graphics_lit_material {
     sulfur_graphics_material_map occlusion_map;
     sulfur_graphics_material_map normal_map;
     bool receive_shadows;
+    sulfur_graphics_opacity_channel metallic_channel;
+    sulfur_graphics_opacity_channel roughness_channel;
+    sulfur_graphics_opacity_channel occlusion_channel;
+    sulfur_graphics_map_sampling emissive_sampling;
+    sulfur_graphics_map_sampling metallic_sampling;
+    sulfur_graphics_map_sampling roughness_sampling;
+    sulfur_graphics_map_sampling occlusion_sampling;
+    sulfur_graphics_map_sampling normal_sampling;
 } sulfur_graphics_lit_material;
 
 typedef enum sulfur_graphics_tone_map {
@@ -203,13 +230,39 @@ typedef struct sulfur_graphics_shadow_view {
     sulfur_mat4f view;
     sulfur_mat4f projection;
     sulfur_graphics_image_region region;
+    float split_near;
+    float split_far;
+    float transition;
+    sulfur_graphics_shadow_update update;
+    sulfur_vec3f caster_origin;
+    float caster_distance;
 } sulfur_graphics_shadow_view;
+
+typedef struct sulfur_graphics_shadow_camera {
+    sulfur_mat4f view;
+    sulfur_mat4f projection;
+    float near_plane;
+    float far_plane;
+    const float *cascade_splits;
+    const float *cascade_padding;
+    float split_balance;
+    float transition_fraction;
+} sulfur_graphics_shadow_camera;
+
+typedef struct sulfur_graphics_shadow_bounds {
+    sulfur_vec3f min;
+    sulfur_vec3f max;
+} sulfur_graphics_shadow_bounds;
 
 typedef struct sulfur_graphics_shadow_caster {
     sulfur_graphics_geometry *geometry;
     sulfur_mat4f model;
     sulfur_graphics_cull_mode cull;
     bool clockwise_front;
+    const sulfur_graphics_material *material;
+    uint32_t first_index;
+    uint32_t index_count;
+    bool skip;
 } sulfur_graphics_shadow_caster;
 
 typedef struct sulfur_graphics_lighting {
@@ -395,6 +448,9 @@ sulfur_status sulfur_graphics_sprite_geometry_create(
     sulfur_graphics_context *context, uint32_t width, uint32_t height,
     const uint8_t *rgba, const sulfur_graphics_sprite_settings *settings,
     uint32_t *required_vertices, sulfur_graphics_sprite_geometry **sprite);
+sulfur_status sulfur_graphics_sprite_geometry_create_from_image(sulfur_graphics_context *context,
+    const sulfur_image *image, const sulfur_graphics_sprite_settings *settings,
+    uint32_t *required_vertices, sulfur_graphics_sprite_geometry **sprite);
 sulfur_status sulfur_graphics_sprite_geometry_update(
     sulfur_graphics_sprite_geometry *sprite, uint32_t width, uint32_t height,
     const uint8_t *rgba, const sulfur_graphics_sprite_settings *settings,
@@ -440,6 +496,10 @@ sulfur_status sulfur_graphics_texture_create(sulfur_graphics_context *context,
 sulfur_status sulfur_graphics_texture_update(sulfur_graphics_texture *texture,
                                              sulfur_graphics_image_region region,
                                              const uint8_t *rgba);
+sulfur_status sulfur_graphics_texture_create_from_image(sulfur_graphics_context *context,
+    const sulfur_image *image, sulfur_graphics_texture **texture);
+sulfur_status sulfur_graphics_texture_update_from_image(sulfur_graphics_texture *texture,
+    sulfur_graphics_image_region region, const sulfur_image *image);
 sulfur_status sulfur_graphics_texture_destroy(sulfur_graphics_texture *texture);
 sulfur_status sulfur_graphics_target_create(sulfur_graphics_context *context,
                                             VkSurfaceKHR borrowed_surface,
@@ -447,12 +507,19 @@ sulfur_status sulfur_graphics_target_create(sulfur_graphics_context *context,
 sulfur_status sulfur_graphics_offscreen_target_create(sulfur_graphics_context *context,
                                                       uint32_t width, uint32_t height,
                                                       sulfur_graphics_target **target);
+sulfur_status sulfur_graphics_offscreen_target_create_hdr(sulfur_graphics_context *context,
+    uint32_t width, uint32_t height, sulfur_graphics_target **target);
 sulfur_status sulfur_graphics_target_get_texture(sulfur_graphics_target *target,
                                                  sulfur_graphics_texture **borrowed_texture);
 sulfur_status sulfur_graphics_target_take_texture(sulfur_graphics_target *target,
                                                  sulfur_graphics_texture **texture);
 sulfur_status sulfur_graphics_target_read_rgba8(sulfur_graphics_target *target,
                                                 uint8_t *pixels, size_t byte_count);
+sulfur_status sulfur_graphics_target_read_rgba32f(sulfur_graphics_target *target,
+    float *pixels, size_t value_count);
+sulfur_status sulfur_graphics_draw_tone_mapped(sulfur_graphics_target *target,
+    float x, float y, float width, float height, sulfur_graphics_texture *source,
+    sulfur_graphics_filter filter, float exposure_ev, sulfur_graphics_tone_map tone_map);
 sulfur_status sulfur_graphics_texture_copy_from_target(
     sulfur_graphics_texture *texture, sulfur_graphics_image_region region,
     sulfur_graphics_target *source);
@@ -500,6 +567,7 @@ sulfur_status sulfur_graphics_draw_spatial_material_lights(sulfur_graphics_targe
     sulfur_mat4f view, sulfur_mat4f projection, sulfur_graphics_depth_state depth);
 sulfur_status sulfur_graphics_lit_material_init(sulfur_graphics_lit_material *material,
     sulfur_graphics_shading_model shading);
+sulfur_status sulfur_graphics_lit_material_validate(const sulfur_graphics_lit_material *material);
 sulfur_status sulfur_graphics_draw_spatial_lit(sulfur_graphics_target *target,
     sulfur_graphics_geometry *geometry, const sulfur_graphics_lit_material *material,
     const sulfur_graphics_lighting *lighting, sulfur_mat4f model, sulfur_mat4f view,
@@ -507,6 +575,18 @@ sulfur_status sulfur_graphics_draw_spatial_lit(sulfur_graphics_target *target,
 sulfur_status sulfur_graphics_shadow_render(sulfur_graphics_target *atlas,
     const sulfur_graphics_shadow_view *views, size_t view_count,
     const sulfur_graphics_shadow_caster *casters, size_t caster_count);
+sulfur_status sulfur_graphics_shadow_atlas_create(sulfur_graphics_context *context,
+    uint32_t width, uint32_t height, uint64_t max_bytes, sulfur_graphics_target **atlas);
+sulfur_status sulfur_graphics_shadow_atlas_memory(const sulfur_graphics_target *atlas, uint64_t *bytes);
+sulfur_status sulfur_graphics_draw_shadow_atlas(sulfur_graphics_target *target,
+    float x, float y, float width, float height, sulfur_graphics_texture *atlas);
+sulfur_status sulfur_graphics_shadow_invalidate(sulfur_graphics_target *atlas,
+    const sulfur_graphics_image_region *region);
+sulfur_status sulfur_graphics_shadow_pack(uint32_t width, uint32_t height,
+    sulfur_graphics_shadow_view *views, size_t view_count);
+sulfur_status sulfur_graphics_shadow_views(const sulfur_graphics_light *light,
+    const sulfur_graphics_shadow_camera *camera, const sulfur_graphics_shadow_bounds *bounds,
+    sulfur_graphics_shadow_view *views, size_t view_count);
 sulfur_status sulfur_graphics_draw_textured(sulfur_graphics_target *target,
                                             sulfur_graphics_geometry *geometry,
                                             sulfur_graphics_texture *texture,

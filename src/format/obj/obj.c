@@ -1,4 +1,6 @@
 #define _GNU_SOURCE
+#include "../asset_io_internal.h"
+
 #include <sulfur/format/obj.h>
 
 #include <errno.h>
@@ -1110,30 +1112,6 @@ static sulfur_status parse_mtl_line(obj_parser *parser, char *line, uint32_t *cu
         material->opacity = statement[0] == 'T' ? 1.f - values[0] : values[0];
     }
     return SULFUR_STATUS_SUCCESS;
-}
-
-static int open_asset(int root, char *path)
-{
-    int directory = root;
-    char *start = path;
-    for (char *slash = strchr(start, '/'); slash != NULL; slash = strchr(start, '/')) {
-        *slash = '\0';
-        int next = openat(directory, start, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-        *slash = '/';
-        if (directory != root) {
-            close(directory);
-        }
-        if (next < 0) {
-            return -1;
-        }
-        directory = next;
-        start = slash + 1;
-    }
-    int fd = openat(directory, start, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
-    if (directory != root) {
-        close(directory);
-    }
-    return fd;
 }
 
 static void release_file(const void *data, void *user)

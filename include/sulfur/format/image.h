@@ -34,11 +34,78 @@ typedef struct sulfur_image_info {
     sulfur_image_color_encoding color_encoding;
 } sulfur_image_info;
 
+typedef struct sulfur_image_limits {
+    size_t max_source_bytes;
+    uint32_t max_dimension;
+    uint64_t max_pixels;
+    size_t max_decoded_bytes;
+    size_t max_temporary_bytes;
+    size_t max_jpeg_coefficient_bytes;
+    uint32_t max_jpeg_scans;
+} sulfur_image_limits;
+
+typedef struct sulfur_image_png_info {
+    uint8_t color_type;
+    uint8_t bit_depth;
+    bool interlaced;
+    bool alpha_channel;
+    bool transparency_chunk;
+    bool srgb;
+    bool chromaticities;
+    double gamma;
+} sulfur_image_png_info;
+
+typedef enum sulfur_image_jpeg_color {
+    SULFUR_IMAGE_JPEG_GRAYSCALE,
+    SULFUR_IMAGE_JPEG_RGB,
+    SULFUR_IMAGE_JPEG_YCBCR,
+    SULFUR_IMAGE_JPEG_CMYK,
+    SULFUR_IMAGE_JPEG_YCCK,
+} sulfur_image_jpeg_color;
+
+typedef enum sulfur_image_jpeg_density_unit {
+    SULFUR_IMAGE_JPEG_DENSITY_ASPECT,
+    SULFUR_IMAGE_JPEG_DENSITY_INCH,
+    SULFUR_IMAGE_JPEG_DENSITY_CENTIMETER,
+} sulfur_image_jpeg_density_unit;
+
+typedef struct sulfur_image_jpeg_component {
+    uint8_t id;
+    uint8_t horizontal_sampling;
+    uint8_t vertical_sampling;
+} sulfur_image_jpeg_component;
+
+typedef struct sulfur_image_jpeg_info {
+    uint32_t source_width;
+    uint32_t source_height;
+    uint32_t scans;
+    uint8_t precision;
+    uint8_t component_count;
+    uint8_t orientation;
+    uint8_t adobe_transform;
+    bool progressive;
+    bool jfif;
+    bool exif;
+    bool adobe;
+    sulfur_image_jpeg_color color;
+    sulfur_image_jpeg_component components[4];
+    sulfur_image_jpeg_density_unit density_unit;
+    double horizontal_density;
+    double vertical_density;
+} sulfur_image_jpeg_info;
+
 /* Pixels are borrowed from the image as straight-alpha, sRGB RGBA8. */
 sulfur_status sulfur_image_get_info(const sulfur_image *image,
                                     sulfur_image_info *info);
 sulfur_status sulfur_image_get_pixels(const sulfur_image *image,
                                       const uint8_t **pixels);
+sulfur_status sulfur_image_get_png_info(const sulfur_image *image, sulfur_image_png_info *info);
+sulfur_status sulfur_image_get_jpeg_info(const sulfur_image *image, sulfur_image_jpeg_info *info);
+sulfur_status sulfur_image_load_file(const char *path, const sulfur_image_limits *limits, sulfur_image **image);
+sulfur_status sulfur_image_decode_memory_with_limits(const void *data, size_t byte_count,
+    const sulfur_image_limits *limits, sulfur_image **image);
+sulfur_status sulfur_image_decode_data_uri_with_limits(const char *uri,
+    const sulfur_image_limits *limits, sulfur_image **image);
 /* The hit is true when the pixel is in range and its alpha exceeds the threshold. */
 sulfur_status sulfur_image_alpha_hit_test(const sulfur_image *image, uint32_t x, uint32_t y,
                                            uint8_t alpha_threshold, bool *inside);

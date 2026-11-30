@@ -13,6 +13,8 @@ struct sulfur_device_context {
     VkPhysicalDevice *physical_devices;
     sulfur_device_info *devices;
     uint32_t references;
+    bool surface_maintenance_khr;
+    bool surface_maintenance_ext;
 };
 
 struct sulfur_compute_execution;
@@ -24,6 +26,7 @@ struct sulfur_device {
     VkDevice logical;
     VkQueue queue;
     uint32_t queue_family;
+    bool present_fences;
     VkCommandPool command_pool;
     VkCommandBuffer command_buffer;
     VkFence transfer_fence;

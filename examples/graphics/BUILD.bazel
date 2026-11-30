@@ -29,11 +29,40 @@ cc_binary(
 )
 
 cc_binary(
+    name = "shadows",
+    srcs = ["shadows.c"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    linkopts = ["-lm"],
+    deps = ["//:sulfur_event", "//:sulfur_graphics", "//:sulfur_input", "//:sulfur_window"],
+    visibility = ["//examples:__pkg__"],
+)
+
+cc_binary(
     name = "svg",
     srcs = ["svg.c"],
     data = ["//examples/format:sample.svg"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     deps = ["//:sulfur_graphics_svg", "//:sulfur_window"],
+    visibility = ["//examples:__pkg__"],
+)
+
+cc_binary(
+    name = "png",
+    srcs = ["png.c"],
+    data = ["png_sample.png"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    linkopts = ["-lm"],
+    deps = ["//:sulfur_graphics", "//:sulfur_window"],
+    visibility = ["//examples:__pkg__"],
+)
+
+cc_binary(
+    name = "jpeg",
+    srcs = ["jpeg.c"],
+    data = ["jpeg_baseline.jpg", "jpeg_grayscale.jpg", "jpeg_progressive.jpeg"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    linkopts = ["-lm"],
+    deps = ["//:sulfur_graphics", "//:sulfur_window"],
     visibility = ["//examples:__pkg__"],
 )
 

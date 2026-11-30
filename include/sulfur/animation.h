@@ -1,0 +1,120 @@
+#ifndef SULFUR_ANIMATION_H
+#define SULFUR_ANIMATION_H
+
+#include <sulfur/format/scene.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef enum sulfur_animation_target {
+    SULFUR_ANIMATION_TRANSLATION,
+    SULFUR_ANIMATION_ROTATION,
+    SULFUR_ANIMATION_SCALE,
+    SULFUR_ANIMATION_SCALAR,
+    SULFUR_ANIMATION_MORPH,
+} sulfur_animation_target;
+
+typedef enum sulfur_animation_interpolation {
+    SULFUR_ANIMATION_LINEAR,
+    SULFUR_ANIMATION_STEP,
+    SULFUR_ANIMATION_CUBIC,
+} sulfur_animation_interpolation;
+
+typedef struct sulfur_animation_key {
+    double time;
+    sulfur_vec4f value;
+    sulfur_vec4f incoming;
+    sulfur_vec4f outgoing;
+    sulfur_animation_interpolation interpolation;
+} sulfur_animation_key;
+
+typedef struct sulfur_animation_track {
+    sulfur_animation_target target;
+    uint32_t index;
+    uint32_t channel;
+    const char *property;
+    const sulfur_animation_key *keys;
+    uint32_t key_count;
+} sulfur_animation_track;
+
+struct sulfur_animation_clip {
+    const char *name;
+    double start;
+    double end;
+    const sulfur_animation_track *tracks;
+    uint32_t track_count;
+};
+
+typedef struct sulfur_animation_playback {
+    double time;
+    double speed;
+    bool loop;
+    bool paused;
+} sulfur_animation_playback;
+
+typedef struct sulfur_animation_sample {
+    const sulfur_animation_clip *clip;
+    double time;
+    const uint32_t *node_mapping;
+    uint32_t mapping_count;
+} sulfur_animation_sample;
+
+typedef struct sulfur_skin_joint {
+    uint32_t node;
+    sulfur_mat4f bind_world;
+    sulfur_mat4f inverse_bind;
+    sulfur_mat4f geometry_to_joint;
+} sulfur_skin_joint;
+
+typedef struct sulfur_skin_influence {
+    uint32_t joint;
+    float weight;
+} sulfur_skin_influence;
+
+struct sulfur_scene_skin {
+    const sulfur_skin_joint *joints;
+    uint32_t joint_count;
+    const uint32_t *first_influence;
+    const sulfur_skin_influence *influences;
+    uint32_t influence_count;
+};
+
+typedef struct sulfur_morph_shape {
+    const char *name;
+    float weight;
+    const sulfur_vec3f *positions;
+    const sulfur_vec3f *normals;
+    const sulfur_vec3f *tangents;
+} sulfur_morph_shape;
+
+struct sulfur_scene_morph {
+    const char *name;
+    uint64_t id;
+    const sulfur_morph_shape *shapes;
+    uint32_t shape_count;
+    float default_weight;
+    float min_weight;
+    float max_weight;
+};
+
+sulfur_status sulfur_animation_track_sample(const sulfur_animation_track *track, double time, sulfur_vec4f *value);
+sulfur_status sulfur_animation_playback_advance(const sulfur_animation_clip *clip, double elapsed,
+    sulfur_animation_playback *playback);
+sulfur_status sulfur_animation_bind(const sulfur_scene_asset *source, const sulfur_animation_clip *clip,
+    const sulfur_scene_asset *target, const uint32_t *explicit_map, uint32_t *mapping, uint32_t mapping_count);
+sulfur_status sulfur_animation_apply(sulfur_scene_instance *instance, const sulfur_animation_sample *first,
+    const sulfur_animation_sample *second, float blend);
+sulfur_status sulfur_scene_instance_set_morph(sulfur_scene_instance *instance, uint32_t node, uint32_t channel, float weight);
+sulfur_status sulfur_scene_instance_get_morph(const sulfur_scene_instance *instance, uint32_t node, uint32_t channel,
+    float *weight);
+sulfur_status sulfur_scene_skin_palette(const sulfur_scene_instance *instance, uint32_t node,
+    sulfur_mat4f *positions, sulfur_mat3f *normals, uint32_t capacity);
+sulfur_status sulfur_scene_deform_cpu(const sulfur_scene_instance *instance, uint32_t node,
+    sulfur_vec3f *positions, sulfur_vec3f *normals, sulfur_vec3f *tangents, uint32_t capacity);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

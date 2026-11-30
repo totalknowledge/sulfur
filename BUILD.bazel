@@ -89,7 +89,7 @@ cc_library(
 
 cc_library(
     name = "sulfur_format_image",
-    srcs = ["src/format/image/image.c"],
+    srcs = ["src/format/image/image.c", "src/format/image/jpeg.c"],
     hdrs = [
         "include/sulfur/device.h",
         "include/sulfur/format/image.h",
@@ -97,6 +97,7 @@ cc_library(
     ],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     includes = ["include", "src"],
+    linkopts = ["-lm"],
     visibility = ["//visibility:public"],
 )
 
@@ -109,6 +110,7 @@ cc_library(
         "src/math/transform/transform.c",
         "src/math/geometry/geometry.c",
         "src/math/geometry/mesh.c",
+        "src/math/quaternion/quaternion.c",
     ],
     hdrs = [
         "include/sulfur/compute.h",
@@ -134,11 +136,50 @@ cc_library(
 
 cc_library(
     name = "sulfur_format_obj",
-    srcs = ["src/format/obj/obj.c"],
+    srcs = ["src/format/obj/obj.c", "src/format/asset_io_internal.h"],
     hdrs = ["include/sulfur/format/obj.h"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     includes = ["include"],
     deps = [":sulfur_format_image", ":sulfur_format_mesh", ":sulfur_math_curves"],
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "sulfur_animation",
+    srcs = ["src/animation/animation.c"],
+    hdrs = ["include/sulfur/animation.h", "include/sulfur/format/scene.h"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    includes = ["include"],
+    deps = [":sulfur_format_mesh", ":sulfur_math_curves"],
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "sulfur_format_fbx",
+    srcs = [
+        "src/format/asset_io_internal.h",
+        "src/format/fbx/animation.c",
+        "src/format/fbx/deformers.c",
+        "src/format/fbx/fbx.c",
+        "src/format/fbx/fbx_internal.h",
+        "src/format/fbx/material.c",
+        "src/format/fbx/mesh.c",
+    ],
+    hdrs = ["include/sulfur/format/fbx.h"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    includes = ["include"],
+    deps = [":sulfur_animation", ":sulfur_format_image"],
+    implementation_deps = ["@ufbx//:ufbx"],
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "sulfur_format_model",
+    srcs = ["src/format/model.c"],
+    hdrs = ["include/sulfur/format/model.h"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    includes = ["include"],
+    deps = [":sulfur_format_fbx", ":sulfur_format_obj", ":sulfur_math_curves"],
     visibility = ["//visibility:public"],
 )
 
@@ -790,7 +831,7 @@ cc_library(
     ],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     includes = ["include", "src"],
-    deps = [":sulfur", ":sulfur_format_mesh"],
+    deps = [":sulfur", ":sulfur_format_image", ":sulfur_format_mesh"],
     linkstatic = True,
     visibility = ["//visibility:public"],
 )

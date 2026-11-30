@@ -1,0 +1,328 @@
+#define _POSIX_C_SOURCE 200809L
+#include <sulfur/format/image.h>
+
+#include <setjmp.h>
+#include <stdarg.h>
+#include <cmocka.h>
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+typedef struct buffer {
+    uint8_t bytes[8192];
+    size_t length;
+} buffer;
+
+static void put_be32(uint8_t *destination, uint32_t value)
+{
+    for (size_t i = 0U; i < 4U; ++i) {
+        destination[i] = (uint8_t)(value >> (24U - 8U * i));
+    }
+}
+
+static void chunk(buffer *png, const char *type, const uint8_t *payload, size_t size)
+{
+    uint8_t *destination = png->bytes + png->length;
+    assert_true(size + 12U <= sizeof(png->bytes) - png->length);
+    put_be32(destination, (uint32_t)size);
+    memcpy(destination + 4U, type, 4U);
+    if (size != 0U) {
+        memcpy(destination + 8U, payload, size);
+    }
+    uint32_t crc = UINT32_MAX;
+    for (size_t i = 4U; i < size + 8U; ++i) {
+        crc ^= destination[i];
+        for (unsigned bit = 0U; bit < 8U; ++bit) {
+            crc = (crc >> 1U) ^ ((crc & 1U) != 0U ? UINT32_C(0xedb88320) : 0U);
+        }
+    }
+    put_be32(destination + size + 8U, ~crc);
+    png->length += size + 12U;
+}
+
+static buffer header(uint32_t width, uint32_t height, uint8_t color, uint8_t depth, bool interlaced)
+{
+    buffer png = {.bytes = {137, 'P', 'N', 'G', 13, 10, 26, 10}, .length = 8U};
+    uint8_t ihdr[13] = {0};
+    put_be32(ihdr, width);
+    put_be32(ihdr + 4U, height);
+    ihdr[8] = depth;
+    ihdr[9] = color;
+    ihdr[12] = interlaced;
+    chunk(&png, "IHDR", ihdr, sizeof(ihdr));
+    return png;
+}
+
+static buffer stored(const uint8_t *raw, size_t size)
+{
+    buffer zlib = {.bytes = {0x78, 0x01, 0x01}, .length = size + 11U};
+    assert_true(zlib.length <= sizeof(zlib.bytes));
+    zlib.bytes[3] = (uint8_t)size;
+    zlib.bytes[4] = (uint8_t)(size >> 8U);
+    zlib.bytes[5] = (uint8_t)~zlib.bytes[3];
+    zlib.bytes[6] = (uint8_t)~zlib.bytes[4];
+    memcpy(zlib.bytes + 7, raw, size);
+    uint32_t sum = 1U, total = 0U;
+    for (size_t i = 0U; i < size; ++i) {
+        sum += raw[i];
+        total += sum;
+    }
+    put_be32(zlib.bytes + 7U + size, (total % 65521U) << 16U | (sum % 65521U));
+    return zlib;
+}
+
+static void finish(buffer *png, const uint8_t *data, size_t size)
+{
+    const buffer zlib = stored(data, size);
+    chunk(png, "IDAT", zlib.bytes, 3U);
+    chunk(png, "IDAT", zlib.bytes + 3U, zlib.length - 3U);
+    chunk(png, "IEND", NULL, 0U);
+}
+
+static void verify_image(const buffer *png, const uint8_t *expected, size_t bytes, uint8_t depth, bool interlaced)
+{
+    sulfur_image *image = NULL;
+    assert_int_equal(sulfur_image_decode_memory(png->bytes, png->length, 0U, 0U, &image), SULFUR_STATUS_SUCCESS);
+    sulfur_image_info info;
+    sulfur_image_png_info original;
+    const uint8_t *pixels;
+    assert_int_equal(sulfur_image_get_info(image, &info), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_image_get_png_info(image, &original), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(info.byte_count, bytes);
+    assert_int_equal(info.pixel_format, SULFUR_IMAGE_RGBA8);
+    assert_int_equal(info.alpha_mode, SULFUR_IMAGE_ALPHA_STRAIGHT);
+    assert_int_equal(info.color_encoding, SULFUR_IMAGE_COLOR_SRGB);
+    assert_int_equal(original.bit_depth, depth);
+    assert_int_equal(original.interlaced, interlaced);
+    assert_int_equal(sulfur_image_get_pixels(image, &pixels), SULFUR_STATUS_SUCCESS);
+    assert_memory_equal(pixels, expected, bytes);
+    sulfur_image_destroy(image);
+}
+
+static void test_sample_formats(void **state)
+{
+    (void)state;
+    const uint8_t depths[] = {1, 2, 4, 8, 16};
+    const uint8_t types[] = {0, 2, 3, 4, 6};
+    const uint8_t palette[] = {25, 50, 75, 200, 125, 100};
+    for (size_t t = 0U; t < sizeof(types); ++t) {
+        const uint8_t type = types[t];
+        for (size_t d = 0U; d < sizeof(depths); ++d) {
+            const uint8_t depth = depths[d];
+            if ((type == 3U && depth == 16U) || (type != 3U && type != 0U && depth < 8U)) {
+                continue;
+            }
+            const uint16_t high = (uint16_t)((UINT32_C(1) << depth) - 1U);
+            const uint16_t middle = (uint16_t)((high + 1U) / 2U);
+            const uint16_t samples[2][4] = {{0, middle, high, high}, {high, 0, middle, middle}};
+            const size_t channels = type == 2U ? 3U : type == 4U ? 2U : type == 6U ? 4U : 1U;
+            uint8_t row[17] = {0}, expected[8];
+            buffer png = header(2, 1, type, depth, false);
+            if (type == 3U) {
+                const uint8_t alpha[] = {0, 103};
+                chunk(&png, "PLTE", palette, sizeof(palette));
+                chunk(&png, "tRNS", alpha, sizeof(alpha));
+            }
+            for (size_t x = 0U; x < 2U; ++x) {
+                for (size_t channel = 0U; channel < channels; ++channel) {
+                    size_t index = x * channels + channel;
+                    uint16_t value = type == 3U ? (uint16_t)x : samples[x][channel];
+                    if (depth == 16U) {
+                        row[1U + 2U * index] = (uint8_t)(value >> 8U);
+                        row[2U + 2U * index] = (uint8_t)value;
+                    } else {
+                        const size_t bit = index * depth;
+                        row[1U + bit / 8U] |= (uint8_t)(value << (8U - depth - bit % 8U));
+                    }
+                }
+                if (type == 3U) {
+                    memcpy(expected + 4U * x, palette + 3U * x, 3U);
+                    expected[4U * x + 3U] = x == 0U ? 0U : 103U;
+                    continue;
+                }
+                const uint8_t middle_byte = depth == 1U ? 255U : depth == 2U ? 170U : depth == 4U ? 136U : 128U;
+                const uint8_t first = x == 0U ? 0U : 255U;
+                for (size_t channel = 0U; channel < 3U; ++channel) {
+                    expected[4U * x + channel] = channels < 3U || channel == 0U ? first :
+                        channel == 1U ? (x == 0U ? middle_byte : 0U) : (x == 0U ? 255U : middle_byte);
+                }
+                expected[4U * x + 3U] = type == 4U ? (x == 0U ? middle_byte : 0U) :
+                    type == 6U && x != 0U ? middle_byte : 255U;
+            }
+            finish(&png, row, 1U + (2U * channels * depth + 7U) / 8U);
+            verify_image(&png, expected, sizeof(expected), depth, false);
+        }
+    }
+    buffer gray = header(2, 1, 0, 16, false);
+    chunk(&gray, "tRNS", (const uint8_t[]){0x12, 0x34}, 2);
+    finish(&gray, (const uint8_t[]){0, 0x12, 0x34, 0x12, 0x35}, 5);
+    verify_image(&gray, (const uint8_t[]){18,18,18,0, 18,18,18,255}, 8, 16, false);
+    buffer rgb = header(2, 1, 2, 8, false);
+    chunk(&rgb, "tRNS", (const uint8_t[]){0, 10, 0, 20, 0, 30}, 6);
+    finish(&rgb, (const uint8_t[]){0, 10,20,30, 10,20,31}, 7);
+    verify_image(&rgb, (const uint8_t[]){10,20,30,0, 10,20,31,255}, 8, 8, false);
+}
+
+static void test_interlace_and_filters(void **state)
+{
+    (void)state;
+    const uint8_t raw[] = {0, 1, 0, 5, 0, 21,25, 0, 3, 0, 23, 0, 11,13,15,
+        0, 2,4, 0, 12,14, 0, 22,24, 0, 6,7,8,9,10, 0, 16,17,18,19,20};
+    uint8_t expected[5U * 5U * 4U];
+    for (size_t i = 0U; i < 25U; ++i) {
+        memcpy(expected + i * 4U, (const uint8_t[]){(uint8_t)(i + 1U), (uint8_t)(i + 1U), (uint8_t)(i + 1U), 255U}, 4U);
+    }
+    buffer png = header(5, 5, 0, 8, true);
+    finish(&png, raw, sizeof(raw));
+    verify_image(&png, expected, sizeof(expected), 8, true);
+    png = header(1, 1, 3, 1, true);
+    chunk(&png, "PLTE", (const uint8_t[]){0,0,0, 162,117,208}, 6);
+    finish(&png, (const uint8_t[]){0, 128}, 2);
+    verify_image(&png, (const uint8_t[]){162,117,208,255}, 4, 1, true);
+
+    png = header(3, 5, 0, 8, false);
+    const uint8_t filtered[] = {0, 10,15,20, 1, 21,5,5, 2, 11,11,11, 3, 27,8,8, 4, 11,5,5};
+    for (size_t i = 0U; i < 15U; ++i) {
+        const uint8_t value = (uint8_t)(10U + 11U * (i / 3U) + 5U * (i % 3U));
+        memcpy(expected + i * 4U, (const uint8_t[]){value, value, value, 255}, 4U);
+    }
+    finish(&png, filtered, sizeof(filtered));
+    verify_image(&png, expected, 15U * 4U, 8, false);
+}
+
+static void test_huffman_blocks(void **state)
+{
+    (void)state;
+    const uint8_t fixed[] = {120,1,99,96,80,108,113,114,106,81,4,81,12,201,75,157,20,157,150,38,131,40,134,
+        165,138,199,142,41,46,109,1,81,12,199,146,157,146,143,181,180,128,40,0,121,10,18,46};
+    const uint8_t dynamic[] = {120,218,21,197,193,16,0,0,16,2,192,84,82,73,37,149,84,82,57,174,155,246,179,
+        0,35,133,11,174,168,122,161,188,99,179,112,150,47,89,15,121,10,18,46};
+    uint8_t pixels[11U * 4U * 4U];
+    for (size_t y = 0U; y < 4U; ++y) {
+        for (size_t x = 0U; x < 11U; ++x) {
+            const uint8_t expected = (uint8_t)(((x * x + y * y * 3U + x * y) % 7U) * 33U);
+            memcpy(pixels + (y * 11U + x) * 4U, (const uint8_t[]){expected, expected, expected, 255U}, 4);
+        }
+    }
+    for (size_t i = 0U; i < 2U; ++i) {
+        buffer png = header(11, 4, 0, 8, false);
+        const uint8_t *compressed = i == 0U ? fixed : dynamic;
+        const size_t length = i == 0U ? sizeof(fixed) : sizeof(dynamic);
+        chunk(&png, "IDAT", compressed, 3U);
+        chunk(&png, "IDAT", compressed + 3U, length - 3U);
+        chunk(&png, "IEND", NULL, 0U);
+        verify_image(&png, pixels, sizeof(pixels), 8, false);
+    }
+}
+
+static void test_color_metadata(void **state)
+{
+    (void)state;
+    uint8_t gamma[4];
+    put_be32(gamma, 100000U);
+    const uint8_t row[] = {0, 128,128,128,127};
+    buffer png = header(1, 1, 6, 8, false);
+    chunk(&png, "gAMA", gamma, sizeof(gamma));
+    finish(&png, row, sizeof(row));
+    verify_image(&png, (const uint8_t[]){188,188,188,127}, 4, 8, false);
+    png = header(1, 1, 6, 8, false);
+    chunk(&png, "gAMA", gamma, sizeof(gamma));
+    chunk(&png, "sRGB", (const uint8_t[]){0}, 1);
+    finish(&png, row, sizeof(row));
+    verify_image(&png, row + 1U, 4, 8, false);
+    png = header(1, 1, 2, 8, false);
+    const uint32_t primaries[] = {31270,32900, 30000,60000, 64000,33000, 15000,6000};
+    uint8_t chroma[32];
+    for (size_t i = 0U; i < 8U; ++i) {
+        put_be32(chroma + 4U * i, primaries[i]);
+    }
+    chunk(&png, "cHRM", chroma, sizeof(chroma));
+    finish(&png, (const uint8_t[]){0, 255,0,0}, 4);
+    verify_image(&png, (const uint8_t[]){0,255,0,255}, 4, 8, false);
+    png = header(1, 1, 6, 8, false);
+    chunk(&png, "iCCP", (const uint8_t[]){'P', 0, 0, 0x78, 0x01, 0, 0, 0, 0}, 9U);
+    finish(&png, row, sizeof(row));
+    sulfur_image *image = NULL;
+    assert_int_equal(sulfur_image_decode_memory(png.bytes, png.length, 0, 0, &image), SULFUR_STATUS_UNSUPPORTED);
+    assert_null(image);
+}
+
+static void test_malformed_and_limits(void **state)
+{
+    (void)state;
+    buffer png = header(2, 1, 0, 8, false);
+    const uint8_t row[] = {0, 100, 30};
+    finish(&png, row, sizeof(row));
+    sulfur_image *image = NULL;
+    const sulfur_image_limits limits[] = {{.max_source_bytes = png.length - 1U}, {.max_dimension = 1U},
+        {.max_pixels = 1U}, {.max_decoded_bytes = 7U}, {.max_temporary_bytes = 16U}};
+    for (size_t i = 0U; i < sizeof(limits) / sizeof(limits[0]); ++i) {
+        assert_int_equal(sulfur_image_decode_memory_with_limits(png.bytes, png.length, &limits[i], &image),
+            SULFUR_STATUS_INVALID_RANGE);
+        assert_null(image);
+    }
+    assert_int_equal(sulfur_image_decode_memory(png.bytes, png.length - 1U, 0, 0, &image), SULFUR_STATUS_INVALID_ARGUMENT);
+    png.bytes[png.length - 1U] ^= 1U;
+    assert_int_equal(sulfur_image_decode_memory(png.bytes, png.length, 0, 0, &image), SULFUR_STATUS_INVALID_ARGUMENT);
+    png = header(2, 1, 0, 8, false);
+    buffer zlib = stored(row, sizeof(row));
+    zlib.bytes[zlib.length - 1U] ^= 1U;
+    chunk(&png, "IDAT", zlib.bytes, zlib.length);
+    chunk(&png, "IEND", NULL, 0U);
+    assert_int_equal(sulfur_image_decode_memory(png.bytes, png.length, 0, 0, &image), SULFUR_STATUS_INVALID_ARGUMENT);
+    png = header(2, 1, 0, 8, false);
+    chunk(&png, "ABCD", NULL, 0U);
+    finish(&png, row, sizeof(row));
+    assert_int_equal(sulfur_image_decode_memory(png.bytes, png.length, 0, 0, &image), SULFUR_STATUS_UNSUPPORTED);
+    png = header(1, 1, 3, 1, false);
+    chunk(&png, "PLTE", (const uint8_t[]){0,0,0}, 3U);
+    finish(&png, (const uint8_t[]){0,128}, 2U);
+    assert_int_equal(sulfur_image_decode_memory(png.bytes, png.length, 0, 0, &image), SULFUR_STATUS_INVALID_ARGUMENT);
+    png = header(2, 1, 0, 8, false);
+    finish(&png, (const uint8_t[]){5,100,30}, 3U);
+    assert_int_equal(sulfur_image_decode_memory(png.bytes, png.length, 0, 0, &image), SULFUR_STATUS_INVALID_ARGUMENT);
+}
+
+static void test_file_and_uri(void **state)
+{
+    (void)state;
+    buffer png = header(1, 1, 6, 8, false);
+    finish(&png, (const uint8_t[]){0,20,30,40,80}, 5U);
+    const char *directory = getenv("TEST_TMPDIR");
+    assert_non_null(directory);
+    char path[1024];
+    const int length = snprintf(path, sizeof(path), "%s/image-XXXXXX", directory);
+    assert_true(length > 0 && (size_t)length < sizeof(path));
+    const int descriptor = mkstemp(path);
+    assert_true(descriptor >= 0);
+    assert_int_equal(write(descriptor, png.bytes, png.length), png.length);
+    assert_int_equal(close(descriptor), 0);
+    sulfur_image *from_file = NULL, *from_uri = NULL;
+    assert_int_equal(sulfur_image_load_file(path, NULL, &from_file), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(unlink(path), 0);
+    const char prefix[] = "data:application/octet-stream,";
+    char uri[768];
+    memcpy(uri, prefix, sizeof(prefix));
+    for (size_t i = 0U; i < png.length; ++i) {
+        (void)snprintf(uri + sizeof(prefix) - 1U + i * 3U, 4U, "%%%02X", (unsigned)png.bytes[i]);
+    }
+    assert_int_equal(sulfur_image_decode_data_uri_with_limits(uri, NULL, &from_uri), SULFUR_STATUS_SUCCESS);
+    const uint8_t *file_pixels, *uri_pixels;
+    assert_int_equal(sulfur_image_get_pixels(from_file, &file_pixels), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_image_get_pixels(from_uri, &uri_pixels), SULFUR_STATUS_SUCCESS);
+    assert_memory_equal(file_pixels, ((const uint8_t[]){20,30,40,80}), 4U);
+    assert_memory_equal(uri_pixels, file_pixels, 4U);
+    sulfur_image_destroy(from_uri);
+    sulfur_image_destroy(from_file);
+}
+
+int main(void)
+{
+    const struct CMUnitTest tests[] = {cmocka_unit_test(test_sample_formats),
+        cmocka_unit_test(test_interlace_and_filters), cmocka_unit_test(test_huffman_blocks),
+        cmocka_unit_test(test_color_metadata), cmocka_unit_test(test_malformed_and_limits),
+        cmocka_unit_test(test_file_and_uri)};
+    return cmocka_run_group_tests(tests, NULL, NULL);
+}

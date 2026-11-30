@@ -9,8 +9,35 @@
 #include <stdlib.h>
 #include <string.h>
 
+static void window_release(sulfur_window *window)
+{
+    if (window != NULL && atomic_fetch_sub(&window->references, 1U) == 1U) {
+        free(window);
+    }
+}
+
+static sulfur_status window_event_copy(void *destination, const void *source, void *user)
+{
+    (void)user;
+    const sulfur_window_event *event = source;
+    if (event->window != NULL) {
+        (void)atomic_fetch_add(&event->window->references, 1U);
+    }
+    *(sulfur_window_event *)destination = *event;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static void window_event_release(void *payload, void *user)
+{
+    (void)user;
+    const sulfur_window_event *event = payload;
+    window_release(event->window);
+}
+
 const sulfur_event_type sulfur_window_event_type = {
     .size = sizeof(sulfur_window_event),
+    .copy = window_event_copy,
+    .destroy = window_event_release,
 };
 
 sulfur_status sulfur_window_pane_release_buffer(sulfur_pane *pane)
@@ -25,20 +52,29 @@ sulfur_status sulfur_window_pane_release_buffer(sulfur_pane *pane)
         return SULFUR_STATUS_RESOURCE_BUSY;
     }
     (void)sulfur_pane_invalidate(pane);
+    sulfur_status status = SULFUR_STATUS_SUCCESS;
     if (pane->buffer_quad != NULL) {
-        sulfur_status status = sulfur_graphics_geometry_destroy(pane->buffer_quad);
-        if (status != SULFUR_STATUS_SUCCESS) {
+        status = sulfur_graphics_geometry_destroy(pane->buffer_quad);
+        if (status == SULFUR_STATUS_DEVICE_LOST) {
+            sulfur_graphics_geometry_release_idle(pane->buffer_quad);
+        } else if (status != SULFUR_STATUS_SUCCESS) {
             return status;
         }
         pane->buffer_quad = NULL;
     }
     if (pane->buffer_target != NULL) {
-        pane->buffer_target->context->retained_pane_bytes -= pane->retained_bytes;
+        sulfur_graphics_context *graphics = pane->buffer_target->context;
+        sulfur_status cleanup = sulfur_graphics_target_destroy_checked(&pane->buffer_target);
+        if (pane->buffer_target != NULL) {
+            return status == SULFUR_STATUS_SUCCESS ? cleanup : status;
+        }
+        graphics->retained_pane_bytes -= pane->retained_bytes;
         pane->retained_bytes = 0U;
-        sulfur_graphics_target_destroy(pane->buffer_target);
-        pane->buffer_target = NULL;
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = cleanup;
+        }
     }
-    return SULFUR_STATUS_SUCCESS;
+    return status;
 }
 
 bool sulfur_window_pane_prefers_buffer(const sulfur_pane *pane, float preference,
@@ -68,16 +104,22 @@ static void window_remove_pane(sulfur_window *window, sulfur_pane *pane)
     }
     for (size_t i = 0U; i < window->pane_count; ++i) {
         if (window->panes[i] == pane) {
+            sulfur_status status = sulfur_window_pane_release_buffer(pane);
+            if (status != SULFUR_STATUS_SUCCESS) {
+                fprintf(stderr, "Sulfur pane cleanup failed: %s\n", sulfur_status_string(status));
+                if (pane->buffer_target != NULL || pane->buffer_quad != NULL) {
+                    return;
+                }
+            }
             for (size_t j = i + 1U; j < window->pane_count; ++j) {
                 window->panes[j - 1U] = window->panes[j];
             }
             --window->pane_count;
             window->panes[window->pane_count] = NULL;
-            (void)sulfur_window_pane_release_buffer(pane);
-            free(pane);
             if (window->default_pane == pane) {
                 window->default_pane = NULL;
             }
+            free(pane);
             break;
         }
     }
@@ -151,20 +193,43 @@ sulfur_status sulfur_window_context_create(sulfur_window_context **context)
     return SULFUR_STATUS_SUCCESS;
 }
 
-void sulfur_window_context_destroy(sulfur_window_context *context)
+sulfur_status sulfur_window_context_destroy_checked(sulfur_window_context *context)
 {
     if (context == NULL) {
-        return;
+        return SULFUR_STATUS_SUCCESS;
+    }
+    sulfur_status first = SULFUR_STATUS_SUCCESS;
+    if (context->event_loop != NULL) {
+        first = sulfur_window_detach_event_loop(context);
+        if (first != SULFUR_STATUS_SUCCESS) {
+            return first;
+        }
     }
     while (context->window_count != 0U) {
-        sulfur_window_destroy(context->windows[context->window_count - 1U]);
+        size_t count = context->window_count;
+        sulfur_status status = sulfur_window_destroy_checked(context->windows[count - 1U]);
+        if (first == SULFUR_STATUS_SUCCESS) {
+            first = status;
+        }
+        if (context->window_count == count) {
+            return first;
+        }
     }
-    if (context->event_loop != NULL) {
-        (void)sulfur_window_detach_event_loop(context);
+    sulfur_status status = sulfur_window_wayland_context_destroy(context);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return first == SULFUR_STATUS_SUCCESS ? status : first;
     }
-    sulfur_window_wayland_context_destroy(context);
     free(context->windows);
     free(context);
+    return first;
+}
+
+void sulfur_window_context_destroy(sulfur_window_context *context)
+{
+    sulfur_status status = sulfur_window_context_destroy_checked(context);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        fprintf(stderr, "Sulfur window context cleanup failed: %s\n", sulfur_status_string(status));
+    }
 }
 
 void sulfur_window_configure(sulfur_window *window, uint32_t width,
@@ -252,6 +317,7 @@ sulfur_status sulfur_window_create(sulfur_window_context *context,
         return SULFUR_STATUS_ALLOCATION_FAILED;
     }
     created->context = context;
+    atomic_init(&created->references, 1U);
     created->confirmed.id = ++context->next_window_id;
     created->confirmed.title[0] = '\0';
     if (effective.title != NULL) {
@@ -294,39 +360,69 @@ sulfur_status sulfur_window_create(sulfur_window_context *context,
     created->pane_capacity = 1U;
     created->pane_count = 1U;
     created->default_pane = default_pane;
-    status = sulfur_window_wayland_create(created, &effective);
+    status = context_add_window(context, created);
     if (status != SULFUR_STATUS_SUCCESS) {
-        sulfur_window_wayland_destroy(created);
         free(default_pane);
         free(panes);
         free(created);
         return status;
     }
-    status = context_add_window(context, created);
+    status = sulfur_window_wayland_create(created, &effective);
     if (status != SULFUR_STATUS_SUCCESS) {
-        sulfur_window_wayland_destroy(created);
-        free(default_pane);
-        free(panes);
-        free(created);
+        sulfur_window_destroy(created);
         return status;
     }
     *window = created;
     return SULFUR_STATUS_SUCCESS;
 }
 
-void sulfur_window_destroy(sulfur_window *window)
+sulfur_status sulfur_window_destroy_checked(sulfur_window *window)
 {
-    if (window == NULL) {
-        return;
+    if (window == NULL || window->context == NULL) {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    window->confirmed.close_requested = true;
+    window->requested.close_requested = true;
+    sulfur_window_wayland_stop(window);
+    for (size_t i = 0U; i < window->pane_count; ++i) {
+        (void)sulfur_pane_invalidate(window->panes[i]);
+    }
+    sulfur_status first = SULFUR_STATUS_SUCCESS;
+    for (size_t i = 0U; i < window->pane_count; ++i) {
+        sulfur_status status = sulfur_window_pane_release_buffer(window->panes[i]);
+        if (first == SULFUR_STATUS_SUCCESS) {
+            first = status;
+        }
+        if (window->panes[i]->buffer_target != NULL || window->panes[i]->buffer_quad != NULL) {
+            return first;
+        }
+    }
+    sulfur_status status = sulfur_window_wayland_destroy(window);
+    if (first == SULFUR_STATUS_SUCCESS) {
+        first = status;
+    }
+    if (window->native != NULL) {
+        return first;
     }
     context_remove_window(window->context, window);
-    sulfur_window_wayland_destroy(window);
     for (size_t i = 0U; i < window->pane_count; ++i) {
-        (void)sulfur_window_pane_release_buffer(window->panes[i]);
         free(window->panes[i]);
     }
     free(window->panes);
-    free(window);
+    window->panes = NULL;
+    window->pane_count = 0U;
+    window->default_pane = NULL;
+    window->context = NULL;
+    window_release(window);
+    return first;
+}
+
+void sulfur_window_destroy(sulfur_window *window)
+{
+    sulfur_status status = sulfur_window_destroy_checked(window);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        fprintf(stderr, "Sulfur window cleanup failed: %s\n", sulfur_status_string(status));
+    }
 }
 
 sulfur_status sulfur_window_get_info(const sulfur_window *window,
@@ -483,8 +579,13 @@ sulfur_status sulfur_window_request_close(sulfur_window *window)
     if (window == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
+    if (window->confirmed.close_requested) {
+        return SULFUR_STATUS_SUCCESS;
+    }
     window->confirmed.close_requested = true;
-    return SULFUR_STATUS_SUCCESS;
+    window->requested.close_requested = true;
+    sulfur_window_wayland_stop(window);
+    return sulfur_window_wayland_close_event(window);
 }
 
 bool sulfur_window_should_close(const sulfur_window *window)
@@ -589,16 +690,21 @@ void sulfur_pane_destroy(sulfur_pane *pane)
         return;
     }
     if (pane->virtual_target != NULL) {
-        (void)sulfur_pane_frame_end(pane);
-        sulfur_graphics_target_destroy(pane->virtual_target);
-        free(pane);
+        sulfur_graphics_target_cancel_frame(pane->virtual_target);
+        sulfur_status status = sulfur_graphics_target_destroy_checked(&pane->virtual_target);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            fprintf(stderr, "Sulfur virtual pane cleanup failed: %s\n", sulfur_status_string(status));
+        }
+        if (pane->virtual_target == NULL) {
+            free(pane);
+        }
         return;
     }
     if (pane->window == NULL || pane == pane->window->default_pane) {
         return;
     }
     if (pane->buffer_target != NULL && pane->buffer_target->frame_active) {
-        (void)sulfur_graphics_end(pane->buffer_target);
+        sulfur_graphics_target_cancel_frame(pane->buffer_target);
     }
     if (pane->buffer_target != NULL && pane->buffer_target->offscreen_texture != NULL &&
         pane->buffer_target->offscreen_texture->frame_references != 0U) {

@@ -14,12 +14,15 @@
 #include <xkbcommon/xkbcommon-names.h>
 
 #include <errno.h>
+#include <inttypes.h>
 #include <limits.h>
 #include <linux/input-event-codes.h>
 #include <poll.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <time.h>
 #include <unistd.h>
 
 enum {
@@ -41,7 +44,7 @@ static const struct wl_keyboard_listener keyboard_listener;
 static const struct wl_seat_listener seat_listener;
 static const struct wl_touch_listener touch_listener;
 static sulfur_status redraw_decoration(sulfur_window *window);
-static void publish_window_event(sulfur_window *window, sulfur_window_event_kind kind);
+static sulfur_status publish_window_event(sulfur_window *window, sulfur_window_event_kind kind);
 
 struct wayland_contact {
     sulfur_window *window;
@@ -100,6 +103,7 @@ struct sulfur_wayland_window {
     VkSurfaceKHR vulkan_surface;
     VkSurfaceKHR vulkan_content_surface;
     sulfur_graphics_target *graphics_target;
+    sulfur_graphics_texture *title_icon;
     sulfur_graphics_target *graphics_content_target;
     bool content_rendered;
     bool custom_content;
@@ -157,12 +161,14 @@ static sulfur_status create_graphics_surface(struct sulfur_wayland_context *cont
     return status;
 }
 
-static void destroy_graphics_surface(struct sulfur_wayland_context *context,
+static sulfur_status destroy_graphics_surface(struct sulfur_wayland_context *context,
                                      VkSurfaceKHR *vulkan_surface,
                                      sulfur_graphics_target **target)
 {
-    sulfur_graphics_target_destroy(*target);
-    *target = NULL;
+    sulfur_status status = sulfur_graphics_target_destroy_checked(target);
+    if (*target != NULL) {
+        return status;
+    }
     if (*vulkan_surface != VK_NULL_HANDLE) {
         sulfur_graphics_native graphics_native;
         if (sulfur_graphics_get_native(context->graphics, &graphics_native) ==
@@ -171,6 +177,7 @@ static void destroy_graphics_surface(struct sulfur_wayland_context *context,
         }
         *vulkan_surface = VK_NULL_HANDLE;
     }
+    return status;
 }
 
 static void registry_global(void *data, struct wl_registry *registry,
@@ -244,7 +251,7 @@ static sulfur_window *window_for_surface(struct sulfur_wayland_context *native,
     for (size_t i = 0U; i < native->owner->window_count; ++i) {
         sulfur_window *window = native->owner->windows[i];
         const struct sulfur_wayland_window *state = window->native;
-        if (state != NULL && (state->content_surface == surface ||
+        if (state != NULL && !window->confirmed.close_requested && (state->content_surface == surface ||
             (state->surface == surface && (!content || !state->client_decoration)))) {
             return window;
         }
@@ -481,12 +488,19 @@ sulfur_status sulfur_window_wayland_context_init(sulfur_window_context *context)
     return SULFUR_STATUS_SUCCESS;
 }
 
-void sulfur_window_wayland_context_destroy(sulfur_window_context *context)
+sulfur_status sulfur_window_wayland_context_destroy(sulfur_window_context *context)
 {
     if (context == NULL || context->native == NULL) {
-        return;
+        return SULFUR_STATUS_SUCCESS;
     }
     struct sulfur_wayland_context *native = context->native;
+    if (native->graphics != NULL) {
+        sulfur_status status = sulfur_graphics_context_destroy(native->graphics);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            return status;
+        }
+        native->graphics = NULL;
+    }
     if (native->cursor_device != NULL) {
         wp_cursor_shape_device_v1_destroy(native->cursor_device);
     }
@@ -541,9 +555,9 @@ void sulfur_window_wayland_context_destroy(sulfur_window_context *context)
     if (native->display != NULL) {
         wl_display_disconnect(native->display);
     }
-    sulfur_graphics_context_destroy(native->graphics);
     free(native);
     context->native = NULL;
+    return SULFUR_STATUS_SUCCESS;
 }
 
 static void surface_enter(void *data, struct wl_surface *surface, struct wl_output *output)
@@ -563,7 +577,7 @@ static void surface_leave(void *data, struct wl_surface *surface, struct wl_outp
 static void surface_preferred_scale(void *data, struct wl_surface *surface, int32_t factor)
 {
     sulfur_window *window = data;
-    if (factor > 0) {
+    if (factor > 0 && !window->confirmed.close_requested) {
         double previous_scale = window->confirmed.display_scale;
         window->confirmed.display_scale = factor;
         uint64_t width = (uint64_t)window->confirmed.logical_width * (uint32_t)factor;
@@ -653,12 +667,12 @@ static void set_size_limits(sulfur_window *window)
                               geometry_limit(max_height, extra_height));
 }
 
-static void publish_window_event(sulfur_window *window,
-                                 sulfur_window_event_kind kind)
+static sulfur_status publish_window_event(sulfur_window *window,
+                                          sulfur_window_event_kind kind)
 {
     sulfur_window_context *context = window->context;
-    if (context->events == NULL) {
-        return;
+    if (context == NULL || context->events == NULL) {
+        return SULFUR_STATUS_SUCCESS;
     }
     sulfur_window_event event = {
         .kind = kind, .window = window, .info = window->confirmed,
@@ -668,6 +682,12 @@ static void publish_window_event(sulfur_window *window,
     if (context->event_status == SULFUR_STATUS_SUCCESS) {
         context->event_status = status;
     }
+    return status;
+}
+
+sulfur_status sulfur_window_wayland_close_event(sulfur_window *window)
+{
+    return publish_window_event(window, SULFUR_WINDOW_CLOSE_REQUESTED);
 }
 
 static void xdg_surface_configure_event(void *data, struct xdg_surface *xdg_surface,
@@ -676,6 +696,9 @@ static void xdg_surface_configure_event(void *data, struct xdg_surface *xdg_surf
     sulfur_window *window = data;
     struct sulfur_wayland_window *native = window->native;
     xdg_surface_ack_configure(xdg_surface, serial);
+    if (window->confirmed.close_requested) {
+        return;
+    }
     uint32_t previous_width = window->confirmed.logical_width;
     uint32_t previous_height = window->confirmed.logical_height;
     bool previous_maximized = window->confirmed.maximized;
@@ -684,8 +707,12 @@ static void xdg_surface_configure_event(void *data, struct xdg_surface *xdg_surf
         !native->pending_server_decoration && !native->pending_fullscreen;
     if (client_decoration != previous_client_decoration) {
         struct sulfur_wayland_context *context = window->context->native;
-        destroy_graphics_surface(context, &native->vulkan_content_surface,
-                                 &native->graphics_content_target);
+        native->presentation_status = destroy_graphics_surface(context, &native->vulkan_content_surface,
+                                                               &native->graphics_content_target);
+        if (native->presentation_status != SULFUR_STATUS_SUCCESS) {
+            native->configured = true;
+            return;
+        }
         if (native->content_subsurface != NULL) {
             wl_subsurface_destroy(native->content_subsurface);
             native->content_subsurface = NULL;
@@ -811,7 +838,6 @@ static void toplevel_close(void *data, struct xdg_toplevel *toplevel)
     (void)toplevel;
     sulfur_window *window = data;
     (void)sulfur_window_request_close(window);
-    publish_window_event(window, SULFUR_WINDOW_CLOSE_REQUESTED);
 }
 
 static void toplevel_configure_bounds(void *data, struct xdg_toplevel *toplevel,
@@ -1240,12 +1266,13 @@ static void pointer_button(void *data, struct wl_pointer *pointer, uint32_t seri
         enum decoration_target pressed = native->pressed_target;
         native->pressed = false;
         native->pressed_target = DECORATION_TARGET_NONE;
+        if (pressed == DECORATION_TARGET_CLOSE && pressed == target) {
+            (void)sulfur_window_request_close(window);
+            return;
+        }
         native->presentation_status = redraw_decoration(window);
         if (pressed == target) {
-            if (pressed == DECORATION_TARGET_CLOSE) {
-                (void)sulfur_window_request_close(window);
-                publish_window_event(window, SULFUR_WINDOW_CLOSE_REQUESTED);
-            } else if (pressed == DECORATION_TARGET_MINIMIZE) {
+            if (pressed == DECORATION_TARGET_MINIMIZE) {
                 (void)sulfur_window_request_minimize(window);
             } else if (pressed == DECORATION_TARGET_MAXIMIZE) {
                 (void)sulfur_window_set_maximized(window, !window->confirmed.maximized);
@@ -1485,31 +1512,82 @@ sulfur_status sulfur_window_wayland_create(sulfur_window *window,
     return SULFUR_STATUS_SUCCESS;
 }
 
-void sulfur_window_wayland_destroy(sulfur_window *window)
+void sulfur_window_wayland_stop(sulfur_window *window)
 {
     if (window == NULL || window->native == NULL) {
         return;
     }
     struct sulfur_wayland_window *native = window->native;
     struct sulfur_wayland_context *context = window->context->native;
-    if (context != NULL && context->pointer_window == window) {
+    if (getenv("SULFUR_WSI_TRACE") != NULL) {
+        struct timespec timestamp = {0};
+        (void)clock_gettime(CLOCK_MONOTONIC, &timestamp);
+        fprintf(stderr, "Sulfur WSI %jd.%09ld window=%" PRIu64 " stop close=%d content=%p outer=%p\n",
+            (intmax_t)timestamp.tv_sec, timestamp.tv_nsec, window->confirmed.id,
+            window->confirmed.close_requested, (void *)native->graphics_content_target,
+            (void *)native->graphics_target);
+        fflush(stderr);
+    }
+    native->pressed = false;
+    native->pressed_target = DECORATION_TARGET_NONE;
+    native->hovered_target = DECORATION_TARGET_NONE;
+    if (context->pointer_window == window) {
         context->pointer_window = NULL;
     }
     if (context->pointer_content_window == window) {
         publish_input(context, window, context->pointer_id,
                       (sulfur_input_event){.kind = SULFUR_INPUT_POINTER_LEFT});
         context->pointer_content_window = NULL;
+        memset(context->scroll, 0, sizeof(context->scroll));
+        memset(context->scroll_steps, 0, sizeof(context->scroll_steps));
     }
     if (context->keyboard_window == window) {
         cancel_repeat(context);
         publish_input(context, window, context->keyboard_id,
                       (sulfur_input_event){.kind = SULFUR_INPUT_FOCUS_CHANGED});
         context->keyboard_window = NULL;
+        context->modifiers = 0U;
     }
     cancel_contacts(context, window);
-    destroy_graphics_surface(context, &native->vulkan_content_surface,
-                             &native->graphics_content_target);
-    destroy_graphics_surface(context, &native->vulkan_surface, &native->graphics_target);
+    if (native->graphics_content_target != NULL) {
+        native->graphics_content_target->closing = true;
+        sulfur_graphics_target_cancel_frame(native->graphics_content_target);
+    }
+    if (native->graphics_target != NULL) {
+        native->graphics_target->closing = true;
+        sulfur_graphics_target_cancel_frame(native->graphics_target);
+    }
+    for (size_t i = 0U; i < window->pane_count; ++i) {
+        sulfur_graphics_target *target = window->panes[i]->buffer_target;
+        if (target != NULL) {
+            target->closing = true;
+            sulfur_graphics_target_cancel_frame(target);
+        }
+    }
+}
+
+sulfur_status sulfur_window_wayland_destroy(sulfur_window *window)
+{
+    if (window == NULL || window->native == NULL) {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    struct sulfur_wayland_window *native = window->native;
+    struct sulfur_wayland_context *context = window->context->native;
+    sulfur_status first = destroy_graphics_surface(context, &native->vulkan_content_surface,
+                                                   &native->graphics_content_target);
+    if (native->graphics_content_target != NULL) {
+        return first;
+    }
+    sulfur_status status = destroy_graphics_surface(context, &native->vulkan_surface, &native->graphics_target);
+    if (first == SULFUR_STATUS_SUCCESS) {
+        first = status;
+    }
+    if (native->graphics_target != NULL) {
+        return first;
+    }
+    if (native->title_icon != NULL) {
+        sulfur_graphics_texture_release_idle(native->title_icon);
+    }
     if (native->content_subsurface != NULL) {
         wl_subsurface_destroy(native->content_subsurface);
     }
@@ -1530,6 +1608,10 @@ void sulfur_window_wayland_destroy(sulfur_window *window)
     }
     free(native);
     window->native = NULL;
+    if (wl_display_flush(context->display) < 0 && errno != EAGAIN && first == SULFUR_STATUS_SUCCESS) {
+        first = SULFUR_STATUS_TRANSFER_FAILED;
+    }
+    return first;
 }
 
 static sulfur_status wayland_source_prepare(void *user, uint32_t *interest)
@@ -1801,7 +1883,7 @@ static sulfur_status draw_button(sulfur_graphics_target *target,
 static sulfur_status redraw_decoration(sulfur_window *window)
 {
     struct sulfur_wayland_window *native = window->native;
-    if (!native->client_decoration) {
+    if (window->confirmed.close_requested || !native->client_decoration) {
         return SULFUR_STATUS_SUCCESS;
     }
     struct sulfur_wayland_context *context = window->context->native;
@@ -1854,13 +1936,25 @@ static sulfur_status redraw_decoration(sulfur_window *window)
     if (status == SULFUR_STATUS_SUCCESS) {
         float baseline = sulfur_graphics_text_baseline(
             context->graphics, 0.0f, (float)DECORATION_TITLE, 13.5f);
-        float available = right - 3.0f * DECORATION_BUTTON - 32.0f;
-        status = sulfur_graphics_draw_text(target, window->requested.title,
-                                            16.0f, baseline, 13.5f,
-                                            available > 0.0f ? available : 0.0f,
-                                            graphics_color(foreground));
+        float title_x = 16.f;
+        if (native->title_icon != NULL && right >= 3.0f * DECORATION_BUTTON + 56.f) {
+            const sulfur_graphics_texture *icon = native->title_icon;
+            const float largest = (float)(icon->width > icon->height ? icon->width : icon->height);
+            const float width = 20.f * icon->width / largest;
+            const float height = 20.f * icon->height / largest;
+            status = sulfur_graphics_draw_masked(target, 16.f + .5f * (20.f - width),
+                .5f * (DECORATION_TITLE - height), width, height, native->title_icon, SULFUR_GRAPHICS_FILTER_LINEAR,
+                NULL, SULFUR_GRAPHICS_FILTER_NEAREST, SULFUR_GRAPHICS_MASK_ALPHA, 1.f);
+            title_x = 44.f;
+        }
+        if (status == SULFUR_STATUS_SUCCESS) {
+            const float available = right - 3.0f * DECORATION_BUTTON - title_x - 16.f;
+            status = sulfur_graphics_draw_text(target, window->requested.title, title_x, baseline, 13.5f,
+                available > 0.0f ? available : 0.0f, graphics_color(foreground));
+        }
     }
     if (status != SULFUR_STATUS_SUCCESS) {
+        sulfur_graphics_target_cancel_frame(target);
         return status;
     }
     if (wl_surface_get_version(native->surface) >= 3U) {
@@ -1873,12 +1967,47 @@ static sulfur_status redraw_decoration(sulfur_window *window)
     return status;
 }
 
+sulfur_status sulfur_window_set_title_icon(sulfur_window *window, const sulfur_image *image)
+{
+    if (window == NULL || window->native == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (window->confirmed.close_requested) {
+        return SULFUR_STATUS_RESOURCE_BUSY;
+    }
+    struct sulfur_wayland_window *native = window->native;
+    if (!native->client_decoration) {
+        return SULFUR_STATUS_UNSUPPORTED;
+    }
+    sulfur_graphics_texture *replacement = NULL;
+    sulfur_status status = SULFUR_STATUS_SUCCESS;
+    if (image != NULL) {
+        struct sulfur_wayland_context *context = window->context->native;
+        status = sulfur_graphics_texture_create_from_image(context->graphics, image, &replacement);
+    }
+    if (status == SULFUR_STATUS_SUCCESS && native->title_icon != NULL) {
+        status = sulfur_graphics_texture_destroy(native->title_icon);
+    }
+    if (status != SULFUR_STATUS_SUCCESS) {
+        if (replacement != NULL) {
+            sulfur_graphics_texture_release_idle(replacement);
+        }
+        return status;
+    }
+    native->title_icon = replacement;
+    native->decoration_rendered = false;
+    return SULFUR_STATUS_SUCCESS;
+}
+
 sulfur_status sulfur_window_wayland_present_solid(sulfur_window *window,
                                                    uint32_t red, uint32_t green,
                                                    uint32_t blue)
 {
     if (window == NULL || window->native == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (window->confirmed.close_requested) {
+        return SULFUR_STATUS_RESOURCE_BUSY;
     }
     struct sulfur_wayland_window *native = window->native;
     sulfur_graphics_target *target = native->client_decoration
@@ -1946,6 +2075,9 @@ sulfur_status sulfur_window_frame_begin(sulfur_window *window,
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     *target = NULL;
+    if (window->confirmed.close_requested) {
+        return SULFUR_STATUS_RESOURCE_BUSY;
+    }
     struct sulfur_wayland_window *native = window->native;
     sulfur_graphics_target *content = native->client_decoration
         ? native->graphics_content_target : native->graphics_target;
@@ -1976,6 +2108,9 @@ sulfur_status sulfur_window_frame_end(sulfur_window *window)
 {
     if (window == NULL || window->native == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (window->confirmed.close_requested) {
+        return SULFUR_STATUS_SUCCESS;
     }
     struct sulfur_wayland_window *native = window->native;
     sulfur_graphics_target *target = native->client_decoration

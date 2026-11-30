@@ -24,6 +24,13 @@ cc_binary(
     deps = ["//:sulfur_ui"],
 )
 
+cc_binary(
+    name = "shadow_benchmark",
+    srcs = ["shadow_bench.c"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    deps = ["//:sulfur_graphics"],
+)
+
 _BENCH_SHADERS = [
     ("gemm", "matrix/gemm"),
     ("nbody", "gravity/nbody"),

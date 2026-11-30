@@ -498,7 +498,13 @@ static sulfur_status sulfur_device_init_internal(sulfur_device_context **context
     const char *instance_extensions[] = {
         VK_KHR_SURFACE_EXTENSION_NAME,
         "VK_KHR_wayland_surface",
+        VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME,
+        VK_KHR_SURFACE_MAINTENANCE_1_EXTENSION_NAME,
+        VK_EXT_SURFACE_MAINTENANCE_1_EXTENSION_NAME,
     };
+    const char *enabled_instance_extensions[sizeof(instance_extensions) / sizeof(instance_extensions[0])];
+    uint32_t enabled_instance_count = 0;
+    bool surface_maintenance_khr = false, surface_maintenance_ext = false;
     if (graphics) {
         uint32_t extension_count = 0U;
         if (vkEnumerateInstanceExtensionProperties(NULL, &extension_count, NULL) != VK_SUCCESS) {
@@ -513,10 +519,10 @@ static sulfur_status sulfur_device_init_internal(sulfur_device_context **context
         }
         VkResult extension_result = vkEnumerateInstanceExtensionProperties(
             NULL, &extension_count, available);
-        bool found[2] = {false, false};
+        bool found[sizeof(instance_extensions) / sizeof(instance_extensions[0])] = {0};
         if (extension_result == VK_SUCCESS) {
             for (uint32_t i = 0U; i < extension_count; ++i) {
-                for (size_t j = 0U; j < 2U; ++j) {
+                for (size_t j = 0U; j < sizeof(found) / sizeof(found[0]); ++j) {
                     if (strcmp(available[i].extensionName, instance_extensions[j]) == 0) {
                         found[j] = true;
                     }
@@ -527,12 +533,25 @@ static sulfur_status sulfur_device_init_internal(sulfur_device_context **context
         if (extension_result != VK_SUCCESS || !found[0] || !found[1]) {
             return SULFUR_STATUS_UNSUPPORTED;
         }
+        enabled_instance_extensions[enabled_instance_count++] = instance_extensions[0];
+        enabled_instance_extensions[enabled_instance_count++] = instance_extensions[1];
+        if (found[2] && (found[3] || found[4])) {
+            enabled_instance_extensions[enabled_instance_count++] = instance_extensions[2];
+            if (found[3]) {
+                enabled_instance_extensions[enabled_instance_count++] = instance_extensions[3];
+                surface_maintenance_khr = true;
+            }
+            if (found[4]) {
+                enabled_instance_extensions[enabled_instance_count++] = instance_extensions[4];
+                surface_maintenance_ext = true;
+            }
+        }
     }
     const VkInstanceCreateInfo instance_info = {
         .sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
         .pApplicationInfo = &application_info,
-        .enabledExtensionCount = graphics ? 2U : 0U,
-        .ppEnabledExtensionNames = graphics ? instance_extensions : NULL,
+        .enabledExtensionCount = enabled_instance_count,
+        .ppEnabledExtensionNames = enabled_instance_count != 0U ? enabled_instance_extensions : NULL,
     };
 
     sulfur_device_context *created = calloc(1U, sizeof(*created));
@@ -540,6 +559,8 @@ static sulfur_status sulfur_device_init_internal(sulfur_device_context **context
         return SULFUR_STATUS_ALLOCATION_FAILED;
     }
     created->references = 1U;
+    created->surface_maintenance_khr = surface_maintenance_khr;
+    created->surface_maintenance_ext = surface_maintenance_ext;
 
     VkResult result = vkCreateInstance(&instance_info, NULL, &created->instance);
     if (result == VK_ERROR_EXTENSION_NOT_PRESENT && graphics) {
@@ -740,10 +761,30 @@ static sulfur_status sulfur_device_open_internal(
     VkPhysicalDeviceShaderIntegerDotProductFeatures int_dot_features = {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_INTEGER_DOT_PRODUCT_FEATURES,
     };
-    const char *enabled_extensions[9] = {0};
+    VkPhysicalDeviceSwapchainMaintenance1FeaturesKHR maintenance = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SWAPCHAIN_MAINTENANCE_1_FEATURES_KHR,
+    };
+    const char *enabled_extensions[10] = {0};
     uint32_t enabled_extension_count = 0U;
     if (surface != VK_NULL_HANDLE || (require_graphics && has_swapchain)) {
         enabled_extensions[enabled_extension_count++] = VK_KHR_SWAPCHAIN_EXTENSION_NAME;
+        const char *extension = NULL;
+        VkPhysicalDevice physical = context->physical_devices[index];
+        if (context->surface_maintenance_khr &&
+            sulfur_extension_available(physical, VK_KHR_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME)) {
+            extension = VK_KHR_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME;
+        } else if (context->surface_maintenance_ext &&
+                   sulfur_extension_available(physical, VK_EXT_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME)) {
+            extension = VK_EXT_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME;
+        }
+        if (extension != NULL && (info->vulkan_api_major > 1U || info->vulkan_api_minor >= 1U)) {
+            VkPhysicalDeviceFeatures2 query = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
+                                               .pNext = &maintenance};
+            vkGetPhysicalDeviceFeatures2(physical, &query);
+            if (maintenance.swapchainMaintenance1) {
+                enabled_extensions[enabled_extension_count++] = extension;
+            }
+        }
     }
     const bool api_1_3 = info->vulkan_api_major > 1U ||
                          (info->vulkan_api_major == 1U && info->vulkan_api_minor >= 3U);
@@ -874,6 +915,9 @@ static sulfur_status sulfur_device_open_internal(
         *chain_tail = &int_dot_features;
         chain_tail = &int_dot_features.pNext;
     }
+    if (maintenance.swapchainMaintenance1) {
+        *chain_tail = &maintenance;
+    }
 
     sulfur_device *created = calloc(1U, sizeof(*created));
     if (created == NULL) {
@@ -883,6 +927,7 @@ static sulfur_status sulfur_device_open_internal(
     created->physical = context->physical_devices[index];
     created->info = info;
     created->queue_family = family;
+    created->present_fences = maintenance.swapchainMaintenance1 != VK_FALSE;
     created->enabled_features = enabled;
     const float priority = 1.0f;
     const VkDeviceQueueCreateInfo queue_info = {
