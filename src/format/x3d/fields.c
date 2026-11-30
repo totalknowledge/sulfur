@@ -475,6 +475,7 @@ typedef struct node_type {
 
 static const node_type node_types[] = {
     NODE(Group, children, BOUNDS),
+    NODE(Collision, children, BOUNDS, FIELD(enabled, SFBOOL)),
     NODE(Transform, children, BOUNDS, FIELD(center, SFVEC3F), FIELD(rotation, SFROTATION),
         FIELD(scale, SFVEC3F), FIELD(scaleOrientation, SFROTATION), FIELD(translation, SFVEC3F)),
     NODE(Shape, children, BOUNDS, FIELD(castShadow, SFBOOL)),

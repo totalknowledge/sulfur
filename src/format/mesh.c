@@ -109,6 +109,7 @@ bool sulfur_mesh_sections_compatible(const sulfur_mesh_section *first, const sul
            first->unlit_uses_emissive == second->unlit_uses_emissive &&
            first->has_back_material == second->has_back_material &&
            (!first->has_back_material || first->back_material == second->back_material) &&
+           first->single_sided == second->single_sided &&
            first->topology == second->topology && first->first_index <= second->first_index &&
            first->index_count == second->first_index - first->first_index &&
            mesh_same_string(first->object, second->object) && mesh_same_string(first->group, second->group);
@@ -203,6 +204,7 @@ bool sulfur_mesh_section_valid(const sulfur_mesh_asset *asset, const sulfur_mesh
            section->index_count <= asset->index_count - section->first_index &&
            section->index_count % stride == 0U &&
            (section->material == UINT32_MAX || section->material < asset->material_count) &&
+           (!section->single_sided || (section->topology == SULFUR_MESH_TRIANGLES && !section->double_sided)) &&
            (!section->has_back_material ||
             (section->topology == SULFUR_MESH_TRIANGLES && section->back_material < asset->material_count));
 }

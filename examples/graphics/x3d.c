@@ -21,6 +21,7 @@
 #define HEADER "Chapter01TechnicalOverview/"
 #define PRIMITIVES "Chapter02GeometryPrimitives/"
 #define GROUPING "Chapter03Grouping/"
+#define MATERIALS "Chapter05AppearanceMaterialTextures/"
 #define INDEXED "Chapter06GeometryPointsLinesPolygons/"
 #define TRIANGLES "Chapter13GeometryTrianglesQuadrilaterals/"
 #define ENTRY(title, chapter, file, category, milestone) {title, ARCHIVE chapter file ".x3d", file ".x3d", category, \
@@ -56,6 +57,13 @@ static const struct gallery_entry {
     ENTRY("Indexed Quad Set", TRIANGLES, "IndexedQuadSetExample", "Triangles and quadrilaterals", "Explicit geometry"),
     ENTRY("Authored Normals", TRIANGLES, "NormalExample", "Triangles and quadrilaterals", "Explicit geometry"),
     ENTRY("Indexed Triangle Set Comparison", TRIANGLES, "SummaryIndexedTriangleSets", "Triangles and quadrilaterals", "Explicit geometry"),
+    ENTRY("Diffuse Color", MATERIALS, "DiffuseColor", "Materials", "Material properties"),
+    ENTRY("Emissive Color", MATERIALS, "EmissiveColor", "Materials", "Material properties"),
+    ENTRY("Specular Color", MATERIALS, "SpecularColor", "Materials", "Material properties"),
+    ENTRY("Transparency", MATERIALS, "Transparency", "Materials", "Material properties"),
+    ENTRY("Two-Sided Material", MATERIALS, "TwoSidedMaterialExample", "Materials", "Material properties"),
+    {"Advanced Materials", NULL, "SulfurAdvancedMaterials.x3d", "Materials", "Material properties",
+        "Sulfur-authored regression scene", NULL},
 };
 
 enum { SCENE_COUNT = sizeof(manifest) / sizeof(manifest[0]), MAX_DOCUMENT_BYTES = 16 << 20 };
@@ -395,6 +403,10 @@ static void select_scene(gallery *state, size_t selection, bool refresh)
     if (state->request != NULL) {
         sulfur_http_cancel(state->request);
         state->superseded = true;
+    }
+    if (manifest[state->selected].url == NULL) {
+        load_fixture(state);
+        return;
     }
     if ((!refresh || state->offline) && load_cache(state)) {
         return;

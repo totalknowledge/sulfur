@@ -16,8 +16,8 @@
 
 enum element {
     X3D_ROOT, X3D_HEAD, X3D_META, X3D_SCENE, X3D_GROUP, X3D_TRANSFORM, X3D_SHAPE,
-    X3D_APPEARANCE, X3D_MATERIAL, X3D_UNLIT, X3D_PHYSICAL, X3D_TWO_SIDED,
-    X3D_BOX, X3D_SPHERE, X3D_CYLINDER, X3D_CONE, X3D_DIRECTIONAL, X3D_VIEWPOINT, X3D_UNKNOWN
+    X3D_APPEARANCE, X3D_MATERIAL, X3D_UNLIT, X3D_PHYSICAL,
+    X3D_BOX, X3D_SPHERE, X3D_CYLINDER, X3D_CONE, X3D_DIRECTIONAL, X3D_VIEWPOINT, X3D_UNKNOWN, X3D_TWO_SIDED
 };
 
 struct x3d_mesh {
@@ -879,6 +879,11 @@ static sulfur_status material_textures(struct conversion *conversion, const sulf
         }
         if (!x3d_version_four(conversion)) {
             return invalid_field(conversion, child, "containerField", "Material texture fields require X3D 4.0");
+        }
+        if (!token_in("ImageTexture PixelTexture MovieTexture ImageTexture3D PixelTexture3D "
+            "ComposedTexture3D ComposedCubeMapTexture GeneratedCubeMapTexture ImageCubeMapTexture",
+            child->type)) {
+            return invalid_field(conversion, child, "containerField", "Expected a single texture node");
         }
         if (sources[i] != NULL) {
             return invalid_field(conversion, child, "containerField", "Material texture field has more than one child");
@@ -1762,6 +1767,7 @@ static sulfur_status explicit_mesh_from_document(struct conversion *conversion, 
             mesh->asset = *sulfur_mesh_view(mesh->explicit_mesh);
             if (status == SULFUR_STATUS_SUCCESS) {
                 edit.sections[0].double_sided = surface && !document_boolean(conversion, node, "solid");
+                edit.sections[0].single_sided = surface && !edit.sections[0].double_sided;
                 edit.sections[0].vertex_color_replaces_diffuse = mesh->asset.colors != NULL;
                 edit.sections[0].vertex_alpha_replaces_opacity =
                     properties[X3D_COLOR].values != NULL && properties[X3D_COLOR].values->tuple_size == 4;
@@ -1888,10 +1894,14 @@ static sulfur_status publish_mesh(struct conversion *conversion, struct x3d_bind
     struct x3d_mesh *mesh = resource->geometry;
     uint32_t count = 0;
     for (uint32_t shape = mesh->first_shape; shape != UINT32_MAX; shape = model->bindings[shape].next_shape) {
-        const uint32_t material = model->bindings[shape].published.material;
-        if (slots[material] == UINT32_MAX) {
-            slots[material] = count;
-            used[count++] = material;
+        const sulfur_x3d_binding *binding = &model->bindings[shape].published;
+        const uint32_t materials[] = {binding->material, binding->back_material};
+        for (unsigned side = 0; side < 2; ++side) {
+            const uint32_t material = materials[side];
+            if (material != UINT32_MAX && slots[material] == UINT32_MAX) {
+                slots[material] = count;
+                used[count++] = material;
+            }
         }
     }
     mesh->local_materials = calloc(count, sizeof(*mesh->local_materials));
@@ -1914,14 +1924,16 @@ static sulfur_status publish_mesh(struct conversion *conversion, struct x3d_bind
         mesh->sections[i].material = 0;
         if (mesh->primitive != NULL) {
             mesh->sections[i].double_sided = !mesh->solid;
+            mesh->sections[i].single_sided = mesh->solid;
         }
     }
     mesh->asset.materials = mesh->local_materials;
     mesh->asset.material_count = count;
-    static const uint32_t appearance_slot[6] = {0};
+    static const uint32_t front_slots[6] = {0};
+    static const uint32_t back_slots[6] = {1, 1, 1, 1, 1, 1};
     const sulfur_scene_mesh descriptor = {.name = mesh->geometry_type != NULL ? mesh->geometry_type : "X3D primitive",
         .geometry = mesh->asset,
-        .material_slots = appearance_slot, .shared_materials = mesh->shared_materials};
+        .material_slots = front_slots, .shared_materials = mesh->shared_materials, .back_material_slots = back_slots};
     sulfur_status status = sulfur_scene_add_mesh(model->scene, &descriptor, &mesh->index);
     if (status == SULFUR_STATUS_SUCCESS) {
         resource->published.mesh = mesh->index;
@@ -1930,10 +1942,12 @@ static sulfur_status publish_mesh(struct conversion *conversion, struct x3d_bind
          shape = model->bindings[shape].next_shape) {
         sulfur_x3d_binding *binding = &model->bindings[shape].published;
         sulfur_scene_node definition = *sulfur_scene_get_definition(model->scene, binding->definition);
-        const uint32_t material = slots[binding->material];
+        const uint32_t materials[] = {slots[binding->material],
+            binding->back_material == UINT32_MAX ? UINT32_MAX : slots[binding->back_material]};
         definition.mesh = mesh->index;
-        definition.materials = &material;
-        definition.material_count = 1;
+        definition.materials = materials;
+        definition.material_count = 2;
+        definition.material_coverage = binding->coverage;
         if (mesh->rebased) {
             definition.placement = (sulfur_scene_placement){.enabled = true, .position = mesh->origin};
         }
@@ -2047,7 +2061,8 @@ static sulfur_status spatial_definition(struct conversion *conversion, const sul
     *out = UINT32_MAX;
     const bool shape = strcmp(source->type, "Shape") == 0;
     const bool transform = strcmp(source->type, "Transform") == 0;
-    const bool group = strcmp(source->type, "Group") == 0;
+    const bool collision = strcmp(source->type, "Collision") == 0;
+    const bool group = strcmp(source->type, "Group") == 0 || collision;
     const bool viewpoint = strcmp(source->type, "Viewpoint") == 0;
     if (!shape && !transform && !group && !viewpoint) {
         unsupported(conversion, source, NULL, "Unsupported grouping child");
@@ -2091,10 +2106,17 @@ static sulfur_status spatial_definition(struct conversion *conversion, const sul
         status = shape_resources(conversion, node);
     } else if (status == SULFUR_STATUS_SUCCESS) {
         inspect_fields(conversion, node, transform ? "bboxCenter bboxSize visible center rotation scale scaleOrientation translation" :
-            "bboxCenter bboxSize visible");
+            collision ? "bboxCenter bboxSize visible enabled" : "bboxCenter bboxSize visible");
+        if (collision && document_boolean(conversion, node, "enabled")) {
+            unsupported(conversion, node, "enabled", "Collision detection is unavailable in static scenes");
+        }
         const sulfur_x3d_document *document = conversion->document;
         for (const sulfur_x3d_node *child = sulfur_x3d_get_node(document, node->first_child);
              child != NULL && status == SULFUR_STATUS_SUCCESS; child = sulfur_x3d_get_node(document, child->next_sibling)) {
+            if (collision && child->container_field != NULL && strcmp(child->container_field, "proxy") == 0) {
+                unsupported(conversion, child, "proxy", "Collision proxy is outside static rendering");
+                continue;
+            }
             uint32_t child_definition, edge;
             status = spatial_definition(conversion, child, depth + 1, &child_definition);
             if (status == SULFUR_STATUS_SUCCESS && child_definition != UINT32_MAX) {
@@ -2231,7 +2253,8 @@ sulfur_status sulfur_x3d_document_convert(const sulfur_x3d_document *document,
     for (const sulfur_x3d_node *node = sulfur_x3d_get_node(document, info->first_node);
          node != NULL && status == SULFUR_STATUS_SUCCESS; node = sulfur_x3d_get_node(document, node->next_sibling)) {
         if (strcmp(node->type, "Shape") == 0 || strcmp(node->type, "Group") == 0 ||
-            strcmp(node->type, "Transform") == 0 || strcmp(node->type, "Viewpoint") == 0) {
+            strcmp(node->type, "Transform") == 0 || strcmp(node->type, "Viewpoint") == 0 ||
+            strcmp(node->type, "Collision") == 0) {
             status = spatial_definition(&conversion, node, 1, &model->bindings[node->id].root_definition);
         } else if (resolved_node(&conversion, node, "children", false) == NULL) {
             continue;
@@ -2340,6 +2363,18 @@ const sulfur_mesh *sulfur_x3d_get_explicit_mesh(const sulfur_x3d *model, uint32_
     const uint32_t canonical = model->bindings[source_node].published.source_node;
     const struct x3d_mesh *mesh = model->bindings[canonical].geometry;
     return mesh == NULL ? NULL : mesh->explicit_mesh;
+}
+
+const sulfur_x3d_material_texture *sulfur_x3d_get_material_texture(
+    const sulfur_x3d *model, uint32_t material_node, const char *field)
+{
+    if (model == NULL || material_node >= model->binding_count || field == NULL) return NULL;
+    const uint32_t canonical = model->bindings[material_node].published.source_node;
+    const struct x3d_binding *binding = &model->bindings[canonical];
+    for (uint32_t i = 0; i < binding->texture_count; ++i) {
+        if (strcmp(binding->textures[i].field, field) == 0) return &binding->textures[i];
+    }
+    return NULL;
 }
 
 const sulfur_x3d_scene_info *sulfur_x3d_get_scene_info(const sulfur_x3d *model)

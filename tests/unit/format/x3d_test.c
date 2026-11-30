@@ -1083,6 +1083,328 @@ static void test_explicit_allocation_cleanup(void **state)
 }
 #endif
 
+static const char shared_material_xml[] = START
+    "<Shape DEF='A'><Appearance DEF='Masked' alphaMode='MASK' alphaCutoff='.3'>"
+    "<PhysicalMaterial DEF='Front' baseColor='.8 .3 .1' metallic='.35' roughness='.65' "
+        "emissiveColor='.1 0 0' transparency='.6' normalScale='2.5' occlusionStrength='.25'/>"
+    "<PhysicalMaterial DEF='Back' containerField='backMaterial'/></Appearance>"
+    "<Sphere DEF='Surface' solid='false'/></Shape>"
+    "<Shape DEF='B'><Appearance alphaMode='OPAQUE'><PhysicalMaterial USE='Front'/>"
+      "<PhysicalMaterial USE='Front' containerField='backMaterial'/></Appearance><Sphere USE='Surface'/></Shape>"
+    "<Shape DEF='C'><Appearance USE='Masked'/><Sphere USE='Surface'/></Shape>"
+    "<Shape DEF='D'><Appearance alphaMode='BLEND'><UnlitMaterial DEF='White'/></Appearance><Sphere USE='Surface'/></Shape>"
+    "<Shape DEF='E'><Appearance alphaMode='AUTO'><UnlitMaterial DEF='Emitting' emissiveColor='.1 .2 .3' transparency='.4'/>"
+        "</Appearance><Sphere USE='Surface'/></Shape>"
+    "<Shape DEF='F'><Appearance/><Sphere USE='Surface'/></Shape>"
+    "<Shape DEF='G'><Sphere USE='Surface'/></Shape>"
+    "<Shape DEF='H'><Appearance><TwoSidedMaterial DEF='Both' diffuseColor='1 0 0' transparency='.1' "
+        "backAmbientIntensity='.4' backDiffuseColor='0 1 0' backEmissiveColor='0 .2 0' backSpecularColor='0 0 .5' "
+        "backShininess='.7' backTransparency='.65' separateBackColor='true'/></Appearance><Sphere USE='Surface'/></Shape>"
+    "<Shape DEF='I'><Appearance><TwoSidedMaterial USE='Both'/></Appearance><Sphere USE='Surface'/></Shape>"
+    "<Shape DEF='J'><Appearance><TwoSidedMaterial DEF='Same' backDiffuseColor='0 1 0'/></Appearance>"
+        "<Sphere USE='Surface'/></Shape>"
+    END;
+
+static void test_advanced_material_conversion(void **state)
+{
+    (void)state;
+    sulfur_x3d_document *document;
+    sulfur_x3d *model;
+    assert_int_equal(load(shared_material_xml, NULL, NULL, &document), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_document_convert(document, NULL, &model), SULFUR_STATUS_SUCCESS);
+    const sulfur_scene_asset *asset = sulfur_x3d_get_scene(model);
+    assert_int_equal(asset->mesh_count, 1);
+    const sulfur_x3d_binding front = named_binding(document, model, "Front"),
+        back = named_binding(document, model, "Back"), white = named_binding(document, model, "White"),
+        emitting = named_binding(document, model, "Emitting"), both = named_binding(document, model, "Both"),
+        same = named_binding(document, model, "Same");
+    const sulfur_mesh_material *m = &asset->materials[front.material];
+    assert_int_equal(m->shading, SULFUR_SHADING_PBR);
+    assert_int_equal(m->color_encoding, SULFUR_COLOR_LINEAR);
+    assert_float_equal(m->diffuse.y, .3f, 1e-6f);
+    assert_float_equal(m->emissive.x, .1f, 1e-6f);
+    assert_float_equal(m->pbr.metallic, .35f, 1e-6f);
+    assert_float_equal(m->pbr.roughness, .65f, 1e-6f);
+    assert_float_equal(m->opacity, .4f, 1e-6f);
+    assert_float_equal(m->pbr.normal_strength, 2.5f, 1e-6f);
+    assert_float_equal(m->pbr.occlusion, 1.f, 1e-6f);
+    assert_float_equal(m->pbr.occlusion_map.strength, .25f, 1e-6f);
+    assert_int_equal(m->pbr.normal_map.image, UINT32_MAX);
+    assert_int_equal(m->pbr.occlusion_map.image, UINT32_MAX);
+    assert_false(m->coverage_explicit);
+    m = &asset->materials[back.material];
+    assert_float_equal(m->diffuse.z, 1, 1e-6f);
+    assert_float_equal(m->emissive.x, 0, 1e-6f);
+    assert_float_equal(m->pbr.metallic, 1, 1e-6f);
+    assert_float_equal(m->pbr.roughness, 1, 1e-6f);
+    assert_float_equal(m->pbr.specular_reflectance, .04f, 1e-6f);
+    assert_float_equal(m->pbr.normal_strength, 1, 1e-6f);
+    assert_float_equal(m->pbr.occlusion_map.strength, 1, 1e-6f);
+    m = &asset->materials[white.material];
+    assert_int_equal(m->shading, SULFUR_SHADING_UNLIT);
+    assert_float_equal(m->emissive.x, 1, 1e-6f);
+    assert_float_equal(m->diffuse.x, 0, 1e-6f);
+    assert_float_equal(m->opacity, 1, 1e-6f);
+    assert_true(m->ignore_shadows);
+    m = &asset->materials[emitting.material];
+    assert_float_equal(m->emissive.z, .3f, 1e-6f);
+    assert_float_equal(m->opacity, .6f, 1e-6f);
+    m = &asset->materials[both.back_material];
+    assert_float_equal(m->ambient_intensity, .4f, 1e-6f);
+    assert_float_equal(m->ambient.y, .4f, 1e-6f);
+    assert_float_equal(m->diffuse.y, 1, 1e-6f);
+    assert_float_equal(m->emissive.y, .2f, 1e-6f);
+    assert_float_equal(m->specular.z, .5f, 1e-6f);
+    assert_float_equal(m->normalized_shininess, .7f, 1e-6f);
+    assert_float_equal(m->opacity, .35f, 1e-6f);
+    assert_float_equal(asset->materials[both.material].opacity, .9f, 1e-6f);
+    assert_int_equal(same.back_material, UINT32_MAX);
+    const uint32_t absent = named_binding(document, model, "F").material;
+    assert_int_equal(named_binding(document, model, "G").material, absent);
+    assert_int_equal(asset->materials[absent].shading, SULFUR_SHADING_UNLIT);
+
+    sulfur_scene_instance *instance, *other;
+    assert_int_equal(sulfur_scene_instance_create(asset, &instance), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_create(asset, &other), SULFUR_STATUS_SUCCESS);
+    const uint32_t front_ids[] = {front.material, front.material, front.material, white.material, emitting.material,
+        absent, absent, both.material, both.material, same.material};
+    const uint32_t back_ids[] = {back.material, front.material, back.material, UINT32_MAX, UINT32_MAX,
+        UINT32_MAX, UINT32_MAX, both.back_material, both.back_material, UINT32_MAX};
+    uint32_t shapes[10];
+    for (unsigned i = 0; i < 10; ++i) {
+        const char name[] = {(char)('A' + i), 0};
+        const sulfur_x3d_binding shape = named_binding(document, model, name);
+        shapes[i] = first_occurrence(asset, shape);
+        const sulfur_scene_node *published = &asset->nodes[shapes[i]];
+        assert_int_equal(published->material_count, 2);
+        const uint32_t local = published->materials[1];
+        const sulfur_scene_mesh *mesh = sulfur_scene_node_mesh(instance, shapes[i]);
+        assert_ptr_equal(mesh, &asset->meshes[0]);
+        assert_int_equal(local == UINT32_MAX ? local : mesh->shared_materials[local], back_ids[i]);
+        uint32_t shared;
+        assert_int_equal(sulfur_scene_instance_resolve_material(instance, shapes[i], 0, &shared, &m),
+            SULFUR_STATUS_SUCCESS);
+        assert_int_equal(shared, front_ids[i]);
+        assert_ptr_equal(m, &asset->materials[front_ids[i]]);
+        assert_int_equal(sulfur_scene_instance_resolve_back_material_at_revision(instance, shapes[i], 0, &shared,
+            &m, NULL), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(shared, back_ids[i]);
+        assert_ptr_equal(m, shared == UINT32_MAX ? NULL : &asset->materials[shared]);
+        sulfur_scene_material_coverage coverage;
+        assert_int_equal(sulfur_scene_instance_get_material_coverage(instance, shapes[i], &coverage), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(coverage.enabled, i < 4);
+        if (i < 4) {
+            assert_int_equal(coverage.mode, i == 1 ? SULFUR_COVERAGE_OPAQUE :
+                i == 3 ? SULFUR_COVERAGE_BLENDED : SULFUR_COVERAGE_MASKED);
+        }
+        assert_float_equal(coverage.alpha_cutoff, i == 0 || i == 2 ? .3f : .5f, 1e-6f);
+    }
+    sulfur_mesh_material edit = asset->materials[both.back_material];
+    edit.diffuse.y = .42f;
+    assert_int_equal(sulfur_scene_instance_set_shared_material(instance, both.back_material, &edit), SULFUR_STATUS_SUCCESS);
+    uint64_t revision;
+    for (unsigned i = 7; i <= 8; ++i) {
+        assert_int_equal(sulfur_scene_instance_resolve_back_material_at_revision(instance, shapes[i], 0, NULL, &m, &revision),
+            SULFUR_STATUS_SUCCESS);
+        assert_true(revision > 0);
+        assert_float_equal(m->diffuse.y, .42f, 1e-6f);
+    }
+    assert_int_equal(sulfur_scene_instance_resolve_back_material_at_revision(other, shapes[7], 0, NULL, &m, &revision),
+        SULFUR_STATUS_SUCCESS);
+    assert_int_equal(revision, 0);
+    assert_float_equal(m->diffuse.y, 1, 1e-6f);
+    edit.diffuse.y = .91f;
+    assert_int_equal(sulfur_scene_instance_set_occurrence_back_material(instance, shapes[7], 0, &edit), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_resolve_back_material_at_revision(instance, shapes[7], 0, NULL, &m, NULL),
+        SULFUR_STATUS_SUCCESS);
+    assert_float_equal(m->diffuse.y, .91f, 1e-6f);
+    assert_int_equal(sulfur_scene_instance_set_occurrence_back_material(instance, shapes[7], 0, NULL), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_resolve_back_material_at_revision(instance, shapes[7], 0, NULL, &m, NULL),
+        SULFUR_STATUS_SUCCESS);
+    assert_float_equal(m->diffuse.y, .42f, 1e-6f);
+    sulfur_scene_instance_reset(instance);
+    assert_int_equal(sulfur_scene_instance_resolve_back_material_at_revision(instance, shapes[7], 0, NULL, &m, &revision),
+        SULFUR_STATUS_SUCCESS);
+    assert_int_equal(revision, 0);
+    assert_float_equal(m->diffuse.y, 1, 1e-6f);
+    sulfur_scene_instance_destroy(other);
+    sulfur_scene_instance_destroy(instance);
+    sulfur_x3d_destroy(model);
+    sulfur_x3d_document_destroy(document);
+}
+
+static const char material_texture_xml[] = START
+    "<Shape><Appearance><PhysicalMaterial DEF='P' baseTextureMapping='uv' occlusionTextureMapping='secondary'>"
+      "<ImageTexture DEF='T' containerField='baseTexture' url='\"ignored.png\"'/>"
+      "<ImageTexture USE='T' containerField='metallicRoughnessTexture'/>"
+      "<ImageTexture USE='T' containerField='emissiveTexture'/>"
+      "<ImageTexture USE='T' containerField='occlusionTexture'/>"
+      "<ImageTexture USE='T' containerField='normalTexture'/>"
+    "</PhysicalMaterial></Appearance><Sphere DEF='Surface'/></Shape>"
+    "<Shape><Appearance><PhysicalMaterial USE='P'/><PhysicalMaterial USE='P' containerField='backMaterial'/>"
+    "</Appearance><Sphere USE='Surface'/></Shape>"
+    "<Shape><Appearance><Material DEF='M' diffuseTextureMapping='primary'>"
+      "<ImageTexture USE='T' containerField='diffuseTexture'/>"
+      "<ImageTexture USE='T' containerField='ambientTexture'/>"
+      "<ImageTexture USE='T' containerField='specularTexture'/>"
+      "<ImageTexture USE='T' containerField='shininessTexture'/>"
+    "</Material></Appearance><Sphere USE='Surface'/></Shape>"
+    "<Shape><Appearance><UnlitMaterial DEF='U' emissiveTextureMapping='default-uv'/></Appearance>"
+       "<Sphere USE='Surface'/></Shape>" END;
+
+static void test_material_textures(void **state)
+{
+    (void)state;
+    sulfur_x3d_document *document;
+    sulfur_x3d *model;
+    assert_int_equal(load(material_texture_xml, NULL, NULL, &document), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_document_convert(document, NULL, &model), SULFUR_STATUS_SUCCESS);
+    const uint32_t physical = sulfur_x3d_find_def(document, "P")->id, texture = sulfur_x3d_find_def(document, "T")->id,
+        traditional = sulfur_x3d_find_def(document, "M")->id, unlit = sulfur_x3d_find_def(document, "U")->id;
+    uint32_t alias = UINT32_MAX;
+    const sulfur_x3d_info *info = sulfur_x3d_get_info(document);
+    for (uint32_t id = 0; id < info->node_count; ++id) {
+        const sulfur_x3d_node *node = sulfur_x3d_get_node(document, id);
+        if (node->use_target == physical) {
+            alias = id;
+            break;
+        }
+    }
+    assert_int_not_equal(alias, UINT32_MAX);
+    sulfur_x3d_document_destroy(document);
+    assert_int_equal(sulfur_x3d_get_scene_info(model)->unsupported_count, 9);
+    const char *physical_fields[] = {"baseTexture", "metallicRoughnessTexture", "emissiveTexture", "occlusionTexture",
+        "normalTexture"};
+    const char *mappings[] = {"uv", "", "", "secondary", ""};
+    for (size_t i = 0; i < sizeof(physical_fields) / sizeof(*physical_fields); ++i) {
+        const sulfur_x3d_material_texture *association = sulfur_x3d_get_material_texture(model, physical, physical_fields[i]);
+        assert_non_null(association);
+        assert_ptr_equal(association, sulfur_x3d_get_material_texture(model, alias, physical_fields[i]));
+        assert_int_equal(association->texture_node, texture);
+        assert_string_equal(association->mapping, mappings[i]);
+    }
+    const char *traditional_fields[] = {"diffuseTexture", "ambientTexture", "specularTexture", "shininessTexture"};
+    for (size_t i = 0; i < sizeof(traditional_fields) / sizeof(*traditional_fields); ++i) {
+        const sulfur_x3d_material_texture *association =
+            sulfur_x3d_get_material_texture(model, traditional, traditional_fields[i]);
+        assert_non_null(association);
+        assert_int_equal(association->texture_node, texture);
+        assert_string_equal(association->mapping, i == 0 ? "primary" : "");
+    }
+    const sulfur_x3d_material_texture *association = sulfur_x3d_get_material_texture(model, unlit, "emissiveTexture");
+    assert_non_null(association);
+    assert_int_equal(association->texture_node, UINT32_MAX);
+    assert_string_equal(association->mapping, "default-uv");
+    assert_null(sulfur_x3d_get_material_texture(model, UINT32_MAX, "baseTexture"));
+    assert_null(sulfur_x3d_get_material_texture(model, physical, "specularTexture"));
+    assert_null(sulfur_x3d_get_material_texture(model, texture, "baseTexture"));
+    assert_null(sulfur_x3d_get_material_texture(model, physical, NULL));
+    assert_null(sulfur_x3d_get_material_texture(NULL, physical, "baseTexture"));
+    sulfur_x3d_destroy(model);
+}
+
+static void test_invalid_materials(void **state)
+{
+    (void)state;
+    const struct { const char *xml, *field; bool old; } cases[] = {
+        {"<Appearance><Material ambientIntensity='2'/></Appearance>", "ambientIntensity", false},
+        {"<Appearance><Material shininess='-1'/></Appearance>", "shininess", false},
+        {"<Appearance><Material diffuseColor='1 0 2'/></Appearance>", "diffuseColor", false},
+        {"<Appearance><Material transparency='-1'/></Appearance>", "transparency", false},
+        {"<Appearance><PhysicalMaterial metallic='1.1'/></Appearance>", "metallic", false},
+        {"<Appearance><PhysicalMaterial roughness='-1'/></Appearance>", "roughness", false},
+        {"<Appearance><PhysicalMaterial normalScale='-1'/></Appearance>", "normalScale", false},
+        {"<Appearance><PhysicalMaterial occlusionStrength='2'/></Appearance>", "occlusionStrength", false},
+        {"<Appearance><UnlitMaterial transparency='1.3'/></Appearance>", "transparency", false},
+        {"<Appearance alphaMode='EXTRA'/>", "alphaMode", false},
+        {"<Appearance alphaMode='MASK' alphaCutoff='-1'/>", "alphaCutoff", false},
+        {"<Appearance><TwoSidedMaterial backTransparency='2'/></Appearance>", "backTransparency", false},
+        {"<Appearance><Material containerField='backMaterial'/></Appearance>", "backMaterial", false},
+        {"<Appearance><Material/><UnlitMaterial containerField='backMaterial'/></Appearance>", "backMaterial", false},
+        {"<Appearance><TwoSidedMaterial/><TwoSidedMaterial containerField='backMaterial'/></Appearance>", "backMaterial", false},
+        {"<Appearance><PhysicalMaterial><Material containerField='baseTexture'/></PhysicalMaterial></Appearance>",
+            "containerField", false},
+        {"<Appearance><PhysicalMaterial><ImageTexture containerField='baseTexture'/></PhysicalMaterial>"
+          "<PhysicalMaterial containerField='backMaterial'/></Appearance>", "backMaterial", false},
+        {"<Appearance><Material diffuseTextureMapping='first'/><Material containerField='backMaterial' "
+            "diffuseTextureMapping='second'/></Appearance>", "backMaterial", false},
+        {"<Appearance><PhysicalMaterial/></Appearance>", "", true},
+        {"<Appearance><UnlitMaterial/></Appearance>", "", true},
+        {"<Appearance alphaMode='MASK'/>", "alphaMode", true},
+        {"<Appearance><Material/><Material containerField='backMaterial'/></Appearance>", "containerField", true},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
+        char xml[1500];
+        snprintf(xml, sizeof(xml), "<X3D profile='Immersive' version='%s'><Scene><Shape>%s<Box/></Shape>" END,
+            cases[i].old ? "3.3" : "4.0", cases[i].xml);
+        sulfur_x3d_document *document;
+        sulfur_x3d *model = NULL;
+        sulfur_x3d_document_diagnostic diagnostic;
+        sulfur_status status = load(xml, NULL, &diagnostic, &document);
+        if (status == SULFUR_STATUS_SUCCESS) status = sulfur_x3d_document_convert(document, &diagnostic, &model);
+        assert_int_not_equal(status, SULFUR_STATUS_SUCCESS);
+        assert_null(model);
+        assert_string_equal(diagnostic.field, cases[i].field);
+        sulfur_x3d_document_destroy(document);
+    }
+}
+
+static void test_official_material_documents(void **state)
+{
+    (void)state;
+    const char *names[] = {"DiffuseColor", "EmissiveColor", "SpecularColor", "Transparency", "TwoSidedMaterialExample",
+        "SulfurAdvancedMaterials"};
+    const uint32_t meshes[] = {1, 1, 1, 3, 2, 3};
+    for (size_t i = 0; i < sizeof(names) / sizeof(*names); ++i) {
+        char path[160];
+        snprintf(path, sizeof(path), "examples/graphics/x3d_fixtures/%s.x3d", names[i]);
+        sulfur_x3d_document *document;
+        sulfur_x3d *model;
+        sulfur_x3d_document_diagnostic diagnostic;
+        assert_int_equal(sulfur_x3d_document_load_file(path, NULL, &diagnostic, &document), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_x3d_document_convert(document, &diagnostic, &model), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_x3d_get_scene(model)->mesh_count, meshes[i]);
+        const sulfur_x3d_scene_info *info = sulfur_x3d_get_scene_info(model);
+        assert_int_equal(info->viewpoint_count, i == 4 ? 3 : i == 5 ? 2 : 1);
+        if (i == 4) {
+            assert_int_equal(info->unsupported_count, 1);
+            assert_string_equal(info->first_unsupported.node, "NavigationInfo");
+            assert_string_equal(info->first_unsupported.field, "type");
+        } else {
+            assert_int_equal(info->unsupported_count, 0);
+        }
+        sulfur_x3d_destroy(model);
+        sulfur_x3d_document_destroy(document);
+    }
+}
+
+#ifdef __linux__
+static void test_material_allocation_cleanup(void **state)
+{
+    (void)state;
+    sulfur_x3d_document *document;
+    assert_int_equal(load(material_texture_xml, NULL, NULL, &document), SULFUR_STATUS_SUCCESS);
+    size_t failures = 0;
+    for (size_t i = 0; i < 400; ++i) {
+        sulfur_x3d *model = NULL;
+        remaining_allocations = i;
+        inject_allocation_failure = true;
+        const sulfur_status status = sulfur_x3d_document_convert(document, NULL, &model);
+        inject_allocation_failure = false;
+        if (status == SULFUR_STATUS_SUCCESS) {
+            assert_int_equal(sulfur_x3d_get_scene(model)->mesh_count, 1);
+            sulfur_x3d_destroy(model);
+            break;
+        }
+        assert_null(model);
+        assert_int_equal(status, SULFUR_STATUS_ALLOCATION_FAILED);
+        ++failures;
+    }
+    assert_true(failures > 20 && failures < 400);
+    sulfur_x3d_document_destroy(document);
+}
+#endif
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
@@ -1095,8 +1417,10 @@ int main(void)
         cmocka_unit_test(test_indexed_attributes), cmocka_unit_test(test_indexed_smoothing),
         cmocka_unit_test(test_explicit_topologies), cmocka_unit_test(test_coordinate_double),
         cmocka_unit_test(test_invalid_explicit_geometry),
+        cmocka_unit_test(test_advanced_material_conversion), cmocka_unit_test(test_material_textures),
+        cmocka_unit_test(test_invalid_materials), cmocka_unit_test(test_official_material_documents),
 #ifdef __linux__
-        cmocka_unit_test(test_explicit_allocation_cleanup),
+        cmocka_unit_test(test_explicit_allocation_cleanup), cmocka_unit_test(test_material_allocation_cleanup),
 #endif
     };
     return cmocka_run_group_tests(tests, NULL, NULL);

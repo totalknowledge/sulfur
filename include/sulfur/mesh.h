@@ -28,6 +28,7 @@ typedef struct sulfur_mesh_section {
     bool unlit_uses_emissive;
     bool has_back_material;
     uint32_t back_material;
+    bool single_sided;
 } sulfur_mesh_section;
 
 typedef sulfur_texture_channel sulfur_mesh_map_channel;

@@ -12,6 +12,7 @@ typedef struct graphics_mesh_section {
     uint32_t index_count;
     sulfur_vec3f center;
     bool transparent_vertices;
+    bool single_sided;
     const sulfur_mesh_material *source_material;
     uint64_t source_revision;
 } graphics_mesh_section;

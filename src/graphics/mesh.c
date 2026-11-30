@@ -512,6 +512,7 @@ static sulfur_status section_material(sulfur_graphics_mesh *mesh, const sulfur_m
         }
         if (status != SULFUR_STATUS_SUCCESS) return status;
     }
+    if (section->single_sided) material->double_sided = false;
     if (section->unlit_uses_emissive && source != NULL && source->shading != SULFUR_SHADING_UNLIT) {
         material->diffuse = material->emissive;
         material->emissive = (sulfur_vec3f){0};
@@ -527,8 +528,10 @@ static sulfur_status section_material(sulfur_graphics_mesh *mesh, const sulfur_m
     if (coverage.enabled) {
         material->coverage = coverage.mode;
         material->alpha_cutoff = coverage.alpha_cutoff;
+    } else if (section->vertex_alpha_replaces_opacity) {
+        material->coverage = transparent ? SULFUR_COVERAGE_BLENDED : SULFUR_COVERAGE_OPAQUE;
     } else if (transparent && (source == NULL || !source->coverage_explicit) &&
-               material->coverage == SULFUR_COVERAGE_OPAQUE) {
+        (!pbr || material->coverage == SULFUR_COVERAGE_OPAQUE)) {
         material->coverage = SULFUR_COVERAGE_BLENDED;
     }
     if (pbr) {
@@ -753,6 +756,7 @@ static sulfur_status mesh_create(sulfur_graphics_context *context,
         section->index_count = source->index_count;
         section->center = sulfur_vec3f_add(sulfur_vec3f_scale(min, .5f), sulfur_vec3f_scale(max, .5f));
         section->transparent_vertices = transparency;
+        section->single_sided = source->single_sided;
         const sulfur_mesh_material *material = source->material != UINT32_MAX ? &asset->materials[source->material] : NULL;
         const sulfur_scene_material_coverage coverage = {0};
         status = section_material(mesh, asset, source, material, transparency, coverage, &section->material);
@@ -1042,6 +1046,9 @@ static sulfur_status draw_section(sulfur_graphics_target *target, sulfur_graphic
     if (split) {
         if (!back && depth.cull == SULFUR_GRAPHICS_CULL_FRONT) return SULFUR_STATUS_SUCCESS;
         depth.cull = back ? SULFUR_GRAPHICS_CULL_FRONT : SULFUR_GRAPHICS_CULL_BACK;
+    } else if (section->single_sided) {
+        if (depth.cull == SULFUR_GRAPHICS_CULL_FRONT) return SULFUR_STATUS_SUCCESS;
+        depth.cull = SULFUR_GRAPHICS_CULL_BACK;
     } else if (depth.cull == SULFUR_GRAPHICS_CULL_BACK && material->double_sided) {
         depth.cull = SULFUR_GRAPHICS_CULL_NONE;
     }
@@ -1102,10 +1109,11 @@ sulfur_status sulfur_graphics_mesh_shadow_casters(const sulfur_graphics_mesh *me
             const bool split = sides[1] != NULL;
             if (section->topology != SULFUR_GRAPHICS_TRIANGLES ||
                 section->material.surface.coverage == SULFUR_GRAPHICS_COVERAGE_BLENDED ||
-                (split && side == 0 && depth.cull == SULFUR_GRAPHICS_CULL_FRONT)) continue;
+                ((split || section->single_sided) && side == 0 && depth.cull == SULFUR_GRAPHICS_CULL_FRONT)) continue;
             if (casters != NULL && *count < capacity) {
                 casters[*count] = (sulfur_graphics_shadow_caster){.geometry = mesh->geometry, .model = model,
-                    .cull = !split ? depth.cull : side == 0 ? SULFUR_GRAPHICS_CULL_BACK : SULFUR_GRAPHICS_CULL_FRONT,
+                    .cull = side != 0 ? SULFUR_GRAPHICS_CULL_FRONT :
+                        split || section->single_sided ? SULFUR_GRAPHICS_CULL_BACK : depth.cull,
                     .cull_explicit = split, .clockwise_front = depth.clockwise_front,
                     .material = &section->material.surface, .first_index = section->first_index,
                     .index_count = section->index_count};

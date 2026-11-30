@@ -879,8 +879,26 @@ viewpoint change.
   `bottom` and `top`. All four support `solid`.
 - **Material** supports `diffuseColor`, `ambientIntensity`, `specularColor`,
   `emissiveColor`, `shininess` and `transparency`. Colors are linear and shininess
-  uses Sulfur's normalized traditional material parameter. An absent Material
-  uses the X3D unlit white appearance.
+  uses Sulfur's normalized traditional material parameter. Ambient response uses
+  diffuse color scaled by material ambient intensity and the light's ambient
+  contribution. An absent material uses the X3D unlit white appearance.
+- **PhysicalMaterial** in X3D 4.0 supports linear `baseColor`, metallic,
+  roughness, emission and transparency. The dielectric reflectance is 0.04.
+  The converter retains `normalScale` and `occlusionStrength` for their
+  respective texture maps. An untextured surface keeps its geometric normals
+  and full indirect lighting response.
+- **UnlitMaterial** in X3D 4.0 supports linear `emissiveColor` and transparency.
+  It defaults to white and remains visible with the headlight disabled.
+- **Appearance** in X3D 4.0 supports `AUTO`, `OPAQUE`, `MASK` and `BLEND`,
+  with a default `alphaCutoff` of 0.5. AUTO uses effective material and
+  geometry alpha. `ColorRGBA` supplies the geometry alpha in place of material
+  opacity. The coverage policy belongs to the Appearance and applies to both sides.
+- **TwoSidedMaterial** supports the legacy front and back traditional properties.
+  Set `separateBackColor` to use the independent back properties. In X3D 4.0,
+  `Appearance.backMaterial` accepts a material of the same one-sided type as
+  the front material, with matching texture references and mappings.
+  Independent face materials use the same vertex and index buffers.
+  Geometry with `solid='true'` culls back faces.
 - **Viewpoint** supports `position`, `orientation`, `fieldOfView` and
   `description`. The first authored camera is initially active. The default
   camera is at (0, 0, 10) with a minimum field of view of π/4.
@@ -916,12 +934,27 @@ face IDs. A DEF/USE geometry shares one mesh across its Shapes. Two geometry
 nodes can use the same Coordinate node with different topology. Unavailable IDs are
 `UINT32_MAX`. Runtime Scene material edits use
 `sulfur_scene_instance_set_shared_material` and are local to that instance.
+The `material` and `back_material` IDs refer to the Scene's shared material
+table. `sulfur_scene_instance_set_occurrence_back_material` overrides one
+occurrence's back material. Passing NULL restores its inherited association.
+Native meshes can assign a section's back material with `has_back_material`
+and `back_material`, or assign it through a Scene mesh's `back_material_slots`
+and each Shape's local material bindings.
+
+`sulfur_x3d_get_material_texture(model, material_node, field)` returns deferred
+texture metadata for an authored material node or USE alias. The result exposes
+the canonical texture node ID and mapping name. A mapping without an associated
+texture has node ID `UINT32_MAX`. The returned metadata is borrowed from the
+converted model and remains valid until `sulfur_x3d_destroy`, including after
+the parsed document is destroyed. The XML document remains the source for the
+texture node's own fields. Sampling is reported as unsupported.
 
 Authored lights, textures, background gradients, full bindable-node behavior
 and additional X3D grouping nodes remain outside this milestone.
 The earlier experimental `sulfur_x3d_load_file` and
 `sulfur_x3d_load_memory` entry points remain available separately in the same
 target. [X3D Grouping component](https://www.web3d.org/specifications/X3Dv4/ISO-IEC19775-1v4-IS/Part01/components/grouping.html) ·
+[X3D Shape component](https://www.web3d.org/specifications/X3Dv4/ISO-IEC19775-1v4-IS/Part01/components/shape.html) ·
 [X3D Geometry3D component](https://www.web3d.org/specifications/X3Dv4/ISO-IEC19775-1v4-IS/Part01/components/geometry3D.html) ·
 [X3D Rendering component](https://www.web3d.org/documents/specifications/19775-1/V4.0/Part01/components/rendering.html) ·
 [X3D Lighting component](https://www.web3d.org/documents/specifications/19775-1/V4.0/Part01/components/lighting.html) ·
@@ -958,6 +991,22 @@ documents. The Chapter 6 status reflects the following unsupported content.
 | IndexedLineSetExample, LineSetExample, PointSetExample | Inline shark model, PositionInterpolator, OrientationInterpolator, TimeSensor, Script and ROUTE |
 | LineSetComparison | Text and FontStyle labels |
 | ColorPerVertexExamples | Background groundColor |
+
+Chapter 5 adds the original `DiffuseColor.x3d`, `EmissiveColor.x3d`,
+`SpecularColor.x3d`, `Transparency.x3d` and `TwoSidedMaterialExample.x3d`.
+The two-sided example renders the disabled Collision group's children and
+reports the unsupported `NavigationInfo.type` field. Press V to see the
+exterior, interior and overhead views. `SulfurAdvancedMaterials.x3d` is a
+local Sulfur-authored fixture for untextured PBR, unlit and transparent
+materials, alpha coverage, and `Appearance.backMaterial`. Its second
+viewpoint shows the back material.
+[Official Chapter 5 viewpoints](https://www.web3d.org/x3d/content/examples/X3dForWebAuthors/Chapter05AppearanceMaterialTextures/viewpointSlideshow.html)
+
+The advanced material verification passed all 52 Bazel test targets and
+26 offscreen lighting cases on Lavapipe. X3D, mesh, and Scene unit targets
+also passed with address, leak, and undefined-behavior sanitizers. Native
+Wayland verification covered all 33 entries, including scene navigation,
+viewpoint changes, Refresh, resizing, and finite-frame shutdown.
 
 The archive documents are bundled for offline use. [Web3D archive](https://www.web3d.org/x3d/content/examples/X3dForWebAuthors/) ·
 [Official primitive viewpoints](https://www.web3d.org/x3d/content/examples/X3dForWebAuthors/Chapter02GeometryPrimitives/viewpointSlideshow.html) ·

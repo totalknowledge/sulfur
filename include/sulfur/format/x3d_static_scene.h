@@ -48,6 +48,7 @@ typedef struct sulfur_x3d_material_texture {
 
 sulfur_status sulfur_x3d_get_binding(const sulfur_x3d *model, uint32_t source_node, sulfur_x3d_binding *binding);
 const sulfur_mesh *sulfur_x3d_get_explicit_mesh(const sulfur_x3d *model, uint32_t source_node);
+/* Borrowed until the model is destroyed. A mapping without a texture has texture_node == UINT32_MAX. */
 const sulfur_x3d_material_texture *sulfur_x3d_get_material_texture(
     const sulfur_x3d *model, uint32_t material_node, const char *field);
 sulfur_status sulfur_x3d_document_convert(const sulfur_x3d_document *document,

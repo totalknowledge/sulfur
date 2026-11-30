@@ -1423,6 +1423,466 @@ static void test_x3d_indexed_appearance(void **state)
     sulfur_graphics_target_destroy(target);
 }
 
+struct x3d_material_render {
+    sulfur_x3d *model;
+    sulfur_scene_instance *instance;
+    sulfur_graphics_scene_renderer *renderer;
+};
+
+static struct x3d_material_render prepare_x3d_materials(const struct fixture *fixture, sulfur_x3d_document *document)
+{
+    struct x3d_material_render scene;
+    sulfur_x3d_document_diagnostic diagnostic;
+    const sulfur_status status = sulfur_x3d_document_convert(document, &diagnostic, &scene.model);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        print_error("%s.%s at %zu: %s\n", diagnostic.node, diagnostic.field, diagnostic.line, diagnostic.reason);
+    }
+    assert_int_equal(status, SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_create(sulfur_x3d_get_scene(scene.model), &scene.instance), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_scene_renderer_create(fixture->context, scene.instance, &scene.renderer),
+        SULFUR_STATUS_SUCCESS);
+    return scene;
+}
+
+static void release_x3d_materials(struct x3d_material_render scene)
+{
+    assert_int_equal(sulfur_graphics_scene_renderer_destroy(scene.renderer), SULFUR_STATUS_SUCCESS);
+    sulfur_scene_instance_destroy(scene.instance);
+    sulfur_x3d_destroy(scene.model);
+}
+
+static void draw_material_view(const struct x3d_material_render *scene, sulfur_graphics_target *target, uint32_t view,
+    sulfur_graphics_scene_draw *draw, uint32_t width, uint32_t height)
+{
+    uint32_t camera;
+    assert_int_equal(sulfur_x3d_select_viewpoint(scene->model, scene->instance, view), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_get_viewpoint(scene->model, view, &camera), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_scene_renderer_prepare(scene->renderer, SULFUR_DEFORMATION_AUTO), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_scene_camera_prepare(scene->instance, camera, (float)width / height, &draw->camera),
+        SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_begin(target, width, height, 1), SULFUR_STATUS_SUCCESS);
+    const sulfur_vec3f bg = sulfur_x3d_get_scene_info(scene->model)->background;
+    assert_int_equal(sulfur_graphics_clear(target, (sulfur_graphics_color){bg.x, bg.y, bg.z, 1}), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_scene_renderer_draw(scene->renderer, target, draw), SULFUR_STATUS_SUCCESS);
+}
+
+static sulfur_vec4f material_center(const struct fixture *fixture, const struct x3d_material_render *scene, uint32_t view,
+    sulfur_graphics_scene_draw *draw)
+{
+    draw_material_view(scene, fixture->target, view, draw, SIDE, SIDE);
+    return read_center(fixture);
+}
+
+static void assert_material_rgb(sulfur_vec4f pixel, float red, float green, float blue)
+{
+    assert_float_equal(pixel.x, red, 2e-4f);
+    assert_float_equal(pixel.y, green, 2e-4f);
+    assert_float_equal(pixel.z, blue, 2e-4f);
+}
+
+#define MATERIAL_VIEW_START "<X3D profile='Immersive' version='4.0'><Scene>" \
+    "<Background skyColor='0 0 1'/><Viewpoint position='0 0 5'/><Viewpoint position='0 0 -5' orientation='0 1 0 3.14159265'/>"
+#define MATERIAL_VIEW_END "</Scene></X3D>"
+#define TEST_QUAD "<Coordinate point='-1 -1 0  1 -1 0  1 1 0  -1 1 0'/>"
+
+static void test_x3d_face_material_pixels(void **state)
+{
+    const struct fixture *fixture = *state;
+    const struct {
+        const char *appearance, *transform, *geometry;
+        sulfur_vec3f front, back;
+    } cases[] = {
+        {"<Appearance><Material diffuseColor='1 0 0'/><Material containerField='backMaterial' "
+          "diffuseColor='0 1 0' transparency='.5'/></Appearance>",
+         "", "solid='false'", {1,0,0}, {0,.5f,.5f}},
+        {"<Appearance><Material diffuseColor='1 0 0' transparency='.75'/><Material containerField='backMaterial' "
+          "diffuseColor='0 1 0'/></Appearance>",
+         "scale='-1 1 1'", "solid='false'", {.25f,0,.75f}, {0,1,0}},
+        {"<Appearance><TwoSidedMaterial diffuseColor='1 0 0' transparency='.25' separateBackColor='true' "
+          "backDiffuseColor='0 1 0' backTransparency='.75'/></Appearance>",
+         "", "solid='false' ccw='false'", {0,.25f,.75f}, {.75f,0,.25f}},
+        {"<Appearance><TwoSidedMaterial diffuseColor='1 0 0' backDiffuseColor='0 1 0'/></Appearance>",
+         "", "solid='false'", {1,0,0}, {1,0,0}},
+        {"<Appearance><UnlitMaterial emissiveColor='1 0 0'/><UnlitMaterial containerField='backMaterial' "
+          "emissiveColor='0 1 0'/></Appearance>",
+         "", "", {1,0,0}, {0,0,1}},
+        {"<Appearance alphaMode='MASK' alphaCutoff='.6'><UnlitMaterial emissiveColor='1 0 0' transparency='.35'/>"
+          "<UnlitMaterial emissiveColor='0 1 0' transparency='.5' containerField='backMaterial'/></Appearance>",
+         "", "solid='false'", {1,0,0}, {0,0,1}},
+        {"<Appearance alphaMode='OPAQUE'><UnlitMaterial emissiveColor='1 0 0' transparency='1'/>"
+          "<UnlitMaterial emissiveColor='0 1 0' transparency='.9' containerField='backMaterial'/></Appearance>",
+         "", "solid='false'", {1,0,0}, {0,1,0}},
+        {"<Appearance alphaMode='BLEND'><UnlitMaterial emissiveColor='1 0 0' transparency='.5'/>"
+          "<UnlitMaterial emissiveColor='0 1 0' transparency='.25' containerField='backMaterial'/></Appearance>",
+         "", "solid='false'", {.5f,0,.5f}, {0,.75f,.25f}},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
+        char xml[1300];
+        const int size = snprintf(xml, sizeof(xml), MATERIAL_VIEW_START
+            "<Transform %s><Shape>%s<QuadSet %s>" TEST_QUAD "</QuadSet></Shape></Transform>" MATERIAL_VIEW_END,
+            cases[i].transform, cases[i].appearance, cases[i].geometry);
+        assert_true(size > 0 && (size_t)size < sizeof(xml));
+        sulfur_x3d_document *document;
+        assert_int_equal(sulfur_x3d_document_load_memory(xml, (size_t)size, NULL, NULL, NULL, &document),
+            SULFUR_STATUS_SUCCESS);
+        struct x3d_material_render scene = prepare_x3d_materials(fixture, document);
+        sulfur_x3d_document_destroy(document);
+        sulfur_graphics_scene_draw draw = {.depth = {.test = true, .write = true, .cull = SULFUR_GRAPHICS_CULL_NONE}};
+        const sulfur_vec3f expected[] = {cases[i].front, cases[i].back};
+        for (unsigned side = 0; side < 2; ++side) {
+            const sulfur_vec4f pixel = material_center(fixture, &scene, side, &draw);
+            if (fabsf(pixel.x - expected[side].x) + fabsf(pixel.y - expected[side].y) + fabsf(pixel.z - expected[side].z) > .002f) {
+                print_error("Case %zu, view %u rendered %.4f %.4f %.4f\n", i, side, pixel.x, pixel.y, pixel.z);
+            }
+            assert_material_rgb(pixel, expected[side].x, expected[side].y, expected[side].z);
+        }
+        if (i == 0) {
+            draw.depth.cull = SULFUR_GRAPHICS_CULL_FRONT;
+            assert_material_rgb(material_center(fixture, &scene, 0, &draw), 0, 0, 1);
+            assert_material_rgb(material_center(fixture, &scene, 1, &draw), 0, .5f, .5f);
+        }
+        sulfur_graphics_scene_stats stats;
+        assert_int_equal(sulfur_graphics_scene_renderer_get_stats(scene.renderer, &stats), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(stats.mesh_uploads, 1);
+        assert_int_equal(stats.draw_sections, i == 3 || i == 4 ? 1 : 2);
+        release_x3d_materials(scene);
+    }
+}
+
+static void test_x3d_back_material_updates(void **state)
+{
+    const struct fixture *fixture = *state;
+    const char xml[] = MATERIAL_VIEW_START
+        "<Shape DEF='Visible'><Appearance><UnlitMaterial DEF='Front' emissiveColor='1 0 0'/></Appearance>"
+         "<QuadSet DEF='Quad' solid='false'>" TEST_QUAD "</QuadSet></Shape>"
+        "<Transform translation='10 0 0'><Shape><Appearance><UnlitMaterial USE='Front'/>"
+         "<UnlitMaterial DEF='Back' containerField='backMaterial' emissiveColor='0 1 0'/></Appearance>"
+         "<QuadSet USE='Quad'/></Shape></Transform>" MATERIAL_VIEW_END;
+    sulfur_x3d_document *document;
+    assert_int_equal(sulfur_x3d_document_load_memory(xml, sizeof(xml)-1, NULL, NULL, NULL, &document), SULFUR_STATUS_SUCCESS);
+    struct x3d_material_render scene = prepare_x3d_materials(fixture, document);
+    sulfur_x3d_binding binding;
+    assert_int_equal(sulfur_x3d_get_binding(scene.model, sulfur_x3d_find_def(document, "Visible")->id, &binding),
+        SULFUR_STATUS_SUCCESS);
+    const sulfur_scene_asset *asset = sulfur_x3d_get_scene(scene.model);
+    const uint32_t occurrence = sulfur_scene_next_occurrence(asset, binding.definition, UINT32_MAX);
+    assert_int_equal(sulfur_x3d_get_binding(scene.model, sulfur_x3d_find_def(document, "Back")->id, &binding), SULFUR_STATUS_SUCCESS);
+    sulfur_x3d_document_destroy(document);
+    sulfur_graphics_scene_draw draw = {.depth = {.test = true, .write = true, .cull = SULFUR_GRAPHICS_CULL_BACK}};
+    assert_material_rgb(material_center(fixture, &scene, 1, &draw), 1, 0, 0);
+    const sulfur_mesh_material *inherited;
+    assert_int_equal(sulfur_scene_instance_get_shared_material(scene.instance, binding.material, &inherited),
+        SULFUR_STATUS_SUCCESS);
+    sulfur_mesh_material edit = *inherited;
+    assert_int_equal(sulfur_scene_instance_set_occurrence_back_material(scene.instance, occurrence, 0, &edit), SULFUR_STATUS_SUCCESS);
+    assert_material_rgb(material_center(fixture, &scene, 1, &draw), 0, 1, 0);
+    edit.emissive = (sulfur_vec3f){.8f,.4f,.2f};
+    edit.opacity = .5f;
+    assert_int_equal(sulfur_scene_instance_set_occurrence_back_material(scene.instance, occurrence, 0, &edit), SULFUR_STATUS_SUCCESS);
+    assert_material_rgb(material_center(fixture, &scene, 1, &draw), .4f, .2f, .6f);
+    assert_material_rgb(material_center(fixture, &scene, 0, &draw), 1, 0, 0);
+    assert_int_equal(sulfur_scene_instance_set_occurrence_back_material(scene.instance, occurrence, 0, NULL), SULFUR_STATUS_SUCCESS);
+    assert_material_rgb(material_center(fixture, &scene, 1, &draw), 1, 0, 0);
+
+    assert_int_equal(sulfur_scene_instance_set_local(scene.instance, occurrence, sulfur_transform_translation_f32((sulfur_vec3f){-10,0,0})),
+        SULFUR_STATUS_SUCCESS);
+    uint32_t shared_shape = UINT32_MAX;
+    for (uint32_t i = 0; i < asset->node_count; ++i) {
+        if (i != occurrence && asset->nodes[i].mesh != UINT32_MAX) shared_shape = i;
+    }
+    assert_int_not_equal(shared_shape, UINT32_MAX);
+    const sulfur_scene_placement placement = {.enabled = true};
+    assert_int_equal(sulfur_scene_instance_set_placement(scene.instance, asset->nodes[shared_shape].parent,
+        &placement), SULFUR_STATUS_SUCCESS);
+    assert_material_rgb(material_center(fixture, &scene, 1, &draw), 0, 1, 0);
+    assert_int_equal(sulfur_scene_instance_set_shared_material(scene.instance, binding.material, &edit), SULFUR_STATUS_SUCCESS);
+    assert_material_rgb(material_center(fixture, &scene, 1, &draw), .4f, .2f, .6f);
+    sulfur_scene_instance_reset(scene.instance);
+    assert_material_rgb(material_center(fixture, &scene, 1, &draw), 1, 0, 0);
+    sulfur_graphics_scene_stats stats;
+    assert_int_equal(sulfur_graphics_scene_renderer_get_stats(scene.renderer, &stats), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(stats.mesh_uploads, 1);
+    assert_true(stats.material_updates >= 3);
+    release_x3d_materials(scene);
+}
+
+static void test_x3d_advanced_shading(void **state)
+{
+    const struct fixture *fixture = *state;
+    const char *appearances[] = {
+        "<Material diffuseColor='.4 .2 .1' ambientIntensity='.5'/>",
+        "<Material diffuseColor='0 0 0' emissiveColor='.25 .5 .75'/>",
+        "<Material diffuseColor='0 0 0' specularColor='1 1 1' shininess='.01'/>",
+        "<Material diffuseColor='0 0 0' specularColor='1 1 1' shininess='.9'/>",
+        "<PhysicalMaterial baseColor='.3 .2 .1' metallic='0' roughness='.6'/>",
+        "<PhysicalMaterial baseColor='.3 .2 .1' metallic='1' roughness='.6'/>",
+        "<PhysicalMaterial baseColor='.3 .2 .1' metallic='1' roughness='.2' normalScale='0' occlusionStrength='0'/>",
+        "<PhysicalMaterial baseColor='.3 .2 .1' metallic='1' roughness='.2'/>",
+        "<UnlitMaterial/>",
+        "<UnlitMaterial emissiveColor='.25 .5 .75' transparency='.5'/>",
+        "<PhysicalMaterial emissiveColor='.25 .5 .75' transparency='.5'/>",
+        "<UnlitMaterial emissiveColor='0 1 0' transparency='.99'/>",
+        "<UnlitMaterial emissiveColor='0 1 0' transparency='.99'/>",
+        "<UnlitMaterial emissiveColor='0 1 0' transparency='.8'/>",
+    };
+    sulfur_graphics_light light = {.type = SULFUR_LIGHT_DIRECTIONAL, .enabled = true,
+        .color = {1,1,1}, .direction = {0,0,-1}, .intensity = .5f,
+        .profile = {.ambient_mode = SULFUR_LIGHT_AMBIENT_INDEPENDENT, .ambient = 0,
+            .color_encoding = SULFUR_COLOR_LINEAR}};
+    float highlights[2], metals[4];
+    for (size_t i = 0; i < sizeof(appearances) / sizeof(*appearances); ++i) {
+        const char *geometry = i == 11 || i == 12 ? i == 11 ?
+            "<QuadSet>" TEST_QUAD "<ColorRGBA color='1 0 0 1  1 0 0 1  1 0 0 1  1 0 0 1'/></QuadSet>" :
+            "<QuadSet>" TEST_QUAD "<ColorRGBA color='1 0 0 .5  1 0 0 .5  1 0 0 .5  1 0 0 .5'/></QuadSet>" :
+            i == 13 ? "<QuadSet>" TEST_QUAD "<Color color='1 0 0  1 0 0  1 0 0  1 0 0'/></QuadSet>" :
+            "<QuadSet>" TEST_QUAD "</QuadSet>";
+        char xml[1300];
+        const int size = snprintf(xml, sizeof(xml), MATERIAL_VIEW_START
+            "<NavigationInfo headlight='false'/><Shape><Appearance>%s</Appearance>%s</Shape>" MATERIAL_VIEW_END,
+            appearances[i], geometry);
+        assert_true(size > 0 && (size_t)size < sizeof(xml));
+        sulfur_x3d_document *document;
+        assert_int_equal(sulfur_x3d_document_load_memory(xml, (size_t)size, NULL, NULL, NULL, &document),
+            SULFUR_STATUS_SUCCESS);
+        struct x3d_material_render scene = prepare_x3d_materials(fixture, document);
+        sulfur_x3d_document_destroy(document);
+        light.intensity = i == 0 ? 0 : .5f;
+        light.profile.ambient = i == 0 ? .5f : 0;
+        light.direction = i == 2 || i == 3 ? (sulfur_vec3f){.5f, 0, -.8660254f} : (sulfur_vec3f){0,0,-1};
+        sulfur_graphics_scene_draw draw = {.additional_lights = &light, .additional_light_count = i != 1 && i != 10,
+            .depth = {.test = true, .write = true, .cull = SULFUR_GRAPHICS_CULL_BACK}};
+        const sulfur_vec4f pixel = material_center(fixture, &scene, 0, &draw);
+        if (i == 0) assert_material_rgb(pixel, .1f, .05f, .025f);
+        if (i == 1) assert_material_rgb(pixel, .25f, .5f, .75f);
+        if (i == 2 || i == 3) highlights[i-2] = pixel.x;
+        if (i >= 4 && i <= 7) metals[i-4] = pixel.x;
+        if (i == 8) assert_material_rgb(pixel, 1, 1, 1);
+        if (i == 9 || i == 10) assert_material_rgb(pixel, .125f, .25f, .875f);
+        if (i == 11) assert_material_rgb(pixel, 1, 0, 0);
+        if (i == 12) assert_material_rgb(pixel, .5f, 0, .5f);
+        if (i == 13) assert_material_rgb(pixel, .2f, 0, .8f);
+        if (i == 8 || i == 9) {
+            draw.additional_light_count = 0;
+            const sulfur_vec4f without = material_center(fixture, &scene, 0, &draw);
+            assert_material_rgb(without, pixel.x, pixel.y, pixel.z);
+        }
+        release_x3d_materials(scene);
+    }
+    assert_true(highlights[0] > highlights[1] + .1f);
+    assert_true(fabsf(metals[0] - metals[1]) > .005f);
+    assert_true(metals[2] > metals[1] + .1f);
+    assert_float_equal(metals[2], metals[3], 1e-5f);
+}
+
+static void test_x3d_material_transparency_order(void **state)
+{
+    const struct fixture *fixture = *state;
+    const char xml[] = MATERIAL_VIEW_START
+        "<Transform translation='0 0 1'><Shape><Appearance><UnlitMaterial emissiveColor='1 0 0' transparency='.5'/>"
+        "</Appearance><QuadSet DEF='Q' solid='false'>" TEST_QUAD "</QuadSet></Shape></Transform>"
+        "<Transform translation='0 0 -1'><Shape><Appearance><UnlitMaterial emissiveColor='0 1 0' transparency='.5'/>"
+        "</Appearance><QuadSet USE='Q'/></Shape></Transform>"
+        "<Shape><Appearance><UnlitMaterial emissiveColor='0 0 1'/></Appearance>"
+        "<QuadSet>" TEST_QUAD "</QuadSet></Shape>" MATERIAL_VIEW_END;
+    sulfur_x3d_document *document;
+    assert_int_equal(sulfur_x3d_document_load_memory(xml, sizeof(xml)-1, NULL, NULL, NULL, &document), SULFUR_STATUS_SUCCESS);
+    struct x3d_material_render scene = prepare_x3d_materials(fixture, document);
+    sulfur_x3d_document_destroy(document);
+    sulfur_graphics_scene_draw draw = {.depth = {.test = true, .write = true, .cull = SULFUR_GRAPHICS_CULL_BACK}};
+    assert_material_rgb(material_center(fixture, &scene, 0, &draw), .5f, 0, .5f);
+    assert_material_rgb(material_center(fixture, &scene, 1, &draw), .25f, .5f, .25f);
+    draw.depth.test = draw.depth.write = false;
+    assert_material_rgb(material_center(fixture, &scene, 0, &draw), .5f, .25f, .25f);
+    release_x3d_materials(scene);
+}
+
+static void test_x3d_unlit_lines_points(void **state)
+{
+    const struct fixture *fixture = *state;
+    const char xml[] = MATERIAL_VIEW_START
+        "<Shape><Appearance><UnlitMaterial DEF='Yellow' emissiveColor='1 1 0'/></Appearance>"
+        "<LineSet vertexCount='2'><Coordinate point='-1 .5 0 1 .5 0'/></LineSet></Shape>"
+        "<Shape><Appearance><UnlitMaterial USE='Yellow'/></Appearance>"
+        "<IndexedLineSet coordIndex='0 1'><Coordinate point='-1 0 0 1 0 0'/>"
+        "<ColorRGBA color='0 1 0 .5 0 1 0 .5'/></IndexedLineSet></Shape>"
+        "<Shape><Appearance><UnlitMaterial USE='Yellow'/></Appearance>"
+        "<PointSet><Coordinate point='0 -.5 0'/></PointSet></Shape>"
+        "<Shape><Appearance><UnlitMaterial USE='Yellow'/></Appearance>"
+        "<PointSet><Coordinate point='0 -1 0'/><Color color='1 0 0'/></PointSet></Shape>"
+        MATERIAL_VIEW_END;
+    sulfur_x3d_document *document;
+    assert_int_equal(sulfur_x3d_document_load_memory(xml, sizeof(xml)-1, NULL, NULL, NULL, &document), SULFUR_STATUS_SUCCESS);
+    struct x3d_material_render scene = prepare_x3d_materials(fixture, document);
+    sulfur_x3d_document_destroy(document);
+    sulfur_graphics_scene_draw draw = {.depth = {.test = true, .write = true, .cull = SULFUR_GRAPHICS_CULL_BACK}};
+    float pixels[SIDE * SIDE * 4];
+    for (unsigned pass = 0; pass < 2; ++pass) {
+        draw_material_view(&scene, fixture->target, 0, &draw, SIDE, SIDE);
+        assert_int_equal(sulfur_graphics_end(fixture->target), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_graphics_target_read_rgba32f(fixture->target, pixels, SIDE * SIDE * 4), SULFUR_STATUS_SUCCESS);
+        unsigned yellow = 0, green = 0, red = 0;
+        for (size_t p = 0; p < SIDE * SIDE; ++p) {
+            const float *c = pixels + p * 4;
+            yellow += c[0] > .99f && c[1] > .99f && c[2] < .01f;
+            green += c[0] < .01f && fabsf(c[1] - .5f) < .01f && fabsf(c[2] - .5f) < .01f;
+            red += c[0] > .99f && c[1] < .01f && c[2] < .01f;
+        }
+        assert_true(yellow > 10 && green > 10);
+        assert_int_equal(red, 1);
+        if (pass == 0) {
+            sulfur_scene_light headlight = sulfur_x3d_get_scene(scene.model)->lights[0];
+            headlight.enabled = false;
+            assert_int_equal(sulfur_scene_instance_set_light(scene.instance, 0, &headlight), SULFUR_STATUS_SUCCESS);
+        }
+    }
+    release_x3d_materials(scene);
+}
+
+static void test_official_x3d_material_pixels(void **state)
+{
+    const struct fixture *fixture = *state;
+    sulfur_graphics_target *target;
+    assert_int_equal(sulfur_graphics_offscreen_target_create_hdr(fixture->context, X3D_RENDER_WIDTH, X3D_RENDER_HEIGHT,
+        &target), SULFUR_STATUS_SUCCESS);
+    const char *names[] = {"DiffuseColor", "EmissiveColor", "SpecularColor", "Transparency", "TwoSidedMaterialExample",
+        "SulfurAdvancedMaterials"};
+    for (size_t i = 0; i < sizeof(names) / sizeof(*names); ++i) {
+        char path[160];
+        snprintf(path, sizeof(path), "examples/graphics/x3d_fixtures/%s.x3d", names[i]);
+        sulfur_x3d_document *document;
+        assert_int_equal(sulfur_x3d_document_load_file(path, NULL, NULL, &document), SULFUR_STATUS_SUCCESS);
+        struct x3d_material_render scene = prepare_x3d_materials(fixture, document);
+        sulfur_x3d_document_destroy(document);
+        sulfur_graphics_scene_draw draw = {.depth = {.test = true, .write = true, .cull = SULFUR_GRAPHICS_CULL_BACK}};
+        const unsigned views = i == 4 ? 3 : i == 5 ? 2 : 1;
+        for (unsigned view = 0; view < views; ++view) {
+            draw_material_view(&scene, target, view, &draw, X3D_RENDER_WIDTH, X3D_RENDER_HEIGHT);
+            assert_int_equal(sulfur_graphics_end(target), SULFUR_STATUS_SUCCESS);
+            float pixels[X3D_RENDER_WIDTH * X3D_RENDER_HEIGHT * 4];
+            assert_int_equal(sulfur_graphics_target_read_rgba32f(target, pixels, X3D_RENDER_WIDTH * X3D_RENDER_HEIGHT * 4),
+                SULFUR_STATUS_SUCCESS);
+            unsigned red = 0, blue = 0, highlight = 0, purple = 0, warm = 0, teal = 0, pink = 0;
+            for (size_t p = 0; p < X3D_RENDER_WIDTH * X3D_RENDER_HEIGHT; ++p) {
+                const float r = pixels[p*4], g = pixels[p*4+1], b = pixels[p*4+2];
+                red += r > .35f && r > 2*g && r > 2*b;
+                blue += b > .4f && b > 2*r && b > 2*g;
+                highlight += r >= .8f && g > .25f && g < .95f && b > .15f && b < g;
+                purple += b > .12f && r > .1f && r > 1.3f*g && b > 1.3f*g;
+                warm += r > .4f && r > 1.03f*g && g > 1.03f*b;
+                teal += g > .12f && b > .17f && g > 2*r;
+                pink += r > .55f && b > .2f && r > 2*g && b > 1.5f*g;
+            }
+            if (i == 0) assert_true(red > 100);
+            if (i == 1) assert_true(blue > 100 && red == 0);
+            if (i == 2) assert_true(red > 100 && highlight > 20);
+            if (i == 3) assert_true(blue > 20 && purple > 20);
+            if (i == 4 && view != 2) assert_true(warm > 100 && purple > 50);
+            if (i == 4 && view == 2) assert_true(warm > 30 && blue > 30);
+            if (i == 5) {
+                assert_true(teal > 100 && warm > 100);
+                assert_int_equal(pink > 100, view == 1);
+            }
+        }
+        sulfur_graphics_scene_stats stats;
+        assert_int_equal(sulfur_graphics_scene_renderer_get_stats(scene.renderer, &stats), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(stats.mesh_uploads, sulfur_x3d_get_scene(scene.model)->mesh_count);
+        release_x3d_materials(scene);
+    }
+    sulfur_graphics_target_destroy(target);
+}
+
+#undef TEST_QUAD
+#undef MATERIAL_VIEW_END
+#undef MATERIAL_VIEW_START
+
+static void test_independent_material_shadows(void **state)
+{
+    const struct fixture *fixture = *state;
+    const sulfur_vec3f positions[] = {{-1,-1,0},{1,-1,0},{1,1,0},{-1,1,0}};
+    const sulfur_vec3f normals[] = {{0,0,1},{0,0,1},{0,0,1},{0,0,1}};
+    const uint32_t indices[] = {0,1,2,0,2,3};
+    sulfur_mesh_section section = {.topology = SULFUR_MESH_TRIANGLES, .index_count = 6, .material = 0};
+    sulfur_mesh_material materials[] = {sulfur_mesh_material_default(SULFUR_SHADING_LAMBERT),
+        sulfur_mesh_material_default(SULFUR_SHADING_LAMBERT), sulfur_mesh_material_default(SULFUR_SHADING_LAMBERT)};
+    materials[1].coverage = SULFUR_COVERAGE_MASKED;
+    materials[1].alpha_cutoff = .6f;
+    materials[1].opacity = .5f;
+    materials[2].coverage = SULFUR_COVERAGE_BLENDED;
+    materials[2].opacity = .3f;
+    const sulfur_mesh_asset geometry = {.positions = positions, .normals = normals, .vertex_count = 4,
+        .indices = indices, .index_count = 6, .sections = &section, .section_count = 1,
+        .materials = materials, .material_count = 3};
+    sulfur_mesh_section split = section;
+    split.material = 1;
+    split.double_sided = true;
+    split.has_back_material = true;
+    split.back_material = 2;
+    sulfur_scene_mesh meshes[] = {{.geometry = geometry}, {.geometry = geometry}};
+    meshes[1].geometry.sections = &split;
+    sulfur_graphics_mesh *gpu;
+    assert_int_equal(sulfur_graphics_mesh_create(fixture->context, &meshes[1].geometry, &gpu), SULFUR_STATUS_SUCCESS);
+    sulfur_graphics_shadow_caster casters[2];
+    sulfur_graphics_depth_state depth = {.cull = SULFUR_GRAPHICS_CULL_BACK};
+    size_t count;
+    assert_int_equal(sulfur_graphics_mesh_shadow_casters(gpu, sulfur_mat4f_identity(), depth, casters, 2, &count),
+        SULFUR_STATUS_SUCCESS);
+    assert_int_equal(count, 1);
+    assert_int_equal(casters[0].cull, SULFUR_GRAPHICS_CULL_BACK);
+    assert_true(casters[0].cull_explicit);
+    assert_int_equal(casters[0].material->coverage, SULFUR_COVERAGE_MASKED);
+    assert_float_equal(casters[0].material->alpha_cutoff, .6f, 1e-6f);
+    assert_int_equal(sulfur_graphics_mesh_destroy(gpu), SULFUR_STATUS_SUCCESS);
+
+    const uint32_t slots[] = {0, 1, 2};
+    meshes[0].shared_materials = meshes[1].shared_materials = slots;
+    sulfur_scene_node nodes[] = {sulfur_scene_node_default(), sulfur_scene_node_default(), sulfur_scene_node_default()};
+    nodes[0].mesh = 0;
+    nodes[0].local = sulfur_transform_translation_f32((sulfur_vec3f){0,0,-3});
+    nodes[1].mesh = 1;
+    nodes[1].local = sulfur_mat4f_mul(sulfur_transform_translation_f32((sulfur_vec3f){0,0,-1.5f}),
+        sulfur_transform_scale_f32((sulfur_vec3f){.25f,.25f,1}));
+    nodes[2].light = 0;
+    sulfur_scene_light light = sulfur_scene_light_default(SULFUR_LIGHT_SPOT);
+    light.position = (sulfur_vec3d){0,0,1.5};
+    light.profile.attenuation = SULFUR_LIGHT_CONSTANT;
+    light.inner_cone = .65f;
+    light.outer_cone = .8f;
+    light.range = 10.f;
+    light.shadow = (sulfur_light_shadow){.requested = true, .resolution = 128U, .intensity = 1.f,
+        .depth_bias = .0005f, .update = SULFUR_SHADOW_WHEN_INVALIDATED};
+    const sulfur_scene_asset asset = {.nodes = nodes, .node_count = 3, .meshes = meshes, .mesh_count = 2,
+        .lights = &light, .light_count = 1, .materials = materials, .material_count = 3};
+    sulfur_scene_instance *instance;
+    sulfur_graphics_scene_renderer *renderer;
+    assert_int_equal(sulfur_scene_instance_create(&asset, &instance), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_scene_renderer_create(fixture->context, instance, &renderer), SULFUR_STATUS_SUCCESS);
+    sulfur_graphics_scene_draw draw = {.camera = {.view = sulfur_mat4f_identity()},
+        .depth = {.test = true, .write = true, .cull = SULFUR_GRAPHICS_CULL_BACK}, .shadow_atlas_size = 128};
+    assert_int_equal(sulfur_transform_orthographic_f32(-1,1,-1,1,.1f,10.f,&draw.camera.projection), SULFUR_STATUS_SUCCESS);
+    float pixels[2][SIDE*SIDE*4U];
+    for (unsigned pass = 0; pass < 2; ++pass) {
+        sulfur_mesh_material front = materials[1];
+        front.opacity = pass == 0 ? .5f : .8f;
+        assert_int_equal(sulfur_scene_instance_set_shared_material(instance, 1, &front), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_scene_instance_update(instance), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_graphics_scene_renderer_prepare(renderer, SULFUR_DEFORMATION_AUTO), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_graphics_begin(fixture->target, SIDE, SIDE, 1), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_graphics_clear(fixture->target, (sulfur_graphics_color){0,0,0,1}), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_graphics_scene_renderer_draw(renderer, fixture->target, &draw), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_graphics_end(fixture->target), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_graphics_target_read_rgba32f(fixture->target, pixels[pass], SIDE*SIDE*4U), SULFUR_STATUS_SUCCESS);
+    }
+    unsigned shadowed = 0;
+    for (unsigned i = 0; i < SIDE*SIDE*4U; i += 4) shadowed += pixels[0][i] > .85f && pixels[1][i] < .5f;
+    assert_true(shadowed >= 20);
+    sulfur_graphics_scene_stats stats;
+    assert_int_equal(sulfur_graphics_scene_renderer_get_stats(renderer, &stats), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(stats.mesh_uploads, 2);
+    assert_int_equal(stats.shadow_views, 1);
+    assert_int_equal(sulfur_graphics_scene_renderer_destroy(renderer), SULFUR_STATUS_SUCCESS);
+    sulfur_scene_instance_destroy(instance);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
@@ -1433,8 +1893,15 @@ int main(void)
         cmocka_unit_test_setup_teardown(test_x3d_group_examples,setup,teardown),
         cmocka_unit_test_setup_teardown(test_x3d_official_indexed_geometry,setup,teardown),
         cmocka_unit_test_setup_teardown(test_x3d_indexed_appearance,setup,teardown),
+        cmocka_unit_test_setup_teardown(test_x3d_face_material_pixels,setup,teardown),
+        cmocka_unit_test_setup_teardown(test_x3d_back_material_updates,setup,teardown),
+        cmocka_unit_test_setup_teardown(test_x3d_advanced_shading,setup,teardown),
+        cmocka_unit_test_setup_teardown(test_x3d_material_transparency_order,setup,teardown),
+        cmocka_unit_test_setup_teardown(test_x3d_unlit_lines_points,setup,teardown),
+        cmocka_unit_test_setup_teardown(test_official_x3d_material_pixels,setup,teardown),
         cmocka_unit_test_setup_teardown(test_scene_renderer,setup,teardown),
         cmocka_unit_test_setup_teardown(test_scene_renderer_shadows,setup,teardown),
+        cmocka_unit_test_setup_teardown(test_independent_material_shadows,setup,teardown),
         cmocka_unit_test(test_unsupported_scene_light),
         cmocka_unit_test_setup_teardown(test_ambient_semantics,setup,teardown),
         cmocka_unit_test_setup_teardown(test_scene_texture_transform,setup,teardown),
