@@ -60,6 +60,22 @@ typedef struct sulfur_animation_sample {
     uint32_t mapping_count;
 } sulfur_animation_sample;
 
+typedef enum sulfur_animation_binding_issue {
+    SULFUR_ANIMATION_BINDING_NONE,
+    SULFUR_ANIMATION_BINDING_COORDINATES,
+    SULFUR_ANIMATION_BINDING_MISSING_NODE,
+    SULFUR_ANIMATION_BINDING_AMBIGUOUS_NODE,
+    SULFUR_ANIMATION_BINDING_HIERARCHY,
+    SULFUR_ANIMATION_BINDING_REST_POSE,
+    SULFUR_ANIMATION_BINDING_PROPERTY,
+} sulfur_animation_binding_issue;
+
+typedef struct sulfur_animation_binding_diagnostic {
+    sulfur_animation_binding_issue issue;
+    uint32_t node;
+    const char *property;
+} sulfur_animation_binding_diagnostic;
+
 typedef struct sulfur_skin_joint {
     uint32_t node;
     sulfur_mat4f bind_world;
@@ -103,11 +119,15 @@ sulfur_status sulfur_animation_playback_advance(const sulfur_animation_clip *cli
     sulfur_animation_playback *playback);
 sulfur_status sulfur_animation_bind(const sulfur_scene_asset *source, const sulfur_animation_clip *clip,
     const sulfur_scene_asset *target, const uint32_t *explicit_map, uint32_t *mapping, uint32_t mapping_count);
+sulfur_status sulfur_animation_bind_with_diagnostic(const sulfur_scene_asset *source, const sulfur_animation_clip *clip,
+    const sulfur_scene_asset *target, const uint32_t *explicit_map, uint32_t *mapping, uint32_t mapping_count,
+    sulfur_animation_binding_diagnostic *diagnostic);
 sulfur_status sulfur_animation_apply(sulfur_scene_instance *instance, const sulfur_animation_sample *first,
     const sulfur_animation_sample *second, float blend);
 sulfur_status sulfur_scene_instance_set_morph(sulfur_scene_instance *instance, uint32_t node, uint32_t channel, float weight);
 sulfur_status sulfur_scene_instance_get_morph(const sulfur_scene_instance *instance, uint32_t node, uint32_t channel,
     float *weight);
+sulfur_status sulfur_morph_sample(const sulfur_scene_morph *morph, float weight, uint32_t indices[2], float factors[2]);
 sulfur_status sulfur_scene_skin_palette(const sulfur_scene_instance *instance, uint32_t node,
     sulfur_mat4f *positions, sulfur_mat3f *normals, uint32_t capacity);
 sulfur_status sulfur_scene_deform_cpu(const sulfur_scene_instance *instance, uint32_t node,

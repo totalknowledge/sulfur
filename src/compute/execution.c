@@ -162,6 +162,7 @@ sulfur_status sulfur_compute_submit_batch(const sulfur_compute_batch *batch,
     const double descriptor_started = sulfur_compute_now();
     uint32_t write_count = 0U;
     uint32_t buf_cursor = 0U;
+    bool writes_vertices = false;
     for (uint32_t s = 0U; s < batch->stage_count; ++s) {
         const sulfur_compute_stage *stage = &batch->stages[s];
         sulfur_compute_pipeline *pipe = stage->pipeline;
@@ -200,6 +201,8 @@ sulfur_status sulfur_compute_submit_batch(const sulfur_compute_batch *batch,
                 }
             }
             sulfur_buffer *buffer = actual->buffer;
+            writes_vertices |= (expected->access & SULFUR_COMPUTE_WRITE) != 0U &&
+                (buffer->usage & SULFUR_BUFFER_VERTEX) != 0U;
             created->buffers[buf_cursor++] = buffer;
             created->buffer_count = buf_cursor;
             ++buffer->compute_references;
@@ -383,16 +386,23 @@ sulfur_status sulfur_compute_submit_batch(const sulfur_compute_batch *batch,
                             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                             device->compute_query_pool, 1U);
     }
+    bool vertex_input = false;
+    if (writes_vertices) {
+        for (uint32_t i = 0U; i < device->info->queue_family_count; ++i) {
+            const sulfur_queue_family family = device->info->queue_families[i];
+            vertex_input |= family.index == device->queue_family && family.graphics;
+        }
+    }
     const VkMemoryBarrier after = {
         .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
         .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT,
         .dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT |
                          VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT |
-                         VK_ACCESS_HOST_READ_BIT,
+                         VK_ACCESS_HOST_READ_BIT | (vertex_input ? VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT : 0U),
     };
     vkCmdPipelineBarrier(device->compute_command_buffer, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                          VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT |
-                         VK_PIPELINE_STAGE_HOST_BIT, 0U, 1U, &after,
+                         VK_PIPELINE_STAGE_HOST_BIT | (vertex_input ? VK_PIPELINE_STAGE_VERTEX_INPUT_BIT : 0U), 0U, 1U, &after,
                          0U, NULL, 0U, NULL);
     result = vkEndCommandBuffer(device->compute_command_buffer);
     if (result != VK_SUCCESS) {

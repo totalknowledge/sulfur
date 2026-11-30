@@ -318,11 +318,47 @@ static void test_file_and_uri(void **state)
     sulfur_image_destroy(from_file);
 }
 
+static void test_hdr_rgbe(void **state)
+{
+    (void)state;
+    const char header[] = "#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n+Y 2 -X 8\n";
+    uint8_t encoded[sizeof(header) - 1U + 24U];
+    memcpy(encoded, header, sizeof(header) - 1U);
+    const uint8_t rows[] = {2,2,0,8, 136,128, 136,64, 136,32, 136,132,
+        2,2,0,8, 136,64, 136,32, 136,16, 136,130};
+    memcpy(encoded + sizeof(header) - 1U, rows, sizeof(rows));
+    sulfur_image *image = NULL;
+    assert_int_equal(sulfur_image_decode_memory(encoded, sizeof(encoded), 0, 0, &image), SULFUR_STATUS_SUCCESS);
+    sulfur_image_info info;
+    assert_int_equal(sulfur_image_get_info(image, &info), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(info.pixel_format, SULFUR_IMAGE_RGBA32F);
+    assert_int_equal(info.color_encoding, SULFUR_IMAGE_COLOR_LINEAR);
+    assert_int_equal(info.stride, 128U);
+    const float *pixels;
+    assert_int_equal(sulfur_image_get_pixels_rgba32f(image, &pixels), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(pixels[0], 64.5f / 64.f, .00001f);
+    assert_float_equal(pixels[32], 128.5f / 16.f, .00001f);
+    assert_float_equal(pixels[63], 1.f, .00001f);
+    const uint8_t *ldr;
+    assert_int_equal(sulfur_image_get_pixels(image, &ldr), SULFUR_STATUS_UNSUPPORTED);
+    assert_null(ldr);
+    bool inside = false;
+    assert_int_equal(sulfur_image_alpha_hit_test(image, 3U, 1U, 254U, &inside), SULFUR_STATUS_SUCCESS);
+    assert_true(inside);
+    sulfur_image_destroy(image);
+    assert_int_equal(sulfur_image_decode_memory(encoded, sizeof(encoded) - 1U, 0, 0, &image), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_null(image);
+    const sulfur_image_limits limits = {.max_decoded_bytes = 128U};
+    assert_int_equal(sulfur_image_decode_memory_with_limits(encoded, sizeof(encoded), &limits, &image),
+        SULFUR_STATUS_INVALID_RANGE);
+    assert_null(image);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {cmocka_unit_test(test_sample_formats),
         cmocka_unit_test(test_interlace_and_filters), cmocka_unit_test(test_huffman_blocks),
         cmocka_unit_test(test_color_metadata), cmocka_unit_test(test_malformed_and_limits),
-        cmocka_unit_test(test_file_and_uri)};
+        cmocka_unit_test(test_file_and_uri), cmocka_unit_test(test_hdr_rgbe)};
     return cmocka_run_group_tests(tests, NULL, NULL);
 }

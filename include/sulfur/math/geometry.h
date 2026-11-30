@@ -36,6 +36,8 @@ typedef struct sulfur_surface_normal_desc {
     const uint32_t *face_ids;
     bool smooth;
     double crease_radians;
+    const bool *smooth_faces;
+    const uint32_t *smoothing_groups;
 } sulfur_surface_normal_desc;
 
 typedef struct sulfur_surface_normals {

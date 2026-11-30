@@ -1,0 +1,174 @@
+#include <sulfur/format/fbx.h>
+#include <sulfur/graphics_mesh.h>
+
+#include <setjmp.h>
+#include <stdarg.h>
+#include <cmocka.h>
+
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+
+enum { WIDTH = 112, HEIGHT = 112, COUNT = 8 };
+
+typedef struct fixture {
+    sulfur_fbx *fbx;
+    const sulfur_scene_asset *scene;
+    sulfur_scene_asset test_scene;
+    sulfur_scene_mesh *test_meshes;
+    sulfur_scene_morph morph;
+    sulfur_morph_shape shapes[2];
+    sulfur_scene_skin skin;
+    uint32_t offsets[COUNT + 1U];
+    sulfur_vec3f base_tangents[COUNT];
+    sulfur_vec3f target_tangents[COUNT];
+    const sulfur_scene_mesh *panel;
+    sulfur_scene_instance *pose;
+    sulfur_graphics_context *graphics;
+    sulfur_graphics_target *target;
+    sulfur_graphics_mesh *mesh;
+    sulfur_graphics_mesh_deformer *deformer;
+    uint32_t node;
+} fixture;
+
+static int setup(void **state)
+{
+    static fixture f;
+    f = (fixture){0};
+    *state = &f;
+    assert_int_equal(sulfur_fbx_load_file("examples/graphics/fbx_gallery.fbx", NULL, NULL, &f.fbx), SULFUR_STATUS_SUCCESS);
+    f.scene = sulfur_fbx_get_scene(f.fbx);
+    for (uint32_t i = 0U; i < f.scene->node_count; ++i) {
+        if (strcmp(f.scene->nodes[i].name, "Panel") == 0) {
+            f.node = i;
+            f.panel = &f.scene->meshes[f.scene->nodes[i].mesh];
+            break;
+        }
+    }
+    assert_non_null(f.panel);
+    assert_int_equal(f.panel->geometry.vertex_count, COUNT);
+    assert_true(f.panel->geometry.image_count >= 1U);
+    const uint32_t panel_index = f.scene->nodes[f.node].mesh;
+    f.test_scene = *f.scene;
+    f.test_meshes = malloc((size_t)f.scene->mesh_count * sizeof(*f.test_meshes));
+    assert_non_null(f.test_meshes);
+    memcpy(f.test_meshes,f.scene->meshes,(size_t)f.scene->mesh_count * sizeof(*f.test_meshes));
+    f.test_scene.meshes = f.test_meshes;
+    f.scene = &f.test_scene;
+    sulfur_scene_mesh *panel = &f.test_meshes[panel_index];
+    f.panel = panel;
+    f.morph = panel->morphs[0];
+    assert_int_equal(f.morph.shape_count,2U);
+    memcpy(f.shapes,f.morph.shapes,sizeof(f.shapes));
+    f.morph.shapes = f.shapes;
+    for (unsigned i=0U;i<COUNT;++i) {
+        f.base_tangents[i] = (sulfur_vec3f){1,0,0};
+        f.target_tangents[i] = (sulfur_vec3f){0,.25f,0};
+    }
+    f.shapes[1].tangents = f.target_tangents;
+    panel->tangents = f.base_tangents;
+    panel->morphs = &f.morph;
+    f.skin = *panel->skin;
+    memcpy(f.offsets,f.skin.first_influence,sizeof(f.offsets));
+    f.offsets[0] = f.offsets[1];
+    f.skin.first_influence = f.offsets;
+    panel->skin = &f.skin;
+    assert_int_equal(sulfur_scene_instance_create(f.scene, &f.pose), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_context_create(&f.graphics), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_offscreen_target_create(f.graphics, WIDTH, HEIGHT, &f.target), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_mesh_create(f.graphics, &f.panel->geometry, &f.mesh), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_mesh_deformer_create(f.mesh, f.panel, 1U, &f.deformer), SULFUR_STATUS_SUCCESS);
+    return 0;
+}
+
+static int teardown(void **state)
+{
+    fixture *f = *state;
+    sulfur_graphics_target_destroy(f->target);
+    if (f->deformer != NULL) assert_int_equal(sulfur_graphics_mesh_deformer_destroy(f->deformer), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_mesh_destroy(f->mesh), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_context_destroy(f->graphics), SULFUR_STATUS_SUCCESS);
+    sulfur_scene_instance_destroy(f->pose);
+    free(f->test_meshes);
+    sulfur_fbx_destroy(f->fbx);
+    return 0;
+}
+
+static void capture(fixture *f, const sulfur_graphics_mesh_deformer *deformer, bool lit, uint8_t *pixels)
+{
+    const sulfur_graphics_light light = {.type = SULFUR_GRAPHICS_LIGHT_DIRECTIONAL,.enabled = true,
+        .color = {.3f,.6f,.8f},.direction = {0,0,-1},.intensity = .45f};
+    sulfur_graphics_mesh_draw draw = {.model = sulfur_transform_translation_f32((sulfur_vec3f){0,0,-3.f}),
+        .view = sulfur_mat4f_identity(), .depth = {.test = true, .write = true}, .unlit = !lit, .deformer = deformer,
+        .lights = lit ? &light : NULL, .light_count = lit ? 1U : 0U};
+    assert_int_equal(sulfur_transform_orthographic_f32(-2.f,2.f,-2.f,2.f,.1f,10.f,&draw.projection), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_begin(f->target,WIDTH,HEIGHT,1U), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_clear(f->target,(sulfur_graphics_color){0,0,0,1}), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_draw_mesh(f->target,f->mesh,&draw), SULFUR_STATUS_SUCCESS);
+    if (deformer != NULL) {
+        assert_int_equal(sulfur_graphics_mesh_deformer_update(f->deformer,f->pose,f->node,SULFUR_DEFORMATION_VULKAN,NULL),
+            SULFUR_STATUS_RESOURCE_BUSY);
+    }
+    assert_int_equal(sulfur_graphics_end(f->target), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_target_read_rgba8(f->target,pixels,WIDTH*HEIGHT*4U), SULFUR_STATUS_SUCCESS);
+}
+
+static void test_deformation_render(void **state)
+{
+    fixture *f = *state;
+    uint8_t rest[WIDTH * HEIGHT * 4U], cpu[sizeof(rest)], gpu[sizeof(rest)];
+    capture(f,NULL,false,rest);
+    const sulfur_animation_clip *clip = NULL;
+    for (uint32_t i = 0U; i < f->scene->clip_count; ++i) {
+        if (strcmp(f->scene->clips[i].name, "Lift") == 0) clip = &f->scene->clips[i];
+    }
+    assert_non_null(clip);
+    const sulfur_animation_sample sample = {clip,.5,NULL,0U};
+    assert_int_equal(sulfur_animation_apply(f->pose,&sample,NULL,0.f), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_mesh_deformer_update(f->deformer,f->pose,f->node,SULFUR_DEFORMATION_CPU,NULL), SULFUR_STATUS_SUCCESS);
+    capture(f,f->deformer,false,cpu);
+    sulfur_compute_timing timing;
+    assert_int_equal(sulfur_graphics_mesh_deformer_update(f->deformer,f->pose,f->node,SULFUR_DEFORMATION_VULKAN,&timing), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(timing.stage_count, 1);
+    capture(f,f->deformer,false,gpu);
+    sulfur_vec3f positions[COUNT], normals[COUNT], tangents[COUNT];
+    assert_int_equal(sulfur_scene_deform_cpu(f->pose,f->node,positions,normals,tangents,COUNT), SULFUR_STATUS_SUCCESS);
+    sulfur_buffer *vertices;
+    uint32_t stride;
+    assert_int_equal(sulfur_graphics_mesh_deformer_get_vertices(f->deformer,&vertices,&stride), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(stride, 12U*sizeof(float));
+    float computed[COUNT][12];
+    assert_int_equal(sulfur_buffer_read(vertices,0U,computed,sizeof(computed)), SULFUR_STATUS_SUCCESS);
+    sulfur_buffer *tangent_buffer = NULL;
+    assert_int_equal(sulfur_graphics_mesh_deformer_get_tangents(f->deformer,&tangent_buffer),SULFUR_STATUS_SUCCESS);
+    sulfur_vec3f computed_tangents[COUNT];
+    assert_int_equal(sulfur_buffer_read(tangent_buffer,0U,computed_tangents,sizeof(computed_tangents)),SULFUR_STATUS_SUCCESS);
+    for (unsigned i=0U;i<COUNT;++i) {
+        assert_true(sulfur_vec3f_approx_equal(computed_tangents[i],tangents[i],2e-5f,2e-5f));
+        assert_float_equal(computed[i][0],positions[i].x,2e-5f);
+        assert_float_equal(computed[i][1],positions[i].y,2e-5f);
+        assert_float_equal(computed[i][2],positions[i].z,2e-5f);
+        assert_float_equal(computed[i][9],normals[i].x,2e-5f);
+        assert_float_equal(computed[i][10],normals[i].y,2e-5f);
+        assert_float_equal(computed[i][11],normals[i].z,2e-5f);
+    }
+    size_t colored = 0U, changed = 0U;
+    for (size_t i=0U;i<sizeof(rest);i+=4U) {
+        colored += rest[i]!=0U || rest[i+1U]!=0U || rest[i+2U]!=0U;
+        changed += memcmp(&rest[i],&gpu[i],3U)!=0;
+        for (size_t c=0U;c<3U;++c) assert_true(abs((int)gpu[i+c] - cpu[i+c]) <= 2);
+    }
+    assert_true(colored > 500U);
+    assert_true(changed > 200U);
+    capture(f,f->deformer,true,cpu);
+    const size_t panel_pixel = 4U * (HEIGHT / 2U * WIDTH + WIDTH / 2U);
+    assert_true(cpu[panel_pixel] < gpu[panel_pixel] || cpu[panel_pixel + 1U] < gpu[panel_pixel + 1U] ||
+        cpu[panel_pixel + 2U] < gpu[panel_pixel + 2U]);
+    assert_int_equal(sulfur_graphics_mesh_destroy(f->mesh), SULFUR_STATUS_RESOURCE_BUSY);
+}
+
+int main(void)
+{
+    const struct CMUnitTest tests[] = {cmocka_unit_test_setup_teardown(test_deformation_render,setup,teardown)};
+    return cmocka_run_group_tests(tests,NULL,NULL);
+}

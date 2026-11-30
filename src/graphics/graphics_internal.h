@@ -57,6 +57,7 @@ struct sulfur_graphics_context {
     uint64_t resource_revision;
     VkDescriptorSetLayout texture_descriptor_layout;
     VkDescriptorSetLayout material_descriptor_layout;
+    struct sulfur_graphics_environment_backend *environment_backend;
     VkSampler material_repeat_samplers[2];
     sulfur_graphics_texture *material_neutral;
     float retention_preference;
@@ -135,6 +136,23 @@ struct sulfur_graphics_texture_watcher {
     struct sulfur_graphics_texture_watcher *owner_next;
 };
 
+struct sulfur_graphics_environment_image {
+    VkImage image;
+    VkDeviceMemory memory;
+    VkImageView view;
+    uint32_t layers;
+    uint32_t levels;
+    VkDeviceSize size;
+};
+
+struct sulfur_graphics_environment {
+    sulfur_graphics_texture lifetime;
+    struct sulfur_graphics_environment_image images[3];
+    VkDescriptorPool pool;
+    VkDescriptorSet set;
+    sulfur_graphics_environment_stats stats;
+};
+
 struct sulfur_graphics_pane_cache {
     struct sulfur_graphics_primitive *primitives;
     struct sulfur_graphics_edge *edges;
@@ -161,6 +179,8 @@ enum sulfur_graphics_geometry_pipeline {
     SULFUR_GRAPHICS_PIPELINE_MATERIAL_UNLIT,
     SULFUR_GRAPHICS_PIPELINE_MATERIAL_TRADITIONAL,
     SULFUR_GRAPHICS_PIPELINE_SPATIAL_LIGHTING,
+    SULFUR_GRAPHICS_PIPELINE_ENVIRONMENT_TRADITIONAL,
+    SULFUR_GRAPHICS_PIPELINE_ENVIRONMENT_PBR,
     SULFUR_GRAPHICS_PIPELINE_SHADOW,
     SULFUR_GRAPHICS_PIPELINE_SHADOW_OPAQUE,
     SULFUR_GRAPHICS_GEOMETRY_PIPELINE_COUNT,
@@ -201,7 +221,15 @@ struct sulfur_graphics_draw {
     sulfur_graphics_shading_model material_shading;
     sulfur_graphics_material_map material_maps[SULFUR_GRAPHICS_MATERIAL_MAP_COUNT];
     VkDescriptorSet material_set;
+    sulfur_graphics_environment *environment;
 };
+
+sulfur_status graphics_select_device(sulfur_graphics_context *context, VkSurfaceKHR surface);
+void graphics_texture_invalidate(sulfur_graphics_texture *texture);
+void sulfur_graphics_environment_backend_destroy(sulfur_graphics_context *context);
+VkDescriptorSetLayout sulfur_graphics_environment_layout(const sulfur_graphics_context *context);
+sulfur_graphics_geometry *sulfur_graphics_environment_quad(sulfur_graphics_context *context);
+bool sulfur_graphics_environment_settings_valid(const sulfur_graphics_environment_settings *settings);
 
 struct sulfur_graphics_pane_segment {
     int32_t x;

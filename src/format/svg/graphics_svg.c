@@ -2409,8 +2409,8 @@ static sulfur_status svg_draw_node_inner(
         sulfur_image_info im_info = {0};
         const uint8_t *im_px = NULL;
         (void)sulfur_image_get_info(decoded, &im_info);
-        (void)sulfur_image_get_pixels(decoded, &im_px);
-        st = sulfur_svg_validate_output(ctx->svg, im_info.width, im_info.height);
+        st = sulfur_image_get_pixels(decoded, &im_px);
+        if (st == SULFUR_STATUS_SUCCESS) st = sulfur_svg_validate_output(ctx->svg, im_info.width, im_info.height);
         sulfur_graphics_texture *im_tex = NULL;
         if (st == SULFUR_STATUS_SUCCESS) {
             st = sulfur_graphics_texture_create_budgeted(

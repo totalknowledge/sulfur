@@ -23,6 +23,7 @@ typedef struct fbx_import {
     sulfur_fbx_diagnostic *diagnostic;
     const ufbx_scene *source;
     const char *name;
+    char *resource_prefix;
     int root;
     sulfur_status status;
     size_t vertices, indices, external, embedded, decoded, references;

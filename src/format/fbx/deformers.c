@@ -140,12 +140,12 @@ static sulfur_status fbx_morphs(fbx_import *import, const ufbx_mesh *mesh, sulfu
             out->name = fbx_string(import, channel->name);
             out->shapes = shapes;
             out->shape_count = (uint32_t)keys;
-            float previous = 0.f;
+            float previous = -INFINITY;
             for (size_t k = 0U; k < keys && import->status == SULFUR_STATUS_SUCCESS; ++k) {
                 const float weight = (float)channel->keyframes.data[k].target_weight;
-                if (!isfinite(weight) || weight <= previous) {
+                if (!isfinite(weight) || weight == 0.f || weight <= previous) {
                     return fbx_fail(import, SULFUR_STATUS_UNSUPPORTED, SULFUR_FBX_DIAGNOSTIC_UNSUPPORTED,
-                        "morph target weights must be positive and strictly increasing");
+                        "morph target weights must be nonzero and strictly increasing");
                 }
                 fbx_morph_shape(import, &channel->keyframes.data[k], result, &shapes[k]);
                 previous = weight;
@@ -154,8 +154,9 @@ static sulfur_status fbx_morphs(fbx_import *import, const ufbx_mesh *mesh, sulfu
             if (!isfinite(initial)) {
                 return fbx_fail(import, SULFUR_STATUS_INVALID_ARGUMENT, SULFUR_FBX_DIAGNOSTIC_ANIMATION, "nonfinite blend channel weight");
             }
-            out->max_weight = previous;
-            out->default_weight = fminf(previous, fmaxf(0.f, initial));
+            out->min_weight = keys != 0U ? fminf(0.f, shapes[0].weight) : 0.f;
+            out->max_weight = fmaxf(0.f, previous);
+            out->default_weight = initial;
         }
     }
     result->morphs = morphs;

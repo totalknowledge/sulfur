@@ -1423,6 +1423,96 @@ static sulfur_status test_headless_materials(void)
     return status;
 }
 
+static sulfur_status test_retained_lighting(sulfur_window *window,
+    sulfur_graphics_context *graphics, bool buffered)
+{
+    const sulfur_pane_config config = {
+        .bounds = {32,32,81U,61U}, .stacking_order = 5, .visible = true, .buffered = buffered,
+    };
+    sulfur_pane *pane = NULL;
+    sulfur_graphics_geometry *quad = NULL;
+    sulfur_graphics_environment *environment = NULL;
+    sulfur_status status = sulfur_pane_create(window, &config, &pane);
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_pane_set_retention_override(pane, 0.f);
+    const float positions[] = {-1,-1,1,-1,1,1,-1,1};
+    const float normals[] = {0,0,1,0,0,1,0,0,1,0,0,1};
+    const uint32_t indices[] = {0,1,2,0,2,3};
+    const sulfur_graphics_geometry_desc desc = {.positions = positions, .position_components = 2U,
+        .vertex_count = 4U, .indices = indices, .index_count = 6U, .normals = normals};
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_graphics_geometry_create(graphics, &desc, &quad);
+    sulfur_graphics_environment_source source = {.color = {.3f,0,0}};
+    const sulfur_graphics_environment_quality quality = {.face_size = 8U, .diffuse_size = 4U,
+        .diffuse_samples = 16U, .specular_samples = 16U};
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_graphics_environment_create(graphics,&source,&quality,&environment);
+    sulfur_graphics_light area = {.type = SULFUR_GRAPHICS_LIGHT_AREA, .enabled = true, .color = {0,1,0},
+        .intensity = .4f, .position = {0,0,1.5f}, .direction = {0,0,-1}, .up = {0,1,0}, .width = 1.f, .height = 1.f};
+    const sulfur_graphics_lighting lighting = {.lights = &area, .light_count = 1U, .environment_map = environment};
+    const sulfur_mat4f identity = sulfur_mat4f_identity();
+    sulfur_graphics_lit_material material;
+    (void)sulfur_graphics_lit_material_init(&material, SULFUR_GRAPHICS_SHADING_LAMBERT);
+    material.surface.diffuse = (sulfur_vec3f){1,1,1};
+    sulfur_graphics_target *buffer_target = NULL;
+    for (unsigned frame = 0U; frame < 5U && status == SULFUR_STATUS_SUCCESS; ++frame) {
+        if (frame == 1U) area.enabled = false;
+        if (frame == 2U) status = sulfur_pane_invalidate(pane);
+        if (frame == 3U) {
+            source.color = (sulfur_vec3f){0,0,.3f};
+            status = sulfur_graphics_environment_replace(environment,&source,&quality);
+        }
+        if (status != SULFUR_STATUS_SUCCESS) break;
+        sulfur_graphics_target *target = NULL;
+        status = sulfur_window_frame_begin(window,&target);
+        if (status != SULFUR_STATUS_SUCCESS) break;
+        status = sulfur_graphics_clear(target,(sulfur_graphics_color){0,0,0,1});
+        if (status == SULFUR_STATUS_SUCCESS) {
+            const bool expect_reuse = frame == 1U || frame == 4U;
+            const sulfur_status reuse = sulfur_pane_frame_reuse(pane);
+            if (reuse != (expect_reuse ? SULFUR_STATUS_SUCCESS : SULFUR_STATUS_RESOURCE_BUSY)) {
+                status = SULFUR_STATUS_INITIALIZATION_FAILED;
+            } else if (!expect_reuse) {
+                status = sulfur_pane_frame_begin(pane,&target);
+                if (status == SULFUR_STATUS_SUCCESS) {
+                    buffer_target = buffered ? target : NULL;
+                    status = sulfur_graphics_draw_spatial_lit(target,quad,&material,&lighting,identity,identity,identity,
+                        (sulfur_graphics_depth_state){0});
+                    const sulfur_status end = sulfur_pane_frame_end(pane);
+                    if (status == SULFUR_STATUS_SUCCESS) status = end;
+                }
+            }
+        }
+        const sulfur_status end = sulfur_window_frame_end(window);
+        if (status == SULFUR_STATUS_SUCCESS) status = end;
+        if (status == SULFUR_STATUS_SUCCESS && buffered) {
+            sulfur_window_info info = {0};
+            status = sulfur_window_get_info(window,&info);
+            const size_t w = config.bounds.width * (size_t)info.display_scale;
+            const size_t h = config.bounds.height * (size_t)info.display_scale;
+            uint8_t *pixels = status == SULFUR_STATUS_SUCCESS ? malloc(4U*w*h) : NULL;
+            if (status == SULFUR_STATUS_SUCCESS && pixels == NULL) status = SULFUR_STATUS_ALLOCATION_FAILED;
+            if (status == SULFUR_STATUS_SUCCESS) status = sulfur_graphics_target_read_rgba8(buffer_target,pixels,4U*w*h);
+            if (status == SULFUR_STATUS_SUCCESS) {
+                const uint8_t *p = pixels + 4U * ((h/2U)*w + w/2U);
+                if ((p[0] > 100U) != (frame < 3U) || (p[1] > 60U) != (frame < 2U) ||
+                    (p[2] > 100U) != (frame >= 3U) || p[3] != 255U) {
+                    fprintf(stderr,"Retained lighting frame %u yielded %u %u %u %u\n",frame,p[0],p[1],p[2],p[3]);
+                    status = SULFUR_STATUS_INITIALIZATION_FAILED;
+                }
+            }
+            free(pixels);
+        }
+    }
+    sulfur_pane_destroy(pane);
+    if (environment != NULL) {
+        const sulfur_status end = sulfur_graphics_environment_destroy(environment);
+        if (status == SULFUR_STATUS_SUCCESS) status = end;
+    }
+    if (quad != NULL) {
+        const sulfur_status end = sulfur_graphics_geometry_destroy(quad);
+        if (status == SULFUR_STATUS_SUCCESS) status = end;
+    }
+    return status;
+}
+
 static sulfur_status test_retained_material(sulfur_window *window,
     sulfur_graphics_context *graphics, bool buffered, sulfur_graphics_shading_model shading)
 {
@@ -2013,6 +2103,11 @@ int main(int argc, char **argv)
             fprintf(stderr, "%s %s pane test failed: %s\n", buffered ? "Buffered" : "Direct",
                 material_names[i / 2U], sulfur_status_string(status));
         }
+    }
+    for (unsigned buffered = 0U; buffered < 2U && status == SULFUR_STATUS_SUCCESS; ++buffered) {
+        status = test_retained_lighting(first, shared_graphics, buffered != 0U);
+        if (status != SULFUR_STATUS_SUCCESS) fprintf(stderr, "Retained lighting pane (%u): %s\n",
+            buffered, sulfur_status_string(status));
     }
     if (status == SULFUR_STATUS_SUCCESS) {
         status = test_hybrid_pane(first, shared_graphics, triangle);

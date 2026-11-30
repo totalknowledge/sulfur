@@ -21,3 +21,18 @@ cc_test(
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     deps = ["//:sulfur_graphics", "//:sulfur_window", "@cmocka//:cmocka"],
 )
+
+cc_test(
+    name = "fbx_graphics_test",
+    srcs = ["fbx_graphics_test.c"],
+    data = ["//examples/graphics:fbx_assets"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    deps = ["//:sulfur_format_fbx", "//:sulfur_graphics_mesh", "@cmocka//:cmocka"],
+)
+
+cc_test(
+    name = "lighting_test",
+    srcs = ["lighting_test.c"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    deps = ["//:sulfur_format_model", "//:sulfur_graphics", "//:sulfur_graphics_mesh", "@cmocka//:cmocka"],
+)

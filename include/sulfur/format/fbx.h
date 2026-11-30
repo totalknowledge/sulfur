@@ -54,8 +54,12 @@ typedef struct sulfur_fbx_diagnostic {
 } sulfur_fbx_diagnostic;
 
 typedef struct sulfur_fbx_profile {
+    double file_seconds;
     double parse_seconds;
     double convert_seconds;
+    double geometry_seconds;
+    double triangulate_seconds;
+    double deduplicate_seconds;
     double bake_seconds;
     double texture_seconds;
     size_t parser_bytes;

@@ -1,14 +1,22 @@
 #ifndef SULFUR_GRAPHICS_MESH_H
 #define SULFUR_GRAPHICS_MESH_H
 
-#include <sulfur/format/mesh.h>
+#include <sulfur/animation.h>
 #include <sulfur/graphics.h>
+#include <sulfur/compute.h>
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
 typedef struct sulfur_graphics_mesh sulfur_graphics_mesh;
+typedef struct sulfur_graphics_mesh_deformer sulfur_graphics_mesh_deformer;
+
+typedef enum sulfur_deformation_policy {
+    SULFUR_DEFORMATION_AUTO,
+    SULFUR_DEFORMATION_CPU,
+    SULFUR_DEFORMATION_VULKAN,
+} sulfur_deformation_policy;
 
 typedef struct sulfur_graphics_mesh_draw {
     sulfur_mat4f model;
@@ -22,14 +30,29 @@ typedef struct sulfur_graphics_mesh_draw {
     sulfur_graphics_tone_map tone_map;
     const sulfur_graphics_lighting *lighting;
     bool ignore_shadows;
+    const sulfur_graphics_mesh_deformer *deformer;
 } sulfur_graphics_mesh_draw;
 
 /* Uploads an indexed mesh and its images. The CPU asset may be destroyed after
  * this call returns. All sections share one vertex and one index buffer. */
 sulfur_status sulfur_graphics_mesh_create(sulfur_graphics_context *context,
     const sulfur_mesh_asset *asset, sulfur_graphics_mesh **mesh);
+sulfur_status sulfur_graphics_mesh_create_with_shared_images(sulfur_graphics_mesh *owner, const sulfur_mesh_asset *asset,
+    sulfur_graphics_mesh **mesh);
+sulfur_status sulfur_graphics_mesh_create_material_variant(sulfur_graphics_mesh *mesh, const sulfur_mesh_asset *asset,
+    const uint32_t *section_materials, uint32_t section_count, sulfur_graphics_mesh **variant);
 sulfur_status sulfur_graphics_draw_mesh(sulfur_graphics_target *target,
     const sulfur_graphics_mesh *mesh, const sulfur_graphics_mesh_draw *draw);
+sulfur_status sulfur_graphics_mesh_deformer_create(sulfur_graphics_mesh *mesh,
+    const sulfur_scene_mesh *source, uint32_t gpu_vertex_threshold, sulfur_graphics_mesh_deformer **deformer);
+sulfur_status sulfur_graphics_mesh_deformer_update(sulfur_graphics_mesh_deformer *deformer,
+    const sulfur_scene_instance *instance, uint32_t node, sulfur_deformation_policy policy,
+    sulfur_compute_timing *timing);
+sulfur_status sulfur_graphics_mesh_deformer_get_vertices(const sulfur_graphics_mesh_deformer *deformer,
+    sulfur_buffer **buffer, uint32_t *stride);
+sulfur_status sulfur_graphics_mesh_deformer_get_tangents(const sulfur_graphics_mesh_deformer *deformer,
+    sulfur_buffer **buffer);
+sulfur_status sulfur_graphics_mesh_deformer_destroy(sulfur_graphics_mesh_deformer *deformer);
 sulfur_status sulfur_graphics_mesh_shadow_casters(const sulfur_graphics_mesh *mesh,
     sulfur_mat4f model, sulfur_graphics_depth_state depth,
     sulfur_graphics_shadow_caster *casters, size_t capacity, size_t *count);

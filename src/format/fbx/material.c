@@ -43,7 +43,8 @@ static uint32_t fbx_texture_image(fbx_import *import, uint32_t file_id)
 {
     const ufbx_texture_file *file = &import->source->texture_files.data[file_id];
     sulfur_asset_resource resource = {0};
-    char *path = fbx_string(import, file->relative_filename.length != 0U ? file->relative_filename : file->filename);
+    const ufbx_string source = file->relative_filename.length != 0U ? file->relative_filename : file->filename;
+    char *path = fbx_string(import, source);
     if (path == NULL) {
         return UINT32_MAX;
     }
@@ -64,6 +65,25 @@ static uint32_t fbx_texture_image(fbx_import *import, uint32_t file_id)
         if (import->references >= import->config.max_external_resources || import->external >= import->config.max_external_bytes) {
             fbx_fail(import, SULFUR_STATUS_INVALID_RANGE, SULFUR_FBX_DIAGNOSTIC_LIMIT, "external resource limit exceeded");
             return UINT32_MAX;
+        }
+        const char *prefix = import->resource_prefix;
+        if (prefix != NULL && *prefix != '\0') {
+            const size_t length = strlen(prefix);
+            const size_t suffix = strlen(path);
+            if (length > SIZE_MAX - suffix - 2U) {
+                fbx_fail(import, SULFUR_STATUS_INVALID_RANGE, SULFUR_FBX_DIAGNOSTIC_LIMIT, "resource path exceeds limits");
+                return UINT32_MAX;
+            }
+            char *combined = fbx_alloc(import, length + suffix + 2U, 1U);
+            if (combined == NULL) return UINT32_MAX;
+            memcpy(combined, prefix, length);
+            combined[length] = '/';
+            memcpy(combined + length + 1U, path, suffix + 1U);
+            if (!fbx_relative_path(combined)) {
+                fbx_warn(import, SULFUR_FBX_DIAGNOSTIC_RESOURCE, "resource path escapes the source directory");
+                return UINT32_MAX;
+            }
+            path = combined;
         }
         ++import->references;
         const size_t limit = import->config.max_external_bytes - import->external;
@@ -114,7 +134,11 @@ static uint32_t fbx_texture_image(fbx_import *import, uint32_t file_id)
     sulfur_image_info info;
     const uint8_t *pixels;
     sulfur_image_get_info(image, &info);
-    sulfur_image_get_pixels(image, &pixels);
+    if (sulfur_image_get_pixels(image, &pixels) != SULFUR_STATUS_SUCCESS) {
+        sulfur_image_destroy(image);
+        fbx_warn(import, SULFUR_FBX_DIAGNOSTIC_RESOURCE, "material texture must use RGBA8");
+        return UINT32_MAX;
+    }
     bool transparent = false;
     for (size_t i = 3U; i < info.byte_count; i += 4U) {
         if (pixels[i] != 255U) {

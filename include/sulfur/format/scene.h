@@ -78,6 +78,22 @@ typedef struct sulfur_scene_light {
     bool enabled;
 } sulfur_scene_light;
 
+typedef enum sulfur_scene_axis {
+    SULFUR_SCENE_AXIS_UNKNOWN,
+    SULFUR_SCENE_AXIS_POSITIVE_X,
+    SULFUR_SCENE_AXIS_NEGATIVE_X,
+    SULFUR_SCENE_AXIS_POSITIVE_Y,
+    SULFUR_SCENE_AXIS_NEGATIVE_Y,
+    SULFUR_SCENE_AXIS_POSITIVE_Z,
+    SULFUR_SCENE_AXIS_NEGATIVE_Z,
+} sulfur_scene_axis;
+
+typedef struct sulfur_scene_axes {
+    sulfur_scene_axis right;
+    sulfur_scene_axis up;
+    sulfur_scene_axis front;
+} sulfur_scene_axes;
+
 typedef struct sulfur_scene_asset {
     const sulfur_scene_node *nodes;
     uint32_t node_count;
@@ -90,6 +106,7 @@ typedef struct sulfur_scene_asset {
     const sulfur_animation_clip *clips;
     uint32_t clip_count;
     double unit_meters;
+    sulfur_scene_axes axes;
 } sulfur_scene_asset;
 
 sulfur_status sulfur_scene_instance_create(const sulfur_scene_asset *asset, sulfur_scene_instance **instance);
@@ -100,6 +117,10 @@ sulfur_status sulfur_scene_instance_set_local(sulfur_scene_instance *instance, u
 sulfur_status sulfur_scene_instance_update(sulfur_scene_instance *instance);
 sulfur_status sulfur_scene_instance_get_node(const sulfur_scene_instance *instance, uint32_t node,
     sulfur_mat4f *local, sulfur_mat4f *world, sulfur_mat4f *geometry_world);
+sulfur_status sulfur_scene_instance_set_material(sulfur_scene_instance *instance, uint32_t node,
+    uint32_t section, uint32_t material);
+sulfur_status sulfur_scene_instance_get_material(const sulfur_scene_instance *instance, uint32_t node,
+    uint32_t section, uint32_t *material);
 const sulfur_scene_asset *sulfur_scene_instance_get_asset(const sulfur_scene_instance *instance);
 
 #ifdef __cplusplus

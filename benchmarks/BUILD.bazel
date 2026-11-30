@@ -343,3 +343,18 @@ cc_binary(
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     deps = ["//:sulfur_graphics_obj"],
 )
+
+cc_binary(
+    name = "fbx_benchmark",
+    srcs = ["fbx_bench.c"],
+    data = ["//examples/graphics:fbx_assets"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    deps = ["//:sulfur_format_fbx", "//:sulfur_graphics_mesh"],
+)
+
+cc_binary(
+    name = "lighting_bench",
+    srcs = ["lighting_bench.c"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    deps = ["//:sulfur_graphics"],
+)

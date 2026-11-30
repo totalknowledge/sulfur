@@ -15,7 +15,7 @@ cc_binary(
     srcs = ["materials.c"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     linkopts = ["-lm"],
-    deps = ["//:sulfur_event", "//:sulfur_graphics", "//:sulfur_input", "//:sulfur_window"],
+    deps = ["//:sulfur_event", "//:sulfur_format_model", "//:sulfur_graphics", "//:sulfur_input", "//:sulfur_window"],
     visibility = ["//examples:__pkg__"],
 )
 
@@ -88,4 +88,19 @@ filegroup(
     name = "obj_assets",
     srcs = ["sample.obj", "sample.mtl", "sample.png"],
     visibility = ["//benchmarks:__pkg__"],
+)
+
+filegroup(
+    name = "fbx_assets",
+    srcs = ["fbx_gallery.fbx", "fbx_motion.fbx", "png_sample.png"],
+    visibility = ["//tests/unit/format:__pkg__", "//tests/integration/format:__pkg__", "//benchmarks:__pkg__"],
+)
+
+cc_binary(
+    name = "fbx",
+    srcs = ["fbx.c"],
+    data = [":fbx_assets"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    deps = ["//:sulfur_event", "//:sulfur_format_fbx", "//:sulfur_graphics_mesh", "//:sulfur_input", "//:sulfur_window"],
+    visibility = ["//examples:__pkg__"],
 )

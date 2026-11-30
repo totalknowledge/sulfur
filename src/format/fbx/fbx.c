@@ -1,4 +1,4 @@
-#define _POSIX_C_SOURCE 200809L
+#define _XOPEN_SOURCE 700
 #include "fbx_internal.h"
 
 #include <errno.h>
@@ -187,6 +187,10 @@ static void fbx_cameras_lights(fbx_import *import, sulfur_scene_asset *scene)
     }
     for (size_t i = 0U; i < lights && import->status == SULFUR_STATUS_SUCCESS; ++i) {
         const ufbx_light *source = import->source->lights.data[i];
+        const double range = ufbx_find_real(&source->props,"EnableFarAttenuation",0.) != 0. ?
+            ufbx_find_real(&source->props,"FarAttenuationEnd",0.) : 0.;
+        const double source_units = import->source->settings.original_unit_meters;
+        const double unit_scale = scene->unit_meters > 0. && source_units > 0. ? source_units / scene->unit_meters : 1.;
         sulfur_scene_light value = {.name = fbx_string(import, source->name),
             .type = source->type == UFBX_LIGHT_POINT ? SULFUR_SCENE_LIGHT_POINT :
                 source->type == UFBX_LIGHT_DIRECTIONAL ? SULFUR_SCENE_LIGHT_DIRECTIONAL :
@@ -194,9 +198,9 @@ static void fbx_cameras_lights(fbx_import *import, sulfur_scene_asset *scene)
             .color = fbx_vec3(source->color), .direction = fbx_vec3(source->local_direction),
             .intensity = (float)source->intensity, .inner_cone = radians * .5f * (float)source->inner_angle,
             .outer_cone = radians * .5f * (float)source->outer_angle, .decay = (unsigned)source->decay,
-            .enabled = source->cast_light};
+            .range = (float)(unit_scale * range), .enabled = source->cast_light};
         if (!fbx_finite3(value.color) || !fbx_finite3(value.direction) || !isfinite(value.intensity) ||
-            !isfinite(value.inner_cone) || !isfinite(value.outer_cone)) {
+            !isfinite(value.inner_cone) || !isfinite(value.outer_cone) || !isfinite(value.range) || value.range < 0.f) {
             fbx_fail(import, SULFUR_STATUS_INVALID_ARGUMENT, SULFUR_FBX_DIAGNOSTIC_GEOMETRY, "nonfinite light properties");
             return;
         }
@@ -207,14 +211,29 @@ static void fbx_cameras_lights(fbx_import *import, sulfur_scene_asset *scene)
     }
 }
 
+static sulfur_scene_axis fbx_scene_axis(ufbx_coordinate_axis axis)
+{
+    switch (axis) {
+    case UFBX_COORDINATE_AXIS_POSITIVE_X: return SULFUR_SCENE_AXIS_POSITIVE_X;
+    case UFBX_COORDINATE_AXIS_NEGATIVE_X: return SULFUR_SCENE_AXIS_NEGATIVE_X;
+    case UFBX_COORDINATE_AXIS_POSITIVE_Y: return SULFUR_SCENE_AXIS_POSITIVE_Y;
+    case UFBX_COORDINATE_AXIS_NEGATIVE_Y: return SULFUR_SCENE_AXIS_NEGATIVE_Y;
+    case UFBX_COORDINATE_AXIS_POSITIVE_Z: return SULFUR_SCENE_AXIS_POSITIVE_Z;
+    case UFBX_COORDINATE_AXIS_NEGATIVE_Z: return SULFUR_SCENE_AXIS_NEGATIVE_Z;
+    default: return SULFUR_SCENE_AXIS_UNKNOWN;
+    }
+}
+
 static sulfur_status fbx_convert(fbx_import *import)
 {
     const ufbx_scene *source = import->source;
     sulfur_scene_asset *scene = &import->asset->scene;
     const sulfur_fbx_config *config = &import->config;
     if (source->nodes.count > config->max_nodes || source->meshes.count > config->max_meshes ||
-        source->materials.count > config->max_materials || source->textures.count > config->max_textures ||
-        source->anim_stacks.count > config->max_clips || source->bones.count > config->max_joints) {
+        (config->load_materials && source->materials.count > config->max_materials) ||
+        (config->load_textures && source->textures.count > config->max_textures) ||
+        (config->load_animation && source->anim_stacks.count > config->max_clips) ||
+        (config->load_skeletons && source->bones.count > config->max_joints)) {
         return fbx_fail(import, SULFUR_STATUS_INVALID_RANGE, SULFUR_FBX_DIAGNOSTIC_LIMIT, "scene element count limit exceeded");
     }
     const size_t mesh_count = config->load_geometry ? source->meshes.count : 0U;
@@ -228,6 +247,12 @@ static sulfur_status fbx_convert(fbx_import *import)
     scene->meshes = meshes;
     scene->mesh_count = (uint32_t)mesh_count;
     scene->unit_meters = config->target_unit_meters > 0.0 ? config->target_unit_meters : source->settings.unit_meters;
+    const ufbx_coordinate_axes axes = source->settings.axes;
+    scene->axes = (sulfur_scene_axes){fbx_scene_axis(axes.right),fbx_scene_axis(axes.up),fbx_scene_axis(axes.front)};
+    if (config->target_axes.right != SULFUR_FBX_AXIS_SOURCE) {
+        scene->axes = (sulfur_scene_axes){(sulfur_scene_axis)config->target_axes.right,
+            (sulfur_scene_axis)config->target_axes.up,(sulfur_scene_axis)config->target_axes.front};
+    }
     fbx_cameras_lights(import, scene);
     const sulfur_mesh_material *materials = NULL;
     const sulfur_mesh_image *images = NULL;
@@ -239,7 +264,10 @@ static sulfur_status fbx_convert(fbx_import *import)
         meshes[i].geometry.material_count = materials != NULL ? (uint32_t)source->materials.count : 0U;
         meshes[i].geometry.images = images;
         meshes[i].geometry.image_count = images != NULL ? import->asset->image_count : 0U;
-        if (fbx_convert_mesh(import, source->meshes.data[i], &meshes[i]) == SULFUR_STATUS_SUCCESS) {
+        const double start = config->profile != NULL ? fbx_time() : 0.;
+        const sulfur_status mesh_status = fbx_convert_mesh(import, source->meshes.data[i], &meshes[i]);
+        if (config->profile != NULL) config->profile->geometry_seconds += fbx_time() - start;
+        if (mesh_status == SULFUR_STATUS_SUCCESS) {
             fbx_convert_deformers(import, source->meshes.data[i], &meshes[i]);
         }
     }
@@ -300,7 +328,7 @@ static sulfur_status fbx_load(fbx_import *import, const void *data, size_t size,
 {
     const sulfur_fbx_config *config = &import->config;
     if (data == NULL || size == 0U || !isfinite(config->target_unit_meters) || config->target_unit_meters < 0.0 ||
-        !isfinite(config->bake_rate) || config->bake_rate <= 0.0 || config->max_parser_bytes < 2U || config->max_depth == 0U) {
+        !isfinite(config->bake_rate) || config->bake_rate <= 0.0 || config->max_parser_bytes < 2U || config->max_depth == 0U || config->max_parser_allocations == 0U) {
         return fbx_fail(import, SULFUR_STATUS_INVALID_ARGUMENT, SULFUR_FBX_DIAGNOSTIC_PARSER, "invalid FBX input or configuration");
     }
     if (size > config->max_source_bytes || config->max_retained_bytes < sizeof(sulfur_fbx)) {
@@ -317,6 +345,7 @@ static sulfur_status fbx_load(fbx_import *import, const void *data, size_t size,
         .node_depth_limit = config->max_depth, .file_format = UFBX_FILE_FORMAT_FBX,
         .inherit_mode_handling = UFBX_INHERIT_MODE_HANDLING_HELPER_NODES,
         .space_conversion = UFBX_SPACE_CONVERSION_MODIFY_GEOMETRY, .target_unit_meters = config->target_unit_meters,
+        .handedness_conversion_axis = UFBX_MIRROR_AXIS_Z,
         .target_camera_axes = ufbx_axes_right_handed_y_up, .filename = {import->name, SIZE_MAX},
     };
     if (!fbx_axes(config->target_axes, &options.target_axes)) {
@@ -327,6 +356,10 @@ static sulfur_status fbx_load(fbx_import *import, const void *data, size_t size,
     ufbx_scene *source = ufbx_load_memory(data, size, &options, &error);
     if (source == NULL) {
         return fbx_ufbx_error(import, &error, SULFUR_FBX_DIAGNOSTIC_PARSER);
+    }
+    if (source->metadata.version == 0U || source->metadata.file_format != UFBX_FILE_FORMAT_FBX) {
+        ufbx_free_scene(source);
+        return fbx_fail(import, SULFUR_STATUS_INVALID_ARGUMENT, SULFUR_FBX_DIAGNOSTIC_PARSER, "missing FBX version");
     }
     import->source = source;
     import->asset = calloc(1U, sizeof(*import->asset));
@@ -428,6 +461,18 @@ static fbx_import fbx_init(const sulfur_fbx_config *config, sulfur_fbx_diagnosti
     return import;
 }
 
+static char *resource_prefix(const char *source_name)
+{
+    if (source_name == NULL || source_name[0] == '/' || source_name[0] == '\\' || strchr(source_name, ':') != NULL) {
+        return NULL;
+    }
+    const char *slash = strrchr(source_name, '/');
+    const char *backslash = strrchr(source_name, '\\');
+    if (backslash != NULL && (slash == NULL || backslash > slash)) slash = backslash;
+    if (slash == NULL) return NULL;
+    return strndup(source_name, (size_t)(slash - source_name));
+}
+
 sulfur_status sulfur_fbx_load_memory(const void *data, size_t size, const char *name, const sulfur_fbx_config *config,
     sulfur_fbx_diagnostic *diagnostic, sulfur_fbx **out)
 {
@@ -442,7 +487,9 @@ sulfur_status sulfur_fbx_load_memory(const void *data, size_t size, const char *
             return fbx_fail(&import, SULFUR_STATUS_TRANSFER_FAILED, SULFUR_FBX_DIAGNOSTIC_RESOURCE, "cannot open asset root");
         }
     }
+    if (import.root >= 0 || import.config.resolve != NULL) import.resource_prefix = resource_prefix(name);
     const sulfur_status status = fbx_load(&import, data, size, out);
+    free(import.resource_prefix);
     if (import.root >= 0) {
         close(import.root);
     }
@@ -461,11 +508,14 @@ sulfur_status sulfur_fbx_load_file(const char *path, const sulfur_fbx_config *co
         return fbx_fail(&import, SULFUR_STATUS_INVALID_ARGUMENT, SULFUR_FBX_DIAGNOSTIC_RESOURCE, "missing FBX path");
     }
     sulfur_asset_resource resource = {0};
+    const double read_start = import.config.profile != NULL ? fbx_time() : 0.;
     sulfur_status status = fbx_read(open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK), import.config.max_source_bytes, &resource);
+    if (import.config.profile != NULL) import.config.profile->file_seconds = fbx_time() - read_start;
     if (status != SULFUR_STATUS_SUCCESS) {
         return fbx_fail(&import, status, status == SULFUR_STATUS_INVALID_RANGE ? SULFUR_FBX_DIAGNOSTIC_LIMIT :
             SULFUR_FBX_DIAGNOSTIC_RESOURCE, "cannot read FBX source");
     }
+    if (import.config.resolve != NULL && import.config.load_textures) import.resource_prefix = resource_prefix(path);
     if (import.config.resolve == NULL && import.config.load_textures) {
         const char *slash = strrchr(path, '/');
         char *parent = slash == NULL ? strdup(".") : strndup(path, slash == path ? 1U : (size_t)(slash - path));
@@ -475,6 +525,21 @@ sulfur_status sulfur_fbx_load_file(const char *path, const sulfur_fbx_config *co
             import.root = open(import.config.asset_root != NULL ? import.config.asset_root : parent, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
             if (import.root < 0) {
                 status = fbx_fail(&import, SULFUR_STATUS_TRANSFER_FAILED, SULFUR_FBX_DIAGNOSTIC_RESOURCE, "cannot open asset root");
+            }
+            if (import.root >= 0 && import.config.asset_root != NULL) {
+                char *root = realpath(import.config.asset_root, NULL);
+                char *source = realpath(parent, NULL);
+                if (root != NULL && source != NULL) {
+                    const size_t length = strlen(root);
+                    const size_t prefix = length == 1U && root[0] == '/' ? 0U : length;
+                    if (strncmp(root, source, prefix) == 0 && source[prefix] == '/' && source[prefix + 1U] != '\0') {
+                        import.resource_prefix = strdup(source + prefix + 1U);
+                        if (import.resource_prefix == NULL) status = fbx_fail(&import, SULFUR_STATUS_ALLOCATION_FAILED,
+                            SULFUR_FBX_DIAGNOSTIC_RESOURCE, "cannot allocate relative source directory");
+                    }
+                }
+                free(source);
+                free(root);
             }
             free(parent);
         }
@@ -486,5 +551,6 @@ sulfur_status sulfur_fbx_load_file(const char *path, const sulfur_fbx_config *co
         close(import.root);
     }
     resource.release(resource.data, resource.user);
+    free(import.resource_prefix);
     return status;
 }

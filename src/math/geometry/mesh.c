@@ -606,7 +606,11 @@ sulfur_status sulfur_surface_normals_generate(const sulfur_surface_normal_desc *
                                       desc->positions[corners[b->to].source]) &&
                 same_surface_position(desc->positions[corners[a->to].source],
                                       desc->positions[corners[b->from].source]) &&
-                (x == y || (desc->smooth && sulfur_vec3d_dot(faces[x].unit, faces[y].unit) >= crease))) {
+                (x == y || (desc->smooth &&
+                    (desc->smooth_faces == NULL || (desc->smooth_faces[a->from / 3U] && desc->smooth_faces[b->from / 3U])) &&
+                    (desc->smoothing_groups == NULL || (desc->smoothing_groups[a->from / 3U] != 0U &&
+                        desc->smoothing_groups[a->from / 3U] == desc->smoothing_groups[b->from / 3U])) &&
+                    sulfur_vec3d_dot(faces[x].unit, faces[y].unit) >= crease))) {
                 join_surface(parents, a->from, b->to);
                 join_surface(parents, a->to, b->from);
             }

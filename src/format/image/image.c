@@ -58,7 +58,18 @@ sulfur_status sulfur_image_get_pixels(const sulfur_image *image,
     if (image == NULL || pixels == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
+    *pixels = NULL;
+    if (image->info.pixel_format != SULFUR_IMAGE_RGBA8) return SULFUR_STATUS_UNSUPPORTED;
     *pixels = image->pixels;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_image_get_pixels_rgba32f(const sulfur_image *image, const float **pixels)
+{
+    if (image == NULL || pixels == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
+    *pixels = NULL;
+    if (image->info.pixel_format != SULFUR_IMAGE_RGBA32F) return SULFUR_STATUS_UNSUPPORTED;
+    *pixels = (const float *)image->pixels;
     return SULFUR_STATUS_SUCCESS;
 }
 
@@ -100,6 +111,12 @@ sulfur_status sulfur_image_alpha_hit_test(const sulfur_image *image, uint32_t x,
 {
     if (image == NULL || inside == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (image->info.pixel_format == SULFUR_IMAGE_RGBA32F) {
+        const float *pixels = (const float *)image->pixels;
+        *inside = x < image->info.width && y < image->info.height &&
+            pixels[4U * ((size_t)y * image->info.width + x) + 3U] > (float)alpha_threshold / 255.f;
+        return SULFUR_STATUS_SUCCESS;
     }
     *inside = x < image->info.width && y < image->info.height &&
               image->pixels[(size_t)y * image->info.stride + (size_t)x * 4U + 3U] >
@@ -1049,6 +1066,147 @@ static sulfur_status decode_pnm(const uint8_t *bytes, size_t size,
     return SULFUR_STATUS_SUCCESS;
 }
 
+static bool hdr_line(const uint8_t *bytes, size_t size, size_t *position, const uint8_t **start, size_t *length)
+{
+    *start = bytes + *position;
+    const uint8_t *end = memchr(*start, '\n', size - *position);
+    if (end == NULL) return false;
+    *position = (size_t)(end - bytes) + 1U;
+    if (end != *start && end[-1] == '\r') --end;
+    *length = (size_t)(end - *start);
+    return true;
+}
+
+static bool hdr_resolution(const uint8_t *text, size_t length, unsigned axes[2], bool invert[2], uint32_t sizes[2])
+{
+    const uint8_t *end = text + length;
+    for (unsigned i = 0U; i < 2U; ++i) {
+        while (text < end && isspace(*text)) ++text;
+        if (end-text < 3 || (*text != '-' && *text != '+') || (text[1] != 'X' && text[1] != 'Y') ||
+            !isspace(text[2])) return false;
+        axes[i] = text[1] == 'Y';
+        invert[i] = axes[i] ? *text == '+' : *text == '-';
+        text += 2;
+        while (text < end && isspace(*text)) ++text;
+        uint64_t n = 0U;
+        while (text < end && isdigit(*text)) {
+            n = n * 10U + (*text++ - '0');
+            if (n > UINT32_MAX) return false;
+        }
+        if (n == 0U) return false;
+        sizes[i] = (uint32_t)n;
+    }
+    while (text < end && isspace(*text)) ++text;
+    return text == end && axes[0] != axes[1];
+}
+
+static bool hdr_scanline(const uint8_t *bytes, size_t size, size_t *position, uint32_t width, uint8_t *row)
+{
+    if (size - *position < 4U) return false;
+    const uint8_t *first = bytes + *position;
+    if (width >= 8U && width <= 32767U && first[0] == 2U && first[1] == 2U && first[2] < 128U) {
+        if (((uint32_t)first[2] << 8U | first[3]) != width) return false;
+        *position += 4U;
+        for (unsigned channel = 0U; channel < 4U; ++channel) {
+            for (uint32_t x = 0U; x < width;) {
+                if (size - *position < 2U) return false;
+                const unsigned packet = bytes[(*position)++];
+                const unsigned count = packet > 128U ? packet - 128U : packet;
+                const unsigned wanted = packet > 128U ? 1U : count;
+                if (count == 0U || count > width - x || wanted > size - *position) return false;
+                for (unsigned j = 0U; j < count; ++j) {
+                    row[4U * (x + j) + channel] = bytes[*position + (packet > 128U ? 0U : j)];
+                }
+                *position += wanted;
+                x += count;
+            }
+        }
+    } else {
+        unsigned shift = 0U;
+        for (uint32_t x = 0U; x < width;) {
+            if (size - *position < 4U) return false;
+            const uint8_t *pixel = bytes + *position;
+            *position += 4U;
+            if (pixel[0] == 1U && pixel[1] == 1U && pixel[2] == 1U) {
+                if (x == 0U || shift >= 32U) return false;
+                const uint64_t count = (uint64_t)pixel[3] << shift;
+                if (count > width - x) return false;
+                for (uint64_t j = 0U; j < count; ++j) {
+                    memcpy(row + 4U * (x + j), row + 4U * (x - 1U), 4U);
+                }
+                x += (uint32_t)count;
+                shift += 8U;
+            } else {
+                memcpy(row + 4U * x++, pixel, 4U);
+                shift = 0U;
+            }
+        }
+    }
+    return true;
+}
+
+static sulfur_status decode_hdr(const uint8_t *bytes, size_t size, const sulfur_image_limits *limits, sulfur_image **out)
+{
+    size_t position = 0U, length;
+    const uint8_t *line;
+    if (!hdr_line(bytes, size, &position, &line, &length)) return SULFUR_STATUS_INVALID_ARGUMENT;
+    static const char format[] = "FORMAT=32-bit_rle_rgbe";
+    bool rgb = false;
+    for (;;) {
+        if (!hdr_line(bytes, size, &position, &line, &length)) return SULFUR_STATUS_INVALID_ARGUMENT;
+        if (length == 0U) break;
+        if (length >= 7U && memcmp(line, "FORMAT=", 7U) == 0) {
+            if (rgb) return SULFUR_STATUS_INVALID_ARGUMENT;
+            if (length != sizeof(format) - 1U || memcmp(line, format, length) != 0) return SULFUR_STATUS_UNSUPPORTED;
+            rgb = true;
+        }
+    }
+    unsigned axes[2];
+    bool invert[2];
+    uint32_t sizes[2];
+    if (!rgb || !hdr_line(bytes, size, &position, &line, &length) ||
+        !hdr_resolution(line, length, axes, invert, sizes)) return SULFUR_STATUS_INVALID_ARGUMENT;
+    const uint32_t width = sizes[axes[0]], height = sizes[axes[1]];
+    const sulfur_status status = check_image_limits(width, height, limits);
+    if (status != SULFUR_STATUS_SUCCESS) return status;
+    if ((uint64_t)width * height > limits->max_decoded_bytes / (4U * sizeof(float)) ||
+        sizes[1] > limits->max_temporary_bytes / 4U) return SULFUR_STATUS_INVALID_RANGE;
+    const size_t stride = (size_t)width * 4U * sizeof(float), count = stride * height;
+    sulfur_image *image = calloc(1U, sizeof(*image));
+    if (image == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+    uint8_t *row = malloc((size_t)sizes[1] * 4U);
+    image->pixels = malloc(count);
+    if (row == NULL || image->pixels == NULL) {
+        free(row);
+        sulfur_image_destroy(image);
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    float *pixels = (float *)image->pixels;
+    for (uint32_t i = 0U; i < sizes[0]; ++i) {
+        if (!hdr_scanline(bytes, size, &position, sizes[1], row)) {
+            free(row);
+            sulfur_image_destroy(image);
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        for (uint32_t j = 0U; j < sizes[1]; ++j) {
+            uint32_t coord[2];
+            coord[axes[0]] = invert[0] ? sizes[0] - 1U - i : i;
+            coord[axes[1]] = invert[1] ? sizes[1] - 1U - j : j;
+            const uint8_t *src = row + 4U * j;
+            float *dst = pixels + 4U * ((size_t)coord[1] * width + coord[0]);
+            const float scale = src[3] != 0U ? ldexpf(1.f, (int)src[3] - 136) : 0.f;
+            for (unsigned c = 0U; c < 3U; ++c) dst[c] = ((float)src[c] + .5f) * scale;
+            dst[3] = 1.f;
+        }
+    }
+    free(row);
+    image->info = (sulfur_image_info){.width = width, .height = height, .stride = stride, .byte_count = count,
+        .pixel_format = SULFUR_IMAGE_RGBA32F, .alpha_mode = SULFUR_IMAGE_ALPHA_STRAIGHT,
+        .color_encoding = SULFUR_IMAGE_COLOR_LINEAR};
+    *out = image;
+    return SULFUR_STATUS_SUCCESS;
+}
+
 static sulfur_status image_decode(const void *data, size_t byte_count, const sulfur_image_limits *limits,
     sulfur_image **image)
 {
@@ -1061,6 +1219,12 @@ static sulfur_status image_decode(const void *data, size_t byte_count, const sul
     }
     const uint8_t *bytes = data;
     static const uint8_t png_sig[8] = {137U, 80U, 78U, 71U, 13U, 10U, 26U, 10U};
+    if ((byte_count >= 11U && memcmp(bytes, "#?RADIANCE", 10U) == 0 &&
+            (bytes[10] == '\n' || bytes[10] == '\r')) ||
+        (byte_count >= 7U && memcmp(bytes, "#?RGBE", 6U) == 0 &&
+            (bytes[6] == '\n' || bytes[6] == '\r'))) {
+        return decode_hdr(bytes, byte_count, limits, image);
+    }
     if (byte_count >= 8U && memcmp(bytes, png_sig, 8U) == 0) {
         return decode_png(bytes, byte_count, limits, image);
     }

@@ -1,0 +1,97 @@
+#version 450
+
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0, std430) readonly buffer Base { float values[]; } base;
+layout(set = 0, binding = 1, std430) readonly buffer Skin { uint values[]; } skin;
+layout(set = 0, binding = 2, std430) readonly buffer Matrices { float values[]; } matrices;
+layout(set = 0, binding = 3, std430) writeonly buffer Output { float values[]; } output_vertices;
+layout(set = 0, binding = 4, std430) readonly buffer Offsets { float values[]; } offsets;
+layout(set = 0, binding = 5, std430) readonly buffer Weights { float values[]; } weights;
+layout(set = 0, binding = 6, std430) writeonly buffer Tangents { float values[]; } tangents;
+layout(push_constant) uniform Params {
+    uint vertices;
+    uint stride;
+    uint joints;
+    uint shapes;
+    uint tangent;
+} config;
+
+vec3 direction_or(vec3 direction, vec3 fallback)
+{
+    return dot(direction, direction) > 1e-20 ? normalize(direction) : fallback;
+}
+
+void main()
+{
+    uint vertex = gl_GlobalInvocationID.x;
+    if (vertex >= config.vertices) return;
+    uint i = vertex * config.stride;
+    bool has_normal = config.stride > 9;
+    vec3 p = vec3(base.values[i], base.values[i + 1], base.values[i + 2]);
+    vec3 n = has_normal ? vec3(base.values[i + 9], base.values[i + 10], base.values[i + 11]) : vec3(0.0);
+    vec3 base_normal = n;
+    uint tangent_start = config.shapes * config.vertices * 6;
+    uint tangent_at = vertex * 3;
+    vec3 t = vec3(0.0);
+    if (config.tangent != 0) {
+        uint k = tangent_start + tangent_at;
+        t = vec3(offsets.values[k], offsets.values[k + 1], offsets.values[k + 2]);
+    }
+    vec3 base_tangent = t;
+    for (uint s = 0; s < config.shapes; ++s) {
+        float w = weights.values[s];
+        if (w == 0.0) continue;
+        uint d = (s * config.vertices + vertex) * 6;
+        p += w * vec3(offsets.values[d], offsets.values[d + 1], offsets.values[d + 2]);
+        n += w * vec3(offsets.values[d + 3], offsets.values[d + 4], offsets.values[d + 5]);
+        if (config.tangent != 0) {
+            uint k = tangent_start + (s + 1) * config.vertices * 3 + tangent_at;
+            t += w * vec3(offsets.values[k], offsets.values[k + 1], offsets.values[k + 2]);
+        }
+    }
+    if (config.joints != 0) {
+        uint first = skin.values[vertex];
+        uint end = skin.values[vertex + 1];
+        vec3 sum_p = vec3(0.0), sum_n = vec3(0.0), sum_t = vec3(0.0);
+        float sum_w = 0.0;
+        for (uint j = first; j < end; ++j) {
+            uint entry = config.vertices + 1 + j * 2;
+            float w = uintBitsToFloat(skin.values[entry + 1]);
+            uint m = skin.values[entry] * 21;
+            vec4 point = vec4(p, 1.0);
+            vec4 a = vec4(matrices.values[m], matrices.values[m + 1], matrices.values[m + 2], matrices.values[m + 3]);
+            vec4 b = vec4(matrices.values[m + 4], matrices.values[m + 5], matrices.values[m + 6], matrices.values[m + 7]);
+            vec4 c = vec4(matrices.values[m + 8], matrices.values[m + 9], matrices.values[m + 10], matrices.values[m + 11]);
+            sum_p += w * vec3(dot(a, point), dot(b, point), dot(c, point));
+            if (has_normal) {
+                vec3 x = vec3(matrices.values[m + 12], matrices.values[m + 13], matrices.values[m + 14]);
+                vec3 y = vec3(matrices.values[m + 15], matrices.values[m + 16], matrices.values[m + 17]);
+                vec3 z = vec3(matrices.values[m + 18], matrices.values[m + 19], matrices.values[m + 20]);
+                sum_n += w * vec3(dot(x, n), dot(y, n), dot(z, n));
+            }
+            if (config.tangent != 0) sum_t += w * vec3(dot(a.xyz, t), dot(b.xyz, t), dot(c.xyz, t));
+            sum_w += w;
+        }
+        if (sum_w > 0.0) {
+            p = sum_p / sum_w;
+            n = sum_n;
+            t = sum_t;
+        }
+    }
+    if (config.tangent != 0) {
+        t = direction_or(t, base_tangent);
+        tangents.values[tangent_at] = t.x;
+        tangents.values[tangent_at + 1] = t.y;
+        tangents.values[tangent_at + 2] = t.z;
+    }
+    output_vertices.values[i] = p.x;
+    output_vertices.values[i + 1] = p.y;
+    output_vertices.values[i + 2] = p.z;
+    for (uint c = 3; c < 9; ++c) output_vertices.values[i + c] = base.values[i + c];
+    if (has_normal) {
+        n = direction_or(n, base_normal);
+        output_vertices.values[i + 9] = n.x;
+        output_vertices.values[i + 10] = n.y;
+        output_vertices.values[i + 11] = n.z;
+    }
+}

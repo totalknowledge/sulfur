@@ -128,7 +128,9 @@ cc_library(
 
 cc_library(
     name = "sulfur_format_mesh",
+    srcs = ["src/format/mesh.c"],
     hdrs = ["include/sulfur/format/mesh.h"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     includes = ["include"],
     deps = [":sulfur_format_image", ":sulfur_math_curves"],
     visibility = ["//visibility:public"],
@@ -678,6 +680,8 @@ genrule(
         ("traditional", "-DSULFUR_MATERIAL_TRADITIONAL"),
         ("lighting", "-DSULFUR_MATERIAL_TRADITIONAL -DSULFUR_LIGHTING"),
         ("shadow", "-DSULFUR_SHADOW"),
+        ("environment_traditional", "-DSULFUR_MATERIAL_TRADITIONAL -DSULFUR_IBL"),
+        ("environment_lighting", "-DSULFUR_MATERIAL_TRADITIONAL -DSULFUR_LIGHTING -DSULFUR_IBL"),
     ]
     for stage in ["vert", "frag"]
 ]
@@ -805,9 +809,29 @@ cc_library(
     visibility = ["//visibility:public"],
 )
 
+[
+    [
+        genrule(
+            name = "graphics_environment_%d_spv" % mode,
+            srcs = ["src/graphics/environment.comp"],
+            outs = ["src/graphics/environment_%d.spv" % mode],
+            tools = ["@vulkan_sdk_tools//:bin/glslc", "@vulkan_sdk_tools//:bin/spirv-val"],
+            cmd = "$(location @vulkan_sdk_tools//:bin/glslc) --target-env=vulkan1.0 -DMODE=%d $(location src/graphics/environment.comp) -o $@ && $(location @vulkan_sdk_tools//:bin/spirv-val) --target-env vulkan1.0 $@" % mode,
+        ),
+        genrule(
+            name = "graphics_environment_%d_embed" % mode,
+            srcs = [":graphics_environment_%d_spv" % mode],
+            outs = ["src/graphics/environment_%d.inc" % mode],
+            cmd = "xxd -i -n sulfur_graphics_environment_%d_spirv $(location :graphics_environment_%d_spv) | sed -e 's/^unsigned char/alignas(4) static const unsigned char/' -e '/^unsigned int /d' > $@" % (mode, mode),
+        ),
+    ]
+    for mode in range(5)
+]
+
 cc_library(
     name = "sulfur_graphics",
-    srcs = ["src/graphics/graphics.c", "src/graphics/text.c"],
+    srcs = ["src/graphics/graphics.c", "src/graphics/text.c", "src/graphics/environment.c"] +
+           [":graphics_environment_%d_embed" % mode for mode in range(5)],
     hdrs = [
         "include/sulfur/graphics.h",
         "src/graphics/graphics_internal.h",
@@ -828,6 +852,8 @@ cc_library(
         ":graphics_material_lighting_frag_embed",
         ":graphics_material_shadow_vert_embed",
         ":graphics_material_shadow_frag_embed",
+        ":graphics_material_environment_traditional_frag_embed",
+        ":graphics_material_environment_lighting_frag_embed",
     ],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     includes = ["include", "src"],
@@ -836,13 +862,28 @@ cc_library(
     visibility = ["//visibility:public"],
 )
 
+genrule(
+    name = "graphics_deform_spv",
+    srcs = ["src/graphics/deform.comp"],
+    outs = ["src/graphics/deform.spv"],
+    tools = ["@vulkan_sdk_tools//:bin/glslc", "@vulkan_sdk_tools//:bin/spirv-val"],
+    cmd = "$(location @vulkan_sdk_tools//:bin/glslc) --target-env=vulkan1.0 $(location src/graphics/deform.comp) -o $@ && $(location @vulkan_sdk_tools//:bin/spirv-val) --target-env vulkan1.0 $@",
+)
+
+genrule(
+    name = "graphics_deform_embed",
+    srcs = [":graphics_deform_spv"],
+    outs = ["src/graphics/deform.inc"],
+    cmd = "xxd -i -n sulfur_graphics_deform_spirv $(location :graphics_deform_spv) | sed -e 's/^unsigned char/alignas(4) static const unsigned char/' -e '/^unsigned int /d' > $@",
+)
+
 cc_library(
     name = "sulfur_graphics_mesh",
-    srcs = ["src/graphics/mesh.c"],
+    srcs = ["src/graphics/mesh.c", "src/graphics/deform.c", "src/graphics/mesh_internal.h", ":graphics_deform_embed"],
     hdrs = ["include/sulfur/graphics_mesh.h"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     includes = ["include", "src"],
-    deps = [":sulfur", ":sulfur_format_image", ":sulfur_format_mesh", ":sulfur_graphics"],
+    deps = [":sulfur", ":sulfur_animation", ":sulfur_format_image", ":sulfur_format_mesh", ":sulfur_graphics"],
     visibility = ["//visibility:public"],
 )
 

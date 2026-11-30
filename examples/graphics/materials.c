@@ -1,6 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include <sulfur/graphics.h>
+#include <sulfur/format/model.h>
 #include <sulfur/input.h>
 #include <sulfur/window.h>
 
@@ -14,11 +15,20 @@
 
 enum { MATERIAL_COUNT = 12, CARD_COUNT = 16, MAP_COUNT = 6, WIDTH = 1040, HEIGHT = 800 };
 
+typedef enum lighting_demo {
+    LIGHTING_DEMO_MATERIALS,
+    LIGHTING_DEMO_AREA,
+    LIGHTING_DEMO_ENVIRONMENT,
+} lighting_demo;
+
 typedef struct gallery {
     sulfur_graphics_geometry *sphere;
     sulfur_graphics_geometry *receiver;
     sulfur_graphics_texture *maps[MAP_COUNT];
     sulfur_graphics_target *hdr;
+    sulfur_graphics_target *shadow_atlas;
+    sulfur_graphics_environment *environments[4];
+    sulfur_graphics_geometry *disk;
     sulfur_graphics_material materials[MATERIAL_COUNT];
 } gallery;
 
@@ -36,6 +46,19 @@ typedef struct spotlight_controls {
     float roughness_bias;
     float metallic_bias;
     sulfur_graphics_tone_map tone_map;
+    lighting_demo mode;
+    unsigned selection;
+    unsigned preview;
+    bool background;
+    bool emitters;
+    bool two_sided;
+    float light_x;
+    float light_z;
+    float angle;
+    float dimension;
+    float light_intensity;
+    float diffuse_strength;
+    float specular_strength;
 } spotlight_controls;
 
 static sulfur_event_flow spotlight_key(const void *payload, void *user)
@@ -45,6 +68,31 @@ static sulfur_event_flow spotlight_key(const void *payload, void *user)
     if (event->window_id != controls->window_id ||
         (event->kind != SULFUR_INPUT_KEY_PRESSED && event->kind != SULFUR_INPUT_KEY_REPEATED)) {
         return SULFUR_EVENT_CONTINUE;
+    }
+    if (controls->mode != LIGHTING_DEMO_MATERIALS) {
+        const bool pressed = event->kind == SULFUR_INPUT_KEY_PRESSED;
+        switch (event->control_index) {
+        case KEY_E: if (pressed) controls->selection = (controls->selection + 1U) % 4U; break;
+        case KEY_V: if (pressed) controls->preview = (controls->preview + 1U) % 3U; break;
+        case KEY_B: if (pressed) controls->background = !controls->background; break;
+        case KEY_G: if (pressed) controls->emitters = !controls->emitters; break;
+        case KEY_H: if (pressed) controls->two_sided = !controls->two_sided; break;
+        case KEY_LEFT: controls->light_x = fmaxf(-2.f, controls->light_x - .12f); break;
+        case KEY_RIGHT: controls->light_x = fminf(2.f, controls->light_x + .12f); break;
+        case KEY_UP: controls->light_z = fminf(2.f, controls->light_z + .12f); break;
+        case KEY_DOWN: controls->light_z = fmaxf(-1.1f, controls->light_z - .12f); break;
+        case KEY_Q: controls->angle += .10f; break;
+        case KEY_Z: controls->angle -= .10f; break;
+        case KEY_I: controls->dimension = fminf(4.f, controls->dimension + .10f); break;
+        case KEY_K: controls->dimension = fmaxf(.1f, controls->dimension - .10f); break;
+        case KEY_PAGEUP: controls->light_intensity = fminf(8.f, controls->light_intensity + .10f); break;
+        case KEY_PAGEDOWN: controls->light_intensity = fmaxf(0.f, controls->light_intensity - .10f); break;
+        case KEY_1: controls->diffuse_strength = fmaxf(0.f, controls->diffuse_strength - .1f); break;
+        case KEY_2: controls->diffuse_strength = fminf(4.f, controls->diffuse_strength + .1f); break;
+        case KEY_3: controls->specular_strength = fmaxf(0.f, controls->specular_strength - .1f); break;
+        case KEY_4: controls->specular_strength = fminf(4.f, controls->specular_strength + .1f); break;
+        default: break;
+        }
     }
     if (event->control_index == KEY_P && event->kind == SULFUR_INPUT_KEY_PRESSED) {
         controls->pbr = !controls->pbr;
@@ -547,7 +595,232 @@ static sulfur_status show_pbr(sulfur_graphics_target *target, const gallery *dem
     return status;
 }
 
-static sulfur_status run(bool headless, bool pbr, size_t limit)
+static sulfur_status prepare_lighting_demo(sulfur_graphics_context *graphics, gallery *demo,
+    lighting_demo mode, const char *panorama)
+{
+    if (mode == LIGHTING_DEMO_AREA) {
+        sulfur_primitive_mesh *disk = NULL;
+        const sulfur_primitive_disk_desc desc = {.outer_radius = 1.f, .radial_segments = 1U,
+            .angular_segments = 32U, .end_angle = 2.0 * SULFUR_MATH_PI_F32};
+        sulfur_status status = sulfur_primitive_disk(&desc, NULL, &disk);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            const sulfur_graphics_geometry_desc geometry = {.positions = (const float *)disk->positions,
+                .position_components = 3U, .vertex_count = disk->asset.vertex_count, .indices = disk->indices,
+                .index_count = disk->asset.index_count, .normals = (const float *)disk->normals,
+                .texcoords = (const float *)disk->texcoords};
+            status = sulfur_graphics_geometry_create(graphics, &geometry, &demo->disk);
+        }
+        sulfur_primitive_mesh_destroy(disk);
+        return status;
+    }
+    if (mode != LIGHTING_DEMO_ENVIRONMENT) return SULFUR_STATUS_SUCCESS;
+    static const char header[] = "#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 4 +X 8\n";
+    unsigned char data[sizeof(header) - 1U + 4U * 4U * 8U];
+    memcpy(data, header, sizeof(header) - 1U);
+    for (unsigned y = 0U; y < 4U; ++y) {
+        for (unsigned x = 0U; x < 8U; ++x) {
+            unsigned char *p = data + sizeof(header) - 1U + 4U * (y * 8U + x);
+            p[0] = (unsigned char)(94U + 9U*x);
+            p[1] = (unsigned char)(131U - 21U*y);
+            p[2] = (unsigned char)(228U - 48U*y);
+            p[3] = x == 5U && y == 1U ? 134U : 127U;
+        }
+    }
+    sulfur_image *image = NULL;
+    sulfur_status status = panorama != NULL ? sulfur_image_load_file(panorama, NULL, &image) :
+        sulfur_image_decode_memory(data, sizeof(data), 0U, 0U, &image);
+    if (status != SULFUR_STATUS_SUCCESS) return status;
+    const float cube[][4] = {
+        {4,1,.55f,1},{.18f,.035f,.035f,1},{.8f,1.7f,3,1},
+        {.10f,.06f,.025f,1},{.2f,2.0f,.78f,1},{.23f,.15f,.66f,1},
+    };
+    const sulfur_graphics_environment_source sources[] = {
+        {.color = {.72f,.83f,1.f}},
+        {.type = SULFUR_GRAPHICS_ENVIRONMENT_PROCEDURAL, .color = {.30f,.75f,1.6f},
+         .ground = {.24f,.09f,.035f}, .sun_color = {18.f,12.f,4.f},
+         .sun_direction = {.5f,.7f,.25f}, .sun_exponent = 420.f},
+        {.type = SULFUR_GRAPHICS_ENVIRONMENT_PANORAMA, .image = image},
+        {.type = SULFUR_GRAPHICS_ENVIRONMENT_CUBEMAP, .encoding = SULFUR_GRAPHICS_ENVIRONMENT_RGBA32F_LINEAR,
+         .pixels = cube, .byte_count = sizeof(cube), .width = 1U, .height = 1U},
+    };
+    const sulfur_graphics_environment_quality quality = {.face_size = 128U, .diffuse_size = 16U,
+        .diffuse_samples = 128U, .specular_samples = 128U};
+    for (size_t i = 0U; i < 4U && status == SULFUR_STATUS_SUCCESS; ++i) {
+        status = sulfur_graphics_environment_create(graphics, &sources[i], &quality, &demo->environments[i]);
+    }
+    sulfur_image_destroy(image);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_graphics_shadow_atlas_create(graphics, 512, 512, 0, &demo->shadow_atlas);
+    }
+    return status;
+}
+
+static sulfur_status draw_area_demo(sulfur_graphics_target *target, const gallery *demo,
+    float width, float height, const spotlight_controls *controls, float time)
+{
+    const sulfur_graphics_color white = {1,1,1,1}, panel = {.13f,.16f,.22f,1};
+    const char *const names[] = {"Point", "Rectangle", "Disk", "Sphere"};
+    const uint32_t quality[] = {4U,16U,64U,256U};
+    const float w = (width - 60.f) / 4.f, h = (height - 115.f) / 2.f;
+    sulfur_status status = sulfur_graphics_clear(target, (sulfur_graphics_color){.06f,.08f,.12f,1});
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_graphics_set_orthographic(target, 0.f,width,0.f,height);
+    char info[240];
+    snprintf(info, sizeof(info), "Area lighting   %u samples   Size %.1f   Radiance %.1f   %s",
+        quality[controls->selection], controls->dimension, controls->light_intensity,
+        controls->two_sided ? "Two-sided" : "One-sided");
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_graphics_draw_text(target, info, 16,29,24,width-32,white);
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_graphics_draw_text(target,
+        "Arrows Move   Q/Z Rotate   I/K Resize   PgUp/PgDn Radiance   E Samples   H Sides   G Emitters   Space Pause",
+        16,54,15,width-32,white);
+    const sulfur_mat4f view = sulfur_transform_translation_f32((sulfur_vec3f){0,0,-4.9f});
+    const sulfur_graphics_depth_state depth = {.test = true, .write = true, .cull = SULFUR_GRAPHICS_CULL_BACK};
+    for (unsigned i = 0U; i < 8U && status == SULFUR_STATUS_SUCCESS; ++i) {
+        const unsigned shape = i % 4U;
+        const float x = 15.f + shape * (w+10.f), y = 72.f + (i/4U) * (h + 10.f);
+        status = sulfur_graphics_fill_rounded_rect(target,x,y,w,h,10,panel);
+        if (status != SULFUR_STATUS_SUCCESS) break;
+        const char *kind = i < 4U ? (shape == 0U ? "Lambert" : "Traditional") :
+            (shape < 2U ? "Smooth metal" : "Rough dielectric");
+        snprintf(info,sizeof(info),"%s / %s",names[shape],kind);
+        status = sulfur_graphics_draw_text(target,info,x+11,y+25,17,w-22,white);
+        sulfur_mat4f projection;
+        if (status == SULFUR_STATUS_SUCCESS) status = sulfur_transform_perspective_f32(.64f, w/(h-38.f), .1f, 35.f, &projection);
+        if (status != SULFUR_STATUS_SUCCESS) break;
+        const sulfur_mat4f viewport = {{w/width,0,0,(2*x+w)/width-1,
+            0,(h-38)/height,0,(2*y+h+28)/height-1, 0,0,1,0, 0,0,0,1}};
+        projection = sulfur_transform_compose_f32(viewport,projection);
+        const float theta = controls->angle + .57f*sinf(time*.8f);
+        const sulfur_vec3f center = {-.36f + .52f*sinf(time) + controls->light_x, .18f, 2.3f + controls->light_z};
+        sulfur_graphics_light lights[] = {
+            {.type = shape == 0U ? SULFUR_GRAPHICS_LIGHT_POINT : SULFUR_GRAPHICS_LIGHT_AREA,
+             .area_shape = shape == 0U ? SULFUR_GRAPHICS_AREA_RECTANGLE : (sulfur_graphics_area_shape)(shape-1U),
+             .position = center,.direction={-sinf(theta),0,-cosf(theta)},.up={0,1,0},.color={1,.74f,.40f},.enabled=true,
+             .intensity = 4.2f*controls->light_intensity, .width=controls->dimension,
+             .height=.58f*controls->dimension,.radius=.48f*controls->dimension,
+             .area_samples=quality[controls->selection],.area_double_sided=controls->two_sided},
+            {.type=SULFUR_GRAPHICS_LIGHT_AREA,.area_shape=SULFUR_GRAPHICS_AREA_DISK,.enabled=shape == 3U,
+             .position={.92f,-.52f,1.90f},.direction={-.3f,.3f,-1},.up={0,1,0},.color={.18f,.55f,1},
+             .intensity=2.f*controls->light_intensity,.radius=.30f,.area_samples=quality[controls->selection]},
+        };
+        sulfur_graphics_lit_material material;
+        status = sulfur_graphics_lit_material_init(&material, i < 4U ?
+            (shape == 0U ? SULFUR_GRAPHICS_SHADING_LAMBERT : SULFUR_GRAPHICS_SHADING_TRADITIONAL) : SULFUR_GRAPHICS_SHADING_PBR);
+        if (status != SULFUR_STATUS_SUCCESS) break;
+        material.surface.diffuse = (sulfur_vec3f){.81f,.84f,.86f};
+        if (i < 4U && shape != 0U) {
+            material.surface.properties.traditional.specular = (sulfur_vec3f){.8f,.8f,.8f};
+            material.surface.properties.traditional.shininess = .82f;
+        }
+        material.roughness = fminf(1.f,fmaxf(.045f,(shape < 2U ? .16f : .62f)+controls->roughness_bias));
+        material.metallic = fminf(1.f,fmaxf(0.f,(shape < 2U ? 1.f : 0.f)+controls->metallic_bias));
+        const sulfur_graphics_lighting lighting = {.lights = lights,.light_count = 2U,
+            .exposure_ev = controls->exposure, .tone_map = controls->tone_map};
+        status = sulfur_graphics_set_clip(target,x,y+29.f,w,h-39.f);
+        if (status == SULFUR_STATUS_SUCCESS) status = sulfur_graphics_draw_spatial_lit(target,demo->sphere,&material,&lighting,
+            sulfur_mat4f_identity(),view,projection,depth);
+        if (status == SULFUR_STATUS_SUCCESS && controls->emitters) {
+            sulfur_graphics_geometry *geometry = shape == 2U ? demo->disk : shape == 1U ? demo->receiver : demo->sphere;
+            const float scale = shape == 0U ? .08f : lights[0].radius;
+            const sulfur_vec3f dimensions = shape == 1U ?
+                (sulfur_vec3f){lights[0].width*.25f,lights[0].height*.5f,1.f} : (sulfur_vec3f){scale,scale,scale};
+            sulfur_mat4f transform = sulfur_transform_scale_f32(dimensions);
+            if (shape == 2U) transform = sulfur_transform_compose_f32(sulfur_transform_rotate_x_f32(.5f*SULFUR_MATH_PI_F32),transform);
+            transform = sulfur_transform_compose_f32(sulfur_transform_rotate_y_f32(theta),transform);
+            transform = sulfur_transform_compose_f32(sulfur_transform_translation_f32(center),transform);
+            status = sulfur_graphics_draw_spatial(target,geometry,(sulfur_graphics_color){1,.75f,.38f,1},
+                transform,view,projection,(sulfur_graphics_depth_state){.test=true});
+        }
+        if (status == SULFUR_STATUS_SUCCESS) status = sulfur_graphics_set_clip(target,0,0,width,height);
+    }
+    return status;
+}
+
+static sulfur_status draw_environment_demo(sulfur_graphics_target *target, const gallery *demo,
+    float width, float height, const spotlight_controls *controls)
+{
+    const sulfur_graphics_color white = {1,1,1,1};
+    const sulfur_mat4f view = sulfur_transform_translation_f32((sulfur_vec3f){0,0,-8.0f});
+    sulfur_mat4f projection;
+    sulfur_status status = sulfur_transform_perspective_f32(.84f,width/height,.1f,35.f,&projection);
+    if (status != SULFUR_STATUS_SUCCESS) return status;
+    sulfur_graphics_environment_settings settings = sulfur_graphics_environment_default_settings();
+    const float angle = controls->angle, c = cosf(angle), s = sinf(angle);
+    settings.orientation = (sulfur_mat3f){{c,0,-s, 0,1,0, s,0,c}};
+    settings.diffuse_intensity = controls->diffuse_strength;
+    settings.specular_intensity = controls->specular_strength;
+    settings.intensity = controls->light_intensity;
+    settings.background_intensity = .43f;
+    settings.background_visible = controls->background;
+    settings.background_map = (sulfur_graphics_environment_background)controls->preview;
+    settings.background_roughness = fminf(1.f,fmaxf(.045f,.42f+controls->roughness_bias));
+    sulfur_graphics_environment *environment = demo->environments[controls->selection];
+    status = sulfur_graphics_clear(target, (sulfur_graphics_color){.08f,.10f,.16f,1});
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_graphics_draw_environment(target,environment,&settings,
+        view,projection,controls->exposure,controls->tone_map);
+    if (status != SULFUR_STATUS_SUCCESS) return status;
+
+    sulfur_mat4f models[8];
+    sulfur_graphics_shadow_caster casters[8];
+    for (unsigned i = 0U; i < 8U; ++i) {
+        models[i] = sulfur_transform_compose_f32(sulfur_transform_translation_f32(
+            (sulfur_vec3f){((float)(i%4U)-1.5f)*1.84f, (i < 4U ? .92f : -.95f), 0.f}),
+            sulfur_transform_scale_uniform_f32(.72f));
+        casters[i] = (sulfur_graphics_shadow_caster){.geometry = demo->sphere, .model = models[i]};
+    }
+    sulfur_graphics_light direct = {.type = SULFUR_GRAPHICS_LIGHT_SPOT, .enabled = !controls->key_only,
+        .color = {1,.86f,.75f}, .intensity = 65.f, .position = {1.45f,2.85f,4.2f}, .direction = {-.22f,-.46f,-1},
+        .inner_cone = .31f, .outer_cone = .82f, .range = 18.f, .shadow_near = .2f, .shadow_resolution = 512U,
+        .shadow_intensity = 1.f, .shadow_depth_bias = .002f, .shadow_view_count = 1U,
+        .shadow_update = SULFUR_GRAPHICS_SHADOW_WHEN_INVALIDATED};
+    sulfur_graphics_lighting lighting = {.lights = &direct, .light_count = 1U, .environment_map = environment,
+        .environment_settings = &settings, .exposure_ev = controls->exposure, .tone_map = controls->tone_map};
+    sulfur_graphics_shadow_view shadow = {0};
+    if (direct.enabled) {
+        status = sulfur_graphics_shadow_views(&direct,NULL,NULL,&shadow,1U);
+        if (status == SULFUR_STATUS_SUCCESS) status = sulfur_graphics_shadow_pack(512,512,&shadow,1U);
+        if (status == SULFUR_STATUS_SUCCESS) status = sulfur_graphics_shadow_render(demo->shadow_atlas,&shadow,1U,casters,8U);
+        if (status == SULFUR_STATUS_SUCCESS) status = sulfur_graphics_target_get_texture(demo->shadow_atlas,&lighting.shadow_atlas);
+        if (status != SULFUR_STATUS_SUCCESS) return status;
+        lighting.shadow_views = &shadow;
+        lighting.shadow_view_count = 1U;
+    }
+    const sulfur_graphics_depth_state depth = {.test = true, .write = true, .cull = SULFUR_GRAPHICS_CULL_BACK};
+    sulfur_graphics_lit_material material;
+    status = sulfur_graphics_lit_material_init(&material,SULFUR_GRAPHICS_SHADING_LAMBERT);
+    material.surface.diffuse = (sulfur_vec3f){.40f,.40f,.44f};
+    const sulfur_mat4f receiver = sulfur_transform_compose_f32(sulfur_transform_translation_f32((sulfur_vec3f){0,0,-1.1f}),
+        sulfur_transform_scale_f32((sulfur_vec3f){2.24f,1.45f,1}));
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_graphics_draw_spatial_lit(target,demo->receiver,&material,&lighting,
+        receiver,view,projection,(sulfur_graphics_depth_state){.test=true,.write=true});
+    for (unsigned i = 0U; i < 8U && status == SULFUR_STATUS_SUCCESS; ++i) {
+        status = sulfur_graphics_lit_material_init(&material,i == 7U ? SULFUR_GRAPHICS_SHADING_TRADITIONAL : SULFUR_GRAPHICS_SHADING_PBR);
+        if (status != SULFUR_STATUS_SUCCESS) break;
+        material.surface.diffuse = i < 4U ? (sulfur_vec3f){.94f,.76f,.48f} : (sulfur_vec3f){.29f,.66f,.93f};
+        material.metallic = fminf(1.f,fmaxf(0.f,(i < 4U ? 1.f : 0.f)+controls->metallic_bias));
+        material.roughness = fminf(1.f,fmaxf(.045f,.075f + .25f*(i%4U)+controls->roughness_bias));
+        if (i == 7U) {
+            material.surface.properties.traditional.specular = (sulfur_vec3f){.75f,.75f,.75f};
+            material.surface.properties.traditional.shininess = .85f;
+        }
+        status = sulfur_graphics_draw_spatial_lit(target,demo->sphere,&material,&lighting,models[i],view,projection,depth);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_graphics_set_orthographic(target,0,width,0,height);
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_graphics_fill_rect(target,0,0,width,85,(sulfur_graphics_color){.06f,.08f,.11f,.88f});
+    const char *const names[] = {"Uniform", "Procedural sky", "HDR panorama", "Six cubemap faces"};
+    const char *const maps[] = {"Radiance", "Irradiance", "Prefiltered reflection"};
+    const char *const tones[] = {"None", "Reinhard", "ACES"};
+    char title[256];
+    snprintf(title,sizeof(title),"%s   %s   Diffuse %.1f   Specular %.1f   %+.2f EV   %s", names[controls->selection],
+        maps[controls->preview], controls->diffuse_strength, controls->specular_strength,controls->exposure,tones[controls->tone_map]);
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_graphics_draw_text(target,title,18,30,24,width-36,white);
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_graphics_draw_text(target,
+        "E Environment   Q/Z Rotate   1/2 Diffuse   3/4 Specular   PgUp/PgDn Intensity   B Background   V Preview",18,53,14,width-36,white);
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_graphics_draw_text(target,
+        "R/F Roughness   M/N Metallic   -/= Exposure   T Tone mapping   L Direct light and shadow",18,73,14,width-36,white);
+    return status;
+}
+
+static sulfur_status run(bool headless, bool pbr, size_t limit, lighting_demo mode, const char *panorama)
 {
     gallery demo = {0};
     sulfur_window_context *windows = NULL;
@@ -560,7 +833,10 @@ static sulfur_status run(bool headless, bool pbr, size_t limit)
     sulfur_event_subscription subscription;
     spotlight_controls controls = {
         .inner = .18f, .outer = .43f, .range = 3.1f, .pbr = pbr, .tone_map = SULFUR_GRAPHICS_TONE_MAP_ACES,
+        .mode = mode, .selection = 1U, .background = true, .dimension = 1.f, .light_intensity = 1.f,
+        .diffuse_strength = 1.f, .specular_strength = 1.f,
     };
+    if (panorama != NULL) controls.selection = 2U;
     sulfur_status status;
     if (headless) {
         status = sulfur_graphics_context_create(&graphics);
@@ -571,7 +847,8 @@ static sulfur_status run(bool headless, bool pbr, size_t limit)
         status = sulfur_window_context_create(&windows);
         sulfur_window_config config;
         sulfur_window_config_default(&config);
-        config.title = "Sulfur Surface Materials";
+        config.title = mode == LIGHTING_DEMO_ENVIRONMENT ? "Sulfur Environmental Lighting" :
+            mode == LIGHTING_DEMO_AREA ? "Sulfur Area Lighting" : "Sulfur Surface Materials";
         config.width = WIDTH;
         config.height = HEIGHT;
         config.min_width = 750U;
@@ -611,6 +888,7 @@ static sulfur_status run(bool headless, bool pbr, size_t limit)
     }
     if (status == SULFUR_STATUS_SUCCESS) {
         status = prepare(graphics, &demo);
+        if (status == SULFUR_STATUS_SUCCESS) status = prepare_lighting_demo(graphics, &demo, mode, panorama);
     }
     const struct timespec delay = {.tv_nsec = 16666667L};
     struct timespec started;
@@ -651,7 +929,7 @@ static sulfur_status run(bool headless, bool pbr, size_t limit)
                     (double)(now.tv_nsec - started.tv_nsec) * 1.0e-9));
         }
         started = now;
-        if (controls.pbr) {
+        if (controls.pbr && mode == LIGHTING_DEMO_MATERIALS) {
             if (demo.hdr == NULL) {
                 status = sulfur_graphics_offscreen_target_create_hdr(graphics, WIDTH, HEIGHT, &demo.hdr);
             }
@@ -676,9 +954,16 @@ static sulfur_status run(bool headless, bool pbr, size_t limit)
         }
         status = sulfur_pane_frame_begin(pane, &target);
         if (status == SULFUR_STATUS_SUCCESS) {
-            status = controls.pbr
-                ? show_pbr(target, &demo, (float)info.logical_width, (float)info.logical_height, &controls)
-                : draw(target, &demo, (float)info.logical_width, (float)info.logical_height, time, &controls);
+            const float width = (float)info.logical_width, height = (float)info.logical_height;
+            if (mode == LIGHTING_DEMO_ENVIRONMENT) {
+                if (headless && panorama == NULL) controls.selection = (unsigned)((frames + 1U) % 4U);
+                status = draw_environment_demo(target, &demo, width, height, &controls);
+            } else if (mode == LIGHTING_DEMO_AREA) {
+                status = draw_area_demo(target, &demo, width, height, &controls, time);
+            } else {
+                status = controls.pbr ? show_pbr(target, &demo, width, height, &controls) :
+                    draw(target, &demo, width, height, time, &controls);
+            }
             sulfur_status end = sulfur_pane_frame_end(pane);
             if (status == SULFUR_STATUS_SUCCESS) {
                 status = end;
@@ -701,6 +986,16 @@ static sulfur_status run(bool headless, bool pbr, size_t limit)
         sulfur_window_destroy(window);
     }
     sulfur_graphics_target_destroy(demo.hdr);
+    sulfur_graphics_target_destroy(demo.shadow_atlas);
+    for (size_t i = 0U; i < 4U; ++i) {
+        if (demo.environments[i] == NULL) continue;
+        const sulfur_status end = sulfur_graphics_environment_destroy(demo.environments[i]);
+        if (status == SULFUR_STATUS_SUCCESS) status = end;
+    }
+    if (demo.disk != NULL) {
+        const sulfur_status end = sulfur_graphics_geometry_destroy(demo.disk);
+        if (status == SULFUR_STATUS_SUCCESS) status = end;
+    }
     for (size_t i = 0U; i < MAP_COUNT; ++i) {
         if (demo.maps[i] != NULL) {
             sulfur_status end = sulfur_graphics_texture_destroy(demo.maps[i]);
@@ -741,10 +1036,19 @@ int main(int argc, char **argv)
 {
     bool headless = false;
     bool pbr = true;
+    lighting_demo mode = LIGHTING_DEMO_MATERIALS;
+    const char *panorama = NULL;
     size_t limit = 0U;
     for (int i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--headless") == 0) {
             headless = true;
+        } else if (strcmp(argv[i], "--area") == 0) {
+            mode = LIGHTING_DEMO_AREA;
+        } else if (strcmp(argv[i], "--environment") == 0) {
+            mode = LIGHTING_DEMO_ENVIRONMENT;
+        } else if (strcmp(argv[i], "--panorama") == 0 && i + 1 < argc) {
+            panorama = argv[++i];
+            mode = LIGHTING_DEMO_ENVIRONMENT;
         } else if (strcmp(argv[i], "--traditional") == 0) {
             pbr = false;
         } else if (strcmp(argv[i], "--frames") == 0 && i + 1 < argc && argv[i + 1][0] != '-') {
@@ -752,16 +1056,16 @@ int main(int argc, char **argv)
             errno = 0;
             unsigned long long count = strtoull(argv[++i], &end, 10);
             if (count == 0U || count > SIZE_MAX || errno != 0 || *end != '\0') {
-                fputs("Usage: materials [--headless] [--traditional] [--frames N]\n", stderr);
+                fputs("Usage: materials [--headless] [--traditional | --area | --environment | --panorama FILE] [--frames N]\n", stderr);
                 return 2;
             }
             limit = (size_t)count;
         } else {
-            fputs("Usage: materials [--headless] [--traditional] [--frames N]\n", stderr);
+            fputs("Usage: materials [--headless] [--traditional | --area | --environment | --panorama FILE] [--frames N]\n", stderr);
             return 2;
         }
     }
-    sulfur_status status = run(headless, pbr, headless && limit == 0U ? 1U : limit);
+    sulfur_status status = run(headless, pbr, headless && limit == 0U ? 1U : limit, mode, panorama);
     if (status != SULFUR_STATUS_SUCCESS) {
         fprintf(stderr, "Surface Materials failed: %s\n", sulfur_status_string(status));
         return 1;

@@ -16,7 +16,7 @@ vec3 sulfur_linear_to_srgb(vec3 c)
     return mix(low, high, step(vec3(0.0031308), c));
 }
 
-#if defined(SULFUR_LIGHTING) || defined(SULFUR_COMPOSITE)
+#if defined(SULFUR_LIGHTING) || defined(SULFUR_COMPOSITE) || defined(SULFUR_IBL)
 vec3 sulfur_tone_map(vec3 color, float exposure_ev, uint mode)
 {
     vec3 x = min(max(color, vec3(0.0)) * exp2(exposure_ev), vec3(1e18));
@@ -54,6 +54,24 @@ layout(set = 0, binding = 6) uniform sampler2D metallic_map;
 layout(set = 0, binding = 7) uniform sampler2D roughness_map;
 layout(set = 0, binding = 8) uniform sampler2D occlusion_map;
 layout(set = 0, binding = 9) uniform sampler2D normal_map;
+#endif
+#ifdef SULFUR_IBL
+layout(set = 1, binding = 0) uniform samplerCube environment_radiance;
+layout(set = 1, binding = 1) uniform samplerCube environment_diffuse;
+layout(set = 1, binding = 2) uniform samplerCube environment_specular;
+layout(set = 1, binding = 3) uniform sampler2D environment_brdf;
+
+vec3 environment_direction(uint env, vec3 direction)
+{
+    return vec3(dot(material[env].xyz, direction), dot(material[env + 1u].xyz, direction),
+        dot(material[env + 2u].xyz, direction));
+}
+
+vec3 environment_scale(uint env, float strength)
+{
+    vec4 tint = material[env + 3u];
+    return min(tint.rgb * min(tint.w * strength, 1e30), vec3(1e30));
+}
 #endif
 layout(push_constant) uniform MaterialParameters {
     mat4 transform;
@@ -254,6 +272,145 @@ vec3 material_brdf(vec3 normal, vec3 view, vec3 direction, vec3 base_color, vec3
 }
 #endif
 
+#ifdef SULFUR_MATERIAL_TRADITIONAL
+const float area_pi = 3.141592653589793;
+
+float area_length(vec3 v)
+{
+    float scale = max(abs(v.x), max(abs(v.y), abs(v.z)));
+    return scale > 0.0 ? scale * length(v / scale) : 0.0;
+}
+
+vec3 area_response(vec3 normal, vec3 view, vec3 direction, vec3 diffuse, vec3 specular,
+    float metallic, float roughness)
+{
+    float incidence = clamp(dot(normal, direction), 0.0, 1.0);
+    if (incidence == 0.0) {
+        return vec3(0.0);
+    }
+#ifdef SULFUR_LIGHTING
+    return material_brdf(normal, view, direction, diffuse, specular, metallic, roughness, incidence);
+#else
+    float highlight = dot(normal, view) > 0.0
+        ? pow(max(dot(normal, material_unit(direction + view)), 0.0), roughness) : 0.0;
+    return (diffuse + specular * highlight) * incidence;
+#endif
+}
+
+vec3 area_integrate(vec3 center, vec4 axis1, vec4 axis2, vec3 normal, vec3 view,
+    vec3 diffuse, vec3 specular, float metallic, float roughness)
+{
+    uint flags = uint(axis2.w);
+    uint shape = flags & 3u;
+    bool two_sided = (flags & 4u) != 0u;
+    uint count = flags >> 3u;
+    float range = axis1.w;
+    if (any(isnan(center)) || any(isinf(center))) {
+        return vec3(0.0);
+    }
+    if (shape == 2u) {
+        float radius = axis1.x;
+        float center_distance = area_length(center);
+        bool inside = center_distance < radius;
+        if (isinf(center_distance) || (inside && !two_sided) ||
+            (range > 0.0 && abs(center_distance - radius) >= range)) {
+            return vec3(0.0);
+        }
+        vec3 axis = center_distance > 0.0 ? center / center_distance : vec3(0.0, 0.0, 1.0);
+        vec3 right = normalize(cross(abs(axis.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0), axis));
+        vec3 up = cross(axis, right);
+        float ratio = inside ? center_distance / radius : radius / center_distance;
+        float cone = inside ? 2.0 : ratio * (ratio / (1.0 + sqrt(max(0.0, 1.0 - ratio * ratio))));
+        vec3 sum = vec3(0.0);
+        for (uint i = 0u; i < count; ++i) {
+            float polar = (float(i) + 0.5) * (cone / float(count));
+            float cosine = 1.0 - polar;
+            float sine = sqrt(max(0.0, polar * (2.0 - polar)));
+            float azimuth = 2.0 * area_pi * fract((float(i) + 0.5) * 0.61803398875);
+            vec3 direction = axis * cosine + (right * cos(azimuth) + up * sin(azimuth)) * sine;
+            if (range > 0.0) {
+                float ray_distance = inside
+                    ? radius * (ratio * cosine + sqrt(max(0.0, 1.0 - ratio * ratio * sine * sine)))
+                    : (center_distance - radius) * ((1.0 + ratio) /
+                        max(cosine + sqrt(max(0.0, ratio * ratio - sine * sine)), 1e-12));
+                if (ray_distance >= range) {
+                    continue;
+                }
+            }
+            sum += area_response(normal, view, direction, diffuse, specular, metallic, roughness);
+        }
+        return sum * ((2.0 * area_pi * cone) / float(count));
+    }
+
+    float half_width = length(axis1.xyz), half_height = length(axis2.xyz);
+    vec3 right = axis1.xyz / half_width, up = axis2.xyz / half_height;
+    vec3 face = cross(right, up);
+    float side = dot(-center, face);
+    float height = abs(side);
+    if ((!two_sided && side <= 0.0) || height == 0.0 || (range > 0.0 && height >= range)) {
+        return vec3(0.0);
+    }
+    vec2 foot = -vec2(dot(center, right), dot(center, up));
+    bool disk = shape == 1u;
+    vec2 nearest = disk ? foot * max(0.0, 1.0 - half_width / max(length(foot), 1e-20))
+                        : foot - clamp(foot, -vec2(half_width, half_height), vec2(half_width, half_height));
+    if (range > 0.0 && area_length(vec3(nearest, height)) >= range) {
+        return vec3(0.0);
+    }
+    bool inside = disk ? length(foot) < half_width :
+        all(lessThan(abs(foot), vec2(half_width, half_height)));
+    uint grid = uint(sqrt(float(count)));
+    if (inside && height < 0.5 * min(half_width, half_height)) {
+        vec3 sum = vec3(0.0);
+        for (uint i = 0u; i < grid; ++i) {
+            float angle = (2.0 * area_pi / float(grid)) * (float(i) + 0.5);
+            vec2 ray = vec2(cos(angle), sin(angle));
+            float exit_distance;
+            if (disk) {
+                float along = dot(foot, ray);
+                exit_distance = sqrt(max(0.0, along * along + half_width * half_width - dot(foot, foot))) - along;
+            } else {
+                vec2 edges = vec2(half_width, half_height) - foot * sign(ray);
+                vec2 exits = edges / max(abs(ray), vec2(1e-12));
+                exit_distance = min(exits.x, exits.y);
+            }
+            float span = 1.0 - height / length(vec2(height, exit_distance));
+            vec3 tangent = right * ray.x + up * ray.y;
+            for (uint j = 0u; j < grid; ++j) {
+                float polar = (float(j) + 0.5) * span / float(grid);
+                float cosine = 1.0 - polar;
+                if (range > 0.0 && height >= range * cosine) {
+                    continue;
+                }
+                vec3 direction = tangent * sqrt(max(0.0, polar * (2.0 - polar))) - face * (sign(side) * cosine);
+                sum += area_response(normal, view, direction, diffuse, specular, metallic, roughness) * span;
+            }
+        }
+        return sum * (2.0 * area_pi / float(count));
+    }
+
+    float patch_area = (disk ? area_pi : 4.0) * half_width * half_height / float(count);
+    vec3 sum = vec3(0.0);
+    for (uint i = 0u; i < count; ++i) {
+        vec2 uv = (vec2(i % grid, i / grid) + 0.5) / float(grid);
+        if (disk) {
+            float angle = 2.0 * area_pi * uv.x;
+            uv = sqrt(uv.y) * vec2(cos(angle), sin(angle));
+        } else {
+            uv = 2.0 * uv - 1.0;
+        }
+        vec3 offset = center + axis1.xyz * uv.x + axis2.xyz * uv.y;
+        float distance = area_length(offset);
+        if (!(distance > 0.0) || isinf(distance) || (range > 0.0 && distance >= range)) {
+            continue;
+        }
+        float solid_angle = min(2.0 * area_pi, ((patch_area / distance) / distance) * clamp(height / distance, 0.0, 1.0));
+        sum += area_response(normal, view, offset / distance, diffuse, specular, metallic, roughness) * solid_angle;
+    }
+    return sum;
+}
+#endif
+
 void main()
 {
     uint base = parameters.base;
@@ -277,6 +434,26 @@ void main()
         gl_FragCoord.x >= parameters.clip.z || gl_FragCoord.y >= parameters.clip.w) {
         discard;
     }
+#ifdef SULFUR_IBL
+    uint env = base + uint(material[base + 12u].w);
+    if (material[env + 4u].y != 0.0) {
+        vec4 clip_ray = vec4(surface_uv * 2.0 - 1.0, 1.0, 1.0);
+        vec3 direction = vec3(dot(material[env + 5u], clip_ray),
+            dot(material[env + 6u], clip_ray), dot(material[env + 7u], clip_ray));
+        vec3 ray = environment_direction(env, material_unit(direction));
+        uint preview = uint(material[env + 4u].w);
+        vec3 sky = preview == 1u ? textureLod(environment_diffuse, ray, 0.0).rgb :
+            preview == 2u ? textureLod(environment_specular, ray, material[env + 8u].x * material[env + 4u].x).rgb :
+            textureLod(environment_radiance, ray, 0.0).rgb;
+        vec3 background = min(sky * environment_scale(env, material[env + 2u].w), vec3(1e30));
+        if (parameters.srgb_attachment != 2u) {
+            vec4 settings = material[base + 4u];
+            background = min(sulfur_tone_map(background, settings.z, uint(settings.w)), vec3(1.0));
+        }
+        output_color = vec4(parameters.srgb_attachment == 0u ? sulfur_linear_to_srgb(background) : background, 1.0);
+        return;
+    }
+#endif
     vec4 sampled_diffuse = material_sample(diffuse_map, 1u, flags.xy,
         material_uv(material[base + 13u], (flags.w & 4u) != 0u));
     float alpha = diffuse.a * surface_color.a * sampled_diffuse.a;
@@ -334,6 +511,32 @@ void main()
     vec3 reflected = sulfur_srgb_to_linear(specular.rgb) *
                      material_sample(specular_map, 4u, flags.xy, surface_uv).rgb;
 #endif
+#ifdef SULFUR_IBL
+    vec3 diffuse_scale = environment_scale(env, material[env].w);
+    if (dot(normal, normal) > 0.0) {
+        float nv = clamp(dot(normal, towards_view), 0.0, 1.0);
+        vec3 specular_scale = environment_scale(env, material[env + 1u].w);
+        vec3 indirect_diffuse = textureLod(environment_diffuse, environment_direction(env, normal), 0.0).rgb;
+#ifndef SULFUR_LIGHTING
+        float roughness = clamp(sqrt(2.0 / (2.0 + specular.w * shine)), 0.045, 1.0);
+#endif
+        vec3 indirect_specular = vec3(0);
+        if (nv > 0.0 && any(greaterThan(specular_scale, vec3(0)))) {
+            vec3 ray = environment_direction(env, reflect(-towards_view, normal));
+            indirect_specular = textureLod(environment_specular, ray, roughness * material[env + 4u].x).rgb;
+        }
+#ifdef SULFUR_LIGHTING
+        vec2 brdf = textureLod(environment_brdf, vec2(nv, roughness), 0.0).rg;
+        vec3 fresnel = f0 + (max(vec3(1.0 - roughness), f0) - f0) * pow(1.0 - nv, 5.0);
+        color += occlusion * (min(diffuse_scale * indirect_diffuse, vec3(1e30)) *
+            (base_color * (1.0 - metallic) * (1.0 - fresnel)) +
+            min(specular_scale * indirect_specular, vec3(1e30)) * (f0 * brdf.x + brdf.y));
+#else
+        color += min(diffuse_scale * indirect_diffuse, vec3(1e30)) * base_color +
+            min(specular_scale * indirect_specular, vec3(1e30)) * reflected;
+#endif
+    }
+#endif
     uint light_count = uint(material[base + 4u].x);
     for (uint i = 0u; i < light_count; ++i) {
         uint light_base = base + header_size + 4u * i;
@@ -345,7 +548,23 @@ void main()
         vec3 light_color = sulfur_srgb_to_linear(light.rgb);
         uint kind = uint(source.w);
         if (kind == 0u) {
+#ifdef SULFUR_IBL
+            if (material[env + 4u].z == 0.0 && any(greaterThan(diffuse_scale, vec3(0)))) continue;
+#endif
             color += ambient_color * (light_color * light.w);
+            continue;
+        }
+        if (kind == 4u) {
+            vec4 axis1 = material[light_base + 2u];
+            vec4 axis2 = material[light_base + 3u];
+#ifdef SULFUR_LIGHTING
+            vec3 integrated = area_integrate(source.xyz - world_position, axis1, axis2, normal, towards_view,
+                base_color, f0, metallic, roughness);
+#else
+            vec3 integrated = area_integrate(source.xyz - world_position, axis1, axis2, normal, towards_view,
+                base_color, reflected, 0.0, max(1.0, specular.w * shine));
+#endif
+            color += min(integrated * (light_color * light.w), vec3(1e30));
             continue;
         }
         vec3 direction = source.xyz;
@@ -409,7 +628,7 @@ void main()
 #else
     color += base_color;
 #endif
-#ifdef SULFUR_LIGHTING
+#if defined(SULFUR_LIGHTING) || defined(SULFUR_IBL)
     if (parameters.srgb_attachment != 2u) {
         vec4 settings = material[base + 4u];
         color = min(sulfur_tone_map(color, settings.z, uint(settings.w)), vec3(1.0));

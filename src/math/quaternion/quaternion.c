@@ -21,6 +21,7 @@ typedef struct quat_push {
 } quat_push;
 #endif
 
+#ifdef SULFUR_CURVES_ONLY
 sulfur_quatf sulfur_quatf_make(float x, float y, float z, float w) { return (sulfur_quatf){x, y, z, w}; }
 sulfur_quatf sulfur_quatf_identity(void) { return (sulfur_quatf){0.0f, 0.0f, 0.0f, 1.0f}; }
 sulfur_quatf sulfur_quatf_add(sulfur_quatf a, sulfur_quatf b) { return (sulfur_quatf){a.x + b.x, a.y + b.y, a.z + b.z, a.w + b.w}; }
@@ -529,7 +530,7 @@ bool sulfur_quatd_approx_equal(sulfur_quatd a, sulfur_quatd b, double abs_tol, d
            sulfur_math_approx_equal_f64(a.w, b.w, abs_tol, rel_tol);
 }
 
-#ifndef SULFUR_CURVES_ONLY
+#else
 static sulfur_status quat_partition(void *user, uint64_t first, uint32_t count,
                                     void *push, uint32_t size, uint32_t workgroups[3])
 {
