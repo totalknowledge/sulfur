@@ -50,10 +50,10 @@ static sulfur_status slider_event(sulfur_ui_slider *slider,
     sulfur_ui_slider_event_kind kind, double previous, double value,
     sulfur_ui_activation_source source, uint64_t timestamp)
 {
-    sulfur_ui_context *context = slider->button->control.context;
+    sulfur_ui_context *context = slider->control.context;
     sulfur_ui_slider_event event = {
         .context_id = context->config.context_id,
-        .control_id = slider->button->control.id,
+        .control_id = slider->control.id,
         .kind = kind,
         .previous = previous,
         .value = value,
@@ -62,13 +62,6 @@ static sulfur_status slider_event(sulfur_ui_slider *slider,
     };
     return sulfur_event_enqueue(context->config.events,
         &sulfur_ui_slider_event_type, &event);
-}
-
-static void slider_dirty(sulfur_ui_slider *slider)
-{
-    sulfur_ui_context *context = slider->button->control.context;
-    sulfur_ui_mark_dirty(context);
-    sulfur_ui_notify_dirty(context);
 }
 
 static double slider_display(const sulfur_ui_slider *slider)
@@ -91,11 +84,14 @@ static sulfur_status slider_change(sulfur_ui_slider *slider, double value,
         slider->value = next;
         slider->preview = next;
     }
-    slider_dirty(slider);
-    return notify ? slider_event(slider, preview_only
+    sulfur_status status = notify ? slider_event(slider, preview_only
         ? SULFUR_UI_SLIDER_PREVIEW_CHANGED : SULFUR_UI_SLIDER_VALUE_CHANGED,
         previous, next, source, timestamp) : SULFUR_STATUS_SUCCESS;
+    sulfur_ui_control_invalidate(&slider->control);
+    return status;
 }
+
+static const sulfur_ui_control_ops slider_ops;
 
 sulfur_status sulfur_ui_slider_create(sulfur_ui_context *context,
                                        sulfur_ui_slider **slider)
@@ -108,49 +104,45 @@ sulfur_status sulfur_ui_slider_create(sulfur_ui_context *context,
     if (created == NULL) {
         return SULFUR_STATUS_ALLOCATION_FAILED;
     }
-    sulfur_ui_button *button = NULL;
-    sulfur_status status = sulfur_ui_button_create(context, &button);
+    sulfur_status status = sulfur_ui_control_register(context, &created->control,
+        &slider_ops, SULFUR_UI_ROLE_SLIDER, (sulfur_ui_rect){0.0, 0.0, 160.0, 32.0});
     if (status != SULFUR_STATUS_SUCCESS) {
         free(created);
         return status;
     }
-    created->button = button;
+    sulfur_ui_style_init(&created->style, SULFUR_UI_STYLE_STANDARD);
     created->maximum = 100.0;
     created->track_thickness = 6.0;
     created->handle_width = 18.0;
     created->handle_height = 18.0;
-    button->slider = created;
-    button->control.bounds = (sulfur_ui_rect){0.0, 0.0, 160.0, 32.0};
     *slider = created;
+    sulfur_ui_notify_dirty(context);
     return SULFUR_STATUS_SUCCESS;
 }
 
 void sulfur_ui_slider_destroy(sulfur_ui_slider *slider)
 {
     if (slider != NULL) {
-        sulfur_ui_button_destroy(slider->button);
+        sulfur_ui_control_destroy(&slider->control);
     }
 }
 
-void sulfur_ui_slider_release(sulfur_ui_slider *slider)
+static void slider_destroy(sulfur_ui_control *control)
 {
+    sulfur_ui_slider *slider = (sulfur_ui_slider *)control;
     for (size_t layer = 0U; layer < SULFUR_UI_SLIDER_LAYER_COUNT; ++layer) {
         for (size_t state = 0U; state < SULFUR_UI_VISUAL_STATE_COUNT; ++state) {
             sulfur_ui_skin_release(&slider->skins[layer][state]);
         }
     }
-    free(slider);
 }
 
-void sulfur_ui_slider_release_resources(sulfur_ui_slider *slider)
+static void slider_release_graphics(sulfur_ui_control *control)
 {
+    sulfur_ui_slider *slider = (sulfur_ui_slider *)control;
     for (size_t layer = 0U; layer < SULFUR_UI_SLIDER_LAYER_COUNT; ++layer) {
         for (size_t state = 0U; state < SULFUR_UI_VISUAL_STATE_COUNT; ++state) {
-            sulfur_ui_skin *skin = &slider->skins[layer][state];
-            if (skin->texture != NULL &&
-                sulfur_graphics_texture_destroy(skin->texture) == SULFUR_STATUS_SUCCESS) {
-                skin->texture = NULL;
-            }
+            sulfur_ui_skin_release_texture(&slider->skins[layer][state]);
         }
     }
 }
@@ -165,7 +157,7 @@ static sulfur_status slider_replace_skin(sulfur_ui_slider *slider, sulfur_ui_sli
         sulfur_svg_destroy(owned);
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    return sulfur_ui_skin_replace(slider->button->control.context, &slider->skins[layer][state],
+    return sulfur_ui_skin_replace(slider->control.context, &slider->skins[layer][state],
                                    document, owned, element_id, sizing, nine_slice);
 }
 
@@ -209,7 +201,7 @@ sulfur_status sulfur_ui_slider_set_ticks(sulfur_ui_slider *slider, uint32_t coun
     if (slider->tick_count != count || slider->show_tick_labels != labels) {
         slider->tick_count = count;
         slider->show_tick_labels = labels;
-        slider_dirty(slider);
+        sulfur_ui_control_invalidate(&slider->control);
     }
     return SULFUR_STATUS_SUCCESS;
 }
@@ -221,14 +213,14 @@ sulfur_status sulfur_ui_slider_set_value_display(sulfur_ui_slider *slider, bool 
     }
     if (slider->show_value != visible) {
         slider->show_value = visible;
-        slider_dirty(slider);
+        sulfur_ui_control_invalidate(&slider->control);
     }
     return SULFUR_STATUS_SUCCESS;
 }
 
 sulfur_ui_control *sulfur_ui_slider_control(sulfur_ui_slider *slider)
 {
-    return slider == NULL ? NULL : &slider->button->control;
+    return slider == NULL ? NULL : &slider->control;
 }
 
 sulfur_status sulfur_ui_slider_get_value(const sulfur_ui_slider *slider,
@@ -258,7 +250,7 @@ sulfur_status sulfur_ui_slider_set_value(sulfur_ui_slider *slider,
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     if (slider->dragging) {
-        sulfur_status status = sulfur_ui_cancel_button(slider->button, 0U);
+        sulfur_status status = sulfur_ui_control_cancel(&slider->control, 0U);
         if (status != SULFUR_STATUS_SUCCESS) {
             return status;
         }
@@ -285,7 +277,7 @@ sulfur_status sulfur_ui_slider_set_range(sulfur_ui_slider *slider,
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     if (slider->dragging) {
-        sulfur_status status = sulfur_ui_cancel_button(slider->button, 0U);
+        sulfur_status status = sulfur_ui_control_cancel(&slider->control, 0U);
         if (status != SULFUR_STATUS_SUCCESS) {
             return status;
         }
@@ -294,7 +286,7 @@ sulfur_status sulfur_ui_slider_set_range(sulfur_ui_slider *slider,
     slider->maximum = maximum;
     slider->value = normalized_value(slider, slider->value);
     slider->preview = slider->value;
-    slider_dirty(slider);
+    sulfur_ui_control_invalidate(&slider->control);
     return SULFUR_STATUS_SUCCESS;
 }
 
@@ -314,7 +306,7 @@ sulfur_status sulfur_ui_slider_set_step(sulfur_ui_slider *slider, double step)
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     if (slider->dragging) {
-        sulfur_status status = sulfur_ui_cancel_button(slider->button, 0U);
+        sulfur_status status = sulfur_ui_control_cancel(&slider->control, 0U);
         if (status != SULFUR_STATUS_SUCCESS) {
             return status;
         }
@@ -322,7 +314,7 @@ sulfur_status sulfur_ui_slider_set_step(sulfur_ui_slider *slider, double step)
     slider->step = step;
     slider->value = normalized_value(slider, slider->value);
     slider->preview = slider->value;
-    slider_dirty(slider);
+    sulfur_ui_control_invalidate(&slider->control);
     return SULFUR_STATUS_SUCCESS;
 }
 
@@ -334,11 +326,11 @@ sulfur_status sulfur_ui_slider_set_orientation(sulfur_ui_slider *slider,
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     if (slider->dragging) {
-        sulfur_status status = sulfur_ui_cancel_button(slider->button, 0U);
+        sulfur_status status = sulfur_ui_control_cancel(&slider->control, 0U);
         if (status != SULFUR_STATUS_SUCCESS) return status;
     }
     slider->orientation = orientation;
-    slider_dirty(slider);
+    sulfur_ui_control_invalidate(&slider->control);
     return SULFUR_STATUS_SUCCESS;
 }
 
@@ -349,11 +341,11 @@ sulfur_status sulfur_ui_slider_set_reversed(sulfur_ui_slider *slider,
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     if (slider->dragging) {
-        sulfur_status status = sulfur_ui_cancel_button(slider->button, 0U);
+        sulfur_status status = sulfur_ui_control_cancel(&slider->control, 0U);
         if (status != SULFUR_STATUS_SUCCESS) return status;
     }
     slider->reversed = reversed;
-    slider_dirty(slider);
+    sulfur_ui_control_invalidate(&slider->control);
     return SULFUR_STATUS_SUCCESS;
 }
 
@@ -395,7 +387,7 @@ sulfur_status sulfur_ui_slider_set_update_mode(sulfur_ui_slider *slider,
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     if (slider->dragging) {
-        sulfur_status status = sulfur_ui_cancel_button(slider->button, 0U);
+        sulfur_status status = sulfur_ui_control_cancel(&slider->control, 0U);
         if (status != SULFUR_STATUS_SUCCESS) return status;
     }
     slider->update_mode = mode;
@@ -419,9 +411,7 @@ sulfur_status sulfur_ui_slider_set_style(sulfur_ui_slider *slider,
     if (slider == NULL || style == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    slider->button->style = *style;
-    slider_dirty(slider);
-    return SULFUR_STATUS_SUCCESS;
+    return sulfur_ui_style_set(&slider->control, &slider->style, style);
 }
 
 sulfur_status sulfur_ui_slider_set_geometry(sulfur_ui_slider *slider,
@@ -436,31 +426,37 @@ sulfur_status sulfur_ui_slider_set_geometry(sulfur_ui_slider *slider,
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     if (slider->dragging) {
-        sulfur_status status = sulfur_ui_cancel_button(slider->button, 0U);
+        sulfur_status status = sulfur_ui_control_cancel(&slider->control, 0U);
         if (status != SULFUR_STATUS_SUCCESS) return status;
     }
     slider->track_thickness = track_thickness;
     slider->handle_width = handle_width;
     slider->handle_height = handle_height;
-    slider_dirty(slider);
+    sulfur_ui_control_invalidate(&slider->control);
     return SULFUR_STATUS_SUCCESS;
 }
 
 sulfur_status sulfur_ui_slider_measure(const sulfur_ui_slider *slider,
-                                       double *width, double *height)
+    double *width, double *height)
 {
-    if (slider == NULL || width == NULL || height == NULL) {
-        return SULFUR_STATUS_INVALID_ARGUMENT;
-    }
-    *width = slider->orientation == SULFUR_UI_SLIDER_HORIZONTAL ? 160.0 : 32.0;
-    *height = slider->orientation == SULFUR_UI_SLIDER_HORIZONTAL ? 32.0 : 160.0;
+    return sulfur_ui_control_measure(slider == NULL ? NULL : &slider->control, width, height);
+}
+
+static sulfur_status slider_measure(const sulfur_ui_control *control, double *width, double *height)
+{
+    const sulfur_ui_slider *slider = (const sulfur_ui_slider *)control;
+    bool horizontal = slider->orientation == SULFUR_UI_SLIDER_HORIZONTAL;
+    *width = fmax(horizontal ? 160.0 : 32.0, slider->handle_width) +
+        control->padding.left + control->padding.right;
+    *height = fmax(horizontal ? 32.0 : 160.0, slider->handle_height) +
+        control->padding.top + control->padding.bottom;
     return SULFUR_STATUS_SUCCESS;
 }
 
 static void slider_axis(const sulfur_ui_slider *slider, double *start,
                         double *travel)
 {
-    const sulfur_ui_control *control = &slider->button->control;
+    const sulfur_ui_control *control = &slider->control;
     double origin = 0.0;
     double extent = 0.0;
     double leading = 0.0;
@@ -520,9 +516,10 @@ static double slider_from_coordinate(const sulfur_ui_slider *slider,
     return slider->minimum + fraction * (slider->maximum - slider->minimum);
 }
 
-sulfur_status sulfur_ui_slider_begin(sulfur_ui_slider *slider, double x,
-    double y, sulfur_ui_activation_source source, sulfur_input_device_id device,
-    uint64_t contact, uint64_t timestamp)
+static sulfur_status slider_drag(sulfur_ui_slider *slider, double x, double y, uint64_t timestamp);
+
+static sulfur_status slider_begin(sulfur_ui_slider *slider, double x, double y,
+    sulfur_ui_activation_source source, uint64_t timestamp)
 {
     if (slider == NULL || !isfinite(x) || !isfinite(y)) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
@@ -537,16 +534,14 @@ sulfur_status sulfur_ui_slider_begin(sulfur_ui_slider *slider, double x,
     slider_axis(slider, &start, &travel);
     double center = start + slider_fraction(slider, slider->value) * travel;
     double perpendicular = slider->orientation == SULFUR_UI_SLIDER_HORIZONTAL
-        ? y - (slider->button->control.bounds.y +
-               slider->button->control.bounds.height * 0.5)
-        : x - (slider->button->control.bounds.x +
-               slider->button->control.bounds.width * 0.5);
+        ? y - (slider->control.bounds.y +
+               slider->control.bounds.height * 0.5)
+        : x - (slider->control.bounds.x +
+               slider->control.bounds.width * 0.5);
     bool on_handle = fabs(coordinate - center) <= handle_along * 0.5 &&
                      fabs(perpendicular) <= handle_across * 0.5;
     slider->dragging = true;
     slider->drag_source = source;
-    slider->drag_device = device;
-    slider->drag_contact = contact;
     slider->preview = slider->value;
     slider->drag_offset = on_handle ? coordinate - center : 0.0;
     sulfur_status status = slider_event(slider, SULFUR_UI_SLIDER_DRAG_STARTED,
@@ -571,18 +566,15 @@ sulfur_status sulfur_ui_slider_begin(sulfur_ui_slider *slider, double x,
             (start + slider_fraction(slider, slider_display(slider)) * travel);
         return status;
     }
-    return sulfur_ui_slider_drag(slider, x, y, device, contact, timestamp);
+    return slider_drag(slider, x, y, timestamp);
 }
 
-sulfur_status sulfur_ui_slider_drag(sulfur_ui_slider *slider, double x,
-    double y, sulfur_input_device_id device, uint64_t contact,
-    uint64_t timestamp)
+static sulfur_status slider_drag(sulfur_ui_slider *slider, double x, double y, uint64_t timestamp)
 {
     if (slider == NULL || !isfinite(x) || !isfinite(y)) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    if (!slider->dragging || slider->drag_device != device ||
-        slider->drag_contact != contact) {
+    if (!slider->dragging) {
         return SULFUR_STATUS_SUCCESS;
     }
     double coordinate = slider->orientation == SULFUR_UI_SLIDER_HORIZONTAL ? x : y;
@@ -591,7 +583,7 @@ sulfur_status sulfur_ui_slider_drag(sulfur_ui_slider *slider, double x,
         slider->update_mode == SULFUR_UI_SLIDER_COMMIT_ON_RELEASE, true);
 }
 
-sulfur_status sulfur_ui_slider_finish(sulfur_ui_slider *slider, bool complete,
+static sulfur_status sulfur_ui_slider_finish(sulfur_ui_slider *slider, bool complete,
     uint64_t timestamp)
 {
     if (slider == NULL) {
@@ -604,7 +596,7 @@ sulfur_status sulfur_ui_slider_finish(sulfur_ui_slider *slider, bool complete,
     sulfur_ui_activation_source source = slider->drag_source;
     if (!complete) {
         slider->preview = slider->value;
-        slider_dirty(slider);
+        sulfur_ui_mark_dirty(slider->control.context);
         return slider_event(slider, SULFUR_UI_SLIDER_DRAG_CANCELLED,
             slider->value, slider->value, source, timestamp);
     }
@@ -645,7 +637,7 @@ static double slider_next_step(const sulfur_ui_slider *slider, bool increase)
     return (double)fmaxl(slider->minimum, fminl(slider->maximum, stepped));
 }
 
-sulfur_status sulfur_ui_slider_adjust(sulfur_ui_slider *slider, int direction,
+static sulfur_status sulfur_ui_slider_adjust(sulfur_ui_slider *slider, int direction,
     bool page, sulfur_ui_activation_source source, uint64_t timestamp)
 {
     if (slider == NULL || (direction != -1 && direction != 1)) {
@@ -669,7 +661,7 @@ sulfur_status sulfur_ui_slider_adjust(sulfur_ui_slider *slider, int direction,
     return slider_change(slider, next, source, timestamp, false, true);
 }
 
-sulfur_status sulfur_ui_slider_wheel(sulfur_ui_slider *slider, double delta,
+static sulfur_status sulfur_ui_slider_wheel(sulfur_ui_slider *slider, double delta,
     uint64_t timestamp, bool *handled)
 {
     if (slider == NULL || handled == NULL || !isfinite(delta)) {
@@ -687,14 +679,14 @@ sulfur_status sulfur_ui_slider_wheel(sulfur_ui_slider *slider, double delta,
         timestamp, false, true);
 }
 
-sulfur_status sulfur_ui_slider_key(sulfur_ui_slider *slider, uint32_t code,
+static sulfur_status sulfur_ui_slider_key(sulfur_ui_slider *slider, uint32_t code,
     uint64_t timestamp, bool *handled)
 {
     if (slider == NULL || handled == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     sulfur_ui_input_bindings *bindings =
-        &slider->button->control.context->config.bindings;
+        &slider->control.context->config.bindings;
     int direction = 0;
     bool page = false;
     if (code == bindings->home) {
@@ -735,13 +727,14 @@ static sulfur_status slider_artwork(sulfur_ui_slider *slider, sulfur_ui_slider_l
     sulfur_graphics_target *target, sulfur_ui_rect bounds, double scale,
     sulfur_graphics_color tint, sulfur_graphics_color fallback, double radius)
 {
-    sulfur_ui_skin *skin = sulfur_ui_skin_active(slider->button, slider->skins[layer]);
+    sulfur_ui_visual state = sulfur_ui_control_visual(&slider->control, slider->dragging, false);
+    sulfur_ui_skin *skin = sulfur_ui_skin_active(&state, slider->skins[layer]);
     if (layer == SULFUR_UI_SLIDER_FOCUS_INDICATOR &&
         slider->skins[layer][SULFUR_UI_VISUAL_FOCUS].document != NULL) {
         skin = &slider->skins[layer][SULFUR_UI_VISUAL_FOCUS];
     }
     if (skin != NULL) {
-        return sulfur_ui_skin_draw(slider->button->control.context, skin, bounds,
+        return sulfur_ui_skin_draw(slider->control.context, skin, bounds,
                                     target, scale, tint);
     }
     if (fallback.alpha == 0.0f) {
@@ -755,11 +748,11 @@ static sulfur_status slider_artwork(sulfur_ui_slider *slider, sulfur_ui_slider_l
         (float)bounds.width, (float)bounds.height, (float)radius, fallback);
 }
 
-sulfur_status sulfur_ui_slider_render(sulfur_ui_slider *slider,
+static sulfur_status slider_render(sulfur_ui_control *control,
     sulfur_graphics_target *target, double scale)
 {
-    sulfur_ui_button *button = slider->button;
-    sulfur_ui_rect bounds = button->control.bounds;
+    sulfur_ui_slider *slider = (sulfur_ui_slider *)control;
+    sulfur_ui_rect bounds = slider->control.bounds;
     if (bounds.width <= 0.0 || bounds.height <= 0.0) {
         return SULFUR_STATUS_SUCCESS;
     }
@@ -769,14 +762,11 @@ sulfur_status sulfur_ui_slider_render(sulfur_ui_slider *slider,
         bounds.height > FLT_MAX * 0.25) {
         return SULFUR_STATUS_INVALID_RANGE;
     }
-    sulfur_ui_button_state state = {0};
-    sulfur_status status = sulfur_ui_button_get_state(button, &state);
-    if (status != SULFUR_STATUS_SUCCESS) {
-        return status;
-    }
+    sulfur_ui_visual state = sulfur_ui_control_visual(control, slider->dragging, false);
+    sulfur_status status = SULFUR_STATUS_SUCCESS;
     sulfur_ui_style_values values = {0};
-    sulfur_ui_style_resolve(button->control.context->theme,
-        &button->style, &state, &values);
+    sulfur_ui_style_resolve(slider->control.context->theme,
+        &slider->style, &state, &values);
     sulfur_graphics_color track = values.border;
     sulfur_graphics_color fill = values.focus;
     sulfur_graphics_color handle = values.background;
@@ -823,7 +813,7 @@ sulfur_status sulfur_ui_slider_render(sulfur_ui_slider *slider,
                                 tint, track, thickness * 0.5);
     }
     if (status == SULFUR_STATUS_SUCCESS && has_fill && fill_length > 0.0) {
-        sulfur_ui_skin *fill_skin = sulfur_ui_skin_active(button,
+        sulfur_ui_skin *fill_skin = sulfur_ui_skin_active(&state,
             slider->skins[SULFUR_UI_SLIDER_FILLED_TRACK]);
         if (fill_skin == NULL) {
             status = sulfur_graphics_fill_rounded_rect(target, (float)fill_bounds.x,
@@ -841,7 +831,7 @@ sulfur_status sulfur_ui_slider_render(sulfur_ui_slider *slider,
                     status = sulfur_graphics_set_clip(target, (float)left, (float)top,
                         (float)(right - left), (float)(bottom - top));
                     if (status == SULFUR_STATUS_SUCCESS) {
-                        status = sulfur_ui_skin_draw(button->control.context, fill_skin,
+                        status = sulfur_ui_skin_draw(slider->control.context, fill_skin,
                             track_bounds, target, scale, tint);
                         sulfur_status restored = sulfur_graphics_set_clip(target, x, y, width, height);
                         if (status == SULFUR_STATUS_SUCCESS) {
@@ -856,7 +846,7 @@ sulfur_status sulfur_ui_slider_render(sulfur_ui_slider *slider,
     sulfur_graphics_font *font = values.font;
     if (status == SULFUR_STATUS_SUCCESS && font == NULL &&
         ((slider->show_tick_labels && slider->tick_count > 0U) || slider->show_value)) {
-        status = sulfur_graphics_get_default_font(button->control.context->config.graphics, &font);
+        status = sulfur_graphics_get_default_font(slider->control.context->config.graphics, &font);
     }
     float label_size = (float)fmin(values.font_size, 11.0);
     sulfur_graphics_color text = values.text;
@@ -905,3 +895,76 @@ sulfur_status sulfur_ui_slider_render(sulfur_ui_slider *slider,
     }
     return status;
 }
+
+
+static sulfur_status slider_interact(sulfur_ui_control *control,
+    const sulfur_ui_interaction *interaction, bool *handled)
+{
+    sulfur_ui_slider *slider = (sulfur_ui_slider *)control;
+    sulfur_ui_context *context = control->context;
+    sulfur_ui_activation_source source = interaction->source;
+    uint64_t timestamp = interaction->timestamp;
+    *handled = true;
+    if (interaction->kind == SULFUR_UI_INTERACTION_BEGIN) {
+        sulfur_status status = sulfur_ui_queue(context, control, SULFUR_UI_PRESSED, source, timestamp);
+        sulfur_ui_mark_dirty(context);
+        return status == SULFUR_STATUS_SUCCESS
+            ? slider_begin(slider, interaction->x, interaction->y, source, timestamp) : status;
+    }
+    if (interaction->kind == SULFUR_UI_INTERACTION_MOVE) {
+        return slider_drag(slider, interaction->x, interaction->y, timestamp);
+    }
+    bool complete = interaction->kind == SULFUR_UI_INTERACTION_RELEASE;
+    sulfur_ui_mark_dirty(context);
+    sulfur_status status = sulfur_ui_slider_finish(slider, complete, timestamp);
+    return status == SULFUR_STATUS_SUCCESS
+        ? sulfur_ui_queue(context, control, complete ? SULFUR_UI_RELEASED : SULFUR_UI_CANCELLED,
+            source, timestamp) : status;
+}
+
+static sulfur_status slider_input(sulfur_ui_control *control, const sulfur_input_event *event,
+    sulfur_ui_activation_source source, uint32_t code, bool *handled)
+{
+    sulfur_ui_slider *slider = (sulfur_ui_slider *)control;
+    if (source == SULFUR_UI_SOURCE_POINTER && event->kind == SULFUR_INPUT_SCROLLED &&
+        event->control_index == 0U) {
+        return sulfur_ui_slider_wheel(slider, event->value, event->monotonic_ns, handled);
+    }
+    if (source == SULFUR_UI_SOURCE_KEYBOARD && (event->kind == SULFUR_INPUT_KEY_PRESSED ||
+        event->kind == SULFUR_INPUT_KEY_REPEATED)) {
+        return sulfur_ui_slider_key(slider, code, event->monotonic_ns, handled);
+    }
+    if (source == SULFUR_UI_SOURCE_CONTROLLER && event->kind == SULFUR_INPUT_BUTTON_PRESSED &&
+        code != 0U) {
+        const sulfur_ui_input_bindings *bindings = &control->context->config.bindings;
+        bool page = code == bindings->slider_page_increase || code == bindings->slider_page_decrease;
+        if (code == bindings->slider_increase || code == bindings->slider_decrease || page) {
+            int direction = code == bindings->slider_increase || code == bindings->slider_page_increase
+                ? 1 : -1;
+            *handled = true;
+            return sulfur_ui_slider_adjust(slider, direction, page, source, event->monotonic_ns);
+        }
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static void slider_accessibility(const sulfur_ui_control *control, sulfur_ui_accessibility *info)
+{
+    const sulfur_ui_slider *slider = (const sulfur_ui_slider *)control;
+    info->has_numeric_value = true;
+    info->minimum_value = slider->minimum;
+    info->maximum_value = slider->maximum;
+    info->current_value = slider->value;
+    info->step_size = slider->step;
+    info->vertical = slider->orientation == SULFUR_UI_SLIDER_VERTICAL;
+}
+
+static const sulfur_ui_control_ops slider_ops = {
+    .destroy = slider_destroy,
+    .release_graphics = slider_release_graphics,
+    .measure = slider_measure,
+    .render = slider_render,
+    .accessibility = slider_accessibility,
+    .interact = slider_interact,
+    .input = slider_input,
+};

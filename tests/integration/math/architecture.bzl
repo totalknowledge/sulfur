@@ -33,8 +33,11 @@ def _assert_architecture(ctx):
         fail("Math Core depends on Math Geometry")
     scene_dependencies = _dependencies(ctx.attr.scene)
     for dep in scene_dependencies:
-        if dep not in allowed + [ctx.attr.scene.label, ctx.attr.mesh_types.label, ctx.attr.appearance.label]:
+        if dep not in allowed + [ctx.attr.scene.label, ctx.attr.mesh_types.label, ctx.attr.appearance.label, ctx.attr.scheduler_native.label]:
             fail("Scene depends on %s" % dep)
+    for dep in _dependencies(ctx.attr.scheduler_native):
+        if dep != ctx.attr.scheduler_native.label:
+            fail("Native Scheduler depends on %s" % dep)
     for target in [ctx.attr.appearance, ctx.attr.mesh_types]:
         for dep in _dependencies(target):
             if dep not in allowed + [ctx.attr.appearance.label, ctx.attr.mesh_types.label]:
@@ -99,7 +102,7 @@ def _arguments(files):
 
 def _test(ctx):
     _assert_architecture(ctx)
-    archives = [_archive(target) for target in [ctx.attr.core, ctx.attr.geometry, ctx.attr.full, ctx.attr.runtime, ctx.attr.status]]
+    archives = [_archive(target) for target in [ctx.attr.core, ctx.attr.geometry, ctx.attr.full, ctx.attr.runtime, ctx.attr.scheduler_native, ctx.attr.status]]
     native = ctx.executable.native_example
     scene = ctx.executable.scene_example
     full = ctx.executable.full_example
@@ -171,6 +174,7 @@ math_architecture_test = rule(
         "native": attr.label(aspects = [_graph]),
         "full": attr.label(aspects = [_graph]),
         "scene": attr.label(aspects = [_graph]),
+        "scheduler_native": attr.label(aspects = [_graph]),
         "mesh_types": attr.label(aspects = [_graph]),
         "appearance": attr.label(aspects = [_graph]),
         "graphics": attr.label(aspects = [_graph]),

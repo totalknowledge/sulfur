@@ -299,6 +299,8 @@ typedef struct sulfur_primitive_options {
     bool vertex_colors;
     sulfur_vec4f color;
     bool tangents;
+    double azimuth_start;
+    bool mirror_bottom_cap_v;
 } sulfur_primitive_options;
 
 typedef enum sulfur_box_faces {
@@ -505,6 +507,8 @@ sulfur_status sulfur_stroke_expand_contours_f64(
     const sulfur_stroke_style_f64 *style, sulfur_contour_f64 **out_contours,
     size_t *out_count, size_t max_points);
 void sulfur_contours_free_f64(sulfur_contour_f64 *contours, size_t count);
+sulfur_status sulfur_contours_triangulate_f64(const sulfur_contour_f64 *contours, size_t count,
+    size_t max_vertices, sulfur_vec2f **vertices, size_t *vertex_count);
 bool sulfur_point_in_contours_f64(sulfur_vec2d point,
                                   const sulfur_contour_f64 *contours,
                                   size_t contour_count, bool even_odd);

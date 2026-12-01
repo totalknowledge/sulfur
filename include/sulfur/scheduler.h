@@ -24,6 +24,7 @@ typedef sulfur_status (*sulfur_scheduler_partition_fn)(void *user, uint64_t firs
                                                          uint32_t count, void *push_constants,
                                                          uint32_t push_constant_size,
                                                          uint32_t workgroups[3]);
+typedef void (*sulfur_scheduler_native_fn)(void *user, uint64_t first, uint64_t end, uint32_t worker);
 
 typedef struct sulfur_scheduler_workload {
     sulfur_compute_program *program;
@@ -33,6 +34,8 @@ typedef struct sulfur_scheduler_workload {
     sulfur_scheduler_partition_fn partition;
     void *user;
     uint64_t profile_key;
+    sulfur_scheduler_native_fn native_partition;
+    void *native_user;
 } sulfur_scheduler_workload;
 
 typedef struct sulfur_scheduler_device_result {
@@ -79,6 +82,8 @@ typedef struct sulfur_scheduler_result {
     uint64_t worker_creations;
     size_t device_result_count;
     sulfur_scheduler_device_result *devices;
+    uint64_t native_elements;
+    uint32_t native_workers;
 } sulfur_scheduler_result;
 
 sulfur_status sulfur_scheduler_create(sulfur_scheduler **scheduler);

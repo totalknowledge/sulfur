@@ -160,7 +160,7 @@ static sulfur_status nearest_batch(sulfur_math_context *context, bool wide,
     const uint64_t strat_key = sulfur_math_workload_key(
         SULFUR_MATH_CLASS_GEOMETRY, 2U, wide ? SULFUR_MATH_F64 : SULFUR_MATH_F32,
         query_count, point_count);
-    const bool allow_multi = query_count >= 128U && work_ops >= 2.0e5;
+    const bool allow_multi = query_count > 1U;
     const bool allow_sched = context != NULL && !context->scheduler_unavailable &&
                              query_count <= SIZE_MAX / gpu_point_size &&
                              point_count <= SIZE_MAX / gpu_point_size &&
@@ -304,15 +304,16 @@ static sulfur_status nearest_batch(sulfur_math_context *context, bool wide,
         .queries = queries,
         .hits = hits,
     };
-    uint32_t workers_used = 1U;
+    uint32_t workers_used = 0U;
     if (strat == SULFUR_MATH_STRATEGY_NATIVE_MULTI && allow_multi) {
         sulfur_native_pool *pool = sulfur_math_get_native_pool(context);
         if (pool != NULL && sulfur_native_pool_size(pool) > 1U) {
-            workers_used = sulfur_native_pool_parallel_for(
-                pool, query_count, 64U, nearest_mt_fn, &args);
+            workers_used = sulfur_scheduler_native_for(
+                pool, query_count, work_ops, nearest_mt_fn, &args);
         }
     }
-    if (workers_used <= 1U) {
+    if (workers_used == 0U) {
+        workers_used = 1U;
         nearest_native_range(&args, 0U, query_count);
     }
     const double native_elapsed = sulfur_math_now() - native_started;

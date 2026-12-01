@@ -6,7 +6,7 @@ cc_test(
     srcs = ["math_test.c"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     linkopts = ["-lm"],
-    deps = ["//:sulfur"],
+    deps = ["//:sulfur", "//:sulfur_execution_runtime"],
 )
 
 cc_test(
@@ -36,6 +36,7 @@ math_architecture_test(
     runtime = "//:sulfur_execution_runtime",
     scene = "//:sulfur_scene",
     scene_example = "//examples/scene:shared_hierarchy",
+    scheduler_native = "//:sulfur_scheduler_native",
     sources = "//:math_architecture_sources",
     status = "//:sulfur_status",
     target_compatible_with = ["@platforms//os:linux"],

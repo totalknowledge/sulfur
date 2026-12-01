@@ -911,3 +911,178 @@ sulfur_status sulfur_geometry_map_coordinates(const sulfur_geometry_coordinate_m
     }
     return sulfur_mesh_bounds_f32(output.positions, source->vertex_count, bounds);
 }
+
+struct contour_edge {
+    sulfur_vec2d low, high;
+    int direction;
+};
+
+struct contour_crossing {
+    double x;
+    const struct contour_edge *edge;
+};
+
+static int compare_contour_level(const void *first, const void *second)
+{
+    const double a = *(const double *)first, b = *(const double *)second;
+    return (a > b) - (a < b);
+}
+
+static int compare_contour_crossing(const void *first, const void *second)
+{
+    const struct contour_crossing *a = first, *b = second;
+    return (a->x > b->x) - (a->x < b->x);
+}
+
+static double contour_edge_x(const struct contour_edge *edge, double y)
+{
+    return edge->low.x + (edge->high.x - edge->low.x) *
+        ((y - edge->low.y) / (edge->high.y - edge->low.y));
+}
+
+static sulfur_status contour_triangle(sulfur_vec2f a, sulfur_vec2f b, sulfur_vec2f c,
+    size_t limit, size_t *capacity, sulfur_vec2f **vertices, size_t *count)
+{
+    const double cross = ((double)b.x - a.x) * ((double)c.y - a.y) - ((double)b.y - a.y) * ((double)c.x - a.x);
+    if (cross == 0) return SULFUR_STATUS_SUCCESS;
+    if (*count > limit || limit - *count < 3) return SULFUR_STATUS_INVALID_RANGE;
+    if (*capacity < *count + 3) {
+        size_t next = *capacity > limit / 2 ? limit : (*capacity != 0 ? 2 * *capacity : 96);
+        if (next > limit) next = limit;
+        sulfur_vec2f *more = realloc(*vertices, next * sizeof(**vertices));
+        if (more == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+        *vertices = more;
+        *capacity = next;
+    }
+    (*vertices)[(*count)++] = a;
+    (*vertices)[(*count)++] = cross > 0 ? b : c;
+    (*vertices)[(*count)++] = cross > 0 ? c : b;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_contours_triangulate_f64(const sulfur_contour_f64 *contours, size_t count,
+    size_t max_vertices, sulfur_vec2f **vertices, size_t *vertex_count)
+{
+    if (vertices == NULL || vertex_count == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
+    *vertices = NULL;
+    *vertex_count = 0;
+    if (count != 0 && contours == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
+    if (count == 0) return SULFUR_STATUS_SUCCESS;
+    if (max_vertices < 3 || max_vertices > SIZE_MAX / sizeof(**vertices)) return SULFUR_STATUS_INVALID_RANGE;
+    enum { MAX_EDGES = 1024, MAX_LEVELS = 16384 };
+    size_t points = 0;
+    for (size_t i = 0; i < count; ++i) {
+        if (contours[i].points == NULL || !contours[i].closed || contours[i].count < 3) {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        if (contours[i].count > MAX_EDGES - points) return SULFUR_STATUS_INVALID_RANGE;
+        points += contours[i].count;
+        for (size_t j = 0; j < contours[i].count; ++j) {
+            const sulfur_vec2d point = contours[i].points[j];
+            if (!isfinite(point.x) || !isfinite(point.y) || fabs(point.x) > FLT_MAX || fabs(point.y) > FLT_MAX) {
+                return SULFUR_STATUS_INVALID_RANGE;
+            }
+        }
+    }
+
+    if (count == 1 && max_vertices >= 3 * (points - 2)) {
+        sulfur_vec2f polygon[MAX_EDGES];
+        for (size_t i = 0; i < points; ++i) {
+            polygon[i] = (sulfur_vec2f){(float)contours[0].points[i].x, (float)contours[0].points[i].y};
+        }
+        const uint32_t rows = (uint32_t)points;
+        const sulfur_polygon_desc desc = {.positions = &polygon[0].x, .contour_vertex_counts = &rows, .contour_count = 1};
+        uint32_t *indices = NULL, size = 0;
+        const sulfur_status status = sulfur_polygon_triangulate_f32(&desc, &indices, &size);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            *vertices = malloc(size * sizeof(**vertices));
+            if (*vertices == NULL) {
+                free(indices);
+                return SULFUR_STATUS_ALLOCATION_FAILED;
+            }
+            for (uint32_t i = 0; i < size; ++i) (*vertices)[i] = polygon[indices[i]];
+            *vertex_count = size;
+            free(indices);
+            return SULFUR_STATUS_SUCCESS;
+        }
+        if (status == SULFUR_STATUS_ALLOCATION_FAILED) return status;
+    }
+
+    struct contour_edge *edges = malloc(points * sizeof(*edges));
+    struct contour_crossing *crossings = malloc(points * sizeof(*crossings));
+    double *levels = malloc(MAX_LEVELS * sizeof(*levels));
+    if (edges == NULL || crossings == NULL || levels == NULL) {
+        free(edges);
+        free(crossings);
+        free(levels);
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    size_t edge_count = 0, level_count = 0, capacity = 0;
+    sulfur_status status = SULFUR_STATUS_SUCCESS;
+    for (size_t i = 0; i < count; ++i) {
+        const sulfur_contour_f64 *contour = &contours[i];
+        for (size_t j = 0; j < contour->count; ++j) {
+            const sulfur_vec2d a = contour->points[j], b = contour->points[(j + 1) % contour->count];
+            levels[level_count++] = a.y;
+            if (a.y < b.y) edges[edge_count++] = (struct contour_edge){a,b,1};
+            else if (a.y > b.y) edges[edge_count++] = (struct contour_edge){b,a,-1};
+        }
+    }
+    for (size_t i = 0; i < edge_count && status == SULFUR_STATUS_SUCCESS; ++i) {
+        for (size_t j = i + 1; j < edge_count; ++j) {
+            const struct contour_edge *a = &edges[i], *b = &edges[j];
+            const double low = fmax(a->low.y,b->low.y), high = fmin(a->high.y,b->high.y);
+            if (low >= high) continue;
+            const double left = contour_edge_x(a,low) - contour_edge_x(b,low);
+            const double right = contour_edge_x(a,high) - contour_edge_x(b,high);
+            if ((left < 0 && right > 0) || (left > 0 && right < 0)) {
+                if (level_count == MAX_LEVELS) {
+                    status = SULFUR_STATUS_INVALID_RANGE;
+                    break;
+                }
+                levels[level_count++] = low + (high - low) * (left / (left - right));
+            }
+        }
+    }
+    qsort(levels, level_count, sizeof(*levels), compare_contour_level);
+    for (size_t i = 1; i < level_count && status == SULFUR_STATUS_SUCCESS; ++i) {
+        const double y0 = levels[i-1], y1 = levels[i], middle = y0 + (y1 - y0) * .5;
+        if ((float)y0 == (float)y1) continue;
+        size_t hits = 0;
+        for (size_t j = 0; j < edge_count; ++j) {
+            if (edges[j].low.y < middle && middle < edges[j].high.y) {
+                crossings[hits++] = (struct contour_crossing){contour_edge_x(&edges[j],middle), &edges[j]};
+            }
+        }
+        qsort(crossings, hits, sizeof(*crossings), compare_contour_crossing);
+        const struct contour_edge *left = NULL;
+        int winding = 0;
+        for (size_t j = 0; j < hits && status == SULFUR_STATUS_SUCCESS;) {
+            const struct contour_crossing crossing = crossings[j++];
+            const int before = winding;
+            winding += crossing.edge->direction;
+            while (j < hits && crossings[j].x == crossing.x) winding += crossings[j++].edge->direction;
+            if (before == 0 && winding != 0) left = crossing.edge;
+            if (before != 0 && winding == 0 && left != NULL) {
+                const struct contour_edge *right = crossing.edge;
+                const sulfur_vec2f a = {(float)contour_edge_x(left,y0),(float)y0};
+                const sulfur_vec2f b = {(float)contour_edge_x(right,y0),(float)y0};
+                const sulfur_vec2f c = {(float)contour_edge_x(right,y1),(float)y1};
+                const sulfur_vec2f d = {(float)contour_edge_x(left,y1),(float)y1};
+                status = contour_triangle(a,b,c,max_vertices,&capacity,vertices,vertex_count);
+                if (status == SULFUR_STATUS_SUCCESS) {
+                    status = contour_triangle(a,c,d,max_vertices,&capacity,vertices,vertex_count);
+                }
+            }
+        }
+    }
+    free(edges);
+    free(crossings);
+    free(levels);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        free(*vertices);
+        *vertices = NULL;
+        *vertex_count = 0;
+    }
+    return status;
+}

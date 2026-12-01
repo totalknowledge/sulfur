@@ -3,10 +3,10 @@
 #include "scheduler_internal.h"
 
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
-#include <unistd.h>
 
 static double scheduler_now(void)
 {
@@ -31,10 +31,13 @@ static void *scheduler_thread_run(void *argument)
         }
         thread->seen_generation = scheduler->generation;
         sulfur_scheduler_worker *worker = &scheduler->workers[thread->index];
-        const bool assigned = worker->started;
+        void *(*resident)(void *) = scheduler->resident_execute;
+        void *task = thread->resident_argument;
+        const bool assigned = resident != NULL ? task != NULL : worker->started;
         pthread_mutex_unlock(&scheduler->worker_mutex);
         if (assigned) {
-            (void)sulfur_scheduler_worker_run(worker);
+            if (resident != NULL) (void)resident(task);
+            else (void)sulfur_scheduler_worker_run(worker);
         }
         pthread_mutex_lock(&scheduler->worker_mutex);
         if (assigned && --scheduler->pending == 0U) {
@@ -43,6 +46,62 @@ static void *scheduler_thread_run(void *argument)
     }
     pthread_mutex_unlock(&scheduler->worker_mutex);
     return NULL;
+}
+
+static bool scheduler_start_thread(sulfur_scheduler *scheduler, size_t index)
+{
+    sulfur_scheduler_thread *thread = &scheduler->threads[index];
+    if (thread->started) return true;
+    thread->scheduler = scheduler;
+    thread->index = index;
+    thread->seen_generation = scheduler->generation;
+    thread->started = pthread_create(&thread->handle, NULL, scheduler_thread_run, thread) == 0;
+    return thread->started;
+}
+
+sulfur_status sulfur_scheduler_execute_resident(sulfur_scheduler *scheduler, const size_t *devices,
+    size_t count, void *tasks, size_t stride, void *(*execute)(void *))
+{
+    if (scheduler == NULL || devices == NULL || tasks == NULL || execute == NULL || count == 0 ||
+        count > scheduler->count || stride == 0 || count > SIZE_MAX / stride) return SULFUR_STATUS_INVALID_ARGUMENT;
+    bool software = false;
+    for (size_t i = 0; i < count; ++i) {
+        if (devices[i] >= scheduler->count) return SULFUR_STATUS_INVALID_ARGUMENT;
+        software |= scheduler->devices[devices[i]].info.type == SULFUR_DEVICE_TYPE_CPU;
+    }
+    if (software) sulfur_scheduler_host_workers_acquire();
+    if (count == 1) {
+        (void)execute(tasks);
+        if (software) sulfur_scheduler_host_workers_release();
+        return SULFUR_STATUS_SUCCESS;
+    }
+    sulfur_status status = SULFUR_STATUS_SUCCESS;
+    pthread_mutex_lock(&scheduler->worker_mutex);
+    for (size_t i = 0; i < count; ++i) {
+        const size_t device = devices[i];
+        if (device >= scheduler->count || scheduler->threads[device].resident_argument != NULL) {
+            status = SULFUR_STATUS_INVALID_ARGUMENT;
+            break;
+        }
+        if (!scheduler_start_thread(scheduler, device)) {
+            status = SULFUR_STATUS_INITIALIZATION_FAILED;
+            break;
+        }
+        scheduler->threads[device].resident_argument = (unsigned char *)tasks + i * stride;
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        for (size_t i = 0; i < scheduler->count; ++i) scheduler->workers[i].started = false;
+        scheduler->resident_execute = execute;
+        scheduler->pending = count;
+        ++scheduler->generation;
+        (void)pthread_cond_broadcast(&scheduler->worker_ready);
+        while (scheduler->pending != 0) (void)pthread_cond_wait(&scheduler->worker_done, &scheduler->worker_mutex);
+        scheduler->resident_execute = NULL;
+    }
+    for (size_t i = 0; i < scheduler->count; ++i) scheduler->threads[i].resident_argument = NULL;
+    pthread_mutex_unlock(&scheduler->worker_mutex);
+    if (software) sulfur_scheduler_host_workers_release();
+    return status;
 }
 
 static void resident_slot_clear_ranges(sulfur_resident_slot *slot)
@@ -383,9 +442,10 @@ static bool scheduler_supported(const sulfur_scheduler_device *device,
            workload->program->shared_memory_bytes <= device->info.limits.max_shared_memory_size;
 }
 
-static sulfur_status scheduler_ensure_device_open(sulfur_scheduler *scheduler, size_t index,
+sulfur_status sulfur_scheduler_open_device(sulfur_scheduler *scheduler, size_t index,
                                                   sulfur_compute_capabilities required)
 {
+    if (scheduler == NULL || index >= scheduler->count) return SULFUR_STATUS_INVALID_ARGUMENT;
     sulfur_scheduler_device *dev = &scheduler->devices[index];
     if (dev->device != NULL) {
         if (!sulfur_compute_features_supported(required, dev->device->enabled_features)) {
@@ -472,7 +532,7 @@ sulfur_status sulfur_scheduler_resident_pipeline(sulfur_scheduler *scheduler,
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     *pipeline = NULL;
-    sulfur_status status = scheduler_ensure_device_open(scheduler, device_index,
+    sulfur_status status = sulfur_scheduler_open_device(scheduler, device_index,
                                                         program->required_features);
     if (status != SULFUR_STATUS_SUCCESS) {
         return status;
@@ -987,7 +1047,7 @@ sulfur_status sulfur_scheduler_select_devices(sulfur_scheduler *scheduler,
     size_t opened = 0U;
     double total_rate = 0.0;
     for (size_t i = 0U; i < chosen; ++i) {
-        const sulfur_status st = scheduler_ensure_device_open(scheduler, eligible_idx[i],
+        const sulfur_status st = sulfur_scheduler_open_device(scheduler, eligible_idx[i],
                                                               program->required_features);
         if (st != SULFUR_STATUS_SUCCESS) {
             if (opened == 0U && i + 1U == chosen) {
@@ -1084,6 +1144,7 @@ static void scheduler_dispatch_phase(sulfur_scheduler *scheduler,
                                      double *exec_seconds)
 {
     size_t participants = 0U;
+    bool software = false;
     for (size_t i = 0U; i < scheduler->count; ++i) {
         run->workers[i].started = false;
         if (!result->devices[i].eligible || run->workers[i].target == 0U) {
@@ -1096,13 +1157,16 @@ static void scheduler_dispatch_phase(sulfur_scheduler *scheduler,
         run->workers[i].run = run;
         run->workers[i].index = i;
         run->workers[i].started = true;
+        software |= scheduler->devices[i].info.type == SULFUR_DEVICE_TYPE_CPU;
         ++participants;
     }
     if (participants == 0U) {
         return;
     }
+    if (software) sulfur_scheduler_host_workers_acquire();
     const double phase_started = scheduler_now();
-    if (participants == 1U) {
+    const bool native = run->native_end != 0 && !run->native_done && !run->exploring;
+    if (participants == 1U && !native) {
         for (size_t i = 0U; i < scheduler->count; ++i) {
             if (run->workers[i].started) {
                 (void)sulfur_scheduler_worker_run(&run->workers[i]);
@@ -1115,21 +1179,25 @@ static void scheduler_dispatch_phase(sulfur_scheduler *scheduler,
             if (!run->workers[i].started || scheduler->threads[i].started) {
                 continue;
             }
-            sulfur_scheduler_thread *thread = &scheduler->threads[i];
-            thread->scheduler = scheduler;
-            thread->index = i;
-            thread->seen_generation = scheduler->generation;
-            if (pthread_create(&thread->handle, NULL, scheduler_thread_run, thread) != 0) {
+            if (!scheduler_start_thread(scheduler, i)) {
                 run->error = SULFUR_STATUS_INITIALIZATION_FAILED;
                 break;
             }
-            thread->started = true;
             ++result->worker_creations;
         }
         if (run->error == SULFUR_STATUS_SUCCESS) {
             scheduler->pending = participants;
             ++scheduler->generation;
             (void)pthread_cond_broadcast(&scheduler->worker_ready);
+            if (native) {
+                pthread_mutex_unlock(&scheduler->worker_mutex);
+                run->workload->native_partition(run->workload->native_user, run->workload->element_count,
+                    run->native_end, 0);
+                run->native_done = true;
+                pthread_mutex_lock(&scheduler->worker_mutex);
+                result->native_elements = run->native_end - run->workload->element_count;
+                result->native_workers = 1;
+            }
             while (scheduler->pending != 0U) {
                 (void)pthread_cond_wait(&scheduler->worker_done, &scheduler->worker_mutex);
             }
@@ -1137,6 +1205,7 @@ static void scheduler_dispatch_phase(sulfur_scheduler *scheduler,
         pthread_mutex_unlock(&scheduler->worker_mutex);
     }
     *exec_seconds += scheduler_now() - phase_started;
+    if (software) sulfur_scheduler_host_workers_release();
 }
 
 static bool scheduler_allocate_assigned_buffers(sulfur_scheduler *scheduler,
@@ -1194,9 +1263,8 @@ static bool scheduler_allocate_assigned_buffers(sulfur_scheduler *scheduler,
     return !any_failed;
 }
 
-sulfur_status sulfur_scheduler_execute(sulfur_scheduler *scheduler,
-                                       const sulfur_scheduler_workload *workload,
-                                       sulfur_scheduler_result *result)
+static sulfur_status scheduler_execute(sulfur_scheduler *scheduler,
+    const sulfur_scheduler_workload *workload, uint64_t native_end, sulfur_scheduler_result *result)
 {
     if (scheduler == NULL || result == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
@@ -1232,6 +1300,10 @@ sulfur_status sulfur_scheduler_execute(sulfur_scheduler *scheduler,
         sulfur_scheduler_device_result *detail = &result->devices[i];
         detail->discovered_index = i;
         memcpy(detail->name, device->info.name, sizeof(detail->name));
+        if (native_end != 0 && device->info.type != SULFUR_DEVICE_TYPE_DISCRETE_GPU) {
+            detail->exclusion_reason = "device shares host execution resources";
+            continue;
+        }
         if (!scheduler_supported(device, workload)) {
             detail->exclusion_reason = "compute features or workgroup limits";
             continue;
@@ -1290,7 +1362,7 @@ sulfur_status sulfur_scheduler_execute(sulfur_scheduler *scheduler,
             device->program_id = 0U;
         }
         if (device->device == NULL) {
-            status = scheduler_ensure_device_open(scheduler, i,
+            status = sulfur_scheduler_open_device(scheduler, i,
                                                   workload->program->required_features);
         }
         if (status == SULFUR_STATUS_SUCCESS && device->pipeline == NULL) {
@@ -1320,6 +1392,7 @@ sulfur_status sulfur_scheduler_execute(sulfur_scheduler *scheduler,
         .workers = workers,
         .worker_count = scheduler->count,
         .active_workers = active,
+        .native_end = native_end,
         .error = SULFUR_STATUS_SUCCESS,
         .mutex = &scheduler->phase_mutex,
         .phase = &scheduler->phase_cond,
@@ -1503,6 +1576,14 @@ sulfur_status sulfur_scheduler_execute(sulfur_scheduler *scheduler,
         SULFUR_STATUS_COMPUTE_FAILED;
     if (outcome == SULFUR_STATUS_SUCCESS) {
         sulfur_scheduler_evaluate(scheduler, workload, layout, workers, result, explored);
+        if (native_end != 0 && !run.native_done) {
+            workload->native_partition(workload->native_user, workload->element_count, native_end, 0);
+            result->native_elements = native_end - workload->element_count;
+            result->native_workers = 1;
+        }
+        result->completed_elements += result->native_elements;
+        result->partitions += result->native_workers;
+        if (native_end != 0) result->total_elements = native_end;
     }
     result->elapsed_seconds = scheduler_now() - call_started;
     if (result->elapsed_seconds > 0.0) {
@@ -1511,206 +1592,509 @@ sulfur_status sulfur_scheduler_execute(sulfur_scheduler *scheduler,
     return outcome;
 }
 
-struct sulfur_native_pool {
-    pthread_t *threads;
-    uint32_t thread_count;
-    pthread_mutex_t call_mutex;
-    pthread_mutex_t mutex;
-    pthread_cond_t work_cv;
-    pthread_cond_t done_cv;
-    uint64_t generation;
-    bool shutdown;
-    sulfur_native_parallel_fn current_fn;
-    void *current_user;
-    uint64_t current_total;
-    uint32_t current_workers;
-    uint32_t active_workers;
+sulfur_status sulfur_scheduler_execute(sulfur_scheduler *scheduler,
+    const sulfur_scheduler_workload *workload, sulfur_scheduler_result *result)
+{
+    return scheduler_execute(scheduler, workload, 0, result);
+}
+
+typedef struct scheduler_class_profile {
+    double native_seconds_per_op;
+    double native_single_seconds_per_op;
+    double native_parallel_seconds_per_op;
+    uint64_t native_samples;
+    double scheduled_fixed_seconds;
+    double scheduled_seconds_per_op;
+    double scheduled_seconds_per_byte;
+    double max_scheduled_work_ops;
+    uint64_t scheduled_samples;
+    bool scheduled_cold_only;
+} scheduler_class_profile;
+
+#define SULFUR_SCHEDULER_VARIANT_SLOTS 256U
+#define SULFUR_SCHEDULER_VARIANT_CANDIDATES 8U
+
+typedef struct scheduler_variant_candidate {
+    uint32_t id;
+    uint32_t samples;
+    double ema_seconds;
+    bool unavailable;
+    bool cold_only;
+} scheduler_variant_candidate;
+
+typedef struct scheduler_variant_entry {
+    uint64_t key;
+    scheduler_variant_candidate candidates[SULFUR_SCHEDULER_VARIANT_CANDIDATES];
+    uint32_t candidate_count;
+    bool used;
+} scheduler_variant_entry;
+
+
+enum { SULFUR_SCHEDULER_CLASS_COUNT = 64 };
+
+struct sulfur_scheduler_policy {
+    scheduler_class_profile profiles[SULFUR_SCHEDULER_CLASS_COUNT][2];
+    scheduler_variant_entry variants[SULFUR_SCHEDULER_VARIANT_SLOTS];
+    uint32_t variant_count, variant_next;
 };
 
-typedef struct native_pool_worker_arg {
-    sulfur_native_pool *pool;
-    uint32_t index;
-} native_pool_worker_arg;
-
-static void native_pool_run_slice(sulfur_native_parallel_fn fn, void *user, uint64_t total,
-                                  uint32_t worker_idx, uint32_t worker_count)
+sulfur_scheduler_policy *sulfur_scheduler_policy_create(void)
 {
-    const uint64_t base = total / worker_count;
-    const uint64_t rem = total % worker_count;
-    const uint64_t begin = (uint64_t)worker_idx * base +
-                           (worker_idx < rem ? worker_idx : rem);
-    const uint64_t count = base + (worker_idx < rem ? 1U : 0U);
-    if (count > 0U) {
-        fn(user, begin, begin + count, worker_idx);
-    }
+    return calloc(1, sizeof(sulfur_scheduler_policy));
 }
 
-static void *native_pool_worker_main(void *raw)
+void sulfur_scheduler_policy_destroy(sulfur_scheduler_policy *policy)
 {
-    const native_pool_worker_arg arg = *(const native_pool_worker_arg *)raw;
-    free(raw);
-    sulfur_native_pool *pool = arg.pool;
-    uint64_t seen_gen = 0U;
-
-    for (;;) {
-        pthread_mutex_lock(&pool->mutex);
-        while (!pool->shutdown && pool->generation == seen_gen) {
-            pthread_cond_wait(&pool->work_cv, &pool->mutex);
-        }
-        if (pool->shutdown) {
-            pthread_mutex_unlock(&pool->mutex);
-            break;
-        }
-        seen_gen = pool->generation;
-        const sulfur_native_parallel_fn fn = pool->current_fn;
-        void *user = pool->current_user;
-        const uint64_t total = pool->current_total;
-        const uint32_t nworkers = pool->current_workers;
-        pthread_mutex_unlock(&pool->mutex);
-
-        if (arg.index < nworkers) {
-            native_pool_run_slice(fn, user, total, arg.index, nworkers);
-        }
-
-        pthread_mutex_lock(&pool->mutex);
-        if (--pool->active_workers == 0U) {
-            pthread_cond_signal(&pool->done_cv);
-        }
-        pthread_mutex_unlock(&pool->mutex);
-    }
-    return NULL;
+    free(policy);
 }
 
-sulfur_native_pool *sulfur_native_pool_create(uint32_t thread_count)
+sulfur_native_pool *sulfur_scheduler_native_pool(sulfur_scheduler_policy *policy)
 {
-    if (thread_count == 0U) {
-        const long online = sysconf(_SC_NPROCESSORS_ONLN);
-        thread_count = (online > 0 && online <= 64) ? (uint32_t)online :
-                       (online > 64 ? 64U : 1U);
-    }
-    if (thread_count > 64U) {
-        thread_count = 64U;
-    }
-    sulfur_native_pool *pool = calloc(1U, sizeof(*pool));
-    if (pool == NULL) {
-        return NULL;
-    }
-    pool->thread_count = thread_count;
-    if (pthread_mutex_init(&pool->call_mutex, NULL) != 0) {
-        free(pool);
-        return NULL;
-    }
-    if (pthread_mutex_init(&pool->mutex, NULL) != 0) {
-        pthread_mutex_destroy(&pool->call_mutex);
-        free(pool);
-        return NULL;
-    }
-    if (pthread_cond_init(&pool->work_cv, NULL) != 0) {
-        pthread_mutex_destroy(&pool->mutex);
-        pthread_mutex_destroy(&pool->call_mutex);
-        free(pool);
-        return NULL;
-    }
-    if (pthread_cond_init(&pool->done_cv, NULL) != 0) {
-        pthread_cond_destroy(&pool->work_cv);
-        pthread_mutex_destroy(&pool->mutex);
-        pthread_mutex_destroy(&pool->call_mutex);
-        free(pool);
-        return NULL;
-    }
-    if (thread_count > 1U) {
-        pool->threads = calloc(thread_count - 1U, sizeof(*pool->threads));
-        if (pool->threads == NULL) {
-            sulfur_native_pool_destroy(pool);
-            return NULL;
-        }
-        for (uint32_t i = 1U; i < thread_count; ++i) {
-            native_pool_worker_arg *arg = malloc(sizeof(*arg));
-            if (arg == NULL) {
-                pool->thread_count = i;
-                sulfur_native_pool_destroy(pool);
-                return NULL;
-            }
-            arg->pool = pool;
-            arg->index = i;
-            if (pthread_create(&pool->threads[i - 1U], NULL, native_pool_worker_main, arg) != 0) {
-                free(arg);
-                pool->thread_count = i;
-                sulfur_native_pool_destroy(pool);
-                return NULL;
-            }
-        }
-    }
-    return pool;
+    return policy != NULL ? sulfur_scheduler_native_shared_pool() : NULL;
 }
 
-void sulfur_native_pool_destroy(sulfur_native_pool *pool)
+bool sulfur_scheduler_prefer_device(sulfur_scheduler_policy *policy,
+                                 unsigned op_class,
+                                 bool fp64,
+                                 double work_ops,
+                                 uint64_t transfer_bytes)
 {
-    if (pool == NULL) {
-        return;
+    if (policy == NULL || op_class >= SULFUR_SCHEDULER_CLASS_COUNT || !(work_ops > 0.0)) {
+        return false;
     }
-    if (pool->threads != NULL) {
-        pthread_mutex_lock(&pool->mutex);
-        pool->shutdown = true;
-        pthread_cond_broadcast(&pool->work_cv);
-        pthread_mutex_unlock(&pool->mutex);
-        for (uint32_t i = 1U; i < pool->thread_count; ++i) {
-            pthread_join(pool->threads[i - 1U], NULL);
+    const size_t precision = fp64 ? 1U : 0U;
+    const scheduler_class_profile *profile = &policy->profiles[op_class][precision];
+    const double native_rate = fp64 ? 4.0e9 : 8.0e9;
+    const double native_bw = 25.0e9;
+    double est_native = work_ops / native_rate + (double)transfer_bytes / native_bw;
+    if (profile->native_samples > 0U && profile->native_seconds_per_op > 0.0) {
+        est_native = profile->native_seconds_per_op * work_ops;
+    }
+    double est_scheduled = 0.0010 + (double)transfer_bytes / 12.0e9 +
+                           work_ops / (fp64 ? 2.5e10 : 1.5e11);
+    if (profile->scheduled_samples > 0U) {
+        est_scheduled = profile->scheduled_fixed_seconds +
+                        profile->scheduled_seconds_per_op * work_ops +
+                        profile->scheduled_seconds_per_byte * (double)transfer_bytes;
+    }
+    if (profile->scheduled_samples == 0U) {
+        return est_native >= 0.0010 && est_scheduled < est_native * 1.15;
+    }
+    if (profile->scheduled_cold_only) {
+        return true;
+    }
+    if (work_ops >= profile->max_scheduled_work_ops * 2.0 && est_native >= 0.0010) {
+        return true;
+    }
+    return est_scheduled < est_native * 1.05;
+}
+
+static bool variant_available(const sulfur_scheduler_policy *policy, uint64_t key, uint32_t id)
+{
+    for (uint32_t i = 0; i < policy->variant_count; ++i) {
+        const scheduler_variant_entry *entry = &policy->variants[i];
+        if (entry->key != key) continue;
+        for (uint32_t j = 0; j < entry->candidate_count; ++j) {
+            const scheduler_variant_candidate *candidate = &entry->candidates[j];
+            if (candidate->id == id) return !candidate->unavailable;
         }
-        free(pool->threads);
+        break;
     }
-    pthread_cond_destroy(&pool->done_cv);
-    pthread_cond_destroy(&pool->work_cv);
-    pthread_mutex_destroy(&pool->mutex);
-    pthread_mutex_destroy(&pool->call_mutex);
-    free(pool);
+    return true;
 }
 
-uint32_t sulfur_native_pool_size(const sulfur_native_pool *pool)
+sulfur_scheduler_strategy sulfur_scheduler_choose_strategy(sulfur_scheduler_policy *policy,
+                                                 uint64_t key,
+                                                 double work_ops,
+                                                 uint64_t transfer_bytes,
+                                                 bool allow_native_multi,
+                                                 bool allow_scheduled,
+                                                 char *reason_out,
+                                                 size_t reason_size)
 {
-    return pool != NULL ? pool->thread_count : 1U;
+    if (policy == NULL) {
+        if (reason_out != NULL && reason_size > 0U) {
+            snprintf(reason_out, reason_size, "native execution without a scheduler policy");
+        }
+        return SULFUR_SCHEDULER_STRATEGY_NATIVE_SINGLE;
+    }
+    if (work_ops < 16384.0 && transfer_bytes < 65536U) {
+        if (reason_out != NULL && reason_size > 0U) {
+            snprintf(reason_out, reason_size, "trivial workload: avoided thread/device overhead");
+        }
+        return SULFUR_SCHEDULER_STRATEGY_NATIVE_SINGLE;
+    }
+    uint32_t cands[3];
+    uint32_t count = 0U;
+    if (allow_native_multi && variant_available(policy, key, SULFUR_SCHEDULER_STRATEGY_NATIVE_MULTI)) {
+        cands[count++] = (uint32_t)SULFUR_SCHEDULER_STRATEGY_NATIVE_MULTI;
+    }
+    const bool include_single = count == 0U || (work_ops < 4.0e6 && transfer_bytes < 512U * 1024U);
+    if (allow_scheduled) {
+        cands[count++] = (uint32_t)SULFUR_SCHEDULER_STRATEGY_SCHEDULED;
+    }
+    if (include_single) cands[count++] = (uint32_t)SULFUR_SCHEDULER_STRATEGY_NATIVE_SINGLE;
+    const sulfur_scheduler_strategy chosen =
+        (sulfur_scheduler_strategy)sulfur_scheduler_variant_choose(policy, key, cands, count);
+    if (reason_out != NULL && reason_size > 0U) {
+        const char *label = chosen == SULFUR_SCHEDULER_STRATEGY_SCHEDULED ? "scheduled"
+                          : chosen == SULFUR_SCHEDULER_STRATEGY_NATIVE_MULTI ? "native-multi"
+                          : "native-single";
+        uint32_t winner = 0U;
+        if (sulfur_scheduler_variant_has_winner(policy, key, &winner) &&
+            winner == (uint32_t)chosen) {
+            snprintf(reason_out, reason_size, "measured fastest strategy: %s", label);
+        } else {
+            snprintf(reason_out, reason_size, "bounded exploration: evaluating %s", label);
+        }
+    }
+    return chosen;
 }
 
-uint32_t sulfur_native_pool_parallel_for(sulfur_native_pool *pool,
-                                         uint64_t total_items,
-                                         uint64_t min_items_per_worker,
-                                         sulfur_native_parallel_fn fn,
-                                         void *user)
+static scheduler_variant_entry *variant_find_or_create(sulfur_scheduler_policy *policy,
+                                                         uint64_t key)
 {
-    if (fn == NULL || total_items == 0U) {
+    if (policy == NULL) {
+        return NULL;
+    }
+    for (uint32_t i = 0U; i < policy->variant_count; ++i) {
+        if (policy->variants[i].used && policy->variants[i].key == key) {
+            return &policy->variants[i];
+        }
+    }
+    uint32_t slot = 0U;
+    if (policy->variant_count < SULFUR_SCHEDULER_VARIANT_SLOTS) {
+        slot = policy->variant_count++;
+    } else {
+        slot = policy->variant_next++;
+        if (policy->variant_next >= SULFUR_SCHEDULER_VARIANT_SLOTS) {
+            policy->variant_next = 0U;
+        }
+    }
+    policy->variants[slot] = (scheduler_variant_entry){
+        .key = key,
+        .used = true,
+    };
+    return &policy->variants[slot];
+}
+
+static scheduler_variant_candidate *variant_get_candidate(scheduler_variant_entry *entry,
+                                                            uint32_t candidate_id,
+                                                            bool create)
+{
+    if (entry == NULL) {
+        return NULL;
+    }
+    for (uint32_t i = 0U; i < entry->candidate_count; ++i) {
+        if (entry->candidates[i].id == candidate_id) {
+            return &entry->candidates[i];
+        }
+    }
+    if (!create || entry->candidate_count >= SULFUR_SCHEDULER_VARIANT_CANDIDATES) {
+        return NULL;
+    }
+    scheduler_variant_candidate *c = &entry->candidates[entry->candidate_count++];
+    *c = (scheduler_variant_candidate){.id = candidate_id};
+    return c;
+}
+
+uint32_t sulfur_scheduler_variant_choose(sulfur_scheduler_policy *policy, uint64_t key,
+                                    const uint32_t *candidate_ids, uint32_t candidate_count)
+{
+    if (candidate_ids == NULL || candidate_count == 0U) {
         return 0U;
     }
-    if (min_items_per_worker == 0U) {
-        min_items_per_worker = 1U;
+    if (policy == NULL || candidate_count == 1U) {
+        return candidate_ids[0];
     }
-    uint32_t workers = pool != NULL ? pool->thread_count : 1U;
-    const uint64_t max_useful = (total_items + min_items_per_worker - 1U) / min_items_per_worker;
-    if (max_useful < (uint64_t)workers) {
-        workers = (uint32_t)max_useful;
+    scheduler_variant_entry *entry = variant_find_or_create(policy, key);
+    if (entry == NULL) {
+        return candidate_ids[0];
     }
-    if (workers <= 1U || pool == NULL || pool->thread_count <= 1U) {
-        fn(user, 0U, total_items, 0U);
-        return 1U;
+    /* Bounded exploration: measure each eligible candidate once before selecting lowest cost. */
+    for (uint32_t i = 0U; i < candidate_count; ++i) {
+        scheduler_variant_candidate *cand = variant_get_candidate(entry, candidate_ids[i], true);
+        if (cand != NULL && !cand->unavailable && cand->samples == 0U) {
+            return candidate_ids[i];
+        }
     }
+    uint32_t best_id = candidate_ids[0];
+    double best_cost = INFINITY;
+    for (uint32_t i = 0U; i < candidate_count; ++i) {
+        const scheduler_variant_candidate *cand =
+            variant_get_candidate(entry, candidate_ids[i], false);
+        if (cand == NULL || cand->unavailable || cand->samples == 0U) {
+            continue;
+        }
+        if (cand->ema_seconds < best_cost) {
+            best_cost = cand->ema_seconds;
+            best_id = candidate_ids[i];
+        }
+    }
+    /* Re-measure a candidate once warm if its sole sample had cold-start allocation/clock bias. */
+    for (uint32_t i = 0U; i < candidate_count; ++i) {
+        const scheduler_variant_candidate *cand =
+            variant_get_candidate(entry, candidate_ids[i], false);
+        if (cand != NULL && !cand->unavailable && cand->cold_only &&
+            cand->ema_seconds <= best_cost * 4.0) {
+            return candidate_ids[i];
+        }
+    }
+    return best_id;
+}
 
-    pthread_mutex_lock(&pool->call_mutex);
-    pthread_mutex_lock(&pool->mutex);
-    pool->current_fn = fn;
-    pool->current_user = user;
-    pool->current_total = total_items;
-    pool->current_workers = workers;
-    pool->active_workers = pool->thread_count - 1U;
-    ++pool->generation;
-    pthread_cond_broadcast(&pool->work_cv);
-    pthread_mutex_unlock(&pool->mutex);
-
-    native_pool_run_slice(fn, user, total_items, 0U, workers);
-
-    pthread_mutex_lock(&pool->mutex);
-    while (pool->active_workers > 0U) {
-        pthread_cond_wait(&pool->done_cv, &pool->mutex);
+void sulfur_scheduler_variant_observe_ex(sulfur_scheduler_policy *policy, uint64_t key,
+                                    uint32_t candidate_id, double recurring_seconds,
+                                    bool was_cold)
+{
+    if (policy == NULL || !isfinite(recurring_seconds) || recurring_seconds <= 0.0) {
+        return;
     }
-    pthread_mutex_unlock(&pool->mutex);
-    pthread_mutex_unlock(&pool->call_mutex);
-    return workers;
+    scheduler_variant_entry *entry = variant_find_or_create(policy, key);
+    scheduler_variant_candidate *cand = variant_get_candidate(entry, candidate_id, true);
+    if (cand == NULL) {
+        return;
+    }
+    if (cand->samples == 0U) {
+        cand->ema_seconds = recurring_seconds;
+        cand->cold_only = was_cold;
+    } else if (cand->cold_only && !was_cold) {
+        cand->ema_seconds = recurring_seconds;
+        cand->cold_only = false;
+    } else {
+        const double alpha = cand->samples < 3U ? 0.45 : 0.25;
+        cand->ema_seconds = (1.0 - alpha) * cand->ema_seconds + alpha * recurring_seconds;
+        if (!was_cold) {
+            cand->cold_only = false;
+        }
+    }
+    ++cand->samples;
+}
+
+void sulfur_scheduler_variant_mark_unavailable(sulfur_scheduler_policy *policy, uint64_t key,
+                                          uint32_t candidate_id)
+{
+    if (policy == NULL) {
+        return;
+    }
+    scheduler_variant_entry *entry = variant_find_or_create(policy, key);
+    scheduler_variant_candidate *cand = variant_get_candidate(entry, candidate_id, true);
+    if (cand != NULL) {
+        cand->unavailable = true;
+    }
+}
+
+bool sulfur_scheduler_variant_has_winner(const sulfur_scheduler_policy *policy, uint64_t key,
+                                    uint32_t *winner_id_out)
+{
+    if (policy == NULL) {
+        return false;
+    }
+    for (uint32_t i = 0U; i < policy->variant_count; ++i) {
+        const scheduler_variant_entry *entry = &policy->variants[i];
+        if (!entry->used || entry->key != key) {
+            continue;
+        }
+        uint32_t best_id = 0U;
+        double best_cost = INFINITY;
+        bool found = false;
+        for (uint32_t c = 0U; c < entry->candidate_count; ++c) {
+            if (!entry->candidates[c].unavailable && entry->candidates[c].samples > 0U &&
+                entry->candidates[c].ema_seconds < best_cost) {
+                best_cost = entry->candidates[c].ema_seconds;
+                best_id = entry->candidates[c].id;
+                found = true;
+            }
+        }
+        if (found && winner_id_out != NULL) {
+            *winner_id_out = best_id;
+        }
+        return found;
+    }
+    return false;
+}
+
+
+void sulfur_scheduler_observe_native(sulfur_scheduler_policy *policy, unsigned op_class, bool fp64,
+    double work_ops, double elapsed_seconds, uint32_t workers)
+{
+    if (policy == NULL || op_class >= SULFUR_SCHEDULER_CLASS_COUNT) return;
+    if (work_ops > 0.0 && elapsed_seconds > 0.0) {
+        const size_t precision = fp64 ? 1U : 0U;
+        scheduler_class_profile *profile = &policy->profiles[op_class][precision];
+        const double rate = elapsed_seconds / work_ops;
+        double *native = workers <= 1 ? &profile->native_single_seconds_per_op :
+            &profile->native_parallel_seconds_per_op;
+        *native = *native > 0 ? .8 * *native + .2 * rate : rate;
+        if (profile->native_samples == 0U) {
+            profile->native_seconds_per_op = rate;
+        } else {
+            const double alpha = profile->native_samples < 4U ? 0.35 : 0.15;
+            profile->native_seconds_per_op = (1.0 - alpha) * profile->native_seconds_per_op +
+                                             alpha * rate;
+        }
+        ++profile->native_samples;
+    }
+}
+
+static void observe_device(sulfur_scheduler_policy *policy, unsigned op_class, bool fp64,
+    double work_ops, double transfer_bytes, double comp_time, double fixed_obs,
+    double transfer_seconds, double elapsed_seconds, bool was_cold)
+{
+    if (policy == NULL || op_class >= SULFUR_SCHEDULER_CLASS_COUNT) return;
+    if (work_ops > 0.0 && isfinite(elapsed_seconds) && elapsed_seconds > 0.0) {
+        const size_t precision = fp64 ? 1U : 0U;
+        scheduler_class_profile *profile = &policy->profiles[op_class][precision];
+        const double op_rate = comp_time / work_ops;
+        const double byte_rate = transfer_bytes > 0U
+            ? transfer_seconds / (double)transfer_bytes : 0.0;
+        if (profile->scheduled_samples == 0U || (profile->scheduled_cold_only && !was_cold)) {
+            profile->scheduled_fixed_seconds = fixed_obs;
+            profile->scheduled_seconds_per_op = op_rate;
+            profile->scheduled_seconds_per_byte = byte_rate;
+            profile->scheduled_cold_only = was_cold;
+        } else {
+            const double alpha = profile->scheduled_samples < 4U ? 0.40 : 0.15;
+            profile->scheduled_fixed_seconds = (1.0 - alpha) * profile->scheduled_fixed_seconds +
+                                               alpha * fixed_obs;
+            profile->scheduled_seconds_per_op = (1.0 - alpha) * profile->scheduled_seconds_per_op +
+                                                alpha * op_rate;
+            profile->scheduled_seconds_per_byte =
+                (1.0 - alpha) * profile->scheduled_seconds_per_byte + alpha * byte_rate;
+            if (!was_cold) {
+                profile->scheduled_cold_only = false;
+            }
+        }
+        if (work_ops > profile->max_scheduled_work_ops) {
+            profile->max_scheduled_work_ops = work_ops;
+        }
+        ++profile->scheduled_samples;
+    }
+}
+
+void sulfur_scheduler_observe_device(sulfur_scheduler_policy *policy, unsigned op_class, bool fp64,
+    double work_ops, uint64_t transfer_bytes, double compute_device, double compute_host,
+    double transfer_seconds, double elapsed_seconds, bool was_cold)
+{
+    const double compute = compute_device > 0.0 ? compute_device : compute_host;
+    const double fixed = fmin(.002, fmax(.0002, compute_host - compute));
+    observe_device(policy, op_class, fp64, work_ops, (double)transfer_bytes, compute,
+        fixed, transfer_seconds, elapsed_seconds, was_cold);
+}
+
+void sulfur_scheduler_observe_resident(sulfur_scheduler_policy *policy, unsigned op_class, bool fp64,
+    double work_ops, double transfer_bytes, double transfer_seconds, double elapsed_seconds, double fixed_seconds)
+{
+    observe_device(policy, op_class, fp64, work_ops, transfer_bytes,
+        fmax(0.0, elapsed_seconds - transfer_seconds - fixed_seconds), fixed_seconds, transfer_seconds,
+        elapsed_seconds, false);
+}
+
+sulfur_status sulfur_scheduler_feature_variant(sulfur_scheduler *scheduler, sulfur_scheduler_policy *policy,
+    uint64_t key, sulfur_compute_capabilities features, bool required, uint32_t *variant)
+{
+    if (scheduler == NULL || variant == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
+    uint32_t candidates[SULFUR_SCHEDULER_VARIANT_CANDIDATES] = {0};
+    uint32_t count = required ? 0 : 1;
+    const uint32_t start = count;
+    for (size_t i = 0; i < scheduler->count && count < SULFUR_SCHEDULER_VARIANT_CANDIDATES; ++i) {
+        const sulfur_scheduler_device *device = &scheduler->devices[i];
+        bool compute = false;
+        for (uint32_t j = 0; j < device->info.queue_family_count; ++j) {
+            compute |= device->info.queue_families[j].compute;
+        }
+        if (compute && sulfur_compute_features_supported(features, device->info.capabilities) &&
+            (device->device == NULL || sulfur_compute_features_supported(features, device->device->enabled_features))) {
+            candidates[count++] = (uint32_t)(i + 1);
+        }
+    }
+    if (count == start) return SULFUR_STATUS_UNSUPPORTED;
+    *variant = required ? candidates[0] : sulfur_scheduler_variant_choose(policy, key, candidates, count);
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_scheduler_execute_external_resident(sulfur_scheduler_resident_policy *policy,
+    sulfur_device_type device, uint64_t elements, double work, uint32_t explicit_threshold,
+    sulfur_scheduler_execute_fn native, sulfur_scheduler_execute_fn vulkan, void *user)
+{
+    const bool software = device == SULFUR_DEVICE_TYPE_CPU;
+    bool use_device = false;
+    if (!policy->device_unavailable) {
+        if (explicit_threshold != 0) {
+            use_device = elements >= explicit_threshold;
+        } else if (work >= (software ? 2097152.0 : 262144.0)) {
+            use_device = policy->samples[1] < 2U ||
+                (policy->samples[0] >= 2U && policy->seconds[1] <= policy->seconds[0]);
+        }
+    }
+    const double started = scheduler_now();
+    if (use_device && software) sulfur_scheduler_host_workers_acquire();
+    sulfur_status status = use_device ? vulkan(user) : native(user);
+    if (use_device && software) sulfur_scheduler_host_workers_release();
+    if (use_device && (status == SULFUR_STATUS_UNSUPPORTED || status == SULFUR_STATUS_INVALID_RANGE)) {
+        policy->device_unavailable = true;
+        return native(user);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        const double elapsed = scheduler_now() - started;
+        const unsigned mode = use_device ? 1 : 0;
+        if (policy->samples[mode] != 0) {
+            const double previous = policy->seconds[mode];
+            policy->seconds[mode] = policy->samples[mode] == 1U ? elapsed : previous * .75 + elapsed * .25;
+        }
+        if (policy->samples[mode] < UINT32_MAX) ++policy->samples[mode];
+    }
+    return status;
+}
+
+double sulfur_scheduler_native_fraction(const sulfur_scheduler_policy *policy, unsigned op_class,
+    bool fp64, double work, uint64_t bytes)
+{
+    if (policy == NULL || op_class >= SULFUR_SCHEDULER_CLASS_COUNT) return 0;
+    const scheduler_class_profile *profile = &policy->profiles[op_class][fp64];
+    const double native = profile->native_single_seconds_per_op * work;
+    const double parallel = profile->native_parallel_seconds_per_op * work;
+    const double variable = profile->scheduled_seconds_per_op * work +
+        profile->scheduled_seconds_per_byte * (double)bytes;
+    const double fixed = profile->scheduled_fixed_seconds;
+    if (profile->scheduled_samples < 2 || profile->scheduled_cold_only || native < .002 ||
+        variable < .002) return 0;
+    const double fraction = (variable + fixed) / (variable + native);
+    const double best = fmin(parallel > 0 ? fmin(native, parallel) : native, variable + fixed);
+    return fraction >= .1 && fraction <= .8 && native * fraction * 1.15 < best ? fraction : 0;
+}
+
+sulfur_status sulfur_scheduler_execute_adaptive(sulfur_scheduler *scheduler, sulfur_scheduler_policy *policy,
+    unsigned op_class, bool fp64, double work, uint64_t bytes, const sulfur_scheduler_workload *workload,
+    sulfur_scheduler_result *result)
+{
+    if (scheduler == NULL || workload == NULL || workload->native_partition == NULL) {
+        return sulfur_scheduler_execute(scheduler, workload, result);
+    }
+    const double fraction = sulfur_scheduler_native_fraction(policy, op_class, fp64, work, bytes);
+    if (fraction == 0 ||
+        sulfur_scheduler_validate(workload) != SULFUR_STATUS_SUCCESS) {
+        return sulfur_scheduler_execute(scheduler, workload, result);
+    }
+    for (uint32_t i = 0; i < workload->binding_count; ++i) {
+        const sulfur_scheduler_binding *binding = &workload->bindings[i];
+        if (binding->halo_elements != 0 || binding->partial_bytes != 0 || binding->collect != NULL) {
+            return sulfur_scheduler_execute(scheduler, workload, result);
+        }
+    }
+    bool hardware = false;
+    for (size_t i = 0; i < scheduler->count; ++i) {
+        const sulfur_scheduler_device *device = &scheduler->devices[i];
+        if (device->info.type == SULFUR_DEVICE_TYPE_DISCRETE_GPU && scheduler_supported(device, workload) &&
+            sulfur_scheduler_device_capacity(device, workload, NULL) != 0) {
+            hardware = true;
+            break;
+        }
+    }
+    if (!hardware) return sulfur_scheduler_execute(scheduler, workload, result);
+    const uint64_t tail = (uint64_t)((double)workload->element_count * fraction);
+    if (tail == 0 || tail >= workload->element_count) return sulfur_scheduler_execute(scheduler, workload, result);
+    sulfur_scheduler_workload device = *workload;
+    device.element_count -= tail;
+    return scheduler_execute(scheduler, &device, workload->element_count, result);
 }

@@ -130,48 +130,20 @@ typedef enum sulfur_math_op_class {
     SULFUR_MATH_CLASS_COUNT,
 } sulfur_math_op_class;
 
-typedef struct sulfur_math_class_profile {
-    double native_seconds_per_op;
-    double native_seconds_per_byte;
-    uint64_t native_samples;
-    double scheduled_fixed_seconds;
-    double scheduled_seconds_per_op;
-    double scheduled_seconds_per_byte;
-    double max_scheduled_work_ops;
-    uint64_t scheduled_samples;
-    bool scheduled_cold_only;
-} sulfur_math_class_profile;
-
-#define SULFUR_MATH_VARIANT_SLOTS 256U
-#define SULFUR_MATH_VARIANT_CANDIDATES 8U
-
 typedef enum sulfur_math_strategy {
     SULFUR_MATH_STRATEGY_NATIVE_SINGLE = 0U,
     SULFUR_MATH_STRATEGY_NATIVE_MULTI = 1U,
     SULFUR_MATH_STRATEGY_SCHEDULED = 2U,
 } sulfur_math_strategy;
 
-typedef struct sulfur_math_variant_candidate {
-    uint32_t id;
-    uint32_t samples;
-    double ema_seconds;
-    bool unavailable;
-    bool cold_only;
-} sulfur_math_variant_candidate;
-
-typedef struct sulfur_math_variant_entry {
-    uint64_t key;
-    sulfur_math_variant_candidate candidates[SULFUR_MATH_VARIANT_CANDIDATES];
-    uint32_t candidate_count;
-    bool used;
-} sulfur_math_variant_entry;
+#define SULFUR_MATH_VARIANT_CANDIDATES 8U
 
 struct sulfur_ray_query_state;
 struct sulfur_native_pool;
 
 struct sulfur_math_context {
     sulfur_scheduler *scheduler;
-    struct sulfur_native_pool *native_pool;
+    struct sulfur_scheduler_policy *policy;
     bool scheduler_unavailable;
     sulfur_compute_program *programs[SULFUR_MATH_PROG_COUNT];
     sulfur_device *sort_device;
@@ -186,10 +158,6 @@ struct sulfur_math_context {
     uint64_t sort_scan_capacity[2];
     uint64_t sort_staging_capacity;
     struct sulfur_ray_query_state *ray_query;
-    sulfur_math_variant_entry variants[SULFUR_MATH_VARIANT_SLOTS];
-    uint32_t variant_count;
-    uint32_t variant_next;
-    sulfur_math_class_profile profiles[SULFUR_MATH_CLASS_COUNT][2];
     sulfur_math_diagnostics last_diagnostics;
     sulfur_sort_diagnostics last_sort_diagnostics;
     bool operation_active;

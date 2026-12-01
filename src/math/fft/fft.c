@@ -5,7 +5,6 @@
 #include "scheduler/scheduler_internal.h"
 
 #include <math.h>
-#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -413,34 +412,9 @@ static void record_fft_profile(sulfur_math_context *context, bool fp64,
                                double compute_host_s, double compute_dev_s,
                                bool has_dev_time)
 {
-    if (context == NULL || !(work_ops > 0.0) || !(elapsed_s > 0.0)) {
-        return;
-    }
-    sulfur_math_class_profile *profile =
-        &context->profiles[SULFUR_MATH_CLASS_FFT][fp64 ? 1U : 0U];
-    const double xfer_s = upload_s + readback_s;
-    const double fixed_s = (has_dev_time && compute_host_s > compute_dev_s)
-        ? (compute_host_s - compute_dev_s) : 0.0;
-    const double comp_s = elapsed_s > (xfer_s + fixed_s) ? (elapsed_s - xfer_s - fixed_s) : 0.0;
-    const double obs_op = comp_s / work_ops;
-    const double obs_byte = xfer_bytes > 0U ? (xfer_s / (double)xfer_bytes) : 0.0;
-    if (profile->scheduled_samples == 0U) {
-        profile->scheduled_fixed_seconds = fixed_s;
-        profile->scheduled_seconds_per_op = obs_op;
-        profile->scheduled_seconds_per_byte = obs_byte;
-    } else {
-        const double alpha = profile->scheduled_samples < 4U ? 0.35 : 0.15;
-        profile->scheduled_fixed_seconds =
-            (1.0 - alpha) * profile->scheduled_fixed_seconds + alpha * fixed_s;
-        profile->scheduled_seconds_per_op =
-            (1.0 - alpha) * profile->scheduled_seconds_per_op + alpha * obs_op;
-        profile->scheduled_seconds_per_byte =
-            (1.0 - alpha) * profile->scheduled_seconds_per_byte + alpha * obs_byte;
-    }
-    if (work_ops > profile->max_scheduled_work_ops) {
-        profile->max_scheduled_work_ops = work_ops;
-    }
-    ++profile->scheduled_samples;
+    sulfur_scheduler_observe_resident(context->policy, SULFUR_MATH_CLASS_FFT, fp64, work_ops,
+        xfer_bytes, upload_s + readback_s, elapsed_s,
+        has_dev_time ? fmax(0.0, compute_host_s - compute_dev_s) : 0.0);
 }
 
 static sulfur_status fft_execute_gpu(sulfur_math_context *context, bool fp64,
@@ -555,25 +529,9 @@ static sulfur_status fft_execute_gpu(sulfur_math_context *context, bool fp64,
     }
 
     const double run_started = sulfur_math_now();
-    if (dev_count == 1U) {
-        (void)fft_device_worker_run(&workers[0]);
-    } else {
-        pthread_t threads[4];
-        bool spawned[4] = {false, false, false, false};
-        for (size_t i = 1U; i < dev_count; ++i) {
-            if (pthread_create(&threads[i], NULL, fft_device_worker_run, &workers[i]) == 0) {
-                spawned[i] = true;
-            }
-        }
-        (void)fft_device_worker_run(&workers[0]);
-        for (size_t i = 1U; i < dev_count; ++i) {
-            if (spawned[i]) {
-                (void)pthread_join(threads[i], NULL);
-            } else {
-                (void)fft_device_worker_run(&workers[i]);
-            }
-        }
-    }
+    status = sulfur_scheduler_execute_resident(context->scheduler, dev_indices, dev_count,
+        workers, sizeof(*workers), fft_device_worker_run);
+    if (status != SULFUR_STATUS_SUCCESS) return status;
 
     for (size_t i = 0U; i < dev_count; ++i) {
         if (workers[i].status != SULFUR_STATUS_SUCCESS) {
@@ -749,7 +707,7 @@ static sulfur_status fft_run(sulfur_math_context *context, bool fp64,
     const uint64_t strat_key = sulfur_math_workload_key(
         SULFUR_MATH_CLASS_FFT, inverse ? 1U : 0U, fp64 ? SULFUR_MATH_F64 : SULFUR_MATH_F32,
         total_elements, batch_count);
-    const bool allow_multi = batch_count >= 2U && work_ops >= 2.0e5;
+    const bool allow_multi = batch_count > 1U;
     const bool allow_sched = context != NULL && !context->scheduler_unavailable && log2_n <= 30U;
     char reason[128] = {0};
     sulfur_math_strategy strat = sulfur_math_choose_strategy(
@@ -783,7 +741,7 @@ static sulfur_status fft_run(sulfur_math_context *context, bool fp64,
     }
 
     const double native_started = sulfur_math_now();
-    uint32_t workers_used = 1U;
+    uint32_t workers_used = 0U;
     if (strat == SULFUR_MATH_STRATEGY_NATIVE_MULTI && allow_multi) {
         sulfur_native_pool *pool = sulfur_math_get_native_pool(context);
         if (pool != NULL && sulfur_native_pool_size(pool) > 1U) {
@@ -795,11 +753,12 @@ static sulfur_status fft_run(sulfur_math_context *context, bool fp64,
                 .log2_n = log2_n,
                 .inverse = inverse,
             };
-            workers_used = sulfur_native_pool_parallel_for(
-                pool, batch_count, 1U, fft_mt_batch_fn, &args);
+            workers_used = sulfur_scheduler_native_for(
+                pool, batch_count, work_ops, fft_mt_batch_fn, &args);
         }
     }
-    if (workers_used <= 1U) {
+    if (workers_used == 0U) {
+        workers_used = 1U;
         if (fp64) {
             const sulfur_complexd *src = in;
             sulfur_complexd *dst = out;

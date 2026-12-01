@@ -24,6 +24,7 @@ struct x3d_mesh {
     struct x3d_mesh *next;
     sulfur_primitive_mesh *primitive;
     sulfur_mesh *explicit_mesh;
+    sulfur_spatial_text text;
     sulfur_mesh_section sections[6];
     sulfur_mesh_material material;
     sulfur_mesh_asset asset;
@@ -33,7 +34,7 @@ struct x3d_mesh {
     sulfur_vec3d origin;
     const char *geometry_type;
     bool solid, geometry_seen, appearance_seen, material_seen;
-    bool rebased;
+    bool rebased, is_text;
 };
 
 struct x3d_viewpoint {
@@ -46,8 +47,15 @@ struct x3d_binding {
     struct x3d_mesh *geometry;
     sulfur_x3d_material_texture *textures;
     uint32_t texture_count;
-    uint32_t next_shape, root_definition;
-    bool resource_ready;
+    sulfur_mesh_map texture;
+    sulfur_texture_transform uv_transform;
+    sulfur_font *font;
+    sulfur_spatial_text_options text_options;
+    sulfur_font_style font_face;
+    char *language;
+    unsigned texture_components;
+    uint32_t next_shape, root_definition, source_material;
+    bool resource_ready, texture_resolved, font_resolved;
 };
 
 struct sulfur_x3d {
@@ -60,6 +68,10 @@ struct sulfur_x3d {
     uint64_t geometry_bytes;
     struct x3d_binding *bindings;
     uint32_t binding_count;
+    sulfur_mesh_image *images;
+    uint32_t image_count, image_capacity;
+    size_t image_bytes;
+    sulfur_font_cache *font_cache;
 };
 
 struct definition {
@@ -350,17 +362,18 @@ static sulfur_status add_node(struct parser *parser, enum element type, const XM
 static sulfur_status make_primitive(enum element type, sulfur_vec3f size, float radius, float height,
     uint32_t segments, uint32_t surfaces, sulfur_primitive_mesh **mesh)
 {
+    const sulfur_primitive_options uv = {.azimuth_start = SULFUR_MATH_PI_F64 / 2, .mirror_bottom_cap_v = true};
     switch (type) {
     case X3D_BOX: {
         const sulfur_primitive_box_desc desc = {size.x, size.y, size.z, 1, 1, 1, SULFUR_BOX_ALL_FACES};
         return sulfur_primitive_box(&desc, NULL, mesh);
     }
     case X3D_SPHERE:
-        return sulfur_primitive_sphere(radius, segments, segments / 2, NULL, mesh);
+        return sulfur_primitive_sphere(radius, segments, segments / 2, &uv, mesh);
     case X3D_CYLINDER:
-        return sulfur_primitive_cylinder(radius, height, segments, 1, surfaces, NULL, mesh);
+        return sulfur_primitive_cylinder(radius, height, segments, 1, surfaces, &uv, mesh);
     case X3D_CONE:
-        return sulfur_primitive_cone(radius, height, segments, 1, surfaces, NULL, mesh);
+        return sulfur_primitive_cone(radius, height, segments, 1, surfaces, &uv, mesh);
     default:
         return SULFUR_STATUS_UNSUPPORTED;
     }
@@ -591,7 +604,8 @@ void sulfur_x3d_destroy(sulfur_x3d *document)
         struct x3d_mesh *mesh = document->meshes;
         document->meshes = mesh->next;
         sulfur_primitive_mesh_destroy(mesh->primitive);
-        sulfur_mesh_destroy(mesh->explicit_mesh);
+        if (mesh->is_text) sulfur_spatial_text_destroy(&mesh->text);
+        else sulfur_mesh_destroy(mesh->explicit_mesh);
         free(mesh->local_materials);
         free(mesh->shared_materials);
         free(mesh);
@@ -606,8 +620,15 @@ void sulfur_x3d_destroy(sulfur_x3d *document)
             free((void *)binding->textures[t].mapping);
         }
         free(binding->textures);
+        free(binding->language);
     }
     free(document->bindings);
+    for (uint32_t i = 0; i < document->image_count; ++i) {
+        free((void *)document->images[i].path);
+        sulfur_image_destroy((sulfur_image *)document->images[i].image);
+    }
+    free(document->images);
+    sulfur_font_cache_destroy(document->font_cache);
     free((void *)document->info.title);
     free(document);
 }
@@ -707,6 +728,8 @@ struct conversion {
     sulfur_x3d_document_diagnostic *diagnostic;
     sulfur_mesh_material *materials;
     uint32_t material_count, material_capacity, default_material;
+    unsigned texture_attempts;
+    double angle_unit;
 };
 
 static void conversion_diagnostic(sulfur_x3d_document_diagnostic *diagnostic, sulfur_x3d_diagnostic_kind kind,
@@ -889,7 +912,6 @@ static sulfur_status material_textures(struct conversion *conversion, const sulf
             return invalid_field(conversion, child, "containerField", "Material texture field has more than one child");
         }
         sources[i] = resolved_node(conversion, child, material_texture_fields[i].field, true);
-        unsupported(conversion, child, material_texture_fields[i].field, "Material texture sampling is deferred");
     }
     sulfur_x3d_material_texture textures[TEXTURE_FIELDS] = {0};
     uint32_t count = 0;
@@ -943,6 +965,7 @@ static sulfur_status material_from_document(struct conversion *conversion, const
             material->emissive = document_vector(conversion, node, "emissiveColor", (sulfur_vec3f){1, 1, 1});
             material->diffuse = (sulfur_vec3f){0};
             material->ignore_shadows = true;
+            material->unlit_emission_base = true;
         } else {
             material->diffuse = document_vector(conversion, node, "baseColor", (sulfur_vec3f){1, 1, 1});
             material->emissive = document_vector(conversion, node, "emissiveColor", (sulfur_vec3f){0});
@@ -1036,15 +1059,276 @@ static sulfur_status geometry_from_document(struct conversion *conversion, const
         make_primitive(type, (sulfur_vec3f){0}, radius, height, 64, surfaces, &mesh->primitive);
 }
 
+enum {
+    X3D_IMAGE_BYTES = 128 << 20, X3D_IMAGE_SOURCE_BYTES = 16 << 20, X3D_IMAGE_DIMENSION = 4096,
+    X3D_IMAGE_COUNT = 256, X3D_TEXTURE_ATTEMPTS = 128,
+};
+
+static bool supported_texture(const sulfur_x3d_node *node)
+{
+    return strcmp(node->type, "ImageTexture") == 0 || strcmp(node->type, "PixelTexture") == 0;
+}
+
+static sulfur_status pixel_image(const sulfur_x3d_image_field *image, const sulfur_image_limits *limits,
+    sulfur_image **out)
+{
+    if (image->width > limits->max_dimension || image->height > limits->max_dimension ||
+        (uint64_t)image->width * image->height > limits->max_decoded_bytes / 4U) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    const size_t row = (size_t)image->width * 4U, size = row * image->height;
+    uint8_t *pixels = malloc(size);
+    if (pixels == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+    const unsigned components = image->components;
+    for (uint32_t y = 0; y < image->height; ++y) {
+        const uint32_t *source = image->pixels + (size_t)(image->height - 1U - y) * image->width;
+        uint8_t *destination = pixels + y * row;
+        for (uint32_t x = 0; x < image->width; ++x, destination += 4) {
+            const uint32_t packed = source[x];
+            if (components <= 2U) {
+                const uint8_t intensity = (uint8_t)(packed >> (8U * (components - 1U)));
+                destination[0] = destination[1] = destination[2] = intensity;
+            } else {
+                const unsigned alpha_shift = (components == 4U) ? 8U : 0U;
+                destination[0] = (uint8_t)(packed >> (16U + alpha_shift));
+                destination[1] = (uint8_t)(packed >> (8U + alpha_shift));
+                destination[2] = (uint8_t)(packed >> alpha_shift);
+            }
+            destination[3] = components == 2U || components == 4U ? (uint8_t)packed : 255U;
+        }
+    }
+    const sulfur_image_info info = {.width = image->width, .height = image->height, .stride = row, .byte_count = size,
+        .pixel_format = SULFUR_IMAGE_RGBA8, .color_encoding = SULFUR_IMAGE_COLOR_SRGB};
+    const sulfur_status status = sulfur_image_create(&info, pixels, limits, out);
+    free(pixels);
+    return status;
+}
+
+static unsigned encoded_components(const sulfur_image *image)
+{
+    sulfur_image_png_info png;
+    sulfur_image_jpeg_info jpeg;
+    if (sulfur_image_get_png_info(image, &png) == SULFUR_STATUS_SUCCESS) {
+        const bool gray = png.color_type == 0 || png.color_type == 4;
+        const bool alpha = png.alpha_channel || png.transparency_chunk;
+        return (gray ? 1U : 3U) + alpha;
+    }
+    if (sulfur_image_get_jpeg_info(image, &jpeg) == SULFUR_STATUS_SUCCESS) {
+        return jpeg.color == SULFUR_IMAGE_JPEG_GRAYSCALE ? 1U : 3U;
+    }
+    return 0;
+}
+
+static sulfur_status resolve_texture(struct conversion *conversion, const sulfur_x3d_node *node)
+{
+    sulfur_x3d *model = conversion->model;
+    struct x3d_binding *binding = &model->bindings[node->id];
+    if (binding->texture_resolved) return SULFUR_STATUS_SUCCESS;
+    binding->texture_resolved = true;
+    binding->texture = sulfur_mesh_map_default();
+    binding->texture.flip_v = true;
+    binding->texture.wrap_u = document_boolean(conversion, node, "repeatS") ?
+        SULFUR_TEXTURE_WRAP_REPEAT : SULFUR_TEXTURE_WRAP_CLAMP;
+    binding->texture.wrap_v = document_boolean(conversion, node, "repeatT") ?
+        SULFUR_TEXTURE_WRAP_REPEAT : SULFUR_TEXTURE_WRAP_CLAMP;
+    const sulfur_x3d_document *document = conversion->document;
+    const bool packed = strcmp(node->type, "PixelTexture") == 0;
+    if (packed) binding->texture.options |= SULFUR_MESH_MAP_NEAREST_U | SULFUR_MESH_MAP_NEAREST_V;
+    const char *field = packed ? "image" : "url";
+    inspect_fields(conversion, node, packed ? "image repeatS repeatT description" : "url repeatS repeatT description load");
+    const sulfur_x3d_node *properties = NULL;
+    for (const sulfur_x3d_node *child = sulfur_x3d_get_node(document, node->first_child);
+         child != NULL; child = sulfur_x3d_get_node(document, child->next_sibling)) {
+        if (strcmp(child->type, "TextureProperties") != 0) {
+            unsupported(conversion, child, NULL, "Unsupported texture child");
+            continue;
+        }
+        const sulfur_x3d_node *resolved = resolved_node(conversion, child, "textureProperties", true);
+        if (resolved == NULL) continue;
+        if (properties != NULL) {
+            return invalid_field(conversion, child, "containerField", "Texture has more than one TextureProperties node");
+        }
+        properties = resolved;
+    }
+    if (properties != NULL) {
+        inspect_fields(conversion, properties, "boundaryModeR boundaryModeS boundaryModeT");
+        inspect_children(conversion, properties);
+        const char *names[] = {"boundaryModeS", "boundaryModeT"};
+        sulfur_texture_wrap *wrap[] = {&binding->texture.wrap_u, &binding->texture.wrap_v};
+        for (unsigned i = 0; i < 2; ++i) {
+            const sulfur_x3d_field *mode = sulfur_x3d_find_field(document, properties->id, names[i]);
+            *wrap[i] = SULFUR_TEXTURE_WRAP_REPEAT;
+            if (mode == NULL || strcmp(mode->value.strings[0], "REPEAT") == 0) continue;
+            if (strcmp(mode->value.strings[0], "CLAMP_TO_EDGE") == 0 ||
+                strcmp(mode->value.strings[0], "CLAMP") == 0) {
+                *wrap[i] = SULFUR_TEXTURE_WRAP_CLAMP;
+            } else {
+                unsupported(conversion, properties, names[i], "Unsupported texture boundary mode");
+            }
+        }
+    }
+    const sulfur_x3d_field *value = sulfur_x3d_find_field(document, node->id, field);
+    if (value == NULL || value->count == 0 || (!packed && !document_boolean(conversion, node, "load"))) {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    const size_t available = X3D_IMAGE_BYTES - model->image_bytes;
+    sulfur_image_limits limits = {.max_dimension = X3D_IMAGE_DIMENSION, .max_source_bytes = X3D_IMAGE_SOURCE_BYTES,
+        .max_decoded_bytes = available < (32U << 20) ? available : (32U << 20),
+        .max_temporary_bytes = 64U << 20, .max_jpeg_coefficient_bytes = 32U << 20, .retain_png_samples = true};
+    sulfur_image *image = NULL;
+    const char *path = NULL;
+    sulfur_status status = SULFUR_STATUS_SUCCESS;
+    if (packed) {
+        if (limits.max_decoded_bytes < 4 || model->image_count >= X3D_IMAGE_COUNT) {
+            status = SULFUR_STATUS_INVALID_RANGE;
+        } else {
+            status = pixel_image(&value->value.image, &limits, &image);
+        }
+        binding->texture_components = value->value.image.components;
+    } else {
+        char failures[144] = {0};
+        size_t written = 0;
+        for (size_t i = 0; i < value->count; ++i) {
+            const char *url = value->value.strings[i];
+            const bool data = strncmp(url, "data:", 5) == 0;
+            for (uint32_t j = 0; !data && j < model->image_count; ++j) {
+                const sulfur_mesh_image *cached = &model->images[j];
+                if (cached->path != NULL && strcmp(cached->path, url) == 0) {
+                    binding->texture_components = encoded_components(cached->image);
+                    binding->texture.image = binding->published.image = j;
+                    binding->texture.enabled = true;
+                    return SULFUR_STATUS_SUCCESS;
+                }
+            }
+            if (limits.max_decoded_bytes < 4 || model->image_count >= X3D_IMAGE_COUNT ||
+                conversion->texture_attempts >= X3D_TEXTURE_ATTEMPTS) {
+                snprintf(failures + written, sizeof(failures) - written, "%sURL %zu: image resource limit",
+                    written != 0 ? "; " : "", i + 1);
+                break;
+            }
+            ++conversion->texture_attempts;
+            const char *phase = "decode";
+            if (data) {
+                status = sulfur_image_decode_data_uri_with_limits(url, &limits, &image);
+            } else {
+                sulfur_asset_resource resource;
+                status = sulfur_x3d_resolve_resource(document, node->id, i, limits.max_source_bytes, &resource);
+                if (status == SULFUR_STATUS_SUCCESS && resource.size != 0) {
+                    status = sulfur_image_decode_memory_with_limits(resource.data, resource.size, &limits, &image);
+                } else {
+                    phase = "retrieve";
+                    if (status == SULFUR_STATUS_SUCCESS) status = SULFUR_STATUS_TRANSFER_FAILED;
+                }
+                if (resource.release != NULL) resource.release(resource.data, resource.user);
+            }
+            if (status == SULFUR_STATUS_SUCCESS) {
+                binding->texture_components = encoded_components(image);
+                if (binding->texture_components != 0) {
+                    if (!data && strlen(url) < 4096U) path = url;
+                    break;
+                }
+                status = SULFUR_STATUS_UNSUPPORTED;
+                sulfur_image_destroy(image);
+                image = NULL;
+            }
+            if (status == SULFUR_STATUS_ALLOCATION_FAILED) return status;
+            if (written < sizeof(failures) - 1) {
+                const int chars = snprintf(failures + written, sizeof(failures) - written, "%s%zu %.32s %s: %s",
+                    written != 0 ? "; " : "", i + 1, data ? "data URI" : url, phase,
+                    status == SULFUR_STATUS_INVALID_RANGE ? "resource limit" : sulfur_status_string(status));
+                if (chars > 0) {
+                    written += (size_t)chars < sizeof(failures) - written ? (size_t)chars : sizeof(failures) - written - 1;
+                }
+            }
+        }
+        if (image == NULL) {
+            unsupported(conversion, node, "url", failures);
+            return SULFUR_STATUS_SUCCESS;
+        }
+    }
+    if (status != SULFUR_STATUS_SUCCESS) {
+        if (status == SULFUR_STATUS_ALLOCATION_FAILED) return status;
+        conversion_diagnostic(conversion->diagnostic, SULFUR_X3D_DIAGNOSTIC_LIMIT, node, "image",
+            "PixelTexture exceeds configured dimension or decoded image limits");
+        return status;
+    }
+    sulfur_image_info info;
+    bool transparent;
+    status = asset_image_info(image, &info, &transparent);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        sulfur_image_destroy(image);
+        return status;
+    }
+    sulfur_mesh_image *images = grow(model->images, model->image_count, &model->image_capacity, sizeof(*images));
+    if (images == NULL) {
+        sulfur_image_destroy(image);
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    model->images = images;
+    char *owned = path != NULL ? strdup(path) : NULL;
+    if (path != NULL && owned == NULL) {
+        sulfur_image_destroy(image);
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    binding->texture.enabled = true;
+    binding->texture.image = binding->published.image = model->image_count++;
+    model->images[binding->texture.image] = (sulfur_mesh_image){.path = owned, .image = image, .has_transparency = transparent};
+    model->image_bytes += info.byte_count * (info.has_separate_data ? 2U : 1U);
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static sulfur_status apply_material_textures(struct conversion *conversion, const sulfur_x3d_node *node,
+    sulfur_mesh_material *material)
+{
+    sulfur_x3d *model = conversion->model;
+    const bool physical = material->shading == SULFUR_SHADING_PBR;
+    const char *fields[] = {"diffuseTexture", "baseTexture", "ambientTexture", "specularTexture", "shininessTexture",
+        "emissiveTexture", "normalTexture", "occlusionTexture", "metallicRoughnessTexture"};
+    sulfur_mesh_map *maps[] = {&material->diffuse_map, &material->diffuse_map, &material->ambient_map,
+        &material->specular_map, &material->shininess_map, &material->emissive_map,
+        physical ? &material->pbr.normal_map : &material->normal_map, &material->pbr.occlusion_map,
+        &material->pbr.metallic_map};
+    for (unsigned i = 0; i < sizeof(fields) / sizeof(*fields); ++i) {
+        const sulfur_x3d_material_texture *association = sulfur_x3d_get_material_texture(model, node->id, fields[i]);
+        if (association == NULL || association->texture_node == UINT32_MAX) continue;
+        const sulfur_x3d_node *texture = sulfur_x3d_get_node(conversion->document, association->texture_node);
+        if (!supported_texture(texture)) {
+            unsupported(conversion, texture, fields[i], "Unsupported material texture node");
+            continue;
+        }
+        const sulfur_status status = resolve_texture(conversion, texture);
+        if (status != SULFUR_STATUS_SUCCESS) return status;
+        const sulfur_mesh_map loaded = model->bindings[texture->id].texture;
+        if (!loaded.enabled) continue;
+        const float strength = maps[i]->strength;
+        *maps[i] = loaded;
+        maps[i]->strength = strength;
+        if (i == 4) maps[i]->channel = SULFUR_TEXTURE_ALPHA;
+        if (i == 6 && !physical) maps[i]->options |= SULFUR_MESH_MAP_STRENGTH;
+        if (i == 7) {
+            maps[i]->channel = SULFUR_TEXTURE_RED;
+            maps[i]->options |= SULFUR_MESH_MAP_VALUE_RANGE;
+            maps[i]->value_base = 1.f - strength;
+            maps[i]->value_gain = strength;
+        }
+        if (i == 8) {
+            maps[i]->channel = SULFUR_TEXTURE_BLUE;
+            material->pbr.roughness_map = loaded;
+            material->pbr.roughness_map.channel = SULFUR_TEXTURE_GREEN;
+        }
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
 static sulfur_status add_material(struct conversion *conversion, const sulfur_mesh_material *description, uint32_t *index)
 {
     sulfur_mesh_material *materials = grow(conversion->materials, conversion->material_count,
         &conversion->material_capacity, sizeof(*materials));
     if (materials == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
     conversion->materials = materials;
-    const sulfur_status status = sulfur_scene_add_material(conversion->model->scene, description, NULL, 0, index);
-    if (status == SULFUR_STATUS_SUCCESS) materials[conversion->material_count++] = *description;
-    return status;
+    *index = conversion->material_count;
+    materials[conversion->material_count++] = *description;
+    return SULFUR_STATUS_SUCCESS;
 }
 
 static sulfur_status resolve_material(struct conversion *conversion, const sulfur_x3d_node *node,
@@ -1076,6 +1360,7 @@ static sulfur_status resolve_material(struct conversion *conversion, const sulfu
                 "normalTextureMapping occlusionTextureMapping";
             inspect_fields(conversion, node, fields);
             status = material_textures(conversion, node, type);
+            if (status == SULFUR_STATUS_SUCCESS) status = apply_material_textures(conversion, node, &description);
         }
         if (status == SULFUR_STATUS_SUCCESS) status = add_material(conversion, &description, index);
         if (status == SULFUR_STATUS_SUCCESS && type == X3D_TWO_SIDED) {
@@ -1131,6 +1416,43 @@ static bool matching_material_textures(const struct x3d_binding *front, const st
     return true;
 }
 
+static sulfur_status resolve_texture_transform(struct conversion *conversion, const sulfur_x3d_node *node)
+{
+    struct x3d_binding *binding = &conversion->model->bindings[node->id];
+    if (binding->published.texture_transform == node->id) return SULFUR_STATUS_SUCCESS;
+    inspect_fields(conversion, node, "center rotation scale translation mapping");
+    inspect_children(conversion, node);
+    const sulfur_x3d_document *document = conversion->document;
+    if (!x3d_version_four(conversion) && sulfur_x3d_find_field(document, node->id, "mapping") != NULL) {
+        return invalid_field(conversion, node, "mapping", "TextureTransform.mapping requires X3D 4.0");
+    }
+    sulfur_texture_transform transform = {.scale = {1, 1}};
+    const char *fields[] = {"center", "scale", "translation"};
+    sulfur_vec2f *vectors[] = {&transform.center, &transform.scale, &transform.offset};
+    for (unsigned i = 0; i < 3; ++i) {
+        const sulfur_x3d_field *field = sulfur_x3d_find_field(document, node->id, fields[i]);
+        if (field != NULL) {
+            *vectors[i] = (sulfur_vec2f){(float)field->value.numbers[0], (float)field->value.numbers[1]};
+        }
+    }
+    const sulfur_x3d_field *rotation = sulfur_x3d_find_field(document, node->id, "rotation");
+    const double radians = rotation != NULL ? rotation->value.numbers[0] * conversion->angle_unit : 0.0;
+    if (!isfinite(radians) || fabs(radians) > FLT_MAX) {
+        return invalid_field(conversion, node, "rotation", "Texture rotation must be finite in radians");
+    }
+    transform.rotation = (float)radians;
+    if (!sulfur_texture_transform_valid(transform)) {
+        return invalid_field(conversion, node, NULL, "Texture transform must have finite components");
+    }
+    const sulfur_mat3f matrix = sulfur_texture_transform_matrix(transform);
+    if (!isfinite(matrix.m[2]) || !isfinite(matrix.m[5])) {
+        return invalid_field(conversion, node, NULL, "Combined texture transform exceeds the supported range");
+    }
+    binding->uv_transform = transform;
+    binding->published.texture_transform = node->id;
+    return SULFUR_STATUS_SUCCESS;
+}
+
 static sulfur_status resolve_appearance(struct conversion *conversion, const sulfur_x3d_node *appearance,
     sulfur_x3d_binding *target)
 {
@@ -1138,15 +1460,32 @@ static sulfur_status resolve_appearance(struct conversion *conversion, const sul
         target->coverage.alpha_cutoff = .5f;
         return resolve_material(conversion, NULL, &target->material, &target->back_material);
     }
-    sulfur_x3d_binding *binding = &conversion->model->bindings[appearance->id].published;
+    struct x3d_binding *resource = &conversion->model->bindings[appearance->id];
+    sulfur_x3d_binding *binding = &resource->published;
     if (binding->appearance == UINT32_MAX) {
         const sulfur_x3d_document *document = conversion->document;
-        const sulfur_x3d_node *front = NULL, *back = NULL;
+        const sulfur_x3d_node *front = NULL, *back = NULL, *texture = NULL, *transform = NULL;
         inspect_fields(conversion, appearance, "alphaMode alphaCutoff");
         sulfur_status status = appearance_coverage(conversion, appearance, &binding->coverage);
         if (status != SULFUR_STATUS_SUCCESS) return status;
         for (const sulfur_x3d_node *child = sulfur_x3d_get_node(document, appearance->first_child);
              child != NULL; child = sulfur_x3d_get_node(document, child->next_sibling)) {
+            if (supported_texture(child)) {
+                const sulfur_x3d_node *resolved = resolved_node(conversion, child, "texture", true);
+                if (resolved != NULL && texture != NULL) {
+                    return invalid_field(conversion, child, "containerField", "Appearance has more than one texture");
+                }
+                if (resolved != NULL) texture = resolved;
+                continue;
+            }
+            if (strcmp(child->type, "TextureTransform") == 0) {
+                const sulfur_x3d_node *resolved = resolved_node(conversion, child, "textureTransform", true);
+                if (resolved != NULL && transform != NULL) {
+                    return invalid_field(conversion, child, "containerField", "Appearance has more than one texture transform");
+                }
+                if (resolved != NULL) transform = resolved;
+                continue;
+            }
             if (material_type(child) == X3D_UNKNOWN) {
                 unsupported(conversion, child, NULL, "Unsupported Appearance child");
                 continue;
@@ -1178,12 +1517,41 @@ static sulfur_status resolve_appearance(struct conversion *conversion, const sul
             }
         }
         if (status != SULFUR_STATUS_SUCCESS) return status;
+        if (transform != NULL) {
+            status = resolve_texture_transform(conversion, transform);
+            if (status != SULFUR_STATUS_SUCCESS) return status;
+            binding->texture_transform = transform->id;
+        }
+        resource->source_material = front != NULL ? front->id : UINT32_MAX;
+        if (texture != NULL) {
+            binding->texture = texture->id;
+            const enum element type = material_type(front);
+            const char *primary = type == X3D_PHYSICAL ? "baseTexture" :
+                type == X3D_UNLIT ? "emissiveTexture" : "diffuseTexture";
+            const sulfur_x3d_material_texture *dedicated = front != NULL ?
+                sulfur_x3d_get_material_texture(conversion->model, front->id, primary) : NULL;
+            if (dedicated == NULL || dedicated->texture_node == UINT32_MAX) {
+                status = resolve_texture(conversion, texture);
+                if (status != SULFUR_STATUS_SUCCESS) return status;
+                const struct x3d_binding *source = &conversion->model->bindings[texture->id];
+                sulfur_mesh_map map = source->texture;
+                if (!x3d_version_four(conversion) && map.enabled) {
+                    map.replaces_color = source->texture_components >= 3;
+                    map.replaces_alpha = (source->texture_components % 2) == 0;
+                }
+                resource->texture = map;
+                binding->image = map.image;
+            }
+        }
         binding->appearance = appearance->id;
     }
     target->material = binding->material;
     target->back_material = binding->back_material;
     target->appearance = binding->appearance;
     target->coverage = binding->coverage;
+    target->texture = binding->texture;
+    target->image = binding->image;
+    target->texture_transform = binding->texture_transform;
     return SULFUR_STATUS_SUCCESS;
 }
 
@@ -1279,7 +1647,11 @@ static sulfur_status geometry_properties(struct conversion *conversion, const su
             return invalid_field(conversion, child, "containerField", "Geometry has more than one property in this field");
         }
         property->node = resolved;
-        inspect_fields(conversion, resolved, property_fields[kind]);
+        if (kind == X3D_TEXCOORD && !x3d_version_four(conversion) &&
+            sulfur_x3d_find_field(document, resolved->id, "mapping") != NULL) {
+            return invalid_field(conversion, resolved, "mapping", "TextureCoordinate.mapping requires X3D 4.0");
+        }
+        inspect_fields(conversion, resolved, kind == X3D_TEXCOORD ? "point mapping" : property_fields[kind]);
         inspect_children(conversion, resolved);
         property->values = sulfur_x3d_find_field(document, resolved->id, property_fields[kind]);
         if (property->values != NULL && property->values->count > X3D_GEOMETRY_ITEMS) {
@@ -1736,7 +2108,7 @@ static sulfur_status explicit_mesh_from_document(struct conversion *conversion, 
         for (unsigned kind = 0; kind < X3D_PROPERTY_COUNT && status == SULFUR_STATUS_SUCCESS; ++kind) {
             status = pack_geometry_property(conversion, node, kind, &topology, face_count, &properties[kind], mesh);
         }
-        if (status == SULFUR_STATUS_SUCCESS && ifs && properties[X3D_TEXCOORD].node == NULL) {
+        if (status == SULFUR_STATUS_SUCCESS && surface && properties[X3D_TEXCOORD].node == NULL) {
             status = default_polygon_texcoords(&topology, &properties[X3D_COORD], &properties[X3D_TEXCOORD]);
         }
         if (status == SULFUR_STATUS_SUCCESS) {
@@ -1792,6 +2164,130 @@ static sulfur_status explicit_mesh_from_document(struct conversion *conversion, 
     return status;
 }
 
+static sulfur_status text_from_document(struct conversion *conversion, const sulfur_x3d_node *node, struct x3d_mesh *mesh)
+{
+    mesh->is_text = true;
+    mesh->geometry_type = "Text";
+    sulfur_x3d *model = conversion->model;
+    const sulfur_x3d_document *document = conversion->document;
+    const sulfur_x3d_node *style = NULL;
+    inspect_fields(conversion, node, "string length maxExtent solid");
+    for (const sulfur_x3d_node *child = sulfur_x3d_get_node(document, node->first_child); child != NULL;
+         child = sulfur_x3d_get_node(document, child->next_sibling)) {
+        if (strcmp(child->type, "FontStyle") != 0) {
+            unsupported(conversion, child, NULL, "Unsupported Text child");
+            continue;
+        }
+        const sulfur_x3d_node *resolved = resolved_node(conversion, child, "fontStyle", true);
+        if (resolved == NULL) continue;
+        if (style != NULL) return invalid_field(conversion, child, "containerField", "Text has more than one FontStyle");
+        style = resolved;
+    }
+
+    sulfur_spatial_text_options options = sulfur_spatial_text_options_default();
+    sulfur_font_style face = SULFUR_FONT_PLAIN;
+    struct x3d_binding *style_binding = style != NULL ? &model->bindings[style->id] : NULL;
+    if (style_binding != NULL && style_binding->published.font_style == UINT32_MAX) {
+        inspect_fields(conversion, style, "family style size spacing horizontal leftToRight topToBottom justify language");
+        inspect_children(conversion, style);
+        options.size = document_number(conversion, style, "size", 1);
+        options.spacing = document_number(conversion, style, "spacing", 1);
+        if (!(options.size > 0)) return invalid_field(conversion, style, "size", "FontStyle size must be positive");
+        if (!(options.spacing >= 0)) return invalid_field(conversion, style, "spacing", "FontStyle spacing cannot be negative");
+        options.horizontal = document_boolean(conversion, style, "horizontal");
+        options.left_to_right = document_boolean(conversion, style, "leftToRight");
+        options.top_to_bottom = document_boolean(conversion, style, "topToBottom");
+        const sulfur_x3d_field *justify = sulfur_x3d_find_field(document, style->id, "justify");
+        if (justify != NULL) {
+            if (justify->count > 2) return invalid_field(conversion, style, "justify", "FontStyle accepts two alignment values");
+            const char *names[] = {"BEGIN","FIRST","MIDDLE","END"};
+            sulfur_text_alignment *alignment[] = {&options.major,&options.minor};
+            for (size_t i = 0; i < justify->count; ++i) {
+                const char *name = justify->value.strings[i];
+                if (*name == '\0') continue;
+                unsigned j = 0;
+                while (j < sizeof(names) / sizeof(*names) && strcmp(name, names[j]) != 0) ++j;
+                if (j == sizeof(names) / sizeof(*names)) {
+                    return invalid_field(conversion, style, "justify", "Unknown FontStyle alignment");
+                }
+                *alignment[i] = (sulfur_text_alignment)j;
+            }
+        }
+        const sulfur_x3d_field *font_style = sulfur_x3d_find_field(document, style->id, "style");
+        if (font_style != NULL) {
+            const char *name = font_style->value.strings[0];
+            if (strcmp(name, "BOLD") == 0) face = SULFUR_FONT_BOLD;
+            else if (strcmp(name, "ITALIC") == 0) face = SULFUR_FONT_ITALIC;
+            else if (strcmp(name, "BOLDITALIC") == 0) face = SULFUR_FONT_BOLD_ITALIC;
+            else if (*name != '\0' && strcmp(name, "PLAIN") != 0) {
+                return invalid_field(conversion, style, "style", "Unknown FontStyle face");
+            }
+        }
+        const sulfur_x3d_field *language = sulfur_x3d_find_field(document, style->id, "language");
+        if (language != NULL && *language->value.strings[0] != '\0') {
+            style_binding->language = strdup(language->value.strings[0]);
+            if (style_binding->language == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+            if (strcmp(style_binding->language, "en") != 0 && strncmp(style_binding->language, "en-", 3) != 0) {
+                unsupported(conversion, style, "language", "Language-specific text shaping is unavailable");
+            }
+        }
+        style_binding->text_options = options;
+        style_binding->font_face = face;
+        style_binding->published.font_style = style->id;
+    } else if (style_binding != NULL) {
+        options = style_binding->text_options;
+        face = style_binding->font_face;
+    }
+    if (style != NULL) model->bindings[node->id].published.font_style = style->id;
+
+    const sulfur_x3d_field *lengths = sulfur_x3d_find_field(document, node->id, "length");
+    if (lengths != NULL) {
+        for (size_t i = 0; i < lengths->count; ++i) {
+            if (lengths->value.numbers[i] < 0) return invalid_field(conversion, node, "length", "Text length cannot be negative");
+        }
+    }
+    options.max_extent = document_number(conversion, node, "maxExtent", 0);
+    if (options.max_extent < 0) return invalid_field(conversion, node, "maxExtent", "Text maxExtent cannot be negative");
+    const sulfur_x3d_field *solid = sulfur_x3d_find_field(document, node->id, "solid");
+    options.solid = solid != NULL && solid->value.boolean;
+    const sulfur_x3d_field *strings = sulfur_x3d_find_field(document, node->id, "string");
+    if (strings == NULL || strings->count == 0) return SULFUR_STATUS_SUCCESS;
+
+    sulfur_font *font = style_binding != NULL ? style_binding->font : NULL;
+    sulfur_status status = SULFUR_STATUS_SUCCESS;
+    if (font == NULL) {
+        if (style_binding != NULL && style_binding->font_resolved) return SULFUR_STATUS_SUCCESS;
+        const sulfur_x3d_field *families = style != NULL ? sulfur_x3d_find_field(document, style->id, "family") : NULL;
+        if (model->font_cache == NULL) status = sulfur_font_cache_create(&model->font_cache);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_font_cache_resolve(model->font_cache, families != NULL ? families->value.strings : NULL,
+                families != NULL ? families->count : 0, face, &font);
+        }
+        if (status == SULFUR_STATUS_UNSUPPORTED) {
+            if (style_binding != NULL) style_binding->font_resolved = true;
+            unsupported(conversion, style != NULL ? style : node, style != NULL ? "family" : NULL, "No compatible TrueType font");
+            return SULFUR_STATUS_SUCCESS;
+        }
+        if (status != SULFUR_STATUS_SUCCESS) return status;
+        if (style_binding != NULL) {
+            style_binding->font = font;
+            style_binding->font_resolved = true;
+        }
+    }
+
+    const sulfur_mesh_limits limits = {.max_indices = 262144, .max_retained_bytes = 16U << 20, .max_temporary_bytes = 32U << 20};
+    status = sulfur_spatial_text_build(font, strings->value.strings, strings->count,
+        lengths != NULL ? lengths->value.numbers : NULL, lengths != NULL ? lengths->count : 0, &options, &limits, &mesh->text);
+    if (status == SULFUR_STATUS_INVALID_RANGE) return geometry_limit(conversion, node, "string", "Text exceeds its layout or geometry limits");
+    if (status != SULFUR_STATUS_SUCCESS) return status;
+    if (mesh->text.missing_glyphs != 0) unsupported(conversion, node, "string", "Missing glyphs use the font's fallback character");
+    if (mesh->text.mesh != NULL) {
+        mesh->explicit_mesh = mesh->text.mesh;
+        mesh->asset = *sulfur_mesh_view(mesh->text.mesh);
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
 static sulfur_status resolve_geometry(struct conversion *conversion, const sulfur_x3d_node *node)
 {
     struct x3d_binding *binding = &conversion->model->bindings[node->id];
@@ -1805,8 +2301,9 @@ static sulfur_status resolve_geometry(struct conversion *conversion, const sulfu
         return SULFUR_STATUS_ALLOCATION_FAILED;
     }
     const struct x3d_geometry_type *type = explicit_geometry(node->type);
-    sulfur_status status = type == NULL ? geometry_from_document(conversion, node, mesh) :
-        explicit_mesh_from_document(conversion, node, type, mesh);
+    sulfur_status status = strcmp(node->type, "Text") == 0 ? text_from_document(conversion, node, mesh) :
+        type == NULL ? geometry_from_document(conversion, node, mesh) :
+            explicit_mesh_from_document(conversion, node, type, mesh);
     uint64_t bytes = sizeof(*mesh);
     if (status == SULFUR_STATUS_SUCCESS && mesh->primitive != NULL) {
         status = sulfur_mesh_asset_from_primitive(mesh->primitive, mesh->sections,
@@ -1822,7 +2319,8 @@ static sulfur_status resolve_geometry(struct conversion *conversion, const sulfu
             bytes += memory.retained_bytes;
         }
     }
-    if (status == SULFUR_STATUS_SUCCESS && mesh->asset.section_count != 0) {
+    bytes += mesh->text.line_count * sizeof(*mesh->text.lines);
+    if (status == SULFUR_STATUS_SUCCESS && (mesh->asset.section_count != 0 || mesh->is_text)) {
         if (bytes > X3D_GEOMETRY_BYTES - conversion->model->geometry_bytes) {
             conversion_diagnostic(conversion->diagnostic, SULFUR_X3D_DIAGNOSTIC_LIMIT, node, NULL,
                 "Generated X3D geometry exceeds 128 MiB");
@@ -1838,7 +2336,8 @@ static sulfur_status resolve_geometry(struct conversion *conversion, const sulfu
         }
     }
     sulfur_primitive_mesh_destroy(mesh->primitive);
-    sulfur_mesh_destroy(mesh->explicit_mesh);
+    if (mesh->is_text) sulfur_spatial_text_destroy(&mesh->text);
+    else sulfur_mesh_destroy(mesh->explicit_mesh);
     free(mesh);
     return status;
 }
@@ -1850,7 +2349,8 @@ static sulfur_status shape_resources(struct conversion *conversion, const sulfur
     inspect_fields(conversion, shape, "bboxCenter bboxSize visible");
     for (const sulfur_x3d_node *child = sulfur_x3d_get_node(document, shape->first_child); child != NULL;
          child = sulfur_x3d_get_node(document, child->next_sibling)) {
-        if (primitive_type(child->type) != X3D_UNKNOWN || explicit_geometry(child->type) != NULL) {
+        if (primitive_type(child->type) != X3D_UNKNOWN || explicit_geometry(child->type) != NULL ||
+            strcmp(child->type, "Text") == 0) {
             const sulfur_x3d_node *resolved = resolved_node(conversion, child, "geometry", true);
             if (resolved != NULL && geometry != NULL) {
                 return invalid_field(conversion, child, "containerField", "Shape can contain only one geometry");
@@ -1879,12 +2379,44 @@ static sulfur_status shape_resources(struct conversion *conversion, const sulfur
     status = resolve_geometry(conversion, geometry);
     if (status == SULFUR_STATUS_SUCCESS) {
         struct x3d_mesh *mesh = conversion->model->bindings[geometry->id].geometry;
-        if (mesh != NULL) {
+        binding->published.font_style = conversion->model->bindings[geometry->id].published.font_style;
+        if (mesh != NULL && mesh->asset.section_count != 0) {
             binding->next_shape = mesh->first_shape;
             mesh->first_shape = shape->id;
         }
     }
     return status;
+}
+
+static void inspect_texture_mappings(struct conversion *conversion, const sulfur_x3d_binding *shape,
+    uint32_t texcoord)
+{
+    const sulfur_x3d *model = conversion->model;
+    const uint32_t material_id = model->bindings[shape->appearance].source_material;
+    if (material_id == UINT32_MAX) return;
+    const struct x3d_binding *material = &model->bindings[material_id];
+    if (material->texture_count == 0) return;
+    const sulfur_x3d_document *document = conversion->document;
+    const sulfur_x3d_field *coordinate_mapping = sulfur_x3d_find_field(document, texcoord, "mapping");
+    const sulfur_x3d_field *transform_mapping = sulfur_x3d_find_field(document, shape->texture_transform, "mapping");
+    for (uint32_t i = 0; i < material->texture_count; ++i) {
+        const sulfur_x3d_material_texture *association = &material->textures[i];
+        if (*association->mapping == '\0' || association->texture_node == UINT32_MAX) continue;
+        const bool coord_match = coordinate_mapping != NULL &&
+            strcmp(association->mapping, coordinate_mapping->value.strings[0]) == 0;
+        const bool transform_match = transform_mapping != NULL &&
+            strcmp(association->mapping, transform_mapping->value.strings[0]) == 0;
+        if (coord_match && transform_match) continue;
+        sulfur_x3d_scene_info *info = &conversion->model->info;
+        if (info->mapping_fallback_count++ == 0) {
+            char reason[160];
+            snprintf(reason, sizeof(reason), "Mapping '%.*s' has no matching %s. Using the default selection.",
+                70, association->mapping, coord_match ? "transform" : transform_match ? "coordinates" :
+                    "coordinates or transform");
+            conversion_diagnostic(&info->first_mapping_fallback, SULFUR_X3D_DIAGNOSTIC_REFERENCE,
+                sulfur_x3d_get_node(document, material_id), association->field, reason);
+        }
+    }
 }
 
 static sulfur_status publish_mesh(struct conversion *conversion, struct x3d_binding *resource,
@@ -1929,6 +2461,8 @@ static sulfur_status publish_mesh(struct conversion *conversion, struct x3d_bind
     }
     mesh->asset.materials = mesh->local_materials;
     mesh->asset.material_count = count;
+    mesh->asset.images = model->images;
+    mesh->asset.image_count = model->image_count;
     static const uint32_t front_slots[6] = {0};
     static const uint32_t back_slots[6] = {1, 1, 1, 1, 1, 1};
     const sulfur_scene_mesh descriptor = {.name = mesh->geometry_type != NULL ? mesh->geometry_type : "X3D primitive",
@@ -1948,6 +2482,13 @@ static sulfur_status publish_mesh(struct conversion *conversion, struct x3d_bind
         definition.materials = materials;
         definition.material_count = 2;
         definition.material_coverage = binding->coverage;
+        if (binding->appearance != UINT32_MAX) {
+            definition.appearance_texture = model->bindings[binding->appearance].texture;
+            inspect_texture_mappings(conversion, binding, resource->published.texcoord);
+        }
+        if (binding->texture_transform != UINT32_MAX) {
+            definition.appearance_texture_transform = &model->bindings[binding->texture_transform].uv_transform;
+        }
         if (mesh->rebased) {
             definition.placement = (sulfur_scene_placement){.enabled = true, .position = mesh->origin};
         }
@@ -1980,7 +2521,7 @@ static sulfur_status publish_resources(struct conversion *conversion)
     sulfur_status status = SULFUR_STATUS_SUCCESS;
     for (uint32_t i = 0; i < conversion->model->binding_count && status == SULFUR_STATUS_SUCCESS; ++i) {
         struct x3d_binding *binding = &conversion->model->bindings[i];
-        if (binding->geometry != NULL) {
+        if (binding->geometry != NULL && binding->geometry->asset.section_count != 0) {
             status = publish_mesh(conversion, binding, scratch, scratch + count);
         }
     }
@@ -2237,11 +2778,19 @@ sulfur_status sulfur_x3d_document_convert(const sulfur_x3d_document *document,
             model->bindings[i].published = (sulfur_x3d_binding){
                 .source_node = node->use == NULL ? i : node->use_target, .definition = UINT32_MAX,
                 .mesh = UINT32_MAX, .appearance = UINT32_MAX, .material = UINT32_MAX, .back_material = UINT32_MAX,
-                .coord = UINT32_MAX, .normal = UINT32_MAX, .color = UINT32_MAX, .texcoord = UINT32_MAX};
+                .coord = UINT32_MAX, .normal = UINT32_MAX, .color = UINT32_MAX, .texcoord = UINT32_MAX,
+                .texture = UINT32_MAX, .image = UINT32_MAX, .texture_transform = UINT32_MAX, .font_style = UINT32_MAX};
         }
     }
     struct conversion conversion = {.document = document, .model = model, .diagnostic = diagnostic,
-        .default_material = UINT32_MAX};
+        .default_material = UINT32_MAX, .angle_unit = 1.0};
+    for (size_t i = 0; i < info->metadata_count; ++i) {
+        const sulfur_x3d_metadata *entry = sulfur_x3d_get_metadata(document, i);
+        if (entry->kind == SULFUR_X3D_UNIT && strcmp(entry->category, "angle") == 0) {
+            conversion.angle_unit = entry->conversion_factor;
+            break;
+        }
+    }
     model->headlight = UINT32_MAX;
     sulfur_status status = sulfur_scene_create(NULL, &model->scene);
     if (status == SULFUR_STATUS_SUCCESS) {
@@ -2282,6 +2831,10 @@ sulfur_status sulfur_x3d_document_convert(const sulfur_x3d_document *document,
         if (status != SULFUR_STATUS_SUCCESS) {
             failed_node = node;
         }
+    }
+    for (uint32_t i = 0; i < conversion.material_count && status == SULFUR_STATUS_SUCCESS; ++i) {
+        uint32_t index;
+        status = sulfur_scene_add_material(model->scene, &conversion.materials[i], model->images, model->image_count, &index);
     }
     if (status == SULFUR_STATUS_SUCCESS) {
         status = publish_resources(&conversion);
@@ -2363,6 +2916,22 @@ const sulfur_mesh *sulfur_x3d_get_explicit_mesh(const sulfur_x3d *model, uint32_
     const uint32_t canonical = model->bindings[source_node].published.source_node;
     const struct x3d_mesh *mesh = model->bindings[canonical].geometry;
     return mesh == NULL ? NULL : mesh->explicit_mesh;
+}
+
+const sulfur_spatial_text *sulfur_x3d_get_text(const sulfur_x3d *model, uint32_t source_node)
+{
+    if (model == NULL || source_node >= model->binding_count) return NULL;
+    const uint32_t canonical = model->bindings[source_node].published.source_node;
+    const struct x3d_mesh *mesh = model->bindings[canonical].geometry;
+    return mesh != NULL && mesh->is_text ? &mesh->text : NULL;
+}
+
+const char *sulfur_x3d_get_font_language(const sulfur_x3d *model, uint32_t source_node)
+{
+    if (model == NULL || source_node >= model->binding_count) return NULL;
+    const uint32_t canonical = model->bindings[source_node].published.source_node;
+    const struct x3d_binding *style = &model->bindings[canonical];
+    return style->published.font_style == canonical ? (style->language != NULL ? style->language : "") : NULL;
 }
 
 const sulfur_x3d_material_texture *sulfur_x3d_get_material_texture(

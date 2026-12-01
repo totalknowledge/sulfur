@@ -333,18 +333,18 @@ static void test_style_resolution(void **state)
         SULFUR_UI_STYLE_BACKGROUND;
     style.states[SULFUR_UI_VISUAL_SELECTED_HOVERED].values.background =
         (sulfur_graphics_color){0.9f, 0.2f, 0.4f, 1.0f};
-    sulfur_ui_button_state button = {
+    sulfur_ui_visual state_values = {
         .selected = true, .hovered = true, .enabled = true,
     };
     sulfur_ui_style_values values = {0};
-    sulfur_ui_style_resolve(SULFUR_UI_THEME_DARK, &style, &button, &values);
+    sulfur_ui_style_resolve(SULFUR_UI_THEME_DARK, &style, &state_values, &values);
     assert_true(values.text.green == 0.7f);
     assert_true(values.background.red == 0.9f);
     assert_true(values.background.green == 0.2f);
-    button.enabled = false;
+    state_values.enabled = false;
     style.states[SULFUR_UI_VISUAL_DISABLED].fields = SULFUR_UI_STYLE_OPACITY;
     style.states[SULFUR_UI_VISUAL_DISABLED].values.opacity = 0.3;
-    sulfur_ui_style_resolve(SULFUR_UI_THEME_DARK, &style, &button, &values);
+    sulfur_ui_style_resolve(SULFUR_UI_THEME_DARK, &style, &state_values, &values);
     assert_true(values.opacity == 0.3);
 }
 
@@ -396,9 +396,259 @@ static void test_explicit_repeat(void **state)
     sulfur_event_context_destroy(events);
 }
 
+static bool send_input(sulfur_ui_context *context, sulfur_input_event event)
+{
+    bool handled = false;
+    assert_int_equal(sulfur_ui_handle_input(context, &event, &handled), SULFUR_STATUS_SUCCESS);
+    return handled;
+}
+
+static void assert_focus(sulfur_ui_context *context, const sulfur_ui_control *expected)
+{
+    sulfur_ui_control *control = NULL;
+    assert_int_equal(sulfur_ui_get_focus(context, &control), SULFUR_STATUS_SUCCESS);
+    assert_ptr_equal(control, expected);
+}
+
+static void test_common_controls_and_navigation(void **state)
+{
+    fixture *test = *state;
+    sulfur_ui_control *first = sulfur_ui_button_control(test->first);
+    sulfur_ui_checkbox *checkbox = NULL;
+    sulfur_ui_slider *slider = NULL;
+    assert_int_equal(sulfur_ui_checkbox_create(test->ui, &checkbox), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_slider_create(test->ui, &slider), SULFUR_STATUS_SUCCESS);
+    sulfur_ui_control *check = sulfur_ui_checkbox_control(checkbox);
+    sulfur_ui_control *range = sulfur_ui_slider_control(slider);
+    uint64_t first_id = sulfur_ui_control_id(first);
+    uint64_t check_id = sulfur_ui_control_id(check);
+    uint64_t range_id = sulfur_ui_control_id(range);
+    assert_true(first_id < check_id && check_id < range_id);
+
+    const sulfur_ui_rect overlap = {10, 10, 100, 40};
+    assert_int_equal(sulfur_ui_control_set_bounds(check, overlap), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_control_set_bounds(range, overlap), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_control_set_stacking(first, 100), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_control_set_navigation_order(check, -1), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_control_set_focusable(sulfur_ui_button_control(test->second), false),
+        SULFUR_STATUS_SUCCESS);
+    sulfur_ui_control *hit = NULL;
+    assert_int_equal(sulfur_ui_hit_test(test->ui, 30, 20, &hit), SULFUR_STATUS_SUCCESS);
+    assert_ptr_equal(hit, first);
+    assert_true(send_input(test->ui, (sulfur_input_event){.kind = SULFUR_INPUT_KEY_PRESSED, .control_index = 15}));
+    assert_focus(test->ui, check);
+    assert_int_equal(sulfur_ui_focus_next(test->ui, false), SULFUR_STATUS_SUCCESS);
+    assert_focus(test->ui, first);
+    assert_int_equal(sulfur_ui_focus_next(test->ui, true), SULFUR_STATUS_SUCCESS);
+    assert_focus(test->ui, check);
+
+    assert_int_equal(sulfur_ui_control_set_enabled(range, false), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_control_set_visible(first, false), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_focus_next(test->ui, false), SULFUR_STATUS_SUCCESS);
+    assert_focus(test->ui, check);
+    assert_int_equal(sulfur_ui_hit_test(test->ui, 30, 20, &hit), SULFUR_STATUS_SUCCESS);
+    assert_ptr_equal(hit, check);
+    assert_int_equal(sulfur_ui_control_set_hit_testable(check, false), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_hit_test(test->ui, 30, 20, &hit), SULFUR_STATUS_SUCCESS);
+    assert_null(hit);
+    assert_focus(test->ui, check);
+    assert_int_equal(sulfur_ui_control_set_accepts_input(check, false), SULFUR_STATUS_SUCCESS);
+    assert_focus(test->ui, NULL);
+    assert_false(send_input(test->ui, (sulfur_input_event){.kind = SULFUR_INPUT_KEY_PRESSED, .control_index = 15}));
+
+    assert_int_equal(sulfur_ui_control_set_size_limits(range, 50, 45, 95, 80), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_control_set_bounds(range, (sulfur_ui_rect){10, 10, 0, 0}), SULFUR_STATUS_SUCCESS);
+    sulfur_ui_rect actual;
+    assert_int_equal(sulfur_ui_control_get_bounds(range, &actual), SULFUR_STATUS_SUCCESS);
+    assert_true(actual.width == 95 && actual.height == 45);
+    assert_int_equal(sulfur_ui_control_id(first), first_id);
+    assert_int_equal(sulfur_ui_control_id(check), check_id);
+    sulfur_ui_checkbox_destroy(checkbox);
+    assert_int_equal(sulfur_ui_checkbox_create(test->ui, &checkbox), SULFUR_STATUS_SUCCESS);
+    assert_true(sulfur_ui_control_id(sulfur_ui_checkbox_control(checkbox)) > range_id);
+}
+
+static void test_passive_control(void **state)
+{
+    fixture *test = *state;
+    static const sulfur_ui_control_ops passive_ops = {0};
+    sulfur_ui_control *passive = calloc(1U, sizeof(*passive));
+    assert_non_null(passive);
+    assert_int_equal(sulfur_ui_control_register(test->ui, passive, &passive_ops, SULFUR_UI_ROLE_GENERIC,
+        (sulfur_ui_rect){10, 10, 100, 40}), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_control_set_stacking(passive, 1), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_control_set_accessibility(passive, "Read only", "Current status"), SULFUR_STATUS_SUCCESS);
+    sulfur_ui_accessibility accessible = {0};
+    assert_int_equal(sulfur_ui_control_get_accessibility(passive, &accessible), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(accessible.role, SULFUR_UI_ROLE_GENERIC);
+    assert_string_equal(accessible.name, "Read only");
+    assert_false(accessible.can_activate);
+    assert_false(accessible.selected);
+    double width = 0;
+    double height = 0;
+    assert_int_equal(sulfur_ui_control_measure(passive, &width, &height), SULFUR_STATUS_SUCCESS);
+    assert_true(width == 100 && height == 40);
+    assert_int_equal(sulfur_ui_focus_control(test->ui, passive, true), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_ui_control_set_hit_testable(passive, true), SULFUR_STATUS_SUCCESS);
+    sulfur_ui_control *hit = NULL;
+    assert_int_equal(sulfur_ui_hit_test(test->ui, 30, 20, &hit), SULFUR_STATUS_SUCCESS);
+    assert_ptr_equal(hit, passive);
+    input(test, SULFUR_INPUT_POINTER_MOVED, 0, 30, 20, 0);
+    input(test, SULFUR_INPUT_BUTTON_PRESSED, 272, 30, 20, 0);
+    input(test, SULFUR_INPUT_BUTTON_RELEASED, 272, 30, 20, 0);
+    dispatch(test);
+    assert_int_equal(count_kind(test, SULFUR_UI_ACTIVATED), 1U);
+    for (size_t i = 0U; i < test->received_count; ++i) {
+        assert_int_not_equal(test->received[i].control_id, sulfur_ui_control_id(passive));
+    }
+    sulfur_ui_control_destroy(passive);
+}
+
+static void test_capture_ownership_and_destruction(void **state)
+{
+    fixture *test = *state;
+    sulfur_input_event pointer = {.kind = SULFUR_INPUT_POINTER_MOVED, .device_id = 2,
+        .window_id = 7, .x = 20, .y = 20};
+    assert_true(send_input(test->ui, pointer));
+    pointer.kind = SULFUR_INPUT_BUTTON_PRESSED;
+    pointer.control_index = 272;
+    assert_true(send_input(test->ui, pointer));
+    sulfur_input_event other = pointer;
+    other.kind = SULFUR_INPUT_BUTTON_RELEASED;
+    other.device_id = 3;
+    assert_false(send_input(test->ui, other));
+    other.device_id = 2;
+    other.window_id = 8;
+    assert_false(send_input(test->ui, other));
+    assert_false(send_input(test->ui, (sulfur_input_event){
+        .kind = SULFUR_INPUT_DEVICE_DISCONNECTED, .device_id = 3}));
+    pointer.kind = SULFUR_INPUT_BUTTON_RELEASED;
+    assert_true(send_input(test->ui, pointer));
+
+    sulfur_input_event touch = {.kind = SULFUR_INPUT_CONTACT_BEGAN, .device_id = 4,
+        .window_id = 7, .contact_id = 15, .x = 20, .y = 20};
+    assert_true(send_input(test->ui, touch));
+    other = touch;
+    other.kind = SULFUR_INPUT_CONTACT_ENDED;
+    other.device_id = 5;
+    assert_false(send_input(test->ui, other));
+    other.device_id = 4;
+    ++other.contact_id;
+    assert_false(send_input(test->ui, other));
+    uint64_t id = sulfur_ui_control_id(sulfur_ui_button_control(test->first));
+    sulfur_ui_button_destroy(test->first);
+    test->first = NULL;
+    touch.kind = SULFUR_INPUT_CONTACT_ENDED;
+    assert_false(send_input(test->ui, touch));
+    dispatch(test);
+    assert_int_equal(count_kind(test, SULFUR_UI_ACTIVATED), 1);
+    assert_int_equal(count_kind(test, SULFUR_UI_CANCELLED), 1);
+    assert_int_equal(test->received[test->received_count - 2U].kind, SULFUR_UI_CANCELLED);
+    assert_int_equal(test->received[test->received_count - 2U].control_id, id);
+    assert_int_equal(test->received[test->received_count - 1U].kind, SULFUR_UI_FOCUS_LOST);
+
+    assert_int_equal(sulfur_ui_focus_next(test->ui, false), SULFUR_STATUS_SUCCESS);
+    sulfur_input_event key = {.kind = SULFUR_INPUT_KEY_PRESSED, .device_id = 8,
+        .control_index = 57, .window_id = 7};
+    assert_true(send_input(test->ui, key));
+    key.kind = SULFUR_INPUT_KEY_RELEASED;
+    key.device_id = 9;
+    assert_false(send_input(test->ui, key));
+    key.device_id = 8;
+    assert_true(send_input(test->ui, key));
+    dispatch(test);
+    assert_int_equal(count_kind(test, SULFUR_UI_ACTIVATED), 2);
+}
+
+static bool destroy_hit(const sulfur_ui_control *control, double x, double y, void *user)
+{
+    (void)control;
+    (void)x;
+    (void)y;
+    sulfur_ui_button **button = user;
+    sulfur_ui_button_destroy(*button);
+    *button = NULL;
+    return true;
+}
+
+static void test_destroy_from_hit_callback(void **state)
+{
+    fixture *test = *state;
+    input(test, SULFUR_INPUT_POINTER_MOVED, 0, 25, 20, 0);
+    input(test, SULFUR_INPUT_BUTTON_PRESSED, 272, 25, 20, 0);
+    sulfur_ui_control *control = sulfur_ui_button_control(test->first);
+    uint64_t id = sulfur_ui_control_id(control);
+    assert_int_equal(sulfur_ui_control_set_hit_callback(control, destroy_hit, &test->first), SULFUR_STATUS_SUCCESS);
+    input(test, SULFUR_INPUT_BUTTON_RELEASED, 272, 25, 20, 0);
+    assert_null(test->first);
+    assert_focus(test->ui, NULL);
+    dispatch(test);
+    assert_int_equal(count_kind(test, SULFUR_UI_CANCELLED), 1);
+    assert_int_equal(count_kind(test, SULFUR_UI_ACTIVATED), 0);
+    assert_int_equal(test->received[test->received_count - 2U].control_id, id);
+}
+
+static void test_controller_and_text_routing(void **state)
+{
+    (void)state;
+    sulfur_event_context *events = NULL;
+    sulfur_input_context *input_context = NULL;
+    sulfur_ui_context *ui = NULL;
+    assert_int_equal(sulfur_event_context_create(NULL, &events), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_input_context_create(&input_context), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_input_backend_initialize(input_context, SULFUR_INPUT_BACKEND_APPLICATION),
+        SULFUR_STATUS_SUCCESS);
+    const sulfur_input_control buttons[] = {
+        {.kind = SULFUR_INPUT_CONTROL_BUTTON, .native_code = 400},
+        {.kind = SULFUR_INPUT_CONTROL_BUTTON, .native_code = 401},
+        {.kind = SULFUR_INPUT_CONTROL_BUTTON, .native_code = 402},
+    };
+    const sulfur_input_device_info gamepad = {.backend = SULFUR_INPUT_BACKEND_APPLICATION,
+        .classification = SULFUR_INPUT_CLASS_CONTROLLER, .virtual_device = true};
+    sulfur_input_device_id device = 0;
+    assert_int_equal(sulfur_input_device_register(input_context, &gamepad, buttons,
+        sizeof buttons / sizeof buttons[0], &device), SULFUR_STATUS_SUCCESS);
+    const sulfur_ui_config config = {.events = events, .input = input_context, .context_id = 51,
+        .width = 300, .height = 200, .bindings = {.controller_next = 400,
+            .controller_activate = 401, .slider_increase = 402}};
+    assert_int_equal(sulfur_ui_context_create(&config, &ui), SULFUR_STATUS_SUCCESS);
+    sulfur_ui_checkbox *checkbox = NULL;
+    sulfur_ui_slider *slider = NULL;
+    assert_int_equal(sulfur_ui_checkbox_create(ui, &checkbox), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_slider_create(ui, &slider), SULFUR_STATUS_SUCCESS);
+    sulfur_input_event controller = {.kind = SULFUR_INPUT_BUTTON_PRESSED, .device_id = device};
+    assert_true(send_input(ui, controller));
+    assert_focus(ui, sulfur_ui_checkbox_control(checkbox));
+    controller.control_index = 1;
+    assert_true(send_input(ui, controller));
+    sulfur_ui_checkbox_value checked = SULFUR_UI_CHECKBOX_UNCHECKED;
+    assert_int_equal(sulfur_ui_checkbox_get_value(checkbox, &checked), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(checked, SULFUR_UI_CHECKBOX_CHECKED);
+    controller.control_index = 0;
+    assert_true(send_input(ui, controller));
+    assert_focus(ui, sulfur_ui_slider_control(slider));
+    controller.control_index = 2;
+    assert_true(send_input(ui, controller));
+    double value = 0;
+    assert_int_equal(sulfur_ui_slider_get_value(slider, &value), SULFUR_STATUS_SUCCESS);
+    assert_true(value > 0);
+    controller.control_index = 1;
+    assert_false(send_input(ui, controller));
+    assert_false(send_input(ui, (sulfur_input_event){.kind = SULFUR_INPUT_TEXT_PREEDIT, .text = "a"}));
+    assert_false(send_input(ui, (sulfur_input_event){.kind = SULFUR_INPUT_TEXT_COMMITTED, .text = "a"}));
+    sulfur_ui_context_destroy(ui);
+    sulfur_input_context_destroy(input_context);
+    sulfur_event_context_destroy(events);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
+        cmocka_unit_test(test_controller_and_text_routing),
+        cmocka_unit_test_setup_teardown(test_common_controls_and_navigation, setup, teardown),
+        cmocka_unit_test_setup_teardown(test_passive_control, setup, teardown),
+        cmocka_unit_test_setup_teardown(test_capture_ownership_and_destruction, setup, teardown),
+        cmocka_unit_test_setup_teardown(test_destroy_from_hit_callback, setup, teardown),
         cmocka_unit_test_setup_teardown(test_pointer_capture_and_activation, setup, teardown),
         cmocka_unit_test_setup_teardown(test_pointer_cancel_and_outside_origin, setup, teardown),
         cmocka_unit_test_setup_teardown(test_focus_keyboard_and_toggle, setup, teardown),

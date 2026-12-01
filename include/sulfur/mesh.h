@@ -81,6 +81,8 @@ typedef struct sulfur_mesh_map {
     uint32_t requested_resolution;
     bool enabled;
     uint32_t texcoord_set;
+    sulfur_texture_wrap wrap_u, wrap_v;
+    bool replaces_color, replaces_alpha;
 } sulfur_mesh_map;
 
 typedef sulfur_shading_model sulfur_mesh_shading;
@@ -145,6 +147,7 @@ typedef struct sulfur_mesh_material {
     bool ambient_uses_diffuse;
     bool normalized_shininess_explicit;
     bool ignore_shadows;
+    bool unlit_emission_base;
 } sulfur_mesh_material;
 
 sulfur_mesh_map sulfur_mesh_map_default(void);

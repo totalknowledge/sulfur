@@ -1,8 +1,10 @@
 #include <sulfur/animation.h>
 #include <sulfur/math/transform.h>
+#include <sulfur/scheduler_native.h>
 #include "src/scene/scene_internal.h"
 
 #include <math.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -547,18 +549,37 @@ sulfur_status sulfur_scene_skin_palette(const sulfur_scene_instance *instance, u
     return SULFUR_STATUS_SUCCESS;
 }
 
+struct morph_work {
+    sulfur_vec3f *outputs[3];
+    const sulfur_vec3f *offsets[3];
+    float weight;
+};
+
+static void apply_shape_range(void *user, uint64_t first, uint64_t end, uint32_t worker)
+{
+    (void)worker;
+    const struct morph_work *work = user;
+    for (size_t component = 0U; component < 3U; ++component) {
+        sulfur_vec3f *output = work->outputs[component];
+        const sulfur_vec3f *offset = work->offsets[component];
+        if (output == NULL || offset == NULL) continue;
+        for (uint64_t i = first; i < end; ++i) {
+            output[i] = sulfur_vec3f_add(output[i], sulfur_vec3f_scale(offset[i], work->weight));
+        }
+    }
+}
+
 static void apply_shape(const sulfur_morph_shape *shape, uint32_t count, float weight,
     sulfur_vec3f *positions, sulfur_vec3f *normals, sulfur_vec3f *tangents)
 {
     if (shape == NULL || weight == 0.f) return;
-    sulfur_vec3f *outputs[] = {positions, normals, tangents};
-    const sulfur_vec3f *offsets[] = {shape->positions, shape->normals, shape->tangents};
-    for (size_t component = 0U; component < 3U; ++component) {
-        if (outputs[component] == NULL || offsets[component] == NULL) continue;
-        for (uint32_t i = 0U; i < count; ++i) {
-            outputs[component][i] = sulfur_vec3f_add(outputs[component][i], sulfur_vec3f_scale(offsets[component][i], weight));
-        }
-    }
+    struct morph_work work = {
+        .outputs = {positions, normals, tangents}, .offsets = {shape->positions, shape->normals, shape->tangents},
+        .weight = weight,
+    };
+    const unsigned components = (positions != NULL && shape->positions != NULL) +
+        (normals != NULL && shape->normals != NULL) + (tangents != NULL && shape->tangents != NULL);
+    (void)sulfur_scheduler_run_native(count, (double)count * components * 6.0, apply_shape_range, &work);
 }
 
 sulfur_status sulfur_morph_sample(const sulfur_scene_morph *morph, float weight, uint32_t indices[2], float factors[2])
@@ -626,12 +647,10 @@ static sulfur_vec3f skin_direction(sulfur_vec3f value, sulfur_vec3f fallback)
 }
 
 static sulfur_status skin_vertices(const sulfur_scene_skin *skin, const sulfur_mat4f *palette,
-    const sulfur_mat3f *normal_palette, uint32_t count, sulfur_vec3f *positions, sulfur_vec3f *normals, sulfur_vec3f *tangents)
+    const sulfur_mat3f *normal_palette, uint64_t begin, uint64_t end,
+    sulfur_vec3f *positions, sulfur_vec3f *normals, sulfur_vec3f *tangents)
 {
-    if (skin->first_influence == NULL || (skin->influence_count != 0U && skin->influences == NULL)) {
-        return SULFUR_STATUS_INVALID_ARGUMENT;
-    }
-    for (uint32_t i = 0U; i < count; ++i) {
+    for (uint64_t i = begin; i < end; ++i) {
         const uint32_t first = skin->first_influence[i], last = skin->first_influence[i + 1U];
         if (first > last || last > skin->influence_count) return SULFUR_STATUS_INVALID_ARGUMENT;
         if (first == last) continue;
@@ -664,6 +683,23 @@ static sulfur_status skin_vertices(const sulfur_scene_skin *skin, const sulfur_m
     return SULFUR_STATUS_SUCCESS;
 }
 
+struct skin_work {
+    const sulfur_scene_skin *skin;
+    const sulfur_mat4f *palette;
+    const sulfur_mat3f *normal_palette;
+    sulfur_vec3f *positions, *normals, *tangents;
+    atomic_int status;
+};
+
+static void skin_range(void *user, uint64_t first, uint64_t end, uint32_t worker)
+{
+    (void)worker;
+    struct skin_work *work = user;
+    const sulfur_status status = skin_vertices(work->skin, work->palette, work->normal_palette,
+        first, end, work->positions, work->normals, work->tangents);
+    if (status != SULFUR_STATUS_SUCCESS) atomic_store(&work->status, status);
+}
+
 sulfur_status sulfur_scene_deform_cpu(const sulfur_scene_instance *instance, uint32_t node,
     sulfur_vec3f *positions, sulfur_vec3f *normals, sulfur_vec3f *tangents, uint32_t capacity)
 {
@@ -687,7 +723,19 @@ sulfur_status sulfur_scene_deform_cpu(const sulfur_scene_instance *instance, uin
             status = SULFUR_STATUS_ALLOCATION_FAILED;
         } else {
             status = sulfur_scene_skin_palette(instance, node, palette, normal_palette, joints);
-            if (status == SULFUR_STATUS_SUCCESS) status = skin_vertices(mesh->skin, palette, normal_palette, count, positions, normals, tangents);
+            if (status == SULFUR_STATUS_SUCCESS) {
+                if (mesh->skin->first_influence == NULL ||
+                    (mesh->skin->influence_count != 0U && mesh->skin->influences == NULL)) {
+                    status = SULFUR_STATUS_INVALID_ARGUMENT;
+                } else {
+                    struct skin_work work = {mesh->skin, palette, normal_palette, positions, normals, tangents, 0};
+                    atomic_init(&work.status, SULFUR_STATUS_SUCCESS);
+                    const double per_influence = 32.0 + (normals != NULL ? 18.0 : 0) + (tangents != NULL ? 32.0 : 0);
+                    (void)sulfur_scheduler_run_native(count, (double)mesh->skin->influence_count * per_influence,
+                        skin_range, &work);
+                    status = atomic_load(&work.status);
+                }
+            }
         }
         free(normal_palette);
         free(palette);

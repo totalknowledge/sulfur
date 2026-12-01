@@ -5,6 +5,8 @@
 #include <string.h>
 
 #include <sulfur/math.h>
+#include "math/math_internal.h"
+#include "scheduler/scheduler_internal.h"
 
 /* Internal entry points linked from //:sulfur for direct stage/path testing */
 sulfur_status sulfur_sort_device_radix(sulfur_math_context *context, void *values,
@@ -352,6 +354,7 @@ static bool test_scheduled_convolution_comprehensive(sulfur_math_context *ctx)
         }
     }
     const uint32_t small_radii[] = {0U, 1U, 15U, 16U, 17U};
+    const bool device_unavailable = ctx->scheduler_unavailable;
     for (size_t ri = 0U; ok && ri < sizeof(small_radii) / sizeof(small_radii[0]); ++ri) {
         const uint32_t r = small_radii[ri];
         const float sigma = r == 0U ? 1.0f : (float)r / 3.0f;
@@ -372,6 +375,15 @@ static bool test_scheduled_convolution_comprehensive(sulfur_math_context *ctx)
                     break;
                 }
             }
+            if (!ok) break;
+            ctx->scheduler_unavailable = true;
+            ok = sulfur_convolve_gaussian_2d_f32(ctx, s_in, s_out, sw, sh, r, sigma, passes) ==
+                SULFUR_STATUS_SUCCESS;
+            ctx->scheduler_unavailable = device_unavailable;
+            sulfur_math_diagnostics native = {0};
+            ok = ok && sulfur_math_last_diagnostics(ctx, &native) == SULFUR_STATUS_SUCCESS &&
+                native.path == SULFUR_MATH_EXECUTION_NATIVE && memcmp(s_out, s_ref, sn * sizeof(*s_out)) == 0;
+            if (!ok) fprintf(stderr, "native conv mismatch r=%u p=%u\n", r, passes);
         }
     }
     free(s_in); free(s_out); free(s_ref);
@@ -522,6 +534,17 @@ static bool test_scheduled_convolution_comprehensive(sulfur_math_context *ctx)
         }
     }
     free(in_d); free(out_d); free(ref_d);
+    return ok;
+}
+
+static bool test_convolution_device_paths(void)
+{
+    sulfur_math_context *context = NULL;
+    if (sulfur_math_context_create(&context) != SULFUR_STATUS_SUCCESS) return false;
+    sulfur_scheduler_observe_native(context->policy, SULFUR_MATH_CLASS_CONVOLUTION, false, 1e6, .125, 1);
+    sulfur_scheduler_observe_native(context->policy, SULFUR_MATH_CLASS_CONVOLUTION, true, 1e6, .125, 1);
+    const bool ok = test_scheduled_convolution_comprehensive(context);
+    sulfur_math_context_destroy(context);
     return ok;
 }
 
@@ -1435,7 +1458,7 @@ int main(void)
               test_scheduled_vectors_quats_transforms(ctx) &&
               test_scheduled_gemm_and_reduction(ctx) &&
               test_scheduled_scientific_modules(ctx) &&
-              test_scheduled_convolution_comprehensive(ctx) &&
+              test_convolution_device_paths() &&
               test_gpu_sorting_comprehensive(ctx) &&
               test_assignment_c_residency_and_acceleration(ctx) &&
               test_stabilization_regressions(ctx) &&

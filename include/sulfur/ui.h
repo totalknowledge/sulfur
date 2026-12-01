@@ -7,6 +7,7 @@
 #include <sulfur/ui/button.h>
 #include <sulfur/ui/checkbox.h>
 #include <sulfur/ui/slider.h>
+#include <sulfur/ui/modal.h>
 
 #ifdef __cplusplus
 extern "C" {

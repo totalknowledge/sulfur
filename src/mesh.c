@@ -39,6 +39,7 @@ static sulfur_status validate_map(const sulfur_mesh_map *map, uint32_t image_cou
         return SULFUR_STATUS_SUCCESS;
     }
     if (map->image >= image_count || map->channel < SULFUR_TEXTURE_LUMINANCE ||
+        (unsigned)map->wrap_u > SULFUR_TEXTURE_WRAP_REPEAT || (unsigned)map->wrap_v > SULFUR_TEXTURE_WRAP_REPEAT ||
         map->channel > SULFUR_TEXTURE_ALPHA || !sulfur_texture_transform_valid(map->uv_transform) ||
         ((map->options & SULFUR_MESH_MAP_VALUE_RANGE) != 0U &&
             (!isfinite(map->value_base) || !isfinite(map->value_gain))) ||

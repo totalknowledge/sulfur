@@ -280,7 +280,7 @@ static sulfur_status reduce_run(sulfur_math_context *context, uint32_t opcode, b
         SULFUR_MATH_CLASS_REDUCTION, opcode, fp64 ? SULFUR_MATH_F64 : SULFUR_MATH_F32, count, 1U);
     char reason[128] = {0};
     const sulfur_math_strategy strat = sulfur_math_choose_strategy(
-        context, strat_key, work_ops, bytes, count >= 32768U, true, reason, sizeof(reason));
+        context, strat_key, work_ops, bytes, count > 1U, true, reason, sizeof(reason));
     const char *excl = NULL;
     if (strat == SULFUR_MATH_STRATEGY_SCHEDULED) {
         const sulfur_compute_binding_desc descs[2] = {
@@ -387,9 +387,9 @@ static sulfur_status reduce_run(sulfur_math_context *context, uint32_t opcode, b
     reduce_fp_native_ctx nctx = {.values = values, .opcode = opcode, .fp64 = fp64, .is_dot = false};
     uint32_t workers = 1U;
     if (strat == SULFUR_MATH_STRATEGY_NATIVE_MULTI ||
-        (strat == SULFUR_MATH_STRATEGY_SCHEDULED && count >= 32768U)) {
-        workers = sulfur_native_pool_parallel_for(
-            sulfur_math_get_native_pool(context), count, 16384U, reduce_fp_native_slice, &nctx);
+        strat == SULFUR_MATH_STRATEGY_SCHEDULED) {
+        workers = sulfur_scheduler_native_for(
+            sulfur_math_get_native_pool(context), count, work_ops, reduce_fp_native_slice, &nctx);
         *out = reduce_fp_combine(&nctx, workers);
     } else {
         reduce_fp_native_slice(&nctx, 0U, count, 0U);
@@ -421,7 +421,7 @@ static sulfur_status reduce_dot_run(sulfur_math_context *context, bool fp64,
         SULFUR_MATH_CLASS_REDUCTION, 10U, fp64 ? SULFUR_MATH_F64 : SULFUR_MATH_F32, count, 2U);
     char reason[128] = {0};
     const sulfur_math_strategy strat = sulfur_math_choose_strategy(
-        context, strat_key, work_ops, bytes * 2U, count >= 32768U, true, reason, sizeof(reason));
+        context, strat_key, work_ops, bytes * 2U, count > 1U, true, reason, sizeof(reason));
     const char *excl = NULL;
     if (strat == SULFUR_MATH_STRATEGY_SCHEDULED) {
         const sulfur_compute_binding_desc descs[3] = {
@@ -524,9 +524,9 @@ static sulfur_status reduce_dot_run(sulfur_math_context *context, bool fp64,
     reduce_fp_native_ctx nctx = {.values = a, .b = b, .opcode = REDUCE_OP_SUM, .fp64 = fp64, .is_dot = true};
     uint32_t workers = 1U;
     if (strat == SULFUR_MATH_STRATEGY_NATIVE_MULTI ||
-        (strat == SULFUR_MATH_STRATEGY_SCHEDULED && count >= 32768U)) {
-        workers = sulfur_native_pool_parallel_for(
-            sulfur_math_get_native_pool(context), count, 16384U, reduce_fp_native_slice, &nctx);
+        strat == SULFUR_MATH_STRATEGY_SCHEDULED) {
+        workers = sulfur_scheduler_native_for(
+            sulfur_math_get_native_pool(context), count, work_ops, reduce_fp_native_slice, &nctx);
         *out = reduce_fp_combine(&nctx, workers);
     } else {
         reduce_fp_native_slice(&nctx, 0U, count, 0U);
@@ -820,7 +820,7 @@ static sulfur_status reduce_int_run(sulfur_math_context *context, sulfur_math_ty
     if (!sulfur_math_mul_u64(count, elem, &bytes) || bytes > SIZE_MAX) {
         return SULFUR_STATUS_INVALID_RANGE;
     }
-    bool allow_mt = count >= 32768U;
+    bool allow_mt = count > 1U;
 #if !defined(__SIZEOF_INT128__)
     if (type == SULFUR_MATH_I64 && opcode == REDUCE_OP_SUM) {
         allow_mt = false;
@@ -835,8 +835,8 @@ static sulfur_status reduce_int_run(sulfur_math_context *context, sulfur_math_ty
     reduce_int_native_ctx nctx = {.values = values, .type = type, .opcode = opcode};
     uint32_t workers = 1U;
     if (strat == SULFUR_MATH_STRATEGY_NATIVE_MULTI && allow_mt) {
-        workers = sulfur_native_pool_parallel_for(
-            sulfur_math_get_native_pool(context), count, 16384U, reduce_int_native_slice, &nctx);
+        workers = sulfur_scheduler_native_for(
+            sulfur_math_get_native_pool(context), count, (double)count, reduce_int_native_slice, &nctx);
     } else {
         reduce_int_native_slice(&nctx, 0U, count, 0U);
     }

@@ -1,4 +1,5 @@
 #include "math/math_internal.h"
+#include "scheduler/scheduler_internal.h"
 
 #include <math.h>
 
@@ -17,9 +18,9 @@ typedef struct mandelbrot_push_f64 {
 
 typedef struct mandelbrot_state {
     uint32_t width;
-    uint32_t height;
     uint32_t max_iterations;
     bool wide;
+    uint32_t *output;
     double min_x, step_x, min_y, step_y;
 } mandelbrot_state;
 
@@ -50,6 +51,43 @@ static sulfur_status mandelbrot_partition(void *user, uint64_t first, uint32_t c
     return SULFUR_STATUS_SUCCESS;
 }
 
+static void mandelbrot_native(void *user, uint64_t first, uint64_t end, uint32_t worker)
+{
+    (void)worker;
+    const mandelbrot_state *state = user;
+    const uint32_t width = state->width, max_iterations = state->max_iterations;
+    const double min_x = state->min_x, min_y = state->min_y, step_x = state->step_x, step_y = state->step_y;
+    const bool wide = state->wide;
+    uint32_t *iterations = state->output;
+    for (uint64_t y = first; y < end; ++y) {
+        for (uint32_t x = 0U; x < width; ++x) {
+            uint32_t iteration = 0U;
+            if (wide) {
+                const double cx = min_x + ((double)x + 0.5) * step_x;
+                const double cy = min_y + ((double)y + 0.5) * step_y;
+                double zx = 0.0, zy = 0.0;
+                while (iteration < max_iterations && zx * zx + zy * zy <= 4.0) {
+                    const double next_x = zx * zx - zy * zy + cx;
+                    zy = 2.0 * zx * zy + cy;
+                    zx = next_x;
+                    ++iteration;
+                }
+            } else {
+                const float cx = (float)min_x + ((float)x + 0.5f) * (float)step_x;
+                const float cy = (float)min_y + ((float)y + 0.5f) * (float)step_y;
+                float zx = 0.0f, zy = 0.0f;
+                while (iteration < max_iterations && zx * zx + zy * zy <= 4.0f) {
+                    const float next_x = zx * zx - zy * zy + cx;
+                    zy = 2.0f * zx * zy + cy;
+                    zx = next_x;
+                    ++iteration;
+                }
+            }
+            iterations[y * width + x] = iteration;
+        }
+    }
+}
+
 static sulfur_status mandelbrot_run(sulfur_math_context *context, bool wide,
                                     uint32_t width, uint32_t height,
                                     double min_x, double max_x, double min_y, double max_y,
@@ -70,6 +108,8 @@ static sulfur_status mandelbrot_run(sulfur_math_context *context, bool wide,
     const double step_y = (max_y - min_y) / height;
     if (!isfinite(step_x) || !isfinite(step_y)) return SULFUR_STATUS_INVALID_RANGE;
     const double work_ops = (double)count * max_iterations * 12.0;
+    mandelbrot_state state = {.width = width, .max_iterations = max_iterations, .wide = wide,
+        .output = iterations, .min_x = min_x, .step_x = step_x, .min_y = min_y, .step_y = step_y};
     const double started = sulfur_math_now();
     if (context != NULL && count <= UINT32_MAX &&
         sulfur_math_should_schedule(context, SULFUR_MATH_CLASS_FRACTAL, wide,
@@ -95,12 +135,11 @@ static sulfur_status mandelbrot_run(sulfur_math_context *context, bool wide,
             const sulfur_scheduler_binding output = {
                 .binding = 0U, .output = iterations,
                 .bytes_per_element = (uint64_t)width * sizeof(uint32_t)};
-            mandelbrot_state state = {width, height, max_iterations, wide,
-                                      min_x, step_x, min_y, step_y};
             const sulfur_scheduler_workload workload = {
                 .program = program, .element_count = height,
                 .bindings = &output, .binding_count = 1U,
                 .partition = mandelbrot_partition, .user = &state,
+                .native_partition = mandelbrot_native, .native_user = &state,
                 .profile_key = ((uint64_t)wide << 48U) ^ max_iterations ^ 0x4D414E44ULL};
             sulfur_math_begin_operation(context);
             status = sulfur_math_execute_scheduled(context, SULFUR_MATH_CLASS_FRACTAL,
@@ -113,35 +152,10 @@ static sulfur_status mandelbrot_run(sulfur_math_context *context, bool wide,
         }
     }
     const double native_started = sulfur_math_now();
-    for (uint32_t y = 0U; y < height; ++y) {
-        for (uint32_t x = 0U; x < width; ++x) {
-            uint32_t iteration = 0U;
-            if (wide) {
-                const double cx = min_x + ((double)x + 0.5) * step_x;
-                const double cy = min_y + ((double)y + 0.5) * step_y;
-                double zx = 0.0, zy = 0.0;
-                while (iteration < max_iterations && zx * zx + zy * zy <= 4.0) {
-                    const double next_x = zx * zx - zy * zy + cx;
-                    zy = 2.0 * zx * zy + cy;
-                    zx = next_x;
-                    ++iteration;
-                }
-            } else {
-                const float cx = (float)min_x + ((float)x + 0.5f) * (float)step_x;
-                const float cy = (float)min_y + ((float)y + 0.5f) * (float)step_y;
-                float zx = 0.0f, zy = 0.0f;
-                while (iteration < max_iterations && zx * zx + zy * zy <= 4.0f) {
-                    const float next_x = zx * zx - zy * zy + cx;
-                    zy = 2.0f * zx * zy + cy;
-                    zx = next_x;
-                    ++iteration;
-                }
-            }
-            iterations[(uint64_t)y * width + x] = iteration;
-        }
-    }
-    sulfur_math_record_native(context, SULFUR_MATH_CLASS_FRACTAL, wide,
-                              work_ops, bytes, sulfur_math_now() - native_started);
+    const uint32_t workers = context != NULL ? sulfur_scheduler_run_native(height, work_ops, mandelbrot_native, &state) :
+        sulfur_scheduler_native_for(NULL, height, work_ops, mandelbrot_native, &state);
+    sulfur_math_record_native_ex(context, SULFUR_MATH_CLASS_FRACTAL, wide, work_ops,
+        bytes, sulfur_math_now() - native_started, workers, workers > 1U ? "native-multi" : "native-single", NULL, NULL);
     return SULFUR_STATUS_SUCCESS;
 }
 

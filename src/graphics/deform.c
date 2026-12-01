@@ -1,4 +1,5 @@
 #include "graphics/mesh_internal.h"
+#include "scheduler/scheduler_internal.h"
 
 #include "src/graphics/deform.inc"
 
@@ -19,6 +20,7 @@ struct sulfur_graphics_mesh_deformer {
     sulfur_vec3f *normals;
     sulfur_vec3f *tangents;
     float *packed;
+    sulfur_scheduler_resident_policy execution;
     uint32_t gpu_threshold;
     uint32_t stride;
     uint32_t shape_count;
@@ -102,9 +104,7 @@ sulfur_status sulfur_graphics_mesh_deformer_create(sulfur_graphics_mesh *mesh,
     deformer->geometry.vertices = NULL;
     deformer->has_tangents = source->tangents != NULL;
     deformer->stride = mesh->geometry->has_normals ? SULFUR_GRAPHICS_VERTEX_STRIDE : SULFUR_GRAPHICS_VERTEX_STRIDE_WITHOUT_NORMALS;
-    const sulfur_device_type type = mesh->context->device->info->type;
-    const uint32_t default_threshold = type == SULFUR_DEVICE_TYPE_CPU ? 65536U : 8192U;
-    deformer->gpu_threshold = threshold != 0U ? threshold : default_threshold;
+    deformer->gpu_threshold = threshold;
     deformer->shape_count = shapes;
     deformer->joint_count = source->skin != NULL ? source->skin->joint_count : 0U;
     status = make_buffer(mesh->context->device, (uint64_t)count * deformer->stride,
@@ -340,6 +340,25 @@ static sulfur_status run_cpu(sulfur_graphics_mesh_deformer *deformer, const sulf
         sulfur_buffer_write(deformer->geometry.vertices,0U,deformer->packed,deformer->geometry.vertices->size) : status;
 }
 
+struct deformation_work {
+    sulfur_graphics_mesh_deformer *deformer;
+    const sulfur_scene_instance *instance;
+    uint32_t node;
+    sulfur_compute_timing *timing;
+};
+
+static sulfur_status deform_native(void *user)
+{
+    const struct deformation_work *work = user;
+    return run_cpu(work->deformer, work->instance, work->node);
+}
+
+static sulfur_status deform_vulkan(void *user)
+{
+    const struct deformation_work *work = user;
+    return run_gpu(work->deformer, work->instance, work->node, work->timing);
+}
+
 sulfur_status sulfur_graphics_mesh_deformer_update(sulfur_graphics_mesh_deformer *deformer,
     const sulfur_scene_instance *instance, uint32_t node, sulfur_deformation_policy policy, sulfur_compute_timing *timing)
 {
@@ -348,13 +367,16 @@ sulfur_status sulfur_graphics_mesh_deformer_update(sulfur_graphics_mesh_deformer
     if (deformer->geometry.frame_references != 0U) return SULFUR_STATUS_RESOURCE_BUSY;
     if (timing != NULL) *timing = (sulfur_compute_timing){0};
     sulfur_status status;
-    if (policy == SULFUR_DEFORMATION_VULKAN ||
-        (policy == SULFUR_DEFORMATION_AUTO && deformer->geometry.vertex_count >= deformer->gpu_threshold)) {
+    if (policy == SULFUR_DEFORMATION_AUTO) {
+        const uint32_t count = deformer->geometry.vertex_count;
+        const uint32_t influences = deformer->source->skin != NULL ? deformer->source->skin->influence_count : 0;
+        const double work = count * (12.0 + 8.0 * deformer->source->morph_count) + 48.0 * influences;
+        struct deformation_work task = {deformer, instance, node, timing};
+        status = sulfur_scheduler_execute_external_resident(&deformer->execution,
+            deformer->mesh->context->device->info->type, count, work, deformer->gpu_threshold,
+            deform_native, deform_vulkan, &task);
+    } else if (policy == SULFUR_DEFORMATION_VULKAN) {
         status = run_gpu(deformer, instance, node, timing);
-        if (policy == SULFUR_DEFORMATION_AUTO &&
-            (status == SULFUR_STATUS_UNSUPPORTED || status == SULFUR_STATUS_INVALID_RANGE)) {
-            status = run_cpu(deformer, instance, node);
-        }
     } else {
         status = run_cpu(deformer, instance, node);
     }

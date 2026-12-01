@@ -613,35 +613,9 @@ static sulfur_status collision_execute_resident(sulfur_math_context *context, bo
     sulfur_scheduler_resident_observe(context->scheduler, dev_idx, program, profile_key,
                                       (uint64_t)box_count, upload_seconds, compute_host_s,
                                       compute_device_s, readback_seconds, device_time_valid);
-    const double total_xfer = (double)(upload_bytes + readback_bytes);
-    if (work_ops > 0.0 && total_xfer > 0.0 && isfinite(recurring_elapsed)) {
-        sulfur_math_class_profile *profile =
-            &context->profiles[SULFUR_MATH_CLASS_COLLISION][wide ? 1U : 0U];
-        const double xfer_s = upload_seconds + readback_seconds;
-        const double fixed_s = (device_time_valid && compute_host_s > compute_device_s)
-            ? (compute_host_s - compute_device_s) : 0.0;
-        const double comp_s = recurring_elapsed > (xfer_s + fixed_s)
-            ? (recurring_elapsed - xfer_s - fixed_s) : 0.0;
-        const double obs_op = comp_s / work_ops;
-        const double obs_byte = xfer_s / total_xfer;
-        if (profile->scheduled_samples == 0U) {
-            profile->scheduled_fixed_seconds = fixed_s;
-            profile->scheduled_seconds_per_op = obs_op;
-            profile->scheduled_seconds_per_byte = obs_byte;
-        } else {
-            const double alpha = profile->scheduled_samples < 4U ? 0.35 : 0.15;
-            profile->scheduled_fixed_seconds =
-                (1.0 - alpha) * profile->scheduled_fixed_seconds + alpha * fixed_s;
-            profile->scheduled_seconds_per_op =
-                (1.0 - alpha) * profile->scheduled_seconds_per_op + alpha * obs_op;
-            profile->scheduled_seconds_per_byte =
-                (1.0 - alpha) * profile->scheduled_seconds_per_byte + alpha * obs_byte;
-        }
-        if (work_ops > profile->max_scheduled_work_ops) {
-            profile->max_scheduled_work_ops = work_ops;
-        }
-        ++profile->scheduled_samples;
-    }
+    sulfur_scheduler_observe_resident(context->policy, SULFUR_MATH_CLASS_COLLISION, wide, work_ops,
+        upload_bytes + readback_bytes, upload_seconds + readback_seconds, recurring_elapsed,
+        device_time_valid ? fmax(0.0, compute_host_s - compute_device_s) : 0.0);
 
     *pair_count_out = total;
     if (pairs != NULL && pair_capacity < total) {

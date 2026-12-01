@@ -247,7 +247,8 @@ static sulfur_status array_run_unary(sulfur_math_context *context, uint32_t opco
         SULFUR_MATH_CLASS_ARRAY_UNARY, opcode, fp64 ? SULFUR_MATH_F64 : SULFUR_MATH_F32, count, 1U);
     char reason[128] = {0};
     const sulfur_math_strategy strat = sulfur_math_choose_strategy(
-        context, strat_key, work_ops, bytes * 2U, count >= 32768U, true, reason, sizeof(reason));
+        context, strat_key, work_ops, bytes * 2U, count > 1U, true, reason, sizeof(reason));
+    array_unary_native_ctx nctx = {in, out, opcode, fp64, p0, p1};
     const char *excl = NULL;
     if (strat == SULFUR_MATH_STRATEGY_SCHEDULED) {
         const sulfur_compute_binding_desc descs[2] = {
@@ -283,6 +284,8 @@ static sulfur_status array_run_unary(sulfur_math_context *context, uint32_t opco
                 .partition = array_partition,
                 .user = &state,
                 .profile_key = ((uint64_t)fp64 << 32U) | opcode,
+                .native_partition = out != in ? array_unary_native_slice : NULL,
+                .native_user = &nctx,
             };
             const sulfur_status sched = sulfur_math_execute_scheduled(
                 context, SULFUR_MATH_CLASS_ARRAY_UNARY, fp64, work_ops, bytes * 2U, &workload);
@@ -290,10 +293,12 @@ static sulfur_status array_run_unary(sulfur_math_context *context, uint32_t opco
                 const bool was_cold = context->last_diagnostics.buffer_allocations > 0U ||
                                       context->last_diagnostics.initialization_seconds > 0.005 ||
                                       context->last_diagnostics.partitions >
-                                          context->last_diagnostics.participating_devices;
-                const double rec = context->last_diagnostics.upload_seconds +
-                                   context->last_diagnostics.compute_host_seconds +
-                                   context->last_diagnostics.readback_seconds;
+                                          context->last_diagnostics.participating_devices +
+                                          context->last_diagnostics.native_workers;
+                const double rec = context->last_diagnostics.native_workers != 0U
+                    ? context->last_diagnostics.elapsed_seconds
+                    : context->last_diagnostics.upload_seconds + context->last_diagnostics.compute_host_seconds +
+                      context->last_diagnostics.readback_seconds;
                 sulfur_math_observe_strategy(context, strat_key, SULFUR_MATH_STRATEGY_SCHEDULED,
                                              rec > 0.0 ? rec : context->last_diagnostics.elapsed_seconds,
                                              was_cold);
@@ -309,12 +314,11 @@ static sulfur_status array_run_unary(sulfur_math_context *context, uint32_t opco
         excl = "scheduled execution unsupported";
     }
     const double started = sulfur_math_now();
-    array_unary_native_ctx nctx = {in, out, opcode, fp64, p0, p1};
     uint32_t workers = 1U;
     if (strat == SULFUR_MATH_STRATEGY_NATIVE_MULTI ||
-        (strat == SULFUR_MATH_STRATEGY_SCHEDULED && count >= 32768U)) {
-        workers = sulfur_native_pool_parallel_for(
-            sulfur_math_get_native_pool(context), count, 16384U, array_unary_native_slice, &nctx);
+        strat == SULFUR_MATH_STRATEGY_SCHEDULED) {
+        workers = sulfur_scheduler_native_for(
+            sulfur_math_get_native_pool(context), count, work_ops, array_unary_native_slice, &nctx);
     } else {
         array_unary_native_slice(&nctx, 0U, count, 0U);
     }
@@ -349,7 +353,8 @@ static sulfur_status array_run_binary(sulfur_math_context *context, uint32_t opc
         SULFUR_MATH_CLASS_ARRAY_BINARY, opcode, fp64 ? SULFUR_MATH_F64 : SULFUR_MATH_F32, count, 1U);
     char reason[128] = {0};
     const sulfur_math_strategy strat = sulfur_math_choose_strategy(
-        context, strat_key, work_ops, bytes * 3U, count >= 32768U, true, reason, sizeof(reason));
+        context, strat_key, work_ops, bytes * 3U, count > 1U, true, reason, sizeof(reason));
+    array_binary_native_ctx nctx = {a, b, out, opcode, fp64, p0};
     const char *excl = NULL;
     if (strat == SULFUR_MATH_STRATEGY_SCHEDULED) {
         const sulfur_compute_binding_desc descs[3] = {
@@ -387,6 +392,8 @@ static sulfur_status array_run_binary(sulfur_math_context *context, uint32_t opc
                 .partition = array_partition,
                 .user = &state,
                 .profile_key = ((uint64_t)fp64 << 32U) | (16U + opcode),
+                .native_partition = out != a && out != b ? array_binary_native_slice : NULL,
+                .native_user = &nctx,
             };
             const sulfur_status sched = sulfur_math_execute_scheduled(
                 context, SULFUR_MATH_CLASS_ARRAY_BINARY, fp64, work_ops, bytes * 3U, &workload);
@@ -394,10 +401,12 @@ static sulfur_status array_run_binary(sulfur_math_context *context, uint32_t opc
                 const bool was_cold = context->last_diagnostics.buffer_allocations > 0U ||
                                       context->last_diagnostics.initialization_seconds > 0.005 ||
                                       context->last_diagnostics.partitions >
-                                          context->last_diagnostics.participating_devices;
-                const double rec = context->last_diagnostics.upload_seconds +
-                                   context->last_diagnostics.compute_host_seconds +
-                                   context->last_diagnostics.readback_seconds;
+                                          context->last_diagnostics.participating_devices +
+                                          context->last_diagnostics.native_workers;
+                const double rec = context->last_diagnostics.native_workers != 0U
+                    ? context->last_diagnostics.elapsed_seconds
+                    : context->last_diagnostics.upload_seconds + context->last_diagnostics.compute_host_seconds +
+                      context->last_diagnostics.readback_seconds;
                 sulfur_math_observe_strategy(context, strat_key, SULFUR_MATH_STRATEGY_SCHEDULED,
                                              rec > 0.0 ? rec : context->last_diagnostics.elapsed_seconds,
                                              was_cold);
@@ -413,12 +422,11 @@ static sulfur_status array_run_binary(sulfur_math_context *context, uint32_t opc
         excl = "scheduled execution unsupported";
     }
     const double started = sulfur_math_now();
-    array_binary_native_ctx nctx = {a, b, out, opcode, fp64, p0};
     uint32_t workers = 1U;
     if (strat == SULFUR_MATH_STRATEGY_NATIVE_MULTI ||
-        (strat == SULFUR_MATH_STRATEGY_SCHEDULED && count >= 32768U)) {
-        workers = sulfur_native_pool_parallel_for(
-            sulfur_math_get_native_pool(context), count, 16384U, array_binary_native_slice, &nctx);
+        strat == SULFUR_MATH_STRATEGY_SCHEDULED) {
+        workers = sulfur_scheduler_native_for(
+            sulfur_math_get_native_pool(context), count, work_ops, array_binary_native_slice, &nctx);
     } else {
         array_binary_native_slice(&nctx, 0U, count, 0U);
     }
@@ -811,7 +819,7 @@ static sulfur_status array_run_int_binary(sulfur_math_context *context, sulfur_m
         SULFUR_MATH_CLASS_ARRAY_BINARY, 32U + opcode, type, count, 1U);
     char reason[128] = {0};
     const sulfur_math_strategy strat = sulfur_math_choose_strategy(
-        context, strat_key, (double)count, transfer, count >= 32768U, false,
+        context, strat_key, (double)count, transfer, count > 1U, false,
         reason, sizeof(reason));
     const double started = sulfur_math_now();
     array_int_native_ctx nctx = {
@@ -820,8 +828,8 @@ static sulfur_status array_run_int_binary(sulfur_math_context *context, sulfur_m
     atomic_init(&nctx.overflow, 0);
     uint32_t workers = 1U;
     if (strat == SULFUR_MATH_STRATEGY_NATIVE_MULTI) {
-        workers = sulfur_native_pool_parallel_for(
-            sulfur_math_get_native_pool(context), count, 16384U, array_int_native_slice, &nctx);
+        workers = sulfur_scheduler_native_for(
+            sulfur_math_get_native_pool(context), count, (double)count, array_int_native_slice, &nctx);
     } else {
         array_int_native_slice(&nctx, 0U, count, 0U);
     }

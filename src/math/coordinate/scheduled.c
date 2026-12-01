@@ -57,14 +57,15 @@ sulfur_status sulfur_coordinate_convert_scheduled_f64(sulfur_math_context *conte
     struct coordinate_task task = {.from = from, .to = to, .input = input, .output = output, .a = a, .b = b};
     atomic_init(&task.status, SULFUR_STATUS_SUCCESS);
     const double started = sulfur_math_now();
-    uint32_t workers = 1U;
+    uint32_t workers = 0U;
     if (selected == SULFUR_MATH_STRATEGY_NATIVE_MULTI) {
         sulfur_native_pool *pool = sulfur_math_get_native_pool(context);
         if (pool != NULL && sulfur_native_pool_size(pool) > 1U) {
-            workers = sulfur_native_pool_parallel_for(pool, count, 1U, convert_chunk, &task);
+            workers = sulfur_scheduler_native_for(pool, count, work, convert_chunk, &task);
         }
     }
-    if (workers <= 1U) {
+    if (workers == 0U) {
+        workers = 1U;
         convert_chunk(&task, 0U, count, 0U);
     }
     const double elapsed = sulfur_math_now() - started;

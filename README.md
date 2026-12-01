@@ -175,14 +175,11 @@ The native checks requested two frames per executable on an isolated Wayland com
 
 | Example target | Previous behavior | Changes made | Visible window | Verification result |
 | --- | --- | --- | --- | --- |
-| `graphics:normals` | Lit surfaces and normal vectors | Existing native path retained | Yes | Two-frame native run |
-| `graphics:materials` | Material, PBR and lighting galleries | Existing native path retained | Yes | Two-frame native run |
+| `graphics:geometry` | Separate `mesh`, `normals`, `materials`, and `shadows` executables | Consolidated Geometry, Normals, Materials, Lighting, and Shadows gallery with UI category/demo controls and shared resource reuse | Yes | Two-frame native run and offscreen readback across all nine demonstrations |
 | `graphics:graphics_demo` | Pane gallery with automatic offscreen fallback | Native default and explicit offscreen selection | Yes | Two-frame native run and offscreen retention test |
-| `graphics:shadows` | Animated shadow scene | Existing native path retained | Yes | Two-frame native run |
 | `graphics:images` | Separate `svg`, `png`, and `jpeg` executables | Consolidated PNG, JPEG, and SVG gallery with UI navigation, sampling/scale controls, and external image loading | Yes | Two-frame native run and offscreen readback per format (`png`, `jpeg`, `svg`) |
 | `graphics:obj` | Interactive imported OBJ viewer | Existing native path retained | Yes | Two-frame native run |
 | `graphics:fbx` | Imported meshes, skin and morph animation | Uses resolved visibility, bounds and shared material variants | Yes | Two-frame native run and offscreen deformation readback |
-| `graphics:mesh` | Procedural mesh gallery | Existing native path retained | Yes | Two-frame native run |
 | `graphics:mixed_coordinates` | Four independent marker definitions and meshes | One shared definition and mesh in three frames | Yes | Two-frame native run and offscreen readback |
 | `graphics:planetary_frames` | Moving and geodetic frames | Uses the resolved occurrence draw API | Yes | Two-frame native run |
 | `graphics:custom_coordinates` | Nonlinear mapping and warped geometry | Uses the resolved occurrence draw API | Yes | Two-frame native run |
@@ -310,6 +307,23 @@ bazel build --config=release //examples/compute:rotation
 Use `bazel run --config=release //examples/compute:rotation -- <options>` when you want Bazel to build and run it in one command. The release configuration is recommended for performance comparisons.
 
 ## Adaptive Scheduler
+
+Context-enabled Math operations submit work estimates and implementation capabilities to the Scheduler. The Scheduler owns strategy exploration, native and Vulkan timing profiles, the shared native worker pool, and persistent Vulkan workers for partitioned and resident work. Small submissions can execute inline without discovering Vulkan devices. Integer array arithmetic and reductions currently supply native implementations. Compatible out-of-place floating-point arrays, ray–sphere queries and Mandelbrot batches can combine a native range with discrete GPU work when measured costs predict a benefit. Software Vulkan compute shares the host CPU budget with native parallel work.
+
+The [native Scheduler API](include/sulfur/scheduler_native.h) submits independent ranges synchronously without linking Vulkan. The caller describes the element count and estimated arithmetic work, provides a range callback, and keeps its data valid until the call returns. Callbacks can run concurrently and receive disjoint half-open ranges. The return value is the participating worker count, which also gives the number of results to combine when callbacks produce per-worker partial results. Scene visible bounds, morphing and skinning use this service.
+
+The Scheduler migration verified all eight workloads in a before-and-after release run using the small preset, one warmup and three measured repetitions on a Ryzen 9 3950X with Lavapipe. The table reports median wall times in milliseconds.
+
+| Workload | Before | After |
+| --- | ---: | ---: |
+| Floating-point arrays | 0.270 | 0.259 |
+| Integer arrays | 0.154 | 0.132 |
+| Scalar math | 1.930 | 1.914 |
+| Reductions | 0.199 | 0.166 |
+| Ray–sphere queries | 2.467 | 0.579 |
+| N-body gravity | 12.715 | 13.487 |
+| Collision detection | 0.060 | 0.056 |
+| Compaction | 0.512 | 0.503 |
 
 The [scheduler API](include/sulfur/scheduler.h) executes independently partitionable, host-resident workloads across compatible Vulkan compute devices. Create one `sulfur_scheduler` and reuse it across executions. A workload supplies a compute program, a 64-bit logical element count, binding descriptions, and a partition callback. Each binding describes either a per-element host input/output range or a read-only shared input. The callback receives a contiguous logical offset and count and fills the program's push constants and three dispatch dimensions. The shader must limit accesses to that partition and produce the same result as processing the corresponding range in the full workload. Sequential dependencies between partitions are unsupported.
 
@@ -625,7 +639,7 @@ External textures resolve within the approved asset root. Relative references us
 
 `//:sulfur_animation` is shared by all scene sources. Use `sulfur_scene_instance_create` with a scene whose lifetime covers the instance. Mutable pose, root, morph weights and material overrides belong to each instance. Sample clips by absolute time, advance independent playback with caller-supplied elapsed time, or blend two sampled clips with an application-supplied crossfade weight. Baked FBX steps use adjacent double timestamps and rotations use shortest-path spherical interpolation. Caller-authored tracks also support stepped, linear and Hermite interpolation for vectors and scalar values. Scalar tracks are available for application sampling. Use `sulfur_animation_bind` with an independently loaded clip to resolve paths and check hierarchy, unit scale and rest matrices, or provide explicit target node indices. Full retargeting, arbitrary property application and layered animation at runtime are outside the supported subset.
 
-Linear and rigid skinning use per-mesh joint bind data. Additional influences are reduced to the strongest configured count and renormalized. Morph deltas and intermediate shape weights are applied before skinning. CPU deformation writes caller-owned arrays. The optional Graphics deformer owns a separate output vertex buffer per instance and reads the same base mesh on CPU or Vulkan. Vulkan Compute writes the final Graphics vertex buffer directly on the Graphics device. Automatic selection uses a configurable vertex threshold, with defaults of 8,192 vertices for GPU devices and 65,536 vertices for CPU-backed Vulkan devices. Workloads with a graphics-only queue use CPU deformation. Release frame and retained-pane references before updating a deformer or destroying it. Destroy deformers and variants before the source Graphics mesh, and destroy scene instances before their CPU asset. A static mesh uploaded without a deformer is independent of the imported CPU asset.
+Linear and rigid skinning use per-mesh joint bind data. Additional influences are reduced to the strongest configured count and renormalized. Morph deltas and intermediate shape weights are applied before skinning. CPU deformation writes caller-owned arrays. The optional Graphics deformer owns a separate output vertex buffer per instance and reads the same base mesh on CPU or Vulkan. Vulkan Compute writes the final Graphics vertex buffer directly on the Graphics device. Automatic deformation uses the Scheduler's work estimate and recurring timings on the Graphics device. Applications may still provide an explicit vertex threshold or select the CPU or Vulkan mode. Workloads with a graphics-only queue use CPU deformation. Release frame and retained-pane references before updating a deformer or destroying it. Destroy deformers and variants before the source Graphics mesh, and destroy scene instances before their CPU asset. A static mesh uploaded without a deformer is independent of the imported CPU asset.
 
 The gallery opens a decorated Wayland window by default. Its original bundled assets demonstrate multi-material geometry, textured mesh instances, a transform animation, two-joint skinning, a progressive morph, a camera and light, and a separate ASCII clip file. Use the arrow keys to orbit, plus or minus to zoom, M to select meshes, Tab to choose clips, Space to play or pause, square brackets for speed, comma and period to seek, R for the rest pose, B to show joints, J or K to adjust morph weight, G to switch deformation paths, and C to use the imported camera.
 
@@ -646,17 +660,21 @@ FBX parsing uses ufbx v0.23.1, copyright Samuli Raivio, under the MIT license. T
 
 ## UI buttons
 
-`//:sulfur_ui` provides a separate button and shared-control subsystem through [include/sulfur/ui.h](include/sulfur/ui.h). Create a `sulfur_ui_context` with a borrowed Event context, an optional borrowed Input context and Graphics context, an application-chosen nonzero context ID, and a logical input region. Create buttons with `sulfur_ui_button_create`; the UI context owns their registration, while applications may destroy individual buttons. Shared control operations set bounds, visibility, enabled state, stacking, focusability, accessible names, and hit regions. Zero width or height in `sulfur_ui_button_set_bounds` requests a measured preferred size. Button state keeps hover, press, arm, focus, focus-visible, selected, enabled, and visible flags independent. Toggle behavior is opt-in.
+`//:sulfur_ui` registers buttons, checkboxes, and sliders as independent controls through [include/sulfur/ui.h](include/sulfur/ui.h). The UI context borrows Event and optionally Input and Graphics. Each control has a stable ID within its context and can be destroyed individually. Shared operations set bounds, visibility, enabled state, stacking, navigation order, hit testing, input participation, focusability, and accessibility. Use `sulfur_ui_control_measure` to get the constrained preferred size. Setting either dimension to zero requests its preferred size.
 
-When supplied an Input context, UI subscribes to normalized Input events through Sulfur Event at the configured priority. Configure `window_id` and each context's region to route overlapping panes or windows; higher priority UI contexts receive overlapping input first. The default bindings use Linux input codes for primary pointer button, Tab, Shift, Space, Enter, and Escape; `sulfur_ui_input_bindings` can replace them and add controller activation or navigation codes. A primary pointer press captures its original button until release or cancellation. Touch uses the same interaction path with a contact ID. `sulfur_ui_button_activate` is available for application commands. `sulfur_ui_button_set_repeat` enables held activation only when the context is given an Event Loop; ordinary buttons activate once on release. UI queues semantic events with numeric context and control IDs, never control pointers; dispatch the Event queue again after Input dispatch to deliver those events. Handler changes to buttons take effect after the state transition that queued the event.
+Visual stacking uses `sulfur_ui_control_set_stacking`. Tab and controller navigation use `sulfur_ui_control_set_navigation_order` with lower values first and registration order for ties. Navigation skips hidden, disabled, unfocusable, and input-disabled controls. `sulfur_ui_control_set_hit_testable` controls geometry queries independently of input participation. A control that participates in hit tests and has input disabled can be returned by `sulfur_ui_hit_test` and lets pointer input reach eligible controls behind it.
 
-`sulfur_ui_style` supports light and dark themes, standard, suggested, destructive, flat, pill, and circular variants, and partial overrides for normal, selected, hover, press, disabled, compound selected states, and focus. The default style has a neutral rounded surface and a visible keyboard focus outline. Button content can be text, a borrowed Graphics texture or decoded image, an SVG icon, or an image and text together, with configurable order and alignment. The same button behavior works with SVG skins loaded from memory, files, or borrowed parsed documents, with named elements for individual states. Skins form the background; optional state-specific SVG overlays render after text and images, before the focus indicator. Both layers support stretch, contain, cover, natural, and nine-slice sizing. SVG alpha-mask, rectangle, rounded, ellipse, or application callback hit regions are independent of the visible skin. Parsed SVG documents and borrowed image sources must outlive the buttons that use them; memory and file setters instead transfer internally owned SVG documents to the button. The next draw refreshes a skin or icon when the borrowed document's stylesheet revision changes. SVG alpha hit regions use a cached Vulkan raster and refresh it on a revision, size, or scale change.
+With Input attached, UI subscribes to normalized events at the configured priority. Configure the context's window ID and logical region for overlapping panes or windows. A captured interaction follows its initiating device and window, plus the contact ID for touch, until release or cancellation. Controls handle their own keys before global navigation and default actions. UI queues semantic events with numeric context and control IDs. Dispatch the Event queue again after Input dispatch to deliver those events. Button activation and optional held-repeat behavior remain available through the button API.
 
-Call `sulfur_ui_render` inside an active Graphics frame after setting a logical-coordinate orthographic projection. UI uses existing Graphics shapes, text, textures, and pane clipping and restores the caller's Graphics mapping. Render the UI after application content when it should appear on top. SVG skin textures and image resources are retained until their content, size, scale, Graphics context, or owning button changes. An invalidation callback can request a Runtime render, or an application can check `sulfur_ui_is_dirty` itself. UI can use a shared Event Loop with or without Runtime.
+Shared styling supports light and dark themes, state overrides, font selection, focus appearance, and layout of optional text and image content. Artwork can use borrowed parsed SVG documents or documents owned by the control through memory and file setters. Keep borrowed textures, fonts, decoded images, and SVG documents alive while their controls use them. SVG layers use named elements and can use stretch, contain, cover, natural, or nine-slice sizing. Buttons support skins and overlays, checkboxes style their indicator and mark, and sliders style layers such as the track and handle. Cached artwork refreshes on the next draw when its sizing, display scale, or SVG revision changes. The shared SVG alpha hit region uses a cached Vulkan raster.
+
+Call `sulfur_ui_render` inside an active Graphics frame with a logical-coordinate orthographic projection. UI uses Graphics clipping and restores the caller's mapping and clip. Set an invalidation callback to request a Runtime render, or call `sulfur_ui_is_dirty` when rendering on demand. UI and its controls can also run with a shared Event Loop. UI releases its owned textures and geometry through Graphics, which keeps recorded resources alive through their final draw. The Graphics release calls transfer ownership immediately, including when an active frame or retained pane still holds a reference.
 
 ## Interactive UI examples
 
 ```bash
+bazel run //examples/ui:controls
+bazel run //examples/ui:controls -- --headless
 bazel run //examples/ui:buttons
 bazel run //examples/ui:checkboxes
 bazel run //examples/ui:sliders
@@ -668,7 +686,7 @@ bazel run //benchmarks:ui_benchmark
 bazel run //benchmarks:ui_benchmark -- --render
 ```
 
-The examples open decorated Wayland windows and redraw on interaction and window changes. Each control gallery includes standard and SVG-styled controls. Tab and Shift+Tab move focus. Use Space to activate the focused button or checkbox and the arrow keys to adjust a slider. The slider gallery shows live and committed values and includes a slider with wheel adjustment. Buttons and checkboxes have light and dark themes. The panes example shows overlapping direct and buffered panes alongside a composited virtual pane. The Runtime example shows rendering on demand and displays its frame count. Each example also accepts `--headless` for a deterministic run.
+The examples open decorated Wayland windows and redraw on interaction and window changes. The combined controls gallery shares one context across standard and SVG controls. It has commands to change the theme, swap overlapping controls, change values, show a hidden control, add or remove a button, and switch between direct and buffered panes. Start in buffered mode with `--buffered` before the usual window arguments. The headless run exercises touch, dynamic control changes, and Vulkan readback. Each control gallery includes standard and SVG-styled controls. Tab and Shift+Tab move focus. Use Space to activate the focused button or checkbox and the arrow keys to adjust a slider. The slider gallery shows live and committed values and includes a slider with wheel adjustment. Buttons and checkboxes have light and dark themes. The panes example shows overlapping direct and buffered panes alongside a composited virtual pane. The Runtime example shows rendering on demand and displays its frame count. Each example also accepts `--headless` for a deterministic run.
 
 Add one native windowed gallery for each new graphical control type. Include representative behaviors and standard and SVG-styled appearances in the same gallery.
 
@@ -717,7 +735,7 @@ The metallic, roughness, and occlusion factors multiply their sampled channels. 
 
 Opaque and masked PBR draws into standard targets support exposure and optional Reinhard or ACES-style tone mapping. For scenes with overlapping transparent surfaces, draw the scene into an offscreen `sulfur_graphics_offscreen_target_create_hdr` target and apply exposure and tone mapping once to its composed texture with `sulfur_graphics_draw_tone_mapped`. HDR draws store raw linear radiance in an RGBA32F attachment. Readback with `sulfur_graphics_target_read_rgba32f` returns linear premultiplied RGBA values. HDR targets require RGBA32F attachment blending and filtering support from the device. Shared indexed meshes can use `SULFUR_MESH_SHADING_PBR` and the `pbr` fields of `sulfur_mesh_material`. Initialize absent map indices to `UINT32_MAX` and specify the desired scalar factors and UV scale.
 
-Run `bazel run --config=release //examples/graphics:materials` to open the Wayland gallery. Use **WASD** to orbit, **R/F** for roughness, **M/N** for metallic, **L** for fill lights, **-/=** for exposure, **T** for tone mapping, and **Space** to pause. Press **P** or pass `--traditional` for the traditional and spotlight gallery. Its bottom row includes hard and soft cones, overlapping colored beams, and specular highlights. Use **Up/Down** for the inner cone, **Left/Right** for the outer cone and **[ / ]** for range. Add `-- --headless --frames 3` to render three frames offscreen. Run `bazel run -c opt //benchmarks:obj_benchmark` to measure traditional frame times with different spot counts and PBR frame times with one, four, and sixteen lights for both textured and untextured materials.
+Run `bazel run --config=release //examples/graphics:geometry -- --demo materials-pbr` (or use the gallery's **Materials** category button) to open the Wayland gallery. Use `--list` to list all nine demonstrations, **WASD** to orbit, **R/F** for roughness, **M/N** for metallic, **L** for fill lights, **-/=** for exposure, **T** for tone mapping, and **Space** to pause. Pass `--demo materials-traditional` (or `--traditional`) for the traditional and spotlight gallery. Its bottom row includes hard and soft cones, overlapping colored beams, and specular highlights. Add `--headless --frames 3` to render three frames offscreen. Run `bazel run -c opt //benchmarks:obj_benchmark` to measure traditional frame times with different spot counts and PBR frame times with one, four, and sixteen lights for both textured and untextured materials.
 
 ### Spatial shadows
 
@@ -731,7 +749,7 @@ Retrieve the atlas texture with `sulfur_graphics_target_get_texture` and supply 
 
 Every-frame views always regenerate. When-invalidated views detect changes to relevant caster transforms, mask textures, atlas regions, and view projections. Manual views reuse depth after their initial render until their region or projection changes or the application calls `sulfur_graphics_shadow_invalidate`. Pass `NULL` to invalidate all views. Atlas updates invalidate retained panes using that texture. Unchanged maps can be reused across frames and compatible targets on the same Graphics context.
 
-Run `bazel run --config=release //examples/graphics:shadows` for the Wayland example or add `-- --headless --frames 3` for offscreen rendering. Press **1/2/3** to toggle the sun, point light, or spotlight, **R/F/C** for resolution, filtering, and cascades, **-/=** and **Q/W** for bias, **U/I** for update policy and invalidation, and **A** to show the depth atlas. Run `bazel run -c opt //benchmarks:shadow_benchmark` to measure atlas generation, material sampling, cache reuse, and Vulkan depth memory.
+Run `bazel run --config=release //examples/graphics:geometry -- --demo shadows` for the Wayland shadows demonstration or add `--headless --frames 3` for offscreen rendering. Press **1/2/3** to toggle the sun, point light, or spotlight, **R/F/C** for resolution, filtering, and cascades, **-/=** and **W** for bias, **U/I** for update policy and invalidation, and **A** (or the **Atlas** checkbox) to show the depth atlas. Run `bazel run -c opt //benchmarks:shadow_benchmark` to measure atlas generation, material sampling, cache reuse, and Vulkan depth memory.
 
 ### Vulkan interoperability
 
@@ -741,7 +759,7 @@ After the first target selects a device, `sulfur_graphics_get_native` returns th
 
 Supply per-vertex object-space normals through `sulfur_graphics_geometry_desc.normals`. Graphics validates and normalizes them on upload. Math can calculate a winding-based polygon normal with `sulfur_face_normal_f32` or generate flat and smooth normals for triangle geometry with `sulfur_surface_normals_generate`. Smooth normals use face-area weights across consistently wound shared edges within the crease angle in radians. Position IDs identify shared geometric positions across texture or color seams. Face IDs identify triangles from the same polygon. The returned source-vertex mapping lets the caller copy attributes when a sharp edge requires a vertex split. Nonmanifold or inconsistently wound shared edges split the smoothing groups. Degenerate triangles and invalid indices return errors.
 
-`sulfur_graphics_draw_spatial_normals` maps world-space normals to RGB. The Vulkan vertex shader applies the model matrix's inverse transpose to the directions, and the fragment shader normalizes them after interpolation. The operation requires a finite, invertible affine model matrix. View and projection affect the positions on screen. Run `bazel run --config=release //examples/graphics:normals` for animated flat and smooth spheres, crease angles, nonuniform scaling, and normal vectors drawn as lines.
+`sulfur_graphics_draw_spatial_normals` maps world-space normals to RGB. The Vulkan vertex shader applies the model matrix's inverse transpose to the directions, and the fragment shader normalizes them after interpolation. The operation requires a finite, invertible affine model matrix. View and projection affect the positions on screen. Run `bazel run --config=release //examples/graphics:geometry -- --demo normals` for animated flat and smooth spheres, crease angles, nonuniform scaling, and normal vectors drawn as lines.
 
 During an active frame, `sulfur_graphics_draw_native(target, callback, user)` inserts a custom Vulkan draw at that point in the same ordered pane stream as Sulfur geometry, shapes, and text. It works in direct, buffered, virtual, and offscreen targets. Sulfur invokes the callback while recording the target's primary command buffer inside subpass 0 of an active render pass. The callback receives a borrowed command buffer, the current render pass, color and depth attachment formats, framebuffer extent, pane viewport, and clipped scissor. The recording structure and command buffer may be used only during that callback; the command buffer is owned, submitted, and recycled by Sulfur. The callback must not begin or end a render pass, end or submit the command buffer, or change attachment image layouts or ownership. Custom graphics pipelines must be compatible with the supplied render pass and subpass 0: one color and one depth attachment at the supplied formats, single-sample rasterization, color in `VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL`, and depth in `VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL`. Recreate a pipeline if render-pass compatibility changes after target resize or swapchain recreation. The callback is responsible for binding its pipeline, descriptor sets, buffers, push constants, and any dynamic state it uses; the supplied viewport and scissor already enforce pane clipping and should be applied by custom pipelines that use dynamic viewport and scissor.
 
@@ -758,6 +776,8 @@ Use `sulfur_graphics_set_retention_preference` to choose a Graphics context defa
 For window content, `sulfur_window_frame_begin` returns a borrowed Graphics target and `sulfur_window_frame_end` presents it and performs the necessary Wayland commit. The window owns that target; callers must not destroy it or retain it after destroying the window. `sulfur_window_context_get_graphics` returns the window context's borrowed Graphics context for direct Vulkan interoperation. All windows created from one window context use the same Graphics context and compatible Vulkan device.
 
 General text rendering reuses the same TrueType font infrastructure as window decorations. Load an application-selected TrueType font from memory with `sulfur_graphics_font_create` (and release it with `sulfur_graphics_font_destroy` before destroying the Graphics context) or obtain the context's borrowed default font with `sulfur_graphics_get_default_font`. Query scaled vertical metrics with `sulfur_graphics_font_get_metrics`, measure UTF-8 single-line advance width with `sulfur_graphics_font_measure`, check glyph availability with `sulfur_graphics_font_has_glyph`, and draw positioned, aligned, colored, and transformed text with `sulfur_graphics_draw_font_text` (`SULFUR_GRAPHICS_TEXT_LEFT`, `CENTER`, or `RIGHT`; `max_width == 0` disables ellipsis truncation). Flattened glyph outlines are cached per font for reuse across draws, and glyphs are rasterized directly on the GPU in Vulkan using 4×4 supersampled non-zero winding coverage with full transform, opacity, and pane clipping support (no CPU glyph bitmap rasterization). Supported font format and Unicode limitations: standard TrueType `.ttf` (`0x00010000` sfnt) files containing `glyf`/`loca` quadratic outlines (simple and composite glyphs up to depth 4) and a Unicode BMP `cmap` format 4 subtable (U+0000–U+FFFF); OpenType CFF outlines, WOFF/WOFF2, color/bitmap glyph tables, kerning, complex text shaping/ligatures, bidirectional layout, multi-line wrapping, and non-BMP supplementary codepoints (U+10000+, which fall back to `?` along with invalid UTF-8 byte sequences) are not currently supported.
+
+Use `//:sulfur_text` and `<sulfur/text.h>` to measure text, extract outlines, and build planar spatial geometry without a Graphics context. Create a font from TrueType bytes or resolve ordered generic or installed families through a font cache. Resolved fonts are borrowed from the cache. The cache reuses each face's outlines and glyph geometry. `sulfur_spatial_text_build` accepts explicit lines, horizontal or vertical layout, advance and line directions, alignment, spacing, requested line lengths, and a maximum extent. It returns an owned result with line bounds, overall bounds, origin, and a mesh. Use the mesh with existing Scene transforms, materials, depth testing, and textures. Release the result with `sulfur_spatial_text_destroy`.
 
 Windowing depends on Graphics for decoration and content presentation. Graphics depends on Device and Memory, while Device, Memory, Compute, Scheduler, and Math remain usable without Windowing. Wayland surface creation stays in Windowing. Pane coordinates remain relative to content; visible direct and buffered panes are composed into one window frame.
 
@@ -780,13 +800,15 @@ FBX light intensity retains the artistic interpretation supplied by ufbx. Its no
 
 ### Materials and updates
 
-- `sulfur_mesh_material_default` creates an inspectable reusable unlit, Lambert, traditional, or PBR descriptor. Traditional materials can distinguish a normalized shininess from a source exponent and can scale an independently authored ambient color. PBR maps select channels individually, including packed occlusion, roughness, and metallic textures. Map UVs use `offset + center + rotate(scale × (uv - center))` with rotation in radians. The optional V flip follows the affine transform. Addressing and filtering act on the resulting coordinates. FBX supports representable rotation and diagnoses shear or independently wrapped axes. [X3D texture transforms](https://www.web3d.org/specifications/X3Dv4/ISO-IEC19775-1v4-IS/Part01/components/texturing.html#TextureTransform) Meshes currently expose a single UV stream. Displacement maps retain source metadata.
-- Explicit coverage takes precedence over image transparency. Masked and blended coverage multiply material opacity by vertex alpha, diffuse texture alpha, and the selected opacity-map value. Masked pixels below the cutoff are discarded in color and shadow passes. Opaque coverage writes solid alpha. Blended mesh sections disable depth writes and sort back to front within the mesh. Imported materials can preserve their prior automatic coverage selection.
+- `sulfur_mesh_material_default` creates an inspectable reusable unlit, Lambert, traditional, or PBR descriptor. Traditional materials can distinguish a normalized shininess from a source exponent and can scale an independently authored ambient color. PBR maps select channels individually, including packed occlusion, roughness, and metallic textures. Map UVs use `offset + center + rotate(scale × (uv - center))` with rotation in radians. The optional V flip follows the affine transform. A map can select repeat or clamp independently with `wrap_u` and `wrap_v`. The default for each axis inherits the legacy clamp setting. FBX supports representable rotation and diagnoses shear or independently wrapped axes. Meshes currently expose a single UV stream. Displacement maps retain source metadata.
+- `sulfur_image_create` copies top-to-bottom straight-alpha RGBA8 or linear RGBA32F rows into an owned image. The input stride may include padding. The resulting image exposes tightly packed rows and can be used with `sulfur_graphics_texture_create_from_image`. An sRGB Vulkan texture can also expose numerical channels from the same storage through its unorm view. For a PNG whose gamma or chromaticities change its decoded color samples, `retain_png_samples` preserves the original numerical values alongside the color pixels. `sulfur_image_get_data_pixels` borrows the numerical RGBA8 rows. Graphics stores distinct samples in a second layer of the same Vulkan image.
+- Explicit coverage takes precedence over image transparency. Masked and blended coverage apply the selected opacity-map value to effective alpha. The default multiplies material, vertex and diffuse texture alpha. A diffuse map can replace the underlying alpha contribution when required by the source material. Masked pixels below the cutoff are discarded in color and shadow passes. Opaque coverage writes solid alpha. Blended mesh sections disable depth writes and sort back to front within the mesh.
 - Scene's optional material table gives multiple meshes and definitions a shared material identity. Map local material indices to it through `sulfur_scene_mesh.shared_materials` or use the shared table itself as the mesh's material array as FBX does. Texture-bearing shared bindings use a compatible shared image table. Mesh-local section and occurrence associations are preserved. Shared edits are private to one Scene instance, and a per-occurrence section description can replace a shared value. Passing NULL to a property setter restores inheritance, and Scene reset returns to authored state.
+- A Scene node can supply an `appearance_texture_transform` to override the UV transform of its surface maps, including those used for normal mapping and masked shadows. The node borrows this immutable descriptor for the lifetime of the Scene. Graphics prepares a material variant that shares the existing geometry and texture allocations and responds to shared material edits.
 - Scene copies descriptor values. Referenced resources, strings, map paths, and mesh binding arrays are borrowed. Retain them for the lifetime of the descriptor. Effective description pointers are invalidated by the corresponding edit or reset. Graphics variants borrow the uploaded mesh, its images and compatible reflection resources. Refresh a prepared occurrence variant when its Scene material revision changes, and destroy variants before their base. Reprepare a variant when its occurrence switches geometry. `sulfur_animation_apply_appearance` uses existing scalar track sampling to update shared or occurrence light and material properties, including diffuse UV offset and scale.
 - Scene environments reference uniform, procedural, panorama, cubemap, spherical, or application-prepared resources. Prepare a Vulkan resource once and then bind the current Scene settings with `sulfur_graphics_scene_environment_lighting`. Applications can supply an existing compatible resource for a prepared association. Use `sulfur_graphics_scene_environment_replace` or reprepare the resource when its source or preprocessing quality changes. The caller supplies a compatible prepared Vulkan resource for a preprocessed association. Orientation, exposure, intensity, and background settings update without preprocessing. Diffuse and specular intensities can both be zero while the background is visible. Environmental source and tint values are linear.
 
-Run `bazel run //examples/graphics:materials -- --scene` for common light types, attenuation and spot comparisons, four material models, shared and independent edits, and a matching native and OBJ/MTL pair. The gallery opens a window by default and displays its controls. `--headless --frames 8` cycles the light types through offscreen Vulkan. Run `bazel run --config=release //benchmarks:lighting_bench -- --scene` for timing and allocation checks on shared materials, scoped lights, and environment edits.
+Run `bazel run //examples/graphics:geometry -- --demo lighting-scene` (or `--scene`) for common light types, attenuation and spot comparisons, four material models, shared and independent edits, and a matching native and OBJ/MTL pair. The gallery opens a window by default and displays its controls. `--headless --frames 8` cycles the light types through offscreen Vulkan. Run `bazel run --config=release //benchmarks:lighting_bench -- --scene` for timing and allocation checks on shared materials, scoped lights, and environment edits.
 
 ## Format-independent scene renderer
 
@@ -890,8 +912,8 @@ viewpoint change.
 - **UnlitMaterial** in X3D 4.0 supports linear `emissiveColor` and transparency.
   It defaults to white and remains visible with the headlight disabled.
 - **Appearance** in X3D 4.0 supports `AUTO`, `OPAQUE`, `MASK` and `BLEND`,
-  with a default `alphaCutoff` of 0.5. AUTO uses effective material and
-  geometry alpha. `ColorRGBA` supplies the geometry alpha in place of material
+  with a default `alphaCutoff` of 0.5. AUTO uses the effective material,
+  geometry and texture alpha. `ColorRGBA` supplies the geometry alpha in place of material
   opacity. The coverage policy belongs to the Appearance and applies to both sides.
 - **TwoSidedMaterial** supports the legacy front and back traditional properties.
   Set `separateBackColor` to use the independent back properties. In X3D 4.0,
@@ -941,16 +963,60 @@ Native meshes can assign a section's back material with `has_back_material`
 and `back_material`, or assign it through a Scene mesh's `back_material_slots`
 and each Shape's local material bindings.
 
-`sulfur_x3d_get_material_texture(model, material_node, field)` returns deferred
-texture metadata for an authored material node or USE alias. The result exposes
-the canonical texture node ID and mapping name. A mapping without an associated
-texture has node ID `UINT32_MAX`. The returned metadata is borrowed from the
-converted model and remains valid until `sulfur_x3d_destroy`, including after
-the parsed document is destroyed. The XML document remains the source for the
-texture node's own fields. Sampling is reported as unsupported.
+| Texture feature | Static scene support |
+| --- | --- |
+| ImageTexture | PNG, JPEG and supported image data URIs, ordered URL fallback through the application resolver, `description`, `load`, and independent `repeatS` and `repeatT` |
+| PixelTexture | Empty SFImage and intensity, intensity-alpha, RGB and RGBA pixels, bottom-origin coordinates and nearest filtering |
+| TextureProperties | Per-axis repeat and clamp boundary modes for unbordered textures |
+| TextureTransform | One per Appearance, with `center`, `rotation`, `scale`, `translation` and X3D 4.0 `mapping`. Supports DEF/USE, zero and negative scale, and document angle units. |
+| Appearance.texture | Shared fallback for traditional diffuse, PBR base color and unlit emission. X3D 3.x uses component-dependent replacement or modulation. X3D 4.0 modulates and gives the corresponding dedicated material texture precedence. |
+| Dedicated material textures | Diffuse, ambient, specular, shininess, emissive, base color, normal, metallic-roughness and occlusion. Roughness uses green, metallic uses blue, occlusion uses red, and shininess uses alpha. |
+| Resource sharing | Shared decoded and uploaded images across DEF/USE and compatible meshes, including separate sampling settings and color or numerical views |
 
-Authored lights, textures, background gradients, full bindable-node behavior
-and additional X3D grouping nodes remain outside this milestone.
+**Text and FontStyle** produce planar meshes in local XY with front normals
+toward +Z. Text uses ordinary Scene depth testing, lighting, materials,
+transparency, textures, and shadows. It defaults to double-sided. Its texture
+coordinates use the first string's origin and one unit per nominal font height.
+FontStyle supports family preference lists, the standard serif, sans-serif and
+monospace families, installed named TrueType families, and plain, bold, italic
+and bold-italic faces. The layout supports horizontal lines, vertical columns,
+both advance directions, justification, baseline spacing, per-line `length`
+and the block-wide `maxExtent`. Empty strings reserve their line position.
+`sulfur_x3d_get_text` exposes the retained layout bounds and origin, and
+`sulfur_x3d_get_font_language` exposes the authored language tag. DEF/USE
+preserves Text geometry and FontStyle identity.
+[X3D Text component](https://www.web3d.org/specifications/X3Dv4/ISO-IEC19775-1v4-IS/Part01/components/text.html)
+
+`sulfur_x3d_get_material_texture(model, material_node, field)` returns the
+canonical texture node ID and mapping name for a material node or USE alias.
+`sulfur_x3d_get_binding` exposes a loaded texture's shared image index.
+Unavailable IDs are `UINT32_MAX`. The converted model owns its images and retains
+this metadata after the parsed document is destroyed. Release its Scene instances
+and renderers before destroying the model. Applications resolve relative URLs
+against the document's effective location. Conversion limits each image to 4096
+pixels per dimension and 32 MiB decoded, and retains at most 256 images totaling
+128 MiB per document. An unavailable ImageTexture produces a diagnostic and the
+affected surface uses its untextured contribution. PNG decoding retains
+numerical samples when gamma or chromaticities change the color representation.
+[X3D Texturing](https://www.web3d.org/specifications/X3Dv4/ISO-IEC19775-1v4-IS/Part01/components/texturing.html) ·
+[X3D 3.3 lighting](https://www.web3d.org/documents/specifications/19775-1/V3.3/Part01/components/lighting.html#LightingModel)
+
+TextureTransform applies `T × C × R × S × inverse(C)` to the authored UVs.
+The texture sampler then flips V into image row order and applies per-axis
+addressing. In X3D 4.0 the material map's name selects the coordinates and
+transform independently. Empty and unmatched names select the first available
+entry. An empty list uses the geometry's default coordinates or the identity
+transform. The scene reports unmatched nonempty names as mapping fallbacks.
+`sulfur_x3d_get_binding` exposes each Appearance's canonical TextureTransform
+node ID. DEF/USE shares the descriptor, while different Appearances can
+transform the same material and image independently.
+[X3D texture mapping selection](https://www.web3d.org/specifications/X3Dv4/ISO-IEC19775-1v4-IS/Part01/components/shape.html#TextureMappingSpecifiedInMaterialNodes) ·
+[X3D TextureTransform](https://www.web3d.org/specifications/X3Dv4/ISO-IEC19775-1v4-IS/Part01/components/texturing.html#TextureTransform)
+
+Advanced TextureProperties, multiple UV streams, MultiTexture,
+MultiTextureTransform, generated texture coordinates and texture animation
+remain unsupported. Authored lights, background gradients, full bindable-node
+behavior and additional X3D grouping nodes also remain outside this milestone.
 The earlier experimental `sulfur_x3d_load_file` and
 `sulfur_x3d_load_memory` entry points remain available separately in the same
 target. [X3D Grouping component](https://www.web3d.org/specifications/X3Dv4/ISO-IEC19775-1v4-IS/Part01/components/grouping.html) ·
@@ -989,7 +1055,6 @@ documents. The Chapter 6 status reflects the following unsupported content.
 | --- | --- |
 | IndexedFaceSetExample | PositionInterpolator, OrientationInterpolator, TimeSensor and ROUTE |
 | IndexedLineSetExample, LineSetExample, PointSetExample | Inline shark model, PositionInterpolator, OrientationInterpolator, TimeSensor, Script and ROUTE |
-| LineSetComparison | Text and FontStyle labels |
 | ColorPerVertexExamples | Background groundColor |
 
 Chapter 5 adds the original `DiffuseColor.x3d`, `EmissiveColor.x3d`,
@@ -1002,11 +1067,38 @@ materials, alpha coverage, and `Appearance.backMaterial`. Its second
 viewpoint shows the back material.
 [Official Chapter 5 viewpoints](https://www.web3d.org/x3d/content/examples/X3dForWebAuthors/Chapter05AppearanceMaterialTextures/viewpointSlideshow.html)
 
-The advanced material verification passed all 52 Bazel test targets and
-26 offscreen lighting cases on Lavapipe. X3D, mesh, and Scene unit targets
-also passed with address, leak, and undefined-behavior sanitizers. Native
-Wayland verification covered all 33 entries, including scene navigation,
-viewpoint changes, Refresh, resizing, and finite-frame shutdown.
+The six original Chapter 5 texture documents include
+`GeometryPrimitiveNodesImageTexture.x3d`, `PixelTextureBW.x3d`,
+`PixelTextureComponentExamples.x3d`, `PixelTextureExample.x3d`,
+`PixelTextureSnowman.x3d`, and `Table5_18PixelTexture.x3d`. The Earth scene
+bundles the original PNG and JPEG. The Earth, component and line comparison
+examples render their Text labels. The snowman scene still
+contains navigation links, audio and animation. The packed-pixel table renders
+its scaled checkerboard. `SulfurTextureSampling.x3d` adds coverage for PNG,
+JPEG, ordered fallback, independent wrapping, orientation, shared textures,
+packed PBR channels, and unlit alpha.
+[Official Chapter 5 archive](https://www.web3d.org/x3d/content/examples/X3dForWebAuthors/Chapter05AppearanceMaterialTextures/)
+
+The gallery includes the original `PixelTextureTransformScale.x3d`,
+`TextureTransformExample.x3d`, `TextureTransformFull.x3d`,
+`TextureTransformScale.x3d`, and `TextureTransformTranslation.x3d` for
+scaling, rotation, centers and independent translation.
+[Web3D reference viewpoints](https://www.web3d.org/x3d/content/examples/X3dForWebAuthors/Chapter05AppearanceMaterialTextures/viewpointSlideshow.html)
+
+The gallery includes the original `GeometryPrimitiveNodes.x3d`,
+`GeometryPrimitiveNodesWhiteBackground.x3d`, `TextHaveFunWithX3D.x3d`,
+`TextLengthMaxExtent.x3d`, and `TextSpecialCharacters.x3d`. The local
+`SulfurSpatialText.x3d` adds vertical text, font faces, depth occlusion,
+texturing, transparency, and shared resources.
+[Official Chapter 2 archive](https://www.web3d.org/x3d/content/examples/X3dForWebAuthors/Chapter02GeometryPrimitives/)
+
+Native verification covered all 51 gallery entries in a private Wayland
+session, including navigation, viewpoint changes, Refresh, resizing, bundled
+loading and finite-frame shutdown. The archived Book View images for
+`TextureTransformFull.x3d` and `TextureTransformScale.x3d` place the same
+combined transform differently. Sulfur's rendered texels match the
+column-vector composition above. The offscreen lighting suite covers 35
+cases, including spatial text and the transformed alpha mask and its shadow.
 
 The archive documents are bundled for offline use. [Web3D archive](https://www.web3d.org/x3d/content/examples/X3dForWebAuthors/) ·
 [Official primitive viewpoints](https://www.web3d.org/x3d/content/examples/X3dForWebAuthors/Chapter02GeometryPrimitives/viewpointSlideshow.html) ·
@@ -1015,12 +1107,17 @@ The archive documents are bundled for offline use. [Web3D archive](https://www.w
 [Official Chapter 13 viewpoints](https://www.web3d.org/x3d/content/examples/X3dForWebAuthors/Chapter13GeometryTrianglesQuadrilaterals/viewpointSlideshow.html) ·
 [Fixture license](examples/graphics/x3d_fixtures/LICENSE)
 
-The gallery downloads only the selected scene and checks HTTPS redirects against
-its Web3D host allowlist. It caches successfully loaded documents in
+The gallery retrieves the selected scene and its images on a cancellable worker.
+It restricts requests and HTTPS redirects to its Web3D host allowlist, and caps
+each scene at 20 image downloads and 48 MiB of image transfers. Image references
+use the effective document URL after redirects. Applications can use
+`sulfur_http_resolve_url` to resolve a reference under their HTTP configuration
+and free the returned URL when finished. The gallery stores its cache in
 `$XDG_CACHE_HOME/sulfur/x3d` or `$HOME/.cache/sulfur/x3d`. Use
 `--cache-dir DIRECTORY` to choose another location. Each cache entry preserves
-the requested URL, effective URL and original XML bytes. Offline mode reads the
-cache, then the bundled fixture if needed, with networking disabled.
+the requested URL, effective URL and original bytes. Offline mode reads the
+cache, then the bundled document or known bundled image if needed, with
+networking disabled.
 
 **Repository rule.** All subsequent X3D visual demonstrations must extend
 this gallery manifest and executable. Mark examples as parsed, partially supported
@@ -1072,7 +1169,7 @@ Set `sulfur_graphics_light.type` to `SULFUR_GRAPHICS_LIGHT_AREA`. A rectangle ta
 
 Area intensity scales emitted surface radiance after sRGB color decoding. At fixed intensity an emitter with twice the area emits twice the total power. A Lambertian face of area A and radiance L emits πAL into its hemisphere. The sphere’s outward emitting area is 4πr². Lambert and traditional materials use Sulfur’s existing diffuse and Blinn–Phong response. PBR uses the same Cook–Torrance response as its other direct lights. Set `area_samples` to 4, 16, 64, or 256. Zero selects 16. The shader uses equal-area patches at a distance and integrates in solid angle for near-field receivers and spherical emitters. Area lights can share a draw with shadowed direct lights. Passing an area emitter to the shadow API returns `SULFUR_STATUS_UNSUPPORTED`.
 
-Run `bazel run //examples/graphics:materials -- --area` to compare emitters and move, rotate, resize, and visualize them. The area benchmark uses sampled integration for all shapes. At 192×192 on two-thread lavapipe, one rectangular PBR light took 4.0 ms at 16 samples and 47.4 ms at 256. Four lights took 13.8 ms and 187.1 ms respectively. An LTC implementation would need fitted GGX lookup tables and a clipped polygon integral for rectangular emitters. Sulfur currently uses the sampled path for every shape and quality setting. [Original LTC paper and implementation](https://eheitzresearch.wordpress.com/415-2/)
+Run `bazel run //examples/graphics:geometry -- --demo lighting-area` (or `--area`) to compare emitters and resize or visualize them. The area benchmark uses sampled integration for all shapes. At 192×192 on two-thread lavapipe, one rectangular PBR light took 4.0 ms at 16 samples and 47.4 ms at 256. Four lights took 13.8 ms and 187.1 ms respectively. An LTC implementation would need fitted GGX lookup tables and a clipped polygon integral for rectangular emitters. Sulfur currently uses the sampled path for every shape and quality setting. [Original LTC paper and implementation](https://eheitzresearch.wordpress.com/415-2/)
 
 Create a `sulfur_graphics_environment` with a linear uniform color, a procedural sky and sun, an equirectangular panorama, or six equally sized square faces. Panoramas accept an existing Sulfur texture on the same graphics context or a decoded `sulfur_image`. Raw panoramas and cubes accept tightly packed RGBA8 sRGB or RGBA32F linear data. Alpha does not affect radiance. Cubemap faces are contiguous in Vulkan order **+X, −X, +Y, −Y, +Z, −Z**, with the first row at the top. Panoramas use +Y at the top, +X at the middle of the equator, and +Z at three quarters of the image width. Radiance RGBE files decode through `sulfur_image_load_file` as linear RGBA32F. Use `sulfur_image_get_pixels_rgba32f` to borrow those pixels. Radiance exposure metadata does not alter decoded pixel values.
 
@@ -1082,7 +1179,7 @@ Pass the resource through `sulfur_graphics_lighting.environment_map`. Each draw 
 
 Call `sulfur_graphics_draw_environment` before scene geometry to draw an optional background. Perspective backgrounds follow view rotation and ignore camera translation. Orthographic and isometric backgrounds use parallel rays along the view’s forward axis. The background neither tests nor writes depth. If exposure or tone mapping is needed for transparent scenes, composite to an HDR target first and tone map the result.
 
-Run `bazel run //examples/graphics:materials -- --environment` for uniform, procedural, panoramic and cubemap lighting with a shadowed spotlight. Pass `--panorama FILE` to load an image. Both lighting examples accept `--headless --frames 3`. Run `bazel run //benchmarks:lighting_bench` to measure GPU preprocessing stages, image allocations, and frame times. On two-thread lavapipe, the 128/16 face configuration with 128 samples used 4,224,000 image bytes and a shared 262,144-byte BRDF lookup. Warm preprocessing took about 43 ms, and the sampled draw took 1.15 ms versus 0.68 ms without environmental lighting in the same benchmark.
+Run `bazel run //examples/graphics:geometry -- --demo lighting-environment` (or `--environment`) for uniform, procedural, panoramic and cubemap lighting with a shadowed spotlight. Pass `--panorama FILE` to load an image. Both lighting demonstrations accept `--headless --frames 3`. Run `bazel run //benchmarks:lighting_bench` to measure GPU preprocessing stages, image allocations, and frame times. On two-thread lavapipe, the 128/16 face configuration with 128 samples used 4,224,000 image bytes and a shared 262,144-byte BRDF lookup. Warm preprocessing took about 43 ms, and the sampled draw took 1.15 ms versus 0.68 ms without environmental lighting in the same benchmark.
 
 ## Shared mesh construction
 
@@ -1094,7 +1191,7 @@ The builder defaults to deterministic exact-attribute deduplication. Source-iden
 
 Use `sulfur_mesh_asset_validate` with optional attribute lengths and mapping sizes for structural validation. Quality checks report degenerate triangles, duplicate and unreferenced vertices, inconsistent winding, nonmanifold edges and open boundaries. Bounds, normals, vertex compaction, winding and affine transforms are separate operations. Remapping calls that return arrays transfer those arrays to the caller, who frees them with `free`. Reflected affine transforms reverse triangle winding and tangent handedness. Construction limits bound counts, temporary and retained memory, and computational work.
 
-Run `bazel run //examples/graphics:mesh` to view the constructed, imported and procedural meshes. Add `-- --headless --frames 3` to render offscreen. Run `bazel run //benchmarks:mesh_benchmark` for the CPU construction benchmark.
+Run `bazel run //examples/graphics:geometry -- --demo mesh-construction` to view the constructed, imported, non-indexed, and procedural meshes. Add `--headless --frames 3` to render offscreen. Run `bazel run //benchmarks:mesh_benchmark` for the CPU construction benchmark.
 
 In one measured run, the exact policy consolidated 2,097,150 independently described entries to 1,048,575 vertices in 1.14 seconds, retaining about 75.5 MB. The 256×256 OBJ grid retained the same 66,049 vertices and 393,216 indices across the importer refactor. The measured parse, triangulation, deduplication and normal stages totaled about 199 ms before and 211 ms afterward on the same original grid. The bundled FBX gallery import measured about 5.23 ms before and 5.26 ms afterward. These are single-run timings. The OBJ benchmark also reports decoded image count, Vulkan allocations, and mapped and unmapped frame times for the expanded sample.
 
@@ -1112,7 +1209,7 @@ Run the Math-only example to print vertex and triangle counts, AABBs and boundin
 
 ```bash
 bazel run //examples/math:primitives
-bazel run //examples/graphics:mesh -- --headless --frames 3
+bazel run //examples/graphics:geometry -- --demo primitives --headless --frames 3
 ```
 
 The existing Math benchmark runner measures generation time, geometry bytes and verified surface, normal, UV, bounds and index results for six primitives. The small, medium, large and extreme presets use 8, 32, 128 and 384 base subdivisions. Select the native single-threaded backend and one or more workloads.

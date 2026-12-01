@@ -209,7 +209,7 @@ static sulfur_status electrostatic_run(sulfur_math_context *context, bool fp64,
     const uint64_t strat_key = sulfur_math_workload_key(
         SULFUR_MATH_CLASS_ELECTROSTATIC, 0U, fp64 ? SULFUR_MATH_F64 : SULFUR_MATH_F32,
         obs_count, charge_count);
-    const bool allow_multi = obs_count >= 128U && work_ops >= 2.0e5;
+    const bool allow_multi = obs_count > 1U;
     const bool allow_sched = context != NULL && !context->scheduler_unavailable &&
                              charge_count <= UINT32_MAX / 3U;
     char reason[128] = {0};
@@ -309,15 +309,16 @@ static sulfur_status electrostatic_run(sulfur_math_context *context, bool fp64,
         .field_out = field_out,
         .potential_out = potential_out,
     };
-    uint32_t workers_used = 1U;
+    uint32_t workers_used = 0U;
     if (strat == SULFUR_MATH_STRATEGY_NATIVE_MULTI && allow_multi) {
         sulfur_native_pool *pool = sulfur_math_get_native_pool(context);
         if (pool != NULL && sulfur_native_pool_size(pool) > 1U) {
-            workers_used = sulfur_native_pool_parallel_for(
-                pool, obs_count, 64U, electrostatic_mt_fn, &args);
+            workers_used = sulfur_scheduler_native_for(
+                pool, obs_count, work_ops, electrostatic_mt_fn, &args);
         }
     }
-    if (workers_used <= 1U) {
+    if (workers_used == 0U) {
+        workers_used = 1U;
         electrostatic_native_range(&args, 0U, obs_count);
     }
     const double native_elapsed = sulfur_math_now() - native_started;

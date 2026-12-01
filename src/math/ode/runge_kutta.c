@@ -288,7 +288,7 @@ static sulfur_status rk4_run(sulfur_math_context *context, bool fp64,
     const uint64_t strat_key = sulfur_math_workload_key(
         SULFUR_MATH_CLASS_ODE, (uint32_t)system, fp64 ? SULFUR_MATH_F64 : SULFUR_MATH_F32,
         trajectory_count, steps);
-    const bool allow_multi = trajectory_count >= 128U && work_ops >= 2.0e5;
+    const bool allow_multi = trajectory_count > 1U;
     const bool allow_sched = context != NULL && !context->scheduler_unavailable;
     char reason[128] = {0};
     sulfur_math_strategy strat = sulfur_math_choose_strategy(
@@ -378,15 +378,16 @@ static sulfur_status rk4_run(sulfur_math_context *context, bool fp64,
         .dt = dt,
         .steps = steps,
     };
-    uint32_t workers_used = 1U;
+    uint32_t workers_used = 0U;
     if (strat == SULFUR_MATH_STRATEGY_NATIVE_MULTI && allow_multi) {
         sulfur_native_pool *pool = sulfur_math_get_native_pool(context);
         if (pool != NULL && sulfur_native_pool_size(pool) > 1U) {
-            workers_used = sulfur_native_pool_parallel_for(
-                pool, trajectory_count, 64U, rk4_mt_fn, &args);
+            workers_used = sulfur_scheduler_native_for(
+                pool, trajectory_count, work_ops, rk4_mt_fn, &args);
         }
     }
-    if (workers_used <= 1U) {
+    if (workers_used == 0U) {
+        workers_used = 1U;
         rk4_native_range(&args, 0U, trajectory_count);
     }
     const double native_elapsed = sulfur_math_now() - native_started;

@@ -6,6 +6,7 @@
 
 #include <sulfur/window.h>
 #include "graphics/graphics_internal.h"
+#include "text/font_internal.h"
 #include "window/window_internal.h"
 
 #include <stdlib.h>
@@ -1208,8 +1209,8 @@ static void test_general_text_and_fonts(void **state)
     assert_int_equal(sulfur_graphics_font_destroy(default_font),
         SULFUR_STATUS_INVALID_ARGUMENT);
 
-    assert_int_equal(sulfur_graphics_font_create(&context, default_font->data,
-        default_font->size, &font), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_font_create(&context, default_font->native->data,
+        default_font->native->size, &font), SULFUR_STATUS_SUCCESS);
     assert_non_null(font);
     assert_int_equal(context.font_count, 1U);
 
@@ -1298,10 +1299,10 @@ static void test_general_text_and_fonts(void **state)
     assert_float_equal(target.primitives[2].bounds[0],
         left_min_x - width_a, 0.05);
 
-    assert_non_null(font->glyph_cache);
+    assert_non_null(font->native->glyph_cache);
     size_t cached_entries = 0U;
-    for (uint32_t i = 0U; i < font->glyph_count; ++i) {
-        if (font->glyph_cache[i] != NULL) {
+    for (uint32_t i = 0U; i < font->native->glyph_count; ++i) {
+        if (font->native->glyph_cache[i] != NULL) {
             ++cached_entries;
         }
     }
@@ -1316,8 +1317,8 @@ static void test_general_text_and_fonts(void **state)
     assert_float_equal(target.primitives[3].color[3], 0.5f, 0.001);
 
     sulfur_graphics_font *other_font = NULL;
-    assert_int_equal(sulfur_graphics_font_create(&other_context, default_font->data,
-        default_font->size, &other_font), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_font_create(&other_context, default_font->native->data,
+        default_font->native->size, &other_font), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_graphics_draw_font_text(&target, other_font, "X",
         10.0f, 20.0f, 16.0f, 0.0f, SULFUR_GRAPHICS_TEXT_LEFT, white),
         SULFUR_STATUS_INVALID_ARGUMENT);

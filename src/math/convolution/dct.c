@@ -263,36 +263,9 @@ static sulfur_status dct_execute_resident(sulfur_math_context *context, bool fp6
                                       timing.device_seconds, readback_seconds,
                                       timing.device_time_available);
 
-    const double total_xfer = (double)(upload_bytes + readback_bytes);
-    if (work_ops > 0.0 && total_xfer > 0.0 && isfinite(recurring_elapsed)) {
-        sulfur_math_class_profile *profile =
-            &context->profiles[SULFUR_MATH_CLASS_DCT][fp64 ? 1U : 0U];
-        const double xfer_s = upload_seconds + readback_seconds;
-        const double fixed_s = (timing.device_time_available &&
-                                timing.complete_host_seconds > timing.device_seconds)
-            ? (timing.complete_host_seconds - timing.device_seconds) : 0.0;
-        const double comp_s = recurring_elapsed > (xfer_s + fixed_s)
-            ? (recurring_elapsed - xfer_s - fixed_s) : 0.0;
-        const double obs_op = comp_s / work_ops;
-        const double obs_byte = xfer_s / total_xfer;
-        if (profile->scheduled_samples == 0U) {
-            profile->scheduled_fixed_seconds = fixed_s;
-            profile->scheduled_seconds_per_op = obs_op;
-            profile->scheduled_seconds_per_byte = obs_byte;
-        } else {
-            const double alpha = profile->scheduled_samples < 4U ? 0.35 : 0.15;
-            profile->scheduled_fixed_seconds =
-                (1.0 - alpha) * profile->scheduled_fixed_seconds + alpha * fixed_s;
-            profile->scheduled_seconds_per_op =
-                (1.0 - alpha) * profile->scheduled_seconds_per_op + alpha * obs_op;
-            profile->scheduled_seconds_per_byte =
-                (1.0 - alpha) * profile->scheduled_seconds_per_byte + alpha * obs_byte;
-        }
-        if (work_ops > profile->max_scheduled_work_ops) {
-            profile->max_scheduled_work_ops = work_ops;
-        }
-        ++profile->scheduled_samples;
-    }
+    sulfur_scheduler_observe_resident(context->policy, SULFUR_MATH_CLASS_DCT, fp64, work_ops,
+        upload_bytes + readback_bytes, upload_seconds + readback_seconds, recurring_elapsed,
+        timing.device_time_available ? fmax(0.0, timing.complete_host_seconds - timing.device_seconds) : 0.0);
     return SULFUR_STATUS_SUCCESS;
 }
 
@@ -568,9 +541,9 @@ static sulfur_status dct2d_block_run(sulfur_math_context *context, bool fp64,
     };
     uint32_t workers = 1U;
     if (strat == SULFUR_MATH_STRATEGY_NATIVE_MULTI ||
-        (strat == SULFUR_MATH_STRATEGY_SCHEDULED && blocks_y >= 2U)) {
-        workers = sulfur_native_pool_parallel_for(
-            sulfur_math_get_native_pool(context), blocks_y, 1U, dct_native_slice, &nctx);
+        strat == SULFUR_MATH_STRATEGY_SCHEDULED) {
+        workers = sulfur_scheduler_native_for(
+            sulfur_math_get_native_pool(context), blocks_y, work_ops, dct_native_slice, &nctx);
     } else {
         dct_native_slice(&nctx, 0U, blocks_y, 0U);
     }

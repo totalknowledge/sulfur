@@ -58,6 +58,7 @@ layout(set = 0, binding = 4) uniform sampler2D bump_map;
 layout(set = 0, binding = 4) uniform sampler2D shininess_map;
 layout(set = 0, binding = 6) uniform sampler2D ambient_map;
 layout(set = 0, binding = 7) uniform sampler2D bump_map;
+layout(set = 0, binding = 8) uniform sampler2D occlusion_map;
 #endif
 #ifdef SULFUR_IBL
 layout(set = 0, binding = 11) uniform samplerCube material_reflection;
@@ -164,7 +165,7 @@ float map_scalar(float scalar, uint slot, uint extra)
     return range.x + range.y*scalar;
 }
 
-#ifdef SULFUR_LIGHTING
+#ifdef SULFUR_MATERIAL_TRADITIONAL
 float map_factor(sampler2D image, uint base, uint extra, uint slot, uvec4 flags, uint channel)
 {
     if ((flags.x & (1u<<slot)) == 0u) return 1.0;
@@ -553,7 +554,9 @@ void main()
             sampled_diffuse.rgb = max(vec3(0),range.x+range.y*sampled_diffuse.rgb);
         }
     }
-    float alpha = diffuse.a * surface_color.a * sampled_diffuse.a;
+    bool mapped = (flags.x & 1u) != 0u;
+    float alpha = mapped && (flags.w & (1u << 16u)) != 0u ? sampled_diffuse.a :
+        diffuse.a * surface_color.a * sampled_diffuse.a;
     if ((flags.x & 16u) != 0u) {
         vec4 opacity = map_sample(opacity_map,4u,extra,flags.xy,map_uv(base,extra,4u,flags.w));
         uint channel = uint(material[base + 4u].y);
@@ -568,8 +571,8 @@ void main()
         alpha = 1.0;
     }
     bool linear_factors = (flags.w & (1u << 14u)) != 0u;
-    vec3 base_color = (linear_factors ? diffuse.rgb : sulfur_srgb_to_linear(diffuse.rgb)) *
-        surface_color.rgb * sampled_diffuse.rgb;
+    vec3 base_color = mapped && (flags.w & (1u << 15u)) != 0u ? sampled_diffuse.rgb :
+        (linear_factors ? diffuse.rgb : sulfur_srgb_to_linear(diffuse.rgb)) * surface_color.rgb * sampled_diffuse.rgb;
     vec3 color = (linear_factors ? emission.rgb : sulfur_srgb_to_linear(emission.rgb)) *
         map_color(emissive_map,1u,base,extra,flags);
 #ifdef SULFUR_MATERIAL_TRADITIONAL
@@ -589,7 +592,8 @@ void main()
         ? (linear_factors ? ambient.rgb : sulfur_srgb_to_linear(ambient.rgb)) *
             surface_color.rgb * sampled_diffuse.rgb * (ambient.w == 2.0 ? emission.w : 1.0)
         : base_color * emission.w;
-    ambient_color *= map_color(ambient_map,5u,base,extra,flags);
+    float occlusion = map_factor(occlusion_map,base,extra,7u,flags,1u);
+    ambient_color *= occlusion * map_color(ambient_map,5u,base,extra,flags);
     const uint header_size = 15u;
 #endif
     vec3 view_position = material[base + 5u].xyz;
@@ -629,8 +633,8 @@ void main()
             (base_color * (1.0 - metallic) * (1.0 - fresnel)) +
             min(specular_scale * indirect_specular, vec3(1e30)) * (f0 * brdf.x + brdf.y));
 #else
-        color += min(diffuse_scale * indirect_diffuse, vec3(1e30)) * base_color +
-            min(specular_scale * indirect_specular, vec3(1e30)) * reflected;
+        color += occlusion * (min(diffuse_scale * indirect_diffuse, vec3(1e30)) * base_color +
+            min(specular_scale * indirect_specular, vec3(1e30)) * reflected);
 #endif
     }
 #endif

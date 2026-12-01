@@ -1,4 +1,5 @@
 #include "math/math_internal.h"
+#include "scheduler/scheduler_internal.h"
 
 #include "src/math/transform/transform_op_fp32.inc"
 #include "src/math/transform/transform_op_fp64.inc"
@@ -38,6 +39,83 @@ static sulfur_status transform_partition(void *user, uint64_t first, uint32_t co
     workgroups[1] = 1U;
     workgroups[2] = 1U;
     return SULFUR_STATUS_SUCCESS;
+}
+
+struct transform_native_work {
+    uint32_t opcode, iterations;
+    bool fp64;
+    const void *matrix, *in;
+    void *out;
+    sulfur_status status;
+};
+
+static void transform_native(void *user, uint64_t first, uint64_t end, uint32_t worker)
+{
+    (void)worker;
+    struct transform_native_work *work = user;
+    const uint32_t opcode = work->opcode, iterations = work->iterations;
+    const bool fp64 = work->fp64;
+    const void *matrix_data = work->matrix, *in = work->in;
+    void *out = work->out;
+    if (opcode == TRANSFORM_OP_POINTS && !fp64) {
+        const sulfur_mat4f m = *(const sulfur_mat4f *)matrix_data;
+        const sulfur_vec3f *src = in;
+        sulfur_vec3f *dst = out;
+        for (uint64_t i = first; i < end; ++i) {
+            const sulfur_status st = sulfur_transform_point_f32(m, src[i], &dst[i]);
+            if (st != SULFUR_STATUS_SUCCESS) {
+                work->status = st;
+                return;
+            }
+        }
+    } else if (opcode == TRANSFORM_OP_POINTS) {
+        const sulfur_mat4d m = *(const sulfur_mat4d *)matrix_data;
+        const sulfur_vec3d *src = in;
+        sulfur_vec3d *dst = out;
+        for (uint64_t i = first; i < end; ++i) {
+            const sulfur_status st = sulfur_transform_point_f64(m, src[i], &dst[i]);
+            if (st != SULFUR_STATUS_SUCCESS) {
+                work->status = st;
+                return;
+            }
+        }
+    } else if (opcode == TRANSFORM_OP_DIRECTIONS && !fp64) {
+        const sulfur_mat4f m = *(const sulfur_mat4f *)matrix_data;
+        const sulfur_vec3f *src = in;
+        sulfur_vec3f *dst = out;
+        for (uint64_t i = first; i < end; ++i) {
+            dst[i] = sulfur_transform_direction_f32(m, src[i]);
+        }
+    } else if (opcode == TRANSFORM_OP_DIRECTIONS) {
+        const sulfur_mat4d m = *(const sulfur_mat4d *)matrix_data;
+        const sulfur_vec3d *src = in;
+        sulfur_vec3d *dst = out;
+        for (uint64_t i = first; i < end; ++i) {
+            dst[i] = sulfur_transform_direction_f64(m, src[i]);
+        }
+    } else if (!fp64) {
+        const sulfur_mat3f r = *(const sulfur_mat3f *)matrix_data;
+        const sulfur_mat3f *src = in;
+        sulfur_mat3f *dst = out;
+        for (uint64_t i = first; i < end; ++i) {
+            sulfur_mat3f cur = src[i];
+            for (uint32_t it = 0U; it < iterations; ++it) {
+                cur = sulfur_mat3f_mul(r, cur);
+            }
+            dst[i] = cur;
+        }
+    } else {
+        const sulfur_mat3d r = *(const sulfur_mat3d *)matrix_data;
+        const sulfur_mat3d *src = in;
+        sulfur_mat3d *dst = out;
+        for (uint64_t i = first; i < end; ++i) {
+            sulfur_mat3d cur = src[i];
+            for (uint32_t it = 0U; it < iterations; ++it) {
+                cur = sulfur_mat3d_mul(r, cur);
+            }
+            dst[i] = cur;
+        }
+    }
 }
 
 static sulfur_status transform_bulk_run(sulfur_math_context *context, uint32_t opcode, bool fp64,
@@ -111,66 +189,15 @@ static sulfur_status transform_bulk_run(sulfur_math_context *context, uint32_t o
             }
         }
     }
+    struct transform_native_work work = {opcode, iterations, fp64, matrix_data, in, out, SULFUR_STATUS_SUCCESS};
     const double started = sulfur_math_now();
-    if (opcode == TRANSFORM_OP_POINTS && !fp64) {
-        const sulfur_mat4f m = *(const sulfur_mat4f *)matrix_data;
-        const sulfur_vec3f *src = in;
-        sulfur_vec3f *dst = out;
-        for (uint64_t i = 0U; i < count; ++i) {
-            const sulfur_status st = sulfur_transform_point_f32(m, src[i], &dst[i]);
-            if (st != SULFUR_STATUS_SUCCESS) {
-                return st;
-            }
-        }
-    } else if (opcode == TRANSFORM_OP_POINTS) {
-        const sulfur_mat4d m = *(const sulfur_mat4d *)matrix_data;
-        const sulfur_vec3d *src = in;
-        sulfur_vec3d *dst = out;
-        for (uint64_t i = 0U; i < count; ++i) {
-            const sulfur_status st = sulfur_transform_point_f64(m, src[i], &dst[i]);
-            if (st != SULFUR_STATUS_SUCCESS) {
-                return st;
-            }
-        }
-    } else if (opcode == TRANSFORM_OP_DIRECTIONS && !fp64) {
-        const sulfur_mat4f m = *(const sulfur_mat4f *)matrix_data;
-        const sulfur_vec3f *src = in;
-        sulfur_vec3f *dst = out;
-        for (uint64_t i = 0U; i < count; ++i) {
-            dst[i] = sulfur_transform_direction_f32(m, src[i]);
-        }
-    } else if (opcode == TRANSFORM_OP_DIRECTIONS) {
-        const sulfur_mat4d m = *(const sulfur_mat4d *)matrix_data;
-        const sulfur_vec3d *src = in;
-        sulfur_vec3d *dst = out;
-        for (uint64_t i = 0U; i < count; ++i) {
-            dst[i] = sulfur_transform_direction_f64(m, src[i]);
-        }
-    } else if (!fp64) {
-        const sulfur_mat3f r = *(const sulfur_mat3f *)matrix_data;
-        const sulfur_mat3f *src = in;
-        sulfur_mat3f *dst = out;
-        for (uint64_t i = 0U; i < count; ++i) {
-            sulfur_mat3f cur = src[i];
-            for (uint32_t it = 0U; it < iterations; ++it) {
-                cur = sulfur_mat3f_mul(r, cur);
-            }
-            dst[i] = cur;
-        }
-    } else {
-        const sulfur_mat3d r = *(const sulfur_mat3d *)matrix_data;
-        const sulfur_mat3d *src = in;
-        sulfur_mat3d *dst = out;
-        for (uint64_t i = 0U; i < count; ++i) {
-            sulfur_mat3d cur = src[i];
-            for (uint32_t it = 0U; it < iterations; ++it) {
-                cur = sulfur_mat3d_mul(r, cur);
-            }
-            dst[i] = cur;
-        }
-    }
-    sulfur_math_record_native(context, SULFUR_MATH_CLASS_TRANSFORM, fp64,
-                              work_ops, bytes * 2U + matrix_bytes, sulfur_math_now() - started);
+    const uint32_t workers = context != NULL && opcode != TRANSFORM_OP_POINTS ?
+        sulfur_scheduler_run_native(count, work_ops, transform_native, &work) :
+        sulfur_scheduler_native_for(NULL, count, work_ops, transform_native, &work);
+    if (work.status != SULFUR_STATUS_SUCCESS) return work.status;
+    sulfur_math_record_native_ex(context, SULFUR_MATH_CLASS_TRANSFORM, fp64, work_ops,
+        bytes * 2U + matrix_bytes, sulfur_math_now() - started, workers,
+        workers > 1U ? "native-multi" : "native-single", NULL, NULL);
     return SULFUR_STATUS_SUCCESS;
 }
 

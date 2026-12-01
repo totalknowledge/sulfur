@@ -351,6 +351,8 @@ sulfur_status sulfur_primitive_frustum(const sulfur_primitive_frustum_desc *desc
     const bool top = (desc->surfaces & SULFUR_REVOLVED_TOP) != 0U && desc->top_radius > 0.f;
     const bool bottom = (desc->surfaces & SULFUR_REVOLVED_BOTTOM) != 0U && desc->bottom_radius > 0.f;
     const bool side = (desc->surfaces & SULFUR_REVOLVED_SIDE) != 0U;
+    const double start = options != NULL ? options->azimuth_start : 0.0;
+    if (!isfinite(start)) return SULFUR_STATUS_INVALID_ARGUMENT;
     const uint32_t columns = desc->radial_segments, rows = desc->vertical_segments;
     if (!top && !bottom && !side) return SULFUR_STATUS_INVALID_ARGUMENT;
     struct primitive_size size = {0};
@@ -364,7 +366,8 @@ sulfur_status sulfur_primitive_frustum(const sulfur_primitive_frustum_desc *desc
         for (uint32_t row = 0U; row <= rows; ++row) {
             const double t = (double)row / rows;
             const float radius = (float)((1.0-t)*desc->bottom_radius + t*desc->top_radius);
-            primitive_ring(*mesh, columns, 0.0, 2.0*SULFUR_MATH_PI_F64, true, (sulfur_vec3f){radius,0,radius},
+            primitive_ring(*mesh, columns, remainder(start, 2*SULFUR_MATH_PI_F64), 2.0*SULFUR_MATH_PI_F64,
+                true, (sulfur_vec3f){radius,0,radius},
                 (sulfur_vec3f){1,slope,1}, (float)((t-.5)*desc->height), (float)t, false, 0.f);
         }
         primitive_grid_triangles(*mesh, 0U, columns, rows, false, desc->bottom_radius == 0.f, desc->top_radius == 0.f,
@@ -375,8 +378,14 @@ sulfur_status sulfur_primitive_frustum(const sulfur_primitive_frustum_desc *desc
             2*SULFUR_MATH_PI_F64, true, SULFUR_PRIMITIVE_TOP);
     }
     if (bottom) {
+        const uint32_t first = (*mesh)->geometry.vertex_count;
         primitive_disk_surface(*mesh, 0, desc->bottom_radius, -.5f*desc->height, true, 1U, columns, 0,
             2*SULFUR_MATH_PI_F64, true, SULFUR_PRIMITIVE_BOTTOM);
+        if (options != NULL && options->mirror_bottom_cap_v) {
+            for (uint32_t i = first; i < (*mesh)->geometry.vertex_count; ++i) {
+                (*mesh)->texcoords[i].y = 1.f - (*mesh)->texcoords[i].y;
+            }
+        }
     }
     return finish_primitive(mesh);
 }
@@ -400,8 +409,10 @@ sulfur_status sulfur_primitive_ellipsoid(sulfur_vec3f radii, uint32_t longitude,
 {
     if (mesh == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
     *mesh = NULL;
+    const double start = options != NULL ? options->azimuth_start : 0.0;
     if (!primitive_dimension(radii.x) || !primitive_dimension(radii.y) || !primitive_dimension(radii.z) ||
-        !primitive_segments(longitude,3U) || !primitive_segments(latitude,2U)) return SULFUR_STATUS_INVALID_ARGUMENT;
+        !primitive_segments(longitude,3U) || !primitive_segments(latitude,2U) ||
+        !isfinite(start)) return SULFUR_STATUS_INVALID_ARGUMENT;
     struct primitive_size size = {0};
     add_grid_size(&size, longitude, latitude, true, true);
     const sulfur_status status = allocate_primitive(size, options, mesh);
@@ -410,7 +421,8 @@ sulfur_status sulfur_primitive_ellipsoid(sulfur_vec3f radii, uint32_t longitude,
         const double v = (double)row / latitude;
         const double angle = (v - .5) * SULFUR_MATH_PI_F64;
         const float c = row == 0U || row == latitude ? 0.f : (float)cos(angle), s = (float)sin(angle);
-        primitive_ring(*mesh, longitude, 0, 2*SULFUR_MATH_PI_F64, true, (sulfur_vec3f){radii.x*c,0,radii.z*c},
+        primitive_ring(*mesh, longitude, remainder(start, 2*SULFUR_MATH_PI_F64), 2*SULFUR_MATH_PI_F64,
+            true, (sulfur_vec3f){radii.x*c,0,radii.z*c},
             (sulfur_vec3f){c/radii.x,s/radii.y,c/radii.z}, radii.y*s, (float)v, false, 0.f);
     }
     primitive_grid_triangles(*mesh, 0U, longitude, latitude, false, true, true,

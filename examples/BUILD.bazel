@@ -19,7 +19,7 @@ _VISUAL_EXAMPLES = _READBACK_EXAMPLES + [
     ]
 ] + [
     "//examples/ui:" + name
-    for name in ["buttons", "runtime", "panes", "checkboxes", "sliders"]
+    for name in ["buttons", "runtime", "panes", "checkboxes", "sliders", "controls"]
 ] + [
     "//examples/window:" + name
     for name in [

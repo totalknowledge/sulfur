@@ -1,5 +1,7 @@
 #include "ui/ui_internal.h"
 
+#include <math.h>
+
 #include <string.h>
 
 void sulfur_ui_style_init(sulfur_ui_style *style,
@@ -44,7 +46,7 @@ static sulfur_graphics_color color(float red, float green, float blue, float alp
 }
 
 void sulfur_ui_style_resolve(sulfur_ui_theme theme,
-    const sulfur_ui_style *style, const sulfur_ui_button_state *state,
+    const sulfur_ui_style *style, const sulfur_ui_visual *state,
     sulfur_ui_style_values *values)
 {
     bool dark = theme == SULFUR_UI_THEME_DARK;
@@ -120,4 +122,70 @@ void sulfur_ui_style_resolve(sulfur_ui_theme theme,
     if (state->focus_visible) {
         apply(values, &style->states[SULFUR_UI_VISUAL_FOCUS]);
     }
+}
+
+sulfur_status sulfur_ui_style_set(sulfur_ui_control *control,
+    sulfur_ui_style *destination, const sulfur_ui_style *style)
+{
+    if (style == NULL ||
+        style->variant < SULFUR_UI_STYLE_STANDARD ||
+        style->variant > SULFUR_UI_STYLE_CIRCULAR) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    const uint32_t supported = SULFUR_UI_STYLE_BACKGROUND |
+        SULFUR_UI_STYLE_BORDER | SULFUR_UI_STYLE_TEXT |
+        SULFUR_UI_STYLE_IMAGE_TINT | SULFUR_UI_STYLE_FOCUS |
+        SULFUR_UI_STYLE_RADIUS | SULFUR_UI_STYLE_OPACITY |
+        SULFUR_UI_STYLE_FONT_SIZE | SULFUR_UI_STYLE_PADDING |
+        SULFUR_UI_STYLE_GAP | SULFUR_UI_STYLE_MIN_SIZE |
+        SULFUR_UI_STYLE_FOCUS_WIDTH | SULFUR_UI_STYLE_FONT;
+    for (size_t i = 0U; i < SULFUR_UI_VISUAL_STATE_COUNT; ++i) {
+        const sulfur_ui_style_override *override = &style->states[i];
+        uint32_t fields = override->fields;
+        const sulfur_ui_style_values *values = &override->values;
+        if ((fields & ~supported) != 0U ||
+            ((fields & SULFUR_UI_STYLE_RADIUS) &&
+                (!isfinite(values->radius) || values->radius < 0.0)) ||
+            ((fields & SULFUR_UI_STYLE_OPACITY) &&
+                (!isfinite(values->opacity) || values->opacity < 0.0 ||
+                 values->opacity > 1.0)) ||
+            ((fields & SULFUR_UI_STYLE_FONT_SIZE) &&
+                (!isfinite(values->font_size) || values->font_size <= 0.0)) ||
+            ((fields & SULFUR_UI_STYLE_PADDING) &&
+                (!isfinite(values->padding_x) || !isfinite(values->padding_y) ||
+                 values->padding_x < 0.0 || values->padding_y < 0.0)) ||
+            ((fields & SULFUR_UI_STYLE_GAP) &&
+                (!isfinite(values->gap) || values->gap < 0.0)) ||
+            ((fields & SULFUR_UI_STYLE_MIN_SIZE) &&
+                (!isfinite(values->min_width) || !isfinite(values->min_height) ||
+                 values->min_width < 0.0 || values->min_height < 0.0)) ||
+            ((fields & SULFUR_UI_STYLE_FOCUS_WIDTH) &&
+                (!isfinite(values->focus_width) || values->focus_width < 0.0))) {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        const sulfur_graphics_color colors[] = {
+            values->background, values->border, values->text,
+            values->image_tint, values->focus,
+        };
+        const uint32_t color_fields[] = {
+            SULFUR_UI_STYLE_BACKGROUND, SULFUR_UI_STYLE_BORDER,
+            SULFUR_UI_STYLE_TEXT, SULFUR_UI_STYLE_IMAGE_TINT,
+            SULFUR_UI_STYLE_FOCUS,
+        };
+        for (size_t color_index = 0U; color_index < 5U; ++color_index) {
+            sulfur_graphics_color color = colors[color_index];
+            if ((fields & color_fields[color_index]) != 0U &&
+                (!isfinite(color.red) || !isfinite(color.green) ||
+                 !isfinite(color.blue) || !isfinite(color.alpha) ||
+                 color.red < 0.0f || color.red > 1.0f ||
+                 color.green < 0.0f || color.green > 1.0f ||
+                 color.blue < 0.0f || color.blue > 1.0f ||
+                 color.alpha < 0.0f || color.alpha > 1.0f)) {
+                return SULFUR_STATUS_INVALID_ARGUMENT;
+            }
+        }
+    }
+    *destination = *style;
+    sulfur_ui_control_invalidate(control);
+    return SULFUR_STATUS_SUCCESS;
 }

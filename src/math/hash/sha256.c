@@ -293,7 +293,7 @@ sulfur_status sulfur_sha256_batch_fixed(sulfur_math_context *context,
         SULFUR_MATH_CLASS_HASH, 0U, SULFUR_MATH_U32, message_count, message_length);
     char reason[128] = {0};
     const sulfur_math_strategy strat = sulfur_math_choose_strategy(
-        context, strat_key, work_ops, transfer_bytes, message_count >= 256U,
+        context, strat_key, work_ops, transfer_bytes, message_count > 1U,
         message_length <= UINT32_MAX - 8U, reason, sizeof(reason));
     const char *excl = NULL;
     if (context != NULL && message_length <= UINT32_MAX - 8U &&
@@ -387,9 +387,9 @@ sulfur_status sulfur_sha256_batch_fixed(sulfur_math_context *context,
     };
     uint32_t workers = 1U;
     if (strat == SULFUR_MATH_STRATEGY_NATIVE_MULTI ||
-        (strat == SULFUR_MATH_STRATEGY_SCHEDULED && message_count >= 256U)) {
-        workers = sulfur_native_pool_parallel_for(
-            sulfur_math_get_native_pool(context), message_count, 128U, sha256_native_slice, &nctx);
+        strat == SULFUR_MATH_STRATEGY_SCHEDULED) {
+        workers = sulfur_scheduler_native_for(
+            sulfur_math_get_native_pool(context), message_count, work_ops, sha256_native_slice, &nctx);
     } else {
         sha256_native_slice(&nctx, 0U, message_count, 0U);
     }
@@ -456,7 +456,7 @@ sulfur_status sulfur_sha256_batch_variable(sulfur_math_context *context,
         SULFUR_MATH_CLASS_HASH, 1U, SULFUR_MATH_U32, message_count, total_blocks);
     char reason[128] = {0};
     const sulfur_math_strategy strat = sulfur_math_choose_strategy(
-        context, strat_key, work_ops, transfer_bytes, message_count >= 256U,
+        context, strat_key, work_ops, transfer_bytes, message_count > 1U,
         max_len <= UINT32_MAX - 8U, reason, sizeof(reason));
     const char *excl = NULL;
 
@@ -636,9 +636,9 @@ sulfur_status sulfur_sha256_batch_variable(sulfur_math_context *context,
     };
     uint32_t workers = 1U;
     if (strat == SULFUR_MATH_STRATEGY_NATIVE_MULTI ||
-        (strat == SULFUR_MATH_STRATEGY_SCHEDULED && message_count >= 256U)) {
-        workers = sulfur_native_pool_parallel_for(
-            sulfur_math_get_native_pool(context), message_count, 128U, sha256_native_slice, &nctx);
+        strat == SULFUR_MATH_STRATEGY_SCHEDULED) {
+        workers = sulfur_scheduler_native_for(
+            sulfur_math_get_native_pool(context), message_count, work_ops, sha256_native_slice, &nctx);
     } else {
         sha256_native_slice(&nctx, 0U, message_count, 0U);
     }

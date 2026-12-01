@@ -34,6 +34,7 @@ typedef struct sulfur_image_info {
     sulfur_image_pixel_format pixel_format;
     sulfur_image_alpha_mode alpha_mode;
     sulfur_image_color_encoding color_encoding;
+    bool has_separate_data;
 } sulfur_image_info;
 
 typedef struct sulfur_image_limits {
@@ -44,6 +45,7 @@ typedef struct sulfur_image_limits {
     size_t max_temporary_bytes;
     size_t max_jpeg_coefficient_bytes;
     uint32_t max_jpeg_scans;
+    bool retain_png_samples;
 } sulfur_image_limits;
 
 typedef struct sulfur_image_png_info {
@@ -96,11 +98,13 @@ typedef struct sulfur_image_jpeg_info {
     double vertical_density;
 } sulfur_image_jpeg_info;
 
-/* Pixels are borrowed from the image as straight-alpha, sRGB RGBA8. */
+sulfur_status sulfur_image_create(const sulfur_image_info *info, const void *pixels,
+    const sulfur_image_limits *limits, sulfur_image **image);
 sulfur_status sulfur_image_get_info(const sulfur_image *image,
                                     sulfur_image_info *info);
 sulfur_status sulfur_image_get_pixels(const sulfur_image *image,
                                       const uint8_t **pixels);
+sulfur_status sulfur_image_get_data_pixels(const sulfur_image *image, const uint8_t **pixels);
 sulfur_status sulfur_image_get_pixels_rgba32f(const sulfur_image *image, const float **pixels);
 sulfur_status sulfur_image_get_png_info(const sulfur_image *image, sulfur_image_png_info *info);
 sulfur_status sulfur_image_get_jpeg_info(const sulfur_image *image, sulfur_image_jpeg_info *info);

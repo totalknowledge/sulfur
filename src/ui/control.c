@@ -7,12 +7,152 @@
 #include <stdlib.h>
 #include <string.h>
 
-static bool valid_insets(sulfur_ui_insets insets)
+bool sulfur_ui_valid_insets(sulfur_ui_insets insets)
 {
     return isfinite(insets.left) && isfinite(insets.top) &&
            isfinite(insets.right) && isfinite(insets.bottom) &&
            insets.left >= 0.0 && insets.top >= 0.0 &&
            insets.right >= 0.0 && insets.bottom >= 0.0;
+}
+
+void sulfur_ui_control_invalidate(sulfur_ui_control *control)
+{
+    sulfur_ui_mark_dirty(control->context);
+    sulfur_ui_notify_dirty(control->context);
+}
+
+void sulfur_ui_control_release_graphics(sulfur_ui_control *control)
+{
+    sulfur_image_destroy(control->hit_mask);
+    control->hit_mask = NULL;
+    if (control->ops->release_graphics != NULL) {
+        control->ops->release_graphics(control);
+    }
+}
+
+sulfur_ui_visual sulfur_ui_control_visual(const sulfur_ui_control *control,
+    bool pressed, bool selected)
+{
+    return (sulfur_ui_visual){
+        .enabled = control->enabled,
+        .hovered = control->context->hovered == control,
+        .pressed = pressed,
+        .selected = selected,
+        .focus_visible = control->focus_visible,
+    };
+}
+
+sulfur_status sulfur_ui_control_measure(const sulfur_ui_control *control,
+    double *width, double *height)
+{
+    if (control == NULL || width == NULL || height == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    double preferred_width = control->bounds.width;
+    double preferred_height = control->bounds.height;
+    if (control->ops->measure != NULL) {
+        sulfur_status status = control->ops->measure(control, &preferred_width, &preferred_height);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            return status;
+        }
+    }
+    *width = fmax(preferred_width, control->min_width);
+    *height = fmax(preferred_height, control->min_height);
+    if (control->max_width > 0.0) {
+        *width = fmin(*width, control->max_width);
+    }
+    if (control->max_height > 0.0) {
+        *height = fmin(*height, control->max_height);
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_ui_press_interact(sulfur_ui_control *control, sulfur_ui_press *press,
+    const sulfur_ui_interaction *interaction, bool repeated, bool *handled)
+{
+    sulfur_ui_context *context = control->context;
+    sulfur_ui_activation_source source = interaction->source;
+    uint64_t timestamp = interaction->timestamp;
+    *handled = true;
+    if (interaction->kind == SULFUR_UI_INTERACTION_BEGIN) {
+        *press = (sulfur_ui_press){.pressed = true, .armed = true};
+        sulfur_ui_mark_dirty(context);
+        return sulfur_ui_queue(context, control, SULFUR_UI_PRESSED, source, timestamp);
+    }
+    bool inside = source == SULFUR_UI_SOURCE_KEYBOARD;
+    sulfur_status status = SULFUR_STATUS_SUCCESS;
+    if (!inside && (interaction->kind == SULFUR_UI_INTERACTION_MOVE ||
+                    interaction->kind == SULFUR_UI_INTERACTION_RELEASE)) {
+        status = sulfur_ui_hit_control(control, interaction->x - control->bounds.x,
+            interaction->y - control->bounds.y, &inside);
+        if (control->destroying || !press->pressed) {
+            *handled = false;
+            return status;
+        }
+    }
+    if (interaction->kind == SULFUR_UI_INTERACTION_MOVE) {
+        if (status == SULFUR_STATUS_SUCCESS && press->armed != inside) {
+            press->armed = inside;
+            sulfur_ui_mark_dirty(context);
+        }
+        return status;
+    }
+    bool complete = interaction->kind == SULFUR_UI_INTERACTION_RELEASE && press->armed && inside;
+    *press = (sulfur_ui_press){0};
+    sulfur_ui_mark_dirty(context);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    if (interaction->kind == SULFUR_UI_INTERACTION_RELEASE ||
+        interaction->kind == SULFUR_UI_INTERACTION_CONTACT_CANCEL) {
+        status = sulfur_ui_queue(context, control, SULFUR_UI_RELEASED, source, timestamp);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            return status;
+        }
+    }
+    if (!complete) {
+        return sulfur_ui_queue(context, control, SULFUR_UI_CANCELLED, source, timestamp);
+    }
+    return repeated ? SULFUR_STATUS_SUCCESS : control->ops->activate(control, source, timestamp);
+}
+
+sulfur_status sulfur_ui_press_input(sulfur_ui_control *control, const sulfur_input_event *event,
+    sulfur_ui_activation_source source, uint32_t code, bool *handled)
+{
+    sulfur_ui_context *context = control->context;
+    const sulfur_ui_input_bindings *bindings = &context->config.bindings;
+    if (source == SULFUR_UI_SOURCE_CONTROLLER &&
+        event->kind == SULFUR_INPUT_BUTTON_PRESSED && code != 0U &&
+        code == bindings->controller_activate) {
+        *handled = true;
+        return control->ops->activate(control, source, event->monotonic_ns);
+    }
+    if (source != SULFUR_UI_SOURCE_KEYBOARD || code != bindings->space) {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    sulfur_ui_interaction interaction = {.source = source, .timestamp = event->monotonic_ns};
+    if (event->kind == SULFUR_INPUT_KEY_PRESSED && context->keyboard_active == NULL &&
+        context->capture != control) {
+        context->keyboard_active = control;
+        context->keyboard_device = event->device_id;
+        context->keyboard_window = event->window_id;
+        sulfur_status status = control->ops->interact(control, &interaction, handled);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            (void)sulfur_ui_control_cancel(control, interaction.timestamp);
+        }
+        return status;
+    }
+    if (context->keyboard_active != control || context->keyboard_device != event->device_id ||
+        context->keyboard_window != event->window_id) {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    if (event->kind == SULFUR_INPUT_KEY_RELEASED) {
+        context->keyboard_active = NULL;
+        interaction.kind = SULFUR_UI_INTERACTION_RELEASE;
+        return control->ops->interact(control, &interaction, handled);
+    }
+    *handled = event->kind == SULFUR_INPUT_KEY_REPEATED;
+    return SULFUR_STATUS_SUCCESS;
 }
 
 uint64_t sulfur_ui_control_id(const sulfur_ui_control *control)
@@ -31,14 +171,8 @@ sulfur_status sulfur_ui_control_set_bounds(sulfur_ui_control *control,
     if (bounds.width == 0.0 || bounds.height == 0.0) {
         double preferred_width = 0.0;
         double preferred_height = 0.0;
-        sulfur_status status = control->button->slider != NULL
-            ? sulfur_ui_slider_measure(control->button->slider,
-                &preferred_width, &preferred_height)
-            : control->button->checkbox == NULL
-                ? sulfur_ui_button_measure(control->button,
-                    &preferred_width, &preferred_height)
-                : sulfur_ui_checkbox_measure(control->button->checkbox,
-                    &preferred_width, &preferred_height);
+        sulfur_status status = sulfur_ui_control_measure(control,
+            &preferred_width, &preferred_height);
         if (status != SULFUR_STATUS_SUCCESS) {
             return status;
         }
@@ -61,10 +195,8 @@ sulfur_status sulfur_ui_control_set_bounds(sulfur_ui_control *control,
         control->hit_mask = NULL;
         control->hit_mask_width = 0U;
         control->hit_mask_height = 0U;
-        sulfur_ui_button_release_resources(control->button);
     }
-    sulfur_ui_mark_dirty(control->context);
-    sulfur_ui_notify_dirty(control->context);
+    sulfur_ui_control_invalidate(control);
     return SULFUR_STATUS_SUCCESS;
 }
 
@@ -90,51 +222,66 @@ sulfur_status sulfur_ui_control_set_size_limits(sulfur_ui_control *control,
     control->min_height = min_height;
     control->max_width = max_width;
     control->max_height = max_height;
-    sulfur_ui_mark_dirty(control->context);
-    sulfur_ui_notify_dirty(control->context);
+    sulfur_ui_control_invalidate(control);
     return SULFUR_STATUS_SUCCESS;
+}
+
+static sulfur_status stop_input(sulfur_ui_control *control, bool drop_focus)
+{
+    sulfur_ui_context *context = control->context;
+    ++context->operation_depth;
+    sulfur_status status = sulfur_ui_control_cancel(control, 0U);
+    if (context->hovered == control) {
+        context->hovered = NULL;
+        sulfur_status left = sulfur_ui_queue(context, control, SULFUR_UI_POINTER_LEAVE,
+            SULFUR_UI_SOURCE_POINTER, 0U);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = left;
+        }
+    }
+    if (drop_focus && control->focused) {
+        sulfur_status unfocused = sulfur_ui_focus_control(context, NULL, false);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = unfocused;
+        }
+    }
+    --context->operation_depth;
+    return status;
 }
 
 sulfur_status sulfur_ui_control_set_visible(sulfur_ui_control *control, bool visible)
 {
-    if (control == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
-    if (control->visible == visible) return SULFUR_STATUS_SUCCESS;
-    control->visible = visible;
-    if (!visible) {
-        sulfur_status status = sulfur_ui_cancel_button(control->button, 0U);
-        if (status != SULFUR_STATUS_SUCCESS) return status;
-        if (control->focused) {
-            status = sulfur_ui_focus_control(control->context, NULL, false);
-            if (status != SULFUR_STATUS_SUCCESS) return status;
-        }
+    if (control == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    sulfur_ui_mark_dirty(control->context);
-    sulfur_ui_notify_dirty(control->context);
-    return SULFUR_STATUS_SUCCESS;
+    if (control->visible == visible) {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    control->visible = visible;
+    sulfur_status status = visible ? SULFUR_STATUS_SUCCESS : stop_input(control, true);
+    sulfur_ui_control_invalidate(control);
+    return status;
 }
 
 sulfur_status sulfur_ui_control_set_enabled(sulfur_ui_control *control, bool enabled)
 {
-    if (control == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
-    if (control->enabled == enabled) return SULFUR_STATUS_SUCCESS;
-    control->enabled = enabled;
-    if (!enabled) {
-        sulfur_status status = sulfur_ui_cancel_button(control->button, 0U);
-        if (status != SULFUR_STATUS_SUCCESS) return status;
-        if (control->focused) {
-            status = sulfur_ui_focus_control(control->context, NULL, false);
-            if (status != SULFUR_STATUS_SUCCESS) return status;
-        }
+    if (control == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    sulfur_ui_mark_dirty(control->context);
-    sulfur_ui_notify_dirty(control->context);
-    return SULFUR_STATUS_SUCCESS;
+    if (control->enabled == enabled) {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    control->enabled = enabled;
+    sulfur_status status = enabled ? SULFUR_STATUS_SUCCESS : stop_input(control, true);
+    sulfur_ui_control_invalidate(control);
+    return status;
 }
 
-sulfur_status sulfur_ui_control_set_focusable(sulfur_ui_control *control,
-                                               bool focusable)
+sulfur_status sulfur_ui_control_set_focusable(sulfur_ui_control *control, bool focusable)
 {
-    if (control == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
+    if (control == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
     control->focusable = focusable;
     if (!focusable && control->focused) {
         return sulfur_ui_focus_control(control->context, NULL, false);
@@ -142,34 +289,87 @@ sulfur_status sulfur_ui_control_set_focusable(sulfur_ui_control *control,
     return SULFUR_STATUS_SUCCESS;
 }
 
-sulfur_status sulfur_ui_control_set_stacking(sulfur_ui_control *control,
-                                              int32_t stacking)
+sulfur_status sulfur_ui_control_set_stacking(sulfur_ui_control *control, int32_t stacking)
 {
-    if (control == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
-    control->stacking = stacking;
-    sulfur_ui_resort(control->context);
-    sulfur_ui_mark_dirty(control->context);
-    sulfur_ui_notify_dirty(control->context);
+    if (control == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (control->stacking != stacking) {
+        control->stacking = stacking;
+        sulfur_ui_resort(control->context);
+        sulfur_ui_control_invalidate(control);
+    }
     return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_ui_control_set_navigation_order(sulfur_ui_control *control, int32_t order)
+{
+    if (control == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    control->navigation_order = order;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_ui_control_set_hit_testable(sulfur_ui_control *control, bool hit_testable)
+{
+    if (control == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (control->hit_testable == hit_testable) {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    control->hit_testable = hit_testable;
+    sulfur_ui_context *context = control->context;
+    sulfur_status status = SULFUR_STATUS_SUCCESS;
+    if (!hit_testable) {
+        if (context->capture == control) {
+            ++context->operation_depth;
+            status = sulfur_ui_control_cancel(control, 0U);
+            --context->operation_depth;
+        }
+        if (context->hovered == control) {
+            context->hovered = NULL;
+            sulfur_status left = sulfur_ui_queue(context, control, SULFUR_UI_POINTER_LEAVE,
+                SULFUR_UI_SOURCE_POINTER, 0U);
+            if (status == SULFUR_STATUS_SUCCESS) {
+                status = left;
+            }
+        }
+    }
+    sulfur_ui_control_invalidate(control);
+    return status;
+}
+
+sulfur_status sulfur_ui_control_set_accepts_input(sulfur_ui_control *control, bool accepts_input)
+{
+    if (control == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (control->accepts_input == accepts_input) {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    control->accepts_input = accepts_input;
+    sulfur_status status = accepts_input ? SULFUR_STATUS_SUCCESS : stop_input(control, true);
+    sulfur_ui_control_invalidate(control);
+    return status;
 }
 
 sulfur_status sulfur_ui_control_set_padding(sulfur_ui_control *control,
                                              sulfur_ui_insets padding)
 {
-    if (control == NULL || !valid_insets(padding)) return SULFUR_STATUS_INVALID_ARGUMENT;
+    if (control == NULL || !sulfur_ui_valid_insets(padding)) return SULFUR_STATUS_INVALID_ARGUMENT;
     control->padding = padding;
-    sulfur_ui_mark_dirty(control->context);
-    sulfur_ui_notify_dirty(control->context);
+    sulfur_ui_control_invalidate(control);
     return SULFUR_STATUS_SUCCESS;
 }
 
 sulfur_status sulfur_ui_control_set_margin(sulfur_ui_control *control,
                                             sulfur_ui_insets margin)
 {
-    if (control == NULL || !valid_insets(margin)) return SULFUR_STATUS_INVALID_ARGUMENT;
+    if (control == NULL || !sulfur_ui_valid_insets(margin)) return SULFUR_STATUS_INVALID_ARGUMENT;
     control->margin = margin;
-    sulfur_ui_mark_dirty(control->context);
-    sulfur_ui_notify_dirty(control->context);
+    sulfur_ui_control_invalidate(control);
     return SULFUR_STATUS_SUCCESS;
 }
 
@@ -197,34 +397,19 @@ sulfur_status sulfur_ui_control_get_accessibility(const sulfur_ui_control *contr
 {
     if (control == NULL || info == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
     *info = (sulfur_ui_accessibility){
-        .role = control->button->slider != NULL ? SULFUR_UI_ROLE_SLIDER
-            : control->button->checkbox == NULL
-                ? SULFUR_UI_ROLE_BUTTON : SULFUR_UI_ROLE_CHECKBOX,
-        .name = control->accessible_name != NULL ? control->accessible_name
-                                                 : control->button->text,
+        .role = control->role,
+        .name = control->accessible_name,
         .description = control->description,
         .bounds = control->bounds,
         .enabled = control->enabled,
         .visible = control->visible,
         .focused = control->focused,
-        .selected = control->button->checkbox == NULL
-            ? control->button->selected
-            : control->button->checkbox->value == SULFUR_UI_CHECKBOX_CHECKED,
-        .mixed = control->button->checkbox != NULL &&
-            control->button->checkbox->value == SULFUR_UI_CHECKBOX_INDETERMINATE,
-        .can_activate = control->enabled && control->visible,
-        .has_numeric_value = control->button->slider != NULL,
-        .minimum_value = control->button->slider == NULL ? 0.0
-            : control->button->slider->minimum,
-        .maximum_value = control->button->slider == NULL ? 0.0
-            : control->button->slider->maximum,
-        .current_value = control->button->slider == NULL ? 0.0
-            : control->button->slider->value,
-        .step_size = control->button->slider == NULL ? 0.0
-            : control->button->slider->step,
-        .vertical = control->button->slider != NULL &&
-            control->button->slider->orientation == SULFUR_UI_SLIDER_VERTICAL,
+        .can_activate = control->ops->activate != NULL && control->accepts_input &&
+            control->enabled && control->visible,
     };
+    if (control->ops->accessibility != NULL) {
+        control->ops->accessibility(control, info);
+    }
     return SULFUR_STATUS_SUCCESS;
 }
 
@@ -282,8 +467,7 @@ sulfur_status sulfur_ui_control_set_hit_svg(sulfur_ui_control *control,
     control->hit_shape = SULFUR_UI_HIT_SVG_ALPHA;
     sulfur_image_destroy(control->hit_mask);
     control->hit_mask = NULL;
-    sulfur_ui_mark_dirty(control->context);
-    sulfur_ui_notify_dirty(control->context);
+    sulfur_ui_control_invalidate(control);
     return SULFUR_STATUS_SUCCESS;
 }
 
@@ -294,7 +478,7 @@ sulfur_status sulfur_ui_hit_control(sulfur_ui_control *control,
     *inside = false;
     double width = control->bounds.width;
     double height = control->bounds.height;
-    if (!control->visible || !control->enabled || local_x < 0.0 || local_y < 0.0 ||
+    if (!control->visible || !control->enabled || !control->hit_testable || local_x < 0.0 || local_y < 0.0 ||
         local_x >= width || local_y >= height) {
         return SULFUR_STATUS_SUCCESS;
     }
@@ -312,7 +496,9 @@ sulfur_status sulfur_ui_hit_control(sulfur_ui_control *control,
         double dy = local_y - closest_y;
         *inside = dx * dx + dy * dy <= radius * radius;
     } else if (control->hit_shape == SULFUR_UI_HIT_CALLBACK) {
-        *inside = control->hit_callback(control, local_x, local_y, control->hit_user);
+        bool hit = control->hit_callback(control, local_x, local_y, control->hit_user);
+        *inside = hit && !control->destroying && control->visible &&
+            control->enabled && control->hit_testable;
     } else if (control->hit_shape == SULFUR_UI_HIT_SVG_ALPHA) {
         if (control->context->config.graphics == NULL) {
             return SULFUR_STATUS_UNSUPPORTED;
@@ -355,4 +541,554 @@ sulfur_status sulfur_ui_hit_control(sulfur_ui_control *control,
         return sulfur_image_alpha_hit_test(control->hit_mask, px, py, control->hit_threshold, inside);
     }
     return SULFUR_STATUS_SUCCESS;
+}
+
+void sulfur_ui_skin_release_texture(sulfur_ui_skin *skin)
+{
+    sulfur_graphics_texture_release(skin->texture);
+    skin->texture = NULL;
+}
+
+void sulfur_ui_skin_release(sulfur_ui_skin *skin)
+{
+    sulfur_ui_skin_release_texture(skin);
+    sulfur_svg_destroy(skin->owned_document);
+    free(skin->element_id);
+    *skin = (sulfur_ui_skin){0};
+}
+
+sulfur_status sulfur_ui_skin_replace(sulfur_ui_context *context, sulfur_ui_skin *skin,
+    const sulfur_svg *document, sulfur_svg *owned, const char *element_id,
+    sulfur_ui_skin_sizing sizing, sulfur_ui_insets nine_slice)
+{
+    if (context == NULL || skin == NULL ||
+        sizing < SULFUR_UI_SKIN_STRETCH || sizing > SULFUR_UI_SKIN_NINE_SLICE ||
+        !sulfur_ui_valid_insets(nine_slice)) {
+        sulfur_svg_destroy(owned);
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    char *id = element_id == NULL ? NULL : strdup(element_id);
+    if (element_id != NULL && id == NULL) {
+        sulfur_svg_destroy(owned);
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    sulfur_ui_skin_release(skin);
+    *skin = (sulfur_ui_skin){
+        .document = document, .owned_document = owned,
+        .element_id = id, .sizing = sizing, .nine_slice = nine_slice,
+    };
+    sulfur_ui_mark_dirty(context);
+    sulfur_ui_notify_dirty(context);
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static sulfur_status ensure_quad(sulfur_ui_context *context)
+{
+    if (context->quad != NULL) return SULFUR_STATUS_SUCCESS;
+    const float positions[] = {0.0f, 0.0f, 1.0f, 0.0f, 1.0f, 1.0f, 0.0f, 1.0f};
+    const float texcoords[] = {0.0f, 0.0f, 1.0f, 0.0f, 1.0f, 1.0f, 0.0f, 1.0f};
+    const uint32_t indices[] = {0U, 1U, 2U, 0U, 2U, 3U};
+    sulfur_graphics_geometry_desc desc = {
+        .positions = positions, .position_components = 2U,
+        .vertex_count = 4U, .texcoords = texcoords,
+        .indices = indices, .index_count = 6U,
+        .topology = SULFUR_GRAPHICS_TRIANGLES,
+    };
+    return sulfur_graphics_geometry_create(context->config.graphics,
+        &desc, &context->quad);
+}
+
+static sulfur_status draw_texture(sulfur_ui_context *context,
+    sulfur_graphics_target *target, sulfur_graphics_texture *texture,
+    const sulfur_graphics_image_region *region, sulfur_graphics_filter filter,
+    double x, double y, double width, double height, sulfur_graphics_color tint)
+{
+    if (width <= 0.0 || height <= 0.0) return SULFUR_STATUS_SUCCESS;
+    sulfur_status status = ensure_quad(context);
+    if (status != SULFUR_STATUS_SUCCESS) return status;
+    sulfur_mat4f mapping = sulfur_transform_compose_f32(
+        sulfur_transform_translation_f32((sulfur_vec3f){(float)x, (float)y, 0.0f}),
+        sulfur_transform_scale_f32((sulfur_vec3f){(float)width, (float)height, 1.0f}));
+    status = sulfur_graphics_set_mapping(target, mapping);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_graphics_draw_textured(target, context->quad, texture,
+            region, filter, tint);
+    }
+    sulfur_status restore = sulfur_graphics_set_mapping(target,
+        sulfur_transform_scale_uniform_f32(1.0f));
+    return status == SULFUR_STATUS_SUCCESS ? restore : status;
+}
+
+sulfur_ui_skin *sulfur_ui_skin_active(const sulfur_ui_visual *state,
+    sulfur_ui_skin *slots)
+{
+    sulfur_ui_skin *skin = NULL;
+    if (!state->enabled) {
+        skin = &slots[SULFUR_UI_VISUAL_DISABLED];
+    } else if (state->selected && state->pressed) {
+        skin = &slots[SULFUR_UI_VISUAL_SELECTED_PRESSED];
+    } else if (state->selected && state->hovered) {
+        skin = &slots[SULFUR_UI_VISUAL_SELECTED_HOVERED];
+    }
+    if (skin == NULL || skin->document == NULL) {
+        if (state->pressed) skin = &slots[SULFUR_UI_VISUAL_PRESSED];
+        else if (state->hovered) skin = &slots[SULFUR_UI_VISUAL_HOVERED];
+    }
+    if ((skin == NULL || skin->document == NULL) && state->selected) {
+        skin = &slots[SULFUR_UI_VISUAL_SELECTED];
+    }
+    if (skin == NULL || skin->document == NULL) {
+        skin = &slots[SULFUR_UI_VISUAL_NORMAL];
+    }
+    return skin->document == NULL ? NULL : skin;
+}
+
+static sulfur_status ensure_skin_texture(sulfur_ui_context *context,
+    sulfur_ui_skin *skin, sulfur_ui_rect bounds, double scale,
+    double *draw_width, double *draw_height)
+{
+    sulfur_svg_info info = {0};
+    sulfur_status status = sulfur_svg_get_info(skin->document, &info);
+    if (status != SULFUR_STATUS_SUCCESS) return status;
+    *draw_width = bounds.width;
+    *draw_height = bounds.height;
+    double aspect = info.has_aspect_ratio ? info.aspect_ratio
+        : bounds.width / bounds.height;
+    if ((skin->sizing == SULFUR_UI_SKIN_CONTAIN ||
+         skin->sizing == SULFUR_UI_SKIN_COVER) && aspect > 0.0) {
+        double current = bounds.width / bounds.height;
+        bool constrain_width = skin->sizing == SULFUR_UI_SKIN_CONTAIN
+            ? aspect > current : aspect < current;
+        if (constrain_width) *draw_height = bounds.width / aspect;
+        else *draw_width = bounds.height * aspect;
+    } else if (skin->sizing == SULFUR_UI_SKIN_NATURAL ||
+               skin->sizing == SULFUR_UI_SKIN_NINE_SLICE) {
+        if (!info.has_intrinsic_pixels) return SULFUR_STATUS_INVALID_RANGE;
+        *draw_width = info.intrinsic_pixel_width;
+        *draw_height = info.intrinsic_pixel_height;
+    }
+    double width = ceil(*draw_width * scale);
+    double height = ceil(*draw_height * scale);
+    if (width < 1.0 || height < 1.0 || width > UINT32_MAX || height > UINT32_MAX) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    uint64_t revision = sulfur_svg_revision(skin->document);
+    uint32_t raster_width = (uint32_t)width;
+    uint32_t raster_height = (uint32_t)height;
+    if (skin->texture != NULL && skin->raster_width == raster_width &&
+        skin->raster_height == raster_height && skin->scale == scale &&
+        skin->revision == revision) {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    sulfur_svg_raster_options options = {
+        .width = raster_width, .height = raster_height,
+        .element_id = skin->element_id,
+        .element_mode = SULFUR_SVG_ELEMENT_LAYER,
+        .stretch = skin->sizing == SULFUR_UI_SKIN_STRETCH,
+    };
+    sulfur_graphics_texture *texture = NULL;
+    status = sulfur_graphics_texture_create_from_svg_options(
+        context->config.graphics, skin->document, &options, &texture);
+    if (status != SULFUR_STATUS_SUCCESS) return status;
+    sulfur_graphics_texture_release(skin->texture);
+    skin->texture = texture;
+    skin->raster_width = raster_width;
+    skin->raster_height = raster_height;
+    skin->scale = scale;
+    skin->revision = revision;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static sulfur_status draw_nine_slice(sulfur_ui_context *context,
+    sulfur_ui_skin *skin, sulfur_ui_rect bounds, sulfur_graphics_target *target,
+    sulfur_graphics_color tint, double scale)
+{
+    double source_width = skin->raster_width / scale;
+    double source_height = skin->raster_height / scale;
+    sulfur_ui_insets insets = skin->nine_slice;
+    if (insets.left + insets.right > source_width ||
+        insets.top + insets.bottom > source_height) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    double left = fmin(insets.left, bounds.width * 0.5);
+    double right = fmin(insets.right, bounds.width - left);
+    double top = fmin(insets.top, bounds.height * 0.5);
+    double bottom = fmin(insets.bottom, bounds.height - top);
+    double xs[] = {bounds.x, bounds.x + left,
+                   bounds.x + bounds.width - right, bounds.x + bounds.width};
+    double ys[] = {bounds.y, bounds.y + top,
+                   bounds.y + bounds.height - bottom, bounds.y + bounds.height};
+    uint32_t source_left = (uint32_t)lround(insets.left * scale);
+    uint32_t source_right = (uint32_t)lround(insets.right * scale);
+    uint32_t source_top = (uint32_t)lround(insets.top * scale);
+    uint32_t source_bottom = (uint32_t)lround(insets.bottom * scale);
+    if ((uint64_t)source_left + source_right > skin->raster_width ||
+        (uint64_t)source_top + source_bottom > skin->raster_height) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    uint32_t sx[] = {0U, source_left,
+        skin->raster_width - source_right, skin->raster_width};
+    uint32_t sy[] = {0U, source_top,
+        skin->raster_height - source_bottom, skin->raster_height};
+    for (size_t row = 0U; row < 3U; ++row) {
+        for (size_t column = 0U; column < 3U; ++column) {
+            sulfur_graphics_image_region region = {
+                .x = sx[column], .y = sy[row],
+                .width = sx[column + 1U] - sx[column],
+                .height = sy[row + 1U] - sy[row],
+            };
+            if (region.width == 0U || region.height == 0U) continue;
+            sulfur_status status = draw_texture(context, target,
+                skin->texture, &region, SULFUR_GRAPHICS_FILTER_LINEAR,
+                xs[column], ys[row], xs[column + 1U] - xs[column],
+                ys[row + 1U] - ys[row], tint);
+            if (status != SULFUR_STATUS_SUCCESS) return status;
+        }
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_ui_skin_draw(sulfur_ui_context *context,
+    sulfur_ui_skin *skin, sulfur_ui_rect bounds, sulfur_graphics_target *target,
+    double scale, sulfur_graphics_color tint)
+{
+    double width = 0.0;
+    double height = 0.0;
+    sulfur_status status = ensure_skin_texture(context, skin, bounds, scale,
+        &width, &height);
+    if (status != SULFUR_STATUS_SUCCESS) return status;
+    if (skin->sizing == SULFUR_UI_SKIN_NINE_SLICE) {
+        return draw_nine_slice(context, skin, bounds, target, tint, scale);
+    }
+    double x = bounds.x + (bounds.width - width) * 0.5;
+    double y = bounds.y + (bounds.height - height) * 0.5;
+    sulfur_graphics_image_region crop = {0U, 0U,
+        skin->raster_width, skin->raster_height};
+    const sulfur_graphics_image_region *region = NULL;
+    if (skin->sizing == SULFUR_UI_SKIN_COVER) {
+        double factor_x = bounds.width / width;
+        double factor_y = bounds.height / height;
+        crop.width = (uint32_t)lround(skin->raster_width * factor_x);
+        crop.height = (uint32_t)lround(skin->raster_height * factor_y);
+        crop.width = crop.width == 0U ? 1U : crop.width;
+        crop.height = crop.height == 0U ? 1U : crop.height;
+        crop.x = (skin->raster_width - crop.width) / 2U;
+        crop.y = (skin->raster_height - crop.height) / 2U;
+        x = bounds.x;
+        y = bounds.y;
+        width = bounds.width;
+        height = bounds.height;
+        region = &crop;
+    }
+    return draw_texture(context, target, skin->texture,
+        region, SULFUR_GRAPHICS_FILTER_LINEAR, x, y, width, height, tint);
+}
+
+void sulfur_ui_content_release_texture(sulfur_ui_content *content)
+{
+    sulfur_graphics_texture_release(content->cached_icon);
+    content->cached_icon = NULL;
+}
+
+sulfur_status sulfur_ui_content_set_text(sulfur_ui_control *control, sulfur_ui_content *content, const char *text)
+{
+    if (content == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
+    char *copy = text == NULL ? NULL : strdup(text);
+    if (text != NULL && copy == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+    free(content->text);
+    content->text = copy;
+    sulfur_ui_control_invalidate(control);
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_ui_content_set_image(sulfur_ui_control *control, sulfur_ui_content *content,
+    sulfur_graphics_texture *texture, sulfur_graphics_image_region region,
+    double width, double height)
+{
+    if (content == NULL || (texture != NULL && (region.width == 0U ||
+        region.height == 0U)) || !isfinite(width) || !isfinite(height) ||
+        width < 0.0 || height < 0.0) return SULFUR_STATUS_INVALID_ARGUMENT;
+    sulfur_ui_content_release_texture(content);
+    content->image_texture = texture;
+    content->image_region = region;
+    content->image_data = NULL;
+    content->icon_svg = NULL;
+    content->image_width = texture == NULL ? 0.0 : width;
+    content->image_height = texture == NULL ? 0.0 : height;
+    sulfur_ui_control_invalidate(control);
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_ui_content_set_image_data(sulfur_ui_control *control, sulfur_ui_content *content,
+                                               const sulfur_image *image)
+{
+    if (content == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
+    sulfur_image_info info = {0};
+    if (image != NULL) {
+        sulfur_status status = sulfur_image_get_info(image, &info);
+        if (status != SULFUR_STATUS_SUCCESS) return status;
+    }
+    sulfur_ui_content_release_texture(content);
+    content->image_texture = NULL;
+    content->image_data = image;
+    content->icon_svg = NULL;
+    content->image_width = info.width;
+    content->image_height = info.height;
+    sulfur_ui_control_invalidate(control);
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_ui_content_set_svg_icon(sulfur_ui_control *control, sulfur_ui_content *content,
+    const sulfur_svg *document, double width, double height)
+{
+    if (content == NULL || !isfinite(width) || !isfinite(height) ||
+        (document != NULL && (width <= 0.0 || height <= 0.0))) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    sulfur_ui_content_release_texture(content);
+    content->image_texture = NULL;
+    content->image_data = NULL;
+    content->icon_svg = document;
+    content->image_width = document == NULL ? 0.0 : width;
+    content->image_height = document == NULL ? 0.0 : height;
+    sulfur_ui_control_invalidate(control);
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_ui_content_set_content_layout(sulfur_ui_control *control, sulfur_ui_content *content,
+                                                    sulfur_ui_content_layout layout)
+{
+    if (content == NULL || layout < SULFUR_UI_CONTENT_TEXT_ONLY ||
+        layout > SULFUR_UI_CONTENT_IMAGE_BELOW_TEXT) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    content->content_layout = layout;
+    sulfur_ui_control_invalidate(control);
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_ui_content_set_alignment(sulfur_ui_control *control, sulfur_ui_content *content,
+    sulfur_ui_alignment horizontal, sulfur_ui_alignment vertical)
+{
+    if (content == NULL || horizontal < SULFUR_UI_ALIGN_START ||
+        horizontal > SULFUR_UI_ALIGN_END || vertical < SULFUR_UI_ALIGN_START ||
+        vertical > SULFUR_UI_ALIGN_END) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    content->horizontal_alignment = horizontal;
+    content->vertical_alignment = vertical;
+    sulfur_ui_control_invalidate(control);
+    return SULFUR_STATUS_SUCCESS;
+}
+
+typedef struct sulfur_ui_content_metrics {
+    bool has_text;
+    bool has_image;
+    bool vertical;
+    double text_width;
+    double text_height;
+    double gap;
+    double width;
+    double height;
+} sulfur_ui_content_metrics;
+
+static sulfur_status content_metrics(const sulfur_ui_control *control,
+    const sulfur_ui_content *content, const sulfur_ui_style_values *values,
+    bool estimate, sulfur_ui_content_metrics *metrics)
+{
+    sulfur_ui_content_metrics size = {
+        .has_text = content->text != NULL && content->text[0] != '\0' &&
+            content->content_layout != SULFUR_UI_CONTENT_IMAGE_ONLY,
+        .has_image = content->image_width > 0.0 && content->image_height > 0.0 &&
+            content->content_layout != SULFUR_UI_CONTENT_TEXT_ONLY,
+        .vertical = content->content_layout == SULFUR_UI_CONTENT_IMAGE_ABOVE_TEXT ||
+            content->content_layout == SULFUR_UI_CONTENT_IMAGE_BELOW_TEXT,
+    };
+    if (size.has_text) {
+        float measured = 0.0f;
+        sulfur_graphics_context *graphics = control->context->config.graphics;
+        sulfur_status status = values->font != NULL
+            ? sulfur_graphics_font_measure(values->font, content->text,
+                (float)values->font_size, &measured)
+            : graphics != NULL
+                ? sulfur_graphics_text_measure(graphics, content->text,
+                    (float)values->font_size, &measured)
+                : SULFUR_STATUS_UNSUPPORTED;
+        size.text_width = measured;
+        if (status == SULFUR_STATUS_UNSUPPORTED && estimate) {
+            for (const unsigned char *p = (const unsigned char *)content->text; *p != 0U; ++p) {
+                if ((*p & 0xC0U) != 0x80U) {
+                    size.text_width += values->font_size * 0.55;
+                }
+            }
+        } else if (status != SULFUR_STATUS_SUCCESS) {
+            return status;
+        }
+        if (size.text_width > 0.0 || !estimate) {
+            size.text_height = values->font_size * 1.3;
+        }
+    }
+    double image_width = size.has_image ? content->image_width : 0.0;
+    double image_height = size.has_image ? content->image_height : 0.0;
+    size.gap = size.has_image && size.text_height > 0.0 ? values->gap : 0.0;
+    size.width = size.vertical ? fmax(size.text_width, image_width)
+        : size.text_width + size.gap + image_width;
+    size.height = size.vertical ? size.text_height + size.gap + image_height
+        : fmax(size.text_height, image_height);
+    *metrics = size;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_ui_content_measure(const sulfur_ui_control *control, const sulfur_ui_content *content,
+    const sulfur_ui_style_values *values, double *width, double *height)
+{
+    sulfur_ui_content_metrics size = {0};
+    sulfur_status status = content_metrics(control, content, values, true, &size);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        *width = size.width;
+        *height = size.height;
+    }
+    return status;
+}
+
+static sulfur_status ensure_icon_texture(sulfur_ui_control *control, sulfur_ui_content *content, double scale,
+    sulfur_graphics_texture **texture, sulfur_graphics_image_region *region)
+{
+    *texture = content->image_texture;
+    *region = content->image_region;
+    if (content->icon_svg == NULL && content->image_data == NULL) {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    uint32_t width;
+    uint32_t height;
+    uint64_t revision = 0U;
+    sulfur_status status;
+    if (content->icon_svg != NULL) {
+        double width_pixels = ceil(content->image_width * scale);
+        double height_pixels = ceil(content->image_height * scale);
+        if (width_pixels < 1.0 || height_pixels < 1.0 ||
+            width_pixels > UINT32_MAX || height_pixels > UINT32_MAX) {
+            return SULFUR_STATUS_INVALID_RANGE;
+        }
+        width = (uint32_t)width_pixels;
+        height = (uint32_t)height_pixels;
+        revision = sulfur_svg_revision(content->icon_svg);
+    } else {
+        sulfur_image_info info = {0};
+        status = sulfur_image_get_info(content->image_data, &info);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            return status;
+        }
+        width = info.width;
+        height = info.height;
+    }
+    *region = (sulfur_graphics_image_region){0U, 0U, width, height};
+    if (content->cached_icon != NULL && content->cached_icon_width == width &&
+        content->cached_icon_height == height && content->cached_icon_revision == revision) {
+        *texture = content->cached_icon;
+        return SULFUR_STATUS_SUCCESS;
+    }
+    sulfur_graphics_texture *created = NULL;
+    if (content->icon_svg != NULL) {
+        status = sulfur_graphics_texture_create_from_svg(control->context->config.graphics,
+            content->icon_svg, width, height, &created);
+    } else {
+        status = sulfur_graphics_texture_create_from_image(control->context->config.graphics, content->image_data, &created);
+    }
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    sulfur_graphics_texture_release(content->cached_icon);
+    content->cached_icon = created;
+    content->cached_icon_width = width;
+    content->cached_icon_height = height;
+    content->cached_icon_revision = revision;
+    *texture = created;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_ui_content_draw(sulfur_ui_control *control, sulfur_ui_content *content,
+    sulfur_ui_rect bounds, sulfur_ui_insets padding, sulfur_graphics_target *target, double scale,
+    const sulfur_ui_style_values *values)
+{
+    sulfur_ui_content_metrics size = {0};
+    sulfur_status status = content_metrics(control, content, values, false, &size);
+    if (status != SULFUR_STATUS_SUCCESS || (!size.has_text && !size.has_image)) {
+        return status;
+    }
+    sulfur_ui_context *context = control->context;
+    double inner_x = bounds.x + values->padding_x + padding.left;
+    double inner_y = bounds.y + values->padding_y + padding.top;
+    double inner_width = fmax(0.0, bounds.width - 2.0 * values->padding_x -
+        padding.left - padding.right);
+    double inner_height = fmax(0.0, bounds.height - 2.0 * values->padding_y -
+        padding.top - padding.bottom);
+    double group_x = inner_x + (inner_width - size.width) *
+        (content->horizontal_alignment == SULFUR_UI_ALIGN_START ? 0.0 :
+         content->horizontal_alignment == SULFUR_UI_ALIGN_END ? 1.0 : 0.5);
+    double group_y = inner_y + (inner_height - size.height) *
+        (content->vertical_alignment == SULFUR_UI_ALIGN_START ? 0.0 :
+         content->vertical_alignment == SULFUR_UI_ALIGN_END ? 1.0 : 0.5);
+    double image_x = group_x;
+    double image_y = group_y + (size.height - content->image_height) * 0.5;
+    double text_x = group_x;
+    double text_y = group_y + (size.height - size.text_height) * 0.5;
+    if (size.vertical) {
+        image_x = group_x + (size.width - content->image_width) * 0.5;
+        text_x = group_x + (size.width - size.text_width) * 0.5;
+        if (content->content_layout == SULFUR_UI_CONTENT_IMAGE_ABOVE_TEXT) {
+            image_y = group_y;
+            text_y = group_y + content->image_height + size.gap;
+        } else {
+            text_y = group_y;
+            image_y = group_y + size.text_height + size.gap;
+        }
+    } else if (size.has_image && size.has_text) {
+        if (content->content_layout == SULFUR_UI_CONTENT_IMAGE_AFTER_TEXT) {
+            image_x = group_x + size.text_width + size.gap;
+        } else {
+            text_x = group_x + content->image_width + size.gap;
+        }
+    }
+    float previous[4];
+    status = sulfur_graphics_get_clip(target, &previous[0], &previous[1], &previous[2], &previous[3]);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    float left = fmaxf((float)bounds.x, previous[0]);
+    float top = fmaxf((float)bounds.y, previous[1]);
+    float right = fminf((float)(bounds.x + bounds.width), previous[0] + previous[2]);
+    float bottom = fminf((float)(bounds.y + bounds.height), previous[1] + previous[3]);
+    if (right <= left || bottom <= top) {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    status = sulfur_graphics_set_clip(target, left, top, right - left, bottom - top);
+    if (status == SULFUR_STATUS_SUCCESS && size.has_image) {
+        sulfur_graphics_texture *texture = NULL;
+        sulfur_graphics_image_region region = {0};
+        status = ensure_icon_texture(control, content, scale, &texture, &region);
+        if (status == SULFUR_STATUS_SUCCESS && texture != NULL) {
+            sulfur_graphics_color tint = values->image_tint;
+            tint.alpha *= (float)values->opacity;
+            status = draw_texture(context, target, texture, &region,
+                SULFUR_GRAPHICS_FILTER_LINEAR, image_x, image_y,
+                content->image_width, content->image_height, tint);
+        }
+    }
+    if (status == SULFUR_STATUS_SUCCESS && size.has_text) {
+        sulfur_graphics_color color = values->text;
+        color.alpha *= (float)values->opacity;
+        float baseline = sulfur_graphics_text_baseline(context->config.graphics,
+            (float)text_y, (float)size.text_height, (float)values->font_size);
+        float max_width = (float)fmax(0.0, inner_x + inner_width - text_x);
+        status = values->font == NULL
+            ? sulfur_graphics_draw_text(target, content->text, (float)text_x,
+                baseline, (float)values->font_size, max_width, color)
+            : sulfur_graphics_draw_font_text(target, values->font, content->text,
+                (float)text_x, baseline, (float)values->font_size, max_width,
+                SULFUR_GRAPHICS_TEXT_LEFT, color);
+    }
+    sulfur_status restored = sulfur_graphics_set_clip(target,
+        previous[0], previous[1], previous[2], previous[3]);
+    return status == SULFUR_STATUS_SUCCESS ? restored : status;
 }

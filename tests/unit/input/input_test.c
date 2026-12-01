@@ -399,6 +399,70 @@ static void test_wayland_events(void **state)
     sulfur_event_context_destroy(events);
 }
 
+static void test_text_and_clipboard_application_backend(void **state)
+{
+    (void)state;
+    sulfur_event_context *events = NULL;
+    sulfur_input_context *input = NULL;
+    assert_int_equal(sulfur_event_context_create(NULL, &events), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_input_context_create(&input), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_input_backend_initialize(input, SULFUR_INPUT_BACKEND_APPLICATION), SULFUR_STATUS_SUCCESS);
+
+    sulfur_input_text_config text = {
+        .purpose = SULFUR_INPUT_TEXT_PURPOSE_SEARCH,
+        .allow_surrounding_text = true,
+        .surrounding_text = "héllo",
+        .caret_offset = 0U,
+        .selection_anchor_offset = 0U,
+    };
+    sulfur_input_text_session_id first = 0U;
+    assert_int_equal(sulfur_input_text_session_start(input, 10U, &text, &first), SULFUR_STATUS_SUCCESS);
+    bool available = false;
+    assert_int_equal(sulfur_input_text_session_available(input, 10U, &available), SULFUR_STATUS_SUCCESS);
+    assert_true(available);
+
+    sulfur_input_text_session_id second = 0U;
+    text.purpose = SULFUR_INPUT_TEXT_PURPOSE_NUMBER;
+    assert_int_equal(sulfur_input_text_session_start(input, 10U, &text, &second), SULFUR_STATUS_SUCCESS);
+    assert_true(second != first);
+    assert_int_equal(sulfur_input_text_inject(input, 10U, second, 0U,
+        SULFUR_INPUT_TEXT_COMMITTED, "東京", 0U, 0U, 0U, 0U, 0U, true), SULFUR_STATUS_SUCCESS);
+
+    sulfur_input_text_config invalid_offset = text;
+    invalid_offset.surrounding_text = "é";
+    invalid_offset.caret_offset = 1U;
+    invalid_offset.selection_anchor_offset = 1U;
+    assert_int_equal(sulfur_input_text_session_update(input, second, &invalid_offset),
+                     SULFUR_STATUS_INVALID_ARGUMENT);
+
+    const char plain[] = "clipboard text";
+    sulfur_input_clipboard_data formats[] = {
+        {.mime_type = "text/plain;charset=utf-8", .data = plain, .size = sizeof(plain) - 1U},
+        {.mime_type = "text/plain", .data = plain, .size = sizeof(plain) - 1U},
+    };
+    assert_int_equal(sulfur_input_clipboard_offer(input, 10U, formats, 2U, NULL, NULL, 0U),
+                     SULFUR_STATUS_SUCCESS);
+    bool clipboard_available = false;
+    const char *mimes[4] = {0};
+    size_t mime_count = 0U;
+    assert_int_equal(sulfur_input_clipboard_query(input, 10U, &clipboard_available,
+                     mimes, 4U, &mime_count), SULFUR_STATUS_SUCCESS);
+    assert_true(clipboard_available);
+    assert_int_equal(mime_count, 2U);
+
+    sulfur_input_clipboard_request_id request = 0U;
+    assert_int_equal(sulfur_input_clipboard_request(input, 10U,
+                     "text/plain;charset=utf-8", &request), SULFUR_STATUS_SUCCESS);
+    sulfur_input_clipboard_status status = SULFUR_INPUT_CLIPBOARD_IDLE;
+    assert_int_equal(sulfur_input_clipboard_get_status(input, request, &status), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(status, SULFUR_INPUT_CLIPBOARD_COMPLETE);
+
+    assert_int_equal(sulfur_input_clipboard_clear(input, 10U), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_input_text_session_stop(input, second), SULFUR_STATUS_SUCCESS);
+    sulfur_input_context_destroy(input);
+    sulfur_event_context_destroy(events);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
@@ -408,6 +472,7 @@ int main(void)
         cmocka_unit_test(test_pending_retry_cancellation),
         cmocka_unit_test(test_disconnection_after_loss),
         cmocka_unit_test(test_wayland_events),
+        cmocka_unit_test(test_text_and_clipboard_application_backend),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);
 }

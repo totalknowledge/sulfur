@@ -49,3 +49,20 @@ cc_binary(
     deps = [":gallery_support", "//:sulfur_ui"],
     visibility = ["//examples:__pkg__"],
 )
+
+cc_binary(
+    name = "modals",
+    srcs = ["modals.c"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    deps = [":gallery_support", "//:sulfur_ui", "//:sulfur_window", "//examples:visual_options"],
+    visibility = ["//examples:__pkg__"],
+)
+
+
+cc_binary(
+    name = "controls",
+    srcs = ["controls.c"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    deps = [":gallery_support", "//:sulfur_ui", "//:sulfur_window", "//examples:visual_options"],
+    visibility = ["//examples:__pkg__"],
+)

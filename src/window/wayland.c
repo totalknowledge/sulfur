@@ -12,6 +12,7 @@
 #include <wayland-client.h>
 #include <xkbcommon/xkbcommon.h>
 #include <xkbcommon/xkbcommon-names.h>
+#include <xkbcommon/xkbcommon-compose.h>
 
 #include <errno.h>
 #include <inttypes.h>
@@ -91,6 +92,9 @@ struct sulfur_wayland_context {
     int32_t pointer_y;
     struct zxdg_decoration_manager_v1 *decoration_manager;
     bool read_prepared;
+
+    struct xkb_compose_table *compose_table;
+    struct xkb_compose_state *compose_state;
 };
 
 struct sulfur_wayland_window {
@@ -898,6 +902,18 @@ static void keyboard_keymap(void *data, struct wl_keyboard *keyboard, uint32_t f
                     XKB_KEYMAP_FORMAT_TEXT_V1, XKB_KEYMAP_COMPILE_NO_FLAGS);
                 if (keymap != NULL) {
                     native->key_state = xkb_state_new(keymap);
+                    const char *locale = getenv("LC_ALL");
+                    if (locale == NULL || locale[0] == '\0') locale = getenv("LC_CTYPE");
+                    if (locale == NULL || locale[0] == '\0') locale = getenv("LANG");
+                    if (locale == NULL) locale = "C";
+                    xkb_compose_state_unref(native->compose_state);
+                    xkb_compose_table_unref(native->compose_table);
+                    native->compose_state = NULL;
+                    native->compose_table = xkb_compose_table_new_from_locale(xkb,
+                        locale, XKB_COMPOSE_COMPILE_NO_FLAGS);
+                    if (native->compose_table != NULL)
+                        native->compose_state = xkb_compose_state_new(native->compose_table,
+                            XKB_COMPOSE_STATE_NO_FLAGS);
                     xkb_keymap_unref(keymap);
                 }
                 xkb_context_unref(xkb);
@@ -990,21 +1006,35 @@ static void keyboard_key(void *data, struct wl_keyboard *keyboard, uint32_t seri
         .kind = pressed ? SULFUR_INPUT_KEY_PRESSED : SULFUR_INPUT_KEY_RELEASED,
         .control_index = key, .native_timestamp = time, .value = pressed ? 1.0 : 0.0,
     });
-    if (!pressed) {
-        if (native->repeat_key == key) {
+    if (pressed) {
+        if (native->key_state != NULL && native->repeat_rate > 0 &&
+            xkb_keymap_key_repeats(xkb_state_get_keymap(native->key_state), key + 8U)) {
             cancel_repeat(native);
+            native->repeat_key = key;
+            sulfur_status status = sulfur_event_loop_after(native->owner->event_loop,
+                (uint64_t)native->repeat_delay * 1000000U, repeat_keyboard_key, native,
+                &native->repeat_timer);
+            if (status != SULFUR_STATUS_SUCCESS) {
+                native->owner->event_status = status;
+            }
         }
-        return;
     }
-    if (native->key_state != NULL && native->repeat_rate > 0 &&
-        xkb_keymap_key_repeats(xkb_state_get_keymap(native->key_state), key + 8U)) {
-        cancel_repeat(native);
-        native->repeat_key = key;
-        sulfur_status status = sulfur_event_loop_after(native->owner->event_loop,
-            (uint64_t)native->repeat_delay * 1000000U, repeat_keyboard_key, native,
-            &native->repeat_timer);
-        if (status != SULFUR_STATUS_SUCCESS) {
-            native->owner->event_status = status;
+    if (pressed && native->key_state != NULL) {
+        xkb_keysym_t keysym = xkb_state_key_get_one_sym(native->key_state, key + 8U);
+        bool modifier_only = keysym == XKB_KEY_Shift_L || keysym == XKB_KEY_Shift_R ||
+            keysym == XKB_KEY_Control_L || keysym == XKB_KEY_Control_R ||
+            keysym == XKB_KEY_Alt_L || keysym == XKB_KEY_Alt_R ||
+            keysym == XKB_KEY_Super_L || keysym == XKB_KEY_Super_R ||
+            keysym == XKB_KEY_Caps_Lock;
+        bool control_key = (native->modifiers & SULFUR_INPUT_MOD_CONTROL) != 0U;
+        if (!modifier_only && !control_key) {
+            char utf8[64];
+            int length = xkb_keysym_to_utf8(keysym, utf8, sizeof(utf8));
+            if (length > 0)
+                publish_input(native, native->keyboard_window, native->keyboard_id,
+                    (sulfur_input_event){.kind = SULFUR_INPUT_TEXT_COMMITTED,
+                        .control_index = key, .native_timestamp = time,
+                        .text = utf8, .text_transaction = true});
         }
     }
 }

@@ -5,6 +5,7 @@
 #include <sulfur/format/svg.h>
 #include <sulfur/graphics_scene.h>
 #include <sulfur/network.h>
+#include <sulfur/math/hash.h>
 #include <sulfur/ui.h>
 #include <sulfur/window.h>
 
@@ -12,6 +13,9 @@
 #include <limits.h>
 #include <linux/input-event-codes.h>
 #include <stdarg.h>
+#include <stdatomic.h>
+#include <pthread.h>
+#include <time.h>
 #include <stdio.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -64,18 +68,52 @@ static const struct gallery_entry {
     ENTRY("Two-Sided Material", MATERIALS, "TwoSidedMaterialExample", "Materials", "Material properties"),
     {"Advanced Materials", NULL, "SulfurAdvancedMaterials.x3d", "Materials", "Material properties",
         "Sulfur-authored regression scene", NULL},
+    ENTRY("Image Textures on Primitives", MATERIALS, "GeometryPrimitiveNodesImageTexture", "Textures", "ImageTexture"),
+    ENTRY("Grayscale Checkerboard", MATERIALS, "PixelTextureBW", "Textures", "PixelTexture"),
+    ENTRY("Pixel Texture Components", MATERIALS, "PixelTextureComponentExamples", "Textures", "PixelTexture"),
+    ENTRY("Pixel Textures on Primitives", MATERIALS, "PixelTextureExample", "Textures", "PixelTexture"),
+    ENTRY("Textured Snowman", MATERIALS, "PixelTextureSnowman", "Textures", "PixelTexture"),
+    ENTRY("Packed Pixel Values", MATERIALS, "Table5_18PixelTexture", "Textures", "PixelTexture"),
+    {"Texture Sampling", NULL, "SulfurTextureSampling.x3d", "Textures", "ImageTexture and PixelTexture",
+        "Sulfur-authored regression scene", NULL},
+    ENTRY("Pixel Texture Scaling", MATERIALS, "PixelTextureTransformScale", "Textures", "TextureTransform"),
+    ENTRY("Transformed Cone Textures", MATERIALS, "TextureTransformExample", "Textures", "TextureTransform"),
+    ENTRY("Combined Texture Transform", MATERIALS, "TextureTransformFull", "Textures", "TextureTransform"),
+    ENTRY("Texture Scaling and Centers", MATERIALS, "TextureTransformScale", "Textures", "TextureTransform"),
+    ENTRY("Texture Translation", MATERIALS, "TextureTransformTranslation", "Textures", "TextureTransform"),
+    ENTRY("Primitives and Text", PRIMITIVES, "GeometryPrimitiveNodes", "Text", "Text and FontStyle"),
+    ENTRY("Primitives and Text on White", PRIMITIVES, "GeometryPrimitiveNodesWhiteBackground", "Text", "Text and FontStyle"),
+    ENTRY("Have Fun with X3D", PRIMITIVES, "TextHaveFunWithX3D", "Text", "Text and FontStyle"),
+    ENTRY("Text Length and Extent", PRIMITIVES, "TextLengthMaxExtent", "Text", "Text and FontStyle"),
+    ENTRY("Text Special Characters", PRIMITIVES, "TextSpecialCharacters", "Text", "Text and FontStyle"),
+    {"Spatial Text", NULL, "SulfurSpatialText.x3d", "Text", "Text and FontStyle",
+        "Sulfur-authored regression scene", NULL},
 };
 
 enum { SCENE_COUNT = sizeof(manifest) / sizeof(manifest[0]), MAX_DOCUMENT_BYTES = 16 << 20 };
 enum { PREVIOUS, NEXT, REFRESH, BUTTON_COUNT };
 enum { GALLERY_MARGIN = 24, PANEL_TOP = 91, FOOTER_HEIGHT = 68 };
 
+struct gallery_load {
+    pthread_t thread;
+    atomic_bool cancelled, done;
+    size_t selection, image_bytes;
+    unsigned image_requests;
+    bool offline, refresh, allow_online;
+    char cache_dir[PATH_MAX], fixture_dir[PATH_MAX], base_url[PATH_MAX];
+    const char *label;
+    sulfur_x3d_document *document;
+    sulfur_x3d *model;
+    sulfur_x3d_document_diagnostic diagnostic;
+    sulfur_status status;
+};
+
 typedef struct gallery {
     sulfur_window *window;
     sulfur_ui_context *ui;
     sulfur_ui_button *buttons[BUTTON_COUNT];
     sulfur_svg *arrows[2];
-    sulfur_http_request *request;
+    struct gallery_load *load, *shown_load;
     sulfur_x3d_document *document;
     sulfur_x3d *model;
     sulfur_scene_instance *instance;
@@ -87,10 +125,10 @@ typedef struct gallery {
     uint32_t viewpoint;
     bool scene_dirty, inspect;
     size_t selected, shown, scroll, last_scroll;
-    bool offline, redraw, superseded, pending, error;
+    bool offline, redraw, load_pending, refresh, error;
     uint64_t window_id;
     char status[384];
-    char cache_dir[PATH_MAX];
+    char cache_dir[PATH_MAX], fixture_dir[PATH_MAX];
 } gallery;
 
 static void note(gallery *state, bool error, const char *format, ...)
@@ -152,15 +190,6 @@ static void set_cache_directory(gallery *state, const char *custom)
     }
 }
 
-static bool cache_path(const gallery *state, char path[PATH_MAX])
-{
-    if (state->cache_dir[0] == '\0') {
-        return false;
-    }
-    const int length = snprintf(path, PATH_MAX, "%s/%s.cache", state->cache_dir, manifest[state->selected].file);
-    return length > 0 && length < PATH_MAX;
-}
-
 static bool source_line(FILE *file, char *line, size_t capacity)
 {
     if (fgets(line, (int)capacity, file) == NULL) {
@@ -196,13 +225,11 @@ static sulfur_status release_scene(gallery *state)
     return SULFUR_STATUS_SUCCESS;
 }
 
-static bool show_document(gallery *state, sulfur_x3d_document *document, const char *source)
+static bool show_document(gallery *state, sulfur_x3d_document *document, sulfur_x3d *model, const char *source)
 {
-    sulfur_x3d *model = NULL;
     sulfur_scene_instance *instance = NULL;
     sulfur_graphics_scene_renderer *renderer = NULL;
-    sulfur_x3d_document_diagnostic diagnostic;
-    sulfur_status status = sulfur_x3d_document_convert(document, &diagnostic, &model);
+    sulfur_status status = SULFUR_STATUS_SUCCESS;
     const sulfur_scene_asset *asset = sulfur_x3d_get_scene(model);
     if (status == SULFUR_STATUS_SUCCESS && asset->mesh_count != 0) {
         status = sulfur_scene_instance_create(asset, &instance);
@@ -226,12 +253,7 @@ static bool show_document(gallery *state, sulfur_x3d_document *document, const c
         sulfur_scene_instance_destroy(instance);
         sulfur_x3d_destroy(model);
         sulfur_x3d_document_destroy(document);
-        if (diagnostic.kind == SULFUR_X3D_DIAGNOSTIC_NONE) {
-            note(state, true, "Scene preparation failed · %s", sulfur_status_string(status));
-        } else {
-            note(state, true, "Scene conversion at %zu:%zu · %s %s · %s", diagnostic.line, diagnostic.column,
-                diagnostic.node, diagnostic.field, diagnostic.reason);
-        }
+        note(state, true, "Scene preparation failed · %s", sulfur_status_string(status));
         return false;
     }
 
@@ -255,6 +277,9 @@ static bool show_document(gallery *state, sulfur_x3d_document *document, const c
         note(state, false, "%s · %zu unsupported · %s%s%s at %zu:%zu · %s", milestone, scene->unsupported_count,
             unsupported->node, unsupported->field[0] == '\0' ? "" : ".", unsupported->field,
             unsupported->line, unsupported->column, unsupported->reason);
+    } else if (scene->mapping_fallback_count != 0) {
+        note(state, false, "%s · %zu mapping fallbacks · %s", milestone, scene->mapping_fallback_count,
+            scene->first_mapping_fallback.reason);
     } else {
         note(state, false, "%s · %s", milestone, source);
     }
@@ -264,192 +289,334 @@ static bool show_document(gallery *state, sulfur_x3d_document *document, const c
     return true;
 }
 
-static bool parse(gallery *state, const void *data, size_t size, const char *url, const char *source, bool *valid_xml)
+static void web_config(sulfur_http_config *config, size_t limit)
 {
-    sulfur_x3d_document_diagnostic failure;
-    sulfur_x3d_document *document;
-    sulfur_status status = sulfur_x3d_document_load_memory(data, size, url, NULL, &failure, &document);
-    if (valid_xml != NULL) {
-        *valid_xml = status == SULFUR_STATUS_SUCCESS;
-    }
-    if (status == SULFUR_STATUS_SUCCESS) {
-        return show_document(state, document, source);
-    }
-    note(state, true, "%s at %zu:%zu %s%s%s · %s", source, failure.line, failure.column, failure.node,
-        failure.field[0] == '\0' ? "" : ".", failure.field,
-        failure.reason[0] == '\0' ? sulfur_status_string(status) : failure.reason);
-    return false;
+    static const char *const hosts[] = {"www.web3d.org", "web3d.org"};
+    sulfur_http_config_default(config);
+    config->require_https = true;
+    config->allowed_hosts = hosts;
+    config->allowed_host_count = sizeof(hosts) / sizeof(*hosts);
+    config->max_response_bytes = limit;
 }
 
-static bool load_cache(gallery *state)
+static sulfur_status fetch_scene_resource(const struct gallery_load *job, const char *url, size_t limit,
+    sulfur_http_response *response)
 {
-    char filename[PATH_MAX];
-    if (!cache_path(state, filename)) {
-        return false;
-    }
-    const int descriptor = open(filename, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
-    if (descriptor < 0) {
-        return false;
-    }
+    *response = (sulfur_http_response){0};
+    if (atomic_load_explicit(&job->cancelled, memory_order_relaxed)) return SULFUR_STATUS_TRANSFER_FAILED;
+    sulfur_http_config config;
+    web_config(&config, limit);
+    config.connect_timeout_ms = 3000;
+    config.transfer_timeout_ms = 7000;
+    sulfur_http_request *request = NULL;
+    sulfur_status status = sulfur_http_get(url, &config, &request);
+    if (status != SULFUR_STATUS_SUCCESS) return status;
+    do {
+        if (atomic_load_explicit(&job->cancelled, memory_order_relaxed)) {
+            sulfur_http_cancel(request);
+            status = SULFUR_STATUS_TRANSFER_FAILED;
+            break;
+        }
+        status = sulfur_http_poll(request, response);
+        if (status == SULFUR_STATUS_RESOURCE_BUSY) nanosleep(&(const struct timespec){0, 10000000}, NULL);
+    } while (status == SULFUR_STATUS_RESOURCE_BUSY);
+    sulfur_http_request_destroy(request);
+    if (status != SULFUR_STATUS_SUCCESS) return status;
+    if (response->result == SULFUR_HTTP_RESPONSE_LIMIT) return SULFUR_STATUS_INVALID_RANGE;
+    return response->result == SULFUR_HTTP_COMPLETE && response->status_code == 200 && response->size != 0 ?
+        SULFUR_STATUS_SUCCESS : SULFUR_STATUS_TRANSFER_FAILED;
+}
+
+static void release_buffer(const void *data, void *user)
+{
+    (void)user;
+    free((void *)data);
+}
+
+static sulfur_status read_payload(const char *filename, const char *requested, size_t limit,
+    char effective[PATH_MAX], sulfur_asset_resource *output)
+{
+    *output = (sulfur_asset_resource){0};
+    const int fd = open(filename, O_RDONLY | O_CLOEXEC | O_NONBLOCK | (requested != NULL ? O_NOFOLLOW : 0));
+    if (fd < 0) return SULFUR_STATUS_TRANSFER_FAILED;
     struct stat info;
-    if (fstat(descriptor, &info) != 0 || !S_ISREG(info.st_mode) || info.st_size < 0 ||
-        info.st_size > MAX_DOCUMENT_BYTES + 2 * PATH_MAX) {
-        close(descriptor);
-        return false;
+    if (fstat(fd, &info) != 0 || !S_ISREG(info.st_mode) || info.st_size < 1) {
+        close(fd);
+        return SULFUR_STATUS_TRANSFER_FAILED;
     }
-    FILE *file = fdopen(descriptor, "rb");
+    if ((uintmax_t)info.st_size > (uintmax_t)limit + (requested != NULL ? 2U * PATH_MAX : 0U)) {
+        close(fd);
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    FILE *file = fdopen(fd, "rb");
     if (file == NULL) {
-        close(descriptor);
-        return false;
+        close(fd);
+        return SULFUR_STATUS_TRANSFER_FAILED;
     }
-    char url[PATH_MAX], effective[PATH_MAX];
-    bool loaded = false;
-    if (source_line(file, url, sizeof(url)) && strcmp(url, manifest[state->selected].url) == 0 &&
-        source_line(file, effective, sizeof(effective)) && strncmp(effective, "https://", 8) == 0) {
+    sulfur_status status = SULFUR_STATUS_TRANSFER_FAILED;
+    char source[PATH_MAX];
+    if (requested == NULL || (source_line(file, source, sizeof(source)) && strcmp(source, requested) == 0 &&
+        source_line(file, effective, PATH_MAX))) {
         const off_t start = ftello(file);
-        if (start >= 0 && info.st_size > start && info.st_size - start <= MAX_DOCUMENT_BYTES) {
+        if (start >= 0 && info.st_size > start && (uintmax_t)(info.st_size - start) <= limit) {
             const size_t size = (size_t)(info.st_size - start);
             unsigned char *bytes = malloc(size);
-            if (bytes != NULL && fread(bytes, 1, size, file) == size && fgetc(file) == EOF && !ferror(file)) {
-                (void)parse(state, bytes, size, effective, "cached XML", &loaded);
+            if (bytes == NULL) {
+                status = SULFUR_STATUS_ALLOCATION_FAILED;
+            } else if (fread(bytes, 1, size, file) == size && fgetc(file) == EOF && !ferror(file)) {
+                *output = (sulfur_asset_resource){bytes, size, release_buffer, NULL};
+                status = SULFUR_STATUS_SUCCESS;
+            } else {
+                free(bytes);
             }
-            free(bytes);
+        } else if (start >= 0 && info.st_size > start) {
+            status = SULFUR_STATUS_INVALID_RANGE;
         }
     }
     fclose(file);
-    return loaded;
+    return status;
 }
 
-static bool save_cache(const gallery *state, const sulfur_http_response *response)
+static bool write_cache(const char *filename, const char *requested, const char *effective,
+    const void *bytes, size_t size)
 {
-    char filename[PATH_MAX], temporary[PATH_MAX];
-    if (!cache_path(state, filename)) {
-        return false;
-    }
-    const char *url = response->effective_url != NULL ? response->effective_url : manifest[state->selected].url;
-    if (strlen(url) >= PATH_MAX - 1 || strpbrk(url, "\r\n") != NULL) {
-        return false;
-    }
+    char temporary[PATH_MAX];
+    if (strlen(requested) >= PATH_MAX - 1 || strlen(effective) >= PATH_MAX - 1 ||
+        strpbrk(requested, "\r\n") != NULL || strpbrk(effective, "\r\n") != NULL) return false;
     const int length = snprintf(temporary, sizeof(temporary), "%s.XXXXXX", filename);
-    if (length <= 0 || (size_t)length >= sizeof(temporary)) {
-        return false;
-    }
+    if (length <= 0 || (size_t)length >= sizeof(temporary)) return false;
     const int fd = mkstemp(temporary);
-    if (fd < 0) {
-        return false;
-    }
+    if (fd < 0) return false;
     FILE *file = fdopen(fd, "wb");
     bool written = false;
     if (file != NULL) {
-        written = fprintf(file, "%s\n%s\n", manifest[state->selected].url, url) > 0 &&
-            fwrite(response->body, 1, response->size, file) == response->size;
+        written = fprintf(file, "%s\n%s\n", requested, effective) > 0 && fwrite(bytes, 1, size, file) == size;
         written = fclose(file) == 0 && written;
     } else {
         close(fd);
     }
-    if (written && rename(temporary, filename) == 0) {
-        return true;
-    }
+    if (written && rename(temporary, filename) == 0) return true;
     unlink(temporary);
     return false;
 }
 
-static bool load_fixture(gallery *state)
+static bool image_cache_path(const struct gallery_load *job, const char *url, char filename[PATH_MAX])
 {
-    const char *roots[] = {getenv("RUNFILES_DIR"), getenv("TEST_SRCDIR"), getenv("BUILD_WORKSPACE_DIRECTORY"), "."};
-    const char *file = manifest[state->selected].file;
-    for (size_t i = 0; i < sizeof(roots) / sizeof(roots[0]); ++i) {
-        if (roots[i] == NULL || *roots[i] == '\0') {
-            continue;
-        }
-        char filename[PATH_MAX];
-        const int length = snprintf(filename, sizeof(filename), "%s/%sexamples/graphics/x3d_fixtures/%s",
-            roots[i], i < 2 ? "_main/" : "", file);
-        if (length <= 0 || (size_t)length >= sizeof(filename) || access(filename, R_OK) != 0) {
-            continue;
-        }
-        sulfur_x3d_document *document;
-        sulfur_x3d_document_diagnostic failure;
-        if (sulfur_x3d_document_load_file(filename, NULL, &failure, &document) == SULFUR_STATUS_SUCCESS) {
-            return show_document(state, document, "bundled XML");
-        }
-        note(state, true, "Fixture at %zu:%zu · %s", failure.line, failure.column, failure.reason);
-        return false;
+    if (job->cache_dir[0] == '\0') return false;
+    sulfur_sha256_digest digest;
+    if (sulfur_sha256_single(url, strlen(url), &digest) != SULFUR_STATUS_SUCCESS) return false;
+    static const char hex[] = "0123456789abcdef";
+    char name[2 * sizeof(digest.bytes) + 1];
+    for (size_t i = 0; i < sizeof(digest.bytes); ++i) {
+        name[2*i] = hex[digest.bytes[i] >> 4U];
+        name[2*i+1] = hex[digest.bytes[i] & 15U];
     }
-    note(state, true, "No cached or bundled XML for this selection");
-    return false;
+    name[sizeof(name)-1] = '\0';
+    const int length = snprintf(filename, PATH_MAX, "%s/image-%s.cache", job->cache_dir, name);
+    return length > 0 && length < PATH_MAX;
 }
 
-static void start_download(gallery *state)
+static sulfur_status resolve_gallery_image(const char *reference, size_t limit, void *user, sulfur_asset_resource *output)
 {
-    static const char *const hosts[] = {"www.web3d.org", "web3d.org"};
+    struct gallery_load *job = user;
+    enum { MAX_IMAGE_DOWNLOADS = 20, MAX_IMAGE_TRANSFER = 48 << 20 };
+    if (atomic_load_explicit(&job->cancelled, memory_order_relaxed)) return SULFUR_STATUS_TRANSFER_FAILED;
     sulfur_http_config config;
-    sulfur_http_config_default(&config);
-    config.require_https = true;
-    config.allowed_hosts = hosts;
-    config.allowed_host_count = sizeof(hosts) / sizeof(hosts[0]);
-    config.max_response_bytes = MAX_DOCUMENT_BYTES;
-    state->pending = false;
-    const sulfur_status status = sulfur_http_get(manifest[state->selected].url, &config, &state->request);
-    if (status != SULFUR_STATUS_SUCCESS) {
-        note(state, true, "Could not start download · %s", sulfur_status_string(status));
+    web_config(&config, limit);
+    char *url = NULL;
+    sulfur_status status = sulfur_http_resolve_url(job->base_url, reference, &config, &url);
+    if (status != SULFUR_STATUS_SUCCESS) return status;
+    char cache[PATH_MAX], effective[PATH_MAX];
+    const bool cached = image_cache_path(job, url, cache);
+    status = cached ? read_payload(cache, url, limit, effective, output) : SULFUR_STATUS_TRANSFER_FAILED;
+    if (status != SULFUR_STATUS_SUCCESS && status != SULFUR_STATUS_ALLOCATION_FAILED && job->allow_online) {
+        const size_t available = MAX_IMAGE_TRANSFER - job->image_bytes;
+        if (job->image_requests < MAX_IMAGE_DOWNLOADS && available != 0) {
+            ++job->image_requests;
+            sulfur_http_response response;
+            status = fetch_scene_resource(job, url, limit < available ? limit : available, &response);
+            job->image_bytes += response.size <= available ? response.size : available;
+            if (status == SULFUR_STATUS_SUCCESS) {
+                if (cached) (void)write_cache(cache, url, response.effective_url != NULL ? response.effective_url : url,
+                    response.body, response.size);
+                *output = (sulfur_asset_resource){response.body, response.size, release_buffer, NULL};
+                response.body = NULL;
+            }
+            sulfur_http_response_destroy(&response);
+        } else {
+            status = SULFUR_STATUS_INVALID_RANGE;
+        }
     }
+    if (status != SULFUR_STATUS_SUCCESS && status != SULFUR_STATUS_ALLOCATION_FAILED && job->fixture_dir[0] != '\0') {
+        const char *name = NULL;
+        if (strcmp(url, ARCHIVE HEADER "earth-topo.png") == 0) name = "earth-topo.png";
+        if (strcmp(url, ARCHIVE HEADER "earth-topo.jpg") == 0) name = "earth-topo.jpg";
+        if (name != NULL) {
+            char filename[PATH_MAX];
+            const int length = snprintf(filename, sizeof(filename), "%s/%s", job->fixture_dir, name);
+            if (length > 0 && (size_t)length < sizeof(filename)) status = read_payload(filename, NULL, limit, NULL, output);
+        }
+    }
+    free(url);
+    return status;
+}
+
+static sulfur_status open_gallery_document(struct gallery_load *job, const char *source, const void *bytes, size_t size,
+    const char *label)
+{
+    sulfur_x3d_config config;
+    sulfur_x3d_config_default(&config);
+    config.resolve = resolve_gallery_image;
+    config.resolve_user = job;
+    job->label = label;
+    return bytes != NULL ? sulfur_x3d_document_load_memory(bytes, size, source, &config, &job->diagnostic, &job->document) :
+        sulfur_x3d_document_load_file(source, &config, &job->diagnostic, &job->document);
+}
+
+static void *load_scene_worker(void *user)
+{
+    struct gallery_load *job = user;
+    const struct gallery_entry *entry = &manifest[job->selection];
+    sulfur_http_response response = {0};
+    char cache[PATH_MAX] = {0};
+    const int length = snprintf(cache, sizeof(cache), "%s/%s.cache", job->cache_dir, entry->file);
+    const bool cache_available = entry->url != NULL && job->cache_dir[0] != '\0' &&
+        length > 0 && (size_t)length < sizeof(cache);
+    sulfur_status status = SULFUR_STATUS_TRANSFER_FAILED;
+    if (cache_available && (!job->refresh || job->offline)) {
+        sulfur_asset_resource payload;
+        status = read_payload(cache, entry->url, MAX_DOCUMENT_BYTES, job->base_url, &payload);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            sulfur_http_config config;
+            web_config(&config, MAX_DOCUMENT_BYTES);
+            char *authorized = NULL;
+            status = sulfur_http_resolve_url(entry->url, job->base_url, &config, &authorized);
+            if (status == SULFUR_STATUS_SUCCESS) {
+                snprintf(job->base_url, sizeof(job->base_url), "%s", authorized);
+                status = open_gallery_document(job, job->base_url, payload.data, payload.size, "cached XML");
+            }
+            free(authorized);
+            payload.release(payload.data, payload.user);
+        }
+    }
+    if (status != SULFUR_STATUS_SUCCESS && entry->url != NULL && !job->offline &&
+        !atomic_load_explicit(&job->cancelled, memory_order_relaxed)) {
+        status = fetch_scene_resource(job, entry->url, MAX_DOCUMENT_BYTES, &response);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            snprintf(job->base_url, sizeof(job->base_url), "%s", response.effective_url != NULL ?
+                response.effective_url : entry->url);
+            job->allow_online = true;
+            status = open_gallery_document(job, job->base_url, response.body, response.size, "downloaded XML");
+        }
+    }
+    if (status != SULFUR_STATUS_SUCCESS && job->fixture_dir[0] != '\0' &&
+        !atomic_load_explicit(&job->cancelled, memory_order_relaxed)) {
+        char filename[PATH_MAX];
+        const int path_length = snprintf(filename, sizeof(filename), "%s/%s", job->fixture_dir, entry->file);
+        if (path_length > 0 && (size_t)path_length < sizeof(filename)) {
+            job->allow_online = false;
+            if (entry->url != NULL) snprintf(job->base_url, sizeof(job->base_url), "%s", entry->url);
+            else snprintf(job->base_url, sizeof(job->base_url), "%s%s", ARCHIVE MATERIALS, entry->file);
+            status = open_gallery_document(job, filename, NULL, 0, "bundled XML");
+        }
+    }
+    if (status == SULFUR_STATUS_SUCCESS && !atomic_load_explicit(&job->cancelled, memory_order_relaxed)) {
+        status = sulfur_x3d_document_convert(job->document, &job->diagnostic, &job->model);
+        if (status == SULFUR_STATUS_SUCCESS && cache_available && response.body != NULL &&
+            strcmp(job->label, "downloaded XML") == 0 &&
+            !atomic_load_explicit(&job->cancelled, memory_order_relaxed)) {
+            (void)write_cache(cache, entry->url, job->base_url, response.body, response.size);
+        }
+    }
+    sulfur_http_response_destroy(&response);
+    job->status = status;
+    atomic_store_explicit(&job->done, true, memory_order_release);
+    return NULL;
+}
+
+static void start_scene_load(gallery *state)
+{
+    state->load_pending = false;
+    struct gallery_load *job = calloc(1, sizeof(*job));
+    if (job == NULL) {
+        note(state, true, "Could not allocate scene load");
+        return;
+    }
+    job->selection = state->selected;
+    job->offline = state->offline;
+    job->refresh = state->refresh;
+    job->allow_online = manifest[job->selection].url != NULL && !job->offline;
+    job->label = "X3D";
+    atomic_init(&job->done, false);
+    atomic_init(&job->cancelled, false);
+    memcpy(job->cache_dir, state->cache_dir, sizeof(job->cache_dir));
+    memcpy(job->fixture_dir, state->fixture_dir, sizeof(job->fixture_dir));
+    if (pthread_create(&job->thread, NULL, load_scene_worker, job) != 0) {
+        free(job);
+        note(state, true, "Could not start scene load");
+        return;
+    }
+    state->load = job;
 }
 
 static void select_scene(gallery *state, size_t selection, bool refresh)
 {
     state->selected = selection;
-    state->pending = false;
-    if (state->request != NULL) {
-        sulfur_http_cancel(state->request);
-        state->superseded = true;
-    }
-    if (manifest[state->selected].url == NULL) {
-        load_fixture(state);
-        return;
-    }
-    if ((!refresh || state->offline) && load_cache(state)) {
-        return;
-    }
-    if (state->offline) {
-        load_fixture(state);
-        return;
-    }
-    note(state, false, "Downloading X3D XML from Web3D...");
-    if (state->request == NULL) {
-        start_download(state);
+    state->refresh = refresh;
+    note(state, false, "Loading X3D and associated images...");
+    if (state->load != NULL) {
+        atomic_store_explicit(&state->load->cancelled, true, memory_order_relaxed);
+        state->load_pending = true;
     } else {
-        state->pending = true;
+        start_scene_load(state);
     }
 }
 
-static void poll_download(gallery *state)
+static void poll_scene_load(gallery *state)
 {
-    if (state->request == NULL) {
-        return;
-    }
-    sulfur_http_response response;
-    if (sulfur_http_poll(state->request, &response) != SULFUR_STATUS_SUCCESS) {
-        return;
-    }
-    sulfur_http_request_destroy(state->request);
-    state->request = NULL;
-    if (state->superseded) {
-        state->superseded = false;
-    } else if (response.result != SULFUR_HTTP_COMPLETE) {
-        note(state, true, "%s", response.diagnostic);
-    } else if (response.status_code != 200 || response.size == 0) {
-        note(state, true, "Web3D returned HTTP %u%s", response.status_code, response.size == 0 ? " with an empty body" : "");
-    } else {
-        const char *url = response.effective_url == NULL ? manifest[state->selected].url : response.effective_url;
-        if (parse(state, response.body, response.size, url, "downloaded XML", NULL) && !save_cache(state, &response)) {
-            note(state, true, "Parsed downloaded XML · could not save to the cache");
+    struct gallery_load *job = state->load;
+    if (job == NULL || !atomic_load_explicit(&job->done, memory_order_acquire)) return;
+    pthread_join(job->thread, NULL);
+    state->load = NULL;
+    if (!atomic_load_explicit(&job->cancelled, memory_order_relaxed)) {
+        if (job->status == SULFUR_STATUS_SUCCESS) {
+            const bool shown = show_document(state, job->document, job->model, job->label);
+            job->document = NULL;
+            job->model = NULL;
+            if (shown) {
+                free(state->shown_load);
+                state->shown_load = job;
+                job = NULL;
+            }
+        } else {
+            const sulfur_x3d_document_diagnostic *failure = &job->diagnostic;
+            note(state, true, "%s at %zu:%zu %s%s%s · %s", job->label, failure->line, failure->column,
+                failure->node, failure->field[0] == '\0' ? "" : ".", failure->field,
+                failure->reason[0] == '\0' ? sulfur_status_string(job->status) : failure->reason);
         }
     }
-    sulfur_http_response_destroy(&response);
-    if (state->pending) {
-        start_download(state);
+    if (job != NULL) {
+        sulfur_x3d_destroy(job->model);
+        sulfur_x3d_document_destroy(job->document);
+        free(job);
     }
+    if (state->load_pending) start_scene_load(state);
+}
+
+static void fixture_directory(gallery *state)
+{
+    const char *roots[] = {getenv("RUNFILES_DIR"), getenv("TEST_SRCDIR"), getenv("BUILD_WORKSPACE_DIRECTORY"), "."};
+    for (size_t i = 0; i < sizeof(roots) / sizeof(*roots); ++i) {
+        if (roots[i] == NULL || *roots[i] == '\0') continue;
+        const int length = snprintf(state->fixture_dir, sizeof(state->fixture_dir), "%s/%sexamples/graphics/x3d_fixtures",
+            roots[i], i < 2 ? "_main/" : "");
+        char sentinel[PATH_MAX];
+        if (length > 0 && (size_t)length < sizeof(state->fixture_dir)) {
+            const int end = snprintf(sentinel, sizeof(sentinel), "%s/EmptyScene.x3d", state->fixture_dir);
+            if (end > 0 && (size_t)end < sizeof(sentinel) && access(sentinel, R_OK) == 0) return;
+        }
+    }
+    state->fixture_dir[0] = '\0';
 }
 
 static sulfur_event_flow activated(const void *payload, void *user)
@@ -865,6 +1032,7 @@ int main(int argc, char **argv)
     STEP(sulfur_event_on(events, &sulfur_input_event_type, 0, input_event, &state, &subscription));
     STEP(controls(&state, &info));
     if (status == SULFUR_STATUS_SUCCESS) {
+        fixture_directory(&state);
         select_scene(&state, 0, false);
     }
     uint32_t frames = 0;
@@ -876,17 +1044,18 @@ int main(int argc, char **argv)
             status = controls(&state, &info);
             state.redraw = true;
         }
+        const bool finite_render = limit != 0 && state.load == NULL;
         if (status == SULFUR_STATUS_SUCCESS && !info.minimized &&
-            (state.redraw || sulfur_ui_is_dirty(state.ui) || limit != 0)) {
+            (state.redraw || sulfur_ui_is_dirty(state.ui) || finite_render)) {
             state.redraw = false;
             status = frame(&state, pane, &info);
-            if (status == SULFUR_STATUS_SUCCESS && limit != 0 && ++frames >= limit) {
+            if (status == SULFUR_STATUS_SUCCESS && finite_render && ++frames >= limit) {
                 break;
             }
         }
         if (status == SULFUR_STATUS_SUCCESS) {
-            status = limit != 0 && !info.minimized ? sulfur_event_loop_poll(loop) :
-                state.request != NULL || state.redraw ? sulfur_event_loop_wait_timeout(loop, 25000000) :
+            status = finite_render && !info.minimized ? sulfur_event_loop_poll(loop) :
+                state.load != NULL || state.redraw ? sulfur_event_loop_wait_timeout(loop, 25000000) :
                 sulfur_event_loop_wait(loop);
         }
         size_t pending = 0;
@@ -895,10 +1064,16 @@ int main(int argc, char **argv)
             STEP(sulfur_event_pending(events, &pending, NULL));
         } while (status == SULFUR_STATUS_SUCCESS && pending != 0);
         STEP(sulfur_ui_last_error(state.ui));
-        poll_download(&state);
+        poll_scene_load(&state);
     }
 #undef STEP
-    sulfur_http_cancel(state.request);
+    if (state.load != NULL) {
+        atomic_store_explicit(&state.load->cancelled, true, memory_order_relaxed);
+        pthread_join(state.load->thread, NULL);
+        sulfur_x3d_destroy(state.load->model);
+        sulfur_x3d_document_destroy(state.load->document);
+        free(state.load);
+    }
     const sulfur_status release = release_scene(&state);
     if (status == SULFUR_STATUS_SUCCESS) {
         status = release;
@@ -911,8 +1086,8 @@ int main(int argc, char **argv)
     sulfur_input_context_destroy(input);
     sulfur_event_loop_destroy(loop);
     sulfur_event_context_destroy(events);
-    sulfur_http_request_destroy(state.request);
     sulfur_x3d_document_destroy(state.document);
+    free(state.shown_load);
     if (status != SULFUR_STATUS_SUCCESS) {
         fprintf(stderr, "X3D gallery: %s\n", sulfur_status_string(status));
     }

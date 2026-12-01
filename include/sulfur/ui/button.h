@@ -12,29 +12,6 @@ extern "C" {
 typedef struct sulfur_ui_context sulfur_ui_context;
 typedef struct sulfur_ui_button sulfur_ui_button;
 
-typedef enum sulfur_ui_content_layout {
-    SULFUR_UI_CONTENT_TEXT_ONLY,
-    SULFUR_UI_CONTENT_IMAGE_ONLY,
-    SULFUR_UI_CONTENT_IMAGE_BEFORE_TEXT,
-    SULFUR_UI_CONTENT_IMAGE_AFTER_TEXT,
-    SULFUR_UI_CONTENT_IMAGE_ABOVE_TEXT,
-    SULFUR_UI_CONTENT_IMAGE_BELOW_TEXT,
-} sulfur_ui_content_layout;
-
-typedef enum sulfur_ui_alignment {
-    SULFUR_UI_ALIGN_START,
-    SULFUR_UI_ALIGN_CENTER,
-    SULFUR_UI_ALIGN_END,
-} sulfur_ui_alignment;
-
-typedef enum sulfur_ui_skin_sizing {
-    SULFUR_UI_SKIN_STRETCH,
-    SULFUR_UI_SKIN_CONTAIN,
-    SULFUR_UI_SKIN_COVER,
-    SULFUR_UI_SKIN_NATURAL,
-    SULFUR_UI_SKIN_NINE_SLICE,
-} sulfur_ui_skin_sizing;
-
 typedef struct sulfur_ui_button_state {
     bool hovered;
     bool pressed;

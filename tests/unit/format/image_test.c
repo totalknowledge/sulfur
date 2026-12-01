@@ -227,11 +227,34 @@ static void test_color_metadata(void **state)
     chunk(&png, "gAMA", gamma, sizeof(gamma));
     finish(&png, row, sizeof(row));
     verify_image(&png, (const uint8_t[]){188,188,188,127}, 4, 8, false);
+    sulfur_image *image = NULL;
+    sulfur_image_info info;
+    sulfur_image_limits limits = {.retain_png_samples = true, .max_decoded_bytes = 7U};
+    assert_int_equal(sulfur_image_decode_memory_with_limits(png.bytes, png.length, &limits, &image),
+        SULFUR_STATUS_INVALID_RANGE);
+    assert_null(image);
+    limits.max_decoded_bytes = 8U;
+    assert_int_equal(sulfur_image_decode_memory_with_limits(png.bytes, png.length, &limits, &image), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_image_get_info(image, &info), SULFUR_STATUS_SUCCESS);
+    assert_true(info.has_separate_data);
+    const uint8_t *samples, *pixels;
+    assert_int_equal(sulfur_image_get_data_pixels(image, &samples), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_image_get_pixels(image, &pixels), SULFUR_STATUS_SUCCESS);
+    assert_memory_equal(samples, row + 1U, 4U);
+    assert_memory_equal(pixels, ((const uint8_t[]){188,188,188,127}), 4U);
+    sulfur_image_destroy(image);
     png = header(1, 1, 6, 8, false);
     chunk(&png, "gAMA", gamma, sizeof(gamma));
     chunk(&png, "sRGB", (const uint8_t[]){0}, 1);
     finish(&png, row, sizeof(row));
     verify_image(&png, row + 1U, 4, 8, false);
+    assert_int_equal(sulfur_image_decode_memory_with_limits(png.bytes, png.length, &limits, &image), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_image_get_info(image, &info), SULFUR_STATUS_SUCCESS);
+    assert_false(info.has_separate_data);
+    assert_int_equal(sulfur_image_get_data_pixels(image, &samples), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_image_get_pixels(image, &pixels), SULFUR_STATUS_SUCCESS);
+    assert_ptr_equal(samples, pixels);
+    sulfur_image_destroy(image);
     png = header(1, 1, 2, 8, false);
     const uint32_t primaries[] = {31270,32900, 30000,60000, 64000,33000, 15000,6000};
     uint8_t chroma[32];
@@ -244,7 +267,6 @@ static void test_color_metadata(void **state)
     png = header(1, 1, 6, 8, false);
     chunk(&png, "iCCP", (const uint8_t[]){'P', 0, 0, 0x78, 0x01, 0, 0, 0, 0}, 9U);
     finish(&png, row, sizeof(row));
-    sulfur_image *image = NULL;
     assert_int_equal(sulfur_image_decode_memory(png.bytes, png.length, 0, 0, &image), SULFUR_STATUS_UNSUPPORTED);
     assert_null(image);
 }
@@ -354,11 +376,101 @@ static void test_hdr_rgbe(void **state)
     assert_null(image);
 }
 
+static void test_raw_image(void **state)
+{
+    (void)state;
+    uint8_t source[] = {1,2,3,4, 5,6,7,8, 99,99,99,99,
+        9,10,11,12, 13,14,15,16};
+    const uint8_t expected[] = {1,2,3,4, 5,6,7,8, 9,10,11,12, 13,14,15,16};
+    const sulfur_image_info desc = {.width = 2, .height = 2, .stride = 12, .byte_count = sizeof(source),
+        .pixel_format = SULFUR_IMAGE_RGBA8, .color_encoding = SULFUR_IMAGE_COLOR_LINEAR};
+    sulfur_image *image;
+    assert_int_equal(sulfur_image_create(&desc, source, NULL, &image), SULFUR_STATUS_SUCCESS);
+    memset(source, 0, sizeof(source));
+    const uint8_t *pixels;
+    assert_int_equal(sulfur_image_get_pixels(image, &pixels), SULFUR_STATUS_SUCCESS);
+    assert_memory_equal(pixels, expected, sizeof(expected));
+    sulfur_image_info info;
+    assert_int_equal(sulfur_image_get_info(image, &info), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(info.stride, 8);
+    assert_int_equal(info.byte_count, 16);
+    assert_int_equal(info.color_encoding, SULFUR_IMAGE_COLOR_LINEAR);
+    assert_int_equal(info.alpha_mode, SULFUR_IMAGE_ALPHA_STRAIGHT);
+    bool hit;
+    assert_int_equal(sulfur_image_alpha_hit_test(image, 1, 1, 15, &hit), SULFUR_STATUS_SUCCESS);
+    assert_true(hit);
+    sulfur_image_destroy(image);
+
+    const float hdr[] = {4, .5f, .25f, .8f, -1, -1, -1, -1, .2f, .3f, 2, .1f};
+    sulfur_image_info floats = {.width = 1, .height = 2, .stride = 8 * sizeof(float), .byte_count = sizeof(hdr),
+        .pixel_format = SULFUR_IMAGE_RGBA32F, .color_encoding = SULFUR_IMAGE_COLOR_LINEAR};
+    const float *fp;
+    assert_int_equal(sulfur_image_create(&floats, hdr, NULL, &image), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_image_get_pixels_rgba32f(image, &fp), SULFUR_STATUS_SUCCESS);
+    assert_memory_equal(fp, hdr, 4 * sizeof(float));
+    assert_memory_equal(fp + 4, hdr + 8, 4 * sizeof(float));
+    sulfur_image_destroy(image);
+    sulfur_image_info wrong = desc;
+    wrong.width = 0;
+    assert_int_equal(sulfur_image_create(&wrong, source, NULL, &image), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_null(image);
+    wrong = desc;
+    wrong.stride = 7;
+    assert_int_equal(sulfur_image_create(&wrong, source, NULL, &image), SULFUR_STATUS_INVALID_RANGE);
+    wrong = desc;
+    wrong.byte_count -= 1;
+    assert_int_equal(sulfur_image_create(&wrong, source, NULL, &image), SULFUR_STATUS_INVALID_RANGE);
+    wrong = desc;
+    wrong.stride = SIZE_MAX;
+    assert_int_equal(sulfur_image_create(&wrong, source, NULL, &image), SULFUR_STATUS_INVALID_RANGE);
+    const sulfur_image_limits dimensions = {.max_dimension = 1};
+    assert_int_equal(sulfur_image_create(&desc, source, &dimensions, &image), SULFUR_STATUS_INVALID_RANGE);
+    const sulfur_image_limits bytes = {.max_decoded_bytes = 31};
+    assert_int_equal(sulfur_image_create(&floats, hdr, &bytes, &image), SULFUR_STATUS_INVALID_RANGE);
+    assert_null(image);
+}
+
+#ifdef __linux__
+static unsigned fail_allocation;
+
+void *__real_malloc(size_t size);
+void *__real_calloc(size_t count, size_t size);
+
+void *__wrap_malloc(size_t size)
+{
+    return fail_allocation != 0 && --fail_allocation == 0 ? NULL : __real_malloc(size);
+}
+
+void *__wrap_calloc(size_t count, size_t size)
+{
+    return fail_allocation != 0 && --fail_allocation == 0 ? NULL : __real_calloc(count, size);
+}
+
+static void test_raw_image_allocation(void **state)
+{
+    (void)state;
+    const uint8_t pixels[] = {1,2,3,4};
+    const sulfur_image_info info = {.width = 1, .height = 1, .stride = 4, .byte_count = 4};
+    for (unsigned fail = 1; fail <= 2; ++fail) {
+        fail_allocation = fail;
+        sulfur_image *image;
+        const sulfur_status status = sulfur_image_create(&info, pixels, NULL, &image);
+        fail_allocation = 0;
+        assert_int_equal(status, SULFUR_STATUS_ALLOCATION_FAILED);
+        assert_null(image);
+    }
+}
+#endif
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {cmocka_unit_test(test_sample_formats),
         cmocka_unit_test(test_interlace_and_filters), cmocka_unit_test(test_huffman_blocks),
         cmocka_unit_test(test_color_metadata), cmocka_unit_test(test_malformed_and_limits),
-        cmocka_unit_test(test_file_and_uri), cmocka_unit_test(test_hdr_rgbe)};
+        cmocka_unit_test(test_file_and_uri), cmocka_unit_test(test_hdr_rgbe), cmocka_unit_test(test_raw_image),
+#ifdef __linux__
+        cmocka_unit_test(test_raw_image_allocation),
+#endif
+    };
     return cmocka_run_group_tests(tests, NULL, NULL);
 }

@@ -2,6 +2,7 @@
 #define SULFUR_INPUT_H
 
 #include <sulfur/event.h>
+#include <sulfur/clipboard.h>
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -13,6 +14,7 @@ extern "C" {
 
 typedef struct sulfur_input_context sulfur_input_context;
 typedef uint64_t sulfur_input_device_id;
+typedef uint64_t sulfur_input_text_session_id;
 
 typedef enum sulfur_input_backend {
     SULFUR_INPUT_BACKEND_APPLICATION = 1,
@@ -146,7 +148,14 @@ typedef struct sulfur_input_event {
     double y;
     bool focused;
     uint64_t lost_count;
+    sulfur_input_text_session_id text_session_id;
     const char *text;
+    size_t preedit_caret;
+    size_t preedit_selection_start;
+    size_t preedit_selection_end;
+    size_t delete_before;
+    size_t delete_after;
+    bool text_transaction;
     const void *native_data;
     size_t native_size;
     uint32_t modifiers;
@@ -200,8 +209,74 @@ sulfur_status sulfur_input_contact_at(const sulfur_input_context *context,
     sulfur_input_device_id device_id, size_t index, sulfur_input_contact *contact);
 sulfur_status sulfur_input_publish(sulfur_input_context *context,
                                     const sulfur_input_event *event);
+sulfur_status sulfur_input_text_inject(sulfur_input_context *context,
+    uint64_t window_id, sulfur_input_text_session_id session_id,
+    sulfur_input_device_id device_id, sulfur_input_event_kind kind,
+    const char *text, size_t preedit_caret,
+    size_t preedit_selection_start, size_t preedit_selection_end,
+    size_t delete_before, size_t delete_after, bool transaction);
 sulfur_status sulfur_input_get_diagnostics(const sulfur_input_context *context,
                                             sulfur_input_diagnostics *diagnostics);
+
+typedef enum sulfur_input_text_purpose {
+    SULFUR_INPUT_TEXT_PURPOSE_GENERAL,
+    SULFUR_INPUT_TEXT_PURPOSE_MULTILINE,
+    SULFUR_INPUT_TEXT_PURPOSE_NUMBER,
+    SULFUR_INPUT_TEXT_PURPOSE_DECIMAL,
+    SULFUR_INPUT_TEXT_PURPOSE_TELEPHONE,
+    SULFUR_INPUT_TEXT_PURPOSE_EMAIL,
+    SULFUR_INPUT_TEXT_PURPOSE_URL,
+    SULFUR_INPUT_TEXT_PURPOSE_PASSWORD,
+    SULFUR_INPUT_TEXT_PURPOSE_PIN,
+    SULFUR_INPUT_TEXT_PURPOSE_SEARCH,
+} sulfur_input_text_purpose;
+
+enum {
+    SULFUR_INPUT_TEXT_HINT_AUTOCORRECT = 1U << 0,
+    SULFUR_INPUT_TEXT_HINT_SPELLCHECK = 1U << 1,
+    SULFUR_INPUT_TEXT_HINT_CAPITALIZATION = 1U << 2,
+    SULFUR_INPUT_TEXT_HINT_COMPLETION = 1U << 3,
+    SULFUR_INPUT_TEXT_HINT_SENSITIVE = 1U << 4,
+    SULFUR_INPUT_TEXT_HINT_HIDDEN_TEXT = 1U << 5,
+};
+
+typedef struct sulfur_input_text_rect {
+    double x;
+    double y;
+    double width;
+    double height;
+} sulfur_input_text_rect;
+
+typedef struct sulfur_input_text_config {
+    sulfur_input_text_purpose purpose;
+    uint32_t hints;
+    const char *surrounding_text;
+    size_t caret_offset;
+    size_t selection_anchor_offset;
+    sulfur_input_text_rect caret_rect;
+    bool allow_surrounding_text;
+} sulfur_input_text_config;
+
+sulfur_status sulfur_input_text_session_start(sulfur_input_context *context,
+    uint64_t window_id, const sulfur_input_text_config *config,
+    sulfur_input_text_session_id *session_id);
+sulfur_status sulfur_input_text_session_update(sulfur_input_context *context,
+    sulfur_input_text_session_id session_id,
+    const sulfur_input_text_config *config);
+sulfur_status sulfur_input_text_session_stop(sulfur_input_context *context,
+                                               sulfur_input_text_session_id session_id);
+sulfur_status sulfur_input_text_session_cancel(sulfur_input_context *context,
+                                                sulfur_input_text_session_id session_id);
+sulfur_status sulfur_input_text_session_get_active(
+    const sulfur_input_context *context, uint64_t window_id,
+    sulfur_input_text_session_id *session_id);
+sulfur_status sulfur_input_text_session_get_config(
+    const sulfur_input_context *context,
+    sulfur_input_text_session_id session_id,
+    sulfur_input_text_config *config);
+sulfur_status sulfur_input_text_session_available(
+    const sulfur_input_context *context, uint64_t window_id,
+    bool *available);
 
 #ifdef __cplusplus
 }

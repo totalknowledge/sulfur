@@ -25,6 +25,27 @@ typedef struct input_device {
     uint64_t reported_lost_count;
 } input_device;
 
+typedef struct input_text_session {
+    sulfur_input_text_session_id id;
+    uint64_t window_id;
+    sulfur_input_text_config config;
+    char *surrounding_text;
+    bool active;
+} input_text_session;
+
+typedef struct input_clipboard_offer {
+    char *mime_type;
+    void *data;
+    size_t size;
+} input_clipboard_offer;
+
+typedef struct input_clipboard_request {
+    sulfur_input_clipboard_request_id id;
+    uint64_t window_id;
+    char *mime_type;
+    sulfur_input_clipboard_status status;
+} input_clipboard_request;
+
 struct sulfur_input_context {
     sulfur_event_loop *loop;
     sulfur_event_context *events;
@@ -42,48 +63,91 @@ struct sulfur_input_context {
     uint64_t retry_delay_ns;
     bool application_initialized;
     bool wayland_initialized;
+    input_text_session *text_sessions;
+    size_t text_session_count;
+    size_t text_session_capacity;
+    sulfur_input_text_session_id next_text_session_id;
+    input_clipboard_offer *clipboard_offers;
+    size_t clipboard_offer_count;
+    size_t clipboard_offer_capacity;
+    input_clipboard_request *clipboard_requests;
+    size_t clipboard_request_count;
+    size_t clipboard_request_capacity;
+    sulfur_input_clipboard_request_id next_clipboard_request_id;
+    size_t clipboard_payload_limit;
+    size_t clipboard_simultaneous_limit;
+    size_t clipboard_retained_limit;
+    uint64_t clipboard_timeout_ns;
+    bool clipboard_available;
 };
 
-static sulfur_status copy_event(void *destination, const void *source, void *user)
+static bool valid_utf8_boundary(const char *text, size_t offset)
+{
+    if (text == NULL) return offset == 0U;
+    size_t size = strlen(text);
+    if (offset > size) return false;
+    if (offset == 0U || offset == size) return true;
+    const unsigned char *bytes = (const unsigned char *)text;
+    return (bytes[offset] & 0xc0U) != 0x80U;
+}
+
+static bool valid_utf8(const void *data, size_t size)
+{
+    const unsigned char *bytes = data;
+    for (size_t i = 0U; i < size;) {
+        uint32_t codepoint = 0U;
+        size_t width = 0U;
+        if (bytes[i] <= 0x7fu) { codepoint = bytes[i]; width = 1U; }
+        else if (bytes[i] >= 0xc2u && bytes[i] <= 0xdfu) { codepoint = bytes[i] & 0x1fu; width = 2U; }
+        else if (bytes[i] >= 0xe0u && bytes[i] <= 0xefu) { codepoint = bytes[i] & 0x0fu; width = 3U; }
+        else if (bytes[i] >= 0xf0u && bytes[i] <= 0xf4u) { codepoint = bytes[i] & 0x07u; width = 4U; }
+        else return false;
+        if (i + width > size) return false;
+        for (size_t j = 1U; j < width; ++j) {
+            if ((bytes[i + j] & 0xc0u) != 0x80u) return false;
+            codepoint = (codepoint << 6) | (bytes[i + j] & 0x3fu);
+        }
+        if ((width == 3U && codepoint < 0x800u) ||
+            (width == 4U && (codepoint < 0x10000u || codepoint > 0x10ffffu))) return false;
+        i += width;
+    }
+    return true;
+}
+
+static sulfur_status copy_clipboard_event(void *destination, const void *source, void *user)
 {
     (void)user;
-    const sulfur_input_event *from = source;
-    sulfur_input_event *to = destination;
+    const sulfur_input_clipboard_event *from = source;
+    sulfur_input_clipboard_event *to = destination;
     *to = *from;
-    to->text = NULL;
-    to->native_data = NULL;
-    if (from->text != NULL) {
-        to->text = strdup(from->text);
-        if (to->text == NULL) {
-            return SULFUR_STATUS_ALLOCATION_FAILED;
-        }
+    to->mime_type = NULL;
+    to->data = NULL;
+    if (from->mime_type != NULL) {
+        to->mime_type = strdup(from->mime_type);
+        if (to->mime_type == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
     }
-    if (from->native_size != 0U) {
-        if (from->native_data == NULL) {
-            return SULFUR_STATUS_INVALID_ARGUMENT;
-        }
-        void *data = malloc(from->native_size);
-        if (data == NULL) {
-            return SULFUR_STATUS_ALLOCATION_FAILED;
-        }
-        memcpy(data, from->native_data, from->native_size);
-        to->native_data = data;
+    if (from->size != 0U) {
+        if (from->data == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
+        void *copy = malloc(from->size);
+        if (copy == NULL) { free((void *)to->mime_type); return SULFUR_STATUS_ALLOCATION_FAILED; }
+        memcpy(copy, from->data, from->size);
+        to->data = copy;
     }
     return SULFUR_STATUS_SUCCESS;
 }
 
-static void destroy_event(void *payload, void *user)
+static void destroy_clipboard_event(void *payload, void *user)
 {
     (void)user;
-    sulfur_input_event *event = payload;
-    free((void *)event->text);
-    free((void *)event->native_data);
+    sulfur_input_clipboard_event *event = payload;
+    free((void *)event->mime_type);
+    free((void *)event->data);
 }
 
-const sulfur_event_type sulfur_input_event_type = {
-    .size = sizeof(sulfur_input_event),
-    .copy = copy_event,
-    .destroy = destroy_event,
+const sulfur_event_type sulfur_input_clipboard_event_type = {
+    .size = sizeof(sulfur_input_clipboard_event),
+    .copy = copy_clipboard_event,
+    .destroy = destroy_clipboard_event,
 };
 
 static bool owner_thread(const sulfur_input_context *context)
@@ -264,6 +328,12 @@ sulfur_status sulfur_input_context_create(sulfur_input_context **context)
     }
     (*context)->owner = pthread_self();
     (*context)->next_device_id = 1U;
+    (*context)->next_text_session_id = 1U;
+    (*context)->next_clipboard_request_id = 1U;
+    (*context)->clipboard_payload_limit = 16U * 1024U * 1024U;
+    (*context)->clipboard_simultaneous_limit = 8U;
+    (*context)->clipboard_retained_limit = 64U * 1024U * 1024U;
+    (*context)->clipboard_timeout_ns = 10000000000U;
     return SULFUR_STATUS_SUCCESS;
 }
 
@@ -280,6 +350,18 @@ void sulfur_input_context_destroy(sulfur_input_context *context)
         free_device(&context->devices[i]);
     }
     free(context->devices);
+    for (size_t i = 0U; i < context->text_session_count; ++i)
+        free(context->text_sessions[i].surrounding_text);
+    free(context->text_sessions);
+    for (size_t i = 0U; i < context->clipboard_offer_count; ++i) {
+        free(context->clipboard_offers[i].mime_type);
+        free(context->clipboard_offers[i].data);
+    }
+    free(context->clipboard_offers);
+    for (size_t i = 0U; i < context->clipboard_request_count; ++i) {
+        free(context->clipboard_requests[i].mime_type);
+    }
+    free(context->clipboard_requests);
     free(context);
 }
 
@@ -732,3 +814,387 @@ sulfur_status sulfur_input_get_diagnostics(const sulfur_input_context *context,
     }
     return SULFUR_STATUS_SUCCESS;
 }
+
+sulfur_status sulfur_input_text_session_start(sulfur_input_context *context,
+    uint64_t window_id, const sulfur_input_text_config *config,
+    sulfur_input_text_session_id *session_id)
+{
+    if (context == NULL || config == NULL || session_id == NULL || !owner_thread(context))
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    if (config->purpose > SULFUR_INPUT_TEXT_PURPOSE_SEARCH)
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    if (config->surrounding_text != NULL &&
+        (!config->allow_surrounding_text ||
+         (config->purpose == SULFUR_INPUT_TEXT_PURPOSE_PASSWORD ||
+          config->purpose == SULFUR_INPUT_TEXT_PURPOSE_PIN)))
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    if (config->surrounding_text != NULL &&
+        (!valid_utf8(config->surrounding_text, strlen(config->surrounding_text)) ||
+         !valid_utf8_boundary(config->surrounding_text, config->caret_offset) ||
+         !valid_utf8_boundary(config->surrounding_text, config->selection_anchor_offset)))
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    if (context->text_session_count == context->text_session_capacity) {
+        size_t capacity = context->text_session_capacity == 0U ? 4U : context->text_session_capacity * 2U;
+        if (capacity < context->text_session_capacity || capacity > SIZE_MAX / sizeof(input_text_session))
+            return SULFUR_STATUS_INVALID_RANGE;
+        input_text_session *grown = realloc(context->text_sessions, capacity * sizeof(*grown));
+        if (grown == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+        context->text_sessions = grown;
+        context->text_session_capacity = capacity;
+    }
+    for (size_t i = 0U; i < context->text_session_count; ++i)
+        if (context->text_sessions[i].active && context->text_sessions[i].window_id == window_id)
+            context->text_sessions[i].active = false;
+    input_text_session session = {.id = context->next_text_session_id++, .window_id = window_id,
+                                  .config = *config, .active = true};
+    if (config->surrounding_text != NULL) {
+        session.surrounding_text = strdup(config->surrounding_text);
+        if (session.surrounding_text == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+        session.config.surrounding_text = session.surrounding_text;
+    }
+    if (session.id == UINT64_MAX) return SULFUR_STATUS_INVALID_RANGE;
+    context->text_sessions[context->text_session_count++] = session;
+    *session_id = session.id;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static input_text_session *find_text_session(sulfur_input_context *context,
+                                             sulfur_input_text_session_id id)
+{
+    for (size_t i = 0U; i < context->text_session_count; ++i)
+        if (context->text_sessions[i].id == id) return &context->text_sessions[i];
+    return NULL;
+}
+
+sulfur_status sulfur_input_text_session_update(sulfur_input_context *context,
+    sulfur_input_text_session_id session_id, const sulfur_input_text_config *config)
+{
+    if (context == NULL || config == NULL || !owner_thread(context)) return SULFUR_STATUS_INVALID_ARGUMENT;
+    input_text_session *session = find_text_session(context, session_id);
+    if (session == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
+    if (config->surrounding_text != NULL &&
+        (!valid_utf8(config->surrounding_text, strlen(config->surrounding_text)) ||
+         !valid_utf8_boundary(config->surrounding_text, config->caret_offset) ||
+         !valid_utf8_boundary(config->surrounding_text, config->selection_anchor_offset)))
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    free(session->surrounding_text);
+    session->surrounding_text = config->surrounding_text == NULL ? NULL : strdup(config->surrounding_text);
+    if (config->surrounding_text != NULL && session->surrounding_text == NULL)
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    session->config = *config;
+    session->config.surrounding_text = session->surrounding_text;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_input_text_session_stop(sulfur_input_context *context,
+                                               sulfur_input_text_session_id session_id)
+{
+    if (context == NULL || !owner_thread(context)) return SULFUR_STATUS_INVALID_ARGUMENT;
+    input_text_session *session = find_text_session(context, session_id);
+    if (session == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
+    session->active = false;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_input_text_session_cancel(sulfur_input_context *context,
+                                                sulfur_input_text_session_id session_id)
+{
+    if (context == NULL || !owner_thread(context)) return SULFUR_STATUS_INVALID_ARGUMENT;
+    input_text_session *session = find_text_session(context, session_id);
+    if (session == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
+    if (context->events != NULL) {
+        sulfur_input_event event = {.kind = SULFUR_INPUT_TEXT_PREEDIT,
+            .window_id = session->window_id, .text_session_id = session_id,
+            .text = "", .text_transaction = true};
+        (void)enqueue(context, &event);
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_input_text_session_get_active(const sulfur_input_context *context,
+    uint64_t window_id, sulfur_input_text_session_id *session_id)
+{
+    if (context == NULL || session_id == NULL || !owner_thread(context)) return SULFUR_STATUS_INVALID_ARGUMENT;
+    for (size_t i = 0U; i < context->text_session_count; ++i)
+        if (context->text_sessions[i].active && context->text_sessions[i].window_id == window_id) {
+            *session_id = context->text_sessions[i].id;
+            return SULFUR_STATUS_SUCCESS;
+        }
+    *session_id = 0U;
+    return SULFUR_STATUS_RESOURCE_BUSY;
+}
+
+sulfur_status sulfur_input_text_session_get_config(const sulfur_input_context *context,
+    sulfur_input_text_session_id session_id, sulfur_input_text_config *config)
+{
+    if (context == NULL || config == NULL || !owner_thread(context)) return SULFUR_STATUS_INVALID_ARGUMENT;
+    for (size_t i = 0U; i < context->text_session_count; ++i)
+        if (context->text_sessions[i].id == session_id) {
+            *config = context->text_sessions[i].config;
+            config->surrounding_text = context->text_sessions[i].surrounding_text;
+            return SULFUR_STATUS_SUCCESS;
+        }
+    return SULFUR_STATUS_INVALID_ARGUMENT;
+}
+
+sulfur_status sulfur_input_text_session_available(const sulfur_input_context *context,
+    uint64_t window_id, bool *available)
+{
+    if (context == NULL || available == NULL || !owner_thread(context)) return SULFUR_STATUS_INVALID_ARGUMENT;
+    *available = false;
+    for (size_t i = 0U; i < context->text_session_count; ++i)
+        if (context->text_sessions[i].active && context->text_sessions[i].window_id == window_id) {
+            *available = true;
+            break;
+        }
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_input_text_inject(sulfur_input_context *context,
+    uint64_t window_id, sulfur_input_text_session_id session_id,
+    sulfur_input_device_id device_id, sulfur_input_event_kind kind,
+    const char *text, size_t preedit_caret,
+    size_t preedit_selection_start, size_t preedit_selection_end,
+    size_t delete_before, size_t delete_after, bool transaction)
+{
+    if (context == NULL || !owner_thread(context) ||
+        (kind != SULFUR_INPUT_TEXT_PREEDIT && kind != SULFUR_INPUT_TEXT_COMMITTED))
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    input_text_session *session = find_text_session(context, session_id);
+    if (session == NULL || !session->active || session->window_id != window_id)
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    if (text != NULL && (!valid_utf8(text, strlen(text)) ||
+                         !valid_utf8_boundary(text, preedit_caret) ||
+                         !valid_utf8_boundary(text, preedit_selection_start) ||
+                         !valid_utf8_boundary(text, preedit_selection_end)))
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    sulfur_input_event event = {.kind = kind, .device_id = device_id,
+        .window_id = window_id, .text_session_id = session_id, .text = text,
+        .preedit_caret = preedit_caret,
+        .preedit_selection_start = preedit_selection_start,
+        .preedit_selection_end = preedit_selection_end,
+        .delete_before = delete_before, .delete_after = delete_after,
+        .text_transaction = transaction};
+    sulfur_status status = enqueue(context, &event);
+    return status == SULFUR_STATUS_RESOURCE_BUSY ? SULFUR_STATUS_SUCCESS : status;
+}
+
+sulfur_status sulfur_input_clipboard_set_limits(sulfur_input_context *context,
+    size_t payload_limit, size_t simultaneous_limit,
+    size_t retained_memory_limit, uint64_t timeout_ns)
+{
+    if (context == NULL || !owner_thread(context) ||
+        payload_limit == 0U || simultaneous_limit == 0U || timeout_ns == 0U)
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    context->clipboard_payload_limit = payload_limit;
+    context->clipboard_simultaneous_limit = simultaneous_limit;
+    context->clipboard_retained_limit = retained_memory_limit;
+    context->clipboard_timeout_ns = timeout_ns;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_input_clipboard_offer(sulfur_input_context *context,
+    uint64_t window_id, const sulfur_input_clipboard_data *formats,
+    size_t format_count, const char *mime_type,
+    const void *data, size_t size)
+{
+    (void)window_id;
+    if (context == NULL || !owner_thread(context) ||
+        ((formats == NULL) != (format_count == 0U)) ||
+        (formats == NULL && (mime_type == NULL || (data == NULL && size != 0U))))
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    size_t count = format_count;
+    if (formats == NULL) count = 1U;
+    if (count > context->clipboard_simultaneous_limit) return SULFUR_STATUS_INVALID_RANGE;
+    size_t retained = 0U;
+    for (size_t i = 0U; i < context->clipboard_offer_count; ++i)
+        retained += context->clipboard_offers[i].size;
+    for (size_t i = 0U; i < count; ++i) {
+        const sulfur_input_clipboard_data *format = formats != NULL ? &formats[i] : NULL;
+        const char *mime = format != NULL ? format->mime_type : mime_type;
+        const void *bytes = format != NULL ? format->data : data;
+        size_t bytes_size = format != NULL ? format->size : size;
+        if (mime == NULL || (bytes == NULL && bytes_size != 0U) || bytes_size > context->clipboard_payload_limit)
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        if (bytes_size > SIZE_MAX - retained || retained + bytes_size > context->clipboard_retained_limit)
+            return SULFUR_STATUS_INVALID_RANGE;
+        retained += bytes_size;
+    }
+    for (size_t i = 0U; i < context->clipboard_offer_count; ++i) {
+        free(context->clipboard_offers[i].mime_type);
+        free(context->clipboard_offers[i].data);
+    }
+    context->clipboard_offer_count = 0U;
+    if (context->clipboard_offer_count == context->clipboard_offer_capacity) {
+        size_t capacity = count > context->clipboard_offer_capacity ? count : context->clipboard_offer_capacity;
+        if (capacity > SIZE_MAX / sizeof(*context->clipboard_offers)) return SULFUR_STATUS_INVALID_RANGE;
+        input_clipboard_offer *grown = realloc(context->clipboard_offers, capacity * sizeof(*grown));
+        if (grown == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+        context->clipboard_offers = grown;
+        context->clipboard_offer_capacity = capacity;
+    }
+    for (size_t i = 0U; i < count; ++i) {
+        const sulfur_input_clipboard_data *format = formats != NULL ? &formats[i] : NULL;
+        const char *mime = format != NULL ? format->mime_type : mime_type;
+        const void *bytes = format != NULL ? format->data : data;
+        size_t bytes_size = format != NULL ? format->size : size;
+        input_clipboard_offer offer = {.mime_type = strdup(mime), .data = bytes_size == 0U ? NULL : malloc(bytes_size)};
+        if (offer.mime_type == NULL || (bytes_size != 0U && offer.data == NULL)) {
+            free(offer.mime_type); free(offer.data);
+            return SULFUR_STATUS_ALLOCATION_FAILED;
+        }
+        if (bytes_size != 0U) memcpy(offer.data, bytes, bytes_size);
+        offer.size = bytes_size;
+        context->clipboard_offers[context->clipboard_offer_count++] = offer;
+    }
+    context->clipboard_available = true;
+    if (context->events != NULL) {
+        sulfur_input_clipboard_event event = {.kind = SULFUR_INPUT_CLIPBOARD_SELECTION_CHANGED,
+            .window_id = window_id, .monotonic_ns = monotonic_now()};
+        (void)sulfur_event_enqueue(context->events, &sulfur_input_clipboard_event_type, &event);
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_input_clipboard_clear(sulfur_input_context *context,
+                                          uint64_t window_id)
+{
+    if (context == NULL || !owner_thread(context)) return SULFUR_STATUS_INVALID_ARGUMENT;
+    for (size_t i = 0U; i < context->clipboard_offer_count; ++i) {
+        free(context->clipboard_offers[i].mime_type);
+        free(context->clipboard_offers[i].data);
+    }
+    context->clipboard_offer_count = 0U;
+    context->clipboard_available = false;
+    if (context->events != NULL) {
+        sulfur_input_clipboard_event event = {.kind = SULFUR_INPUT_CLIPBOARD_OWNERSHIP_LOST,
+            .window_id = window_id, .monotonic_ns = monotonic_now()};
+        (void)sulfur_event_enqueue(context->events, &sulfur_input_clipboard_event_type, &event);
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_input_clipboard_request(sulfur_input_context *context,
+    uint64_t window_id, const char *mime_type,
+    sulfur_input_clipboard_request_id *request_id)
+{
+    if (context == NULL || mime_type == NULL || request_id == NULL || !owner_thread(context))
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    if (!context->clipboard_available) return SULFUR_STATUS_RESOURCE_BUSY;
+    size_t pending = 0U;
+    for (size_t i = 0U; i < context->clipboard_request_count; ++i)
+        if (context->clipboard_requests[i].status == SULFUR_INPUT_CLIPBOARD_PENDING) ++pending;
+    if (pending >= context->clipboard_simultaneous_limit) return SULFUR_STATUS_RESOURCE_BUSY;
+    input_clipboard_offer *offer = NULL;
+    for (size_t i = 0U; i < context->clipboard_offer_count; ++i)
+        if (strcmp(context->clipboard_offers[i].mime_type, mime_type) == 0) offer = &context->clipboard_offers[i];
+    if (offer == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
+    if (context->clipboard_request_count == context->clipboard_request_capacity) {
+        size_t capacity = context->clipboard_request_capacity == 0U ? 4U : context->clipboard_request_capacity * 2U;
+        input_clipboard_request *grown = realloc(context->clipboard_requests, capacity * sizeof(*grown));
+        if (grown == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+        context->clipboard_requests = grown;
+        context->clipboard_request_capacity = capacity;
+    }
+    sulfur_input_clipboard_request_id id = context->next_clipboard_request_id++;
+    input_clipboard_request request = {.id = id, .window_id = window_id,
+        .mime_type = strdup(mime_type), .status = SULFUR_INPUT_CLIPBOARD_PENDING};
+    if (request.mime_type == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+    context->clipboard_requests[context->clipboard_request_count++] = request;
+    *request_id = id;
+    sulfur_input_clipboard_event event = {.kind = SULFUR_INPUT_CLIPBOARD_DATA_COMPLETE,
+        .request_id = id, .window_id = window_id, .mime_type = mime_type,
+        .data = offer->data, .size = offer->size, .status = SULFUR_STATUS_SUCCESS,
+        .monotonic_ns = monotonic_now()};
+    for (size_t i = 0U; i < context->clipboard_request_count; ++i)
+        if (context->clipboard_requests[i].id == id)
+            context->clipboard_requests[i].status = SULFUR_INPUT_CLIPBOARD_COMPLETE;
+    if (context->events != NULL)
+        return sulfur_event_enqueue(context->events, &sulfur_input_clipboard_event_type, &event);
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_input_clipboard_cancel(sulfur_input_context *context,
+    sulfur_input_clipboard_request_id request_id)
+{
+    if (context == NULL || !owner_thread(context)) return SULFUR_STATUS_INVALID_ARGUMENT;
+    for (size_t i = 0U; i < context->clipboard_request_count; ++i) {
+        if (context->clipboard_requests[i].id == request_id &&
+            context->clipboard_requests[i].status == SULFUR_INPUT_CLIPBOARD_PENDING) {
+            context->clipboard_requests[i].status = SULFUR_INPUT_CLIPBOARD_CANCELLED;
+            if (context->events != NULL) {
+                sulfur_input_clipboard_event event = {.kind = SULFUR_INPUT_CLIPBOARD_TRANSFER_CANCELLED,
+                    .request_id = request_id, .window_id = context->clipboard_requests[i].window_id,
+                    .mime_type = context->clipboard_requests[i].mime_type,
+                    .status = SULFUR_STATUS_SUCCESS, .monotonic_ns = monotonic_now()};
+                return sulfur_event_enqueue(context->events, &sulfur_input_clipboard_event_type, &event);
+            }
+            return SULFUR_STATUS_SUCCESS;
+        }
+    }
+    return SULFUR_STATUS_INVALID_ARGUMENT;
+}
+
+sulfur_status sulfur_input_clipboard_query(const sulfur_input_context *context,
+    uint64_t window_id, bool *available,
+    const char **mime_types, size_t mime_capacity, size_t *mime_count)
+{
+    (void)window_id;
+    if (context == NULL || available == NULL || mime_count == NULL || !owner_thread(context))
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    *available = context->clipboard_available;
+    *mime_count = context->clipboard_offer_count;
+    if (mime_types != NULL)
+        for (size_t i = 0U; i < context->clipboard_offer_count && i < mime_capacity; ++i)
+            mime_types[i] = context->clipboard_offers[i].mime_type;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_input_clipboard_get_status(const sulfur_input_context *context,
+    sulfur_input_clipboard_request_id request_id,
+    sulfur_input_clipboard_status *status)
+{
+    if (context == NULL || status == NULL || !owner_thread(context)) return SULFUR_STATUS_INVALID_ARGUMENT;
+    for (size_t i = 0U; i < context->clipboard_request_count; ++i)
+        if (context->clipboard_requests[i].id == request_id) {
+            *status = context->clipboard_requests[i].status;
+            return SULFUR_STATUS_SUCCESS;
+        }
+    return SULFUR_STATUS_INVALID_ARGUMENT;
+}
+
+static sulfur_status copy_input_event(void *destination, const void *source, void *user)
+{
+    (void)user;
+    const sulfur_input_event *from = source;
+    sulfur_input_event *to = destination;
+    *to = *from;
+    to->text = NULL;
+    to->native_data = NULL;
+    if (from->text != NULL) {
+        to->text = strdup(from->text);
+        if (to->text == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    if (from->native_size != 0U) {
+        if (from->native_data == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
+        void *copy = malloc(from->native_size);
+        if (copy == NULL) { free((void *)to->text); return SULFUR_STATUS_ALLOCATION_FAILED; }
+        memcpy(copy, from->native_data, from->native_size);
+        to->native_data = copy;
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static void destroy_input_event(void *payload, void *user)
+{
+    (void)user;
+    sulfur_input_event *event = payload;
+    free((void *)event->text);
+    free((void *)event->native_data);
+}
+
+const sulfur_event_type sulfur_input_event_type = {
+    .size = sizeof(sulfur_input_event),
+    .copy = copy_input_event,
+    .destroy = destroy_input_event,
+};

@@ -706,34 +706,10 @@ static sulfur_status radix_sort_device_impl(sulfur_math_context *context, void *
                                       readback_seconds, has_dev_time);
     /* Record COMPLETE recurring caller-visible cost decomposed into fixed, transfer, and compute */
     const double work_ops = count > 1U ? (double)count * log2((double)count) : 0.0;
-    const double xfer_bytes = (double)(data_bytes * 2U);
-    if (record_profile && work_ops > 0.0 && xfer_bytes > 0.0 && isfinite(recurring_elapsed)) {
-        sulfur_math_class_profile *profile =
-            &context->profiles[SULFUR_MATH_CLASS_SORT][wide ? 1U : 0U];
-        const double xfer_s = upload_seconds + readback_seconds;
-        const double fixed_s = (has_dev_time && compute_host > compute_device)
-            ? (compute_host - compute_device) : 0.0;
-        const double comp_s = recurring_elapsed > (xfer_s + fixed_s)
-            ? (recurring_elapsed - xfer_s - fixed_s) : 0.0;
-        const double obs_op = comp_s / work_ops;
-        const double obs_byte = xfer_s / xfer_bytes;
-        if (profile->scheduled_samples == 0U) {
-            profile->scheduled_fixed_seconds = fixed_s;
-            profile->scheduled_seconds_per_op = obs_op;
-            profile->scheduled_seconds_per_byte = obs_byte;
-        } else {
-            const double alpha = profile->scheduled_samples < 4U ? 0.35 : 0.15;
-            profile->scheduled_fixed_seconds =
-                (1.0 - alpha) * profile->scheduled_fixed_seconds + alpha * fixed_s;
-            profile->scheduled_seconds_per_op =
-                (1.0 - alpha) * profile->scheduled_seconds_per_op + alpha * obs_op;
-            profile->scheduled_seconds_per_byte =
-                (1.0 - alpha) * profile->scheduled_seconds_per_byte + alpha * obs_byte;
-        }
-        if (work_ops > profile->max_scheduled_work_ops) {
-            profile->max_scheduled_work_ops = work_ops;
-        }
-        ++profile->scheduled_samples;
+    if (record_profile) {
+        sulfur_scheduler_observe_resident(context->policy, SULFUR_MATH_CLASS_SORT, wide, work_ops,
+            data_bytes * 2U, upload_seconds + readback_seconds, recurring_elapsed,
+            has_dev_time ? fmax(0.0, compute_host - compute_device) : 0.0);
     }
     return SULFUR_STATUS_SUCCESS;
 }

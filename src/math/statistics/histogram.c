@@ -644,7 +644,7 @@ static sulfur_status histogram_run(sulfur_math_context *context, const hist_para
     const uint64_t strat_key = sulfur_math_workload_key(
         SULFUR_MATH_CLASS_HISTOGRAM, 0U, hp->type, count, hp->bin_count);
     char reason[128] = {0};
-    const bool allow_mt = count >= 32768U && hp->bin_count <= 65536U;
+    const bool allow_mt = count > 1U && hp->bin_count <= 65536U;
     const sulfur_math_strategy strat = sulfur_math_choose_strategy(
         context, strat_key, work_ops, xfer_bytes, allow_mt, hp->gpu_scale_valid,
         reason, sizeof(reason));
@@ -758,8 +758,8 @@ static sulfur_status histogram_run(sulfur_math_context *context, const hist_para
             : NULL;
         if (worker_bins != NULL) {
             hist_native_parallel_ctx pctx = {hp, values, elem_size, worker_bins};
-            workers = sulfur_native_pool_parallel_for(
-                pool, count, 16384U, hist_native_parallel_slice, &pctx);
+            workers = sulfur_scheduler_native_for(
+                pool, count, work_ops, hist_native_parallel_slice, &pctx);
             memset(bins_out, 0, (size_t)bins_bytes);
             for (uint32_t w = 0U; w < workers; ++w) {
                 const uint64_t *wb = worker_bins + (size_t)w * (size_t)hp->bin_count;

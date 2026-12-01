@@ -1,6 +1,7 @@
 #include "scene_internal.h"
 
 #include <sulfur/math/arithmetic.h>
+#include <sulfur/scheduler_native.h>
 
 #include <math.h>
 #include <stdatomic.h>
@@ -488,6 +489,8 @@ static bool valid_node_associations(const sulfur_scene_asset *asset, const sulfu
         (node->mesh == UINT32_MAX || node->mesh < asset->mesh_count) &&
         (node->camera == UINT32_MAX || node->camera < asset->camera_count) &&
         (node->light == UINT32_MAX || node->light < asset->light_count) &&
+        (node->appearance_texture_transform == NULL ||
+            sulfur_texture_transform_valid(*node->appearance_texture_transform)) &&
         sulfur_transform_is_affine_f32(node->local) && sulfur_transform_is_affine_f32(node->geometry_to_node) &&
         valid_placement(&node->placement) && (!coverage.enabled ||
             (coverage.mode >= SULFUR_COVERAGE_OPAQUE && coverage.mode <= SULFUR_COVERAGE_BLENDED &&
@@ -1184,6 +1187,48 @@ bool sulfur_scene_instance_is_evaluated(const sulfur_scene_instance *instance)
     return instance != NULL && instance->dirty_from == UINT32_MAX;
 }
 
+struct visible_bounds_slice {
+    sulfur_aabbd bounds;
+    bool found;
+    sulfur_status status;
+};
+
+struct visible_bounds_work {
+    const sulfur_scene_instance *instance;
+    struct visible_bounds_slice ranges[SULFUR_SCHEDULER_NATIVE_MAX_WORKERS];
+};
+
+static void include_bounds(sulfur_aabbd *bounds, bool *found, const sulfur_aabbd *node)
+{
+    if (!*found) {
+        *bounds = *node;
+        *found = true;
+    } else {
+        bounds->min.x = fmin(bounds->min.x, node->min.x);
+        bounds->min.y = fmin(bounds->min.y, node->min.y);
+        bounds->min.z = fmin(bounds->min.z, node->min.z);
+        bounds->max.x = fmax(bounds->max.x, node->max.x);
+        bounds->max.y = fmax(bounds->max.y, node->max.y);
+        bounds->max.z = fmax(bounds->max.z, node->max.z);
+    }
+}
+
+static void visible_bounds_range(void *user, uint64_t first, uint64_t end, uint32_t worker)
+{
+    struct visible_bounds_work *work = user;
+    const sulfur_scene_instance *instance = work->instance;
+    struct visible_bounds_slice *slice = &work->ranges[worker];
+    *slice = (struct visible_bounds_slice){.status = SULFUR_STATUS_SUCCESS};
+    for (uint64_t i = first; i < end; ++i) {
+        const sulfur_scene_mesh *mesh = sulfur_scene_node_mesh(instance, (uint32_t)i);
+        if (mesh == NULL || mesh->geometry.vertex_count == 0U || !instance->nodes[i].resolved_visible) continue;
+        sulfur_aabbd node;
+        slice->status = sulfur_scene_instance_get_bounds(instance, (uint32_t)i, &node);
+        if (slice->status != SULFUR_STATUS_SUCCESS) return;
+        include_bounds(&slice->bounds, &slice->found, &node);
+    }
+}
+
 sulfur_status sulfur_scene_instance_visible_bounds(const sulfur_scene_instance *instance, sulfur_aabbd *bounds,
     bool *found)
 {
@@ -1192,23 +1237,14 @@ sulfur_status sulfur_scene_instance_visible_bounds(const sulfur_scene_instance *
     }
     *found = false;
     *bounds = (sulfur_aabbd){0};
-    for (uint32_t i = 0U; i < instance->asset->node_count; ++i) {
-        const sulfur_scene_mesh *mesh = sulfur_scene_node_mesh(instance,i);
-        if (mesh == NULL || mesh->geometry.vertex_count == 0U || !instance->nodes[i].resolved_visible) continue;
-        sulfur_aabbd node;
-        const sulfur_status status = sulfur_scene_instance_get_bounds(instance,i,&node);
-        if (status != SULFUR_STATUS_SUCCESS) return status;
-        if (!*found) {
-            *bounds = node;
-            *found = true;
-        } else {
-            bounds->min.x = fmin(bounds->min.x,node.min.x);
-            bounds->min.y = fmin(bounds->min.y,node.min.y);
-            bounds->min.z = fmin(bounds->min.z,node.min.z);
-            bounds->max.x = fmax(bounds->max.x,node.max.x);
-            bounds->max.y = fmax(bounds->max.y,node.max.y);
-            bounds->max.z = fmax(bounds->max.z,node.max.z);
-        }
+    struct visible_bounds_work work;
+    work.instance = instance;
+    const uint32_t count = instance->asset->node_count;
+    const uint32_t workers = sulfur_scheduler_run_native(count, 36.0 * count, visible_bounds_range, &work);
+    for (uint32_t i = 0U; i < workers; ++i) {
+        const struct visible_bounds_slice *slice = &work.ranges[i];
+        if (slice->found) include_bounds(bounds, found, &slice->bounds);
+        if (slice->status != SULFUR_STATUS_SUCCESS) return slice->status;
     }
     return SULFUR_STATUS_SUCCESS;
 }

@@ -561,30 +561,9 @@ static sulfur_status ray_query_execute_f32(sulfur_math_context *context, size_t 
     }
 
     sulfur_scheduler_device *sdev = &context->scheduler->devices[dev_idx];
-    if (sdev->device == NULL) {
-        sulfur_compute_capabilities open_features = {
-            .float_64 = sdev->info.capabilities.float_64,
-            .integer_64 = sdev->info.capabilities.integer_64,
-            .storage_buffer_float_64 = sdev->info.capabilities.storage_buffer_float_64,
-            .storage_buffer_integer_64 = sdev->info.capabilities.storage_buffer_integer_64,
-            .subgroup_arithmetic = sdev->info.capabilities.subgroup_arithmetic,
-            .subgroup_ballot = sdev->info.capabilities.subgroup_ballot,
-            .subgroup_vote = sdev->info.capabilities.subgroup_vote,
-            .subgroup_shuffle = sdev->info.capabilities.subgroup_shuffle,
-            .subgroup_compute = sdev->info.capabilities.subgroup_compute,
-            .cooperative_matrix = sdev->info.capabilities.cooperative_matrix,
-            .ray_query = sdev->info.capabilities.ray_query,
-            .integer_dot_product = sdev->info.capabilities.integer_dot_product,
-        };
-        const sulfur_status os = sulfur_device_open(context->scheduler->context, dev_idx,
-                                                    &open_features, &sdev->device);
-        if (os != SULFUR_STATUS_SUCCESS) {
-            return SULFUR_STATUS_UNSUPPORTED;
-        }
-    }
-    if (!sdev->device->enabled_features.ray_query) {
-        return SULFUR_STATUS_UNSUPPORTED;
-    }
+    const sulfur_status opened = sulfur_scheduler_open_device(context->scheduler, dev_idx,
+        (sulfur_compute_capabilities){.ray_query = true});
+    if (opened != SULFUR_STATUS_SUCCESS) return SULFUR_STATUS_UNSUPPORTED;
     sulfur_status status = ray_query_init(context, sdev->device, dev_idx);
     if (status != SULFUR_STATUS_SUCCESS) {
         return status;
@@ -1034,6 +1013,23 @@ static sulfur_status ray_tri_partition(void *user, uint64_t first, uint32_t coun
     return SULFUR_STATUS_SUCCESS;
 }
 
+struct triangle_ray_work {
+    const void *rays, *triangles;
+    void *hits;
+    uint32_t triangle_count;
+    bool fp64;
+};
+
+static void triangle_ray_range(void *user, uint64_t first, uint64_t end, uint32_t worker)
+{
+    (void)worker;
+    const struct triangle_ray_work *work = user;
+    const size_t ray_stride = work->fp64 ? sizeof(sulfur_rayd) : sizeof(sulfur_rayf);
+    const size_t hit_stride = work->fp64 ? sizeof(sulfur_ray_hitd) : sizeof(sulfur_ray_hitf);
+    sulfur_ray_triangles_native(work->fp64, (const unsigned char *)work->rays + first * ray_stride,
+        end - first, work->triangles, work->triangle_count, (unsigned char *)work->hits + first * hit_stride);
+}
+
 static sulfur_status ray_intersect_batch(sulfur_math_context *context, bool fp64,
                                          const void *rays, uint64_t ray_count,
                                          const void *triangles, uint32_t triangle_count,
@@ -1090,50 +1086,34 @@ static sulfur_status ray_intersect_batch(sulfur_math_context *context, bool fp64
                 }
                 rq_excl = "scene bounds exceed ray_query precision envelope; using compute shader";
             } else {
-                uint32_t cand_ids[SULFUR_MATH_VARIANT_CANDIDATES] = {0};
-                uint32_t cand_count = 0U;
-                if (!force_ray_query) {
-                    cand_ids[cand_count++] = 0U; /* ordinary compute */
-                }
-                for (size_t i = 0U; i < context->scheduler->count &&
-                                    cand_count < SULFUR_MATH_VARIANT_CANDIDATES; ++i) {
-                    if (context->scheduler->devices[i].info.capabilities.ray_query) {
-                        cand_ids[cand_count++] = (uint32_t)(i + 1U);
-                    }
-                }
-                if (cand_count == 0U) {
-                    if (force_ray_query) {
-                        return SULFUR_STATUS_UNSUPPORTED;
-                    }
+                uint32_t chosen = 0U;
+                const sulfur_status variant_status = sulfur_scheduler_feature_variant(context->scheduler,
+                    context->policy, variant_key, (sulfur_compute_capabilities){.ray_query = true},
+                    force_ray_query, &chosen);
+                if (variant_status != SULFUR_STATUS_SUCCESS) {
+                    if (force_ray_query) return variant_status;
                     rq_excl = "no ray_query capable device available";
-                } else {
-                    const uint32_t chosen = force_ray_query
-                        ? cand_ids[0]
-                        : sulfur_math_variant_choose(context, variant_key, cand_ids, cand_count);
-                    if (chosen != 0U) {
-                        const size_t rq_dev = (size_t)(chosen - 1U);
-                        const sulfur_status rq_stat = ray_query_execute_f32(
-                            context, rq_dev, rays, ray_count, triangles, triangle_count,
-                            hits, operation_started);
-                        if (rq_stat == SULFUR_STATUS_SUCCESS) {
-                            if (!force_ray_query) {
-                                const double cost = context->last_diagnostics.upload_seconds +
-                                                    context->last_diagnostics.compute_host_seconds +
-                                                    context->last_diagnostics.readback_seconds;
-                                sulfur_math_variant_observe(context, variant_key, chosen, cost);
-                            }
-                            return SULFUR_STATUS_SUCCESS;
+                } else if (chosen != 0U) {
+                    const size_t rq_dev = (size_t)(chosen - 1U);
+                    const sulfur_status rq_stat = ray_query_execute_f32(
+                        context, rq_dev, rays, ray_count, triangles, triangle_count,
+                        hits, operation_started);
+                    if (rq_stat == SULFUR_STATUS_SUCCESS) {
+                        if (!force_ray_query) {
+                            const double cost = context->last_diagnostics.upload_seconds +
+                                                context->last_diagnostics.compute_host_seconds +
+                                                context->last_diagnostics.readback_seconds;
+                            sulfur_math_variant_observe(context, variant_key, chosen, cost);
                         }
-                        if (force_ray_query || rq_stat != SULFUR_STATUS_UNSUPPORTED) {
-                            return rq_stat;
-                        }
-                        sulfur_math_variant_mark_unavailable(context, variant_key, chosen);
-                        rq_excl = "ray_query unsupported on selected device";
-                    } else if (cand_count > 1U) {
-                        rq_excl = "compute shader selected by measured recurring cost";
-                    } else {
-                        rq_excl = "no ray_query capable device available";
+                        return SULFUR_STATUS_SUCCESS;
                     }
+                    if (force_ray_query || rq_stat != SULFUR_STATUS_UNSUPPORTED) {
+                        return rq_stat;
+                    }
+                    sulfur_math_variant_mark_unavailable(context, variant_key, chosen);
+                    rq_excl = "ray_query unsupported on selected device";
+                } else {
+                    rq_excl = "compute shader selected by measured recurring cost";
                 }
             }
         }
@@ -1281,9 +1261,17 @@ static sulfur_status ray_intersect_batch(sulfur_math_context *context, bool fp64
     }
 
     const double started = sulfur_math_now();
-    sulfur_ray_triangles_native(fp64, rays, ray_count, triangles, triangle_count, hits);
-    sulfur_math_record_native(context, SULFUR_MATH_CLASS_GEOMETRY, fp64,
-                              work_ops, xfer, sulfur_math_now() - started);
+    struct triangle_ray_work work = {rays, triangles, hits, triangle_count, fp64};
+    const size_t ray_stride = fp64 ? sizeof(sulfur_rayd) : sizeof(sulfur_rayf);
+    const size_t triangle_stride = fp64 ? sizeof(sulfur_triangled) : sizeof(sulfur_trianglef);
+    const size_t hit_stride = fp64 ? sizeof(sulfur_ray_hitd) : sizeof(sulfur_ray_hitf);
+    const bool independent = !sulfur_math_ranges_overlap(rays, ray_count * ray_stride, hits, ray_count * hit_stride)
+        && !sulfur_math_ranges_overlap(triangles, triangle_count * triangle_stride, hits, ray_count * hit_stride);
+    const uint32_t workers = context != NULL && independent ?
+        sulfur_scheduler_run_native(ray_count, work_ops, triangle_ray_range, &work) :
+        sulfur_scheduler_native_for(NULL, ray_count, work_ops, triangle_ray_range, &work);
+    sulfur_math_record_native_ex(context, SULFUR_MATH_CLASS_GEOMETRY, fp64, work_ops, xfer,
+        sulfur_math_now() - started, workers, workers > 1U ? "native-multi" : "native-single", NULL, NULL);
     return SULFUR_STATUS_SUCCESS;
 }
 

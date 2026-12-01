@@ -161,14 +161,6 @@ cc_binary(
     visibility = ["//examples:__pkg__"],
 )
 
-cc_binary(
-    name = "mesh",
-    srcs = ["mesh.c"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
-    deps = ["//:sulfur_format_obj", "//:sulfur_graphics_mesh", "//:sulfur_math_native", "//:sulfur_window"],
-    visibility = ["//examples:__pkg__"],
-)
-
 [
     cc_binary(
         name = name,
@@ -198,7 +190,7 @@ cc_binary(
 
 filegroup(
     name = "x3d_fixtures",
-    srcs = glob(["x3d_fixtures/*.x3d"]) + ["x3d_fixtures/LICENSE"],
+    srcs = glob(["x3d_fixtures/*.x3d", "x3d_fixtures/*.png", "x3d_fixtures/*.jpg"]) + ["x3d_fixtures/LICENSE"],
     visibility = ["//tests/unit/format:__pkg__", "//tests/integration/format:__pkg__"],
 )
 
@@ -208,6 +200,7 @@ cc_binary(
     data = [":x3d_fixtures"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     deps = ["//:sulfur_event", "//:sulfur_format_svg", "//:sulfur_format_x3d_static_scene", "//:sulfur_graphics", "//:sulfur_graphics_scene",
-            "//:sulfur_input", "//:sulfur_network", "//:sulfur_ui", "//:sulfur_window", "//examples:visual_options"],
+            "//:sulfur_input", "//:sulfur_math_native", "//:sulfur_network", "//:sulfur_ui", "//:sulfur_window", "//examples:visual_options"],
+    linkopts = ["-lpthread"],
     visibility = ["//examples:__pkg__"],
 )

@@ -2,6 +2,7 @@
 #define SULFUR_GRAPHICS_INTERNAL_H
 
 #include <sulfur/graphics.h>
+#include <sulfur/text.h>
 
 #include "device/device_internal.h"
 #include "memory/memory_internal.h"
@@ -27,23 +28,8 @@ struct sulfur_graphics_aux_vec4 {
 
 struct sulfur_graphics_font {
     sulfur_graphics_context *context;
-    unsigned char *data;
-    size_t size;
-    uint32_t cmap;
-    uint32_t glyf;
-    uint32_t loca;
-    uint32_t hmtx;
-    uint32_t glyf_length;
-    uint32_t loca_length;
-    uint16_t units_per_em;
-    uint16_t glyph_count;
-    uint16_t metric_count;
-    int16_t ascent;
-    int16_t descent;
-    int16_t line_gap;
-    bool short_loca;
+    sulfur_font *native;
     bool owned;
-    struct sulfur_graphics_cached_glyph **glyph_cache;
 };
 
 struct sulfur_graphics_context {
@@ -59,7 +45,7 @@ struct sulfur_graphics_context {
     VkDescriptorSetLayout texture_descriptor_layout;
     VkDescriptorSetLayout material_descriptor_layout;
     struct sulfur_graphics_environment_backend *environment_backend;
-    VkSampler material_repeat_samplers[2];
+    VkSampler material_repeat_samplers[3][2];
     sulfur_graphics_texture *material_neutral;
     float retention_preference;
     uint64_t retained_pane_bytes;
@@ -75,6 +61,7 @@ struct sulfur_graphics_geometry {
     uint32_t index_count;
     sulfur_graphics_topology topology;
     uint32_t frame_references;
+    bool release_pending;
     bool has_texcoords;
     bool has_normals;
     uint64_t revision;
@@ -122,7 +109,10 @@ struct sulfur_graphics_texture {
     bool initialized;
     bool premultiplied;
     bool supports_data_view;
+    bool separate_data;
+    VkFormat upload_format;
     bool frame_owned;
+    bool release_pending;
     struct sulfur_graphics_texture_watcher *watchers;
     VkDeviceSize allocated_size;
     struct sulfur_memory_budget *budget;

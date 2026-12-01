@@ -4,6 +4,7 @@
 #include <sulfur/format/x3d.h>
 #include <sulfur/format/mesh.h>
 #include <sulfur/scene.h>
+#include <sulfur/text.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -29,6 +30,8 @@ typedef struct sulfur_x3d_scene_info {
     uint32_t viewpoint_count, authored_viewpoint_count;
     size_t unsupported_count;
     sulfur_x3d_document_diagnostic first_unsupported;
+    size_t mapping_fallback_count;
+    sulfur_x3d_document_diagnostic first_mapping_fallback;
 } sulfur_x3d_scene_info;
 
 typedef struct sulfur_x3d_binding {
@@ -38,6 +41,8 @@ typedef struct sulfur_x3d_binding {
     sulfur_vec3f bounds_center, bounds_size;
     uint32_t back_material;
     sulfur_scene_material_coverage coverage;
+    uint32_t texture, image, texture_transform;
+    uint32_t font_style;
 } sulfur_x3d_binding;
 
 typedef struct sulfur_x3d_material_texture {
@@ -48,6 +53,8 @@ typedef struct sulfur_x3d_material_texture {
 
 sulfur_status sulfur_x3d_get_binding(const sulfur_x3d *model, uint32_t source_node, sulfur_x3d_binding *binding);
 const sulfur_mesh *sulfur_x3d_get_explicit_mesh(const sulfur_x3d *model, uint32_t source_node);
+const sulfur_spatial_text *sulfur_x3d_get_text(const sulfur_x3d *model, uint32_t source_node);
+const char *sulfur_x3d_get_font_language(const sulfur_x3d *model, uint32_t source_node);
 /* Borrowed until the model is destroyed. A mapping without a texture has texture_node == UINT32_MAX. */
 const sulfur_x3d_material_texture *sulfur_x3d_get_material_texture(
     const sulfur_x3d *model, uint32_t material_node, const char *field);

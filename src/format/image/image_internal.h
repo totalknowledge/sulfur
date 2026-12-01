@@ -6,6 +6,7 @@
 struct sulfur_image {
     sulfur_image_info info;
     uint8_t *pixels;
+    uint8_t *data_pixels;
     sulfur_image_png_info png;
     sulfur_image_jpeg_info jpeg;
 };

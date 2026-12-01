@@ -431,7 +431,7 @@ static sulfur_status sdf_grid_batch(sulfur_math_context *context, bool wide,
     const uint64_t strat_key = sulfur_math_workload_key(
         SULFUR_MATH_CLASS_DISTANCE_FIELD, 0U, wide ? SULFUR_MATH_F64 : SULFUR_MATH_F32,
         total_voxels, primitive_count);
-    const bool allow_multi = total_rows >= 32U && work_ops >= 2.0e5;
+    const bool allow_multi = total_rows > 1U;
     const bool allow_sched = context != NULL && !context->scheduler_unavailable &&
                              wg_x <= 65535U && wg_y <= 65535U;
     char reason[128] = {0};
@@ -555,15 +555,16 @@ static sulfur_status sdf_grid_batch(sulfur_math_context *context, bool wide,
         .ny = ny,
         .out = out,
     };
-    uint32_t workers_used = 1U;
+    uint32_t workers_used = 0U;
     if (strat == SULFUR_MATH_STRATEGY_NATIVE_MULTI && allow_multi) {
         sulfur_native_pool *pool = sulfur_math_get_native_pool(context);
         if (pool != NULL && sulfur_native_pool_size(pool) > 1U) {
-            workers_used = sulfur_native_pool_parallel_for(
-                pool, total_rows, 8U, sdf_mt_fn, &args);
+            workers_used = sulfur_scheduler_native_for(
+                pool, total_rows, work_ops, sdf_mt_fn, &args);
         }
     }
-    if (workers_used <= 1U) {
+    if (workers_used == 0U) {
+        workers_used = 1U;
         sdf_native_rows(&args, 0U, total_rows);
     }
     const double native_elapsed = sulfur_math_now() - native_started;

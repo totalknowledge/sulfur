@@ -64,6 +64,13 @@ sulfur_status sulfur_image_get_pixels(const sulfur_image *image,
     return SULFUR_STATUS_SUCCESS;
 }
 
+sulfur_status sulfur_image_get_data_pixels(const sulfur_image *image, const uint8_t **pixels)
+{
+    const sulfur_status status = sulfur_image_get_pixels(image, pixels);
+    if (status == SULFUR_STATUS_SUCCESS && image->data_pixels != NULL) *pixels = image->data_pixels;
+    return status;
+}
+
 sulfur_status sulfur_image_get_pixels_rgba32f(const sulfur_image *image, const float **pixels)
 {
     if (image == NULL || pixels == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
@@ -102,6 +109,7 @@ void sulfur_image_destroy(sulfur_image *image)
     if (image == NULL) {
         return;
     }
+    free(image->data_pixels);
     free(image->pixels);
     free(image);
 }
@@ -166,6 +174,45 @@ static sulfur_image_limits image_limits(const sulfur_image_limits *limits)
         resolved.max_jpeg_scans = 256U;
     }
     return resolved;
+}
+
+sulfur_status sulfur_image_create(const sulfur_image_info *info, const void *pixels,
+    const sulfur_image_limits *limits, sulfur_image **image)
+{
+    if (image == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
+    *image = NULL;
+    if (info == NULL || pixels == NULL || info->alpha_mode != SULFUR_IMAGE_ALPHA_STRAIGHT ||
+        (info->color_encoding != SULFUR_IMAGE_COLOR_SRGB && info->color_encoding != SULFUR_IMAGE_COLOR_LINEAR) ||
+        (info->pixel_format != SULFUR_IMAGE_RGBA8 && info->pixel_format != SULFUR_IMAGE_RGBA32F) ||
+        (info->pixel_format == SULFUR_IMAGE_RGBA32F && info->color_encoding != SULFUR_IMAGE_COLOR_LINEAR)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    const sulfur_image_limits resolved = image_limits(limits);
+    sulfur_status status = check_image_limits(info->width, info->height, &resolved);
+    if (status != SULFUR_STATUS_SUCCESS) return status;
+    const size_t pixel_bytes = info->pixel_format == SULFUR_IMAGE_RGBA8 ? 4U : 4U * sizeof(float);
+    if (info->width > resolved.max_decoded_bytes / pixel_bytes) return SULFUR_STATUS_INVALID_RANGE;
+    const size_t row = (size_t)info->width * pixel_bytes;
+    if (info->height > resolved.max_decoded_bytes / row || info->stride < row || info->byte_count < row ||
+        (size_t)(info->height - 1U) > (info->byte_count - row) / info->stride) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    sulfur_image *created = calloc(1, sizeof(*created));
+    if (created == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+    created->info = *info;
+    created->info.stride = row;
+    created->info.byte_count = row * info->height;
+    created->info.has_separate_data = false;
+    created->pixels = malloc(created->info.byte_count);
+    if (created->pixels == NULL) {
+        free(created);
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    for (uint32_t y = 0; y < info->height; ++y) {
+        memcpy(created->pixels + y * row, (const uint8_t *)pixels + y * info->stride, row);
+    }
+    *image = created;
+    return SULFUR_STATUS_SUCCESS;
 }
 
 typedef struct deflate_bits {
@@ -786,7 +833,7 @@ static sulfur_status png_unfilter(uint8_t *current, const uint8_t *previous, siz
 }
 
 static sulfur_status png_pixels(png_decoder *png, const png_pass *passes, size_t pass_count,
-    size_t channels, uint8_t *raw, sulfur_image *image)
+    size_t channels, uint8_t *raw, const sulfur_image_limits *limits, sulfur_image *image)
 {
     const uint8_t type = png->info.color_type, depth = png->info.bit_depth;
     const bool grayscale = type == 0U || type == 4U;
@@ -800,6 +847,16 @@ static sulfur_status png_pixels(png_decoder *png, const png_pass *passes, size_t
             return SULFUR_STATUS_INVALID_ARGUMENT;
         }
         matrix = transform;
+    }
+    if (limits->retain_png_samples && (gamma != 0.0 || matrix != NULL)) {
+        if (image->info.byte_count > limits->max_decoded_bytes / 2U) return SULFUR_STATUS_INVALID_RANGE;
+        image->data_pixels = malloc(image->info.byte_count);
+        if (image->data_pixels == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+        image->info.has_separate_data = true;
+    }
+    uint8_t source_palette[sizeof(png->palette)];
+    if (image->data_pixels != NULL && type == 3U) {
+        memcpy(source_palette, png->palette, sizeof(source_palette));
     }
     for (size_t i = 0U; i < png->palette_count && type == 3U; ++i) {
         uint8_t *entry = png->palette[i];
@@ -818,9 +875,11 @@ static sulfur_status png_pixels(png_decoder *png, const png_pass *passes, size_t
             if (status != SULFUR_STATUS_SUCCESS) {
                 return status;
             }
-            uint8_t *dest = image->pixels + (size_t)(layout->y + y * layout->step_y) * image->info.stride;
+            const size_t row_start = (size_t)(layout->y + y * layout->step_y) * image->info.stride;
             for (uint32_t x = 0U; x < layout->width; ++x) {
-                uint8_t *pixel = dest + (size_t)(layout->x + x * layout->step_x) * 4U;
+                const size_t offset = row_start + (size_t)(layout->x + x * layout->step_x) * 4U;
+                uint8_t *pixel = image->pixels + offset;
+                uint8_t *sample = image->data_pixels != NULL ? image->data_pixels + offset : NULL;
                 const size_t index = (size_t)x * channels;
                 const uint16_t first = png_sample(raw, index, depth);
                 if (type == 3U) {
@@ -828,6 +887,7 @@ static sulfur_status png_pixels(png_decoder *png, const png_pass *passes, size_t
                         return SULFUR_STATUS_INVALID_ARGUMENT;
                     }
                     memcpy(pixel, png->palette[first], 4U);
+                    if (sample != NULL) memcpy(sample, source_palette + (size_t)first * 4U, 4U);
                     continue;
                 }
                 const uint16_t color[] = {first, grayscale ? first : png_sample(raw, index + 1U, depth),
@@ -839,6 +899,10 @@ static sulfur_status png_pixels(png_decoder *png, const png_pass *passes, size_t
                 }
                 png_write_rgb(pixel, color, maximum, gamma, matrix);
                 pixel[3] = (uint8_t)((alpha * 255U + maximum / 2U) / maximum);
+                if (sample != NULL) {
+                    png_write_rgb(sample, color, maximum, 0.0, NULL);
+                    sample[3] = pixel[3];
+                }
             }
             previous = raw;
             raw += layout->row_bytes;
@@ -914,9 +978,16 @@ static sulfur_status decode_png(const uint8_t *bytes, size_t size, const sulfur_
             SULFUR_STATUS_INVALID_ARGUMENT;
     }
     if (status == SULFUR_STATUS_SUCCESS) {
-        status = png_pixels(&png, passes, pass_count, channels, raw, *image);
+        status = png_pixels(&png, passes, pass_count, channels, raw, limits, *image);
         if (status == SULFUR_STATUS_SUCCESS) {
-            (*image)->png = png.info;
+            sulfur_image *decoded = *image;
+            if (decoded->data_pixels != NULL &&
+                memcmp(decoded->pixels, decoded->data_pixels, decoded->info.byte_count) == 0) {
+                free(decoded->data_pixels);
+                decoded->data_pixels = NULL;
+                decoded->info.has_separate_data = false;
+            }
+            decoded->png = png.info;
         } else {
             sulfur_image_destroy(*image);
             *image = NULL;

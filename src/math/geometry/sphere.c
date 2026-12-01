@@ -69,8 +69,9 @@ static sulfur_status sphere_batch(sulfur_math_context *context, bool wide,
         ray_count, sphere_count);
     char reason[128] = {0};
     const sulfur_math_strategy strat = sulfur_math_choose_strategy(
-        context, strat_key, work_ops, transfer, ray_count >= 256U && sphere_count != 0U,
+        context, strat_key, work_ops, transfer, ray_count > 1U && sphere_count != 0U,
         sphere_count != 0U, reason, sizeof(reason));
+    sphere_native_ctx nctx = {rays, spheres, hits, sphere_count, wide};
     const char *excl = NULL;
     if (sphere_count != 0U && strat == SULFUR_MATH_STRATEGY_SCHEDULED) {
         const sulfur_compute_binding_desc descriptions[3] = {
@@ -112,6 +113,8 @@ static sulfur_status sphere_batch(sulfur_math_context *context, bool wide,
                 .partition = sphere_partition,
                 .user = &state,
                 .profile_key = ((uint64_t)wide << 48U) ^ sphere_count ^ 0x53504852ULL,
+                .native_partition = sulfur_ray_spheres_native_slice,
+                .native_user = &nctx,
             };
             sulfur_math_begin_operation(context);
             status = sulfur_math_execute_scheduled(context, SULFUR_MATH_CLASS_GEOMETRY,
@@ -121,10 +124,12 @@ static sulfur_status sphere_batch(sulfur_math_context *context, bool wide,
                 const bool was_cold = context->last_diagnostics.buffer_allocations > 0U ||
                                       context->last_diagnostics.initialization_seconds > 0.005 ||
                                       context->last_diagnostics.partitions >
-                                          context->last_diagnostics.participating_devices;
-                const double rec = context->last_diagnostics.upload_seconds +
-                                   context->last_diagnostics.compute_host_seconds +
-                                   context->last_diagnostics.readback_seconds;
+                                          context->last_diagnostics.participating_devices +
+                                          context->last_diagnostics.native_workers;
+                const double rec = context->last_diagnostics.native_workers != 0U
+                    ? context->last_diagnostics.elapsed_seconds
+                    : context->last_diagnostics.upload_seconds + context->last_diagnostics.compute_host_seconds +
+                      context->last_diagnostics.readback_seconds;
                 sulfur_math_observe_strategy(context, strat_key, SULFUR_MATH_STRATEGY_SCHEDULED,
                                              rec > 0.0 ? rec : context->last_diagnostics.elapsed_seconds,
                                              was_cold);
@@ -142,13 +147,12 @@ static sulfur_status sphere_batch(sulfur_math_context *context, bool wide,
         excl = "scheduled ray-sphere execution unsupported";
     }
     const double native_started = sulfur_math_now();
-    sphere_native_ctx nctx = {rays, spheres, hits, sphere_count, wide};
     uint32_t workers = 1U;
     if (sphere_count != 0U &&
         (strat == SULFUR_MATH_STRATEGY_NATIVE_MULTI ||
-         (strat == SULFUR_MATH_STRATEGY_SCHEDULED && ray_count >= 256U))) {
-        workers = sulfur_native_pool_parallel_for(
-            sulfur_math_get_native_pool(context), ray_count, 256U, sulfur_ray_spheres_native_slice, &nctx);
+         strat == SULFUR_MATH_STRATEGY_SCHEDULED)) {
+        workers = sulfur_scheduler_native_for(
+            sulfur_math_get_native_pool(context), ray_count, work_ops, sulfur_ray_spheres_native_slice, &nctx);
     } else {
         sulfur_ray_spheres_native_slice(&nctx, 0U, ray_count, 0U);
     }

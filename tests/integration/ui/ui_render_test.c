@@ -204,6 +204,19 @@ int main(void)
             sulfur_ui_checkbox_control(checkbox), true);
     }
     if (status == SULFUR_STATUS_SUCCESS) status = frame(ui, target, 2.0);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_ui_checkbox_set_value(checkbox, SULFUR_UI_CHECKBOX_CHECKED, false);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_graphics_begin(target, 160U, 100U, 1U);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_graphics_set_orthographic(target, 0.0f, 160.0f, 0.0f, 100.0f);
+        if (status == SULFUR_STATUS_SUCCESS) status = sulfur_ui_render(ui, target, 1.0);
+        sulfur_ui_button_destroy(button);
+        sulfur_ui_context_destroy(ui);
+        ui = NULL;
+        sulfur_status end = sulfur_graphics_end(target);
+        if (status == SULFUR_STATUS_SUCCESS) status = end;
+    }
     sulfur_ui_context_destroy(ui);
     sulfur_image_destroy(icon);
     sulfur_svg_destroy(hit_svg);

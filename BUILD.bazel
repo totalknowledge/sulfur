@@ -82,7 +82,7 @@ cc_library(
 cc_library(
     name = "sulfur_input",
     srcs = ["src/input/input.c"],
-    hdrs = ["include/sulfur/input.h"],
+    hdrs = ["include/sulfur/input.h", "include/sulfur/clipboard.h"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     includes = ["include"],
     deps = [":sulfur_event"],
@@ -189,7 +189,7 @@ cc_library(
     hdrs = ["include/sulfur/scene.h"],
     includes = ["include"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
-    deps = [":sulfur_appearance", ":sulfur_mesh_types", ":sulfur_math_native"],
+    deps = [":sulfur_appearance", ":sulfur_mesh_types", ":sulfur_math_native", ":sulfur_scheduler_native"],
     visibility = ["//visibility:public"],
 )
 
@@ -219,7 +219,7 @@ cc_library(
     hdrs = ["include/sulfur/animation.h"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     includes = ["include"],
-    deps = [":sulfur_scene", ":sulfur_math_native"],
+    deps = [":sulfur_scene", ":sulfur_math_native", ":sulfur_scheduler_native"],
     visibility = ["//visibility:public"],
 )
 
@@ -272,12 +272,23 @@ cc_library(
 )
 
 cc_library(
+    name = "sulfur_text",
+    srcs = ["src/text/font.c"],
+    hdrs = ["include/sulfur/text.h"],
+    textual_hdrs = ["src/text/font_internal.h"],
+    includes = ["include", "src"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    deps = [":sulfur_format_mesh"],
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
     name = "sulfur_format_x3d_static_scene",
     srcs = ["src/format/x3d/x3d.c", "src/format/asset_io_internal.h"],
     hdrs = ["include/sulfur/format/x3d_static_scene.h"],
     includes = ["include"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
-    deps = [":sulfur_format_image", ":sulfur_format_mesh", ":sulfur_format_x3d", ":sulfur_scene", "@expat//:expat"],
+    deps = [":sulfur_format_image", ":sulfur_format_mesh", ":sulfur_format_x3d", ":sulfur_scene", ":sulfur_text", "@expat//:expat"],
     visibility = ["//visibility:public"],
 )
 
@@ -317,6 +328,7 @@ cc_library(
         "src/ui/button.c",
         "src/ui/checkbox.c",
         "src/ui/slider.c",
+        "src/ui/modal.c",
     ],
     hdrs = [
         "include/sulfur/ui.h",
@@ -326,6 +338,7 @@ cc_library(
         "include/sulfur/ui/button.h",
         "include/sulfur/ui/checkbox.h",
         "include/sulfur/ui/slider.h",
+        "include/sulfur/ui/modal.h",
         "src/ui/ui_internal.h",
     ],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
@@ -671,6 +684,20 @@ genrule(
     cmd = "wayland-scanner private-code $(location @wayland_protocols//:stable/tablet/tablet-v2.xml) $@",
 )
 
+genrule(
+    name = "text_input_protocol_header",
+    srcs = ["@wayland_protocols//:unstable/text-input/text-input-unstable-v3.xml"],
+    outs = ["src/window/text-input-unstable-v3-client-protocol.h"],
+    cmd = "wayland-scanner client-header $(location @wayland_protocols//:unstable/text-input/text-input-unstable-v3.xml) $@",
+)
+
+genrule(
+    name = "text_input_protocol_source",
+    srcs = ["@wayland_protocols//:unstable/text-input/text-input-unstable-v3.xml"],
+    outs = ["src/window/text-input-unstable-v3-protocol.c"],
+    cmd = "wayland-scanner private-code $(location @wayland_protocols//:unstable/text-input/text-input-unstable-v3.xml) $@",
+)
+
 [
     [
         genrule(
@@ -790,6 +817,17 @@ genrule(
 )
 
 cc_library(
+    name = "sulfur_scheduler_native",
+    srcs = ["src/scheduler/native.c"],
+    hdrs = ["include/sulfur/scheduler_native.h", "src/scheduler/native_internal.h"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    includes = ["include"],
+    linkopts = ["-lpthread"],
+    linkstatic = True,
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
     name = "sulfur_execution_runtime",
     srcs = [
         "src/device/device.c",
@@ -819,6 +857,7 @@ cc_library(
     linkopts = ["-lm", "-lpthread"],
     linkstatic = True,
     deps = [
+        ":sulfur_scheduler_native",
         ":sulfur_status",
         "//external/vulkan:vulkan_headers",
         "//external/vulkan:vulkan_loader",
@@ -896,6 +935,7 @@ cc_library(
         ":xdg_shell_protocol_header",
         ":xdg_decoration_protocol_header",
         ":cursor_shape_protocol_header",
+        ":text_input_protocol_header",
     ],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     includes = ["include", "src"],
@@ -953,7 +993,7 @@ cc_library(
     ],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     includes = ["include", "src"],
-    deps = [":sulfur", ":sulfur_appearance", ":sulfur_format_image", ":sulfur_format_mesh"],
+    deps = [":sulfur", ":sulfur_appearance", ":sulfur_format_image", ":sulfur_format_mesh", ":sulfur_text"],
     linkstatic = True,
     visibility = ["//visibility:public"],
 )
@@ -979,7 +1019,7 @@ cc_library(
     hdrs = ["include/sulfur/graphics_mesh.h"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     includes = ["include", "src"],
-    deps = [":sulfur", ":sulfur_animation", ":sulfur_format_image", ":sulfur_format_mesh", ":sulfur_graphics"],
+    deps = [":sulfur", ":sulfur_animation", ":sulfur_execution_runtime", ":sulfur_format_image", ":sulfur_format_mesh", ":sulfur_graphics"],
     visibility = ["//visibility:public"],
 )
 

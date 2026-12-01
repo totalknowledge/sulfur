@@ -14,6 +14,29 @@ extern "C" {
 
 typedef struct sulfur_ui_control sulfur_ui_control;
 
+typedef enum sulfur_ui_content_layout {
+    SULFUR_UI_CONTENT_TEXT_ONLY,
+    SULFUR_UI_CONTENT_IMAGE_ONLY,
+    SULFUR_UI_CONTENT_IMAGE_BEFORE_TEXT,
+    SULFUR_UI_CONTENT_IMAGE_AFTER_TEXT,
+    SULFUR_UI_CONTENT_IMAGE_ABOVE_TEXT,
+    SULFUR_UI_CONTENT_IMAGE_BELOW_TEXT,
+} sulfur_ui_content_layout;
+
+typedef enum sulfur_ui_alignment {
+    SULFUR_UI_ALIGN_START,
+    SULFUR_UI_ALIGN_CENTER,
+    SULFUR_UI_ALIGN_END,
+} sulfur_ui_alignment;
+
+typedef enum sulfur_ui_skin_sizing {
+    SULFUR_UI_SKIN_STRETCH,
+    SULFUR_UI_SKIN_CONTAIN,
+    SULFUR_UI_SKIN_COVER,
+    SULFUR_UI_SKIN_NATURAL,
+    SULFUR_UI_SKIN_NINE_SLICE,
+} sulfur_ui_skin_sizing;
+
 typedef enum sulfur_ui_activation_source {
     SULFUR_UI_SOURCE_POINTER,
     SULFUR_UI_SOURCE_TOUCH,
@@ -40,6 +63,7 @@ typedef enum sulfur_ui_role {
     SULFUR_UI_ROLE_BUTTON,
     SULFUR_UI_ROLE_CHECKBOX,
     SULFUR_UI_ROLE_SLIDER,
+    SULFUR_UI_ROLE_GENERIC,
 } sulfur_ui_role;
 
 typedef struct sulfur_ui_accessibility {
@@ -85,6 +109,10 @@ sulfur_status sulfur_ui_control_set_focusable(sulfur_ui_control *control,
                                                bool focusable);
 sulfur_status sulfur_ui_control_set_stacking(sulfur_ui_control *control,
                                               int32_t stacking);
+sulfur_status sulfur_ui_control_set_navigation_order(sulfur_ui_control *control, int32_t order);
+sulfur_status sulfur_ui_control_set_hit_testable(sulfur_ui_control *control, bool hit_testable);
+sulfur_status sulfur_ui_control_set_accepts_input(sulfur_ui_control *control, bool accepts_input);
+sulfur_status sulfur_ui_control_measure(const sulfur_ui_control *control, double *width, double *height);
 sulfur_status sulfur_ui_control_set_padding(sulfur_ui_control *control,
                                              sulfur_ui_insets padding);
 sulfur_status sulfur_ui_control_set_margin(sulfur_ui_control *control,

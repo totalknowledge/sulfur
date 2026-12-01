@@ -20,3 +20,10 @@ cc_test(
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     deps = ["//:sulfur_ui", "@cmocka//:cmocka"],
 )
+
+cc_test(
+    name = "modal_test",
+    srcs = ["modal_test.c"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    deps = ["//:sulfur_ui", "@cmocka//:cmocka"],
+)

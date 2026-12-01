@@ -113,6 +113,7 @@ typedef struct sulfur_graphics_map_sampling {
     float value_gain;
     bool nearest_u;
     bool nearest_v;
+    sulfur_texture_wrap wrap_u, wrap_v;
 } sulfur_graphics_map_sampling;
 
 typedef sulfur_texture_channel sulfur_graphics_opacity_channel;
@@ -141,6 +142,8 @@ typedef struct sulfur_graphics_traditional_material {
     sulfur_graphics_opacity_channel shininess_channel;
     float normal_strength;
     bool shininess_channel_set;
+    sulfur_graphics_material_map occlusion_map;
+    sulfur_graphics_map_sampling occlusion_sampling;
 } sulfur_graphics_traditional_material;
 
 typedef struct sulfur_graphics_material {
@@ -167,6 +170,7 @@ typedef struct sulfur_graphics_material {
     float bump_strength;
     sulfur_graphics_environment *reflection_environment;
     sulfur_color_encoding color_encoding;
+    bool diffuse_map_replaces_color, diffuse_map_replaces_alpha;
 } sulfur_graphics_material;
 
 typedef struct sulfur_graphics_directional_light {
@@ -586,6 +590,7 @@ sulfur_status sulfur_graphics_font_text_contours(
     float size, sulfur_contour_f64 **contours_out, size_t *count_out,
     float *advance_out);
 sulfur_status sulfur_graphics_geometry_destroy(sulfur_graphics_geometry *geometry);
+void sulfur_graphics_geometry_release(sulfur_graphics_geometry *geometry);
 sulfur_status sulfur_graphics_geometry_get_native(
     const sulfur_graphics_geometry *geometry,
     sulfur_graphics_native_geometry *native);
@@ -601,6 +606,7 @@ sulfur_status sulfur_graphics_texture_create_from_image(sulfur_graphics_context 
 sulfur_status sulfur_graphics_texture_update_from_image(sulfur_graphics_texture *texture,
     sulfur_graphics_image_region region, const sulfur_image *image);
 sulfur_status sulfur_graphics_texture_destroy(sulfur_graphics_texture *texture);
+void sulfur_graphics_texture_release(sulfur_graphics_texture *texture);
 sulfur_status sulfur_graphics_target_create(sulfur_graphics_context *context,
                                             VkSurfaceKHR borrowed_surface,
                                             sulfur_graphics_target **target);

@@ -20,6 +20,12 @@ typedef enum sulfur_texture_channel {
     SULFUR_TEXTURE_ALPHA,
 } sulfur_texture_channel;
 
+typedef enum sulfur_texture_wrap {
+    SULFUR_TEXTURE_WRAP_DEFAULT,
+    SULFUR_TEXTURE_WRAP_CLAMP,
+    SULFUR_TEXTURE_WRAP_REPEAT,
+} sulfur_texture_wrap;
+
 typedef enum sulfur_shading_model {
     SULFUR_SHADING_UNLIT,
     SULFUR_SHADING_TRADITIONAL,

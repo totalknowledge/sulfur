@@ -223,9 +223,32 @@ static void test_redirects(void **state)
     assert_int_equal(sulfur_http_get("file:///tmp/missing", NULL, &bad), SULFUR_STATUS_INVALID_ARGUMENT);
 }
 
+static void test_url_resolution(void **state)
+{
+    (void)state;
+    sulfur_http_config config;
+    sulfur_http_config_default(&config);
+    const char *hosts[] = {"www.web3d.org"};
+    config.require_https = true;
+    config.allowed_hosts = hosts;
+    config.allowed_host_count = 1;
+    const char *base = "https://www.web3d.org/archive/redirect/chapter/model.x3d";
+    char *url = NULL;
+    assert_int_equal(sulfur_http_resolve_url(base, "../images/earth.png#fragment", &config, &url), SULFUR_STATUS_SUCCESS);
+    assert_string_equal(url, "https://www.web3d.org/archive/redirect/images/earth.png");
+    free(url);
+    const char *blocked[] = {"http://www.web3d.org/image.png", "//outside.example/image.png", "file:///tmp/image.png",
+        "https://user@www.web3d.org/image.png", "https://www.web3d.org:4430/image.png"};
+    for (size_t i = 0; i < sizeof(blocked) / sizeof(*blocked); ++i) {
+        assert_int_equal(sulfur_http_resolve_url(base, blocked[i], &config, &url), SULFUR_STATUS_INVALID_ARGUMENT);
+        assert_null(url);
+    }
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
+        cmocka_unit_test(test_url_resolution),
         cmocka_unit_test_setup_teardown(test_completion, server_start, server_stop),
         cmocka_unit_test_setup_teardown(test_limits, server_start, server_stop),
         cmocka_unit_test_setup_teardown(test_cancel, server_start, server_stop),

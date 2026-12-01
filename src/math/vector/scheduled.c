@@ -1,4 +1,5 @@
 #include "math/math_internal.h"
+#include "scheduler/scheduler_internal.h"
 
 #include <math.h>
 #include <stddef.h>
@@ -65,6 +66,73 @@ static sulfur_status vector_partition(void *user, uint64_t first, uint32_t count
     workgroups[1] = 1U;
     workgroups[2] = 1U;
     return SULFUR_STATUS_SUCCESS;
+}
+
+struct vector_native_work {
+    uint32_t opcode;
+    bool fp64;
+    const void *a, *b;
+    void *out;
+    double param;
+};
+
+static void vec3_array_native(void *user, uint64_t first, uint64_t end, uint32_t worker)
+{
+    (void)worker;
+    const struct vector_native_work *work = user;
+    const uint32_t opcode = work->opcode;
+    const bool fp64 = work->fp64;
+    const void *a = work->a, *b = work->b;
+    void *out = work->out;
+    const double param = work->param;
+    if (fp64) {
+        const sulfur_vec3d *va = a;
+        const sulfur_vec3d *vb = b;
+        sulfur_vec3d *vo = out;
+        double *so = out;
+        for (uint64_t i = first; i < end; ++i) {
+            switch (opcode) {
+                case VEC3_OP_ADD: vo[i] = sulfur_vec3d_add(va[i], vb[i]); break;
+                case VEC3_OP_SUB: vo[i] = sulfur_vec3d_sub(va[i], vb[i]); break;
+                case VEC3_OP_SCALE: vo[i] = sulfur_vec3d_scale(va[i], param); break;
+                case VEC3_OP_NORMALIZE: {
+                    const double len = sulfur_vec3d_length(va[i]);
+                    vo[i] = len > 0.0 ? sulfur_vec3d_scale(va[i], 1.0 / len) :
+                            (sulfur_vec3d){0.0, 0.0, 0.0};
+                    break;
+                }
+                case VEC3_OP_DOT: so[i] = sulfur_vec3d_dot(va[i], vb[i]); break;
+                case VEC3_OP_CROSS: vo[i] = sulfur_vec3d_cross(va[i], vb[i]); break;
+                case VEC3_OP_LENGTH: so[i] = sulfur_vec3d_length(va[i]); break;
+                case VEC3_OP_LERP: vo[i] = sulfur_vec3d_lerp(va[i], vb[i], param); break;
+                default: break;
+            }
+        }
+    } else {
+        const sulfur_vec3f *va = a;
+        const sulfur_vec3f *vb = b;
+        sulfur_vec3f *vo = out;
+        float *so = out;
+        const float fp = (float)param;
+        for (uint64_t i = first; i < end; ++i) {
+            switch (opcode) {
+                case VEC3_OP_ADD: vo[i] = sulfur_vec3f_add(va[i], vb[i]); break;
+                case VEC3_OP_SUB: vo[i] = sulfur_vec3f_sub(va[i], vb[i]); break;
+                case VEC3_OP_SCALE: vo[i] = sulfur_vec3f_scale(va[i], fp); break;
+                case VEC3_OP_NORMALIZE: {
+                    const float len = sulfur_vec3f_length(va[i]);
+                    vo[i] = len > 0.0f ? sulfur_vec3f_scale(va[i], 1.0f / len) :
+                            (sulfur_vec3f){0.0f, 0.0f, 0.0f};
+                    break;
+                }
+                case VEC3_OP_DOT: so[i] = sulfur_vec3f_dot(va[i], vb[i]); break;
+                case VEC3_OP_CROSS: vo[i] = sulfur_vec3f_cross(va[i], vb[i]); break;
+                case VEC3_OP_LENGTH: so[i] = sulfur_vec3f_length(va[i]); break;
+                case VEC3_OP_LERP: vo[i] = sulfur_vec3f_lerp(va[i], vb[i], fp); break;
+                default: break;
+            }
+        }
+    }
 }
 
 static sulfur_status vec3_array_run(sulfur_math_context *context, uint32_t opcode, bool fp64,
@@ -151,57 +219,12 @@ static sulfur_status vec3_array_run(sulfur_math_context *context, uint32_t opcod
             }
         }
     }
+    struct vector_native_work work = {.opcode = opcode, .fp64 = fp64, .a = a, .b = b, .out = out, .param = param};
     const double started = sulfur_math_now();
-    if (fp64) {
-        const sulfur_vec3d *va = a;
-        const sulfur_vec3d *vb = b;
-        sulfur_vec3d *vo = out;
-        double *so = out;
-        for (uint64_t i = 0U; i < count; ++i) {
-            switch (opcode) {
-                case VEC3_OP_ADD: vo[i] = sulfur_vec3d_add(va[i], vb[i]); break;
-                case VEC3_OP_SUB: vo[i] = sulfur_vec3d_sub(va[i], vb[i]); break;
-                case VEC3_OP_SCALE: vo[i] = sulfur_vec3d_scale(va[i], param); break;
-                case VEC3_OP_NORMALIZE: {
-                    const double len = sulfur_vec3d_length(va[i]);
-                    vo[i] = len > 0.0 ? sulfur_vec3d_scale(va[i], 1.0 / len) :
-                            (sulfur_vec3d){0.0, 0.0, 0.0};
-                    break;
-                }
-                case VEC3_OP_DOT: so[i] = sulfur_vec3d_dot(va[i], vb[i]); break;
-                case VEC3_OP_CROSS: vo[i] = sulfur_vec3d_cross(va[i], vb[i]); break;
-                case VEC3_OP_LENGTH: so[i] = sulfur_vec3d_length(va[i]); break;
-                case VEC3_OP_LERP: vo[i] = sulfur_vec3d_lerp(va[i], vb[i], param); break;
-                default: break;
-            }
-        }
-    } else {
-        const sulfur_vec3f *va = a;
-        const sulfur_vec3f *vb = b;
-        sulfur_vec3f *vo = out;
-        float *so = out;
-        const float fp = (float)param;
-        for (uint64_t i = 0U; i < count; ++i) {
-            switch (opcode) {
-                case VEC3_OP_ADD: vo[i] = sulfur_vec3f_add(va[i], vb[i]); break;
-                case VEC3_OP_SUB: vo[i] = sulfur_vec3f_sub(va[i], vb[i]); break;
-                case VEC3_OP_SCALE: vo[i] = sulfur_vec3f_scale(va[i], fp); break;
-                case VEC3_OP_NORMALIZE: {
-                    const float len = sulfur_vec3f_length(va[i]);
-                    vo[i] = len > 0.0f ? sulfur_vec3f_scale(va[i], 1.0f / len) :
-                            (sulfur_vec3f){0.0f, 0.0f, 0.0f};
-                    break;
-                }
-                case VEC3_OP_DOT: so[i] = sulfur_vec3f_dot(va[i], vb[i]); break;
-                case VEC3_OP_CROSS: vo[i] = sulfur_vec3f_cross(va[i], vb[i]); break;
-                case VEC3_OP_LENGTH: so[i] = sulfur_vec3f_length(va[i]); break;
-                case VEC3_OP_LERP: vo[i] = sulfur_vec3f_lerp(va[i], vb[i], fp); break;
-                default: break;
-            }
-        }
-    }
-    sulfur_math_record_native(context, SULFUR_MATH_CLASS_VECTOR, fp64,
-                              work_ops, xfer, sulfur_math_now() - started);
+    const uint32_t workers = context != NULL ? sulfur_scheduler_run_native(count, work_ops, vec3_array_native, &work) :
+        sulfur_scheduler_native_for(NULL, count, work_ops, vec3_array_native, &work);
+    sulfur_math_record_native_ex(context, SULFUR_MATH_CLASS_VECTOR, fp64, work_ops,
+        xfer, sulfur_math_now() - started, workers, workers > 1U ? "native-multi" : "native-single", NULL, NULL);
     return SULFUR_STATUS_SUCCESS;
 }
 

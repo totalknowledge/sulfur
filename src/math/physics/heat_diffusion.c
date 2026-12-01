@@ -55,34 +55,9 @@ static void record_resident_heat_profile(sulfur_math_context *context, bool fp64
                                          double compute_host_s, double compute_dev_s,
                                          bool has_dev_time)
 {
-    if (context == NULL || !(work_ops > 0.0) || !(elapsed_s > 0.0)) {
-        return;
-    }
-    sulfur_math_class_profile *profile =
-        &context->profiles[SULFUR_MATH_CLASS_HEAT_DIFFUSION][fp64 ? 1U : 0U];
-    const double xfer_s = upload_s + readback_s;
-    const double fixed_s = (has_dev_time && compute_host_s > compute_dev_s)
-        ? (compute_host_s - compute_dev_s) : 0.0;
-    const double comp_s = elapsed_s > (xfer_s + fixed_s) ? (elapsed_s - xfer_s - fixed_s) : 0.0;
-    const double obs_op = comp_s / work_ops;
-    const double obs_byte = xfer_bytes > 0U ? (xfer_s / (double)xfer_bytes) : 0.0;
-    if (profile->scheduled_samples == 0U) {
-        profile->scheduled_fixed_seconds = fixed_s;
-        profile->scheduled_seconds_per_op = obs_op;
-        profile->scheduled_seconds_per_byte = obs_byte;
-    } else {
-        const double w = profile->scheduled_samples < 4U ? 0.35 : 0.15;
-        profile->scheduled_fixed_seconds =
-            (1.0 - w) * profile->scheduled_fixed_seconds + w * fixed_s;
-        profile->scheduled_seconds_per_op =
-            (1.0 - w) * profile->scheduled_seconds_per_op + w * obs_op;
-        profile->scheduled_seconds_per_byte =
-            (1.0 - w) * profile->scheduled_seconds_per_byte + w * obs_byte;
-    }
-    if (work_ops > profile->max_scheduled_work_ops) {
-        profile->max_scheduled_work_ops = work_ops;
-    }
-    ++profile->scheduled_samples;
+    sulfur_scheduler_observe_resident(context->policy, SULFUR_MATH_CLASS_HEAT_DIFFUSION, fp64, work_ops,
+        xfer_bytes, upload_s + readback_s, elapsed_s,
+        has_dev_time ? fmax(0.0, compute_host_s - compute_dev_s) : 0.0);
 }
 
 static sulfur_status heat_execute_single_resident(sulfur_math_context *context,
@@ -696,7 +671,7 @@ static sulfur_status heat_run_internal(sulfur_math_context *context, bool fp64,
     const uint64_t strat_key = sulfur_math_workload_key(
         SULFUR_MATH_CLASS_HEAT_DIFFUSION, (uint32_t)boundary,
         fp64 ? SULFUR_MATH_F64 : SULFUR_MATH_F32, cells, steps);
-    const bool allow_multi = !force_heterogeneous && height >= 32U && work_ops >= 2.0e5;
+    const bool allow_multi = !force_heterogeneous && height > 1U;
     const bool allow_sched = context != NULL && !context->scheduler_unavailable;
     char reason[128] = {0};
     sulfur_math_strategy strat = force_heterogeneous
@@ -906,8 +881,8 @@ static sulfur_status heat_run_internal(sulfur_math_context *context, bool fp64,
                 .ry = ry,
                 .boundary = boundary,
             };
-            workers_used = sulfur_native_pool_parallel_for(
-                pool, height, 8U, heat_mt_fn, &args);
+            workers_used = sulfur_scheduler_native_for(
+                pool, height, work_ops / steps, heat_mt_fn, &args);
         } else if (fp64) {
             heat_step_cpu_f64_range(cur, dst, width, height, 0U, height, rx, ry, boundary);
         } else {

@@ -1,6 +1,8 @@
 #ifndef SULFUR_SCHEDULER_INTERNAL_H
 #define SULFUR_SCHEDULER_INTERNAL_H
 
+#include "scheduler/native_internal.h"
+
 #include <sulfur/scheduler.h>
 #include "compute/compute_internal.h"
 
@@ -138,6 +140,7 @@ typedef struct sulfur_scheduler_thread {
     pthread_t handle;
     uint64_t seen_generation;
     bool started;
+    void *resident_argument;
 } sulfur_scheduler_thread;
 
 struct sulfur_scheduler {
@@ -158,6 +161,7 @@ struct sulfur_scheduler {
     bool stopping;
     uint64_t generation;
     size_t pending;
+    void *(*resident_execute)(void *);
 };
 
 typedef struct sulfur_scheduler_run {
@@ -172,6 +176,8 @@ typedef struct sulfur_scheduler_run {
     size_t worker_count;
     size_t active_workers;
     size_t arrived;
+    uint64_t native_end;
+    bool native_done;
     bool exploring;
     sulfur_status error;
 } sulfur_scheduler_run;
@@ -301,16 +307,53 @@ void sulfur_scheduler_profile_store(sulfur_scheduler_device *device,
                                     const sulfur_compute_program *program,
                                     uint64_t profile_key, uint64_t layout);
 
-typedef struct sulfur_native_pool sulfur_native_pool;
-typedef void (*sulfur_native_parallel_fn)(void *user, uint64_t begin, uint64_t end,
-                                          uint32_t worker_idx);
+typedef struct sulfur_scheduler_policy sulfur_scheduler_policy;
 
-sulfur_native_pool *sulfur_native_pool_create(uint32_t thread_count);
-void sulfur_native_pool_destroy(sulfur_native_pool *pool);
-uint32_t sulfur_native_pool_size(const sulfur_native_pool *pool);
-uint32_t sulfur_native_pool_parallel_for(sulfur_native_pool *pool,
-                                         uint64_t total_items,
-                                         uint64_t min_items_per_worker,
-                                         sulfur_native_parallel_fn fn,
-                                         void *user);
+typedef enum sulfur_scheduler_strategy {
+    SULFUR_SCHEDULER_STRATEGY_NATIVE_SINGLE,
+    SULFUR_SCHEDULER_STRATEGY_NATIVE_MULTI,
+    SULFUR_SCHEDULER_STRATEGY_SCHEDULED,
+} sulfur_scheduler_strategy;
+
+sulfur_scheduler_policy *sulfur_scheduler_policy_create(void);
+void sulfur_scheduler_policy_destroy(sulfur_scheduler_policy *policy);
+sulfur_native_pool *sulfur_scheduler_native_pool(sulfur_scheduler_policy *policy);
+bool sulfur_scheduler_prefer_device(sulfur_scheduler_policy *policy, unsigned op_class, bool fp64,
+    double work_ops, uint64_t transfer_bytes);
+sulfur_scheduler_strategy sulfur_scheduler_choose_strategy(sulfur_scheduler_policy *policy,
+    uint64_t key, double work_ops, uint64_t transfer_bytes, bool allow_native_multi, bool allow_scheduled,
+    char *reason, size_t reason_size);
+uint32_t sulfur_scheduler_variant_choose(sulfur_scheduler_policy *policy, uint64_t key,
+    const uint32_t *candidate_ids, uint32_t candidate_count);
+void sulfur_scheduler_variant_observe_ex(sulfur_scheduler_policy *policy, uint64_t key,
+    uint32_t candidate_id, double recurring_seconds, bool was_cold);
+void sulfur_scheduler_variant_mark_unavailable(sulfur_scheduler_policy *policy, uint64_t key, uint32_t candidate_id);
+bool sulfur_scheduler_variant_has_winner(const sulfur_scheduler_policy *policy, uint64_t key, uint32_t *winner_id_out);
+void sulfur_scheduler_observe_native(sulfur_scheduler_policy *policy, unsigned op_class, bool fp64,
+    double work_ops, double elapsed_seconds, uint32_t workers);
+void sulfur_scheduler_observe_device(sulfur_scheduler_policy *policy, unsigned op_class, bool fp64,
+    double work_ops, uint64_t transfer_bytes, double compute_device, double compute_host,
+    double transfer_seconds, double elapsed_seconds, bool was_cold);
+void sulfur_scheduler_observe_resident(sulfur_scheduler_policy *policy, unsigned op_class, bool fp64,
+    double work_ops, double transfer_bytes, double transfer_seconds, double elapsed_seconds, double fixed_seconds);
+sulfur_status sulfur_scheduler_execute_adaptive(sulfur_scheduler *scheduler, sulfur_scheduler_policy *policy,
+    unsigned op_class, bool fp64, double work, uint64_t bytes, const sulfur_scheduler_workload *workload,
+    sulfur_scheduler_result *result);
+double sulfur_scheduler_native_fraction(const sulfur_scheduler_policy *policy, unsigned op_class,
+    bool fp64, double work, uint64_t bytes);
+sulfur_status sulfur_scheduler_feature_variant(sulfur_scheduler *scheduler, sulfur_scheduler_policy *policy,
+    uint64_t key, sulfur_compute_capabilities features, bool required, uint32_t *variant);
+sulfur_status sulfur_scheduler_open_device(sulfur_scheduler *scheduler, size_t index,
+    sulfur_compute_capabilities features);
+typedef struct sulfur_scheduler_resident_policy {
+    double seconds[2];
+    uint32_t samples[2];
+    bool device_unavailable;
+} sulfur_scheduler_resident_policy;
+typedef sulfur_status (*sulfur_scheduler_execute_fn)(void *user);
+sulfur_status sulfur_scheduler_execute_external_resident(sulfur_scheduler_resident_policy *policy,
+    sulfur_device_type device, uint64_t elements, double work, uint32_t explicit_threshold,
+    sulfur_scheduler_execute_fn native, sulfur_scheduler_execute_fn vulkan, void *user);
+sulfur_status sulfur_scheduler_execute_resident(sulfur_scheduler *scheduler, const size_t *devices,
+    size_t count, void *tasks, size_t stride, void *(*execute)(void *));
 #endif

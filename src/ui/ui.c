@@ -2,6 +2,7 @@
 
 #include <math.h>
 #include <stdlib.h>
+#include <string.h>
 
 const sulfur_event_type sulfur_ui_event_type = {.size = sizeof(sulfur_ui_event)};
 
@@ -13,6 +14,21 @@ void sulfur_ui_mark_dirty(sulfur_ui_context *context)
 
 void sulfur_ui_notify_dirty(sulfur_ui_context *context)
 {
+    if (context->operation_depth != 0U) {
+        return;
+    }
+    while (context->retired_controls != NULL) {
+        sulfur_ui_control *control = context->retired_controls;
+        context->retired_controls = control->retired_next;
+        if (control->ops->destroy != NULL) {
+            control->ops->destroy(control);
+        }
+        sulfur_image_destroy(control->hit_mask);
+        free(control->hit_element_id);
+        free(control->accessible_name);
+        free(control->description);
+        free(control);
+    }
     if (context->notification_pending) {
         context->notification_pending = false;
         if (context->config.invalidate != NULL) {
@@ -22,12 +38,12 @@ void sulfur_ui_notify_dirty(sulfur_ui_context *context)
 }
 
 sulfur_status sulfur_ui_queue(sulfur_ui_context *context,
-    const sulfur_ui_button *button, sulfur_ui_event_kind kind,
+    const sulfur_ui_control *control, sulfur_ui_event_kind kind,
     sulfur_ui_activation_source source, uint64_t timestamp)
 {
     sulfur_ui_event event = {
         .context_id = context->config.context_id,
-        .control_id = button->control.id,
+        .control_id = control->id,
         .kind = kind,
         .source = source,
         .monotonic_ns = timestamp,
@@ -36,20 +52,97 @@ sulfur_status sulfur_ui_queue(sulfur_ui_context *context,
                                 &event);
 }
 
-static int compare_buttons(const void *left, const void *right)
+static int compare_controls(const void *left, const void *right)
 {
-    const sulfur_ui_button *a = *(sulfur_ui_button *const *)left;
-    const sulfur_ui_button *b = *(sulfur_ui_button *const *)right;
-    if (a->control.stacking != b->control.stacking) {
-        return a->control.stacking < b->control.stacking ? -1 : 1;
+    const sulfur_ui_control *a = *(sulfur_ui_control *const *)left;
+    const sulfur_ui_control *b = *(sulfur_ui_control *const *)right;
+    if (a->stacking != b->stacking) {
+        return a->stacking < b->stacking ? -1 : 1;
     }
-    return a->control.id < b->control.id ? -1 : a->control.id > b->control.id;
+    return a->id < b->id ? -1 : a->id > b->id;
 }
 
 void sulfur_ui_resort(sulfur_ui_context *context)
 {
-    qsort(context->buttons, context->button_count, sizeof(*context->buttons),
-          compare_buttons);
+    qsort(context->controls, context->control_count, sizeof(*context->controls),
+          compare_controls);
+    ++context->control_revision;
+}
+
+sulfur_status sulfur_ui_control_register(sulfur_ui_context *context, sulfur_ui_control *control,
+    const sulfur_ui_control_ops *ops, sulfur_ui_role role, sulfur_ui_rect bounds)
+{
+    if (context->next_control_id == UINT64_MAX) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    if (context->control_count == context->control_capacity) {
+        size_t capacity = context->control_capacity == 0U ? 8U : context->control_capacity * 2U;
+        if (capacity < context->control_capacity ||
+            capacity > SIZE_MAX / sizeof(*context->controls)) {
+            return SULFUR_STATUS_INVALID_RANGE;
+        }
+        sulfur_ui_control **grown = realloc(context->controls, capacity * sizeof(*grown));
+        if (grown == NULL) {
+            return SULFUR_STATUS_ALLOCATION_FAILED;
+        }
+        context->controls = grown;
+        context->control_capacity = capacity;
+    }
+    bool interactive = ops->interact != NULL || ops->input != NULL;
+    *control = (sulfur_ui_control){
+        .context = context,
+        .ops = ops,
+        .role = role,
+        .id = context->next_control_id++,
+        .bounds = bounds,
+        .enabled = true,
+        .visible = true,
+        .focusable = interactive,
+        .hit_testable = interactive,
+        .accepts_input = interactive,
+    };
+    size_t position = context->control_count;
+    while (position > 0U && context->controls[position - 1U]->stacking > control->stacking) {
+        context->controls[position] = context->controls[position - 1U];
+        --position;
+    }
+    context->controls[position] = control;
+    ++context->control_count;
+    ++context->control_revision;
+    sulfur_ui_mark_dirty(context);
+    return SULFUR_STATUS_SUCCESS;
+}
+
+void sulfur_ui_control_destroy(sulfur_ui_control *control)
+{
+    if (control == NULL || control->destroying) {
+        return;
+    }
+    control->destroying = true;
+    sulfur_ui_context *context = control->context;
+    ++context->operation_depth;
+    (void)sulfur_ui_control_cancel(control, 0U);
+    if (context->focused == control) {
+        (void)sulfur_ui_focus_control(context, NULL, false);
+    }
+    if (context->hovered == control) {
+        context->hovered = NULL;
+    }
+    sulfur_ui_modal_control_destroyed(context, control);
+    for (size_t i = context->control_count; i > 0U; --i) {
+        if (context->controls[i - 1U] == control) {
+            memmove(&context->controls[i - 1U], &context->controls[i],
+                (context->control_count - i) * sizeof(*context->controls));
+            --context->control_count;
+            break;
+        }
+    }
+    control->retired_next = context->retired_controls;
+    context->retired_controls = control;
+    ++context->control_revision;
+    --context->operation_depth;
+    sulfur_ui_mark_dirty(context);
+    sulfur_ui_notify_dirty(context);
 }
 
 static sulfur_event_flow input_handler(const void *payload, void *user)
@@ -76,6 +169,7 @@ sulfur_status sulfur_ui_context_create(const sulfur_ui_config *config,
     created->config = *config;
     created->theme = SULFUR_UI_THEME_LIGHT;
     created->next_control_id = 1U;
+    created->next_modal_id = 1U;
     created->dirty = true;
     if (created->config.bindings.primary_button == 0U) created->config.bindings.primary_button = 272U;
     if (created->config.bindings.tab == 0U) created->config.bindings.tab = 15U;
@@ -112,13 +206,12 @@ void sulfur_ui_context_destroy(sulfur_ui_context *context)
         (void)sulfur_event_off(context->config.events, context->subscription);
     }
     context->config.invalidate = NULL;
-    while (context->button_count != 0U) {
-        sulfur_ui_button_destroy(context->buttons[context->button_count - 1U]);
+    sulfur_ui_modal_context_destroy(context);
+    while (context->control_count != 0U) {
+        sulfur_ui_control_destroy(context->controls[context->control_count - 1U]);
     }
-    free(context->buttons);
-    if (context->quad != NULL) {
-        (void)sulfur_graphics_geometry_destroy(context->quad);
-    }
+    free(context->controls);
+    sulfur_graphics_geometry_release(context->quad);
     free(context);
 }
 
@@ -129,11 +222,23 @@ sulfur_status sulfur_ui_set_region(sulfur_ui_context *context,
         !isfinite(height) || width <= 0.0 || height <= 0.0) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
+    bool changed_window = context->config.window_id != window_id;
+    ++context->operation_depth;
+    if (changed_window) {
+        if (context->capture != NULL) {
+            (void)sulfur_ui_control_cancel(context->capture, 0U);
+        }
+        (void)sulfur_ui_focus_control(context, NULL, false);
+        context->pointer_known = false;
+        context->hovered = NULL;
+        context->shift_down = false;
+    }
     context->config.window_id = window_id;
     context->config.origin_x = x;
     context->config.origin_y = y;
     context->config.width = width;
     context->config.height = height;
+    --context->operation_depth;
     sulfur_ui_mark_dirty(context);
     sulfur_ui_notify_dirty(context);
     return SULFUR_STATUS_SUCCESS;
@@ -156,14 +261,14 @@ sulfur_status sulfur_ui_set_graphics(sulfur_ui_context *context,
 {
     if (context == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
     if (context->config.graphics == graphics) return SULFUR_STATUS_SUCCESS;
-    for (size_t i = 0U; i < context->button_count; ++i) {
-        sulfur_ui_button_release_resources(context->buttons[i]);
+    for (size_t i = 0U; i < context->control_count; ++i) {
+        sulfur_ui_control_release_graphics(context->controls[i]);
     }
-    if (context->quad != NULL) {
-        sulfur_status status = sulfur_graphics_geometry_destroy(context->quad);
-        if (status != SULFUR_STATUS_SUCCESS) return status;
-        context->quad = NULL;
+    for (size_t i = 0U; i < context->modal_count; ++i) {
+        sulfur_ui_skin_release_texture(&context->modals[i]->skin);
     }
+    sulfur_graphics_geometry_release(context->quad);
+    context->quad = NULL;
     context->config.graphics = graphics;
     sulfur_ui_mark_dirty(context);
     sulfur_ui_notify_dirty(context);
@@ -185,115 +290,136 @@ sulfur_status sulfur_ui_last_error(const sulfur_ui_context *context)
     return context == NULL ? SULFUR_STATUS_INVALID_ARGUMENT : context->last_error;
 }
 
+sulfur_status sulfur_ui_hit_test_group(sulfur_ui_context *context, const sulfur_ui_modal *modal,
+    double x, double y, bool input_only, sulfur_ui_control **control)
+{
+    uint64_t revision = context->control_revision;
+    for (size_t i = context->control_count; i > 0U; --i) {
+        sulfur_ui_control *candidate = context->controls[i - 1U];
+        if (x < candidate->bounds.x || y < candidate->bounds.y ||
+            candidate->modal != modal || (input_only && !candidate->accepts_input)) {
+            continue;
+        }
+        bool inside = false;
+        sulfur_status status = sulfur_ui_hit_control(candidate,
+            x - candidate->bounds.x, y - candidate->bounds.y, &inside);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            return status;
+        }
+        if (inside) {
+            *control = candidate;
+            return SULFUR_STATUS_SUCCESS;
+        }
+        if (context->control_revision != revision) {
+            revision = context->control_revision;
+            i = context->control_count + 1U;
+        }
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static sulfur_status find_hit(sulfur_ui_context *context, double x, double y,
+    bool input_only, sulfur_ui_control **control)
+{
+    *control = NULL;
+    if (x < 0.0 || y < 0.0 || x >= context->config.width || y >= context->config.height) {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    if (context->modal_count != 0U) {
+        sulfur_status status = sulfur_ui_modal_context_hit_test(context, x, y, input_only, control);
+        if (status != SULFUR_STATUS_SUCCESS || *control != NULL) {
+            return status;
+        }
+        for (size_t i = 0U; i < context->modal_count; ++i) {
+            const sulfur_ui_modal *modal = context->modals[i];
+            if (modal->open && modal->blocking && !modal->passive) {
+                return SULFUR_STATUS_SUCCESS;
+            }
+        }
+    }
+    return sulfur_ui_hit_test_group(context, NULL, x, y, input_only, control);
+}
+
 sulfur_status sulfur_ui_hit_test(sulfur_ui_context *context, double x, double y,
                                   sulfur_ui_control **control)
 {
     if (context == NULL || control == NULL || !isfinite(x) || !isfinite(y)) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    *control = NULL;
-    if (x < 0.0 || y < 0.0 || x >= context->config.width ||
-        y >= context->config.height) {
+    ++context->operation_depth;
+    sulfur_status status = find_hit(context, x, y, false, control);
+    --context->operation_depth;
+    sulfur_ui_notify_dirty(context);
+    return status;
+}
+
+sulfur_status sulfur_ui_control_cancel(sulfur_ui_control *control, uint64_t timestamp)
+{
+    sulfur_ui_context *context = control->context;
+    sulfur_ui_interaction interaction = {
+        .kind = SULFUR_UI_INTERACTION_CANCEL,
+        .source = SULFUR_UI_SOURCE_KEYBOARD,
+        .timestamp = timestamp,
+    };
+    if (context->capture == control) {
+        interaction.source = context->capture_source;
+        context->capture = NULL;
+    } else if (context->keyboard_active != control) {
         return SULFUR_STATUS_SUCCESS;
     }
-    for (size_t i = context->button_count; i > 0U; --i) {
-        sulfur_ui_control *candidate = &context->buttons[i - 1U]->control;
-        bool inside = false;
-        sulfur_status status = sulfur_ui_hit_control(candidate,
-            x - candidate->bounds.x, y - candidate->bounds.y, &inside);
-        if (status != SULFUR_STATUS_SUCCESS) return status;
-        if (inside) {
-            *control = candidate;
-            break;
-        }
+    if (context->keyboard_active == control) {
+        context->keyboard_active = NULL;
     }
-    return SULFUR_STATUS_SUCCESS;
+    bool handled = false;
+    return control->ops->interact(control, &interaction, &handled);
 }
 
-sulfur_status sulfur_ui_cancel_button(sulfur_ui_button *button,
-                                      uint64_t timestamp)
+static bool can_focus(const sulfur_ui_context *context, const sulfur_ui_control *control)
 {
-    sulfur_ui_context *context = button->control.context;
-    bool active = context->capture == button || context->keyboard_active == button;
-    if (!active) return SULFUR_STATUS_SUCCESS;
-    sulfur_ui_activation_source source = context->capture == button
-        ? context->capture_source : SULFUR_UI_SOURCE_KEYBOARD;
-    if (context->capture == button) context->capture = NULL;
-    if (context->keyboard_active == button) context->keyboard_active = NULL;
-    sulfur_ui_stop_repeat(button);
-    button->pressed = false;
-    button->armed = false;
-    button->repeated = false;
-    sulfur_ui_mark_dirty(context);
-    if (button->slider != NULL) {
-        sulfur_status status = sulfur_ui_slider_finish(button->slider, false,
-            timestamp);
-        if (status != SULFUR_STATUS_SUCCESS) return status;
-    }
-    return sulfur_ui_queue(context, button, SULFUR_UI_CANCELLED, source, timestamp);
-}
-
-sulfur_status sulfur_ui_activate_internal(sulfur_ui_button *button,
-    sulfur_ui_activation_source source, uint64_t timestamp)
-{
-    sulfur_ui_context *context = button->control.context;
-    if (!button->control.enabled || !button->control.visible) {
-        return SULFUR_STATUS_INVALID_ARGUMENT;
-    }
-    if (button->checkbox != NULL) {
-        sulfur_status status = sulfur_ui_checkbox_activate_internal(
-            button->checkbox, source, timestamp);
-        if (status != SULFUR_STATUS_SUCCESS) return status;
-    }
-    if (button->toggle) {
-        button->selected = !button->selected;
-        sulfur_ui_mark_dirty(context);
-        sulfur_status status = sulfur_ui_queue(context, button,
-            SULFUR_UI_SELECTED_CHANGED, source, timestamp);
-        if (status != SULFUR_STATUS_SUCCESS) return status;
-    }
-    return sulfur_ui_queue(context, button, SULFUR_UI_ACTIVATED, source, timestamp);
+    return control->context == context && !control->destroying && control->enabled && control->visible &&
+        control->focusable && control->accepts_input &&
+        sulfur_ui_modal_allows_focus(context, control);
 }
 
 sulfur_status sulfur_ui_focus_control(sulfur_ui_context *context,
                                       sulfur_ui_control *control, bool visible)
 {
-    if (context == NULL || (control != NULL && (control->context != context ||
-        !control->enabled || !control->visible || !control->focusable))) {
+    if (context == NULL || (control != NULL && !can_focus(context, control))) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    sulfur_ui_button *next = control == NULL ? NULL : control->button;
-    if (context->focused == next) {
-        if (next != NULL && next->control.focus_visible != visible) {
-            next->control.focus_visible = visible;
-            sulfur_ui_mark_dirty(context);
-            sulfur_ui_notify_dirty(context);
+    if (context->focused == control) {
+        if (control != NULL && control->focus_visible != visible) {
+            control->focus_visible = visible;
+            sulfur_ui_control_invalidate(control);
         }
         return SULFUR_STATUS_SUCCESS;
     }
+    ++context->operation_depth;
     sulfur_status status = SULFUR_STATUS_SUCCESS;
     if (context->focused != NULL) {
-        sulfur_ui_button *old = context->focused;
-        status = sulfur_ui_cancel_button(old, 0U);
-        old->control.focused = false;
-        old->control.focus_visible = false;
-        context->focused = NULL;
+        sulfur_ui_control *old = context->focused;
+        status = sulfur_ui_control_cancel(old, 0U);
+        old->focused = false;
+        old->focus_visible = false;
         sulfur_ui_mark_dirty(context);
+        sulfur_status queued = sulfur_ui_queue(context, old, SULFUR_UI_FOCUS_LOST,
+            SULFUR_UI_SOURCE_KEYBOARD, 0U);
         if (status == SULFUR_STATUS_SUCCESS) {
-            status = sulfur_ui_queue(context, old, SULFUR_UI_FOCUS_LOST,
-                                     SULFUR_UI_SOURCE_KEYBOARD, 0U);
+            status = queued;
         }
     }
-    if (next != NULL) {
-        context->focused = next;
-        next->control.focused = true;
-        next->control.focus_visible = visible;
+    context->focused = control;
+    if (control != NULL) {
+        control->focused = true;
+        control->focus_visible = visible;
         sulfur_ui_mark_dirty(context);
+        sulfur_status queued = sulfur_ui_queue(context, control, SULFUR_UI_FOCUS_GAINED,
+            SULFUR_UI_SOURCE_KEYBOARD, 0U);
         if (status == SULFUR_STATUS_SUCCESS) {
-            status = sulfur_ui_queue(context, next, SULFUR_UI_FOCUS_GAINED,
-                                     SULFUR_UI_SOURCE_KEYBOARD, 0U);
+            status = queued;
         }
     }
+    --context->operation_depth;
     sulfur_ui_notify_dirty(context);
     return status;
 }
@@ -301,176 +427,178 @@ sulfur_status sulfur_ui_focus_control(sulfur_ui_context *context,
 sulfur_status sulfur_ui_get_focus(const sulfur_ui_context *context,
                                   sulfur_ui_control **control)
 {
-    if (context == NULL || control == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
-    *control = context->focused == NULL ? NULL : &context->focused->control;
+    if (context == NULL || control == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *control = context->focused;
     return SULFUR_STATUS_SUCCESS;
+}
+
+static bool navigation_before(const sulfur_ui_control *left, const sulfur_ui_control *right)
+{
+    return left->navigation_order < right->navigation_order ||
+        (left->navigation_order == right->navigation_order && left->id < right->id);
 }
 
 sulfur_status sulfur_ui_focus_next(sulfur_ui_context *context, bool reverse)
 {
-    if (context == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
-    size_t count = context->button_count;
-    if (count == 0U) return SULFUR_STATUS_SUCCESS;
-    size_t current = count;
-    for (size_t i = 0U; i < count; ++i) {
-        if (context->buttons[i] == context->focused) current = i;
+    if (context == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    for (size_t step = 0U; step < count; ++step) {
-        size_t index = reverse
-            ? (current == count ? count - 1U : (current + count - 1U - step) % count)
-            : (current == count ? step : (current + 1U + step) % count);
-        sulfur_ui_control *candidate = &context->buttons[index]->control;
-        if (candidate->visible && candidate->enabled && candidate->focusable) {
-            return sulfur_ui_focus_control(context, candidate, true);
+    sulfur_ui_control *current = context->focused;
+    sulfur_ui_control *first = NULL;
+    sulfur_ui_control *next = NULL;
+    for (size_t i = 0U; i < context->control_count; ++i) {
+        sulfur_ui_control *candidate = context->controls[i];
+        if (!can_focus(context, candidate)) {
+            continue;
+        }
+        if (first == NULL || (reverse ? navigation_before(first, candidate)
+                                     : navigation_before(candidate, first))) {
+            first = candidate;
+        }
+        if (current != NULL && (reverse ? navigation_before(candidate, current)
+                                        : navigation_before(current, candidate)) &&
+            (next == NULL || (reverse ? navigation_before(next, candidate)
+                                      : navigation_before(candidate, next)))) {
+            next = candidate;
         }
     }
-    return SULFUR_STATUS_SUCCESS;
+    return first == NULL ? SULFUR_STATUS_SUCCESS
+        : sulfur_ui_focus_control(context, next == NULL ? first : next, true);
 }
 
-static sulfur_status hover_at(sulfur_ui_context *context, double x, double y,
-                               uint64_t timestamp, bool *over_control)
+static sulfur_status set_hover(sulfur_ui_context *context, sulfur_ui_control *hit,
+    uint64_t timestamp)
 {
-    sulfur_ui_control *hit = NULL;
-    sulfur_status status = sulfur_ui_hit_test(context, x, y, &hit);
-    if (status != SULFUR_STATUS_SUCCESS) return status;
-    *over_control = hit != NULL;
-    for (size_t i = 0U; i < context->button_count; ++i) {
-        sulfur_ui_button *button = context->buttons[i];
-        bool hovered = &button->control == hit;
-        if (button->hovered != hovered) {
-            button->hovered = hovered;
-            sulfur_ui_mark_dirty(context);
-            status = sulfur_ui_queue(context, button, hovered
-                ? SULFUR_UI_POINTER_ENTER : SULFUR_UI_POINTER_LEAVE,
-                SULFUR_UI_SOURCE_POINTER, timestamp);
-            if (status != SULFUR_STATUS_SUCCESS) return status;
+    sulfur_ui_control *old = context->hovered;
+    if (hit == old) {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    context->hovered = hit;
+    sulfur_ui_mark_dirty(context);
+    sulfur_status status = SULFUR_STATUS_SUCCESS;
+    if (old != NULL) {
+        status = sulfur_ui_queue(context, old, SULFUR_UI_POINTER_LEAVE,
+            SULFUR_UI_SOURCE_POINTER, timestamp);
+    }
+    if (hit != NULL) {
+        sulfur_status entered = sulfur_ui_queue(context, hit, SULFUR_UI_POINTER_ENTER,
+            SULFUR_UI_SOURCE_POINTER, timestamp);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = entered;
         }
     }
-    if (context->capture != NULL &&
-        context->capture_source == SULFUR_UI_SOURCE_POINTER) {
-        sulfur_ui_button *button = context->capture;
-        bool armed = false;
-        status = sulfur_ui_hit_control(&button->control,
-            x - button->control.bounds.x, y - button->control.bounds.y, &armed);
-        if (status != SULFUR_STATUS_SUCCESS) return status;
-        if (button->armed != armed) {
-            button->armed = armed;
-            sulfur_ui_mark_dirty(context);
+    return status;
+}
+
+static sulfur_status begin_capture(sulfur_ui_context *context, sulfur_ui_control *control,
+    const sulfur_input_event *event, const sulfur_ui_interaction *interaction, bool *handled)
+{
+    if (control == NULL || !control->accepts_input || control->ops->interact == NULL ||
+        context->keyboard_active == control) {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    if (interaction->source == SULFUR_UI_SOURCE_POINTER && can_focus(context, control)) {
+        sulfur_status status = sulfur_ui_focus_control(context, control, false);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            return status;
         }
     }
-    return SULFUR_STATUS_SUCCESS;
+    context->capture = control;
+    context->capture_source = interaction->source;
+    context->capture_device = event->device_id;
+    context->capture_window = event->window_id;
+    context->capture_contact_id = event->contact_id;
+    sulfur_status status = control->ops->interact(control, interaction, handled);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        (void)sulfur_ui_control_cancel(control, interaction->timestamp);
+    } else if (!*handled) {
+        context->capture = NULL;
+    }
+    return status;
 }
 
 static sulfur_status pointer_event(sulfur_ui_context *context,
     const sulfur_input_event *event, uint32_t code, bool *handled)
 {
-    double x = context->pointer_x - context->config.origin_x;
-    double y = context->pointer_y - context->config.origin_y;
+    sulfur_ui_control *capture = context->capture;
+    bool captured_pointer = capture != NULL &&
+        context->capture_source == SULFUR_UI_SOURCE_POINTER;
+    if (captured_pointer && (context->capture_device != event->device_id ||
+        context->capture_window != event->window_id)) {
+        return SULFUR_STATUS_SUCCESS;
+    }
     if (event->kind == SULFUR_INPUT_POINTER_LEFT) {
+        if (context->pointer_known && (context->pointer_device != event->device_id ||
+            context->pointer_window != event->window_id)) {
+            return SULFUR_STATUS_SUCCESS;
+        }
         context->pointer_known = false;
-        bool over_control = false;
-        sulfur_status status = hover_at(context, -1.0, -1.0, event->monotonic_ns, &over_control);
-        if (status == SULFUR_STATUS_SUCCESS && context->capture != NULL &&
-            context->capture_source == SULFUR_UI_SOURCE_POINTER) {
-            status = sulfur_ui_cancel_button(context->capture, event->monotonic_ns);
+        sulfur_status status = set_hover(context, NULL, event->monotonic_ns);
+        if (captured_pointer) {
+            sulfur_status cancelled = sulfur_ui_control_cancel(capture, event->monotonic_ns);
+            if (status == SULFUR_STATUS_SUCCESS) {
+                status = cancelled;
+            }
         }
         return status;
     }
-    if (event->kind == SULFUR_INPUT_POINTER_MOVED || event->kind == SULFUR_INPUT_POINTER_ENTERED) {
+    bool moving = event->kind == SULFUR_INPUT_POINTER_MOVED ||
+        event->kind == SULFUR_INPUT_POINTER_ENTERED;
+    if (moving) {
+        if (!isfinite(event->x) || !isfinite(event->y)) {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
         context->pointer_x = event->x;
         context->pointer_y = event->y;
+        context->pointer_device = event->device_id;
+        context->pointer_window = event->window_id;
         context->pointer_known = true;
-        x = event->x - context->config.origin_x;
-        y = event->y - context->config.origin_y;
-        bool over_control = false;
-        sulfur_status status = hover_at(context, x, y, event->monotonic_ns,
-                                        &over_control);
-        if (status != SULFUR_STATUS_SUCCESS) return status;
-        if (context->capture != NULL && context->capture->slider != NULL &&
-            context->capture_source == SULFUR_UI_SOURCE_POINTER) {
-            status = sulfur_ui_slider_drag(context->capture->slider, x, y,
-                event->device_id, 0U, event->monotonic_ns);
-            if (status != SULFUR_STATUS_SUCCESS) return status;
-        }
-        *handled = context->capture != NULL || over_control;
+    } else if (code != context->config.bindings.primary_button ||
+        !context->pointer_known || context->pointer_device != event->device_id ||
+        context->pointer_window != event->window_id) {
         return SULFUR_STATUS_SUCCESS;
     }
-    if (code != context->config.bindings.primary_button ||
-        !context->pointer_known) return SULFUR_STATUS_SUCCESS;
-    if (context->last_touch_ns != 0U && event->monotonic_ns != 0U &&
-        event->monotonic_ns >= context->last_touch_ns &&
-        event->monotonic_ns - context->last_touch_ns < 50000000U) {
-        *handled = true;
-        return SULFUR_STATUS_SUCCESS;
-    }
-    if (event->kind == SULFUR_INPUT_BUTTON_PRESSED) {
-        if (context->capture != NULL) return SULFUR_STATUS_SUCCESS;
+    sulfur_ui_interaction interaction = {
+        .source = SULFUR_UI_SOURCE_POINTER,
+        .x = context->pointer_x - context->config.origin_x,
+        .y = context->pointer_y - context->config.origin_y,
+        .timestamp = event->monotonic_ns,
+    };
+    if (moving) {
         sulfur_ui_control *hit = NULL;
-        sulfur_status status = sulfur_ui_hit_test(context, x, y, &hit);
-        if (status != SULFUR_STATUS_SUCCESS || hit == NULL) return status;
-        sulfur_ui_button *button = hit->button;
-        status = sulfur_ui_focus_control(context, hit, false);
-        if (status != SULFUR_STATUS_SUCCESS) return status;
-        context->capture = button;
-        context->capture_source = SULFUR_UI_SOURCE_POINTER;
-        button->pressed = true;
-        button->armed = true;
-        button->repeated = false;
-        sulfur_ui_mark_dirty(context);
-        *handled = true;
-        status = sulfur_ui_queue(context, button, SULFUR_UI_PRESSED,
-            SULFUR_UI_SOURCE_POINTER, event->monotonic_ns);
-        if (status == SULFUR_STATUS_SUCCESS && button->slider != NULL) {
-            status = sulfur_ui_slider_begin(button->slider, x, y,
-                SULFUR_UI_SOURCE_POINTER, event->device_id, 0U,
-                event->monotonic_ns);
-        } else if (status == SULFUR_STATUS_SUCCESS) {
-            status = sulfur_ui_start_repeat(button);
+        sulfur_status status = find_hit(context, interaction.x, interaction.y, true, &hit);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            return status;
+        }
+        status = set_hover(context, hit, event->monotonic_ns);
+        *handled = hit != NULL;
+        if (status == SULFUR_STATUS_SUCCESS && captured_pointer && context->capture == capture) {
+            interaction.kind = SULFUR_UI_INTERACTION_MOVE;
+            status = capture->ops->interact(capture, &interaction, handled);
         }
         return status;
     }
-    if (event->kind == SULFUR_INPUT_BUTTON_RELEASED &&
-        context->capture_source == SULFUR_UI_SOURCE_POINTER &&
-        context->capture != NULL) {
-        sulfur_ui_button *button = context->capture;
-        if (button->slider != NULL) {
-            if (button->slider->drag_device != event->device_id) {
-                return SULFUR_STATUS_SUCCESS;
-            }
-            context->capture = NULL;
-            button->pressed = false;
-            button->armed = false;
-            sulfur_ui_mark_dirty(context);
-            *handled = true;
-            sulfur_status status = sulfur_ui_slider_finish(button->slider, true,
-                event->monotonic_ns);
-            if (status != SULFUR_STATUS_SUCCESS) return status;
-            return sulfur_ui_queue(context, button, SULFUR_UI_RELEASED,
-                SULFUR_UI_SOURCE_POINTER, event->monotonic_ns);
-        }
-        bool inside = false;
-        sulfur_status status = sulfur_ui_hit_control(&button->control,
-            x - button->control.bounds.x, y - button->control.bounds.y, &inside);
-        if (status != SULFUR_STATUS_SUCCESS) return status;
-        bool complete = button->armed && inside;
-        bool activate = complete && !button->repeated;
+    if (captured_pointer && event->kind == SULFUR_INPUT_BUTTON_RELEASED) {
+        interaction.kind = SULFUR_UI_INTERACTION_RELEASE;
+        sulfur_status status = capture->ops->interact(capture, &interaction, handled);
         context->capture = NULL;
-        sulfur_ui_stop_repeat(button);
-        button->pressed = false;
-        button->armed = false;
-        button->repeated = false;
-        sulfur_ui_mark_dirty(context);
+        return status;
+    }
+    if (context->last_touch_ns != 0U && event->device_id == context->last_touch_device &&
+        event->window_id == context->last_touch_window &&
+        event->monotonic_ns >= context->last_touch_ns &&
+        event->monotonic_ns - context->last_touch_ns < 50000000U &&
+        interaction.x == context->last_touch_x && interaction.y == context->last_touch_y) {
         *handled = true;
-        status = sulfur_ui_queue(context, button, SULFUR_UI_RELEASED,
-            SULFUR_UI_SOURCE_POINTER, event->monotonic_ns);
+        return SULFUR_STATUS_SUCCESS;
+    }
+    if (event->kind == SULFUR_INPUT_BUTTON_PRESSED && capture == NULL) {
+        sulfur_ui_control *hit = NULL;
+        sulfur_status status = find_hit(context, interaction.x, interaction.y, true, &hit);
         if (status == SULFUR_STATUS_SUCCESS) {
-            if (activate) {
-                status = sulfur_ui_activate_internal(button,
-                    SULFUR_UI_SOURCE_POINTER, event->monotonic_ns);
-            } else if (!complete) {
-                status = sulfur_ui_queue(context, button, SULFUR_UI_CANCELLED,
-                    SULFUR_UI_SOURCE_POINTER, event->monotonic_ns);
-            }
+            status = begin_capture(context, hit, event, &interaction, handled);
         }
         return status;
     }
@@ -480,187 +608,109 @@ static sulfur_status pointer_event(sulfur_ui_context *context,
 static sulfur_status touch_event(sulfur_ui_context *context,
     const sulfur_input_event *event, bool *handled)
 {
-    double x = event->x - context->config.origin_x;
-    double y = event->y - context->config.origin_y;
+    sulfur_ui_interaction interaction = {
+        .source = SULFUR_UI_SOURCE_TOUCH,
+        .x = event->x - context->config.origin_x,
+        .y = event->y - context->config.origin_y,
+        .timestamp = event->monotonic_ns,
+    };
     if (event->kind == SULFUR_INPUT_CONTACT_BEGAN) {
-        if (context->capture != NULL) return SULFUR_STATUS_SUCCESS;
+        if (!isfinite(interaction.x) || !isfinite(interaction.y)) {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        if (context->capture != NULL) {
+            return SULFUR_STATUS_SUCCESS;
+        }
         sulfur_ui_control *hit = NULL;
-        sulfur_status status = sulfur_ui_hit_test(context, x, y, &hit);
-        if (status != SULFUR_STATUS_SUCCESS || hit == NULL) return status;
-        context->capture = hit->button;
-        context->capture_source = SULFUR_UI_SOURCE_TOUCH;
-        context->capture_contact_id = event->contact_id;
-        context->capture->pressed = true;
-        context->capture->armed = true;
-        context->capture->repeated = false;
-        sulfur_ui_mark_dirty(context);
-        *handled = true;
-        status = sulfur_ui_queue(context, hit->button, SULFUR_UI_PRESSED,
-            SULFUR_UI_SOURCE_TOUCH, event->monotonic_ns);
-        if (status == SULFUR_STATUS_SUCCESS && hit->button->slider != NULL) {
-            status = sulfur_ui_slider_begin(hit->button->slider, x, y,
-                SULFUR_UI_SOURCE_TOUCH, event->device_id, event->contact_id,
-                event->monotonic_ns);
-        } else if (status == SULFUR_STATUS_SUCCESS) {
-            status = sulfur_ui_start_repeat(hit->button);
+        sulfur_status status = find_hit(context, interaction.x, interaction.y, true, &hit);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = begin_capture(context, hit, event, &interaction, handled);
         }
         return status;
     }
-    if (context->capture == NULL ||
-        context->capture_source != SULFUR_UI_SOURCE_TOUCH ||
+    sulfur_ui_control *control = context->capture;
+    if (control == NULL || context->capture_source != SULFUR_UI_SOURCE_TOUCH ||
+        context->capture_device != event->device_id || context->capture_window != event->window_id ||
         context->capture_contact_id != event->contact_id) {
         return SULFUR_STATUS_SUCCESS;
     }
-    sulfur_ui_button *button = context->capture;
-    *handled = true;
-    if (button->slider != NULL) {
-        if (button->slider->drag_device != event->device_id) {
-            *handled = false;
-            return SULFUR_STATUS_SUCCESS;
-        }
-        if (event->kind == SULFUR_INPUT_CONTACT_MOVED) {
-            return sulfur_ui_slider_drag(button->slider, x, y,
-                event->device_id, event->contact_id, event->monotonic_ns);
-        }
-        context->capture = NULL;
-        context->last_touch_ns = event->monotonic_ns;
-        button->pressed = false;
-        button->armed = false;
-        sulfur_ui_mark_dirty(context);
-        sulfur_status status = sulfur_ui_slider_finish(button->slider,
-            event->kind == SULFUR_INPUT_CONTACT_ENDED, event->monotonic_ns);
-        if (status != SULFUR_STATUS_SUCCESS) return status;
-        return sulfur_ui_queue(context, button,
-            event->kind == SULFUR_INPUT_CONTACT_ENDED
-                ? SULFUR_UI_RELEASED : SULFUR_UI_CANCELLED,
-            SULFUR_UI_SOURCE_TOUCH, event->monotonic_ns);
-    }
     if (event->kind == SULFUR_INPUT_CONTACT_MOVED) {
-        bool inside = false;
-        sulfur_status status = sulfur_ui_hit_control(&button->control,
-            x - button->control.bounds.x, y - button->control.bounds.y, &inside);
-        if (status == SULFUR_STATUS_SUCCESS && button->armed != inside) {
-            button->armed = inside;
-            sulfur_ui_mark_dirty(context);
+        interaction.kind = SULFUR_UI_INTERACTION_MOVE;
+    } else {
+        interaction.kind = event->kind == SULFUR_INPUT_CONTACT_ENDED
+            ? SULFUR_UI_INTERACTION_RELEASE : SULFUR_UI_INTERACTION_CONTACT_CANCEL;
+        context->last_touch_ns = event->monotonic_ns;
+        context->last_touch_device = event->device_id;
+        context->last_touch_window = event->window_id;
+        context->last_touch_x = interaction.x;
+        context->last_touch_y = interaction.y;
+    }
+    sulfur_status status = control->ops->interact(control, &interaction, handled);
+    if (interaction.kind != SULFUR_UI_INTERACTION_MOVE) {
+        context->capture = NULL;
+    }
+    return status;
+}
+
+static sulfur_status route_input(sulfur_ui_control *control, const sulfur_input_event *event,
+    sulfur_ui_activation_source source, uint32_t code, bool *handled)
+{
+    if (control == NULL || !control->enabled || !control->visible || !control->accepts_input ||
+        control->ops->input == NULL) {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    return control->ops->input(control, event, source, code, handled);
+}
+
+static sulfur_status focus_input(sulfur_ui_context *context, const sulfur_input_event *event,
+    sulfur_ui_activation_source source, uint32_t code, bool *handled)
+{
+    sulfur_ui_input_bindings *bindings = &context->config.bindings;
+    sulfur_ui_control *control = context->focused;
+    if (control != NULL && !can_focus(context, control)) {
+        control = NULL;
+    }
+    sulfur_status status = route_input(control, event, source, code, handled);
+    if (status != SULFUR_STATUS_SUCCESS || *handled) {
+        return status;
+    }
+    if (source == SULFUR_UI_SOURCE_CONTROLLER) {
+        if (event->kind == SULFUR_INPUT_BUTTON_PRESSED && code != 0U &&
+            (code == bindings->controller_next || code == bindings->controller_previous)) {
+            status = sulfur_ui_focus_next(context, code == bindings->controller_previous);
+            *handled = context->focused != NULL && can_focus(context, context->focused);
         }
         return status;
     }
-    bool inside = false;
-    sulfur_status status = sulfur_ui_hit_control(&button->control,
-        x - button->control.bounds.x, y - button->control.bounds.y, &inside);
-    if (status != SULFUR_STATUS_SUCCESS) return status;
-    bool complete = event->kind == SULFUR_INPUT_CONTACT_ENDED &&
-                    button->armed && inside;
-    bool activate = complete && !button->repeated;
-    context->capture = NULL;
-    sulfur_ui_stop_repeat(button);
-    context->last_touch_ns = event->monotonic_ns;
-    button->pressed = false;
-    button->armed = false;
-    button->repeated = false;
-    sulfur_ui_mark_dirty(context);
-    status = sulfur_ui_queue(context, button, SULFUR_UI_RELEASED,
-        SULFUR_UI_SOURCE_TOUCH, event->monotonic_ns);
-    if (status != SULFUR_STATUS_SUCCESS) return status;
-    if (activate) {
-        return sulfur_ui_activate_internal(button, SULFUR_UI_SOURCE_TOUCH,
-            event->monotonic_ns);
-    }
-    return complete ? SULFUR_STATUS_SUCCESS
-        : sulfur_ui_queue(context, button, SULFUR_UI_CANCELLED,
-            SULFUR_UI_SOURCE_TOUCH, event->monotonic_ns);
-}
-
-static sulfur_status key_event(sulfur_ui_context *context,
-    const sulfur_input_event *event, uint32_t code, bool *handled)
-{
-    sulfur_ui_input_bindings *bindings = &context->config.bindings;
-    bool press = event->kind == SULFUR_INPUT_KEY_PRESSED;
-    bool release = event->kind == SULFUR_INPUT_KEY_RELEASED;
+    bool pressed = event->kind == SULFUR_INPUT_KEY_PRESSED;
     if (code == bindings->shift_left || code == bindings->shift_right) {
-        if (press || release) context->shift_down = press;
-        return SULFUR_STATUS_SUCCESS;
-    }
-    if (code == bindings->tab && press) {
-        *handled = true;
-        return sulfur_ui_focus_next(context, context->shift_down);
-    }
-    if (code == bindings->escape && press) {
-        if (context->capture != NULL) {
-            *handled = true;
-            return sulfur_ui_cancel_button(context->capture, event->monotonic_ns);
+        if (pressed || event->kind == SULFUR_INPUT_KEY_RELEASED) {
+            context->shift_down = pressed;
         }
-        if (context->keyboard_active != NULL) {
+    } else if (pressed && code == bindings->tab) {
+        status = sulfur_ui_focus_next(context, context->shift_down ||
+            (event->modifiers & SULFUR_INPUT_MOD_SHIFT) != 0U);
+        *handled = context->focused != NULL && can_focus(context, context->focused);
+    } else if (pressed && code == bindings->escape) {
+        sulfur_ui_control *active = context->capture != NULL ? context->capture : context->keyboard_active;
+        if (active != NULL) {
             *handled = true;
-            return sulfur_ui_cancel_button(context->keyboard_active,
-                event->monotonic_ns);
+            status = sulfur_ui_control_cancel(active, event->monotonic_ns);
         }
-    }
-    if ((press || event->kind == SULFUR_INPUT_KEY_REPEATED) &&
-        context->focused != NULL && context->focused->slider != NULL) {
-        sulfur_status status = sulfur_ui_slider_key(context->focused->slider,
-            code, event->monotonic_ns, handled);
-        if (status != SULFUR_STATUS_SUCCESS || *handled) return status;
-    }
-    if (code == bindings->space) {
-        sulfur_ui_button *button = context->focused;
-        if (button != NULL && button->slider != NULL) return SULFUR_STATUS_SUCCESS;
-        if (press && button != NULL && context->keyboard_active == NULL) {
-            context->keyboard_active = button;
-            button->pressed = true;
-            button->armed = true;
-            button->repeated = false;
-            sulfur_ui_mark_dirty(context);
-            *handled = true;
-            sulfur_status status = sulfur_ui_queue(context, button, SULFUR_UI_PRESSED,
-                SULFUR_UI_SOURCE_KEYBOARD, event->monotonic_ns);
-            if (status == SULFUR_STATUS_SUCCESS) status = sulfur_ui_start_repeat(button);
-            return status;
-        }
-        if (release && context->keyboard_active != NULL) {
-            button = context->keyboard_active;
-            context->keyboard_active = NULL;
-            sulfur_ui_stop_repeat(button);
-            button->pressed = false;
-            button->armed = false;
-            bool repeated = button->repeated;
-            button->repeated = false;
-            sulfur_ui_mark_dirty(context);
-            *handled = true;
-            sulfur_status status = sulfur_ui_queue(context, button,
-                SULFUR_UI_RELEASED, SULFUR_UI_SOURCE_KEYBOARD,
-                event->monotonic_ns);
-            return status == SULFUR_STATUS_SUCCESS && !repeated
-                ? sulfur_ui_activate_internal(button, SULFUR_UI_SOURCE_KEYBOARD,
-                    event->monotonic_ns) : status;
-        }
-    }
-    if (code == bindings->enter && press) {
-        sulfur_ui_button *button = context->focused;
-        if (button != NULL && (button->checkbox != NULL ||
-                               button->slider != NULL)) button = NULL;
-        if (button == NULL) {
-            for (size_t i = 0U; i < context->button_count; ++i) {
-                if (context->buttons[i]->default_action &&
-                    context->buttons[i]->control.enabled &&
-                    context->buttons[i]->control.visible) {
-                    button = context->buttons[i];
-                    break;
-                }
+    } else if (pressed && code == bindings->enter) {
+        for (size_t i = 0U; i < context->control_count; ++i) {
+            sulfur_ui_control *candidate = context->controls[i];
+            if (candidate->ops->is_default != NULL && candidate->ops->is_default(candidate) &&
+                candidate->enabled && candidate->visible && candidate->accepts_input &&
+                sulfur_ui_modal_allows_focus(context, candidate)) {
+                *handled = true;
+                return candidate->ops->activate(candidate, source, event->monotonic_ns);
             }
         }
-        if (button != NULL) {
-            *handled = true;
-            return sulfur_ui_activate_internal(button, SULFUR_UI_SOURCE_KEYBOARD,
-                event->monotonic_ns);
-        }
+    } else if (event->kind == SULFUR_INPUT_KEY_REPEATED && code == bindings->tab) {
+        *handled = control != NULL;
     }
-    if (event->kind == SULFUR_INPUT_KEY_REPEATED &&
-        (code == bindings->tab || code == bindings->space ||
-         code == bindings->enter)) {
-        *handled = context->focused != NULL;
-    }
-    return SULFUR_STATUS_SUCCESS;
+    return status;
 }
 
 sulfur_status sulfur_ui_handle_input(sulfur_ui_context *context,
@@ -670,126 +720,93 @@ sulfur_status sulfur_ui_handle_input(sulfur_ui_context *context,
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     *handled = false;
-    if (context->config.window_id != 0U &&
-        event->window_id != context->config.window_id &&
+    if (context->config.window_id != 0U && event->window_id != context->config.window_id &&
         event->kind != SULFUR_INPUT_EVENTS_LOST && event->kind != SULFUR_INPUT_DEVICE_DISCONNECTED) {
         return SULFUR_STATUS_SUCCESS;
     }
-    sulfur_status status = SULFUR_STATUS_SUCCESS;
-    if (event->kind == SULFUR_INPUT_MODIFIERS_CHANGED) {
-        context->shift_down = (event->modifiers & SULFUR_INPUT_MOD_SHIFT) != 0U;
-    } else if (event->kind == SULFUR_INPUT_FOCUS_CHANGED && !event->focused) {
-        if (context->capture != NULL) {
-            status = sulfur_ui_cancel_button(context->capture, event->monotonic_ns);
+
+    sulfur_input_event_kind kind = event->kind;
+    bool button = kind == SULFUR_INPUT_BUTTON_PRESSED || kind == SULFUR_INPUT_BUTTON_RELEASED;
+    bool key = kind == SULFUR_INPUT_KEY_PRESSED || kind == SULFUR_INPUT_KEY_RELEASED ||
+        kind == SULFUR_INPUT_KEY_REPEATED;
+    bool controller = false;
+    uint32_t code = (uint32_t)event->control_index;
+    if (context->config.input != NULL && (button || key)) {
+        sulfur_input_control input_control = {0};
+        sulfur_status status = sulfur_input_control_get(context->config.input,
+            event->device_id, event->control_index, &input_control);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            return status;
         }
-        if (status == SULFUR_STATUS_SUCCESS && context->keyboard_active != NULL) {
-            status = sulfur_ui_cancel_button(context->keyboard_active,
-                event->monotonic_ns);
-        }
-        if (status == SULFUR_STATUS_SUCCESS && context->focused != NULL) {
-            status = sulfur_ui_focus_control(context, NULL, false);
-        }
-        context->shift_down = false;
-    } else if (event->kind == SULFUR_INPUT_EVENTS_LOST ||
-               event->kind == SULFUR_INPUT_DEVICE_DISCONNECTED) {
-        if (context->capture != NULL) {
-            status = sulfur_ui_cancel_button(context->capture, event->monotonic_ns);
-        }
-        if (status == SULFUR_STATUS_SUCCESS && context->keyboard_active != NULL) {
-            status = sulfur_ui_cancel_button(context->keyboard_active,
-                event->monotonic_ns);
-        }
-    } else {
-        uint32_t code = (uint32_t)event->control_index;
-        if (context->config.input != NULL &&
-            (event->kind == SULFUR_INPUT_BUTTON_PRESSED ||
-             event->kind == SULFUR_INPUT_BUTTON_RELEASED ||
-             event->kind == SULFUR_INPUT_KEY_PRESSED ||
-             event->kind == SULFUR_INPUT_KEY_RELEASED ||
-             event->kind == SULFUR_INPUT_KEY_REPEATED)) {
-            sulfur_input_control input_control = {0};
-            status = sulfur_input_control_get(context->config.input,
-                event->device_id, event->control_index, &input_control);
-            if (status != SULFUR_STATUS_SUCCESS) return status;
-            code = input_control.meaning != 0U
-                ? input_control.meaning : input_control.native_code;
-        }
-        if (event->kind == SULFUR_INPUT_SCROLLED && event->control_index == 0U && context->pointer_known) {
-            sulfur_ui_control *hit = NULL;
-            status = sulfur_ui_hit_test(context,
-                context->pointer_x - context->config.origin_x,
-                context->pointer_y - context->config.origin_y, &hit);
-            if (status == SULFUR_STATUS_SUCCESS && hit != NULL &&
-                hit->button->slider != NULL) {
-                status = sulfur_ui_slider_wheel(hit->button->slider,
-                    event->value, event->monotonic_ns, handled);
+        code = input_control.meaning != 0U ? input_control.meaning : input_control.native_code;
+        if (button) {
+            sulfur_input_device_info info = {0};
+            status = sulfur_input_device_get(context->config.input, event->device_id, &info);
+            if (status != SULFUR_STATUS_SUCCESS) {
+                return status;
             }
-        } else if (event->kind == SULFUR_INPUT_POINTER_MOVED ||
-            event->kind == SULFUR_INPUT_POINTER_ENTERED ||
-            event->kind == SULFUR_INPUT_POINTER_LEFT ||
-            event->kind == SULFUR_INPUT_BUTTON_PRESSED ||
-            event->kind == SULFUR_INPUT_BUTTON_RELEASED) {
-            bool controller = false;
-            if (context->config.input != NULL &&
-                (event->kind == SULFUR_INPUT_BUTTON_PRESSED ||
-                 event->kind == SULFUR_INPUT_BUTTON_RELEASED)) {
-                sulfur_input_device_info info = {0};
-                status = sulfur_input_device_get(context->config.input,
-                    event->device_id, &info);
-                if (status != SULFUR_STATUS_SUCCESS) return status;
-                controller = info.classification == SULFUR_INPUT_CLASS_CONTROLLER;
-            }
-            if (controller) {
-                sulfur_ui_slider *slider = context->focused == NULL
-                    ? NULL : context->focused->slider;
-                int direction = 0;
-                bool page = false;
-                if (slider != NULL && event->kind == SULFUR_INPUT_BUTTON_PRESSED &&
-                    code != 0U) {
-                    if (code == context->config.bindings.slider_increase) {
-                        direction = 1;
-                    } else if (code == context->config.bindings.slider_decrease) {
-                        direction = -1;
-                    } else if (code == context->config.bindings.slider_page_increase) {
-                        direction = 1;
-                        page = true;
-                    } else if (code == context->config.bindings.slider_page_decrease) {
-                        direction = -1;
-                        page = true;
-                    }
-                }
-                if (direction != 0) {
-                    *handled = true;
-                    status = sulfur_ui_slider_adjust(slider, direction, page,
-                        SULFUR_UI_SOURCE_CONTROLLER, event->monotonic_ns);
-                } else if (event->kind == SULFUR_INPUT_BUTTON_PRESSED &&
-                    code == context->config.bindings.controller_activate &&
-                    code != 0U && context->focused != NULL &&
-                    context->focused->slider == NULL) {
-                    *handled = true;
-                    status = sulfur_ui_activate_internal(context->focused,
-                        SULFUR_UI_SOURCE_CONTROLLER, event->monotonic_ns);
-                } else if (event->kind == SULFUR_INPUT_BUTTON_PRESSED &&
-                    code == context->config.bindings.controller_next && code != 0U) {
-                    *handled = true;
-                    status = sulfur_ui_focus_next(context, false);
-                } else if (event->kind == SULFUR_INPUT_BUTTON_PRESSED &&
-                    code == context->config.bindings.controller_previous && code != 0U) {
-                    *handled = true;
-                    status = sulfur_ui_focus_next(context, true);
-                }
-            } else {
-                status = pointer_event(context, event, code, handled);
-            }
-        } else if (event->kind >= SULFUR_INPUT_CONTACT_BEGAN &&
-                   event->kind <= SULFUR_INPUT_CONTACT_CANCELLED) {
-            status = touch_event(context, event, handled);
-        } else if (event->kind == SULFUR_INPUT_KEY_PRESSED ||
-                   event->kind == SULFUR_INPUT_KEY_RELEASED ||
-                   event->kind == SULFUR_INPUT_KEY_REPEATED) {
-            status = key_event(context, event, code, handled);
+            controller = info.classification == SULFUR_INPUT_CLASS_CONTROLLER;
         }
     }
+
+    ++context->operation_depth;
+    sulfur_status status = sulfur_ui_modal_context_handle_input(context, event, code,
+        controller, handled);
+    if (status == SULFUR_STATUS_SUCCESS && !*handled) {
+        if (kind == SULFUR_INPUT_MODIFIERS_CHANGED) {
+            context->shift_down = (event->modifiers & SULFUR_INPUT_MOD_SHIFT) != 0U;
+        } else if ((kind == SULFUR_INPUT_FOCUS_CHANGED && !event->focused) ||
+                   kind == SULFUR_INPUT_EVENTS_LOST || kind == SULFUR_INPUT_DEVICE_DISCONNECTED) {
+            bool all = kind == SULFUR_INPUT_FOCUS_CHANGED || event->device_id == 0U;
+            if (context->capture != NULL && (all || context->capture_device == event->device_id)) {
+                status = sulfur_ui_control_cancel(context->capture, event->monotonic_ns);
+            }
+            if (context->keyboard_active != NULL &&
+                (all || context->keyboard_device == event->device_id)) {
+                sulfur_status cancelled = sulfur_ui_control_cancel(context->keyboard_active,
+                    event->monotonic_ns);
+                if (status == SULFUR_STATUS_SUCCESS) {
+                    status = cancelled;
+                }
+            }
+            if (context->pointer_known && (all || context->pointer_device == event->device_id)) {
+                context->pointer_known = false;
+                sulfur_status left = set_hover(context, NULL, event->monotonic_ns);
+                if (status == SULFUR_STATUS_SUCCESS) {
+                    status = left;
+                }
+            }
+            if (kind == SULFUR_INPUT_FOCUS_CHANGED) {
+                sulfur_status unfocused = sulfur_ui_focus_control(context, NULL, false);
+                if (status == SULFUR_STATUS_SUCCESS) {
+                    status = unfocused;
+                }
+                context->shift_down = false;
+            }
+        } else if (kind == SULFUR_INPUT_SCROLLED && context->pointer_known &&
+                   context->pointer_device == event->device_id && context->pointer_window == event->window_id) {
+            sulfur_ui_control *hit = NULL;
+            status = find_hit(context, context->pointer_x - context->config.origin_x,
+                context->pointer_y - context->config.origin_y, true, &hit);
+            if (status == SULFUR_STATUS_SUCCESS) {
+                status = route_input(hit, event, SULFUR_UI_SOURCE_POINTER, code, handled);
+            }
+        } else if (controller || key) {
+            status = focus_input(context, event,
+                controller ? SULFUR_UI_SOURCE_CONTROLLER : SULFUR_UI_SOURCE_KEYBOARD, code, handled);
+        } else if (button || kind == SULFUR_INPUT_POINTER_MOVED ||
+                   kind == SULFUR_INPUT_POINTER_ENTERED || kind == SULFUR_INPUT_POINTER_LEFT) {
+            status = pointer_event(context, event, code, handled);
+        } else if (kind >= SULFUR_INPUT_CONTACT_BEGAN && kind <= SULFUR_INPUT_CONTACT_CANCELLED) {
+            status = touch_event(context, event, handled);
+        } else if (kind == SULFUR_INPUT_TEXT_PREEDIT || kind == SULFUR_INPUT_TEXT_COMMITTED) {
+            sulfur_ui_control *control = context->focused;
+            if (control != NULL && can_focus(context, control)) {
+                status = route_input(control, event, SULFUR_UI_SOURCE_KEYBOARD, 0U, handled);
+            }
+        }
+    }
+    --context->operation_depth;
     sulfur_ui_notify_dirty(context);
     return status;
 }
@@ -805,22 +822,31 @@ sulfur_status sulfur_ui_render(sulfur_ui_context *context,
     sulfur_mat4f previous = {0};
     sulfur_status status = sulfur_graphics_get_mapping(target, &previous);
     if (status != SULFUR_STATUS_SUCCESS) return status;
+    float clip[4];
+    status = sulfur_graphics_get_clip(target, &clip[0], &clip[1], &clip[2], &clip[3]);
+    if (status != SULFUR_STATUS_SUCCESS) return status;
+    ++context->operation_depth;
+    context->dirty = false;
     status = sulfur_graphics_set_mapping(target,
         sulfur_transform_scale_uniform_f32(1.0f));
     for (size_t i = 0U; status == SULFUR_STATUS_SUCCESS &&
-         i < context->button_count; ++i) {
-        if (context->buttons[i]->control.visible) {
-            status = context->buttons[i]->slider != NULL
-                ? sulfur_ui_slider_render(context->buttons[i]->slider,
-                    target, scale)
-                : context->buttons[i]->checkbox == NULL
-                    ? sulfur_ui_button_render(context->buttons[i], target, scale)
-                    : sulfur_ui_checkbox_render(context->buttons[i]->checkbox,
-                        target, scale);
+         i < context->control_count; ++i) {
+        sulfur_ui_control *control = context->controls[i];
+        if (control->visible && control->modal == NULL && control->ops->render != NULL) {
+            status = control->ops->render(control, target, scale);
         }
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_ui_modal_context_render(context, target, scale);
     }
     sulfur_status restore = sulfur_graphics_set_mapping(target, previous);
     if (status == SULFUR_STATUS_SUCCESS) status = restore;
-    if (status == SULFUR_STATUS_SUCCESS) context->dirty = false;
+    restore = sulfur_graphics_set_clip(target, clip[0], clip[1], clip[2], clip[3]);
+    if (status == SULFUR_STATUS_SUCCESS) status = restore;
+    if (status != SULFUR_STATUS_SUCCESS) {
+        context->dirty = true;
+    }
+    --context->operation_depth;
+    sulfur_ui_notify_dirty(context);
     return status;
 }

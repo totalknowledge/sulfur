@@ -419,37 +419,111 @@ static sulfur_status convolve_execute_resident(sulfur_math_context *context, boo
                                       timing.device_seconds, readback_seconds,
                                       timing.device_time_available);
     const double total_ops = pass_ops * 2.0 * (double)passes;
-    const double total_xfer = (double)(upload_bytes + readback_bytes);
-    if (total_ops > 0.0 && total_xfer > 0.0 && isfinite(recurring_elapsed)) {
-        sulfur_math_class_profile *profile =
-            &context->profiles[SULFUR_MATH_CLASS_CONVOLUTION][fp64 ? 1U : 0U];
-        const double xfer_s = upload_seconds + readback_seconds;
-        const double fixed_s = (timing.device_time_available &&
-                                timing.complete_host_seconds > timing.device_seconds)
-            ? (timing.complete_host_seconds - timing.device_seconds) : 0.0;
-        const double comp_s = recurring_elapsed > (xfer_s + fixed_s)
-            ? (recurring_elapsed - xfer_s - fixed_s) : 0.0;
-        const double obs_op = comp_s / total_ops;
-        const double obs_byte = xfer_s / total_xfer;
-        if (profile->scheduled_samples == 0U) {
-            profile->scheduled_fixed_seconds = fixed_s;
-            profile->scheduled_seconds_per_op = obs_op;
-            profile->scheduled_seconds_per_byte = obs_byte;
-        } else {
-            const double alpha = profile->scheduled_samples < 4U ? 0.35 : 0.15;
-            profile->scheduled_fixed_seconds =
-                (1.0 - alpha) * profile->scheduled_fixed_seconds + alpha * fixed_s;
-            profile->scheduled_seconds_per_op =
-                (1.0 - alpha) * profile->scheduled_seconds_per_op + alpha * obs_op;
-            profile->scheduled_seconds_per_byte =
-                (1.0 - alpha) * profile->scheduled_seconds_per_byte + alpha * obs_byte;
-        }
-        if (total_ops > profile->max_scheduled_work_ops) {
-            profile->max_scheduled_work_ops = total_ops;
-        }
-        ++profile->scheduled_samples;
-    }
+    sulfur_scheduler_observe_resident(context->policy, SULFUR_MATH_CLASS_CONVOLUTION, fp64, total_ops,
+        upload_bytes + readback_bytes, upload_seconds + readback_seconds, recurring_elapsed,
+        timing.device_time_available ? fmax(0.0, timing.complete_host_seconds - timing.device_seconds) : 0.0);
     return SULFUR_STATUS_SUCCESS;
+}
+
+struct gaussian_native_work {
+    const void *input, *weights;
+    void *output;
+    uint64_t row_bytes;
+    uint32_t width, height, radius;
+    bool fp64, vertical;
+};
+
+static void gaussian_native(void *user, uint64_t first, uint64_t end, uint32_t worker)
+{
+    (void)worker;
+    const struct gaussian_native_work *work = user;
+    const int r = (int)work->radius;
+    const uint32_t width = work->width;
+    const int64_t w = width, h = work->height;
+    const uint64_t row_bytes = work->row_bytes;
+    if (work->fp64) {
+        const double *src = work->input;
+        const double *kw = work->weights;
+        double *dst = work->output;
+        if (!work->vertical) {
+            for (uint64_t y = first; y < end; ++y) {
+                const size_t row = (size_t)y * (size_t)width;
+                for (int64_t x = 0; x < w; ++x) {
+                    double acc = 0.0;
+                    for (int k = -r; k <= r; ++k) {
+                        int64_t sx = x + k;
+                        if (sx < 0) {
+                            sx = 0;
+                        } else if (sx >= w) {
+                            sx = w - 1;
+                        }
+                        acc += src[row + (size_t)sx] * kw[k + r];
+                    }
+                    dst[row + (size_t)x] = acc;
+                }
+            }
+        } else {
+            for (uint64_t y = first; y < end; ++y) {
+                const size_t dst_row = (size_t)y * (size_t)width;
+                memset(&dst[dst_row], 0, (size_t)row_bytes);
+                for (int k = -r; k <= r; ++k) {
+                    int64_t sy = (int64_t)y + k;
+                    if (sy < 0) {
+                        sy = 0;
+                    } else if (sy >= h) {
+                        sy = h - 1;
+                    }
+                    const double wk = kw[k + r];
+                    const double *src_row = &src[(size_t)sy * (size_t)width];
+                    double *out_row = &dst[dst_row];
+                    for (uint32_t x = 0U; x < width; ++x) {
+                        out_row[x] += src_row[x] * wk;
+                    }
+                }
+            }
+        }
+    } else {
+        const float *src = work->input;
+        const float *kw = work->weights;
+        float *dst = work->output;
+        if (!work->vertical) {
+            for (uint64_t y = first; y < end; ++y) {
+                const size_t row = (size_t)y * (size_t)width;
+                for (int64_t x = 0; x < w; ++x) {
+                    float acc = 0.0f;
+                    for (int k = -r; k <= r; ++k) {
+                        int64_t sx = x + k;
+                        if (sx < 0) {
+                            sx = 0;
+                        } else if (sx >= w) {
+                            sx = w - 1;
+                        }
+                        acc += src[row + (size_t)sx] * kw[k + r];
+                    }
+                    dst[row + (size_t)x] = acc;
+                }
+            }
+        } else {
+            for (uint64_t y = first; y < end; ++y) {
+                const size_t dst_row = (size_t)y * (size_t)width;
+                memset(&dst[dst_row], 0, (size_t)row_bytes);
+                for (int k = -r; k <= r; ++k) {
+                    int64_t sy = (int64_t)y + k;
+                    if (sy < 0) {
+                        sy = 0;
+                    } else if (sy >= h) {
+                        sy = h - 1;
+                    }
+                    const float wk = kw[k + r];
+                    const float *src_row = &src[(size_t)sy * (size_t)width];
+                    float *out_row = &dst[dst_row];
+                    for (uint32_t x = 0U; x < width; ++x) {
+                        out_row[x] += src_row[x] * wk;
+                    }
+                }
+            }
+        }
+    }
 }
 
 static sulfur_status convolve_gaussian_run(sulfur_math_context *context, bool fp64,
@@ -704,93 +778,27 @@ static sulfur_status convolve_gaussian_run(sulfur_math_context *context, bool fp
         }
     }
     const double started = sulfur_math_now();
-    const int r = (int)radius;
-    const int w = (int)width;
-    const int h = (int)height;
+    struct gaussian_native_work work = {
+        .weights = weights, .row_bytes = row_bytes, .width = width, .height = height, .radius = radius, .fp64 = fp64,
+    };
+    uint32_t workers = 1U;
     for (uint32_t p = 0U; p < passes; ++p) {
-        if (fp64) {
-            const double *src = (p == 0U) ? (const double *)in : (const double *)out;
-            const double *kw = weights;
-            double *tmp = temp;
-            double *dst = out;
-            for (int y = 0; y < h; ++y) {
-                const size_t row = (size_t)y * (size_t)width;
-                for (int x = 0; x < w; ++x) {
-                    double acc = 0.0;
-                    for (int k = -r; k <= r; ++k) {
-                        int sx = x + k;
-                        if (sx < 0) {
-                            sx = 0;
-                        } else if (sx >= w) {
-                            sx = w - 1;
-                        }
-                        acc += src[row + (size_t)sx] * kw[k + r];
-                    }
-                    tmp[row + (size_t)x] = acc;
-                }
-            }
-            for (int y = 0; y < h; ++y) {
-                const size_t dst_row = (size_t)y * (size_t)width;
-                memset(&dst[dst_row], 0, (size_t)row_bytes);
-                for (int k = -r; k <= r; ++k) {
-                    int sy = y + k;
-                    if (sy < 0) {
-                        sy = 0;
-                    } else if (sy >= h) {
-                        sy = h - 1;
-                    }
-                    const double wk = kw[k + r];
-                    const double *src_row = &tmp[(size_t)sy * (size_t)width];
-                    double *out_row = &dst[dst_row];
-                    for (uint32_t x = 0U; x < width; ++x) {
-                        out_row[x] += src_row[x] * wk;
-                    }
-                }
-            }
-        } else {
-            const float *src = (p == 0U) ? (const float *)in : (const float *)out;
-            const float *kw = weights;
-            float *tmp = temp;
-            float *dst = out;
-            for (int y = 0; y < h; ++y) {
-                const size_t row = (size_t)y * (size_t)width;
-                for (int x = 0; x < w; ++x) {
-                    float acc = 0.0f;
-                    for (int k = -r; k <= r; ++k) {
-                        int sx = x + k;
-                        if (sx < 0) {
-                            sx = 0;
-                        } else if (sx >= w) {
-                            sx = w - 1;
-                        }
-                        acc += src[row + (size_t)sx] * kw[k + r];
-                    }
-                    tmp[row + (size_t)x] = acc;
-                }
-            }
-            for (int y = 0; y < h; ++y) {
-                const size_t dst_row = (size_t)y * (size_t)width;
-                memset(&dst[dst_row], 0, (size_t)row_bytes);
-                for (int k = -r; k <= r; ++k) {
-                    int sy = y + k;
-                    if (sy < 0) {
-                        sy = 0;
-                    } else if (sy >= h) {
-                        sy = h - 1;
-                    }
-                    const float wk = kw[k + r];
-                    const float *src_row = &tmp[(size_t)sy * (size_t)width];
-                    float *out_row = &dst[dst_row];
-                    for (uint32_t x = 0U; x < width; ++x) {
-                        out_row[x] += src_row[x] * wk;
-                    }
-                }
-            }
-        }
+        work.input = p == 0U ? in : out;
+        work.output = temp;
+        work.vertical = false;
+        if (context != NULL) workers = sulfur_scheduler_run_native(height, pass_ops, gaussian_native, &work);
+        else gaussian_native(&work, 0, height, 0);
+        work.input = temp;
+        work.output = out;
+        work.vertical = true;
+        if (context != NULL) {
+            const uint32_t vertical_workers = sulfur_scheduler_run_native(height, pass_ops, gaussian_native, &work);
+            if (vertical_workers > workers) workers = vertical_workers;
+        } else gaussian_native(&work, 0, height, 0);
     }
-    sulfur_math_record_native(context, SULFUR_MATH_CLASS_CONVOLUTION, fp64,
-                              pass_ops * 2.0 * (double)passes, pass_xfer * 2U * passes,
-                              sulfur_math_now() - started);
+    sulfur_math_record_native_ex(context, SULFUR_MATH_CLASS_CONVOLUTION, fp64,
+        pass_ops * 2.0 * passes, pass_xfer * 2U * passes, sulfur_math_now() - started,
+        workers, workers > 1U ? "native-multi" : "native-single", NULL, NULL);
     free(weights);
     free(temp);
     return SULFUR_STATUS_SUCCESS;

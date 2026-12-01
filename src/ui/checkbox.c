@@ -1,10 +1,7 @@
-#define _POSIX_C_SOURCE 200809L
-
 #include "ui/ui_internal.h"
 
 #include <math.h>
 #include <stdlib.h>
-#include <string.h>
 
 const sulfur_event_type sulfur_ui_checkbox_event_type = {
     .size = sizeof(sulfur_ui_checkbox_event),
@@ -39,13 +36,13 @@ static sulfur_status change_value(sulfur_ui_checkbox *checkbox,
     if (checkbox->value == value) return SULFUR_STATUS_SUCCESS;
     sulfur_ui_checkbox_value previous = checkbox->value;
     checkbox->value = value;
-    sulfur_ui_context *context = checkbox->button->control.context;
+    sulfur_ui_context *context = checkbox->control.context;
     sulfur_ui_mark_dirty(context);
     sulfur_status status = SULFUR_STATUS_SUCCESS;
     if (notify) {
         sulfur_ui_checkbox_event event = {
             .context_id = context->config.context_id,
-            .control_id = checkbox->button->control.id,
+            .control_id = checkbox->control.id,
             .previous = previous,
             .value = value,
             .source = source,
@@ -58,6 +55,8 @@ static sulfur_status change_value(sulfur_ui_checkbox *checkbox,
     return status;
 }
 
+static const sulfur_ui_control_ops checkbox_ops;
+
 sulfur_status sulfur_ui_checkbox_create(sulfur_ui_context *context,
                                          sulfur_ui_checkbox **checkbox)
 {
@@ -65,63 +64,62 @@ sulfur_status sulfur_ui_checkbox_create(sulfur_ui_context *context,
     *checkbox = NULL;
     sulfur_ui_checkbox *created = calloc(1U, sizeof(*created));
     if (created == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
-    sulfur_ui_button *button = NULL;
-    sulfur_status status = sulfur_ui_button_create(context, &button);
+    sulfur_status status = sulfur_ui_control_register(context, &created->control,
+        &checkbox_ops, SULFUR_UI_ROLE_CHECKBOX, (sulfur_ui_rect){0.0, 0.0, 26.0, 28.0});
     if (status != SULFUR_STATUS_SUCCESS) {
         free(created);
         return status;
     }
-    created->button = button;
     created->indicator_width = 18.0;
     created->indicator_height = 18.0;
     created->indicator_radius = 4.0;
     created->indicator_border_width = 1.0;
     created->indicator_gap = 8.0;
     created->mark_width = 2.0;
-    button->checkbox = created;
-    button->horizontal_alignment = SULFUR_UI_ALIGN_START;
-    button->style.states[SULFUR_UI_VISUAL_NORMAL].fields =
+    sulfur_ui_style_init(&created->style, SULFUR_UI_STYLE_STANDARD);
+    created->content.vertical_alignment = SULFUR_UI_ALIGN_CENTER;
+    created->content.horizontal_alignment = SULFUR_UI_ALIGN_START;
+    created->style.states[SULFUR_UI_VISUAL_NORMAL].fields =
         SULFUR_UI_STYLE_PADDING | SULFUR_UI_STYLE_MIN_SIZE;
-    button->style.states[SULFUR_UI_VISUAL_NORMAL].values.padding_x = 4.0;
-    button->style.states[SULFUR_UI_VISUAL_NORMAL].values.padding_y = 4.0;
-    button->style.states[SULFUR_UI_VISUAL_NORMAL].values.min_width = 0.0;
-    button->style.states[SULFUR_UI_VISUAL_NORMAL].values.min_height = 0.0;
-    button->control.bounds = (sulfur_ui_rect){0.0, 0.0, 26.0, 28.0};
+    created->style.states[SULFUR_UI_VISUAL_NORMAL].values.padding_x = 4.0;
+    created->style.states[SULFUR_UI_VISUAL_NORMAL].values.padding_y = 4.0;
+    created->style.states[SULFUR_UI_VISUAL_NORMAL].values.min_width = 0.0;
+    created->style.states[SULFUR_UI_VISUAL_NORMAL].values.min_height = 0.0;
     *checkbox = created;
+    sulfur_ui_notify_dirty(context);
     return SULFUR_STATUS_SUCCESS;
 }
 
 void sulfur_ui_checkbox_destroy(sulfur_ui_checkbox *checkbox)
 {
-    if (checkbox != NULL) sulfur_ui_button_destroy(checkbox->button);
+    if (checkbox != NULL) {
+        sulfur_ui_control_destroy(&checkbox->control);
+    }
 }
 
-void sulfur_ui_checkbox_release(sulfur_ui_checkbox *checkbox)
+static void checkbox_destroy(sulfur_ui_control *control)
 {
-    if (checkbox == NULL) return;
+    sulfur_ui_checkbox *checkbox = (sulfur_ui_checkbox *)control;
     for (size_t i = 0U; i < checkbox->skin_count; ++i) {
         sulfur_ui_skin_release(&checkbox->skins[i].skin);
     }
     free(checkbox->skins);
-    free(checkbox);
+    sulfur_ui_content_release_texture(&checkbox->content);
+    free(checkbox->content.text);
 }
 
-void sulfur_ui_checkbox_release_resources(sulfur_ui_checkbox *checkbox)
+static void checkbox_release_graphics(sulfur_ui_control *control)
 {
+    sulfur_ui_checkbox *checkbox = (sulfur_ui_checkbox *)control;
+    sulfur_ui_content_release_texture(&checkbox->content);
     for (size_t i = 0U; i < checkbox->skin_count; ++i) {
-        sulfur_ui_skin *skin = &checkbox->skins[i].skin;
-        if (skin->texture != NULL) {
-            (void)sulfur_graphics_texture_destroy(skin->texture);
-            skin->texture = NULL;
-        }
-        skin->raster_width = 0U;
-        skin->raster_height = 0U;
+        sulfur_ui_skin_release_texture(&checkbox->skins[i].skin);
     }
 }
 
 sulfur_ui_control *sulfur_ui_checkbox_control(sulfur_ui_checkbox *checkbox)
 {
-    return checkbox == NULL ? NULL : &checkbox->button->control;
+    return checkbox == NULL ? NULL : &checkbox->control;
 }
 
 sulfur_status sulfur_ui_checkbox_get_value(const sulfur_ui_checkbox *checkbox,
@@ -146,10 +144,14 @@ sulfur_status sulfur_ui_checkbox_toggle(sulfur_ui_checkbox *checkbox)
         SULFUR_UI_SOURCE_PROGRAMMATIC, 0U, true);
 }
 
-sulfur_status sulfur_ui_checkbox_activate_internal(sulfur_ui_checkbox *checkbox,
+static sulfur_status checkbox_activate(sulfur_ui_control *control,
     sulfur_ui_activation_source source, uint64_t timestamp)
 {
-    return change_value(checkbox, next_value(checkbox), source, timestamp, true);
+    sulfur_ui_checkbox *checkbox = (sulfur_ui_checkbox *)control;
+    sulfur_status status = change_value(checkbox, next_value(checkbox), source, timestamp, true);
+    return status == SULFUR_STATUS_SUCCESS
+        ? sulfur_ui_queue(control->context, control, SULFUR_UI_ACTIVATED, source, timestamp)
+        : status;
 }
 
 sulfur_status sulfur_ui_checkbox_set_three_state(sulfur_ui_checkbox *checkbox,
@@ -164,7 +166,7 @@ sulfur_status sulfur_ui_checkbox_set_text(sulfur_ui_checkbox *checkbox,
                                            const char *text)
 {
     return checkbox == NULL ? SULFUR_STATUS_INVALID_ARGUMENT
-        : sulfur_ui_button_set_text(checkbox->button, text);
+        : sulfur_ui_content_set_text(&checkbox->control, &checkbox->content, text);
 }
 
 sulfur_status sulfur_ui_checkbox_set_image(sulfur_ui_checkbox *checkbox,
@@ -172,7 +174,7 @@ sulfur_status sulfur_ui_checkbox_set_image(sulfur_ui_checkbox *checkbox,
     double width, double height)
 {
     return checkbox == NULL ? SULFUR_STATUS_INVALID_ARGUMENT
-        : sulfur_ui_button_set_image(checkbox->button, texture, region,
+        : sulfur_ui_content_set_image(&checkbox->control, &checkbox->content, texture, region,
             width, height);
 }
 
@@ -180,14 +182,14 @@ sulfur_status sulfur_ui_checkbox_set_image_data(sulfur_ui_checkbox *checkbox,
                                                  const sulfur_image *image)
 {
     return checkbox == NULL ? SULFUR_STATUS_INVALID_ARGUMENT
-        : sulfur_ui_button_set_image_data(checkbox->button, image);
+        : sulfur_ui_content_set_image_data(&checkbox->control, &checkbox->content, image);
 }
 
 sulfur_status sulfur_ui_checkbox_set_svg_icon(sulfur_ui_checkbox *checkbox,
     const sulfur_svg *document, double width, double height)
 {
     return checkbox == NULL ? SULFUR_STATUS_INVALID_ARGUMENT
-        : sulfur_ui_button_set_svg_icon(checkbox->button, document,
+        : sulfur_ui_content_set_svg_icon(&checkbox->control, &checkbox->content, document,
             width, height);
 }
 
@@ -195,14 +197,14 @@ sulfur_status sulfur_ui_checkbox_set_content_layout(sulfur_ui_checkbox *checkbox
                                                      sulfur_ui_content_layout layout)
 {
     return checkbox == NULL ? SULFUR_STATUS_INVALID_ARGUMENT
-        : sulfur_ui_button_set_content_layout(checkbox->button, layout);
+        : sulfur_ui_content_set_content_layout(&checkbox->control, &checkbox->content, layout);
 }
 
 sulfur_status sulfur_ui_checkbox_set_alignment(sulfur_ui_checkbox *checkbox,
     sulfur_ui_alignment horizontal, sulfur_ui_alignment vertical)
 {
     return checkbox == NULL ? SULFUR_STATUS_INVALID_ARGUMENT
-        : sulfur_ui_button_set_alignment(checkbox->button, horizontal,
+        : sulfur_ui_content_set_alignment(&checkbox->control, &checkbox->content, horizontal,
             vertical);
 }
 
@@ -210,7 +212,7 @@ sulfur_status sulfur_ui_checkbox_set_style(sulfur_ui_checkbox *checkbox,
                                             const sulfur_ui_style *style)
 {
     return checkbox == NULL ? SULFUR_STATUS_INVALID_ARGUMENT
-        : sulfur_ui_button_set_style(checkbox->button, style);
+        : sulfur_ui_style_set(&checkbox->control, &checkbox->style, style);
 }
 
 sulfur_status sulfur_ui_checkbox_set_placement(sulfur_ui_checkbox *checkbox,
@@ -221,8 +223,7 @@ sulfur_status sulfur_ui_checkbox_set_placement(sulfur_ui_checkbox *checkbox,
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     checkbox->placement = placement;
-    sulfur_ui_mark_dirty(checkbox->button->control.context);
-    sulfur_ui_notify_dirty(checkbox->button->control.context);
+    sulfur_ui_control_invalidate(&checkbox->control);
     return SULFUR_STATUS_SUCCESS;
 }
 
@@ -243,27 +244,27 @@ sulfur_status sulfur_ui_checkbox_set_indicator_geometry(sulfur_ui_checkbox *chec
     checkbox->indicator_border_width = border_width;
     checkbox->indicator_gap = gap;
     checkbox->mark_width = mark_width;
-    sulfur_ui_mark_dirty(checkbox->button->control.context);
-    sulfur_ui_notify_dirty(checkbox->button->control.context);
+    sulfur_ui_control_invalidate(&checkbox->control);
     return SULFUR_STATUS_SUCCESS;
 }
 
 sulfur_status sulfur_ui_checkbox_measure(const sulfur_ui_checkbox *checkbox,
-                                          double *width, double *height)
+    double *width, double *height)
 {
-    if (checkbox == NULL || width == NULL || height == NULL) {
-        return SULFUR_STATUS_INVALID_ARGUMENT;
-    }
-    sulfur_ui_button *button = checkbox->button;
-    sulfur_ui_button_state state = {0};
-    (void)sulfur_ui_button_get_state(button, &state);
-    state.selected = checkbox->value != SULFUR_UI_CHECKBOX_UNCHECKED;
+    return sulfur_ui_control_measure(checkbox == NULL ? NULL : &checkbox->control, width, height);
+}
+
+static sulfur_status checkbox_measure(const sulfur_ui_control *control, double *width, double *height)
+{
+    const sulfur_ui_checkbox *checkbox = (const sulfur_ui_checkbox *)control;
+    sulfur_ui_visual state = sulfur_ui_control_visual(control, checkbox->press.pressed,
+        checkbox->value != SULFUR_UI_CHECKBOX_UNCHECKED);
     sulfur_ui_style_values values = {0};
-    sulfur_ui_style_resolve(button->control.context->theme,
-        &button->style, &state, &values);
+    sulfur_ui_style_resolve(checkbox->control.context->theme,
+        &checkbox->style, &state, &values);
     double content_width = 0.0;
     double content_height = 0.0;
-    sulfur_status status = sulfur_ui_button_measure_content(button, &values,
+    sulfur_status status = sulfur_ui_content_measure(&checkbox->control, &checkbox->content, &values,
         &content_width, &content_height);
     if (status != SULFUR_STATUS_SUCCESS) return status;
     double indicator_width = checkbox->indicator_width;
@@ -279,14 +280,10 @@ sulfur_status sulfur_ui_checkbox_measure(const sulfur_ui_checkbox *checkbox,
         *height = indicator_height + gap + content_height;
     }
     *width = fmax(values.min_width, *width + 2.0 * values.padding_x +
-        button->control.padding.left + button->control.padding.right);
+        checkbox->control.padding.left + checkbox->control.padding.right);
     *height = fmax(28.0, fmax(values.min_height,
         *height + 2.0 * values.padding_y +
-        button->control.padding.top + button->control.padding.bottom));
-    *width = fmax(*width, button->control.min_width);
-    *height = fmax(*height, button->control.min_height);
-    if (button->control.max_width > 0.0) *width = fmin(*width, button->control.max_width);
-    if (button->control.max_height > 0.0) *height = fmin(*height, button->control.max_height);
+        checkbox->control.padding.top + checkbox->control.padding.bottom));
     return SULFUR_STATUS_SUCCESS;
 }
 
@@ -322,14 +319,6 @@ static sulfur_ui_checkbox_skin_entry *select_skin(sulfur_ui_checkbox *checkbox,
     return entry;
 }
 
-static bool valid_insets(sulfur_ui_insets insets)
-{
-    return isfinite(insets.left) && isfinite(insets.top) &&
-        isfinite(insets.right) && isfinite(insets.bottom) &&
-        insets.left >= 0.0 && insets.top >= 0.0 &&
-        insets.right >= 0.0 && insets.bottom >= 0.0;
-}
-
 static sulfur_status set_skin(sulfur_ui_checkbox *checkbox,
     sulfur_ui_checkbox_layer layer, sulfur_ui_checkbox_value value,
     sulfur_ui_checkbox_appearance appearance, const sulfur_svg *document,
@@ -342,51 +331,39 @@ static sulfur_status set_skin(sulfur_ui_checkbox *checkbox,
         appearance < SULFUR_UI_CHECKBOX_NORMAL ||
         appearance > SULFUR_UI_CHECKBOX_FOCUS ||
         sizing < SULFUR_UI_SKIN_STRETCH || sizing > SULFUR_UI_SKIN_NINE_SLICE ||
-        !valid_insets(nine_slice)) {
+        !sulfur_ui_valid_insets(nine_slice)) {
         sulfur_svg_destroy(owned);
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    char *id = element_id == NULL ? NULL : strdup(element_id);
-    if (element_id != NULL && id == NULL) {
-        sulfur_svg_destroy(owned);
-        return SULFUR_STATUS_ALLOCATION_FAILED;
+    sulfur_ui_checkbox_skin_entry *entry = find_skin(checkbox, layer, value, appearance);
+    if (entry != NULL) {
+        return sulfur_ui_skin_replace(checkbox->control.context, &entry->skin,
+            document, owned, element_id, sizing, nine_slice);
     }
-    sulfur_ui_checkbox_skin_entry *entry = find_skin(checkbox, layer,
-        value, appearance);
-    if (entry == NULL) {
-        if (checkbox->skin_count == checkbox->skin_capacity) {
-            size_t capacity = checkbox->skin_capacity == 0U
-                ? 4U : checkbox->skin_capacity * 2U;
-            if (capacity < checkbox->skin_capacity ||
-                capacity > SIZE_MAX / sizeof(*checkbox->skins)) {
-                free(id);
-                sulfur_svg_destroy(owned);
-                return SULFUR_STATUS_INVALID_RANGE;
-            }
-            sulfur_ui_checkbox_skin_entry *grown = realloc(checkbox->skins,
-                capacity * sizeof(*grown));
-            if (grown == NULL) {
-                free(id);
-                sulfur_svg_destroy(owned);
-                return SULFUR_STATUS_ALLOCATION_FAILED;
-            }
-            checkbox->skins = grown;
-            checkbox->skin_capacity = capacity;
+    if (checkbox->skin_count == checkbox->skin_capacity) {
+        size_t capacity = checkbox->skin_capacity == 0U ? 4U : checkbox->skin_capacity * 2U;
+        if (capacity < checkbox->skin_capacity || capacity > SIZE_MAX / sizeof(*checkbox->skins)) {
+            sulfur_svg_destroy(owned);
+            return SULFUR_STATUS_INVALID_RANGE;
         }
-        entry = &checkbox->skins[checkbox->skin_count++];
-        *entry = (sulfur_ui_checkbox_skin_entry){
-            .layer = layer, .value = value, .appearance = appearance,
-        };
-    } else {
-        sulfur_ui_skin_release(&entry->skin);
+        sulfur_ui_checkbox_skin_entry *grown = realloc(checkbox->skins, capacity * sizeof(*grown));
+        if (grown == NULL) {
+            sulfur_svg_destroy(owned);
+            return SULFUR_STATUS_ALLOCATION_FAILED;
+        }
+        checkbox->skins = grown;
+        checkbox->skin_capacity = capacity;
     }
-    entry->skin = (sulfur_ui_skin){
-        .document = document, .owned_document = owned,
-        .element_id = id, .sizing = sizing, .nine_slice = nine_slice,
+    entry = &checkbox->skins[checkbox->skin_count++];
+    *entry = (sulfur_ui_checkbox_skin_entry){
+        .layer = layer, .value = value, .appearance = appearance,
     };
-    sulfur_ui_mark_dirty(checkbox->button->control.context);
-    sulfur_ui_notify_dirty(checkbox->button->control.context);
-    return SULFUR_STATUS_SUCCESS;
+    sulfur_status status = sulfur_ui_skin_replace(checkbox->control.context, &entry->skin,
+        document, owned, element_id, sizing, nine_slice);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        --checkbox->skin_count;
+    }
+    return status;
 }
 
 sulfur_status sulfur_ui_checkbox_set_skin_svg(sulfur_ui_checkbox *checkbox,
@@ -429,15 +406,9 @@ sulfur_status sulfur_ui_checkbox_invalidate_skins(sulfur_ui_checkbox *checkbox)
 {
     if (checkbox == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
     for (size_t i = 0U; i < checkbox->skin_count; ++i) {
-        sulfur_ui_skin *skin = &checkbox->skins[i].skin;
-        if (skin->texture != NULL) {
-            sulfur_status status = sulfur_graphics_texture_destroy(skin->texture);
-            if (status != SULFUR_STATUS_SUCCESS) return status;
-            skin->texture = NULL;
-        }
+        sulfur_ui_skin_release_texture(&checkbox->skins[i].skin);
     }
-    sulfur_ui_mark_dirty(checkbox->button->control.context);
-    sulfur_ui_notify_dirty(checkbox->button->control.context);
+    sulfur_ui_control_invalidate(&checkbox->control);
     return SULFUR_STATUS_SUCCESS;
 }
 
@@ -445,7 +416,7 @@ static sulfur_status draw_entry(sulfur_ui_checkbox *checkbox,
     sulfur_ui_checkbox_skin_entry *entry, sulfur_ui_rect bounds,
     sulfur_graphics_target *target, double scale, float opacity)
 {
-    return sulfur_ui_skin_draw(checkbox->button->control.context, &entry->skin,
+    return sulfur_ui_skin_draw(checkbox->control.context, &entry->skin,
         bounds, target, scale,
         (sulfur_graphics_color){1.0f, 1.0f, 1.0f, opacity});
 }
@@ -502,32 +473,31 @@ static sulfur_status draw_default_mark(sulfur_ui_checkbox *checkbox,
             x + w * 0.79f, y + h * 0.29f, line, mark) : status;
 }
 
-sulfur_status sulfur_ui_checkbox_render(sulfur_ui_checkbox *checkbox,
+static sulfur_status checkbox_render(sulfur_ui_control *control,
     sulfur_graphics_target *target, double scale)
 {
-    sulfur_ui_button *button = checkbox->button;
-    sulfur_ui_rect bounds = button->control.bounds;
+    sulfur_ui_checkbox *checkbox = (sulfur_ui_checkbox *)control;
+    sulfur_ui_rect bounds = checkbox->control.bounds;
     if (bounds.width <= 0.0 || bounds.height <= 0.0) return SULFUR_STATUS_SUCCESS;
-    sulfur_ui_button_state state = {0};
-    (void)sulfur_ui_button_get_state(button, &state);
-    state.selected = checkbox->value != SULFUR_UI_CHECKBOX_UNCHECKED;
+    sulfur_ui_visual state = sulfur_ui_control_visual(control, checkbox->press.pressed,
+        checkbox->value != SULFUR_UI_CHECKBOX_UNCHECKED);
     sulfur_ui_style_values values = {0};
-    sulfur_ui_style_resolve(button->control.context->theme,
-        &button->style, &state, &values);
+    sulfur_ui_style_resolve(checkbox->control.context->theme,
+        &checkbox->style, &state, &values);
     sulfur_ui_checkbox_appearance appearance = !state.enabled
         ? SULFUR_UI_CHECKBOX_DISABLED
         : state.pressed ? SULFUR_UI_CHECKBOX_PRESSED
         : state.hovered ? SULFUR_UI_CHECKBOX_HOVERED
         : SULFUR_UI_CHECKBOX_NORMAL;
-    double left = values.padding_x + button->control.padding.left;
-    double top = values.padding_y + button->control.padding.top;
-    double right = values.padding_x + button->control.padding.right;
-    double bottom = values.padding_y + button->control.padding.bottom;
+    double left = values.padding_x + checkbox->control.padding.left;
+    double top = values.padding_y + checkbox->control.padding.top;
+    double right = values.padding_x + checkbox->control.padding.right;
+    double bottom = values.padding_y + checkbox->control.padding.bottom;
     sulfur_ui_rect inner = {bounds.x + left, bounds.y + top,
         fmax(0.0, bounds.width - left - right),
         fmax(0.0, bounds.height - top - bottom)};
-    bool has_content = (button->text != NULL && button->text[0] != '\0') ||
-        (button->image_width > 0.0 && button->image_height > 0.0);
+    bool has_content = (checkbox->content.text != NULL && checkbox->content.text[0] != '\0') ||
+        (checkbox->content.image_width > 0.0 && checkbox->content.image_height > 0.0);
     double gap = has_content && checkbox->indicator_width > 0.0
         ? checkbox->indicator_gap : 0.0;
     sulfur_ui_rect indicator = {inner.x, inner.y,
@@ -582,7 +552,8 @@ sulfur_status sulfur_ui_checkbox_render(sulfur_ui_checkbox *checkbox,
     content_values.padding_x = 0.0;
     content_values.padding_y = 0.0;
     if (status == SULFUR_STATUS_SUCCESS && has_content) {
-        status = sulfur_ui_button_draw_content(button, content, target, scale,
+        status = sulfur_ui_content_draw(&checkbox->control, &checkbox->content, content, (sulfur_ui_insets){0},
+            target, scale,
             &content_values);
     }
     sulfur_ui_checkbox_skin_entry *overlay = select_skin(checkbox,
@@ -615,3 +586,32 @@ sulfur_status sulfur_ui_checkbox_render(sulfur_ui_checkbox *checkbox,
     }
     return status;
 }
+
+
+static sulfur_status checkbox_interact(sulfur_ui_control *control,
+    const sulfur_ui_interaction *interaction, bool *handled)
+{
+    sulfur_ui_checkbox *checkbox = (sulfur_ui_checkbox *)control;
+    return sulfur_ui_press_interact(control, &checkbox->press, interaction, false, handled);
+}
+
+static void checkbox_accessibility(const sulfur_ui_control *control, sulfur_ui_accessibility *info)
+{
+    const sulfur_ui_checkbox *checkbox = (const sulfur_ui_checkbox *)control;
+    if (info->name == NULL) {
+        info->name = checkbox->content.text;
+    }
+    info->selected = checkbox->value == SULFUR_UI_CHECKBOX_CHECKED;
+    info->mixed = checkbox->value == SULFUR_UI_CHECKBOX_INDETERMINATE;
+}
+
+static const sulfur_ui_control_ops checkbox_ops = {
+    .destroy = checkbox_destroy,
+    .release_graphics = checkbox_release_graphics,
+    .measure = checkbox_measure,
+    .render = checkbox_render,
+    .accessibility = checkbox_accessibility,
+    .interact = checkbox_interact,
+    .input = sulfur_ui_press_input,
+    .activate = checkbox_activate,
+};

@@ -41,6 +41,8 @@ typedef struct sulfur_http_response {
 } sulfur_http_response;
 
 void sulfur_http_config_default(sulfur_http_config *config);
+sulfur_status sulfur_http_resolve_url(const char *base, const char *reference,
+    const sulfur_http_config *config, char **url);
 sulfur_status sulfur_http_get(const char *url, const sulfur_http_config *config, sulfur_http_request **request);
 void sulfur_http_cancel(sulfur_http_request *request);
 sulfur_status sulfur_http_poll(sulfur_http_request *request, sulfur_http_response *response);

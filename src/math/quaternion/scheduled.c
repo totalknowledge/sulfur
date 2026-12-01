@@ -1,4 +1,5 @@
 #include "math/math_internal.h"
+#include "scheduler/scheduler_internal.h"
 
 #include <math.h>
 
@@ -30,6 +31,56 @@ static sulfur_status quat_partition(void *user, uint64_t first, uint32_t count,
     workgroups[1] = 1U;
     workgroups[2] = 1U;
     return SULFUR_STATUS_SUCCESS;
+}
+
+struct quat_native_work {
+    uint32_t opcode;
+    bool fp64;
+    const void *a, *b;
+    void *out;
+};
+
+static void quat_batch_native(void *user, uint64_t first, uint64_t end, uint32_t worker)
+{
+    (void)worker;
+    const struct quat_native_work *work = user;
+    const uint32_t opcode = work->opcode;
+    const bool fp64 = work->fp64;
+    const void *a = work->a, *b = work->b;
+    void *out = work->out;
+    if (opcode == QUAT_OP_MUL && !fp64) {
+        const sulfur_quatf *qa = a;
+        const sulfur_quatf *qb = b;
+        sulfur_quatf *qo = out;
+        for (uint64_t i = first; i < end; ++i) {
+            qo[i] = sulfur_quatf_mul(qa[i], qb[i]);
+        }
+    } else if (opcode == QUAT_OP_MUL) {
+        const sulfur_quatd *qa = a;
+        const sulfur_quatd *qb = b;
+        sulfur_quatd *qo = out;
+        for (uint64_t i = first; i < end; ++i) {
+            qo[i] = sulfur_quatd_mul(qa[i], qb[i]);
+        }
+    } else if (!fp64) {
+        const sulfur_quatf *qa = a;
+        const sulfur_vec3f *vb = b;
+        sulfur_vec3f *vo = out;
+        for (uint64_t i = first; i < end; ++i) {
+            if (sulfur_quatf_rotate_vec3(qa[i], vb[i], &vo[i]) != SULFUR_STATUS_SUCCESS) {
+                vo[i] = (sulfur_vec3f){0.0f, 0.0f, 0.0f};
+            }
+        }
+    } else {
+        const sulfur_quatd *qa = a;
+        const sulfur_vec3d *vb = b;
+        sulfur_vec3d *vo = out;
+        for (uint64_t i = first; i < end; ++i) {
+            if (sulfur_quatd_rotate_vec3(qa[i], vb[i], &vo[i]) != SULFUR_STATUS_SUCCESS) {
+                vo[i] = (sulfur_vec3d){0.0, 0.0, 0.0};
+            }
+        }
+    }
 }
 
 static sulfur_status quat_batch_run(sulfur_math_context *context, uint32_t opcode, bool fp64,
@@ -106,42 +157,12 @@ static sulfur_status quat_batch_run(sulfur_math_context *context, uint32_t opcod
             }
         }
     }
+    struct quat_native_work work = {.opcode = opcode, .fp64 = fp64, .a = a, .b = b, .out = out};
     const double started = sulfur_math_now();
-    if (opcode == QUAT_OP_MUL && !fp64) {
-        const sulfur_quatf *qa = a;
-        const sulfur_quatf *qb = b;
-        sulfur_quatf *qo = out;
-        for (uint64_t i = 0U; i < count; ++i) {
-            qo[i] = sulfur_quatf_mul(qa[i], qb[i]);
-        }
-    } else if (opcode == QUAT_OP_MUL) {
-        const sulfur_quatd *qa = a;
-        const sulfur_quatd *qb = b;
-        sulfur_quatd *qo = out;
-        for (uint64_t i = 0U; i < count; ++i) {
-            qo[i] = sulfur_quatd_mul(qa[i], qb[i]);
-        }
-    } else if (!fp64) {
-        const sulfur_quatf *qa = a;
-        const sulfur_vec3f *vb = b;
-        sulfur_vec3f *vo = out;
-        for (uint64_t i = 0U; i < count; ++i) {
-            if (sulfur_quatf_rotate_vec3(qa[i], vb[i], &vo[i]) != SULFUR_STATUS_SUCCESS) {
-                vo[i] = (sulfur_vec3f){0.0f, 0.0f, 0.0f};
-            }
-        }
-    } else {
-        const sulfur_quatd *qa = a;
-        const sulfur_vec3d *vb = b;
-        sulfur_vec3d *vo = out;
-        for (uint64_t i = 0U; i < count; ++i) {
-            if (sulfur_quatd_rotate_vec3(qa[i], vb[i], &vo[i]) != SULFUR_STATUS_SUCCESS) {
-                vo[i] = (sulfur_vec3d){0.0, 0.0, 0.0};
-            }
-        }
-    }
-    sulfur_math_record_native(context, SULFUR_MATH_CLASS_QUATERNION, fp64,
-                              work_ops, a_bytes + b_bytes * 2U, sulfur_math_now() - started);
+    const uint32_t workers = context != NULL ? sulfur_scheduler_run_native(count, work_ops, quat_batch_native, &work) :
+        sulfur_scheduler_native_for(NULL, count, work_ops, quat_batch_native, &work);
+    sulfur_math_record_native_ex(context, SULFUR_MATH_CLASS_QUATERNION, fp64, work_ops,
+        a_bytes + b_bytes * 2U, sulfur_math_now() - started, workers, workers > 1U ? "native-multi" : "native-single", NULL, NULL);
     return SULFUR_STATUS_SUCCESS;
 }
 

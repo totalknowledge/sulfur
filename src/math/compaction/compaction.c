@@ -245,34 +245,9 @@ static void record_compact_profile(sulfur_math_context *context, bool fp64,
                                    double compute_host_s, double compute_dev_s,
                                    bool has_dev_time)
 {
-    if (context == NULL || !(work_ops > 0.0) || !(elapsed_s > 0.0)) {
-        return;
-    }
-    sulfur_math_class_profile *profile =
-        &context->profiles[SULFUR_MATH_CLASS_COMPACTION][fp64 ? 1U : 0U];
-    const double xfer_s = upload_s + readback_s;
-    const double fixed_s = (has_dev_time && compute_host_s > compute_dev_s)
-        ? (compute_host_s - compute_dev_s) : 0.0;
-    const double comp_s = elapsed_s > (xfer_s + fixed_s) ? (elapsed_s - xfer_s - fixed_s) : 0.0;
-    const double obs_op = comp_s / work_ops;
-    const double obs_byte = xfer_bytes > 0U ? (xfer_s / (double)xfer_bytes) : 0.0;
-    if (profile->scheduled_samples == 0U) {
-        profile->scheduled_fixed_seconds = fixed_s;
-        profile->scheduled_seconds_per_op = obs_op;
-        profile->scheduled_seconds_per_byte = obs_byte;
-    } else {
-        const double alpha = profile->scheduled_samples < 4U ? 0.35 : 0.15;
-        profile->scheduled_fixed_seconds =
-            (1.0 - alpha) * profile->scheduled_fixed_seconds + alpha * fixed_s;
-        profile->scheduled_seconds_per_op =
-            (1.0 - alpha) * profile->scheduled_seconds_per_op + alpha * obs_op;
-        profile->scheduled_seconds_per_byte =
-            (1.0 - alpha) * profile->scheduled_seconds_per_byte + alpha * obs_byte;
-    }
-    if (work_ops > profile->max_scheduled_work_ops) {
-        profile->max_scheduled_work_ops = work_ops;
-    }
-    ++profile->scheduled_samples;
+    sulfur_scheduler_observe_resident(context->policy, SULFUR_MATH_CLASS_COMPACTION, fp64, work_ops,
+        xfer_bytes, upload_s + readback_s, elapsed_s,
+        has_dev_time ? fmax(0.0, compute_host_s - compute_dev_s) : 0.0);
 }
 
 static sulfur_status compact_execute_gpu(sulfur_math_context *context, sulfur_math_type type,
@@ -385,7 +360,7 @@ static sulfur_status compact_execute_gpu(sulfur_math_context *context, sulfur_ma
     size_t dev_count = 0U;
     status = sulfur_scheduler_select_devices(
         context->scheduler, program, profile_key, count, total_in_bytes, est_total_bytes,
-        0U, 1U, count >= 4096U, COMPACT_MAX_DEVICES, dev_indices, dev_shares, &dev_count);
+        0U, 1U, true, COMPACT_MAX_DEVICES, dev_indices, dev_shares, &dev_count);
     if (status != SULFUR_STATUS_SUCCESS || dev_count == 0U) {
         return status == SULFUR_STATUS_SUCCESS ? SULFUR_STATUS_UNSUPPORTED : status;
     }
@@ -888,11 +863,8 @@ static void compact_mt_count_fn(void *raw, uint64_t start, uint64_t end, uint32_
     a->counts[worker_index] = n;
 }
 
-static void compact_mt_scatter_fn(void *raw, uint64_t start, uint64_t end, uint32_t worker_index)
+static void compact_scatter_partition(compact_mt_args *a, uint64_t worker_index)
 {
-    (void)start;
-    (void)end;
-    compact_mt_args *a = raw;
     const uint64_t s = a->starts[worker_index];
     const uint64_t e = a->ends[worker_index];
     uint64_t pos = a->offsets[worker_index];
@@ -966,6 +938,14 @@ static void compact_mt_scatter_fn(void *raw, uint64_t start, uint64_t end, uint3
     }
 }
 
+static void compact_mt_scatter_fn(void *raw, uint64_t start, uint64_t end, uint32_t worker)
+{
+    (void)worker;
+    for (uint64_t partition = start; partition < end; ++partition) {
+        compact_scatter_partition(raw, partition);
+    }
+}
+
 static sulfur_status compact_dispatch(sulfur_math_context *context, sulfur_math_type type,
                                       const void *in, uint64_t count, sulfur_compact_op op,
                                       compact_value thresh_a, compact_value thresh_b,
@@ -999,7 +979,7 @@ static sulfur_status compact_dispatch(sulfur_math_context *context, sulfur_math_
     const uint64_t strat_key = sulfur_math_workload_key(
         SULFUR_MATH_CLASS_COMPACTION, (uint32_t)op, type, count,
         (out == NULL || out_capacity == 0U) ? 0U : (out == in ? 2U : 1U));
-    const bool allow_multi = (out != in) && count >= 16384U;
+    const bool allow_multi = (out != in) && count > 1U;
     const bool allow_sched = (context != NULL) && !context->scheduler_unavailable;
     char reason[128] = {0};
     sulfur_math_strategy strat = sulfur_math_choose_strategy(
@@ -1035,7 +1015,7 @@ static sulfur_status compact_dispatch(sulfur_math_context *context, sulfur_math_
 
     const double native_started = sulfur_math_now();
     uint64_t selected = 0U;
-    uint32_t workers_used = 1U;
+    uint32_t workers_used = 0U;
     if (strat == SULFUR_MATH_STRATEGY_NATIVE_MULTI && allow_multi) {
         sulfur_native_pool *pool = sulfur_math_get_native_pool(context);
         if (pool != NULL && sulfur_native_pool_size(pool) > 1U) {
@@ -1048,8 +1028,8 @@ static sulfur_status compact_dispatch(sulfur_math_context *context, sulfur_math_
                 .thresh_a = thresh_a,
                 .thresh_b = thresh_b,
             };
-            workers_used = sulfur_native_pool_parallel_for(
-                pool, count, 8192U, compact_mt_count_fn, &args);
+            workers_used = sulfur_scheduler_native_for(
+                pool, count, work_ops, compact_mt_count_fn, &args);
             uint64_t running = 0U;
             for (uint32_t w = 0U; w < workers_used; ++w) {
                 args.offsets[w] = running;
@@ -1057,12 +1037,13 @@ static sulfur_status compact_dispatch(sulfur_math_context *context, sulfur_math_
             }
             selected = running;
             if (out != NULL && out_capacity > 0U && selected > 0U) {
-                (void)sulfur_native_pool_parallel_for(
-                    pool, workers_used, 1U, compact_mt_scatter_fn, &args);
+                (void)sulfur_scheduler_native_partitions(
+                    pool, workers_used, compact_mt_scatter_fn, &args);
             }
         }
     }
-    if (workers_used <= 1U) {
+    if (workers_used == 0U) {
+        workers_used = 1U;
         switch (type) {
             case SULFUR_MATH_I32:
                 selected = compact_native_i32(in, count, op, thresh_a.i32, thresh_b.i32,

@@ -52,7 +52,7 @@ static bool allowed_url(const sulfur_http_config *config, const char *url)
     if (valid && config->allowed_host_count != 0) {
         valid = false;
         for (size_t i = 0; i < config->allowed_host_count; ++i) {
-            if (strcasecmp(config->allowed_hosts[i], host) == 0) {
+            if (config->allowed_hosts[i] != NULL && strcasecmp(config->allowed_hosts[i], host) == 0) {
                 valid = true;
                 break;
             }
@@ -67,6 +67,35 @@ static bool allowed_url(const sulfur_http_config *config, const char *url)
     curl_free(scheme);
     curl_url_cleanup(parts);
     return valid;
+}
+
+sulfur_status sulfur_http_resolve_url(const char *base, const char *reference,
+    const sulfur_http_config *config, char **url)
+{
+    if (url == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
+    *url = NULL;
+    if (base == NULL || reference == NULL || *reference == '\0' || config == NULL ||
+        (config->allowed_host_count != 0 && config->allowed_hosts == NULL)) return SULFUR_STATUS_INVALID_ARGUMENT;
+    if (pthread_once(&curl_once, initialize_curl) != 0 || curl_status != CURLE_OK) {
+        return SULFUR_STATUS_TRANSFER_FAILED;
+    }
+    CURLU *parts = curl_url();
+    if (parts == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+    char *resolved = NULL;
+    CURLUcode result = curl_url_set(parts, CURLUPART_URL, base, CURLU_DISALLOW_USER);
+    if (result == CURLUE_OK) result = curl_url_set(parts, CURLUPART_URL, reference, CURLU_DISALLOW_USER);
+    if (result == CURLUE_OK) result = curl_url_set(parts, CURLUPART_FRAGMENT, NULL, 0);
+    if (result == CURLUE_OK) result = curl_url_get(parts, CURLUPART_URL, &resolved, CURLU_NO_DEFAULT_PORT);
+    sulfur_status status = SULFUR_STATUS_INVALID_ARGUMENT;
+    if (result == CURLUE_OK && allowed_url(config, resolved)) {
+        *url = strdup(resolved);
+        status = *url != NULL ? SULFUR_STATUS_SUCCESS : SULFUR_STATUS_ALLOCATION_FAILED;
+    } else if (result == CURLUE_OUT_OF_MEMORY) {
+        status = SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    curl_free(resolved);
+    curl_url_cleanup(parts);
+    return status;
 }
 
 static void result(sulfur_http_response *response, sulfur_http_result outcome, const char *diagnostic)

@@ -2,7 +2,6 @@
 #include "scheduler/scheduler_internal.h"
 
 #include <math.h>
-#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -94,36 +93,9 @@ static void gemm_record_class_profile(sulfur_math_context *context, bool fp64,
                                       double readback_seconds, double compute_host_seconds,
                                       double compute_device_seconds, bool has_dev_time)
 {
-    if (context == NULL || !(work_ops > 0.0) || !(total_xfer > 0.0) ||
-        !isfinite(recurring_elapsed) || !(recurring_elapsed > 0.0)) {
-        return;
-    }
-    sulfur_math_class_profile *profile =
-        &context->profiles[SULFUR_MATH_CLASS_MATRIX_GEMM][fp64 ? 1U : 0U];
-    const double xfer_s = upload_seconds + readback_seconds;
-    const double fixed_s = (has_dev_time && compute_host_seconds > compute_device_seconds)
-        ? (compute_host_seconds - compute_device_seconds) : 0.0;
-    const double comp_s = recurring_elapsed > (xfer_s + fixed_s)
-        ? (recurring_elapsed - xfer_s - fixed_s) : 0.0;
-    const double obs_op = comp_s / work_ops;
-    const double obs_byte = xfer_s / total_xfer;
-    if (profile->scheduled_samples == 0U) {
-        profile->scheduled_fixed_seconds = fixed_s;
-        profile->scheduled_seconds_per_op = obs_op;
-        profile->scheduled_seconds_per_byte = obs_byte;
-    } else {
-        const double alpha = profile->scheduled_samples < 4U ? 0.35 : 0.15;
-        profile->scheduled_fixed_seconds =
-            (1.0 - alpha) * profile->scheduled_fixed_seconds + alpha * fixed_s;
-        profile->scheduled_seconds_per_op =
-            (1.0 - alpha) * profile->scheduled_seconds_per_op + alpha * obs_op;
-        profile->scheduled_seconds_per_byte =
-            (1.0 - alpha) * profile->scheduled_seconds_per_byte + alpha * obs_byte;
-    }
-    if (work_ops > profile->max_scheduled_work_ops) {
-        profile->max_scheduled_work_ops = work_ops;
-    }
-    ++profile->scheduled_samples;
+    sulfur_scheduler_observe_resident(context->policy, SULFUR_MATH_CLASS_MATRIX_GEMM, fp64, work_ops,
+        total_xfer, upload_seconds + readback_seconds, recurring_elapsed,
+        has_dev_time ? fmax(0.0, compute_host_seconds - compute_device_seconds) : 0.0);
 }
 
 static uint64_t gemm_align_down_16(uint64_t v)
@@ -665,10 +637,8 @@ static sulfur_status gemm_execute_resident(sulfur_math_context *context, bool fp
     const uint64_t final_total_tiles = final_tm * final_tn;
 
     gemm_tile_worker *workers = calloc(sel_count, sizeof(*workers));
-    pthread_t *threads = calloc(sel_count, sizeof(*threads));
-    if (workers == NULL || threads == NULL) {
+    if (workers == NULL) {
         free(workers);
-        free(threads);
         free(sel_idx);
         free(sel_shares);
         return SULFUR_STATUS_ALLOCATION_FAILED;
@@ -735,7 +705,6 @@ static sulfur_status gemm_execute_resident(sulfur_math_context *context, bool fp
     }
     if (ready == 0U) {
         free(workers);
-        free(threads);
         free(sel_idx);
         free(sel_shares);
         return SULFUR_STATUS_UNSUPPORTED;
@@ -773,25 +742,14 @@ static sulfur_status gemm_execute_resident(sulfur_math_context *context, bool fp
     const double setup_seconds = sulfur_math_now() - setup_started;
 
     const double recurring_started = sulfur_math_now();
-    if (active_workers == 1U) {
-        (void)gemm_tiled_worker_run(&workers[0]);
-    } else {
-        for (size_t d = 0U; d < active_workers; ++d) {
-            if (pthread_create(&threads[d], NULL, gemm_tiled_worker_run, &workers[d]) != 0) {
-                workers[d].status = SULFUR_STATUS_INITIALIZATION_FAILED;
-                for (size_t j = 0U; j < d; ++j) {
-                    (void)pthread_join(threads[j], NULL);
-                }
-                free(workers);
-                free(threads);
-                free(sel_idx);
-                free(sel_shares);
-                return SULFUR_STATUS_INITIALIZATION_FAILED;
-            }
-        }
-        for (size_t d = 0U; d < active_workers; ++d) {
-            (void)pthread_join(threads[d], NULL);
-        }
+    for (size_t d = 0U; d < active_workers; ++d) sel_idx[d] = workers[d].dev_idx;
+    status = sulfur_scheduler_execute_resident(context->scheduler, sel_idx, active_workers,
+        workers, sizeof(*workers), gemm_tiled_worker_run);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        free(workers);
+        free(sel_idx);
+        free(sel_shares);
+        return status;
     }
     const double recurring_elapsed = sulfur_math_now() - recurring_started;
 
@@ -848,7 +806,6 @@ static sulfur_status gemm_execute_resident(sulfur_math_context *context, bool fp
         }
     }
     free(workers);
-    free(threads);
     free(sel_idx);
     free(sel_shares);
     if (status != SULFUR_STATUS_SUCCESS) {

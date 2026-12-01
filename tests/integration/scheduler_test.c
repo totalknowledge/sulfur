@@ -11,6 +11,72 @@
 
 enum { ELEMENT_COUNT = 16384 };
 
+static void verify_slice(void *user, uint64_t first, uint64_t last, uint32_t worker)
+{
+    uint32_t *values = user;
+    for (uint64_t i = first; i < last; ++i) values[i] = worker + 1;
+}
+
+static sulfur_status verify_native_path(void *user)
+{
+    *(bool *)user = false;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static sulfur_status verify_device_path(void *user)
+{
+    *(bool *)user = true;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static bool test_execution_policy(void)
+{
+    sulfur_scheduler_policy *policy = sulfur_scheduler_policy_create();
+    sulfur_scheduler_policy *second = sulfur_scheduler_policy_create();
+    if (policy == NULL || second == NULL) {
+        sulfur_scheduler_policy_destroy(policy);
+        sulfur_scheduler_policy_destroy(second);
+        return false;
+    }
+    bool valid = sulfur_scheduler_choose_strategy(policy, 1, 64, 1024, true, true, NULL, 0) ==
+        SULFUR_SCHEDULER_STRATEGY_NATIVE_SINGLE;
+    const uint64_t key = 2;
+    sulfur_scheduler_variant_observe_ex(policy, key, SULFUR_SCHEDULER_STRATEGY_NATIVE_SINGLE, .02, false);
+    sulfur_scheduler_variant_observe_ex(policy, key, SULFUR_SCHEDULER_STRATEGY_NATIVE_MULTI, .01, false);
+    sulfur_scheduler_variant_observe_ex(policy, key, SULFUR_SCHEDULER_STRATEGY_SCHEDULED, .003, false);
+    valid = valid && sulfur_scheduler_choose_strategy(policy, key, 1e7, 1e6, true, true, NULL, 0) ==
+        SULFUR_SCHEDULER_STRATEGY_SCHEDULED;
+    valid = valid && sulfur_scheduler_choose_strategy(policy, key, 1e7, 1e6, true, false, NULL, 0) ==
+        SULFUR_SCHEDULER_STRATEGY_NATIVE_MULTI;
+    sulfur_scheduler_variant_mark_unavailable(policy, key, SULFUR_SCHEDULER_STRATEGY_NATIVE_MULTI);
+    valid = valid && sulfur_scheduler_choose_strategy(policy, key, 1e7, 1e6, true, false, NULL, 0) ==
+        SULFUR_SCHEDULER_STRATEGY_NATIVE_SINGLE;
+    sulfur_scheduler_observe_native(policy, 3, false, 1e7, .02, 1);
+    sulfur_scheduler_observe_device(policy, 3, false, 1e7, 1e6, .008, .009, .002, .011, true);
+    valid = valid && sulfur_scheduler_native_fraction(policy, 3, false, 1e7, 1e6) == 0;
+    sulfur_scheduler_observe_device(policy, 3, false, 1e7, 1e6, .008, .009, .002, .011, false);
+    valid = valid && fabs(sulfur_scheduler_native_fraction(policy, 3, false, 1e7, 1e6) - 11.0 / 30.0) < 1e-6;
+    sulfur_scheduler_observe_native(policy, 3, false, 1e7, .004, 4);
+    valid = valid && sulfur_scheduler_native_fraction(policy, 3, false, 1e7, 1e6) == 0;
+    sulfur_scheduler_resident_policy residency = {.seconds = {.012, .005}, .samples = {2, 2}};
+    bool used_device = false;
+    valid = valid && sulfur_scheduler_execute_external_resident(&residency, SULFUR_DEVICE_TYPE_DISCRETE_GPU,
+        100000, 3e6, 0, verify_native_path, verify_device_path, &used_device) == SULFUR_STATUS_SUCCESS && used_device;
+    valid = valid && sulfur_scheduler_execute_external_resident(&residency, SULFUR_DEVICE_TYPE_CPU,
+        8, 128, 0, verify_native_path, verify_device_path, &used_device) == SULFUR_STATUS_SUCCESS && !used_device;
+    sulfur_native_pool *pool = sulfur_scheduler_native_pool(policy);
+    valid = valid && pool != NULL && pool == sulfur_scheduler_native_pool(second);
+    sulfur_scheduler_policy_destroy(policy);
+    uint32_t values[129] = {0};
+    const uint32_t workers = sulfur_scheduler_native_for(pool, 129, 129e6, verify_slice, values);
+    valid = valid && workers == sulfur_native_pool_size(pool);
+    for (size_t i = 0; i < sizeof(values) / sizeof(*values); ++i) {
+        valid = valid && values[i] > 0 && values[i] <= workers;
+    }
+    sulfur_scheduler_policy_destroy(second);
+    return valid;
+}
+
 static sulfur_status partition(void *user, uint64_t first, uint32_t count, void *push,
                                uint32_t size, uint32_t workgroups[3])
 {
@@ -29,6 +95,10 @@ static sulfur_status partition(void *user, uint64_t first, uint32_t count, void 
 
 int main(void)
 {
+    if (!test_execution_policy()) {
+        fputs("Scheduler policy verification failed\n", stderr);
+        return 1;
+    }
     sulfur_scheduler *scheduler = NULL;
     sulfur_status status = sulfur_scheduler_create(&scheduler);
     if (status == SULFUR_STATUS_NO_VULKAN_IMPLEMENTATION ||

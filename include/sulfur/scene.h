@@ -53,6 +53,8 @@ typedef struct sulfur_scene_node {
     sulfur_scene_placement placement;
     const struct sulfur_scene_node *definition;
     sulfur_scene_material_coverage material_coverage;
+    sulfur_mesh_map appearance_texture;
+    const sulfur_texture_transform *appearance_texture_transform;
 } sulfur_scene_node;
 
 typedef struct sulfur_skin_joint {
