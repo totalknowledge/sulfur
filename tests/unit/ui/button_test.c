@@ -641,10 +641,70 @@ static void test_controller_and_text_routing(void **state)
     sulfur_event_context_destroy(events);
 }
 
+static void test_layout_control_hit_and_modal(void **state)
+{
+    fixture *test = *state;
+    sulfur_pane *root = NULL, *child = NULL;
+    assert_int_equal(sulfur_pane_create_detached(&root), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_pane_create_detached(&child), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_pane_set_layout(root, &(sulfur_pane_layout){
+        .mode = SULFUR_PANE_LAYOUT_COLUMN, .overflow = SULFUR_LAYOUT_SCROLL,
+        .padding = {5, 5, 5, 5}, .gap = 10}), SULFUR_STATUS_SUCCESS);
+    sulfur_layout_item item = {.width = {SULFUR_LAYOUT_SIZE_PERCENT, 100},
+        .height = {SULFUR_LAYOUT_SIZE_FIXED, 40}};
+    sulfur_ui_control *first = sulfur_ui_button_control(test->first);
+    sulfur_ui_control *second = sulfur_ui_button_control(test->second);
+    assert_int_equal(sulfur_pane_insert_control(root, first, 0, &item), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_pane_insert_control(root, second, 1, &item), SULFUR_STATUS_SUCCESS);
+    item.height.value = 20;
+    assert_int_equal(sulfur_pane_insert_pane(root, child, 2, &item), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_pane_arrange(root, (sulfur_layout_rect){20, 30, 130, 66}), SULFUR_STATUS_SUCCESS);
+    sulfur_ui_control *hit = NULL;
+    assert_int_equal(sulfur_ui_hit_test(test->ui, 35, 40, &hit), SULFUR_STATUS_SUCCESS);
+    assert_ptr_equal(hit, first);
+    assert_int_equal(sulfur_ui_hit_test(test->ui, 35, 100, &hit), SULFUR_STATUS_SUCCESS);
+    assert_null(hit);
+    assert_int_equal(sulfur_pane_set_scroll(root, 0, 45), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_hit_test(test->ui, 35, 48, &hit), SULFUR_STATUS_SUCCESS);
+    assert_ptr_equal(hit, second);
+    assert_int_equal(sulfur_ui_control_set_enabled(second, false), SULFUR_STATUS_SUCCESS);
+    sulfur_ui_rect bounds;
+    assert_int_equal(sulfur_ui_control_get_bounds(second, &bounds), SULFUR_STATUS_SUCCESS);
+    assert_true(bounds.x == 25 && bounds.y == 40 && bounds.width == 120 && bounds.height == 40);
+    assert_int_equal(sulfur_ui_control_set_enabled(second, true), SULFUR_STATUS_SUCCESS);
+
+    sulfur_ui_modal *modal = NULL;
+    sulfur_pane *modal_pane = NULL;
+    assert_int_equal(sulfur_ui_modal_create(test->ui, &modal), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_modal_get_pane(modal, &modal_pane), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_pane_set_layout(modal_pane, &(sulfur_pane_layout){
+        .mode = SULFUR_PANE_LAYOUT_ROW, .padding = {5, 7, 5, 7}}), SULFUR_STATUS_SUCCESS);
+    item.width = (sulfur_layout_size){SULFUR_LAYOUT_SIZE_FIXED, 100};
+    item.height.value = 40;
+    assert_int_equal(sulfur_pane_insert_control(modal_pane, second, 0, &item), SULFUR_STATUS_SUCCESS);
+    assert_ptr_equal(sulfur_ui_control_get_pane(second), modal_pane);
+    assert_int_equal(sulfur_ui_modal_set_content_size(modal, true), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_modal_set_centered(modal), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_modal_set_blocking(modal, true), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_modal_set_initial_focus(modal, second), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_modal_open(modal), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_modal_get_bounds(modal, &bounds), SULFUR_STATUS_SUCCESS);
+    assert_true(bounds.width == 112 && bounds.height == 56);
+    assert_focus(test->ui, second);
+    assert_int_equal(sulfur_ui_hit_test(test->ui, 150, 100, &hit), SULFUR_STATUS_SUCCESS);
+    assert_ptr_equal(hit, second);
+    sulfur_ui_modal_destroy(modal);
+    assert_null(sulfur_ui_control_get_pane(second));
+    sulfur_pane_destroy(root);
+    assert_null(sulfur_ui_control_get_pane(first));
+    sulfur_pane_destroy(child);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
         cmocka_unit_test(test_controller_and_text_routing),
+        cmocka_unit_test_setup_teardown(test_layout_control_hit_and_modal, setup, teardown),
         cmocka_unit_test_setup_teardown(test_common_controls_and_navigation, setup, teardown),
         cmocka_unit_test_setup_teardown(test_passive_control, setup, teardown),
         cmocka_unit_test_setup_teardown(test_capture_ownership_and_destruction, setup, teardown),

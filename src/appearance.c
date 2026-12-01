@@ -163,6 +163,13 @@ sulfur_status sulfur_light_profile_validate(sulfur_light_type type, const sulfur
         profile->falloff > SULFUR_SPOT_SQUARED_COSINE)) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
+    if (profile->physical_material_unit != SULFUR_LIGHT_INTENSITY_LEGACY &&
+        (profile->intensity_unit != SULFUR_LIGHT_INTENSITY_LEGACY ||
+         !((profile->physical_material_unit == SULFUR_LIGHT_INTENSITY_CANDELA &&
+            punctual && profile->attenuation == SULFUR_LIGHT_POLYNOMIAL) ||
+           (profile->physical_material_unit == SULFUR_LIGHT_INTENSITY_LUX && type == SULFUR_LIGHT_DIRECTIONAL)))) {
+        return SULFUR_STATUS_UNSUPPORTED;
+    }
     switch (profile->intensity_unit) {
     case SULFUR_LIGHT_INTENSITY_LEGACY: return SULFUR_STATUS_SUCCESS;
     case SULFUR_LIGHT_INTENSITY_RADIANCE:

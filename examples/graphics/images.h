@@ -21,6 +21,8 @@ enum {
     IMAGES_MIN_WIDTH = 780,
     IMAGES_MIN_HEIGHT = 600,
     IMAGES_HEADER_HEIGHT = 106,
+    IMAGES_CARDS_PER_ROW = 3,
+    IMAGES_CARD_COUNT = 9,
     IMAGES_PNG_SPRITES = 3,
     IMAGES_JPEG_SAMPLES = 3,
     IMAGES_SVG_SCALES = 3,
@@ -69,6 +71,7 @@ typedef struct images_view_state {
     float display_scale;
     float zoom_scale;
     float angle;
+    sulfur_layout_rect cards[IMAGES_CARD_COUNT];
     sulfur_graphics_filter filter;
     bool edges;
     bool svg_stylesheet;
@@ -140,6 +143,12 @@ typedef struct images_gallery {
     sulfur_window_context *windows;
     sulfur_window *window;
     sulfur_pane *pane;
+    sulfur_pane *layout_root;
+    sulfur_pane *toolbar;
+    sulfur_pane *scale_caption;
+    sulfur_pane *comparison;
+    sulfur_pane *rows[IMAGES_CARDS_PER_ROW];
+    sulfur_pane *cards[IMAGES_CARD_COUNT];
     sulfur_graphics_context *graphics;
     sulfur_graphics_target *offscreen;
     sulfur_ui_context *ui;

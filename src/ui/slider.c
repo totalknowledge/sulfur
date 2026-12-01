@@ -446,10 +446,11 @@ static sulfur_status slider_measure(const sulfur_ui_control *control, double *wi
 {
     const sulfur_ui_slider *slider = (const sulfur_ui_slider *)control;
     bool horizontal = slider->orientation == SULFUR_UI_SLIDER_HORIZONTAL;
+    sulfur_ui_insets padding = sulfur_ui_control_padding(control);
     *width = fmax(horizontal ? 160.0 : 32.0, slider->handle_width) +
-        control->padding.left + control->padding.right;
+        padding.left + padding.right;
     *height = fmax(horizontal ? 32.0 : 160.0, slider->handle_height) +
-        control->padding.top + control->padding.bottom;
+        padding.top + padding.bottom;
     return SULFUR_STATUS_SUCCESS;
 }
 
@@ -457,6 +458,7 @@ static void slider_axis(const sulfur_ui_slider *slider, double *start,
                         double *travel)
 {
     const sulfur_ui_control *control = &slider->control;
+    sulfur_ui_insets padding = sulfur_ui_control_padding(control);
     double origin = 0.0;
     double extent = 0.0;
     double leading = 0.0;
@@ -466,13 +468,13 @@ static void slider_axis(const sulfur_ui_slider *slider, double *start,
     if (slider->orientation == SULFUR_UI_SLIDER_HORIZONTAL) {
         origin = control->bounds.x;
         extent = control->bounds.width;
-        leading = control->padding.left;
-        trailing = control->padding.right;
+        leading = padding.left;
+        trailing = padding.right;
     } else {
         origin = control->bounds.y;
         extent = control->bounds.height;
-        leading = control->padding.top;
-        trailing = control->padding.bottom;
+        leading = padding.top;
+        trailing = padding.bottom;
     }
     if (extent < handle_extent) {
         *start = origin + extent * 0.5;

@@ -235,6 +235,9 @@ typedef struct sulfur_graphics_light {
     bool area_double_sided;
     sulfur_light_profile profile;
     bool shadow_requested;
+    bool range_limited, has_light_space;
+    sulfur_mat3f world_to_light;
+    float local_range, local_minimum_distance;
 } sulfur_graphics_light;
 
 typedef struct sulfur_graphics_lit_material {

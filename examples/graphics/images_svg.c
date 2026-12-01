@@ -283,22 +283,15 @@ sulfur_status images_svg_draw(sulfur_graphics_target *target, const images_svg_d
     static const char *const scale_labels[IMAGES_SVG_SCALES] = {"1.0x", "1.5x", "2.0x"};
     static const char *const sprite_levels[IMAGES_SVG_SPRITES] = {"Coarse", "Medium", "Fine"};
 
-    const float top = (float)IMAGES_HEADER_HEIGHT;
-    const float avail_w = view->width - 40.f;
-    const float avail_h = view->height - top - 16.f;
-    const float gap_x = 14.f;
-    const float gap_y = 10.f;
-    const float card_w = (avail_w - 2.f * gap_x) / 3.f;
-    const float card_h = (avail_h - 2.f * gap_y) / 3.f;
-
     uint32_t base_w = 160U;
     uint32_t base_h = 120U;
     base_svg_dimensions(&demo->artwork_info, &base_w, &base_h);
 
     sulfur_status status = SULFUR_STATUS_SUCCESS;
-    for (size_t i = 0U; i < 9U && status == SULFUR_STATUS_SUCCESS; ++i) {
-        const float x = 20.f + (float)(i % 3U) * (card_w + gap_x);
-        const float y = top + (float)(i / 3U) * (card_h + gap_y);
+    for (size_t i = 0U; i < IMAGES_CARD_COUNT && status == SULFUR_STATUS_SUCCESS; ++i) {
+        const sulfur_layout_rect card = view->cards[i];
+        const float x = (float)card.x, y = (float)card.y;
+        const float card_w = (float)card.width, card_h = (float)card.height;
         const float inner_x = x + 12.f;
         const float inner_y = y + 32.f;
         const float inner_w = card_w - 24.f;

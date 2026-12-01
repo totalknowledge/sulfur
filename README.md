@@ -64,7 +64,7 @@ The source directories define organizational boundaries, not mandatory implement
 
 ## Graphics frame example
 
-Run `bazel run //examples:frame` on a Wayland desktop. The decorated window continuously changes its Vulkan-rendered content background from blue to red and back. Close the window to exit. The source is [examples/window/frame.c](examples/window/frame.c).
+Run `bazel run //examples/window:window` on a Wayland desktop. The [window example](examples/window/window.c) shows the requested and effective decorations above the same Vulkan content in each mode.
 
 ## Geometry example
 
@@ -191,9 +191,7 @@ The native checks requested two frames per executable on an isolated Wayland com
 | `ui:sliders` | Continuous and stepped sliders with `--once` | Added finite multi-frame execution | Yes | Two-frame native run |
 | `ui:panes` | Direct, buffered and virtual UI panes with `--once` | Added finite multi-frame execution | Yes | Two-frame native run |
 | `ui:runtime` | Event-driven UI with `--once` | Runtime schedules successive frames in finite mode | Yes | Two-frame native run |
-| `window:native` and `window:window` | Two windows, solid fills and pane operations | Vulkan-rendered labels and overlapping panes | Yes, two | Two-frame native run |
-| `window:borderless` | Undecorated window with blank content | Visible Vulkan banner and resize redraw | Yes | Two-frame native run |
-| `window:frame` | Animated clear color | Visible frame count and finite mode | Yes | Two-frame native run |
+| `window:window` | Decoration comparison | Automatic, native libdecor, Sulfur Vulkan, and borderless | Yes | Two frames per mode |
 | `window:geometry` | Built-in shapes and indexed geometry | Redraw on size or scale change and finite mode | Yes | Two-frame native run |
 | `window:spatial` | Perspective and orthographic animation | Added finite mode | Yes | Two-frame native run |
 | `window:dimensions` | Five pane approaches with automatic headless fallback | Native default and finite mode | Yes | Two-frame native run |
@@ -212,9 +210,12 @@ The native checks requested two frames per executable on an isolated Wayland com
 Top-level example aliases delegate to the same executables. The test runs the readback cases by default. Set `SULFUR_TEST_WAYLAND_DISPLAY` to the socket of an isolated compositor to enable the native portion.
 
 ```bash
-bazel test //examples:visual_examples_test --test_output=all
-bazel test //examples:visual_examples_test --strategy=TestRunner=local --test_env=SULFUR_TEST_WAYLAND_DISPLAY=/tmp/private-wayland
+bazel test //tests/integration/graphics:visual_examples_test --test_output=all
+bazel test //tests/integration/graphics:visual_examples_test --strategy=TestRunner=local --test_env=SULFUR_TEST_WAYLAND_DISPLAY=/tmp/private-wayland
 ```
+
+For interactive review, run `bazel run //tests/integration/graphics:visual_review`.
+Use `-- --list` to list examples or `-- --directory ui` to review the UI examples.
 
 ## Device Discovery
 
@@ -528,7 +529,7 @@ bazel run //examples/format:svg_elements
 bazel run //examples/graphics:images -- --demo svg
 bazel run //examples/graphics:images -- --demo svg --frames 3
 bazel run //examples/graphics:images -- --demo svg --headless
-bazel test //tests/unit/format:svg_test //tests/integration/format:svg_graphics_test //examples/graphics:images_test
+bazel test //tests/unit/format:svg_test //tests/integration/format:svg_graphics_test //tests/integration/graphics:images_test
 bazel run //benchmarks:svg_benchmark
 ```
 
@@ -670,6 +671,16 @@ Shared styling supports light and dark themes, state overrides, font selection, 
 
 Call `sulfur_ui_render` inside an active Graphics frame with a logical-coordinate orthographic projection. UI uses Graphics clipping and restores the caller's mapping and clip. Set an invalidation callback to request a Runtime render, or call `sulfur_ui_is_dirty` when rendering on demand. UI and its controls can also run with a shared Event Loop. UI releases its owned textures and geometry through Graphics, which keeps recorded resources alive through their final draw. The Graphics release calls transfer ownership immediately, including when an active frame or retained pane still holds a reference.
 
+## Pane layout
+
+Ordinary panes keep their explicit coordinates. Set `sulfur_pane_set_layout` on the default pane or an existing child pane to arrange a row or column. Use `sulfur_pane_insert_pane` and `sulfur_pane_insert_control` to insert or move children. The position is the final index, and the current child count appends. A pane or control has one layout parent. Membership borrows the child. Removal or parent destruction detaches it, and its original owner remains responsible for its lifetime. `sulfur_pane_create_detached` provides panes for modal composition, offscreen applications, and layout tests without a Graphics context. The root returned by `sulfur_ui_modal_get_pane` belongs to the modal.
+
+Each layout item sets width and height independently. Use Fixed for pixels, Content for preferred size, Percent for a value from 0 to 100, and Fill with a positive weight. Width and height include borders and padding. Margins are additional and cumulative. Percentages along the arrangement axis use the content space after participating margins and gaps. Intrinsic measurement uses preferred sizes for Percent and Fill until a definite allocation exists. A zero maximum leaves the dimension unconstrained. Opt-in shrink weights handle shortages. Use wrapping with a line gap, or select Clip, Scroll, or Visible overflow. Scroll viewports use their configured preferred size during intrinsic measurement.
+
+Read double-precision outer and content coordinates with `sulfur_pane_get_layout_bounds`. Window roots track window size. Call `sulfur_pane_arrange` to set a detached root's allocation or `sulfur_pane_resolve_layout` to apply pending changes explicitly. Native pane frames clip to the content and its ancestors. Application drawing inside a native pane is pane-local. Shared UI rendering uses the coordinates of its context. Keep window-backed layout controls in a window-sized UI context and render that context using the window projection. Modal layout uses its own presentation boundary. Custom Graphics panes can pass unhandled wheel or touch deltas to `sulfur_pane_scroll_at` in the root's layout coordinates.
+
+Run `bazel run //examples/ui:layout` for a resizable layout with a persistent toolbar and footer, a scrollable sidebar, direct and buffered drawing, and a pane-based modal. Use `--headless` for Vulkan readback or `--frames N` for finite windowed rendering. Run `bazel run //benchmarks:ui_benchmark -- --layout` to measure construction, measurement, resize, child edits, and reparenting without GPU allocation.
+
 ## Interactive UI examples
 
 ```bash
@@ -788,15 +799,15 @@ Windowing depends on Graphics for decoration and content presentation. Graphics 
 ### Lights and distance
 
 - Light colors and material factors use sRGB by default. Set `SULFUR_COLOR_LINEAR` for authored linear factors. Linear emission and environment radiance can exceed 1. Texture color follows its image encoding. Metallic, roughness, occlusion, normal, bump, and other numerical channels use data views where applicable. Opacity alpha always uses the untransformed alpha channel. A texture can serve several numerical roles or color roles with independent sampling through the existing texture views.
-- A directional or spot direction points along emission. The renderer normalizes it after applying the occurrence's linear transform. Negative scales can reverse its direction. Scale leaves punctual intensity and spot angles unchanged. Local positions use FP64 Scene transforms, with the camera origin subtracted before narrowing. Punctual and shadow distances use world render units. Area dimensions follow the emitter transform. A rectangular emitter must remain rectangular, a disk must remain circular, and a spherical emitter requires uniform orthogonal scale. Unsupported transformed shapes return `SULFUR_STATUS_UNSUPPORTED`.
-- Punctual attenuation uses a hard range cutoff when range is positive. A zero range is unbounded. The common modes are constant, inverse distance, inverse square, inverse cubic, clamped polynomial `1 / max(1, c + l*d + q*d²)`, and inverse square with the smooth range multiplier `max(0, 1 - (d/range)^4)`. Legacy inverse square defaults to a minimum of one attenuation unit. Explicit minimum distance is expressed in world units. For physical inverse square, the implementation uses a small numerical safety floor in attenuation units.
+- A directional or spot direction points along emission. A Scene occurrence transforms its direction and FP64 local position. Graphics subtracts the camera origin before narrowing. Uniform scale adjusts the world radius and attenuation distance together. For nonuniform scale or shear, the inverse linear transform gives the shader the light-local distance and spotlight angle. The direction used for surface illumination remains in world space. A noninvertible punctual light transform is reported as unsupported. Area dimensions follow the emitter transform. A rectangular emitter must remain rectangular, a disk must remain circular, and a spherical emitter requires uniform orthogonal scale.
+- Punctual attenuation uses a hard range cutoff when range is positive. Native lights can keep zero range unbounded or set `range_limited` to make it empty. The common modes are constant, inverse distance, inverse square, inverse cubic, clamped polynomial `1 / max(1, c + l*d + q*d²)`, and inverse square with the smooth range multiplier `max(0, 1 - (d/range)^4)`. Scene punctual lights express explicit minimum distance in authored local units. Legacy inverse square defaults to a minimum of one attenuation unit. Physical inverse square uses a small numerical safety floor in attenuation units.
 - Spot angles are half-angles in radians, with full strength inside the inner cone and zero outside the outer cone. The transition is smoothstep in cosine by default. Linear angle and squared cosine ramp are available. A pair of equal cone angles defines an abrupt edge.
 - Legacy intensity is artistic. Its attenuation unit defaults to the scene's unit. Importers and native applications that want unit-invariant legacy attenuation specify `attenuation_unit_meters`. Scene also resolves supported radiant intensity or candela for punctual lights, irradiance or lux for directional lights, and radiance for area lights. The shader uses these as scene-linear scalar strengths and does not infer a spectral or exposure calibration. Watts and lumens require an emission distribution or source calibration and return `SULFUR_STATUS_UNSUPPORTED`.
 - Directional, point and spot profiles can opt into independent ambient intensity. Traditional and Lambert materials multiply it by their ambient term and the light's applicable distance, cone and shadow factors. This allows an enabled light to supply ambient contribution at zero direct intensity. The default relative ambient mode preserves native Graphics behavior. PBR retains its existing relative ambient and environment paths. [X3D lighting](https://www.web3d.org/specifications/X3Dv4/ISO-IEC19775-1v4-IS/Part01/components/lighting.html)
 - Scope can be global, a light occurrence's parent subtree, or one named occurrence ID. A root-level parent-scoped light is global. Resolve lights after evaluating Scene transforms. The bridge supports caller-owned cached light arrays keyed by lighting revision, camera origin, and recipient. A capacity query omits the output array. When the output array is too small, the batch API returns `SULFUR_STATUS_INVALID_RANGE` and the complete required count.
-- Scene owns requested shadow settings. Graphics owns view indices, atlas allocation, and scheduling. Pass resolved eligible lights to `sulfur_graphics_shadow_views`, render and reuse the atlas, and supply its views alongside the lights. An area or ambient request can be reported as unsupported while still contributing unshadowed light. Changing a material scalar does not change its shadow geometry. Opaque and masked triangle sections contribute casters, while blended sections are skipped.
+- Scene owns requested shadow settings. Graphics owns view indices, atlas allocation, and scheduling. Use `sulfur_scene_instance_set_cast_shadow` to edit casting for one occurrence without changing its material, illumination, or reception. The Scene renderer uses visible opaque and masked triangle sections as casters. Blended sections and animated caster corrections remain outside this path. Directional maps can fit the visible Scene bounds when they are tighter than the camera frustum. Point maps use six world-space faces. Spot maps follow the light-local cone and have the near-plane and field-of-view limits of one perspective shadow map. An area or ambient request can be reported as unsupported while still contributing unshadowed light.
 
-FBX light intensity retains the artistic interpretation supplied by ufbx. Its none, linear, quadratic, and cubic decay modes become constant, inverse linear, inverse square, and inverse cubic respectively. FBX spot angles convert to radians and use the legacy smooth cosine transition. FBX near and far ramps are diagnosed when reduced to a hard far cutoff. Area shape metadata is retained and a diagnostic reports when the source does not supply reliable emitter dimensions. Future X3D import can use the polynomial coefficients and linear-angle mode, and glTF punctual import can use squared cosine falloff and the smooth inverse-square range convention. [ufbx reference](https://ufbx.github.io/reference), [X3D lighting](https://www.web3d.org/specifications/X3Dv4/ISO-IEC19775-1v4-IS/Part01/components/lighting.html), [glTF 2.0](https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html)
+FBX light intensity retains the artistic interpretation supplied by ufbx. Its none, linear, quadratic, and cubic decay modes become constant, inverse linear, inverse square, and inverse cubic respectively. FBX spot angles convert to radians and use the legacy smooth cosine transition. FBX near and far ramps are diagnosed when reduced to a hard far cutoff. Area shape metadata is retained and a diagnostic reports when the source does not supply reliable emitter dimensions. X3D punctual lights use polynomial coefficients and linear-angle falloff. The common `physical_material_unit` field can associate candela with polynomial punctual lights or lux with directional lights when shading physical materials. Both shading paths use the authored scalar. Photometric exposure and spectral calibration remain application choices. [ufbx reference](https://ufbx.github.io/reference) · [X3D lighting](https://www.web3d.org/specifications/X3Dv4/ISO-IEC19775-1v4-IS/Part01/components/lighting.html)
 
 ### Materials and updates
 
@@ -805,7 +816,7 @@ FBX light intensity retains the artistic interpretation supplied by ufbx. Its no
 - Explicit coverage takes precedence over image transparency. Masked and blended coverage apply the selected opacity-map value to effective alpha. The default multiplies material, vertex and diffuse texture alpha. A diffuse map can replace the underlying alpha contribution when required by the source material. Masked pixels below the cutoff are discarded in color and shadow passes. Opaque coverage writes solid alpha. Blended mesh sections disable depth writes and sort back to front within the mesh.
 - Scene's optional material table gives multiple meshes and definitions a shared material identity. Map local material indices to it through `sulfur_scene_mesh.shared_materials` or use the shared table itself as the mesh's material array as FBX does. Texture-bearing shared bindings use a compatible shared image table. Mesh-local section and occurrence associations are preserved. Shared edits are private to one Scene instance, and a per-occurrence section description can replace a shared value. Passing NULL to a property setter restores inheritance, and Scene reset returns to authored state.
 - A Scene node can supply an `appearance_texture_transform` to override the UV transform of its surface maps, including those used for normal mapping and masked shadows. The node borrows this immutable descriptor for the lifetime of the Scene. Graphics prepares a material variant that shares the existing geometry and texture allocations and responds to shared material edits.
-- Scene copies descriptor values. Referenced resources, strings, map paths, and mesh binding arrays are borrowed. Retain them for the lifetime of the descriptor. Effective description pointers are invalidated by the corresponding edit or reset. Graphics variants borrow the uploaded mesh, its images and compatible reflection resources. Refresh a prepared occurrence variant when its Scene material revision changes, and destroy variants before their base. Reprepare a variant when its occurrence switches geometry. `sulfur_animation_apply_appearance` uses existing scalar track sampling to update shared or occurrence light and material properties, including diffuse UV offset and scale.
+- Scene copies descriptor values and owns names supplied to `sulfur_scene_add_light`. Other referenced resources, strings, map paths, and mesh binding arrays are borrowed. Retain them for the lifetime of the descriptor. Effective description pointers are invalidated by the corresponding edit or reset. Graphics variants borrow the uploaded mesh, its images and compatible reflection resources. Refresh a prepared occurrence variant when its Scene material revision changes, and destroy variants before their base. Reprepare a variant when its occurrence switches geometry. `sulfur_animation_apply_appearance` uses existing scalar track sampling to update shared or occurrence light and material properties, including diffuse UV offset and scale.
 - Scene environments reference uniform, procedural, panorama, cubemap, spherical, or application-prepared resources. Prepare a Vulkan resource once and then bind the current Scene settings with `sulfur_graphics_scene_environment_lighting`. Applications can supply an existing compatible resource for a prepared association. Use `sulfur_graphics_scene_environment_replace` or reprepare the resource when its source or preprocessing quality changes. The caller supplies a compatible prepared Vulkan resource for a preprocessed association. Orientation, exposure, intensity, and background settings update without preprocessing. Diffuse and specular intensities can both be zero while the background is visible. Environmental source and tint values are linear.
 
 Run `bazel run //examples/graphics:geometry -- --demo lighting-scene` (or `--scene`) for common light types, attenuation and spot comparisons, four material models, shared and independent edits, and a matching native and OBJ/MTL pair. The gallery opens a window by default and displays its controls. `--headless --frames 8` cycles the light types through offscreen Vulkan. Run `bazel run --config=release //benchmarks:lighting_bench -- --scene` for timing and allocation checks on shared materials, scoped lights, and environment edits.
@@ -820,7 +831,7 @@ Link `//:sulfur_graphics_scene` to render an evaluated `sulfur_scene_instance`. 
 4. Inside the application's existing frame, call `sulfur_graphics_scene_renderer_draw`. The renderer can prepare and draw an environment background when enabled. Then it draws opaque and masked sections before sorting blended sections across the scene by their view-space centers. Intersecting transparent surfaces and deformed sections whose centers change substantially may need application-specific handling. The renderer preserves target clip and transform state and leaves color clearing, overlays, frame submission, and presentation to the application.
 5. Inspect counts and allocation diagnostics with `sulfur_graphics_scene_renderer_get_stats`. End any frames and release retained pane commands before calling `sulfur_graphics_scene_renderer_destroy`. `SULFUR_STATUS_RESOURCE_BUSY` indicates recorded frame references. The renderer owns meshes, texture retention, variants, deformers, generated environments, and the shadow atlas. An application-provided prepared environment is borrowed.
 
-A nonzero `shadow_atlas_size` enables existing directional, point and spot shadow scheduling, packing, rendering and invalidation. Directional shadows use the draw camera's near and far planes and one view per light. Point shadows use six views. The renderer uses the existing static mesh caster path, including masked materials. Area light shadows and animated caster correction remain unsupported. Scoped lights are filtered for each recipient, and excess applicable lights return an error at the existing 64-light Graphics limit. Viewer fill and fallback lights are opt-in.
+A nonzero `shadow_atlas_size` enables directional, point and spot shadow scheduling, packing, rendering and invalidation. A directional light uses one view fit to the draw camera or to tighter Scene bounds. Point shadows use six views. The renderer uses the existing static mesh caster path, including masked materials. Area light shadows and animated caster correction remain unsupported. Scoped lights are filtered for each recipient, and excess applicable lights return an error at the existing 64-light Graphics limit. Viewer fill and fallback lights are opt-in.
 
 The FBX viewer, procedural forest, shared buildings, shared animation, mixed-coordinate scenes and planetary frames use this layer. The FBX viewer keeps orbit, zoom, clip and morph controls, its skeleton overlay and an explicitly requested fallback light. `shared_animation` demonstrates procedural meshes, traditional and PBR materials, a Scene camera, independent morph animation, and existing shadows in a native window. No format decoder or Window/UI dependency is required by the renderer. Direct Graphics and individual mesh draw APIs remain available.
 
@@ -890,7 +901,7 @@ viewpoint change.
   `scaleOrientation` in X3D composition order. Axis-angle rotations use the shared
   quaternion functions. Negative scale reflects geometry. A zero scale preserves
   the singular transform and hides its descendant geometry.
-- **DEF/USE** shares native Scene definitions for Group, Transform and Shape.
+- **DEF/USE** shares native Scene definitions for Group, Transform, Shape and authored lights.
   Each occurrence inherits its shared definition and resolves its own parent
   transform. Box, Sphere, Cone and Cylinder share their geometry across Shapes
   with different appearances. Appearance and Material uses retain their source
@@ -911,6 +922,29 @@ viewpoint change.
   and full indirect lighting response.
 - **UnlitMaterial** in X3D 4.0 supports linear `emissiveColor` and transparency.
   It defaults to white and remains visible with the headlight disabled.
+- **DirectionalLight, PointLight and SpotLight** convert to shared Scene light
+  descriptions, with independent per-occurrence placement and scope. The
+  directional default is parent-scoped. Point and spot lights default to global
+  with radius 100 and constant polynomial coefficients `1 0 0`. A zero radius
+  produces no direct or ambient contribution. Ambient intensity is independent
+  of direct intensity for traditional materials. `NavigationInfo.headlight`
+  remains enabled by default and follows the selected viewpoint alongside
+  authored lights.
+- **SpotLight** defaults to a beam half-angle of π/4 in X3D 3.0–3.3 and
+  3π/16 in X3D 4.0, with a cutoff half-angle of π/2. A beam wider than the
+  cutoff uses a hard edge. X3D 3.x restricts light intensity to [0, 1].
+  X3D 4.0 accepts nonnegative intensity and associates the authored value
+  with candela or lux for physical materials. Length units remain attached
+  to the Scene. Attenuation coefficients use the document's local length unit.
+  Authored angle fields convert to radians once.
+- **Authored shadows** in X3D 4.0 support `shadows`, `shadowIntensity` and
+  `Shape.castShadow` through the common Vulkan atlas. A visible Shape can
+  block a scoped light's rays to in-scope receivers even if the caster
+  lies outside that lighting scope. The gallery enables a 2048-pixel atlas
+  when an active authored light requests visible shadows. The common
+  atlas and light-count limits apply.
+  [X3D 3.3 lighting](https://www.web3d.org/documents/specifications/19775-1/V3.3/Part01/components/lighting.html) ·
+  [X3D 4.0 lighting](https://www.web3d.org/specifications/X3Dv4/ISO-IEC19775-1v4-IS/Part01/components/lighting.html)
 - **Appearance** in X3D 4.0 supports `AUTO`, `OPAQUE`, `MASK` and `BLEND`,
   with a default `alphaCutoff` of 0.5. AUTO uses the effective material,
   geometry and texture alpha. `ColorRGBA` supplies the geometry alpha in place of material
@@ -995,7 +1029,7 @@ this metadata after the parsed document is destroyed. Release its Scene instance
 and renderers before destroying the model. Applications resolve relative URLs
 against the document's effective location. Conversion limits each image to 4096
 pixels per dimension and 32 MiB decoded, and retains at most 256 images totaling
-128 MiB per document. An unavailable ImageTexture produces a diagnostic and the
+128 MiB per composed scene by default. An unavailable ImageTexture produces a diagnostic and the
 affected surface uses its untextured contribution. PNG decoding retains
 numerical samples when gamma or chromaticities change the color representation.
 [X3D Texturing](https://www.web3d.org/specifications/X3Dv4/ISO-IEC19775-1v4-IS/Part01/components/texturing.html) ·
@@ -1013,10 +1047,56 @@ transform the same material and image independently.
 [X3D texture mapping selection](https://www.web3d.org/specifications/X3Dv4/ISO-IEC19775-1v4-IS/Part01/components/shape.html#TextureMappingSpecifiedInMaterialNodes) ·
 [X3D TextureTransform](https://www.web3d.org/specifications/X3Dv4/ISO-IEC19775-1v4-IS/Part01/components/texturing.html#TextureTransform)
 
+Static `Inline` tries URL candidates in authored order and accepts the first
+supported XML scene that can be parsed and converted. `load="false"` prevents
+retrieval. Child documents keep their own DEF/USE namespace, unit declarations,
+effective source URL, and version-specific defaults. Each Inline occurrence
+inherits its parent transform. DEF/USE shares the Inline definition, and
+independently authored Inline nodes have distinct child definitions. Compatible
+occurrences share meshes, and images with the same effective URL share a decoded
+resource. Scene node IDs record the source document index and node ID.
+`sulfur_x3d_get_document_source` returns its effective location.
+`sulfur_x3d_get_document_binding` reports its Scene resource indices and
+the definition from its first authored instance.
+Bounds hints are retained. Scene evaluates geometry bounds for rendering and
+framing. Imported viewpoints are selectable in scene order. The initial view
+comes from the main document or the standard default viewpoint. The main scene
+supplies the initial background and navigation settings and the optional headlight.
+
+In X3D 4.0, `Inline.global="false"` contains imported lights in that Inline
+occurrence, including lights from nested scenes. With `global="true"`, the
+authored light's scope and any enclosing Inline boundary still determine which
+geometry receives it. X3D 3.x uses the authored light scope rules for that version.
+Runtime changes to Inline, automatic refresh events, IMPORT/EXPORT, additional
+document encodings, visible bounding boxes and full bindable stacks remain
+outside static conversion.
+[X3D Networking and Inline](https://www.web3d.org/specifications/X3Dv4/ISO-IEC19775-1v4-IS/Part01/components/networking.html#Inline) ·
+[X3D viewpoint selection](https://www.web3d.org/specifications/X3Dv4/ISO-IEC19775-1v4-IS/Part01/components/navigation.html)
+
+Install `sulfur_asset_resolve_relative_fn` in `sulfur_x3d_config.resolve_relative`
+to authorize external resources. The callback receives the referencing document's
+source, the unmodified authored reference and a byte limit. It returns resource
+bytes with their release callback and, when available, canonical requested and
+effective locations. These locations are borrowed for the lifetime of the bytes.
+The existing resolver remains available for callers with a fixed resource policy.
+Formats leaves filesystem and network authorization to the application.
+Active-source cycle checks use the resolver's canonical identities. Conversion
+reports missing, rejected, malformed and unsupported candidates when an Inline
+exhausts its list. Supported content elsewhere continues rendering.
+
+The default composition budgets allow 16 Inline levels, 64 parsed documents,
+256 external resolution attempts, 64 MiB of retrieved bytes, 100,000 parsed
+nodes, 100,000 Scene definitions, 1,048,576 expanded occurrences, 128 MiB each
+of retained parser data, retained images and generated geometry, and 30 seconds of
+cooperative load time. Individual parser and decoder limits also apply. Override the aggregate
+limits in `sulfur_x3d_config.composition` and provide a cancellation callback when
+loading from a worker.
+
 Advanced TextureProperties, multiple UV streams, MultiTexture,
 MultiTextureTransform, generated texture coordinates and texture animation
-remain unsupported. Authored lights, background gradients, full bindable-node
-behavior and additional X3D grouping nodes also remain outside this milestone.
+remain unsupported. Environmental light nodes, background gradients, fog,
+full bindable-node behavior, light animation and ROUTE evaluation also remain
+outside this milestone.
 The earlier experimental `sulfur_x3d_load_file` and
 `sulfur_x3d_load_memory` entry points remain available separately in the same
 target. [X3D Grouping component](https://www.web3d.org/specifications/X3Dv4/ISO-IEC19775-1v4-IS/Part01/components/grouping.html) ·
@@ -1030,98 +1110,41 @@ target. [X3D Grouping component](https://www.web3d.org/specifications/X3Dv4/ISO-
 
 ```sh
 bazel run //examples/graphics:x3d
-bazel run //examples/graphics:x3d -- --offline --frames 3
+bazel run //examples/graphics:x3d -- --scene 3 --frames 3
 ```
 
-Use the SVG arrow buttons or Tab and Space to cycle through the manifest. The
-feature category, filename and active viewpoint share a row above the viewport.
-Box, Sphere, Cylinder, Cone and the five Chapter 3 grouping examples render through
-the common Scene renderer. Press **V** to cycle
-authored viewpoints, including the Cone's Side View and Book View. Press **I** to
-inspect a rendered scene's XML. Use the mouse wheel to inspect additional rows.
-The gallery labels parsed-only and partially supported content and keeps the
-previous scene visible while a new selection loads or reports an error. Refresh
-retrieves the selected scene again.
+Use Previous and Next, or Tab and Space, to browse the Web3D catalog. Refresh
+retrieves the current selection again. The gallery keeps the previous scene
+visible while a new selection loads or reports an error. Press **V** to cycle
+viewpoints, **I** to inspect the displayed XML, and **F11** for fullscreen.
+`--scene N` selects the initial one-based catalog entry.
 
-The manifest in [examples/graphics/x3d.c](examples/graphics/x3d.c) records the URLs,
-fixture names, categories, milestones and licensing. The grouping examples are
-`GroupExample.x3d`, `TransformExample.x3d`, `OrderOfOperations1.x3d`,
-`OrderOfOperations2.x3d` and `TransformCenterOffsetForRotation.x3d`.
-Web3D publishes the downloadable Transform model as `TransformExample.x3d`.
-The six Chapter 6 and ten Chapter 13 examples also use the original archive
-documents. The Chapter 6 status reflects the following unsupported content.
+The gallery retrieves the selected XML and supported external resources in
+memory on a cancellable worker. ImageTexture and Inline references use the
+effective URL of the document that contains them. Redirected nested documents
+therefore establish their own base URLs, and URL fallback candidates are
+tried in order. The HTTPS client verifies certificates, checks each redirect
+against the Web3D allowlist, and enforces request, byte, and time limits. The
+gallery distinguishes retrieval, parsing, and conversion failures from
+partial rendering. Unsupported resource-bearing nodes, including audio,
+video, external prototypes, and textured backgrounds, are reported when
+encountered and their resources are not fetched. [Web3D example archives](https://www.web3d.org/x3d/content/examples/X3dResources.html#Examples)
 
-| Example | Unsupported content |
-| --- | --- |
-| IndexedFaceSetExample | PositionInterpolator, OrientationInterpolator, TimeSensor and ROUTE |
-| IndexedLineSetExample, LineSetExample, PointSetExample | Inline shark model, PositionInterpolator, OrientationInterpolator, TimeSensor, Script and ROUTE |
-| ColorPerVertexExamples | Background groundColor |
+Builds and ordinary tests run without the Web3D service. Parser and Vulkan
+tests use synthetic documents, and the HTTP tests exercise the loader using
+a loopback server. To verify the official catalog on a Wayland desktop, run
+the explicit network integration test. Set `SULFUR_TEST_WAYLAND_DISPLAY` to
+use a dedicated compositor in place of the current Wayland display.
 
-Chapter 5 adds the original `DiffuseColor.x3d`, `EmissiveColor.x3d`,
-`SpecularColor.x3d`, `Transparency.x3d` and `TwoSidedMaterialExample.x3d`.
-The two-sided example renders the disabled Collision group's children and
-reports the unsupported `NavigationInfo.type` field. Press V to see the
-exterior, interior and overhead views. `SulfurAdvancedMaterials.x3d` is a
-local Sulfur-authored fixture for untextured PBR, unlit and transparent
-materials, alpha coverage, and `Appearance.backMaterial`. Its second
-viewpoint shows the back material.
-[Official Chapter 5 viewpoints](https://www.web3d.org/x3d/content/examples/X3dForWebAuthors/Chapter05AppearanceMaterialTextures/viewpointSlideshow.html)
+```sh
+bazel test //tests/integration/graphics:x3d_network_test --strategy=TestRunner=local \
+  --test_env=WAYLAND_DISPLAY --test_env=XDG_RUNTIME_DIR --test_output=all
+bazel test //tests/integration/format:x3d_hygiene_test --test_output=all
+```
 
-The six original Chapter 5 texture documents include
-`GeometryPrimitiveNodesImageTexture.x3d`, `PixelTextureBW.x3d`,
-`PixelTextureComponentExamples.x3d`, `PixelTextureExample.x3d`,
-`PixelTextureSnowman.x3d`, and `Table5_18PixelTexture.x3d`. The Earth scene
-bundles the original PNG and JPEG. The Earth, component and line comparison
-examples render their Text labels. The snowman scene still
-contains navigation links, audio and animation. The packed-pixel table renders
-its scaled checkerboard. `SulfurTextureSampling.x3d` adds coverage for PNG,
-JPEG, ordered fallback, independent wrapping, orientation, shared textures,
-packed PBR channels, and unlit alpha.
-[Official Chapter 5 archive](https://www.web3d.org/x3d/content/examples/X3dForWebAuthors/Chapter05AppearanceMaterialTextures/)
-
-The gallery includes the original `PixelTextureTransformScale.x3d`,
-`TextureTransformExample.x3d`, `TextureTransformFull.x3d`,
-`TextureTransformScale.x3d`, and `TextureTransformTranslation.x3d` for
-scaling, rotation, centers and independent translation.
-[Web3D reference viewpoints](https://www.web3d.org/x3d/content/examples/X3dForWebAuthors/Chapter05AppearanceMaterialTextures/viewpointSlideshow.html)
-
-The gallery includes the original `GeometryPrimitiveNodes.x3d`,
-`GeometryPrimitiveNodesWhiteBackground.x3d`, `TextHaveFunWithX3D.x3d`,
-`TextLengthMaxExtent.x3d`, and `TextSpecialCharacters.x3d`. The local
-`SulfurSpatialText.x3d` adds vertical text, font faces, depth occlusion,
-texturing, transparency, and shared resources.
-[Official Chapter 2 archive](https://www.web3d.org/x3d/content/examples/X3dForWebAuthors/Chapter02GeometryPrimitives/)
-
-Native verification covered all 51 gallery entries in a private Wayland
-session, including navigation, viewpoint changes, Refresh, resizing, bundled
-loading and finite-frame shutdown. The archived Book View images for
-`TextureTransformFull.x3d` and `TextureTransformScale.x3d` place the same
-combined transform differently. Sulfur's rendered texels match the
-column-vector composition above. The offscreen lighting suite covers 35
-cases, including spatial text and the transformed alpha mask and its shadow.
-
-The archive documents are bundled for offline use. [Web3D archive](https://www.web3d.org/x3d/content/examples/X3dForWebAuthors/) ·
-[Official primitive viewpoints](https://www.web3d.org/x3d/content/examples/X3dForWebAuthors/Chapter02GeometryPrimitives/viewpointSlideshow.html) ·
-[Official grouping viewpoints](https://www.web3d.org/x3d/content/examples/X3dForWebAuthors/Chapter03Grouping/viewpointSlideshow.html) ·
-[Official Chapter 6 viewpoints](https://www.web3d.org/x3d/content/examples/X3dForWebAuthors/Chapter06GeometryPointsLinesPolygons/viewpointSlideshow.html) ·
-[Official Chapter 13 viewpoints](https://www.web3d.org/x3d/content/examples/X3dForWebAuthors/Chapter13GeometryTrianglesQuadrilaterals/viewpointSlideshow.html) ·
-[Fixture license](examples/graphics/x3d_fixtures/LICENSE)
-
-The gallery retrieves the selected scene and its images on a cancellable worker.
-It restricts requests and HTTPS redirects to its Web3D host allowlist, and caps
-each scene at 20 image downloads and 48 MiB of image transfers. Image references
-use the effective document URL after redirects. Applications can use
-`sulfur_http_resolve_url` to resolve a reference under their HTTP configuration
-and free the returned URL when finished. The gallery stores its cache in
-`$XDG_CACHE_HOME/sulfur/x3d` or `$HOME/.cache/sulfur/x3d`. Use
-`--cache-dir DIRECTORY` to choose another location. Each cache entry preserves
-the requested URL, effective URL and original bytes. Offline mode reads the
-cache, then the bundled document or known bundled image if needed, with
-networking disabled.
-
-**Repository rule.** All subsequent X3D visual demonstrations must extend
-this gallery manifest and executable. Mark examples as parsed, partially supported
-or fully rendered according to what the gallery demonstrates.
+Extend the existing gallery manifest for new X3D demonstrations. Reference
+external scenes and dependencies by URL and retrieve them on demand. Keep
+downloaded scenes and demo asset collections out of the repository.
 
 ### Indexed geometry benchmark
 
@@ -1358,9 +1381,15 @@ Pass `NULL` as the window configuration for the defaults: title `Sulfur`, 1280 b
 
 Each window owns a default pane that follows its logical content size. Additional panes are independent rectangles in logical coordinates, relative to the upper-left content corner. Their bounds may overlap or extend beyond the window. New panes with default configuration cover the window's current logical content and receive a stacking order above existing panes. Panes can be moved, resized, reordered, and hidden without changing other panes. The default pane cannot be destroyed separately. Graphics clips pane drawing to pane bounds and composites visible panes by stacking order.
 
-Run `bazel run //examples/window:native` under Wayland for two decorated windows, overlapping panes, resize observation, and solid backgrounds. Run `bazel run //examples/window:borderless` for an explicit borderless request. The default example uses Vulkan to present both decorations and solid content. A headless environment cannot run either example. `bazel test //tests/unit:window_test` exercises pane behavior without a compositor; `bazel test //tests/integration:window_test --test_output=all` explicitly prints a skip when no Wayland compositor is available.
+Compare decorations with `bazel run //examples/window:window -- --native`, `--sulfur`, or `--borderless`. Omit the decoration flag for Automatic. Use `--frames N` for a finite run. The example uses the same content and keyboard actions in every mode. Press M to maximize or unmaximize, F to toggle fullscreen, N to minimize, or Q to close.
 
-Run `bazel run //examples/window:frame` under Wayland for a decorated window whose content background changes every frame. The example uses the public Graphics frame lifecycle and keeps window decorations separate from content.
+`sulfur_window_config.decoration_mode` accepts `AUTO`, `LIBDECOR`, `SULFUR`, and `NONE` under the `SULFUR_WINDOW_DECORATION_` prefix. An explicit mode takes precedence over the legacy `decorated` flag. With Automatic, `decorated = false` keeps the legacy borderless request. Automatic otherwise prefers libdecor and falls back to XDG negotiation and Sulfur decorations if libdecor is known to be unavailable. `app_id` selects the Wayland application ID at creation.
+
+`sulfur_window_get_requested_info` reports the resolved request. `sulfur_window_get_info` reports the selected path and effective `decoration_provider`. Wayland compositors can override XDG decoration requests. Libdecor exposes the content offset when its client decorations have borders. If the compositor supports XDG decoration negotiation and libdecor cannot confirm which provider drew the frame, the provider remains Unknown. Outer dimensions are zero when they are unavailable. Sulfur title icons apply to Sulfur-rendered frames.
+
+The Linux Window library loads the optional libdecor runtime at startup of the first window that needs it. It builds with or without the development headers and has no direct dependency on GTK or Cairo. Install the GTK plugin on Ubuntu or Debian with `sudo apt install libdecor-0-dev libdecor-0-plugin-1-gtk`. Check the development package with `pkg-config --modversion libdecor-0` and `pkg-config --cflags --libs libdecor-0`. Libdecor selects its own installed plugin, including Cairo if available. An explicit native request fails when suitable support is known to be missing. The repository currently provides a Linux Wayland window backend.
+
+Run `bazel test //tests/unit:window_test //tests/integration/window:window_test` for Window integration and pane checks. Set `SULFUR_TEST_WAYLAND_DISPLAY` to a test compositor for the native part of `//tests/integration/graphics:visual_examples_test`. Set `SULFUR_TEST_REQUIRE_LIBDECOR=1` to require the libdecor case in a run with an installed plugin.
 
 Wayland does not support application-controlled absolute desktop positions. The compositor chooses the final window size and may ignore maximize or fullscreen requests. Visibility changes to hidden and general restore requests for minimized windows return `SULFUR_STATUS_UNSUPPORTED`. Compositors that support xdg-shell suspension report when a window is suspended. The window exposes that state through `sulfur_window_info.minimized`.
 

@@ -7,30 +7,30 @@ cc_binary(
     data = ["game_button.svg"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     deps = [":gallery_support", "//:sulfur_ui"],
-    visibility = ["//examples:__pkg__"],
+    visibility = ["//examples:__pkg__", "//tests/integration/graphics:__pkg__"],
 )
 
 cc_library(
     name = "gallery_support",
     srcs = ["svg_buttons.c"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
-    deps = ["//:sulfur_ui", "//:sulfur_window", "//examples:visual_options"],
+    deps = ["//:sulfur_ui", "//:sulfur_window", "//tests/integration:visual_options"],
 )
 
 cc_binary(
     name = "runtime",
     srcs = ["runtime.c"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
-    deps = [":gallery_support", "//:sulfur_ui", "//:sulfur_runtime", "//:sulfur_window", "//examples:visual_options"],
-    visibility = ["//examples:__pkg__"],
+    deps = [":gallery_support", "//:sulfur_ui", "//:sulfur_runtime", "//:sulfur_window", "//tests/integration:visual_options"],
+    visibility = ["//examples:__pkg__", "//tests/integration/graphics:__pkg__"],
 )
 
 cc_binary(
     name = "panes",
     srcs = ["panes.c"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
-    deps = [":gallery_support", "//:sulfur_ui", "//:sulfur_window", "//examples:visual_options"],
-    visibility = ["//examples:__pkg__"],
+    deps = [":gallery_support", "//:sulfur_ui", "//:sulfur_window", "//tests/integration:visual_options"],
+    visibility = ["//examples:__pkg__", "//tests/integration/graphics:__pkg__"],
 )
 
 cc_binary(
@@ -39,7 +39,7 @@ cc_binary(
     data = ["game_checkbox.svg"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     deps = [":gallery_support", "//:sulfur_ui"],
-    visibility = ["//examples:__pkg__"],
+    visibility = ["//examples:__pkg__", "//tests/integration/graphics:__pkg__"],
 )
 
 cc_binary(
@@ -47,15 +47,15 @@ cc_binary(
     srcs = ["sliders.c"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     deps = [":gallery_support", "//:sulfur_ui"],
-    visibility = ["//examples:__pkg__"],
+    visibility = ["//examples:__pkg__", "//tests/integration/graphics:__pkg__"],
 )
 
 cc_binary(
     name = "modals",
     srcs = ["modals.c"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
-    deps = [":gallery_support", "//:sulfur_ui", "//:sulfur_window", "//examples:visual_options"],
-    visibility = ["//examples:__pkg__"],
+    deps = [":gallery_support", "//:sulfur_ui", "//:sulfur_window", "//tests/integration:visual_options"],
+    visibility = ["//examples:__pkg__", "//tests/integration/graphics:__pkg__"],
 )
 
 
@@ -63,6 +63,14 @@ cc_binary(
     name = "controls",
     srcs = ["controls.c"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
-    deps = [":gallery_support", "//:sulfur_ui", "//:sulfur_window", "//examples:visual_options"],
-    visibility = ["//examples:__pkg__"],
+    deps = [":gallery_support", "//:sulfur_ui", "//:sulfur_window", "//tests/integration:visual_options"],
+    visibility = ["//examples:__pkg__", "//tests/integration/graphics:__pkg__"],
+)
+
+cc_binary(
+    name = "layout",
+    srcs = ["layout.c"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    deps = ["//:sulfur_ui", "//:sulfur_window", "//tests/integration:visual_options"],
+    visibility = ["//examples:__pkg__", "//tests/integration/graphics:__pkg__"],
 )

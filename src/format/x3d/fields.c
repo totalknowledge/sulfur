@@ -546,7 +546,7 @@ static const node_type node_types[] = {
     NODE(NavigationInfo, children, FIELD(avatarSize, MFFLOAT), FIELD(headlight, SFBOOL),
         FIELD(speed, SFFLOAT), FIELD(transitionTime, SFDOUBLE), FIELD(transitionType, MFSTRING),
         FIELD(type, MFSTRING), FIELD(visibilityLimit, SFFLOAT)),
-    NODE(Inline, children, BOUNDS, URL_OBJECT, FIELD(importAS, SFSTRING)),
+    NODE(Inline, children, BOUNDS, URL_OBJECT, FIELD(global, SFBOOL)),
     NODE(WorldInfo, children, FIELD(title, SFSTRING), FIELD(info, MFSTRING)),
 };
 

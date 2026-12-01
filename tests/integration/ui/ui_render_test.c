@@ -43,6 +43,64 @@ static sulfur_status frame(sulfur_ui_context *ui, sulfur_graphics_target *target
     return status;
 }
 
+static sulfur_status test_layout_pixels(sulfur_graphics_context *graphics)
+{
+    sulfur_pane *viewport = NULL;
+    sulfur_pane *child = NULL;
+    sulfur_graphics_target *target = NULL;
+    sulfur_status status = sulfur_pane_create_detached(&viewport);
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_pane_create_detached(&child);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_pane_set_layout(viewport, &(sulfur_pane_layout){
+            .mode = SULFUR_PANE_LAYOUT_ROW, .overflow = SULFUR_LAYOUT_SCROLL,
+            .padding = {2, 2, 2, 2}, .border = {2, 2, 2, 2}});
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_pane_set_appearance(viewport, &(sulfur_pane_appearance){
+            .background = {0, 0, 1, 1}, .border = {1, 0, 0, 1}, .opacity = 1});
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_pane_set_appearance(child, &(sulfur_pane_appearance){
+            .background = {0, 1, 0, 1}, .opacity = 1});
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_pane_insert_pane(viewport, child, 0, &(sulfur_layout_item){
+            .width = {SULFUR_LAYOUT_SIZE_FIXED, 80}, .height = {SULFUR_LAYOUT_SIZE_FIXED, 80}});
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_pane_arrange(viewport, (sulfur_layout_rect){8, 8, 48, 48});
+    }
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_pane_set_scroll(viewport, 12, 12);
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_graphics_offscreen_target_create(graphics, 64, 64, &target);
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_graphics_begin(target, 64, 64, 1);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_graphics_clear(target, (sulfur_graphics_color){0, 0, 0, 1});
+        if (status == SULFUR_STATUS_SUCCESS) status = sulfur_graphics_set_orthographic(target, 0, 64, 0, 64);
+        if (status == SULFUR_STATUS_SUCCESS) status = sulfur_pane_draw_background(viewport, target);
+        if (status == SULFUR_STATUS_SUCCESS) status = sulfur_pane_draw_background(child, target);
+        sulfur_status end = sulfur_graphics_end(target);
+        if (status == SULFUR_STATUS_SUCCESS) status = end;
+    }
+    uint8_t pixels[64 * 64 * 4];
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_graphics_target_read_rgba8(target, pixels, sizeof pixels);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        const uint8_t *border = pixels + (9 * 64 + 20) * 4;
+        const uint8_t *padding = pixels + (11 * 64 + 20) * 4;
+        const uint8_t *content = pixels + (13 * 64 + 20) * 4;
+        const uint8_t *outside = pixels + (57 * 64 + 20) * 4;
+        if (border[0] < 230 || border[1] > 20 ||
+            padding[2] < 230 || padding[1] > 20 ||
+            content[1] < 230 || content[0] > 20 ||
+            outside[0] > 20 || outside[1] > 20 || outside[2] > 20) {
+            status = SULFUR_STATUS_INITIALIZATION_FAILED;
+        }
+    }
+    sulfur_graphics_target_destroy(target);
+    sulfur_pane_destroy(child);
+    sulfur_pane_destroy(viewport);
+    return status;
+}
+
 int main(void)
 {
     sulfur_graphics_context *graphics = NULL;
@@ -63,6 +121,7 @@ int main(void)
         if (graphics != NULL) (void)sulfur_graphics_context_destroy(graphics);
         return 0;
     }
+    if (status == SULFUR_STATUS_SUCCESS) status = test_layout_pixels(graphics);
     if (status == SULFUR_STATUS_SUCCESS) status = sulfur_event_context_create(NULL, &events);
     sulfur_ui_config config = {
         .events = events, .graphics = graphics,

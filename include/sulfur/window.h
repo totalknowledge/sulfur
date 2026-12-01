@@ -3,8 +3,10 @@
 
 #include <sulfur/device.h>
 #include <sulfur/event.h>
+#include <sulfur/graphics.h>
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -14,6 +16,7 @@ extern "C" {
 typedef struct sulfur_window_context sulfur_window_context;
 typedef struct sulfur_window sulfur_window;
 typedef struct sulfur_pane sulfur_pane;
+typedef struct sulfur_ui_control sulfur_ui_control;
 typedef struct sulfur_graphics_context sulfur_graphics_context;
 typedef struct sulfur_graphics_target sulfur_graphics_target;
 typedef struct sulfur_graphics_texture sulfur_graphics_texture;
@@ -26,6 +29,21 @@ typedef struct sulfur_window_rect {
     uint32_t width;
     uint32_t height;
 } sulfur_window_rect;
+
+typedef enum sulfur_window_decoration_mode {
+    SULFUR_WINDOW_DECORATION_AUTO,
+    SULFUR_WINDOW_DECORATION_LIBDECOR,
+    SULFUR_WINDOW_DECORATION_SULFUR,
+    SULFUR_WINDOW_DECORATION_NONE,
+} sulfur_window_decoration_mode;
+
+typedef enum sulfur_window_decoration_provider {
+    SULFUR_WINDOW_DECORATION_PROVIDER_UNKNOWN,
+    SULFUR_WINDOW_DECORATION_PROVIDER_NONE,
+    SULFUR_WINDOW_DECORATION_PROVIDER_COMPOSITOR,
+    SULFUR_WINDOW_DECORATION_PROVIDER_LIBDECOR,
+    SULFUR_WINDOW_DECORATION_PROVIDER_SULFUR,
+} sulfur_window_decoration_provider;
 
 typedef struct sulfur_window_config {
     const char *title;
@@ -40,6 +58,8 @@ typedef struct sulfur_window_config {
     bool fullscreen;
     bool maximized;
     bool decorated;
+    sulfur_window_decoration_mode decoration_mode;
+    const char *app_id;
 } sulfur_window_config;
 
 typedef struct sulfur_window_info {
@@ -65,7 +85,105 @@ typedef struct sulfur_window_info {
     uint32_t framebuffer_height;
     double display_scale;
     uint64_t id;
+    sulfur_window_decoration_mode decoration_mode;
+    sulfur_window_decoration_provider decoration_provider;
 } sulfur_window_info;
+
+typedef struct sulfur_layout_rect {
+    double x, y, width, height;
+} sulfur_layout_rect;
+
+typedef struct sulfur_ui_insets {
+    double left, top, right, bottom;
+} sulfur_layout_insets;
+
+typedef enum sulfur_pane_layout_mode {
+    SULFUR_PANE_LAYOUT_ABSOLUTE, SULFUR_PANE_LAYOUT_ROW, SULFUR_PANE_LAYOUT_COLUMN,
+} sulfur_pane_layout_mode;
+
+typedef enum sulfur_layout_size_mode {
+    SULFUR_LAYOUT_SIZE_CONTENT, SULFUR_LAYOUT_SIZE_FIXED,
+    SULFUR_LAYOUT_SIZE_PERCENT, SULFUR_LAYOUT_SIZE_FILL,
+} sulfur_layout_size_mode;
+
+typedef struct sulfur_layout_size {
+    sulfur_layout_size_mode mode;
+    double value;
+} sulfur_layout_size;
+
+typedef enum sulfur_layout_horizontal {
+    SULFUR_LAYOUT_LEFT, SULFUR_LAYOUT_CENTER, SULFUR_LAYOUT_RIGHT, SULFUR_LAYOUT_STRETCH_X,
+} sulfur_layout_horizontal;
+
+typedef enum sulfur_layout_vertical {
+    SULFUR_LAYOUT_TOP, SULFUR_LAYOUT_MIDDLE, SULFUR_LAYOUT_BOTTOM, SULFUR_LAYOUT_STRETCH_Y,
+} sulfur_layout_vertical;
+
+typedef enum sulfur_layout_overflow {
+    SULFUR_LAYOUT_CLIP, SULFUR_LAYOUT_SCROLL, SULFUR_LAYOUT_VISIBLE,
+} sulfur_layout_overflow;
+
+typedef struct sulfur_layout_item {
+    sulfur_layout_size width, height;
+    double shrink;
+    bool absolute;
+    bool reserve_hidden;
+    bool align_horizontal, align_vertical;
+    sulfur_layout_horizontal horizontal;
+    sulfur_layout_vertical vertical;
+    double x, y;
+} sulfur_layout_item;
+
+typedef struct sulfur_pane_layout {
+    sulfur_pane_layout_mode mode;
+    sulfur_layout_horizontal horizontal;
+    sulfur_layout_vertical vertical;
+    sulfur_layout_overflow overflow;
+    bool wrap;
+    double gap, line_gap;
+    sulfur_layout_insets padding, border, margin;
+    double min_width, min_height, max_width, max_height;
+    double preferred_width, preferred_height;
+} sulfur_pane_layout;
+
+typedef struct sulfur_pane_scroll {
+    double x, y, max_x, max_y;
+    double content_width, content_height;
+} sulfur_pane_scroll;
+
+typedef struct sulfur_pane_appearance {
+    sulfur_graphics_color background, border;
+    float radius;
+    float opacity;
+} sulfur_pane_appearance;
+
+typedef struct sulfur_pane_child {
+    sulfur_pane *pane;
+    sulfur_ui_control *control;
+    sulfur_layout_item item;
+} sulfur_pane_child;
+
+sulfur_layout_insets sulfur_layout_insets_uniform(double size);
+sulfur_layout_insets sulfur_layout_insets_axes(double horizontal, double vertical);
+sulfur_status sulfur_pane_create_detached(sulfur_pane **pane);
+sulfur_status sulfur_pane_set_layout(sulfur_pane *pane, const sulfur_pane_layout *layout);
+sulfur_status sulfur_pane_set_appearance(sulfur_pane *pane, const sulfur_pane_appearance *appearance);
+sulfur_status sulfur_pane_insert_pane(sulfur_pane *parent, sulfur_pane *child, size_t position,
+    const sulfur_layout_item *item);
+sulfur_status sulfur_pane_remove_child(sulfur_pane *parent, size_t position);
+size_t sulfur_pane_child_count(const sulfur_pane *pane);
+sulfur_status sulfur_pane_get_child(const sulfur_pane *pane, size_t position, sulfur_pane_child *child);
+sulfur_pane *sulfur_pane_get_parent(const sulfur_pane *pane);
+sulfur_status sulfur_pane_measure(sulfur_pane *pane, double *width, double *height);
+sulfur_status sulfur_pane_resolve_layout(sulfur_pane *pane);
+sulfur_status sulfur_pane_arrange(sulfur_pane *pane, sulfur_layout_rect bounds);
+sulfur_status sulfur_pane_get_layout_bounds(sulfur_pane *pane, sulfur_layout_rect *outer,
+    sulfur_layout_rect *content);
+sulfur_status sulfur_pane_set_scroll(sulfur_pane *pane, double x, double y);
+sulfur_status sulfur_pane_get_scroll(sulfur_pane *pane, sulfur_pane_scroll *scroll);
+sulfur_status sulfur_pane_scroll_at(sulfur_pane *pane, double x, double y,
+    double dx, double dy, bool *handled);
+sulfur_status sulfur_pane_draw_background(sulfur_pane *pane, sulfur_graphics_target *target);
 
 typedef struct sulfur_pane_config {
     sulfur_window_rect bounds;

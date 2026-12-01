@@ -1,0 +1,84 @@
+load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
+load("@rules_cc//cc:cc_test.bzl", "cc_test")
+
+cc_test(
+    name = "geometry_test",
+    srcs = ["geometry_test.c"],
+    data = ["//examples/graphics:geometry"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    timeout = "long",
+    deps = ["//examples/graphics:geometry_lib", "@cmocka//:cmocka"],
+)
+
+cc_test(
+    name = "images_test",
+    srcs = ["images_test.c"],
+    data = [
+        "//examples/graphics:images",
+        "//examples/graphics:images_assets",
+    ],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    timeout = "long",
+    deps = ["//examples/graphics:images_lib", "@cmocka//:cmocka"],
+)
+
+cc_test(
+    name = "graphics_demo_test",
+    srcs = ["graphics_demo_test.c"],
+    args = ["$(rootpath //examples/graphics:graphics_demo)"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    data = ["//examples/graphics:graphics_demo"],
+)
+
+_READBACK_EXAMPLES = [
+    "//examples/graphics:" + name
+    for name in ["procedural_forest", "shared_buildings", "shared_animation", "mixed_coordinates", "planetary_frames", "images", "geometry"]
+]
+_VISUAL_EXAMPLES = _READBACK_EXAMPLES + [
+    "//examples/graphics:" + name
+    for name in [
+        "graphics_demo", "obj", "fbx",
+        "custom_coordinates",
+    ]
+] + [
+    "//examples/ui:" + name
+    for name in ["buttons", "runtime", "panes", "checkboxes", "sliders", "controls", "modals", "layout"]
+] + [
+    "//examples/window:" + name
+    for name in [
+        "vulkan_interop", "window", "geometry", "spatial", "dimensions", "polygons",
+        "sprite_geometry", "panes", "coordinates", "balls", "textures", "buffered_panes", "hybrid", "virtual_pane", "text",
+    ]
+]
+
+cc_test(
+    name = "visual_examples_test",
+    srcs = ["graphics_demo_test.c"],
+    args = ["--visual-suite"] +
+           ["$(rootpath " + target + ")" for target in _READBACK_EXAMPLES] +
+           ["--native"] +
+           ["$(rootpath " + target + ")" for target in _VISUAL_EXAMPLES],
+    data = _VISUAL_EXAMPLES,
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    timeout = "long",
+    target_compatible_with = ["@platforms//os:linux"],
+)
+
+cc_binary(
+    name = "visual_review",
+    srcs = ["visual_review.c"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    data = _VISUAL_EXAMPLES + ["//examples/graphics:x3d"],
+    testonly = True,
+)
+
+cc_test(
+    name = "x3d_network_test",
+    srcs = ["graphics_demo_test.c"],
+    args = ["--x3d-network", "$(rootpath //examples/graphics:x3d)"],
+    data = ["//examples/graphics:x3d"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    tags = ["manual", "requires-network"],
+    timeout = "long",
+    target_compatible_with = ["@platforms//os:linux"],
+)

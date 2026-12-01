@@ -1,6 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 
-#include "examples/visual_example.h"
+#include "tests/integration/visual_example.h"
 
 #include <sulfur/graphics_scene.h>
 #include <sulfur/input.h>

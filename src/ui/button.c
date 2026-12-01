@@ -277,18 +277,22 @@ static sulfur_status button_measure(const sulfur_ui_control *control, double *wi
 {
     const sulfur_ui_button *button = (const sulfur_ui_button *)control;
     sulfur_ui_visual state = sulfur_ui_control_visual(control, button->press.pressed, button->selected);
+    if (control->layout_parent != NULL) {
+        state = (sulfur_ui_visual){.enabled = true};
+    }
     sulfur_ui_style_values values = {0};
     sulfur_ui_style_resolve(button->control.context->theme,
         &button->style, &state, &values);
     sulfur_status status = sulfur_ui_content_measure(&button->control, &button->content,
         &values, width, height);
     if (status != SULFUR_STATUS_SUCCESS) return status;
+    sulfur_ui_insets padding = sulfur_ui_control_padding(control);
     *width = fmax(values.min_width,
         *width + 2.0 * values.padding_x +
-        button->control.padding.left + button->control.padding.right);
+        padding.left + padding.right);
     *height = fmax(values.min_height,
         *height + 2.0 * values.padding_y +
-        button->control.padding.top + button->control.padding.bottom);
+        padding.top + padding.bottom);
     return SULFUR_STATUS_SUCCESS;
 }
 
@@ -428,7 +432,7 @@ static sulfur_status button_render(sulfur_ui_control *control,
             (sulfur_graphics_color){1.0f, 1.0f, 1.0f, (float)values.opacity});
     }
     if (status == SULFUR_STATUS_SUCCESS) {
-        status = sulfur_ui_content_draw(&button->control, &button->content, bounds, control->padding,
+        status = sulfur_ui_content_draw(&button->control, &button->content, bounds, sulfur_ui_control_padding(control),
             target, scale, &values);
     }
     sulfur_ui_skin *overlay = sulfur_ui_skin_active(&state, button->overlays);

@@ -1,4 +1,4 @@
-#include "examples/visual_example.h"
+#include "tests/integration/visual_example.h"
 
 #include <sulfur/ui.h>
 #include <sulfur/runtime.h>

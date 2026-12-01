@@ -1,8 +1,5 @@
 load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
-load("@rules_cc//cc:cc_test.bzl", "cc_test")
-
-exports_files(["graphics_demo_test.c"], visibility = ["//examples:__pkg__"])
 
 cc_library(
     name = "geometry_lib",
@@ -16,6 +13,7 @@ cc_library(
         "geometry_shared.c",
     ],
     hdrs = ["geometry_gallery.h"],
+    visibility = ["//tests/integration/graphics:__pkg__"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     linkopts = ["-lm"],
     deps = [
@@ -30,7 +28,7 @@ cc_library(
         "//:sulfur_scene",
         "//:sulfur_ui",
         "//:sulfur_window",
-        "//examples:visual_options",
+        "//tests/integration:visual_options",
     ],
 )
 
@@ -39,19 +37,7 @@ cc_binary(
     srcs = ["geometry.c"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     deps = [":geometry_lib"],
-    visibility = ["//examples:__pkg__"],
-)
-
-cc_test(
-    name = "geometry_test",
-    srcs = ["geometry_test.c"],
-    data = [":geometry"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
-    timeout = "long",
-    deps = [
-        ":geometry_lib",
-        "@cmocka//:cmocka",
-    ],
+    visibility = ["//examples:__pkg__", "//tests/integration/graphics:__pkg__"],
 )
 
 cc_binary(
@@ -60,11 +46,12 @@ cc_binary(
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     linkopts = ["-lm"],
     deps = ["//:sulfur_graphics", "//:sulfur_window"],
-    visibility = ["//examples:__pkg__"],
+    visibility = ["//examples:__pkg__", "//tests/integration/graphics:__pkg__"],
 )
 
 filegroup(
     name = "images_assets",
+    visibility = ["//tests/integration/graphics:__pkg__"],
     srcs = [
         "jpeg_baseline.jpg",
         "jpeg_grayscale.jpg",
@@ -83,6 +70,7 @@ cc_library(
         "images_svg.c",
     ],
     hdrs = ["images.h"],
+    visibility = ["//tests/integration/graphics:__pkg__"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     linkopts = ["-lm"],
     deps = [
@@ -94,7 +82,7 @@ cc_library(
         "//:sulfur_input",
         "//:sulfur_ui",
         "//:sulfur_window",
-        "//examples:visual_options",
+        "//tests/integration:visual_options",
     ],
 )
 
@@ -104,30 +92,7 @@ cc_binary(
     data = [":images_assets"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     deps = [":images_lib"],
-    visibility = ["//examples:__pkg__"],
-)
-
-cc_test(
-    name = "images_test",
-    srcs = ["images_test.c"],
-    data = [
-        ":images",
-        ":images_assets",
-    ],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
-    timeout = "long",
-    deps = [
-        ":images_lib",
-        "@cmocka//:cmocka",
-    ],
-)
-
-cc_test(
-    name = "graphics_demo_test",
-    srcs = ["graphics_demo_test.c"],
-    args = ["$(rootpath :graphics_demo)"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
-    data = [":graphics_demo"],
+    visibility = ["//examples:__pkg__", "//tests/integration/graphics:__pkg__"],
 )
 
 cc_binary(
@@ -137,7 +102,7 @@ cc_binary(
     data = [":obj_assets"],
     linkopts = ["-lm"],
     deps = ["//:sulfur_graphics_obj", "//:sulfur_window", "//:sulfur_input"],
-    visibility = ["//examples:__pkg__"],
+    visibility = ["//examples:__pkg__", "//tests/integration/graphics:__pkg__"],
 )
 
 filegroup(
@@ -158,7 +123,7 @@ cc_binary(
     data = [":fbx_assets"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     deps = ["//:sulfur_event", "//:sulfur_format_fbx", "//:sulfur_graphics_scene", "//:sulfur_input", "//:sulfur_window"],
-    visibility = ["//examples:__pkg__"],
+    visibility = ["//examples:__pkg__", "//tests/integration/graphics:__pkg__"],
 )
 
 [
@@ -168,7 +133,7 @@ cc_binary(
         copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
         local_defines = ["COORDINATE_EXAMPLE=" + str(mode)],
         deps = ["//:sulfur", "//:sulfur_event", "//:sulfur_graphics_scene", "//:sulfur_input", "//:sulfur_scene", "//:sulfur_window"],
-        visibility = ["//examples:__pkg__"],
+        visibility = ["//examples:__pkg__", "//tests/integration/graphics:__pkg__"],
     )
     for name, mode in [("mixed_coordinates", 0), ("planetary_frames", 1), ("custom_coordinates", 2)]
 ]
@@ -181,26 +146,28 @@ cc_binary(
         local_defines = ["SHARED_SCENE_EXAMPLE=" + str(mode)],
         deps = [
             "//:sulfur_animation", "//:sulfur_event", "//:sulfur_graphics_scene",
-            "//:sulfur_input", "//:sulfur_scene", "//:sulfur_window", "//examples:visual_options",
+            "//:sulfur_input", "//:sulfur_scene", "//:sulfur_window", "//tests/integration:visual_options",
         ],
-        visibility = ["//examples:__pkg__"],
+        visibility = ["//examples:__pkg__", "//tests/integration/graphics:__pkg__"],
     )
     for name, mode in [("procedural_forest", 0), ("shared_buildings", 1), ("shared_animation", 2)]
 ]
 
-filegroup(
-    name = "x3d_fixtures",
-    srcs = glob(["x3d_fixtures/*.x3d", "x3d_fixtures/*.png", "x3d_fixtures/*.jpg"]) + ["x3d_fixtures/LICENSE"],
-    visibility = ["//tests/unit/format:__pkg__", "//tests/integration/format:__pkg__"],
+cc_library(
+    name = "x3d_remote",
+    srcs = ["x3d_remote.c"],
+    hdrs = ["x3d_remote.h"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    visibility = ["//tests/unit:__pkg__"],
+    deps = ["//:sulfur_format_x3d_static_scene", "//:sulfur_network"],
 )
 
 cc_binary(
     name = "x3d",
     srcs = ["x3d.c"],
-    data = [":x3d_fixtures"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     deps = ["//:sulfur_event", "//:sulfur_format_svg", "//:sulfur_format_x3d_static_scene", "//:sulfur_graphics", "//:sulfur_graphics_scene",
-            "//:sulfur_input", "//:sulfur_math_native", "//:sulfur_network", "//:sulfur_ui", "//:sulfur_window", "//examples:visual_options"],
+            ":x3d_remote", "//:sulfur_input", "//:sulfur_math_native", "//:sulfur_ui", "//:sulfur_window", "//tests/integration:visual_options"],
     linkopts = ["-lpthread"],
-    visibility = ["//examples:__pkg__"],
+    visibility = ["//examples:__pkg__", "//tests/integration/graphics:__pkg__"],
 )

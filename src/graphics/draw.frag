@@ -640,15 +640,16 @@ void main()
 #endif
     uint light_count = uint(material[base + 4u].x);
     for (uint i = 0u; i < light_count; ++i) {
-        uint light_base = base + header_size + 6u * i;
+        uint light_base = base + header_size + 9u * i;
         vec4 light = material[light_base];
         vec4 source = material[light_base + 1u];
         vec4 profile = material[light_base + 5u];
-        bool independent_ambient = profile.z >= 2.0;
+        uint light_flags = uint(profile.z);
+        bool independent_ambient = (light_flags & 2u) != 0u;
         if (light.w == 0.0 && (!independent_ambient || profile.w == 0.0)) {
             continue;
         }
-        vec3 light_color = (uint(profile.z) & 1u) == 0u ? sulfur_srgb_to_linear(light.rgb) : light.rgb;
+        vec3 light_color = (light_flags & 1u) == 0u ? sulfur_srgb_to_linear(light.rgb) : light.rgb;
         uint kind = uint(source.w);
         if (kind == 0u) {
 #ifdef SULFUR_IBL
@@ -677,31 +678,46 @@ void main()
         if (kind == 2u || kind == 3u) {
             vec4 limits = material[light_base + 2u];
             vec3 delta = source.xyz - world_position;
+            if (any(isinf(delta)) || any(isnan(delta))) {
+                continue;
+            }
+            bool bounded = (light_flags & 4u) != 0u;
+            if (bounded && limits.x == 0.0) continue;
             float magnitude = max(abs(delta.x), max(abs(delta.y), abs(delta.z)));
-            if (!(magnitude > 0.0) || any(isinf(delta)) || any(isnan(delta))) {
-                continue;
-            }
-            vec3 scaled = delta / magnitude;
+            vec3 scaled = magnitude > 0.0 ? delta / magnitude : vec3(0.0);
             float scaled_length = length(scaled);
+            direction = magnitude > 0.0 ? scaled / scaled_length : vec3(0.0);
+            if ((light_flags & 8u) != 0u) {
+                scaled = vec3(dot(material[light_base + 6u].xyz, scaled),
+                    dot(material[light_base + 7u].xyz, scaled), dot(material[light_base + 8u].xyz, scaled));
+                scaled_length = length(scaled);
+            }
             float distance_to_light = magnitude * scaled_length;
-            if (isinf(distance_to_light) || (limits.x > 0.0 && distance_to_light >= limits.x)) {
+            if (isinf(distance_to_light) || isnan(distance_to_light) ||
+                (limits.x > 0.0 && (bounded ? distance_to_light > limits.x : distance_to_light >= limits.x))) {
                 continue;
             }
-            direction = scaled / scaled_length;
-            if (kind == 3u) {
-                float angle_cos = clamp(dot(direction, material[light_base + 3u].xyz), -1.0, 1.0);
-                if (angle_cos < limits.w) {
-                    continue;
-                }
-                if (limits.z > limits.w) {
-                    if (profile.y == 1.0) {
-                        float outer = acos(limits.w);
-                        attenuation_factor *= clamp((outer - acos(angle_cos)) / (outer - acos(limits.z)), 0.0, 1.0);
-                    } else if (profile.y == 2.0) {
-                        float ramp = clamp((angle_cos - limits.w) / (limits.z - limits.w), 0.0, 1.0);
-                        attenuation_factor *= ramp * ramp;
+            if (kind == 3u && scaled_length > 0.0) {
+                vec3 axis = material[light_base + 3u].xyz;
+                vec3 local_direction = scaled / scaled_length;
+                float angle_cos = clamp(dot(local_direction, axis), -1.0, 1.0);
+                if (profile.y == 1.0) {
+                    if (limits.w == 0.0 && !bounded) {
+                        if (angle_cos < 1.0) continue;
                     } else {
-                        attenuation_factor *= smoothstep(limits.w, limits.z, angle_cos);
+                        float angle = atan(length(cross(local_direction, axis)), angle_cos);
+                        if (angle > limits.w || (bounded && angle == limits.w)) continue;
+                        if (angle > limits.z) attenuation_factor *= (limits.w - angle) / (limits.w - limits.z);
+                    }
+                } else {
+                    if (angle_cos < limits.w) continue;
+                    if (limits.z > limits.w) {
+                        if (profile.y == 2.0) {
+                            float ramp = clamp((angle_cos - limits.w) / (limits.z - limits.w), 0.0, 1.0);
+                            attenuation_factor *= ramp * ramp;
+                        } else {
+                            attenuation_factor *= smoothstep(limits.w, limits.z, angle_cos);
+                        }
                     }
                 }
             }
@@ -728,7 +744,8 @@ void main()
         float incidence = dot(normal, direction);
         uint shadow_settings = uint(material[light_base + 3u].w);
         float visibility = 1.0;
-        if (shadow_settings != 0u && (incidence > 0.0 || (independent_ambient && profile.w > 0.0))) {
+        if (shadow_settings != 0u && any(notEqual(direction, vec3(0.0))) &&
+            (incidence > 0.0 || (independent_ambient && profile.w > 0.0))) {
             visibility = shadow_visibility(base, shadow_settings, kind, world_position, shadow_normal, direction, source.xyz);
         }
 #ifdef SULFUR_LIGHTING
@@ -761,7 +778,7 @@ void main()
 #ifdef SULFUR_LIGHTING
             color += response * (strength * visibility);
 #else
-            color += min(response * strength, vec3(1.0)) * visibility;
+            color += ((light_flags & 16u) != 0u ? response * strength : min(response * strength, vec3(1.0))) * visibility;
 #endif
         }
     }

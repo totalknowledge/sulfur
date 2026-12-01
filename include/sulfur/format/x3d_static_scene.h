@@ -32,6 +32,9 @@ typedef struct sulfur_x3d_scene_info {
     sulfur_x3d_document_diagnostic first_unsupported;
     size_t mapping_fallback_count;
     sulfur_x3d_document_diagnostic first_mapping_fallback;
+    uint32_t initial_viewpoint, document_count;
+    size_t inline_failure_count;
+    sulfur_x3d_document_diagnostic first_inline_failure;
 } sulfur_x3d_scene_info;
 
 typedef struct sulfur_x3d_binding {
@@ -43,6 +46,7 @@ typedef struct sulfur_x3d_binding {
     sulfur_scene_material_coverage coverage;
     uint32_t texture, image, texture_transform;
     uint32_t font_style;
+    uint32_t light;
 } sulfur_x3d_binding;
 
 typedef struct sulfur_x3d_material_texture {
@@ -52,6 +56,9 @@ typedef struct sulfur_x3d_material_texture {
 } sulfur_x3d_material_texture;
 
 sulfur_status sulfur_x3d_get_binding(const sulfur_x3d *model, uint32_t source_node, sulfur_x3d_binding *binding);
+/* Reports Scene resource indices and the definition from the first authored instance. */
+sulfur_status sulfur_x3d_get_document_binding(const sulfur_x3d *model, uint32_t document_index,
+    uint32_t source_node, sulfur_x3d_binding *binding);
 const sulfur_mesh *sulfur_x3d_get_explicit_mesh(const sulfur_x3d *model, uint32_t source_node);
 const sulfur_spatial_text *sulfur_x3d_get_text(const sulfur_x3d *model, uint32_t source_node);
 const char *sulfur_x3d_get_font_language(const sulfur_x3d *model, uint32_t source_node);
@@ -61,6 +68,9 @@ const sulfur_x3d_material_texture *sulfur_x3d_get_material_texture(
 sulfur_status sulfur_x3d_document_convert(const sulfur_x3d_document *document,
     sulfur_x3d_document_diagnostic *diagnostic, sulfur_x3d **model);
 const sulfur_x3d_scene_info *sulfur_x3d_get_scene_info(const sulfur_x3d *model);
+/* Scene node IDs combine the source document index (high 32 bits) and node ID.
+ * The returned source location is borrowed until the model is destroyed. */
+const char *sulfur_x3d_get_document_source(const sulfur_x3d *model, uint32_t document_index);
 sulfur_status sulfur_x3d_get_viewpoint(const sulfur_x3d *model, uint32_t index, uint32_t *occurrence);
 sulfur_status sulfur_x3d_select_viewpoint(const sulfur_x3d *model, sulfur_scene_instance *instance, uint32_t index);
 

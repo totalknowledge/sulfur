@@ -128,6 +128,7 @@ void sulfur_ui_control_destroy(sulfur_ui_control *control)
     if (context->hovered == control) {
         context->hovered = NULL;
     }
+    sulfur_pane_detach_control(control->layout_parent, control);
     sulfur_ui_modal_control_destroyed(context, control);
     for (size_t i = context->control_count; i > 0U; --i) {
         if (context->controls[i - 1U] == control) {
@@ -238,6 +239,11 @@ sulfur_status sulfur_ui_set_region(sulfur_ui_context *context,
     context->config.origin_y = y;
     context->config.width = width;
     context->config.height = height;
+    for (size_t i = 0; i < context->modal_count; ++i) {
+        if (context->modals[i]->open && context->modals[i]->layout_pane != NULL) {
+            sulfur_pane_layout_dirty(context->modals[i]->layout_pane);
+        }
+    }
     --context->operation_depth;
     sulfur_ui_mark_dirty(context);
     sulfur_ui_notify_dirty(context);
@@ -251,6 +257,11 @@ sulfur_status sulfur_ui_set_theme(sulfur_ui_context *context, sulfur_ui_theme th
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     context->theme = theme;
+    for (size_t i = 0; context->layout_control_count != 0U && i < context->control_count; ++i) {
+        sulfur_ui_control *control = context->controls[i];
+        control->layout_measure_valid = false;
+        sulfur_pane_layout_dirty(control->layout_parent);
+    }
     sulfur_ui_mark_dirty(context);
     sulfur_ui_notify_dirty(context);
     return SULFUR_STATUS_SUCCESS;
@@ -262,7 +273,10 @@ sulfur_status sulfur_ui_set_graphics(sulfur_ui_context *context,
     if (context == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
     if (context->config.graphics == graphics) return SULFUR_STATUS_SUCCESS;
     for (size_t i = 0U; i < context->control_count; ++i) {
-        sulfur_ui_control_release_graphics(context->controls[i]);
+        sulfur_ui_control *control = context->controls[i];
+        sulfur_ui_control_release_graphics(control);
+        control->layout_measure_valid = false;
+        sulfur_pane_layout_dirty(control->layout_parent);
     }
     for (size_t i = 0U; i < context->modal_count; ++i) {
         sulfur_ui_skin_release_texture(&context->modals[i]->skin);
@@ -297,7 +311,7 @@ sulfur_status sulfur_ui_hit_test_group(sulfur_ui_context *context, const sulfur_
     for (size_t i = context->control_count; i > 0U; --i) {
         sulfur_ui_control *candidate = context->controls[i - 1U];
         if (x < candidate->bounds.x || y < candidate->bounds.y ||
-            candidate->modal != modal || (input_only && !candidate->accepts_input)) {
+            sulfur_ui_control_modal(candidate) != modal || (input_only && !candidate->accepts_input)) {
             continue;
         }
         bool inside = false;
@@ -313,6 +327,32 @@ sulfur_status sulfur_ui_hit_test_group(sulfur_ui_context *context, const sulfur_
         if (context->control_revision != revision) {
             revision = context->control_revision;
             i = context->control_count + 1U;
+        }
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static sulfur_status resolve_control_layout(sulfur_ui_context *context)
+{
+    for (size_t i = 0; i < context->modal_count; ++i) {
+        sulfur_ui_modal *modal = context->modals[i];
+        if (modal->open && modal->layout_pane != NULL && modal->layout_pane->layout_dirty) {
+            sulfur_status status = sulfur_ui_modal_reposition(modal);
+            if (status != SULFUR_STATUS_SUCCESS) {
+                return status;
+            }
+        }
+    }
+    if (context->layout_control_count == 0U) {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    for (size_t i = 0; i < context->control_count; ++i) {
+        sulfur_pane *pane = context->controls[i]->layout_parent;
+        if (pane != NULL) {
+            sulfur_status status = sulfur_pane_resolve_layout(pane);
+            if (status != SULFUR_STATUS_SUCCESS) {
+                return status;
+            }
         }
     }
     return SULFUR_STATUS_SUCCESS;
@@ -347,7 +387,11 @@ sulfur_status sulfur_ui_hit_test(sulfur_ui_context *context, double x, double y,
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     ++context->operation_depth;
-    sulfur_status status = find_hit(context, x, y, false, control);
+    *control = NULL;
+    sulfur_status status = resolve_control_layout(context);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = find_hit(context, x, y, false, control);
+    }
     --context->operation_depth;
     sulfur_ui_notify_dirty(context);
     return status;
@@ -377,7 +421,7 @@ sulfur_status sulfur_ui_control_cancel(sulfur_ui_control *control, uint64_t time
 static bool can_focus(const sulfur_ui_context *context, const sulfur_ui_control *control)
 {
     return control->context == context && !control->destroying && control->enabled && control->visible &&
-        control->focusable && control->accepts_input &&
+        control->focusable && control->accepts_input && sulfur_pane_layout_visible(control->layout_parent) &&
         sulfur_ui_modal_allows_focus(context, control);
 }
 
@@ -412,6 +456,23 @@ sulfur_status sulfur_ui_focus_control(sulfur_ui_context *context,
     if (control != NULL) {
         control->focused = true;
         control->focus_visible = visible;
+        if (visible) {
+            for (sulfur_pane *p = control->layout_parent; p != NULL; p = p->parent) {
+                if (p->layout.overflow != SULFUR_LAYOUT_SCROLL) {
+                    continue;
+                }
+                sulfur_layout_rect content;
+                if (sulfur_pane_get_layout_bounds(p, NULL, &content) != SULFUR_STATUS_SUCCESS) {
+                    continue;
+                }
+                sulfur_ui_rect bounds = control->bounds;
+                double dx = bounds.x < content.x ? bounds.x - content.x :
+                    fmax(0.0, bounds.x + bounds.width - content.x - content.width);
+                double dy = bounds.y < content.y ? bounds.y - content.y :
+                    fmax(0.0, bounds.y + bounds.height - content.y - content.height);
+                (void)sulfur_pane_set_scroll(p, p->scroll.x + dx, p->scroll.y + dy);
+            }
+        }
         sulfur_ui_mark_dirty(context);
         sulfur_status queued = sulfur_ui_queue(context, control, SULFUR_UI_FOCUS_GAINED,
             SULFUR_UI_SOURCE_KEYBOARD, 0U);
@@ -430,7 +491,8 @@ sulfur_status sulfur_ui_get_focus(const sulfur_ui_context *context,
     if (context == NULL || control == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    *control = context->focused;
+    *control = context->focused != NULL && can_focus(context, context->focused)
+        ? context->focused : NULL;
     return SULFUR_STATUS_SUCCESS;
 }
 
@@ -605,6 +667,22 @@ static sulfur_status pointer_event(sulfur_ui_context *context,
     return SULFUR_STATUS_SUCCESS;
 }
 
+static sulfur_pane *scroll_pane_at(sulfur_ui_context *context, double x, double y)
+{
+    for (size_t i = context->control_count; i > 0; --i) {
+        sulfur_ui_control *control = context->controls[i - 1U];
+        if (!sulfur_ui_modal_allows_focus(context, control)) {
+            continue;
+        }
+        for (sulfur_pane *pane = control->layout_parent; pane != NULL; pane = pane->parent) {
+            if (pane->layout.overflow == SULFUR_LAYOUT_SCROLL && sulfur_pane_layout_contains(pane, x, y)) {
+                return pane;
+            }
+        }
+    }
+    return NULL;
+}
+
 static sulfur_status touch_event(sulfur_ui_context *context,
     const sulfur_input_event *event, bool *handled)
 {
@@ -614,6 +692,34 @@ static sulfur_status touch_event(sulfur_ui_context *context,
         .y = event->y - context->config.origin_y,
         .timestamp = event->monotonic_ns,
     };
+    if (context->touch_scrolling && context->scroll_device == event->device_id &&
+        context->scroll_window == event->window_id && context->scroll_contact == event->contact_id) {
+        if (event->kind == SULFUR_INPUT_CONTACT_MOVED) {
+            sulfur_pane *pane = scroll_pane_at(context, context->touch_x, context->touch_y);
+            if (pane != NULL) {
+                double dx = context->touch_x - interaction.x, dy = context->touch_y - interaction.y;
+                *handled = fabs(sulfur_pane_scroll_by(pane, false, dx) - dx) > 1e-8;
+                *handled |= fabs(sulfur_pane_scroll_by(pane, true, dy) - dy) > 1e-8;
+                if (*handled) {
+                    context->touch_scroll_moved = true;
+                    sulfur_ui_mark_dirty(context);
+                }
+            }
+            context->touch_x = interaction.x;
+            context->touch_y = interaction.y;
+        } else {
+            context->touch_scrolling = false;
+            *handled = context->touch_scroll_moved;
+            if (*handled && event->kind == SULFUR_INPUT_CONTACT_ENDED) {
+                context->last_touch_ns = event->monotonic_ns;
+                context->last_touch_device = event->device_id;
+                context->last_touch_window = event->window_id;
+                context->last_touch_x = interaction.x;
+                context->last_touch_y = interaction.y;
+            }
+        }
+        return SULFUR_STATUS_SUCCESS;
+    }
     if (event->kind == SULFUR_INPUT_CONTACT_BEGAN) {
         if (!isfinite(interaction.x) || !isfinite(interaction.y)) {
             return SULFUR_STATUS_INVALID_ARGUMENT;
@@ -625,6 +731,16 @@ static sulfur_status touch_event(sulfur_ui_context *context,
         sulfur_status status = find_hit(context, interaction.x, interaction.y, true, &hit);
         if (status == SULFUR_STATUS_SUCCESS) {
             status = begin_capture(context, hit, event, &interaction, handled);
+        }
+        if (status == SULFUR_STATUS_SUCCESS && !*handled && !context->touch_scrolling &&
+            scroll_pane_at(context, interaction.x, interaction.y) != NULL) {
+            context->touch_scrolling = true;
+            context->touch_scroll_moved = false;
+            context->scroll_device = event->device_id;
+            context->scroll_window = event->window_id;
+            context->scroll_contact = event->contact_id;
+            context->touch_x = interaction.x;
+            context->touch_y = interaction.y;
         }
         return status;
     }
@@ -707,6 +823,17 @@ static sulfur_status focus_input(sulfur_ui_context *context, const sulfur_input_
                 return candidate->ops->activate(candidate, source, event->monotonic_ns);
             }
         }
+    } else if (control != NULL && (pressed || event->kind == SULFUR_INPUT_KEY_REPEATED) &&
+        (code == bindings->up || code == bindings->down ||
+         code == bindings->page_up || code == bindings->page_down)) {
+        double delta = code == bindings->page_up || code == bindings->page_down ? 160.0 : 24.0;
+        if (code == bindings->up || code == bindings->page_up) {
+            delta = -delta;
+        }
+        if (fabs(sulfur_pane_scroll_by(control->layout_parent, true, delta) - delta) > 1e-8) {
+            sulfur_ui_mark_dirty(context);
+            *handled = true;
+        }
     } else if (event->kind == SULFUR_INPUT_KEY_REPEATED && code == bindings->tab) {
         *handled = control != NULL;
     }
@@ -750,13 +877,27 @@ sulfur_status sulfur_ui_handle_input(sulfur_ui_context *context,
     }
 
     ++context->operation_depth;
-    sulfur_status status = sulfur_ui_modal_context_handle_input(context, event, code,
-        controller, handled);
+    sulfur_status status = resolve_control_layout(context);
+    if (status == SULFUR_STATUS_SUCCESS && context->capture != NULL &&
+        !sulfur_pane_layout_visible(context->capture->layout_parent)) {
+        status = sulfur_ui_control_cancel(context->capture, event->monotonic_ns);
+    }
+    if (status == SULFUR_STATUS_SUCCESS && context->focused != NULL &&
+        !sulfur_pane_layout_visible(context->focused->layout_parent)) {
+        status = sulfur_ui_focus_control(context, NULL, false);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_ui_modal_context_handle_input(context, event, code, controller, handled);
+    }
     if (status == SULFUR_STATUS_SUCCESS && !*handled) {
         if (kind == SULFUR_INPUT_MODIFIERS_CHANGED) {
             context->shift_down = (event->modifiers & SULFUR_INPUT_MOD_SHIFT) != 0U;
         } else if ((kind == SULFUR_INPUT_FOCUS_CHANGED && !event->focused) ||
                    kind == SULFUR_INPUT_EVENTS_LOST || kind == SULFUR_INPUT_DEVICE_DISCONNECTED) {
+            if (kind == SULFUR_INPUT_FOCUS_CHANGED || event->device_id == 0U ||
+                context->scroll_device == event->device_id) {
+                context->touch_scrolling = false;
+            }
             bool all = kind == SULFUR_INPUT_FOCUS_CHANGED || event->device_id == 0U;
             if (context->capture != NULL && (all || context->capture_device == event->device_id)) {
                 status = sulfur_ui_control_cancel(context->capture, event->monotonic_ns);
@@ -791,6 +932,17 @@ sulfur_status sulfur_ui_handle_input(sulfur_ui_context *context,
             if (status == SULFUR_STATUS_SUCCESS) {
                 status = route_input(hit, event, SULFUR_UI_SOURCE_POINTER, code, handled);
             }
+            if (status == SULFUR_STATUS_SUCCESS && !*handled && context->capture == NULL &&
+                event->control_index <= 1U && isfinite(event->value)) {
+                sulfur_pane *pane = scroll_pane_at(context, context->pointer_x - context->config.origin_x,
+                    context->pointer_y - context->config.origin_y);
+                double delta = event->value * 28.0;
+                if (pane != NULL && fabs(sulfur_pane_scroll_by(pane, event->control_index == 0U, delta) - delta) > 1e-8) {
+                    sulfur_ui_mark_dirty(context);
+                    *handled = true;
+                }
+            }
+
         } else if (controller || key) {
             status = focus_input(context, event,
                 controller ? SULFUR_UI_SOURCE_CONTROLLER : SULFUR_UI_SOURCE_KEYBOARD, code, handled);
@@ -818,6 +970,19 @@ sulfur_status sulfur_ui_render(sulfur_ui_context *context,
         !isfinite(scale) || scale <= 0.0) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
+    sulfur_status layout = resolve_control_layout(context);
+    if (layout != SULFUR_STATUS_SUCCESS) {
+        return layout;
+    }
+    if (context->focused != NULL && !sulfur_pane_layout_visible(context->focused->layout_parent)) {
+        ++context->operation_depth;
+        sulfur_status status = sulfur_ui_focus_control(context, NULL, false);
+        --context->operation_depth;
+        if (status != SULFUR_STATUS_SUCCESS) {
+            sulfur_ui_notify_dirty(context);
+            return status;
+        }
+    }
     context->render_scale = scale;
     sulfur_mat4f previous = {0};
     sulfur_status status = sulfur_graphics_get_mapping(target, &previous);
@@ -832,8 +997,8 @@ sulfur_status sulfur_ui_render(sulfur_ui_context *context,
     for (size_t i = 0U; status == SULFUR_STATUS_SUCCESS &&
          i < context->control_count; ++i) {
         sulfur_ui_control *control = context->controls[i];
-        if (control->visible && control->modal == NULL && control->ops->render != NULL) {
-            status = control->ops->render(control, target, scale);
+        if (sulfur_ui_control_modal(control) == NULL) {
+            status = sulfur_ui_render_control(control, target, scale);
         }
     }
     if (status == SULFUR_STATUS_SUCCESS) {

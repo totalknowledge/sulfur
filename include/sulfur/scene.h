@@ -55,6 +55,8 @@ typedef struct sulfur_scene_node {
     sulfur_scene_material_coverage material_coverage;
     sulfur_mesh_map appearance_texture;
     const sulfur_texture_transform *appearance_texture_transform;
+    bool exclude_from_shadows;
+    bool contain_lights;
 } sulfur_scene_node;
 
 typedef struct sulfur_skin_joint {
@@ -159,6 +161,8 @@ typedef struct sulfur_scene_light {
     sulfur_scene_light_scope scope;
     uint32_t scope_occurrence;
     sulfur_light_shadow shadow;
+    bool range_limited;
+    bool ignore_ancestor_light_boundaries;
 } sulfur_scene_light;
 
 typedef enum sulfur_scene_axis {
@@ -348,6 +352,8 @@ sulfur_status sulfur_scene_instance_set_root_f64(sulfur_scene_instance *instance
 sulfur_status sulfur_scene_instance_set_parent(sulfur_scene_instance *instance, uint32_t node, uint32_t parent);
 sulfur_status sulfur_scene_instance_set_visible(sulfur_scene_instance *instance, uint32_t node, bool visible);
 sulfur_status sulfur_scene_instance_get_visible(const sulfur_scene_instance *instance, uint32_t node, bool *visible);
+sulfur_status sulfur_scene_instance_set_cast_shadow(sulfur_scene_instance *instance, uint32_t node, bool cast_shadow);
+sulfur_status sulfur_scene_instance_get_cast_shadow(const sulfur_scene_instance *instance, uint32_t node, bool *cast_shadow);
 sulfur_status sulfur_scene_instance_invalidate(sulfur_scene_instance *instance, uint32_t node);
 sulfur_status sulfur_scene_instance_update_at(sulfur_scene_instance *instance, double time);
 sulfur_status sulfur_scene_instance_get_world_f64(const sulfur_scene_instance *instance, uint32_t node,

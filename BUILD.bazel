@@ -350,6 +350,7 @@ cc_library(
         ":sulfur_format_svg",
         ":sulfur_graphics",
         ":sulfur_graphics_svg",
+        ":sulfur_window",
     ],
     visibility = ["//visibility:public"],
 )
@@ -939,7 +940,7 @@ cc_library(
     ],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     includes = ["include", "src"],
-    linkopts = ["-lwayland-client", "-lxkbcommon"],
+    linkopts = ["-lwayland-client", "-lxkbcommon", "-ldl"],
     deps = [":sulfur", ":sulfur_event", ":sulfur_graphics", ":sulfur_input"],
     linkstatic = True,
     visibility = ["//visibility:public"],

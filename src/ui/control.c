@@ -15,8 +15,163 @@ bool sulfur_ui_valid_insets(sulfur_ui_insets insets)
            insets.right >= 0.0 && insets.bottom >= 0.0;
 }
 
+static sulfur_status measure_layout_control(void *object, sulfur_pane_layout_metrics *metrics)
+{
+    sulfur_ui_control *control = object;
+    *metrics = (sulfur_pane_layout_metrics){
+        .min_width = control->min_width, .min_height = control->min_height,
+        .max_width = control->max_width, .max_height = control->max_height,
+        .margin = control->margin, .visible = control->visible,
+    };
+    if (control->layout_measure_valid) {
+        metrics->width = control->layout_width;
+        metrics->height = control->layout_height;
+        return SULFUR_STATUS_SUCCESS;
+    }
+    sulfur_status status = sulfur_ui_control_measure(control, &metrics->width, &metrics->height);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        control->layout_width = metrics->width;
+        control->layout_height = metrics->height;
+        control->layout_measure_valid = true;
+    }
+    return status;
+}
+
+static void place_layout_control(void *object, sulfur_layout_rect bounds)
+{
+    sulfur_ui_control *control = object;
+    if (control->bounds.x != bounds.x || control->bounds.y != bounds.y ||
+        control->bounds.width != bounds.width || control->bounds.height != bounds.height) {
+        control->bounds = (sulfur_ui_rect){bounds.x, bounds.y, bounds.width, bounds.height};
+        sulfur_ui_mark_dirty(control->context);
+    }
+}
+
+static void attach_layout_control(void *object, sulfur_pane *pane)
+{
+    sulfur_ui_control *control = object;
+    if (control->layout_parent != NULL) {
+        --control->context->layout_control_count;
+    }
+    if (pane != NULL) {
+        ++control->context->layout_control_count;
+    }
+    control->layout_parent = pane;
+    control->layout_measure_valid = false;
+    sulfur_ui_mark_dirty(control->context);
+}
+
+sulfur_status sulfur_pane_insert_control(sulfur_pane *pane, sulfur_ui_control *control,
+    size_t position, const sulfur_layout_item *item)
+{
+    if (pane == NULL || control == NULL || control->destroying || item == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    sulfur_window *window = sulfur_pane_get_window(pane);
+    if (window != NULL) {
+        sulfur_window_info info;
+        sulfur_status status = sulfur_window_get_info(window, &info);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            return status;
+        }
+        if (control->context->config.window_id != 0U && control->context->config.window_id != info.id) {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+    }
+    static const sulfur_pane_control_ops ops = {
+        .measure = measure_layout_control, .arrange = place_layout_control, .attach = attach_layout_control,
+    };
+    ++control->context->operation_depth;
+    sulfur_status status = sulfur_pane_insert_control_internal(pane, control->layout_parent,
+        control, &ops, position, item);
+    if (status == SULFUR_STATUS_SUCCESS && control->modal != NULL) {
+        (void)sulfur_ui_modal_remove_control(control->modal, control);
+    }
+    --control->context->operation_depth;
+    sulfur_ui_notify_dirty(control->context);
+    return status;
+}
+
+sulfur_pane *sulfur_ui_control_get_pane(const sulfur_ui_control *control)
+{
+    return control != NULL ? control->layout_parent : NULL;
+}
+
+sulfur_status sulfur_ui_control_set_layout_border(sulfur_ui_control *control,
+    sulfur_ui_insets border, sulfur_graphics_color color)
+{
+    if (control == NULL || !sulfur_ui_valid_insets(border) ||
+        !(color.red >= 0 && color.red <= 1 && color.green >= 0 && color.green <= 1 &&
+          color.blue >= 0 && color.blue <= 1 && color.alpha >= 0 && color.alpha <= 1)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    control->layout_border = border;
+    control->layout_border_color = color;
+    sulfur_ui_control_invalidate(control);
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_ui_insets sulfur_ui_control_padding(const sulfur_ui_control *control)
+{
+    sulfur_ui_insets p = control->padding, b = control->layout_border;
+    return (sulfur_ui_insets){p.left + b.left, p.top + b.top, p.right + b.right, p.bottom + b.bottom};
+}
+
+sulfur_status sulfur_ui_render_control(sulfur_ui_control *control, sulfur_graphics_target *target, double scale)
+{
+    if (!control->visible || !sulfur_pane_layout_visible(control->layout_parent) ||
+        control->ops->render == NULL) {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    if (control->layout_parent == NULL && control->layout_border_color.alpha <= 0.0f) {
+        return control->ops->render(control, target, scale);
+    }
+    float old[4];
+    sulfur_status status = sulfur_graphics_get_clip(target, old, old + 1, old + 2, old + 3);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    if (control->layout_parent != NULL) {
+        sulfur_layout_rect clip = sulfur_pane_layout_clip(control->layout_parent, true);
+        double left = fmax(old[0], clip.x), top = fmax(old[1], clip.y);
+        double right = fmin(old[0] + old[2], clip.x + clip.width);
+        double bottom = fmin(old[1] + old[3], clip.y + clip.height);
+        if (right <= left || bottom <= top) {
+            return SULFUR_STATUS_SUCCESS;
+        }
+        status = sulfur_graphics_set_clip(target, (float)left, (float)top, (float)(right - left),
+            (float)(bottom - top));
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = control->ops->render(control, target, scale);
+    }
+    sulfur_ui_rect r = control->bounds;
+    sulfur_ui_insets b = control->layout_border;
+    double left = fmin(r.width, b.left), right = fmin(r.width - left, b.right);
+    double top = fmin(r.height, b.top), bottom = fmin(r.height - top, b.bottom);
+    const sulfur_ui_rect borders[] = {
+        {r.x, r.y, r.width, top}, {r.x, r.y + r.height - bottom, r.width, bottom},
+        {r.x, r.y + top, left, r.height - top - bottom},
+        {r.x + r.width - right, r.y + top, right, r.height - top - bottom},
+    };
+    for (size_t i = 0; status == SULFUR_STATUS_SUCCESS && control->layout_border_color.alpha > 0 &&
+        i < sizeof borders / sizeof borders[0]; ++i) {
+        sulfur_ui_rect side = borders[i];
+        if (side.width > 0.0 && side.height > 0.0) {
+            status = sulfur_graphics_fill_rect(target, (float)side.x, (float)side.y,
+                (float)side.width, (float)side.height, control->layout_border_color);
+        }
+    }
+    sulfur_status restored = sulfur_graphics_set_clip(target, old[0], old[1], old[2], old[3]);
+    return status == SULFUR_STATUS_SUCCESS ? restored : status;
+}
+
 void sulfur_ui_control_invalidate(sulfur_ui_control *control)
 {
+    if (control->layout_parent != NULL) {
+        control->layout_measure_valid = false;
+        sulfur_pane_layout_dirty(control->layout_parent);
+    }
     sulfur_ui_mark_dirty(control->context);
     sulfur_ui_notify_dirty(control->context);
 }
@@ -204,6 +359,12 @@ sulfur_status sulfur_ui_control_get_bounds(const sulfur_ui_control *control,
                                             sulfur_ui_rect *bounds)
 {
     if (control == NULL || bounds == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
+    if (control->layout_parent != NULL) {
+        sulfur_status status = sulfur_pane_resolve_layout(control->layout_parent);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            return status;
+        }
+    }
     *bounds = control->bounds;
     return SULFUR_STATUS_SUCCESS;
 }
@@ -402,7 +563,7 @@ sulfur_status sulfur_ui_control_get_accessibility(const sulfur_ui_control *contr
         .description = control->description,
         .bounds = control->bounds,
         .enabled = control->enabled,
-        .visible = control->visible,
+        .visible = control->visible && sulfur_pane_layout_visible(control->layout_parent),
         .focused = control->focused,
         .can_activate = control->ops->activate != NULL && control->accepts_input &&
             control->enabled && control->visible,
@@ -476,6 +637,10 @@ sulfur_status sulfur_ui_hit_control(sulfur_ui_control *control,
 {
     if (control == NULL || inside == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
     *inside = false;
+    if (!sulfur_pane_layout_contains(control->layout_parent,
+            local_x + control->bounds.x, local_y + control->bounds.y)) {
+        return SULFUR_STATUS_SUCCESS;
+    }
     double width = control->bounds.width;
     double height = control->bounds.height;
     if (!control->visible || !control->enabled || !control->hit_testable || local_x < 0.0 || local_y < 0.0 ||

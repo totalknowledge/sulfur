@@ -1,4 +1,5 @@
 #define _POSIX_C_SOURCE 200809L
+#include "examples/graphics/x3d_remote.h"
 #include <sulfur/network.h>
 
 #include <stdarg.h>
@@ -28,9 +29,8 @@ static void pause_ms(long ms)
     nanosleep(&delay, NULL);
 }
 
-static void reply(int client, const char *response)
+static void reply_bytes(int client, const char *response, size_t left)
 {
-    size_t left = strlen(response);
     while (left != 0) {
         const ssize_t sent = send(client, response, left, MSG_NOSIGNAL);
         if (sent <= 0) {
@@ -39,6 +39,20 @@ static void reply(int client, const char *response)
         response += sent;
         left -= (size_t)sent;
     }
+}
+
+static void reply(int client, const char *response)
+{
+    reply_bytes(client, response, strlen(response));
+}
+
+static void reply_xml(int client, const char *body)
+{
+    char header[160];
+    snprintf(header, sizeof(header), "HTTP/1.1 200 OK\r\nContent-Type: model/x3d+xml\r\n"
+        "Content-Length: %zu\r\nConnection: close\r\n\r\n", strlen(body));
+    reply(client, header);
+    reply(client, body);
 }
 
 static void *serve(void *user)
@@ -74,6 +88,33 @@ static void *serve(void *user)
         } else if (strncmp(request, "GET /slow ", 10) == 0) {
             pause_ms(230);
             reply(client, "HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nslow");
+        } else if (strncmp(request, "GET /scene ", sizeof("GET /scene ") - 1) == 0) {
+            reply(client, "HTTP/1.1 302 Found\r\nLocation: /archive/root.x3d\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        } else if (strncmp(request, "GET /archive/root.x3d ", sizeof("GET /archive/root.x3d ") - 1) == 0) {
+            reply_xml(client, "<X3D profile='Immersive' version='4.0'><Scene>"
+                "<Inline url='&quot;absent.x3d&quot; &quot;panel.x3d&quot;'/></Scene></X3D>");
+        } else if (strncmp(request, "GET /archive/panel.x3d ", sizeof("GET /archive/panel.x3d ") - 1) == 0) {
+            reply(client, "HTTP/1.1 302 Found\r\nLocation: /published/panel.x3d\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        } else if (strncmp(request, "GET /published/panel.x3d ", sizeof("GET /published/panel.x3d ") - 1) == 0) {
+            reply_xml(client, "<X3D profile='Immersive' version='4.0'><Scene><Shape><Appearance>"
+                "<ImageTexture url='&quot;textures/panel.png&quot;'/></Appearance><Box/></Shape></Scene></X3D>");
+        } else if (strncmp(request, "GET /published/textures/panel.png ", sizeof("GET /published/textures/panel.png ") - 1) == 0) {
+            static const unsigned char image[] = {
+                0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
+                0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+                0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53, 0xde, 0x00, 0x00, 0x00,
+                0x0c, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x70, 0x74, 0x72, 0x06,
+                0x00, 0x01, 0x8e, 0x00, 0xc7, 0xa2, 0x27, 0xb5, 0xb9, 0x00, 0x00, 0x00,
+                0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+            };
+            char header[128];
+            snprintf(header, sizeof(header), "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\n"
+                "Content-Length: %zu\r\nConnection: close\r\n\r\n", sizeof(image));
+            reply(client, header);
+            reply_bytes(client, (const char *)image, sizeof(image));
+        } else if (strncmp(request, "GET /sphere.x3d ", sizeof("GET /sphere.x3d ") - 1) == 0) {
+            reply_xml(client, "<X3D profile='Immersive' version='4.0'><Scene>"
+                "<Shape><Sphere/></Shape><Inline url='&quot;missing.x3d&quot;'/></Scene></X3D>");
         } else {
             reply(client, "HTTP/1.1 404 Not Found\r\nContent-Length: 7\r\nConnection: close\r\n\r\nmissing");
         }
@@ -245,6 +286,65 @@ static void test_url_resolution(void **state)
     }
 }
 
+static sulfur_status open_local_scene(x3d_remote_scene *scene, const server *local, const char *path)
+{
+    char url[128];
+    snprintf(url, sizeof(url), "http://127.0.0.1:%u/%s", local->port, path);
+    return x3d_remote_open(scene, url);
+}
+
+static bool cancel_scene(void *user)
+{
+    unsigned *polls = user;
+    return ++*polls > 2;
+}
+
+static void test_x3d_remote(void **state)
+{
+    x3d_remote_scene scene = {0};
+    sulfur_http_config_default(&scene.http);
+    const char *hosts[] = {"127.0.0.1"};
+    scene.http.allowed_hosts = hosts;
+    scene.http.allowed_host_count = 1;
+
+    assert_int_equal(open_local_scene(&scene, *state, "scene"), SULFUR_STATUS_SUCCESS);
+    assert_non_null(strstr(sulfur_x3d_get_info(scene.document)->source, "/archive/root.x3d"));
+    assert_int_equal(sulfur_x3d_get_scene_info(scene.model)->document_count, 2);
+    assert_int_equal(sulfur_x3d_get_scene_info(scene.model)->unsupported_count, 0);
+    const sulfur_scene_asset *asset = sulfur_x3d_get_scene(scene.model);
+    assert_int_equal(asset->mesh_count, 1);
+    assert_int_equal(asset->material_image_count, 1);
+    assert_int_equal(scene.external_requests, 3);
+    x3d_remote_close(&scene);
+    assert_null(scene.document);
+    assert_null(scene.model);
+
+    assert_int_equal(open_local_scene(&scene, *state, "sphere.x3d"), SULFUR_STATUS_SUCCESS);
+    const sulfur_x3d_scene_info *info = sulfur_x3d_get_scene_info(scene.model);
+    assert_int_equal(info->document_count, 1);
+    assert_int_equal(info->inline_failure_count, 1);
+    assert_non_null(strstr(info->first_inline_failure.reason, "missing.x3d"));
+    assert_int_equal(sulfur_x3d_get_scene(scene.model)->material_image_count, 0);
+    assert_int_equal(scene.external_requests, 1);
+    x3d_remote_close(&scene);
+
+    assert_int_equal(open_local_scene(&scene, *state, "missing.x3d"), SULFUR_STATUS_TRANSFER_FAILED);
+    assert_string_equal(scene.diagnostic.reason, "HTTP 404");
+    assert_int_equal(open_local_scene(&scene, *state, "good"), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_string_equal(scene.label, "Parsing failed");
+    scene.http.transfer_timeout_ms = 30;
+    scene.http.connect_timeout_ms = 20;
+    assert_int_equal(open_local_scene(&scene, *state, "slow"), SULFUR_STATUS_TRANSFER_FAILED);
+    assert_string_equal(scene.diagnostic.reason, "Request timed out");
+    scene.http.transfer_timeout_ms = 1000;
+    unsigned polls = 0;
+    scene.cancelled = cancel_scene;
+    scene.cancel_user = &polls;
+    assert_int_equal(open_local_scene(&scene, *state, "slow"), SULFUR_STATUS_RESOURCE_BUSY);
+    assert_null(scene.document);
+    assert_null(scene.model);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
@@ -253,6 +353,7 @@ int main(void)
         cmocka_unit_test_setup_teardown(test_limits, server_start, server_stop),
         cmocka_unit_test_setup_teardown(test_cancel, server_start, server_stop),
         cmocka_unit_test_setup_teardown(test_redirects, server_start, server_stop),
+        cmocka_unit_test_setup_teardown(test_x3d_remote, server_start, server_stop),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);
 }

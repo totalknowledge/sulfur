@@ -10,7 +10,7 @@
 
 struct node_state {
     uint32_t parent;
-    bool dirty, changed, visible, resolved_visible;
+    bool dirty, changed, visible, resolved_visible, exclude_from_shadows;
 };
 
 enum property_override {
@@ -681,7 +681,8 @@ void sulfur_scene_instance_reset(sulfur_scene_instance *instance)
     for (uint32_t i = 0U; i < instance->asset->node_count; ++i) {
         const sulfur_scene_node *node = &instance->asset->nodes[i];
         instance->local[i] = node->local;
-        instance->nodes[i] = (struct node_state){.parent = node->parent, .visible = node->visible};
+        instance->nodes[i] = (struct node_state){.parent = node->parent, .visible = node->visible,
+            .exclude_from_shadows = node->exclude_from_shadows};
         if (instance->spatial != NULL) {
             instance->spatial[i] = (struct spatial_state){.placement = node->placement};
             instance->framed += node->placement.frame != NULL;
@@ -880,6 +881,27 @@ sulfur_status sulfur_scene_instance_get_visible(const sulfur_scene_instance *ins
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     *visible = instance->nodes[node].resolved_visible;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_scene_instance_set_cast_shadow(sulfur_scene_instance *instance, uint32_t node, bool cast_shadow)
+{
+    if (!valid_node(instance, node)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (instance->nodes[node].exclude_from_shadows == cast_shadow) {
+        instance->nodes[node].exclude_from_shadows = !cast_shadow;
+        ++instance->revision;
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_scene_instance_get_cast_shadow(const sulfur_scene_instance *instance, uint32_t node, bool *cast_shadow)
+{
+    if (!valid_node(instance, node) || cast_shadow == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *cast_shadow = !instance->nodes[node].exclude_from_shadows;
     return SULFUR_STATUS_SUCCESS;
 }
 
@@ -1366,6 +1388,9 @@ sulfur_status sulfur_scene_instance_get_stats(const sulfur_scene_instance *insta
             (size_t)scene->camera_capacity * sizeof(*asset->cameras) + (size_t)scene->light_capacity * sizeof(*asset->lights) +
             (size_t)scene->occurrence_capacity * sizeof(*scene->occurrences) +
             (size_t)scene->material_capacity * sizeof(*asset->materials);
+        for (uint32_t i = 0; i < asset->light_count; ++i) {
+            if (asset->lights[i].name != NULL) value.owned_asset_bytes += strlen(asset->lights[i].name) + 1;
+        }
         if (instance->definitions != NULL) {
             value.owned_instance_bytes += (size_t)scene->definition_count * sizeof(*instance->definitions);
         }
@@ -1976,6 +2001,19 @@ sulfur_status sulfur_scene_instance_get_occurrence_light(const sulfur_scene_inst
             recipient = instance->nodes[recipient].parent;
         }
     }
+    if (applies && !source->ignore_ancestor_light_boundaries) {
+        for (uint32_t ancestor = instance->nodes[occurrence].parent; ancestor != UINT32_MAX;
+             ancestor = instance->nodes[ancestor].parent) {
+            if (instance->asset->nodes[ancestor].contain_lights) {
+                uint32_t candidate = recipient;
+                while (candidate != UINT32_MAX && candidate > ancestor) {
+                    candidate = instance->nodes[candidate].parent;
+                }
+                applies = candidate == ancestor;
+                break;
+            }
+        }
+    }
     if (applies) {
         *value = source;
     }
@@ -2106,6 +2144,9 @@ void sulfur_scene_destroy(sulfur_scene *scene)
         free((void *)scene->asset.nodes);
         free((void *)scene->asset.meshes);
         free((void *)scene->asset.cameras);
+        for (uint32_t i = 0; i < scene->asset.light_count; ++i) {
+            free((void *)scene->asset.lights[i].name);
+        }
         free((void *)scene->asset.lights);
         free((void *)scene->asset.materials);
         free(scene);
@@ -2259,12 +2300,21 @@ sulfur_status sulfur_scene_add_light(sulfur_scene *scene, const sulfur_scene_lig
     if (status != SULFUR_STATUS_SUCCESS) {
         return status;
     }
-    const sulfur_scene_light value = *light;
+    sulfur_scene_light value = *light;
+    if (light->name != NULL) {
+        const size_t length = strlen(light->name) + 1;
+        char *name = malloc(length);
+        if (name == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+        memcpy(name, light->name, length);
+        value.name = name;
+    }
     void *array;
     status = append(scene->asset.lights, &value, sizeof(value), scene->asset.light_count, &scene->light_capacity, &array);
     if (status == SULFUR_STATUS_SUCCESS) {
         scene->asset.lights = array;
         *index = scene->asset.light_count++;
+    } else {
+        free((void *)value.name);
     }
     return status;
 }

@@ -52,6 +52,17 @@ static sulfur_status modal_reposition(sulfur_ui_modal *modal)
     double width = modal->bounds.width;
     double height = modal->bounds.height;
 
+    double border = modal->appearance.border_thickness;
+    sulfur_ui_insets padding = modal->appearance.padding;
+    if (modal->content_size && modal->layout_pane != NULL) {
+        sulfur_status status = sulfur_pane_measure(modal->layout_pane, &width, &height);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            return status;
+        }
+        width += 2 * border + padding.left + padding.right;
+        height += 2 * border + padding.top + padding.bottom;
+    }
+
     if (modal->boundary.restrict_dimensions) {
         double available_width = fmax(0.0, right - left);
         double available_height = fmax(0.0, bottom - top);
@@ -144,6 +155,15 @@ static sulfur_status modal_reposition(sulfur_ui_modal *modal)
         (void)modal_queue(modal, SULFUR_UI_MODAL_POSITION_CHANGED,
                           SULFUR_UI_MODAL_CLOSED_PROGRAMMATIC, 0U);
     }
+    if (modal->layout_pane != NULL) {
+        sulfur_status status = sulfur_pane_arrange(modal->layout_pane,
+            (sulfur_layout_rect){x + border + padding.left, y + border + padding.top,
+                fmax(0.0, width - 2 * border - padding.left - padding.right),
+                fmax(0.0, height - 2 * border - padding.top - padding.bottom)});
+        if (status != SULFUR_STATUS_SUCCESS) {
+            return status;
+        }
+    }
     sulfur_ui_mark_dirty(modal->context);
     return SULFUR_STATUS_SUCCESS;
 }
@@ -203,6 +223,15 @@ void sulfur_ui_modal_destroy(sulfur_ui_modal *modal)
             context->modals[i]->parent = NULL;
         }
     }
+    if (modal->layout_pane != NULL) {
+        for (size_t i = 0U; i < context->control_count; ++i) {
+            sulfur_ui_control *control = context->controls[i];
+            if (sulfur_ui_control_modal(control) == modal) {
+                sulfur_pane_detach_control(control->layout_parent, control);
+            }
+        }
+        sulfur_pane_destroy(modal->layout_pane);
+    }
     sulfur_ui_skin_release(&modal->skin);
     free(modal->controls);
     for (size_t i = context->modal_count; i > 0U; --i) {
@@ -217,6 +246,43 @@ void sulfur_ui_modal_destroy(sulfur_ui_modal *modal)
     free(modal);
     --context->operation_depth;
     sulfur_ui_notify_dirty(context);
+}
+
+sulfur_status sulfur_ui_modal_get_pane(sulfur_ui_modal *modal, sulfur_pane **pane)
+{
+    if (modal == NULL || pane == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (modal->layout_pane == NULL) {
+        sulfur_status status = sulfur_pane_create_detached(&modal->layout_pane);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            return status;
+        }
+        status = modal_reposition(modal);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            return status;
+        }
+    }
+    *pane = modal->layout_pane;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_ui_modal *sulfur_ui_control_modal(const sulfur_ui_control *control)
+{
+    if (control->modal != NULL || control->layout_parent == NULL) {
+        return control->modal;
+    }
+    const sulfur_pane *root = control->layout_parent;
+    while (root->parent != NULL) {
+        root = root->parent;
+    }
+    sulfur_ui_context *context = control->context;
+    for (size_t i = 0; i < context->modal_count; ++i) {
+        if (context->modals[i]->layout_pane == root) {
+            return context->modals[i];
+        }
+    }
+    return NULL;
 }
 
 uint64_t sulfur_ui_modal_id(const sulfur_ui_modal *modal)
@@ -465,7 +531,7 @@ sulfur_status sulfur_ui_modal_set_initial_focus(sulfur_ui_modal *modal,
                                                 sulfur_ui_control *control)
 {
     if (modal == NULL || (control != NULL &&
-        (control->context != modal->context || control->modal != modal)))
+        (control->context != modal->context || sulfur_ui_control_modal(control) != modal)))
         return SULFUR_STATUS_INVALID_ARGUMENT;
     modal->initial_focus = control;
     return SULFUR_STATUS_SUCCESS;
@@ -516,6 +582,7 @@ sulfur_status sulfur_ui_modal_add_control(sulfur_ui_modal *modal,
     if (control->modal != NULL) {
         (void)sulfur_ui_modal_remove_control(control->modal, control);
     }
+    sulfur_pane_detach_control(control->layout_parent, control);
     control->modal = modal;
     modal->controls[modal->control_count++] = control;
     --modal->context->operation_depth;
@@ -608,7 +675,7 @@ sulfur_status sulfur_ui_modal_set_svg_file(sulfur_ui_modal *modal,
 
 bool sulfur_ui_modal_allows_focus(const sulfur_ui_context *context, const sulfur_ui_control *control)
 {
-    const sulfur_ui_modal *membership = control->modal;
+    const sulfur_ui_modal *membership = sulfur_ui_control_modal(control);
     if (membership != NULL && (!membership->open || membership->passive)) {
         return false;
     }
@@ -634,6 +701,9 @@ void sulfur_ui_modal_control_destroyed(sulfur_ui_context *context, sulfur_ui_con
     }
     for (size_t i = 0U; i < context->modal_count; ++i) {
         sulfur_ui_modal *modal = context->modals[i];
+        if (modal->initial_focus == control) {
+            modal->initial_focus = NULL;
+        }
         if (modal->anchor == control) {
             modal->anchor = NULL;
         }
@@ -708,6 +778,18 @@ sulfur_status sulfur_ui_modal_context_handle_input(sulfur_ui_context *context,
     return SULFUR_STATUS_SUCCESS;
 }
 
+static sulfur_status draw_modal_panes(sulfur_pane *pane, sulfur_graphics_target *target)
+{
+    sulfur_status status = sulfur_pane_draw_background(pane, target);
+    for (size_t i = 0; status == SULFUR_STATUS_SUCCESS && i < pane->child_count; ++i) {
+        sulfur_pane *child = pane->children[i].child.pane;
+        if (child != NULL && sulfur_pane_layout_visible(child)) {
+            status = draw_modal_panes(child, target);
+        }
+    }
+    return status;
+}
+
 sulfur_status sulfur_ui_modal_context_render(sulfur_ui_context *context,
     sulfur_graphics_target *target, double scale)
 {
@@ -742,10 +824,13 @@ sulfur_status sulfur_ui_modal_context_render(sulfur_ui_context *context,
         if (status == SULFUR_STATUS_SUCCESS && modal->render != NULL) {
             modal->render(modal, target, scale, modal->render_user);
         }
+        if (status == SULFUR_STATUS_SUCCESS && modal->layout_pane != NULL) {
+            status = draw_modal_panes(modal->layout_pane, target);
+        }
         for (size_t j = 0U; status == SULFUR_STATUS_SUCCESS && j < context->control_count; ++j) {
             sulfur_ui_control *control = context->controls[j];
-            if (control->modal == modal && control->visible && control->ops->render != NULL) {
-                status = control->ops->render(control, target, scale);
+            if (sulfur_ui_control_modal(control) == modal) {
+                status = sulfur_ui_render_control(control, target, scale);
             }
         }
     }

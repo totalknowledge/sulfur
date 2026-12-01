@@ -9,11 +9,11 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-static bool run_case(const char *demo, char *const args[], int expected, FILE *trace)
+static int case_exit_status(const char *demo, char *const args[], FILE *trace)
 {
     pid_t child = fork();
     if (child < 0) {
-        return false;
+        return -1;
     }
     if (child == 0) {
         if (trace != NULL && dup2(fileno(trace), STDERR_FILENO) < 0) {
@@ -25,10 +25,15 @@ static bool run_case(const char *demo, char *const args[], int expected, FILE *t
     int result = 0;
     while (waitpid(child, &result, 0) < 0) {
         if (errno != EINTR) {
-            return false;
+            return -1;
         }
     }
-    return WIFEXITED(result) && WEXITSTATUS(result) == expected;
+    return WIFEXITED(result) ? WEXITSTATUS(result) : -1;
+}
+
+static bool run_case(const char *demo, char *const args[], int expected, FILE *trace)
+{
+    return case_exit_status(demo, args, trace) == expected;
 }
 
 static bool submitted_buffers(FILE *trace)
@@ -52,6 +57,89 @@ static bool example_path(const char *runfiles, const char *name, char path[PATH_
     return length >= 0 && length < PATH_MAX;
 }
 
+static void print_diagnostics(FILE *trace)
+{
+    rewind(trace);
+    char line[4096];
+    while (fgets(line, sizeof(line), trace) != NULL) {
+        if (strstr(line, " -> ") == NULL && line[0] != '[') {
+            fputs(line, stderr);
+        }
+    }
+}
+
+static bool window_decoration_cases(char *demo)
+{
+    char *help[] = {demo, "--help", NULL};
+    char *conflict[] = {demo, "--borderless", "--sulfur", NULL};
+    char *invalid_frames[] = {demo, "--frames", "0", NULL};
+    if (!run_case(demo, help, 0, NULL) || !run_case(demo, conflict, 2, NULL) ||
+        !run_case(demo, invalid_frames, 2, NULL)) {
+        return false;
+    }
+    const char *const modes[] = {"--borderless", "--sulfur", "--native", NULL};
+    for (size_t i = 0; i < sizeof(modes) / sizeof(*modes); ++i) {
+        char *args[] = {demo, "--frames", "2", (char *)modes[i], NULL};
+        FILE *trace = tmpfile();
+        if (trace == NULL) {
+            return false;
+        }
+        int result = case_exit_status(demo, args, trace);
+        const bool unavailable = modes[i] != NULL && strcmp(modes[i], "--native") == 0 &&
+            result == 77 && getenv("SULFUR_TEST_REQUIRE_LIBDECOR") == NULL;
+        const bool passed = result == 0 && submitted_buffers(trace);
+        if (!passed) {
+            print_diagnostics(trace);
+        }
+        fclose(trace);
+        if (unavailable) {
+            puts("SKIP: native libdecor decoration unavailable");
+        } else if (!passed) {
+            fprintf(stderr, "Window decoration case %s failed.\n", modes[i] != NULL ? modes[i] : "Automatic");
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool native_environment(const char *display)
+{
+    return display != NULL && *display != '\0' && unsetenv("WAYLAND_SOCKET") == 0 &&
+        unsetenv("DISPLAY") == 0 && setenv("WAYLAND_DISPLAY", display, 1) == 0 &&
+        setenv("WAYLAND_DEBUG", "client", 1) == 0;
+}
+
+static int x3d_network(int argc, char **argv, const char *runfiles)
+{
+    const char *display = getenv("SULFUR_TEST_WAYLAND_DISPLAY");
+    if (display == NULL) {
+        display = getenv("WAYLAND_DISPLAY");
+    }
+    char demo[PATH_MAX];
+    if (argc != 3 || !example_path(runfiles, argv[2], demo) || !native_environment(display)) {
+        fputs("X3D network integration needs a Wayland display.\n", stderr);
+        return 1;
+    }
+    const char *const scenes[] = {"3", "33", "56"};
+    for (size_t i = 0; i < sizeof(scenes) / sizeof(*scenes); ++i) {
+        FILE *trace = tmpfile();
+        if (trace == NULL) {
+            return 1;
+        }
+        char *args[] = {demo, "--scene", (char *)scenes[i], "--frames", "3", NULL};
+        const bool passed = run_case(demo, args, 0, trace) && submitted_buffers(trace);
+        if (!passed) {
+            print_diagnostics(trace);
+        }
+        fclose(trace);
+        if (!passed) {
+            fprintf(stderr, "Remote X3D scene %s failed.\n", scenes[i]);
+            return 1;
+        }
+    }
+    return 0;
+}
+
 static int visual_suite(int argc, char **argv, const char *runfiles)
 {
     if (unsetenv("WAYLAND_SOCKET") != 0 || unsetenv("DISPLAY") != 0) {
@@ -65,7 +153,7 @@ static int visual_suite(int argc, char **argv, const char *runfiles)
                 puts("Native frame checks skipped. Set SULFUR_TEST_WAYLAND_DISPLAY to an isolated compositor socket.");
                 return 0;
             }
-            if (setenv("WAYLAND_DISPLAY", compositor, 1) != 0 || setenv("WAYLAND_DEBUG", "client", 1) != 0) {
+            if (!native_environment(compositor)) {
                 return 1;
             }
             offscreen = false;
@@ -75,9 +163,14 @@ static int visual_suite(int argc, char **argv, const char *runfiles)
         if (!example_path(runfiles, argv[i], demo)) {
             return 1;
         }
+        if (!offscreen && strcmp(argv[i], "examples/window/window") == 0) {
+            if (!window_decoration_cases(demo)) {
+                return 1;
+            }
+            continue;
+        }
         const bool images = strcmp(argv[i], "examples/graphics/images") == 0;
         const bool geometry = strcmp(argv[i], "examples/graphics/geometry") == 0;
-        const bool x3d = strcmp(argv[i], "examples/graphics/x3d") == 0;
         static const char *const image_demos[] = {"png", "jpeg", "svg"};
         static const char *const geometry_demos[] = {
             "primitives",
@@ -96,8 +189,7 @@ static int visual_suite(int argc, char **argv, const char *runfiles)
             char *readback[] = {demo, "--headless", "--frames", "2",
                 sub_demos != NULL ? "--demo" : NULL,
                 sub_demos != NULL ? (char *)sub_demos[c] : NULL, NULL};
-            char *native[] = {demo, "--frames", x3d ? "3" : "2",
-                x3d ? "--offline" : (sub_demos != NULL ? "--demo" : NULL),
+            char *native[] = {demo, "--frames", "2", sub_demos != NULL ? "--demo" : NULL,
                 sub_demos != NULL ? (char *)sub_demos[c] : NULL, NULL};
             FILE *trace = offscreen ? NULL : tmpfile();
             const bool passed = (offscreen || trace != NULL) &&
@@ -105,13 +197,7 @@ static int visual_suite(int argc, char **argv, const char *runfiles)
                 (offscreen || submitted_buffers(trace));
             if (trace != NULL) {
                 if (!passed) {
-                    rewind(trace);
-                    char line[4096];
-                    while (fgets(line, sizeof(line), trace) != NULL) {
-                        if (strstr(line, " -> ") == NULL && line[0] != '[') {
-                            fputs(line, stderr);
-                        }
-                    }
+                    print_diagnostics(trace);
                 }
                 fclose(trace);
             }
@@ -135,6 +221,9 @@ int main(int argc, char **argv)
     }
     if (strcmp(argv[1], "--visual-suite") == 0) {
         return visual_suite(argc, argv, runfiles);
+    }
+    if (strcmp(argv[1], "--x3d-network") == 0) {
+        return x3d_network(argc, argv, runfiles);
     }
     char demo[PATH_MAX];
     if (argc != 2 || !example_path(runfiles, argv[1], demo)) {

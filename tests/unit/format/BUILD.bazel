@@ -69,7 +69,7 @@ cc_test(
 cc_test(
     name = "x3d_test",
     srcs = ["x3d_test.c"],
-    data = ["DejaVuSerif.ttf", "DejaVuSerif.LICENSE", "//examples/graphics:x3d_fixtures"],
+    data = ["DejaVuSerif.ttf", "DejaVuSerif.LICENSE", "jpeg_fixtures/rgb_scans.jpg"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     deps = ["//:sulfur_format_x3d_static_scene", "//:sulfur_math_native", "@cmocka//:cmocka"],
     linkstatic = True,

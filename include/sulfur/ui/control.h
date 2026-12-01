@@ -2,6 +2,7 @@
 #define SULFUR_UI_CONTROL_H
 
 #include <sulfur/graphics.h>
+#include <sulfur/window.h>
 #include <sulfur/input.h>
 #include <sulfur/format/svg.h>
 
@@ -52,12 +53,7 @@ typedef struct sulfur_ui_rect {
     double height;
 } sulfur_ui_rect;
 
-typedef struct sulfur_ui_insets {
-    double left;
-    double top;
-    double right;
-    double bottom;
-} sulfur_ui_insets;
+typedef sulfur_layout_insets sulfur_ui_insets;
 
 typedef enum sulfur_ui_role {
     SULFUR_UI_ROLE_BUTTON,
@@ -96,6 +92,11 @@ typedef enum sulfur_ui_hit_shape {
     SULFUR_UI_HIT_CALLBACK,
 } sulfur_ui_hit_shape;
 
+sulfur_status sulfur_pane_insert_control(sulfur_pane *pane, sulfur_ui_control *control,
+    size_t position, const sulfur_layout_item *item);
+sulfur_pane *sulfur_ui_control_get_pane(const sulfur_ui_control *control);
+sulfur_status sulfur_ui_control_set_layout_border(sulfur_ui_control *control, sulfur_ui_insets border,
+    sulfur_graphics_color color);
 uint64_t sulfur_ui_control_id(const sulfur_ui_control *control);
 sulfur_status sulfur_ui_control_set_bounds(sulfur_ui_control *control,
                                             sulfur_ui_rect bounds);

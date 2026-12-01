@@ -166,6 +166,7 @@ typedef struct sulfur_light_profile {
     float ambient;
     float distance_scale;
     sulfur_light_ambient_mode ambient_mode;
+    sulfur_light_intensity_unit physical_material_unit;
 } sulfur_light_profile;
 
 typedef enum sulfur_shadow_filter {

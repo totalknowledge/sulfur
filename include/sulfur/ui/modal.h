@@ -97,6 +97,7 @@ typedef void (*sulfur_ui_modal_render_fn)(sulfur_ui_modal *modal,
 sulfur_status sulfur_ui_modal_create(sulfur_ui_context *context,
                                      sulfur_ui_modal **modal);
 void sulfur_ui_modal_destroy(sulfur_ui_modal *modal);
+sulfur_status sulfur_ui_modal_get_pane(sulfur_ui_modal *modal, sulfur_pane **pane);
 sulfur_status sulfur_ui_modal_open(sulfur_ui_modal *modal);
 sulfur_status sulfur_ui_modal_close(sulfur_ui_modal *modal,
                                     sulfur_ui_modal_close_reason reason);

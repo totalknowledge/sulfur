@@ -1,4 +1,12 @@
 load("@rules_cc//cc:cc_test.bzl", "cc_test")
+load(":hygiene.bzl", "repository_hygiene_test")
+
+repository_hygiene_test(
+    name = "x3d_hygiene_test",
+    script = "x3d_hygiene_test.sh",
+    tags = ["local", "no-cache"],
+    target_compatible_with = ["@platforms//os:linux"],
+)
 
 cc_test(
     name = "svg_graphics_test",
@@ -34,7 +42,6 @@ cc_test(
 cc_test(
     name = "lighting_test",
     srcs = ["lighting_test.c"],
-    data = ["//examples/graphics:x3d_fixtures"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     deps = ["//:sulfur_format_x3d_static_scene", "//:sulfur_graphics", "//:sulfur_graphics_scene", "//:sulfur_math_native", "//:sulfur_scene", "@cmocka//:cmocka"],
 )

@@ -462,7 +462,10 @@ static sulfur_status resolve_lights(sulfur_graphics_scene_renderer *renderer, su
         status = reserve(renderer->lights,index+1U,sizeof(*renderer->lights),&renderer->light_capacity,&lights);
         if (status != SULFUR_STATUS_SUCCESS) return status;
         renderer->lights = lights;
-        const bool scoped = source->scope != SULFUR_SCENE_LIGHT_GLOBAL;
+        const sulfur_scene_light *unrestricted;
+        status = sulfur_scene_instance_get_occurrence_light(renderer->instance,i,UINT32_MAX,&unrestricted);
+        if (status != SULFUR_STATUS_SUCCESS) return status;
+        const bool scoped = unrestricted == NULL;
         renderer->lights[index] = (struct scene_light){light,i,scoped};
         renderer->has_scoped_lights |= scoped;
         ++renderer->stats.resolved_lights;
@@ -504,6 +507,10 @@ static sulfur_status append_casters(sulfur_graphics_scene_renderer *renderer, co
     for (uint32_t i = 0U; i < renderer->stats.visible_occurrences; ++i) {
         const uint32_t id = renderer->visible[i];
         if (!selected_mesh(renderer,id,draw->mesh_filter)) continue;
+        bool cast_shadow;
+        const sulfur_status eligibility = sulfur_scene_instance_get_cast_shadow(renderer->instance,id,&cast_shadow);
+        if (eligibility != SULFUR_STATUS_SUCCESS) return eligibility;
+        if (!cast_shadow) continue;
         const sulfur_graphics_mesh *mesh = draw_mesh(renderer,id);
         const sulfur_mat4f model = occurrence_resource(renderer,id)->model;
         const sulfur_graphics_depth_state depth = sulfur_graphics_mesh_transform_depth(model,draw->depth);
@@ -534,11 +541,14 @@ static sulfur_status prepare_shadows(sulfur_graphics_scene_renderer *renderer, c
     if (draw->shadow_atlas_size == 0U || draw->unlit) return SULFUR_STATUS_SUCCESS;
     const sulfur_graphics_shadow_camera camera = {.view=draw->camera.view,.projection=draw->camera.projection,
         .near_plane=draw->camera.near_plane,.far_plane=draw->camera.far_plane};
+    sulfur_graphics_shadow_bounds bounds;
+    bool bounds_checked = false, use_bounds = false;
     size_t count = 0U;
     for (size_t i = 0U; i < renderer->stats.resolved_lights; ++i) {
         sulfur_graphics_light *light = &renderer->lights[i].light;
         const bool ambient_only = light->profile.ambient_mode == SULFUR_LIGHT_AMBIENT_INDEPENDENT && light->profile.ambient > 0.f;
-        if (!light->shadow_requested || light->shadow_intensity == 0.f || (light->intensity == 0.f && !ambient_only)) continue;
+        if (!light->shadow_requested || light->shadow_intensity == 0.f || (light->range_limited && light->range == 0.f) ||
+            (light->intensity == 0.f && !ambient_only)) continue;
         const size_t views = light->type == SULFUR_LIGHT_POINT ? 6U : 1U;
         if (count+views > 384U) return SULFUR_STATUS_INVALID_RANGE;
         void *array;
@@ -548,7 +558,34 @@ static sulfur_status prepare_shadows(sulfur_graphics_scene_renderer *renderer, c
         memset(renderer->shadow_views+count,0,views*sizeof(*renderer->shadow_views));
         light->first_shadow_view = (uint32_t)count;
         light->shadow_view_count = (uint32_t)views;
-        status = sulfur_graphics_shadow_views(light,light->type == SULFUR_LIGHT_DIRECTIONAL ? &camera : NULL,NULL,
+        const bool directional = light->type == SULFUR_LIGHT_DIRECTIONAL;
+        if (directional && light->shadow_distance == 0.f && !bounds_checked) {
+            sulfur_aabbd extent;
+            bool found;
+            status = sulfur_scene_instance_visible_bounds(renderer->instance, &extent, &found);
+            if (status != SULFUR_STATUS_SUCCESS) return status;
+            if (found) {
+                const sulfur_vec3d delta = sulfur_vec3d_sub(extent.max, extent.min);
+                const double diameter = sulfur_vec3d_length(delta);
+                const double projection_scale = fmax(1., fmax(fabs(camera.projection.m[0]), fabs(camera.projection.m[5])));
+                const double frustum_span = camera.projection.m[15] == 0.f ? camera.far_plane / projection_scale :
+                    1. / projection_scale;
+                if (diameter > 0. && diameter < frustum_span) {
+                    const sulfur_vec3d low = sulfur_vec3d_sub(extent.min, draw->camera.origin);
+                    const sulfur_vec3d high = sulfur_vec3d_sub(extent.max, draw->camera.origin);
+                    const double pad = diameter * .001;
+                    bounds = (sulfur_graphics_shadow_bounds){
+                        .min = {(float)(low.x-pad),(float)(low.y-pad),(float)(low.z-pad)},
+                        .max = {(float)(high.x+pad),(float)(high.y+pad),(float)(high.z+pad)}};
+                    use_bounds = isfinite(bounds.min.x) && isfinite(bounds.min.y) && isfinite(bounds.min.z) &&
+                        isfinite(bounds.max.x) && isfinite(bounds.max.y) && isfinite(bounds.max.z) &&
+                        bounds.min.x < bounds.max.x && bounds.min.y < bounds.max.y && bounds.min.z < bounds.max.z;
+                }
+            }
+            bounds_checked = true;
+        }
+        const bool fit_scene = directional && use_bounds && light->shadow_distance == 0.f;
+        status = sulfur_graphics_shadow_views(light,directional && !fit_scene ? &camera : NULL,fit_scene ? &bounds : NULL,
             renderer->shadow_views+count,views);
         if (status != SULFUR_STATUS_SUCCESS) return status;
         count += views;

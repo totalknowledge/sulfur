@@ -259,6 +259,9 @@ static sulfur_status checkbox_measure(const sulfur_ui_control *control, double *
     const sulfur_ui_checkbox *checkbox = (const sulfur_ui_checkbox *)control;
     sulfur_ui_visual state = sulfur_ui_control_visual(control, checkbox->press.pressed,
         checkbox->value != SULFUR_UI_CHECKBOX_UNCHECKED);
+    if (control->layout_parent != NULL) {
+        state = (sulfur_ui_visual){.enabled = true};
+    }
     sulfur_ui_style_values values = {0};
     sulfur_ui_style_resolve(checkbox->control.context->theme,
         &checkbox->style, &state, &values);
@@ -279,11 +282,12 @@ static sulfur_status checkbox_measure(const sulfur_ui_control *control, double *
         *width = fmax(indicator_width, content_width);
         *height = indicator_height + gap + content_height;
     }
+    sulfur_ui_insets padding = sulfur_ui_control_padding(control);
     *width = fmax(values.min_width, *width + 2.0 * values.padding_x +
-        checkbox->control.padding.left + checkbox->control.padding.right);
+        padding.left + padding.right);
     *height = fmax(28.0, fmax(values.min_height,
         *height + 2.0 * values.padding_y +
-        checkbox->control.padding.top + checkbox->control.padding.bottom));
+        padding.top + padding.bottom));
     return SULFUR_STATUS_SUCCESS;
 }
 
@@ -489,10 +493,11 @@ static sulfur_status checkbox_render(sulfur_ui_control *control,
         : state.pressed ? SULFUR_UI_CHECKBOX_PRESSED
         : state.hovered ? SULFUR_UI_CHECKBOX_HOVERED
         : SULFUR_UI_CHECKBOX_NORMAL;
-    double left = values.padding_x + checkbox->control.padding.left;
-    double top = values.padding_y + checkbox->control.padding.top;
-    double right = values.padding_x + checkbox->control.padding.right;
-    double bottom = values.padding_y + checkbox->control.padding.bottom;
+    sulfur_ui_insets padding = sulfur_ui_control_padding(control);
+    double left = values.padding_x + padding.left;
+    double top = values.padding_y + padding.top;
+    double right = values.padding_x + padding.right;
+    double bottom = values.padding_y + padding.bottom;
     sulfur_ui_rect inner = {bounds.x + left, bounds.y + top,
         fmax(0.0, bounds.width - left - right),
         fmax(0.0, bounds.height - top - bottom)};

@@ -1,10 +1,10 @@
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("@rules_cc//cc:cc_test.bzl", "cc_test")
 
-cc_test(
-    name = "window_test",
-    srcs = ["window_test.c"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
-    deps = ["//:sulfur_window"],
+cc_library(
+    name = "visual_options",
+    hdrs = ["visual_example.h"],
+    visibility = ["//examples:__subpackages__"],
 )
 
 genrule(

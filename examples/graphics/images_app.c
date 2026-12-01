@@ -1,7 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include "examples/graphics/images.h"
-#include "examples/visual_example.h"
+#include "tests/integration/visual_example.h"
 
 #include <ctype.h>
 #include <math.h>
@@ -204,11 +204,6 @@ void images_resolve_bundled_asset(const char *relative, char *out, size_t capaci
     const char *runfiles = getenv("RUNFILES_DIR");
     if (try_candidate(runfiles, "_main", relative, out, capacity) ||
         try_candidate(runfiles, NULL, relative, out, capacity)) {
-        return;
-    }
-    const char *test_srcdir = getenv("TEST_SRCDIR");
-    if (try_candidate(test_srcdir, "_main", relative, out, capacity) ||
-        try_candidate(test_srcdir, NULL, relative, out, capacity)) {
         return;
     }
     const char *workspace = getenv("BUILD_WORKSPACE_DIRECTORY");
@@ -514,36 +509,88 @@ static sulfur_status sync_control_states(images_gallery *gallery)
     return status;
 }
 
-static sulfur_status layout_controls(images_gallery *gallery, double width, double height)
+static sulfur_status append_pane(sulfur_pane *parent, sulfur_pane **pane,
+    const sulfur_pane_layout *layout, sulfur_layout_item item)
 {
-    sulfur_status status = sulfur_ui_set_region(gallery->ui, gallery->window_id,
-        0.0, 0.0, width, height);
+    sulfur_status status = sulfur_pane_create_detached(pane);
     if (status == SULFUR_STATUS_SUCCESS) {
-        status = sulfur_ui_button_set_bounds(gallery->prev_button,
-            (sulfur_ui_rect){20.0, 62.0, 44.0, 34.0});
+        status = sulfur_pane_set_layout(*pane, layout);
     }
     if (status == SULFUR_STATUS_SUCCESS) {
-        status = sulfur_ui_button_set_bounds(gallery->next_button,
-            (sulfur_ui_rect){70.0, 62.0, 44.0, 34.0});
+        status = sulfur_pane_insert_pane(parent, *pane, sulfur_pane_child_count(parent), &item);
+    }
+    return status;
+}
+
+static sulfur_status create_layout(images_gallery *gallery)
+{
+    const sulfur_layout_size fill = {SULFUR_LAYOUT_SIZE_FILL, 1.0};
+    const sulfur_layout_item stretch = {.width = fill, .height = fill};
+    sulfur_status status = sulfur_pane_create_detached(&gallery->layout_root);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_pane_set_layout(gallery->layout_root, &(sulfur_pane_layout){
+            .mode = SULFUR_PANE_LAYOUT_COLUMN});
     }
     if (status == SULFUR_STATUS_SUCCESS) {
-        status = sulfur_ui_button_set_bounds(gallery->filter_button,
-            (sulfur_ui_rect){124.0, 62.0, 142.0, 34.0});
+        status = append_pane(gallery->layout_root, &gallery->toolbar, &(sulfur_pane_layout){
+            .mode = SULFUR_PANE_LAYOUT_ROW, .vertical = SULFUR_LAYOUT_MIDDLE,
+            .gap = 6, .padding = {.left = 20, .right = 10, .top = 62, .bottom = 10}},
+            (sulfur_layout_item){.width = fill, .height = {SULFUR_LAYOUT_SIZE_FIXED, IMAGES_HEADER_HEIGHT}});
     }
-    const double extra = width > (double)IMAGES_MIN_WIDTH ?
-        fmin(width - (double)IMAGES_MIN_WIDTH, 180.0) : 0.0;
-    const double slider_w = 152.0 + extra;
+    const struct {
+        sulfur_ui_control *control;
+        double width, height, left_margin;
+    } controls[] = {
+        {sulfur_ui_button_control(gallery->prev_button), 44, 34, 0},
+        {sulfur_ui_button_control(gallery->next_button), 44, 34, 0},
+        {sulfur_ui_button_control(gallery->filter_button), 142, 34, 4},
+        {sulfur_ui_slider_control(gallery->scale_slider), 0, 32, 0},
+        {sulfur_ui_checkbox_control(gallery->edges_checkbox), 102, 34, 6},
+        {sulfur_ui_checkbox_control(gallery->theme_checkbox), 128, 34, 2},
+    };
     if (status == SULFUR_STATUS_SUCCESS) {
-        status = sulfur_ui_control_set_bounds(sulfur_ui_slider_control(gallery->scale_slider),
-            (sulfur_ui_rect){368.0, 63.0, slider_w, 32.0});
+        status = sulfur_ui_control_set_size_limits(sulfur_ui_slider_control(gallery->scale_slider),
+            152, 0, 332, 0);
+    }
+    for (size_t i = 0; status == SULFUR_STATUS_SUCCESS && i < sizeof(controls) / sizeof(controls[0]); ++i) {
+        if (i == 3) {
+            status = append_pane(gallery->toolbar, &gallery->scale_caption,
+                &(sulfur_pane_layout){.margin.left = 4}, (sulfur_layout_item){
+                    .width = {SULFUR_LAYOUT_SIZE_FIXED, 86}, .height = {SULFUR_LAYOUT_SIZE_FIXED, 34}});
+        }
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_ui_control_set_margin(controls[i].control,
+                (sulfur_layout_insets){.left = controls[i].left_margin});
+        }
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_pane_insert_control(gallery->toolbar, controls[i].control,
+                sulfur_pane_child_count(gallery->toolbar), &(sulfur_layout_item){
+                    .width = controls[i].width > 0 ? (sulfur_layout_size){SULFUR_LAYOUT_SIZE_FIXED, controls[i].width} : fill,
+                    .height = {SULFUR_LAYOUT_SIZE_FIXED, controls[i].height}});
+        }
     }
     if (status == SULFUR_STATUS_SUCCESS) {
-        status = sulfur_ui_control_set_bounds(sulfur_ui_checkbox_control(gallery->edges_checkbox),
-            (sulfur_ui_rect){380.0 + slider_w, 62.0, 102.0, 34.0});
+        status = append_pane(gallery->layout_root, &gallery->comparison, &(sulfur_pane_layout){
+            .mode = SULFUR_PANE_LAYOUT_COLUMN, .gap = 10,
+            .padding = {.left = 20, .right = 20, .bottom = 16}}, stretch);
     }
+    for (size_t row = 0; status == SULFUR_STATUS_SUCCESS && row < IMAGES_CARDS_PER_ROW; ++row) {
+        status = append_pane(gallery->comparison, &gallery->rows[row], &(sulfur_pane_layout){
+            .mode = SULFUR_PANE_LAYOUT_ROW}, stretch);
+        for (size_t col = 0; status == SULFUR_STATUS_SUCCESS && col < IMAGES_CARDS_PER_ROW; ++col) {
+            status = append_pane(gallery->rows[row], &gallery->cards[row * IMAGES_CARDS_PER_ROW + col],
+                &(sulfur_pane_layout){0}, stretch);
+        }
+    }
+    return status;
+}
+
+static sulfur_status resize_layout(images_gallery *gallery, double width, double height)
+{
+    sulfur_status status = sulfur_ui_set_region(gallery->ui, gallery->window_id, 0, 0, width, height);
     if (status == SULFUR_STATUS_SUCCESS) {
-        status = sulfur_ui_control_set_bounds(sulfur_ui_checkbox_control(gallery->theme_checkbox),
-            (sulfur_ui_rect){490.0 + slider_w, 62.0, 128.0, 34.0});
+        status = sulfur_pane_arrange(gallery->layout_root,
+            (sulfur_layout_rect){.width = width, .height = height});
     }
     return status;
 }
@@ -571,6 +618,10 @@ sulfur_status images_gallery_select(images_gallery *gallery, images_demo_kind ne
     }
     if (status == SULFUR_STATUS_SUCCESS) {
         status = sync_control_states(gallery);
+    }
+    for (size_t row = 0; status == SULFUR_STATUS_SUCCESS && row < IMAGES_CARDS_PER_ROW; ++row) {
+        status = sulfur_pane_set_layout(gallery->rows[row], &(sulfur_pane_layout){
+            .mode = SULFUR_PANE_LAYOUT_ROW, .gap = next == IMAGES_DEMO_JPEG ? 12 : 14});
     }
     if (status == SULFUR_STATUS_SUCCESS && had_active) {
         ++gallery->switch_count;
@@ -669,7 +720,14 @@ static sulfur_status draw_gallery(images_gallery *gallery, sulfur_graphics_targe
 {
     const float w = gallery->view.width;
     const float h = gallery->view.height;
-    sulfur_status status = sulfur_graphics_clear(target, bg_color);
+    sulfur_layout_rect caption;
+    sulfur_status status = sulfur_pane_get_layout_bounds(gallery->scale_caption, &caption, NULL);
+    for (size_t i = 0; status == SULFUR_STATUS_SUCCESS && i < IMAGES_CARD_COUNT; ++i) {
+        status = sulfur_pane_get_layout_bounds(gallery->cards[i], &gallery->view.cards[i], NULL);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_graphics_clear(target, bg_color);
+    }
     if (status == SULFUR_STATUS_SUCCESS) {
         status = sulfur_graphics_set_orthographic(target, 0.f, w, 0.f, h);
     }
@@ -697,8 +755,8 @@ static sulfur_status draw_gallery(images_gallery *gallery, sulfur_graphics_targe
     char scale_text[32];
     snprintf(scale_text, sizeof(scale_text), "Scale %.2fx", (double)gallery->view.zoom_scale);
     if (status == SULFUR_STATUS_SUCCESS) {
-        status = sulfur_graphics_draw_text(target, scale_text, 276.f, 84.f, 14.f, 90.f,
-            accent_color);
+        status = sulfur_graphics_draw_text(target, scale_text, (float)caption.x,
+            (float)caption.y + 22.f, 14.f, (float)caption.width, accent_color);
     }
 
     if (status == SULFUR_STATUS_SUCCESS) {
@@ -914,7 +972,10 @@ sulfur_status images_gallery_init(images_gallery *gallery, const images_options 
             on_window_changed, gallery, &sub);
     }
     if (status == SULFUR_STATUS_SUCCESS) {
-        status = layout_controls(gallery, (double)gallery->view.width,
+        status = create_layout(gallery);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = resize_layout(gallery, (double)gallery->view.width,
             (double)gallery->view.height);
     }
     if (status == SULFUR_STATUS_SUCCESS) {
@@ -985,6 +1046,16 @@ sulfur_status images_gallery_destroy(images_gallery *gallery)
     sulfur_status status = release_active_demo(gallery);
     sulfur_ui_context_destroy(gallery->ui);
     gallery->ui = NULL;
+    for (size_t i = 0; i < IMAGES_CARD_COUNT; ++i) {
+        sulfur_pane_destroy(gallery->cards[i]);
+    }
+    for (size_t row = 0; row < IMAGES_CARDS_PER_ROW; ++row) {
+        sulfur_pane_destroy(gallery->rows[row]);
+    }
+    sulfur_pane_destroy(gallery->comparison);
+    sulfur_pane_destroy(gallery->scale_caption);
+    sulfur_pane_destroy(gallery->toolbar);
+    sulfur_pane_destroy(gallery->layout_root);
 
     if (gallery->offscreen != NULL) {
         sulfur_graphics_target_destroy(gallery->offscreen);
@@ -1093,7 +1164,7 @@ int images_run(int argc, char **argv)
                 gallery.view.display_scale = info.display_scale > 0.0 ?
                     (float)info.display_scale : 1.f;
                 if (info.logical_width > 0U && info.logical_height > 0U) {
-                    status = layout_controls(&gallery, (double)info.logical_width,
+                    status = resize_layout(&gallery, (double)info.logical_width,
                         (double)info.logical_height);
                 }
                 gallery.redraw = true;

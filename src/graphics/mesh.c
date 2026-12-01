@@ -88,10 +88,12 @@ sulfur_status sulfur_graphics_scene_light_resolve(const sulfur_scene_instance *i
     const bool punctual = source->type == SULFUR_LIGHT_POINT || source->type == SULFUR_LIGHT_SPOT;
     const bool area = source->type == SULFUR_LIGHT_AREA;
     const bool oriented = source->type == SULFUR_LIGHT_DIRECTIONAL || source->type == SULFUR_LIGHT_SPOT;
-    sulfur_graphics_light result = {.type = source->type, .enabled = true, .color = source->color,
+    sulfur_graphics_light result = {.type = source->type, .enabled = source->enabled, .color = source->color,
         .intensity = source->intensity, .range = source->range, .minimum_distance = source->minimum_distance,
         .inner_cone = source->inner_cone, .outer_cone = source->outer_cone, .profile = source->profile,
-        .area_shape = source->area_shape, .area_double_sided = source->area_double_sided};
+        .area_shape = source->area_shape, .area_double_sided = source->area_double_sided,
+        .range_limited = source->range_limited};
+    double uniform_scale = 1.0;
     sulfur_mat4d world;
     if (punctual || area || oriented) {
         status = sulfur_scene_instance_get_world_f64(instance, occurrence, &world, NULL);
@@ -116,12 +118,45 @@ sulfur_status sulfur_graphics_scene_light_resolve(const sulfur_scene_instance *i
         result.position = narrow_vec(position);
     }
     if (punctual) {
+        const sulfur_mat3d linear = {{world.m[0],world.m[1],world.m[2], world.m[4],world.m[5],world.m[6],
+            world.m[8],world.m[9],world.m[10]}};
+        const sulfur_mat3d gram = sulfur_mat3d_mul(sulfur_mat3d_transpose(linear), linear);
+        const double squared_scale = fmax(gram.m[0], fmax(gram.m[4], gram.m[8]));
+        if (!isfinite(squared_scale) || squared_scale == 0.0) return SULFUR_STATUS_UNSUPPORTED;
+        const double tolerance = squared_scale * 1e-6;
+        const bool uniform = fabs(gram.m[0] - gram.m[4]) <= tolerance && fabs(gram.m[4] - gram.m[8]) <= tolerance &&
+            fabs(gram.m[1]) <= tolerance && fabs(gram.m[2]) <= tolerance && fabs(gram.m[5]) <= tolerance;
+        double range_scale = sqrt(squared_scale);
+        if (uniform) {
+            uniform_scale = range_scale;
+        } else {
+            sulfur_mat3d inverse;
+            if (sulfur_mat3d_inverse(linear, &inverse) != SULFUR_STATUS_SUCCESS) return SULFUR_STATUS_UNSUPPORTED;
+            for (size_t i = 0; i < 9; ++i) {
+                if (!isfinite(inverse.m[i]) || fabs(inverse.m[i]) > FLT_MAX) return SULFUR_STATUS_UNSUPPORTED;
+                result.world_to_light.m[i] = (float)inverse.m[i];
+            }
+            double upper = 0.0;
+            for (size_t row = 0; row < 9; row += 3) {
+                upper = fmax(upper, fabs(gram.m[row]) + fabs(gram.m[row + 1]) + fabs(gram.m[row + 2]));
+            }
+            range_scale = sqrt(upper);
+            result.has_light_space = true;
+            result.local_range = source->range;
+            result.local_minimum_distance = source->minimum_distance;
+        }
+        const double world_range = source->range * range_scale;
+        const double world_minimum = source->minimum_distance * uniform_scale;
+        if (world_range > FLT_MAX || world_minimum > FLT_MAX ||
+            (source->range > 0.f && (float)world_range == 0.f)) return SULFUR_STATUS_INVALID_RANGE;
+        result.range = (float)world_range;
+        result.minimum_distance = (float)world_minimum;
         const double units = sulfur_scene_instance_get_asset(instance)->unit_meters;
         const double world_units = units > 0.0 ? units : 1.0;
         const double unit = source->attenuation_unit_meters > 0.0 ? source->attenuation_unit_meters :
             (source->profile.intensity_unit == SULFUR_LIGHT_INTENSITY_LEGACY ? world_units : 1.0);
         const double factor = source->profile.distance_scale > 0.f ? source->profile.distance_scale : 1.0;
-        const double scale = factor * world_units / unit;
+        const double scale = (factor / uniform_scale) * (world_units / unit);
         if (!isfinite(scale) || scale < FLT_MIN || scale > FLT_MAX) {
             return SULFUR_STATUS_INVALID_RANGE;
         }
@@ -131,7 +166,7 @@ sulfur_status sulfur_graphics_scene_light_resolve(const sulfur_scene_instance *i
         sulfur_vec3d direction;
         if (sulfur_vec3d_normalize(sulfur_transform_direction_f64(world, wide_vec(source->direction)), &direction) !=
             SULFUR_STATUS_SUCCESS) {
-            return SULFUR_STATUS_INVALID_ARGUMENT;
+            return SULFUR_STATUS_UNSUPPORTED;
         }
         result.direction = narrow_vec(direction);
     }
@@ -149,9 +184,9 @@ sulfur_status sulfur_graphics_scene_light_resolve(const sulfur_scene_instance *i
         result.shadow_depth_bias = source->shadow.depth_bias;
         result.shadow_normal_bias = source->shadow.normal_bias;
         result.shadow_filter_radius = source->shadow.filter_radius;
-        result.shadow_distance = source->shadow.distance;
-        result.shadow_near = source->shadow.near_plane;
-        result.shadow_far = source->shadow.far_plane;
+        result.shadow_distance = (float)(source->shadow.distance * uniform_scale);
+        result.shadow_near = (float)(source->shadow.near_plane * uniform_scale);
+        result.shadow_far = (float)(source->shadow.far_plane * uniform_scale);
         result.shadow_filter = source->shadow.filter;
         result.shadow_update = source->shadow.update;
     }

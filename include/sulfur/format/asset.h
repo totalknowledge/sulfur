@@ -18,6 +18,15 @@ typedef struct sulfur_asset_resource {
 typedef sulfur_status (*sulfur_asset_resolve_fn)(const char *path, size_t max_bytes,
     void *user, sulfur_asset_resource *resource);
 
+typedef struct sulfur_asset_location {
+    const char *resolved;
+    const char *effective;
+} sulfur_asset_location;
+
+/* Locations are canonical when available and borrowed for the lifetime of resource. */
+typedef sulfur_status (*sulfur_asset_resolve_relative_fn)(const char *source, const char *reference,
+    size_t max_bytes, void *user, sulfur_asset_resource *resource, sulfur_asset_location *location);
+
 #ifdef __cplusplus
 }
 #endif

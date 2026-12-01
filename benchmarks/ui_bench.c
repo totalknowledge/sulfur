@@ -141,16 +141,91 @@ static int run(size_t count, bool render_gpu)
     return status == SULFUR_STATUS_SUCCESS ? 0 : 1;
 }
 
+static int run_layout(size_t count)
+{
+    sulfur_event_context *events = NULL;
+    sulfur_ui_context *ui = NULL;
+    sulfur_pane *root = NULL;
+    sulfur_pane *rows[10] = {0};
+    sulfur_ui_button **buttons = calloc(count, sizeof(*buttons));
+    if (buttons == NULL) return 1;
+    size_t rss_start = resident_kib();
+    uint64_t start = now_ns(CLOCK_MONOTONIC);
+    sulfur_status status = sulfur_event_context_create(NULL, &events);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_ui_context_create(&(sulfur_ui_config){.events = events,
+            .context_id = 1, .width = 1200, .height = 800}, &ui);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_pane_create_detached(&root);
+    sulfur_pane_layout column = {.mode = SULFUR_PANE_LAYOUT_COLUMN, .gap = 1};
+    sulfur_pane_layout row = {.mode = SULFUR_PANE_LAYOUT_ROW, .gap = 2};
+    sulfur_layout_item row_item = {.width = {SULFUR_LAYOUT_SIZE_PERCENT, 100},
+        .height = {SULFUR_LAYOUT_SIZE_FILL, 1}};
+    sulfur_layout_item content = {.height = {SULFUR_LAYOUT_SIZE_FIXED, 30}};
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_pane_set_layout(root, &column);
+    for (size_t i = 0; i < 10 && status == SULFUR_STATUS_SUCCESS; ++i) {
+        status = sulfur_pane_create_detached(&rows[i]);
+        if (status == SULFUR_STATUS_SUCCESS) status = sulfur_pane_set_layout(rows[i], &row);
+        if (status == SULFUR_STATUS_SUCCESS) status = sulfur_pane_insert_pane(root, rows[i], i, &row_item);
+    }
+    for (size_t i = 0; i < count && status == SULFUR_STATUS_SUCCESS; ++i) {
+        status = sulfur_ui_button_create(ui, &buttons[i]);
+        if (status == SULFUR_STATUS_SUCCESS) status = sulfur_ui_button_set_text(buttons[i], "Action");
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_pane_insert_control(rows[i % 10], sulfur_ui_button_control(buttons[i]), i / 10, &content);
+        }
+    }
+    uint64_t create = now_ns(CLOCK_MONOTONIC) - start;
+    start = now_ns(CLOCK_MONOTONIC);
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_pane_arrange(root, (sulfur_layout_rect){0, 0, 1200, 800});
+    uint64_t initial = now_ns(CLOCK_MONOTONIC) - start;
+    start = now_ns(CLOCK_MONOTONIC);
+    for (unsigned i = 0; i < 10000 && status == SULFUR_STATUS_SUCCESS; ++i) {
+        status = sulfur_pane_resolve_layout(root);
+    }
+    uint64_t unchanged = now_ns(CLOCK_MONOTONIC) - start;
+    start = now_ns(CLOCK_MONOTONIC);
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_pane_arrange(root, (sulfur_layout_rect){0, 0, 900, 650});
+    uint64_t resize = now_ns(CLOCK_MONOTONIC) - start;
+    start = now_ns(CLOCK_MONOTONIC);
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_ui_button_set_text(buttons[0], "Longer action");
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_pane_resolve_layout(root);
+    uint64_t child = now_ns(CLOCK_MONOTONIC) - start;
+    start = now_ns(CLOCK_MONOTONIC);
+    row.gap = 4;
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_pane_set_layout(rows[0], &row);
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_pane_resolve_layout(root);
+    uint64_t nested = now_ns(CLOCK_MONOTONIC) - start;
+    start = now_ns(CLOCK_MONOTONIC);
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_pane_remove_child(rows[0], 0);
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_pane_insert_control(rows[1],
+        sulfur_ui_button_control(buttons[0]), 0, &content);
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_pane_resolve_layout(root);
+    uint64_t edit = now_ns(CLOCK_MONOTONIC) - start;
+    size_t rss = resident_kib();
+    printf("elements=%zu create_ms=%.3f layout_ms=%.3f unchanged_ns=%.1f resize_ms=%.3f "
+           "child_ms=%.3f nested_ms=%.3f reparent_ms=%.3f rss_delta_kib=%zu retained_gpu_bytes=0\n",
+        count, create / 1e6, initial / 1e6, unchanged / 10000.0, resize / 1e6,
+        child / 1e6, nested / 1e6, edit / 1e6, rss >= rss_start ? rss - rss_start : 0);
+    sulfur_ui_context_destroy(ui);
+    sulfur_event_context_destroy(events);
+    for (size_t i = 0; i < 10; ++i) sulfur_pane_destroy(rows[i]);
+    sulfur_pane_destroy(root);
+    free(buttons);
+    return status == SULFUR_STATUS_SUCCESS ? 0 : 1;
+}
+
 int main(int argc, char **argv)
 {
     bool render_gpu = argc == 2 && strcmp(argv[1], "--render") == 0;
-    if (argc > 2 || (argc == 2 && !render_gpu)) {
-        fputs("Usage: ui_benchmark [--render]\n", stderr);
+    bool layout = argc == 2 && strcmp(argv[1], "--layout") == 0;
+    if (argc > 2 || (argc == 2 && !render_gpu && !layout)) {
+        fputs("Usage: ui_benchmark [--render | --layout]\n", stderr);
         return 1;
     }
     const size_t sizes[] = {10U, 100U, 1000U, 10000U};
     for (size_t i = 0U; i < sizeof(sizes) / sizeof(sizes[0]); ++i) {
-        if (run(sizes[i], render_gpu) != 0) return 1;
+        if ((layout ? run_layout(sizes[i]) : run(sizes[i], render_gpu)) != 0) return 1;
     }
     return 0;
 }

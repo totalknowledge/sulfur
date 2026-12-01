@@ -65,6 +65,8 @@ static void test_defaults_and_invalid_arguments(void **state)
     assert_true(config.resizable);
     assert_true(config.visible);
     assert_true(config.decorated);
+    assert_int_equal(config.decoration_mode, SULFUR_WINDOW_DECORATION_AUTO);
+    assert_string_equal(config.app_id, "sulfur");
     assert_false(config.fullscreen);
     assert_false(config.maximized);
     sulfur_window_config resolved = {0};
@@ -80,6 +82,20 @@ static void test_defaults_and_invalid_arguments(void **state)
     assert_int_equal(resolved.width, 900U);
     assert_false(resolved.resizable);
     assert_false(resolved.decorated);
+    assert_int_equal(resolved.decoration_mode, SULFUR_WINDOW_DECORATION_NONE);
+    config.decoration_mode = SULFUR_WINDOW_DECORATION_SULFUR;
+    assert_int_equal(sulfur_window_config_resolve(&config, &resolved), SULFUR_STATUS_SUCCESS);
+    assert_true(resolved.decorated);
+    config.decoration_mode = SULFUR_WINDOW_DECORATION_LIBDECOR;
+    assert_int_equal(sulfur_window_config_resolve(&config, &resolved), SULFUR_STATUS_SUCCESS);
+    assert_true(resolved.decorated);
+    config.decoration_mode = SULFUR_WINDOW_DECORATION_NONE;
+    config.decorated = true;
+    assert_int_equal(sulfur_window_config_resolve(&config, &resolved), SULFUR_STATUS_SUCCESS);
+    assert_false(resolved.decorated);
+    config.decoration_mode = (sulfur_window_decoration_mode)99;
+    assert_int_equal(sulfur_window_config_resolve(&config, &resolved), SULFUR_STATUS_INVALID_ARGUMENT);
+    config.decoration_mode = SULFUR_WINDOW_DECORATION_AUTO;
     config.max_width = 800U;
     assert_int_equal(sulfur_window_config_resolve(&config, &resolved), SULFUR_STATUS_INVALID_RANGE);
     assert_int_equal(sulfur_window_config_resolve(NULL, NULL), SULFUR_STATUS_INVALID_ARGUMENT);
@@ -1382,10 +1398,143 @@ static void test_shadow_projection_and_regions(void **state)
     assert_int_equal(views[0].region.width, 64U);
 }
 
+static sulfur_layout_size fixed(double value)
+{
+    return (sulfur_layout_size){SULFUR_LAYOUT_SIZE_FIXED, value};
+}
+
+static void assert_layout(sulfur_pane *pane, double x, double y, double w, double h)
+{
+    sulfur_layout_rect bounds;
+    assert_int_equal(sulfur_pane_get_layout_bounds(pane, &bounds, NULL), SULFUR_STATUS_SUCCESS);
+    assert_true(fabs(bounds.x - x) < 1e-8);
+    assert_true(fabs(bounds.y - y) < 1e-8);
+    assert_true(fabs(bounds.width - w) < 1e-8);
+    assert_true(fabs(bounds.height - h) < 1e-8);
+}
+
+static void test_pane_layout_allocation(void **state)
+{
+    (void)state;
+    sulfur_pane *root = NULL, *first = NULL, *second = NULL;
+    assert_int_equal(sulfur_pane_create_detached(&root), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_pane_create_detached(&first), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_pane_create_detached(&second), SULFUR_STATUS_SUCCESS);
+    sulfur_pane_layout row = {.mode = SULFUR_PANE_LAYOUT_ROW, .gap = 20,
+        .vertical = SULFUR_LAYOUT_MIDDLE, .padding = {19, 5, 19, 5}, .border = {1, 5, 1, 5}};
+    assert_int_equal(sulfur_pane_set_layout(root, &row), SULFUR_STATUS_SUCCESS);
+    sulfur_layout_item half = {.width = {SULFUR_LAYOUT_SIZE_PERCENT, 50}, .height = {SULFUR_LAYOUT_SIZE_FIXED, 30}};
+    assert_int_equal(sulfur_pane_insert_pane(root, first, 0, &half), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_pane_insert_pane(root, second, 1, &half), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_pane_insert_pane(first, root, 0, &half), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_pane_arrange(root, (sulfur_layout_rect){0, 0, 1000, 100}), SULFUR_STATUS_SUCCESS);
+    assert_layout(first, 20, 35, 470, 30);
+    assert_layout(second, 510, 35, 470, 30);
+
+    sulfur_pane_layout constrained = {.max_width = 200, .margin = {5, 0, 5, 0}, .min_width = 70};
+    assert_int_equal(sulfur_pane_set_layout(first, &constrained), SULFUR_STATUS_SUCCESS);
+    sulfur_layout_item fill = {.width = {SULFUR_LAYOUT_SIZE_FILL, 1}, .height = {SULFUR_LAYOUT_SIZE_FIXED, 0}};
+    assert_int_equal(sulfur_pane_insert_pane(root, first, 0, &fill), SULFUR_STATUS_SUCCESS);
+    fill.width.value = 2;
+    assert_int_equal(sulfur_pane_insert_pane(root, second, 1, &fill), SULFUR_STATUS_SUCCESS);
+    assert_layout(first, 25, 50, 200, 0);
+    assert_layout(second, 250, 50, 730, 0);
+
+    sulfur_layout_item shrink = {.width = {SULFUR_LAYOUT_SIZE_FIXED, 190}, .height = {SULFUR_LAYOUT_SIZE_FIXED, 30}, .shrink = 1};
+    assert_int_equal(sulfur_pane_insert_pane(root, first, 0, &shrink), SULFUR_STATUS_SUCCESS);
+    shrink.width.value = 200;
+    shrink.shrink = 0;
+    assert_int_equal(sulfur_pane_insert_pane(root, second, 1, &shrink), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_pane_arrange(root, (sulfur_layout_rect){0, 0, 300, 100}), SULFUR_STATUS_SUCCESS);
+    assert_layout(first, 25, 35, 70, 30);
+    assert_layout(second, 120, 35, 200, 30);
+    assert_int_equal(sulfur_pane_arrange(root, (sulfur_layout_rect){0, 0, 600, 100}), SULFUR_STATUS_SUCCESS);
+    assert_layout(first, 25, 35, 190, 30);
+
+    row.wrap = true;
+    row.line_gap = 6;
+    assert_int_equal(sulfur_pane_set_layout(root, &row), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_pane_arrange(root, (sulfur_layout_rect){0, 0, 300, 100}), SULFUR_STATUS_SUCCESS);
+    assert_layout(first, 25, 10, 190, 30);
+    assert_layout(second, 20, 46, 200, 30);
+    assert_int_equal(sulfur_pane_set_visible(first, false), SULFUR_STATUS_SUCCESS);
+    assert_layout(second, 20, 10, 200, 30);
+    assert_int_equal(sulfur_pane_set_visible(first, true), SULFUR_STATUS_SUCCESS);
+    half.width.value = 80;
+    assert_int_equal(sulfur_pane_insert_pane(root, first, 0, &half), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_pane_insert_pane(root, second, 1, &half), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_pane_set_layout(second, &(sulfur_pane_layout){.max_width = 30}),
+        SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_pane_arrange(root, (sulfur_layout_rect){0, 0, 280, 100}), SULFUR_STATUS_SUCCESS);
+    assert_layout(first, 25, 10, 168, 30);
+    assert_layout(second, 218, 10, 30, 30);
+    assert_int_equal(sulfur_pane_set_layout(second, &(sulfur_pane_layout){.min_width = 200}),
+        SULFUR_STATUS_SUCCESS);
+    assert_layout(second, 20, 46, 200, 30);
+    const sulfur_layout_item invalid = {.width = {SULFUR_LAYOUT_SIZE_PERCENT, INFINITY}};
+    assert_int_equal(sulfur_pane_insert_pane(root, first, 0, &invalid), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_ptr_equal(sulfur_pane_get_parent(first), root);
+    sulfur_pane_destroy(root);
+    assert_null(sulfur_pane_get_parent(first));
+    assert_null(sulfur_pane_get_parent(second));
+    sulfur_pane_destroy(first);
+    sulfur_pane_destroy(second);
+}
+
+static void test_pane_layout_nested_scroll(void **state)
+{
+    (void)state;
+    sulfur_pane *root = NULL, *header = NULL, *body = NULL, *footer = NULL, *child = NULL;
+    sulfur_pane **panes[] = {&root, &header, &body, &footer, &child};
+    for (size_t i = 0; i < sizeof panes / sizeof panes[0]; ++i) {
+        assert_int_equal(sulfur_pane_create_detached(panes[i]), SULFUR_STATUS_SUCCESS);
+    }
+    assert_int_equal(sulfur_pane_set_layout(root, &(sulfur_pane_layout){
+        .mode = SULFUR_PANE_LAYOUT_COLUMN, .horizontal = SULFUR_LAYOUT_STRETCH_X, .gap = 2}),
+        SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_pane_set_layout(body, &(sulfur_pane_layout){
+        .mode = SULFUR_PANE_LAYOUT_COLUMN, .overflow = SULFUR_LAYOUT_SCROLL,
+        .padding = {2, 3, 4, 5}, .border = {1, 1, 1, 1}}), SULFUR_STATUS_SUCCESS);
+    sulfur_layout_item item = {.height = fixed(12)};
+    assert_int_equal(sulfur_pane_insert_pane(root, header, 0, &item), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_pane_insert_pane(root, footer, 1, &item), SULFUR_STATUS_SUCCESS);
+    item.height = (sulfur_layout_size){SULFUR_LAYOUT_SIZE_FILL, 1};
+    assert_int_equal(sulfur_pane_insert_pane(root, body, 1, &item), SULFUR_STATUS_SUCCESS);
+    item.height = fixed(180);
+    item.width = (sulfur_layout_size){SULFUR_LAYOUT_SIZE_PERCENT, 50};
+    assert_int_equal(sulfur_pane_insert_pane(body, child, 0, &item), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_pane_arrange(root, (sulfur_layout_rect){.width = 123, .height = 100}), SULFUR_STATUS_SUCCESS);
+    assert_layout(header, 0, 0, 123, 12);
+    assert_layout(body, 0, 14, 123, 72);
+    assert_layout(footer, 0, 88, 123, 12);
+    assert_layout(child, 3, 18, 57.5, 180);
+    assert_int_equal(sulfur_pane_set_scroll(body, 0, 25), SULFUR_STATUS_SUCCESS);
+    assert_layout(child, 3, -7, 57.5, 180);
+    assert_layout(footer, 0, 88, 123, 12);
+    sulfur_pane_scroll scroll;
+    assert_int_equal(sulfur_pane_get_scroll(body, &scroll), SULFUR_STATUS_SUCCESS);
+    assert_true(scroll.max_y == 118);
+    assert_false(sulfur_pane_layout_contains(child, 5, 17));
+    assert_true(sulfur_pane_layout_contains(child, 5, 18));
+    bool handled = true;
+    assert_int_equal(sulfur_pane_scroll_at(root, 5, 17, 0, 20, &handled), SULFUR_STATUS_SUCCESS);
+    assert_false(handled);
+    assert_int_equal(sulfur_pane_scroll_at(root, 5, 18, 0, 20, &handled), SULFUR_STATUS_SUCCESS);
+    assert_true(handled);
+    assert_layout(child, 3, -27, 57.5, 180);
+    assert_int_equal(sulfur_pane_insert_pane(root, child, 3, &item), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_pane_child_count(body), 0U);
+    for (size_t i = 0; i < sizeof panes / sizeof panes[0]; ++i) {
+        sulfur_pane_destroy(*panes[i]);
+    }
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
         cmocka_unit_test(test_defaults_and_invalid_arguments),
+        cmocka_unit_test(test_pane_layout_allocation),
+        cmocka_unit_test(test_pane_layout_nested_scroll),
         cmocka_unit_test(test_close_keeps_queued_window_alive),
         cmocka_unit_test(test_native_draw_order),
         cmocka_unit_test(test_pane_geometry_and_lifecycle),

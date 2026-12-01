@@ -1,7 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include "examples/graphics/geometry_gallery.h"
-#include "examples/visual_example.h"
+#include "tests/integration/visual_example.h"
 
 #include <ctype.h>
 #include <linux/input-event-codes.h>

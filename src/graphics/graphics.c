@@ -6288,6 +6288,22 @@ static sulfur_status graphics_validate_light(const sulfur_graphics_light *light,
          !isfinite(light->minimum_distance) || light->minimum_distance < 0.f)) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
+    if (light->has_light_space) {
+        if ((!spot && light->type != SULFUR_GRAPHICS_LIGHT_POINT) || !isfinite(light->local_range) ||
+            !isfinite(light->local_minimum_distance) || light->local_range < 0.f ||
+            light->local_minimum_distance < 0.f) {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        sulfur_mat3d wide;
+        for (size_t i = 0; i < 9; ++i) {
+            if (!isfinite(light->world_to_light.m[i])) return SULFUR_STATUS_INVALID_ARGUMENT;
+            wide.m[i] = light->world_to_light.m[i];
+        }
+        if (sulfur_mat3d_determinant(wide) == 0) return SULFUR_STATUS_INVALID_ARGUMENT;
+        if (spot && sulfur_vec3d_normalize(sulfur_mat3d_mul_vec(wide, *direction), direction) != SULFUR_STATUS_SUCCESS) {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+    }
     if (spot && (!isfinite(light->inner_cone) || !isfinite(light->outer_cone) ||
                  light->inner_cone < 0.f || light->inner_cone > light->outer_cone ||
                  light->outer_cone > SULFUR_MATH_PI_F32 * .5f)) {
@@ -6484,22 +6500,43 @@ sulfur_status sulfur_graphics_shadow_views(const sulfur_graphics_light *light,
             }
         }
     } else {
-        const float near = light->shadow_near > 0.f ? light->shadow_near : .05f;
-        float far = light->shadow_far > 0.f ? light->shadow_far : light->range;
-        if (light->range > 0.f && far > 0.f) {
-            far = fminf(far, light->range);
+        const bool point = light->type == SULFUR_GRAPHICS_LIGHT_POINT;
+        const bool local = !point && light->has_light_space;
+        const float range = local ? light->local_range : light->range;
+        float far = light->shadow_far > 0.f ? light->shadow_far : range;
+        if (range > 0.f && far > 0.f) {
+            far = fminf(far, range);
         }
         if (light->shadow_distance > 0.f) {
             far = far > 0.f ? fminf(far, light->shadow_distance) : light->shadow_distance;
         }
+        const float near = light->shadow_near > 0.f ? light->shadow_near :
+            light->range_limited && far > 0.f ? fminf(.05f, far * .01f) : .05f;
         const sulfur_vec3f directions[6] = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0},
             {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
-        const bool point = light->type == SULFUR_GRAPHICS_LIGHT_POINT;
         for (size_t i = 0U; i < view_count; ++i) {
             const sulfur_vec3f up = point ? (i == 2U || i == 3U ? (sulfur_vec3f){0, 0, 1} :
                 (sulfur_vec3f){0, 1, 0}) : light->up;
-            sulfur_status status = graphics_shadow_look(light->position, point ? directions[i] : light->direction,
-                up, &generated[i].view);
+            sulfur_status status;
+            if (local) {
+                const sulfur_mat3f inverse = light->world_to_light;
+                const sulfur_vec3f direction = sulfur_mat3f_mul_vec(inverse, light->direction);
+                status = graphics_shadow_look((sulfur_vec3f){0}, direction, sulfur_mat3f_mul_vec(inverse, up),
+                    &generated[i].view);
+                if (status == SULFUR_STATUS_SUCCESS) {
+                    const float *m = inverse.m;
+                    const sulfur_vec3f offset = sulfur_mat3f_mul_vec(inverse, sulfur_vec3f_scale(light->position, -1.f));
+                    const sulfur_mat4f world_to_local = {{m[0],m[1],m[2],offset.x,m[3],m[4],m[5],offset.y,
+                        m[6],m[7],m[8],offset.z,0,0,0,1}};
+                    generated[i].view = sulfur_mat4f_mul(generated[i].view, world_to_local);
+                    if (sulfur_mat3f_determinant(inverse) < 0.f) {
+                        for (size_t j = 0; j < 4; ++j) generated[i].view.m[j] = -generated[i].view.m[j];
+                    }
+                }
+            } else {
+                status = graphics_shadow_look(light->position, point ? directions[i] : light->direction,
+                    up, &generated[i].view);
+            }
             if (status != SULFUR_STATUS_SUCCESS) {
                 return status;
             }
@@ -6555,7 +6592,7 @@ static sulfur_status graphics_draw_material_range(sulfur_graphics_target *target
         if (reflection_only) default_environment.diffuse_intensity = 0.f;
         environment_settings = &default_environment;
     }
-    const size_t camera_offset = (pbr != NULL ? 20U : 15U) + 6U * light_count;
+    const size_t camera_offset = (pbr != NULL ? 20U : 15U) + 9U * light_count;
     const size_t settings_offset = shadows != NULL ? camera_offset + 1U + 6U * shadows->shadow_view_count : 0U;
     const size_t environment_offset = environment != NULL ?
         (shadows != NULL ? settings_offset + 2U * light_count : camera_offset) : 0U;
@@ -6718,7 +6755,7 @@ static sulfur_status graphics_draw_material_range(sulfur_graphics_target *target
         for (size_t i = 0U; i < light_count && status == SULFUR_STATUS_SUCCESS; ++i) {
             const sulfur_graphics_light *light = lights + i;
             sulfur_vec3d direction = {0}, up = {0};
-            struct sulfur_graphics_aux_vec4 data[6] = {0};
+            struct sulfur_graphics_aux_vec4 data[9] = {0};
             if (light->enabled) {
                 status = graphics_validate_light(light, &direction, &up);
                 if (status != SULFUR_STATUS_SUCCESS) {
@@ -6748,17 +6785,28 @@ static sulfur_status graphics_draw_material_range(sulfur_graphics_target *target
                     const float scale = light->profile.distance_scale > 0.f ? light->profile.distance_scale : 1.f;
                     const bool legacy_minimum = light->profile.intensity_unit == SULFUR_LIGHT_INTENSITY_LEGACY &&
                         light->profile.attenuation == SULFUR_LIGHT_INVERSE_SQUARE;
-                    data[2] = (struct sulfur_graphics_aux_vec4){{light->range,
-                        light->minimum_distance > 0.f ? light->minimum_distance : legacy_minimum ? 1.f / scale : 0.f,
-                        spot ? fmaxf(0.f, cosf(light->inner_cone)) : 0.f,
-                        spot ? fmaxf(0.f, cosf(light->outer_cone)) : 0.f}};
+                    const bool linear_angle = light->profile.falloff == SULFUR_SPOT_LINEAR_ANGLE;
+                    const float range = light->has_light_space ? light->local_range : light->range;
+                    const float minimum = light->has_light_space ? light->local_minimum_distance : light->minimum_distance;
+                    data[2] = (struct sulfur_graphics_aux_vec4){{range,
+                        minimum > 0.f ? minimum : legacy_minimum ? 1.f / scale : 0.f,
+                        spot ? (linear_angle ? light->inner_cone : fmaxf(0.f, cosf(light->inner_cone))) : 0.f,
+                        spot ? (linear_angle ? light->outer_cone : fmaxf(0.f, cosf(light->outer_cone))) : 0.f}};
                     data[3] = (struct sulfur_graphics_aux_vec4){{axis.x, axis.y, axis.z, 0.f}};
+                    if (light->has_light_space) {
+                        for (size_t row = 0; row < 3; ++row) {
+                            memcpy(data[6 + row].v, light->world_to_light.m + 3 * row, 3 * sizeof(float));
+                        }
+                    }
                 }
                 data[4] = (struct sulfur_graphics_aux_vec4){{light->profile.coefficients.x,
                     light->profile.coefficients.y, light->profile.coefficients.z, (float)light->profile.attenuation}};
                 data[5] = (struct sulfur_graphics_aux_vec4){{light->profile.distance_scale > 0.f ?
                     light->profile.distance_scale : 1.f, (float)light->profile.falloff,
-                    (float)(light->profile.color_encoding + 2U * light->profile.ambient_mode), light->profile.ambient}};
+                    (float)(light->profile.color_encoding + 2U * light->profile.ambient_mode +
+                        (light->range_limited ? 4U : 0U) + (light->has_light_space ? 8U : 0U) +
+                        (light->profile.physical_material_unit != SULFUR_LIGHT_INTENSITY_LEGACY ? 16U : 0U)),
+                    light->profile.ambient}};
                 if (shadows != NULL && light->shadow_view_count != 0U && light->shadow_intensity > 0.f) {
                     data[3].v[3] = (float)(settings_offset + 2U * i);
                 }

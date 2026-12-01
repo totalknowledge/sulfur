@@ -77,6 +77,21 @@ static sulfur_status setup(sulfur_ui_context *ui, sulfur_graphics_context *graph
     if (status == SULFUR_STATUS_SUCCESS)
         status = sulfur_ui_modal_set_explicit_position(child, 260.0, 250.0);
 
+    sulfur_pane *buttons = NULL;
+    sulfur_ui_button *dismiss = NULL;
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_ui_modal_get_pane(dialog, &buttons);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_pane_set_layout(buttons, &(sulfur_pane_layout){
+            .mode = SULFUR_PANE_LAYOUT_ROW, .horizontal = SULFUR_LAYOUT_CENTER,
+            .vertical = SULFUR_LAYOUT_MIDDLE});
+    }
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_ui_button_create(ui, &dismiss);
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_ui_button_set_text(dismiss, "Esc to dismiss");
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_ui_control_set_enabled(sulfur_ui_button_control(dismiss), false);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_pane_insert_control(buttons, sulfur_ui_button_control(dismiss), 0,
+            &(sulfur_layout_item){.reserve_hidden = true});
+    }
     if (status == SULFUR_STATUS_SUCCESS) status = sulfur_ui_modal_open(menu);
     if (status == SULFUR_STATUS_SUCCESS) status = sulfur_ui_modal_open(dialog);
     if (status == SULFUR_STATUS_SUCCESS) status = sulfur_ui_modal_open(transparent);

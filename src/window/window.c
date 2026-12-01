@@ -5,6 +5,7 @@
 
 #include <limits.h>
 #include <math.h>
+#include <float.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -97,6 +98,8 @@ bool sulfur_window_pane_prefers_buffer(const sulfur_pane *pane, float preference
     return score >= (pane->policy_buffered ? 0.60f : 0.65f);
 }
 
+static void set_layout_bounds(sulfur_pane *pane, sulfur_layout_rect bounds);
+
 static void window_remove_pane(sulfur_window *window, sulfur_pane *pane)
 {
     if (window == NULL || pane == NULL) {
@@ -119,6 +122,7 @@ static void window_remove_pane(sulfur_window *window, sulfur_pane *pane)
             if (window->default_pane == pane) {
                 window->default_pane = NULL;
             }
+            sulfur_pane_layout_destroy(pane);
             free(pane);
             break;
         }
@@ -143,6 +147,7 @@ void sulfur_window_config_default(sulfur_window_config *config)
         .fullscreen = false,
         .maximized = false,
         .decorated = true,
+        .app_id = "sulfur",
     };
 }
 
@@ -158,6 +163,17 @@ sulfur_status sulfur_window_config_resolve(const sulfur_window_config *config,
         if (effective->title == NULL) {
             effective->title = "Sulfur";
         }
+    }
+    if (effective->decoration_mode < SULFUR_WINDOW_DECORATION_AUTO ||
+        effective->decoration_mode > SULFUR_WINDOW_DECORATION_NONE) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (effective->decoration_mode == SULFUR_WINDOW_DECORATION_AUTO && !effective->decorated) {
+        effective->decoration_mode = SULFUR_WINDOW_DECORATION_NONE;
+    }
+    effective->decorated = effective->decoration_mode != SULFUR_WINDOW_DECORATION_NONE;
+    if (effective->app_id == NULL) {
+        effective->app_id = "sulfur";
     }
     if (effective->width == 0U || effective->height == 0U ||
         effective->width > INT32_MAX || effective->height > INT32_MAX ||
@@ -256,6 +272,10 @@ void sulfur_window_configure(sulfur_window *window, uint32_t width,
         window->default_pane->bounds.height != window->confirmed.logical_height) {
         (void)sulfur_pane_invalidate(window->default_pane);
     }
+    if (window->default_pane->has_layout) {
+        set_layout_bounds(window->default_pane, (sulfur_layout_rect){0, 0,
+            window->confirmed.logical_width, window->confirmed.logical_height});
+    }
     window->default_pane->bounds.width = window->confirmed.logical_width;
     window->default_pane->bounds.height = window->confirmed.logical_height;
 }
@@ -342,6 +362,7 @@ sulfur_status sulfur_window_create(sulfur_window_context *context,
     created->requested = created->confirmed;
     created->requested.visible = effective.visible;
     created->requested.decorated = effective.decorated;
+    created->requested.decoration_mode = effective.decoration_mode;
 
     sulfur_pane *default_pane = calloc(1U, sizeof(*default_pane));
     if (default_pane == NULL) {
@@ -406,6 +427,7 @@ sulfur_status sulfur_window_destroy_checked(sulfur_window *window)
     }
     context_remove_window(window->context, window);
     for (size_t i = 0U; i < window->pane_count; ++i) {
+        sulfur_pane_layout_destroy(window->panes[i]);
         free(window->panes[i]);
     }
     free(window->panes);
@@ -696,11 +718,17 @@ void sulfur_pane_destroy(sulfur_pane *pane)
             fprintf(stderr, "Sulfur virtual pane cleanup failed: %s\n", sulfur_status_string(status));
         }
         if (pane->virtual_target == NULL) {
+            sulfur_pane_layout_destroy(pane);
             free(pane);
         }
         return;
     }
-    if (pane->window == NULL || pane == pane->window->default_pane) {
+    if (pane->window == NULL) {
+        sulfur_pane_layout_destroy(pane);
+        free(pane);
+        return;
+    }
+    if (pane == pane->window->default_pane) {
         return;
     }
     if (pane->buffer_target != NULL && pane->buffer_target->frame_active) {
@@ -710,6 +738,7 @@ void sulfur_pane_destroy(sulfur_pane *pane)
         pane->buffer_target->offscreen_texture->frame_references != 0U) {
         pane->destroy_pending = true;
         pane->visible = false;
+        sulfur_pane_layout_dirty(pane);
         return;
     }
     (void)sulfur_pane_frame_end(pane);
@@ -740,10 +769,14 @@ sulfur_status sulfur_pane_get_info(const sulfur_pane *pane,
     if (pane == NULL || info == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
+    sulfur_status status = sulfur_pane_resolve_layout((sulfur_pane *)pane);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
     *info = (sulfur_pane_info){
         .bounds = pane->bounds,
         .stacking_order = pane->stacking_order,
-        .visible = pane->visible,
+        .visible = sulfur_pane_layout_visible(pane),
         .buffered = pane->buffered || pane->policy_buffered,
     };
     return SULFUR_STATUS_SUCCESS;
@@ -814,8 +847,20 @@ sulfur_status sulfur_pane_set_size(sulfur_pane *pane,
         if (status == SULFUR_STATUS_SUCCESS) {
             pane->bounds.width = width;
             pane->bounds.height = height;
+            if (pane->has_layout) {
+                set_layout_bounds(pane, (sulfur_layout_rect){0, 0, width, height});
+            }
         }
         return status;
+    }
+    if (pane->parent != NULL) {
+        pane->layout.preferred_width = width;
+        pane->layout.preferred_height = height;
+        sulfur_pane_layout_dirty(pane);
+        return SULFUR_STATUS_SUCCESS;
+    }
+    if (pane->has_layout) {
+        set_layout_bounds(pane, (sulfur_layout_rect){pane->bounds.x, pane->bounds.y, width, height});
     }
     pane->bounds.width = width;
     pane->bounds.height = height;
@@ -832,8 +877,14 @@ sulfur_status sulfur_pane_set_bounds(sulfur_pane *pane,
     if (pane->virtual_target != NULL) {
         return SULFUR_STATUS_UNSUPPORTED;
     }
+    if (pane->parent != NULL) {
+        return SULFUR_STATUS_RESOURCE_BUSY;
+    }
     if (pane->bounds.width != bounds->width || pane->bounds.height != bounds->height) {
         (void)sulfur_pane_invalidate(pane);
+    }
+    if (pane->has_layout && pane->parent == NULL) {
+        set_layout_bounds(pane, (sulfur_layout_rect){bounds->x, bounds->y, bounds->width, bounds->height});
     }
     pane->bounds = *bounds;
     return SULFUR_STATUS_SUCCESS;
@@ -860,7 +911,12 @@ sulfur_status sulfur_pane_set_visible(sulfur_pane *pane, bool visible)
     if (pane->virtual_target != NULL) {
         return SULFUR_STATUS_UNSUPPORTED;
     }
-    pane->visible = visible;
+    if (pane->visible != visible) {
+        pane->visible = visible;
+        if (pane->has_layout) {
+            sulfur_pane_layout_dirty(pane);
+        }
+    }
     return SULFUR_STATUS_SUCCESS;
 }
 
@@ -916,8 +972,7 @@ sulfur_status sulfur_window_detach_event_loop(sulfur_window_context *context)
             return status;
         }
     }
-    sulfur_status status = sulfur_event_loop_remove_source(context->event_loop,
-                                                            context->event_source);
+    sulfur_status status = sulfur_window_wayland_detach_event_loop(context);
     if (status == SULFUR_STATUS_SUCCESS) {
         context->events = NULL;
         context->event_loop = NULL;
@@ -960,4 +1015,977 @@ sulfur_status sulfur_window_detach_input(sulfur_window_context *context)
     sulfur_status status = sulfur_input_detach_event_loop(context->input);
     context->input = NULL;
     return status;
+}
+
+sulfur_layout_insets sulfur_layout_insets_uniform(double size)
+{
+    return sulfur_layout_insets_axes(size, size);
+}
+
+sulfur_layout_insets sulfur_layout_insets_axes(double horizontal, double vertical)
+{
+    return (sulfur_layout_insets){horizontal, vertical, horizontal, vertical};
+}
+
+static bool valid_dimension(double size)
+{
+    return isfinite(size) && size >= 0.0 && size <= INT32_MAX;
+}
+
+static bool valid_layout_insets(sulfur_layout_insets v)
+{
+    return valid_dimension(v.left) && valid_dimension(v.top) &&
+        valid_dimension(v.right) && valid_dimension(v.bottom);
+}
+
+static bool valid_layout_size(sulfur_layout_size size)
+{
+    return size.mode >= SULFUR_LAYOUT_SIZE_CONTENT && size.mode <= SULFUR_LAYOUT_SIZE_FILL &&
+        valid_dimension(size.value) && (size.mode != SULFUR_LAYOUT_SIZE_PERCENT || size.value <= 100.0) &&
+        (size.mode != SULFUR_LAYOUT_SIZE_FILL || size.value > 0.0);
+}
+
+static sulfur_layout_rect layout_bounds(const sulfur_pane *pane)
+{
+    if (pane->has_layout) {
+        return pane->layout_outer;
+    }
+    return (sulfur_layout_rect){pane->bounds.x, pane->bounds.y, pane->bounds.width, pane->bounds.height};
+}
+
+void sulfur_pane_layout_dirty(sulfur_pane *pane)
+{
+    for (; pane != NULL; pane = pane->parent) {
+        pane->layout_dirty = true;
+        pane->measurement_dirty = true;
+        if (pane->cache_valid) {
+            (void)sulfur_pane_invalidate(pane);
+        }
+    }
+}
+
+static void enable_layout(sulfur_pane *pane)
+{
+    if (!pane->has_layout) {
+        pane->layout_outer = layout_bounds(pane);
+        pane->layout.preferred_width = pane->bounds.width;
+        pane->layout.preferred_height = pane->bounds.height;
+        pane->has_layout = true;
+        pane->measurement_dirty = true;
+        pane->layout_dirty = true;
+    }
+}
+
+sulfur_status sulfur_pane_create_detached(sulfur_pane **pane)
+{
+    if (pane == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *pane = calloc(1U, sizeof(**pane));
+    if (*pane == NULL) {
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    (*pane)->visible = true;
+    enable_layout(*pane);
+    sulfur_pane_layout_dirty(*pane);
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_pane_set_layout(sulfur_pane *pane, const sulfur_pane_layout *layout)
+{
+    if (pane == NULL || layout == NULL || layout->mode < SULFUR_PANE_LAYOUT_ABSOLUTE ||
+        layout->mode > SULFUR_PANE_LAYOUT_COLUMN || layout->horizontal < SULFUR_LAYOUT_LEFT ||
+        layout->horizontal > SULFUR_LAYOUT_STRETCH_X || layout->vertical < SULFUR_LAYOUT_TOP ||
+        layout->vertical > SULFUR_LAYOUT_STRETCH_Y || layout->overflow < SULFUR_LAYOUT_CLIP ||
+        layout->overflow > SULFUR_LAYOUT_VISIBLE || !valid_dimension(layout->gap) ||
+        !valid_dimension(layout->line_gap) || !valid_layout_insets(layout->padding) ||
+        !valid_layout_insets(layout->border) || !valid_layout_insets(layout->margin) ||
+        !valid_dimension(layout->min_width) || !valid_dimension(layout->min_height) ||
+        !valid_dimension(layout->max_width) || !valid_dimension(layout->max_height) ||
+        !valid_dimension(layout->preferred_width) || !valid_dimension(layout->preferred_height) ||
+        (layout->max_width > 0.0 && layout->max_width < layout->min_width) ||
+        (layout->max_height > 0.0 && layout->max_height < layout->min_height)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    enable_layout(pane);
+    pane->layout = *layout;
+    sulfur_pane_layout_dirty(pane);
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_pane_set_appearance(sulfur_pane *pane, const sulfur_pane_appearance *appearance)
+{
+    if (pane == NULL || appearance == NULL || !valid_dimension(appearance->radius) ||
+        !isfinite(appearance->opacity) || appearance->opacity < 0.0f || appearance->opacity > 1.0f) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    const sulfur_graphics_color colors[] = {appearance->background, appearance->border};
+    for (size_t i = 0; i < sizeof colors / sizeof colors[0]; ++i) {
+        sulfur_graphics_color color = colors[i];
+        if (!(color.red >= 0.0f && color.red <= 1.0f && color.green >= 0.0f && color.green <= 1.0f &&
+              color.blue >= 0.0f && color.blue <= 1.0f && color.alpha >= 0.0f && color.alpha <= 1.0f)) {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+    }
+    enable_layout(pane);
+    pane->appearance = *appearance;
+    pane->has_appearance = true;
+    (void)sulfur_pane_invalidate(pane);
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static size_t find_layout_child(const sulfur_pane *pane, const sulfur_pane *child,
+    const sulfur_ui_control *control)
+{
+    for (size_t i = 0; i < pane->child_count; ++i) {
+        if (pane->children[i].child.pane == child && pane->children[i].child.control == control) {
+            return i;
+        }
+    }
+    return pane->child_count;
+}
+
+sulfur_status sulfur_pane_remove_child(sulfur_pane *parent, size_t position)
+{
+    if (parent == NULL || position >= parent->child_count) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    sulfur_pane_layout_child child = parent->children[position];
+    memmove(&parent->children[position], &parent->children[position + 1U],
+        (--parent->child_count - position) * sizeof(*parent->children));
+    if (child.child.pane != NULL) {
+        child.child.pane->parent = NULL;
+        child.child.pane->layout_dirty = true;
+    } else {
+        child.ops->attach(child.child.control, NULL);
+    }
+    sulfur_pane_layout_dirty(parent);
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static sulfur_status insert_layout_child(sulfur_pane *parent, sulfur_pane *previous,
+    size_t position, sulfur_pane_layout_child child)
+{
+    const sulfur_layout_item *item = &child.child.item;
+    if (parent == NULL || position > parent->child_count || !valid_layout_size(item->width) ||
+        !valid_layout_size(item->height) || !valid_dimension(item->shrink) ||
+        !isfinite(item->x) || fabs(item->x) > INT32_MAX ||
+        !isfinite(item->y) || fabs(item->y) > INT32_MAX ||
+        item->horizontal < SULFUR_LAYOUT_LEFT || item->horizontal > SULFUR_LAYOUT_STRETCH_X ||
+        item->vertical < SULFUR_LAYOUT_TOP || item->vertical > SULFUR_LAYOUT_STRETCH_Y) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (previous != parent && parent->child_count == parent->child_capacity) {
+        size_t size = parent->child_capacity == 0U ? 8U : parent->child_capacity * 2U;
+        if (size < parent->child_capacity || size > SIZE_MAX / sizeof(*parent->children)) {
+            return SULFUR_STATUS_INVALID_RANGE;
+        }
+        sulfur_pane_layout_child *grown = realloc(parent->children, size * sizeof(*grown));
+        if (grown == NULL) {
+            return SULFUR_STATUS_ALLOCATION_FAILED;
+        }
+        parent->children = grown;
+        parent->child_capacity = size;
+    }
+    if (previous != NULL) {
+        size_t old = find_layout_child(previous, child.child.pane, child.child.control);
+        if (old == previous->child_count) {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        (void)sulfur_pane_remove_child(previous, old);
+        if (previous == parent && position > parent->child_count) {
+            position = parent->child_count;
+        }
+    }
+    enable_layout(parent);
+    memmove(&parent->children[position + 1U], &parent->children[position],
+        (parent->child_count - position) * sizeof(*parent->children));
+    parent->children[position] = child;
+    ++parent->child_count;
+    if (child.child.pane != NULL) {
+        enable_layout(child.child.pane);
+        child.child.pane->parent = parent;
+    } else {
+        child.ops->attach(child.child.control, parent);
+    }
+    sulfur_pane_layout_dirty(parent);
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_pane_insert_pane(sulfur_pane *parent, sulfur_pane *child, size_t position,
+    const sulfur_layout_item *item)
+{
+    if (parent == NULL || child == NULL || item == NULL || child->window != parent->window ||
+        child->virtual_target != NULL || (child->window != NULL && child == child->window->default_pane)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    for (sulfur_pane *ancestor = parent; ancestor != NULL; ancestor = ancestor->parent) {
+        if (ancestor == child) {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+    }
+    return insert_layout_child(parent, child->parent, position,
+        (sulfur_pane_layout_child){.child = {.pane = child, .item = *item}});
+}
+
+sulfur_status sulfur_pane_insert_control_internal(sulfur_pane *parent, sulfur_pane *previous,
+    sulfur_ui_control *control, const sulfur_pane_control_ops *ops, size_t position,
+    const sulfur_layout_item *item)
+{
+    return insert_layout_child(parent, previous, position,
+        (sulfur_pane_layout_child){.child = {.control = control, .item = *item}, .ops = ops});
+}
+
+void sulfur_pane_detach_control(sulfur_pane *parent, sulfur_ui_control *control)
+{
+    if (parent != NULL) {
+        size_t index = find_layout_child(parent, NULL, control);
+        if (index != parent->child_count) {
+            (void)sulfur_pane_remove_child(parent, index);
+        }
+    }
+}
+
+void sulfur_pane_layout_destroy(sulfur_pane *pane)
+{
+    if (pane->parent != NULL) {
+        size_t index = find_layout_child(pane->parent, pane, NULL);
+        (void)sulfur_pane_remove_child(pane->parent, index);
+    }
+    while (pane->child_count != 0U) {
+        (void)sulfur_pane_remove_child(pane, pane->child_count - 1U);
+    }
+    free(pane->children);
+}
+
+size_t sulfur_pane_child_count(const sulfur_pane *pane)
+{
+    return pane != NULL ? pane->child_count : 0U;
+}
+
+sulfur_status sulfur_pane_get_child(const sulfur_pane *pane, size_t position, sulfur_pane_child *child)
+{
+    if (pane == NULL || child == NULL || position >= pane->child_count) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *child = pane->children[position].child;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_pane *sulfur_pane_get_parent(const sulfur_pane *pane)
+{
+    return pane != NULL ? pane->parent : NULL;
+}
+
+static double constrain_dimension(double value, double minimum, double maximum)
+{
+    double clamped = fmax(value, minimum);
+    return maximum > 0.0 ? fmin(clamped, maximum) : clamped;
+}
+
+static double sized_dimension(sulfur_layout_size size, double preferred, double available, bool definite)
+{
+    if (size.mode == SULFUR_LAYOUT_SIZE_FIXED) {
+        return size.value;
+    }
+    if (definite && size.mode == SULFUR_LAYOUT_SIZE_PERCENT) {
+        return available * (size.value / 100.0);
+    }
+    if (definite && size.mode == SULFUR_LAYOUT_SIZE_FILL) {
+        return available;
+    }
+    return preferred;
+}
+
+static sulfur_layout_insets pane_content_insets(const sulfur_pane *pane)
+{
+    sulfur_layout_insets p = pane->layout.padding;
+    sulfur_layout_insets b = pane->layout.border;
+    return (sulfur_layout_insets){p.left + b.left, p.top + b.top, p.right + b.right, p.bottom + b.bottom};
+}
+
+sulfur_status sulfur_pane_measure(sulfur_pane *pane, double *width, double *height)
+{
+    if (pane == NULL || width == NULL || height == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (!pane->has_layout) {
+        *width = pane->bounds.width;
+        *height = pane->bounds.height;
+        return SULFUR_STATUS_SUCCESS;
+    }
+    if (!pane->measurement_dirty) {
+        *width = pane->measured_width;
+        *height = pane->measured_height;
+        return SULFUR_STATUS_SUCCESS;
+    }
+    bool row = pane->layout.mode == SULFUR_PANE_LAYOUT_ROW;
+    double children_width = 0.0, children_height = 0.0;
+    double absolute_width = 0.0, absolute_height = 0.0;
+    size_t count = 0U;
+    for (size_t i = 0; i < pane->child_count; ++i) {
+        sulfur_pane_layout_child *entry = &pane->children[i];
+        sulfur_pane_layout_metrics *m = &entry->metrics;
+        sulfur_pane *child = entry->child.pane;
+        sulfur_status status;
+        if (child != NULL) {
+            *m = (sulfur_pane_layout_metrics){
+                .min_width = child->layout.min_width, .min_height = child->layout.min_height,
+                .max_width = child->layout.max_width, .max_height = child->layout.max_height,
+                .margin = child->layout.margin, .visible = child->visible,
+            };
+            status = sulfur_pane_measure(child, &m->width, &m->height);
+        } else {
+            status = entry->ops->measure(entry->child.control, m);
+        }
+        if (status != SULFUR_STATUS_SUCCESS) {
+            return status;
+        }
+        const sulfur_layout_item *item = &entry->child.item;
+        entry->participating = m->visible || item->reserve_hidden;
+        if (!entry->participating) {
+            continue;
+        }
+        double w = constrain_dimension(sized_dimension(item->width, m->width, 0, false),
+            m->min_width, m->max_width) + m->margin.left + m->margin.right;
+        double h = constrain_dimension(sized_dimension(item->height, m->height, 0, false),
+            m->min_height, m->max_height) + m->margin.top + m->margin.bottom;
+        if (item->absolute || pane->layout.mode == SULFUR_PANE_LAYOUT_ABSOLUTE) {
+            absolute_width = fmax(absolute_width, item->x + w);
+            absolute_height = fmax(absolute_height, item->y + h);
+            continue;
+        }
+        children_width = row ? children_width + w : fmax(children_width, w);
+        children_height = row ? fmax(children_height, h) : children_height + h;
+        ++count;
+    }
+    if (count > 1U) {
+        double gap = (double)(count - 1U) * pane->layout.gap;
+        if (row) {
+            children_width += gap;
+        } else {
+            children_height += gap;
+        }
+    }
+    sulfur_layout_insets inset = pane_content_insets(pane);
+    double w = pane->layout.preferred_width;
+    double h = pane->layout.preferred_height;
+    if (pane->layout.overflow != SULFUR_LAYOUT_SCROLL) {
+        w = fmax(w, fmax(children_width, absolute_width));
+        h = fmax(h, fmax(children_height, absolute_height));
+    }
+    pane->measured_width = constrain_dimension(w + inset.left + inset.right,
+        pane->layout.min_width, pane->layout.max_width);
+    pane->measured_height = constrain_dimension(h + inset.top + inset.bottom,
+        pane->layout.min_height, pane->layout.max_height);
+    pane->measurement_dirty = false;
+    *width = pane->measured_width;
+    *height = pane->measured_height;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static double main_margin(const sulfur_pane_layout_child *entry, bool row)
+{
+    const sulfur_layout_insets m = entry->metrics.margin;
+    return row ? m.left + m.right : m.top + m.bottom;
+}
+
+static bool in_line(const sulfur_pane_layout_child *entry)
+{
+    return entry->participating && !entry->child.item.absolute;
+}
+
+static double limited_main(const sulfur_pane_layout_child *entry, bool row, double value)
+{
+    return constrain_dimension(value, row ? entry->metrics.min_width : entry->metrics.min_height,
+        row ? entry->metrics.max_width : entry->metrics.max_height);
+}
+
+static double line_base(const sulfur_pane *pane, size_t start, size_t end, bool row,
+    double space, bool adjust)
+{
+    double margin = 0.0;
+    size_t count = 0;
+    for (size_t i = start; i < end; ++i) {
+        const sulfur_pane_layout_child *entry = &pane->children[i];
+        if (in_line(entry)) {
+            margin += main_margin(entry, row);
+            ++count;
+        }
+    }
+    if (count > 1U) {
+        margin += (double)(count - 1U) * pane->layout.gap;
+    }
+    return adjust ? fmax(0.0, space - margin) : margin;
+}
+
+static size_t line_end(const sulfur_pane *pane, size_t start, bool row, double main_space)
+{
+    if (!pane->layout.wrap) {
+        return pane->child_count;
+    }
+    double reserved = 0.0, intrinsic = 0.0, percentage = 0.0;
+    bool constrained_percentages = false;
+    bool started = false;
+    for (size_t i = start; i < pane->child_count; ++i) {
+        const sulfur_pane_layout_child *entry = &pane->children[i];
+        if (!in_line(entry)) {
+            continue;
+        }
+        const sulfur_layout_size size = row ? entry->child.item.width : entry->child.item.height;
+        reserved += main_margin(entry, row) + (started ? pane->layout.gap : 0.0);
+        if (size.mode == SULFUR_LAYOUT_SIZE_PERCENT) {
+            percentage += size.value / 100.0;
+            constrained_percentages |= limited_main(entry, row, 0.0) > 0.0 ||
+                limited_main(entry, row, main_space * (size.value / 100.0)) < main_space * (size.value / 100.0);
+        } else {
+            double preferred = row ? entry->metrics.width : entry->metrics.height;
+            intrinsic += limited_main(entry, row, sized_dimension(size, preferred, 0, false));
+        }
+        const double base = fmax(0.0, main_space - reserved);
+        double estimated = reserved + intrinsic;
+        if (constrained_percentages) {
+            for (size_t j = start; j <= i; ++j) {
+                const sulfur_pane_layout_child *candidate = &pane->children[j];
+                const sulfur_layout_size dimension = row ? candidate->child.item.width : candidate->child.item.height;
+                if (in_line(candidate) && dimension.mode == SULFUR_LAYOUT_SIZE_PERCENT) {
+                    estimated += limited_main(candidate, row, base * (dimension.value / 100.0));
+                }
+            }
+        } else {
+            estimated += percentage * base;
+        }
+        if (started && estimated > main_space) {
+            return i;
+        }
+        started = true;
+    }
+    return pane->child_count;
+}
+
+static void grow_fill(sulfur_pane *pane, size_t begin, size_t end, bool row, double extra)
+{
+    double budget = extra;
+    long double weight = 0.0L, upper = 0.0L;
+    for (size_t i = begin; i < end; ++i) {
+        sulfur_pane_layout_child *entry = &pane->children[i];
+        sulfur_layout_size size = row ? entry->child.item.width : entry->child.item.height;
+        if (in_line(entry) && size.mode == SULFUR_LAYOUT_SIZE_FILL) {
+            budget += entry->main;
+            weight += size.value;
+        }
+    }
+    if (weight <= 0.0) {
+        return;
+    }
+    long double unit = (long double)budget / weight;
+    bool constrained = false;
+    for (size_t i = begin; i < end; ++i) {
+        sulfur_pane_layout_child *entry = &pane->children[i];
+        sulfur_layout_size size = row ? entry->child.item.width : entry->child.item.height;
+        if (in_line(entry) && size.mode == SULFUR_LAYOUT_SIZE_FILL) {
+            double ideal = (double)(unit * size.value);
+            constrained |= ideal != limited_main(entry, row, ideal);
+            upper = fmaxl(upper, (long double)budget / size.value);
+        }
+    }
+    if (constrained) {
+        long double lower = 0.0L;
+        for (unsigned step = 0; step < 64U; ++step) {
+            unit = lower == 0.0L && upper > 2.0L ? sqrtl(upper)
+                : lower > 0.0L && upper / lower > 4.0L ? sqrtl(lower) * sqrtl(upper)
+                : lower * 0.5L + upper * 0.5L;
+            double total = 0.0;
+            for (size_t i = begin; i < end; ++i) {
+                sulfur_pane_layout_child *entry = &pane->children[i];
+                sulfur_layout_size size = row ? entry->child.item.width : entry->child.item.height;
+                if (in_line(entry) && size.mode == SULFUR_LAYOUT_SIZE_FILL) {
+                    total += limited_main(entry, row, (double)(unit * size.value));
+                }
+            }
+            if (fabs(total - budget) < 1e-9 || lower == unit || upper == unit) {
+                break;
+            }
+            if (total > budget) {
+                upper = unit;
+            } else {
+                lower = unit;
+            }
+        }
+    }
+    for (size_t i = begin; i < end; ++i) {
+        sulfur_pane_layout_child *entry = &pane->children[i];
+        sulfur_layout_size size = row ? entry->child.item.width : entry->child.item.height;
+        if (in_line(entry) && size.mode == SULFUR_LAYOUT_SIZE_FILL) {
+            entry->main = limited_main(entry, row, (double)(unit * size.value));
+        }
+    }
+}
+
+static void shrink_line(sulfur_pane *pane, size_t begin, size_t end, bool row, double amount)
+{
+    while (amount > 1e-8) {
+        double weight = 0.0;
+        for (size_t i = begin; i < end; ++i) {
+            const sulfur_pane_layout_child *entry = &pane->children[i];
+            if (in_line(entry) && entry->main > limited_main(entry, row, 0.0)) {
+                weight += entry->child.item.shrink;
+            }
+        }
+        if (weight <= 0.0) {
+            break;
+        }
+        double spent = 0.0;
+        for (size_t i = begin; i < end; ++i) {
+            sulfur_pane_layout_child *entry = &pane->children[i];
+            if (in_line(entry) && entry->child.item.shrink > 0.0 &&
+                entry->main > limited_main(entry, row, 0.0)) {
+                double share = amount * (entry->child.item.shrink / weight);
+                double next = limited_main(entry, row, entry->main - share);
+                spent += entry->main - next;
+                entry->main = next;
+            }
+        }
+        if (spent <= 1e-8) {
+            break;
+        }
+        amount -= spent;
+    }
+}
+
+static double align_offset(int alignment, double available)
+{
+    return fmax(0.0, available) * (alignment == 1 ? 0.5 : alignment == 2 ? 1.0 : 0.0);
+}
+
+static void set_layout_bounds(sulfur_pane *pane, sulfur_layout_rect bounds)
+{
+    if (pane->layout_outer.x == bounds.x && pane->layout_outer.y == bounds.y &&
+        pane->layout_outer.width == bounds.width && pane->layout_outer.height == bounds.height) {
+        return;
+    }
+    bool moved = pane->layout_outer.x != bounds.x || pane->layout_outer.y != bounds.y;
+    pane->layout_outer = bounds;
+    pane->layout_dirty = true;
+    double x = round(bounds.x), y = round(bounds.y);
+    sulfur_window_rect pixels = {
+        .x = (int32_t)fmax(INT32_MIN, fmin(INT32_MAX, x)),
+        .y = (int32_t)fmax(INT32_MIN, fmin(INT32_MAX, y)),
+        .width = (uint32_t)fmin(INT32_MAX, fmax(0.0, round(bounds.x + bounds.width) - x)),
+        .height = (uint32_t)fmin(INT32_MAX, fmax(0.0, round(bounds.y + bounds.height) - y)),
+    };
+    if (pixels.width != pane->bounds.width || pixels.height != pane->bounds.height ||
+        (moved && pane->parent != NULL && !pane->buffered && !pane->policy_buffered)) {
+        (void)sulfur_pane_invalidate(pane);
+    }
+    pane->bounds = pixels;
+}
+
+static sulfur_status resolve_pane(sulfur_pane *pane);
+
+static sulfur_status place_layout_child(sulfur_pane *parent, sulfur_pane_layout_child *entry,
+    sulfur_layout_rect bounds)
+{
+    parent->scroll.content_width = fmax(parent->scroll.content_width,
+        bounds.x + bounds.width + entry->metrics.margin.right);
+    parent->scroll.content_height = fmax(parent->scroll.content_height,
+        bounds.y + bounds.height + entry->metrics.margin.bottom);
+    bounds.x += parent->layout_content.x - parent->scroll.x;
+    bounds.y += parent->layout_content.y - parent->scroll.y;
+    if (entry->child.pane == NULL) {
+        entry->ops->arrange(entry->child.control, bounds);
+        return SULFUR_STATUS_SUCCESS;
+    }
+    set_layout_bounds(entry->child.pane, bounds);
+    return resolve_pane(entry->child.pane);
+}
+
+static sulfur_status arrange_children(sulfur_pane *pane)
+{
+    bool row = pane->layout.mode == SULFUR_PANE_LAYOUT_ROW;
+    bool absolute = pane->layout.mode == SULFUR_PANE_LAYOUT_ABSOLUTE;
+    double width = pane->layout_content.width, height = pane->layout_content.height;
+    double main_space = row ? width : height, cross_space = row ? height : width;
+    double line_origin = 0.0;
+    for (size_t begin = 0; !absolute && begin < pane->child_count;) {
+        size_t end = line_end(pane, begin, row, main_space);
+        double available = line_base(pane, begin, end, row, main_space, true);
+        double used = 0.0, line_cross = 0.0;
+        for (size_t i = begin; i < end; ++i) {
+            sulfur_pane_layout_child *entry = &pane->children[i];
+            if (!in_line(entry)) {
+                continue;
+            }
+            const sulfur_layout_item *item = &entry->child.item;
+            const sulfur_pane_layout_metrics m = entry->metrics;
+            const sulfur_layout_size main = row ? item->width : item->height;
+            const sulfur_layout_size cross = row ? item->height : item->width;
+            entry->main = limited_main(entry, row, main.mode == SULFUR_LAYOUT_SIZE_FILL ? 0.0 :
+                sized_dimension(main, row ? m.width : m.height, available, true));
+            used += entry->main;
+            double margins = row ? m.margin.top + m.margin.bottom : m.margin.left + m.margin.right;
+            double proposed = sized_dimension(cross, row ? m.height : m.width,
+                fmax(0.0, cross_space - margins), true);
+            entry->cross = constrain_dimension(proposed, row ? m.min_height : m.min_width,
+                row ? m.max_height : m.max_width);
+            line_cross = fmax(line_cross, entry->cross + margins);
+        }
+        if (!pane->layout.wrap) {
+            line_cross = cross_space;
+        }
+        double shortage = used + line_base(pane, begin, end, row, main_space, false) - main_space;
+        if (shortage < 0.0) {
+            grow_fill(pane, begin, end, row, -shortage);
+        } else {
+            shrink_line(pane, begin, end, row, shortage);
+        }
+        double total = line_base(pane, begin, end, row, main_space, false);
+        for (size_t i = begin; i < end; ++i) {
+            if (in_line(&pane->children[i])) {
+                total += pane->children[i].main;
+            }
+        }
+        double position = align_offset(row ? (int)pane->layout.horizontal : (int)pane->layout.vertical,
+            main_space - total);
+        for (size_t i = begin; i < end; ++i) {
+            sulfur_pane_layout_child *entry = &pane->children[i];
+            if (!in_line(entry)) {
+                continue;
+            }
+            sulfur_layout_insets m = entry->metrics.margin;
+            const sulfur_layout_item *item = &entry->child.item;
+            int align = row ? (int)(item->align_vertical ? item->vertical : pane->layout.vertical)
+                : (int)(item->align_horizontal ? item->horizontal : pane->layout.horizontal);
+            const sulfur_layout_size cross = row ? item->height : item->width;
+            double available_cross = fmax(0.0, line_cross - (row ? m.top + m.bottom : m.left + m.right));
+            double size = entry->cross;
+            if ((align == 3 && cross.mode == SULFUR_LAYOUT_SIZE_CONTENT) || cross.mode == SULFUR_LAYOUT_SIZE_FILL) {
+                size = constrain_dimension(available_cross,
+                    row ? entry->metrics.min_height : entry->metrics.min_width,
+                    row ? entry->metrics.max_height : entry->metrics.max_width);
+            }
+            position += row ? m.left : m.top;
+            double other = line_origin + (row ? m.top : m.left) + align_offset(align, available_cross - size);
+            sulfur_layout_rect bounds = row ? (sulfur_layout_rect){position, other, entry->main, size}
+                : (sulfur_layout_rect){other, position, size, entry->main};
+            sulfur_status status = place_layout_child(pane, entry, bounds);
+            if (status != SULFUR_STATUS_SUCCESS) {
+                return status;
+            }
+            position += entry->main + (row ? m.right : m.bottom) + pane->layout.gap;
+        }
+        line_origin += line_cross + pane->layout.line_gap;
+        begin = end;
+    }
+    for (size_t i = 0; i < pane->child_count; ++i) {
+        sulfur_pane_layout_child *entry = &pane->children[i];
+        const sulfur_layout_item *item = &entry->child.item;
+        if (!entry->participating || (!absolute && !item->absolute)) {
+            continue;
+        }
+        sulfur_pane_layout_metrics m = entry->metrics;
+        sulfur_layout_rect bounds = {item->x + m.margin.left, item->y + m.margin.top,
+            constrain_dimension(sized_dimension(item->width, m.width,
+                fmax(0.0, width - m.margin.left - m.margin.right), true), m.min_width, m.max_width),
+            constrain_dimension(sized_dimension(item->height, m.height,
+                fmax(0.0, height - m.margin.top - m.margin.bottom), true), m.min_height, m.max_height)};
+        sulfur_status status = place_layout_child(pane, entry, bounds);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            return status;
+        }
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static sulfur_status resolve_pane(sulfur_pane *pane)
+{
+    if (!pane->has_layout || !pane->layout_dirty) {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    double width, height;
+    sulfur_status status = sulfur_pane_measure(pane, &width, &height);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    sulfur_layout_insets inset = pane_content_insets(pane);
+    sulfur_layout_rect outer = pane->layout_outer;
+    pane->layout_content = (sulfur_layout_rect){outer.x + inset.left, outer.y + inset.top,
+        fmax(0.0, outer.width - inset.left - inset.right), fmax(0.0, outer.height - inset.top - inset.bottom)};
+    for (unsigned pass = 0U; pass < 2U; ++pass) {
+        pane->scroll.content_width = fmax(pane->layout_content.width, pane->layout.preferred_width);
+        pane->scroll.content_height = fmax(pane->layout_content.height, pane->layout.preferred_height);
+        status = arrange_children(pane);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            return status;
+        }
+        bool scrollable = pane->layout.overflow == SULFUR_LAYOUT_SCROLL;
+        pane->scroll.max_x = scrollable ? pane->scroll.content_width - pane->layout_content.width : 0.0;
+        pane->scroll.max_y = scrollable ? pane->scroll.content_height - pane->layout_content.height : 0.0;
+        double x = fmin(pane->scroll.x, pane->scroll.max_x);
+        double y = fmin(pane->scroll.y, pane->scroll.max_y);
+        if (x == pane->scroll.x && y == pane->scroll.y) {
+            break;
+        }
+        pane->scroll.x = x;
+        pane->scroll.y = y;
+    }
+    pane->layout_dirty = false;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_pane_resolve_layout(sulfur_pane *pane)
+{
+    if (pane == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    while (pane->parent != NULL) {
+        pane = pane->parent;
+    }
+    return resolve_pane(pane);
+}
+
+sulfur_status sulfur_pane_arrange(sulfur_pane *pane, sulfur_layout_rect bounds)
+{
+    if (pane == NULL || pane->parent != NULL || pane->virtual_target != NULL ||
+        (pane->window != NULL && pane == pane->window->default_pane) || !isfinite(bounds.x) || fabs(bounds.x) > INT32_MAX ||
+        !isfinite(bounds.y) || fabs(bounds.y) > INT32_MAX || !valid_dimension(bounds.width) ||
+        !valid_dimension(bounds.height)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    enable_layout(pane);
+    set_layout_bounds(pane, bounds);
+    return resolve_pane(pane);
+}
+
+sulfur_status sulfur_pane_get_layout_bounds(sulfur_pane *pane, sulfur_layout_rect *outer,
+    sulfur_layout_rect *content)
+{
+    if (pane == NULL || (outer == NULL && content == NULL)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    sulfur_status status = sulfur_pane_resolve_layout(pane);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        if (outer != NULL) {
+            *outer = layout_bounds(pane);
+        }
+        if (content != NULL) {
+            *content = pane->has_layout ? pane->layout_content : layout_bounds(pane);
+        }
+    }
+    return status;
+}
+
+sulfur_status sulfur_pane_set_scroll(sulfur_pane *pane, double x, double y)
+{
+    if (pane == NULL || !isfinite(x) || !isfinite(y) || pane->layout.overflow != SULFUR_LAYOUT_SCROLL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    sulfur_status status = sulfur_pane_resolve_layout(pane);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    x = fmax(0.0, fmin(x, pane->scroll.max_x));
+    y = fmax(0.0, fmin(y, pane->scroll.max_y));
+    if (x != pane->scroll.x || y != pane->scroll.y) {
+        pane->scroll.x = x;
+        pane->scroll.y = y;
+        pane->layout_dirty = true;
+        (void)sulfur_pane_invalidate(pane);
+        status = resolve_pane(pane);
+    }
+    return status;
+}
+
+sulfur_status sulfur_pane_get_scroll(sulfur_pane *pane, sulfur_pane_scroll *scroll)
+{
+    if (pane == NULL || scroll == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    sulfur_status status = sulfur_pane_resolve_layout(pane);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        *scroll = pane->scroll;
+    }
+    return status;
+}
+
+double sulfur_pane_scroll_by(sulfur_pane *pane, bool vertical, double delta)
+{
+    for (; pane != NULL && fabs(delta) > 1e-8; pane = pane->parent) {
+        if (pane->layout.overflow != SULFUR_LAYOUT_SCROLL) {
+            continue;
+        }
+        double before = vertical ? pane->scroll.y : pane->scroll.x;
+        if (sulfur_pane_set_scroll(pane, pane->scroll.x + (vertical ? 0 : delta),
+            pane->scroll.y + (vertical ? delta : 0)) == SULFUR_STATUS_SUCCESS) {
+            delta -= (vertical ? pane->scroll.y : pane->scroll.x) - before;
+        }
+    }
+    return delta;
+}
+
+bool sulfur_pane_layout_visible(const sulfur_pane *pane)
+{
+    for (; pane != NULL; pane = pane->parent) {
+        if (!pane->visible || pane->destroy_pending) {
+            return false;
+        }
+    }
+    return true;
+}
+
+sulfur_layout_rect sulfur_pane_layout_clip(const sulfur_pane *pane, bool include_self)
+{
+    sulfur_layout_rect clip = {-FLT_MAX, -FLT_MAX, 2.0 * FLT_MAX, 2.0 * FLT_MAX};
+    for (const sulfur_pane *p = include_self ? pane : pane->parent; p != NULL; p = p->parent) {
+        if (p->layout.overflow == SULFUR_LAYOUT_VISIBLE) {
+            continue;
+        }
+        sulfur_layout_rect bounds = p->has_layout ? p->layout_content : layout_bounds(p);
+        double right = fmin(clip.x + clip.width, bounds.x + bounds.width);
+        double bottom = fmin(clip.y + clip.height, bounds.y + bounds.height);
+        clip.x = fmax(clip.x, bounds.x);
+        clip.y = fmax(clip.y, bounds.y);
+        clip.width = fmax(0.0, right - clip.x);
+        clip.height = fmax(0.0, bottom - clip.y);
+    }
+    return clip;
+}
+
+bool sulfur_pane_layout_contains(const sulfur_pane *pane, double x, double y)
+{
+    if (pane == NULL) {
+        return true;
+    }
+    sulfur_layout_rect clip = sulfur_pane_layout_clip(pane, true);
+    return sulfur_pane_layout_visible(pane) && x >= clip.x && y >= clip.y &&
+        x < clip.x + clip.width && y < clip.y + clip.height;
+}
+
+static sulfur_pane *scroll_target(sulfur_pane *pane, double x, double y)
+{
+    if (!sulfur_pane_layout_contains(pane, x, y)) {
+        return NULL;
+    }
+    sulfur_pane *target = NULL;
+    sulfur_pane *branch = NULL;
+    for (size_t i = pane->child_count; i > 0; --i) {
+        sulfur_pane *child = pane->children[i - 1U].child.pane;
+        if (child == NULL || (branch != NULL && child->stacking_order <= branch->stacking_order)) {
+            continue;
+        }
+        sulfur_pane *candidate = scroll_target(child, x, y);
+        if (candidate != NULL) {
+            target = candidate;
+            branch = child;
+        }
+    }
+    if (target == NULL && pane->layout.overflow == SULFUR_LAYOUT_SCROLL) {
+        target = pane;
+    }
+    return target;
+}
+
+sulfur_status sulfur_pane_scroll_at(sulfur_pane *pane, double x, double y,
+    double dx, double dy, bool *handled)
+{
+    if (pane == NULL || handled == NULL || !isfinite(x) || !isfinite(y) ||
+        !isfinite(dx) || !isfinite(dy)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *handled = false;
+    sulfur_status status = sulfur_pane_resolve_layout(pane);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        sulfur_pane *target = scroll_target(pane, x, y);
+        if (target != NULL) {
+            *handled = sulfur_pane_scroll_by(target, false, dx) != dx;
+            *handled |= sulfur_pane_scroll_by(target, true, dy) != dy;
+        }
+    }
+    return status;
+}
+
+sulfur_status sulfur_pane_render_layout(sulfur_pane *pane, sulfur_graphics_target *target,
+    bool local, bool apply_content_clip)
+{
+    if (!pane->has_layout) {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    float previous[4];
+    sulfur_status status = sulfur_graphics_get_clip(target, &previous[0], &previous[1],
+        &previous[2], &previous[3]);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    sulfur_layout_rect outer = pane->layout_outer;
+    double offset_x = local ? pane->bounds.x : 0.0;
+    double offset_y = local ? pane->bounds.y : 0.0;
+    double left = previous[0], top = previous[1];
+    double right = left + previous[2], bottom = top + previous[3];
+    if (!local) {
+        sulfur_layout_rect ancestor = sulfur_pane_layout_clip(pane, false);
+        left = fmax(left, ancestor.x);
+        top = fmax(top, ancestor.y);
+        right = fmin(right, ancestor.x + ancestor.width);
+        bottom = fmin(bottom, ancestor.y + ancestor.height);
+        if (!sulfur_pane_layout_visible(pane)) {
+            right = left;
+            bottom = top;
+        }
+    }
+    status = sulfur_graphics_set_clip(target, (float)left, (float)top,
+        (float)fmax(0.0, right - left), (float)fmax(0.0, bottom - top));
+    if (status == SULFUR_STATUS_SUCCESS && pane->has_appearance &&
+        outer.width > 0 && outer.height > 0 && right > left && bottom > top) {
+        const sulfur_pane_appearance *appearance = &pane->appearance;
+        sulfur_graphics_color background = appearance->background;
+        sulfur_graphics_color border = appearance->border;
+        background.alpha *= appearance->opacity;
+        border.alpha *= appearance->opacity;
+        double x = outer.x - offset_x, y = outer.y - offset_y;
+        if (background.alpha > 0.0f) {
+            status = sulfur_graphics_fill_rounded_rect(target, (float)x, (float)y, (float)outer.width,
+                (float)outer.height, appearance->radius, background);
+        }
+        sulfur_layout_insets sides = pane->layout.border;
+        double bl = fmin(sides.left, outer.width);
+        double br = fmin(sides.right, outer.width - bl);
+        double bt = fmin(sides.top, outer.height);
+        double bb = fmin(sides.bottom, outer.height - bt);
+        const sulfur_layout_rect boxes[] = {
+            {x, y, outer.width, bt},
+            {x, y + outer.height - bb, outer.width, bb},
+            {x, y + bt, bl, outer.height - bt - bb},
+            {x + outer.width - br, y + bt, br, outer.height - bt - bb},
+        };
+        for (size_t i = 0; status == SULFUR_STATUS_SUCCESS && border.alpha > 0.0f &&
+            i < sizeof boxes / sizeof boxes[0]; ++i) {
+            sulfur_layout_rect b = boxes[i];
+            if (b.width > 0 && b.height > 0) {
+                status = sulfur_graphics_fill_rect(target, (float)b.x, (float)b.y,
+                    (float)b.width, (float)b.height, border);
+            }
+        }
+    }
+    if (apply_content_clip && status == SULFUR_STATUS_SUCCESS) {
+        if (pane->layout.overflow != SULFUR_LAYOUT_VISIBLE) {
+            sulfur_layout_rect content = pane->layout_content;
+            left = fmax(left, content.x - offset_x);
+            top = fmax(top, content.y - offset_y);
+            right = fmin(right, content.x + content.width - offset_x);
+            bottom = fmin(bottom, content.y + content.height - offset_y);
+        }
+        return sulfur_graphics_set_clip(target, (float)left, (float)top,
+            (float)fmax(0.0, right - left), (float)fmax(0.0, bottom - top));
+    }
+    sulfur_status restored = sulfur_graphics_set_clip(target, previous[0], previous[1], previous[2], previous[3]);
+    return status == SULFUR_STATUS_SUCCESS ? restored : status;
+}
+
+sulfur_status sulfur_pane_draw_background(sulfur_pane *pane, sulfur_graphics_target *target)
+{
+    if (pane == NULL || target == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    sulfur_status status = sulfur_pane_resolve_layout(pane);
+    return status == SULFUR_STATUS_SUCCESS ? sulfur_pane_render_layout(pane, target, false, false) : status;
 }

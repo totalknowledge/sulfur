@@ -2,6 +2,7 @@
 #define SULFUR_UI_INTERNAL_H
 
 #include <sulfur/ui.h>
+#include "window/window_internal.h"
 
 typedef struct sulfur_ui_skin {
     const sulfur_svg *document;
@@ -81,6 +82,11 @@ typedef struct sulfur_ui_control_ops {
 struct sulfur_ui_control {
     sulfur_ui_context *context;
     struct sulfur_ui_modal *modal;
+    sulfur_pane *layout_parent;
+    sulfur_ui_insets layout_border;
+    sulfur_graphics_color layout_border_color;
+    double layout_width, layout_height;
+    bool layout_measure_valid;
     const sulfur_ui_control_ops *ops;
     sulfur_ui_control *retired_next;
     sulfur_ui_role role;
@@ -189,6 +195,7 @@ struct sulfur_ui_button {
 
 struct sulfur_ui_modal {
     sulfur_ui_context *context;
+    sulfur_pane *layout_pane;
     uint64_t id;
     bool open;
     bool blocking;
@@ -231,6 +238,7 @@ struct sulfur_ui_context {
     sulfur_ui_control *retired_controls;
     size_t control_count;
     size_t control_capacity;
+    size_t layout_control_count;
     uint64_t control_revision;
     sulfur_ui_modal **modals;
     size_t modal_count;
@@ -259,6 +267,12 @@ struct sulfur_ui_context {
     double pointer_x;
     double pointer_y;
     bool pointer_known;
+    sulfur_input_device_id scroll_device;
+    uint64_t scroll_window;
+    uint64_t scroll_contact;
+    bool touch_scrolling;
+    bool touch_scroll_moved;
+    double touch_x, touch_y;
     bool dirty;
     bool notification_pending;
     double render_scale;
@@ -266,6 +280,9 @@ struct sulfur_ui_context {
     sulfur_graphics_geometry *quad;
 };
 
+sulfur_ui_insets sulfur_ui_control_padding(const sulfur_ui_control *control);
+sulfur_ui_modal *sulfur_ui_control_modal(const sulfur_ui_control *control);
+sulfur_status sulfur_ui_render_control(sulfur_ui_control *control, sulfur_graphics_target *target, double scale);
 void sulfur_ui_mark_dirty(sulfur_ui_context *context);
 void sulfur_ui_resort(sulfur_ui_context *context);
 void sulfur_ui_notify_dirty(sulfur_ui_context *context);

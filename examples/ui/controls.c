@@ -1,4 +1,4 @@
-#include "examples/visual_example.h"
+#include "tests/integration/visual_example.h"
 
 #include <sulfur/ui.h>
 #include <sulfur/window.h>
@@ -25,6 +25,7 @@ typedef struct gallery {
     sulfur_window *window;
     sulfur_pane *direct;
     sulfur_pane *buffered;
+    sulfur_pane *toolbar;
     sulfur_svg *art;
     sulfur_ui_button *commands[COMMAND_COUNT];
     sulfur_ui_button *overlap;
@@ -130,13 +131,28 @@ static sulfur_status setup(gallery *demo, sulfur_event_context *events)
 {
     const char *labels[] = {"Light / dark", "Reset values", "Swap overlap",
                             "Show / hide", "Add / remove", "Switch pane"};
-    sulfur_status status = SULFUR_STATUS_SUCCESS;
+    sulfur_status status = sulfur_pane_create_detached(&demo->toolbar);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_pane_set_layout(demo->toolbar, &(sulfur_pane_layout){
+            .mode = SULFUR_PANE_LAYOUT_ROW, .gap = 9});
+    }
+    const sulfur_layout_item item = {.width = {SULFUR_LAYOUT_SIZE_FIXED, 110},
+        .height = {SULFUR_LAYOUT_SIZE_FIXED, 36}};
     for (size_t i = 0; status == SULFUR_STATUS_SUCCESS && i < COMMAND_COUNT; ++i) {
-        status = add_button(demo, labels[i], (sulfur_ui_rect){24 + 119 * i, 363, 110, 36},
-            &demo->commands[i]);
+        status = sulfur_ui_button_create(demo->ui, &demo->commands[i]);
         if (status == SULFUR_STATUS_SUCCESS) {
-            status = sulfur_ui_control_set_navigation_order(sulfur_ui_button_control(demo->commands[i]), 10);
+            status = sulfur_ui_button_set_text(demo->commands[i], labels[i]);
         }
+        sulfur_ui_control *control = sulfur_ui_button_control(demo->commands[i]);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_pane_insert_control(demo->toolbar, control, i, &item);
+        }
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_ui_control_set_navigation_order(control, 10);
+        }
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_pane_arrange(demo->toolbar, (sulfur_layout_rect){24, 363, width - 48, 36});
     }
     static const char artwork[] =
         "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 120 44'>"
@@ -416,6 +432,7 @@ int main(int argc, char **argv)
     if (headless) sulfur_pane_destroy(demo.buffered);
     else sulfur_window_destroy(demo.window);
     sulfur_ui_context_destroy(demo.ui);
+    sulfur_pane_destroy(demo.toolbar);
     sulfur_svg_destroy(demo.art);
     if (headless && graphics != NULL) {
         sulfur_status end = sulfur_graphics_context_destroy(graphics);

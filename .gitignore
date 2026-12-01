@@ -42,3 +42,13 @@ artifacts/
 
 AGENTS.md
 .agents/
+
+# Remotely retrieved X3D scene encodings
+*.[xX]3[dD]
+*.[xX]3[dD][vVbBjJzZ]
+*.[xX]3[dD][vVbB][zZ]
+*.[xX]3[dD].[jJ][sS][oO][nN]
+*.[xX]3[dD].[gG][zZ]
+*.[xX]3[dD][vVbBjJ].[gG][zZ]
+*.[wW][rR][lLzZ]
+*.[wW][rR][lL].[gG][zZ]

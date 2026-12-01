@@ -8,8 +8,51 @@
 
 typedef struct sulfur_graphics_geometry sulfur_graphics_geometry;
 
+typedef struct sulfur_pane_layout_metrics {
+    double width, height;
+    double min_width, min_height, max_width, max_height;
+    sulfur_layout_insets margin;
+    bool visible;
+} sulfur_pane_layout_metrics;
+
+typedef struct sulfur_pane_control_ops {
+    sulfur_status (*measure)(void *control, sulfur_pane_layout_metrics *metrics);
+    void (*arrange)(void *control, sulfur_layout_rect bounds);
+    void (*attach)(void *control, sulfur_pane *parent);
+} sulfur_pane_control_ops;
+
+typedef struct sulfur_pane_layout_child {
+    sulfur_pane_child child;
+    const sulfur_pane_control_ops *ops;
+    sulfur_pane_layout_metrics metrics;
+    double main, cross;
+    bool participating;
+} sulfur_pane_layout_child;
+
+sulfur_status sulfur_pane_insert_control_internal(sulfur_pane *parent, sulfur_pane *previous,
+    sulfur_ui_control *control, const sulfur_pane_control_ops *ops, size_t position,
+    const sulfur_layout_item *item);
+void sulfur_pane_detach_control(sulfur_pane *parent, sulfur_ui_control *control);
+void sulfur_pane_layout_dirty(sulfur_pane *pane);
+void sulfur_pane_layout_destroy(sulfur_pane *pane);
+double sulfur_pane_scroll_by(sulfur_pane *pane, bool vertical, double delta);
+bool sulfur_pane_layout_contains(const sulfur_pane *pane, double x, double y);
+bool sulfur_pane_layout_visible(const sulfur_pane *pane);
+sulfur_layout_rect sulfur_pane_layout_clip(const sulfur_pane *pane, bool include_self);
+sulfur_status sulfur_pane_render_layout(sulfur_pane *pane, sulfur_graphics_target *target,
+    bool local, bool apply_content_clip);
+
 struct sulfur_pane {
     sulfur_window *window;
+    sulfur_pane *parent;
+    sulfur_pane_layout_child *children;
+    size_t child_count, child_capacity;
+    sulfur_pane_layout layout;
+    sulfur_pane_appearance appearance;
+    sulfur_layout_rect layout_outer, layout_content;
+    sulfur_pane_scroll scroll;
+    double measured_width, measured_height;
+    bool has_layout, layout_dirty, measurement_dirty, has_appearance;
     sulfur_graphics_target *virtual_target;
     sulfur_graphics_target *buffer_target;
     sulfur_graphics_geometry *buffer_quad;
@@ -33,6 +76,7 @@ struct sulfur_pane {
     uint64_t reuse_count;
     struct sulfur_graphics_texture_watcher *watchers;
     struct sulfur_graphics_pane_cache *direct_cache;
+    sulfur_layout_rect cached_layout_clip;
 };
 
 struct sulfur_window {
@@ -72,6 +116,7 @@ sulfur_status sulfur_window_wayland_wait(sulfur_window_context *context);
 sulfur_status sulfur_window_wayland_attach_event_loop(sulfur_window_context *context,
                                                        sulfur_event_loop *loop,
                                                        sulfur_event_source *source);
+sulfur_status sulfur_window_wayland_detach_event_loop(sulfur_window_context *context);
 sulfur_status sulfur_window_wayland_attach_input(sulfur_window_context *context);
 void sulfur_window_wayland_detach_input(sulfur_window_context *context);
 sulfur_status sulfur_window_wayland_present_solid(sulfur_window *window,

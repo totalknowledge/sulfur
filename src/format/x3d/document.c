@@ -100,6 +100,11 @@ void sulfur_x3d_config_default(sulfur_x3d_config *config)
             .max_bytes = 16U << 20, .max_parser_bytes = 32U << 20, .max_parser_allocations = 2000000,
             .max_retained_bytes = 128U << 20, .max_depth = 256, .max_nodes = 100000,
             .max_attributes = 128, .max_attribute_bytes = 8U << 20, .max_field_values = 2000000,
+        }, .composition = {
+            .max_inline_depth = 16, .max_documents = 64, .max_requests = 256,
+            .max_nodes = 100000, .max_definitions = 100000, .max_occurrences = 1048576,
+            .max_transfer_bytes = 64U << 20, .max_image_bytes = 128U << 20,
+            .max_geometry_bytes = 128U << 20, .max_duration_ms = 30000,
         }};
     }
 }
@@ -122,6 +127,24 @@ static sulfur_x3d_config effective_config(const sulfur_x3d_config *requested)
 #undef APPLY
         config.resolve = requested->resolve;
         config.resolve_user = requested->resolve_user;
+        config.resolve_relative = requested->resolve_relative;
+        config.cancelled = requested->cancelled;
+        config.cancel_user = requested->cancel_user;
+#define APPLY(member) if (requested->composition.member != 0) config.composition.member = requested->composition.member
+        APPLY(max_inline_depth);
+        APPLY(max_documents);
+        APPLY(max_requests);
+        APPLY(max_nodes);
+        APPLY(max_definitions);
+        APPLY(max_occurrences);
+        APPLY(max_transfer_bytes);
+        APPLY(max_image_bytes);
+        APPLY(max_geometry_bytes);
+        APPLY(max_duration_ms);
+#undef APPLY
+        if (config.composition.max_inline_depth > config.limits.max_depth) {
+            config.composition.max_inline_depth = config.limits.max_depth;
+        }
     }
     return config;
 }
@@ -794,6 +817,10 @@ sulfur_status sulfur_x3d_document_load_memory(const void *data, size_t size, con
         XML_SetParamEntityParsing(parser, XML_PARAM_ENTITY_PARSING_NEVER);
         size_t offset = 0;
         while (state.status == SULFUR_STATUS_SUCCESS) {
+            if (config.cancelled != NULL && config.cancelled(config.cancel_user)) {
+                state.status = SULFUR_STATUS_RESOURCE_BUSY;
+                break;
+            }
             const size_t remaining = size - offset;
             const int chunk = remaining > 65536 ? 65536 : (int)remaining;
             const bool final = (size_t)chunk == remaining;
@@ -822,6 +849,7 @@ sulfur_status sulfur_x3d_document_load_memory(const void *data, size_t size, con
         freelocale(state.locale);
     }
     if (state.status == SULFUR_STATUS_SUCCESS) {
+        document->info.retained_bytes = document->retained;
         *out = document;
     } else {
         sulfur_x3d_document_destroy(document);
@@ -895,15 +923,28 @@ const sulfur_x3d_field *sulfur_x3d_find_field(const sulfur_x3d_document *documen
 sulfur_status sulfur_x3d_resolve_resource(const sulfur_x3d_document *document, uint32_t id, size_t url_index,
     size_t max_bytes, sulfur_asset_resource *resource)
 {
-    if (resource == NULL) {
+    sulfur_asset_location location;
+    return sulfur_x3d_resolve_resource_at(document, id, url_index, max_bytes, resource, &location);
+}
+
+const sulfur_x3d_config *sulfur_x3d_get_config(const sulfur_x3d_document *document)
+{
+    return document != NULL ? &document->config : NULL;
+}
+
+sulfur_status sulfur_x3d_resolve_resource_at(const sulfur_x3d_document *document, uint32_t id, size_t url_index,
+    size_t max_bytes, sulfur_asset_resource *resource, sulfur_asset_location *location)
+{
+    if (resource == NULL || location == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     *resource = (sulfur_asset_resource){0};
+    *location = (sulfur_asset_location){0};
     const sulfur_x3d_node *node = sulfur_x3d_get_node(document, id);
     if (node == NULL || max_bytes == 0) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    if (document->config.resolve == NULL) {
+    if (document->config.resolve == NULL && document->config.resolve_relative == NULL) {
         return SULFUR_STATUS_UNSUPPORTED;
     }
     if (node->use_target != SULFUR_X3D_NO_NODE) {
@@ -915,8 +956,11 @@ sulfur_status sulfur_x3d_resolve_resource(const sulfur_x3d_document *document, u
             continue;
         }
         if (url_index < field->count) {
-            sulfur_status status = document->config.resolve(field->value.strings[url_index], max_bytes,
-                document->config.resolve_user, resource);
+            const char *reference = field->value.strings[url_index];
+            sulfur_status status = document->config.resolve_relative != NULL ?
+                document->config.resolve_relative(document->info.source, reference, max_bytes,
+                    document->config.resolve_user, resource, location) :
+                document->config.resolve(reference, max_bytes, document->config.resolve_user, resource);
             if (status == SULFUR_STATUS_SUCCESS && (resource->size > max_bytes ||
                 (resource->size != 0 && resource->data == NULL))) {
                 status = SULFUR_STATUS_INVALID_RANGE;
@@ -926,6 +970,7 @@ sulfur_status sulfur_x3d_resolve_resource(const sulfur_x3d_document *document, u
                     resource->release(resource->data, resource->user);
                 }
                 *resource = (sulfur_asset_resource){0};
+                *location = (sulfur_asset_location){0};
             }
             return status;
         }
