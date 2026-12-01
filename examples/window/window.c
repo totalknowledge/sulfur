@@ -202,8 +202,6 @@ int main(int argc, char **argv)
     if (status == SULFUR_STATUS_SUCCESS) {
         status = sulfur_window_create(context, &config, &example.window);
         if (status == SULFUR_STATUS_UNSUPPORTED && config.decoration_mode == SULFUR_WINDOW_DECORATION_LIBDECOR) {
-            fputs("Native decoration unavailable: libdecor or a usable decoration plugin is missing, "
-                "or the compositor cannot support libdecor.\n", stderr);
             unavailable = 77;
         }
     }

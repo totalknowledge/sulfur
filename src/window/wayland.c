@@ -98,6 +98,7 @@ struct wayland_libdecor {
     struct libdecor *context;
     int fd;
     sulfur_event_source source;
+    sulfur_status initialization_status;
     bool failed;
     struct libdecor *(*new)(struct wl_display *, struct libdecor_interface *);
     void (*unref)(struct libdecor *);
@@ -536,15 +537,34 @@ static const struct wl_seat_listener seat_listener = {
 
 static _Thread_local struct sulfur_wayland_context *dispatching_libdecor;
 
+static sulfur_status dispatch_events(sulfur_window_context *context, int timeout);
+
+static sulfur_status report_libdecor_failure(const struct sulfur_wayland_context *native,
+    sulfur_status status, const char *operation, const char *detail)
+{
+    fprintf(stderr, "Sulfur libdecor: %s failed (%s)%s%s\n", operation,
+        sulfur_status_string(status), detail != NULL ? ": " : "", detail != NULL ? detail : "");
+    const int error = wl_display_get_error(native->display);
+    if (error == EPROTO) {
+        const struct wl_interface *interface = NULL;
+        uint32_t object = 0;
+        const uint32_t code = wl_display_get_protocol_error(native->display, &interface, &object);
+        fprintf(stderr, "Sulfur Wayland: %s@%u protocol error %u\n",
+            interface != NULL ? interface->name : "object", object, code);
+    } else if (error != 0) {
+        fprintf(stderr, "Sulfur Wayland: %s\n", strerror(error));
+    }
+    return status;
+}
+
 static void libdecor_error(struct libdecor *decor, enum libdecor_error error, const char *message)
 {
     (void)decor;
-    (void)error;
     struct sulfur_wayland_context *native = dispatching_libdecor;
     if (native != NULL) {
         native->libdecor.failed = true;
     }
-    fprintf(stderr, "Sulfur libdecor: %s\n", message);
+    fprintf(stderr, "Sulfur libdecor error %d: %s\n", (int)error, message != NULL ? message : "No details");
 }
 
 static struct libdecor_interface libdecor_interface = {.error = libdecor_error};
@@ -559,8 +579,10 @@ static sulfur_status dispatch_libdecor(struct sulfur_wayland_context *native)
     dispatching_libdecor = native;
     int result = decor->dispatch(decor->context, 0);
     dispatching_libdecor = previous;
-    return result < 0 && result != -EINTR && !decor->failed
-        ? SULFUR_STATUS_TRANSFER_FAILED : SULFUR_STATUS_SUCCESS;
+    if (result < 0 && result != -EINTR && !decor->failed) {
+        return report_libdecor_failure(native, SULFUR_STATUS_TRANSFER_FAILED, "libdecor_dispatch", strerror(-result));
+    }
+    return SULFUR_STATUS_SUCCESS;
 }
 
 static sulfur_status libdecor_source_ready(void *user, uint32_t readiness)
@@ -580,27 +602,84 @@ static sulfur_status attach_libdecor_source(struct sulfur_wayland_context *nativ
     sulfur_event_loop *loop)
 {
     struct wayland_libdecor *decor = &native->libdecor;
-    if (loop == NULL || decor->context == NULL || decor->fd == wl_display_get_fd(native->display)) {
+    if (loop == NULL || decor->context == NULL || decor->failed || decor->fd == wl_display_get_fd(native->display)) {
         return SULFUR_STATUS_SUCCESS;
     }
     return sulfur_event_loop_add_source(loop, decor->fd, SULFUR_EVENT_READABLE,
         NULL, libdecor_source_ready, NULL, native, &decor->source);
 }
 
-static sulfur_status initialize_libdecor(struct sulfur_wayland_context *native)
+static bool initial_event_timed_out(const struct timespec *start)
+{
+    struct timespec now;
+    return clock_gettime(CLOCK_MONOTONIC, &now) != 0 || now.tv_sec - start->tv_sec > 3 ||
+        (now.tv_sec - start->tv_sec == 3 && now.tv_nsec >= start->tv_nsec);
+}
+
+static void initial_libdecor_sync_done(void *user, struct wl_callback *callback, uint32_t serial)
+{
+    (void)callback;
+    (void)serial;
+    *(bool *)user = true;
+}
+
+static const struct wl_callback_listener initial_libdecor_sync_listener = {
+    .done = initial_libdecor_sync_done,
+};
+
+static sulfur_status wait_for_libdecor_initialization(struct sulfur_wayland_context *native)
+{
+    sulfur_status status = dispatch_libdecor(native);
+    if (status != SULFUR_STATUS_SUCCESS || native->libdecor.failed) {
+        return report_libdecor_failure(native, status != SULFUR_STATUS_SUCCESS ? status
+            : SULFUR_STATUS_INITIALIZATION_FAILED, "initial event dispatch", NULL);
+    }
+    bool done = false;
+    const char *detail = NULL;
+    struct timespec start;
+    struct wl_callback *sync = wl_display_sync(native->display);
+    if (sync == NULL || wl_callback_add_listener(sync, &initial_libdecor_sync_listener, &done) < 0 ||
+        clock_gettime(CLOCK_MONOTONIC, &start) != 0) {
+        status = SULFUR_STATUS_INITIALIZATION_FAILED;
+        detail = "Could not set up a Wayland sync callback";
+    }
+    while (status == SULFUR_STATUS_SUCCESS && !done && !native->libdecor.failed) {
+        status = dispatch_events(native->owner, 50);
+        if (status == SULFUR_STATUS_SUCCESS && !done && initial_event_timed_out(&start)) {
+            status = SULFUR_STATUS_INITIALIZATION_FAILED;
+            detail = "Timed out waiting for Wayland";
+        }
+    }
+    if (sync != NULL) {
+        wl_callback_destroy(sync);
+    }
+    if (native->libdecor.failed) {
+        status = SULFUR_STATUS_INITIALIZATION_FAILED;
+    }
+    return status == SULFUR_STATUS_SUCCESS ? status : report_libdecor_failure(native, status, "initialization sync", detail);
+}
+
+static sulfur_status initialize_libdecor(struct sulfur_wayland_context *native, bool required)
 {
     struct wayland_libdecor *decor = &native->libdecor;
-    if (decor->context != NULL) {
-        return decor->failed ? SULFUR_STATUS_UNSUPPORTED : SULFUR_STATUS_SUCCESS;
+    if (decor->library != NULL) {
+        sulfur_status status = decor->failed ? SULFUR_STATUS_INITIALIZATION_FAILED : decor->initialization_status;
+        return status != SULFUR_STATUS_SUCCESS ? report_libdecor_failure(native, status, "reuse of libdecor context",
+            "The context previously failed") : SULFUR_STATUS_SUCCESS;
     }
     decor->library = dlopen("libdecor-0.so.0", RTLD_NOW | RTLD_LOCAL);
     if (decor->library == NULL) {
-        return SULFUR_STATUS_UNSUPPORTED;
+        return required ? report_libdecor_failure(native, SULFUR_STATUS_UNSUPPORTED,
+            "dlopen(libdecor-0.so.0)", dlerror()) : SULFUR_STATUS_UNSUPPORTED;
     }
+    sulfur_status status = SULFUR_STATUS_UNSUPPORTED;
 #define LOAD_LIBDECOR(member) do { \
         void *symbol = dlsym(decor->library, "libdecor_" #member); \
         static_assert(sizeof(decor->member) == sizeof(symbol)); \
         if (symbol == NULL) { \
+            if (required) { \
+                (void)report_libdecor_failure(native, status, "dlsym(libdecor_" #member ")", dlerror()); \
+            } \
             goto unavailable; \
         } \
         memcpy(&decor->member, &symbol, sizeof(symbol)); \
@@ -623,40 +702,53 @@ static sulfur_status initialize_libdecor(struct sulfur_wayland_context *native)
     LOAD_LIBDECOR(frame_set_maximized);
     LOAD_LIBDECOR(frame_unset_maximized);
     LOAD_LIBDECOR(frame_set_minimized);
-    LOAD_LIBDECOR(frame_translate_coordinate);
     LOAD_LIBDECOR(configuration_get_content_size);
     LOAD_LIBDECOR(configuration_get_window_state);
     LOAD_LIBDECOR(state_new);
     LOAD_LIBDECOR(state_free);
     LOAD_LIBDECOR(frame_commit);
 #undef LOAD_LIBDECOR
+    void *translate = dlsym(decor->library, "libdecor_frame_translate_coordinate");
+    static_assert(sizeof(decor->frame_translate_coordinate) == sizeof(translate));
+    if (translate != NULL) {
+        memcpy(&decor->frame_translate_coordinate, &translate, sizeof(translate));
+    }
     struct sulfur_wayland_context *previous = dispatching_libdecor;
     dispatching_libdecor = native;
     decor->context = decor->new(native->display, &libdecor_interface);
     dispatching_libdecor = previous;
     if (decor->context == NULL || decor->failed) {
-        goto unavailable;
+        status = report_libdecor_failure(native, SULFUR_STATUS_INITIALIZATION_FAILED, "libdecor_new", NULL);
+        goto cleanup;
     }
     decor->fd = decor->get_fd(decor->context);
     if (decor->fd < 0) {
-        goto unavailable;
+        status = report_libdecor_failure(native, SULFUR_STATUS_INITIALIZATION_FAILED,
+            "libdecor_get_fd", "The library returned an invalid event descriptor");
+        goto cleanup;
     }
-    sulfur_status status = attach_libdecor_source(native, native->owner->event_loop);
+    status = wait_for_libdecor_initialization(native);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        goto cleanup;
+    }
+    status = attach_libdecor_source(native, native->owner->event_loop);
     if (status == SULFUR_STATUS_SUCCESS) {
         return status;
     }
-    decor->unref(decor->context);
-    dlclose(decor->library);
-    *decor = (struct wayland_libdecor){0};
+    (void)report_libdecor_failure(native, status, "event source registration", NULL);
+
+cleanup:
+    if (decor->context != NULL && !decor->failed) {
+        decor->unref(decor->context);
+        decor->context = NULL;
+    }
+    decor->initialization_status = status;
     return status;
 
 unavailable:
-    if (decor->context != NULL) {
-        decor->unref(decor->context);
-    }
     dlclose(decor->library);
     *decor = (struct wayland_libdecor){0};
-    return SULFUR_STATUS_UNSUPPORTED;
+    return status;
 }
 
 sulfur_status sulfur_window_wayland_context_init(sulfur_window_context *context)
@@ -710,9 +802,8 @@ sulfur_status sulfur_window_wayland_context_destroy(sulfur_window_context *conte
         }
         native->graphics = NULL;
     }
-    if (native->libdecor.context != NULL) {
+    if (native->libdecor.context != NULL && !native->libdecor.failed) {
         native->libdecor.unref(native->libdecor.context);
-        dlclose(native->libdecor.library);
     }
     if (native->cursor_device != NULL) {
         wp_cursor_shape_device_v1_destroy(native->cursor_device);
@@ -767,6 +858,9 @@ sulfur_status sulfur_window_wayland_context_destroy(sulfur_window_context *conte
     }
     if (native->display != NULL) {
         wl_display_disconnect(native->display);
+    }
+    if (native->libdecor.library != NULL) {
+        dlclose(native->libdecor.library);
     }
     free(native);
     context->native = NULL;
@@ -1731,18 +1825,23 @@ static void libdecor_configure(struct libdecor_frame *frame,
     }
     struct libdecor_state *state = decor->state_new(width, height);
     if (state == NULL) {
-        native->presentation_status = SULFUR_STATUS_ALLOCATION_FAILED;
+        native->presentation_status = report_libdecor_failure(context, SULFUR_STATUS_ALLOCATION_FAILED,
+            "libdecor_state_new", NULL);
         return;
     }
     decor->frame_commit(frame, state, configuration);
     decor->state_free(state);
+    if (decor->failed) {
+        native->presentation_status = SULFUR_STATUS_INITIALIZATION_FAILED;
+        return;
+    }
     bool changed_size = window->confirmed.logical_width != (uint32_t)width ||
         window->confirmed.logical_height != (uint32_t)height;
     sulfur_window_configure(window, (uint32_t)width, (uint32_t)height, fullscreen, maximized);
     window->confirmed.minimized = (flags & LIBDECOR_WINDOW_STATE_SUSPENDED) != 0;
     int offset_x = 0;
     int offset_y = 0;
-    if (!fullscreen) {
+    if (!fullscreen && decor->frame_translate_coordinate != NULL) {
         decor->frame_translate_coordinate(frame, 0, 0, &offset_x, &offset_y);
     }
     window->confirmed.decorated = offset_x > 0 || offset_y > 0;
@@ -1751,11 +1850,6 @@ static void libdecor_configure(struct libdecor_frame *frame,
         : SULFUR_WINDOW_DECORATION_PROVIDER_UNKNOWN;
     window->confirmed.outer_width = fullscreen ? (uint32_t)width : 0U;
     window->confirmed.outer_height = fullscreen ? (uint32_t)height : 0U;
-    if (!native->configured && !fullscreen && !window->confirmed.decorated &&
-        context->decoration_manager == NULL) {
-        native->presentation_status = SULFUR_STATUS_UNSUPPORTED;
-        return;
-    }
     native->configured = true;
     if (changed_size && native->graphics_target != NULL && window->confirmed.visible &&
         !window->confirmed.minimized &&
@@ -1796,34 +1890,43 @@ static struct libdecor_frame_interface libdecor_frame_interface = {
     .dismiss_popup = libdecor_dismiss_popup,
 };
 
-static sulfur_status dispatch_events(sulfur_window_context *context, int timeout);
-
 static sulfur_status wait_for_configure(sulfur_window *window)
 {
     struct sulfur_wayland_context *context = window->context->native;
     struct sulfur_wayland_window *native = window->native;
     struct timespec start;
+    sulfur_status status = SULFUR_STATUS_SUCCESS;
+    const char *detail = NULL;
     if (clock_gettime(CLOCK_MONOTONIC, &start) != 0) {
-        return SULFUR_STATUS_INITIALIZATION_FAILED;
+        status = SULFUR_STATUS_INITIALIZATION_FAILED;
+        detail = strerror(errno);
     }
-    while (!native->configured && native->presentation_status == SULFUR_STATUS_SUCCESS &&
-           !window->confirmed.close_requested) {
+    while (status == SULFUR_STATUS_SUCCESS && !native->configured &&
+           native->presentation_status == SULFUR_STATUS_SUCCESS && !window->confirmed.close_requested) {
         if (native->libdecor_frame != NULL && context->libdecor.failed) {
-            return SULFUR_STATUS_UNSUPPORTED;
+            status = SULFUR_STATUS_INITIALIZATION_FAILED;
+            break;
         }
-        sulfur_status status = dispatch_events(window->context, 50);
-        if (status != SULFUR_STATUS_SUCCESS) {
-            return status;
-        }
-        struct timespec now;
-        if (clock_gettime(CLOCK_MONOTONIC, &now) != 0 ||
-            now.tv_sec - start.tv_sec > 3 ||
-            (now.tv_sec - start.tv_sec == 3 && now.tv_nsec >= start.tv_nsec)) {
-            return SULFUR_STATUS_INITIALIZATION_FAILED;
+        status = dispatch_events(window->context, 50);
+        if (status == SULFUR_STATUS_SUCCESS && !native->configured && initial_event_timed_out(&start)) {
+            status = SULFUR_STATUS_INITIALIZATION_FAILED;
+            detail = "Timed out waiting for Wayland";
         }
     }
-    return window->confirmed.close_requested ? SULFUR_STATUS_RESOURCE_BUSY
-        : native->presentation_status;
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = window->confirmed.close_requested ? SULFUR_STATUS_RESOURCE_BUSY : native->presentation_status;
+    }
+    return status != SULFUR_STATUS_SUCCESS && native->libdecor_frame != NULL
+        ? report_libdecor_failure(context, status, "initial configure after libdecor_frame_map", detail) : status;
+}
+
+static sulfur_status create_content_surface(sulfur_window *window)
+{
+    struct sulfur_wayland_context *context = window->context->native;
+    struct sulfur_wayland_window *native = window->native;
+    native->surface = wl_compositor_create_surface(context->compositor);
+    return native->surface != NULL && wl_surface_add_listener(native->surface, &surface_listener, window) == 0
+        ? SULFUR_STATUS_SUCCESS : SULFUR_STATUS_INITIALIZATION_FAILED;
 }
 
 static sulfur_status create_libdecor_window(sulfur_window *window, const sulfur_window_config *config)
@@ -1831,14 +1934,21 @@ static sulfur_status create_libdecor_window(sulfur_window *window, const sulfur_
     struct sulfur_wayland_context *context = window->context->native;
     struct sulfur_wayland_window *native = window->native;
     struct wayland_libdecor *decor = &context->libdecor;
-    sulfur_status status = initialize_libdecor(context);
+    sulfur_status status = initialize_libdecor(context, config->decoration_mode == SULFUR_WINDOW_DECORATION_LIBDECOR);
     if (status != SULFUR_STATUS_SUCCESS) {
         return status;
     }
+    status = create_content_surface(window);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return report_libdecor_failure(context, status, "Wayland content surface creation", NULL);
+    }
+    struct sulfur_wayland_context *previous = dispatching_libdecor;
+    dispatching_libdecor = context;
     native->libdecor_frame = decor->decorate(decor->context, native->surface,
         &libdecor_frame_interface, window);
-    if (native->libdecor_frame == NULL) {
-        return SULFUR_STATUS_INITIALIZATION_FAILED;
+    dispatching_libdecor = previous;
+    if (native->libdecor_frame == NULL || decor->failed) {
+        return report_libdecor_failure(context, SULFUR_STATUS_INITIALIZATION_FAILED, "libdecor_decorate", NULL);
     }
     window->confirmed.decoration_mode = SULFUR_WINDOW_DECORATION_LIBDECOR;
     native->floating_width = config->width;
@@ -1848,17 +1958,26 @@ static sulfur_status create_libdecor_window(sulfur_window *window, const sulfur_
     set_size_limits(window);
     decor->frame_map(native->libdecor_frame);
     status = wait_for_configure(window);
-    if (status == SULFUR_STATUS_SUCCESS && config->maximized) {
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    if (config->maximized) {
         decor->frame_set_maximized(native->libdecor_frame);
     }
-    if (status == SULFUR_STATUS_SUCCESS && config->fullscreen) {
+    if (config->fullscreen) {
         decor->frame_set_fullscreen(native->libdecor_frame, NULL);
     }
-    if (status == SULFUR_STATUS_SUCCESS) {
-        status = create_graphics_surface(context, native->surface,
-            &native->vulkan_surface, &native->graphics_target);
+    status = create_graphics_surface(context, native->surface, &native->vulkan_surface, &native->graphics_target);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return report_libdecor_failure(context, status, "Vulkan content surface creation", NULL);
     }
-    return status;
+    if (config->visible) {
+        status = sulfur_window_wayland_present_solid(window, 32U, 32U, 32U);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            return report_libdecor_failure(context, status, "initial Vulkan presentation", NULL);
+        }
+    }
+    return SULFUR_STATUS_SUCCESS;
 }
 
 sulfur_status sulfur_window_wayland_create(sulfur_window *window,
@@ -1875,36 +1994,33 @@ sulfur_status sulfur_window_wayland_create(sulfur_window *window,
     window->native = native;
     native->can_maximize = true;
     native->can_minimize = true;
-    native->surface = wl_compositor_create_surface(context->compositor);
-    if (native->surface == NULL ||
-        wl_surface_add_listener(native->surface, &surface_listener, window) < 0) {
-        return SULFUR_STATUS_INITIALIZATION_FAILED;
-    }
     if (config->decoration_mode == SULFUR_WINDOW_DECORATION_AUTO ||
         config->decoration_mode == SULFUR_WINDOW_DECORATION_LIBDECOR) {
         sulfur_status status = create_libdecor_window(window, config);
         if (status == SULFUR_STATUS_SUCCESS) {
-            return config->visible ? sulfur_window_wayland_present_solid(window, 32U, 32U, 32U)
-                                   : SULFUR_STATUS_SUCCESS;
+            return status;
         }
         if (config->decoration_mode == SULFUR_WINDOW_DECORATION_LIBDECOR ||
             wl_display_get_error(context->display) != 0 || window->confirmed.close_requested ||
+            native->graphics_target != NULL ||
             (status != SULFUR_STATUS_UNSUPPORTED && status != SULFUR_STATUS_INITIALIZATION_FAILED)) {
             return status;
         }
         if (native->libdecor_frame != NULL) {
             context->libdecor.frame_unref(native->libdecor_frame);
             native->libdecor_frame = NULL;
+        }
+        if (native->surface != NULL) {
             wl_surface_destroy(native->surface);
-            native->surface = wl_compositor_create_surface(context->compositor);
-            if (native->surface == NULL ||
-                wl_surface_add_listener(native->surface, &surface_listener, window) < 0) {
-                return SULFUR_STATUS_INITIALIZATION_FAILED;
-            }
+            native->surface = NULL;
         }
         native->configured = false;
         native->presentation_status = SULFUR_STATUS_SUCCESS;
         window->confirmed.minimized = false;
+    }
+    sulfur_status surface_status = create_content_surface(window);
+    if (surface_status != SULFUR_STATUS_SUCCESS) {
+        return surface_status;
     }
     window->confirmed.decoration_mode = config->decoration_mode;
     native->xdg_surface = xdg_wm_base_get_xdg_surface(context->wm_base, native->surface);

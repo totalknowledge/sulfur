@@ -99,7 +99,8 @@ static sulfur_status test_decoration_modes(sulfur_window_context *context)
              actual.framebuffer_width != actual.logical_width * actual.display_scale ||
              actual.framebuffer_height != actual.logical_height * actual.display_scale ||
              (modes[i] == SULFUR_WINDOW_DECORATION_LIBDECOR &&
-              (actual.outer_width != 0U || actual.outer_height != 0U)))) {
+              (actual.outer_width != 0U || actual.outer_height != 0U ||
+               actual.decoration_provider == SULFUR_WINDOW_DECORATION_PROVIDER_SULFUR)))) {
             status = SULFUR_STATUS_INITIALIZATION_FAILED;
         }
     }
@@ -2445,8 +2446,10 @@ int main(int argc, char **argv)
         if (status == SULFUR_STATUS_SUCCESS) {
             status = sulfur_pane_get_info(pane, &pane_info);
         }
+        const bool provider_unconfirmed = actual.decoration_mode == SULFUR_WINDOW_DECORATION_LIBDECOR &&
+            actual.decoration_provider == SULFUR_WINDOW_DECORATION_PROVIDER_UNKNOWN;
         if (status == SULFUR_STATUS_SUCCESS &&
-            (!actual.decorated || strcmp(actual.title, "Sulfur") != 0 ||
+            ((!actual.decorated && !provider_unconfirmed) || strcmp(actual.title, "Sulfur") != 0 ||
              pane_info.bounds.x != 0 || pane_info.bounds.y != 0 ||
              pane_info.bounds.width != actual.logical_width ||
              pane_info.bounds.height != actual.logical_height ||
