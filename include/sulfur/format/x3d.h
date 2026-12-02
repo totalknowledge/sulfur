@@ -150,6 +150,9 @@ typedef enum sulfur_x3d_diagnostic_kind {
     SULFUR_X3D_DIAGNOSTIC_REFERENCE,
     SULFUR_X3D_DIAGNOSTIC_LIMIT,
     SULFUR_X3D_DIAGNOSTIC_UNSUPPORTED,
+    SULFUR_X3D_DIAGNOSTIC_VERSION,
+    SULFUR_X3D_DIAGNOSTIC_CONVERSION,
+    SULFUR_X3D_DIAGNOSTIC_DEFERRED_EXECUTION,
 } sulfur_x3d_diagnostic_kind;
 
 typedef struct sulfur_x3d_document_diagnostic {
@@ -157,6 +160,8 @@ typedef struct sulfur_x3d_document_diagnostic {
     size_t line, column;
     char node[80], field[80], reason[192];
     char source[512];
+    char def[80], effective_url[512];
+    size_t occurrences;
 } sulfur_x3d_document_diagnostic;
 
 void sulfur_x3d_config_default(sulfur_x3d_config *config);

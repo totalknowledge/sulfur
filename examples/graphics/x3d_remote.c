@@ -3,6 +3,7 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <time.h>
 
 enum { MAX_DOCUMENT_BYTES = 16 << 20 };
@@ -74,16 +75,30 @@ static sulfur_status fetch_scene_resource(x3d_remote_scene *job, const char *url
 }
 
 struct gallery_resource_location {
-    char *resolved, *effective;
+    struct gallery_resource_location *next;
+    char *resolved;
+    sulfur_http_response response;
+    sulfur_status status;
 };
 
-static void release_gallery_resource(const void *data, void *user)
+static void clear_gallery_resources(x3d_remote_scene *job)
 {
-    struct gallery_resource_location *location = user;
-    free((void *)data);
-    free(location->resolved);
-    free(location->effective);
-    free(location);
+    while (job->resources != NULL) {
+        struct gallery_resource_location *resource = job->resources;
+        job->resources = resource->next;
+        sulfur_http_response_destroy(&resource->response);
+        free(resource->resolved);
+        free(resource);
+    }
+}
+
+static void retrieval_reason(char *reason, size_t size, sulfur_status status, const sulfur_http_response *response)
+{
+    if (response->result == SULFUR_HTTP_TIMEOUT) snprintf(reason,size,"Request timed out");
+    else if (response->result == SULFUR_HTTP_RESPONSE_LIMIT) snprintf(reason,size,"Resource exceeds the download limit");
+    else if (response->status_code != 0 && response->status_code != 200) snprintf(reason,size,"HTTP %u",response->status_code);
+    else if (response->diagnostic[0] != '\0') snprintf(reason,size,"%.*s",(int)size-1,response->diagnostic);
+    else snprintf(reason,size,"%s",sulfur_status_string(status));
 }
 
 static sulfur_status resolve_gallery_asset(const char *source, const char *reference, size_t limit, void *user,
@@ -97,10 +112,33 @@ static sulfur_status resolve_gallery_asset(const char *source, const char *refer
     char *url = NULL;
     sulfur_status status = sulfur_http_resolve_url(source, reference, &job->http, &url);
     if (status != SULFUR_STATUS_SUCCESS) {
+        snprintf(location->failure_url,sizeof(location->failure_url),"%s",reference);
+        snprintf(location->failure_reason,sizeof(location->failure_reason),"URL resolution: %s",sulfur_status_string(status));
         return status;
+    }
+    for (const struct gallery_resource_location *entry = job->resources; entry != NULL; entry = entry->next) {
+        if (strcmp(entry->resolved,url) != 0 &&
+            (entry->response.effective_url == NULL || strcmp(entry->response.effective_url,url) != 0)) continue;
+        const char *effective = entry->response.effective_url != NULL ? entry->response.effective_url : entry->resolved;
+        free(url);
+        if (entry->status != SULFUR_STATUS_SUCCESS) {
+            snprintf(location->failure_url,sizeof(location->failure_url),"%s",effective);
+            retrieval_reason(location->failure_reason,sizeof(location->failure_reason),entry->status,&entry->response);
+            return entry->status;
+        }
+        if (entry->response.size > limit) {
+            snprintf(location->failure_url,sizeof(location->failure_url),"%s",effective);
+            snprintf(location->failure_reason,sizeof(location->failure_reason),"Resource exceeds the composition limit");
+            return SULFUR_STATUS_INVALID_RANGE;
+        }
+        *location = (sulfur_asset_location){.resolved = entry->resolved,.effective = effective};
+        *output = (sulfur_asset_resource){.data = entry->response.body,.size = entry->response.size};
+        return SULFUR_STATUS_SUCCESS;
     }
     const size_t available = MAX_EXTERNAL_TRANSFER - job->external_bytes;
     if (job->external_requests == MAX_EXTERNAL_REQUESTS || available == 0) {
+        snprintf(location->failure_url,sizeof(location->failure_url),"%s",url);
+        snprintf(location->failure_reason,sizeof(location->failure_reason),"Gallery request or transfer limit exceeded");
         free(url);
         return SULFUR_STATUS_INVALID_RANGE;
     }
@@ -114,12 +152,27 @@ static sulfur_status resolve_gallery_asset(const char *source, const char *refer
         if (owned == NULL) {
             status = SULFUR_STATUS_ALLOCATION_FAILED;
         } else {
-            *owned = (struct gallery_resource_location){url, response.effective_url};
-            *location = (sulfur_asset_location){url, owned->effective != NULL ? owned->effective : url};
-            *output = (sulfur_asset_resource){response.body, response.size, release_gallery_resource, owned};
-            response.body = NULL;
-            response.effective_url = NULL;
+            *owned = (struct gallery_resource_location){.next = job->resources,.resolved = url,.response = response,.status = status};
+            job->resources = owned;
+            *location = (sulfur_asset_location){.resolved = url,.effective = response.effective_url != NULL ? response.effective_url : url};
+            *output = (sulfur_asset_resource){.data = response.body,.size = response.size};
+            response = (sulfur_http_response){0};
             url = NULL;
+        }
+    }
+    if (status != SULFUR_STATUS_SUCCESS) {
+        snprintf(location->failure_url,sizeof(location->failure_url),"%s",response.effective_url != NULL ? response.effective_url : url);
+        retrieval_reason(location->failure_reason,sizeof(location->failure_reason),status,&response);
+        if (status == SULFUR_STATUS_TRANSFER_FAILED && (response.status_code == 404 || response.status_code == 410)) {
+            struct gallery_resource_location *owned = malloc(sizeof(*owned));
+            if (owned != NULL) {
+                free(response.body);
+                response.body = NULL;
+                *owned = (struct gallery_resource_location){.next = job->resources,.resolved = url,.response = response,.status = status};
+                job->resources = owned;
+                response = (sulfur_http_response){0};
+                url = NULL;
+            }
         }
     }
     sulfur_http_response_destroy(&response);
@@ -174,18 +227,15 @@ sulfur_status x3d_remote_open(x3d_remote_scene *job, const char *url)
         }
     } else {
         job->label = "Retrieval failed";
-        if (response.result == SULFUR_HTTP_TIMEOUT) {
-            snprintf(job->diagnostic.reason, sizeof(job->diagnostic.reason), "Request timed out");
-        } else if (response.result == SULFUR_HTTP_RESPONSE_LIMIT) {
-            snprintf(job->diagnostic.reason, sizeof(job->diagnostic.reason), "Scene exceeds the download limit");
-        } else if (response.status_code != 0 && response.status_code != 200) {
-            snprintf(job->diagnostic.reason, sizeof(job->diagnostic.reason), "HTTP %u", response.status_code);
-        } else if (response.diagnostic[0] != '\0') {
-            snprintf(job->diagnostic.reason, sizeof(job->diagnostic.reason), "%.*s",
-                (int)sizeof(job->diagnostic.reason) - 1, response.diagnostic);
-        }
+        job->diagnostic.kind = SULFUR_X3D_DIAGNOSTIC_IO;
+        job->diagnostic.occurrences = 1;
+        snprintf(job->diagnostic.source, sizeof(job->diagnostic.source), "%s", url);
+        snprintf(job->diagnostic.effective_url, sizeof(job->diagnostic.effective_url), "%s",
+            response.effective_url != NULL ? response.effective_url : canonical != NULL ? canonical : url);
+        retrieval_reason(job->diagnostic.reason,sizeof(job->diagnostic.reason),status,&response);
     }
     sulfur_http_response_destroy(&response);
+    clear_gallery_resources(job);
     free(canonical);
     if (remote_load_expired(job)) {
         status = SULFUR_STATUS_INVALID_RANGE;
@@ -202,6 +252,8 @@ sulfur_status x3d_remote_open(x3d_remote_scene *job, const char *url)
 sulfur_status x3d_remote_load_inline(x3d_remote_scene *scene,sulfur_x3d_inline_job *job)
 {
     if (scene == NULL || job == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
+    scene->external_requests = 0;
+    scene->external_bytes = 0;
     const uint64_t started = remote_time_ms();
     scene->deadline_ms = started != 0 ? started+30000 : 0;
     sulfur_x3d_config config;
@@ -213,11 +265,14 @@ sulfur_status x3d_remote_load_inline(x3d_remote_scene *scene,sulfur_x3d_inline_j
     config.cancelled = remote_cancelled;
     config.cancel_user = scene;
     config.resolve_user = scene;
-    return sulfur_x3d_inline_job_load(job,&config);
+    const sulfur_status status = sulfur_x3d_inline_job_load(job,&config);
+    clear_gallery_resources(scene);
+    return status;
 }
 
 void x3d_remote_close(x3d_remote_scene *job)
 {
+    clear_gallery_resources(job);
     sulfur_x3d_destroy(job->model);
     sulfur_x3d_document_destroy(job->document);
     job->model = NULL;

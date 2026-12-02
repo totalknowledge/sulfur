@@ -36,6 +36,7 @@ struct scene_backdrop {
     struct scene_backdrop *next;
     const sulfur_environment_source *source;
     sulfur_graphics_environment *resource;
+    uint64_t revision;
 };
 
 struct sulfur_graphics_scene_renderer {
@@ -436,16 +437,28 @@ sulfur_status sulfur_graphics_scene_renderer_prepare(sulfur_graphics_scene_rende
         uint64_t mesh_revision;
         (void)sulfur_scene_instance_mesh_resource(instance,mesh_id,&mesh_revision);
         if (renderer->mesh_revisions[mesh_id] != mesh_revision) {
-            status = sulfur_graphics_mesh_update_attributes(mesh,&source->geometry);
+            status = sulfur_graphics_mesh_update_attributes(mesh,&source->geometry,
+                sulfur_scene_instance_mesh_geometry_replaced(instance,mesh_id));
             if (status != SULFUR_STATUS_SUCCESS) return status;
             renderer->mesh_revisions[mesh_id] = mesh_revision;
             ++renderer->stats.mesh_attribute_updates;
         }
         if (item->variant != NULL && item->mesh_revision != mesh_revision) {
+            item->variant->geometry = mesh->geometry;
             item->variant->source_positions = source->geometry.positions;
+            item->variant->source_indices = source->geometry.indices;
             for (uint32_t section = 0; section < mesh->section_count; ++section) {
-                item->variant->sections[section].center = mesh->sections[section].center;
-                if (item->variant->backs != NULL) item->variant->backs[section].center = mesh->sections[section].center;
+                const graphics_mesh_section *updated = &mesh->sections[section];
+                graphics_mesh_section *front = &item->variant->sections[section];
+                front->center = updated->center;
+                front->first_index = updated->first_index;
+                front->index_count = updated->index_count;
+                if (item->variant->backs != NULL) {
+                    graphics_mesh_section *back = &item->variant->backs[section];
+                    back->center = updated->center;
+                    back->first_index = updated->first_index;
+                    back->index_count = updated->index_count;
+                }
             }
         }
         item->mesh = mesh_id;
@@ -799,9 +812,23 @@ static sulfur_status draw_scene_background(sulfur_graphics_scene_renderer *rende
     const sulfur_environment_settings *settings = NULL;
     float exposure = lighting->exposure_ev;
     sulfur_graphics_tone_map tone_map = lighting->tone_map;
+    struct scene_backdrop **link = &renderer->backdrops;
+    while (*link != NULL) {
+        struct scene_backdrop *entry = *link;
+        if (entry->revision != 0 && (entry->source != background.source || entry->revision != background.source_revision) &&
+            entry->resource->lifetime.frame_references == 0) {
+            status = sulfur_graphics_environment_destroy(entry->resource);
+            if (status != SULFUR_STATUS_SUCCESS) return status;
+            *link = entry->next;
+            free(entry);
+        } else {
+            link = &entry->next;
+        }
+    }
     if (background.enabled) {
         struct scene_backdrop *entry = renderer->backdrops;
-        while (entry != NULL && entry->source != background.source) entry = entry->next;
+        while (entry != NULL && (entry->source != background.source || entry->revision != background.source_revision))
+            entry = entry->next;
         if (entry == NULL) {
             entry = calloc(1,sizeof(*entry));
             if (entry == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
@@ -812,6 +839,7 @@ static sulfur_status draw_scene_background(sulfur_graphics_scene_renderer *rende
                 return status;
             }
             entry->source = background.source;
+            entry->revision = background.source_revision;
             entry->next = renderer->backdrops;
             renderer->backdrops = entry;
         }
@@ -887,6 +915,7 @@ sulfur_status sulfur_graphics_scene_renderer_draw(sulfur_graphics_scene_renderer
         const sulfur_mat4f model = occurrence_resource(renderer,id)->model;
         const sulfur_graphics_mesh_draw mesh_draw = {.model=model,.view=draw->camera.view,.projection=draw->camera.projection,
             .lighting=&lighting,.disabled_maps=draw->disabled_maps,.unlit=draw->unlit,
+            .line_width=renderer->asset->nodes[id].line_width,
             .depth=sulfur_graphics_mesh_transform_depth(model,draw->depth),.deformer=occurrence_resource(renderer,id)->deformer};
         status = sulfur_graphics_mesh_draw_section(target,draw_mesh(renderer,id),item.section,item.back,&mesh_draw);
     }

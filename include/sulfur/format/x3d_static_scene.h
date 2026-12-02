@@ -37,6 +37,8 @@ typedef struct sulfur_x3d_scene_info {
     uint32_t initial_viewpoint, document_count;
     size_t inline_failure_count;
     sulfur_x3d_document_diagnostic first_inline_failure;
+    const sulfur_x3d_document_diagnostic *diagnostics;
+    size_t diagnostic_count, dropped_diagnostic_count;
 } sulfur_x3d_scene_info;
 
 typedef struct sulfur_x3d_binding {

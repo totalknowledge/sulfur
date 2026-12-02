@@ -4,12 +4,15 @@
 #include <sulfur/format/x3d_static_scene.h>
 #include <sulfur/network.h>
 
+struct gallery_resource_location;
+
 typedef struct x3d_remote_scene {
     sulfur_http_config http;
     bool (*cancelled)(void *user);
     void *cancel_user;
     unsigned external_requests;
     size_t external_bytes;
+    struct gallery_resource_location *resources;
     uint64_t deadline_ms;
     const char *label;
     sulfur_x3d_document_diagnostic diagnostic;

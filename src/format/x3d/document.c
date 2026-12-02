@@ -67,6 +67,8 @@ typedef struct node_record {
     const sulfur_x3d_field_definition *proto_fields;
     size_t proto_field_count;
     const char *defining_source, *prototype_failure;
+    const sulfur_x3d_document_diagnostic *prototype_diagnostics;
+    size_t prototype_diagnostic_count, prototype_diagnostics_omitted;
     bool behavior_only;
 } node_record;
 
@@ -170,7 +172,7 @@ static void diagnostic(sulfur_x3d_document_diagnostic *out, sulfur_x3d_diagnosti
     if (out == NULL) {
         return;
     }
-    *out = (sulfur_x3d_document_diagnostic){.kind = kind, .line = line, .column = column};
+    *out = (sulfur_x3d_document_diagnostic){.kind = kind, .line = line, .column = column, .occurrences = 1};
     if (node != NULL) {
         snprintf(out->node, sizeof(out->node), "%s", node);
     }
@@ -178,6 +180,14 @@ static void diagnostic(sulfur_x3d_document_diagnostic *out, sulfur_x3d_diagnosti
         snprintf(out->field, sizeof(out->field), "%s", field);
     }
     snprintf(out->reason, sizeof(out->reason), "%s", reason);
+}
+
+static void diagnostic_source(sulfur_x3d_document_diagnostic *out, const char *source)
+{
+    if (out == NULL || source == NULL) return;
+    snprintf(out->source, sizeof(out->source), "%s", source);
+    if (strncmp(source, "https://", 8) == 0 || strncmp(source, "http://", 7) == 0)
+        snprintf(out->effective_url, sizeof(out->effective_url), "%s", source);
 }
 
 static void fail(parse_state *state, sulfur_status status, sulfur_x3d_diagnostic_kind kind,
@@ -192,6 +202,8 @@ static void fail(parse_state *state, sulfur_status status, sulfur_x3d_diagnostic
     const size_t column = state->parser != NULL ? XML_GetCurrentColumnNumber64(state->parser)+1 :
         state->location != NULL ? state->location->column : 0;
     diagnostic(state->diagnostic,kind,line,column,state->node,field != NULL ? field : state->field,reason);
+    if (state->diagnostic != NULL && state->location != NULL && state->location->def != NULL)
+        snprintf(state->diagnostic->def, sizeof(state->diagnostic->def), "%s", state->location->def);
     if (state->parser != NULL) XML_StopParser(state->parser, XML_FALSE);
 }
 
@@ -701,7 +713,7 @@ static void start_element(void *user, const char *name, const char **attributes)
             document->info.version == NULL || *document->info.version == '\0') {
             invalid(state, SULFUR_X3D_DIAGNOSTIC_STRUCTURE, NULL, "X3D requires profile and version attributes");
         } else if (!known_version(document->info.version)) {
-            fail(state, SULFUR_STATUS_UNSUPPORTED, SULFUR_X3D_DIAGNOSTIC_UNSUPPORTED, "version",
+            fail(state, SULFUR_STATUS_UNSUPPORTED, SULFUR_X3D_DIAGNOSTIC_VERSION, "version",
                 "Expected X3D version 3.0 through 3.3, 4.0 or 4.1");
         }
     } else if (state->depth == 2) {
@@ -729,6 +741,14 @@ static void start_element(void *user, const char *name, const char **attributes)
         invalid(state, SULFUR_X3D_DIAGNOSTIC_STRUCTURE, NULL, "Document element is misplaced inside Scene");
     } else {
         append_node(state, name, attributes, count);
+        if (state->status != SULFUR_STATUS_SUCCESS && state->diagnostic != NULL) {
+            for (size_t i = 0; i < count; ++i) {
+                if (strcmp(attributes[2*i],"DEF") == 0) {
+                    snprintf(state->diagnostic->def,sizeof(state->diagnostic->def),"%s",attributes[2*i+1]);
+                    break;
+                }
+            }
+        }
     }
     state->node = state->current == SULFUR_X3D_NO_NODE ? NULL : document->nodes[state->current].node.type;
 }
@@ -858,6 +878,8 @@ typedef struct proto_template {
     struct proto_template *implementation;
     proto_library *implementation_library;
     const char *unavailable;
+    const sulfur_x3d_document_diagnostic *diagnostics;
+    size_t diagnostic_count, diagnostics_omitted;
     bool external;
 } proto_template;
 
@@ -1375,6 +1397,8 @@ static proto_template *resolve_external_prototype(proto_expansion *exp,const pro
     const sulfur_x3d_field *urls = sulfur_x3d_find_field(caller->document,declared->declaration,"url");
     char failures[192] = "";
     size_t used = 0;
+    sulfur_x3d_document_diagnostic attempts[8];
+    size_t count = 0, omitted = 0;
     for (size_t i = 0; urls != NULL && i < urls->count && i < exp->original->config.composition.max_requests; ++i) {
         const char *url = urls->value.strings[i];
         const char *fragment = strchr(url,'#');
@@ -1434,10 +1458,32 @@ static proto_template *resolve_external_prototype(proto_expansion *exp,const pro
                 return declared->implementation = implementation;
             }
         }
+        if (count < sizeof(attempts)/sizeof(*attempts)) {
+            if (result.kind == SULFUR_X3D_DIAGNOSTIC_NONE) {
+                diagnostic(&result,status == SULFUR_STATUS_INVALID_RANGE ? SULFUR_X3D_DIAGNOSTIC_LIMIT :
+                    !valid_fragment || status == SULFUR_STATUS_SUCCESS ? SULFUR_X3D_DIAGNOSTIC_REFERENCE :
+                        SULFUR_X3D_DIAGNOSTIC_IO,0,0,NULL,"url",reason);
+            }
+            if (result.effective_url[0] == '\0') {
+                const char *effective = library != NULL ? sulfur_x3d_get_info(library->document)->source : NULL;
+                snprintf(result.effective_url,sizeof(result.effective_url),"%s",effective != NULL ? effective : url);
+            }
+            attempts[count++] = result;
+        } else {
+            ++omitted;
+        }
         if (used < sizeof(failures)-1) {
             const int count = snprintf(failures+used,sizeof(failures)-used,"%s%.30s: %.70s",used == 0 ? "" : "; ",url,reason);
             if (count > 0) used += (size_t)count < sizeof(failures)-used ? (size_t)count : sizeof(failures)-used-1;
         }
+    }
+    if (count != 0) {
+        sulfur_x3d_document_diagnostic *kept = retain(&exp->parse,count*sizeof(*kept));
+        if (kept == NULL) return NULL;
+        memcpy(kept,attempts,count*sizeof(*kept));
+        declared->diagnostics = kept;
+        declared->diagnostic_count = count;
+        declared->diagnostics_omitted = omitted;
     }
     declared->unavailable = copy_string(&exp->parse,used != 0 ? failures : "External prototype has no URL alternatives");
     return NULL;
@@ -1468,6 +1514,11 @@ static uint32_t expand_prototype(proto_expansion *exp,const proto_frame *frame,c
         const uint32_t id = prototype_node(exp,instance,slot,scope);
         if (id == SULFUR_X3D_NO_NODE || !prototype_register(exp,id)) return SULFUR_X3D_NO_NODE;
         document->nodes[id].prototype_failure = unavailable != NULL ? unavailable : declared->unavailable;
+        if (unavailable == NULL) {
+            document->nodes[id].prototype_diagnostics = declared->diagnostics;
+            document->nodes[id].prototype_diagnostic_count = declared->diagnostic_count;
+            document->nodes[id].prototype_diagnostics_omitted = declared->diagnostics_omitted;
+        }
         return id;
     }
     proto_library *implementation = declared->external ? declared->implementation_library : caller;
@@ -1771,6 +1822,15 @@ const char *x3d_document_proto_failure(const sulfur_x3d_document *document,uint3
     return document->nodes[id].prototype_failure;
 }
 
+const sulfur_x3d_document_diagnostic *x3d_document_proto_diagnostics(const sulfur_x3d_document *document,uint32_t id,
+    size_t *count,size_t *omitted)
+{
+    const node_record *record = &document->nodes[id];
+    *count = record->prototype_diagnostic_count;
+    *omitted = record->prototype_diagnostics_omitted;
+    return record->prototype_diagnostics;
+}
+
 sulfur_status sulfur_x3d_document_load_memory(const void *data, size_t size, const char *source,
     const sulfur_x3d_config *requested, sulfur_x3d_document_diagnostic *out_diagnostic, sulfur_x3d_document **out)
 {
@@ -1787,6 +1847,7 @@ sulfur_status sulfur_x3d_document_load_memory(const void *data, size_t size, con
     const sulfur_x3d_config config = effective_config(requested);
     if (size > config.limits.max_bytes || sizeof(sulfur_x3d_document) > config.limits.max_retained_bytes) {
         diagnostic(out_diagnostic, SULFUR_X3D_DIAGNOSTIC_LIMIT, 0, 0, NULL, NULL, "Document size limit exceeded");
+        diagnostic_source(out_diagnostic, source);
         return SULFUR_STATUS_INVALID_RANGE;
     }
     sulfur_x3d_document *document = calloc(1, sizeof(*document));
@@ -1872,6 +1933,7 @@ sulfur_status sulfur_x3d_document_load_memory(const void *data, size_t size, con
         document->info.retained_bytes = document->retained;
         *out = document;
     } else {
+        if (out_diagnostic != NULL && out_diagnostic->kind != SULFUR_X3D_DIAGNOSTIC_NONE) diagnostic_source(out_diagnostic, source);
         sulfur_x3d_document_destroy(document);
     }
     return state.status;
@@ -1969,7 +2031,7 @@ sulfur_status x3d_document_resolve_reference(const sulfur_x3d_document *document
     if (status != SULFUR_STATUS_SUCCESS) {
         if (resource->release != NULL) resource->release(resource->data,resource->user);
         *resource = (sulfur_asset_resource){0};
-        *location = (sulfur_asset_location){0};
+        location->resolved = location->effective = NULL;
     }
     return status;
 }

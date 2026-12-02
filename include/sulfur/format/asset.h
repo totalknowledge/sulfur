@@ -21,6 +21,8 @@ typedef sulfur_status (*sulfur_asset_resolve_fn)(const char *path, size_t max_by
 typedef struct sulfur_asset_location {
     const char *resolved;
     const char *effective;
+    char failure_url[512];
+    char failure_reason[192];
 } sulfur_asset_location;
 
 /* Locations are canonical when available and borrowed for the lifetime of resource. */

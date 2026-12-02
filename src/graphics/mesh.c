@@ -830,30 +830,47 @@ sulfur_status sulfur_graphics_mesh_create_reusing_images(sulfur_graphics_context
     return mesh_create(context,asset,NULL,candidates,count,out);
 }
 
-sulfur_status sulfur_graphics_mesh_update_attributes(sulfur_graphics_mesh *mesh,const sulfur_mesh_asset *asset)
+sulfur_status sulfur_graphics_mesh_update_attributes(sulfur_graphics_mesh *mesh,const sulfur_mesh_asset *asset,
+    bool replace_geometry)
 {
     sulfur_graphics_geometry *geometry = mesh->geometry;
     if (geometry->frame_references != 0) return SULFUR_STATUS_RESOURCE_BUSY;
-    if (asset->vertex_count != geometry->vertex_count || asset->indices != mesh->source_indices ||
-        (asset->normals != NULL) != geometry->has_normals) return SULFUR_STATUS_UNSUPPORTED;
-    const size_t stride = (geometry->has_normals ? SULFUR_GRAPHICS_VERTEX_STRIDE :
-        SULFUR_GRAPHICS_VERTEX_STRIDE_WITHOUT_NORMALS)/sizeof(float);
-    const size_t bytes = stride*asset->vertex_count*sizeof(float);
-    float *storage = malloc(bytes);
-    if (storage == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
-    sulfur_status status = sulfur_buffer_read(geometry->vertices,0,storage,bytes);
-    for (uint32_t i = 0; i < asset->vertex_count && status == SULFUR_STATUS_SUCCESS; ++i) {
-        float *vertex = storage+i*stride;
-        const sulfur_vec3f p = asset->positions[i];
-        memcpy(vertex,(float[]){p.x,p.y,p.z},3*sizeof(float));
-        if (geometry->has_normals) {
-            const sulfur_vec3f n = asset->normals[i];
-            memcpy(vertex+SULFUR_GRAPHICS_VERTEX_NORMAL_OFFSET/sizeof(float),(float[]){n.x,n.y,n.z},3*sizeof(float));
+    if (asset->section_count != mesh->section_count) return SULFUR_STATUS_INVALID_ARGUMENT;
+    if (replace_geometry) {
+        sulfur_graphics_geometry *replacement = NULL;
+        sulfur_status status = sulfur_graphics_geometry_create_mesh(mesh->context,asset,&replacement);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_graphics_geometry_destroy(geometry);
+            if (status != SULFUR_STATUS_SUCCESS) {
+                (void)sulfur_graphics_geometry_destroy(replacement);
+                return status;
+            }
+            geometry = mesh->geometry = replacement;
+            mesh->source_indices = asset->indices;
         }
+        if (status != SULFUR_STATUS_SUCCESS) return status;
+    } else {
+        if (asset->vertex_count != geometry->vertex_count || asset->indices != mesh->source_indices ||
+            (asset->normals != NULL) != geometry->has_normals) return SULFUR_STATUS_UNSUPPORTED;
+        const size_t stride = (geometry->has_normals ? SULFUR_GRAPHICS_VERTEX_STRIDE :
+            SULFUR_GRAPHICS_VERTEX_STRIDE_WITHOUT_NORMALS)/sizeof(float);
+        const size_t bytes = stride*asset->vertex_count*sizeof(float);
+        float *storage = malloc(bytes);
+        if (storage == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+        sulfur_status status = sulfur_buffer_read(geometry->vertices,0,storage,bytes);
+        for (uint32_t i = 0; i < asset->vertex_count && status == SULFUR_STATUS_SUCCESS; ++i) {
+            float *vertex = storage+i*stride;
+            const sulfur_vec3f p = asset->positions[i];
+            memcpy(vertex,(float[]){p.x,p.y,p.z},3*sizeof(float));
+            if (geometry->has_normals) {
+                const sulfur_vec3f n = asset->normals[i];
+                memcpy(vertex+SULFUR_GRAPHICS_VERTEX_NORMAL_OFFSET/sizeof(float),(float[]){n.x,n.y,n.z},3*sizeof(float));
+            }
+        }
+        if (status == SULFUR_STATUS_SUCCESS) status = sulfur_buffer_write(geometry->vertices,0,storage,bytes);
+        free(storage);
+        if (status != SULFUR_STATUS_SUCCESS) return status;
     }
-    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_buffer_write(geometry->vertices,0,storage,bytes);
-    free(storage);
-    if (status != SULFUR_STATUS_SUCCESS) return status;
     geometry->revision = ++mesh->context->resource_revision;
     mesh->source_positions = asset->positions;
     const sulfur_aabbf bounds = asset->bounds.box;
@@ -869,6 +886,8 @@ sulfur_status sulfur_graphics_mesh_update_attributes(sulfur_graphics_mesh *mesh,
             max = (sulfur_vec3f){fmaxf(max.x,p.x),fmaxf(max.y,p.y),fmaxf(max.z,p.z)};
         }
         mesh->sections[i].center = sulfur_vec3f_add(sulfur_vec3f_scale(min,.5f),sulfur_vec3f_scale(max,.5f));
+        mesh->sections[i].first_index = section->first_index;
+        mesh->sections[i].index_count = section->index_count;
     }
     return SULFUR_STATUS_SUCCESS;
 }
@@ -1151,6 +1170,8 @@ static sulfur_status draw_section(sulfur_graphics_target *target, sulfur_graphic
     if (material->coverage == SULFUR_GRAPHICS_COVERAGE_BLENDED) {
         depth.write = false;
     }
+    const size_t first_draw = target->draw_count;
+    sulfur_status status;
     if ((material->shading != SULFUR_GRAPHICS_SHADING_UNLIT &&
         (material->shading == SULFUR_GRAPHICS_SHADING_PBR || draw->lighting != NULL)) ||
         (draw->lighting != NULL && draw->lighting->fog != NULL)) {
@@ -1159,13 +1180,18 @@ static sulfur_status draw_section(sulfur_graphics_target *target, sulfur_graphic
             .exposure_ev = draw->exposure_ev, .tone_map = draw->tone_map,
         };
         lit_material.receive_shadows &= !draw->ignore_shadows;
-        return sulfur_graphics_draw_lit_range(target, geometry, &lit_material,
+        status = sulfur_graphics_draw_lit_range(target, geometry, &lit_material,
             draw->lighting != NULL ? draw->lighting : &lighting,
             draw->model, draw->view, draw->projection, depth, section->topology, section->first_index, section->index_count);
+    } else {
+        status = sulfur_graphics_draw_material_range(target, geometry, material,
+            draw->lights, draw->light_count, draw->model, draw->view, draw->projection, depth,
+            section->topology, section->first_index, section->index_count);
     }
-    return sulfur_graphics_draw_material_range(target, geometry, material,
-        draw->lights, draw->light_count, draw->model, draw->view, draw->projection, depth,
-        section->topology, section->first_index, section->index_count);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        for (size_t i = first_draw; i < target->draw_count; ++i) target->draws[i].line_width = draw->line_width;
+    }
+    return status;
 }
 
 sulfur_status sulfur_graphics_mesh_draw_section(sulfur_graphics_target *target, const sulfur_graphics_mesh *mesh,
@@ -1282,6 +1308,8 @@ sulfur_status sulfur_graphics_draw_scene_mesh(sulfur_graphics_target *target,
         return status;
     }
     sulfur_graphics_mesh_draw resolved = *draw;
+    const sulfur_scene_asset *asset = sulfur_scene_instance_get_asset(instance);
+    if (resolved.line_width == 0) resolved.line_width = asset->nodes[occurrence].line_width;
     status = sulfur_scene_instance_get_render_transform(instance, occurrence, origin, &resolved.model);
     if (status == SULFUR_STATUS_SUCCESS) {
         resolved.depth = sulfur_graphics_mesh_transform_depth(resolved.model,resolved.depth);

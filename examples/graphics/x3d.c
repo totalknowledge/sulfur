@@ -319,6 +319,52 @@ typedef struct gallery {
     char status[384];
 } gallery;
 
+static const char *diagnostic_category(sulfur_x3d_diagnostic_kind kind)
+{
+    switch (kind) {
+    case SULFUR_X3D_DIAGNOSTIC_IO: return "Resource retrieval";
+    case SULFUR_X3D_DIAGNOSTIC_XML: return "XML parsing";
+    case SULFUR_X3D_DIAGNOSTIC_STRUCTURE:
+    case SULFUR_X3D_DIAGNOSTIC_FIELD:
+    case SULFUR_X3D_DIAGNOSTIC_REFERENCE: return "Invalid authored content";
+    case SULFUR_X3D_DIAGNOSTIC_LIMIT: return "Resource or composition limit";
+    case SULFUR_X3D_DIAGNOSTIC_UNSUPPORTED: return "Unsupported functionality";
+    case SULFUR_X3D_DIAGNOSTIC_VERSION: return "Unsupported specification version";
+    case SULFUR_X3D_DIAGNOSTIC_CONVERSION: return "Scene conversion";
+    case SULFUR_X3D_DIAGNOSTIC_DEFERRED_EXECUTION: return "Deferred executable content";
+    default: return "X3D";
+    }
+}
+
+static bool same_diagnostic_group(const sulfur_x3d_document_diagnostic *a, const sulfur_x3d_document_diagnostic *b)
+{
+    return a->kind == b->kind && strcmp(a->node, b->node) == 0 && strcmp(a->field, b->field) == 0 &&
+        strcmp(a->reason, b->reason) == 0 && (a->kind != SULFUR_X3D_DIAGNOSTIC_IO ||
+            strcmp(a->effective_url,b->effective_url) == 0);
+}
+
+static void log_diagnostics(const sulfur_x3d_scene_info *scene)
+{
+    for (size_t i = 0; i < scene->diagnostic_count; ++i) {
+        const sulfur_x3d_document_diagnostic *entry = &scene->diagnostics[i];
+        size_t first = 0;
+        while (first < i && !same_diagnostic_group(entry, &scene->diagnostics[first])) ++first;
+        if (first != i) continue;
+        size_t occurrences = entry->occurrences;
+        for (size_t j = i + 1; j < scene->diagnostic_count; ++j) {
+            if (same_diagnostic_group(entry, &scene->diagnostics[j])) occurrences += scene->diagnostics[j].occurrences;
+        }
+        fprintf(stderr, "X3D diagnostic [%s] ×%zu %s%s%s%s%s · %s (%s:%zu:%zu)%s%s\n",
+            diagnostic_category(entry->kind), occurrences, entry->node, entry->def[0] ? " DEF " : "", entry->def,
+            entry->field[0] ? "." : "", entry->field, entry->reason,
+            entry->source[0] ? entry->source : "unknown source", entry->line, entry->column,
+            strcmp(entry->effective_url,entry->source) != 0 && entry->effective_url[0] ? " · " : "",
+            strcmp(entry->effective_url,entry->source) != 0 ? entry->effective_url : "");
+    }
+    if (scene->dropped_diagnostic_count != 0)
+        fprintf(stderr, "X3D diagnostic collection omitted %zu occurrences\n", scene->dropped_diagnostic_count);
+}
+
 static void note(gallery *state, bool error, const char *format, ...)
 {
     va_list args;
@@ -590,13 +636,10 @@ static bool show_document(gallery *state, sulfur_x3d_document *document, sulfur_
     } else {
         note(state, false, "%s · %s", milestone, source);
     }
-    printf("X3D %zu/%d %s: %s, version %s, %s, %u meshes, %u documents\n", state->shown + 1, SCENE_COUNT,
-        manifest[state->shown].title, source, info->version, milestone, asset->mesh_count, scene->document_count);
-    if (scene->inline_failure_count != 0) {
-        const sulfur_x3d_document_diagnostic *failure = &scene->first_inline_failure;
-        fprintf(stderr, "Inline %s:%zu:%zu: %s (%zu unresolved)\n",
-            failure->source, failure->line, failure->column, failure->reason, scene->inline_failure_count);
-    }
+    printf("X3D %zu/%d %s: %s, version %s, %s, %u meshes, %u documents, %zu warnings\n", state->shown + 1, SCENE_COUNT,
+        manifest[state->shown].title, source, info->version, milestone, asset->mesh_count, scene->document_count,
+        scene->unsupported_count);
+    log_diagnostics(scene);
     fflush(stdout);
     return true;
 }
@@ -688,6 +731,8 @@ static void poll_scene_load(gallery *state)
         } else {
             const sulfur_x3d_document_diagnostic *failure = &job->remote.diagnostic;
             const char *reason = failure->reason[0] == '\0' ? sulfur_status_string(job->status) : failure->reason;
+            fprintf(stderr, "X3D diagnostic [%s] %s:%zu:%zu · %s\n", diagnostic_category(failure->kind),
+                failure->effective_url[0] ? failure->effective_url : failure->source, failure->line, failure->column, reason);
             if (failure->line != 0) {
                 note(state, true, "%s at %zu:%zu %s%s%s · %s", job->remote.label, failure->line, failure->column,
                     failure->node, failure->field[0] == '\0' ? "" : ".", failure->field, reason);
@@ -1313,6 +1358,21 @@ static void row(inspector *view, sulfur_graphics_color color, unsigned indent, c
 
 static void details(gallery *state, inspector *tree, inspector *fields, const sulfur_x3d_info *info)
 {
+    const sulfur_x3d_scene_info *scene = sulfur_x3d_get_scene_info(state->model);
+    if (scene != NULL && (scene->diagnostic_count != 0 || scene->dropped_diagnostic_count != 0)) {
+        row(fields, accent, 0, "Diagnostics · %zu locations", scene->diagnostic_count);
+        for (size_t i = 0; i < scene->diagnostic_count; ++i) {
+            const sulfur_x3d_document_diagnostic *entry = &scene->diagnostics[i];
+            row(fields, warning, 0, "%s ×%zu · %s%s%s%s%s", diagnostic_category(entry->kind), entry->occurrences,
+                entry->node, entry->def[0] ? " DEF " : "", entry->def, entry->field[0] ? "." : "", entry->field);
+            row(fields, bright, 1, "%s", entry->reason);
+            row(fields, muted, 1, "%s:%zu:%zu", entry->source, entry->line, entry->column);
+            if (entry->effective_url[0] && strcmp(entry->effective_url, entry->source) != 0)
+                row(fields, muted, 1, "%s", entry->effective_url);
+        }
+        if (scene->dropped_diagnostic_count != 0)
+            row(fields, warning, 0, "%zu additional occurrences exceeded the collection limit", scene->dropped_diagnostic_count);
+    }
     if (info->node_count == 0) {
         row(tree, muted, 0, "Scene has no nodes");
     }

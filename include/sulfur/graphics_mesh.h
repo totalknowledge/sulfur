@@ -42,6 +42,7 @@ typedef struct sulfur_graphics_mesh_draw {
     bool ignore_shadows;
     const sulfur_graphics_mesh_deformer *deformer;
     uint32_t disabled_maps;
+    float line_width;
 } sulfur_graphics_mesh_draw;
 
 /* Uploads an indexed mesh and its images. The CPU asset may be destroyed after

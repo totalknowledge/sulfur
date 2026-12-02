@@ -887,7 +887,14 @@ The converter bounds retained primitive geometry to 128 MiB and applies the
 native Scene depth and occurrence limits. Borrow the asset with
 `sulfur_x3d_get_scene`. Destroy the renderer and Scene instance before calling
 `sulfur_x3d_destroy`. Use
-`sulfur_x3d_get_scene_info` for the document title, background and unsupported-feature summary.
+`sulfur_x3d_get_scene_info` for the document title, background and conversion
+diagnostics. The scene owns up to 512 distinct diagnostic locations and counts
+repeated occurrences at each location. Entries include the source document,
+effective resource URL when available, node, DEF, field, line, column and reason.
+`dropped_diagnostic_count` reports occurrences outside the collection budget.
+The existing unsupported and unresolved Inline counters remain available.
+An unresolved resource can produce several diagnostic entries for its ordered
+alternatives while counting once against the corresponding node or field.
 `sulfur_x3d_get_viewpoint` maps a viewpoint index to its Scene occurrence.
 `sulfur_x3d_select_viewpoint` selects a camera immediately. Use
 `sulfur_x3d_select_viewpoint_at` with a viewport aspect ratio and monotonic
@@ -951,6 +958,8 @@ prepare the common Scene renderer for the updated pose.
   with a default `alphaCutoff` of 0.5. AUTO uses the effective material,
   geometry and texture alpha. `ColorRGBA` supplies the geometry alpha in place of material
   opacity. The coverage policy belongs to the Appearance and applies to both sides.
+  **LineProperties** applies solid line widths within the Vulkan device's available
+  range. Patterned lines fall back to solid lines with a diagnostic.
 - **TwoSidedMaterial** supports the legacy front and back traditional properties.
   Set `separateBackColor` to use the independent back properties. In X3D 4.0,
   `Appearance.backMaterial` accepts a material of the same one-sided type as
@@ -1313,13 +1322,13 @@ destroying its borrowed Scene instance or model.
 | Runtime nodes | Routed fields |
 | --- | --- |
 | TimeSensor | Time inputs, enable and loop controls, and all six outputs |
-| Interpolators | set_fraction and the typed outputs of all sixteen supported nodes |
+| Interpolators | set_fraction, key and keyValue for key-based interpolators, and typed outputs |
 | Transform | translation, rotation, scale, center, scaleOrientation |
 | Material and PhysicalMaterial | diffuse, base and emissive color, transparency, shininess, metallic, roughness as applicable |
 | Directional, point and spot lights | color, intensity, on, direction and location as applicable |
 | TextureTransform | center, translation, rotation, scale |
 | Viewpoints and bindable atmosphere | set_bind, isBound and bindTime, plus Viewpoint position, orientation and perspective fieldOfView |
-| NavigationInfo, Background and Fog | navigation speed, avatar size, transition duration, headlight, visibility limit, background transparency, fog color and range, and LocalFog enabled |
+| NavigationInfo, Background, TextureBackground and Fog | navigation speed, avatar size, transition duration, headlight, visibility limit, background transparency and compatible sky and ground gradient edits, fog type, color and range, and LocalFog enabled |
 | Group, Transform, Collision, Billboard, Switch and LOD | addChildren, removeChildren, set_children and children_changed |
 | Switch | whichChoice |
 | Inline | load, url, and X3D 4.0 autoRefresh and autoRefreshTimeLimit |
@@ -1333,8 +1342,9 @@ destroying its borrowed Scene instance or model.
 | KeySensor and StringSensor | enabled, description, action and character events, modifiers, text entry and completion, deletionAllowed and isActive |
 | ProximitySensor, VisibilitySensor and TransformSensor | enabled, description, center, size, isActive, enterTime, exitTime and applicable local pose outputs, plus TransformSensor.targetObject |
 | Collision | enabled, isActive and collideTime from navigation contact |
-| BooleanFilter and TimeTrigger | boolean filtering and timestamp triggers |
+| BooleanFilter, TimeTrigger, BooleanTrigger, IntegerTrigger and IntegerSequencer | boolean filtering, timestamp and integer triggers, discrete fraction sampling and manual stepping |
 | Indexed mesh attributes | Coordinate.point and Normal.vector using the authored cardinality and vertex mapping |
+| Generated geometry | ElevationGrid.set_height, Extrusion cross-section, spine, scale and orientation inputs, and Coordinate.point updates on NURBS patches |
 
 Attribute updates retain topology, refresh bounds and generated normal
 domains, and write only the affected renderer's vertex stream. Texture
@@ -1586,7 +1596,8 @@ Entries 78–91 contain the NURBS archive demonstrations and the Sulfur-authored
 `SulfurNurbs.x3d`. The archive examples show curves, textured and solid patches,
 the Möbius strip, and a variety of curved and polygonal trim boundaries. The
 authored example adds swept and swung surfaces and coordinated neighboring
-patches. Animated archive examples display the initial authored geometry.
+patches. Native CoordinateInterpolator ROUTEs can update untrimmed patch
+controls and preserve their authored knots and texture parameterization.
 [Web3D Basic NURBS examples](https://www.web3d.org/x3d/content/examples/Basic/NURBS/)
 
 Entries 92–108 contain the camera, navigation, LOD, background and fog
@@ -1599,11 +1610,68 @@ and current fraction. Entries 113–117 include official scalar, position and
 orientation, 2D position, normal and coordinate, and 2D coordinate interpolation
 examples. The scalar, position/orientation, and normal examples run their
 authored TimeSensor chains. TouchSensor-triggered examples start on the authored pointer action.
-Examples that rely on Script or other unsupported event utility nodes
-continue to report those diagnostics. The XML inspector shows ROUTE endpoints, field types,
+Examples that rely on Script or other deferred execution continue to report
+those diagnostics. The XML inspector shows each diagnostic location and
+repetition count. Application logs group diagnostics by cause and include
+resource URLs for unresolved alternatives. The inspector also shows ROUTE endpoints, field types,
 declaration status, and the latest sampled delivery with its timestamp and
 count. The gallery enables tracing while XML inspection is active.
 [Sulfur-authored camera and TimeSensor fixtures](examples/graphics/cameras/)
+
+### X3D gallery conformance batch 1
+
+The original counts below come from the reported gallery results. The follow-up
+counts come from native gallery runs of the original documents. The gallery
+still resolves dependencies from each document's effective URL. A load retains
+successful responses and definitive HTTP 404/410 results in memory only while
+composing that selection. Refresh starts a new load. No gallery resources
+are written to disk.
+
+| Example | Original | Follow-up | Diagnostic cause and visual result |
+| --- | ---: | ---: | --- |
+| HeaderProfileComponentUnitMetaExample | 1 | 0 | The converter now accepts WorldInfo USE and metadata. The title card rendered. |
+| IndexedLineSetExample | 5 | 4 | Shared WorldInfo conversion removed the metadata warning. The shark and indexed line rendered. The included Script and three dependent ROUTEs are deferred. |
+| LineSetExample | 5 | 4 | Shared WorldInfo conversion removed the metadata warning. The shark and sequential line rendered. The included Script and three dependent ROUTEs are deferred. |
+| PointSetExample | 5 | 4 | Shared WorldInfo conversion removed the metadata warning. The shark and point trail rendered. The included Script and three dependent ROUTEs are deferred. |
+| PixelTextureSnowman | 5 | 2 | The colored snowman rendered. Sound and Anchor hyperlink activation remain unsupported, with one diagnostic per feature. |
+| InlineKelpForest | transfer failure | 96 | XML string decoding recovered Inline composition. The interior exhibit rendered with 164 meshes from 27 documents. |
+| BackgroundKelpForestMain | 214 | 96 | The forest exhibit and panoramic background rendered. Repeated IS connections to interpolator key arrays now use the native sampler. Resource, geometry, Script and runtime texture URL warnings remain. |
+| TextureBackgroundKelpForestMain | parse failure | 96 | The parser accepts XML-escaped quotes in prototype interface documentation. The exhibit and textured background rendered. |
+| FogKelpForestMain | parse failure | 96 | The same XML string correction recovered parsing. Fog visibly attenuated the exhibit. |
+| KelpTank, via CollisionExample | 3 | 3 | The tank and its nested assets rendered. Three authored faces could not be triangulated. Camera collision uses the common Scene proxy and collision path. |
+| ElevationGridSimpleWaveAnimation | 3 | 3 | The grid rendered. Native height changes work through typed events. The official Script and two dependent ROUTEs are deferred. |
+| ExtrusionPentagon | 9 | 5 | The two visible sweeps rendered. Four IS connections reach native extrusion inputs. A Script, three dependent ROUTEs and one Script-generated geometry warning remain. |
+| ExtrusionPentagonCrossSectionItss | 19 | 15 | Both visible comparison sweeps rendered. Four native extrusion connections work. Three Scripts, nine dependent ROUTEs and three Script-generated geometry warnings remain. |
+| ExtrusionPentagonCrossSectionItssTexture | 19 | 15 | Both visible textured sweeps rendered. The remaining diagnostics have the same causes as the untextured comparison. |
+| ExtrusionExampleShip | 1 | 0 | The hull rendered, and clicking the turquoise smoke visibly changed its shape through the native extrusion spine ROUTE. |
+| NurbsPatch | 3 | 0 | The patch and its styled guide lines rendered. The diagnostics came from LineProperties. |
+| NurbsPatchSolid | 3 | 0 | The authored solid patch and guide lines rendered. The diagnostics came from LineProperties. |
+| NurbsPatchImageTexture | 3 | 0 | The textured patch and guide lines rendered. The diagnostics came from LineProperties. |
+| NurbsPatchSurfaceExample | 3 | 0 | The reported warnings did not recur. Native coordinate deformation rendered after the geometry replacement fix. |
+| NurbsPatchSurfaceExampleLarge | 4 | 4 | Native coordinate deformation rendered. Two trace Scripts and their two ROUTEs are deferred. |
+| BillboardExample | 4 | 3 | The exhibit and camera-facing title rendered. WorldInfo is supported, and the three tank face diagnostics remain. |
+| BindingOperations | 13 | 11 | The viewpoint labels rendered and IntegerSequencer is native. The binding Script and its ten dependent ROUTEs are deferred. |
+| LODExample | 1 | 0 | The authored initial detail level rendered after shared WorldInfo conversion. |
+| BackgroundSelector | 8 | 6 | The initial gradient rendered and the IntegerSequencer connects. The selector Script and five dependent ROUTEs are deferred. |
+| BackgroundTimeOfDay | 8 | 4 | The initial time-of-day gradient rendered. The Script and three dependent ROUTEs are deferred. Compatible native gradient edits use the Scene backdrop independently of environmental lighting. |
+| SulfurCameraAtmosphere | 4 | 0 | The authored navigation, objects, background and fog rendered without diagnostics. |
+| TimeSensorChaining | 11 | 0 | A pointer click changed the label and visibly opened the door. The seven affected ROUTEs connect through native BooleanTrigger and IntegerTrigger nodes. The deterministic regression also checks the next sensor's cycle timestamp. |
+
+Kelp Forest's remaining resource failures include two published URLs for the
+same missing JPEG, which resolve to an HTTP 404 at
+[blueRockfishPatch.jpg](https://www.web3d.org/x3d/content/examples/X3dForWebAuthors/KelpForestExhibit/blueRockfishPatch.jpg).
+The Nancy XML dependency contains an extrusion cap the geometry builder cannot
+triangulate. Its Classic VRML fallback is outside XML support. Shared request
+results recovered room in the gallery budget for that fallback.
+[NancyDiving.x3d](https://www.web3d.org/x3d/content/examples/HumanoidAnimation/Legacy/NancyDiving.x3d)
+
+The WaypointInterpolator prototype fails on the period in
+`WaypointPI.instance` at line 57 of the X3D 3.3 XML. Its Classic VRML fallback
+fails XML parsing at line 1. Unresolved instance ROUTEs follow
+from that prototype failure. Other diagnostics come from skipped tank polygons,
+Script and Script-dependent ROUTEs, and runtime ImageTexture URL mutation.
+[WaypointInterpolatorPrototype.x3d](https://www.web3d.org/x3d/content/examples/Savage/Tools/Animation/WaypointInterpolatorPrototype.x3d)
+[X3D 3.3 XML naming rules](https://www.web3d.org/documents/specifications/19776-1/V3.3/Part01/concepts.html)
 
 Entries 118–125 include the eight official Chapter 8 interactive examples.
 Entries 126–128 cover ProximitySensor, VisibilitySensor and Collision from

@@ -27,6 +27,8 @@ struct sulfur_device {
     VkQueue queue;
     uint32_t queue_family;
     bool present_fences;
+    bool wide_lines;
+    float line_width_range[2];
     VkCommandPool command_pool;
     VkCommandBuffer command_buffer;
     VkFence transfer_fence;

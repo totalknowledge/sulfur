@@ -1321,14 +1321,14 @@ static sulfur_status resolve_render_inline(const char *source, const char *refer
     };
     if (strcmp(reference, "Child.x3d") == 0 && strcmp(source, "https://example.test/main.x3d") == 0) {
         *resource = (sulfur_asset_resource){.data = child, .size = sizeof(child) - 1};
-        *location = (sulfur_asset_location){"https://example.test/Child.x3d", "https://example.test/actual/Child.x3d"};
+        *location = (sulfur_asset_location){.resolved = "https://example.test/Child.x3d",.effective = "https://example.test/actual/Child.x3d"};
     } else if (strcmp(reference, "parts/Panel.x3d") == 0 && strcmp(source, "https://example.test/actual/Child.x3d") == 0) {
         *resource = (sulfur_asset_resource){.data = panel, .size = sizeof(panel) - 1};
-        *location = (sulfur_asset_location){"https://example.test/actual/parts/Panel.x3d", NULL};
+        *location = (sulfur_asset_location){.resolved = "https://example.test/actual/parts/Panel.x3d",.effective = NULL};
     } else if (strcmp(reference, "../images/Panel.png") == 0 &&
         strcmp(source, "https://example.test/actual/parts/Panel.x3d") == 0) {
         *resource = (sulfur_asset_resource){.data = image, .size = sizeof(image)};
-        *location = (sulfur_asset_location){"https://example.test/actual/images/Panel.png", NULL};
+        *location = (sulfur_asset_location){.resolved = "https://example.test/actual/images/Panel.png",.effective = NULL};
     } else {
         return SULFUR_STATUS_TRANSFER_FAILED;
     }
@@ -1611,7 +1611,8 @@ static void test_extrusion_texture_and_crease(void **state)
     assert_grid_pixel(pixels, 16, 12, 1, 0, 0);
     assert_grid_pixel(pixels, 16, 20, 0, 1, 0);
     grid_pixels(fixture, &scene, 2, &draw, pixels);
-    assert_grid_pixel(pixels, 16, 16, 0, 0, 0);
+    assert_grid_pixel(pixels, 16, 12, 0, 0, 0);
+    assert_grid_pixel(pixels, 16, 20, 1, 0, 0);
     release_x3d_materials(scene);
 
     const char seam[] = "<X3D profile='Full' version='4.0'><Scene>"
@@ -1647,6 +1648,45 @@ static void test_extrusion_texture_and_crease(void **state)
     }
     assert_true(red[0] > .9f);
     assert_true(red[1] < red[0] - .1f && red[1] > .4f);
+}
+
+static void test_x3d_declarative_geometry_and_background(void **state)
+{
+    const struct fixture *fixture = *state;
+    static const char xml[] = "<X3D profile='Full' version='4.0'><Scene>"
+        "<OrthoViewpoint position='0 1 4' fieldOfView='-2 -2 2 2'/>"
+        "<Background DEF='Sky' skyColor='0 0 1'/><Background DEF='Other'/>"
+        "<TimeSensor DEF='Clock' cycleInterval='2' loop='true'/>"
+        "<CoordinateInterpolator DEF='Path' key='0 1' keyValue='0 0 0 0 1 0 0 0 0 0 5 0'/>"
+        "<Shape><Appearance><UnlitMaterial emissiveColor='1 0 0'/></Appearance><Extrusion DEF='Sweep'/></Shape>"
+        "<ROUTE fromNode='Clock' fromField='fraction_changed' toNode='Path' toField='set_fraction'/>"
+        "<ROUTE fromNode='Path' fromField='value_changed' toNode='Sweep' toField='set_spine'/>"
+        "<ROUTE fromNode='Sky' fromField='skyColor_changed' toNode='Other' toField='set_skyColor'/>"
+        "</Scene></X3D>";
+    sulfur_x3d_document *document;
+    assert_int_equal(sulfur_x3d_document_load_memory(xml,sizeof(xml)-1,NULL,NULL,NULL,&document),SULFUR_STATUS_SUCCESS);
+    const uint32_t sky = sulfur_x3d_find_def(document,"Sky")->id;
+    struct x3d_material_render scene = prepare_x3d_materials(fixture,document);
+    sulfur_x3d_document_destroy(document);
+    sulfur_x3d_runtime *runtime;
+    assert_int_equal(sulfur_x3d_runtime_create(scene.model,scene.instance,&runtime),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_runtime_step(runtime,0,1),SULFUR_STATUS_SUCCESS);
+    sulfur_graphics_scene_draw draw = {.draw_background = true,.depth = {.test = true,.write = true}};
+    float pixels[SIDE*SIDE*4];
+    grid_pixels(fixture,&scene,0,&draw,pixels);
+    assert_grid_pixel(pixels,16,8,0,0,1);
+    assert_int_equal(sulfur_x3d_runtime_send(runtime,0,sky,"set_skyColor",SULFUR_X3D_MFCOLOR,
+        (double[]){0,1,0},3),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_runtime_step(runtime,1,1),SULFUR_STATUS_SUCCESS);
+    grid_pixels(fixture,&scene,0,&draw,pixels);
+    assert_grid_pixel(pixels,16,8,1,0,0);
+    assert_grid_pixel(pixels,2,8,0,1,0);
+    sulfur_graphics_scene_stats stats;
+    assert_int_equal(sulfur_graphics_scene_renderer_get_stats(scene.renderer,&stats),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(stats.mesh_uploads,1);
+    assert_int_equal(stats.mesh_attribute_updates,1);
+    sulfur_x3d_runtime_destroy(runtime);
+    release_x3d_materials(scene);
 }
 
 static void test_x3d_face_material_pixels(void **state)
@@ -2899,7 +2939,7 @@ static sulfur_status resolve_inline_render(const char *source,const char *refere
     assert_string_equal(source,"https://example.test/scene.x3d");
     if (strcmp(reference,"child.x3d") != 0 || sizeof(child)-1 > limit) return SULFUR_STATUS_TRANSFER_FAILED;
     *resource = (sulfur_asset_resource){.data = child,.size = sizeof(child)-1};
-    *location = (sulfur_asset_location){"https://example.test/child.x3d","https://example.test/child.x3d"};
+    *location = (sulfur_asset_location){.resolved = "https://example.test/child.x3d",.effective = "https://example.test/child.x3d"};
     return SULFUR_STATUS_SUCCESS;
 }
 
@@ -3067,6 +3107,7 @@ int main(void)
         cmocka_unit_test_setup_teardown(test_nurbs_surface_pixels,setup,teardown),
         cmocka_unit_test_setup_teardown(test_extrusion_caps_and_sharing,setup,teardown),
         cmocka_unit_test_setup_teardown(test_extrusion_texture_and_crease,setup,teardown),
+        cmocka_unit_test_setup_teardown(test_x3d_declarative_geometry_and_background,setup,teardown),
         cmocka_unit_test_setup_teardown(test_x3d_primitive_views,setup,teardown),
         cmocka_unit_test_setup_teardown(test_inline_rendering,setup,teardown),
         cmocka_unit_test_setup_teardown(test_x3d_solid,setup,teardown),

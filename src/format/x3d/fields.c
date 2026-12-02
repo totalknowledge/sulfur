@@ -228,7 +228,7 @@ static bool string_character(const char **cursor, char quote, char *value)
         if (*text != '\\' && *text != '"' && (*text != '\'' || quote != '\'')) {
             return false;
         }
-    } else if (*text == '\0' || *text == '"') {
+    } else if (*text == '\0' || (*text == '"' && quote != '\0')) {
         return false;
     }
     *value = *text;
@@ -560,6 +560,10 @@ static const node_type node_types[] = {
     NODE(BooleanFilter, children, INPUT(set_boolean, SFBOOL), OUTPUT(inputTrue, SFBOOL), OUTPUT(inputFalse, SFBOOL),
         OUTPUT(inputNegate, SFBOOL)),
     NODE(TimeTrigger, children, INPUT(set_boolean, SFBOOL), OUTPUT(triggerTime, SFTIME)),
+    NODE(BooleanTrigger, children, INPUT(set_triggerTime, SFTIME), OUTPUT(triggerTrue, SFBOOL)),
+    NODE(IntegerTrigger, children, INPUT(set_boolean, SFBOOL), IO(integerKey, SFINT32), OUTPUT(triggerValue, SFINT32)),
+    NODE(IntegerSequencer, children, INPUT(next, SFBOOL), INPUT(previous, SFBOOL), INPUT(set_fraction, SFFLOAT),
+        IO(key, MFFLOAT), IO(keyValue, MFINT32), OUTPUT(value_changed, SFINT32)),
     NODE(Group, children, BOUNDS, GROUP_CHILDREN),
     NODE(Anchor, children, BOUNDS, GROUP_CHILDREN, URL_OBJECT, IO(parameter, MFSTRING)),
     NODE(Collision, children, BOUNDS, GROUP_CHILDREN, IO(enabled, SFBOOL), OUTPUT(isActive, SFBOOL), OUTPUT(collideTime, SFTIME)),
@@ -586,6 +590,7 @@ static const node_type node_types[] = {
     NODE(HAnimDisplacer, displacers, IO(coordIndex, MFINT32), IO(displacements, MFVEC3F), IO(weight, SFFLOAT),
         IO(name, SFSTRING), IO4(description, SFSTRING), IO(metadata, SFNODE)),
     NODE(Shape, children, BOUNDS, FIELD(castShadow, SFBOOL), IO(appearance, SFNODE), IO(geometry, SFNODE)),
+    NODE(LineProperties, lineProperties, IO(applied, SFBOOL), IO(linetype, SFINT32), IO(linewidthScaleFactor, SFFLOAT)),
     NODE(Appearance, appearance, FIELD(alphaMode, SFSTRING), FIELD(alphaCutoff, SFFLOAT),
         IO(material, SFNODE), IO(texture, SFNODE), IO(textureTransform, SFNODE)),
     NODE(Material, material, MATERIAL, NORMAL_MAP, IO(ambientIntensity, SFFLOAT), IO(diffuseColor, SFCOLOR),
@@ -711,6 +716,12 @@ static const node_type node_types[] = {
     NODE(NurbsSurfaceInterpolator, children, NURBS_GRID, INPUT(set_fraction, SFVEC2F),
         OUTPUT(position_changed, SFVEC3F), OUTPUT(normal_changed, SFVEC3F)),
     NODE(WorldInfo, children, FIELD(title, SFSTRING), FIELD(info, MFSTRING)),
+    NODE(MetadataBoolean, metadata, IO(name, SFSTRING), IO(reference, SFSTRING), IO(value, MFBOOL)),
+    NODE(MetadataDouble, metadata, IO(name, SFSTRING), IO(reference, SFSTRING), IO(value, MFDOUBLE)),
+    NODE(MetadataFloat, metadata, IO(name, SFSTRING), IO(reference, SFSTRING), IO(value, MFFLOAT)),
+    NODE(MetadataInteger, metadata, IO(name, SFSTRING), IO(reference, SFSTRING), IO(value, MFINT32)),
+    NODE(MetadataSet, metadata, IO(name, SFSTRING), IO(reference, SFSTRING), IO(value, MFNODE)),
+    NODE(MetadataString, metadata, IO(name, SFSTRING), IO(reference, SFSTRING), IO(value, MFSTRING)),
 };
 
 static const node_type *find_type(const char *name)

@@ -2807,10 +2807,11 @@ static sulfur_status graphics_make_geometry_pipelines(sulfur_graphics_target *ta
         .sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
         .attachmentCount = shadow ? 0U : 1U, .pAttachments = shadow ? NULL : &attachment,
     };
-    const VkDynamicState states[2] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+    const VkDynamicState states[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_LINE_WIDTH};
     const VkPipelineDynamicStateCreateInfo dynamic = {
         .sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO,
-        .dynamicStateCount = 2U, .pDynamicStates = states,
+        .dynamicStateCount = topology == SULFUR_GRAPHICS_LINES || topology == SULFUR_GRAPHICS_LINE_STRIP ? 3U : 2U,
+        .pDynamicStates = states,
     };
     const VkPrimitiveTopology topologies[5] = {
         VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
@@ -7911,6 +7912,12 @@ static void graphics_record_geometry(sulfur_graphics_target *target,
     enum sulfur_graphics_geometry_pipeline kind = geometry_pipeline(draw);
     vkCmdBindPipeline(target->command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
                       target->geometry_pipelines[kind][draw->topology][draw->pipeline_state][geometry->has_normals]);
+    if (draw->topology == SULFUR_GRAPHICS_LINES || draw->topology == SULFUR_GRAPHICS_LINE_STRIP) {
+        const sulfur_device *device = target->context->device;
+        const float width = draw->line_width > 0 && device->wide_lines ?
+            fminf(device->line_width_range[1],fmaxf(device->line_width_range[0],draw->line_width)) : 1.0f;
+        vkCmdSetLineWidth(target->command_buffer,width);
+    }
     VkPipelineLayout layout = target->geometry_pipeline_layouts[kind];
     if (draw->texture != NULL) {
         VkDescriptorSet descriptor = draw->texture->descriptor_sets[draw->filter];

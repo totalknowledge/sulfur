@@ -25,6 +25,9 @@ enum property_override {
 struct mesh_attribute_edit {
     sulfur_scene_mesh mesh;
     sulfur_vec3f *positions, *normals;
+    void *owner;
+    void (*release)(void *);
+    size_t geometry_bytes, attribute_bytes;
     uint64_t revision;
 };
 
@@ -32,6 +35,13 @@ struct morph_position_edit {
     struct morph_position_edit *next;
     uint32_t channel, shape;
     sulfur_vec3f values[];
+};
+
+struct backdrop_edit {
+    sulfur_environment_backdrop backdrop;
+    sulfur_environment_source source;
+    sulfur_environment_color_stop *stops;
+    uint64_t revision;
 };
 
 struct definition_state {
@@ -53,6 +63,7 @@ struct definition_state {
     sulfur_texture_transform texture_transform;
     sulfur_scene_navigation navigation;
     sulfur_fog fog;
+    struct backdrop_edit *background;
 };
 
 struct spatial_state {
@@ -299,6 +310,7 @@ static void clear_mesh_attributes(sulfur_scene_instance *instance)
             if (edit != NULL) {
                 free(edit->positions);
                 free(edit->normals);
+                if (edit->release != NULL) edit->release(edit->owner);
                 free(edit);
             }
         }
@@ -306,6 +318,12 @@ static void clear_mesh_attributes(sulfur_scene_instance *instance)
         instance->mesh_edits = NULL;
         instance->mesh_edit_bytes = 0;
     }
+}
+
+bool sulfur_scene_instance_mesh_geometry_replaced(const sulfur_scene_instance *instance, uint32_t mesh)
+{
+    return instance != NULL && mesh < instance->asset->mesh_count && instance->mesh_edits != NULL &&
+        instance->mesh_edits[mesh] != NULL && instance->mesh_edits[mesh]->owner != NULL;
 }
 
 const sulfur_scene_mesh *sulfur_scene_node_mesh(const sulfur_scene_instance *instance, uint32_t node)
@@ -612,6 +630,109 @@ sulfur_status sulfur_scene_instance_set_definition_background_transparency(sulfu
     return status;
 }
 
+const sulfur_environment_backdrop *sulfur_scene_instance_definition_backdrop(const sulfur_scene_instance *instance,
+    uint32_t definition)
+{
+    const sulfur_scene *scene = instance != NULL ? instance->asset->native_scene : NULL;
+    const sulfur_scene_node *node = sulfur_scene_get_definition(scene,definition);
+    if (node == NULL || node->background == NULL || node->background->source == NULL) return NULL;
+    const struct definition_state *edit = instance->definitions != NULL ? instance->definitions[definition] : NULL;
+    return edit != NULL && edit->background != NULL ? &edit->background->backdrop : node->background->source->backdrop;
+}
+
+sulfur_status sulfur_scene_instance_set_definition_gradient(sulfur_scene_instance *instance, uint32_t definition,
+    bool ground, const sulfur_environment_color_stop *stops, uint32_t count)
+{
+    const sulfur_environment_backdrop *previous = sulfur_scene_instance_definition_backdrop(instance,definition);
+    if (previous == NULL || count > 1024 || (count != 0 && stops == NULL)) return SULFUR_STATUS_INVALID_ARGUMENT;
+    const unsigned current_count = ground ? previous->ground_count : previous->sky_count;
+    const sulfur_environment_color_stop *current = ground ? previous->ground : previous->sky;
+    if (current_count == count && (count == 0 || memcmp(current,stops,count*sizeof(*stops)) == 0)) return SULFUR_STATUS_SUCCESS;
+    sulfur_environment_backdrop backdrop = *previous;
+    if (ground) {
+        backdrop.ground = stops;
+        backdrop.ground_count = count;
+    } else {
+        backdrop.sky = stops;
+        backdrop.sky_count = count;
+    }
+    sulfur_environment_source source = {.type = SULFUR_ENVIRONMENT_BACKDROP,.backdrop = &backdrop};
+    sulfur_status status = sulfur_environment_source_validate(&source);
+    if (status != SULFUR_STATUS_SUCCESS) return status;
+    const uint32_t total = backdrop.sky_count + backdrop.ground_count;
+    sulfur_environment_color_stop *copy = calloc(total != 0 ? total : 1,sizeof(*copy));
+    if (copy == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+    if (backdrop.sky_count != 0) memcpy(copy,backdrop.sky,backdrop.sky_count*sizeof(*copy));
+    if (backdrop.ground_count != 0) memcpy(copy+backdrop.sky_count,backdrop.ground,backdrop.ground_count*sizeof(*copy));
+    struct definition_state *edit;
+    status = get_mutable_definition(instance,definition,&edit);
+    if (status == SULFUR_STATUS_SUCCESS && edit->background == NULL) {
+        edit->background = calloc(1,sizeof(*edit->background));
+        if (edit->background == NULL) status = SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    if (status != SULFUR_STATUS_SUCCESS) {
+        free(copy);
+        return status;
+    }
+    struct backdrop_edit *override = edit->background;
+    free(override->stops);
+    override->stops = copy;
+    override->backdrop = backdrop;
+    override->backdrop.sky = copy;
+    override->backdrop.ground = copy + backdrop.sky_count;
+    override->source = source;
+    override->source.backdrop = &override->backdrop;
+    dirty_definition(instance,definition,0);
+    override->revision = instance->revision;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_scene_instance_replace_mesh_geometry(sulfur_scene_instance *instance, uint32_t mesh,
+    const sulfur_mesh_asset *geometry, size_t bytes, void *owner, void (*release)(void *))
+{
+    const sulfur_scene_mesh *source = sulfur_scene_instance_mesh_resource(instance,mesh,NULL);
+    if (source == NULL || geometry == NULL || owner == NULL || release == NULL || source->skin != NULL ||
+        source->morph_count != 0 || geometry->section_count == 0 ||
+        geometry->section_count != source->geometry.section_count) return SULFUR_STATUS_INVALID_ARGUMENT;
+    for (uint32_t i = 0; i < geometry->section_count; ++i) {
+        if (geometry->sections[i].material >= source->geometry.material_count ||
+            geometry->sections[i].topology != source->geometry.sections[i].topology) return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (instance->mesh_edits == NULL) {
+        instance->mesh_edits = calloc(instance->asset->mesh_count,sizeof(*instance->mesh_edits));
+        if (instance->mesh_edits == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    struct mesh_attribute_edit *edit = instance->mesh_edits[mesh];
+    const size_t previous = edit != NULL ? edit->geometry_bytes + edit->attribute_bytes : 0;
+    if (bytes > 64U*1024*1024 - (instance->mesh_edit_bytes - previous)) return SULFUR_STATUS_INVALID_RANGE;
+    const sulfur_mesh_asset replacement = {.geometry = geometry->geometry,.sections = geometry->sections,
+        .section_count = geometry->section_count,
+        .materials = source->geometry.materials,.material_count = source->geometry.material_count,
+        .images = source->geometry.images,.image_count = source->geometry.image_count};
+    if (edit == NULL) {
+        edit = calloc(1,sizeof(*edit));
+        if (edit == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+        edit->mesh = *source;
+        instance->mesh_edits[mesh] = edit;
+    } else {
+        free(edit->positions);
+        free(edit->normals);
+        if (edit->release != NULL) edit->release(edit->owner);
+        edit->positions = edit->normals = NULL;
+        edit->attribute_bytes = 0;
+    }
+    instance->mesh_edit_bytes = instance->mesh_edit_bytes - previous + bytes;
+    edit->mesh.geometry = replacement;
+    edit->geometry_bytes = bytes;
+    edit->owner = owner;
+    edit->release = release;
+    edit->revision = ++instance->mesh_revision;
+    for (uint32_t occurrence = 0; occurrence < instance->asset->node_count; ++occurrence) {
+        if (valid_node(instance,occurrence) && effective_mesh(instance,occurrence) == mesh) dirty(instance,occurrence);
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
 sulfur_status sulfur_scene_instance_set_mesh_attributes(sulfur_scene_instance *instance, uint32_t mesh,
     const sulfur_vec3f *positions, const sulfur_vec3f *normals, uint32_t count)
 {
@@ -653,6 +774,7 @@ sulfur_status sulfur_scene_instance_set_mesh_attributes(sulfur_scene_instance *i
         return SULFUR_STATUS_ALLOCATION_FAILED;
     }
     instance->mesh_edit_bytes += growth;
+    edit->attribute_bytes += growth;
     if (change_position) {
         memcpy(position_copy,positions,bytes);
         edit->positions = position_copy;
@@ -692,6 +814,11 @@ static void clear_definitions(sulfur_scene_instance *instance)
             if (instance->definitions[i] != NULL) {
                 free(instance->definitions[i]->materials);
                 free(instance->definitions[i]->morphs);
+                struct backdrop_edit *background = instance->definitions[i]->background;
+                if (background != NULL) {
+                    free(background->stops);
+                    free(background);
+                }
                 clear_morph_positions(instance,instance->definitions[i]);
             }
             free(instance->definitions[i]);
@@ -4308,6 +4435,10 @@ sulfur_status sulfur_scene_instance_background(const sulfur_scene_instance *inst
     *background = *source;
     const struct definition_state *edit = definition_state(instance,active);
     if (edit != NULL && edit->has_background_transparency) background->settings.background_transparency = edit->background_transparency;
+    if (edit != NULL && edit->background != NULL) {
+        background->source = &edit->background->source;
+        background->source_revision = edit->background->revision;
+    }
     sulfur_mat3f rotation;
     for (unsigned i = 0; i < 9; ++i) rotation.m[i] = (float)axes.m[i];
     background->settings.orientation = sulfur_mat3f_mul(source->settings.orientation,sulfur_mat3f_transpose(rotation));

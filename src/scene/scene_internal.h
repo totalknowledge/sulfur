@@ -15,6 +15,12 @@ void sulfur_scene_set_interpolation_workspace(sulfur_scene_instance *instance, v
 bool sulfur_scene_has_precise_transforms(const sulfur_scene_instance *instance);
 void sulfur_scene_commit_morphs(sulfur_scene_instance *instance, const float *values);
 const sulfur_scene_mesh *sulfur_scene_definition_mesh(const sulfur_scene_instance *instance, uint32_t definition);
+sulfur_status sulfur_scene_instance_replace_mesh_geometry(sulfur_scene_instance *instance, uint32_t mesh,
+    const sulfur_mesh_asset *geometry, size_t bytes, void *owner, void (*release)(void *));
+const sulfur_environment_backdrop *sulfur_scene_instance_definition_backdrop(const sulfur_scene_instance *instance,
+    uint32_t definition);
+sulfur_status sulfur_scene_instance_set_definition_gradient(sulfur_scene_instance *instance, uint32_t definition,
+    bool ground, const sulfur_environment_color_stop *stops, uint32_t count);
 sulfur_status sulfur_scene_resolve_joint(const sulfur_scene_instance *instance, uint32_t occurrence,
     uint32_t definition, uint32_t *joint);
 

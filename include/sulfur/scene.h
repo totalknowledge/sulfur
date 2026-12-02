@@ -116,6 +116,7 @@ typedef struct sulfur_scene_node {
     sulfur_scene_material_coverage material_coverage;
     sulfur_mesh_map appearance_texture;
     const sulfur_texture_transform *appearance_texture_transform;
+    float line_width;
     bool exclude_from_shadows;
     bool contain_lights;
     bool viewpoint_group, group_displayed, group_retain_camera_offset, separate_rotation;
@@ -297,6 +298,7 @@ struct sulfur_scene_environment {
     sulfur_environment_settings settings;
     float exposure_ev;
     bool enabled;
+    uint64_t source_revision;
 };
 
 typedef struct sulfur_scene_asset {
@@ -529,6 +531,7 @@ sulfur_status sulfur_scene_instance_set_mesh_attributes(sulfur_scene_instance *i
     const sulfur_vec3f *positions, const sulfur_vec3f *normals, uint32_t count);
 const sulfur_scene_mesh *sulfur_scene_instance_mesh_resource(const sulfur_scene_instance *instance, uint32_t mesh,
     uint64_t *revision);
+bool sulfur_scene_instance_mesh_geometry_replaced(const sulfur_scene_instance *instance, uint32_t mesh);
 const sulfur_scene_mesh *sulfur_scene_node_mesh(const sulfur_scene_instance *instance, uint32_t occurrence);
 /* Transforms the mesh's stored local bounds by the evaluated geometry transform. */
 sulfur_status sulfur_scene_instance_get_bounds(const sulfur_scene_instance *instance, uint32_t occurrence,
