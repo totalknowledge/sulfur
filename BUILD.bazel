@@ -284,7 +284,7 @@ cc_library(
 
 cc_library(
     name = "sulfur_format_x3d_static_scene",
-    srcs = ["src/format/x3d/x3d.c", "src/format/asset_io_internal.h"],
+    srcs = ["src/format/x3d/x3d.c", "src/format/asset_io_internal.h", "src/format/x3d/fields_internal.h"],
     hdrs = ["include/sulfur/format/x3d_static_scene.h"],
     includes = ["include"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],

@@ -24,6 +24,7 @@
 #define HEADER "Chapter01TechnicalOverview/"
 #define PRIMITIVES "Chapter02GeometryPrimitives/"
 #define GROUPING "Chapter03Grouping/"
+#define PROTOTYPES "Chapter14Prototypes/"
 #define MATERIALS "Chapter05AppearanceMaterialTextures/"
 #define INDEXED "Chapter06GeometryPointsLinesPolygons/"
 #define ANIMATION "Chapter07EventAnimationInterpolation/"
@@ -48,6 +49,8 @@
 
 #define NURBS_ENTRY(title, file) {title, NURBS file ".x3d", "NURBS", title, \
     "Web3D · Basic NURBS", ARCHIVE_LICENSE, NULL}
+
+enum { SWITCH_RUNTIME_EXAMPLE = 128 };
 
 static const struct gallery_entry {
     const char *title, *url, *category, *milestone, *source, *license, *authored_path;
@@ -221,6 +224,23 @@ static const struct gallery_entry {
     ENTRY("Proximity Sensor Single", ENVIRONMENT_SENSORS, "ProximitySensorSingle", "Sensors", "Navigate into the sensor region"),
     ENTRY("Visibility Sensor Kelp Forest", ENVIRONMENT_SENSORS, "VisibilitySensorKelpForestMain", "Sensors", "View the sensor region"),
     ENTRY("Collision Kelp Forest", ENVIRONMENT_SENSORS, "CollisionKelpForestMain", "Sensors", "Authored navigation collision settings"),
+    [SWITCH_RUNTIME_EXAMPLE] = ENTRY("Switch Example", GROUPING, "SwitchExample", "Hierarchy", "G · Reorder Switch children"),
+    ENTRY("Inline Load Sensor Example", ENVIRONMENT_SENSORS, "LoadSensorExample", "Hierarchy", "L · Toggle Inline"),
+    {"LOD Inline Example", "https://www.web3d.org" WEB3D_EXAMPLES "Basic/development/LODlevelChangedExample.x3d", "Hierarchy",
+        "L · Toggle Inline · Shift+L · Select Inline", "Web3D · Basic examples", ARCHIVE_LICENSE, NULL},
+    {"Inline Import", "https://www.web3d.org" WEB3D_EXAMPLES "Basic/X3dSpecifications/InlineImport.x3d", "Networking",
+        "ROUTEs to an exported Inline node", "Web3D · X3D Specifications", ARCHIVE_LICENSE, NULL},
+    {"Inline Export", "https://www.web3d.org" WEB3D_EXAMPLES "Basic/X3dSpecifications/InlineExport.x3d", "Networking",
+        "Exported node namespace", "Web3D · X3D Specifications", ARCHIVE_LICENSE, NULL},
+    ENTRY("Text String Prototype", PROTOTYPES, "TextStringPrototype", "Prototypes", "Typed text and font parameters"),
+    ENTRY("Art Deco Prototypes Excerpt", PROTOTYPES, "ArtDecoPrototypesExcerpt", "Prototypes", "Material prototype declarations"),
+    ENTRY("Prototype Body Validation", PROTOTYPES, "X3dArchitectureConceptsPrototypeBodyValidationExample", "Prototypes",
+        "Only the first prototype body node renders"),
+    ENTRY("Art Deco Examples Excerpt", PROTOTYPES, "ArtDecoExamplesExcerpt", "External Prototypes", "Imported material prototypes"),
+    ENTRY("Heads Up Display Example", PROTOTYPES, "HeadsUpDisplayExample", "External Prototypes", "Imported heads-up display"),
+    ENTRY("Material Modulator Examples", PROTOTYPES, "MaterialModulatorExamples", "External Prototypes",
+        "Imported material interfaces"),
+    ENTRY("View Frustum Example", PROTOTYPES, "ViewFrustumExample", "External Prototypes", "Imported view frustum"),
 };
 
 enum { SCENE_COUNT = sizeof(manifest) / sizeof(manifest[0]) };
@@ -233,6 +253,12 @@ struct gallery_load {
     size_t selection;
     x3d_remote_scene remote;
     sulfur_status status;
+};
+
+struct gallery_inline_load {
+    pthread_t thread;
+    atomic_bool done;
+    sulfur_x3d_inline_job *job;
 };
 
 typedef struct gallery {
@@ -251,6 +277,9 @@ typedef struct gallery {
     sulfur_x3d_runtime *runtime;
     sulfur_svg *arrows[2];
     struct gallery_load *load, *shown_load;
+    struct gallery_inline_load *inline_load;
+    uint32_t inline_selection;
+    uint32_t switch_rotation;
     sulfur_x3d_document *document;
     sulfur_x3d *model;
     sulfur_scene_instance *instance;
@@ -324,13 +353,15 @@ static void tick_sensors(void *user);
 
 static sulfur_status schedule_sensors(gallery *state,double now)
 {
-    if (state->sensor_count == 0) return SULFUR_STATUS_SUCCESS;
+    if (state->runtime == NULL) return SULFUR_STATUS_SUCCESS;
     if (state->sensor_timer != 0) {
         const sulfur_status status = sulfur_event_loop_cancel_timer(state->loop,state->sensor_timer);
         if (status != SULFUR_STATUS_SUCCESS) return status;
         state->sensor_timer = 0;
     }
-    const double next = sulfur_time_sensors_deadline(state->instance,.05);
+    const double inline_deadline = state->inline_load == NULL && state->load == NULL ?
+        sulfur_x3d_runtime_inline_deadline(state->runtime) : INFINITY;
+    const double next = fmin(sulfur_time_sensors_deadline(state->instance,.05),inline_deadline);
     if (!isfinite(next)) return SULFUR_STATUS_SUCCESS;
     const uint64_t delay = (uint64_t)fmin(86400e9,fmax(10000000,(next-now)*1e9));
     return sulfur_event_loop_after(state->loop,delay,tick_sensors,state,&state->sensor_timer);
@@ -389,8 +420,20 @@ static sulfur_status cancel_scene_input(gallery *state)
     return finish_sensor_update(state,now,before,status);
 }
 
+static void stop_inline_load(gallery *state)
+{
+    if (state->inline_load == NULL) return;
+    struct gallery_inline_load *load = state->inline_load;
+    sulfur_x3d_inline_job_cancel(load->job);
+    (void)pthread_join(load->thread,NULL);
+    sulfur_x3d_inline_job_destroy(load->job);
+    free(load);
+    state->inline_load = NULL;
+}
+
 static sulfur_status release_scene(gallery *state)
 {
+    stop_inline_load(state);
     state->scene_focus = false;
     state->capture_device = 0;
     if (state->scene_text_session != 0) {
@@ -505,7 +548,10 @@ static bool show_document(gallery *state, sulfur_x3d_document *document, sulfur_
     state->shown = state->selected;
     state->scroll = 0;
     state->last_scroll = 0;
-    if (sensor_count != 0 || sulfur_x3d_runtime_sensor_count(runtime) != 0) tick_sensors(state);
+    state->inline_selection = 0;
+    state->switch_rotation = 0;
+    if (sensor_count != 0 || sulfur_x3d_runtime_sensor_count(runtime) != 0 ||
+        sulfur_x3d_runtime_inline_count(runtime) != 0) tick_sensors(state);
     const sulfur_x3d_info *info = sulfur_x3d_get_info(document);
     const sulfur_x3d_scene_info *scene = sulfur_x3d_get_scene_info(model);
     const char *milestone = renderer == NULL ? "Parsed only" :
@@ -591,6 +637,7 @@ static void start_scene_load(gallery *state)
 static void select_scene(gallery *state, size_t selection)
 {
     if (state->runtime != NULL) state->sensor_status = cancel_scene_input(state);
+    if (state->inline_load != NULL) sulfur_x3d_inline_job_cancel(state->inline_load->job);
     state->movement = state->drag = 0;
     state->selected = selection;
     note(state, false, "Loading X3D and external resources…");
@@ -634,6 +681,69 @@ static void poll_scene_load(gallery *state)
         free(job);
     }
     if (state->load_pending) start_scene_load(state);
+}
+
+static bool gallery_inline_cancelled(void *user)
+{
+    struct gallery_inline_load *load = user;
+    return sulfur_x3d_inline_job_cancelled(load->job);
+}
+
+static void *load_inline_worker(void *user)
+{
+    struct gallery_inline_load *load = user;
+    x3d_remote_scene remote = {.cancelled = gallery_inline_cancelled,.cancel_user = load};
+    x3d_remote_http_config(&remote.http);
+    (void)x3d_remote_load_inline(&remote,load->job);
+    atomic_store_explicit(&load->done,true,memory_order_release);
+    return NULL;
+}
+
+static sulfur_status poll_inline_load(gallery *state)
+{
+    if (state->runtime == NULL) return SULFUR_STATUS_SUCCESS;
+    const double now = sensor_now(state);
+    struct gallery_inline_load *load = state->inline_load;
+    if (load != NULL && atomic_load_explicit(&load->done,memory_order_acquire)) {
+        (void)pthread_join(load->thread,NULL);
+        const struct gallery_scene_revision before = scene_revision(state);
+        const sulfur_status status = sulfur_x3d_runtime_complete_inline(state->runtime,load->job,now);
+        const bool cancelled = gallery_inline_cancelled(load);
+        sulfur_x3d_inline_job_destroy(load->job);
+        free(load);
+        state->inline_load = NULL;
+        if (!cancelled && status == SULFUR_STATUS_SUCCESS) {
+            if (state->renderer == NULL && sulfur_scene_instance_get_asset(state->instance)->mesh_count != 0) {
+                const sulfur_status created = sulfur_graphics_scene_renderer_create(state->graphics,state->instance,&state->renderer);
+                if (created != SULFUR_STATUS_SUCCESS) return created;
+            }
+            sync_sensor_view(state,before);
+            note(state,false,"Inline loaded from web");
+        } else if (!cancelled && status != SULFUR_STATUS_RESOURCE_BUSY) {
+            note(state,false,"Inline load failed · %s",sulfur_status_string(status));
+        }
+        const sulfur_status scheduled = schedule_sensors(state,now);
+        if (scheduled != SULFUR_STATUS_SUCCESS) return scheduled;
+    }
+    if (state->inline_load != NULL || state->load != NULL || state->shown != state->selected ||
+        sulfur_x3d_runtime_inline_deadline(state->runtime) > now) return SULFUR_STATUS_SUCCESS;
+    load = calloc(1,sizeof(*load));
+    if (load == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+    sulfur_status status = sulfur_x3d_runtime_take_inline(state->runtime,now,&load->job);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        atomic_init(&load->done,false);
+        if (pthread_create(&load->thread,NULL,load_inline_worker,load) == 0) {
+            state->inline_load = load;
+            note(state,false,"Loading Inline and external resources…");
+            return SULFUR_STATUS_SUCCESS;
+        }
+        status = SULFUR_STATUS_ALLOCATION_FAILED;
+        sulfur_x3d_inline_job_cancel(load->job);
+        (void)sulfur_x3d_runtime_complete_inline(state->runtime,load->job,now);
+        sulfur_x3d_inline_job_destroy(load->job);
+    }
+    free(load);
+    return status == SULFUR_STATUS_RESOURCE_BUSY ? SULFUR_STATUS_SUCCESS : status;
 }
 
 static sulfur_event_flow activated(const void *payload, void *user)
@@ -805,6 +915,67 @@ static sulfur_status scene_pointer_input(gallery *state,const sulfur_input_event
     return finish_sensor_update(state,now,before,status);
 }
 
+static sulfur_status toggle_gallery_inline(gallery *state,bool next)
+{
+    const uint32_t count = sulfur_x3d_runtime_inline_count(state->runtime);
+    if (count == 0) return SULFUR_STATUS_SUCCESS;
+    if (state->inline_selection >= count) state->inline_selection = 0;
+    if (next) {
+        state->inline_selection = (state->inline_selection+1)%count;
+        note(state,false,"Inline %u of %u",state->inline_selection+1,count);
+        return SULFUR_STATUS_SUCCESS;
+    }
+    sulfur_x3d_inline_info info;
+    sulfur_status status = sulfur_x3d_runtime_get_inline(state->runtime,state->inline_selection,&info);
+    const double now = sensor_now(state);
+    const struct gallery_scene_revision before = scene_revision(state);
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_x3d_runtime_step(state->runtime,now,viewport_aspect(state));
+    if (status == SULFUR_STATUS_SUCCESS) {
+        const double load = !info.load;
+        status = sulfur_x3d_runtime_send(state->runtime,info.node.scope,info.node.source_node,"set_load",SULFUR_X3D_SFBOOL,&load,1);
+        if (status == SULFUR_STATUS_SUCCESS) note(state,false,load ? "Inline load requested" : "Inline unloaded");
+    }
+    return finish_sensor_update(state,now,before,status);
+}
+
+static sulfur_status rotate_gallery_switch(gallery *state)
+{
+    const sulfur_x3d_info *info = sulfur_x3d_get_info(state->document);
+    if (info == NULL || state->runtime == NULL) return SULFUR_STATUS_SUCCESS;
+    for (uint32_t i = 0; i < info->node_count; ++i) {
+        const sulfur_x3d_node *node = sulfur_x3d_get_node(state->document,i);
+        if (node->use != NULL || strcmp(node->type,"Switch") != 0) continue;
+        sulfur_x3d_node_ref children[128], ordered[128];
+        uint32_t count = 0;
+        for (const sulfur_x3d_node *child = sulfur_x3d_get_node(state->document,node->first_child); child != NULL;
+            child = sulfur_x3d_get_node(state->document,child->next_sibling)) {
+            if (child->container_field != NULL && strcmp(child->container_field,"children") != 0) continue;
+            const uint32_t id = child->use != NULL ? child->use_target : child->id;
+            sulfur_x3d_binding binding;
+            if (sulfur_x3d_get_binding(state->model,id,&binding) != SULFUR_STATUS_SUCCESS ||
+                binding.definition == UINT32_MAX) continue;
+            if (count == sizeof(children)/sizeof(*children)) return SULFUR_STATUS_INVALID_RANGE;
+            children[count++] = (sulfur_x3d_node_ref){0,id};
+        }
+        if (count < 2) continue;
+        const uint32_t rotation = (state->switch_rotation+1)%count;
+        for (uint32_t j = 0; j < count; ++j) ordered[j] = children[(j+rotation)%count];
+        const double now = sensor_now(state);
+        const struct gallery_scene_revision before = scene_revision(state);
+        sulfur_status status = sulfur_x3d_runtime_step(state->runtime,now,viewport_aspect(state));
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_x3d_runtime_send_nodes(state->runtime,(sulfur_x3d_node_ref){0,i},
+                "set_children",SULFUR_X3D_MFNODE,ordered,count);
+        }
+        if (status == SULFUR_STATUS_SUCCESS) {
+            state->switch_rotation = rotation;
+            note(state,false,"Switch children reordered");
+        }
+        return finish_sensor_update(state,now,before,status);
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
 static sulfur_event_flow input_event(const void *payload, void *user)
 {
     const sulfur_input_event *event = payload;
@@ -860,6 +1031,18 @@ static sulfur_event_flow input_event(const void *payload, void *user)
         }
         state->redraw = true;
         return SULFUR_EVENT_CONTINUE;
+    }
+    if (event->kind == SULFUR_INPUT_KEY_PRESSED && event->control_index == KEY_L &&
+        sulfur_x3d_runtime_inline_count(state->runtime) != 0 && state->load == NULL &&
+        !(state->scene_focus && sulfur_x3d_runtime_has_text_sensor(state->runtime))) {
+        state->sensor_status = toggle_gallery_inline(state,(event->modifiers & SULFUR_INPUT_MOD_SHIFT) != 0);
+        return SULFUR_EVENT_STOP;
+    }
+    if (event->kind == SULFUR_INPUT_KEY_PRESSED && event->control_index == KEY_G && state->load == NULL &&
+        state->shown == SWITCH_RUNTIME_EXAMPLE &&
+        !(state->scene_focus && sulfur_x3d_runtime_has_text_sensor(state->runtime))) {
+        state->sensor_status = rotate_gallery_switch(state);
+        return SULFUR_EVENT_STOP;
     }
     if (state->renderer == NULL) {
         return SULFUR_EVENT_CONTINUE;
@@ -1129,13 +1312,36 @@ static void details(gallery *state, inspector *tree, inspector *fields, const su
         }
     }
     const uint32_t routes = sulfur_x3d_route_count(state->model);
-    static const char *const statuses[] = {"Connected","Duplicate","Invalid","Unsupported"};
+    static const char *const statuses[] = {"Connected","Duplicate","Invalid","Unsupported","Pending"};
     static const char *const types[] = {
         [SULFUR_X3D_SFBOOL] = "SFBool", [SULFUR_X3D_SFINT32] = "SFInt32", [SULFUR_X3D_SFTIME] = "SFTime",
         [SULFUR_X3D_SFFLOAT] = "SFFloat", [SULFUR_X3D_SFSTRING] = "SFString", [SULFUR_X3D_SFVEC2F] = "SFVec2f", [SULFUR_X3D_SFVEC3F] = "SFVec3f",
         [SULFUR_X3D_SFROTATION] = "SFRotation", [SULFUR_X3D_SFCOLOR] = "SFColor", [SULFUR_X3D_MFFLOAT] = "MFFloat",
         [SULFUR_X3D_MFVEC2F] = "MFVec2f", [SULFUR_X3D_MFVEC3F] = "MFVec3f",
+        [SULFUR_X3D_SFNODE] = "SFNode", [SULFUR_X3D_MFNODE] = "MFNode", [SULFUR_X3D_MFSTRING] = "MFString",
     };
+    for (uint32_t i = 0; i < sulfur_x3d_runtime_inline_count(state->runtime); ++i) {
+        sulfur_x3d_inline_info entry;
+        if (sulfur_x3d_runtime_get_inline(state->runtime,i,&entry) != SULFUR_STATUS_SUCCESS) continue;
+        row(fields,muted,0,"Inline %u · %u:#%u · %s%s",i+1,entry.node.scope,entry.node.source_node,
+            entry.pending ? "Loading" : entry.loaded ? "Loaded" : entry.load ? "Waiting" : "Unloaded",
+            state->inline_selection == i ? " · Selected" : "");
+        if (entry.status != SULFUR_STATUS_SUCCESS) row(fields,warning,1,"%s",sulfur_status_string(entry.status));
+        if (entry.diagnostic != NULL)
+            row(fields,warning,1,"%s · %s",entry.diagnostic->node,entry.diagnostic->reason);
+    }
+    static const char *const name_status[] = {"Resolved","Pending","Invalid"};
+    for (uint32_t i = 0; i < sulfur_x3d_runtime_name_count(state->runtime); ++i) {
+        sulfur_x3d_name_info name;
+        if (sulfur_x3d_runtime_get_name(state->runtime,i,&name) != SULFUR_STATUS_SUCCESS) continue;
+        row(fields,name.status == SULFUR_X3D_NAME_INVALID ? warning : bright,0,"%s %s · %s",
+            name.inline_name != NULL ? "IMPORT" : "EXPORT",name.name,name_status[name.status]);
+        if (name.status == SULFUR_X3D_NAME_RESOLVED) {
+            row(fields,muted,1,"%s · %u:#%u",name.node_name,name.target.scope,name.target.source_node);
+        } else if (name.diagnostic.reason[0] != '\0') {
+            row(fields,warning,1,"%s",name.diagnostic.reason);
+        }
+    }
     for (uint32_t i = 0; i < 6; ++i) {
         const sulfur_x3d_sensor_output *output = sulfur_x3d_runtime_sensor_output(state->runtime,i);
         if (output == NULL) break;
@@ -1157,7 +1363,8 @@ static void details(gallery *state, inspector *tree, inspector *fields, const su
             sensor->value[0],sensor->value[1],sensor->value[2],sensor->value[3]);
     }
     for (uint32_t i = 0; i < routes; ++i) {
-        const sulfur_x3d_route_info *route = sulfur_x3d_get_route(state->model,i);
+        const sulfur_x3d_route_info *route = sulfur_x3d_runtime_route(state->runtime,i);
+        if (route == NULL) route = sulfur_x3d_get_route(state->model,i);
         row(fields,route->status == SULFUR_X3D_ROUTE_ACTIVE ? bright : warning,0,"%s.%s -> %s.%s",
             route->from_node,route->from_field,route->to_node,route->to_field);
         const char *type = (unsigned)route->type < sizeof(types)/sizeof(*types) ? types[route->type] : NULL;
@@ -1598,7 +1805,7 @@ int main(int argc, char **argv)
         }
         if (status == SULFUR_STATUS_SUCCESS) {
             status = finite_render && !info.minimized ? sulfur_event_loop_poll(loop) :
-                state.load != NULL || state.redraw || state.animated || state.movement != 0 ? sulfur_event_loop_wait_timeout(loop, 16666667) :
+                state.load != NULL || state.inline_load != NULL || state.redraw || state.animated || state.movement != 0 ? sulfur_event_loop_wait_timeout(loop, 16666667) :
                 sulfur_event_loop_wait(loop);
         }
         size_t pending = 0;
@@ -1609,6 +1816,7 @@ int main(int argc, char **argv)
         STEP(sulfur_ui_last_error(state.ui));
         STEP(state.sensor_status);
         poll_scene_load(&state);
+        STEP(poll_inline_load(&state));
     }
 #undef STEP
     if (state.load != NULL) {

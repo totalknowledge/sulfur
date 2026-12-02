@@ -3,6 +3,7 @@
 #include "../asset_io_internal.h"
 
 #include <expat.h>
+#include <time.h>
 #include <limits.h>
 #include <stdio.h>
 
@@ -61,8 +62,12 @@ static void xml_release(void *data)
 
 typedef struct node_record {
     sulfur_x3d_node node;
-    uint32_t last_child;
+    uint32_t last_child, scope, route_source, prototype_root, original, dependency_depth;
     size_t text_length, text_capacity;
+    const sulfur_x3d_field_definition *proto_fields;
+    size_t proto_field_count;
+    const char *defining_source, *prototype_failure;
+    bool behavior_only;
 } node_record;
 
 typedef struct def_entry {
@@ -78,8 +83,13 @@ struct sulfur_x3d_document {
     sulfur_x3d_metadata *metadata;
     def_entry *defs;
     allocation *owned;
+    x3d_proto_connection *proto_connections;
+    size_t proto_connection_count, proto_connection_capacity;
+    sulfur_x3d_document **prototype_dependencies;
+    size_t prototype_dependency_count, prototype_dependency_capacity;
     size_t node_capacity, field_capacity, field_count, metadata_capacity;
     size_t def_capacity, def_count, retained;
+    bool borrowed_text;
 };
 
 typedef struct parse_state {
@@ -91,6 +101,7 @@ typedef struct parse_state {
     uint32_t depth, current, last_root;
     bool head, scene;
     const char *node, *field;
+    const sulfur_x3d_node *location;
 } parse_state;
 
 void sulfur_x3d_config_default(sulfur_x3d_config *config)
@@ -131,6 +142,7 @@ static sulfur_x3d_config effective_config(const sulfur_x3d_config *requested)
         config.cancelled = requested->cancelled;
         config.cancel_user = requested->cancel_user;
         config.skip_invalid_polygon_faces = requested->skip_invalid_polygon_faces;
+        config.suppress_headlight = requested->suppress_headlight;
 #define APPLY(member) if (requested->composition.member != 0) config.composition.member = requested->composition.member
         APPLY(max_inline_depth);
         APPLY(max_documents);
@@ -173,9 +185,12 @@ static void fail(parse_state *state, sulfur_status status, sulfur_x3d_diagnostic
         return;
     }
     state->status = status;
-    diagnostic(state->diagnostic, kind, XML_GetCurrentLineNumber64(state->parser),
-        XML_GetCurrentColumnNumber64(state->parser) + 1, state->node, field == NULL ? state->field : field, reason);
-    XML_StopParser(state->parser, XML_FALSE);
+    const size_t line = state->parser != NULL ? XML_GetCurrentLineNumber64(state->parser) :
+        state->location != NULL ? state->location->line : 0;
+    const size_t column = state->parser != NULL ? XML_GetCurrentColumnNumber64(state->parser)+1 :
+        state->location != NULL ? state->location->column : 0;
+    diagnostic(state->diagnostic,kind,line,column,state->node,field != NULL ? field : state->field,reason);
+    if (state->parser != NULL) XML_StopParser(state->parser, XML_FALSE);
 }
 
 static void limit(parse_state *state, const char *field, const char *reason)
@@ -277,12 +292,13 @@ static uint64_t def_hash(const char *name)
     return hash;
 }
 
-static def_entry *def_slot(const sulfur_x3d_document *document, const char *name, uint64_t hash)
+static def_entry *def_slot(const sulfur_x3d_document *document, const char *name,uint32_t scope,uint64_t hash)
 {
     size_t index = (size_t)hash & (document->def_capacity - 1);
     while (document->defs[index].node != 0) {
         const def_entry entry = document->defs[index];
-        if (entry.hash == hash && strcmp(document->nodes[entry.node - 1].node.def, name) == 0) {
+        const node_record *record = &document->nodes[entry.node - 1];
+        if (entry.hash == hash && record->scope == scope && strcmp(record->node.def, name) == 0) {
             break;
         }
         index = (index + 1) & (document->def_capacity - 1);
@@ -316,8 +332,8 @@ static bool reserve_def(parse_state *state)
     document->def_capacity = next;
     for (size_t i = 0; i < previous; ++i) {
         if (old[i].node != 0) {
-            const sulfur_x3d_node *node = &document->nodes[old[i].node - 1].node;
-            *def_slot(document, node->def, old[i].hash) = old[i];
+            const node_record *record = &document->nodes[old[i].node - 1];
+            *def_slot(document,record->node.def,record->scope,old[i].hash) = old[i];
         }
     }
     free(old);
@@ -325,13 +341,24 @@ static bool reserve_def(parse_state *state)
     return true;
 }
 
-const sulfur_x3d_node *sulfur_x3d_find_def(const sulfur_x3d_document *document, const char *name)
+static const sulfur_x3d_node *scoped_def(const sulfur_x3d_document *document,uint32_t scope,const char *name)
 {
     if (document == NULL || name == NULL || document->def_capacity == 0) {
         return NULL;
     }
-    const uint32_t index = def_slot(document, name, def_hash(name))->node;
+    const uint32_t index = def_slot(document,name,scope,def_hash(name)^scope)->node;
     return index == 0 ? NULL : &document->nodes[index - 1].node;
+}
+
+const sulfur_x3d_node *x3d_document_find_def(const sulfur_x3d_document *document,uint32_t id,const char *name)
+{
+    const uint32_t scope = document != NULL && id < document->info.node_count ? document->nodes[id].scope : 0;
+    return scoped_def(document,scope,name);
+}
+
+const sulfur_x3d_node *sulfur_x3d_find_def(const sulfur_x3d_document *document, const char *name)
+{
+    return x3d_document_find_def(document,SULFUR_X3D_NO_NODE,name);
 }
 
 static bool is_url_field(const char *name)
@@ -387,7 +414,7 @@ static bool append_fields(parse_state *state, const char **attributes, size_t co
             } else {
                 document->info.resource_count += field->count;
             }
-        } else if (node && type == SULFUR_X3D_RAW && strchr(name, ':') == NULL) {
+        } else if (node && type == SULFUR_X3D_RAW && definition == NULL && strchr(name, ':') == NULL) {
             ++document->info.unsupported_fields;
         }
     }
@@ -417,6 +444,12 @@ static void append_node(parse_state *state, const char *name, const char **attri
         return;
     }
     const uint32_t parent = state->current;
+    if (parent != SULFUR_X3D_NO_NODE &&
+        (strcmp(document->nodes[parent].node.type,"IMPORT") == 0 ||
+         strcmp(document->nodes[parent].node.type,"EXPORT") == 0)) {
+        invalid(state,SULFUR_X3D_DIAGNOSTIC_STRUCTURE,NULL,"IMPORT and EXPORT cannot contain nodes");
+        return;
+    }
     if (parent != SULFUR_X3D_NO_NODE && document->nodes[parent].node.use != NULL) {
         invalid(state, SULFUR_X3D_DIAGNOSTIC_REFERENCE, "USE", "A USE node cannot have children");
         return;
@@ -432,13 +465,15 @@ static void append_node(parse_state *state, const char *name, const char **attri
     }
     const char *container = NULL;
     const bool recognized = x3d_node_types(name, &container);
+    const uint32_t scope = parent == SULFUR_X3D_NO_NODE ? 0 :
+        strcmp(nodes[parent].node.type,"ProtoDeclare") == 0 ? parent+1 : nodes[parent].scope;
     nodes[id] = (node_record){.node = {
         .type = copy_string(state, name), .container_field = container, .id = id, .parent = parent,
         .first_child = SULFUR_X3D_NO_NODE, .next_sibling = SULFUR_X3D_NO_NODE, .use_target = SULFUR_X3D_NO_NODE,
         .depth = state->depth - 3, .line = XML_GetCurrentLineNumber64(state->parser),
         .column = XML_GetCurrentColumnNumber64(state->parser) + 1, .first_field = first_field,
         .field_count = count, .recognized = recognized,
-    }, .last_child = SULFUR_X3D_NO_NODE};
+    }, .last_child = SULFUR_X3D_NO_NODE,.scope = scope,.route_source = id,.prototype_root = SULFUR_X3D_NO_NODE,.original = id};
     if (state->status != SULFUR_STATUS_SUCCESS) {
         return;
     }
@@ -458,7 +493,20 @@ static void append_node(parse_state *state, const char *name, const char **attri
             node->container_field = field->raw;
         } else if (strcmp(field->name, "class") != 0 && strcmp(field->name, "id") != 0 &&
             strcmp(field->name, "style") != 0 && strncmp(field->name, "xmlns", 5) != 0) {
-            additional = field->name;
+            if (strcmp(name,"ProtoInstance") != 0 || strcmp(field->name,"name") != 0) additional = field->name;
+        }
+    }
+    if (strcmp(name,"IMPORT") == 0 || strcmp(name,"EXPORT") == 0) {
+        const bool imported = strcmp(name,"IMPORT") == 0;
+        for (size_t i = first_field; i < first_field + count; ++i) {
+            const sulfur_x3d_field *field = &document->fields[i];
+            const bool allowed = strcmp(field->name,"AS") == 0 || (imported ?
+                strcmp(field->name,"inlineDEF") == 0 || strcmp(field->name,"importedDEF") == 0 ||
+                strcmp(field->name,"exportedDEF") == 0 : strcmp(field->name,"localDEF") == 0);
+            if (!allowed || !valid_name(field->raw)) {
+                invalid(state,SULFUR_X3D_DIAGNOSTIC_FIELD,field->name,"Invalid IMPORT or EXPORT attribute");
+                return;
+            }
         }
     }
     if (node->use != NULL) {
@@ -467,8 +515,20 @@ static void append_node(parse_state *state, const char *name, const char **attri
                 "A USE node requires a valid USE name and may only override XML attributes");
             return;
         }
-        const sulfur_x3d_node *target = sulfur_x3d_find_def(document, node->use);
+        const sulfur_x3d_node *target = scoped_def(document,scope,node->use);
         if (target == NULL || strcmp(name, target->type) != 0) {
+            if (target == NULL) {
+                for (uint32_t i = 0; i < id; ++i) {
+                    if (nodes[i].scope != scope || strcmp(nodes[i].node.type,"IMPORT") != 0) continue;
+                    const sulfur_x3d_field *alias = sulfur_x3d_find_field(document,i,"AS");
+                    if (alias == NULL) alias = sulfur_x3d_find_field(document,i,"importedDEF");
+                    if (alias == NULL) alias = sulfur_x3d_find_field(document,i,"exportedDEF");
+                    if (alias != NULL && strcmp(alias->raw,node->use) == 0) {
+                        invalid(state,SULFUR_X3D_DIAGNOSTIC_REFERENCE,"USE","An imported node cannot be instantiated with USE");
+                        return;
+                    }
+                }
+            }
             invalid(state, SULFUR_X3D_DIAGNOSTIC_REFERENCE, "USE", target == NULL ?
                 "USE refers to an undefined DEF" : "USE node type differs from its DEF");
             return;
@@ -481,15 +541,15 @@ static void append_node(parse_state *state, const char *name, const char **attri
         }
         node->use_target = target->id;
     } else if (node->def != NULL) {
-        if (!valid_name(node->def) || sulfur_x3d_find_def(document, node->def) != NULL) {
+        if (!valid_name(node->def) || scoped_def(document,scope,node->def) != NULL) {
             invalid(state, SULFUR_X3D_DIAGNOSTIC_REFERENCE, "DEF", "Invalid or duplicate DEF name");
             return;
         }
         if (!reserve_def(state)) {
             return;
         }
-        const uint64_t hash = def_hash(node->def);
-        *def_slot(document, node->def, hash) = (def_entry){hash, id + 1};
+        const uint64_t hash = def_hash(node->def)^scope;
+        *def_slot(document,node->def,scope,hash) = (def_entry){hash,id+1};
     }
     if (node->def != NULL) {
         ++document->def_count;
@@ -759,7 +819,7 @@ void sulfur_x3d_document_destroy(sulfur_x3d_document *document)
     if (document == NULL) {
         return;
     }
-    for (uint32_t i = 0; i < document->info.node_count; ++i) {
+    for (uint32_t i = 0; !document->borrowed_text && i < document->info.node_count; ++i) {
         free((void *)document->nodes[i].node.text);
     }
     while (document->owned != NULL) {
@@ -771,7 +831,936 @@ void sulfur_x3d_document_destroy(sulfur_x3d_document *document)
     free(document->fields);
     free(document->metadata);
     free(document->defs);
+    free(document->proto_connections);
+    for (size_t i = 0; i < document->prototype_dependency_count; ++i)
+        sulfur_x3d_document_destroy(document->prototype_dependencies[i]);
+    free(document->prototype_dependencies);
     free(document);
+}
+
+enum { PROTOTYPE_FIELDS = 128, PROTOTYPE_LIMIT = 4096, PROTOTYPE_DEPTH = 64 };
+
+typedef struct proto_library proto_library;
+
+typedef struct proto_template {
+    const char *name;
+    uint32_t declaration, body;
+    sulfur_x3d_field_definition *fields;
+    uint32_t *defaults;
+    size_t field_count;
+    struct proto_template *implementation;
+    proto_library *implementation_library;
+    const char *unavailable;
+    bool external;
+} proto_template;
+
+struct proto_library {
+    proto_library *next;
+    const sulfur_x3d_document *document;
+    proto_template *templates;
+    size_t template_count;
+    sulfur_status status;
+};
+
+typedef struct proto_value {
+    const char *raw;
+    uint32_t node, scope;
+    proto_library *library;
+} proto_value;
+
+typedef struct proto_frame {
+    const struct proto_frame *parent;
+    const proto_template *prototype, *exposed;
+    uint32_t scope, interface_node, dependency_depth;
+    proto_value *values;
+} proto_frame;
+
+typedef struct proto_reference {
+    uint32_t source, scope, clone;
+    const proto_library *library;
+} proto_reference;
+
+typedef struct proto_resource {
+    const proto_library *caller;
+    proto_library *library;
+    const char *reference;
+} proto_resource;
+
+typedef struct proto_expansion {
+    parse_state parse;
+    const sulfur_x3d_document *source;
+    const sulfur_x3d_document *original;
+    proto_library *library, *libraries;
+    x3d_proto_resolver resolve;
+    void *resolve_user;
+    proto_reference *references;
+    size_t reference_count, reference_capacity;
+    proto_resource *resources;
+    size_t resource_count, resource_capacity;
+    uint32_t next_scope, dependency_depth;
+    struct timespec started;
+    bool has_clock;
+} proto_expansion;
+
+typedef struct proto_override {
+    const sulfur_x3d_field_definition *field;
+    proto_value value;
+    unsigned access;
+} proto_override;
+
+static const char *node_attribute(const sulfur_x3d_document *document,uint32_t id,const char *name)
+{
+    const sulfur_x3d_field *field = sulfur_x3d_find_field(document,id,name);
+    return field != NULL ? field->raw : NULL;
+}
+
+static bool prototype_node_type(sulfur_x3d_field_type type)
+{
+    return type == SULFUR_X3D_SFNODE || type == SULFUR_X3D_MFNODE;
+}
+
+static sulfur_x3d_field_type prototype_type(const char *name)
+{
+    static const char *const names[] = {NULL,"SFBool","SFInt32","SFFloat","SFDouble","SFString","SFVec2f","SFVec3f",
+        "SFVec3d","SFVec4f","SFRotation","SFColor","SFColorRGBA","SFImage","MFInt32","MFFloat","MFDouble","MFString",
+        "MFVec2f","MFVec3f","MFVec3d","MFColor","MFColorRGBA","MFRotation","MFVec2d","SFTime","MFTime","SFNode","MFNode"};
+    for (size_t i = 1; name != NULL && i < sizeof(names)/sizeof(*names); ++i) {
+        if (strcmp(name,names[i]) == 0) return (sulfur_x3d_field_type)i;
+    }
+    return SULFUR_X3D_RAW;
+}
+
+static const char *prototype_default(sulfur_x3d_field_type type)
+{
+    switch (type) {
+    case SULFUR_X3D_SFBOOL: return "false";
+    case SULFUR_X3D_SFINT32: case SULFUR_X3D_SFFLOAT: case SULFUR_X3D_SFDOUBLE: return "0";
+    case SULFUR_X3D_SFTIME: return "-1";
+    case SULFUR_X3D_SFVEC2F: return "0 0";
+    case SULFUR_X3D_SFVEC3F: case SULFUR_X3D_SFVEC3D: case SULFUR_X3D_SFCOLOR: return "0 0 0";
+    case SULFUR_X3D_SFVEC4F: case SULFUR_X3D_SFCOLORRGBA: return "0 0 0 0";
+    case SULFUR_X3D_SFROTATION: return "0 0 1 0";
+    case SULFUR_X3D_SFIMAGE: return "0 0 0";
+    case SULFUR_X3D_SFNODE: return "NULL";
+    default: return "";
+    }
+}
+
+static void prototype_location(proto_expansion *exp,const sulfur_x3d_node *node)
+{
+    exp->parse.location = node;
+    exp->parse.node = node->type;
+}
+
+static bool prototype_value(proto_expansion *exp,const sulfur_x3d_node *node,
+    const sulfur_x3d_field_definition *field,uint32_t scope,proto_value *value)
+{
+    const char *raw = node_attribute(exp->source,node->id,"value");
+    const sulfur_x3d_node *child = sulfur_x3d_get_node(exp->source,node->first_child);
+    *value = (proto_value){.raw = raw != NULL ? raw : prototype_default(field->type),
+        .node = node->first_child,.scope = scope,.library = exp->library};
+    if ((child != NULL && (!prototype_node_type(field->type) || raw != NULL ||
+        (field->type == SULFUR_X3D_SFNODE && child->next_sibling != SULFUR_X3D_NO_NODE))) ||
+        ((raw != NULL || child != NULL) &&
+            (field->access == SULFUR_X3D_INPUT_ONLY || field->access == SULFUR_X3D_OUTPUT_ONLY))) {
+        invalid(&exp->parse,SULFUR_X3D_DIAGNOSTIC_FIELD,"value","Invalid prototype field value for type or access");
+        return false;
+    }
+    if (raw != NULL || (child == NULL && (field->access == SULFUR_X3D_INITIALIZE_ONLY || field->access == SULFUR_X3D_INPUT_OUTPUT))) {
+        sulfur_x3d_field *parsed = NULL;
+        const sulfur_status status = sulfur_x3d_field_parse(field->type,value->raw,
+            exp->source->config.limits.max_field_values,&parsed);
+        sulfur_x3d_field_destroy(parsed);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            fail(&exp->parse,status,SULFUR_X3D_DIAGNOSTIC_FIELD,"value","Invalid typed prototype field value");
+            return false;
+        }
+    }
+    return true;
+}
+
+static void prepare_prototype(proto_expansion *exp,const sulfur_x3d_node *declaration,proto_template *prototype)
+{
+    prototype_location(exp,declaration);
+    const char *name = node_attribute(exp->source,declaration->id,"name");
+    if (!valid_name(name)) {
+        invalid(&exp->parse,SULFUR_X3D_DIAGNOSTIC_FIELD,"name","Prototype requires a valid name");
+        return;
+    }
+    for (size_t i = 0; i < exp->library->template_count; ++i) {
+        const proto_template *other = &exp->library->templates[i];
+        if (exp->source->nodes[declaration->id].scope == exp->source->nodes[other->declaration].scope &&
+            strcmp(name,other->name) == 0) {
+            invalid(&exp->parse,SULFUR_X3D_DIAGNOSTIC_REFERENCE,"name","Duplicate prototype name in this scope");
+            return;
+        }
+    }
+    const bool external = strcmp(declaration->type,"ExternProtoDeclare") == 0;
+    const sulfur_x3d_node *body = sulfur_x3d_get_node(exp->source,declaration->first_child);
+    const sulfur_x3d_node *interface = body != NULL && strcmp(body->type,"ProtoInterface") == 0 ? body : NULL;
+    if (interface != NULL) body = sulfur_x3d_get_node(exp->source,interface->next_sibling);
+    if (!external && (body == NULL || strcmp(body->type,"ProtoBody") != 0 || body->next_sibling != SULFUR_X3D_NO_NODE)) {
+        invalid(&exp->parse,SULFUR_X3D_DIAGNOSTIC_STRUCTURE,NULL,"Prototype requires a ProtoBody after its optional ProtoInterface");
+        return;
+    }
+    const uint32_t first = external ? declaration->first_child : interface != NULL ? interface->first_child : SULFUR_X3D_NO_NODE;
+    size_t count = 0;
+    for (const sulfur_x3d_node *field = sulfur_x3d_get_node(exp->source,first);
+        field != NULL; field = sulfur_x3d_get_node(exp->source,field->next_sibling)) ++count;
+    if (count > PROTOTYPE_FIELDS) {
+        limit(&exp->parse,NULL,"Prototype field limit exceeded");
+        return;
+    }
+    *prototype = (proto_template){.name = name,.declaration = declaration->id,
+        .body = external ? SULFUR_X3D_NO_NODE : body->id,.field_count = count,.external = external};
+    if (count == 0) return;
+    prototype->fields = retain(&exp->parse,count*sizeof(*prototype->fields));
+    prototype->defaults = retain(&exp->parse,count*sizeof(*prototype->defaults));
+    if (prototype->fields == NULL || prototype->defaults == NULL) return;
+    size_t at = 0;
+    for (const sulfur_x3d_node *field = sulfur_x3d_get_node(exp->source,first); field != NULL;
+        field = sulfur_x3d_get_node(exp->source,field->next_sibling)) {
+        prototype_location(exp,field);
+        const char *field_name = node_attribute(exp->source,field->id,"name");
+        const char *access_name = node_attribute(exp->source,field->id,"accessType");
+        const sulfur_x3d_field_type type = prototype_type(node_attribute(exp->source,field->id,"type"));
+        static const char *const accesses[] = {"initializeOnly","inputOnly","outputOnly","inputOutput"};
+        unsigned access = 0;
+        while (access < sizeof(accesses)/sizeof(*accesses) &&
+            (access_name == NULL || strcmp(accesses[access],access_name) != 0)) ++access;
+        bool duplicate = false;
+        for (size_t j = 0; valid_name(field_name) && j < at; ++j) duplicate |= strcmp(prototype->fields[j].name,field_name) == 0;
+        if (strcmp(field->type,"field") != 0 || !valid_name(field_name) || duplicate || type == SULFUR_X3D_RAW ||
+            access >= sizeof(accesses)/sizeof(*accesses)) {
+            invalid(&exp->parse,SULFUR_X3D_DIAGNOSTIC_FIELD,NULL,"Invalid or duplicate prototype interface field");
+            return;
+        }
+        const char *field_copy = copy_string(&exp->parse,field_name);
+        if (field_copy == NULL) return;
+        prototype->fields[at] = (sulfur_x3d_field_definition){field_copy,type,(sulfur_x3d_field_access)access,0};
+        prototype->defaults[at] = field->id;
+        proto_value ignored;
+        if (external && (field->first_child != SULFUR_X3D_NO_NODE ||
+            node_attribute(exp->source,field->id,"value") != NULL)) {
+            invalid(&exp->parse,SULFUR_X3D_DIAGNOSTIC_FIELD,"value","ExternProtoDeclare fields obtain defaults from their implementation");
+            return;
+        }
+        if (!external && !prototype_value(exp,field,&prototype->fields[at],0,&ignored)) return;
+        ++at;
+    }
+}
+
+static proto_template *find_prototype(const proto_expansion *exp,const sulfur_x3d_node *instance)
+{
+    const char *name = node_attribute(exp->source,instance->id,"name");
+    if (name == NULL) return NULL;
+    uint32_t scope = exp->source->nodes[instance->id].scope;
+    for (;;) {
+        for (size_t i = exp->library->template_count; i != 0; --i) {
+            proto_template *candidate = &exp->library->templates[i-1];
+            if (candidate->declaration < instance->id && exp->source->nodes[candidate->declaration].scope == scope &&
+                strcmp(candidate->name,name) == 0) return candidate;
+        }
+        if (scope == 0) return NULL;
+        scope = exp->source->nodes[scope-1].scope;
+    }
+}
+
+static void switch_proto_library(proto_expansion *exp,proto_library *library)
+{
+    exp->library = library;
+    exp->source = library->document;
+}
+
+static proto_library *prepare_proto_library(proto_expansion *exp,const sulfur_x3d_document *document)
+{
+    size_t count = 0;
+    for (uint32_t i = 0; i < document->info.node_count; ++i) {
+        const char *type = document->nodes[i].node.type;
+        count += strcmp(type,"ProtoDeclare") == 0 || strcmp(type,"ExternProtoDeclare") == 0;
+    }
+    if (count > PROTOTYPE_LIMIT) {
+        limit(&exp->parse,"name","Prototype declaration limit exceeded");
+        return NULL;
+    }
+    proto_library *library = retain(&exp->parse,sizeof(*library));
+    if (library == NULL) return NULL;
+    *library = (proto_library){.next = exp->libraries,.document = document};
+    exp->libraries = library;
+    if (count == 0) return library;
+    library->templates = retain(&exp->parse,count*sizeof(*library->templates));
+    if (library->templates == NULL) return NULL;
+    proto_library *previous = exp->library;
+    switch_proto_library(exp,library);
+    for (uint32_t i = 0; i < document->info.node_count && exp->parse.status == SULFUR_STATUS_SUCCESS; ++i) {
+        const sulfur_x3d_node *node = &document->nodes[i].node;
+        if (strcmp(node->type,"ProtoDeclare") == 0 || strcmp(node->type,"ExternProtoDeclare") == 0) {
+            prepare_prototype(exp,node,&library->templates[library->template_count]);
+            ++library->template_count;
+        }
+    }
+    library->status = exp->parse.status;
+    if (previous != NULL) switch_proto_library(exp,previous);
+    return library;
+}
+
+static size_t prototype_field_index(const proto_template *prototype,const char *name)
+{
+    for (size_t i = 0; i < prototype->field_count; ++i) {
+        if (strcmp(prototype->fields[i].name,name) == 0) return i;
+    }
+    return prototype->field_count;
+}
+
+static uint32_t prototype_node(proto_expansion *exp,const sulfur_x3d_node *source,uint32_t slot,uint32_t scope)
+{
+    sulfur_x3d_document *document = exp->parse.document;
+    if (slot == SULFUR_X3D_NO_NODE) {
+        slot = document->info.node_count;
+        if (slot >= document->config.limits.max_nodes || slot >= document->config.composition.max_nodes) {
+            limit(&exp->parse,NULL,"Expanded prototype node limit exceeded");
+            return SULFUR_X3D_NO_NODE;
+        }
+        node_record *nodes = grow(&exp->parse,document->nodes,&document->node_capacity,(size_t)slot+1,sizeof(*nodes));
+        if (nodes == NULL) return SULFUR_X3D_NO_NODE;
+        document->nodes = nodes;
+        ++document->info.node_count;
+    }
+    document->nodes[slot] = (node_record){.node = *source,.last_child = SULFUR_X3D_NO_NODE,.scope = scope,
+        .route_source = slot,.prototype_root = SULFUR_X3D_NO_NODE,.original = source->id};
+    sulfur_x3d_node *node = &document->nodes[slot].node;
+    if (exp->source != exp->original) {
+        document->nodes[slot].defining_source = exp->source->info.source;
+        if (source->field_count != 0) {
+            const size_t first = document->field_count;
+            sulfur_x3d_field *fields = grow(&exp->parse,document->fields,&document->field_capacity,
+                first+source->field_count,sizeof(*fields));
+            if (fields == NULL) return SULFUR_X3D_NO_NODE;
+            document->fields = fields;
+            memcpy(fields+first,exp->source->fields+source->first_field,source->field_count*sizeof(*fields));
+            document->field_count += source->field_count;
+            node->first_field = first;
+        }
+    }
+    node->id = slot;
+    node->first_child = node->next_sibling = node->parent = node->use_target = SULFUR_X3D_NO_NODE;
+    return slot;
+}
+
+static void prototype_attach(proto_expansion *exp,uint32_t parent,uint32_t child)
+{
+    if (child == SULFUR_X3D_NO_NODE) return;
+    sulfur_x3d_document *document = exp->parse.document;
+    node_record *nodes = document->nodes;
+    uint32_t *first = parent == SULFUR_X3D_NO_NODE ? &document->info.first_node : &nodes[parent].node.first_child;
+    uint32_t *last = parent == SULFUR_X3D_NO_NODE ? &exp->parse.last_root : &nodes[parent].last_child;
+    if (*last == SULFUR_X3D_NO_NODE) *first = child;
+    else nodes[*last].node.next_sibling = child;
+    *last = child;
+    nodes[child].node.parent = parent;
+}
+
+static bool prototype_register(proto_expansion *exp,uint32_t id)
+{
+    const node_record *record = &exp->parse.document->nodes[id];
+    if (record->node.def == NULL) return true;
+    if (scoped_def(exp->parse.document,record->scope,record->node.def) != NULL) {
+        invalid(&exp->parse,SULFUR_X3D_DIAGNOSTIC_REFERENCE,"DEF","Duplicate DEF in expanded prototype scope");
+        return false;
+    }
+    if (!reserve_def(&exp->parse)) return false;
+    const uint64_t hash = def_hash(record->node.def)^record->scope;
+    *def_slot(exp->parse.document,record->node.def,record->scope,hash) = (def_entry){hash,id+1};
+    ++exp->parse.document->def_count;
+    return true;
+}
+
+static bool prototype_access(sulfur_x3d_field_access outer,sulfur_x3d_field_access inner)
+{
+    return outer == inner || inner == SULFUR_X3D_INPUT_OUTPUT;
+}
+
+static size_t prototype_overrides(proto_expansion *exp,const proto_frame *frame,const sulfur_x3d_node *source,
+    const proto_template *nested,uint32_t target,proto_override *overrides)
+{
+    size_t count = 0;
+    const unsigned version = (unsigned)strtoul(exp->source->info.version,NULL,10);
+    for (const sulfur_x3d_node *is = sulfur_x3d_get_node(exp->source,source->first_child);
+        is != NULL; is = sulfur_x3d_get_node(exp->source,is->next_sibling)) {
+        if (strcmp(is->type,"IS") != 0) continue;
+        prototype_location(exp,is);
+        if (frame == NULL) {
+            invalid(&exp->parse,SULFUR_X3D_DIAGNOSTIC_STRUCTURE,NULL,"IS requires an enclosing prototype body");
+            return 0;
+        }
+        for (const sulfur_x3d_node *connect = sulfur_x3d_get_node(exp->source,is->first_child); connect != NULL;
+            connect = sulfur_x3d_get_node(exp->source,connect->next_sibling)) {
+            prototype_location(exp,connect);
+            const char *interface_name = node_attribute(exp->source,connect->id,"protoField");
+            const char *node_name = node_attribute(exp->source,connect->id,"nodeField");
+            size_t index = 0;
+            while (interface_name != NULL && index < frame->prototype->field_count &&
+                strcmp(frame->prototype->fields[index].name,interface_name) != 0) ++index;
+            if (strcmp(connect->type,"connect") != 0 || interface_name == NULL || node_name == NULL ||
+                index >= frame->prototype->field_count) {
+                invalid(&exp->parse,SULFUR_X3D_DIAGNOSTIC_REFERENCE,"protoField","IS/connect refers to a missing interface field");
+                return 0;
+            }
+            const sulfur_x3d_field_definition *interface = &frame->prototype->fields[index];
+            const sulfur_x3d_field_definition *field = NULL;
+            if (nested != NULL) {
+                for (size_t i = 0; i < nested->field_count; ++i)
+                    if (strcmp(nested->fields[i].name,node_name) == 0) field = &nested->fields[i];
+            } else {
+                field = sulfur_x3d_find_field_definition(source->type,node_name,version);
+                if (field == NULL && (interface->access == SULFUR_X3D_INPUT_ONLY || interface->access == SULFUR_X3D_OUTPUT_ONLY)) {
+                    field = sulfur_x3d_resolve_event_field(source->type,node_name,version,interface->access == SULFUR_X3D_OUTPUT_ONLY);
+                }
+            }
+            const bool initialize = interface->access == SULFUR_X3D_INITIALIZE_ONLY || interface->access == SULFUR_X3D_INPUT_OUTPUT;
+            const bool input = interface->access == SULFUR_X3D_INPUT_ONLY || interface->access == SULFUR_X3D_INPUT_OUTPUT;
+            const bool output = interface->access == SULFUR_X3D_OUTPUT_ONLY || interface->access == SULFUR_X3D_INPUT_OUTPUT;
+            const unsigned access = (initialize ? 1U : 0U) | (input ? 2U : 0U) | (output ? 4U : 0U);
+            bool duplicate = false;
+            for (size_t i = 0; i < count; ++i) duplicate |= overrides[i].field == field && (overrides[i].access & access) != 0;
+            if (field == NULL || field->type != interface->type || !prototype_access(interface->access,field->access) ||
+                duplicate || count == PROTOTYPE_FIELDS) {
+                invalid(&exp->parse,SULFUR_X3D_DIAGNOSTIC_FIELD,"nodeField","Invalid or incompatible IS/connect fields");
+                return 0;
+            }
+            overrides[count++] = (proto_override){field,frame->values[index],access};
+            const bool exposed = frame->exposed == NULL ||
+                prototype_field_index(frame->exposed,interface->name) < frame->exposed->field_count;
+            if ((input || output) && exposed) {
+                sulfur_x3d_document *document = exp->parse.document;
+                x3d_proto_connection *connections = grow(&exp->parse,document->proto_connections,
+                    &document->proto_connection_capacity,document->proto_connection_count+1,sizeof(*connections));
+                if (connections == NULL) return 0;
+                document->proto_connections = connections;
+                connections[document->proto_connection_count++] = (x3d_proto_connection){
+                    frame->interface_node,target,interface->name,field->name,input,output};
+            }
+            if (interface->access == SULFUR_X3D_INPUT_ONLY || interface->access == SULFUR_X3D_OUTPUT_ONLY)
+                overrides[count-1].value.raw = NULL;
+        }
+    }
+    return count;
+}
+
+static uint32_t expand_scene_node(proto_expansion *exp,const proto_frame *frame,const sulfur_x3d_node *source,
+    uint32_t slot,uint32_t scope,const char *container,unsigned depth);
+
+static uint32_t expand_prototype_value_node(proto_expansion *exp,const proto_frame *frame,const sulfur_x3d_node *source,
+    uint32_t scope,const char *container,unsigned depth)
+{
+    sulfur_x3d_document *document = exp->parse.document;
+    for (size_t i = 0; i < exp->reference_count; ++i) {
+        const proto_reference *reference = &exp->references[i];
+        if (reference->source != source->id || reference->scope != scope || reference->library != exp->library) continue;
+        const uint32_t target = reference->clone;
+        const uint32_t id = prototype_node(exp,source,SULFUR_X3D_NO_NODE,scope);
+        if (id == SULFUR_X3D_NO_NODE) return id;
+        const sulfur_x3d_node *defined = &document->nodes[target].node;
+        sulfur_x3d_node *node = &document->nodes[id].node;
+        node->type = defined->type;
+        node->def = NULL;
+        node->use = defined->def != NULL ? defined->def : defined->type;
+        node->use_target = target;
+        node->container_field = container;
+        node->field_count = 0;
+        return id;
+    }
+    uint32_t id = expand_scene_node(exp,frame,source,SULFUR_X3D_NO_NODE,scope,container,depth);
+    if (id != SULFUR_X3D_NO_NODE && source->use == NULL) {
+        proto_reference *grown = grow(&exp->parse,exp->references,&exp->reference_capacity,exp->reference_count+1,
+            sizeof(*grown));
+        if (grown == NULL) return SULFUR_X3D_NO_NODE;
+        exp->references = grown;
+        grown[exp->reference_count++] = (proto_reference){source->id,scope,id,exp->library};
+    }
+    return id;
+}
+
+static bool prototype_active(const proto_frame *frame,const proto_template *prototype)
+{
+    for (; frame != NULL; frame = frame->parent) {
+        if (frame->prototype == prototype) return true;
+    }
+    return false;
+}
+
+static bool prototype_compatible(const proto_template *exposed,const proto_template *implementation)
+{
+    for (size_t i = 0; i < exposed->field_count; ++i) {
+        const sulfur_x3d_field_definition *field = &exposed->fields[i];
+        const size_t match = prototype_field_index(implementation,field->name);
+        if (match == implementation->field_count || field->type != implementation->fields[match].type ||
+            field->access != implementation->fields[match].access) return false;
+    }
+    return true;
+}
+
+static proto_library *keep_proto_library(proto_expansion *exp,sulfur_x3d_document *source)
+{
+    if (source->info.source != NULL) {
+        for (proto_library *loaded = exp->libraries; loaded != NULL; loaded = loaded->next) {
+            const char *url = loaded->document->info.source;
+            if (url != NULL && strcmp(url,source->info.source) == 0) {
+                sulfur_x3d_document_destroy(source);
+                return loaded;
+            }
+        }
+    }
+    sulfur_x3d_document *output = exp->parse.document;
+    sulfur_x3d_document **grown = grow(&exp->parse,output->prototype_dependencies,&output->prototype_dependency_capacity,
+        output->prototype_dependency_count+1,sizeof(*grown));
+    if (grown == NULL) {
+        sulfur_x3d_document_destroy(source);
+        return NULL;
+    }
+    output->prototype_dependencies = grown;
+    grown[output->prototype_dependency_count++] = source;
+    return prepare_proto_library(exp,source);
+}
+
+static proto_template *select_external_prototype(proto_library *library,const char *fragment)
+{
+    for (size_t i = 0; i < library->template_count; ++i) {
+        proto_template *candidate = &library->templates[i];
+        if (candidate->external || library->document->nodes[candidate->declaration].scope != 0) continue;
+        if (fragment == NULL || strcmp(candidate->name,fragment) == 0) return candidate;
+    }
+    return NULL;
+}
+
+static int hex_fragment(unsigned char value)
+{
+    if (value >= '0' && value <= '9') return value-'0';
+    if (value >= 'a' && value <= 'f') return value-'a'+10;
+    if (value >= 'A' && value <= 'F') return value-'A'+10;
+    return -1;
+}
+
+static bool decode_prototype_fragment(const char *escaped,char *decoded,size_t capacity)
+{
+    size_t used = 0;
+    while (*escaped != '\0' && used+1 < capacity) {
+        unsigned char value = (unsigned char)*escaped++;
+        if (value == '%') {
+            if (escaped[0] == '\0' || escaped[1] == '\0') return false;
+            const int high = hex_fragment((unsigned char)escaped[0]);
+            const int low = hex_fragment((unsigned char)escaped[1]);
+            if (high < 0 || low < 0 || (high == 0 && low == 0)) return false;
+            value = (unsigned char)((high<<4)|low);
+            escaped += 2;
+        }
+        decoded[used++] = (char)value;
+    }
+    decoded[used] = '\0';
+    return *escaped == '\0' && valid_name(decoded);
+}
+
+static proto_template *resolve_external_prototype(proto_expansion *exp,const proto_frame *frame,proto_template *declared)
+{
+    if (declared->implementation != NULL && !prototype_active(frame,declared->implementation)) return declared->implementation;
+    if (declared->unavailable != NULL) return NULL;
+    proto_library *caller = exp->library;
+    const sulfur_x3d_field *urls = sulfur_x3d_find_field(caller->document,declared->declaration,"url");
+    char failures[192] = "";
+    size_t used = 0;
+    for (size_t i = 0; urls != NULL && i < urls->count && i < exp->original->config.composition.max_requests; ++i) {
+        const char *url = urls->value.strings[i];
+        const char *fragment = strchr(url,'#');
+        const size_t path_length = fragment != NULL ? (size_t)(fragment-url) : strlen(url);
+        if (fragment != NULL && *++fragment == '\0') fragment = NULL;
+        char decoded[1024];
+        const bool valid_fragment = fragment == NULL || decode_prototype_fragment(fragment,decoded,sizeof(decoded));
+        if (fragment != NULL && valid_fragment) fragment = decoded;
+        proto_library *library = path_length == 0 && fragment != NULL ? caller : NULL;
+        sulfur_x3d_document_diagnostic result = {0};
+        sulfur_status status = SULFUR_STATUS_SUCCESS;
+        for (size_t index = 0; library == NULL && index < exp->resource_count; ++index) {
+            const proto_resource *resource = &exp->resources[index];
+            if (resource->caller == caller && strlen(resource->reference) == path_length &&
+                memcmp(resource->reference,url,path_length) == 0) library = resource->library;
+        }
+        if (library == NULL && path_length != 0 && exp->resolve != NULL && valid_fragment) {
+            char *reference = strndup(url,path_length);
+            if (reference == NULL) {
+                fail(&exp->parse,SULFUR_STATUS_ALLOCATION_FAILED,SULFUR_X3D_DIAGNOSTIC_LIMIT,"url","Could not copy prototype URL");
+                return NULL;
+            }
+            sulfur_x3d_document *source = NULL;
+            status = exp->resolve(caller->document,declared->declaration,reference,exp->resolve_user,&result,&source);
+            if (status == SULFUR_STATUS_SUCCESS) {
+                sulfur_x3d_document_diagnostic *saved = exp->parse.diagnostic;
+                exp->parse.diagnostic = &result;
+                library = keep_proto_library(exp,source);
+                status = exp->parse.status;
+                exp->parse.diagnostic = saved;
+                if (status == SULFUR_STATUS_INVALID_ARGUMENT) exp->parse.status = SULFUR_STATUS_SUCCESS;
+                switch_proto_library(exp,caller);
+                if (library != NULL && status == SULFUR_STATUS_SUCCESS) {
+                    const char *key = copy_string(&exp->parse,reference);
+                    proto_resource *grown = grow(&exp->parse,exp->resources,&exp->resource_capacity,
+                        exp->resource_count+1,sizeof(*grown));
+                    if (grown != NULL) exp->resources = grown;
+                    if (grown != NULL && key != NULL) grown[exp->resource_count++] = (proto_resource){caller,library,key};
+                }
+            }
+            free(reference);
+        }
+        if (status == SULFUR_STATUS_ALLOCATION_FAILED || status == SULFUR_STATUS_RESOURCE_BUSY ||
+            exp->parse.status != SULFUR_STATUS_SUCCESS) {
+            fail(&exp->parse,status,SULFUR_X3D_DIAGNOSTIC_REFERENCE,"url","External prototype resolution was interrupted");
+            return NULL;
+        }
+        const char *reason = !valid_fragment ? "Invalid prototype fragment" :
+            result.reason[0] != '\0' ? result.reason : "External prototype resource is unavailable";
+        if (valid_fragment && status == SULFUR_STATUS_SUCCESS && library != NULL && library->status == SULFUR_STATUS_SUCCESS) {
+            proto_template *implementation = select_external_prototype(library,fragment);
+            if (implementation == NULL) reason = "Prototype was not found";
+            else if (!prototype_compatible(declared,implementation)) reason = "External interface does not match the prototype";
+            else if (prototype_active(frame,implementation)) reason = "Recursive external prototype expansion";
+            else {
+                declared->implementation_library = library;
+                return declared->implementation = implementation;
+            }
+        }
+        if (used < sizeof(failures)-1) {
+            const int count = snprintf(failures+used,sizeof(failures)-used,"%s%.30s: %.70s",used == 0 ? "" : "; ",url,reason);
+            if (count > 0) used += (size_t)count < sizeof(failures)-used ? (size_t)count : sizeof(failures)-used-1;
+        }
+    }
+    declared->unavailable = copy_string(&exp->parse,used != 0 ? failures : "External prototype has no URL alternatives");
+    return NULL;
+}
+
+static uint32_t expand_prototype(proto_expansion *exp,const proto_frame *frame,const sulfur_x3d_node *instance,
+    uint32_t slot,uint32_t scope,const char *container,unsigned depth)
+{
+    proto_template *declared = find_prototype(exp,instance);
+    if (declared == NULL) {
+        invalid(&exp->parse,SULFUR_X3D_DIAGNOSTIC_REFERENCE,"name","ProtoInstance requires a preceding local prototype");
+        return SULFUR_X3D_NO_NODE;
+    }
+    proto_library *caller = exp->library;
+    const uint32_t parent_depth = frame != NULL ? frame->dependency_depth : 0;
+    const uint32_t dependency_limit = exp->original->config.composition.max_inline_depth;
+    const char *unavailable = NULL;
+    const proto_template *prototype = declared;
+    if (declared->external) {
+        if (exp->dependency_depth >= dependency_limit || parent_depth >= dependency_limit-exp->dependency_depth) {
+            unavailable = "External prototype dependency depth exceeded";
+            prototype = NULL;
+        } else prototype = resolve_external_prototype(exp,frame,declared);
+    }
+    sulfur_x3d_document *document = exp->parse.document;
+    if (prototype == NULL) {
+        if (exp->parse.status != SULFUR_STATUS_SUCCESS) return SULFUR_X3D_NO_NODE;
+        const uint32_t id = prototype_node(exp,instance,slot,scope);
+        if (id == SULFUR_X3D_NO_NODE || !prototype_register(exp,id)) return SULFUR_X3D_NO_NODE;
+        document->nodes[id].prototype_failure = unavailable != NULL ? unavailable : declared->unavailable;
+        return id;
+    }
+    proto_library *implementation = declared->external ? declared->implementation_library : caller;
+    unsigned nesting = 0;
+    for (const proto_frame *ancestor = frame; ancestor != NULL; ancestor = ancestor->parent) {
+        if (ancestor->prototype == prototype || ++nesting >= PROTOTYPE_DEPTH) {
+            invalid(&exp->parse,SULFUR_X3D_DIAGNOSTIC_REFERENCE,"name","Recursive or excessively nested prototype");
+            return SULFUR_X3D_NO_NODE;
+        }
+    }
+    const uint32_t marker = prototype_node(exp,instance,SULFUR_X3D_NO_NODE,scope);
+    if (marker == SULFUR_X3D_NO_NODE || !prototype_register(exp,marker)) return SULFUR_X3D_NO_NODE;
+    node_record *record = &document->nodes[marker];
+    record->proto_fields = declared->fields;
+    record->proto_field_count = declared->field_count;
+    if (slot != SULFUR_X3D_NO_NODE && scope == 0) record->route_source = slot;
+    proto_value values[PROTOTYPE_FIELDS];
+    if (exp->next_scope == UINT32_MAX) {
+        limit(&exp->parse,NULL,"Prototype namespace limit exceeded");
+        return SULFUR_X3D_NO_NODE;
+    }
+    const uint32_t inner_scope = exp->next_scope++;
+    switch_proto_library(exp,implementation);
+    for (size_t i = 0; i < prototype->field_count; ++i) {
+        const sulfur_x3d_node *field = sulfur_x3d_get_node(exp->source,prototype->defaults[i]);
+        if (!prototype_value(exp,field,&prototype->fields[i],inner_scope,&values[i])) break;
+    }
+    switch_proto_library(exp,caller);
+    if (exp->parse.status != SULFUR_STATUS_SUCCESS) return SULFUR_X3D_NO_NODE;
+    bool assigned[PROTOTYPE_FIELDS] = {false};
+    for (const sulfur_x3d_node *field = sulfur_x3d_get_node(exp->source,instance->first_child); field != NULL;
+        field = sulfur_x3d_get_node(exp->source,field->next_sibling)) {
+        if (strcmp(field->type,"IS") == 0) continue;
+        prototype_location(exp,field);
+        const char *name = node_attribute(exp->source,field->id,"name");
+        const size_t i = name != NULL ? prototype_field_index(prototype,name) : prototype->field_count;
+        if (strcmp(field->type,"fieldValue") != 0 || i == prototype->field_count || assigned[i] ||
+            prototype_field_index(declared,name) == declared->field_count ||
+            prototype->fields[i].access == SULFUR_X3D_INPUT_ONLY || prototype->fields[i].access == SULFUR_X3D_OUTPUT_ONLY) {
+            invalid(&exp->parse,SULFUR_X3D_DIAGNOSTIC_FIELD,"name","Invalid, duplicate, or non-initializable fieldValue");
+            return SULFUR_X3D_NO_NODE;
+        }
+        if (!prototype_value(exp,field,&prototype->fields[i],scope,&values[i])) return SULFUR_X3D_NO_NODE;
+        assigned[i] = true;
+    }
+    proto_override overrides[PROTOTYPE_FIELDS];
+    const size_t count = prototype_overrides(exp,frame,instance,declared,marker,overrides);
+    if (exp->parse.status != SULFUR_STATUS_SUCCESS) return SULFUR_X3D_NO_NODE;
+    for (size_t i = 0; i < count; ++i) {
+        if (overrides[i].value.raw != NULL)
+            values[prototype_field_index(prototype,overrides[i].field->name)] = overrides[i].value;
+    }
+    const proto_frame inner = {.parent = frame,.prototype = prototype,.exposed = declared->external ? declared : NULL,
+        .scope = inner_scope,.interface_node = marker,.values = values,.dependency_depth = parent_depth+declared->external};
+    uint32_t first = SULFUR_X3D_NO_NODE;
+    if (container == NULL) container = node_attribute(exp->source,instance->id,"containerField");
+    switch_proto_library(exp,implementation);
+    const sulfur_x3d_node *body = sulfur_x3d_get_node(exp->source,prototype->body);
+    for (const sulfur_x3d_node *child = sulfur_x3d_get_node(exp->source,body->first_child); child != NULL;
+        child = sulfur_x3d_get_node(exp->source,child->next_sibling)) {
+        if (strcmp(child->type,"EXPORT") == 0 || strcmp(child->type,"ProtoDeclare") == 0 ||
+            strcmp(child->type,"ExternProtoDeclare") == 0) continue;
+        const bool statement = strcmp(child->type,"ROUTE") == 0 || strcmp(child->type,"IMPORT") == 0;
+        const bool primary = !statement && first == SULFUR_X3D_NO_NODE;
+        const uint32_t generated = expand_scene_node(exp,&inner,child,primary ? slot : SULFUR_X3D_NO_NODE,
+            inner_scope,primary ? container : NULL,depth+1);
+        if (exp->parse.status != SULFUR_STATUS_SUCCESS) break;
+        if (primary) first = generated;
+        else if (generated != SULFUR_X3D_NO_NODE) {
+            document->nodes[generated].behavior_only = !statement;
+            prototype_attach(exp,SULFUR_X3D_NO_NODE,generated);
+        }
+    }
+    switch_proto_library(exp,caller);
+    if (exp->parse.status != SULFUR_STATUS_SUCCESS) return SULFUR_X3D_NO_NODE;
+    if (first == SULFUR_X3D_NO_NODE) {
+        prototype_location(exp,instance);
+        invalid(&exp->parse,SULFUR_X3D_DIAGNOSTIC_STRUCTURE,NULL,"Prototype body must contain a node");
+    } else document->nodes[marker].prototype_root = first;
+    return first;
+}
+
+static uint32_t expand_scene_node(proto_expansion *exp,const proto_frame *frame,const sulfur_x3d_node *source,
+    uint32_t slot,uint32_t scope,const char *container,unsigned depth)
+{
+    prototype_location(exp,source);
+    if (depth > exp->source->config.limits.max_depth) {
+        limit(&exp->parse,NULL,"Expanded prototype depth limit exceeded");
+        return SULFUR_X3D_NO_NODE;
+    }
+    if (exp->source->config.cancelled != NULL && exp->source->config.cancelled(exp->source->config.cancel_user)) {
+        fail(&exp->parse,SULFUR_STATUS_RESOURCE_BUSY,SULFUR_X3D_DIAGNOSTIC_LIMIT,NULL,"Prototype expansion cancelled");
+        return SULFUR_X3D_NO_NODE;
+    }
+    struct timespec now;
+    if (exp->has_clock && clock_gettime(CLOCK_MONOTONIC,&now) == 0) {
+        const int64_t elapsed = (int64_t)(now.tv_sec-exp->started.tv_sec)*1000+(now.tv_nsec-exp->started.tv_nsec)/1000000;
+        if (elapsed >= exp->source->config.composition.max_duration_ms) {
+            limit(&exp->parse,NULL,"Prototype expansion duration exceeded");
+            return SULFUR_X3D_NO_NODE;
+        }
+    }
+    if (source->use == NULL && strcmp(source->type,"ProtoInstance") == 0)
+        return expand_prototype(exp,frame,source,slot,scope,container,depth);
+    sulfur_x3d_document *document = exp->parse.document;
+    const uint32_t id = prototype_node(exp,source,slot,scope);
+    if (id == SULFUR_X3D_NO_NODE) return id;
+    if (frame != NULL) document->nodes[id].dependency_depth = frame->dependency_depth;
+    if (slot != SULFUR_X3D_NO_NODE && frame != NULL) document->nodes[id].route_source = SULFUR_X3D_NO_NODE;
+    if (source->use != NULL) {
+        const sulfur_x3d_node *defined = scoped_def(document,scope,source->use);
+        if (defined == NULL) {
+            invalid(&exp->parse,SULFUR_X3D_DIAGNOSTIC_REFERENCE,"USE","USE has no definition in the expanded scope");
+            return SULFUR_X3D_NO_NODE;
+        }
+        const uint32_t primary = document->nodes[defined->id].prototype_root;
+        const sulfur_x3d_node *target = primary == SULFUR_X3D_NO_NODE ? defined : &document->nodes[primary].node;
+        sulfur_x3d_node *node = &document->nodes[id].node;
+        node->type = target->type;
+        node->use_target = target->id;
+        const char *authored = node_attribute(exp->source,source->id,"containerField");
+        node->container_field = container != NULL ? container : authored != NULL ? authored : target->container_field;
+        return id;
+    }
+    if (container != NULL) document->nodes[id].node.container_field = container;
+    if (!prototype_register(exp,id)) return SULFUR_X3D_NO_NODE;
+    if (strcmp(source->type,"ProtoDeclare") == 0 || strcmp(source->type,"ExternProtoDeclare") == 0) return id;
+    proto_override overrides[PROTOTYPE_FIELDS];
+    const size_t count = source->recognized ? prototype_overrides(exp,frame,source,NULL,id,overrides) : 0;
+    if (exp->parse.status != SULFUR_STATUS_SUCCESS) return SULFUR_X3D_NO_NODE;
+    size_t scalar = 0;
+    for (size_t i = 0; i < count; ++i)
+        scalar += overrides[i].value.raw != NULL && !prototype_node_type(overrides[i].field->type);
+    if (scalar != 0) {
+        const size_t first = document->field_count;
+        const size_t fields = source->field_count+scalar;
+        sulfur_x3d_field *grown = grow(&exp->parse,document->fields,&document->field_capacity,first+fields,sizeof(*grown));
+        if (grown == NULL) return SULFUR_X3D_NO_NODE;
+        document->fields = grown;
+        for (size_t j = 0; j < source->field_count; ++j) {
+            const sulfur_x3d_field *field = &exp->source->fields[source->first_field+j];
+            bool overridden = false;
+            for (size_t k = 0; k < count; ++k) {
+                overridden |= overrides[k].value.raw != NULL && !prototype_node_type(overrides[k].field->type) &&
+                    strcmp(overrides[k].field->name,field->name) == 0;
+            }
+            if (!overridden) grown[document->field_count++] = *field;
+        }
+        for (size_t i = 0; i < count; ++i) {
+            const proto_override *override = &overrides[i];
+            if (override->value.raw == NULL || prototype_node_type(override->field->type)) continue;
+            sulfur_x3d_field *field = &grown[document->field_count++];
+            *field = (sulfur_x3d_field){.name = override->field->name,.type = override->field->type,
+                .access = override->field->access,.raw = override->value.raw};
+            const sulfur_status status = x3d_field_decode(field,document->config.limits.max_field_values,exp->parse.locale,retain,&exp->parse);
+            if (status != SULFUR_STATUS_SUCCESS) {
+                fail(&exp->parse,status,SULFUR_X3D_DIAGNOSTIC_FIELD,field->name,"Could not apply prototype field value");
+                return SULFUR_X3D_NO_NODE;
+            }
+        }
+        document->nodes[id].node.first_field = first;
+        document->nodes[id].node.field_count = document->field_count-first;
+    }
+    for (const sulfur_x3d_node *child = sulfur_x3d_get_node(exp->source,source->first_child); child != NULL;
+        child = sulfur_x3d_get_node(exp->source,child->next_sibling)) {
+        if (strcmp(child->type,"IS") == 0) continue;
+        bool replaced = false;
+        for (size_t i = 0; child->container_field != NULL && i < count; ++i)
+            replaced |= overrides[i].value.raw != NULL && strcmp(child->container_field,overrides[i].field->name) == 0;
+        if (replaced) continue;
+        const uint32_t generated = expand_scene_node(exp,frame,child,scope == 0 ? child->id : SULFUR_X3D_NO_NODE,scope,NULL,depth+1);
+        if (exp->parse.status != SULFUR_STATUS_SUCCESS) return SULFUR_X3D_NO_NODE;
+        prototype_attach(exp,id,generated);
+    }
+    for (size_t i = 0; i < count; ++i) {
+        const proto_override *override = &overrides[i];
+        if (override->value.raw == NULL || !prototype_node_type(override->field->type)) continue;
+        proto_library *previous = exp->library;
+        switch_proto_library(exp,override->value.library);
+        for (const sulfur_x3d_node *child = sulfur_x3d_get_node(exp->source,override->value.node); child != NULL;
+            child = sulfur_x3d_get_node(exp->source,child->next_sibling)) {
+            const uint32_t generated = expand_prototype_value_node(exp,frame,child,override->value.scope,override->field->name,depth+1);
+            if (exp->parse.status != SULFUR_STATUS_SUCCESS) break;
+            prototype_attach(exp,id,generated);
+        }
+        switch_proto_library(exp,previous);
+        if (exp->parse.status != SULFUR_STATUS_SUCCESS) return SULFUR_X3D_NO_NODE;
+    }
+    return id;
+}
+
+sulfur_status x3d_document_expand_prototypes(const sulfur_x3d_document *source,uint32_t dependency_depth,
+    x3d_proto_resolver resolve,void *user,
+    sulfur_x3d_document_diagnostic *out_diagnostic,sulfur_x3d_document **expanded)
+{
+    *expanded = NULL;
+    size_t count = 0;
+    for (uint32_t i = 0; i < source->info.node_count; ++i) {
+        const char *type = source->nodes[i].node.type;
+        count += strcmp(type,"ProtoDeclare") == 0 || strcmp(type,"ExternProtoDeclare") == 0;
+    }
+    if (count == 0) return SULFUR_STATUS_SUCCESS;
+    if (count > PROTOTYPE_LIMIT || source->info.node_count >= UINT32_MAX/2 ||
+        source->retained >= source->config.limits.max_retained_bytes-sizeof(sulfur_x3d_document))
+        return SULFUR_STATUS_INVALID_RANGE;
+    sulfur_x3d_document *document = calloc(1,sizeof(*document));
+    if (document == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+    document->config = source->config;
+    document->info = source->info;
+    document->info.first_node = SULFUR_X3D_NO_NODE;
+    document->retained = source->retained+sizeof(*document);
+    document->borrowed_text = true;
+    proto_expansion exp = {.parse = {.document = document,.diagnostic = out_diagnostic,.last_root = SULFUR_X3D_NO_NODE},
+        .source = source,.original = source,.resolve = resolve,.resolve_user = user,.next_scope = source->info.node_count+1,
+        .dependency_depth = dependency_depth};
+    exp.has_clock = clock_gettime(CLOCK_MONOTONIC,&exp.started) == 0;
+    exp.parse.locale = newlocale(LC_NUMERIC_MASK,"C",NULL);
+    if (exp.parse.locale == NULL) exp.parse.status = SULFUR_STATUS_ALLOCATION_FAILED;
+    document->nodes = grow(&exp.parse,NULL,&document->node_capacity,source->info.node_count,sizeof(*document->nodes));
+    document->fields = grow(&exp.parse,NULL,&document->field_capacity,source->field_count,sizeof(*document->fields));
+    document->metadata = grow(&exp.parse,NULL,&document->metadata_capacity,source->info.metadata_count,sizeof(*document->metadata));
+    if (exp.parse.status == SULFUR_STATUS_SUCCESS) {
+        memcpy(document->nodes,source->nodes,source->info.node_count*sizeof(*source->nodes));
+        memcpy(document->fields,source->fields,source->field_count*sizeof(*source->fields));
+        if (source->info.metadata_count != 0)
+            memcpy(document->metadata,source->metadata,source->info.metadata_count*sizeof(*source->metadata));
+        document->field_count = source->field_count;
+        exp.library = prepare_proto_library(&exp,source);
+    }
+    for (const sulfur_x3d_node *node = sulfur_x3d_get_node(source,source->info.first_node);
+        node != NULL && exp.parse.status == SULFUR_STATUS_SUCCESS; node = sulfur_x3d_get_node(source,node->next_sibling)) {
+        const uint32_t generated = expand_scene_node(&exp,NULL,node,node->id,0,NULL,1);
+        prototype_attach(&exp,SULFUR_X3D_NO_NODE,generated);
+    }
+    if (exp.parse.locale != NULL) freelocale(exp.parse.locale);
+    free(exp.references);
+    free(exp.resources);
+    if (exp.parse.status == SULFUR_STATUS_SUCCESS) {
+        document->info.retained_bytes = document->retained;
+        *expanded = document;
+    } else {
+        if (out_diagnostic != NULL && source->info.source != NULL)
+            snprintf(out_diagnostic->source,sizeof(out_diagnostic->source),"%s",source->info.source);
+        sulfur_x3d_document_destroy(document);
+    }
+    return exp.parse.status;
+}
+
+const sulfur_x3d_field_definition *x3d_document_proto_fields(const sulfur_x3d_document *document,uint32_t node,size_t *count)
+{
+    *count = document->nodes[node].proto_field_count;
+    return document->nodes[node].proto_fields;
+}
+
+const x3d_proto_connection *x3d_document_proto_connections(const sulfur_x3d_document *document,size_t *count)
+{
+    *count = document->proto_connection_count;
+    return document->proto_connections;
+}
+
+bool x3d_document_behavior_node(const sulfur_x3d_document *document,uint32_t id)
+{
+    return document->nodes[id].behavior_only;
+}
+
+uint32_t x3d_document_route_source(const sulfur_x3d_document *document,uint32_t id)
+{
+    return document->nodes[id].route_source;
+}
+
+uint32_t x3d_document_name_scope(const sulfur_x3d_document *document,uint32_t id)
+{
+    return document->nodes[id].scope;
+}
+
+uint32_t x3d_document_proto_root(const sulfur_x3d_document *document,uint32_t id)
+{
+    return document->nodes[id].prototype_root;
+}
+
+uint32_t x3d_document_original_node(const sulfur_x3d_document *document,uint32_t id)
+{
+    return document->nodes[id].original;
+}
+
+const char *x3d_document_node_source(const sulfur_x3d_document *document,uint32_t id)
+{
+    if (id < document->info.node_count && document->nodes[id].defining_source != NULL)
+        return document->nodes[id].defining_source;
+    return document->info.source;
+}
+
+uint32_t x3d_document_dependency_depth(const sulfur_x3d_document *document,uint32_t id)
+{
+    return document->nodes[id].dependency_depth;
+}
+
+const char *x3d_document_proto_failure(const sulfur_x3d_document *document,uint32_t id)
+{
+    return document->nodes[id].prototype_failure;
 }
 
 sulfur_status sulfur_x3d_document_load_memory(const void *data, size_t size, const char *source,
@@ -940,6 +1929,28 @@ const sulfur_x3d_config *sulfur_x3d_get_config(const sulfur_x3d_document *docume
     return document != NULL ? &document->config : NULL;
 }
 
+sulfur_status x3d_document_resolve_reference(const sulfur_x3d_document *document,uint32_t id,const char *reference,
+    size_t max_bytes,sulfur_asset_resource *resource,sulfur_asset_location *location)
+{
+    if (document == NULL || reference == NULL || max_bytes == 0 || resource == NULL || location == NULL)
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    *resource = (sulfur_asset_resource){0};
+    *location = (sulfur_asset_location){0};
+    const sulfur_x3d_config *config = &document->config;
+    sulfur_status status = config->resolve_relative != NULL ?
+        config->resolve_relative(x3d_document_node_source(document,id),reference,max_bytes,config->resolve_user,
+            resource,location) : config->resolve != NULL ? config->resolve(reference,max_bytes,config->resolve_user,resource) :
+        SULFUR_STATUS_UNSUPPORTED;
+    if (status == SULFUR_STATUS_SUCCESS && (resource->size > max_bytes ||
+        (resource->size != 0 && resource->data == NULL))) status = SULFUR_STATUS_INVALID_RANGE;
+    if (status != SULFUR_STATUS_SUCCESS) {
+        if (resource->release != NULL) resource->release(resource->data,resource->user);
+        *resource = (sulfur_asset_resource){0};
+        *location = (sulfur_asset_location){0};
+    }
+    return status;
+}
+
 sulfur_status sulfur_x3d_resolve_resource_at(const sulfur_x3d_document *document, uint32_t id, size_t url_index,
     size_t max_bytes, sulfur_asset_resource *resource, sulfur_asset_location *location)
 {
@@ -964,23 +1975,7 @@ sulfur_status sulfur_x3d_resolve_resource_at(const sulfur_x3d_document *document
             continue;
         }
         if (url_index < field->count) {
-            const char *reference = field->value.strings[url_index];
-            sulfur_status status = document->config.resolve_relative != NULL ?
-                document->config.resolve_relative(document->info.source, reference, max_bytes,
-                    document->config.resolve_user, resource, location) :
-                document->config.resolve(reference, max_bytes, document->config.resolve_user, resource);
-            if (status == SULFUR_STATUS_SUCCESS && (resource->size > max_bytes ||
-                (resource->size != 0 && resource->data == NULL))) {
-                status = SULFUR_STATUS_INVALID_RANGE;
-            }
-            if (status != SULFUR_STATUS_SUCCESS) {
-                if (resource->release != NULL) {
-                    resource->release(resource->data, resource->user);
-                }
-                *resource = (sulfur_asset_resource){0};
-                *location = (sulfur_asset_location){0};
-            }
-            return status;
+            return x3d_document_resolve_reference(document,node->id,field->value.strings[url_index],max_bytes,resource,location);
         }
         url_index -= field->count;
     }

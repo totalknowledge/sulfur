@@ -102,6 +102,7 @@ typedef enum sulfur_x3d_route_status {
     SULFUR_X3D_ROUTE_DUPLICATE,
     SULFUR_X3D_ROUTE_INVALID,
     SULFUR_X3D_ROUTE_UNSUPPORTED,
+    SULFUR_X3D_ROUTE_PENDING,
 } sulfur_x3d_route_status;
 
 typedef struct sulfur_x3d_route_info {
@@ -120,6 +121,50 @@ typedef struct sulfur_x3d_route_trace {
     char text[128];
 } sulfur_x3d_route_trace;
 
+typedef struct sulfur_x3d_node_ref {
+    uint32_t scope, source_node;
+} sulfur_x3d_node_ref;
+
+typedef enum sulfur_x3d_name_status {
+    SULFUR_X3D_NAME_RESOLVED,
+    SULFUR_X3D_NAME_PENDING,
+    SULFUR_X3D_NAME_INVALID,
+} sulfur_x3d_name_status;
+
+typedef struct sulfur_x3d_name_info {
+    const char *name, *node_name, *inline_name;
+    sulfur_x3d_document_diagnostic diagnostic;
+    sulfur_x3d_node_ref target;
+    uint32_t scope, source_node;
+    sulfur_x3d_name_status status;
+} sulfur_x3d_name_info;
+
+uint32_t sulfur_x3d_runtime_name_count(const sulfur_x3d_runtime *runtime);
+sulfur_status sulfur_x3d_runtime_get_name(const sulfur_x3d_runtime *runtime,uint32_t index,sulfur_x3d_name_info *info);
+const sulfur_x3d_route_info *sulfur_x3d_runtime_route(const sulfur_x3d_runtime *runtime,uint32_t index);
+
+sulfur_status sulfur_x3d_runtime_send_nodes(sulfur_x3d_runtime *runtime,sulfur_x3d_node_ref target,
+    const char *field,sulfur_x3d_field_type type,const sulfur_x3d_node_ref *nodes,size_t count);
+sulfur_status sulfur_x3d_runtime_send_strings(sulfur_x3d_runtime *runtime,sulfur_x3d_node_ref target,
+    const char *field,sulfur_x3d_field_type type,const char *const *strings,size_t count);
+typedef struct sulfur_x3d_inline_job sulfur_x3d_inline_job;
+
+typedef struct sulfur_x3d_inline_info {
+    sulfur_x3d_node_ref node;
+    bool load, loaded, pending;
+    sulfur_status status;
+    const sulfur_x3d_document_diagnostic *diagnostic;
+} sulfur_x3d_inline_info;
+
+uint32_t sulfur_x3d_runtime_inline_count(const sulfur_x3d_runtime *runtime);
+sulfur_status sulfur_x3d_runtime_get_inline(const sulfur_x3d_runtime *runtime,uint32_t index,sulfur_x3d_inline_info *info);
+double sulfur_x3d_runtime_inline_deadline(const sulfur_x3d_runtime *runtime);
+sulfur_status sulfur_x3d_runtime_take_inline(sulfur_x3d_runtime *runtime,double time,sulfur_x3d_inline_job **job);
+sulfur_status sulfur_x3d_inline_job_load(sulfur_x3d_inline_job *job,const sulfur_x3d_config *config);
+void sulfur_x3d_inline_job_cancel(sulfur_x3d_inline_job *job);
+bool sulfur_x3d_inline_job_cancelled(const sulfur_x3d_inline_job *job);
+sulfur_status sulfur_x3d_runtime_complete_inline(sulfur_x3d_runtime *runtime,sulfur_x3d_inline_job *job,double time);
+void sulfur_x3d_inline_job_destroy(sulfur_x3d_inline_job *job);
 typedef enum sulfur_x3d_pointer_phase {
     SULFUR_X3D_POINTER_MOVE, SULFUR_X3D_POINTER_PRESS, SULFUR_X3D_POINTER_RELEASE, SULFUR_X3D_POINTER_LEAVE,
 } sulfur_x3d_pointer_phase;

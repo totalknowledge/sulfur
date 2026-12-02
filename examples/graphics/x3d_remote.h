@@ -19,6 +19,7 @@ typedef struct x3d_remote_scene {
 
 void x3d_remote_http_config(sulfur_http_config *config);
 sulfur_status x3d_remote_open(x3d_remote_scene *scene, const char *url);
+sulfur_status x3d_remote_load_inline(x3d_remote_scene *scene,sulfur_x3d_inline_job *job);
 void x3d_remote_close(x3d_remote_scene *scene);
 
 #endif

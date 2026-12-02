@@ -2885,12 +2885,110 @@ static void test_runtime_hierarchy_renderer(void **state)
     release_x3d_materials(scene);
 }
 
+static sulfur_status resolve_inline_render(const char *source,const char *reference,size_t limit,void *user,
+    sulfur_asset_resource *resource,sulfur_asset_location *location)
+{
+    (void)user;
+    static const char child[] = "<X3D profile='Full' version='4.0'><Scene>"
+        "<TimeSensor DEF='Clock' cycleInterval='2' loop='true'/>"
+        "<PositionInterpolator DEF='Move' key='0 1' keyValue='0 0 0 12 0 0'/>"
+        "<Transform DEF='Panel'><Shape><Appearance><UnlitMaterial emissiveColor='0 1 0'/></Appearance>"
+        "<QuadSet><Coordinate point='-1 -1 0 1 -1 0 1 1 0 -1 1 0'/></QuadSet></Shape></Transform>"
+        "<ROUTE fromNode='Clock' fromField='fraction_changed' toNode='Move' toField='set_fraction'/>"
+        "<ROUTE fromNode='Move' fromField='value_changed' toNode='Panel' toField='translation'/></Scene></X3D>";
+    assert_string_equal(source,"https://example.test/scene.x3d");
+    if (strcmp(reference,"child.x3d") != 0 || sizeof(child)-1 > limit) return SULFUR_STATUS_TRANSFER_FAILED;
+    *resource = (sulfur_asset_resource){.data = child,.size = sizeof(child)-1};
+    *location = (sulfur_asset_location){"https://example.test/child.x3d","https://example.test/child.x3d"};
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static void test_x3d_runtime_inline_pixels(void **state)
+{
+    const struct fixture *fixture = *state;
+    const char xml[] = "<X3D profile='Full' version='4.0'><Scene>"
+        "<Background skyColor='0 0 1'/><Viewpoint position='0 0 5'/>"
+        "<Inline DEF='Portal' load='false' url='&quot;child.x3d&quot;'/></Scene></X3D>";
+    const sulfur_x3d_config config = {.resolve_relative = resolve_inline_render};
+    sulfur_x3d_document *document;
+    assert_int_equal(sulfur_x3d_document_load_memory(xml,sizeof(xml)-1,"https://example.test/scene.x3d",
+        &config,NULL,&document),SULFUR_STATUS_SUCCESS);
+    const struct x3d_material_render scene = prepare_x3d_materials(fixture,document);
+    sulfur_x3d_document_destroy(document);
+    sulfur_x3d_runtime *runtime;
+    assert_int_equal(sulfur_x3d_runtime_create(scene.model,scene.instance,&runtime),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_runtime_step(runtime,0,1),SULFUR_STATUS_SUCCESS);
+    sulfur_x3d_inline_info info;
+    assert_int_equal(sulfur_x3d_runtime_get_inline(runtime,0,&info),SULFUR_STATUS_SUCCESS);
+    sulfur_graphics_scene_draw draw = {.depth = {.test = true,.write = true,.cull = SULFUR_GRAPHICS_CULL_BACK}};
+    assert_material_rgb(material_center(fixture,&scene,0,&draw),0,0,1);
+    assert_int_equal(sulfur_x3d_runtime_send(runtime,info.node.scope,info.node.source_node,"set_load",SULFUR_X3D_SFBOOL,
+        (const double[]){1},1),SULFUR_STATUS_SUCCESS);
+    sulfur_x3d_inline_job *job;
+    assert_int_equal(sulfur_x3d_runtime_take_inline(runtime,0,&job),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_inline_job_load(job,&config),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_runtime_complete_inline(runtime,job,1),SULFUR_STATUS_SUCCESS);
+    sulfur_x3d_inline_job_destroy(job);
+    assert_material_rgb(material_center(fixture,&scene,0,&draw),0,1,0);
+    assert_int_equal(sulfur_x3d_runtime_step(runtime,1.5,1),SULFUR_STATUS_SUCCESS);
+    assert_material_rgb(material_center(fixture,&scene,0,&draw),0,0,1);
+    assert_int_equal(sulfur_x3d_runtime_send(runtime,info.node.scope,info.node.source_node,"set_load",SULFUR_X3D_SFBOOL,
+        (const double[]){0},1),SULFUR_STATUS_SUCCESS);
+    assert_material_rgb(material_center(fixture,&scene,0,&draw),0,0,1);
+    sulfur_graphics_scene_stats stats;
+    assert_int_equal(sulfur_graphics_scene_renderer_get_stats(scene.renderer,&stats),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(stats.mesh_uploads,1);
+    assert_int_equal(stats.meshes,0);
+    sulfur_x3d_runtime_destroy(runtime);
+    release_x3d_materials(scene);
+}
+
+static void test_x3d_local_prototype_pixels(void **state)
+{
+    const struct fixture *fixture = *state;
+    const char xml[] = "<X3D profile='Full' version='4.0'><Scene>"
+        "<Background skyColor='0 0 1'/><Viewpoint position='0 0 5'/>"
+        "<ProtoDeclare name='Tile'><ProtoInterface>"
+        "<field name='color' type='SFColor' accessType='inputOutput' value='1 0 0'/>"
+        "<field name='position' type='SFVec3f' accessType='inputOutput' value='0 0 0'/>"
+        "</ProtoInterface><ProtoBody><Transform><IS><connect nodeField='translation' protoField='position'/></IS>"
+        "<Shape><Appearance><UnlitMaterial><IS><connect nodeField='emissiveColor' protoField='color'/></IS>"
+        "</UnlitMaterial></Appearance><Box size='2 2 0.1'/></Shape></Transform></ProtoBody></ProtoDeclare>"
+        "<ProtoInstance DEF='First' name='Tile'/>"
+        "<ProtoInstance name='Tile'><fieldValue name='position' value='5 0 0'/>"
+        "<fieldValue name='color' value='1 1 0'/></ProtoInstance></Scene></X3D>";
+    sulfur_x3d_document *document;
+    assert_int_equal(sulfur_x3d_document_load_memory(xml,sizeof(xml)-1,NULL,NULL,NULL,&document),SULFUR_STATUS_SUCCESS);
+    const uint32_t node = sulfur_x3d_find_def(document,"First")->id;
+    const struct x3d_material_render scene = prepare_x3d_materials(fixture,document);
+    sulfur_x3d_document_destroy(document);
+    assert_int_equal(sulfur_x3d_get_scene(scene.model)->mesh_count,1);
+    sulfur_x3d_runtime *runtime;
+    assert_int_equal(sulfur_x3d_runtime_create(scene.model,scene.instance,&runtime),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_runtime_step(runtime,0,1),SULFUR_STATUS_SUCCESS);
+    sulfur_graphics_scene_draw draw = {.depth = {.test = true,.write = true,.cull = SULFUR_GRAPHICS_CULL_BACK}};
+    assert_material_rgb(material_center(fixture,&scene,0,&draw),1,0,0);
+    assert_int_equal(sulfur_x3d_runtime_send(runtime,0,node,"set_color",SULFUR_X3D_SFCOLOR,
+        (const double[]){0,1,0},3),SULFUR_STATUS_SUCCESS);
+    assert_material_rgb(material_center(fixture,&scene,0,&draw),0,1,0);
+    assert_int_equal(sulfur_x3d_runtime_send(runtime,0,node,"set_position",SULFUR_X3D_SFVEC3F,
+        (const double[]){8,0,0},3),SULFUR_STATUS_SUCCESS);
+    assert_material_rgb(material_center(fixture,&scene,0,&draw),0,0,1);
+    sulfur_graphics_scene_stats stats;
+    assert_int_equal(sulfur_graphics_scene_renderer_get_stats(scene.renderer,&stats),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(stats.mesh_uploads,1);
+    sulfur_x3d_runtime_destroy(runtime);
+    release_x3d_materials(scene);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
         cmocka_unit_test(test_asymmetric_camera),
         cmocka_unit_test_setup_teardown(test_x3d_route_pixels,setup,teardown),
         cmocka_unit_test_setup_teardown(test_runtime_hierarchy_renderer,setup,teardown),
+        cmocka_unit_test_setup_teardown(test_x3d_runtime_inline_pixels,setup,teardown),
+        cmocka_unit_test_setup_teardown(test_x3d_local_prototype_pixels,setup,teardown),
         cmocka_unit_test_setup_teardown(test_visual_backdrop,setup,teardown),
         cmocka_unit_test_setup_teardown(test_scene_atmosphere,setup,teardown),
         cmocka_unit_test(test_configuration),

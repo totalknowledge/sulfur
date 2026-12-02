@@ -197,6 +197,21 @@ sulfur_status x3d_remote_open(x3d_remote_scene *job, const char *url)
     return status;
 }
 
+sulfur_status x3d_remote_load_inline(x3d_remote_scene *scene,sulfur_x3d_inline_job *job)
+{
+    if (scene == NULL || job == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
+    const uint64_t started = remote_time_ms();
+    scene->deadline_ms = started != 0 ? started+30000 : 0;
+    sulfur_x3d_config config;
+    sulfur_x3d_config_default(&config);
+    config.resolve_relative = resolve_gallery_asset;
+    config.skip_invalid_polygon_faces = true;
+    config.cancelled = remote_cancelled;
+    config.cancel_user = scene;
+    config.resolve_user = scene;
+    return sulfur_x3d_inline_job_load(job,&config);
+}
+
 void x3d_remote_close(x3d_remote_scene *job)
 {
     sulfur_x3d_destroy(job->model);

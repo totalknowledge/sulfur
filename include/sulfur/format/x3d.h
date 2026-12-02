@@ -42,6 +42,7 @@ typedef enum sulfur_x3d_field_type {
     SULFUR_X3D_SFTIME,
     SULFUR_X3D_MFTIME,
     SULFUR_X3D_SFNODE,
+    SULFUR_X3D_MFNODE,
 } sulfur_x3d_field_type;
 
 typedef enum sulfur_x3d_field_access {
@@ -60,6 +61,7 @@ typedef struct sulfur_x3d_field_definition {
 
 const sulfur_x3d_field_definition *sulfur_x3d_find_field_definition(const char *node, const char *field,
     unsigned major);
+const sulfur_x3d_field_definition *sulfur_x3d_get_field_definitions(const char *node, size_t *count);
 const sulfur_x3d_field_definition *sulfur_x3d_resolve_event_field(const char *node, const char *field,
     unsigned major, bool output);
 
@@ -134,7 +136,7 @@ typedef struct sulfur_x3d_config {
     bool (*cancelled)(void *user);
     void *cancel_user;
     sulfur_x3d_composition_limits composition;
-    bool skip_invalid_polygon_faces;
+    bool skip_invalid_polygon_faces, suppress_headlight;
 } sulfur_x3d_config;
 
 typedef enum sulfur_x3d_diagnostic_kind {

@@ -1091,9 +1091,9 @@ In X3D 4.0, `Inline.global="false"` contains imported lights in that Inline
 occurrence, including lights from nested scenes. With `global="true"`, the
 authored light's scope and any enclosing Inline boundary still determine which
 geometry receives it. X3D 3.x uses the authored light scope rules for that version.
-Runtime changes to Inline, automatic refresh events, IMPORT/EXPORT, additional
-document encodings, visible bounding boxes and full bindable stacks remain
-outside static conversion.
+Static conversion also prepares the Inline fields used by the Scene runtime.
+Additional document encodings and visible bounding boxes remain
+outside the supported conversion subset.
 [X3D Networking and Inline](https://www.web3d.org/specifications/X3Dv4/ISO-IEC19775-1v4-IS/Part01/components/networking.html#Inline) ·
 [X3D viewpoint selection](https://www.web3d.org/specifications/X3Dv4/ISO-IEC19775-1v4-IS/Part01/components/navigation.html)
 
@@ -1137,7 +1137,7 @@ controls back-face culling. `convex` is a hint. Caps use the same general
 triangulator for convex and concave profiles. Large spine coordinates use
 FP64 Scene placement with local FP32 vertices. Extrusion uses the composition
 geometry budget and shares mesh resources through DEF/USE and Inline. Runtime
-geometry updates and prototype-based alternative geometry remain unsupported.
+geometry updates remain unsupported.
 [X3D Geometry3D, Extrusion](https://www.web3d.org/documents/specifications/19775-1/V4.0/Part01/components/geometry3D.html#Extrusion)
 
 The static NURBS adapter reads controls in U-fast order and converts weighted
@@ -1320,11 +1320,15 @@ destroying its borrowed Scene instance or model.
 | TextureTransform | center, translation, rotation, scale |
 | Viewpoints and bindable atmosphere | set_bind, isBound and bindTime, plus Viewpoint position, orientation and perspective fieldOfView |
 | NavigationInfo, Background and Fog | navigation speed, avatar size, transition duration, headlight, visibility limit, background transparency, fog color and range, and LocalFog enabled |
+| Group, Transform, Collision, Billboard, Switch and LOD | addChildren, removeChildren, set_children and children_changed |
 | Switch | whichChoice |
+| Inline | load, url, and X3D 4.0 autoRefresh and autoRefreshTimeLimit |
+| Local prototypes | Typed interface inputs and outputs, IS/connect, internal ROUTEs and runtime behavior of the connected nodes |
+| External prototypes | Selected library declaration, inherited defaults, compatible interface subset, and local prototype runtime behavior |
 | TouchSensor | enabled, description, isOver, isActive, touchTime and hit position, normal and texture coordinates |
 | PlaneSensor, CylinderSensor and SphereSensor | enabled, description, autoOffset, offset, motion constraints, isOver, isActive, trackPoint and translation or rotation |
 | KeySensor and StringSensor | enabled, description, action and character events, modifiers, text entry and completion, deletionAllowed and isActive |
-| ProximitySensor, VisibilitySensor and TransformSensor | enabled, description, center, size, isActive, enterTime, exitTime and applicable local pose outputs |
+| ProximitySensor, VisibilitySensor and TransformSensor | enabled, description, center, size, isActive, enterTime, exitTime and applicable local pose outputs, plus TransformSensor.targetObject |
 | Collision | enabled, isActive and collideTime from navigation contact |
 | BooleanFilter and TimeTrigger | boolean filtering and timestamp triggers |
 | Indexed mesh attributes | Coordinate.point and Normal.vector using the authored cardinality and vertex mapping |
@@ -1333,16 +1337,101 @@ Attribute updates retain topology, refresh bounds and generated normal
 domains, and write only the affected renderer's vertex stream. Texture
 transforms and material edits reuse existing textures. Topology-changing
 array edits, Extrusion and ElevationGrid input events, runtime interpolator
-key edits through ROUTE, Script, prototypes, IMPORT and EXPORT are outside
-this runtime subset. TransformSensor reads a placed grouping or shape
-reference through targetObject. Runtime SFNode routing remains unsupported. A rejected
-input is recorded when tracing is enabled. The composed model allows 4,096
+key edits through ROUTE and Script are outside
+this runtime subset. TransformSensor accepts an SFNode reference to a placed grouping
+or shape through targetObject. Grouping fields accept MFNode values in the target's
+document scope. Use `sulfur_x3d_runtime_send_nodes` with source node IDs and scope IDs.
+Adding an existing child and removing an absent child have no effect. Replacing a
+collection preserves the order supplied, including the slots used by Switch and LOD.
+Scene validation rejects cycles and excessive depth or expansion before publishing.
+Children shared through DEF/USE update together, and removing a relationship leaves
+the referenced definition available for future use. A rejected input is recorded
+when tracing is enabled. The composed model allows 4,096
 ROUTE declarations and 65,536 affected definition references. Each runtime
 owns an 8,192-entry event queue, a 64 MiB connected payload budget, and up
 to 8,192 deliveries per cascade. [X3D Concepts](https://www.web3d.org/specifications/X3Dv4/ISO-IEC19775-1v4-IS/Part01/concepts.html#ExecutionModel)
 
 Run the bounded CPU cascade benchmark with
 `bazel run -c opt //benchmarks:mesh_benchmark -- --event-cascade`.
+
+### Runtime Inline loading
+
+Use `sulfur_x3d_runtime_send` for the scalar Inline fields and
+`sulfur_x3d_runtime_send_strings` for URL lists. An application checks
+`sulfur_x3d_runtime_inline_deadline`, takes a job on the Scene owner thread with
+`sulfur_x3d_runtime_take_inline`, and gives it to a worker to call
+`sulfur_x3d_inline_job_load` with the application's resolver configuration.
+After the worker returns, pass the result back to the Scene owner thread through
+`sulfur_x3d_runtime_complete_inline` and release the caller's job reference with
+`sulfur_x3d_inline_job_destroy`. The application can cancel a job with
+`sulfur_x3d_inline_job_cancel`. Changing load or URL or destroying the runtime
+also cancels superseded jobs.
+
+Loading uses the containing document's effective source URL. URL changes
+remove the previous content and try the new list in order. Automatic refresh
+tries the current URL first and leaves the current content visible until a
+successful replacement. Setting load to false removes the imported hierarchy.
+The imported content uses independent namespace IDs and its typed ROUTEs run
+on the same Scene instance. Nested Inline nodes can also schedule jobs. Scene
+limits, active ancestry checks and cumulative composition budgets bound the
+work. Imported CPU resource storage is retained until the Scene instance is
+destroyed. GPU mesh resources retire after their final use.
+
+### X3D IMPORT and EXPORT
+
+`EXPORT localDEF` exposes one local DEF by name. `IMPORT inlineDEF` resolves
+that name against the named Inline instance. Both accept an optional `AS`
+alias. The importer accepts the legacy `exportedDEF` spelling as well as
+`importedDEF`. An import preserves the original node identity and can
+participate in typed ROUTEs in either direction. Imported names cannot be
+instantiated with USE or re-exported.
+
+Use `sulfur_x3d_runtime_get_name` and `sulfur_x3d_runtime_route` to inspect
+resolution after the runtime is created. A route can remain pending while
+an Inline is unloaded or loading. When a replacement loads, Sulfur resolves
+its exports and validates the requested fields before connecting the route.
+Unloading disconnects the affected routes. The XML inspector shows these
+states in gallery entries 132 and 133.
+
+### X3D local prototypes
+
+`ProtoDeclare` retains a typed interface and a body template. Each
+`ProtoInstance` applies its `fieldValue` overrides before Scene conversion.
+The first body node determines valid placement, including material and
+geometry positions. Later body nodes retain their behavior and ROUTEs while
+their geometry stays hidden. DEF/USE within each instance uses a private
+namespace. USE of the instance shares its state and identical immutable
+primitives can share a mesh across instances.
+
+`IS/connect` applies scalar and node-valued initialization and connects
+runtime input and output fields through typed Event endpoints. Runtime support
+follows the connected node's field support. For example, Text.string can be
+initialized through a prototype field and has no runtime event implementation.
+The gallery loads entries 134–136 from the Web3D prototype archive. The Art
+Deco Prototypes Excerpt supplies material definitions to other scenes.
+
+### X3D external prototypes
+
+`ExternProtoDeclare` gives a local name to a prototype from another X3D
+document. Sulfur tries the MFString URLs in order. A fragment selects a
+prototype by name, and a URL without a fragment selects the document's first
+local prototype. An external declaration can expose a subset of the
+implementation's fields with matching types and access. The instance inherits
+the implementation defaults and applies its own `fieldValue` overrides.
+
+The loader expands the selected implementation through the local prototype
+pipeline. Its resources resolve from the defining document's effective URL,
+including after redirects. Unrelated root content in the library stays
+outside the scene. Referenced libraries are reused within a single load.
+Nested Inline and prototype dependencies share composition limits for
+requests, bytes, documents, depth and expansion. The gallery resolves them
+on its existing cancellable worker and publishes the scene after conversion.
+Unresolved declarations retain diagnostics while other scene content renders.
+
+Gallery entries 137–140 demonstrate Art Deco materials, Heads Up Display,
+Material Modulator and View Frustum. Anchor children render and hyperlink
+navigation remains unsupported. Script-dependent animation and geometry
+retain their diagnostics, including the generated portion of View Frustum.
 
 ### Scene picking and interactive sensors
 
@@ -1419,9 +1508,9 @@ nonplanar and shared grids, vertex and cell colors, and reversed winding.
 
 Gallery entries 61–68 show the official pentagon, room walls, two pentagon
 comparisons, book logo, heart and ship, followed by `SulfurExtrusion.x3d`.
-The comparison scenes retain their prototype diagnostics and render their
-directly authored Extrusion nodes. The ship resolves its Inline axes from the
-Web3D archive, and the textured comparison retrieves its original textures. The
+The comparison scenes render their authored Extrusion and prototype geometry
+and report Script-dependent geometry. The ship resolves its Inline axes from
+the Web3D archive, and the textured comparison retrieves its original textures. The
 authored scene demonstrates open, bent, tapered and twisted surfaces, a closed
 spine, independent caps, concavity, seams and geometry sharing. Start at the
 first Extrusion with `bazel run //examples/graphics:x3d -- --scene 61`.
@@ -1466,25 +1555,33 @@ authored keyboard sensor focus. In a focused StringSensor scene, use
 **Ctrl+I**, **Ctrl+V**, **Ctrl+B** and **Ctrl+N** for the gallery shortcuts
 that otherwise use those letters. **F11** is reserved for fullscreen.
 The XML inspector shows each sensor's current state and recent outputs.
-Official examples that use Script, prototypes or sound retain diagnostics.
+Official examples that use Script or sound retain diagnostics.
 The gallery can skip individual untriangulable polygons and reports them
 as diagnostics, as in the official Doors scene.
 [Web3D user interactivity examples](https://www.web3d.org/x3d/content/examples/X3dForWebAuthors/Chapter08UserInteractivity/) ·
 [Web3D environmental sensor examples](https://www.web3d.org/x3d/content/examples/X3dForWebAuthors/Chapter12EnvironmentSensorSound/index.html)
 
+Entries 129–131 are the official Switch, LoadSensor and LOD examples.
+Press **G** in entry 129 to reorder the Switch children. Open entry 130
+and press **L** to unload or reload its Inline content.
+**Shift+L** selects the next Inline when a scene contains several. The XML
+inspector shows which Inline is selected and its load status. The LoadSensor
+example retains its LoadSensor diagnostic. The LOD example uses Script for
+its authored loading behavior and displays the associated diagnostic.
+
 Selecting a Web3D entry starts a fresh HTTPS request for its original URL.
 Refresh repeats the request and fetches its dependencies again. Gallery
 requests instruct HTTP caches to revalidate and avoid storing the response.
 The gallery retrieves the selected XML and supported external resources in
-memory on a cancellable worker. ImageTexture and Inline references use the
-effective URL of the document that contains them. Redirected nested documents
-therefore establish their own base URLs, and URL fallback candidates are
+memory on a cancellable worker. ImageTexture, Inline and ExternProtoDeclare
+references use the effective URL of the document that contains them. Redirected
+nested documents establish their own base URLs, and URL fallback candidates are
 tried in order. The HTTPS client verifies certificates, checks each redirect
 against the Web3D allowlist, and enforces request, byte, and time limits. The
 gallery distinguishes retrieval, parsing, and conversion failures from
-partial rendering. Unsupported resource-bearing nodes, including audio,
-video and external prototypes, are reported when
-encountered and their resources are not fetched. [Web3D example archives](https://www.web3d.org/x3d/content/examples/X3dResources.html#Examples)
+partial rendering. Unsupported resource-bearing nodes, including audio and
+video, are reported when encountered and their resources are not fetched.
+[Web3D example archives](https://www.web3d.org/x3d/content/examples/X3dResources.html#Examples)
 
 Builds and ordinary tests run without the Web3D service. Parser and Vulkan
 tests use synthetic documents, and the HTTP tests exercise the loader using
@@ -1772,7 +1869,19 @@ Use `sulfur_scene_add_definition_child` to connect definitions in a directed acy
 
 `sulfur_scene_add_node` creates a definition and its first occurrence in one call. `sulfur_scene_add_occurrence` reuses a Scene-owned definition pointer or copies an external descriptor into a new definition. Use the ID API to share a temporary descriptor across placements. `sulfur_scene_copy_definition` makes an independent definition and can copy each reachable definition once while preserving repeated edges within the copy.
 
-`sulfur_scene_get_asset` seals the authored topology. Instances retain native assets and can outlive disposal of the original Scene builder handle. Imported and application-authored flat assets remain borrowed and must outlive their instances. Structural authoring takes place before sealing. On an instance, a parent can change to a preceding, valid occurrence while retaining parent-first order and the depth limit.
+`sulfur_scene_get_asset` seals the authored topology. Instances retain native assets and can outlive disposal of the original Scene builder handle. Imported and application-authored flat assets remain borrowed and must outlive their instances.
+
+Use the `sulfur_scene_instance_*` hierarchy operations to add definitions, instantiate
+or remove occurrences, reparent occurrences, and add, remove or replace lists of
+definition children. An operation validates its proposed hierarchy before publishing.
+Unaffected definitions and occurrences keep their IDs and instance overrides.
+Shared child changes update all applicable occurrences in that instance.
+`sulfur_scene_instance_get_source_asset` returns the original authored asset.
+`sulfur_scene_instance_get_asset` returns the current topology as a borrowed view
+valid until the next structural change. Observe topology changes with
+`sulfur_scene_instance_structure_revision`. The existing Graphics scene renderer
+updates its occurrence mapping after edits, shares mesh uploads, and retains
+resources used by frames that are still in flight.
 
 Each instance starts with authored defaults. Its definition edits override those defaults for every occurrence of that definition. Explicit occurrence overrides take precedence, and parent transforms and visibility resolve last. A definition's mutable matrices, placement, visibility, mesh, material assignments, morph weights, and camera or light associations belong only to that instance. Changing a mesh binding preserves unrelated occurrence overrides and resets material and morph overrides for occurrences of that definition. Reset restores the authored native state. `sulfur_scene_instance_get_bounds` returns an FP64 world box from the mesh's stored local bounds. Deformed vertex bounds can be computed from deformed geometry through the Math bounds APIs.
 
@@ -1870,9 +1979,17 @@ Compare decorations with `bazel run //examples/window:window -- --native`, `--su
 
 `sulfur_window_config.decoration_mode` accepts `AUTO`, `LIBDECOR`, `SULFUR`, and `NONE` under the `SULFUR_WINDOW_DECORATION_` prefix. `AUTO` and `LIBDECOR` both prefer native decorations and can fall back to Sulfur-rendered Vulkan decorations. An explicit mode takes precedence over `decorated`. Automatic with `decorated = false` keeps the borderless request. The Wayland compositor has final authority over server decorations. `app_id` selects the Wayland application ID at creation.
 
-Native mode negotiates compositor decorations when the compositor supports `xdg-decoration`. Otherwise it uses libdecor's standard initialization and plugin selection. Sulfur waits for the first committed frame configuration and checks for a client frame before presenting. On this client-only path, a visible libdecor frame without reported insets cannot confirm client decorations, so Sulfur selects its Vulkan frame before showing the window. Requested policy and effective provider are available through `sulfur_window_get_requested_info` and `sulfur_window_get_info`. Fullscreen can suppress decorations.
+Native mode negotiates compositor decorations when the compositor supports `xdg-decoration`. Otherwise it uses libdecor's standard initialization and plugin selection. Sulfur checks for client frame activity before presenting. Requested policy and effective provider are available through `sulfur_window_get_requested_info` and `sulfur_window_get_info`. Fullscreen can suppress decorations.
 
 Building the Linux Window library uses the system `libdecor-0` development headers discovered through pkg-config. The runtime library is optional. Sulfur reports backend startup failures and the selection of the Vulkan fallback. Graphics allocation and presentation errors propagate to the caller.
+
+libdecor 0.2.5 exposes the frame's requested visibility and does not expose
+the active plugin or confirm that title-bar pixels were drawn. Sulfur waits
+for the initial configure, applies the requested visibility, and uses
+decoration activity reported by the frame when selecting a provider.
+When client decoration activity cannot be observed and the compositor
+provides no decorations, Sulfur releases the managed frame and starts its
+Vulkan decoration backend on a fresh Wayland surface.
 
 Run `bazel test //tests/unit:window_test //tests/integration/window:window_test` for Window integration and pane checks. Set `SULFUR_TEST_WAYLAND_DISPLAY` to a test compositor for the native part of `//tests/integration/graphics:visual_examples_test`. Set `SULFUR_TEST_REQUIRE_LIBDECOR=1` when running the Window integration executable to require a confirmed libdecor client frame.
 

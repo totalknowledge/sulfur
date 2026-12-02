@@ -150,6 +150,8 @@ struct sulfur_scene {
     sulfur_scene_asset asset;
     sulfur_scene_environment environment;
     sulfur_scene *resource_owner;
+    void (*release_subscene)(void *);
+    void *subscene_owner;
     struct scene_definition **definitions;
     struct occurrence_link *occurrences;
     sulfur_scene_limits limits;
@@ -157,7 +159,7 @@ struct sulfur_scene {
     uint32_t occurrence_capacity;
     uint32_t node_capacity, mesh_capacity, camera_capacity, light_capacity, material_capacity;
     atomic_size_t references;
-    bool sealed, removed_occurrences, runtime_hierarchy, borrowed_resources;
+    bool sealed, removed_occurrences, runtime_hierarchy, borrowed_resources, owns_import_tables;
 };
 
 static const struct scene_definition *occurrence_definition(const sulfur_scene_asset *asset, uint32_t node)
@@ -2635,6 +2637,12 @@ void sulfur_scene_destroy(sulfur_scene *scene)
             free((void *)scene->asset.lights);
             free((void *)scene->asset.materials);
         }
+        if (scene->owns_import_tables) {
+            free((void *)scene->asset.meshes);
+            free((void *)scene->asset.cameras);
+            free((void *)scene->asset.lights);
+        }
+        if (scene->release_subscene != NULL) scene->release_subscene(scene->subscene_owner);
         sulfur_scene_destroy(scene->resource_owner);
         free(scene);
     }
@@ -3432,7 +3440,8 @@ static sulfur_status stage_hierarchy(const sulfur_scene_instance *instance,sulfu
     scene->runtime_hierarchy = true;
     if (source != NULL) {
         scene->limits = source->limits;
-        sulfur_scene *owner = source->resource_owner != NULL ? source->resource_owner : asset->native_scene;
+        sulfur_scene *owner = source->resource_owner != NULL && !source->owns_import_tables ?
+            source->resource_owner : asset->native_scene;
         if (!retain_scene(owner)) {
             sulfur_scene_destroy(scene);
             return SULFUR_STATUS_INVALID_RANGE;
@@ -3644,6 +3653,16 @@ static sulfur_status commit_hierarchy(sulfur_scene_instance *instance,sulfur_sce
         next->section_materials = calloc(count,sizeof(*next->section_materials));
         if (next->section_materials == NULL) status = SULFUR_STATUS_ALLOCATION_FAILED;
     }
+    if (status == SULFUR_STATUS_SUCCESS && instance->lights != NULL &&
+        instance->asset->light_count != next->asset->light_count) {
+        next->lights = calloc(next->asset->light_count,sizeof(*next->lights));
+        if (next->lights == NULL) status = SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    if (status == SULFUR_STATUS_SUCCESS && instance->mesh_edits != NULL &&
+        instance->asset->mesh_count != next->asset->mesh_count) {
+        next->mesh_edits = calloc(next->asset->mesh_count,sizeof(*next->mesh_edits));
+        if (next->mesh_edits == NULL) status = SULFUR_STATUS_ALLOCATION_FAILED;
+    }
     if (status == SULFUR_STATUS_SUCCESS) status = migrate_resources(instance,next);
     if (status == SULFUR_STATUS_SUCCESS) status = migrate_spatial_state(instance,next);
     sulfur_scene *source = instance->source_asset->native_scene;
@@ -3669,9 +3688,15 @@ static sulfur_status commit_hierarchy(sulfur_scene_instance *instance,sulfur_sce
         }
     }
     next->source_asset = instance->source_asset;
-    next->lights = instance->lights;
+    if (next->lights != NULL) {
+        memcpy(next->lights,instance->lights,(size_t)instance->asset->light_count*sizeof(*next->lights));
+        free(instance->lights);
+    } else next->lights = instance->lights;
     next->materials = instance->materials;
-    next->mesh_edits = instance->mesh_edits;
+    if (next->mesh_edits != NULL) {
+        memcpy(next->mesh_edits,instance->mesh_edits,(size_t)instance->asset->mesh_count*sizeof(*next->mesh_edits));
+        free(instance->mesh_edits);
+    } else next->mesh_edits = instance->mesh_edits;
     next->mesh_revision = instance->mesh_revision;
     next->mesh_edit_bytes = instance->mesh_edit_bytes;
     next->environment = instance->environment;
@@ -3871,6 +3896,127 @@ sulfur_status sulfur_scene_instance_set_definition_children(sulfur_scene_instanc
     const uint32_t *children,uint32_t count)
 {
     return edit_definition_children(instance,parent,children,count,REPLACE_CHILDREN);
+}
+
+static sulfur_status append_scene_table(const void *a,uint32_t a_count,const void *b,uint32_t b_count,
+    size_t stride,void **table)
+{
+    *table = NULL;
+    if (b_count > UINT32_MAX-a_count || (size_t)a_count+b_count > SIZE_MAX/stride) return SULFUR_STATUS_INVALID_RANGE;
+    const size_t count = (size_t)a_count+b_count;
+    if (count == 0) return SULFUR_STATUS_SUCCESS;
+    unsigned char *storage = malloc(count*stride);
+    if (storage == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+    if (a_count != 0) memcpy(storage,a,(size_t)a_count*stride);
+    if (b_count != 0) memcpy(storage+(size_t)a_count*stride,b,(size_t)b_count*stride);
+    *table = storage;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_scene_instance_replace_subscene(sulfur_scene_instance *instance,uint32_t parent,
+    const sulfur_scene_asset *child,double scale,void (*release)(void *),void *owner,
+    sulfur_scene_subscene_mapping *mapping)
+{
+    if (instance == NULL || child == NULL || child->native_scene == NULL ||
+        !isfinite(scale) || !(scale >= FLT_MIN && scale <= FLT_MAX) ||
+        mapping == NULL || child == instance->asset) return SULFUR_STATUS_INVALID_ARGUMENT;
+    sulfur_scene *scene;
+    sulfur_status status = stage_hierarchy(instance,&scene);
+    if (status != SULFUR_STATUS_SUCCESS) return status;
+    if (sulfur_scene_get_definition(scene,parent) == NULL) {
+        sulfur_scene_destroy(scene);
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    const sulfur_scene_subscene_mapping base = {.definition = scene->definition_count+1,.mesh = scene->asset.mesh_count,
+        .camera = scene->asset.camera_count,.light = scene->asset.light_count};
+    void *meshes = NULL, *cameras = NULL, *lights = NULL;
+    status = append_scene_table(scene->asset.meshes,base.mesh,child->meshes,child->mesh_count,
+        sizeof(*scene->asset.meshes),&meshes);
+    if (status == SULFUR_STATUS_SUCCESS) status = append_scene_table(scene->asset.cameras,base.camera,
+        child->cameras,child->camera_count,sizeof(*scene->asset.cameras),&cameras);
+    if (status == SULFUR_STATUS_SUCCESS) status = append_scene_table(scene->asset.lights,base.light,
+        child->lights,child->light_count,sizeof(*scene->asset.lights),&lights);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        free(meshes);
+        free(cameras);
+        free(lights);
+        sulfur_scene_destroy(scene);
+        return status;
+    }
+    scene->owns_import_tables = true;
+    scene->asset.meshes = meshes;
+    scene->asset.cameras = cameras;
+    scene->asset.lights = lights;
+    scene->asset.mesh_count += child->mesh_count;
+    scene->asset.camera_count += child->camera_count;
+    scene->asset.light_count += child->light_count;
+    sulfur_scene_mesh *catalog = meshes;
+    for (uint32_t i = base.mesh; i < scene->asset.mesh_count; ++i) {
+        catalog[i].shared_materials = NULL;
+        if (catalog[i].skin != NULL) {
+            status = SULFUR_STATUS_UNSUPPORTED;
+            break;
+        }
+    }
+    sulfur_scene_node wrapper = sulfur_scene_node_default();
+    wrapper.local = sulfur_transform_scale_uniform_f32((float)scale);
+    uint32_t wrapper_id;
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_scene_add_definition(scene,&wrapper,&wrapper_id);
+    const uint32_t count = sulfur_scene_definition_slots(child);
+    if (scene->definition_count > scene->limits.max_occurrences || count > scene->limits.max_occurrences - scene->definition_count) status = SULFUR_STATUS_INVALID_RANGE;
+    for (uint32_t i = 0; i < count && status == SULFUR_STATUS_SUCCESS; ++i) {
+        const sulfur_scene_node *source = sulfur_scene_get_definition(child->native_scene,i);
+        sulfur_scene_node node = source != NULL ? *source : sulfur_scene_node_default();
+        if (node.mesh != UINT32_MAX) node.mesh += base.mesh;
+        if (node.camera != UINT32_MAX) node.camera += base.camera;
+        if (node.light != UINT32_MAX) node.light += base.light;
+        node.shared_time_sensor_source = false;
+        uint32_t def;
+        status = sulfur_scene_add_definition(scene,&node,&def);
+        if (status == SULFUR_STATUS_SUCCESS && source == NULL) {
+            destroy_definition(scene->definitions[def]);
+            scene->definitions[def] = NULL;
+        }
+    }
+    for (uint32_t i = 0; i < count && status == SULFUR_STATUS_SUCCESS; ++i) {
+        if (sulfur_scene_get_definition(child->native_scene,i) == NULL) continue;
+        uint32_t size;
+        const uint32_t *children = sulfur_scene_get_definition_children(child->native_scene,i,&size);
+        if (size == 0) continue;
+        struct scene_definition *definition = scene->definitions[base.definition+i];
+        definition->children = malloc((size_t)size*sizeof(*definition->children));
+        if (definition->children == NULL) {
+            status = SULFUR_STATUS_ALLOCATION_FAILED;
+            break;
+        }
+        definition->child_count = definition->child_capacity = size;
+        for (uint32_t j = 0; j < size; ++j) {
+            definition->children[j] = children[j] == UINT32_MAX ? UINT32_MAX : base.definition+children[j];
+            if (children[j] != UINT32_MAX) ++scene->definitions[base.definition+children[j]]->incoming;
+        }
+    }
+    for (uint32_t i = 0; i < child->node_count && status == SULFUR_STATUS_SUCCESS; ++i) {
+        if (!sulfur_scene_occurrence_exists(child,i) || child->nodes[i].parent != UINT32_MAX) continue;
+        const uint32_t definition = occurrence_definition(child,i)->index;
+        uint32_t edge;
+        status = sulfur_scene_add_definition_child(scene,wrapper_id,base.definition+definition,&edge);
+    }
+    struct scene_definition *inline_node = scene->definitions[parent];
+    for (uint32_t i = 0; i < inline_node->child_count && status == SULFUR_STATUS_SUCCESS; ++i) {
+        if (inline_node->children[i] != UINT32_MAX) status = sulfur_scene_remove_definition_child(scene,parent,i);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        uint32_t edge;
+        status = sulfur_scene_add_definition_child(scene,parent,wrapper_id,&edge);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) status = commit_hierarchy(instance,scene);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        scene->release_subscene = release;
+        scene->subscene_owner = owner;
+        *mapping = base;
+    }
+    sulfur_scene_destroy(scene);
+    return status;
 }
 
 const sulfur_scene_asset *sulfur_scene_get_asset(sulfur_scene *scene)

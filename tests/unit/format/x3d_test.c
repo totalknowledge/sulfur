@@ -3944,6 +3944,691 @@ static void test_inline_sensor_scopes(void **state)
     sulfur_x3d_destroy(model);
 }
 
+static void test_x3d_runtime_grouping(void **state)
+{
+    (void)state;
+    const char xml[] = START
+        "<Group DEF='Group'><Transform DEF='First'/></Group><Group USE='Group'/>"
+        "<Switch DEF='Mirror' whichChoice='0'/><Transform DEF='Second' translation='2 0 0'/>"
+        "<TransformSensor DEF='Tracker' size='6 6 6'/><TransformSensor DEF='MirrorTracker' size='6 6 6'/>"
+        "<ROUTE fromNode='Group' fromField='children_changed' toNode='Mirror' toField='set_children'/>"
+        "<ROUTE fromNode='Tracker' fromField='targetObject_changed' toNode='MirrorTracker' toField='set_targetObject'/>"
+        END;
+    sulfur_x3d_document *document;
+    sulfur_x3d *model;
+    sulfur_scene_instance *instance;
+    sulfur_x3d_runtime *runtime;
+    assert_int_equal(load(xml,NULL,NULL,&document),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_document_convert(document,NULL,&model),SULFUR_STATUS_SUCCESS);
+    const sulfur_scene_asset *original = sulfur_x3d_get_scene(model);
+    assert_int_equal(sulfur_scene_instance_create(original,&instance),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_runtime_create(model,instance,&runtime),SULFUR_STATUS_SUCCESS);
+    const sulfur_x3d_binding group = named_binding(document,model,"Group"), first = named_binding(document,model,"First");
+    const sulfur_x3d_binding second = named_binding(document,model,"Second"), mirror = named_binding(document,model,"Mirror");
+    const sulfur_x3d_binding tracker = named_binding(document,model,"Tracker");
+    const sulfur_x3d_node_ref target = {0,group.source_node}, a = {0,first.source_node}, b = {0,second.source_node};
+    assert_int_equal(sulfur_x3d_get_route(model,0)->type,SULFUR_X3D_MFNODE);
+    assert_int_equal(sulfur_x3d_get_route(model,1)->type,SULFUR_X3D_SFNODE);
+    sulfur_x3d_runtime_trace(runtime,true);
+    assert_int_equal(sulfur_x3d_runtime_step(runtime,1,1),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_runtime_send_nodes(runtime,target,"addChildren",SULFUR_X3D_MFNODE,
+        (const sulfur_x3d_node_ref[]){a,b,b},3),SULFUR_STATUS_SUCCESS);
+    const sulfur_scene_asset *asset = sulfur_scene_instance_get_asset(instance);
+    uint32_t slots;
+    const uint32_t *children = sulfur_scene_get_definition_children(asset->native_scene,group.definition,&slots);
+    assert_int_equal(slots,2);
+    assert_int_equal(children[0],first.definition);
+    assert_int_equal(children[1],second.definition);
+    const uint32_t group_occurrence = sulfur_scene_next_occurrence(asset,group.definition,UINT32_MAX);
+    const uint32_t prior_first = sulfur_scene_next_child(asset,group_occurrence,UINT32_MAX);
+    const uint32_t prior_second = sulfur_scene_next_child(asset,group_occurrence,prior_first);
+    const uint32_t mirror_occurrence = sulfur_scene_next_occurrence(asset,mirror.definition,UINT32_MAX);
+    assert_int_not_equal(sulfur_scene_next_child(asset,mirror_occurrence,UINT32_MAX),UINT32_MAX);
+    assert_int_equal(sulfur_x3d_runtime_get_trace(runtime,0)->deliveries,1);
+    assert_true(sulfur_x3d_runtime_get_trace(runtime,0)->timestamp == 1);
+    assert_int_equal(sulfur_x3d_runtime_step(runtime,2,1),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_runtime_send_nodes(runtime,target,"set_children",SULFUR_X3D_MFNODE,
+        (const sulfur_x3d_node_ref[]){b,a},2),SULFUR_STATUS_SUCCESS);
+    asset = sulfur_scene_instance_get_asset(instance);
+    assert_int_equal(sulfur_scene_next_child(asset,group_occurrence,UINT32_MAX),prior_second);
+    assert_int_equal(sulfur_scene_next_child(asset,group_occurrence,prior_second),prior_first);
+    const uint64_t revision = sulfur_scene_instance_structure_revision(instance);
+    assert_int_equal(sulfur_x3d_runtime_send_nodes(runtime,target,"addChildren",SULFUR_X3D_MFNODE,&target,1),
+        SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_x3d_runtime_send_nodes(runtime,target,"addChildren",SULFUR_X3D_MFNODE,
+        &(const sulfur_x3d_node_ref){15,second.source_node},1),SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_true(sulfur_scene_instance_structure_revision(instance) == revision);
+    assert_int_equal(sulfur_x3d_runtime_step(runtime,3,1),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_runtime_send_nodes(runtime,target,"removeChildren",SULFUR_X3D_MFNODE,&a,1),
+        SULFUR_STATUS_SUCCESS);
+    asset = sulfur_scene_instance_get_asset(instance);
+    assert_false(sulfur_scene_occurrence_exists(asset,prior_first));
+    assert_true(sulfur_scene_occurrence_exists(original,prior_first) || original->node_count <= prior_first);
+    const uint64_t removal = sulfur_scene_instance_structure_revision(instance);
+    assert_int_equal(sulfur_x3d_runtime_send_nodes(runtime,target,"removeChildren",SULFUR_X3D_MFNODE,&a,1),
+        SULFUR_STATUS_SUCCESS);
+    assert_true(sulfur_scene_instance_structure_revision(instance) == removal);
+    assert_int_equal(sulfur_x3d_runtime_send_nodes(runtime,(sulfur_x3d_node_ref){0,tracker.source_node},"set_targetObject",
+        SULFUR_X3D_SFNODE,&b,1),SULFUR_STATUS_SUCCESS);
+    assert_true(sulfur_x3d_runtime_sensor(runtime,0)->active);
+    assert_true(sulfur_x3d_runtime_sensor(runtime,1)->active);
+    assert_int_equal(sulfur_x3d_runtime_get_trace(runtime,1)->deliveries,1);
+    sulfur_x3d_runtime_destroy(runtime);
+    sulfur_scene_instance_destroy(instance);
+    sulfur_x3d_destroy(model);
+    sulfur_x3d_document_destroy(document);
+}
+
+struct runtime_inline_fixture {
+    unsigned requests;
+};
+
+static sulfur_status resolve_runtime_inline_fixture(const char *source,const char *reference,size_t limit,void *user,
+    sulfur_asset_resource *resource,sulfur_asset_location *location)
+{
+    static const char first[] = START "<Shape DEF='Loaded'><Box size='2 2 2'/></Shape>"
+        "<Inline DEF='Nested' load='false' url='&quot;third.x3d&quot;'/>" END;
+    static const char second[] = START "<Transform translation='4 0 0'><Shape><Sphere radius='2'/></Shape></Transform>" END;
+    static const char third[] = START "<Transform translation='-3 0 0'><Shape><Box/></Shape></Transform>" END;
+    struct runtime_inline_fixture *fixture = user;
+    ++fixture->requests;
+    if (strcmp(reference,"third.x3d") == 0) {
+        assert_string_equal(source,"https://example.test/root/first.x3d");
+        if (sizeof(third)-1 > limit) return SULFUR_STATUS_INVALID_RANGE;
+        *resource = (sulfur_asset_resource){.data = third,.size = sizeof(third)-1};
+        *location = (sulfur_asset_location){"https://example.test/root/third.x3d","https://example.test/root/third.x3d"};
+        return SULFUR_STATUS_SUCCESS;
+    }
+    assert_string_equal(source,"https://example.test/root/scene.x3d");
+    const bool a = strcmp(reference,"first.x3d") == 0;
+    if (!a && strcmp(reference,"second.x3d") != 0) return SULFUR_STATUS_TRANSFER_FAILED;
+    const size_t bytes = a ? sizeof(first)-1 : sizeof(second)-1;
+    if (bytes > limit) return SULFUR_STATUS_INVALID_RANGE;
+    const char *url = a ? "https://example.test/root/first.x3d" : "https://example.test/root/second.x3d";
+    *resource = (sulfur_asset_resource){.data = a ? first : second,.size = bytes};
+    *location = (sulfur_asset_location){url,url};
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static void test_x3d_runtime_inline_jobs(void **state)
+{
+    (void)state;
+    const char xml[] = START
+        "<Inline DEF='Portal' load='false' autoRefresh='2' autoRefreshTimeLimit='6' url='&quot;missing.x3d&quot; &quot;first.x3d&quot;'/>"
+        "<Transform translation='9 0 0'><Inline USE='Portal'/></Transform>" END;
+    struct runtime_inline_fixture fixture = {0};
+    const sulfur_x3d_config config = {.resolve_relative = resolve_runtime_inline_fixture,.resolve_user = &fixture};
+    sulfur_x3d_document *document;
+    sulfur_x3d *model;
+    sulfur_scene_instance *instance;
+    sulfur_x3d_runtime *runtime;
+    assert_int_equal(sulfur_x3d_document_load_memory(xml,sizeof(xml)-1,"https://example.test/root/scene.x3d",
+        &config,NULL,&document),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_document_convert(document,NULL,&model),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(fixture.requests,0);
+    assert_int_equal(sulfur_scene_instance_create(sulfur_x3d_get_scene(model),&instance),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_runtime_create(model,instance,&runtime),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_runtime_step(runtime,1,1),SULFUR_STATUS_SUCCESS);
+    sulfur_x3d_inline_info info;
+    assert_int_equal(sulfur_x3d_runtime_get_inline(runtime,0,&info),SULFUR_STATUS_SUCCESS);
+    assert_false(info.load || info.loaded || info.pending);
+    assert_int_equal(sulfur_x3d_runtime_send(runtime,info.node.scope,info.node.source_node,"set_load",SULFUR_X3D_SFBOOL,
+        (const double[]){1},1),SULFUR_STATUS_SUCCESS);
+    sulfur_x3d_inline_job *stale, *first;
+    assert_int_equal(sulfur_x3d_runtime_take_inline(runtime,1,&stale),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_inline_job_load(stale,&config),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(fixture.requests,2);
+    assert_int_equal(sulfur_x3d_runtime_send(runtime,info.node.scope,info.node.source_node,"set_load",SULFUR_X3D_SFBOOL,
+        (const double[]){0},1),SULFUR_STATUS_SUCCESS);
+    assert_true(sulfur_x3d_inline_job_cancelled(stale));
+    assert_int_equal(sulfur_x3d_runtime_complete_inline(runtime,stale,1),SULFUR_STATUS_RESOURCE_BUSY);
+    sulfur_x3d_inline_job_destroy(stale);
+    assert_int_equal(sulfur_x3d_runtime_send(runtime,info.node.scope,info.node.source_node,"set_load",SULFUR_X3D_SFBOOL,
+        (const double[]){1},1),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_runtime_take_inline(runtime,2,&first),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_inline_job_load(first,&config),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_runtime_complete_inline(runtime,first,2),SULFUR_STATUS_SUCCESS);
+    sulfur_x3d_inline_job_destroy(first);
+    sulfur_aabbd bounds;
+    bool found;
+    assert_int_equal(sulfur_scene_instance_visible_bounds(instance,&bounds,&found),SULFUR_STATUS_SUCCESS);
+    assert_true(found && bounds.min.x == -1 && bounds.max.x == 10);
+    assert_true(sulfur_x3d_runtime_inline_deadline(runtime) == 4);
+    sulfur_x3d_inline_info nested;
+    assert_int_equal(sulfur_x3d_runtime_inline_count(runtime),2);
+    assert_int_equal(sulfur_x3d_runtime_get_inline(runtime,1,&nested),SULFUR_STATUS_SUCCESS);
+    assert_int_not_equal(info.node.scope,nested.node.scope);
+    assert_int_equal(sulfur_x3d_runtime_send(runtime,nested.node.scope,nested.node.source_node,"set_load",SULFUR_X3D_SFBOOL,
+        (const double[]){1},1),SULFUR_STATUS_SUCCESS);
+    sulfur_x3d_inline_job *nested_job;
+    assert_int_equal(sulfur_x3d_runtime_take_inline(runtime,3,&nested_job),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_inline_job_load(nested_job,&config),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_runtime_complete_inline(runtime,nested_job,3),SULFUR_STATUS_SUCCESS);
+    sulfur_x3d_inline_job_destroy(nested_job);
+    assert_int_equal(sulfur_scene_instance_visible_bounds(instance,&bounds,&found),SULFUR_STATUS_SUCCESS);
+    assert_true(found && bounds.min.x == -4 && bounds.max.x == 10);
+    sulfur_x3d_inline_job *refresh;
+    assert_int_equal(sulfur_x3d_runtime_take_inline(runtime,4,&refresh),SULFUR_STATUS_SUCCESS);
+    const unsigned before = fixture.requests;
+    assert_int_equal(sulfur_x3d_inline_job_load(refresh,&config),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(fixture.requests,before+1);
+    assert_int_equal(sulfur_x3d_runtime_complete_inline(runtime,refresh,4),SULFUR_STATUS_SUCCESS);
+    sulfur_x3d_inline_job_destroy(refresh);
+    assert_int_equal(sulfur_x3d_runtime_send(runtime,nested.node.scope,nested.node.source_node,"set_load",SULFUR_X3D_SFBOOL,
+        (const double[]){1},1),SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_scene_instance_visible_bounds(instance,&bounds,&found),SULFUR_STATUS_SUCCESS);
+    assert_true(found && bounds.min.x == -1 && bounds.max.x == 10);
+    assert_int_equal(sulfur_x3d_runtime_send_strings(runtime,info.node,"set_url",SULFUR_X3D_MFSTRING,
+        (const char *const[]){"second.x3d"},1),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_visible_bounds(instance,&bounds,&found),SULFUR_STATUS_SUCCESS);
+    assert_false(found);
+    sulfur_x3d_inline_job *second;
+    assert_int_equal(sulfur_x3d_runtime_take_inline(runtime,5,&second),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_inline_job_load(second,&config),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_runtime_complete_inline(runtime,second,5),SULFUR_STATUS_SUCCESS);
+    sulfur_x3d_inline_job_destroy(second);
+    assert_int_equal(sulfur_scene_instance_visible_bounds(instance,&bounds,&found),SULFUR_STATUS_SUCCESS);
+    assert_true(found && fabs(bounds.min.x-2)<.01 && fabs(bounds.max.x-15)<.01);
+    sulfur_x3d_runtime_destroy(runtime);
+    sulfur_scene_instance_destroy(instance);
+    sulfur_x3d_destroy(model);
+    sulfur_x3d_document_destroy(document);
+}
+
+static sulfur_status resolve_import_fixture(const char *source,const char *reference,size_t limit,void *user,
+    sulfur_asset_resource *resource,sulfur_asset_location *location)
+{
+    (void)user;
+    static const char exported[] = START "<Transform DEF='Internal'><Shape><Box/></Shape></Transform>"
+        "<EXPORT localDEF='Internal' AS='Moving'/><EXPORT localDEF='Internal'/>" END;
+    static const char missing[] = START "<Group DEF='Internal'/><EXPORT localDEF='Internal'/>" END;
+    assert_string_equal(source,"https://example.test/root.x3d");
+    const bool valid = strcmp(reference,"export.x3d") == 0;
+    if (!valid && strcmp(reference,"missing.x3d") != 0) return SULFUR_STATUS_TRANSFER_FAILED;
+    const char *url = valid ? "https://example.test/export.x3d" : "https://example.test/missing.x3d";
+    const size_t bytes = valid ? sizeof(exported)-1 : sizeof(missing)-1;
+    if (bytes > limit) return SULFUR_STATUS_INVALID_RANGE;
+    *resource = (sulfur_asset_resource){.data = valid ? exported : missing,.size = bytes};
+    *location = (sulfur_asset_location){url,url};
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static void test_x3d_import_export_routes(void **state)
+{
+    (void)state;
+    const char xml[] = START
+        "<Inline DEF='One' url='&quot;export.x3d&quot;'/><Transform translation='0 10 0'><Inline USE='One'/></Transform>"
+        "<Inline DEF='Two' load='false' url='&quot;export.x3d&quot;'/>"
+        "<IMPORT inlineDEF='One' importedDEF='Moving' AS='First'/>"
+        "<IMPORT inlineDEF='Two' exportedDEF='Internal'/>"
+        "<IMPORT inlineDEF='Two' importedDEF='Moving' AS='Second'/>"
+        "<IMPORT inlineDEF='One' importedDEF='Absent'/>"
+        "<IMPORT inlineDEF='One' importedDEF='Moving' AS='First'/>"
+        "<EXPORT localDEF='First' AS='Prohibited'/>"
+        "<TimeSensor DEF='Clock' cycleInterval='8' loop='true'/>"
+        "<PositionInterpolator DEF='Move' key='0 1' keyValue='0 0 0 8 0 0'/>"
+        "<Transform DEF='Result'><Shape><Box/></Shape></Transform>"
+        "<ROUTE fromNode='Clock' fromField='fraction_changed' toNode='Move' toField='set_fraction'/>"
+        "<ROUTE fromNode='Move' fromField='value_changed' toNode='First' toField='set_translation'/>"
+        "<ROUTE fromNode='First' fromField='translation_changed' toNode='Second' toField='set_translation'/>"
+        "<ROUTE fromNode='Second' fromField='translation_changed' toNode='Result' toField='set_translation'/>"
+        "<ROUTE fromNode='Clock' fromField='fraction_changed' toNode='First' toField='set_translation'/>" END;
+    const sulfur_x3d_config config = {.resolve_relative = resolve_import_fixture};
+    sulfur_x3d_document *document;
+    sulfur_x3d *model;
+    sulfur_scene_instance *instance;
+    sulfur_x3d_runtime *runtime;
+    assert_int_equal(sulfur_x3d_document_load_memory(xml,sizeof(xml)-1,"https://example.test/root.x3d",
+        &config,NULL,&document),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_document_convert(document,NULL,&model),SULFUR_STATUS_SUCCESS);
+    sulfur_x3d_binding result;
+    assert_int_equal(sulfur_x3d_get_binding(model,sulfur_x3d_find_def(document,"Result")->id,&result),SULFUR_STATUS_SUCCESS);
+    sulfur_x3d_document_destroy(document);
+    assert_int_equal(sulfur_scene_instance_create(sulfur_x3d_get_scene(model),&instance),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_runtime_create(model,instance,&runtime),SULFUR_STATUS_SUCCESS);
+    sulfur_x3d_runtime_trace(runtime,true);
+    sulfur_x3d_name_info first, second, declaration;
+    assert_int_equal(sulfur_x3d_runtime_get_name(runtime,0,&first),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(first.status,SULFUR_X3D_NAME_RESOLVED);
+    assert_int_equal(sulfur_x3d_runtime_get_name(runtime,2,&second),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(second.status,SULFUR_X3D_NAME_PENDING);
+    for (uint32_t i = 3; i <= 5; ++i) {
+        assert_int_equal(sulfur_x3d_runtime_get_name(runtime,i,&declaration),SULFUR_STATUS_SUCCESS);
+        assert_int_equal(declaration.status,SULFUR_X3D_NAME_INVALID);
+        assert_true(declaration.diagnostic.line != 0);
+    }
+    assert_int_equal(sulfur_x3d_runtime_route(runtime,1)->status,SULFUR_X3D_ROUTE_ACTIVE);
+    assert_int_equal(sulfur_x3d_runtime_route(runtime,2)->status,SULFUR_X3D_ROUTE_PENDING);
+    assert_int_equal(sulfur_x3d_runtime_route(runtime,4)->status,SULFUR_X3D_ROUTE_INVALID);
+    assert_int_equal(sulfur_x3d_runtime_step(runtime,1,1),SULFUR_STATUS_SUCCESS);
+    sulfur_x3d_inline_info inlined;
+    assert_int_equal(sulfur_x3d_runtime_get_inline(runtime,1,&inlined),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_runtime_send(runtime,inlined.node.scope,inlined.node.source_node,"set_load",
+        SULFUR_X3D_SFBOOL,(const double[]){1},1),SULFUR_STATUS_SUCCESS);
+    sulfur_x3d_inline_job *job;
+    assert_int_equal(sulfur_x3d_runtime_take_inline(runtime,1,&job),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_inline_job_load(job,&config),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_runtime_complete_inline(runtime,job,1),SULFUR_STATUS_SUCCESS);
+    sulfur_x3d_inline_job_destroy(job);
+    assert_int_equal(sulfur_x3d_runtime_get_name(runtime,2,&second),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(second.status,SULFUR_X3D_NAME_RESOLVED);
+    assert_int_not_equal(first.target.scope,second.target.scope);
+    assert_int_equal(first.target.source_node,second.target.source_node);
+    assert_int_equal(sulfur_x3d_runtime_route(runtime,2)->status,SULFUR_X3D_ROUTE_ACTIVE);
+    assert_int_equal(sulfur_x3d_runtime_step(runtime,2,1),SULFUR_STATUS_SUCCESS);
+    const sulfur_x3d_route_trace *trace = sulfur_x3d_runtime_get_trace(runtime,3);
+    assert_true(trace->deliveries != 0);
+    assert_float_equal(trace->timestamp,2,1e-9);
+    const uint32_t occurrence = sulfur_scene_next_occurrence(sulfur_scene_instance_get_asset(instance),result.definition,UINT32_MAX);
+    sulfur_mat4d world;
+    assert_int_equal(sulfur_scene_instance_get_world_f64(instance,occurrence,&world,NULL),SULFUR_STATUS_SUCCESS);
+    assert_float_equal(world.m[3],2,1e-6);
+    assert_int_equal(sulfur_x3d_runtime_send_strings(runtime,inlined.node,"set_url",SULFUR_X3D_MFSTRING,
+        (const char *const[]){"missing.x3d"},1),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_runtime_route(runtime,1)->status,SULFUR_X3D_ROUTE_ACTIVE);
+    assert_int_equal(sulfur_x3d_runtime_route(runtime,2)->status,SULFUR_X3D_ROUTE_PENDING);
+    assert_int_equal(sulfur_x3d_runtime_send(runtime,second.target.scope,second.target.source_node,"set_translation",
+        SULFUR_X3D_SFVEC3F,(const double[]){4,0,0},3),SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_x3d_runtime_take_inline(runtime,2,&job),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_inline_job_load(job,&config),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_runtime_complete_inline(runtime,job,2),SULFUR_STATUS_SUCCESS);
+    sulfur_x3d_inline_job_destroy(job);
+    assert_int_equal(sulfur_x3d_runtime_route(runtime,2)->status,SULFUR_X3D_ROUTE_INVALID);
+    assert_int_equal(sulfur_x3d_runtime_step(runtime,3,1),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_get_world_f64(instance,occurrence,&world,NULL),SULFUR_STATUS_SUCCESS);
+    assert_float_equal(world.m[3],2,1e-6);
+    sulfur_x3d_runtime_destroy(runtime);
+    sulfur_scene_instance_destroy(instance);
+    sulfur_x3d_destroy(model);
+
+    const char illegal[] = START "<Inline DEF='I' load='false'/><IMPORT inlineDEF='I' importedDEF='Imported'/>"
+        "<Transform USE='Imported'/>" END;
+    sulfur_x3d_document_diagnostic diagnostic;
+    assert_int_equal(sulfur_x3d_document_load_memory(illegal,sizeof(illegal)-1,NULL,NULL,&diagnostic,&document),
+        SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_non_null(strstr(diagnostic.reason,"imported node"));
+}
+
+static void test_x3d_local_prototypes(void **state)
+{
+    (void)state;
+    const char xml[] = START
+        "<ProtoDeclare name='Unit'><ProtoInterface>"
+        "<field name='shift' type='SFVec3f' accessType='inputOutput' value='1 0 0'/>"
+        "<field name='mesh' type='SFNode' accessType='initializeOnly'><Box size='2 2 2'/></field>"
+        "</ProtoInterface><ProtoBody>"
+        "<ProtoDeclare name='Paint'><ProtoInterface>"
+        "<field name='diffuse' type='SFColor' accessType='initializeOnly' value='0 1 0'/>"
+        "</ProtoInterface><ProtoBody><Material><IS><connect nodeField='diffuseColor' protoField='diffuse'/></IS>"
+        "</Material></ProtoBody></ProtoDeclare>"
+        "<Transform DEF='Internal'><IS><connect nodeField='translation' protoField='shift'/></IS><Shape>"
+        "<IS><connect nodeField='geometry' protoField='mesh'/></IS>"
+        "<Appearance><ProtoInstance name='Paint'/></Appearance></Shape></Transform>"
+        "<Transform translation='100 0 0'><Shape><Box/></Shape></Transform>"
+        "</ProtoBody></ProtoDeclare>"
+        "<ProtoInstance DEF='A' name='Unit'/>"
+        "<ProtoInstance DEF='B' name='Unit'><fieldValue name='shift' value='10 0 0'/>"
+        "<fieldValue name='mesh'><Sphere radius='2'/></fieldValue></ProtoInstance>"
+        "<Transform translation='0 5 0'><ProtoInstance USE='A'/></Transform>"
+        "<Transform DEF='Result'/>"
+        "<ROUTE fromNode='A' fromField='shift_changed' toNode='Result' toField='set_translation'/>"
+        "<ROUTE fromNode='Internal' fromField='translation_changed' toNode='Result' toField='set_translation'/>" END;
+    sulfur_x3d_document *document;
+    sulfur_x3d_document_diagnostic diagnostic;
+    sulfur_x3d *model;
+    sulfur_scene_instance *instance;
+    sulfur_x3d_runtime *runtime;
+    assert_int_equal(sulfur_x3d_document_load_memory(xml,sizeof(xml)-1,NULL,NULL,&diagnostic,&document),SULFUR_STATUS_SUCCESS);
+    const uint32_t a = sulfur_x3d_find_def(document,"A")->id;
+    const uint32_t b = sulfur_x3d_find_def(document,"B")->id;
+    const uint32_t result_id = sulfur_x3d_find_def(document,"Result")->id;
+    assert_null(sulfur_x3d_find_def(document,"Internal"));
+    const sulfur_status converted = sulfur_x3d_document_convert(document,&diagnostic,&model);
+    if (converted != SULFUR_STATUS_SUCCESS) fprintf(stderr,"Conversion failed at %zu: %s\n",diagnostic.line,diagnostic.reason);
+    assert_int_equal(converted,SULFUR_STATUS_SUCCESS);
+    sulfur_x3d_document_destroy(document);
+    sulfur_x3d_binding first, second, result;
+    assert_int_equal(sulfur_x3d_get_binding(model,a,&first),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_get_binding(model,b,&second),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_get_binding(model,result_id,&result),SULFUR_STATUS_SUCCESS);
+    assert_int_not_equal(first.definition,second.definition);
+    const sulfur_scene_asset *asset = sulfur_x3d_get_scene(model);
+    assert_int_equal(sulfur_scene_instance_create(asset,&instance),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_runtime_create(model,instance,&runtime),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_runtime_step(runtime,0,1),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_runtime_route(runtime,0)->status,SULFUR_X3D_ROUTE_ACTIVE);
+    assert_int_equal(sulfur_x3d_runtime_route(runtime,1)->status,SULFUR_X3D_ROUTE_INVALID);
+    sulfur_aabbd bounds;
+    bool found;
+    assert_int_equal(sulfur_scene_instance_visible_bounds(instance,&bounds,&found),SULFUR_STATUS_SUCCESS);
+    assert_true(found);
+    assert_float_equal(bounds.max.x,12,1e-6);
+    assert_float_equal(bounds.max.y,6,1e-6);
+    const uint32_t first_placement = sulfur_scene_next_occurrence(asset,first.definition,UINT32_MAX);
+    const uint32_t use = sulfur_scene_next_occurrence(asset,first.definition,first_placement);
+    const uint32_t second_placement = sulfur_scene_next_occurrence(asset,second.definition,UINT32_MAX);
+    const uint32_t result_placement = sulfur_scene_next_occurrence(asset,result.definition,UINT32_MAX);
+    assert_int_not_equal(use,UINT32_MAX);
+    assert_int_equal(sulfur_x3d_runtime_send(runtime,0,a,"set_shift",SULFUR_X3D_SFVEC3F,
+        (const double[]){3,0,0},3),SULFUR_STATUS_SUCCESS);
+    const uint32_t placements[] = {first_placement,use,second_placement,result_placement};
+    const double positions[] = {3,3,10,3};
+    sulfur_mat4d world;
+    for (size_t i = 0; i < sizeof(placements)/sizeof(*placements); ++i) {
+        assert_int_equal(sulfur_scene_instance_get_world_f64(instance,placements[i],&world,NULL),SULFUR_STATUS_SUCCESS);
+        assert_float_equal(world.m[3],positions[i],1e-6);
+    }
+    assert_int_equal(sulfur_x3d_runtime_send(runtime,0,a,"set_translation",SULFUR_X3D_SFVEC3F,
+        (const double[]){9,0,0},3),SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_float_equal(asset->materials[0].diffuse.y,1,1e-6);
+    sulfur_x3d_runtime_destroy(runtime);
+    sulfur_scene_instance_destroy(instance);
+    sulfur_x3d_destroy(model);
+}
+
+static void test_x3d_prototype_internal_routes(void **state)
+{
+    (void)state;
+    const char xml[] = START
+        "<ProtoDeclare name='Rig'><ProtoInterface>"
+        "<field name='parts' type='MFNode' accessType='inputOutput'/>"
+        "<field name='running' type='SFBool' accessType='inputOnly'/>"
+        "<field name='stamp' type='SFTime' accessType='outputOnly'/>"
+        "</ProtoInterface><ProtoBody>"
+        "<Transform DEF='RigMotion'><Group><IS><connect nodeField='children' protoField='parts'/></IS></Group></Transform>"
+        "<TimeSensor DEF='Clock' cycleInterval='4' loop='true'><IS>"
+        "<connect nodeField='set_enabled' protoField='running'/>"
+        "<connect nodeField='time' protoField='stamp'/></IS></TimeSensor>"
+        "<PositionInterpolator DEF='Motion' key='0 1' keyValue='0 0 0 4 0 0'/>"
+        "<ROUTE fromNode='Clock' fromField='fraction_changed' toNode='Motion' toField='set_fraction'/>"
+        "<ROUTE fromNode='Motion' fromField='value_changed' toNode='RigMotion' toField='set_translation'/>"
+        "</ProtoBody></ProtoDeclare>"
+        "<Switch whichChoice='-1'><Shape DEF='Part'><Box/></Shape></Switch>"
+        "<ProtoInstance DEF='Demo' name='Rig'/>"
+        "<TimeSensor DEF='Observer' enabled='false'/>"
+        "<ROUTE fromNode='Demo' fromField='stamp' toNode='Observer' toField='set_startTime'/>" END;
+    sulfur_x3d_document *document;
+    sulfur_x3d_document_diagnostic diagnostic;
+    sulfur_x3d *model;
+    sulfur_scene_instance *instance;
+    sulfur_x3d_runtime *runtime;
+    assert_int_equal(sulfur_x3d_document_load_memory(xml,sizeof(xml)-1,NULL,NULL,&diagnostic,&document),SULFUR_STATUS_SUCCESS);
+    const uint32_t demo = sulfur_x3d_find_def(document,"Demo")->id;
+    const uint32_t part = sulfur_x3d_find_def(document,"Part")->id;
+    const sulfur_status converted = sulfur_x3d_document_convert(document,&diagnostic,&model);
+    if (converted != SULFUR_STATUS_SUCCESS) fprintf(stderr,"Conversion failed at %zu: %s\n",diagnostic.line,diagnostic.reason);
+    assert_int_equal(converted,SULFUR_STATUS_SUCCESS);
+    sulfur_x3d_document_destroy(document);
+    assert_int_equal(sulfur_scene_instance_create(sulfur_x3d_get_scene(model),&instance),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_runtime_create(model,instance,&runtime),SULFUR_STATUS_SUCCESS);
+    sulfur_x3d_runtime_trace(runtime,true);
+    assert_int_equal(sulfur_x3d_runtime_step(runtime,1,1),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_runtime_send_nodes(runtime,(sulfur_x3d_node_ref){0,demo},"set_parts",SULFUR_X3D_MFNODE,
+        (const sulfur_x3d_node_ref[]){{0,part}},1),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_runtime_step(runtime,2,1),SULFUR_STATUS_SUCCESS);
+    sulfur_aabbd bounds;
+    bool found;
+    assert_int_equal(sulfur_scene_instance_visible_bounds(instance,&bounds,&found),SULFUR_STATUS_SUCCESS);
+    assert_true(found);
+    assert_float_equal(bounds.min.x,1,1e-6);
+    assert_float_equal(bounds.max.x,3,1e-6);
+    const sulfur_x3d_route_trace *trace = NULL;
+    for (uint32_t i = 0; i < sulfur_x3d_route_count(model); ++i) {
+        if (strcmp(sulfur_x3d_get_route(model,i)->from_field,"stamp") == 0) trace = sulfur_x3d_runtime_get_trace(runtime,i);
+    }
+    assert_non_null(trace);
+    assert_true(trace->deliveries > 0);
+    assert_float_equal(trace->timestamp,2,1e-6);
+    assert_int_equal(sulfur_x3d_runtime_send(runtime,0,demo,"running",SULFUR_X3D_SFBOOL,(const double[]){0},1),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_runtime_step(runtime,3,1),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_visible_bounds(instance,&bounds,&found),SULFUR_STATUS_SUCCESS);
+    assert_float_equal(bounds.max.x,3,1e-6);
+    assert_int_equal(sulfur_x3d_runtime_send_nodes(runtime,(sulfur_x3d_node_ref){0,demo},"set_parts",SULFUR_X3D_MFNODE,
+        NULL,0),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_visible_bounds(instance,&bounds,&found),SULFUR_STATUS_SUCCESS);
+    assert_false(found);
+    sulfur_x3d_runtime_destroy(runtime);
+    sulfur_scene_instance_destroy(instance);
+    sulfur_x3d_destroy(model);
+}
+
+struct external_proto_fixture {
+    unsigned requests, releases, libraries, nested, textures;
+    bool cancel_nested, cancelled;
+};
+
+static void release_external_proto_fixture(const void *data,void *user)
+{
+    (void)data;
+    ++((struct external_proto_fixture *)user)->releases;
+}
+
+static bool external_proto_fixture_cancelled(void *user)
+{
+    return ((const struct external_proto_fixture *)user)->cancelled;
+}
+
+static sulfur_status resolve_external_proto_fixture(const char *source,const char *reference,size_t limit,
+    void *user,sulfur_asset_resource *resource,sulfur_asset_location *location)
+{
+    static const char root_url[] = "https://example.test/world/main.x3d";
+    static const char library_url[] = "https://cdn.example.test/objects/library.x3d";
+    static const char nested_url[] = "https://cdn.example.test/objects/nested.x3d";
+    static const char image_url[] = "https://cdn.example.test/objects/paint.png";
+    static const char library[] = START
+        "<ProtoDeclare name='First'><ProtoBody><Transform translation='-8 0 0'><Shape><Box/>"
+        "</Shape></Transform></ProtoBody></ProtoDeclare>"
+        "<ExternProtoDeclare name='LocalAddon' url='&quot;nested.x3d#Addon&quot;'/>"
+        "<ProtoDeclare name='Chosen'><ProtoInterface>"
+        "<field name='position' type='SFVec3f' accessType='inputOutput' value='2 0 0'/>"
+        "<field name='dimensions' type='SFVec3f' accessType='initializeOnly' value='4 2 2'/>"
+        "</ProtoInterface><ProtoBody><Transform><IS><connect nodeField='translation' protoField='position'/></IS>"
+        "<Shape><Appearance><ImageTexture url='&quot;paint.png&quot;'/></Appearance>"
+        "<Box><IS><connect nodeField='size' protoField='dimensions'/></IS></Box></Shape>"
+        "<ProtoInstance name='LocalAddon'/></Transform></ProtoBody></ProtoDeclare>"
+        "<Inline url='&quot;never-resolve.x3d&quot;'/><Transform translation='100 0 0'><Shape><Box/></Shape></Transform>" END;
+    static const char nested[] = START
+        "<ProtoDeclare name='Addon'><ProtoBody><Transform translation='0 3 0'><Shape><Box/></Shape>"
+        "</Transform></ProtoBody></ProtoDeclare>" END;
+    static const uint8_t image[] = {
+        0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a,0,0,0,0x0d,0x49,0x48,0x44,0x52,
+        0,0,0,1,0,0,0,1,8,2,0,0,0,0x90,0x77,0x53,0xde,0,0,0,0x0c,0x49,0x44,0x41,0x54,
+        0x78,0x9c,0x63,0x10,0xd7,0xd9,0x02,0,0x01,0x55,0,0xf8,0x33,0x01,0xe6,0x1c,
+        0,0,0,0,0x49,0x45,0x4e,0x44,0xae,0x42,0x60,0x82,
+    };
+    struct external_proto_fixture *fixture = user;
+    ++fixture->requests;
+    assert_null(strchr(reference,'#'));
+    const char *url = NULL;
+    const void *bytes = NULL;
+    size_t size = 0;
+    if (strcmp(reference,"bad.x3d") == 0) {
+        assert_string_equal(source,root_url);
+        return SULFUR_STATUS_TRANSFER_FAILED;
+    }
+    if (strcmp(reference,"library.x3d") == 0) {
+        assert_string_equal(source,root_url);
+        ++fixture->libraries;
+        url = library_url;
+        bytes = library;
+        size = sizeof(library)-1;
+    } else if (strcmp(reference,"nested.x3d") == 0) {
+        assert_string_equal(source,library_url);
+        ++fixture->nested;
+        fixture->cancelled = fixture->cancel_nested;
+        url = nested_url;
+        bytes = nested;
+        size = sizeof(nested)-1;
+    } else if (strcmp(reference,"paint.png") == 0) {
+        assert_string_equal(source,library_url);
+        ++fixture->textures;
+        url = image_url;
+        bytes = image;
+        size = sizeof(image);
+    } else {
+        assert_string_equal(reference,"unexpected resource");
+    }
+    if (size > limit) return SULFUR_STATUS_INVALID_RANGE;
+    *resource = (sulfur_asset_resource){bytes,size,release_external_proto_fixture,fixture};
+    *location = (sulfur_asset_location){url,url};
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static void test_x3d_external_prototypes(void **state)
+{
+    (void)state;
+    static const char xml[] = START
+        "<ExternProtoDeclare name='FirstAlias' url='&quot;library.x3d&quot;'/>"
+        "<ExternProtoDeclare name='Selected' url='&quot;bad.x3d#Missing&quot; &quot;library.x3d#Missing&quot; "
+        "&quot;library.x3d#First&quot; &quot;library.x3d#%43hosen&quot;'>"
+        "<field name='position' type='SFVec3f' accessType='inputOutput'/></ExternProtoDeclare>"
+        "<ProtoInstance DEF='A' name='Selected'/>"
+        "<ProtoInstance DEF='B' name='Selected'><fieldValue name='position' value='8 0 0'/></ProtoInstance>"
+        "<ProtoInstance name='FirstAlias'/>" END;
+    for (unsigned mode = 0; mode < 3; ++mode) {
+        const bool cancel = mode == 1, depth_limited = mode == 2;
+        struct external_proto_fixture fixture = {.cancel_nested = cancel};
+        const sulfur_x3d_config config = {.resolve_relative = resolve_external_proto_fixture,.resolve_user = &fixture,
+            .cancelled = external_proto_fixture_cancelled,.cancel_user = &fixture,
+            .composition.max_inline_depth = depth_limited ? 1 : 0};
+        sulfur_x3d_document *document;
+        sulfur_x3d_document_diagnostic diagnostic;
+        sulfur_x3d *model = NULL;
+        assert_int_equal(sulfur_x3d_document_load_memory(xml,sizeof(xml)-1,"https://example.test/world/main.x3d",
+            &config,&diagnostic,&document),SULFUR_STATUS_SUCCESS);
+        assert_int_equal(fixture.requests,0);
+        const uint32_t a = sulfur_x3d_find_def(document,"A")->id;
+        const uint32_t b = sulfur_x3d_find_def(document,"B")->id;
+        const sulfur_status status = sulfur_x3d_document_convert(document,&diagnostic,&model);
+        sulfur_x3d_document_destroy(document);
+        assert_int_equal(fixture.libraries,1);
+        assert_int_equal(fixture.nested,depth_limited ? 0 : 1);
+        if (cancel) {
+            assert_int_equal(status,SULFUR_STATUS_RESOURCE_BUSY);
+            assert_int_equal(fixture.releases,2);
+            assert_null(model);
+            continue;
+        }
+        if (status != SULFUR_STATUS_SUCCESS) fprintf(stderr,"External prototype: %s\n",diagnostic.reason);
+        assert_int_equal(status,SULFUR_STATUS_SUCCESS);
+        assert_int_equal(fixture.textures,2);
+        assert_int_equal(fixture.requests,depth_limited ? 4 : 5);
+        assert_int_equal(fixture.releases,depth_limited ? 3 : 4);
+        const sulfur_scene_asset *asset = sulfur_x3d_get_scene(model);
+        assert_int_equal(asset->material_image_count,1);
+        sulfur_scene_instance *instance;
+        sulfur_x3d_runtime *runtime;
+        assert_int_equal(sulfur_scene_instance_create(asset,&instance),SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_x3d_runtime_create(model,instance,&runtime),SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_x3d_runtime_step(runtime,0,1),SULFUR_STATUS_SUCCESS);
+        sulfur_aabbd bounds;
+        bool found;
+        assert_int_equal(sulfur_scene_instance_visible_bounds(instance,&bounds,&found),SULFUR_STATUS_SUCCESS);
+        assert_true(found);
+        assert_float_equal(bounds.min.x,-9,1e-6);
+        assert_float_equal(bounds.max.x,10,1e-6);
+        assert_float_equal(bounds.max.y,depth_limited ? 1 : 4,1e-6);
+        assert_int_equal(sulfur_x3d_runtime_send(runtime,0,a,"set_position",SULFUR_X3D_SFVEC3F,
+            (const double[]){12,0,0},3),SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_x3d_runtime_send(runtime,0,b,"set_dimensions",SULFUR_X3D_SFVEC3F,
+            (const double[]){10,1,1},3),SULFUR_STATUS_INVALID_ARGUMENT);
+        assert_int_equal(sulfur_scene_instance_visible_bounds(instance,&bounds,&found),SULFUR_STATUS_SUCCESS);
+        assert_float_equal(bounds.max.x,14,1e-6);
+        sulfur_x3d_runtime_destroy(runtime);
+        sulfur_scene_instance_destroy(instance);
+        sulfur_x3d_destroy(model);
+    }
+}
+
+static void test_x3d_external_prototype_diagnostics(void **state)
+{
+    (void)state;
+    const char xml[] = START
+        "<ProtoDeclare name='Loop'><ProtoBody>"
+        "<ExternProtoDeclare name='Again' url='&quot;#Loop&quot;'/>"
+        "<Group><ProtoInstance name='Again'/></Group></ProtoBody></ProtoDeclare>"
+        "<ProtoInstance name='Loop'/><Shape><Box/></Shape>" END;
+    sulfur_x3d_document *document;
+    sulfur_x3d_document_diagnostic diagnostic;
+    sulfur_x3d *model;
+    assert_int_equal(sulfur_x3d_document_load_memory(xml,sizeof(xml)-1,NULL,NULL,&diagnostic,&document),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_document_convert(document,&diagnostic,&model),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_get_scene(model)->mesh_count,1);
+    assert_non_null(strstr(sulfur_x3d_get_scene_info(model)->first_unsupported.reason,"Recursive external prototype"));
+    sulfur_x3d_destroy(model);
+    sulfur_x3d_document_destroy(document);
+
+    const char invalid[] = START "<ExternProtoDeclare name='External' url='&quot;a.x3d&quot;'>"
+        "<field name='v' type='SFInt32' accessType='initializeOnly' value='2'/></ExternProtoDeclare>" END;
+    assert_int_equal(sulfur_x3d_document_load_memory(invalid,sizeof(invalid)-1,NULL,NULL,&diagnostic,&document),
+        SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_document_convert(document,&diagnostic,&model),SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_null(model);
+    assert_non_null(strstr(diagnostic.reason,"defaults"));
+    sulfur_x3d_document_destroy(document);
+}
+
+static void test_x3d_invalid_prototypes(void **state)
+{
+    (void)state;
+    const char *const scenes[] = {
+        START "<ProtoDeclare name='Loop'><ProtoBody><Group><ProtoInstance name='Loop'/></Group></ProtoBody>"
+        "</ProtoDeclare><ProtoInstance name='Loop'/>" END,
+        START "<ProtoDeclare name='Bad'><ProtoInterface><field name='f' type='SFColor' accessType='inputOutput'/>"
+        "</ProtoInterface><ProtoBody><Transform><IS><connect nodeField='translation' protoField='f'/></IS></Transform>"
+        "</ProtoBody></ProtoDeclare><ProtoInstance name='Bad'/>" END,
+        START "<ProtoInstance name='Forward'/><ProtoDeclare name='Forward'><ProtoBody><Group/></ProtoBody></ProtoDeclare>" END,
+        START "<ProtoDeclare name='Bad'><ProtoInterface><field name='f' type='SFInt32' accessType='inputOnly' value='1'/>"
+        "</ProtoInterface><ProtoBody><Group/></ProtoBody></ProtoDeclare>" END,
+    };
+    for (size_t i = 0; i < sizeof(scenes)/sizeof(*scenes); ++i) {
+        sulfur_x3d_document *document;
+        sulfur_x3d_document_diagnostic diagnostic;
+        sulfur_x3d *model = NULL;
+        assert_int_equal(sulfur_x3d_document_load_memory(scenes[i],strlen(scenes[i]),NULL,NULL,NULL,&document),SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_x3d_document_convert(document,&diagnostic,&model),SULFUR_STATUS_INVALID_ARGUMENT);
+        assert_null(model);
+        assert_true(diagnostic.line > 0);
+        sulfur_x3d_document_destroy(document);
+    }
+}
+
+static void test_x3d_runtime_inline_limits(void **state)
+{
+    (void)state;
+    const char xml[] = START "<Inline load='false' url='&quot;missing.x3d&quot; &quot;first.x3d&quot;'/>" END;
+    struct runtime_inline_fixture fixture = {0};
+    const sulfur_x3d_config config = {.resolve_relative = resolve_runtime_inline_fixture,.resolve_user = &fixture,
+        .composition.max_requests = 1};
+    sulfur_x3d_document *document;
+    sulfur_x3d *model;
+    sulfur_scene_instance *instance;
+    sulfur_x3d_runtime *runtime;
+    assert_int_equal(sulfur_x3d_document_load_memory(xml,sizeof(xml)-1,"https://example.test/root/scene.x3d",
+        &config,NULL,&document),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_document_convert(document,NULL,&model),SULFUR_STATUS_SUCCESS);
+    sulfur_x3d_document_destroy(document);
+    assert_int_equal(sulfur_scene_instance_create(sulfur_x3d_get_scene(model),&instance),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_runtime_create(model,instance,&runtime),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_runtime_step(runtime,0,1),SULFUR_STATUS_SUCCESS);
+    sulfur_x3d_inline_info info;
+    assert_int_equal(sulfur_x3d_runtime_get_inline(runtime,0,&info),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_runtime_send(runtime,info.node.scope,info.node.source_node,"set_load",SULFUR_X3D_SFBOOL,
+        (const double[]){1},1),SULFUR_STATUS_SUCCESS);
+    sulfur_x3d_inline_job *job;
+    assert_int_equal(sulfur_x3d_runtime_take_inline(runtime,0,&job),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_inline_job_load(job,&config),SULFUR_STATUS_INVALID_RANGE);
+    assert_int_equal(fixture.requests,1);
+    assert_int_equal(sulfur_x3d_runtime_complete_inline(runtime,job,0),SULFUR_STATUS_INVALID_RANGE);
+    sulfur_x3d_inline_job_destroy(job);
+    assert_int_equal(sulfur_x3d_runtime_get_inline(runtime,0,&info),SULFUR_STATUS_SUCCESS);
+    assert_true(info.load && !info.loaded && !info.pending);
+    assert_int_equal(info.status,SULFUR_STATUS_INVALID_RANGE);
+    sulfur_x3d_runtime_destroy(runtime);
+    sulfur_scene_instance_destroy(instance);
+    sulfur_x3d_destroy(model);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
@@ -3963,6 +4648,13 @@ int main(void)
         cmocka_unit_test(test_key_and_string_sensors), cmocka_unit_test(test_environmental_sensors),
         cmocka_unit_test(test_geometry_routes),
         cmocka_unit_test(test_inline_routes), cmocka_unit_test(test_inline_sensor_scopes),
+        cmocka_unit_test(test_x3d_runtime_grouping), cmocka_unit_test(test_x3d_runtime_inline_jobs),
+        cmocka_unit_test(test_x3d_runtime_inline_limits),
+        cmocka_unit_test(test_x3d_import_export_routes),
+        cmocka_unit_test(test_x3d_local_prototypes), cmocka_unit_test(test_x3d_invalid_prototypes),
+        cmocka_unit_test(test_x3d_prototype_internal_routes),
+        cmocka_unit_test(test_x3d_external_prototypes),
+        cmocka_unit_test(test_x3d_external_prototype_diagnostics),
         cmocka_unit_test(test_interpolator_nodes), cmocka_unit_test(test_invalid_interpolator_nodes),
         cmocka_unit_test(test_conversion_diagnostics), cmocka_unit_test(test_group_transforms),
         cmocka_unit_test(test_shared_grouping), cmocka_unit_test(test_scene_expansion_limits),
