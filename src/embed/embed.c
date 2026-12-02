@@ -1,4 +1,5 @@
 #include "embed_internal.h"
+#include "adapter_internal.h"
 
 #include <sulfur/embed/binding.h>
 
@@ -102,12 +103,41 @@ sulfur_status sulfur_embed_context_create(const sulfur_embed_adapter *adapter,
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     sulfur_embed_config requested = config == NULL ? (sulfur_embed_config){0} : *config;
+    const sulfur_execution_policy *policy = requested.execution_policy;
+    if (policy != NULL) {
+        if (sulfur_execution_policy_validate(policy) != SULFUR_STATUS_SUCCESS) {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        if (policy->mode == SULFUR_EXECUTION_SANDBOXED) {
+            diagnostic->kind = SULFUR_EMBED_ERROR_POLICY;
+            strcpy(diagnostic->message, "Sandboxed execution requires a separate worker");
+            return SULFUR_STATUS_UNSUPPORTED;
+        }
+        if (policy->limits.cpu_time_ns != 0 || policy->limits.output_bytes != 0 ||
+            policy->limits.resources != 0 || policy->limits.events != 0) {
+            diagnostic->kind = SULFUR_EMBED_ERROR_POLICY;
+            strcpy(diagnostic->message, "Requested limits require enforcement outside the in-process adapter");
+            return SULFUR_STATUS_UNSUPPORTED;
+        }
+        if (policy->limits.wall_time_ns != 0 &&
+            (requested.time_limit_ns == 0 || policy->limits.wall_time_ns < requested.time_limit_ns)) {
+            requested.time_limit_ns = policy->limits.wall_time_ns;
+        }
+        if (policy->limits.memory_bytes != 0 &&
+            (requested.memory_limit_bytes == 0 || policy->limits.memory_bytes < requested.memory_limit_bytes)) {
+            requested.memory_limit_bytes = policy->limits.memory_bytes;
+        }
+    }
     uint64_t required = (requested.time_limit_ns != 0U ? SULFUR_EMBED_TIME_LIMIT : 0U) |
         (requested.memory_limit_bytes != 0U ? SULFUR_EMBED_MEMORY_LIMIT : 0U) |
-        (requested.allow_module != NULL ? SULFUR_EMBED_MODULE_POLICY : 0U) |
+        (sulfur_embed_module_policy_active(&requested) ? SULFUR_EMBED_MODULE_POLICY : 0U) |
         (requested.require_isolated_context ? SULFUR_EMBED_ISOLATED_CONTEXTS : 0U) |
         (requested.require_concurrent_contexts ? SULFUR_EMBED_CONCURRENT_CONTEXTS : 0U);
     if ((required & ~adapter->capabilities) != 0U) {
+        if (policy != NULL) {
+            diagnostic->kind = SULFUR_EMBED_ERROR_POLICY;
+            strcpy(diagnostic->message, "Adapter lacks a required execution policy capability");
+        }
         return SULFUR_STATUS_UNSUPPORTED;
     }
     sulfur_embed_context *created = calloc(1U, sizeof(*created));
@@ -115,6 +145,14 @@ sulfur_status sulfur_embed_context_create(const sulfur_embed_adapter *adapter,
         return SULFUR_STATUS_ALLOCATION_FAILED;
     }
     created->adapter = adapter;
+    if (policy != NULL) {
+        const sulfur_status status = sulfur_execution_policy_copy(policy, &created->execution_policy);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            free(created);
+            return status;
+        }
+        requested.execution_policy = created->execution_policy;
+    }
     created->config = requested;
     created->owner = thrd_current();
     sulfur_status status = adapter->create(created, &created->config, &created->state, diagnostic);
@@ -122,6 +160,7 @@ sulfur_status sulfur_embed_context_create(const sulfur_embed_adapter *adapter,
         if (created->state != NULL) {
             adapter->destroy(created->state);
         }
+        sulfur_execution_policy_destroy(created->execution_policy);
         free(created);
         return status;
     }
@@ -177,6 +216,7 @@ sulfur_status sulfur_embed_context_destroy(sulfur_embed_context *context)
         return SULFUR_STATUS_RESOURCE_BUSY;
     }
     context->adapter->destroy(context->state);
+    sulfur_execution_policy_destroy(context->execution_policy);
     free(context);
     return SULFUR_STATUS_SUCCESS;
 }
@@ -218,7 +258,7 @@ static sulfur_status check_bindings(const sulfur_embed_request *request,
                 }
             }
         }
-        if (config->allow_binding != NULL) {
+        if (config->allow_binding != NULL || config->execution_policy != NULL) {
             const char *name = binding->name;
             char *qualified = NULL;
             if (binding->space != NULL) {
@@ -236,7 +276,9 @@ static sulfur_status check_bindings(const sulfur_embed_request *request,
                 memcpy(qualified + space_size + 1U, name, name_size + 1U);
                 name = qualified;
             }
-            bool allowed = config->allow_binding(name, config->policy_user);
+            bool allowed = (config->execution_policy == NULL || sulfur_execution_policy_allows(
+                config->execution_policy, SULFUR_EXECUTION_BINDING, name, 0)) &&
+                (config->allow_binding == NULL || config->allow_binding(name, config->policy_user));
             if (!allowed) {
                 diagnostic->kind = SULFUR_EMBED_ERROR_POLICY;
                 snprintf(diagnostic->message, sizeof(diagnostic->message), "Native binding denied: %s", name);
@@ -255,12 +297,24 @@ static sulfur_status check_request(const sulfur_embed_context *context,
 {
     switch (request->operation) {
     case SULFUR_EMBED_LOAD_SOURCE_FILE:
+        if (name_present(request->as.file.path) && context->execution_policy != NULL &&
+            !sulfur_execution_policy_allows(context->execution_policy, SULFUR_EXECUTION_FILE_READ,
+                request->as.file.path, 0)) {
+            diagnostic->kind = SULFUR_EMBED_ERROR_POLICY;
+            snprintf(diagnostic->message, sizeof(diagnostic->message), "Source file denied: %s", request->as.file.path);
+            return SULFUR_STATUS_UNSUPPORTED;
+        }
         return name_present(request->as.file.path) ? SULFUR_STATUS_SUCCESS : SULFUR_STATUS_INVALID_ARGUMENT;
     case SULFUR_EMBED_LOAD_MODULE:
         return name_present(request->as.module.name) &&
             (request->as.module.source != NULL || request->as.module.size == 0U)
             ? SULFUR_STATUS_SUCCESS : SULFUR_STATUS_INVALID_ARGUMENT;
     case SULFUR_EMBED_LOAD_ARTIFACT:
+        if (context->execution_policy != NULL && context->execution_policy->mode == SULFUR_EXECUTION_RESTRICTED) {
+            diagnostic->kind = SULFUR_EMBED_ERROR_POLICY;
+            strcpy(diagnostic->message, "Restricted execution requires source");
+            return SULFUR_STATUS_UNSUPPORTED;
+        }
         return request->as.artifact.data != NULL && request->as.artifact.size != 0U
             ? SULFUR_STATUS_SUCCESS : SULFUR_STATUS_INVALID_ARGUMENT;
     case SULFUR_EMBED_EVALUATE:
@@ -307,10 +361,10 @@ sulfur_status sulfur_embed_execute(sulfur_embed_context *context,
     sulfur_embed_value returned = {0};
     ++context->execution_depth;
     sulfur_status status = check_request(context, request, &diagnostic);
-    if (status == SULFUR_STATUS_SUCCESS && context->config.allow_module != NULL) {
+    if (status == SULFUR_STATUS_SUCCESS && sulfur_embed_module_policy_active(&context->config)) {
         const char *name = request->operation == SULFUR_EMBED_LOAD_MODULE ? request->as.module.name :
             request->operation == SULFUR_EMBED_LOAD_SOURCE_FILE ? request->as.file.path : NULL;
-        if (name != NULL && !context->config.allow_module(name, context->config.policy_user)) {
+        if (name != NULL && !sulfur_embed_module_allowed(&context->config, name)) {
             diagnostic.kind = SULFUR_EMBED_ERROR_POLICY;
             snprintf(diagnostic.message, sizeof(diagnostic.message), "Module loading denied: %s", name);
             status = SULFUR_STATUS_UNSUPPORTED;
@@ -348,6 +402,7 @@ sulfur_status sulfur_embed_interrupt(sulfur_embed_context *context)
 void *sulfur_embed_native(sulfur_embed_context *context)
 {
     return sulfur_embed_context_is_owner(context) && context->initialized &&
+        (context->execution_policy == NULL || context->execution_policy->mode == SULFUR_EXECUTION_TRUSTED) &&
         context->adapter->native != NULL ? context->adapter->native(context->state) : NULL;
 }
 

@@ -548,6 +548,50 @@ static void test_connected_events(void **user)
     sulfur_event_context_destroy(context);
 }
 
+struct resume_connected {
+    sulfur_event_context *context;
+    sulfur_event_endpoint input;
+};
+
+static void resume_connected(void *user)
+{
+    const struct resume_connected *work = user;
+    assert_int_equal(sulfur_event_send(work->context,work->input,99,&(int){21}),SULFUR_STATUS_SUCCESS);
+}
+
+static void test_connected_cascade_resumption(void **user)
+{
+    (void)user;
+    static const sulfur_event_type integer = {.size = sizeof(int)};
+    const sulfur_event_config config = {.once_per_timestamp = true,.ordered_connected = true};
+    sulfur_event_context *context = NULL;
+    assert_int_equal(sulfur_event_context_create(&config,&context),SULFUR_STATUS_SUCCESS);
+    struct connected_test observed = {.context = context};
+    sulfur_event_endpoint input;
+    assert_int_equal(sulfur_event_endpoint_add(context,
+        &(const sulfur_event_endpoint_desc){&integer,SULFUR_EVENT_INPUT,receive_connected,&observed},
+        &input),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_event_send(context,input,2,&(int){20}),SULFUR_STATUS_SUCCESS);
+    double time;
+    size_t count;
+    sulfur_event_cascade *first = sulfur_event_capture_pending_cascade(context,&time,&count);
+    assert_non_null(first);
+    assert_float_equal(time,2,0);
+    assert_int_equal(count,1);
+    assert_int_equal(sulfur_event_dispatch(context,1,NULL),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_event_send(context,input,3,&(int){30}),SULFUR_STATUS_SUCCESS);
+    struct resume_connected work = {context,input};
+    sulfur_event_in_cascade(context,first,resume_connected,&work);
+    sulfur_event_release_cascade(context,first);
+    assert_int_equal(sulfur_event_dispatch(context,1,NULL),SULFUR_STATUS_SUCCESS);
+    assert_float_equal(observed.timestamp,2,0);
+    assert_int_equal(observed.value,21);
+    assert_int_equal(sulfur_event_dispatch(context,1,NULL),SULFUR_STATUS_SUCCESS);
+    assert_float_equal(observed.timestamp,3,0);
+    assert_int_equal(observed.value,30);
+    sulfur_event_context_destroy(context);
+}
+
 static size_t owned_size(const void *payload,void *user)
 {
     (void)user;
@@ -608,6 +652,7 @@ int main(void)
         cmocka_unit_test(test_registration_dispatch),
         cmocka_unit_test(test_queue_limits),
         cmocka_unit_test(test_connected_events),
+        cmocka_unit_test(test_connected_cascade_resumption),
         cmocka_unit_test(test_connected_limits_and_payload),
         cmocka_unit_test(test_loop_sources_and_timers),
         cmocka_unit_test(test_cross_thread_submission),

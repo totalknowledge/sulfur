@@ -1,4 +1,4 @@
-#define _POSIX_C_SOURCE 200809L
+#define _XOPEN_SOURCE 700
 #include "tests/integration/visual_example.h"
 #include "examples/graphics/x3d_remote.h"
 
@@ -10,6 +10,7 @@
 #include <sulfur/window.h>
 
 #include <math.h>
+#include <limits.h>
 #include <linux/input-event-codes.h>
 #include <stdarg.h>
 #include <stdatomic.h>
@@ -122,7 +123,7 @@ static const struct gallery_entry {
     {"Nonplanar Quadrilaterals", ARCHIVE INDEXED "ElevationGridNonPlanarQuadrilaterals.x3d", "ElevationGrid",
         "Surface triangulation", "Web3D · X3D for Web Authors", ARCHIVE_LICENSE, NULL},
     {"Simple Wave Animation", ARCHIVE SCRIPTING "ElevationGridSimpleWaveAnimation.x3d", "ElevationGrid",
-        "Initial wave surface", "Web3D · X3D for Web Authors", ARCHIVE_LICENSE, NULL},
+        "Script-driven wave surface", "Web3D · X3D for Web Authors", ARCHIVE_LICENSE, NULL},
     {"Elevation Grid", NULL, "ElevationGrid", "Grid attributes", "Sulfur-authored regression scene",
         NULL, ELEVATION_FIXTURE "SulfurElevationGrid.x3d"},
     {"Pentagon Extrusion", ARCHIVE INDEXED "ExtrusionPentagon.x3d", "Extrusion", "Tapered polygon",
@@ -260,6 +261,8 @@ static const struct gallery_entry {
     HANIM_ENTRY("BVH Conversion Illustrated", "MotionAnimation/BvhConversion1Illustrated", "HAnim joint animation"),
     HANIM_ENTRY("Pirouette", "MotionAnimation/Pirouette", "HAnim joint animation"),
     HANIM_ENTRY("Korean Character Motion", "Specifications/KoreanCharacterMotionAnnexD01Jin", "HAnimMotion"),
+    ENTRY("Background Color Array Animation", SCRIPTING, "BackgroundColorArrayAnimation", "ECMAScript", "Script-driven sky color"),
+    ENTRY("Script Event Outputs", SCRIPTING, "ScriptNodeEventOutControlEcmaScript", "ECMAScript", "Typed output ROUTEs"),
 };
 
 enum { SCENE_COUNT = sizeof(manifest) / sizeof(manifest[0]) };
@@ -278,6 +281,7 @@ struct gallery_inline_load {
     pthread_t thread;
     atomic_bool done;
     sulfur_x3d_inline_job *job;
+    bool disable_scripts;
 };
 
 typedef struct gallery {
@@ -292,6 +296,13 @@ typedef struct gallery {
     bool scene_focus, keyboard_focused;
     double sensor_epoch;
     sulfur_status sensor_status;
+    char script_worker[PATH_MAX];
+    char script_console[512];
+    double script_console_time;
+    bool script_initializing, disable_scripts, render_blocked;
+    uint64_t diagnostic_revision;
+    size_t logged_diagnostics;
+    sulfur_x3d_document_diagnostic render_issue;
     sulfur_ui_button *buttons[BUTTON_COUNT];
     sulfur_x3d_runtime *runtime;
     sulfur_svg *arrows[2];
@@ -332,6 +343,24 @@ static const char *diagnostic_category(sulfur_x3d_diagnostic_kind kind)
     case SULFUR_X3D_DIAGNOSTIC_VERSION: return "Unsupported specification version";
     case SULFUR_X3D_DIAGNOSTIC_CONVERSION: return "Scene conversion";
     case SULFUR_X3D_DIAGNOSTIC_DEFERRED_EXECUTION: return "Deferred executable content";
+    case SULFUR_X3D_DIAGNOSTIC_UNSUPPORTED_NODE: return "Scene · Unsupported node";
+    case SULFUR_X3D_DIAGNOSTIC_UNSUPPORTED_FIELD: return "Scene · Unsupported field";
+    case SULFUR_X3D_DIAGNOSTIC_UNSUPPORTED_VALUE: return "Scene · Unsupported field value";
+    case SULFUR_X3D_DIAGNOSTIC_UNSUPPORTED_RENDERING: return "Graphics · Unsupported rendering";
+    case SULFUR_X3D_DIAGNOSTIC_UNSUPPORTED_RUNTIME: return "Runtime · Unsupported behavior";
+    case SULFUR_X3D_DIAGNOSTIC_UNSUPPORTED_NAVIGATION: return "Navigation · Unsupported behavior";
+    case SULFUR_X3D_DIAGNOSTIC_UNSUPPORTED_COLLISION: return "Collision · Unsupported behavior";
+    case SULFUR_X3D_DIAGNOSTIC_SCRIPT_LANGUAGE: return "Script · Unsupported language";
+    case SULFUR_X3D_DIAGNOSTIC_SCRIPT_BINDING: return "ECMAScript · Unimplemented binding";
+    case SULFUR_X3D_DIAGNOSTIC_SCRIPT_COMPILATION: return "ECMAScript · Compilation failure";
+    case SULFUR_X3D_DIAGNOSTIC_SCRIPT_EXECUTION: return "ECMAScript · Execution failure";
+    case SULFUR_X3D_DIAGNOSTIC_SCRIPT_PERMISSION: return "Sandbox · Permission restriction";
+    case SULFUR_X3D_DIAGNOSTIC_ROUTE: return "Event · Failed ROUTE";
+    case SULFUR_X3D_DIAGNOSTIC_RUNTIME_UPDATE: return "Runtime · Field update rejected";
+    case SULFUR_X3D_DIAGNOSTIC_PROTOTYPE: return "Scene · Prototype expansion failure";
+    case SULFUR_X3D_DIAGNOSTIC_RESOURCE_DECODING: return "Format · Resource decoding failure";
+    case SULFUR_X3D_DIAGNOSTIC_RENDERING: return "Vulkan · Rendering failure";
+    case SULFUR_X3D_DIAGNOSTIC_DEPENDENCY: return "Subsystem dependency unavailable";
     default: return "X3D";
     }
 }
@@ -373,6 +402,28 @@ static void note(gallery *state, bool error, const char *format, ...)
     va_end(args);
     state->error = error;
     state->redraw = true;
+}
+
+static void poll_runtime_diagnostics(gallery *state)
+{
+    size_t count;
+    uint64_t revision;
+    const sulfur_x3d_document_diagnostic *diagnostics =
+        sulfur_x3d_runtime_diagnostics(state->runtime,&count,NULL,&revision);
+    if (revision == state->diagnostic_revision) return;
+    state->diagnostic_revision = revision;
+    for (size_t i = state->logged_diagnostics; i < count; ++i) {
+        const sulfur_x3d_document_diagnostic *entry = &diagnostics[i];
+        fprintf(stderr,"X3D runtime [%s] %s%s%s%s%s · %s (%s:%zu:%zu, %s)\n",
+            diagnostic_category(entry->kind),entry->node,entry->def[0] ? " DEF " : "",entry->def,
+            entry->field[0] ? "." : "",entry->field,
+            entry->reason,entry->source,entry->line,entry->column,entry->effective_url);
+        if (entry->has_timestamp)
+            fprintf(stderr,"X3D callback %s at %.6f\n",entry->callback,entry->timestamp);
+        if (entry->stack[0] != '\0') fprintf(stderr,"%s\n",entry->stack);
+    }
+    state->redraw |= state->inspect || count != state->logged_diagnostics;
+    state->logged_diagnostics = count;
 }
 
 static double navigation_now(void);
@@ -426,8 +477,10 @@ static sulfur_status schedule_sensors(gallery *state,double now)
     }
     const double inline_deadline = state->inline_load == NULL && state->load == NULL ?
         sulfur_x3d_runtime_inline_deadline(state->runtime) : INFINITY;
-    const double next = fmin(fmin(sulfur_time_sensors_deadline(state->instance,.05),inline_deadline),
-        sulfur_x3d_runtime_motion_deadline(state->runtime));
+    const double next = sulfur_x3d_runtime_scripts_pending(state->runtime) ? now :
+        fmin(fmin(fmin(sulfur_time_sensors_deadline(state->instance,.05),inline_deadline),
+                sulfur_x3d_runtime_scripts_prepares_events(state->runtime) ? now+.05 : INFINITY),
+            sulfur_x3d_runtime_motion_deadline(state->runtime));
     if (!isfinite(next)) return SULFUR_STATUS_SUCCESS;
     const uint64_t delay = (uint64_t)fmin(86400e9,fmax(10000000,(next-now)*1e9));
     return sulfur_event_loop_after(state->loop,delay,tick_sensors,state,&state->sensor_timer);
@@ -472,6 +525,10 @@ static void tick_sensors(void *user)
     const double now = sensor_now(state);
     const struct gallery_scene_revision before = scene_revision(state);
     const sulfur_status status = sulfur_x3d_runtime_step(state->runtime,now,viewport_aspect(state));
+    if (state->script_initializing && !sulfur_x3d_runtime_scripts_initializing(state->runtime)) {
+        state->script_initializing = false;
+        state->scene_dirty = state->redraw = true;
+    }
     state->sensor_status = finish_sensor_update(state,now,before,status);
 }
 
@@ -555,17 +612,39 @@ static sulfur_scene_navigation_mode preferred_mode(sulfur_scene_navigation navig
     return SULFUR_SCENE_NAV_NONE;
 }
 
+static void print_script_console(double time,const char *text,void *user)
+{
+    gallery *state = user;
+    char message[1024];
+    size_t i = 0;
+    for (; text[i] != '\0' && i+1 < sizeof(message); ++i) {
+        const unsigned char c = (unsigned char)text[i];
+        message[i] = c < 32 || c == 127 ? ' ' : (char)c;
+    }
+    message[i] = '\0';
+    snprintf(state->script_console,sizeof(state->script_console),"%.*s",(int)sizeof(state->script_console)-1,message);
+    state->script_console_time = time;
+    if (state->inspect) state->redraw = true;
+    fprintf(stderr,"X3D Script console [%.6f] %s\n",time,message);
+}
+
 static bool show_document(gallery *state, sulfur_x3d_document *document, sulfur_x3d *model, const char *source)
 {
     sulfur_scene_instance *instance = NULL;
     sulfur_x3d_runtime *runtime = NULL;
     sulfur_graphics_scene_renderer *renderer = NULL;
+    bool graphics_preparation_failed = false;
     sulfur_status status = SULFUR_STATUS_SUCCESS;
     const sulfur_scene_asset *asset = sulfur_x3d_get_scene(model);
     uint32_t sensor_count = 0;
     status = sulfur_scene_instance_create(asset,&instance);
     if (status == SULFUR_STATUS_SUCCESS) status = sulfur_time_sensors_prepare(instance,&sensor_count);
     if (status == SULFUR_STATUS_SUCCESS) status = sulfur_x3d_runtime_create(model,instance,&runtime);
+    if (status == SULFUR_STATUS_SUCCESS && !state->disable_scripts && state->script_worker[0] != '\0') {
+        const sulfur_x3d_script_config config = {.worker_path = state->script_worker,.event_loop = state->loop,
+            .request_timeout_ns = UINT64_C(5000000000),.print = print_script_console,.print_user = state};
+        status = sulfur_x3d_runtime_enable_scripts(runtime,&config);
+    }
     if (status == SULFUR_STATUS_SUCCESS && (asset->mesh_count != 0 ||
         asset->initial_bindings[SULFUR_SCENE_BIND_BACKGROUND] != 0)) {
         if (status == SULFUR_STATUS_SUCCESS) {
@@ -574,15 +653,24 @@ static bool show_document(gallery *state, sulfur_x3d_document *document, sulfur_
         }
         if (status == SULFUR_STATUS_SUCCESS) {
             status = sulfur_graphics_scene_renderer_create(state->graphics, instance, &renderer);
-        }
-        if (status == SULFUR_STATUS_SUCCESS) {
-            status = sulfur_graphics_scene_renderer_prepare(renderer, SULFUR_DEFORMATION_AUTO);
+            if (status == SULFUR_STATUS_SUCCESS)
+                status = sulfur_graphics_scene_renderer_prepare(renderer, SULFUR_DEFORMATION_AUTO);
+            graphics_preparation_failed = status != SULFUR_STATUS_SUCCESS;
         }
     }
     if (status == SULFUR_STATUS_SUCCESS) {
         status = release_scene(state);
     }
     if (status != SULFUR_STATUS_SUCCESS) {
+        const sulfur_x3d_diagnostic_kind kind = graphics_preparation_failed ?
+            SULFUR_X3D_DIAGNOSTIC_RENDERING : SULFUR_X3D_DIAGNOSTIC_CONVERSION;
+        const sulfur_x3d_info *info = sulfur_x3d_get_info(document);
+        state->render_issue = (sulfur_x3d_document_diagnostic){.kind = kind,.occurrences = 1};
+        if (info != NULL && info->source != NULL)
+            snprintf(state->render_issue.source,sizeof(state->render_issue.source),"%s",info->source);
+        snprintf(state->render_issue.reason,sizeof(state->render_issue.reason),"%s",sulfur_status_string(status));
+        fprintf(stderr,"X3D diagnostic [%s] %s · %s\n",diagnostic_category(kind),
+            state->render_issue.source,state->render_issue.reason);
         if (renderer != NULL) {
             (void)sulfur_graphics_scene_renderer_destroy(renderer);
         }
@@ -590,7 +678,7 @@ static bool show_document(gallery *state, sulfur_x3d_document *document, sulfur_
         sulfur_scene_instance_destroy(instance);
         sulfur_x3d_destroy(model);
         sulfur_x3d_document_destroy(document);
-        note(state, true, "Scene preparation failed · %s", sulfur_status_string(status));
+        note(state,true,"%s · %s",diagnostic_category(kind),sulfur_status_string(status));
         return false;
     }
 
@@ -599,6 +687,12 @@ static bool show_document(gallery *state, sulfur_x3d_document *document, sulfur_
     state->model = model;
     state->instance = instance;
     state->runtime = runtime;
+    state->render_issue = (sulfur_x3d_document_diagnostic){0};
+    state->render_blocked = false;
+    state->script_console[0] = '\0';
+    state->diagnostic_revision = 0;
+    state->logged_diagnostics = 0;
+    state->script_initializing = sulfur_x3d_runtime_scripts_initializing(runtime);
     sulfur_x3d_runtime_trace(runtime,renderer == NULL);
     state->renderer = renderer;
     state->sensor_count = sensor_count;
@@ -616,12 +710,14 @@ static bool show_document(gallery *state, sulfur_x3d_document *document, sulfur_
     state->last_scroll = 0;
     state->inline_selection = 0;
     state->switch_rotation = 0;
-    if (sensor_count != 0 || sulfur_x3d_runtime_sensor_count(runtime) != 0 ||
+    if (state->script_initializing || sensor_count != 0 || sulfur_x3d_runtime_sensor_count(runtime) != 0 ||
         sulfur_x3d_runtime_inline_count(runtime) != 0 || sulfur_x3d_runtime_motion_count(runtime) != 0) tick_sensors(state);
     const sulfur_x3d_info *info = sulfur_x3d_get_info(document);
     const sulfur_x3d_scene_info *scene = sulfur_x3d_get_scene_info(model);
-    const char *milestone = renderer == NULL ? "Parsed only" :
-        scene->unsupported_count != 0 ? "Partially supported" : "Rendered";
+    const bool worker_unavailable = !state->disable_scripts && state->script_worker[0] == '\0' &&
+        sulfur_x3d_runtime_script_stats(runtime).unavailable != 0;
+    const char *milestone = (scene->unsupported_count != 0 || worker_unavailable) ? "Partially supported" :
+        renderer == NULL ? "Parsed only" : state->script_initializing ? "Initializing scripts" : "Rendered";
     if (scene->unsupported_count != 0) {
         const sulfur_x3d_document_diagnostic *unsupported = scene->inline_failure_count != 0 ?
             &scene->first_inline_failure : &scene->first_unsupported;
@@ -630,6 +726,12 @@ static bool show_document(gallery *state, sulfur_x3d_document *document, sulfur_
                 strrchr(unsupported->source, '/') + 1 : unsupported->source),
             unsupported->source[0] == '\0' ? "" : " · ", unsupported->node, unsupported->field[0] == '\0' ? "" : ".", unsupported->field,
             unsupported->line, unsupported->column, unsupported->reason);
+    } else if (worker_unavailable) {
+        state->render_issue = (sulfur_x3d_document_diagnostic){.kind = SULFUR_X3D_DIAGNOSTIC_DEPENDENCY,.occurrences = 1};
+        snprintf(state->render_issue.reason,sizeof(state->render_issue.reason),"Isolated ECMAScript worker unavailable");
+        if (info->source != NULL)
+            snprintf(state->render_issue.source,sizeof(state->render_issue.source),"%s",info->source);
+        note(state,false,"%s · Isolated ECMAScript worker unavailable",milestone);
     } else if (scene->mapping_fallback_count != 0) {
         note(state, false, "%s · %zu mapping fallbacks · %s", milestone, scene->mapping_fallback_count,
             scene->first_mapping_fallback.reason);
@@ -659,6 +761,7 @@ static void *load_scene_worker(void *user)
     } else {
         sulfur_x3d_config config;
         sulfur_x3d_config_default(&config);
+        config.enable_scripts = !job->remote.disable_scripts;
         config.cancelled = gallery_cancelled;
         config.cancel_user = job;
         job->remote.label = "Loading authored scene failed";
@@ -687,6 +790,7 @@ static void start_scene_load(gallery *state)
     x3d_remote_http_config(&job->remote.http);
     job->remote.cancelled = gallery_cancelled;
     job->remote.cancel_user = job;
+    job->remote.disable_scripts = state->disable_scripts;
     atomic_init(&job->done, false);
     atomic_init(&job->cancelled, false);
     if (pthread_create(&job->thread, NULL, load_scene_worker, job) != 0) {
@@ -716,6 +820,14 @@ static void poll_scene_load(gallery *state)
 {
     struct gallery_load *job = state->load;
     if (job == NULL || !atomic_load_explicit(&job->done, memory_order_acquire)) return;
+    if (state->runtime != NULL && job->status == SULFUR_STATUS_SUCCESS &&
+        !atomic_load_explicit(&job->cancelled,memory_order_relaxed)) {
+        sulfur_x3d_runtime_shutdown_scripts(state->runtime);
+        if (sulfur_x3d_runtime_scripts_pending(state->runtime)) {
+            state->sensor_status = sulfur_x3d_runtime_step(state->runtime,sensor_now(state),viewport_aspect(state));
+            if (state->sensor_status == SULFUR_STATUS_SUCCESS && sulfur_x3d_runtime_scripts_pending(state->runtime)) return;
+        }
+    }
     pthread_join(job->thread, NULL);
     state->load = NULL;
     if (!atomic_load_explicit(&job->cancelled, memory_order_relaxed)) {
@@ -757,7 +869,8 @@ static bool gallery_inline_cancelled(void *user)
 static void *load_inline_worker(void *user)
 {
     struct gallery_inline_load *load = user;
-    x3d_remote_scene remote = {.cancelled = gallery_inline_cancelled,.cancel_user = load};
+    x3d_remote_scene remote = {.cancelled = gallery_inline_cancelled,.cancel_user = load,
+        .disable_scripts = load->disable_scripts};
     x3d_remote_http_config(&remote.http);
     (void)x3d_remote_load_inline(&remote,load->job);
     atomic_store_explicit(&load->done,true,memory_order_release);
@@ -772,6 +885,7 @@ static sulfur_status poll_inline_load(gallery *state)
     if (load != NULL && atomic_load_explicit(&load->done,memory_order_acquire)) {
         (void)pthread_join(load->thread,NULL);
         const struct gallery_scene_revision before = scene_revision(state);
+        const bool script = sulfur_x3d_inline_job_is_script(load->job);
         const sulfur_status status = sulfur_x3d_runtime_complete_inline(state->runtime,load->job,now);
         const bool cancelled = gallery_inline_cancelled(load);
         sulfur_x3d_inline_job_destroy(load->job);
@@ -783,9 +897,9 @@ static sulfur_status poll_inline_load(gallery *state)
                 if (created != SULFUR_STATUS_SUCCESS) return created;
             }
             sync_sensor_view(state,before);
-            note(state,false,"Inline loaded from web");
+            note(state,false,script ? "Script sources ready" : "Inline loaded from web");
         } else if (!cancelled && status != SULFUR_STATUS_RESOURCE_BUSY) {
-            note(state,false,"Inline load failed · %s",sulfur_status_string(status));
+            note(state,false,"%s load failed · %s",script ? "Script" : "Inline",sulfur_status_string(status));
         }
         const sulfur_status scheduled = schedule_sensors(state,now);
         if (scheduled != SULFUR_STATUS_SUCCESS) return scheduled;
@@ -794,12 +908,14 @@ static sulfur_status poll_inline_load(gallery *state)
         sulfur_x3d_runtime_inline_deadline(state->runtime) > now) return SULFUR_STATUS_SUCCESS;
     load = calloc(1,sizeof(*load));
     if (load == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+    load->disable_scripts = state->disable_scripts;
     sulfur_status status = sulfur_x3d_runtime_take_inline(state->runtime,now,&load->job);
     if (status == SULFUR_STATUS_SUCCESS) {
         atomic_init(&load->done,false);
         if (pthread_create(&load->thread,NULL,load_inline_worker,load) == 0) {
             state->inline_load = load;
-            note(state,false,"Loading Inline and external resources…");
+            note(state,false,sulfur_x3d_inline_job_is_script(load->job) ?
+                "Loading Script sources…" : "Loading Inline and external resources…");
             return SULFUR_STATUS_SUCCESS;
         }
         status = SULFUR_STATUS_ALLOCATION_FAILED;
@@ -1359,6 +1475,41 @@ static void row(inspector *view, sulfur_graphics_color color, unsigned indent, c
 static void details(gallery *state, inspector *tree, inspector *fields, const sulfur_x3d_info *info)
 {
     const sulfur_x3d_scene_info *scene = sulfur_x3d_get_scene_info(state->model);
+    const sulfur_x3d_script_stats scripts = sulfur_x3d_runtime_script_stats(state->runtime);
+    if (state->disable_scripts) row(fields,warning,0,"Document Scripts disabled");
+    if (scripts.declared != 0) {
+        row(fields,accent,0,"%zu ECMAScript declarations",scripts.declared);
+        row(fields,bright,1,"%zu initialized · %zu running · %zu initializing · %zu loading",
+            scripts.initialized,scripts.running,scripts.initializing,scripts.loading);
+        if (scripts.failed != 0 || scripts.unavailable != 0)
+            row(fields,warning,1,"%zu failed · %zu unavailable",scripts.failed,scripts.unavailable);
+        if (state->script_console[0] != '\0')
+            row(fields,muted,1,"Console at %.3f · %s",state->script_console_time,state->script_console);
+    }
+    size_t runtime_count, omitted;
+    const sulfur_x3d_document_diagnostic *runtime =
+        sulfur_x3d_runtime_diagnostics(state->runtime,&runtime_count,&omitted,NULL);
+    if (runtime_count != 0 || omitted != 0 || state->render_issue.kind != SULFUR_X3D_DIAGNOSTIC_NONE) {
+        row(fields,accent,0,"Live diagnostics");
+        for (size_t i = 0; i < runtime_count; ++i) {
+            const sulfur_x3d_document_diagnostic *entry = &runtime[i];
+            row(fields,warning,0,"%s ×%zu · %s%s%s%s%s",diagnostic_category(entry->kind),entry->occurrences,
+                entry->node,entry->def[0] ? " DEF " : "",entry->def,entry->field[0] ? "." : "",entry->field);
+            row(fields,bright,1,"%s",entry->reason);
+            row(fields,muted,1,"%s:%zu:%zu",entry->source,entry->line,entry->column);
+            if (entry->effective_url[0] && strcmp(entry->effective_url,entry->source) != 0)
+                row(fields,muted,1,"%s",entry->effective_url);
+            if (entry->has_timestamp)
+                row(fields,muted,1,"%s at %.6f",entry->callback,entry->timestamp);
+            if (entry->stack[0] != '\0') row(fields,muted,1,"%s",entry->stack);
+        }
+        if (state->render_issue.kind != SULFUR_X3D_DIAGNOSTIC_NONE) {
+            row(fields,warning,0,"%s",diagnostic_category(state->render_issue.kind));
+            row(fields,bright,1,"%s",state->render_issue.reason);
+            row(fields,muted,1,"%s",state->render_issue.source);
+        }
+        if (omitted != 0) row(fields,warning,0,"%zu additional runtime occurrences",omitted);
+    }
     if (scene != NULL && (scene->diagnostic_count != 0 || scene->dropped_diagnostic_count != 0)) {
         row(fields, accent, 0, "Diagnostics · %zu locations", scene->diagnostic_count);
         for (size_t i = 0; i < scene->diagnostic_count; ++i) {
@@ -1627,7 +1778,18 @@ static sulfur_status draw(gallery *state, sulfur_graphics_target *target, const 
         view.status = sulfur_graphics_text_measure(state->graphics, "F11 Fullscreen", 13, &hint_width);
     }
     const float hint_space = footer_width > hint_width * 2 ? hint_width + 16 : 0;
-    label(&view, state->error ? warning : accent, footer_left, footer_top + 19, 15, footer_width - hint_space, "%s", state->status);
+    size_t runtime_count;
+    const sulfur_x3d_document_diagnostic *runtime =
+        sulfur_x3d_runtime_diagnostics(state->runtime,&runtime_count,NULL,NULL);
+    const bool rendering_failed = state->render_issue.kind != SULFUR_X3D_DIAGNOSTIC_NONE;
+    const sulfur_x3d_document_diagnostic *issue = rendering_failed ? &state->render_issue :
+        runtime_count != 0 ? &runtime[runtime_count-1] : NULL;
+    if (issue != NULL && !state->error && state->load == NULL) {
+        label(&view,warning,footer_left,footer_top + 19,15,footer_width-hint_space,"%s · %s · I for details",
+            diagnostic_category(issue->kind),issue->reason);
+    } else {
+        label(&view,state->error ? warning : accent,footer_left,footer_top + 19,15,footer_width-hint_space,"%s",state->status);
+    }
     if (hint_space > 0) {
         label(&view, muted, footer_left + footer_width - hint_width, footer_top + 19, 13, hint_width + 1, "F11 Fullscreen");
     }
@@ -1769,12 +1931,24 @@ static sulfur_status frame(gallery *state, sulfur_pane *pane, const sulfur_windo
             status = end;
         }
     }
-    const bool show_scene = state->renderer != NULL && !state->inspect;
+    const bool show_scene = state->renderer != NULL && !state->inspect && !state->script_initializing &&
+        !state->render_blocked;
     if (status == SULFUR_STATUS_SUCCESS) {
         status = sulfur_pane_set_visible(state->scene_pane, show_scene);
     }
     if (status == SULFUR_STATUS_SUCCESS && show_scene) {
         status = render_scene(state);
+        if (status != SULFUR_STATUS_SUCCESS && status != SULFUR_STATUS_DEVICE_LOST) {
+            state->render_blocked = true;
+            state->render_issue = (sulfur_x3d_document_diagnostic){.kind = SULFUR_X3D_DIAGNOSTIC_RENDERING,.occurrences = 1};
+            snprintf(state->render_issue.reason,sizeof(state->render_issue.reason),"%s",sulfur_status_string(status));
+            const sulfur_x3d_info *document = sulfur_x3d_get_info(state->document);
+            if (document != NULL && document->source != NULL)
+                snprintf(state->render_issue.source,sizeof(state->render_issue.source),"%s",document->source);
+            fprintf(stderr,"X3D rendering failure · %s (%s)\n",state->render_issue.reason,state->render_issue.source);
+            state->redraw = true;
+            status = sulfur_pane_set_visible(state->scene_pane,false);
+        }
     }
     const sulfur_status end = sulfur_window_frame_present(state->window, presented);
     return status == SULFUR_STATUS_SUCCESS ? end : status;
@@ -1783,6 +1957,10 @@ static sulfur_status frame(gallery *state, sulfur_pane *pane, const sulfur_windo
 int main(int argc, char **argv)
 {
     gallery state = {.redraw = true};
+    char executable[PATH_MAX];
+    if (argc > 0 && realpath(argv[0],executable) != NULL &&
+        snprintf(state.script_worker,sizeof(state.script_worker),"%s.runfiles/_main/sulfur_embed_javascript_worker",
+            executable) >= (int)sizeof(state.script_worker)) state.script_worker[0] = '\0';
     uint32_t limit = 0;
     uint32_t scene = 0;
     for (int i = 1; i < argc; ++i) {
@@ -1790,6 +1968,8 @@ int main(int argc, char **argv)
             continue;
         } else if (strcmp(argv[i], "--once") == 0) {
             limit = 1;
+        } else if (strcmp(argv[i], "--no-scripts") == 0) {
+            state.disable_scripts = true;
         } else if (strcmp(argv[i], "--frames") == 0 && i + 1 < argc &&
             sulfur_example_parse_frames(argv[i + 1], &limit)) {
             ++i;
@@ -1797,7 +1977,7 @@ int main(int argc, char **argv)
             sulfur_example_parse_frames(argv[i + 1], &scene) && scene <= SCENE_COUNT) {
             ++i;
         } else {
-            fputs("Usage: x3d [--scene N] [--frames N]\n", stderr);
+            fputs("Usage: x3d [--scene N] [--frames N] [--no-scripts]\n", stderr);
             return 1;
         }
     }
@@ -1887,7 +2067,7 @@ int main(int argc, char **argv)
             state.redraw = true;
         }
         STEP(navigation_tick(&state));
-        const bool finite_render = limit != 0 && state.load == NULL;
+        const bool finite_render = limit != 0 && state.load == NULL && !state.script_initializing;
         if (status == SULFUR_STATUS_SUCCESS && !info.minimized &&
             (state.redraw || sulfur_ui_is_dirty(state.ui) || finite_render)) {
             state.redraw = false;
@@ -1903,15 +2083,22 @@ int main(int argc, char **argv)
                 state.load != NULL || state.inline_load != NULL || state.redraw || state.animated || state.movement != 0 ? sulfur_event_loop_wait_timeout(loop, 16666667) :
                 sulfur_event_loop_wait(loop);
         }
+        const double service_until = navigation_now()+.012;
         size_t pending = 0;
         do {
-            STEP(sulfur_event_loop_dispatch(loop, 0, NULL));
-            STEP(sulfur_event_pending(events, &pending, NULL));
-        } while (status == SULFUR_STATUS_SUCCESS && pending != 0);
+            do {
+                STEP(sulfur_event_loop_dispatch(loop, 0, NULL));
+                STEP(sulfur_event_pending(events, &pending, NULL));
+            } while (status == SULFUR_STATUS_SUCCESS && pending != 0);
+            if (status != SULFUR_STATUS_SUCCESS || !state.script_initializing ||
+                navigation_now() >= service_until) break;
+            status = sulfur_event_loop_wait_timeout(loop,1000000);
+        } while (status == SULFUR_STATUS_SUCCESS);
         STEP(sulfur_ui_last_error(state.ui));
         STEP(state.sensor_status);
         poll_scene_load(&state);
         STEP(poll_inline_load(&state));
+        poll_runtime_diagnostics(&state);
     }
 #undef STEP
     if (state.load != NULL) {
@@ -1919,6 +2106,15 @@ int main(int argc, char **argv)
         pthread_join(state.load->thread, NULL);
         x3d_remote_close(&state.load->remote);
         free(state.load);
+    }
+    if (state.runtime != NULL) {
+        sulfur_x3d_runtime_shutdown_scripts(state.runtime);
+        const double deadline = navigation_now()+.6;
+        while (sulfur_x3d_runtime_scripts_pending(state.runtime) && navigation_now() < deadline) {
+            const sulfur_status stepped = sulfur_x3d_runtime_step(state.runtime,sensor_now(&state),viewport_aspect(&state));
+            if (stepped != SULFUR_STATUS_SUCCESS) break;
+            (void)nanosleep(&(const struct timespec){.tv_nsec = 1000000},NULL);
+        }
     }
     const sulfur_status release = release_scene(&state);
     if (status == SULFUR_STATUS_SUCCESS) {

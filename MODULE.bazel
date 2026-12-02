@@ -1,6 +1,6 @@
 module(
     name = "sulfur",
-    version = "0.0.0",
+    version = "0.26.1202",
 )
 
 bazel_dep(name = "rules_cc", version = "0.2.28")
@@ -104,6 +104,95 @@ cc_library(
     linkopts = ["-lm", "-lpthread"],
     visibility = ["//visibility:public"],
 )
+""",
+)
+
+http_archive(
+    name = "wamr",
+    urls = ["https://github.com/wasm-micro-runtime/wasm-micro-runtime/archive/refs/tags/WAMR-2.4.6.tar.gz"],
+    sha256 = "6a8de3f74671a72698b4bd61a96c1ce8966db077b2adad7b720757cfd9caff62",
+    strip_prefix = "wasm-micro-runtime-WAMR-2.4.6",
+    build_file_content = """
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+
+cc_library(
+    name = "wamr",
+    srcs = glob([
+        "core/iwasm/common/*.c",
+        "core/shared/mem-alloc/**/*.c",
+        "core/shared/platform/common/posix/*.c",
+        "core/shared/platform/linux/*.c",
+        "core/shared/utils/*.c",
+    ], exclude = [
+        "core/iwasm/common/wasm_application.c",
+        "core/shared/platform/common/posix/posix_clock.c",
+        "core/shared/platform/common/posix/posix_file.c",
+        "core/shared/platform/common/posix/posix_socket.c",
+    ]) + [
+        "core/iwasm/common/arch/invokeNative_em64.s",
+        "core/iwasm/interpreter/wasm_interp_classic.c",
+        "core/iwasm/interpreter/wasm_loader.c",
+        "core/iwasm/interpreter/wasm_runtime.c",
+    ],
+    hdrs = glob(["core/**/*.h"]),
+    includes = [
+        "core/iwasm/common",
+        "core/iwasm/include",
+        "core/iwasm/interpreter",
+        "core/shared/mem-alloc",
+        "core/shared/platform/include",
+        "core/shared/platform/linux",
+        "core/shared/utils",
+    ],
+    copts = ["-std=gnu11", "-Wno-error", "-Wno-pedantic"],
+    local_defines = [
+        "_GNU_SOURCE",
+        "BH_PLATFORM_LINUX",
+        "BH_MALLOC=wasm_runtime_malloc",
+        "BH_FREE=wasm_runtime_free",
+        "WASM_DISABLE_HW_BOUND_CHECK=1",
+        "WASM_DISABLE_STACK_HW_BOUND_CHECK=1",
+        "WASM_ENABLE_INTERP=1",
+        "WASM_ENABLE_INSTRUCTION_METERING=1",
+        "WASM_HAVE_MREMAP=1",
+    ],
+    linkopts = ["-lm", "-lpthread"],
+    target_compatible_with = ["@platforms//os:linux", "@platforms//cpu:x86_64"],
+    visibility = ["//visibility:public"],
+)
+""",
+)
+
+http_archive(
+    name = "temurin_embed",
+    urls = ["https://github.com/adoptium/temurin25-binaries/releases/download/jdk-25.0.5.1%2B2/OpenJDK25U-jdk_x64_linux_hotspot_25.0.5.1_2.tar.gz"],
+    sha256 = "760f91b22c3efc9bd1b64ff950598231be82928cc807e30691a0e7a2995a62c0",
+    strip_prefix = "jdk-25.0.5.1+2",
+    build_file_content = """
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+load("@rules_cc//cc:cc_import.bzl", "cc_import")
+
+cc_import(
+    name = "jvm",
+    shared_library = "lib/server/libjvm.so",
+)
+
+cc_library(
+    name = "jni",
+    hdrs = glob(["include/**/*.h"]),
+    includes = ["include", "include/linux"],
+    data = glob(["lib/**", "conf/**"]) + ["release"],
+    deps = [":jvm"],
+    visibility = ["//visibility:public"],
+)
+
+filegroup(
+    name = "compiler",
+    srcs = ["bin/jar", "bin/javac"] + glob(["lib/**", "conf/**"]) + ["release"],
+    visibility = ["//visibility:public"],
+)
+
+exports_files(["bin/jar", "bin/javac"])
 """,
 )
 

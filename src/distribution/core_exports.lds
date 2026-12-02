@@ -1,0 +1,15 @@
+{
+  global:
+    sulfur_status_string;
+    sulfur_version_string;
+    sulfur_version_major;
+    sulfur_version_year;
+    sulfur_version_month;
+    sulfur_version_day;
+    sulfur_event_*;
+    sulfur_runtime_*;
+    sulfur_input_*;
+    sulfur_scheduler_*;
+  local:
+    *;
+};

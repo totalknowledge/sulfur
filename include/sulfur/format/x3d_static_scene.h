@@ -1,6 +1,8 @@
 #ifndef SULFUR_FORMAT_X3D_STATIC_SCENE_H
 #define SULFUR_FORMAT_X3D_STATIC_SCENE_H
 
+#include <sulfur/execution_policy.h>
+
 #include <sulfur/format/x3d.h>
 #include <sulfur/event.h>
 #include <sulfur/input.h>
@@ -176,6 +178,7 @@ sulfur_status sulfur_x3d_runtime_take_inline(sulfur_x3d_runtime *runtime,double 
 sulfur_status sulfur_x3d_inline_job_load(sulfur_x3d_inline_job *job,const sulfur_x3d_config *config);
 void sulfur_x3d_inline_job_cancel(sulfur_x3d_inline_job *job);
 bool sulfur_x3d_inline_job_cancelled(const sulfur_x3d_inline_job *job);
+bool sulfur_x3d_inline_job_is_script(const sulfur_x3d_inline_job *job);
 sulfur_status sulfur_x3d_runtime_complete_inline(sulfur_x3d_runtime *runtime,sulfur_x3d_inline_job *job,double time);
 void sulfur_x3d_inline_job_destroy(sulfur_x3d_inline_job *job);
 typedef enum sulfur_x3d_pointer_phase {
@@ -224,6 +227,36 @@ uint32_t sulfur_x3d_route_count(const sulfur_x3d *model);
 const sulfur_x3d_route_info *sulfur_x3d_get_route(const sulfur_x3d *model, uint32_t index);
 sulfur_status sulfur_x3d_runtime_create(const sulfur_x3d *model, sulfur_scene_instance *instance,
     sulfur_x3d_runtime **runtime);
+typedef struct sulfur_x3d_script_resource {
+    sulfur_x3d_node_ref script;
+    uint64_t identity;
+    const void *data;
+    size_t size;
+} sulfur_x3d_script_resource;
+
+typedef struct sulfur_x3d_script_config {
+    const char *worker_path;
+    const sulfur_execution_policy *policy;
+    uint64_t request_timeout_ns;
+    bool allow_hierarchy, allow_routes;
+    const sulfur_x3d_script_resource *resources;
+    size_t resource_count;
+    void (*print)(double timestamp, const char *message, void *user);
+    void *print_user;
+    sulfur_event_loop *event_loop;
+} sulfur_x3d_script_config;
+typedef struct sulfur_x3d_script_stats {
+    size_t declared, initializing, initialized, running, failed, unavailable, loading;
+} sulfur_x3d_script_stats;
+sulfur_status sulfur_x3d_runtime_enable_scripts(sulfur_x3d_runtime *runtime, const sulfur_x3d_script_config *config);
+sulfur_x3d_script_stats sulfur_x3d_runtime_script_stats(const sulfur_x3d_runtime *runtime);
+bool sulfur_x3d_runtime_scripts_pending(const sulfur_x3d_runtime *runtime);
+bool sulfur_x3d_runtime_scripts_initializing(const sulfur_x3d_runtime *runtime);
+bool sulfur_x3d_runtime_scripts_prepares_events(const sulfur_x3d_runtime *runtime);
+const char *sulfur_x3d_runtime_script_error(const sulfur_x3d_runtime *runtime);
+const sulfur_x3d_document_diagnostic *sulfur_x3d_runtime_diagnostics(const sulfur_x3d_runtime *runtime,
+    size_t *count, size_t *omitted, uint64_t *revision);
+void sulfur_x3d_runtime_shutdown_scripts(sulfur_x3d_runtime *runtime);
 void sulfur_x3d_runtime_destroy(sulfur_x3d_runtime *runtime);
 sulfur_status sulfur_x3d_runtime_step(sulfur_x3d_runtime *runtime, double time, float aspect);
 sulfur_status sulfur_x3d_runtime_send(sulfur_x3d_runtime *runtime, uint32_t scope, uint32_t source_node,

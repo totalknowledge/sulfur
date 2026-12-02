@@ -1,3 +1,5 @@
+#define _POSIX_C_SOURCE 200809L
+
 #include <sulfur/format/x3d_static_scene.h>
 #include <sulfur/graphics.h>
 #include <sulfur/math.h>
@@ -8,7 +10,9 @@
 #include <setjmp.h>
 #include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <cmocka.h>
 
 enum { SIDE = 33 };
@@ -1209,8 +1213,8 @@ static void test_x3d_indexed_appearance(void **state)
             }
         }
         assert_true(wires > 40);
-        assert_int_equal(red, 1);
-        assert_int_equal(white, 1);
+        assert_true(red > 0 && red <= 16);
+        assert_int_equal(white,red);
         assert_int_equal(sulfur_graphics_scene_renderer_get_stats(renderer, &stats), SULFUR_STATUS_SUCCESS);
         assert_int_equal(stats.mesh_uploads, 4);
         assert_int_equal(stats.visible_occurrences, 5);
@@ -1932,7 +1936,7 @@ static void test_x3d_unlit_lines_points(void **state)
             red += c[0] > .99f && c[1] < .01f && c[2] < .01f;
         }
         assert_true(yellow > 10 && green > 10);
-        assert_int_equal(red, 1);
+        assert_true(red > 0 && red <= 16);
         if (pass == 0) {
             sulfur_scene_light headlight = sulfur_x3d_get_scene(scene.model)->lights[0];
             headlight.enabled = false;
@@ -1949,6 +1953,91 @@ static struct x3d_material_render texture_scene(const struct fixture *fixture, c
     struct x3d_material_render scene = prepare_x3d_materials(fixture, document);
     sulfur_x3d_document_destroy(document);
     return scene;
+}
+
+static void test_x3d_polypoint_pixels(void **state)
+{
+    const struct fixture *fixture = *state;
+    const char xml[] = "<X3D version='4.0' profile='Immersive'><Scene><Viewpoint position='0 0 4'/>"
+        "<Shape><Appearance><Material diffuseColor='1 0 0' emissiveColor='0 0 1'/></Appearance>"
+        "<Polypoint2D point='-.75 0 .75 0'/></Shape>"
+        "<Shape><Polypoint2D point='0 .75'/></Shape></Scene></X3D>";
+    struct x3d_material_render scene = texture_scene(fixture,xml,sizeof(xml)-1);
+    sulfur_graphics_scene_draw draw = {.depth = {.test = true,.write = true,.cull = SULFUR_GRAPHICS_CULL_BACK}};
+    float pixels[SIDE*SIDE*4];
+    draw_material_view(&scene,fixture->target,0,&draw,SIDE,SIDE);
+    assert_int_equal(sulfur_graphics_end(fixture->target),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_target_read_rgba32f(fixture->target,pixels,SIDE*SIDE*4),SULFUR_STATUS_SUCCESS);
+    uint32_t blue_left = 0, blue_right = 0, white = 0;
+    for (uint32_t i = 0; i < SIDE*SIDE; ++i) {
+        const float *p = pixels+i*4;
+        if (p[2] < .95f) continue;
+        if (p[0] > .95f && p[1] > .95f) ++white;
+        else {
+            assert_true(p[0] < .05f && p[1] < .05f);
+            if (i % SIDE < SIDE/2) ++blue_left;
+            else ++blue_right;
+        }
+    }
+    assert_true(blue_left > 0 && blue_right > 0 && white > 0);
+    assert_true(blue_left+blue_right+white <= 48);
+    const float *center = pixels+4*(SIDE*(SIDE/2)+SIDE/2);
+    assert_true(center[0] < .05f && center[1] < .05f && center[2] < .05f);
+    release_x3d_materials(scene);
+}
+
+static void test_x3d_script_geometry_pixels(void **state)
+{
+    const struct fixture *fixture = *state;
+    const char xml[] = "<X3D version='4.0' profile='Immersive'><Scene><Viewpoint position='0 0 4'/>"
+        "<Shape><Appearance><UnlitMaterial emissiveColor='1 .25 0'/></Appearance>"
+        "<IndexedFaceSet DEF='Surface' solid='false'><Coordinate DEF='Coordinates'/></IndexedFaceSet></Shape>"
+        "<Script DEF='Generator'><field name='point' type='MFVec3f' accessType='outputOnly'/>"
+        "<field name='index' type='MFInt32' accessType='outputOnly'/>"
+        "<field name='move' type='SFFloat' accessType='inputOnly'/><![CDATA["
+        "function initialize(){index=new MFInt32(0,1,2,-1);move(0);}"
+        "function move(x){point=new MFVec3f(new SFVec3f(x-1,-1,0),new SFVec3f(x+1,-1,0),new SFVec3f(x,1,0));}"
+        "]]></Script><ROUTE fromNode='Generator' fromField='index' toNode='Surface' toField='set_coordIndex'/>"
+        "<ROUTE fromNode='Generator' fromField='point' toNode='Coordinates' toField='set_point'/>"
+        "</Scene></X3D>";
+    sulfur_x3d_config config;
+    sulfur_x3d_config_default(&config);
+    config.enable_scripts = true;
+    sulfur_x3d_document *document;
+    assert_int_equal(sulfur_x3d_document_load_memory(xml,sizeof(xml)-1,NULL,&config,NULL,&document),SULFUR_STATUS_SUCCESS);
+    struct x3d_material_render scene = prepare_x3d_materials(fixture,document);
+    const uint32_t script_id = sulfur_x3d_find_def(document,"Generator")->id;
+    sulfur_x3d_document_destroy(document);
+    sulfur_x3d_runtime *runtime;
+    assert_int_equal(sulfur_x3d_runtime_create(scene.model,scene.instance,&runtime),SULFUR_STATUS_SUCCESS);
+    char worker[4096];
+    const char *runfiles = getenv("TEST_SRCDIR"), *workspace = getenv("TEST_WORKSPACE");
+    assert_non_null(runfiles);
+    assert_non_null(workspace);
+    assert_true(snprintf(worker,sizeof(worker),"%s/%s/sulfur_embed_javascript_worker",runfiles,workspace) < (int)sizeof(worker));
+    const sulfur_x3d_script_config scripts = {.worker_path = worker};
+    assert_int_equal(sulfur_x3d_runtime_enable_scripts(runtime,&scripts),SULFUR_STATUS_SUCCESS);
+    sulfur_graphics_scene_draw draw = {.depth = {.test = true,.write = true}};
+    assert_material_rgb(material_center(fixture,&scene,0,&draw),0,0,0);
+    for (unsigned i = 0; i < 1000 && sulfur_x3d_runtime_scripts_pending(runtime); ++i) {
+        assert_int_equal(sulfur_x3d_runtime_step(runtime,0,1),SULFUR_STATUS_SUCCESS);
+        (void)nanosleep(&(const struct timespec){.tv_nsec = 1000000},NULL);
+    }
+    assert_false(sulfur_x3d_runtime_scripts_pending(runtime));
+    assert_null(sulfur_x3d_runtime_script_error(runtime));
+    assert_material_rgb(material_center(fixture,&scene,0,&draw),1,.25f,0);
+    assert_int_equal(sulfur_x3d_runtime_step(runtime,1,1),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_runtime_send(runtime,0,script_id,"move",SULFUR_X3D_SFFLOAT,&(const double){6},1),
+        SULFUR_STATUS_SUCCESS);
+    for (unsigned i = 0; i < 1000 && sulfur_x3d_runtime_scripts_pending(runtime); ++i) {
+        assert_int_equal(sulfur_x3d_runtime_step(runtime,1,1),SULFUR_STATUS_SUCCESS);
+        (void)nanosleep(&(const struct timespec){.tv_nsec = 1000000},NULL);
+    }
+    assert_false(sulfur_x3d_runtime_scripts_pending(runtime));
+    assert_null(sulfur_x3d_runtime_script_error(runtime));
+    assert_material_rgb(material_center(fixture,&scene,0,&draw),0,0,0);
+    sulfur_x3d_runtime_destroy(runtime);
+    release_x3d_materials(scene);
 }
 
 static void test_authored_x3d_light_pixels(void **state)
@@ -3120,6 +3209,8 @@ int main(void)
         cmocka_unit_test_setup_teardown(test_x3d_texture_wrap_and_orientation,setup,teardown),
         cmocka_unit_test_setup_teardown(test_x3d_texture_alpha_and_precedence,setup,teardown),
         cmocka_unit_test_setup_teardown(test_x3d_packed_texture_data,setup,teardown),
+        cmocka_unit_test_setup_teardown(test_x3d_polypoint_pixels,setup,teardown),
+        cmocka_unit_test_setup_teardown(test_x3d_script_geometry_pixels,setup,teardown),
         cmocka_unit_test_setup_teardown(test_x3d_transformed_pixels,setup,teardown),
         cmocka_unit_test_setup_teardown(test_x3d_transformed_image_sharing,setup,teardown),
         cmocka_unit_test_setup_teardown(test_x3d_transformed_normal_maps,setup,teardown),

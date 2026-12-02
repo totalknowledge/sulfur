@@ -44,6 +44,19 @@ typedef enum sulfur_x3d_field_type {
     SULFUR_X3D_SFNODE,
     SULFUR_X3D_MFNODE,
     SULFUR_X3D_MFBOOL,
+    SULFUR_X3D_SFVEC2D,
+    SULFUR_X3D_SFVEC4D,
+    SULFUR_X3D_MFVEC4F,
+    SULFUR_X3D_MFVEC4D,
+    SULFUR_X3D_SFMATRIX3F,
+    SULFUR_X3D_SFMATRIX3D,
+    SULFUR_X3D_SFMATRIX4F,
+    SULFUR_X3D_SFMATRIX4D,
+    SULFUR_X3D_MFMATRIX3F,
+    SULFUR_X3D_MFMATRIX3D,
+    SULFUR_X3D_MFMATRIX4F,
+    SULFUR_X3D_MFMATRIX4D,
+    SULFUR_X3D_MFIMAGE,
 } sulfur_x3d_field_type;
 
 typedef enum sulfur_x3d_field_access {
@@ -85,6 +98,7 @@ typedef struct sulfur_x3d_field {
         const double *numbers;
         const char *const *strings;
         sulfur_x3d_image_field image;
+        const sulfur_x3d_image_field *images;
     } value;
 } sulfur_x3d_field;
 
@@ -138,7 +152,7 @@ typedef struct sulfur_x3d_config {
     bool (*cancelled)(void *user);
     void *cancel_user;
     sulfur_x3d_composition_limits composition;
-    bool skip_invalid_polygon_faces, skip_invalid_interpolators, recover_malformed_assets, suppress_headlight;
+    bool skip_invalid_polygon_faces, skip_invalid_interpolators, recover_malformed_assets, suppress_headlight, enable_scripts;
 } sulfur_x3d_config;
 
 typedef enum sulfur_x3d_diagnostic_kind {
@@ -153,6 +167,24 @@ typedef enum sulfur_x3d_diagnostic_kind {
     SULFUR_X3D_DIAGNOSTIC_VERSION,
     SULFUR_X3D_DIAGNOSTIC_CONVERSION,
     SULFUR_X3D_DIAGNOSTIC_DEFERRED_EXECUTION,
+    SULFUR_X3D_DIAGNOSTIC_UNSUPPORTED_NODE,
+    SULFUR_X3D_DIAGNOSTIC_UNSUPPORTED_FIELD,
+    SULFUR_X3D_DIAGNOSTIC_UNSUPPORTED_VALUE,
+    SULFUR_X3D_DIAGNOSTIC_UNSUPPORTED_RENDERING,
+    SULFUR_X3D_DIAGNOSTIC_UNSUPPORTED_RUNTIME,
+    SULFUR_X3D_DIAGNOSTIC_UNSUPPORTED_NAVIGATION,
+    SULFUR_X3D_DIAGNOSTIC_UNSUPPORTED_COLLISION,
+    SULFUR_X3D_DIAGNOSTIC_SCRIPT_LANGUAGE,
+    SULFUR_X3D_DIAGNOSTIC_SCRIPT_BINDING,
+    SULFUR_X3D_DIAGNOSTIC_SCRIPT_COMPILATION,
+    SULFUR_X3D_DIAGNOSTIC_SCRIPT_EXECUTION,
+    SULFUR_X3D_DIAGNOSTIC_SCRIPT_PERMISSION,
+    SULFUR_X3D_DIAGNOSTIC_ROUTE,
+    SULFUR_X3D_DIAGNOSTIC_RUNTIME_UPDATE,
+    SULFUR_X3D_DIAGNOSTIC_PROTOTYPE,
+    SULFUR_X3D_DIAGNOSTIC_RESOURCE_DECODING,
+    SULFUR_X3D_DIAGNOSTIC_RENDERING,
+    SULFUR_X3D_DIAGNOSTIC_DEPENDENCY,
 } sulfur_x3d_diagnostic_kind;
 
 typedef struct sulfur_x3d_document_diagnostic {
@@ -162,6 +194,9 @@ typedef struct sulfur_x3d_document_diagnostic {
     char source[512];
     char def[80], effective_url[512];
     size_t occurrences;
+    char callback[80], stack[512];
+    double timestamp;
+    bool has_timestamp;
 } sulfur_x3d_document_diagnostic;
 
 void sulfur_x3d_config_default(sulfur_x3d_config *config);
@@ -176,6 +211,8 @@ const sulfur_x3d_node *sulfur_x3d_find_def(const sulfur_x3d_document *document, 
 const sulfur_x3d_metadata *sulfur_x3d_get_metadata(const sulfur_x3d_document *document, size_t index);
 const sulfur_x3d_field *sulfur_x3d_get_field(const sulfur_x3d_document *document, size_t index);
 const sulfur_x3d_field *sulfur_x3d_find_field(const sulfur_x3d_document *document, uint32_t node, const char *name);
+const sulfur_x3d_field_definition *sulfur_x3d_get_script_fields(const sulfur_x3d_document *document,
+    uint32_t node, size_t *count);
 sulfur_status sulfur_x3d_resolve_resource(const sulfur_x3d_document *document, uint32_t node, size_t url_index,
     size_t max_bytes, sulfur_asset_resource *resource);
 sulfur_status sulfur_x3d_resolve_resource_at(const sulfur_x3d_document *document, uint32_t node, size_t url_index,

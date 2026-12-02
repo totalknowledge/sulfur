@@ -1,4 +1,31 @@
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
+load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
+load("@rules_cc//cc:cc_shared_library.bzl", "cc_shared_library")
+
+SULFUR_RELEASE_VERSION = "0.26.1202"
+SULFUR_RELEASE_MAJOR = "0"
+
+cc_library(
+    name = "sulfur_execution_policy",
+    srcs = ["src/sandbox/policy.c"],
+    hdrs = ["include/sulfur/execution_policy.h"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    includes = ["include"],
+    deps = [":sulfur_status"],
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "sulfur_sandbox",
+    srcs = ["src/sandbox/sandbox_linux.c", "src/sandbox/transport_linux.c", "src/sandbox/worker_linux.c"],
+    hdrs = ["include/sulfur/sandbox.h", "src/sandbox/transport.h"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    includes = ["include"],
+    linkopts = ["-lseccomp"],
+    deps = [":sulfur_event", ":sulfur_execution_policy"],
+    target_compatible_with = ["@platforms//os:linux", "@platforms//cpu:x86_64"],
+    visibility = ["//visibility:public"],
+)
 
 cc_library(
     name = "sulfur_embed",
@@ -14,7 +41,54 @@ cc_library(
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     includes = ["include"],
     linkopts = ["-lpthread"],
-    deps = [":sulfur_status"],
+    deps = [":sulfur_execution_policy", ":sulfur_status"],
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "sulfur_embed_sandbox",
+    srcs = ["src/embed/sandbox_value.c", "src/embed/sandbox_broker.c", "src/embed/sandbox_execution.c"],
+    hdrs = ["include/sulfur/embed/sandbox.h"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    includes = ["include"],
+    deps = [":sulfur_embed", ":sulfur_sandbox"],
+    target_compatible_with = ["@platforms//os:linux", "@platforms//cpu:x86_64"],
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "sulfur_embed_java",
+    srcs = ["src/embed/java.c", ":java_bridge_header"],
+    hdrs = ["include/sulfur/embed/java.h"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    includes = ["include"],
+    deps = [":sulfur_embed", "@temurin_embed//:jni"],
+    target_compatible_with = ["@platforms//os:linux", "@platforms//cpu:x86_64"],
+    visibility = ["//visibility:public"],
+)
+
+genrule(
+    name = "java_bridge_header",
+    srcs = ["src/embed/SulfurJavaBridge.java"],
+    outs = ["src/embed/java_bridge.h"],
+    cmd = """
+java_dir=$$(mktemp -d)
+trap 'rm -rf "$$java_dir"' EXIT
+$(location @temurin_embed//:bin/javac) --release 25 -d "$$java_dir" $(location src/embed/SulfurJavaBridge.java)
+xxd -i -n sulfur_java_bridge "$$java_dir/SulfurJavaBridge.class" $@
+""",
+    tools = ["@temurin_embed//:bin/javac", "@temurin_embed//:compiler"],
+    target_compatible_with = ["@platforms//os:linux", "@platforms//cpu:x86_64"],
+)
+
+cc_library(
+    name = "sulfur_embed_webassembly",
+    srcs = ["src/embed/webassembly.c"],
+    hdrs = ["include/sulfur/embed/webassembly.h"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    includes = ["include"],
+    deps = [":sulfur_embed", "@wamr//:wamr"],
+    target_compatible_with = ["@platforms//os:linux", "@platforms//cpu:x86_64"],
     visibility = ["//visibility:public"],
 )
 
@@ -55,6 +129,45 @@ cc_library(
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     includes = ["include"],
     deps = [":sulfur_embed", ":sulfur_runtime"],
+    visibility = ["//visibility:public"],
+)
+
+cc_binary(
+    name = "sulfur_embed_javascript_worker",
+    srcs = ["src/embed/sandbox_worker.c"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    deps = [":sulfur_embed_javascript", ":sulfur_embed_sandbox"],
+    target_compatible_with = ["@platforms//os:linux", "@platforms//cpu:x86_64"],
+    visibility = ["//visibility:public"],
+)
+
+cc_binary(
+    name = "sulfur_embed_python_worker",
+    srcs = ["src/embed/sandbox_worker.c"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    local_defines = ["SULFUR_SANDBOX_PYTHON"],
+    deps = [":sulfur_embed_python", ":sulfur_embed_sandbox"],
+    target_compatible_with = ["@platforms//os:linux", "@platforms//cpu:x86_64"],
+    visibility = ["//visibility:public"],
+)
+
+cc_binary(
+    name = "sulfur_embed_webassembly_worker",
+    srcs = ["src/embed/sandbox_worker.c"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    local_defines = ["SULFUR_SANDBOX_WEBASSEMBLY"],
+    deps = [":sulfur_embed_webassembly", ":sulfur_embed_sandbox"],
+    target_compatible_with = ["@platforms//os:linux", "@platforms//cpu:x86_64"],
+    visibility = ["//visibility:public"],
+)
+
+cc_binary(
+    name = "sulfur_embed_java_worker",
+    srcs = ["src/embed/sandbox_worker.c"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    local_defines = ["SULFUR_SANDBOX_JAVA"],
+    deps = [":sulfur_embed_java", ":sulfur_embed_sandbox"],
+    target_compatible_with = ["@platforms//os:linux", "@platforms//cpu:x86_64"],
     visibility = ["//visibility:public"],
 )
 
@@ -284,11 +397,11 @@ cc_library(
 
 cc_library(
     name = "sulfur_format_x3d_static_scene",
-    srcs = ["src/format/x3d/x3d.c", "src/format/asset_io_internal.h", "src/format/x3d/fields_internal.h"],
+    srcs = ["src/format/x3d/x3d.c", "src/format/x3d/script.c", "src/format/x3d/script_internal.h", "src/format/asset_io_internal.h", "src/format/x3d/fields_internal.h"],
     hdrs = ["include/sulfur/format/x3d_static_scene.h"],
     includes = ["include"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
-    deps = [":sulfur_animation", ":sulfur_event", ":sulfur_input", ":sulfur_format_image", ":sulfur_format_mesh", ":sulfur_format_x3d", ":sulfur_scene", ":sulfur_text", "@expat//:expat"],
+    deps = [":sulfur_animation", ":sulfur_embed_sandbox", ":sulfur_event", ":sulfur_input", ":sulfur_format_image", ":sulfur_format_mesh", ":sulfur_format_x3d", ":sulfur_scene", ":sulfur_text", "@expat//:expat"],
     visibility = ["//visibility:public"],
 )
 
@@ -1103,5 +1216,31 @@ cc_library(
     deps = [":sulfur_status", "@libcurl_headers//:libcurl"],
     linkopts = ["-lpthread"],
     target_compatible_with = ["@platforms//os:linux"],
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "libsulfur_core",
+    srcs = ["src/status.c", "src/version.c"],
+    hdrs = ["include/sulfur/status.h", "include/sulfur/version.h"],
+    includes = ["include"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror", "-ffunction-sections", "-fdata-sections"],
+    linkstatic = True,
+    visibility = ["//visibility:public"],
+)
+
+cc_shared_library(
+    name = "libsulfur_core_shared",
+    shared_lib_name = "libsulfur-core.so.0.26.1202",
+    deps = [":libsulfur_core"],
+    additional_linker_inputs = [":core_exports"],
+    user_link_flags = ["-Wl,-soname,libsulfur-core.so.0", "-Wl,--version-script=$(location :core_exports)"],
+    target_compatible_with = ["@platforms//os:linux"],
+    visibility = ["//visibility:public"],
+)
+
+filegroup(
+    name = "core_exports",
+    srcs = ["src/distribution/core_exports.lds"],
     visibility = ["//visibility:public"],
 )

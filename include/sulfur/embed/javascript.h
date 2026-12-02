@@ -7,6 +7,10 @@
 extern "C" {
 #endif
 
+typedef struct sulfur_embed_javascript_config {
+    size_t stack_limit_bytes;
+} sulfur_embed_javascript_config;
+
 /* The native handle is a borrowed JSContext. Load only trusted QuickJS bytecode
  * produced by the same engine version. Script imports resolve loaded modules. */
 const sulfur_embed_adapter *sulfur_embed_javascript_adapter(void);

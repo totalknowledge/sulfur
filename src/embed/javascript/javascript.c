@@ -597,7 +597,7 @@ static char *normalize_module(JSContext *js, const char *base, const char *name,
 {
     (void)base;
     javascript_state *state = user;
-    if (state->config.allow_module != NULL && !state->config.allow_module(name, state->config.policy_user)) {
+    if (!sulfur_embed_module_allowed(&state->config, name)) {
         JS_ThrowReferenceError(js, "Module loading denied: %s", name);
         state->stopped = SULFUR_EMBED_ERROR_POLICY;
         return NULL;
@@ -703,8 +703,12 @@ static sulfur_status initialize(void *user, sulfur_embed_diagnostic *diagnostic)
     if (state->config.memory_limit_bytes != 0U) {
         JS_SetMemoryLimit(state->runtime, state->config.memory_limit_bytes);
     }
+    const sulfur_embed_javascript_config *config = state->config.adapter_config;
+    if (config != NULL && config->stack_limit_bytes != 0) {
+        JS_SetMaxStackSize(state->runtime, config->stack_limit_bytes);
+    }
     JS_SetInterruptHandler(state->runtime, poll_interrupt, state);
-    JS_SetModuleLoaderFunc(state->runtime, state->config.allow_module == NULL ? NULL : normalize_module,
+    JS_SetModuleLoaderFunc(state->runtime, sulfur_embed_module_policy_active(&state->config) ? normalize_module : NULL,
                            load_native_module, state);
     if (JS_NewClass(state->runtime, capsule_class, &capsule) == 0) {
         state->js = JS_NewContext(state->runtime);

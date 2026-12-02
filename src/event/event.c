@@ -73,6 +73,7 @@ sulfur_status sulfur_event_context_create(const sulfur_event_config *config,
         ? config->connected_payload_bytes : 64U*1024*1024;
     created->cascade_limit = config != NULL && config->cascade_limit != 0 ? config->cascade_limit : 16384;
     created->once_per_timestamp = config != NULL && config->once_per_timestamp;
+    created->ordered_connected = config != NULL && config->ordered_connected;
     created->wake_fd = -1;
     *context = created;
     return SULFUR_STATUS_SUCCESS;
@@ -263,12 +264,22 @@ sulfur_status sulfur_event_emit(sulfur_event_context *context,
 
 static void append_queue(sulfur_event_context *context, sulfur_event_queued *head, sulfur_event_queued *tail, size_t count)
 {
-    if (context->tail == NULL) {
+    if (context->ordered_connected && head->connected != NULL && context->tail != NULL &&
+        context->tail->connected != NULL &&
+        context->tail->connected->cascade->timestamp > head->connected->cascade->timestamp) {
+        sulfur_event_queued **slot = &context->head;
+        const double timestamp = head->connected->cascade->timestamp;
+        while (*slot != NULL && ((*slot)->connected == NULL ||
+            (*slot)->connected->cascade->timestamp <= timestamp)) slot = &(*slot)->next;
+        tail->next = *slot;
+        *slot = head;
+    } else if (context->tail == NULL) {
         context->head = head;
+        context->tail = tail;
     } else {
         context->tail->next = head;
+        context->tail = tail;
     }
-    context->tail = tail;
     context->pending += count;
     if (context->wake_fd >= 0) {
         const uint64_t signal = 1U;
@@ -425,8 +436,8 @@ sulfur_status sulfur_event_endpoint_remove(sulfur_event_context *context, sulfur
     return SULFUR_STATUS_SUCCESS;
 }
 
-sulfur_status sulfur_event_connect(sulfur_event_context *context, sulfur_event_endpoint source,
-    sulfur_event_endpoint destination, sulfur_event_connection *connection)
+static sulfur_status connect_endpoints(sulfur_event_context *context, sulfur_event_endpoint source,
+    sulfur_event_endpoint destination, sulfur_event_connection *connection, bool unique)
 {
     if (!connection_owner(context) || connection == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
@@ -439,6 +450,7 @@ sulfur_status sulfur_event_connect(sulfur_event_context *context, sulfur_event_e
     for (size_t i = 0; i < context->connection_count; ++i) {
         const sulfur_event_connection_info *item = &context->connections[i];
         if (item->source == source && item->destination == destination) {
+            if (unique) return SULFUR_STATUS_RESOURCE_BUSY;
             *connection = item->id;
             return SULFUR_STATUS_SUCCESS;
         }
@@ -456,6 +468,18 @@ sulfur_status sulfur_event_connect(sulfur_event_context *context, sulfur_event_e
             (sulfur_event_connection_info){*connection,source,destination,from->description.type};
     }
     return status;
+}
+
+sulfur_status sulfur_event_connect(sulfur_event_context *context, sulfur_event_endpoint source,
+    sulfur_event_endpoint destination, sulfur_event_connection *connection)
+{
+    return connect_endpoints(context,source,destination,connection,false);
+}
+
+sulfur_status sulfur_event_connect_new(sulfur_event_context *context, sulfur_event_endpoint source,
+    sulfur_event_endpoint destination, sulfur_event_connection *connection)
+{
+    return connect_endpoints(context,source,destination,connection,true);
 }
 
 sulfur_status sulfur_event_disconnect(sulfur_event_context *context, sulfur_event_connection connection)
@@ -545,10 +569,56 @@ static sulfur_status deliver_connected(sulfur_event_context *context, const sulf
         .destination = entry->destination, .type = shared->type, .payload = shared->data,
         .timestamp = cascade->timestamp,
     };
+    sulfur_event_cascade *previous = context->delivering;
     context->delivering = cascade;
     const sulfur_status status = record->description.receive(&delivery,record->description.owner);
-    context->delivering = NULL;
+    context->delivering = previous;
     return status;
+}
+
+sulfur_event_cascade *sulfur_event_capture_cascade(sulfur_event_context *context)
+{
+    if (!connection_owner(context) || context->delivering == NULL) return NULL;
+    ++context->delivering->references;
+    return context->delivering;
+}
+
+sulfur_event_cascade *sulfur_event_capture_pending_cascade(sulfur_event_context *context,
+    double *timestamp,size_t *count)
+{
+    if (!connection_owner(context) || timestamp == NULL || count == NULL) return NULL;
+    (void)pthread_mutex_lock(&context->mutex);
+    const sulfur_event_queued *entry = context->head;
+    sulfur_event_cascade *cascade = entry != NULL && entry->connected != NULL ? entry->connected->cascade : NULL;
+    *count = 0;
+    if (cascade != NULL) {
+        ++cascade->references;
+        *timestamp = cascade->timestamp;
+        for (; entry != NULL && entry->connected != NULL && entry->connected->cascade == cascade; entry = entry->next)
+            ++*count;
+    }
+    (void)pthread_mutex_unlock(&context->mutex);
+    return cascade;
+}
+
+void sulfur_event_release_cascade(sulfur_event_context *context,sulfur_event_cascade *cascade)
+{
+    if (connection_owner(context) && cascade != NULL && cascade->owner == context)
+        release_cascade(context,cascade);
+}
+
+void sulfur_event_in_cascade(sulfur_event_context *context,sulfur_event_cascade *cascade,
+    void (*operation)(void *),void *user)
+{
+    if (!connection_owner(context) || operation == NULL || (cascade != NULL && cascade->owner != context)) return;
+    sulfur_event_cascade *previous = context->delivering;
+    if (cascade != NULL) {
+        ++cascade->references;
+        context->delivering = cascade;
+    }
+    operation(user);
+    context->delivering = previous;
+    if (cascade != NULL) release_cascade(context,cascade);
 }
 
 static sulfur_status enqueue_connected(sulfur_event_context *context, sulfur_event_endpoint id,
@@ -641,6 +711,7 @@ static sulfur_status enqueue_connected(sulfur_event_context *context, sulfur_eve
         if (cascade == NULL) {
             status = SULFUR_STATUS_ALLOCATION_FAILED;
         } else {
+            cascade->owner = context;
             cascade->timestamp = timestamp;
         }
     }

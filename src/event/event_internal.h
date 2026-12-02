@@ -15,11 +15,12 @@ typedef struct sulfur_event_registration {
     bool active;
 } sulfur_event_registration;
 
-typedef struct sulfur_event_cascade {
+struct sulfur_event_cascade {
+    sulfur_event_context *owner;
     double timestamp;
     size_t references, deliveries, seen_capacity;
     uint64_t *seen;
-} sulfur_event_cascade;
+};
 
 typedef struct sulfur_event_connected_payload {
     sulfur_event_cascade *cascade;
@@ -62,7 +63,7 @@ struct sulfur_event_context {
     size_t retained_bytes, retained_limit, cascade_limit;
     uint64_t next_endpoint, next_connection;
     sulfur_event_cascade *latest, *delivering;
-    bool once_per_timestamp;
+    bool once_per_timestamp, ordered_connected;
 };
 
 #endif

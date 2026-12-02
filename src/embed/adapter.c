@@ -67,3 +67,16 @@ uint64_t sulfur_embed_monotonic_ns(void)
     }
     return (uint64_t)now.tv_sec * UINT64_C(1000000000) + (uint64_t)now.tv_nsec;
 }
+
+bool sulfur_embed_module_policy_active(const sulfur_embed_config *config)
+{
+    return config->allow_module != NULL ||
+        (config->execution_policy != NULL && !config->execution_policy->unrestricted_module_imports);
+}
+
+bool sulfur_embed_module_allowed(const sulfur_embed_config *config, const char *name)
+{
+    return (config->execution_policy == NULL || sulfur_execution_policy_allows(
+        config->execution_policy, SULFUR_EXECUTION_MODULE, name, 0)) &&
+        (config->allow_module == NULL || config->allow_module(name, config->policy_user));
+}

@@ -9,6 +9,7 @@ struct gallery_resource_location;
 typedef struct x3d_remote_scene {
     sulfur_http_config http;
     bool (*cancelled)(void *user);
+    bool disable_scripts;
     void *cancel_user;
     unsigned external_requests;
     size_t external_bytes;

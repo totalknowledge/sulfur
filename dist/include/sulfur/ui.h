@@ -1,0 +1,111 @@
+#ifndef SULFUR_UI_H
+#define SULFUR_UI_H
+
+#include <sulfur/ui/control.h>
+#include <sulfur/ui/style.h>
+#include <sulfur/ui/theme.h>
+#include <sulfur/ui/button.h>
+#include <sulfur/ui/checkbox.h>
+#include <sulfur/ui/slider.h>
+#include <sulfur/ui/modal.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct sulfur_ui_context sulfur_ui_context;
+
+typedef enum sulfur_ui_event_kind {
+    SULFUR_UI_POINTER_ENTER,
+    SULFUR_UI_POINTER_LEAVE,
+    SULFUR_UI_PRESSED,
+    SULFUR_UI_RELEASED,
+    SULFUR_UI_CANCELLED,
+    SULFUR_UI_ACTIVATED,
+    SULFUR_UI_FOCUS_GAINED,
+    SULFUR_UI_FOCUS_LOST,
+    SULFUR_UI_SELECTED_CHANGED,
+} sulfur_ui_event_kind;
+
+typedef struct sulfur_ui_event {
+    uint64_t context_id;
+    uint64_t control_id;
+    sulfur_ui_event_kind kind;
+    sulfur_ui_activation_source source;
+    uint64_t monotonic_ns;
+} sulfur_ui_event;
+
+extern const sulfur_event_type sulfur_ui_event_type;
+
+typedef void (*sulfur_ui_invalidate_fn)(void *user);
+
+typedef struct sulfur_ui_input_bindings {
+    uint32_t primary_button;
+    uint32_t tab;
+    uint32_t shift_left;
+    uint32_t shift_right;
+    uint32_t space;
+    uint32_t enter;
+    uint32_t escape;
+    uint32_t left;
+    uint32_t right;
+    uint32_t up;
+    uint32_t down;
+    uint32_t home;
+    uint32_t end;
+    uint32_t page_up;
+    uint32_t page_down;
+    uint32_t controller_activate;
+    uint32_t controller_next;
+    uint32_t controller_previous;
+    uint32_t slider_increase;
+    uint32_t slider_decrease;
+    uint32_t slider_page_increase;
+    uint32_t slider_page_decrease;
+} sulfur_ui_input_bindings;
+
+typedef struct sulfur_ui_config {
+    sulfur_event_context *events;
+    sulfur_input_context *input;
+    sulfur_event_loop *loop;
+    sulfur_graphics_context *graphics;
+    uint64_t context_id;
+    uint64_t window_id;
+    int input_priority;
+    sulfur_ui_input_bindings bindings;
+    double origin_x;
+    double origin_y;
+    double width;
+    double height;
+    sulfur_ui_invalidate_fn invalidate;
+    void *invalidate_user;
+} sulfur_ui_config;
+
+sulfur_status sulfur_ui_context_create(const sulfur_ui_config *config,
+                                        sulfur_ui_context **context);
+void sulfur_ui_context_destroy(sulfur_ui_context *context);
+sulfur_status sulfur_ui_set_region(sulfur_ui_context *context,
+    uint64_t window_id, double x, double y, double width, double height);
+sulfur_status sulfur_ui_set_theme(sulfur_ui_context *context, sulfur_ui_theme theme);
+sulfur_status sulfur_ui_set_graphics(sulfur_ui_context *context,
+                                     sulfur_graphics_context *graphics);
+sulfur_status sulfur_ui_handle_input(sulfur_ui_context *context,
+    const sulfur_input_event *event, bool *handled);
+sulfur_status sulfur_ui_hit_test(sulfur_ui_context *context, double x, double y,
+                                  sulfur_ui_control **control);
+sulfur_status sulfur_ui_focus_next(sulfur_ui_context *context, bool reverse);
+sulfur_status sulfur_ui_focus_control(sulfur_ui_context *context,
+                                      sulfur_ui_control *control, bool visible);
+sulfur_status sulfur_ui_get_focus(const sulfur_ui_context *context,
+                                  sulfur_ui_control **control);
+sulfur_status sulfur_ui_render(sulfur_ui_context *context,
+                                sulfur_graphics_target *target, double scale);
+bool sulfur_ui_is_dirty(const sulfur_ui_context *context);
+void sulfur_ui_clear_dirty(sulfur_ui_context *context);
+sulfur_status sulfur_ui_last_error(const sulfur_ui_context *context);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

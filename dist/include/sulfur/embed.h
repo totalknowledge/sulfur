@@ -1,0 +1,140 @@
+#ifndef SULFUR_EMBED_H
+#define SULFUR_EMBED_H
+
+#include <sulfur/embed/value.h>
+#include <sulfur/execution_policy.h>
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct sulfur_embed_registry sulfur_embed_registry;
+typedef struct sulfur_embed_binding sulfur_embed_binding;
+
+#define SULFUR_EMBED_ABI_VERSION 1U
+
+typedef enum sulfur_embed_operation {
+    SULFUR_EMBED_LOAD_SOURCE_FILE,
+    SULFUR_EMBED_LOAD_MODULE,
+    SULFUR_EMBED_LOAD_ARTIFACT,
+    SULFUR_EMBED_EVALUATE,
+    SULFUR_EMBED_CALL,
+    SULFUR_EMBED_REGISTER_BINDINGS,
+    SULFUR_EMBED_READ,
+    SULFUR_EMBED_WRITE,
+    SULFUR_EMBED_PROCESS_TASKS,
+    SULFUR_EMBED_COLLECT,
+    SULFUR_EMBED_OPERATION_COUNT,
+} sulfur_embed_operation;
+
+#define SULFUR_EMBED_SUPPORTS(operation) (UINT64_C(1) << (operation))
+#define SULFUR_EMBED_MULTIPLE_CONTEXTS (UINT64_C(1) << 32)
+#define SULFUR_EMBED_INTERRUPTIBLE (UINT64_C(1) << 33)
+#define SULFUR_EMBED_REENTRANT (UINT64_C(1) << 34)
+#define SULFUR_EMBED_TIME_LIMIT (UINT64_C(1) << 35)
+#define SULFUR_EMBED_MEMORY_LIMIT (UINT64_C(1) << 36)
+#define SULFUR_EMBED_MODULE_POLICY (UINT64_C(1) << 37)
+#define SULFUR_EMBED_ISOLATED_CONTEXTS (UINT64_C(1) << 38)
+#define SULFUR_EMBED_CONCURRENT_CONTEXTS (UINT64_C(1) << 39)
+#define SULFUR_EMBED_PROCESS_ISOLATION (UINT64_C(1) << 40)
+
+typedef enum sulfur_embed_error_kind {
+    SULFUR_EMBED_ERROR_NONE,
+    SULFUR_EMBED_ERROR_RUNTIME,
+    SULFUR_EMBED_ERROR_CONVERSION,
+    SULFUR_EMBED_ERROR_INTERRUPTED,
+    SULFUR_EMBED_ERROR_TIME_LIMIT,
+    SULFUR_EMBED_ERROR_POLICY,
+} sulfur_embed_error_kind;
+
+typedef struct sulfur_embed_diagnostic {
+    sulfur_embed_error_kind kind;
+    int64_t native_code;
+    char message[512];
+    char detail[1024];
+} sulfur_embed_diagnostic;
+
+typedef bool (*sulfur_embed_allow_fn)(const char *name, void *user);
+
+typedef struct sulfur_embed_config {
+    uint64_t time_limit_ns;
+    size_t memory_limit_bytes;
+    bool require_isolated_context;
+    bool require_concurrent_contexts;
+    sulfur_embed_allow_fn allow_module;
+    sulfur_embed_allow_fn allow_binding;
+    void *policy_user;
+    const void *adapter_config;
+    const sulfur_execution_policy *execution_policy;
+} sulfur_embed_config;
+
+typedef struct sulfur_embed_request {
+    sulfur_embed_operation operation;
+    union {
+        struct { const char *path; } file;
+        struct { const char *name; const char *source; size_t size; } module;
+        struct { const void *data; size_t size; } artifact;
+        struct { const char *source; size_t size; const char *filename; bool expression; } evaluate;
+        struct {
+            const char *name;
+            const sulfur_embed_value *callable;
+            const sulfur_embed_value *arguments;
+            size_t count;
+        } call;
+        struct { const sulfur_embed_binding *bindings; size_t count; } bind;
+        struct { const char *name; const sulfur_embed_value *value; } variable;
+        struct { size_t limit; size_t *processed; } tasks;
+    } as;
+} sulfur_embed_request;
+
+typedef struct sulfur_embed_adapter {
+    uint32_t abi_version;
+    size_t struct_size;
+    const char *name;
+    const char *version;
+    uint64_t capabilities;
+    sulfur_status (*create)(sulfur_embed_context *context, const sulfur_embed_config *config,
+                             void **state, sulfur_embed_diagnostic *diagnostic);
+    sulfur_status (*initialize)(void *state, sulfur_embed_diagnostic *diagnostic);
+    void (*destroy)(void *state);
+    sulfur_status (*execute)(void *state, const sulfur_embed_request *request,
+        sulfur_embed_value *result, sulfur_embed_diagnostic *diagnostic);
+    void (*interrupt)(void *state);
+    void *(*native)(void *state);
+} sulfur_embed_adapter;
+
+sulfur_status sulfur_embed_registry_create(sulfur_embed_registry **registry);
+void sulfur_embed_registry_destroy(sulfur_embed_registry *registry);
+sulfur_status sulfur_embed_registry_register(sulfur_embed_registry *registry,
+                                             const sulfur_embed_adapter *adapter);
+const sulfur_embed_adapter *sulfur_embed_registry_find(const sulfur_embed_registry *registry,
+                                                        const char *name);
+size_t sulfur_embed_registry_count(const sulfur_embed_registry *registry);
+const sulfur_embed_adapter *sulfur_embed_registry_at(const sulfur_embed_registry *registry,
+                                                      size_t index);
+
+/* Adapter descriptors are immutable and borrowed. A context is bound to its creating
+ * thread. Only interrupt can be called from another thread, with destruction
+ * serialized by the caller. Isolation concerns runtime state, not process security. */
+sulfur_status sulfur_embed_context_create(const sulfur_embed_adapter *adapter,
+    const sulfur_embed_config *config, sulfur_embed_context **context,
+    sulfur_embed_diagnostic *diagnostic);
+sulfur_status sulfur_embed_context_initialize(sulfur_embed_context *context);
+sulfur_status sulfur_embed_context_destroy(sulfur_embed_context *context);
+bool sulfur_embed_context_is_owner(const sulfur_embed_context *context);
+const sulfur_embed_adapter *sulfur_embed_context_adapter(const sulfur_embed_context *context);
+sulfur_status sulfur_embed_execute(sulfur_embed_context *context,
+    const sulfur_embed_request *request, sulfur_embed_value *result);
+sulfur_status sulfur_embed_interrupt(sulfur_embed_context *context);
+void *sulfur_embed_native(sulfur_embed_context *context);
+const sulfur_embed_diagnostic *sulfur_embed_last_diagnostic(const sulfur_embed_context *context);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

@@ -23,13 +23,14 @@ layout(push_constant) uniform MaterialParameters {
     vec4 clip;
     uint base;
     uint srgb_attachment;
+    float point_size;
 } parameters;
 
 void main()
 {
     vec4 point = vec4(position, 1.0);
     gl_Position = parameters.transform * point;
-    gl_PointSize = 1.0;
+    gl_PointSize = parameters.point_size;
     vec3 low = vertex_color.rgb / 12.92;
     vec3 high = pow((vertex_color.rgb + 0.055) / 1.055, vec3(2.4));
     surface_color = vec4(mix(low, high, step(vec3(0.04045), vertex_color.rgb)), vertex_color.a);

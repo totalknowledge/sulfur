@@ -497,6 +497,31 @@ bazel test //tests/unit/embed:embed_test //tests/integration/embed:runtime_test 
 bazel test --define sulfur_python=free_threaded //tests/integration/embed:adapters_test
 ```
 
+### Execution policy and Linux workers
+
+The host can pass a `sulfur_execution_policy` to Embed. Explicit trusted and restricted policies authorize bindings by name and apply the adapter capabilities available in the application process. Use both modes for trusted code. The restricted mode also blocks the direct native-context accessor and compiled runtime artifacts. Policies can describe named filesystem, network, environment, module, native library, process, thread, subsystem and binding access, along with resource and Scene identities. An in-process context snapshots the host policy and rejects requested limits it cannot enforce. The existing Embed API remains available for applications using trusted adapters without a policy.
+
+Use `sulfur_execution_policy_default` for X3D, game mods, engine scripts or scientific workloads. X3D and game mod defaults require process isolation, set finite budgets and start with an empty grant list. Applications may choose budgets and grant authorized bindings and resources. Worker policies belong to the application. The document or script cannot add grants.
+
+`//:sulfur_sandbox` runs a host-selected dedicated executable on unprivileged Linux x86-64. The worker starts with a cleared environment apart from `LANG=C` and an explicit Unix socket descriptor. It applies Linux Landlock, a libseccomp syscall filter, capability removal, `no_new_privs`, address-space limits and kernel timers before receiving request bytes. Sandbox startup requires Linux headers, libseccomp development files, pidfds and Landlock ABI 3 or newer. The Java worker also requires Landlock ABI 8 for thread synchronization. The worker refuses startup when a required restriction fails, and the host can inspect the failed stage and system error. Linux namespaces and cgroups are outside the current backend. [Linux Landlock documentation](https://docs.kernel.org/userspace-api/landlock.html)
+
+The default kernel profile denies direct filesystem, network, device, process and thread creation, executable mappings and native library loads. Worker startup may load the host-selected runtime and built-in libraries before the isolation handshake. The JVM can read its pinned module image through one preopened descriptor with positional reads. The generic worker rejects policies granting direct filesystem, network, environment, native library, process or thread access. To expose such operations, implement explicitly authorized broker functions in the host. Kernel memory, CPU and elapsed-time limits apply to the worker's lifetime. The parent also caps the total worker output and broker requests. Each channel allows one outstanding request and transfers packets of up to 64 KiB.
+
+Link `//:sulfur_embed_sandbox` to submit Embed requests and receive typed values and diagnostics asynchronously. Pass the absolute path to the dedicated worker executable to `sulfur_sandbox_create`. Submit after the worker enters the idle state. Use `sulfur_sandbox_attach` with the application Event Loop, or poll the worker's descriptor directly. Ready callbacks run on the Event Loop owner thread. Destroy or detach workers before destroying the borrowed Event Loop. Output owned by Embed can outlive the worker. A raw sandbox reply is borrowed until the next operation that changes its storage.
+
+The broker checks each registered binding against the policy and validates its declared argument and result kinds. Register one broker per worker. Broker functions run on the host owner thread with borrowed arguments and should complete promptly. To expose a resource, issue a broker token under the permitted Resource or Scene identity. The host binding resolves the token against the broker and must revoke that identity when the resource is destroyed. Process-local object addresses and driver handles stay in the host.
+
+The QuickJS, CPython, WAMR and Java executables are available as `//:sulfur_embed_javascript_worker`, `//:sulfur_embed_python_worker`, `//:sulfur_embed_webassembly_worker` and `//:sulfur_embed_java_worker`. QuickJS has bounded stack and heap, and imports only modules explicitly loaded by the host. CPython uses the regular or free-threaded pinned distribution, initializes with site configuration disabled and can access built-in Python modules loaded during initialization. Its Linux isolation governs operating-system access. Both workers accept source through Embed evaluation requests.
+
+The WebAssembly adapter uses the WAMR 2.4.6 classic interpreter and per-call instruction metering. It supports WebAssembly binary modules, numeric arguments and results, bounded linear memory and explicitly registered numeric imports. Start sections and automatic constructor exports are currently rejected. WASI, built-in host libraries, JIT and AOT support are disabled. Untrusted modules use the dedicated worker. The Java adapter uses Eclipse Temurin OpenJDK 25.0.5.1 in interpreted mode, with native access and dynamic agent loading disabled. It loads class or JAR bytes through a bounded class loader and invokes public static methods. Calls support primitive values, strings, byte arrays and nested arrays. Kernel isolation covers runtime threads created during trusted JVM initialization. [WAMR release](https://github.com/wasm-micro-runtime/wasm-micro-runtime/releases/tag/WAMR-2.4.6) [Eclipse Temurin release](https://github.com/adoptium/temurin25-binaries/releases/tag/jdk-25.0.5.1%2B2)
+
+The integration tests exercise direct kernel denials, worker crashes, malformed messages, CPU and wall-time termination, cancellation, output and request quotas, and broker handle revocation. These tests cover specific enforced operations on Linux. The security boundary also depends on the trusted worker and broker code, the pinned runtimes and the operating system.
+
+```bash
+bazel test //tests/integration/embed:sandbox_test
+bazel test --define sulfur_python=free_threaded //tests/integration/embed:sandbox_test
+```
+
 ## Formats and SVG
 
 `//:sulfur_format_svg` uses pinned Expat 2.10.0 for namespace-aware XML parsing. It retains a Sulfur-owned element tree, text, attributes, dimensions, ViewBox, and an ID index. Loading from strings, explicit-length memory, and files does not initialize or link Vulkan. The parser rejects document types and external entities and enforces source, retained-storage, depth, element, attribute, and ID limits. `sulfur_svg_get_info` and `sulfur_svg_has_element` are available without Graphics.
@@ -1167,7 +1192,7 @@ Scene path. [X3D NURBS component](https://www.web3d.org/specifications/X3Dv4/ISO
 Advanced TextureProperties, multiple UV streams, MultiTexture,
 MultiTextureTransform, generated texture coordinates and texture animation
 remain unsupported. X3D environmental illumination nodes, EXPLORE navigation,
-unsupported interactive sensors and Script nodes retain partial-support diagnostics.
+unsupported interactive sensors, and unsupported Script bindings retain partial-support diagnostics.
 The earlier experimental `sulfur_x3d_load_file` and
 `sulfur_x3d_load_memory` entry points remain available separately in the same
 target. [X3D Grouping component](https://www.web3d.org/specifications/X3Dv4/ISO-IEC19775-1v4-IS/Part01/components/grouping.html) ·
@@ -1610,17 +1635,155 @@ and current fraction. Entries 113–117 include official scalar, position and
 orientation, 2D position, normal and coordinate, and 2D coordinate interpolation
 examples. The scalar, position/orientation, and normal examples run their
 authored TimeSensor chains. TouchSensor-triggered examples start on the authored pointer action.
-Examples that rely on Script or other deferred execution continue to report
-those diagnostics. The XML inspector shows each diagnostic location and
+Examples that need unsupported Script or shader features continue to report
+diagnostics. The XML inspector shows each diagnostic location and
 repetition count. Application logs group diagnostics by cause and include
 resource URLs for unresolved alternatives. The inspector also shows ROUTE endpoints, field types,
 declaration status, and the latest sampled delivery with its timestamp and
 count. The gallery enables tracing while XML inspection is active.
 [Sulfur-authored camera and TimeSensor fixtures](examples/graphics/cameras/)
 
+### X3D Script and restricted Scene access
+
+The X3D XML parser retains typed Script interface declarations and CDATA. Set
+`sulfur_x3d_config.enable_scripts` during composition to resolve ECMAScript
+from authored CDATA or ordered URL alternatives. External source resolution uses
+the existing resolver, defining-document base URL, composition limits and load
+cancellation. A syntax error can advance to another retained alternative before
+initialization. When the host enables Script execution on a Scene instance with
+`sulfur_x3d_runtime_enable_scripts`, execution requires a dedicated QuickJS
+worker and a successful Linux isolation handshake. The gallery enables this
+path and fetches official examples and their scripts when the user selects or
+refreshes them. Launch the gallery with `--no-scripts` to disable execution for
+the selected world and its dependencies. The gallery reports affected Script
+nodes as restricted by policy. [X3D Scripting component](https://www.web3d.org/specifications/X3Dv4/ISO-IEC19775-1v4-IS/Part01/components/scripting.html)
+
+| Feature | Current support |
+| --- | --- |
+| Script lifecycle | Asynchronous `initialize`, `prepareEvents`, timestamped input callbacks, `eventsProcessed` and `shutdown`. The runtime initializes the active document's Scripts before delivering its queued ROUTEs, prepares the timestamp before ROUTE delivery, and calls `eventsProcessed` at most once per Script in each cascade. The gallery waits for initialization before showing the scene. |
+| Script interface | Typed defaults and events for scalar, vector, rotation, color, matrix, image and authorized node values. Bounded multi-fields fill gaps with typed defaults and coalesce nested mutations with other writes in the same callback. `mustEvaluate` scripts and other supported scripts are evaluated eagerly. |
+| ROUTE and prototype integration | Native-to-Script, Script-to-native and Script-to-Script events use the typed Event queue. Prototype IS/connect and IMPORT/EXPORT reuse the same endpoints. Pending sandbox replies retain their original cascade and timestamp. |
+| Node references | Authored SFNode and MFNode references to supported Scene definitions and interpolators in the Script's own scope. Compatible node-valued events preserve identity when the recipient already has access. Scripts can read supported transform and interpolator fields. `directOutput` permits writes to supported typed inputs through the broker. Explicit policies can further restrict the Scene identities available to each worker. |
+| Hierarchy and ROUTEs | The application may additionally enable creating and removing script-owned Group and Transform definitions and adding and deleting typed ROUTEs between authorized nodes. The gallery leaves these extra capabilities disabled. |
+| Resources and URL replacement | A host, ROUTE or Script can replace a Script's `url`. The existing asynchronous Inline job API resolves alternatives against the defining document, cancels superseded jobs, and passes successful sources to the replacement worker. The host resolver controls external retrieval. Other resources require a host-authorized identity. |
+| Console and diagnostics | `Browser.print`, `Browser.println` and legacy `print` feed the bounded host console. The gallery inspector shows runtime Script counts, the latest console line, and deduplicated diagnostics with callback, timestamp, source and stack when available. `Browser.getCurrentTime` returns the current callback's simulation timestamp. |
+| Geometry | Typed ROUTEs can replace coordinates and topology for routed IndexedFaceSet, IndexedLineSet, IndexedTriangleFanSet and IndexedTriangleStripSet. The shared Scene mesh replacement also publishes generated Text from `Text.string` and retains authored font layout. |
+
+#### ECMAScript binding inventory
+
+These entries describe the current XML execution path for X3D 3.x and 4.0.
+The ECMAScript, SAI and legacy VRML inventories are partially implemented.
+[X3D ECMAScript types](https://www.web3d.org/documents/specifications/19777-1/V3.3/Part1/types.html),
+[X3D ECMAScript functions](https://www.web3d.org/documents/specifications/19777-1/V3.3/Part1/functions.html),
+[VRML relationship](https://www.web3d.org/documents/specifications/19777-1/V3.3/Part1/VRMLrelationship.html)
+
+| Binding | Implemented | Remaining |
+| --- | --- | --- |
+| SFBool, SFInt32, SFFloat, SFDouble, SFTime, SFString and their multi-fields | Primitive values, typed constructors for multi-fields, defaults, indexing, length and bounded expansion. | Full field metadata, callback registration and Classic VRML serialization behavior. |
+| SFVec2f/d, SFVec3f/d, SFVec4f/d and their multi-fields | Named and indexed components, add, subtract, multiply, divide, negate, length, normalize, dot and three-dimensional cross. | Complete revision-specific property and field callback behavior. |
+| SFColor, SFColorRGBA, MFColor, MFColorRGBA | Component and indexed access, HSV methods, constructor and typed events. | Complete field metadata and callback behavior. |
+| SFRotation and MFRotation | Axis-angle and direction-pair constructors, axis getters and setters, inversion, rotation composition, vector rotation and spherical interpolation. | Full revision-specific serialization and field callbacks. |
+| SFMatrix3f/d, SFMatrix4f/d and their multi-fields | Double-preserving transport for the double types, identity defaults, indexed elements, transpose, inverse and left/right matrix multiplication. | Matrix-vector and transform methods, Matrix3/Matrix4 utilities and VrmlMatrix compatibility. |
+| SFImage and MFImage | XML parsing, signed and unsigned packed pixels, mutable dimensions and pixels, and Script-to-Script or prototype event transport. | Runtime application of image events to PixelTexture and renderer resources. Authored PixelTexture uses the existing Sulfur decoder and uploader. |
+| SFNode and MFNode | Scope-checked handles, NULL, shared identity, `getNodeName`, `equals`, `dispose` and basic type-only XML and Classic serialization fallbacks. | `getNodeType`, `getFieldDefinitions`, full round-trip serialization, general field access and routing to a recipient without a pre-authorized handle. |
+| Browser information and console | `name`, `version`, `getName`, `getVersion`, `getWorldURL`, time and console output. | Description, navigation speed, frame rate, supported profiles and components, and rendering properties. |
+| Browser and execution context services | `currentScene.worldURL`, XML `encoding`, `specificationVersion`, `getMetaData` and lookup of already-authorized DEFs through `getNamedNode`. Restricted native node creation/removal and dynamic ROUTEs use host opt-in capabilities. | General scene creation and replacement, URL-loading Browser services, Classic VRML source creation, prototype and root-node mutation, scoped IMPORT and EXPORT editing, SAI auxiliary objects and Browser/field listeners. The standalone gallery has no HTML DOM. |
+| Isolation | Document scripts run through the isolated QuickJS worker. The host brokers approved resources and scene changes. | Full Scripting Level 1 conformance and Script load/autoRefresh field behavior. |
+
+Deterministic coverage includes `test_field_types`, `test_script_typed_geometry`,
+`test_script_scene_access`, `test_script_cascade_and_replacement` and
+`test_script_inline_lifecycle` in `//tests/unit/format:x3d_test`.
+
+Inline unload and scene replacement retire initialized Scripts asynchronously
+and revoke script-owned capabilities. Unloading an Inline disconnects its
+ROUTEs, so shutdown activity in that Inline is limited to the remaining
+authorized callbacks such as console output. Script URL replacement can
+deliver shutdown output through the surviving Script node's ROUTEs. Obsolete
+worker outputs and loader completions are discarded. The runtime checks timeouts during stepping and the
+worker enforces lifetime limits in the kernel. Applications use
+`sulfur_x3d_runtime_scripts_pending` to schedule steps while a Script completes.
+Pass the current Event Loop through the runtime configuration to service broker
+traffic between simulation steps. Applications that accept dynamic Script URLs
+service them with `sulfur_x3d_runtime_take_inline`, `sulfur_x3d_inline_job_load`
+off the owner thread, and `sulfur_x3d_runtime_complete_inline` on the owner
+thread. `sulfur_x3d_inline_job_is_script` identifies a Script job.
+Applications that require `shutdown` should request it with
+`sulfur_x3d_runtime_shutdown_scripts` and continue stepping before destroying
+the Scene runtime.
+
+### X3D ECMAScript gallery verification
+
+These counts compare the Script-enabled gallery before and after the lifecycle
+work. They count composition warnings per document, including repeated
+diagnostics. Runtime Script failures are listed separately. The checks retrieved
+each selected original document and its dependencies on demand and inspected
+Vulkan framebuffer captures in an isolated native Wayland session.
+
+| Official example | Before | After | Observed result |
+| --- | ---: | ---: | --- |
+| VisibilitySensorKelpForestMain | 77 | 77 | The exhibit rendered and the authored Script printed that the region was visible. |
+| InlineKelpForest | 77 | 77 | The nested exhibit rendered with 164 meshes from 27 documents. Animated regions changed between captures. |
+| BackgroundKelpForestMain, TextureBackgroundKelpForestMain, FogKelpForestMain | 77 each | 77 each | The panorama, textured backdrop and fog rendered with the animated exhibit. |
+| IndexedLineSetExample, LineSetExample, PointSetExample | 0 each | 0 each | The original shark and line or point models rendered. |
+| ElevationGridSimpleWaveAnimation | 0 | 0 | The elevation mesh changed between captures as the Script's height output propagated. |
+| ExtrusionPentagon | 3 | 3 | The native sweep was composed. The authored Script reaches its cross-section calculation and fails on an absent MFVec3f element, leaving the generated overlay incomplete. |
+| ExtrusionPentagonCrossSectionItss, ExtrusionPentagonCrossSectionItssTexture | 8 each | 8 each | The same Script error remains. The composition diagnostics identify deferred geometry and unsupported index updates. |
+| NurbsPatchSurfaceExampleLarge | 0 | 0 | The patch deformed visibly, and both authored tracing Scripts printed routed coordinate arrays. |
+| BindingOperations | 0 | 0 | Clicking the authored control changed the rendered viewpoints. Console output recorded the timed sequence and binding changes. |
+| BackgroundSelector | 0 | 0 | The initial gradient rendered. The authored callback compares its function name to numeric cases, so the intended background sequence remains inactive. |
+| BackgroundTimeOfDay | 0 | 0 | Initialization printed the authored palettes. The callback produced invalid color values when it treated SFColor objects as numeric scalars. |
+| StringSensorExample | 1 | 1 | The text entry scene rendered. Its native `Text.string` destination remains unavailable to ROUTEs. |
+| Doors | 1 | 1 | Both doors rendered. Pressing the left door did not produce a visible change in the captured viewport. The composition warning identifies an authored polygon that could not be triangulated. |
+| LODlevelChangedExample | 1 | 1 | The initial level rendered. The document declares X3D 3.0 and references the unavailable `LOD.level_changed` event, so its preloading Script receives no level changes. |
+| BackgroundColorArrayAnimation | 0 | 0 | The authored Script changed the sky color between captures. |
+| ScriptNodeEventOutControlEcmaScript | 1 | 1 | The authored Script initialized and printed position and color values, and printed at shutdown. The text update ROUTE remains unsupported. |
+| LoadSensorExample | 4 | 4 | The initial Inline rendered. The native LoadSensor and its three dependent ROUTEs remain unsupported. |
+
+The 19 requested examples reported 407 composition warnings and four representative
+Script failures in both runs. The three extrusion failures progressed from a
+missing vector method to invalid nested indexing. The fourth failure was the
+invalid color output from BackgroundTimeOfDay.
+
+| Diagnostic class | Remaining coverage |
+| --- | --- |
+| Missing ECMAScript bindings | Full SAI objects, node-valued and image-valued events, and the rest of the field methods. |
+| Missing native X3D functionality | Runtime updates of text and indexed geometry, prototype-driven texture URL changes, LoadSensor and LOD level events. |
+| Security policy restrictions | The gallery permits typed events, scoped console output and math. Hierarchy and ROUTE editing require application grants. The worker has no direct filesystem, network, device or process access. |
+| Invalid authored content | The extrusion Script reads a vector beyond the array length before writing its components. BackgroundTimeOfDay performs scalar arithmetic on color objects. BackgroundSelector compares a function object to a number. Other examples report invalid polygons, duplicate DEF names and invalid field references. |
+| Unavailable external resources | Kelp Forest references a missing fish texture. The Nancy prototype also has a Classic VRML fallback outside the XML loader's encoding support. |
+| Unsupported script languages | The X3D Script runtime executes ECMAScript. Java, Python, WebAssembly and Scheme alternatives remain outside this execution path. |
+
+[X3D ECMAScript binding](https://www.web3d.org/documents/specifications/19777-1/V3.3/Part1/concepts.html), [Web3D Event Utilities and Scripting examples](https://www.web3d.org/x3d/content/examples/X3dForWebAuthors/Chapter09EventUtilitiesScripting/)
+
+### X3D gallery rendering and runtime conformance
+
+The eight remote documents and their dependencies were retrieved on demand and
+rendered in a private Wayland session with Vulkan validation. The counts are
+conversion warnings from the same gallery. Live runtime errors have their own
+inspector entries.
+
+| Official example | Before | After | Observed behavior and remaining diagnostics |
+| --- | ---: | ---: | --- |
+| PixelTextureSnowman | 2 | 2 | Authored packed textures visible. Sound needs an audio backend and Anchor URL activation needs host navigation. |
+| ExtrusionPentagon | 3 | 0 | The original Script builds cross-sections alongside the native extrusion. |
+| ExtrusionPentagonCrossSectionItss | 8 | 0 | The original Script delivers coordinates and strip indices, producing the comparison mesh. |
+| ExtrusionPentagonCrossSectionItssTexture | 8 | 0 | The original Script produces the comparison mesh with its authored texture. |
+| Polypoint2dExample | 0 | 0 | The same 13 visible blue points cover 208 pixels on the validation device, up from 13 pixels. Devices with `largePoints` use four-pixel points. |
+| BillboardExample | 3 | 1 | Camera-facing geometry renders. KelpTank face 12 is skipped by the polygon validity check. |
+| CollisionExample | 3 | 1 | The scene and authored collision-proxy visualization render. The shared KelpTank face 12 warning remains. |
+| BackgroundKelpForestMain | 77 | 71 | The original Nancy waypoint Script initializes its position and orientation interpolators and can route a generated label into Text. Remaining diagnostics involve invalid geometry, resource retrieval, Classic VRML fallback and texture URL updates. |
+
+The Kelp Forest diagnostics include 33 invalid faces across the KelpTank and
+Fish documents, two invalid cap occurrences in NancyDiving, ten HTTP 404
+texture requests, two Classic VRML fallback reports and 32 prototype
+connections to `ImageTexture.url` that lack live texture replacement.
+One conversion warning can report multiple attempted resource URLs, so these
+diagnostic occurrences use a different count from the conversion total.
+The gallery never persists downloaded official assets.
+
 ### X3D gallery conformance batch 1
 
-The original counts below come from the reported gallery results. The follow-up
+The counts below record the Batch 1 gallery results before sandboxed Script support. The follow-up
 counts come from native gallery runs of the original documents. The gallery
 still resolves dependencies from each document's effective URL. A load retains
 successful responses and definitive HTTP 404/410 results in memory only while
@@ -1681,7 +1844,7 @@ authored keyboard sensor focus. In a focused StringSensor scene, use
 **Ctrl+I**, **Ctrl+V**, **Ctrl+B** and **Ctrl+N** for the gallery shortcuts
 that otherwise use those letters. **F11** is reserved for fullscreen.
 The XML inspector shows each sensor's current state and recent outputs.
-Official examples that use Script or sound retain diagnostics.
+Sound and unsupported Script bindings retain diagnostics.
 The gallery can skip individual untriangulable polygons and reports them
 as diagnostics, as in the official Doors scene.
 [Web3D user interactivity examples](https://www.web3d.org/x3d/content/examples/X3dForWebAuthors/Chapter08UserInteractivity/) ·

@@ -978,6 +978,7 @@ static bool valid_build_options(const sulfur_mesh_build_options *options)
            options->normals >= SULFUR_MESH_NORMAL_KEEP &&
            options->normals <= SULFUR_MESH_NORMAL_RECALCULATE_SMOOTH && options->crease_radians >= 0.0 &&
            options->crease_radians <= pi &&
+           isfinite(options->polygon_planarity) && options->polygon_planarity >= 0 && options->polygon_planarity <= 1 &&
            (options->deduplication != SULFUR_MESH_DEDUP_WELD ||
             (isfinite(options->weld_tolerance) && options->weld_tolerance > 0.0));
 }
@@ -1321,7 +1322,8 @@ static sulfur_status emit_batch(sulfur_mesh_builder *builder, const sulfur_mesh_
             }
             sulfur_vec3d area;
             if (status == SULFUR_STATUS_SUCCESS) {
-                status = sulfur_polygon_triangulate_3d_f32(points, n, triangles, &area);
+                const double planarity = builder->options.polygon_planarity > 0 ? builder->options.polygon_planarity : 1e-5;
+                status = sulfur_polygon_triangulate_3d_with_tolerance_f32(points,n,planarity,triangles,&area);
             }
             for (uint32_t j = 0U; j < n - 2U && status == SULFUR_STATUS_SUCCESS; ++j) {
                 for (unsigned k = 0U; k < 3U; ++k) {

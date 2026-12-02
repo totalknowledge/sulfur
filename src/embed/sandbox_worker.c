@@ -1,0 +1,306 @@
+#include <sulfur/embed/sandbox.h>
+
+#ifdef SULFUR_SANDBOX_PYTHON
+#include <sulfur/embed/python.h>
+#elif defined(SULFUR_SANDBOX_WEBASSEMBLY)
+#include <sulfur/embed/webassembly.h>
+#elif defined(SULFUR_SANDBOX_JAVA)
+#include <sulfur/embed/java.h>
+#include "embed_internal.h"
+#else
+#include <sulfur/embed/javascript.h>
+#endif
+
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+typedef struct script_worker script_worker;
+
+typedef struct script_name {
+    struct script_name *next;
+    script_worker *state;
+    char name[];
+} script_name;
+
+struct script_worker {
+    sulfur_embed_context *context;
+    sulfur_sandbox_worker *active;
+    script_name *bindings, *modules;
+    const char *loading_module;
+};
+
+static bool name_valid(const sulfur_embed_value *value)
+{
+    return value->kind == SULFUR_EMBED_STRING &&
+        memchr(value->as.string.data, '\0', value->as.string.size) == NULL;
+}
+
+#if !defined(SULFUR_SANDBOX_PYTHON) && !defined(SULFUR_SANDBOX_WEBASSEMBLY) && !defined(SULFUR_SANDBOX_JAVA)
+static bool allow_module(const char *name, void *user)
+{
+    const script_worker *state = user;
+    if (state->loading_module != NULL && strcmp(state->loading_module, name) == 0) {
+        return true;
+    }
+    for (const script_name *module = state->modules; module != NULL; module = module->next) {
+        if (strcmp(module->name, name) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+#endif
+
+static int setup(const sulfur_execution_limits *limits, void *user)
+{
+    script_worker *state = user;
+    sulfur_embed_config config = {0};
+#ifdef SULFUR_SANDBOX_PYTHON
+    (void)limits;
+    static const sulfur_embed_python_config runtime_config = {.skip_site = true};
+    const sulfur_embed_adapter *adapter = sulfur_embed_python_adapter();
+#elif defined(SULFUR_SANDBOX_WEBASSEMBLY)
+    static const sulfur_embed_webassembly_config runtime_config = {0};
+    const sulfur_embed_adapter *adapter = sulfur_embed_webassembly_adapter();
+    config.memory_limit_bytes = limits->memory_bytes / 2;
+#elif defined(SULFUR_SANDBOX_JAVA)
+    (void)limits;
+    const sulfur_embed_adapter *adapter = sulfur_embed_java_adapter();
+#else
+    static const sulfur_embed_javascript_config runtime_config = {.stack_limit_bytes = 256U << 10};
+    const sulfur_embed_adapter *adapter = sulfur_embed_javascript_adapter();
+    config.allow_module = allow_module;
+    config.policy_user = state;
+    config.memory_limit_bytes = limits->memory_bytes / 2;
+#endif
+#ifndef SULFUR_SANDBOX_JAVA
+    config.adapter_config = &runtime_config;
+#endif
+    sulfur_status status = sulfur_embed_context_create(adapter, &config, &state->context, NULL);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_embed_context_initialize(state->context);
+    }
+    return status == SULFUR_STATUS_SUCCESS ? 0 :
+        status == SULFUR_STATUS_ALLOCATION_FAILED ? ENOMEM : EPROTO;
+}
+
+static sulfur_status broker_call(sulfur_embed_context *context, void *object, const sulfur_embed_value *args,
+    size_t count, sulfur_embed_value *result, sulfur_embed_diagnostic *diagnostic, void *user)
+{
+    (void)context;
+    (void)object;
+    const script_name *endpoint = user;
+    const sulfur_status status = sulfur_embed_sandbox_worker_call(endpoint->state->active, endpoint->name,
+        args, count, result);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        diagnostic->kind = status == SULFUR_STATUS_UNSUPPORTED ? SULFUR_EMBED_ERROR_POLICY : SULFUR_EMBED_ERROR_RUNTIME;
+        snprintf(diagnostic->message, sizeof(diagnostic->message), "Broker call failed for %s (%s)",
+            endpoint->name, sulfur_status_string(status));
+    }
+    return status;
+}
+
+static sulfur_status export_binding(script_worker *state, const sulfur_embed_value *fields)
+{
+    if (!name_valid(&fields[1]) || !name_valid(&fields[2]) || fields[2].as.string.size == 0) {
+        return SULFUR_STATUS_INVALID_PROGRAM;
+    }
+    const size_t space_size = fields[1].as.string.size;
+    const size_t name_size = fields[2].as.string.size;
+    const size_t length = space_size + (space_size != 0) + name_size;
+    if (length >= 256) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    script_name *endpoint = malloc(sizeof(*endpoint) + length + 1);
+    if (endpoint == NULL) {
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    endpoint->state = state;
+    endpoint->next = state->bindings;
+    state->bindings = endpoint;
+    snprintf(endpoint->name, length + 1, "%s%s%s", fields[1].as.string.data,
+        space_size != 0 ? "." : "", fields[2].as.string.data);
+    const sulfur_embed_binding binding = {.space = space_size != 0 ? fields[1].as.string.data : NULL,
+        .name = fields[2].as.string.data, .kind = SULFUR_EMBED_BIND_FUNCTION,
+        .as.function = {.call = broker_call, .user = endpoint}};
+#ifdef SULFUR_SANDBOX_WEBASSEMBLY
+    return name_valid(&fields[3]) ? sulfur_embed_webassembly_register_import(state->context,
+        &binding, fields[3].as.string.data) : SULFUR_STATUS_INVALID_ARGUMENT;
+#else
+    if (fields[3].kind != SULFUR_EMBED_NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    return sulfur_embed_register_bindings(state->context, &binding, 1);
+#endif
+}
+
+static sulfur_status load_module(script_worker *state, const sulfur_embed_request *request)
+{
+    const char *name = request->as.module.name;
+    const size_t length = strlen(name);
+    script_name *module = malloc(sizeof(*module) + length + 1);
+    if (module == NULL) {
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    memcpy(module->name, name, length + 1);
+    state->loading_module = module->name;
+    const sulfur_status status = sulfur_embed_execute(state->context, request, NULL);
+    state->loading_module = NULL;
+    if (status == SULFUR_STATUS_SUCCESS) {
+        module->next = state->modules;
+        state->modules = module;
+    } else {
+        free(module);
+    }
+    return status;
+}
+
+static sulfur_status execute(script_worker *state, const sulfur_embed_value *input, sulfur_embed_value *value)
+{
+    if (input->kind != SULFUR_EMBED_ARRAY || input->as.array.count != 4) {
+        return SULFUR_STATUS_INVALID_PROGRAM;
+    }
+    const sulfur_embed_value *fields = input->as.array.items;
+    if (fields[0].kind != SULFUR_EMBED_U64 || fields[0].as.u64 >= SULFUR_EMBED_OPERATION_COUNT) {
+        return SULFUR_STATUS_INVALID_PROGRAM;
+    }
+    sulfur_embed_request request = {.operation = fields[0].as.u64};
+    const char *name = name_valid(&fields[1]) ? fields[1].as.string.data : NULL;
+    switch (request.operation) {
+    case SULFUR_EMBED_EVALUATE:
+        if ((name == NULL && fields[1].kind != SULFUR_EMBED_NULL) ||
+            fields[2].kind != SULFUR_EMBED_STRING || fields[3].kind != SULFUR_EMBED_BOOL) {
+            return SULFUR_STATUS_INVALID_PROGRAM;
+        }
+        request.as.evaluate.source = fields[2].as.string.data;
+        request.as.evaluate.size = fields[2].as.string.size;
+        request.as.evaluate.filename = name;
+        request.as.evaluate.expression = fields[3].as.boolean;
+        break;
+    case SULFUR_EMBED_LOAD_MODULE:
+        if (name == NULL || fields[2].kind != SULFUR_EMBED_STRING) {
+            return SULFUR_STATUS_INVALID_PROGRAM;
+        }
+        request.as.module.name = name;
+        request.as.module.source = fields[2].as.string.data;
+        request.as.module.size = fields[2].as.string.size;
+        return load_module(state, &request);
+#if defined(SULFUR_SANDBOX_WEBASSEMBLY) || defined(SULFUR_SANDBOX_JAVA)
+    case SULFUR_EMBED_LOAD_ARTIFACT:
+        if (fields[2].kind != SULFUR_EMBED_BYTES || fields[2].as.bytes.size == 0) {
+            return SULFUR_STATUS_INVALID_PROGRAM;
+        }
+        request.as.artifact.data = fields[2].as.bytes.data;
+        request.as.artifact.size = fields[2].as.bytes.size;
+        break;
+#endif
+    case SULFUR_EMBED_REGISTER_BINDINGS:
+        return export_binding(state, fields);
+    case SULFUR_EMBED_CALL:
+        if (name == NULL || fields[2].kind != SULFUR_EMBED_ARRAY) {
+            return SULFUR_STATUS_INVALID_PROGRAM;
+        }
+        request.as.call.name = name;
+        request.as.call.arguments = fields[2].as.array.items;
+        request.as.call.count = fields[2].as.array.count;
+        break;
+    case SULFUR_EMBED_READ:
+    case SULFUR_EMBED_WRITE:
+        if (name == NULL) {
+            return SULFUR_STATUS_INVALID_PROGRAM;
+        }
+        request.as.variable.name = name;
+        request.as.variable.value = &fields[2];
+        break;
+    case SULFUR_EMBED_PROCESS_TASKS: {
+        if (fields[2].kind != SULFUR_EMBED_U64 || fields[2].as.u64 > SIZE_MAX) {
+            return SULFUR_STATUS_INVALID_PROGRAM;
+        }
+        size_t processed = 0;
+        request.as.tasks.limit = (size_t)fields[2].as.u64;
+        request.as.tasks.processed = &processed;
+        const sulfur_status status = sulfur_embed_execute(state->context, &request, NULL);
+        *value = (sulfur_embed_value){.kind = SULFUR_EMBED_U64, .as.u64 = processed};
+        return status;
+    }
+    case SULFUR_EMBED_COLLECT:
+        break;
+    default:
+        return SULFUR_STATUS_UNSUPPORTED;
+    }
+    return sulfur_embed_execute(state->context, &request, value);
+}
+
+static sulfur_status handle(sulfur_sandbox_worker *worker, const void *request, size_t request_size,
+    void *reply, size_t capacity, size_t *reply_size, void *user)
+{
+    if (request_size == 0) {
+        *reply_size = 0;
+        return SULFUR_STATUS_SUCCESS;
+    }
+    script_worker *state = user;
+    sulfur_embed_value input = {0}, result = {0};
+    sulfur_status status = sulfur_embed_sandbox_decode(request, request_size, &input);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    state->active = worker;
+    status = execute(state, &input, &result);
+    state->active = NULL;
+    sulfur_embed_diagnostic diagnostic = {0};
+    if (status != SULFUR_STATUS_SUCCESS) {
+        diagnostic = *sulfur_embed_last_diagnostic(state->context);
+    } else if (result.kind > SULFUR_EMBED_MAP) {
+        sulfur_embed_value_release(&result);
+        status = SULFUR_STATUS_UNSUPPORTED;
+        diagnostic.kind = SULFUR_EMBED_ERROR_CONVERSION;
+        snprintf(diagnostic.message, sizeof(diagnostic.message), "Result type cannot cross the sandbox boundary");
+    }
+    const sulfur_embed_value fields[] = {
+        result,
+        {.kind = SULFUR_EMBED_U64, .as.u64 = diagnostic.kind},
+        {.kind = SULFUR_EMBED_I64, .as.i64 = diagnostic.native_code},
+        {.kind = SULFUR_EMBED_STRING, .as.string = {diagnostic.message, strlen(diagnostic.message)}},
+        {.kind = SULFUR_EMBED_STRING, .as.string = {diagnostic.detail, strlen(diagnostic.detail)}},
+    };
+    const sulfur_embed_value encoded = {.kind = SULFUR_EMBED_ARRAY, .as.array = {fields, 5}};
+    const sulfur_status written = sulfur_embed_sandbox_encode(&encoded, reply, capacity, reply_size);
+    sulfur_embed_value_release(&result);
+    sulfur_embed_value_release(&input);
+    return written == SULFUR_STATUS_SUCCESS ? status : written;
+}
+
+static void names_destroy(script_name *names)
+{
+    while (names != NULL) {
+        script_name *next = names->next;
+        free(names);
+        names = next;
+    }
+}
+
+#ifdef SULFUR_SANDBOX_JAVA
+static int java_runtime_fd(void *user)
+{
+    (void)user;
+    return sulfur_embed_java_runtime_image_fd();
+}
+#endif
+
+int main(int argc, char **argv)
+{
+    script_worker state = {0};
+#ifdef SULFUR_SANDBOX_JAVA
+    const int result = sulfur_sandbox_worker_run_with_runtime_threads(argc, argv, setup, java_runtime_fd, handle, &state);
+#else
+    const int result = sulfur_sandbox_worker_run_with_setup(argc, argv, setup, handle, &state);
+#endif
+    if (state.context != NULL) {
+        (void)sulfur_embed_context_destroy(state.context);
+    }
+    names_destroy(state.modules);
+    names_destroy(state.bindings);
+    return result;
+}

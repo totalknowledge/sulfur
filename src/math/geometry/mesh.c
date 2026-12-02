@@ -738,7 +738,14 @@ finish:
 sulfur_status sulfur_polygon_triangulate_3d_f32(const sulfur_vec3f *points, uint32_t count,
     uint32_t *indices, sulfur_vec3d *area)
 {
-    if (indices == NULL || area == NULL || count > UINT32_MAX / 3U) {
+    return sulfur_polygon_triangulate_3d_with_tolerance_f32(points,count,1e-5,indices,area);
+}
+
+sulfur_status sulfur_polygon_triangulate_3d_with_tolerance_f32(const sulfur_vec3f *points,uint32_t count,
+    double relative_planarity,uint32_t *indices,sulfur_vec3d *area)
+{
+    if (indices == NULL || area == NULL || count > UINT32_MAX / 3U ||
+        !isfinite(relative_planarity) || relative_planarity < 0 || relative_planarity > 1) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     sulfur_status status = sulfur_face_area_f32(points, count, area);
@@ -769,7 +776,7 @@ sulfur_status sulfur_polygon_triangulate_3d_f32(const sulfur_vec3f *points, uint
         extent = fmax(extent, sulfur_vec3d_length(edge));
         deviation = fmax(deviation, fabs(sulfur_vec3d_dot(edge, normal)));
     }
-    if (deviation > 1e-5 * extent) {
+    if (deviation > relative_planarity * extent) {
         return SULFUR_STATUS_INVALID_RANGE;
     }
     float (*projected)[2] = calloc(count, sizeof(*projected));

@@ -717,6 +717,9 @@ static sulfur_status initialize_process(python_state *state, sulfur_embed_diagno
         PyConfig_InitIsolatedConfig(&config);
         config.install_signal_handlers = 0;
         config.write_bytecode = 0;
+        if (state->python_config.skip_site) {
+            config.site_import = 0;
+        }
         PyStatus status = home == NULL ? PyStatus_Ok() : PyConfig_SetBytesString(&config, &config.home, home);
         if (!PyStatus_Exception(status)) {
             status = Py_InitializeFromConfig(&config);

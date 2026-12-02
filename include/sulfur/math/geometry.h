@@ -65,6 +65,8 @@ sulfur_status sulfur_polygon_triangulate_f32(const sulfur_polygon_desc *desc,
  * Rejects intersecting contours, collinear corners and nonplanar faces. */
 sulfur_status sulfur_polygon_triangulate_3d_f32(const sulfur_vec3f *points, uint32_t count,
     uint32_t *indices, sulfur_vec3d *area);
+sulfur_status sulfur_polygon_triangulate_3d_with_tolerance_f32(const sulfur_vec3f *points,uint32_t count,
+    double relative_planarity,uint32_t *indices,sulfur_vec3d *area);
 sulfur_status sulfur_face_area_f32(const sulfur_vec3f *points, size_t count, sulfur_vec3d *area);
 sulfur_status sulfur_face_normal_f32(const sulfur_vec3f *points, size_t count,
                                      sulfur_vec3f *normal);

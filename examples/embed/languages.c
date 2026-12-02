@@ -4,6 +4,8 @@
 #include <sulfur/embed/runtime.h>
 #include <sulfur/math.h>
 
+#include "sandbox_workloads.h"
+
 #include <stdio.h>
 #include <string.h>
 
@@ -110,7 +112,7 @@ static sulfur_status prepare(demo *example, const sulfur_embed_adapter *adapter,
     return status;
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
     demo example = {0};
     sulfur_embed_context *contexts[2] = {0};
@@ -173,5 +175,6 @@ int main(void)
     sulfur_embed_value_release(&samples);
     sulfur_event_context_destroy(example.events);
     sulfur_math_context_destroy(example.math);
-    return status == SULFUR_STATUS_SUCCESS ? 0 : 1;
+    const int sandboxed = argc != 0 ? sulfur_embed_sandbox_workloads(argv[0], false) : 1;
+    return status == SULFUR_STATUS_SUCCESS ? sandboxed : 1;
 }

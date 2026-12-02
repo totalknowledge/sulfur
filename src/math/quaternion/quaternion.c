@@ -324,6 +324,24 @@ sulfur_status sulfur_quatd_from_axis_angle(sulfur_vec3d axis, double radians, su
     return SULFUR_STATUS_SUCCESS;
 }
 
+sulfur_status sulfur_quatd_from_directions(sulfur_vec3d from,sulfur_vec3d to,sulfur_quatd *out)
+{
+    if (out == NULL || sulfur_vec3d_normalize(from,&from) != SULFUR_STATUS_SUCCESS ||
+        sulfur_vec3d_normalize(to,&to) != SULFUR_STATUS_SUCCESS) return SULFUR_STATUS_INVALID_ARGUMENT;
+    sulfur_vec3d axis = sulfur_vec3d_cross(from,to);
+    const double dot = sulfur_math_clamp_f64(sulfur_vec3d_dot(from,to),-1,1);
+    const double sine = sulfur_vec3d_length(axis);
+    if (sine < 1e-12) {
+        if (dot >= 0) {
+            *out = sulfur_quatd_identity();
+            return SULFUR_STATUS_SUCCESS;
+        }
+        const sulfur_vec3d perpendicular = fabs(from.x) < .8 ? (sulfur_vec3d){1,0,0} : (sulfur_vec3d){0,1,0};
+        axis = sulfur_vec3d_cross(from,perpendicular);
+    }
+    return sulfur_quatd_from_axis_angle(axis,atan2(sine,dot),out);
+}
+
 sulfur_status sulfur_quatd_to_axis_angle(sulfur_quatd q, sulfur_vec3d *axis, double *radians)
 {
     if (axis == NULL || radians == NULL) {

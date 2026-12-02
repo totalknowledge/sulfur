@@ -43,9 +43,10 @@ struct graphics_material_push {
     float clip[4];
     uint32_t base;
     uint32_t srgb_attachment;
+    float point_size;
 };
 
-static_assert(sizeof(struct graphics_material_push) == 88U);
+static_assert(sizeof(struct graphics_material_push) == 92U);
 
 static sulfur_status graphics_result(VkResult result)
 {
@@ -7930,10 +7931,13 @@ static void graphics_record_geometry(sulfur_graphics_target *target,
     vkCmdBindVertexBuffers(target->command_buffer,0U,draw->use_material && !draw->shadow_depth ? 2U : 1U,
         buffers,offsets);
     if (draw->use_material || draw->shadow_depth) {
+        const sulfur_device *device = target->context->device;
         struct graphics_material_push push = {
             .transform = sulfur_mat4f_transpose(draw->transform),
             .base = draw->aux_offset,
             .srgb_attachment = srgb,
+            .point_size = draw->topology == SULFUR_GRAPHICS_POINTS && device->large_points ?
+                fminf(device->point_size_range[1],fmaxf(device->point_size_range[0],4.f)) : 1.f,
         };
         memcpy(push.clip, draw->clip, sizeof(push.clip));
         if (draw->use_material) {

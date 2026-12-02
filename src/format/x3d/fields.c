@@ -35,7 +35,28 @@ static const field_shape shapes[] = {
     [SULFUR_X3D_MFCOLORRGBA] = {4, sizeof(double), true, true, true, false},
     [SULFUR_X3D_MFROTATION] = {4, sizeof(double), true, false, true, false},
     [SULFUR_X3D_MFVEC2D] = {2, sizeof(double), true, false, true, true},
+    [SULFUR_X3D_SFVEC2D] = {2, sizeof(double), false, false, true, true},
+    [SULFUR_X3D_SFVEC4D] = {4, sizeof(double), false, false, true, true},
+    [SULFUR_X3D_MFVEC4F] = {4, sizeof(double), true, false, true, false},
+    [SULFUR_X3D_MFVEC4D] = {4, sizeof(double), true, false, true, true},
+    [SULFUR_X3D_SFMATRIX3F] = {9, sizeof(double), false, false, true, false},
+    [SULFUR_X3D_SFMATRIX3D] = {9, sizeof(double), false, false, true, true},
+    [SULFUR_X3D_SFMATRIX4F] = {16, sizeof(double), false, false, true, false},
+    [SULFUR_X3D_SFMATRIX4D] = {16, sizeof(double), false, false, true, true},
+    [SULFUR_X3D_MFMATRIX3F] = {9, sizeof(double), true, false, true, false},
+    [SULFUR_X3D_MFMATRIX3D] = {9, sizeof(double), true, false, true, true},
+    [SULFUR_X3D_MFMATRIX4F] = {16, sizeof(double), true, false, true, false},
+    [SULFUR_X3D_MFMATRIX4D] = {16, sizeof(double), true, false, true, true},
 };
+
+unsigned x3d_numeric_field_shape(sulfur_x3d_field_type type, bool *multiple, bool *integer, bool *color)
+{
+    const field_shape shape = (unsigned)type < sizeof(shapes)/sizeof(*shapes) ? shapes[type] : (field_shape){0};
+    *multiple = shape.multi;
+    *integer = !shape.real;
+    *color = shape.color;
+    return shape.tuple;
+}
 
 static const char *space(const char *text)
 {
@@ -304,62 +325,63 @@ static sulfur_status string_values(sulfur_x3d_field *field, size_t max,
 static sulfur_status image_value(sulfur_x3d_field *field, size_t max,
     void *(*allocate)(void *, size_t), void *user)
 {
-    const char *cursor = space(field->raw);
-    uint32_t dimensions[3];
-    if (max < 3) {
-        return SULFUR_STATUS_INVALID_RANGE;
-    }
-    for (size_t i = 0; i < 3; ++i) {
-        if (!integer(cursor, &cursor, true, &dimensions[i]) || dimensions[i] > INT32_MAX) {
-            return SULFUR_STATUS_INVALID_ARGUMENT;
-        }
-        cursor = space(cursor);
-        if (*cursor == ',') {
-            return SULFUR_STATUS_INVALID_ARGUMENT;
-        }
-    }
-    const uint32_t width = dimensions[0], height = dimensions[1], components = dimensions[2];
-    if (components > 4 || ((width == 0 || height == 0 || components == 0) &&
-        (width != 0 || height != 0 || components != 0))) {
-        return SULFUR_STATUS_INVALID_ARGUMENT;
-    }
-    if (height != 0 && width > (max - 3) / height) {
-        return SULFUR_STATUS_INVALID_RANGE;
-    }
-    const size_t count = (size_t)width * height;
-    if (count > SIZE_MAX / sizeof(uint32_t)) {
-        return SULFUR_STATUS_INVALID_RANGE;
-    }
+    const bool multiple = field->type == SULFUR_X3D_MFIMAGE;
+    sulfur_x3d_image_field *images = NULL;
     uint32_t *pixels = NULL;
-    const uint32_t limit = components == 4 ? UINT32_MAX : (1U << (8U * components)) - 1U;
-    const char *first_pixel = cursor;
     for (unsigned pass = 0; pass < 2; ++pass) {
-        cursor = first_pixel;
-        for (size_t i = 0; i < count; ++i) {
-            uint32_t value;
-            if (!integer(cursor, &cursor, true, &value) || value > limit ||
-                *space(cursor) == ',') {
-                return SULFUR_STATUS_INVALID_ARGUMENT;
+        const char *cursor = space(field->raw);
+        size_t image_count = 0, pixel_count = 0, remaining = max;
+        while (*cursor != '\0') {
+            if (remaining < 3) return SULFUR_STATUS_INVALID_RANGE;
+            uint32_t dimensions[3];
+            for (size_t i = 0; i < 3; ++i) {
+                if (!integer(cursor,&cursor,true,&dimensions[i]) || dimensions[i] > INT32_MAX)
+                    return SULFUR_STATUS_INVALID_ARGUMENT;
+                cursor = space(cursor);
             }
-            if (pixels != NULL) {
-                pixels[i] = value;
+            const uint32_t width = dimensions[0], height = dimensions[1], components = dimensions[2];
+            if (components > 4 || ((width == 0 || height == 0 || components == 0) &&
+                (width != 0 || height != 0 || components != 0))) return SULFUR_STATUS_INVALID_ARGUMENT;
+            if (height != 0 && width > (remaining-3)/height) return SULFUR_STATUS_INVALID_RANGE;
+            const size_t count = (size_t)width*height;
+            const uint32_t limit = components == 4 ? UINT32_MAX : (1U << (8U*components))-1U;
+            for (size_t i = 0; i < count; ++i) {
+                uint32_t value;
+                if (!integer(cursor,&cursor,*cursor != '-',&value) || value > limit)
+                    return SULFUR_STATUS_INVALID_ARGUMENT;
+                if (pixels != NULL) pixels[pixel_count+i] = value;
+                cursor = space(cursor);
             }
-            cursor = space(cursor);
+            if (pass != 0) {
+                sulfur_x3d_image_field *image = multiple ? &images[image_count] : &field->value.image;
+                *image = (sulfur_x3d_image_field){width,height,components,count != 0 ? pixels+pixel_count : NULL};
+            }
+            ++image_count;
+            pixel_count += count;
+            remaining -= count+3;
+            if (!multiple && *cursor != '\0') return SULFUR_STATUS_INVALID_ARGUMENT;
+            if (multiple && *cursor == ',') {
+                cursor = space(cursor+1);
+                if (*cursor == '\0') return SULFUR_STATUS_INVALID_ARGUMENT;
+            }
         }
-        if (*cursor != '\0') {
-            return SULFUR_STATUS_INVALID_ARGUMENT;
-        }
-        if (pass == 0 && count != 0) {
-            pixels = allocate(user, count * sizeof(*pixels));
-            if (pixels == NULL) {
-                return SULFUR_STATUS_ALLOCATION_FAILED;
+        if (!multiple && image_count != 1) return SULFUR_STATUS_INVALID_ARGUMENT;
+        if (pass == 0) {
+            const size_t headers = multiple ? image_count : 0;
+            if (headers > SIZE_MAX/sizeof(*images) ||
+                pixel_count > (SIZE_MAX-headers*sizeof(*images))/sizeof(*pixels))
+                return SULFUR_STATUS_INVALID_RANGE;
+            const size_t bytes = headers*sizeof(*images)+pixel_count*sizeof(*pixels);
+            if (bytes != 0) {
+                images = allocate(user,bytes);
+                if (images == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+                pixels = (uint32_t *)(images+headers);
             }
-            field->value.image.pixels = pixels;
+            field->count = multiple ? image_count : pixel_count;
+            field->tuple_size = 1;
+            if (multiple) field->value.images = images;
         }
     }
-    field->value.image = (sulfur_x3d_image_field){width, height, components, pixels};
-    field->count = count;
-    field->tuple_size = 1;
     return SULFUR_STATUS_SUCCESS;
 }
 
@@ -417,7 +439,8 @@ sulfur_status x3d_field_decode(sulfur_x3d_field *field, size_t max, locale_t loc
         field->tuple_size = 1;
         return SULFUR_STATUS_SUCCESS;
     }
-    case SULFUR_X3D_SFIMAGE: return image_value(field, max, allocate, user);
+    case SULFUR_X3D_SFIMAGE:
+    case SULFUR_X3D_MFIMAGE: return image_value(field, max, allocate, user);
     default: return numeric_values(field, max, locale, allocate, user);
     }
 }
@@ -442,7 +465,7 @@ sulfur_status sulfur_x3d_field_parse(sulfur_x3d_field_type type, const char *raw
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     *out = NULL;
-    if (raw == NULL || (unsigned)type > SULFUR_X3D_MFBOOL) {
+    if (raw == NULL || (unsigned)type > SULFUR_X3D_MFIMAGE) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     const size_t length = strlen(raw);
@@ -566,8 +589,8 @@ static const node_type node_types[] = {
         IO(key, MFFLOAT), IO(keyValue, MFINT32), OUTPUT(value_changed, SFINT32)),
     NODE(Group, children, BOUNDS, GROUP_CHILDREN),
     NODE(Anchor, children, BOUNDS, GROUP_CHILDREN, URL_OBJECT, IO(parameter, MFSTRING)),
-    NODE(Collision, children, BOUNDS, GROUP_CHILDREN, IO(enabled, SFBOOL), OUTPUT(isActive, SFBOOL), OUTPUT(collideTime, SFTIME)),
-    NODE(Billboard, children, BOUNDS, GROUP_CHILDREN, FIELD(axisOfRotation, SFVEC3F)),
+    NODE(Collision, children, BOUNDS, GROUP_CHILDREN, IO(enabled, SFBOOL), FIELD(proxy, SFNODE), OUTPUT(isActive, SFBOOL), OUTPUT(collideTime, SFTIME)),
+    NODE(Billboard, children, BOUNDS, GROUP_CHILDREN, IO(axisOfRotation, SFVEC3F)),
     NODE(LOD, children, BOUNDS, GROUP_CHILDREN, FIELD(center, SFVEC3F), FIELD(range, MFFLOAT), FIELD(forceTransitions, SFBOOL)),
     NODE(Transform, children, BOUNDS, GROUP_CHILDREN, TRANSFORM_FIELDS),
     NODE(HAnimHumanoid, children, HANIM_FIELDS, TRANSFORM_FIELDS, IO(info, MFSTRING), IO(joints, MFNODE),
@@ -639,16 +662,18 @@ static const node_type node_types[] = {
     NODE(NurbsSwungSurface, geometry, GEOMETRY),
     NODE(NurbsSet, children, BOUNDS, FIELD(tessellationScale, SFFLOAT)),
     NODE(IndexedFaceSet, geometry, COMPOSED, FIELD(colorIndex, MFINT32), FIELD(coordIndex, MFINT32),
-        FIELD(normalIndex, MFINT32), FIELD(texCoordIndex, MFINT32), FIELD(convex, SFBOOL), FIELD(creaseAngle, SFFLOAT)),
+        INPUT(set_coordIndex, MFINT32), FIELD(normalIndex, MFINT32), FIELD(texCoordIndex, MFINT32),
+        FIELD(convex, SFBOOL), FIELD(creaseAngle, SFFLOAT)),
     NODE(TriangleSet, geometry, COMPOSED),
     NODE(IndexedTriangleSet, geometry, COMPOSED, FIELD(index, MFINT32)),
     NODE(TriangleStripSet, geometry, COMPOSED, FIELD(stripCount, MFINT32)),
-    NODE(IndexedTriangleStripSet, geometry, COMPOSED, FIELD(index, MFINT32)),
+    NODE(IndexedTriangleStripSet, geometry, COMPOSED, FIELD(index, MFINT32), INPUT(set_index, MFINT32)),
     NODE(TriangleFanSet, geometry, COMPOSED, FIELD(fanCount, MFINT32)),
-    NODE(IndexedTriangleFanSet, geometry, COMPOSED, FIELD(index, MFINT32)),
+    NODE(IndexedTriangleFanSet, geometry, COMPOSED, FIELD(index, MFINT32), INPUT(set_index, MFINT32)),
     NODE(QuadSet, geometry, COMPOSED),
     NODE(IndexedQuadSet, geometry, COMPOSED, FIELD(index, MFINT32)),
-    NODE(IndexedLineSet, geometry, FIELD(colorIndex, MFINT32), FIELD(coordIndex, MFINT32), FIELD(colorPerVertex, SFBOOL)),
+    NODE(IndexedLineSet, geometry, FIELD(colorIndex, MFINT32), FIELD(coordIndex, MFINT32),
+        INPUT(set_coordIndex, MFINT32), FIELD(colorPerVertex, SFBOOL)),
     NODE(LineSet, geometry, FIELD(vertexCount, MFINT32)),
     NODE(PointSet, geometry),
     NODE(Coordinate, coord, IO(point, MFVEC3F)),
@@ -692,6 +717,8 @@ static const node_type node_types[] = {
         IO(speed, SFFLOAT), IO(transitionTime, SFTIME), IO(transitionType, MFSTRING),
         IO(type, MFSTRING), IO(visibilityLimit, SFFLOAT)),
     NODE(Inline, children, BOUNDS, URL_OBJECT, FIELD(global, SFBOOL)),
+    NODE(Script, children, IO(url, MFSTRING), FIELD(directOutput, SFBOOL), FIELD(mustEvaluate, SFBOOL),
+        IO(metadata, SFNODE)),
     NODE(TimeSensor, children, OUTPUT(fraction_changed, SFFLOAT), OUTPUT(time, SFTIME),
         OUTPUT(cycleTime, SFTIME), OUTPUT(elapsedTime, SFTIME), OUTPUT(isActive, SFBOOL), OUTPUT(isPaused, SFBOOL), IO(cycleInterval, SFTIME), IO(enabled, SFBOOL), IO(loop, SFBOOL),
         IO(startTime, SFTIME), IO(stopTime, SFTIME), IO(pauseTime, SFTIME), IO(resumeTime, SFTIME),

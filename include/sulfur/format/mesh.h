@@ -114,6 +114,7 @@ typedef struct sulfur_mesh_build_options {
     sulfur_mesh_normal_mode normals;
     double crease_radians;
     double weld_tolerance;
+    double polygon_planarity;
     bool combine_sections;
     bool preserve_position_ids;
     bool retain_attribute_origins;

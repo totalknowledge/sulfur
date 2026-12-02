@@ -12,6 +12,7 @@ extern "C" {
 #endif
 
 typedef struct sulfur_event_context sulfur_event_context;
+typedef struct sulfur_event_cascade sulfur_event_cascade;
 typedef struct sulfur_event_loop sulfur_event_loop;
 typedef uint64_t sulfur_event_subscription;
 typedef uint64_t sulfur_event_source;
@@ -43,7 +44,7 @@ typedef struct sulfur_event_config {
     size_t queue_capacity;
     size_t dispatch_limit;
     size_t endpoint_limit, connection_limit, connected_payload_bytes, cascade_limit;
-    bool once_per_timestamp;
+    bool once_per_timestamp, ordered_connected;
 } sulfur_event_config;
 
 sulfur_status sulfur_event_context_create(const sulfur_event_config *config,
@@ -103,6 +104,8 @@ sulfur_status sulfur_event_endpoint_add(sulfur_event_context *context,
 sulfur_status sulfur_event_endpoint_remove(sulfur_event_context *context, sulfur_event_endpoint endpoint);
 sulfur_status sulfur_event_connect(sulfur_event_context *context, sulfur_event_endpoint source,
     sulfur_event_endpoint destination, sulfur_event_connection *connection);
+sulfur_status sulfur_event_connect_new(sulfur_event_context *context, sulfur_event_endpoint source,
+    sulfur_event_endpoint destination, sulfur_event_connection *connection);
 sulfur_status sulfur_event_disconnect(sulfur_event_context *context, sulfur_event_connection connection);
 sulfur_status sulfur_event_get_connection(sulfur_event_context *context, sulfur_event_connection connection,
     sulfur_event_connection_info *info);
@@ -110,6 +113,12 @@ sulfur_status sulfur_event_publish(sulfur_event_context *context, sulfur_event_e
     double timestamp, const void *payload);
 sulfur_status sulfur_event_send(sulfur_event_context *context, sulfur_event_endpoint destination,
     double timestamp, const void *payload);
+sulfur_event_cascade *sulfur_event_capture_cascade(sulfur_event_context *context);
+sulfur_event_cascade *sulfur_event_capture_pending_cascade(sulfur_event_context *context,
+    double *timestamp, size_t *count);
+void sulfur_event_release_cascade(sulfur_event_context *context, sulfur_event_cascade *cascade);
+void sulfur_event_in_cascade(sulfur_event_context *context, sulfur_event_cascade *cascade,
+                            void (*operation)(void *), void *user);
 
 typedef uint64_t (*sulfur_event_clock_fn)(void *user);
 typedef sulfur_status (*sulfur_event_source_prepare_fn)(void *user,

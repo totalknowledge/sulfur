@@ -1,0 +1,26 @@
+#ifndef SULFUR_SANDBOX_TRANSPORT_H
+#define SULFUR_SANDBOX_TRANSPORT_H
+
+#include <sulfur/sandbox.h>
+
+#define SANDBOX_WORKER_FD 3
+
+enum sandbox_packet_type {
+    SANDBOX_PACKET_READY = 1,
+    SANDBOX_PACKET_FAILURE,
+    SANDBOX_PACKET_REQUEST,
+    SANDBOX_PACKET_REPLY,
+    SANDBOX_PACKET_CALL,
+    SANDBOX_PACKET_RETURN,
+};
+
+typedef struct sandbox_packet {
+    unsigned char data[SULFUR_SANDBOX_PACKET_BYTES];
+    uint32_t type, sequence, status;
+    size_t size;
+} sandbox_packet;
+
+int sandbox_packet_send(int fd, const sandbox_packet *packet, int flags);
+int sandbox_packet_receive(int fd, sandbox_packet *packet, int flags);
+
+#endif

@@ -203,11 +203,60 @@ static void test_bindings(void **unused)
     assert_int_equal(sulfur_embed_context_destroy(context), SULFUR_STATUS_SUCCESS);
 }
 
+static void test_execution_policy(void **unused)
+{
+    (void)unused;
+    sulfur_execution_policy policy;
+    assert_int_equal(sulfur_execution_policy_default(SULFUR_EXECUTION_X3D, &policy), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(policy.mode, SULFUR_EXECUTION_SANDBOXED);
+    assert_true(policy.limits.memory_bytes > 0);
+    assert_false(sulfur_execution_policy_allows(&policy, SULFUR_EXECUTION_MODULE, "example", 0));
+    fixture test = {0};
+    sulfur_embed_config config = {.execution_policy = &policy, .policy_user = &test, .allow_binding = allow_binding};
+    sulfur_embed_context *context = NULL;
+    sulfur_embed_diagnostic diagnostic = {0};
+    assert_int_equal(sulfur_embed_context_create(&adapter, &config, &context, &diagnostic), SULFUR_STATUS_UNSUPPORTED);
+    assert_int_equal(diagnostic.kind, SULFUR_EMBED_ERROR_POLICY);
+    assert_null(context);
+    assert_int_equal(test.initialized, 0U);
+    assert_int_equal(test.destroyed, 0U);
+
+    char name[] = "scientific.allowed";
+    sulfur_execution_grant grants[] = {
+        {.access = SULFUR_EXECUTION_FILE_READ, .name = "/assets", .descendants = true},
+        {.access = SULFUR_EXECUTION_SCENE, .identity = 3},
+        {.access = SULFUR_EXECUTION_BINDING, .name = name},
+        {.access = SULFUR_EXECUTION_BINDING, .name = "scientific.denied"},
+    };
+    policy = (sulfur_execution_policy){.mode = SULFUR_EXECUTION_RESTRICTED,
+        .grants = grants, .grant_count = sizeof(grants) / sizeof(grants[0]), .unrestricted_module_imports = true};
+    assert_true(sulfur_execution_policy_allows(&policy, SULFUR_EXECUTION_FILE_READ, "/assets/scene", 0));
+    assert_false(sulfur_execution_policy_allows(&policy, SULFUR_EXECUTION_FILE_READ, "/assets/../scene", 0));
+    assert_false(sulfur_execution_policy_allows(&policy, SULFUR_EXECUTION_FILE_READ, "/assets-extra/scene", 0));
+    assert_false(sulfur_execution_policy_allows(&policy, SULFUR_EXECUTION_FILE_WRITE, "/assets/scene", 0));
+    assert_true(sulfur_execution_policy_allows(&policy, SULFUR_EXECUTION_SCENE, NULL, 3));
+    assert_false(sulfur_execution_policy_allows(&policy, SULFUR_EXECUTION_RESOURCE, NULL, 3));
+    grants[0].name = "/assets/../outside";
+    assert_int_equal(sulfur_execution_policy_validate(&policy), SULFUR_STATUS_INVALID_ARGUMENT);
+    grants[0].name = "/assets";
+    assert_int_equal(sulfur_embed_context_create(&adapter, &config, &context, NULL), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_embed_context_initialize(context), SULFUR_STATUS_SUCCESS);
+    name[0] = 'x';
+    sulfur_embed_binding binding = {
+        .space = "scientific", .name = "allowed", .kind = SULFUR_EMBED_BIND_CONSTANT,
+        .as.constant = {.kind = SULFUR_EMBED_I64, .as.i64 = 42},
+    };
+    assert_int_equal(sulfur_embed_register_bindings(context, &binding, 1U), SULFUR_STATUS_INVALID_PROGRAM);
+    binding.name = "denied";
+    assert_int_equal(sulfur_embed_register_bindings(context, &binding, 1U), SULFUR_STATUS_UNSUPPORTED);
+    assert_int_equal(sulfur_embed_context_destroy(context), SULFUR_STATUS_SUCCESS);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
         cmocka_unit_test(test_lifecycle), cmocka_unit_test(test_values), cmocka_unit_test(test_buffers),
-        cmocka_unit_test(test_bindings),
+        cmocka_unit_test(test_bindings), cmocka_unit_test(test_execution_policy),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);
 }

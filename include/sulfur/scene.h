@@ -518,6 +518,7 @@ sulfur_status sulfur_scene_instance_set_definition_associations(sulfur_scene_ins
 sulfur_status sulfur_scene_instance_get_associations(const sulfur_scene_instance *instance, uint32_t occurrence,
     uint32_t *mesh, uint32_t *camera, uint32_t *light);
 sulfur_status sulfur_scene_instance_set_switch(sulfur_scene_instance *instance, uint32_t definition, int32_t choice);
+sulfur_status sulfur_scene_instance_set_billboard_axis(sulfur_scene_instance *instance,uint32_t definition,sulfur_vec3f axis);
 sulfur_status sulfur_scene_instance_set_definition_texture_transform(sulfur_scene_instance *instance,
     uint32_t definition, const sulfur_texture_transform *transform);
 const sulfur_texture_transform *sulfur_scene_instance_texture_transform(const sulfur_scene_instance *instance, uint32_t occurrence);

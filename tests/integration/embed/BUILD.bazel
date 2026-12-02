@@ -1,4 +1,42 @@
 load("@rules_cc//cc:cc_test.bzl", "cc_test")
+load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
+
+cc_binary(
+    name = "sandbox_worker",
+    srcs = ["sandbox_worker.c"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    deps = ["//:sulfur_embed_sandbox"],
+    target_compatible_with = ["@platforms//os:linux", "@platforms//cpu:x86_64"],
+    testonly = True,
+)
+
+cc_test(
+    name = "sandbox_test",
+    srcs = ["sandbox_test.c"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    data = [
+        ":sandbox_worker",
+        ":sandbox_worker_without_landlock",
+        "//:sulfur_embed_javascript_worker",
+        "//:sulfur_embed_java_worker",
+        "//:sulfur_embed_python_worker",
+        "//:sulfur_embed_webassembly_worker",
+        "//examples/embed:webassembly_workload",
+        "//examples/embed:java_workload",
+    ],
+    deps = ["//:sulfur_embed_java", "//:sulfur_embed_sandbox", "//:sulfur_embed_webassembly", "@cmocka//:cmocka"],
+    target_compatible_with = ["@platforms//os:linux", "@platforms//cpu:x86_64"],
+)
+
+cc_binary(
+    name = "sandbox_worker_without_landlock",
+    srcs = ["sandbox_worker.c"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    local_defines = ["SULFUR_TEST_DENY_LANDLOCK"],
+    deps = ["//:sulfur_embed_sandbox"],
+    target_compatible_with = ["@platforms//os:linux", "@platforms//cpu:x86_64"],
+    testonly = True,
+)
 
 cc_test(
     name = "runtime_test",

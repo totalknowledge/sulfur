@@ -6,6 +6,7 @@
 #include <time.h>
 #include <limits.h>
 #include <stdio.h>
+#include <stdatomic.h>
 
 typedef union allocation allocation;
 union allocation {
@@ -78,6 +79,7 @@ typedef struct def_entry {
 } def_entry;
 
 struct sulfur_x3d_document {
+    atomic_uint references;
     sulfur_x3d_config config;
     sulfur_x3d_info info;
     node_record *nodes;
@@ -147,6 +149,7 @@ static sulfur_x3d_config effective_config(const sulfur_x3d_config *requested)
         config.skip_invalid_interpolators = requested->skip_invalid_interpolators;
         config.recover_malformed_assets = requested->recover_malformed_assets;
         config.suppress_headlight = requested->suppress_headlight;
+        config.enable_scripts = requested->enable_scripts;
 #define APPLY(member) if (requested->composition.member != 0) config.composition.member = requested->composition.member
         APPLY(max_inline_depth);
         APPLY(max_documents);
@@ -438,11 +441,11 @@ static bool append_fields(parse_state *state, const char **attributes, size_t co
 
 static bool valid_name(const char *name)
 {
-    if (name == NULL || *name == '\0' || strspn(name, "0123456789+-") != 0) {
+    if (name == NULL || *name == '\0' || strspn(name, "0123456789+-.") != 0) {
         return false;
     }
     for (const unsigned char *p = (const unsigned char *)name; *p != 0; ++p) {
-        if (*p <= 32 || *p == 127 || strchr("\"#',.[]\\{}", *p) != NULL) {
+        if (*p <= 32 || *p == 127 || strchr("\"#',[]\\{}", *p) != NULL) {
             return false;
         }
     }
@@ -753,6 +756,50 @@ static void start_element(void *user, const char *name, const char **attributes)
     state->node = state->current == SULFUR_X3D_NO_NODE ? NULL : document->nodes[state->current].node.type;
 }
 
+static sulfur_x3d_field_type prototype_type(const char *name);
+static const char *node_attribute(const sulfur_x3d_document *document,uint32_t id,const char *name);
+
+static void parse_script_fields(parse_state *state, node_record *script)
+{
+    const sulfur_x3d_document *document = state->document;
+    size_t count = 0;
+    for (const sulfur_x3d_node *child = sulfur_x3d_get_node(document,script->node.first_child);
+        child != NULL; child = sulfur_x3d_get_node(document,child->next_sibling)) {
+        count += strcmp(child->type,"field") == 0;
+    }
+    if (count == 0) return;
+    if (count > document->config.limits.max_field_values || count > SIZE_MAX/sizeof(sulfur_x3d_field_definition)) {
+        limit(state,NULL,"Script interface field limit exceeded");
+        return;
+    }
+    sulfur_x3d_field_definition *fields = retain(state,count*sizeof(*fields));
+    if (fields == NULL) return;
+    size_t used = 0;
+    for (const sulfur_x3d_node *child = sulfur_x3d_get_node(document,script->node.first_child);
+        child != NULL; child = sulfur_x3d_get_node(document,child->next_sibling)) {
+        if (strcmp(child->type,"field") != 0) continue;
+        const char *field_name = node_attribute(document,child->id,"name");
+        const char *access_name = node_attribute(document,child->id,"accessType");
+        const sulfur_x3d_field_type type = prototype_type(node_attribute(document,child->id,"type"));
+        static const char *const access_names[] = {"initializeOnly","inputOnly","outputOnly","inputOutput"};
+        size_t access = 0;
+        while (access < sizeof(access_names)/sizeof(access_names[0]) &&
+            (access_name == NULL || strcmp(access_name,access_names[access]) != 0)) ++access;
+        bool duplicate = field_name != NULL &&
+            sulfur_x3d_find_field_definition("Script",field_name,(unsigned)strtoul(document->info.version,NULL,10)) != NULL;
+        for (size_t i = 0; valid_name(field_name) && i < used; ++i) duplicate |= strcmp(fields[i].name,field_name) == 0;
+        if (!valid_name(field_name) || duplicate || type == SULFUR_X3D_RAW ||
+            access == sizeof(access_names)/sizeof(access_names[0])) {
+            if (document->config.recover_malformed_assets) continue;
+            invalid(state,SULFUR_X3D_DIAGNOSTIC_FIELD,"field","Invalid or duplicate Script interface field");
+            return;
+        }
+        fields[used++] = (sulfur_x3d_field_definition){field_name,type,(sulfur_x3d_field_access)access,0};
+    }
+    script->proto_fields = fields;
+    script->proto_field_count = used;
+}
+
 static void end_element(void *user, const char *name)
 {
     parse_state *state = user;
@@ -761,6 +808,8 @@ static void end_element(void *user, const char *name)
         state->node = name;
         invalid(state, SULFUR_X3D_DIAGNOSTIC_STRUCTURE, NULL, "X3D is missing its Scene");
     } else if (state->depth >= 3 && state->scene && state->current != SULFUR_X3D_NO_NODE) {
+        if (state->status == SULFUR_STATUS_SUCCESS && strcmp(name,"Script") == 0)
+            parse_script_fields(state,&document->nodes[state->current]);
         state->current = document->nodes[state->current].node.parent;
     }
     --state->depth;
@@ -782,7 +831,7 @@ static void characters(void *user, const char *text, int length)
         }
     }
     node_record *record = state->current == SULFUR_X3D_NO_NODE ? NULL : &state->document->nodes[state->current];
-    if (record == NULL || record->node.recognized || record->node.use != NULL) {
+    if (record == NULL || (record->node.recognized && strcmp(record->node.type,"Script") != 0) || record->node.use != NULL) {
         if (content) {
             invalid(state, record != NULL && record->node.use != NULL ? SULFUR_X3D_DIAGNOSTIC_REFERENCE :
                 SULFUR_X3D_DIAGNOSTIC_STRUCTURE, NULL, "Unexpected character data");
@@ -841,9 +890,16 @@ static void skipped_entity(void *user, const char *name, int parameter_entity)
     invalid(user, SULFUR_X3D_DIAGNOSTIC_XML, NULL, "Undeclared XML entities are disabled");
 }
 
+sulfur_x3d_document *x3d_document_retain(const sulfur_x3d_document *document)
+{
+    sulfur_x3d_document *retained = (sulfur_x3d_document *)document;
+    atomic_fetch_add_explicit(&retained->references,1,memory_order_relaxed);
+    return retained;
+}
+
 void sulfur_x3d_document_destroy(sulfur_x3d_document *document)
 {
-    if (document == NULL) {
+    if (document == NULL || atomic_fetch_sub_explicit(&document->references,1,memory_order_acq_rel) != 1) {
         return;
     }
     for (uint32_t i = 0; !document->borrowed_text && i < document->info.node_count; ++i) {
@@ -948,13 +1004,21 @@ static bool prototype_node_type(sulfur_x3d_field_type type)
     return type == SULFUR_X3D_SFNODE || type == SULFUR_X3D_MFNODE;
 }
 
+static const char *const field_type_names[] = {NULL,"SFBool","SFInt32","SFFloat","SFDouble","SFString","SFVec2f","SFVec3f",
+    "SFVec3d","SFVec4f","SFRotation","SFColor","SFColorRGBA","SFImage","MFInt32","MFFloat","MFDouble","MFString",
+    "MFVec2f","MFVec3f","MFVec3d","MFColor","MFColorRGBA","MFRotation","MFVec2d","SFTime","MFTime","SFNode","MFNode","MFBool",
+    "SFVec2d","SFVec4d","MFVec4f","MFVec4d","SFMatrix3f","SFMatrix3d","SFMatrix4f","SFMatrix4d",
+    "MFMatrix3f","MFMatrix3d","MFMatrix4f","MFMatrix4d","MFImage"};
+
+const char *x3d_field_type_name(sulfur_x3d_field_type type)
+{
+    return (unsigned)type < sizeof(field_type_names)/sizeof(*field_type_names) ? field_type_names[type] : NULL;
+}
+
 static sulfur_x3d_field_type prototype_type(const char *name)
 {
-    static const char *const names[] = {NULL,"SFBool","SFInt32","SFFloat","SFDouble","SFString","SFVec2f","SFVec3f",
-        "SFVec3d","SFVec4f","SFRotation","SFColor","SFColorRGBA","SFImage","MFInt32","MFFloat","MFDouble","MFString",
-        "MFVec2f","MFVec3f","MFVec3d","MFColor","MFColorRGBA","MFRotation","MFVec2d","SFTime","MFTime","SFNode","MFNode","MFBool"};
-    for (size_t i = 1; name != NULL && i < sizeof(names)/sizeof(*names); ++i) {
-        if (strcmp(name,names[i]) == 0) return (sulfur_x3d_field_type)i;
+    for (size_t i = 1; name != NULL && i < sizeof(field_type_names)/sizeof(*field_type_names); ++i) {
+        if (strcmp(name,field_type_names[i]) == 0) return (sulfur_x3d_field_type)i;
     }
     return SULFUR_X3D_RAW;
 }
@@ -965,9 +1029,11 @@ static const char *prototype_default(sulfur_x3d_field_type type)
     case SULFUR_X3D_SFBOOL: return "false";
     case SULFUR_X3D_SFINT32: case SULFUR_X3D_SFFLOAT: case SULFUR_X3D_SFDOUBLE: return "0";
     case SULFUR_X3D_SFTIME: return "-1";
-    case SULFUR_X3D_SFVEC2F: return "0 0";
+    case SULFUR_X3D_SFVEC2F: case SULFUR_X3D_SFVEC2D: return "0 0";
     case SULFUR_X3D_SFVEC3F: case SULFUR_X3D_SFVEC3D: case SULFUR_X3D_SFCOLOR: return "0 0 0";
-    case SULFUR_X3D_SFVEC4F: case SULFUR_X3D_SFCOLORRGBA: return "0 0 0 0";
+    case SULFUR_X3D_SFVEC4F: case SULFUR_X3D_SFVEC4D: case SULFUR_X3D_SFCOLORRGBA: return "0 0 0 0";
+    case SULFUR_X3D_SFMATRIX3F: case SULFUR_X3D_SFMATRIX3D: return "1 0 0 0 1 0 0 0 1";
+    case SULFUR_X3D_SFMATRIX4F: case SULFUR_X3D_SFMATRIX4D: return "1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1";
     case SULFUR_X3D_SFROTATION: return "0 0 1 0";
     case SULFUR_X3D_SFIMAGE: return "0 0 0";
     case SULFUR_X3D_SFNODE: return "NULL";
@@ -1157,6 +1223,10 @@ static uint32_t prototype_node(proto_expansion *exp,const sulfur_x3d_node *sourc
     }
     document->nodes[slot] = (node_record){.node = *source,.last_child = SULFUR_X3D_NO_NODE,.scope = scope,
         .route_source = slot,.prototype_root = SULFUR_X3D_NO_NODE,.original = source->id};
+    if (strcmp(source->type,"Script") == 0) {
+        document->nodes[slot].proto_fields = exp->source->nodes[source->id].proto_fields;
+        document->nodes[slot].proto_field_count = exp->source->nodes[source->id].proto_field_count;
+    }
     sulfur_x3d_node *node = &document->nodes[slot].node;
     if (exp->source != exp->original) {
         document->nodes[slot].defining_source = exp->source->info.source;
@@ -1244,6 +1314,11 @@ static size_t prototype_overrides(proto_expansion *exp,const proto_frame *frame,
                 field = sulfur_x3d_find_field_definition(source->type,node_name,version);
                 if (field == NULL && (interface->access == SULFUR_X3D_INPUT_ONLY || interface->access == SULFUR_X3D_OUTPUT_ONLY)) {
                     field = sulfur_x3d_resolve_event_field(source->type,node_name,version,interface->access == SULFUR_X3D_OUTPUT_ONLY);
+                }
+                if (field == NULL && strcmp(source->type,"Script") == 0) {
+                    const node_record *script = &exp->source->nodes[source->id];
+                    for (size_t i = 0; i < script->proto_field_count; ++i)
+                        if (strcmp(script->proto_fields[i].name,node_name) == 0) field = &script->proto_fields[i];
                 }
             }
             const bool initialize = interface->access == SULFUR_X3D_INITIALIZE_ONLY || interface->access == SULFUR_X3D_INPUT_OUTPUT;
@@ -1727,6 +1802,7 @@ sulfur_status x3d_document_expand_prototypes(const sulfur_x3d_document *source,u
         return SULFUR_STATUS_INVALID_RANGE;
     sulfur_x3d_document *document = calloc(1,sizeof(*document));
     if (document == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+    atomic_init(&document->references,1);
     document->config = source->config;
     document->info = source->info;
     document->info.first_node = SULFUR_X3D_NO_NODE;
@@ -1772,6 +1848,16 @@ const sulfur_x3d_field_definition *x3d_document_proto_fields(const sulfur_x3d_do
 {
     *count = document->nodes[node].proto_field_count;
     return document->nodes[node].proto_fields;
+}
+
+const sulfur_x3d_field_definition *sulfur_x3d_get_script_fields(const sulfur_x3d_document *document,
+    uint32_t node,size_t *count)
+{
+    if (count == NULL) return NULL;
+    *count = 0;
+    const sulfur_x3d_node *script = sulfur_x3d_get_node(document,node);
+    return script != NULL && strcmp(script->type,"Script") == 0 ?
+        x3d_document_proto_fields(document,node,count) : NULL;
 }
 
 const x3d_proto_connection *x3d_document_proto_connections(const sulfur_x3d_document *document,size_t *count)
@@ -1854,6 +1940,7 @@ sulfur_status sulfur_x3d_document_load_memory(const void *data, size_t size, con
     if (document == NULL) {
         return SULFUR_STATUS_ALLOCATION_FAILED;
     }
+    atomic_init(&document->references,1);
     document->config = config;
     document->retained = sizeof(*document);
     document->info.first_node = SULFUR_X3D_NO_NODE;

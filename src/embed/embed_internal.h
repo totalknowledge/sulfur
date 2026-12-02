@@ -3,6 +3,8 @@
 
 #include <sulfur/embed.h>
 
+int sulfur_embed_java_runtime_image_fd(void);
+
 #include <threads.h>
 
 typedef struct sulfur_embed_attachment {
@@ -13,6 +15,7 @@ typedef struct sulfur_embed_attachment {
 struct sulfur_embed_context {
     const sulfur_embed_adapter *adapter;
     sulfur_embed_config config;
+    sulfur_execution_policy *execution_policy;
     void *state;
     thrd_t owner;
     bool initialized;

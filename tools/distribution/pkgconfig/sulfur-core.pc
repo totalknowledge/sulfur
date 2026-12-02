@@ -1,0 +1,11 @@
+prefix=${pcfiledir}/../..
+exec_prefix=${prefix}
+libdir=${exec_prefix}/lib
+includedir=${prefix}/include
+
+Name: sulfur-core
+Description: Sulfur foundational infrastructure
+Version: 0.26.1202
+Libs: -L${libdir} -lsulfur-core
+Libs.private: -lpthread
+Cflags: -I${includedir}

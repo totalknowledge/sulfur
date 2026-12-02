@@ -4,6 +4,8 @@
 #include <sulfur/embed/javascript.h>
 #include <sulfur/embed/python.h>
 
+#include "examples/embed/sandbox_workloads.h"
+
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
@@ -123,9 +125,10 @@ static sulfur_status run(const sulfur_embed_adapter *adapter, bool python)
     return status == SULFUR_STATUS_SUCCESS ? destroyed : status;
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
     sulfur_status js = run(sulfur_embed_javascript_adapter(), false);
     sulfur_status python = run(sulfur_embed_python_adapter(), true);
-    return js == SULFUR_STATUS_SUCCESS && python == SULFUR_STATUS_SUCCESS ? 0 : 1;
+    const int sandboxed = argc != 0 ? sulfur_embed_sandbox_workloads(argv[0], true) : 1;
+    return js == SULFUR_STATUS_SUCCESS && python == SULFUR_STATUS_SUCCESS ? sandboxed : 1;
 }

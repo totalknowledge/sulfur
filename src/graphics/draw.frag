@@ -85,6 +85,7 @@ layout(push_constant) uniform MaterialParameters {
     vec4 clip;
     uint base;
     uint srgb_attachment;
+    float point_size;
 } parameters;
 
 vec4 material_sample(sampler2D map, uint map_bit, uvec2 maps, vec2 uv)

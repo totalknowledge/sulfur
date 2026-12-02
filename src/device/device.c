@@ -747,6 +747,7 @@ static sulfur_status sulfur_device_open_internal(
         VkPhysicalDeviceFeatures graphics_features;
         vkGetPhysicalDeviceFeatures(context->physical_devices[index], &graphics_features);
         features.wideLines = graphics_features.wideLines;
+        features.largePoints = graphics_features.largePoints;
     }
     VkPhysicalDeviceVulkan11Features features11 = {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES,
@@ -934,6 +935,7 @@ static sulfur_status sulfur_device_open_internal(
     created->queue_family = family;
     created->present_fences = maintenance.swapchainMaintenance1 != VK_FALSE;
     created->wide_lines = features.wideLines != VK_FALSE;
+    created->large_points = features.largePoints != VK_FALSE;
     created->enabled_features = enabled;
     const float priority = 1.0f;
     const VkDeviceQueueCreateInfo queue_info = {
@@ -962,6 +964,7 @@ static sulfur_status sulfur_device_open_internal(
     vkGetPhysicalDeviceProperties(created->physical, &properties);
     created->non_coherent_atom_size = properties.limits.nonCoherentAtomSize;
     memcpy(created->line_width_range,properties.limits.lineWidthRange,sizeof(created->line_width_range));
+    memcpy(created->point_size_range,properties.limits.pointSizeRange,sizeof(created->point_size_range));
 
     const VkCommandPoolCreateInfo pool_info = {
         .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,

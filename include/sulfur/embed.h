@@ -2,6 +2,7 @@
 #define SULFUR_EMBED_H
 
 #include <sulfur/embed/value.h>
+#include <sulfur/execution_policy.h>
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -39,6 +40,7 @@ typedef enum sulfur_embed_operation {
 #define SULFUR_EMBED_MODULE_POLICY (UINT64_C(1) << 37)
 #define SULFUR_EMBED_ISOLATED_CONTEXTS (UINT64_C(1) << 38)
 #define SULFUR_EMBED_CONCURRENT_CONTEXTS (UINT64_C(1) << 39)
+#define SULFUR_EMBED_PROCESS_ISOLATION (UINT64_C(1) << 40)
 
 typedef enum sulfur_embed_error_kind {
     SULFUR_EMBED_ERROR_NONE,
@@ -67,6 +69,7 @@ typedef struct sulfur_embed_config {
     sulfur_embed_allow_fn allow_binding;
     void *policy_user;
     const void *adapter_config;
+    const sulfur_execution_policy *execution_policy;
 } sulfur_embed_config;
 
 typedef struct sulfur_embed_request {

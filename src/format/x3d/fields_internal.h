@@ -4,6 +4,9 @@
 #include <locale.h>
 #include <sulfur/format/x3d.h>
 
+unsigned x3d_numeric_field_shape(sulfur_x3d_field_type type, bool *multiple, bool *integer, bool *color);
+const char *x3d_field_type_name(sulfur_x3d_field_type type);
+
 sulfur_status x3d_field_decode(sulfur_x3d_field *field, size_t max_values, locale_t locale,
     void *(*allocate)(void *, size_t), void *user);
 bool x3d_node_types(const char *name, const char **container);
@@ -19,6 +22,7 @@ typedef struct x3d_proto_connection {
 typedef sulfur_status (*x3d_proto_resolver)(const sulfur_x3d_document *document,uint32_t declaration,
     const char *reference,void *user,sulfur_x3d_document_diagnostic *diagnostic,sulfur_x3d_document **resolved);
 
+sulfur_x3d_document *x3d_document_retain(const sulfur_x3d_document *document);
 const sulfur_x3d_node *x3d_document_find_def(const sulfur_x3d_document *document,uint32_t id,const char *name);
 sulfur_status x3d_document_expand_prototypes(const sulfur_x3d_document *source,
     uint32_t dependency_depth,x3d_proto_resolver resolve,void *user,

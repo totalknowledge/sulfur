@@ -10,6 +10,7 @@ extern "C" {
 typedef struct sulfur_embed_python_config {
     const char *home;
     bool allow_threads;
+    bool skip_site;
 } sulfur_embed_python_config;
 
 /* Pass sulfur_embed_python_config through adapter_config. Home controls first

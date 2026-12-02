@@ -1,10 +1,52 @@
 load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+
+cc_library(
+    name = "sandbox_workloads",
+    srcs = ["sandbox_workloads.c"],
+    hdrs = ["sandbox_workloads.h"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    data = [
+        ":java_workload",
+        ":webassembly_workload",
+        "//:sulfur_embed_java_worker",
+        "//:sulfur_embed_javascript_worker",
+        "//:sulfur_embed_python_worker",
+        "//:sulfur_embed_webassembly_worker",
+    ],
+    deps = ["//:sulfur_embed_sandbox"],
+    target_compatible_with = ["@platforms//os:linux", "@platforms//cpu:x86_64"],
+    visibility = ["//benchmarks/embed:__pkg__"],
+)
+
+genrule(
+    name = "java_workload",
+    srcs = ["Workload.java"],
+    outs = ["Workload.class", "workload.jar"],
+    cmd = """
+$(location @temurin_embed//:bin/javac) --release 25 -d $(@D) $(location Workload.java)
+$(location @temurin_embed//:bin/jar) --create --file $(@D)/workload.jar -C $(@D) Workload.class
+""",
+    tools = ["@temurin_embed//:bin/jar", "@temurin_embed//:bin/javac", "@temurin_embed//:compiler"],
+    target_compatible_with = ["@platforms//os:linux", "@platforms//cpu:x86_64"],
+    visibility = ["//visibility:public"],
+)
+
+genrule(
+    name = "webassembly_workload",
+    srcs = ["workload.c"],
+    outs = ["workload.wasm"],
+    cmd = "clang --target=wasm32 -O2 -nostdlib -Wl,--no-entry,--export=add,--export=through_host,--export=grow,--export=spin,--max-memory=1048576 $(location workload.c) -o $@",
+    target_compatible_with = ["@platforms//os:linux", "@platforms//cpu:x86_64"],
+    visibility = ["//visibility:public"],
+)
 
 cc_binary(
     name = "languages",
     srcs = ["languages.c"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     deps = [
+        ":sandbox_workloads",
         "//:sulfur_embed_javascript",
         "//:sulfur_embed_python",
         "//:sulfur_embed_runtime",

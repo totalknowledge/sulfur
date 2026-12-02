@@ -58,6 +58,8 @@ struct definition_state {
     bool precise_local, visible;
     bool has_switch, has_texture_transform, has_camera_fov, has_navigation, has_fog, has_background_transparency;
     bool has_collision_enabled, collision_enabled;
+    bool has_billboard_axis;
+    sulfur_vec3f billboard_axis;
     int32_t switch_choice;
     float camera_fov, background_transparency;
     sulfur_texture_transform texture_transform;
@@ -516,6 +518,25 @@ sulfur_status sulfur_scene_instance_set_switch(sulfur_scene_instance *instance, 
         edit->has_switch = true;
         edit->switch_choice = choice;
         dirty_definition(instance,definition,0);
+    }
+    return status;
+}
+
+sulfur_status sulfur_scene_instance_set_billboard_axis(sulfur_scene_instance *instance,uint32_t definition,sulfur_vec3f axis)
+{
+    const sulfur_scene_node *node = sulfur_scene_get_definition(instance != NULL ? instance->asset->native_scene : NULL,definition);
+    if (node == NULL || !node->billboard || !isfinite(axis.x) || !isfinite(axis.y) || !isfinite(axis.z)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    struct definition_state *edit;
+    const sulfur_status status = get_mutable_definition(instance,definition,&edit);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        const sulfur_vec3f prior = edit->has_billboard_axis ? edit->billboard_axis : node->billboard_axis;
+        if (prior.x != axis.x || prior.y != axis.y || prior.z != axis.z) {
+            edit->has_billboard_axis = true;
+            edit->billboard_axis = axis;
+            dirty_definition(instance,definition,0);
+        }
     }
     return status;
 }
@@ -1597,7 +1618,7 @@ const sulfur_coordinate_system *sulfur_scene_placement_system(const sulfur_scene
 
 static sulfur_status camera_basis(sulfur_vec3d forward, sulfur_vec3d vertical, sulfur_quatd *rotation);
 
-static sulfur_mat4d billboard_world(sulfur_mat4d world, const sulfur_scene_node *source,
+static sulfur_mat4d billboard_world(sulfur_mat4d world, sulfur_vec3f axis,
     const sulfur_scene_camera_pose *camera)
 {
     sulfur_mat4d inverse;
@@ -1606,7 +1627,6 @@ static sulfur_mat4d billboard_world(sulfur_mat4d world, const sulfur_scene_node 
     if (camera->orthographic &&
         sulfur_quatd_rotate_vec3(camera->orientation,(sulfur_vec3d){0,0,1},&facing) != SULFUR_STATUS_SUCCESS) return world;
     facing = sulfur_transform_direction_f64(inverse,facing);
-    const sulfur_vec3f axis = source->billboard_axis;
     const sulfur_vec3d z = {0,0,1};
     sulfur_quatd orientation;
     if (axis.x == 0 && axis.y == 0 && axis.z == 0) {
@@ -1739,7 +1759,9 @@ sulfur_status sulfur_scene_instance_update_at(sulfur_scene_instance *instance, d
             sulfur_mat4d world = instance->spatial != NULL ? instance->spatial[i].world :
                 sulfur_transform_widen_f32(instance->world[i]);
             if (source->billboard) {
-                world = billboard_world(world,source,&instance->evaluated_camera);
+                const struct definition_state *edit = definition_state(instance,i);
+                const sulfur_vec3f axis = edit != NULL && edit->has_billboard_axis ? edit->billboard_axis : source->billboard_axis;
+                world = billboard_world(world,axis,&instance->evaluated_camera);
                 if (instance->spatial != NULL) instance->spatial[i].world = world;
                 for (unsigned element = 0; element < 16; ++element) {
                     instance->world[i].m[element] = (float)world.m[element];
@@ -5340,15 +5362,7 @@ bool sulfur_scene_drag_move(sulfur_scene_drag *drag, sulfur_rayd ray, sulfur_vec
     sulfur_vec3d current = sulfur_vec3d_add(ray.origin,sulfur_vec3d_scale(ray.direction,distance));
     if (sulfur_vec3d_normalize(current,&current) != SULFUR_STATUS_SUCCESS) return false;
     *track = sulfur_vec3d_scale(current,drag->radius);
-    sulfur_vec3d axis = sulfur_vec3d_cross(initial,current);
-    const double dot = fmax(-1,fmin(1,sulfur_vec3d_dot(initial,current)));
-    const double sine = sulfur_vec3d_length(axis);
-    if (sine < 1e-12) {
-        if (dot >= 0) return true;
-        const sulfur_vec3d perpendicular = fabs(initial.x) < .8 ? (sulfur_vec3d){1,0,0} : (sulfur_vec3d){0,1,0};
-        axis = sulfur_vec3d_cross(initial,perpendicular);
-    }
-    return sulfur_quatd_from_axis_angle(axis,atan2(sine,dot),rotation) == SULFUR_STATUS_SUCCESS;
+    return sulfur_quatd_from_directions(initial,current,rotation) == SULFUR_STATUS_SUCCESS;
 }
 
 void sulfur_scene_drag_end(sulfur_scene_drag *drag)

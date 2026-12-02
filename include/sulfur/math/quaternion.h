@@ -58,6 +58,7 @@ sulfur_quatd sulfur_quatd_conjugate(sulfur_quatd q);
 sulfur_status sulfur_quatd_inverse(sulfur_quatd q, sulfur_quatd *out);
 double sulfur_quatd_dot(sulfur_quatd a, sulfur_quatd b);
 sulfur_status sulfur_quatd_from_axis_angle(sulfur_vec3d axis, double radians, sulfur_quatd *out);
+sulfur_status sulfur_quatd_from_directions(sulfur_vec3d from, sulfur_vec3d to, sulfur_quatd *out);
 sulfur_status sulfur_quatd_to_axis_angle(sulfur_quatd q, sulfur_vec3d *axis, double *radians);
 sulfur_status sulfur_quatd_to_mat3(sulfur_quatd q, sulfur_mat3d *out);
 sulfur_status sulfur_quatd_to_mat4(sulfur_quatd q, sulfur_mat4d *out);

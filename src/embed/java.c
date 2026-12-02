@@ -1,0 +1,562 @@
+#define _GNU_SOURCE
+
+#include <sulfur/embed/java.h>
+
+#include "embed_internal.h"
+#include "src/embed/java_bridge.h"
+
+#include <jni.h>
+
+#include <dirent.h>
+#include <dlfcn.h>
+#include <limits.h>
+#include <stdatomic.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+
+enum {JAVA_MAX_ELEMENTS = 4096, JAVA_MAX_DEPTH = 24, JAVA_MAX_BYTES = 8U << 20};
+
+typedef struct java_binding {
+    struct java_binding *next;
+    sulfur_embed_native_fn call;
+    void *user;
+    char name[];
+} java_binding;
+
+typedef struct java_state {
+    sulfur_embed_context *context;
+    JavaVM *vm;
+    JNIEnv *jni;
+    jclass bridge, object_class, array_class, bytes_class, bool_class, int_class, real_class, text_class;
+    jmethodID create_loader, load, invoke, decode, encode, normalize;
+    jmethodID bool_value, int_value, real_value, new_bool, new_int, new_real;
+    jobject loader;
+    java_binding *bindings;
+} java_state;
+
+static atomic_flag jvm_started = ATOMIC_FLAG_INIT;
+static thread_local java_state *active_state;
+
+static sulfur_status create(sulfur_embed_context *context, const sulfur_embed_config *config, void **state,
+    sulfur_embed_diagnostic *diagnostic)
+{
+    (void)config;
+    (void)diagnostic;
+    java_state *created = calloc(1, sizeof(*created));
+    if (created == NULL) {
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    created->context = context;
+    *state = created;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static jbyteArray to_bytes(JNIEnv *jni, const void *bytes, size_t size)
+{
+    if (size > JAVA_MAX_BYTES || (bytes == NULL && size != 0)) {
+        return NULL;
+    }
+    jbyteArray array = (*jni)->NewByteArray(jni, (jsize)size);
+    if (array != NULL && size != 0) {
+        (*jni)->SetByteArrayRegion(jni, array, 0, (jsize)size, bytes);
+    }
+    return array;
+}
+
+static jstring to_string(java_state *state, const char *text, size_t size)
+{
+    JNIEnv *jni = state->jni;
+    jbyteArray bytes = to_bytes(jni, text, size);
+    jstring string = bytes == NULL ? NULL : (*jni)->CallStaticObjectMethod(jni, state->bridge, state->decode, bytes);
+    (*jni)->DeleteLocalRef(jni, bytes);
+    return string;
+}
+
+static sulfur_status from_bytes(JNIEnv *jni, jbyteArray bytes, bool text, sulfur_embed_value *value)
+{
+    if (bytes == NULL) {
+        return SULFUR_STATUS_INVALID_PROGRAM;
+    }
+    const jsize count = (*jni)->GetArrayLength(jni, bytes);
+    if (count < 0 || count > JAVA_MAX_BYTES) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    unsigned char *copy = malloc((size_t)count + 1);
+    if (copy == NULL) {
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    (*jni)->GetByteArrayRegion(jni, bytes, 0, count, (jbyte *)copy);
+    copy[count] = 0;
+    sulfur_embed_value borrowed = {.kind = text ? SULFUR_EMBED_STRING : SULFUR_EMBED_BYTES};
+    if (text) {
+        borrowed.as.string.data = (const char *)copy;
+        borrowed.as.string.size = (size_t)count;
+    } else {
+        borrowed.as.bytes.data = copy;
+        borrowed.as.bytes.size = (size_t)count;
+    }
+    const sulfur_status status = sulfur_embed_value_own(&borrowed, free, copy);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        *value = borrowed;
+    } else {
+        free(copy);
+    }
+    return status;
+}
+
+static sulfur_status from_string(java_state *state, jstring text, sulfur_embed_value *value)
+{
+    JNIEnv *jni = state->jni;
+    jbyteArray bytes = (*jni)->CallStaticObjectMethod(jni, state->bridge, state->encode, text);
+    const sulfur_status status = from_bytes(jni, bytes, true, value);
+    (*jni)->DeleteLocalRef(jni, bytes);
+    return status;
+}
+
+static sulfur_status to_java(java_state *state, const sulfur_embed_value *value, unsigned depth,
+    size_t *remaining, jobject *out)
+{
+    if (depth >= JAVA_MAX_DEPTH || *remaining == 0) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    --*remaining;
+    JNIEnv *jni = state->jni;
+    jobject object = NULL;
+    switch (value->kind) {
+    case SULFUR_EMBED_NULL:
+        *out = NULL;
+        return SULFUR_STATUS_SUCCESS;
+    case SULFUR_EMBED_BOOL:
+        object = (*jni)->CallStaticObjectMethod(jni, state->bool_class, state->new_bool, (jboolean)value->as.boolean);
+        break;
+    case SULFUR_EMBED_I64:
+    case SULFUR_EMBED_U64: {
+        int64_t integer;
+        if (sulfur_embed_value_to_i64(value, &integer) != SULFUR_STATUS_SUCCESS) {
+            return SULFUR_STATUS_INVALID_RANGE;
+        }
+        object = (*jni)->CallStaticObjectMethod(jni, state->int_class, state->new_int, (jlong)integer);
+        break;
+    }
+    case SULFUR_EMBED_F64:
+        object = (*jni)->CallStaticObjectMethod(jni, state->real_class, state->new_real, (jdouble)value->as.f64);
+        break;
+    case SULFUR_EMBED_STRING:
+        object = to_string(state, value->as.string.data, value->as.string.size);
+        break;
+    case SULFUR_EMBED_BYTES:
+        object = to_bytes(jni, value->as.bytes.data, value->as.bytes.size);
+        break;
+    case SULFUR_EMBED_ARRAY: {
+        const size_t count = value->as.array.count;
+        if (count > *remaining || (count != 0 && value->as.array.items == NULL)) {
+            return SULFUR_STATUS_INVALID_RANGE;
+        }
+        jobjectArray array = (*jni)->NewObjectArray(jni, (jsize)count, state->object_class, NULL);
+        if (array == NULL) {
+            return SULFUR_STATUS_ALLOCATION_FAILED;
+        }
+        for (size_t i = 0; i < count; ++i) {
+            jobject item;
+            const sulfur_status status = to_java(state, &value->as.array.items[i], depth + 1, remaining, &item);
+            if (status != SULFUR_STATUS_SUCCESS) {
+                (*jni)->DeleteLocalRef(jni, array);
+                return status;
+            }
+            (*jni)->SetObjectArrayElement(jni, array, (jsize)i, item);
+            (*jni)->DeleteLocalRef(jni, item);
+            if ((*jni)->ExceptionCheck(jni)) {
+                (*jni)->DeleteLocalRef(jni, array);
+                return SULFUR_STATUS_INVALID_PROGRAM;
+            }
+        }
+        object = array;
+        break;
+    }
+    default:
+        return SULFUR_STATUS_UNSUPPORTED;
+    }
+    *out = object;
+    return object != NULL ? SULFUR_STATUS_SUCCESS : SULFUR_STATUS_INVALID_PROGRAM;
+}
+
+static sulfur_status from_java(java_state *state, jobject raw, unsigned depth, size_t *remaining, sulfur_embed_value *value);
+
+static sulfur_status from_array(java_state *state, jobjectArray array, unsigned depth, size_t *remaining,
+    sulfur_embed_value *value)
+{
+    JNIEnv *jni = state->jni;
+    const jsize count = (*jni)->GetArrayLength(jni, array);
+    if (count < 0 || (size_t)count > *remaining) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    sulfur_embed_value *items = calloc(count != 0 ? (size_t)count : 1, sizeof(*items));
+    if (items == NULL) {
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    sulfur_status status = SULFUR_STATUS_SUCCESS;
+    for (jsize i = 0; i < count && status == SULFUR_STATUS_SUCCESS; ++i) {
+        jobject item = (*jni)->GetObjectArrayElement(jni, array, i);
+        status = from_java(state, item, depth + 1, remaining, &items[i]);
+        (*jni)->DeleteLocalRef(jni, item);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        const sulfur_embed_value borrowed = {.kind = SULFUR_EMBED_ARRAY, .as.array = {items, (size_t)count}};
+        status = sulfur_embed_value_retain(&borrowed, value);
+    }
+    for (jsize i = 0; i < count; ++i) {
+        sulfur_embed_value_release(&items[i]);
+    }
+    free(items);
+    return status;
+}
+
+static sulfur_status from_java(java_state *state, jobject raw, unsigned depth, size_t *remaining, sulfur_embed_value *value)
+{
+    if (depth >= JAVA_MAX_DEPTH || *remaining == 0) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    --*remaining;
+    if (raw == NULL) {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    JNIEnv *jni = state->jni;
+    jobject object = (*jni)->CallStaticObjectMethod(jni, state->bridge, state->normalize, raw);
+    if (object == NULL) {
+        return SULFUR_STATUS_UNSUPPORTED;
+    }
+    sulfur_status status = SULFUR_STATUS_SUCCESS;
+    if ((*jni)->IsInstanceOf(jni, object, state->bool_class)) {
+        *value = (sulfur_embed_value){.kind = SULFUR_EMBED_BOOL,
+            .as.boolean = (*jni)->CallBooleanMethod(jni, object, state->bool_value) != JNI_FALSE};
+    } else if ((*jni)->IsInstanceOf(jni, object, state->int_class)) {
+        *value = (sulfur_embed_value){.kind = SULFUR_EMBED_I64,
+            .as.i64 = (*jni)->CallLongMethod(jni, object, state->int_value)};
+    } else if ((*jni)->IsInstanceOf(jni, object, state->real_class)) {
+        *value = (sulfur_embed_value){.kind = SULFUR_EMBED_F64,
+            .as.f64 = (*jni)->CallDoubleMethod(jni, object, state->real_value)};
+    } else if ((*jni)->IsInstanceOf(jni, object, state->text_class)) {
+        status = from_string(state, object, value);
+    } else if ((*jni)->IsInstanceOf(jni, object, state->bytes_class)) {
+        status = from_bytes(jni, object, false, value);
+    } else if ((*jni)->IsInstanceOf(jni, object, state->array_class)) {
+        status = from_array(state, object, depth, remaining, value);
+    } else {
+        status = SULFUR_STATUS_UNSUPPORTED;
+    }
+    (*jni)->DeleteLocalRef(jni, object);
+    return status;
+}
+
+static jobject JNICALL invoke_binding(JNIEnv *jni, jclass bridge, jstring name, jobjectArray args)
+{
+    (void)bridge;
+    java_state *state = active_state;
+    sulfur_embed_value key = {0}, arguments = {0}, result = {0};
+    size_t remaining = JAVA_MAX_ELEMENTS;
+    sulfur_status status = state != NULL && name != NULL && args != NULL ?
+        from_string(state, name, &key) : SULFUR_STATUS_INVALID_ARGUMENT;
+    const java_binding *binding = status == SULFUR_STATUS_SUCCESS ? state->bindings : NULL;
+    if (binding != NULL && memchr(key.as.string.data, '\0', key.as.string.size) != NULL) {
+        binding = NULL;
+    }
+    while (binding != NULL && strcmp(binding->name, key.as.string.data) != 0) {
+        binding = binding->next;
+    }
+    jobject returned = NULL;
+    if (binding != NULL) {
+        status = from_array(state, args, 0, &remaining, &arguments);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            sulfur_embed_diagnostic diagnostic = {0};
+            status = binding->call(state->context, NULL, arguments.as.array.items, arguments.as.array.count,
+                &result, &diagnostic, binding->user);
+        }
+        if (status == SULFUR_STATUS_SUCCESS) {
+            remaining = JAVA_MAX_ELEMENTS;
+            status = to_java(state, &result, 0, &remaining, &returned);
+        }
+    } else {
+        status = SULFUR_STATUS_UNSUPPORTED;
+    }
+    sulfur_embed_value_release(&result);
+    sulfur_embed_value_release(&arguments);
+    sulfur_embed_value_release(&key);
+    if (status != SULFUR_STATUS_SUCCESS && !(*jni)->ExceptionCheck(jni)) {
+        jclass exception = (*jni)->FindClass(jni, "java/lang/SecurityException");
+        if (exception != NULL) {
+            (*jni)->ThrowNew(jni, exception, "Sulfur binding denied or invalid");
+            (*jni)->DeleteLocalRef(jni, exception);
+        }
+    }
+    return returned;
+}
+
+static jclass retain_class(JNIEnv *jni, const char *name)
+{
+    jclass local = (*jni)->FindClass(jni, name);
+    jclass global = local == NULL ? NULL : (*jni)->NewGlobalRef(jni, local);
+    (*jni)->DeleteLocalRef(jni, local);
+    return global;
+}
+
+static bool initialize_bridge(java_state *state)
+{
+    JNIEnv *jni = state->jni;
+    jclass local = (*jni)->DefineClass(jni, "SulfurJavaBridge", NULL, (const jbyte *)sulfur_java_bridge,
+        (jsize)sulfur_java_bridge_len);
+    if (local == NULL) {
+        return false;
+    }
+    state->bridge = (*jni)->NewGlobalRef(jni, local);
+    (*jni)->DeleteLocalRef(jni, local);
+    if (state->bridge == NULL) {
+        return false;
+    }
+    JNINativeMethod native = {.name = "call", .signature = "(Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/Object;"};
+    jobject (JNICALL *function)(JNIEnv *, jclass, jstring, jobjectArray) = invoke_binding;
+    static_assert(sizeof(native.fnPtr) == sizeof(function));
+    memcpy(&native.fnPtr, &function, sizeof(function));
+    if ((*jni)->RegisterNatives(jni, state->bridge, &native, 1) != JNI_OK) {
+        return false;
+    }
+    state->object_class = retain_class(jni, "java/lang/Object");
+    state->array_class = retain_class(jni, "[Ljava/lang/Object;");
+    state->bytes_class = retain_class(jni, "[B");
+    state->bool_class = retain_class(jni, "java/lang/Boolean");
+    state->int_class = retain_class(jni, "java/lang/Long");
+    state->real_class = retain_class(jni, "java/lang/Double");
+    state->text_class = retain_class(jni, "java/lang/String");
+    if (state->object_class == NULL || state->array_class == NULL || state->bytes_class == NULL ||
+        state->bool_class == NULL || state->int_class == NULL || state->real_class == NULL || state->text_class == NULL) {
+        return false;
+    }
+    state->create_loader = (*jni)->GetMethodID(jni, state->bridge, "<init>", "()V");
+    state->load = (*jni)->GetMethodID(jni, state->bridge, "load", "([B)V");
+    state->invoke = (*jni)->GetMethodID(jni, state->bridge, "invoke",
+        "(Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/Object;");
+    state->decode = (*jni)->GetStaticMethodID(jni, state->bridge, "decode", "([B)Ljava/lang/String;");
+    state->encode = (*jni)->GetStaticMethodID(jni, state->bridge, "encode", "(Ljava/lang/String;)[B");
+    state->normalize = (*jni)->GetStaticMethodID(jni, state->bridge, "normalize", "(Ljava/lang/Object;)Ljava/lang/Object;");
+    state->bool_value = (*jni)->GetMethodID(jni, state->bool_class, "booleanValue", "()Z");
+    state->int_value = (*jni)->GetMethodID(jni, state->int_class, "longValue", "()J");
+    state->real_value = (*jni)->GetMethodID(jni, state->real_class, "doubleValue", "()D");
+    state->new_bool = (*jni)->GetStaticMethodID(jni, state->bool_class, "valueOf", "(Z)Ljava/lang/Boolean;");
+    state->new_int = (*jni)->GetStaticMethodID(jni, state->int_class, "valueOf", "(J)Ljava/lang/Long;");
+    state->new_real = (*jni)->GetStaticMethodID(jni, state->real_class, "valueOf", "(D)Ljava/lang/Double;");
+    jmethodID warm = (*jni)->GetStaticMethodID(jni, state->bridge, "warm", "()V");
+    if (state->create_loader == NULL || state->load == NULL || state->invoke == NULL || state->decode == NULL ||
+        state->encode == NULL || state->normalize == NULL || state->bool_value == NULL || state->int_value == NULL ||
+        state->real_value == NULL || state->new_bool == NULL || state->new_int == NULL || state->new_real == NULL || warm == NULL) {
+        return false;
+    }
+    (*jni)->CallStaticVoidMethod(jni, state->bridge, warm);
+    return !(*jni)->ExceptionCheck(jni);
+}
+
+static sulfur_status initialize(void *user, sulfur_embed_diagnostic *diagnostic)
+{
+    java_state *state = user;
+    if (atomic_flag_test_and_set(&jvm_started)) {
+        diagnostic->kind = SULFUR_EMBED_ERROR_RUNTIME;
+        snprintf(diagnostic->message, sizeof(diagnostic->message), "Only one JVM may be initialized per process");
+        return SULFUR_STATUS_RESOURCE_BUSY;
+    }
+    JavaVMOption options[] = {
+        {.optionString = "-Xint"}, {.optionString = "-Xshare:off"}, {.optionString = "-Xms16m"},
+        {.optionString = "-Xmx128m"}, {.optionString = "-Xss1024k"}, {.optionString = "-XX:+UseSerialGC"},
+        {.optionString = "-XX:ActiveProcessorCount=1"}, {.optionString = "-XX:MaxMetaspaceSize=64m"},
+        {.optionString = "-XX:ReservedCodeCacheSize=32m"}, {.optionString = "-XX:InitialCodeCacheSize=32m"},
+        {.optionString = "-XX:-UseCompressedClassPointers"}, {.optionString = "-XX:-UseCompressedOops"},
+        {.optionString = "-XX:+DisableAttachMechanism"}, {.optionString = "-XX:-EnableDynamicAgentLoading"},
+        {.optionString = "-XX:-UsePerfData"}, {.optionString = "-XX:-CreateCoredumpOnCrash"},
+        {.optionString = "-Djava.class.path="}, {.optionString = "-Djava.library.path="},
+        {.optionString = "-Duser.home=/"}, {.optionString = "-Duser.dir=/"}, {.optionString = "-Djava.io.tmpdir=/"},
+        {.optionString = "--illegal-native-access=deny"},
+    };
+    JavaVMInitArgs args = {.version = JNI_VERSION_1_8, .options = options,
+        .nOptions = sizeof(options) / sizeof(options[0]), .ignoreUnrecognized = JNI_FALSE};
+    const jint status = JNI_CreateJavaVM(&state->vm, (void **)&state->jni, &args);
+    if (status != JNI_OK || !initialize_bridge(state)) {
+        if (state->jni != NULL) {
+            (*state->jni)->ExceptionClear(state->jni);
+        }
+        diagnostic->kind = SULFUR_EMBED_ERROR_RUNTIME;
+        diagnostic->native_code = status;
+        snprintf(diagnostic->message, sizeof(diagnostic->message), "Could not initialize the Java runtime or JNI bridge");
+        return SULFUR_STATUS_INITIALIZATION_FAILED;
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static sulfur_status report(java_state *state, sulfur_status status, sulfur_embed_diagnostic *diagnostic)
+{
+    JNIEnv *jni = state->jni;
+    jthrowable thrown = (*jni)->ExceptionOccurred(jni);
+    if (thrown == NULL) {
+        return status;
+    }
+    (*jni)->ExceptionClear(jni);
+    diagnostic->kind = SULFUR_EMBED_ERROR_RUNTIME;
+    jclass object = (*jni)->GetObjectClass(jni, thrown);
+    jmethodID describe = object != NULL ? (*jni)->GetMethodID(jni, object, "toString", "()Ljava/lang/String;") : NULL;
+    jstring text = describe != NULL ? (*jni)->CallObjectMethod(jni, thrown, describe) : NULL;
+    sulfur_embed_value message = {0};
+    if (text != NULL && from_string(state, text, &message) == SULFUR_STATUS_SUCCESS) {
+        snprintf(diagnostic->message, sizeof(diagnostic->message), "%s", message.as.string.data);
+    } else {
+        snprintf(diagnostic->message, sizeof(diagnostic->message), "Java exception");
+    }
+    sulfur_embed_value_release(&message);
+    (*jni)->ExceptionClear(jni);
+    return SULFUR_STATUS_INVALID_PROGRAM;
+}
+
+static sulfur_status add_bindings(java_state *state, const sulfur_embed_binding *bindings, size_t count)
+{
+    for (size_t i = 0; i < count; ++i) {
+        const sulfur_embed_binding *binding = &bindings[i];
+        if (binding->kind != SULFUR_EMBED_BIND_FUNCTION) {
+            return SULFUR_STATUS_UNSUPPORTED;
+        }
+        char name[256];
+        const char *space = binding->space == NULL ? "" : binding->space;
+        const int length = snprintf(name, sizeof(name), "%s%s%s", space, *space == 0 ? "" : ".", binding->name);
+        if (length < 0 || (size_t)length >= sizeof(name)) {
+            return SULFUR_STATUS_INVALID_RANGE;
+        }
+        java_binding *entry = malloc(sizeof(*entry) + (size_t)length + 1);
+        if (entry == NULL) {
+            return SULFUR_STATUS_ALLOCATION_FAILED;
+        }
+        *entry = (java_binding){.next = state->bindings, .call = binding->as.function.call,
+            .user = binding->as.function.user};
+        memcpy(entry->name, name, (size_t)length + 1);
+        state->bindings = entry;
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static sulfur_status execute(void *user, const sulfur_embed_request *request, sulfur_embed_value *result,
+    sulfur_embed_diagnostic *diagnostic)
+{
+    java_state *state = user;
+    JNIEnv *jni = state->jni;
+    if (request->operation == SULFUR_EMBED_REGISTER_BINDINGS) {
+        return add_bindings(state, request->as.bind.bindings, request->as.bind.count);
+    }
+    if ((*jni)->PushLocalFrame(jni, JAVA_MAX_DEPTH * 4) != JNI_OK) {
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    sulfur_status status = SULFUR_STATUS_INVALID_ARGUMENT;
+    java_state *previous = active_state;
+    active_state = state;
+    if (request->operation == SULFUR_EMBED_LOAD_ARTIFACT) {
+        jbyteArray artifact = to_bytes(jni, request->as.artifact.data, request->as.artifact.size);
+        jobject loader = artifact != NULL ? (*jni)->NewObject(jni, state->bridge, state->create_loader) : NULL;
+        if (loader != NULL) {
+            (*jni)->CallVoidMethod(jni, loader, state->load, artifact);
+            if (!(*jni)->ExceptionCheck(jni)) {
+                jobject retained = (*jni)->NewGlobalRef(jni, loader);
+                if (retained != NULL) {
+                    (*jni)->DeleteGlobalRef(jni, state->loader);
+                    state->loader = retained;
+                    status = SULFUR_STATUS_SUCCESS;
+                }
+            }
+        }
+    } else if (request->operation == SULFUR_EMBED_CALL && state->loader != NULL && request->as.call.name != NULL) {
+        const sulfur_embed_value arguments = {.kind = SULFUR_EMBED_ARRAY,
+            .as.array = {request->as.call.arguments, request->as.call.count}};
+        jstring name = to_string(state, request->as.call.name, strlen(request->as.call.name));
+        if (name != NULL) {
+            jobject array = NULL;
+            size_t remaining = JAVA_MAX_ELEMENTS;
+            status = to_java(state, &arguments, 0, &remaining, &array);
+            if (status == SULFUR_STATUS_SUCCESS) {
+                jobject returned = (*jni)->CallObjectMethod(jni, state->loader, state->invoke, name, array);
+                if (!(*jni)->ExceptionCheck(jni)) {
+                    remaining = JAVA_MAX_ELEMENTS;
+                    status = from_java(state, returned, 0, &remaining, result);
+                }
+            }
+        }
+    }
+    status = report(state, status, diagnostic);
+    active_state = previous;
+    (*jni)->PopLocalFrame(jni, NULL);
+    return status;
+}
+
+static void destroy(void *user)
+{
+    java_state *state = user;
+    if (state->jni != NULL) {
+        JNIEnv *jni = state->jni;
+        const jobject references[] = {state->loader, state->bridge, state->object_class, state->array_class,
+            state->bytes_class, state->bool_class, state->int_class, state->real_class, state->text_class};
+        for (size_t i = 0; i < sizeof(references) / sizeof(references[0]); ++i) {
+            (*jni)->DeleteGlobalRef(jni, references[i]);
+        }
+        (*state->vm)->DestroyJavaVM(state->vm);
+    }
+    while (state->bindings != NULL) {
+        java_binding *entry = state->bindings;
+        state->bindings = entry->next;
+        free(entry);
+    }
+    free(state);
+}
+
+static const sulfur_embed_adapter adapter = {
+    .abi_version = SULFUR_EMBED_ABI_VERSION, .struct_size = sizeof(adapter), .name = "java", .version = "25.0.5.1+2",
+    .capabilities = SULFUR_EMBED_SUPPORTS(SULFUR_EMBED_LOAD_ARTIFACT) | SULFUR_EMBED_SUPPORTS(SULFUR_EMBED_CALL) |
+        SULFUR_EMBED_SUPPORTS(SULFUR_EMBED_REGISTER_BINDINGS),
+    .create = create, .initialize = initialize, .destroy = destroy, .execute = execute,
+};
+
+const sulfur_embed_adapter *sulfur_embed_java_adapter(void)
+{
+    return &adapter;
+}
+
+int sulfur_embed_java_runtime_image_fd(void)
+{
+    void *address;
+    jint (JNICALL *create_vm)(JavaVM **, void **, void *) = JNI_CreateJavaVM;
+    static_assert(sizeof(address) == sizeof(create_vm));
+    memcpy(&address, &create_vm, sizeof(address));
+    Dl_info module;
+    char path[PATH_MAX];
+    if (dladdr(address, &module) == 0 || realpath(module.dli_fname, path) == NULL) {
+        return -1;
+    }
+    const char suffix[] = "/server/libjvm.so";
+    const size_t length = strlen(path);
+    if (length < sizeof(suffix) - 1 || strcmp(path + length - sizeof(suffix) + 1, suffix) != 0) {
+        return -1;
+    }
+    strcpy(path + length - sizeof(suffix) + 1, "/modules");
+    struct stat expected;
+    if (stat(path, &expected) != 0 || !S_ISREG(expected.st_mode)) {
+        return -1;
+    }
+    DIR *files = opendir("/proc/self/fd");
+    if (files == NULL) {
+        return -1;
+    }
+    int found = -1;
+    for (struct dirent *entry = readdir(files); entry != NULL; entry = readdir(files)) {
+        char *end;
+        const long fd = strtol(entry->d_name, &end, 10);
+        struct stat opened;
+        if (*end == '\0' && fd >= 0 && fd <= INT_MAX && fstat((int)fd, &opened) == 0 &&
+            opened.st_dev == expected.st_dev && opened.st_ino == expected.st_ino) {
+            found = (int)fd;
+            break;
+        }
+    }
+    closedir(files);
+    return found;
+}

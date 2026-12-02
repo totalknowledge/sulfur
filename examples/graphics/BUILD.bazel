@@ -166,6 +166,7 @@ cc_binary(
     name = "x3d",
     srcs = ["x3d.c"],
     data = [
+        "//:sulfur_embed_javascript_worker",
         "cameras/SulfurTimeSensors.x3d",
         "cameras/SulfurCameraAtmosphere.x3d",
         "elevation_grid/SulfurElevationGrid.x3d",
