@@ -133,6 +133,8 @@ static sulfur_status open_document(x3d_remote_scene *job, const char *source, co
     sulfur_x3d_config_default(&config);
     config.resolve_relative = resolve_gallery_asset;
     config.skip_invalid_polygon_faces = true;
+    config.skip_invalid_interpolators = true;
+    config.recover_malformed_assets = true;
     config.cancelled = remote_cancelled;
     config.cancel_user = job;
     config.resolve_user = job;
@@ -206,6 +208,8 @@ sulfur_status x3d_remote_load_inline(x3d_remote_scene *scene,sulfur_x3d_inline_j
     sulfur_x3d_config_default(&config);
     config.resolve_relative = resolve_gallery_asset;
     config.skip_invalid_polygon_faces = true;
+    config.skip_invalid_interpolators = true;
+    config.recover_malformed_assets = true;
     config.cancelled = remote_cancelled;
     config.cancel_user = scene;
     config.resolve_user = scene;

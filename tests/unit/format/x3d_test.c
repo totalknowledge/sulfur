@@ -4593,6 +4593,357 @@ static void test_x3d_invalid_prototypes(void **state)
     }
 }
 
+static void test_x3d_hanim_skeleton(void **state)
+{
+    (void)state;
+    const char xml[] = START
+        "<HAnimHumanoid DEF='Human' name='figure' version='2.0' skeletalConfiguration='BASIC' loa='2'"
+        " translation='10 0 0' bboxSize='20 20 20'>"
+        "<HAnimJoint DEF='Root' containerField='skeleton' name='humanoid_root' translation='2 0 0'>"
+        "<HAnimJoint DEF='Bend' center='1 0 0' llimit='-0.1 0 0' ulimit='0.1 0 0' stiffness='1 0 0'"
+        " limitOrientation='0 0 1 1'>"
+        "<HAnimSegment DEF='Part' mass='2' centerOfMass='2 0 0' momentsOfInertia='3 0 0 0 2 0 0 0 1'>"
+        "<Coordinate DEF='PartCoord' point='0 0 0 1 0 0 0 1 0'/>"
+        "<HAnimSite DEF='Marker' translation='2 0 0' scale='2 1 1'>"
+        "<Shape DEF='BoxShape'><Box/></Shape><Viewpoint DEF='Following' position='0 0 3'/></HAnimSite>"
+        "</HAnimSegment></HAnimJoint></HAnimJoint>"
+        "<HAnimJoint USE='Root' containerField='joints'/><HAnimJoint USE='Bend' containerField='joints'/>"
+        "<HAnimSegment USE='Part' containerField='segments'/><HAnimSite USE='Marker' containerField='sites'/>"
+        "<HAnimSite DEF='Fixed' containerField='viewpoints' translation='0 5 0'><Viewpoint position='0 0 3'/>"
+        "</HAnimSite></HAnimHumanoid>"
+        "<TimeSensor DEF='Clock' cycleInterval='2' loop='true'/>"
+        "<PositionInterpolator DEF='Shift' key='0 1' keyValue='2 0 0 4 0 0'/>"
+        "<OrientationInterpolator DEF='Turn' key='0 1' keyValue='0 0 1 0 0 0 1 3.1415926'/>"
+        "<ROUTE fromNode='Clock' fromField='fraction_changed' toNode='Shift' toField='set_fraction'/>"
+        "<ROUTE fromNode='Clock' fromField='fraction_changed' toNode='Turn' toField='set_fraction'/>"
+        "<ROUTE fromNode='Shift' fromField='value_changed' toNode='Root' toField='set_translation'/>"
+        "<ROUTE fromNode='Turn' fromField='value_changed' toNode='Bend' toField='set_rotation'/>" END;
+    sulfur_x3d_document *document;
+    sulfur_x3d *model;
+    sulfur_scene_instance *instance, *independent;
+    sulfur_x3d_runtime *runtime;
+    assert_int_equal(load(xml,NULL,NULL,&document),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_document_convert(document,NULL,&model),SULFUR_STATUS_SUCCESS);
+    const sulfur_scene_asset *asset = sulfur_x3d_get_scene(model);
+    assert_int_equal(asset->mesh_count,1);
+    assert_int_equal(asset->camera_count,2);
+    assert_int_equal(sulfur_x3d_get_scene_info(model)->unsupported_count,0);
+    const sulfur_x3d_binding human = named_binding(document,model,"Human"), bend = named_binding(document,model,"Bend");
+    const sulfur_x3d_binding part = named_binding(document,model,"Part"), marker = named_binding(document,model,"Marker");
+    const sulfur_x3d_binding box = named_binding(document,model,"BoxShape"), fixed = named_binding(document,model,"Fixed");
+    assert_true(human.has_bounds);
+    assert_float_equal(human.bounds_size.x,20,1e-6);
+    assert_string_equal(sulfur_scene_get_definition(asset->native_scene,human.definition)->name,"figure");
+    assert_true(sulfur_scene_get_definition(asset->native_scene,bend.definition)->joint);
+    assert_float_equal(sulfur_x3d_find_field(document,bend.source_node,"llimit")->value.numbers[0],-.1,1e-6);
+    assert_float_equal(sulfur_x3d_find_field(document,part.source_node,"momentsOfInertia")->value.numbers[4],2,1e-6);
+    const uint32_t place = sulfur_scene_next_occurrence(asset,marker.definition,UINT32_MAX);
+    const uint32_t fixed_place = sulfur_scene_next_occurrence(asset,fixed.definition,UINT32_MAX);
+    assert_int_not_equal(place,UINT32_MAX);
+    assert_int_not_equal(fixed_place,UINT32_MAX);
+    assert_int_equal(sulfur_scene_next_occurrence(asset,marker.definition,place),UINT32_MAX);
+    const uint32_t part_place = sulfur_scene_next_occurrence(asset,part.definition,UINT32_MAX);
+    assert_int_equal(sulfur_scene_next_occurrence(asset,part.definition,part_place),UINT32_MAX);
+    assert_int_equal(sulfur_scene_instance_create(asset,&instance),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_create(asset,&independent),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_update(independent),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_runtime_create(model,instance,&runtime),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_runtime_step(runtime,0,1),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_runtime_step(runtime,1,1),SULFUR_STATUS_SUCCESS);
+    sulfur_mat4d world;
+    assert_int_equal(sulfur_scene_instance_get_world_f64(instance,place,&world,NULL),SULFUR_STATUS_SUCCESS);
+    assert_float_equal(world.m[3],14,1e-5);
+    assert_float_equal(world.m[7],1,1e-5);
+    assert_float_equal(world.m[4],2,1e-5);
+    assert_int_equal(sulfur_scene_instance_get_world_f64(independent,place,&world,NULL),SULFUR_STATUS_SUCCESS);
+    assert_float_equal(world.m[7],0,1e-5);
+    assert_int_equal(sulfur_scene_instance_get_world_f64(instance,fixed_place,&world,NULL),SULFUR_STATUS_SUCCESS);
+    assert_float_equal(world.m[3],10,1e-5);
+    assert_float_equal(world.m[7],5,1e-5);
+    assert_int_equal(sulfur_x3d_runtime_send(runtime,0,bend.source_node,"set_visible",SULFUR_X3D_SFBOOL,
+        (const double[]){0},1),SULFUR_STATUS_SUCCESS);
+    bool visible;
+    assert_int_equal(sulfur_scene_instance_get_visible(instance,place,&visible),SULFUR_STATUS_SUCCESS);
+    assert_false(visible);
+    const sulfur_x3d_node_ref target = {0,bend.source_node};
+    assert_int_equal(sulfur_x3d_runtime_send_nodes(runtime,target,"addChildren",SULFUR_X3D_MFNODE,
+        &(const sulfur_x3d_node_ref){0,box.source_node},1),SULFUR_STATUS_INVALID_ARGUMENT);
+    const sulfur_x3d_node_ref segment = {0,part.source_node};
+    assert_int_equal(sulfur_x3d_runtime_send_nodes(runtime,target,"removeChildren",SULFUR_X3D_MFNODE,
+        &segment,1),SULFUR_STATUS_SUCCESS);
+    assert_false(sulfur_scene_occurrence_exists(sulfur_scene_instance_get_asset(instance),part_place));
+    assert_true(sulfur_scene_occurrence_exists(sulfur_scene_instance_get_asset(independent),part_place));
+    assert_int_equal(sulfur_x3d_runtime_send_nodes(runtime,target,"addChildren",SULFUR_X3D_MFNODE,
+        &segment,1),SULFUR_STATUS_SUCCESS);
+    assert_int_not_equal(sulfur_scene_next_occurrence(sulfur_scene_instance_get_asset(instance),part.definition,UINT32_MAX),UINT32_MAX);
+    sulfur_x3d_runtime_destroy(runtime);
+    sulfur_scene_instance_destroy(independent);
+    sulfur_scene_instance_destroy(instance);
+    sulfur_x3d_destroy(model);
+    sulfur_x3d_document_destroy(document);
+}
+
+static sulfur_status hanim_pick_deform(const sulfur_scene_instance *instance,uint32_t occurrence,
+    sulfur_vec3f *positions,sulfur_vec3f *normals,uint32_t count,void *user)
+{
+    (void)user;
+    return sulfur_scene_deform_cpu(instance,occurrence,positions,normals,NULL,count);
+}
+
+static void test_x3d_hanim_deformation(void **state)
+{
+    (void)state;
+    const char xml[] = START
+        "<HAnimHumanoid DEF='Human' name='figure' version='2.0' translation='1 0 0' jointBindingPositions='2 0 0 0 0 0'>"
+        "<Coordinate DEF='LivePoints' containerField='skinCoord' point='13 0 0 12 1 0 12 0 1 12 -1 0'/>"
+        "<Coordinate containerField='skinBindingCoords' point='3 0 0 2 1 0 2 0 1 2 -1 0'/>"
+        "<Normal DEF='LiveNormals' containerField='skinNormal' vector='0 1 0'/>"
+        "<Normal containerField='skinBindingNormals' vector='1 0 0'/>"
+        "<HAnimJoint DEF='Root' containerField='skeleton' name='humanoid_root' translation='2 0 0'"
+        " skinCoordIndex='0 0 1 2 3' skinCoordWeight='0.125 0.125 1 1 1'>"
+        "<HAnimSegment DEF='Bone' name='bone'>"
+        "<Coordinate DEF='BonePoints' point='0 0 0 1 0 0 0 1 0'/>"
+        "<HAnimDisplacer DEF='BoneMove' coordIndex='0' displacements='1 0 0' weight='-0.25' name='bone-offset'/>"
+        "<Shape DEF='Rigid'><IndexedFaceSet coordIndex='0 1 2 -1'><Coordinate USE='BonePoints'/></IndexedFaceSet></Shape>"
+        "</HAnimSegment>"
+        "<HAnimJoint DEF='Bend' name='bend' skinCoordIndex='0 0 0' skinCoordWeight='0.25 0.25 0.25'>"
+        "<HAnimDisplacer DEF='One' coordIndex='0' displacements='1 0 0'/>"
+        "<HAnimDisplacer DEF='Two' coordIndex='0' displacements='0 1 0' weight='0.25'/>"
+        "</HAnimJoint></HAnimJoint>"
+        "<HAnimJoint USE='Root' containerField='joints'/><HAnimJoint USE='Bend' containerField='joints'/>"
+        "<Shape DEF='Surface' containerField='skin'><IndexedFaceSet coordIndex='0 1 2 -1 0 2 3 -1'"
+        " texCoordIndex='0 1 2 -1 3 2 1 -1' normalIndex='0 0 0 -1 0 0 0 -1'>"
+        "<Coordinate USE='LivePoints'/><Normal USE='LiveNormals'/>"
+        "<TextureCoordinate point='0 0 1 0 0 1 1 1'/></IndexedFaceSet></Shape>"
+        "</HAnimHumanoid><Transform translation='10 0 0'><HAnimHumanoid USE='Human'/></Transform>" END;
+    sulfur_x3d_document *document;
+    sulfur_x3d *model;
+    sulfur_x3d_runtime *runtime;
+    sulfur_scene_instance *instance, *independent;
+    sulfur_x3d_document_diagnostic diagnostic;
+    assert_int_equal(load(xml,NULL,&diagnostic,&document),SULFUR_STATUS_SUCCESS);
+    const sulfur_status status = sulfur_x3d_document_convert(document,&diagnostic,&model);
+    if (status != SULFUR_STATUS_SUCCESS) fprintf(stderr,"HAnim conversion %s: %s\n",diagnostic.field,diagnostic.reason);
+    assert_int_equal(status,SULFUR_STATUS_SUCCESS);
+    const sulfur_x3d_binding surface = named_binding(document,model,"Surface"), rigid = named_binding(document,model,"Rigid");
+    const sulfur_x3d_binding bend = named_binding(document,model,"Bend");
+    const uint32_t displacer = sulfur_x3d_find_def(document,"One")->id;
+    sulfur_x3d_document_destroy(document);
+    const sulfur_scene_asset *asset = sulfur_x3d_get_scene(model);
+    const uint32_t occurrence = sulfur_scene_next_occurrence(asset,surface.definition,UINT32_MAX);
+    const uint32_t reused = sulfur_scene_next_occurrence(asset,surface.definition,occurrence);
+    const uint32_t segment = sulfur_scene_next_occurrence(asset,rigid.definition,UINT32_MAX);
+    assert_int_not_equal(occurrence,UINT32_MAX);
+    assert_int_not_equal(reused,UINT32_MAX);
+    assert_int_not_equal(segment,UINT32_MAX);
+    assert_int_equal(sulfur_scene_instance_create(asset,&instance),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_create(asset,&independent),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_update(independent),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_runtime_create(model,instance,&runtime),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_runtime_step(runtime,0,1),SULFUR_STATUS_SUCCESS);
+    const sulfur_scene_mesh *mesh = sulfur_scene_node_mesh(instance,occurrence);
+    assert_non_null(mesh->skin);
+    assert_int_equal(mesh->skin->joint_count,2);
+    assert_int_equal(mesh->morph_count,2);
+    assert_int_equal(mesh->geometry.vertex_count,5);
+    assert_int_equal(sulfur_scene_node_mesh(instance,segment)->morph_count,1);
+    assert_string_equal(sulfur_scene_node_mesh(instance,segment)->morphs[0].name,"bone-offset");
+    sulfur_mat4f palette[2];
+    assert_int_equal(sulfur_scene_skin_palette(instance,occurrence,palette,NULL,2),SULFUR_STATUS_SUCCESS);
+    for (size_t i = 0; i < 2; ++i) {
+        assert_float_equal(palette[i].m[0],1,1e-5);
+        assert_float_equal(palette[i].m[3],0,1e-5);
+    }
+    assert_int_equal(sulfur_x3d_runtime_send(runtime,0,bend.source_node,"set_rotation",SULFUR_X3D_SFROTATION,
+        (const double[]){0,0,1,1.5707963267948966},4),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_runtime_send(runtime,0,displacer,"set_weight",SULFUR_X3D_SFFLOAT,
+        (const double[]){-.5},1),SULFUR_STATUS_SUCCESS);
+    sulfur_vec3f positions[6], normals[6], repeat[6], original[6];
+    assert_int_equal(sulfur_scene_deform_cpu(instance,occurrence,positions,normals,NULL,6),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_deform_cpu(instance,reused,repeat,NULL,NULL,6),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_deform_cpu(independent,occurrence,original,NULL,NULL,6),SULFUR_STATUS_SUCCESS);
+    uint32_t seam_vertices = 0;
+    for (uint32_t i = 0; i < mesh->geometry.vertex_count; ++i) {
+        if (mesh->geometry.positions[i].x != 3) continue;
+        ++seam_vertices;
+        assert_int_equal(mesh->skin->first_influence[i+1]-mesh->skin->first_influence[i],5);
+        assert_float_equal(positions[i].x,2,1e-5);
+        assert_float_equal(positions[i].y,.25,1e-5);
+        assert_float_equal(normals[i].x,.31622776,1e-5);
+        assert_float_equal(normals[i].y,.9486833,1e-5);
+        assert_float_equal(repeat[i].x,positions[i].x,1e-5);
+        assert_float_equal(repeat[i].y,positions[i].y,1e-5);
+        assert_float_equal(original[i].x,3,1e-5);
+        assert_float_equal(original[i].y,.25,1e-5);
+    }
+    assert_int_equal(seam_vertices,2);
+    assert_int_equal(sulfur_scene_deform_cpu(instance,segment,positions,NULL,NULL,6),SULFUR_STATUS_SUCCESS);
+    assert_float_equal(positions[0].x,-.25,1e-5);
+    sulfur_aabbd bounds, second_bounds;
+    assert_int_equal(sulfur_scene_deformed_bounds(instance,occurrence,&bounds),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_deformed_bounds(instance,reused,&second_bounds),SULFUR_STATUS_SUCCESS);
+    assert_float_equal(fmin(bounds.max.x,second_bounds.max.x),3,1e-5);
+    assert_float_equal(fmax(bounds.max.x,second_bounds.max.x),13,1e-5);
+    const sulfur_rayd ray = {.origin = {10,.55,.2},.direction = {-1,0,0}};
+    sulfur_scene_pick_hit hit;
+    size_t hits;
+    assert_int_equal(sulfur_scene_instance_pick(instance,ray,20,hanim_pick_deform,NULL,&hit,1,&hits),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(hits,1);
+    assert_int_equal(hit.occurrence,bounds.max.x < second_bounds.max.x ? occurrence : reused);
+    assert_float_equal(hit.distance,7,1e-5);
+    assert_int_equal(sulfur_x3d_runtime_send(runtime,0,displacer,"set_displacements",SULFUR_X3D_MFVEC3F,
+        (const double[]){2,0,0},3),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_deform_cpu(instance,occurrence,positions,normals,NULL,6),SULFUR_STATUS_SUCCESS);
+    for (uint32_t i = 0; i < mesh->geometry.vertex_count; ++i) {
+        if (mesh->geometry.positions[i].x == 3) assert_float_equal(positions[i].y,-.25,1e-5);
+    }
+    assert_int_equal(sulfur_x3d_runtime_send(runtime,0,displacer,"set_coordIndex",SULFUR_X3D_MFINT32,
+        (const double[]){7},1),SULFUR_STATUS_INVALID_RANGE);
+    assert_int_equal(sulfur_x3d_runtime_send(runtime,0,displacer,"set_coordIndex",SULFUR_X3D_MFINT32,
+        (const double[]){1},1),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_deform_cpu(instance,occurrence,positions,normals,NULL,6),SULFUR_STATUS_SUCCESS);
+    for (uint32_t i = 0; i < mesh->geometry.vertex_count; ++i) {
+        if (mesh->geometry.positions[i].y == 1) assert_float_equal(positions[i].y,0,1e-5);
+    }
+    sulfur_x3d_runtime_destroy(runtime);
+    sulfur_scene_instance_destroy(independent);
+    sulfur_scene_instance_destroy(instance);
+    sulfur_x3d_destroy(model);
+}
+
+static void test_x3d_hanim_motion(void **state)
+{
+    (void)state;
+    const char xml[] = START
+        "<HAnimHumanoid DEF='Human' name='actor' motionsEnabled='true false'>"
+        "<Coordinate DEF='Points' containerField='skinCoord' point='0 0 0 1 0 0 0 1 0'/>"
+        "<HAnimJoint DEF='Joint' name='humanoid_root' containerField='skeleton' translation='0 2 0' "
+        "skinCoordIndex='0 1 2' skinCoordWeight='1 1 1'/>"
+        "<Shape DEF='Skin' containerField='skin'><IndexedFaceSet coordIndex='0 1 2 -1'>"
+        "<Coordinate USE='Points'/></IndexedFaceSet></Shape>"
+        "<HAnimMotion DEF='Move' name='motion' joints='humanoid_root, IGNORED' "
+        "channels='4 Xposition Zrotation Xrotation Yposition, 1 Zposition' channelsEnabled='true true true false' "
+        "frameDuration='0.5' frameIncrement='2' loop='true' startFrame='1' endFrame='4' "
+        "values='0 0 0 99 0 1 90 90 99 0 2 0 0 99 0 3 0 0 99 0 4 0 0 99 0'/>"
+        "<HAnimMotion DEF='Scale' name='scale' joints='humanoid_root' channels='1 Zscale' "
+        "frameDuration='0.5' frameIncrement='0' values='2 3'/>"
+        "</HAnimHumanoid><TimeSensor DEF='Clock' cycleInterval='10' enabled='false'/>"
+        "<ROUTE fromNode='Move' fromField='cycleTime' toNode='Clock' toField='set_startTime'/>" END;
+    sulfur_x3d_document *document;
+    sulfur_x3d *model;
+    sulfur_scene_instance *instance,*independent;
+    sulfur_x3d_runtime *runtime,*other;
+    assert_int_equal(load(xml,NULL,NULL,&document),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_document_convert(document,NULL,&model),SULFUR_STATUS_SUCCESS);
+    const uint32_t motion = sulfur_x3d_find_def(document,"Move")->id;
+    const uint32_t scale = sulfur_x3d_find_def(document,"Scale")->id;
+    const uint32_t humanoid = sulfur_x3d_find_def(document,"Human")->id;
+    const sulfur_x3d_binding joint = named_binding(document,model,"Joint"), skin = named_binding(document,model,"Skin");
+    sulfur_x3d_document_destroy(document);
+    const sulfur_scene_asset *asset = sulfur_x3d_get_scene(model);
+    const uint32_t occurrence = sulfur_scene_next_occurrence(asset,joint.definition,UINT32_MAX);
+    const uint32_t surface = sulfur_scene_next_occurrence(asset,skin.definition,UINT32_MAX);
+    assert_int_equal(sulfur_scene_instance_create(asset,&instance),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_create(asset,&independent),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_runtime_create(model,instance,&runtime),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_runtime_create(model,independent,&other),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_runtime_motion_count(runtime),2);
+    sulfur_x3d_runtime_trace(runtime,true);
+    assert_int_equal(sulfur_x3d_runtime_step(runtime,10,1),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_runtime_step(other,20,1),SULFUR_STATUS_SUCCESS);
+    sulfur_x3d_motion_info info;
+    assert_int_equal(sulfur_x3d_runtime_get_motion(runtime,0,&info),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(info.frame_count,5);
+    assert_int_equal(info.frame,1);
+    assert_float_equal(sulfur_x3d_runtime_motion_deadline(runtime),10.5,1e-6);
+    assert_true(info.running);
+    sulfur_mat4d world;
+    assert_int_equal(sulfur_scene_instance_get_world_f64(instance,occurrence,&world,NULL),SULFUR_STATUS_SUCCESS);
+    assert_float_equal(world.m[3],1,1e-5);
+    assert_float_equal(world.m[7],2,1e-5);
+    assert_float_equal(world.m[2],1,1e-5);
+    assert_float_equal(world.m[4],1,1e-5);
+    assert_float_equal(world.m[9],1,1e-5);
+    sulfur_vec3f points[3];
+    assert_int_equal(sulfur_scene_deform_cpu(instance,surface,points,NULL,NULL,3),SULFUR_STATUS_SUCCESS);
+    assert_float_equal(points[0].x,1,1e-5);
+    assert_int_equal(sulfur_x3d_runtime_step(runtime,10.5,1),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_runtime_get_motion(runtime,0,&info),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(info.frame,3);
+    assert_int_equal(sulfur_x3d_runtime_step(runtime,11.1,1),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_runtime_get_motion(runtime,0,&info),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(info.frame,1);
+    const sulfur_x3d_route_trace *trace = sulfur_x3d_runtime_get_trace(runtime,0);
+    assert_int_equal(trace->deliveries,2);
+    assert_float_equal(trace->timestamp,11,1e-8);
+    assert_int_equal(sulfur_x3d_runtime_get_motion(other,0,&info),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(info.frame,1);
+    assert_int_equal(sulfur_x3d_runtime_send(runtime,0,motion,"set_frameIncrement",SULFUR_X3D_SFINT32,
+        (const double[]){-1},1),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_runtime_step(runtime,11.6,1),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_runtime_get_motion(runtime,0,&info),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(info.frame,4);
+    assert_int_equal(sulfur_x3d_runtime_send(runtime,0,motion,"set_frameIncrement",SULFUR_X3D_SFINT32,
+        (const double[]){0},1),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_runtime_send(runtime,0,motion,"next",SULFUR_X3D_SFBOOL,
+        (const double[]){1},1),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_runtime_step(runtime,15,1),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_runtime_get_motion(runtime,0,&info),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(info.frame,1);
+    assert_false(info.running);
+    assert_int_equal(sulfur_x3d_runtime_send(runtime,0,humanoid,"set_motionsEnabled",SULFUR_X3D_MFBOOL,
+        (const double[]){0,1},2),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_runtime_step(runtime,15,1),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_runtime_send(runtime,0,scale,"set_frameIndex",SULFUR_X3D_SFINT32,
+        (const double[]){1},1),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_runtime_get_motion(runtime,1,&info),SULFUR_STATUS_SUCCESS);
+    assert_true(info.enabled);
+    assert_int_equal(info.frame,1);
+    assert_int_equal(sulfur_x3d_runtime_send(runtime,0,scale,"set_values",SULFUR_X3D_MFFLOAT,
+        (const double[]){2,3,4},3),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_runtime_get_motion(runtime,1,&info),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(info.frame_count,3);
+    assert_int_equal(info.end_frame,2);
+    assert_int_equal(sulfur_x3d_runtime_send(runtime,0,scale,"set_values",SULFUR_X3D_MFFLOAT,
+        (const double[]){-1},1),SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_x3d_runtime_send(runtime,0,scale,"set_frameDuration",SULFUR_X3D_SFTIME,
+        (const double[]){.25},1),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_runtime_send(runtime,0,scale,"set_frameIncrement",SULFUR_X3D_SFINT32,
+        (const double[]){1},1),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_runtime_step(runtime,16,1),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_runtime_get_motion(runtime,1,&info),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(info.frame,2);
+    assert_false(info.running);
+    assert_int_equal(sulfur_x3d_runtime_send(runtime,0,scale,"previous",SULFUR_X3D_SFBOOL,
+        (const double[]){1},1),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_runtime_get_motion(runtime,1,&info),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(info.frame,1);
+    sulfur_x3d_runtime_destroy(other);
+    sulfur_x3d_runtime_destroy(runtime);
+    sulfur_scene_instance_destroy(independent);
+    sulfur_scene_instance_destroy(instance);
+    sulfur_x3d_destroy(model);
+}
+
+static void test_x3d_invalid_hanim_motion(void **state)
+{
+    (void)state;
+    const char *const scenes[] = {
+        START "<HAnimMotion joints='IGNORED' channels='2 Xposition Xposition' values='1 2'/>" END,
+        START "<HAnimMotion joints='IGNORED' channels='2 Xposition Yposition' values='1 2 3'/>" END,
+        START "<HAnimHumanoid><HAnimJoint name='root' containerField='skeleton'/><HAnimMotion joints='Other' "
+        "channels='1 Xposition' values='1'/></HAnimHumanoid>" END,
+    };
+    for (size_t i = 0; i < sizeof(scenes)/sizeof(*scenes); ++i) {
+        sulfur_x3d_document *document;
+        sulfur_x3d *model = NULL;
+        assert_int_equal(load(scenes[i],NULL,NULL,&document),SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_x3d_document_convert(document,NULL,&model),SULFUR_STATUS_INVALID_ARGUMENT);
+        assert_null(model);
+        sulfur_x3d_document_destroy(document);
+    }
+}
+
 static void test_x3d_runtime_inline_limits(void **state)
 {
     (void)state;
@@ -4655,6 +5006,8 @@ int main(void)
         cmocka_unit_test(test_x3d_prototype_internal_routes),
         cmocka_unit_test(test_x3d_external_prototypes),
         cmocka_unit_test(test_x3d_external_prototype_diagnostics),
+        cmocka_unit_test(test_x3d_hanim_skeleton), cmocka_unit_test(test_x3d_hanim_deformation),
+        cmocka_unit_test(test_x3d_hanim_motion), cmocka_unit_test(test_x3d_invalid_hanim_motion),
         cmocka_unit_test(test_interpolator_nodes), cmocka_unit_test(test_invalid_interpolator_nodes),
         cmocka_unit_test(test_conversion_diagnostics), cmocka_unit_test(test_group_transforms),
         cmocka_unit_test(test_shared_grouping), cmocka_unit_test(test_scene_expansion_limits),

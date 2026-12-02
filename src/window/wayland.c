@@ -2574,11 +2574,7 @@ static sulfur_status redraw_decoration(sulfur_window *window)
     if (wl_surface_get_version(native->surface) >= 3U) {
         wl_surface_set_buffer_scale(native->surface, (int32_t)scale);
     }
-    status = sulfur_graphics_present(target);
-    if (status == SULFUR_STATUS_SUCCESS) {
-        native->decoration_rendered = true;
-    }
-    return status;
+    return sulfur_graphics_present_result(target, &native->decoration_rendered);
 }
 
 sulfur_status sulfur_window_set_title_icon(sulfur_window *window, const sulfur_image *image)
@@ -2729,6 +2725,16 @@ sulfur_status sulfur_window_frame_begin(sulfur_window *window,
 
 sulfur_status sulfur_window_frame_end(sulfur_window *window)
 {
+    bool presented;
+    return sulfur_window_frame_present(window, &presented);
+}
+
+sulfur_status sulfur_window_frame_present(sulfur_window *window, bool *presented)
+{
+    if (presented == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *presented = false;
     if (window == NULL || window->native == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
@@ -2747,7 +2753,8 @@ sulfur_status sulfur_window_frame_end(sulfur_window *window)
         wl_surface_set_buffer_scale(surface,
                                     (int32_t)window->confirmed.display_scale);
     }
-    sulfur_status status = sulfur_graphics_end(target);
+    bool content_presented;
+    sulfur_status status = sulfur_graphics_present_result(target, &content_presented);
     if (status != SULFUR_STATUS_SUCCESS) {
         return status;
     }
@@ -2760,6 +2767,9 @@ sulfur_status sulfur_window_frame_end(sulfur_window *window)
         } else {
             ++i;
         }
+    }
+    if (!content_presented) {
+        return flush_window(window);
     }
     native->content_rendered = true;
     if (native->client_decoration) {
@@ -2775,6 +2785,7 @@ sulfur_status sulfur_window_frame_end(sulfur_window *window)
     status = flush_window(window);
     if (status == SULFUR_STATUS_SUCCESS) {
         window->confirmed.visible = true;
+        *presented = !native->client_decoration || native->decoration_rendered;
     }
     return status;
 }

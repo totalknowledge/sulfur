@@ -155,6 +155,8 @@ struct sulfur_scene_skin {
     const sulfur_skin_influence *influences;
     uint32_t influence_count;
     bool joints_are_definitions;
+    bool relative_definitions;
+    uint32_t binding_definition, skeleton_definition;
 };
 
 typedef struct sulfur_morph_shape {
@@ -173,7 +175,14 @@ struct sulfur_scene_morph {
     float default_weight;
     float min_weight;
     float max_weight;
+    bool joint_space;
+    uint32_t joint;
 };
+
+typedef struct sulfur_scene_morph_position_update {
+    uint32_t definition, channel, shape, count;
+    const sulfur_vec3f *positions;
+} sulfur_scene_morph_position_update;
 
 typedef struct sulfur_scene_mesh {
     const char *name;
@@ -562,6 +571,11 @@ sulfur_status sulfur_scene_instance_set_morph(sulfur_scene_instance *instance, u
 sulfur_status sulfur_scene_instance_get_morph(const sulfur_scene_instance *instance, uint32_t node, uint32_t channel, float *weight);
 sulfur_status sulfur_scene_instance_set_definition_morph(sulfur_scene_instance *instance, uint32_t definition,
     uint32_t channel, float weight);
+sulfur_status sulfur_scene_instance_set_morph_positions(sulfur_scene_instance *instance,
+    const sulfur_scene_morph_position_update *updates, uint32_t count);
+const sulfur_vec3f *sulfur_scene_instance_morph_positions(const sulfur_scene_instance *instance, uint32_t node,
+    uint32_t channel, uint32_t shape);
+uint64_t sulfur_scene_instance_morph_position_revision(const sulfur_scene_instance *instance, uint32_t node);
 
 #ifdef __cplusplus
 }

@@ -142,6 +142,8 @@ static sulfur_x3d_config effective_config(const sulfur_x3d_config *requested)
         config.cancelled = requested->cancelled;
         config.cancel_user = requested->cancel_user;
         config.skip_invalid_polygon_faces = requested->skip_invalid_polygon_faces;
+        config.skip_invalid_interpolators = requested->skip_invalid_interpolators;
+        config.recover_malformed_assets = requested->recover_malformed_assets;
         config.suppress_headlight = requested->suppress_headlight;
 #define APPLY(member) if (requested->composition.member != 0) config.composition.member = requested->composition.member
         APPLY(max_inline_depth);
@@ -529,17 +531,22 @@ static void append_node(parse_state *state, const char *name, const char **attri
                     }
                 }
             }
-            invalid(state, SULFUR_X3D_DIAGNOSTIC_REFERENCE, "USE", target == NULL ?
-                "USE refers to an undefined DEF" : "USE node type differs from its DEF");
-            return;
-        }
-        for (uint32_t ancestor = parent; ancestor != SULFUR_X3D_NO_NODE; ancestor = nodes[ancestor].node.parent) {
-            if (ancestor == target->id) {
-                invalid(state, SULFUR_X3D_DIAGNOSTIC_REFERENCE, "USE", "USE creates a circular reference");
+            if (target != NULL || !document->config.recover_malformed_assets ||
+                (strcmp(name,"Coordinate") != 0 && strcmp(name,"CoordinateDouble") != 0)) {
+                invalid(state, SULFUR_X3D_DIAGNOSTIC_REFERENCE, "USE", target == NULL ?
+                    "USE refers to an undefined DEF" : "USE node type differs from its DEF");
                 return;
             }
         }
-        node->use_target = target->id;
+        if (target != NULL) {
+            for (uint32_t ancestor = parent; ancestor != SULFUR_X3D_NO_NODE; ancestor = nodes[ancestor].node.parent) {
+                if (ancestor == target->id) {
+                    invalid(state, SULFUR_X3D_DIAGNOSTIC_REFERENCE, "USE", "USE creates a circular reference");
+                    return;
+                }
+            }
+            node->use_target = target->id;
+        }
     } else if (node->def != NULL) {
         if (!valid_name(node->def) || scoped_def(document,scope,node->def) != NULL) {
             invalid(state, SULFUR_X3D_DIAGNOSTIC_REFERENCE, "DEF", "Invalid or duplicate DEF name");
@@ -654,7 +661,7 @@ static bool known_version(const char *version)
 {
     return strlen(version) == 3 && version[1] == '.' &&
         ((version[0] == '3' && version[2] >= '0' && version[2] <= '3') ||
-        (version[0] == '4' && version[2] == '0'));
+        (version[0] == '4' && (version[2] == '0' || version[2] == '1')));
 }
 
 static void start_element(void *user, const char *name, const char **attributes)
@@ -695,7 +702,7 @@ static void start_element(void *user, const char *name, const char **attributes)
             invalid(state, SULFUR_X3D_DIAGNOSTIC_STRUCTURE, NULL, "X3D requires profile and version attributes");
         } else if (!known_version(document->info.version)) {
             fail(state, SULFUR_STATUS_UNSUPPORTED, SULFUR_X3D_DIAGNOSTIC_UNSUPPORTED, "version",
-                "Expected X3D version 3.0 through 3.3 or 4.0");
+                "Expected X3D version 3.0 through 3.3, 4.0 or 4.1");
         }
     } else if (state->depth == 2) {
         if (strcmp(name, "head") == 0 && !state->head && !state->scene) {
@@ -923,7 +930,7 @@ static sulfur_x3d_field_type prototype_type(const char *name)
 {
     static const char *const names[] = {NULL,"SFBool","SFInt32","SFFloat","SFDouble","SFString","SFVec2f","SFVec3f",
         "SFVec3d","SFVec4f","SFRotation","SFColor","SFColorRGBA","SFImage","MFInt32","MFFloat","MFDouble","MFString",
-        "MFVec2f","MFVec3f","MFVec3d","MFColor","MFColorRGBA","MFRotation","MFVec2d","SFTime","MFTime","SFNode","MFNode"};
+        "MFVec2f","MFVec3f","MFVec3d","MFColor","MFColorRGBA","MFRotation","MFVec2d","SFTime","MFTime","SFNode","MFNode","MFBool"};
     for (size_t i = 1; name != NULL && i < sizeof(names)/sizeof(*names); ++i) {
         if (strcmp(name,names[i]) == 0) return (sulfur_x3d_field_type)i;
     }
@@ -1582,7 +1589,8 @@ static uint32_t expand_scene_node(proto_expansion *exp,const proto_frame *frame,
         node->type = target->type;
         node->use_target = target->id;
         const char *authored = node_attribute(exp->source,source->id,"containerField");
-        node->container_field = container != NULL ? container : authored != NULL ? authored : target->container_field;
+        const char *implicit = strcmp(source->type,"ProtoInstance") == 0 ? target->container_field : source->container_field;
+        node->container_field = container != NULL ? container : authored != NULL ? authored : implicit;
         return id;
     }
     if (container != NULL) document->nodes[id].node.container_field = container;
@@ -1844,6 +1852,21 @@ sulfur_status sulfur_x3d_document_load_memory(const void *data, size_t size, con
     active_memory = previous;
     if (state.locale != NULL) {
         freelocale(state.locale);
+    }
+    if (state.status == SULFUR_STATUS_SUCCESS && config.recover_malformed_assets) {
+        for (uint32_t i = 0; i < document->info.node_count; ++i) {
+            node_record *record = &document->nodes[i];
+            sulfur_x3d_node *node = &record->node;
+            if (node->use == NULL || node->use_target != SULFUR_X3D_NO_NODE) continue;
+            const sulfur_x3d_node *target = scoped_def(document,record->scope,node->use);
+            if (target == NULL || strcmp(target->type,node->type) != 0) {
+                state.status = SULFUR_STATUS_INVALID_ARGUMENT;
+                diagnostic(out_diagnostic,SULFUR_X3D_DIAGNOSTIC_REFERENCE,node->line,node->column,node->type,"USE",
+                    "Forward coordinate USE has no matching DEF");
+                break;
+            }
+            node->use_target = target->id;
+        }
     }
     if (state.status == SULFUR_STATUS_SUCCESS) {
         document->info.retained_bytes = document->retained;

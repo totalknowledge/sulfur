@@ -41,6 +41,7 @@
 #define VIEWING "Chapter04ViewingNavigation/"
 #define LIGHTING "Chapter11LightingEnvironmentalEffects/"
 #define TRIANGLES "Chapter13GeometryTrianglesQuadrilaterals/"
+#define HANIM "https://www.web3d.org/x3d/content/examples/HumanoidAnimation/"
 #define ENTRY(title, chapter, file, category, milestone) {title, ARCHIVE chapter file ".x3d", category, \
     milestone, "Web3D · X3D for Web Authors", ARCHIVE_LICENSE, NULL}
 
@@ -49,6 +50,9 @@
 
 #define NURBS_ENTRY(title, file) {title, NURBS file ".x3d", "NURBS", title, \
     "Web3D · Basic NURBS", ARCHIVE_LICENSE, NULL}
+
+#define HANIM_ENTRY(title, file, category) {title, HANIM file ".x3d", category, title, \
+    "Web3D · Humanoid Animation", ARCHIVE_LICENSE, NULL}
 
 enum { SWITCH_RUNTIME_EXAMPLE = 128 };
 
@@ -241,6 +245,21 @@ static const struct gallery_entry {
     ENTRY("Material Modulator Examples", PROTOTYPES, "MaterialModulatorExamples", "External Prototypes",
         "Imported material interfaces"),
     ENTRY("View Frustum Example", PROTOTYPES, "ViewFrustumExample", "External Prototypes", "Imported view frustum"),
+    HANIM_ENTRY("Diamond Man LOA 0", "Templates/DiamondManLOA0", "HAnim skeleton"),
+    HANIM_ENTRY("Diamond Man LOA 1", "Templates/DiamondManLOA1", "HAnim skeleton"),
+    HANIM_ENTRY("Diamond Man LOA 2", "Templates/DiamondManLOA2", "HAnim skeleton"),
+    HANIM_ENTRY("HAnim 2 Illustrated LOA 3", "Specifications/HAnim2SpecificationLOA3Illustrated", "HAnim skeleton"),
+    HANIM_ENTRY("Animated Assembled Human Skeleton", "Medical/AnimatedAssembledHumanSkeleton", "HAnim skeleton"),
+    HANIM_ENTRY("Box Man 1", "Skin/BoxMan1", "HAnim skinning"),
+    HANIM_ENTRY("Box Man 2", "Skin/BoxMan2", "HAnim skinning"),
+    HANIM_ENTRY("Joe Kick", "Skin/JoeKick", "HAnim skinning"),
+    HANIM_ENTRY("Joe Kick Animation", "Skin/JoeKickAnimation", "HAnim skinning"),
+    HANIM_ENTRY("Jin LOA 4 Skin Single Mesh", "Skin/JinLOA4SkinSingleMesh", "HAnim skinning"),
+    HANIM_ENTRY("HAnim Displacer Examples", "MotionAnimation/HAnimDisplacerExamples", "HAnim displacements"),
+    HANIM_ENTRY("BVH Conversion", "MotionAnimation/BvhConversion1", "HAnim joint animation"),
+    HANIM_ENTRY("BVH Conversion Illustrated", "MotionAnimation/BvhConversion1Illustrated", "HAnim joint animation"),
+    HANIM_ENTRY("Pirouette", "MotionAnimation/Pirouette", "HAnim joint animation"),
+    HANIM_ENTRY("Korean Character Motion", "Specifications/KoreanCharacterMotionAnnexD01Jin", "HAnimMotion"),
 };
 
 enum { SCENE_COUNT = sizeof(manifest) / sizeof(manifest[0]) };
@@ -361,7 +380,8 @@ static sulfur_status schedule_sensors(gallery *state,double now)
     }
     const double inline_deadline = state->inline_load == NULL && state->load == NULL ?
         sulfur_x3d_runtime_inline_deadline(state->runtime) : INFINITY;
-    const double next = fmin(sulfur_time_sensors_deadline(state->instance,.05),inline_deadline);
+    const double next = fmin(fmin(sulfur_time_sensors_deadline(state->instance,.05),inline_deadline),
+        sulfur_x3d_runtime_motion_deadline(state->runtime));
     if (!isfinite(next)) return SULFUR_STATUS_SUCCESS;
     const uint64_t delay = (uint64_t)fmin(86400e9,fmax(10000000,(next-now)*1e9));
     return sulfur_event_loop_after(state->loop,delay,tick_sensors,state,&state->sensor_timer);
@@ -551,7 +571,7 @@ static bool show_document(gallery *state, sulfur_x3d_document *document, sulfur_
     state->inline_selection = 0;
     state->switch_rotation = 0;
     if (sensor_count != 0 || sulfur_x3d_runtime_sensor_count(runtime) != 0 ||
-        sulfur_x3d_runtime_inline_count(runtime) != 0) tick_sensors(state);
+        sulfur_x3d_runtime_inline_count(runtime) != 0 || sulfur_x3d_runtime_motion_count(runtime) != 0) tick_sensors(state);
     const sulfur_x3d_info *info = sulfur_x3d_get_info(document);
     const sulfur_x3d_scene_info *scene = sulfur_x3d_get_scene_info(model);
     const char *milestone = renderer == NULL ? "Parsed only" :
@@ -1319,6 +1339,7 @@ static void details(gallery *state, inspector *tree, inspector *fields, const su
         [SULFUR_X3D_SFROTATION] = "SFRotation", [SULFUR_X3D_SFCOLOR] = "SFColor", [SULFUR_X3D_MFFLOAT] = "MFFloat",
         [SULFUR_X3D_MFVEC2F] = "MFVec2f", [SULFUR_X3D_MFVEC3F] = "MFVec3f",
         [SULFUR_X3D_SFNODE] = "SFNode", [SULFUR_X3D_MFNODE] = "MFNode", [SULFUR_X3D_MFSTRING] = "MFString",
+        [SULFUR_X3D_MFBOOL] = "MFBool",
     };
     for (uint32_t i = 0; i < sulfur_x3d_runtime_inline_count(state->runtime); ++i) {
         sulfur_x3d_inline_info entry;
@@ -1391,6 +1412,18 @@ static void details(gallery *state, inspector *tree, inspector *fields, const su
         } else if (route->diagnostic.reason[0] != '\0') {
             row(fields,muted,1,"%s",route->diagnostic.reason);
         }
+    }
+    const uint32_t motion_count = sulfur_x3d_runtime_motion_count(state->runtime);
+    if (motion_count != 0) row(fields,accent,0,"HAnimMotion");
+    for (uint32_t i = 0; i < motion_count; ++i) {
+        sulfur_x3d_motion_info motion;
+        if (sulfur_x3d_runtime_get_motion(state->runtime,i,&motion) != SULFUR_STATUS_SUCCESS) continue;
+        row(fields,bright,0,"%s · %s · frame %u/%u",motion.name[0] != '\0' ? motion.name : "Motion",
+            motion.running ? "Playing" : motion.enabled ? "Ready" : "Disabled",motion.frame,motion.frame_count);
+        row(fields,muted,0,"Frames %u–%u · step %d · %.3fs · elapsed %.3fs%s",
+            motion.start_frame,motion.end_frame,motion.frame_increment,motion.frame_duration,motion.elapsed_time,
+            motion.loop ? " · loop" : "");
+        if (motion.description[0] != '\0') row(fields,muted,0,"%s",motion.description);
     }
     if (state->sensor_count != 0) row(fields,accent,0,"TimeSensor");
     for (uint32_t i = 0; i < state->sensor_count; ++i) {
@@ -1661,7 +1694,7 @@ static sulfur_status render_scene(gallery *state)
     return status == SULFUR_STATUS_SUCCESS ? end : status;
 }
 
-static sulfur_status frame(gallery *state, sulfur_pane *pane, const sulfur_window_info *info)
+static sulfur_status frame(gallery *state, sulfur_pane *pane, const sulfur_window_info *info, bool *presented)
 {
     sulfur_graphics_target *target;
     sulfur_status status = sulfur_window_frame_begin(state->window, &target);
@@ -1683,7 +1716,7 @@ static sulfur_status frame(gallery *state, sulfur_pane *pane, const sulfur_windo
     if (status == SULFUR_STATUS_SUCCESS && show_scene) {
         status = render_scene(state);
     }
-    const sulfur_status end = sulfur_window_frame_end(state->window);
+    const sulfur_status end = sulfur_window_frame_present(state->window, presented);
     return status == SULFUR_STATUS_SUCCESS ? end : status;
 }
 
@@ -1798,13 +1831,15 @@ int main(int argc, char **argv)
         if (status == SULFUR_STATUS_SUCCESS && !info.minimized &&
             (state.redraw || sulfur_ui_is_dirty(state.ui) || finite_render)) {
             state.redraw = false;
-            status = frame(&state, pane, &info);
-            if (status == SULFUR_STATUS_SUCCESS && finite_render && ++frames >= limit) {
+            bool presented = false;
+            status = frame(&state, pane, &info, &presented);
+            state.redraw |= !presented;
+            if (status == SULFUR_STATUS_SUCCESS && presented && finite_render && ++frames >= limit) {
                 break;
             }
         }
         if (status == SULFUR_STATUS_SUCCESS) {
-            status = finite_render && !info.minimized ? sulfur_event_loop_poll(loop) :
+            status = finite_render && !info.minimized && !state.redraw ? sulfur_event_loop_poll(loop) :
                 state.load != NULL || state.inline_load != NULL || state.redraw || state.animated || state.movement != 0 ? sulfur_event_loop_wait_timeout(loop, 16666667) :
                 sulfur_event_loop_wait(loop);
         }

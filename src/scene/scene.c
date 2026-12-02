@@ -28,12 +28,21 @@ struct mesh_attribute_edit {
     uint64_t revision;
 };
 
+struct morph_position_edit {
+    struct morph_position_edit *next;
+    uint32_t channel, shape;
+    sulfur_vec3f values[];
+};
+
 struct definition_state {
     sulfur_mat4f local;
     sulfur_mat4d local64;
     sulfur_scene_placement placement;
     uint64_t *materials;
     float *morphs;
+    struct morph_position_edit *morph_positions;
+    size_t morph_position_bytes;
+    uint64_t morph_position_revision;
     uint32_t mesh, camera, light;
     uint8_t overrides;
     bool precise_local, visible;
@@ -103,6 +112,7 @@ struct sulfur_scene_instance {
     struct spatial_state *spatial;
     struct definition_state **definitions;
     struct mesh_attribute_edit **mesh_edits;
+    size_t morph_position_bytes;
     uint64_t mesh_revision;
     size_t mesh_edit_bytes;
     sulfur_scene_light **lights, **occurrence_lights;
@@ -663,6 +673,18 @@ sulfur_status sulfur_scene_instance_set_mesh_attributes(sulfur_scene_instance *i
     return SULFUR_STATUS_SUCCESS;
 }
 
+static void clear_morph_positions(sulfur_scene_instance *instance,struct definition_state *state)
+{
+    while (state->morph_positions != NULL) {
+        struct morph_position_edit *edit = state->morph_positions;
+        state->morph_positions = edit->next;
+        free(edit);
+    }
+    instance->morph_position_bytes -= state->morph_position_bytes;
+    state->morph_position_bytes = 0;
+    state->morph_position_revision = 0;
+}
+
 static void clear_definitions(sulfur_scene_instance *instance)
 {
     if (instance->definitions != NULL) {
@@ -670,6 +692,7 @@ static void clear_definitions(sulfur_scene_instance *instance)
             if (instance->definitions[i] != NULL) {
                 free(instance->definitions[i]->materials);
                 free(instance->definitions[i]->morphs);
+                clear_morph_positions(instance,instance->definitions[i]);
             }
             free(instance->definitions[i]);
         }
@@ -2269,6 +2292,7 @@ sulfur_status sulfur_scene_instance_set_definition_mesh(sulfur_scene_instance *i
     state->materials = NULL;
     free(state->morphs);
     state->morphs = NULL;
+    clear_morph_positions(instance,state);
     if (instance->section_materials != NULL) {
         const sulfur_scene *scene = asset->native_scene;
         for (uint32_t occurrence = scene->definitions[definition]->first_occurrence; occurrence != UINT32_MAX;
@@ -2576,6 +2600,118 @@ sulfur_status sulfur_scene_instance_set_definition_morph(sulfur_scene_instance *
         ++instance->revision;
     }
     return SULFUR_STATUS_SUCCESS;
+}
+
+static const struct morph_position_edit *find_morph_positions(const struct definition_state *state,uint32_t channel,uint32_t shape)
+{
+    for (const struct morph_position_edit *edit = state != NULL ? state->morph_positions : NULL; edit != NULL; edit = edit->next) {
+        if (edit->channel == channel && edit->shape == shape) return edit;
+    }
+    return NULL;
+}
+
+const sulfur_vec3f *sulfur_scene_instance_morph_positions(const sulfur_scene_instance *instance,uint32_t node,
+    uint32_t channel,uint32_t shape)
+{
+    const sulfur_scene_mesh *mesh = sulfur_scene_node_mesh(instance,node);
+    if (mesh == NULL || mesh->morphs == NULL || channel >= mesh->morph_count ||
+        mesh->morphs[channel].shapes == NULL || shape >= mesh->morphs[channel].shape_count) return NULL;
+    const struct morph_position_edit *edit = find_morph_positions(definition_state(instance,node),channel,shape);
+    return edit != NULL ? edit->values : mesh->morphs[channel].shapes[shape].positions;
+}
+
+uint64_t sulfur_scene_instance_morph_position_revision(const sulfur_scene_instance *instance,uint32_t node)
+{
+    if (!valid_node(instance,node)) return 0;
+    const struct definition_state *state = definition_state(instance,node);
+    return state != NULL ? state->morph_position_revision : 0;
+}
+
+sulfur_status sulfur_scene_instance_set_morph_positions(sulfur_scene_instance *instance,
+    const sulfur_scene_morph_position_update *updates,uint32_t count)
+{
+    enum { limit = 64U*1024*1024 };
+    if (instance == NULL || (count != 0 && updates == NULL) || count > 65536) return SULFUR_STATUS_INVALID_ARGUMENT;
+    if (count == 0) return SULFUR_STATUS_SUCCESS;
+    struct morph_position_stage {
+        struct definition_state *state;
+        struct morph_position_edit *value;
+        size_t bytes;
+        bool new_value;
+    } *staged = calloc(count,sizeof(*staged));
+    if (staged == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+    size_t growth = 0, scratch = 0;
+    sulfur_status status = SULFUR_STATUS_SUCCESS;
+    for (uint32_t i = 0; i < count && status == SULFUR_STATUS_SUCCESS; ++i) {
+        const sulfur_scene_morph_position_update *update = &updates[i];
+        const sulfur_scene_mesh *mesh = sulfur_scene_definition_mesh(instance,update->definition);
+        if (mesh == NULL || mesh->morphs == NULL || update->channel >= mesh->morph_count ||
+            mesh->morphs[update->channel].shapes == NULL || update->shape >= mesh->morphs[update->channel].shape_count ||
+            update->count != mesh->geometry.vertex_count || update->count == 0 || update->positions == NULL ||
+            update->count > (limit-sizeof(struct morph_position_edit))/sizeof(*update->positions)) {
+            status = SULFUR_STATUS_INVALID_ARGUMENT;
+            break;
+        }
+        for (uint32_t j = 0; j < i; ++j) {
+            if (updates[j].definition == update->definition && updates[j].channel == update->channel && updates[j].shape == update->shape) {
+                status = SULFUR_STATUS_INVALID_ARGUMENT;
+                break;
+            }
+        }
+        if (status != SULFUR_STATUS_SUCCESS) break;
+        struct definition_state *state;
+        status = get_mutable_definition(instance,update->definition,&state);
+        if (status != SULFUR_STATUS_SUCCESS) break;
+        const struct morph_position_edit *prior = find_morph_positions(state,update->channel,update->shape);
+        const sulfur_vec3f *original = prior != NULL ? prior->values : mesh->morphs[update->channel].shapes[update->shape].positions;
+        const size_t bytes = (size_t)update->count*sizeof(*update->positions);
+        if (original != NULL && memcmp(original,update->positions,bytes) == 0) continue;
+        for (uint32_t v = 0; v < update->count; ++v) {
+            const sulfur_vec3f delta = update->positions[v];
+            if (!isfinite(delta.x) || !isfinite(delta.y) || !isfinite(delta.z)) {
+                status = SULFUR_STATUS_INVALID_ARGUMENT;
+                break;
+            }
+        }
+        if (status != SULFUR_STATUS_SUCCESS) break;
+        const size_t allocation = sizeof(struct morph_position_edit)+bytes;
+        if (allocation > limit-scratch || (prior == NULL && allocation > limit-instance->morph_position_bytes-growth)) {
+            status = SULFUR_STATUS_INVALID_RANGE;
+            break;
+        }
+        struct morph_position_edit *value = malloc(allocation);
+        if (value == NULL) {
+            status = SULFUR_STATUS_ALLOCATION_FAILED;
+            break;
+        }
+        value->channel = update->channel;
+        value->shape = update->shape;
+        memcpy(value->values,update->positions,bytes);
+        staged[i] = (struct morph_position_stage){state,value,allocation,prior == NULL};
+        scratch += allocation;
+        if (prior == NULL) growth += allocation;
+    }
+    if (status == SULFUR_STATUS_SUCCESS && scratch != 0) {
+        ++instance->revision;
+        instance->morph_position_bytes += growth;
+        for (uint32_t i = 0; i < count; ++i) {
+            struct morph_position_stage *stage = &staged[i];
+            if (stage->value == NULL) continue;
+            struct morph_position_edit **slot = &stage->state->morph_positions;
+            while (*slot != NULL && ((*slot)->channel != stage->value->channel || (*slot)->shape != stage->value->shape)) {
+                slot = &(*slot)->next;
+            }
+            stage->value->next = *slot != NULL ? (*slot)->next : NULL;
+            free(*slot);
+            *slot = stage->value;
+            stage->state->morph_position_revision = instance->revision;
+            if (stage->new_value) stage->state->morph_position_bytes += stage->bytes;
+            stage->value = NULL;
+        }
+    }
+    for (uint32_t i = 0; i < count; ++i) free(staged[i].value);
+    free(staged);
+    return status;
 }
 
 sulfur_scene_node sulfur_scene_node_default(void)
@@ -3699,6 +3835,10 @@ static sulfur_status commit_hierarchy(sulfur_scene_instance *instance,sulfur_sce
     } else next->mesh_edits = instance->mesh_edits;
     next->mesh_revision = instance->mesh_revision;
     next->mesh_edit_bytes = instance->mesh_edit_bytes;
+    next->morph_position_bytes = instance->morph_position_bytes;
+    for (uint32_t i = 0; instance->definitions != NULL && i < old_definitions; ++i) {
+        if (instance->definitions[i] != NULL) next->morph_position_bytes -= instance->definitions[i]->morph_position_bytes;
+    }
     next->environment = instance->environment;
     next->environment_edited = instance->environment_edited;
     next->time_workspace = instance->time_workspace;
@@ -3953,7 +4093,7 @@ sulfur_status sulfur_scene_instance_replace_subscene(sulfur_scene_instance *inst
     sulfur_scene_mesh *catalog = meshes;
     for (uint32_t i = base.mesh; i < scene->asset.mesh_count; ++i) {
         catalog[i].shared_materials = NULL;
-        if (catalog[i].skin != NULL) {
+        if (catalog[i].skin != NULL && (!catalog[i].skin->joints_are_definitions || !catalog[i].skin->relative_definitions)) {
             status = SULFUR_STATUS_UNSUPPORTED;
             break;
         }

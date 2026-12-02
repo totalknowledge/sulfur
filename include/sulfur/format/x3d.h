@@ -43,6 +43,7 @@ typedef enum sulfur_x3d_field_type {
     SULFUR_X3D_MFTIME,
     SULFUR_X3D_SFNODE,
     SULFUR_X3D_MFNODE,
+    SULFUR_X3D_MFBOOL,
 } sulfur_x3d_field_type;
 
 typedef enum sulfur_x3d_field_access {
@@ -79,6 +80,7 @@ typedef struct sulfur_x3d_field {
     unsigned tuple_size;
     union {
         bool boolean;
+        const bool *booleans;
         const int32_t *integers;
         const double *numbers;
         const char *const *strings;
@@ -136,7 +138,7 @@ typedef struct sulfur_x3d_config {
     bool (*cancelled)(void *user);
     void *cancel_user;
     sulfur_x3d_composition_limits composition;
-    bool skip_invalid_polygon_faces, suppress_headlight;
+    bool skip_invalid_polygon_faces, skip_invalid_interpolators, recover_malformed_assets, suppress_headlight;
 } sulfur_x3d_config;
 
 typedef enum sulfur_x3d_diagnostic_kind {

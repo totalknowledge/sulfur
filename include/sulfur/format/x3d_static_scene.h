@@ -157,6 +157,17 @@ typedef struct sulfur_x3d_inline_info {
 } sulfur_x3d_inline_info;
 
 uint32_t sulfur_x3d_runtime_inline_count(const sulfur_x3d_runtime *runtime);
+typedef struct sulfur_x3d_motion_info {
+    const char *name, *description;
+    uint32_t frame, frame_count, start_frame, end_frame;
+    int32_t frame_increment, loa;
+    double frame_duration, elapsed_time;
+    bool enabled, running, loop;
+} sulfur_x3d_motion_info;
+
+uint32_t sulfur_x3d_runtime_motion_count(const sulfur_x3d_runtime *runtime);
+sulfur_status sulfur_x3d_runtime_get_motion(const sulfur_x3d_runtime *runtime,uint32_t index,sulfur_x3d_motion_info *info);
+double sulfur_x3d_runtime_motion_deadline(const sulfur_x3d_runtime *runtime);
 sulfur_status sulfur_x3d_runtime_get_inline(const sulfur_x3d_runtime *runtime,uint32_t index,sulfur_x3d_inline_info *info);
 double sulfur_x3d_runtime_inline_deadline(const sulfur_x3d_runtime *runtime);
 sulfur_status sulfur_x3d_runtime_take_inline(sulfur_x3d_runtime *runtime,double time,sulfur_x3d_inline_job **job);

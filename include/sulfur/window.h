@@ -268,6 +268,7 @@ bool sulfur_window_should_close(const sulfur_window *window);
 sulfur_status sulfur_window_frame_begin(sulfur_window *window,
                                          sulfur_graphics_target **target);
 sulfur_status sulfur_window_frame_end(sulfur_window *window);
+sulfur_status sulfur_window_frame_present(sulfur_window *window, bool *presented);
 sulfur_status sulfur_window_get_render_stats(const sulfur_window *window,
                                               sulfur_window_render_stats *stats);
 sulfur_status sulfur_pane_frame_begin(sulfur_pane *pane,

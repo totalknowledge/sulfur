@@ -38,11 +38,21 @@ void main()
         t = vec3(offsets.values[k], offsets.values[k + 1], offsets.values[k + 2]);
     }
     vec3 base_tangent = t;
+    vec3 joint_offsets = vec3(0.0);
     for (uint s = 0; s < config.shapes; ++s) {
-        float w = weights.values[s];
+        uint k = s * 11;
+        float w = weights.values[k];
         if (w == 0.0) continue;
         uint d = (s * config.vertices + vertex) * 6;
-        p += w * vec3(offsets.values[d], offsets.values[d + 1], offsets.values[d + 2]);
+        vec3 delta = vec3(offsets.values[d], offsets.values[d + 1], offsets.values[d + 2]);
+        if (weights.values[k + 1] != 0.0) {
+            vec3 x = vec3(weights.values[k + 2], weights.values[k + 3], weights.values[k + 4]);
+            vec3 y = vec3(weights.values[k + 5], weights.values[k + 6], weights.values[k + 7]);
+            vec3 z = vec3(weights.values[k + 8], weights.values[k + 9], weights.values[k + 10]);
+            joint_offsets += w * vec3(dot(x, delta), dot(y, delta), dot(z, delta));
+            continue;
+        }
+        p += w * delta;
         n += w * vec3(offsets.values[d + 3], offsets.values[d + 4], offsets.values[d + 5]);
         if (config.tangent != 0) {
             uint k = tangent_start + (s + 1) * config.vertices * 3 + tangent_at;
@@ -78,6 +88,7 @@ void main()
             t = sum_t;
         }
     }
+    p += joint_offsets;
     if (config.tangent != 0) {
         t = direction_or(t, base_tangent);
         tangents.values[tangent_at] = t.x;

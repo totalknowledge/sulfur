@@ -221,8 +221,20 @@ sulfur_status sulfur_animation_apply(sulfur_scene_instance *instance, const sulf
 sulfur_status sulfur_morph_sample(const sulfur_scene_morph *morph, float weight, uint32_t indices[2], float factors[2]);
 sulfur_status sulfur_scene_skin_palette(const sulfur_scene_instance *instance, uint32_t node,
     sulfur_mat4f *positions, sulfur_mat3f *normals, uint32_t capacity);
+sulfur_status sulfur_scene_morph_joint_transform(const sulfur_scene_instance *instance, uint32_t node,
+    uint32_t joint, sulfur_mat3f *transform);
 sulfur_status sulfur_scene_deform_cpu(const sulfur_scene_instance *instance, uint32_t node,
     sulfur_vec3f *positions, sulfur_vec3f *normals, sulfur_vec3f *tangents, uint32_t capacity);
+sulfur_status sulfur_scene_deformed_bounds(const sulfur_scene_instance *instance, uint32_t node, sulfur_aabbd *bounds);
+sulfur_status sulfur_scene_deformed_visible_bounds(const sulfur_scene_instance *instance, sulfur_aabbd *bounds, bool *found);
+typedef struct sulfur_animation_frames {
+    const double *values;
+    uint32_t frame_count, channel_count;
+} sulfur_animation_frames;
+
+const double *sulfur_animation_frame_values(sulfur_animation_frames frames,uint32_t frame);
+uint32_t sulfur_animation_frame_advance(uint32_t frame, uint32_t first, uint32_t last,
+    int32_t increment, bool wrap, bool *crossed);
 
 #ifdef __cplusplus
 }

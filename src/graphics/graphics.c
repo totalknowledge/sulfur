@@ -8272,7 +8272,7 @@ static sulfur_status graphics_prepare_materials(sulfur_graphics_target *target,
     return SULFUR_STATUS_SUCCESS;
 }
 
-static sulfur_status graphics_present_frame(sulfur_graphics_target *target, bool *submitted)
+static sulfur_status graphics_present_frame(sulfur_graphics_target *target, bool *submitted, bool *presented)
 {
     if (target == NULL || !target->frame_active) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
@@ -8647,7 +8647,8 @@ static sulfur_status graphics_present_frame(sulfur_graphics_target *target, bool
     };
     result = vkQueuePresentKHR(sulfur->queue, &present);
     graphics_trace_wsi(target, "present", image_index, result);
-    if (result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR ||
+    *presented = result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR;
+    if (*presented ||
         (target->present_fences != NULL && (result == VK_ERROR_OUT_OF_DATE_KHR ||
          result == VK_ERROR_SURFACE_LOST_KHR || result == VK_ERROR_FULL_SCREEN_EXCLUSIVE_MODE_LOST_EXT))) {
         target->presented[image_index] = true;
@@ -8660,13 +8661,14 @@ static sulfur_status graphics_present_frame(sulfur_graphics_target *target, bool
     return graphics_result(result);
 }
 
-sulfur_status sulfur_graphics_present(sulfur_graphics_target *target)
+sulfur_status sulfur_graphics_present_result(sulfur_graphics_target *target, bool *presented)
 {
+    *presented = false;
     if (target == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     bool submitted = false;
-    sulfur_status status = graphics_present_frame(target, &submitted);
+    sulfur_status status = graphics_present_frame(target, &submitted, presented);
     if (!target->frame_active && !submitted && target->acquire_pending &&
         status != SULFUR_STATUS_SUCCESS && target->failure_status == SULFUR_STATUS_SUCCESS) {
         target->failure_status = status;
@@ -8681,6 +8683,12 @@ sulfur_status sulfur_graphics_present(sulfur_graphics_target *target)
         }
     }
     return status;
+}
+
+sulfur_status sulfur_graphics_present(sulfur_graphics_target *target)
+{
+    bool presented;
+    return sulfur_graphics_present_result(target, &presented);
 }
 
 sulfur_status sulfur_graphics_end(sulfur_graphics_target *target)

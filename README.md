@@ -1325,6 +1325,9 @@ destroying its borrowed Scene instance or model.
 | Inline | load, url, and X3D 4.0 autoRefresh and autoRefreshTimeLimit |
 | Local prototypes | Typed interface inputs and outputs, IS/connect, internal ROUTEs and runtime behavior of the connected nodes |
 | External prototypes | Selected library declaration, inherited defaults, compatible interface subset, and local prototype runtime behavior |
+| HAnim skeletal structure | Humanoids, joint transforms, rigid segment geometry, sites and viewpoints, and typed joint animation |
+| HAnim skin and displacements | Binding transforms and arrays, weighted skinning, signed joint and segment displacements, and typed displacer edits |
+| HAnimMotion | Ordered channels, typed playback controls, frame timing events, multiple authored motions, and a live inspector |
 | TouchSensor | enabled, description, isOver, isActive, touchTime and hit position, normal and texture coordinates |
 | PlaneSensor, CylinderSensor and SphereSensor | enabled, description, autoOffset, offset, motion constraints, isOver, isActive, trackPoint and translation or rotation |
 | KeySensor and StringSensor | enabled, description, action and character events, modifiers, text entry and completion, deletionAllowed and isActive |
@@ -1432,6 +1435,61 @@ Gallery entries 137–140 demonstrate Art Deco materials, Heads Up Display,
 Material Modulator and View Frustum. Anchor children render and hyperlink
 navigation remains unsupported. Script-dependent animation and geometry
 retain their diagnostics, including the generated portion of View Frustum.
+
+### X3D HAnim skeletal structure
+
+`HAnimHumanoid` places the skeleton and its own viewpoint sites in the scene.
+The `joints`, `segments`, and `sites` collections refer to authored objects
+with existing placements. Each `HAnimJoint` uses a Scene joint definition
+and shares the `Transform` pivot, rotation, translation, and oriented scale
+semantics. Segment geometry and attachment-site viewpoints follow the joint
+hierarchy. Applications can inspect names, articulation levels, joint limits,
+segment coordinates, mass, and inertia through the parsed document. The
+converter preserves explicit bounding hints. Joint limits and segment mass
+properties are available for application use.
+
+Typed ROUTEs and direct runtime events update joint transforms and grouping
+children. TimeSensor and interpolator animation uses the standard X3D Event
+pipeline. The gallery loads the three Diamond Man templates, the illustrated
+LOA 3 reference, and the animated medical skeleton from Web3D. The gallery
+skips invalid interpolator tracks with diagnostics so that the model and
+valid tracks remain available.
+[X3D HAnim component](https://www.web3d.org/specifications/X3Dv4/ISO-IEC19775-1v4-IS/Part01/components/hanim.html) ·
+[Web3D HAnim archive](https://www.web3d.org/x3d/content/examples/HumanoidAnimation/)
+
+### X3D HAnim support levels
+
+| Component level | Sulfur coverage |
+| --- | --- |
+| 1 | Humanoid skeletons, transformed joints, rigid segments and sites, and HAnimDisplacer |
+| 2 | Level 1 features plus indexed skin meshes, binding coordinates and normals, and weighted joint deformation |
+| 3 | Level 2 features plus frame-based HAnimMotion and per-humanoid motion activation |
+
+Skinning retains source coordinate and normal IDs across triangulation and
+texture seams. It blends normalized joint influences without a per-vertex
+weight count cap. Segment displacements apply in segment space. Joint
+displacements transform from the current joint space and apply after skinning.
+The CPU and Vulkan paths use the same skin and morph data, including runtime
+edits to displacer `weight`, `coordIndex`, and `displacements`. The Scene
+renderer uses deformed geometry for shadow casters. Picking and the Animation
+bounds queries use CPU deformation.
+
+HAnimMotion uses frame-major values and joint names from the authored
+humanoid. Motion rotations are in degrees and compose in channel order.
+`motionsEnabled` and `channelsEnabled` default to true for omitted entries.
+The shared simulation clock advances discrete frames and timestamps cycle,
+elapsed-time, and frame notifications. Authored ROUTEs can animate the same
+scene alongside motion playback. Where both write the same joint property,
+the later write at that timestamp takes effect. Press **I** to see playback
+state in the gallery. Annex D exercises HAnimMotion, and the three BVH and
+Pirouette gallery entries exercise the interpolator-based skeletal path.
+
+Coverage is partial at all three levels. The gallery diagnoses unsupported
+Script and bounding-box visualization. Skin binding and motion associations
+are authored at import. Runtime activation, sampling controls, and displacer
+payload edits are supported. X3D 4.1 example documents can use the supported
+4.0 nodes, and draft-only nodes remain unsupported.
+[ISO/IEC 19774-2:2019 motion objects](https://www.web3d.org/documents/specifications/19774-2/V2.0/MotionDataAnimation/MotionNodes.html)
 
 ### Scene picking and interactive sensors
 
@@ -1992,6 +2050,12 @@ provides no decorations, Sulfur releases the managed frame and starts its
 Vulkan decoration backend on a fresh Wayland surface.
 
 Run `bazel test //tests/unit:window_test //tests/integration/window:window_test` for Window integration and pane checks. Set `SULFUR_TEST_WAYLAND_DISPLAY` to a test compositor for the native part of `//tests/integration/graphics:visual_examples_test`. Set `SULFUR_TEST_REQUIRE_LIBDECOR=1` when running the Window integration executable to require a confirmed libdecor client frame.
+
+An event-driven window can end a frame with `sulfur_window_frame_present`.
+When it returns success with `presented` set to false, the window is still
+ready for a subsequent frame. Keep the redraw pending and process window
+events before retrying. This covers transient swapchain changes during a
+fullscreen transition or resize.
 
 Wayland does not support application-controlled absolute desktop positions. The compositor chooses the final window size and may ignore maximize or fullscreen requests. Visibility changes to hidden and general restore requests for minimized windows return `SULFUR_STATUS_UNSUPPORTED`. Compositors that support xdg-shell suspension report when a window is suspended. The window exposes that state through `sulfur_window_info.minimized`.
 

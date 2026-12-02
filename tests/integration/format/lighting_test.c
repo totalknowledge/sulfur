@@ -2943,6 +2943,73 @@ static void test_x3d_runtime_inline_pixels(void **state)
     release_x3d_materials(scene);
 }
 
+static void test_x3d_hanim_gpu_deformation(void **state)
+{
+    const struct fixture *fixture = *state;
+    const char xml[] = "<X3D profile='Full' version='4.0'><Scene>"
+        "<HAnimHumanoid name='figure'>"
+        "<Coordinate DEF='Points' containerField='skinCoord' point='0 0 0 1 0 0 0 1 0'/>"
+        "<HAnimJoint DEF='Root' containerField='skeleton' skinCoordIndex='0 1 2' skinCoordWeight='0.5 1 1'>"
+        "<HAnimJoint DEF='Rotate' skinCoordIndex='0' skinCoordWeight='0.5'>"
+        "<HAnimDisplacer DEF='Offset' coordIndex='0' displacements='1 0 0' weight='-0.5'/>"
+        "<HAnimDisplacer coordIndex='0' displacements='0 1 0' weight='0.25'/>"
+        "</HAnimJoint></HAnimJoint><Shape DEF='Skin' containerField='skin'>"
+        "<IndexedFaceSet coordIndex='0 1 2 -1' normalPerVertex='false'>"
+        "<Coordinate USE='Points'/><Normal vector='1 0 0'/></IndexedFaceSet>"
+        "</Shape></HAnimHumanoid></Scene></X3D>";
+    sulfur_x3d_document *document;
+    assert_int_equal(sulfur_x3d_document_load_memory(xml,sizeof(xml)-1,NULL,NULL,NULL,&document),SULFUR_STATUS_SUCCESS);
+    const struct x3d_material_render scene = prepare_x3d_materials(fixture,document);
+    sulfur_x3d_binding binding;
+    assert_int_equal(sulfur_x3d_get_binding(scene.model,sulfur_x3d_find_def(document,"Skin")->id,&binding),SULFUR_STATUS_SUCCESS);
+    const uint32_t joint = sulfur_x3d_find_def(document,"Rotate")->id;
+    const uint32_t offset = sulfur_x3d_find_def(document,"Offset")->id;
+    sulfur_x3d_document_destroy(document);
+    const uint32_t occurrence = sulfur_scene_next_occurrence(sulfur_scene_instance_get_asset(scene.instance),binding.definition,UINT32_MAX);
+    const sulfur_scene_mesh *mesh = sulfur_scene_node_mesh(scene.instance,occurrence);
+    assert_non_null(mesh);
+    assert_int_equal(mesh->geometry.vertex_count,3);
+    sulfur_x3d_runtime *runtime;
+    assert_int_equal(sulfur_x3d_runtime_create(scene.model,scene.instance,&runtime),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_runtime_step(runtime,0,1),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_runtime_send(runtime,0,joint,"set_rotation",SULFUR_X3D_SFROTATION,
+        (const double[]){0,0,1,1.5707963267948966},4),SULFUR_STATUS_SUCCESS);
+    sulfur_graphics_mesh *graphics;
+    sulfur_graphics_mesh_deformer *deformer;
+    assert_int_equal(sulfur_graphics_mesh_create(fixture->context,&mesh->geometry,&graphics),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_mesh_deformer_create(graphics,mesh,0,&deformer),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_mesh_deformer_update(deformer,scene.instance,occurrence,SULFUR_DEFORMATION_VULKAN,NULL),
+        SULFUR_STATUS_SUCCESS);
+    sulfur_buffer *vertices;
+    uint32_t stride;
+    assert_int_equal(sulfur_graphics_mesh_deformer_get_vertices(deformer,&vertices,&stride),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(stride,12*sizeof(float));
+    float gpu[3][12];
+    sulfur_vec3f cpu[3], normals[3];
+    assert_int_equal(sulfur_buffer_read(vertices,0,gpu,sizeof(gpu)),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_deform_cpu(scene.instance,occurrence,cpu,normals,NULL,3),SULFUR_STATUS_SUCCESS);
+    assert_float_equal(cpu[0].x,-.25,1e-5);
+    assert_float_equal(cpu[0].y,-.5,1e-5);
+    for (unsigned i = 0; i < 3; ++i) {
+        assert_float_equal(gpu[i][0],cpu[i].x,1e-5);
+        assert_float_equal(gpu[i][1],cpu[i].y,1e-5);
+        assert_float_equal(gpu[i][2],cpu[i].z,1e-5);
+        assert_float_equal(gpu[i][9],normals[i].x,1e-5);
+        assert_float_equal(gpu[i][10],normals[i].y,1e-5);
+        assert_float_equal(gpu[i][11],normals[i].z,1e-5);
+    }
+    assert_int_equal(sulfur_x3d_runtime_send(runtime,0,offset,"set_displacements",SULFUR_X3D_MFVEC3F,
+        (const double[]){2,0,0},3),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_mesh_deformer_update(deformer,scene.instance,occurrence,SULFUR_DEFORMATION_VULKAN,NULL),
+        SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_buffer_read(vertices,0,gpu,sizeof(gpu)),SULFUR_STATUS_SUCCESS);
+    assert_float_equal(gpu[0][1],-1,1e-5);
+    assert_int_equal(sulfur_graphics_mesh_deformer_destroy(deformer),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_mesh_destroy(graphics),SULFUR_STATUS_SUCCESS);
+    sulfur_x3d_runtime_destroy(runtime);
+    release_x3d_materials(scene);
+}
+
 static void test_x3d_local_prototype_pixels(void **state)
 {
     const struct fixture *fixture = *state;
@@ -2989,6 +3056,7 @@ int main(void)
         cmocka_unit_test_setup_teardown(test_runtime_hierarchy_renderer,setup,teardown),
         cmocka_unit_test_setup_teardown(test_x3d_runtime_inline_pixels,setup,teardown),
         cmocka_unit_test_setup_teardown(test_x3d_local_prototype_pixels,setup,teardown),
+        cmocka_unit_test_setup_teardown(test_x3d_hanim_gpu_deformation,setup,teardown),
         cmocka_unit_test_setup_teardown(test_visual_backdrop,setup,teardown),
         cmocka_unit_test_setup_teardown(test_scene_atmosphere,setup,teardown),
         cmocka_unit_test(test_configuration),

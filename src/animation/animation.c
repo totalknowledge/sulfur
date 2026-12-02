@@ -9,6 +9,25 @@
 #include <stdlib.h>
 #include <string.h>
 
+const double *sulfur_animation_frame_values(sulfur_animation_frames frames,uint32_t frame)
+{
+    if (frames.values == NULL || frames.channel_count == 0 || frame >= frames.frame_count ||
+        frames.frame_count > (SIZE_MAX/sizeof(*frames.values))/frames.channel_count) return NULL;
+    return frames.values+(size_t)frame*frames.channel_count;
+}
+
+uint32_t sulfur_animation_frame_advance(uint32_t frame,uint32_t first,uint32_t last,
+    int32_t increment,bool wrap,bool *crossed)
+{
+    const uint32_t low = first < last ? first : last, high = first < last ? last : first;
+    const int64_t size = (int64_t)high-low+1;
+    const int64_t next = (int64_t)frame-low+increment;
+    const bool boundary = next < 0 || next >= size;
+    if (crossed != NULL) *crossed = boundary;
+    if (boundary && !wrap) return next < 0 ? low : high;
+    return low+(uint32_t)((next%size+size)%size);
+}
+
 static sulfur_vec4f combine(sulfur_vec4f a, double wa, sulfur_vec4f b, double wb)
 {
     return (sulfur_vec4f){(float)(wa * a.x + wb * b.x), (float)(wa * a.y + wb * b.y),
@@ -509,6 +528,43 @@ sulfur_status sulfur_animation_apply(sulfur_scene_instance *instance, const sulf
     return status;
 }
 
+static sulfur_status skin_joint_node(const sulfur_scene_instance *instance,uint32_t node,
+    const sulfur_scene_skin *skin,uint32_t joint,uint32_t *out)
+{
+    uint32_t definition = skin->joints[joint].node;
+    if (!skin->joints_are_definitions) {
+        *out = definition;
+        return SULFUR_STATUS_SUCCESS;
+    }
+    if (skin->relative_definitions) {
+        const sulfur_scene_asset *asset = sulfur_scene_instance_get_asset(instance);
+        uint32_t owner;
+        const sulfur_status status = sulfur_scene_get_occurrence_definition(asset,node,&owner);
+        if (status != SULFUR_STATUS_SUCCESS) return status;
+        const int64_t shifted = (int64_t)definition + owner - skin->binding_definition;
+        const int64_t skeleton = (int64_t)skin->skeleton_definition + owner - skin->binding_definition;
+        if (shifted < 0 || shifted >= UINT32_MAX || skeleton < 0 || skeleton >= UINT32_MAX) return SULFUR_STATUS_INVALID_RANGE;
+        uint32_t root = node;
+        for (; root != UINT32_MAX; root = sulfur_scene_instance_parent(instance,root)) {
+            uint32_t ancestor;
+            if (sulfur_scene_get_occurrence_definition(asset,root,&ancestor) == SULFUR_STATUS_SUCCESS && ancestor == (uint32_t)skeleton) break;
+        }
+        *out = UINT32_MAX;
+        if (root == UINT32_MAX) return SULFUR_STATUS_SUCCESS;
+        for (uint32_t found = sulfur_scene_next_occurrence(asset,(uint32_t)shifted,UINT32_MAX); found != UINT32_MAX;
+            found = sulfur_scene_next_occurrence(asset,(uint32_t)shifted,found)) {
+            uint32_t parent = found;
+            while (parent != UINT32_MAX && parent != root) parent = sulfur_scene_instance_parent(instance,parent);
+            if (parent == root) {
+                if (*out != UINT32_MAX) return SULFUR_STATUS_INVALID_ARGUMENT;
+                *out = found;
+            }
+        }
+        return SULFUR_STATUS_SUCCESS;
+    }
+    return sulfur_scene_resolve_joint(instance,node,definition,out);
+}
+
 sulfur_status sulfur_scene_skin_palette(const sulfur_scene_instance *instance, uint32_t node,
     sulfur_mat4f *positions, sulfur_mat3f *normals, uint32_t capacity)
 {
@@ -536,12 +592,13 @@ sulfur_status sulfur_scene_skin_palette(const sulfur_scene_instance *instance, u
     if (status != SULFUR_STATUS_SUCCESS) return status;
     for (uint32_t i = 0U; i < skin->joint_count; ++i) {
         const sulfur_skin_joint *joint = &skin->joints[i];
-        uint32_t joint_node = joint->node;
-        if (skin->joints_are_definitions) {
-            status = sulfur_scene_resolve_joint(instance, node, joint->node, &joint_node);
-            if (status != SULFUR_STATUS_SUCCESS) {
-                return status;
-            }
+        uint32_t joint_node;
+        status = skin_joint_node(instance,node,skin,i,&joint_node);
+        if (status != SULFUR_STATUS_SUCCESS) return status;
+        if (skin->relative_definitions && joint_node == UINT32_MAX) {
+            positions[i] = sulfur_mat4f_identity();
+            if (normals != NULL) normals[i] = sulfur_mat3f_identity();
+            continue;
         }
         if (precise) {
             sulfur_mat4d world;
@@ -570,10 +627,39 @@ sulfur_status sulfur_scene_skin_palette(const sulfur_scene_instance *instance, u
     return SULFUR_STATUS_SUCCESS;
 }
 
+sulfur_status sulfur_scene_morph_joint_transform(const sulfur_scene_instance *instance,uint32_t node,
+    uint32_t joint,sulfur_mat3f *transform)
+{
+    const sulfur_scene_mesh *mesh = sulfur_scene_node_mesh(instance,node);
+    if (mesh == NULL || mesh->skin == NULL || joint >= mesh->skin->joint_count ||
+        mesh->skin->joints == NULL || transform == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
+    uint32_t joint_node;
+    sulfur_status status = skin_joint_node(instance,node,mesh->skin,joint,&joint_node);
+    if (status == SULFUR_STATUS_SUCCESS && mesh->skin->relative_definitions && joint_node == UINT32_MAX) {
+        *transform = (sulfur_mat3f){0};
+        return SULFUR_STATUS_SUCCESS;
+    }
+    sulfur_mat4d geometry, inverse, world;
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_scene_instance_get_world_f64(instance,node,NULL,&geometry);
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_scene_instance_get_world_f64(instance,joint_node,&world,NULL);
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_transform_inverse_f64(geometry,&inverse);
+    if (status != SULFUR_STATUS_SUCCESS) return status;
+    const sulfur_mat4d local = sulfur_mat4d_mul(inverse,world);
+    for (unsigned row = 0; row < 3; ++row) {
+        for (unsigned col = 0; col < 3; ++col) {
+            const double value = local.m[4*row+col];
+            if (!isfinite(value) || fabs(value) > FLT_MAX) return SULFUR_STATUS_INVALID_RANGE;
+            transform->m[3*row+col] = (float)value;
+        }
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
 struct morph_work {
     sulfur_vec3f *outputs[3];
     const sulfur_vec3f *offsets[3];
     float weight;
+    const sulfur_mat3f *transform;
 };
 
 static void apply_shape_range(void *user, uint64_t first, uint64_t end, uint32_t worker)
@@ -585,20 +671,22 @@ static void apply_shape_range(void *user, uint64_t first, uint64_t end, uint32_t
         const sulfur_vec3f *offset = work->offsets[component];
         if (output == NULL || offset == NULL) continue;
         for (uint64_t i = first; i < end; ++i) {
-            output[i] = sulfur_vec3f_add(output[i], sulfur_vec3f_scale(offset[i], work->weight));
+            const sulfur_vec3f delta = work->transform != NULL ? sulfur_mat3f_mul_vec(*work->transform,offset[i]) : offset[i];
+            output[i] = sulfur_vec3f_add(output[i], sulfur_vec3f_scale(delta, work->weight));
         }
     }
 }
 
 static void apply_shape(const sulfur_morph_shape *shape, uint32_t count, float weight,
-    sulfur_vec3f *positions, sulfur_vec3f *normals, sulfur_vec3f *tangents)
+    sulfur_vec3f *positions, sulfur_vec3f *normals, sulfur_vec3f *tangents,const sulfur_mat3f *transform,
+    const sulfur_vec3f *offsets)
 {
     if (shape == NULL || weight == 0.f) return;
     struct morph_work work = {
-        .outputs = {positions, normals, tangents}, .offsets = {shape->positions, shape->normals, shape->tangents},
-        .weight = weight,
+        .outputs = {positions, normals, tangents}, .offsets = {offsets, shape->normals, shape->tangents},
+        .weight = weight, .transform = transform,
     };
-    const unsigned components = (positions != NULL && shape->positions != NULL) +
+    const unsigned components = (positions != NULL && offsets != NULL) +
         (normals != NULL && shape->normals != NULL) + (tangents != NULL && shape->tangents != NULL);
     (void)sulfur_scheduler_run_native(count, (double)count * components * 6.0, apply_shape_range, &work);
 }
@@ -641,10 +729,11 @@ sulfur_status sulfur_morph_sample(const sulfur_scene_morph *morph, float weight,
 }
 
 static sulfur_status apply_morphs(const sulfur_scene_instance *instance, uint32_t node, const sulfur_scene_mesh *mesh,
-    sulfur_vec3f *positions, sulfur_vec3f *normals, sulfur_vec3f *tangents)
+    sulfur_vec3f *positions, sulfur_vec3f *normals, sulfur_vec3f *tangents,bool joint_space)
 {
     for (uint32_t c = 0U; c < mesh->morph_count; ++c) {
         const sulfur_scene_morph *morph = &mesh->morphs[c];
+        if (morph->joint_space != joint_space) continue;
         float weight;
         const sulfur_status weight_status = sulfur_scene_instance_get_morph(instance, node, c, &weight);
         if (weight_status != SULFUR_STATUS_SUCCESS) return weight_status;
@@ -652,9 +741,16 @@ static sulfur_status apply_morphs(const sulfur_scene_instance *instance, uint32_
         float factors[2];
         const sulfur_status status = sulfur_morph_sample(morph, weight, indices, factors);
         if (status != SULFUR_STATUS_SUCCESS) return status;
+        sulfur_mat3f transform;
+        if (joint_space && (indices[0] != UINT32_MAX || indices[1] != UINT32_MAX)) {
+            const sulfur_status matrix = sulfur_scene_morph_joint_transform(instance,node,morph->joint,&transform);
+            if (matrix != SULFUR_STATUS_SUCCESS) return matrix;
+        }
         for (unsigned i = 0U; i < 2U; ++i) {
             if (indices[i] != UINT32_MAX) {
-                apply_shape(&morph->shapes[indices[i]], mesh->geometry.vertex_count, factors[i], positions, normals, tangents);
+                apply_shape(&morph->shapes[indices[i]],mesh->geometry.vertex_count,factors[i],positions,
+                    joint_space ? NULL : normals,joint_space ? NULL : tangents,joint_space ? &transform : NULL,
+                    sulfur_scene_instance_morph_positions(instance,node,c,indices[i]));
             }
         }
     }
@@ -734,7 +830,7 @@ sulfur_status sulfur_scene_deform_cpu(const sulfur_scene_instance *instance, uin
     memcpy(positions, mesh->geometry.positions, (size_t)count * sizeof(*positions));
     if (normals != NULL) memcpy(normals, mesh->geometry.normals, (size_t)count * sizeof(*normals));
     if (tangents != NULL) memcpy(tangents, mesh->tangents, (size_t)count * sizeof(*tangents));
-    sulfur_status status = apply_morphs(instance, node, mesh, positions, normals, tangents);
+    sulfur_status status = apply_morphs(instance, node, mesh, positions, normals, tangents,false);
     if (status != SULFUR_STATUS_SUCCESS) return status;
     if (mesh->skin != NULL && mesh->skin->joint_count != 0U) {
         const uint32_t joints = mesh->skin->joint_count;
@@ -761,6 +857,7 @@ sulfur_status sulfur_scene_deform_cpu(const sulfur_scene_instance *instance, uin
         free(normal_palette);
         free(palette);
     }
+    if (status == SULFUR_STATUS_SUCCESS) status = apply_morphs(instance,node,mesh,positions,normals,tangents,true);
     if (normals != NULL) {
         for (uint32_t i = 0; i < count; ++i) normals[i] = skin_direction(normals[i], mesh->geometry.normals[i]);
     }
@@ -768,6 +865,53 @@ sulfur_status sulfur_scene_deform_cpu(const sulfur_scene_instance *instance, uin
         for (uint32_t i = 0; i < count; ++i) tangents[i] = skin_direction(tangents[i], mesh->tangents[i]);
     }
     return status;
+}
+
+sulfur_status sulfur_scene_deformed_bounds(const sulfur_scene_instance *instance,uint32_t node,sulfur_aabbd *bounds)
+{
+    const sulfur_scene_mesh *mesh = sulfur_scene_node_mesh(instance,node);
+    if (mesh == NULL || bounds == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
+    if (mesh->skin == NULL && mesh->morph_count == 0) return sulfur_scene_instance_get_bounds(instance,node,bounds);
+    const uint32_t count = mesh->geometry.vertex_count;
+    if (count == 0) return SULFUR_STATUS_INVALID_ARGUMENT;
+    sulfur_vec3f *positions = calloc(count,sizeof(*positions));
+    if (positions == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+    sulfur_status status = sulfur_scene_deform_cpu(instance,node,positions,NULL,NULL,count);
+    sulfur_mesh_bounds local;
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_mesh_bounds_f32(positions,count,&local);
+    free(positions);
+    sulfur_mat4d world;
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_scene_instance_get_world_f64(instance,node,NULL,&world);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        const sulfur_vec3f low = local.box.min, high = local.box.max;
+        status = sulfur_aabb_transform_f64((sulfur_aabbd){{low.x,low.y,low.z},{high.x,high.y,high.z}},world,bounds);
+    }
+    return status;
+}
+
+sulfur_status sulfur_scene_deformed_visible_bounds(const sulfur_scene_instance *instance,sulfur_aabbd *bounds,bool *found)
+{
+    if (!sulfur_scene_instance_is_evaluated(instance) || bounds == NULL || found == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
+    *bounds = (sulfur_aabbd){0};
+    *found = false;
+    const sulfur_scene_asset *scene = sulfur_scene_instance_get_asset(instance);
+    for (uint32_t i = 0; i < scene->node_count; ++i) {
+        const sulfur_scene_mesh *mesh = sulfur_scene_node_mesh(instance,i);
+        bool visible;
+        if (mesh == NULL || mesh->geometry.vertex_count == 0 ||
+            sulfur_scene_instance_get_visible(instance,i,&visible) != SULFUR_STATUS_SUCCESS || !visible) continue;
+        sulfur_aabbd node;
+        const sulfur_status status = sulfur_scene_deformed_bounds(instance,i,&node);
+        if (status != SULFUR_STATUS_SUCCESS) return status;
+        if (*found) {
+            bounds->min = (sulfur_vec3d){fmin(bounds->min.x,node.min.x),fmin(bounds->min.y,node.min.y),fmin(bounds->min.z,node.min.z)};
+            bounds->max = (sulfur_vec3d){fmax(bounds->max.x,node.max.x),fmax(bounds->max.y,node.max.y),fmax(bounds->max.z,node.max.z)};
+        } else {
+            *bounds = node;
+            *found = true;
+        }
+    }
+    return SULFUR_STATUS_SUCCESS;
 }
 
 sulfur_status sulfur_animation_interpolate_position(const sulfur_coordinate_system *system,

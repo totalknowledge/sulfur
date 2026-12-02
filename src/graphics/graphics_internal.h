@@ -422,6 +422,7 @@ void sulfur_graphics_unwatch_textures(struct sulfur_graphics_texture_watcher **w
 uint64_t sulfur_graphics_shadow_content_hash(const sulfur_graphics_shadow_view *views, size_t view_count,
     const sulfur_graphics_shadow_caster *casters, size_t caster_count);
 void sulfur_graphics_release_draws_from(sulfur_graphics_target *target, size_t first);
+sulfur_status sulfur_graphics_present_result(sulfur_graphics_target *target, bool *presented);
 void sulfur_graphics_target_cancel_frame(sulfur_graphics_target *target);
 sulfur_status sulfur_graphics_target_destroy_checked(sulfur_graphics_target **owner);
 void sulfur_graphics_geometry_release_idle(sulfur_graphics_geometry *geometry);

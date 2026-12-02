@@ -118,17 +118,34 @@ static sulfur_status test_decoration_modes(sulfur_window_context *context)
         if (status == SULFUR_STATUS_SUCCESS) {
             status = wait_for_decoration_state(loop, native, false, false);
         }
-        if (status == SULFUR_STATUS_SUCCESS) {
-            status = sulfur_window_set_fullscreen(native, true);
-        }
-        if (status == SULFUR_STATUS_SUCCESS) {
-            status = wait_for_decoration_state(loop, native, false, true);
-        }
-        if (status == SULFUR_STATUS_SUCCESS) {
-            status = sulfur_window_set_fullscreen(native, false);
-        }
-        if (status == SULFUR_STATUS_SUCCESS) {
-            status = wait_for_decoration_state(loop, native, false, false);
+        const bool fullscreen_states[] = {true, false};
+        for (size_t i = 0; status == SULFUR_STATUS_SUCCESS && i < sizeof fullscreen_states / sizeof fullscreen_states[0]; ++i) {
+            status = sulfur_window_set_fullscreen(native, fullscreen_states[i]);
+            if (status == SULFUR_STATUS_SUCCESS) {
+                status = wait_for_decoration_state(loop, native, false, fullscreen_states[i]);
+            }
+            bool presented = false;
+            for (uint32_t attempt = 0; status == SULFUR_STATUS_SUCCESS && !presented && attempt < 20U; ++attempt) {
+                if (attempt != 0U) {
+                    status = sulfur_event_loop_wait_timeout(loop, 16000000U);
+                    if (status == SULFUR_STATUS_SUCCESS) {
+                        status = sulfur_event_loop_dispatch(loop, 0U, NULL);
+                    }
+                }
+                sulfur_graphics_target *target = NULL;
+                if (status == SULFUR_STATUS_SUCCESS) {
+                    status = sulfur_window_frame_begin(native, &target);
+                }
+                if (status == SULFUR_STATUS_SUCCESS) {
+                    status = sulfur_graphics_fill_rect(target, 0, 0, 100, 100, (sulfur_graphics_color){1, 0, 0, 1});
+                }
+                if (status == SULFUR_STATUS_SUCCESS) {
+                    status = sulfur_window_frame_present(native, &presented);
+                }
+            }
+            if (status == SULFUR_STATUS_SUCCESS && !presented) {
+                status = SULFUR_STATUS_INITIALIZATION_FAILED;
+            }
         }
         if (status == SULFUR_STATUS_SUCCESS) {
             status = sulfur_window_set_size_limits(native, 370, 270, 1000, 800);

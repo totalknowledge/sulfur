@@ -391,6 +391,32 @@ sulfur_status x3d_field_decode(sulfur_x3d_field *field, size_t max, locale_t loc
     }
     case SULFUR_X3D_SFSTRING:
     case SULFUR_X3D_MFSTRING: return string_values(field, max, allocate, user);
+    case SULFUR_X3D_MFBOOL: {
+        size_t count = 0;
+        bool *values = NULL;
+        for (unsigned pass = 0; pass < 2; ++pass) {
+            size_t i = 0;
+            const char *at = field->raw;
+            for (at += strspn(at," ,\t\r\n"); *at != '\0'; at += strspn(at," ,\t\r\n")) {
+                const size_t length = strcspn(at," ,\t\r\n");
+                const bool yes = length == 4 && memcmp(at,"true",4) == 0;
+                if (!yes && (length != 5 || memcmp(at,"false",5) != 0)) return SULFUR_STATUS_INVALID_ARGUMENT;
+                if (i == max) return SULFUR_STATUS_INVALID_RANGE;
+                if (values != NULL) values[i] = yes;
+                ++i;
+                at += length;
+            }
+            count = i;
+            if (pass == 0 && count != 0) {
+                values = allocate(user,count*sizeof(*values));
+                if (values == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+            }
+        }
+        field->value.booleans = values;
+        field->count = count;
+        field->tuple_size = 1;
+        return SULFUR_STATUS_SUCCESS;
+    }
     case SULFUR_X3D_SFIMAGE: return image_value(field, max, allocate, user);
     default: return numeric_values(field, max, locale, allocate, user);
     }
@@ -416,7 +442,7 @@ sulfur_status sulfur_x3d_field_parse(sulfur_x3d_field_type type, const char *raw
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     *out = NULL;
-    if (raw == NULL || (unsigned)type > SULFUR_X3D_MFNODE) {
+    if (raw == NULL || (unsigned)type > SULFUR_X3D_MFBOOL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     const size_t length = strlen(raw);
@@ -491,6 +517,10 @@ typedef struct node_type {
     IO(knot, MFDOUBLE), IO(order, SFINT32), IO(weight, MFDOUBLE)
 
 #define GROUP_CHILDREN INPUT(addChildren, MFNODE), INPUT(removeChildren, MFNODE), IO(children, MFNODE)
+#define TRANSFORM_FIELDS IO(center, SFVEC3F), IO(rotation, SFROTATION), IO(scale, SFVEC3F), \
+    IO(scaleOrientation, SFROTATION), IO(translation, SFVEC3F)
+#define HANIM_FIELDS FIELD(bboxCenter, SFVEC3F), FIELD(bboxSize, SFVEC3F), IO4(bboxDisplay, SFBOOL), \
+    IO4(visible, SFBOOL), IO(name, SFSTRING), IO4(description, SFSTRING), IO(metadata, SFNODE)
 #define SENSOR IO(enabled, SFBOOL), IO(description, SFSTRING), OUTPUT(isActive, SFBOOL)
 #define POINTING_SENSOR SENSOR, OUTPUT(isOver, SFBOOL)
 #define DRAG_SENSOR POINTING_SENSOR, IO(autoOffset, SFBOOL), OUTPUT(trackPoint_changed, SFVEC3F)
@@ -535,8 +565,26 @@ static const node_type node_types[] = {
     NODE(Collision, children, BOUNDS, GROUP_CHILDREN, IO(enabled, SFBOOL), OUTPUT(isActive, SFBOOL), OUTPUT(collideTime, SFTIME)),
     NODE(Billboard, children, BOUNDS, GROUP_CHILDREN, FIELD(axisOfRotation, SFVEC3F)),
     NODE(LOD, children, BOUNDS, GROUP_CHILDREN, FIELD(center, SFVEC3F), FIELD(range, MFFLOAT), FIELD(forceTransitions, SFBOOL)),
-    NODE(Transform, children, BOUNDS, GROUP_CHILDREN, IO(center, SFVEC3F), IO(rotation, SFROTATION),
-        IO(scale, SFVEC3F), IO(scaleOrientation, SFROTATION), IO(translation, SFVEC3F)),
+    NODE(Transform, children, BOUNDS, GROUP_CHILDREN, TRANSFORM_FIELDS),
+    NODE(HAnimHumanoid, children, HANIM_FIELDS, TRANSFORM_FIELDS, IO(info, MFSTRING), IO(joints, MFNODE),
+        IO(segments, MFNODE), IO(sites, MFNODE), IO(skeleton, MFNODE), IO(viewpoints, MFNODE), IO(version, SFSTRING),
+        IO4(loa, SFINT32), IO4(skeletalConfiguration, SFSTRING), IO4(jointBindingPositions, MFVEC3F),
+        IO4(jointBindingRotations, MFROTATION), IO4(jointBindingScales, MFVEC3F), IO(skin, MFNODE),
+        IO(skinCoord, SFNODE), IO(skinNormal, SFNODE), IO4(skinBindingCoords, SFNODE), IO4(skinBindingNormals, SFNODE),
+        IO4(motions, MFNODE), IO4(motionsEnabled, MFBOOL)),
+    NODE(HAnimMotion, motions, INPUT(next, SFBOOL), INPUT(previous, SFBOOL), IO(channels, SFSTRING),
+        IO(channelsEnabled, MFBOOL), IO(description, SFSTRING), IO(enabled, SFBOOL), IO(endFrame, SFINT32),
+        IO(frameDuration, SFTIME), IO(frameIncrement, SFINT32), IO(frameIndex, SFINT32), IO(joints, SFSTRING),
+        IO(loa, SFINT32), IO(loop, SFBOOL), IO(metadata, SFNODE), IO(name, SFSTRING), IO(startFrame, SFINT32),
+        IO(values, MFFLOAT), OUTPUT(cycleTime, SFTIME), OUTPUT(elapsedTime, SFTIME), OUTPUT(frameCount, SFINT32)),
+    NODE(HAnimJoint, children, HANIM_FIELDS, GROUP_CHILDREN, TRANSFORM_FIELDS, IO(limitOrientation, SFROTATION),
+        IO(llimit, MFFLOAT), IO(ulimit, MFFLOAT), IO(stiffness, MFFLOAT), IO(displacers, MFNODE),
+        IO(skinCoordIndex, MFINT32), IO(skinCoordWeight, MFFLOAT)),
+    NODE(HAnimSegment, children, HANIM_FIELDS, GROUP_CHILDREN, IO(coord, SFNODE), IO(mass, SFFLOAT),
+        IO(centerOfMass, SFVEC3F), IO(momentsOfInertia, MFFLOAT), IO(displacers, MFNODE)),
+    NODE(HAnimSite, children, HANIM_FIELDS, GROUP_CHILDREN, TRANSFORM_FIELDS),
+    NODE(HAnimDisplacer, displacers, IO(coordIndex, MFINT32), IO(displacements, MFVEC3F), IO(weight, SFFLOAT),
+        IO(name, SFSTRING), IO4(description, SFSTRING), IO(metadata, SFNODE)),
     NODE(Shape, children, BOUNDS, FIELD(castShadow, SFBOOL), IO(appearance, SFNODE), IO(geometry, SFNODE)),
     NODE(Appearance, appearance, FIELD(alphaMode, SFSTRING), FIELD(alphaCutoff, SFFLOAT),
         IO(material, SFNODE), IO(texture, SFNODE), IO(textureTransform, SFNODE)),

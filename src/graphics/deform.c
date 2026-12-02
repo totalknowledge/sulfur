@@ -7,6 +7,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+enum { DEFORMATION_SHAPE_PARAMETERS = 11 };
+
 struct sulfur_graphics_mesh_deformer {
     sulfur_graphics_mesh *mesh;
     const sulfur_scene_mesh *source;
@@ -25,6 +27,9 @@ struct sulfur_graphics_mesh_deformer {
     uint32_t stride;
     uint32_t shape_count;
     uint32_t joint_count;
+    uint64_t morph_position_revision;
+    const sulfur_scene_instance *morph_position_instance;
+    uint32_t morph_position_node;
     bool ready;
     bool has_tangents;
 };
@@ -51,6 +56,7 @@ static void drop_gpu(sulfur_graphics_mesh_deformer *deformer)
     free(deformer->palette);
     deformer->normal_palette = NULL;
     deformer->palette = NULL;
+    deformer->morph_position_revision = 0;
 }
 
 static sulfur_status validate_skin(const sulfur_scene_skin *skin, uint32_t count)
@@ -143,7 +149,7 @@ static sulfur_status init_skin_buffer(sulfur_graphics_mesh_deformer *deformer)
     return sulfur_buffer_unmap(deformer->buffers[1]);
 }
 
-static sulfur_status init_shape_buffer(sulfur_graphics_mesh_deformer *deformer)
+static sulfur_status init_shape_buffer(sulfur_graphics_mesh_deformer *deformer,const sulfur_scene_instance *instance,uint32_t node)
 {
     if (deformer->shape_count == 0U && !deformer->has_tangents) return SULFUR_STATUS_SUCCESS;
     void *mapped = NULL;
@@ -155,8 +161,9 @@ static sulfur_status init_shape_buffer(sulfur_graphics_mesh_deformer *deformer)
     for (uint32_t c = 0U; c < mesh->morph_count; ++c) {
         for (uint32_t s = 0U; s < mesh->morphs[c].shape_count; ++s) {
             const sulfur_morph_shape *shape = &mesh->morphs[c].shapes[s];
+            const sulfur_vec3f *positions = instance != NULL ? sulfur_scene_instance_morph_positions(instance,node,c,s) : shape->positions;
             for (uint32_t i = 0U; i < count; ++i) {
-                const sulfur_vec3f p = shape->positions != NULL ? shape->positions[i] : (sulfur_vec3f){0};
+                const sulfur_vec3f p = positions != NULL ? positions[i] : (sulfur_vec3f){0};
                 const sulfur_vec3f n = shape->normals != NULL ? shape->normals[i] : (sulfur_vec3f){0};
                 memcpy(data, (float[]){p.x,p.y,p.z,n.x,n.y,n.z}, 6U * sizeof(float));
                 data += 6U;
@@ -199,7 +206,7 @@ static sulfur_status prepare_gpu(sulfur_graphics_mesh_deformer *deformer)
     if (delta_stride != 0U && count > UINT32_MAX / delta_stride) return SULFUR_STATUS_INVALID_RANGE;
     const uint64_t skin_entries = joints == 0U ? 0U : count + 1U + 2ULL * deformer->source->skin->influence_count;
     const uint64_t sizes[] = {0U, skin_entries * sizeof(uint32_t), joints * 21U * sizeof(float), 0U,
-        delta_stride * count * sizeof(float), shapes * sizeof(float), 0U};
+        delta_stride * count * sizeof(float), shapes * DEFORMATION_SHAPE_PARAMETERS * sizeof(float), 0U};
     VkPhysicalDeviceProperties properties;
     vkGetPhysicalDeviceProperties(device->physical, &properties);
     if (deformer->geometry.vertices->size > properties.limits.maxStorageBufferRange ||
@@ -220,7 +227,7 @@ static sulfur_status prepare_gpu(sulfur_graphics_mesh_deformer *deformer)
         status = SULFUR_STATUS_INVALID_RANGE;
     }
     if (status == SULFUR_STATUS_SUCCESS) status = init_skin_buffer(deformer);
-    if (status == SULFUR_STATUS_SUCCESS) status = init_shape_buffer(deformer);
+    if (status == SULFUR_STATUS_SUCCESS) status = init_shape_buffer(deformer,NULL,0);
     if (status == SULFUR_STATUS_SUCCESS && joints != 0U) {
         deformer->palette = calloc(joints, sizeof(*deformer->palette));
         deformer->normal_palette = calloc(joints, sizeof(*deformer->normal_palette));
@@ -245,6 +252,15 @@ static sulfur_status prepare_gpu(sulfur_graphics_mesh_deformer *deformer)
 
 static sulfur_status update_gpu_inputs(sulfur_graphics_mesh_deformer *deformer, const sulfur_scene_instance *instance, uint32_t node)
 {
+    const uint64_t revision = sulfur_scene_instance_morph_position_revision(instance,node);
+    if (revision != deformer->morph_position_revision || (revision != 0 &&
+        (instance != deformer->morph_position_instance || node != deformer->morph_position_node))) {
+        const sulfur_status status = init_shape_buffer(deformer,instance,node);
+        if (status != SULFUR_STATUS_SUCCESS) return status;
+        deformer->morph_position_revision = revision;
+        deformer->morph_position_instance = instance;
+        deformer->morph_position_node = node;
+    }
     if (deformer->joint_count != 0U) {
         sulfur_status status = sulfur_scene_skin_palette(instance, node, deformer->palette, deformer->normal_palette, deformer->joint_count);
         if (status != SULFUR_STATUS_SUCCESS) return status;
@@ -264,17 +280,29 @@ static sulfur_status update_gpu_inputs(sulfur_graphics_mesh_deformer *deformer, 
     sulfur_status status = sulfur_buffer_map(deformer->buffers[5], 0U, deformer->buffers[5]->size, SULFUR_MAP_WRITE, &mapped);
     if (status != SULFUR_STATUS_SUCCESS) return status;
     float *data = mapped;
-    memset(data, 0, (size_t)deformer->shape_count * sizeof(float));
+    memset(data, 0, (size_t)deformer->shape_count * DEFORMATION_SHAPE_PARAMETERS * sizeof(float));
     for (uint32_t c = 0U; c < deformer->source->morph_count && status == SULFUR_STATUS_SUCCESS; ++c) {
         const sulfur_scene_morph *morph = &deformer->source->morphs[c];
         float weight, factors[2];
         uint32_t indices[2];
         status = sulfur_scene_instance_get_morph(instance, node, c, &weight);
         if (status == SULFUR_STATUS_SUCCESS) status = sulfur_morph_sample(morph, weight, indices, factors);
-        if (status == SULFUR_STATUS_SUCCESS) {
-            for (unsigned i = 0U; i < 2U; ++i) if (indices[i] != UINT32_MAX) data[indices[i]] = factors[i];
+        sulfur_mat3f transform;
+        if (status == SULFUR_STATUS_SUCCESS && morph->joint_space && (indices[0] != UINT32_MAX || indices[1] != UINT32_MAX)) {
+            status = sulfur_scene_morph_joint_transform(instance,node,morph->joint,&transform);
         }
-        data += morph->shape_count;
+        if (status == SULFUR_STATUS_SUCCESS) {
+            for (unsigned i = 0U; i < 2U; ++i) {
+                if (indices[i] == UINT32_MAX) continue;
+                float *parameters = data + (size_t)indices[i]*DEFORMATION_SHAPE_PARAMETERS;
+                parameters[0] = factors[i];
+                if (morph->joint_space) {
+                    parameters[1] = 1.f;
+                    memcpy(parameters+2,transform.m,sizeof(transform.m));
+                }
+            }
+        }
+        data += (size_t)morph->shape_count*DEFORMATION_SHAPE_PARAMETERS;
     }
     const sulfur_status unmap = sulfur_buffer_unmap(deformer->buffers[5]);
     return status == SULFUR_STATUS_SUCCESS ? unmap : status;
