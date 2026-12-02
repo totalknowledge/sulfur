@@ -217,6 +217,7 @@ typedef struct sulfur_geometry_view {
     uint32_t index_count;
     sulfur_mesh_bounds bounds;
     const sulfur_vec4f *tangents;
+    const float *fog_depths;
 } sulfur_geometry_view;
 
 typedef struct sulfur_geometry_vertices {
@@ -293,6 +294,7 @@ typedef struct sulfur_primitive_mesh {
     uint32_t *indices;
     sulfur_primitive_section *sections;
     uint32_t section_count;
+    uint32_t *source_vertices, *source_cells, *position_ids;
 } sulfur_primitive_mesh;
 
 typedef struct sulfur_primitive_options {
@@ -345,11 +347,92 @@ typedef struct sulfur_primitive_disk_desc {
     double start_angle, end_angle;
 } sulfur_primitive_disk_desc;
 
+sulfur_status sulfur_circle_arc_sample_f32(float radius, double start, double sweep,
+    uint32_t segments, sulfur_vec2f *points);
+
+enum { SULFUR_NURBS_MAX_ORDER = 32 };
+
+typedef struct sulfur_nurbs_axis {
+    const double *knots;
+    uint32_t count, order, knot_count;
+} sulfur_nurbs_axis;
+
+typedef struct sulfur_nurbs_curve {
+    sulfur_nurbs_axis axis;
+    const sulfur_vec3d *control_points;
+    const double *weights;
+    uint32_t weight_count;
+} sulfur_nurbs_curve;
+
+typedef struct sulfur_nurbs_surface {
+    sulfur_nurbs_axis u, v;
+    const sulfur_vec3d *control_points;
+    const double *weights;
+    uint32_t weight_count;
+} sulfur_nurbs_surface;
+
+typedef struct sulfur_nurbs_curve_result {
+    sulfur_vec3d position, derivative;
+} sulfur_nurbs_curve_result;
+
+typedef struct sulfur_nurbs_surface_result {
+    sulfur_vec3d position, du, dv, normal;
+    bool normal_defined;
+} sulfur_nurbs_surface_result;
+
+typedef struct sulfur_nurbs_parameter {
+    double value;
+    bool break_before;
+} sulfur_nurbs_parameter;
+
+typedef struct sulfur_nurbs_limits {
+    uint32_t max_samples, max_vertices, max_indices;
+    uint64_t max_work;
+    size_t max_working_bytes, max_retained_bytes;
+    bool (*cancelled)(void *user);
+    void *user;
+} sulfur_nurbs_limits;
+
+typedef struct sulfur_nurbs_tessellation {
+    uint32_t u_subdivisions, v_subdivisions;
+    const sulfur_nurbs_surface *texture;
+    sulfur_vec3d origin;
+    sulfur_nurbs_limits limits;
+} sulfur_nurbs_tessellation;
+
+sulfur_status sulfur_nurbs_knots_f64(uint32_t count, uint32_t order, bool clamped, double *knots);
+sulfur_status sulfur_nurbs_axis_domain(const sulfur_nurbs_axis *axis, sulfur_vec2d *domain);
+sulfur_status sulfur_nurbs_axis_sample(const sulfur_nurbs_axis *axis, uint32_t subdivisions,
+    const sulfur_nurbs_limits *limits, sulfur_nurbs_parameter **samples, uint32_t *count);
+sulfur_status sulfur_nurbs_curve_evaluate_f64(const sulfur_nurbs_curve *curve, double parameter,
+    sulfur_nurbs_curve_result *result);
+sulfur_status sulfur_nurbs_surface_evaluate_f64(const sulfur_nurbs_surface *surface, sulfur_vec2d parameter,
+    sulfur_nurbs_surface_result *result);
+sulfur_status sulfur_nurbs_curve_evaluate_many_f64(const sulfur_nurbs_curve *curve,
+    const double *parameters, uint32_t count, const sulfur_nurbs_limits *limits, sulfur_nurbs_curve_result *results);
+sulfur_status sulfur_nurbs_surface_evaluate_many_f64(const sulfur_nurbs_surface *surface,
+    const sulfur_vec2d *parameters, uint32_t count, const sulfur_nurbs_limits *limits, sulfur_nurbs_surface_result *results);
+sulfur_status sulfur_nurbs_curve_tessellate(const sulfur_nurbs_curve *curve, const sulfur_nurbs_tessellation *settings,
+    sulfur_primitive_mesh **mesh);
+sulfur_status sulfur_nurbs_surface_tessellate(const sulfur_nurbs_surface *surface, const sulfur_nurbs_tessellation *settings,
+    sulfur_primitive_mesh **mesh);
+
+typedef enum sulfur_nurbs_boundary {
+    SULFUR_NURBS_MIN_U, SULFUR_NURBS_MAX_U, SULFUR_NURBS_MIN_V, SULFUR_NURBS_MAX_V,
+} sulfur_nurbs_boundary;
+
+bool sulfur_nurbs_boundaries_match(const sulfur_nurbs_surface *a, sulfur_nurbs_boundary a_edge,
+    const sulfur_nurbs_surface *b, sulfur_nurbs_boundary b_edge);
+
 typedef enum sulfur_elevation_diagonal {
     SULFUR_ELEVATION_DIAGONAL_FORWARD,
     SULFUR_ELEVATION_DIAGONAL_BACKWARD,
     SULFUR_ELEVATION_DIAGONAL_ALTERNATING,
 } sulfur_elevation_diagonal;
+
+typedef struct sulfur_elevation_frame {
+    sulfur_vec3f origin, column, row, up;
+} sulfur_elevation_frame;
 
 typedef struct sulfur_primitive_elevation_desc {
     const float *samples;
@@ -361,7 +444,30 @@ typedef struct sulfur_primitive_elevation_desc {
     float height_scale;
     sulfur_elevation_diagonal diagonal;
     bool flat_normals;
+    const sulfur_elevation_frame *frame;
+    double crease_radians;
+    size_t max_working_bytes;
+    bool use_crease_angle, reverse_winding, retain_sources, topology_only;
 } sulfur_primitive_elevation_desc;
+
+typedef struct sulfur_extrusion_profile {
+    double frame_seconds, vertex_seconds, triangulation_seconds, normal_seconds;
+    size_t working_bytes_bound, retained_bytes;
+} sulfur_extrusion_profile;
+
+typedef struct sulfur_primitive_extrusion_desc {
+    const sulfur_vec2d *cross_section;
+    const sulfur_vec3d *spine;
+    const sulfur_vec2d *scales;
+    const sulfur_vec4d *orientations;
+    uint32_t cross_section_count, spine_count, scale_count, orientation_count;
+    sulfur_vec3d origin;
+    double crease_radians;
+    uint32_t max_indices, max_profile_points;
+    size_t max_working_bytes, max_retained_bytes;
+    bool closed_profile, closed_spine, begin_cap, end_cap, reverse_winding, retain_sources;
+    sulfur_extrusion_profile *profile;
+} sulfur_primitive_extrusion_desc;
 
 sulfur_status sulfur_primitive_box(const sulfur_primitive_box_desc *desc,
     const sulfur_primitive_options *options, sulfur_primitive_mesh **mesh);
@@ -379,11 +485,15 @@ sulfur_status sulfur_primitive_plane(const sulfur_primitive_plane_desc *desc,
     const sulfur_primitive_options *options, sulfur_primitive_mesh **mesh);
 sulfur_status sulfur_primitive_disk(const sulfur_primitive_disk_desc *desc,
     const sulfur_primitive_options *options, sulfur_primitive_mesh **mesh);
+sulfur_status sulfur_primitive_disk_xy(const sulfur_primitive_disk_desc *desc,
+    const sulfur_primitive_options *options, sulfur_primitive_mesh **mesh);
 sulfur_status sulfur_primitive_torus(float major_radius, float minor_radius, uint32_t major_segments,
     uint32_t minor_segments, const sulfur_primitive_options *options, sulfur_primitive_mesh **mesh);
 sulfur_status sulfur_primitive_capsule(float radius, float cylinder_height, uint32_t radial_segments,
     uint32_t hemisphere_segments, const sulfur_primitive_options *options, sulfur_primitive_mesh **mesh);
 sulfur_status sulfur_primitive_elevation_grid(const sulfur_primitive_elevation_desc *desc,
+    const sulfur_primitive_options *options, sulfur_primitive_mesh **mesh);
+sulfur_status sulfur_primitive_extrusion(const sulfur_primitive_extrusion_desc *desc,
     const sulfur_primitive_options *options, sulfur_primitive_mesh **mesh);
 sulfur_status sulfur_primitive_mesh_update_bounds(sulfur_primitive_mesh *mesh);
 void sulfur_primitive_mesh_destroy(sulfur_primitive_mesh *mesh);
@@ -480,6 +590,10 @@ typedef struct sulfur_contour_f64 {
     size_t count;
     bool closed;
 } sulfur_contour_f64;
+
+sulfur_status sulfur_nurbs_trimmed_surface_tessellate(const sulfur_nurbs_surface *surface,
+    const sulfur_nurbs_tessellation *settings, const sulfur_contour_f64 *contours, size_t contour_count,
+    sulfur_primitive_mesh **mesh);
 
 sulfur_status sulfur_arc_to_cubics_f64(sulfur_vec2d start, double rx, double ry,
                                        double x_axis_rotation_deg,

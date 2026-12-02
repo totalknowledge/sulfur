@@ -37,7 +37,31 @@ typedef enum sulfur_x3d_field_type {
     SULFUR_X3D_MFVEC3D,
     SULFUR_X3D_MFCOLOR,
     SULFUR_X3D_MFCOLORRGBA,
+    SULFUR_X3D_MFROTATION,
+    SULFUR_X3D_MFVEC2D,
+    SULFUR_X3D_SFTIME,
+    SULFUR_X3D_MFTIME,
+    SULFUR_X3D_SFNODE,
 } sulfur_x3d_field_type;
+
+typedef enum sulfur_x3d_field_access {
+    SULFUR_X3D_INITIALIZE_ONLY,
+    SULFUR_X3D_INPUT_ONLY,
+    SULFUR_X3D_OUTPUT_ONLY,
+    SULFUR_X3D_INPUT_OUTPUT,
+} sulfur_x3d_field_access;
+
+typedef struct sulfur_x3d_field_definition {
+    const char *name;
+    sulfur_x3d_field_type type;
+    sulfur_x3d_field_access access;
+    unsigned minimum_major;
+} sulfur_x3d_field_definition;
+
+const sulfur_x3d_field_definition *sulfur_x3d_find_field_definition(const char *node, const char *field,
+    unsigned major);
+const sulfur_x3d_field_definition *sulfur_x3d_resolve_event_field(const char *node, const char *field,
+    unsigned major, bool output);
 
 typedef struct sulfur_x3d_image_field {
     uint32_t width, height, components;
@@ -48,6 +72,7 @@ typedef struct sulfur_x3d_field {
     const char *name;
     const char *raw;
     sulfur_x3d_field_type type;
+    sulfur_x3d_field_access access;
     size_t count;
     unsigned tuple_size;
     union {
@@ -109,6 +134,7 @@ typedef struct sulfur_x3d_config {
     bool (*cancelled)(void *user);
     void *cancel_user;
     sulfur_x3d_composition_limits composition;
+    bool skip_invalid_polygon_faces;
 } sulfur_x3d_config;
 
 typedef enum sulfur_x3d_diagnostic_kind {

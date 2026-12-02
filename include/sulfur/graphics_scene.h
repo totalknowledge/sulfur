@@ -42,7 +42,7 @@ typedef struct sulfur_graphics_scene_stats {
     size_t resolved_lights;
     size_t unsupported_lights;
     size_t shadow_views;
-    uint64_t mesh_uploads;
+    uint64_t mesh_uploads, mesh_attribute_updates;
     uint64_t material_updates;
     uint64_t deformation_updates;
     uint64_t light_resolutions;
@@ -62,6 +62,8 @@ sulfur_status sulfur_graphics_scene_renderer_prepare(sulfur_graphics_scene_rende
     sulfur_deformation_policy deformation);
 sulfur_status sulfur_graphics_scene_camera_prepare(const sulfur_scene_instance *instance, uint32_t occurrence,
     float aspect, sulfur_graphics_scene_camera *camera);
+sulfur_status sulfur_graphics_scene_camera_ray(const sulfur_graphics_scene_camera *camera, sulfur_vec2f ndc,
+    sulfur_rayd *ray);
 /* Draw into an active target on the same context. Draw never clears the target.
  * A mesh filter of zero draws all meshes; other values are one-based mesh IDs. */
 sulfur_status sulfur_graphics_scene_renderer_draw(sulfur_graphics_scene_renderer *renderer,

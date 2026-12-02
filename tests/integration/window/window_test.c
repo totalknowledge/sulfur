@@ -81,12 +81,6 @@ static sulfur_status test_decoration_modes(sulfur_window_context *context)
         config.decoration_mode = modes[i];
         config.maximized = modes[i] == SULFUR_WINDOW_DECORATION_LIBDECOR;
         status = sulfur_window_create(context, &config, &windows[i]);
-        if (status == SULFUR_STATUS_UNSUPPORTED && modes[i] == SULFUR_WINDOW_DECORATION_LIBDECOR &&
-            getenv("SULFUR_TEST_REQUIRE_LIBDECOR") == NULL) {
-            puts("SKIP: libdecor backend unavailable");
-            status = SULFUR_STATUS_SUCCESS;
-            continue;
-        }
         sulfur_window_info actual, requested;
         if (status == SULFUR_STATUS_SUCCESS) {
             status = sulfur_window_get_requested_info(windows[i], &requested);
@@ -95,13 +89,22 @@ static sulfur_status test_decoration_modes(sulfur_window_context *context)
             status = sulfur_window_get_info(windows[i], &actual);
         }
         if (status == SULFUR_STATUS_SUCCESS &&
-            (requested.decoration_mode != modes[i] || actual.decoration_mode != modes[i] ||
+            (requested.decoration_mode != modes[i] ||
              actual.framebuffer_width != actual.logical_width * actual.display_scale ||
-             actual.framebuffer_height != actual.logical_height * actual.display_scale ||
-             (modes[i] == SULFUR_WINDOW_DECORATION_LIBDECOR &&
-              (actual.outer_width != 0U || actual.outer_height != 0U ||
-               actual.decoration_provider == SULFUR_WINDOW_DECORATION_PROVIDER_SULFUR)))) {
+             actual.framebuffer_height != actual.logical_height * actual.display_scale)) {
             status = SULFUR_STATUS_INITIALIZATION_FAILED;
+        }
+        if (status == SULFUR_STATUS_SUCCESS && modes[i] == SULFUR_WINDOW_DECORATION_LIBDECOR) {
+            if (!actual.decorated ||
+                (actual.decoration_provider != SULFUR_WINDOW_DECORATION_PROVIDER_LIBDECOR &&
+                 actual.decoration_provider != SULFUR_WINDOW_DECORATION_PROVIDER_COMPOSITOR &&
+                 actual.decoration_provider != SULFUR_WINDOW_DECORATION_PROVIDER_SULFUR) ||
+                (getenv("SULFUR_TEST_REQUIRE_LIBDECOR") != NULL &&
+                 actual.decoration_provider != SULFUR_WINDOW_DECORATION_PROVIDER_LIBDECOR)) {
+                status = SULFUR_STATUS_INITIALIZATION_FAILED;
+            } else {
+                printf("Native request selected decoration provider %d\n", (int)actual.decoration_provider);
+            }
         }
     }
 
@@ -170,7 +173,7 @@ static sulfur_status test_decoration_modes(sulfur_window_context *context)
             status = sulfur_window_get_info(native, &info);
             if (status != SULFUR_STATUS_SUCCESS || info.minimized) {
                 if (status == SULFUR_STATUS_SUCCESS) {
-                    puts("Compositor confirmed libdecor window suspension after minimize");
+                    puts("Compositor confirmed window suspension after minimize");
                 }
                 break;
             }
@@ -208,7 +211,7 @@ static sulfur_status test_decoration_modes(sulfur_window_context *context)
     sulfur_event_loop_destroy(loop);
     sulfur_event_context_destroy(events);
     if (status == SULFUR_STATUS_SUCCESS && native_tested) {
-        puts("Mixed decoration backends, libdecor maximize/fullscreen restore, and active-frame cleanup exercised");
+        puts("Mixed decoration policies, native-request maximize/fullscreen restore, and active-frame cleanup exercised");
     }
     return status;
 }
@@ -2446,10 +2449,8 @@ int main(int argc, char **argv)
         if (status == SULFUR_STATUS_SUCCESS) {
             status = sulfur_pane_get_info(pane, &pane_info);
         }
-        const bool provider_unconfirmed = actual.decoration_mode == SULFUR_WINDOW_DECORATION_LIBDECOR &&
-            actual.decoration_provider == SULFUR_WINDOW_DECORATION_PROVIDER_UNKNOWN;
         if (status == SULFUR_STATUS_SUCCESS &&
-            ((!actual.decorated && !provider_unconfirmed) || strcmp(actual.title, "Sulfur") != 0 ||
+            (!actual.decorated || strcmp(actual.title, "Sulfur") != 0 ||
              pane_info.bounds.x != 0 || pane_info.bounds.y != 0 ||
              pane_info.bounds.width != actual.logical_width ||
              pane_info.bounds.height != actual.logical_height ||

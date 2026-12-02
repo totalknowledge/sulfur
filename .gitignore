@@ -52,3 +52,12 @@ AGENTS.md
 *.[xX]3[dD][vVbBjJ].[gG][zZ]
 *.[wW][rR][lLzZ]
 *.[wW][rR][lL].[gG][zZ]
+
+# Independently authored X3D fixtures
+!/examples/graphics/cameras/SulfurCameraAtmosphere.x3d
+!/examples/graphics/cameras/SulfurTimeSensors.x3d
+!/examples/graphics/elevation_grid/SulfurElevationGrid.x3d
+!/examples/graphics/extrusion/SulfurExtrusion.x3d
+!/examples/graphics/nurbs/SulfurNurbs.x3d
+!/tests/unit/**/*.x3d
+!/tests/integration/**/*.x3d

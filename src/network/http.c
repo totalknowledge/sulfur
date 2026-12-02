@@ -283,15 +283,21 @@ static void *worker(void *user)
     sulfur_http_request *request = user;
     CURLM *multi = curl_multi_init();
     CURL *easy = curl_easy_init();
+    struct curl_slist *headers = NULL;
     char error[CURL_ERROR_SIZE] = {0};
     if (multi == NULL || easy == NULL) {
         result(&request->response, SULFUR_HTTP_TRANSPORT_ERROR, "Could not initialize HTTP transfer");
+    } else if (request->config.no_cache &&
+        ((headers = curl_slist_append(NULL, "Cache-Control: no-cache, no-store")) == NULL ||
+            curl_easy_setopt(easy, CURLOPT_HTTPHEADER, headers) != CURLE_OK)) {
+        result(&request->response, SULFUR_HTTP_TRANSPORT_ERROR, "Could not configure HTTP cache control");
     } else {
         perform(request, multi, easy, error);
     }
     if (easy != NULL) {
         curl_easy_cleanup(easy);
     }
+    curl_slist_free_all(headers);
     if (multi != NULL) {
         curl_multi_cleanup(multi);
     }

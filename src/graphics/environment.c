@@ -68,8 +68,16 @@ static sulfur_status environment_source(const sulfur_graphics_environment_source
     sulfur_graphics_environment_source *resolved)
 {
     if (source == NULL || source->type < SULFUR_GRAPHICS_ENVIRONMENT_UNIFORM ||
-        source->type > SULFUR_GRAPHICS_ENVIRONMENT_SPHERE) return SULFUR_STATUS_INVALID_ARGUMENT;
+        (source->type > SULFUR_GRAPHICS_ENVIRONMENT_SPHERE && source->type != SULFUR_ENVIRONMENT_BACKDROP)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
     *resolved = *source;
+    if (source->type == SULFUR_ENVIRONMENT_BACKDROP) {
+        if (source->texture != NULL || source->source_sampling != NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
+        const sulfur_environment_source description = {.type = source->type, .backdrop = source->backdrop,
+            .image = source->image, .pixels = source->pixels};
+        return sulfur_environment_source_validate(&description);
+    }
     if (source->source_sampling != NULL) {
         if (source->type != SULFUR_GRAPHICS_ENVIRONMENT_SPHERE && source->type != SULFUR_GRAPHICS_ENVIRONMENT_CUBEMAP) {
             return SULFUR_STATUS_INVALID_ARGUMENT;
@@ -142,7 +150,10 @@ sulfur_status sulfur_graphics_environment_validate(const sulfur_graphics_environ
 {
     sulfur_graphics_environment_source resolved;
     const sulfur_status status = environment_source(source, &resolved);
-    return status == SULFUR_STATUS_SUCCESS ? sulfur_environment_validate_quality(sulfur_environment_resolve_quality(quality)) : status;
+    if (status != SULFUR_STATUS_SUCCESS) return status;
+    const sulfur_environment_quality value = sulfur_environment_resolve_quality(quality);
+    return source->type == SULFUR_ENVIRONMENT_BACKDROP ?
+        sulfur_environment_backdrop_quality_validate(value) : sulfur_environment_validate_quality(value);
 }
 
 static void destroy_image(VkDevice device, struct sulfur_graphics_environment_image *image)
@@ -181,7 +192,8 @@ void sulfur_graphics_environment_backend_destroy(sulfur_graphics_context *contex
 VkDescriptorImageInfo sulfur_graphics_environment_specular(const sulfur_graphics_environment *environment)
 {
     const struct sulfur_graphics_environment_backend *backend = environment->lifetime.context->environment_backend;
-    return (VkDescriptorImageInfo){backend->cube_sampler,environment->images[2].view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    const VkImageView view = environment->images[environment->background_only ? 0 : 2].view;
+    return (VkDescriptorImageInfo){backend->cube_sampler,view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
 }
 
 VkDescriptorSetLayout sulfur_graphics_environment_layout(const sulfur_graphics_context *context)
@@ -232,7 +244,8 @@ static VkResult environment_layouts(VkDevice device, struct sulfur_graphics_envi
     return vkCreatePipelineLayout(device, &pipeline, NULL, &backend->pipeline_layout);
 }
 
-static VkResult environment_pipelines(VkDevice device, struct sulfur_graphics_environment_backend *backend)
+static VkResult environment_pipelines(VkDevice device, struct sulfur_graphics_environment_backend *backend,
+    bool background_only)
 {
     static const struct {const unsigned char *code; size_t size;} shaders[] = {
         {sulfur_graphics_environment_0_spirv, sizeof(sulfur_graphics_environment_0_spirv)},
@@ -241,7 +254,9 @@ static VkResult environment_pipelines(VkDevice device, struct sulfur_graphics_en
         {sulfur_graphics_environment_3_spirv, sizeof(sulfur_graphics_environment_3_spirv)},
         {sulfur_graphics_environment_4_spirv, sizeof(sulfur_graphics_environment_4_spirv)},
     };
-    for (size_t i = 0U; i < 5U; ++i) {
+    const size_t count = background_only ? 1U : sizeof(shaders)/sizeof(shaders[0]);
+    for (size_t i = 0U; i < count; ++i) {
+        if (backend->pipelines[i] != VK_NULL_HANDLE) continue;
         const VkShaderModuleCreateInfo shader_info = {.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
             .codeSize = shaders[i].size, .pCode = (const uint32_t *)shaders[i].code};
         VkShaderModule shader;
@@ -277,7 +292,6 @@ static sulfur_status prepare_backend(sulfur_graphics_context *context)
     context->environment_backend = backend;
     const VkDevice logical = device->logical;
     VkResult result = environment_layouts(logical, backend);
-    if (result == VK_SUCCESS) result = environment_pipelines(logical, backend);
     const VkCommandPoolCreateInfo pool = {.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
         .flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT, .queueFamilyIndex = device->queue_family};
     if (result == VK_SUCCESS) result = vkCreateCommandPool(logical, &pool, NULL, &backend->commands);
@@ -328,7 +342,7 @@ static VkResult image_view(VkDevice device, const struct sulfur_graphics_environ
 {
     const VkImageViewCreateInfo info = {.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
         .image = image->image, .viewType = type, .format = ENV_FORMAT,
-        .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, first, count, 0U, image->layers}};
+        .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, first, count, 0U, type == VK_IMAGE_VIEW_TYPE_2D ? 1U : image->layers}};
     return vkCreateImageView(device, &info, NULL, view);
 }
 
@@ -508,6 +522,12 @@ static VkResult record_environment(struct environment_pass *pass, sulfur_graphic
     }
     if (result != VK_SUCCESS) return result;
     mark_time(backend, 1U);
+    if (environment->background_only) {
+        mark_time(backend,2U);
+        mark_time(backend,3U);
+        mark_time(backend,4U);
+        return vkEndCommandBuffer(backend->command);
+    }
     pc.data[0] = 0U;
     pc.work[0] = quality.diffuse_size;
     pc.work[1] = quality.diffuse_samples;
@@ -551,6 +571,61 @@ static void read_timings(const struct sulfur_graphics_environment_backend *backe
     stats->brdf_ms = make_brdf ? (double)((t[4] - t[3]) & mask) * scale : 0.0;
 }
 
+static sulfur_status upload_backdrop(sulfur_device *device, const sulfur_environment_backdrop *backdrop,
+    sulfur_buffer **upload)
+{
+    uint32_t header[4 + SULFUR_ENVIRONMENT_FACE_COUNT * 4] = {backdrop->sky_count,backdrop->ground_count};
+    const float alpha = 1.f - backdrop->transparency;
+    memcpy(&header[2],&alpha,sizeof(alpha));
+    const unsigned sky_size = backdrop->sky_count * 4U, ground_size = backdrop->ground_count * 4U;
+    const size_t start = sizeof(header)/sizeof(header[0]);
+    size_t words = start + sky_size + ground_size;
+    const uint8_t *pixels[SULFUR_ENVIRONMENT_FACE_COUNT] = {0};
+    size_t sizes[SULFUR_ENVIRONMENT_FACE_COUNT] = {0};
+    VkPhysicalDeviceProperties properties;
+    vkGetPhysicalDeviceProperties(device->physical,&properties);
+    const size_t limit = properties.limits.maxStorageBufferRange / sizeof(uint32_t);
+    for (unsigned face = 0; face < SULFUR_ENVIRONMENT_FACE_COUNT; ++face) {
+        const sulfur_image *image = backdrop->faces[face];
+        if (image == NULL) continue;
+        sulfur_image_info info;
+        sulfur_status status = sulfur_image_get_info(image,&info);
+        if (status == SULFUR_STATUS_SUCCESS) status = sulfur_image_get_pixels(image,&pixels[face]);
+        if (status != SULFUR_STATUS_SUCCESS) return status;
+        if (info.stride != (size_t)info.width * 4U || info.pixel_format != SULFUR_IMAGE_RGBA8 ||
+            words > limit || info.byte_count / 4U > limit - words) return SULFUR_STATUS_INVALID_RANGE;
+        uint32_t *entry = &header[4 + 4*face];
+        entry[0] = (uint32_t)words;
+        entry[1] = info.width;
+        entry[2] = info.height;
+        entry[3] = ((backdrop->nearest_faces >> face) & 1U) | (((backdrop->bottom_up_faces >> face) & 1U) << 1);
+        sizes[face] = info.byte_count;
+        words += info.byte_count / 4U;
+    }
+    const sulfur_buffer_desc desc = {.size = words * sizeof(uint32_t), .usage = SULFUR_BUFFER_STORAGE,
+        .preference = SULFUR_MEMORY_HOST, .required = {.host_visible = true}, .preferred = {.host_coherent = true}};
+    sulfur_status status = sulfur_buffer_create(device,&desc,upload);
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_buffer_write(*upload,0,header,sizeof(header));
+    float *stops = status == SULFUR_STATUS_SUCCESS && sky_size + ground_size != 0 ?
+        malloc((sky_size + ground_size) * sizeof(*stops)) : NULL;
+    if (status == SULFUR_STATUS_SUCCESS && stops == NULL && sky_size + ground_size != 0) {
+        status = SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    for (unsigned i = 0; i < backdrop->sky_count + backdrop->ground_count && status == SULFUR_STATUS_SUCCESS; ++i) {
+        const sulfur_environment_color_stop stop = i < backdrop->sky_count ? backdrop->sky[i] :
+            backdrop->ground[i-backdrop->sky_count];
+        memcpy(stops + 4*i,(float[]){stop.color.x,stop.color.y,stop.color.z,stop.angle},4*sizeof(float));
+    }
+    if (status == SULFUR_STATUS_SUCCESS && stops != NULL) {
+        status = sulfur_buffer_write(*upload,sizeof(header),stops,(sky_size + ground_size)*sizeof(*stops));
+    }
+    free(stops);
+    for (unsigned i = 0; i < SULFUR_ENVIRONMENT_FACE_COUNT && status == SULFUR_STATUS_SUCCESS; ++i) {
+        if (sizes[i] != 0) status = sulfur_buffer_write(*upload,header[4+4*i]*sizeof(uint32_t),pixels[i],sizes[i]);
+    }
+    return status;
+}
+
 static sulfur_status preprocess(sulfur_graphics_environment *environment, const sulfur_graphics_environment_source *source,
     sulfur_graphics_environment_quality quality)
 {
@@ -558,7 +633,13 @@ static sulfur_status preprocess(sulfur_graphics_environment *environment, const 
     struct sulfur_graphics_environment_backend *backend = context->environment_backend;
     sulfur_device *device = context->device;
     sulfur_buffer *upload = NULL;
-    if (source->texture == NULL) {
+    if (environment->background_only) {
+        const sulfur_status status = upload_backdrop(device,source->backdrop,&upload);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            sulfur_buffer_destroy(upload);
+            return status;
+        }
+    } else if (source->texture == NULL) {
         const uint32_t dummy = 0U;
         const bool has_pixels = source->type >= SULFUR_GRAPHICS_ENVIRONMENT_PANORAMA;
         VkPhysicalDeviceProperties properties;
@@ -586,7 +667,7 @@ static sulfur_status preprocess(sulfur_graphics_environment *environment, const 
             return status;
         }
     }
-    const bool make_brdf = backend->brdf.view == VK_NULL_HANDLE;
+    const bool make_brdf = !environment->background_only && backend->brdf.view == VK_NULL_HANDLE;
     if (make_brdf) {
         uint64_t remaining = UINT64_MAX;
         const sulfur_status status = create_image(device, ENV_BRDF_SIZE, 1U, 1U, &remaining, &backend->brdf);
@@ -628,17 +709,23 @@ static sulfur_status render_descriptors(sulfur_graphics_environment *environment
         .descriptorPool = environment->pool, .descriptorSetCount = 1U, .pSetLayouts = &backend->render_layout};
     result = vkAllocateDescriptorSets(device, &allocate, &environment->set);
     if (result != VK_SUCCESS) return sulfur_vk_status(result);
+    if (environment->background_only) {
+        result = image_view(device,&environment->images[0],VK_IMAGE_VIEW_TYPE_2D,0,1,&environment->backdrop_view);
+        if (result != VK_SUCCESS) return sulfur_vk_status(result);
+    }
     VkDescriptorImageInfo images[4];
     VkWriteDescriptorSet writes[4];
     for (uint32_t i = 0U; i < 4U; ++i) {
-        images[i] = (VkDescriptorImageInfo){backend->cube_sampler,
-            i < 3U ? environment->images[i].view : backend->brdf.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+        const VkImageView view = environment->background_only ?
+            (i == 3U ? environment->backdrop_view : environment->images[0].view) :
+            (i < 3U ? environment->images[i].view : backend->brdf.view);
+        images[i] = (VkDescriptorImageInfo){backend->cube_sampler,view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
         writes[i] = (VkWriteDescriptorSet){.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = environment->set,
             .dstBinding = i, .descriptorCount = 1U, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
             .pImageInfo = &images[i]};
     }
     vkUpdateDescriptorSets(device, 4U, writes, 0U, NULL);
-    environment->stats.shared_brdf_bytes = backend->brdf.size;
+    environment->stats.shared_brdf_bytes = environment->background_only ? 0 : backend->brdf.size;
     return SULFUR_STATUS_SUCCESS;
 }
 
@@ -646,6 +733,7 @@ static void release_environment(sulfur_graphics_environment *environment)
 {
     const VkDevice device = environment->lifetime.context->device->logical;
     vkDestroyDescriptorPool(device, environment->pool, NULL);
+    vkDestroyImageView(device,environment->backdrop_view,NULL);
     for (size_t i = 0U; i < 3U; ++i) destroy_image(device, &environment->images[i]);
 }
 
@@ -655,7 +743,10 @@ static sulfur_status build_environment(sulfur_graphics_environment *environment,
     sulfur_graphics_environment_source source;
     sulfur_status status = environment_source(input, &source);
     const sulfur_graphics_environment_quality quality = sulfur_environment_resolve_quality(requested);
-    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_environment_validate_quality(quality);
+    if (status != SULFUR_STATUS_SUCCESS) return status;
+    environment->background_only = source.type == SULFUR_ENVIRONMENT_BACKDROP;
+    status = environment->background_only ? sulfur_environment_backdrop_quality_validate(quality) :
+        sulfur_environment_validate_quality(quality);
     if (status != SULFUR_STATUS_SUCCESS) return status;
     sulfur_graphics_context *context = environment->lifetime.context;
     if (source.texture != NULL) {
@@ -667,13 +758,18 @@ static sulfur_status build_environment(sulfur_graphics_environment *environment,
     }
     status = graphics_select_device(context, VK_NULL_HANDLE);
     if (status == SULFUR_STATUS_SUCCESS) status = prepare_backend(context);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_vk_status(environment_pipelines(context->device->logical,context->environment_backend,
+            environment->background_only));
+    }
     if (status != SULFUR_STATUS_SUCCESS) return status;
     uint32_t levels = 1U;
     for (uint32_t size = quality.face_size; size > 1U; size /= 2U) ++levels;
     uint64_t remaining = quality.max_gpu_bytes != 0U ? quality.max_gpu_bytes : UINT64_MAX;
-    for (size_t i = 0U; i < 3U && status == SULFUR_STATUS_SUCCESS; ++i) {
+    const size_t images = environment->background_only ? 1 : 3;
+    for (size_t i = 0U; i < images && status == SULFUR_STATUS_SUCCESS; ++i) {
         status = create_image(context->device, i == 1U ? quality.diffuse_size : quality.face_size,
-            6U, i == 1U ? 1U : levels, &remaining, &environment->images[i]);
+            6U, i == 1U || environment->background_only ? 1U : levels, &remaining, &environment->images[i]);
         environment->stats.image_bytes += environment->images[i].size;
     }
     if (status == SULFUR_STATUS_SUCCESS) status = preprocess(environment, &source, quality);

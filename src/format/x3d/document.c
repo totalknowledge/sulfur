@@ -130,6 +130,7 @@ static sulfur_x3d_config effective_config(const sulfur_x3d_config *requested)
         config.resolve_relative = requested->resolve_relative;
         config.cancelled = requested->cancelled;
         config.cancel_user = requested->cancel_user;
+        config.skip_invalid_polygon_faces = requested->skip_invalid_polygon_faces;
 #define APPLY(member) if (requested->composition.member != 0) config.composition.member = requested->composition.member
         APPLY(max_inline_depth);
         APPLY(max_documents);
@@ -363,7 +364,14 @@ static bool append_fields(parse_state *state, const char **attributes, size_t co
         if (node && type == SULFUR_X3D_RAW && is_url_field(name)) {
             type = SULFUR_X3D_MFSTRING;
         }
-        *field = (sulfur_x3d_field){.type = type, .name = copy_string(state, name), .raw = copy_string(state, raw)};
+        const sulfur_x3d_field_definition *definition = node ?
+            sulfur_x3d_find_field_definition(state->node, name, 0) : NULL;
+        if (definition != NULL && (definition->access == SULFUR_X3D_INPUT_ONLY || definition->access == SULFUR_X3D_OUTPUT_ONLY)) {
+            invalid(state,SULFUR_X3D_DIAGNOSTIC_FIELD,name,"An event-only field cannot be initialized by an XML attribute");
+            break;
+        }
+        *field = (sulfur_x3d_field){.type = type, .access = definition != NULL ? definition->access : SULFUR_X3D_INITIALIZE_ONLY,
+            .name = copy_string(state, name), .raw = copy_string(state, raw)};
         if (state->status != SULFUR_STATUS_SUCCESS) {
             break;
         }

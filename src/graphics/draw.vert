@@ -6,13 +6,17 @@ layout(location = 1) in vec4 vertex_color;
 layout(location = 2) in vec2 vertex_texcoord;
 layout(location = 0) out vec4 surface_color;
 layout(location = 1) out vec2 surface_uv;
-#ifdef SULFUR_MATERIAL_TRADITIONAL
-layout(location = 3) in vec3 vertex_normal;
+#ifndef SULFUR_SHADOW
+layout(location = 4) in float vertex_fog_depth;
 layout(location = 2) out vec3 world_position;
-layout(location = 3) out vec3 world_normal;
+layout(location = 4) out float fog_depth;
 layout(std430, set = 0, binding = 0) readonly buffer MaterialData {
     vec4 material[];
 };
+#endif
+#ifdef SULFUR_MATERIAL_TRADITIONAL
+layout(location = 3) in vec3 vertex_normal;
+layout(location = 3) out vec3 world_normal;
 #endif
 layout(push_constant) uniform MaterialParameters {
     mat4 transform;
@@ -30,11 +34,14 @@ void main()
     vec3 high = pow((vertex_color.rgb + 0.055) / 1.055, vec3(2.4));
     surface_color = vec4(mix(low, high, step(vec3(0.04045), vertex_color.rgb)), vertex_color.a);
     surface_uv = vertex_texcoord;
-#ifdef SULFUR_MATERIAL_TRADITIONAL
+#ifndef SULFUR_SHADOW
     uint base = parameters.base;
+    fog_depth = vertex_fog_depth;
     world_position = vec3(dot(material[base + 7u], point),
                           dot(material[base + 8u], point),
                           dot(material[base + 9u], point));
+#endif
+#ifdef SULFUR_MATERIAL_TRADITIONAL
     world_normal = vec3(dot(material[base + 10u].xyz, vertex_normal),
                         dot(material[base + 11u].xyz, vertex_normal),
                         dot(material[base + 12u].xyz, vertex_normal));

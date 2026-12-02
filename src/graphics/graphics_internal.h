@@ -57,6 +57,7 @@ struct sulfur_graphics_geometry {
     sulfur_graphics_context *context;
     sulfur_buffer *vertices;
     sulfur_buffer *indices;
+    sulfur_buffer *fog_depths;
     uint32_t vertex_count;
     uint32_t index_count;
     sulfur_graphics_topology topology;
@@ -136,9 +137,21 @@ struct sulfur_graphics_environment_image {
     VkDeviceSize size;
 };
 
+static inline sulfur_graphics_environment_source scene_environment_description(const sulfur_environment_source *source)
+{
+    return (sulfur_graphics_environment_source){
+        .type = source->type, .encoding = source->encoding, .pixels = source->pixels, .byte_count = source->byte_count,
+        .width = source->width, .height = source->height, .image = source->image, .color = source->color,
+        .ground = source->ground, .sun_color = source->sun_color, .sun_direction = source->sun_direction,
+        .sun_exponent = source->sun_exponent, .backdrop = source->backdrop,
+    };
+}
+
 struct sulfur_graphics_environment {
     sulfur_graphics_texture lifetime;
     struct sulfur_graphics_environment_image images[3];
+    VkImageView backdrop_view;
+    bool background_only;
     VkDescriptorPool pool;
     VkDescriptorSet set;
     sulfur_graphics_environment_stats stats;

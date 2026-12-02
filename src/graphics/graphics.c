@@ -213,6 +213,7 @@ static sulfur_status graphics_geometry_create(sulfur_graphics_context *context,
     created->has_texcoords = mesh != NULL ? mesh->texcoords != NULL : desc->texcoords != NULL;
     created->has_normals = has_normals;
     sulfur_status status = SULFUR_STATUS_SUCCESS;
+    const float *fog_depths = mesh != NULL ? mesh->fog_depths : desc->fog_depths;
     for (uint32_t i = 0U; i < desc->vertex_count; ++i) {
         float *vertex = vertices + (size_t)i * (stride / sizeof(float));
         sulfur_vec3f position = mesh != NULL ? mesh->positions[i] : (sulfur_vec3f){0};
@@ -255,6 +256,9 @@ static sulfur_status graphics_geometry_create(sulfur_graphics_context *context,
                 vertex[7U + component] = value;
             }
         }
+        if (fog_depths != NULL && !(fog_depths[i] >= 0 && fog_depths[i] <= 1)) {
+            status = SULFUR_STATUS_INVALID_ARGUMENT;
+        }
         if (status == SULFUR_STATUS_SUCCESS && has_normals) {
             sulfur_vec3f input;
             if (mesh != NULL) {
@@ -296,6 +300,13 @@ static sulfur_status graphics_geometry_create(sulfur_graphics_context *context,
         status = sulfur_buffer_write(created->vertices, 0U, vertices, vertex_desc.size);
     }
     free(vertices);
+    if (status == SULFUR_STATUS_SUCCESS && fog_depths != NULL) {
+        sulfur_buffer_desc fog_desc = vertex_desc;
+        fog_desc.size = (uint64_t)desc->vertex_count * sizeof(*fog_depths);
+        fog_desc.usage = SULFUR_BUFFER_VERTEX;
+        status = sulfur_buffer_create_budgeted(context->device,&fog_desc,budget,&created->fog_depths);
+        if (status == SULFUR_STATUS_SUCCESS) status = sulfur_buffer_write(created->fog_depths,0,fog_depths,fog_desc.size);
+    }
     if (status == SULFUR_STATUS_SUCCESS && desc->index_count != 0U) {
         const sulfur_buffer_desc index_desc = {
             .size = (uint64_t)desc->index_count * sizeof(*desc->indices),
@@ -314,6 +325,7 @@ static sulfur_status graphics_geometry_create(sulfur_graphics_context *context,
     if (status != SULFUR_STATUS_SUCCESS) {
         sulfur_buffer_destroy(created->indices);
         sulfur_buffer_destroy(created->vertices);
+        sulfur_buffer_destroy(created->fog_depths);
         free(created);
         return status;
     }
@@ -389,6 +401,7 @@ void sulfur_graphics_geometry_release_idle(sulfur_graphics_geometry *geometry)
 {
     sulfur_buffer_destroy(geometry->indices);
     sulfur_buffer_destroy(geometry->vertices);
+    sulfur_buffer_destroy(geometry->fog_depths);
     --geometry->context->geometry_count;
     free(geometry);
 }
@@ -2721,22 +2734,27 @@ static sulfur_status graphics_make_geometry_pipelines(sulfur_graphics_target *ta
         {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
          .stage = VK_SHADER_STAGE_FRAGMENT_BIT, .module = fragment, .pName = "main"},
     };
-    const VkVertexInputBindingDescription binding = {
-        .binding = 0U, .stride = has_normals ? SULFUR_GRAPHICS_VERTEX_STRIDE :
-            SULFUR_GRAPHICS_VERTEX_STRIDE_WITHOUT_NORMALS, .inputRate = VK_VERTEX_INPUT_RATE_VERTEX,
+    const VkVertexInputBindingDescription bindings[] = {
+        {.binding = 0U,.stride = has_normals ? SULFUR_GRAPHICS_VERTEX_STRIDE :
+            SULFUR_GRAPHICS_VERTEX_STRIDE_WITHOUT_NORMALS,.inputRate = VK_VERTEX_INPUT_RATE_VERTEX},
+        {.binding = 1U,.stride = sizeof(float),.inputRate = VK_VERTEX_INPUT_RATE_VERTEX},
     };
     const VkVertexInputAttributeDescription position = {
         .location = 0U, .binding = 0U, .format = VK_FORMAT_R32G32B32_SFLOAT,
         .offset = SULFUR_GRAPHICS_VERTEX_POSITION_OFFSET,
     };
-    const VkVertexInputAttributeDescription attributes[4] = {
+    const VkVertexInputAttributeDescription fog_depth = {
+        .location = 4U, .binding = 1U, .format = VK_FORMAT_R32_SFLOAT,
+    };
+    const VkVertexInputAttributeDescription attributes[5] = {
         position,
         {.location = 1U, .binding = 0U, .format = VK_FORMAT_R32G32B32A32_SFLOAT,
          .offset = SULFUR_GRAPHICS_VERTEX_COLOR_OFFSET},
         {.location = 2U, .binding = 0U, .format = VK_FORMAT_R32G32_SFLOAT,
          .offset = SULFUR_GRAPHICS_VERTEX_TEXCOORD_OFFSET},
-        {.location = 3U, .binding = 0U, .format = VK_FORMAT_R32G32B32_SFLOAT,
-         .offset = SULFUR_GRAPHICS_VERTEX_NORMAL_OFFSET},
+        traditional ? (VkVertexInputAttributeDescription){.location = 3U, .binding = 0U,
+            .format = VK_FORMAT_R32G32B32_SFLOAT, .offset = SULFUR_GRAPHICS_VERTEX_NORMAL_OFFSET} : fog_depth,
+        fog_depth,
     };
     const VkVertexInputAttributeDescription normal_attributes[2] = {
         position,
@@ -2745,9 +2763,9 @@ static sulfur_status graphics_make_geometry_pipelines(sulfur_graphics_target *ta
     };
     const VkPipelineVertexInputStateCreateInfo vertex_input = {
         .sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
-        .vertexBindingDescriptionCount = 1U,
-        .pVertexBindingDescriptions = &binding,
-        .vertexAttributeDescriptionCount = traditional ? 4U : (textured || material || shadow ? 3U : 2U),
+        .vertexBindingDescriptionCount = material && !shadow ? 2U : 1U,
+        .pVertexBindingDescriptions = bindings,
+        .vertexAttributeDescriptionCount = traditional ? 5U : (material && !shadow ? 4U : (textured || shadow ? 3U : 2U)),
         .pVertexAttributeDescriptions = normals ? normal_attributes : attributes,
     };
     const VkPipelineViewportStateCreateInfo viewport = {
@@ -6561,7 +6579,7 @@ static sulfur_status graphics_draw_material_range(sulfur_graphics_target *target
     const sulfur_graphics_lit_material *pbr, float exposure_ev, sulfur_graphics_tone_map tone_map,
     const sulfur_graphics_lighting *shadows, sulfur_graphics_environment *environment,
     const sulfur_graphics_environment_settings *environment_settings, const sulfur_mat4f *background_rays,
-    const sulfur_graphics_light *lights, size_t light_count, sulfur_mat4f model,
+    const sulfur_graphics_fog *fog, const sulfur_graphics_light *lights, size_t light_count, sulfur_mat4f model,
     sulfur_mat4f view, sulfur_mat4f projection, sulfur_graphics_depth_state depth,
     sulfur_graphics_topology topology, uint32_t first_index, uint32_t index_count)
 {
@@ -6578,6 +6596,8 @@ static sulfur_status graphics_draw_material_range(sulfur_graphics_target *target
     sulfur_graphics_environment_settings default_environment;
     sulfur_graphics_environment *reflection = lit ? material->reflection_environment : NULL;
     if (!lit) environment = NULL;
+    if ((background_rays == NULL && environment != NULL && environment->background_only) ||
+        (reflection != NULL && reflection->background_only)) return SULFUR_STATUS_INVALID_ARGUMENT;
     if (reflection != NULL && (reflection->lifetime.context != target->context ||
         reflection->lifetime.frame_references >= UINT32_MAX-1U)) return SULFUR_STATUS_INVALID_ARGUMENT;
     const bool reflection_only = environment == NULL && reflection != NULL;
@@ -6724,7 +6744,8 @@ static sulfur_status graphics_draw_material_range(sulfur_graphics_target *target
                   (opacity_as_data ? 16U : 0U) | (flip_v << 5U) |
                   (material->color_encoding == SULFUR_COLOR_LINEAR ? (1U << 14U) : 0U) |
                   (material->diffuse_map_replaces_color ? (1U << 15U) : 0U) |
-                  (material->diffuse_map_replaces_alpha ? (1U << 16U) : 0U))}},
+                  (material->diffuse_map_replaces_alpha ? (1U << 16U) : 0U) |
+                  (geometry->fog_depths != NULL ? (1U << 17U) : 0U))}},
         {{model.m[0], model.m[1], model.m[2], model.m[3]}},
         {{model.m[4], model.m[5], model.m[6], model.m[7]}},
         {{model.m[8], model.m[9], model.m[10], model.m[11]}},
@@ -6857,7 +6878,7 @@ static sulfur_status graphics_draw_material_range(sulfur_graphics_target *target
             {{m[3], m[4], m[5], settings.specular_intensity}},
             {{m[6], m[7], m[8], settings.background_intensity}},
             {{settings.color.x, settings.color.y, settings.color.z, settings.intensity}},
-            {{(float)(environment->images[2].levels - 1U), background_rays != NULL,
+            {{environment->background_only ? 0.f : (float)(environment->images[2].levels - 1U), background_rays != NULL,
               settings.include_ambient, background_rays != NULL ? (float)settings.background_map :
                 reflection != NULL ? (float)reflection->images[2].levels : 0.f}},
         };
@@ -6872,7 +6893,7 @@ static sulfur_status graphics_draw_material_range(sulfur_graphics_target *target
             }
         }
         if (background_rays != NULL && status == SULFUR_STATUS_SUCCESS) {
-            status = graphics_add_aux(target, (struct sulfur_graphics_aux_vec4){{settings.background_roughness}},
+            status = graphics_add_aux(target, (struct sulfur_graphics_aux_vec4){{settings.background_roughness, settings.background_transparency}},
                 SULFUR_AUX_TAG_PLAIN);
         }
         maps[10].texture = &environment->lifetime;
@@ -6897,6 +6918,27 @@ static sulfur_status graphics_draw_material_range(sulfur_graphics_target *target
             }
             if (status == SULFUR_STATUS_SUCCESS) {
                 status = graphics_add_aux(target,(struct sulfur_graphics_aux_vec4){{uv.m[1],uv.m[3]}},SULFUR_AUX_TAG_PLAIN);
+            }
+        }
+    }
+    if (fog != NULL && fog->fog.enabled && fog->fog.visibility_range > 0 && status == SULFUR_STATUS_SUCCESS) {
+        sulfur_mat4f inverse;
+        const sulfur_status inverted = sulfur_mat4f_inverse(view,&inverse);
+        if (inverted != SULFUR_STATUS_SUCCESS) {
+            status = inverted;
+        } else if (!sulfur_fog_valid(&fog->fog)) {
+            status = SULFUR_STATUS_INVALID_ARGUMENT;
+        } else {
+            const float *m = fog->world_to_fog.m;
+            const struct sulfur_graphics_aux_vec4 entries[] = {
+                {{fog->fog.color.x,fog->fog.color.y,fog->fog.color.z,fog->fog.visibility_range}},
+                {{m[0],m[1],m[2],(float)fog->fog.mode}},
+                {{m[3],m[4],m[5],0}}, {{m[6],m[7],m[8],0}},
+                {{inverse.m[3],inverse.m[7],inverse.m[11],0}},
+            };
+            target->aux[aux_start + 4U].v[1] += 8.f * (float)(target->aux_count-aux_start);
+            for (size_t j = 0; j < sizeof(entries)/sizeof(entries[0]) && status == SULFUR_STATUS_SUCCESS; ++j) {
+                status = graphics_add_aux(target,entries[j],SULFUR_AUX_TAG_PLAIN);
             }
         }
     }
@@ -7256,7 +7298,7 @@ sulfur_status sulfur_graphics_shadow_render(sulfur_graphics_target *atlas,
                 caster->index_count;
             if (material.coverage == SULFUR_GRAPHICS_COVERAGE_MASKED) {
                 status = graphics_draw_material_range(atlas, caster->geometry, &material, NULL, 0.f,
-                    SULFUR_GRAPHICS_TONE_MAP_NONE, NULL, NULL, NULL, NULL, NULL, 0U, caster->model, view->view, view->projection,
+                    SULFUR_GRAPHICS_TONE_MAP_NONE, NULL, NULL, NULL, NULL, NULL, NULL, 0U, caster->model, view->view, view->projection,
                     depth, caster->geometry->topology, caster->first_index, count);
             } else {
                 status = sulfur_graphics_draw_spatial(atlas, caster->geometry, (sulfur_graphics_color){1, 1, 1, 1},
@@ -7302,7 +7344,7 @@ sulfur_status sulfur_graphics_draw_material_range(sulfur_graphics_target *target
     sulfur_graphics_topology topology, uint32_t first_index, uint32_t index_count)
 {
     return graphics_draw_material_range(target, geometry, material, NULL, 0.f,
-        SULFUR_GRAPHICS_TONE_MAP_NONE, NULL, NULL, NULL, NULL, lights, light_count, model, view, projection, depth,
+        SULFUR_GRAPHICS_TONE_MAP_NONE, NULL, NULL, NULL, NULL, NULL, lights, light_count, model, view, projection, depth,
         topology, first_index, index_count);
 }
 
@@ -7382,7 +7424,7 @@ sulfur_status sulfur_graphics_draw_lit_range(sulfur_graphics_target *target,
     }
     return graphics_draw_material_range(target, geometry, &material->surface, pbr ? material : NULL,
         hdr ? 0.f : lighting->exposure_ev, hdr ? SULFUR_GRAPHICS_TONE_MAP_NONE : lighting->tone_map,
-        shadows, lighting->environment_map, lighting->environment_settings, NULL, lighting->lights,
+        shadows, lighting->environment_map, lighting->environment_settings, NULL, lighting->fog, lighting->lights,
         lighting->light_count, model, view, projection, depth, topology, first_index, index_count);
 }
 
@@ -7395,6 +7437,9 @@ sulfur_status sulfur_graphics_draw_environment(sulfur_graphics_target *target,
         view.m[14] != 0.f || view.m[15] != 1.f || !graphics_output_valid(exposure_ev, tone_map) ||
         !sulfur_graphics_environment_settings_valid(settings)) return SULFUR_STATUS_INVALID_ARGUMENT;
     if (settings == NULL || !settings->background_visible) return SULFUR_STATUS_SUCCESS;
+    if (environment->background_only && settings->background_map != SULFUR_ENVIRONMENT_BACKGROUND_RADIANCE) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
     sulfur_mat4f inverse_view, inverse_projection;
     sulfur_status status = sulfur_mat4f_inverse(view, &inverse_view);
     if (status == SULFUR_STATUS_SUCCESS) status = sulfur_mat4f_inverse(projection, &inverse_projection);
@@ -7414,7 +7459,7 @@ sulfur_status sulfur_graphics_draw_environment(sulfur_graphics_target *target,
         .diffuse = {1,1,1}, .opacity = 1.f};
     const bool hdr = target->format == VK_FORMAT_R32G32B32A32_SFLOAT;
     return graphics_draw_material_range(target, quad, &material, NULL, hdr ? 0.f : exposure_ev,
-        hdr ? SULFUR_GRAPHICS_TONE_MAP_NONE : tone_map, NULL, environment, settings, &rays, NULL, 0U,
+        hdr ? SULFUR_GRAPHICS_TONE_MAP_NONE : tone_map, NULL, environment, settings, &rays, NULL, NULL, 0U,
         identity, identity, identity, (sulfur_graphics_depth_state){0}, SULFUR_GRAPHICS_TRIANGLES, 0U, 6U);
 }
 
@@ -7872,9 +7917,11 @@ static void graphics_record_geometry(sulfur_graphics_target *target,
         vkCmdBindDescriptorSets(target->command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
                                 layout, 0U, 1U, &descriptor, 0U, NULL);
     }
-    const VkDeviceSize offset = 0U;
-    vkCmdBindVertexBuffers(target->command_buffer, 0U, 1U,
-                           &geometry->vertices->handle, &offset);
+    const VkBuffer buffers[] = {geometry->vertices->handle,
+        geometry->fog_depths != NULL ? geometry->fog_depths->handle : geometry->vertices->handle};
+    const VkDeviceSize offsets[] = {0,0};
+    vkCmdBindVertexBuffers(target->command_buffer,0U,draw->use_material && !draw->shadow_depth ? 2U : 1U,
+        buffers,offsets);
     if (draw->use_material || draw->shadow_depth) {
         struct graphics_material_push push = {
             .transform = sulfur_mat4f_transpose(draw->transform),

@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<X3D profile="Full" version="4.0">
+  <head><meta name="title" content="Sulfur TimeSensor Playback"/></head>
+  <Scene>
+    <TimeSensor DEF="Looping" cycleInterval="2" loop="true" description="Runs every two seconds"/>
+    <Group><TimeSensor USE="Looping"/></Group>
+    <TimeSensor DEF="OneShot" cycleInterval="4" description="Waits for an explicit start time"/>
+    <TimeSensor DEF="Disabled" enabled="false" cycleInterval="3" loop="true"/>
+    <Shape>
+      <Appearance><Material diffuseColor=".32 .67 .8"/></Appearance>
+      <Box size="3 3 3"/>
+    </Shape>
+  </Scene>
+</X3D>

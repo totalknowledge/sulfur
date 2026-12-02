@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<X3D profile="Full" version="4.0">
+  <head><meta name="title" content="Sulfur Camera and Atmosphere"/></head>
+  <Scene>
+    <NavigationInfo DEF="Navigation" type='"EXAMINE" "FLY" "WALK" "LOOKAT" "NONE"' speed="3"
+      avatarSize=".25 1.6 .5" transitionType='"ANIMATE"' transitionTime=".5"/>
+    <Viewpoint description="Perspective" position="0 3 11" orientation="1 0 0 -.14"
+      centerOfRotation="0 1.5 0" retainUserOffsets="true"/>
+    <OrthoViewpoint description="Asymmetric orthographic" position="0 2 12"
+      fieldOfView="-4 -2 7 4" centerOfRotation="0 2 0"/>
+    <ViewpointGroup description="Inside the courtyard" center="0 3 10" size="14 10 14" retainUserOffsets="true">
+      <Viewpoint description="Courtyard" position="0 1.6 5" nearDistance=".05" farDistance="100"/>
+    </ViewpointGroup>
+    <Viewpoint description="View all" position="0 4 9" viewAll="true"/>
+    <TextureBackground DEF="SixFaces" skyAngle="1.57 3.14" skyColor=".08 .16 .4 .4 .55 .8 .24 .33 .48"
+      groundAngle="1" groundColor=".12 .17 .09 .28 .35 .22" transparency=".2">
+      <PixelTexture containerField="frontTexture" image="2 2 4 0x00103030 0x141b2530 0x6abaff75 0x166aad75"/>
+      <PixelTexture containerField="backTexture" image="2 2 4 0x32135ecc 0x9039b0cc 0xc77be9cc 0x6c30a0cc"/>
+      <PixelTexture containerField="leftTexture" image="2 2 4 0x5a1d27bb 0xa53a49bb 0xf26b5bbb 0xd34c34bb"/>
+      <PixelTexture containerField="rightTexture" image="2 2 4 0x004d36bb 0x0a8465bb 0x3edea4bb 0x24a67fbb"/>
+      <PixelTexture containerField="topTexture" image="2 2 4 0x1037aabb 0x5889eabb 0x95cff0bb 0x2953bdbb"/>
+      <PixelTexture containerField="bottomTexture" image="2 2 4 0x5c4428bb 0x9c803ebb 0xac9949bb 0x71572fbb"/>
+    </TextureBackground>
+    <Background DEF="Partial" skyAngle=".7 1.57 2.8" skyColor=".07 .12 .28 .14 .27 .53 .7 .58 .45 .22 .25 .34"
+      groundAngle=".8" groundColor=".07 .13 .1 .17 .23 .2" transparency=".35"/>
+    <Fog color=".5 .62 .76" visibilityRange="24"/>
+    <Transform translation="0 -.2 0">
+      <Shape><Appearance><Material diffuseColor=".17 .24 .22"/></Appearance><Box size="14 .4 16"/></Shape>
+    </Transform>
+    <Collision>
+      <Transform translation="-3 1.1 0">
+        <Shape><Appearance><Material diffuseColor=".7 .34 .19"/></Appearance><Box size="2 2.2 1.3"/></Shape>
+      </Transform>
+    </Collision>
+    <Transform translation="3 1.5 0">
+      <LocalFog fogType="EXPONENTIAL" color=".79 .33 .19" visibilityRange="18"/>
+      <Billboard axisOfRotation="0 1 0">
+        <Shape><Appearance><UnlitMaterial emissiveColor=".99 .82 .4"/></Appearance><Box size="1.7 2.1 .15"/></Shape>
+      </Billboard>
+      <Transform translation="0 0 -3" scale="2 2 2">
+        <LocalFog color=".27 .63 .79" visibilityRange="10"/>
+        <Shape><Appearance><Material diffuseColor=".82 .46 .31"/></Appearance><Sphere radius="1"/></Shape>
+      </Transform>
+    </Transform>
+    <Transform translation="0 1.1 -2">
+      <LOD center="0 0 0" range="8 15" forceTransitions="true">
+        <Shape><Appearance><Material DEF="LodPaint" diffuseColor=".72 .7 .35"/></Appearance><Sphere radius="1"/></Shape>
+        <Shape><Appearance><Material USE="LodPaint"/></Appearance><Box size="1.7 1.7 1.7"/></Shape>
+        <Shape><Appearance><Material USE="LodPaint"/></Appearance><Cone height="2" bottomRadius="1.1"/></Shape>
+      </LOD>
+    </Transform>
+    <Transform translation="0 2.2 1">
+      <Shape>
+        <Appearance><UnlitMaterial emissiveColor=".23 .73 .75" transparency=".18"/></Appearance>
+        <IndexedFaceSet coordIndex="0 1 2 3 -1" solid="false">
+          <Coordinate point="-1.6 0 0, 1.6 0 0, 1.6 1 0, -1.6 1 0"/>
+          <FogCoordinate depth="0 .25 .7"/>
+        </IndexedFaceSet>
+      </Shape>
+    </Transform>
+  </Scene>
+</X3D>

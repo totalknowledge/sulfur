@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<X3D profile="Full" version="4.0">
+  <Scene>
+    <WorldInfo title="Extrusion Geometry"/>
+    <Background skyColor=".06 .10 .17"/>
+    <Viewpoint description="Extrusions overview" position="0 5 14" orientation="1 0 0 -.28"/>
+    <Viewpoint description="Caps and open profiles" position="0 11 6" orientation="1 0 0 -1"/>
+    <DirectionalLight direction="-1 -1 -.5" intensity=".65"/>
+    <Transform translation="-5 0 1.7">
+      <Shape>
+        <Appearance><Material diffuseColor=".66 .36 .11"/></Appearance>
+        <Extrusion DEF="Square"/>
+      </Shape>
+    </Transform>
+    <Transform translation="-1 0 1.7" rotation="0 0 1 -1.5708" scale=".7 .9 .7">
+      <Shape>
+        <Appearance><PhysicalMaterial baseColor=".59 .16 .25" roughness=".65"/></Appearance>
+        <Extrusion USE="Square"/>
+      </Shape>
+    </Transform>
+    <Transform translation="2.1 0 1.6">
+      <Shape>
+        <Appearance>
+          <Material diffuseColor=".7 .85 .95"/>
+          <PixelTexture image="2 2 3 0x95bad1 0x577a95 0x2e4657 0xc3dae3"/>
+          <TextureTransform scale="2 2"/>
+        </Appearance>
+        <Extrusion spine="0 0 0 0 1 0 0 2 0" scale=".72 .72 .62 .62 .35 .35"
+          orientation="0 1 0 0 0 1 0 .55 1 0 0 .5" creaseAngle=".65"/>
+      </Shape>
+    </Transform>
+    <Transform translation="4.2 0 1.6">
+      <Shape>
+        <Appearance><Material diffuseColor=".77 .66 .22"/></Appearance>
+        <Extrusion crossSection="-.8 -.6 -.8 .6 0 .6 0 0 .8 0 .8 -.6" spine="0 0 0 0 1 0"
+          convex="false" beginCap="false" solid="false"/>
+      </Shape>
+    </Transform>
+    <Transform translation="-4 0 -2">
+      <Shape>
+        <Appearance><Material diffuseColor=".25 .61 .66"/></Appearance>
+        <Extrusion crossSection=".45 0 .32 -.32 0 -.45 -.32 -.32 -.45 0 -.32 .32 0 .45 .32 .32 .45 0"
+          spine="0 0 0 0 1 0 .45 1.7 0 1.35 1.95 0" creaseAngle="1.4" endCap="false"/>
+      </Shape>
+    </Transform>
+    <Transform translation="0 1 -2">
+      <Shape>
+        <Appearance><Material diffuseColor=".78 .41 .49"/></Appearance>
+        <Extrusion crossSection=".25 .25 .25 -.25 -.25 -.25 -.25 .25 .25 .25"
+          spine="0 1.3 0 .92 .92 0 1.3 0 0 .92 -.92 0 0 -1.3 0 -.92 -.92 0 -1.3 0 0 -.92 .92 0 0 1.3 0"
+          creaseAngle="1" beginCap="false" endCap="false"/>
+      </Shape>
+    </Transform>
+    <Transform translation="3.2 0 -2">
+      <Shape>
+        <Appearance><Material diffuseColor=".37 .72 .33"/></Appearance>
+        <Extrusion crossSection="1 .5 1 -.5 -1 -.5 -1 .5"
+          spine="0 0 0 0 1.65 0" scale="1 1 .32 .52" beginCap="false" endCap="false" solid="false"/>
+      </Shape>
+    </Transform>
+  </Scene>
+</X3D>

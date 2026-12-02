@@ -867,7 +867,7 @@ available for inspection, with counts in the document summary.
 
 The typed field reader supports SFBool, SFInt32, SFFloat, SFDouble, SFString,
 SFVec2f, SFVec3f, SFVec3d, SFVec4f, SFRotation, SFColor, SFColorRGBA, SFImage, MFInt32,
-MFFloat, MFDouble, MFString, MFVec2f, MFVec3f, MFVec3d, MFColor and MFColorRGBA.
+MFFloat, MFDouble, MFString, MFVec2f, MFVec3f, MFVec3d, MFColor, MFColorRGBA, SFTime and MFTime.
 For numeric arrays, `count` is the number of tuples and `tuple_size` is the
 number of components per tuple. Floating-point data uses a double array, with
 single-precision types rounded to float. Use `sulfur_x3d_field_parse` and
@@ -889,9 +889,11 @@ native Scene depth and occurrence limits. Borrow the asset with
 `sulfur_x3d_destroy`. Use
 `sulfur_x3d_get_scene_info` for the document title, background and unsupported-feature summary.
 `sulfur_x3d_get_viewpoint` maps a viewpoint index to its Scene occurrence.
-`sulfur_x3d_select_viewpoint` links the default headlight to the chosen camera
-and evaluates the instance. Prepare the common Scene renderer again after a
-viewpoint change.
+`sulfur_x3d_select_viewpoint` selects a camera immediately. Use
+`sulfur_x3d_select_viewpoint_at` with a viewport aspect ratio and monotonic
+timestamp to apply authored transition preferences. Advance the transition with
+`sulfur_scene_instance_advance_camera`, then call `sulfur_x3d_update_view` and
+prepare the common Scene renderer for the updated pose.
 
 - **WorldInfo** contributes the title. **Scene, Shape and Appearance** associate
   each supported Shape with a mesh and material while retaining its source node ID.
@@ -955,12 +957,27 @@ viewpoint change.
   the front material, with matching texture references and mappings.
   Independent face materials use the same vertex and index buffers.
   Geometry with `solid='true'` culls back faces.
-- **Viewpoint** supports `position`, `orientation`, `fieldOfView` and
-  `description`. The first authored camera is initially active. The default
-  camera is at (0, 0, 10) with a minimum field of view of π/4.
-- **Background** uses one `skyColor` value and defaults to black.
-  **NavigationInfo** supports `headlight`, which defaults to a white
-  directional light following the active viewpoint.
+- **Viewpoint and OrthoViewpoint** support perspective minimum field of view,
+  asymmetric orthographic bounds, clipping distances, `centerOfRotation`,
+  `viewAll`, `jump` and retained offsets. **ViewpointGroup** controls selection
+  eligibility in the group’s local bounds. The default camera is at (0, 0, 10)
+  with a minimum field of view of π/4.
+- **NavigationInfo** selects the preferred navigation modes, speed, avatar
+  dimensions, visibility limit, headlight and transition. X3D 4.0 cameras can
+  provide their own NavigationInfo. **Billboard**, **LOD** and **Collision**
+  use the camera pose and Scene occurrences for facing, detail selection and
+  static collision, including hidden proxy geometry.
+- **Background and TextureBackground** support angular sky and ground
+  gradients, alpha, ordered PNG and JPEG URL fallbacks, independent cube
+  faces and shared ImageTexture and PixelTexture resources.
+- **Fog and LocalFog** use Scene occurrence scope and fog-local distance with
+  inherited scaling. **FogCoordinate** supplies normalized depths for
+  explicit indexed, sequential and elevation-grid geometry. Extra depths are
+  ignored and the last supplied depth fills any remaining vertices.
+- **TimeSensor** produces typed native outputs on a shared scene clock.
+  DEF/USE shares a sensor state, and composed Inline documents use the
+  same timestamp as the root. Supported interpolator ROUTEs run through the
+  typed Event connection queue.
 
 | Explicit geometry | Static scene support |
 | --- | --- |
@@ -969,6 +986,13 @@ viewpoint change.
 | TriangleStripSet, IndexedTriangleStripSet, TriangleFanSet, IndexedTriangleFanSet | Independent strips and fans, vertex attributes, authored or generated normals, winding and solidity |
 | QuadSet, IndexedQuadSet | Planar quads, vertex or face colors and normals, UVs, winding and solidity |
 | IndexedLineSet, LineSet, PointSet | Independent polylines and points, vertex colors, indexed per-polyline colors, emissive material colors and unlit white defaults |
+| Arc2D, Circle2D, Polyline2D, Polypoint2D | Spatial lines and points in the local XY plane with standard emissive material semantics |
+| ArcClose2D, Disk2D, Rectangle2D, TriangleSet2D | Spatial XY surfaces with +Z front faces, texture coordinates, lighting, and optional culling |
+| Extrusion | Authored cross-sections and spines, per-ring scale and orientation, independent caps, concave triangulation, crease-angle normals, UVs, winding and solidity |
+| NurbsCurve, NurbsCurve2D | Rational 3D curves rendered as spatial lines and 2D curves used as contour or sweep properties |
+| NurbsPatchSurface, NurbsTextureCoordinate | Tensor-product surfaces with derivative normals, independent U/V tessellation, periodic seams, and independently parameterized textures |
+| NurbsTrimmedSurface, Contour2D, ContourPolyline2D | Connected curved or polygonal contours with winding-based trimming and nested holes |
+| NurbsSweptSurface, NurbsSwungSurface, NurbsSet | Open and closed sweeps, noncircular swung trajectories, and coordinated subdivisions on compatible patch boundaries |
 | Coordinate, CoordinateDouble, Normal, Color, ColorRGBA, TextureCoordinate | Typed data and DEF/USE source identity. Color replaces material diffuse RGB. ColorRGBA also replaces material opacity. |
 
 CoordinateDouble uses an FP64 origin in the Shape's parent coordinate system
@@ -1092,11 +1116,49 @@ cooperative load time. Individual parser and decoder limits also apply. Override
 limits in `sulfur_x3d_config.composition` and provide a cancellation callback when
 loading from a worker.
 
+Static `ElevationGrid` uses the common Math grid and mesh builder. Samples
+are row-major, with the first vertex at the local XZ origin, columns along +X,
+and rows along +Z. Each cell is split from its first corner to the opposite
+corner, including nonplanar cells. A dimension below two produces an empty
+grid. Supplied normals and Color or ColorRGBA can be associated with vertices
+or with whole cells. Both triangles in a cell retain its source identity.
+Generated normals use the authored crease angle and winding. UVs span the
+grid from (0, 0) to (1, 1) unless a TextureCoordinate supplies them.
+DEF/USE, Inline, and different appearances reuse the existing Scene resources.
+Height animation and GeoElevationGrid remain outside static conversion.
+[X3D Geometry3D, ElevationGrid](https://www.web3d.org/documents/specifications/19775-1/V4.0/Part01/components/geometry3D.html#ElevationGrid)
+
+Static `Extrusion` uses the native Math extrusion generator. The default profile
+and spine produce a 2 × 1 × 2 solid with bounds from (−1, 0, −1) to (1, 1, 1).
+`scale` and `orientation` accept one value for the entire spine or one per
+point. Excess values are ignored and incomplete arrays are diagnosed. Angular
+units apply to orientation and `creaseAngle`. `ccw` sets winding and `solid`
+controls back-face culling. `convex` is a hint. Caps use the same general
+triangulator for convex and concave profiles. Large spine coordinates use
+FP64 Scene placement with local FP32 vertices. Extrusion uses the composition
+geometry budget and shares mesh resources through DEF/USE and Inline. Runtime
+geometry updates and prototype-based alternative geometry remain unsupported.
+[X3D Geometry3D, Extrusion](https://www.web3d.org/documents/specifications/19775-1/V4.0/Part01/components/geometry3D.html#Extrusion)
+
+The static NURBS adapter reads controls in U-fast order and converts weighted
+X3D projective control coordinates to the Euclidean inputs used by Math.
+Missing or invalid weight vectors use unit weights. Missing or invalid knots
+use uniform knots, clamped for open geometry and periodic when a closed axis
+has matching limiting controls and admissible seam weights. A supplied valid
+knot vector defines the active domain. Positive tessellation hints request
+that number of subdivisions, zero requests twice the control count, and a
+negative hint multiplies the control count by its absolute value. There is a
+limit of 2,048 subdivisions per X3D axis. `NurbsTextureCoordinate` maps the
+normalized host domain into its independent knot domains. Ordinary
+`TextureCoordinate` can supply four corners in U-fast order. Diagnostics
+identify unsupported texture associations, scripted updates, and animation.
+Materials, textures, lighting, shadows, DEF/USE, and Inline use the common
+Scene path. [X3D NURBS component](https://www.web3d.org/specifications/X3Dv4/ISO-IEC19775-1v4-IS/Part01/components/nurbs.html)
+
 Advanced TextureProperties, multiple UV streams, MultiTexture,
 MultiTextureTransform, generated texture coordinates and texture animation
-remain unsupported. Environmental light nodes, background gradients, fog,
-full bindable-node behavior, light animation and ROUTE evaluation also remain
-outside this milestone.
+remain unsupported. X3D environmental illumination nodes, EXPLORE navigation,
+unsupported interactive sensors and Script nodes retain partial-support diagnostics.
 The earlier experimental `sulfur_x3d_load_file` and
 `sulfur_x3d_load_memory` entry points remain available separately in the same
 target. [X3D Grouping component](https://www.web3d.org/specifications/X3Dv4/ISO-IEC19775-1v4-IS/Part01/components/grouping.html) ·
@@ -1105,6 +1167,227 @@ target. [X3D Grouping component](https://www.web3d.org/specifications/X3Dv4/ISO-
 [X3D Rendering component](https://www.web3d.org/documents/specifications/19775-1/V4.0/Part01/components/rendering.html) ·
 [X3D Lighting component](https://www.web3d.org/documents/specifications/19775-1/V4.0/Part01/components/lighting.html) ·
 [X3D Navigation component](https://www.web3d.org/specifications/X3Dv4/ISO-IEC19775-1v4-IS/Part01/components/navigation.html)
+
+### Scene cameras, navigation and atmosphere
+
+Scene owns the viewpoint, navigation, background and fog stacks per instance.
+`sulfur_scene_instance_bind` pushes or removes a binding, and
+`sulfur_scene_instance_binding` returns the active occurrence and bind time.
+The X3D converter sets initial viewpoint, navigation, background and fog
+bindings from the main document. Binding a viewpoint activates its dedicated
+NavigationInfo and unbinding it restores the preceding applicable navigation.
+Imported bindables remain available for explicit selection.
+
+`sulfur_scene_instance_camera_pose` resolves the authored camera and the
+instance’s offset in FP64. `sulfur_scene_camera_frame` fits world-space bounds
+and sets the rotation center. `sulfur_graphics_scene_camera_prepare` fits
+asymmetric orthographic bounds to the viewport by expanding the shorter
+dimension. `sulfur_graphics_scene_camera_ray` maps viewport coordinates to a
+world-space ray for the common Scene picking API.
+
+Pass input-independent motion to `sulfur_scene_camera_navigate` and write its
+result back with `sulfur_scene_instance_set_camera_pose`. EXAMINE orbits, pans
+and zooms. FLY moves freely subject to collision. WALK follows walkable static
+triangle surfaces with the configured avatar eye height and step height.
+Collision tests are sampled rays through the avatar envelope and use actual
+triangles after a bounds check. Thin gaps between samples, dynamic geometry,
+and complex stair or slope interactions have limited support. LOOKAT uses
+`sulfur_scene_camera_focus` to pick and frame an occurrence. NONE disables
+ordinary motion. ANY lets the application choose an available mode.
+`sulfur_scene_instance_evaluate_camera` updates Billboards and LOD occurrences
+before rendering. An LOD without ranges uses its first level.
+
+`sulfur_environment_backdrop` accepts angular stops and independently sized
+RGBA faces. Vulkan prepares a radiance cube and blends its alpha over the
+target. Background-only resources skip diffuse, specular and BRDF
+preprocessing and leave material lighting unchanged. The active background
+rotates with its occurrence and ignores translation. Scene resolves scoped
+`sulfur_fog` per recipient, and the material shader applies linear or
+exponential fog to shaded RGB. Background output and material alpha remain
+independent. [X3D environmental effects](https://www.web3d.org/specifications/X3Dv4/ISO-IEC19775-1v4-IS/Part01/components/environmentalEffects.html)
+
+The `--camera-x3d` mode of `//benchmarks:mesh_benchmark` reports camera,
+navigation, collision, renderer preparation, background memory and fog
+frame timings. It checks that steady camera motion reuses the uploaded meshes.
+
+### TimeSensor playback
+
+Link `//:sulfur_animation` and include `<sulfur/animation.h>`. This interface
+runs headlessly. Call `sulfur_time_sensors_prepare` to get the number of unique
+sensor definitions on a Scene instance. Step that instance with monotonic
+FP64 absolute seconds using `sulfur_time_sensors_step`. For X3D the epoch is
+1970-01-01 UTC. The gallery pairs wall-clock time at startup with monotonic
+elapsed time. A caller can provide deterministic timestamps.
+
+`sulfur_time_sensor_find` maps an occurrence, including a USE occurrence, to
+a sensor index. `sulfur_time_sensor_get` returns the current inputs, description,
+phase, elapsed time and source identity. After the first step, `sulfur_time_sensor_set` applies one
+input at the last simulation timestamp and reports whether it was accepted.
+Step and set take an optional synchronous callback for the typed outputs
+`SULFUR_TIME_FRACTION`, `SULFUR_TIME_ABSOLUTE`, `SULFUR_TIME_CYCLE`,
+`SULFUR_TIME_ELAPSED`, `SULFUR_TIME_IS_ACTIVE` and
+`SULFUR_TIME_IS_PAUSED`. Outputs are timestamp-ordered within a step. Callbacks
+can inspect state and should leave stepping, resetting and destruction to
+their caller.
+
+Exact cycle boundaries emit fraction 1. Pauses freeze elapsed time and phase.
+Disabling or stopping an active sensor publishes its final sample before
+deactivation. The sampler caps catch-up at eight cycle boundaries per sensor
+per uninterrupted segment, retaining the newest boundary. The instance
+supports up to 1,024 distinct sensors. `sulfur_time_sensors_deadline` returns
+an absolute timestamp for a single application timer, or infinity when
+idle. Reset or destruction releases playback state. [X3D Time component](https://www.web3d.org/specifications/X3Dv4/ISO-IEC19775-1v4-IS/Part01/components/time.html)
+
+### X3D Interpolators
+
+The shared CPU Animation library samples scalar and Cartesian position keys,
+quaternion SLERP and SQUAD, HSV colors, coordinate arrays, spherical normals,
+Hermite splines, and ease curves. Create a sampler with
+`sulfur_animation_interpolator_create`, query the number of output floats with
+`sulfur_animation_interpolator_output_size`, and pass reusable output storage
+to `sulfur_animation_interpolator_sample`. Creation copies the flattened input
+tuples, with rotations in quaternion XYZW order. Destroy the sampler when
+finished. Large coordinate and normal arrays use the native Scheduler.
+
+The X3D converter exposes all twelve standard interpolators, EaseInEaseOut,
+and the three NURBS interpolators. Look up a node using
+`sulfur_x3d_find_interpolator` with its document and source node IDs. DEF and
+USE resolve to the same index, including within an Inline document. Query the
+authored type and field names with `sulfur_x3d_get_interpolator`. Pass an
+SFFloat in the first component of `sulfur_x3d_interpolator_sample`, or both
+components for a NurbsSurfaceInterpolator. The result contains complete typed
+tuples, the input fraction, and the supplied timestamp. The surface can also
+emit `normal_changed` alongside `position_changed`. Result arrays borrow
+instance storage through the next sample, successful replacement, reset, or
+destruction. Before the first input, the getter returns the first keyed value
+or a field-type default. Empty key arrays produce no events.
+
+Supply complete replacement fields with `sulfur_x3d_interpolator_replace`.
+Values use the authored node's tuple format and rotations use axis-angle in
+the document's angle unit. `sulfur_x3d_interpolator_replace_nurbs` copies a
+common Math NURBS description. For a curve, leave the V axis empty. Control
+points in native NURBS replacements are Euclidean. Successful edits affect
+one Scene instance and failed edits preserve the previous data and result.
+Scene reset restores the authored interpolator data.
+
+Sampling clamps keyed data at the endpoints and selects the rightmost value
+at duplicate interior keys. EaseInEaseOut returns the eased progress within
+the selected key interval. NURBS inputs are directly expressed in knot
+coordinates and clamp at the active knot boundaries. NURBS orientation
+rotates +Z onto the curve tangent. A singular surface can still produce a
+position, with no normal event. HSV traverses the positive hue direction for
+complementary colors and borrows the chromatic hue when an endpoint is gray.
+For an exact antipodal normal pair, the sampler chooses an arc using the
+least-aligned Cartesian axis. Spline tangents follow the published nonuniform
+key weights, which can yield different one-sided speeds at a key. The shared
+sampler caps input at 65,536 keys, 4,194,304 tuples in the key data, and
+1,048,576 tuples per output. The composed X3D model supports 1,024 interpolators
+and budgets 64 MiB for authored interpolation data, with separate 64 MiB
+budgets for retained instance edits and output buffers.
+[X3D Interpolation](https://www.web3d.org/specifications/X3Dv4/ISO-IEC19775-1v4-IS/Part01/components/interpolators.html) ·
+[X3D NURBS](https://www.web3d.org/specifications/X3Dv4/ISO-IEC19775-1v4-IS/Part01/components/nurbs.html)
+
+Run the large coordinate-array workload with
+`bazel run -c opt //benchmarks:mesh_benchmark -- --interpolation`.
+
+### X3D ROUTE playback
+
+`sulfur_x3d_get_route` reports typed, resolved declarations with document,
+scope, and source location. Invalid declarations, such as missing DEFs,
+wrong access directions or mismatched field types, do not stop valid
+connections. Applicable inputOutput fields accept canonical names and
+directional aliases. Duplicate pairs share one connection. Separate Inline
+instances keep separate event state even when they share downloaded bytes;
+a USE of the same Inline shares its definition.
+
+Create one `sulfur_x3d_runtime` per Scene instance on the application event
+thread. Call `sulfur_x3d_runtime_step` with FP64 simulation seconds and the
+viewport aspect before rendering. It steps TimeSensors, dispatches cascades
+through Sulfur Event, and evaluates Scene changes. A deterministic application
+can also send a typed value to a compiled input with
+`sulfur_x3d_runtime_send` at the current simulation time. Optional route
+tracing retains the latest timestamp, first four components, result, and
+delivery count for each declaration. Destroy the runtime before resetting or
+destroying its borrowed Scene instance or model.
+
+| Runtime nodes | Routed fields |
+| --- | --- |
+| TimeSensor | Time inputs, enable and loop controls, and all six outputs |
+| Interpolators | set_fraction and the typed outputs of all sixteen supported nodes |
+| Transform | translation, rotation, scale, center, scaleOrientation |
+| Material and PhysicalMaterial | diffuse, base and emissive color, transparency, shininess, metallic, roughness as applicable |
+| Directional, point and spot lights | color, intensity, on, direction and location as applicable |
+| TextureTransform | center, translation, rotation, scale |
+| Viewpoints and bindable atmosphere | set_bind, isBound and bindTime, plus Viewpoint position, orientation and perspective fieldOfView |
+| NavigationInfo, Background and Fog | navigation speed, avatar size, transition duration, headlight, visibility limit, background transparency, fog color and range, and LocalFog enabled |
+| Switch | whichChoice |
+| TouchSensor | enabled, description, isOver, isActive, touchTime and hit position, normal and texture coordinates |
+| PlaneSensor, CylinderSensor and SphereSensor | enabled, description, autoOffset, offset, motion constraints, isOver, isActive, trackPoint and translation or rotation |
+| KeySensor and StringSensor | enabled, description, action and character events, modifiers, text entry and completion, deletionAllowed and isActive |
+| ProximitySensor, VisibilitySensor and TransformSensor | enabled, description, center, size, isActive, enterTime, exitTime and applicable local pose outputs |
+| Collision | enabled, isActive and collideTime from navigation contact |
+| BooleanFilter and TimeTrigger | boolean filtering and timestamp triggers |
+| Indexed mesh attributes | Coordinate.point and Normal.vector using the authored cardinality and vertex mapping |
+
+Attribute updates retain topology, refresh bounds and generated normal
+domains, and write only the affected renderer's vertex stream. Texture
+transforms and material edits reuse existing textures. Topology-changing
+array edits, Extrusion and ElevationGrid input events, runtime interpolator
+key edits through ROUTE, Script, prototypes, IMPORT and EXPORT are outside
+this runtime subset. TransformSensor reads a placed grouping or shape
+reference through targetObject. Runtime SFNode routing remains unsupported. A rejected
+input is recorded when tracing is enabled. The composed model allows 4,096
+ROUTE declarations and 65,536 affected definition references. Each runtime
+owns an 8,192-entry event queue, a 64 MiB connected payload budget, and up
+to 8,192 deliveries per cascade. [X3D Concepts](https://www.web3d.org/specifications/X3Dv4/ISO-IEC19775-1v4-IS/Part01/concepts.html#ExecutionModel)
+
+Run the bounded CPU cascade benchmark with
+`bazel run -c opt //benchmarks:mesh_benchmark -- --event-cascade`.
+
+### Scene picking and interactive sensors
+
+Compute a camera ray with `sulfur_scene_camera_pointer_ray` using the
+effective camera pose and rendering viewport. Supply pointer coordinates
+and viewport offsets in the same units, such as logical window coordinates
+through Sulfur Input. Use `sulfur_scene_instance_pick` on the evaluated
+Scene. A capacity of one returns the nearest triangle. Larger buffers
+return hits in increasing distance order, including occurrence, definition,
+mesh, section, triangle, world position and normal, barycentric weights,
+and interpolated UVs when present. The ray begins at the near plane and
+the query distance is in world units. Scene uses evaluated visibility,
+transforms and mesh revisions. Callers with skin or morph deformation can
+supply CPU-deformed positions and normals through the pick callback.
+Large nearest-hit queries over static geometry use the native Scheduler.
+Use `--scene-pick` on the existing mesh benchmark to measure this path.
+
+The Scene drag and region functions are reusable without Formats, Windowing
+or Graphics. Drag state is caller-owned and stores the activation frame.
+Region clipping reports the entry and exit fractions of a segment in a
+region's local space. Region visibility tests the transformed volume against
+the effective camera frustum.
+
+Create one X3D runtime per Scene instance. After the host grants its
+viewport focus or capture, forward pointer events with
+`sulfur_x3d_runtime_pointer` and normalized Sulfur Input events with
+`sulfur_x3d_runtime_key_input`. Pass the mapped X3D action key separately.
+Cancel input on focus loss, device removal, scene replacement or close.
+Pointing sensors use the nearest eligible triangle and the lowest enabled
+group level. Sensors tied at that level activate together, and a captured
+drag can continue past the viewport. KeySensor and StringSensor share one
+keyboard owner per runtime. StringSensor consumes committed text and
+retains up to 4,096 UTF-8 bytes. Sensor state and recent typed outputs are
+available independently of ROUTE tracing.
+[X3D pointing sensors](https://www.web3d.org/documents/specifications/19775-1/V4.0/Part01/components/pointingDeviceSensor.html) ·
+[X3D keyboard sensors](https://www.web3d.org/documents/specifications/19775-1/V4.0/Part01/components/keyDeviceSensor.html)
+
+Step the runtime after camera or Scene changes to evaluate environmental
+sensors. ProximitySensor and TransformSensor interpolate boundary times
+between sampled local poses. VisibilitySensor uses frustum intersection,
+including regions without geometry. Forward the occurrence returned by
+`sulfur_scene_camera_navigate_hit` to `sulfur_x3d_runtime_collision` to report
+contact. The picking API selects triangle geometry. Line and point
+primitives require separate selection semantics.
+[X3D environmental sensors](https://www.web3d.org/documents/specifications/19775-1/V4.0/Part01/components/environmentalSensor.html)
 
 ### Native X3D gallery
 
@@ -1115,10 +1398,83 @@ bazel run //examples/graphics:x3d -- --scene 3 --frames 3
 
 Use Previous and Next, or Tab and Space, to browse the Web3D catalog. Refresh
 retrieves the current selection again. The gallery keeps the previous scene
-visible while a new selection loads or reports an error. Press **V** to cycle
-viewpoints, **I** to inspect the displayed XML, and **F11** for fullscreen.
-`--scene N` selects the initial one-based catalog entry.
+visible while a new selection loads or reports an error. Drag inside the
+viewport with the left mouse button to orbit or look. Middle drag pans and
+the wheel zooms in EXAMINE. Use **W/A/S/D** in WALK or FLY and **Q/E** for
+vertical movement in FLY. **N** cycles permitted navigation modes, **V** cycles
+eligible viewpoints, **B** cycles backgrounds, **Home** restores the authored
+view and **Shift+Home** fits all visible geometry. **I** opens the XML inspector
+and **F11** toggles fullscreen. The controls row, information row and footer
+have padding, and the viewport fills the area between them. `--scene N`
+selects the initial one-based catalog entry.
 
+The gallery includes `ElevationGridNonPlanarQuadrilaterals.x3d`,
+`ElevationGridSimpleWaveAnimation.x3d`, and the Sulfur-authored
+`SulfurElevationGrid.x3d`. The original nonplanar example omits grid
+dimensions, so its ElevationGrid nodes are empty and its other authored
+tessellations render. The wave renders its initial static surface and reports
+unsupported animation and scripting. The authored fixture shows textured,
+nonplanar and shared grids, vertex and cell colors, and reversed winding.
+[Sulfur-authored ElevationGrid fixture](examples/graphics/elevation_grid/SulfurElevationGrid.x3d)
+
+Gallery entries 61–68 show the official pentagon, room walls, two pentagon
+comparisons, book logo, heart and ship, followed by `SulfurExtrusion.x3d`.
+The comparison scenes retain their prototype diagnostics and render their
+directly authored Extrusion nodes. The ship resolves its Inline axes from the
+Web3D archive, and the textured comparison retrieves its original textures. The
+authored scene demonstrates open, bent, tapered and twisted surfaces, a closed
+spine, independent caps, concavity, seams and geometry sharing. Start at the
+first Extrusion with `bazel run //examples/graphics:x3d -- --scene 61`.
+The book logo's front view shows a blank cover in Sulfur. Its authored texture
+transform and `repeatS='false'` clamp the visible cover to the image edge.
+[Sulfur-authored Extrusion fixture](examples/graphics/extrusion/SulfurExtrusion.x3d)
+
+Gallery entries 69–77 contain the Chapter 10 Geometry2D demonstrations.
+They include circular outlines, pie and chord closures, annuli, polylines,
+points, rectangles, individual triangles, and the combined example. Materials
+and textures use the common Scene renderer in perspective and orthographic
+views. [Web3D Geometry2D examples](https://www.web3d.org/x3d/content/examples/X3dForWebAuthors/Chapter10Geometry2D/)
+
+Entries 78–91 contain the NURBS archive demonstrations and the Sulfur-authored
+`SulfurNurbs.x3d`. The archive examples show curves, textured and solid patches,
+the Möbius strip, and a variety of curved and polygonal trim boundaries. The
+authored example adds swept and swung surfaces and coordinated neighboring
+patches. Animated archive examples display the initial authored geometry.
+[Web3D Basic NURBS examples](https://www.web3d.org/x3d/content/examples/Basic/NURBS/)
+
+Entries 92–108 contain the camera, navigation, LOD, background and fog
+scenes. Entry 108 exercises asymmetric projection, camera movement, two
+backgrounds and three kinds of fog. Some legacy Kelp Forest dependencies
+report existing geometry or unsupported-node diagnostics. Entries 109–112
+show three official TimeSensor examples and the Sulfur-authored playback
+fixture. Press **I** to view active, paused and disabled state, elapsed time
+and current fraction. Entries 113–117 include official scalar, position and
+orientation, 2D position, normal and coordinate, and 2D coordinate interpolation
+examples. The scalar, position/orientation, and normal examples run their
+authored TimeSensor chains. TouchSensor-triggered examples start on the authored pointer action.
+Examples that rely on Script or other unsupported event utility nodes
+continue to report those diagnostics. The XML inspector shows ROUTE endpoints, field types,
+declaration status, and the latest sampled delivery with its timestamp and
+count. The gallery enables tracing while XML inspection is active.
+[Sulfur-authored camera and TimeSensor fixtures](examples/graphics/cameras/)
+
+Entries 118–125 include the eight official Chapter 8 interactive examples.
+Entries 126–128 cover ProximitySensor, VisibilitySensor and Collision from
+Chapter 12. A primary-button press on sensor geometry starts capture.
+Other viewport drags use camera navigation. Click the viewport to give an
+authored keyboard sensor focus. In a focused StringSensor scene, use
+**Ctrl+I**, **Ctrl+V**, **Ctrl+B** and **Ctrl+N** for the gallery shortcuts
+that otherwise use those letters. **F11** is reserved for fullscreen.
+The XML inspector shows each sensor's current state and recent outputs.
+Official examples that use Script, prototypes or sound retain diagnostics.
+The gallery can skip individual untriangulable polygons and reports them
+as diagnostics, as in the official Doors scene.
+[Web3D user interactivity examples](https://www.web3d.org/x3d/content/examples/X3dForWebAuthors/Chapter08UserInteractivity/) ·
+[Web3D environmental sensor examples](https://www.web3d.org/x3d/content/examples/X3dForWebAuthors/Chapter12EnvironmentSensorSound/index.html)
+
+Selecting a Web3D entry starts a fresh HTTPS request for its original URL.
+Refresh repeats the request and fetches its dependencies again. Gallery
+requests instruct HTTP caches to revalidate and avoid storing the response.
 The gallery retrieves the selected XML and supported external resources in
 memory on a cancellable worker. ImageTexture and Inline references use the
 effective URL of the document that contains them. Redirected nested documents
@@ -1127,7 +1483,7 @@ tried in order. The HTTPS client verifies certificates, checks each redirect
 against the Web3D allowlist, and enforces request, byte, and time limits. The
 gallery distinguishes retrieval, parsing, and conversion failures from
 partial rendering. Unsupported resource-bearing nodes, including audio,
-video, external prototypes, and textured backgrounds, are reported when
+video and external prototypes, are reported when
 encountered and their resources are not fetched. [Web3D example archives](https://www.web3d.org/x3d/content/examples/X3dResources.html#Examples)
 
 Builds and ordinary tests run without the Web3D service. Parser and Vulkan
@@ -1142,11 +1498,43 @@ bazel test //tests/integration/graphics:x3d_network_test --strategy=TestRunner=l
 bazel test //tests/integration/format:x3d_hygiene_test --test_output=all
 ```
 
-Extend the existing gallery manifest for new X3D demonstrations. Reference
-external scenes and dependencies by URL and retrieve them on demand. Keep
-downloaded scenes and demo asset collections out of the repository.
+Format galleries, including future glTF and GLB galleries, must retrieve
+external examples only when selected. Resolve dependencies relative to their
+containing document's effective URL. Keep downloaded gallery scenes, textures
+and external dependencies out of the repository, Bazel runfiles, build output
+and persistent local caches. Do not preload the entire catalog at startup or
+during a build. Use independently authored fixtures for deterministic tests.
 
 ### Indexed geometry benchmark
+
+Run `bazel run -c opt //benchmarks:mesh_benchmark -- --elevation-x3d` for a
+256 × 160 grid with independent spacing and two shared occurrences. The
+existing benchmark reports conversion time, the separate normal pass,
+retained and peak builder bytes, and Vulkan upload time and count. In one
+optimized Lavapipe run, conversion took 115 ms, the independent normal pass
+took 57 ms, the mesh retained 8.45 MiB, and builder scratch peaked at 63.7 MiB.
+Graphics preparation took 4.6 ms and uploaded the shared grid once.
+
+Run `bazel run -c opt //benchmarks:mesh_benchmark -- --extrusion-x3d` for a
+128-point profile swept along a 192-point spine. It reports frame construction,
+vertex generation, triangulation and normal generation times, the allocation
+bound and retained bytes. It also measures XML conversion and prepares two
+Scene occurrences with one Vulkan upload.
+In one optimized Lavapipe run, frames took 0.008 ms, vertices 1.21 ms,
+triangulation 1.38 ms and normals 39.20 ms. A separate allocator trace recorded
+22.63 MiB peak native heap use, including transient sort storage. The generated
+mesh retained 1.70 MiB and Graphics preparation took 2.64 ms for one upload.
+
+Run `bazel run -c opt //benchmarks:mesh_benchmark -- --nurbs-x3d` to measure
+32,768 curve samples and surface samples, derivative evaluation, regular and
+trimmed surface tessellation, matching patch boundaries, and graphics upload.
+In one optimized Lavapipe run, curve evaluation returned 7.67 million samples
+per second and surface evaluation returned 3.00 million. The regular surface
+generated 24,576 triangles in 5.84 ms. The trimmed surface generated 19,168
+triangles in 8.70 ms. The two coordinated patches took 9.91 ms. An allocator
+trace recorded 2.20 MB peak live heap for the regular mesh and 3.94 MB for
+the trimmed mesh. They retained 696 kB and 548 kB of geometry, respectively.
+Graphics preparation took 1.32 ms and uploaded one mesh for two occurrences.
 
 Run `bazel run -c opt //benchmarks:mesh_benchmark -- --indexed-x3d` to measure an
 X3D grid of 65,025 quads shared by two occurrences. In one optimized Linux
@@ -1220,13 +1608,62 @@ In one measured run, the exact policy consolidated 2,097,150 independently descr
 
 ## Spatial primitive meshes
 
-Include `<sulfur/math.h>` and link `//:sulfur_math_native` for the native Math library. The full Math library also exposes these functions through `//:sulfur`. The box, sphere, cylinder, cone, frustum, plane, disk, torus, capsule, ellipsoid and elevation-grid generators return an owned `sulfur_primitive_mesh`. Its `geometry` view exposes the vertex attributes, indices and bounds. Its sections record triangle ranges and identify geometric surfaces such as caps and box faces. Generation and cleanup need only native Math.
+Include `<sulfur/math.h>` and link `//:sulfur_math_native` for the native Math library. The full Math library also exposes these functions through `//:sulfur`. The box, sphere, cylinder, cone, frustum, plane, disk, torus, capsule, ellipsoid, elevation-grid and extrusion generators return an owned `sulfur_primitive_mesh`. Its `geometry` view exposes the vertex attributes, indices and bounds. Its sections record triangle ranges and identify geometric surfaces such as caps and box faces. Generation and cleanup need only native Math.
 
 The writable arrays belong to the primitive. Call `sulfur_primitive_mesh_update_bounds` after editing positions and `sulfur_primitive_mesh_destroy` when finished. Optional tangent frames store the direction in XYZ and the handedness sign in W. Mesh rendering can reconstruct tangent frames from normals and UVs.
 
 Existing generator and cleanup function names are available through Math, including for code that still includes the Format model header. Replace uses of the former `primitive->asset` field with `primitive->geometry` for geometry inspection. If you need a `sulfur_mesh_asset` for Graphics or a scene, call `sulfur_mesh_asset_from_primitive` and supply a section array with at least `primitive->section_count` entries. The resulting asset borrows the primitive's arrays and the caller's section array. Populate materials on the asset as needed and pass it to `sulfur_graphics_mesh_create`. You can destroy the primitive once upload returns, or make an independent CPU copy with `sulfur_mesh_copy`.
 
 Revolved primitives and elevation grids use +Y up. The angular seam starts at +X and advances toward −Z. Disks lie in XZ with +Y normals. Plane normals and in-plane up vectors are supplied by the caller. Boxes expose independently selectable faces with sharp edges and separate UVs. Revolved caps have their own UVs and normal vertices. An elevation grid reads row-major samples from left to right along +X, with rows advancing along −Z. Forward diagonals join the next column to the next row. Backward diagonals connect the first and last corner of each cell. Alternating diagonals switch by cell parity. Smooth normals preserve shared indices and flat normals duplicate triangle corners.
+
+`sulfur_primitive_disk_xy` generates the same disk or annulus in XY with +Z
+normals and unchanged UVs. `sulfur_circle_arc_sample_f32` writes `segments + 1`
+ordered samples into caller-owned storage. Its angles start along +X and
+advance toward +Y, and a full turn repeats the first point at the end.
+
+Pass a `sulfur_elevation_frame` to set the first sample's origin and
+orthogonal column, row, and height directions. Direction lengths are normalized.
+The default frame keeps the centered +X/−Z grid. Use `reverse_winding` to
+face away from the supplied up direction and `use_crease_angle` with
+`crease_radians` for angle-limited smoothing. When retaining sources,
+`source_vertices` maps rendered vertices to elevation samples and
+`source_cells` maps triangles to cells. A topology-only grid keeps the
+source vertices and UVs for the mesh builder, where vertex- and face-rate
+attributes can supply explicit normals, colors, and UVs. Set
+`max_working_bytes` to bound allocations from the native primitive path.
+
+Pass a `sulfur_primitive_extrusion_desc` to `sulfur_primitive_extrusion` with
+profile points expressed in local XZ and a piecewise-linear 3D spine. Set
+`closed_profile` and `closed_spine` independently. Each spine point supplies
+the origin and the surrounding segments define its frame. Collinear sections
+reuse the previous frame orientation or the first defined orientation at the
+start of the spine. Coincident positions share a
+frame and keep their independently authored scales and rotations. Each ring is
+scaled in its local plane, rotated by a local axis-angle `(x, y, z, radians)`
+and placed in the spine frame. Omit scales or rotations for the identity, or
+supply one array element to broadcast it. Set `origin` to subtract an FP64
+placement from each spine point before writing local FP32 mesh positions.
+
+Side UVs follow accumulated distance along the profile and spine. Closed
+seams retain distinct UV vertices and share geometric identities where their
+positions coincide. The two caps use the same profile polygon, normalized
+against the larger profile extent for their UVs. The side, beginning cap and
+ending cap have separate section identities and the caps have independent
+flat normals. `crease_radians` controls smoothing across side-cell boundaries.
+Zero-area triangles are omitted. Valid input with no surface returns success
+and a null mesh. Cap boundaries must be simple and may be concave. The
+generator leaves authored surface intersections in place.
+
+With `retain_sources`, `source_vertices` gives the authored spine index
+times `cross_section_count` plus the profile index, `position_ids` links
+coincident vertices at seams, and `source_cells` gives the row-major side
+cell per triangle. Beginning and ending cap triangles use `UINT32_MAX` and
+`UINT32_MAX - 1` as their cell IDs. The primitive owns the arrays. Set
+`max_profile_points`, `max_indices`, `max_working_bytes` or
+`max_retained_bytes` to override the defaults of 4,096 points, 2,000,000
+indices, 256 MiB working and 128 MiB retained. The optional `profile` output
+reports generation times, the conservative working allocation bound and
+retained mesh storage.
 
 Run the Math-only example to print vertex and triangle counts, AABBs and bounding sphere radii. The Graphics example renders a generated torus with a material, ambient and directional lighting, and a camera. Omit the arguments to run the windowed example.
 
@@ -1253,6 +1690,54 @@ In a before-and-after optimized build on the same pinned CPU, all 24 workload an
 | Elevation grid | 250.089 | 250.916 | 7.90 MiB |
 
 Peak process memory for the extreme suite was about 166 MiB in both builds. Repeated medium sphere and torus timings ranged from about 21 to 27 microseconds in both builds, so that comparison is inconclusive.
+
+## NURBS evaluation and tessellation
+
+Link `//:sulfur_math_native` and include `<sulfur/math/geometry.h>`. Borrow
+Euclidean FP64 controls and positive weight arrays through `sulfur_nurbs_curve`
+or `sulfur_nurbs_surface`. Omit weights for a nonrational spline. For two-
+dimensional inputs, set the third coordinate to zero. The corresponding
+axes borrow nondecreasing knot arrays with `count + order` entries. The
+active domain extends from knot `order - 1` through knot `count`, inclusive.
+Use `sulfur_nurbs_knots_f64` to fill caller storage with uniform clamped or
+unclamped knots. A periodic spline repeats its limiting controls explicitly.
+
+`sulfur_nurbs_curve_evaluate_f64` returns position and the unnormalized first
+derivative. `sulfur_nurbs_surface_evaluate_f64` returns position, both partials,
+and a normal oriented along `dP/du × dP/dv` where defined. A singular point
+reports `normal_defined == false`. The batch forms use the same local knot
+basis and accept cancellation and work limits. Evaluating an internal knot
+uses its right-hand span. At the final endpoint it uses the left-hand span.
+
+Tessellation uses a uniform parameter grid augmented with knot boundaries.
+Separate samples at derivative breaks preserve independent shading or a
+position discontinuity. The mesh retains distinct texture vertices at a
+periodic seam. Derivative normals are used where defined, with normals from
+valid adjacent triangles at singular vertices. An origin can rebase mesh
+positions before FP32 conversion. The caller owns returned sample arrays and
+releases them with `free`. Release generated meshes with
+`sulfur_primitive_mesh_destroy`.
+
+Trimmed tessellation validates closed, nonintersecting loops and alternating
+winding for nested regions. It triangulates in parameter space, clips that
+region against the sampled grid, and evaluates the resulting boundary and
+interior vertices on the surface. Swept and swung surfaces use evaluated
+profiles and trajectories with the native extrusion frame and no caps.
+The swept profile is interpreted in YZ for travel along +X. For swung
+surfaces the trajectory is in XZ and the profile supplies height and radial
+offset in the local frame. `NurbsSet` matches equivalent clamped edge
+control curves, including reversed edge order, and synchronizes subdivisions
+without adding renderable occurrences.
+
+The native defaults cap order at 32, control points at 262,144, samples and
+vertices at 1,048,576, and indices at 2,000,000. Working storage is bounded to
+256 MiB and retained mesh storage to 128 MiB by default. Trim contours allow
+up to 1,024 sampled points in total. Trimming uses FP32 parameter vertices in
+the contour triangulator, so extremely small or narrowly separated boundaries
+may reach its precision limit. Boundary coordination requires equivalent
+control curves and normalized knots. Different representations of the same
+geometric edge, including different knot refinements, can require authored
+matching tessellation. Tessellation is fixed and view-independent.
 
 ## Coordinate systems and scenes
 
@@ -1301,7 +1786,7 @@ Mesh placement leaves vertex data Cartesian. For nonlinear vertex coordinates, c
 
 Tracks target occurrences by default. Set the scope to `SULFUR_ANIMATION_DEFINITION` to animate shared definition state. Native clips can combine both scopes and preserve untargeted overrides. Occurrence mapping and explicit definition mapping are supplied separately in an animation sample. Automatically matching named external clips uses the existing occurrence binding API. A skin authored with definition identities resolves each joint within the nearest enclosing occurrence subtree that contains it. Ambiguous matches return an error. Imported skins keep their original occurrence bindings.
 
-`sulfur_animation_apply_position` and `sulfur_animation_apply_definition_position` select the same native, Cartesian, periodic, spherical-direction, or application callback interpolation policies. Frame evaluation follows the regular Scene update path. With one definition and multiple occurrences, X3D-style DEF/USE placements can share authored and animated state without independent property copies. X3D parsing, named scopes, prototypes and ROUTE processing remain future Format work.
+`sulfur_animation_apply_position` and `sulfur_animation_apply_definition_position` select the same native, Cartesian, periodic, spherical-direction, or application callback interpolation policies. Frame evaluation follows the regular Scene update path. With one definition and multiple occurrences, X3D-style DEF/USE placements can share authored and animated state without independent property copies. The X3D runtime connects these instance-level edits through typed ROUTEs in document-local scopes.
 
 Graphics can draw one resolved occurrence with `sulfur_graphics_draw_scene_mesh`, using its effective visibility and camera-relative transform. Upload each mesh once and reuse it across occurrences. The occurrence material helper creates variants with shared vertex, index and image allocations. Give independently deformed occurrences their own existing mesh deformers, and prepare a new deformer when an occurrence uses a different mesh. Use the same occurrence IDs, world transforms and FP64 boxes with the existing Math intersection and collision APIs. The Scene architecture audit checks native target dependencies and runs the headless machinery example without a Vulkan driver.
 
@@ -1383,13 +1868,13 @@ Each window owns a default pane that follows its logical content size. Additiona
 
 Compare decorations with `bazel run //examples/window:window -- --native`, `--sulfur`, or `--borderless`. Omit the decoration flag for Automatic. Use `--frames N` for a finite run. The example uses the same content and keyboard actions in every mode. Press M to maximize or unmaximize, F to toggle fullscreen, N to minimize, or Q to close.
 
-`sulfur_window_config.decoration_mode` accepts `AUTO`, `LIBDECOR`, `SULFUR`, and `NONE` under the `SULFUR_WINDOW_DECORATION_` prefix. An explicit mode takes precedence over the legacy `decorated` flag. With Automatic, `decorated = false` keeps the legacy borderless request. Automatic otherwise prefers libdecor and falls back to XDG negotiation and Sulfur decorations if libdecor is known to be unavailable. `app_id` selects the Wayland application ID at creation.
+`sulfur_window_config.decoration_mode` accepts `AUTO`, `LIBDECOR`, `SULFUR`, and `NONE` under the `SULFUR_WINDOW_DECORATION_` prefix. `AUTO` and `LIBDECOR` both prefer native decorations and can fall back to Sulfur-rendered Vulkan decorations. An explicit mode takes precedence over `decorated`. Automatic with `decorated = false` keeps the borderless request. The Wayland compositor has final authority over server decorations. `app_id` selects the Wayland application ID at creation.
 
-`sulfur_window_get_requested_info` reports the resolved request. `sulfur_window_get_info` reports the selected path and effective `decoration_provider`. Wayland compositors can override XDG decoration requests. On the libdecor path, the provider remains Unknown when the frame appearance cannot be confirmed. A configured native window can present content in that state, including when libdecor runs without a decoration painter. Outer dimensions are zero when they are unavailable. Sulfur title icons apply to Sulfur-rendered frames.
+Native mode negotiates compositor decorations when the compositor supports `xdg-decoration`. Otherwise it uses libdecor's standard initialization and plugin selection. Sulfur waits for the first committed frame configuration and checks for a client frame before presenting. On this client-only path, a visible libdecor frame without reported insets cannot confirm client decorations, so Sulfur selects its Vulkan frame before showing the window. Requested policy and effective provider are available through `sulfur_window_get_requested_info` and `sulfur_window_get_info`. Fullscreen can suppress decorations.
 
-The Linux Window library loads the optional libdecor runtime when the first window requests it. Libdecor and the compositor choose the decoration implementation using their normal configuration. Sulfur waits for initialization and the first configure before presenting Vulkan content. If explicit native creation fails, the backend reports the failed operation, Sulfur status, and available loader or Wayland details. Automatic mode can use the existing XDG path after a backend failure. The repository currently provides a Linux Wayland window backend.
+Building the Linux Window library uses the system `libdecor-0` development headers discovered through pkg-config. The runtime library is optional. Sulfur reports backend startup failures and the selection of the Vulkan fallback. Graphics allocation and presentation errors propagate to the caller.
 
-Run `bazel test //tests/unit:window_test //tests/integration/window:window_test` for Window integration and pane checks. Set `SULFUR_TEST_WAYLAND_DISPLAY` to a test compositor for the native part of `//tests/integration/graphics:visual_examples_test`. Set `SULFUR_TEST_REQUIRE_LIBDECOR=1` to require the libdecor case when checking native presentation.
+Run `bazel test //tests/unit:window_test //tests/integration/window:window_test` for Window integration and pane checks. Set `SULFUR_TEST_WAYLAND_DISPLAY` to a test compositor for the native part of `//tests/integration/graphics:visual_examples_test`. Set `SULFUR_TEST_REQUIRE_LIBDECOR=1` when running the Window integration executable to require a confirmed libdecor client frame.
 
 Wayland does not support application-controlled absolute desktop positions. The compositor chooses the final window size and may ignore maximize or fullscreen requests. Visibility changes to hidden and general restore requests for minimized windows return `SULFUR_STATUS_UNSUPPORTED`. Compositors that support xdg-shell suspension report when a window is suspended. The window exposes that state through `sulfur_window_info.minimized`.
 
@@ -1409,6 +1894,33 @@ Runtime applications can obtain the existing loop with `sulfur_runtime_get_event
 bazel run //examples/input:discovery
 bazel test //tests/unit/input:input_test //tests/integration/input:event_loop_test //tests/integration/input:runtime_test
 ```
+
+## Typed event connections
+
+Use `sulfur_event_endpoint_add` to register an output and an input on an
+Event context. The input supplies a receiver and owner. Connect them using
+`sulfur_event_connect` with identical `sulfur_event_type` descriptor
+addresses. Publish output values with `sulfur_event_publish` or inject
+input values with `sulfur_event_send`. Dispatch through the existing
+`sulfur_event_dispatch` queue. The creating thread owns connected endpoint
+management and delivery. Existing publish/subscribe operations retain
+their threading and dispatch behavior.
+
+Each queue entry borrows its type descriptor until dispatch or context
+destruction. Fixed values are copied, while owned variable-length values
+supply copy, destruction, and retained-size callbacks. One copy is shared
+across fan-out deliveries. Remove endpoints before releasing their owners.
+Removal and disconnection invalidate queued deliveries without calling
+their receivers. Duplicate connections return the existing ID.
+
+Receivers publish forward through the queue and inherit the originating
+FP64 timestamp. With `once_per_timestamp` enabled, root timestamps must be
+nondecreasing and each connection delivers once at each timestamp. Cycles
+are allowed and simultaneous deliveries use deterministic FIFO order.
+Queue, endpoint, connection, retained byte, cascade and dispatch limits
+bound the work. Ordinary subscriptions continue to receive their original
+payloads and priorities.
+
 
 ## Event System and Runtime
 

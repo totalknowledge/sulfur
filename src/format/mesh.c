@@ -16,6 +16,7 @@ struct mesh_string {
 struct sulfur_mesh {
     sulfur_mesh_asset asset;
     sulfur_mesh_edit edit;
+    float *fog_depths;
     sulfur_mesh_vertex_source *vertices;
     sulfur_mesh_vertex_origin *origins;
     uint32_t *normal_domains;
@@ -29,7 +30,7 @@ struct sulfur_mesh {
 };
 
 struct build_vertex {
-    float values[16];
+    float values[16], fog_depth;
     sulfur_mesh_vertex_source source;
     uint32_t attribute_ids[ATTRIBUTE_COUNT];
     uint32_t batch;
@@ -461,6 +462,7 @@ sulfur_status sulfur_mesh_asset_validate(const sulfur_mesh_asset *asset, const s
         if (!finite3(asset->positions[i]) || (asset->normals != NULL && !finite3(asset->normals[i])) ||
             (asset->texcoords != NULL && (!isfinite(asset->texcoords[i].x) || !isfinite(asset->texcoords[i].y))) ||
             (asset->colors != NULL && !finite4(asset->colors[i])) ||
+            (asset->fog_depths != NULL && !(asset->fog_depths[i] >= 0 && asset->fog_depths[i] <= 1)) ||
             (tangents != NULL && !mesh_valid_tangent(tangents[i])) ||
             (maps != NULL && maps->vertices != NULL && maps->vertices[i].position == UINT32_MAX)) {
             return SULFUR_STATUS_INVALID_ARGUMENT;
@@ -524,6 +526,7 @@ void sulfur_mesh_destroy(sulfur_mesh *mesh)
         return;
     }
     mesh_free_vertex_data(&mesh->edit, mesh->vertices);
+    free(mesh->fog_depths);
     free(mesh->origins);
     free(mesh->normal_domains);
     free(mesh->edit.indices);
@@ -547,6 +550,7 @@ static void mesh_bind_arrays(sulfur_mesh *mesh)
     mesh->asset.texcoords = mesh->edit.texcoords;
     mesh->asset.colors = mesh->edit.colors;
     mesh->asset.tangents = mesh->edit.tangents;
+    mesh->asset.fog_depths = mesh->fog_depths;
     mesh->asset.indices = mesh->edit.indices;
     mesh->asset.sections = mesh->edit.sections;
 }
@@ -640,6 +644,31 @@ static sulfur_status mesh_metadata(const sulfur_mesh_material *materials, uint32
 const sulfur_mesh_asset *sulfur_mesh_view(const sulfur_mesh *mesh)
 {
     return mesh != NULL ? &mesh->asset : NULL;
+}
+
+sulfur_status sulfur_mesh_set_fog_depths(sulfur_mesh *mesh, const float *depths, uint32_t count)
+{
+    if (mesh == NULL || (depths == NULL ? count != 0 : count != mesh->asset.vertex_count)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    for (uint32_t i = 0; i < count; ++i) {
+        if (!(depths[i] >= 0 && depths[i] <= 1)) return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (count == 0 && mesh->fog_depths != NULL) {
+        mesh->memory.retained_bytes -= (size_t)mesh->asset.vertex_count*sizeof(*depths);
+        free(mesh->fog_depths);
+        mesh->fog_depths = NULL;
+    } else if (count != 0) {
+        if (mesh->fog_depths == NULL) {
+            void *allocation;
+            const sulfur_status status = mesh_alloc(mesh,count,sizeof(*depths),&allocation);
+            if (status != SULFUR_STATUS_SUCCESS) return status;
+            mesh->fog_depths = allocation;
+        }
+        memmove(mesh->fog_depths,depths,(size_t)count*sizeof(*depths));
+    }
+    mesh->asset.fog_depths = mesh->fog_depths;
+    return SULFUR_STATUS_SUCCESS;
 }
 
 sulfur_status sulfur_mesh_get_mappings(const sulfur_mesh *mesh, sulfur_mesh_mappings *mappings)
@@ -761,6 +790,7 @@ static uint64_t vertex_hash(const struct build_vertex *vertex, sulfur_mesh_dedup
             sulfur_mesh_hash_word(sulfur_mesh_hash_word(UINT64_C(0x837d91cf), s.control_point), s.skin), s.morph),
         s.boundary);
     hash = sulfur_mesh_hash_word(sulfur_mesh_hash_word(hash, vertex->present), vertex->normal_domain);
+    if (vertex->fog_depth != 0) hash = sulfur_mesh_hash_word(hash,sulfur_mesh_float_key(vertex->fog_depth));
     if (preserve_position) {
         hash = sulfur_mesh_hash_word(hash, s.position);
     }
@@ -787,7 +817,7 @@ static uint64_t vertex_hash(const struct build_vertex *vertex, sulfur_mesh_dedup
 static bool dedup_equal(const struct build_vertex *a, const struct build_vertex *b,
                         sulfur_mesh_deduplication policy, bool preserve_position, double tolerance)
 {
-    if (a->present != b->present || a->normal_domain != b->normal_domain ||
+    if (a->present != b->present || a->normal_domain != b->normal_domain || a->fog_depth != b->fog_depth ||
         !source_attributes_equal(a->source, b->source) ||
         (preserve_position && a->source.position != b->source.position)) {
         return false;
@@ -1564,6 +1594,9 @@ sulfur_status sulfur_mesh_copy(const sulfur_mesh_asset *asset, const sulfur_mesh
         }
         status = sulfur_mesh_recalculate_bounds(mesh);
     }
+    if (status == SULFUR_STATUS_SUCCESS && asset->fog_depths != NULL) {
+        status = sulfur_mesh_set_fog_depths(mesh,asset->fog_depths,asset->vertex_count);
+    }
     if (status != SULFUR_STATUS_SUCCESS) {
         sulfur_mesh_destroy(mesh);
         return status;
@@ -1575,7 +1608,8 @@ sulfur_status sulfur_mesh_copy(const sulfur_mesh_asset *asset, const sulfur_mesh
 static size_t vertex_data_size(const sulfur_mesh *mesh)
 {
     const sulfur_mesh_edit *edit = &mesh->edit;
-    size_t stride = (mesh->vertices != NULL ? sizeof(*mesh->vertices) : 0U) +
+    size_t stride = (mesh->fog_depths != NULL ? sizeof(*mesh->fog_depths) : 0U) +
+                    (mesh->vertices != NULL ? sizeof(*mesh->vertices) : 0U) +
                     (mesh->origins != NULL ? sizeof(*mesh->origins) : 0U) +
                     (mesh->normal_domains != NULL ? sizeof(*mesh->normal_domains) : 0U);
     for (unsigned i = 0U; i < ATTRIBUTE_COUNT; ++i) {
@@ -1600,6 +1634,11 @@ static sulfur_status remapped_data(const sulfur_mesh *mesh, const uint32_t *new_
         status = mesh_mapping_data(destination, count, mesh->origins != NULL,
                                    regenerate_normals || mesh->normal_domains != NULL);
     }
+    if (status == SULFUR_STATUS_SUCCESS && mesh->fog_depths != NULL) {
+        void *allocation;
+        status = mesh_alloc(destination,count,sizeof(*mesh->fog_depths),&allocation);
+        if (status == SULFUR_STATUS_SUCCESS) destination->fog_depths = allocation;
+    }
     if (status != SULFUR_STATUS_SUCCESS) {
         mesh_free_vertex_data(&destination->edit, destination->vertices);
         free(destination->origins);
@@ -1619,6 +1658,7 @@ static sulfur_status remapped_data(const sulfur_mesh *mesh, const uint32_t *new_
     }
     for (uint32_t j = 0U; j < count; ++j) {
         const uint32_t original = new_to_old[j];
+        if (mesh->fog_depths != NULL) destination->fog_depths[j] = mesh->fog_depths[original];
         if (mesh->vertices != NULL) {
             destination->vertices[j] = mesh->vertices[original];
         }
@@ -1635,6 +1675,8 @@ static sulfur_status remapped_data(const sulfur_mesh *mesh, const uint32_t *new_
 static void take_vertex_data(sulfur_mesh *mesh, const sulfur_mesh *replacement)
 {
     mesh_free_vertex_data(&mesh->edit, mesh->vertices);
+    free(mesh->fog_depths);
+    mesh->fog_depths = replacement->fog_depths;
     free(mesh->origins);
     free(mesh->normal_domains);
     mesh->edit = replacement->edit;
@@ -1967,6 +2009,7 @@ static sulfur_status apply_vertex_map(sulfur_mesh *mesh, const uint32_t *old_to_
     status = sulfur_mesh_bounds_f32(replacement.edit.positions, count, &bounds);
     if (status != SULFUR_STATUS_SUCCESS) {
         mesh_free_vertex_data(&replacement.edit, replacement.vertices);
+        free(replacement.fog_depths);
         free(replacement.origins);
         free(replacement.normal_domains);
         return status;
@@ -2093,7 +2136,8 @@ sulfur_status sulfur_mesh_deduplicate(sulfur_mesh *mesh, sulfur_mesh_deduplicati
     }
     const unsigned mask = mesh_attribute_mask(&mesh->edit);
     for (uint32_t i = 0U; i < count && status == SULFUR_STATUS_SUCCESS; ++i) {
-        struct build_vertex vertex = {.present = mask, .source = {i, UINT32_MAX, UINT32_MAX, UINT32_MAX, 0U}};
+        struct build_vertex vertex = {.present = mask, .source = {i, UINT32_MAX, UINT32_MAX, UINT32_MAX, 0U},
+            .fog_depth = mesh->fog_depths != NULL ? mesh->fog_depths[i] : 0};
         if (mesh->vertices != NULL) {
             vertex.source = mesh->vertices[i];
         }

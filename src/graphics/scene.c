@@ -12,7 +12,8 @@ struct occurrence_resource {
     const sulfur_scene_mesh *source;
     void *pose, *sample;
     size_t pose_bytes;
-    uint64_t pose_revision, material_revision;
+    uint64_t pose_revision, material_revision, mesh_revision;
+    uint32_t mesh, occurrence;
     sulfur_deformation_policy policy;
     bool pose_valid;
     sulfur_mat4f model;
@@ -31,15 +32,25 @@ struct scene_light {
     bool scoped;
 };
 
+struct scene_backdrop {
+    struct scene_backdrop *next;
+    const sulfur_environment_source *source;
+    sulfur_graphics_environment *resource;
+};
+
 struct sulfur_graphics_scene_renderer {
     sulfur_graphics_context *context;
     const sulfur_scene_instance *instance;
     const sulfur_scene_asset *asset;
     sulfur_graphics_mesh **meshes;
     uint32_t *mesh_order;
+    uint64_t *mesh_revisions;
     struct occurrence_resource *occurrences;
     uint32_t *occurrence_index, *visible;
-    uint32_t occurrence_count;
+    uint32_t occurrence_count, occurrence_slots, mesh_slots;
+    bool *mesh_references;
+    bool retiring_meshes, retiring_occurrences;
+    uint64_t structure_revision;
     size_t occurrence_capacity, visible_capacity;
     struct scene_light *lights;
     size_t light_capacity;
@@ -51,6 +62,7 @@ struct sulfur_graphics_scene_renderer {
     sulfur_graphics_shadow_view *shadow_views;
     size_t shadow_capacity;
     sulfur_graphics_environment *environment;
+    struct scene_backdrop *backdrops;
     const sulfur_environment_source *environment_source;
     sulfur_environment_quality environment_quality;
     uint64_t revision, lighting_revision, shadow_hash;
@@ -96,6 +108,8 @@ static void release_storage(sulfur_graphics_scene_renderer *renderer)
     free(renderer->visible);
     free(renderer->occurrences);
     free(renderer->mesh_order);
+    free(renderer->mesh_revisions);
+    free(renderer->mesh_references);
     free(renderer->meshes);
     free(renderer);
 }
@@ -114,14 +128,17 @@ sulfur_status sulfur_graphics_scene_renderer_create(sulfur_graphics_context *con
     renderer->context = context;
     renderer->instance = instance;
     renderer->asset = asset;
+    renderer->occurrence_slots = asset->node_count;
+    renderer->mesh_slots = asset->mesh_count;
     if (asset->mesh_count != 0U) {
         renderer->meshes = calloc(asset->mesh_count,sizeof(*renderer->meshes));
         renderer->mesh_order = calloc(asset->mesh_count,sizeof(*renderer->mesh_order));
+        renderer->mesh_revisions = calloc(asset->mesh_count,sizeof(*renderer->mesh_revisions));
     }
     if (asset->node_count != 0U) {
         renderer->occurrence_index = calloc(asset->node_count,sizeof(*renderer->occurrence_index));
     }
-    if ((asset->mesh_count != 0U && (renderer->meshes == NULL || renderer->mesh_order == NULL)) ||
+    if ((asset->mesh_count != 0U && (renderer->meshes == NULL || renderer->mesh_order == NULL || renderer->mesh_revisions == NULL)) ||
         (asset->node_count != 0U && renderer->occurrence_index == NULL)) {
         release_storage(renderer);
         return SULFUR_STATUS_ALLOCATION_FAILED;
@@ -137,49 +154,41 @@ sulfur_status sulfur_graphics_scene_camera_prepare(const sulfur_scene_instance *
     if (out == NULL || !isfinite(aspect) || aspect <= 0.f || !sulfur_scene_instance_is_evaluated(instance)) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    const sulfur_scene_asset *asset = sulfur_scene_instance_get_asset(instance);
-    uint32_t index;
-    sulfur_status status = sulfur_scene_instance_get_associations(instance,occurrence,NULL,&index,NULL);
-    if (status != SULFUR_STATUS_SUCCESS || index >= asset->camera_count) return SULFUR_STATUS_INVALID_ARGUMENT;
-    const sulfur_scene_camera *camera = &asset->cameras[index];
-    sulfur_mat4d world;
-    status = sulfur_scene_instance_get_world_f64(instance,occurrence,&world,NULL);
+    sulfur_scene_camera_pose pose;
+    sulfur_status status = sulfur_scene_instance_camera_pose(instance,occurrence,aspect,&pose);
+    sulfur_mat3d view;
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_quatd_to_mat3(sulfur_quatd_conjugate(pose.orientation),&view);
     if (status != SULFUR_STATUS_SUCCESS) return status;
-    const sulfur_vec3f f = camera->forward, u = camera->up;
-    const sulfur_vec3d forward = f.x == 0.f && f.y == 0.f && f.z == 0.f ?
-        (sulfur_vec3d){0,0,-1} : (sulfur_vec3d){f.x,f.y,f.z};
-    const sulfur_vec3d vertical = u.x == 0.f && u.y == 0.f && u.z == 0.f ?
-        (sulfur_vec3d){0,1,0} : (sulfur_vec3d){u.x,u.y,u.z};
-    sulfur_vec3d direction, right, up;
-    status = sulfur_vec3d_normalize(sulfur_transform_direction_f64(world,forward),&direction);
-    if (status != SULFUR_STATUS_SUCCESS) return status;
-    status = sulfur_vec3d_normalize(sulfur_vec3d_cross(direction,sulfur_transform_direction_f64(world,vertical)),&right);
-    if (status != SULFUR_STATUS_SUCCESS) return status;
-    up = sulfur_vec3d_cross(right,direction);
-    sulfur_graphics_scene_camera result = {.origin={world.m[3],world.m[7],world.m[11]},
-        .view={{(float)right.x,(float)right.y,(float)right.z,0, (float)up.x,(float)up.y,(float)up.z,0,
-            (float)-direction.x,(float)-direction.y,(float)-direction.z,0, 0,0,0,1}},
-        .near_plane=camera->near_plane,.far_plane=camera->far_plane};
-    if (camera->orthographic) {
-        const float half_height = .5f*camera->orthographic_size.y;
-        const float half_width = (camera->orthographic_size.x > 0.f ? .5f*camera->orthographic_size.x :
-            half_height*(camera->aspect > 0.f ? camera->aspect : aspect));
-        const float width = fmaxf(half_width,half_height*aspect);
-        const float height = fmaxf(half_height,half_width/aspect);
-        status = sulfur_transform_orthographic_f32(-width,width,-height,height,camera->near_plane,camera->far_plane,
-            &result.projection);
-    } else {
-        float fov = camera->vertical_fov;
-        if (camera->minimum_fov && aspect < 1.f) fov = 2.f*atanf(tanf(.5f*fov)/aspect);
-        status = sulfur_transform_perspective_f32(fov,aspect,camera->near_plane,camera->far_plane,&result.projection);
-    }
+    sulfur_graphics_scene_camera result = {.origin = pose.origin,
+        .view = {{(float)view.m[0],(float)view.m[1],(float)view.m[2],0,
+            (float)view.m[3],(float)view.m[4],(float)view.m[5],0,
+            (float)view.m[6],(float)view.m[7],(float)view.m[8],0,0,0,0,1}},
+        .near_plane = pose.near_plane, .far_plane = pose.far_plane};
+    status = sulfur_scene_camera_projection(&pose,aspect,&result.projection);
     if (status == SULFUR_STATUS_SUCCESS) *out = result;
     return status;
 }
 
+sulfur_status sulfur_graphics_scene_camera_ray(const sulfur_graphics_scene_camera *camera, sulfur_vec2f ndc,
+    sulfur_rayd *ray)
+{
+    if (camera == NULL || ray == NULL || !isfinite(ndc.x) || !isfinite(ndc.y)) return SULFUR_STATUS_INVALID_ARGUMENT;
+    sulfur_mat4d inverse;
+    const sulfur_mat4d clip = sulfur_mat4d_mul(sulfur_transform_widen_f32(camera->projection),
+        sulfur_transform_widen_f32(camera->view));
+    sulfur_status status = sulfur_mat4d_inverse(clip,&inverse);
+    sulfur_vec3d near, far;
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_transform_point_f64(inverse,(sulfur_vec3d){ndc.x,ndc.y,0},&near);
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_transform_point_f64(inverse,(sulfur_vec3d){ndc.x,ndc.y,.5},&far);
+    if (status != SULFUR_STATUS_SUCCESS) return status;
+    *ray = (sulfur_rayd){sulfur_vec3d_add(camera->origin,near),sulfur_vec3d_sub(far,near)};
+    return SULFUR_STATUS_SUCCESS;
+}
+
 static sulfur_status upload_mesh(sulfur_graphics_scene_renderer *renderer, uint32_t id)
 {
-    const sulfur_mesh_asset *asset = &renderer->asset->meshes[id].geometry;
+    uint64_t revision;
+    const sulfur_mesh_asset *asset = &sulfur_scene_instance_mesh_resource(renderer->instance,id,&revision)->geometry;
     sulfur_graphics_mesh *owner = NULL;
     for (uint32_t i = 0U; i < renderer->stats.meshes && asset->image_count != 0U; ++i) {
         sulfur_graphics_mesh *candidate = renderer->meshes[renderer->mesh_order[i]];
@@ -193,6 +202,7 @@ static sulfur_status upload_mesh(sulfur_graphics_scene_renderer *renderer, uint3
         sulfur_graphics_mesh_create_reusing_images(renderer->context,asset,renderer->meshes,renderer->asset->mesh_count,mesh);
     if (status == SULFUR_STATUS_SUCCESS) {
         renderer->mesh_order[renderer->stats.meshes++] = id;
+        renderer->mesh_revisions[id] = revision;
         ++renderer->stats.mesh_uploads;
     }
     return status;
@@ -216,7 +226,7 @@ static sulfur_status destroy_occurrence(sulfur_graphics_scene_renderer *renderer
     }
     free(item->pose);
     free(item->sample);
-    *item = (struct occurrence_resource){0};
+    *item = (struct occurrence_resource){.mesh = UINT32_MAX,.occurrence = item->occurrence};
     return result;
 }
 
@@ -272,6 +282,72 @@ static sulfur_status sample_deformation(sulfur_graphics_scene_renderer *renderer
     return SULFUR_STATUS_SUCCESS;
 }
 
+static sulfur_status resize_scene_storage(sulfur_graphics_scene_renderer *renderer,const sulfur_scene_asset *asset)
+{
+    if (asset->node_count > renderer->occurrence_slots) {
+        const uint32_t count = asset->node_count;
+        uint32_t *indices = calloc(count,sizeof(*indices));
+        if (indices == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+        if (renderer->occurrence_slots != 0) {
+            memcpy(indices,renderer->occurrence_index,(size_t)renderer->occurrence_slots*sizeof(*indices));
+        }
+        free(renderer->occurrence_index);
+        renderer->occurrence_index = indices;
+        renderer->occurrence_slots = count;
+    }
+    if (asset->mesh_count > renderer->mesh_slots) {
+        const uint32_t count = asset->mesh_count, old = renderer->mesh_slots;
+        sulfur_graphics_mesh **meshes = calloc(count,sizeof(*meshes));
+        uint32_t *order = calloc(count,sizeof(*order));
+        uint64_t *revisions = calloc(count,sizeof(*revisions));
+        if (meshes == NULL || order == NULL || revisions == NULL) {
+            free(meshes);
+            free(order);
+            free(revisions);
+            return SULFUR_STATUS_ALLOCATION_FAILED;
+        }
+        if (old != 0) {
+            memcpy(meshes,renderer->meshes,(size_t)old*sizeof(*meshes));
+            memcpy(order,renderer->mesh_order,(size_t)old*sizeof(*order));
+            memcpy(revisions,renderer->mesh_revisions,(size_t)old*sizeof(*revisions));
+        }
+        free(renderer->meshes);
+        free(renderer->mesh_order);
+        free(renderer->mesh_revisions);
+        free(renderer->mesh_references);
+        renderer->meshes = meshes;
+        renderer->mesh_order = order;
+        renderer->mesh_revisions = revisions;
+        renderer->mesh_references = NULL;
+        renderer->mesh_slots = count;
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static sulfur_status retire_scene_meshes(sulfur_graphics_scene_renderer *renderer)
+{
+    renderer->retiring_meshes = false;
+    for (uint32_t slot = renderer->stats.meshes; slot != 0;) {
+        --slot;
+        const uint32_t id = renderer->mesh_order[slot];
+        sulfur_graphics_mesh *mesh = renderer->meshes[id];
+        if (renderer->mesh_references[id] || mesh->variants != 0) continue;
+        const sulfur_status status = sulfur_graphics_mesh_destroy(mesh);
+        if (status == SULFUR_STATUS_RESOURCE_BUSY) {
+            renderer->retiring_meshes = true;
+            continue;
+        }
+        if (status != SULFUR_STATUS_SUCCESS && status != SULFUR_STATUS_DEVICE_LOST) return status;
+        renderer->meshes[id] = NULL;
+        renderer->mesh_revisions[id] = 0;
+        memmove(renderer->mesh_order+slot,renderer->mesh_order+slot+1,
+            (renderer->stats.meshes-slot-1)*sizeof(*renderer->mesh_order));
+        --renderer->stats.meshes;
+        if (status != SULFUR_STATUS_SUCCESS) return status;
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
 sulfur_status sulfur_graphics_scene_renderer_prepare(sulfur_graphics_scene_renderer *renderer,
     sulfur_deformation_policy policy)
 {
@@ -282,9 +358,25 @@ sulfur_status sulfur_graphics_scene_renderer_prepare(sulfur_graphics_scene_rende
     const sulfur_scene_instance *instance = renderer->instance;
     const uint64_t revision = sulfur_scene_instance_revision(instance);
     const uint64_t materials = sulfur_scene_instance_material_revision(instance);
-    if (renderer->prepared && renderer->revision == revision && renderer->policy == policy) return SULFUR_STATUS_SUCCESS;
+    const uint64_t structure = sulfur_scene_instance_structure_revision(instance);
+    if (renderer->prepared && renderer->revision == revision && renderer->policy == policy && !renderer->retiring_occurrences) {
+        return renderer->retiring_meshes ? retire_scene_meshes(renderer) : SULFUR_STATUS_SUCCESS;
+    }
     renderer->prepared = false;
+    renderer->asset = sulfur_scene_instance_get_asset(instance);
+    sulfur_status storage_status = resize_scene_storage(renderer,renderer->asset);
+    if (storage_status != SULFUR_STATUS_SUCCESS) return storage_status;
+    const bool check_meshes = renderer->structure_revision != structure || renderer->retiring_meshes || renderer->retiring_occurrences;
+    if (check_meshes && renderer->mesh_slots != 0) {
+        if (renderer->mesh_references == NULL) {
+            renderer->mesh_references = calloc(renderer->mesh_slots,sizeof(*renderer->mesh_references));
+            if (renderer->mesh_references == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+        } else {
+            memset(renderer->mesh_references,0,(size_t)renderer->mesh_slots*sizeof(*renderer->mesh_references));
+        }
+    }
     renderer->stats.visible_occurrences = 0U;
+    renderer->retiring_occurrences = false;
     for (uint32_t i = 0U; i < renderer->asset->node_count; ++i) {
         const sulfur_scene_mesh *source = sulfur_scene_node_mesh(instance,i);
         if (source == NULL || source->geometry.vertex_count == 0U || source->geometry.index_count == 0U ||
@@ -293,10 +385,29 @@ sulfur_status sulfur_graphics_scene_renderer_prepare(sulfur_graphics_scene_rende
         }
         uint32_t slot = renderer->occurrence_index[i];
         struct occurrence_resource *item = slot != 0U ? &renderer->occurrences[slot-1U] : NULL;
-        const bool changed = item == NULL || item->source != source;
+        uint32_t mesh_id = UINT32_MAX;
+        if (source != NULL) {
+            const sulfur_status status = sulfur_scene_instance_get_associations(instance,i,&mesh_id,NULL,NULL);
+            if (status != SULFUR_STATUS_SUCCESS) return status;
+        }
+        if (check_meshes && mesh_id != UINT32_MAX) renderer->mesh_references[mesh_id] = true;
+        const bool changed = item == NULL || item->mesh != mesh_id;
         if (item != NULL && changed) {
             const sulfur_status status = destroy_occurrence(renderer,item);
+            if (status == SULFUR_STATUS_RESOURCE_BUSY && source == NULL) {
+                renderer->retiring_occurrences = true;
+                continue;
+            }
             if (status != SULFUR_STATUS_SUCCESS) return status;
+            if (source == NULL) {
+                const uint32_t last = --renderer->occurrence_count;
+                renderer->occurrence_index[i] = 0;
+                if (slot-1 != last) {
+                    *item = renderer->occurrences[last];
+                    renderer->occurrence_index[item->occurrence] = slot;
+                }
+                continue;
+            }
         }
         bool visible;
         if (source == NULL || sulfur_scene_instance_get_visible(instance,i,&visible) != SULFUR_STATUS_SUCCESS ||
@@ -310,15 +421,32 @@ sulfur_status sulfur_graphics_scene_renderer_prepare(sulfur_graphics_scene_rende
             slot = ++renderer->occurrence_count;
             renderer->occurrence_index[i] = slot;
             item = &renderer->occurrences[slot-1U];
-            *item = (struct occurrence_resource){0};
+            *item = (struct occurrence_resource){.mesh = UINT32_MAX,.occurrence = i};
         }
-        const uint32_t mesh_id = (uint32_t)(source - renderer->asset->meshes);
+        item->occurrence = i;
         sulfur_status status = SULFUR_STATUS_SUCCESS;
         if (renderer->meshes[mesh_id] == NULL) {
             status = upload_mesh(renderer,mesh_id);
             if (status != SULFUR_STATUS_SUCCESS) return status;
         }
         sulfur_graphics_mesh *mesh = renderer->meshes[mesh_id];
+        uint64_t mesh_revision;
+        (void)sulfur_scene_instance_mesh_resource(instance,mesh_id,&mesh_revision);
+        if (renderer->mesh_revisions[mesh_id] != mesh_revision) {
+            status = sulfur_graphics_mesh_update_attributes(mesh,&source->geometry);
+            if (status != SULFUR_STATUS_SUCCESS) return status;
+            renderer->mesh_revisions[mesh_id] = mesh_revision;
+            ++renderer->stats.mesh_attribute_updates;
+        }
+        if (item->variant != NULL && item->mesh_revision != mesh_revision) {
+            item->variant->source_positions = source->geometry.positions;
+            for (uint32_t section = 0; section < mesh->section_count; ++section) {
+                item->variant->sections[section].center = mesh->sections[section].center;
+                if (item->variant->backs != NULL) item->variant->backs[section].center = mesh->sections[section].center;
+            }
+        }
+        item->mesh = mesh_id;
+        item->mesh_revision = mesh_revision;
         if (changed || item->material_revision != materials) {
             if (item->variant == NULL) {
                 status = sulfur_graphics_mesh_create_occurrence_variant(mesh,instance,i,&item->variant);
@@ -344,6 +472,11 @@ sulfur_status sulfur_graphics_scene_renderer_prepare(sulfur_graphics_scene_rende
         renderer->visible = visible_occurrences;
         renderer->visible[renderer->stats.visible_occurrences++] = i;
     }
+    if (check_meshes && renderer->stats.meshes != 0) {
+        storage_status = retire_scene_meshes(renderer);
+        if (storage_status != SULFUR_STATUS_SUCCESS) return storage_status;
+    }
+    renderer->structure_revision = structure;
     renderer->revision = revision;
     renderer->policy = policy;
     renderer->prepared = true;
@@ -358,7 +491,7 @@ static struct occurrence_resource *occurrence_resource(const sulfur_graphics_sce
 static sulfur_graphics_mesh *draw_mesh(const sulfur_graphics_scene_renderer *renderer, uint32_t occurrence)
 {
     const struct occurrence_resource *item = occurrence_resource(renderer,occurrence);
-    return item->variant != NULL ? item->variant : renderer->meshes[item->source-renderer->asset->meshes];
+    return item->variant != NULL ? item->variant : renderer->meshes[item->mesh];
 }
 
 static int draw_order(const void *left, const void *right)
@@ -373,7 +506,7 @@ static int draw_order(const void *left, const void *right)
 
 static bool selected_mesh(const sulfur_graphics_scene_renderer *renderer, uint32_t id, uint32_t filter)
 {
-    return filter == 0U || (uint32_t)(occurrence_resource(renderer,id)->source-renderer->asset->meshes) == filter-1U;
+    return filter == 0U || occurrence_resource(renderer,id)->mesh == filter-1U;
 }
 
 static sulfur_status build_items(sulfur_graphics_scene_renderer *renderer, const sulfur_graphics_scene_camera *camera,
@@ -646,6 +779,54 @@ static sulfur_status recipient_lights(const sulfur_graphics_scene_renderer *rend
     return SULFUR_STATUS_SUCCESS;
 }
 
+static sulfur_status draw_scene_background(sulfur_graphics_scene_renderer *renderer, sulfur_graphics_target *target,
+    const sulfur_graphics_scene_draw *draw, const sulfur_graphics_lighting *lighting)
+{
+    sulfur_scene_environment background;
+    sulfur_status status = sulfur_scene_instance_background(renderer->instance,&background);
+    if (status != SULFUR_STATUS_SUCCESS) return status;
+    sulfur_graphics_environment *resource = NULL;
+    const sulfur_environment_settings *settings = NULL;
+    float exposure = lighting->exposure_ev;
+    sulfur_graphics_tone_map tone_map = lighting->tone_map;
+    if (background.enabled) {
+        struct scene_backdrop *entry = renderer->backdrops;
+        while (entry != NULL && entry->source != background.source) entry = entry->next;
+        if (entry == NULL) {
+            entry = calloc(1,sizeof(*entry));
+            if (entry == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+            const sulfur_graphics_environment_source source = scene_environment_description(background.source);
+            status = sulfur_graphics_environment_create(renderer->context,&source,&background.quality,&entry->resource);
+            if (status != SULFUR_STATUS_SUCCESS) {
+                free(entry);
+                return status;
+            }
+            entry->source = background.source;
+            entry->next = renderer->backdrops;
+            renderer->backdrops = entry;
+        }
+        resource = entry->resource;
+        settings = &background.settings;
+        exposure = 0;
+        tone_map = SULFUR_GRAPHICS_TONE_MAP_NONE;
+    } else if (lighting->environment_map != NULL) {
+        resource = lighting->environment_map;
+        settings = lighting->environment_settings;
+    } else {
+        sulfur_graphics_environment *prepared = draw->prepared_environment != NULL ? draw->prepared_environment : renderer->environment;
+        const sulfur_scene_environment *native = sulfur_scene_instance_get_environment(renderer->instance);
+        if (prepared != NULL && prepared->background_only && native != NULL && native->enabled &&
+            native->source->type == SULFUR_ENVIRONMENT_BACKDROP) {
+            resource = prepared;
+            settings = &native->settings;
+            exposure = 0;
+            tone_map = SULFUR_GRAPHICS_TONE_MAP_NONE;
+        }
+    }
+    return resource == NULL ? SULFUR_STATUS_SUCCESS : sulfur_graphics_draw_environment(target,resource,settings,
+        draw->camera.view,draw->camera.projection,exposure,tone_map);
+}
+
 sulfur_status sulfur_graphics_scene_renderer_draw(sulfur_graphics_scene_renderer *renderer,
     sulfur_graphics_target *target, const sulfur_graphics_scene_draw *draw)
 {
@@ -664,12 +845,10 @@ sulfur_status sulfur_graphics_scene_renderer_draw(sulfur_graphics_scene_renderer
     if (status == SULFUR_STATUS_SUCCESS) status = prepare_shadows(renderer,draw,&lighting);
     if (status != SULFUR_STATUS_SUCCESS) return status;
     const size_t first_draw = target->draw_count, first_aux = target->aux_count;
-    if (draw->draw_background && lighting.environment_map != NULL) {
-        status = sulfur_graphics_draw_environment(target,lighting.environment_map,lighting.environment_settings,
-            draw->camera.view,draw->camera.projection,lighting.exposure_ev,lighting.tone_map);
-    }
+    if (draw->draw_background) status = draw_scene_background(renderer,target,draw,&lighting);
     uint32_t previous = UINT32_MAX;
     sulfur_graphics_light resolved[64];
+    sulfur_graphics_fog fog;
     lighting.lights = resolved;
     for (size_t i = 0U; i < renderer->stats.draw_sections && status == SULFUR_STATUS_SUCCESS; ++i) {
         const struct scene_draw_item item = renderer->items[i];
@@ -677,6 +856,22 @@ sulfur_status sulfur_graphics_scene_renderer_draw(sulfur_graphics_scene_renderer
         if (previous == UINT32_MAX || (previous != id && renderer->has_scoped_lights)) {
             status = recipient_lights(renderer,draw,id,resolved,&lighting.light_count);
             if (status != SULFUR_STATUS_SUCCESS) break;
+        }
+        if (previous != id) {
+            const sulfur_fog *description;
+            sulfur_mat4d inverse;
+            status = sulfur_scene_instance_fog(renderer->instance,id,&description,&inverse);
+            if (status != SULFUR_STATUS_SUCCESS) break;
+            lighting.fog = NULL;
+            if (description != NULL) {
+                fog = (sulfur_graphics_fog){.fog = *description};
+                for (unsigned row = 0; row < 3; ++row) {
+                    for (unsigned column = 0; column < 3; ++column) {
+                        fog.world_to_fog.m[3*row+column] = (float)inverse.m[4*row+column];
+                    }
+                }
+                lighting.fog = &fog;
+            }
         }
         previous = id;
         const sulfur_mat4f model = occurrence_resource(renderer,id)->model;
@@ -697,8 +892,10 @@ sulfur_status sulfur_graphics_scene_renderer_get_stats(const sulfur_graphics_sce
 {
     if (renderer == NULL || out == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
     sulfur_graphics_scene_stats stats = renderer->stats;
-    stats.owned_host_bytes = sizeof(*renderer) + renderer->asset->mesh_count*(sizeof(*renderer->meshes)+sizeof(*renderer->mesh_order)) +
-        renderer->asset->node_count*sizeof(*renderer->occurrence_index) +
+    stats.owned_host_bytes = sizeof(*renderer) + renderer->mesh_slots*(sizeof(*renderer->meshes)+
+        sizeof(*renderer->mesh_order)+sizeof(*renderer->mesh_revisions)) +
+        (renderer->mesh_references != NULL ? renderer->mesh_slots*sizeof(*renderer->mesh_references) : 0) +
+        renderer->occurrence_slots*sizeof(*renderer->occurrence_index) +
         renderer->occurrence_capacity*sizeof(*renderer->occurrences) + renderer->visible_capacity*sizeof(*renderer->visible) +
         renderer->light_capacity*sizeof(*renderer->lights) + renderer->item_capacity*sizeof(*renderer->items) +
         renderer->caster_capacity*sizeof(*renderer->casters) + renderer->shadow_capacity*sizeof(*renderer->shadow_views);
@@ -712,7 +909,7 @@ sulfur_status sulfur_graphics_scene_renderer_get_stats(const sulfur_graphics_sce
         const sulfur_graphics_mesh *mesh = renderer->meshes[renderer->mesh_order[i]];
         if (mesh->image_owner == NULL) {
             for (uint32_t j = 0U; j < mesh->image_count; ++j) {
-                if (mesh->image_sources[j] == NULL) {
+                if (mesh->image_sources[j] == NULL && mesh->images[j] != NULL) {
                     const sulfur_graphics_texture *texture = mesh->images[j];
                     stats.texture_upload_bytes += (uint64_t)texture->width*texture->height*
                         (texture->hdr ? 4U * sizeof(float) : 4U) * (texture->separate_data ? 2U : 1U);
@@ -723,6 +920,10 @@ sulfur_status sulfur_graphics_scene_renderer_get_stats(const sulfur_graphics_sce
         stats.mesh_device_bytes += bytes;
     }
     if (renderer->environment != NULL) stats.environment_device_bytes = renderer->environment->stats.image_bytes;
+    for (const struct scene_backdrop *entry = renderer->backdrops; entry != NULL; entry = entry->next) {
+        stats.environment_device_bytes += entry->resource->stats.image_bytes;
+        stats.owned_host_bytes += sizeof(*entry);
+    }
     if (renderer->atlas != NULL) {
         const sulfur_status status = sulfur_graphics_shadow_atlas_memory(renderer->atlas,&stats.shadow_device_bytes);
         if (status != SULFUR_STATUS_SUCCESS) return status;
@@ -745,6 +946,9 @@ sulfur_status sulfur_graphics_scene_renderer_destroy(sulfur_graphics_scene_rende
         (renderer->atlas != NULL && renderer->atlas->offscreen_texture->frame_references != 0U)) return SULFUR_STATUS_RESOURCE_BUSY;
     for (uint32_t i = 0U; i < renderer->occurrence_count; ++i) {
         if (sulfur_graphics_mesh_deformer_busy(renderer->occurrences[i].deformer)) return SULFUR_STATUS_RESOURCE_BUSY;
+    }
+    for (const struct scene_backdrop *entry = renderer->backdrops; entry != NULL; entry = entry->next) {
+        if (entry->resource->lifetime.frame_references != 0U) return SULFUR_STATUS_RESOURCE_BUSY;
     }
     for (uint32_t i = 0U; i < renderer->stats.meshes; ++i) {
         const sulfur_graphics_mesh *mesh = renderer->meshes[renderer->mesh_order[i]];
@@ -769,6 +973,14 @@ sulfur_status sulfur_graphics_scene_renderer_destroy(sulfur_graphics_scene_rende
     if (renderer->environment != NULL) {
         const sulfur_status status = sulfur_graphics_environment_destroy(renderer->environment);
         if (status != SULFUR_STATUS_SUCCESS) return status;
+        renderer->environment = NULL;
+    }
+    while (renderer->backdrops != NULL) {
+        struct scene_backdrop *entry = renderer->backdrops;
+        const sulfur_status status = sulfur_graphics_environment_destroy(entry->resource);
+        if (status != SULFUR_STATUS_SUCCESS) return status;
+        renderer->backdrops = entry->next;
+        free(entry);
     }
     sulfur_graphics_target_destroy(renderer->atlas);
     --renderer->context->scene_renderer_count;

@@ -126,8 +126,115 @@ static void test_shared_animation(void **state)
     sulfur_scene_destroy(scene);
 }
 
+static void test_shared_interpolator(void **state)
+{
+    (void)state;
+    sulfur_animation_interpolator *sampler;
+    float value[4], left[4], right[4];
+    sulfur_animation_interpolator_desc description = {
+        .mode = SULFUR_ANIMATION_INTERPOLATE_LINEAR, .components = 1,
+        .key_count = 4, .keys = (double[]){-2,1,1,5}, .value_count = 4, .values = (double[]){-3,6,9,17},
+    };
+    assert_int_equal(sulfur_animation_interpolator_create(&description, &sampler), SULFUR_STATUS_SUCCESS);
+    const double fractions[] = {-3,0,1-1e-6,1,1+1e-6,3,6};
+    const float expected[] = {-3,3,6,9,9,13,17};
+    for (unsigned i = 0; i < sizeof(fractions)/sizeof(fractions[0]); ++i) {
+        assert_int_equal(sulfur_animation_interpolator_sample(sampler, fractions[i], value, 1), SULFUR_STATUS_SUCCESS);
+        assert_float_equal(value[0], expected[i], .00001f);
+    }
+    assert_int_equal(sulfur_animation_interpolator_sample(sampler, 1, value, 0), SULFUR_STATUS_INVALID_RANGE);
+    sulfur_animation_interpolator_destroy(sampler);
+
+    description.mode = SULFUR_ANIMATION_INTERPOLATE_SPLINE;
+    description.key_count = description.value_count = 3;
+    description.keys = (double[]){0,1,3};
+    description.values = (double[]){0,1,4};
+    assert_int_equal(sulfur_animation_interpolator_create(&description, &sampler), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_animation_interpolator_sample(sampler, .5, value, 1), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(value[0], 1.f/6.f, .00001f);
+    assert_int_equal(sulfur_animation_interpolator_sample(sampler, .999, left, 1), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_animation_interpolator_sample(sampler, 1.001, right, 1), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(left[0], .997335f, .00001f);
+    assert_float_equal(right[0], 1.000668f, .00001f);
+    assert_int_equal(sulfur_animation_interpolator_sample(sampler, 1, value, 1), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(value[0], 1, 0);
+    sulfur_animation_interpolator_destroy(sampler);
+    description.velocity_count = 2;
+    description.velocities = (double[]){1,-1};
+    description.normalize_velocity = true;
+    assert_int_equal(sulfur_animation_interpolator_create(&description, &sampler), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_animation_interpolator_sample(sampler, .5, value, 1), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(value[0], 2.f/3.f, .00001f);
+    sulfur_animation_interpolator_destroy(sampler);
+
+    description.closed = true;
+    description.velocity_count = 0;
+    description.normalize_velocity = false;
+    description.key_count = description.value_count = 4;
+    description.keys = (double[]){0,1,3,6};
+    description.values = (double[]){0,1,-2,0};
+    assert_int_equal(sulfur_animation_interpolator_create(&description, &sampler), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_animation_interpolator_sample(sampler, .001, right, 1), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_animation_interpolator_sample(sampler, 5.999, left, 1), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(right[0], .002248f, .00001f);
+    assert_float_equal(left[0], -.000251f, .00001f);
+    sulfur_animation_interpolator_destroy(sampler);
+
+    const double pi = SULFUR_MATH_PI_F64;
+    description = (sulfur_animation_interpolator_desc){.mode = SULFUR_ANIMATION_INTERPOLATE_SQUAD,
+        .components = 4, .keys = (double[]){0,1,3}, .key_count = 3,
+        .values = (double[]){0,0,0,1,0,0,sin(pi/12),cos(pi/12),0,0,-sin(pi/3),-cos(pi/3)}, .value_count = 3};
+    assert_int_equal(sulfur_animation_interpolator_create(&description, &sampler), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_animation_interpolator_sample(sampler, .5, value, 4), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(atan2(value[2],value[3]), 11*pi/288, .00001f);
+    sulfur_animation_interpolator_destroy(sampler);
+    description.normalize_velocity = true;
+    assert_int_equal(sulfur_animation_interpolator_create(&description, &sampler), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_animation_interpolator_sample(sampler, .5, value, 4), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(atan2(value[2],value[3]), pi/24, .00001f);
+    sulfur_animation_interpolator_destroy(sampler);
+
+    sulfur_vec3d hsv, rgb, direction;
+    assert_int_equal(sulfur_animation_rgb_to_hsv((sulfur_vec3d){.2,.4,.8}, &hsv), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(hsv.x, 11./18, .00001);
+    assert_float_equal(hsv.y, .75, .00001);
+    assert_int_equal(sulfur_animation_hsv_to_rgb(hsv, &rgb), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(rgb.x, .2, .00001);
+    assert_float_equal(rgb.y, .4, .00001);
+    assert_float_equal(rgb.z, .8, .00001);
+    assert_int_equal(sulfur_animation_direction_slerp((sulfur_vec3d){1,0,0},(sulfur_vec3d){0,1,0},.25,&direction),
+        SULFUR_STATUS_SUCCESS);
+    assert_float_equal(direction.x, cos(pi/8), .00001);
+    assert_float_equal(direction.y, sin(pi/8), .00001);
+
+    description = (sulfur_animation_interpolator_desc){.mode = SULFUR_ANIMATION_INTERPOLATE_COLOR,
+        .components = 3, .keys = (double[]){0,1,2,3}, .key_count = 4, .value_count = 4,
+        .values = (double[]){1,0,.4, 1,.4,0, .5,.5,.5, 0,1,1}};
+    assert_int_equal(sulfur_animation_interpolator_create(&description, &sampler), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_animation_interpolator_sample(sampler, .5, value, 3), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(value[0], 1, .00001);
+    assert_float_equal(value[1], 0, .00001);
+    assert_float_equal(value[2], 0, .00001);
+    assert_int_equal(sulfur_animation_interpolator_sample(sampler, 2.5, value, 3), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(value[0], .375, .00001);
+    assert_float_equal(value[1], .75, .00001);
+    assert_float_equal(value[2], .75, .00001);
+    sulfur_animation_interpolator_destroy(sampler);
+
+    const double wrap = 85*pi/180;
+    description = (sulfur_animation_interpolator_desc){.mode = SULFUR_ANIMATION_INTERPOLATE_ROTATION,
+        .components = 4, .keys = (double[]){0,1}, .key_count = 2, .value_count = 2,
+        .values = (double[]){0,sin(wrap),0,cos(wrap),0,-sin(wrap),0,cos(wrap)}};
+    assert_int_equal(sulfur_animation_interpolator_create(&description, &sampler), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_animation_interpolator_sample(sampler, .5, value, 4), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(fabs(value[1]), 1, .00001);
+    assert_float_equal(value[3], 0, .00001);
+    sulfur_animation_interpolator_destroy(sampler);
+}
+
 int main(void)
 {
-    const struct CMUnitTest tests[] = {cmocka_unit_test(test_policy), cmocka_unit_test(test_shared_animation)};
+    const struct CMUnitTest tests[] = {cmocka_unit_test(test_policy), cmocka_unit_test(test_shared_animation),
+        cmocka_unit_test(test_shared_interpolator)};
     return cmocka_run_group_tests(tests, NULL, NULL);
 }

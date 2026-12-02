@@ -19,6 +19,7 @@ typedef struct sulfur_http_config {
     bool require_https;
     const char *const *allowed_hosts;
     size_t allowed_host_count;
+    bool no_cache;
 } sulfur_http_config;
 
 typedef enum sulfur_http_result {

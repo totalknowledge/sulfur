@@ -16,6 +16,8 @@ typedef struct sulfur_event_loop sulfur_event_loop;
 typedef uint64_t sulfur_event_subscription;
 typedef uint64_t sulfur_event_source;
 typedef uint64_t sulfur_event_timer;
+typedef uint64_t sulfur_event_endpoint;
+typedef uint64_t sulfur_event_connection;
 
 typedef enum sulfur_event_flow {
     SULFUR_EVENT_CONTINUE,
@@ -31,6 +33,7 @@ typedef struct sulfur_event_type {
     sulfur_event_copy_fn copy;
     sulfur_event_destroy_fn destroy;
     void *user;
+    size_t (*retained_size)(const void *payload, void *user);
 } sulfur_event_type;
 
 typedef sulfur_event_flow (*sulfur_event_handler_fn)(const void *payload,
@@ -39,6 +42,8 @@ typedef sulfur_event_flow (*sulfur_event_handler_fn)(const void *payload,
 typedef struct sulfur_event_config {
     size_t queue_capacity;
     size_t dispatch_limit;
+    size_t endpoint_limit, connection_limit, connected_payload_bytes, cascade_limit;
+    bool once_per_timestamp;
 } sulfur_event_config;
 
 sulfur_status sulfur_event_context_create(const sulfur_event_config *config,
@@ -64,6 +69,47 @@ sulfur_status sulfur_event_dispatch(sulfur_event_context *context,
                                     size_t limit, size_t *dispatched);
 sulfur_status sulfur_event_pending(sulfur_event_context *context,
                                    size_t *pending, size_t *capacity);
+
+typedef enum sulfur_event_endpoint_direction {
+    SULFUR_EVENT_INPUT,
+    SULFUR_EVENT_OUTPUT,
+} sulfur_event_endpoint_direction;
+
+typedef struct sulfur_event_delivery {
+    sulfur_event_connection connection;
+    sulfur_event_endpoint source, destination;
+    const sulfur_event_type *type;
+    const void *payload;
+    double timestamp;
+} sulfur_event_delivery;
+
+typedef sulfur_status (*sulfur_event_receive_fn)(const sulfur_event_delivery *event, void *owner);
+
+typedef struct sulfur_event_endpoint_desc {
+    const sulfur_event_type *type;
+    sulfur_event_endpoint_direction direction;
+    sulfur_event_receive_fn receive;
+    void *owner;
+} sulfur_event_endpoint_desc;
+
+typedef struct sulfur_event_connection_info {
+    sulfur_event_connection id;
+    sulfur_event_endpoint source, destination;
+    const sulfur_event_type *type;
+} sulfur_event_connection_info;
+
+sulfur_status sulfur_event_endpoint_add(sulfur_event_context *context,
+    const sulfur_event_endpoint_desc *description, sulfur_event_endpoint *endpoint);
+sulfur_status sulfur_event_endpoint_remove(sulfur_event_context *context, sulfur_event_endpoint endpoint);
+sulfur_status sulfur_event_connect(sulfur_event_context *context, sulfur_event_endpoint source,
+    sulfur_event_endpoint destination, sulfur_event_connection *connection);
+sulfur_status sulfur_event_disconnect(sulfur_event_context *context, sulfur_event_connection connection);
+sulfur_status sulfur_event_get_connection(sulfur_event_context *context, sulfur_event_connection connection,
+    sulfur_event_connection_info *info);
+sulfur_status sulfur_event_publish(sulfur_event_context *context, sulfur_event_endpoint source,
+    double timestamp, const void *payload);
+sulfur_status sulfur_event_send(sulfur_event_context *context, sulfur_event_endpoint destination,
+    double timestamp, const void *payload);
 
 typedef uint64_t (*sulfur_event_clock_fn)(void *user);
 typedef sulfur_status (*sulfur_event_source_prepare_fn)(void *user,

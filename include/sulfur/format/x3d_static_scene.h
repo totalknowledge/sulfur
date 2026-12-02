@@ -2,6 +2,8 @@
 #define SULFUR_FORMAT_X3D_STATIC_SCENE_H
 
 #include <sulfur/format/x3d.h>
+#include <sulfur/event.h>
+#include <sulfur/input.h>
 #include <sulfur/format/mesh.h>
 #include <sulfur/scene.h>
 #include <sulfur/text.h>
@@ -46,7 +48,7 @@ typedef struct sulfur_x3d_binding {
     sulfur_scene_material_coverage coverage;
     uint32_t texture, image, texture_transform;
     uint32_t font_style;
-    uint32_t light;
+    uint32_t light, fog_coord;
 } sulfur_x3d_binding;
 
 typedef struct sulfur_x3d_material_texture {
@@ -54,6 +56,122 @@ typedef struct sulfur_x3d_material_texture {
     const char *mapping;
     uint32_t texture_node;
 } sulfur_x3d_material_texture;
+
+typedef struct sulfur_x3d_interpolator_info {
+    const char *node_type, *def, *input_field, *output_field, *normal_field;
+    sulfur_x3d_field_type input_type, output_type, normal_type;
+    uint32_t document, source_node, key_count;
+    sulfur_vec2d lower, upper;
+} sulfur_x3d_interpolator_info;
+
+typedef struct sulfur_x3d_interpolator_values {
+    const double *keys, *values, *velocities;
+    uint32_t key_count, value_count, velocity_count;
+    bool closed, normalize_velocity;
+} sulfur_x3d_interpolator_values;
+
+typedef struct sulfur_x3d_interpolator_result {
+    const float *values;
+    uint32_t count, key_count;
+    unsigned components;
+    sulfur_x3d_field_type type;
+    sulfur_vec2f fraction;
+    sulfur_vec3f normal;
+    double timestamp;
+    bool has_event, has_normal;
+} sulfur_x3d_interpolator_result;
+
+uint32_t sulfur_x3d_interpolator_count(const sulfur_x3d *model);
+const sulfur_x3d_interpolator_info *sulfur_x3d_get_interpolator(const sulfur_x3d *model, uint32_t index);
+sulfur_status sulfur_x3d_find_interpolator(const sulfur_x3d *model, uint32_t document, uint32_t source_node,
+    uint32_t *index);
+sulfur_status sulfur_x3d_interpolator_sample(const sulfur_x3d *model, sulfur_scene_instance *instance,
+    uint32_t index, sulfur_vec2f fraction, double timestamp);
+sulfur_status sulfur_x3d_interpolator_get_result(const sulfur_x3d *model, sulfur_scene_instance *instance,
+    uint32_t index, sulfur_x3d_interpolator_result *result);
+sulfur_status sulfur_x3d_interpolator_replace(const sulfur_x3d *model, sulfur_scene_instance *instance,
+    uint32_t index, const sulfur_x3d_interpolator_values *values);
+
+sulfur_status sulfur_x3d_interpolator_replace_nurbs(const sulfur_x3d *model, sulfur_scene_instance *instance,
+    uint32_t index, const sulfur_nurbs_surface *description);
+
+typedef struct sulfur_x3d_runtime sulfur_x3d_runtime;
+
+typedef enum sulfur_x3d_route_status {
+    SULFUR_X3D_ROUTE_ACTIVE,
+    SULFUR_X3D_ROUTE_DUPLICATE,
+    SULFUR_X3D_ROUTE_INVALID,
+    SULFUR_X3D_ROUTE_UNSUPPORTED,
+} sulfur_x3d_route_status;
+
+typedef struct sulfur_x3d_route_info {
+    const char *from_node, *from_field, *to_node, *to_field;
+    sulfur_x3d_document_diagnostic diagnostic;
+    sulfur_x3d_field_type type;
+    sulfur_x3d_route_status status;
+    uint32_t document, scope, source_node;
+} sulfur_x3d_route_info;
+
+typedef struct sulfur_x3d_route_trace {
+    uint64_t deliveries;
+    double timestamp, value[4];
+    size_t component_count;
+    sulfur_status result;
+    char text[128];
+} sulfur_x3d_route_trace;
+
+typedef enum sulfur_x3d_pointer_phase {
+    SULFUR_X3D_POINTER_MOVE, SULFUR_X3D_POINTER_PRESS, SULFUR_X3D_POINTER_RELEASE, SULFUR_X3D_POINTER_LEAVE,
+} sulfur_x3d_pointer_phase;
+
+typedef enum sulfur_x3d_key_action {
+    SULFUR_X3D_KEY_CHARACTER = 0, SULFUR_X3D_KEY_F1 = 1, SULFUR_X3D_KEY_F12 = 12,
+    SULFUR_X3D_KEY_HOME, SULFUR_X3D_KEY_END, SULFUR_X3D_KEY_PAGE_UP, SULFUR_X3D_KEY_PAGE_DOWN,
+    SULFUR_X3D_KEY_UP, SULFUR_X3D_KEY_DOWN, SULFUR_X3D_KEY_LEFT, SULFUR_X3D_KEY_RIGHT,
+    SULFUR_X3D_KEY_BACKSPACE, SULFUR_X3D_KEY_ENTER, SULFUR_X3D_KEY_ESCAPE,
+} sulfur_x3d_key_action;
+
+typedef struct sulfur_x3d_sensor_info {
+    const char *node_type, *field;
+    uint32_t scope, source_node, occurrence;
+    sulfur_x3d_field_type type;
+    uint64_t outputs;
+    double timestamp, value[4];
+    size_t components;
+    bool enabled, active, over;
+    char description[160], text[128];
+} sulfur_x3d_sensor_info;
+
+typedef struct sulfur_x3d_sensor_output {
+    const char *field;
+    uint32_t sensor;
+    sulfur_x3d_field_type type;
+    double timestamp, value[4];
+    size_t components;
+    char text[128];
+} sulfur_x3d_sensor_output;
+
+const sulfur_x3d_sensor_output *sulfur_x3d_runtime_sensor_output(const sulfur_x3d_runtime *runtime, uint32_t newest_offset);
+bool sulfur_x3d_runtime_has_pointer_sensors(const sulfur_x3d_runtime *runtime);
+uint32_t sulfur_x3d_runtime_sensor_count(const sulfur_x3d_runtime *runtime);
+const sulfur_x3d_sensor_info *sulfur_x3d_runtime_sensor(const sulfur_x3d_runtime *runtime, uint32_t index);
+bool sulfur_x3d_runtime_has_text_sensor(const sulfur_x3d_runtime *runtime);
+sulfur_status sulfur_x3d_runtime_pointer(sulfur_x3d_runtime *runtime, double time, sulfur_scene_viewport viewport,
+    sulfur_vec2d position, sulfur_x3d_pointer_phase phase, bool *captured);
+sulfur_status sulfur_x3d_runtime_key_input(sulfur_x3d_runtime *runtime, double time, const sulfur_input_event *event,
+    sulfur_x3d_key_action action, bool *consumed);
+sulfur_status sulfur_x3d_runtime_cancel_input(sulfur_x3d_runtime *runtime, double time);
+sulfur_status sulfur_x3d_runtime_collision(sulfur_x3d_runtime *runtime, double time, uint32_t hit);
+uint32_t sulfur_x3d_route_count(const sulfur_x3d *model);
+const sulfur_x3d_route_info *sulfur_x3d_get_route(const sulfur_x3d *model, uint32_t index);
+sulfur_status sulfur_x3d_runtime_create(const sulfur_x3d *model, sulfur_scene_instance *instance,
+    sulfur_x3d_runtime **runtime);
+void sulfur_x3d_runtime_destroy(sulfur_x3d_runtime *runtime);
+sulfur_status sulfur_x3d_runtime_step(sulfur_x3d_runtime *runtime, double time, float aspect);
+sulfur_status sulfur_x3d_runtime_send(sulfur_x3d_runtime *runtime, uint32_t scope, uint32_t source_node,
+    const char *field, sulfur_x3d_field_type type, const double *components, size_t count);
+void sulfur_x3d_runtime_trace(sulfur_x3d_runtime *runtime, bool enabled);
+const sulfur_x3d_route_trace *sulfur_x3d_runtime_get_trace(const sulfur_x3d_runtime *runtime, uint32_t route);
 
 sulfur_status sulfur_x3d_get_binding(const sulfur_x3d *model, uint32_t source_node, sulfur_x3d_binding *binding);
 /* Reports Scene resource indices and the definition from the first authored instance. */
@@ -73,6 +191,10 @@ const sulfur_x3d_scene_info *sulfur_x3d_get_scene_info(const sulfur_x3d *model);
 const char *sulfur_x3d_get_document_source(const sulfur_x3d *model, uint32_t document_index);
 sulfur_status sulfur_x3d_get_viewpoint(const sulfur_x3d *model, uint32_t index, uint32_t *occurrence);
 sulfur_status sulfur_x3d_select_viewpoint(const sulfur_x3d *model, sulfur_scene_instance *instance, uint32_t index);
+sulfur_status sulfur_x3d_select_viewpoint_at(const sulfur_x3d *model, sulfur_scene_instance *instance,
+    uint32_t index, float aspect, double time);
+sulfur_status sulfur_x3d_update_view(const sulfur_x3d *model, sulfur_scene_instance *instance, uint32_t index,
+    float aspect);
 
 sulfur_status sulfur_x3d_load_memory(const void *data, size_t size, const sulfur_x3d_limits *limits,
     sulfur_x3d_diagnostic *diagnostic, sulfur_x3d **document);

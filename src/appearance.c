@@ -62,6 +62,7 @@ bool sulfur_environment_settings_valid(const sulfur_environment_settings *settin
         !level_valid(settings->background_intensity) ||
         settings->background_map < SULFUR_ENVIRONMENT_BACKGROUND_RADIANCE ||
         settings->background_map > SULFUR_ENVIRONMENT_BACKGROUND_SPECULAR ||
+        !(settings->background_transparency >= 0.f && settings->background_transparency <= 1.f) ||
         !(settings->background_roughness >= 0.f && settings->background_roughness <= 1.f)) return false;
     const float *m = settings->orientation.m;
     const sulfur_vec3f rows[] = {{m[0],m[1],m[2]}, {m[3],m[4],m[5]}, {m[6],m[7],m[8]}};
@@ -107,10 +108,50 @@ sulfur_status sulfur_environment_validate_quality(sulfur_environment_quality qua
     return SULFUR_STATUS_SUCCESS;
 }
 
+bool sulfur_fog_valid(const sulfur_fog *fog)
+{
+    return fog != NULL && color_valid(fog->color) && level_valid(fog->visibility_range) &&
+        (fog->mode == SULFUR_FOG_LINEAR || fog->mode == SULFUR_FOG_EXPONENTIAL);
+}
+
+float sulfur_fog_transmission(const sulfur_fog *fog, float distance)
+{
+    if (!sulfur_fog_valid(fog) || !fog->enabled || fog->visibility_range == 0 || distance <= 0) return 1;
+    if (!(distance < fog->visibility_range)) return 0;
+    const float remaining = fog->visibility_range - distance;
+    return fog->mode == SULFUR_FOG_LINEAR ? remaining/fog->visibility_range : expf(-distance/remaining);
+}
+
+sulfur_status sulfur_environment_backdrop_quality_validate(sulfur_environment_quality quality)
+{
+    const uint64_t bytes = (uint64_t)quality.face_size * quality.face_size * 6U * 16U;
+    return quality.face_size != 0 && quality.face_size <= 2048 &&
+        (quality.max_gpu_bytes == 0 || bytes <= quality.max_gpu_bytes) ?
+        SULFUR_STATUS_SUCCESS : SULFUR_STATUS_INVALID_RANGE;
+}
+
+static bool valid_stops(const sulfur_environment_color_stop *stops, uint32_t count, float maximum)
+{
+    if (count > 1024 || (count != 0 && (stops == NULL || stops[0].angle != 0))) return false;
+    for (uint32_t i = 0; i < count; ++i) {
+        if (!color_valid(stops[i].color) || !isfinite(stops[i].angle) || stops[i].angle > maximum ||
+            (i != 0 && stops[i].angle < stops[i-1].angle)) return false;
+    }
+    return true;
+}
+
 sulfur_status sulfur_environment_source_validate(const sulfur_environment_source *source)
 {
-    if (source == NULL || source->type < SULFUR_ENVIRONMENT_UNIFORM || source->type > SULFUR_ENVIRONMENT_PREPARED) {
+    if (source == NULL || source->type < SULFUR_ENVIRONMENT_UNIFORM || source->type > SULFUR_ENVIRONMENT_BACKDROP) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (source->type == SULFUR_ENVIRONMENT_BACKDROP) {
+        const sulfur_environment_backdrop *backdrop = source->backdrop;
+        return backdrop != NULL && source->pixels == NULL && source->image == NULL &&
+            backdrop->transparency >= 0 && backdrop->transparency <= 1 &&
+            valid_stops(backdrop->sky,backdrop->sky_count,3.14159265358979323846f) &&
+            valid_stops(backdrop->ground,backdrop->ground_count,1.57079632679489661923f) ?
+            SULFUR_STATUS_SUCCESS : SULFUR_STATUS_INVALID_ARGUMENT;
     }
     if (source->type == SULFUR_ENVIRONMENT_PREPARED || source->type <= SULFUR_ENVIRONMENT_PROCEDURAL) {
         if (source->pixels != NULL || source->image != NULL || !color_valid(source->color)) {

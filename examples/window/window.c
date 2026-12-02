@@ -41,7 +41,7 @@ static void usage(FILE *stream)
 {
     fputs("Usage: window [--borderless | --native | --sulfur] [--frames N]\n"
           "  --borderless  Request a window with no decorations\n"
-          "  --native      Request platform-native decorations (libdecor on Wayland)\n"
+          "  --native      Prefer native decorations with Sulfur fallback (default)\n"
           "  --sulfur      Request Sulfur's Vulkan-rendered decorations\n"
           "  --frames N    Present N Vulkan frames and exit\n"
           "  --help        Show this help\n", stream);
@@ -198,12 +198,8 @@ int main(int argc, char **argv)
     if (status == SULFUR_STATUS_SUCCESS) {
         status = sulfur_window_attach_input(context, input);
     }
-    int unavailable = 0;
     if (status == SULFUR_STATUS_SUCCESS) {
         status = sulfur_window_create(context, &config, &example.window);
-        if (status == SULFUR_STATUS_UNSUPPORTED && config.decoration_mode == SULFUR_WINDOW_DECORATION_LIBDECOR) {
-            unavailable = 77;
-        }
     }
     sulfur_event_subscription subscription;
     if (status == SULFUR_STATUS_SUCCESS) {
@@ -221,6 +217,11 @@ int main(int argc, char **argv)
         }
         if (presented == 0U) {
             printf("Requested %s, actual %s\n", policy_name(config.decoration_mode), provider_name(&info));
+            if ((config.decoration_mode == SULFUR_WINDOW_DECORATION_AUTO ||
+                 config.decoration_mode == SULFUR_WINDOW_DECORATION_LIBDECOR) &&
+                info.decoration_provider == SULFUR_WINDOW_DECORATION_PROVIDER_SULFUR) {
+                example.message = "Native decorations unavailable. Using Sulfur decorations.";
+            }
             bool overridden = (config.decoration_mode == SULFUR_WINDOW_DECORATION_SULFUR &&
                 info.decoration_provider != SULFUR_WINDOW_DECORATION_PROVIDER_SULFUR) ||
                 (config.decoration_mode == SULFUR_WINDOW_DECORATION_NONE &&
@@ -252,7 +253,7 @@ int main(int argc, char **argv)
     }
     if (status != SULFUR_STATUS_SUCCESS) {
         fprintf(stderr, "Window example failed: %s\n", sulfur_status_string(status));
-        return unavailable != 0 ? unavailable : 1;
+        return 1;
     }
     printf("Presented %u Vulkan frames\n", presented);
     return 0;

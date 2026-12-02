@@ -36,6 +36,67 @@ typedef struct sulfur_scene_material_coverage {
     float alpha_cutoff;
 } sulfur_scene_material_coverage;
 
+typedef enum sulfur_scene_camera_transition {
+    SULFUR_SCENE_CAMERA_TELEPORT, SULFUR_SCENE_CAMERA_LINEAR, SULFUR_SCENE_CAMERA_SMOOTH,
+} sulfur_scene_camera_transition;
+
+typedef enum sulfur_scene_navigation_mode {
+    SULFUR_SCENE_NAV_EXAMINE, SULFUR_SCENE_NAV_WALK, SULFUR_SCENE_NAV_FLY,
+    SULFUR_SCENE_NAV_LOOKAT, SULFUR_SCENE_NAV_NONE, SULFUR_SCENE_NAV_ANY,
+    SULFUR_SCENE_NAV_MODE_COUNT,
+} sulfur_scene_navigation_mode;
+
+typedef struct sulfur_scene_navigation {
+    sulfur_scene_navigation_mode modes[SULFUR_SCENE_NAV_MODE_COUNT];
+    uint32_t mode_count;
+    double speed, radius, eye_height, step_height, visibility_limit, transition_time;
+    sulfur_vec3d up;
+    sulfur_scene_camera_transition transition;
+    bool headlight;
+} sulfur_scene_navigation;
+
+typedef struct sulfur_scene_navigation_motion {
+    double seconds, yaw, pitch, pan_x, pan_y, zoom;
+    sulfur_vec3d movement;
+} sulfur_scene_navigation_motion;
+
+typedef struct sulfur_scene_ray_hit {
+    uint32_t occurrence;
+    double distance;
+    sulfur_vec3d normal;
+} sulfur_scene_ray_hit;
+
+typedef struct sulfur_scene_pick_hit {
+    uint32_t occurrence, definition, mesh, section, triangle;
+    double distance;
+    sulfur_vec3d position, normal, barycentric;
+    sulfur_vec2d texcoord;
+    bool has_texcoord;
+} sulfur_scene_pick_hit;
+
+typedef struct sulfur_scene_viewport {
+    double x, y, width, height;
+} sulfur_scene_viewport;
+
+typedef enum sulfur_scene_drag_mode {
+    SULFUR_SCENE_DRAG_PLANE, SULFUR_SCENE_DRAG_CYLINDER, SULFUR_SCENE_DRAG_SPHERE,
+} sulfur_scene_drag_mode;
+
+typedef struct sulfur_scene_drag {
+    sulfur_scene_drag_mode mode;
+    sulfur_mat4d world_to_axis;
+    sulfur_vec3d initial;
+    double radius, previous_angle, angle;
+    bool active, disk;
+} sulfur_scene_drag;
+
+typedef struct sulfur_scene_environment sulfur_scene_environment;
+
+typedef struct sulfur_time_sensor_inputs {
+    double cycle_interval, start_time, stop_time, pause_time, resume_time;
+    bool enabled, loop;
+} sulfur_time_sensor_inputs;
+
 typedef struct sulfur_scene_node {
     const char *name;
     uint64_t id;
@@ -57,6 +118,22 @@ typedef struct sulfur_scene_node {
     const sulfur_texture_transform *appearance_texture_transform;
     bool exclude_from_shadows;
     bool contain_lights;
+    bool viewpoint_group, group_displayed, group_retain_camera_offset, separate_rotation;
+    sulfur_vec3f group_center, group_size;
+    bool billboard, lod, force_lod_transitions, switch_node;
+    int32_t switch_choice;
+    sulfur_vec3f billboard_axis, lod_center;
+    const double *lod_ranges;
+    uint32_t lod_range_count;
+    bool collision_disabled, collision_proxy, collision_has_proxy;
+    bool has_navigation;
+    sulfur_scene_navigation navigation;
+    const sulfur_scene_environment *background;
+    sulfur_fog fog;
+    bool has_fog, local_fog;
+    const sulfur_time_sensor_inputs *time_sensor;
+    const char *time_sensor_description;
+    bool shared_time_sensor_source;
 } sulfur_scene_node;
 
 typedef struct sulfur_skin_joint {
@@ -122,7 +199,31 @@ typedef struct sulfur_scene_camera {
     sulfur_vec3f forward;
     sulfur_vec3f up;
     bool minimum_fov;
+    sulfur_vec2f orthographic_center;
+    sulfur_vec3d center_of_rotation;
+    bool automatic_near, automatic_far;
+    bool retain_camera_offset, frame_on_bind, keep_camera_pose;
+    bool has_navigation;
+    sulfur_scene_navigation navigation;
 } sulfur_scene_camera;
+
+typedef enum sulfur_scene_bindable_kind {
+    SULFUR_SCENE_BIND_VIEWPOINT, SULFUR_SCENE_BIND_NAVIGATION, SULFUR_SCENE_BIND_BACKGROUND,
+    SULFUR_SCENE_BIND_FOG, SULFUR_SCENE_BINDABLE_COUNT,
+} sulfur_scene_bindable_kind;
+
+typedef struct sulfur_scene_binding {
+    uint32_t occurrence;
+    double time;
+} sulfur_scene_binding;
+
+typedef struct sulfur_scene_camera_pose {
+    sulfur_vec3d origin, pivot;
+    sulfur_quatd orientation;
+    sulfur_vec2f orthographic_center, orthographic_size;
+    float vertical_fov, near_plane, far_plane;
+    bool orthographic;
+} sulfur_scene_camera_pose;
 
 typedef sulfur_light_type sulfur_scene_light_type;
 #define SULFUR_SCENE_LIGHT_POINT SULFUR_LIGHT_POINT
@@ -181,13 +282,13 @@ typedef struct sulfur_scene_axes {
     sulfur_scene_axis front;
 } sulfur_scene_axes;
 
-typedef struct sulfur_scene_environment {
+struct sulfur_scene_environment {
     const sulfur_environment_source *source;
     sulfur_environment_quality quality;
     sulfur_environment_settings settings;
     float exposure_ev;
     bool enabled;
-} sulfur_scene_environment;
+};
 
 typedef struct sulfur_scene_asset {
     const sulfur_scene_node *nodes;
@@ -209,6 +310,7 @@ typedef struct sulfur_scene_asset {
     const sulfur_mesh_image *material_images;
     uint32_t material_image_count;
     const sulfur_scene_environment *environment;
+    uint32_t initial_bindings[SULFUR_SCENE_BINDABLE_COUNT];
 } sulfur_scene_asset;
 
 /* Native assets retain their owning Scene for the lifetime of each instance.
@@ -281,6 +383,20 @@ uint32_t sulfur_scene_definition_slots(const sulfur_scene_asset *asset);
 /* Start enumeration with UINT32_MAX. The same value signals the end. */
 uint32_t sulfur_scene_next_occurrence(const sulfur_scene_asset *asset, uint32_t definition, uint32_t previous);
 uint32_t sulfur_scene_next_child(const sulfur_scene_asset *asset, uint32_t parent, uint32_t previous);
+const sulfur_scene_asset *sulfur_scene_instance_get_source_asset(const sulfur_scene_instance *instance);
+uint64_t sulfur_scene_instance_structure_revision(const sulfur_scene_instance *instance);
+sulfur_status sulfur_scene_instance_add_definition(sulfur_scene_instance *instance,
+    const sulfur_scene_node *node, uint32_t *definition);
+sulfur_status sulfur_scene_instance_instantiate(sulfur_scene_instance *instance,
+    uint32_t definition, uint32_t parent, uint32_t *occurrence);
+sulfur_status sulfur_scene_instance_remove_occurrence(sulfur_scene_instance *instance, uint32_t occurrence);
+sulfur_status sulfur_scene_instance_remove_definition(sulfur_scene_instance *instance, uint32_t definition);
+sulfur_status sulfur_scene_instance_add_definition_children(sulfur_scene_instance *instance,
+    uint32_t parent, const uint32_t *children, uint32_t count);
+sulfur_status sulfur_scene_instance_remove_definition_children(sulfur_scene_instance *instance,
+    uint32_t parent, const uint32_t *children, uint32_t count);
+sulfur_status sulfur_scene_instance_set_definition_children(sulfur_scene_instance *instance,
+    uint32_t parent, const uint32_t *children, uint32_t count);
 sulfur_status sulfur_scene_add_node(sulfur_scene *scene, const sulfur_scene_node *node, uint32_t *index);
 /* Pass a Scene-owned definition to reuse it, or supply a descriptor to copy into
  * a new definition. Reuse by ID through sulfur_scene_instantiate. */
@@ -288,6 +404,59 @@ sulfur_status sulfur_scene_add_occurrence(sulfur_scene *scene, const sulfur_scen
     uint32_t parent, uint32_t *index);
 sulfur_status sulfur_scene_add_mesh(sulfur_scene *scene, const sulfur_scene_mesh *mesh, uint32_t *index);
 sulfur_status sulfur_scene_add_camera(sulfur_scene *scene, const sulfur_scene_camera *camera, uint32_t *index);
+sulfur_status sulfur_scene_instance_bind(sulfur_scene_instance *instance, sulfur_scene_bindable_kind kind,
+    uint32_t occurrence, bool bind, double time);
+sulfur_status sulfur_scene_set_initial_binding(sulfur_scene *scene, sulfur_scene_bindable_kind kind,
+    uint32_t occurrence);
+sulfur_status sulfur_scene_instance_background(const sulfur_scene_instance *instance, sulfur_scene_environment *background);
+sulfur_status sulfur_scene_instance_fog(const sulfur_scene_instance *instance, uint32_t recipient,
+    const sulfur_fog **fog, sulfur_mat4d *world_to_fog);
+sulfur_scene_binding sulfur_scene_instance_binding(const sulfur_scene_instance *instance, sulfur_scene_bindable_kind kind);
+sulfur_status sulfur_scene_instance_camera_pose(const sulfur_scene_instance *instance, uint32_t occurrence,
+    float aspect, sulfur_scene_camera_pose *pose);
+sulfur_status sulfur_scene_instance_set_camera_pose(sulfur_scene_instance *instance, uint32_t occurrence,
+    float aspect, const sulfur_scene_camera_pose *pose);
+sulfur_status sulfur_scene_camera_frame(sulfur_scene_camera_pose *pose, sulfur_aabbd bounds, float aspect);
+sulfur_scene_navigation sulfur_scene_navigation_default(void);
+bool sulfur_scene_navigation_allows(const sulfur_scene_navigation *navigation, sulfur_scene_navigation_mode mode);
+sulfur_scene_navigation sulfur_scene_instance_navigation(const sulfur_scene_instance *instance, uint32_t camera);
+sulfur_status sulfur_scene_instance_evaluate_camera(sulfur_scene_instance *instance, const sulfur_scene_camera_pose *pose);
+sulfur_status sulfur_scene_instance_evaluate_camera_at(sulfur_scene_instance *instance,
+    const sulfur_scene_camera_pose *pose, double time);
+typedef sulfur_status (*sulfur_scene_pick_deform)(const sulfur_scene_instance *instance, uint32_t occurrence,
+    sulfur_vec3f *positions, sulfur_vec3f *normals, uint32_t vertex_count, void *user);
+
+sulfur_status sulfur_scene_instance_pick(const sulfur_scene_instance *instance, sulfur_rayd ray,
+    double maximum_distance, sulfur_scene_pick_deform deform, void *user, sulfur_scene_pick_hit *hits,
+    size_t capacity, size_t *count);
+uint32_t sulfur_scene_instance_parent(const sulfur_scene_instance *instance, uint32_t occurrence);
+sulfur_status sulfur_scene_camera_projection(const sulfur_scene_camera_pose *pose, float aspect, sulfur_mat4f *projection);
+sulfur_status sulfur_scene_camera_pointer_ray(const sulfur_scene_camera_pose *pose,
+    sulfur_scene_viewport viewport, sulfur_vec2d pointer, sulfur_rayd *ray, double *distance);
+bool sulfur_scene_region_clip(sulfur_vec3d center, sulfur_vec3d size, sulfur_vec3d from, sulfur_vec3d to,
+    double *enter, double *exit);
+bool sulfur_scene_region_visible(sulfur_vec3d center, sulfur_vec3d size, sulfur_mat4d world,
+    const sulfur_scene_camera_pose *pose, double aspect);
+sulfur_status sulfur_scene_drag_begin(sulfur_scene_drag *drag, sulfur_scene_drag_mode mode,
+    sulfur_mat4d world_to_axis, sulfur_rayd ray, sulfur_vec3d hit, double disk_angle);
+bool sulfur_scene_drag_move(sulfur_scene_drag *drag, sulfur_rayd ray, sulfur_vec3d *track,
+    sulfur_vec3d *translation, sulfur_quatd *rotation);
+void sulfur_scene_drag_end(sulfur_scene_drag *drag);
+sulfur_status sulfur_scene_instance_ray_cast(const sulfur_scene_instance *instance, sulfur_rayd ray,
+    double maximum_distance, bool navigation_collision, sulfur_scene_ray_hit *hit);
+sulfur_status sulfur_scene_instance_set_collision_enabled(sulfur_scene_instance *instance, uint32_t definition, bool enabled);
+sulfur_status sulfur_scene_camera_navigate_hit(const sulfur_scene_instance *instance, sulfur_scene_camera_pose *pose,
+    const sulfur_scene_navigation *navigation, sulfur_scene_navigation_mode mode, sulfur_scene_navigation_motion motion,
+    uint32_t *collision);
+sulfur_status sulfur_scene_camera_navigate(const sulfur_scene_instance *instance, sulfur_scene_camera_pose *pose,
+    const sulfur_scene_navigation *navigation, sulfur_scene_navigation_mode mode, sulfur_scene_navigation_motion motion);
+sulfur_status sulfur_scene_camera_focus(const sulfur_scene_instance *instance, sulfur_scene_camera_pose *pose,
+    sulfur_rayd ray, float aspect, bool *found);
+sulfur_status sulfur_scene_instance_bind_viewpoint(sulfur_scene_instance *instance, uint32_t occurrence, float aspect,
+    sulfur_scene_camera_transition transition, double time, double duration);
+sulfur_status sulfur_scene_instance_advance_camera(sulfur_scene_instance *instance, float aspect, double time, bool *active);
+bool sulfur_scene_instance_viewpoint_available(const sulfur_scene_instance *instance, uint32_t occurrence,
+    sulfur_vec3d viewer);
 sulfur_status sulfur_scene_set_unit_meters(sulfur_scene *scene, double unit_meters);
 sulfur_status sulfur_scene_add_material(sulfur_scene *scene, const sulfur_mesh_material *material,
     const sulfur_mesh_image *images, uint32_t image_count, uint32_t *index);
@@ -337,6 +506,20 @@ sulfur_status sulfur_scene_instance_set_definition_associations(sulfur_scene_ins
     uint32_t camera, uint32_t light);
 sulfur_status sulfur_scene_instance_get_associations(const sulfur_scene_instance *instance, uint32_t occurrence,
     uint32_t *mesh, uint32_t *camera, uint32_t *light);
+sulfur_status sulfur_scene_instance_set_switch(sulfur_scene_instance *instance, uint32_t definition, int32_t choice);
+sulfur_status sulfur_scene_instance_set_definition_texture_transform(sulfur_scene_instance *instance,
+    uint32_t definition, const sulfur_texture_transform *transform);
+const sulfur_texture_transform *sulfur_scene_instance_texture_transform(const sulfur_scene_instance *instance, uint32_t occurrence);
+sulfur_status sulfur_scene_instance_set_definition_camera_fov(sulfur_scene_instance *instance, uint32_t definition, float radians);
+sulfur_status sulfur_scene_instance_set_definition_navigation(sulfur_scene_instance *instance,
+    uint32_t definition, const sulfur_scene_navigation *navigation);
+sulfur_status sulfur_scene_instance_set_definition_fog(sulfur_scene_instance *instance, uint32_t definition, const sulfur_fog *fog);
+sulfur_status sulfur_scene_instance_set_definition_background_transparency(sulfur_scene_instance *instance,
+    uint32_t definition, float transparency);
+sulfur_status sulfur_scene_instance_set_mesh_attributes(sulfur_scene_instance *instance, uint32_t mesh,
+    const sulfur_vec3f *positions, const sulfur_vec3f *normals, uint32_t count);
+const sulfur_scene_mesh *sulfur_scene_instance_mesh_resource(const sulfur_scene_instance *instance, uint32_t mesh,
+    uint64_t *revision);
 const sulfur_scene_mesh *sulfur_scene_node_mesh(const sulfur_scene_instance *instance, uint32_t occurrence);
 /* Transforms the mesh's stored local bounds by the evaluated geometry transform. */
 sulfur_status sulfur_scene_instance_get_bounds(const sulfur_scene_instance *instance, uint32_t occurrence,

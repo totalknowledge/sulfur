@@ -8,6 +8,9 @@ bazel_dep(name = "platforms", version = "1.0.0")
 
 http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
 new_local_repository = use_repo_rule("@bazel_tools//tools/build_defs/repo:local.bzl", "new_local_repository")
+libdecor_headers = use_repo_rule("//:src/window/libdecor.bzl", "libdecor_headers")
+
+libdecor_headers(name = "system_libdecor")
 
 http_archive(
     name = "ufbx",

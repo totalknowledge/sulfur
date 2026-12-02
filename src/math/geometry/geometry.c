@@ -824,3 +824,333 @@ sulfur_status sulfur_stroke_expand_contours_f64(
     *out_count = builder.count;
     return SULFUR_STATUS_SUCCESS;
 }
+
+enum { NURBS_CONTROL_LIMIT = 262144, NURBS_SAMPLE_LIMIT = 1048576 };
+
+static bool nurbs_axis_size(uint32_t count, uint32_t order)
+{
+    return order >= 2 && order <= SULFUR_NURBS_MAX_ORDER && count >= order && count <= NURBS_CONTROL_LIMIT;
+}
+
+sulfur_status sulfur_nurbs_knots_f64(uint32_t count, uint32_t order, bool clamped, double *knots)
+{
+    if (knots == NULL || !nurbs_axis_size(count, order)) return SULFUR_STATUS_INVALID_ARGUMENT;
+    const double intervals = count - order + 1;
+    for (uint32_t i = 0; i < count + order; ++i) {
+        const double knot = ((double)i - order + 1) / intervals;
+        knots[i] = clamped ? fmax(0, fmin(1, knot)) : knot;
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_nurbs_axis_domain(const sulfur_nurbs_axis *axis, sulfur_vec2d *domain)
+{
+    if (axis == NULL || domain == NULL || axis->knots == NULL || !nurbs_axis_size(axis->count, axis->order) ||
+        axis->knot_count != axis->count + axis->order) return SULFUR_STATUS_INVALID_ARGUMENT;
+    uint32_t multiplicity = 0;
+    for (uint32_t i = 0; i < axis->knot_count; ++i) {
+        const double k = axis->knots[i];
+        if (!isfinite(k) || (i != 0 && k < axis->knots[i - 1])) return SULFUR_STATUS_INVALID_ARGUMENT;
+        multiplicity = i != 0 && k == axis->knots[i - 1] ? multiplicity + 1 : 1;
+        if (multiplicity > axis->order) return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    const sulfur_vec2d range = {axis->knots[axis->order - 1], axis->knots[axis->count]};
+    if (!(range.x < range.y) || !isfinite(axis->knots[axis->knot_count - 1] - axis->knots[0])) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *domain = range;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static bool nurbs_ended(const sulfur_nurbs_limits *limits)
+{
+    return limits != NULL && limits->cancelled != NULL && limits->cancelled(limits->user);
+}
+
+sulfur_status sulfur_nurbs_axis_sample(const sulfur_nurbs_axis *axis, uint32_t subdivisions,
+    const sulfur_nurbs_limits *limits, sulfur_nurbs_parameter **samples, uint32_t *count)
+{
+    if (samples == NULL || count == NULL || subdivisions == 0) return SULFUR_STATUS_INVALID_ARGUMENT;
+    *samples = NULL;
+    *count = 0;
+    sulfur_vec2d domain;
+    sulfur_status status = sulfur_nurbs_axis_domain(axis, &domain);
+    if (status != SULFUR_STATUS_SUCCESS) return status;
+    const uint32_t max_samples = limits != NULL && limits->max_samples && limits->max_samples < NURBS_SAMPLE_LIMIT ?
+        limits->max_samples : NURBS_SAMPLE_LIMIT;
+    const size_t max_bytes = limits != NULL && limits->max_working_bytes ? limits->max_working_bytes : (256U << 20);
+    const uint64_t capacity = (uint64_t)subdivisions + 1 + 2ULL * (axis->count - axis->order);
+    if (capacity > max_samples || capacity > max_bytes / sizeof(**samples)) return SULFUR_STATUS_INVALID_RANGE;
+    if (nurbs_ended(limits)) return SULFUR_STATUS_RESOURCE_BUSY;
+    sulfur_nurbs_parameter *result = calloc((size_t)capacity, sizeof(*result));
+    if (result == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+    uint32_t written = 0, i = 0, k = axis->order;
+    while (i <= subdivisions) {
+        if ((written & 255U) == 0 && nurbs_ended(limits)) {
+            free(result);
+            return SULFUR_STATUS_RESOURCE_BUSY;
+        }
+        const double grid = i == subdivisions ? domain.y : domain.x + (domain.y - domain.x) * ((double)i / subdivisions);
+        const double knot = axis->knots[k];
+        if (k < axis->count && knot <= grid) {
+            const uint32_t begin = k;
+            while (k < axis->count && axis->knots[k] == knot) ++k;
+            if (knot > domain.x && knot < domain.y) {
+                const bool split = k - begin >= axis->order - 1;
+                const double left = nextafter(knot, -INFINITY);
+                if (split && (written == 0 || left > result[written - 1].value)) {
+                    result[written++] = (sulfur_nurbs_parameter){.value = left};
+                }
+                result[written++] = (sulfur_nurbs_parameter){knot, split};
+            }
+            if (knot != grid) continue;
+        }
+        if (written == 0 || grid > result[written - 1].value) {
+            result[written++] = (sulfur_nurbs_parameter){.value = grid};
+        }
+        ++i;
+    }
+    *samples = result;
+    *count = written;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+struct nurbs_basis {
+    double value[SULFUR_NURBS_MAX_ORDER], derivative[SULFUR_NURBS_MAX_ORDER];
+    uint32_t first;
+};
+
+static sulfur_status nurbs_basis_at(const sulfur_nurbs_axis *axis, sulfur_vec2d domain, double parameter,
+    struct nurbs_basis *basis)
+{
+    if (!(parameter >= domain.x && parameter <= domain.y)) return SULFUR_STATUS_INVALID_RANGE;
+    const uint32_t degree = axis->order - 1;
+    const double *knots = axis->knots;
+    uint32_t first = degree, last = axis->count;
+    while (first + 1 < last) {
+        const uint32_t middle = first + (last - first) / 2;
+        if (knots[middle] < parameter || (parameter != domain.y && knots[middle] == parameter)) first = middle;
+        else last = middle;
+    }
+    basis->first = first - degree;
+    basis->value[0] = 1;
+    double left[SULFUR_NURBS_MAX_ORDER], right[SULFUR_NURBS_MAX_ORDER], lower[SULFUR_NURBS_MAX_ORDER];
+    for (uint32_t j = 1; j <= degree; ++j) {
+        if (j == degree) memcpy(lower, basis->value, degree * sizeof(*lower));
+        left[j] = parameter - knots[first + 1 - j];
+        right[j] = knots[first + j] - parameter;
+        double saved = 0;
+        for (uint32_t r = 0; r < j; ++r) {
+            const double width = right[r + 1] + left[j - r];
+            const double value = width > 0 ? basis->value[r] / width : 0;
+            basis->value[r] = saved + right[r + 1] * value;
+            saved = left[j - r] * value;
+        }
+        basis->value[j] = saved;
+    }
+    for (uint32_t i = 0; i <= degree; ++i) {
+        const uint32_t k = basis->first + i;
+        const double low_width = knots[k + degree] - knots[k];
+        const double high_width = knots[k + degree + 1] - knots[k + 1];
+        const double a = i != 0 && low_width > 0 ? lower[i - 1] / low_width : 0;
+        const double b = i != degree && high_width > 0 ? lower[i] / high_width : 0;
+        basis->derivative[i] = degree * (a - b);
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static bool nurbs_finite(sulfur_vec3d p)
+{
+    return isfinite(p.x) && isfinite(p.y) && isfinite(p.z);
+}
+
+static sulfur_status nurbs_controls(const sulfur_vec3d *points, const double *weights, uint32_t weight_count,
+    uint64_t count)
+{
+    if (count > NURBS_CONTROL_LIMIT) return SULFUR_STATUS_INVALID_RANGE;
+    if (points == NULL || weight_count != (weights == NULL ? 0 : count)) return SULFUR_STATUS_INVALID_ARGUMENT;
+    for (uint32_t i = 0; i < count; ++i) {
+        if (!nurbs_finite(points[i]) || (weights != NULL && !(weights[i] > 0 && isfinite(weights[i])))) {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static sulfur_status nurbs_local(const sulfur_vec3d *points, const double *weights, uint32_t stride,
+    const struct nurbs_basis *u, uint32_t u_order, const struct nurbs_basis *v, uint32_t v_order,
+    sulfur_nurbs_surface_result *result)
+{
+    double scale = weights == NULL ? 1 : 0;
+    for (uint32_t j = 0; weights != NULL && j < v_order; ++j) {
+        for (uint32_t i = 0; i < u_order; ++i) {
+            scale = fmax(scale, weights[(v->first + j) * stride + u->first + i]);
+        }
+    }
+    sulfur_vec3d position = {0}, du = {0}, dv = {0};
+    double denominator = 0;
+    for (uint32_t j = 0; j < v_order; ++j) {
+        for (uint32_t i = 0; i < u_order; ++i) {
+            const uint32_t vertex = (v->first + j) * stride + u->first + i;
+            const double weight = weights != NULL ? weights[vertex] / scale : 1;
+            const double coefficient = u->value[i] * v->value[j] * weight;
+            denominator += coefficient;
+            position = sulfur_vec3d_add(position, sulfur_vec3d_scale(points[vertex], coefficient));
+        }
+    }
+    if (!(denominator > 0) || !isfinite(denominator)) return SULFUR_STATUS_INVALID_RANGE;
+    position = sulfur_vec3d_scale(position, 1 / denominator);
+    for (uint32_t j = 0; j < v_order; ++j) {
+        for (uint32_t i = 0; i < u_order; ++i) {
+            const uint32_t vertex = (v->first + j) * stride + u->first + i;
+            const double weight = (weights != NULL ? weights[vertex] / scale : 1) / denominator;
+            const sulfur_vec3d delta = sulfur_vec3d_sub(points[vertex], position);
+            du = sulfur_vec3d_add(du, sulfur_vec3d_scale(delta, (weight * v->value[j]) * u->derivative[i]));
+            dv = sulfur_vec3d_add(dv, sulfur_vec3d_scale(delta, (weight * u->value[i]) * v->derivative[j]));
+        }
+    }
+    if (!nurbs_finite(position) || !nurbs_finite(du) || !nurbs_finite(dv)) return SULFUR_STATUS_INVALID_RANGE;
+    *result = (sulfur_nurbs_surface_result){.position = position, .du = du, .dv = dv};
+    if (v_order != 1) {
+        sulfur_vec3d unit_u, unit_v;
+        result->normal_defined = sulfur_vec3d_normalize(du, &unit_u) == SULFUR_STATUS_SUCCESS &&
+            sulfur_vec3d_normalize(dv, &unit_v) == SULFUR_STATUS_SUCCESS &&
+            sulfur_vec3d_normalize(sulfur_vec3d_cross(unit_u, unit_v), &result->normal) == SULFUR_STATUS_SUCCESS;
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static sulfur_status nurbs_evaluation_budget(uint32_t u, uint32_t v, uint32_t count, const sulfur_nurbs_limits *limits)
+{
+    const uint32_t max_samples = limits != NULL && limits->max_samples && limits->max_samples < NURBS_SAMPLE_LIMIT ?
+        limits->max_samples : NURBS_SAMPLE_LIMIT;
+    const uint64_t work = limits != NULL && limits->max_work ? limits->max_work : (1ULL << 28);
+    if (count > max_samples || (uint64_t)count * (u * u + v * v + 2U * u * v) > work) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    return nurbs_ended(limits) ? SULFUR_STATUS_RESOURCE_BUSY : SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_nurbs_curve_evaluate_many_f64(const sulfur_nurbs_curve *curve,
+    const double *parameters, uint32_t count, const sulfur_nurbs_limits *limits, sulfur_nurbs_curve_result *results)
+{
+    if (curve == NULL || (count != 0 && (parameters == NULL || results == NULL))) return SULFUR_STATUS_INVALID_ARGUMENT;
+    sulfur_vec2d domain;
+    sulfur_status status = sulfur_nurbs_axis_domain(&curve->axis, &domain);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = nurbs_evaluation_budget(curve->axis.order, 1, count, limits);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = nurbs_controls(curve->control_points, curve->weights, curve->weight_count, curve->axis.count);
+    }
+    const struct nurbs_basis unit = {.value = {1}};
+    for (uint32_t i = 0; status == SULFUR_STATUS_SUCCESS && i < count; ++i) {
+        if ((i & 63U) == 0 && nurbs_ended(limits)) return SULFUR_STATUS_RESOURCE_BUSY;
+        struct nurbs_basis basis;
+        sulfur_nurbs_surface_result result;
+        status = nurbs_basis_at(&curve->axis, domain, parameters[i], &basis);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = nurbs_local(curve->control_points, curve->weights, curve->axis.count, &basis,
+                curve->axis.order, &unit, 1, &result);
+        }
+        if (status == SULFUR_STATUS_SUCCESS) results[i] = (sulfur_nurbs_curve_result){result.position, result.du};
+    }
+    return status;
+}
+
+sulfur_status sulfur_nurbs_surface_evaluate_many_f64(const sulfur_nurbs_surface *surface,
+    const sulfur_vec2d *parameters, uint32_t count, const sulfur_nurbs_limits *limits, sulfur_nurbs_surface_result *results)
+{
+    if (surface == NULL || (count != 0 && (parameters == NULL || results == NULL))) return SULFUR_STATUS_INVALID_ARGUMENT;
+    sulfur_vec2d u_domain, v_domain;
+    sulfur_status status = sulfur_nurbs_axis_domain(&surface->u, &u_domain);
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_nurbs_axis_domain(&surface->v, &v_domain);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = nurbs_evaluation_budget(surface->u.order, surface->v.order, count, limits);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = nurbs_controls(surface->control_points, surface->weights, surface->weight_count,
+            (uint64_t)surface->u.count * surface->v.count);
+    }
+    for (uint32_t i = 0; status == SULFUR_STATUS_SUCCESS && i < count; ++i) {
+        if ((i & 63U) == 0 && nurbs_ended(limits)) return SULFUR_STATUS_RESOURCE_BUSY;
+        struct nurbs_basis u, v;
+        status = nurbs_basis_at(&surface->u, u_domain, parameters[i].x, &u);
+        if (status == SULFUR_STATUS_SUCCESS) status = nurbs_basis_at(&surface->v, v_domain, parameters[i].y, &v);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = nurbs_local(surface->control_points, surface->weights, surface->u.count, &u, surface->u.order,
+                &v, surface->v.order, &results[i]);
+        }
+    }
+    return status;
+}
+
+sulfur_status sulfur_nurbs_curve_evaluate_f64(const sulfur_nurbs_curve *curve, double parameter,
+    sulfur_nurbs_curve_result *result)
+{
+    return sulfur_nurbs_curve_evaluate_many_f64(curve, &parameter, 1, NULL, result);
+}
+
+sulfur_status sulfur_nurbs_surface_evaluate_f64(const sulfur_nurbs_surface *surface, sulfur_vec2d parameter,
+    sulfur_nurbs_surface_result *result)
+{
+    return sulfur_nurbs_surface_evaluate_many_f64(surface, &parameter, 1, NULL, result);
+}
+
+struct nurbs_edge {
+    const sulfur_nurbs_surface *surface;
+    const sulfur_nurbs_axis *axis;
+    sulfur_vec2d domain;
+    uint32_t stride, start;
+};
+
+static bool nurbs_edge_view(const sulfur_nurbs_surface *surface, sulfur_nurbs_boundary boundary, struct nurbs_edge *out)
+{
+    if (surface == NULL || (unsigned)boundary > SULFUR_NURBS_MAX_V ||
+        (uint64_t)surface->u.count * surface->v.count > NURBS_CONTROL_LIMIT || surface->control_points == NULL ||
+        (surface->weights != NULL && surface->weight_count != surface->u.count * surface->v.count)) return false;
+    const bool along_v = boundary == SULFUR_NURBS_MIN_U || boundary == SULFUR_NURBS_MAX_U;
+    const bool end = boundary == SULFUR_NURBS_MAX_U || boundary == SULFUR_NURBS_MAX_V;
+    const sulfur_nurbs_axis *fixed = along_v ? &surface->u : &surface->v;
+    sulfur_vec2d fixed_domain;
+    if (sulfur_nurbs_axis_domain(fixed,&fixed_domain) != SULFUR_STATUS_SUCCESS) return false;
+    if (end ? fixed->knots[fixed->knot_count-1] != fixed_domain.y : fixed->knots[0] != fixed_domain.x) return false;
+    const sulfur_nurbs_axis *varying = along_v ? &surface->v : &surface->u;
+    sulfur_vec2d domain;
+    if (sulfur_nurbs_axis_domain(varying,&domain) != SULFUR_STATUS_SUCCESS) return false;
+    const uint32_t start = end ? (fixed->count-1)*(along_v ? 1 : surface->u.count) : 0;
+    *out = (struct nurbs_edge){surface,varying,domain,along_v ? surface->u.count : 1,start};
+    return true;
+}
+
+static bool nurbs_edges_equal(const struct nurbs_edge *a, const struct nurbs_edge *b, bool reverse)
+{
+    const uint32_t count = a->axis->count, knots = a->axis->knot_count;
+    const double a_width = a->domain.y-a->domain.x, b_width = b->domain.y-b->domain.x;
+    for (uint32_t i = 0; i < knots; ++i) {
+        const double left = (a->axis->knots[i]-a->domain.x)/a_width;
+        const double right = reverse ? (b->domain.y-b->axis->knots[knots-1-i])/b_width :
+            (b->axis->knots[i]-b->domain.x)/b_width;
+        if (!isfinite(left) || !isfinite(right) || fabs(left-right) > 1e-12) return false;
+    }
+    const double *wa = a->surface->weights, *wb = b->surface->weights;
+    const uint32_t b_first = b->start+(reverse ? count-1 : 0)*b->stride;
+    const double first_a = wa != NULL ? wa[a->start] : 1, first_b = wb != NULL ? wb[b_first] : 1;
+    for (uint32_t i = 0; i < count; ++i) {
+        const uint32_t ai = a->start+i*a->stride, bi = b->start+(reverse ? count-1-i : i)*b->stride;
+        const sulfur_vec3d left = a->surface->control_points[ai], right = b->surface->control_points[bi];
+        if (left.x != right.x || left.y != right.y || left.z != right.z) return false;
+        const double aw = (wa != NULL ? wa[ai] : 1)/first_a, bw = (wb != NULL ? wb[bi] : 1)/first_b;
+        if (!(isfinite(aw) && isfinite(bw) && aw > 0 && bw > 0) || fabs(aw-bw) > fmax(aw,bw)*1e-12) return false;
+    }
+    return true;
+}
+
+bool sulfur_nurbs_boundaries_match(const sulfur_nurbs_surface *a, sulfur_nurbs_boundary a_edge,
+    const sulfur_nurbs_surface *b, sulfur_nurbs_boundary b_edge)
+{
+    struct nurbs_edge left, right;
+    return nurbs_edge_view(a,a_edge,&left) && nurbs_edge_view(b,b_edge,&right) &&
+        left.axis->count == right.axis->count && left.axis->order == right.axis->order &&
+        (nurbs_edges_equal(&left,&right,false) || nurbs_edges_equal(&left,&right,true));
+}

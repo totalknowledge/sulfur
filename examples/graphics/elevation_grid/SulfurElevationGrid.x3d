@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<X3D profile="Full" version="4.0">
+  <Scene>
+    <WorldInfo title="ElevationGrid"/>
+    <Background skyColor=".09 .14 .21"/>
+    <Viewpoint description="Grid overview" position="0 6 11" orientation="1 0 0 -.48"/>
+    <Viewpoint description="Cell colors and slope" position="4 3 6" orientation="1 0 0 -.38"/>
+    <DirectionalLight direction="-.4 -1 -.4" intensity=".65"/>
+    <Transform translation="-5 0 -1.35">
+      <Shape>
+        <Appearance>
+          <Material diffuseColor="1 1 1"/>
+          <PixelTexture image="2 2 3 0x2e444b 0x72989a 0xd9b77a 0x8d7755"/>
+          <TextureTransform scale="3 2"/>
+        </Appearance>
+        <ElevationGrid DEF="Grid" xDimension="4" zDimension="3" xSpacing="1.1" zSpacing="1.4"
+          creaseAngle=".6" solid="false" height="0 -.4 .6 0 .2 1.1 .4 -.2 0 .2 -.4 .1"/>
+      </Shape>
+    </Transform>
+    <Transform translation="-.85 0 -1.35">
+      <Shape>
+        <Appearance><PhysicalMaterial baseColor=".32 .64 .76" roughness=".62"/></Appearance>
+        <ElevationGrid USE="Grid"/>
+      </Shape>
+    </Transform>
+    <Transform translation="3.3 0 -1.35">
+      <Shape>
+        <Appearance><Material/></Appearance>
+        <ElevationGrid xDimension="3" zDimension="3" xSpacing="1.2" zSpacing="1.4"
+          ccw="false" solid="false" colorPerVertex="false" normalPerVertex="false"
+          height="0 0 0 0 .7 0 0 0 0">
+          <ColorRGBA color=".88 .36 .16 1  .85 .67 .20 .7  .28 .73 .48 1  .38 .59 .93 1"/>
+          <Normal vector="0 -1 0  0 -1 0  0 -1 0  0 -1 0"/>
+        </ElevationGrid>
+      </Shape>
+    </Transform>
+    <Transform translation="-1.6 -.7 2.2">
+      <Shape>
+        <ElevationGrid xDimension="3" zDimension="2" xSpacing="1.25" height="0 0 0 0 0 0">
+          <Color color=".24 .62 .81  .21 .77 .68  .42 .81 .49  .29 .39 .77  .47 .59 .83  .60 .75 .89"/>
+        </ElevationGrid>
+      </Shape>
+    </Transform>
+  </Scene>
+</X3D>

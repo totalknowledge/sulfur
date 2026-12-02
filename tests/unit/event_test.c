@@ -475,11 +475,140 @@ static void test_timer_reschedule_prepare_and_idle_cpu(void **state)
     sulfur_event_context_destroy(events);
 }
 
+struct connected_test {
+    sulfur_event_context *context;
+    sulfur_event_endpoint output, remove;
+    unsigned calls;
+    double timestamp;
+    int value;
+};
+
+static sulfur_status receive_connected(const sulfur_event_delivery *event,void *owner)
+{
+    struct connected_test *state = owner;
+    ++state->calls;
+    state->timestamp = event->timestamp;
+    state->value = *(const int *)event->payload;
+    if (state->remove != 0) {
+        const sulfur_status status = sulfur_event_endpoint_remove(state->context,state->remove);
+        state->remove = 0;
+        if (status != SULFUR_STATUS_SUCCESS) return status;
+    }
+    return state->output == 0 ? SULFUR_STATUS_SUCCESS :
+        sulfur_event_publish(state->context,state->output,event->timestamp+10,event->payload);
+}
+
+static void test_connected_events(void **user)
+{
+    (void)user;
+    static const sulfur_event_type integer = {.size = sizeof(int)}, different = {.size = sizeof(int)};
+    sulfur_event_context *context;
+    const sulfur_event_config config = {.once_per_timestamp = true,.endpoint_limit = 6,.connection_limit = 4};
+    assert_int_equal(sulfur_event_context_create(&config,&context),SULFUR_STATUS_SUCCESS);
+    struct connected_test nodes[] = {{.context=context},{.context=context},{.context=context}};
+    sulfur_event_endpoint inputs[3];
+    for (unsigned i = 0; i < 3; ++i) {
+        assert_int_equal(sulfur_event_endpoint_add(context,
+            &(const sulfur_event_endpoint_desc){i == 2 ? &different : &integer,SULFUR_EVENT_INPUT,receive_connected,&nodes[i]},
+            &inputs[i]),SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_event_endpoint_add(context,
+            &(const sulfur_event_endpoint_desc){&integer,SULFUR_EVENT_OUTPUT,NULL,&nodes[i]},&nodes[i].output),
+            SULFUR_STATUS_SUCCESS);
+    }
+    sulfur_event_connection forward, backward, fan, duplicate;
+    assert_int_equal(sulfur_event_connect(context,nodes[0].output,inputs[2],&forward),SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_event_connect(context,nodes[0].output,inputs[1],&forward),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_event_connect(context,nodes[1].output,inputs[0],&backward),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_event_connect(context,nodes[0].output,inputs[0],&fan),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_event_connect(context,nodes[0].output,inputs[1],&duplicate),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(duplicate,forward);
+    sulfur_event_connection_info info;
+    assert_int_equal(sulfur_event_get_connection(context,fan,&info),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(info.destination,inputs[0]);
+    for (unsigned i = 0; i < 2; ++i) {
+        const double timestamp = 7.5+i;
+        assert_int_equal(sulfur_event_publish(context,nodes[0].output,timestamp,&(int){17}),SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_event_publish(context,nodes[0].output,timestamp,&(int){99}),SULFUR_STATUS_SUCCESS);
+        for (unsigned j = 0; j < 5; ++j) {
+            assert_int_equal(sulfur_event_dispatch(context,0,NULL),SULFUR_STATUS_SUCCESS);
+        }
+        assert_int_equal(nodes[0].calls,2*(i+1));
+        assert_int_equal(nodes[1].calls,i+1);
+        assert_float_equal(nodes[0].timestamp,timestamp,0);
+        assert_float_equal(nodes[1].timestamp,timestamp,0);
+        assert_int_equal(nodes[0].value,17);
+    }
+    nodes[1].remove = inputs[0];
+    assert_int_equal(sulfur_event_publish(context,nodes[0].output,9.5,&(int){1}),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_event_dispatch(context,0,NULL),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(nodes[0].calls,4);
+    assert_int_equal(nodes[1].calls,3);
+    assert_int_equal(sulfur_event_get_connection(context,backward,&info),SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_event_disconnect(context,forward),SULFUR_STATUS_SUCCESS);
+    sulfur_event_context_destroy(context);
+}
+
+static size_t owned_size(const void *payload,void *user)
+{
+    (void)user;
+    return strlen(((const owned_payload *)payload)->text)+1;
+}
+
+static sulfur_status receive_owned(const sulfur_event_delivery *delivery,void *owner)
+{
+    owned_handler(delivery->payload,owner);
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static void test_connected_limits_and_payload(void **user)
+{
+    (void)user;
+    ownership_tracker tracker = {0};
+    const sulfur_event_type type = {.size=sizeof(owned_payload),.copy=owned_copy,.destroy=owned_destroy,
+        .user=&tracker,.retained_size=owned_size};
+    const sulfur_event_config config = {.queue_capacity=2,.cascade_limit=1,.connected_payload_bytes=512,
+        .endpoint_limit=3,.connection_limit=2};
+    sulfur_event_context *context;
+    assert_int_equal(sulfur_event_context_create(&config,&context),SULFUR_STATUS_SUCCESS);
+    sulfur_event_endpoint source, a, b, overflow;
+    const sulfur_event_endpoint_desc input = {&type,SULFUR_EVENT_INPUT,receive_owned,&tracker};
+    assert_int_equal(sulfur_event_endpoint_add(context,&(const sulfur_event_endpoint_desc){&type,SULFUR_EVENT_OUTPUT,NULL,&tracker},
+        &source),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_event_endpoint_add(context,&input,&a),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_event_endpoint_add(context,&input,&b),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_event_endpoint_add(context,&input,&overflow),SULFUR_STATUS_INVALID_RANGE);
+    sulfur_event_connection connection;
+    assert_int_equal(sulfur_event_connect(context,source,a,&connection),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_event_connect(context,source,b,&connection),SULFUR_STATUS_SUCCESS);
+    char oversized[1024];
+    memset(oversized,'x',sizeof(oversized)-1);
+    oversized[sizeof(oversized)-1] = 0;
+    assert_int_equal(sulfur_event_publish(context,source,1,&(owned_payload){.text=oversized}),SULFUR_STATUS_INVALID_RANGE);
+    char bytes[] = "hello";
+    assert_int_equal(sulfur_event_publish(context,source,2,&(owned_payload){.text=bytes}),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_event_publish(context,source,2,&(owned_payload){.text=bytes}),SULFUR_STATUS_RESOURCE_BUSY);
+    bytes[0] = 'X';
+    assert_int_equal(sulfur_event_dispatch(context,0,NULL),SULFUR_STATUS_INVALID_RANGE);
+    assert_int_equal(tracker.copies,1);
+    assert_int_equal(tracker.destroys,1);
+    assert_int_equal(tracker.observed,1);
+    bytes[0] = 'h';
+    assert_int_equal(sulfur_event_publish(context,source,3,&(owned_payload){.text=bytes}),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_event_endpoint_remove(context,source),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_event_dispatch(context,0,NULL),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(tracker.copies,2);
+    assert_int_equal(tracker.destroys,2);
+    assert_int_equal(tracker.observed,1);
+    sulfur_event_context_destroy(context);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
         cmocka_unit_test(test_registration_dispatch),
         cmocka_unit_test(test_queue_limits),
+        cmocka_unit_test(test_connected_events),
+        cmocka_unit_test(test_connected_limits_and_payload),
         cmocka_unit_test(test_loop_sources_and_timers),
         cmocka_unit_test(test_cross_thread_submission),
         cmocka_unit_test(test_payload_ownership_and_independent_contexts),

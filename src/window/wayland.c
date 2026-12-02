@@ -9,6 +9,7 @@
 #include "window/xdg-decoration-client-protocol.h"
 #include "window/xdg-shell-client-protocol.h"
 
+#include <libdecor.h>
 #include <wayland-client.h>
 #include <xkbcommon/xkbcommon.h>
 #include <xkbcommon/xkbcommon-names.h>
@@ -55,44 +56,6 @@ struct wayland_contact {
     double y;
 };
 
-struct libdecor;
-struct libdecor_frame;
-struct libdecor_configuration;
-struct libdecor_state;
-
-enum libdecor_error {
-    LIBDECOR_ERROR_COMPOSITOR_INCOMPATIBLE,
-    LIBDECOR_ERROR_INVALID_FRAME_CONFIGURATION,
-};
-
-enum libdecor_window_state {
-    LIBDECOR_WINDOW_STATE_NONE = 0,
-    LIBDECOR_WINDOW_STATE_MAXIMIZED = 1 << 1,
-    LIBDECOR_WINDOW_STATE_FULLSCREEN = 1 << 2,
-    LIBDECOR_WINDOW_STATE_TILED_LEFT = 1 << 3,
-    LIBDECOR_WINDOW_STATE_TILED_RIGHT = 1 << 4,
-    LIBDECOR_WINDOW_STATE_TILED_TOP = 1 << 5,
-    LIBDECOR_WINDOW_STATE_TILED_BOTTOM = 1 << 6,
-    LIBDECOR_WINDOW_STATE_SUSPENDED = 1 << 7,
-};
-
-enum libdecor_capabilities {
-    LIBDECOR_ACTION_RESIZE = 1 << 1,
-};
-
-struct libdecor_interface {
-    void (*error)(struct libdecor *, enum libdecor_error, const char *);
-    void (*reserved[10])(void);
-};
-
-struct libdecor_frame_interface {
-    void (*configure)(struct libdecor_frame *, struct libdecor_configuration *, void *);
-    void (*close)(struct libdecor_frame *, void *);
-    void (*commit)(struct libdecor_frame *, void *);
-    void (*dismiss_popup)(struct libdecor_frame *, const char *, void *);
-    void (*reserved[10])(void);
-};
-
 struct wayland_libdecor {
     void *library;
     struct libdecor *context;
@@ -100,34 +63,32 @@ struct wayland_libdecor {
     sulfur_event_source source;
     sulfur_status initialization_status;
     bool failed;
-    struct libdecor *(*new)(struct wl_display *, struct libdecor_interface *);
-    void (*unref)(struct libdecor *);
-    int (*get_fd)(struct libdecor *);
-    int (*dispatch)(struct libdecor *, int);
-    struct libdecor_frame *(*decorate)(struct libdecor *, struct wl_surface *,
-        struct libdecor_frame_interface *, void *);
-    void (*frame_unref)(struct libdecor_frame *);
-    void (*frame_map)(struct libdecor_frame *);
-    void (*frame_set_title)(struct libdecor_frame *, const char *);
-    void (*frame_set_app_id)(struct libdecor_frame *, const char *);
-    void (*frame_set_min_content_size)(struct libdecor_frame *, int, int);
-    void (*frame_set_max_content_size)(struct libdecor_frame *, int, int);
-    void (*frame_set_capabilities)(struct libdecor_frame *, enum libdecor_capabilities);
-    void (*frame_unset_capabilities)(struct libdecor_frame *, enum libdecor_capabilities);
-    void (*frame_set_fullscreen)(struct libdecor_frame *, struct wl_output *);
-    void (*frame_unset_fullscreen)(struct libdecor_frame *);
-    void (*frame_set_maximized)(struct libdecor_frame *);
-    void (*frame_unset_maximized)(struct libdecor_frame *);
-    void (*frame_set_minimized)(struct libdecor_frame *);
-    void (*frame_translate_coordinate)(struct libdecor_frame *, int, int, int *, int *);
-    bool (*configuration_get_content_size)(struct libdecor_configuration *,
-        struct libdecor_frame *, int *, int *);
-    bool (*configuration_get_window_state)(struct libdecor_configuration *,
-        enum libdecor_window_state *);
-    struct libdecor_state *(*state_new)(int, int);
-    void (*state_free)(struct libdecor_state *);
-    void (*frame_commit)(struct libdecor_frame *, struct libdecor_state *,
-        struct libdecor_configuration *);
+    typeof(&libdecor_new) new;
+    typeof(&libdecor_unref) unref;
+    typeof(&libdecor_get_fd) get_fd;
+    typeof(&libdecor_dispatch) dispatch;
+    typeof(&libdecor_decorate) decorate;
+    typeof(&libdecor_frame_unref) frame_unref;
+    typeof(&libdecor_frame_map) frame_map;
+    typeof(&libdecor_frame_set_title) frame_set_title;
+    typeof(&libdecor_frame_set_app_id) frame_set_app_id;
+    typeof(&libdecor_frame_set_min_content_size) frame_set_min_content_size;
+    typeof(&libdecor_frame_set_max_content_size) frame_set_max_content_size;
+    typeof(&libdecor_frame_set_capabilities) frame_set_capabilities;
+    typeof(&libdecor_frame_unset_capabilities) frame_unset_capabilities;
+    typeof(&libdecor_frame_set_fullscreen) frame_set_fullscreen;
+    typeof(&libdecor_frame_unset_fullscreen) frame_unset_fullscreen;
+    typeof(&libdecor_frame_set_maximized) frame_set_maximized;
+    typeof(&libdecor_frame_unset_maximized) frame_unset_maximized;
+    typeof(&libdecor_frame_set_minimized) frame_set_minimized;
+    typeof(&libdecor_frame_translate_coordinate) frame_translate_coordinate;
+    typeof(&libdecor_frame_is_visible) frame_is_visible;
+    typeof(&libdecor_frame_set_visibility) frame_set_visibility;
+    typeof(&libdecor_configuration_get_content_size) configuration_get_content_size;
+    typeof(&libdecor_configuration_get_window_state) configuration_get_window_state;
+    typeof(&libdecor_state_new) state_new;
+    typeof(&libdecor_state_free) state_free;
+    typeof(&libdecor_frame_commit) frame_commit;
 };
 
 struct sulfur_wayland_context {
@@ -659,7 +620,7 @@ static sulfur_status wait_for_libdecor_initialization(struct sulfur_wayland_cont
     return status == SULFUR_STATUS_SUCCESS ? status : report_libdecor_failure(native, status, "initialization sync", detail);
 }
 
-static sulfur_status initialize_libdecor(struct sulfur_wayland_context *native, bool required)
+static sulfur_status initialize_libdecor(struct sulfur_wayland_context *native)
 {
     struct wayland_libdecor *decor = &native->libdecor;
     if (decor->library != NULL) {
@@ -669,17 +630,15 @@ static sulfur_status initialize_libdecor(struct sulfur_wayland_context *native, 
     }
     decor->library = dlopen("libdecor-0.so.0", RTLD_NOW | RTLD_LOCAL);
     if (decor->library == NULL) {
-        return required ? report_libdecor_failure(native, SULFUR_STATUS_UNSUPPORTED,
-            "dlopen(libdecor-0.so.0)", dlerror()) : SULFUR_STATUS_UNSUPPORTED;
+        return report_libdecor_failure(native, SULFUR_STATUS_UNSUPPORTED,
+            "dlopen(libdecor-0.so.0)", dlerror());
     }
     sulfur_status status = SULFUR_STATUS_UNSUPPORTED;
 #define LOAD_LIBDECOR(member) do { \
         void *symbol = dlsym(decor->library, "libdecor_" #member); \
         static_assert(sizeof(decor->member) == sizeof(symbol)); \
         if (symbol == NULL) { \
-            if (required) { \
-                (void)report_libdecor_failure(native, status, "dlsym(libdecor_" #member ")", dlerror()); \
-            } \
+            (void)report_libdecor_failure(native, status, "dlsym(libdecor_" #member ")", dlerror()); \
             goto unavailable; \
         } \
         memcpy(&decor->member, &symbol, sizeof(symbol)); \
@@ -702,17 +661,15 @@ static sulfur_status initialize_libdecor(struct sulfur_wayland_context *native, 
     LOAD_LIBDECOR(frame_set_maximized);
     LOAD_LIBDECOR(frame_unset_maximized);
     LOAD_LIBDECOR(frame_set_minimized);
+    LOAD_LIBDECOR(frame_translate_coordinate);
+    LOAD_LIBDECOR(frame_is_visible);
+    LOAD_LIBDECOR(frame_set_visibility);
     LOAD_LIBDECOR(configuration_get_content_size);
     LOAD_LIBDECOR(configuration_get_window_state);
     LOAD_LIBDECOR(state_new);
     LOAD_LIBDECOR(state_free);
     LOAD_LIBDECOR(frame_commit);
 #undef LOAD_LIBDECOR
-    void *translate = dlsym(decor->library, "libdecor_frame_translate_coordinate");
-    static_assert(sizeof(decor->frame_translate_coordinate) == sizeof(translate));
-    if (translate != NULL) {
-        memcpy(&decor->frame_translate_coordinate, &translate, sizeof(translate));
-    }
     struct sulfur_wayland_context *previous = dispatching_libdecor;
     dispatching_libdecor = native;
     decor->context = decor->new(native->display, &libdecor_interface);
@@ -1101,6 +1058,14 @@ static void xdg_surface_configure_event(void *data, struct xdg_surface *xdg_surf
         ? SULFUR_WINDOW_DECORATION_PROVIDER_NONE
         : client_decoration ? SULFUR_WINDOW_DECORATION_PROVIDER_SULFUR
         : SULFUR_WINDOW_DECORATION_PROVIDER_COMPOSITOR;
+    if (native->decoration != NULL && (window->requested.decoration_mode == SULFUR_WINDOW_DECORATION_AUTO ||
+        window->requested.decoration_mode == SULFUR_WINDOW_DECORATION_LIBDECOR)) {
+        if (client_decoration && window->confirmed.decoration_mode != SULFUR_WINDOW_DECORATION_SULFUR) {
+            fputs("Sulfur Window: compositor selected client decorations, using the Vulkan frame\n", stderr);
+        }
+        window->confirmed.decoration_mode = native->pending_server_decoration
+            ? SULFUR_WINDOW_DECORATION_AUTO : SULFUR_WINDOW_DECORATION_SULFUR;
+    }
     window->confirmed.outer_width = native->pending_server_decoration ? 0U
         : native->outer_width;
     window->confirmed.outer_height = native->pending_server_decoration ? 0U
@@ -1835,13 +1800,16 @@ static void libdecor_configure(struct libdecor_frame *frame,
         native->presentation_status = SULFUR_STATUS_INITIALIZATION_FAILED;
         return;
     }
+    if (!decor->frame_is_visible(frame)) {
+        decor->frame_set_visibility(frame, true);
+    }
     bool changed_size = window->confirmed.logical_width != (uint32_t)width ||
         window->confirmed.logical_height != (uint32_t)height;
     sulfur_window_configure(window, (uint32_t)width, (uint32_t)height, fullscreen, maximized);
     window->confirmed.minimized = (flags & LIBDECOR_WINDOW_STATE_SUSPENDED) != 0;
     int offset_x = 0;
     int offset_y = 0;
-    if (!fullscreen && decor->frame_translate_coordinate != NULL) {
+    if (!fullscreen && decor->frame_is_visible(frame)) {
         decor->frame_translate_coordinate(frame, 0, 0, &offset_x, &offset_y);
     }
     window->confirmed.decorated = offset_x > 0 || offset_y > 0;
@@ -1857,7 +1825,9 @@ static void libdecor_configure(struct libdecor_frame *frame,
         native->presentation_status = sulfur_window_wayland_present_solid(
             window, native->red, native->green, native->blue);
     }
-    (void)publish_window_event(window, SULFUR_WINDOW_CONFIGURED);
+    if (native->graphics_target != NULL) {
+        (void)publish_window_event(window, SULFUR_WINDOW_CONFIGURED);
+    }
 }
 
 static void libdecor_close(struct libdecor_frame *frame, void *user)
@@ -1934,7 +1904,7 @@ static sulfur_status create_libdecor_window(sulfur_window *window, const sulfur_
     struct sulfur_wayland_context *context = window->context->native;
     struct sulfur_wayland_window *native = window->native;
     struct wayland_libdecor *decor = &context->libdecor;
-    sulfur_status status = initialize_libdecor(context, config->decoration_mode == SULFUR_WINDOW_DECORATION_LIBDECOR);
+    sulfur_status status = initialize_libdecor(context);
     if (status != SULFUR_STATUS_SUCCESS) {
         return status;
     }
@@ -1961,23 +1931,35 @@ static sulfur_status create_libdecor_window(sulfur_window *window, const sulfur_
     if (status != SULFUR_STATUS_SUCCESS) {
         return status;
     }
+    if (!window->confirmed.fullscreen && !window->confirmed.decorated) {
+        return report_libdecor_failure(context, SULFUR_STATUS_UNSUPPORTED, "native frame selection",
+            "The compositor offers no server decorations and libdecor reported no client frame insets after configure");
+    }
     if (config->maximized) {
         decor->frame_set_maximized(native->libdecor_frame);
     }
     if (config->fullscreen) {
         decor->frame_set_fullscreen(native->libdecor_frame, NULL);
     }
-    status = create_graphics_surface(context, native->surface, &native->vulkan_surface, &native->graphics_target);
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static sulfur_status present_libdecor_window(sulfur_window *window, bool visible)
+{
+    struct sulfur_wayland_context *context = window->context->native;
+    struct sulfur_wayland_window *native = window->native;
+    sulfur_status status = create_graphics_surface(context, native->surface,
+        &native->vulkan_surface, &native->graphics_target);
     if (status != SULFUR_STATUS_SUCCESS) {
         return report_libdecor_failure(context, status, "Vulkan content surface creation", NULL);
     }
-    if (config->visible) {
+    if (visible) {
         status = sulfur_window_wayland_present_solid(window, 32U, 32U, 32U);
         if (status != SULFUR_STATUS_SUCCESS) {
             return report_libdecor_failure(context, status, "initial Vulkan presentation", NULL);
         }
     }
-    return SULFUR_STATUS_SUCCESS;
+    return publish_window_event(window, SULFUR_WINDOW_CONFIGURED);
 }
 
 sulfur_status sulfur_window_wayland_create(sulfur_window *window,
@@ -1994,20 +1976,26 @@ sulfur_status sulfur_window_wayland_create(sulfur_window *window,
     window->native = native;
     native->can_maximize = true;
     native->can_minimize = true;
-    if (config->decoration_mode == SULFUR_WINDOW_DECORATION_AUTO ||
-        config->decoration_mode == SULFUR_WINDOW_DECORATION_LIBDECOR) {
+    const bool prefer_native = config->decoration_mode == SULFUR_WINDOW_DECORATION_AUTO ||
+        config->decoration_mode == SULFUR_WINDOW_DECORATION_LIBDECOR;
+    sulfur_window_decoration_mode mode = prefer_native ? SULFUR_WINDOW_DECORATION_AUTO : config->decoration_mode;
+    if (prefer_native && context->decoration_manager == NULL) {
+        const sulfur_window_info initial = window->confirmed;
         sulfur_status status = create_libdecor_window(window, config);
         if (status == SULFUR_STATUS_SUCCESS) {
-            return status;
+            return present_libdecor_window(window, config->visible);
         }
-        if (config->decoration_mode == SULFUR_WINDOW_DECORATION_LIBDECOR ||
-            wl_display_get_error(context->display) != 0 || window->confirmed.close_requested ||
-            native->graphics_target != NULL ||
-            (status != SULFUR_STATUS_UNSUPPORTED && status != SULFUR_STATUS_INITIALIZATION_FAILED)) {
+        if (wl_display_get_error(context->display) != 0 || window->confirmed.close_requested ||
+            (status != SULFUR_STATUS_UNSUPPORTED && status != SULFUR_STATUS_INITIALIZATION_FAILED &&
+             status != SULFUR_STATUS_TRANSFER_FAILED)) {
             return status;
         }
         if (native->libdecor_frame != NULL) {
-            context->libdecor.frame_unref(native->libdecor_frame);
+            if (!context->libdecor.failed) {
+                context->libdecor.frame_unref(native->libdecor_frame);
+            } else {
+                return status;
+            }
             native->libdecor_frame = NULL;
         }
         if (native->surface != NULL) {
@@ -2016,13 +2004,17 @@ sulfur_status sulfur_window_wayland_create(sulfur_window *window,
         }
         native->configured = false;
         native->presentation_status = SULFUR_STATUS_SUCCESS;
-        window->confirmed.minimized = false;
+        window->confirmed = initial;
+        sulfur_window_configure(window, config->width, config->height, config->fullscreen, config->maximized);
+        fprintf(stderr, "Sulfur Window: using Vulkan decorations for the native request (%s)\n",
+            sulfur_status_string(status));
+        mode = SULFUR_WINDOW_DECORATION_SULFUR;
     }
     sulfur_status surface_status = create_content_surface(window);
     if (surface_status != SULFUR_STATUS_SUCCESS) {
         return surface_status;
     }
-    window->confirmed.decoration_mode = config->decoration_mode;
+    window->confirmed.decoration_mode = mode;
     native->xdg_surface = xdg_wm_base_get_xdg_surface(context->wm_base, native->surface);
     if (native->xdg_surface == NULL ||
         xdg_surface_add_listener(native->xdg_surface, &xdg_surface_listener, window) < 0) {
@@ -2042,7 +2034,7 @@ sulfur_status sulfur_window_wayland_create(sulfur_window *window,
             return SULFUR_STATUS_INITIALIZATION_FAILED;
         }
         zxdg_toplevel_decoration_v1_set_mode(native->decoration,
-            config->decoration_mode == SULFUR_WINDOW_DECORATION_AUTO
+            prefer_native
                 ? ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE
                 : ZXDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE);
     }

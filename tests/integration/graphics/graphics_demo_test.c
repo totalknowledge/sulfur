@@ -85,16 +85,12 @@ static bool window_decoration_cases(char *demo)
             return false;
         }
         int result = case_exit_status(demo, args, trace);
-        const bool unavailable = modes[i] != NULL && strcmp(modes[i], "--native") == 0 &&
-            result == 77 && getenv("SULFUR_TEST_REQUIRE_LIBDECOR") == NULL;
         const bool passed = result == 0 && submitted_buffers(trace);
         if (!passed) {
             print_diagnostics(trace);
         }
         fclose(trace);
-        if (unavailable) {
-            puts("SKIP: native libdecor decoration unavailable");
-        } else if (!passed) {
+        if (!passed) {
             fprintf(stderr, "Window decoration case %s failed.\n", modes[i] != NULL ? modes[i] : "Automatic");
             return false;
         }

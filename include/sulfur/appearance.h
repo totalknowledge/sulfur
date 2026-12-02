@@ -58,12 +58,46 @@ typedef enum sulfur_environment_source_type {
     SULFUR_ENVIRONMENT_CUBEMAP,
     SULFUR_ENVIRONMENT_SPHERE,
     SULFUR_ENVIRONMENT_PREPARED,
+    SULFUR_ENVIRONMENT_BACKDROP,
 } sulfur_environment_source_type;
 
 typedef enum sulfur_environment_encoding {
     SULFUR_ENVIRONMENT_RGBA8_SRGB,
     SULFUR_ENVIRONMENT_RGBA32F_LINEAR,
 } sulfur_environment_encoding;
+
+typedef enum sulfur_environment_face {
+    SULFUR_ENVIRONMENT_RIGHT, SULFUR_ENVIRONMENT_LEFT, SULFUR_ENVIRONMENT_TOP,
+    SULFUR_ENVIRONMENT_BOTTOM, SULFUR_ENVIRONMENT_BACK, SULFUR_ENVIRONMENT_FRONT,
+    SULFUR_ENVIRONMENT_FACE_COUNT,
+} sulfur_environment_face;
+
+typedef struct sulfur_environment_color_stop {
+    sulfur_vec3f color;
+    float angle;
+} sulfur_environment_color_stop;
+
+typedef struct sulfur_environment_backdrop {
+    const sulfur_environment_color_stop *sky, *ground;
+    uint32_t sky_count, ground_count;
+    const sulfur_image *faces[SULFUR_ENVIRONMENT_FACE_COUNT];
+    uint32_t nearest_faces, bottom_up_faces;
+    float transparency;
+} sulfur_environment_backdrop;
+
+typedef enum sulfur_fog_mode {
+    SULFUR_FOG_LINEAR, SULFUR_FOG_EXPONENTIAL,
+} sulfur_fog_mode;
+
+typedef struct sulfur_fog {
+    sulfur_vec3f color;
+    float visibility_range;
+    sulfur_fog_mode mode;
+    bool enabled;
+} sulfur_fog;
+
+bool sulfur_fog_valid(const sulfur_fog *fog);
+float sulfur_fog_transmission(const sulfur_fog *fog, float distance);
 
 typedef struct sulfur_environment_source {
     sulfur_environment_source_type type;
@@ -74,6 +108,7 @@ typedef struct sulfur_environment_source {
     const sulfur_image *image;
     sulfur_vec3f color, ground, sun_color, sun_direction;
     float sun_exponent;
+    const sulfur_environment_backdrop *backdrop;
 } sulfur_environment_source;
 
 typedef struct sulfur_environment_quality {
@@ -101,13 +136,14 @@ typedef struct sulfur_environment_settings {
     bool background_visible;
     bool include_ambient;
     sulfur_environment_background background_map;
-    float background_roughness;
+    float background_roughness, background_transparency;
 } sulfur_environment_settings;
 
 sulfur_environment_settings sulfur_environment_default_settings(void);
 sulfur_environment_quality sulfur_environment_resolve_quality(const sulfur_environment_quality *quality);
 sulfur_status sulfur_environment_validate_quality(sulfur_environment_quality quality);
 bool sulfur_environment_settings_valid(const sulfur_environment_settings *settings);
+sulfur_status sulfur_environment_backdrop_quality_validate(sulfur_environment_quality quality);
 sulfur_status sulfur_environment_source_validate(const sulfur_environment_source *source);
 
 typedef enum sulfur_light_type {

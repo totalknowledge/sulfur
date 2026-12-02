@@ -1,4 +1,5 @@
 #include <sulfur/math/arithmetic.h>
+#include <sulfur/math/transform.h>
 #include <sulfur/scene.h>
 
 #include <float.h>
@@ -572,14 +573,365 @@ static void test_shared_appearance(void **state)
     sulfur_scene_destroy(scene);
 }
 
+static void test_camera_bindings(void **state)
+{
+    (void)state;
+    sulfur_scene *scene;
+    assert_int_equal(sulfur_scene_create(NULL,&scene),SULFUR_STATUS_SUCCESS);
+    sulfur_scene_camera authored = {.vertical_fov = 1, .near_plane = .5f, .far_plane = 90,
+        .retain_camera_offset = true, .center_of_rotation = {2,0,0}};
+    uint32_t camera, first, second, third;
+    assert_int_equal(sulfur_scene_add_camera(scene,&authored,&camera),SULFUR_STATUS_SUCCESS);
+    sulfur_scene_node node = sulfur_scene_node_default();
+    node.camera = camera;
+    node.local = sulfur_transform_translation_f32((sulfur_vec3f){0,0,10});
+    assert_int_equal(sulfur_scene_add_node(scene,&node,&first),SULFUR_STATUS_SUCCESS);
+    node.local = sulfur_transform_translation_f32((sulfur_vec3f){10,0,10});
+    authored.retain_camera_offset = false;
+    assert_int_equal(sulfur_scene_add_camera(scene,&authored,&node.camera),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_add_node(scene,&node,&second),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_add_node(scene,&node,&third),SULFUR_STATUS_SUCCESS);
+
+    sulfur_scene_instance *instance, *separate;
+    const sulfur_scene_asset *asset = sulfur_scene_get_asset(scene);
+    assert_int_equal(sulfur_scene_instance_create(asset,&instance),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_create(asset,&separate),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_bind_viewpoint(instance,first,1,SULFUR_SCENE_CAMERA_TELEPORT,1,0),
+        SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_binding(separate,SULFUR_SCENE_BIND_VIEWPOINT).occurrence,UINT32_MAX);
+    assert_int_equal(sulfur_scene_instance_bind(instance,SULFUR_SCENE_BIND_BACKGROUND,third,true,1),SULFUR_STATUS_SUCCESS);
+    sulfur_scene_camera_pose pose;
+    assert_int_equal(sulfur_scene_instance_camera_pose(instance,first,1,&pose),SULFUR_STATUS_SUCCESS);
+    pose.origin.x = 2;
+    assert_int_equal(sulfur_scene_instance_set_camera_pose(instance,first,1,&pose),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_bind_viewpoint(instance,second,1,SULFUR_SCENE_CAMERA_LINEAR,10,2),
+        SULFUR_STATUS_SUCCESS);
+    bool active;
+    assert_int_equal(sulfur_scene_instance_advance_camera(instance,1,11,&active),SULFUR_STATUS_SUCCESS);
+    assert_true(active);
+    assert_int_equal(sulfur_scene_instance_camera_pose(instance,second,1,&pose),SULFUR_STATUS_SUCCESS);
+    assert_true(fabs(pose.origin.x - 6) < 1e-12);
+    assert_int_equal(sulfur_scene_instance_advance_camera(instance,1,12,&active),SULFUR_STATUS_SUCCESS);
+    assert_false(active);
+    assert_int_equal(sulfur_scene_instance_bind_viewpoint(instance,first,1,SULFUR_SCENE_CAMERA_TELEPORT,13,0),
+        SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_camera_pose(instance,first,1,&pose),SULFUR_STATUS_SUCCESS);
+    assert_true(pose.origin.x == 2);
+    assert_int_equal(sulfur_scene_instance_bind(instance,SULFUR_SCENE_BIND_VIEWPOINT,first,false,14),SULFUR_STATUS_SUCCESS);
+    const sulfur_scene_binding restored = sulfur_scene_instance_binding(instance,SULFUR_SCENE_BIND_VIEWPOINT);
+    assert_int_equal(restored.occurrence,second);
+    assert_true(restored.time == 14);
+    assert_int_equal(sulfur_scene_instance_binding(instance,SULFUR_SCENE_BIND_BACKGROUND).occurrence,third);
+
+    pose.origin = (sulfur_vec3d){1e12,2,20};
+    const sulfur_aabbd bounds = {{1e12-3,0,0},{1e12+3,4,2}};
+    assert_int_equal(sulfur_scene_camera_frame(&pose,bounds,1),SULFUR_STATUS_SUCCESS);
+    assert_true(pose.pivot.x == 1e12 && pose.pivot.z == 1 && pose.origin.z > 2);
+    assert_true(pose.far_plane > pose.near_plane);
+    sulfur_scene_instance_destroy(separate);
+    sulfur_scene_instance_destroy(instance);
+    sulfur_scene_destroy(scene);
+}
+
+static void test_navigation(void **state)
+{
+    (void)state;
+    const sulfur_scene_navigation configuration = sulfur_scene_navigation_default();
+    const sulfur_scene_navigation restricted = {.mode_count = 1,.modes = {SULFUR_SCENE_NAV_NONE}};
+    assert_true(sulfur_scene_navigation_allows(&configuration,SULFUR_SCENE_NAV_FLY));
+    assert_false(sulfur_scene_navigation_allows(&restricted,SULFUR_SCENE_NAV_FLY));
+    sulfur_scene_camera_pose pose = {.origin = {3,1,10}, .pivot = {3,1,0}, .orientation = {0,0,0,1},
+        .vertical_fov = 1, .near_plane = .1f, .far_plane = 100};
+    assert_int_equal(sulfur_scene_camera_navigate(NULL,&pose,&configuration,SULFUR_SCENE_NAV_EXAMINE,
+        (sulfur_scene_navigation_motion){.yaw = acos(-1)/2}),SULFUR_STATUS_SUCCESS);
+    assert_true(fabs(pose.origin.x-13) < 1e-8);
+    assert_true(pose.pivot.x == 3 && pose.pivot.y == 1 && pose.pivot.z == 0);
+    assert_int_equal(sulfur_scene_camera_navigate(NULL,&pose,&configuration,SULFUR_SCENE_NAV_EXAMINE,
+        (sulfur_scene_navigation_motion){.pan_y = .25, .zoom = log(2)}),SULFUR_STATUS_SUCCESS);
+    assert_true(fabs(pose.origin.x-8) < 1e-8 && pose.pivot.y > 1);
+    pose.orthographic = true;
+    pose.orthographic_size = (sulfur_vec2f){8,6};
+    assert_int_equal(sulfur_scene_camera_navigate(NULL,&pose,&configuration,SULFUR_SCENE_NAV_EXAMINE,
+        (sulfur_scene_navigation_motion){.zoom = log(2)}),SULFUR_STATUS_SUCCESS);
+    assert_float_equal(pose.orthographic_size.x,4,1e-6);
+    assert_float_equal(pose.orthographic_size.y,3,1e-6);
+    sulfur_scene_camera_pose once = pose;
+    assert_int_equal(sulfur_scene_camera_navigate(NULL,&once,&configuration,SULFUR_SCENE_NAV_FLY,
+        (sulfur_scene_navigation_motion){.seconds = 1,.movement = {1,1,1}}),SULFUR_STATUS_SUCCESS);
+    for (int i = 0; i < 10; ++i) {
+        assert_int_equal(sulfur_scene_camera_navigate(NULL,&pose,&configuration,SULFUR_SCENE_NAV_FLY,
+            (sulfur_scene_navigation_motion){.seconds = .1,.movement = {1,1,1}}),SULFUR_STATUS_SUCCESS);
+    }
+    assert_true(sulfur_vec3d_length(sulfur_vec3d_sub(pose.origin,once.origin)) < 1e-10);
+    const sulfur_fog linear = {.enabled = true,.color = {1,1,1},.visibility_range = 20};
+    const float distances[] = {0,5,10,20}, transmissions[] = {1,.75f,.5f,0};
+    for (unsigned i = 0; i < 4; ++i) assert_float_equal(sulfur_fog_transmission(&linear,distances[i]),transmissions[i],1e-6);
+    sulfur_fog exponential = linear;
+    exponential.mode = SULFUR_FOG_EXPONENTIAL;
+    assert_float_equal(sulfur_fog_transmission(&exponential,10),.36787944f,1e-6);
+    assert_float_equal(sulfur_fog_transmission(&exponential,20),0,1e-6);
+    exponential.visibility_range = 0;
+    assert_float_equal(sulfur_fog_transmission(&exponential,20),1,1e-6);
+}
+
+static void test_camera_picking(void **state)
+{
+    (void)state;
+    const sulfur_vec3f positions[] = {{-1,-1,0},{1,-1,0},{-1,1,0}};
+    const sulfur_vec3f normals[] = {{0,0,1},{0,0,1},{0,0,1}};
+    const sulfur_vec2f uv[] = {{0,0},{1,0},{0,1}};
+    const uint32_t indices[] = {0,1,2};
+    const sulfur_mesh_section section = {.material = UINT32_MAX,.index_count = 3,.topology = SULFUR_MESH_TRIANGLES,.single_sided = true};
+    const sulfur_scene_mesh mesh = {.geometry = {.positions = positions,.normals = normals,.texcoords = uv,
+        .indices = indices,.sections = &section,.vertex_count = 3,.index_count = 3,.section_count = 1,
+        .bounds.box = {{-1,-1,0},{1,1,0}}}};
+    sulfur_scene *scene;
+    assert_int_equal(sulfur_scene_create(NULL,&scene),SULFUR_STATUS_SUCCESS);
+    uint32_t resource, triangle, parent, near, far;
+    assert_int_equal(sulfur_scene_add_mesh(scene,&mesh,&resource),SULFUR_STATUS_SUCCESS);
+    sulfur_scene_node node = sulfur_scene_node_default();
+    node.mesh = resource;
+    assert_int_equal(sulfur_scene_add_definition(scene,&node,&triangle),SULFUR_STATUS_SUCCESS);
+    node = sulfur_scene_node_default();
+    assert_int_equal(sulfur_scene_add_node(scene,&node,&parent),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instantiate(scene,triangle,parent,&near),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instantiate(scene,triangle,UINT32_MAX,&far),SULFUR_STATUS_SUCCESS);
+    sulfur_scene_instance *instance;
+    assert_int_equal(sulfur_scene_instance_create(sulfur_scene_get_asset(scene),&instance),SULFUR_STATUS_SUCCESS);
+    const double origin = 1e12;
+    assert_int_equal(sulfur_scene_instance_set_root_f64(instance,sulfur_transform_translation_f64((sulfur_vec3d){origin,0,0})),
+        SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_set_local_f64(instance,parent,sulfur_transform_translation_f64((sulfur_vec3d){0,0,1})),
+        SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_update(instance),SULFUR_STATUS_SUCCESS);
+    sulfur_scene_camera_pose pose = {.origin = {origin-.5,-.5,5},.orientation = {0,0,0,1},.vertical_fov = 1,
+        .near_plane = .125f,.far_plane = 100};
+    const sulfur_scene_viewport viewport = {20,30,200,100};
+    sulfur_scene_pick_hit hit[2];
+    size_t count;
+    sulfur_rayd ray;
+    double limit;
+    assert_int_equal(sulfur_scene_camera_pointer_ray(&pose,viewport,(sulfur_vec2d){120,80},&ray,&limit),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_pick(instance,ray,limit,NULL,NULL,hit,2,&count),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(count,2);
+    assert_int_equal(hit[0].occurrence,near);
+    assert_int_equal(hit[1].occurrence,far);
+    assert_int_equal(hit[0].definition,triangle);
+    assert_int_equal(hit[0].mesh,resource);
+    assert_int_equal(hit[0].triangle,0);
+    assert_true(hit[0].distance == 3.875 && hit[0].position.x == origin-.5 && hit[0].position.z == 1);
+    assert_true(hit[0].normal.z == 1 && hit[0].barycentric.x == .5);
+    assert_true(hit[0].has_texcoord && hit[0].texcoord.x == .25 && hit[0].texcoord.y == .25);
+    pose.orthographic = true;
+    pose.orthographic_size = (sulfur_vec2f){4,2};
+    assert_int_equal(sulfur_scene_camera_pointer_ray(&pose,viewport,(sulfur_vec2d){145,55},&ray,&limit),SULFUR_STATUS_SUCCESS);
+    assert_true(ray.origin.x == origin && ray.origin.y == 0 && ray.direction.z == -1);
+    assert_int_equal(sulfur_scene_instance_pick(instance,ray,limit,NULL,NULL,hit,1,&count),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(count,1);
+    ray.origin.x += .75;
+    ray.origin.y += .75;
+    assert_int_equal(sulfur_scene_instance_pick(instance,ray,limit,NULL,NULL,hit,1,&count),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(count,0);
+    ray.origin = (sulfur_vec3d){origin-.5,-.5,-1};
+    ray.direction.z = 1;
+    assert_int_equal(sulfur_scene_instance_pick(instance,ray,limit,NULL,NULL,hit,1,&count),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(count,0);
+    assert_int_equal(sulfur_scene_instance_set_visible(instance,parent,false),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_update(instance),SULFUR_STATUS_SUCCESS);
+    ray.origin.z = 3;
+    ray.direction.z = -1;
+    assert_int_equal(sulfur_scene_instance_pick(instance,ray,limit,NULL,NULL,hit,2,&count),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(count,1);
+    assert_int_equal(hit[0].occurrence,far);
+    sulfur_scene_instance_destroy(instance);
+    sulfur_scene_destroy(scene);
+}
+
+static void test_spatial_drag_and_regions(void **state)
+{
+    (void)state;
+    sulfur_scene_drag drag;
+    const sulfur_mat4d identity = sulfur_mat4d_identity();
+    const sulfur_rayd initial = {{0,0,5},{0,0,-1}};
+    assert_int_equal(sulfur_scene_drag_begin(&drag,SULFUR_SCENE_DRAG_PLANE,identity,initial,
+        (sulfur_vec3d){0,0,1},0),SULFUR_STATUS_SUCCESS);
+    sulfur_vec3d track, translation;
+    sulfur_quatd rotation;
+    assert_true(sulfur_scene_drag_move(&drag,(sulfur_rayd){{-4,3,5},{0,0,-1}},&track,&translation,&rotation));
+    assert_true(track.z == 1 && translation.x == -4 && translation.y == 3 && translation.z == 0);
+    sulfur_scene_drag_end(&drag);
+    assert_false(sulfur_scene_drag_move(&drag,initial,&track,&translation,&rotation));
+
+    const sulfur_rayd disk = {{.01,5,-1},{0,-1,0}};
+    assert_int_equal(sulfur_scene_drag_begin(&drag,SULFUR_SCENE_DRAG_CYLINDER,identity,disk,
+        (sulfur_vec3d){.01,0,-1},.5),SULFUR_STATUS_SUCCESS);
+    assert_true(drag.disk);
+    assert_true(sulfur_scene_drag_move(&drag,(sulfur_rayd){{-.01,5,-1},{0,-1,0}},&track,&translation,&rotation));
+    assert_true(fabs(drag.angle-2*atan(.01)) < 1e-9);
+    assert_int_equal(sulfur_scene_drag_begin(&drag,SULFUR_SCENE_DRAG_SPHERE,identity,initial,
+        (sulfur_vec3d){0,0,1},0),SULFUR_STATUS_SUCCESS);
+    assert_true(sulfur_scene_drag_move(&drag,(sulfur_rayd){{0,0,-5},{0,0,1}},&track,&translation,&rotation));
+    assert_true(track.z == -1 && fabs(rotation.w) < 1e-12);
+
+    double enter, exit;
+    const sulfur_vec3d center = {0}, size = {2,2,2};
+    assert_true(sulfur_scene_region_clip(center,size,(sulfur_vec3d){-4,0,0},(sulfur_vec3d){4,0,0},&enter,&exit));
+    assert_true(enter == .375 && exit == .625);
+    assert_false(sulfur_scene_region_clip(center,(sulfur_vec3d){0,2,2},center,center,&enter,&exit));
+    sulfur_scene_camera_pose pose = {.origin={0,0,5},.orientation={0,0,0,1},.vertical_fov=1,
+        .near_plane=.125f,.far_plane=40};
+    sulfur_mat4d world = sulfur_transform_compose_f64(sulfur_transform_translation_f64((sulfur_vec3d){3,0,0}),
+        sulfur_transform_rotate_z_f64(.7));
+    assert_true(sulfur_scene_region_visible(center,size,world,&pose,1));
+    pose.orthographic = true;
+    pose.orthographic_size = (sulfur_vec2f){2,2};
+    assert_false(sulfur_scene_region_visible(center,size,world,&pose,1));
+    pose.orthographic_center.x = 2;
+    assert_true(sulfur_scene_region_visible(center,size,world,&pose,1));
+    world.m[11] = 6;
+    assert_false(sulfur_scene_region_visible(center,(sulfur_vec3d){2,2,1},world,&pose,1));
+}
+
+static void test_runtime_hierarchy(void **state)
+{
+    (void)state;
+    sulfur_scene *scene;
+    assert_int_equal(sulfur_scene_create(NULL,&scene),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_set_limits(scene,&(const sulfur_scene_limits){4,16}),SULFUR_STATUS_SUCCESS);
+    sulfur_scene_node desc = sulfur_scene_node_default();
+    desc.switch_node = true;
+    desc.switch_choice = 0;
+    uint32_t group, leaf, a, b, outside, edge;
+    assert_int_equal(sulfur_scene_add_definition(scene,&desc,&group),SULFUR_STATUS_SUCCESS);
+    desc = sulfur_scene_node_default();
+    assert_int_equal(sulfur_scene_add_definition(scene,&desc,&leaf),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_add_definition_child(scene,group,leaf,&edge),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instantiate(scene,group,UINT32_MAX,&a),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instantiate(scene,group,UINT32_MAX,&b),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instantiate(scene,leaf,UINT32_MAX,&outside),SULFUR_STATUS_SUCCESS);
+    const sulfur_scene_asset *original = sulfur_scene_get_asset(scene);
+    sulfur_scene_instance *first, *other;
+    assert_int_equal(sulfur_scene_instance_create(original,&first),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_create(original,&other),SULFUR_STATUS_SUCCESS);
+    const uint32_t child_a = sulfur_scene_next_child(original,a,UINT32_MAX);
+    const uint32_t child_b = sulfur_scene_next_child(original,b,UINT32_MAX);
+    assert_int_equal(sulfur_scene_instance_set_local_f64(first,child_a,
+        sulfur_transform_translation_f64((sulfur_vec3d){1e12,2,0})),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_set_local_f64(first,outside,
+        sulfur_transform_translation_f64((sulfur_vec3d){5,0,0})),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_set_definition_visible(first,leaf,true),SULFUR_STATUS_SUCCESS);
+    uint32_t added;
+    desc = sulfur_scene_node_default();
+    desc.local = sulfur_transform_translation_f32((sulfur_vec3f){0,0,3});
+    assert_int_equal(sulfur_scene_instance_add_definition(first,&desc,&added),SULFUR_STATUS_SUCCESS);
+    assert_true(added > leaf);
+    assert_ptr_equal(sulfur_scene_instance_get_source_asset(first),original);
+    assert_ptr_equal(sulfur_scene_instance_get_asset(other),original);
+    uint64_t revision = sulfur_scene_instance_structure_revision(first);
+    assert_int_equal(sulfur_scene_instance_add_definition_children(first,group,(uint32_t[]){added,group},2),
+        SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_true(sulfur_scene_instance_structure_revision(first) == revision);
+    assert_int_equal(sulfur_scene_instance_get_asset(first)->node_count,5);
+    assert_int_equal(sulfur_scene_instance_add_definition_children(first,group,&added,1),SULFUR_STATUS_SUCCESS);
+    const sulfur_scene_asset *working = sulfur_scene_instance_get_asset(first);
+    assert_int_equal(working->node_count,7);
+    assert_int_equal(original->node_count,5);
+    const uint32_t new_a = sulfur_scene_next_child(working,a,child_a);
+    const uint32_t new_b = sulfur_scene_next_child(working,b,child_b);
+    assert_true(new_a >= 5 && new_b >= 5 && new_a != new_b);
+    assert_int_equal(sulfur_scene_instance_remove_definition(first,added),SULFUR_STATUS_RESOURCE_BUSY);
+    assert_int_equal(sulfur_scene_instance_set_definition_children(first,group,(uint32_t[]){added,leaf},2),
+        SULFUR_STATUS_SUCCESS);
+    working = sulfur_scene_instance_get_asset(first);
+    assert_int_equal(sulfur_scene_next_child(working,a,UINT32_MAX),new_a);
+    assert_int_equal(sulfur_scene_next_child(working,a,new_a),child_a);
+    bool visible;
+    assert_int_equal(sulfur_scene_instance_get_visible(first,new_a,&visible),SULFUR_STATUS_SUCCESS);
+    assert_true(visible);
+    assert_int_equal(sulfur_scene_instance_get_visible(first,child_a,&visible),SULFUR_STATUS_SUCCESS);
+    assert_false(visible);
+    assert_int_equal(sulfur_scene_instance_set_parent(first,child_a,outside),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_parent(first,child_a),outside);
+    assert_int_equal(sulfur_scene_instance_set_parent(first,outside,child_a),SULFUR_STATUS_INVALID_ARGUMENT);
+    sulfur_mat4d world;
+    assert_int_equal(sulfur_scene_instance_get_world_f64(first,child_a,&world,NULL),SULFUR_STATUS_SUCCESS);
+    assert_true(world.m[3] == 1e12+5 && world.m[7] == 2);
+    assert_int_equal(sulfur_scene_instance_remove_definition_children(first,group,&leaf,1),SULFUR_STATUS_SUCCESS);
+    working = sulfur_scene_instance_get_asset(first);
+    assert_true(sulfur_scene_occurrence_exists(working,child_a));
+    assert_false(sulfur_scene_occurrence_exists(working,child_b));
+    assert_int_equal(sulfur_scene_instance_remove_occurrence(first,outside),SULFUR_STATUS_SUCCESS);
+    working = sulfur_scene_instance_get_asset(first);
+    assert_false(sulfur_scene_occurrence_exists(working,child_a));
+    assert_false(sulfur_scene_occurrence_exists(working,outside));
+    assert_true(sulfur_scene_occurrence_exists(working,new_b));
+    assert_int_equal(sulfur_scene_instance_remove_definition(first,leaf),SULFUR_STATUS_SUCCESS);
+    uint32_t replacement, instance;
+    assert_int_equal(sulfur_scene_instance_add_definition(first,&desc,&replacement),SULFUR_STATUS_SUCCESS);
+    assert_true(replacement > added);
+    assert_int_equal(sulfur_scene_instance_instantiate(first,replacement,a,&instance),SULFUR_STATUS_SUCCESS);
+    assert_true(instance > new_a && instance > new_b);
+    assert_int_equal(sulfur_scene_instance_get_world_f64(first,instance,&world,NULL),SULFUR_STATUS_SUCCESS);
+    assert_true(world.m[11] == 3);
+    sulfur_scene_instance_reset(first);
+    assert_int_equal(sulfur_scene_instance_update(first),SULFUR_STATUS_SUCCESS);
+    assert_true(sulfur_scene_occurrence_exists(sulfur_scene_instance_get_asset(first),instance));
+    assert_true(sulfur_scene_occurrence_exists(sulfur_scene_instance_get_asset(other),child_b));
+    sulfur_scene_instance_destroy(other);
+    sulfur_scene_destroy(scene);
+    sulfur_scene_instance_destroy(first);
+}
+
+#ifdef __linux__
+static void test_runtime_hierarchy_allocation_failure(void **state)
+{
+    (void)state;
+    for (unsigned fault = 0; fault < 24; ++fault) {
+        sulfur_scene *scene;
+        sulfur_scene_instance *instance;
+        uint32_t group, child, occurrence;
+        const sulfur_scene_node desc = sulfur_scene_node_default();
+        assert_int_equal(sulfur_scene_create(NULL,&scene),SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_scene_add_definition(scene,&desc,&group),SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_scene_add_definition(scene,&desc,&child),SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_scene_instantiate(scene,group,UINT32_MAX,&occurrence),SULFUR_STATUS_SUCCESS);
+        const sulfur_scene_asset *source = sulfur_scene_get_asset(scene);
+        assert_int_equal(sulfur_scene_instance_create(source,&instance),SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_scene_instance_set_definition_visible(instance,group,false),SULFUR_STATUS_SUCCESS);
+        remaining = fault;
+        failing = true;
+        const sulfur_status status = sulfur_scene_instance_add_definition_children(instance,group,&child,1);
+        failing = false;
+        if (status != SULFUR_STATUS_SUCCESS) {
+            assert_int_equal(status,SULFUR_STATUS_ALLOCATION_FAILED);
+            assert_ptr_equal(sulfur_scene_instance_get_asset(instance),source);
+            assert_int_equal(sulfur_scene_instance_structure_revision(instance),0);
+            assert_int_equal(sulfur_scene_instance_add_definition_children(instance,group,&child,1),SULFUR_STATUS_SUCCESS);
+        }
+        const sulfur_scene_asset *working = sulfur_scene_instance_get_asset(instance);
+        assert_int_equal(working->node_count,2);
+        uint32_t actual = sulfur_scene_next_child(working,occurrence,UINT32_MAX);
+        bool visible;
+        assert_int_equal(sulfur_scene_instance_get_visible(instance,actual,&visible),SULFUR_STATUS_SUCCESS);
+        assert_false(visible);
+        sulfur_scene_instance_destroy(instance);
+        sulfur_scene_destroy(scene);
+    }
+}
+#endif
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
+        cmocka_unit_test(test_camera_bindings),
+        cmocka_unit_test(test_navigation), cmocka_unit_test(test_runtime_hierarchy),
+        cmocka_unit_test(test_camera_picking), cmocka_unit_test(test_spatial_drag_and_regions),
         cmocka_unit_test(test_shared_appearance), cmocka_unit_test(test_native_scene), cmocka_unit_test(test_definition_ownership),
         cmocka_unit_test(test_shared_hierarchy), cmocka_unit_test(test_definition_state), cmocka_unit_test(test_definition_copy),
         cmocka_unit_test(test_definition_resources), cmocka_unit_test(test_frames_and_precision),
 #ifdef __linux__
         cmocka_unit_test(test_allocation_failure), cmocka_unit_test(test_failed_expansion),
+        cmocka_unit_test(test_runtime_hierarchy_allocation_failure),
 #endif
     };
     return cmocka_run_group_tests(tests, NULL, NULL);

@@ -71,7 +71,7 @@ cc_test(
     srcs = ["x3d_test.c"],
     data = ["DejaVuSerif.ttf", "DejaVuSerif.LICENSE", "jpeg_fixtures/rgb_scans.jpg"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
-    deps = ["//:sulfur_format_x3d_static_scene", "//:sulfur_math_native", "@cmocka//:cmocka"],
+    deps = ["//:sulfur_animation", "//:sulfur_format_x3d_static_scene", "//:sulfur_math_native", "@cmocka//:cmocka"],
     linkstatic = True,
     linkopts = select({
         "@platforms//os:linux": ["-Wl,--wrap=malloc", "-Wl,--wrap=calloc", "-Wl,--wrap=realloc"],

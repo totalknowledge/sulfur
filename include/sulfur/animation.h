@@ -15,6 +15,37 @@ typedef enum sulfur_animation_target {
     SULFUR_ANIMATION_MORPH,
 } sulfur_animation_target;
 
+typedef struct sulfur_animation_interpolator sulfur_animation_interpolator;
+
+typedef enum sulfur_animation_interpolator_mode {
+    SULFUR_ANIMATION_INTERPOLATE_LINEAR,
+    SULFUR_ANIMATION_INTERPOLATE_ROTATION,
+    SULFUR_ANIMATION_INTERPOLATE_COLOR,
+    SULFUR_ANIMATION_INTERPOLATE_NORMALS,
+    SULFUR_ANIMATION_INTERPOLATE_SPLINE,
+    SULFUR_ANIMATION_INTERPOLATE_SQUAD,
+    SULFUR_ANIMATION_INTERPOLATE_EASE,
+} sulfur_animation_interpolator_mode;
+
+typedef struct sulfur_animation_interpolator_desc {
+    sulfur_animation_interpolator_mode mode;
+    const double *keys, *values, *velocities;
+    uint32_t key_count, value_count, velocity_count;
+    unsigned components;
+    bool closed, normalize_velocity;
+} sulfur_animation_interpolator_desc;
+
+sulfur_status sulfur_animation_interpolator_create(const sulfur_animation_interpolator_desc *description,
+    sulfur_animation_interpolator **out);
+void sulfur_animation_interpolator_destroy(sulfur_animation_interpolator *interpolator);
+size_t sulfur_animation_interpolator_output_size(const sulfur_animation_interpolator *interpolator);
+sulfur_status sulfur_animation_interpolator_sample(const sulfur_animation_interpolator *interpolator,
+    double fraction, float *result, size_t capacity);
+sulfur_status sulfur_animation_rgb_to_hsv(sulfur_vec3d rgb, sulfur_vec3d *hsv);
+sulfur_status sulfur_animation_hsv_to_rgb(sulfur_vec3d hsv, sulfur_vec3d *rgb);
+sulfur_status sulfur_animation_direction_slerp(sulfur_vec3d a, sulfur_vec3d b, double fraction, sulfur_vec3d *out);
+sulfur_status sulfur_animation_direction_rotation(sulfur_vec3d from, sulfur_vec3d to, sulfur_quatd *rotation);
+
 typedef enum sulfur_animation_interpolation {
     SULFUR_ANIMATION_LINEAR,
     SULFUR_ANIMATION_STEP,
@@ -79,6 +110,53 @@ typedef struct sulfur_animation_playback {
     bool loop;
     bool paused;
 } sulfur_animation_playback;
+
+#define SULFUR_TIME_SENSOR_MAX_COUNT 1024U
+
+typedef enum sulfur_time_sensor_input {
+    SULFUR_TIME_CYCLE_INTERVAL, SULFUR_TIME_START, SULFUR_TIME_STOP,
+    SULFUR_TIME_PAUSE, SULFUR_TIME_RESUME, SULFUR_TIME_ENABLED, SULFUR_TIME_LOOP,
+} sulfur_time_sensor_input;
+
+typedef enum sulfur_time_sensor_output {
+    SULFUR_TIME_FRACTION, SULFUR_TIME_ABSOLUTE, SULFUR_TIME_CYCLE,
+    SULFUR_TIME_ELAPSED, SULFUR_TIME_IS_ACTIVE, SULFUR_TIME_IS_PAUSED,
+} sulfur_time_sensor_output;
+
+typedef union sulfur_time_sensor_value {
+    double seconds;
+    float fraction;
+    bool boolean;
+} sulfur_time_sensor_value;
+
+typedef struct sulfur_time_sensor_event {
+    uint32_t sensor;
+    sulfur_time_sensor_output output;
+    double timestamp;
+    sulfur_time_sensor_value value;
+} sulfur_time_sensor_event;
+
+typedef void (*sulfur_time_sensor_emit)(const sulfur_time_sensor_event *event, void *user);
+
+typedef struct sulfur_time_sensor_state {
+    sulfur_time_sensor_inputs inputs;
+    const char *name, *description;
+    uint64_t source_id;
+    uint32_t occurrence;
+    double elapsed, cycle_time, time;
+    float fraction;
+    bool active, paused;
+} sulfur_time_sensor_state;
+
+sulfur_time_sensor_inputs sulfur_time_sensor_default_inputs(void);
+sulfur_status sulfur_time_sensors_prepare(sulfur_scene_instance *instance, uint32_t *count);
+sulfur_status sulfur_time_sensors_step(sulfur_scene_instance *instance, double simulation_time,
+    sulfur_time_sensor_emit emit, void *user);
+sulfur_status sulfur_time_sensor_find(const sulfur_scene_instance *instance, uint32_t occurrence, uint32_t *sensor);
+sulfur_status sulfur_time_sensor_get(const sulfur_scene_instance *instance, uint32_t sensor, sulfur_time_sensor_state *state);
+sulfur_status sulfur_time_sensor_set(sulfur_scene_instance *instance, uint32_t sensor, sulfur_time_sensor_input input,
+    sulfur_time_sensor_value value, sulfur_time_sensor_emit emit, void *user, bool *accepted);
+double sulfur_time_sensors_deadline(const sulfur_scene_instance *instance, double sample_period);
 
 typedef struct sulfur_animation_sample {
     const sulfur_animation_clip *clip;

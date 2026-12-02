@@ -1,10 +1,12 @@
 #define _GNU_SOURCE
 
+#include <sulfur/animation.h>
 #include <sulfur/format/mesh.h>
 #include <sulfur/format/x3d_static_scene.h>
 #include <sulfur/math/arithmetic.h>
 
 #include "../asset_io_internal.h"
+#include "src/scene/scene_internal.h"
 
 #include <ctype.h>
 #include <expat.h>
@@ -42,8 +44,24 @@ struct x3d_viewpoint {
     char *description;
 };
 
+struct x3d_background {
+    sulfur_scene_environment environment;
+    sulfur_environment_source source;
+    sulfur_environment_backdrop backdrop;
+    sulfur_environment_color_stop *stops;
+};
+
+struct x3d_interpolator;
+struct x3d_route;
+struct x3d_route_field;
+struct x3d_route_node;
+static void x3d_routes_destroy(sulfur_x3d *model);
+static void x3d_interpolator_destroy(struct x3d_interpolator *interpolator);
+
 struct x3d_binding {
     sulfur_x3d_binding published;
+    struct x3d_background *background;
+    struct x3d_interpolator *interpolator;
     struct x3d_mesh *geometry;
     sulfur_x3d_material_texture *textures;
     uint32_t texture_count;
@@ -55,6 +73,7 @@ struct x3d_binding {
     char *language;
     unsigned texture_components;
     uint32_t next_shape, root_definition, source_material;
+    uint32_t nurbs_axis_root[2], nurbs_divisions[2];
     bool resource_ready, texture_resolved, font_resolved, inline_node;
 };
 
@@ -70,11 +89,19 @@ struct sulfur_x3d {
     struct x3d_mesh *meshes;
     sulfur_x3d_scene_info info;
     struct x3d_viewpoint *viewpoints;
-    uint32_t description_count, viewpoint_capacity, headlight;
+    uint32_t description_count, viewpoint_capacity, headlight, initial_navigation;
     uint32_t *viewpoint_occurrences;
+    uint32_t initial_background, initial_fog;
     uint64_t geometry_bytes;
     struct x3d_binding *bindings;
-    uint32_t binding_count;
+    uint32_t binding_count, interpolator_count, authored_interpolator_count;
+    struct x3d_route *routes;
+    struct x3d_route_field *route_fields;
+    struct x3d_route_node *route_nodes;
+    uint32_t route_count, route_capacity, field_count, field_capacity, node_count, node_capacity, route_scope_count;
+    uint32_t route_target_count;
+    size_t interpolator_bytes;
+    struct x3d_interpolator **interpolators;
     sulfur_mesh_image *images;
     uint32_t image_count;
     sulfur_font_cache *font_cache;
@@ -630,13 +657,24 @@ void sulfur_x3d_destroy(sulfur_x3d *document)
     free(document->viewpoint_occurrences);
     for (uint32_t i = 0; i < document->binding_count; ++i) {
         struct x3d_binding *binding = &document->bindings[i];
+        if (binding->background != NULL) {
+            free(binding->background->stops);
+            free(binding->background);
+        }
         for (uint32_t t = 0; t < binding->texture_count; ++t) {
             free((void *)binding->textures[t].mapping);
         }
         free(binding->textures);
         free(binding->language);
+        x3d_interpolator_destroy(binding->interpolator);
     }
     free(document->bindings);
+    x3d_routes_destroy(document);
+    for (uint32_t i = document->authored_interpolator_count;
+         document->interpolators != NULL && i < document->interpolator_count; ++i) {
+        free(document->interpolators[i]);
+    }
+    free(document->interpolators);
     for (uint32_t i = 0; i < document->image_count; ++i) {
         free((void *)document->images[i].path);
         sulfur_image_destroy((sulfur_image *)document->images[i].image);
@@ -744,8 +782,8 @@ struct composition {
     sulfur_x3d *root, *last;
     sulfur_mesh_image *images;
     sulfur_font_cache *font_cache;
-    uint32_t image_count, requests, documents, nodes, definitions;
-    size_t transferred, parsed_bytes, image_bytes, geometry_bytes;
+    uint32_t image_count, requests, documents, nodes, definitions, interpolator_count;
+    size_t transferred, parsed_bytes, image_bytes, geometry_bytes, interpolator_bytes;
     struct timespec started;
     bool has_clock;
 };
@@ -1197,57 +1235,19 @@ static unsigned encoded_components(const sulfur_image *image)
     return 0;
 }
 
-static sulfur_status resolve_texture(struct conversion *conversion, const sulfur_x3d_node *node)
+static sulfur_status resolve_texture_image(struct conversion *conversion, const sulfur_x3d_node *node,
+    const sulfur_x3d_field *value, bool packed, bool backdrop, struct x3d_binding *binding)
 {
-    sulfur_x3d *model = conversion->model;
-    struct x3d_binding *binding = &model->bindings[node->id];
-    if (binding->texture_resolved) return SULFUR_STATUS_SUCCESS;
-    binding->texture_resolved = true;
-    binding->texture = sulfur_mesh_map_default();
-    binding->texture.flip_v = true;
-    binding->texture.wrap_u = document_boolean(conversion, node, "repeatS") ?
-        SULFUR_TEXTURE_WRAP_REPEAT : SULFUR_TEXTURE_WRAP_CLAMP;
-    binding->texture.wrap_v = document_boolean(conversion, node, "repeatT") ?
-        SULFUR_TEXTURE_WRAP_REPEAT : SULFUR_TEXTURE_WRAP_CLAMP;
-    const sulfur_x3d_document *document = conversion->document;
-    const bool packed = strcmp(node->type, "PixelTexture") == 0;
-    if (packed) binding->texture.options |= SULFUR_MESH_MAP_NEAREST_U | SULFUR_MESH_MAP_NEAREST_V;
-    const char *field = packed ? "image" : "url";
-    inspect_fields(conversion, node, packed ? "image repeatS repeatT description" : "url repeatS repeatT description load");
-    const sulfur_x3d_node *properties = NULL;
-    for (const sulfur_x3d_node *child = sulfur_x3d_get_node(document, node->first_child);
-         child != NULL; child = sulfur_x3d_get_node(document, child->next_sibling)) {
-        if (strcmp(child->type, "TextureProperties") != 0) {
-            unsupported(conversion, child, NULL, "Unsupported texture child");
-            continue;
-        }
-        const sulfur_x3d_node *resolved = resolved_node(conversion, child, "textureProperties", true);
-        if (resolved == NULL) continue;
-        if (properties != NULL) {
-            return invalid_field(conversion, child, "containerField", "Texture has more than one TextureProperties node");
-        }
-        properties = resolved;
-    }
-    if (properties != NULL) {
-        inspect_fields(conversion, properties, "boundaryModeR boundaryModeS boundaryModeT");
-        inspect_children(conversion, properties);
-        const char *names[] = {"boundaryModeS", "boundaryModeT"};
-        sulfur_texture_wrap *wrap[] = {&binding->texture.wrap_u, &binding->texture.wrap_v};
-        for (unsigned i = 0; i < 2; ++i) {
-            const sulfur_x3d_field *mode = sulfur_x3d_find_field(document, properties->id, names[i]);
-            *wrap[i] = SULFUR_TEXTURE_WRAP_REPEAT;
-            if (mode == NULL || strcmp(mode->value.strings[0], "REPEAT") == 0) continue;
-            if (strcmp(mode->value.strings[0], "CLAMP_TO_EDGE") == 0 ||
-                strcmp(mode->value.strings[0], "CLAMP") == 0) {
-                *wrap[i] = SULFUR_TEXTURE_WRAP_CLAMP;
-            } else {
-                unsupported(conversion, properties, names[i], "Unsupported texture boundary mode");
-            }
-        }
-    }
-    const sulfur_x3d_field *value = sulfur_x3d_find_field(document, node->id, field);
-    if (value == NULL || value->count == 0 || (!packed && !document_boolean(conversion, node, "load"))) {
+    if (value == NULL || value->count == 0) {
         return SULFUR_STATUS_SUCCESS;
+    }
+    size_t url_offset = 0;
+    for (size_t f = node->first_field; !packed && f < node->first_field + node->field_count; ++f) {
+        const sulfur_x3d_field *previous = sulfur_x3d_get_field(conversion->document,f);
+        if (previous == value) break;
+        const size_t length = strlen(previous->name);
+        if (previous->type == SULFUR_X3D_MFSTRING && (strcmp(previous->name,"url") == 0 ||
+            (length > 3 && strcmp(previous->name + length - 3,"Url") == 0))) url_offset += previous->count;
     }
     struct composition *composition = conversion->composition;
     const size_t available = composition->config->composition.max_image_bytes - composition->image_bytes;
@@ -1277,6 +1277,7 @@ static sulfur_status resolve_texture(struct conversion *conversion, const sulfur
                     binding->texture_components = encoded_components(cached->image);
                     binding->texture.image = binding->published.image = j;
                     binding->texture.enabled = true;
+                    if (!backdrop) composition->images[j].backdrop_only = false;
                     return SULFUR_STATUS_SUCCESS;
                 }
             }
@@ -1291,7 +1292,7 @@ static sulfur_status resolve_texture(struct conversion *conversion, const sulfur
             } else {
                 sulfur_asset_resource resource;
                 sulfur_asset_location location;
-                status = composition_resource(conversion, node, i, limits.max_source_bytes, &resource, &location);
+                status = composition_resource(conversion, node, url_offset + i, limits.max_source_bytes, &resource, &location);
                 if (status == SULFUR_STATUS_SUCCESS && resource.size != 0) {
                     const char *identity = location.effective != NULL ? location.effective :
                         location.resolved != NULL ? location.resolved : legacy ? url : NULL;
@@ -1301,6 +1302,7 @@ static sulfur_status resolve_texture(struct conversion *conversion, const sulfur
                             binding->texture_components = encoded_components(cached->image);
                             binding->texture.image = binding->published.image = j;
                             binding->texture.enabled = true;
+                            if (!backdrop) composition->images[j].backdrop_only = false;
                             if (resource.release != NULL) {
                                 resource.release(resource.data, resource.user);
                             }
@@ -1344,7 +1346,7 @@ static sulfur_status resolve_texture(struct conversion *conversion, const sulfur
             }
         }
         if (image == NULL) {
-            unsupported(conversion, node, "url", failures);
+            unsupported(conversion, node, value->name, failures);
             return SULFUR_STATUS_SUCCESS;
         }
     }
@@ -1371,9 +1373,64 @@ static sulfur_status resolve_texture(struct conversion *conversion, const sulfur
     binding->texture.enabled = true;
     binding->texture.image = binding->published.image = composition->image_count++;
     composition->images[binding->texture.image] =
-        (sulfur_mesh_image){.path = path, .image = image, .has_transparency = transparent};
+        (sulfur_mesh_image){.path = path, .image = image, .has_transparency = transparent, .backdrop_only = backdrop};
     composition->image_bytes += bytes;
     return SULFUR_STATUS_SUCCESS;
+}
+
+static sulfur_status resolve_texture(struct conversion *conversion, const sulfur_x3d_node *node, bool backdrop)
+{
+    sulfur_x3d *model = conversion->model;
+    struct x3d_binding *binding = &model->bindings[node->id];
+    if (binding->texture_resolved) {
+        if (!backdrop && binding->texture.enabled) conversion->composition->images[binding->texture.image].backdrop_only = false;
+        return SULFUR_STATUS_SUCCESS;
+    }
+    binding->texture_resolved = true;
+    binding->texture = sulfur_mesh_map_default();
+    binding->texture.flip_v = true;
+    binding->texture.wrap_u = document_boolean(conversion, node, "repeatS") ?
+        SULFUR_TEXTURE_WRAP_REPEAT : SULFUR_TEXTURE_WRAP_CLAMP;
+    binding->texture.wrap_v = document_boolean(conversion, node, "repeatT") ?
+        SULFUR_TEXTURE_WRAP_REPEAT : SULFUR_TEXTURE_WRAP_CLAMP;
+    const sulfur_x3d_document *document = conversion->document;
+    const bool packed = strcmp(node->type, "PixelTexture") == 0;
+    if (packed) binding->texture.options |= SULFUR_MESH_MAP_NEAREST_U | SULFUR_MESH_MAP_NEAREST_V;
+    const char *field = packed ? "image" : "url";
+    inspect_fields(conversion, node, packed ? "image repeatS repeatT description" : "url repeatS repeatT description load");
+    const sulfur_x3d_node *properties = NULL;
+    for (const sulfur_x3d_node *child = sulfur_x3d_get_node(document, node->first_child);
+         child != NULL; child = sulfur_x3d_get_node(document, child->next_sibling)) {
+        if (strcmp(child->type, "TextureProperties") != 0) {
+            unsupported(conversion, child, NULL, "Unsupported texture child");
+            continue;
+        }
+        const sulfur_x3d_node *resolved = resolved_node(conversion, child, "textureProperties", true);
+        if (resolved == NULL) continue;
+        if (properties != NULL) {
+            return invalid_field(conversion, child, "containerField", "Texture has more than one TextureProperties node");
+        }
+        properties = resolved;
+    }
+    if (properties != NULL) {
+        inspect_fields(conversion, properties, "boundaryModeR boundaryModeS boundaryModeT");
+        inspect_children(conversion, properties);
+        const char *names[] = {"boundaryModeS", "boundaryModeT"};
+        sulfur_texture_wrap *wrap[] = {&binding->texture.wrap_u, &binding->texture.wrap_v};
+        for (unsigned i = 0; i < 2; ++i) {
+            const sulfur_x3d_field *mode = sulfur_x3d_find_field(document, properties->id, names[i]);
+            *wrap[i] = SULFUR_TEXTURE_WRAP_REPEAT;
+            if (mode == NULL || strcmp(mode->value.strings[0], "REPEAT") == 0) continue;
+            if (strcmp(mode->value.strings[0], "CLAMP_TO_EDGE") == 0 ||
+                strcmp(mode->value.strings[0], "CLAMP") == 0) {
+                *wrap[i] = SULFUR_TEXTURE_WRAP_CLAMP;
+            } else {
+                unsupported(conversion, properties, names[i], "Unsupported texture boundary mode");
+            }
+        }
+    }
+    if (!packed && !document_boolean(conversion,node,"load")) return SULFUR_STATUS_SUCCESS;
+    return resolve_texture_image(conversion,node,sulfur_x3d_find_field(document,node->id,field),packed,backdrop,binding);
 }
 
 static sulfur_status apply_material_textures(struct conversion *conversion, const sulfur_x3d_node *node,
@@ -1395,7 +1452,7 @@ static sulfur_status apply_material_textures(struct conversion *conversion, cons
             unsupported(conversion, texture, fields[i], "Unsupported material texture node");
             continue;
         }
-        const sulfur_status status = resolve_texture(conversion, texture);
+        const sulfur_status status = resolve_texture(conversion,texture,false);
         if (status != SULFUR_STATUS_SUCCESS) return status;
         const sulfur_mesh_map loaded = model->bindings[texture->id].texture;
         if (!loaded.enabled) continue;
@@ -1630,7 +1687,7 @@ static sulfur_status resolve_appearance(struct conversion *conversion, const sul
             const sulfur_x3d_material_texture *dedicated = front != NULL ?
                 sulfur_x3d_get_material_texture(conversion->model, front->id, primary) : NULL;
             if (dedicated == NULL || dedicated->texture_node == UINT32_MAX) {
-                status = resolve_texture(conversion, texture);
+                status = resolve_texture(conversion,texture,false);
                 if (status != SULFUR_STATUS_SUCCESS) return status;
                 const struct x3d_binding *source = &conversion->model->bindings[texture->id];
                 sulfur_mesh_map map = source->texture;
@@ -1718,14 +1775,14 @@ static sulfur_status geometry_limit(struct conversion *conversion, const sulfur_
 }
 
 static sulfur_status geometry_properties(struct conversion *conversion, const sulfur_x3d_node *node, bool surface,
-    struct x3d_property_input properties[static X3D_PROPERTY_COUNT])
+    bool allow_coordinates, struct x3d_property_input properties[static X3D_PROPERTY_COUNT])
 {
     const sulfur_x3d_document *document = conversion->document;
     for (const sulfur_x3d_node *child = sulfur_x3d_get_node(document, node->first_child); child != NULL;
          child = sulfur_x3d_get_node(document, child->next_sibling)) {
         const char *type = child->type;
         unsigned kind;
-        if (strcmp(type, "Coordinate") == 0 || strcmp(type, "CoordinateDouble") == 0) {
+        if (allow_coordinates && (strcmp(type, "Coordinate") == 0 || strcmp(type, "CoordinateDouble") == 0)) {
             kind = X3D_COORD;
         } else if (strcmp(type, "Color") == 0 || strcmp(type, "ColorRGBA") == 0) {
             kind = X3D_COLOR;
@@ -1733,6 +1790,8 @@ static sulfur_status geometry_properties(struct conversion *conversion, const su
             kind = X3D_NORMAL;
         } else if (surface && strcmp(type, "TextureCoordinate") == 0) {
             kind = X3D_TEXCOORD;
+        } else if (strcmp(type,"FogCoordinate") == 0) {
+            continue;
         } else {
             unsupported(conversion, child, NULL, "Unsupported geometry property");
             continue;
@@ -2163,6 +2222,319 @@ static sulfur_status build_explicit_mesh(const struct x3d_geometry_type *type,
     return status;
 }
 
+static sulfur_status apply_fog_depths(struct conversion *conversion, const sulfur_x3d_node *node, sulfur_mesh *mesh)
+{
+    const sulfur_x3d_node *fog = NULL;
+    for (const sulfur_x3d_node *child = sulfur_x3d_get_node(conversion->document,node->first_child);
+        child != NULL; child = sulfur_x3d_get_node(conversion->document,child->next_sibling)) {
+        if (strcmp(child->type,"FogCoordinate") != 0) continue;
+        const sulfur_x3d_node *resolved = resolved_node(conversion,child,"fogCoord",true);
+        if (resolved == NULL) continue;
+        if (fog != NULL) return invalid_field(conversion,child,"containerField","Expected only one FogCoordinate");
+        fog = resolved;
+    }
+    if (fog == NULL) return SULFUR_STATUS_SUCCESS;
+    conversion->model->bindings[node->id].published.fog_coord = fog->id;
+    inspect_fields(conversion,fog,"depth");
+    inspect_children(conversion,fog);
+    const sulfur_x3d_field *depth = sulfur_x3d_find_field(conversion->document,fog->id,"depth");
+    if (depth == NULL || depth->count == 0 || mesh == NULL) return SULFUR_STATUS_SUCCESS;
+    if (depth->count > X3D_GEOMETRY_ITEMS) return geometry_limit(conversion,fog,"depth","Too many fog coordinates");
+    sulfur_mesh_mappings maps;
+    sulfur_status status = sulfur_mesh_get_mappings(mesh,&maps);
+    if (status != SULFUR_STATUS_SUCCESS) return status;
+    if (maps.attribute_origins == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
+    float *values = malloc((size_t)maps.vertex_count*sizeof(*values));
+    if (values == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+    for (uint32_t i = 0; i < maps.vertex_count; ++i) {
+        const uint32_t source = maps.attribute_origins[i].position;
+        const double value = depth->value.numbers[source < depth->count ? source : depth->count-1];
+        if (!(value >= 0 && value <= 1)) {
+            status = invalid_field(conversion,fog,"depth","Fog coordinates must be in [0,1]");
+            break;
+        }
+        values[i] = (float)value;
+    }
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_mesh_set_fog_depths(mesh,values,maps.vertex_count);
+    free(values);
+    return status;
+}
+
+static sulfur_status publish_geometry_attributes(struct conversion *conversion, const sulfur_x3d_node *node,
+    bool surface, bool solid, const struct x3d_property_input properties[static X3D_PROPERTY_COUNT], struct x3d_mesh *mesh)
+{
+    sulfur_x3d_binding *binding = &conversion->model->bindings[node->id].published;
+    binding->coord = properties[X3D_COORD].node != NULL ? properties[X3D_COORD].node->id : UINT32_MAX;
+    binding->normal = properties[X3D_NORMAL].node != NULL ? properties[X3D_NORMAL].node->id : UINT32_MAX;
+    binding->color = properties[X3D_COLOR].node != NULL ? properties[X3D_COLOR].node->id : UINT32_MAX;
+    binding->texcoord = properties[X3D_TEXCOORD].node != NULL ? properties[X3D_TEXCOORD].node->id : UINT32_MAX;
+    if (mesh->explicit_mesh == NULL) {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    sulfur_mesh_edit edit;
+    const sulfur_status status = sulfur_mesh_get_edit(mesh->explicit_mesh, &edit);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        mesh->asset = *sulfur_mesh_view(mesh->explicit_mesh);
+        edit.sections[0].double_sided = surface && !solid;
+        edit.sections[0].single_sided = surface && !edit.sections[0].double_sided;
+        edit.sections[0].vertex_color_replaces_diffuse = mesh->asset.colors != NULL;
+        edit.sections[0].vertex_alpha_replaces_opacity =
+            properties[X3D_COLOR].values != NULL && properties[X3D_COLOR].values->tuple_size == 4;
+        edit.sections[0].unlit_uses_emissive = !surface;
+    }
+    return status;
+}
+
+enum x3d_planar_type {
+    X3D_PLANAR_NONE, X3D_ARC_2D, X3D_ARC_CLOSE_2D, X3D_CIRCLE_2D, X3D_DISK_2D,
+    X3D_POLYLINE_2D, X3D_POLYPOINT_2D, X3D_RECTANGLE_2D, X3D_TRIANGLE_SET_2D,
+};
+
+static enum x3d_planar_type planar_geometry(const char *name)
+{
+    static const char *const names[] = {"Arc2D", "ArcClose2D", "Circle2D", "Disk2D",
+        "Polyline2D", "Polypoint2D", "Rectangle2D", "TriangleSet2D"};
+    for (unsigned i = 0; i < sizeof(names) / sizeof(*names); ++i) {
+        if (strcmp(name, names[i]) == 0) return i + 1;
+    }
+    return X3D_PLANAR_NONE;
+}
+
+static size_t generated_geometry_budget(const struct conversion *conversion)
+{
+    return conversion->composition->config->composition.max_geometry_bytes -
+        conversion->composition->geometry_bytes - conversion->model->geometry_bytes;
+}
+
+static sulfur_status build_generated_geometry(struct conversion *conversion, const sulfur_x3d_node *node,
+    const sulfur_mesh_batch *batch, bool surface, struct x3d_mesh *mesh)
+{
+    const size_t budget = generated_geometry_budget(conversion);
+    if (budget <= sizeof(*mesh)) {
+        return geometry_limit(conversion, node, NULL, "Generated geometry exceeds the composition limit");
+    }
+    const sulfur_mesh_build_options options = {.limits = {.max_indices = X3D_GEOMETRY_ITEMS,
+        .max_retained_bytes = budget - sizeof(*mesh), .max_temporary_bytes = 256U << 20},
+        .normals = SULFUR_MESH_NORMAL_KEEP, .deduplication = SULFUR_MESH_DEDUP_SOURCE,
+        .preserve_position_ids = true, .retain_attribute_origins = true};
+    sulfur_status status = sulfur_mesh_build(batch, &options, NULL, 0, NULL, 0, &mesh->explicit_mesh);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        struct x3d_property_input properties[X3D_PROPERTY_COUNT] = {0};
+        status = publish_geometry_attributes(conversion, node, surface, mesh->solid, properties, mesh);
+    } else if (status == SULFUR_STATUS_INVALID_RANGE) {
+        status = geometry_limit(conversion, node, NULL, "Generated geometry exceeds mesh limits or coordinate precision");
+    }
+    return status;
+}
+
+static sulfur_status planar_vertices(struct conversion *conversion, const sulfur_x3d_node *node,
+    enum x3d_planar_type type, struct x3d_mesh *mesh)
+{
+    const bool triangles = type == X3D_TRIANGLE_SET_2D;
+    const bool points = type == X3D_POLYPOINT_2D;
+    const char *field = triangles ? "vertices" : points ? "point" : "lineSegments";
+    inspect_fields(conversion, node, triangles ? "vertices solid" : field);
+    const sulfur_x3d_field *data = sulfur_x3d_find_field(conversion->document, node->id, field);
+    size_t count = data != NULL ? data->count : 0;
+    if (triangles) count -= count % 3;
+    if (count < (points ? 1U : 2U)) return SULFUR_STATUS_SUCCESS;
+    if (count > X3D_GEOMETRY_ITEMS / (triangles || points ? 1U : 2U) ||
+        count > generated_geometry_budget(conversion) / sizeof(sulfur_vec3f)) {
+        return geometry_limit(conversion, node, field, "Planar coordinates exceed the geometry limit");
+    }
+    sulfur_vec3f *positions = calloc(count, sizeof(*positions));
+    sulfur_vec2f *uv = triangles ? calloc(count, sizeof(*uv)) : NULL;
+    uint32_t *indices = triangles ? calloc(count, sizeof(*indices)) : NULL;
+    if (positions == NULL || (triangles && (uv == NULL || indices == NULL))) {
+        free(indices);
+        free(uv);
+        free(positions);
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    for (size_t i = 0; i < count; ++i) {
+        positions[i] = (sulfur_vec3f){(float)data->value.numbers[2 * i], (float)data->value.numbers[2 * i + 1], 0};
+    }
+    uint32_t corners = triangles ? 0 : (uint32_t)count;
+    for (uint32_t i = 0; triangles && i < count; i += 3) {
+        const sulfur_vec3f a = positions[i], b = positions[i + 1], c = positions[i + 2];
+        const double cross = ((double)b.x - a.x) * ((double)c.y - a.y) - ((double)b.y - a.y) * ((double)c.x - a.x);
+        if (cross == 0) continue;
+        const double x = fmin(a.x, fmin(b.x, c.x)), y = fmin(a.y, fmin(b.y, c.y));
+        const double extent = fmax(fmax(a.x, fmax(b.x, c.x)) - x, fmax(a.y, fmax(b.y, c.y)) - y);
+        for (uint32_t j = i; j < i + 3; ++j) {
+            uv[j] = (sulfur_vec2f){(float)((positions[j].x - x) / extent), (float)((positions[j].y - y) / extent)};
+        }
+        indices[corners++] = i;
+        indices[corners++] = i + (cross > 0 ? 1U : 2U);
+        indices[corners++] = i + (cross > 0 ? 2U : 1U);
+    }
+    const sulfur_vec3f normal = {0, 0, 1};
+    const sulfur_mesh_batch batch = {.positions = {positions, count * sizeof(*positions), .count = (uint32_t)count},
+        .normals = {triangles ? &normal : NULL, sizeof(normal), .count = triangles, .rate = SULFUR_MESH_ATTRIBUTE_CONSTANT},
+        .texcoords = {uv, count * sizeof(*uv), .count = triangles ? (uint32_t)count : 0},
+        .topology = triangles ? SULFUR_MESH_INPUT_TRIANGLES : points ? SULFUR_MESH_INPUT_POINTS : SULFUR_MESH_INPUT_LINE_STRIP,
+        .vertices = indices, .corner_count = corners, .material = UINT32_MAX};
+    const sulfur_status status = corners != 0 ? build_generated_geometry(conversion, node, &batch, triangles, mesh) :
+        SULFUR_STATUS_SUCCESS;
+    free(indices);
+    free(uv);
+    free(positions);
+    return status;
+}
+
+static sulfur_status planar_circular(struct conversion *conversion, const sulfur_x3d_node *node,
+    enum x3d_planar_type type, struct x3d_mesh *mesh)
+{
+    enum { TURN_SEGMENTS = 128 };
+    const double turn = 2 * SULFUR_MATH_PI_F64;
+    const bool disk = type == X3D_DISK_2D, closed_arc = type == X3D_ARC_CLOSE_2D;
+    inspect_fields(conversion, node, disk ? "innerRadius outerRadius solid" :
+        closed_arc ? "radius startAngle endAngle closureType solid" :
+        type == X3D_ARC_2D ? "radius startAngle endAngle" : "radius");
+    const char *radius_field = disk ? "outerRadius" : "radius";
+    const double radius = document_number(conversion, node, radius_field, 1);
+    const double inner = disk ? document_number(conversion, node, "innerRadius", 0) : 0;
+    if (!(radius >= 1e-12f && radius <= 1e12f)) {
+        return invalid_field(conversion, node, radius_field, "Radius is outside the supported positive range");
+    }
+    if (!(inner >= 0 && inner <= radius) || (inner != 0 && inner < 1e-12f)) {
+        return invalid_field(conversion, node, "innerRadius", "Inner radius must be within the disk radius range");
+    }
+    const bool arc = closed_arc || type == X3D_ARC_2D;
+    const sulfur_x3d_field *from = sulfur_x3d_find_field(conversion->document, node->id, "startAngle");
+    const sulfur_x3d_field *to = sulfur_x3d_find_field(conversion->document, node->id, "endAngle");
+    const double start = from != NULL ? from->value.numbers[0] * conversion->angle_unit : 0;
+    const double end = to != NULL ? to->value.numbers[0] * conversion->angle_unit : turn / 4;
+    const double difference = end - start;
+    if (!isfinite(difference)) return invalid_field(conversion, node, "endAngle", "Arc angle must be finite");
+    double sweep = arc && difference != 0 && fabs(difference) < turn ? difference : turn;
+    if (sweep < 0) sweep += turn;
+    const bool full = sweep >= turn - 1e-6;
+    if (full) sweep = turn;
+    const uint32_t segments = (uint32_t)fmax(closed_arc ? 3 : 1, ceil(sweep / turn * TURN_SEGMENTS - 1e-5));
+    const sulfur_x3d_field *closure = sulfur_x3d_find_field(conversion->document, node->id, "closureType");
+    const bool chord = closure != NULL && strcmp(closure->value.strings[0], "CHORD") == 0;
+    if (closure != NULL && !chord && strcmp(closure->value.strings[0], "PIE") != 0) {
+        return invalid_field(conversion, node, "closureType", "Expected PIE or CHORD");
+    }
+    if ((disk && (float)inner < (float)radius) || (closed_arc && (!chord || full) && sweep >= 1e-7)) {
+        const double first = arc ? remainder(start, turn) : 0;
+        const sulfur_primitive_disk_desc sector = {.inner_radius = (float)inner, .outer_radius = (float)radius,
+            .radial_segments = 1, .angular_segments = segments, .start_angle = first, .end_angle = first + sweep};
+        return sulfur_primitive_disk_xy(&sector, NULL, &mesh->primitive);
+    }
+
+    sulfur_vec2f coordinates[TURN_SEGMENTS + 1], uv[TURN_SEGMENTS + 2];
+    sulfur_vec3f positions[TURN_SEGMENTS + 2];
+    const sulfur_status status = sulfur_circle_arc_sample_f32((float)radius, arc ? start : 0, sweep, segments, coordinates);
+    if (status != SULFUR_STATUS_SUCCESS) return status;
+    const uint32_t arc_count = segments + !full;
+    for (uint32_t i = 0; i < arc_count; ++i) {
+        positions[i] = (sulfur_vec3f){coordinates[i].x, coordinates[i].y, 0};
+        uv[i] = (sulfur_vec2f){.5f + .5f * coordinates[i].x / (float)radius, .5f + .5f * coordinates[i].y / (float)radius};
+    }
+    uint32_t count = arc_count;
+    if (closed_arc && !chord) {
+        positions[count] = (sulfur_vec3f){0};
+        uv[count++] = (sulfur_vec2f){.5f, .5f};
+    }
+    const sulfur_vec3f normal = {0, 0, 1};
+    const sulfur_mesh_batch batch = {.positions = {positions, count * sizeof(*positions), .count = count},
+        .normals = {closed_arc ? &normal : NULL, sizeof(normal), .count = closed_arc, .rate = SULFUR_MESH_ATTRIBUTE_CONSTANT},
+        .texcoords = {closed_arc ? uv : NULL, count * sizeof(*uv), .count = closed_arc ? count : 0},
+        .topology = closed_arc ? SULFUR_MESH_INPUT_POLYGONS : full ? SULFUR_MESH_INPUT_LINE_LOOP : SULFUR_MESH_INPUT_LINE_STRIP,
+        .corner_count = count, .polygon_sizes = closed_arc ? &count : NULL, .polygon_count = closed_arc,
+        .material = UINT32_MAX};
+    return build_generated_geometry(conversion, node, &batch, closed_arc, mesh);
+}
+
+static sulfur_status planar_from_document(struct conversion *conversion, const sulfur_x3d_node *node,
+    enum x3d_planar_type type, struct x3d_mesh *mesh)
+{
+    inspect_children(conversion, node);
+    mesh->geometry_type = node->type;
+    const sulfur_x3d_field *solid = sulfur_x3d_find_field(conversion->document, node->id, "solid");
+    mesh->solid = solid != NULL && solid->value.boolean;
+    if (type == X3D_RECTANGLE_2D) {
+        inspect_fields(conversion, node, "size solid");
+        const sulfur_x3d_field *size = sulfur_x3d_find_field(conversion->document, node->id, "size");
+        const float width = size != NULL ? (float)size->value.numbers[0] : 2;
+        const float height = size != NULL ? (float)size->value.numbers[1] : 2;
+        if (!(width >= 1e-12f && width <= 1e12f && height >= 1e-12f && height <= 1e12f)) {
+            return invalid_field(conversion, node, "size", "Rectangle dimensions are outside the supported positive range");
+        }
+        const sulfur_primitive_plane_desc desc = {.width = width, .height = height, .x_segments = 1, .y_segments = 1,
+            .normal = {0, 0, 1}, .up = {0, 1, 0}};
+        return sulfur_primitive_plane(&desc, NULL, &mesh->primitive);
+    }
+    return type <= X3D_DISK_2D ? planar_circular(conversion, node, type, mesh) : planar_vertices(conversion, node, type, mesh);
+}
+
+static sulfur_status recover_polygon_faces(struct conversion *conversion,const sulfur_x3d_node *node,
+    struct x3d_topology_input *topology,struct x3d_property_input properties[static X3D_PROPERTY_COUNT],
+    uint32_t **face_ids)
+{
+    const uint32_t largest = topology->largest_run;
+    sulfur_vec3f *points = malloc((size_t)largest*sizeof(*points));
+    uint32_t *indices = malloc(3*(size_t)(largest-2)*sizeof(*indices));
+    *face_ids = malloc((size_t)topology->runs*sizeof(**face_ids));
+    sulfur_status status = points != NULL && indices != NULL && *face_ids != NULL ?
+        SULFUR_STATUS_SUCCESS : SULFUR_STATUS_ALLOCATION_FAILED;
+    for (unsigned kind = X3D_NORMAL; kind < X3D_PROPERTY_COUNT && status == SULFUR_STATUS_SUCCESS; ++kind) {
+        struct x3d_property_input *property = &properties[kind];
+        if (property->attribute.rate == SULFUR_MESH_ATTRIBUTE_FACE && property->packed_indices == NULL) {
+            property->packed_indices = malloc((size_t)topology->runs*sizeof(*property->packed_indices));
+            if (property->packed_indices == NULL) status = SULFUR_STATUS_ALLOCATION_FAILED;
+        }
+    }
+    uint32_t source_corner = 0, corner = 0, face = 0;
+    for (uint32_t run = 0; run < topology->runs && status == SULFUR_STATUS_SUCCESS; ++run) {
+        status = composition_status(conversion->composition);
+        if (status != SULFUR_STATUS_SUCCESS) break;
+        const uint32_t length = topology->sizes[run];
+        const sulfur_vec3f *positions = properties[X3D_COORD].data;
+        for (uint32_t i = 0; i < length; ++i) points[i] = positions[topology->vertices[source_corner+i]];
+        sulfur_vec3d area;
+        status = sulfur_polygon_triangulate_3d_f32(points,length,indices,&area);
+        if (status == SULFUR_STATUS_INVALID_ARGUMENT || status == SULFUR_STATUS_INVALID_RANGE) {
+            unsupported(conversion,node,"coordIndex","Skipped a polygon that could not be triangulated");
+            source_corner += length;
+            status = SULFUR_STATUS_SUCCESS;
+            continue;
+        }
+        if (status != SULFUR_STATUS_SUCCESS) break;
+        memmove(&topology->vertices[corner],&topology->vertices[source_corner],length*sizeof(*topology->vertices));
+        topology->sizes[face] = length;
+        (*face_ids)[face] = run;
+        for (unsigned kind = X3D_NORMAL; kind < X3D_PROPERTY_COUNT; ++kind) {
+            struct x3d_property_input *property = &properties[kind];
+            uint32_t *packed = property->packed_indices;
+            if (property->attribute.rate == SULFUR_MESH_ATTRIBUTE_FACE) {
+                packed[face] = property->index != NULL ? packed[run] : run;
+            } else if (property->attribute.rate == SULFUR_MESH_ATTRIBUTE_CORNER) {
+                memmove(packed+corner,packed+source_corner,length*sizeof(*packed));
+            }
+        }
+        corner += length;
+        source_corner += length;
+        ++face;
+    }
+    if (status == SULFUR_STATUS_SUCCESS && face == topology->runs) status = SULFUR_STATUS_INVALID_RANGE;
+    if (status == SULFUR_STATUS_SUCCESS) {
+        topology->count = corner;
+        topology->faces = topology->runs = face;
+        for (unsigned kind = X3D_NORMAL; kind < X3D_PROPERTY_COUNT; ++kind) {
+            struct x3d_property_input *property = &properties[kind];
+            property->attribute.indices = property->packed_indices;
+            property->attribute.index_count = property->attribute.rate == SULFUR_MESH_ATTRIBUTE_FACE ? face :
+                property->attribute.rate == SULFUR_MESH_ATTRIBUTE_CORNER ? corner : 0;
+        }
+    }
+    free(points);
+    free(indices);
+    return status;
+}
+
 static sulfur_status explicit_mesh_from_document(struct conversion *conversion, const sulfur_x3d_node *node,
     const struct x3d_geometry_type *type, struct x3d_mesh *mesh)
 {
@@ -2173,7 +2545,7 @@ static sulfur_status explicit_mesh_from_document(struct conversion *conversion, 
     struct x3d_property_input properties[X3D_PROPERTY_COUNT] = {0};
     struct x3d_topology_input topology = {0};
     inspect_fields(conversion, node, type->fields);
-    sulfur_status status = geometry_properties(conversion, node, surface, properties);
+    sulfur_status status = geometry_properties(conversion, node, surface, true, properties);
     for (unsigned kind = 0; kind < X3D_PROPERTY_COUNT; ++kind) {
         properties[kind].per_vertex = true;
     }
@@ -2212,7 +2584,7 @@ static sulfur_status explicit_mesh_from_document(struct conversion *conversion, 
             status = default_polygon_texcoords(&topology, &properties[X3D_COORD], &properties[X3D_TEXCOORD]);
         }
         if (status == SULFUR_STATUS_SUCCESS) {
-            const sulfur_mesh_batch batch = {.positions = properties[X3D_COORD].attribute,
+            sulfur_mesh_batch batch = {.positions = properties[X3D_COORD].attribute,
                 .normals = properties[X3D_NORMAL].attribute, .colors = properties[X3D_COLOR].attribute,
                 .texcoords = properties[X3D_TEXCOORD].attribute, .vertices = topology.vertices,
                 .corner_count = topology.count, .polygon_sizes = polygons ? topology.sizes : NULL,
@@ -2226,6 +2598,22 @@ static sulfur_status explicit_mesh_from_document(struct conversion *conversion, 
                 .deduplication = SULFUR_MESH_DEDUP_SOURCE, .combine_sections = true,
                 .preserve_position_ids = true, .retain_attribute_origins = true};
             status = build_explicit_mesh(type, &topology, &batch, &options, &mesh->explicit_mesh);
+            if (ifs && (status == SULFUR_STATUS_INVALID_ARGUMENT || status == SULFUR_STATUS_INVALID_RANGE) &&
+                conversion->composition->config->skip_invalid_polygon_faces) {
+                uint32_t *face_ids = NULL;
+                status = recover_polygon_faces(conversion,node,&topology,properties,&face_ids);
+                if (status == SULFUR_STATUS_SUCCESS && topology.count != 0) {
+                    batch.corner_count = topology.count;
+                    batch.polygon_count = topology.runs;
+                    batch.face_ids = face_ids;
+                    batch.face_count = topology.faces;
+                    batch.normals = properties[X3D_NORMAL].attribute;
+                    batch.colors = properties[X3D_COLOR].attribute;
+                    batch.texcoords = properties[X3D_TEXCOORD].attribute;
+                    status = build_explicit_mesh(type,&topology,&batch,&options,&mesh->explicit_mesh);
+                }
+                free(face_ids);
+            }
             if (status == SULFUR_STATUS_INVALID_ARGUMENT || status == SULFUR_STATUS_INVALID_RANGE) {
                 conversion_diagnostic(conversion->diagnostic, SULFUR_X3D_DIAGNOSTIC_FIELD, node,
                     type->index != NULL ? type->index : type->counts,
@@ -2233,27 +2621,11 @@ static sulfur_status explicit_mesh_from_document(struct conversion *conversion, 
                     "Cannot build geometry: check degenerate elements, coordinate precision, and mesh limits");
             }
         }
-        if (status == SULFUR_STATUS_SUCCESS) {
-            sulfur_mesh_edit edit;
-            status = sulfur_mesh_get_edit(mesh->explicit_mesh, &edit);
-            mesh->asset = *sulfur_mesh_view(mesh->explicit_mesh);
-            if (status == SULFUR_STATUS_SUCCESS) {
-                edit.sections[0].double_sided = surface && !document_boolean(conversion, node, "solid");
-                edit.sections[0].single_sided = surface && !edit.sections[0].double_sided;
-                edit.sections[0].vertex_color_replaces_diffuse = mesh->asset.colors != NULL;
-                edit.sections[0].vertex_alpha_replaces_opacity =
-                    properties[X3D_COLOR].values != NULL && properties[X3D_COLOR].values->tuple_size == 4;
-                edit.sections[0].unlit_uses_emissive = !surface;
-            }
-        }
     }
-    const sulfur_x3d_node *coord = properties[X3D_COORD].node, *normal = properties[X3D_NORMAL].node,
-        *color = properties[X3D_COLOR].node, *texcoord = properties[X3D_TEXCOORD].node;
-    sulfur_x3d_binding *binding = &conversion->model->bindings[node->id].published;
-    binding->coord = coord != NULL ? coord->id : UINT32_MAX;
-    binding->normal = normal != NULL ? normal->id : UINT32_MAX;
-    binding->color = color != NULL ? color->id : UINT32_MAX;
-    binding->texcoord = texcoord != NULL ? texcoord->id : UINT32_MAX;
+    if (status == SULFUR_STATUS_SUCCESS) status = apply_fog_depths(conversion,node,mesh->explicit_mesh);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = publish_geometry_attributes(conversion, node, surface, document_boolean(conversion, node, "solid"), properties, mesh);
+    }
     mesh->geometry_type = type->name;
     for (unsigned kind = 0; kind < X3D_PROPERTY_COUNT; ++kind) {
         free(properties[kind].data);
@@ -2261,6 +2633,1134 @@ static sulfur_status explicit_mesh_from_document(struct conversion *conversion, 
     }
     free(topology.vertices);
     free(topology.sizes);
+    return status;
+}
+
+static sulfur_status elevation_from_document(struct conversion *conversion, const sulfur_x3d_node *node,
+    struct x3d_mesh *mesh)
+{
+    inspect_fields(conversion, node, "ccw solid colorPerVertex normalPerVertex creaseAngle height xDimension zDimension xSpacing zSpacing");
+    const sulfur_x3d_document *document = conversion->document;
+    const sulfur_x3d_field *x = sulfur_x3d_find_field(document, node->id, "xDimension");
+    const sulfur_x3d_field *z = sulfur_x3d_find_field(document, node->id, "zDimension");
+    const sulfur_x3d_field *height = sulfur_x3d_find_field(document, node->id, "height");
+    const int32_t columns = x != NULL ? x->value.integers[0] : 0;
+    const int32_t rows = z != NULL ? z->value.integers[0] : 0;
+    if (columns < 0 || rows < 0) {
+        return invalid_field(conversion, node, columns < 0 ? "xDimension" : "zDimension",
+            "Grid dimensions must be nonnegative");
+    }
+    const float spacing_x = document_number(conversion, node, "xSpacing", 1);
+    const float spacing_z = document_number(conversion, node, "zSpacing", 1);
+    if (!(spacing_x > 0 && spacing_z > 0)) {
+        return invalid_field(conversion, node, !(spacing_x > 0) ? "xSpacing" : "zSpacing",
+            "Grid spacing must be greater than zero");
+    }
+    const double crease = document_number(conversion, node, "creaseAngle", 0) * conversion->angle_unit;
+    if (!isfinite(crease) || crease < 0) {
+        return invalid_field(conversion, node, "creaseAngle", "Crease angle must be finite and nonnegative");
+    }
+    struct x3d_property_input properties[X3D_PROPERTY_COUNT] = {0};
+    sulfur_status status = geometry_properties(conversion, node, true, false, properties);
+    if (status != SULFUR_STATUS_SUCCESS || columns < 2 || rows < 2) {
+        return status;
+    }
+    const uint64_t count = (uint64_t)columns * (uint32_t)rows;
+    const uint64_t cells = (uint64_t)(columns - 1) * (uint32_t)(rows - 1);
+    if (count > X3D_GEOMETRY_ITEMS || cells * 6 > X3D_GEOMETRY_ITEMS) {
+        return geometry_limit(conversion, node, "height", "Grid exceeds the geometry item limit");
+    }
+    if (height == NULL || height->count != count) {
+        return invalid_field(conversion, node, "height", "Height count must match xDimension times zDimension");
+    }
+    const size_t available = conversion->composition->config->composition.max_geometry_bytes -
+        conversion->composition->geometry_bytes - conversion->model->geometry_bytes;
+    if (available <= sizeof(*mesh) || cells * 6 * sizeof(uint32_t) > available - sizeof(*mesh)) {
+        return geometry_limit(conversion, node, "height", "Grid indices exceed the composition geometry limit");
+    }
+
+    float *samples = malloc((size_t)count * sizeof(*samples));
+    if (samples == NULL) {
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    for (size_t i = 0; i < count; ++i) {
+        samples[i] = (float)height->value.numbers[i];
+    }
+    const sulfur_elevation_frame frame = {.column = {1,0,0}, .row = {0,0,1}, .up = {0,1,0}};
+    const sulfur_primitive_elevation_desc grid = {.samples = samples, .sample_count = (size_t)count,
+        .columns = (uint32_t)columns, .rows = (uint32_t)rows, .spacing_x = spacing_x, .spacing_z = spacing_z,
+        .height_scale = 1, .diagonal = SULFUR_ELEVATION_DIAGONAL_BACKWARD, .frame = &frame,
+        .reverse_winding = !document_boolean(conversion, node, "ccw"), .retain_sources = true,
+        .topology_only = true, .max_working_bytes = 64U << 20};
+    sulfur_primitive_mesh *primitive = NULL;
+    status = sulfur_primitive_elevation_grid(&grid, NULL, &primitive);
+    free(samples);
+    if (status == SULFUR_STATUS_INVALID_ARGUMENT || status == SULFUR_STATUS_INVALID_RANGE) {
+        return geometry_limit(conversion, node, "height", "Grid exceeds coordinate precision or working memory limits");
+    }
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+
+    sulfur_mesh_section section;
+    sulfur_mesh_asset grid_asset;
+    status = sulfur_mesh_asset_from_primitive(primitive, &section, 1, &grid_asset);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        sulfur_primitive_mesh_destroy(primitive);
+        return status;
+    }
+    const uint32_t corners = grid_asset.index_count, triangles = corners / 3U;
+    const struct x3d_topology_input topology = {.vertices = primitive->indices, .count = corners};
+    properties[X3D_NORMAL].per_vertex = document_boolean(conversion, node, "normalPerVertex");
+    properties[X3D_COLOR].per_vertex = document_boolean(conversion, node, "colorPerVertex");
+    properties[X3D_TEXCOORD].per_vertex = true;
+    for (unsigned kind = X3D_NORMAL; kind < X3D_PROPERTY_COUNT && status == SULFUR_STATUS_SUCCESS; ++kind) {
+        status = pack_geometry_property(conversion, node, kind, &topology, (uint32_t)cells, &properties[kind], mesh);
+        sulfur_mesh_attribute *attribute = &properties[kind].attribute;
+        if (status == SULFUR_STATUS_SUCCESS && attribute->data != NULL && attribute->rate == SULFUR_MESH_ATTRIBUTE_FACE) {
+            attribute->indices = primitive->source_cells;
+            attribute->index_count = triangles;
+        }
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        const uint32_t vertices = primitive->geometry.vertex_count;
+        const sulfur_mesh_attribute positions = {.data = primitive->positions,
+            .byte_count = vertices * sizeof(*primitive->positions), .stride = sizeof(*primitive->positions),
+            .count = vertices};
+        const sulfur_mesh_attribute default_uv = {.data = grid_asset.texcoords,
+            .byte_count = vertices * sizeof(*grid_asset.texcoords), .count = vertices};
+        const sulfur_mesh_batch batch = {.positions = positions,
+            .normals = properties[X3D_NORMAL].attribute, .colors = properties[X3D_COLOR].attribute,
+            .texcoords = properties[X3D_TEXCOORD].node != NULL ? properties[X3D_TEXCOORD].attribute : default_uv,
+            .vertices = primitive->indices, .corner_count = corners, .face_ids = primitive->source_cells,
+            .face_count = triangles, .topology = SULFUR_MESH_INPUT_TRIANGLES, .group = section.group, .material = UINT32_MAX};
+        const sulfur_mesh_build_options options = {.limits = {.max_indices = X3D_GEOMETRY_ITEMS,
+                .max_retained_bytes = available - sizeof(*mesh), .max_temporary_bytes = 256U << 20},
+            .normals = properties[X3D_NORMAL].node != NULL ? SULFUR_MESH_NORMAL_KEEP :
+                crease > 0 ? SULFUR_MESH_NORMAL_MISSING_SMOOTH : SULFUR_MESH_NORMAL_MISSING_FLAT,
+            .crease_radians = fmin(crease, SULFUR_MATH_PI_F64), .deduplication = SULFUR_MESH_DEDUP_SOURCE,
+            .preserve_position_ids = true, .retain_attribute_origins = true};
+        status = sulfur_mesh_build(&batch, &options, NULL, 0, NULL, 0, &mesh->explicit_mesh);
+        if (status == SULFUR_STATUS_INVALID_RANGE) {
+            status = geometry_limit(conversion, node, "height", "Grid exceeds coordinate precision or mesh limits");
+        }
+    }
+    if (status == SULFUR_STATUS_SUCCESS) status = apply_fog_depths(conversion,node,mesh->explicit_mesh);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = publish_geometry_attributes(conversion, node, true, document_boolean(conversion, node, "solid"), properties, mesh);
+        mesh->geometry_type = "ElevationGrid";
+    }
+    for (unsigned kind = X3D_NORMAL; kind < X3D_PROPERTY_COUNT; ++kind) {
+        free(properties[kind].data);
+    }
+    sulfur_primitive_mesh_destroy(primitive);
+    return status;
+}
+
+static sulfur_status extrusion_from_document(struct conversion *conversion, const sulfur_x3d_node *node,
+    struct x3d_mesh *mesh)
+{
+    inspect_fields(conversion, node, "beginCap endCap ccw convex creaseAngle crossSection spine scale orientation solid");
+    inspect_children(conversion, node);
+    const sulfur_x3d_document *document = conversion->document;
+    const sulfur_x3d_field *profile = sulfur_x3d_find_field(document, node->id, "crossSection");
+    const sulfur_x3d_field *spine = sulfur_x3d_find_field(document, node->id, "spine");
+    const sulfur_x3d_field *scale = sulfur_x3d_find_field(document, node->id, "scale");
+    const sulfur_x3d_field *rotation = sulfur_x3d_find_field(document, node->id, "orientation");
+    static const sulfur_vec2d default_profile[] = {{1,1},{1,-1},{-1,-1},{-1,1},{1,1}};
+    static const sulfur_vec3d default_spine[] = {{0,0,0},{0,1,0}};
+    const size_t profile_count = profile != NULL ? profile->count : 5;
+    const size_t spine_count = spine != NULL ? spine->count : 2;
+    const size_t scale_count = scale != NULL ? scale->count : 0;
+    const size_t rotation_count = rotation != NULL ? rotation->count : 0;
+    if ((scale_count > 1 && scale_count < spine_count) || (rotation_count > 1 && rotation_count < spine_count)) {
+        return invalid_field(conversion, node, scale_count > 1 && scale_count < spine_count ? "scale" : "orientation",
+            "Extrusion requires a single value or at least one value for every spine point");
+    }
+    const double crease = document_number(conversion, node, "creaseAngle", 0) * conversion->angle_unit;
+    if (!isfinite(crease) || crease < 0) {
+        return invalid_field(conversion, node, "creaseAngle", "Crease angle must be finite and nonnegative");
+    }
+    if (profile_count < 2 || spine_count < 2) {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    if (profile_count > 4096 || spine_count > X3D_GEOMETRY_ITEMS ||
+        (uint64_t)(profile_count - 1) * (spine_count - 1) > X3D_GEOMETRY_ITEMS / 6U) {
+        return geometry_limit(conversion, node, "spine", "Extrusion exceeds the geometry item limit");
+    }
+    const size_t used_scales = scale_count > spine_count ? spine_count : scale_count;
+    const size_t used_rotations = rotation_count > spine_count ? spine_count : rotation_count;
+    const size_t available = conversion->composition->config->composition.max_geometry_bytes -
+        conversion->composition->geometry_bytes - conversion->model->geometry_bytes;
+    if (available <= sizeof(*mesh)) {
+        return geometry_limit(conversion, node, NULL, "Extrusion exceeds the composition geometry limit");
+    }
+    sulfur_vec2d *profile_values = profile != NULL ? calloc(profile_count, sizeof(*profile_values)) : NULL;
+    sulfur_vec3d *spine_values = spine != NULL ? calloc(spine_count, sizeof(*spine_values)) : NULL;
+    sulfur_vec2d *scales = used_scales != 0 ? calloc(used_scales, sizeof(*scales)) : NULL;
+    sulfur_vec4d *orientations = used_rotations != 0 ? calloc(used_rotations, sizeof(*orientations)) : NULL;
+    sulfur_status status = SULFUR_STATUS_SUCCESS;
+    if ((profile != NULL && profile_values == NULL) || (spine != NULL && spine_values == NULL) ||
+        (used_scales != 0 && scales == NULL) || (used_rotations != 0 && orientations == NULL)) {
+        status = SULFUR_STATUS_ALLOCATION_FAILED;
+        goto cleanup;
+    }
+    for (size_t i = 0; profile != NULL && i < profile_count; ++i) {
+        profile_values[i] = (sulfur_vec2d){profile->value.numbers[i * 2], profile->value.numbers[i * 2 + 1]};
+    }
+    for (size_t i = 0; spine != NULL && i < spine_count; ++i) {
+        spine_values[i] = coordinate_value(spine->value.numbers + i * 3);
+    }
+    for (size_t i = 0; i < used_scales; ++i) {
+        scales[i] = (sulfur_vec2d){scale->value.numbers[i * 2], scale->value.numbers[i * 2 + 1]};
+        if (scales[i].x <= 0 || scales[i].y <= 0) {
+            status = invalid_field(conversion, node, "scale", "Extrusion scale components must be positive");
+            goto cleanup;
+        }
+    }
+    for (size_t i = 0; i < used_rotations; ++i) {
+        const double *r = rotation->value.numbers + i * 4;
+        const double angle = r[3] * conversion->angle_unit;
+        if (!isfinite(angle) || (angle != 0 && r[0] == 0 && r[1] == 0 && r[2] == 0)) {
+            status = invalid_field(conversion, node, "orientation", "A nonzero rotation requires a finite angle and nonzero axis");
+            goto cleanup;
+        }
+        orientations[i] = (sulfur_vec4d){r[0],r[1],r[2],angle};
+    }
+
+    const sulfur_vec2d *points = profile != NULL ? profile_values : default_profile;
+    const sulfur_vec3d *path = spine != NULL ? spine_values : default_spine;
+    const sulfur_vec2d last_profile = points[profile_count - 1];
+    const sulfur_vec3d last_spine = path[spine_count - 1];
+    const bool closed_profile = points[0].x == last_profile.x && points[0].y == last_profile.y;
+    const bool closed_spine = path[0].x == last_spine.x && path[0].y == last_spine.y && path[0].z == last_spine.z;
+    if (fmax(fabs(path[0].x), fmax(fabs(path[0].y), fabs(path[0].z))) > 65536) {
+        mesh->origin = path[0];
+        mesh->rebased = true;
+    }
+    const sulfur_primitive_extrusion_desc extrusion = {.cross_section = points, .spine = path, .scales = scales,
+        .orientations = orientations, .cross_section_count = (uint32_t)profile_count, .spine_count = (uint32_t)spine_count,
+        .scale_count = (uint32_t)used_scales, .orientation_count = (uint32_t)used_rotations,
+        .origin = mesh->origin, .crease_radians = fmin(crease, SULFUR_MATH_PI_F64),
+        .max_indices = X3D_GEOMETRY_ITEMS, .max_retained_bytes = available - sizeof(*mesh),
+        .closed_profile = closed_profile, .closed_spine = closed_spine,
+        .begin_cap = document_boolean(conversion, node, "beginCap"),
+        .end_cap = document_boolean(conversion, node, "endCap"),
+        .reverse_winding = !document_boolean(conversion, node, "ccw"), .retain_sources = true};
+    status = sulfur_primitive_extrusion(&extrusion, NULL, &mesh->primitive);
+    if (status == SULFUR_STATUS_INVALID_ARGUMENT) {
+        status = invalid_field(conversion, node, "crossSection", "Extrusion cap requires a simple polygon");
+    } else if (status == SULFUR_STATUS_INVALID_RANGE) {
+        status = geometry_limit(conversion, node, NULL, "Extrusion exceeds precision or geometry limits");
+    }
+    mesh->geometry_type = "Extrusion";
+    mesh->solid = document_boolean(conversion, node, "solid");
+cleanup:
+    free(orientations);
+    free(scales);
+    free(spine_values);
+    free(profile_values);
+    return status;
+}
+
+enum { X3D_NURBS_CONTROLS = 262144, X3D_NURBS_SUBDIVISIONS = 2048 };
+
+struct x3d_nurbs {
+    sulfur_nurbs_surface surface;
+    sulfur_vec3d *points;
+    double *weights, *knots[2];
+    uint32_t subdivisions[2];
+};
+
+static void x3d_nurbs_destroy(struct x3d_nurbs *nurbs)
+{
+    free(nurbs->knots[1]);
+    free(nurbs->knots[0]);
+    free(nurbs->weights);
+    free(nurbs->points);
+}
+
+static int32_t nurbs_integer(const struct conversion *conversion, const sulfur_x3d_node *node, const char *name, int32_t fallback)
+{
+    const sulfur_x3d_field *field = sulfur_x3d_find_field(conversion->document, node->id, name);
+    return field != NULL ? field->value.integers[0] : fallback;
+}
+
+static bool nurbs_cancelled(void *user)
+{
+    return composition_status(user) != SULFUR_STATUS_SUCCESS;
+}
+
+static sulfur_nurbs_tessellation x3d_nurbs_options(struct conversion *conversion, sulfur_vec3d origin, const struct x3d_nurbs *nurbs)
+{
+    return (sulfur_nurbs_tessellation){.origin = origin, .u_subdivisions = nurbs->subdivisions[0],
+        .v_subdivisions = nurbs->subdivisions[1], .limits = {.max_indices = X3D_GEOMETRY_ITEMS,
+        .max_retained_bytes = generated_geometry_budget(conversion) - sizeof(struct x3d_mesh),
+        .cancelled = nurbs_cancelled, .user = conversion->composition}};
+}
+
+static sulfur_status nurbs_child(struct conversion *conversion, const sulfur_x3d_node *child, const char *field,
+    const sulfur_x3d_node **target)
+{
+    const bool implicit_coord = strcmp(field, "controlPoint") == 0 && child->container_field != NULL &&
+        strcmp(child->container_field, "coord") == 0 &&
+        sulfur_x3d_find_field(conversion->document, child->id, "containerField") == NULL;
+    const sulfur_x3d_node *resolved = resolved_node(conversion, child, implicit_coord ? "coord" : field, true);
+    if (resolved == NULL) return SULFUR_STATUS_SUCCESS;
+    if (*target != NULL) return invalid_field(conversion, child, "containerField", "Duplicate NURBS property");
+    *target = resolved;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static bool nurbs_seam(const sulfur_x3d_field *points, const double *weights, uint32_t u, uint32_t v,
+    uint32_t order, unsigned axis)
+{
+    const uint32_t length = axis == 0 ? u : v, lines = axis == 0 ? v : u, stride = axis == 0 ? 1 : u;
+    if (length <= order) return false;
+    for (uint32_t row = 0; row < lines; ++row) {
+        const uint32_t first = axis == 0 ? row * u : row, last = first + (length - 1) * stride;
+        const unsigned width = points->tuple_size;
+        for (unsigned i = 0; i < width; ++i) {
+            if (points->value.numbers[(size_t)first * width + i] != points->value.numbers[(size_t)last * width + i]) {
+                return false;
+            }
+        }
+        for (uint32_t i = 0; weights != NULL && i + 1 < order; ++i) {
+            if (weights[first + i * stride] != 1 || weights[last - i * stride] != 1) return false;
+        }
+    }
+    return true;
+}
+
+static bool x3d_nurbs_axis_valid(const sulfur_nurbs_axis *axis)
+{
+    sulfur_vec2d domain;
+    if (sulfur_nurbs_axis_domain(axis, &domain) != SULFUR_STATUS_SUCCESS) return false;
+    for (uint32_t i = axis->order - 1; i < axis->count; ++i) {
+        const double knot = axis->knots[i];
+        if (knot > domain.x && knot < domain.y && knot == axis->knots[i - axis->order + 1]) return false;
+    }
+    return true;
+}
+
+static sulfur_status x3d_nurbs_load(struct conversion *conversion, const sulfur_x3d_node *node,
+    const sulfur_x3d_field *points, bool surface, bool texture, struct x3d_nurbs *nurbs)
+{
+    const sulfur_x3d_document *document = conversion->document;
+    const char *orders[] = {surface ? "uOrder" : "order", "vOrder"};
+    const char *knots[] = {surface ? "uKnot" : "knot", "vKnot"};
+    const char *closures[] = {surface ? "uClosed" : "closed", "vClosed"};
+    const char *tessellation[] = {surface ? "uTessellation" : "tessellation", "vTessellation"};
+    const int32_t u = surface ? nurbs_integer(conversion, node, "uDimension", 0) :
+        points != NULL && points->count <= INT32_MAX ? (int32_t)points->count : 0;
+    const int32_t v = surface ? nurbs_integer(conversion, node, "vDimension", 0) : 1;
+    if (u < 0 || v < 0) return invalid_field(conversion, node, u < 0 ? "uDimension" : "vDimension",
+        "NURBS dimensions must be nonnegative");
+    const uint64_t count = (uint64_t)u * v;
+    if (count > X3D_NURBS_CONTROLS) return geometry_limit(conversion, node, "controlPoint", "Too many NURBS controls");
+    if (count == 0 || points == NULL || points->count == 0) return SULFUR_STATUS_SUCCESS;
+    if (points->count < count) return invalid_field(conversion, node, "controlPoint", "Incomplete NURBS control grid");
+    const sulfur_x3d_field *weight = sulfur_x3d_find_field(document, node->id, "weight");
+    const double *weights = weight != NULL && weight->count == count ? weight->value.numbers : NULL;
+    for (uint32_t i = 0; weights != NULL && i < count; ++i) {
+        if (!(weights[i] > 0 && isfinite(weights[i]))) weights = NULL;
+    }
+    if (weight != NULL && weight->count != 0 && weights == NULL) {
+        unsupported(conversion, node, "weight", "Invalid NURBS weights replaced with unit weights");
+    }
+    const uint32_t dimensions[] = {(uint32_t)u, (uint32_t)v};
+    bool periodic[2] = {false, false};
+    sulfur_nurbs_axis *axes[] = {&nurbs->surface.u, &nurbs->surface.v};
+    for (unsigned a = 0; a < (surface ? 2U : 1U); ++a) {
+        const int32_t order = nurbs_integer(conversion, node, orders[a], 3);
+        if (order < 2) return invalid_field(conversion, node, orders[a], "NURBS order must be at least two");
+        if (order > SULFUR_NURBS_MAX_ORDER || dimensions[a] < (uint32_t)order) {
+            unsupported(conversion, node, orders[a], "NURBS order exceeds the supported order or control count");
+            return SULFUR_STATUS_SUCCESS;
+        }
+        const int32_t hint = texture ? 1 : nurbs_integer(conversion, node, tessellation[a], 0);
+        const uint64_t divisions = hint > 0 ? (uint32_t)hint : (hint == 0 ? 2U : (uint32_t)-(int64_t)hint) * (uint64_t)dimensions[a];
+        if (divisions > X3D_NURBS_SUBDIVISIONS) {
+            return geometry_limit(conversion, node, tessellation[a], "NURBS tessellation exceeds the subdivision limit");
+        }
+        nurbs->subdivisions[a] = (uint32_t)divisions;
+        const sulfur_x3d_field *field = sulfur_x3d_find_field(document, node->id, knots[a]);
+        *axes[a] = (sulfur_nurbs_axis){field != NULL ? field->value.numbers : NULL, dimensions[a], (uint32_t)order,
+            field != NULL ? (uint32_t)field->count : 0};
+        if (!x3d_nurbs_axis_valid(axes[a])) {
+            if (field != NULL && field->count != 0) {
+                unsupported(conversion, node, knots[a], "Invalid NURBS knots replaced with a uniform vector");
+            }
+            const sulfur_x3d_field *closed = texture ? NULL : sulfur_x3d_find_field(document, node->id, closures[a]);
+            periodic[a] = closed != NULL && closed->value.boolean && nurbs_seam(points, weights, u, v, order, a);
+            if (periodic[a]) axes[a]->count += (uint32_t)order - 2;
+            axes[a]->knot_count = axes[a]->count + (uint32_t)order;
+            nurbs->knots[a] = calloc(axes[a]->knot_count, sizeof(*nurbs->knots[a]));
+            if (nurbs->knots[a] == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+            const sulfur_status status = sulfur_nurbs_knots_f64(axes[a]->count, axes[a]->order, !periodic[a], nurbs->knots[a]);
+            if (status != SULFUR_STATUS_SUCCESS) return status;
+            axes[a]->knots = nurbs->knots[a];
+        }
+    }
+    const uint32_t columns = axes[0]->count, rows = surface ? axes[1]->count : 1;
+    if ((uint64_t)columns * rows > X3D_NURBS_CONTROLS) {
+        return geometry_limit(conversion, node, "controlPoint", "Periodic NURBS controls exceed the control limit");
+    }
+    const uint32_t stored = columns * rows;
+    nurbs->points = calloc(stored, sizeof(*nurbs->points));
+    nurbs->weights = weights != NULL ? calloc(stored, sizeof(*nurbs->weights)) : NULL;
+    if (nurbs->points == NULL || (weights != NULL && nurbs->weights == NULL)) return SULFUR_STATUS_ALLOCATION_FAILED;
+    for (uint32_t j = 0; j < rows; ++j) {
+        for (uint32_t i = 0; i < columns; ++i) {
+            const uint32_t source = (periodic[1] ? j % (v - 1) : j) * u + (periodic[0] ? i % (u - 1) : i);
+            const double *p = points->value.numbers + (size_t)source * points->tuple_size;
+            const double w = weights != NULL ? weights[source] : 1;
+            const sulfur_vec3d position = {p[0] / w, p[1] / w, points->tuple_size == 3 ? p[2] / w : 0};
+            if (!isfinite(position.x) || !isfinite(position.y) || !isfinite(position.z)) {
+                return geometry_limit(conversion, node, "weight", "NURBS control position exceeds FP64 range");
+            }
+            nurbs->points[i + j * columns] = position;
+            if (weights != NULL) nurbs->weights[i + j * columns] = w;
+        }
+    }
+    nurbs->surface.control_points = nurbs->points;
+    nurbs->surface.weights = nurbs->weights;
+    nurbs->surface.weight_count = weights != NULL ? stored : 0;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static sulfur_nurbs_curve x3d_nurbs_curve(const struct x3d_nurbs *nurbs)
+{
+    return (sulfur_nurbs_curve){nurbs->surface.u, nurbs->surface.control_points, nurbs->surface.weights,
+        nurbs->surface.weight_count};
+}
+
+enum { X3D_INTERPOLATOR_COUNT = 1024, X3D_INTERPOLATOR_BYTES = 64 << 20 };
+
+struct x3d_interpolator_type {
+    const char *name;
+    sulfur_x3d_field_type output;
+    sulfur_animation_interpolator_mode mode;
+    unsigned components;
+    bool array, nurbs, surface;
+};
+
+static const struct x3d_interpolator_type interpolator_types[] = {
+    {"ScalarInterpolator", SULFUR_X3D_SFFLOAT, SULFUR_ANIMATION_INTERPOLATE_LINEAR, .components = 1},
+    {"PositionInterpolator", SULFUR_X3D_SFVEC3F, SULFUR_ANIMATION_INTERPOLATE_LINEAR, .components = 3},
+    {"PositionInterpolator2D", SULFUR_X3D_SFVEC2F, SULFUR_ANIMATION_INTERPOLATE_LINEAR, .components = 2},
+    {"OrientationInterpolator", SULFUR_X3D_SFROTATION, SULFUR_ANIMATION_INTERPOLATE_ROTATION, .components = 4},
+    {"ColorInterpolator", SULFUR_X3D_SFCOLOR, SULFUR_ANIMATION_INTERPOLATE_COLOR, .components = 3},
+    {"CoordinateInterpolator", SULFUR_X3D_MFVEC3F, SULFUR_ANIMATION_INTERPOLATE_LINEAR, .components = 3, .array = true},
+    {"CoordinateInterpolator2D", SULFUR_X3D_MFVEC2F, SULFUR_ANIMATION_INTERPOLATE_LINEAR, .components = 2, .array = true},
+    {"NormalInterpolator", SULFUR_X3D_MFVEC3F, SULFUR_ANIMATION_INTERPOLATE_NORMALS, .components = 3, .array = true},
+    {"SplineScalarInterpolator", SULFUR_X3D_SFFLOAT, SULFUR_ANIMATION_INTERPOLATE_SPLINE, .components = 1},
+    {"SplinePositionInterpolator", SULFUR_X3D_SFVEC3F, SULFUR_ANIMATION_INTERPOLATE_SPLINE, .components = 3},
+    {"SplinePositionInterpolator2D", SULFUR_X3D_SFVEC2F, SULFUR_ANIMATION_INTERPOLATE_SPLINE, .components = 2},
+    {"SquadOrientationInterpolator", SULFUR_X3D_SFROTATION, SULFUR_ANIMATION_INTERPOLATE_SQUAD, .components = 4},
+    {"EaseInEaseOut", SULFUR_X3D_SFFLOAT, SULFUR_ANIMATION_INTERPOLATE_EASE, .components = 2},
+    {"NurbsPositionInterpolator", SULFUR_X3D_SFVEC3F, SULFUR_ANIMATION_INTERPOLATE_LINEAR, .components = 3, .nurbs = true},
+    {"NurbsOrientationInterpolator", SULFUR_X3D_SFROTATION, SULFUR_ANIMATION_INTERPOLATE_ROTATION, .components = 4, .nurbs = true},
+    {"NurbsSurfaceInterpolator", SULFUR_X3D_SFVEC3F, SULFUR_ANIMATION_INTERPOLATE_LINEAR, .components = 3, .nurbs = true, .surface = true},
+};
+
+struct x3d_interpolator {
+    sulfur_x3d_interpolator_info info;
+    const struct x3d_interpolator_type *type;
+    sulfur_animation_interpolator *keys;
+    struct x3d_nurbs nurbs;
+    double angle_unit;
+    uint32_t index;
+};
+
+static const struct x3d_interpolator_type *x3d_interpolator_type(const char *name)
+{
+    for (size_t i = 0; i < sizeof(interpolator_types)/sizeof(interpolator_types[0]); ++i) {
+        if (strcmp(interpolator_types[i].name, name) == 0) {
+            return &interpolator_types[i];
+        }
+    }
+    return NULL;
+}
+
+static void x3d_interpolator_destroy(struct x3d_interpolator *interpolator)
+{
+    if (interpolator != NULL) {
+        free((void *)interpolator->info.def);
+        sulfur_animation_interpolator_destroy(interpolator->keys);
+        x3d_nurbs_destroy(&interpolator->nurbs);
+        free(interpolator);
+    }
+}
+
+static uint64_t x3d_key_bytes(const struct x3d_interpolator_type *type, const sulfur_x3d_interpolator_values *values)
+{
+    const uint64_t outputs = values->key_count != 0 ? values->value_count / values->key_count : 0;
+    return sizeof(double) * ((uint64_t)values->key_count + (uint64_t)type->components *
+        ((uint64_t)values->value_count + values->velocity_count)) + sizeof(float)*type->components*outputs;
+}
+
+static sulfur_status x3d_interpolator_keys(const struct x3d_interpolator *interpolator,
+    const sulfur_x3d_interpolator_values *values, sulfur_animation_interpolator **sampler)
+{
+    const struct x3d_interpolator_type *type = interpolator->type;
+    if ((!type->array && values->key_count != values->value_count) ||
+        (values->key_count != 0 && values->keys == NULL) ||
+        (values->value_count != 0 && values->values == NULL) ||
+        (values->velocity_count != 0 && values->velocities == NULL)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (values->key_count > 65536 || x3d_key_bytes(type, values) > X3D_INTERPOLATOR_BYTES) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    for (uint32_t i = 0; i < values->key_count; ++i) {
+        if (fabs(values->keys[i]) > FLT_MAX) {
+            return SULFUR_STATUS_INVALID_RANGE;
+        }
+    }
+    const double *keys = values->values;
+    double *rotations = NULL;
+    if (type->output == SULFUR_X3D_SFROTATION && values->value_count != 0) {
+        rotations = malloc((size_t)values->value_count * 4 * sizeof(*rotations));
+        if (rotations == NULL) {
+            return SULFUR_STATUS_ALLOCATION_FAILED;
+        }
+        for (uint32_t i = 0; i < values->value_count; ++i) {
+            const double *r = values->values+4*i;
+            const double radians = r[3]*interpolator->angle_unit;
+            sulfur_quatd q = {0,0,0,1};
+            if (!isfinite(r[0]) || !isfinite(r[1]) || !isfinite(r[2]) || !isfinite(radians) ||
+                (radians != 0 && sulfur_quatd_from_axis_angle((sulfur_vec3d){r[0],r[1],r[2]}, radians, &q) != SULFUR_STATUS_SUCCESS)) {
+                free(rotations);
+                return SULFUR_STATUS_INVALID_ARGUMENT;
+            }
+            memcpy(rotations+4*i,(double[]){q.x,q.y,q.z,q.w},4*sizeof(double));
+        }
+        keys = rotations;
+    }
+    const sulfur_animation_interpolator_desc description = {
+        .mode = type->mode, .keys = values->keys, .values = keys, .velocities = values->velocities,
+        .key_count = values->key_count, .value_count = values->value_count, .velocity_count = values->velocity_count,
+        .components = type->components, .closed = values->closed, .normalize_velocity = values->normalize_velocity,
+    };
+    const sulfur_status status = sulfur_animation_interpolator_create(&description, sampler);
+    free(rotations);
+    return status;
+}
+
+static sulfur_status x3d_load_interpolator(struct conversion *conversion, const sulfur_x3d_node *node,
+    const struct x3d_interpolator_type *type)
+{
+    sulfur_x3d *model = conversion->model;
+    const sulfur_x3d_document *document = conversion->document;
+    if (model->interpolator_count + conversion->composition->interpolator_count >= X3D_INTERPOLATOR_COUNT) {
+        return geometry_limit(conversion, node, NULL, "Composed interpolator count limit exceeded");
+    }
+    const bool easing = type->mode == SULFUR_ANIMATION_INTERPOLATE_EASE;
+    struct x3d_interpolator *interpolator = calloc(1, sizeof(*interpolator));
+    if (interpolator == NULL) {
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    model->bindings[node->id].interpolator = interpolator;
+    interpolator->type = type;
+    interpolator->angle_unit = conversion->angle_unit;
+    interpolator->info = (sulfur_x3d_interpolator_info){.node_type = type->name, .source_node = node->id,
+        .input_field = "set_fraction", .input_type = type->surface ? SULFUR_X3D_SFVEC2F : SULFUR_X3D_SFFLOAT,
+        .output_field = type->surface ? "position_changed" : easing ? "modifiedFraction_changed" : "value_changed",
+        .output_type = type->output, .normal_field = type->surface ? "normal_changed" : NULL,
+        .normal_type = type->surface ? SULFUR_X3D_SFVEC3F : SULFUR_X3D_RAW,
+        .upper = {1,1}};
+    if (node->def != NULL) {
+        interpolator->info.def = strdup(node->def);
+        if (interpolator->info.def == NULL) {
+            return SULFUR_STATUS_ALLOCATION_FAILED;
+        }
+    }
+    uint64_t bytes = sizeof(*interpolator);
+    sulfur_status status = SULFUR_STATUS_SUCCESS;
+    if (type->nurbs) {
+        const sulfur_x3d_node *control = NULL;
+        for (const sulfur_x3d_node *child = sulfur_x3d_get_node(document, node->first_child);
+             child != NULL && status == SULFUR_STATUS_SUCCESS; child = sulfur_x3d_get_node(document, child->next_sibling)) {
+            if (strcmp(child->type,"Coordinate") == 0 || strcmp(child->type,"CoordinateDouble") == 0) {
+                status = nurbs_child(conversion, child, "controlPoint", &control);
+            } else if (strncmp(child->type,"Metadata",8) != 0) {
+                unsupported(conversion, child, NULL, "Unsupported NURBS interpolator child");
+            }
+        }
+        const sulfur_x3d_field *points = control != NULL ? sulfur_x3d_find_field(document, control->id, "point") : NULL;
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = x3d_nurbs_load(conversion, node, points, type->surface, true, &interpolator->nurbs);
+        }
+        struct x3d_nurbs *nurbs = &interpolator->nurbs;
+        if (status == SULFUR_STATUS_SUCCESS && nurbs->points != NULL) {
+            sulfur_nurbs_axis *axes[] = {&nurbs->surface.u, &nurbs->surface.v};
+            bytes += (size_t)axes[0]->count*(type->surface ? axes[1]->count : 1U) * sizeof(sulfur_vec3d) +
+                nurbs->surface.weight_count*sizeof(double);
+            for (unsigned i = 0; i < (type->surface ? 2U : 1U); ++i) {
+                sulfur_nurbs_axis *axis = axes[i];
+                bytes += (size_t)axis->knot_count*sizeof(double);
+                if (nurbs->knots[i] == NULL) {
+                    nurbs->knots[i] = malloc(axis->knot_count*sizeof(double));
+                    if (nurbs->knots[i] == NULL) {
+                        return SULFUR_STATUS_ALLOCATION_FAILED;
+                    }
+                    memcpy(nurbs->knots[i], axis->knots, axis->knot_count*sizeof(double));
+                    axis->knots = nurbs->knots[i];
+                }
+                sulfur_vec2d domain;
+                if (sulfur_nurbs_axis_domain(axis, &domain) != SULFUR_STATUS_SUCCESS) {
+                    return invalid_field(conversion, node, "knot", "Invalid NURBS interpolator domain");
+                }
+                if (i == 0) {
+                    interpolator->info.lower.x = domain.x;
+                    interpolator->info.upper.x = domain.y;
+                } else {
+                    interpolator->info.lower.y = domain.x;
+                    interpolator->info.upper.y = domain.y;
+                }
+            }
+        }
+    } else {
+        const sulfur_x3d_field *key = sulfur_x3d_find_field(document, node->id, "key");
+        const sulfur_x3d_field *value = sulfur_x3d_find_field(document, node->id, easing ? "easeInEaseOut" : "keyValue");
+        const sulfur_x3d_field *velocity = sulfur_x3d_find_field(document, node->id, "keyVelocity");
+        const sulfur_x3d_field *closed = sulfur_x3d_find_field(document, node->id, "closed");
+        const sulfur_x3d_field *normalize = sulfur_x3d_find_field(document, node->id, "normalizeVelocity");
+        const sulfur_x3d_interpolator_values fields = {
+            .keys = key != NULL ? key->value.numbers : NULL, .key_count = key != NULL ? key->count : 0,
+            .values = value != NULL ? value->value.numbers : NULL, .value_count = value != NULL ? value->count : 0,
+            .velocities = velocity != NULL ? velocity->value.numbers : NULL, .velocity_count = velocity != NULL ? velocity->count : 0,
+            .closed = closed != NULL && closed->value.boolean, .normalize_velocity = normalize != NULL && normalize->value.boolean};
+        bytes += x3d_key_bytes(type, &fields);
+        if (bytes <= X3D_INTERPOLATOR_BYTES - conversion->composition->interpolator_bytes - model->interpolator_bytes) {
+            status = x3d_interpolator_keys(interpolator, &fields, &interpolator->keys);
+        }
+        if (status == SULFUR_STATUS_INVALID_ARGUMENT) {
+            return invalid_field(conversion, node, "keyValue", "Invalid interpolator keys or values");
+        }
+        if (fields.key_count != 0) {
+            interpolator->info.key_count = fields.key_count;
+            interpolator->info.lower.x = fields.keys[0];
+            interpolator->info.upper.x = fields.keys[fields.key_count-1];
+        }
+    }
+    if (status == SULFUR_STATUS_INVALID_RANGE ||
+        bytes > X3D_INTERPOLATOR_BYTES - conversion->composition->interpolator_bytes - model->interpolator_bytes) {
+        return geometry_limit(conversion, node, NULL, "Interpolator data exceeds the composition limit");
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        ++model->interpolator_count;
+        model->interpolator_bytes += bytes;
+        inspect_fields(conversion, node, type->nurbs ? "knot order weight uDimension vDimension uOrder vOrder uKnot vKnot" :
+            "key keyValue keyVelocity closed normalizeVelocity easeInEaseOut");
+    }
+    return status;
+}
+
+static sulfur_status prepare_interpolators(struct conversion *conversion, uint32_t count)
+{
+    for (uint32_t i = 0; i < count; ++i) {
+        const sulfur_x3d_node *node = sulfur_x3d_get_node(conversion->document, i);
+        const struct x3d_interpolator_type *type = node->use == NULL ? x3d_interpolator_type(node->type) : NULL;
+        if (type == NULL) {
+            continue;
+        }
+        const sulfur_x3d_node *parent = sulfur_x3d_get_node(conversion->document, node->parent);
+        while (parent != NULL && strcmp(parent->type, "ProtoDeclare") != 0 &&
+            strcmp(parent->type, "ExternProtoDeclare") != 0 && strcmp(parent->type, "Script") != 0) {
+            parent = sulfur_x3d_get_node(conversion->document, parent->parent);
+        }
+        if (parent == NULL) {
+            const sulfur_status status = x3d_load_interpolator(conversion, node, type);
+            if (status != SULFUR_STATUS_SUCCESS) {
+                return status;
+            }
+        }
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static sulfur_status publish_interpolators(struct composition *composition)
+{
+    sulfur_x3d *model = composition->root;
+    if (composition->interpolator_count == 0) {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    model->interpolators = calloc(composition->interpolator_count, sizeof(*model->interpolators));
+    if (model->interpolators == NULL) {
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    model->authored_interpolator_count = model->interpolator_count = composition->interpolator_count;
+    uint32_t index = 0;
+    for (sulfur_x3d *source = model; source != NULL; source = source->next_document) {
+        for (uint32_t i = 0; i < source->binding_count; ++i) {
+            struct x3d_interpolator *interpolator = source->bindings[i].interpolator;
+            if (interpolator != NULL) {
+                interpolator->index = index;
+                interpolator->info.document = source->document_index;
+                model->interpolators[index++] = interpolator;
+            }
+        }
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static bool nurbs_renderable(const char *name)
+{
+    return strcmp(name,"NurbsCurve") == 0 || strcmp(name,"NurbsPatchSurface") == 0 ||
+        strcmp(name,"NurbsTrimmedSurface") == 0 || strcmp(name,"NurbsSweptSurface") == 0 ||
+        strcmp(name,"NurbsSwungSurface") == 0;
+}
+
+struct nurbs_polyline {
+    sulfur_vec3d *points;
+    uint32_t count;
+};
+
+static bool nurbs_same_point(sulfur_vec3d a, sulfur_vec3d b)
+{
+    const double scale = fmax(1, fmax(fabs(a.x),fmax(fabs(a.y),fabs(a.z))));
+    return fabs(a.x-b.x) <= scale*1e-12 && fabs(a.y-b.y) <= scale*1e-12 && fabs(a.z-b.z) <= scale*1e-12;
+}
+
+static sulfur_status nurbs_curve_points(struct conversion *conversion, const sulfur_x3d_node *node, struct nurbs_polyline *line)
+{
+    const sulfur_x3d_document *document = conversion->document;
+    const bool polyline = strcmp(node->type,"ContourPolyline2D") == 0;
+    const bool planar = polyline || strcmp(node->type,"NurbsCurve2D") == 0;
+    const sulfur_x3d_node *source = node;
+    if (!planar) {
+        source = NULL;
+        sulfur_status status = SULFUR_STATUS_SUCCESS;
+        for (const sulfur_x3d_node *child = sulfur_x3d_get_node(document,node->first_child);
+            child != NULL && status == SULFUR_STATUS_SUCCESS; child = sulfur_x3d_get_node(document,child->next_sibling)) {
+            if (strcmp(child->type,"Coordinate") == 0 || strcmp(child->type,"CoordinateDouble") == 0) {
+                status = nurbs_child(conversion,child,"controlPoint",&source);
+            } else {
+                unsupported(conversion,child,NULL,"Unsupported NURBS curve property");
+            }
+        }
+        if (status != SULFUR_STATUS_SUCCESS || source == NULL) return status;
+    }
+    inspect_fields(conversion,node,polyline ? "controlPoint point" :
+        planar ? "controlPoint weight knot order closed tessellation" : "weight knot order closed tessellation");
+    if (planar) inspect_children(conversion,node);
+    else {
+        inspect_fields(conversion,source,"point");
+        inspect_children(conversion,source);
+    }
+    const sulfur_x3d_field *points = sulfur_x3d_find_field(document,source->id,planar ? "controlPoint" : "point");
+    if (polyline) {
+        if (points == NULL) points = sulfur_x3d_find_field(document,source->id,"point");
+        if (points == NULL || points->count == 0) return SULFUR_STATUS_SUCCESS;
+        if (points->count > 4096) return geometry_limit(conversion,node,"controlPoint","Too many contour points");
+        line->points = calloc(points->count,sizeof(*line->points));
+        if (line->points == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+        for (size_t i = 0; i < points->count; ++i) {
+            const sulfur_vec3d p = {points->value.numbers[2*i],points->value.numbers[2*i+1],0};
+            if (line->count == 0 || !nurbs_same_point(p,line->points[line->count-1])) line->points[line->count++] = p;
+        }
+        return SULFUR_STATUS_SUCCESS;
+    }
+
+    struct x3d_nurbs input = {0};
+    sulfur_status status = x3d_nurbs_load(conversion,node,points,false,false,&input);
+    sulfur_nurbs_parameter *parameters = NULL;
+    double *values = NULL;
+    sulfur_nurbs_curve_result *sampled = NULL;
+    uint32_t count = 0;
+    if (status == SULFUR_STATUS_SUCCESS && input.points != NULL) {
+        const sulfur_nurbs_curve curve = x3d_nurbs_curve(&input);
+        const sulfur_nurbs_limits limits = {.max_samples = 4096, .cancelled = nurbs_cancelled, .user = conversion->composition};
+        status = sulfur_nurbs_axis_sample(&curve.axis,input.subdivisions[0],&limits,&parameters,&count);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            line->points = calloc(count,sizeof(*line->points));
+            values = calloc(count,sizeof(*values));
+            sampled = calloc(count,sizeof(*sampled));
+            if (line->points == NULL || values == NULL || sampled == NULL) status = SULFUR_STATUS_ALLOCATION_FAILED;
+        }
+        if (status == SULFUR_STATUS_SUCCESS) {
+            for (uint32_t i = 0; i < count; ++i) values[i] = parameters[i].value;
+            status = sulfur_nurbs_curve_evaluate_many_f64(&curve,values,count,&limits,sampled);
+        }
+        for (uint32_t i = 0; status == SULFUR_STATUS_SUCCESS && i < count; ++i) {
+            const sulfur_vec3d p = sampled[i].position;
+            if (line->count != 0 && nurbs_same_point(p,line->points[line->count-1])) continue;
+            if (parameters[i].break_before) status = invalid_field(conversion,node,"knot","Disconnected NURBS segments");
+            else line->points[line->count++] = p;
+        }
+    }
+    free(sampled);
+    free(values);
+    free(parameters);
+    x3d_nurbs_destroy(&input);
+    return status;
+}
+
+static sulfur_status nurbs_read_contour(struct conversion *conversion, const sulfur_x3d_node *node, sulfur_contour_f64 *contour)
+{
+    inspect_fields(conversion,node,"");
+    const sulfur_x3d_document *document = conversion->document;
+    sulfur_status status = SULFUR_STATUS_SUCCESS;
+    for (const sulfur_x3d_node *source = sulfur_x3d_get_node(document,node->first_child);
+        source != NULL && status == SULFUR_STATUS_SUCCESS; source = sulfur_x3d_get_node(document,source->next_sibling)) {
+        if (strcmp(source->type,"ContourPolyline2D") != 0 && strcmp(source->type,"NurbsCurve2D") != 0) {
+            unsupported(conversion,source,NULL,"Unsupported contour segment");
+            continue;
+        }
+        const sulfur_x3d_node *curve = resolved_node(conversion,source,"children",true);
+        if (curve == NULL) continue;
+        struct nurbs_polyline line = {0};
+        status = nurbs_curve_points(conversion,curve,&line);
+        if (status == SULFUR_STATUS_SUCCESS && line.count < 2) {
+            status = invalid_field(conversion,curve,"controlPoint","Empty contour segment");
+        }
+        const bool join = contour->count != 0;
+        if (status == SULFUR_STATUS_SUCCESS && join) {
+            const sulfur_vec2d last = contour->points[contour->count-1];
+            if (!nurbs_same_point((sulfur_vec3d){last.x,last.y,0},line.points[0])) {
+                status = invalid_field(conversion,curve,"controlPoint","Contour segments must meet");
+            }
+        }
+        if (status == SULFUR_STATUS_SUCCESS) {
+            const size_t count = contour->count + line.count - join;
+            if (count > 1025) status = geometry_limit(conversion,curve,"controlPoint","Contour exceeds sample limit");
+            else {
+                sulfur_vec2d *points = realloc(contour->points,count*sizeof(*points));
+                if (points == NULL) status = SULFUR_STATUS_ALLOCATION_FAILED;
+                else {
+                    contour->points = points;
+                    for (uint32_t i = join; i < line.count; ++i) {
+                        contour->points[contour->count++] = (sulfur_vec2d){line.points[i].x,line.points[i].y};
+                    }
+                }
+            }
+        }
+        free(line.points);
+    }
+    if (status == SULFUR_STATUS_SUCCESS && contour->count >= 4) {
+        const sulfur_vec2d first = contour->points[0], last = contour->points[contour->count-1];
+        contour->closed = nurbs_same_point((sulfur_vec3d){first.x,first.y,0},(sulfur_vec3d){last.x,last.y,0});
+    }
+    if (status == SULFUR_STATUS_SUCCESS && !contour->closed) {
+        status = invalid_field(conversion,node,"children","Contour must form a closed loop");
+    }
+    if (contour->closed) --contour->count;
+    return status;
+}
+
+static sulfur_status nurbs_trimmed_from_document(struct conversion *conversion, const sulfur_x3d_node *node,
+    const sulfur_nurbs_surface *surface, const sulfur_nurbs_tessellation *settings, sulfur_primitive_mesh **mesh)
+{
+    const sulfur_x3d_document *document = conversion->document;
+    sulfur_contour_f64 contours[64] = {0};
+    size_t count = 0;
+    sulfur_status status = SULFUR_STATUS_SUCCESS;
+    for (const sulfur_x3d_node *child = sulfur_x3d_get_node(document,node->first_child);
+        child != NULL && status == SULFUR_STATUS_SUCCESS; child = sulfur_x3d_get_node(document,child->next_sibling)) {
+        if (strcmp(child->type,"Contour2D") != 0) continue;
+        const sulfur_x3d_node *contour = resolved_node(conversion,child,"trimmingContour",true);
+        if (contour == NULL) continue;
+        if (count == sizeof(contours)/sizeof(*contours)) {
+            status = geometry_limit(conversion,node,"trimmingContour","Too many trimming contours");
+        } else {
+            status = nurbs_read_contour(conversion,contour,&contours[count++]);
+        }
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_nurbs_trimmed_surface_tessellate(surface,settings,contours,count,mesh);
+        if (status == SULFUR_STATUS_INVALID_ARGUMENT) {
+            status = invalid_field(conversion,node,"trimmingContour","Invalid domain, intersections, nesting or contour winding");
+        }
+    }
+    for (size_t i = 0; i < count; ++i) free(contours[i].points);
+    return status;
+}
+
+static sulfur_status nurbs_sweep_from_document(struct conversion *conversion, const sulfur_x3d_node *node,
+    bool swung, struct x3d_mesh *mesh)
+{
+    inspect_fields(conversion,node,"ccw solid");
+    const sulfur_x3d_document *document = conversion->document;
+    const sulfur_x3d_node *profile = NULL, *trajectory = NULL;
+    const char *profile_field = swung ? "profileCurve" : "crossSectionCurve";
+    sulfur_status status = SULFUR_STATUS_SUCCESS;
+    for (const sulfur_x3d_node *child = sulfur_x3d_get_node(document,node->first_child);
+        child != NULL && status == SULFUR_STATUS_SUCCESS; child = sulfur_x3d_get_node(document,child->next_sibling)) {
+        const bool named = sulfur_x3d_find_field(document,child->id,"containerField") != NULL;
+        const bool planar = strcmp(child->type,"NurbsCurve2D") == 0 || strcmp(child->type,"ContourPolyline2D") == 0;
+        const bool path = planar ? swung && (named ? strcmp(child->container_field,"trajectoryCurve") == 0 : profile != NULL) :
+            !swung && strcmp(child->type,"NurbsCurve") == 0;
+        if (planar || path) {
+            const char *field = named ? (path ? "trajectoryCurve" : profile_field) :
+                (planar ? "children" : "geometry");
+            status = nurbs_child(conversion,child,field,path ? &trajectory : &profile);
+        } else {
+            unsupported(conversion,child,NULL,"Unsupported NURBS sweep property");
+        }
+    }
+    if (status != SULFUR_STATUS_SUCCESS || profile == NULL || trajectory == NULL) return status;
+    if (generated_geometry_budget(conversion) <= sizeof(*mesh)) {
+        return geometry_limit(conversion,node,NULL,"NURBS sweep exceeds the composition limit");
+    }
+    struct nurbs_polyline section = {0}, spine = {0};
+    status = nurbs_curve_points(conversion,profile,&section);
+    if (status == SULFUR_STATUS_SUCCESS) status = nurbs_curve_points(conversion,trajectory,&spine);
+    sulfur_vec2d *points = NULL;
+    if (status == SULFUR_STATUS_SUCCESS && section.count >= 2 && spine.count >= 2) {
+        points = calloc(section.count,sizeof(*points));
+        if (points == NULL) status = SULFUR_STATUS_ALLOCATION_FAILED;
+        else {
+            for (uint32_t i = 0; i < section.count; ++i) {
+                const sulfur_vec3d p = section.points[i];
+                points[i] = swung ? (sulfur_vec2d){p.y,p.x} : (sulfur_vec2d){-p.x,p.y};
+            }
+            if (swung) {
+                for (uint32_t i = 0; i < spine.count; ++i) {
+                    spine.points[i] = (sulfur_vec3d){spine.points[i].x,0,spine.points[i].y};
+                }
+            }
+            const bool closed_section = nurbs_same_point(section.points[0],section.points[section.count-1]);
+            const bool closed_spine = nurbs_same_point(spine.points[0],spine.points[spine.count-1]);
+            if (closed_section) points[section.count-1] = points[0];
+            if (closed_spine) spine.points[spine.count-1] = spine.points[0];
+            const sulfur_vec3d first = spine.points[0];
+            if (fmax(fabs(first.x),fmax(fabs(first.y),fabs(first.z))) > 65536) {
+                mesh->origin = first;
+                mesh->rebased = true;
+            }
+            const sulfur_primitive_extrusion_desc desc = {.cross_section = points, .cross_section_count = section.count,
+                .spine = spine.points, .spine_count = spine.count, .closed_profile = closed_section, .closed_spine = closed_spine,
+                .origin = mesh->origin, .crease_radians = SULFUR_MATH_PI_F64, .max_indices = X3D_GEOMETRY_ITEMS,
+                .max_retained_bytes = generated_geometry_budget(conversion)-sizeof(*mesh),
+                .reverse_winding = !document_boolean(conversion,node,"ccw")};
+            status = sulfur_primitive_extrusion(&desc,NULL,&mesh->primitive);
+            if (status == SULFUR_STATUS_INVALID_RANGE) status = geometry_limit(conversion,node,NULL,"NURBS sweep exceeds geometry limits");
+            mesh->solid = document_boolean(conversion,node,"solid");
+            mesh->geometry_type = node->type;
+        }
+    }
+    free(points);
+    free(spine.points);
+    free(section.points);
+    return status;
+}
+
+static uint32_t nurbs_set_root(struct x3d_binding *bindings, uint32_t key)
+{
+    uint32_t root = key;
+    while (bindings[root / 2].nurbs_axis_root[root % 2] != root) {
+        root = bindings[root / 2].nurbs_axis_root[root % 2];
+    }
+    while (key != root) {
+        uint32_t *parent = &bindings[key / 2].nurbs_axis_root[key % 2];
+        const uint32_t next = *parent;
+        *parent = root;
+        key = next;
+    }
+    return root;
+}
+
+static void nurbs_set_join(struct x3d_binding *bindings, uint32_t a, uint32_t b)
+{
+    a = nurbs_set_root(bindings,a);
+    b = nurbs_set_root(bindings,b);
+    if (a == b) return;
+    if (a > b) {
+        const uint32_t swap = a;
+        a = b;
+        b = swap;
+    }
+    bindings[b / 2].nurbs_axis_root[b % 2] = a;
+    uint32_t *divisions = &bindings[a / 2].nurbs_divisions[a % 2];
+    if (*divisions < bindings[b / 2].nurbs_divisions[b % 2]) *divisions = bindings[b / 2].nurbs_divisions[b % 2];
+}
+
+static sulfur_status nurbs_set_collect(struct conversion *conversion, const sulfur_x3d_node *set)
+{
+    enum { MAX_PATCHES = 64 };
+    const sulfur_x3d_document *document = conversion->document;
+    inspect_fields(conversion,set,"tessellationScale bboxCenter bboxSize");
+    const float scale = document_number(conversion,set,"tessellationScale",1);
+    if (!isfinite(scale) || scale < 0) return invalid_field(conversion,set,"tessellationScale","Expected a nonnegative scale");
+    struct { const sulfur_x3d_node *node; struct x3d_nurbs patch; } members[MAX_PATCHES] = {0};
+    unsigned count = 0;
+    size_t control_budget = (64U << 20) / (sizeof(sulfur_vec3d) + sizeof(double));
+    sulfur_status status = SULFUR_STATUS_SUCCESS;
+    struct x3d_binding *bindings = conversion->model->bindings;
+    for (const sulfur_x3d_node *child = sulfur_x3d_get_node(document,set->first_child);
+        child != NULL && status == SULFUR_STATUS_SUCCESS; child = sulfur_x3d_get_node(document,child->next_sibling)) {
+        if (strcmp(child->type,"NurbsPatchSurface") != 0 && strcmp(child->type,"NurbsTrimmedSurface") != 0) {
+            unsupported(conversion,child,NULL,"Unsupported NurbsSet member");
+            continue;
+        }
+        const sulfur_x3d_node *node = resolved_node(conversion,child,"geometry",true);
+        if (node == NULL) continue;
+        bool seen = false;
+        for (unsigned i = 0; i < count; ++i) seen |= members[i].node == node;
+        if (seen) continue;
+        if (count == MAX_PATCHES) {
+            status = geometry_limit(conversion,set,"geometry","Too many patches in one NurbsSet");
+            break;
+        }
+        const sulfur_x3d_node *control = NULL;
+        for (const sulfur_x3d_node *value = sulfur_x3d_get_node(document,node->first_child);
+            value != NULL && status == SULFUR_STATUS_SUCCESS; value = sulfur_x3d_get_node(document,value->next_sibling)) {
+            if (strcmp(value->type,"Coordinate") == 0 || strcmp(value->type,"CoordinateDouble") == 0) {
+                status = nurbs_child(conversion,value,"controlPoint",&control);
+            }
+        }
+        if (status != SULFUR_STATUS_SUCCESS || control == NULL) continue;
+        const sulfur_x3d_field *points = sulfur_x3d_find_field(document,control->id,"point");
+        if (points != NULL && points->count > control_budget) {
+            status = geometry_limit(conversion,set,"geometry","NurbsSet exceeds the combined control-point limit");
+            break;
+        }
+        struct x3d_nurbs *patch = &members[count].patch;
+        members[count++].node = node;
+        status = x3d_nurbs_load(conversion,node,points,true,false,patch);
+        if (patch->points != NULL) {
+            const size_t stored = (size_t)patch->surface.u.count * patch->surface.v.count;
+            if (stored > control_budget) status = geometry_limit(conversion,set,"geometry","NurbsSet exceeds the combined control-point limit");
+            else control_budget -= stored;
+        }
+        for (unsigned a = 0; status == SULFUR_STATUS_SUCCESS && patch->points != NULL && a < 2; ++a) {
+            const double requested = fmax(1,ceil((double)patch->subdivisions[a]*scale));
+            if (requested > X3D_NURBS_SUBDIVISIONS) {
+                status = geometry_limit(conversion,set,"tessellationScale","Coordinated tessellation exceeds the subdivision limit");
+            } else {
+                const uint32_t key = nurbs_set_root(bindings,2*node->id+a);
+                uint32_t *value = &bindings[key / 2].nurbs_divisions[key % 2];
+                if (*value < requested) *value = (uint32_t)requested;
+            }
+        }
+    }
+    for (unsigned a = 0; status == SULFUR_STATUS_SUCCESS && a < count; ++a) {
+        if (members[a].patch.points == NULL) continue;
+        for (unsigned b = a+1; b < count; ++b) {
+            if (members[b].patch.points == NULL) continue;
+            status = composition_status(conversion->composition);
+            if (status != SULFUR_STATUS_SUCCESS) break;
+            for (unsigned i = SULFUR_NURBS_MIN_U; i <= SULFUR_NURBS_MAX_V; ++i) {
+                for (unsigned j = SULFUR_NURBS_MIN_U; j <= SULFUR_NURBS_MAX_V; ++j) {
+                    if (sulfur_nurbs_boundaries_match(&members[a].patch.surface,i,&members[b].patch.surface,j)) {
+                        nurbs_set_join(bindings,2*members[a].node->id+(i <= SULFUR_NURBS_MAX_U),
+                            2*members[b].node->id+(j <= SULFUR_NURBS_MAX_U));
+                    }
+                }
+            }
+        }
+    }
+    for (unsigned i = 0; i < count; ++i) x3d_nurbs_destroy(&members[i].patch);
+    return status;
+}
+
+static sulfur_status nurbs_sets(struct conversion *conversion, uint32_t count)
+{
+    struct x3d_binding *bindings = conversion->model->bindings;
+    for (uint32_t i = 0; i < count; ++i) {
+        bindings[i].nurbs_axis_root[0] = 2*i;
+        bindings[i].nurbs_axis_root[1] = 2*i+1;
+    }
+    for (uint32_t i = 0; i < count; ++i) {
+        const sulfur_x3d_node *node = sulfur_x3d_get_node(conversion->document,i);
+        if (node == NULL || node->use != NULL || strcmp(node->type,"NurbsSet") != 0) continue;
+        const sulfur_status status = nurbs_set_collect(conversion,node);
+        if (status != SULFUR_STATUS_SUCCESS) return status;
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static sulfur_status nurbs_from_document(struct conversion *conversion, const sulfur_x3d_node *node,
+    struct x3d_mesh *mesh)
+{
+    const bool surface = strcmp(node->type, "NurbsCurve") != 0;
+    const bool trimmed = strcmp(node->type, "NurbsTrimmedSurface") == 0;
+    const bool swung = strcmp(node->type, "NurbsSwungSurface") == 0;
+    if (swung || strcmp(node->type, "NurbsSweptSurface") == 0) {
+        return nurbs_sweep_from_document(conversion, node, swung, mesh);
+    }
+    inspect_fields(conversion, node, surface ? "solid weight uDimension vDimension uOrder vOrder uKnot vKnot "
+        "uClosed vClosed uTessellation vTessellation" : "weight knot order closed tessellation");
+    const sulfur_x3d_node *control = NULL, *texture = NULL;
+    const sulfur_x3d_document *document = conversion->document;
+    sulfur_status status = SULFUR_STATUS_SUCCESS;
+    for (const sulfur_x3d_node *child = sulfur_x3d_get_node(document, node->first_child);
+        child != NULL && status == SULFUR_STATUS_SUCCESS; child = sulfur_x3d_get_node(document, child->next_sibling)) {
+        if (strcmp(child->type, "Coordinate") == 0 || strcmp(child->type, "CoordinateDouble") == 0) {
+            status = nurbs_child(conversion, child, "controlPoint", &control);
+        } else if (surface && (strcmp(child->type, "TextureCoordinate") == 0 || strcmp(child->type, "NurbsTextureCoordinate") == 0)) {
+            status = nurbs_child(conversion, child, "texCoord", &texture);
+        } else if (!trimmed || strcmp(child->type, "Contour2D") != 0) {
+            unsupported(conversion, child, NULL, "Unsupported NURBS property");
+        }
+    }
+    if (status != SULFUR_STATUS_SUCCESS || control == NULL) return status;
+    if (generated_geometry_budget(conversion) <= sizeof(*mesh)) {
+        return geometry_limit(conversion, node, NULL, "NURBS geometry exceeds the composition limit");
+    }
+    inspect_fields(conversion, control, "point");
+    inspect_children(conversion, control);
+    const sulfur_x3d_field *points = sulfur_x3d_find_field(document, control->id, "point");
+    struct x3d_nurbs nurbs = {0}, tex = {0};
+    status = x3d_nurbs_load(conversion, node, points, surface, false, &nurbs);
+    double linear_knots[] = {0, 0, 1, 1};
+    sulfur_vec3d linear_points[4];
+    if (status == SULFUR_STATUS_SUCCESS && texture != NULL && nurbs.points != NULL) {
+        inspect_children(conversion, texture);
+        if (strcmp(texture->type, "NurbsTextureCoordinate") == 0) {
+            inspect_fields(conversion, texture, "controlPoint weight uDimension vDimension uOrder vOrder uKnot vKnot");
+            status = x3d_nurbs_load(conversion, texture, sulfur_x3d_find_field(document, texture->id, "controlPoint"),
+                true, true, &tex);
+        } else {
+            inspect_fields(conversion, texture, "point mapping");
+            const sulfur_x3d_field *uv = sulfur_x3d_find_field(document, texture->id, "point");
+            if (uv != NULL && uv->count == 4) {
+                for (uint32_t i = 0; i < 4; ++i) {
+                    linear_points[i] = (sulfur_vec3d){uv->value.numbers[2 * i], uv->value.numbers[2 * i + 1], 0};
+                }
+                const sulfur_nurbs_axis linear = {linear_knots, 2, 2, 4};
+                tex.surface = (sulfur_nurbs_surface){.u = linear, .v = linear, .control_points = linear_points};
+            } else {
+                unsupported(conversion, texture, "point", "Expected four texture corners in U-fast order");
+            }
+        }
+    }
+    if (status == SULFUR_STATUS_SUCCESS && nurbs.points != NULL) {
+        const sulfur_vec3d first = nurbs.points[0];
+        if (fmax(fabs(first.x), fmax(fabs(first.y), fabs(first.z))) > 65536) {
+            mesh->origin = first;
+            mesh->rebased = true;
+        }
+        if (surface) {
+            struct x3d_binding *bindings = conversion->model->bindings;
+            for (unsigned a = 0; a < 2; ++a) {
+                const uint32_t key = nurbs_set_root(bindings,2*node->id+a);
+                const uint32_t divisions = bindings[key / 2].nurbs_divisions[key % 2];
+                if (divisions != 0) nurbs.subdivisions[a] = divisions;
+            }
+        }
+        sulfur_nurbs_tessellation settings = x3d_nurbs_options(conversion, mesh->origin, &nurbs);
+        settings.texture = tex.surface.control_points != NULL ? &tex.surface : NULL;
+        if (surface) {
+            status = trimmed ? nurbs_trimmed_from_document(conversion, node, &nurbs.surface, &settings, &mesh->primitive) :
+                sulfur_nurbs_surface_tessellate(&nurbs.surface, &settings, &mesh->primitive);
+        } else {
+            const sulfur_nurbs_curve curve = x3d_nurbs_curve(&nurbs);
+            status = sulfur_nurbs_curve_tessellate(&curve, &settings, &mesh->primitive);
+        }
+        if (status == SULFUR_STATUS_INVALID_RANGE) {
+            status = geometry_limit(conversion, node, NULL, "NURBS tessellation exceeds precision or geometry limits");
+        }
+        sulfur_x3d_binding *binding = &conversion->model->bindings[node->id].published;
+        binding->coord = control->id;
+        if (texture != NULL) binding->texcoord = texture->id;
+        mesh->solid = surface && document_boolean(conversion, node, "solid");
+        mesh->geometry_type = node->type;
+    }
+    x3d_nurbs_destroy(&tex);
+    x3d_nurbs_destroy(&nurbs);
     return status;
 }
 
@@ -2403,7 +3903,13 @@ static sulfur_status resolve_geometry(struct conversion *conversion, const sulfu
         return SULFUR_STATUS_ALLOCATION_FAILED;
     }
     const struct x3d_geometry_type *type = explicit_geometry(node->type);
+    const enum x3d_planar_type planar = planar_geometry(node->type);
     sulfur_status status = strcmp(node->type, "Text") == 0 ? text_from_document(conversion, node, mesh) :
+        strcmp(node->type, "ElevationGrid") == 0 ? elevation_from_document(conversion, node, mesh) :
+        strcmp(node->type, "Extrusion") == 0 ? extrusion_from_document(conversion, node, mesh) :
+        planar != X3D_PLANAR_NONE ? planar_from_document(conversion, node, planar, mesh) :
+        nurbs_renderable(node->type) ?
+            nurbs_from_document(conversion, node, mesh) :
         type == NULL ? geometry_from_document(conversion, node, mesh) :
             explicit_mesh_from_document(conversion, node, type, mesh);
     uint64_t bytes = sizeof(*mesh);
@@ -2412,8 +3918,12 @@ static sulfur_status resolve_geometry(struct conversion *conversion, const sulfu
             sizeof(mesh->sections) / sizeof(*mesh->sections), &mesh->asset);
         const sulfur_mesh_asset *asset = &mesh->asset;
         bytes += (uint64_t)asset->vertex_count * (2 * sizeof(sulfur_vec3f) + sizeof(sulfur_vec2f) +
-            (asset->colors != NULL ? sizeof(sulfur_vec4f) : 0) + (asset->tangents != NULL ? sizeof(sulfur_vec4f) : 0)) +
-            (uint64_t)asset->index_count * sizeof(uint32_t);
+            (asset->colors != NULL ? sizeof(sulfur_vec4f) : 0) + (asset->tangents != NULL ? sizeof(sulfur_vec4f) : 0) +
+            (mesh->primitive->source_vertices != NULL ? sizeof(uint32_t) : 0) +
+            (mesh->primitive->position_ids != NULL ? sizeof(uint32_t) : 0)) +
+            (uint64_t)asset->index_count * sizeof(uint32_t) +
+            (mesh->primitive->source_cells != NULL ? (uint64_t)(asset->index_count / 3U) * sizeof(uint32_t) : 0) +
+            sizeof(*mesh->primitive) + mesh->primitive->section_count * sizeof(*mesh->primitive->sections);
     } else if (status == SULFUR_STATUS_SUCCESS && mesh->explicit_mesh != NULL) {
         sulfur_mesh_memory memory;
         status = sulfur_mesh_get_memory(mesh->explicit_mesh, &memory);
@@ -2453,7 +3963,9 @@ static sulfur_status shape_resources(struct conversion *conversion, const sulfur
     for (const sulfur_x3d_node *child = sulfur_x3d_get_node(document, shape->first_child); child != NULL;
          child = sulfur_x3d_get_node(document, child->next_sibling)) {
         if (primitive_type(child->type) != X3D_UNKNOWN || explicit_geometry(child->type) != NULL ||
-            strcmp(child->type, "Text") == 0) {
+            strcmp(child->type, "Text") == 0 || strcmp(child->type, "ElevationGrid") == 0 ||
+            strcmp(child->type, "Extrusion") == 0 || planar_geometry(child->type) != X3D_PLANAR_NONE ||
+            nurbs_renderable(child->type)) {
             const sulfur_x3d_node *resolved = resolved_node(conversion, child, "geometry", true);
             if (resolved != NULL && geometry != NULL) {
                 return invalid_field(conversion, child, "containerField", "Shape can contain only one geometry");
@@ -2558,8 +4070,10 @@ static sulfur_status publish_mesh(struct conversion *conversion, struct x3d_bind
     for (uint32_t i = 0; i < mesh->asset.section_count; ++i) {
         mesh->sections[i].material = 0;
         if (mesh->primitive != NULL) {
-            mesh->sections[i].double_sided = !mesh->solid;
-            mesh->sections[i].single_sided = mesh->solid;
+            const bool surface = mesh->sections[i].topology == SULFUR_MESH_TRIANGLES;
+            mesh->sections[i].double_sided = surface && !mesh->solid;
+            mesh->sections[i].single_sided = surface && mesh->solid;
+            mesh->sections[i].unlit_uses_emissive = !surface;
         }
     }
     mesh->asset.materials = mesh->local_materials;
@@ -2676,6 +4190,9 @@ static sulfur_status spatial_transform(struct conversion *conversion, const sulf
         const sulfur_vec3d origin = {local.m[3], local.m[7], local.m[11]};
         status = sulfur_transform_relative_f32(local, origin, &definition->local);
         definition->placement = (sulfur_scene_placement){.enabled = true, .position = origin};
+        definition->rest.rotation = (sulfur_quatf){(float)transform.rotation.x,(float)transform.rotation.y,
+            (float)transform.rotation.z,(float)transform.rotation.w};
+        definition->separate_rotation = true;
         definition->visible &= transform.scale.x != 0 && transform.scale.y != 0 && transform.scale.z != 0;
     }
     return status;
@@ -2708,24 +4225,263 @@ static sulfur_light_type authored_light_type(const sulfur_x3d_node *node)
     return SULFUR_LIGHT_UNSUPPORTED;
 }
 
+static sulfur_status navigation_from_document(struct conversion *conversion, const sulfur_x3d_node *node,
+    sulfur_scene_navigation *out)
+{
+    inspect_fields(conversion,node,"type speed avatarSize visibilityLimit headlight transitionType transitionTime");
+    inspect_children(conversion,node);
+    sulfur_scene_navigation navigation = sulfur_scene_navigation_default();
+    navigation.headlight = document_boolean(conversion,node,"headlight");
+    navigation.speed = document_number(conversion,node,"speed",1);
+    navigation.visibility_limit = document_number(conversion,node,"visibilityLimit",0);
+    navigation.transition_time = document_number(conversion,node,"transitionTime",1);
+    if (!isfinite(navigation.speed) || navigation.speed < 0) {
+        return invalid_field(conversion,node,"speed","Navigation speed must be finite and nonnegative");
+    }
+    if (!isfinite(navigation.visibility_limit) || navigation.visibility_limit < 0) {
+        return invalid_field(conversion,node,"visibilityLimit","Visibility limit must be finite and nonnegative");
+    }
+    if (!isfinite(navigation.transition_time) || navigation.transition_time < 0) {
+        return invalid_field(conversion,node,"transitionTime","Transition time must be finite and nonnegative");
+    }
+    const sulfur_x3d_field *size = sulfur_x3d_find_field(conversion->document,node->id,"avatarSize");
+    if (size != NULL) {
+        double *dimensions[] = {&navigation.radius,&navigation.eye_height,&navigation.step_height};
+        for (uint32_t i = 0; i < size->count && i < 3; ++i) {
+            if (!isfinite(size->value.numbers[i]) || size->value.numbers[i] < 0) {
+                return invalid_field(conversion,node,"avatarSize","Avatar sizes must be finite and nonnegative");
+            }
+            *dimensions[i] = size->value.numbers[i];
+        }
+    }
+    const sulfur_x3d_field *modes = sulfur_x3d_find_field(conversion->document,node->id,"type");
+    if (modes != NULL) {
+        static const char *const names[] = {"EXAMINE","WALK","FLY","LOOKAT","NONE","ANY"};
+        navigation.mode_count = 0;
+        uint32_t seen = 0;
+        for (uint32_t i = 0; i < modes->count; ++i) {
+            unsigned j = 0;
+            while (j < SULFUR_SCENE_NAV_MODE_COUNT && strcmp(modes->value.strings[i],names[j]) != 0) ++j;
+            if (j == SULFUR_SCENE_NAV_MODE_COUNT) {
+                unsupported(conversion,node,"type","Unimplemented navigation mode");
+            } else if ((seen & (1U << j)) == 0) {
+                seen |= 1U << j;
+                navigation.modes[navigation.mode_count++] = (sulfur_scene_navigation_mode)j;
+            }
+        }
+        if (navigation.mode_count == 0) {
+            navigation.modes[0] = SULFUR_SCENE_NAV_NONE;
+            navigation.mode_count = 1;
+        }
+    }
+    const sulfur_x3d_field *transition = sulfur_x3d_find_field(conversion->document,node->id,"transitionType");
+    for (uint32_t i = 0; transition != NULL && i < transition->count; ++i) {
+        const char *type = transition->value.strings[i];
+        if (strcmp(type,"TELEPORT") == 0) navigation.transition = SULFUR_SCENE_CAMERA_TELEPORT;
+        else if (strcmp(type,"LINEAR") == 0) navigation.transition = SULFUR_SCENE_CAMERA_LINEAR;
+        else if (strcmp(type,"ANIMATE") == 0) navigation.transition = SULFUR_SCENE_CAMERA_SMOOTH;
+        else {
+            unsupported(conversion,node,"transitionType","Unimplemented camera transition");
+            continue;
+        }
+        break;
+    }
+    *out = navigation;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static sulfur_status background_from_document(struct conversion *conversion, const sulfur_x3d_node *node,
+    bool textured, const sulfur_scene_environment **out)
+{
+    inspect_fields(conversion,node,textured ? "skyColor skyAngle groundColor groundAngle transparency" :
+        "skyColor skyAngle groundColor groundAngle transparency frontUrl backUrl leftUrl rightUrl topUrl bottomUrl");
+    const sulfur_x3d_document *document = conversion->document;
+    const sulfur_x3d_field *colors[] = {sulfur_x3d_find_field(document,node->id,"skyColor"),
+        sulfur_x3d_find_field(document,node->id,"groundColor")};
+    const sulfur_x3d_field *angles[] = {sulfur_x3d_find_field(document,node->id,"skyAngle"),
+        sulfur_x3d_find_field(document,node->id,"groundAngle")};
+    const uint32_t count[] = {colors[0] != NULL ? colors[0]->count : 1, colors[1] != NULL ? colors[1]->count : 0};
+    for (unsigned i = 0; i < 2; ++i) {
+        const uint32_t angle_count = angles[i] != NULL ? angles[i]->count : 0;
+        if ((count[i] == 0 ? angle_count != 0 : angle_count + 1 != count[i]) || count[i] > 1024) {
+            return invalid_field(conversion,node,i == 0 ? "skyColor" : "groundColor",
+                "Each gradient must provide one color beyond its angle count");
+        }
+    }
+    struct x3d_background *background = calloc(1,sizeof(*background));
+    if (background == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+    conversion->model->bindings[node->id].background = background;
+    background->stops = calloc(count[0]+count[1]+1,sizeof(*background->stops));
+    if (background->stops == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+    background->backdrop = (sulfur_environment_backdrop){.sky = background->stops, .sky_count = count[0],
+        .ground = background->stops+count[0], .ground_count = count[1],
+        .transparency = document_number(conversion,node,"transparency",0)};
+    for (unsigned i = 0; i < 2; ++i) {
+        sulfur_environment_color_stop *stops = background->stops + (i == 0 ? 0 : count[0]);
+        for (uint32_t j = 0; j < count[i]; ++j) {
+            if (colors[i] != NULL) {
+                const double *rgb = colors[i]->value.numbers + 3*j;
+                stops[j].color = (sulfur_vec3f){(float)rgb[0],(float)rgb[1],(float)rgb[2]};
+                if (!sulfur_appearance_color_valid(stops[j].color) || rgb[0] > 1 || rgb[1] > 1 || rgb[2] > 1) {
+                    return invalid_field(conversion,node,i == 0 ? "skyColor" : "groundColor","Colors must be in [0,1]");
+                }
+            }
+            if (j != 0) {
+                stops[j].angle = (float)(angles[i]->value.numbers[j-1]*conversion->angle_unit);
+                if (stops[j].angle < stops[j-1].angle || stops[j].angle > (i == 0 ? SULFUR_MATH_PI_F32 : SULFUR_MATH_PI_F32*.5f)) {
+                    return invalid_field(conversion,node,i == 0 ? "skyAngle" : "groundAngle",
+                        "Gradient angles must be nondecreasing and within the sphere or hemisphere");
+                }
+            }
+        }
+    }
+    const char *const url_names[] = {"rightUrl","leftUrl","topUrl","bottomUrl","backUrl","frontUrl"};
+    const char *const texture_names[] = {"rightTexture","leftTexture","topTexture","bottomTexture","backTexture","frontTexture"};
+    const struct composition *composition = conversion->composition;
+    unsigned face_size = 128;
+    if (!textured) {
+        for (unsigned i = 0; i < SULFUR_ENVIRONMENT_FACE_COUNT; ++i) {
+            struct x3d_binding image = {.texture = sulfur_mesh_map_default()};
+            const sulfur_status status = resolve_texture_image(conversion,node,sulfur_x3d_find_field(document,node->id,url_names[i]),
+                false,true,&image);
+            if (status != SULFUR_STATUS_SUCCESS) return status;
+            if (image.texture.enabled) background->backdrop.faces[i] = composition->images[image.texture.image].image;
+        }
+    }
+    unsigned seen = 0;
+    for (const sulfur_x3d_node *child = sulfur_x3d_get_node(document,node->first_child); child != NULL;
+        child = sulfur_x3d_get_node(document,child->next_sibling)) {
+        if (strncmp(child->type,"Metadata",8) == 0) continue;
+        unsigned face = 0;
+        while (face < SULFUR_ENVIRONMENT_FACE_COUNT && (child->container_field == NULL ||
+            strcmp(child->container_field,texture_names[face]) != 0)) ++face;
+        if (!textured || face == SULFUR_ENVIRONMENT_FACE_COUNT ||
+            (strcmp(child->type,"ImageTexture") != 0 && strcmp(child->type,"PixelTexture") != 0)) {
+            unsupported(conversion,child,NULL,"Unsupported background child or texture source");
+            continue;
+        }
+        if (seen & (1U << face)) return invalid_field(conversion,child,"containerField","Expected one texture per face");
+        seen |= 1U << face;
+        const sulfur_x3d_node *texture = resolved_node(conversion,child,texture_names[face],true);
+        const sulfur_status status = resolve_texture(conversion,texture,true);
+        if (status != SULFUR_STATUS_SUCCESS) return status;
+        const struct x3d_binding *binding = &conversion->model->bindings[texture->id];
+        if (binding->texture.enabled) {
+            background->backdrop.faces[face] = composition->images[binding->texture.image].image;
+            if (strcmp(texture->type,"PixelTexture") == 0) background->backdrop.nearest_faces |= 1U << face;
+        }
+    }
+    for (unsigned i = 0; i < SULFUR_ENVIRONMENT_FACE_COUNT; ++i) {
+        sulfur_image_info info;
+        if (background->backdrop.faces[i] != NULL &&
+            sulfur_image_get_info(background->backdrop.faces[i],&info) == SULFUR_STATUS_SUCCESS) {
+            const unsigned extent = info.width > info.height ? info.width : info.height;
+            while (face_size < extent && face_size < 512) face_size *= 2;
+        }
+    }
+    background->source = (sulfur_environment_source){.type = SULFUR_ENVIRONMENT_BACKDROP, .backdrop = &background->backdrop};
+    if (sulfur_environment_source_validate(&background->source) != SULFUR_STATUS_SUCCESS) {
+        return invalid_field(conversion,node,"transparency","Transparency must be in [0,1]");
+    }
+    background->environment = sulfur_scene_environment_default(&background->source);
+    background->environment.settings.background_transparency = background->backdrop.transparency;
+    background->backdrop.transparency = 0;
+    background->environment.quality.face_size = face_size;
+    *out = &background->environment;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static sulfur_status fog_from_document(struct conversion *conversion, const sulfur_x3d_node *node,
+    bool local, sulfur_fog *out)
+{
+    inspect_fields(conversion,node,local ? "color fogType visibilityRange enabled" : "color fogType visibilityRange");
+    inspect_children(conversion,node);
+    *out = (sulfur_fog){.color = document_vector(conversion,node,"color",(sulfur_vec3f){1,1,1}),
+        .visibility_range = document_number(conversion,node,"visibilityRange",0),
+        .enabled = !local || document_boolean(conversion,node,"enabled")};
+    const sulfur_x3d_field *mode = sulfur_x3d_find_field(conversion->document,node->id,"fogType");
+    if (mode != NULL) {
+        if (strcmp(mode->value.strings[0],"EXPONENTIAL") == 0) out->mode = SULFUR_FOG_EXPONENTIAL;
+        else if (strcmp(mode->value.strings[0],"LINEAR") != 0) {
+            return invalid_field(conversion,node,"fogType","Expected LINEAR or EXPONENTIAL");
+        }
+    }
+    if (!sulfur_fog_valid(out) || out->color.x > 1 || out->color.y > 1 || out->color.z > 1) {
+        return invalid_field(conversion,node,"visibilityRange","Fog range and color must be within their stated limits");
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static void copy_sensor_text(char *destination,size_t capacity,const char *source)
+{
+    size_t length = source != NULL ? strnlen(source,capacity-1) : 0;
+    while (length != 0 && ((unsigned char)source[length] & 0xc0) == 0x80) --length;
+    if (length != 0) memcpy(destination,source,length);
+    destination[length] = '\0';
+}
+
+enum x3d_sensor_kind {
+    SENSOR_NONE, SENSOR_TOUCH, SENSOR_PLANE, SENSOR_CYLINDER, SENSOR_SPHERE, SENSOR_KEY, SENSOR_STRING,
+    SENSOR_PROXIMITY, SENSOR_VISIBILITY, SENSOR_TRANSFORM, SENSOR_COLLISION,
+};
+
+static enum x3d_sensor_kind x3d_sensor_kind(const char *type)
+{
+    static const char *const names[] = {NULL,"TouchSensor","PlaneSensor","CylinderSensor","SphereSensor",
+        "KeySensor","StringSensor","ProximitySensor","VisibilitySensor","TransformSensor","Collision"};
+    for (unsigned i = 1; i < sizeof(names)/sizeof(names[0]); ++i) {
+        if (strcmp(type,names[i]) == 0) return (enum x3d_sensor_kind)i;
+    }
+    return SENSOR_NONE;
+}
+
+struct x3d_sensor_config {
+    enum x3d_sensor_kind kind;
+    uint32_t target;
+    bool enabled, auto_offset, deletion_allowed;
+    sulfur_vec3d center, size, offset;
+    sulfur_vec2d minimum, maximum;
+    sulfur_quatd axis, orientation;
+    double disk_angle, minimum_angle, maximum_angle, angle;
+    char description[160];
+};
+
 static sulfur_status spatial_definition(struct conversion *conversion, const sulfur_x3d_node *source,
     uint32_t depth, uint32_t *out)
 {
     *out = UINT32_MAX;
+    if (strcmp(source->type, "ROUTE") == 0 || strcmp(source->type, "NurbsSet") == 0 || x3d_interpolator_type(source->type) != NULL ||
+        token_in("BooleanFilter TimeTrigger",source->type)) {
+        return SULFUR_STATUS_SUCCESS;
+    }
     const bool shape = strcmp(source->type, "Shape") == 0;
     const bool transform = strcmp(source->type, "Transform") == 0;
     const bool collision = strcmp(source->type, "Collision") == 0;
     const bool lod = strcmp(source->type, "LOD") == 0;
-    const bool group = strcmp(source->type, "Group") == 0 || collision || lod;
-    const bool viewpoint = strcmp(source->type, "Viewpoint") == 0;
+    const bool billboard = strcmp(source->type,"Billboard") == 0;
+    const bool navigation = strcmp(source->type,"NavigationInfo") == 0;
+    const bool textured_background = strcmp(source->type,"TextureBackground") == 0;
+    const bool background = textured_background || strcmp(source->type,"Background") == 0;
+    const bool time_sensor = strcmp(source->type,"TimeSensor") == 0;
+    const enum x3d_sensor_kind sensor = x3d_sensor_kind(source->type);
+    const bool local_fog = strcmp(source->type,"LocalFog") == 0;
+    const bool fog = local_fog || strcmp(source->type,"Fog") == 0;
+    const bool viewpoint_group = strcmp(source->type, "ViewpointGroup") == 0;
+    const bool switch_node = strcmp(source->type,"Switch") == 0;
+    const bool group = strcmp(source->type, "Group") == 0 || collision || lod || billboard || viewpoint_group || switch_node;
+    const bool viewpoint = strcmp(source->type, "Viewpoint") == 0 || strcmp(source->type, "OrthoViewpoint") == 0;
     const bool inline_node = strcmp(source->type, "Inline") == 0;
     const sulfur_light_type light_type = authored_light_type(source);
     const bool authored_light = light_type != SULFUR_LIGHT_UNSUPPORTED;
-    if (!shape && !transform && !group && !viewpoint && !authored_light && !inline_node) {
+    if (!shape && !transform && !group && !viewpoint && !authored_light && !inline_node && !navigation && !background && !fog && !time_sensor && sensor == SENSOR_NONE) {
         unsupported(conversion, source, NULL, "Unsupported grouping child");
         return SULFUR_STATUS_SUCCESS;
     }
-    const sulfur_x3d_node *node = resolved_node(conversion, source, "children", !viewpoint);
+    const bool proxy = source->container_field != NULL && strcmp(source->container_field,"proxy") == 0;
+    const bool dedicated_navigation = navigation && source->container_field != NULL &&
+        strcmp(source->container_field,"navigationInfo") == 0;
+    const sulfur_x3d_node *node = resolved_node(conversion,source,proxy ? "proxy" :
+        dedicated_navigation ? "navigationInfo" : "children",true);
     if (node == NULL) {
         return SULFUR_STATUS_SUCCESS;
     }
@@ -2752,6 +4508,11 @@ static sulfur_status spatial_definition(struct conversion *conversion, const sul
         return status;
     }
     sulfur_scene_node definition = sulfur_scene_node_default();
+    if (switch_node) {
+        const sulfur_x3d_field *choice = sulfur_x3d_find_field(conversion->document,node->id,"whichChoice");
+        definition.switch_node = true;
+        definition.switch_choice = choice != NULL ? choice->value.integers[0] : -1;
+    }
     definition.id = node->id;
     definition.name = node->def != NULL ? node->def : node->type;
     sulfur_scene *scene = conversion->model->scene;
@@ -2854,7 +4615,98 @@ static sulfur_status spatial_definition(struct conversion *conversion, const sul
         }
         return status;
     }
+    if (sensor != SENSOR_NONE && sensor != SENSOR_COLLISION) {
+        inspect_fields(conversion,node,"enabled description autoOffset axisRotation minPosition maxPosition offset "
+            "diskAngle minAngle maxAngle deletionAllowed center size targetObject");
+        for (const sulfur_x3d_node *child = sulfur_x3d_get_node(conversion->document,node->first_child); child != NULL;
+            child = sulfur_x3d_get_node(conversion->document,child->next_sibling)) {
+            if (strncmp(child->type,"Metadata",8) == 0) continue;
+            if (sensor == SENSOR_TRANSFORM && child->container_field != NULL &&
+                strcmp(child->container_field,"targetObject") == 0) continue;
+            unsupported(conversion,child,NULL,"Unsupported sensor child");
+        }
+        const sulfur_status status = sulfur_scene_add_definition(scene,&definition,&binding->definition);
+        if (status == SULFUR_STATUS_SUCCESS) *out = binding->definition;
+        return status;
+    }
+    if (time_sensor) {
+        inspect_fields(conversion,node,"cycleInterval enabled loop startTime stopTime pauseTime resumeTime description");
+        const char *const names[] = {"cycleInterval","startTime","stopTime","pauseTime","resumeTime"};
+        sulfur_time_sensor_inputs inputs = {.cycle_interval = 1,.enabled = document_boolean(conversion,node,"enabled")};
+        double *values[] = {&inputs.cycle_interval,&inputs.start_time,&inputs.stop_time,&inputs.pause_time,&inputs.resume_time};
+        for (unsigned i = 0; i < sizeof(names)/sizeof(names[0]); ++i) {
+            const sulfur_x3d_field *field = sulfur_x3d_find_field(conversion->document,node->id,names[i]);
+            if (field != NULL) *values[i] = field->value.numbers[0];
+        }
+        if (!(inputs.cycle_interval > 0)) return invalid_field(conversion,node,"cycleInterval","Cycle interval must be positive");
+        const sulfur_x3d_field *loop = sulfur_x3d_find_field(conversion->document,node->id,"loop");
+        inputs.loop = loop != NULL && loop->value.boolean;
+        for (const sulfur_x3d_node *child = sulfur_x3d_get_node(conversion->document,node->first_child); child != NULL;
+            child = sulfur_x3d_get_node(conversion->document,child->next_sibling)) {
+            if (strncmp(child->type,"Metadata",8) != 0) unsupported(conversion,child,NULL,"Unsupported TimeSensor child");
+        }
+        definition.time_sensor = &inputs;
+        const sulfur_x3d_field *description = sulfur_x3d_find_field(conversion->document,node->id,"description");
+        definition.time_sensor_description = description != NULL ? description->value.strings[0] : "";
+        const sulfur_status status = sulfur_scene_add_definition(scene,&definition,&binding->definition);
+        if (status == SULFUR_STATUS_SUCCESS) *out = binding->definition;
+        return status;
+    }
+    if (navigation || background || fog) {
+        sulfur_status status;
+        if (navigation) {
+            definition.has_navigation = true;
+            status = navigation_from_document(conversion,node,&definition.navigation);
+        } else if (background) {
+            status = background_from_document(conversion,node,textured_background,&definition.background);
+        } else {
+            definition.has_fog = true;
+            definition.local_fog = local_fog;
+            status = fog_from_document(conversion,node,local_fog,&definition.fog);
+        }
+        if (status == SULFUR_STATUS_SUCCESS) status = sulfur_scene_add_definition(scene,&definition,&binding->definition);
+        if (status == SULFUR_STATUS_SUCCESS) *out = binding->definition;
+        return status;
+    }
     definition.visible = document_boolean(conversion, node, "visible");
+    definition.billboard = billboard;
+    definition.billboard_axis = document_vector(conversion,node,"axisOfRotation",(sulfur_vec3f){0,1,0});
+    definition.lod = lod;
+    if (lod) {
+        definition.lod_center = document_vector(conversion,node,"center",(sulfur_vec3f){0});
+        const sulfur_x3d_field *force = sulfur_x3d_find_field(conversion->document,node->id,"forceTransitions");
+        definition.force_lod_transitions = force != NULL && force->value.boolean;
+        const sulfur_x3d_field *range = sulfur_x3d_find_field(conversion->document,node->id,"range");
+        if (range != NULL) {
+            for (uint32_t i = 0; i < range->count; ++i) {
+                if (!(range->value.numbers[i] > (i == 0 ? 0 : range->value.numbers[i-1]))) {
+                    return invalid_field(conversion,node,"range","LOD ranges must be positive and increasing");
+                }
+            }
+            definition.lod_ranges = range->value.numbers;
+            definition.lod_range_count = range->count;
+        }
+    }
+    definition.collision_disabled = collision && !document_boolean(conversion,node,"enabled");
+    if (collision) {
+        for (const sulfur_x3d_node *child = sulfur_x3d_get_node(conversion->document,node->first_child);
+            child != NULL; child = sulfur_x3d_get_node(conversion->document,child->next_sibling)) {
+            if (child->container_field != NULL && strcmp(child->container_field,"proxy") == 0) definition.collision_has_proxy = true;
+        }
+    }
+    if (viewpoint_group) {
+        definition.viewpoint_group = true;
+        definition.group_displayed = document_boolean(conversion,node,"displayed");
+        definition.group_center = document_vector(conversion,node,"center",(sulfur_vec3f){0});
+        definition.group_size = document_vector(conversion,node,"size",(sulfur_vec3f){0});
+        if (definition.group_size.x < 0 || definition.group_size.y < 0 || definition.group_size.z < 0) {
+            return invalid_field(conversion,node,"size","Viewpoint group sizes must be nonnegative");
+        }
+        const sulfur_x3d_field *retain = sulfur_x3d_find_field(conversion->document,node->id,"retainUserOffsets");
+        const sulfur_x3d_field *description = sulfur_x3d_find_field(conversion->document,node->id,"description");
+        definition.group_retain_camera_offset = retain != NULL && retain->value.boolean;
+        if (description != NULL && description->value.strings[0][0] != 0) definition.name = description->value.strings[0];
+    }
     if (shape && sulfur_x3d_find_field(conversion->document, node->id, "castShadow") != NULL) {
         if (!x3d_version_four(conversion)) {
             return invalid_field(conversion, node, "castShadow", "Shape.castShadow requires X3D 4.0");
@@ -2902,35 +4754,43 @@ static sulfur_status spatial_definition(struct conversion *conversion, const sul
         status = shape_resources(conversion, node);
     } else if (status == SULFUR_STATUS_SUCCESS) {
         inspect_fields(conversion, node, transform ? "bboxCenter bboxSize visible center rotation scale scaleOrientation translation" :
+            switch_node ? "bboxCenter bboxSize visible whichChoice" :
             collision ? "bboxCenter bboxSize visible enabled" :
-            lod ? "bboxCenter bboxSize visible center range forceTransitions" : "bboxCenter bboxSize visible");
-        if (lod) {
-            unsupported(conversion, node, NULL, "Static rendering uses the first LOD child");
-        }
-        if (collision && document_boolean(conversion, node, "enabled")) {
-            unsupported(conversion, node, "enabled", "Collision detection is unavailable in static scenes");
-        }
+            lod ? "bboxCenter bboxSize visible center range forceTransitions" :
+            billboard ? "bboxCenter bboxSize visible axisOfRotation" :
+            viewpoint_group ? "center size description displayed retainUserOffsets" : "bboxCenter bboxSize visible");
         const sulfur_x3d_document *document = conversion->document;
         for (const sulfur_x3d_node *child = sulfur_x3d_get_node(document, node->first_child);
              child != NULL && status == SULFUR_STATUS_SUCCESS; child = sulfur_x3d_get_node(document, child->next_sibling)) {
-            if (lod && strncmp(child->type, "Metadata", 8) == 0) {
+            if ((lod || viewpoint_group) && strncmp(child->type, "Metadata", 8) == 0) {
                 continue;
             }
-            if (collision && child->container_field != NULL && strcmp(child->container_field, "proxy") == 0) {
-                unsupported(conversion, child, "proxy", "Collision proxy is outside static rendering");
+            if (viewpoint_group && strcmp(child->type,"ViewpointGroup") != 0 && strcmp(child->type,"Viewpoint") != 0 &&
+                strcmp(child->type,"OrthoViewpoint") != 0) {
+                unsupported(conversion,child,NULL,"ViewpointGroup accepts only viewpoints and viewpoint groups");
                 continue;
             }
             uint32_t child_definition, edge;
             status = spatial_definition(conversion, child, depth + 1, &child_definition);
             if (status == SULFUR_STATUS_SUCCESS && child_definition != UINT32_MAX) {
-                status = sulfur_scene_add_definition_child(scene, binding->definition, child_definition, &edge);
+                if (collision && child->container_field != NULL && strcmp(child->container_field,"proxy") == 0) {
+                    sulfur_scene_node wrapper = sulfur_scene_node_default();
+                    wrapper.collision_proxy = true;
+                    wrapper.id = UINT64_MAX - 2;
+                    uint32_t proxy_definition;
+                    status = sulfur_scene_add_definition(scene,&wrapper,&proxy_definition);
+                    if (status == SULFUR_STATUS_SUCCESS) {
+                        status = sulfur_scene_add_definition_child(scene,proxy_definition,child_definition,&edge);
+                        child_definition = proxy_definition;
+                    }
+                }
+                if (status == SULFUR_STATUS_SUCCESS) {
+                    status = sulfur_scene_add_definition_child(scene, binding->definition, child_definition, &edge);
+                }
                 if (status == SULFUR_STATUS_INVALID_RANGE) {
                     conversion_diagnostic(conversion->diagnostic, SULFUR_X3D_DIAGNOSTIC_LIMIT, child, NULL,
                         "Shared hierarchy exceeds Scene depth or occurrence limits");
                 }
-            }
-            if (lod) {
-                break;
             }
         }
     }
@@ -2946,18 +4806,55 @@ static sulfur_status viewpoint_from_document(struct conversion *conversion, cons
     sulfur_x3d *model = conversion->model;
     sulfur_scene_node occurrence = sulfur_scene_node_default();
     sulfur_scene_camera camera = {.forward = {0, 0, -1}, .up = {0, 1, 0}, .minimum_fov = true,
-        .vertical_fov = SULFUR_MATH_PI_F32 / 4, .near_plane = .1f, .far_plane = 1000};
+        .vertical_fov = SULFUR_MATH_PI_F32 / 4, .near_plane = .1f, .far_plane = 1000,
+        .automatic_near = true, .automatic_far = true};
     const char *description = node == NULL ? "Default Viewpoint" : "Viewpoint";
+    uint32_t navigation_definition = UINT32_MAX;
     occurrence.rest.translation = (sulfur_vec3f){0, 0, 10};
     occurrence.id = node == NULL ? UINT64_MAX : node->id;
     if (node != NULL) {
-        inspect_fields(conversion, node, "position orientation fieldOfView description");
-        inspect_children(conversion, node);
-        const sulfur_x3d_field *fov = sulfur_x3d_find_field(conversion->document, node->id, "fieldOfView");
-        if (fov != NULL) camera.vertical_fov = (float)(fov->value.numbers[0] * conversion->angle_unit);
-        if (!(camera.vertical_fov > 0 && camera.vertical_fov < SULFUR_MATH_PI_F32)) {
-            return invalid_field(conversion, node, "fieldOfView", "Field of view must be between zero and pi");
+        inspect_fields(conversion, node, "position orientation fieldOfView description centerOfRotation jump retainUserOffsets "
+            "nearDistance farDistance viewAll");
+        const float near_distance = document_number(conversion,node,"nearDistance",-1);
+        const float far_distance = document_number(conversion,node,"farDistance",-1);
+        if (!(near_distance == -1 || (isfinite(near_distance) && near_distance > 0))) {
+            return invalid_field(conversion,node,"nearDistance","Expected -1 or a positive distance");
         }
+        if (!(far_distance == -1 || (isfinite(far_distance) && far_distance > 0)) ||
+            (near_distance > 0 && far_distance > 0 && near_distance >= far_distance)) {
+            return invalid_field(conversion,node,"farDistance","Expected -1 or a distance beyond the near plane");
+        }
+        camera.automatic_near = near_distance == -1;
+        camera.automatic_far = far_distance == -1;
+        camera.near_plane = near_distance > 0 ? near_distance : far_distance > 0 ? fminf(.1f,far_distance/10) : .1f;
+        camera.far_plane = far_distance > 0 ? far_distance : fmaxf(1000,camera.near_plane*2);
+        const sulfur_vec3f center = document_vector(conversion,node,"centerOfRotation",(sulfur_vec3f){0});
+        camera.center_of_rotation = (sulfur_vec3d){center.x,center.y,center.z};
+        camera.keep_camera_pose = !document_boolean(conversion,node,"jump");
+        const sulfur_x3d_field *retain = sulfur_x3d_find_field(conversion->document,node->id,"retainUserOffsets");
+        const sulfur_x3d_field *frame = sulfur_x3d_find_field(conversion->document,node->id,"viewAll");
+        camera.retain_camera_offset = retain != NULL && retain->value.boolean;
+        camera.frame_on_bind = frame != NULL && frame->value.boolean;
+        for (const sulfur_x3d_node *child = sulfur_x3d_get_node(conversion->document,node->first_child);
+            child != NULL; child = sulfur_x3d_get_node(conversion->document,child->next_sibling)) {
+            if (x3d_version_four(conversion) && strcmp(child->type,"NavigationInfo") == 0 &&
+                !camera.has_navigation) {
+                if (child->container_field != NULL && strcmp(child->container_field,"navigationInfo") != 0) {
+                    unsupported(conversion,child,"containerField","Expected navigationInfo on the viewpoint");
+                    continue;
+                }
+                const sulfur_status status = spatial_definition(conversion,child,1,&navigation_definition);
+                if (status != SULFUR_STATUS_SUCCESS) return status;
+                const sulfur_scene_node *definition = sulfur_scene_get_definition(model->scene,navigation_definition);
+                if (definition != NULL) {
+                    camera.navigation = definition->navigation;
+                    camera.has_navigation = true;
+                }
+            } else if (strncmp(child->type,"Metadata",8) != 0) {
+                unsupported(conversion,child,NULL,"Unsupported viewpoint child");
+            }
+        }
+        const sulfur_x3d_field *fov = sulfur_x3d_find_field(conversion->document, node->id, "fieldOfView");
         occurrence.rest.translation = document_vector(conversion, node, "position", occurrence.rest.translation);
         const sulfur_x3d_field *rotation_field = sulfur_x3d_find_field(conversion->document, node->id, "orientation");
         if (rotation_field != NULL) {
@@ -2966,6 +4863,26 @@ static sulfur_status viewpoint_from_document(struct conversion *conversion, cons
             if (axis_angle[3] != 0 && sulfur_quatf_from_axis_angle(axis, (float)(axis_angle[3] * conversion->angle_unit),
                 &occurrence.rest.rotation) != SULFUR_STATUS_SUCCESS) {
                 return invalid_field(conversion, node, "orientation", "A nonzero rotation requires a nonzero axis");
+            }
+        }
+        if (strcmp(node->type, "OrthoViewpoint") == 0) {
+            static const double default_bounds[] = {-1, -1, 1, 1};
+            if (fov != NULL && fov->count != 4) {
+                return invalid_field(conversion, node, "fieldOfView", "Orthographic field of view requires four bounds");
+            }
+            const double *bounds = fov != NULL ? fov->value.numbers : default_bounds;
+            camera.orthographic = true;
+            camera.orthographic_size = (sulfur_vec2f){(float)(bounds[2] - bounds[0]), (float)(bounds[3] - bounds[1])};
+            camera.orthographic_center = (sulfur_vec2f){(float)(bounds[0] * .5 + bounds[2] * .5),
+                (float)(bounds[1] * .5 + bounds[3] * .5)};
+            if (!(camera.orthographic_size.x > 0 && camera.orthographic_size.y > 0) ||
+                !isfinite(camera.orthographic_size.x) || !isfinite(camera.orthographic_size.y)) {
+                return invalid_field(conversion, node, "fieldOfView", "Orthographic bounds must be finite and increasing");
+            }
+        } else {
+            if (fov != NULL) camera.vertical_fov = (float)(fov->value.numbers[0] * conversion->angle_unit);
+            if (!(camera.vertical_fov > 0 && camera.vertical_fov < SULFUR_MATH_PI_F32)) {
+                return invalid_field(conversion, node, "fieldOfView", "Field of view must be between zero and pi");
             }
         }
         const sulfur_x3d_field *text = sulfur_x3d_find_field(conversion->document, node->id, "description");
@@ -2995,6 +4912,10 @@ static sulfur_status viewpoint_from_document(struct conversion *conversion, cons
     status = sulfur_scene_add_camera(model->scene, &camera, &occurrence.camera);
     if (status == SULFUR_STATUS_SUCCESS) {
         status = sulfur_scene_add_definition(model->scene, &occurrence, definition);
+    }
+    if (status == SULFUR_STATUS_SUCCESS && navigation_definition != UINT32_MAX) {
+        uint32_t edge;
+        status = sulfur_scene_add_definition_child(model->scene,*definition,navigation_definition,&edge);
     }
     return status;
 }
@@ -3044,7 +4965,7 @@ static sulfur_status prepare_document(const sulfur_x3d_document *document, struc
             model->bindings[i].published = (sulfur_x3d_binding){
                 .source_node = node->use == NULL ? i : node->use_target, .definition = UINT32_MAX,
                 .mesh = UINT32_MAX, .appearance = UINT32_MAX, .material = UINT32_MAX, .back_material = UINT32_MAX,
-                .coord = UINT32_MAX, .normal = UINT32_MAX, .color = UINT32_MAX, .texcoord = UINT32_MAX,
+                .coord = UINT32_MAX, .normal = UINT32_MAX, .color = UINT32_MAX, .texcoord = UINT32_MAX, .fog_coord = UINT32_MAX,
                 .texture = UINT32_MAX, .image = UINT32_MAX, .texture_transform = UINT32_MAX, .font_style = UINT32_MAX,
                 .light = UINT32_MAX};
         }
@@ -3059,6 +4980,8 @@ static sulfur_status prepare_document(const sulfur_x3d_document *document, struc
         }
     }
     model->headlight = UINT32_MAX;
+    model->initial_navigation = UINT32_MAX;
+    model->initial_background = model->initial_fog = UINT32_MAX;
     model->default_view = UINT32_MAX;
     sulfur_status status = sulfur_scene_create(NULL, &model->scene);
     if (status == SULFUR_STATUS_SUCCESS) {
@@ -3068,7 +4991,9 @@ static sulfur_status prepare_document(const sulfur_x3d_document *document, struc
     if (status == SULFUR_STATUS_SUCCESS) {
         status = sulfur_scene_set_unit_meters(model->scene, conversion.length_unit);
     }
-    bool background_set = false, navigation_set = false, headlight = true;
+    if (status == SULFUR_STATUS_SUCCESS) status = prepare_interpolators(&conversion, info->node_count);
+    if (status == SULFUR_STATUS_SUCCESS) status = nurbs_sets(&conversion, info->node_count);
+    bool navigation_set = false, headlight = true, extra_headlight = false;
     const sulfur_x3d_node *failed_node = NULL;
     for (const sulfur_x3d_node *node = sulfur_x3d_get_node(document, info->first_node);
          node != NULL && status == SULFUR_STATUS_SUCCESS; node = sulfur_x3d_get_node(document, node->next_sibling)) {
@@ -3078,29 +5003,27 @@ static sulfur_status prepare_document(const sulfur_x3d_document *document, struc
             break;
         }
         if (strcmp(node->type, "Shape") == 0 || strcmp(node->type, "Group") == 0 ||
-            strcmp(node->type, "Transform") == 0 || strcmp(node->type, "Viewpoint") == 0 ||
-            strcmp(node->type, "Inline") == 0 || strcmp(node->type, "LOD") == 0 || strcmp(node->type, "Collision") == 0 || authored_light_type(node) != SULFUR_LIGHT_UNSUPPORTED) {
-            status = spatial_definition(&conversion, node, 1, &model->bindings[node->id].root_definition);
-        } else if (resolved_node(&conversion, node, "children", false) == NULL) {
+            strcmp(node->type, "Transform") == 0 || strcmp(node->type, "Switch") == 0 || strcmp(node->type, "Viewpoint") == 0 || strcmp(node->type, "OrthoViewpoint") == 0 ||
+            strcmp(node->type, "NurbsSet") == 0 || strcmp(node->type, "ViewpointGroup") == 0 ||
+            strcmp(node->type, "Inline") == 0 || strcmp(node->type, "LOD") == 0 || strcmp(node->type, "Billboard") == 0 ||
+            strcmp(node->type, "Collision") == 0 || strcmp(node->type,"NavigationInfo") == 0 ||
+            strcmp(node->type,"Background") == 0 || strcmp(node->type,"TextureBackground") == 0 ||
+            strcmp(node->type,"Fog") == 0 || strcmp(node->type,"LocalFog") == 0 || strcmp(node->type,"TimeSensor") == 0 ||
+            x3d_interpolator_type(node->type) != NULL || x3d_sensor_kind(node->type) != SENSOR_NONE ||
+            token_in("BooleanFilter TimeTrigger",node->type) || authored_light_type(node) != SULFUR_LIGHT_UNSUPPORTED) {
+            uint32_t *definition = &model->bindings[node->id].root_definition;
+            status = spatial_definition(&conversion,node,1,definition);
+            if (status == SULFUR_STATUS_SUCCESS && strcmp(node->type,"NavigationInfo") == 0 && *definition != UINT32_MAX) {
+                const bool enabled = sulfur_scene_get_definition(model->scene,*definition)->navigation.headlight;
+                if (!navigation_set) headlight = enabled;
+                else extra_headlight |= enabled;
+                navigation_set = true;
+            }
+        } else if (strcmp(node->type,"ROUTE") == 0 || resolved_node(&conversion, node, "children", false) == NULL) {
             continue;
         } else if (strcmp(node->type, "WorldInfo") == 0) {
             inspect_fields(&conversion, node, "title info");
             inspect_children(&conversion, node);
-        } else if (strcmp(node->type, "Background") == 0 && !background_set) {
-            background_set = true;
-            inspect_fields(&conversion, node, "skyColor");
-            inspect_children(&conversion, node);
-            const sulfur_x3d_field *sky = sulfur_x3d_find_field(document, node->id, "skyColor");
-            if (root_document && sky != NULL && sky->count == 1) {
-                model->info.background = document_vector(&conversion, node, "skyColor", (sulfur_vec3f){0});
-            } else if (root_document && sky != NULL) {
-                unsupported(&conversion, node, "skyColor", "Only a single sky color is supported");
-            }
-        } else if (strcmp(node->type, "NavigationInfo") == 0 && !navigation_set) {
-            navigation_set = true;
-            inspect_fields(&conversion, node, "headlight");
-            inspect_children(&conversion, node);
-            headlight = document_boolean(&conversion, node, "headlight");
         } else {
             unsupported(&conversion, node, NULL, "Node is outside primitive conversion");
         }
@@ -3111,7 +5034,7 @@ static sulfur_status prepare_document(const sulfur_x3d_document *document, struc
     if (status == SULFUR_STATUS_SUCCESS && root_document && model->description_count == 0) {
         status = viewpoint_from_document(&conversion, NULL, &model->default_view);
     }
-    model->default_headlight = root_document && headlight;
+    model->default_headlight = root_document && (headlight || extra_headlight);
     for (uint32_t i = 0; i < conversion.material_count && status == SULFUR_STATUS_SUCCESS; ++i) {
         uint32_t index;
         status = sulfur_scene_add_material(model->scene, &conversion.materials[i], composition->images, composition->image_count, &index);
@@ -3138,7 +5061,9 @@ struct inline_instance {
     const sulfur_x3d_document *document;
     struct inline_instance **children;
     uint32_t *definitions;
-    uint32_t depth;
+    uint32_t depth, scope;
+    uint32_t *mesh_copies;
+    uint32_t first_route_node;
 };
 
 static void release_inline_instance(struct inline_instance *instance)
@@ -3153,6 +5078,7 @@ static void release_inline_instance(struct inline_instance *instance)
     }
     free(instance->children);
     free(instance->definitions);
+    free(instance->mesh_copies);
 }
 
 static void discard_images(struct composition *composition, uint32_t count, size_t bytes)
@@ -3286,6 +5212,8 @@ static sulfur_status prepare_inline_candidate(struct conversion *conversion, con
     composition->last->next_document = model;
     composition->last = model;
     composition->geometry_bytes += model->geometry_bytes;
+    composition->interpolator_bytes += model->interpolator_bytes;
+    composition->interpolator_count += model->interpolator_count;
     if (composition->root->info.unsupported_count == 0 && model->info.unsupported_count != 0) {
         composition->root->info.first_unsupported = model->info.first_unsupported;
     }
@@ -3439,6 +5367,9 @@ static sulfur_status publish_documents(struct composition *composition, sulfur_s
             const double scale = asset->unit_meters / root_units;
             camera.near_plane = (float)(camera.near_plane * scale);
             camera.far_plane = (float)(camera.far_plane * scale);
+            if (camera.has_navigation) {
+                composition->root->default_headlight |= camera.navigation.headlight;
+            }
             status = sulfur_scene_add_camera(scene, &camera, &index);
             if (status != SULFUR_STATUS_SUCCESS) {
                 return status;
@@ -3458,6 +5389,439 @@ static sulfur_status publish_documents(struct composition *composition, sulfur_s
         material_index += asset->material_count;
         camera_index += asset->camera_count;
         light_index += asset->light_count;
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
+enum { X3D_ROUTE_LIMIT = 4096, X3D_ROUTE_TARGET_LIMIT = 65536 };
+
+enum x3d_route_node_kind {
+    ROUTE_NONE, ROUTE_TIMER, ROUTE_INTERPOLATOR, ROUTE_TRANSFORM, ROUTE_MATERIAL,
+    ROUTE_LIGHT, ROUTE_TEXTURE, ROUTE_VIEW, ROUTE_NAVIGATION, ROUTE_BACKGROUND, ROUTE_FOG,
+    ROUTE_SWITCH, ROUTE_COORDINATE, ROUTE_NORMAL, ROUTE_SENSOR, ROUTE_BOOLEAN_FILTER, ROUTE_TIME_TRIGGER,
+};
+
+struct x3d_route_node {
+    enum x3d_route_node_kind kind;
+    uint32_t scope, source, definition, interpolator, first_field;
+    uint32_t authored_count;
+    uint32_t target_count, *targets;
+    const struct x3d_mesh **target_meshes;
+    double angle_unit;
+    sulfur_spatial_transform transform;
+    sulfur_texture_transform texture;
+    struct x3d_sensor_config *sensor;
+    bool visible;
+    const struct x3d_binding *binding;
+    unsigned major;
+    char *node_type;
+};
+
+struct x3d_route_field {
+    const sulfur_x3d_field_definition *definition;
+    uint32_t node, next;
+};
+
+struct x3d_route {
+    sulfur_x3d_route_info info;
+    uint32_t from, to;
+};
+
+static void x3d_routes_destroy(sulfur_x3d *model)
+{
+    for (uint32_t i = 0; i < model->route_count; ++i) {
+        const sulfur_x3d_route_info *info = &model->routes[i].info;
+        free((void *)info->from_node);
+        free((void *)info->from_field);
+        free((void *)info->to_node);
+        free((void *)info->to_field);
+    }
+    for (uint32_t i = 0; i < model->node_count; ++i) {
+        free(model->route_nodes[i].targets);
+        free(model->route_nodes[i].target_meshes);
+        free(model->route_nodes[i].node_type);
+        free(model->route_nodes[i].sensor);
+    }
+    free(model->route_nodes);
+    free(model->route_fields);
+    free(model->routes);
+}
+
+static enum x3d_route_node_kind route_node_kind(const sulfur_x3d_node *node)
+{
+    const char *name = node->type;
+    if (x3d_interpolator_type(name) != NULL) return ROUTE_INTERPOLATOR;
+    if (authored_light_type(node) != SULFUR_LIGHT_UNSUPPORTED) return ROUTE_LIGHT;
+    if (strcmp(name,"TimeSensor") == 0) return ROUTE_TIMER;
+    if (x3d_sensor_kind(name) != SENSOR_NONE) return ROUTE_SENSOR;
+    if (strcmp(name,"BooleanFilter") == 0) return ROUTE_BOOLEAN_FILTER;
+    if (strcmp(name,"TimeTrigger") == 0) return ROUTE_TIME_TRIGGER;
+    if (strcmp(name,"Transform") == 0) return ROUTE_TRANSFORM;
+    if (strcmp(name,"Material") == 0 || strcmp(name,"PhysicalMaterial") == 0 || strcmp(name,"UnlitMaterial") == 0)
+        return ROUTE_MATERIAL;
+    if (strcmp(name,"TextureTransform") == 0) return ROUTE_TEXTURE;
+    if (strcmp(name,"Viewpoint") == 0 || strcmp(name,"OrthoViewpoint") == 0) return ROUTE_VIEW;
+    if (strcmp(name,"NavigationInfo") == 0) return ROUTE_NAVIGATION;
+    if (strcmp(name,"Background") == 0 || strcmp(name,"TextureBackground") == 0) return ROUTE_BACKGROUND;
+    if (strcmp(name,"Fog") == 0 || strcmp(name,"LocalFog") == 0) return ROUTE_FOG;
+    if (strcmp(name,"Switch") == 0) return ROUTE_SWITCH;
+    if (strcmp(name,"Coordinate") == 0) return ROUTE_COORDINATE;
+    if (strcmp(name,"Normal") == 0) return ROUTE_NORMAL;
+    return ROUTE_NONE;
+}
+
+static bool route_field_supported(enum x3d_route_node_kind kind, const sulfur_x3d_field_definition *field)
+{
+    const char *name = field->name;
+    switch (kind) {
+    case ROUTE_SENSOR: case ROUTE_BOOLEAN_FILTER: case ROUTE_TIME_TRIGGER:
+        return field->type != SULFUR_X3D_SFNODE;
+    case ROUTE_TIMER:
+        return strcmp(name,"description") != 0;
+    case ROUTE_INTERPOLATOR:
+        return token_in("set_fraction value_changed modifiedFraction_changed position_changed normal_changed",name);
+    case ROUTE_TRANSFORM:
+        return token_in("translation rotation center scale scaleOrientation",name);
+    case ROUTE_MATERIAL:
+        return token_in("diffuseColor baseColor emissiveColor transparency shininess metallic roughness",name);
+    case ROUTE_LIGHT:
+        return token_in("color intensity on direction location",name);
+    case ROUTE_TEXTURE:
+        return token_in("translation rotation scale center",name);
+    case ROUTE_VIEW:
+        return token_in("set_bind isBound bindTime position orientation fieldOfView",name) && field->type != SULFUR_X3D_MFFLOAT;
+    case ROUTE_NAVIGATION:
+        return token_in("set_bind isBound bindTime speed visibilityLimit headlight avatarSize transitionTime",name);
+    case ROUTE_BACKGROUND:
+        return token_in("set_bind isBound bindTime transparency",name);
+    case ROUTE_FOG:
+        return token_in("set_bind isBound bindTime color visibilityRange enabled",name);
+    case ROUTE_SWITCH:
+        return strcmp(name,"whichChoice") == 0;
+    case ROUTE_COORDINATE:
+        return strcmp(name,"point") == 0;
+    case ROUTE_NORMAL:
+        return strcmp(name,"vector") == 0;
+    default:
+        return false;
+    }
+}
+
+static void *grow_routes(void *storage, uint32_t count, uint32_t *capacity, size_t width)
+{
+    if (count < *capacity) {
+        return storage;
+    }
+    const uint32_t next = *capacity == 0 ? 16 : *capacity*2;
+    void *grown = realloc(storage,next*width);
+    if (grown != NULL) {
+        *capacity = next;
+    }
+    return grown;
+}
+
+static bool matches_route_target(const sulfur_x3d *model, const sulfur_x3d_node *node,
+    enum x3d_route_node_kind kind, const struct x3d_binding *candidate)
+{
+    const sulfur_x3d_binding *binding = &candidate->published;
+    if (binding->definition == UINT32_MAX || binding->mesh == UINT32_MAX) return false;
+    switch (kind) {
+    case ROUTE_MATERIAL:
+        return binding->appearance < model->binding_count && model->bindings[binding->appearance].source_material == node->id;
+    case ROUTE_TEXTURE:
+        return binding->texture_transform == node->id;
+    case ROUTE_COORDINATE:
+        return binding->coord == node->id;
+    case ROUTE_NORMAL:
+        return binding->normal == node->id;
+    default:
+        return false;
+    }
+}
+
+static sulfur_status prepare_sensor_config(struct conversion *conversion,const struct inline_instance *scope,
+    const sulfur_x3d_node *node,struct x3d_route_node *record)
+{
+    const enum x3d_sensor_kind kind = x3d_sensor_kind(node->type);
+    struct x3d_sensor_config *config = calloc(1,sizeof(*config));
+    if (config == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+    record->sensor = config;
+    *config = (struct x3d_sensor_config){.kind = kind,.target = UINT32_MAX,.axis = {0,0,0,1},
+        .orientation = {0,0,0,1},.enabled = document_boolean(conversion,node,"enabled"),
+        .auto_offset = document_boolean(conversion,node,"autoOffset"),
+        .deletion_allowed = document_boolean(conversion,node,"deletionAllowed"),
+        .center = transform_vector(conversion,node,"center",(sulfur_vec3d){0}),
+        .size = transform_vector(conversion,node,"size",(sulfur_vec3d){0})};
+    const sulfur_x3d_field *description = sulfur_x3d_find_field(conversion->document,node->id,"description");
+    if (description != NULL) copy_sensor_text(config->description,sizeof(config->description),description->value.strings[0]);
+    if (config->size.x < 0 || config->size.y < 0 || config->size.z < 0) {
+        return invalid_field(conversion,node,"size","Sensor size components must be nonnegative");
+    }
+    if (kind == SENSOR_PLANE) {
+        config->offset = transform_vector(conversion,node,"offset",(sulfur_vec3d){0});
+        const sulfur_x3d_field *minimum = sulfur_x3d_find_field(conversion->document,node->id,"minPosition");
+        const sulfur_x3d_field *maximum = sulfur_x3d_find_field(conversion->document,node->id,"maxPosition");
+        if (minimum != NULL) config->minimum = (sulfur_vec2d){minimum->value.numbers[0],minimum->value.numbers[1]};
+        config->maximum = maximum != NULL ? (sulfur_vec2d){maximum->value.numbers[0],maximum->value.numbers[1]} :
+            (sulfur_vec2d){-1,-1};
+    } else if (kind == SENSOR_CYLINDER) {
+        config->disk_angle = document_number(conversion,node,"diskAngle",.2617994f)*record->angle_unit;
+        if (sulfur_x3d_find_field(conversion->document,node->id,"diskAngle") == NULL) config->disk_angle = .2617993877991494;
+        config->minimum_angle = document_number(conversion,node,"minAngle",0)*record->angle_unit;
+        config->maximum_angle = document_number(conversion,node,"maxAngle",-1)*record->angle_unit;
+        config->angle = document_number(conversion,node,"offset",0)*record->angle_unit;
+        if (config->disk_angle < 0 || config->disk_angle > .5*acos(-1.0)+1e-7) {
+            return invalid_field(conversion,node,"diskAngle","Disk angle must be between zero and pi/2");
+        }
+    } else if (kind == SENSOR_TRANSFORM) {
+        for (const sulfur_x3d_node *child = sulfur_x3d_get_node(conversion->document,node->first_child); child != NULL;
+            child = sulfur_x3d_get_node(conversion->document,child->next_sibling)) {
+            if (child->container_field == NULL || strcmp(child->container_field,"targetObject") != 0) continue;
+            const uint32_t id = child->use != NULL ? child->use_target : child->id;
+            const sulfur_x3d_node *target = sulfur_x3d_get_node(conversion->document,id);
+            if (target != NULL && token_in("Shape Group Transform Switch Collision LOD Billboard",target->type) &&
+                id < scope->model->binding_count && scope->model->bindings[id].published.definition != UINT32_MAX) {
+                config->target = scope->definitions[scope->model->bindings[id].published.definition];
+            } else {
+                unsupported(conversion,child,"containerField","TransformSensor target must reference a placed grouping or shape node");
+            }
+            break;
+        }
+    }
+    if (kind == SENSOR_PLANE || kind == SENSOR_CYLINDER) {
+        return transform_rotation(conversion,node,"axisRotation",&config->axis);
+    }
+    return kind == SENSOR_SPHERE ? transform_rotation(conversion,node,"offset",&config->orientation) : SULFUR_STATUS_SUCCESS;
+}
+
+static sulfur_status prepare_route_field(struct conversion *conversion, const struct inline_instance *scope,
+    const sulfur_x3d_node *source, enum x3d_route_node_kind kind, const sulfur_x3d_field_definition *field,
+    uint32_t *out)
+{
+    sulfur_x3d *root = conversion->composition->root;
+    const sulfur_x3d *model = scope->model;
+    uint32_t node = 0;
+    for (; node < root->node_count; ++node) {
+        if (root->route_nodes[node].scope == scope->scope && root->route_nodes[node].source == source->id) {
+            break;
+        }
+    }
+    if (node == root->node_count) {
+        void *grown = grow_routes(root->route_nodes,node,&root->node_capacity,sizeof(*root->route_nodes));
+        if (grown == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+        root->route_nodes = grown;
+        struct x3d_route_node *record = &root->route_nodes[root->node_count++];
+        const struct x3d_binding *binding = &model->bindings[source->id];
+        *record = (struct x3d_route_node){.scope = scope->scope,.source = source->id,.kind = kind,
+            .definition = binding->published.definition == UINT32_MAX ? UINT32_MAX : scope->definitions[binding->published.definition],
+            .first_field = UINT32_MAX,.interpolator = UINT32_MAX,.angle_unit = conversion->angle_unit,
+            .binding = binding,.major = (unsigned)strtoul(sulfur_x3d_get_info(scope->document)->version,NULL,10),.texture = binding->uv_transform,.visible = true};
+        record->node_type = strdup(source->type);
+        if (record->node_type == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+        if (kind == ROUTE_SENSOR) {
+            const sulfur_status status = prepare_sensor_config(conversion,scope,source,record);
+            if (status != SULFUR_STATUS_SUCCESS) return status;
+        }
+        if (kind == ROUTE_INTERPOLATOR && binding->interpolator != NULL) {
+            record->interpolator = binding->interpolator->index;
+            for (uint32_t i = 0; i < node; ++i) {
+                if (root->route_nodes[i].binding != binding) continue;
+                if (root->interpolator_count >= X3D_INTERPOLATOR_COUNT) return SULFUR_STATUS_INVALID_RANGE;
+                struct x3d_interpolator *copy = malloc(sizeof(*copy));
+                if (copy == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+                grown = realloc(root->interpolators,(root->interpolator_count+1)*sizeof(*root->interpolators));
+                if (grown == NULL) {
+                    free(copy);
+                    return SULFUR_STATUS_ALLOCATION_FAILED;
+                }
+                root->interpolators = grown;
+                *copy = *binding->interpolator;
+                copy->index = root->interpolator_count;
+                record->interpolator = copy->index;
+                root->interpolators[root->interpolator_count++] = copy;
+                break;
+            }
+        }
+        if (kind == ROUTE_TRANSFORM || kind == ROUTE_VIEW) {
+            record->transform = (sulfur_spatial_transform){
+                .translation = transform_vector(conversion,source,kind == ROUTE_VIEW ? "position" : "translation",
+                    kind == ROUTE_VIEW ? (sulfur_vec3d){0,0,10} : (sulfur_vec3d){0}),
+                .center = transform_vector(conversion,source,"center",(sulfur_vec3d){0}),
+                .scale = transform_vector(conversion,source,"scale",(sulfur_vec3d){1,1,1}),
+                .rotation = {0,0,0,1}, .scale_orientation = {0,0,0,1},
+            };
+            const sulfur_status status = transform_rotation(conversion,source,kind == ROUTE_VIEW ? "orientation" : "rotation",
+                &record->transform.rotation);
+            if (status != SULFUR_STATUS_SUCCESS) return status;
+            if (kind == ROUTE_TRANSFORM) {
+                const sulfur_status scale = transform_rotation(conversion,source,"scaleOrientation",&record->transform.scale_orientation);
+                if (scale != SULFUR_STATUS_SUCCESS) return scale;
+                const sulfur_x3d_field *visible = sulfur_x3d_find_field(scope->document,source->id,"visible");
+                record->visible = visible == NULL || visible->value.boolean;
+            }
+        } else if (kind == ROUTE_MATERIAL || kind == ROUTE_TEXTURE || kind == ROUTE_COORDINATE || kind == ROUTE_NORMAL) {
+            if (kind == ROUTE_COORDINATE || kind == ROUTE_NORMAL) {
+                const sulfur_x3d_field *authored = sulfur_x3d_find_field(scope->document,source->id,
+                    kind == ROUTE_COORDINATE ? "point" : "vector");
+                record->authored_count = authored != NULL ? (uint32_t)authored->count : 0;
+            }
+            for (uint32_t i = 0; i < model->binding_count; ++i) {
+                record->target_count += matches_route_target(model,source,kind,&model->bindings[i]);
+            }
+            if (record->target_count > X3D_ROUTE_TARGET_LIMIT-root->route_target_count) {
+                return SULFUR_STATUS_INVALID_RANGE;
+            }
+            root->route_target_count += record->target_count;
+            if (record->target_count != 0) {
+                record->targets = malloc(record->target_count*sizeof(*record->targets));
+                if (record->targets == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+                if (kind == ROUTE_COORDINATE || kind == ROUTE_NORMAL) {
+                    record->target_meshes = calloc(record->target_count,sizeof(*record->target_meshes));
+                    if (record->target_meshes == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+                }
+                uint32_t at = 0;
+                for (uint32_t i = 0; i < model->binding_count; ++i) {
+                    const struct x3d_binding *candidate = &model->bindings[i];
+                    if (matches_route_target(model,source,kind,candidate)) {
+                        record->targets[at] = scope->definitions[candidate->published.definition];
+                        if (record->target_meshes != NULL) {
+                            for (const struct x3d_mesh *mesh = model->meshes; mesh != NULL; mesh = mesh->next) {
+                                if (mesh->index == candidate->published.mesh) {
+                                    record->target_meshes[at] = mesh;
+                                    break;
+                                }
+                            }
+                        }
+                        ++at;
+                    }
+                }
+            }
+        }
+    }
+    if (field == NULL) {
+        *out = node;
+        return SULFUR_STATUS_SUCCESS;
+    }
+    struct x3d_route_node *record = &root->route_nodes[node];
+    for (uint32_t i = record->first_field; i != UINT32_MAX; i = root->route_fields[i].next) {
+        if (root->route_fields[i].definition == field) {
+            *out = i;
+            return SULFUR_STATUS_SUCCESS;
+        }
+    }
+    void *grown = grow_routes(root->route_fields,root->field_count,&root->field_capacity,sizeof(*root->route_fields));
+    if (grown == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+    root->route_fields = grown;
+    *out = root->field_count++;
+    root->route_fields[*out] = (struct x3d_route_field){field,node,record->first_field};
+    record->first_field = *out;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static sulfur_status prepare_routes(struct composition *composition, const struct inline_instance *scope)
+{
+    sulfur_x3d *root = composition->root;
+    const sulfur_x3d_info *document = sulfur_x3d_get_info(scope->document);
+    struct conversion conversion = {.composition = composition,.model = root,.document = scope->document,.angle_unit = 1};
+    for (size_t i = 0; i < document->metadata_count; ++i) {
+        const sulfur_x3d_metadata *metadata = sulfur_x3d_get_metadata(scope->document,i);
+        if (metadata->kind == SULFUR_X3D_UNIT && strcmp(metadata->category,"angle") == 0) {
+            conversion.angle_unit = metadata->conversion_factor;
+        }
+    }
+    static const char *const sensor_fields[] = {"enabled","description","autoOffset","axisRotation","minPosition",
+        "maxPosition","offset","diskAngle","minAngle","maxAngle","deletionAllowed","center","size","isActive","isOver",
+        "touchTime","hitPoint_changed","hitNormal_changed","hitTexCoord_changed","translation_changed",
+        "trackPoint_changed","rotation_changed","actionKeyPress","actionKeyRelease","keyPress","keyRelease","shiftKey",
+        "controlKey","altKey","enteredText","finalText","enterTime","exitTime","position_changed","orientation_changed",
+        "centerOfRotation_changed","collideTime"};
+    for (uint32_t i = 0; i < document->node_count; ++i) {
+        const sulfur_x3d_node *source = sulfur_x3d_get_node(scope->document,i);
+        if (source->use != NULL || x3d_sensor_kind(source->type) == SENSOR_NONE ||
+            scope->model->bindings[i].published.definition == UINT32_MAX) continue;
+        if (root->node_count >= X3D_ROUTE_LIMIT) return SULFUR_STATUS_INVALID_RANGE;
+        uint32_t index;
+        sulfur_status status = prepare_route_field(&conversion,scope,source,ROUTE_SENSOR,NULL,&index);
+        for (size_t j = 0; status == SULFUR_STATUS_SUCCESS && j < sizeof(sensor_fields)/sizeof(*sensor_fields); ++j) {
+            const sulfur_x3d_field_definition *field = sulfur_x3d_find_field_definition(source->type,sensor_fields[j],0);
+            if (field != NULL) status = prepare_route_field(&conversion,scope,source,ROUTE_SENSOR,field,&index);
+        }
+        if (status != SULFUR_STATUS_SUCCESS) return status;
+    }
+    for (uint32_t i = 0; i < document->node_count; ++i) {
+        const sulfur_x3d_node *source = sulfur_x3d_get_node(scope->document,i);
+        if (strcmp(source->type,"ROUTE") != 0) continue;
+        const sulfur_x3d_node *parent = sulfur_x3d_get_node(scope->document,source->parent);
+        while (parent != NULL && strcmp(parent->type,"ProtoDeclare") != 0 && strcmp(parent->type,"Script") != 0) {
+            parent = sulfur_x3d_get_node(scope->document,parent->parent);
+        }
+        if (parent != NULL) continue;
+        if (root->route_count >= X3D_ROUTE_LIMIT) return SULFUR_STATUS_INVALID_RANGE;
+        const sulfur_status alive = composition_status(composition);
+        if (alive != SULFUR_STATUS_SUCCESS) return alive;
+        void *grown = grow_routes(root->routes,root->route_count,&root->route_capacity,sizeof(*root->routes));
+        if (grown == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+        root->routes = grown;
+        struct x3d_route *route = &root->routes[root->route_count++];
+        *route = (struct x3d_route){.info = {.document = scope->model->document_index,.scope = scope->scope,
+            .source_node = i,.status = SULFUR_X3D_ROUTE_INVALID},.from = UINT32_MAX,.to = UINT32_MAX};
+        const char *const names[] = {"fromNode","fromField","toNode","toField"};
+        const char **values[] = {&route->info.from_node,&route->info.from_field,&route->info.to_node,&route->info.to_field};
+        const char *bad_field = NULL;
+        for (unsigned k = 0; k < 4; ++k) {
+            const sulfur_x3d_field *field = sulfur_x3d_find_field(scope->document,i,names[k]);
+            *values[k] = strdup(field != NULL ? field->value.strings[0] : "");
+            if (*values[k] == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+            if (**values[k] == '\0' && bad_field == NULL) bad_field = names[k];
+        }
+        const char *reason = "ROUTE requires four non-empty endpoint attributes";
+        const sulfur_x3d_node *from = sulfur_x3d_find_def(scope->document,route->info.from_node);
+        const sulfur_x3d_node *to = sulfur_x3d_find_def(scope->document,route->info.to_node);
+        if (bad_field == NULL && (from == NULL || to == NULL)) {
+            bad_field = from == NULL ? "fromNode" : "toNode";
+            reason = "ROUTE DEF is missing from this document namespace";
+        }
+        if (bad_field == NULL) {
+            const unsigned major = (unsigned)strtoul(document->version,NULL,10);
+            const sulfur_x3d_field_definition *output = sulfur_x3d_resolve_event_field(from->type,route->info.from_field,major,true);
+            const sulfur_x3d_field_definition *input = sulfur_x3d_resolve_event_field(to->type,route->info.to_field,major,false);
+            const enum x3d_route_node_kind from_kind = route_node_kind(from), to_kind = route_node_kind(to);
+            if ((!from->recognized && output == NULL) || (!to->recognized && input == NULL)) {
+                route->info.status = SULFUR_X3D_ROUTE_UNSUPPORTED;
+                reason = "ROUTE endpoint belongs to an unsupported node";
+            } else if (output == NULL || input == NULL) {
+                bad_field = output == NULL ? "fromField" : "toField";
+                reason = "ROUTE field is unavailable or has incompatible access";
+            } else if (output->type != input->type) {
+                reason = "ROUTE requires identical X3D field types";
+                route->info.type = output->type;
+            } else if (!route_field_supported(from_kind,output) || !route_field_supported(to_kind,input) ||
+                (from_kind == ROUTE_SENSOR && scope->model->bindings[from->id].published.definition == UINT32_MAX) ||
+                (to_kind == ROUTE_SENSOR && scope->model->bindings[to->id].published.definition == UINT32_MAX)) {
+                route->info.type = output->type;
+                route->info.status = SULFUR_X3D_ROUTE_UNSUPPORTED;
+                reason = "ROUTE field has no runtime support";
+            } else {
+                sulfur_status status = prepare_route_field(&conversion,scope,from,from_kind,output,&route->from);
+                if (status == SULFUR_STATUS_SUCCESS) status = prepare_route_field(&conversion,scope,to,to_kind,input,&route->to);
+                if (status != SULFUR_STATUS_SUCCESS) return status;
+                route->info.type = output->type;
+                route->info.status = SULFUR_X3D_ROUTE_ACTIVE;
+                for (uint32_t r = 0; r+1 < root->route_count; ++r) {
+                    if (root->routes[r].from == route->from && root->routes[r].to == route->to) {
+                        route->info.status = SULFUR_X3D_ROUTE_DUPLICATE;
+                        break;
+                    }
+                }
+                conversion_diagnostic(&route->info.diagnostic,SULFUR_X3D_DIAGNOSTIC_NONE,source,NULL,"");
+                diagnostic_source(&route->info.diagnostic,scope->document);
+                continue;
+            }
+        }
+        conversion_diagnostic(&route->info.diagnostic,route->info.status == SULFUR_X3D_ROUTE_UNSUPPORTED ?
+            SULFUR_X3D_DIAGNOSTIC_UNSUPPORTED : SULFUR_X3D_DIAGNOSTIC_REFERENCE,source,bad_field,reason);
+        diagnostic_source(&route->info.diagnostic,scope->document);
+        unsupported(&conversion,source,bad_field,reason);
     }
     return SULFUR_STATUS_SUCCESS;
 }
@@ -3489,6 +5853,9 @@ static sulfur_status publish_hierarchy(struct composition *composition, sulfur_s
         if (definition.light != UINT32_MAX) {
             definition.light += model->light_offset;
         }
+        if (definition.has_navigation) {
+            composition->root->default_headlight |= definition.navigation.headlight;
+        }
         if (model->document_index != 0) {
             definition.id |= (uint64_t)model->document_index << 32;
         }
@@ -3506,6 +5873,36 @@ static sulfur_status publish_hierarchy(struct composition *composition, sulfur_s
             if (status != SULFUR_STATUS_SUCCESS) {
                 return status;
             }
+        }
+    }
+    instance->scope = composition->root->route_scope_count++;
+    instance->first_route_node = composition->root->node_count;
+    status = prepare_routes(composition,instance);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    for (uint32_t i = instance->first_route_node; instance->scope != 0 && i < composition->root->node_count; ++i) {
+        const struct x3d_route_node *route = &composition->root->route_nodes[i];
+        for (uint32_t j = 0; route->target_meshes != NULL && j < route->target_count; ++j) {
+            const struct x3d_mesh *mesh = route->target_meshes[j];
+            if (mesh == NULL || mesh->explicit_mesh == NULL) continue;
+            if (instance->mesh_copies == NULL) {
+                instance->mesh_copies = calloc(model->asset->mesh_count,sizeof(*instance->mesh_copies));
+                if (instance->mesh_copies == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+            }
+            uint32_t *copy = &instance->mesh_copies[mesh->index];
+            if (*copy == 0) {
+                sulfur_scene_mesh duplicate = model->asset->meshes[mesh->index];
+                duplicate.geometry.images = composition->images;
+                duplicate.geometry.image_count = composition->image_count;
+                status = sulfur_scene_add_mesh(scene,&duplicate,copy);
+                if (status != SULFUR_STATUS_SUCCESS) return status;
+                ++*copy;
+            }
+            sulfur_scene_node updated = *sulfur_scene_get_definition(scene,route->targets[j]);
+            updated.mesh = *copy-1;
+            status = sulfur_scene_set_definition(scene,route->targets[j],&updated);
+            if (status != SULFUR_STATUS_SUCCESS) return status;
         }
     }
     if (instance->children != NULL) {
@@ -3586,7 +5983,7 @@ static void publish_bindings(const struct inline_instance *instance)
 }
 
 static sulfur_status collect_viewpoints(struct composition *composition, sulfur_scene *scene,
-    uint32_t definition, bool visible, bool *seen, uint32_t *occurrence, uint32_t *capacity)
+    uint32_t definition, bool visible, bool parent_camera, bool *seen, uint32_t *occurrence, uint32_t *capacity)
 {
     sulfur_x3d *model = composition->root;
     const sulfur_scene_node *node = sulfur_scene_get_definition(scene, definition);
@@ -3597,9 +5994,20 @@ static sulfur_status collect_viewpoints(struct composition *composition, sulfur_
             return status;
         }
     }
-    visible = visible && node->visible;
+    visible = visible && node->visible && !node->collision_proxy;
+    if ((node->id >> 32) == 0 && visible) {
+        if (node->background != NULL && model->initial_background == UINT32_MAX) {
+            model->initial_background = current;
+            const sulfur_environment_backdrop *backdrop = node->background->source->backdrop;
+            if (backdrop->sky_count != 0) model->info.background = backdrop->sky[0].color;
+        }
+        if (node->has_fog && !node->local_fog && model->initial_fog == UINT32_MAX) model->initial_fog = current;
+    }
+    if (node->has_navigation && !parent_camera && (node->id >> 32) == 0 && model->initial_navigation == UINT32_MAX) {
+        model->initial_navigation = current;
+    }
     const bool root_view = node->id == UINT64_MAX || (node->id >> 32) == 0;
-    if ((visible || root_view) && !seen[definition] && node->camera != UINT32_MAX) {
+    if ((visible || root_view) && (root_view || !seen[definition]) && node->camera != UINT32_MAX) {
         seen[definition] = true;
         const uint32_t count = model->info.viewpoint_count;
         uint32_t *viewpoints = grow(model->viewpoint_occurrences, count, capacity, sizeof(*viewpoints));
@@ -3619,7 +6027,7 @@ static sulfur_status collect_viewpoints(struct composition *composition, sulfur_
     uint32_t count;
     const uint32_t *children = sulfur_scene_get_definition_children(scene, definition, &count);
     for (uint32_t i = 0; i < count; ++i) {
-        const sulfur_status status = collect_viewpoints(composition, scene, children[i], visible, seen, occurrence, capacity);
+        const sulfur_status status = collect_viewpoints(composition,scene,children[i],visible,node->camera != UINT32_MAX,seen,occurrence,capacity);
         if (status != SULFUR_STATUS_SUCCESS) {
             return status;
         }
@@ -3646,14 +6054,14 @@ static sulfur_status instantiate_document(struct composition *composition, sulfu
         uint32_t occurrence;
         status = sulfur_scene_instantiate(scene, root->definitions[definition], UINT32_MAX, &occurrence);
         if (status == SULFUR_STATUS_SUCCESS) {
-            status = collect_viewpoints(composition, scene, root->definitions[definition], true, seen, &occurrence, &capacity);
+            status = collect_viewpoints(composition, scene, root->definitions[definition],true,false,seen, &occurrence, &capacity);
         }
     }
     if (status == SULFUR_STATUS_SUCCESS && model->default_view != UINT32_MAX) {
         uint32_t occurrence;
         status = sulfur_scene_instantiate(scene, root->definitions[model->default_view], UINT32_MAX, &occurrence);
         if (status == SULFUR_STATUS_SUCCESS) {
-            status = collect_viewpoints(composition, scene, root->definitions[model->default_view], true, seen, &occurrence, &capacity);
+            status = collect_viewpoints(composition, scene, root->definitions[model->default_view],true,false,seen, &occurrence, &capacity);
         }
     }
     free(seen);
@@ -3663,6 +6071,16 @@ static sulfur_status instantiate_document(struct composition *composition, sulfu
     if (model->info.initial_viewpoint == UINT32_MAX) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
+    status = sulfur_scene_set_initial_binding(scene,SULFUR_SCENE_BIND_VIEWPOINT,
+        model->viewpoint_occurrences[model->info.initial_viewpoint]);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_scene_set_initial_binding(scene,SULFUR_SCENE_BIND_BACKGROUND,model->initial_background);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_scene_set_initial_binding(scene,SULFUR_SCENE_BIND_FOG,model->initial_fog);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_scene_set_initial_binding(scene,SULFUR_SCENE_BIND_NAVIGATION,model->initial_navigation);
+    }
+    if (status != SULFUR_STATUS_SUCCESS) return status;
     if (model->default_headlight) {
         sulfur_scene_light light = sulfur_scene_light_default(SULFUR_LIGHT_DIRECTIONAL);
         light.name = "X3D headlight";
@@ -3723,6 +6141,8 @@ sulfur_status sulfur_x3d_document_convert(const sulfur_x3d_document *document,
         composition.root = composition.last = model;
         model->canonical_source = model->source != NULL;
         composition.geometry_bytes = model->geometry_bytes;
+        composition.interpolator_bytes = model->interpolator_bytes;
+        composition.interpolator_count = model->interpolator_count;
         composition.definitions = sulfur_scene_definition_slots(model->asset) + model->default_headlight;
         model->info.document_count = 1;
         status = composition.definitions > limits->max_definitions ? SULFUR_STATUS_INVALID_RANGE :
@@ -3737,6 +6157,9 @@ sulfur_status sulfur_x3d_document_convert(const sulfur_x3d_document *document,
     }
     if (status == SULFUR_STATUS_SUCCESS) {
         status = sulfur_scene_set_unit_meters(scene, model->asset->unit_meters);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = publish_interpolators(&composition);
     }
     if (status == SULFUR_STATUS_SUCCESS) {
         status = publish_documents(&composition, scene);
@@ -3787,6 +6210,2074 @@ static const sulfur_x3d *document_model(const sulfur_x3d *model, uint32_t docume
         model = model->next_document;
     }
     return model != NULL && model->document_index == document_index ? model : NULL;
+}
+
+struct x3d_interpolator_state {
+    sulfur_animation_interpolator *keys;
+    struct x3d_nurbs nurbs;
+    sulfur_vec2d lower, upper;
+    sulfur_x3d_interpolator_result result;
+    float *buffer;
+    size_t capacity, override_bytes;
+    uint32_t key_count;
+    bool replaced, initialized;
+};
+
+struct x3d_interpolation_workspace {
+    size_t override_bytes, buffer_bytes;
+    uint32_t count;
+    struct x3d_interpolator_state states[];
+};
+
+static void release_x3d_interpolation(void *data)
+{
+    struct x3d_interpolation_workspace *workspace = data;
+    for (uint32_t i = 0; i < workspace->count; ++i) {
+        struct x3d_interpolator_state *state = &workspace->states[i];
+        sulfur_animation_interpolator_destroy(state->keys);
+        x3d_nurbs_destroy(&state->nurbs);
+        free(state->buffer);
+    }
+    free(workspace);
+}
+
+uint32_t sulfur_x3d_interpolator_count(const sulfur_x3d *model)
+{
+    return model != NULL ? model->interpolator_count : 0;
+}
+
+const sulfur_x3d_interpolator_info *sulfur_x3d_get_interpolator(const sulfur_x3d *model, uint32_t index)
+{
+    return index < sulfur_x3d_interpolator_count(model) ? &model->interpolators[index]->info : NULL;
+}
+
+sulfur_status sulfur_x3d_find_interpolator(const sulfur_x3d *model, uint32_t document, uint32_t source_node,
+    uint32_t *index)
+{
+    if (model == NULL || index == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    const sulfur_x3d *source = document_model(model, document);
+    if (source == NULL || source_node >= source->binding_count) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    const uint32_t canonical = source->bindings[source_node].published.source_node;
+    const struct x3d_interpolator *interpolator = canonical < source->binding_count ?
+        source->bindings[canonical].interpolator : NULL;
+    if (interpolator == NULL) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    *index = interpolator->index;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static sulfur_status x3d_interpolation_workspace(const sulfur_x3d *model, sulfur_scene_instance *instance,
+    uint32_t index, struct x3d_interpolation_workspace **out)
+{
+    if (model == NULL || instance == NULL || sulfur_scene_instance_get_source_asset(instance) != model->asset) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (index >= model->interpolator_count) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    struct x3d_interpolation_workspace *workspace = sulfur_scene_get_interpolation_workspace(instance);
+    if (workspace == NULL) {
+        workspace = calloc(1, sizeof(*workspace) + model->interpolator_count*sizeof(*workspace->states));
+        if (workspace == NULL) {
+            return SULFUR_STATUS_ALLOCATION_FAILED;
+        }
+        workspace->count = model->interpolator_count;
+        sulfur_scene_set_interpolation_workspace(instance, workspace, release_x3d_interpolation);
+    }
+    *out = workspace;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static sulfur_status x3d_rotation_result(sulfur_quatd rotation, double unit, float output[4])
+{
+    sulfur_vec3d axis;
+    double radians;
+    const sulfur_status status = sulfur_quatd_to_axis_angle(rotation, &axis, &radians);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    radians /= unit;
+    if (!isfinite(radians) || fabs(radians) > FLT_MAX) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    memcpy(output,(float[]){(float)axis.x,(float)axis.y,(float)axis.z,(float)radians},4*sizeof(float));
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static sulfur_status x3d_sample_nurbs(const struct x3d_interpolator *interpolator, const struct x3d_nurbs *nurbs,
+    sulfur_vec2d lower, sulfur_vec2d upper, sulfur_vec2f fraction, float output[4],
+    sulfur_x3d_interpolator_result *result)
+{
+    const sulfur_vec2d parameter = {fmax(lower.x,fmin(upper.x,fraction.x)),fmax(lower.y,fmin(upper.y,fraction.y))};
+    sulfur_vec3d position;
+    if (interpolator->type->surface) {
+        sulfur_nurbs_surface_result evaluated;
+        const sulfur_status status = sulfur_nurbs_surface_evaluate_f64(&nurbs->surface, parameter, &evaluated);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            return status;
+        }
+        position = evaluated.position;
+        result->has_normal = evaluated.normal_defined;
+        result->normal = (sulfur_vec3f){(float)evaluated.normal.x,(float)evaluated.normal.y,(float)evaluated.normal.z};
+    } else {
+        const sulfur_nurbs_curve curve = x3d_nurbs_curve(nurbs);
+        sulfur_nurbs_curve_result evaluated;
+        const sulfur_status status = sulfur_nurbs_curve_evaluate_f64(&curve, parameter.x, &evaluated);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            return status;
+        }
+        if (result->type == SULFUR_X3D_SFROTATION) {
+            sulfur_quatd rotation;
+            const sulfur_status oriented = sulfur_animation_direction_rotation((sulfur_vec3d){0,0,1}, evaluated.derivative, &rotation);
+            return oriented == SULFUR_STATUS_SUCCESS ? x3d_rotation_result(rotation, interpolator->angle_unit, output) : oriented;
+        }
+        position = evaluated.position;
+    }
+    if (fabs(position.x) > FLT_MAX || fabs(position.y) > FLT_MAX || fabs(position.z) > FLT_MAX) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    memcpy(output,(float[]){(float)position.x,(float)position.y,(float)position.z},3*sizeof(float));
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static sulfur_status x3d_evaluate_interpolator(const struct x3d_interpolator *interpolator,
+    struct x3d_interpolation_workspace *workspace, sulfur_vec2f fraction, double timestamp, bool initial)
+{
+    struct x3d_interpolator_state *state = &workspace->states[interpolator->index];
+    const struct x3d_interpolator_type *type = interpolator->type;
+    const sulfur_animation_interpolator *keys = state->replaced ? state->keys : interpolator->keys;
+    const struct x3d_nurbs *nurbs = state->replaced ? &state->nurbs : &interpolator->nurbs;
+    const sulfur_vec2d lower = state->replaced ? state->lower : interpolator->info.lower;
+    const sulfur_vec2d upper = state->replaced ? state->upper : interpolator->info.upper;
+    const size_t size = type->nurbs ? (nurbs->points != NULL ? type->components : 0) :
+        sulfur_animation_interpolator_output_size(keys);
+    const unsigned components = type->mode == SULFUR_ANIMATION_INTERPOLATE_EASE ? 1 : type->components;
+    sulfur_x3d_interpolator_result result = {.type = type->output, .components = components,
+        .key_count = state->replaced ? state->key_count : interpolator->info.key_count,
+        .fraction = fraction, .timestamp = timestamp, .has_event = !initial && size != 0};
+    const size_t output_size = size != 0 ? size : (type->array ? 0 : components);
+    float *buffer = state->buffer;
+    if (output_size > state->capacity) {
+        if (workspace->buffer_bytes + output_size*sizeof(float) > X3D_INTERPOLATOR_BYTES) {
+            return SULFUR_STATUS_INVALID_RANGE;
+        }
+        buffer = malloc(output_size*sizeof(float));
+        if (buffer == NULL) {
+            return SULFUR_STATUS_ALLOCATION_FAILED;
+        }
+    }
+    sulfur_status status = SULFUR_STATUS_SUCCESS;
+    if (size == 0 || (initial && (type->nurbs || type->mode == SULFUR_ANIMATION_INTERPOLATE_EASE))) {
+        if (output_size != 0) {
+            memset(buffer, 0, output_size*sizeof(float));
+            if (type->output == SULFUR_X3D_SFROTATION) {
+                buffer[2] = 1;
+            }
+        }
+    } else if (type->nurbs) {
+        float output[4];
+        status = x3d_sample_nurbs(interpolator, nurbs, lower, upper, fraction, output, &result);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            memcpy(buffer, output, size*sizeof(float));
+        }
+    } else {
+        const bool rotation = type->output == SULFUR_X3D_SFROTATION;
+        float q[4];
+        status = sulfur_animation_interpolator_sample(keys, initial ? nextafter(lower.x, -INFINITY) : fraction.x,
+            rotation ? q : buffer, output_size);
+        if (status == SULFUR_STATUS_SUCCESS && rotation) {
+            status = x3d_rotation_result((sulfur_quatd){q[0],q[1],q[2],q[3]}, interpolator->angle_unit, buffer);
+        }
+    }
+    if (status != SULFUR_STATUS_SUCCESS) {
+        if (buffer != state->buffer) {
+            free(buffer);
+        }
+        return status;
+    }
+    if (buffer != state->buffer) {
+        free(state->buffer);
+        workspace->buffer_bytes += (output_size-state->capacity)*sizeof(float);
+        state->buffer = buffer;
+        state->capacity = output_size;
+    }
+    result.values = output_size != 0 ? buffer : NULL;
+    result.count = (uint32_t)(output_size/components);
+    state->result = result;
+    state->initialized = true;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_x3d_interpolator_sample(const sulfur_x3d *model, sulfur_scene_instance *instance,
+    uint32_t index, sulfur_vec2f fraction, double timestamp)
+{
+    if (!isfinite(fraction.x) || !isfinite(timestamp)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    const sulfur_x3d_interpolator_info *info = sulfur_x3d_get_interpolator(model, index);
+    if (info != NULL && info->input_type == SULFUR_X3D_SFFLOAT) {
+        fraction.y = 0;
+    } else if (!isfinite(fraction.y)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    struct x3d_interpolation_workspace *workspace;
+    const sulfur_status status = x3d_interpolation_workspace(model, instance, index, &workspace);
+    return status == SULFUR_STATUS_SUCCESS ?
+        x3d_evaluate_interpolator(model->interpolators[index], workspace, fraction, timestamp, false) : status;
+}
+
+sulfur_status sulfur_x3d_interpolator_get_result(const sulfur_x3d *model, sulfur_scene_instance *instance,
+    uint32_t index, sulfur_x3d_interpolator_result *result)
+{
+    if (result == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    struct x3d_interpolation_workspace *workspace;
+    sulfur_status status = x3d_interpolation_workspace(model, instance, index, &workspace);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    const struct x3d_interpolator_state *state = &workspace->states[index];
+    if (!state->initialized) {
+        status = x3d_evaluate_interpolator(model->interpolators[index], workspace, (sulfur_vec2f){0,0}, 0, true);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        *result = state->result;
+    }
+    return status;
+}
+
+static void commit_interpolator_replacement(struct x3d_interpolation_workspace *workspace,
+    struct x3d_interpolator_state *state, size_t bytes, sulfur_vec2d lower, sulfur_vec2d upper, uint32_t key_count)
+{
+    workspace->override_bytes = workspace->override_bytes - state->override_bytes + bytes;
+    state->override_bytes = bytes;
+    state->lower = lower;
+    state->upper = upper;
+    state->key_count = key_count;
+    state->replaced = true;
+    state->initialized = false;
+}
+
+sulfur_status sulfur_x3d_interpolator_replace(const sulfur_x3d *model, sulfur_scene_instance *instance,
+    uint32_t index, const sulfur_x3d_interpolator_values *values)
+{
+    if (values == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    struct x3d_interpolation_workspace *workspace;
+    sulfur_status status = x3d_interpolation_workspace(model, instance, index, &workspace);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    const struct x3d_interpolator *interpolator = model->interpolators[index];
+    const struct x3d_interpolator_type *type = interpolator->type;
+    if (type->nurbs || (values->closed && type->mode != SULFUR_ANIMATION_INTERPOLATE_SPLINE) ||
+        (values->normalize_velocity && type->mode != SULFUR_ANIMATION_INTERPOLATE_SPLINE &&
+            type->mode != SULFUR_ANIMATION_INTERPOLATE_SQUAD)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    struct x3d_interpolator_state *state = &workspace->states[index];
+    const uint64_t bytes = x3d_key_bytes(type, values);
+    if (bytes > X3D_INTERPOLATOR_BYTES - workspace->override_bytes + state->override_bytes) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    sulfur_animation_interpolator *sampler;
+    status = x3d_interpolator_keys(interpolator, values, &sampler);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        sulfur_animation_interpolator_destroy(state->keys);
+        state->keys = sampler;
+        commit_interpolator_replacement(workspace, state, bytes,
+            (sulfur_vec2d){values->key_count != 0 ? values->keys[0] : 0,0},
+            (sulfur_vec2d){values->key_count != 0 ? values->keys[values->key_count-1] : 1,1}, values->key_count);
+    }
+    return status;
+}
+
+sulfur_status sulfur_x3d_interpolator_replace_nurbs(const sulfur_x3d *model, sulfur_scene_instance *instance,
+    uint32_t index, const sulfur_nurbs_surface *description)
+{
+    if (description == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    struct x3d_interpolation_workspace *workspace;
+    sulfur_status status = x3d_interpolation_workspace(model, instance, index, &workspace);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    const struct x3d_interpolator_type *type = model->interpolators[index]->type;
+    if (!type->nurbs || (!type->surface && description->v.count != 0)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    struct x3d_interpolator_state *state = &workspace->states[index];
+    const uint64_t count = (uint64_t)description->u.count*(type->surface ? description->v.count : 1);
+    if (count > X3D_NURBS_CONTROLS) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    struct x3d_nurbs nurbs = {0};
+    if (count == 0) {
+        if (description->u.count != 0 || description->v.count != 0 || description->weight_count != 0) {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        x3d_nurbs_destroy(&state->nurbs);
+        state->nurbs = nurbs;
+        commit_interpolator_replacement(workspace, state, 0, (sulfur_vec2d){0,0}, (sulfur_vec2d){1,1}, 0);
+        return SULFUR_STATUS_SUCCESS;
+    }
+    if (description->control_points == NULL || (description->weight_count != 0 &&
+        (description->weights == NULL || description->weight_count != count))) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    const sulfur_nurbs_axis *axes[] = {&description->u, &description->v};
+    const unsigned axis_count = type->surface ? 2 : 1;
+    sulfur_vec2d domains[2] = {{0,1},{0,1}};
+    size_t bytes = count*sizeof(sulfur_vec3d) + description->weight_count*sizeof(double);
+    for (unsigned i = 0; i < axis_count; ++i) {
+        if (!x3d_nurbs_axis_valid(axes[i]) || sulfur_nurbs_axis_domain(axes[i], &domains[i]) != SULFUR_STATUS_SUCCESS) {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        bytes += axes[i]->knot_count*sizeof(double);
+    }
+    if (bytes > X3D_INTERPOLATOR_BYTES - workspace->override_bytes + state->override_bytes) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    for (uint32_t i = 0; i < count; ++i) {
+        const sulfur_vec3d p = description->control_points[i];
+        if (!isfinite(p.x) || !isfinite(p.y) || !isfinite(p.z) ||
+            (description->weight_count != 0 && !(description->weights[i] > 0 && isfinite(description->weights[i])))) {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+    }
+    nurbs.surface = *description;
+    nurbs.points = malloc(count*sizeof(*nurbs.points));
+    if (description->weight_count != 0) {
+        nurbs.weights = malloc(count*sizeof(*nurbs.weights));
+    }
+    if (nurbs.points == NULL || (description->weight_count != 0 && nurbs.weights == NULL)) {
+        x3d_nurbs_destroy(&nurbs);
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    memcpy(nurbs.points, description->control_points, count*sizeof(*nurbs.points));
+    if (nurbs.weights != NULL) {
+        memcpy(nurbs.weights, description->weights, count*sizeof(*nurbs.weights));
+    }
+    nurbs.surface.control_points = nurbs.points;
+    nurbs.surface.weights = nurbs.weights;
+    sulfur_nurbs_axis *destination[] = {&nurbs.surface.u, &nurbs.surface.v};
+    for (unsigned i = 0; i < axis_count; ++i) {
+        const size_t size = axes[i]->knot_count*sizeof(double);
+        nurbs.knots[i] = malloc(size);
+        if (nurbs.knots[i] == NULL) {
+            x3d_nurbs_destroy(&nurbs);
+            return SULFUR_STATUS_ALLOCATION_FAILED;
+        }
+        memcpy(nurbs.knots[i], axes[i]->knots, size);
+        destination[i]->knots = nurbs.knots[i];
+    }
+    x3d_nurbs_destroy(&state->nurbs);
+    state->nurbs = nurbs;
+    commit_interpolator_replacement(workspace, state, bytes,
+        (sulfur_vec2d){domains[0].x,domains[1].x}, (sulfur_vec2d){domains[0].y,domains[1].y}, 0);
+    return SULFUR_STATUS_SUCCESS;
+}
+
+struct x3d_event_value {
+    const double *values;
+    const char *text;
+    size_t count;
+    double scalar[4];
+};
+
+struct x3d_runtime_field {
+    sulfur_x3d_runtime *runtime;
+    uint32_t index;
+    sulfur_event_endpoint input, output;
+};
+
+enum { X3D_SENSOR_OCCURRENCE_LIMIT = 65536, X3D_SENSOR_TEXT_LIMIT = 4096, X3D_SENSOR_OUTPUT_LIMIT = 32 };
+
+struct x3d_region_pose {
+    sulfur_vec3d position, pivot;
+    sulfur_quatd orientation;
+};
+
+struct x3d_sensor_occurrence {
+    uint32_t occurrence;
+    bool sampled;
+    struct x3d_region_pose previous;
+};
+
+struct x3d_region_span {
+    double enter, exit;
+    uint32_t occurrence;
+    struct x3d_region_pose first, last, current;
+};
+
+enum x3d_region_change { REGION_ENTER, REGION_MOVE, REGION_EXIT };
+
+struct x3d_region_event {
+    uint32_t index, occurrence, order;
+    double time;
+    enum x3d_region_change change;
+    struct x3d_region_pose pose;
+};
+
+struct x3d_runtime_sensor {
+    struct x3d_sensor_config config;
+    sulfur_x3d_sensor_info info;
+    uint32_t index, first, count, selected;
+    sulfur_scene_drag drag;
+    sulfur_vec3d translation, position, pivot;
+    sulfur_quatd rotation, orientation, drag_axis;
+    double angle;
+    char *entered;
+    size_t entered_size;
+};
+
+struct x3d_held_key {
+    size_t control;
+    sulfur_input_device_id device;
+    char text[5];
+    bool held;
+};
+
+struct x3d_runtime_node {
+    sulfur_spatial_transform transform;
+    sulfur_texture_transform texture;
+    sulfur_scene_navigation navigation;
+    sulfur_fog fog;
+    sulfur_mesh_material material;
+    sulfur_scene_light light;
+    bool material_initialized, light_initialized;
+    uint32_t occurrence, sensor;
+    struct x3d_runtime_sensor *interactive;
+};
+
+struct sulfur_x3d_runtime {
+    const sulfur_x3d *model;
+    sulfur_scene_instance *instance;
+    sulfur_event_context *events;
+    struct x3d_runtime_field *fields;
+    struct x3d_runtime_node *nodes;
+    sulfur_x3d_route_trace *trace;
+    uint32_t *route_indices, *timer_nodes;
+    uint32_t sensor_count;
+    uint32_t *interactive_nodes;
+    uint32_t interactive_count, occurrence_count, keyboard;
+    struct x3d_sensor_occurrence *sensor_occurrences;
+    struct x3d_region_event *region_events;
+    struct x3d_region_span *region_spans;
+    uint32_t region_event_count;
+    struct x3d_held_key held[64];
+    sulfur_x3d_sensor_output recent[X3D_SENSOR_OUTPUT_LIMIT];
+    uint64_t recent_count;
+    uint32_t modifiers;
+    bool pointer_down, has_environment, has_pointer, pick_deformation;
+    bool tracing, initialized, stepping;
+    float aspect;
+    double time;
+    sulfur_status error;
+    sulfur_vec3f *vertices, *normals;
+    sulfur_vec3d *normal_sums;
+    uint32_t vertex_capacity;
+};
+
+static size_t route_payload_bytes(const void *data, void *user)
+{
+    (void)user;
+    const struct x3d_event_value *payload = data;
+    if (payload->text != NULL) return strlen(payload->text)+1;
+    return payload->values == NULL ? 0 :
+        payload->count <= SIZE_MAX/sizeof(double) ? payload->count*sizeof(double) : SIZE_MAX;
+}
+
+static void destroy_route_payload(void *data, void *user)
+{
+    (void)user;
+    struct x3d_event_value *payload = data;
+    free((void *)payload->values);
+    free((void *)payload->text);
+}
+
+static sulfur_status copy_route_payload(void *destination, const void *source, void *user)
+{
+    (void)user;
+    const struct x3d_event_value *from = source;
+    struct x3d_event_value *to = destination;
+    *to = *from;
+    to->values = NULL;
+    to->text = NULL;
+    if (from->text != NULL) {
+        to->text = strdup(from->text);
+        if (to->text == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    if (from->values != NULL && from->count != 0) {
+        const size_t size = route_payload_bytes(source,NULL);
+        double *values = malloc(size);
+        if (values == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+        memcpy(values,from->values,size);
+        to->values = values;
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
+#define ROUTE_TYPE(type) [SULFUR_X3D_##type] = {sizeof(struct x3d_event_value),copy_route_payload,destroy_route_payload,NULL,route_payload_bytes}
+static const sulfur_event_type route_payload_types[] = {
+    ROUTE_TYPE(SFBOOL), ROUTE_TYPE(SFINT32), ROUTE_TYPE(SFTIME), ROUTE_TYPE(SFFLOAT),
+    ROUTE_TYPE(SFVEC2F), ROUTE_TYPE(SFVEC3F), ROUTE_TYPE(SFROTATION), ROUTE_TYPE(SFCOLOR), ROUTE_TYPE(SFSTRING),
+    ROUTE_TYPE(MFFLOAT), ROUTE_TYPE(MFVEC2F), ROUTE_TYPE(MFVEC3F),
+};
+#undef ROUTE_TYPE
+
+static sulfur_status emit_route_field(sulfur_x3d_runtime *runtime,uint32_t node,const char *name,
+    double timestamp,const struct x3d_event_value *value)
+{
+    for (uint32_t i = runtime->model->route_nodes[node].first_field; i != UINT32_MAX;
+         i = runtime->model->route_fields[i].next) {
+        if (runtime->fields[i].output != 0 && strcmp(runtime->model->route_fields[i].definition->name,name) == 0) {
+            return sulfur_event_publish(runtime->events,runtime->fields[i].output,timestamp,value);
+        }
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static void receive_time_output(const sulfur_time_sensor_event *event,void *user)
+{
+    sulfur_x3d_runtime *runtime = user;
+    if (runtime->error != SULFUR_STATUS_SUCCESS || event->sensor >= runtime->sensor_count) return;
+    const uint32_t node = runtime->timer_nodes[event->sensor];
+    if (node == UINT32_MAX) return;
+    static const char *const fields[] = {"fraction_changed","time","cycleTime","elapsedTime","isActive","isPaused"};
+    const double value = event->output == SULFUR_TIME_FRACTION ? event->value.fraction :
+        event->output >= SULFUR_TIME_IS_ACTIVE ? event->value.boolean : event->value.seconds;
+    runtime->error = emit_route_field(runtime,node,fields[event->output],event->timestamp,
+        &(const struct x3d_event_value){.count = 1,.scalar = {value}});
+}
+
+static sulfur_status apply_time_input(sulfur_x3d_runtime *runtime,uint32_t node,const char *name,
+    double value,bool *accepted)
+{
+    static const char *const fields[] = {"cycleInterval","startTime","stopTime","pauseTime","resumeTime","enabled","loop"};
+    for (unsigned i = 0; i < sizeof(fields)/sizeof(*fields); ++i) {
+        if (strcmp(name,fields[i]) == 0) {
+            const sulfur_time_sensor_value input = i >= SULFUR_TIME_ENABLED ?
+                (sulfur_time_sensor_value){.boolean = value != 0} : (sulfur_time_sensor_value){.seconds = value};
+            const sulfur_status status = sulfur_time_sensor_set(runtime->instance,runtime->nodes[node].sensor,
+                (sulfur_time_sensor_input)i,input,receive_time_output,runtime,accepted);
+            return status == SULFUR_STATUS_SUCCESS ? runtime->error : status;
+        }
+    }
+    return SULFUR_STATUS_UNSUPPORTED;
+}
+
+static sulfur_status interpolate_route(sulfur_x3d_runtime *runtime,uint32_t node,double timestamp,const double *value)
+{
+    const uint32_t index = runtime->model->route_nodes[node].interpolator;
+    if (index == UINT32_MAX) return SULFUR_STATUS_UNSUPPORTED;
+    const sulfur_x3d_interpolator_info *info = sulfur_x3d_get_interpolator(runtime->model,index);
+    const sulfur_vec2f fraction = {(float)value[0],info->input_type == SULFUR_X3D_SFVEC2F ? (float)value[1] : 0};
+    sulfur_status status = sulfur_x3d_interpolator_sample(runtime->model,runtime->instance,index,fraction,timestamp);
+    sulfur_x3d_interpolator_result result;
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_x3d_interpolator_get_result(runtime->model,runtime->instance,index,&result);
+    if (status != SULFUR_STATUS_SUCCESS || !result.has_event) return status;
+    struct x3d_event_value output = {.count = (size_t)result.count*result.components};
+    double *array = NULL;
+    double *values = output.scalar;
+    if (output.count > 4) {
+        array = malloc(output.count*sizeof(*array));
+        if (array == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+        output.values = values = array;
+    }
+    for (size_t i = 0; i < output.count; ++i) values[i] = result.values[i];
+    status = emit_route_field(runtime,node,info->output_field,timestamp,&output);
+    free(array);
+    if (status == SULFUR_STATUS_SUCCESS && result.has_normal) {
+        output = (struct x3d_event_value){.count = 3,.scalar = {result.normal.x,result.normal.y,result.normal.z}};
+        status = emit_route_field(runtime,node,info->normal_field,timestamp,&output);
+    }
+    return status;
+}
+
+static sulfur_status update_route_transform(sulfur_x3d_runtime *runtime,uint32_t index,const char *name,const double *value)
+{
+    const struct x3d_route_node *node = &runtime->model->route_nodes[index];
+    struct x3d_runtime_node *state = &runtime->nodes[index];
+    sulfur_spatial_transform transform = state->transform;
+    const sulfur_vec3d vector = {value[0],value[1],value[2]};
+    if (strcmp(name,"translation") == 0 || strcmp(name,"position") == 0) transform.translation = vector;
+    else if (strcmp(name,"center") == 0) transform.center = vector;
+    else if (strcmp(name,"scale") == 0) transform.scale = vector;
+    else {
+        sulfur_quatd *rotation = strcmp(name,"scaleOrientation") == 0 ? &transform.scale_orientation : &transform.rotation;
+        if (value[3] == 0) {
+            *rotation = (sulfur_quatd){0,0,0,1};
+        } else {
+            const sulfur_status status = sulfur_quatd_from_axis_angle(vector,value[3]*node->angle_unit,rotation);
+            if (status != SULFUR_STATUS_SUCCESS) return status;
+        }
+    }
+    sulfur_mat4d local;
+    sulfur_status status = sulfur_transform_spatial_f64(&transform,&local);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        const sulfur_scene_placement placement = {.enabled = true,.position = {local.m[3],local.m[7],local.m[11]}};
+        local.m[3] = local.m[7] = local.m[11] = 0;
+        status = sulfur_scene_instance_set_definition_local_f64(runtime->instance,node->definition,local);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_scene_instance_set_definition_placement(runtime->instance,node->definition,&placement);
+        }
+        if (status == SULFUR_STATUS_SUCCESS && node->kind == ROUTE_TRANSFORM) {
+            status = sulfur_scene_instance_set_definition_visible(runtime->instance,node->definition,node->visible &&
+                transform.scale.x != 0 && transform.scale.y != 0 && transform.scale.z != 0);
+        }
+    }
+    if (status == SULFUR_STATUS_SUCCESS) state->transform = transform;
+    return status;
+}
+
+static sulfur_status update_route_material(sulfur_x3d_runtime *runtime,uint32_t index,
+    const char *name,const double *value)
+{
+    const struct x3d_route_node *node = &runtime->model->route_nodes[index];
+    struct x3d_runtime_node *state = &runtime->nodes[index];
+    const uint32_t material = node->binding->published.material;
+    if (material == UINT32_MAX) return SULFUR_STATUS_SUCCESS;
+    const sulfur_mesh_material *old = &state->material;
+    sulfur_status status = SULFUR_STATUS_SUCCESS;
+    if (node->scope == 0 || !state->material_initialized) {
+        status = sulfur_scene_instance_get_shared_material(runtime->instance,material,&old);
+        if (status != SULFUR_STATUS_SUCCESS) return status;
+    }
+    sulfur_mesh_material changed = *old;
+    const sulfur_vec3f color = {(float)value[0],(float)value[1],(float)value[2]};
+    if (strcmp(name,"diffuseColor") == 0 || strcmp(name,"baseColor") == 0) changed.diffuse = color;
+    else if (strcmp(name,"emissiveColor") == 0) changed.emissive = color;
+    else if (!(value[0] >= 0 && value[0] <= 1)) return SULFUR_STATUS_INVALID_ARGUMENT;
+    else if (strcmp(name,"transparency") == 0) changed.opacity = (float)(1-value[0]);
+    else if (strcmp(name,"metallic") == 0) changed.pbr.metallic = (float)value[0];
+    else if (strcmp(name,"roughness") == 0) changed.pbr.roughness = (float)value[0];
+    else {
+        changed.normalized_shininess = (float)value[0];
+        changed.normalized_shininess_explicit = true;
+        changed.shininess = 128.f*(float)value[0];
+    }
+    if (node->scope == 0) {
+        return sulfur_scene_instance_set_shared_material(runtime->instance,material,&changed);
+    }
+    const sulfur_scene_asset *asset = runtime->model->asset;
+    for (uint32_t target = 0; target < node->target_count && status == SULFUR_STATUS_SUCCESS; ++target) {
+        const uint32_t definition = node->targets[target];
+        for (uint32_t occurrence = sulfur_scene_next_occurrence(asset,definition,UINT32_MAX); occurrence != UINT32_MAX;
+            occurrence = sulfur_scene_next_occurrence(asset,definition,occurrence)) {
+            const sulfur_scene_mesh *mesh = sulfur_scene_node_mesh(runtime->instance,occurrence);
+            for (uint32_t section = 0; mesh != NULL && section < mesh->geometry.section_count; ++section) {
+                status = sulfur_scene_instance_set_occurrence_material(runtime->instance,occurrence,section,&changed);
+                if (status != SULFUR_STATUS_SUCCESS) return status;
+            }
+        }
+    }
+    state->material = changed;
+    state->material_initialized = true;
+    return status;
+}
+
+static sulfur_status update_route_light(sulfur_x3d_runtime *runtime,uint32_t index,
+    const char *name,const double *value)
+{
+    const struct x3d_route_node *node = &runtime->model->route_nodes[index];
+    struct x3d_runtime_node *state = &runtime->nodes[index];
+    const uint32_t light = node->binding->published.light;
+    if (light == UINT32_MAX) return SULFUR_STATUS_SUCCESS;
+    const sulfur_scene_light *old = &state->light;
+    sulfur_status status = SULFUR_STATUS_SUCCESS;
+    if (node->scope == 0 || !state->light_initialized) {
+        status = sulfur_scene_instance_get_light(runtime->instance,light,&old);
+        if (status != SULFUR_STATUS_SUCCESS) return status;
+    }
+    sulfur_scene_light changed = *old;
+    const sulfur_vec3f vector = {(float)value[0],(float)value[1],(float)value[2]};
+    if (strcmp(name,"color") == 0) changed.color = vector;
+    else if (strcmp(name,"intensity") == 0) {
+        if (!(value[0] >= 0 && value[0] <= 1)) return SULFUR_STATUS_INVALID_ARGUMENT;
+        changed.intensity = (float)value[0];
+    } else if (strcmp(name,"on") == 0) changed.enabled = value[0] != 0;
+    else if (strcmp(name,"location") == 0) changed.position = (sulfur_vec3d){value[0],value[1],value[2]};
+    else {
+        status = sulfur_vec3f_normalize(vector,&changed.direction);
+        if (status != SULFUR_STATUS_SUCCESS) return status;
+    }
+    if (node->scope == 0) {
+        return sulfur_scene_instance_set_light(runtime->instance,light,&changed);
+    }
+    const sulfur_scene_asset *asset = runtime->model->asset;
+    for (uint32_t occurrence = state->occurrence; occurrence != UINT32_MAX;
+         occurrence = sulfur_scene_next_occurrence(asset,node->definition,occurrence)) {
+        status = sulfur_scene_instance_set_occurrence_light(runtime->instance,occurrence,&changed);
+        if (status != SULFUR_STATUS_SUCCESS) return status;
+    }
+    state->light = changed;
+    state->light_initialized = true;
+    return status;
+}
+
+static sulfur_status update_route_texture(sulfur_x3d_runtime *runtime,uint32_t index,const char *name,const double *value)
+{
+    const struct x3d_route_node *node = &runtime->model->route_nodes[index];
+    sulfur_texture_transform changed = runtime->nodes[index].texture;
+    const sulfur_vec2f vector = {(float)value[0],(float)value[1]};
+    if (strcmp(name,"center") == 0) changed.center = vector;
+    else if (strcmp(name,"scale") == 0) changed.scale = vector;
+    else if (strcmp(name,"translation") == 0) changed.offset = vector;
+    else changed.rotation = (float)(value[0]*node->angle_unit);
+    const sulfur_mat3f matrix = sulfur_texture_transform_matrix(changed);
+    if (!sulfur_texture_transform_valid(changed) || !isfinite(matrix.m[2]) || !isfinite(matrix.m[5])) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    sulfur_status status = SULFUR_STATUS_SUCCESS;
+    for (uint32_t i = 0; i < node->target_count && status == SULFUR_STATUS_SUCCESS; ++i) {
+        status = sulfur_scene_instance_set_definition_texture_transform(runtime->instance,node->targets[i],&changed);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) runtime->nodes[index].texture = changed;
+    return status;
+}
+
+static sulfur_scene_bindable_kind route_bindable(enum x3d_route_node_kind kind)
+{
+    switch (kind) {
+    case ROUTE_VIEW: return SULFUR_SCENE_BIND_VIEWPOINT;
+    case ROUTE_NAVIGATION: return SULFUR_SCENE_BIND_NAVIGATION;
+    case ROUTE_BACKGROUND: return SULFUR_SCENE_BIND_BACKGROUND;
+    default: return SULFUR_SCENE_BIND_FOG;
+    }
+}
+
+static sulfur_status bind_route_node(sulfur_x3d_runtime *runtime,uint32_t index,bool bind,double timestamp)
+{
+    const enum x3d_route_node_kind node_kind = runtime->model->route_nodes[index].kind;
+    const sulfur_scene_bindable_kind kind = route_bindable(node_kind);
+    const uint32_t before = sulfur_scene_instance_binding(runtime->instance,kind).occurrence;
+    const uint32_t occurrence = runtime->nodes[index].occurrence;
+    if (occurrence == UINT32_MAX) return SULFUR_STATUS_SUCCESS;
+    sulfur_status status = sulfur_scene_instance_update_at(runtime->instance,timestamp);
+    if (status != SULFUR_STATUS_SUCCESS) return status;
+    status = kind == SULFUR_SCENE_BIND_VIEWPOINT && bind ?
+        sulfur_scene_instance_bind_viewpoint(runtime->instance,occurrence,runtime->aspect,SULFUR_SCENE_CAMERA_TELEPORT,timestamp,0) :
+        sulfur_scene_instance_bind(runtime->instance,kind,occurrence,bind,timestamp);
+    const uint32_t after = sulfur_scene_instance_binding(runtime->instance,kind).occurrence;
+    if (status != SULFUR_STATUS_SUCCESS || before == after) return status;
+    for (uint32_t i = 0; i < runtime->model->node_count && status == SULFUR_STATUS_SUCCESS; ++i) {
+        const uint32_t candidate = runtime->nodes[i].occurrence;
+        if (candidate == UINT32_MAX || (candidate != before && candidate != after)) continue;
+        status = emit_route_field(runtime,i,"isBound",timestamp,
+            &(const struct x3d_event_value){.count = 1,.scalar = {candidate == after}});
+        if (status == SULFUR_STATUS_SUCCESS && candidate == after) {
+            status = emit_route_field(runtime,i,"bindTime",timestamp,
+                &(const struct x3d_event_value){.count = 1,.scalar = {timestamp}});
+        }
+    }
+    return status;
+}
+
+static sulfur_status update_route_atmosphere(sulfur_x3d_runtime *runtime,uint32_t index,
+    const char *name,const double *value,size_t count)
+{
+    const struct x3d_route_node *node = &runtime->model->route_nodes[index];
+    struct x3d_runtime_node *state = &runtime->nodes[index];
+    if (node->kind == ROUTE_BACKGROUND) {
+        return sulfur_scene_instance_set_definition_background_transparency(runtime->instance,node->definition,(float)value[0]);
+    }
+    if (node->kind == ROUTE_FOG) {
+        sulfur_fog fog = state->fog;
+        if (strcmp(name,"visibilityRange") == 0) fog.visibility_range = (float)value[0];
+        else if (strcmp(name,"enabled") == 0) fog.enabled = value[0] != 0;
+        else fog.color = (sulfur_vec3f){(float)value[0],(float)value[1],(float)value[2]};
+        const sulfur_status status = sulfur_scene_instance_set_definition_fog(runtime->instance,node->definition,&fog);
+        if (status == SULFUR_STATUS_SUCCESS) state->fog = fog;
+        return status;
+    }
+    sulfur_scene_navigation nav = state->navigation;
+    if (strcmp(name,"headlight") == 0) nav.headlight = value[0] != 0;
+    else if (strcmp(name,"speed") == 0) nav.speed = value[0];
+    else if (strcmp(name,"visibilityLimit") == 0) nav.visibility_limit = value[0];
+    else if (strcmp(name,"transitionTime") == 0) nav.transition_time = value[0];
+    else {
+        if (count != 3) return SULFUR_STATUS_INVALID_ARGUMENT;
+        nav.radius = value[0];
+        nav.eye_height = value[1];
+        nav.step_height = value[2];
+    }
+    const sulfur_status status = sulfur_scene_instance_set_definition_navigation(runtime->instance,node->definition,&nav);
+    if (status == SULFUR_STATUS_SUCCESS) state->navigation = nav;
+    return status;
+}
+
+static sulfur_status update_route_geometry(sulfur_x3d_runtime *runtime,const struct x3d_route_node *node,
+    const double *values,size_t count)
+{
+    const sulfur_scene_asset *asset = runtime->model->asset;
+    const bool positions = node->kind == ROUTE_COORDINATE;
+    if (count != (size_t)node->authored_count*3) return SULFUR_STATUS_UNSUPPORTED;
+    for (uint32_t target = 0; target < node->target_count; ++target) {
+        const uint32_t definition = node->targets[target];
+        const uint32_t occurrence = sulfur_scene_next_occurrence(asset,definition,UINT32_MAX);
+        if (occurrence == UINT32_MAX) continue;
+        uint32_t mesh;
+        sulfur_status status = sulfur_scene_instance_get_associations(runtime->instance,occurrence,&mesh,NULL,NULL);
+        if (status != SULFUR_STATUS_SUCCESS) return status;
+        const struct x3d_mesh *original = node->target_meshes[target];
+        if (original == NULL || original->explicit_mesh == NULL) return SULFUR_STATUS_UNSUPPORTED;
+        sulfur_mesh_mappings mappings;
+        status = sulfur_mesh_get_mappings(original->explicit_mesh,&mappings);
+        if (status != SULFUR_STATUS_SUCCESS) return status;
+        if (mappings.attribute_origins == NULL || mappings.vertex_count == 0) return SULFUR_STATUS_UNSUPPORTED;
+        if (mappings.vertex_count > runtime->vertex_capacity) {
+            sulfur_vec3f *grown = realloc(runtime->vertices,mappings.vertex_count*sizeof(*grown));
+            if (grown == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+            runtime->vertices = grown;
+            grown = realloc(runtime->normals,mappings.vertex_count*sizeof(*grown));
+            if (grown == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+            runtime->normals = grown;
+            sulfur_vec3d *sums = realloc(runtime->normal_sums,(mappings.vertex_count+1)*sizeof(*sums));
+            if (sums == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+            runtime->normal_sums = sums;
+            runtime->vertex_capacity = mappings.vertex_count;
+        }
+        for (uint32_t i = 0; i < mappings.vertex_count; ++i) {
+            const sulfur_mesh_vertex_origin source = mappings.attribute_origins[i];
+            const size_t at = positions ? source.position : source.normal;
+            if (at >= count/3) return SULFUR_STATUS_INVALID_RANGE;
+            const double *value = values+at*3;
+            if (positions) {
+                runtime->vertices[i] = (sulfur_vec3f){(float)(value[0]-original->origin.x),
+                    (float)(value[1]-original->origin.y),(float)(value[2]-original->origin.z)};
+            } else {
+                status = sulfur_vec3f_normalize((sulfur_vec3f){(float)value[0],(float)value[1],(float)value[2]},
+                    &runtime->vertices[i]);
+                if (status != SULFUR_STATUS_SUCCESS) return status;
+            }
+        }
+        const sulfur_mesh_asset *geometry = &sulfur_scene_instance_mesh_resource(runtime->instance,mesh,NULL)->geometry;
+        const sulfur_vec3f *normals = positions ? NULL : runtime->vertices;
+        if (positions && geometry->normals != NULL) {
+            bool generated = false;
+            for (uint32_t i = 0; mappings.normal_domains != NULL && i < mappings.vertex_count; ++i) {
+                generated |= mappings.normal_domains[i] != 0;
+            }
+            if (generated) {
+                memset(runtime->normal_sums,0,(mappings.vertex_count+1)*sizeof(*runtime->normal_sums));
+                for (uint32_t section = 0; section < geometry->section_count; ++section) {
+                    const sulfur_mesh_section *part = &geometry->sections[section];
+                    if (part->topology != SULFUR_MESH_TRIANGLES) continue;
+                    for (uint32_t i = 0; i+2 < part->index_count; i += 3) {
+                        const uint32_t *triangle = geometry->indices+part->first_index+i;
+                        const sulfur_vec3f points[] = {runtime->vertices[triangle[0]],runtime->vertices[triangle[1]],
+                            runtime->vertices[triangle[2]]};
+                        sulfur_vec3d area;
+                        if (sulfur_face_area_f32(points,3,&area) != SULFUR_STATUS_SUCCESS) continue;
+                        for (unsigned j = 0; j < 3; ++j) {
+                            const uint32_t domain = mappings.normal_domains[triangle[j]];
+                            if (domain != 0 && domain <= mappings.vertex_count) {
+                                runtime->normal_sums[domain] = sulfur_vec3d_add(runtime->normal_sums[domain],area);
+                            }
+                        }
+                    }
+                }
+                for (uint32_t i = 0; i < mappings.vertex_count; ++i) {
+                    const uint32_t domain = mappings.normal_domains[i];
+                    sulfur_vec3d unit;
+                    if (domain != 0 && domain <= mappings.vertex_count &&
+                        sulfur_vec3d_normalize(runtime->normal_sums[domain],&unit) == SULFUR_STATUS_SUCCESS) {
+                        runtime->normals[i] = (sulfur_vec3f){(float)unit.x,(float)unit.y,(float)unit.z};
+                    } else {
+                        runtime->normals[i] = geometry->normals[i];
+                    }
+                }
+                normals = runtime->normals;
+            }
+        }
+        status = sulfur_scene_instance_set_mesh_attributes(runtime->instance,mesh,
+            positions ? runtime->vertices : NULL,normals,mappings.vertex_count);
+        if (status != SULFUR_STATUS_SUCCESS) return status;
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static sulfur_status sensor_emit(sulfur_x3d_runtime *runtime,uint32_t index,const char *name,double timestamp,
+    const struct x3d_event_value *value)
+{
+    struct x3d_runtime_sensor *sensor = runtime->nodes[index].interactive;
+    if (sensor == NULL) return SULFUR_STATUS_SUCCESS;
+    const struct x3d_route_node *node = &runtime->model->route_nodes[index];
+    const sulfur_x3d_field_definition *field = sulfur_x3d_find_field_definition(node->node_type,name,node->major);
+    if (field == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
+    sulfur_x3d_sensor_info *info = &sensor->info;
+    info->field = field->name;
+    info->type = field->type;
+    info->timestamp = timestamp;
+    info->components = value->count;
+    memcpy(info->value,value->scalar,sizeof(info->value));
+    copy_sensor_text(info->text,sizeof(info->text),value->text);
+    ++info->outputs;
+    sulfur_x3d_sensor_output *output = &runtime->recent[runtime->recent_count++ % X3D_SENSOR_OUTPUT_LIMIT];
+    *output = (sulfur_x3d_sensor_output){.field = field->name,.sensor = sensor->index,.type = field->type,
+        .timestamp = timestamp,.components = value->count};
+    memcpy(output->value,value->scalar,sizeof(output->value));
+    copy_sensor_text(output->text,sizeof(output->text),value->text);
+    return emit_route_field(runtime,index,name,timestamp,value);
+}
+
+static sulfur_status sensor_number(sulfur_x3d_runtime *runtime,uint32_t index,const char *field,double time,double value)
+{
+    return sensor_emit(runtime,index,field,time,&(const struct x3d_event_value){.count = 1,.scalar = {value}});
+}
+
+static sulfur_status sensor_vector(sulfur_x3d_runtime *runtime,uint32_t index,const char *field,double time,sulfur_vec3d value)
+{
+    return sensor_emit(runtime,index,field,time,&(const struct x3d_event_value){.count = 3,.scalar = {value.x,value.y,value.z}});
+}
+
+static sulfur_status sensor_rotation(sulfur_x3d_runtime *runtime,uint32_t index,const char *field,double time,sulfur_quatd value)
+{
+    sulfur_vec3d axis = {0,1,0};
+    double angle = 0;
+    if (sulfur_quatd_to_axis_angle(value,&axis,&angle) != SULFUR_STATUS_SUCCESS) return SULFUR_STATUS_INVALID_ARGUMENT;
+    angle /= runtime->model->route_nodes[index].angle_unit;
+    return sensor_emit(runtime,index,field,time,&(const struct x3d_event_value){.count = 4,.scalar = {axis.x,axis.y,axis.z,angle}});
+}
+
+static sulfur_status sensor_active(sulfur_x3d_runtime *runtime,uint32_t index,double time,bool active)
+{
+    struct x3d_runtime_sensor *sensor = runtime->nodes[index].interactive;
+    if (sensor->info.active == active) return SULFUR_STATUS_SUCCESS;
+    sensor->info.active = active;
+    return sensor_number(runtime,index,"isActive",time,active);
+}
+
+static sulfur_status sensor_over(sulfur_x3d_runtime *runtime,uint32_t index,double time,bool over)
+{
+    struct x3d_runtime_sensor *sensor = runtime->nodes[index].interactive;
+    if (sensor->info.over == over) return SULFUR_STATUS_SUCCESS;
+    sensor->info.over = over;
+    return sensor_number(runtime,index,"isOver",time,over);
+}
+
+static bool is_keyboard_sensor(enum x3d_sensor_kind kind)
+{
+    return kind == SENSOR_KEY || kind == SENSOR_STRING;
+}
+
+static bool is_pointing_sensor(enum x3d_sensor_kind kind)
+{
+    return kind >= SENSOR_TOUCH && kind <= SENSOR_SPHERE;
+}
+
+static bool is_region_sensor(enum x3d_sensor_kind kind)
+{
+    return kind >= SENSOR_PROXIMITY && kind <= SENSOR_TRANSFORM;
+}
+
+static sulfur_status clear_keyboard_sensor(sulfur_x3d_runtime *runtime,uint32_t index,double time)
+{
+    struct x3d_runtime_sensor *sensor = runtime->nodes[index].interactive;
+    if (sensor->entered != NULL) sensor->entered[0] = '\0';
+    sensor->entered_size = 0;
+    const unsigned masks[] = {SULFUR_INPUT_MOD_SHIFT,SULFUR_INPUT_MOD_CONTROL,SULFUR_INPUT_MOD_ALT};
+    const char *const names[] = {"shiftKey","controlKey","altKey"};
+    sulfur_status status = SULFUR_STATUS_SUCCESS;
+    if (sensor->config.kind == SENSOR_KEY) {
+        for (unsigned i = 0; status == SULFUR_STATUS_SUCCESS && i < 3; ++i) {
+            if (runtime->modifiers & masks[i]) status = sensor_number(runtime,index,names[i],time,0);
+        }
+    }
+    memset(runtime->held,0,sizeof(runtime->held));
+    runtime->modifiers = 0;
+    if (status == SULFUR_STATUS_SUCCESS) status = sensor_active(runtime,index,time,false);
+    return status;
+}
+
+static sulfur_status update_sensor_input(sulfur_x3d_runtime *runtime,uint32_t index,const char *name,
+    double time,const struct x3d_event_value *value)
+{
+    struct x3d_runtime_sensor *sensor = runtime->nodes[index].interactive;
+    if (sensor == NULL) return SULFUR_STATUS_UNSUPPORTED;
+    struct x3d_sensor_config *config = &sensor->config;
+    const double *v = value->scalar;
+    const sulfur_vec3d vector = {v[0],v[1],v[2]};
+    const double unit = runtime->model->route_nodes[index].angle_unit;
+    if (strcmp(name,"enabled") == 0) {
+        const bool enabled = v[0] != 0;
+        if (config->kind == SENSOR_COLLISION) {
+            const sulfur_status status = sulfur_scene_instance_set_collision_enabled(runtime->instance,
+                runtime->model->route_nodes[index].definition,enabled);
+            if (status != SULFUR_STATUS_SUCCESS) return status;
+        }
+        config->enabled = sensor->info.enabled = enabled;
+        if (is_keyboard_sensor(config->kind) && enabled) {
+            if (runtime->keyboard != UINT32_MAX && runtime->keyboard != index) {
+                const uint32_t previous = runtime->keyboard;
+                struct x3d_runtime_sensor *other = runtime->nodes[previous].interactive;
+                other->config.enabled = other->info.enabled = false;
+                sulfur_status status = clear_keyboard_sensor(runtime,previous,time);
+                if (status == SULFUR_STATUS_SUCCESS) status = sensor_number(runtime,previous,"enabled",time,0);
+                if (status != SULFUR_STATUS_SUCCESS) return status;
+            }
+            runtime->keyboard = index;
+        } else if (is_keyboard_sensor(config->kind) && runtime->keyboard == index) {
+            runtime->keyboard = UINT32_MAX;
+            return clear_keyboard_sensor(runtime,index,time);
+        } else if (!enabled && is_pointing_sensor(config->kind)) {
+            sulfur_scene_drag_end(&sensor->drag);
+            sulfur_status status = sensor_active(runtime,index,time,false);
+            if (status == SULFUR_STATUS_SUCCESS) status = sensor_over(runtime,index,time,false);
+            return status;
+        } else if (!enabled && !is_region_sensor(config->kind)) {
+            return sensor_active(runtime,index,time,false);
+        }
+    } else if (strcmp(name,"description") == 0) {
+        if (value->text == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
+        copy_sensor_text(sensor->info.description,sizeof(sensor->info.description),value->text);
+    } else if (strcmp(name,"autoOffset") == 0) config->auto_offset = v[0] != 0;
+    else if (strcmp(name,"deletionAllowed") == 0) config->deletion_allowed = v[0] != 0;
+    else if (strcmp(name,"center") == 0) config->center = vector;
+    else if (strcmp(name,"size") == 0) {
+        if (v[0] < 0 || v[1] < 0 || v[2] < 0) return SULFUR_STATUS_INVALID_RANGE;
+        config->size = vector;
+    } else if (strcmp(name,"minPosition") == 0) config->minimum = (sulfur_vec2d){v[0],v[1]};
+    else if (strcmp(name,"maxPosition") == 0) config->maximum = (sulfur_vec2d){v[0],v[1]};
+    else if (strcmp(name,"minAngle") == 0) config->minimum_angle = v[0]*unit;
+    else if (strcmp(name,"maxAngle") == 0) config->maximum_angle = v[0]*unit;
+    else if (strcmp(name,"diskAngle") == 0) {
+        if (v[0]*unit < 0 || v[0]*unit > .5*acos(-1.0)+1e-7) return SULFUR_STATUS_INVALID_RANGE;
+        config->disk_angle = v[0]*unit;
+    } else if (strcmp(name,"offset") == 0 && config->kind == SENSOR_PLANE) config->offset = vector;
+    else if (strcmp(name,"offset") == 0 && config->kind == SENSOR_CYLINDER) config->angle = v[0]*unit;
+    else {
+        sulfur_quatd *rotation = strcmp(name,"axisRotation") == 0 ? &config->axis : &config->orientation;
+        if (v[3] == 0) *rotation = (sulfur_quatd){0,0,0,1};
+        else return sulfur_quatd_from_axis_angle(vector,v[3]*unit,rotation);
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static sulfur_status receive_route(const sulfur_event_delivery *delivery,void *owner)
+{
+    const struct x3d_runtime_field *field = owner;
+    sulfur_x3d_runtime *runtime = field->runtime;
+    const struct x3d_route_field *definition = &runtime->model->route_fields[field->index];
+    const uint32_t index = definition->node;
+    const struct x3d_route_node *node = &runtime->model->route_nodes[index];
+    const char *name = definition->definition->name;
+    const struct x3d_event_value *payload = delivery->payload;
+    const double *values = payload->values != NULL ? payload->values : payload->scalar;
+    sulfur_x3d_route_trace *trace = NULL;
+    if (runtime->tracing && delivery->connection != 0) {
+        const uint32_t route = runtime->route_indices[delivery->connection-1];
+        trace = &runtime->trace[route];
+        ++trace->deliveries;
+        trace->timestamp = delivery->timestamp;
+        trace->component_count = payload->count;
+        memcpy(trace->value,values,(payload->count < 4 ? payload->count : 4)*sizeof(double));
+        copy_sensor_text(trace->text,sizeof(trace->text),payload->text);
+    }
+    bool accepted = true;
+    sulfur_status status;
+    if (strcmp(name,"set_bind") == 0) {
+        status = bind_route_node(runtime,index,values[0] != 0,delivery->timestamp);
+    } else {
+        switch (node->kind) {
+        case ROUTE_SENSOR: status = update_sensor_input(runtime,index,name,delivery->timestamp,payload); break;
+        case ROUTE_BOOLEAN_FILTER:
+            status = emit_route_field(runtime,index,values[0] != 0 ? "inputTrue" : "inputFalse",delivery->timestamp,payload);
+            if (status == SULFUR_STATUS_SUCCESS) status = emit_route_field(runtime,index,"inputNegate",delivery->timestamp,
+                &(const struct x3d_event_value){.count = 1,.scalar = {values[0] == 0}});
+            break;
+        case ROUTE_TIME_TRIGGER:
+            status = emit_route_field(runtime,index,"triggerTime",delivery->timestamp,
+                &(const struct x3d_event_value){.count = 1,.scalar = {delivery->timestamp}});
+            break;
+        case ROUTE_TIMER: status = apply_time_input(runtime,index,name,values[0],&accepted); break;
+        case ROUTE_INTERPOLATOR: status = interpolate_route(runtime,index,delivery->timestamp,values); break;
+        case ROUTE_TRANSFORM: status = update_route_transform(runtime,index,name,values); break;
+        case ROUTE_MATERIAL: status = update_route_material(runtime,index,name,values); break;
+        case ROUTE_LIGHT: status = update_route_light(runtime,index,name,values); break;
+        case ROUTE_TEXTURE: status = update_route_texture(runtime,index,name,values); break;
+        case ROUTE_VIEW:
+            status = strcmp(name,"fieldOfView") == 0 ?
+                sulfur_scene_instance_set_definition_camera_fov(runtime->instance,node->definition,
+                    (float)(node->angle_unit*values[0])) : update_route_transform(runtime,index,name,values);
+            break;
+        case ROUTE_SWITCH: status = sulfur_scene_instance_set_switch(runtime->instance,node->definition,(int32_t)values[0]); break;
+        case ROUTE_NAVIGATION: case ROUTE_BACKGROUND: case ROUTE_FOG:
+            status = update_route_atmosphere(runtime,index,name,values,payload->count); break;
+        case ROUTE_COORDINATE: case ROUTE_NORMAL:
+            status = update_route_geometry(runtime,node,values,payload->count); break;
+        default: status = SULFUR_STATUS_UNSUPPORTED; break;
+        }
+    }
+    if (trace != NULL) trace->result = status;
+    if (delivery->connection != 0 && (status == SULFUR_STATUS_INVALID_ARGUMENT ||
+        status == SULFUR_STATUS_INVALID_RANGE || status == SULFUR_STATUS_UNSUPPORTED)) {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    if (status == SULFUR_STATUS_SUCCESS && accepted && definition->definition->access == SULFUR_X3D_INPUT_OUTPUT) {
+        return emit_route_field(runtime,index,name,delivery->timestamp,payload);
+    }
+    return status;
+}
+
+uint32_t sulfur_x3d_route_count(const sulfur_x3d *model)
+{
+    return model != NULL ? model->route_count : 0;
+}
+
+const sulfur_x3d_route_info *sulfur_x3d_get_route(const sulfur_x3d *model,uint32_t index)
+{
+    return index < sulfur_x3d_route_count(model) ? &model->routes[index].info : NULL;
+}
+
+void sulfur_x3d_runtime_destroy(sulfur_x3d_runtime *runtime)
+{
+    if (runtime != NULL) {
+        sulfur_event_context_destroy(runtime->events);
+        free(runtime->fields);
+        for (uint32_t i = 0; i < runtime->interactive_count; ++i) {
+            struct x3d_runtime_sensor *sensor = runtime->nodes[runtime->interactive_nodes[i]].interactive;
+            free(sensor->entered);
+            free(sensor);
+        }
+        free(runtime->sensor_occurrences);
+        free(runtime->region_events);
+        free(runtime->region_spans);
+        free(runtime->interactive_nodes);
+        free(runtime->nodes);
+        free(runtime->trace);
+        free(runtime->route_indices);
+        free(runtime->timer_nodes);
+        free(runtime->vertices);
+        free(runtime->normals);
+        free(runtime->normal_sums);
+        free(runtime);
+    }
+}
+
+sulfur_status sulfur_x3d_runtime_create(const sulfur_x3d *model,sulfur_scene_instance *instance,sulfur_x3d_runtime **out)
+{
+    if (out == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
+    *out = NULL;
+    if (model == NULL || instance == NULL || sulfur_scene_instance_get_source_asset(instance) != model->asset) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    sulfur_x3d_runtime *runtime = calloc(1,sizeof(*runtime));
+    if (runtime == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+    runtime->model = model;
+    runtime->instance = instance;
+    runtime->keyboard = UINT32_MAX;
+    const sulfur_event_config config = {.queue_capacity = 2*X3D_ROUTE_LIMIT,.endpoint_limit = 2*((size_t)model->field_count+1),
+        .connection_limit = X3D_ROUTE_LIMIT,.cascade_limit = 2*X3D_ROUTE_LIMIT,.once_per_timestamp = true};
+    sulfur_status status = sulfur_event_context_create(&config,&runtime->events);
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_time_sensors_prepare(instance,&runtime->sensor_count);
+    if (status == SULFUR_STATUS_SUCCESS && runtime->sensor_count != 0) {
+        runtime->timer_nodes = malloc(runtime->sensor_count*sizeof(*runtime->timer_nodes));
+        if (runtime->timer_nodes == NULL) status = SULFUR_STATUS_ALLOCATION_FAILED;
+        else for (uint32_t i = 0; i < runtime->sensor_count; ++i) runtime->timer_nodes[i] = UINT32_MAX;
+    }
+    if (status == SULFUR_STATUS_SUCCESS && model->field_count != 0) {
+        runtime->fields = calloc(model->field_count,sizeof(*runtime->fields));
+        runtime->nodes = calloc(model->node_count,sizeof(*runtime->nodes));
+        runtime->interactive_nodes = malloc(model->node_count*sizeof(*runtime->interactive_nodes));
+        if (model->route_count != 0) {
+            runtime->trace = calloc(model->route_count,sizeof(*runtime->trace));
+            runtime->route_indices = calloc(model->route_count,sizeof(*runtime->route_indices));
+        }
+        if (runtime->fields == NULL || runtime->nodes == NULL || runtime->interactive_nodes == NULL ||
+            (model->route_count != 0 && (runtime->trace == NULL || runtime->route_indices == NULL))) {
+            status = SULFUR_STATUS_ALLOCATION_FAILED;
+        }
+    }
+    for (uint32_t i = 0; i < model->node_count && status == SULFUR_STATUS_SUCCESS; ++i) {
+        const struct x3d_route_node *node = &model->route_nodes[i];
+        const sulfur_scene_node *definition = sulfur_scene_get_definition(model->scene,node->definition);
+        struct x3d_runtime_node *state = &runtime->nodes[i];
+        *state = (struct x3d_runtime_node){.transform = node->transform,.texture = node->texture,.sensor = UINT32_MAX,
+            .occurrence = sulfur_scene_next_occurrence(model->asset,node->definition,UINT32_MAX)};
+        if (definition != NULL) {
+            state->navigation = definition->navigation;
+            state->fog = definition->fog;
+        }
+        if (node->sensor != NULL && state->occurrence != UINT32_MAX) {
+            struct x3d_runtime_sensor *sensor = calloc(1,sizeof(*sensor));
+            if (sensor == NULL) {
+                status = SULFUR_STATUS_ALLOCATION_FAILED;
+                break;
+            }
+            state->interactive = sensor;
+            sensor->index = runtime->interactive_count;
+            runtime->interactive_nodes[runtime->interactive_count++] = i;
+            sensor->config = *node->sensor;
+            sensor->info = (sulfur_x3d_sensor_info){.node_type = node->node_type,.scope = node->scope,
+                .source_node = node->source,.occurrence = state->occurrence,.enabled = node->sensor->enabled};
+            snprintf(sensor->info.description,sizeof(sensor->info.description),"%s",sensor->config.description);
+            sensor->first = runtime->occurrence_count;
+            sensor->selected = UINT32_MAX;
+            for (uint32_t o = state->occurrence; o != UINT32_MAX; o = sulfur_scene_next_occurrence(model->asset,node->definition,o)) {
+                if (runtime->occurrence_count == X3D_SENSOR_OCCURRENCE_LIMIT) {
+                    status = SULFUR_STATUS_INVALID_RANGE;
+                    break;
+                }
+                ++sensor->count;
+                ++runtime->occurrence_count;
+            }
+            if (sensor->config.kind == SENSOR_STRING) {
+                sensor->entered = calloc(X3D_SENSOR_TEXT_LIMIT+1,1);
+                if (sensor->entered == NULL) status = SULFUR_STATUS_ALLOCATION_FAILED;
+            }
+            if (is_keyboard_sensor(sensor->config.kind) && sensor->config.enabled) {
+                if (runtime->keyboard == UINT32_MAX) runtime->keyboard = i;
+                else sensor->info.enabled = sensor->config.enabled = false;
+            }
+            runtime->has_environment |= is_region_sensor(sensor->config.kind);
+            runtime->has_pointer |= is_pointing_sensor(sensor->config.kind);
+        }
+        if (node->kind == ROUTE_TIMER && state->occurrence != UINT32_MAX) {
+            status = sulfur_time_sensor_find(instance,state->occurrence,&state->sensor);
+            if (status == SULFUR_STATUS_SUCCESS) runtime->timer_nodes[state->sensor] = i;
+        }
+    }
+    if (status == SULFUR_STATUS_SUCCESS && runtime->occurrence_count != 0) {
+        runtime->sensor_occurrences = calloc(runtime->occurrence_count,sizeof(*runtime->sensor_occurrences));
+        if (runtime->sensor_occurrences == NULL) status = SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    if (status == SULFUR_STATUS_SUCCESS && runtime->has_environment) {
+        runtime->region_spans = malloc(runtime->occurrence_count*sizeof(*runtime->region_spans));
+        runtime->region_events = malloc(3*runtime->occurrence_count*sizeof(*runtime->region_events));
+        if (runtime->region_spans == NULL || runtime->region_events == NULL) status = SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    for (uint32_t i = 0; i < runtime->interactive_count && status == SULFUR_STATUS_SUCCESS; ++i) {
+        const uint32_t index = runtime->interactive_nodes[i];
+        const struct x3d_route_node *node = &model->route_nodes[index];
+        const struct x3d_runtime_sensor *sensor = runtime->nodes[index].interactive;
+        uint32_t offset = sensor->first;
+        for (uint32_t o = runtime->nodes[index].occurrence; o != UINT32_MAX; o = sulfur_scene_next_occurrence(model->asset,node->definition,o)) {
+            runtime->sensor_occurrences[offset++].occurrence = o;
+        }
+        for (uint32_t f = node->first_field; f != UINT32_MAX && status == SULFUR_STATUS_SUCCESS; f = model->route_fields[f].next) {
+            const sulfur_x3d_field_definition *definition = model->route_fields[f].definition;
+            const sulfur_event_type *payload = &route_payload_types[definition->type];
+            struct x3d_runtime_field *field = &runtime->fields[f];
+            field->index = f;
+            field->runtime = runtime;
+            status = sulfur_event_endpoint_add(runtime->events,
+                &(const sulfur_event_endpoint_desc){payload,SULFUR_EVENT_OUTPUT,NULL,field},&field->output);
+            if (status == SULFUR_STATUS_SUCCESS && definition->access == SULFUR_X3D_INPUT_OUTPUT) {
+                status = sulfur_event_endpoint_add(runtime->events,
+                    &(const sulfur_event_endpoint_desc){payload,SULFUR_EVENT_INPUT,receive_route,field},&field->input);
+            }
+        }
+    }
+    for (uint32_t i = 0; i < model->route_count && status == SULFUR_STATUS_SUCCESS; ++i) {
+        const struct x3d_route *route = &model->routes[i];
+        if (route->info.status != SULFUR_X3D_ROUTE_ACTIVE) continue;
+        const sulfur_event_type *payload = &route_payload_types[route->info.type];
+        struct x3d_runtime_field *from = &runtime->fields[route->from], *to = &runtime->fields[route->to];
+        from->runtime = to->runtime = runtime;
+        from->index = route->from;
+        to->index = route->to;
+        if (from->output == 0) {
+            status = sulfur_event_endpoint_add(runtime->events,
+                &(const sulfur_event_endpoint_desc){payload,SULFUR_EVENT_OUTPUT,NULL,from},&from->output);
+        }
+        if (status == SULFUR_STATUS_SUCCESS && to->input == 0) {
+            status = sulfur_event_endpoint_add(runtime->events,
+                &(const sulfur_event_endpoint_desc){payload,SULFUR_EVENT_INPUT,receive_route,to},&to->input);
+        }
+        sulfur_event_connection connection;
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_event_connect(runtime->events,from->output,to->input,&connection);
+            if (status == SULFUR_STATUS_SUCCESS) runtime->route_indices[connection-1] = i;
+        }
+    }
+    for (uint32_t i = 0; runtime->has_pointer && i < model->asset->mesh_count; ++i) {
+        const sulfur_scene_mesh *mesh = &model->asset->meshes[i];
+        if (mesh->skin != NULL || mesh->morph_count != 0) {
+            runtime->pick_deformation = true;
+            break;
+        }
+    }
+    if (status != SULFUR_STATUS_SUCCESS) {
+        sulfur_x3d_runtime_destroy(runtime);
+    } else {
+        *out = runtime;
+    }
+    return status;
+}
+
+static sulfur_status dispatch_routes(sulfur_x3d_runtime *runtime)
+{
+    size_t count = 0, pending;
+    do {
+        size_t dispatched;
+        const sulfur_status status = sulfur_event_dispatch(runtime->events,256,&dispatched);
+        if (status != SULFUR_STATUS_SUCCESS) return status;
+        count += dispatched;
+        sulfur_event_pending(runtime->events,&pending,NULL);
+    } while (pending != 0 && count < 16*X3D_ROUTE_LIMIT);
+    return pending == 0 ? SULFUR_STATUS_SUCCESS : SULFUR_STATUS_INVALID_RANGE;
+}
+
+uint32_t sulfur_x3d_runtime_sensor_count(const sulfur_x3d_runtime *runtime)
+{
+    return runtime == NULL ? 0 : runtime->interactive_count;
+}
+
+const sulfur_x3d_sensor_info *sulfur_x3d_runtime_sensor(const sulfur_x3d_runtime *runtime,uint32_t index)
+{
+    return index < sulfur_x3d_runtime_sensor_count(runtime) ?
+        &runtime->nodes[runtime->interactive_nodes[index]].interactive->info : NULL;
+}
+
+const sulfur_x3d_sensor_output *sulfur_x3d_runtime_sensor_output(const sulfur_x3d_runtime *runtime,uint32_t newest_offset)
+{
+    if (runtime == NULL || newest_offset >= X3D_SENSOR_OUTPUT_LIMIT || newest_offset >= runtime->recent_count) return NULL;
+    return &runtime->recent[(runtime->recent_count-1-newest_offset) % X3D_SENSOR_OUTPUT_LIMIT];
+}
+
+bool sulfur_x3d_runtime_has_pointer_sensors(const sulfur_x3d_runtime *runtime)
+{
+    return runtime != NULL && runtime->has_pointer;
+}
+
+bool sulfur_x3d_runtime_has_text_sensor(const sulfur_x3d_runtime *runtime)
+{
+    return runtime != NULL && runtime->keyboard != UINT32_MAX &&
+        runtime->nodes[runtime->keyboard].interactive->config.kind == SENSOR_STRING;
+}
+
+static uint32_t runtime_viewpoint(const sulfur_x3d_runtime *runtime)
+{
+    uint32_t occurrence = sulfur_scene_instance_binding(runtime->instance,SULFUR_SCENE_BIND_VIEWPOINT).occurrence;
+    if (occurrence == UINT32_MAX) {
+        (void)sulfur_x3d_get_viewpoint(runtime->model,runtime->model->info.initial_viewpoint,&occurrence);
+    }
+    return occurrence;
+}
+
+static sulfur_status evaluated_sensor_camera(sulfur_x3d_runtime *runtime,double time,float aspect,
+    sulfur_scene_camera_pose *pose)
+{
+    const uint32_t viewpoint = runtime_viewpoint(runtime);
+    sulfur_status status = sulfur_scene_instance_camera_pose(runtime->instance,viewpoint,aspect,pose);
+    const uint64_t revision = sulfur_scene_instance_revision(runtime->instance);
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_scene_instance_evaluate_camera_at(runtime->instance,pose,time);
+    if (status == SULFUR_STATUS_SUCCESS && revision != sulfur_scene_instance_revision(runtime->instance)) {
+        status = sulfur_scene_instance_camera_pose(runtime->instance,viewpoint,aspect,pose);
+    }
+    return status;
+}
+
+static sulfur_status settle_regions(sulfur_x3d_runtime *runtime,double previous,double time,sulfur_status status);
+
+static sulfur_status interactive_finish(sulfur_x3d_runtime *runtime,double time,sulfur_status status)
+{
+    if (status == SULFUR_STATUS_SUCCESS) status = dispatch_routes(runtime);
+    return settle_regions(runtime,time,time,status);
+}
+
+static bool occurrence_visible(const sulfur_x3d_runtime *runtime,uint32_t occurrence)
+{
+    bool visible;
+    return sulfur_scene_instance_get_visible(runtime->instance,occurrence,&visible) == SULFUR_STATUS_SUCCESS && visible;
+}
+
+static bool within_group(const sulfur_scene_instance *instance,uint32_t occurrence,uint32_t group)
+{
+    while (occurrence != group && occurrence != UINT32_MAX) {
+        occurrence = sulfur_scene_instance_parent(instance,occurrence);
+    }
+    return occurrence == group;
+}
+
+static uint32_t pointing_in_group(const sulfur_x3d_runtime *runtime,const struct x3d_runtime_sensor *sensor,uint32_t group)
+{
+    for (uint32_t o = sensor->first; o < sensor->first+sensor->count; ++o) {
+        const uint32_t occurrence = runtime->sensor_occurrences[o].occurrence;
+        if (sulfur_scene_instance_parent(runtime->instance,occurrence) == group && occurrence_visible(runtime,occurrence)) {
+            return occurrence;
+        }
+    }
+    return UINT32_MAX;
+}
+
+static sulfur_vec3d sensor_rotate(sulfur_quatd rotation,sulfur_vec3d vector)
+{
+    sulfur_vec3d result = {0};
+    (void)sulfur_quatd_rotate_vec3(rotation,vector,&result);
+    return result;
+}
+
+static sulfur_status touch_hit(sulfur_x3d_runtime *runtime,uint32_t index,uint32_t occurrence,double time,
+    const sulfur_scene_pick_hit *hit)
+{
+    sulfur_mat4d world, inverse;
+    sulfur_vec3d point;
+    if (sulfur_scene_instance_get_world_f64(runtime->instance,occurrence,&world,NULL) != SULFUR_STATUS_SUCCESS ||
+        sulfur_transform_inverse_f64(world,&inverse) != SULFUR_STATUS_SUCCESS ||
+        sulfur_transform_point_f64(inverse,hit->position,&point) != SULFUR_STATUS_SUCCESS) return SULFUR_STATUS_SUCCESS;
+    sulfur_vec3d normal = {0};
+    (void)sulfur_vec3d_normalize((sulfur_vec3d){
+        world.m[0]*hit->normal.x+world.m[4]*hit->normal.y+world.m[8]*hit->normal.z,
+        world.m[1]*hit->normal.x+world.m[5]*hit->normal.y+world.m[9]*hit->normal.z,
+        world.m[2]*hit->normal.x+world.m[6]*hit->normal.y+world.m[10]*hit->normal.z},&normal);
+    sulfur_status status = sensor_vector(runtime,index,"hitPoint_changed",time,point);
+    if (status == SULFUR_STATUS_SUCCESS) status = sensor_vector(runtime,index,"hitNormal_changed",time,normal);
+    if (status == SULFUR_STATUS_SUCCESS && hit->has_texcoord) {
+        status = sensor_emit(runtime,index,"hitTexCoord_changed",time,
+            &(const struct x3d_event_value){.count = 2,.scalar = {hit->texcoord.x,hit->texcoord.y}});
+    }
+    return status;
+}
+
+static sulfur_status begin_pointing(sulfur_x3d_runtime *runtime,uint32_t index,uint32_t occurrence,double time,
+    sulfur_rayd ray,const sulfur_scene_pick_hit *hit)
+{
+    struct x3d_runtime_sensor *sensor = runtime->nodes[index].interactive;
+    const struct x3d_sensor_config *config = &sensor->config;
+    if (config->kind != SENSOR_TOUCH) {
+        sulfur_mat4d world, axes, inverse;
+        if (sulfur_scene_instance_get_world_f64(runtime->instance,occurrence,&world,NULL) != SULFUR_STATUS_SUCCESS ||
+            sulfur_quatd_to_mat4(config->axis,&axes) != SULFUR_STATUS_SUCCESS ||
+            sulfur_transform_inverse_f64(sulfur_transform_compose_f64(world,axes),&inverse) != SULFUR_STATUS_SUCCESS) {
+            return SULFUR_STATUS_SUCCESS;
+        }
+        const sulfur_scene_drag_mode mode = config->kind == SENSOR_PLANE ? SULFUR_SCENE_DRAG_PLANE :
+            config->kind == SENSOR_CYLINDER ? SULFUR_SCENE_DRAG_CYLINDER : SULFUR_SCENE_DRAG_SPHERE;
+        const sulfur_status status = sulfur_scene_drag_begin(&sensor->drag,mode,inverse,ray,hit->position,config->disk_angle);
+        if (status != SULFUR_STATUS_SUCCESS) return status;
+        sensor->drag_axis = config->axis;
+        sensor->translation = config->offset;
+        sensor->angle = config->angle;
+        sensor->rotation = config->orientation;
+    }
+    sensor->selected = occurrence;
+    sensor->info.occurrence = occurrence;
+    return sensor_active(runtime,index,time,true);
+}
+
+static sulfur_status move_pointing(sulfur_x3d_runtime *runtime,uint32_t index,double time,sulfur_rayd ray)
+{
+    struct x3d_runtime_sensor *sensor = runtime->nodes[index].interactive;
+    const struct x3d_sensor_config *config = &sensor->config;
+    sulfur_vec3d track, translation;
+    sulfur_quatd rotation;
+    if (!sulfur_scene_drag_move(&sensor->drag,ray,&track,&translation,&rotation)) return SULFUR_STATUS_SUCCESS;
+    sulfur_status status = sensor_vector(runtime,index,"trackPoint_changed",time,sensor_rotate(sensor->drag_axis,track));
+    if (status != SULFUR_STATUS_SUCCESS) return status;
+    if (config->kind == SENSOR_PLANE) {
+        sulfur_vec3d local = sulfur_vec3d_add(translation,sensor_rotate(sulfur_quatd_conjugate(sensor->drag_axis),config->offset));
+        if (config->minimum.x <= config->maximum.x) local.x = fmax(config->minimum.x,fmin(config->maximum.x,local.x));
+        if (config->minimum.y <= config->maximum.y) local.y = fmax(config->minimum.y,fmin(config->maximum.y,local.y));
+        sensor->translation = sensor_rotate(sensor->drag_axis,local);
+        return sensor_vector(runtime,index,"translation_changed",time,sensor->translation);
+    }
+    if (config->kind == SENSOR_CYLINDER) {
+        sensor->angle = config->angle+sensor->drag.angle;
+        if (config->minimum_angle <= config->maximum_angle) {
+            sensor->angle = fmax(config->minimum_angle,fmin(config->maximum_angle,sensor->angle));
+        }
+        const sulfur_vec3d axis = sensor_rotate(sensor->drag_axis,(sulfur_vec3d){0,1,0});
+        const double angle = sensor->angle/runtime->model->route_nodes[index].angle_unit;
+        return sensor_emit(runtime,index,"rotation_changed",time,
+            &(const struct x3d_event_value){.count = 4,.scalar = {axis.x,axis.y,axis.z,angle}});
+    }
+    sensor->rotation = sulfur_quatd_mul(rotation,config->orientation);
+    return sensor_rotation(runtime,index,"rotation_changed",time,sensor->rotation);
+}
+
+static sulfur_status end_pointing(sulfur_x3d_runtime *runtime,uint32_t index,double time,bool release)
+{
+    struct x3d_runtime_sensor *sensor = runtime->nodes[index].interactive;
+    struct x3d_sensor_config *config = &sensor->config;
+    sulfur_scene_drag_end(&sensor->drag);
+    sensor->selected = UINT32_MAX;
+    sulfur_status status = sensor_active(runtime,index,time,false);
+    if (status != SULFUR_STATUS_SUCCESS || !release) return status;
+    if (config->kind == SENSOR_TOUCH) {
+        return sensor->info.over ? sensor_number(runtime,index,"touchTime",time,time) : SULFUR_STATUS_SUCCESS;
+    }
+    if (!config->auto_offset) return status;
+    if (config->kind == SENSOR_PLANE) {
+        config->offset = sensor->translation;
+        return sensor_vector(runtime,index,"offset",time,config->offset);
+    }
+    if (config->kind == SENSOR_CYLINDER) {
+        config->angle = sensor->angle;
+        return sensor_number(runtime,index,"offset",time,config->angle/runtime->model->route_nodes[index].angle_unit);
+    }
+    config->orientation = sensor->rotation;
+    return sensor_rotation(runtime,index,"offset",time,config->orientation);
+}
+
+static sulfur_status deform_pick(const sulfur_scene_instance *instance,uint32_t occurrence,sulfur_vec3f *positions,
+    sulfur_vec3f *normals,uint32_t count,void *user)
+{
+    (void)user;
+    return sulfur_scene_deform_cpu(instance,occurrence,positions,normals,NULL,count);
+}
+
+sulfur_status sulfur_x3d_runtime_pointer(sulfur_x3d_runtime *runtime,double time,sulfur_scene_viewport viewport,
+    sulfur_vec2d position,sulfur_x3d_pointer_phase phase,bool *captured)
+{
+    if (runtime == NULL || captured == NULL || (unsigned)phase > SULFUR_X3D_POINTER_LEAVE ||
+        !(viewport.width > 0 && viewport.height > 0)) return SULFUR_STATUS_INVALID_ARGUMENT;
+    *captured = false;
+    if (!runtime->has_pointer) return SULFUR_STATUS_SUCCESS;
+    const float aspect = (float)(viewport.width/viewport.height);
+    sulfur_status status = sulfur_x3d_runtime_step(runtime,time,aspect);
+    sulfur_scene_camera_pose pose;
+    if (status == SULFUR_STATUS_SUCCESS) status = evaluated_sensor_camera(runtime,time,aspect,&pose);
+    sulfur_rayd ray;
+    double distance;
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_scene_camera_pointer_ray(&pose,viewport,position,&ray,&distance);
+    if (status != SULFUR_STATUS_SUCCESS) return status;
+    const bool inside = phase != SULFUR_X3D_POINTER_LEAVE && position.x >= viewport.x && position.y >= viewport.y &&
+        position.x-viewport.x < viewport.width && position.y-viewport.y < viewport.height;
+    sulfur_scene_pick_hit hit;
+    size_t hits = 0;
+    if (inside) status = sulfur_scene_instance_pick(runtime->instance,ray,distance,runtime->pick_deformation ? deform_pick : NULL,NULL,&hit,1,&hits);
+    if (status != SULFUR_STATUS_SUCCESS) return status;
+    uint32_t group = UINT32_MAX;
+    bool scoped = false;
+    if (hits != 0 && !runtime->pointer_down) {
+        group = sulfur_scene_instance_parent(runtime->instance,hit.occurrence);
+        for (;;) {
+            for (uint32_t i = 0; i < runtime->interactive_count; ++i) {
+                const struct x3d_runtime_sensor *sensor = runtime->nodes[runtime->interactive_nodes[i]].interactive;
+                if (is_pointing_sensor(sensor->config.kind) && sensor->config.enabled &&
+                    pointing_in_group(runtime,sensor,group) != UINT32_MAX) {
+                    scoped = true;
+                    break;
+                }
+            }
+            if (scoped || group == UINT32_MAX) break;
+            group = sulfur_scene_instance_parent(runtime->instance,group);
+        }
+    }
+    const bool press = phase == SULFUR_X3D_POINTER_PRESS && !runtime->pointer_down;
+    const bool release = phase == SULFUR_X3D_POINTER_RELEASE && runtime->pointer_down;
+    for (uint32_t i = 0; i < runtime->interactive_count && status == SULFUR_STATUS_SUCCESS; ++i) {
+        const uint32_t index = runtime->interactive_nodes[i];
+        struct x3d_runtime_sensor *sensor = runtime->nodes[index].interactive;
+        if (!is_pointing_sensor(sensor->config.kind) || !sensor->config.enabled) continue;
+        const uint32_t occurrence = sensor->info.active ? sensor->selected :
+            scoped ? pointing_in_group(runtime,sensor,group) : UINT32_MAX;
+        const bool live = occurrence != UINT32_MAX && occurrence_visible(runtime,occurrence);
+        const bool over = live && hits != 0 && within_group(runtime->instance,hit.occurrence,
+            sulfur_scene_instance_parent(runtime->instance,occurrence));
+        if (over) sensor->info.occurrence = occurrence;
+        status = sensor_over(runtime,index,time,over);
+        if (status == SULFUR_STATUS_SUCCESS && over && sensor->config.kind == SENSOR_TOUCH) {
+            status = touch_hit(runtime,index,occurrence,time,&hit);
+        }
+        if (status != SULFUR_STATUS_SUCCESS) break;
+        if (sensor->info.active) {
+            if (!live || release) status = end_pointing(runtime,index,time,release && live);
+            else if (phase == SULFUR_X3D_POINTER_MOVE) status = move_pointing(runtime,index,time,ray);
+            *captured |= sensor->info.active;
+        } else if (press && over) {
+            status = begin_pointing(runtime,index,occurrence,time,ray,&hit);
+            *captured |= sensor->info.active;
+        }
+    }
+    if (press) runtime->pointer_down = *captured;
+    if (release) runtime->pointer_down = false;
+    return interactive_finish(runtime,time,status);
+}
+
+static struct x3d_held_key *held_key(sulfur_x3d_runtime *runtime,const sulfur_input_event *event,bool create)
+{
+    struct x3d_held_key *empty = NULL;
+    for (size_t i = 0; i < sizeof(runtime->held)/sizeof(*runtime->held); ++i) {
+        struct x3d_held_key *key = &runtime->held[i];
+        if (key->held && key->control == event->control_index && key->device == event->device_id) return key;
+        if (!key->held && empty == NULL) empty = key;
+    }
+    if (create && empty != NULL) {
+        *empty = (struct x3d_held_key){.control = event->control_index,.device = event->device_id,.held = true};
+        return empty;
+    }
+    return NULL;
+}
+
+static sulfur_status key_sensor_input(sulfur_x3d_runtime *runtime,uint32_t index,double time,
+    const sulfur_input_event *event,sulfur_x3d_key_action action)
+{
+    sulfur_status status = SULFUR_STATUS_SUCCESS;
+    const unsigned masks[] = {SULFUR_INPUT_MOD_SHIFT,SULFUR_INPUT_MOD_CONTROL,SULFUR_INPUT_MOD_ALT};
+    const char *const names[] = {"shiftKey","controlKey","altKey"};
+    for (unsigned i = 0; status == SULFUR_STATUS_SUCCESS && i < 3; ++i) {
+        if ((event->modifiers ^ runtime->modifiers) & masks[i]) {
+            status = sensor_number(runtime,index,names[i],time,(event->modifiers & masks[i]) != 0);
+        }
+    }
+    runtime->modifiers = event->modifiers;
+    if (status != SULFUR_STATUS_SUCCESS || event->kind == SULFUR_INPUT_MODIFIERS_CHANGED) return status;
+    const bool release = event->kind == SULFUR_INPUT_KEY_RELEASED;
+    const bool press = event->kind == SULFUR_INPUT_KEY_PRESSED;
+    const bool committed = event->kind == SULFUR_INPUT_TEXT_COMMITTED;
+    struct x3d_held_key *key = held_key(runtime,event,press);
+    if (press) status = sensor_active(runtime,index,time,true);
+    if (status != SULFUR_STATUS_SUCCESS) return status;
+    if (action > SULFUR_X3D_KEY_CHARACTER && action <= SULFUR_X3D_KEY_RIGHT && !committed) {
+        status = sensor_number(runtime,index,release ? "actionKeyRelease" : "actionKeyPress",time,(double)action);
+    } else if (key != NULL && committed && event->text != NULL && (unsigned char)event->text[0] >= 32 && event->text[0] != 127) {
+        size_t length = 1;
+        while (length < 4 && ((unsigned char)event->text[length] & 0xc0) == 0x80) ++length;
+        memcpy(key->text,event->text,length);
+        key->text[length] = '\0';
+        status = sensor_emit(runtime,index,"keyPress",time,&(const struct x3d_event_value){.text = key->text});
+    } else if (key != NULL && release && key->text[0] != '\0') {
+        status = sensor_emit(runtime,index,"keyRelease",time,&(const struct x3d_event_value){.text = key->text});
+    }
+    if (release && key != NULL) key->held = false;
+    if (release && status == SULFUR_STATUS_SUCCESS) {
+        bool held = false;
+        for (size_t i = 0; i < sizeof(runtime->held)/sizeof(*runtime->held); ++i) held |= runtime->held[i].held;
+        status = sensor_active(runtime,index,time,held);
+    }
+    return status;
+}
+
+static void remove_sensor_text(struct x3d_runtime_sensor *sensor,size_t count)
+{
+    size_t cursor = count > sensor->entered_size ? 0 : sensor->entered_size-count;
+    while (cursor != 0 && ((unsigned char)sensor->entered[cursor] & 0xc0) == 0x80) --cursor;
+    sensor->entered_size = cursor;
+    sensor->entered[cursor] = '\0';
+}
+
+static sulfur_status string_sensor_input(sulfur_x3d_runtime *runtime,uint32_t index,double time,
+    const sulfur_input_event *event,sulfur_x3d_key_action action)
+{
+    struct x3d_runtime_sensor *sensor = runtime->nodes[index].interactive;
+    const bool key = event->kind == SULFUR_INPUT_KEY_PRESSED || event->kind == SULFUR_INPUT_KEY_REPEATED;
+    if (key && action == SULFUR_X3D_KEY_ESCAPE) return clear_keyboard_sensor(runtime,index,time);
+    if (key && action == SULFUR_X3D_KEY_ENTER) {
+        sulfur_status status = sensor_emit(runtime,index,"finalText",time,
+            &(const struct x3d_event_value){.text = sensor->entered});
+        if (status == SULFUR_STATUS_SUCCESS) status = clear_keyboard_sensor(runtime,index,time);
+        return status;
+    }
+    const bool commit = event->kind == SULFUR_INPUT_TEXT_COMMITTED;
+    const size_t old_size = sensor->entered_size;
+    if (sensor->config.deletion_allowed) {
+        if (key && action == SULFUR_X3D_KEY_BACKSPACE) remove_sensor_text(sensor,1);
+        if (commit && event->delete_before != 0) remove_sensor_text(sensor,event->delete_before);
+    }
+    bool changed = old_size != sensor->entered_size;
+    if (commit && event->text != NULL && action != SULFUR_X3D_KEY_ENTER && action != SULFUR_X3D_KEY_BACKSPACE) {
+        const size_t capacity = X3D_SENSOR_TEXT_LIMIT-sensor->entered_size;
+        size_t length = strnlen(event->text,capacity);
+        while (length != 0 && ((unsigned char)event->text[length] & 0xc0) == 0x80) --length;
+        for (size_t i = 0; i < length; ++i) {
+            if ((unsigned char)event->text[i] < 32 || event->text[i] == 127) continue;
+            sensor->entered[sensor->entered_size++] = event->text[i];
+            changed = true;
+        }
+        sensor->entered[sensor->entered_size] = '\0';
+    }
+    if (!changed) return SULFUR_STATUS_SUCCESS;
+    sulfur_status status = sensor_active(runtime,index,time,true);
+    if (status == SULFUR_STATUS_SUCCESS) status = sensor_emit(runtime,index,"enteredText",time,
+        &(const struct x3d_event_value){.text = sensor->entered});
+    return status;
+}
+
+sulfur_status sulfur_x3d_runtime_key_input(sulfur_x3d_runtime *runtime,double time,const sulfur_input_event *event,
+    sulfur_x3d_key_action action,bool *consumed)
+{
+    if (runtime == NULL || event == NULL || consumed == NULL || (unsigned)action > SULFUR_X3D_KEY_ESCAPE) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *consumed = false;
+    if (runtime->keyboard == UINT32_MAX) return SULFUR_STATUS_SUCCESS;
+    if (event->kind != SULFUR_INPUT_KEY_PRESSED && event->kind != SULFUR_INPUT_KEY_RELEASED &&
+        event->kind != SULFUR_INPUT_KEY_REPEATED && event->kind != SULFUR_INPUT_TEXT_COMMITTED &&
+        event->kind != SULFUR_INPUT_MODIFIERS_CHANGED) return SULFUR_STATUS_SUCCESS;
+    sulfur_status status = sulfur_x3d_runtime_step(runtime,time,runtime->aspect > 0 ? runtime->aspect : 1);
+    if (status != SULFUR_STATUS_SUCCESS || runtime->keyboard == UINT32_MAX) return status;
+    const uint32_t index = runtime->keyboard;
+    const bool string = sulfur_x3d_runtime_has_text_sensor(runtime);
+    *consumed = true;
+    status = string ? string_sensor_input(runtime,index,time,event,action) :
+        key_sensor_input(runtime,index,time,event,action);
+    return interactive_finish(runtime,time,status);
+}
+
+sulfur_status sulfur_x3d_runtime_cancel_input(sulfur_x3d_runtime *runtime,double time)
+{
+    if (runtime == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
+    if (!runtime->has_pointer && runtime->keyboard == UINT32_MAX) return SULFUR_STATUS_SUCCESS;
+    sulfur_status status = sulfur_x3d_runtime_step(runtime,time,runtime->aspect > 0 ? runtime->aspect : 1);
+    if (status != SULFUR_STATUS_SUCCESS) return status;
+    runtime->pointer_down = false;
+    for (uint32_t i = 0; i < runtime->interactive_count && status == SULFUR_STATUS_SUCCESS; ++i) {
+        const uint32_t index = runtime->interactive_nodes[i];
+        struct x3d_runtime_sensor *sensor = runtime->nodes[index].interactive;
+        if (!is_pointing_sensor(sensor->config.kind)) continue;
+        if (sensor->info.active) status = end_pointing(runtime,index,time,false);
+        if (status == SULFUR_STATUS_SUCCESS) status = sensor_over(runtime,index,time,false);
+    }
+    if (status == SULFUR_STATUS_SUCCESS && runtime->keyboard != UINT32_MAX) {
+        status = clear_keyboard_sensor(runtime,runtime->keyboard,time);
+    }
+    return interactive_finish(runtime,time,status);
+}
+
+sulfur_status sulfur_x3d_runtime_collision(sulfur_x3d_runtime *runtime,double time,uint32_t hit)
+{
+    if (runtime == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
+    sulfur_status status = sulfur_x3d_runtime_step(runtime,time,runtime->aspect > 0 ? runtime->aspect : 1);
+    for (uint32_t i = 0; i < runtime->interactive_count && status == SULFUR_STATUS_SUCCESS; ++i) {
+        const uint32_t index = runtime->interactive_nodes[i];
+        struct x3d_runtime_sensor *sensor = runtime->nodes[index].interactive;
+        if (sensor->config.kind != SENSOR_COLLISION || !sensor->config.enabled) continue;
+        uint32_t occurrence = UINT32_MAX;
+        for (uint32_t o = sensor->first; hit != UINT32_MAX && o < sensor->first+sensor->count; ++o) {
+            const uint32_t candidate = runtime->sensor_occurrences[o].occurrence;
+            if (within_group(runtime->instance,hit,candidate)) {
+                occurrence = candidate;
+                break;
+            }
+        }
+        const bool active = occurrence != UINT32_MAX;
+        const bool entered = active && (!sensor->info.active || occurrence != sensor->info.occurrence);
+        if (active) sensor->info.occurrence = occurrence;
+        status = sensor_active(runtime,index,time,active);
+        if (status == SULFUR_STATUS_SUCCESS && entered) status = sensor_number(runtime,index,"collideTime",time,time);
+    }
+    return interactive_finish(runtime,time,status);
+}
+
+static sulfur_status advance_runtime_timers(sulfur_x3d_runtime *runtime,double time)
+{
+    runtime->error = SULFUR_STATUS_SUCCESS;
+    sulfur_status status = sulfur_time_sensors_step(runtime->instance,time,receive_time_output,runtime);
+    if (status == SULFUR_STATUS_SUCCESS) status = runtime->error;
+    if (status == SULFUR_STATUS_SUCCESS) status = dispatch_routes(runtime);
+    return status;
+}
+
+static int compare_region_spans(const void *a,const void *b)
+{
+    const struct x3d_region_span *left = a, *right = b;
+    return left->enter < right->enter ? -1 : left->enter > right->enter ? 1 : 0;
+}
+
+static int compare_region_events(const void *a,const void *b)
+{
+    const struct x3d_region_event *left = a, *right = b;
+    if (left->time != right->time) return left->time < right->time ? -1 : 1;
+    return left->order < right->order ? -1 : left->order > right->order ? 1 : 0;
+}
+
+static sulfur_quatd region_rotation(sulfur_mat4d matrix)
+{
+    const sulfur_vec3d up = {matrix.m[1],matrix.m[5],matrix.m[9]};
+    sulfur_vec3d forward, right;
+    if (sulfur_vec3d_normalize((sulfur_vec3d){-matrix.m[2],-matrix.m[6],-matrix.m[10]},&forward) != SULFUR_STATUS_SUCCESS ||
+        sulfur_vec3d_normalize(sulfur_vec3d_cross(forward,up),&right) != SULFUR_STATUS_SUCCESS) return (sulfur_quatd){0,0,0,1};
+    const sulfur_vec3d vertical = sulfur_vec3d_cross(right,forward);
+    sulfur_quatd rotation = {0,0,0,1};
+    (void)sulfur_quatd_from_mat3((sulfur_mat3d){{right.x,vertical.x,-forward.x,right.y,vertical.y,-forward.y,
+        right.z,vertical.z,-forward.z}},&rotation);
+    return rotation;
+}
+
+static struct x3d_region_pose interpolate_region_pose(struct x3d_region_pose from,struct x3d_region_pose to,double t)
+{
+    struct x3d_region_pose result = {.position = sulfur_vec3d_lerp(from.position,to.position,t),
+        .pivot = sulfur_vec3d_lerp(from.pivot,to.pivot,t),.orientation = to.orientation};
+    (void)sulfur_quatd_slerp(from.orientation,to.orientation,t,&result.orientation);
+    return result;
+}
+
+static bool sample_region(sulfur_x3d_runtime *runtime,const struct x3d_sensor_config *config,
+    struct x3d_sensor_occurrence *state,const sulfur_scene_camera_pose *camera,bool interpolate,
+    struct x3d_region_span *span)
+{
+    const uint32_t occurrence = state->occurrence;
+    *span = (struct x3d_region_span){.occurrence = occurrence};
+    const bool sampled = state->sampled;
+    state->sampled = false;
+    sulfur_mat4d world, inverse;
+    if (!config->enabled || !occurrence_visible(runtime,occurrence) ||
+        !(config->size.x > 0 && config->size.y > 0 && config->size.z > 0) ||
+        sulfur_scene_instance_get_world_f64(runtime->instance,occurrence,&world,NULL) != SULFUR_STATUS_SUCCESS) return false;
+    if (config->kind == SENSOR_VISIBILITY) {
+        if (!sulfur_scene_region_visible(config->center,config->size,world,camera,runtime->aspect)) return false;
+        span->enter = span->exit = 1;
+        return true;
+    }
+    if (sulfur_transform_inverse_f64(world,&inverse) != SULFUR_STATUS_SUCCESS) return false;
+    sulfur_mat4d tracked;
+    struct x3d_region_pose current = {.orientation = {0,0,0,1}};
+    if (config->kind == SENSOR_TRANSFORM) {
+        const sulfur_scene_asset *asset = sulfur_scene_instance_get_asset(runtime->instance);
+        uint32_t target = sulfur_scene_next_occurrence(asset,config->target,UINT32_MAX);
+        if (target == UINT32_MAX) return false;
+        const uint32_t group = sulfur_scene_instance_parent(runtime->instance,occurrence);
+        for (uint32_t o = target; o != UINT32_MAX; o = sulfur_scene_next_occurrence(asset,config->target,o)) {
+            if (within_group(runtime->instance,o,group)) {
+                target = o;
+                break;
+            }
+        }
+        if (sulfur_scene_instance_get_world_f64(runtime->instance,target,&tracked,NULL) != SULFUR_STATUS_SUCCESS) return false;
+        tracked.m[3] -= world.m[3];
+        tracked.m[7] -= world.m[7];
+        tracked.m[11] -= world.m[11];
+    } else {
+        if (sulfur_quatd_to_mat4(camera->orientation,&tracked) != SULFUR_STATUS_SUCCESS) return false;
+        tracked.m[3] = camera->origin.x-world.m[3];
+        tracked.m[7] = camera->origin.y-world.m[7];
+        tracked.m[11] = camera->origin.z-world.m[11];
+        current.pivot = sulfur_transform_direction_f64(inverse,sulfur_vec3d_sub(camera->pivot,
+            (sulfur_vec3d){world.m[3],world.m[7],world.m[11]}));
+    }
+    const sulfur_vec3d position = sulfur_transform_direction_f64(inverse,
+        (sulfur_vec3d){tracked.m[3],tracked.m[7],tracked.m[11]});
+    current.position = position;
+    current.orientation = region_rotation(sulfur_transform_compose_f64(inverse,tracked));
+    const struct x3d_region_pose previous = state->previous;
+    state->previous = current;
+    state->sampled = true;
+    span->current = current;
+    if (sampled && interpolate) {
+        if (!sulfur_scene_region_clip(config->center,config->size,previous.position,position,&span->enter,&span->exit)) return false;
+        span->first = interpolate_region_pose(previous,current,span->enter);
+        span->last = interpolate_region_pose(previous,current,span->exit);
+        return true;
+    }
+    double enter, exit;
+    if (!sulfur_scene_region_clip(config->center,config->size,position,position,&enter,&exit)) return false;
+    span->first = span->last = current;
+    span->enter = span->exit = 1;
+    return true;
+}
+
+static void queue_region_event(sulfur_x3d_runtime *runtime,uint32_t index,uint32_t occurrence,double time,
+    enum x3d_region_change change,struct x3d_region_pose pose)
+{
+    const uint32_t order = runtime->region_event_count++;
+    runtime->region_events[order] = (struct x3d_region_event){.index = index,.occurrence = occurrence,
+        .order = order,.time = time,.change = change,.pose = pose};
+}
+
+static void collect_region_events(sulfur_x3d_runtime *runtime,uint32_t index,double previous,double now,
+    const sulfur_scene_camera_pose *camera)
+{
+    struct x3d_runtime_sensor *sensor = runtime->nodes[index].interactive;
+    struct x3d_region_span *spans = runtime->region_spans;
+    uint32_t count = 0;
+    for (uint32_t j = sensor->first; j < sensor->first+sensor->count; ++j) {
+        if (sample_region(runtime,&sensor->config,&runtime->sensor_occurrences[j],camera,now > previous,&spans[count])) ++count;
+    }
+    const struct x3d_region_pose old = {sensor->position,sensor->pivot,sensor->orientation};
+    if (count == 0) {
+        if (sensor->info.active) queue_region_event(runtime,index,sensor->info.occurrence,now,REGION_EXIT,old);
+        return;
+    }
+    qsort(spans,count,sizeof(*spans),compare_region_spans);
+    bool active = sensor->info.active;
+    const double elapsed = now-previous;
+    for (uint32_t j = 0; j < count;) {
+        const struct x3d_region_span *first = &spans[j++], *last = first;
+        while (j < count && spans[j].enter <= last->exit) {
+            if (spans[j].exit > last->exit) last = &spans[j];
+            ++j;
+        }
+        if (!active) {
+            queue_region_event(runtime,index,first->occurrence,previous+elapsed*first->enter,REGION_ENTER,first->first);
+            active = true;
+        }
+        if (last->exit < 1) {
+            queue_region_event(runtime,index,last->occurrence,previous+elapsed*last->exit,REGION_EXIT,last->last);
+            active = false;
+        } else if (sensor->config.kind != SENSOR_VISIBILITY) {
+            const struct x3d_region_pose current = last->current;
+            const sulfur_vec3d dp = sulfur_vec3d_sub(current.position,old.position);
+            const sulfur_vec3d dc = sulfur_vec3d_sub(current.pivot,old.pivot);
+            const sulfur_quatd a = current.orientation, b = old.orientation;
+            const double similarity = fabs(a.x*b.x+a.y*b.y+a.z*b.z+a.w*b.w);
+            if (first->enter < 1 || sensor->info.active) {
+                if (sensor->info.occurrence != last->occurrence || sulfur_vec3d_dot(dp,dp) > 1e-20 ||
+                    sulfur_vec3d_dot(dc,dc) > 1e-20 || similarity < 1-1e-12) {
+                    queue_region_event(runtime,index,last->occurrence,now,REGION_MOVE,current);
+                }
+            }
+        }
+    }
+}
+
+static sulfur_status emit_region_pose(sulfur_x3d_runtime *runtime,const struct x3d_region_event *event,
+    bool force)
+{
+    struct x3d_runtime_sensor *sensor = runtime->nodes[event->index].interactive;
+    if (!sensor->config.enabled || sensor->config.kind == SENSOR_VISIBILITY) return SULFUR_STATUS_SUCCESS;
+    const struct x3d_region_pose *pose = &event->pose;
+    force |= sensor->info.occurrence != event->occurrence;
+    const sulfur_vec3d dp = sulfur_vec3d_sub(pose->position,sensor->position);
+    const sulfur_vec3d dc = sulfur_vec3d_sub(pose->pivot,sensor->pivot);
+    const sulfur_quatd a = pose->orientation, b = sensor->orientation;
+    const double similarity = fabs(a.x*b.x+a.y*b.y+a.z*b.z+a.w*b.w);
+    sulfur_status status = SULFUR_STATUS_SUCCESS;
+    if (force || sulfur_vec3d_dot(dp,dp) > 1e-20) {
+        status = sensor_vector(runtime,event->index,"position_changed",event->time,pose->position);
+    }
+    if (status == SULFUR_STATUS_SUCCESS && (force || similarity < 1-1e-12)) {
+        status = sensor_rotation(runtime,event->index,"orientation_changed",event->time,pose->orientation);
+    }
+    if (status == SULFUR_STATUS_SUCCESS && sensor->config.kind == SENSOR_PROXIMITY &&
+        (force || sulfur_vec3d_dot(dc,dc) > 1e-20)) {
+        const sulfur_scene_navigation nav = sulfur_scene_instance_navigation(runtime->instance,runtime_viewpoint(runtime));
+        if (sulfur_scene_navigation_allows(&nav,SULFUR_SCENE_NAV_LOOKAT)) {
+            status = sensor_vector(runtime,event->index,"centerOfRotation_changed",event->time,pose->pivot);
+        }
+    }
+    sensor->position = pose->position;
+    sensor->orientation = pose->orientation;
+    sensor->pivot = pose->pivot;
+    return status;
+}
+
+static sulfur_status evaluate_regions(sulfur_x3d_runtime *runtime,double previous,double now)
+{
+    if (!runtime->has_environment) return SULFUR_STATUS_SUCCESS;
+    sulfur_scene_camera_pose camera;
+    sulfur_status status = evaluated_sensor_camera(runtime,now,runtime->aspect,&camera);
+    if (status != SULFUR_STATUS_SUCCESS) return status;
+    runtime->region_event_count = 0;
+    for (uint32_t i = 0; i < runtime->interactive_count; ++i) {
+        const uint32_t index = runtime->interactive_nodes[i];
+        if (is_region_sensor(runtime->nodes[index].interactive->config.kind)) {
+            collect_region_events(runtime,index,previous,now,&camera);
+        }
+    }
+    qsort(runtime->region_events,runtime->region_event_count,sizeof(*runtime->region_events),compare_region_events);
+    for (uint32_t i = 0; i < runtime->region_event_count && status == SULFUR_STATUS_SUCCESS; ++i) {
+        const struct x3d_region_event *event = &runtime->region_events[i];
+        const uint32_t index = event->index;
+        struct x3d_runtime_sensor *sensor = runtime->nodes[index].interactive;
+        if (i == 0 || event->time != runtime->region_events[i-1].time) {
+            status = advance_runtime_timers(runtime,event->time);
+        }
+        if (status != SULFUR_STATUS_SUCCESS) break;
+        if (event->change == REGION_ENTER) {
+            status = sensor_active(runtime,index,event->time,true);
+            if (status == SULFUR_STATUS_SUCCESS) status = sensor_number(runtime,index,"enterTime",event->time,event->time);
+        }
+        if (status == SULFUR_STATUS_SUCCESS) status = emit_region_pose(runtime,event,event->change != REGION_MOVE);
+        sensor->info.occurrence = event->occurrence;
+        if (status == SULFUR_STATUS_SUCCESS && event->change == REGION_EXIT) {
+            status = sensor_active(runtime,index,event->time,false);
+            if (status == SULFUR_STATUS_SUCCESS) status = sensor_number(runtime,index,"exitTime",event->time,event->time);
+        }
+        if (status == SULFUR_STATUS_SUCCESS && (i+1 == runtime->region_event_count ||
+            event->time != runtime->region_events[i+1].time)) status = dispatch_routes(runtime);
+    }
+    return status;
+}
+
+static sulfur_status settle_regions(sulfur_x3d_runtime *runtime,double previous,double time,sulfur_status status)
+{
+    for (unsigned pass = 0; pass < 8 && status == SULFUR_STATUS_SUCCESS; ++pass) {
+        status = sulfur_scene_instance_update_at(runtime->instance,time);
+        if (status != SULFUR_STATUS_SUCCESS || !runtime->has_environment) break;
+        status = evaluate_regions(runtime,previous,time);
+        if (runtime->region_event_count == 0) break;
+        previous = time;
+    }
+    if (status == SULFUR_STATUS_SUCCESS && !sulfur_scene_instance_is_evaluated(runtime->instance)) {
+        status = sulfur_scene_instance_update_at(runtime->instance,time);
+    }
+    return status;
+}
+
+sulfur_status sulfur_x3d_runtime_step(sulfur_x3d_runtime *runtime,double time,float aspect)
+{
+    if (runtime == NULL || runtime->stepping || !isfinite(time) || !(isfinite(aspect) && aspect > 0) ||
+        (runtime->initialized && time < runtime->time)) return SULFUR_STATUS_INVALID_ARGUMENT;
+    runtime->stepping = true;
+    runtime->aspect = aspect;
+    sulfur_status status = SULFUR_STATUS_SUCCESS;
+    for (unsigned i = 0; i < 1024 && status == SULFUR_STATUS_SUCCESS; ++i) {
+        const double boundary = runtime->initialized ? sulfur_time_sensors_deadline(runtime->instance,DBL_MAX/4) : time;
+        const double step = boundary > runtime->time && boundary < time && runtime->initialized ? boundary : time;
+        const double previous = runtime->initialized ? runtime->time : step;
+        status = settle_regions(runtime,previous,step,status);
+        if (status == SULFUR_STATUS_SUCCESS) status = advance_runtime_timers(runtime,step);
+        runtime->initialized = true;
+        runtime->time = step;
+        if (status == SULFUR_STATUS_SUCCESS && runtime->has_environment) status = settle_regions(runtime,step,step,status);
+        if (step == time) break;
+        if (i == 1023) status = SULFUR_STATUS_INVALID_RANGE;
+    }
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_scene_instance_update_at(runtime->instance,time);
+    runtime->stepping = false;
+    return status;
+}
+
+sulfur_status sulfur_x3d_runtime_send(sulfur_x3d_runtime *runtime,uint32_t scope,uint32_t source_node,
+    const char *name,sulfur_x3d_field_type type,const double *components,size_t count)
+{
+    if (runtime == NULL || !runtime->initialized || runtime->stepping || name == NULL ||
+        (count != 0 && components == NULL) || count > 1048576U*3U) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    struct x3d_event_value value = {.count = count};
+    for (size_t i = 0; i < count; ++i) {
+        if (!isfinite(components[i])) return SULFUR_STATUS_INVALID_ARGUMENT;
+        if (i < 4) value.scalar[i] = components[i];
+    }
+    if (count > 4) value.values = components;
+    const bool array = type == SULFUR_X3D_MFFLOAT || type == SULFUR_X3D_MFVEC2F || type == SULFUR_X3D_MFVEC3F;
+    const size_t tuple = type == SULFUR_X3D_SFROTATION ? 4 :
+        type == SULFUR_X3D_SFVEC3F || type == SULFUR_X3D_MFVEC3F || type == SULFUR_X3D_SFCOLOR ? 3 :
+        type == SULFUR_X3D_SFVEC2F || type == SULFUR_X3D_MFVEC2F ? 2 : 1;
+    if ((array ? count % tuple != 0 : count != tuple) ||
+        (type == SULFUR_X3D_SFINT32 && (components[0] < INT32_MIN || components[0] > INT32_MAX ||
+            trunc(components[0]) != components[0])) ||
+        (type == SULFUR_X3D_SFBOOL && components[0] != 0 && components[0] != 1)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    for (uint32_t index = 0; index < runtime->model->node_count; ++index) {
+        const struct x3d_route_node *node = &runtime->model->route_nodes[index];
+        if (node->scope != scope || node->source != source_node) continue;
+        const sulfur_x3d_field_definition *definition = sulfur_x3d_resolve_event_field(node->node_type,name,node->major,false);
+        for (uint32_t i = node->first_field; i != UINT32_MAX; i = runtime->model->route_fields[i].next) {
+            if (runtime->model->route_fields[i].definition != definition || definition->type != type) continue;
+            const sulfur_event_endpoint input = runtime->fields[i].input;
+            if (input == 0) return SULFUR_STATUS_UNSUPPORTED;
+            sulfur_status status = sulfur_event_send(runtime->events,input,runtime->time,&value);
+            return interactive_finish(runtime,runtime->time,status);
+        }
+        break;
+    }
+    return SULFUR_STATUS_INVALID_ARGUMENT;
+}
+
+void sulfur_x3d_runtime_trace(sulfur_x3d_runtime *runtime,bool enabled)
+{
+    if (runtime != NULL) runtime->tracing = enabled;
+}
+
+const sulfur_x3d_route_trace *sulfur_x3d_runtime_get_trace(const sulfur_x3d_runtime *runtime,uint32_t index)
+{
+    return runtime != NULL && runtime->tracing && runtime->trace != NULL && index < runtime->model->route_count ?
+        &runtime->trace[index] : NULL;
 }
 
 sulfur_status sulfur_x3d_get_document_binding(const sulfur_x3d *model, uint32_t document_index,
@@ -3864,14 +8355,60 @@ sulfur_status sulfur_x3d_get_viewpoint(const sulfur_x3d *model, uint32_t index, 
     return SULFUR_STATUS_SUCCESS;
 }
 
-sulfur_status sulfur_x3d_select_viewpoint(const sulfur_x3d *model, sulfur_scene_instance *instance, uint32_t index)
+sulfur_status sulfur_x3d_update_view(const sulfur_x3d *model, sulfur_scene_instance *instance, uint32_t index,
+    float aspect)
 {
     uint32_t occurrence;
-    if (instance == NULL || model == NULL || sulfur_scene_instance_get_asset(instance) != model->asset ||
-        sulfur_x3d_get_viewpoint(model, index, &occurrence) != SULFUR_STATUS_SUCCESS) {
-        return SULFUR_STATUS_INVALID_ARGUMENT;
+    if (instance == NULL || model == NULL || sulfur_scene_instance_get_source_asset(instance) != model->asset ||
+        sulfur_x3d_get_viewpoint(model,index,&occurrence) != SULFUR_STATUS_SUCCESS) return SULFUR_STATUS_INVALID_ARGUMENT;
+    sulfur_status status = sulfur_scene_instance_update(instance);
+    sulfur_scene_camera_pose pose;
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_scene_instance_camera_pose(instance,occurrence,aspect,&pose);
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_scene_instance_evaluate_camera(instance,&pose);
+    if (status != SULFUR_STATUS_SUCCESS || model->headlight == UINT32_MAX) return status;
+    const sulfur_scene_light *previous;
+    status = sulfur_scene_instance_get_occurrence_light_description(instance,model->headlight,&previous);
+    if (status != SULFUR_STATUS_SUCCESS) return status;
+    if (previous == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
+    sulfur_scene_light light = *previous;
+    light.enabled = sulfur_scene_instance_navigation(instance,occurrence).headlight;
+    sulfur_mat4d world, inverse;
+    sulfur_vec3d direction;
+    status = sulfur_scene_instance_get_world_f64(instance,occurrence,&world,NULL);
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_transform_inverse_f64(world,&inverse);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_quatd_rotate_vec3(pose.orientation,(sulfur_vec3d){0,0,-1},&direction);
     }
-    sulfur_status status = model->headlight == UINT32_MAX ? SULFUR_STATUS_SUCCESS :
-        sulfur_scene_instance_set_parent(instance, model->headlight, occurrence);
+    if (status != SULFUR_STATUS_SUCCESS) return status;
+    direction = sulfur_transform_direction_f64(inverse,direction);
+    light.direction = (sulfur_vec3f){(float)direction.x,(float)direction.y,(float)direction.z};
+    if (light.enabled != previous->enabled || light.direction.x != previous->direction.x ||
+        light.direction.y != previous->direction.y || light.direction.z != previous->direction.z) {
+        status = sulfur_scene_instance_set_occurrence_light(instance,model->headlight,&light);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_scene_instance_set_parent(instance,model->headlight,occurrence);
     return status == SULFUR_STATUS_SUCCESS ? sulfur_scene_instance_update(instance) : status;
+}
+
+static sulfur_status select_viewpoint(const sulfur_x3d *model, sulfur_scene_instance *instance, uint32_t index,
+    float aspect, double time, bool animate)
+{
+    uint32_t occurrence;
+    if (instance == NULL || model == NULL || sulfur_scene_instance_get_source_asset(instance) != model->asset ||
+        sulfur_x3d_get_viewpoint(model,index,&occurrence) != SULFUR_STATUS_SUCCESS) return SULFUR_STATUS_INVALID_ARGUMENT;
+    const sulfur_scene_navigation navigation = sulfur_scene_instance_navigation(instance,occurrence);
+    const sulfur_status status = sulfur_scene_instance_bind_viewpoint(instance,occurrence,aspect,
+        animate ? navigation.transition : SULFUR_SCENE_CAMERA_TELEPORT,time,navigation.transition_time);
+    return status == SULFUR_STATUS_SUCCESS ? sulfur_x3d_update_view(model,instance,index,aspect) : status;
+}
+
+sulfur_status sulfur_x3d_select_viewpoint(const sulfur_x3d *model, sulfur_scene_instance *instance, uint32_t index)
+{
+    return select_viewpoint(model,instance,index,1,0,false);
+}
+
+sulfur_status sulfur_x3d_select_viewpoint_at(const sulfur_x3d *model, sulfur_scene_instance *instance,
+    uint32_t index, float aspect, double time)
+{
+    return select_viewpoint(model,instance,index,aspect,time,true);
 }

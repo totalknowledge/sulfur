@@ -16,6 +16,7 @@ static const field_shape shapes[] = {
     [SULFUR_X3D_SFINT32] = {1, sizeof(int32_t), false, false, false, false},
     [SULFUR_X3D_SFFLOAT] = {1, sizeof(double), false, false, true, false},
     [SULFUR_X3D_SFDOUBLE] = {1, sizeof(double), false, false, true, true},
+    [SULFUR_X3D_SFTIME] = {1, sizeof(double), false, false, true, true},
     [SULFUR_X3D_SFVEC2F] = {2, sizeof(double), false, false, true, false},
     [SULFUR_X3D_SFVEC3F] = {3, sizeof(double), false, false, true, false},
     [SULFUR_X3D_SFVEC3D] = {3, sizeof(double), false, false, true, true},
@@ -26,11 +27,14 @@ static const field_shape shapes[] = {
     [SULFUR_X3D_MFINT32] = {1, sizeof(int32_t), true, false, false, false},
     [SULFUR_X3D_MFFLOAT] = {1, sizeof(double), true, false, true, false},
     [SULFUR_X3D_MFDOUBLE] = {1, sizeof(double), true, false, true, true},
+    [SULFUR_X3D_MFTIME] = {1, sizeof(double), true, false, true, true},
     [SULFUR_X3D_MFVEC2F] = {2, sizeof(double), true, false, true, false},
     [SULFUR_X3D_MFVEC3F] = {3, sizeof(double), true, false, true, false},
     [SULFUR_X3D_MFVEC3D] = {3, sizeof(double), true, false, true, true},
     [SULFUR_X3D_MFCOLOR] = {3, sizeof(double), true, true, true, false},
     [SULFUR_X3D_MFCOLORRGBA] = {4, sizeof(double), true, true, true, false},
+    [SULFUR_X3D_MFROTATION] = {4, sizeof(double), true, false, true, false},
+    [SULFUR_X3D_MFVEC2D] = {2, sizeof(double), true, false, true, true},
 };
 
 static const char *space(const char *text)
@@ -364,6 +368,7 @@ sulfur_status x3d_field_decode(sulfur_x3d_field *field, size_t max, locale_t loc
 {
     switch (field->type) {
     case SULFUR_X3D_RAW: return SULFUR_STATUS_SUCCESS;
+    case SULFUR_X3D_SFNODE: return strcmp(space(field->raw),"NULL") == 0 ? SULFUR_STATUS_SUCCESS : SULFUR_STATUS_INVALID_ARGUMENT;
     case SULFUR_X3D_SFBOOL: {
         if (max == 0) {
             return SULFUR_STATUS_INVALID_RANGE;
@@ -409,7 +414,7 @@ sulfur_status sulfur_x3d_field_parse(sulfur_x3d_field_type type, const char *raw
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     *out = NULL;
-    if (raw == NULL || (unsigned)type > SULFUR_X3D_MFCOLORRGBA) {
+    if (raw == NULL || (unsigned)type > SULFUR_X3D_MFTIME) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     const size_t length = strlen(raw);
@@ -447,46 +452,83 @@ void sulfur_x3d_field_destroy(sulfur_x3d_field *field)
     free(owned);
 }
 
-typedef struct attribute_type {
-    const char *name;
-    sulfur_x3d_field_type type;
-} attribute_type;
-
 typedef struct node_type {
     const char *name, *container;
-    const attribute_type *attributes;
+    const sulfur_x3d_field_definition *attributes;
 } node_type;
 
-#define FIELD(name, type) {#name, SULFUR_X3D_##type}
-#define NODE(name, container, ...) {#name, #container, (const attribute_type[]){__VA_ARGS__ __VA_OPT__(,) {NULL, SULFUR_X3D_RAW}}}
+#define FIELD(name, type) {#name, SULFUR_X3D_##type, SULFUR_X3D_INITIALIZE_ONLY, 0}
+#define INPUT(name, type) {#name, SULFUR_X3D_##type, SULFUR_X3D_INPUT_ONLY, 0}
+#define OUTPUT(name, type) {#name, SULFUR_X3D_##type, SULFUR_X3D_OUTPUT_ONLY, 0}
+#define IO(name, type) {#name, SULFUR_X3D_##type, SULFUR_X3D_INPUT_OUTPUT, 0}
+#define IO4(name, type) {#name, SULFUR_X3D_##type, SULFUR_X3D_INPUT_OUTPUT, 4}
+#define BINDABLE INPUT(set_bind, SFBOOL), OUTPUT(bindTime, SFTIME), OUTPUT(isBound, SFBOOL)
+#define NODE(name, container, ...) {#name, #container, (const sulfur_x3d_field_definition[]){__VA_ARGS__ __VA_OPT__(,) {NULL, SULFUR_X3D_RAW, SULFUR_X3D_INITIALIZE_ONLY, 0}}}
 #define BOUNDS FIELD(bboxCenter, SFVEC3F), FIELD(bboxSize, SFVEC3F), FIELD(bboxDisplay, SFBOOL), FIELD(visible, SFBOOL)
 #define GEOMETRY FIELD(solid, SFBOOL), FIELD(ccw, SFBOOL)
 #define COMPOSED GEOMETRY, FIELD(colorPerVertex, SFBOOL), FIELD(normalPerVertex, SFBOOL)
-#define LIGHT FIELD(ambientIntensity, SFFLOAT), FIELD(color, SFCOLOR), FIELD(global, SFBOOL), \
-    FIELD(intensity, SFFLOAT), FIELD(on, SFBOOL), FIELD(shadowIntensity, SFFLOAT), FIELD(shadows, SFBOOL)
-#define VIEW FIELD(centerOfRotation, SFVEC3F), FIELD(description, SFSTRING), FIELD(jump, SFBOOL), \
-    FIELD(orientation, SFROTATION), FIELD(position, SFVEC3F), FIELD(retainUserOffsets, SFBOOL), \
-    FIELD(nearDistance, SFFLOAT), FIELD(farDistance, SFFLOAT), FIELD(viewAll, SFBOOL)
-#define MATERIAL FIELD(emissiveColor, SFCOLOR), FIELD(transparency, SFFLOAT), FIELD(emissiveTextureMapping, SFSTRING)
-#define NORMAL_MAP FIELD(normalScale, SFFLOAT), FIELD(normalTextureMapping, SFSTRING)
-#define URL_OBJECT FIELD(url, MFSTRING), FIELD(load, SFBOOL), FIELD(autoRefresh, SFDOUBLE), \
-    FIELD(autoRefreshTimeLimit, SFDOUBLE), FIELD(description, SFSTRING)
+#define LIGHT IO(ambientIntensity, SFFLOAT), IO(color, SFCOLOR), IO(global, SFBOOL), \
+    IO(intensity, SFFLOAT), IO(on, SFBOOL), IO4(shadowIntensity, SFFLOAT), IO4(shadows, SFBOOL)
+#define VIEW BINDABLE, IO(centerOfRotation, SFVEC3F), IO(description, SFSTRING), IO(jump, SFBOOL), \
+    IO(orientation, SFROTATION), IO(position, SFVEC3F), IO(retainUserOffsets, SFBOOL), \
+    IO4(nearDistance, SFFLOAT), IO4(farDistance, SFFLOAT), IO4(viewAll, SFBOOL)
+#define MATERIAL IO(emissiveColor, SFCOLOR), IO(transparency, SFFLOAT), IO(emissiveTextureMapping, SFSTRING)
+#define NORMAL_MAP IO(normalScale, SFFLOAT), IO(normalTextureMapping, SFSTRING)
+#define URL_OBJECT IO(url, MFSTRING), IO(load, SFBOOL), IO(autoRefresh, SFDOUBLE), \
+    IO(autoRefreshTimeLimit, SFDOUBLE), IO(description, SFSTRING)
 #define TEXTURE FIELD(repeatS, SFBOOL), FIELD(repeatT, SFBOOL)
+#define NURBS_CURVE FIELD(weight, MFDOUBLE), FIELD(knot, MFDOUBLE), FIELD(order, SFINT32), FIELD(closed, SFBOOL)
+#define NURBS_GRID FIELD(weight, MFDOUBLE), FIELD(uDimension, SFINT32), FIELD(vDimension, SFINT32), \
+    FIELD(uOrder, SFINT32), FIELD(vOrder, SFINT32), FIELD(uKnot, MFDOUBLE), FIELD(vKnot, MFDOUBLE)
+#define NURBS_SURFACE NURBS_GRID, FIELD(uClosed, SFBOOL), FIELD(vClosed, SFBOOL), \
+    FIELD(uTessellation, SFINT32), FIELD(vTessellation, SFINT32), FIELD(solid, SFBOOL)
+
+#define INTERPOLATOR(output) INPUT(set_fraction, SFFLOAT), IO(key, MFFLOAT), OUTPUT(value_changed, output)
+#define SPLINE(velocity) IO(keyVelocity, velocity), IO(closed, SFBOOL), IO(normalizeVelocity, SFBOOL)
+#define NURBS_INTERPOLATOR(output) INPUT(set_fraction, SFFLOAT), OUTPUT(value_changed, output), \
+    IO(knot, MFDOUBLE), IO(order, SFINT32), IO(weight, MFDOUBLE)
+
+#define SENSOR IO(enabled, SFBOOL), IO(description, SFSTRING), OUTPUT(isActive, SFBOOL)
+#define POINTING_SENSOR SENSOR, OUTPUT(isOver, SFBOOL)
+#define DRAG_SENSOR POINTING_SENSOR, IO(autoOffset, SFBOOL), OUTPUT(trackPoint_changed, SFVEC3F)
+#define ENVIRONMENT_SENSOR SENSOR, IO(center, SFVEC3F), IO(size, SFVEC3F), OUTPUT(enterTime, SFTIME), OUTPUT(exitTime, SFTIME)
+#define SENSOR_POSE OUTPUT(position_changed, SFVEC3F), OUTPUT(orientation_changed, SFROTATION)
 
 static const node_type node_types[] = {
+    NODE(ROUTE, children, FIELD(fromNode, SFSTRING), FIELD(fromField, SFSTRING), FIELD(toNode, SFSTRING), FIELD(toField, SFSTRING)),
+    NODE(Switch, children, BOUNDS, IO(whichChoice, SFINT32)),
+    NODE(TouchSensor, children, POINTING_SENSOR, OUTPUT(touchTime, SFTIME),
+        OUTPUT(hitPoint_changed, SFVEC3F), OUTPUT(hitNormal_changed, SFVEC3F), OUTPUT(hitTexCoord_changed, SFVEC2F)),
+    NODE(PlaneSensor, children, DRAG_SENSOR, IO(axisRotation, SFROTATION), IO(minPosition, SFVEC2F),
+        IO(maxPosition, SFVEC2F), IO(offset, SFVEC3F), OUTPUT(translation_changed, SFVEC3F)),
+    NODE(CylinderSensor, children, DRAG_SENSOR, IO(axisRotation, SFROTATION), IO(diskAngle, SFFLOAT),
+        IO(minAngle, SFFLOAT), IO(maxAngle, SFFLOAT), IO(offset, SFFLOAT), OUTPUT(rotation_changed, SFROTATION)),
+    NODE(SphereSensor, children, DRAG_SENSOR, IO(offset, SFROTATION), OUTPUT(rotation_changed, SFROTATION)),
+    NODE(KeySensor, children, SENSOR, OUTPUT(actionKeyPress, SFINT32), OUTPUT(actionKeyRelease, SFINT32),
+        OUTPUT(keyPress, SFSTRING), OUTPUT(keyRelease, SFSTRING), OUTPUT(shiftKey, SFBOOL), OUTPUT(controlKey, SFBOOL),
+        OUTPUT(altKey, SFBOOL)),
+    NODE(StringSensor, children, SENSOR, IO(deletionAllowed, SFBOOL), OUTPUT(enteredText, SFSTRING), OUTPUT(finalText, SFSTRING)),
+    NODE(ProximitySensor, children, ENVIRONMENT_SENSOR, SENSOR_POSE, OUTPUT(centerOfRotation_changed, SFVEC3F)),
+    NODE(VisibilitySensor, children, ENVIRONMENT_SENSOR),
+    NODE(TransformSensor, children, ENVIRONMENT_SENSOR, SENSOR_POSE, IO(targetObject, SFNODE)),
+    NODE(BooleanFilter, children, INPUT(set_boolean, SFBOOL), OUTPUT(inputTrue, SFBOOL), OUTPUT(inputFalse, SFBOOL),
+        OUTPUT(inputNegate, SFBOOL)),
+    NODE(TimeTrigger, children, INPUT(set_boolean, SFBOOL), OUTPUT(triggerTime, SFTIME)),
     NODE(Group, children, BOUNDS),
-    NODE(Collision, children, BOUNDS, FIELD(enabled, SFBOOL)),
-    NODE(Transform, children, BOUNDS, FIELD(center, SFVEC3F), FIELD(rotation, SFROTATION),
-        FIELD(scale, SFVEC3F), FIELD(scaleOrientation, SFROTATION), FIELD(translation, SFVEC3F)),
+    NODE(Collision, children, BOUNDS, IO(enabled, SFBOOL), OUTPUT(isActive, SFBOOL), OUTPUT(collideTime, SFTIME)),
+    NODE(Billboard, children, BOUNDS, FIELD(axisOfRotation, SFVEC3F)),
+    NODE(LOD, children, BOUNDS, FIELD(center, SFVEC3F), FIELD(range, MFFLOAT), FIELD(forceTransitions, SFBOOL)),
+    NODE(Transform, children, BOUNDS, IO(center, SFVEC3F), IO(rotation, SFROTATION),
+        IO(scale, SFVEC3F), IO(scaleOrientation, SFROTATION), IO(translation, SFVEC3F)),
     NODE(Shape, children, BOUNDS, FIELD(castShadow, SFBOOL)),
     NODE(Appearance, appearance, FIELD(alphaMode, SFSTRING), FIELD(alphaCutoff, SFFLOAT)),
-    NODE(Material, material, MATERIAL, NORMAL_MAP, FIELD(ambientIntensity, SFFLOAT), FIELD(diffuseColor, SFCOLOR),
-        FIELD(shininess, SFFLOAT), FIELD(specularColor, SFCOLOR), FIELD(ambientTextureMapping, SFSTRING),
-        FIELD(diffuseTextureMapping, SFSTRING), FIELD(shininessTextureMapping, SFSTRING),
-        FIELD(specularTextureMapping, SFSTRING), FIELD(occlusionStrength, SFFLOAT), FIELD(occlusionTextureMapping, SFSTRING)),
-    NODE(PhysicalMaterial, material, MATERIAL, NORMAL_MAP, FIELD(baseColor, SFCOLOR), FIELD(metallic, SFFLOAT),
-        FIELD(roughness, SFFLOAT), FIELD(occlusionStrength, SFFLOAT), FIELD(baseTextureMapping, SFSTRING),
-        FIELD(metallicRoughnessTextureMapping, SFSTRING), FIELD(occlusionTextureMapping, SFSTRING)),
+    NODE(Material, material, MATERIAL, NORMAL_MAP, IO(ambientIntensity, SFFLOAT), IO(diffuseColor, SFCOLOR),
+        IO(shininess, SFFLOAT), IO(specularColor, SFCOLOR), IO(ambientTextureMapping, SFSTRING),
+        IO(diffuseTextureMapping, SFSTRING), IO(shininessTextureMapping, SFSTRING),
+        IO(specularTextureMapping, SFSTRING), IO(occlusionStrength, SFFLOAT), IO(occlusionTextureMapping, SFSTRING)),
+    NODE(PhysicalMaterial, material, MATERIAL, NORMAL_MAP, IO(baseColor, SFCOLOR), IO(metallic, SFFLOAT),
+        IO(roughness, SFFLOAT), IO(occlusionStrength, SFFLOAT), IO(baseTextureMapping, SFSTRING),
+        IO(metallicRoughnessTextureMapping, SFSTRING), IO(occlusionTextureMapping, SFSTRING)),
     NODE(UnlitMaterial, material, MATERIAL, NORMAL_MAP),
     NODE(TwoSidedMaterial, material, FIELD(ambientIntensity, SFFLOAT), FIELD(diffuseColor, SFCOLOR),
         FIELD(emissiveColor, SFCOLOR), FIELD(specularColor, SFCOLOR), FIELD(shininess, SFFLOAT),
@@ -500,8 +542,31 @@ static const node_type node_types[] = {
     NODE(Cone, geometry, GEOMETRY, FIELD(bottomRadius, SFFLOAT), FIELD(height, SFFLOAT),
         FIELD(bottom, SFBOOL), FIELD(side, SFBOOL)),
     NODE(ElevationGrid, geometry, GEOMETRY, FIELD(colorPerVertex, SFBOOL), FIELD(normalPerVertex, SFBOOL),
-        FIELD(creaseAngle, SFFLOAT), FIELD(height, MFFLOAT), FIELD(xDimension, SFINT32),
+        FIELD(creaseAngle, SFFLOAT), INPUT(set_height, MFFLOAT), FIELD(height, MFFLOAT), FIELD(xDimension, SFINT32),
         FIELD(zDimension, SFINT32), FIELD(xSpacing, SFFLOAT), FIELD(zSpacing, SFFLOAT)),
+    NODE(Extrusion, geometry, GEOMETRY, FIELD(beginCap, SFBOOL), FIELD(endCap, SFBOOL),
+        FIELD(convex, SFBOOL), FIELD(creaseAngle, SFFLOAT), FIELD(crossSection, MFVEC2F),
+        FIELD(spine, MFVEC3F), FIELD(scale, MFVEC2F), FIELD(orientation, MFROTATION),
+        INPUT(set_crossSection, MFVEC2F), INPUT(set_spine, MFVEC3F), INPUT(set_scale, MFVEC2F), INPUT(set_orientation, MFROTATION)),
+    NODE(Arc2D, geometry, FIELD(radius, SFFLOAT), FIELD(startAngle, SFFLOAT), FIELD(endAngle, SFFLOAT)),
+    NODE(ArcClose2D, geometry, FIELD(radius, SFFLOAT), FIELD(startAngle, SFFLOAT), FIELD(endAngle, SFFLOAT),
+        FIELD(closureType, SFSTRING), FIELD(solid, SFBOOL)),
+    NODE(Circle2D, geometry, FIELD(radius, SFFLOAT)),
+    NODE(Disk2D, geometry, FIELD(innerRadius, SFFLOAT), FIELD(outerRadius, SFFLOAT), FIELD(solid, SFBOOL)),
+    NODE(Polyline2D, geometry, FIELD(lineSegments, MFVEC2F)),
+    NODE(Polypoint2D, geometry, FIELD(point, MFVEC2F)),
+    NODE(Rectangle2D, geometry, FIELD(size, SFVEC2F), FIELD(solid, SFBOOL)),
+    NODE(TriangleSet2D, geometry, FIELD(vertices, MFVEC2F), FIELD(solid, SFBOOL)),
+    NODE(NurbsCurve, geometry, NURBS_CURVE, FIELD(tessellation, SFINT32)),
+    NODE(NurbsCurve2D, children, NURBS_CURVE, FIELD(controlPoint, MFVEC2D), FIELD(tessellation, SFINT32)),
+    NODE(NurbsPatchSurface, geometry, NURBS_SURFACE),
+    NODE(NurbsTextureCoordinate, texCoord, NURBS_GRID, FIELD(controlPoint, MFVEC2F)),
+    NODE(NurbsTrimmedSurface, geometry, NURBS_SURFACE),
+    NODE(Contour2D, trimmingContour),
+    NODE(ContourPolyline2D, children, FIELD(controlPoint, MFVEC2D), FIELD(point, MFVEC2D)),
+    NODE(NurbsSweptSurface, geometry, GEOMETRY),
+    NODE(NurbsSwungSurface, geometry, GEOMETRY),
+    NODE(NurbsSet, children, BOUNDS, FIELD(tessellationScale, SFFLOAT)),
     NODE(IndexedFaceSet, geometry, COMPOSED, FIELD(colorIndex, MFINT32), FIELD(coordIndex, MFINT32),
         FIELD(normalIndex, MFINT32), FIELD(texCoordIndex, MFINT32), FIELD(convex, SFBOOL), FIELD(creaseAngle, SFFLOAT)),
     NODE(TriangleSet, geometry, COMPOSED),
@@ -515,12 +580,12 @@ static const node_type node_types[] = {
     NODE(IndexedLineSet, geometry, FIELD(colorIndex, MFINT32), FIELD(coordIndex, MFINT32), FIELD(colorPerVertex, SFBOOL)),
     NODE(LineSet, geometry, FIELD(vertexCount, MFINT32)),
     NODE(PointSet, geometry),
-    NODE(Coordinate, coord, FIELD(point, MFVEC3F)),
-    NODE(CoordinateDouble, coord, FIELD(point, MFVEC3D)),
-    NODE(Normal, normal, FIELD(vector, MFVEC3F)),
-    NODE(Color, color, FIELD(color, MFCOLOR)),
-    NODE(ColorRGBA, color, FIELD(color, MFCOLORRGBA)),
-    NODE(TextureCoordinate, texCoord, FIELD(point, MFVEC2F), FIELD(mapping, SFSTRING)),
+    NODE(Coordinate, coord, IO(point, MFVEC3F)),
+    NODE(CoordinateDouble, coord, IO(point, MFVEC3D)),
+    NODE(Normal, normal, IO(vector, MFVEC3F)),
+    NODE(Color, color, IO(color, MFCOLOR)),
+    NODE(ColorRGBA, color, IO(color, MFCOLORRGBA)),
+    NODE(TextureCoordinate, texCoord, IO(point, MFVEC2F), IO(mapping, SFSTRING)),
     NODE(Text, geometry, FIELD(string, MFSTRING), FIELD(length, MFFLOAT), FIELD(maxExtent, SFFLOAT), FIELD(solid, SFBOOL)),
     NODE(FontStyle, fontStyle, FIELD(family, MFSTRING), FIELD(style, SFSTRING), FIELD(size, SFFLOAT),
         FIELD(spacing, SFFLOAT), FIELD(horizontal, SFBOOL), FIELD(leftToRight, SFBOOL), FIELD(topToBottom, SFBOOL),
@@ -531,22 +596,53 @@ static const node_type node_types[] = {
         FIELD(borderWidth, SFINT32), FIELD(boundaryModeR, SFSTRING), FIELD(boundaryModeS, SFSTRING),
         FIELD(boundaryModeT, SFSTRING), FIELD(magnificationFilter, SFSTRING), FIELD(minificationFilter, SFSTRING),
         FIELD(textureCompression, SFSTRING), FIELD(texturePriority, SFFLOAT), FIELD(generateMipMaps, SFBOOL)),
-    NODE(TextureTransform, textureTransform, FIELD(center, SFVEC2F), FIELD(rotation, SFFLOAT),
-        FIELD(scale, SFVEC2F), FIELD(translation, SFVEC2F), FIELD(mapping, SFSTRING)),
-    NODE(DirectionalLight, children, LIGHT, FIELD(direction, SFVEC3F)),
-    NODE(PointLight, children, LIGHT, FIELD(attenuation, SFVEC3F), FIELD(location, SFVEC3F), FIELD(radius, SFFLOAT)),
-    NODE(SpotLight, children, LIGHT, FIELD(attenuation, SFVEC3F), FIELD(beamWidth, SFFLOAT),
-        FIELD(cutOffAngle, SFFLOAT), FIELD(direction, SFVEC3F), FIELD(location, SFVEC3F), FIELD(radius, SFFLOAT)),
-    NODE(Viewpoint, children, VIEW, FIELD(fieldOfView, SFFLOAT)),
-    NODE(OrthoViewpoint, children, VIEW, FIELD(fieldOfView, MFFLOAT)),
-    NODE(Background, children, FIELD(groundAngle, MFFLOAT), FIELD(groundColor, MFCOLOR),
-        FIELD(skyAngle, MFFLOAT), FIELD(skyColor, MFCOLOR), FIELD(transparency, SFFLOAT),
-        FIELD(backUrl, MFSTRING), FIELD(bottomUrl, MFSTRING), FIELD(frontUrl, MFSTRING),
-        FIELD(leftUrl, MFSTRING), FIELD(rightUrl, MFSTRING), FIELD(topUrl, MFSTRING)),
-    NODE(NavigationInfo, children, FIELD(avatarSize, MFFLOAT), FIELD(headlight, SFBOOL),
-        FIELD(speed, SFFLOAT), FIELD(transitionTime, SFDOUBLE), FIELD(transitionType, MFSTRING),
-        FIELD(type, MFSTRING), FIELD(visibilityLimit, SFFLOAT)),
+    NODE(TextureTransform, textureTransform, IO(center, SFVEC2F), IO(rotation, SFFLOAT),
+        IO(scale, SFVEC2F), IO(translation, SFVEC2F), IO(mapping, SFSTRING)),
+    NODE(DirectionalLight, children, LIGHT, IO(direction, SFVEC3F)),
+    NODE(PointLight, children, LIGHT, IO(attenuation, SFVEC3F), IO(location, SFVEC3F), IO(radius, SFFLOAT)),
+    NODE(SpotLight, children, LIGHT, IO(attenuation, SFVEC3F), IO(beamWidth, SFFLOAT),
+        IO(cutOffAngle, SFFLOAT), IO(direction, SFVEC3F), IO(location, SFVEC3F), IO(radius, SFFLOAT)),
+    NODE(Viewpoint, children, VIEW, IO(fieldOfView, SFFLOAT)),
+    NODE(OrthoViewpoint, children, VIEW, IO(fieldOfView, MFFLOAT)),
+    NODE(ViewpointGroup, children, FIELD(center, SFVEC3F), FIELD(size, SFVEC3F), FIELD(displayed, SFBOOL),
+        FIELD(description, SFSTRING), FIELD(retainUserOffsets, SFBOOL)),
+    NODE(Background, children, BINDABLE, IO(groundAngle, MFFLOAT), IO(groundColor, MFCOLOR),
+        IO(skyAngle, MFFLOAT), IO(skyColor, MFCOLOR), IO(transparency, SFFLOAT),
+        IO(backUrl, MFSTRING), IO(bottomUrl, MFSTRING), IO(frontUrl, MFSTRING),
+        IO(leftUrl, MFSTRING), IO(rightUrl, MFSTRING), IO(topUrl, MFSTRING)),
+    NODE(TextureBackground, children, BINDABLE, IO(groundAngle, MFFLOAT), IO(groundColor, MFCOLOR),
+        IO(skyAngle, MFFLOAT), IO(skyColor, MFCOLOR), IO(transparency, SFFLOAT)),
+    NODE(Fog, children, BINDABLE, IO(color, SFCOLOR), IO(fogType, SFSTRING), IO(visibilityRange, SFFLOAT)),
+    NODE(LocalFog, children, IO(color, SFCOLOR), IO(fogType, SFSTRING), IO(visibilityRange, SFFLOAT),
+        IO(enabled, SFBOOL)),
+    NODE(FogCoordinate, fogCoord, FIELD(depth, MFFLOAT)),
+    NODE(NavigationInfo, children, BINDABLE, OUTPUT(transitionComplete, SFBOOL), IO(avatarSize, MFFLOAT), IO(headlight, SFBOOL),
+        IO(speed, SFFLOAT), IO(transitionTime, SFTIME), IO(transitionType, MFSTRING),
+        IO(type, MFSTRING), IO(visibilityLimit, SFFLOAT)),
     NODE(Inline, children, BOUNDS, URL_OBJECT, FIELD(global, SFBOOL)),
+    NODE(TimeSensor, children, OUTPUT(fraction_changed, SFFLOAT), OUTPUT(time, SFTIME),
+        OUTPUT(cycleTime, SFTIME), OUTPUT(elapsedTime, SFTIME), OUTPUT(isActive, SFBOOL), OUTPUT(isPaused, SFBOOL), IO(cycleInterval, SFTIME), IO(enabled, SFBOOL), IO(loop, SFBOOL),
+        IO(startTime, SFTIME), IO(stopTime, SFTIME), IO(pauseTime, SFTIME), IO(resumeTime, SFTIME),
+        IO(description, SFSTRING)),
+    NODE(ScalarInterpolator, children, INTERPOLATOR(SFFLOAT), IO(keyValue, MFFLOAT)),
+    NODE(PositionInterpolator, children, INTERPOLATOR(SFVEC3F), IO(keyValue, MFVEC3F)),
+    NODE(PositionInterpolator2D, children, INTERPOLATOR(SFVEC2F), IO(keyValue, MFVEC2F)),
+    NODE(OrientationInterpolator, children, INTERPOLATOR(SFROTATION), IO(keyValue, MFROTATION)),
+    NODE(ColorInterpolator, children, INTERPOLATOR(SFCOLOR), IO(keyValue, MFCOLOR)),
+    NODE(CoordinateInterpolator, children, INTERPOLATOR(MFVEC3F), IO(keyValue, MFVEC3F)),
+    NODE(CoordinateInterpolator2D, children, INTERPOLATOR(MFVEC2F), IO(keyValue, MFVEC2F)),
+    NODE(NormalInterpolator, children, INTERPOLATOR(MFVEC3F), IO(keyValue, MFVEC3F)),
+    NODE(SplineScalarInterpolator, children, INTERPOLATOR(SFFLOAT), IO(keyValue, MFFLOAT), SPLINE(MFFLOAT)),
+    NODE(SplinePositionInterpolator, children, INTERPOLATOR(SFVEC3F), IO(keyValue, MFVEC3F), SPLINE(MFVEC3F)),
+    NODE(SplinePositionInterpolator2D, children, INTERPOLATOR(SFVEC2F), IO(keyValue, MFVEC2F), SPLINE(MFVEC2F)),
+    NODE(SquadOrientationInterpolator, children, INTERPOLATOR(SFROTATION), IO(keyValue, MFROTATION),
+        IO(normalizeVelocity, SFBOOL)),
+    NODE(EaseInEaseOut, children, INPUT(set_fraction, SFFLOAT), IO(key, MFFLOAT),
+        IO(easeInEaseOut, MFVEC2F), OUTPUT(modifiedFraction_changed, SFFLOAT)),
+    NODE(NurbsPositionInterpolator, children, NURBS_INTERPOLATOR(SFVEC3F)),
+    NODE(NurbsOrientationInterpolator, children, NURBS_INTERPOLATOR(SFROTATION)),
+    NODE(NurbsSurfaceInterpolator, children, NURBS_GRID, INPUT(set_fraction, SFVEC2F),
+        OUTPUT(position_changed, SFVEC3F), OUTPUT(normal_changed, SFVEC3F)),
     NODE(WorldInfo, children, FIELD(title, SFSTRING), FIELD(info, MFSTRING)),
 };
 
@@ -570,6 +666,46 @@ bool x3d_node_types(const char *name, const char **container)
     return true;
 }
 
+const sulfur_x3d_field_definition *sulfur_x3d_find_field_definition(const char *name, const char *field,
+    unsigned major)
+{
+    const node_type *node = name != NULL && field != NULL ? find_type(name) : NULL;
+    for (const sulfur_x3d_field_definition *attribute = node != NULL ? node->attributes : NULL;
+         attribute != NULL && attribute->name != NULL; ++attribute) {
+        if ((major == 0 || major >= attribute->minimum_major) && strcmp(attribute->name,field) == 0) {
+            return attribute;
+        }
+    }
+    return NULL;
+}
+
+const sulfur_x3d_field_definition *sulfur_x3d_resolve_event_field(const char *name, const char *field,
+    unsigned major, bool output)
+{
+    const sulfur_x3d_field_definition *exact = sulfur_x3d_find_field_definition(name,field,major);
+    if (exact != NULL) {
+        return exact->access == SULFUR_X3D_INPUT_OUTPUT ||
+            exact->access == (output ? SULFUR_X3D_OUTPUT_ONLY : SULFUR_X3D_INPUT_ONLY) ? exact : NULL;
+    }
+    const node_type *node = name != NULL && field != NULL ? find_type(name) : NULL;
+    if (node == NULL) {
+        return NULL;
+    }
+    const size_t size = strlen(field);
+    for (const sulfur_x3d_field_definition *attribute = node->attributes; attribute->name != NULL; ++attribute) {
+        if (attribute->access != SULFUR_X3D_INPUT_OUTPUT || (major != 0 && major < attribute->minimum_major)) {
+            continue;
+        }
+        const size_t length = strlen(attribute->name);
+        if (output ? size == length+8 && memcmp(field,attribute->name,length) == 0 &&
+                strcmp(field+length,"_changed") == 0 :
+                size == length+4 && strncmp(field,"set_",4) == 0 && strcmp(field+4,attribute->name) == 0) {
+            return attribute;
+        }
+    }
+    return NULL;
+}
+
 sulfur_x3d_field_type x3d_attribute_type(const char *name, const char *field)
 {
     if (strcmp(field, "DEF") == 0 || strcmp(field, "USE") == 0 ||
@@ -580,13 +716,9 @@ sulfur_x3d_field_type x3d_attribute_type(const char *name, const char *field)
     if (strcmp(field, "url") == 0) {
         return SULFUR_X3D_MFSTRING;
     }
-    const node_type *node = find_type(name);
-    if (node != NULL) {
-        for (const attribute_type *attribute = node->attributes; attribute->name != NULL; ++attribute) {
-            if (strcmp(field, attribute->name) == 0) {
-                return attribute->type;
-            }
-        }
+    const sulfur_x3d_field_definition *definition = sulfur_x3d_find_field_definition(name,field,0);
+    if (definition != NULL) {
+        return definition->type;
     }
     if (strcmp(name, "field") == 0 || strcmp(name, "fieldValue") == 0) {
         if (strcmp(field, "name") == 0 || strcmp(field, "type") == 0 ||

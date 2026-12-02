@@ -192,6 +192,268 @@ static void test_elevation_primitive(void **state)
     assert_null(mesh);
 }
 
+static void test_elevation_frame(void **state)
+{
+    (void)state;
+    const float heights[] = {0,1,2,-1,0,1};
+    const sulfur_vec3f positions[] = {{0,0,0},{2,1,0},{4,2,0},{0,-1,3},{2,0,3},{4,1,3}};
+    const uint32_t indices[][12] = {
+        {0,3,1,3,4,1,1,4,2,4,5,2}, {0,4,1,0,3,4,1,5,2,1,4,5}, {0,3,1,3,4,1,1,5,2,1,4,5},
+    };
+    sulfur_elevation_frame frame = {.column = {1,0,0}, .row = {0,0,1}, .up = {0,1,0}};
+    sulfur_primitive_elevation_desc desc = {.samples = heights, .sample_count = 6, .columns = 3, .rows = 2,
+        .spacing_x = 2, .spacing_z = 3, .height_scale = 1, .frame = &frame, .retain_sources = true,
+        .topology_only = true};
+    sulfur_primitive_mesh *mesh = NULL;
+    for (unsigned diagonal = 0; diagonal < 3; ++diagonal) {
+        desc.diagonal = (sulfur_elevation_diagonal)diagonal;
+        assert_int_equal(sulfur_primitive_elevation_grid(&desc, NULL, &mesh), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(mesh->geometry.vertex_count, 6);
+        assert_int_equal(mesh->geometry.index_count, 12);
+        assert_null(mesh->geometry.normals);
+        assert_memory_equal(mesh->positions, positions, sizeof(positions));
+        assert_memory_equal(mesh->indices, indices[diagonal], sizeof(indices[diagonal]));
+        for (uint32_t i = 0; i < 6; ++i) {
+            assert_int_equal(mesh->source_vertices[i], i);
+            assert_float_equal(mesh->texcoords[i].x, (i % 3) * .5, 1e-6);
+            assert_float_equal(mesh->texcoords[i].y, i < 3 ? 0 : 1, 1e-6);
+        }
+        for (uint32_t i = 0; i < 4; ++i) {
+            assert_int_equal(mesh->source_cells[i], i / 2);
+        }
+        assert_float_equal(mesh->geometry.bounds.box.min.y, -1, 1e-6);
+        assert_float_equal(mesh->geometry.bounds.box.max.x, 4, 1e-6);
+        assert_float_equal(mesh->geometry.bounds.box.max.z, 3, 1e-6);
+        sulfur_primitive_mesh_destroy(mesh);
+    }
+    frame = (sulfur_elevation_frame){.origin = {5,6,7}, .column = {0,0,1}, .row = {0,1,0}, .up = {1,0,0}};
+    assert_int_equal(sulfur_primitive_elevation_grid(&desc, NULL, &mesh), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(mesh->positions[5].x, 6, 1e-6);
+    assert_float_equal(mesh->positions[5].y, 9, 1e-6);
+    assert_float_equal(mesh->positions[5].z, 11, 1e-6);
+    sulfur_primitive_mesh_destroy(mesh);
+    frame.row = frame.column;
+    assert_int_equal(sulfur_primitive_elevation_grid(&desc, NULL, &mesh), SULFUR_STATUS_INVALID_ARGUMENT);
+    frame = (sulfur_elevation_frame){.column = {1,0,0}, .row = {0,0,1}, .up = {0,1,0}};
+    desc.max_working_bytes = 32;
+    assert_int_equal(sulfur_primitive_elevation_grid(&desc, NULL, &mesh), SULFUR_STATUS_INVALID_RANGE);
+    frame.origin.x = 1e20f;
+    desc.max_working_bytes = 0;
+    assert_int_equal(sulfur_primitive_elevation_grid(&desc, NULL, &mesh), SULFUR_STATUS_INVALID_RANGE);
+    frame.origin.x = 0;
+    const float folded[] = {0,0,2, 0,0,2};
+    desc.samples = folded;
+    desc.topology_only = false;
+    desc.use_crease_angle = true;
+    for (unsigned reversal = 0; reversal < 2; ++reversal) {
+        desc.reverse_winding = reversal != 0;
+        for (unsigned smooth = 0; smooth < 2; ++smooth) {
+            desc.crease_radians = smooth ? 1.0 : .5;
+            assert_int_equal(sulfur_primitive_elevation_grid(&desc, NULL, &mesh), SULFUR_STATUS_SUCCESS);
+            assert_int_equal(mesh->geometry.vertex_count, smooth ? 6 : 8);
+            assert_int_equal(mesh->geometry.index_count, 12);
+            for (uint32_t i = 0; i < mesh->geometry.vertex_count; ++i) {
+                assert_true(reversal ? mesh->normals[i].y < 0 : mesh->normals[i].y > 0);
+                assert_true(mesh->source_vertices[i] < 6);
+            }
+            sulfur_primitive_mesh_destroy(mesh);
+        }
+    }
+}
+
+static const sulfur_vec2d square_profile[] = {{1,1},{1,-1},{-1,-1},{-1,1},{1,1}};
+static const sulfur_vec3d upright_spine[] = {{0,0,0},{0,1,0}};
+
+static void test_extrusion_primitive(void **state)
+{
+    (void)state;
+    sulfur_primitive_extrusion_desc desc = {.cross_section = square_profile, .cross_section_count = 5,
+        .spine = upright_spine, .spine_count = 2, .closed_profile = true, .begin_cap = true, .end_cap = true,
+        .retain_sources = true};
+    sulfur_primitive_mesh *mesh;
+    assert_int_equal(sulfur_primitive_extrusion(&desc, NULL, &mesh), SULFUR_STATUS_SUCCESS);
+    check_primitive(mesh, 3);
+    assert_int_equal(mesh->geometry.index_count, 36);
+    assert_int_equal(mesh->sections[0].surface, SULFUR_PRIMITIVE_SIDE);
+    assert_int_equal(mesh->sections[0].geometry.index_count, 24);
+    assert_int_equal(mesh->sections[1].surface, SULFUR_PRIMITIVE_BOTTOM);
+    assert_int_equal(mesh->sections[2].surface, SULFUR_PRIMITIVE_TOP);
+    const sulfur_aabbf bounds = mesh->geometry.bounds.box;
+    assert_float_equal(bounds.min.x, -1, 1e-6);
+    assert_float_equal(bounds.min.y, 0, 1e-6);
+    assert_float_equal(bounds.min.z, -1, 1e-6);
+    assert_float_equal(bounds.max.x, 1, 1e-6);
+    assert_float_equal(bounds.max.y, 1, 1e-6);
+    assert_float_equal(bounds.max.z, 1, 1e-6);
+    unsigned distinct = 0;
+    for (uint32_t i = 0; i < mesh->geometry.vertex_count; ++i) {
+        bool seen = false;
+        for (uint32_t j = 0; j < i; ++j) {
+            seen |= mesh->position_ids[i] == mesh->position_ids[j];
+        }
+        distinct += !seen;
+    }
+    assert_int_equal(distinct, 8);
+    for (uint32_t i = 24; i < 36; ++i) {
+        const uint32_t vertex = mesh->indices[i];
+        assert_float_equal(mesh->normals[vertex].y, i < 30 ? -1 : 1, 1e-6);
+        assert_float_equal(mesh->texcoords[vertex].x, (mesh->positions[vertex].x + 1) * .5, 1e-6);
+        assert_float_equal(mesh->texcoords[vertex].y, (mesh->positions[vertex].z + 1) * .5, 1e-6);
+    }
+    sulfur_primitive_mesh_destroy(mesh);
+    for (unsigned caps = 0; caps < 4; ++caps) {
+        desc.begin_cap = (caps & 1) != 0;
+        desc.end_cap = (caps & 2) != 0;
+        desc.reverse_winding = true;
+        assert_int_equal(sulfur_primitive_extrusion(&desc, NULL, &mesh), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(mesh->geometry.index_count, 24 + 6 * (desc.begin_cap + desc.end_cap));
+        assert_float_equal(mesh->normals[mesh->indices[0]].x, -1, 1e-6);
+        if (desc.begin_cap) {
+            assert_float_equal(mesh->normals[mesh->indices[24]].y, 1, 1e-6);
+        }
+        sulfur_primitive_mesh_destroy(mesh);
+    }
+    desc.max_indices = 25;
+    assert_int_equal(sulfur_primitive_extrusion(&desc, NULL, &mesh), SULFUR_STATUS_INVALID_RANGE);
+    assert_null(mesh);
+    desc.max_indices = 0;
+    desc.max_working_bytes = 128;
+    assert_int_equal(sulfur_primitive_extrusion(&desc, NULL, &mesh), SULFUR_STATUS_INVALID_RANGE);
+    desc.max_working_bytes = 0;
+    desc.max_retained_bytes = 128;
+    assert_int_equal(sulfur_primitive_extrusion(&desc, NULL, &mesh), SULFUR_STATUS_INVALID_RANGE);
+    assert_null(mesh);
+}
+
+static void test_extrusion_frames_and_seams(void **state)
+{
+    (void)state;
+    const sulfur_vec2d profile[] = {{1,1},{1,-1},{-1,-1},{-1,1}};
+    const sulfur_vec3d spines[][5] = {
+        {{0,0,0},{3,0,0}}, {{0,0,0},{0,-2,0}},
+        {{0,0,0},{0,1,0},{0,3,0},{2,3,0},{3,2,0}},
+        {{0,0,0},{0,2,0},{2,2,0},{2,0,0},{0,0,0}},
+    };
+    const uint32_t counts[] = {2,2,5,5};
+    sulfur_primitive_extrusion_desc desc = {.cross_section = profile, .cross_section_count = 4,
+        .closed_profile = true, .retain_sources = true, .crease_radians = SULFUR_MATH_PI_F64};
+    for (unsigned j = 0; j < 4; ++j) {
+        desc.spine = spines[j];
+        desc.spine_count = counts[j];
+        desc.closed_spine = j == 3;
+        sulfur_primitive_mesh *mesh;
+        assert_int_equal(sulfur_primitive_extrusion(&desc, NULL, &mesh), SULFUR_STATUS_SUCCESS);
+        assert_non_null(mesh);
+        assert_int_equal(mesh->section_count, 1);
+        bool u_seam = false, v_seam = false, first_vertex = false;
+        for (uint32_t i = 0; i < mesh->geometry.vertex_count; ++i) {
+            if (mesh->source_vertices[i] == 0 && mesh->texcoords[i].x == 0) {
+                first_vertex = true;
+                if (j == 0) {
+                    assert_float_equal(mesh->positions[i].x, 0, 1e-6);
+                    assert_float_equal(mesh->positions[i].y, -1, 1e-6);
+                } else if (j == 1) {
+                    assert_float_equal(mesh->positions[i].x, -1, 1e-6);
+                    assert_float_equal(mesh->positions[i].z, 1, 1e-6);
+                }
+            }
+            for (uint32_t k = i + 1; k < mesh->geometry.vertex_count; ++k) {
+                if (mesh->position_ids[i] != mesh->position_ids[k]) {
+                    continue;
+                }
+                if (mesh->texcoords[i].x != mesh->texcoords[k].x) {
+                    u_seam = true;
+                }
+                if (mesh->texcoords[i].y != mesh->texcoords[k].y) {
+                    v_seam = true;
+                }
+            }
+        }
+        assert_true(first_vertex);
+        assert_true(u_seam);
+        assert_int_equal(v_seam, j == 3);
+        sulfur_primitive_mesh_destroy(mesh);
+    }
+
+    sulfur_primitive_mesh *mesh;
+    desc.spine_count = 4;
+    desc.begin_cap = desc.end_cap = true;
+    assert_int_equal(sulfur_primitive_extrusion(&desc, NULL, &mesh), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(mesh->section_count, 3);
+    assert_int_equal(mesh->sections[1].geometry.index_count, 6);
+    assert_int_equal(mesh->sections[2].geometry.index_count, 6);
+    sulfur_primitive_mesh_destroy(mesh);
+    desc.begin_cap = desc.end_cap = false;
+
+    const sulfur_vec3d coincident[] = {{0,0,0},{0,0,0},{0,2,0}};
+    const sulfur_vec2d scales[] = {{1,1},{.7,.7},{.5,.5}};
+    const sulfur_vec4d orientations[] = {{0,0,1,0},{0,1,0,.35},{1,0,0,SULFUR_MATH_PI_F64 * .5}};
+    desc.spine = coincident;
+    desc.spine_count = 3;
+    desc.scales = scales;
+    desc.scale_count = 3;
+    desc.orientations = orientations;
+    desc.orientation_count = 3;
+    desc.closed_spine = false;
+    desc.crease_radians = 0;
+    assert_int_equal(sulfur_primitive_extrusion(&desc, NULL, &mesh), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(mesh->geometry.index_count, 48);
+    bool tilted = false;
+    for (uint32_t i = 0; i < mesh->geometry.vertex_count; ++i) {
+        if (mesh->source_vertices[i] == 8) {
+            tilted = true;
+            assert_float_equal(mesh->positions[i].x, .5, 1e-6);
+            assert_float_equal(mesh->positions[i].y, 1.5, 1e-6);
+            assert_float_equal(mesh->positions[i].z, 0, 1e-6);
+        }
+    }
+    assert_true(tilted);
+    sulfur_primitive_mesh_destroy(mesh);
+    desc.scales = NULL;
+    desc.scale_count = 0;
+    desc.orientations = NULL;
+    desc.orientation_count = 0;
+    assert_int_equal(sulfur_primitive_extrusion(&desc, NULL, &mesh), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(mesh->geometry.index_count, 24);
+    sulfur_primitive_mesh_destroy(mesh);
+    desc.spine_count = 2;
+    assert_int_equal(sulfur_primitive_extrusion(&desc, NULL, &mesh), SULFUR_STATUS_SUCCESS);
+    assert_null(mesh);
+}
+
+static void test_extrusion_concave_cap(void **state)
+{
+    (void)state;
+    const sulfur_vec2d profile[] = {{0,0},{0,2},{1,2},{1,1},{3,1},{3,0}};
+    sulfur_primitive_extrusion_desc desc = {.cross_section = profile, .cross_section_count = 6,
+        .spine = upright_spine, .spine_count = 2, .end_cap = true};
+    sulfur_primitive_mesh *mesh;
+    assert_int_equal(sulfur_primitive_extrusion(&desc, NULL, &mesh), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(mesh->geometry.index_count, 42);
+    assert_int_equal(mesh->sections[1].surface, SULFUR_PRIMITIVE_TOP);
+    assert_int_equal(mesh->sections[1].geometry.index_count, 12);
+    double area = 0;
+    for (uint32_t i = 30; i < 42; i += 3) {
+        sulfur_vec3f triangle[3];
+        for (uint32_t j = 0; j < 3; ++j) {
+            const uint32_t vertex = mesh->indices[i + j];
+            triangle[j] = mesh->positions[vertex];
+            assert_float_equal(mesh->normals[vertex].y, 1, 1e-6);
+            assert_float_equal(mesh->texcoords[vertex].y, triangle[j].z / 3, 1e-6);
+        }
+        sulfur_vec3d normal_area;
+        assert_int_equal(sulfur_face_area_f32(triangle, 3, &normal_area), SULFUR_STATUS_SUCCESS);
+        area += normal_area.y * .5;
+    }
+    assert_float_equal(area, 4, 1e-6);
+    sulfur_primitive_mesh_destroy(mesh);
+    const sulfur_vec2d invalid[] = {{0,0},{2,2},{0,2},{2,0}};
+    desc.cross_section = invalid;
+    desc.cross_section_count = 4;
+    assert_int_equal(sulfur_primitive_extrusion(&desc, NULL, &mesh), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_null(mesh);
+}
+
 static void test_oriented_tangents_and_invalid_inputs(void **state)
 {
     (void)state;
@@ -285,12 +547,143 @@ static void test_primitive_allocation_failures(void **state)
 }
 #endif
 
+static void test_nurbs_curves(void **state)
+{
+    (void)state;
+    const double linear[] = {0, 0, 1, 1};
+    const sulfur_vec3d line[] = {{0,0,0},{4,2,0}};
+    sulfur_nurbs_curve curve = {.axis = {linear, 2, 2, 4}, .control_points = line};
+    sulfur_nurbs_curve_result value;
+    assert_int_equal(sulfur_nurbs_curve_evaluate_f64(&curve, .25, &value), SULFUR_STATUS_SUCCESS);
+    assert_true(fabs(value.position.x - 1) < 1e-13 && fabs(value.position.y - .5) < 1e-13);
+    assert_true(fabs(value.derivative.x - 4) < 1e-13 && fabs(value.derivative.y - 2) < 1e-13);
+    assert_int_equal(sulfur_nurbs_curve_evaluate_f64(&curve, -.01, &value), SULFUR_STATUS_INVALID_RANGE);
+    const double quadratic[] = {0,0,0,1,1,1};
+    const sulfur_vec3d quarter[] = {{1,0,0},{1,1,0},{0,1,0}};
+    const double weights[] = {1,.7071067811865475244,1};
+    curve = (sulfur_nurbs_curve){.axis = {quadratic,3,3,6}, .control_points = quarter,
+        .weights = weights, .weight_count = 3};
+    const double parameters[] = {0,.2,.5,.7,1};
+    sulfur_nurbs_curve_result result[5];
+    assert_int_equal(sulfur_nurbs_curve_evaluate_many_f64(&curve, parameters, 5, NULL, result), SULFUR_STATUS_SUCCESS);
+    for (unsigned i = 0; i < 5; ++i) {
+        assert_true(fabs(sulfur_vec3d_length(result[i].position) - 1) < 2e-14);
+        assert_true(fabs(sulfur_vec3d_dot(result[i].position, result[i].derivative)) < 2e-14);
+    }
+    assert_true(fabs(result[2].position.x - weights[1]) < 1e-14);
+    assert_true(fabs(result[2].position.y - weights[1]) < 1e-14);
+    assert_true(result[4].position.x == 0 && result[4].position.y == 1);
+    const double scaled[] = {1e180, .7071067811865475244e180, 1e180};
+    curve.weights = scaled;
+    assert_int_equal(sulfur_nurbs_curve_evaluate_f64(&curve, .5, &value), SULFUR_STATUS_SUCCESS);
+    assert_true(fabs(value.position.x - result[2].position.x) < 1e-14);
+    assert_true(fabs(value.derivative.y - result[2].derivative.y) < 1e-14);
+    const sulfur_nurbs_tessellation tess = {.u_subdivisions = 12};
+    sulfur_primitive_mesh *mesh;
+    assert_int_equal(sulfur_nurbs_curve_tessellate(&curve, &tess, &mesh), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(mesh->geometry.index_count, 24);
+    assert_int_equal(mesh->sections[0].topology, SULFUR_MESH_LINES);
+    sulfur_primitive_mesh_destroy(mesh);
+
+    const double discontinuous[] = {0,0,.3,.3,1,1};
+    const sulfur_vec3d step[] = {{0,0,0},{1,0,0},{3,1,0},{5,1,0}};
+    curve = (sulfur_nurbs_curve){.axis = {discontinuous,4,2,6}, .control_points = step};
+    assert_int_equal(sulfur_nurbs_curve_evaluate_f64(&curve, .3, &value), SULFUR_STATUS_SUCCESS);
+    assert_true(value.position.x == 3 && value.position.y == 1);
+    sulfur_nurbs_parameter *samples;
+    uint32_t count;
+    assert_int_equal(sulfur_nurbs_axis_sample(&curve.axis, 4, NULL, &samples, &count), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(count, 7);
+    assert_true(samples[2].value < .3 && samples[3].value == .3 && samples[3].break_before);
+    free(samples);
+}
+
+static void test_nurbs_surfaces(void **state)
+{
+    (void)state;
+    const double knots[] = {0,0,1,1};
+    const sulfur_nurbs_axis axis = {knots, 2, 2, 4};
+    const sulfur_vec3d points[] = {{0,0,0},{4,0,0},{0,2,0},{4,2,0}};
+    sulfur_nurbs_surface surface = {.u = axis, .v = axis, .control_points = points};
+    sulfur_nurbs_surface_result result;
+    assert_int_equal(sulfur_nurbs_surface_evaluate_f64(&surface, (sulfur_vec2d){.25,.75}, &result), SULFUR_STATUS_SUCCESS);
+    assert_true(fabs(result.position.x - 1) < 1e-14 && fabs(result.position.y - 1.5) < 1e-14);
+    assert_true(fabs(result.du.x - 4) < 1e-14 && fabs(result.dv.y - 2) < 1e-14);
+    assert_true(result.normal_defined && result.normal.z == 1);
+    const sulfur_vec3d texture_points[] = {{.25,0,0},{.75,0,0},{.25,2,0},{.75,2,0}};
+    const sulfur_nurbs_surface texture = {.u = axis, .v = axis, .control_points = texture_points};
+    sulfur_nurbs_tessellation settings = {.u_subdivisions = 2, .v_subdivisions = 3, .texture = &texture};
+    sulfur_primitive_mesh *mesh;
+    assert_int_equal(sulfur_nurbs_surface_tessellate(&surface, &settings, &mesh), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(mesh->section_count, 1);
+    assert_int_equal(mesh->geometry.index_count, 36);
+    assert_true(mesh->texcoords[0].x == .25f && mesh->texcoords[11].y == 2.f);
+    sulfur_primitive_mesh_destroy(mesh);
+    settings.limits.max_work = 10;
+    assert_int_equal(sulfur_nurbs_surface_tessellate(&surface, &settings, &mesh), SULFUR_STATUS_INVALID_RANGE);
+    assert_null(mesh);
+
+    const sulfur_vec3d singular[] = {{0,0,0},{0,0,0},{0,2,0},{4,2,0}};
+    surface.control_points = singular;
+    assert_int_equal(sulfur_nurbs_surface_evaluate_f64(&surface, (sulfur_vec2d){.25,0}, &result), SULFUR_STATUS_SUCCESS);
+    assert_false(result.normal_defined);
+    assert_true(result.normal.z == 0);
+
+    double uniform[16];
+    assert_int_equal(sulfur_nurbs_knots_f64(9, 7, false, uniform), SULFUR_STATUS_SUCCESS);
+    const sulfur_nurbs_axis high_order = {uniform,9,7,16};
+    sulfur_vec2d domain;
+    assert_int_equal(sulfur_nurbs_axis_domain(&high_order, &domain), SULFUR_STATUS_SUCCESS);
+    assert_true(domain.x == 0 && domain.y == 1);
+    uniform[7] = -2;
+    assert_int_equal(sulfur_nurbs_axis_domain(&high_order, &domain), SULFUR_STATUS_INVALID_ARGUMENT);
+}
+
+static void test_nurbs_trimming_and_boundaries(void **state)
+{
+    (void)state;
+    const double knots[] = {0,0,1,1};
+    const sulfur_nurbs_axis axis = {knots,2,2,4};
+    const sulfur_vec3d controls[] = {{-1,-1,0},{1,-1,0},{-1,1,0},{1,1,0}};
+    const sulfur_nurbs_surface surface = {.u = axis, .v = axis, .control_points = controls};
+    const sulfur_vec3d neighbor_points[] = {{1,-1,0},{3,-1,1},{1,1,0},{3,1,1}};
+    const sulfur_nurbs_surface neighbor = {.u = axis, .v = axis, .control_points = neighbor_points};
+    assert_true(sulfur_nurbs_boundaries_match(&surface,SULFUR_NURBS_MAX_U,&neighbor,SULFUR_NURBS_MIN_U));
+    assert_false(sulfur_nurbs_boundaries_match(&surface,SULFUR_NURBS_MAX_U,&neighbor,SULFUR_NURBS_MAX_U));
+
+    sulfur_vec2d outside[] = {{0,0},{1,0},{1,1},{0,1}};
+    sulfur_vec2d inside[] = {{.25,.25},{.25,.75},{.75,.75},{.75,.25}};
+    const sulfur_contour_f64 loops[] = {{outside,4,true},{inside,4,true}};
+    const sulfur_nurbs_tessellation opts = {.u_subdivisions = 7, .v_subdivisions = 9};
+    sulfur_primitive_mesh *mesh;
+    assert_int_equal(sulfur_nurbs_trimmed_surface_tessellate(&surface,&opts,loops,2,&mesh),SULFUR_STATUS_SUCCESS);
+    assert_non_null(mesh);
+    assert_true(mesh->geometry.vertex_count < mesh->geometry.index_count);
+    double area = 0;
+    for (uint32_t i = 0; i < mesh->geometry.index_count; i += 3) {
+        const sulfur_vec3f a = mesh->positions[mesh->indices[i]], b = mesh->positions[mesh->indices[i+1]],
+            c = mesh->positions[mesh->indices[i+2]];
+        const double x = (a.x+b.x+c.x)/3, y = (a.y+b.y+c.y)/3;
+        assert_true(fabs(x) >= .499 || fabs(y) >= .499);
+        area += ((double)(b.x-a.x)*(c.y-a.y)-(double)(c.x-a.x)*(b.y-a.y))*.5;
+    }
+    assert_true(fabs(area-3) < 1e-6);
+    sulfur_primitive_mesh_destroy(mesh);
+    inside[1] = (sulfur_vec2d){.75,.25};
+    inside[3] = (sulfur_vec2d){.25,.75};
+    assert_int_equal(sulfur_nurbs_trimmed_surface_tessellate(&surface,&opts,loops,2,&mesh),SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_null(mesh);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
         cmocka_unit_test(test_basic_primitives),
         cmocka_unit_test(test_other_primitives),
-        cmocka_unit_test(test_elevation_primitive),
+        cmocka_unit_test(test_elevation_primitive), cmocka_unit_test(test_elevation_frame),
+        cmocka_unit_test(test_nurbs_curves), cmocka_unit_test(test_nurbs_surfaces), cmocka_unit_test(test_nurbs_trimming_and_boundaries),
+        cmocka_unit_test(test_extrusion_primitive), cmocka_unit_test(test_extrusion_frames_and_seams),
+        cmocka_unit_test(test_extrusion_concave_cap),
         cmocka_unit_test(test_oriented_tangents_and_invalid_inputs),
 #ifdef __linux__
         cmocka_unit_test(test_primitive_allocation_failures),

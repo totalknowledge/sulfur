@@ -1,0 +1,84 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<X3D profile="Full" version="4.0">
+  <Scene>
+    <WorldInfo title="NURBS Surface Geometry"/>
+    <Background skyColor=".05 .08 .13"/>
+    <OrthoViewpoint description="Front view" position="0 0 16" fieldOfView="-7 -4.5 7 4.5"/>
+    <Viewpoint description="Curvature and seams" position="0 7 16" orientation="1 0 0 -.4"/>
+    <NavigationInfo headlight="false"/>
+    <DirectionalLight direction="-.4 -.5 -1" intensity=".9"/>
+    <Transform translation="-4 2 0">
+      <Shape>
+        <Appearance><Material emissiveColor=".8 .6 .16"/></Appearance>
+        <NurbsCurve order="3" tessellation="32" weight="1 .7071067811865475 1" knot="0 0 0 1 1 1">
+          <CoordinateDouble containerField="controlPoint" point="1 0 0  .7071067811865475 .7071067811865475 0  0 1 0"/>
+        </NurbsCurve>
+      </Shape>
+    </Transform>
+    <Transform translation="-1 2 0">
+      <Shape>
+        <Appearance><Material emissiveColor=".6 .9 .42"/></Appearance>
+        <NurbsCurve order="3" closed="true">
+          <Coordinate point="1 0 0  0 1 0  -1 0 0  0 -1 0  1 0 0"/>
+        </NurbsCurve>
+      </Shape>
+    </Transform>
+    <Transform translation="-2 0 0">
+      <Shape>
+        <Appearance><Material diffuseColor=".24 .58 .76"/></Appearance>
+        <NurbsTrimmedSurface solid="false" uDimension="3" vDimension="2" vOrder="2" uTessellation="16" vTessellation="12">
+          <Coordinate point="0 0 0  2 0 1  4 0 0  0 2 0  2 2 1  4 2 0"/>
+          <Contour2D><ContourPolyline2D controlPoint="0 0  1 0  1 1  0 1  0 0"/></Contour2D>
+          <Contour2D>
+            <NurbsCurve2D order="3" knot="0 0 0 .25 .25 .5 .5 .75 .75 1 1 1"
+              weight="1 .7071067811865475 1 .7071067811865475 1 .7071067811865475 1 .7071067811865475 1"
+              controlPoint=".43 .55 .3040559159102154 .2192031021678297 .30 .31 .1202081528017131 .2192031021678297 .17 .55 .1202081528017131 .5586143571373725 .30 .79 .3040559159102154 .5586143571373725 .43 .55"/>
+          </Contour2D>
+          <Contour2D><ContourPolyline2D controlPoint=".65 .25  .65 .73  .84 .73  .84 .25  .65 .25"/></Contour2D>
+        </NurbsTrimmedSurface>
+      </Shape>
+    </Transform>
+    <Transform translation="-6 -1 0">
+      <Shape>
+        <Appearance><Material diffuseColor=".8 .45 .3"/></Appearance>
+        <NurbsSweptSurface solid="false">
+          <ContourPolyline2D containerField="crossSectionCurve" controlPoint="-.32 -.32  .32 -.32  .32 .32  -.32 .32  -.32 -.32"/>
+          <NurbsCurve containerField="trajectoryCurve" order="3" tessellation="14">
+            <Coordinate point="0 0 0  1 .1 0  1.8 1.6 .2"/>
+          </NurbsCurve>
+        </NurbsSweptSurface>
+      </Shape>
+    </Transform>
+    <Transform translation="3 .25 0" rotation="1 0 0 .45">
+      <Shape>
+        <Appearance><Material diffuseColor=".56 .37 .76"/></Appearance>
+        <NurbsSwungSurface solid="false">
+          <NurbsCurve2D containerField="profileCurve" order="2" controlPoint="-.6 .06  .4 .32  .7 .14"/>
+          <NurbsCurve2D containerField="trajectoryCurve" order="3" closed="true" tessellation="24"
+            controlPoint="1.3 0  0 -1.1  -1.3 0  0 .7  1.3 0"/>
+        </NurbsSwungSurface>
+      </Shape>
+    </Transform>
+    <Transform translation="-2 -3 0">
+      <Shape>
+        <Appearance><Material diffuseColor=".8 .8 .8"/><PixelTexture image="2 2 3 0x405766 0x7eb0ab 0xd0a46e 0xa0b6c4"/></Appearance>
+        <NurbsPatchSurface DEF="PatchA" solid="false" uDimension="3" vDimension="3" uTessellation="4" vTessellation="5"
+          uKnot="0 0 0 1 1 1" vKnot="0 0 0 1 1 1">
+          <Coordinate point="0 0 0  1 0 0  2 0 0  0 1 .2  1 1 .4  2 1 .7  0 2 0  1 2 0  2 2 0"/>
+          <NurbsTextureCoordinate uDimension="2" uOrder="2" vDimension="2" vOrder="2"
+            controlPoint="0 0  1.5 0  0 1  1.5 1"/>
+        </NurbsPatchSurface>
+      </Shape>
+      <Shape>
+        <Appearance><Material diffuseColor=".37 .68 .52"/></Appearance>
+        <NurbsPatchSurface DEF="PatchB" solid="false" uDimension="3" vDimension="3" uTessellation="4" vTessellation="11">
+          <Coordinate point="2 0 0  3 0 0  4 0 0  2 1 .7  3 1 .4  4 1 .2  2 2 0  3 2 0  4 2 0"/>
+        </NurbsPatchSurface>
+      </Shape>
+    </Transform>
+    <NurbsSet>
+      <NurbsPatchSurface USE="PatchA"/>
+      <NurbsPatchSurface USE="PatchB"/>
+    </NurbsSet>
+  </Scene>
+</X3D>

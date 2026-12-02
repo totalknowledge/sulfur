@@ -4,12 +4,13 @@
 #include <sulfur/scheduler_native.h>
 
 #include <math.h>
+#include <float.h>
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 
 struct node_state {
-    uint32_t parent;
+    uint32_t parent, lod_level, lod_child, child_count, fog_child, navigation_child;
     bool dirty, changed, visible, resolved_visible, exclude_from_shadows;
 };
 
@@ -21,6 +22,12 @@ enum property_override {
     OVERRIDE_ASSOCIATIONS = 1U << 4,
 };
 
+struct mesh_attribute_edit {
+    sulfur_scene_mesh mesh;
+    sulfur_vec3f *positions, *normals;
+    uint64_t revision;
+};
+
 struct definition_state {
     sulfur_mat4f local;
     sulfur_mat4d local64;
@@ -30,6 +37,13 @@ struct definition_state {
     uint32_t mesh, camera, light;
     uint8_t overrides;
     bool precise_local, visible;
+    bool has_switch, has_texture_transform, has_camera_fov, has_navigation, has_fog, has_background_transparency;
+    bool has_collision_enabled, collision_enabled;
+    int32_t switch_choice;
+    float camera_fov, background_transparency;
+    sulfur_texture_transform texture_transform;
+    sulfur_scene_navigation navigation;
+    sulfur_fog fog;
 };
 
 struct spatial_state {
@@ -59,25 +73,56 @@ struct section_material_edit {
     bool back;
 };
 
+struct binding_stack {
+    sulfur_scene_binding *entries;
+    uint32_t count, capacity;
+};
+
+struct camera_offset {
+    uint32_t occurrence;
+    sulfur_vec3d displacement, pivot;
+    sulfur_quatd rotation;
+    sulfur_vec2f center_offset, size_scale;
+    float near_plane, far_plane;
+};
+
+struct camera_animation {
+    sulfur_scene_camera_pose from, to;
+    uint32_t occurrence;
+    double start, duration;
+    bool active, smooth;
+};
+
 struct sulfur_scene_instance {
-    const sulfur_scene_asset *asset;
+    const sulfur_scene_asset *asset, *source_asset;
     sulfur_mat4f root, *local, *world;
     sulfur_mat4d root64;
     struct node_state *nodes;
-    uint32_t *last_descendant;
+    uint32_t *last_descendant, *order;
     uint8_t *overrides;
     struct spatial_state *spatial;
     struct definition_state **definitions;
+    struct mesh_attribute_edit **mesh_edits;
+    uint64_t mesh_revision;
+    size_t mesh_edit_bytes;
     sulfur_scene_light **lights, **occurrence_lights;
     struct material_edit **materials;
     struct section_material_edit **section_materials;
     sulfur_scene_environment environment;
+    struct binding_stack bindings[SULFUR_SCENE_BINDABLE_COUNT];
+    uint32_t root_local_fog;
+    struct camera_offset *camera_offsets;
+    uint32_t camera_offset_count, camera_offset_capacity;
+    struct camera_animation camera_animation;
+    sulfur_scene_camera_pose evaluated_camera;
+    bool has_evaluated_camera;
     bool environment_edited;
     struct resource_state resources, authored_resources;
-    void *evaluation_workspace;
+    void *evaluation_workspace, *time_workspace, *interpolation_workspace;
+    void (*release_interpolation)(void *);
     void (*release_workspace)(void *);
     double time;
-    uint64_t revision, material_revision, lighting_revision;
+    uint64_t revision, material_revision, lighting_revision, structure_revision;
     uint32_t dirty_from, dirty_to, updated, framed;
     bool full_update;
 };
@@ -104,6 +149,7 @@ struct definition_extent {
 struct sulfur_scene {
     sulfur_scene_asset asset;
     sulfur_scene_environment environment;
+    sulfur_scene *resource_owner;
     struct scene_definition **definitions;
     struct occurrence_link *occurrences;
     sulfur_scene_limits limits;
@@ -111,7 +157,7 @@ struct sulfur_scene {
     uint32_t occurrence_capacity;
     uint32_t node_capacity, mesh_capacity, camera_capacity, light_capacity, material_capacity;
     atomic_size_t references;
-    bool sealed, removed_occurrences;
+    bool sealed, removed_occurrences, runtime_hierarchy, borrowed_resources;
 };
 
 static const struct scene_definition *occurrence_definition(const sulfur_scene_asset *asset, uint32_t node)
@@ -220,13 +266,43 @@ static sulfur_status validate_definition_placement(const sulfur_scene_asset *ass
     return SULFUR_STATUS_SUCCESS;
 }
 
+const sulfur_scene_mesh *sulfur_scene_instance_mesh_resource(const sulfur_scene_instance *instance, uint32_t index,
+    uint64_t *revision)
+{
+    if (revision != NULL) *revision = 0;
+    if (instance == NULL || index >= instance->asset->mesh_count) return NULL;
+    const struct mesh_attribute_edit *edit = instance->mesh_edits != NULL ? instance->mesh_edits[index] : NULL;
+    if (edit != NULL) {
+        if (revision != NULL) *revision = edit->revision;
+        return &edit->mesh;
+    }
+    return &instance->asset->meshes[index];
+}
+
+static void clear_mesh_attributes(sulfur_scene_instance *instance)
+{
+    if (instance->mesh_edits != NULL) {
+        for (uint32_t i = 0; i < instance->asset->mesh_count; ++i) {
+            struct mesh_attribute_edit *edit = instance->mesh_edits[i];
+            if (edit != NULL) {
+                free(edit->positions);
+                free(edit->normals);
+                free(edit);
+            }
+        }
+        free(instance->mesh_edits);
+        instance->mesh_edits = NULL;
+        instance->mesh_edit_bytes = 0;
+    }
+}
+
 const sulfur_scene_mesh *sulfur_scene_node_mesh(const sulfur_scene_instance *instance, uint32_t node)
 {
     if (!valid_node(instance, node)) {
         return NULL;
     }
     const uint32_t index = effective_mesh(instance, node);
-    return index < instance->asset->mesh_count ? &instance->asset->meshes[index] : NULL;
+    return sulfur_scene_instance_mesh_resource(instance,index,NULL);
 }
 
 const sulfur_scene_mesh *sulfur_scene_definition_mesh(const sulfur_scene_instance *instance, uint32_t definition)
@@ -238,7 +314,7 @@ const sulfur_scene_mesh *sulfur_scene_definition_mesh(const sulfur_scene_instanc
     }
     const struct definition_state *state = instance->definitions != NULL ? instance->definitions[definition] : NULL;
     const uint32_t mesh = state != NULL && (state->overrides & OVERRIDE_MESH) ? state->mesh : source->mesh;
-    return mesh < asset->mesh_count ? &asset->meshes[mesh] : NULL;
+    return sulfur_scene_instance_mesh_resource(instance,mesh,NULL);
 }
 
 sulfur_status sulfur_scene_resolve_joint(const sulfur_scene_instance *instance, uint32_t occurrence,
@@ -254,7 +330,7 @@ sulfur_status sulfur_scene_resolve_joint(const sulfur_scene_instance *instance, 
         for (uint32_t candidate = scene->definitions[definition]->first_occurrence; candidate != UINT32_MAX;
              candidate = scene->occurrences[candidate].next) {
             uint32_t ancestor = candidate;
-            while (ancestor != UINT32_MAX && ancestor > root) {
+            while (ancestor != UINT32_MAX && ancestor != root) {
                 ancestor = instance->nodes[ancestor].parent;
             }
             if (ancestor == root) {
@@ -275,6 +351,30 @@ sulfur_status sulfur_scene_resolve_joint(const sulfur_scene_instance *instance, 
 const size_t *sulfur_scene_morph_offsets(const sulfur_scene_instance *instance)
 {
     return instance->resources.morph_offsets;
+}
+
+void *sulfur_scene_get_interpolation_workspace(const sulfur_scene_instance *instance)
+{
+    return instance->interpolation_workspace;
+}
+
+void sulfur_scene_set_interpolation_workspace(sulfur_scene_instance *instance, void *workspace, void (*release)(void *))
+{
+    if (instance->release_interpolation != NULL) {
+        instance->release_interpolation(instance->interpolation_workspace);
+    }
+    instance->interpolation_workspace = workspace;
+    instance->release_interpolation = release;
+}
+
+void *sulfur_scene_get_time_workspace(const sulfur_scene_instance *instance)
+{
+    return instance != NULL ? instance->time_workspace : NULL;
+}
+
+void sulfur_scene_set_time_workspace(sulfur_scene_instance *instance, void *workspace)
+{
+    instance->time_workspace = workspace;
 }
 
 void *sulfur_scene_get_evaluation_workspace(const sulfur_scene_instance *instance)
@@ -302,8 +402,14 @@ void sulfur_scene_commit_morphs(sulfur_scene_instance *instance, const float *va
     }
 }
 
+static void dirty_all(sulfur_scene_instance *instance);
+
 static void dirty(sulfur_scene_instance *instance, uint32_t node)
 {
+    if (instance->order != NULL) {
+        dirty_all(instance);
+        return;
+    }
     instance->nodes[node].dirty = true;
     if (node < instance->dirty_from) {
         instance->dirty_from = node;
@@ -323,6 +429,7 @@ static void dirty_all(sulfur_scene_instance *instance)
 
 static void index_subtrees(sulfur_scene_instance *instance)
 {
+    if (instance->order != NULL) return;
     const uint32_t count = instance->asset->node_count;
     for (uint32_t i = 0U; i < count; ++i) {
         instance->last_descendant[i] = i;
@@ -367,6 +474,191 @@ static void dirty_definition(sulfur_scene_instance *instance, uint32_t index, ui
             dirty(instance, node);
         }
     }
+}
+
+sulfur_status sulfur_scene_instance_set_switch(sulfur_scene_instance *instance, uint32_t definition, int32_t choice)
+{
+    const sulfur_scene_node *node = sulfur_scene_get_definition(instance != NULL ? instance->asset->native_scene : NULL,definition);
+    if (node == NULL || !node->switch_node || choice < -1) return SULFUR_STATUS_INVALID_ARGUMENT;
+    struct definition_state *edit;
+    const sulfur_status status = get_mutable_definition(instance,definition,&edit);
+    if (status == SULFUR_STATUS_SUCCESS && (edit->has_switch ? edit->switch_choice : node->switch_choice) != choice) {
+        edit->has_switch = true;
+        edit->switch_choice = choice;
+        dirty_definition(instance,definition,0);
+    }
+    return status;
+}
+
+sulfur_status sulfur_scene_instance_set_definition_texture_transform(sulfur_scene_instance *instance,
+    uint32_t definition, const sulfur_texture_transform *transform)
+{
+    if (transform == NULL || !sulfur_texture_transform_valid(*transform)) return SULFUR_STATUS_INVALID_ARGUMENT;
+    struct definition_state *edit;
+    const sulfur_status status = get_mutable_definition(instance,definition,&edit);
+    if (status == SULFUR_STATUS_SUCCESS && (!edit->has_texture_transform ||
+        memcmp(&edit->texture_transform,transform,sizeof(*transform)) != 0)) {
+        edit->has_texture_transform = true;
+        edit->texture_transform = *transform;
+        ++instance->material_revision;
+        dirty_definition(instance,definition,0);
+    }
+    return status;
+}
+
+const sulfur_texture_transform *sulfur_scene_instance_texture_transform(const sulfur_scene_instance *instance, uint32_t occurrence)
+{
+    if (!valid_node(instance,occurrence)) return NULL;
+    const struct definition_state *edit = definition_state(instance,occurrence);
+    return edit != NULL && edit->has_texture_transform ? &edit->texture_transform :
+        instance->asset->nodes[occurrence].appearance_texture_transform;
+}
+
+sulfur_status sulfur_scene_instance_set_definition_camera_fov(sulfur_scene_instance *instance,uint32_t definition,float radians)
+{
+    if (!(radians > 0 && radians < SULFUR_MATH_PI_F32)) return SULFUR_STATUS_INVALID_ARGUMENT;
+    const sulfur_scene_node *node = sulfur_scene_get_definition(instance != NULL ? instance->asset->native_scene : NULL,definition);
+    if (node == NULL || node->camera >= instance->asset->camera_count || instance->asset->cameras[node->camera].orthographic) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    struct definition_state *edit;
+    const sulfur_status status = get_mutable_definition(instance,definition,&edit);
+    if (status == SULFUR_STATUS_SUCCESS && (!edit->has_camera_fov || edit->camera_fov != radians)) {
+        edit->has_camera_fov = true;
+        edit->camera_fov = radians;
+        dirty_definition(instance,definition,0);
+    }
+    return status;
+}
+
+sulfur_status sulfur_scene_instance_set_definition_navigation(sulfur_scene_instance *instance,uint32_t definition,
+    const sulfur_scene_navigation *navigation)
+{
+    if (navigation == NULL || !isfinite(navigation->speed) || navigation->speed < 0 ||
+        !isfinite(navigation->visibility_limit) || navigation->visibility_limit < 0 ||
+        !isfinite(navigation->transition_time) || navigation->transition_time < 0 ||
+        !isfinite(navigation->radius) || navigation->radius < 0 ||
+        !isfinite(navigation->eye_height) || navigation->eye_height < 0 ||
+        !isfinite(navigation->step_height) || navigation->step_height < 0 ||
+        navigation->mode_count > SULFUR_SCENE_NAV_MODE_COUNT) return SULFUR_STATUS_INVALID_ARGUMENT;
+    struct definition_state *edit;
+    const sulfur_status status = get_mutable_definition(instance,definition,&edit);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        edit->has_navigation = true;
+        edit->navigation = *navigation;
+        ++instance->lighting_revision;
+        dirty_definition(instance,definition,0);
+    }
+    return status;
+}
+
+sulfur_status sulfur_scene_instance_set_definition_fog(sulfur_scene_instance *instance,uint32_t definition,const sulfur_fog *fog)
+{
+    if (fog == NULL || !sulfur_fog_valid(fog)) return SULFUR_STATUS_INVALID_ARGUMENT;
+    struct definition_state *edit;
+    const sulfur_status status = get_mutable_definition(instance,definition,&edit);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        edit->has_fog = true;
+        edit->fog = *fog;
+        const sulfur_scene_asset *asset = instance->asset;
+        for (uint32_t occurrence = sulfur_scene_next_occurrence(asset,definition,UINT32_MAX); occurrence != UINT32_MAX;
+             occurrence = sulfur_scene_next_occurrence(asset,definition,occurrence)) {
+            if (!asset->nodes[occurrence].local_fog) continue;
+            const uint32_t parent = instance->nodes[occurrence].parent;
+            uint32_t *slot = parent == UINT32_MAX ? &instance->root_local_fog : &instance->nodes[parent].fog_child;
+            *slot = UINT32_MAX;
+            for (uint32_t i = parent == UINT32_MAX ? 0 : parent+1; i < asset->node_count; ++i) {
+                if (instance->nodes[i].parent != parent || !asset->nodes[i].has_fog || !asset->nodes[i].local_fog) continue;
+                const struct definition_state *candidate = definition_state(instance,i);
+                const sulfur_fog *value = candidate != NULL && candidate->has_fog ? &candidate->fog : &asset->nodes[i].fog;
+                if (value->enabled && value->visibility_range > 0) {
+                    *slot = i;
+                    break;
+                }
+            }
+        }
+        dirty_definition(instance,definition,0);
+    }
+    return status;
+}
+
+sulfur_status sulfur_scene_instance_set_definition_background_transparency(sulfur_scene_instance *instance,
+    uint32_t definition,float transparency)
+{
+    if (!(transparency >= 0 && transparency <= 1)) return SULFUR_STATUS_INVALID_ARGUMENT;
+    const sulfur_scene_node *node = sulfur_scene_get_definition(instance != NULL ? instance->asset->native_scene : NULL,definition);
+    if (node == NULL || node->background == NULL || node->background->source == NULL ||
+        node->background->source->backdrop == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
+    struct definition_state *edit;
+    const sulfur_status status = get_mutable_definition(instance,definition,&edit);
+    if (status == SULFUR_STATUS_SUCCESS && (!edit->has_background_transparency ||
+        edit->background_transparency != transparency)) {
+        edit->background_transparency = transparency;
+        edit->has_background_transparency = true;
+        dirty_definition(instance,definition,0);
+    }
+    return status;
+}
+
+sulfur_status sulfur_scene_instance_set_mesh_attributes(sulfur_scene_instance *instance, uint32_t mesh,
+    const sulfur_vec3f *positions, const sulfur_vec3f *normals, uint32_t count)
+{
+    const sulfur_scene_mesh *source = sulfur_scene_instance_mesh_resource(instance,mesh,NULL);
+    if (source == NULL || count == 0 || (positions == NULL && normals == NULL) ||
+        count != source->geometry.vertex_count || source->skin != NULL || source->morph_count != 0 ||
+        count > (64U*1024*1024)/sizeof(sulfur_vec3f)) return SULFUR_STATUS_INVALID_ARGUMENT;
+    sulfur_mesh_bounds bounds = source->geometry.bounds;
+    sulfur_status status = positions != NULL ? sulfur_mesh_bounds_f32(positions,count,&bounds) : SULFUR_STATUS_SUCCESS;
+    if (status != SULFUR_STATUS_SUCCESS) return status;
+    for (uint32_t i = 0; normals != NULL && i < count; ++i) {
+        if (!isfinite(normals[i].x) || !isfinite(normals[i].y) || !isfinite(normals[i].z)) return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    const size_t bytes = count*sizeof(sulfur_vec3f);
+    const bool change_position = positions != NULL && memcmp(source->geometry.positions,positions,bytes) != 0;
+    const bool change_normal = normals != NULL && (source->geometry.normals == NULL ||
+        memcmp(source->geometry.normals,normals,bytes) != 0);
+    if (!change_position && !change_normal) return SULFUR_STATUS_SUCCESS;
+    if (instance->mesh_edits == NULL) {
+        instance->mesh_edits = calloc(instance->asset->mesh_count,sizeof(*instance->mesh_edits));
+        if (instance->mesh_edits == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    struct mesh_attribute_edit *edit = instance->mesh_edits[mesh];
+    if (edit == NULL) {
+        edit = calloc(1,sizeof(*edit));
+        if (edit == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+        edit->mesh = *source;
+        instance->mesh_edits[mesh] = edit;
+    }
+    bool new_positions = change_position && edit->positions == NULL;
+    bool new_normals = change_normal && edit->normals == NULL;
+    size_t growth = bytes*((unsigned)new_positions+(unsigned)new_normals);
+    if (growth > 64U*1024*1024-instance->mesh_edit_bytes) return SULFUR_STATUS_INVALID_RANGE;
+    sulfur_vec3f *position_copy = new_positions ? malloc(bytes) : edit->positions;
+    sulfur_vec3f *normal_copy = new_normals ? malloc(bytes) : edit->normals;
+    if ((change_position && position_copy == NULL) || (change_normal && normal_copy == NULL)) {
+        if (new_positions) free(position_copy);
+        if (new_normals) free(normal_copy);
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    instance->mesh_edit_bytes += growth;
+    if (change_position) {
+        memcpy(position_copy,positions,bytes);
+        edit->positions = position_copy;
+        edit->mesh.geometry.positions = position_copy;
+        edit->mesh.geometry.bounds = bounds;
+    }
+    if (change_normal) {
+        memcpy(normal_copy,normals,bytes);
+        edit->normals = normal_copy;
+        edit->mesh.geometry.normals = normal_copy;
+    }
+    edit->revision = ++instance->mesh_revision;
+    for (uint32_t occurrence = 0; occurrence < instance->asset->node_count; ++occurrence) {
+        if (valid_node(instance,occurrence) && effective_mesh(instance,occurrence) == mesh) {
+            dirty(instance,occurrence);
+        }
+    }
+    return SULFUR_STATUS_SUCCESS;
 }
 
 static void clear_definitions(sulfur_scene_instance *instance)
@@ -485,7 +777,8 @@ static sulfur_status enable_spatial(sulfur_scene_instance *instance)
 static bool valid_node_associations(const sulfur_scene_asset *asset, const sulfur_scene_node *node, uint32_t index)
 {
     const sulfur_scene_material_coverage coverage = node->material_coverage;
-    return (node->parent == UINT32_MAX || node->parent < index) &&
+    return (node->parent == UINT32_MAX || node->parent < index ||
+        (asset->native_scene != NULL && asset->native_scene->runtime_hierarchy && node->parent < asset->node_count)) &&
         (node->mesh == UINT32_MAX || node->mesh < asset->mesh_count) &&
         (node->camera == UINT32_MAX || node->camera < asset->camera_count) &&
         (node->light == UINT32_MAX || node->light < asset->light_count) &&
@@ -522,6 +815,71 @@ static bool retain_scene(sulfur_scene *scene)
         }
     }
     return false;
+}
+
+static sulfur_status make_evaluation_order(sulfur_scene_instance *instance)
+{
+    const sulfur_scene_asset *asset = instance->asset;
+    const sulfur_scene *scene = asset->native_scene;
+    if (scene == NULL || !scene->runtime_hierarchy || asset->node_count == 0U) return SULFUR_STATUS_SUCCESS;
+    uint32_t offsets[1025] = {0};
+    uint32_t *order = malloc((size_t)asset->node_count*sizeof(*order));
+    if (order == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+    for (uint32_t i = 0; i < asset->node_count; ++i) {
+        const uint32_t depth = valid_node(instance,i) ? scene->occurrences[i].depth : 0;
+        ++offsets[depth];
+    }
+    uint32_t offset = 0;
+    for (uint32_t i = 0; i <= scene->limits.max_depth; ++i) {
+        const uint32_t count = offsets[i];
+        offsets[i] = offset;
+        offset += count;
+    }
+    for (uint32_t i = 0; i < asset->node_count; ++i) {
+        const uint32_t depth = valid_node(instance,i) ? scene->occurrences[i].depth : 0;
+        order[offsets[depth]++] = i;
+    }
+    instance->order = order;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static void index_child_roles(sulfur_scene_instance *instance)
+{
+    const sulfur_scene_asset *asset = instance->asset;
+    const sulfur_scene *scene = asset->native_scene;
+    instance->root_local_fog = UINT32_MAX;
+    for (uint32_t i = 0; i < asset->node_count; ++i) {
+        struct node_state *node = &instance->nodes[i];
+        node->fog_child = node->navigation_child = UINT32_MAX;
+        node->lod_child = node->child_count = 0;
+    }
+    for (uint32_t i = 0; i < asset->node_count; ++i) {
+        if (!valid_node(instance,i)) continue;
+        const uint32_t parent = instance->nodes[i].parent;
+        const sulfur_scene_node *source = &asset->nodes[i];
+        if (source->has_navigation && parent != UINT32_MAX && asset->nodes[parent].camera != UINT32_MAX &&
+            instance->nodes[parent].navigation_child == UINT32_MAX) instance->nodes[parent].navigation_child = i;
+        if (source->has_fog && source->local_fog && source->fog.enabled && source->fog.visibility_range > 0) {
+            uint32_t *scope = parent == UINT32_MAX ? &instance->root_local_fog : &instance->nodes[parent].fog_child;
+            if (*scope == UINT32_MAX) *scope = i;
+        }
+        if (parent == UINT32_MAX) continue;
+        struct node_state *group = &instance->nodes[parent];
+        instance->nodes[i].lod_child = group->child_count++;
+        if (scene != NULL && scene->runtime_hierarchy && (asset->nodes[parent].lod || asset->nodes[parent].switch_node)) {
+            const struct scene_definition *definition = occurrence_definition(asset,parent);
+            const uint32_t edge = scene->occurrences[i].edge;
+            uint32_t index = 0;
+            const uint32_t limit = edge == UINT32_MAX ? definition->child_count : edge;
+            for (uint32_t j = 0; j < limit; ++j) index += definition->children[j] != UINT32_MAX;
+            if (edge == UINT32_MAX) {
+                for (uint32_t j = 0; j < i; ++j) {
+                    if (instance->nodes[j].parent == parent && scene->occurrences[j].edge == UINT32_MAX) ++index;
+                }
+            }
+            instance->nodes[i].lod_child = index;
+        }
+    }
 }
 
 sulfur_status sulfur_scene_instance_create(const sulfur_scene_asset *asset, sulfur_scene_instance **out)
@@ -585,7 +943,7 @@ sulfur_status sulfur_scene_instance_create(const sulfur_scene_asset *asset, sulf
         free(instance);
         return SULFUR_STATUS_INVALID_RANGE;
     }
-    instance->asset = asset;
+    instance->asset = instance->source_asset = asset;
     instance->root = sulfur_mat4f_identity();
     const size_t allocated = count != 0U ? count : 1U;
     instance->local = calloc(allocated, sizeof(*instance->local));
@@ -623,8 +981,22 @@ sulfur_status sulfur_scene_instance_create(const sulfur_scene_asset *asset, sulf
             instance->resources.materials[instance->resources.material_offsets[i] + j] = material;
         }
     }
-    sulfur_scene_instance_reset(instance);
-    const sulfur_status status = sulfur_scene_instance_update(instance);
+    for (unsigned i = 0; i < SULFUR_SCENE_BINDABLE_COUNT; ++i) {
+        const bool has_viewpoint = i == SULFUR_SCENE_BIND_NAVIGATION && asset->initial_bindings[SULFUR_SCENE_BIND_VIEWPOINT] != 0;
+        const uint32_t capacity = (asset->initial_bindings[i] != 0) + has_viewpoint;
+        if (capacity == 0) continue;
+        instance->bindings[i].entries = malloc(capacity * sizeof(*instance->bindings[i].entries));
+        if (instance->bindings[i].entries == NULL) {
+            sulfur_scene_instance_destroy(instance);
+            return SULFUR_STATUS_ALLOCATION_FAILED;
+        }
+        instance->bindings[i].capacity = capacity;
+    }
+    sulfur_status status = make_evaluation_order(instance);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        sulfur_scene_instance_reset(instance);
+        status = sulfur_scene_instance_update(instance);
+    }
     if (status != SULFUR_STATUS_SUCCESS) {
         sulfur_scene_instance_destroy(instance);
         return status;
@@ -637,17 +1009,24 @@ void sulfur_scene_instance_destroy(sulfur_scene_instance *instance)
 {
     if (instance != NULL) {
         release_workspace(instance);
+        clear_mesh_attributes(instance);
         clear_definitions(instance);
         clear_light_edits(instance);
         clear_material_edits(instance);
         free(instance->spatial);
         free(instance->nodes);
         free(instance->last_descendant);
+        free(instance->order);
         free(instance->overrides);
         release_resources(&instance->resources);
         release_resources(&instance->authored_resources);
         free(instance->local);
         free(instance->world);
+        for (unsigned i = 0; i < SULFUR_SCENE_BINDABLE_COUNT; ++i) free(instance->bindings[i].entries);
+        free(instance->camera_offsets);
+        free(instance->time_workspace);
+        sulfur_scene_set_interpolation_workspace(instance, NULL, NULL);
+        if (instance->asset != instance->source_asset) sulfur_scene_destroy(instance->source_asset->native_scene);
         sulfur_scene_destroy(instance->asset->native_scene);
         free(instance);
     }
@@ -658,9 +1037,23 @@ void sulfur_scene_instance_reset(sulfur_scene_instance *instance)
     if (instance == NULL) {
         return;
     }
+    free(instance->time_workspace);
+    instance->time_workspace = NULL;
+    sulfur_scene_set_interpolation_workspace(instance, NULL, NULL);
+    clear_mesh_attributes(instance);
     clear_definitions(instance);
     clear_light_edits(instance);
     clear_material_edits(instance);
+    for (unsigned i = 0; i < SULFUR_SCENE_BINDABLE_COUNT; ++i) {
+        struct binding_stack *stack = &instance->bindings[i];
+        stack->count = 0;
+        const uint32_t initial = instance->asset->initial_bindings[i];
+        if (initial != 0 && stack->capacity != 0 && valid_node(instance,initial-1)) {
+            stack->entries[stack->count++] = (sulfur_scene_binding){initial-1,0};
+        }
+    }
+    instance->camera_offset_count = 0;
+    instance->camera_animation.active = false;
     instance->environment_edited = false;
     ++instance->material_revision;
     ++instance->lighting_revision;
@@ -700,6 +1093,18 @@ void sulfur_scene_instance_reset(sulfur_scene_instance *instance)
             }
         }
     }
+    index_child_roles(instance);
+    const sulfur_scene_binding camera = sulfur_scene_instance_binding(instance,SULFUR_SCENE_BIND_VIEWPOINT);
+    if (camera.occurrence != UINT32_MAX) {
+        struct binding_stack *navigation = &instance->bindings[SULFUR_SCENE_BIND_NAVIGATION];
+        const uint32_t dedicated = instance->nodes[camera.occurrence].navigation_child;
+        if (dedicated != UINT32_MAX && navigation->count < navigation->capacity &&
+            (navigation->count == 0 || navigation->entries[navigation->count-1].occurrence != dedicated)) {
+            navigation->entries[navigation->count++] = (sulfur_scene_binding){dedicated,camera.time};
+        }
+    }
+    for (uint32_t i = 0; i < instance->asset->node_count; ++i) instance->nodes[i].lod_level = 0;
+    instance->has_evaluated_camera = false;
     index_subtrees(instance);
     dirty_all(instance);
 }
@@ -826,10 +1231,14 @@ sulfur_status sulfur_scene_instance_get_placement(const sulfur_scene_instance *i
     return SULFUR_STATUS_SUCCESS;
 }
 
+static sulfur_status set_runtime_parent(sulfur_scene_instance *instance,uint32_t occurrence,uint32_t parent);
+
 sulfur_status sulfur_scene_instance_set_parent(sulfur_scene_instance *instance, uint32_t node, uint32_t parent)
 {
-    if (!valid_node(instance, node) || (parent != UINT32_MAX && (parent >= node || !valid_node(instance, parent)))) {
-        return SULFUR_STATUS_INVALID_ARGUMENT;
+    if (!valid_node(instance,node) || (parent != UINT32_MAX && !valid_node(instance,parent))) return SULFUR_STATUS_INVALID_ARGUMENT;
+    if (instance->nodes[node].parent == parent) return SULFUR_STATUS_SUCCESS;
+    if (instance->asset != instance->source_asset || (parent != UINT32_MAX && parent >= node)) {
+        return set_runtime_parent(instance,node,parent);
     }
     if (instance->nodes[node].parent != parent) {
         if (instance->asset->native_scene != NULL && parent != UINT32_MAX) {
@@ -853,6 +1262,8 @@ sulfur_status sulfur_scene_instance_set_parent(sulfur_scene_instance *instance, 
             }
         }
         instance->nodes[node].parent = parent;
+        index_child_roles(instance);
+        ++instance->structure_revision;
         ++instance->lighting_revision;
         index_subtrees(instance);
         dirty(instance, node);
@@ -1032,6 +1443,40 @@ const sulfur_coordinate_system *sulfur_scene_placement_system(const sulfur_scene
     return asset->coordinates;
 }
 
+static sulfur_status camera_basis(sulfur_vec3d forward, sulfur_vec3d vertical, sulfur_quatd *rotation);
+
+static sulfur_mat4d billboard_world(sulfur_mat4d world, const sulfur_scene_node *source,
+    const sulfur_scene_camera_pose *camera)
+{
+    sulfur_mat4d inverse;
+    if (sulfur_transform_inverse_f64(world,&inverse) != SULFUR_STATUS_SUCCESS) return world;
+    sulfur_vec3d facing = sulfur_vec3d_sub(camera->origin,(sulfur_vec3d){world.m[3],world.m[7],world.m[11]});
+    if (camera->orthographic &&
+        sulfur_quatd_rotate_vec3(camera->orientation,(sulfur_vec3d){0,0,1},&facing) != SULFUR_STATUS_SUCCESS) return world;
+    facing = sulfur_transform_direction_f64(inverse,facing);
+    const sulfur_vec3f axis = source->billboard_axis;
+    const sulfur_vec3d z = {0,0,1};
+    sulfur_quatd orientation;
+    if (axis.x == 0 && axis.y == 0 && axis.z == 0) {
+        sulfur_vec3d up;
+        if (sulfur_quatd_rotate_vec3(camera->orientation,(sulfur_vec3d){0,1,0},&up) != SULFUR_STATUS_SUCCESS ||
+            camera_basis(sulfur_vec3d_scale(facing,-1),sulfur_transform_direction_f64(inverse,up),
+                &orientation) != SULFUR_STATUS_SUCCESS) return world;
+    } else {
+        sulfur_vec3d unit;
+        if (sulfur_vec3d_normalize((sulfur_vec3d){axis.x,axis.y,axis.z},&unit) != SULFUR_STATUS_SUCCESS) return world;
+        const sulfur_vec3d a = sulfur_vec3d_sub(z,sulfur_vec3d_scale(unit,sulfur_vec3d_dot(z,unit)));
+        const sulfur_vec3d b = sulfur_vec3d_sub(facing,sulfur_vec3d_scale(unit,sulfur_vec3d_dot(facing,unit)));
+        const double angle = atan2(sulfur_vec3d_dot(unit,sulfur_vec3d_cross(a,b)),sulfur_vec3d_dot(a,b));
+        if (sulfur_quatd_from_axis_angle(unit,angle,&orientation) != SULFUR_STATUS_SUCCESS) return world;
+    }
+    sulfur_mat3d basis;
+    if (sulfur_quatd_to_mat3(orientation,&basis) != SULFUR_STATUS_SUCCESS) return world;
+    const sulfur_mat4d rotation = {{basis.m[0],basis.m[1],basis.m[2],0,
+        basis.m[3],basis.m[4],basis.m[5],0,basis.m[6],basis.m[7],basis.m[8],0,0,0,0,1}};
+    return sulfur_mat4d_mul(world,rotation);
+}
+
 static sulfur_status update_spatial(sulfur_scene_instance *instance, uint32_t index, uint32_t parent, double time)
 {
     struct spatial_state *state = &instance->spatial[index];
@@ -1108,7 +1553,8 @@ sulfur_status sulfur_scene_instance_update_at(sulfur_scene_instance *instance, d
     const uint32_t start = instance->dirty_from;
     const uint32_t end = instance->dirty_to;
     bool light_changed = false;
-    for (uint32_t i = start; i < end; ++i) {
+    for (uint32_t cursor = start; cursor < end; ++cursor) {
+        const uint32_t i = instance->order == NULL ? cursor : instance->order[cursor];
         struct node_state *node = &instance->nodes[i];
         const uint32_t parent = node->parent;
         node->changed = instance->full_update || node->dirty ||
@@ -1136,8 +1582,44 @@ sulfur_status sulfur_scene_instance_update_at(sulfur_scene_instance *instance, d
             dirty_all(instance);
             return status;
         }
-        node->resolved_visible = effective_visibility(instance, i) &&
-            (parent == UINT32_MAX || instance->nodes[parent].resolved_visible);
+        const sulfur_scene_node *source = &instance->asset->nodes[i];
+        if (instance->has_evaluated_camera && (source->billboard || source->lod)) {
+            sulfur_mat4d world = instance->spatial != NULL ? instance->spatial[i].world :
+                sulfur_transform_widen_f32(instance->world[i]);
+            if (source->billboard) {
+                world = billboard_world(world,source,&instance->evaluated_camera);
+                if (instance->spatial != NULL) instance->spatial[i].world = world;
+                for (unsigned element = 0; element < 16; ++element) {
+                    instance->world[i].m[element] = (float)world.m[element];
+                }
+            }
+            if (source->lod) {
+                sulfur_mat4d inverse;
+                sulfur_vec3d local;
+                if (sulfur_transform_inverse_f64(world,&inverse) == SULFUR_STATUS_SUCCESS &&
+                    sulfur_transform_point_f64(inverse,instance->evaluated_camera.origin,&local) == SULFUR_STATUS_SUCCESS) {
+                    const sulfur_vec3f center = source->lod_center;
+                    const double distance = sulfur_vec3d_length(sulfur_vec3d_sub(local,(sulfur_vec3d){center.x,center.y,center.z}));
+                    uint32_t level = 0, children = node->child_count;
+                    while (level < source->lod_range_count && level + 1 < children && distance >= source->lod_ranges[level]) {
+                        ++level;
+                    }
+                    if (source->force_lod_transitions && level > node->lod_level + 1) level = node->lod_level + 1;
+                    if (source->force_lod_transitions && level + 1 < node->lod_level) level = node->lod_level - 1;
+                    node->lod_level = level;
+                }
+            }
+        }
+        bool switch_visible = true;
+        if (parent != UINT32_MAX && instance->asset->nodes[parent].switch_node) {
+            const struct definition_state *choice = definition_state(instance,parent);
+            const int32_t selected = choice != NULL && choice->has_switch ?
+                choice->switch_choice : instance->asset->nodes[parent].switch_choice;
+            switch_visible = selected >= 0 && (uint32_t)selected == node->lod_child;
+        }
+        node->resolved_visible = switch_visible && effective_visibility(instance,i) && !source->collision_proxy &&
+            (parent == UINT32_MAX || (instance->nodes[parent].resolved_visible &&
+                (!instance->asset->nodes[parent].lod || node->lod_child == instance->nodes[parent].lod_level)));
         node->dirty = false;
         ++instance->updated;
         if (!light_changed && instance->asset->light_count != 0U) {
@@ -1724,7 +2206,7 @@ static sulfur_status prepare_resources(const sulfur_scene_instance *instance, ui
             memcpy(resources->material_overridden + material, old->material_overridden + from,
                 sections * sizeof(*resources->material_overridden));
         }
-        if (weights != 0U) {
+        if (weights != 0U && old->morphs != NULL) {
             memcpy(resources->morphs + morph, old->morphs + old->morph_offsets[i], weights * sizeof(*resources->morphs));
             if (resources->morph_overridden != NULL) {
                 memcpy(resources->morph_overridden + morph, old->morph_overridden + old->morph_offsets[i],
@@ -2128,6 +2610,8 @@ static void destroy_definition(struct scene_definition *definition)
     if (definition != NULL) {
         free((void *)definition->node.name);
         free((void *)definition->node.materials);
+        free((void *)definition->node.lod_ranges);
+        free((void *)definition->node.time_sensor);
         free(definition->children);
         free(definition);
     }
@@ -2142,13 +2626,16 @@ void sulfur_scene_destroy(sulfur_scene *scene)
         free(scene->definitions);
         free(scene->occurrences);
         free((void *)scene->asset.nodes);
-        free((void *)scene->asset.meshes);
-        free((void *)scene->asset.cameras);
-        for (uint32_t i = 0; i < scene->asset.light_count; ++i) {
-            free((void *)scene->asset.lights[i].name);
+        if (!scene->borrowed_resources) {
+            free((void *)scene->asset.meshes);
+            free((void *)scene->asset.cameras);
+            for (uint32_t i = 0; i < scene->asset.light_count; ++i) {
+                free((void *)scene->asset.lights[i].name);
+            }
+            free((void *)scene->asset.lights);
+            free((void *)scene->asset.materials);
         }
-        free((void *)scene->asset.lights);
-        free((void *)scene->asset.materials);
+        sulfur_scene_destroy(scene->resource_owner);
         free(scene);
     }
 }
@@ -2210,7 +2697,9 @@ SCENE_APPEND(camera, sulfur_scene_camera, cameras, camera_capacity, camera_count
 
 sulfur_scene_environment sulfur_scene_environment_default(const sulfur_environment_source *source)
 {
-    return (sulfur_scene_environment){.source = source, .settings = sulfur_environment_default_settings(), .enabled = true};
+    sulfur_scene_environment result = {.source = source, .settings = sulfur_environment_default_settings(), .enabled = true};
+    if (source != NULL && source->type == SULFUR_ENVIRONMENT_BACKDROP) result.settings.background_visible = true;
+    return result;
 }
 
 sulfur_status sulfur_scene_environment_validate(const sulfur_scene_environment *environment)
@@ -2220,8 +2709,10 @@ sulfur_status sulfur_scene_environment_validate(const sulfur_scene_environment *
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     const sulfur_status status = sulfur_environment_source_validate(environment->source);
-    return status == SULFUR_STATUS_SUCCESS ?
-        sulfur_environment_validate_quality(sulfur_environment_resolve_quality(&environment->quality)) : status;
+    if (status != SULFUR_STATUS_SUCCESS) return status;
+    const sulfur_environment_quality quality = sulfur_environment_resolve_quality(&environment->quality);
+    return environment->source->type == SULFUR_ENVIRONMENT_BACKDROP ?
+        sulfur_environment_backdrop_quality_validate(quality) : sulfur_environment_validate_quality(quality);
 }
 
 sulfur_status sulfur_scene_set_environment(sulfur_scene *scene, const sulfur_scene_environment *environment)
@@ -2339,14 +2830,21 @@ static sulfur_status copy_definition_node(const sulfur_scene_asset *asset, const
     value.parent = UINT32_MAX;
     value.definition = NULL;
     if (!valid_node_associations(asset, &value, 0U) ||
-        (value.material_count != 0U && value.materials == NULL)) {
+        (value.material_count != 0U && value.materials == NULL) ||
+        (value.lod_range_count != 0U && value.lod_ranges == NULL)) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     const sulfur_status placement = validate_definition_placement(asset, &value.placement);
     if (placement != SULFUR_STATUS_SUCCESS) {
         return placement;
     }
-    const size_t material_count = value.material_count;
+    const size_t material_count = value.material_count, range_count = value.lod_range_count;
+    if (range_count > SIZE_MAX / sizeof(*value.lod_ranges)) return SULFUR_STATUS_INVALID_RANGE;
+    for (size_t i = 0; i < range_count; ++i) {
+        if (!isfinite(value.lod_ranges[i]) || value.lod_ranges[i] <= (i == 0 ? 0 : value.lod_ranges[i-1])) {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+    }
     if (material_count > SIZE_MAX / sizeof(*value.materials)) {
         return SULFUR_STATUS_INVALID_RANGE;
     }
@@ -2369,8 +2867,42 @@ static sulfur_status copy_definition_node(const sulfur_scene_asset *asset, const
         }
         memcpy(materials, value.materials, size);
     }
+    double *ranges = NULL;
+    if (range_count != 0U) {
+        ranges = malloc(range_count * sizeof(*ranges));
+        if (ranges == NULL) {
+            free(materials);
+            free(name);
+            return SULFUR_STATUS_ALLOCATION_FAILED;
+        }
+        memcpy(ranges,value.lod_ranges,range_count * sizeof(*ranges));
+    }
+    if (value.time_sensor != NULL) {
+        const sulfur_time_sensor_inputs *source = value.time_sensor;
+        if (!(isfinite(source->cycle_interval) && source->cycle_interval > 0) || !isfinite(source->start_time) ||
+            !isfinite(source->stop_time) || !isfinite(source->pause_time) || !isfinite(source->resume_time)) {
+            free(ranges);
+            free(materials);
+            free(name);
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        const char *description = value.time_sensor_description != NULL ? value.time_sensor_description : "";
+        const size_t description_size = strlen(description) + 1;
+        sulfur_time_sensor_inputs *copy_inputs = description_size <= SIZE_MAX - sizeof(*copy_inputs) ?
+            malloc(sizeof(*copy_inputs) + description_size) : NULL;
+        if (copy_inputs == NULL) {
+            free(ranges);
+            free(materials);
+            free(name);
+            return SULFUR_STATUS_ALLOCATION_FAILED;
+        }
+        *copy_inputs = *source;
+        value.time_sensor = copy_inputs;
+        value.time_sensor_description = memcpy(copy_inputs + 1,description,description_size);
+    }
     value.name = name;
     value.materials = materials;
+    value.lod_ranges = ranges;
     *copy = value;
     return SULFUR_STATUS_SUCCESS;
 }
@@ -2420,6 +2952,8 @@ sulfur_status sulfur_scene_set_definition(sulfur_scene *scene, uint32_t index, c
         sulfur_scene_node *current = &scene->definitions[index]->node;
         free((void *)current->name);
         free((void *)current->materials);
+        free((void *)current->lod_ranges);
+        free((void *)current->time_sensor);
         *current = copy;
     }
     return status;
@@ -2715,6 +3249,21 @@ uint32_t sulfur_scene_next_child(const sulfur_scene_asset *asset, uint32_t paren
         (previous != UINT32_MAX && (!sulfur_scene_occurrence_exists(asset, previous) || asset->nodes[previous].parent != parent))) {
         return UINT32_MAX;
     }
+    const sulfur_scene *scene = asset->native_scene;
+    if (scene != NULL && scene->runtime_hierarchy) {
+        const uint32_t after = previous == UINT32_MAX ? 0 : scene->occurrences[previous].edge;
+        uint32_t next = UINT32_MAX, best = UINT32_MAX;
+        for (uint32_t i = 0; i < asset->node_count; ++i) {
+            if (!sulfur_scene_occurrence_exists(asset,i) || asset->nodes[i].parent != parent) continue;
+            const uint32_t edge = scene->occurrences[i].edge;
+            if ((previous == UINT32_MAX || edge > after || (edge == after && i > previous)) &&
+                (next == UINT32_MAX || edge < best)) {
+                next = i;
+                best = edge;
+            }
+        }
+        return next;
+    }
     for (uint32_t i = previous == UINT32_MAX ? parent + 1U : previous + 1U; i < asset->node_count; ++i) {
         if (asset->nodes[i].parent == parent) {
             return i;
@@ -2723,17 +3272,31 @@ uint32_t sulfur_scene_next_child(const sulfur_scene_asset *asset, uint32_t paren
     return UINT32_MAX;
 }
 
+static bool occurrence_in_removed_branch(const sulfur_scene *scene,uint32_t occurrence,uint32_t root,
+    const sulfur_scene_node *source,uint32_t edge)
+{
+    const sulfur_scene_node *nodes = scene->asset.nodes;
+    for (uint32_t i = occurrence; i != UINT32_MAX; i = nodes[i].parent) {
+        if (i == root || nodes[i].definition == NULL) return true;
+        const uint32_t parent = nodes[i].parent;
+        if (source != NULL && parent != UINT32_MAX && nodes[parent].definition == source &&
+            scene->occurrences[i].edge == edge) return true;
+    }
+    return false;
+}
+
 static void remove_occurrences(sulfur_scene *scene, uint32_t root, const sulfur_scene_node *source, uint32_t edge)
 {
     sulfur_scene_node *nodes = (sulfur_scene_node *)scene->asset.nodes;
-    for (uint32_t i = root == UINT32_MAX ? 0U : root; i < scene->asset.node_count; ++i) {
+    for (uint32_t i = root == UINT32_MAX || scene->runtime_hierarchy ? 0U : root; i < scene->asset.node_count; ++i) {
         const uint32_t parent = nodes[i].parent;
         const bool parent_removed = parent != UINT32_MAX && nodes[parent].definition == NULL;
         const bool edge_removed = parent != UINT32_MAX && source != NULL &&
             nodes[parent].definition == source && scene->occurrences[i].edge == edge;
-        if (nodes[i].definition == NULL || (i != root && !parent_removed && !edge_removed)) {
-            continue;
-        }
+        if (nodes[i].definition == NULL) continue;
+        const bool remove = scene->runtime_hierarchy ? occurrence_in_removed_branch(scene,i,root,source,edge) :
+            i == root || parent_removed || edge_removed;
+        if (!remove) continue;
         const struct occurrence_link link = scene->occurrences[i];
         if (link.previous != UINT32_MAX) {
             scene->occurrences[link.previous].next = link.next;
@@ -2839,6 +3402,477 @@ sulfur_status sulfur_scene_add_occurrence(sulfur_scene *scene, const sulfur_scen
     return sulfur_scene_add_node(scene, &node, index);
 }
 
+static sulfur_status refresh_occurrence_depths(sulfur_scene *scene)
+{
+    for (uint32_t i = 0; i < scene->asset.node_count; ++i) {
+        if (!sulfur_scene_occurrence_exists(&scene->asset,i)) continue;
+        uint32_t depth = 1;
+        for (uint32_t p = scene->asset.nodes[i].parent; p != UINT32_MAX; p = scene->asset.nodes[p].parent) {
+            if (p == i || !sulfur_scene_occurrence_exists(&scene->asset,p)) return SULFUR_STATUS_INVALID_ARGUMENT;
+            if (++depth > scene->limits.max_depth) return SULFUR_STATUS_INVALID_RANGE;
+        }
+        scene->occurrences[i].depth = depth;
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static sulfur_status stage_hierarchy(const sulfur_scene_instance *instance,sulfur_scene **out)
+{
+    *out = NULL;
+    sulfur_scene *scene;
+    const sulfur_scene_asset *asset = instance->asset;
+    const sulfur_scene *source = asset->native_scene;
+    sulfur_status status = sulfur_scene_create(asset->coordinates,&scene);
+    if (status != SULFUR_STATUS_SUCCESS) return status;
+    scene->asset = *asset;
+    scene->asset.nodes = NULL;
+    scene->asset.node_count = 0;
+    scene->asset.native_scene = scene;
+    scene->borrowed_resources = true;
+    scene->runtime_hierarchy = true;
+    if (source != NULL) {
+        scene->limits = source->limits;
+        sulfur_scene *owner = source->resource_owner != NULL ? source->resource_owner : asset->native_scene;
+        if (!retain_scene(owner)) {
+            sulfur_scene_destroy(scene);
+            return SULFUR_STATUS_INVALID_RANGE;
+        }
+        scene->resource_owner = owner;
+    }
+    const uint32_t definitions = source != NULL ? source->definition_count : asset->node_count;
+    for (uint32_t i = 0; i < definitions && status == SULFUR_STATUS_SUCCESS; ++i) {
+        const struct scene_definition *original = source != NULL ? source->definitions[i] : NULL;
+        const sulfur_scene_node empty = sulfur_scene_node_default();
+        const sulfur_scene_node *node = source == NULL ? &asset->nodes[i] : original != NULL ? &original->node : &empty;
+        uint32_t id;
+        status = sulfur_scene_add_definition(scene,node,&id);
+        if (status != SULFUR_STATUS_SUCCESS || source == NULL) continue;
+        if (original == NULL) {
+            destroy_definition(scene->definitions[i]);
+            scene->definitions[i] = NULL;
+            continue;
+        }
+        struct scene_definition *copy = scene->definitions[i];
+        copy->expansion = original->expansion;
+        copy->height = original->height;
+        copy->incoming = original->incoming;
+        copy->first_occurrence = original->first_occurrence;
+        if (original->child_count != 0) {
+            const size_t bytes = (size_t)original->child_count*sizeof(*copy->children);
+            copy->children = malloc(bytes);
+            if (copy->children == NULL) {
+                status = SULFUR_STATUS_ALLOCATION_FAILED;
+                break;
+            }
+            memcpy(copy->children,original->children,bytes);
+            copy->child_count = copy->child_capacity = original->child_count;
+        }
+    }
+    if (status == SULFUR_STATUS_SUCCESS) status = reserve_occurrences(scene,asset->node_count);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        sulfur_scene_node *nodes = (sulfur_scene_node *)scene->asset.nodes;
+        scene->asset.node_count = asset->node_count;
+        scene->removed_occurrences = source != NULL && source->removed_occurrences;
+        for (uint32_t i = 0; i < asset->node_count; ++i) {
+            if (!valid_node(instance,i)) {
+                nodes[i] = sulfur_scene_node_default();
+                nodes[i].visible = false;
+                continue;
+            }
+            const uint32_t definition = source != NULL ? occurrence_definition(asset,i)->index : i;
+            struct scene_definition *copy = scene->definitions[definition];
+            const uint32_t parent = instance->nodes[i].parent;
+            nodes[i] = (sulfur_scene_node){.parent = parent,.definition = &copy->node};
+            if (source != NULL) {
+                scene->occurrences[i] = source->occurrences[i];
+                if (parent != asset->nodes[i].parent) scene->occurrences[i].edge = UINT32_MAX;
+            } else {
+                copy->first_occurrence = i;
+                scene->occurrences[i] = (struct occurrence_link){.edge = UINT32_MAX,
+                    .previous = UINT32_MAX,.next = UINT32_MAX};
+            }
+        }
+        status = refresh_occurrence_depths(scene);
+    }
+    if (status != SULFUR_STATUS_SUCCESS) sulfur_scene_destroy(scene);
+    else *out = scene;
+    return status;
+}
+
+static sulfur_status migrate_resources(const sulfur_scene_instance *previous,sulfur_scene_instance *next)
+{
+    struct resource_state effective = {0};
+    struct resource_state *resources = &next->resources;
+    const uint32_t count = next->asset->node_count;
+    bool mesh_edit = false;
+    for (uint32_t i = 0; next->definitions != NULL && i < next->asset->native_scene->definition_count; ++i) {
+        if (next->definitions[i] != NULL) mesh_edit |= (next->definitions[i]->overrides & OVERRIDE_MESH) != 0;
+    }
+    if (mesh_edit) {
+        sulfur_scene_instance view = *next;
+        view.resources.material_overridden = NULL;
+        view.resources.morph_overridden = NULL;
+        view.resources.morphs = NULL;
+        const sulfur_status status = prepare_resources(&view,UINT32_MAX,NULL,&effective);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            release_resources(&effective);
+            return status;
+        }
+        for (uint32_t i = 0; i < count; ++i) {
+            const sulfur_scene_mesh *mesh = sulfur_scene_node_mesh(next,i);
+            if (mesh == NULL) continue;
+            for (uint32_t j = 0; j < mesh->morph_count; ++j) {
+                effective.morphs[effective.morph_offsets[i]+j] = mesh->morphs[j].default_weight;
+            }
+        }
+        next->authored_resources = *resources;
+        *resources = effective;
+    }
+    const struct resource_state *old = &previous->resources;
+    const size_t sections = resources->material_offsets[count], weights = resources->morph_offsets[count];
+    const bool flat = previous->asset->native_scene == NULL;
+    if (sections != 0 && (flat || old->material_overridden != NULL)) {
+        resources->material_overridden = calloc(sections,sizeof(*resources->material_overridden));
+        if (resources->material_overridden == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    if (weights != 0 && (flat || old->morph_overridden != NULL)) {
+        resources->morph_overridden = calloc(weights,sizeof(*resources->morph_overridden));
+        if (resources->morph_overridden == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    for (uint32_t i = 0; i < previous->asset->node_count; ++i) {
+        if (!valid_node(next,i)) continue;
+        const size_t material = resources->material_offsets[i], morph = resources->morph_offsets[i];
+        const size_t old_material = old->material_offsets[i], old_morph = old->morph_offsets[i];
+        const size_t section_count = resources->material_offsets[i+1]-material;
+        const size_t weight_count = resources->morph_offsets[i+1]-morph;
+        if (resources->material_overridden != NULL && section_count != 0) {
+            memcpy(resources->materials+material,old->materials+old_material,section_count*sizeof(*resources->materials));
+            if (flat) {
+                for (size_t j = 0; j < section_count; ++j) resources->material_overridden[material+j] = true;
+            } else {
+                memcpy(resources->material_overridden+material,old->material_overridden+old_material,
+                    section_count*sizeof(*resources->material_overridden));
+            }
+        }
+        if (weight_count != 0) {
+            memcpy(resources->morphs+morph,old->morphs+old_morph,weight_count*sizeof(*resources->morphs));
+            if (flat) {
+                for (size_t j = 0; j < weight_count; ++j) resources->morph_overridden[morph+j] = true;
+            } else if (resources->morph_overridden != NULL) {
+                memcpy(resources->morph_overridden+morph,old->morph_overridden+old_morph,
+                    weight_count*sizeof(*resources->morph_overridden));
+            }
+        }
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static sulfur_status migrate_spatial_state(const sulfur_scene_instance *previous,sulfur_scene_instance *next)
+{
+    if (previous->spatial != NULL) {
+        const sulfur_status status = enable_spatial(next);
+        if (status != SULFUR_STATUS_SUCCESS) return status;
+    }
+    next->root = previous->root;
+    next->root64 = previous->spatial != NULL ? previous->root64 : sulfur_transform_widen_f32(previous->root);
+    next->framed = 0;
+    for (uint32_t i = 0; i < next->asset->node_count; ++i) {
+        if (!valid_node(next,i)) continue;
+        if (valid_node(previous,i)) {
+            next->local[i] = previous->local[i];
+            next->nodes[i].visible = previous->nodes[i].visible;
+            next->nodes[i].exclude_from_shadows = previous->nodes[i].exclude_from_shadows;
+            next->nodes[i].lod_level = previous->nodes[i].lod_level;
+            next->overrides[i] = previous->overrides != NULL ? previous->overrides[i] :
+                OVERRIDE_LOCAL | OVERRIDE_PLACEMENT | OVERRIDE_VISIBILITY;
+            if (previous->spatial != NULL) next->spatial[i] = previous->spatial[i];
+        }
+        next->framed += effective_placement(next,i)->frame != NULL;
+    }
+    next->evaluated_camera = previous->evaluated_camera;
+    next->has_evaluated_camera = previous->has_evaluated_camera;
+    next->camera_animation = previous->camera_animation;
+    next->camera_animation.active &= valid_node(next,next->camera_animation.occurrence);
+    for (unsigned k = 0; k < SULFUR_SCENE_BINDABLE_COUNT; ++k) {
+        struct binding_stack *stack = &next->bindings[k];
+        const struct binding_stack *old = &previous->bindings[k];
+        void *storage;
+        const sulfur_status status = reserve(stack->entries,sizeof(*stack->entries),old->count,&stack->capacity,&storage);
+        if (status != SULFUR_STATUS_SUCCESS) return status;
+        stack->entries = storage;
+        stack->count = 0;
+        for (uint32_t j = 0; j < old->count; ++j) {
+            if (valid_node(next,old->entries[j].occurrence)) stack->entries[stack->count++] = old->entries[j];
+        }
+    }
+    void *storage;
+    const sulfur_status status = reserve(next->camera_offsets,sizeof(*next->camera_offsets),previous->camera_offset_count,
+        &next->camera_offset_capacity,&storage);
+    if (status != SULFUR_STATUS_SUCCESS) return status;
+    next->camera_offsets = storage;
+    for (uint32_t i = 0; i < previous->camera_offset_count; ++i) {
+        const struct camera_offset value = previous->camera_offsets[i];
+        if (valid_node(next,value.occurrence)) next->camera_offsets[next->camera_offset_count++] = value;
+    }
+    dirty_all(next);
+    return sulfur_scene_instance_update_at(next,previous->time);
+}
+
+static sulfur_status commit_hierarchy(sulfur_scene_instance *instance,sulfur_scene *scene)
+{
+    sulfur_scene_instance *next = NULL;
+    for (unsigned k = 0; k < SULFUR_SCENE_BINDABLE_COUNT; ++k) {
+        const uint32_t slot = scene->asset.initial_bindings[k];
+        if (slot != 0 && !sulfur_scene_occurrence_exists(&scene->asset,slot-1)) scene->asset.initial_bindings[k] = 0;
+    }
+    sulfur_status status = sulfur_scene_instance_create(sulfur_scene_get_asset(scene),&next);
+    if (status != SULFUR_STATUS_SUCCESS) return status;
+    const uint32_t count = scene->asset.node_count;
+    const uint32_t old_definitions = sulfur_scene_definition_slots(instance->asset);
+    if (instance->definitions != NULL) {
+        next->definitions = calloc(scene->definition_count,sizeof(*next->definitions));
+        if (next->definitions == NULL) status = SULFUR_STATUS_ALLOCATION_FAILED;
+        for (uint32_t i = 0; status == SULFUR_STATUS_SUCCESS && i < old_definitions; ++i) {
+            if (scene->definitions[i] != NULL) next->definitions[i] = instance->definitions[i];
+        }
+    }
+    if (status == SULFUR_STATUS_SUCCESS && instance->occurrence_lights != NULL && count != 0) {
+        next->occurrence_lights = calloc(count,sizeof(*next->occurrence_lights));
+        if (next->occurrence_lights == NULL) status = SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    if (status == SULFUR_STATUS_SUCCESS && instance->section_materials != NULL && count != 0) {
+        next->section_materials = calloc(count,sizeof(*next->section_materials));
+        if (next->section_materials == NULL) status = SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    if (status == SULFUR_STATUS_SUCCESS) status = migrate_resources(instance,next);
+    if (status == SULFUR_STATUS_SUCCESS) status = migrate_spatial_state(instance,next);
+    sulfur_scene *source = instance->source_asset->native_scene;
+    if (status == SULFUR_STATUS_SUCCESS && source != NULL && !retain_scene(source)) status = SULFUR_STATUS_INVALID_RANGE;
+    if (status != SULFUR_STATUS_SUCCESS) {
+        free(next->definitions);
+        next->definitions = NULL;
+        sulfur_scene_instance_destroy(next);
+        return status;
+    }
+    for (uint32_t i = 0; next->definitions != NULL && i < old_definitions; ++i) {
+        if (scene->definitions[i] != NULL) instance->definitions[i] = NULL;
+    }
+    for (uint32_t i = 0; i < instance->asset->node_count; ++i) {
+        if (!valid_node(next,i)) continue;
+        if (next->occurrence_lights != NULL) {
+            next->occurrence_lights[i] = instance->occurrence_lights[i];
+            instance->occurrence_lights[i] = NULL;
+        }
+        if (next->section_materials != NULL) {
+            next->section_materials[i] = instance->section_materials[i];
+            instance->section_materials[i] = NULL;
+        }
+    }
+    next->source_asset = instance->source_asset;
+    next->lights = instance->lights;
+    next->materials = instance->materials;
+    next->mesh_edits = instance->mesh_edits;
+    next->mesh_revision = instance->mesh_revision;
+    next->mesh_edit_bytes = instance->mesh_edit_bytes;
+    next->environment = instance->environment;
+    next->environment_edited = instance->environment_edited;
+    next->time_workspace = instance->time_workspace;
+    next->interpolation_workspace = instance->interpolation_workspace;
+    next->release_interpolation = instance->release_interpolation;
+    next->revision = instance->revision+1;
+    next->material_revision = instance->material_revision+1;
+    next->lighting_revision = instance->lighting_revision+1;
+    next->structure_revision = instance->structure_revision+1;
+    instance->lights = NULL;
+    instance->materials = NULL;
+    instance->mesh_edits = NULL;
+    instance->time_workspace = NULL;
+    instance->interpolation_workspace = NULL;
+    instance->release_interpolation = NULL;
+    const sulfur_scene_instance previous = *instance;
+    *instance = *next;
+    *next = previous;
+    sulfur_scene_instance_destroy(next);
+    return SULFUR_STATUS_SUCCESS;
+}
+
+const sulfur_scene_asset *sulfur_scene_instance_get_source_asset(const sulfur_scene_instance *instance)
+{
+    return instance != NULL ? instance->source_asset : NULL;
+}
+
+uint64_t sulfur_scene_instance_structure_revision(const sulfur_scene_instance *instance)
+{
+    return instance != NULL ? instance->structure_revision : 0;
+}
+
+sulfur_status sulfur_scene_instance_add_definition(sulfur_scene_instance *instance,
+    const sulfur_scene_node *node,uint32_t *definition)
+{
+    if (instance == NULL || node == NULL || definition == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
+    sulfur_scene *scene;
+    uint32_t id;
+    sulfur_status status = stage_hierarchy(instance,&scene);
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_scene_add_definition(scene,node,&id);
+    if (status == SULFUR_STATUS_SUCCESS) status = commit_hierarchy(instance,scene);
+    if (status == SULFUR_STATUS_SUCCESS) *definition = id;
+    sulfur_scene_destroy(scene);
+    return status;
+}
+
+sulfur_status sulfur_scene_instance_instantiate(sulfur_scene_instance *instance,uint32_t definition,
+    uint32_t parent,uint32_t *occurrence)
+{
+    if (instance == NULL || occurrence == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
+    sulfur_scene *scene;
+    uint32_t id;
+    sulfur_status status = stage_hierarchy(instance,&scene);
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_scene_instantiate(scene,definition,parent,&id);
+    if (status == SULFUR_STATUS_SUCCESS) status = commit_hierarchy(instance,scene);
+    if (status == SULFUR_STATUS_SUCCESS) *occurrence = id;
+    sulfur_scene_destroy(scene);
+    return status;
+}
+
+sulfur_status sulfur_scene_instance_remove_occurrence(sulfur_scene_instance *instance,uint32_t occurrence)
+{
+    if (!valid_node(instance,occurrence)) return SULFUR_STATUS_INVALID_ARGUMENT;
+    sulfur_scene *scene;
+    sulfur_status status = stage_hierarchy(instance,&scene);
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_scene_remove_occurrence(scene,occurrence);
+    if (status == SULFUR_STATUS_SUCCESS) status = commit_hierarchy(instance,scene);
+    sulfur_scene_destroy(scene);
+    return status;
+}
+
+sulfur_status sulfur_scene_instance_remove_definition(sulfur_scene_instance *instance,uint32_t definition)
+{
+    if (instance == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
+    sulfur_scene *scene;
+    sulfur_status status = stage_hierarchy(instance,&scene);
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_scene_remove_definition(scene,definition);
+    if (status == SULFUR_STATUS_SUCCESS) status = commit_hierarchy(instance,scene);
+    sulfur_scene_destroy(scene);
+    return status;
+}
+
+static sulfur_status set_runtime_parent(sulfur_scene_instance *instance,uint32_t occurrence,uint32_t parent)
+{
+    for (uint32_t p = parent; p != UINT32_MAX; p = instance->nodes[p].parent) {
+        if (p == occurrence) return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    sulfur_scene *scene;
+    sulfur_status status = stage_hierarchy(instance,&scene);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        ((sulfur_scene_node *)scene->asset.nodes)[occurrence].parent = parent;
+        scene->occurrences[occurrence].edge = UINT32_MAX;
+        status = refresh_occurrence_depths(scene);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) status = commit_hierarchy(instance,scene);
+    sulfur_scene_destroy(scene);
+    return status;
+}
+
+enum child_edit { ADD_CHILDREN, REMOVE_CHILDREN, REPLACE_CHILDREN };
+
+static sulfur_status edit_definition_children(sulfur_scene_instance *instance,uint32_t parent,
+    const uint32_t *children,uint32_t count,enum child_edit edit)
+{
+    if (instance == NULL || (children == NULL && count != 0)) return SULFUR_STATUS_INVALID_ARGUMENT;
+    sulfur_scene *scene;
+    sulfur_status status = stage_hierarchy(instance,&scene);
+    if (status != SULFUR_STATUS_SUCCESS) return status;
+    if (sulfur_scene_get_definition(scene,parent) == NULL) {
+        sulfur_scene_destroy(scene);
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (count > scene->limits.max_occurrences) {
+        sulfur_scene_destroy(scene);
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    struct scene_definition *group = scene->definitions[parent];
+    bool changed = false;
+    if (edit == REPLACE_CHILDREN) {
+        uint32_t original = group->child_count;
+        uint32_t *order = count == 0 ? NULL : malloc((size_t)count*sizeof(*order));
+        uint32_t *mapped = original == 0 ? NULL : malloc((size_t)original*sizeof(*mapped));
+        if ((count != 0 && order == NULL) || (original != 0 && mapped == NULL)) status = SULFUR_STATUS_ALLOCATION_FAILED;
+        for (uint32_t i = 0; i < original && status == SULFUR_STATUS_SUCCESS; ++i) mapped[i] = UINT32_MAX;
+        for (uint32_t i = 0; i < count && status == SULFUR_STATUS_SUCCESS; ++i) {
+            uint32_t edge = 0;
+            while (edge < original && (mapped[edge] != UINT32_MAX || group->children[edge] != children[i])) ++edge;
+            order[i] = edge < original ? edge : UINT32_MAX;
+            if (edge < original) mapped[edge] = i;
+        }
+        for (uint32_t i = 0; i < original && status == SULFUR_STATUS_SUCCESS; ++i) {
+            if (group->children[i] != UINT32_MAX && mapped[i] == UINT32_MAX) {
+                status = sulfur_scene_remove_definition_child(scene,parent,i);
+            }
+        }
+        for (uint32_t i = 0; i < count && status == SULFUR_STATUS_SUCCESS; ++i) {
+            if (order[i] == UINT32_MAX) status = sulfur_scene_add_definition_child(scene,parent,children[i],&order[i]);
+        }
+        if (status == SULFUR_STATUS_SUCCESS) {
+            changed = original != count;
+            for (uint32_t i = 0; i < count; ++i) changed |= order[i] != i;
+            if (changed) {
+                for (uint32_t i = 0; i < scene->asset.node_count; ++i) {
+                    if (!sulfur_scene_occurrence_exists(&scene->asset,i)) continue;
+                    const uint32_t p = scene->asset.nodes[i].parent;
+                    const uint32_t edge = scene->occurrences[i].edge;
+                    if (p == UINT32_MAX || scene->asset.nodes[p].definition != &group->node || edge == UINT32_MAX) continue;
+                    for (uint32_t j = 0; j < count; ++j) {
+                        if (order[j] == edge) {
+                            scene->occurrences[i].edge = j;
+                            break;
+                        }
+                    }
+                }
+                if (count != 0) memcpy(group->children,children,(size_t)count*sizeof(*children));
+                group->child_count = count;
+            }
+        }
+        free(mapped);
+        free(order);
+    } else {
+        for (uint32_t i = 0; i < count && status == SULFUR_STATUS_SUCCESS; ++i) {
+            if (edit == ADD_CHILDREN) {
+                uint32_t edge;
+                status = sulfur_scene_add_definition_child(scene,parent,children[i],&edge);
+                changed = true;
+            } else {
+                for (uint32_t edge = 0; edge < group->child_count && status == SULFUR_STATUS_SUCCESS; ++edge) {
+                    if (group->children[edge] != UINT32_MAX && group->children[edge] == children[i]) {
+                        status = sulfur_scene_remove_definition_child(scene,parent,edge);
+                        changed = true;
+                    }
+                }
+            }
+        }
+    }
+    if (status == SULFUR_STATUS_SUCCESS && changed) status = commit_hierarchy(instance,scene);
+    sulfur_scene_destroy(scene);
+    return status;
+}
+
+sulfur_status sulfur_scene_instance_add_definition_children(sulfur_scene_instance *instance,uint32_t parent,
+    const uint32_t *children,uint32_t count)
+{
+    return edit_definition_children(instance,parent,children,count,ADD_CHILDREN);
+}
+
+sulfur_status sulfur_scene_instance_remove_definition_children(sulfur_scene_instance *instance,uint32_t parent,
+    const uint32_t *children,uint32_t count)
+{
+    return edit_definition_children(instance,parent,children,count,REMOVE_CHILDREN);
+}
+
+sulfur_status sulfur_scene_instance_set_definition_children(sulfur_scene_instance *instance,uint32_t parent,
+    const uint32_t *children,uint32_t count)
+{
+    return edit_definition_children(instance,parent,children,count,REPLACE_CHILDREN);
+}
+
 const sulfur_scene_asset *sulfur_scene_get_asset(sulfur_scene *scene)
 {
     if (scene == NULL) {
@@ -2858,4 +3892,1197 @@ const sulfur_scene_asset *sulfur_scene_get_asset(sulfur_scene *scene)
         scene->sealed = true;
     }
     return &scene->asset;
+}
+
+sulfur_status sulfur_scene_set_initial_binding(sulfur_scene *scene, sulfur_scene_bindable_kind kind, uint32_t occurrence)
+{
+    if (scene == NULL || scene->sealed || (unsigned)kind >= SULFUR_SCENE_BINDABLE_COUNT ||
+        (occurrence != UINT32_MAX && !sulfur_scene_occurrence_exists(&scene->asset,occurrence))) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    scene->asset.initial_bindings[kind] = occurrence == UINT32_MAX ? 0 : occurrence + 1;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_scene_binding sulfur_scene_instance_binding(const sulfur_scene_instance *instance, sulfur_scene_bindable_kind kind)
+{
+    if (instance != NULL && (unsigned)kind < SULFUR_SCENE_BINDABLE_COUNT) {
+        const struct binding_stack *stack = &instance->bindings[kind];
+        if (stack->count != 0) return stack->entries[stack->count - 1];
+    }
+    return (sulfur_scene_binding){UINT32_MAX,0};
+}
+
+sulfur_status sulfur_scene_instance_bind(sulfur_scene_instance *instance, sulfur_scene_bindable_kind kind,
+    uint32_t occurrence, bool bind, double time)
+{
+    if (instance == NULL || (unsigned)kind >= SULFUR_SCENE_BINDABLE_COUNT || !isfinite(time) ||
+        !sulfur_scene_occurrence_exists(instance->asset,occurrence)) return SULFUR_STATUS_INVALID_ARGUMENT;
+    struct binding_stack *stack = &instance->bindings[kind];
+    uint32_t entry = 0;
+    while (entry < stack->count && stack->entries[entry].occurrence != occurrence) ++entry;
+    if (bind && entry < stack->count && entry == stack->count - 1) return SULFUR_STATUS_SUCCESS;
+    uint32_t previous = UINT32_MAX, next = UINT32_MAX;
+    if (kind == SULFUR_SCENE_BIND_VIEWPOINT) {
+        previous = stack->count != 0 ? stack->entries[stack->count-1].occurrence : UINT32_MAX;
+        next = bind ? occurrence : previous != occurrence ? previous :
+            stack->count > 1 ? stack->entries[stack->count-2].occurrence : UINT32_MAX;
+        if (previous != next && next != UINT32_MAX && instance->nodes[next].navigation_child != UINT32_MAX) {
+            struct binding_stack *navigation = &instance->bindings[SULFUR_SCENE_BIND_NAVIGATION];
+            void *entries;
+            const sulfur_status status = reserve(navigation->entries,sizeof(*navigation->entries),
+                navigation->count+1,&navigation->capacity,&entries);
+            if (status != SULFUR_STATUS_SUCCESS) return status;
+            navigation->entries = entries;
+        }
+    }
+    if (entry < stack->count) {
+        --stack->count;
+        memmove(stack->entries + entry,stack->entries + entry + 1,(stack->count-entry)*sizeof(*stack->entries));
+        if (!bind && entry == stack->count && stack->count != 0) stack->entries[stack->count-1].time = time;
+    } else if (bind) {
+        void *entries;
+        const sulfur_status status = reserve(stack->entries,sizeof(*stack->entries),stack->count + 1,&stack->capacity,&entries);
+        if (status != SULFUR_STATUS_SUCCESS) return status;
+        stack->entries = entries;
+    }
+    if (bind) stack->entries[stack->count++] = (sulfur_scene_binding){occurrence,time};
+    if (previous != next) {
+        const uint32_t old_navigation = previous != UINT32_MAX ? instance->nodes[previous].navigation_child : UINT32_MAX;
+        const uint32_t new_navigation = next != UINT32_MAX ? instance->nodes[next].navigation_child : UINT32_MAX;
+        if (old_navigation != UINT32_MAX) {
+            const sulfur_status status = sulfur_scene_instance_bind(instance,SULFUR_SCENE_BIND_NAVIGATION,
+                old_navigation,false,time);
+            if (status != SULFUR_STATUS_SUCCESS) return status;
+        }
+        if (new_navigation != UINT32_MAX) {
+            return sulfur_scene_instance_bind(instance,SULFUR_SCENE_BIND_NAVIGATION,new_navigation,true,time);
+        }
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static sulfur_status camera_basis(sulfur_vec3d forward, sulfur_vec3d vertical, sulfur_quatd *rotation)
+{
+    sulfur_vec3d f, r;
+    if (sulfur_vec3d_normalize(forward,&f) != SULFUR_STATUS_SUCCESS ||
+        sulfur_vec3d_normalize(sulfur_vec3d_cross(f,vertical),&r) != SULFUR_STATUS_SUCCESS) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    const sulfur_vec3d up = sulfur_vec3d_cross(r,f);
+    const sulfur_mat3d axes = {{r.x,up.x,-f.x,r.y,up.y,-f.y,r.z,up.z,-f.z}};
+    return sulfur_quatd_from_mat3(axes,rotation);
+}
+
+sulfur_status sulfur_scene_instance_background(const sulfur_scene_instance *instance, sulfur_scene_environment *background)
+{
+    if (instance == NULL || background == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
+    *background = (sulfur_scene_environment){0};
+    const uint32_t active = sulfur_scene_instance_binding(instance,SULFUR_SCENE_BIND_BACKGROUND).occurrence;
+    if (!valid_node(instance,active)) return SULFUR_STATUS_SUCCESS;
+    const sulfur_scene_environment *source = instance->asset->nodes[active].background;
+    if (source == NULL) return SULFUR_STATUS_SUCCESS;
+    const sulfur_vec3d forward = {0,0,-1}, up = {0,1,0};
+    sulfur_quatd orientation = {0,0,0,1};
+    sulfur_status status = SULFUR_STATUS_SUCCESS;
+    uint32_t i = active;
+    for (; i != UINT32_MAX; i = instance->nodes[i].parent) {
+        const sulfur_scene_node *node = &instance->asset->nodes[i];
+        const struct definition_state *changes = definition_state(instance,i);
+        const bool overridden = (instance->overrides != NULL && (instance->overrides[i] & OVERRIDE_LOCAL)) ||
+            (changes != NULL && (changes->overrides & OVERRIDE_LOCAL));
+        const sulfur_scene_placement *placement = effective_placement(instance,i);
+        const bool absolute_frame = placement->frame != NULL;
+        sulfur_quatd local;
+        if (node->separate_rotation && !overridden && !absolute_frame) {
+            const sulfur_quatf rotation = node->rest.rotation;
+            local = (sulfur_quatd){rotation.x,rotation.y,rotation.z,rotation.w};
+        } else {
+            sulfur_mat4d matrix;
+            status = absolute_frame ? sulfur_scene_instance_get_world_f64(instance,i,&matrix,NULL) :
+                sulfur_scene_instance_get_local_f64(instance,i,&matrix);
+            if (status != SULFUR_STATUS_SUCCESS) return status;
+            status = camera_basis(sulfur_transform_direction_f64(matrix,forward),
+                sulfur_transform_direction_f64(matrix,up),&local);
+            if (status != SULFUR_STATUS_SUCCESS) return status;
+        }
+        orientation = sulfur_quatd_mul(local,orientation);
+        if (absolute_frame) break;
+    }
+    if (i == UINT32_MAX) {
+        const sulfur_mat4d root = instance->spatial != NULL ? instance->root64 : sulfur_transform_widen_f32(instance->root);
+        sulfur_quatd rotation;
+        status = camera_basis(sulfur_transform_direction_f64(root,forward),sulfur_transform_direction_f64(root,up),&rotation);
+        if (status != SULFUR_STATUS_SUCCESS) return status;
+        orientation = sulfur_quatd_mul(rotation,orientation);
+    }
+    sulfur_mat3d axes;
+    status = sulfur_quatd_to_mat3(orientation,&axes);
+    if (status != SULFUR_STATUS_SUCCESS) return status;
+    *background = *source;
+    const struct definition_state *edit = definition_state(instance,active);
+    if (edit != NULL && edit->has_background_transparency) background->settings.background_transparency = edit->background_transparency;
+    sulfur_mat3f rotation;
+    for (unsigned i = 0; i < 9; ++i) rotation.m[i] = (float)axes.m[i];
+    background->settings.orientation = sulfur_mat3f_mul(source->settings.orientation,sulfur_mat3f_transpose(rotation));
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_scene_instance_fog(const sulfur_scene_instance *instance, uint32_t recipient,
+    const sulfur_fog **fog, sulfur_mat4d *world_to_fog)
+{
+    if (!valid_node(instance,recipient) || fog == NULL || world_to_fog == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
+    *fog = NULL;
+    uint32_t occurrence = UINT32_MAX;
+    for (uint32_t scope = recipient; scope != UINT32_MAX; scope = instance->nodes[scope].parent) {
+        const uint32_t local = instance->nodes[scope].fog_child;
+        if (local != UINT32_MAX && instance->nodes[local].resolved_visible) {
+            occurrence = local;
+            break;
+        }
+    }
+    if (occurrence == UINT32_MAX && instance->root_local_fog != UINT32_MAX &&
+        instance->nodes[instance->root_local_fog].resolved_visible) occurrence = instance->root_local_fog;
+    if (occurrence == UINT32_MAX) occurrence = sulfur_scene_instance_binding(instance,SULFUR_SCENE_BIND_FOG).occurrence;
+    if (!valid_node(instance,occurrence)) return SULFUR_STATUS_SUCCESS;
+    const sulfur_scene_node *node = &instance->asset->nodes[occurrence];
+    const struct definition_state *edit = definition_state(instance,occurrence);
+    const sulfur_fog *effective = edit != NULL && edit->has_fog ? &edit->fog : &node->fog;
+    if (!node->has_fog || !effective->enabled || effective->visibility_range <= 0) return SULFUR_STATUS_SUCCESS;
+    sulfur_mat4d world;
+    sulfur_status status = sulfur_scene_instance_get_world_f64(instance,occurrence,&world,NULL);
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_transform_inverse_f64(world,world_to_fog);
+    if (status == SULFUR_STATUS_SUCCESS) *fog = effective;
+    return status;
+}
+
+static const sulfur_scene_camera *camera_resource(const sulfur_scene_instance *instance, uint32_t occurrence)
+{
+    uint32_t camera;
+    return instance != NULL &&
+        sulfur_scene_instance_get_associations(instance,occurrence,NULL,&camera,NULL) == SULFUR_STATUS_SUCCESS &&
+        camera < instance->asset->camera_count ? &instance->asset->cameras[camera] : NULL;
+}
+
+static sulfur_status camera_authored(const sulfur_scene_instance *instance, uint32_t occurrence, float aspect,
+    sulfur_scene_camera_pose *pose)
+{
+    const sulfur_scene_camera *camera = camera_resource(instance,occurrence);
+    if (camera == NULL || !(isfinite(aspect) && aspect > 0)) return SULFUR_STATUS_INVALID_ARGUMENT;
+    sulfur_mat4d world;
+    sulfur_status status = sulfur_scene_instance_get_world_f64(instance,occurrence,&world,NULL);
+    if (status != SULFUR_STATUS_SUCCESS) return status;
+    const sulfur_vec3f f = camera->forward, u = camera->up;
+    const sulfur_vec3d forward = f.x == 0 && f.y == 0 && f.z == 0 ? (sulfur_vec3d){0,0,-1} : (sulfur_vec3d){f.x,f.y,f.z};
+    const sulfur_vec3d up = u.x == 0 && u.y == 0 && u.z == 0 ? (sulfur_vec3d){0,1,0} : (sulfur_vec3d){u.x,u.y,u.z};
+    sulfur_scene_camera_pose value = {.origin = {world.m[3],world.m[7],world.m[11]},
+        .pivot = camera->center_of_rotation, .vertical_fov = camera->vertical_fov,
+        .orthographic = camera->orthographic, .near_plane = camera->near_plane, .far_plane = camera->far_plane};
+    const struct definition_state *edit = definition_state(instance,occurrence);
+    if (edit != NULL && edit->has_camera_fov) value.vertical_fov = edit->camera_fov;
+    status = camera_basis(sulfur_transform_direction_f64(world,forward),sulfur_transform_direction_f64(world,up),
+        &value.orientation);
+    if (status != SULFUR_STATUS_SUCCESS) return status;
+    if (instance->nodes[occurrence].parent != UINT32_MAX) {
+        sulfur_mat4d parent;
+        status = sulfur_scene_instance_get_world_f64(instance,instance->nodes[occurrence].parent,&parent,NULL);
+        if (status != SULFUR_STATUS_SUCCESS) return status;
+        status = sulfur_transform_point_f64(parent,value.pivot,&value.pivot);
+    } else {
+        status = sulfur_transform_point_f64(instance->spatial != NULL ? instance->root64 :
+            sulfur_transform_widen_f32(instance->root),value.pivot,&value.pivot);
+    }
+    if (status != SULFUR_STATUS_SUCCESS) return status;
+    if (camera->orthographic) {
+        const double sx = sulfur_vec3d_length(sulfur_transform_direction_f64(world,sulfur_vec3d_cross(forward,up)));
+        const double sy = sulfur_vec3d_length(sulfur_transform_direction_f64(world,up));
+        const float h = camera->orthographic_size.y, w = camera->orthographic_size.x;
+        value.orthographic_size = (sulfur_vec2f){w > 0 ? (float)(w*sx) :
+            (float)(h*sy)*(camera->aspect > 0 ? camera->aspect : aspect), (float)(h*sy)};
+        value.orthographic_center = (sulfur_vec2f){(float)(camera->orthographic_center.x*sx),
+            (float)(camera->orthographic_center.y*sy)};
+    } else if (camera->minimum_fov && aspect < 1) {
+        value.vertical_fov = (float)(2*atan(tan(.5*camera->vertical_fov)/aspect));
+    }
+    *pose = value;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static sulfur_vec3d camera_corner(sulfur_aabbd bounds, unsigned corner)
+{
+    return (sulfur_vec3d){corner & 1 ? bounds.max.x : bounds.min.x,
+        corner & 2 ? bounds.max.y : bounds.min.y, corner & 4 ? bounds.max.z : bounds.min.z};
+}
+
+static void camera_depth(sulfur_scene_camera_pose *pose, sulfur_aabbd bounds, bool automatic_near, bool automatic_far)
+{
+    sulfur_vec3d forward;
+    if (sulfur_quatd_rotate_vec3(pose->orientation,(sulfur_vec3d){0,0,-1},&forward) != SULFUR_STATUS_SUCCESS) return;
+    double nearest = DBL_MAX, farthest = 0;
+    for (unsigned i = 0; i < 8; ++i) {
+        const double depth = sulfur_vec3d_dot(sulfur_vec3d_sub(camera_corner(bounds,i),pose->origin),forward);
+        nearest = fmin(nearest,depth);
+        farthest = fmax(farthest,depth);
+    }
+    if (farthest > 0 && farthest < FLT_MAX/2) {
+        if (automatic_far) pose->far_plane = (float)fmax(pose->near_plane * 2, farthest * 1.2 + .01);
+        if (automatic_near) pose->near_plane = (float)fmax(pose->far_plane * 1e-6,
+            fmin(pose->far_plane * .5, nearest > 0 ? nearest * .5 : pose->near_plane));
+    }
+}
+
+sulfur_status sulfur_scene_camera_frame(sulfur_scene_camera_pose *pose, sulfur_aabbd bounds, float aspect)
+{
+    if (pose == NULL || !(isfinite(aspect) && aspect > 0)) return SULFUR_STATUS_INVALID_ARGUMENT;
+    const sulfur_vec3d extent = sulfur_vec3d_sub(bounds.max,bounds.min);
+    const double diagonal = sulfur_vec3d_length(extent);
+    if (!(extent.x >= 0 && extent.y >= 0 && extent.z >= 0 && isfinite(diagonal) && diagonal < FLT_MAX/16)) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    const sulfur_vec3d center = sulfur_vec3d_add(bounds.min,sulfur_vec3d_scale(extent,.5));
+    sulfur_vec3d forward, up;
+    if (sulfur_quatd_rotate_vec3(pose->orientation,(sulfur_vec3d){0,0,-1},&forward) != SULFUR_STATUS_SUCCESS ||
+        sulfur_quatd_rotate_vec3(pose->orientation,(sulfur_vec3d){0,1,0},&up) != SULFUR_STATUS_SUCCESS) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    const sulfur_vec3d toward = sulfur_vec3d_sub(center,pose->origin);
+    sulfur_quatd orientation;
+    if (camera_basis(toward,up,&orientation) != SULFUR_STATUS_SUCCESS) orientation = pose->orientation;
+    const sulfur_quatd inverse = sulfur_quatd_conjugate(orientation);
+    const double vertical = tan(.5*pose->vertical_fov);
+    if (!pose->orthographic && !(isfinite(vertical) && vertical > 0)) return SULFUR_STATUS_INVALID_ARGUMENT;
+    double width = 0, height = 0, distance = fmax(.01,diagonal*.02);
+    for (unsigned i = 0; i < 8; ++i) {
+        sulfur_vec3d p;
+        const sulfur_status status = sulfur_quatd_rotate_vec3(inverse,sulfur_vec3d_sub(camera_corner(bounds,i),center),&p);
+        if (status != SULFUR_STATUS_SUCCESS) return status;
+        width = fmax(width,fabs(p.x));
+        height = fmax(height,fabs(p.y));
+        distance = fmax(distance,p.z + (pose->orthographic ? fmax(.01,diagonal*.1) :
+            1.05*fmax(fabs(p.x)/(vertical*aspect),fabs(p.y)/vertical)));
+    }
+    if (!isfinite(distance) || distance >= FLT_MAX/4) return SULFUR_STATUS_INVALID_RANGE;
+    sulfur_scene_camera_pose value = *pose;
+    value.pivot = center;
+    value.orientation = orientation;
+    const sulfur_status status = sulfur_quatd_rotate_vec3(orientation,(sulfur_vec3d){0,0,distance},&forward);
+    if (status != SULFUR_STATUS_SUCCESS) return status;
+    value.origin = sulfur_vec3d_add(center,forward);
+    if (value.orthographic) {
+        value.orthographic_center = (sulfur_vec2f){0};
+        value.orthographic_size = (sulfur_vec2f){(float)fmax(.01,2.1*width),(float)fmax(.01,2.1*height)};
+    }
+    camera_depth(&value,bounds,true,true);
+    *pose = value;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static struct camera_offset *camera_offset(const sulfur_scene_instance *instance, uint32_t occurrence)
+{
+    for (uint32_t i = 0; i < instance->camera_offset_count; ++i) {
+        if (instance->camera_offsets[i].occurrence == occurrence) return &instance->camera_offsets[i];
+    }
+    return NULL;
+}
+
+sulfur_status sulfur_scene_instance_camera_pose(const sulfur_scene_instance *instance, uint32_t occurrence,
+    float aspect, sulfur_scene_camera_pose *pose)
+{
+    if (pose == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
+    sulfur_scene_camera_pose value;
+    sulfur_status status = camera_authored(instance,occurrence,aspect,&value);
+    if (status != SULFUR_STATUS_SUCCESS) return status;
+    const sulfur_scene_camera *camera = camera_resource(instance,occurrence);
+    const struct camera_offset *offset = camera_offset(instance,occurrence);
+    if (offset != NULL) {
+        sulfur_vec3d displacement, pivot;
+        status = sulfur_quatd_rotate_vec3(value.orientation,offset->displacement,&displacement);
+        if (status == SULFUR_STATUS_SUCCESS) status = sulfur_quatd_rotate_vec3(value.orientation,offset->pivot,&pivot);
+        if (status != SULFUR_STATUS_SUCCESS) return status;
+        value.origin = sulfur_vec3d_add(value.origin,displacement);
+        value.pivot = sulfur_vec3d_add(value.pivot,pivot);
+        value.orientation = sulfur_quatd_mul(value.orientation,offset->rotation);
+        value.orthographic_center.x += offset->center_offset.x;
+        value.orthographic_center.y += offset->center_offset.y;
+        value.orthographic_size.x *= offset->size_scale.x;
+        value.orthographic_size.y *= offset->size_scale.y;
+        value.near_plane = offset->near_plane;
+        value.far_plane = offset->far_plane;
+    }
+    if (camera->automatic_near || camera->automatic_far || (offset == NULL && camera->frame_on_bind)) {
+        sulfur_aabbd bounds;
+        bool found;
+        status = sulfur_scene_instance_visible_bounds(instance,&bounds,&found);
+        if (status != SULFUR_STATUS_SUCCESS) return status;
+        if (found && offset == NULL && camera->frame_on_bind) status = sulfur_scene_camera_frame(&value,bounds,aspect);
+        else if (found) camera_depth(&value,bounds,camera->automatic_near,camera->automatic_far);
+        if (status != SULFUR_STATUS_SUCCESS) return status;
+    }
+    if (camera->automatic_far) {
+        const double limit = sulfur_scene_instance_navigation(instance,occurrence).visibility_limit;
+        if (limit > 0) {
+            value.far_plane = (float)fmin(value.far_plane,limit);
+            if (value.near_plane >= value.far_plane) {
+                if (camera->automatic_near) value.near_plane = value.far_plane*.5f;
+                else value.far_plane = nextafterf(value.near_plane,FLT_MAX);
+            }
+        }
+    }
+    *pose = value;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_scene_instance_set_camera_pose(sulfur_scene_instance *instance, uint32_t occurrence,
+    float aspect, const sulfur_scene_camera_pose *pose)
+{
+    if (instance == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
+    sulfur_scene_camera_pose authored;
+    sulfur_status status = camera_authored(instance,occurrence,aspect,&authored);
+    if (status != SULFUR_STATUS_SUCCESS) return status;
+    struct camera_offset *offset = camera_offset(instance,occurrence);
+    if (pose == NULL) {
+        if (offset != NULL) *offset = instance->camera_offsets[--instance->camera_offset_count];
+        instance->camera_animation.active = false;
+        return SULFUR_STATUS_SUCCESS;
+    }
+    if (!(isfinite(pose->origin.x) && isfinite(pose->origin.y) && isfinite(pose->origin.z) &&
+        isfinite(pose->pivot.x) && isfinite(pose->pivot.y) && isfinite(pose->pivot.z) &&
+        pose->near_plane > 0 && isfinite(pose->far_plane) && pose->far_plane > pose->near_plane) ||
+        (authored.orthographic && !(pose->orthographic_size.x > 0 && pose->orthographic_size.y > 0 &&
+          isfinite(pose->orthographic_size.x) && isfinite(pose->orthographic_size.y) &&
+          isfinite(pose->orthographic_center.x) && isfinite(pose->orthographic_center.y)))) return SULFUR_STATUS_INVALID_ARGUMENT;
+    const sulfur_quatd inverse = sulfur_quatd_conjugate(authored.orientation);
+    struct camera_offset value = {.occurrence = occurrence, .size_scale = {1,1}, .near_plane = pose->near_plane,
+        .far_plane = pose->far_plane};
+    status = sulfur_quatd_rotate_vec3(inverse,sulfur_vec3d_sub(pose->origin,authored.origin),&value.displacement);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_quatd_rotate_vec3(inverse,sulfur_vec3d_sub(pose->pivot,authored.pivot),&value.pivot);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_quatd_normalize(sulfur_quatd_mul(inverse,pose->orientation),&value.rotation);
+    if (status != SULFUR_STATUS_SUCCESS) return status;
+    if (authored.orthographic) {
+        value.size_scale = (sulfur_vec2f){pose->orthographic_size.x/authored.orthographic_size.x,
+            pose->orthographic_size.y/authored.orthographic_size.y};
+        value.center_offset = (sulfur_vec2f){pose->orthographic_center.x-authored.orthographic_center.x,
+            pose->orthographic_center.y-authored.orthographic_center.y};
+    }
+    if (offset == NULL) {
+        void *storage;
+        status = reserve(instance->camera_offsets,sizeof(*instance->camera_offsets),instance->camera_offset_count + 1,
+            &instance->camera_offset_capacity,&storage);
+        if (status != SULFUR_STATUS_SUCCESS) return status;
+        instance->camera_offsets = storage;
+        offset = &instance->camera_offsets[instance->camera_offset_count++];
+    }
+    *offset = value;
+    instance->camera_animation.active = false;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_scene_instance_bind_viewpoint(sulfur_scene_instance *instance, uint32_t occurrence, float aspect,
+    sulfur_scene_camera_transition transition, double time, double duration)
+{
+    const sulfur_scene_camera *camera = camera_resource(instance,occurrence);
+    if (camera == NULL || !isfinite(time) || !isfinite(duration) || duration < 0 ||
+        (unsigned)transition > SULFUR_SCENE_CAMERA_SMOOTH) return SULFUR_STATUS_INVALID_ARGUMENT;
+    sulfur_status status = sulfur_scene_instance_update(instance);
+    if (status != SULFUR_STATUS_SUCCESS) return status;
+    const sulfur_scene_binding active = sulfur_scene_instance_binding(instance,SULFUR_SCENE_BIND_VIEWPOINT);
+    if (active.occurrence == occurrence) return SULFUR_STATUS_SUCCESS;
+    sulfur_scene_camera_pose from, to;
+    const bool previous = active.occurrence != UINT32_MAX;
+    if (previous) status = sulfur_scene_instance_camera_pose(instance,active.occurrence,aspect,&from);
+    if (status != SULFUR_STATUS_SUCCESS) return status;
+    bool retain = camera->retain_camera_offset;
+    for (uint32_t parent = instance->nodes[occurrence].parent; !retain && parent != UINT32_MAX;
+        parent = instance->nodes[parent].parent) {
+        const sulfur_scene_node *group = &instance->asset->nodes[parent];
+        retain = group->viewpoint_group && group->group_retain_camera_offset;
+    }
+    if (!retain) {
+        status = sulfur_scene_instance_set_camera_pose(instance,occurrence,aspect,NULL);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_scene_instance_camera_pose(instance,occurrence,aspect,&to);
+    if (status != SULFUR_STATUS_SUCCESS) return status;
+    if (previous && camera->keep_camera_pose) {
+        to.origin = from.origin;
+        to.orientation = from.orientation;
+        status = sulfur_scene_instance_set_camera_pose(instance,occurrence,aspect,&to);
+    } else if (previous && transition != SULFUR_SCENE_CAMERA_TELEPORT && duration > 0) {
+        sulfur_scene_camera_pose initial = to;
+        initial.origin = from.origin;
+        initial.orientation = from.orientation;
+        initial.pivot = from.pivot;
+        status = sulfur_scene_instance_set_camera_pose(instance,occurrence,aspect,&initial);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            instance->camera_animation = (struct camera_animation){from,to,occurrence,time,duration,
+                true,transition == SULFUR_SCENE_CAMERA_SMOOTH};
+        }
+    } else {
+        instance->camera_animation.active = false;
+    }
+    return status == SULFUR_STATUS_SUCCESS ? sulfur_scene_instance_bind(instance,SULFUR_SCENE_BIND_VIEWPOINT,occurrence,true,time) : status;
+}
+
+sulfur_status sulfur_scene_instance_advance_camera(sulfur_scene_instance *instance, float aspect, double time, bool *active)
+{
+    if (instance == NULL || !isfinite(time) || active == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
+    const struct camera_animation motion = instance->camera_animation;
+    *active = motion.active;
+    if (!motion.active) return SULFUR_STATUS_SUCCESS;
+    double t = fmax(0,fmin(1,(time-motion.start)/motion.duration));
+    *active = t < 1;
+    if (motion.smooth) t = t*t*(3-2*t);
+    sulfur_scene_camera_pose pose = motion.to;
+    pose.origin = sulfur_vec3d_add(motion.from.origin,sulfur_vec3d_scale(sulfur_vec3d_sub(pose.origin,motion.from.origin),t));
+    pose.pivot = sulfur_vec3d_add(motion.from.pivot,sulfur_vec3d_scale(sulfur_vec3d_sub(pose.pivot,motion.from.pivot),t));
+    sulfur_status status = sulfur_quatd_slerp(motion.from.orientation,motion.to.orientation,t,&pose.orientation);
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_scene_instance_set_camera_pose(instance,motion.occurrence,aspect,&pose);
+    if (status == SULFUR_STATUS_SUCCESS && *active) instance->camera_animation = motion;
+    return status;
+}
+
+bool sulfur_scene_instance_viewpoint_available(const sulfur_scene_instance *instance, uint32_t occurrence,
+    sulfur_vec3d viewer)
+{
+    if (camera_resource(instance,occurrence) == NULL) return false;
+    for (uint32_t parent = instance->nodes[occurrence].parent; parent != UINT32_MAX; parent = instance->nodes[parent].parent) {
+        const sulfur_scene_node *group = &instance->asset->nodes[parent];
+        if (!group->viewpoint_group) continue;
+        if (!group->group_displayed) return false;
+        const sulfur_vec3f size = group->group_size, center = group->group_center;
+        if (size.x == 0 && size.y == 0 && size.z == 0) continue;
+        sulfur_mat4d world, inverse;
+        sulfur_vec3d local;
+        if (sulfur_scene_instance_get_world_f64(instance,parent,&world,NULL) != SULFUR_STATUS_SUCCESS ||
+            sulfur_transform_inverse_f64(world,&inverse) != SULFUR_STATUS_SUCCESS ||
+            sulfur_transform_point_f64(inverse,viewer,&local) != SULFUR_STATUS_SUCCESS ||
+            fabs(local.x-center.x) > .5*size.x || fabs(local.y-center.y) > .5*size.y || fabs(local.z-center.z) > .5*size.z) return false;
+    }
+    return true;
+}
+
+sulfur_scene_navigation sulfur_scene_navigation_default(void)
+{
+    return (sulfur_scene_navigation){.modes = {SULFUR_SCENE_NAV_EXAMINE,SULFUR_SCENE_NAV_ANY},
+        .mode_count = 2, .speed = 1, .radius = .25, .eye_height = 1.6, .step_height = .75,
+        .transition_time = 1, .up = {0,1,0}, .transition = SULFUR_SCENE_CAMERA_LINEAR, .headlight = true};
+}
+
+bool sulfur_scene_navigation_allows(const sulfur_scene_navigation *navigation, sulfur_scene_navigation_mode mode)
+{
+    if (navigation == NULL || (unsigned)mode >= SULFUR_SCENE_NAV_ANY ||
+        navigation->mode_count > SULFUR_SCENE_NAV_MODE_COUNT) return false;
+    for (uint32_t i = 0; i < navigation->mode_count; ++i) {
+        if (navigation->modes[i] == mode || navigation->modes[i] == SULFUR_SCENE_NAV_ANY) return true;
+    }
+    return false;
+}
+
+sulfur_scene_navigation sulfur_scene_instance_navigation(const sulfur_scene_instance *instance, uint32_t occurrence)
+{
+    const sulfur_scene_camera *camera = camera_resource(instance,occurrence);
+    sulfur_scene_navigation navigation = sulfur_scene_navigation_default();
+    if (instance == NULL) return navigation;
+    const uint32_t active_view = sulfur_scene_instance_binding(instance,SULFUR_SCENE_BIND_VIEWPOINT).occurrence;
+    if (camera != NULL && camera->has_navigation &&
+        (active_view != occurrence || instance->nodes[occurrence].navigation_child == UINT32_MAX)) {
+        navigation = camera->navigation;
+    } else {
+        const struct binding_stack *stack = &instance->bindings[SULFUR_SCENE_BIND_NAVIGATION];
+        for (uint32_t i = stack->count; i > 0; --i) {
+            const uint32_t bound = stack->entries[i-1].occurrence;
+            const uint32_t parent = instance->nodes[bound].parent;
+            if (camera != NULL && active_view != occurrence && parent != UINT32_MAX &&
+                instance->nodes[parent].navigation_child == bound) continue;
+            const struct definition_state *edit = definition_state(instance,bound);
+            if (instance->asset->nodes[bound].has_navigation) {
+                navigation = edit != NULL && edit->has_navigation ? edit->navigation : instance->asset->nodes[bound].navigation;
+            }
+            break;
+        }
+    }
+    if (camera != NULL) {
+        sulfur_mat4d basis = instance->spatial != NULL ? instance->root64 : sulfur_transform_widen_f32(instance->root);
+        const uint32_t parent = instance->nodes[occurrence].parent;
+        if (parent != UINT32_MAX && sulfur_scene_instance_get_world_f64(instance,parent,&basis,NULL) != SULFUR_STATUS_SUCCESS) {
+            return navigation;
+        }
+        const sulfur_vec3d vertical = sulfur_transform_direction_f64(basis,(sulfur_vec3d){0,1,0});
+        const double scale = sulfur_vec3d_length(vertical);
+        if (isfinite(scale) && scale > 0) {
+            navigation.up = sulfur_vec3d_scale(vertical,1/scale);
+            navigation.speed *= scale;
+            navigation.radius *= scale;
+            navigation.eye_height *= scale;
+            navigation.step_height *= scale;
+            navigation.visibility_limit *= scale;
+        }
+    }
+    return navigation;
+}
+
+sulfur_status sulfur_scene_instance_evaluate_camera_at(sulfur_scene_instance *instance,
+    const sulfur_scene_camera_pose *pose,double time)
+{
+    if (instance == NULL || pose == NULL || !isfinite(time) || !isfinite(pose->origin.x) ||
+        !isfinite(pose->origin.y) || !isfinite(pose->origin.z)) return SULFUR_STATUS_INVALID_ARGUMENT;
+    instance->evaluated_camera = *pose;
+    instance->has_evaluated_camera = true;
+    for (uint32_t i = 0; i < instance->asset->node_count; ++i) {
+        const sulfur_scene_node *node = &instance->asset->nodes[i];
+        if (node->billboard || node->lod) dirty(instance,i);
+    }
+    return sulfur_scene_instance_update_at(instance,time);
+}
+
+sulfur_status sulfur_scene_instance_evaluate_camera(sulfur_scene_instance *instance,const sulfur_scene_camera_pose *pose)
+{
+    return sulfur_scene_instance_evaluate_camera_at(instance,pose,0);
+}
+
+sulfur_status sulfur_scene_instance_set_collision_enabled(sulfur_scene_instance *instance, uint32_t definition, bool enabled)
+{
+    struct definition_state *edit;
+    const sulfur_status status = get_mutable_definition(instance,definition,&edit);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        edit->has_collision_enabled = true;
+        edit->collision_enabled = enabled;
+    }
+    return status;
+}
+
+static bool collision_candidate(const sulfur_scene_instance *instance, uint32_t occurrence)
+{
+    bool proxy = false;
+    for (uint32_t i = occurrence; i != UINT32_MAX; i = instance->nodes[i].parent) {
+        const sulfur_scene_node *node = &instance->asset->nodes[i];
+        const struct definition_state *edit = definition_state(instance,i);
+        const bool enabled = edit != NULL && edit->has_collision_enabled ? edit->collision_enabled : !node->collision_disabled;
+        if (!enabled || !effective_visibility(instance,i)) return false;
+        const uint32_t parent = instance->nodes[i].parent;
+        if (parent != UINT32_MAX) {
+            const sulfur_scene_node *group = &instance->asset->nodes[parent];
+            if (group->lod && instance->nodes[i].lod_child != instance->nodes[parent].lod_level) return false;
+            if (group->switch_node) {
+                const struct definition_state *choice = definition_state(instance,parent);
+                const int32_t selected = choice != NULL && choice->has_switch ? choice->switch_choice : group->switch_choice;
+                if (selected < 0 || instance->nodes[i].lod_child != (uint32_t)selected) return false;
+            }
+        }
+        if (node->collision_proxy) proxy = true;
+        if (node->collision_has_proxy) {
+            if (!proxy) return false;
+            proxy = false;
+        }
+    }
+    return true;
+}
+
+static sulfur_vec3d ray_vertex(const sulfur_mesh_asset *mesh, sulfur_mat4d relative, uint32_t index)
+{
+    const sulfur_vec3f value = mesh->positions[index];
+    return sulfur_vec3d_add(sulfur_transform_direction_f64(relative,(sulfur_vec3d){value.x,value.y,value.z}),
+        (sulfur_vec3d){relative.m[3],relative.m[7],relative.m[11]});
+}
+
+static sulfur_vec3d normal_transform(sulfur_mat4d inverse, sulfur_vec3d normal)
+{
+    sulfur_vec3d result = {0};
+    (void)sulfur_vec3d_normalize((sulfur_vec3d){
+        inverse.m[0]*normal.x + inverse.m[4]*normal.y + inverse.m[8]*normal.z,
+        inverse.m[1]*normal.x + inverse.m[5]*normal.y + inverse.m[9]*normal.z,
+        inverse.m[2]*normal.x + inverse.m[6]*normal.y + inverse.m[10]*normal.z},&result);
+    return result;
+}
+
+static bool clip_box(sulfur_aabbd box, sulfur_vec3d origin, sulfur_vec3d direction, double *start, double *end)
+{
+    const double from[] = {origin.x,origin.y,origin.z}, delta[] = {direction.x,direction.y,direction.z};
+    const double lower[] = {box.min.x,box.min.y,box.min.z}, upper[] = {box.max.x,box.max.y,box.max.z};
+    for (unsigned axis = 0; axis < 3; ++axis) {
+        if (delta[axis] == 0) {
+            if (from[axis] < lower[axis] || from[axis] > upper[axis]) return false;
+        } else {
+            const double a = (lower[axis]-from[axis])/delta[axis], b = (upper[axis]-from[axis])/delta[axis];
+            *start = fmax(*start,fmin(a,b));
+            *end = fmin(*end,fmax(a,b));
+            if (*start > *end) return false;
+        }
+    }
+    return true;
+}
+
+uint32_t sulfur_scene_instance_parent(const sulfur_scene_instance *instance, uint32_t occurrence)
+{
+    return valid_node(instance,occurrence) ? instance->nodes[occurrence].parent : UINT32_MAX;
+}
+
+static sulfur_status trace_range(const sulfur_scene_instance *instance,sulfur_rayd ray,double maximum_distance,
+    uint32_t first,uint32_t end_node,bool navigation,bool cull,sulfur_scene_pick_deform deform,void *user,
+    sulfur_scene_pick_hit *hits,size_t capacity,size_t *count)
+{
+    *count = 0;
+    const sulfur_vec3d origin = ray.origin;
+    ray.origin = (sulfur_vec3d){0};
+    sulfur_vec3f *scratch = NULL;
+    uint32_t scratch_count = 0;
+    sulfur_status status = SULFUR_STATUS_SUCCESS;
+    for (uint32_t i = first; i < end_node; ++i) {
+        const sulfur_scene_mesh *resource = sulfur_scene_node_mesh(instance,i);
+        if (resource == NULL || (navigation ? !collision_candidate(instance,i) :
+            !instance->nodes[i].resolved_visible)) continue;
+        sulfur_mesh_asset mesh = resource->geometry;
+        if (mesh.vertex_count == 0) continue;
+        sulfur_mat4d world, inverse;
+        if (sulfur_scene_instance_get_world_f64(instance,i,NULL,&world) != SULFUR_STATUS_SUCCESS) continue;
+        double start = 0, end = *count == capacity ? hits[*count-1].distance : maximum_distance;
+        if (deform != NULL && (resource->skin != NULL || resource->morph_count != 0)) {
+            if (mesh.vertex_count > scratch_count) {
+                size_t bytes;
+                if (__builtin_mul_overflow((size_t)mesh.vertex_count,2*sizeof(*scratch),&bytes)) {
+                    status = SULFUR_STATUS_INVALID_RANGE;
+                    break;
+                }
+                sulfur_vec3f *buffer = realloc(scratch,bytes);
+                if (buffer == NULL) {
+                    status = SULFUR_STATUS_ALLOCATION_FAILED;
+                    break;
+                }
+                scratch = buffer;
+                scratch_count = mesh.vertex_count;
+            }
+            status = deform(instance,i,scratch,scratch+scratch_count,mesh.vertex_count,user);
+            if (status != SULFUR_STATUS_SUCCESS) break;
+            mesh.positions = scratch;
+            mesh.normals = scratch+scratch_count;
+            sulfur_vec3f a = scratch[0], b = a;
+            for (uint32_t k = 1; k < mesh.vertex_count; ++k) {
+                const sulfur_vec3f v = scratch[k];
+                a = (sulfur_vec3f){fminf(a.x,v.x),fminf(a.y,v.y),fminf(a.z,v.z)};
+                b = (sulfur_vec3f){fmaxf(b.x,v.x),fmaxf(b.y,v.y),fmaxf(b.z,v.z)};
+            }
+            mesh.bounds.box = (sulfur_aabbf){a,b};
+        } else {
+            sulfur_aabbd bounds;
+            if (sulfur_scene_instance_get_bounds(instance,i,&bounds) != SULFUR_STATUS_SUCCESS) continue;
+            bounds.min = sulfur_vec3d_sub(bounds.min,origin);
+            bounds.max = sulfur_vec3d_sub(bounds.max,origin);
+            if (!clip_box(bounds,ray.origin,ray.direction,&start,&end)) continue;
+        }
+        world.m[3] -= origin.x;
+        world.m[7] -= origin.y;
+        world.m[11] -= origin.z;
+        if (sulfur_transform_inverse_f64(world,&inverse) != SULFUR_STATUS_SUCCESS) continue;
+        const sulfur_vec3f a = mesh.bounds.box.min, b = mesh.bounds.box.max;
+        const sulfur_vec3d local_origin = {inverse.m[3],inverse.m[7],inverse.m[11]};
+        const sulfur_vec3d local_ray = sulfur_transform_direction_f64(inverse,ray.direction);
+        if (!clip_box((sulfur_aabbd){{a.x,a.y,a.z},{b.x,b.y,b.z}},local_origin,local_ray,&start,&end)) continue;
+        uint32_t definition = UINT32_MAX;
+        (void)sulfur_scene_get_occurrence_definition(instance->asset,i,&definition);
+        for (uint32_t section = 0; section < mesh.section_count; ++section) {
+            const sulfur_mesh_section *part = &mesh.sections[section];
+            if (part->topology != SULFUR_MESH_TRIANGLES) continue;
+            const sulfur_mesh_material *material = NULL;
+            if (cull) (void)sulfur_scene_instance_resolve_material(instance,i,section,NULL,&material);
+            const bool double_sided = !part->single_sided && (part->double_sided ||
+                (material != NULL && (material->double_sided ||
+                    (material->shading == SULFUR_SHADING_PBR && !material->double_sided_explicit && material->pbr.double_sided))));
+            for (uint32_t j = 0; j + 2 < part->index_count; j += 3) {
+                const uint32_t slot = part->first_index + j;
+                if (slot > mesh.index_count || mesh.index_count - slot < 3) break;
+                const uint32_t *indices = mesh.indices + slot;
+                if (indices[0] >= mesh.vertex_count || indices[1] >= mesh.vertex_count ||
+                    indices[2] >= mesh.vertex_count) continue;
+                const sulfur_triangled triangle = {ray_vertex(&mesh,world,indices[0]),ray_vertex(&mesh,world,indices[1]),
+                    ray_vertex(&mesh,world,indices[2])};
+                double distance, u, v;
+                if (!sulfur_ray_intersect_triangle_f64(ray,triangle,&distance,&u,&v) || (!cull && distance <= 1e-8) ||
+                    distance > (*count == capacity ? hits[*count-1].distance : maximum_distance)) continue;
+                sulfur_vec3d normal;
+                if (sulfur_vec3d_normalize(sulfur_vec3d_cross(sulfur_vec3d_sub(triangle.v1,triangle.v0),
+                    sulfur_vec3d_sub(triangle.v2,triangle.v0)),&normal) != SULFUR_STATUS_SUCCESS) continue;
+                const double facing = sulfur_vec3d_dot(ray.direction,normal);
+                if (cull && facing >= 0 && !double_sided) continue;
+                const double weights[] = {1-u-v,u,v};
+                sulfur_scene_pick_hit hit = {.occurrence = i,.definition = definition,.mesh = effective_mesh(instance,i),
+                    .section = section,.triangle = j/3,.distance = distance,.normal = normal,
+                    .position = sulfur_vec3d_add(origin,sulfur_vec3d_scale(ray.direction,distance)),
+                    .barycentric = {weights[0],u,v},.has_texcoord = mesh.texcoords != NULL};
+                if (cull && mesh.normals != NULL) {
+                    sulfur_vec3d smooth = {0};
+                    for (unsigned k = 0; k < 3; ++k) {
+                        const sulfur_vec3f n = mesh.normals[indices[k]];
+                        smooth = sulfur_vec3d_add(smooth,sulfur_vec3d_scale((sulfur_vec3d){n.x,n.y,n.z},weights[k]));
+                    }
+                    const sulfur_vec3d transformed = normal_transform(inverse,smooth);
+                    if (sulfur_vec3d_dot(transformed,transformed) > 0) hit.normal = transformed;
+                    if (sulfur_vec3d_dot(hit.normal,normal) < 0) hit.normal = sulfur_vec3d_scale(hit.normal,-1);
+                }
+                if (cull && facing > 0) hit.normal = sulfur_vec3d_scale(hit.normal,-1);
+                if (hit.has_texcoord) {
+                    for (unsigned k = 0; k < 3; ++k) {
+                        const sulfur_vec2f uv = mesh.texcoords[indices[k]];
+                        hit.texcoord.x += uv.x*weights[k];
+                        hit.texcoord.y += uv.y*weights[k];
+                    }
+                }
+                size_t pos = *count;
+                while (pos != 0 && distance < hits[pos-1].distance) {
+                    if (pos < capacity) hits[pos] = hits[pos-1];
+                    --pos;
+                }
+                if (pos < capacity) {
+                    hits[pos] = hit;
+                    if (*count < capacity) ++*count;
+                }
+            }
+        }
+    }
+    free(scratch);
+    return status;
+}
+
+struct pick_slice {
+    sulfur_scene_pick_hit hit;
+    sulfur_status status;
+    size_t count;
+};
+
+struct pick_work {
+    const sulfur_scene_instance *instance;
+    sulfur_rayd ray;
+    double distance;
+    struct pick_slice ranges[SULFUR_SCHEDULER_NATIVE_MAX_WORKERS];
+};
+
+static void pick_range(void *user,uint64_t first,uint64_t end,uint32_t worker)
+{
+    struct pick_work *work = user;
+    struct pick_slice *slice = &work->ranges[worker];
+    slice->status = trace_range(work->instance,work->ray,work->distance,(uint32_t)first,(uint32_t)end,
+        false,true,NULL,NULL,&slice->hit,1,&slice->count);
+}
+
+static sulfur_status scene_trace(const sulfur_scene_instance *instance,sulfur_rayd ray,double maximum_distance,
+    bool navigation,bool cull,sulfur_scene_pick_deform deform,void *user,sulfur_scene_pick_hit *hits,
+    size_t capacity,size_t *count)
+{
+    if (!sulfur_scene_instance_is_evaluated(instance) || !isfinite(maximum_distance) || maximum_distance < 0 ||
+        !isfinite(ray.origin.x) || !isfinite(ray.origin.y) || !isfinite(ray.origin.z) ||
+        sulfur_vec3d_normalize(ray.direction,&ray.direction) != SULFUR_STATUS_SUCCESS) return SULFUR_STATUS_INVALID_ARGUMENT;
+    const uint32_t nodes = instance->asset->node_count;
+    if (!cull || deform != NULL || capacity != 1) {
+        return trace_range(instance,ray,maximum_distance,0,nodes,navigation,cull,deform,user,hits,capacity,count);
+    }
+    struct pick_work work = {.instance = instance,.ray = ray,.distance = maximum_distance};
+    const uint32_t workers = sulfur_scheduler_run_native(nodes,72.0*nodes,pick_range,&work);
+    *count = 0;
+    for (uint32_t i = 0; i < workers; ++i) {
+        const struct pick_slice *slice = &work.ranges[i];
+        if (slice->status != SULFUR_STATUS_SUCCESS) return slice->status;
+        if (slice->count != 0 && (*count == 0 || slice->hit.distance < hits[0].distance)) {
+            *hits = slice->hit;
+            *count = 1;
+        }
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_scene_instance_pick(const sulfur_scene_instance *instance, sulfur_rayd ray,
+    double maximum_distance, sulfur_scene_pick_deform deform, void *user, sulfur_scene_pick_hit *hits,
+    size_t capacity, size_t *count)
+{
+    if (hits == NULL || capacity == 0 || count == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
+    return scene_trace(instance,ray,maximum_distance,false,true,deform,user,hits,capacity,count);
+}
+
+sulfur_status sulfur_scene_instance_ray_cast(const sulfur_scene_instance *instance, sulfur_rayd ray,
+    double maximum_distance, bool navigation_collision, sulfur_scene_ray_hit *hit)
+{
+    if (hit == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
+    size_t count;
+    sulfur_scene_pick_hit nearest;
+    const sulfur_status status = scene_trace(instance,ray,maximum_distance,navigation_collision,false,NULL,NULL,&nearest,1,&count);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        *hit = count ? (sulfur_scene_ray_hit){nearest.occurrence,nearest.distance,nearest.normal} :
+            (sulfur_scene_ray_hit){.occurrence = UINT32_MAX,.distance = maximum_distance};
+    }
+    return status;
+}
+
+static sulfur_vec3d camera_vector(sulfur_quatd orientation, sulfur_vec3d local)
+{
+    sulfur_vec3d result = {0};
+    (void)sulfur_quatd_rotate_vec3(orientation,local,&result);
+    return result;
+}
+
+static bool camera_extent(const sulfur_scene_camera_pose *pose, double aspect, double *x, double *y)
+{
+    if (pose == NULL || !(aspect > 0) || !isfinite(aspect) || !(pose->near_plane > 0) ||
+        !(pose->far_plane > pose->near_plane) || !isfinite(pose->far_plane) ||
+        !isfinite(pose->origin.x) || !isfinite(pose->origin.y) || !isfinite(pose->origin.z)) return false;
+    if (pose->orthographic) {
+        if (!isfinite(pose->orthographic_center.x) || !isfinite(pose->orthographic_center.y)) return false;
+        *x = fmax(.5*pose->orthographic_size.x,.5*pose->orthographic_size.y*aspect);
+        *y = fmax(.5*pose->orthographic_size.y,.5*pose->orthographic_size.x/aspect);
+    } else {
+        if (!(pose->vertical_fov > 0 && pose->vertical_fov < SULFUR_MATH_PI_F32)) return false;
+        *y = tan(.5*pose->vertical_fov);
+        *x = *y*aspect;
+    }
+    return *x > 0 && *y > 0 && isfinite(*x) && isfinite(*y);
+}
+
+sulfur_status sulfur_scene_camera_projection(const sulfur_scene_camera_pose *pose,float aspect,sulfur_mat4f *projection)
+{
+    if (pose == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
+    if (!pose->orthographic) {
+        return sulfur_transform_perspective_f32(pose->vertical_fov,aspect,pose->near_plane,pose->far_plane,projection);
+    }
+    double width, height;
+    if (!camera_extent(pose,aspect,&width,&height)) return SULFUR_STATUS_INVALID_ARGUMENT;
+    const sulfur_vec2f center = pose->orthographic_center;
+    return sulfur_transform_orthographic_f32(center.x-(float)width,center.x+(float)width,center.y-(float)height,
+        center.y+(float)height,pose->near_plane,pose->far_plane,projection);
+}
+
+sulfur_status sulfur_scene_camera_pointer_ray(const sulfur_scene_camera_pose *pose,
+    sulfur_scene_viewport viewport, sulfur_vec2d pointer, sulfur_rayd *ray, double *distance)
+{
+    double width, height;
+    if (ray == NULL || distance == NULL || !isfinite(pointer.x) || !isfinite(pointer.y) ||
+        !isfinite(viewport.x) || !isfinite(viewport.y) || !(viewport.width > 0) || !(viewport.height > 0) ||
+        !camera_extent(pose,viewport.width/viewport.height,&width,&height)) return SULFUR_STATUS_INVALID_ARGUMENT;
+    const double x = width*(2*(pointer.x-viewport.x)/viewport.width-1);
+    const double y = height*(1-2*(pointer.y-viewport.y)/viewport.height);
+    const sulfur_vec3d slope = pose->orthographic ? (sulfur_vec3d){0,0,-1} : (sulfur_vec3d){x,y,-1};
+    const sulfur_vec3d near = pose->orthographic ?
+        (sulfur_vec3d){pose->orthographic_center.x+x,pose->orthographic_center.y+y,-pose->near_plane} :
+        sulfur_vec3d_scale(slope,pose->near_plane);
+    ray->origin = sulfur_vec3d_add(pose->origin,camera_vector(pose->orientation,near));
+    ray->direction = camera_vector(pose->orientation,slope);
+    *distance = (pose->far_plane-pose->near_plane)*sulfur_vec3d_length(ray->direction);
+    return sulfur_vec3d_normalize(ray->direction,&ray->direction);
+}
+
+bool sulfur_scene_region_clip(sulfur_vec3d center, sulfur_vec3d size, sulfur_vec3d from, sulfur_vec3d to,
+    double *enter, double *exit)
+{
+    if (enter == NULL || exit == NULL || !(size.x > 0 && size.y > 0 && size.z > 0) ||
+        !isfinite(size.x) || !isfinite(size.y) || !isfinite(size.z) ||
+        !isfinite(center.x) || !isfinite(center.y) || !isfinite(center.z) ||
+        !isfinite(from.x) || !isfinite(from.y) || !isfinite(from.z) ||
+        !isfinite(to.x) || !isfinite(to.y) || !isfinite(to.z)) return false;
+    const sulfur_vec3d half = sulfur_vec3d_scale(size,.5);
+    *enter = 0;
+    *exit = 1;
+    return clip_box((sulfur_aabbd){sulfur_vec3d_sub(center,half),sulfur_vec3d_add(center,half)},from,
+        sulfur_vec3d_sub(to,from),enter,exit);
+}
+
+static bool separates_regions(const sulfur_vec3d a[8], const sulfur_vec3d b[8], sulfur_vec3d axis)
+{
+    if (sulfur_vec3d_normalize(axis,&axis) != SULFUR_STATUS_SUCCESS) return false;
+    double min_a = DBL_MAX, max_a = -DBL_MAX, min_b = DBL_MAX, max_b = -DBL_MAX;
+    for (unsigned i = 0; i < 8; ++i) {
+        const double x = sulfur_vec3d_dot(a[i],axis), y = sulfur_vec3d_dot(b[i],axis);
+        min_a = fmin(min_a,x);
+        max_a = fmax(max_a,x);
+        min_b = fmin(min_b,y);
+        max_b = fmax(max_b,y);
+    }
+    return max_a < min_b || max_b < min_a;
+}
+
+bool sulfur_scene_region_visible(sulfur_vec3d center, sulfur_vec3d size, sulfur_mat4d world,
+    const sulfur_scene_camera_pose *pose, double aspect)
+{
+    double width, height;
+    if (!(size.x > 0 && size.y > 0 && size.z > 0) || !camera_extent(pose,aspect,&width,&height)) return false;
+    world.m[3] -= pose->origin.x;
+    world.m[7] -= pose->origin.y;
+    world.m[11] -= pose->origin.z;
+    const sulfur_quatd view = sulfur_quatd_conjugate(pose->orientation);
+    sulfur_vec3d box[8], frustum[8];
+    for (unsigned i = 0; i < 8; ++i) {
+        const double sign_x = i & 1 ? .5 : -.5, sign_y = i & 2 ? .5 : -.5, sign_z = i & 4 ? .5 : -.5;
+        sulfur_vec3d point;
+        if (sulfur_transform_point_f64(world,(sulfur_vec3d){center.x+sign_x*size.x,
+            center.y+sign_y*size.y,center.z+sign_z*size.z},&point) != SULFUR_STATUS_SUCCESS) return false;
+        box[i] = camera_vector(view,point);
+        const double z = i & 4 ? pose->far_plane : pose->near_plane;
+        const double scale = pose->orthographic ? 1 : z;
+        frustum[i] = (sulfur_vec3d){2*sign_x*width*scale,2*sign_y*height*scale,-z};
+        if (pose->orthographic) {
+            frustum[i].x += pose->orthographic_center.x;
+            frustum[i].y += pose->orthographic_center.y;
+        }
+    }
+    const sulfur_vec3d edges[] = {sulfur_vec3d_sub(box[1],box[0]),sulfur_vec3d_sub(box[2],box[0]),
+        sulfur_vec3d_sub(box[4],box[0])};
+    const sulfur_vec3d fx = {1,0,0}, fy = {0,1,0};
+    const sulfur_vec3d lines[] = {fx,fy,sulfur_vec3d_sub(frustum[4],frustum[0]),
+        sulfur_vec3d_sub(frustum[5],frustum[1]),sulfur_vec3d_sub(frustum[6],frustum[2]),
+        sulfur_vec3d_sub(frustum[7],frustum[3])};
+    const sulfur_vec3d frustum_normals[] = {{0,0,1},sulfur_vec3d_cross(fx,lines[2]),
+        sulfur_vec3d_cross(fx,lines[4]),sulfur_vec3d_cross(fy,lines[2]),sulfur_vec3d_cross(fy,lines[3])};
+    for (unsigned i = 0; i < sizeof(frustum_normals)/sizeof(*frustum_normals); ++i) {
+        if (separates_regions(box,frustum,frustum_normals[i])) return false;
+    }
+    for (unsigned i = 0; i < 3; ++i) {
+        if (separates_regions(box,frustum,sulfur_vec3d_cross(edges[i],edges[(i+1)%3]))) return false;
+        for (unsigned j = 0; j < 6; ++j) {
+            if (separates_regions(box,frustum,sulfur_vec3d_cross(edges[i],lines[j]))) return false;
+        }
+    }
+    return true;
+}
+
+static sulfur_rayd drag_ray(sulfur_mat4d inverse, sulfur_rayd ray)
+{
+    sulfur_vec3d origin = {0};
+    (void)sulfur_transform_point_f64(inverse,ray.origin,&origin);
+    return (sulfur_rayd){origin,sulfur_transform_direction_f64(inverse,ray.direction)};
+}
+
+static bool drag_plane(sulfur_rayd ray, double component, double direction, double coordinate, sulfur_vec3d *track)
+{
+    if (fabs(direction) < 1e-12) return false;
+    const double distance = (coordinate-component)/direction;
+    if (distance < 0) return false;
+    *track = sulfur_vec3d_add(ray.origin,sulfur_vec3d_scale(ray.direction,distance));
+    return true;
+}
+
+sulfur_status sulfur_scene_drag_begin(sulfur_scene_drag *drag, sulfur_scene_drag_mode mode,
+    sulfur_mat4d world_to_axis, sulfur_rayd ray, sulfur_vec3d hit, double disk_angle)
+{
+    if (drag == NULL || (unsigned)mode > SULFUR_SCENE_DRAG_SPHERE || !isfinite(disk_angle)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *drag = (sulfur_scene_drag){.mode = mode,.world_to_axis = world_to_axis};
+    sulfur_status status = sulfur_transform_point_f64(world_to_axis,hit,&drag->initial);
+    if (status != SULFUR_STATUS_SUCCESS) return status;
+    const sulfur_rayd local = drag_ray(world_to_axis,ray);
+    drag->disk = mode == SULFUR_SCENE_DRAG_CYLINDER &&
+        fabs(local.direction.y) > cos(disk_angle)*sulfur_vec3d_length(local.direction);
+    drag->radius = mode == SULFUR_SCENE_DRAG_SPHERE ? sulfur_vec3d_length(drag->initial) :
+        hypot(drag->initial.x,drag->initial.z);
+    drag->previous_angle = atan2(drag->initial.x,drag->initial.z);
+    drag->active = true;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+bool sulfur_scene_drag_move(sulfur_scene_drag *drag, sulfur_rayd ray, sulfur_vec3d *track,
+    sulfur_vec3d *translation, sulfur_quatd *rotation)
+{
+    if (drag == NULL || !drag->active || track == NULL || translation == NULL || rotation == NULL) return false;
+    ray = drag_ray(drag->world_to_axis,ray);
+    if (sulfur_vec3d_normalize(ray.direction,&ray.direction) != SULFUR_STATUS_SUCCESS) return false;
+    *translation = (sulfur_vec3d){0};
+    *rotation = (sulfur_quatd){0,0,0,1};
+    if (drag->mode == SULFUR_SCENE_DRAG_PLANE) {
+        if (!drag_plane(ray,ray.origin.z,ray.direction.z,drag->initial.z,track)) return false;
+        *translation = sulfur_vec3d_sub(*track,drag->initial);
+        translation->z = 0;
+        return true;
+    }
+    if (drag->radius < 1e-12) return false;
+    if (drag->mode == SULFUR_SCENE_DRAG_CYLINDER) {
+        if (drag->disk) {
+            if (!drag_plane(ray,ray.origin.y,ray.direction.y,drag->initial.y,track)) return false;
+        } else {
+            const sulfur_rayd horizontal = {{ray.origin.x,0,ray.origin.z},{ray.direction.x,0,ray.direction.z}};
+            const double square = sulfur_vec3d_dot(horizontal.direction,horizontal.direction);
+            if (square < 1e-24) return false;
+            const sulfur_vec3d direction = sulfur_vec3d_scale(horizontal.direction,1/sqrt(square));
+            double distance;
+            if (!sulfur_ray_intersect_sphere_f64((sulfur_rayd){horizontal.origin,direction},
+                (sulfur_sphered){{0},drag->radius},&distance)) {
+                distance = -sulfur_vec3d_dot(horizontal.origin,direction);
+            }
+            *track = sulfur_vec3d_add(ray.origin,sulfur_vec3d_scale(ray.direction,fmax(0,distance)/sqrt(square)));
+            const double length = hypot(track->x,track->z);
+            if (length < 1e-12) return false;
+            track->x *= drag->radius/length;
+            track->z *= drag->radius/length;
+        }
+        if (hypot(track->x,track->z) < 1e-12) return false;
+        const double angle = atan2(track->x,track->z);
+        drag->angle += remainder(angle-drag->previous_angle,2*acos(-1.0));
+        drag->previous_angle = angle;
+        return sulfur_quatd_from_axis_angle((sulfur_vec3d){0,1,0},drag->angle,rotation) == SULFUR_STATUS_SUCCESS;
+    }
+    double distance;
+    if (!sulfur_ray_intersect_sphere_f64(ray,(sulfur_sphered){{0},drag->radius},&distance)) {
+        distance = fmax(0,-sulfur_vec3d_dot(ray.origin,ray.direction));
+    }
+    const sulfur_vec3d initial = sulfur_vec3d_scale(drag->initial,1/drag->radius);
+    sulfur_vec3d current = sulfur_vec3d_add(ray.origin,sulfur_vec3d_scale(ray.direction,distance));
+    if (sulfur_vec3d_normalize(current,&current) != SULFUR_STATUS_SUCCESS) return false;
+    *track = sulfur_vec3d_scale(current,drag->radius);
+    sulfur_vec3d axis = sulfur_vec3d_cross(initial,current);
+    const double dot = fmax(-1,fmin(1,sulfur_vec3d_dot(initial,current)));
+    const double sine = sulfur_vec3d_length(axis);
+    if (sine < 1e-12) {
+        if (dot >= 0) return true;
+        const sulfur_vec3d perpendicular = fabs(initial.x) < .8 ? (sulfur_vec3d){1,0,0} : (sulfur_vec3d){0,1,0};
+        axis = sulfur_vec3d_cross(initial,perpendicular);
+    }
+    return sulfur_quatd_from_axis_angle(axis,atan2(sine,dot),rotation) == SULFUR_STATUS_SUCCESS;
+}
+
+void sulfur_scene_drag_end(sulfur_scene_drag *drag)
+{
+    if (drag != NULL) drag->active = false;
+}
+
+static bool navigation_blocked(const sulfur_scene_instance *instance, sulfur_vec3d origin, sulfur_vec3d movement,
+    sulfur_vec3d right, sulfur_vec3d up, const sulfur_scene_navigation *navigation, bool walk, uint32_t *collision)
+{
+    if (instance == NULL) return false;
+    const double distance = sulfur_vec3d_length(movement);
+    const double radius = navigation->radius;
+    if (distance == 0) return false;
+    sulfur_vec3d lateral;
+    if (sulfur_vec3d_normalize(sulfur_vec3d_cross(movement,up),&lateral) == SULFUR_STATUS_SUCCESS) {
+        right = lateral;
+        if (!walk) (void)sulfur_vec3d_normalize(sulfur_vec3d_cross(right,movement),&up);
+    }
+    for (int height = -1; height <= 1; ++height) {
+        for (int side = -1; side <= 1; ++side) {
+            const double y = walk ? fmax(0,navigation->eye_height-navigation->step_height-.01) * (height - 1)/2 :
+                radius * height*.8;
+            const sulfur_vec3d from = sulfur_vec3d_add(origin,sulfur_vec3d_add(sulfur_vec3d_scale(up,y),
+                sulfur_vec3d_scale(right,radius*side*.8)));
+            sulfur_scene_ray_hit hit;
+            if (sulfur_scene_instance_ray_cast(instance,(sulfur_rayd){from,movement},distance + radius,
+                true,&hit) == SULFUR_STATUS_SUCCESS && hit.occurrence != UINT32_MAX) {
+                if (collision != NULL) *collision = hit.occurrence;
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+sulfur_status sulfur_scene_camera_navigate_hit(const sulfur_scene_instance *instance, sulfur_scene_camera_pose *pose,
+    const sulfur_scene_navigation *navigation, sulfur_scene_navigation_mode mode, sulfur_scene_navigation_motion motion,
+    uint32_t *collision)
+{
+    if (collision != NULL) *collision = UINT32_MAX;
+    if (pose == NULL || !sulfur_scene_navigation_allows(navigation,mode) ||
+        !isfinite(motion.seconds) || motion.seconds < 0 || !isfinite(motion.yaw) || !isfinite(motion.pitch) ||
+        !isfinite(motion.pan_x) || !isfinite(motion.pan_y) || !isfinite(motion.zoom) ||
+        !isfinite(motion.movement.x) || !isfinite(motion.movement.y) || !isfinite(motion.movement.z) ||
+        !isfinite(navigation->speed) || navigation->speed < 0 || !isfinite(navigation->radius) ||
+        navigation->radius < 0 || !isfinite(navigation->eye_height) || navigation->eye_height < 0 ||
+        !isfinite(navigation->step_height) || navigation->step_height < 0) return SULFUR_STATUS_INVALID_ARGUMENT;
+    if (mode == SULFUR_SCENE_NAV_NONE || mode == SULFUR_SCENE_NAV_LOOKAT) return SULFUR_STATUS_SUCCESS;
+    sulfur_scene_camera_pose result = *pose;
+    sulfur_vec3d vertical;
+    if (sulfur_vec3d_normalize(navigation->up,&vertical) != SULFUR_STATUS_SUCCESS) vertical = (sulfur_vec3d){0,1,0};
+    sulfur_vec3d forward = camera_vector(pose->orientation,(sulfur_vec3d){0,0,-1});
+    if (motion.yaw != 0 || motion.pitch != 0) {
+        const double elevation = sulfur_vec3d_dot(forward,vertical);
+        sulfur_vec3d horizontal = sulfur_vec3d_sub(forward,sulfur_vec3d_scale(vertical,elevation));
+        if (sulfur_vec3d_normalize(horizontal,&horizontal) != SULFUR_STATUS_SUCCESS) {
+            horizontal = sulfur_vec3d_cross(vertical,camera_vector(pose->orientation,(sulfur_vec3d){1,0,0}));
+            if (sulfur_vec3d_normalize(horizontal,&horizontal) != SULFUR_STATUS_SUCCESS) return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        sulfur_quatd yaw;
+        if (sulfur_quatd_from_axis_angle(vertical,motion.yaw,&yaw) != SULFUR_STATUS_SUCCESS) return SULFUR_STATUS_INVALID_ARGUMENT;
+        horizontal = camera_vector(yaw,horizontal);
+        const double pitch = fmax(-1.569,fmin(1.569,asin(fmax(-1,fmin(1,elevation))) + motion.pitch));
+        forward = sulfur_vec3d_add(sulfur_vec3d_scale(horizontal,cos(pitch)),sulfur_vec3d_scale(vertical,sin(pitch)));
+        const sulfur_status status = camera_basis(forward,vertical,&result.orientation);
+        if (status != SULFUR_STATUS_SUCCESS) return status;
+        if (mode == SULFUR_SCENE_NAV_EXAMINE) {
+            const sulfur_quatd rotation = sulfur_quatd_mul(result.orientation,sulfur_quatd_conjugate(pose->orientation));
+            result.origin = sulfur_vec3d_add(result.pivot,camera_vector(rotation,
+                sulfur_vec3d_sub(result.origin,result.pivot)));
+        }
+    }
+    sulfur_vec3d right = camera_vector(result.orientation,(sulfur_vec3d){1,0,0});
+    const sulfur_vec3d up = camera_vector(result.orientation,vertical);
+    if (mode == SULFUR_SCENE_NAV_EXAMINE) {
+        const double scale = exp(fmax(-8,fmin(8,-motion.zoom)));
+        if (result.orthographic) {
+            result.orthographic_size.x *= (float)scale;
+            result.orthographic_size.y *= (float)scale;
+        } else {
+            result.origin = sulfur_vec3d_add(result.pivot,sulfur_vec3d_scale(
+                sulfur_vec3d_sub(result.origin,result.pivot),scale));
+        }
+        const double height = result.orthographic ? result.orthographic_size.y :
+            2*tan(.5*result.vertical_fov)*sulfur_vec3d_length(sulfur_vec3d_sub(result.origin,result.pivot));
+        const sulfur_vec3d pan = sulfur_vec3d_add(sulfur_vec3d_scale(right,motion.pan_x*height),
+            sulfur_vec3d_scale(up,motion.pan_y*height));
+        result.origin = sulfur_vec3d_add(result.origin,pan);
+        result.pivot = sulfur_vec3d_add(result.pivot,pan);
+    } else {
+        const bool walk = mode == SULFUR_SCENE_NAV_WALK;
+        if (walk) {
+            if (sulfur_vec3d_normalize(sulfur_vec3d_sub(forward,sulfur_vec3d_scale(vertical,
+                sulfur_vec3d_dot(forward,vertical))),&forward) != SULFUR_STATUS_SUCCESS) {
+                forward = sulfur_vec3d_cross(vertical,right);
+            }
+            if (sulfur_vec3d_normalize(sulfur_vec3d_cross(forward,vertical),&right) != SULFUR_STATUS_SUCCESS) {
+                return SULFUR_STATUS_INVALID_ARGUMENT;
+            }
+        }
+        const sulfur_vec3d vector = sulfur_vec3d_add(sulfur_vec3d_scale(forward,motion.movement.z),
+            sulfur_vec3d_add(sulfur_vec3d_scale(right,motion.movement.x),sulfur_vec3d_scale(up,walk ? 0 : motion.movement.y)));
+        const double length = sulfur_vec3d_length(vector);
+        const sulfur_vec3d movement = sulfur_vec3d_scale(vector,navigation->speed*motion.seconds/fmax(1,length));
+        const double travel = sulfur_vec3d_length(movement);
+        if (!isfinite(travel)) return SULFUR_STATUS_INVALID_RANGE;
+        const double max_step = fmax(.025,navigation->radius*.5);
+        const unsigned steps = (unsigned)fmin(128,ceil(travel/max_step));
+        for (unsigned i = 0; i < steps; ++i) {
+            const sulfur_vec3d step = sulfur_vec3d_scale(movement,1.0/steps);
+            if (navigation_blocked(instance,result.origin,step,right,walk ? vertical : up,navigation,walk,collision)) break;
+            sulfur_vec3d candidate = sulfur_vec3d_add(result.origin,step);
+            if (walk && instance != NULL) {
+                sulfur_scene_ray_hit ground;
+                const double above = navigation->step_height;
+                const sulfur_vec3d start = sulfur_vec3d_add(candidate,sulfur_vec3d_scale(vertical,above));
+                if (sulfur_scene_instance_ray_cast(instance,(sulfur_rayd){start,sulfur_vec3d_scale(vertical,-1)},
+                    navigation->eye_height + 2*above,true,&ground) != SULFUR_STATUS_SUCCESS ||
+                    ground.occurrence == UINT32_MAX || sulfur_vec3d_dot(ground.normal,vertical) < .5) break;
+                candidate = sulfur_vec3d_add(start,sulfur_vec3d_scale(vertical,navigation->eye_height-ground.distance));
+            }
+            result.origin = candidate;
+        }
+        result.pivot = sulfur_vec3d_add(result.origin,sulfur_vec3d_scale(forward,
+            fmax(1,sulfur_vec3d_length(sulfur_vec3d_sub(pose->origin,pose->pivot)))));
+    }
+    if (!isfinite(result.origin.x) || !isfinite(result.origin.y) || !isfinite(result.origin.z) ||
+        (result.orthographic && (!(result.orthographic_size.x > 0) || !(result.orthographic_size.y > 0) ||
+         !isfinite(result.orthographic_size.x) || !isfinite(result.orthographic_size.y)))) return SULFUR_STATUS_INVALID_RANGE;
+    *pose = result;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_scene_camera_navigate(const sulfur_scene_instance *instance, sulfur_scene_camera_pose *pose,
+    const sulfur_scene_navigation *navigation, sulfur_scene_navigation_mode mode, sulfur_scene_navigation_motion motion)
+{
+    return sulfur_scene_camera_navigate_hit(instance,pose,navigation,mode,motion,NULL);
+}
+
+sulfur_status sulfur_scene_camera_focus(const sulfur_scene_instance *instance, sulfur_scene_camera_pose *pose,
+    sulfur_rayd ray, float aspect, bool *found)
+{
+    if (pose == NULL || found == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
+    *found = false;
+    sulfur_scene_ray_hit hit;
+    sulfur_status status = sulfur_scene_instance_ray_cast(instance,ray,pose->far_plane,false,&hit);
+    if (status != SULFUR_STATUS_SUCCESS || hit.occurrence == UINT32_MAX) return status;
+    sulfur_aabbd bounds;
+    status = sulfur_scene_instance_get_bounds(instance,hit.occurrence,&bounds);
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_scene_camera_frame(pose,bounds,aspect);
+    *found = status == SULFUR_STATUS_SUCCESS;
+    return status;
 }

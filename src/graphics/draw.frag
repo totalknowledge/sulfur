@@ -35,6 +35,8 @@ layout(location = 0) in vec4 surface_color;
 layout(location = 1) in vec2 surface_uv;
 #ifndef SULFUR_SHADOW
 layout(location = 0) out vec4 output_color;
+layout(location = 2) in vec3 world_position;
+layout(location = 4) in float fog_depth;
 #endif
 layout(std430, set = 0, binding = 0) readonly buffer MaterialData {
     vec4 material[];
@@ -43,7 +45,6 @@ layout(set = 0, binding = 1) uniform sampler2D diffuse_map;
 layout(set = 0, binding = 2) uniform sampler2D emissive_map;
 layout(set = 0, binding = 5) uniform sampler2D opacity_map;
 #ifdef SULFUR_MATERIAL_TRADITIONAL
-layout(location = 2) in vec3 world_position;
 layout(location = 3) in vec3 world_normal;
 layout(set = 0, binding = 3) uniform sampler2D specular_map;
 layout(set = 0, binding = 9) uniform sampler2D normal_map;
@@ -534,15 +535,17 @@ void main()
             dot(material[env + 6u], clip_ray), dot(material[env + 7u], clip_ray));
         vec3 ray = environment_direction(env, material_unit(direction));
         uint preview = uint(material[env + 4u].w);
-        vec3 sky = preview == 1u ? textureLod(environment_diffuse, ray, 0.0).rgb :
-            preview == 2u ? textureLod(environment_specular, ray, material[env + 8u].x * material[env + 4u].x).rgb :
-            textureLod(environment_radiance, ray, 0.0).rgb;
-        vec3 background = min(sky * environment_scale(env, material[env + 2u].w), vec3(1e30));
+        vec4 sky = preview == 1u ? textureLod(environment_diffuse, ray, 0.0) :
+            preview == 2u ? textureLod(environment_specular, ray, material[env + 8u].x * material[env + 4u].x) :
+            textureLod(environment_radiance, ray, 0.0);
+        if (sky.a == 0.0) discard;
+        vec3 background = min(sky.rgb / sky.a * environment_scale(env, material[env + 2u].w), vec3(1e30));
         if (parameters.srgb_attachment != 2u) {
             vec4 settings = material[base + 4u];
             background = min(sulfur_tone_map(background, settings.z, uint(settings.w)), vec3(1.0));
         }
-        output_color = vec4(parameters.srgb_attachment == 0u ? sulfur_linear_to_srgb(background) : background, 1.0);
+        float alpha = sky.a * (1.0 - material[env + 8u].y);
+        output_color = vec4((parameters.srgb_attachment == 0u ? sulfur_linear_to_srgb(background) : background)*alpha,alpha);
         return;
     }
 #endif
@@ -559,7 +562,7 @@ void main()
         diffuse.a * surface_color.a * sampled_diffuse.a;
     if ((flags.x & 16u) != 0u) {
         vec4 opacity = map_sample(opacity_map,4u,extra,flags.xy,map_uv(base,extra,4u,flags.w));
-        uint channel = uint(material[base + 4u].y);
+        uint channel = uint(material[base + 4u].y) & 7u;
         vec3 scalar = (flags.w & 16u) != 0u ? opacity.rgb : sulfur_linear_to_srgb(opacity.rgb);
         alpha *= clamp(map_scalar(material_scalar(vec4(scalar,opacity.a),channel),4u,extra),0.0,1.0);
     }
@@ -785,6 +788,20 @@ void main()
 #else
     color += base_color;
 #endif
+    uint fog_offset = uint(material[base + 4u].y) >> 3u;
+    if (fog_offset != 0u) {
+        bool explicit_depth = (flags.w & (1u << 17u)) != 0u;
+        uint fog = base + fog_offset;
+        vec4 settings = material[fog];
+        vec3 relative = world_position - material[fog + 4u].xyz;
+        float distance = explicit_depth ? fog_depth : length(vec3(dot(material[fog+1u].xyz,relative),
+            dot(material[fog+2u].xyz,relative),dot(material[fog+3u].xyz,relative)));
+        float range = explicit_depth ? 1.0 : settings.w;
+        float remaining = range - distance;
+        float transmission = remaining <= 0.0 ? 0.0 : material[fog+1u].w == 0.0 ?
+            remaining/range : exp(-distance/remaining);
+        color = mix(settings.rgb,color,transmission);
+    }
 #if defined(SULFUR_LIGHTING) || defined(SULFUR_IBL)
     if (parameters.srgb_attachment != 2u) {
         vec4 settings = material[base + 4u];

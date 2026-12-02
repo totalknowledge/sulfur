@@ -192,6 +192,7 @@ sulfur_status sulfur_mesh_build(const sulfur_mesh_batch *batch, const sulfur_mes
 sulfur_status sulfur_mesh_copy(const sulfur_mesh_asset *asset, const sulfur_mesh_mappings *mappings,
     const sulfur_mesh_limits *limits, sulfur_mesh **mesh);
 const sulfur_mesh_asset *sulfur_mesh_view(const sulfur_mesh *mesh);
+sulfur_status sulfur_mesh_set_fog_depths(sulfur_mesh *mesh, const float *depths, uint32_t count);
 sulfur_status sulfur_mesh_get_mappings(const sulfur_mesh *mesh, sulfur_mesh_mappings *mappings);
 sulfur_status sulfur_mesh_get_edit(sulfur_mesh *mesh, sulfur_mesh_edit *edit);
 sulfur_status sulfur_mesh_get_memory(const sulfur_mesh *mesh, sulfur_mesh_memory *memory);

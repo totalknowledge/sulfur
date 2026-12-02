@@ -2,6 +2,7 @@
 #include "tests/integration/visual_example.h"
 #include "examples/graphics/x3d_remote.h"
 
+#include <sulfur/animation.h>
 #include <sulfur/format/x3d_static_scene.h>
 #include <sulfur/format/svg.h>
 #include <sulfur/graphics_scene.h>
@@ -14,6 +15,8 @@
 #include <stdatomic.h>
 #include <pthread.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <time.h>
 
 #define WEB3D_EXAMPLES "/x3d/content/examples/"
 #define ARCHIVE "https://www.web3d.org" WEB3D_EXAMPLES "X3dForWebAuthors/"
@@ -23,13 +26,31 @@
 #define GROUPING "Chapter03Grouping/"
 #define MATERIALS "Chapter05AppearanceMaterialTextures/"
 #define INDEXED "Chapter06GeometryPointsLinesPolygons/"
+#define ANIMATION "Chapter07EventAnimationInterpolation/"
+#define INTERACTIVITY "Chapter08UserInteractivity/"
+#define ENVIRONMENT_SENSORS "Chapter12EnvironmentSensorSound/"
+#define SCRIPTING "Chapter09EventUtilitiesScripting/"
+#define ELEVATION_FIXTURE "examples/graphics/elevation_grid/"
+#define GEOMETRY2D "Chapter10Geometry2D/"
+#define EXTRUSION_FIXTURE "examples/graphics/extrusion/"
+#define BASIC "https://www.web3d.org" WEB3D_EXAMPLES "Basic/course/"
+#define NURBS "https://www.web3d.org" WEB3D_EXAMPLES "Basic/NURBS/"
+#define NURBS_FIXTURE "examples/graphics/nurbs/"
+#define CAMERA_FIXTURE "examples/graphics/cameras/"
+#define VIEWING "Chapter04ViewingNavigation/"
 #define LIGHTING "Chapter11LightingEnvironmentalEffects/"
 #define TRIANGLES "Chapter13GeometryTrianglesQuadrilaterals/"
 #define ENTRY(title, chapter, file, category, milestone) {title, ARCHIVE chapter file ".x3d", category, \
-    milestone, "Web3D · X3D for Web Authors", ARCHIVE_LICENSE}
+    milestone, "Web3D · X3D for Web Authors", ARCHIVE_LICENSE, NULL}
+
+#define PLANAR_ENTRY(title, file) {title, ARCHIVE GEOMETRY2D file ".x3d", "Geometry2D", title, \
+    "Web3D · X3D for Web Authors", ARCHIVE_LICENSE, NULL}
+
+#define NURBS_ENTRY(title, file) {title, NURBS file ".x3d", "NURBS", title, \
+    "Web3D · Basic NURBS", ARCHIVE_LICENSE, NULL}
 
 static const struct gallery_entry {
-    const char *title, *url, *category, *milestone, *source, *license;
+    const char *title, *url, *category, *milestone, *source, *license, *authored_path;
 } manifest[] = {
     ENTRY("Empty Scene", HEADER, "EmptyScene", "Document", "XML inspection"),
     ENTRY("Header, Profile, Component, Unit and Meta", HEADER, "HeaderProfileComponentUnitMetaExample", "Metadata", "XML inspection"),
@@ -86,17 +107,125 @@ static const struct gallery_entry {
     ENTRY("Spotlight Color", LIGHTING, "SpotLightColor", "Lighting", "Authored lights"),
     ENTRY("Spotlight Visualization", LIGHTING, "SpotLightVisualization", "Lighting", "Authored lights"),
     {"Bounding Box Illustration", ARCHIVE GROUPING "BoundingBoxIllustration.x3d",
-        "Inline", "External bounds", "Web3D · X3D for Web Authors", ARCHIVE_LICENSE},
+        "Inline", "External bounds", "Web3D · X3D for Web Authors", ARCHIVE_LICENSE, NULL},
     {"Coordinate Axes Inline", ARCHIVE GROUPING "CoordinateAxesInlineExample.x3d",
-        "Inline", "Coordinate systems", "Web3D · X3D for Web Authors", ARCHIVE_LICENSE},
+        "Inline", "Coordinate systems", "Web3D · X3D for Web Authors", ARCHIVE_LICENSE, NULL},
     {"Kelp Forest Inline", ARCHIVE GROUPING "InlineKelpForest.x3d",
-        "Inline", "Nested external resources", "Web3D · X3D for Web Authors", ARCHIVE_LICENSE},
+        "Inline", "Nested external resources", "Web3D · X3D for Web Authors", ARCHIVE_LICENSE, NULL},
+    {"Nonplanar Quadrilaterals", ARCHIVE INDEXED "ElevationGridNonPlanarQuadrilaterals.x3d", "ElevationGrid",
+        "Surface triangulation", "Web3D · X3D for Web Authors", ARCHIVE_LICENSE, NULL},
+    {"Simple Wave Animation", ARCHIVE SCRIPTING "ElevationGridSimpleWaveAnimation.x3d", "ElevationGrid",
+        "Initial wave surface", "Web3D · X3D for Web Authors", ARCHIVE_LICENSE, NULL},
+    {"Elevation Grid", NULL, "ElevationGrid", "Grid attributes", "Sulfur-authored regression scene",
+        NULL, ELEVATION_FIXTURE "SulfurElevationGrid.x3d"},
+    {"Pentagon Extrusion", ARCHIVE INDEXED "ExtrusionPentagon.x3d", "Extrusion", "Tapered polygon",
+        "Web3D · X3D for Web Authors", ARCHIVE_LICENSE, NULL},
+    {"Room Walls", ARCHIVE INDEXED "ExtrusionRoomWalls.x3d", "Extrusion", "Concave wall profile",
+        "Web3D · X3D for Web Authors", ARCHIVE_LICENSE, NULL},
+    {"Pentagon Cross-Section Comparison", ARCHIVE INDEXED "ExtrusionPentagonCrossSectionItss.x3d",
+        "Extrusion", "Surface comparison", "Web3D · X3D for Web Authors", ARCHIVE_LICENSE, NULL},
+    {"Textured Pentagon Comparison", ARCHIVE INDEXED "ExtrusionPentagonCrossSectionItssTexture.x3d",
+        "Extrusion", "Texture mapping", "Web3D · X3D for Web Authors", ARCHIVE_LICENSE, NULL},
+    {"X3D Book Website Logo", ARCHIVE INDEXED "X3dBookWebsiteLogo.x3d", "Extrusion", "Extruded logo",
+        "Web3D · X3D for Web Authors", ARCHIVE_LICENSE, NULL},
+    {"Extrusion Heart", BASIC "ExtrusionHeart.x3d", "Extrusion", "Concave cross-section",
+        "Web3D · Basic course", ARCHIVE_LICENSE, NULL},
+    {"Extrusion Ship", BASIC "ExtrusionExampleShip.x3d", "Extrusion", "Multiple extrusions",
+        "Web3D · Basic course", ARCHIVE_LICENSE, NULL},
+    {"Extrusion Geometry", NULL, "Extrusion", "Frames, caps and texture seams",
+        "Sulfur-authored regression scene", NULL, EXTRUSION_FIXTURE "SulfurExtrusion.x3d"},
+    PLANAR_ENTRY("Circular Arcs", "Arc2dExample"),
+    PLANAR_ENTRY("Filled Arcs", "ArcClose2dExample"),
+    PLANAR_ENTRY("Circle Outlines", "Circle2dExample"),
+    PLANAR_ENTRY("Disks and Annuli", "Disk2dExample"),
+    PLANAR_ENTRY("Planar Polylines", "Polyline2dExample"),
+    PLANAR_ENTRY("Planar Points", "Polypoint2dExample"),
+    PLANAR_ENTRY("Rectangles", "Rectangle2dExample"),
+    PLANAR_ENTRY("Planar Triangles", "TriangleSet2dExample"),
+    PLANAR_ENTRY("Geometry2D Summary", "Summary2D"),
+    NURBS_ENTRY("NURBS Curves", "NurbsCurveExample"),
+    NURBS_ENTRY("Rational NURBS Patch", "NurbsPatch"),
+    NURBS_ENTRY("NURBS Patch Solidity", "NurbsPatchSolid"),
+    NURBS_ENTRY("Textured NURBS Patch", "NurbsPatchImageTexture"),
+    NURBS_ENTRY("NURBS Patch Surface", "NurbsPatchSurfaceExample"),
+    NURBS_ENTRY("Large NURBS Patch", "NurbsPatchSurfaceExampleLarge"),
+    NURBS_ENTRY("Möbius NURBS Patches", "MobiusNurbs"),
+    NURBS_ENTRY("Trimmed NURBS Surface", "NurbsTrimmedSurfaceExample"),
+    NURBS_ENTRY("Centered Trim Hole", "HoleCentered"),
+    NURBS_ENTRY("Offset Trim Hole", "HoleSmallOffset"),
+    NURBS_ENTRY("Large Offset Trim Hole", "HoleLargeOffset"),
+    NURBS_ENTRY("Composite Trim Hole", "TrimmedNurbsWithHole"),
+    NURBS_ENTRY("Trimming Contours", "TrimmingContourExample"),
+    {"NURBS Surface Geometry", NULL, "NURBS", "Curves, trimming, sweeps and shared boundaries",
+        "Sulfur-authored regression scene", NULL, NURBS_FIXTURE "SulfurNurbs.x3d"},
+    {"Authored Viewpoints", ARCHIVE VIEWING "ViewpointExample.x3d", "Cameras", "Perspective viewpoints",
+        "Web3D · X3D for Web Authors", ARCHIVE_LICENSE, NULL},
+    {"Navigation Modes", ARCHIVE VIEWING "NavigationInfoExample.x3d", "Navigation", "Navigation preferences",
+        "Web3D · X3D for Web Authors", ARCHIVE_LICENSE, NULL},
+    {"Camera-facing Billboards", ARCHIVE VIEWING "BillboardExample.x3d", "Navigation", "Camera-dependent transforms",
+        "Web3D · X3D for Web Authors", ARCHIVE_LICENSE, NULL},
+    {"Navigation Collision", ARCHIVE VIEWING "CollisionExample.x3d", "Navigation", "Collision bounds",
+        "Web3D · X3D for Web Authors", ARCHIVE_LICENSE, NULL},
+    {"Viewpoint Binding", ARCHIVE VIEWING "BindingOperations.x3d", "Cameras", "Bindable nodes",
+        "Web3D · X3D for Web Authors", ARCHIVE_LICENSE, NULL},
+    {"Distance Levels", ARCHIVE GROUPING "LODExample.x3d", "Navigation", "Level of detail",
+        "Web3D · X3D for Web Authors", ARCHIVE_LICENSE, NULL},
+    {"Distance Levels with Different Shapes", ARCHIVE GROUPING "LodWithDifferentShapes.x3d", "Navigation", "Level of detail",
+        "Web3D · X3D for Web Authors", ARCHIVE_LICENSE, NULL},
+    {"Sky and Ground Gradients", ARCHIVE LIGHTING "BackgroundColorsOnly.x3d", "Background", "Angular gradients",
+        "Web3D · X3D for Web Authors", ARCHIVE_LICENSE, NULL},
+    {"Panorama Images", ARCHIVE LIGHTING "BackgroundImagesOnly.x3d", "Background", "Six panorama faces",
+        "Web3D · X3D for Web Authors", ARCHIVE_LICENSE, NULL},
+    {"Kelp Forest Background", ARCHIVE LIGHTING "BackgroundKelpForestMain.x3d", "Background", "Panorama and Inline",
+        "Web3D · X3D for Web Authors", ARCHIVE_LICENSE, NULL},
+    {"Texture Background", ARCHIVE LIGHTING "TextureBackgroundExample.x3d", "Background", "Six textures",
+        "Web3D · X3D for Web Authors", ARCHIVE_LICENSE, NULL},
+    {"Kelp Forest Texture Background", ARCHIVE LIGHTING "TextureBackgroundKelpForestMain.x3d", "Background", "Texture panorama and Inline",
+        "Web3D · X3D for Web Authors", ARCHIVE_LICENSE, NULL},
+    {"Kelp Forest Fog", ARCHIVE LIGHTING "FogKelpForestMain.x3d", "Fog", "Global fog",
+        "Web3D · X3D for Web Authors", ARCHIVE_LICENSE, NULL},
+    {"Background Selection", ARCHIVE LIGHTING "BackgroundSelector.x3d", "Background", "Bindable backgrounds",
+        "Web3D · X3D for Web Authors", ARCHIVE_LICENSE, NULL},
+    {"Background Sequencer", ARCHIVE LIGHTING "BackgroundSequencer.x3d", "Background", "Initial background",
+        "Web3D · X3D for Web Authors", ARCHIVE_LICENSE, NULL},
+    {"Background Time of Day", ARCHIVE LIGHTING "BackgroundTimeOfDay.x3d", "Background", "Authored gradient",
+        "Web3D · X3D for Web Authors", ARCHIVE_LICENSE, NULL},
+    {"Camera and Atmosphere", NULL, "Cameras and backgrounds", "Camera, navigation, fog and panorama",
+        "Sulfur-authored regression scene", NULL, CAMERA_FIXTURE "SulfurCameraAtmosphere.x3d"},
+    {"TimeSensor Chaining", ARCHIVE ANIMATION "TimeSensorChaining.x3d", "TimeSensor", "TimeSensor inspection",
+        "Web3D · X3D for Web Authors", ARCHIVE_LICENSE, NULL},
+    {"TimeSensor Animation Chain", ARCHIVE ANIMATION "HelloX3dAuthorsAnimationChain.x3d", "TimeSensor", "TimeSensor inspection",
+        "Web3D · X3D for Web Authors", ARCHIVE_LICENSE, NULL},
+    {"TimeSensor and Color Interpolation", ARCHIVE ANIMATION "ColorInterpolatorExample.x3d", "TimeSensor", "TimeSensor inspection",
+        "Web3D · X3D for Web Authors", ARCHIVE_LICENSE, NULL},
+    {"TimeSensor Playback", NULL, "TimeSensor", "Looping, inactive and disabled sensors",
+        "Sulfur-authored regression scene", NULL, CAMERA_FIXTURE "SulfurTimeSensors.x3d"},
+    {"Scalar Interpolation", ARCHIVE ANIMATION "ScalarInterpolatorExample.x3d", "Interpolation", "ScalarInterpolator",
+        "Web3D · X3D for Web Authors", ARCHIVE_LICENSE, NULL},
+    {"Position and Orientation Interpolation", ARCHIVE ANIMATION "PositionOrientationInterpolatorsExample.x3d", "Interpolation", "Position and orientation",
+        "Web3D · X3D for Web Authors", ARCHIVE_LICENSE, NULL},
+    {"2D Position Interpolation", ARCHIVE ANIMATION "PositionInterpolator2dExample.x3d", "Interpolation", "PositionInterpolator2D",
+        "Web3D · X3D for Web Authors", ARCHIVE_LICENSE, NULL},
+    {"Normal and Coordinate Interpolation", ARCHIVE ANIMATION "NormalInterpolatorExample.x3d", "Interpolation", "Normals and coordinates",
+        "Web3D · X3D for Web Authors", ARCHIVE_LICENSE, NULL},
+    {"2D Coordinate Interpolation", ARCHIVE ANIMATION "CoordinateInterpolator2dExample.x3d", "Interpolation",
+        "2D coordinate arrays", "Web3D · X3D for Web Authors", ARCHIVE_LICENSE, NULL},
+    ENTRY("User Interactivity Sensor Nodes", INTERACTIVITY, "UserInteractivitySensorNodes", "Sensors", "Pointer and keyboard sensors"),
+    ENTRY("Touch Sensor Pump House", INTERACTIVITY, "TouchSensorPumpHouse", "Sensors", "Hold the pump housing to animate"),
+    ENTRY("Plane Sensor Pump House", INTERACTIVITY, "PlaneSensorPumpHouse", "Sensors", "Drag the amplitude marker"),
+    ENTRY("Cylinder Sensor Pump House", INTERACTIVITY, "CylinderSensorPumpHouse", "Sensors", "Drag the handle to rotate"),
+    ENTRY("Sphere Sensor Lefty", INTERACTIVITY, "SphereSensorLefty", "Sensors", "Drag the sphere to turn Lefty"),
+    ENTRY("Key Sensor Lefty", INTERACTIVITY, "KeySensorLefty", "Sensors", "Click the viewport to focus keyboard input"),
+    ENTRY("String Sensor Example", INTERACTIVITY, "StringSensorExample", "Sensors", "Click the viewport, type, then press Enter"),
+    ENTRY("Doors", INTERACTIVITY, "Doors", "Sensors", "Press the left door or click and release the right door"),
+    ENTRY("Proximity Sensor Single", ENVIRONMENT_SENSORS, "ProximitySensorSingle", "Sensors", "Navigate into the sensor region"),
+    ENTRY("Visibility Sensor Kelp Forest", ENVIRONMENT_SENSORS, "VisibilitySensorKelpForestMain", "Sensors", "View the sensor region"),
+    ENTRY("Collision Kelp Forest", ENVIRONMENT_SENSORS, "CollisionKelpForestMain", "Sensors", "Authored navigation collision settings"),
 };
 
 enum { SCENE_COUNT = sizeof(manifest) / sizeof(manifest[0]) };
 enum { PREVIOUS, NEXT, REFRESH, BUTTON_COUNT };
 enum { NAVIGATION, NAV_TITLE, INFORMATION, FEATURE, FILENAME, VIEWPOINT, VIEWPORT, FOOTER, LAYOUT_PANES };
-enum { GALLERY_MARGIN = 24 };
 
 struct gallery_load {
     pthread_t thread;
@@ -109,7 +238,17 @@ struct gallery_load {
 typedef struct gallery {
     sulfur_window *window;
     sulfur_ui_context *ui;
+    sulfur_input_context *input;
+    sulfur_event_loop *loop;
+    sulfur_event_timer sensor_timer;
+    uint32_t sensor_count;
+    sulfur_input_text_session_id scene_text_session;
+    sulfur_input_device_id capture_device, keyboard_device;
+    bool scene_focus, keyboard_focused;
+    double sensor_epoch;
+    sulfur_status sensor_status;
     sulfur_ui_button *buttons[BUTTON_COUNT];
+    sulfur_x3d_runtime *runtime;
     sulfur_svg *arrows[2];
     struct gallery_load *load, *shown_load;
     sulfur_x3d_document *document;
@@ -122,8 +261,10 @@ typedef struct gallery {
     sulfur_graphics_font *font;
     sulfur_graphics_target *scene_target;
     sulfur_window_rect scene_bounds;
-    uint32_t viewpoint;
-    bool scene_dirty, inspect;
+    uint32_t viewpoint, movement, drag;
+    double pointer_x, pointer_y, navigation_time;
+    bool scene_dirty, inspect, animated, pointer_in_scene;
+    sulfur_scene_navigation_mode navigation_mode;
     size_t selected, shown, scroll, last_scroll;
     bool redraw, load_pending, error;
     uint64_t window_id;
@@ -140,8 +281,128 @@ static void note(gallery *state, bool error, const char *format, ...)
     state->redraw = true;
 }
 
+static double navigation_now(void);
+static float viewport_aspect(const gallery *state);
+static sulfur_scene_navigation_mode preferred_mode(sulfur_scene_navigation navigation);
+
+static double sensor_now(const gallery *state)
+{
+    return state->sensor_epoch + navigation_now();
+}
+
+struct gallery_scene_revision {
+    uint64_t spatial, material, light;
+};
+
+static struct gallery_scene_revision scene_revision(const gallery *state)
+{
+    return (struct gallery_scene_revision){sulfur_scene_instance_revision(state->instance),
+        sulfur_scene_instance_material_revision(state->instance),sulfur_scene_instance_lighting_revision(state->instance)};
+}
+
+static void sync_sensor_view(gallery *state,struct gallery_scene_revision before)
+{
+    const uint32_t bound = sulfur_scene_instance_binding(state->instance,SULFUR_SCENE_BIND_VIEWPOINT).occurrence;
+    const sulfur_x3d_scene_info *scene = sulfur_x3d_get_scene_info(state->model);
+    uint32_t current;
+    if (sulfur_x3d_get_viewpoint(state->model,state->viewpoint,&current) == SULFUR_STATUS_SUCCESS && current != bound) {
+        for (uint32_t i = 0; i < scene->viewpoint_count; ++i) {
+            if (sulfur_x3d_get_viewpoint(state->model,i,&current) == SULFUR_STATUS_SUCCESS && current == bound) {
+                state->viewpoint = i;
+                state->navigation_mode = preferred_mode(sulfur_scene_instance_navigation(state->instance,bound));
+                state->scene_dirty = true;
+                break;
+            }
+        }
+    }
+    const struct gallery_scene_revision after = scene_revision(state);
+    state->scene_dirty |= before.spatial != after.spatial || before.material != after.material || before.light != after.light;
+    state->redraw |= state->scene_dirty || state->inspect || state->renderer == NULL;
+}
+
+static void tick_sensors(void *user);
+
+static sulfur_status schedule_sensors(gallery *state,double now)
+{
+    if (state->sensor_count == 0) return SULFUR_STATUS_SUCCESS;
+    if (state->sensor_timer != 0) {
+        const sulfur_status status = sulfur_event_loop_cancel_timer(state->loop,state->sensor_timer);
+        if (status != SULFUR_STATUS_SUCCESS) return status;
+        state->sensor_timer = 0;
+    }
+    const double next = sulfur_time_sensors_deadline(state->instance,.05);
+    if (!isfinite(next)) return SULFUR_STATUS_SUCCESS;
+    const uint64_t delay = (uint64_t)fmin(86400e9,fmax(10000000,(next-now)*1e9));
+    return sulfur_event_loop_after(state->loop,delay,tick_sensors,state,&state->sensor_timer);
+}
+
+static sulfur_status update_text_session(gallery *state)
+{
+    const bool wanted = state->scene_focus && state->keyboard_focused && sulfur_x3d_runtime_has_text_sensor(state->runtime);
+    sulfur_input_text_session_id active = 0;
+    (void)sulfur_input_text_session_get_active(state->input,state->window_id,&active);
+    if (state->scene_text_session != 0 && (!wanted || active != state->scene_text_session)) {
+        if (active == state->scene_text_session) {
+            sulfur_status status = sulfur_input_text_session_cancel(state->input,state->scene_text_session);
+            if (status == SULFUR_STATUS_SUCCESS) status = sulfur_input_text_session_stop(state->input,state->scene_text_session);
+            if (status != SULFUR_STATUS_SUCCESS) return status;
+            active = 0;
+        }
+        state->scene_text_session = 0;
+    }
+    if (wanted && active == 0) {
+        return sulfur_input_text_session_start(state->input,state->window_id,
+            &(const sulfur_input_text_config){.purpose = SULFUR_INPUT_TEXT_PURPOSE_GENERAL},&state->scene_text_session);
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static sulfur_status finish_sensor_update(gallery *state,double now,struct gallery_scene_revision before,sulfur_status status)
+{
+    if (status == SULFUR_STATUS_SUCCESS) {
+        sync_sensor_view(state,before);
+        status = update_text_session(state);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) status = schedule_sensors(state,now);
+    return status;
+}
+
+static void tick_sensors(void *user)
+{
+    gallery *state = user;
+    state->sensor_timer = 0;
+    if (state->runtime == NULL) return;
+    const double now = sensor_now(state);
+    const struct gallery_scene_revision before = scene_revision(state);
+    const sulfur_status status = sulfur_x3d_runtime_step(state->runtime,now,viewport_aspect(state));
+    state->sensor_status = finish_sensor_update(state,now,before,status);
+}
+
+static sulfur_status cancel_scene_input(gallery *state)
+{
+    state->scene_focus = false;
+    state->capture_device = 0;
+    if (state->runtime == NULL) return update_text_session(state);
+    const double now = sensor_now(state);
+    const struct gallery_scene_revision before = scene_revision(state);
+    const sulfur_status status = sulfur_x3d_runtime_cancel_input(state->runtime,now);
+    return finish_sensor_update(state,now,before,status);
+}
+
 static sulfur_status release_scene(gallery *state)
 {
+    state->scene_focus = false;
+    state->capture_device = 0;
+    if (state->scene_text_session != 0) {
+        const sulfur_status status = update_text_session(state);
+        if (status != SULFUR_STATUS_SUCCESS) return status;
+    }
+    if (state->sensor_timer != 0) {
+        const sulfur_status cancelled = sulfur_event_loop_cancel_timer(state->loop,state->sensor_timer);
+        if (cancelled != SULFUR_STATUS_SUCCESS) return cancelled;
+        state->sensor_timer = 0;
+    }
+    state->sensor_count = 0;
     if (state->renderer != NULL) {
         if (state->scene_target != NULL) {
             const sulfur_status status = sulfur_graphics_target_wait(state->scene_target);
@@ -155,6 +416,8 @@ static sulfur_status release_scene(gallery *state)
         }
         state->renderer = NULL;
     }
+    sulfur_x3d_runtime_destroy(state->runtime);
+    state->runtime = NULL;
     sulfur_scene_instance_destroy(state->instance);
     sulfur_x3d_destroy(state->model);
     state->instance = NULL;
@@ -162,16 +425,43 @@ static sulfur_status release_scene(gallery *state)
     return SULFUR_STATUS_SUCCESS;
 }
 
+static float viewport_aspect(const gallery *state)
+{
+    return state->scene_bounds.width > 0 && state->scene_bounds.height > 0 ?
+        (float)state->scene_bounds.width / (float)state->scene_bounds.height : 1;
+}
+
+static double navigation_now(void)
+{
+    struct timespec time;
+    return clock_gettime(CLOCK_MONOTONIC,&time) == 0 ? (double)time.tv_sec + (double)time.tv_nsec * 1e-9 : 0;
+}
+
+static sulfur_scene_navigation_mode preferred_mode(sulfur_scene_navigation navigation)
+{
+    for (uint32_t i = 0; i < navigation.mode_count; ++i) {
+        if (navigation.modes[i] == SULFUR_SCENE_NAV_ANY) return SULFUR_SCENE_NAV_EXAMINE;
+        if (sulfur_scene_navigation_allows(&navigation,navigation.modes[i])) return navigation.modes[i];
+    }
+    return SULFUR_SCENE_NAV_NONE;
+}
+
 static bool show_document(gallery *state, sulfur_x3d_document *document, sulfur_x3d *model, const char *source)
 {
     sulfur_scene_instance *instance = NULL;
+    sulfur_x3d_runtime *runtime = NULL;
     sulfur_graphics_scene_renderer *renderer = NULL;
     sulfur_status status = SULFUR_STATUS_SUCCESS;
     const sulfur_scene_asset *asset = sulfur_x3d_get_scene(model);
-    if (status == SULFUR_STATUS_SUCCESS && asset->mesh_count != 0) {
-        status = sulfur_scene_instance_create(asset, &instance);
+    uint32_t sensor_count = 0;
+    status = sulfur_scene_instance_create(asset,&instance);
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_time_sensors_prepare(instance,&sensor_count);
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_x3d_runtime_create(model,instance,&runtime);
+    if (status == SULFUR_STATUS_SUCCESS && (asset->mesh_count != 0 ||
+        asset->initial_bindings[SULFUR_SCENE_BIND_BACKGROUND] != 0)) {
         if (status == SULFUR_STATUS_SUCCESS) {
-            status = sulfur_x3d_select_viewpoint(model, instance, 0);
+            status = sulfur_x3d_select_viewpoint_at(model,instance,sulfur_x3d_get_scene_info(model)->initial_viewpoint,
+                viewport_aspect(state),navigation_now());
         }
         if (status == SULFUR_STATUS_SUCCESS) {
             status = sulfur_graphics_scene_renderer_create(state->graphics, instance, &renderer);
@@ -187,6 +477,7 @@ static bool show_document(gallery *state, sulfur_x3d_document *document, sulfur_
         if (renderer != NULL) {
             (void)sulfur_graphics_scene_renderer_destroy(renderer);
         }
+        sulfur_x3d_runtime_destroy(runtime);
         sulfur_scene_instance_destroy(instance);
         sulfur_x3d_destroy(model);
         sulfur_x3d_document_destroy(document);
@@ -198,13 +489,23 @@ static bool show_document(gallery *state, sulfur_x3d_document *document, sulfur_
     state->document = document;
     state->model = model;
     state->instance = instance;
+    state->runtime = runtime;
+    sulfur_x3d_runtime_trace(runtime,renderer == NULL);
     state->renderer = renderer;
+    state->sensor_count = sensor_count;
     state->viewpoint = sulfur_x3d_get_scene_info(model)->initial_viewpoint;
+    uint32_t occurrence;
+    if (instance != NULL && sulfur_x3d_get_viewpoint(model,state->viewpoint,&occurrence) == SULFUR_STATUS_SUCCESS) {
+        state->navigation_mode = preferred_mode(sulfur_scene_instance_navigation(instance,occurrence));
+    }
+    state->movement = state->drag = 0;
+    state->animated = false;
     state->scene_dirty = true;
     state->inspect = false;
     state->shown = state->selected;
     state->scroll = 0;
     state->last_scroll = 0;
+    if (sensor_count != 0 || sulfur_x3d_runtime_sensor_count(runtime) != 0) tick_sensors(state);
     const sulfur_x3d_info *info = sulfur_x3d_get_info(document);
     const sulfur_x3d_scene_info *scene = sulfur_x3d_get_scene_info(model);
     const char *milestone = renderer == NULL ? "Parsed only" :
@@ -243,7 +544,24 @@ static bool gallery_cancelled(void *user)
 static void *load_scene_worker(void *user)
 {
     struct gallery_load *job = user;
-    job->status = x3d_remote_open(&job->remote, manifest[job->selection].url);
+    const struct gallery_entry *entry = &manifest[job->selection];
+    if (entry->url != NULL) {
+        job->status = x3d_remote_open(&job->remote, entry->url);
+    } else {
+        sulfur_x3d_config config;
+        sulfur_x3d_config_default(&config);
+        config.cancelled = gallery_cancelled;
+        config.cancel_user = job;
+        job->remote.label = "Loading authored scene failed";
+        job->status = sulfur_x3d_document_load_file(entry->authored_path,&config,&job->remote.diagnostic,&job->remote.document);
+        if (job->status == SULFUR_STATUS_SUCCESS) {
+            job->remote.label = "Conversion failed";
+            job->status = sulfur_x3d_document_convert(job->remote.document,&job->remote.diagnostic,&job->remote.model);
+        }
+        if (job->status == SULFUR_STATUS_SUCCESS) {
+            job->remote.label = "Sulfur-authored XML";
+        }
+    }
     atomic_store_explicit(&job->done, true, memory_order_release);
     return NULL;
 }
@@ -272,6 +590,8 @@ static void start_scene_load(gallery *state)
 
 static void select_scene(gallery *state, size_t selection)
 {
+    if (state->runtime != NULL) state->sensor_status = cancel_scene_input(state);
+    state->movement = state->drag = 0;
     state->selected = selection;
     note(state, false, "Loading X3D and external resources…");
     if (state->load != NULL) {
@@ -290,7 +610,7 @@ static void poll_scene_load(gallery *state)
     state->load = NULL;
     if (!atomic_load_explicit(&job->cancelled, memory_order_relaxed)) {
         if (job->status == SULFUR_STATUS_SUCCESS) {
-            const bool shown = show_document(state, job->remote.document, job->remote.model, "remote XML");
+            const bool shown = show_document(state, job->remote.document, job->remote.model, job->remote.label);
             job->remote.document = NULL;
             job->remote.model = NULL;
             if (shown) {
@@ -344,16 +664,155 @@ static sulfur_event_flow window_changed(const void *payload, void *user)
     const sulfur_window_event *event = payload;
     gallery *state = user;
     if (event->window == state->window) {
+        if (event->kind == SULFUR_WINDOW_CLOSE_REQUESTED && state->runtime != NULL) {
+            state->sensor_status = cancel_scene_input(state);
+        }
         state->redraw = true;
     }
     return SULFUR_EVENT_CONTINUE;
+}
+
+static sulfur_scene_viewport scene_viewport(const gallery *state)
+{
+    const sulfur_window_rect bounds = state->scene_bounds;
+    return (sulfur_scene_viewport){bounds.x,bounds.y,bounds.width,bounds.height};
+}
+
+static sulfur_status navigate(gallery *state, sulfur_scene_navigation_motion motion, bool focus, bool restore, bool all)
+{
+    const float aspect = viewport_aspect(state);
+    uint32_t occurrence;
+    sulfur_status status = sulfur_x3d_get_viewpoint(state->model,state->viewpoint,&occurrence);
+    if (status != SULFUR_STATUS_SUCCESS) return status;
+    if (restore) status = sulfur_scene_instance_set_camera_pose(state->instance,occurrence,aspect,NULL);
+    sulfur_scene_camera_pose pose;
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_scene_instance_camera_pose(state->instance,occurrence,aspect,&pose);
+    if (status != SULFUR_STATUS_SUCCESS) return status;
+    uint32_t collision = UINT32_MAX;
+    if (all) {
+        sulfur_aabbd bounds;
+        bool found;
+        status = sulfur_scene_instance_visible_bounds(state->instance,&bounds,&found);
+        if (status == SULFUR_STATUS_SUCCESS && found) status = sulfur_scene_camera_frame(&pose,bounds,aspect);
+    } else if (focus) {
+        sulfur_rayd ray;
+        double distance;
+        bool found = false;
+        status = sulfur_scene_camera_pointer_ray(&pose,scene_viewport(state),
+            (sulfur_vec2d){state->pointer_x,state->pointer_y},&ray,&distance);
+        if (status == SULFUR_STATUS_SUCCESS) status = sulfur_scene_camera_focus(state->instance,&pose,ray,aspect,&found);
+        if (status == SULFUR_STATUS_SUCCESS && !found) return status;
+    } else if (!restore) {
+        const sulfur_scene_navigation configuration = sulfur_scene_instance_navigation(state->instance,occurrence);
+        status = sulfur_scene_camera_navigate_hit(state->instance,&pose,&configuration,state->navigation_mode,motion,&collision);
+    }
+    if (status == SULFUR_STATUS_SUCCESS && (!restore || all)) {
+        status = sulfur_scene_instance_set_camera_pose(state->instance,occurrence,aspect,&pose);
+    }
+    if (status == SULFUR_STATUS_SUCCESS && sulfur_x3d_runtime_sensor_count(state->runtime) != 0) {
+        const double now = sensor_now(state);
+        const struct gallery_scene_revision before = scene_revision(state);
+        status = sulfur_x3d_runtime_collision(state->runtime,now,collision);
+        status = finish_sensor_update(state,now,before,status);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        state->animated = false;
+        state->scene_dirty = true;
+        state->redraw = true;
+    }
+    return status;
+}
+
+static bool viewport_contains(const gallery *state, double x, double y)
+{
+    const sulfur_window_rect bounds = state->scene_bounds;
+    return x >= bounds.x && y >= bounds.y && x - bounds.x < bounds.width && y - bounds.y < bounds.height;
+}
+
+static sulfur_status navigation_tick(gallery *state)
+{
+    if (state->renderer == NULL || (!state->animated && state->movement == 0)) return SULFUR_STATUS_SUCCESS;
+    const double now = navigation_now();
+    const double elapsed = fmin(.1,fmax(0,now-state->navigation_time));
+    state->navigation_time = now;
+    if (state->animated) {
+        const sulfur_status status = sulfur_scene_instance_advance_camera(state->instance,viewport_aspect(state),now,
+            &state->animated);
+        if (status != SULFUR_STATUS_SUCCESS) return status;
+        state->scene_dirty = true;
+        state->redraw = true;
+        if (sulfur_x3d_runtime_sensor_count(state->runtime) != 0) {
+            const double timestamp = sensor_now(state);
+            const struct gallery_scene_revision before = scene_revision(state);
+            const sulfur_status stepped = sulfur_x3d_runtime_step(state->runtime,timestamp,viewport_aspect(state));
+            const sulfur_status status = finish_sensor_update(state,timestamp,before,stepped);
+            if (status != SULFUR_STATUS_SUCCESS) return status;
+        }
+    }
+    if (state->movement != 0 && elapsed > 0) {
+        const uint32_t keys = state->movement;
+        const sulfur_scene_navigation_motion motion = {.seconds = elapsed,.movement = {
+            (double)((keys >> 3) & 1)-(double)((keys >> 1) & 1),
+            (double)((keys >> 5) & 1)-(double)((keys >> 4) & 1),
+            (double)(keys & 1)-(double)((keys >> 2) & 1)}};
+        return navigate(state,motion,false,false,false);
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static sulfur_x3d_key_action x3d_key_action(size_t key)
+{
+    if (key >= KEY_F1 && key <= KEY_F10) return (sulfur_x3d_key_action)(SULFUR_X3D_KEY_F1 + key-KEY_F1);
+    switch (key) {
+    case KEY_F11: return (sulfur_x3d_key_action)11;
+    case KEY_F12: return SULFUR_X3D_KEY_F12;
+    case KEY_HOME: return SULFUR_X3D_KEY_HOME;
+    case KEY_END: return SULFUR_X3D_KEY_END;
+    case KEY_PAGEUP: return SULFUR_X3D_KEY_PAGE_UP;
+    case KEY_PAGEDOWN: return SULFUR_X3D_KEY_PAGE_DOWN;
+    case KEY_UP: return SULFUR_X3D_KEY_UP;
+    case KEY_DOWN: return SULFUR_X3D_KEY_DOWN;
+    case KEY_LEFT: return SULFUR_X3D_KEY_LEFT;
+    case KEY_RIGHT: return SULFUR_X3D_KEY_RIGHT;
+    case KEY_BACKSPACE: return SULFUR_X3D_KEY_BACKSPACE;
+    case KEY_ENTER: case KEY_KPENTER: return SULFUR_X3D_KEY_ENTER;
+    case KEY_ESC: return SULFUR_X3D_KEY_ESCAPE;
+    default: return SULFUR_X3D_KEY_CHARACTER;
+    }
+}
+
+static bool gallery_key_reserved(const sulfur_input_event *event,bool string_focus,bool moving)
+{
+    switch (event->control_index) {
+    case KEY_F11: case KEY_HOME: return true;
+    case KEY_I: case KEY_V: case KEY_B: case KEY_N:
+        return !string_focus || (event->modifiers & SULFUR_INPUT_MOD_CONTROL) != 0;
+    case KEY_W: case KEY_A: case KEY_S: case KEY_D: case KEY_Q: case KEY_E:
+        return moving && !string_focus;
+    default: return false;
+    }
+}
+
+static sulfur_status scene_pointer_input(gallery *state,const sulfur_input_event *event,sulfur_x3d_pointer_phase phase,
+    bool *captured)
+{
+    const sulfur_scene_viewport viewport = scene_viewport(state);
+    if (!(viewport.width > 0 && viewport.height > 0)) return SULFUR_STATUS_SUCCESS;
+    const double now = sensor_now(state);
+    const struct gallery_scene_revision before = scene_revision(state);
+    const sulfur_status status = sulfur_x3d_runtime_pointer(state->runtime,now,viewport,
+        (sulfur_vec2d){event->x,event->y},phase,captured);
+    return finish_sensor_update(state,now,before,status);
 }
 
 static sulfur_event_flow input_event(const void *payload, void *user)
 {
     const sulfur_input_event *event = payload;
     gallery *state = user;
-    if (event->window_id != state->window_id) {
+    const bool lost = event->kind == SULFUR_INPUT_EVENTS_LOST ||
+        (event->kind == SULFUR_INPUT_DEVICE_DISCONNECTED &&
+            (event->device_id == state->capture_device || event->device_id == state->keyboard_device));
+    if (event->window_id != state->window_id && !lost) {
         return SULFUR_EVENT_CONTINUE;
     }
     if ((event->kind == SULFUR_INPUT_KEY_PRESSED || event->kind == SULFUR_INPUT_KEY_REPEATED) &&
@@ -375,36 +834,225 @@ static sulfur_event_flow input_event(const void *payload, void *user)
         }
         return SULFUR_EVENT_STOP;
     }
-    if (event->kind == SULFUR_INPUT_KEY_PRESSED && state->renderer != NULL) {
-        if (event->control_index == KEY_I) {
-            state->inspect = !state->inspect;
-            state->redraw = true;
-        } else if (event->control_index == KEY_V) {
-            const sulfur_x3d_scene_info *scene = sulfur_x3d_get_scene_info(state->model);
-            const uint32_t next = (state->viewpoint + 1) % scene->viewpoint_count;
-            sulfur_status status = sulfur_x3d_select_viewpoint(state->model, state->instance, next);
-            if (status == SULFUR_STATUS_SUCCESS) {
-                status = sulfur_graphics_scene_renderer_prepare(state->renderer, SULFUR_DEFORMATION_AUTO);
-            }
-            if (status == SULFUR_STATUS_SUCCESS) {
-                state->viewpoint = next;
-                state->scene_dirty = true;
-                state->redraw = true;
-            } else {
-                if (sulfur_x3d_select_viewpoint(state->model, state->instance, state->viewpoint) == SULFUR_STATUS_SUCCESS) {
-                    (void)sulfur_graphics_scene_renderer_prepare(state->renderer, SULFUR_DEFORMATION_AUTO);
-                }
-                note(state, true, "Viewpoint change failed · %s", sulfur_status_string(status));
-            }
+    if (event->kind == SULFUR_INPUT_FOCUS_CHANGED) {
+        state->keyboard_focused = event->focused;
+        state->keyboard_device = event->device_id;
+    }
+    if ((event->kind == SULFUR_INPUT_FOCUS_CHANGED && !event->focused) || lost) {
+        state->movement = state->drag = 0;
+        state->pointer_in_scene = false;
+        state->sensor_status = cancel_scene_input(state);
+    } else if (event->kind == SULFUR_INPUT_POINTER_LEFT) {
+        state->drag = 0;
+        state->pointer_in_scene = false;
+        if (!state->inspect && state->renderer != NULL && sulfur_x3d_runtime_has_pointer_sensors(state->runtime)) {
+            bool captured = false;
+            state->sensor_status = scene_pointer_input(state,event,SULFUR_X3D_POINTER_LEAVE,&captured);
         }
     }
-    if (event->kind == SULFUR_INPUT_SCROLLED && event->control_index == 0 && event->value != 0) {
+    const bool inspect = state->renderer == NULL || state->inspect;
+    if (inspect && state->document != NULL && event->kind == SULFUR_INPUT_SCROLLED &&
+        event->control_index == 0 && event->value != 0) {
         if (event->value > 0) {
             state->scroll = state->scroll < 3 ? 0 : state->scroll - 3;
         } else {
             state->scroll = state->last_scroll - state->scroll < 3 ? state->last_scroll : state->scroll + 3;
         }
         state->redraw = true;
+        return SULFUR_EVENT_CONTINUE;
+    }
+    if (state->renderer == NULL) {
+        return SULFUR_EVENT_CONTINUE;
+    }
+    const sulfur_scene_navigation_mode mode = state->navigation_mode;
+    const bool moving = mode == SULFUR_SCENE_NAV_WALK || mode == SULFUR_SCENE_NAV_FLY;
+    sulfur_status status = SULFUR_STATUS_SUCCESS;
+    const bool string_focus = state->scene_focus && sulfur_x3d_runtime_has_text_sensor(state->runtime);
+    const bool reserved = gallery_key_reserved(event,string_focus,moving);
+    const bool keyboard = event->kind == SULFUR_INPUT_KEY_PRESSED || event->kind == SULFUR_INPUT_KEY_RELEASED ||
+        event->kind == SULFUR_INPUT_KEY_REPEATED || event->kind == SULFUR_INPUT_TEXT_COMMITTED ||
+        event->kind == SULFUR_INPUT_MODIFIERS_CHANGED;
+    if (keyboard && (!reserved || event->kind == SULFUR_INPUT_MODIFIERS_CHANGED) && !inspect &&
+        state->scene_focus && state->keyboard_focused && state->load == NULL) {
+        sulfur_input_text_session_id active = 0;
+        (void)sulfur_input_text_session_get_active(state->input,state->window_id,&active);
+        if ((active == 0 || active == state->scene_text_session) &&
+            (event->text_session_id == 0 || event->text_session_id == state->scene_text_session)) {
+            const double now = sensor_now(state);
+            const struct gallery_scene_revision before = scene_revision(state);
+            bool consumed = false;
+            status = sulfur_x3d_runtime_key_input(state->runtime,now,event,x3d_key_action(event->control_index),&consumed);
+            if (consumed || status != SULFUR_STATUS_SUCCESS) {
+                state->sensor_status = finish_sensor_update(state,now,before,status);
+                return SULFUR_EVENT_STOP;
+            }
+        }
+    }
+    if (event->kind == SULFUR_INPUT_KEY_PRESSED && reserved) {
+        if (event->control_index == KEY_I) {
+            if (!inspect) state->sensor_status = cancel_scene_input(state);
+            state->inspect = !inspect;
+            sulfur_x3d_runtime_trace(state->runtime,state->inspect);
+            state->movement = state->drag = 0;
+            state->redraw = true;
+        } else if (event->control_index == KEY_V) {
+            const sulfur_x3d_scene_info *scene = sulfur_x3d_get_scene_info(state->model);
+            uint32_t occurrence;
+            sulfur_scene_camera_pose pose;
+            status = sulfur_x3d_get_viewpoint(state->model,state->viewpoint,&occurrence);
+            if (status == SULFUR_STATUS_SUCCESS) {
+                status = sulfur_scene_instance_camera_pose(state->instance,occurrence,viewport_aspect(state),&pose);
+            }
+            for (uint32_t i = 1; status == SULFUR_STATUS_SUCCESS && i < scene->viewpoint_count; ++i) {
+                const uint32_t next = (state->viewpoint + i) % scene->viewpoint_count;
+                status = sulfur_x3d_get_viewpoint(state->model,next,&occurrence);
+                if (status != SULFUR_STATUS_SUCCESS ||
+                    !sulfur_scene_instance_viewpoint_available(state->instance,occurrence,pose.origin)) continue;
+                status = sulfur_x3d_select_viewpoint_at(state->model,state->instance,next,viewport_aspect(state),navigation_now());
+                if (status == SULFUR_STATUS_SUCCESS) {
+                    state->viewpoint = next;
+                    state->navigation_mode = preferred_mode(sulfur_scene_instance_navigation(state->instance,occurrence));
+                    state->movement = state->drag = 0;
+                    state->animated = state->scene_dirty = state->redraw = true;
+                }
+                break;
+            }
+        } else if (event->control_index == KEY_HOME && !inspect) {
+            const bool fit = (event->modifiers & SULFUR_INPUT_MOD_SHIFT) != 0;
+            status = navigate(state,(sulfur_scene_navigation_motion){0},false,!fit,fit);
+        } else if (event->control_index == KEY_B && !inspect) {
+            const sulfur_scene_asset *asset = sulfur_scene_instance_get_asset(state->instance);
+            const sulfur_scene_binding bound = sulfur_scene_instance_binding(state->instance,SULFUR_SCENE_BIND_BACKGROUND);
+            const uint32_t first = bound.occurrence == UINT32_MAX ? 0 : (bound.occurrence + 1) % asset->node_count;
+            for (uint32_t i = 0; i < asset->node_count; ++i) {
+                const uint32_t next = (first + i) % asset->node_count;
+                if (asset->nodes[next].background == NULL || next == bound.occurrence) continue;
+                status = sulfur_scene_instance_bind(state->instance,SULFUR_SCENE_BIND_BACKGROUND,next,true,navigation_now());
+                if (status == SULFUR_STATUS_SUCCESS) state->scene_dirty = state->redraw = true;
+                break;
+            }
+        } else if (event->control_index == KEY_N && !inspect) {
+            uint32_t occurrence;
+            status = sulfur_x3d_get_viewpoint(state->model,state->viewpoint,&occurrence);
+            if (status == SULFUR_STATUS_SUCCESS) {
+                const sulfur_scene_navigation config = sulfur_scene_instance_navigation(state->instance,occurrence);
+                for (unsigned i = 1; i < SULFUR_SCENE_NAV_ANY; ++i) {
+                    const sulfur_scene_navigation_mode candidate = (mode + i) % SULFUR_SCENE_NAV_ANY;
+                    if (sulfur_scene_navigation_allows(&config,candidate)) {
+                        state->navigation_mode = candidate;
+                        state->movement = state->drag = 0;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    if (event->kind == SULFUR_INPUT_KEY_PRESSED || event->kind == SULFUR_INPUT_KEY_RELEASED) {
+        static const uint32_t keys[] = {KEY_W,KEY_A,KEY_S,KEY_D,KEY_Q,KEY_E};
+        for (unsigned i = 0; i < sizeof(keys)/sizeof(keys[0]); ++i) {
+            if (event->control_index == keys[i]) {
+                if (event->kind == SULFUR_INPUT_KEY_RELEASED) state->movement &= ~(1U << i);
+                else if (!inspect && !string_focus && moving && (i < 4 || mode == SULFUR_SCENE_NAV_FLY)) {
+                    if (state->movement == 0) state->navigation_time = navigation_now();
+                    state->movement |= 1U << i;
+                }
+            }
+        }
+    }
+    if (event->kind == SULFUR_INPUT_BUTTON_PRESSED || event->kind == SULFUR_INPUT_BUTTON_RELEASED) {
+        sulfur_input_control control;
+        if (sulfur_input_control_get(state->input,event->device_id,event->control_index,&control) == SULFUR_STATUS_SUCCESS &&
+            (control.native_code == BTN_LEFT || control.native_code == BTN_MIDDLE)) {
+            const bool pressing = event->kind == SULFUR_INPUT_BUTTON_PRESSED;
+            const bool in_scene = !inspect && state->load == NULL && viewport_contains(state,event->x,event->y);
+            if (pressing) {
+                if (in_scene) {
+                    state->scene_focus = true;
+                    status = update_text_session(state);
+                } else if (state->scene_focus) {
+                    status = cancel_scene_input(state);
+                }
+            }
+            if (control.native_code == BTN_LEFT && status == SULFUR_STATUS_SUCCESS &&
+                sulfur_x3d_runtime_has_pointer_sensors(state->runtime) && (pressing ? in_scene && state->capture_device == 0 : event->device_id == state->capture_device)) {
+                bool captured = false;
+                status = scene_pointer_input(state,event,pressing ? SULFUR_X3D_POINTER_PRESS : SULFUR_X3D_POINTER_RELEASE,
+                    &captured);
+                if (!pressing || captured || status != SULFUR_STATUS_SUCCESS) {
+                    state->capture_device = pressing && captured ? event->device_id : 0;
+                    state->movement = state->drag = 0;
+                    state->sensor_status = status;
+                    return SULFUR_EVENT_STOP;
+                }
+            }
+            if (event->kind == SULFUR_INPUT_BUTTON_RELEASED && control.native_code == state->drag) state->drag = 0;
+            if (event->kind == SULFUR_INPUT_BUTTON_PRESSED && !inspect && mode != SULFUR_SCENE_NAV_NONE &&
+                viewport_contains(state,event->x,event->y)) {
+                state->pointer_x = event->x;
+                state->pointer_y = event->y;
+                if (mode == SULFUR_SCENE_NAV_LOOKAT) {
+                    if (control.native_code == BTN_LEFT) status = navigate(state,(sulfur_scene_navigation_motion){0},true,false,false);
+                } else {
+                    state->drag = control.native_code;
+                }
+            }
+        }
+    } else if (event->kind == SULFUR_INPUT_POINTER_MOVED || event->kind == SULFUR_INPUT_POINTER_ENTERED) {
+        state->pointer_in_scene = viewport_contains(state,event->x,event->y);
+        const double dx = event->x - state->pointer_x, dy = event->y - state->pointer_y;
+        state->pointer_x = event->x;
+        state->pointer_y = event->y;
+        if (!inspect && state->load == NULL && sulfur_x3d_runtime_has_pointer_sensors(state->runtime) &&
+            ((state->capture_device == 0 && state->drag == 0) || state->capture_device == event->device_id)) {
+            bool captured = false;
+            status = scene_pointer_input(state,event,SULFUR_X3D_POINTER_MOVE,&captured);
+            if (status != SULFUR_STATUS_SUCCESS || state->capture_device == event->device_id) {
+                state->sensor_status = status;
+                return SULFUR_EVENT_STOP;
+            }
+        }
+        if (!inspect && state->drag != 0 && (dx != 0 || dy != 0)) {
+            sulfur_scene_navigation_motion motion = {0};
+            if (state->drag == BTN_LEFT) {
+                motion.yaw = -.007 * dx;
+                motion.pitch = -.007 * dy;
+            } else if (mode == SULFUR_SCENE_NAV_EXAMINE && state->scene_bounds.height > 0) {
+                motion.pan_x = -dx / state->scene_bounds.height;
+                motion.pan_y = dy / state->scene_bounds.height;
+            }
+            status = navigate(state,motion,false,false,false);
+        }
+    } else if (event->kind == SULFUR_INPUT_SCROLLED && event->control_index == 0 && event->value != 0) {
+        if (!inspect && state->capture_device == 0 && state->pointer_in_scene && mode == SULFUR_SCENE_NAV_EXAMINE) {
+            status = navigate(state,(sulfur_scene_navigation_motion){.zoom = event->value * .12},false,false,false);
+        }
+    }
+    if (status != SULFUR_STATUS_SUCCESS) note(state,true,"Navigation failed · %s",sulfur_status_string(status));
+    return SULFUR_EVENT_CONTINUE;
+}
+
+static sulfur_event_flow viewport_input_priority(const void *payload,void *user)
+{
+    const sulfur_input_event *event = payload;
+    gallery *state = user;
+    if (event->window_id != state->window_id) return SULFUR_EVENT_CONTINUE;
+    const bool motion = event->kind == SULFUR_INPUT_POINTER_MOVED || event->kind == SULFUR_INPUT_POINTER_ENTERED;
+    if (state->capture_device != 0 && event->device_id == state->capture_device) {
+        if (motion || event->kind == SULFUR_INPUT_POINTER_LEFT || event->kind == SULFUR_INPUT_BUTTON_RELEASED) {
+            (void)input_event(payload,user);
+            return SULFUR_EVENT_STOP;
+        }
+        if (event->kind == SULFUR_INPUT_BUTTON_PRESSED || event->kind == SULFUR_INPUT_SCROLLED) return SULFUR_EVENT_STOP;
+    }
+    if (state->scene_focus && ((event->kind == SULFUR_INPUT_KEY_PRESSED && event->control_index == KEY_TAB) ||
+        (event->kind == SULFUR_INPUT_BUTTON_PRESSED && !viewport_contains(state,event->x,event->y)))) {
+        state->sensor_status = cancel_scene_input(state);
+    }
+    if (motion && state->pointer_in_scene && !viewport_contains(state,event->x,event->y) &&
+        !state->inspect && state->renderer != NULL && sulfur_x3d_runtime_has_pointer_sensors(state->runtime)) {
+        state->pointer_in_scene = false;
+        bool captured = false;
+        state->sensor_status = scene_pointer_input(state,event,SULFUR_X3D_POINTER_LEAVE,&captured);
     }
     return SULFUR_EVENT_CONTINUE;
 }
@@ -480,6 +1128,73 @@ static void details(gallery *state, inspector *tree, inspector *fields, const su
                 container != NULL ? " · " : "", container != NULL ? container : "", suffix);
         }
     }
+    const uint32_t routes = sulfur_x3d_route_count(state->model);
+    static const char *const statuses[] = {"Connected","Duplicate","Invalid","Unsupported"};
+    static const char *const types[] = {
+        [SULFUR_X3D_SFBOOL] = "SFBool", [SULFUR_X3D_SFINT32] = "SFInt32", [SULFUR_X3D_SFTIME] = "SFTime",
+        [SULFUR_X3D_SFFLOAT] = "SFFloat", [SULFUR_X3D_SFSTRING] = "SFString", [SULFUR_X3D_SFVEC2F] = "SFVec2f", [SULFUR_X3D_SFVEC3F] = "SFVec3f",
+        [SULFUR_X3D_SFROTATION] = "SFRotation", [SULFUR_X3D_SFCOLOR] = "SFColor", [SULFUR_X3D_MFFLOAT] = "MFFloat",
+        [SULFUR_X3D_MFVEC2F] = "MFVec2f", [SULFUR_X3D_MFVEC3F] = "MFVec3f",
+    };
+    for (uint32_t i = 0; i < 6; ++i) {
+        const sulfur_x3d_sensor_output *output = sulfur_x3d_runtime_sensor_output(state->runtime,i);
+        if (output == NULL) break;
+        const sulfur_x3d_sensor_info *sensor = sulfur_x3d_runtime_sensor(state->runtime,output->sensor);
+        if (output->type == SULFUR_X3D_SFSTRING) {
+            row(fields,accent,0,"%s #%u.%s · %s",sensor->node_type,sensor->source_node,output->field,output->text);
+        } else {
+            row(fields,accent,0,"%s #%u.%s · %.6f",sensor->node_type,sensor->source_node,output->field,output->timestamp);
+        }
+    }
+    for (uint32_t i = 0; i < sulfur_x3d_runtime_sensor_count(state->runtime); ++i) {
+        const sulfur_x3d_sensor_info *sensor = sulfur_x3d_runtime_sensor(state->runtime,i);
+        row(fields,bright,0,"%s #%u · %s · %s%s",sensor->node_type,sensor->source_node,
+            sensor->enabled ? "Enabled" : "Disabled",sensor->active ? "Active" : "Idle",sensor->over ? " · Over" : "");
+        if (sensor->description[0] != '\0') row(fields,muted,1,"%s",sensor->description);
+        if (sensor->field == NULL) continue;
+        if (sensor->type == SULFUR_X3D_SFSTRING) row(fields,muted,1,"%s · %.6f · %s",sensor->field,sensor->timestamp,sensor->text);
+        else row(fields,muted,1,"%s · %.6f · %.4g %.4g %.4g %.4g",sensor->field,sensor->timestamp,
+            sensor->value[0],sensor->value[1],sensor->value[2],sensor->value[3]);
+    }
+    for (uint32_t i = 0; i < routes; ++i) {
+        const sulfur_x3d_route_info *route = sulfur_x3d_get_route(state->model,i);
+        row(fields,route->status == SULFUR_X3D_ROUTE_ACTIVE ? bright : warning,0,"%s.%s -> %s.%s",
+            route->from_node,route->from_field,route->to_node,route->to_field);
+        const char *type = (unsigned)route->type < sizeof(types)/sizeof(*types) ? types[route->type] : NULL;
+        row(fields,muted,1,"%s%s%s · document %u · line %zu",statuses[route->status],type != NULL ? " · " : "",
+            type != NULL ? type : "",route->document,route->diagnostic.line);
+        const sulfur_x3d_route_trace *trace = sulfur_x3d_runtime_get_trace(state->runtime,i);
+        if (trace != NULL && trace->deliveries != 0) {
+            char value[100] = "";
+            size_t used = 0;
+            for (size_t j = 0; j < trace->component_count && j < 4 && used < sizeof(value); ++j) {
+                const int written = snprintf(value+used,sizeof(value)-used,"%s%.4g",j == 0 ? "" : ", ",trace->value[j]);
+                if (written > 0) used += (size_t)written;
+            }
+            if (route->type == SULFUR_X3D_SFSTRING) {
+                row(fields,muted,1,"%llu deliveries · %.9f · %s",
+                    (unsigned long long)trace->deliveries,trace->timestamp,trace->text);
+            } else {
+                row(fields,muted,1,"%llu deliveries · %.9f · (%s%s)",
+                    (unsigned long long)trace->deliveries,trace->timestamp,value,trace->component_count > 4 ? ", ..." : "");
+            }
+            if (trace->result != SULFUR_STATUS_SUCCESS) {
+                row(fields,warning,1,"Update rejected · %s",sulfur_status_string(trace->result));
+            }
+        } else if (route->diagnostic.reason[0] != '\0') {
+            row(fields,muted,1,"%s",route->diagnostic.reason);
+        }
+    }
+    if (state->sensor_count != 0) row(fields,accent,0,"TimeSensor");
+    for (uint32_t i = 0; i < state->sensor_count; ++i) {
+        sulfur_time_sensor_state sensor;
+        if (sulfur_time_sensor_get(state->instance,i,&sensor) != SULFUR_STATUS_SUCCESS) continue;
+        row(fields,bright,0,"%s · %s · %s · %s",sensor.name != NULL ? sensor.name : "TimeSensor",
+            sensor.inputs.enabled ? "Enabled" : "Disabled",sensor.active ? "Active" : "Inactive",
+            sensor.paused ? "Paused" : "Resumed");
+        row(fields,muted,1,"%.3gs cycle · %.3f fraction · %.3fs elapsed",
+            sensor.inputs.cycle_interval,sensor.fraction,sensor.elapsed);
+    }
     for (size_t i = 0; i < info->metadata_count; ++i) {
         const sulfur_x3d_metadata *entry = sulfur_x3d_get_metadata(state->document, i);
         if (entry->kind == SULFUR_X3D_META) {
@@ -535,8 +1250,9 @@ static sulfur_status draw(gallery *state, sulfur_graphics_target *target, const 
     const float left = (float)viewport.x, available = (float)viewport.width;
     const float right = left + available, middle = left + available * .46f;
     const float panel_top = (float)viewport.y, panel_bottom = panel_top + (float)viewport.height;
-    const float footer_top = (float)footer.y;
-    const float footer_width = (float)footer.width;
+    const float footer_left = (float)footer.x + 12;
+    const float footer_top = (float)footer.y + 7;
+    const float footer_width = (float)footer.width - 24;
     inspector view = {.target = target, .status = sulfur_graphics_clear(target, background)};
     if (view.status == SULFUR_STATUS_SUCCESS) {
         view.status = sulfur_graphics_set_orthographic(target, 0, width, 0, height);
@@ -553,10 +1269,11 @@ static sulfur_status draw(gallery *state, sulfur_graphics_target *target, const 
         state->selected + 1, SCENE_COUNT, manifest[state->selected].title);
     layout_label(&view, state, state->bounds[FEATURE], accent, 15, SULFUR_GRAPHICS_TEXT_LEFT, "%s%s",
         entry->category, state->renderer != NULL ? " · I Inspect" : "");
-    const char *filename = strrchr(entry->url, '/');
+    const char *resource = entry->url != NULL ? entry->url : entry->authored_path;
+    const char *filename = strrchr(resource, '/');
     layout_label(&view, state, state->bounds[FILENAME], muted, 15, SULFUR_GRAPHICS_TEXT_CENTER, "%s%s",
         state->document != NULL && state->shown != state->selected ? "Previous · " : "",
-        filename != NULL ? filename + 1 : entry->url);
+        filename != NULL ? filename + 1 : resource);
     const sulfur_x3d_info *document = sulfur_x3d_get_info(state->document);
     if (state->renderer != NULL) {
         const sulfur_x3d_scene_info *scene = sulfur_x3d_get_scene_info(state->model);
@@ -571,7 +1288,7 @@ static sulfur_status draw(gallery *state, sulfur_graphics_target *target, const 
                 scene->viewpoint_count > 1 ? "V · " : "", state->viewpoint + 1, scene->viewpoint_count, camera->name);
         }
         if (!inspecting) {
-            label(&view, muted, left, footer_top + 45, 13, footer_width,
+            label(&view, muted, footer_left, footer_top + 45, 13, footer_width,
                 "%s · X3D %s %s · %u meshes · %u occurrences · %zu unsupported", entry->source,
                 document->version, document->profile, asset->mesh_count, asset->node_count, scene->unsupported_count);
         }
@@ -583,7 +1300,7 @@ static sulfur_status draw(gallery *state, sulfur_graphics_target *target, const 
         label(&view, accent, left + 14, panel_top + 29, 16, middle - left - 22, "Scene hierarchy");
         label(&view, accent, middle + 14, panel_top + 29, 16, right - middle - 24,
             "Fields, metadata and resource URLs");
-        const size_t rows = (size_t)((panel_bottom - panel_top - 62) / 21);
+        const size_t rows = (size_t)fmaxf(0,(panel_bottom-panel_top-62)/21);
         inspector tree = {.target = target, .status = view.status, .x = left + 14, .baseline = panel_top + 54,
             .width = middle - left - 24, .offset = state->scroll, .capacity = rows};
         inspector fields = tree;
@@ -599,7 +1316,7 @@ static sulfur_status draw(gallery *state, sulfur_graphics_target *target, const 
             state->scroll = state->last_scroll;
             state->redraw = true;
         }
-        label(&view, muted, left, footer_top + 45, 13, footer_width,
+        label(&view, muted, footer_left, footer_top + 45, 13, footer_width,
             "%s · %s · %u unsupported nodes, %zu raw fields%s", entry->source, entry->category,
             document->unsupported_nodes, document->unsupported_fields, state->last_scroll == 0 ? "" : " · Scroll for more");
     } else if (state->document == NULL) {
@@ -610,9 +1327,9 @@ static sulfur_status draw(gallery *state, sulfur_graphics_target *target, const 
         view.status = sulfur_graphics_text_measure(state->graphics, "F11 Fullscreen", 13, &hint_width);
     }
     const float hint_space = footer_width > hint_width * 2 ? hint_width + 16 : 0;
-    label(&view, state->error ? warning : accent, left, footer_top + 19, 15, footer_width - hint_space, "%s", state->status);
+    label(&view, state->error ? warning : accent, footer_left, footer_top + 19, 15, footer_width - hint_space, "%s", state->status);
     if (hint_space > 0) {
-        label(&view, muted, left + footer_width - hint_width, footer_top + 19, 13, hint_width + 1, "F11 Fullscreen");
+        label(&view, muted, footer_left + footer_width - hint_width, footer_top + 19, 13, hint_width + 1, "F11 Fullscreen");
     }
     if (view.status == SULFUR_STATUS_SUCCESS) {
         view.status = sulfur_ui_render(state->ui, target, info->display_scale);
@@ -624,8 +1341,11 @@ static sulfur_status gallery_layout(gallery *state, sulfur_pane *root)
 {
     const sulfur_layout_size fill = {SULFUR_LAYOUT_SIZE_FILL, 1};
     const sulfur_pane_layout root_layout = {.mode = SULFUR_PANE_LAYOUT_COLUMN,
-        .horizontal = SULFUR_LAYOUT_STRETCH_X, .gap = 6, .padding = {GALLERY_MARGIN, 12, GALLERY_MARGIN, 12}};
-    const sulfur_pane_layout row = {.mode = SULFUR_PANE_LAYOUT_ROW, .vertical = SULFUR_LAYOUT_MIDDLE, .gap = 12};
+        .horizontal = SULFUR_LAYOUT_STRETCH_X};
+    const sulfur_pane_layout row = {.mode = SULFUR_PANE_LAYOUT_ROW, .vertical = SULFUR_LAYOUT_MIDDLE, .gap = 12,
+        .padding = {.left = 12,.right = 12,.top = 7,.bottom = 7}};
+    sulfur_pane_layout info_row = row;
+    info_row.padding.top = info_row.padding.bottom = 5;
     const sulfur_pane_layout leaf = {0};
     const struct {
         const sulfur_pane_layout *layout;
@@ -633,14 +1353,14 @@ static sulfur_status gallery_layout(gallery *state, sulfur_pane *root)
         uint32_t parent;
         size_t position;
     } panes[LAYOUT_PANES] = {
-        [NAVIGATION] = {&row, {.height = {SULFUR_LAYOUT_SIZE_FIXED, 42}}, LAYOUT_PANES, 0},
+        [NAVIGATION] = {&row, {.height = {SULFUR_LAYOUT_SIZE_FIXED, 56}}, LAYOUT_PANES, 0},
         [NAV_TITLE] = {&leaf, {.width = fill, .height = fill}, NAVIGATION, 0},
-        [INFORMATION] = {&row, {.height = {SULFUR_LAYOUT_SIZE_FIXED, 25}}, LAYOUT_PANES, 1},
+        [INFORMATION] = {&info_row, {.height = {SULFUR_LAYOUT_SIZE_FIXED, 35}}, LAYOUT_PANES, 1},
         [FEATURE] = {&leaf, {.width = fill, .height = fill}, INFORMATION, 0},
         [FILENAME] = {&leaf, {.width = fill, .height = fill}, INFORMATION, 1},
         [VIEWPOINT] = {&leaf, {.width = fill, .height = fill}, INFORMATION, 2},
         [VIEWPORT] = {&leaf, {.height = fill, .reserve_hidden = true}, LAYOUT_PANES, 2},
-        [FOOTER] = {&leaf, {.height = {SULFUR_LAYOUT_SIZE_FIXED, 50}}, LAYOUT_PANES, 3},
+        [FOOTER] = {&leaf, {.height = {SULFUR_LAYOUT_SIZE_FIXED, 64}}, LAYOUT_PANES, 3},
     };
     sulfur_status status = sulfur_pane_set_layout(root, &root_layout);
     for (uint32_t i = 0; i < LAYOUT_PANES && status == SULFUR_STATUS_SUCCESS; ++i) {
@@ -691,7 +1411,7 @@ static sulfur_status render_scene(gallery *state)
     }
 
     uint32_t occurrence;
-    sulfur_graphics_scene_draw draw = {.depth = {.test = true, .write = true, .cull = SULFUR_GRAPHICS_CULL_BACK}};
+    sulfur_graphics_scene_draw draw = {.draw_background = true,.depth = {.test = true, .write = true, .cull = SULFUR_GRAPHICS_CULL_BACK}};
     const sulfur_scene_asset *asset = sulfur_scene_instance_get_asset(state->instance);
     for (uint32_t i = 0; i < asset->light_count; ++i) {
         const sulfur_scene_light *light = &asset->lights[i];
@@ -701,7 +1421,17 @@ static sulfur_status render_scene(gallery *state)
             break;
         }
     }
-    sulfur_status status = sulfur_x3d_get_viewpoint(state->model, state->viewpoint, &occurrence);
+    sulfur_status status = sulfur_x3d_update_view(state->model,state->instance,state->viewpoint,viewport_aspect(state));
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_graphics_scene_renderer_prepare(state->renderer,SULFUR_DEFORMATION_AUTO);
+        if (status == SULFUR_STATUS_RESOURCE_BUSY && state->scene_target != NULL) {
+            status = sulfur_graphics_target_wait(state->scene_target);
+            if (status == SULFUR_STATUS_SUCCESS) {
+                status = sulfur_graphics_scene_renderer_prepare(state->renderer,SULFUR_DEFORMATION_AUTO);
+            }
+        }
+    }
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_x3d_get_viewpoint(state->model,state->viewpoint,&occurrence);
     if (status == SULFUR_STATUS_SUCCESS) {
         status = sulfur_graphics_scene_camera_prepare(state->instance, occurrence,
             (float)state->scene_bounds.width / (float)state->scene_bounds.height, &draw.camera);
@@ -712,7 +1442,7 @@ static sulfur_status render_scene(gallery *state)
     if (status != SULFUR_STATUS_SUCCESS) {
         return status;
     }
-    const sulfur_vec3f rgb = sulfur_x3d_get_scene_info(state->model)->background;
+    const sulfur_vec3f rgb = {0};
     status = sulfur_graphics_clear(state->scene_target, (sulfur_graphics_color){rgb.x, rgb.y, rgb.z, 1});
     if (status == SULFUR_STATUS_SUCCESS) {
         status = sulfur_graphics_scene_renderer_draw(state->renderer, state->scene_target, &draw);
@@ -754,7 +1484,7 @@ int main(int argc, char **argv)
 {
     gallery state = {.redraw = true};
     uint32_t limit = 0;
-    uint32_t scene = 1;
+    uint32_t scene = 0;
     for (int i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--window") == 0) {
             continue;
@@ -770,6 +1500,9 @@ int main(int argc, char **argv)
             fputs("Usage: x3d [--scene N] [--frames N]\n", stderr);
             return 1;
         }
+    }
+    if (scene == 0) {
+        scene = 1;
     }
     sulfur_event_context *events = NULL;
     sulfur_event_loop *loop = NULL;
@@ -787,10 +1520,16 @@ int main(int argc, char **argv)
     sulfur_status status = sulfur_event_context_create(NULL, &events);
 #define STEP(expression) if (status == SULFUR_STATUS_SUCCESS) status = (expression)
     STEP(sulfur_event_loop_create(events, NULL, &loop));
+    state.loop = loop;
+    struct timespec realtime;
+    if (clock_gettime(CLOCK_REALTIME,&realtime) == 0) {
+        state.sensor_epoch = (double)realtime.tv_sec + (double)realtime.tv_nsec*1e-9 - navigation_now();
+    }
     STEP(sulfur_window_context_create(&windows));
     STEP(sulfur_window_attach_event_loop(windows, loop));
     STEP(sulfur_input_context_create(&input));
     STEP(sulfur_window_attach_input(windows, input));
+    state.input = input;
     STEP(sulfur_window_create(windows, &window, &state.window));
     STEP(sulfur_window_context_get_graphics(windows, &state.graphics));
     STEP(sulfur_window_get_default_pane(state.window, &pane));
@@ -825,6 +1564,7 @@ int main(int argc, char **argv)
     sulfur_event_subscription subscription;
     STEP(sulfur_event_on(events, &sulfur_ui_event_type, 0, activated, &state, &subscription));
     STEP(sulfur_event_on(events, &sulfur_window_event_type, 0, window_changed, &state, &subscription));
+    STEP(sulfur_event_on(events, &sulfur_input_event_type, 1, viewport_input_priority, &state, &subscription));
     STEP(sulfur_event_on(events, &sulfur_input_event_type, 0, input_event, &state, &subscription));
     STEP(gallery_layout(&state, pane));
     STEP(controls(&state, &info));
@@ -838,8 +1578,15 @@ int main(int argc, char **argv)
         if (status == SULFUR_STATUS_SUCCESS && (info.logical_width != previous.logical_width ||
             info.logical_height != previous.logical_height || info.display_scale != previous.display_scale)) {
             status = controls(&state, &info);
+            if (status == SULFUR_STATUS_SUCCESS && sulfur_x3d_runtime_sensor_count(state.runtime) != 0) {
+                const double now = sensor_now(&state);
+                const struct gallery_scene_revision before = scene_revision(&state);
+                status = sulfur_x3d_runtime_step(state.runtime,now,viewport_aspect(&state));
+                status = finish_sensor_update(&state,now,before,status);
+            }
             state.redraw = true;
         }
+        STEP(navigation_tick(&state));
         const bool finite_render = limit != 0 && state.load == NULL;
         if (status == SULFUR_STATUS_SUCCESS && !info.minimized &&
             (state.redraw || sulfur_ui_is_dirty(state.ui) || finite_render)) {
@@ -851,7 +1598,7 @@ int main(int argc, char **argv)
         }
         if (status == SULFUR_STATUS_SUCCESS) {
             status = finite_render && !info.minimized ? sulfur_event_loop_poll(loop) :
-                state.load != NULL || state.redraw ? sulfur_event_loop_wait_timeout(loop, 25000000) :
+                state.load != NULL || state.redraw || state.animated || state.movement != 0 ? sulfur_event_loop_wait_timeout(loop, 16666667) :
                 sulfur_event_loop_wait(loop);
         }
         size_t pending = 0;
@@ -860,6 +1607,7 @@ int main(int argc, char **argv)
             STEP(sulfur_event_pending(events, &pending, NULL));
         } while (status == SULFUR_STATUS_SUCCESS && pending != 0);
         STEP(sulfur_ui_last_error(state.ui));
+        STEP(state.sensor_status);
         poll_scene_load(&state);
     }
 #undef STEP

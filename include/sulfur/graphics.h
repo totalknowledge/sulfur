@@ -64,6 +64,7 @@ typedef struct sulfur_graphics_geometry_desc {
     uint32_t index_count;
     sulfur_graphics_topology topology;
     const float *normals;
+    const float *fog_depths;
 } sulfur_graphics_geometry_desc;
 
 typedef enum sulfur_graphics_cull_mode {
@@ -335,6 +336,7 @@ typedef struct sulfur_graphics_environment_source {
     sulfur_vec3f sun_direction;
     float sun_exponent;
     const sulfur_graphics_map_sampling *source_sampling;
+    const sulfur_environment_backdrop *backdrop;
 } sulfur_graphics_environment_source;
 
 typedef sulfur_environment_quality sulfur_graphics_environment_quality;
@@ -355,6 +357,11 @@ typedef struct sulfur_graphics_environment_stats {
     double brdf_ms;
 } sulfur_graphics_environment_stats;
 
+typedef struct sulfur_graphics_fog {
+    sulfur_fog fog;
+    sulfur_mat3f world_to_fog;
+} sulfur_graphics_fog;
+
 typedef struct sulfur_graphics_lighting {
     const sulfur_graphics_light *lights;
     size_t light_count;
@@ -368,6 +375,7 @@ typedef struct sulfur_graphics_lighting {
     sulfur_graphics_tone_map tone_map;
     sulfur_graphics_environment *environment_map;
     const sulfur_graphics_environment_settings *environment_settings;
+    const sulfur_graphics_fog *fog;
 } sulfur_graphics_lighting;
 
 sulfur_graphics_environment_settings sulfur_graphics_environment_default_settings(void);

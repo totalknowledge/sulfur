@@ -1451,7 +1451,7 @@ static sulfur_status load_image(obj_parser *parser, sulfur_mesh_map *map)
         return status;
     }
     map->image = entry->image = (uint32_t)parser->images.count++;
-    ((sulfur_mesh_image *)parser->images.data)[map->image] = (sulfur_mesh_image){map->path, image, alpha};
+    ((sulfur_mesh_image *)parser->images.data)[map->image] = (sulfur_mesh_image){.path = map->path, .image = image, .has_transparency = alpha};
     return SULFUR_STATUS_SUCCESS;
 }
 

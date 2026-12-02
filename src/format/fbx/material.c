@@ -112,7 +112,7 @@ static uint32_t fbx_texture_image(fbx_import *import, uint32_t file_id)
     }
     sulfur_fbx *asset = import->asset;
     const uint32_t index = asset->image_count++;
-    asset->images[index] = (sulfur_mesh_image){path, image, transparent};
+    asset->images[index] = (sulfur_mesh_image){.path = path, .image = image, .has_transparency = transparent};
     import->decoded += info.byte_count;
     asset->bytes += info.byte_count;
     return index;

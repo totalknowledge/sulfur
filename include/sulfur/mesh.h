@@ -157,7 +157,7 @@ sulfur_status sulfur_mesh_material_validate(const sulfur_mesh_material *material
 typedef struct sulfur_mesh_image {
     const char *path;
     const sulfur_image *image;
-    bool has_transparency;
+    bool has_transparency, backdrop_only;
 } sulfur_mesh_image;
 
 /* All arrays are borrowed. Optional vertex arrays may be NULL. A section or
@@ -175,6 +175,7 @@ typedef struct sulfur_mesh_asset {
             uint32_t index_count;
             sulfur_mesh_bounds bounds;
             const sulfur_vec4f *tangents;
+            const float *fog_depths;
         };
     };
     const sulfur_mesh_section *sections;

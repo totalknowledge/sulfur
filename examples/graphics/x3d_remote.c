@@ -12,6 +12,7 @@ void x3d_remote_http_config(sulfur_http_config *config)
     static const char *const hosts[] = {"www.web3d.org", "web3d.org"};
     sulfur_http_config_default(config);
     config->require_https = true;
+    config->no_cache = true;
     config->allowed_hosts = hosts;
     config->allowed_host_count = sizeof(hosts) / sizeof(*hosts);
     config->max_response_bytes = MAX_DOCUMENT_BYTES;
@@ -131,6 +132,7 @@ static sulfur_status open_document(x3d_remote_scene *job, const char *source, co
     sulfur_x3d_config config;
     sulfur_x3d_config_default(&config);
     config.resolve_relative = resolve_gallery_asset;
+    config.skip_invalid_polygon_faces = true;
     config.cancelled = remote_cancelled;
     config.cancel_user = job;
     config.resolve_user = job;
@@ -150,16 +152,23 @@ sulfur_status x3d_remote_open(x3d_remote_scene *job, const char *url)
     if (started != 0) {
         job->deadline_ms = started + 30000;
     }
-    sulfur_http_response response;
-    sulfur_status status = fetch_scene_resource(job, url, MAX_DOCUMENT_BYTES, &response);
+    sulfur_http_response response = {0};
+    char *canonical = NULL;
+    sulfur_status status = sulfur_http_resolve_url(url, url, &job->http, &canonical);
     if (status == SULFUR_STATUS_SUCCESS) {
-        const char *source = response.effective_url != NULL ? response.effective_url : url;
+        status = fetch_scene_resource(job, canonical, MAX_DOCUMENT_BYTES, &response);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        const char *source = response.effective_url != NULL ? response.effective_url : canonical;
         job->label = "Parsing failed";
         status = open_document(job, source, response.body, response.size);
         if (status == SULFUR_STATUS_SUCCESS) {
             job->label = "Conversion failed";
             status = remote_cancelled(job) ? SULFUR_STATUS_RESOURCE_BUSY :
                 sulfur_x3d_document_convert(job->document, &job->diagnostic, &job->model);
+        }
+        if (status == SULFUR_STATUS_SUCCESS) {
+            job->label = "remote XML";
         }
     } else {
         job->label = "Retrieval failed";
@@ -175,6 +184,7 @@ sulfur_status x3d_remote_open(x3d_remote_scene *job, const char *url)
         }
     }
     sulfur_http_response_destroy(&response);
+    free(canonical);
     if (remote_load_expired(job)) {
         status = SULFUR_STATUS_INVALID_RANGE;
         job->label = "Loading failed";

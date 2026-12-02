@@ -99,6 +99,59 @@ vec3 source_sample(vec2 uv, uint face)
         mix(load_pixel(q+ivec2(0,1),face,repeat_map),load_pixel(q+ivec2(1,1),face,repeat_map),t.x),t.y);
     return sampling.x + sampling.y*sample_rgb;
 }
+vec3 angular_color(uint start, uint count, float angle)
+{
+    if (count == 0u) return vec3(0);
+    vec4 next = load_options(start);
+    for (uint i = 1u; i < count; ++i) {
+        vec4 previous = next;
+        next = load_options(start+4u*i);
+        if (angle < next.w) return mix(previous.rgb,next.rgb,(angle-previous.w)/(next.w-previous.w));
+    }
+    return next.rgb;
+}
+
+vec4 backdrop_pixel(ivec2 p, ivec2 extent, uint base)
+{
+    p = clamp(p,ivec2(0),extent-1);
+    vec4 texel = unpackUnorm4x8(pixels[base+uint(p.y*extent.x+p.x)]);
+    vec3 c = texel.rgb;
+    c = mix(c/12.92,pow((c+.055)/1.055,vec3(2.4)),step(vec3(.04045),c));
+    return vec4(c*texel.a,texel.a);
+}
+
+vec4 backdrop(vec3 direction, vec2 uv, uint face)
+{
+    uint sky_count = pixels[0], ground_count = pixels[1];
+    uint ground_start = 28u+4u*sky_count;
+    float angle = acos(clamp(direction.y,-1.0,1.0));
+    float ground_angle = PI-angle;
+    vec3 color = angular_color(28u,sky_count,angle);
+    if (ground_count != 0u && ground_angle <= uintBitsToFloat(pixels[ground_start+4u*ground_count-1u])) {
+        color = angular_color(ground_start,ground_count,ground_angle);
+    }
+    float alpha = uintBitsToFloat(pixels[2]);
+    vec4 gradient = vec4(color*alpha,alpha);
+    uint index = 4u+4u*face;
+    uint base = pixels[index];
+    if (base == 0u) return gradient;
+    ivec2 extent = ivec2(pixels[index+1u],pixels[index+2u]);
+    uint flags = pixels[index+3u];
+    bool pole = face == 2u || face == 3u;
+    if (!pole) uv.x = 1.0-uv.x;
+    if (pole != ((flags & 2u) != 0u)) uv.y = 1.0-uv.y;
+    vec4 image_color;
+    if ((flags & 1u) != 0u) {
+        image_color = backdrop_pixel(ivec2(uv*vec2(extent)),extent,base);
+    } else {
+        vec2 p = uv*vec2(extent)-.5;
+        ivec2 q = ivec2(floor(p));
+        vec2 t = fract(p);
+        image_color = mix(mix(backdrop_pixel(q,extent,base),backdrop_pixel(q+ivec2(1,0),extent,base),t.x),
+            mix(backdrop_pixel(q+ivec2(0,1),extent,base),backdrop_pixel(q+ivec2(1,1),extent,base),t.x),t.y);
+    }
+    return image_color + gradient*(1.0-image_color.a);
+}
 #endif
 
 vec2 sample_sequence(uint i, uint count)
@@ -133,6 +186,10 @@ void main()
     vec3 n = normalize(face_direction(id.z, p));
     vec3 result = vec3(0.0);
 #if MODE == 0
+    if (pc.data.x == 6u) {
+        imageStore(output_image,ivec3(id),backdrop(n,uv,id.z));
+        return;
+    }
     if (pc.data.x == 0u) {
         result = pc.color.rgb;
     } else if (pc.data.x == 1u) {

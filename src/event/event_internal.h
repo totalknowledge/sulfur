@@ -15,10 +15,31 @@ typedef struct sulfur_event_registration {
     bool active;
 } sulfur_event_registration;
 
+typedef struct sulfur_event_cascade {
+    double timestamp;
+    size_t references, deliveries, seen_capacity;
+    uint64_t *seen;
+} sulfur_event_cascade;
+
+typedef struct sulfur_event_connected_payload {
+    sulfur_event_cascade *cascade;
+    const sulfur_event_type *type;
+    void *data;
+    size_t bytes, references;
+} sulfur_event_connected_payload;
+
+typedef struct sulfur_event_endpoint_record {
+    sulfur_event_endpoint_desc description;
+    sulfur_event_endpoint id;
+} sulfur_event_endpoint_record;
+
 typedef struct sulfur_event_queued {
     struct sulfur_event_queued *next;
     const sulfur_event_type *type;
     void *payload;
+    sulfur_event_connected_payload *connected;
+    sulfur_event_connection connection;
+    sulfur_event_endpoint destination;
 } sulfur_event_queued;
 
 struct sulfur_event_context {
@@ -33,6 +54,15 @@ struct sulfur_event_context {
     size_t queue_capacity;
     size_t dispatch_limit;
     int wake_fd;
+    pthread_t owner;
+    sulfur_event_endpoint_record *endpoints;
+    sulfur_event_connection_info *connections;
+    size_t endpoint_count, endpoint_capacity, endpoint_limit;
+    size_t connection_count, connection_capacity, connection_limit;
+    size_t retained_bytes, retained_limit, cascade_limit;
+    uint64_t next_endpoint, next_connection;
+    sulfur_event_cascade *latest, *delivering;
+    bool once_per_timestamp;
 };
 
 #endif

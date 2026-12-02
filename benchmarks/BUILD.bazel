@@ -369,5 +369,5 @@ cc_binary(
     name = "mesh_benchmark",
     srcs = ["mesh_bench.c"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
-    deps = ["//:sulfur_format_mesh", "//:sulfur_format_x3d_static_scene", "//:sulfur_graphics_scene"],
+    deps = ["//:sulfur_animation", "//:sulfur_format_mesh", "//:sulfur_format_x3d_static_scene", "//:sulfur_graphics_scene"],
 )

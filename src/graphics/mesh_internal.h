@@ -49,6 +49,8 @@ struct sulfur_graphics_mesh {
     const sulfur_image **source_image_ids;
     const sulfur_scene_instance *instance;
     uint64_t material_revision;
+    sulfur_texture_transform texture_transform;
+    bool has_texture_transform;
     uint32_t occurrence;
     sulfur_graphics_mesh *image_owner;
     sulfur_graphics_mesh **image_sources;
@@ -59,6 +61,7 @@ static inline const graphics_mesh_section *sulfur_graphics_mesh_back(const sulfu
     return mesh->backs != NULL && mesh->backs[index].source_material != NULL ? &mesh->backs[index] : NULL;
 }
 
+sulfur_status sulfur_graphics_mesh_update_attributes(sulfur_graphics_mesh *mesh,const sulfur_mesh_asset *asset);
 sulfur_status sulfur_graphics_mesh_draw_section(sulfur_graphics_target *target, const sulfur_graphics_mesh *mesh,
     uint32_t section, bool back, const sulfur_graphics_mesh_draw *draw);
 sulfur_graphics_depth_state sulfur_graphics_mesh_transform_depth(sulfur_mat4f model, sulfur_graphics_depth_state depth);
