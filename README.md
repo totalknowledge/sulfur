@@ -1953,6 +1953,14 @@ refreshes them. Launch the gallery with `--no-scripts` to disable execution for
 the selected world and its dependencies. The gallery reports affected Script
 nodes as restricted by policy. [X3D Scripting component](https://www.web3d.org/specifications/X3Dv4/ISO-IEC19775-1v4-IS/Part01/components/scripting.html)
 
+The gallery plays X3D Sound through PipeWire. It opens a stereo 48 kHz stream
+on the default output, renders the Scene's Sound nodes every 5 ms on the event
+loop thread with about 200 ms queued, and places the listener at the bound
+viewpoint. Without a PipeWire session it prints one line and shows the scene
+silently. Launch it with `--no-audio` to skip audio output. Clicking an Anchor
+resolves its first HTTPS URL against the document and opens it with
+`xdg-open`; the status line shows the description and the URL.
+
 | Feature | Current support |
 | --- | --- |
 | Script lifecycle | Asynchronous `initialize`, `prepareEvents`, timestamped input callbacks, `eventsProcessed` and `shutdown`. The runtime initializes the active document's Scripts before delivering its queued ROUTEs, prepares the timestamp before ROUTE delivery, and calls `eventsProcessed` at most once per Script in each cascade. The gallery waits for initialization before showing the scene. |
@@ -2147,7 +2155,7 @@ authored keyboard sensor focus. In a focused StringSensor scene, use
 **Ctrl+I**, **Ctrl+V**, **Ctrl+B** and **Ctrl+N** for the gallery shortcuts
 that otherwise use those letters. **F11** is reserved for fullscreen.
 The XML inspector shows each sensor's current state and recent outputs.
-Sound and unsupported Script bindings retain diagnostics.
+Unsupported Script bindings retain diagnostics.
 The gallery can skip individual untriangulable polygons and reports them
 as diagnostics, as in the official Doors scene.
 [Web3D user interactivity examples](https://www.web3d.org/x3d/content/examples/X3dForWebAuthors/Chapter08UserInteractivity/) ·
@@ -2171,8 +2179,9 @@ nested documents establish their own base URLs, and URL fallback candidates are
 tried in order. The HTTPS client verifies certificates, checks each redirect
 against the Web3D allowlist, and enforces request, byte, and time limits. The
 gallery distinguishes retrieval, parsing, and conversion failures from
-partial rendering. Unsupported resource-bearing nodes, including audio and
-video, are reported when encountered and their resources are not fetched.
+partial rendering. AudioClip URLs are fetched and decoded like textures.
+Unsupported resource-bearing nodes, such as MovieTexture, are reported when
+encountered and their resources are not fetched.
 [Web3D example archives](https://www.web3d.org/x3d/content/examples/X3dResources.html#Examples)
 
 Builds and ordinary tests run without the Web3D service. Parser and Vulkan
