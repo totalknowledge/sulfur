@@ -227,11 +227,73 @@ static void test_bridge_contract(void **state)
     close_room(&room);
 }
 
+static void test_scene_coordinates(void **state)
+{
+    (void)state;
+    sulfur_scene *scene = NULL;
+    assert_int_equal(sulfur_scene_create(&cartesian, &scene), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_set_unit_meters(scene, 0.01), SULFUR_STATUS_SUCCESS);
+    sulfur_scene_node enlarged = sulfur_scene_node_default();
+    enlarged.local = sulfur_transform_scale_uniform_f32(2.0f);
+    uint32_t occurrence;
+    assert_int_equal(sulfur_scene_add_node(scene, &enlarged, &occurrence), SULFUR_STATUS_SUCCESS);
+    sulfur_scene_instance *instance = NULL;
+    assert_int_equal(sulfur_scene_instance_create(sulfur_scene_get_asset(scene), &instance), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_update(instance), SULFUR_STATUS_SUCCESS);
+    listening_room room = open_room();
+    sulfur_scene_audio *bridge = NULL;
+    assert_int_equal(sulfur_scene_audio_create(instance, room.renderer, 1U, &bridge), SULFUR_STATUS_SUCCESS);
+    sulfur_scene_audio_emitter emitter = sulfur_scene_audio_emitter_default();
+    emitter.location = (sulfur_vec3d){1.0, 0.0, 0.0};
+    emitter.direction = (sulfur_vec3d){0.0, 0.0, -3.0};
+    emitter.min_back = 2.0;
+    emitter.max_back = 4.0;
+    assert_int_equal(sulfur_scene_audio_attach(bridge, occurrence, room.element, &emitter), SULFUR_STATUS_SUCCESS);
+
+    sulfur_scene_camera_pose pose = {.origin = {1.0, 2.0, 3.0}};
+    assert_int_equal(sulfur_quatd_from_axis_angle((sulfur_vec3d){0.0, 1.0, 0.0}, SULFUR_MATH_PI_F64 / 2.0,
+                                                  &pose.orientation),
+                     SULFUR_STATUS_SUCCESS);
+    sulfur_audio_listener listener;
+    assert_int_equal(sulfur_scene_audio_listener(bridge, &pose, &listener), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(listener.position.z, 3.0, 0.0);
+    assert_float_equal(listener.orientation.y, pose.orientation.y, 0.0);
+    assert_float_equal(listener.loudspeaker_distance, 100.0, 1e-9);
+    assert_int_equal(sulfur_scene_audio_set_loudspeaker_distance(bridge, 2.0), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_audio_listener(bridge, &pose, &listener), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(listener.loudspeaker_distance, 200.0, 1e-9);
+    assert_int_equal(sulfur_scene_audio_update(bridge, &listener), SULFUR_STATUS_SUCCESS);
+
+    sulfur_audio_sound_spatial spatial;
+    assert_int_equal(sulfur_audio_sound_get_spatial(room.sound, &spatial), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(spatial.position[0], 2.0, 1e-9);
+    assert_float_equal(spatial.direction[2], -1.0, 1e-9);
+    assert_float_equal(spatial.min_front, 2.0, 1e-9);
+    assert_float_equal(spatial.max_front, 20.0, 1e-9);
+    assert_float_equal(spatial.min_back, 4.0, 1e-9);
+    assert_float_equal(spatial.max_back, 8.0, 1e-9);
+    sulfur_audio_polar heard;
+    assert_int_equal(sulfur_audio_listener_locate(&listener, (sulfur_vec3d){2.0, 0.0, 0.0}, &heard),
+                     SULFUR_STATUS_SUCCESS);
+    assert_float_equal(heard.distance, sqrt(1.0 + 4.0 + 9.0) / 200.0, 1e-9);
+
+    assert_int_equal(sulfur_scene_audio_set_loudspeaker_distance(bridge, 0.0), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_scene_audio_set_loudspeaker_distance(NULL, 1.0), SULFUR_STATUS_INVALID_ARGUMENT);
+    sulfur_scene_camera_pose unoriented = {0};
+    assert_int_equal(sulfur_scene_audio_listener(bridge, &unoriented, &listener), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_scene_audio_listener(bridge, NULL, &listener), SULFUR_STATUS_INVALID_ARGUMENT);
+    sulfur_scene_audio_destroy(bridge);
+    close_room(&room);
+    sulfur_scene_instance_destroy(instance);
+    sulfur_scene_destroy(scene);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
         cmocka_unit_test(test_emitters_follow_occurrences),
         cmocka_unit_test(test_bridge_contract),
+        cmocka_unit_test(test_scene_coordinates),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);
 }

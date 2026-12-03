@@ -3160,6 +3160,22 @@ into the sound's spatial state. An occurrence that is not visible, for
 example in an unselected Switch branch or under a hidden parent, plays with
 gain 0, so its sound keeps its position on the timeline.
 
+### Scene coordinates
+
+The bridge places sounds in the Scene's own world coordinates and units, so
+no global coordinate system is imposed. The occurrence's world transform,
+including placements and reference frames, moves the emitter's location and
+turns its direction. A scale along the direction stretches the ellipsoid
+ranges with it, so an emitter under a node scaled by 2 reaches twice as far.
+
+`sulfur_scene_audio_listener` builds the listener from a
+`sulfur_scene_camera_pose`: the camera's origin and orientation, whose local
+frame already faces -Z with +Y up. Its loudspeaker distance is the bridge's
+loudspeaker radius, 1 metre by default and set with
+`sulfur_scene_audio_set_loudspeaker_distance`, converted to Scene units with
+the asset's `unit_meters`. A Scene in centimetres therefore uses a
+loudspeaker distance of 100. Pass the result to `sulfur_scene_audio_update`.
+
 ### PipeWire backend
 
 Link `//:sulfur_audio_pipewire`, include `<sulfur/audio/pipewire.h>`, and

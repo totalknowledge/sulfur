@@ -17,6 +17,7 @@ struct sulfur_scene_audio {
     attached_emitter *emitters;
     size_t emitter_count;
     size_t emitter_capacity;
+    double loudspeaker_meters;
 };
 
 sulfur_scene_audio_emitter sulfur_scene_audio_emitter_default(void)
@@ -70,6 +71,7 @@ sulfur_status sulfur_scene_audio_create(const sulfur_scene_instance *instance, s
     created->instance = instance;
     created->renderer = renderer;
     created->emitter_capacity = emitter_capacity;
+    created->loudspeaker_meters = 1.0;
     *bridge = created;
     return SULFUR_STATUS_SUCCESS;
 }
@@ -172,19 +174,22 @@ static sulfur_status place_emitter(const sulfur_scene_audio *bridge, const attac
     if (status != SULFUR_STATUS_SUCCESS) {
         return status;
     }
-    sulfur_vec3d direction;
-    if (sulfur_vec3d_normalize(sulfur_transform_direction_f64(world, attached->emitter.direction), &direction) !=
-        SULFUR_STATUS_SUCCESS) {
-        direction = attached->emitter.direction;
-    }
     const sulfur_scene_audio_emitter *emitter = &attached->emitter;
+    sulfur_vec3d facing = emitter->direction;
+    sulfur_vec3d_normalize(emitter->direction, &facing);
+    sulfur_vec3d stretched = sulfur_transform_direction_f64(world, facing);
+    double stretch = sulfur_vec3d_length(stretched);
+    sulfur_vec3d direction = facing;
+    if (!isfinite(stretch) || sulfur_vec3d_normalize(stretched, &direction) != SULFUR_STATUS_SUCCESS) {
+        stretch = 0.0;
+    }
     sulfur_audio_sound_spatial spatial = {
         .position = {location.x, location.y, location.z},
         .direction = {direction.x, direction.y, direction.z},
-        .min_front = emitter->min_front,
-        .min_back = emitter->min_back,
-        .max_front = emitter->max_front,
-        .max_back = emitter->max_back,
+        .min_front = emitter->min_front * stretch,
+        .min_back = emitter->min_back * stretch,
+        .max_front = emitter->max_front * stretch,
+        .max_back = emitter->max_back * stretch,
         .spatialize = emitter->spatialize,
     };
     sulfur_audio_sound *sound = NULL;
@@ -204,6 +209,36 @@ sulfur_status sulfur_scene_audio_update(sulfur_scene_audio *bridge, const sulfur
     sulfur_status status = sulfur_audio_renderer_set_listener(bridge->renderer, listener);
     for (size_t index = 0U; index < bridge->emitter_count && status == SULFUR_STATUS_SUCCESS; index++) {
         status = place_emitter(bridge, &bridge->emitters[index]);
+    }
+    return status;
+}
+
+sulfur_status sulfur_scene_audio_set_loudspeaker_distance(sulfur_scene_audio *bridge, double meters)
+{
+    if (bridge == NULL || !isfinite(meters) || meters <= 0.0) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    bridge->loudspeaker_meters = meters;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_scene_audio_listener(const sulfur_scene_audio *bridge, const sulfur_scene_camera_pose *pose,
+                                          sulfur_audio_listener *listener)
+{
+    if (bridge == NULL || pose == NULL || listener == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    const sulfur_scene_asset *asset = sulfur_scene_instance_get_asset(bridge->instance);
+    double unit_meters = asset != NULL && isfinite(asset->unit_meters) && asset->unit_meters > 0.0 ? asset->unit_meters
+                                                                                                    : 1.0;
+    sulfur_audio_listener located = {
+        .position = pose->origin,
+        .orientation = pose->orientation,
+        .loudspeaker_distance = bridge->loudspeaker_meters / unit_meters,
+    };
+    sulfur_status status = sulfur_audio_listener_validate(&located);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        *listener = located;
     }
     return status;
 }
