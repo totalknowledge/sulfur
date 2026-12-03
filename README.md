@@ -2823,6 +2823,52 @@ producer thread and pass the frames to `sulfur_audio_stream_write`,
 `sulfur_audio_stream_write_at` or offline rendering. Audio generates and
 plays procedural sound without any file format code.
 
+### Sound objects
+
+A `sulfur_audio_sound` is one independent playback and spatial occurrence.
+Resources are the reusable definitions and sounds are their occurrences, as
+in Scene. `sulfur_audio_sound_create` retains a resource, so any number of
+sounds play one set of samples, each with its own schedule, position,
+looping, gain and spatial state. `sulfur_audio_sound_create_generator` makes
+a sound from a procedural generator. Create and destroy sounds on the control
+side.
+
+A sound runs on a caller timeline of frames at its sample rate, normally the
+timeline of the playback stream it feeds. `sulfur_audio_sound_start`,
+`sulfur_audio_sound_stop`, `sulfur_audio_sound_pause` and
+`sulfur_audio_sound_resume` take timeline frames, so changes are
+sample-accurate. Start restarts from source frame 0 and clears the stop,
+pause and resume; a stop at or before the start cancels it; a resume
+continues at the paused position. Frames already rendered take effect at the
+next window. `sulfur_audio_sound_set_looping` loops resource sounds and
+`sulfur_audio_sound_set_gain` sets a linear gain.
+
+`sulfur_audio_sound_render` writes a window of the timeline into a buffer
+view: the sound times its gain while it plays and silence otherwise.
+`sulfur_audio_sound_mix` adds the same samples to an `F32` or `F64` view, so
+several sounds share one buffer before `sulfur_audio_stream_write` or
+offline rendering. Windows are consecutive; a gap advances the sound as if it
+had been rendered, wrapping looping sounds and ending others.
+`sulfur_audio_sound_get_status` reports `STOPPED`, `SCHEDULED`, `PLAYING` or
+`PAUSED` at the end of the last window, the source frames played since the
+start, and whether a non-looping source ended. Everything except create and
+destroy neither allocates nor blocks, so a producer thread can render sounds
+directly; callers serialize access to one sound. Control changes travel
+through a command queue once one exists.
+
+`sulfur_audio_sound_set_spatial` stores a `sulfur_audio_sound_spatial`: a
+position and direction in the listener's coordinate system, in metres, an
+attenuation region of minimum and maximum distances in front of and behind
+the sound, and whether to spatialize it. New sounds sit at the origin facing
++Z with minimums of 1 and maximums of 10. Spatial rendering and listeners are
+planned; sounds validate and keep the state for them. X3D `Sound` and
+`AudioClip` map onto sounds in the X3D format adapter: `location`,
+`direction`, `minFront`, `minBack`, `maxFront`, `maxBack` and `spatialize`
+onto the spatial state, `intensity` onto gain, `loop` onto looping, and the
+clip times onto timeline frames. `pitch` waits for resampling.
+`//tests/unit/audio:sound_test` covers sharing, scheduling, looping, gaps,
+mixing and offline playback.
+
 Platform backends translate these descriptions at their boundaries. The
 PipeWire column is implemented; the WASAPI and AAudio columns are planned:
 
@@ -3010,7 +3056,7 @@ Audio separates these responsibilities:
 
 The following concepts stay distinct. Only the context, the backend, device
 discovery, formats, buffers, resources, sources, playback streams, the
-stream clock and offline rendering exist today:
+stream clock, offline rendering and sound objects exist today:
 
 | Concept | Responsibility |
 | --- | --- |
@@ -3064,8 +3110,8 @@ audio processing.
   channel. Counts and positions distinguish frames from individual channel
   samples.
 - Scheduling is sample-accurate on a stream timeline, and stream clocks are
-  correlated with monotonic system time. Scheduling sound objects and
-  processing graphs is planned.
+  correlated with monotonic system time. Sound objects schedule start, stop,
+  pause and resume on that timeline. Scheduling processing graphs is planned.
 - Spatial audio imposes no global scene coordinate system. Physical acoustic
   calculations use resolved coordinates with explicit units.
 - Coordinate transformations reuse `<sulfur/math/coordinate.h>`. OAR, IAMF
