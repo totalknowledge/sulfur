@@ -16,6 +16,7 @@ cc_test(
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     data = [
         ":sandbox_worker",
+        ":sandbox_thread_worker",
         ":sandbox_worker_without_landlock",
         "//:sulfur_embed_javascript_worker",
         "//:sulfur_embed_java_worker",
@@ -24,8 +25,18 @@ cc_test(
         "//examples/embed:webassembly_workload",
         "//examples/embed:java_workload",
     ],
-    deps = ["//:sulfur_embed_java", "//:sulfur_embed_sandbox", "//:sulfur_embed_webassembly", "@cmocka//:cmocka"],
+    deps = ["//:sulfur_embed_java", "//:sulfur_embed_sandbox", "//:sulfur_embed_webassembly", "//:sulfur_sandbox", "@cmocka//:cmocka"],
     target_compatible_with = ["@platforms//os:linux", "@platforms//cpu:x86_64"],
+)
+
+cc_binary(
+    name = "sandbox_thread_worker",
+    srcs = ["sandbox_worker.c"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    local_defines = ["SULFUR_TEST_THREADS"],
+    deps = ["//:sulfur_embed_sandbox"],
+    target_compatible_with = ["@platforms//os:linux", "@platforms//cpu:x86_64"],
+    testonly = True,
 )
 
 cc_binary(

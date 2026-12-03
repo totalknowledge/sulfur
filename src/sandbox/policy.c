@@ -28,7 +28,15 @@ static bool normalized_path(const char *path)
 
 sulfur_status sulfur_execution_policy_default(sulfur_execution_profile profile, sulfur_execution_policy *policy)
 {
-    if (policy == NULL || (unsigned)profile > SULFUR_EXECUTION_SCIENTIFIC) {
+    return sulfur_execution_policy_default_with_lifetime(profile,
+        profile == SULFUR_EXECUTION_X3D ? SULFUR_EXECUTION_PERSISTENT : SULFUR_EXECUTION_FINITE, policy);
+}
+
+sulfur_status sulfur_execution_policy_default_with_lifetime(sulfur_execution_profile profile,
+    sulfur_execution_lifetime lifetime, sulfur_execution_policy *policy)
+{
+    if (policy == NULL || (unsigned)profile > SULFUR_EXECUTION_SCIENTIFIC ||
+        (unsigned)lifetime > SULFUR_EXECUTION_PERSISTENT) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     *policy = (sulfur_execution_policy){.mode = SULFUR_EXECUTION_TRUSTED, .unrestricted_module_imports = true};
@@ -39,15 +47,61 @@ sulfur_status sulfur_execution_policy_default(sulfur_execution_profile profile, 
                 .resources = x3d ? 64U : 256U, .events = x3d ? 256U : 1024U,
                 .cpu_time_ns = UINT64_C(1000000000), .wall_time_ns = UINT64_C(2000000000)}};
     }
+    policy->profile = profile;
+    policy->lifetime = lifetime;
+    if (lifetime == SULFUR_EXECUTION_PERSISTENT) {
+        if (policy->limits.memory_bytes == 0) {
+            policy->limits.memory_bytes = 256U << 20;
+            policy->limits.resources = 256;
+        }
+        policy->limits.output_bytes = 0;
+        policy->limits.events = 0;
+        policy->limits.cpu_time_ns = 0;
+        policy->limits.wall_time_ns = 0;
+        policy->session = (sulfur_execution_session_limits){
+            .broker_calls_per_request = profile == SULFUR_EXECUTION_X3D ? 256 : 1024,
+            .output_bytes_per_request = 256U << 10,
+            .request_cpu_ns = profile == SULFUR_EXECUTION_X3D ? 100000000 : 250000000,
+            .request_wall_ns = UINT64_C(2000000000),
+            .startup_cpu_ns = UINT64_C(1000000000),
+            .startup_wall_ns = UINT64_C(2000000000),
+            .shutdown_wall_ns = 500000000,
+            .broker_calls = {2048, 1024},
+            .output_bytes = {4U << 20, 2U << 20},
+            .cpu_ns = {UINT64_C(1250000000), 250000000},
+        };
+    }
     return SULFUR_STATUS_SUCCESS;
+}
+
+static bool valid_rate(sulfur_execution_rate rate)
+{
+    return rate.burst != 0 && rate.per_second != 0 &&
+        rate.per_second < UINT64_MAX / UINT64_C(1000000000);
 }
 
 sulfur_status sulfur_execution_policy_validate(const sulfur_execution_policy *policy)
 {
     if (policy == NULL || (unsigned)policy->mode > SULFUR_EXECUTION_SANDBOXED ||
+        (unsigned)policy->lifetime > SULFUR_EXECUTION_PERSISTENT ||
+        (unsigned)policy->profile > SULFUR_EXECUTION_SCIENTIFIC ||
         (policy->grant_count != 0 && policy->grants == NULL) ||
         (policy->mode == SULFUR_EXECUTION_SANDBOXED && policy->unrestricted_module_imports)) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (policy->lifetime == SULFUR_EXECUTION_PERSISTENT) {
+        const sulfur_execution_session_limits *session = &policy->session;
+        if (session->broker_calls_per_request == 0 || session->output_bytes_per_request == 0 ||
+            session->request_cpu_ns == 0 || session->request_wall_ns == 0 ||
+            session->startup_cpu_ns == 0 || session->startup_wall_ns == 0 ||
+            session->shutdown_wall_ns == 0 || session->request_cpu_ns > INT64_MAX ||
+            session->request_wall_ns > INT64_MAX || session->startup_cpu_ns > INT64_MAX ||
+            session->startup_wall_ns > INT64_MAX || session->idle_wall_ns > INT64_MAX ||
+            session->shutdown_wall_ns > INT64_MAX || policy->limits.cpu_time_ns > INT64_MAX ||
+            policy->limits.wall_time_ns > INT64_MAX || !valid_rate(session->broker_calls) ||
+            !valid_rate(session->output_bytes) || !valid_rate(session->cpu_ns)) {
+            return SULFUR_STATUS_INVALID_RANGE;
+        }
     }
     for (size_t i = 0; i < policy->grant_count; ++i) {
         const sulfur_execution_grant *grant = &policy->grants[i];

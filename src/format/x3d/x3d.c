@@ -60,7 +60,7 @@ struct x3d_mesh {
     sulfur_vec3d origin;
     const char *geometry_type;
     bool solid, geometry_seen, appearance_seen, material_seen;
-    bool rebased, is_text, script_geometry, routed_text;
+    bool rebased, is_text, script_geometry, routed_text, animated_polygon, reverse_winding;
 };
 
 struct x3d_deformation {
@@ -895,6 +895,7 @@ struct conversion {
     struct composition *composition;
     double angle_unit, length_unit;
     const sulfur_x3d_field *edited_points, *edited_indices;
+    const sulfur_vec3d *edited_origin;
     struct x3d_binding *edited_geometry_binding;
 };
 
@@ -2216,32 +2217,13 @@ static sulfur_status geometry_topology(struct conversion *conversion, const sulf
         }
         if (polygons && out->count-first > X3D_POLYGON_CORNERS+1U)
             return geometry_limit(conversion,node,field,"Polygon exceeds the corner limit");
-        while (closed_faces && out->count-first > 1) {
-            const uint32_t a = out->vertices[first], b = out->vertices[out->count-1];
-            bool closes = a == b;
-            if (!closes && (conversion->edited_geometry_binding != NULL ||
-                conversion->composition->config->recover_malformed_assets) &&
-                properties[X3D_NORMAL].node == NULL && properties[X3D_COLOR].node == NULL &&
-                properties[X3D_TEXCOORD].node == NULL) {
-                const double *points = properties[X3D_COORD].values->value.numbers;
-                closes = points[3*(size_t)a] == points[3*(size_t)b] &&
-                    points[3*(size_t)a+1] == points[3*(size_t)b+1] && points[3*(size_t)a+2] == points[3*(size_t)b+2];
-            }
-            if (!closes) break;
-            for (unsigned kind = X3D_NORMAL; kind < X3D_PROPERTY_COUNT; ++kind) {
-                const struct x3d_property_input *property = &properties[kind];
-                if (property->per_vertex && property->index != NULL &&
-                    property->packed_indices[first] != property->packed_indices[out->count - 1]) {
-                    return invalid_field(conversion, node, property->index->name, "Closing corner has a different attribute index");
-                }
-            }
-            --out->count;
-        }
         const uint32_t size = out->count - first;
         if (size < minimum) {
             return invalid_field(conversion, node, field, "Empty or undersized polygon, strip, fan or polyline");
         }
-        if (polygons && size > X3D_POLYGON_CORNERS) {
+        if (polygons && size > X3D_POLYGON_CORNERS &&
+            !(closed_faces && size == X3D_POLYGON_CORNERS + 1U &&
+              out->vertices[first] == out->vertices[out->count - 1U])) {
             return geometry_limit(conversion, node, field, "Polygon exceeds the corner limit");
         }
         out->sizes[out->runs++] = size;
@@ -2332,15 +2314,25 @@ static sulfur_status pack_geometry_property(struct conversion *conversion, const
             index_count != 0 ? SULFUR_MESH_ATTRIBUTE_CORNER : SULFUR_MESH_ATTRIBUTE_VERTEX,
         .indices = property->packed_indices, .index_count = index_count};
     if (kind == X3D_COORD && property->values->type == SULFUR_X3D_MFVEC3D) {
-        return rebased_positions(conversion, topology, property, mesh);
+        if (conversion->edited_origin == NULL) {
+            return rebased_positions(conversion, topology, property, mesh);
+        }
+        mesh->origin = *conversion->edited_origin;
+        mesh->rebased = true;
     }
     const unsigned tuple = property->values->tuple_size;
     for (uint32_t i = 0; i < count; ++i) {
         const double *value = property->values->value.numbers + (size_t)i * tuple;
         switch (kind) {
-        case X3D_COORD:
-            ((sulfur_vec3f *)property->data)[i] = (sulfur_vec3f){(float)value[0], (float)value[1], (float)value[2]};
+        case X3D_COORD: {
+            const sulfur_vec3f point = {(float)(value[0] - mesh->origin.x),
+                (float)(value[1] - mesh->origin.y), (float)(value[2] - mesh->origin.z)};
+            if (!isfinite(point.x) || !isfinite(point.y) || !isfinite(point.z)) {
+                return invalid_field(conversion, property->node, "point", "Coordinate exceeds the finite FP32 mesh range");
+            }
+            ((sulfur_vec3f *)property->data)[i] = point;
             break;
+        }
         case X3D_NORMAL: {
             sulfur_vec3d normal;
             if (sulfur_vec3d_normalize(coordinate_value(value), &normal) != SULFUR_STATUS_SUCCESS) {
@@ -2691,75 +2683,47 @@ static sulfur_status planar_from_document(struct conversion *conversion, const s
     return type <= X3D_DISK_2D ? planar_circular(conversion, node, type, mesh) : planar_vertices(conversion, node, type, mesh);
 }
 
-static sulfur_status recover_polygon_faces(struct conversion *conversion,const sulfur_x3d_node *node,
-    struct x3d_topology_input *topology,struct x3d_property_input properties[static X3D_PROPERTY_COUNT],
-    uint32_t **face_ids)
+struct x3d_polygon_report {
+    struct conversion *conversion;
+    const sulfur_x3d_node *node;
+    bool failed;
+};
+
+static void report_polygon(uint32_t face, const sulfur_polygon_result *result, bool omitted, void *user)
 {
-    const uint32_t largest = topology->largest_run;
-    sulfur_vec3f *points = malloc((size_t)largest*sizeof(*points));
-    uint32_t *indices = malloc(3*(size_t)(largest-2)*sizeof(*indices));
-    uint32_t *corner_ids = malloc((size_t)topology->count*sizeof(*corner_ids));
-    bool *keep = calloc(topology->runs,sizeof(*keep));
-    *face_ids = malloc((size_t)topology->runs*sizeof(**face_ids));
-    sulfur_status status = points != NULL && indices != NULL && corner_ids != NULL &&
-        keep != NULL && *face_ids != NULL ? SULFUR_STATUS_SUCCESS : SULFUR_STATUS_ALLOCATION_FAILED;
-    for (unsigned kind = X3D_NORMAL; kind < X3D_PROPERTY_COUNT && status == SULFUR_STATUS_SUCCESS; ++kind) {
-        struct x3d_property_input *property = &properties[kind];
-        if (property->attribute.rate == SULFUR_MESH_ATTRIBUTE_FACE && property->packed_indices == NULL) {
-            property->packed_indices = malloc((size_t)topology->runs*sizeof(*property->packed_indices));
-            if (property->packed_indices == NULL) status = SULFUR_STATUS_ALLOCATION_FAILED;
+    if ((result->failure == SULFUR_POLYGON_VALID && !result->removed_closing_vertex) ||
+        result->failure == SULFUR_POLYGON_CANCELLED) {
+        return;
+    }
+    struct x3d_polygon_report *report = user;
+    char reason[192];
+    snprintf(reason, sizeof(reason), "Face %u %s%s", face + 1U, omitted ? "omitted: " : "",
+        result->failure == SULFUR_POLYGON_VALID ? "recovered by removing its redundant closing corner" :
+            sulfur_polygon_failure_string(result->failure));
+    if (omitted) {
+        conversion_warning(report->conversion, report->node, "coordIndex", reason, SULFUR_X3D_DIAGNOSTIC_FIELD);
+    } else if (result->failure == SULFUR_POLYGON_VALID) {
+        sulfur_x3d_document_diagnostic diagnostic;
+        conversion_diagnostic(&diagnostic, SULFUR_X3D_DIAGNOSTIC_FIELD, report->node, "coordIndex", reason);
+        diagnostic_source_at(&diagnostic, report->conversion->document, report->node);
+        diagnostic.recovered = true;
+        record_diagnostic(report->conversion->model, &diagnostic);
+    } else {
+        const bool resource = result->failure == SULFUR_POLYGON_WORK_LIMIT ||
+            result->failure == SULFUR_POLYGON_MEMORY_LIMIT || result->failure == SULFUR_POLYGON_ALLOCATION_FAILED ||
+            result->failure == SULFUR_POLYGON_INDEX_CAPACITY;
+        conversion_diagnostic(report->conversion->diagnostic, resource ? SULFUR_X3D_DIAGNOSTIC_LIMIT :
+            SULFUR_X3D_DIAGNOSTIC_FIELD, report->node, "coordIndex", reason);
+        if (report->conversion->diagnostic != NULL) {
+            diagnostic_source_at(report->conversion->diagnostic, report->conversion->document, report->node);
         }
+        report->failed = true;
     }
-    uint32_t source_corner = 0, accepted = 0;
-    for (uint32_t run = 0; run < topology->runs && status == SULFUR_STATUS_SUCCESS; ++run) {
-        status = composition_status(conversion->composition);
-        if (status != SULFUR_STATUS_SUCCESS) break;
-        const uint32_t length = topology->sizes[run];
-        const sulfur_vec3f *positions = properties[X3D_COORD].data;
-        for (uint32_t i = 0; i < length; ++i) points[i] = positions[topology->vertices[source_corner+i]];
-        source_corner += length;
-        sulfur_vec3d area;
-        status = sulfur_polygon_triangulate_3d_with_tolerance_f32(points,length,1e-3,indices,&area);
-        if (status == SULFUR_STATUS_INVALID_ARGUMENT || status == SULFUR_STATUS_INVALID_RANGE) {
-            char reason[192];
-            snprintf(reason,sizeof(reason),"Face %u has invalid projected geometry or exceeds the planarity tolerance",run+1);
-            conversion_warning(conversion,node,"coordIndex",reason,SULFUR_X3D_DIAGNOSTIC_FIELD);
-            status = SULFUR_STATUS_SUCCESS;
-        } else if (status == SULFUR_STATUS_SUCCESS) {
-            keep[run] = true;
-            ++accepted;
-        }
-    }
-    if (status == SULFUR_STATUS_SUCCESS) {
-        status = accepted == topology->runs ? SULFUR_STATUS_INVALID_RANGE :
-            sulfur_mesh_compact_polygon_runs(topology->vertices,&topology->count,topology->sizes,&topology->runs,
-                keep,*face_ids,corner_ids);
-    }
-    if (status == SULFUR_STATUS_SUCCESS) {
-        topology->faces = topology->runs;
-        for (unsigned kind = X3D_NORMAL; kind < X3D_PROPERTY_COUNT; ++kind) {
-            struct x3d_property_input *property = &properties[kind];
-            uint32_t *packed = property->packed_indices;
-            if (property->attribute.rate == SULFUR_MESH_ATTRIBUTE_FACE) {
-                for (uint32_t i = 0; i < topology->runs; ++i) {
-                    const uint32_t source = (*face_ids)[i];
-                    packed[i] = property->index != NULL ? packed[source] : source;
-                }
-                property->attribute.index_count = topology->runs;
-            } else if (property->attribute.rate == SULFUR_MESH_ATTRIBUTE_CORNER) {
-                for (uint32_t i = 0; i < topology->count; ++i) {
-                    packed[i] = packed[corner_ids[i]];
-                }
-                property->attribute.index_count = topology->count;
-            }
-            property->attribute.indices = packed;
-        }
-    }
-    free(keep);
-    free(corner_ids);
-    free(points);
-    free(indices);
-    return status;
+}
+
+static bool conversion_cancelled(void *user)
+{
+    return composition_status(user) != SULFUR_STATUS_SUCCESS;
 }
 
 static bool geometry_field_has_route(const sulfur_x3d_document *document,const sulfur_x3d_node *node,const char *name)
@@ -2811,6 +2775,10 @@ static sulfur_status explicit_mesh_from_document(struct conversion *conversion, 
         }
     }
     const bool runtime_build = conversion->edited_geometry_binding != NULL;
+    mesh->animated_polygon = ifs && (runtime_build ||
+        (conversion->composition->config->allow_nonplanar_polygons &&
+         coordinate_requires_script(conversion->document,properties[X3D_COORD].node)));
+    mesh->reverse_winding = surface && !document_boolean(conversion, node, "ccw");
     mesh->script_geometry = !runtime_build &&
         (ifs || lines || strcmp(type->name,"IndexedTriangleFanSet") == 0 ||
             strcmp(type->name,"IndexedTriangleStripSet") == 0) &&
@@ -2877,7 +2845,7 @@ static sulfur_status explicit_mesh_from_document(struct conversion *conversion, 
                 .corner_count = topology.count, .polygon_sizes = polygons ? topology.sizes : NULL,
                 .polygon_count = polygons ? topology.runs : 0, .topology = type->topology, .material = UINT32_MAX,
                 .attribute_sets = sets,.attribute_set_count = set_count,
-                .reverse_winding = surface && !document_boolean(conversion, node, "ccw")};
+                .reverse_winding = mesh->reverse_winding};
             if (!polygons && type->face_size == 0) {
                 batch.run_sizes = topology.sizes;
                 batch.run_count = topology.runs;
@@ -2886,52 +2854,32 @@ static sulfur_status explicit_mesh_from_document(struct conversion *conversion, 
                     batch.colors.rate = SULFUR_MESH_ATTRIBUTE_RUN;
                 }
             }
-            const sulfur_mesh_build_options options = {.limits = {.max_polygon_size = X3D_POLYGON_CORNERS,
+            const sulfur_x3d_config *config = conversion->composition->config;
+            struct x3d_polygon_report polygon_report = {conversion, node, false};
+            const sulfur_mesh_build_options options = {.limits = {.max_polygon_size = X3D_POLYGON_CORNERS + ifs,
                     .max_retained_bytes = (size_t)(available_bytes - sizeof(*mesh)), .max_temporary_bytes = 256U << 20},
                 .normals = !surface || properties[X3D_NORMAL].node != NULL ? SULFUR_MESH_NORMAL_KEEP :
                     crease > 0 ? SULFUR_MESH_NORMAL_MISSING_SMOOTH : SULFUR_MESH_NORMAL_MISSING_FLAT,
                 .crease_radians = fmin(crease, pi),
-                .polygon_planarity = conversion->composition->config->skip_invalid_polygon_faces ? 1e-3 : 0,
+                .polygon_policy = config->allow_nonplanar_polygons ? SULFUR_POLYGON_NONPLANAR : SULFUR_POLYGON_PLANAR,
+                .skip_invalid_polygon_faces = ifs && config->skip_invalid_polygon_faces,
+                .recover_polygon_closure = ifs,
+                .report_polygon = ifs ? report_polygon : NULL, .polygon_user = &polygon_report,
+                .polygon_cancelled = conversion_cancelled, .polygon_cancel_user = conversion->composition,
                 .deduplication = SULFUR_MESH_DEDUP_SOURCE, .combine_sections = true,
                 .preserve_position_ids = true, .retain_attribute_origins = true};
             status = sulfur_mesh_build(&batch, &options, NULL, 0, NULL, 0, &mesh->explicit_mesh);
-            if (ifs && (status == SULFUR_STATUS_INVALID_ARGUMENT || status == SULFUR_STATUS_INVALID_RANGE) &&
-                conversion->composition->config->skip_invalid_polygon_faces) {
-                uint32_t *face_ids = NULL;
-                status = recover_polygon_faces(conversion,node,&topology,properties,&face_ids);
-                if (status == SULFUR_STATUS_SUCCESS && topology.count != 0) {
-                    batch.corner_count = topology.count;
-                    batch.polygon_count = topology.runs;
-                    batch.face_ids = face_ids;
-                    batch.face_count = topology.faces;
-                    batch.normals = properties[X3D_NORMAL].attribute;
-                    batch.colors = properties[X3D_COLOR].attribute;
-                    for (uint32_t set = 0; set < set_count; ++set) {
-                        if (sets[set].attribute.indices != NULL) sets[set].attribute.index_count = topology.count;
-                    }
-                    batch.texcoords = properties[X3D_TEXCOORD].attribute;
-                    status = sulfur_mesh_build(&batch, &options, NULL, 0, NULL, 0, &mesh->explicit_mesh);
-                }
-                if ((status == SULFUR_STATUS_INVALID_ARGUMENT || status == SULFUR_STATUS_INVALID_RANGE) &&
-                    topology.count != 0 && options.normals == SULFUR_MESH_NORMAL_MISSING_SMOOTH &&
-                    conversion->composition->config->recover_malformed_assets) {
-                    sulfur_mesh_build_options flat = options;
-                    flat.normals = SULFUR_MESH_NORMAL_MISSING_FLAT;
-                    status = sulfur_mesh_build(&batch, &flat, NULL, 0, NULL, 0, &mesh->explicit_mesh);
-                    if (status == SULFUR_STATUS_SUCCESS) {
-                        unsupported(conversion,node,"creaseAngle","Used flat normals where smooth normals could not be generated");
-                    }
-                }
-                free(face_ids);
+            if (status == SULFUR_STATUS_RESOURCE_BUSY) {
+                status = composition_status(conversion->composition);
             }
             if (lines && status == SULFUR_STATUS_INVALID_ARGUMENT && conversion->composition->config->recover_malformed_assets) {
                 unsupported(conversion,node,type->index,"Skipped invalid line geometry");
                 status = SULFUR_STATUS_SUCCESS;
             }
-            if (status == SULFUR_STATUS_INVALID_ARGUMENT || status == SULFUR_STATUS_INVALID_RANGE) {
+            if (!polygon_report.failed && (status == SULFUR_STATUS_INVALID_ARGUMENT || status == SULFUR_STATUS_INVALID_RANGE)) {
                 conversion_diagnostic(conversion->diagnostic, SULFUR_X3D_DIAGNOSTIC_FIELD, node,
                     type->index != NULL ? type->index : type->counts,
-                    polygons ? "Cannot triangulate polygon: check planarity, intersections, duplicate or collinear corners, and mesh limits" :
+                    polygons ? "Cannot build polygon mesh: check attribute indices and mesh limits" :
                     "Cannot build geometry: check degenerate elements, coordinate precision, and mesh limits");
             }
         }
@@ -7085,7 +7033,8 @@ static bool matches_route_target(const sulfur_x3d *model, const sulfur_x3d_node 
         return candidate->deformation == NULL && binding->normal == node->id;
     case ROUTE_INDEX:
         return candidate->deformation == NULL && candidate->shape_geometry != NULL &&
-            candidate->shape_geometry->script_geometry && model->bindings[node->id].geometry == candidate->shape_geometry;
+            (candidate->shape_geometry->script_geometry || candidate->shape_geometry->animated_polygon) &&
+            model->bindings[node->id].geometry == candidate->shape_geometry;
     case ROUTE_TEXT:
         return candidate->shape_geometry != NULL && candidate->shape_geometry->routed_text &&
             model->bindings[node->id].geometry == candidate->shape_geometry;
@@ -7852,7 +7801,8 @@ static sulfur_status prepare_routes(struct composition *composition, const struc
         const bool script = composition->config->enable_scripts && strcmp(source->type,"Script") == 0 &&
             scene_statement(scope->document,source);
         const struct x3d_mesh *geometry = scope->model->bindings[i].geometry;
-        const bool indexed = geometry != NULL && geometry->script_geometry && geometry->geometry_source == i;
+        const bool indexed = geometry != NULL && (geometry->script_geometry || geometry->animated_polygon) &&
+            geometry->geometry_source == i;
         if (source->use != NULL || (scope->model->bindings[i].published.definition == UINT32_MAX &&
             !displacer && !motion && !utility && !script && !indexed)) continue;
         const bool sensor = x3d_sensor_kind(source->type) != SENSOR_NONE;
@@ -8976,6 +8926,8 @@ struct x3d_runtime_node {
     double *sequence[2];
     size_t sequence_count[2], sequence_index;
     sulfur_x3d_field edited_points, edited_indices;
+    const struct x3d_mesh *indexed_mesh;
+    uint64_t indexed_revision;
     char *edited_text;
     size_t edited_text_bytes, edited_text_count;
     bool text_edited;
@@ -10031,17 +9983,18 @@ static sulfur_status script_access_call(sulfur_embed_context *context,void *obje
     }
     const sulfur_x3d_script_config *config = &runtime->root->script_config;
     if (length == 1 && strcmp(operation,"print") == 0 && script_text(args)) {
-        size_t limit = 64U << 10;
-        if (config->policy != NULL && config->policy->limits.output_bytes < limit)
-            limit = config->policy->limits.output_bytes;
-        if (access->console_bytes > limit) return SULFUR_STATUS_SUCCESS;
-        if (args[0].as.string.size >= limit-access->console_bytes) {
-            access->console_bytes = limit+1;
-            runtime_diagnostic(runtime,access->script,SULFUR_X3D_DIAGNOSTIC_LIMIT,"Browser.print",NULL,
-                "Script console output limit reached");
-            return SULFUR_STATUS_SUCCESS;
+        if (config->policy != NULL && config->policy->lifetime == SULFUR_EXECUTION_FINITE) {
+            const size_t limit = config->policy->limits.output_bytes < (64U << 10) ?
+                config->policy->limits.output_bytes : 64U << 10;
+            if (access->console_bytes > limit) return SULFUR_STATUS_SUCCESS;
+            if (args[0].as.string.size >= limit-access->console_bytes) {
+                access->console_bytes = limit+1;
+                runtime_diagnostic(runtime,access->script,SULFUR_X3D_DIAGNOSTIC_LIMIT,"Browser.print",NULL,
+                    "Script console output limit reached");
+                return SULFUR_STATUS_SUCCESS;
+            }
+            access->console_bytes += args[0].as.string.size+1;
         }
-        access->console_bytes += args[0].as.string.size+1;
         if (config->print != NULL) config->print(time,args[0].as.string.data,config->print_user);
         return SULFUR_STATUS_SUCCESS;
     }
@@ -10173,11 +10126,12 @@ static sulfur_status start_script(sulfur_x3d_runtime *runtime,uint32_t index,dou
     sulfur_execution_policy policy;
     sulfur_execution_policy_default(SULFUR_EXECUTION_X3D,&policy);
     const sulfur_execution_policy *host = local.policy;
-    if (host == NULL) {
-        policy.limits.cpu_time_ns = UINT64_C(60000000000);
-        policy.limits.wall_time_ns = UINT64_C(86400000000000);
-        policy.limits.output_bytes = 8U << 20;
-    } else policy = *host;
+    if (host != NULL) {
+        policy = *host;
+    } else if (local.request_timeout_ns != 0) {
+        policy.session.request_wall_ns = local.request_timeout_ns;
+        policy.session.startup_wall_ns = local.request_timeout_ns;
+    }
     sulfur_execution_grant grants[1+X3D_SCRIPT_REFERENCES+X3D_SCRIPT_CREATED];
     size_t grant_count = 0;
     const bool allow_broker = host == NULL ||
@@ -10789,7 +10743,7 @@ static void release_indexed_geometry(void *owner)
 }
 
 static sulfur_status replace_indexed_geometry(sulfur_x3d_runtime *runtime, const struct x3d_route_node *node,
-    const sulfur_x3d_field *points, const sulfur_x3d_field *indices)
+    const sulfur_x3d_field *points, const sulfur_x3d_field *indices, const struct x3d_mesh **updated)
 {
     const sulfur_x3d_node *source = sulfur_x3d_get_node(node->document,node->document_node);
     const struct x3d_geometry_type *type = explicit_geometry(source->type);
@@ -10800,12 +10754,16 @@ static sulfur_status replace_indexed_geometry(sulfur_x3d_runtime *runtime, const
     sulfur_x3d_config config;
     sulfur_x3d_config_default(&config);
     config.composition.max_geometry_bytes = 64U << 20;
+    const sulfur_x3d_config *authored = sulfur_x3d_get_config(node->document);
+    config.allow_nonplanar_polygons = authored->allow_nonplanar_polygons;
+    config.recover_malformed_assets = authored->recover_malformed_assets;
     sulfur_x3d scratch = {0};
     struct composition composition = {.config = &config,.root = &scratch};
     struct x3d_binding binding = {0};
     struct conversion conversion = {.document = node->document,.model = &scratch,.composition = &composition,
         .angle_unit = node->angle_unit,.length_unit = 1,.edited_points = points,
-        .edited_indices = indices,.edited_geometry_binding = &binding};
+        .edited_indices = indices,.edited_geometry_binding = &binding,
+        .edited_origin = node->generated_mesh->rebased ? &node->generated_mesh->origin : NULL};
     struct x3d_mesh *mesh = calloc(1,sizeof(*mesh));
     if (mesh == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
     sulfur_status status = explicit_mesh_from_document(&conversion,source,type,mesh);
@@ -10825,6 +10783,7 @@ static sulfur_status replace_indexed_geometry(sulfur_x3d_runtime *runtime, const
             release_indexed_geometry);
     }
     if (status != SULFUR_STATUS_SUCCESS) release_indexed_geometry(mesh);
+    else *updated = mesh;
     free((void *)scratch.info.diagnostics);
     return status;
 }
@@ -10844,7 +10803,8 @@ static sulfur_status update_indexed_geometry(sulfur_x3d_runtime *runtime, uint32
         return SULFUR_STATUS_INVALID_RANGE;
     const size_t bytes = count * element_bytes;
     sulfur_x3d_field next = {.name = coordinates ? "point" : explicit_geometry(node->node_type)->index,
-        .type = coordinates ? SULFUR_X3D_MFVEC3F : SULFUR_X3D_MFINT32,.count = count/width,.tuple_size = width};
+        .type = coordinates ? (node->generated_mesh->rebased ? SULFUR_X3D_MFVEC3D : SULFUR_X3D_MFVEC3F) :
+            SULFUR_X3D_MFINT32,.count = count/width,.tuple_size = width};
     void *data = bytes == 0 ? NULL : malloc(bytes);
     if (bytes != 0 && data == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
     if (coordinates) {
@@ -10863,11 +10823,12 @@ static sulfur_status update_indexed_geometry(sulfur_x3d_runtime *runtime, uint32
     }
     const sulfur_x3d_field *points = coordinates ? &next : state->edited_points.name != NULL ? &state->edited_points : NULL;
     const sulfur_x3d_field *indices = !coordinates ? &next : state->edited_indices.name != NULL ? &state->edited_indices : NULL;
-    const sulfur_status status = replace_indexed_geometry(runtime,node,points,indices);
+    const sulfur_status status = replace_indexed_geometry(runtime,node,points,indices,&state->indexed_mesh);
     if (status != SULFUR_STATUS_SUCCESS) {
         free(data);
         return status;
     }
+    state->indexed_revision = sulfur_scene_instance_mesh_geometry_revision(runtime->instance,node->generated_mesh_index);
     if (coordinates) free((void *)edited->value.numbers);
     else free((void *)edited->value.integers);
     *edited = next;
@@ -10966,6 +10927,22 @@ static sulfur_status update_route_geometry(sulfur_x3d_runtime *runtime,const str
             if (status != SULFUR_STATUS_SUCCESS) return status;
         }
         const struct x3d_mesh *original = elevation ? generated : node->target_meshes[target];
+        uint32_t polygon_node = UINT32_MAX;
+        if (!elevation && original != NULL && original->animated_polygon && !original->script_geometry) {
+            for (uint32_t i = 0; i < runtime->model->node_count; ++i) {
+                const struct x3d_route_node *candidate = &runtime->model->route_nodes[i];
+                if (candidate->kind == ROUTE_INDEX && candidate->scope == node->scope &&
+                    candidate->generated_mesh == original && candidate->generated_mesh_index == mesh) {
+                    polygon_node = i;
+                    const struct x3d_runtime_node *updated = &runtime->nodes[i];
+                    if (updated->indexed_mesh != NULL && updated->indexed_revision ==
+                        sulfur_scene_instance_mesh_geometry_revision(runtime->instance,mesh)) {
+                        original = updated->indexed_mesh;
+                    }
+                    break;
+                }
+            }
+        }
         if (!elevation && positions && original != NULL && original->script_geometry) {
             bool handled = false;
             for (uint32_t previous = 0; previous < target; ++previous)
@@ -11026,8 +11003,23 @@ static sulfur_status update_route_geometry(sulfur_x3d_runtime *runtime,const str
             }
         }
         const sulfur_mesh_asset *geometry = &sulfur_scene_instance_mesh_resource(runtime->instance,mesh,NULL)->geometry;
+        if (positions && polygon_node != UINT32_MAX) {
+            status = sulfur_mesh_validate_polygon_positions(original->explicit_mesh, runtime->vertices,
+                mappings.vertex_count, original->reverse_winding);
+            if (status == SULFUR_STATUS_INVALID_PROGRAM) {
+                status = update_indexed_geometry(runtime,polygon_node,values,count,true);
+                if (status != SULFUR_STATUS_SUCCESS) return status;
+                continue;
+            }
+            if (status != SULFUR_STATUS_SUCCESS) return status;
+        }
         const sulfur_vec3f *normals = positions ? NULL : runtime->vertices;
-        if (positions && geometry->normals != NULL) {
+        if (positions && geometry->normals != NULL && polygon_node != UINT32_MAX) {
+            status = sulfur_mesh_deformed_polygon_normals(original->explicit_mesh, runtime->vertices,
+                geometry->normals, runtime->normals, mappings.vertex_count);
+            if (status != SULFUR_STATUS_SUCCESS) return status;
+            normals = runtime->normals;
+        } else if (positions && geometry->normals != NULL) {
             bool generated = false;
             for (uint32_t i = 0; mappings.normal_domains != NULL && i < mappings.vertex_count; ++i) {
                 generated |= mappings.normal_domains[i] != 0;

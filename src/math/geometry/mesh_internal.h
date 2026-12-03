@@ -2,6 +2,19 @@
 #define SULFUR_MATH_GEOMETRY_MESH_INTERNAL_H
 
 #include <sulfur/math/geometry.h>
+
+typedef struct polygon_work_meter {
+    const sulfur_polygon_options *options;
+    sulfur_polygon_result *result;
+} polygon_work_meter;
+
+bool polygon_charge(polygon_work_meter *meter, uint64_t units);
+long double polygon_turn(const double *positions, uint32_t first, uint32_t second, uint32_t third);
+bool polygon_edges_intersect(const double *positions, uint32_t a, uint32_t b, uint32_t c, uint32_t d);
+sulfur_polygon_failure polygon_validate_ring(const double *positions, const uint32_t *ring,
+    uint32_t count, long double *area, polygon_work_meter *meter);
+uint32_t polygon_ear_clip(const double *positions, uint32_t *ring, uint32_t ring_count, uint32_t *result,
+    polygon_work_meter *meter);
 #include <math.h>
 
 enum { POSITION, NORMAL, TEXCOORD, COLOR, TANGENT, ATTRIBUTE_COUNT };

@@ -22,5 +22,6 @@ typedef struct sandbox_packet {
 
 int sandbox_packet_send(int fd, const sandbox_packet *packet, int flags);
 int sandbox_packet_receive(int fd, sandbox_packet *packet, int flags);
+bool sandbox_packet_ends_phase(const sandbox_packet *packet, sulfur_sandbox_state state, uint32_t sequence);
 
 #endif

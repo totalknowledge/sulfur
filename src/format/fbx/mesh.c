@@ -100,7 +100,7 @@ sulfur_status fbx_convert_mesh(fbx_import *import, const ufbx_mesh *mesh, sulfur
         .max_temporary_bytes = config->max_parser_bytes - scratch, .max_retained_bytes = remaining},
         .normals = mesh->vertex_normal.exists ? SULFUR_MESH_NORMAL_KEEP : SULFUR_MESH_NORMAL_MISSING_SMOOTH,
         .crease_radians = mesh->face_smoothing.count != 0U ? 3.141592653589793 : 1.0471975511965976,
-        .polygon_planarity = 1.0};
+        .polygon_policy = SULFUR_POLYGON_NONPLANAR};
     sulfur_status status = corners != NULL && sources != NULL && sizes != NULL && smoothing != NULL ?
         sulfur_mesh_builder_create(&options, NULL, 0, NULL, 0, &builder) : SULFUR_STATUS_ALLOCATION_FAILED;
     sulfur_mesh_input_attribute_set *sets = mesh->uv_sets.count != 0 ? calloc(mesh->uv_sets.count, sizeof(*sets)) : NULL;

@@ -586,6 +586,7 @@ static sulfur_status parse_primitive(obj_parser *parser, sulfur_mesh_topology to
                 .max_retained_bytes = parser->config.max_retained_bytes,
                 .max_polygon_work = parser->config.max_polygon_work},
             .normals = SULFUR_MESH_NORMAL_MISSING_SMOOTH, .crease_radians = 3.141592653589793,
+            .polygon_policy = parser->config.allow_nonplanar_polygons ? SULFUR_POLYGON_NONPLANAR : SULFUR_POLYGON_PLANAR,
             .combine_sections = true, .smooth_by_position = true, .preserve_corner_order = true};
         const sulfur_status status = sulfur_mesh_builder_create(&options, NULL, 0, NULL, 0, &parser->builder);
         if (status != SULFUR_STATUS_SUCCESS) {
@@ -622,7 +623,7 @@ static sulfur_status parse_primitive(obj_parser *parser, sulfur_mesh_topology to
         profile->triangulate_ns += obj_time() - start;
     }
     if (status != SULFUR_STATUS_SUCCESS) {
-        return fail(parser, status, "cannot construct OBJ primitive: check indices, polygon planarity, and mesh limits");
+        return fail(parser, status, "cannot construct OBJ primitive: check indices, polygon boundaries, and mesh limits");
     }
     sulfur_mesh_memory memory;
     size_t temporary;

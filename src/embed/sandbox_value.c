@@ -1,5 +1,7 @@
 #include <sulfur/embed/sandbox.h>
 
+#include "embed_internal.h"
+
 #include <stdlib.h>
 #include <string.h>
 
@@ -9,7 +11,7 @@ static_assert(sizeof(double) == sizeof(uint64_t));
 
 typedef struct writer {
     unsigned char *data;
-    size_t remaining, nodes;
+    size_t capacity, size, nodes;
 } writer;
 
 typedef struct reader {
@@ -21,14 +23,13 @@ typedef struct reader {
 
 static bool put(writer *output, const void *data, size_t size)
 {
-    if (size > output->remaining || (size != 0 && data == NULL)) {
+    if (size > SIZE_MAX - output->size || (size != 0 && data == NULL)) {
         return false;
     }
-    if (size != 0) {
-        memcpy(output->data, data, size);
-        output->data += size;
-        output->remaining -= size;
+    if (size != 0 && output->size <= output->capacity && size <= output->capacity - output->size) {
+        memcpy(output->data + output->size, data, size);
     }
+    output->size += size;
     return true;
 }
 
@@ -43,7 +44,7 @@ static bool put_integer(writer *output, uint64_t integer, unsigned length)
 
 static bool put_blob(writer *output, const void *data, size_t size)
 {
-    return size <= output->remaining && put_integer(output, size, 4) && put(output, data, size);
+    return put_integer(output, size, 4) && put(output, data, size);
 }
 
 static bool encode(writer *output, const sulfur_embed_value *value, unsigned depth)
@@ -232,18 +233,27 @@ static bool decode(reader *input, sulfur_embed_value *value, unsigned depth)
     }
 }
 
-sulfur_status sulfur_embed_sandbox_encode(const sulfur_embed_value *value, void *data, size_t capacity, size_t *size)
+sulfur_status embed_sandbox_encode_packet(const sulfur_embed_value *value, void *data, size_t capacity, size_t *size)
 {
     if (value == NULL || data == NULL || size == NULL || capacity > SULFUR_SANDBOX_PACKET_BYTES) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     *size = 0;
-    writer output = {.data = data, .remaining = capacity};
+    writer output = {.data = data, .capacity = capacity};
     if (!encode(&output, value, 0)) {
         return SULFUR_STATUS_INVALID_RANGE;
     }
-    *size = capacity - output.remaining;
-    return SULFUR_STATUS_SUCCESS;
+    *size = output.size;
+    return output.size <= capacity ? SULFUR_STATUS_SUCCESS : SULFUR_STATUS_INVALID_RANGE;
+}
+
+sulfur_status sulfur_embed_sandbox_encode(const sulfur_embed_value *value, void *data, size_t capacity, size_t *size)
+{
+    const sulfur_status status = embed_sandbox_encode_packet(value, data, capacity, size);
+    if (status == SULFUR_STATUS_INVALID_RANGE) {
+        *size = 0;
+    }
+    return status;
 }
 
 sulfur_status sulfur_embed_sandbox_decode(const void *data, size_t size, sulfur_embed_value *value)
@@ -311,8 +321,8 @@ sulfur_status sulfur_embed_sandbox_worker_call(sulfur_sandbox_worker *worker, co
     const sulfur_embed_value request = {.kind = SULFUR_EMBED_ARRAY, .as.array = {fields, 2}};
     unsigned char bytes[SULFUR_SANDBOX_PACKET_BYTES];
     size_t size;
-    sulfur_status status = sulfur_embed_sandbox_encode(&request, bytes, sizeof(bytes), &size);
-    if (status == SULFUR_STATUS_SUCCESS) {
+    sulfur_status status = embed_sandbox_encode_packet(&request, bytes, sizeof(bytes), &size);
+    if (status == SULFUR_STATUS_SUCCESS || (status == SULFUR_STATUS_INVALID_RANGE && size > sizeof(bytes))) {
         status = sulfur_sandbox_worker_call(worker, bytes, size, bytes, sizeof(bytes), &size);
     }
     return status == SULFUR_STATUS_SUCCESS ? sulfur_embed_sandbox_decode(bytes, size, result) : status;

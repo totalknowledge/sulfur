@@ -28,7 +28,7 @@ struct mesh_attribute_edit {
     void *owner;
     void (*release)(void *);
     size_t geometry_bytes, attribute_bytes;
-    uint64_t revision;
+    uint64_t revision, geometry_revision;
 };
 
 struct morph_position_edit {
@@ -331,8 +331,13 @@ static void clear_mesh_attributes(sulfur_scene_instance *instance)
 
 bool sulfur_scene_instance_mesh_geometry_replaced(const sulfur_scene_instance *instance, uint32_t mesh)
 {
+    return sulfur_scene_instance_mesh_geometry_revision(instance, mesh) != 0;
+}
+
+uint64_t sulfur_scene_instance_mesh_geometry_revision(const sulfur_scene_instance *instance, uint32_t mesh)
+{
     return instance != NULL && mesh < instance->asset->mesh_count && instance->mesh_edits != NULL &&
-        instance->mesh_edits[mesh] != NULL && instance->mesh_edits[mesh]->owner != NULL;
+        instance->mesh_edits[mesh] != NULL ? instance->mesh_edits[mesh]->geometry_revision : 0;
 }
 
 const sulfur_scene_mesh *sulfur_scene_node_mesh(const sulfur_scene_instance *instance, uint32_t node)
@@ -723,7 +728,8 @@ sulfur_status sulfur_scene_instance_replace_mesh_geometry(sulfur_scene_instance 
         source->morph_count != 0 || geometry->section_count == 0 ||
         geometry->section_count != source->geometry.section_count) return SULFUR_STATUS_INVALID_ARGUMENT;
     for (uint32_t i = 0; i < geometry->section_count; ++i) {
-        if (geometry->sections[i].material >= source->geometry.material_count ||
+        if ((geometry->sections[i].material != UINT32_MAX &&
+             geometry->sections[i].material >= source->geometry.material_count) ||
             geometry->sections[i].topology != source->geometry.sections[i].topology) return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     if (instance->mesh_edits == NULL) {
@@ -757,6 +763,7 @@ sulfur_status sulfur_scene_instance_replace_mesh_geometry(sulfur_scene_instance 
     edit->owner = owner;
     edit->release = release;
     edit->revision = ++instance->mesh_revision;
+    edit->geometry_revision = edit->revision;
     for (uint32_t occurrence = 0; occurrence < instance->asset->node_count; ++occurrence) {
         if (valid_node(instance,occurrence) && effective_mesh(instance,occurrence) == mesh) dirty(instance,occurrence);
     }

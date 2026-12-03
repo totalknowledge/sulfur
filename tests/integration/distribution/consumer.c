@@ -133,9 +133,10 @@ static void check_worker(const char *workers, const char *directory, const char 
     char path[4096];
     assert(snprintf(path,sizeof(path),"%s/sulfur-embed-%s-worker",workers,language) < (int)sizeof(path));
     sulfur_execution_policy policy;
-    assert(sulfur_execution_policy_default(SULFUR_EXECUTION_GAME_MOD,&policy) == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_execution_policy_default_with_lifetime(SULFUR_EXECUTION_GAME_MOD,
+        SULFUR_EXECUTION_PERSISTENT,&policy) == SULFUR_STATUS_SUCCESS);
     policy.limits.memory_bytes = (size_t)1536 << 20;
-    policy.limits.wall_time_ns = 4000000000U;
+    policy.session.startup_wall_ns = 4000000000U;
     sulfur_sandbox *worker;
     sulfur_sandbox_diagnostic diagnostic;
     assert(sulfur_sandbox_create_with_runtime(path,"/nonexistent/sulfur-runtime",&policy,&worker,&diagnostic) ==
@@ -181,6 +182,16 @@ static void check_worker(const char *workers, const char *directory, const char 
         assert(sulfur_embed_value_to_i64(&value.as.array.items[0],&result) == SULFUR_STATUS_SUCCESS && result == 42);
         sulfur_embed_value_release(&value);
     }
+    assert(sulfur_sandbox_submit(worker,packet,packet_size) == SULFUR_STATUS_SUCCESS);
+    assert(wait_worker(worker,SULFUR_SANDBOX_PENDING) == SULFUR_SANDBOX_REPLY);
+    assert(sulfur_sandbox_take_reply(worker,&reply) == SULFUR_STATUS_SUCCESS && reply.status == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_sandbox_get_usage(worker).requests == 2);
+    assert(sulfur_sandbox_close(worker) == SULFUR_STATUS_SUCCESS);
+    assert(wait_worker(worker,SULFUR_SANDBOX_CLOSING) == SULFUR_SANDBOX_STOPPED);
+    diagnostic = sulfur_sandbox_last_diagnostic(worker);
+    char description[128];
+    assert(diagnostic.failure == SULFUR_SANDBOX_OK &&
+        sulfur_sandbox_format_diagnostic(&diagnostic,description,sizeof(description)) > 0);
     sulfur_sandbox_destroy(worker);
     printf("%s worker initialized and answered with the external runtime\n",language);
 }

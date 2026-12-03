@@ -1233,6 +1233,79 @@ static void test_recover_invalid_polygon_face(void **state)
     assert_true(mesh->colors[mesh->indices[3]].z == 1);
     sulfur_x3d_destroy(model);
     sulfur_x3d_document_destroy(document);
+    const sulfur_x3d_config compatible = {.allow_nonplanar_polygons = true};
+    assert_int_equal(load(xml,&compatible,NULL,&document),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_document_convert(document,NULL,&model),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_get_scene_info(model)->unsupported_count,0);
+    mesh = &sulfur_x3d_get_scene(model)->meshes[0].geometry;
+    assert_int_equal(mesh->index_count,12);
+    for (uint32_t i = 3; i < 9; ++i) {
+        assert_float_equal(mesh->colors[mesh->indices[i]].y,1,1e-6);
+    }
+    sulfur_x3d_destroy(model);
+    sulfur_x3d_document_destroy(document);
+}
+
+static void test_nonplanar_coordinate_updates(void **state)
+{
+    (void)state;
+    const char source[] = START
+        "<Shape><IndexedFaceSet coordIndex='0 1 2 3' creaseAngle='0.4'>"
+        "<Coordinate DEF='Points' point='0 0 0 2 0 0 2 2 0 0 2 0'/>"
+        "</IndexedFaceSet></Shape>"
+        "<CoordinateInterpolator DEF='Warp' key='0 1' "
+        "keyValue='0 0 0 2 0 0 2 2 0 0 2 0  0 0 0 2 0 0 .75 .75 .1 0 2 0'/>"
+        "<ROUTE fromNode='Warp' fromField='value_changed' toNode='Points' toField='set_point'/>" END;
+    const sulfur_x3d_config config = {.allow_nonplanar_polygons = true};
+    sulfur_x3d_document *document;
+    sulfur_x3d *model;
+    assert_int_equal(load(source,&config,NULL,&document),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_document_convert(document,NULL,&model),SULFUR_STATUS_SUCCESS);
+    sulfur_scene_instance *instance;
+    sulfur_x3d_runtime *runtime;
+    assert_int_equal(sulfur_scene_instance_create(sulfur_x3d_get_scene(model),&instance),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_runtime_create(model,instance,&runtime),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_runtime_step(runtime,1,1),SULFUR_STATUS_SUCCESS);
+    const uint32_t points = sulfur_x3d_find_def(document,"Points")->id;
+    const uint32_t *indices = sulfur_scene_instance_mesh_resource(instance,0,NULL)->geometry.indices;
+    const double bent[] = {0,0,0, 2,0,0, 2,2,.1, 0,2,0};
+    assert_int_equal(sulfur_x3d_runtime_send(runtime,0,points,"set_point",SULFUR_X3D_MFVEC3F,bent,12),
+        SULFUR_STATUS_SUCCESS);
+    const sulfur_mesh_asset *geometry = &sulfur_scene_instance_mesh_resource(instance,0,NULL)->geometry;
+    assert_ptr_equal(geometry->indices,indices);
+    assert_true(geometry->bounds.box.max.z > .09f);
+    assert_int_equal(sulfur_scene_instance_mesh_geometry_revision(instance,0),0);
+    const double concave[] = {0,0,0, 2,0,0, .75,.75,.1, 0,2,0};
+    assert_int_equal(sulfur_x3d_runtime_step(runtime,2,1),SULFUR_STATUS_SUCCESS);
+    const sulfur_status changed = sulfur_x3d_runtime_send(runtime,0,points,"set_point",SULFUR_X3D_MFVEC3F,concave,12);
+    if (changed != SULFUR_STATUS_SUCCESS) {
+        size_t count;
+        const sulfur_x3d_document_diagnostic *diagnostics = sulfur_x3d_runtime_diagnostics(runtime,&count,NULL,NULL);
+        for (size_t i = 0; i < count; ++i) {
+            print_error("%s.%s: %s\n",diagnostics[i].node,diagnostics[i].field,diagnostics[i].reason);
+        }
+    }
+    assert_int_equal(changed,SULFUR_STATUS_SUCCESS);
+    geometry = &sulfur_scene_instance_mesh_resource(instance,0,NULL)->geometry;
+    assert_ptr_not_equal(geometry->indices,indices);
+    assert_int_equal(geometry->index_count,6);
+    const uint64_t revision = sulfur_scene_instance_mesh_geometry_revision(instance,0);
+    assert_true(revision != 0);
+    indices = geometry->indices;
+    const double moved[] = {0,0,0, 2,0,0, .8,.8,.2, 0,2,0};
+    assert_int_equal(sulfur_x3d_runtime_step(runtime,3,1),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_runtime_send(runtime,0,points,"set_point",SULFUR_X3D_MFVEC3F,moved,12),
+        SULFUR_STATUS_SUCCESS);
+    geometry = &sulfur_scene_instance_mesh_resource(instance,0,NULL)->geometry;
+    assert_ptr_equal(geometry->indices,indices);
+    assert_int_equal(sulfur_scene_instance_mesh_geometry_revision(instance,0),revision);
+    for (uint32_t v = 0; v < geometry->vertex_count; ++v) {
+        assert_float_equal(geometry->normals[v].z,geometry->normals[0].z,1e-6);
+    }
+    sulfur_x3d_runtime_destroy(runtime);
+    sulfur_scene_instance_destroy(instance);
+    sulfur_x3d_destroy(model);
+    sulfur_x3d_document_destroy(document);
 }
 
 static void test_invalid_explicit_geometry(void **state)
@@ -1253,7 +1326,6 @@ static void test_invalid_explicit_geometry(void **state)
           "<Coordinate point='0 0 0 1 0 0 1 1 0 0 1 0'/><TextureCoordinate point='0 0 1 0 1 1 0 1'/></IndexedFaceSet>",
         "<IndexedFaceSet coordIndex='0 1 2 3'><Coordinate point='0 0 0  1 0 0  1 1 1  0 1 0'/></IndexedFaceSet>",
         "<IndexedFaceSet coordIndex='0 1 2 3'><Coordinate point='0 0 0  1 1 0  0 1 0  1 0 0'/></IndexedFaceSet>",
-        "<IndexedFaceSet coordIndex='0 1 2 3 4'><Coordinate point='0 0 0  1 0 0  2 0 0  2 1 0  0 1 0'/></IndexedFaceSet>",
         "<IndexedFaceSet coordIndex='0 1 2' creaseAngle='-1'><Coordinate point='0 0 0 1 0 0 0 1 0'/></IndexedFaceSet>",
         "<IndexedTriangleSet index='0 1 2147483647'><Coordinate point='0 0 0 1 0 0 0 1 0'/></IndexedTriangleSet>",
         "<TriangleStripSet stripCount='2'><Coordinate point='0 0 0 1 0 0 0 1 0'/></TriangleStripSet>",
@@ -5759,6 +5831,7 @@ int main(void)
         cmocka_unit_test(test_indexed_attributes), cmocka_unit_test(test_indexed_smoothing),
         cmocka_unit_test(test_explicit_topologies), cmocka_unit_test(test_coordinate_double),
         cmocka_unit_test(test_invalid_explicit_geometry), cmocka_unit_test(test_recover_invalid_polygon_face),
+        cmocka_unit_test(test_nonplanar_coordinate_updates),
         cmocka_unit_test(test_advanced_material_conversion), cmocka_unit_test(test_material_textures),
         cmocka_unit_test(test_invalid_materials),
         cmocka_unit_test(test_pixel_textures), cmocka_unit_test(test_image_texture_conversion),

@@ -24,6 +24,11 @@ typedef enum sulfur_execution_profile {
     SULFUR_EXECUTION_SCIENTIFIC,
 } sulfur_execution_profile;
 
+typedef enum sulfur_execution_lifetime {
+    SULFUR_EXECUTION_FINITE,
+    SULFUR_EXECUTION_PERSISTENT,
+} sulfur_execution_lifetime;
+
 typedef enum sulfur_execution_access {
     SULFUR_EXECUTION_FILE_READ,
     SULFUR_EXECUTION_FILE_WRITE,
@@ -53,15 +58,31 @@ typedef struct sulfur_execution_limits {
     uint64_t cpu_time_ns, wall_time_ns;
 } sulfur_execution_limits;
 
+typedef struct sulfur_execution_rate {
+    uint64_t burst, per_second;
+} sulfur_execution_rate;
+
+typedef struct sulfur_execution_session_limits {
+    size_t broker_calls_per_request, output_bytes_per_request;
+    uint64_t request_cpu_ns, request_wall_ns;
+    uint64_t startup_cpu_ns, startup_wall_ns, idle_wall_ns, shutdown_wall_ns;
+    sulfur_execution_rate broker_calls, output_bytes, cpu_ns;
+} sulfur_execution_session_limits;
+
 typedef struct sulfur_execution_policy {
     sulfur_execution_mode mode;
     const sulfur_execution_grant *grants;
     size_t grant_count;
     sulfur_execution_limits limits;
     bool unrestricted_module_imports;
+    sulfur_execution_lifetime lifetime;
+    sulfur_execution_profile profile;
+    sulfur_execution_session_limits session;
 } sulfur_execution_policy;
 
 sulfur_status sulfur_execution_policy_default(sulfur_execution_profile profile, sulfur_execution_policy *policy);
+sulfur_status sulfur_execution_policy_default_with_lifetime(sulfur_execution_profile profile,
+    sulfur_execution_lifetime lifetime, sulfur_execution_policy *policy);
 sulfur_status sulfur_execution_policy_validate(const sulfur_execution_policy *policy);
 sulfur_status sulfur_execution_policy_copy(const sulfur_execution_policy *policy, sulfur_execution_policy **copy);
 void sulfur_execution_policy_destroy(sulfur_execution_policy *copy);

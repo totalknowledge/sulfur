@@ -1,4 +1,5 @@
 #include <sulfur/embed/sandbox.h>
+#include "embed_internal.h"
 
 #ifdef SULFUR_SANDBOX_PYTHON
 #include <sulfur/embed/python.h>
@@ -6,7 +7,6 @@
 #include <sulfur/embed/webassembly.h>
 #elif defined(SULFUR_SANDBOX_JAVA)
 #include <sulfur/embed/java.h>
-#include "embed_internal.h"
 #else
 #include <sulfur/embed/javascript.h>
 #endif
@@ -266,7 +266,7 @@ static sulfur_status handle(sulfur_sandbox_worker *worker, const void *request, 
         {.kind = SULFUR_EMBED_STRING, .as.string = {diagnostic.detail, strlen(diagnostic.detail)}},
     };
     const sulfur_embed_value encoded = {.kind = SULFUR_EMBED_ARRAY, .as.array = {fields, 5}};
-    const sulfur_status written = sulfur_embed_sandbox_encode(&encoded, reply, capacity, reply_size);
+    const sulfur_status written = embed_sandbox_encode_packet(&encoded, reply, capacity, reply_size);
     sulfur_embed_value_release(&result);
     sulfur_embed_value_release(&input);
     return written == SULFUR_STATUS_SUCCESS ? status : written;

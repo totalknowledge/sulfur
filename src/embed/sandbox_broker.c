@@ -1,6 +1,7 @@
 #define _DEFAULT_SOURCE
 
 #include <sulfur/embed/sandbox.h>
+#include "embed_internal.h"
 
 #include <errno.h>
 #include <stdlib.h>
@@ -172,7 +173,7 @@ sulfur_status sulfur_embed_sandbox_broker_handle(const void *request, size_t req
         status = invoke(broker, &input, &result);
     }
     if (status == SULFUR_STATUS_SUCCESS) {
-        status = sulfur_embed_sandbox_encode(&result, reply, capacity, reply_size);
+        status = embed_sandbox_encode_packet(&result, reply, capacity, reply_size);
     }
     sulfur_embed_value_release(&result);
     sulfur_embed_value_release(&input);

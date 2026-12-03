@@ -81,6 +81,15 @@ cc_test(
 )
 
 cc_test(
+    name = "x3d_script_test",
+    srcs = ["x3d_script_test.c"],
+    data = ["//:sulfur_embed_javascript_worker"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    deps = ["//:sulfur_execution_policy", "//:sulfur_format_x3d_static_scene", "@cmocka//:cmocka"],
+    target_compatible_with = ["@platforms//os:linux", "@platforms//cpu:x86_64"],
+)
+
+cc_test(
     name = "x3d_static_scene_test",
     srcs = ["x3d_static_scene_test.c"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],

@@ -453,3 +453,93 @@ sulfur_status sulfur_mesh_asset_validate(const sulfur_mesh_asset *asset, const s
                                                        : SULFUR_STATUS_SUCCESS;
 }
 
+
+sulfur_status sulfur_mesh_validate_polygon_positions(const sulfur_mesh *mesh, const sulfur_vec3f *positions,
+    uint32_t vertex_count, bool reverse_winding)
+{
+    if (mesh == NULL || positions == NULL || vertex_count != mesh->asset.vertex_count || mesh->corners == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    const sulfur_mesh_asset *asset = &mesh->asset;
+    enum {LOCAL_CORNERS = 16};
+    sulfur_vec3f local_points[LOCAL_CORNERS];
+    uint32_t local_indices[3 * LOCAL_CORNERS];
+    void *scratch = NULL;
+    uint32_t allocated_corners = 0;
+    uint64_t work = 0;
+    sulfur_status status = SULFUR_STATUS_SUCCESS;
+    for (uint32_t start = 0; start < asset->index_count;) {
+        const sulfur_mesh_corner_source identity = mesh->corners[start];
+        uint32_t end = start, first = UINT32_MAX, last = 0;
+        do {
+            const uint32_t corner = mesh->corners[end].corner;
+            first = corner < first ? corner : first;
+            last = corner > last ? corner : last;
+            ++end;
+        } while (end < asset->index_count && mesh->corners[end].batch == identity.batch &&
+            mesh->corners[end].face == identity.face);
+        if (last - first >= mesh->limits.max_polygon_size || end - start < 3 || (end - start) % 3 != 0) {
+            status = SULFUR_STATUS_INVALID_ARGUMENT;
+            break;
+        }
+        const uint32_t count = last - first + 1U;
+        if (count < 3 || 3U * (count - 2U) != end - start) {
+            status = SULFUR_STATUS_INVALID_ARGUMENT;
+            break;
+        }
+        sulfur_vec3f *points = local_points;
+        uint32_t *indices = local_indices;
+        const size_t width = sizeof(*points) + 3U * sizeof(*indices);
+        if (count > LOCAL_CORNERS) {
+            if (count > mesh->limits.max_temporary_bytes / width) {
+                status = SULFUR_STATUS_INVALID_RANGE;
+                break;
+            }
+            if (count > allocated_corners) {
+                void *larger = realloc(scratch, count * width);
+                if (larger == NULL) {
+                    status = SULFUR_STATUS_ALLOCATION_FAILED;
+                    break;
+                }
+                scratch = larger;
+                allocated_corners = count;
+            }
+            points = scratch;
+            indices = (void *)(points + allocated_corners);
+        }
+        for (uint32_t i = 0; i < count; ++i) {
+            points[i].x = NAN;
+        }
+        for (uint32_t i = start; i < end; i += 3) {
+            for (uint32_t corner = 0; corner < 3; ++corner) {
+                const uint32_t source = i + (reverse_winding && corner != 0 ? 3U - corner : corner);
+                const uint32_t offset = mesh->corners[source].corner - first;
+                points[offset] = positions[asset->indices[source]];
+                indices[i - start + corner] = offset;
+            }
+        }
+        const uint64_t remaining = mesh->limits.max_polygon_work - work;
+        const size_t occupied = allocated_corners * width;
+        if ((remaining == 0 && count > 3) || occupied == mesh->limits.max_temporary_bytes) {
+            status = SULFUR_STATUS_INVALID_RANGE;
+            break;
+        }
+        const sulfur_polygon_options options = {.policy = SULFUR_POLYGON_NONPLANAR,
+            .relative_planarity = 1e-5, .max_work = remaining,
+            .max_temporary_bytes = mesh->limits.max_temporary_bytes - occupied,
+            .existing_indices = indices, .existing_index_count = end - start};
+        sulfur_polygon_result result;
+        status = sulfur_polygon_triangulate_3d_ex_f32(points, count, &options, indices, end - start, &result);
+        work += result.work;
+        if (status != SULFUR_STATUS_SUCCESS) {
+            if (result.failure != SULFUR_POLYGON_WORK_LIMIT && result.failure != SULFUR_POLYGON_MEMORY_LIMIT &&
+                result.failure != SULFUR_POLYGON_ALLOCATION_FAILED && result.failure != SULFUR_POLYGON_NONFINITE) {
+                status = SULFUR_STATUS_INVALID_PROGRAM;
+            }
+            break;
+        }
+        start = end;
+    }
+    free(scratch);
+    return status;
+}

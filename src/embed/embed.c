@@ -113,7 +113,8 @@ sulfur_status sulfur_embed_context_create(const sulfur_embed_adapter *adapter,
             strcpy(diagnostic->message, "Sandboxed execution requires a separate worker");
             return SULFUR_STATUS_UNSUPPORTED;
         }
-        if (policy->limits.cpu_time_ns != 0 || policy->limits.output_bytes != 0 ||
+        if (policy->lifetime == SULFUR_EXECUTION_PERSISTENT ||
+            policy->limits.cpu_time_ns != 0 || policy->limits.output_bytes != 0 ||
             policy->limits.resources != 0 || policy->limits.events != 0) {
             diagnostic->kind = SULFUR_EMBED_ERROR_POLICY;
             strcpy(diagnostic->message, "Requested limits require enforcement outside the in-process adapter");

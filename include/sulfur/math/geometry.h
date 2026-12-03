@@ -64,11 +64,66 @@ typedef struct sulfur_polygon_desc {
 sulfur_status sulfur_polygon_triangulate_f32(const sulfur_polygon_desc *desc,
     uint32_t **indices, uint32_t *index_count);
 /* Indices has room for 3 * (count - 2) elements. Preserves the input winding.
- * Rejects intersecting contours, collinear corners and nonplanar faces. */
+ * Requires a simple planar boundary with distinct corners. */
 sulfur_status sulfur_polygon_triangulate_3d_f32(const sulfur_vec3f *points, uint32_t count,
     uint32_t *indices, sulfur_vec3d *area);
 sulfur_status sulfur_polygon_triangulate_3d_with_tolerance_f32(const sulfur_vec3f *points,uint32_t count,
     double relative_planarity,uint32_t *indices,sulfur_vec3d *area);
+
+typedef enum sulfur_polygon_policy {
+    SULFUR_POLYGON_PLANAR,
+    SULFUR_POLYGON_NONPLANAR,
+} sulfur_polygon_policy;
+
+typedef enum sulfur_polygon_failure {
+    SULFUR_POLYGON_VALID,
+    SULFUR_POLYGON_NONFINITE,
+    SULFUR_POLYGON_TOO_FEW_VERTICES,
+    SULFUR_POLYGON_REPEATED_VERTEX,
+    SULFUR_POLYGON_ZERO_AREA,
+    SULFUR_POLYGON_INTERSECTING_BOUNDARY,
+    SULFUR_POLYGON_NONPLANAR_BOUNDARY,
+    SULFUR_POLYGON_INVALID_PROJECTION,
+    SULFUR_POLYGON_NO_TRIANGULATION,
+    SULFUR_POLYGON_WORK_LIMIT,
+    SULFUR_POLYGON_MEMORY_LIMIT,
+    SULFUR_POLYGON_ALLOCATION_FAILED,
+    SULFUR_POLYGON_INDEX_CAPACITY,
+    SULFUR_POLYGON_CANCELLED,
+    SULFUR_POLYGON_ATTRIBUTE_CONFLICT,
+} sulfur_polygon_failure;
+
+typedef struct sulfur_polygon_options {
+    sulfur_polygon_policy policy;
+    double relative_planarity;
+    uint64_t max_work;
+    size_t max_temporary_bytes;
+    bool remove_closing_vertex;
+    bool (*cancelled)(void *user);
+    void *cancel_user;
+    const uint32_t *existing_indices;
+    uint32_t existing_index_count;
+} sulfur_polygon_options;
+
+typedef struct sulfur_polygon_result {
+    sulfur_polygon_failure failure;
+    uint32_t index_count, projection_attempts;
+    bool nonplanar, removed_closing_vertex;
+    sulfur_vec3d area;
+    double planarity_deviation, relative_deviation;
+    uint64_t work;
+    size_t peak_temporary_bytes;
+} sulfur_polygon_result;
+
+/* Output indices refer to original corners. Null options select strict planarity at 1e-5.
+ * Zero tolerance requests exact planarity. Zero work and temporary byte limits select unrestricted limits.
+ * Existing indices are optional and must describe a previously validated triangulation of the same boundary.
+ * When present, the call checks that layout instead of generating a new triangulation. */
+sulfur_status sulfur_polygon_triangulate_3d_ex_f32(const sulfur_vec3f *points, uint32_t count,
+    const sulfur_polygon_options *options, uint32_t *indices, uint32_t capacity, sulfur_polygon_result *result);
+sulfur_status sulfur_polygon_triangulate_3d_ex_f64(const sulfur_vec3d *points, uint32_t count,
+    const sulfur_polygon_options *options, uint32_t *indices, uint32_t capacity, sulfur_polygon_result *result);
+const char *sulfur_polygon_failure_string(sulfur_polygon_failure failure);
 sulfur_status sulfur_face_area_f32(const sulfur_vec3f *points, size_t count, sulfur_vec3d *area);
 sulfur_status sulfur_face_normal_f32(const sulfur_vec3f *points, size_t count,
                                      sulfur_vec3f *normal);

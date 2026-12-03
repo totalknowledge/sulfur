@@ -23,6 +23,93 @@ static sulfur_mesh_batch faces(void)
                                .material = UINT32_MAX};
 }
 
+struct polygon_reports {
+    unsigned omitted, recovered;
+    sulfur_polygon_failure reason;
+};
+
+static void record_polygon(uint32_t face, const sulfur_polygon_result *result, bool omitted, void *user)
+{
+    struct polygon_reports *reports = user;
+    if (omitted) {
+        assert_int_equal(face,20);
+        ++reports->omitted;
+    }
+    if (result->removed_closing_vertex) {
+        ++reports->recovered;
+    }
+    if (result->failure != SULFUR_POLYGON_VALID) {
+        reports->reason = result->failure;
+    }
+}
+
+static void test_polygon_recovery_mappings(void **state)
+{
+    (void)state;
+    const sulfur_vec3f points[] = {{0,0,0},{1,0,0},{1,1,0},{0,1,0},{2,2,0},{3,2,0},{3,3,.15f},{2,3,0}};
+    const uint32_t runs[] = {4,5}, faces[] = {20,30}, groups[] = {3,4};
+    const uint32_t corners[] = {0,2,3,1,4,5,6,7,4};
+    const sulfur_vec2f uv[] = {{0,0},{1,0},{1,1},{0,1},{.25f,.1f},{.75f,.1f},{.75f,.9f},{.25f,.9f}};
+    const sulfur_vec4f colors[] = {{1,0,0,1},{0,1,0,1}};
+    const sulfur_vec3f normals[] = {{0,0,1},{0,1,0}};
+    const uint32_t normal_map[] = {0,1,0,1,0,1,0,1,0};
+    const uint32_t uv_map[] = {0,2,3,1,7,6,5,4,7};
+    const sulfur_mesh_input_attribute_set extra[] = {
+        {.kind = SULFUR_MESH_TEXCOORD,.set = 1,.attribute = {.data = uv,.count = 8,.byte_count = sizeof(uv),
+            .rate = SULFUR_MESH_ATTRIBUTE_CORNER,.indices = uv_map,.index_count = 9}},
+        {.kind = SULFUR_MESH_COLOR,.set = 1,.attribute = {.data = colors,.count = 2,
+            .byte_count = sizeof(colors),.rate = SULFUR_MESH_ATTRIBUTE_FACE}},
+    };
+    const sulfur_mesh_batch batch = {.positions = stream(points,sizeof(points),8,SULFUR_MESH_ATTRIBUTE_VERTEX),
+        .texcoords = stream(uv,sizeof(uv),8,SULFUR_MESH_ATTRIBUTE_VERTEX),
+        .colors = stream(colors,sizeof(colors),2,SULFUR_MESH_ATTRIBUTE_FACE),
+        .normals = {.data = normals,.count = 2,.byte_count = sizeof(normals),.rate = SULFUR_MESH_ATTRIBUTE_CORNER,
+            .indices = normal_map,.index_count = 9},
+        .vertices = corners,.corner_count = 9,.polygon_sizes = runs,.polygon_count = 2,.face_ids = faces,
+        .face_count = 2,.smoothing_groups = groups,.topology = SULFUR_MESH_INPUT_POLYGONS,
+        .material = 0,.section_identity = 19,.attribute_sets = extra,.attribute_set_count = 2};
+    const sulfur_mesh_material material = sulfur_mesh_material_default(SULFUR_SHADING_TRADITIONAL);
+    struct polygon_reports reports = {0};
+    sulfur_mesh_build_options options = {.limits = {.max_indices = 6},.polygon_policy = SULFUR_POLYGON_NONPLANAR,
+        .skip_invalid_polygon_faces = true,.recover_polygon_closure = true,.retain_attribute_origins = true,
+        .report_polygon = record_polygon,.polygon_user = &reports};
+    sulfur_mesh *mesh = NULL;
+    assert_int_equal(sulfur_mesh_build(&batch,&options,&material,1,NULL,0,&mesh),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(reports.omitted,1);
+    assert_int_equal(reports.recovered,1);
+    assert_int_equal(reports.reason,SULFUR_POLYGON_INTERSECTING_BOUNDARY);
+    const sulfur_mesh_asset *asset = sulfur_mesh_view(mesh);
+    assert_int_equal(asset->index_count,6);
+    assert_int_equal(asset->sections[0].index_count,6);
+    assert_int_equal(asset->sections[0].material,0);
+    sulfur_mesh_mappings mappings;
+    assert_int_equal(sulfur_mesh_get_mappings(mesh,&mappings),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(mappings.section_identities[0],19);
+    sulfur_mesh_attribute_set secondary_uv, secondary_color;
+    assert_int_equal(sulfur_mesh_asset_get_attribute_set(asset,SULFUR_MESH_TEXCOORD,1,&secondary_uv),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_mesh_asset_get_attribute_set(asset,SULFUR_MESH_COLOR,1,&secondary_color),SULFUR_STATUS_SUCCESS);
+    for (uint32_t i = 0; i < 6; ++i) {
+        const uint32_t corner = mappings.corners[i].corner;
+        const uint32_t rendered = asset->indices[i];
+        assert_true(corner >= 4 && corner < 8);
+        assert_int_equal(mappings.corners[i].face,30);
+        assert_int_equal(mappings.attribute_origins[rendered].position,corners[corner]);
+        assert_int_equal(mappings.attribute_origins[rendered].normal,normal_map[corner]);
+        assert_float_equal(asset->colors[rendered].y,1,1e-6);
+        assert_float_equal(((const sulfur_vec4f *)secondary_color.data)[rendered].y,1,1e-6);
+        assert_float_equal(((const sulfur_vec2f *)secondary_uv.data)[rendered].x,uv[uv_map[corner]].x,1e-6);
+    }
+    sulfur_mesh_destroy(mesh);
+    options.skip_invalid_polygon_faces = false;
+    assert_int_equal(sulfur_mesh_build(&batch,&options,&material,1,NULL,0,&mesh),SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_null(mesh);
+    options.skip_invalid_polygon_faces = true;
+    options.limits.max_polygon_work = 1;
+    assert_int_equal(sulfur_mesh_build(&batch,&options,&material,1,NULL,0,&mesh),SULFUR_STATUS_INVALID_RANGE);
+    assert_null(mesh);
+    assert_int_equal(reports.reason,SULFUR_POLYGON_WORK_LIMIT);
+}
+
 static void test_attribute_consolidation(void **state)
 {
     (void)state;
@@ -545,6 +632,7 @@ int main(void)
 {
     const struct CMUnitTest tests[] = {
         cmocka_unit_test(test_attribute_consolidation),
+        cmocka_unit_test(test_polygon_recovery_mappings),
         cmocka_unit_test(test_extra_attributes_and_tangents),
         cmocka_unit_test(test_normal_generation),
         cmocka_unit_test(test_topology_and_sections),

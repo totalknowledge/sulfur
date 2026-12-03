@@ -21,15 +21,6 @@ static inline uint32_t sulfur_mesh_float_key(float value)
     return bits;
 }
 
-static inline uint64_t sulfur_mesh_polygon_work(uint32_t corners)
-{
-    if (corners <= 3U) {
-        return 0U;
-    }
-    const uint64_t pairs = (uint64_t)corners * corners;
-    return pairs > UINT64_MAX / corners ? UINT64_MAX : pairs * corners;
-}
-
 static inline void sulfur_mesh_polyline_segment(uint32_t segment, uint32_t corner_count, uint32_t corners[2])
 {
     corners[0] = segment;

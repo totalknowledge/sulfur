@@ -4,6 +4,7 @@
 #include <sulfur/embed.h>
 
 int sulfur_embed_java_runtime_image_fd(void);
+sulfur_status embed_sandbox_encode_packet(const sulfur_embed_value *value, void *data, size_t capacity, size_t *size);
 
 #include <threads.h>
 

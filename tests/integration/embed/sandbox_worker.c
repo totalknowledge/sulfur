@@ -10,6 +10,33 @@
 #include <sys/socket.h>
 #include <sys/syscall.h>
 #include <unistd.h>
+#ifdef SULFUR_TEST_THREADS
+#include <pthread.h>
+#include <stdatomic.h>
+#include <time.h>
+
+static atomic_bool run_thread;
+
+static void *compute(void *user)
+{
+    (void)user;
+    const struct timespec interval = {.tv_nsec = 1000000};
+    while (!atomic_load_explicit(&run_thread, memory_order_relaxed)) {
+        nanosleep(&interval, NULL);
+    }
+    for (;;) {
+        syscall(SYS_getpid);
+    }
+}
+
+static int setup(const sulfur_execution_limits *limits, void *user)
+{
+    (void)limits;
+    (void)user;
+    pthread_t thread;
+    return pthread_create(&thread, NULL, compute, NULL);
+}
+#endif
 
 #ifdef SULFUR_TEST_DENY_LANDLOCK
 #include <seccomp.h>
@@ -24,6 +51,29 @@ static sulfur_status handle(sulfur_sandbox_worker *worker, const void *request, 
     }
     char command = *(const char *)request;
     switch (command) {
+    case 'r':
+    case 'l': {
+        const unsigned count = size == 2 ? ((const unsigned char *)request)[1] : 1;
+        for (unsigned i = 0; i < count || command == 'l'; ++i) {
+            size_t returned;
+            (void)sulfur_sandbox_worker_call(worker, "c", 1, reply, capacity, &returned);
+        }
+        *reply_size = 1;
+        *(char *)reply = 'r';
+        return SULFUR_STATUS_SUCCESS;
+    }
+    case 'o':
+        *reply_size = SULFUR_SANDBOX_PACKET_BYTES + 1;
+        return SULFUR_STATUS_SUCCESS;
+#ifdef SULFUR_TEST_THREADS
+    case 'a': {
+        atomic_store_explicit(&run_thread, true, memory_order_relaxed);
+        const struct timespec interval = {.tv_sec = 1};
+        for (;;) {
+            nanosleep(&interval, NULL);
+        }
+    }
+#endif
     case 'b':
         return sulfur_sandbox_worker_call(worker, request, size, reply, capacity, reply_size);
     case 't': {
@@ -83,5 +133,13 @@ int main(int argc, char **argv)
     seccomp_release(filter);
     if (error != 0) return 1;
 #endif
+#ifdef SULFUR_TEST_THREADS
+    const int result = sulfur_sandbox_worker_run_with_runtime_threads(argc, argv, setup, NULL, handle, NULL);
+    if (result == EXIT_SUCCESS) {
+        nanosleep(&(const struct timespec){.tv_sec = 1}, NULL);
+    }
+    return result;
+#else
     return sulfur_sandbox_worker_run(argc, argv, handle, NULL);
+#endif
 }

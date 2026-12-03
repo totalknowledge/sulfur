@@ -2,6 +2,12 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 
 public final class Workload {
+    private static long calls;
+
+    public static long nextCall() {
+        return ++calls;
+    }
+
     public static long add(long first, long second) {
         return first + second;
     }

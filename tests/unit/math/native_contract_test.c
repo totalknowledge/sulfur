@@ -5,6 +5,7 @@
 #include <setjmp.h>
 #include <stdarg.h>
 #include <stddef.h>
+#include <stdlib.h>
 #include <cmocka.h>
 
 static void test_scalar_vector_quaternion(void **state)
@@ -106,12 +107,95 @@ static void test_projection_and_geometry(void **state)
     assert_false(sulfur_ray_intersect_triangle_f64(ray64, triangle64, NULL, NULL, NULL));
 }
 
+static void test_polygon_policies(void **state)
+{
+    (void)state;
+    const sulfur_vec3d quad[] = {{0, 0, 0}, {2, 0, 0}, {2, 2, .4}, {0, 2, 0}};
+    sulfur_polygon_result result;
+    uint32_t indices[12], again[12];
+    assert_int_equal(sulfur_polygon_triangulate_3d_ex_f64(quad, 4, NULL, indices, 12, &result),
+        SULFUR_STATUS_INVALID_RANGE);
+    assert_int_equal(result.failure, SULFUR_POLYGON_NONPLANAR_BOUNDARY);
+    assert_true(result.planarity_deviation > .15);
+    sulfur_polygon_options options = {.policy = SULFUR_POLYGON_NONPLANAR, .relative_planarity = 1e-5};
+    assert_int_equal(sulfur_polygon_triangulate_3d_ex_f64(quad, 4, &options, indices, 12, &result),
+        SULFUR_STATUS_SUCCESS);
+    assert_true(result.nonplanar);
+    assert_int_equal(result.index_count, 6);
+    assert_int_equal(sulfur_polygon_triangulate_3d_ex_f64(quad, 4, &options, again, 12, &result),
+        SULFUR_STATUS_SUCCESS);
+    assert_memory_equal(indices, again, 6 * sizeof(*indices));
+
+    const sulfur_vec3d concave[] = {{0, 0, 0}, {4, 0, 0}, {1, 1, .3}, {0, 4, 0}};
+    assert_int_equal(sulfur_polygon_triangulate_3d_ex_f64(concave, 4, &options, indices, 12, &result),
+        SULFUR_STATUS_SUCCESS);
+    assert_memory_equal(indices, ((const uint32_t[]){0, 1, 2, 0, 2, 3}), 6 * sizeof(*indices));
+
+    const sulfur_vec3d alternate[] = {{0, 0, 0}, {0, -3, 3}, {1, 2, -4}, {5, 2, -1}};
+    assert_int_equal(sulfur_polygon_triangulate_3d_ex_f64(alternate, 4, &options, indices, 12, &result),
+        SULFUR_STATUS_SUCCESS);
+    assert_true(result.projection_attempts > 1);
+    options.max_work = result.work - 1U;
+    assert_int_equal(sulfur_polygon_triangulate_3d_ex_f64(alternate, 4, &options, indices, 12, &result),
+        SULFUR_STATUS_INVALID_RANGE);
+    assert_int_equal(result.failure, SULFUR_POLYGON_WORK_LIMIT);
+    options.max_work = 0;
+
+    const sulfur_vec3d pentagon[] = {{0, 0, 0}, {1, 0, 0}, {2, 0, 0}, {2, 2, .25}, {0, 2, 0}, {0, 0, 0}};
+    options.remove_closing_vertex = true;
+    assert_int_equal(sulfur_polygon_triangulate_3d_ex_f64(pentagon, 6, &options, indices, 12, &result),
+        SULFUR_STATUS_SUCCESS);
+    assert_int_equal(result.index_count, 9);
+    assert_true(result.nonplanar && result.removed_closing_vertex);
+    unsigned corners = 0;
+    for (uint32_t i = 0; i < result.index_count; ++i) {
+        assert_true(indices[i] < 5);
+        corners |= 1U << indices[i];
+    }
+    assert_int_equal(corners, 31);
+
+    for (int exponent = -450; exponent <= 450; exponent += 900) {
+        const double unit = ldexp(1.0, exponent);
+        const double local = unit * 1024;
+        const sulfur_vec3d thin[] = {{local, 0, 0}, {local + unit, 0, 0},
+            {local + unit, unit / 1048576, 0}, {local, unit / 1048576, 0}};
+        assert_int_equal(sulfur_polygon_triangulate_3d_ex_f64(thin, 4, NULL, indices, 12, &result),
+            SULFUR_STATUS_SUCCESS);
+        assert_int_equal(result.index_count, 6);
+    }
+    const sulfur_vec3d crossed[] = {{0, 0, 0}, {2, 2, 0}, {0, 2, 0}, {2, 0, 0}};
+    assert_int_equal(sulfur_polygon_triangulate_3d_ex_f64(crossed, 4, &options, indices, 12, &result),
+        SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(result.failure, SULFUR_POLYGON_INTERSECTING_BOUNDARY);
+    const sulfur_vec3d crossed_3d[] = {{0,0,0},{2,2,0},{0,2,0},{2,0,0},{3,-1,1}};
+    assert_int_equal(sulfur_polygon_triangulate_3d_ex_f64(crossed_3d, 5, &options, indices, 12, &result),
+        SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(result.failure, SULFUR_POLYGON_INTERSECTING_BOUNDARY);
+    const sulfur_vec3d collinear[] = {{0, 0, 0}, {1, 0, 0}, {2, 0, 0}};
+    assert_int_equal(sulfur_polygon_triangulate_3d_ex_f64(collinear, 3, NULL, indices, 12, &result),
+        SULFUR_STATUS_INVALID_RANGE);
+    assert_int_equal(result.failure, SULFUR_POLYGON_ZERO_AREA);
+    const sulfur_vec3d invalid[] = {{0, 0, 0}, {1, 0, 0}, {0, NAN, 0}};
+    assert_int_equal(sulfur_polygon_triangulate_3d_ex_f64(invalid, 3, NULL, indices, 12, &result),
+        SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(result.failure, SULFUR_POLYGON_NONFINITE);
+
+    const float closed[] = {0, 0, 1, 0, 2, 0, 2, 1, 0, 1, 0, 0};
+    const uint32_t count = 6;
+    const sulfur_polygon_desc desc = {closed, &count, 1};
+    uint32_t *planar = NULL, written;
+    assert_int_equal(sulfur_polygon_triangulate_f32(&desc, &planar, &written), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(written, 9);
+    free(planar);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
         cmocka_unit_test(test_scalar_vector_quaternion),
         cmocka_unit_test(test_matrix_policies),
         cmocka_unit_test(test_projection_and_geometry),
+        cmocka_unit_test(test_polygon_policies),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);
 }

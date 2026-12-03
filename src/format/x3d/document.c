@@ -149,6 +149,7 @@ static sulfur_x3d_config effective_config(const sulfur_x3d_config *requested)
         config.cancelled = requested->cancelled;
         config.cancel_user = requested->cancel_user;
         config.skip_invalid_polygon_faces = requested->skip_invalid_polygon_faces;
+        config.allow_nonplanar_polygons = requested->allow_nonplanar_polygons;
         config.skip_invalid_interpolators = requested->skip_invalid_interpolators;
         config.recover_malformed_assets = requested->recover_malformed_assets;
         config.suppress_headlight = requested->suppress_headlight;

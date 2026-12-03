@@ -543,6 +543,8 @@ sulfur_status sulfur_scene_instance_set_mesh_attributes(sulfur_scene_instance *i
 const sulfur_scene_mesh *sulfur_scene_instance_mesh_resource(const sulfur_scene_instance *instance, uint32_t mesh,
     uint64_t *revision);
 bool sulfur_scene_instance_mesh_geometry_replaced(const sulfur_scene_instance *instance, uint32_t mesh);
+/* Identifies the current replacement geometry. Attribute-only updates leave this revision unchanged. */
+uint64_t sulfur_scene_instance_mesh_geometry_revision(const sulfur_scene_instance *instance, uint32_t mesh);
 const sulfur_scene_mesh *sulfur_scene_node_mesh(const sulfur_scene_instance *instance, uint32_t occurrence);
 /* Transforms the mesh's stored local bounds by the evaluated geometry transform. */
 sulfur_status sulfur_scene_instance_get_bounds(const sulfur_scene_instance *instance, uint32_t occurrence,

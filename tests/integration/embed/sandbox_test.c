@@ -8,9 +8,13 @@
 #include <sulfur/embed/sandbox.h>
 #include <sulfur/embed/webassembly.h>
 
+#include "src/sandbox/budget.h"
+
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <signal.h>
+#include <time.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -18,6 +22,7 @@
 
 static char worker_path[4096];
 static char denied_landlock_path[4096];
+static char thread_worker_path[4096];
 static char javascript_path[4096];
 static char python_path[4096];
 static char webassembly_path[4096];
@@ -56,11 +61,254 @@ static sulfur_sandbox *start(const sulfur_execution_policy *policy)
     return start_worker(worker_path, policy);
 }
 
-static void test_enforcement(void **unused)
+static void expect_limit(sulfur_sandbox *sandbox, sulfur_sandbox_state state, sulfur_sandbox_failure failure,
+    sulfur_sandbox_limit_scope scope)
+{
+    assert_int_equal(await(sandbox, state), SULFUR_SANDBOX_STOPPED);
+    sulfur_sandbox_cancel(sandbox);
+    const sulfur_sandbox_diagnostic diagnostic = sulfur_sandbox_last_diagnostic(sandbox);
+    char reason[192];
+    sulfur_sandbox_format_diagnostic(&diagnostic, reason, sizeof(reason));
+    if (diagnostic.failure != failure || diagnostic.scope != scope) {
+        print_error("%s\n", reason);
+    }
+    assert_int_equal(diagnostic.failure, failure);
+    assert_int_equal(diagnostic.scope, scope);
+    assert_true(diagnostic.consumption >= diagnostic.allowance);
+    sulfur_sandbox_destroy(sandbox);
+}
+
+static sulfur_sandbox_reply request_reply(sulfur_sandbox *sandbox, const void *data, size_t size)
+{
+    assert_int_equal(sulfur_sandbox_submit(sandbox, data, size), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(await(sandbox, SULFUR_SANDBOX_PENDING), SULFUR_SANDBOX_REPLY);
+    sulfur_sandbox_reply reply;
+    assert_int_equal(sulfur_sandbox_take_reply(sandbox, &reply), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(reply.status, SULFUR_STATUS_SUCCESS);
+    return reply;
+}
+
+static sulfur_status echo_broker(const void *request, size_t size, void *reply, size_t capacity,
+    size_t *written, void *user)
+{
+    (void)user;
+    assert_true(size <= capacity);
+    memcpy(reply, request, size);
+    *written = size;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static void test_bucket(void **unused)
+{
+    (void)unused;
+    sandbox_bucket bucket = {{4, 2}, 4, 100, 0};
+    assert_int_equal(sandbox_bucket_charge(&bucket, 100, 4), 0);
+    assert_int_equal(sandbox_bucket_charge(&bucket, 250000100, 0), 0);
+    assert_int_equal(bucket.available, 0);
+    assert_int_equal(sandbox_bucket_charge(&bucket, 500000100, 1), 0);
+    assert_int_equal(sandbox_bucket_charge(&bucket, 500000099, 1), 5);
+    assert_int_equal(sandbox_bucket_charge(&bucket, UINT64_MAX, 5), 5);
+    assert_int_equal(bucket.available, 0);
+    bucket = (sandbox_bucket){{UINT64_MAX, 1000000000}, UINT64_MAX, 0, 0};
+    assert_int_equal(sandbox_bucket_charge(&bucket, 0, UINT64_MAX), 0);
+    assert_int_equal(sandbox_bucket_charge(&bucket, UINT64_MAX, UINT64_MAX), 0);
+    sulfur_execution_policy policy;
+    assert_int_equal(sulfur_execution_policy_default(SULFUR_EXECUTION_X3D, &policy), SULFUR_STATUS_SUCCESS);
+    policy.session.broker_calls.per_second = 0;
+    assert_int_equal(sulfur_execution_policy_validate(&policy), SULFUR_STATUS_INVALID_RANGE);
+    policy.session.broker_calls.per_second = UINT64_MAX;
+    assert_int_equal(sulfur_execution_policy_validate(&policy), SULFUR_STATUS_INVALID_RANGE);
+}
+
+static void test_persistent_requests(void **unused)
 {
     (void)unused;
     sulfur_execution_policy policy;
     assert_int_equal(sulfur_execution_policy_default(SULFUR_EXECUTION_X3D, &policy), SULFUR_STATUS_SUCCESS);
+    policy.session.request_wall_ns = 80000000;
+    policy.session.broker_calls_per_request = 8;
+    sulfur_sandbox *sandbox = start(&policy);
+    assert_int_equal(sulfur_sandbox_set_broker(sandbox, echo_broker, NULL), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(request_reply(sandbox, "v", 1).size, 0);
+    nanosleep(&(const struct timespec){.tv_nsec = 100000000}, NULL);
+    assert_int_equal(sulfur_sandbox_poll(sandbox), SULFUR_SANDBOX_IDLE);
+    assert_int_equal(sulfur_sandbox_submit(sandbox, "echo", 4), SULFUR_STATUS_SUCCESS);
+    nanosleep(&(const struct timespec){.tv_nsec = 100000000}, NULL);
+    assert_int_equal(await(sandbox, SULFUR_SANDBOX_PENDING), SULFUR_SANDBOX_REPLY);
+    sulfur_sandbox_reply delayed;
+    assert_int_equal(sulfur_sandbox_take_reply(sandbox, &delayed), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(delayed.size, 4);
+    for (size_t i = 0; i < 40; ++i) {
+        assert_int_equal(request_reply(sandbox, "r\010", 2).size, 1);
+    }
+    const sulfur_sandbox_usage usage = sulfur_sandbox_get_usage(sandbox);
+    assert_int_equal(usage.broker_calls, 320);
+    assert_int_equal(usage.broker_response_bytes, 320);
+    assert_int_equal(usage.reply_bytes, 364);
+    assert_int_equal(usage.requests, 42);
+    assert_int_equal(sulfur_sandbox_submit(sandbox, "r\011", 2), SULFUR_STATUS_SUCCESS);
+    expect_limit(sandbox, SULFUR_SANDBOX_PENDING, SULFUR_SANDBOX_BROKER_LIMIT, SULFUR_SANDBOX_SCOPE_REQUEST);
+
+    sandbox = start(&policy);
+    assert_int_equal(request_reply(sandbox, "r\010", 2).size, 1);
+    assert_int_equal(sulfur_sandbox_submit(sandbox, "l", 1), SULFUR_STATUS_SUCCESS);
+    expect_limit(sandbox, SULFUR_SANDBOX_PENDING, SULFUR_SANDBOX_BROKER_LIMIT, SULFUR_SANDBOX_SCOPE_REQUEST);
+}
+
+static void test_persistent_rate_and_output(void **unused)
+{
+    (void)unused;
+    sulfur_execution_policy policy;
+    assert_int_equal(sulfur_execution_policy_default(SULFUR_EXECUTION_X3D, &policy), SULFUR_STATUS_SUCCESS);
+    policy.session.broker_calls = (sulfur_execution_rate){2, 1};
+    sulfur_sandbox *first = start(&policy);
+    sulfur_sandbox *second = start(&policy);
+    assert_int_equal(request_reply(first, "r\002", 2).size, 1);
+    assert_int_equal(request_reply(second, "r\002", 2).size, 1);
+    assert_int_equal(sulfur_sandbox_submit(first, "r", 1), SULFUR_STATUS_SUCCESS);
+    expect_limit(first, SULFUR_SANDBOX_PENDING, SULFUR_SANDBOX_BROKER_LIMIT, SULFUR_SANDBOX_SCOPE_SUSTAINED);
+    sulfur_sandbox_destroy(second);
+
+    policy.session.broker_calls = (sulfur_execution_rate){16, 8};
+    policy.session.output_bytes_per_request = 3;
+    first = start(&policy);
+    assert_int_equal(sulfur_sandbox_set_broker(first, echo_broker, NULL), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(request_reply(first, "r", 1).size, 1);
+    assert_int_equal(sulfur_sandbox_submit(first, "r\002", 2), SULFUR_STATUS_SUCCESS);
+    expect_limit(first, SULFUR_SANDBOX_PENDING, SULFUR_SANDBOX_OUTPUT_LIMIT, SULFUR_SANDBOX_SCOPE_REQUEST);
+
+    first = start(&policy);
+    assert_int_equal(sulfur_sandbox_submit(first, "o", 1), SULFUR_STATUS_SUCCESS);
+    expect_limit(first, SULFUR_SANDBOX_PENDING, SULFUR_SANDBOX_OUTPUT_LIMIT, SULFUR_SANDBOX_SCOPE_PACKET);
+
+    policy.session.output_bytes = (sulfur_execution_rate){3, 1};
+    first = start(&policy);
+    assert_int_equal(request_reply(first, "abc", 3).size, 3);
+    assert_int_equal(sulfur_sandbox_submit(first, "z", 1), SULFUR_STATUS_SUCCESS);
+    expect_limit(first, SULFUR_SANDBOX_PENDING, SULFUR_SANDBOX_OUTPUT_LIMIT, SULFUR_SANDBOX_SCOPE_SUSTAINED);
+
+    policy.session.output_bytes = (sulfur_execution_rate){64, 32};
+    policy.limits.output_bytes = 3;
+    first = start(&policy);
+    assert_int_equal(request_reply(first, "abc", 3).size, 3);
+    assert_int_equal(sulfur_sandbox_submit(first, "z", 1), SULFUR_STATUS_SUCCESS);
+    expect_limit(first, SULFUR_SANDBOX_PENDING, SULFUR_SANDBOX_OUTPUT_LIMIT, SULFUR_SANDBOX_SCOPE_LIFETIME);
+}
+
+static void test_persistent_timeouts(void **unused)
+{
+    (void)unused;
+    sulfur_execution_policy policy;
+    assert_int_equal(sulfur_execution_policy_default(SULFUR_EXECUTION_X3D, &policy), SULFUR_STATUS_SUCCESS);
+    policy.session.request_wall_ns = 15000000;
+    sulfur_sandbox *sandbox = start(&policy);
+    assert_int_equal(sulfur_sandbox_submit(sandbox, "i", 1), SULFUR_STATUS_SUCCESS);
+    struct pollfd fd = {.fd = sulfur_sandbox_fd(sandbox), .events = POLLIN};
+    assert_int_equal(poll(&fd, 1, 3000), 1);
+    expect_limit(sandbox, SULFUR_SANDBOX_PENDING, SULFUR_SANDBOX_WALL_TIMEOUT, SULFUR_SANDBOX_SCOPE_REQUEST);
+    sandbox = start(&policy);
+    assert_int_equal(sulfur_sandbox_submit(sandbox, "r", 1), SULFUR_STATUS_SUCCESS);
+    nanosleep(&(const struct timespec){.tv_nsec = 40000000}, NULL);
+    expect_limit(sandbox, SULFUR_SANDBOX_PENDING, SULFUR_SANDBOX_WALL_TIMEOUT, SULFUR_SANDBOX_SCOPE_REQUEST);
+
+    policy.session.request_wall_ns = 2000000000;
+    policy.session.request_cpu_ns = 20000000;
+    sandbox = start(&policy);
+    assert_int_equal(sulfur_sandbox_submit(sandbox, "i", 1), SULFUR_STATUS_SUCCESS);
+    expect_limit(sandbox, SULFUR_SANDBOX_PENDING, SULFUR_SANDBOX_CPU_TIMEOUT, SULFUR_SANDBOX_SCOPE_REQUEST);
+    if (sulfur_sandbox_discover().landlock_abi >= 8) {
+        sandbox = start_worker(thread_worker_path, &policy);
+        assert_int_equal(sulfur_sandbox_submit(sandbox, "a", 1), SULFUR_STATUS_SUCCESS);
+        expect_limit(sandbox, SULFUR_SANDBOX_PENDING, SULFUR_SANDBOX_CPU_TIMEOUT, SULFUR_SANDBOX_SCOPE_REQUEST);
+        policy.session.shutdown_wall_ns = 15000000;
+        sandbox = start_worker(thread_worker_path, &policy);
+        assert_int_equal(sulfur_sandbox_close(sandbox), SULFUR_STATUS_SUCCESS);
+        expect_limit(sandbox, SULFUR_SANDBOX_CLOSING, SULFUR_SANDBOX_WALL_TIMEOUT, SULFUR_SANDBOX_SCOPE_SHUTDOWN);
+    }
+
+    policy.session.request_cpu_ns = 200000000;
+    policy.session.cpu_ns = (sulfur_execution_rate){40000000, 1};
+    sandbox = start(&policy);
+    assert_int_equal(sulfur_sandbox_submit(sandbox, "i", 1), SULFUR_STATUS_SUCCESS);
+    expect_limit(sandbox, SULFUR_SANDBOX_PENDING, SULFUR_SANDBOX_CPU_TIMEOUT, SULFUR_SANDBOX_SCOPE_SUSTAINED);
+
+    policy.session.startup_wall_ns = 1;
+    assert_int_equal(sulfur_sandbox_create(worker_path, &policy, &sandbox, NULL), SULFUR_STATUS_SUCCESS);
+    expect_limit(sandbox, SULFUR_SANDBOX_STARTING, SULFUR_SANDBOX_WALL_TIMEOUT, SULFUR_SANDBOX_SCOPE_STARTUP);
+
+    policy.session.startup_wall_ns = 2000000000;
+    policy.session.idle_wall_ns = 20000000;
+    sandbox = start(&policy);
+    expect_limit(sandbox, SULFUR_SANDBOX_IDLE, SULFUR_SANDBOX_WALL_TIMEOUT, SULFUR_SANDBOX_SCOPE_IDLE);
+
+    policy.session.idle_wall_ns = 0;
+    policy.limits.cpu_time_ns = 20000000;
+    sandbox = start(&policy);
+    assert_int_equal(sulfur_sandbox_submit(sandbox, "i", 1), SULFUR_STATUS_SUCCESS);
+    expect_limit(sandbox, SULFUR_SANDBOX_PENDING, SULFUR_SANDBOX_CPU_TIMEOUT, SULFUR_SANDBOX_SCOPE_LIFETIME);
+    policy.limits.cpu_time_ns = 0;
+    policy.limits.wall_time_ns = 100000000;
+    sandbox = start(&policy);
+    expect_limit(sandbox, SULFUR_SANDBOX_IDLE, SULFUR_SANDBOX_WALL_TIMEOUT, SULFUR_SANDBOX_SCOPE_LIFETIME);
+}
+
+static void test_application_output_limit(void **unused)
+{
+    (void)unused;
+    sulfur_execution_policy policy;
+    assert_int_equal(sulfur_execution_policy_default(SULFUR_EXECUTION_X3D, &policy), SULFUR_STATUS_SUCCESS);
+    policy.session.output_bytes = (sulfur_execution_rate){128U << 20, 64U << 20};
+    sulfur_sandbox *workers[] = {start(&policy), start(&policy)};
+    static const unsigned char chunk[SULFUR_SANDBOX_PACKET_BYTES] = {0};
+    bool stopped = false;
+    for (size_t i = 0; i < 4096; ++i) {
+        sulfur_sandbox *worker = workers[i % 2];
+        assert_int_equal(sulfur_sandbox_submit(worker, chunk, sizeof(chunk)), SULFUR_STATUS_SUCCESS);
+        const sulfur_sandbox_state state = await(worker, SULFUR_SANDBOX_PENDING);
+        if (state == SULFUR_SANDBOX_STOPPED) {
+            const sulfur_sandbox_diagnostic failure = sulfur_sandbox_last_diagnostic(worker);
+            assert_int_equal(failure.failure, SULFUR_SANDBOX_OUTPUT_LIMIT);
+            assert_int_equal(failure.scope, SULFUR_SANDBOX_SCOPE_APPLICATION);
+            assert_true(sulfur_sandbox_get_usage(workers[0]).reply_bytes > 16U << 20);
+            assert_true(sulfur_sandbox_get_usage(workers[1]).reply_bytes > 16U << 20);
+            stopped = true;
+            break;
+        }
+        sulfur_sandbox_reply reply;
+        assert_int_equal(state, SULFUR_SANDBOX_REPLY);
+        assert_int_equal(sulfur_sandbox_take_reply(worker, &reply), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(reply.size, sizeof(chunk));
+    }
+    assert_true(stopped);
+    for (size_t i = 0; i < 2; ++i) {
+        if (sulfur_sandbox_poll(workers[i]) == SULFUR_SANDBOX_IDLE) {
+            assert_int_equal(sulfur_sandbox_close(workers[i]), SULFUR_STATUS_SUCCESS);
+            assert_int_equal(await(workers[i], SULFUR_SANDBOX_CLOSING), SULFUR_SANDBOX_STOPPED);
+            assert_int_equal(sulfur_sandbox_last_diagnostic(workers[i]).failure, SULFUR_SANDBOX_OK);
+            assert_true(sulfur_sandbox_get_usage(workers[i]).reaped);
+        }
+        sulfur_sandbox_destroy(workers[i]);
+    }
+}
+
+static void test_persistent_serialized_packet_limit(void **unused)
+{
+    (void)unused;
+    sulfur_execution_policy policy;
+    assert_int_equal(sulfur_execution_policy_default(SULFUR_EXECUTION_X3D, &policy), SULFUR_STATUS_SUCCESS);
+    sulfur_sandbox *worker = start_worker(javascript_path, &policy);
+    const char expression[] = "'size'.repeat(20000)";
+    const sulfur_embed_request request = {.operation = SULFUR_EMBED_EVALUATE,
+        .as.evaluate = {.source = expression, .size = sizeof(expression) - 1, .expression = true}};
+    assert_int_equal(sulfur_embed_sandbox_submit_request(worker, &request), SULFUR_STATUS_SUCCESS);
+    expect_limit(worker, SULFUR_SANDBOX_PENDING, SULFUR_SANDBOX_OUTPUT_LIMIT, SULFUR_SANDBOX_SCOPE_PACKET);
+}
+
+static void test_enforcement(void **unused)
+{
+    (void)unused;
+    sulfur_execution_policy policy;
+    assert_int_equal(sulfur_execution_policy_default_with_lifetime(SULFUR_EXECUTION_X3D, SULFUR_EXECUTION_FINITE, &policy), SULFUR_STATUS_SUCCESS);
     const int fd = open("/dev/null", O_RDONLY);
     assert_true(fd >= 0);
     assert_int_equal(dup2(fd, 10), 10);
@@ -97,7 +345,7 @@ static void test_worker_failures(void **unused)
     };
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
         sulfur_execution_policy policy;
-        assert_int_equal(sulfur_execution_policy_default(SULFUR_EXECUTION_X3D, &policy), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_execution_policy_default_with_lifetime(SULFUR_EXECUTION_X3D, SULFUR_EXECUTION_FINITE, &policy), SULFUR_STATUS_SUCCESS);
         policy.limits.cpu_time_ns = 200000000U;
         if (cases[i].command == 'e') {
             policy.limits.output_bytes = 1;
@@ -118,7 +366,7 @@ static void test_cancel_timeout_and_policy(void **unused)
 {
     (void)unused;
     sulfur_execution_policy policy;
-    assert_int_equal(sulfur_execution_policy_default(SULFUR_EXECUTION_X3D, &policy), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_execution_policy_default_with_lifetime(SULFUR_EXECUTION_X3D, SULFUR_EXECUTION_FINITE, &policy), SULFUR_STATUS_SUCCESS);
     sulfur_execution_grant grant = {.access = SULFUR_EXECUTION_NETWORK_CONNECT, .name = "localhost:80"};
     policy.grants = &grant;
     policy.grant_count = 1;
@@ -183,7 +431,7 @@ static void test_typed_broker(void **unused)
 {
     (void)unused;
     sulfur_execution_policy policy;
-    assert_int_equal(sulfur_execution_policy_default(SULFUR_EXECUTION_X3D, &policy), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_execution_policy_default_with_lifetime(SULFUR_EXECUTION_X3D, SULFUR_EXECUTION_FINITE, &policy), SULFUR_STATUS_SUCCESS);
     const sulfur_execution_grant grants[] = {
         {.access = SULFUR_EXECUTION_BINDING, .name = "test.double"},
         {.access = SULFUR_EXECUTION_SCENE, .identity = 31},
@@ -278,12 +526,12 @@ static void test_script_workers(void **unused)
     (void)unused;
     const char *paths[] = {javascript_path, python_path};
     const char *programs[] = {
-        "function invoke(values) { return test.double(values[0]); }",
-        "def invoke(values):\n    return test.double(values[0])\n",
+        "let calls = 0; function invoke(values) { return test.double(values[0]) + calls++; }",
+        "calls = 0\ndef invoke(values):\n    global calls\n    calls += 1\n    return test.double(values[0]) + calls - 1\n",
     };
     for (size_t i = 0; i < sizeof(paths) / sizeof(paths[0]); ++i) {
         sulfur_execution_policy policy;
-        assert_int_equal(sulfur_execution_policy_default(SULFUR_EXECUTION_GAME_MOD, &policy), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_execution_policy_default_with_lifetime(SULFUR_EXECUTION_GAME_MOD, SULFUR_EXECUTION_PERSISTENT, &policy), SULFUR_STATUS_SUCCESS);
         if (i == 1) {
             policy.limits.memory_bytes = (size_t)1 << 30;
         }
@@ -316,7 +564,10 @@ static void test_script_workers(void **unused)
         assert_int_equal(script_request(sandbox, &request, &result, &diagnostic), SULFUR_STATUS_SUCCESS);
         assert_int_equal(result.kind, SULFUR_EMBED_I64);
         assert_int_equal(result.as.i64, 38);
-        assert_int_equal(calls, 1);
+        sulfur_embed_value_release(&result);
+        assert_int_equal(script_request(sandbox, &request, &result, &diagnostic), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(result.as.i64, 39);
+        assert_int_equal(calls, 2);
         sulfur_embed_value_release(&result);
 
         if (i == 0) {
@@ -377,7 +628,7 @@ static void test_webassembly(void **unused)
     assert_memory_equal(copy, data, sizeof(data));
     assert_int_equal(sulfur_embed_webassembly_read_memory(context, UINT32_MAX, copy, sizeof(copy)),
         SULFUR_STATUS_INVALID_RANGE);
-    const sulfur_embed_value argument = {.kind = SULFUR_EMBED_I64, .as.i64 = 20};
+    sulfur_embed_value argument = {.kind = SULFUR_EMBED_I64, .as.i64 = 20};
     sulfur_embed_request call = {.operation = SULFUR_EMBED_CALL, .as.call = {.name = "through_host",
         .arguments = &argument, .count = 1}};
     sulfur_embed_value result = {0};
@@ -396,7 +647,7 @@ static void test_webassembly(void **unused)
     assert_int_equal(sulfur_embed_context_destroy(context), SULFUR_STATUS_SUCCESS);
 
     sulfur_execution_policy policy;
-    assert_int_equal(sulfur_execution_policy_default(SULFUR_EXECUTION_GAME_MOD, &policy), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_execution_policy_default_with_lifetime(SULFUR_EXECUTION_GAME_MOD, SULFUR_EXECUTION_PERSISTENT, &policy), SULFUR_STATUS_SUCCESS);
     const sulfur_execution_grant grant = {.access = SULFUR_EXECUTION_BINDING, .name = "test.double"};
     policy.grants = &grant;
     policy.grant_count = 1;
@@ -426,6 +677,16 @@ static void test_webassembly(void **unused)
     assert_int_equal(result.as.i64, 40);
     assert_int_equal(calls, 2);
     sulfur_embed_value_release(&result);
+    call.as.call.name = "grow";
+    argument.as.i64 = 1;
+    assert_int_equal(script_request(sandbox, &call, &result, &diagnostic), SULFUR_STATUS_SUCCESS);
+    const int64_t pages = result.as.i64;
+    assert_true(pages >= 0);
+    sulfur_embed_value_release(&result);
+    argument.as.i64 = 0;
+    assert_int_equal(script_request(sandbox, &call, &result, &diagnostic), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(result.as.i64, pages + 1);
+    sulfur_embed_value_release(&result);
     sulfur_sandbox_destroy(sandbox);
     sulfur_embed_sandbox_broker_destroy(broker);
 }
@@ -434,9 +695,11 @@ static void test_java(void **unused)
 {
     (void)unused;
     sulfur_execution_policy policy;
-    assert_int_equal(sulfur_execution_policy_default(SULFUR_EXECUTION_GAME_MOD, &policy), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_execution_policy_default_with_lifetime(SULFUR_EXECUTION_GAME_MOD, SULFUR_EXECUTION_PERSISTENT, &policy), SULFUR_STATUS_SUCCESS);
     policy.limits.memory_bytes = (size_t)1536 << 20;
-    policy.limits.wall_time_ns = 4000000000U;
+    policy.session.startup_wall_ns = 4000000000U;
+    policy.session.startup_cpu_ns = 2000000000U;
+    policy.session.cpu_ns.burst = 2000000000U;
     const sulfur_execution_grant grant = {.access = SULFUR_EXECUTION_BINDING, .name = "test.double"};
     policy.grants = &grant;
     policy.grant_count = 1;
@@ -511,13 +774,20 @@ static void test_java(void **unused)
     assert_int_equal(result.kind, SULFUR_EMBED_BOOL);
     assert_true(result.as.boolean);
     sulfur_embed_value_release(&result);
+    request.as.call.name = "Workload#nextCall";
+    for (int64_t count = 1; count <= 2; ++count) {
+        assert_int_equal(script_request(sandbox, &request, &result, &diagnostic), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(result.as.i64, count);
+        sulfur_embed_value_release(&result);
+    }
     request.as.call.name = "Workload#fail";
     assert_int_equal(script_request(sandbox, &request, NULL, &diagnostic), SULFUR_STATUS_INVALID_PROGRAM);
     assert_non_null(strstr(diagnostic.message, "workload exception"));
     request.as.call.name = "Workload#spin";
     assert_int_equal(sulfur_embed_sandbox_submit_request(sandbox, &request), SULFUR_STATUS_SUCCESS);
     assert_int_equal(await(sandbox, SULFUR_SANDBOX_PENDING), SULFUR_SANDBOX_STOPPED);
-    assert_int_equal(sulfur_sandbox_last_diagnostic(sandbox).signal, 9);
+    assert_int_equal(sulfur_sandbox_last_diagnostic(sandbox).failure, SULFUR_SANDBOX_CPU_TIMEOUT);
+    assert_int_equal(sulfur_sandbox_last_diagnostic(sandbox).scope, SULFUR_SANDBOX_SCOPE_REQUEST);
     sulfur_sandbox_destroy(sandbox);
     sulfur_embed_sandbox_broker_destroy(broker);
 }
@@ -531,6 +801,8 @@ int main(void)
             >= (int)sizeof(worker_path) ||
         snprintf(denied_landlock_path,sizeof(denied_landlock_path),"%s/%s/tests/integration/embed/sandbox_worker_without_landlock",
             root,workspace) >= (int)sizeof(denied_landlock_path) ||
+        snprintf(thread_worker_path,sizeof(thread_worker_path),"%s/%s/tests/integration/embed/sandbox_thread_worker",
+            root,workspace) >= (int)sizeof(thread_worker_path) ||
         snprintf(javascript_path, sizeof(javascript_path), "%s/%s/sulfur_embed_javascript_worker", root, workspace)
             >= (int)sizeof(javascript_path) ||
         snprintf(python_path, sizeof(python_path), "%s/%s/sulfur_embed_python_worker", root, workspace)
@@ -554,6 +826,10 @@ int main(void)
     }
     const struct CMUnitTest tests[] = {cmocka_unit_test(test_enforcement),
         cmocka_unit_test(test_worker_failures), cmocka_unit_test(test_cancel_timeout_and_policy),
+        cmocka_unit_test(test_bucket), cmocka_unit_test(test_persistent_requests),
+        cmocka_unit_test(test_persistent_rate_and_output), cmocka_unit_test(test_persistent_timeouts),
+        cmocka_unit_test(test_application_output_limit),
+        cmocka_unit_test(test_persistent_serialized_packet_limit),
         cmocka_unit_test(test_typed_broker), cmocka_unit_test(test_script_workers), cmocka_unit_test(test_webassembly),
         cmocka_unit_test(test_java)};
     return cmocka_run_group_tests(tests, NULL, NULL);

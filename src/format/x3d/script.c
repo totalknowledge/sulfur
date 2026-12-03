@@ -231,7 +231,7 @@ static const char prelude_events[] =
     "return name==='initialize'?[changed,typeof g.prepareEvents==='function']:changed;}"
     "return {install,dispatch};})();";
 
-enum phase {START, BOOT, BROKER, FIELDS, SOURCE, INITIALIZE, IDLE, PREPARE, INPUT, PROCESSED, SHUTDOWN, FAILED};
+enum phase {START, BOOT, BROKER, FIELDS, SOURCE, INITIALIZE, IDLE, PREPARE, INPUT, PROCESSED, SHUTDOWN, FINISHING, FAILED};
 
 typedef struct pending_input {
     struct pending_input *next;
@@ -256,7 +256,7 @@ struct x3d_script {
     double timestamp, shutdown_at;
     double prepared_time, processed_time, prepare_requested_at;
     uint64_t request_timeout, deadline, running_order;
-    size_t pending_bytes, queued, budget;
+    size_t pending_bytes, queued;
     uint32_t node;
     enum phase phase;
     bool processed, waiting, closing, prepared, processed_at_time, prepares, prepare_requested;
@@ -318,11 +318,8 @@ sulfur_status x3d_script_create(const sulfur_x3d_script_config *config, const x3
     *out = NULL;
     sulfur_execution_policy defaults;
     sulfur_execution_policy_default(SULFUR_EXECUTION_X3D, &defaults);
-    defaults.limits.cpu_time_ns = UINT64_C(60000000000);
-    defaults.limits.wall_time_ns = UINT64_C(86400000000000);
-    defaults.limits.output_bytes = 8U << 20;
-    const sulfur_execution_policy *policy = config->policy == NULL ? &defaults : config->policy;
-    if (policy->mode != SULFUR_EXECUTION_SANDBOXED) return SULFUR_STATUS_UNSUPPORTED;
+    sulfur_execution_policy policy = config->policy == NULL ? defaults : *config->policy;
+    if (policy.mode != SULFUR_EXECUTION_SANDBOXED) return SULFUR_STATUS_UNSUPPORTED;
     x3d_script *script = calloc(1, sizeof(*script));
     if (script == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
     script->source = source;
@@ -330,12 +327,21 @@ sulfur_status x3d_script_create(const sulfur_x3d_script_config *config, const x3
     script->timestamp = initialization_time;
     script->broker = broker;
     script->node = node;
-    script->request_timeout = config->request_timeout_ns != 0 ? config->request_timeout_ns : UINT64_C(2000000000);
-    script->budget = policy->limits.events < 256 ? policy->limits.events : 256;
+    if (policy.lifetime == SULFUR_EXECUTION_PERSISTENT) {
+        const uint64_t timeout = config->request_timeout_ns;
+        if (timeout != 0 && timeout < policy.session.request_wall_ns) {
+            policy.session.request_wall_ns = timeout;
+        }
+        if (timeout != 0 && timeout < policy.session.startup_wall_ns) {
+            policy.session.startup_wall_ns = timeout;
+        }
+    } else {
+        script->request_timeout = config->request_timeout_ns != 0 ? config->request_timeout_ns : UINT64_C(2000000000);
+    }
     if (binding != NULL) script->binding = *binding;
     sulfur_status status = sulfur_embed_value_retain(fields, &script->fields);
     if (status == SULFUR_STATUS_SUCCESS)
-        status = sulfur_sandbox_create(config->worker_path, policy, &script->worker, NULL);
+        status = sulfur_sandbox_create(config->worker_path, &policy, &script->worker, NULL);
     if (status == SULFUR_STATUS_SUCCESS && broker != NULL)
         status = sulfur_sandbox_set_broker(script->worker,script_broker,script);
     if (status == SULFUR_STATUS_SUCCESS && config->event_loop != NULL)
@@ -464,7 +470,7 @@ sulfur_status x3d_script_input(x3d_script *script, const char *name, const sulfu
     size_t size;
     sulfur_status status = sulfur_embed_sandbox_encode(value, bytes, sizeof(bytes) - 1024, &size);
     if (status != SULFUR_STATUS_SUCCESS) return status;
-    if (script->queued >= script->budget || size > 262144U - script->pending_bytes)
+    if (script->queued >= 256 || size > 262144U - script->pending_bytes)
         return SULFUR_STATUS_RESOURCE_BUSY;
     pending_input *input = calloc(1, sizeof(*input));
     if (input == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
@@ -520,7 +526,7 @@ static void fail(x3d_script *script, x3d_script_report report, void *user,
     const sulfur_sandbox_diagnostic diagnostic = sulfur_sandbox_last_diagnostic(script->worker);
     char reason[192];
     if (diagnostic.failure != 0 || diagnostic.system_error != 0)
-        snprintf(reason,sizeof(reason),"%.155s (sandbox %d, system %d)",detail,diagnostic.failure,diagnostic.system_error);
+        sulfur_sandbox_format_diagnostic(&diagnostic,reason,sizeof(reason));
     else snprintf(reason,sizeof(reason),"%s",detail);
     report(user,script->node,kind,NULL,script->source->file,reason,script->callback,stack,script->timestamp,false);
     sulfur_sandbox_cancel(script->worker);
@@ -553,12 +559,19 @@ static void pump(x3d_script *script, double cascade_time, uint64_t input_order, 
     if (script == NULL || script->phase == FAILED) return;
     const sulfur_sandbox_state state = sulfur_sandbox_poll(script->worker);
     if (state == SULFUR_SANDBOX_STOPPED) {
+        if (script->phase == FINISHING && sulfur_sandbox_last_diagnostic(script->worker).failure == SULFUR_SANDBOX_OK) {
+            script->phase = FAILED;
+            return;
+        }
         fail(script,report,user,script->phase == START ? SULFUR_X3D_DIAGNOSTIC_DEPENDENCY :
             SULFUR_X3D_DIAGNOSTIC_SCRIPT_EXECUTION,"Sandbox worker stopped",NULL);
         return;
     }
+    if (state == SULFUR_SANDBOX_CLOSING) {
+        return;
+    }
     if (state == SULFUR_SANDBOX_STARTING || (script->waiting && state == SULFUR_SANDBOX_PENDING)) {
-        if (now() >= script->deadline)
+        if (script->request_timeout != 0 && now() >= script->deadline)
             fail(script,report,user,SULFUR_X3D_DIAGNOSTIC_SCRIPT_EXECUTION,"Script request timed out",NULL);
         return;
     }
@@ -600,8 +613,11 @@ static void pump(x3d_script *script, double cascade_time, uint64_t input_order, 
             outputs(script,&result,emit,report,user);
         sulfur_embed_value_release(&result);
         if (script->phase == SHUTDOWN) {
-            sulfur_sandbox_cancel(script->worker);
-            script->phase = FAILED;
+            if (sulfur_sandbox_close(script->worker) == SULFUR_STATUS_SUCCESS) {
+                script->phase = FINISHING;
+            } else {
+                fail(script,report,user,SULFUR_X3D_DIAGNOSTIC_SCRIPT_EXECUTION,"Sandbox worker could not close",NULL);
+            }
             return;
         }
         const bool input_reply = script->phase == INPUT;

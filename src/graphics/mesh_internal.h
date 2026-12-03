@@ -48,7 +48,7 @@ struct sulfur_graphics_mesh {
     const uint32_t *source_indices;
     const sulfur_image **source_image_ids;
     const sulfur_scene_instance *instance;
-    uint64_t material_revision;
+    uint64_t material_revision, source_geometry_revision;
     sulfur_texture_transform texture_transform;
     bool has_texture_transform;
     uint32_t occurrence;

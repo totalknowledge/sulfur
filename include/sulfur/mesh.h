@@ -347,6 +347,8 @@ typedef struct sulfur_mesh_limits {
     uint64_t max_polygon_work;
 } sulfur_mesh_limits;
 
+typedef void (*sulfur_mesh_polygon_report)(uint32_t face, const sulfur_polygon_result *result, bool omitted, void *user);
+
 typedef struct sulfur_mesh_build_options {
     sulfur_mesh_limits limits;
     sulfur_mesh_deduplication deduplication;
@@ -361,6 +363,13 @@ typedef struct sulfur_mesh_build_options {
     bool smooth_by_position;
     bool preserve_corner_order;
     bool preserve_unreferenced_vertices;
+    sulfur_polygon_policy polygon_policy;
+    bool recover_polygon_closure;
+    bool skip_invalid_polygon_faces;
+    sulfur_mesh_polygon_report report_polygon;
+    void *polygon_user;
+    bool (*polygon_cancelled)(void *user);
+    void *polygon_cancel_user;
 } sulfur_mesh_build_options;
 
 typedef struct sulfur_mesh_memory {
@@ -399,6 +408,14 @@ typedef struct sulfur_mesh_mappings {
     const sulfur_mesh_vertex_origin *attribute_origins;
     const uint32_t *normal_domains;
 } sulfur_mesh_mappings;
+
+/* Check authored polygon faces against updated positions in the mesh's render vertex order.
+ * The mesh must come from a polygon batch with distinct face IDs. Invalid geometry returns INVALID_PROGRAM. */
+sulfur_status sulfur_mesh_validate_polygon_positions(const sulfur_mesh *mesh, const sulfur_vec3f *positions,
+    uint32_t vertex_count, bool reverse_winding);
+/* Refresh generated normal domains after polygon positions change. Authored normals are copied from current_normals. */
+sulfur_status sulfur_mesh_deformed_polygon_normals(const sulfur_mesh *mesh, const sulfur_vec3f *positions,
+    const sulfur_vec3f *current_normals, sulfur_vec3f *normals, uint32_t count);
 
 typedef enum sulfur_mesh_validation_check {
     SULFUR_MESH_CHECK_BOUNDS = 1U,

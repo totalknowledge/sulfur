@@ -1123,7 +1123,10 @@ static void test_polygon_triangulation(void **state)
     desc.contour_vertex_counts = one_contour;
     desc.contour_count = 1U;
     assert_int_equal(sulfur_graphics_polygon_triangulate(&desc, &indices, &index_count),
-                     SULFUR_STATUS_INVALID_ARGUMENT);
+                     SULFUR_STATUS_SUCCESS);
+    assert_int_equal(index_count, 6U);
+    assert_float_equal(triangulated_area(degenerate, indices, index_count), 20.0, 0.001);
+    free(indices);
     desc.positions = rectangle;
     desc.texcoords = rectangle;
     assert_int_equal(sulfur_graphics_polygon_triangulate(&desc, &indices, &index_count),

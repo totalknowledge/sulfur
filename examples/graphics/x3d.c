@@ -263,6 +263,9 @@ static const struct gallery_entry {
     HANIM_ENTRY("Korean Character Motion", "Specifications/KoreanCharacterMotionAnnexD01Jin", "HAnimMotion"),
     ENTRY("Background Color Array Animation", SCRIPTING, "BackgroundColorArrayAnimation", "ECMAScript", "Script-driven sky color"),
     ENTRY("Script Event Outputs", SCRIPTING, "ScriptNodeEventOutControlEcmaScript", "ECMAScript", "Typed output ROUTEs"),
+    ENTRY("Kelp Forest Fish", "KelpForestExhibit/", "Fish", "Kelp Forest", "Animated polygon mesh"),
+    ENTRY("Kelp Tank", "KelpForestExhibit/", "KelpTank", "Kelp Forest", "Tank polygon mesh"),
+    ENTRY("Kelp Forest Main", "KelpForestExhibit/", "KelpForestMain", "Kelp Forest", "Composed reference scene"),
 };
 
 enum { SCENE_COUNT = sizeof(manifest) / sizeof(manifest[0]) };

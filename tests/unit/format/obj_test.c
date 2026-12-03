@@ -251,6 +251,16 @@ static void test_malformed_and_limits(void **state)
     assert_int_equal(sulfur_obj_load_memory(nul, sizeof(nul) - 1, NULL, NULL, NULL, &obj), SULFUR_STATUS_INVALID_RANGE);
     sulfur_obj_config config;
     sulfur_obj_config_default(&config);
+    config.allow_nonplanar_polygons = true;
+    const char warped[] = "s 4\nv 0 0 0\nv 1 0 0\nv 1 1 1\nv 0 1 0\nf 1 2 3 4\n";
+    assert_int_equal(sulfur_obj_load_string(warped, NULL, &config, NULL, &obj), SULFUR_STATUS_SUCCESS);
+    const sulfur_mesh_asset *surface = sulfur_obj_get_mesh(obj);
+    assert_int_equal(surface->index_count,6);
+    assert_int_equal(surface->vertex_count,4);
+    assert_float_equal(surface->bounds.box.max.z,1,1e-6);
+    sulfur_obj_destroy(obj);
+    obj = NULL;
+    sulfur_obj_config_default(&config);
     config.max_source_bytes = sizeof(triangle) - 2;
     assert_int_equal(sulfur_obj_load_string(triangle, NULL, &config, NULL, &obj), SULFUR_STATUS_INVALID_RANGE);
     sulfur_obj_config_default(&config);

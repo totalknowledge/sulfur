@@ -204,6 +204,7 @@ static sulfur_status upload_mesh(sulfur_graphics_scene_renderer *renderer, uint3
     if (status == SULFUR_STATUS_SUCCESS) {
         renderer->mesh_order[renderer->stats.meshes++] = id;
         renderer->mesh_revisions[id] = revision;
+        (*mesh)->source_geometry_revision = sulfur_scene_instance_mesh_geometry_revision(renderer->instance,id);
         ++renderer->stats.mesh_uploads;
     }
     return status;
@@ -437,9 +438,11 @@ sulfur_status sulfur_graphics_scene_renderer_prepare(sulfur_graphics_scene_rende
         uint64_t mesh_revision;
         (void)sulfur_scene_instance_mesh_resource(instance,mesh_id,&mesh_revision);
         if (renderer->mesh_revisions[mesh_id] != mesh_revision) {
+            const uint64_t geometry_revision = sulfur_scene_instance_mesh_geometry_revision(instance,mesh_id);
             status = sulfur_graphics_mesh_update_attributes(mesh,&source->geometry,
-                sulfur_scene_instance_mesh_geometry_replaced(instance,mesh_id));
+                mesh->source_geometry_revision != geometry_revision);
             if (status != SULFUR_STATUS_SUCCESS) return status;
+            mesh->source_geometry_revision = geometry_revision;
             renderer->mesh_revisions[mesh_id] = mesh_revision;
             ++renderer->stats.mesh_attribute_updates;
         }

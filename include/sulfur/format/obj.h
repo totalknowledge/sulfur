@@ -58,6 +58,7 @@ typedef struct sulfur_obj_config {
     uint32_t max_image_dimension;
     bool load_materials;
     bool load_textures;
+    bool allow_nonplanar_polygons;
     const char *asset_root;
     sulfur_obj_resolve_fn resolve;
     void *resolve_user;

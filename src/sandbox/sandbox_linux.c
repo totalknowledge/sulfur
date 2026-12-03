@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 
 #include "transport.h"
+#include "budget.h"
 
 #include <endian.h>
 #include <errno.h>
@@ -19,7 +20,6 @@
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
-#include <time.h>
 #include <unistd.h>
 
 struct sulfur_sandbox {
@@ -29,7 +29,8 @@ struct sulfur_sandbox {
     sulfur_sandbox_diagnostic diagnostic;
     sulfur_sandbox_usage usage;
     sulfur_execution_policy *policy;
-    size_t output_limit, remaining_events;
+    sandbox_budget budget;
+    uint64_t request_broker_calls, request_output_bytes;
     uint64_t launched_ns;
     uint32_t sequence;
     sulfur_sandbox_handler_fn broker;
@@ -47,20 +48,24 @@ sulfur_sandbox_capabilities sulfur_sandbox_discover(void)
     uint32_t action = SECCOMP_RET_ERRNO;
     const bool seccomp = syscall(SYS_seccomp, SECCOMP_GET_ACTION_AVAIL, 0, &action) == 0;
     const int pidfd = (int)syscall(SYS_pidfd_open, getpid(), 0);
+    const bool can_signal = pidfd >= 0 && syscall(SYS_pidfd_send_signal, pidfd, 0, NULL, 0) == 0;
     if (pidfd >= 0) {
         close(pidfd);
     }
     return (sulfur_sandbox_capabilities){.landlock_abi = abi > 0 ? (unsigned)abi : 0,
-        .seccomp_filter = seccomp, .pidfd = pidfd >= 0};
+        .seccomp_filter = seccomp, .pidfd = can_signal};
 }
 
 static sulfur_status validate_policy(const sulfur_execution_policy *policy, sulfur_sandbox_diagnostic *diagnostic)
 {
-    if (sulfur_execution_policy_validate(policy) != SULFUR_STATUS_SUCCESS) {
-        return SULFUR_STATUS_INVALID_ARGUMENT;
+    const sulfur_status status = sulfur_execution_policy_validate(policy);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        diagnostic->failure = SULFUR_SANDBOX_POLICY;
+        return status;
     }
     if (policy->mode != SULFUR_EXECUTION_SANDBOXED || policy->limits.memory_bytes == 0 ||
-        policy->limits.cpu_time_ns == 0 || policy->limits.wall_time_ns == 0 || policy->limits.output_bytes == 0) {
+        (policy->lifetime == SULFUR_EXECUTION_FINITE && (policy->limits.cpu_time_ns == 0 ||
+         policy->limits.wall_time_ns == 0 || policy->limits.output_bytes == 0))) {
         diagnostic->failure = SULFUR_SANDBOX_POLICY;
         return SULFUR_STATUS_UNSUPPORTED;
     }
@@ -75,7 +80,7 @@ static sulfur_status validate_policy(const sulfur_execution_policy *policy, sulf
 }
 
 static int launch_worker(const char *path, const char *runtime_directory,
-    const sulfur_execution_limits *limits, int worker_fd, pid_t *pid)
+    const sulfur_execution_policy *policy, int worker_fd, pid_t *pid)
 {
     posix_spawn_file_actions_t files;
     int error = posix_spawn_file_actions_init(&files);
@@ -110,12 +115,15 @@ static int launch_worker(const char *path, const char *runtime_directory,
     }
     if (error == 0) {
         char parent[32], memory[32], cpu[32], wall[32], output[32];
+        const sulfur_execution_limits *limits = &policy->limits;
+        const bool persistent = policy->lifetime == SULFUR_EXECUTION_PERSISTENT;
         snprintf(parent, sizeof(parent), "%jd", (intmax_t)getpid());
         snprintf(memory, sizeof(memory), "%zu", limits->memory_bytes);
         snprintf(cpu, sizeof(cpu), "%" PRIu64, limits->cpu_time_ns);
         snprintf(wall, sizeof(wall), "%" PRIu64, limits->wall_time_ns);
-        snprintf(output, sizeof(output), "%zu", limits->output_bytes);
-        char *argv[] = {(char *)path, parent, memory, cpu, wall, output, NULL};
+        snprintf(output, sizeof(output), "%zu",
+            persistent ? policy->session.output_bytes_per_request : limits->output_bytes);
+        char *argv[] = {(char *)path, parent, memory, cpu, wall, output, persistent ? "persistent" : NULL, NULL};
         char search[sizeof("LD_LIBRARY_PATH=") + PATH_MAX];
         if (runtime_directory != NULL) {
             snprintf(search, sizeof(search), "LD_LIBRARY_PATH=%s", runtime_directory);
@@ -133,13 +141,6 @@ static int launch_worker(const char *path, const char *runtime_directory,
 static uint64_t duration_ns(struct timeval time)
 {
     return (uint64_t)time.tv_sec * UINT64_C(1000000000) + (uint64_t)time.tv_usec * 1000U;
-}
-
-static uint64_t monotonic_ns(void)
-{
-    struct timespec time = {0};
-    (void)clock_gettime(CLOCK_MONOTONIC, &time);
-    return (uint64_t)time.tv_sec * UINT64_C(1000000000) + (uint64_t)time.tv_nsec;
 }
 
 static void reap(sulfur_sandbox *sandbox, int options)
@@ -166,33 +167,61 @@ static void reap(sulfur_sandbox *sandbox, int options)
     }
     sandbox->usage.user_time_ns = duration_ns(usage.ru_utime);
     sandbox->usage.system_time_ns = duration_ns(usage.ru_stime);
+    sandbox->usage.process_cpu_ns = sandbox->usage.user_time_ns + sandbox->usage.system_time_ns;
     sandbox->usage.peak_memory_bytes = (size_t)usage.ru_maxrss * 1024U;
+    if (sandbox->diagnostic.failure == SULFUR_SANDBOX_OK) {
+        sandbox->diagnostic = sandbox_budget_status(&sandbox->budget, NULL);
+    }
     sandbox->diagnostic.exit_code = WIFEXITED(status) ? WEXITSTATUS(status) : 0;
     sandbox->diagnostic.signal = WIFSIGNALED(status) ? WTERMSIG(status) : 0;
-    if (sandbox->diagnostic.failure == SULFUR_SANDBOX_OK) {
+    if (sandbox->diagnostic.failure == SULFUR_SANDBOX_OK &&
+        (sandbox->state != SULFUR_SANDBOX_CLOSING || !WIFEXITED(status) || WEXITSTATUS(status) != 0)) {
         sandbox->diagnostic.failure = sandbox->diagnostic.signal == SIGALRM ? SULFUR_SANDBOX_WALL_TIMEOUT :
             sandbox->diagnostic.signal == SIGXCPU ? SULFUR_SANDBOX_CPU_TIMEOUT : SULFUR_SANDBOX_WORKER_EXIT;
         if (sandbox->diagnostic.signal == SIGKILL) {
             const sulfur_execution_limits *limits = &sandbox->policy->limits;
-            if (sandbox->usage.user_time_ns + sandbox->usage.system_time_ns >= limits->cpu_time_ns) {
+            if (limits->cpu_time_ns != 0 && sandbox->usage.process_cpu_ns >= limits->cpu_time_ns) {
                 sandbox->diagnostic.failure = SULFUR_SANDBOX_CPU_TIMEOUT;
-            } else if (monotonic_ns() - sandbox->launched_ns >= limits->wall_time_ns) {
+            } else if (sandbox->policy->lifetime == SULFUR_EXECUTION_FINITE &&
+                sandbox_monotonic_ns() - sandbox->launched_ns >= limits->wall_time_ns) {
                 sandbox->diagnostic.failure = SULFUR_SANDBOX_WALL_TIMEOUT;
             }
         }
+        const sulfur_execution_limits *limits = &sandbox->policy->limits;
+        if (sandbox->diagnostic.failure == SULFUR_SANDBOX_CPU_TIMEOUT) {
+            sandbox->diagnostic.scope = SULFUR_SANDBOX_SCOPE_LIFETIME;
+            sandbox->diagnostic.allowance = limits->cpu_time_ns;
+            sandbox->diagnostic.consumption = sandbox->usage.process_cpu_ns;
+        } else if (sandbox->diagnostic.failure == SULFUR_SANDBOX_WALL_TIMEOUT) {
+            sandbox->diagnostic.scope = SULFUR_SANDBOX_SCOPE_LIFETIME;
+            sandbox->diagnostic.allowance = limits->wall_time_ns;
+            sandbox->diagnostic.consumption = sandbox_monotonic_ns() - sandbox->launched_ns;
+        }
+        sandbox->diagnostic.state = sandbox->state;
+        sandbox->diagnostic.request_sequence = sandbox->sequence;
+        sandbox->diagnostic.profile = sandbox->policy->profile;
     }
 }
 
-static void stop(sulfur_sandbox *sandbox, sulfur_sandbox_failure failure, int error)
+static void stop_with_limit(sulfur_sandbox *sandbox, sulfur_sandbox_failure failure, int error,
+    sulfur_sandbox_limit_scope scope, uint64_t allowance, uint64_t consumption)
 {
-    sandbox->diagnostic.failure = failure;
-    sandbox->diagnostic.system_error = error;
+    const sulfur_sandbox_diagnostic watchdog = sandbox_budget_stop(&sandbox->budget);
+    sandbox->diagnostic = watchdog.failure != SULFUR_SANDBOX_OK ? watchdog : (sulfur_sandbox_diagnostic){
+        .failure = failure, .system_error = error, .scope = scope, .allowance = allowance,
+        .consumption = consumption, .request_sequence = sandbox->sequence, .state = sandbox->state,
+        .profile = sandbox->policy->profile};
     sandbox->state = SULFUR_SANDBOX_STOPPED;
     if (!sandbox->usage.reaped) {
         (void)syscall(SYS_pidfd_send_signal, sandbox->pidfd, SIGKILL, NULL, 0);
     }
     shutdown(sandbox->socket, SHUT_RDWR);
     reap(sandbox, WNOHANG);
+}
+
+static void stop(sulfur_sandbox *sandbox, sulfur_sandbox_failure failure, int error)
+{
+    stop_with_limit(sandbox, failure, error, SULFUR_SANDBOX_SCOPE_NONE, 0, 0);
 }
 
 sulfur_status sulfur_sandbox_create_with_runtime(const char *worker_path, const char *library_directory,
@@ -230,6 +259,7 @@ sulfur_status sulfur_sandbox_create_with_runtime(const char *worker_path, const 
     if (status != SULFUR_STATUS_SUCCESS) {
         return status;
     }
+    diagnostic->profile = policy->profile;
     const sulfur_sandbox_capabilities caps = sulfur_sandbox_discover();
     if (caps.landlock_abi < 3 || !caps.seccomp_filter || !caps.pidfd) {
         diagnostic->failure = caps.landlock_abi < 3 ? SULFUR_SANDBOX_LANDLOCK :
@@ -246,12 +276,26 @@ sulfur_status sulfur_sandbox_create_with_runtime(const char *worker_path, const 
         return copied;
     }
     int pair[2];
-    int error = socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, pair) == 0 ? 0 : errno;
+    sandbox->pidfd = -1;
+    sandbox->launched_ns = sandbox_monotonic_ns();
+    int error = sandbox->launched_ns == 0 ? EIO : 0;
+    if (error == 0 && policy->lifetime == SULFUR_EXECUTION_PERSISTENT) {
+        error = sandbox_budget_reserve(&sandbox->budget, sandbox->policy, sandbox->launched_ns);
+    }
+    if (error == 0 && socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, pair) != 0) {
+        error = errno;
+    }
     if (error == 0) {
-        const int worker_fd = fcntl(pair[1], F_DUPFD_CLOEXEC, SANDBOX_WORKER_FD + 1);
-        sandbox->launched_ns = monotonic_ns();
-        error = worker_fd < 0 ? errno : launch_worker(worker_path,
-            library_directory != NULL ? canonical : NULL, &policy->limits, worker_fd, &sandbox->pid);
+        const int send_buffer = SULFUR_SANDBOX_PACKET_BYTES + 4096;
+        int worker_fd = -1;
+        if (setsockopt(pair[0], SOL_SOCKET, SO_SNDBUF, &send_buffer, sizeof(send_buffer)) != 0 ||
+            setsockopt(pair[1], SOL_SOCKET, SO_SNDBUF, &send_buffer, sizeof(send_buffer)) != 0) {
+            error = errno;
+        } else {
+            worker_fd = fcntl(pair[1], F_DUPFD_CLOEXEC, SANDBOX_WORKER_FD + 1);
+            error = worker_fd < 0 ? errno : launch_worker(worker_path,
+                library_directory != NULL ? canonical : NULL, policy, worker_fd, &sandbox->pid);
+        }
         if (worker_fd >= 0) {
             close(worker_fd);
         }
@@ -260,23 +304,35 @@ sulfur_status sulfur_sandbox_create_with_runtime(const char *worker_path, const 
             sandbox->pidfd = (int)syscall(SYS_pidfd_open, sandbox->pid, 0);
             error = sandbox->pidfd < 0 ? errno : 0;
         }
+        if (error == 0 && sandbox->budget.reserved) {
+            error = sandbox_budget_watch(&sandbox->budget, sandbox->pid, sandbox->pidfd, pair[0]);
+        }
         if (error != 0) {
             close(pair[0]);
         }
     }
     if (error != 0) {
         if (sandbox->pid > 0) {
+            if (sandbox->pidfd >= 0) {
+                (void)syscall(SYS_pidfd_send_signal, sandbox->pidfd, SIGKILL, NULL, 0);
+                close(sandbox->pidfd);
+            } else {
+                (void)kill(sandbox->pid, SIGKILL);
+            }
             reap(sandbox, 0);
         }
         diagnostic->failure = SULFUR_SANDBOX_LAUNCH;
         diagnostic->system_error = error;
+        const bool worker_limit = sandbox->budget.failure.failure == SULFUR_SANDBOX_WORKER_LIMIT;
+        if (worker_limit) {
+            *diagnostic = sandbox->budget.failure;
+        }
+        sandbox_budget_destroy(&sandbox->budget);
         sulfur_execution_policy_destroy(sandbox->policy);
         free(sandbox);
-        return SULFUR_STATUS_INITIALIZATION_FAILED;
+        return worker_limit ? SULFUR_STATUS_RESOURCE_BUSY : SULFUR_STATUS_INITIALIZATION_FAILED;
     }
     sandbox->socket = pair[0];
-    sandbox->output_limit = policy->limits.output_bytes;
-    sandbox->remaining_events = policy->limits.events;
     *out = sandbox;
     return SULFUR_STATUS_SUCCESS;
 }
@@ -292,27 +348,85 @@ int sulfur_sandbox_fd(const sulfur_sandbox *sandbox)
     return sandbox == NULL ? -1 : sandbox->socket;
 }
 
+static bool charge_output(sulfur_sandbox *sandbox, uint64_t amount, bool broker_response)
+{
+    const sulfur_execution_policy *policy = sandbox->policy;
+    const bool persistent = policy->lifetime == SULFUR_EXECUTION_PERSISTENT;
+    const uint64_t total = persistent ?
+        sandbox_saturating_add(sandbox->usage.reply_bytes, sandbox->usage.broker_response_bytes) : sandbox->usage.reply_bytes;
+    const uint64_t request = sandbox_saturating_add(sandbox->request_output_bytes, amount);
+    const uint64_t lifetime = sandbox_saturating_add(total, amount);
+    if (amount > SULFUR_SANDBOX_PACKET_BYTES) {
+        stop_with_limit(sandbox, SULFUR_SANDBOX_OUTPUT_LIMIT, EMSGSIZE, SULFUR_SANDBOX_SCOPE_PACKET,
+            SULFUR_SANDBOX_PACKET_BYTES, amount);
+    } else if (persistent && amount > policy->session.output_bytes_per_request - sandbox->request_output_bytes) {
+        stop_with_limit(sandbox, SULFUR_SANDBOX_OUTPUT_LIMIT, 0, SULFUR_SANDBOX_SCOPE_REQUEST,
+            policy->session.output_bytes_per_request, request);
+    } else if (policy->limits.output_bytes != 0 && amount > policy->limits.output_bytes - total) {
+        stop_with_limit(sandbox, SULFUR_SANDBOX_OUTPUT_LIMIT, 0, SULFUR_SANDBOX_SCOPE_LIFETIME,
+            policy->limits.output_bytes, lifetime);
+    } else if (!sandbox_budget_charge(&sandbox->budget, SULFUR_SANDBOX_OUTPUT_LIMIT, amount)) {
+        stop(sandbox, SULFUR_SANDBOX_OUTPUT_LIMIT, 0);
+    } else {
+        sandbox->request_output_bytes = request;
+        if (broker_response) {
+            sandbox->usage.broker_response_bytes = sandbox_saturating_add(sandbox->usage.broker_response_bytes, amount);
+        } else {
+            sandbox->usage.reply_bytes = sandbox_saturating_add(sandbox->usage.reply_bytes, amount);
+        }
+        return true;
+    }
+    return false;
+}
+
 static void broker_call(sulfur_sandbox *sandbox)
 {
-    if (sandbox->remaining_events == 0) {
-        stop(sandbox, SULFUR_SANDBOX_EVENT_LIMIT, 0);
+    const sulfur_execution_policy *policy = sandbox->policy;
+    const bool persistent = policy->lifetime == SULFUR_EXECUTION_PERSISTENT;
+    const bool exhausted_lifetime = (!persistent || policy->limits.events != 0) &&
+        sandbox->usage.broker_calls >= policy->limits.events;
+    sandbox->usage.broker_calls = sandbox_saturating_add(sandbox->usage.broker_calls, 1);
+    sandbox->request_broker_calls = sandbox_saturating_add(sandbox->request_broker_calls, 1);
+    if (!sandbox_budget_charge(&sandbox->budget, SULFUR_SANDBOX_BROKER_LIMIT, 1)) {
+        stop(sandbox, SULFUR_SANDBOX_BROKER_LIMIT, 0);
         return;
     }
-    --sandbox->remaining_events;
+    if (exhausted_lifetime) {
+        stop_with_limit(sandbox, SULFUR_SANDBOX_BROKER_LIMIT, 0, SULFUR_SANDBOX_SCOPE_LIFETIME,
+            policy->limits.events, sandbox->usage.broker_calls);
+        return;
+    }
+    if (persistent && sandbox->request_broker_calls > policy->session.broker_calls_per_request) {
+        stop_with_limit(sandbox, SULFUR_SANDBOX_BROKER_LIMIT, 0, SULFUR_SANDBOX_SCOPE_REQUEST,
+            policy->session.broker_calls_per_request, sandbox->request_broker_calls);
+        return;
+    }
     const sandbox_packet *request = &sandbox->packet;
+    if (!charge_output(sandbox, request->size, false)) {
+        return;
+    }
     sandbox_packet reply = {.type = SANDBOX_PACKET_RETURN, .sequence = request->sequence,
         .status = SULFUR_STATUS_UNSUPPORTED};
     if (sandbox->broker != NULL) {
         reply.status = sandbox->broker(request->data, request->size, reply.data, sizeof(reply.data),
             &reply.size, sandbox->broker_user);
     }
-    if (reply.status > SULFUR_STATUS_COMPUTE_FAILED || reply.size > sizeof(reply.data)) {
+    if (reply.status > SULFUR_STATUS_COMPUTE_FAILED) {
+        stop(sandbox, SULFUR_SANDBOX_PROTOCOL, EPROTO);
+        return;
+    }
+    if (persistent && !charge_output(sandbox, reply.size, true)) {
+        return;
+    }
+    if (reply.size > sizeof(reply.data)) {
         stop(sandbox, SULFUR_SANDBOX_PROTOCOL, EPROTO);
         return;
     }
     const int error = sandbox_packet_send(sandbox->socket, &reply, MSG_DONTWAIT);
     if (error != 0) {
         stop(sandbox, SULFUR_SANDBOX_PROTOCOL, error);
+    } else if (!persistent) {
+        sandbox->usage.broker_response_bytes = sandbox_saturating_add(sandbox->usage.broker_response_bytes, reply.size);
     }
 }
 
@@ -325,40 +439,49 @@ sulfur_sandbox_state sulfur_sandbox_poll(sulfur_sandbox *sandbox)
         reap(sandbox, WNOHANG);
         return sandbox->state;
     }
+    if (sandbox_budget_status(&sandbox->budget, NULL).failure != SULFUR_SANDBOX_OK) {
+        stop(sandbox, SULFUR_SANDBOX_LIMITS, 0);
+        return sandbox->state;
+    }
     if (sandbox->state == SULFUR_SANDBOX_REPLY) {
         return sandbox->state;
     }
     sandbox_packet *packet = &sandbox->packet;
-    const int error = sandbox_packet_receive(sandbox->socket, packet, MSG_DONTWAIT);
+    const int error = sandbox_budget_receive(&sandbox->budget, sandbox->socket, packet);
     if (error == EAGAIN || error == EPIPE || error == ECONNRESET) {
         reap(sandbox, WNOHANG);
         if (sandbox->usage.reaped) {
+            sandbox_budget_stop(&sandbox->budget);
             sandbox->state = SULFUR_SANDBOX_STOPPED;
         }
+    } else if (error == EMSGSIZE) {
+        stop_with_limit(sandbox, SULFUR_SANDBOX_OUTPUT_LIMIT, error, SULFUR_SANDBOX_SCOPE_PACKET,
+            SULFUR_SANDBOX_PACKET_BYTES, packet->size);
     } else if (error != 0) {
         stop(sandbox, SULFUR_SANDBOX_PROTOCOL, error);
+    } else if (sandbox->budget.reserved && sandbox->state == SULFUR_SANDBOX_PENDING &&
+        packet->type == SANDBOX_PACKET_FAILURE && packet->status == SULFUR_SANDBOX_OUTPUT_LIMIT &&
+        packet->sequence == sandbox->sequence && packet->size == sizeof(uint64_t)) {
+        uint64_t attempted;
+        memcpy(&attempted, packet->data, sizeof(attempted));
+        if (charge_output(sandbox, le64toh(attempted), false)) {
+            stop(sandbox, SULFUR_SANDBOX_PROTOCOL, EPROTO);
+        }
     } else if (packet->type == SANDBOX_PACKET_FAILURE && packet->size == sizeof(uint32_t) &&
         packet->sequence == sandbox->sequence && packet->status > SULFUR_SANDBOX_OK &&
         packet->status <= SULFUR_SANDBOX_OUTPUT_LIMIT) {
         uint32_t detail;
         memcpy(&detail, packet->data, sizeof(detail));
         stop(sandbox, packet->status, (int)le32toh(detail));
-    } else if (sandbox->state == SULFUR_SANDBOX_STARTING && packet->type == SANDBOX_PACKET_READY &&
-        packet->status == 0 && packet->sequence == 0 && packet->size == 0) {
-        sandbox->state = SULFUR_SANDBOX_IDLE;
-    } else if (sandbox->state == SULFUR_SANDBOX_PENDING && packet->sequence == sandbox->sequence &&
-        ((packet->type == SANDBOX_PACKET_REPLY && packet->status <= SULFUR_STATUS_COMPUTE_FAILED) ||
-         (packet->type == SANDBOX_PACKET_CALL && packet->status == 0))) {
-        if (packet->size > sandbox->output_limit - sandbox->usage.reply_bytes) {
-            stop(sandbox, SULFUR_SANDBOX_OUTPUT_LIMIT, 0);
-        } else {
-            sandbox->usage.reply_bytes += packet->size;
-            if (packet->type == SANDBOX_PACKET_CALL) {
-                broker_call(sandbox);
-            } else {
-                sandbox->state = SULFUR_SANDBOX_REPLY;
-            }
+    } else if (sandbox_packet_ends_phase(packet, sandbox->state, sandbox->sequence)) {
+        if (sandbox->state == SULFUR_SANDBOX_STARTING) {
+            sandbox->state = SULFUR_SANDBOX_IDLE;
+        } else if (charge_output(sandbox, packet->size, false)) {
+            sandbox->state = SULFUR_SANDBOX_REPLY;
         }
+    } else if (sandbox->state == SULFUR_SANDBOX_PENDING && packet->sequence == sandbox->sequence &&
+        packet->type == SANDBOX_PACKET_CALL && packet->status == 0) {
+        broker_call(sandbox);
     } else {
         stop(sandbox, SULFUR_SANDBOX_PROTOCOL, EPROTO);
     }
@@ -373,7 +496,7 @@ sulfur_status sulfur_sandbox_submit(sulfur_sandbox *sandbox, const void *request
     if (sandbox->state != SULFUR_SANDBOX_IDLE) {
         return SULFUR_STATUS_RESOURCE_BUSY;
     }
-    if (sandbox->sequence == UINT32_MAX) {
+    if (!sandbox->budget.reserved && sandbox->sequence == UINT32_MAX) {
         return SULFUR_STATUS_INVALID_RANGE;
     }
     sandbox_packet *packet = &sandbox->packet;
@@ -384,11 +507,17 @@ sulfur_status sulfur_sandbox_submit(sulfur_sandbox *sandbox, const void *request
     if (size != 0) {
         memmove(packet->data, request, size);
     }
-    const int error = sandbox_packet_send(sandbox->socket, packet, MSG_DONTWAIT);
+    const int error = sandbox_budget_submit(&sandbox->budget, sandbox->socket, packet);
     if (error != 0) {
+        if (error == ECANCELED) {
+            stop(sandbox, SULFUR_SANDBOX_LIMITS, 0);
+        }
         return error == EAGAIN ? SULFUR_STATUS_RESOURCE_BUSY : SULFUR_STATUS_TRANSFER_FAILED;
     }
     sandbox->sequence = packet->sequence;
+    sandbox->usage.requests = sandbox_saturating_add(sandbox->usage.requests, 1);
+    sandbox->request_broker_calls = 0;
+    sandbox->request_output_bytes = 0;
     sandbox->state = SULFUR_SANDBOX_PENDING;
     return SULFUR_STATUS_SUCCESS;
 }
@@ -399,6 +528,11 @@ sulfur_status sulfur_sandbox_take_reply(sulfur_sandbox *sandbox, sulfur_sandbox_
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     if (sandbox->state != SULFUR_SANDBOX_REPLY) {
+        return SULFUR_STATUS_RESOURCE_BUSY;
+    }
+    if (!sandbox_budget_phase(&sandbox->budget, SULFUR_SANDBOX_IDLE, sandbox->sequence,
+        sandbox->policy->session.idle_wall_ns)) {
+        stop(sandbox, SULFUR_SANDBOX_LIMITS, 0);
         return SULFUR_STATUS_RESOURCE_BUSY;
     }
     *reply = (sulfur_sandbox_reply){.status = sandbox->packet.status,
@@ -479,18 +613,58 @@ sulfur_status sulfur_sandbox_detach(sulfur_sandbox *sandbox)
 void sulfur_sandbox_cancel(sulfur_sandbox *sandbox)
 {
     if (sandbox != NULL && sandbox->state != SULFUR_SANDBOX_STOPPED) {
-        stop(sandbox, SULFUR_SANDBOX_CANCELLED, 0);
+        reap(sandbox, WNOHANG);
+        if (sandbox->usage.reaped) {
+            sandbox_budget_stop(&sandbox->budget);
+            sandbox->state = SULFUR_SANDBOX_STOPPED;
+        } else {
+            stop(sandbox, SULFUR_SANDBOX_CANCELLED, 0);
+        }
     }
+}
+
+sulfur_status sulfur_sandbox_close(sulfur_sandbox *sandbox)
+{
+    if (sandbox == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (sandbox->state != SULFUR_SANDBOX_IDLE && sandbox->state != SULFUR_SANDBOX_REPLY) {
+        return SULFUR_STATUS_RESOURCE_BUSY;
+    }
+    if (!sandbox_budget_phase(&sandbox->budget, SULFUR_SANDBOX_CLOSING, sandbox->sequence,
+        sandbox->policy->session.shutdown_wall_ns)) {
+        stop(sandbox, SULFUR_SANDBOX_LIMITS, 0);
+        return SULFUR_STATUS_TRANSFER_FAILED;
+    }
+    sandbox->state = SULFUR_SANDBOX_CLOSING;
+    if (shutdown(sandbox->socket, SHUT_WR) != 0) {
+        stop(sandbox, SULFUR_SANDBOX_PROTOCOL, errno);
+        return SULFUR_STATUS_TRANSFER_FAILED;
+    }
+    return SULFUR_STATUS_SUCCESS;
 }
 
 sulfur_sandbox_diagnostic sulfur_sandbox_last_diagnostic(const sulfur_sandbox *sandbox)
 {
-    return sandbox != NULL ? sandbox->diagnostic : (sulfur_sandbox_diagnostic){0};
+    if (sandbox == NULL) {
+        return (sulfur_sandbox_diagnostic){0};
+    }
+    if (sandbox->diagnostic.failure != SULFUR_SANDBOX_OK || sandbox->usage.reaped) {
+        return sandbox->diagnostic;
+    }
+    return sandbox_budget_status((sandbox_budget *)&sandbox->budget, NULL);
 }
 
 sulfur_sandbox_usage sulfur_sandbox_get_usage(const sulfur_sandbox *sandbox)
 {
-    return sandbox != NULL ? sandbox->usage : (sulfur_sandbox_usage){0};
+    if (sandbox == NULL) {
+        return (sulfur_sandbox_usage){0};
+    }
+    sulfur_sandbox_usage usage = sandbox->usage;
+    if (!usage.reaped) {
+        (void)sandbox_budget_status((sandbox_budget *)&sandbox->budget, &usage.process_cpu_ns);
+    }
+    return usage;
 }
 
 bool sulfur_sandbox_allows(const sulfur_sandbox *sandbox, sulfur_execution_access access,
@@ -506,6 +680,7 @@ void sulfur_sandbox_destroy(sulfur_sandbox *sandbox)
     }
     sulfur_sandbox_cancel(sandbox);
     reap(sandbox, 0);
+    sandbox_budget_destroy(&sandbox->budget);
     close(sandbox->pidfd);
     close(sandbox->socket);
     sulfur_execution_policy_destroy(sandbox->policy);

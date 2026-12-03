@@ -69,6 +69,7 @@ bool valid_build_options(const sulfur_mesh_build_options *options)
            options->normals <= SULFUR_MESH_NORMAL_RECALCULATE_SMOOTH && options->crease_radians >= 0.0 &&
            options->crease_radians <= pi &&
            isfinite(options->polygon_planarity) && options->polygon_planarity >= 0 && options->polygon_planarity <= 1 &&
+           (unsigned)options->polygon_policy <= SULFUR_POLYGON_NONPLANAR &&
            (options->deduplication != SULFUR_MESH_DEDUP_WELD ||
             (isfinite(options->weld_tolerance) && options->weld_tolerance > 0.0));
 }
@@ -214,7 +215,7 @@ sulfur_status sulfur_mesh_builder_append(sulfur_mesh_builder *builder, const sul
     if (status == SULFUR_STATUS_SUCCESS) {
         status = size_topology(builder, batch, &size);
     }
-    if (status == SULFUR_STATUS_SUCCESS) {
+    if (status == SULFUR_STATUS_SUCCESS && size.indices != 0) {
         void *array;
         status = grow_array(builder, builder->corners, indices, &builder->corner_capacity,
                             (size_t)indices + size.indices, sizeof(*builder->corners), &array);
@@ -244,13 +245,13 @@ sulfur_status sulfur_mesh_builder_append(sulfur_mesh_builder *builder, const sul
         builder->corner_attributes = NULL;
         builder->temporary_bytes -= scratch;
     }
-    if (status == SULFUR_STATUS_SUCCESS) {
+    if (status == SULFUR_STATUS_SUCCESS && builder->index_count != indices) {
         const sulfur_mesh_section section = {.object = batch->object,
                                              .group = batch->group,
                                              .material = batch->material,
                                              .source = batch->source,
                                              .first_index = indices,
-                                             .index_count = size.indices,
+                                             .index_count = builder->index_count - indices,
                                              .topology = size.output};
         status = builder_section(builder, section, batch->section_identity);
     }
@@ -374,7 +375,7 @@ sulfur_status sulfur_mesh_build(const sulfur_mesh_batch *batch, const sulfur_mes
     if (status == SULFUR_STATUS_SUCCESS) {
         status = sulfur_mesh_builder_append(builder, batch);
     }
-    if (status == SULFUR_STATUS_SUCCESS) {
+    if (status == SULFUR_STATUS_SUCCESS && (builder->index_count != 0 || !builder->options.skip_invalid_polygon_faces)) {
         status = sulfur_mesh_builder_finish(builder, out);
     }
     sulfur_mesh_builder_destroy(builder);

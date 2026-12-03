@@ -213,20 +213,10 @@ sulfur_status size_topology(sulfur_mesh_builder *builder, const sulfur_mesh_batc
             if (n > builder->options.limits.max_polygon_size || n > UINT32_MAX / 3U) {
                 return SULFUR_STATUS_INVALID_RANGE;
             }
-            const uint64_t work = sulfur_mesh_polygon_work(n);
-            if (work > builder->options.limits.max_polygon_work - builder->polygon_work) {
-                return SULFUR_STATUS_INVALID_RANGE;
-            }
-            sulfur_status status = mesh_work(builder, work);
-            if (status != SULFUR_STATUS_SUCCESS) {
-                return status;
-            }
-            builder->polygon_work += work;
             if (n > largest) {
                 largest = n;
             }
             corners += n;
-            indices += 3ULL * (n - 2U);
             if (corners > count) {
                 return SULFUR_STATUS_INVALID_RANGE;
             }
@@ -358,67 +348,162 @@ static sulfur_status emit_runs(sulfur_mesh_builder *builder, const sulfur_mesh_b
     return SULFUR_STATUS_SUCCESS;
 }
 
+static sulfur_status compare_closing_corner(const sulfur_mesh_batch *batch,
+    const sulfur_mesh_attribute *const *attributes, uint32_t face, uint32_t first, uint32_t last,
+    unsigned kind, const sulfur_mesh_attribute *attribute)
+{
+    uint32_t from, to;
+    float value[4];
+    sulfur_status status = read_attribute(batch, attribute == NULL ? attributes[kind] : attribute, kind,
+        first, face, face, value, &from);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    status = read_attribute(batch, attribute == NULL ? attributes[kind] : attribute, kind,
+        last, face, face, value, &to);
+    return status == SULFUR_STATUS_SUCCESS && from != to ? SULFUR_STATUS_UNSUPPORTED : status;
+}
+
+static bool omittable(sulfur_polygon_failure reason)
+{
+    return reason == SULFUR_POLYGON_REPEATED_VERTEX || reason == SULFUR_POLYGON_ZERO_AREA ||
+        reason == SULFUR_POLYGON_INTERSECTING_BOUNDARY || reason == SULFUR_POLYGON_NONPLANAR_BOUNDARY ||
+        reason == SULFUR_POLYGON_INVALID_PROJECTION || reason == SULFUR_POLYGON_NO_TRIANGULATION ||
+        reason == SULFUR_POLYGON_TOO_FEW_VERTICES || reason == SULFUR_POLYGON_ATTRIBUTE_CONFLICT;
+}
+
+static sulfur_status emit_polygon(sulfur_mesh_builder *builder, const sulfur_mesh_batch *batch,
+    const sulfur_mesh_attribute *const *attributes, uint32_t first, uint32_t face,
+    sulfur_vec3f *points, uint32_t *triangles)
+{
+    const uint32_t count = batch->polygon_sizes[face];
+    sulfur_status status = SULFUR_STATUS_SUCCESS;
+    for (uint32_t i = 0; i < count; ++i) {
+        float position[3];
+        uint32_t source;
+        status = read_attribute(batch, &batch->positions, POSITION, first + i, face, face, position, &source);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            return status;
+        }
+        points[i] = (sulfur_vec3f){position[0], position[1], position[2]};
+    }
+    const sulfur_mesh_build_options *build = &builder->options;
+    const uint64_t maximum = build->limits.max_polygon_work - builder->polygon_work;
+    const uint64_t remaining = build->limits.max_work - builder->work;
+    const uint64_t allowance = maximum < remaining ? maximum : remaining;
+    const size_t available = build->limits.max_temporary_bytes - builder->temporary_bytes;
+    sulfur_polygon_result result = {0};
+    if (count > 3 && allowance == 0) {
+        result.failure = SULFUR_POLYGON_WORK_LIMIT;
+        status = SULFUR_STATUS_INVALID_RANGE;
+    } else if (available == 0) {
+        result.failure = SULFUR_POLYGON_MEMORY_LIMIT;
+        status = SULFUR_STATUS_INVALID_RANGE;
+    } else {
+        const sulfur_polygon_options options = {.policy = build->polygon_policy,
+            .relative_planarity = build->polygon_planarity > 0 ? build->polygon_planarity : 1e-5,
+            .max_work = allowance, .max_temporary_bytes = available,
+            .remove_closing_vertex = build->recover_polygon_closure,
+            .cancelled = build->polygon_cancelled, .cancel_user = build->polygon_cancel_user};
+        status = sulfur_polygon_triangulate_3d_ex_f32(points, count, &options,
+            triangles, 3U * (count - 2U), &result);
+        builder->work += result.work;
+        builder->polygon_work += result.work;
+        const size_t peak = builder->temporary_bytes + result.peak_temporary_bytes;
+        if (peak > builder->peak_temporary_bytes) {
+            builder->peak_temporary_bytes = peak;
+        }
+    }
+    if (status == SULFUR_STATUS_SUCCESS && result.removed_closing_vertex) {
+        for (unsigned kind = 0; kind < ATTRIBUTE_COUNT && status == SULFUR_STATUS_SUCCESS; ++kind) {
+            status = compare_closing_corner(batch, attributes, face, first, first + count - 1U, kind, NULL);
+        }
+        for (uint32_t i = 0; i < batch->attribute_set_count && status == SULFUR_STATUS_SUCCESS; ++i) {
+            const sulfur_mesh_input_attribute_set *set = &batch->attribute_sets[i];
+            status = compare_closing_corner(batch, attributes, face, first, first + count - 1U,
+                set->kind == SULFUR_MESH_TEXCOORD ? TEXCOORD : COLOR, &set->attribute);
+        }
+        if (status == SULFUR_STATUS_UNSUPPORTED) {
+            result.failure = SULFUR_POLYGON_ATTRIBUTE_CONFLICT;
+            result.removed_closing_vertex = false;
+            result.index_count = 0;
+            status = SULFUR_STATUS_INVALID_ARGUMENT;
+        } else if (status != SULFUR_STATUS_SUCCESS) {
+            return status;
+        }
+    }
+    const bool omit = status != SULFUR_STATUS_SUCCESS && build->skip_invalid_polygon_faces && omittable(result.failure);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        if (result.index_count > build->limits.max_indices - builder->index_count) {
+            result.failure = SULFUR_POLYGON_INDEX_CAPACITY;
+            status = SULFUR_STATUS_INVALID_RANGE;
+        } else if ((status = mesh_work(builder, result.index_count)) != SULFUR_STATUS_SUCCESS) {
+            result.failure = SULFUR_POLYGON_WORK_LIMIT;
+        } else {
+            void *array;
+            status = grow_array(builder, builder->corners, builder->index_count, &builder->corner_capacity,
+                (size_t)builder->index_count + result.index_count, sizeof(*builder->corners), &array);
+            if (status == SULFUR_STATUS_SUCCESS) {
+                builder->corners = array;
+            } else {
+                result.failure = status == SULFUR_STATUS_ALLOCATION_FAILED ? SULFUR_POLYGON_ALLOCATION_FAILED :
+                    SULFUR_POLYGON_MEMORY_LIMIT;
+            }
+        }
+    }
+    if (build->report_polygon != NULL) {
+        build->report_polygon(batch->face_ids != NULL ? batch->face_ids[face] : face,
+            &result, omit, build->polygon_user);
+    }
+    if (omit || (build->preserve_corner_order && build->deduplication != SULFUR_MESH_DEDUP_NONE)) {
+        if (omit) {
+            status = SULFUR_STATUS_SUCCESS;
+        }
+        const uint32_t corners = count - result.removed_closing_vertex;
+        for (uint32_t i = 0; i < corners && status == SULFUR_STATUS_SUCCESS; ++i) {
+            struct build_vertex vertex;
+            status = read_corner(builder, batch, attributes, first + i, face, face, &vertex);
+            if (status == SULFUR_STATUS_SUCCESS && !omit) {
+                uint32_t rendered;
+                status = add_vertex(builder, &vertex, &rendered);
+            }
+        }
+    }
+    for (uint32_t i = 0; i < result.index_count && status == SULFUR_STATUS_SUCCESS && !omit; i += 3) {
+        const uint32_t corners[] = {first + triangles[i], first + triangles[i + 1U], first + triangles[i + 2U]};
+        status = add_primitive(builder, batch, attributes, corners, face, face, 3);
+    }
+    return status;
+}
+
 sulfur_status emit_batch(sulfur_mesh_builder *builder, const sulfur_mesh_batch *batch,
-                                const sulfur_mesh_attribute *const *attributes, const struct topology_size *size)
+    const sulfur_mesh_attribute *const *attributes, const struct topology_size *size)
 {
     if (batch->topology != SULFUR_MESH_INPUT_POLYGONS) {
         return emit_runs(builder, batch, attributes);
     }
     const uint32_t largest = size->largest_polygon;
-    if (!allocation_fits(largest, sizeof(sulfur_vec3f) + 3U * sizeof(uint32_t))) {
+    const size_t width = sizeof(sulfur_vec3f) + 3U * sizeof(uint32_t);
+    if (!allocation_fits(largest, width)) {
         return SULFUR_STATUS_INVALID_RANGE;
     }
-    const size_t scratch_per_corner = 128U;
-    if (!allocation_fits(largest, scratch_per_corner)) {
-        return SULFUR_STATUS_INVALID_RANGE;
-    }
-    const size_t scratch = largest * scratch_per_corner;
+    const size_t scratch = largest * width;
     sulfur_status status = temp_acquire(builder, scratch);
     if (status != SULFUR_STATUS_SUCCESS) {
         return status;
     }
-    sulfur_vec3f *points = largest != 0U ? malloc(largest * sizeof(*points)) : NULL;
-    uint32_t *triangles = largest != 0U ? malloc(3U * largest * sizeof(*triangles)) : NULL;
-    if (largest != 0U && (points == NULL || triangles == NULL)) {
+    sulfur_vec3f *points = malloc(scratch);
+    if (points == NULL) {
         status = SULFUR_STATUS_ALLOCATION_FAILED;
-    }
-    uint32_t first = 0U;
-    for (uint32_t face = 0U; face < size->faces && status == SULFUR_STATUS_SUCCESS; ++face) {
-        uint32_t corners[3];
-        const uint32_t n = batch->polygon_sizes[face];
-        for (uint32_t j = 0U; j < n && status == SULFUR_STATUS_SUCCESS; ++j) {
-            float position[3];
-            uint32_t source;
-            status = read_attribute(batch, &batch->positions, POSITION, first + j, face, face, position, &source);
-            if (status == SULFUR_STATUS_SUCCESS) {
-                points[j] = (sulfur_vec3f){position[0], position[1], position[2]};
-            }
+    } else {
+        uint32_t *triangles = (void *)(points + largest);
+        uint32_t first = 0;
+        for (uint32_t face = 0; face < size->faces && status == SULFUR_STATUS_SUCCESS; ++face) {
+            status = emit_polygon(builder, batch, attributes, first, face, points, triangles);
+            first += batch->polygon_sizes[face];
         }
-        sulfur_vec3d area;
-        if (status == SULFUR_STATUS_SUCCESS) {
-            const double planarity = builder->options.polygon_planarity > 0 ? builder->options.polygon_planarity : 1e-5;
-            status = sulfur_polygon_triangulate_3d_with_tolerance_f32(points,n,planarity,triangles,&area);
-        }
-        if (builder->options.preserve_corner_order && builder->options.deduplication != SULFUR_MESH_DEDUP_NONE) {
-            for (uint32_t j = 0; j < n && status == SULFUR_STATUS_SUCCESS; ++j) {
-                struct build_vertex vertex;
-                uint32_t rendered;
-                status = read_corner(builder, batch, attributes, first + j, face, face, &vertex);
-                if (status == SULFUR_STATUS_SUCCESS) {
-                    status = add_vertex(builder, &vertex, &rendered);
-                }
-            }
-        }
-        for (uint32_t j = 0U; j < n - 2U && status == SULFUR_STATUS_SUCCESS; ++j) {
-            for (unsigned k = 0U; k < 3U; ++k) {
-                corners[k] = first + triangles[3U * j + k];
-            }
-            status = add_primitive(builder, batch, attributes, corners, face, face, 3U);
-        }
-        first += n;
     }
     free(points);
-    free(triangles);
     builder->temporary_bytes -= scratch;
     return status;
 }
