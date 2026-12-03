@@ -191,6 +191,95 @@ sulfur_status sulfur_audio_source_seek(sulfur_audio_source *source, uint64_t fra
 sulfur_status sulfur_audio_source_read(sulfur_audio_source *source, const sulfur_audio_buffer_view *destination,
                                        size_t *frames_read);
 
+/* A sound object is one independent playback and spatial occurrence. A
+ * resource is the reusable definition, and any number of sounds can play it
+ * with their own schedule, position, looping, gain and spatial state. A
+ * resource sound retains its resource; a generator sound owns its generator
+ * source. Create and destroy sounds outside real-time execution.
+ *
+ * A sound runs on a caller timeline of frames at the sound's sample rate,
+ * normally a playback stream timeline. Render and mix produce consecutive
+ * windows of it: each call starts at or after the end of the previous one, and
+ * a gap advances the sound as if it had been rendered. Start, stop, pause and
+ * resume take timeline frames; frames before the next window take effect at
+ * its start. Start restarts the sound from source frame 0 and clears stop,
+ * pause and resume. A stop at or before the start frame cancels the start.
+ * Pause and resume do nothing for a sound that is not started, and resume
+ * does nothing without a pending pause; a resume continues at the paused
+ * source position. One stop, one pause and one resume are pending at a time. Callers serialize access to one sound.
+ * Everything except create and destroy neither allocates nor blocks; generator
+ * sounds are real-time safe when the generator is. */
+typedef struct sulfur_audio_sound sulfur_audio_sound;
+
+typedef enum sulfur_audio_sound_state {
+    SULFUR_AUDIO_SOUND_STOPPED = 1,
+    SULFUR_AUDIO_SOUND_SCHEDULED,
+    SULFUR_AUDIO_SOUND_PLAYING,
+    SULFUR_AUDIO_SOUND_PAUSED,
+} sulfur_audio_sound_state;
+
+/* state describes the sound at frame, the end of the last rendered window.
+ * played_frames counts source frames played since the last start, including
+ * repetitions. ended is true once a non-looping source ran out. */
+typedef struct sulfur_audio_sound_status {
+    sulfur_audio_sound_state state;
+    uint64_t frame;
+    uint64_t played_frames;
+    bool ended;
+} sulfur_audio_sound_status;
+
+/* Spatial state of a sound in the coordinate system of its listener; Audio
+ * imposes no global coordinate system. Lengths are in metres. direction need
+ * not be unit length but must not be zero. The attenuation region is an
+ * ellipsoid pair along direction: full gain within min_front ahead and
+ * min_back behind, silence beyond max_front and max_back. spatialize false
+ * plays the sound without panning. Spatial rendering is planned; sounds store
+ * and validate this state for it. */
+typedef struct sulfur_audio_sound_spatial {
+    double position[3];
+    double direction[3];
+    double min_front;
+    double min_back;
+    double max_front;
+    double max_back;
+    bool spatialize;
+} sulfur_audio_sound_spatial;
+
+sulfur_status sulfur_audio_sound_create(const sulfur_audio_resource *resource, sulfur_audio_sound **sound);
+sulfur_status sulfur_audio_sound_create_generator(const sulfur_audio_format *format,
+                                                  sulfur_audio_generate_fn generate, void *user,
+                                                  sulfur_audio_sound **sound);
+void sulfur_audio_sound_destroy(sulfur_audio_sound *sound);
+sulfur_status sulfur_audio_sound_get_format(const sulfur_audio_sound *sound, sulfur_audio_format *format);
+
+/* Only resource sounds loop. Gain is linear, finite and not negative; new
+ * sounds have gain 1. New sounds are at the origin facing +Z, spatialized,
+ * with min 1 and max 10 in both directions. */
+sulfur_status sulfur_audio_sound_set_looping(sulfur_audio_sound *sound, bool looping);
+sulfur_status sulfur_audio_sound_set_gain(sulfur_audio_sound *sound, float gain);
+sulfur_status sulfur_audio_sound_get_gain(const sulfur_audio_sound *sound, float *gain);
+sulfur_status sulfur_audio_sound_set_spatial(sulfur_audio_sound *sound, const sulfur_audio_sound_spatial *spatial);
+sulfur_status sulfur_audio_sound_get_spatial(const sulfur_audio_sound *sound, sulfur_audio_sound_spatial *spatial);
+
+sulfur_status sulfur_audio_sound_start(sulfur_audio_sound *sound, uint64_t frame);
+sulfur_status sulfur_audio_sound_stop(sulfur_audio_sound *sound, uint64_t frame);
+sulfur_status sulfur_audio_sound_pause(sulfur_audio_sound *sound, uint64_t frame);
+sulfur_status sulfur_audio_sound_resume(sulfur_audio_sound *sound, uint64_t frame);
+sulfur_status sulfur_audio_sound_get_status(const sulfur_audio_sound *sound, sulfur_audio_sound_status *status);
+
+/* Render writes the window of destination->frames frames starting at timeline
+ * frame into destination: the sound times its gain while it plays, silence
+ * otherwise. Mix adds the same samples to destination instead, so several
+ * sounds share one buffer; mix destinations hold F32 or F64 samples.
+ * destination needs the sound's sample rate and channel positions and may use
+ * any layout. Invalid arguments change nothing. A failing generator leaves
+ * the sound at the frame where it failed; earlier frames of the window are
+ * written and later ones are not. */
+sulfur_status sulfur_audio_sound_render(sulfur_audio_sound *sound, uint64_t frame,
+                                        const sulfur_audio_buffer_view *destination);
+sulfur_status sulfur_audio_sound_mix(sulfur_audio_sound *sound, uint64_t frame,
+                                     const sulfur_audio_buffer_view *destination);
+
 /* Contexts are independent and are not bound to a device, stream or Vulkan.
  * Callers serialize access to one context. Backend descriptors are immutable
  * and borrowed for as long as they are active in a context. A context owns
