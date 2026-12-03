@@ -3068,10 +3068,27 @@ planned; sounds validate and keep the state for them. X3D `Sound` and
 `AudioClip` map onto sounds in the X3D format adapter: `location`,
 `direction`, `minFront`, `minBack`, `maxFront`, `maxBack` and `spatialize`
 onto the spatial state, `intensity` onto gain, `loop` onto looping, and the
-clip times onto timeline frames, and `pitch` onto
-`sulfur_audio_sound_set_pitch`.
+clip times onto timeline frames, and `pitch` onto a pitch step at the
+audio frame of the routed event.
+
+Sound parameters animate on the timeline. `sulfur_audio_sound_ramp` moves
+`SULFUR_AUDIO_SOUND_GAIN` or `SULFUR_AUDIO_SOUND_PITCH` in a straight line
+from the value it has at `frame` to a new value over `frames` frames, and 0
+frames makes a step at `frame`. `sulfur_audio_sound_ramp_spatial` does the
+same for the position, direction and attenuation region; `spatialize` takes
+its new value where the ramp starts, and a direction that would pass
+through zero length takes the new direction. A frame already rendered means
+the next window. A ramp replaces any ramps that start at or after its frame,
+so a sound keeps up to `SULFUR_AUDIO_SOUND_RAMP_CAPACITY` (4) pending ramps
+per parameter and another returns `SULFUR_STATUS_RESOURCE_BUSY`. Gain
+follows its ramps sample by sample, pitch in steps of 256 frames, and the
+spatial state at the end of each rendered window, which the renderer
+already smooths across its blocks. `sulfur_audio_sound_set_gain`,
+`sulfur_audio_sound_set_pitch` and `sulfur_audio_sound_set_spatial` cancel
+the ramps of their parameter, and the getters return the value at the end of
+the last window. Ramps neither allocate nor block.
 `//tests/unit/audio:sound_test` covers sharing, scheduling, looping, gaps,
-mixing and offline playback.
+parameter ramps, mixing and offline playback.
 
 ### MIDI instrument synthesis
 

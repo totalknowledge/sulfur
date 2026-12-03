@@ -10996,7 +10996,13 @@ static uint32_t runtime_clip(const sulfur_x3d_runtime *runtime,uint32_t definiti
     return UINT32_MAX;
 }
 
-static sulfur_status refresh_sound_voices(sulfur_x3d_runtime *runtime,uint32_t sound,uint32_t clip)
+static uint64_t audio_frame(const struct x3d_runtime_audio *audio,double time)
+{
+    const double frames = (time-audio->config.time_origin)*audio->config.sample_rate;
+    return frames > 0 ? (uint64_t)frames : 0;
+}
+
+static sulfur_status refresh_sound_voices(sulfur_x3d_runtime *runtime,uint32_t sound,uint32_t clip,double timestamp)
 {
     sulfur_status status = SULFUR_STATUS_SUCCESS;
     for (uint32_t i = 0; i < runtime->voice_count && status == SULFUR_STATUS_SUCCESS; ++i) {
@@ -11007,7 +11013,9 @@ static sulfur_status refresh_sound_voices(sulfur_x3d_runtime *runtime,uint32_t s
         status = sulfur_scene_audio_set_emitter(runtime->root->audio->bridge,voice->element,&emitter);
         if (status == SULFUR_STATUS_SUCCESS && source->clip != UINT32_MAX) {
             const struct x3d_runtime_clip *playback = &runtime->clips[source->clip];
-            status = sulfur_audio_sound_set_pitch(voice->sound,playback->pitch);
+            status = sulfur_audio_sound_ramp(voice->sound,SULFUR_AUDIO_SOUND_PITCH,playback->pitch,
+                audio_frame(runtime->root->audio,timestamp),0);
+            if (status == SULFUR_STATUS_RESOURCE_BUSY) status = sulfur_audio_sound_set_pitch(voice->sound,playback->pitch);
             if (status == SULFUR_STATUS_SUCCESS) status = sulfur_audio_sound_set_looping(voice->sound,playback->loop);
         }
     }
@@ -11015,7 +11023,7 @@ static sulfur_status refresh_sound_voices(sulfur_x3d_runtime *runtime,uint32_t s
 }
 
 static sulfur_status update_audio_clip(sulfur_x3d_runtime *runtime,uint32_t node,const char *name,double value,
-    bool *accepted)
+    double timestamp,bool *accepted)
 {
     const uint32_t clip = runtime_clip(runtime,runtime->model->route_nodes[node].definition);
     if (clip == UINT32_MAX) return SULFUR_STATUS_UNSUPPORTED;
@@ -11039,12 +11047,12 @@ static sulfur_status update_audio_clip(sulfur_x3d_runtime *runtime,uint32_t node
         if (status == SULFUR_STATUS_SUCCESS && strcmp(name,"loop") == 0) playback->loop = value != 0;
     }
     if (status == SULFUR_STATUS_SUCCESS && runtime->root->audio != NULL)
-        status = refresh_sound_voices(runtime,UINT32_MAX,clip);
+        status = refresh_sound_voices(runtime,UINT32_MAX,clip,timestamp);
     return status;
 }
 
 static sulfur_status update_sound(sulfur_x3d_runtime *runtime,uint32_t node,const char *name,const double *values,
-    bool *accepted)
+    double timestamp,bool *accepted)
 {
     const uint32_t index = runtime_sound(runtime,runtime->model->route_nodes[node].definition);
     if (index == UINT32_MAX) return SULFUR_STATUS_UNSUPPORTED;
@@ -11067,7 +11075,8 @@ static sulfur_status update_sound(sulfur_x3d_runtime *runtime,uint32_t node,cons
     if (!*accepted) return SULFUR_STATUS_SUCCESS;
     sound->emitter = emitter;
     sound->enabled = enabled;
-    return runtime->root->audio != NULL ? refresh_sound_voices(runtime,index,UINT32_MAX) : SULFUR_STATUS_SUCCESS;
+    return runtime->root->audio != NULL ? refresh_sound_voices(runtime,index,UINT32_MAX,timestamp) :
+        SULFUR_STATUS_SUCCESS;
 }
 
 static sulfur_status announce_clip_durations(sulfur_x3d_runtime *runtime,double time)
@@ -12993,8 +13002,10 @@ static sulfur_status receive_route(const sulfur_event_delivery *delivery,void *o
             status = update_integer_sequence(runtime,index,name,delivery->timestamp,values,payload->count);
             break;
         case ROUTE_TIMER: status = apply_time_input(runtime,index,name,values[0],&accepted); break;
-        case ROUTE_AUDIO_CLIP: status = update_audio_clip(runtime,index,name,values[0],&accepted); break;
-        case ROUTE_SOUND: status = update_sound(runtime,index,name,values,&accepted); break;
+        case ROUTE_AUDIO_CLIP:
+            status = update_audio_clip(runtime,index,name,values[0],delivery->timestamp,&accepted);
+            break;
+        case ROUTE_SOUND: status = update_sound(runtime,index,name,values,delivery->timestamp,&accepted); break;
         case ROUTE_INTERPOLATOR:
             status = strcmp(name,"set_fraction") == 0 ? interpolate_route(runtime,index,delivery->timestamp,values) :
                 update_interpolator_route(runtime,index,strcmp(name,"key") == 0,values,payload->count);
@@ -15749,12 +15760,6 @@ static sulfur_status prepare_voices(sulfur_x3d_runtime *runtime)
         }
     }
     return SULFUR_STATUS_SUCCESS;
-}
-
-static uint64_t audio_frame(const struct x3d_runtime_audio *audio,double time)
-{
-    const double frames = (time-audio->config.time_origin)*audio->config.sample_rate;
-    return frames > 0 ? (uint64_t)frames : 0;
 }
 
 static sulfur_status update_voices(sulfur_x3d_runtime *runtime,double time)

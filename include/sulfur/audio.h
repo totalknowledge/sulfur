@@ -240,6 +240,15 @@ typedef struct sulfur_audio_sound_spatial {
     bool spatialize;
 } sulfur_audio_sound_spatial;
 
+typedef enum sulfur_audio_sound_parameter {
+    SULFUR_AUDIO_SOUND_GAIN = 1,
+    SULFUR_AUDIO_SOUND_PITCH,
+} sulfur_audio_sound_parameter;
+
+enum {
+    SULFUR_AUDIO_SOUND_RAMP_CAPACITY = 4,
+};
+
 sulfur_status sulfur_audio_sound_create(const sulfur_audio_resource *resource, sulfur_audio_sound **sound);
 sulfur_status sulfur_audio_sound_create_generator(const sulfur_audio_format *format,
                                                   sulfur_audio_generate_fn generate, void *user,
@@ -255,6 +264,10 @@ sulfur_status sulfur_audio_sound_set_gain(sulfur_audio_sound *sound, float gain)
 sulfur_status sulfur_audio_sound_get_gain(const sulfur_audio_sound *sound, float *gain);
 sulfur_status sulfur_audio_sound_set_spatial(sulfur_audio_sound *sound, const sulfur_audio_sound_spatial *spatial);
 sulfur_status sulfur_audio_sound_get_spatial(const sulfur_audio_sound *sound, sulfur_audio_sound_spatial *spatial);
+sulfur_status sulfur_audio_sound_ramp(sulfur_audio_sound *sound, sulfur_audio_sound_parameter parameter, float value,
+                                      uint64_t frame, uint64_t frames);
+sulfur_status sulfur_audio_sound_ramp_spatial(sulfur_audio_sound *sound, const sulfur_audio_sound_spatial *spatial,
+                                              uint64_t frame, uint64_t frames);
 
 sulfur_status sulfur_audio_sound_start(sulfur_audio_sound *sound, uint64_t frame);
 sulfur_status sulfur_audio_sound_stop(sulfur_audio_sound *sound, uint64_t frame);
