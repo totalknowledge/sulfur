@@ -27,13 +27,14 @@ enum {
     IMAGES_JPEG_SAMPLES = 3,
     IMAGES_SVG_SCALES = 3,
     IMAGES_SVG_SPRITES = 3,
-    IMAGES_DEMO_COUNT = 3,
+    IMAGES_DEMO_COUNT = 4,
 };
 
 typedef enum images_demo_kind {
     IMAGES_DEMO_PNG = 0,
     IMAGES_DEMO_JPEG = 1,
     IMAGES_DEMO_SVG = 2,
+    IMAGES_DEMO_WEBP = 3,
 } images_demo_kind;
 
 typedef struct images_demo_entry {
@@ -191,7 +192,7 @@ sulfur_status images_draw_sprite_slot(sulfur_graphics_target *target,
     sulfur_graphics_filter filter, bool draw_edges, const char *level_name);
 
 sulfur_status images_png_prepare(sulfur_graphics_context *graphics, sulfur_window *window,
-    const images_external_asset *external, images_png_demo *demo);
+    const images_external_asset *external, images_demo_kind kind, images_png_demo *demo);
 sulfur_status images_png_destroy(images_png_demo *demo);
 sulfur_status images_png_draw(sulfur_graphics_target *target, const images_png_demo *demo,
     const images_view_state *view);

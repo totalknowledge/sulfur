@@ -16,6 +16,11 @@ typedef struct gltf_buffer {
     size_t previous_external;
 } gltf_buffer;
 
+typedef struct gltf_decoded_accessor {
+    uint8_t *data;
+    bool unavailable;
+} gltf_decoded_accessor;
+
 typedef struct gltf_image_location {
     char *resolved, *effective;
     uint32_t index;
@@ -37,6 +42,7 @@ struct sulfur_gltf_document {
     union parser_allocation *parser_allocations;
     sulfur_asset_resource source_bytes;
     gltf_buffer *buffers;
+    gltf_decoded_accessor *decoded_accessors;
     gltf_images *images;
     sulfur_gltf_info info;
     sulfur_gltf_diagnostic warning;
@@ -51,6 +57,8 @@ sulfur_status gltf_failure(sulfur_gltf_diagnostic *diagnostic, sulfur_gltf_diagn
 sulfur_status gltf_checkpoint(const sulfur_gltf_document *document, sulfur_gltf_diagnostic *diagnostic);
 sulfur_status gltf_load_buffers(sulfur_gltf_document *document, const sulfur_gltf_config *config,
     bool file, const uint8_t *bin, size_t bin_size, sulfur_gltf_diagnostic *diagnostic);
+sulfur_status gltf_decode_meshopt(sulfur_gltf_document *document, sulfur_gltf_diagnostic *diagnostic);
+sulfur_status gltf_decode_draco(sulfur_gltf_document *document, sulfur_gltf_diagnostic *diagnostic);
 sulfur_status gltf_load_images(sulfur_gltf_document *document, const sulfur_gltf_config *config,
     bool file, sulfur_gltf_diagnostic *diagnostic);
 void gltf_release_images(void *resource);

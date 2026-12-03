@@ -1548,6 +1548,42 @@ sulfur_status sulfur_graphics_draw_mesh(sulfur_graphics_target *target,
     return status;
 }
 
+sulfur_status sulfur_graphics_draw_mesh_instances(sulfur_graphics_target *target, const sulfur_graphics_mesh *mesh,
+    const sulfur_graphics_mesh_draw *draw, const sulfur_mat4f *models, uint32_t count)
+{
+    if (target == NULL || mesh == NULL || draw == NULL || (count != 0 && models == NULL)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (mesh->blended_count != 0) {
+        return SULFUR_STATUS_UNSUPPORTED;
+    }
+    const size_t first_draw = target->draw_count, first_aux = target->aux_count;
+    sulfur_status status = SULFUR_STATUS_SUCCESS;
+    uint32_t first = 0;
+    while (first < count && status == SULFUR_STATUS_SUCCESS) {
+        sulfur_graphics_mesh_draw instance = *draw;
+        instance.model = models[first];
+        instance.depth = sulfur_graphics_mesh_transform_depth(instance.model, draw->depth);
+        uint32_t end = first + 1;
+        while (end < count && sulfur_graphics_mesh_transform_depth(models[end], draw->depth).clockwise_front ==
+            instance.depth.clockwise_front) {
+            ++end;
+        }
+        const size_t batch_start = target->draw_count;
+        status = sulfur_graphics_draw_mesh(target, mesh, &instance);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_graphics_draw_instances(target, batch_start, models + first, end - first,
+                draw->view, draw->projection);
+        }
+        first = end;
+    }
+    if (status != SULFUR_STATUS_SUCCESS) {
+        sulfur_graphics_release_draws_from(target, first_draw);
+        target->aux_count = first_aux;
+    }
+    return status;
+}
+
 sulfur_status sulfur_graphics_draw_scene_mesh(sulfur_graphics_target *target,
     const sulfur_graphics_mesh *mesh, const sulfur_scene_instance *instance, uint32_t occurrence,
     sulfur_vec3d origin, const sulfur_graphics_mesh_draw *draw)

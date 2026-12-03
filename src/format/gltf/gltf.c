@@ -272,6 +272,12 @@ static sulfur_status parse(sulfur_gltf_document *document, const sulfur_gltf_con
         status = gltf_load_buffers(document, config, file, bin, bin_size, diagnostic);
     }
     if (status == SULFUR_STATUS_SUCCESS) {
+        status = gltf_decode_meshopt(document, diagnostic);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = gltf_decode_draco(document, diagnostic);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
         status = gltf_validate_values(document, diagnostic);
     }
     if (status == SULFUR_STATUS_SUCCESS && document->warning.asset.status == SULFUR_STATUS_SUCCESS) {
@@ -384,6 +390,21 @@ void sulfur_gltf_document_destroy(sulfur_gltf_document *document)
         }
         gltf_release_images(document->images);
         free(document->buffers);
+        for (size_t i = 0; document->decoded_accessors != NULL && i < document->parsed->accessors_count; ++i) {
+            free(document->decoded_accessors[i].data);
+        }
+        free(document->decoded_accessors);
+        if (document->parsed != NULL) {
+            for (size_t i = 0; i < document->parsed->meshes_count; ++i) {
+                for (size_t j = 0; j < document->parsed->meshes[i].primitives_count; ++j) {
+                    free(document->parsed->meshes[i].primitives[j].draco_mesh_compression.decoded_indices);
+                }
+            }
+            for (size_t i = 0; i < document->parsed->buffer_views_count; ++i) {
+                free(document->parsed->buffer_views[i].data);
+                document->parsed->buffer_views[i].data = NULL;
+            }
+        }
         cgltf_free(document->parsed);
         while (document->parser_allocations != NULL) {
             parser_free(document, document->parser_allocations + 1);

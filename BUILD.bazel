@@ -296,7 +296,7 @@ cc_library(
     includes = ["include", "src"],
     linkopts = ["-lm"],
     visibility = ["//visibility:public"],
-    deps = [":sulfur_format_asset", ":sulfur_status"],
+    deps = [":sulfur_format_asset", ":sulfur_status", "@sulfur_libwebp//:webp"],
 )
 
 cc_library(
@@ -479,6 +479,18 @@ cc_library(
     visibility = ["//visibility:public"],
 )
 
+genrule(
+    name = "draco_adapter_source",
+    outs = ["src/format/gltf/draco_adapter.cc"],
+    cmd = "printf '%s\n' '#define SULFUR_DRACO_ADAPTER' '#include \"src/format/gltf/dispatch.h\"' > $@",
+)
+
+cc_library(
+    name = "sulfur_draco_adapter",
+    srcs = [":draco_adapter_source", "src/format/gltf/dispatch.h"],
+    deps = ["@draco//:draco"],
+)
+
 cc_library(
     name = "sulfur_format_gltf",
     srcs = [
@@ -499,7 +511,7 @@ cc_library(
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     includes = ["include"],
     deps = [":sulfur_animation", ":sulfur_format_asset", ":sulfur_format_image", ":sulfur_mesh", ":sulfur_scene"],
-    implementation_deps = ["@cgltf//:cgltf"],
+    implementation_deps = [":sulfur_draco_adapter", "@cgltf//:cgltf", "@meshoptimizer//:meshoptimizer"],
     linkopts = ["-lm"],
     visibility = ["//visibility:public"],
 )
@@ -1409,6 +1421,10 @@ filegroup(
         "apache": "//tools/dependencies/vulkan:Apache-2.0",
         "ufbx": "@ufbx//:LICENSE",
         "cgltf": "@cgltf//:LICENSE",
+        "meshoptimizer": "@meshoptimizer//:LICENSE.md",
+        "draco": "@draco//:LICENSE",
+        "webp": "@sulfur_libwebp//:COPYING",
+        "webp_patents": "@sulfur_libwebp//:PATENTS",
         "expat": "@expat//:COPYING",
         "quickjs": "@quickjs//:LICENSE",
         "wamr": "@wamr//:LICENSE",

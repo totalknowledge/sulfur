@@ -8,21 +8,24 @@
 static const sulfur_graphics_color white_color = {1.f, 1.f, 1.f, 1.f};
 
 sulfur_status images_png_prepare(sulfur_graphics_context *graphics, sulfur_window *window,
-    const images_external_asset *external, images_png_demo *demo)
+    const images_external_asset *external, images_demo_kind kind, images_png_demo *demo)
 {
     *demo = (images_png_demo){0};
     sulfur_image *owned = NULL;
     const sulfur_image *source = NULL;
-    const char *display_name = "png_sample.png";
-    const char *format_name = "PNG";
+    const bool webp = kind == IMAGES_DEMO_WEBP;
+    const char *display_name = webp ? "webp_sample.webp" : "png_sample.png";
+    const char *format_name = webp ? "WebP" : "PNG";
 
-    if (external != NULL && external->loaded && external->image != NULL) {
+    if (external != NULL && external->loaded && external->image != NULL &&
+        (webp ? external->preferred_demo == IMAGES_DEMO_WEBP : external->preferred_demo != IMAGES_DEMO_WEBP)) {
         source = external->image;
         display_name = external->display_name;
         format_name = external->format_name;
     } else {
         char path[4096];
-        images_resolve_bundled_asset("examples/graphics/png_sample.png", path, sizeof(path));
+        images_resolve_bundled_asset(webp ? "examples/graphics/webp_sample.webp" :
+            "examples/graphics/png_sample.png", path, sizeof(path));
         sulfur_status load = sulfur_image_load_file(path, NULL, &owned);
         if (load != SULFUR_STATUS_SUCCESS) {
             return load;

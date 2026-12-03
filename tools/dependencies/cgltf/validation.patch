@@ -1,5 +1,8 @@
 --- a/cgltf.h
 +++ b/cgltf.h
+@@ -596,0 +597,2 @@
++	void* decoded_indices;
++	cgltf_size decoded_indices_count;
 @@ -923,6 +923,9 @@
  
  #ifdef CGLTF_IMPLEMENTATION
@@ -232,3 +235,8 @@
  			}
  			out_buffer_view->type = (cgltf_buffer_view_type)type;
  			++i;
+@@ -6686,4 +6780,0 @@
+-				for (cgltf_size m = 0; m < data->meshes[i].primitives[j].draco_mesh_compression.attributes_count; ++m)
+-				{
+-					CGLTF_PTRFIXUP_REQ(data->meshes[i].primitives[j].draco_mesh_compression.attributes[m].data, data->accessors, data->accessors_count);
+-				}

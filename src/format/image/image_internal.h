@@ -14,6 +14,7 @@ struct sulfur_image {
     uint8_t *data_pixels;
     sulfur_image_png_info png;
     sulfur_image_jpeg_info jpeg;
+    unsigned webp_components;
     uint64_t texture_hash;
 };
 

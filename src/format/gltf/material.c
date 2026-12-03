@@ -101,13 +101,17 @@ sulfur_status gltf_load_textures(sulfur_gltf_document *document, sulfur_gltf_dia
             return status;
         }
         const cgltf_texture *texture = &data->textures[i];
-        if (texture->image == NULL && texture->basisu_image == NULL && texture->webp_image == NULL) {
+        if ((texture->has_webp && texture->webp_image == NULL) ||
+            (texture->image == NULL && texture->basisu_image == NULL && texture->webp_image == NULL)) {
             return gltf_failure(diagnostic, SULFUR_GLTF_DIAGNOSTIC_CONVERSION, i, "textures",
                 SULFUR_ASSET_INVALID_RESPONSE, SULFUR_STATUS_INVALID_ARGUMENT, "Texture requires an image");
         }
         sulfur_texture_resource *resource = &document->images->textures[i];
-        resource->image = texture->image != NULL ?
-            document->images->locations[texture->image - data->images].index : UINT32_MAX;
+        resource->image = texture->webp_image != NULL ?
+            document->images->locations[texture->webp_image - data->images].index : UINT32_MAX;
+        if (resource->image == UINT32_MAX && texture->image != NULL) {
+            resource->image = document->images->locations[texture->image - data->images].index;
+        }
         (void)sampler_from_gltf(texture->sampler, &resource->sampler);
     }
     return SULFUR_STATUS_SUCCESS;
@@ -119,13 +123,13 @@ static sulfur_status binding(const sulfur_gltf_document *document, const cgltf_t
         return SULFUR_STATUS_SUCCESS;
     }
     const cgltf_texture *texture = view->texture;
-    if (texture->image == NULL) {
-        return SULFUR_STATUS_UNSUPPORTED;
-    }
     if (view->texcoord < 0 || gltf_texcoord(view) < 0) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     const sulfur_texture_resource *resource = &document->images->textures[texture - document->parsed->textures];
+    if (resource->image == UINT32_MAX) {
+        return SULFUR_STATUS_UNSUPPORTED;
+    }
     const sulfur_status status = sulfur_mesh_map_set_texture(map, resource);
     if (status != SULFUR_STATUS_SUCCESS) {
         return status;

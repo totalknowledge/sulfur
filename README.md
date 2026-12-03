@@ -273,7 +273,7 @@ The native checks requested two frames per executable on an isolated Wayland com
 | --- | --- | --- | --- | --- |
 | `graphics:geometry` | Separate `mesh`, `normals`, `materials`, and `shadows` executables | Consolidated Geometry, Normals, Materials, Lighting, and Shadows gallery with UI category/demo controls and shared resource reuse | Yes | Two-frame native run and offscreen readback across all nine demonstrations |
 | `graphics:graphics_demo` | Pane gallery with automatic offscreen fallback | Native default and explicit offscreen selection | Yes | Two-frame native run and offscreen retention test |
-| `graphics:images` | Separate `svg`, `png`, and `jpeg` executables | Consolidated PNG, JPEG, and SVG gallery with UI navigation, sampling/scale controls, and external image loading | Yes | Two-frame native run and offscreen readback per format (`png`, `jpeg`, `svg`) |
+| `graphics:images` | Separate `svg`, `png`, and `jpeg` executables | Consolidated PNG, JPEG, SVG, and WebP gallery with UI navigation, sampling/scale controls, and external image loading | Yes | Two-frame native run and offscreen readback per format (`png`, `jpeg`, `svg`, `webp`) |
 | `graphics:obj` | Interactive imported OBJ viewer | Existing native path retained | Yes | Two-frame native run |
 | `graphics:fbx` | Imported meshes, skin and morph animation | Uses resolved visibility, bounds and shared material variants | Yes | Two-frame native run and offscreen deformation readback |
 | `graphics:mixed_coordinates` | Four independent marker definitions and meshes | One shared definition and mesh in three frames | Yes | Two-frame native run and offscreen readback |
@@ -751,6 +751,22 @@ limits, lifetime rules, extension support, and native usage. The
 [Phase 1 API inventory](docs/gltf-phase1-api.md) records the original document
 and accessor contracts.
 
+### glTF geometry extensions and GPU instancing
+
+glTF and GLB accept `KHR_mesh_quantization`, `EXT_meshopt_compression`,
+`KHR_draco_mesh_compression`, and `EXT_mesh_gpu_instancing`. Meshopt
+decodes buffer views for the common accessor reader, while Draco decodes
+primitive attributes and connectivity. Both codecs use pinned upstream
+decoders included in the Format library.
+
+Call `sulfur_graphics_draw_mesh_instances` with an uploaded mesh and an
+array of model transforms to submit a Vulkan instanced draw per material
+section and winding run. The supplied array contains complete model
+transforms. The function supports opaque and masked sections. Scene can
+batch compatible adjacent occurrences and draws blended sections in
+depth order. Compare `sulfur_graphics_scene_renderer_get_mesh_draw_calls`
+with `draw_sections` to measure batching after drawing.
+
 ### Loading and drawing PNGs
 
 Use `sulfur_image_load_file`, `sulfur_image_decode_memory_with_limits`, or `sulfur_image_decode_data_uri_with_limits` to load an owned image by content. These APIs require only Formats. The `sulfur_image_limits` fields cap source bytes, dimensions, pixel count, decoded bytes, and temporary heap bytes. Zero selects the default for a field. The defaults are 64 MiB of source data, 16,384 pixels per dimension, 64 Mi pixels, 256 MiB of decoded pixels, and 640 MiB of temporary storage. Temporary storage includes the file or URI payload when the decoder owns it.
@@ -759,7 +775,11 @@ PNG supports all five standard color types at their legal bit depths, Adam7, the
 
 Create or update a texture with `sulfur_graphics_texture_create_from_image` or `sulfur_graphics_texture_update_from_image`, then destroy the decoded image when its pixels are no longer needed. Updates accept a destination region matching the decoded image dimensions and invalidate retained panes that use the texture. Use the same texture with ordinary or spatial geometry, surface materials, and UI controls. `sulfur_graphics_sprite_geometry_create_from_image` builds reusable silhouette geometry with the existing sprite settings. `sulfur_window_set_title_icon` uploads an image for Sulfur-drawn title bars and `NULL` clears it.
 
-Inspect an image with `bazel run //examples/format:png -- image.png`. Open the consolidated image gallery with `bazel run --config=release //examples/graphics:images` (or `--demo png`) and optionally pass an image path (`.png`, `.jpg`, `.svg`). Use `--list` to inspect available demonstrations, `--edges` to show sprite triangles, and `--headless --frames 3` to render offscreen.
+Inspect an image with `bazel run //examples/format:png -- image.png`. Open the consolidated image gallery with `bazel run --config=release //examples/graphics:images` and optionally pass an image path (`.png`, `.jpg`, `.svg`, `.webp`). Use `--list` to inspect available demonstrations, `--edges` to show sprite triangles, and `--headless --frames 3` to render offscreen.
+
+The shared image API decodes static lossy and lossless WebP into straight-alpha RGBA8. WebP decoding uses libwebp and honors the existing source, dimension, pixel, decoded-byte, and temporary-memory limits. Standalone decoding supports sRGB WebP. Animated WebP and standalone ICC profiles return `SULFUR_STATUS_UNSUPPORTED`. In glTF and GLB, `EXT_texture_webp` selects the WebP source and can use an authored PNG or JPEG fallback for an optional WebP source that fails to load.
+
+Run the WebP transparency and sprite example with `bazel run //examples/graphics:images -- --demo webp`.
 
 Parse and render entry points apply the limits in `sulfur_svg_config`. Dimensions, pixel counts and output bytes are all checked before embedded raster allocation. Intermediate Vulkan images and buffers are charged against a per-draw budget of four times `max_output_bytes`, including resources awaiting deferred destruction. The caller owns returned documents, images and textures. An offscreen texture obtained with `sulfur_graphics_target_get_texture` is borrowed. `sulfur_graphics_target_take_texture` transfers ownership to the caller.
 

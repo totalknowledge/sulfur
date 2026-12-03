@@ -218,6 +218,8 @@ struct sulfur_graphics_draw {
     sulfur_graphics_topology topology;
     uint32_t first_index;
     uint32_t index_count;
+    uint32_t instance_count;
+    uint32_t instance_data_offset;
     float line_width;
     uint32_t composite_mode;
     uint32_t aux_offset;

@@ -79,3 +79,5 @@ sulfur_graphics_geometry *sulfur_deformer_draw_geometry(const sulfur_graphics_me
     const sulfur_graphics_mesh *mesh);
 
 #endif
+sulfur_status sulfur_graphics_draw_instances(sulfur_graphics_target *target, size_t first_draw,
+    const sulfur_mat4f *models, uint32_t count, sulfur_mat4f view, sulfur_mat4f projection);

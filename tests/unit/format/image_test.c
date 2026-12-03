@@ -462,12 +462,56 @@ static void test_raw_image_allocation(void **state)
 }
 #endif
 
+static void test_webp(void **state)
+{
+    (void)state;
+    const uint8_t lossless[] = {
+        0x52,0x49,0x46,0x46,0x44,0,0,0,0x57,0x45,0x42,0x50,0x56,0x50,0x38,0x4c,
+        0x38,0,0,0,0x2f,0x01,0x40,0,0x10,0x1f,0x40,0x20,0x40,0x11,0xfe,0x3f,
+        0x71,0xc3,0x15,0x9b,0x84,0x02,0x88,0x42,0x1a,0xf9,0x63,0x65,0xd0,0x12,0x12,0x10,
+        0xd5,0x20,0x2b,0x2d,0x16,0x85,0x04,0xc4,0x59,0xdd,0x17,0x87,0x45,0xe6,0x61,0x35,
+        0xdf,0x40,0x49,0x80,0,0x28,0xca,0x48,0x44,0xff,0x63,0,
+    };
+    const uint8_t expected[] = {250,3,8,255, 30,90,190,100, 10,200,60,145, 51,116,198,0};
+    sulfur_image *image;
+    sulfur_image_info info;
+    const uint8_t *pixels;
+    assert_int_equal(sulfur_image_decode_memory(lossless, sizeof(lossless), 0, 0, &image), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_image_get_info(image, &info), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(info.width, 2);
+    assert_int_equal(info.height, 2);
+    assert_int_equal(info.alpha_mode, SULFUR_IMAGE_ALPHA_STRAIGHT);
+    assert_int_equal(info.color_encoding, SULFUR_IMAGE_COLOR_SRGB);
+    assert_int_equal(sulfur_image_get_pixels(image, &pixels), SULFUR_STATUS_SUCCESS);
+    assert_memory_equal(pixels, expected, sizeof(expected));
+    sulfur_image_destroy(image);
+    assert_int_equal(sulfur_image_decode_memory(lossless, sizeof(lossless) - 1, 0, 0, &image), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_null(image);
+    const sulfur_image_limits limits[] = {{.max_source_bytes = 75}, {.max_dimension = 1}, {.max_pixels = 3},
+        {.max_decoded_bytes = 15}, {.max_temporary_bytes = 128}};
+    for (size_t i = 0; i < sizeof(limits) / sizeof(*limits); ++i) {
+        assert_int_equal(sulfur_image_decode_memory_with_limits(lossless, sizeof(lossless), &limits[i], &image),
+            SULFUR_STATUS_INVALID_RANGE);
+        assert_null(image);
+    }
+    const char lossy[] = "data:image/webp;base64,"
+        "UklGRmYAAABXRUJQVlA4WAoAAAAQAAAAAQAAAQAAQUxQSAUAAAAA/2SRAABWUDggOgAAADACAJ0BKgIAAgAAwBIlmAJ0ugH4AAN3XRwAAP733nSEz8cMCQ4d5Mf/xZyMR2eb/6gz5BnyDPzjAAA=";
+    assert_int_equal(sulfur_image_decode_data_uri_with_limits(lossy, NULL, &image), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_image_get_pixels(image, &pixels), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(pixels[3], 255);
+    assert_int_equal(pixels[7], 100);
+    assert_int_equal(pixels[11], 145);
+    assert_int_equal(pixels[15], 0);
+    sulfur_image_destroy(image);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {cmocka_unit_test(test_sample_formats),
         cmocka_unit_test(test_interlace_and_filters), cmocka_unit_test(test_huffman_blocks),
         cmocka_unit_test(test_color_metadata), cmocka_unit_test(test_malformed_and_limits),
         cmocka_unit_test(test_file_and_uri), cmocka_unit_test(test_hdr_rgbe), cmocka_unit_test(test_raw_image),
+        cmocka_unit_test(test_webp),
 #ifdef __linux__
         cmocka_unit_test(test_raw_image_allocation),
 #endif
