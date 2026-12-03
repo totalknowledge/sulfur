@@ -87,6 +87,12 @@ SDK_LIBRARIES = {
         "linkopts": ["-l:libpipewire-0.3.so.0"],
         "symbol": "sulfur_audio_pipewire_backend",
     },
+    "scene-audio": {
+        "owners": [":sulfur_scene_audio"],
+        "requires": ["scene", "audio", "math", "core"],
+        "linkopts": ["-lm"],
+        "symbol": "sulfur_scene_audio_create",
+    },
     "network": {
         "owners": [":sulfur_network"],
         "requires": ["core"],

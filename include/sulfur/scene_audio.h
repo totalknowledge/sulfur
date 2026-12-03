@@ -1,0 +1,40 @@
+#ifndef SULFUR_SCENE_AUDIO_H
+#define SULFUR_SCENE_AUDIO_H
+
+#include <sulfur/audio.h>
+#include <sulfur/scene.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct sulfur_scene_audio_emitter {
+    sulfur_vec3d location;
+    sulfur_vec3d direction;
+    double min_front;
+    double min_back;
+    double max_front;
+    double max_back;
+    float gain;
+    bool spatialize;
+} sulfur_scene_audio_emitter;
+
+typedef struct sulfur_scene_audio sulfur_scene_audio;
+
+sulfur_scene_audio_emitter sulfur_scene_audio_emitter_default(void);
+sulfur_status sulfur_scene_audio_create(const sulfur_scene_instance *instance, sulfur_audio_renderer *renderer,
+                                        size_t emitter_capacity, sulfur_scene_audio **bridge);
+void sulfur_scene_audio_destroy(sulfur_scene_audio *bridge);
+sulfur_status sulfur_scene_audio_attach(sulfur_scene_audio *bridge, uint32_t occurrence, sulfur_audio_element *element,
+                                        const sulfur_scene_audio_emitter *emitter);
+sulfur_status sulfur_scene_audio_detach(sulfur_scene_audio *bridge, sulfur_audio_element *element);
+sulfur_status sulfur_scene_audio_set_emitter(sulfur_scene_audio *bridge, sulfur_audio_element *element,
+                                             const sulfur_scene_audio_emitter *emitter);
+sulfur_status sulfur_scene_audio_emitter_count(const sulfur_scene_audio *bridge, size_t *count);
+sulfur_status sulfur_scene_audio_update(sulfur_scene_audio *bridge, const sulfur_audio_listener *listener);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

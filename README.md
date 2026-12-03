@@ -206,7 +206,8 @@ Use `sulfur-format`, `sulfur-math`, or other module names for narrower
 consumers. `sulfur` selects the primary modular libraries. Link to
 `sulfur-embed-javascript`, `sulfur-embed-python`,
 `sulfur-embed-webassembly`, or `sulfur-embed-java` to use that adapter, and
-to `sulfur-audio-pipewire` for the PipeWire Audio backend. The aggregate
+to `sulfur-audio-pipewire` for the PipeWire Audio backend.
+`sulfur-scene-audio` connects Scene occurrences to Audio. The aggregate
 `sulfur` module does not require PipeWire.
 Configure the executable's runtime search path for the SDK's `lib`
 directory. `pkg-config --static` adds static dependency flags. Select
@@ -3134,6 +3135,30 @@ listener until then):
   0.
 - A sound with `spatialize` false keeps its attenuation but is placed at
   distance 0, so it plays from every speaker equally.
+
+### Scene integration
+
+`//:sulfur_scene_audio`, staged as `libsulfur-scene-audio` with the
+`sulfur-scene-audio` pkg-config module, connects Audio to Scene occurrences.
+Include `<sulfur/scene_audio.h>`. Scene does not depend on Audio, and Audio
+does not depend on Scene; only this bridge links both.
+
+A `sulfur_scene_audio` bridge borrows a Scene instance and an Audio renderer.
+`sulfur_scene_audio_attach` ties an object-based element to an occurrence with
+a `sulfur_scene_audio_emitter`: a location and direction in the occurrence's
+local coordinates, the inner and outer ellipsoid ranges, a gain and whether
+the sound is spatialized. Attaching makes the element follow its sound and
+adds it to the renderer; `sulfur_scene_audio_detach` and destroying the bridge
+remove it again. The caller keeps the sound, element, renderer and instance
+alive while they are attached. `sulfur_scene_audio_set_emitter` replaces an
+emitter's description.
+
+`sulfur_scene_audio_update` runs on the control thread after the Scene
+instance is updated. It sets the renderer's listener and, for every emitter,
+transforms the location and direction by the occurrence's world transform
+into the sound's spatial state. An occurrence that is not visible, for
+example in an unselected Switch branch or under a hidden parent, plays with
+gain 0, so its sound keeps its position on the timeline.
 
 ### PipeWire backend
 
