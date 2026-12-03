@@ -242,6 +242,35 @@ sulfur_status sulfur_audio_sound_render(sulfur_audio_sound *sound, uint64_t fram
 sulfur_status sulfur_audio_sound_mix(sulfur_audio_sound *sound, uint64_t frame,
                                      const sulfur_audio_buffer_view *destination);
 
+typedef enum sulfur_audio_standard_layout {
+    SULFUR_AUDIO_LAYOUT_MONO = 1,
+    SULFUR_AUDIO_LAYOUT_STEREO,
+    SULFUR_AUDIO_LAYOUT_3_1_2,
+    SULFUR_AUDIO_LAYOUT_5_1,
+    SULFUR_AUDIO_LAYOUT_5_1_2,
+    SULFUR_AUDIO_LAYOUT_5_1_4,
+    SULFUR_AUDIO_LAYOUT_7_1,
+    SULFUR_AUDIO_LAYOUT_7_1_2,
+    SULFUR_AUDIO_LAYOUT_7_1_4,
+} sulfur_audio_standard_layout;
+
+typedef struct sulfur_audio_speaker {
+    sulfur_audio_channel channel;
+    double azimuth_degrees;
+    double elevation_degrees;
+} sulfur_audio_speaker;
+
+typedef struct sulfur_audio_layout {
+    uint32_t speaker_count;
+    sulfur_audio_speaker speakers[SULFUR_AUDIO_MAX_CHANNELS];
+} sulfur_audio_layout;
+
+sulfur_status sulfur_audio_layout_get_standard(sulfur_audio_standard_layout standard, sulfur_audio_layout *layout);
+sulfur_status sulfur_audio_layout_from_format(const sulfur_audio_format *format, sulfur_audio_layout *layout);
+sulfur_status sulfur_audio_layout_validate(const sulfur_audio_layout *layout);
+bool sulfur_audio_layout_is_low_frequency(const sulfur_audio_speaker *speaker);
+sulfur_status sulfur_audio_layout_fill_format(const sulfur_audio_layout *layout, sulfur_audio_format *format);
+
 typedef struct sulfur_audio_polar {
     double azimuth_degrees;
     double elevation_degrees;

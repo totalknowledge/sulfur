@@ -3001,6 +3001,40 @@ untouched.
 
 Scene-based (Ambisonics) elements are planned.
 
+### Output layouts
+
+A `sulfur_audio_layout` lists the loudspeakers a renderer feeds, in output
+channel order. Each `sulfur_audio_speaker` has a channel position and a
+direction in the same polar convention as elements: azimuth in degrees,
+positive to the left, and elevation in degrees, positive upward. Layouts are
+plain values, so building and copying one never allocates.
+
+`sulfur_audio_layout_get_standard` fills in a standard layout with the
+ITU-R BS.2051 directions that OAR uses:
+
+| Layout | Speakers |
+| --- | --- |
+| `MONO` | C |
+| `STEREO` | L/R at ±30° |
+| `3_1_2` | L, R, C, LFE, and top front at ±45°, 30° up |
+| `5_1` | L, R, C, LFE, and side at ±110° |
+| `5_1_2` | 5.1 and top front at ±30°, 30° up |
+| `5_1_4` | 5.1.2 and top back at ±110°, 30° up |
+| `7_1` | L, R, C, LFE, side at ±90° and back at ±135° |
+| `7_1_2` | 7.1 and top front at ±45°, 30° up |
+| `7_1_4` | 7.1.2 and top back at ±135°, 30° up |
+
+The low-frequency channels carry no direction; check one with
+`sulfur_audio_layout_is_low_frequency`. `sulfur_audio_layout_fill_format`
+writes a layout's channel count and positions into a
+`sulfur_audio_format`. `sulfur_audio_layout_from_format` goes the other way:
+when the format's channels match a standard layout in any order, the
+standard directions are used, so a 5.1 format places its side channels at
+±110°; otherwise each channel takes its nominal direction. Unpositioned
+channels return `SULFUR_STATUS_UNSUPPORTED`.
+`sulfur_audio_layout_validate` accepts custom layouts with unique,
+positioned channels, finite angles and elevations from -90 to 90.
+
 ### PipeWire backend
 
 Link `//:sulfur_audio_pipewire`, include `<sulfur/audio/pipewire.h>`, and
