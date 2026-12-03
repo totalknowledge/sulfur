@@ -2897,6 +2897,22 @@ the destination, so integer outputs saturate instead of wrapping. A sound that
 fails keeps its silence in the mix, the others still play, and render returns
 the first failure. Callers serialize access to a mixer and its sounds.
 
+A `sulfur_audio_destination` is an output endpoint for rendering.
+`sulfur_audio_destination_create_stream` feeds a playback stream,
+`sulfur_audio_destination_create_buffer` fills a caller's buffer view from
+frame 0, and `sulfur_audio_destination_create_callback` hands each rendered
+block of a chosen format to a function, for example a Format encoder writing a
+file, so Audio itself never touches file formats.
+`sulfur_audio_destination_writable` reports the destination's next timeline
+frame and how many frames it accepts now: a stream's write frame and free
+queue space, a buffer's remaining frames, or no limit for a callback.
+`sulfur_audio_mixer_render_to` renders up to `max_frames` of what the
+destination accepts at that frame, so a producer thread keeps a stream full by
+calling it whenever space opens. Stream and callback destinations render
+through a block buffer allocated at creation; rendering does not allocate.
+A callback runs on the rendering thread, so it is real-time safe only if the
+callback is. A failing callback stops the render and returns its status.
+
 Rendering records the playback lifecycle as events on the timeline.
 `sulfur_audio_sound_poll_event` returns them oldest first:
 `SULFUR_AUDIO_SOUND_EVENT_STARTED` when a start frame is reached, `PAUSED` and

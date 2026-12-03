@@ -254,6 +254,26 @@ sulfur_status sulfur_audio_mixer_set_gain(sulfur_audio_mixer *mixer, float gain)
 sulfur_status sulfur_audio_mixer_render(sulfur_audio_mixer *mixer, uint64_t frame,
                                         const sulfur_audio_buffer_view *destination);
 
+typedef struct sulfur_audio_destination sulfur_audio_destination;
+
+typedef sulfur_status (*sulfur_audio_destination_write_fn)(void *user, uint64_t frame,
+                                                           const sulfur_audio_buffer_view *samples);
+
+sulfur_status sulfur_audio_destination_create_stream(sulfur_audio_stream *stream, size_t block_frames,
+                                                     sulfur_audio_destination **destination);
+sulfur_status sulfur_audio_destination_create_buffer(const sulfur_audio_buffer_view *buffer,
+                                                     sulfur_audio_destination **destination);
+sulfur_status sulfur_audio_destination_create_callback(const sulfur_audio_format *format, size_t block_frames,
+                                                       sulfur_audio_destination_write_fn write, void *user,
+                                                       sulfur_audio_destination **destination);
+void sulfur_audio_destination_destroy(sulfur_audio_destination *destination);
+sulfur_status sulfur_audio_destination_get_format(const sulfur_audio_destination *destination,
+                                                  sulfur_audio_format *format);
+sulfur_status sulfur_audio_destination_writable(const sulfur_audio_destination *destination, uint64_t *frame,
+                                                size_t *frames);
+sulfur_status sulfur_audio_mixer_render_to(sulfur_audio_mixer *mixer, sulfur_audio_destination *destination,
+                                           size_t max_frames, size_t *frames_rendered);
+
 sulfur_status sulfur_audio_context_create(sulfur_audio_context **context);
 void sulfur_audio_context_destroy(sulfur_audio_context *context);
 sulfur_status sulfur_audio_backend_initialize(sulfur_audio_context *context,

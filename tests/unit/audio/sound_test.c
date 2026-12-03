@@ -553,6 +553,162 @@ static void test_mixer(void **state)
     }
 }
 
+typedef struct collected_blocks {
+    float samples[64];
+    uint64_t frames[8];
+    size_t block_count;
+    size_t sample_count;
+    sulfur_status result;
+} collected_blocks;
+
+static sulfur_status collect_block(void *user, uint64_t frame, const sulfur_audio_buffer_view *samples)
+{
+    collected_blocks *collected = user;
+    collected->frames[collected->block_count++] = frame;
+    memcpy(collected->samples + collected->sample_count, samples->planes[0], samples->frames * sizeof(float));
+    collected->sample_count += samples->frames;
+    return collected->result;
+}
+
+static sulfur_audio_mixer *ramp_mixer(sulfur_audio_sound **sound)
+{
+    sulfur_audio_resource *resource = ramp_resource(20U);
+    assert_int_equal(sulfur_audio_sound_create(resource, sound), SULFUR_STATUS_SUCCESS);
+    sulfur_audio_resource_destroy(resource);
+    assert_int_equal(sulfur_audio_sound_start(*sound, 0U), SULFUR_STATUS_SUCCESS);
+    sulfur_audio_format format = mono_format(SULFUR_AUDIO_SAMPLE_F32);
+    sulfur_audio_mixer *mixer = NULL;
+    assert_int_equal(sulfur_audio_mixer_create(&format, 1U, &mixer), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_mixer_add(mixer, *sound), SULFUR_STATUS_SUCCESS);
+    return mixer;
+}
+
+static void test_destinations(void **state)
+{
+    (void)state;
+    sulfur_audio_sound *sound = NULL;
+    sulfur_audio_mixer *mixer = ramp_mixer(&sound);
+    float buffer[12];
+    sulfur_audio_buffer_view buffer_view = mono_view(buffer, 12U);
+    sulfur_audio_destination *destination = NULL;
+    assert_int_equal(sulfur_audio_destination_create_buffer(&buffer_view, &destination), SULFUR_STATUS_SUCCESS);
+    uint64_t frame = 1U;
+    size_t frames = 0U;
+    assert_int_equal(sulfur_audio_destination_writable(destination, &frame, &frames), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(frame, 0U);
+    assert_int_equal(frames, 12U);
+    size_t rendered = 0U;
+    assert_int_equal(sulfur_audio_mixer_render_to(mixer, destination, 5U, &rendered), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(rendered, 5U);
+    assert_int_equal(sulfur_audio_mixer_render_to(mixer, destination, SIZE_MAX, &rendered), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(rendered, 7U);
+    assert_int_equal(sulfur_audio_mixer_render_to(mixer, destination, SIZE_MAX, &rendered), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(rendered, 0U);
+    for (size_t index = 0U; index < 12U; index++) {
+        assert_float_equal(buffer[index], ramp(index), 0.0f);
+    }
+    sulfur_audio_format format;
+    assert_int_equal(sulfur_audio_destination_get_format(destination, &format), SULFUR_STATUS_SUCCESS);
+    assert_true(sulfur_audio_format_equal(&format, &buffer_view.format));
+    sulfur_audio_destination_destroy(destination);
+
+    collected_blocks collected = {.result = SULFUR_STATUS_SUCCESS};
+    assert_int_equal(sulfur_audio_destination_create_callback(&format, 3U, collect_block, &collected, &destination),
+                     SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_destination_writable(destination, &frame, &frames), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(frame, 0U);
+    assert_int_equal(frames, SIZE_MAX);
+    assert_int_equal(sulfur_audio_mixer_render_to(mixer, destination, 8U, &rendered), SULFUR_STATUS_INVALID_RANGE);
+    assert_int_equal(rendered, 0U);
+    assert_int_equal(collected.block_count, 0U);
+    sulfur_audio_destination_destroy(destination);
+
+    sulfur_audio_mixer_destroy(mixer);
+    sulfur_audio_sound_destroy(sound);
+    mixer = ramp_mixer(&sound);
+    assert_int_equal(sulfur_audio_destination_create_callback(&format, 3U, collect_block, &collected, &destination),
+                     SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_mixer_render_to(mixer, destination, 8U, &rendered), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(rendered, 8U);
+    assert_int_equal(collected.block_count, 3U);
+    assert_int_equal(collected.frames[2], 6U);
+    collected.result = SULFUR_STATUS_TRANSFER_FAILED;
+    assert_int_equal(sulfur_audio_mixer_render_to(mixer, destination, 4U, &rendered), SULFUR_STATUS_TRANSFER_FAILED);
+    assert_int_equal(rendered, 3U);
+    assert_int_equal(collected.frames[3], 8U);
+    assert_int_equal(sulfur_audio_destination_writable(destination, &frame, &frames), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(frame, 11U);
+    for (size_t index = 0U; index < 11U; index++) {
+        assert_float_equal(collected.samples[index], ramp(index), 0.0f);
+    }
+    sulfur_audio_destination_destroy(destination);
+
+    sulfur_audio_format stereo = stereo_format(SULFUR_AUDIO_SAMPLE_F32, SULFUR_AUDIO_INTERLEAVED);
+    assert_int_equal(sulfur_audio_destination_create_callback(&stereo, 4U, collect_block, &collected, &destination),
+                     SULFUR_STATUS_SUCCESS);
+    size_t blocks = collected.block_count;
+    assert_int_equal(sulfur_audio_mixer_render_to(mixer, destination, 4U, &rendered), SULFUR_STATUS_UNSUPPORTED);
+    assert_int_equal(collected.block_count, blocks);
+    sulfur_audio_destination_destroy(destination);
+    sulfur_audio_destination_destroy(NULL);
+
+    assert_int_equal(sulfur_audio_destination_create_callback(&format, 0U, collect_block, NULL, &destination),
+                     SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_null(destination);
+    assert_int_equal(sulfur_audio_destination_create_callback(&format, 4U, NULL, NULL, &destination),
+                     SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_audio_destination_create_callback(NULL, 4U, collect_block, NULL, &destination),
+                     SULFUR_STATUS_INVALID_ARGUMENT);
+    buffer_view.planes[0] = NULL;
+    assert_int_equal(sulfur_audio_destination_create_buffer(&buffer_view, &destination),
+                     SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_audio_destination_create_buffer(NULL, &destination), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_audio_destination_create_stream(NULL, 4U, &destination), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_audio_destination_writable(NULL, &frame, &frames), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_audio_destination_get_format(NULL, &format), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_audio_mixer_render_to(NULL, destination, 1U, &rendered), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_audio_mixer_render_to(mixer, NULL, 1U, &rendered), SULFUR_STATUS_INVALID_ARGUMENT);
+    sulfur_audio_mixer_destroy(mixer);
+    sulfur_audio_sound_destroy(sound);
+}
+
+static void test_stream_destination(void **state)
+{
+    (void)state;
+    sulfur_audio_sound *sound = NULL;
+    sulfur_audio_mixer *mixer = ramp_mixer(&sound);
+    sulfur_audio_context *context = NULL;
+    assert_int_equal(sulfur_audio_context_create(&context), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_backend_initialize(context, sulfur_audio_offline_backend()), SULFUR_STATUS_SUCCESS);
+    sulfur_audio_playback_desc desc = {.format = mono_format(SULFUR_AUDIO_SAMPLE_S16), .queue_frames = 8U};
+    sulfur_audio_stream *stream = NULL;
+    assert_int_equal(sulfur_audio_playback_create(context, &desc, &stream), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_stream_start(stream), SULFUR_STATUS_SUCCESS);
+    sulfur_audio_destination *destination = NULL;
+    assert_int_equal(sulfur_audio_destination_create_stream(stream, 0U, &destination),
+                     SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_audio_destination_create_stream(stream, 3U, &destination), SULFUR_STATUS_SUCCESS);
+
+    float rendered[5];
+    sulfur_audio_buffer_view rendered_view = mono_view(rendered, 5U);
+    for (size_t pass = 0U; pass < 4U; pass++) {
+        size_t frames = 0U;
+        assert_int_equal(sulfur_audio_mixer_render_to(mixer, destination, SIZE_MAX, &frames), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(frames, pass == 0U ? 8U : 5U);
+        assert_int_equal(sulfur_audio_offline_render(stream, &rendered_view), SULFUR_STATUS_SUCCESS);
+        for (size_t index = 0U; index < 5U; index++) {
+            size_t timeline = pass * 5U + index;
+            float quantized = fminf(lrintf(ramp(timeline) * 32768.0f), 32767.0f) / 32768.0f;
+            float expected = timeline < 20U ? quantized : 0.0f;
+            assert_float_equal(rendered[index], expected, 1e-6);
+        }
+    }
+    sulfur_audio_destination_destroy(destination);
+    sulfur_audio_context_destroy(context);
+    sulfur_audio_mixer_destroy(mixer);
+    sulfur_audio_sound_destroy(sound);
+}
+
 static void test_spatial_state(void **state)
 {
     (void)state;
@@ -743,6 +899,8 @@ int main(void)
         cmocka_unit_test(test_generator_sound),
         cmocka_unit_test(test_sample_rate_and_pitch),
         cmocka_unit_test(test_mixer),
+        cmocka_unit_test(test_destinations),
+        cmocka_unit_test(test_stream_destination),
         cmocka_unit_test(test_spatial_state),
         cmocka_unit_test(test_offline_playback),
         cmocka_unit_test(test_invalid_arguments),
