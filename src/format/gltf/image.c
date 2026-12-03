@@ -5,6 +5,14 @@
 #include <stdlib.h>
 #include <string.h>
 
+enum gltf_image_usage {
+    GLTF_IMAGE_CORE = 1U,
+    GLTF_IMAGE_OTHER_EXTENSION = 2U,
+    GLTF_IMAGE_WEBP = 4U,
+    GLTF_IMAGE_WEBP_REQUIRED = 8U,
+    GLTF_IMAGE_FALLBACK = 16U,
+};
+
 void gltf_release_images(void *resource)
 {
     gltf_images *images = resource;
@@ -50,7 +58,7 @@ static sulfur_status copy_location(const char *source, char **out, asset_budget 
 }
 
 static sulfur_status load_image(sulfur_gltf_document *document, const sulfur_gltf_config *config,
-    bool file, size_t index, size_t *decoded, sulfur_gltf_diagnostic *diagnostic)
+    bool file, size_t index, bool webp, size_t *decoded, sulfur_gltf_diagnostic *diagnostic)
 {
     const cgltf_image *source = &document->parsed->images[index];
     *diagnostic = (sulfur_gltf_diagnostic){.kind = SULFUR_GLTF_DIAGNOSTIC_RESOURCE, .index = index};
@@ -62,10 +70,11 @@ static sulfur_status load_image(sulfur_gltf_document *document, const sulfur_glt
         return asset_diagnostic(&diagnostic->asset, SULFUR_ASSET_INVALID_RESPONSE, SULFUR_STATUS_INVALID_ARGUMENT,
             "Image requires exactly one source and a MIME type for bufferView data");
     }
-    if (source->mime_type != NULL && strcmp(source->mime_type, "image/png") != 0 &&
-        strcmp(source->mime_type, "image/jpeg") != 0) {
+    const char *media = webp ? "image/webp" : source->mime_type;
+    if (source->mime_type != NULL && (webp ? strcmp(source->mime_type, media) != 0 :
+        strcmp(media, "image/png") != 0 && strcmp(media, "image/jpeg") != 0)) {
         return asset_diagnostic(&diagnostic->asset, SULFUR_ASSET_UNSUPPORTED_SCHEME, SULFUR_STATUS_UNSUPPORTED,
-            "Image MIME type is outside core PNG and JPEG support");
+            webp ? "EXT_texture_webp requires image/webp" : "Core texture images require PNG or JPEG");
     }
 
     asset_budget *budget = &document->budget;
@@ -80,12 +89,12 @@ static sulfur_status load_image(sulfur_gltf_document *document, const sulfur_glt
     sulfur_status status = SULFUR_STATUS_SUCCESS;
     if (source->buffer_view != NULL) {
         const cgltf_buffer_view *view = source->buffer_view;
-        if (view->buffer == NULL || view->buffer->data == NULL || view->offset > view->buffer->size ||
+        if (view->buffer == NULL || cgltf_buffer_view_data(view) == NULL || view->offset > view->buffer->size ||
             view->size > view->buffer->size - view->offset) {
             return asset_diagnostic(&diagnostic->asset, SULFUR_ASSET_INVALID_RESPONSE, SULFUR_STATUS_INVALID_RANGE,
                 "Image bufferView exceeds its buffer");
         }
-        acquired.resource = (sulfur_asset_resource){.data = (const uint8_t *)view->buffer->data + view->offset,
+        acquired.resource = (sulfur_asset_resource){.data = cgltf_buffer_view_data(view),
             .size = view->size};
     } else if (data) {
         snprintf(diagnostic->asset.reference, sizeof(diagnostic->asset.reference), "data URI");
@@ -113,9 +122,12 @@ static sulfur_status load_image(sulfur_gltf_document *document, const sulfur_glt
             const sulfur_image_limits limits = {.max_source_bytes = source_limit, .max_decoded_bytes = individual,
                 .max_dimension = config->max_image_dimension, .max_temporary_bytes = temporary,
                 .max_jpeg_coefficient_bytes = temporary};
-            status = asset_image_decode_resource(&acquired.resource, data ? source->uri : NULL, source->mime_type,
+            status = asset_image_decode_resource(&acquired.resource, data ? source->uri : NULL, media,
                 true, allocation, budget->limits.max_embedded_bytes, &budget->embedded, &limits,
                 &budget->deadline, &candidate);
+            if (status == SULFUR_STATUS_SUCCESS && !webp && candidate.image->webp_components != 0) {
+                status = SULFUR_STATUS_UNSUPPORTED;
+            }
         }
         if (status == SULFUR_STATUS_SUCCESS) {
             for (uint32_t i = 0; i < document->images->count; ++i) {
@@ -139,7 +151,8 @@ static sulfur_status load_image(sulfur_gltf_document *document, const sulfur_glt
                 status == SULFUR_STATUS_INVALID_RANGE ? SULFUR_ASSET_RESOURCE_LIMIT :
                 status == SULFUR_STATUS_ALLOCATION_FAILED ? SULFUR_ASSET_ALLOCATION_FAILED :
                 data ? SULFUR_ASSET_INVALID_DATA_URI : SULFUR_ASSET_INVALID_RESPONSE,
-                status, "Cannot decode PNG or JPEG image within limits using its declared MIME type");
+                status, webp ? "Cannot decode EXT_texture_webp image within limits" :
+                    "Cannot decode PNG or JPEG image within limits using its declared MIME type");
         }
     }
     sulfur_asset_resource_release(&acquired.resource);
@@ -172,7 +185,13 @@ static sulfur_status load_image(sulfur_gltf_document *document, const sulfur_glt
         sulfur_image_destroy(candidate.image);
         free(path);
     }
-    if (status == SULFUR_STATUS_SUCCESS) location->index = shared;
+    if (status == SULFUR_STATUS_SUCCESS) {
+        location->index = shared;
+    } else {
+        free(location->resolved);
+        free(location->effective);
+        *location = (gltf_image_location){.index = UINT32_MAX};
+    }
     return status;
 }
 
@@ -215,18 +234,56 @@ sulfur_status gltf_load_images(sulfur_gltf_document *document, const sulfur_gltf
         return gltf_failure(diagnostic, SULFUR_GLTF_DIAGNOSTIC_RESOURCE, SULFUR_GLTF_NO_INDEX, "images",
             SULFUR_ASSET_ALLOCATION_FAILED, SULFUR_STATUS_ALLOCATION_FAILED, "Cannot allocate image usage table");
     }
+    bool webp_required = false;
+    for (size_t i = 0; i < data->extensions_required_count; ++i) {
+        webp_required |= strcmp(data->extensions_required[i], "EXT_texture_webp") == 0;
+    }
     for (size_t i = 0; i < data->textures_count; ++i) {
         const cgltf_texture *texture = &data->textures[i];
-        if (texture->image != NULL) usage[texture->image - data->images] |= 1U;
-        if (texture->basisu_image != NULL) usage[texture->basisu_image - data->images] |= 2U;
-        if (texture->webp_image != NULL) usage[texture->webp_image - data->images] |= 2U;
+        if (texture->image != NULL) {
+            usage[texture->image - data->images] |= texture->webp_image != NULL ? GLTF_IMAGE_FALLBACK : GLTF_IMAGE_CORE;
+        }
+        if (texture->basisu_image != NULL) {
+            usage[texture->basisu_image - data->images] |= GLTF_IMAGE_OTHER_EXTENSION;
+        }
+        if (texture->webp_image != NULL) {
+            usage[texture->webp_image - data->images] |=
+                webp_required || texture->image == NULL ? GLTF_IMAGE_WEBP | GLTF_IMAGE_WEBP_REQUIRED : GLTF_IMAGE_WEBP;
+        }
     }
     size_t decoded = 0;
     sulfur_status status = SULFUR_STATUS_SUCCESS;
     for (size_t i = 0; i < count && status == SULFUR_STATUS_SUCCESS; ++i) {
+        if ((usage[i] & GLTF_IMAGE_WEBP) == 0) {
+            continue;
+        }
         status = gltf_checkpoint(document, diagnostic);
-        if (status == SULFUR_STATUS_SUCCESS && usage[i] != 2U) {
-            status = load_image(document, config, file, i, &decoded, diagnostic);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = load_image(document, config, file, i, true, &decoded, diagnostic);
+            if ((usage[i] & GLTF_IMAGE_WEBP_REQUIRED) == 0 &&
+                (status == SULFUR_STATUS_INVALID_ARGUMENT || status == SULFUR_STATUS_UNSUPPORTED ||
+                 status == SULFUR_STATUS_TRANSFER_FAILED)) {
+                status = gltf_checkpoint(document, diagnostic);
+            }
+        }
+    }
+    for (size_t i = 0; i < data->textures_count && status == SULFUR_STATUS_SUCCESS; ++i) {
+        const cgltf_texture *texture = &data->textures[i];
+        if (texture->webp_image != NULL && texture->image != NULL &&
+            document->images->locations[texture->webp_image - data->images].index == UINT32_MAX) {
+            usage[texture->image - data->images] |= GLTF_IMAGE_CORE;
+        }
+    }
+    for (size_t i = 0; i < count && status == SULFUR_STATUS_SUCCESS; ++i) {
+        status = gltf_checkpoint(document, diagnostic);
+        if (status == SULFUR_STATUS_SUCCESS && (usage[i] == 0 || (usage[i] & GLTF_IMAGE_CORE) != 0)) {
+            if (document->images->locations[i].index != UINT32_MAX) {
+                status = gltf_failure(diagnostic, SULFUR_GLTF_DIAGNOSTIC_RESOURCE, i, "images",
+                    SULFUR_ASSET_INVALID_RESPONSE, SULFUR_STATUS_INVALID_ARGUMENT,
+                    "A core PNG or JPEG texture cannot use a WebP image");
+            } else {
+                status = load_image(document, config, file, i, false, &decoded, diagnostic);
+            }
         }
     }
     free(usage);

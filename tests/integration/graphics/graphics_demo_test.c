@@ -167,7 +167,7 @@ static int visual_suite(int argc, char **argv, const char *runfiles)
         }
         const bool images = strcmp(argv[i], "examples/graphics/images") == 0;
         const bool geometry = strcmp(argv[i], "examples/graphics/geometry") == 0;
-        static const char *const image_demos[] = {"png", "jpeg", "svg"};
+        static const char *const image_demos[] = {"png", "jpeg", "svg", "webp"};
         static const char *const geometry_demos[] = {
             "primitives",
             "mesh-construction",
@@ -180,7 +180,8 @@ static int visual_suite(int argc, char **argv, const char *runfiles)
             "shadows",
         };
         const char *const *sub_demos = images ? image_demos : (geometry ? geometry_demos : NULL);
-        const size_t case_count = images ? 3U : (geometry ? 9U : 1U);
+        const size_t case_count = images ? sizeof(image_demos) / sizeof(*image_demos) :
+            (geometry ? sizeof(geometry_demos) / sizeof(*geometry_demos) : 1U);
         for (size_t c = 0U; c < case_count; ++c) {
             char *readback[] = {demo, "--headless", "--frames", "2",
                 sub_demos != NULL ? "--demo" : NULL,

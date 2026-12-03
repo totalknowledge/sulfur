@@ -10,11 +10,156 @@ http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "ht
 new_local_repository = use_repo_rule("@bazel_tools//tools/build_defs/repo:local.bzl", "new_local_repository")
 release_configuration = use_repo_rule("//tools/dependencies:release.bzl", "release_configuration")
 release_configuration(name = "sulfur_release", module = "//:MODULE.bazel")
+
+http_archive(
+    name = "sulfur_libwebp",
+    urls = ["https://codeload.github.com/webmproject/libwebp/tar.gz/refs/tags/v1.6.0"],
+    type = "tar.gz",
+    sha256 = "93a852c2b3efafee3723efd4636de855b46f9fe1efddd607e1f42f60fc8f2136",
+    strip_prefix = "libwebp-1.6.0",
+    build_file_content = """
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+
+licenses(["notice"])
+exports_files(["COPYING", "PATENTS"])
+
+cc_library(
+    name = "webp",
+    srcs = glob(
+        ["src/dec/*.c", "src/dsp/*.c", "src/utils/*.c"],
+        exclude = [
+            "src/dsp/cost*.c", "src/dsp/enc*.c", "src/dsp/lossless_enc*.c", "src/dsp/ssim*.c",
+            "src/utils/bit_writer_utils.c", "src/utils/huffman_encode_utils.c", "src/utils/quant_levels_utils.c",
+        ],
+    ),
+    hdrs = glob(["src/**/*.h"]),
+    includes = [".", "src"],
+    copts = ["-std=c17", "-Wno-error"],
+    local_defines = ["WEBP_USE_THREAD", "malloc=sulfur_webp_malloc", "calloc=sulfur_webp_calloc", "free=sulfur_webp_free"],
+    linkopts = ["-pthread"],
+    visibility = ["//visibility:public"],
+)
+""",
+)
+
+http_archive(
+    name = "meshoptimizer",
+    urls = ["https://codeload.github.com/zeux/meshoptimizer/tar.gz/refs/tags/v0.25"],
+    type = "tar.gz",
+    sha256 = "68b2fef4e4eaad98e00c657c1e7f8982a7176e61dd7efdeaec67a025b8519be9",
+    strip_prefix = "meshoptimizer-0.25",
+    build_file_content = """
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+
+licenses(["notice"])
+exports_files(["LICENSE.md"])
+
+cc_library(
+    name = "meshoptimizer",
+    srcs = ["src/indexcodec.cpp", "src/vertexcodec.cpp", "src/vertexfilter.cpp"],
+    hdrs = ["src/meshoptimizer.h"],
+    includes = ["src"],
+    visibility = ["//visibility:public"],
+)
+""",
+)
 system_pipewire = use_repo_rule("//tools/dependencies/pipewire:pipewire.bzl", "system_pipewire")
 
 libdecor_headers = use_repo_rule("//:src/window/libdecor.bzl", "libdecor_headers")
 
 libdecor_headers(name = "system_libdecor")
+
+http_archive(
+    name = "draco",
+    urls = ["https://codeload.github.com/google/draco/tar.gz/refs/tags/1.5.7"],
+    type = "tar.gz",
+    sha256 = "bf6b105b79223eab2b86795363dfe5e5356050006a96521477973aba8f036fe1",
+    strip_prefix = "draco-1.5.7",
+    build_file_content = """
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+
+licenses(["notice"])
+exports_files(["LICENSE"])
+
+genrule(
+    name = "features",
+    outs = ["draco/draco_features.h"],
+    cmd = "printf '%s\\n' '#pragma once' '#define DRACO_MESH_COMPRESSION_SUPPORTED' '#define DRACO_NORMAL_ENCODING_SUPPORTED' '#define DRACO_STANDARD_EDGEBREAKER_SUPPORTED' > $@",
+)
+
+cc_library(
+    name = "draco",
+    srcs = [
+        "src/draco/attributes/attribute_octahedron_transform.cc",
+        "src/draco/attributes/attribute_quantization_transform.cc",
+        "src/draco/attributes/attribute_transform.cc",
+        "src/draco/attributes/geometry_attribute.cc",
+        "src/draco/attributes/point_attribute.cc",
+        "src/draco/compression/attributes/attributes_decoder.cc",
+        "src/draco/compression/attributes/kd_tree_attributes_decoder.cc",
+        "src/draco/compression/attributes/sequential_attribute_decoder.cc",
+        "src/draco/compression/attributes/sequential_attribute_decoders_controller.cc",
+        "src/draco/compression/attributes/sequential_integer_attribute_decoder.cc",
+        "src/draco/compression/attributes/sequential_normal_attribute_decoder.cc",
+        "src/draco/compression/attributes/sequential_quantization_attribute_decoder.cc",
+        "src/draco/compression/bit_coders/adaptive_rans_bit_decoder.cc",
+        "src/draco/compression/bit_coders/adaptive_rans_bit_encoder.cc",
+        "src/draco/compression/bit_coders/direct_bit_decoder.cc",
+        "src/draco/compression/bit_coders/direct_bit_encoder.cc",
+        "src/draco/compression/bit_coders/rans_bit_decoder.cc",
+        "src/draco/compression/bit_coders/rans_bit_encoder.cc",
+        "src/draco/compression/bit_coders/symbol_bit_decoder.cc",
+        "src/draco/compression/bit_coders/symbol_bit_encoder.cc",
+        "src/draco/compression/decode.cc",
+        "src/draco/compression/draco_compression_options.cc",
+        "src/draco/compression/entropy/shannon_entropy.cc",
+        "src/draco/compression/entropy/symbol_decoding.cc",
+        "src/draco/compression/entropy/symbol_encoding.cc",
+        "src/draco/compression/mesh/mesh_decoder.cc",
+        "src/draco/compression/mesh/mesh_edgebreaker_decoder.cc",
+        "src/draco/compression/mesh/mesh_edgebreaker_decoder_impl.cc",
+        "src/draco/compression/mesh/mesh_sequential_decoder.cc",
+        "src/draco/compression/point_cloud/algorithms/dynamic_integer_points_kd_tree_decoder.cc",
+        "src/draco/compression/point_cloud/algorithms/float_points_tree_decoder.cc",
+        "src/draco/compression/point_cloud/point_cloud_decoder.cc",
+        "src/draco/compression/point_cloud/point_cloud_kd_tree_decoder.cc",
+        "src/draco/compression/point_cloud/point_cloud_sequential_decoder.cc",
+        "src/draco/core/bit_utils.cc",
+        "src/draco/core/bounding_box.cc",
+        "src/draco/core/cycle_timer.cc",
+        "src/draco/core/data_buffer.cc",
+        "src/draco/core/decoder_buffer.cc",
+        "src/draco/core/divide.cc",
+        "src/draco/core/draco_types.cc",
+        "src/draco/core/encoder_buffer.cc",
+        "src/draco/core/hash_utils.cc",
+        "src/draco/core/options.cc",
+        "src/draco/core/quantization_utils.cc",
+        "src/draco/mesh/corner_table.cc",
+        "src/draco/mesh/mesh.cc",
+        "src/draco/mesh/mesh_are_equivalent.cc",
+        "src/draco/mesh/mesh_attribute_corner_table.cc",
+        "src/draco/mesh/mesh_cleanup.cc",
+        "src/draco/mesh/mesh_features.cc",
+        "src/draco/mesh/mesh_misc_functions.cc",
+        "src/draco/mesh/mesh_stripifier.cc",
+        "src/draco/mesh/triangle_soup_mesh_builder.cc",
+        "src/draco/metadata/geometry_metadata.cc",
+        "src/draco/metadata/metadata.cc",
+        "src/draco/metadata/metadata_decoder.cc",
+        "src/draco/metadata/property_attribute.cc",
+        "src/draco/metadata/property_table.cc",
+        "src/draco/metadata/structural_metadata.cc",
+        "src/draco/metadata/structural_metadata_schema.cc",
+        "src/draco/point_cloud/point_cloud.cc",
+        "src/draco/point_cloud/point_cloud_builder.cc",
+    ],
+    hdrs = glob(["src/draco/**/*.h"]) + [":features"],
+    includes = [".", "src"],
+    visibility = ["//visibility:public"],
+)
+""",
+)
 
 http_archive(
     name = "ufbx",

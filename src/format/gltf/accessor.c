@@ -41,7 +41,7 @@ static bool aligned(const cgltf_buffer_view *view, size_t offset, size_t alignme
 
 static bool compressed_only(const cgltf_buffer_view *view)
 {
-    return view != NULL && view->has_meshopt_compression && view->buffer->data == NULL;
+    return view != NULL && view->has_meshopt_compression && cgltf_buffer_view_data(view) == NULL;
 }
 
 static bool unsigned_component(cgltf_component_type type)
@@ -66,16 +66,17 @@ static bool valid_attribute(const cgltf_attribute *attribute, bool quantized, bo
     }
     const bool real = a->component_type == cgltf_component_type_r_32f;
     const bool small_unsigned = unsigned_component(a->component_type) && a->component_type != cgltf_component_type_r_32u;
+    const bool small_signed = a->component_type == cgltf_component_type_r_8 || a->component_type == cgltf_component_type_r_16;
     switch (attribute->type) {
     case cgltf_attribute_type_position:
-        return a->type == cgltf_type_vec3 && (real || (quantized && a->component_type != cgltf_component_type_r_32u));
+        return a->type == cgltf_type_vec3 && (real || (quantized && (small_signed || (!morph && small_unsigned))));
     case cgltf_attribute_type_normal:
     case cgltf_attribute_type_tangent:
         return a->type == (attribute->type == cgltf_attribute_type_tangent && !morph ? cgltf_type_vec4 : cgltf_type_vec3) &&
-            (real || (quantized && a->normalized && !small_unsigned));
+            (real || (quantized && a->normalized && small_signed));
     case cgltf_attribute_type_texcoord:
         return a->type == cgltf_type_vec2 && (real || (small_unsigned && a->normalized) ||
-            (quantized && a->component_type != cgltf_component_type_r_32u));
+            (quantized && (small_signed || (!morph && small_unsigned))));
     case cgltf_attribute_type_color:
         return (a->type == cgltf_type_vec3 || a->type == cgltf_type_vec4) &&
             (real || (small_unsigned && a->normalized));
@@ -251,7 +252,7 @@ sulfur_status gltf_validate_layout(sulfur_gltf_document *document, sulfur_gltf_d
 
 static const uint8_t *view_bytes(const cgltf_buffer_view *view, size_t offset)
 {
-    return (const uint8_t *)view->buffer->data + view->offset + offset;
+    return cgltf_buffer_view_data(view) + offset;
 }
 
 static const uint8_t *component_at(const uint8_t *element, accessor_layout l, size_t component)
@@ -290,7 +291,13 @@ typedef enum read_mode { READ_F32, READ_U32, READ_RAW, READ_VALIDATE } read_mode
 static sulfur_status read_values(const sulfur_gltf_document *document, const cgltf_accessor *a,
     size_t first, size_t count, void *output, read_mode mode, size_t index_limit)
 {
-    if (compressed_only(a->buffer_view) || (a->is_sparse &&
+    const gltf_decoded_accessor *entry = document->decoded_accessors != NULL ?
+        &document->decoded_accessors[a - document->parsed->accessors] : NULL;
+    if (entry != NULL && entry->unavailable) {
+        return SULFUR_STATUS_UNSUPPORTED;
+    }
+    const uint8_t *decoded = entry != NULL ? entry->data : NULL;
+    if ((decoded == NULL && compressed_only(a->buffer_view)) || (a->is_sparse &&
         (compressed_only(a->sparse.indices_buffer_view) || compressed_only(a->sparse.values_buffer_view)))) {
         return SULFUR_STATUS_UNSUPPORTED;
     }
@@ -322,6 +329,8 @@ static sulfur_status read_values(const sulfur_gltf_document *document, const cgl
         if (a->is_sparse && sparse < s->count && asset_read_le(sparse_indices + sparse * sparse_stride, sparse_stride) == element) {
             bytes = view_bytes(s->values_buffer_view, s->values_byte_offset + sparse * l.stride);
             ++sparse;
+        } else if (decoded != NULL) {
+            bytes = decoded + element * l.stride;
         } else if (a->buffer_view != NULL) {
             bytes = view_bytes(a->buffer_view, a->offset + element * a->stride);
         }
@@ -365,7 +374,8 @@ sulfur_status gltf_validate_values(sulfur_gltf_document *document, sulfur_gltf_d
                 previous = index;
             }
         }
-        if (a->component_type == cgltf_component_type_r_32f && (a->buffer_view != NULL || a->is_sparse)) {
+        if (a->component_type == cgltf_component_type_r_32f && (a->buffer_view != NULL || a->is_sparse ||
+            (document->decoded_accessors != NULL && document->decoded_accessors[i].data != NULL))) {
             const sulfur_status status = read_values(document, a, 0, a->count, NULL, READ_VALIDATE, SIZE_MAX);
             if (status == SULFUR_STATUS_INVALID_ARGUMENT) {
                 return invalid_accessor(diagnostic, i, "Accessor contains NaN or infinity");

@@ -25,6 +25,10 @@ LICENSES = {
     "apache": "Vulkan-Headers-Apache-2.0",
     "ufbx": "ufbx-LICENSE",
     "cgltf": "cgltf-LICENSE",
+    "meshoptimizer": "meshoptimizer-LICENSE",
+    "draco": "draco-LICENSE",
+    "webp": "libwebp-COPYING",
+    "webp_patents": "libwebp-PATENTS",
     "expat": "Expat-COPYING",
     "quickjs": "QuickJS-LICENSE",
     "wamr": "WAMR-LICENSE",
@@ -49,7 +53,7 @@ class Configuration:
     def notices(self):
         names = ["sulfur", "vulkan", "apache"]
         if "format" in self.libraries:
-            names.extend(("ufbx", "cgltf", "expat"))
+            names.extend(("ufbx", "cgltf", "expat", "meshoptimizer", "draco", "webp", "webp_patents"))
         for library, notice in (("network", "curl"), ("embed-javascript", "quickjs"), ("embed-webassembly", "wamr"),
                                 ("embed-python", "cpython"), ("embed-java", "temurin")):
             if library in self.libraries:

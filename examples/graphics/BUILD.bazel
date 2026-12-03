@@ -57,6 +57,7 @@ filegroup(
         "jpeg_grayscale.jpg",
         "jpeg_progressive.jpeg",
         "png_sample.png",
+        "webp_sample.webp",
         "//examples/format:sample.svg",
     ],
 )

@@ -44,16 +44,21 @@ layout(push_constant) uniform MaterialParameters {
     uint base;
     uint srgb_attachment;
     float point_size;
+    uint instance_data_offset;
 } parameters;
 
 void main()
 {
     vec4 point = vec4(position, 1.0);
-    gl_Position = parameters.transform * point;
-    gl_PointSize = parameters.point_size;
     vec3 low = vertex_color.rgb / 12.92;
     vec3 high = pow((vertex_color.rgb + 0.055) / 1.055, vec3(2.4));
     uint base = parameters.base;
+    bool instanced = parameters.instance_data_offset != 0u;
+    uint transform = base + (instanced ? parameters.instance_data_offset + 6u * uint(gl_InstanceIndex) : 7u);
+    vec3 world = vec3(dot(material[transform], point), dot(material[transform + 1u], point),
+                      dot(material[transform + 2u], point));
+    gl_Position = parameters.transform * (instanced ? vec4(world, 1.0) : point);
+    gl_PointSize = parameters.point_size;
     uint flags = uint(material[base + 6u].w);
     uint extra_offset = uint(material[base + 11u].w);
     uint extra = base + extra_offset;
@@ -70,21 +75,19 @@ void main()
     }
 #ifndef SULFUR_SHADOW
     fog_depth = vertex_fog_depth;
-    world_position = vec3(dot(material[base + 7u], point),
-                          dot(material[base + 8u], point),
-                          dot(material[base + 9u], point));
+    world_position = world;
 #endif
 #ifdef SULFUR_MATERIAL_TRADITIONAL
-    world_normal = vec3(dot(material[base + 10u].xyz, vertex_normal),
-                        dot(material[base + 11u].xyz, vertex_normal),
-                        dot(material[base + 12u].xyz, vertex_normal));
+    world_normal = vec3(dot(material[transform + 3u].xyz, vertex_normal),
+                        dot(material[transform + 4u].xyz, vertex_normal),
+                        dot(material[transform + 5u].xyz, vertex_normal));
     world_tangent = vec4(0);
     if (extra_offset != 0u) {
         float offset = material[extra + 27u].w;
         if (offset != 0.0) {
             vec4 tangent = attributes[uint(abs(offset)) + uint(gl_VertexIndex)];
-            world_tangent = vec4(dot(material[base + 7u].xyz, tangent.xyz),
-                dot(material[base + 8u].xyz, tangent.xyz), dot(material[base + 9u].xyz, tangent.xyz),
+            world_tangent = vec4(dot(material[transform].xyz, tangent.xyz),
+                dot(material[transform + 1u].xyz, tangent.xyz), dot(material[transform + 2u].xyz, tangent.xyz),
                 tangent.w * sign(offset));
         }
     }

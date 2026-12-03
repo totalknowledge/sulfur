@@ -122,8 +122,8 @@ static void test_cli_options_and_no_silent_fallback(void **state)
     char *no_wayland[] = {binary, "--frames", "1", NULL};
     assert_int_not_equal(run_binary(no_wayland, true), 0);
 
-    static const char *const demos[] = {"png", "jpeg", "svg"};
-    for (size_t i = 0U; i < 3U; ++i) {
+    static const char *const demos[] = {"png", "jpeg", "svg", "webp"};
+    for (size_t i = 0U; i < sizeof(demos) / sizeof(*demos); ++i) {
         char *headless_demo[] = {
             binary, "--demo", (char *)demos[i], "--headless", "--frames", "2", NULL,
         };
@@ -365,6 +365,28 @@ static void test_gallery_navigation_and_switch_cleanup(void **state)
 
     assert_int_equal(sulfur_ui_button_activate(gallery.next_button), SULFUR_STATUS_SUCCESS);
     dispatch_all(&gallery);
+    assert_int_equal(gallery.selected, IMAGES_DEMO_WEBP);
+    assert_true(gallery.png.active);
+    assert_false(gallery.svg.active);
+    assert_string_equal(gallery.png.format_label, "WebP");
+    assert_non_null(gallery.png.sprites[0]);
+    assert_int_equal(images_gallery_render_frame(&gallery), SULFUR_STATUS_SUCCESS);
+    uint8_t *webp = read_offscreen(&gallery);
+    uint32_t x0, y0, x1, y1;
+    card_inner_bounds(4U, 14.f, 12.f, &x0, &y0, &x1, &y1);
+    size_t orange = 0U, checker = 0U;
+    for (uint32_t y = y0; y < y1; y += 2U) {
+        for (uint32_t x = x0; x < x1; x += 2U) {
+            const uint8_t *pixel = pixel_at(webp, x, y);
+            orange += (int)pixel[0] > (int)pixel[2] + 60 && pixel[1] > 90;
+            checker += pixel[0] == pixel[1] && pixel[0] == pixel[2] && pixel[0] > 150;
+        }
+    }
+    assert_true(orange > 20U && checker > 20U);
+    free(webp);
+
+    assert_int_equal(sulfur_ui_button_activate(gallery.next_button), SULFUR_STATUS_SUCCESS);
+    dispatch_all(&gallery);
     assert_int_equal(gallery.selected, IMAGES_DEMO_PNG);
     assert_true(gallery.png.active);
     assert_false(gallery.svg.active);
@@ -372,9 +394,9 @@ static void test_gallery_navigation_and_switch_cleanup(void **state)
 
     assert_int_equal(sulfur_ui_button_activate(gallery.prev_button), SULFUR_STATUS_SUCCESS);
     dispatch_all(&gallery);
-    assert_int_equal(gallery.selected, IMAGES_DEMO_SVG);
-    assert_true(gallery.svg.active);
-    assert_int_equal(gallery.switch_count, 4U);
+    assert_int_equal(gallery.selected, IMAGES_DEMO_WEBP);
+    assert_true(gallery.png.active);
+    assert_int_equal(gallery.switch_count, 5U);
     assert_int_equal(images_gallery_render_frame(&gallery), SULFUR_STATUS_SUCCESS);
 
     assert_int_equal(images_gallery_destroy(&gallery), SULFUR_STATUS_SUCCESS);
@@ -396,6 +418,7 @@ static void test_external_image_files(void **state)
         {"examples/graphics/jpeg_progressive.jpeg", IMAGES_DEMO_JPEG, "JPEG"},
         {"examples/graphics/jpeg_grayscale.jpg", IMAGES_DEMO_JPEG, "JPEG"},
         {"examples/format/sample.svg", IMAGES_DEMO_SVG, "SVG"},
+        {"examples/graphics/webp_sample.webp", IMAGES_DEMO_WEBP, "WebP"},
     };
 
     for (size_t i = 0U; i < sizeof(cases) / sizeof(cases[0]); ++i) {

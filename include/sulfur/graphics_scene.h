@@ -71,6 +71,8 @@ sulfur_status sulfur_graphics_scene_renderer_draw(sulfur_graphics_scene_renderer
     sulfur_graphics_target *target, const sulfur_graphics_scene_draw *draw);
 sulfur_status sulfur_graphics_scene_renderer_get_stats(const sulfur_graphics_scene_renderer *renderer,
     sulfur_graphics_scene_stats *stats);
+sulfur_status sulfur_graphics_scene_renderer_get_mesh_draw_calls(const sulfur_graphics_scene_renderer *renderer,
+    size_t *count);
 sulfur_status sulfur_graphics_scene_renderer_invalidate_shadows(sulfur_graphics_scene_renderer *renderer);
 sulfur_status sulfur_graphics_scene_renderer_destroy(sulfur_graphics_scene_renderer *renderer);
 

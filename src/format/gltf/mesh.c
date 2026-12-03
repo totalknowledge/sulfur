@@ -73,15 +73,12 @@ static sulfur_status primitive_batch(const sulfur_gltf_document *document, const
     if (!position->has_min || !position->has_max) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    if (primitive->has_draco_mesh_compression && primitive->indices != NULL &&
-        primitive->indices->buffer_view == NULL && !primitive->indices->is_sparse) {
-        return SULFUR_STATUS_UNSUPPORTED;
-    }
     const size_t count = position->count;
     const bool skin = has_joints && has_weights;
     const bool morph = primitive->targets_count != 0;
     const bool mappings = skin || morph;
-    const size_t index_count = primitive->indices != NULL ? primitive->indices->count : 0;
+    const size_t decoded_indices = primitive->draco_mesh_compression.decoded_indices_count;
+    const size_t index_count = decoded_indices != 0 ? decoded_indices : primitive->indices != NULL ? primitive->indices->count : 0;
     if (count > UINT32_MAX || index_count > UINT32_MAX ||
         extra_count > temporary_limit / sizeof(sulfur_mesh_input_attribute_set)) {
         return SULFUR_STATUS_INVALID_RANGE;
@@ -108,10 +105,6 @@ static sulfur_status primitive_batch(const sulfur_gltf_document *document, const
         }
         if (attribute->data->count != count) {
             return SULFUR_STATUS_INVALID_ARGUMENT;
-        }
-        if (primitive->has_draco_mesh_compression && attribute->data->buffer_view == NULL &&
-            !attribute->data->is_sparse) {
-            return SULFUR_STATUS_UNSUPPORTED;
         }
         const size_t width = widths[kind] * sizeof(float);
         if (count > (temporary_limit - size) / width) {
@@ -143,9 +136,12 @@ static sulfur_status primitive_batch(const sulfur_gltf_document *document, const
         batch->position_source_count = (uint32_t)count;
         next += mapping_bytes;
     }
-    batch->topology = modes[primitive->type];
-    batch->corner_count = (uint32_t)(primitive->indices != NULL ? index_count : count);
-    if (primitive->indices != NULL) {
+    batch->topology = decoded_indices != 0 ? SULFUR_MESH_INPUT_TRIANGLES : modes[primitive->type];
+    batch->corner_count = (uint32_t)(index_count != 0 ? index_count : count);
+    if (decoded_indices != 0) {
+        batch->vertices = primitive->draco_mesh_compression.decoded_indices;
+        next += index_count * sizeof(uint32_t);
+    } else if (primitive->indices != NULL) {
         uint32_t *indices = (uint32_t *)next;
         const sulfur_status status = sulfur_gltf_accessor_read_u32(document, (size_t)(primitive->indices - accessors),
             0, index_count, indices, index_count);

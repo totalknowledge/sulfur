@@ -57,6 +57,8 @@ struct sulfur_graphics_scene_renderer {
     size_t light_capacity;
     struct scene_draw_item *items;
     size_t item_capacity;
+    sulfur_mat4f *instance_models;
+    size_t instance_capacity;
     sulfur_graphics_shadow_caster *casters;
     size_t caster_capacity;
     sulfur_graphics_target *atlas;
@@ -73,6 +75,7 @@ struct sulfur_graphics_scene_renderer {
     uint32_t item_filter;
     sulfur_deformation_policy policy;
     sulfur_graphics_scene_stats stats;
+    size_t mesh_draw_calls;
     bool prepared, lights_prepared, shadow_ready, has_scoped_lights, items_prepared;
 };
 
@@ -104,6 +107,7 @@ static void release_storage(sulfur_graphics_scene_renderer *renderer)
     free(renderer->shadow_views);
     free(renderer->casters);
     free(renderer->items);
+    free(renderer->instance_models);
     free(renderer->lights);
     free(renderer->occurrence_index);
     free(renderer->visible);
@@ -903,6 +907,7 @@ sulfur_status sulfur_graphics_scene_renderer_draw(sulfur_graphics_scene_renderer
     if (status == SULFUR_STATUS_SUCCESS) status = prepare_shadows(renderer,draw,&lighting);
     if (status != SULFUR_STATUS_SUCCESS) return status;
     const size_t first_draw = target->draw_count, first_aux = target->aux_count;
+    size_t mesh_draw_calls = 0;
     if (draw->draw_background) status = draw_scene_background(renderer,target,draw,&lighting);
     uint32_t previous = UINT32_MAX;
     sulfur_graphics_light resolved[64];
@@ -939,13 +944,69 @@ sulfur_status sulfur_graphics_scene_renderer_draw(sulfur_graphics_scene_renderer
             .lighting=&lighting,.disabled_maps=draw->disabled_maps,.unlit=draw->unlit,
             .line_width=renderer->asset->nodes[id].line_width,
             .depth=depth,.deformer=occurrence_resource(renderer,id)->deformer};
-        status = sulfur_graphics_mesh_draw_section(target,draw_mesh(renderer,id),item.section,item.back,&mesh_draw);
+        const sulfur_graphics_mesh *mesh = draw_mesh(renderer, id);
+        size_t end = i + 1;
+        if (item.coverage != SULFUR_COVERAGE_BLENDED && mesh_draw.deformer == NULL &&
+            lighting.fog == NULL && !renderer->has_scoped_lights) {
+            while (end < renderer->stats.draw_sections && end - i < 4096) {
+                const struct scene_draw_item next = renderer->items[end];
+                const uint32_t candidate = next.occurrence;
+                const struct occurrence_resource *resource = occurrence_resource(renderer, candidate);
+                if (next.coverage != item.coverage || next.section != item.section || next.back != item.back ||
+                    draw_mesh(renderer, candidate) != mesh || resource->deformer != NULL ||
+                    renderer->asset->nodes[candidate].line_width != mesh_draw.line_width ||
+                    sulfur_graphics_mesh_transform_depth(resource->model, draw->depth).clockwise_front !=
+                        (depth.clockwise_front ^ draw->camera.reverse_winding)) {
+                    break;
+                }
+                const sulfur_fog *description;
+                sulfur_mat4d inverse;
+                status = sulfur_scene_instance_fog(renderer->instance, candidate, &description, &inverse);
+                if (status != SULFUR_STATUS_SUCCESS || description != NULL) {
+                    break;
+                }
+                ++end;
+            }
+        }
+        const size_t batch_start = target->draw_count;
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_graphics_mesh_draw_section(target, mesh, item.section, item.back, &mesh_draw);
+        }
+        if (status == SULFUR_STATUS_SUCCESS && end > i + 1) {
+            void *storage;
+            status = reserve(renderer->instance_models, end - i, sizeof(*renderer->instance_models),
+                &renderer->instance_capacity, &storage);
+            if (status == SULFUR_STATUS_SUCCESS) {
+                renderer->instance_models = storage;
+                for (size_t j = i; j < end; ++j) {
+                    renderer->instance_models[j - i] = occurrence_resource(renderer, renderer->items[j].occurrence)->model;
+                }
+                status = sulfur_graphics_draw_instances(target, batch_start, renderer->instance_models, (uint32_t)(end - i),
+                    draw->camera.view, draw->camera.projection);
+                if (status == SULFUR_STATUS_INVALID_RANGE) {
+                    status = SULFUR_STATUS_SUCCESS;
+                    end = i + 1;
+                }
+            }
+        }
+        mesh_draw_calls += target->draw_count - batch_start;
+        i = end - 1;
     }
     if (status != SULFUR_STATUS_SUCCESS) {
         sulfur_graphics_release_draws_from(target,first_draw);
         target->aux_count = first_aux;
+    } else {
+        renderer->mesh_draw_calls = mesh_draw_calls;
     }
     return status;
+}
+
+sulfur_status sulfur_graphics_scene_renderer_get_mesh_draw_calls(const sulfur_graphics_scene_renderer *renderer,
+    size_t *count)
+{
+    if (renderer == NULL || count == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
+    *count = renderer->mesh_draw_calls;
+    return SULFUR_STATUS_SUCCESS;
 }
 
 sulfur_status sulfur_graphics_scene_renderer_get_stats(const sulfur_graphics_scene_renderer *renderer,
@@ -959,6 +1020,7 @@ sulfur_status sulfur_graphics_scene_renderer_get_stats(const sulfur_graphics_sce
         renderer->occurrence_slots*sizeof(*renderer->occurrence_index) +
         renderer->occurrence_capacity*sizeof(*renderer->occurrences) + renderer->visible_capacity*sizeof(*renderer->visible) +
         renderer->light_capacity*sizeof(*renderer->lights) + renderer->item_capacity*sizeof(*renderer->items) +
+        renderer->instance_capacity*sizeof(*renderer->instance_models) +
         renderer->caster_capacity*sizeof(*renderer->casters) + renderer->shadow_capacity*sizeof(*renderer->shadow_views);
     for (uint32_t i = 0U; i < renderer->occurrence_count; ++i) {
         stats.owned_host_bytes += 2U*renderer->occurrences[i].pose_bytes;

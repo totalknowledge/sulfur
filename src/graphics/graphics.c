@@ -45,9 +45,10 @@ struct graphics_material_push {
     uint32_t base;
     uint32_t srgb_attachment;
     float point_size;
+    uint32_t instance_data_offset;
 };
 
-static_assert(sizeof(struct graphics_material_push) == 92U);
+static_assert(sizeof(struct graphics_material_push) == 96U);
 
 static sulfur_status graphics_result(VkResult result)
 {
@@ -7004,6 +7005,66 @@ static sulfur_status graphics_draw_material_range(sulfur_graphics_target *target
     return SULFUR_STATUS_SUCCESS;
 }
 
+sulfur_status sulfur_graphics_draw_instances(sulfur_graphics_target *target, size_t first_draw,
+    const sulfur_mat4f *models, uint32_t count, sulfur_mat4f view, sulfur_mat4f projection)
+{
+    if (first_draw == target->draw_count) {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    if (target->aux_count > UINT32_MAX || count > (UINT32_MAX - target->aux_count) / 6 ||
+        (uint64_t)(target->aux_count + 6ULL * count) * sizeof(struct sulfur_graphics_aux_vec4) >
+            target->context->device->info->limits.max_storage_buffer_range) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    sulfur_mat4f transform;
+    uint32_t pipeline_state;
+    const sulfur_status transformed = graphics_spatial_transform(target, sulfur_mat4f_identity(), view, projection,
+        (sulfur_graphics_depth_state){0}, &transform, &pipeline_state);
+    if (transformed != SULFUR_STATUS_SUCCESS) {
+        return transformed;
+    }
+    const size_t start = target->aux_count;
+    bool needs_normal = false;
+    for (size_t i = first_draw; i < target->draw_count && !needs_normal; ++i) {
+        needs_normal = target->draws[i].material_shading != SULFUR_GRAPHICS_SHADING_UNLIT;
+    }
+    for (uint32_t i = 0; i < count; ++i) {
+        const sulfur_mat4f model = models[i];
+        sulfur_mat3f normal = sulfur_mat3f_identity();
+        if (!sulfur_transform_is_affine_f32(model)) {
+            target->aux_count = start;
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        if (needs_normal) {
+            const sulfur_status status = graphics_normal_matrix(model, &normal);
+            if (status != SULFUR_STATUS_SUCCESS) {
+                target->aux_count = start;
+                return status;
+            }
+        }
+        for (unsigned row = 0; row < 6; ++row) {
+            struct sulfur_graphics_aux_vec4 value = {0};
+            if (row < 3) {
+                memcpy(value.v, model.m + 4 * row, 4 * sizeof(float));
+            } else {
+                memcpy(value.v, normal.m + 3 * (row - 3), 3 * sizeof(float));
+            }
+            const sulfur_status status = graphics_add_aux(target, value, SULFUR_AUX_TAG_PLAIN);
+            if (status != SULFUR_STATUS_SUCCESS) {
+                target->aux_count = start;
+                return status;
+            }
+        }
+    }
+    for (size_t i = first_draw; i < target->draw_count; ++i) {
+        struct sulfur_graphics_draw *draw = &target->draws[i];
+        draw->instance_count = count;
+        draw->instance_data_offset = (uint32_t)(start - draw->aux_offset);
+        draw->transform = transform;
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
 static bool graphics_shadow_region_valid(sulfur_graphics_image_region region, uint32_t width, uint32_t height)
 {
     return region.width != 0U && region.height != 0U && region.x < width && region.y < height &&
@@ -7978,6 +8039,7 @@ static void graphics_record_geometry(sulfur_graphics_target *target,
             .transform = sulfur_mat4f_transpose(draw->transform),
             .base = draw->aux_offset,
             .srgb_attachment = srgb,
+            .instance_data_offset = draw->instance_data_offset,
             .point_size = draw->topology == SULFUR_GRAPHICS_POINTS && device->large_points ?
                 fminf(device->point_size_range[1],fmaxf(device->point_size_range[0],4.f)) : 1.f,
         };
@@ -8031,14 +8093,15 @@ static void graphics_record_geometry(sulfur_graphics_target *target,
             VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
             0U, draw->texture != NULL ? sizeof(push) : 25U * sizeof(uint32_t), &push);
     }
+    const uint32_t count = draw->instance_count != 0 ? draw->instance_count : 1;
     if (geometry->indices != NULL) {
         vkCmdBindIndexBuffer(target->command_buffer, geometry->indices->handle,
                              0U, VK_INDEX_TYPE_UINT32);
         vkCmdDrawIndexed(target->command_buffer, draw->index_count,
-                          1U, draw->first_index, 0, 0U);
+                          count, draw->first_index, 0, 0U);
     } else {
         vkCmdDraw(target->command_buffer, geometry->vertex_count,
-                   1U, 0U, 0U);
+                   count, 0U, 0U);
     }
 }
 

@@ -31,6 +31,13 @@ static const images_demo_entry demo_manifest[IMAGES_DEMO_COUNT] = {
         .format = "SVG",
         .summary = "Direct Vulkan SVG drawing, display-scale & multi-scale textures, CSS themes, and sprites",
     },
+    {
+        .kind = IMAGES_DEMO_WEBP,
+        .slug = "webp",
+        .title = "WebP Texture, Transparency & Sprites",
+        .format = "WebP",
+        .summary = "Lossless WebP with alpha, sampling, and sprite silhouettes",
+    },
 };
 
 static const sulfur_graphics_color bg_color = {.050f, .068f, .100f, 1.f};
@@ -98,7 +105,7 @@ void images_print_usage(FILE *stream)
           "Options:\n"
           "  --help         Show this help message and exit\n"
           "  --list         List available image demonstrations and exit\n"
-          "  --demo NAME    Select initial demonstration (png, jpeg, svg)\n"
+          "  --demo NAME    Select initial demonstration (png, jpeg, svg, webp)\n"
           "  --frames N     Render N frames and exit\n"
           "  --headless     Render offscreen with Vulkan without opening a window\n"
           "  --edges        Show triangle wireframe overlay on sprite silhouettes\n",
@@ -310,6 +317,9 @@ sulfur_status images_external_load(const char *path, images_external_asset *asse
             } else if (sulfur_image_get_png_info(asset->image, &png_info) == SULFUR_STATUS_SUCCESS) {
                 snprintf(asset->format_name, sizeof(asset->format_name), "PNG");
                 asset->preferred_demo = IMAGES_DEMO_PNG;
+            } else if (has_suffix_ignore_case(asset->resolved_path, ".webp")) {
+                snprintf(asset->format_name, sizeof(asset->format_name), "WebP");
+                asset->preferred_demo = IMAGES_DEMO_WEBP;
             } else {
                 snprintf(asset->format_name, sizeof(asset->format_name), "%s",
                     infer_raster_format(asset->resolved_path));
@@ -496,8 +506,7 @@ static sulfur_status sync_control_states(images_gallery *gallery)
         gallery->view.filter == SULFUR_GRAPHICS_FILTER_NEAREST ?
         "Filter: Nearest" : "Filter: Linear");
     if (status == SULFUR_STATUS_SUCCESS) {
-        const bool has_sprites = gallery->selected == IMAGES_DEMO_PNG ||
-            gallery->selected == IMAGES_DEMO_SVG;
+        const bool has_sprites = gallery->selected != IMAGES_DEMO_JPEG;
         status = sulfur_ui_control_set_enabled(
             sulfur_ui_checkbox_control(gallery->edges_checkbox), has_sprites);
     }
@@ -606,9 +615,9 @@ sulfur_status images_gallery_select(images_gallery *gallery, images_demo_kind ne
         return status;
     }
     gallery->selected = next;
-    if (next == IMAGES_DEMO_PNG) {
+    if (next == IMAGES_DEMO_PNG || next == IMAGES_DEMO_WEBP) {
         status = images_png_prepare(gallery->graphics, gallery->window,
-            gallery->external.loaded ? &gallery->external : NULL, &gallery->png);
+            gallery->external.loaded ? &gallery->external : NULL, next, &gallery->png);
     } else if (next == IMAGES_DEMO_JPEG) {
         status = images_jpeg_prepare(gallery->graphics,
             gallery->external.loaded ? &gallery->external : NULL, &gallery->jpeg);
@@ -696,7 +705,7 @@ static sulfur_event_flow on_window_changed(const void *payload, void *user)
 
 static const char *active_subtitle(const images_gallery *gallery)
 {
-    if (gallery->selected == IMAGES_DEMO_PNG) {
+    if (gallery->selected == IMAGES_DEMO_PNG || gallery->selected == IMAGES_DEMO_WEBP) {
         return gallery->png.subtitle;
     }
     if (gallery->selected == IMAGES_DEMO_JPEG) {
@@ -707,7 +716,8 @@ static const char *active_subtitle(const images_gallery *gallery)
 
 static const char *active_format(const images_gallery *gallery)
 {
-    if (gallery->selected == IMAGES_DEMO_PNG && gallery->png.format_label[0] != '\0') {
+    if ((gallery->selected == IMAGES_DEMO_PNG || gallery->selected == IMAGES_DEMO_WEBP) &&
+        gallery->png.format_label[0] != '\0') {
         return gallery->png.format_label;
     }
     if (gallery->selected == IMAGES_DEMO_JPEG && gallery->jpeg.format_label[0] != '\0') {
@@ -760,7 +770,7 @@ static sulfur_status draw_gallery(images_gallery *gallery, sulfur_graphics_targe
     }
 
     if (status == SULFUR_STATUS_SUCCESS) {
-        if (gallery->selected == IMAGES_DEMO_PNG) {
+        if (gallery->selected == IMAGES_DEMO_PNG || gallery->selected == IMAGES_DEMO_WEBP) {
             status = images_png_draw(target, &gallery->png, &gallery->view);
         } else if (gallery->selected == IMAGES_DEMO_JPEG) {
             status = images_jpeg_draw(target, &gallery->jpeg, &gallery->view);

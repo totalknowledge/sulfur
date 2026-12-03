@@ -860,12 +860,103 @@ static void test_image_resources(void **state)
     }
 }
 
+static void test_webp_texture_sources(void **state)
+{
+    (void)state;
+    const char webp[] = "data:image/webp;base64,"
+        "UklGRkQAAABXRUJQVlA4TDgAAAAvAUAAEB9AIEAR/j9xwxWbhAKIQhr5Y2XQEhIQ1SArLRaFBMRZ3ReHReZhNd9ASYAAKMpIRP9jAA==";
+    const char png[] = "data:image/png;base64,"
+        "iVBORw0KGgoAAAANSUhEUgAAAAMAAAAFCAYAAACAcVaiAAAABGdBTUEAAYagMeiWXwAAABlJREFUeJxjaGBgcGD4D8UoHAaG/3CAmwMAd7kkX0IcR5AAAAAASUVORK5CYII=";
+    const char format[] = "{\"asset\":{\"version\":\"2.0\"},\"extensionsUsed\":[\"EXT_texture_webp\"],%s"
+        "\"images\":[{\"uri\":\"%s\"},{\"uri\":\"%s\"}],"
+        "\"textures\":[{\"source\":0,\"extensions\":{\"EXT_texture_webp\":{\"source\":1}}}]}";
+    char json[1024];
+    sulfur_gltf_document *document;
+    sulfur_gltf_diagnostic diagnostic;
+    sulfur_gltf_image_info core, alternate;
+
+    snprintf(json, sizeof(json), format, "", "unused.png", webp);
+    assert_int_equal(load(json, NULL, &diagnostic, &document), SUCCESS);
+    assert_int_equal(sulfur_gltf_document_validate(document, &diagnostic), SUCCESS);
+    assert_int_equal(sulfur_gltf_get_image(document, 0, &core), SUCCESS);
+    assert_null(core.image);
+    assert_int_equal(sulfur_gltf_get_image(document, 1, &alternate), SUCCESS);
+    const uint8_t *pixels;
+    assert_int_equal(sulfur_image_get_pixels(alternate.image, &pixels), SUCCESS);
+    assert_int_equal(pixels[7], 100);
+    sulfur_gltf_document_destroy(document);
+
+    const char invalid[] = "data:image/webp;base64,UklGRgAAAABXRUJQ";
+    snprintf(json, sizeof(json), format, "", png, invalid);
+    assert_int_equal(load(json, NULL, &diagnostic, &document), SUCCESS);
+    assert_int_equal(sulfur_gltf_get_image(document, 0, &core), SUCCESS);
+    assert_int_equal(sulfur_gltf_get_image(document, 1, &alternate), SUCCESS);
+    assert_non_null(core.image);
+    assert_null(alternate.image);
+    sulfur_gltf_document_destroy(document);
+
+    snprintf(json, sizeof(json), format, "\"extensionsRequired\":[\"EXT_texture_webp\"],", png, invalid);
+    assert_int_equal(load(json, NULL, &diagnostic, &document), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_null(document);
+}
+
+static void test_draco_geometry(void **state)
+{
+    (void)state;
+    const char format[] = "{\"asset\":{\"version\":\"2.0\"},"
+        "\"extensionsUsed\":[\"KHR_draco_mesh_compression\"],"
+        "\"extensionsRequired\":[\"KHR_draco_mesh_compression\"],"
+        "\"buffers\":[{\"byteLength\":61,\"uri\":\"data:application/octet-stream;base64,"
+        "%cFJBQ08CAgEAAAABAwEAAQIBAQAJAwAAAAAAgL6amZm+AAAAAAAAgD6amZm+AAAAAAAAAACamZk+AAAAAA==\"}],"
+        "\"bufferViews\":[{\"buffer\":0,\"byteLength\":61}],"
+        "\"accessors\":[{\"componentType\":5126,\"count\":3,\"type\":\"VEC3\","
+        "\"min\":[-0.25,-0.3,0],\"max\":[0.25,0.3,0]},"
+        "{\"componentType\":5123,\"count\":3,\"type\":\"SCALAR\"}],"
+        "\"meshes\":[{\"primitives\":[{\"mode\":%u,\"indices\":1,\"attributes\":{\"POSITION\":0},"
+        "\"extensions\":{\"KHR_draco_mesh_compression\":{\"bufferView\":0,\"attributes\":{\"POSITION\":0}}}}]}]}";
+    char json[sizeof(format)];
+    snprintf(json, sizeof(json), format, 'R', 4U);
+    sulfur_gltf_document *document = NULL;
+    sulfur_gltf_diagnostic diagnostic;
+    assert_int_equal(load(json, NULL, &diagnostic, &document), SUCCESS);
+    const float expected[] = {-.25f,-.3f,0, .25f,-.3f,0, 0,.3f,0};
+    float points[9];
+    assert_int_equal(sulfur_gltf_accessor_read_f32(document, 0, 0, 3, points, 9), SUCCESS);
+    assert_memory_equal(points, expected, sizeof(points));
+    uint32_t indices[3];
+    assert_int_equal(sulfur_gltf_accessor_read_u32(document, 1, 0, 3, indices, 3), SUCCESS);
+    assert_memory_equal(indices, ((uint32_t[]){0,1,2}), sizeof(indices));
+    sulfur_mesh *mesh;
+    assert_int_equal(sulfur_gltf_build_mesh(document, 0, NULL, &diagnostic, &mesh), SUCCESS);
+    assert_int_equal(sulfur_mesh_view(mesh)->vertex_count, 3);
+    sulfur_mesh_destroy(mesh);
+    sulfur_gltf_document_destroy(document);
+
+    snprintf(json, sizeof(json), format, 'R', 5U);
+    assert_int_equal(load(json, NULL, &diagnostic, &document), SUCCESS);
+    assert_int_equal(sulfur_gltf_accessor_read_u32(document, 1, 0, 3, indices, 3), SUCCESS);
+    assert_memory_equal(indices, ((uint32_t[]){0,1,2}), sizeof(indices));
+    assert_int_equal(sulfur_gltf_build_mesh(document, 0, NULL, &diagnostic, &mesh), SUCCESS);
+    assert_int_equal(sulfur_mesh_view(mesh)->section_count, 1);
+    assert_int_equal(sulfur_mesh_view(mesh)->sections[0].topology, SULFUR_MESH_TRIANGLES);
+    assert_int_equal(sulfur_mesh_view(mesh)->index_count, 3);
+    sulfur_mesh_destroy(mesh);
+    sulfur_gltf_document_destroy(document);
+
+    snprintf(json, sizeof(json), format, 'A', 4U);
+    assert_int_equal(load(json, NULL, &diagnostic, &document), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_null(document);
+    assert_string_equal(diagnostic.property, "KHR_draco_mesh_compression");
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {cmocka_unit_test(test_asset), cmocka_unit_test(test_resolver),
         cmocka_unit_test(test_filesystem), cmocka_unit_test(test_json), cmocka_unit_test(test_accessors),
         cmocka_unit_test(test_tight_sparse_matrix), cmocka_unit_test(test_glb), cmocka_unit_test(test_mesh_conversion),
         cmocka_unit_test(test_scene_selection_and_transforms), cmocka_unit_test(test_hierarchy_errors),
-        cmocka_unit_test(test_image_resources), cmocka_unit_test(test_scene_cameras_and_lights)};
+        cmocka_unit_test(test_image_resources), cmocka_unit_test(test_scene_cameras_and_lights),
+        cmocka_unit_test(test_webp_texture_sources),
+        cmocka_unit_test(test_draco_geometry)};
     return cmocka_run_group_tests(tests, NULL, NULL);
 }

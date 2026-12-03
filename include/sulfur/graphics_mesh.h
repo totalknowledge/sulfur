@@ -55,6 +55,8 @@ sulfur_status sulfur_graphics_mesh_create_material_variant(sulfur_graphics_mesh 
     const uint32_t *section_materials, uint32_t section_count, sulfur_graphics_mesh **variant);
 sulfur_status sulfur_graphics_draw_mesh(sulfur_graphics_target *target,
     const sulfur_graphics_mesh *mesh, const sulfur_graphics_mesh_draw *draw);
+sulfur_status sulfur_graphics_draw_mesh_instances(sulfur_graphics_target *target, const sulfur_graphics_mesh *mesh,
+    const sulfur_graphics_mesh_draw *draw, const sulfur_mat4f *models, uint32_t count);
 /* The caller supplies an uploaded mesh or material variant for this
  * occurrence. The draw uses its effective visibility and relative transform. */
 sulfur_status sulfur_graphics_draw_scene_mesh(sulfur_graphics_target *target,
