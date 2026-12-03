@@ -349,7 +349,7 @@ static void test_spatial_state(void **state)
     assert_int_equal(sulfur_audio_sound_create(resource, &second), SULFUR_STATUS_SUCCESS);
     sulfur_audio_resource_destroy(resource);
 
-    sulfur_audio_sound_spatial spatial;
+    sulfur_audio_sound_spatial spatial = {0};
     assert_int_equal(sulfur_audio_sound_get_spatial(first, &spatial), SULFUR_STATUS_SUCCESS);
     assert_true(spatial.spatialize);
     assert_float_equal(spatial.direction[2], 1.0, 0.0);
@@ -453,7 +453,7 @@ static void test_invalid_arguments(void **state)
 
     sulfur_audio_format format;
     float gain;
-    sulfur_audio_sound_spatial spatial;
+    sulfur_audio_sound_spatial spatial = {0};
     sulfur_audio_sound_status status;
     float output[2];
     sulfur_audio_buffer_view view = mono_view(output, 2U);
