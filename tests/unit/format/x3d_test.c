@@ -3730,6 +3730,61 @@ static void test_sound_audio_clip(void **state)
     }
     assert_true(movie);
     sulfur_x3d_destroy(model);
+
+    const char events[] = "<X3D profile='Immersive' version='4.0'><Scene><Viewpoint position='0 0 10'/>"
+        "<Sound DEF='Speaker' location='3 0 0' minFront='5' minBack='5' maxFront='50' maxBack='50'>"
+        "<AudioClip DEF='Clip' url='&quot;tone.wav&quot;'/></Sound><TimeSensor DEF='Timer'/><BooleanFilter DEF='Filter'/>"
+        "<ROUTE fromNode='Clip' fromField='duration_changed' toNode='Timer' toField='cycleInterval'/>"
+        "<ROUTE fromNode='Clip' fromField='isActive' toNode='Filter' toField='set_boolean'/></Scene></X3D>";
+    assert_int_equal(load(events,&config,NULL,&document),SULFUR_STATUS_SUCCESS);
+    const uint32_t clip = sulfur_x3d_find_def(document,"Clip")->id;
+    const uint32_t speaker = sulfur_x3d_find_def(document,"Speaker")->id;
+    assert_int_equal(sulfur_x3d_document_convert(document,NULL,&model),SULFUR_STATUS_SUCCESS);
+    sulfur_x3d_document_destroy(document);
+    assert_int_equal(sulfur_x3d_get_scene_info(model)->unsupported_count,0);
+    for (uint32_t i = 0; i < sulfur_x3d_route_count(model); ++i)
+        assert_int_equal(sulfur_x3d_get_route(model,i)->status,SULFUR_X3D_ROUTE_ACTIVE);
+    assert_int_equal(sulfur_scene_instance_create(sulfur_x3d_get_scene(model),&instance),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_runtime_create(model,instance,&runtime),SULFUR_STATUS_SUCCESS);
+    sulfur_x3d_runtime_trace(runtime,true);
+    assert_int_equal(sulfur_audio_renderer_create(&stereo,48000,4,&renderer),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_runtime_enable_audio(runtime,&(sulfur_x3d_audio_config){.renderer = renderer,
+        .sample_rate = 48000,.time_origin = 10}),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_runtime_step(runtime,10,1),SULFUR_STATUS_SUCCESS);
+    const sulfur_x3d_route_trace *duration = sulfur_x3d_runtime_get_trace(runtime,0);
+    assert_int_equal(duration->deliveries,1);
+    assert_float_equal(duration->value[0],0.1,1e-9);
+    assert_int_equal(sulfur_x3d_runtime_get_trace(runtime,1)->deliveries,0);
+    stereo_energy(renderer,0,&left,&right);
+    assert_true(left == 0 && right == 0);
+
+    assert_int_equal(sulfur_x3d_runtime_send(runtime,0,clip,"startTime",SULFUR_X3D_SFTIME,(const double[]){10.5},1),
+        SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_runtime_send(runtime,0,clip,"pitch",SULFUR_X3D_SFFLOAT,(const double[]){2},1),
+        SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_runtime_step(runtime,10.5,1),SULFUR_STATUS_SUCCESS);
+    const sulfur_x3d_route_trace *active = sulfur_x3d_runtime_get_trace(runtime,1);
+    assert_int_equal(active->deliveries,1);
+    assert_float_equal(active->value[0],1,0);
+    double started_left, started_right;
+    stereo_energy(renderer,24000,&started_left,&started_right);
+    assert_true(started_right > 4 * started_left);
+
+    assert_int_equal(sulfur_x3d_runtime_send(runtime,0,speaker,"location",SULFUR_X3D_SFVEC3F,(const double[]){-3,0,0},3),
+        SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_runtime_send(runtime,0,speaker,"intensity",SULFUR_X3D_SFFLOAT,(const double[]){2},1),
+        SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_runtime_step(runtime,10.51,1),SULFUR_STATUS_SUCCESS);
+    stereo_energy(renderer,24000+1024,&left,&right);
+    assert_true(left > 4 * right);
+
+    assert_int_equal(sulfur_x3d_runtime_step(runtime,10.56,1),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(active->deliveries,2);
+    assert_float_equal(active->value[0],0,0);
+    sulfur_x3d_runtime_destroy(runtime);
+    sulfur_audio_renderer_destroy(renderer);
+    sulfur_scene_instance_destroy(instance);
+    sulfur_x3d_destroy(model);
 }
 
 static void test_interpolator_nodes(void **state)

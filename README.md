@@ -1547,6 +1547,16 @@ emitter with its occurrence and places the listener at the bound viewpoint.
 Occurrences beyond the limit stay silent and produce one runtime diagnostic.
 Render the renderer on the thread that steps the runtime, or serialize the two.
 
+ROUTEs, Scripts and `sulfur_x3d_runtime_send` reach AudioClip `startTime`,
+`stopTime`, `pauseTime`, `resumeTime`, `loop`, `enabled`, `pitch` and `gain`,
+and Sound `location`, `direction`, `intensity`, `enabled` and the four ranges.
+A new pitch takes effect at once: the playing sound changes speed and the
+clip's cycle keeps its position. Values the rules above reject are ignored.
+AudioClip sends `duration_changed` with the decoded length, or -1 when nothing
+decoded, on the first step, and `isActive`, `isPaused` and `elapsedTime` as it
+plays. A Sound under an animated Transform, such as one driven by an
+interpolator, moves with it on every step.
+
 ### X3D Interpolators
 
 The shared CPU Animation library samples scalar and Cartesian position keys,
