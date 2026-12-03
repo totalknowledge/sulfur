@@ -916,6 +916,83 @@ static void test_spatial_state(void **state)
     sulfur_audio_sound_destroy(second);
 }
 
+static sulfur_audio_sound *stereo_sound(void)
+{
+    float samples[8] = {0.0f};
+    sulfur_audio_buffer_view view = {.format = stereo_format(SULFUR_AUDIO_SAMPLE_F32, SULFUR_AUDIO_INTERLEAVED),
+                                     .planes = {samples},
+                                     .frames = 4U};
+    sulfur_audio_resource *resource = NULL;
+    assert_int_equal(sulfur_audio_resource_create(&view, &resource), SULFUR_STATUS_SUCCESS);
+    sulfur_audio_sound *sound = NULL;
+    assert_int_equal(sulfur_audio_sound_create(resource, &sound), SULFUR_STATUS_SUCCESS);
+    sulfur_audio_resource_destroy(resource);
+    return sound;
+}
+
+static void test_elements(void **state)
+{
+    (void)state;
+    sulfur_audio_resource *resource = ramp_resource(4U);
+    sulfur_audio_sound *mono = NULL;
+    assert_int_equal(sulfur_audio_sound_create(resource, &mono), SULFUR_STATUS_SUCCESS);
+    sulfur_audio_resource_destroy(resource);
+    sulfur_audio_sound *stereo = stereo_sound();
+
+    sulfur_audio_element *object = NULL;
+    assert_int_equal(sulfur_audio_element_create_object_based(mono, &object), SULFUR_STATUS_SUCCESS);
+    sulfur_audio_element_kind kind = 0;
+    assert_int_equal(sulfur_audio_element_get_kind(object, &kind), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(kind, SULFUR_AUDIO_ELEMENT_OBJECT_BASED);
+    sulfur_audio_sound *borrowed = NULL;
+    assert_int_equal(sulfur_audio_element_get_sound(object, &borrowed), SULFUR_STATUS_SUCCESS);
+    assert_ptr_equal(borrowed, mono);
+    sulfur_audio_polar position = {0};
+    assert_int_equal(sulfur_audio_element_get_position(object, &position), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(position.azimuth_degrees, 0.0, 0.0);
+    assert_float_equal(position.elevation_degrees, 0.0, 0.0);
+    assert_float_equal(position.distance, 1.0, 0.0);
+    sulfur_audio_polar moved = {.azimuth_degrees = 45.0, .elevation_degrees = 30.0, .distance = 0.5};
+    assert_int_equal(sulfur_audio_element_set_position(object, &moved), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_element_get_position(object, &position), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(position.azimuth_degrees, 45.0, 0.0);
+    assert_float_equal(position.elevation_degrees, 30.0, 0.0);
+    assert_float_equal(position.distance, 0.5, 0.0);
+    sulfur_audio_polar overhead_beyond = {.elevation_degrees = 91.0, .distance = 1.0};
+    assert_int_equal(sulfur_audio_element_set_position(object, &overhead_beyond), SULFUR_STATUS_INVALID_ARGUMENT);
+    sulfur_audio_polar behind_listener = {.distance = -1.0};
+    assert_int_equal(sulfur_audio_element_set_position(object, &behind_listener), SULFUR_STATUS_INVALID_ARGUMENT);
+    float gain = 0.0f;
+    assert_int_equal(sulfur_audio_element_get_gain(object, &gain), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(gain, 1.0f, 0.0f);
+    assert_int_equal(sulfur_audio_element_set_gain(object, 0.25f), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_element_get_gain(object, &gain), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(gain, 0.25f, 0.0f);
+    assert_int_equal(sulfur_audio_element_set_gain(object, -1.0f), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_audio_element_set_gain(object, NAN), SULFUR_STATUS_INVALID_ARGUMENT);
+
+    sulfur_audio_element *rejected = (sulfur_audio_element *)1;
+    assert_int_equal(sulfur_audio_element_create_object_based(stereo, &rejected), SULFUR_STATUS_UNSUPPORTED);
+    assert_null(rejected);
+
+    sulfur_audio_element *channels = NULL;
+    assert_int_equal(sulfur_audio_element_create_channel_based(stereo, &channels), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_element_get_kind(channels, &kind), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(kind, SULFUR_AUDIO_ELEMENT_CHANNEL_BASED);
+    assert_int_equal(sulfur_audio_element_set_position(channels, &moved), SULFUR_STATUS_UNSUPPORTED);
+    assert_int_equal(sulfur_audio_element_get_position(channels, &position), SULFUR_STATUS_UNSUPPORTED);
+    assert_int_equal(sulfur_audio_element_create_channel_based(NULL, &rejected), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_null(rejected);
+    assert_int_equal(sulfur_audio_element_create_channel_based(stereo, NULL), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_audio_element_get_kind(NULL, &kind), SULFUR_STATUS_INVALID_ARGUMENT);
+
+    sulfur_audio_element_destroy(channels);
+    sulfur_audio_element_destroy(object);
+    sulfur_audio_element_destroy(NULL);
+    sulfur_audio_sound_destroy(stereo);
+    sulfur_audio_sound_destroy(mono);
+}
+
 static void test_offline_playback(void **state)
 {
     (void)state;
@@ -1059,6 +1136,7 @@ int main(void)
         cmocka_unit_test(test_synth_notes),
         cmocka_unit_test(test_synth_contract),
         cmocka_unit_test(test_spatial_state),
+        cmocka_unit_test(test_elements),
         cmocka_unit_test(test_offline_playback),
         cmocka_unit_test(test_invalid_arguments),
 #ifdef __linux__

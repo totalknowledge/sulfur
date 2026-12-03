@@ -209,6 +209,7 @@ cc_library(
         "src/audio/buffer.c",
         "src/audio/convert.c",
         "src/audio/destination.c",
+        "src/audio/element.c",
         "src/audio/format.c",
         "src/audio/mixer.c",
         "src/audio/resample.c",

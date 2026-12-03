@@ -242,6 +242,29 @@ sulfur_status sulfur_audio_sound_render(sulfur_audio_sound *sound, uint64_t fram
 sulfur_status sulfur_audio_sound_mix(sulfur_audio_sound *sound, uint64_t frame,
                                      const sulfur_audio_buffer_view *destination);
 
+typedef struct sulfur_audio_polar {
+    double azimuth_degrees;
+    double elevation_degrees;
+    double distance;
+} sulfur_audio_polar;
+
+typedef enum sulfur_audio_element_kind {
+    SULFUR_AUDIO_ELEMENT_CHANNEL_BASED = 1,
+    SULFUR_AUDIO_ELEMENT_OBJECT_BASED,
+} sulfur_audio_element_kind;
+
+typedef struct sulfur_audio_element sulfur_audio_element;
+
+sulfur_status sulfur_audio_element_create_channel_based(sulfur_audio_sound *sound, sulfur_audio_element **element);
+sulfur_status sulfur_audio_element_create_object_based(sulfur_audio_sound *sound, sulfur_audio_element **element);
+void sulfur_audio_element_destroy(sulfur_audio_element *element);
+sulfur_status sulfur_audio_element_get_kind(const sulfur_audio_element *element, sulfur_audio_element_kind *kind);
+sulfur_status sulfur_audio_element_get_sound(const sulfur_audio_element *element, sulfur_audio_sound **sound);
+sulfur_status sulfur_audio_element_set_gain(sulfur_audio_element *element, float gain);
+sulfur_status sulfur_audio_element_get_gain(const sulfur_audio_element *element, float *gain);
+sulfur_status sulfur_audio_element_set_position(sulfur_audio_element *element, const sulfur_audio_polar *position);
+sulfur_status sulfur_audio_element_get_position(const sulfur_audio_element *element, sulfur_audio_polar *position);
+
 typedef struct sulfur_audio_synth sulfur_audio_synth;
 
 sulfur_status sulfur_audio_synth_create(const sulfur_audio_format *format, size_t voice_count, size_t event_capacity,

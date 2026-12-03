@@ -2978,6 +2978,29 @@ PipeWire column is implemented; the WASAPI and AAudio columns are planned:
 | Planar layout | `*P` formats | none | none |
 | Channel positions | `SPA_AUDIO_CHANNEL_*` | `SPEAKER_*` mask | `AAUDIO_CHANNEL_*` mask |
 
+### Audio elements
+
+An audio element is the rendering representation of a sound: it borrows a
+sound object and says how a renderer places it. The caller keeps the sound
+alive while the element exists, and destroying the element leaves the sound
+untouched.
+
+- `sulfur_audio_element_create_channel_based` wraps a sound of any channel
+  count. Each channel is a speaker feed at its nominal channel position.
+- `sulfur_audio_element_create_object_based` wraps a mono sound as a point
+  source; other channel counts return `SULFUR_STATUS_UNSUPPORTED`. Its
+  position is a `sulfur_audio_polar` relative to the listener: azimuth in
+  degrees, positive to the left and 0 straight ahead, elevation in degrees
+  from -90 to 90, positive upward, and distance normalized so that 1 is the
+  loudspeaker radius. It starts straight ahead at distance 1.
+  `sulfur_audio_element_set_position` and `sulfur_audio_element_get_position`
+  return `SULFUR_STATUS_UNSUPPORTED` for channel-based elements.
+- `sulfur_audio_element_set_gain` scales the element on top of the sound's
+  own gain and defaults to 1. `sulfur_audio_element_get_kind` and
+  `sulfur_audio_element_get_sound` read the remaining metadata.
+
+Scene-based (Ambisonics) elements are planned.
+
 ### PipeWire backend
 
 Link `//:sulfur_audio_pipewire`, include `<sulfur/audio/pipewire.h>`, and
