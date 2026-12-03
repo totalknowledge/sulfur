@@ -4961,7 +4961,7 @@ static void copy_sensor_text(char *destination,size_t capacity,const char *sourc
 
 enum x3d_sensor_kind {
     SENSOR_NONE, SENSOR_TOUCH, SENSOR_PLANE, SENSOR_CYLINDER, SENSOR_SPHERE, SENSOR_KEY, SENSOR_STRING,
-    SENSOR_PROXIMITY, SENSOR_VISIBILITY, SENSOR_TRANSFORM, SENSOR_COLLISION,
+    SENSOR_PROXIMITY, SENSOR_VISIBILITY, SENSOR_TRANSFORM, SENSOR_COLLISION, SENSOR_ANCHOR,
 };
 
 static enum x3d_sensor_kind x3d_sensor_kind(const char *type)
@@ -4983,6 +4983,9 @@ struct x3d_sensor_config {
     sulfur_quatd axis, orientation;
     double disk_angle, minimum_angle, maximum_angle, angle;
     char description[160];
+    const char *anchor_source;
+    const char *const *anchor_urls, *const *anchor_parameters;
+    size_t anchor_url_count, anchor_parameter_count;
 };
 
 static bool hanim_transform(const char *type)
@@ -5307,8 +5310,6 @@ static sulfur_status spatial_definition(struct conversion *conversion, const sul
         *out = binding->definition;
         return SULFUR_STATUS_SUCCESS;
     }
-    if (anchor && sulfur_x3d_find_field(conversion->document,node->id,"url") != NULL)
-        conversion_warning(conversion,node,"url","Anchor navigation is unavailable",SULFUR_X3D_DIAGNOSTIC_UNSUPPORTED_NAVIGATION);
     const sulfur_status active = composition_status(conversion->composition);
     if (active != SULFUR_STATUS_SUCCESS) {
         return active;
@@ -7645,6 +7646,38 @@ static sulfur_status prepare_sensor_config(struct conversion *conversion,const s
     return kind == SENSOR_SPHERE ? transform_rotation(conversion,node,"offset",&config->orientation) : SULFUR_STATUS_SUCCESS;
 }
 
+static sulfur_status prepare_anchor_config(struct conversion *conversion,const sulfur_x3d_node *node,
+    struct x3d_route_node *record)
+{
+    const sulfur_x3d_field *url = sulfur_x3d_find_field(conversion->document,node->id,"url");
+    const sulfur_x3d_field *parameter = sulfur_x3d_find_field(conversion->document,node->id,"parameter");
+    const sulfur_x3d_field *description = sulfur_x3d_find_field(conversion->document,node->id,"description");
+    const char *source = x3d_document_url_source(conversion->document,node->id,"url",NULL);
+    const size_t url_count = url != NULL ? url->count : 0, parameter_count = parameter != NULL ? parameter->count : 0;
+    size_t bytes = sizeof(struct x3d_sensor_config)+(url_count+parameter_count)*sizeof(char *)+
+        (source != NULL ? strlen(source)+1 : 0);
+    for (size_t i = 0; i < url_count; ++i) bytes += strlen(url->value.strings[i])+1;
+    for (size_t i = 0; i < parameter_count; ++i) bytes += strlen(parameter->value.strings[i])+1;
+    struct x3d_sensor_config *config = calloc(1,bytes);
+    if (config == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+    record->sensor = config;
+    *config = (struct x3d_sensor_config){.kind = SENSOR_ANCHOR,.target = UINT32_MAX,.axis = {0,0,0,1},
+        .orientation = {0,0,0,1},.enabled = true,.anchor_url_count = url_count,.anchor_parameter_count = parameter_count};
+    if (description != NULL) copy_sensor_text(config->description,sizeof(config->description),description->value.strings[0]);
+    const char **strings = (const char **)(config+1);
+    char *text = (char *)(strings+url_count+parameter_count);
+    for (size_t i = 0; i < url_count+parameter_count; ++i) {
+        const char *value = i < url_count ? url->value.strings[i] : parameter->value.strings[i-url_count];
+        const size_t length = strlen(value)+1;
+        strings[i] = memcpy(text,value,length);
+        text += length;
+    }
+    if (source != NULL) config->anchor_source = memcpy(text,source,strlen(source)+1);
+    config->anchor_urls = strings;
+    config->anchor_parameters = strings+url_count;
+    return SULFUR_STATUS_SUCCESS;
+}
+
 static const char *inline_ecmascript(const char *url)
 {
     while (isspace((unsigned char)*url)) ++url;
@@ -7837,6 +7870,10 @@ static sulfur_status prepare_route_field(struct conversion *conversion, const st
         }
         if (kind == ROUTE_SENSOR) {
             const sulfur_status status = prepare_sensor_config(conversion,scope,source,record);
+            if (status != SULFUR_STATUS_SUCCESS) return status;
+        }
+        if (strcmp(source->type,"Anchor") == 0) {
+            const sulfur_status status = prepare_anchor_config(conversion,source,record);
             if (status != SULFUR_STATUS_SUCCESS) return status;
         }
         if (kind == ROUTE_INLINE) {
@@ -9573,6 +9610,13 @@ struct x3d_runtime_clip {
     bool loop;
 };
 
+struct x3d_pending_anchor {
+    const sulfur_x3d_runtime *runtime;
+    uint32_t node;
+    double timestamp;
+    bool pending;
+};
+
 struct x3d_runtime_audio {
     sulfur_scene_audio *bridge;
     sulfur_x3d_audio_config config;
@@ -9638,6 +9682,7 @@ struct sulfur_x3d_runtime {
     uint32_t voice_count;
     uint64_t voice_revision;
     bool voices_prepared, durations_announced;
+    struct x3d_pending_anchor pending_anchor;
 };
 
 static void record_runtime_diagnostic(sulfur_x3d_runtime *root,const sulfur_x3d_document_diagnostic *diagnostic)
@@ -11994,7 +12039,7 @@ static sulfur_status sensor_emit(sulfur_x3d_runtime *runtime,uint32_t index,cons
     if (sensor == NULL) return SULFUR_STATUS_SUCCESS;
     const struct x3d_route_node *node = &runtime->model->route_nodes[index];
     const sulfur_x3d_field_definition *field = sulfur_x3d_find_field_definition(node->node_type,name,node->major);
-    if (field == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
+    if (field == NULL) return sensor->config.kind == SENSOR_ANCHOR ? SULFUR_STATUS_SUCCESS : SULFUR_STATUS_INVALID_ARGUMENT;
     sulfur_x3d_sensor_info *info = &sensor->info;
     info->field = field->name;
     info->type = field->type;
@@ -12053,7 +12098,7 @@ static bool is_keyboard_sensor(enum x3d_sensor_kind kind)
 
 static bool is_pointing_sensor(enum x3d_sensor_kind kind)
 {
-    return kind >= SENSOR_TOUCH && kind <= SENSOR_SPHERE;
+    return (kind >= SENSOR_TOUCH && kind <= SENSOR_SPHERE) || kind == SENSOR_ANCHOR;
 }
 
 static bool is_region_sensor(enum x3d_sensor_kind kind)
@@ -13075,6 +13120,7 @@ void sulfur_x3d_runtime_destroy(sulfur_x3d_runtime *runtime)
             free(state);
         }
         release_voices(runtime);
+        if (runtime->root->pending_anchor.runtime == runtime) runtime->root->pending_anchor.pending = false;
         free(runtime->sounds);
         free(runtime->clips);
         if (runtime->root == runtime && runtime->audio != NULL) {
@@ -14129,11 +14175,16 @@ static bool within_group(const sulfur_scene_instance *instance,uint32_t occurren
     return occurrence == group;
 }
 
+static uint32_t sensor_group(const sulfur_x3d_runtime *runtime,const struct x3d_runtime_sensor *sensor,uint32_t occurrence)
+{
+    return sensor->config.kind == SENSOR_ANCHOR ? occurrence : sulfur_scene_instance_parent(runtime->instance,occurrence);
+}
+
 static uint32_t pointing_in_group(const sulfur_x3d_runtime *runtime,const struct x3d_runtime_sensor *sensor,uint32_t group)
 {
     for (uint32_t o = sensor->first; o < sensor->first+sensor->count; ++o) {
         const uint32_t occurrence = runtime->sensor_occurrences[o].occurrence;
-        if (sulfur_scene_instance_parent(runtime->instance,occurrence) == group && occurrence_visible(runtime,occurrence)) {
+        if (sensor_group(runtime,sensor,occurrence) == group && occurrence_visible(runtime,occurrence)) {
             return occurrence;
         }
     }
@@ -14174,7 +14225,7 @@ static sulfur_status begin_pointing(sulfur_x3d_runtime *runtime,uint32_t index,u
 {
     struct x3d_runtime_sensor *sensor = runtime->nodes[index].interactive;
     const struct x3d_sensor_config *config = &sensor->config;
-    if (config->kind != SENSOR_TOUCH) {
+    if (config->kind != SENSOR_TOUCH && config->kind != SENSOR_ANCHOR) {
         sulfur_mat4d world, axes, inverse;
         if (sulfur_scene_instance_get_world_f64(runtime->instance,occurrence,&world,NULL) != SULFUR_STATUS_SUCCESS ||
             sulfur_quatd_to_mat4(config->axis,&axes) != SULFUR_STATUS_SUCCESS ||
@@ -14233,6 +14284,12 @@ static sulfur_status end_pointing(sulfur_x3d_runtime *runtime,uint32_t index,dou
     sensor->selected = UINT32_MAX;
     sulfur_status status = sensor_active(runtime,index,time,false);
     if (status != SULFUR_STATUS_SUCCESS || !release) return status;
+    if (config->kind == SENSOR_ANCHOR) {
+        if (sensor->info.over)
+            runtime->root->pending_anchor = (struct x3d_pending_anchor){.runtime = runtime,.node = index,.timestamp = time,
+                .pending = true};
+        return SULFUR_STATUS_SUCCESS;
+    }
     if (config->kind == SENSOR_TOUCH) {
         return sensor->info.over ? sensor_number(runtime,index,"touchTime",time,time) : SULFUR_STATUS_SUCCESS;
     }
@@ -14284,7 +14341,7 @@ static sulfur_status update_pointing(sulfur_x3d_runtime *runtime,double time,sul
             scoped ? pointing_in_group(runtime,sensor,group) : UINT32_MAX;
         const bool live = occurrence != UINT32_MAX && occurrence_visible(runtime,occurrence);
         const bool over = live && hit != NULL && within_group(runtime->instance,hit->occurrence,
-            sulfur_scene_instance_parent(runtime->instance,occurrence));
+            sensor_group(runtime,sensor,occurrence));
         if (over) sensor->info.occurrence = occurrence;
         status = sensor_over(runtime,index,time,over);
         if (status == SULFUR_STATUS_SUCCESS && over && sensor->config.kind == SENSOR_TOUCH) {
@@ -15735,6 +15792,20 @@ static sulfur_status update_audio(sulfur_x3d_runtime *runtime)
     if (status == SULFUR_STATUS_SUCCESS) status = sulfur_scene_audio_listener(runtime->audio->bridge,&pose,&listener);
     if (status == SULFUR_STATUS_SUCCESS) status = sulfur_scene_audio_update(runtime->audio->bridge,&listener);
     return status;
+}
+
+bool sulfur_x3d_runtime_take_anchor(sulfur_x3d_runtime *runtime,sulfur_x3d_anchor_activation *activation)
+{
+    if (runtime == NULL || activation == NULL || !runtime->root->pending_anchor.pending) return false;
+    const struct x3d_pending_anchor pending = runtime->root->pending_anchor;
+    runtime->root->pending_anchor.pending = false;
+    const struct x3d_route_node *node = &pending.runtime->model->route_nodes[pending.node];
+    const struct x3d_sensor_config *config = node->sensor;
+    *activation = (sulfur_x3d_anchor_activation){.anchor = {node->scope+pending.runtime->scope_base,node->source},
+        .description = config->description,.source = config->anchor_source,.urls = config->anchor_urls,
+        .url_count = config->anchor_url_count,.parameters = config->anchor_parameters,
+        .parameter_count = config->anchor_parameter_count,.timestamp = pending.timestamp};
+    return true;
 }
 
 sulfur_status sulfur_x3d_runtime_enable_audio(sulfur_x3d_runtime *runtime,const sulfur_x3d_audio_config *config)

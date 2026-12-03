@@ -1847,6 +1847,16 @@ available independently of ROUTE tracing.
 [X3D pointing sensors](https://www.web3d.org/documents/specifications/19775-1/V4.0/Part01/components/pointingDeviceSensor.html) ·
 [X3D keyboard sensors](https://www.web3d.org/documents/specifications/19775-1/V4.0/Part01/components/keyDeviceSensor.html)
 
+An Anchor is a pointing sensor for its own children. Pressing and releasing
+the pointer over its geometry activates it, and a sensor nested deeper in the
+Anchor's children takes the press first. The runtime does not navigate on its
+own: `sulfur_x3d_runtime_take_anchor` returns the latest activation once, with
+the Anchor's node, `description`, `url` candidates in order, `parameter`
+strings, the source document URL for resolving relative candidates, and the
+timestamp. The strings stay valid until the model is destroyed. The host
+decides how to follow the link, such as replacing the scene or opening a
+browser. [X3D Anchor](https://www.web3d.org/documents/specifications/19775-1/V4.0/Part01/components/networking.html#Anchor)
+
 Step the runtime after camera or Scene changes to evaluate environmental
 sensors. ProximitySensor and TransformSensor interpolate boundary times
 between sampled local poses. VisibilitySensor uses frustum intersection,

@@ -252,6 +252,18 @@ typedef struct sulfur_x3d_script_config {
 typedef struct sulfur_x3d_script_stats {
     size_t declared, initializing, initialized, running, failed, unavailable, loading;
 } sulfur_x3d_script_stats;
+typedef struct sulfur_x3d_anchor_activation {
+    sulfur_x3d_node_ref anchor;
+    const char *description, *source;
+    const char *const *urls;
+    size_t url_count;
+    const char *const *parameters;
+    size_t parameter_count;
+    double timestamp;
+} sulfur_x3d_anchor_activation;
+
+bool sulfur_x3d_runtime_take_anchor(sulfur_x3d_runtime *runtime, sulfur_x3d_anchor_activation *activation);
+
 typedef struct sulfur_x3d_audio_config {
     sulfur_audio_renderer *renderer;
     uint32_t sample_rate;

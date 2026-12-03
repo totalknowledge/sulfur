@@ -4320,10 +4320,51 @@ static void test_conformance_time_sensor_chain(void **state)
     sulfur_mat4d world;
     assert_int_equal(sulfur_scene_instance_get_world_f64(instance,moved,&world,NULL),SULFUR_STATUS_SUCCESS);
     assert_float_equal(world.m[3],1,1e-6);
+    sulfur_x3d_anchor_activation activation;
+    assert_false(sulfur_x3d_runtime_take_anchor(runtime,&activation));
     sulfur_x3d_runtime_destroy(runtime);
     sulfur_scene_instance_destroy(instance);
     sulfur_x3d_destroy(model);
     sulfur_x3d_document_destroy(document);
+
+    static const char linked[] = START "<OrthoViewpoint fieldOfView='-2 -2 2 2' position='0 0 6'/>"
+        "<Anchor DEF='Link' description='Snowman article' parameter='&quot;target=_blank&quot;' "
+        "url='&quot;snowman.html&quot; &quot;https://example.test/snowman&quot;'><Shape><Box/></Shape></Anchor>" END;
+    assert_int_equal(load(linked,NULL,NULL,&document),SULFUR_STATUS_SUCCESS);
+    const uint32_t link = sulfur_x3d_find_def(document,"Link")->id;
+    assert_int_equal(sulfur_x3d_document_convert(document,NULL,&model),SULFUR_STATUS_SUCCESS);
+    sulfur_x3d_document_destroy(document);
+    assert_int_equal(sulfur_x3d_get_scene_info(model)->unsupported_count,0);
+    assert_int_equal(sulfur_scene_instance_create(sulfur_x3d_get_scene(model),&instance),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_runtime_create(model,instance,&runtime),SULFUR_STATUS_SUCCESS);
+    assert_true(sulfur_x3d_runtime_has_pointer_sensors(runtime));
+    assert_int_equal(sulfur_x3d_runtime_pointer(runtime,press,viewport,(sulfur_vec2d){5,5},SULFUR_X3D_POINTER_PRESS,
+        &captured),SULFUR_STATUS_SUCCESS);
+    assert_false(captured);
+    assert_int_equal(sulfur_x3d_runtime_pointer(runtime,press,viewport,(sulfur_vec2d){5,5},SULFUR_X3D_POINTER_RELEASE,
+        &captured),SULFUR_STATUS_SUCCESS);
+    assert_false(sulfur_x3d_runtime_take_anchor(runtime,&activation));
+    assert_int_equal(sulfur_x3d_runtime_pointer(runtime,press+1,viewport,center,SULFUR_X3D_POINTER_PRESS,&captured),
+        SULFUR_STATUS_SUCCESS);
+    assert_true(captured);
+    assert_false(sulfur_x3d_runtime_take_anchor(runtime,&activation));
+    assert_int_equal(sulfur_x3d_runtime_pointer(runtime,release+1,viewport,center,SULFUR_X3D_POINTER_RELEASE,&captured),
+        SULFUR_STATUS_SUCCESS);
+    assert_true(sulfur_x3d_runtime_take_anchor(runtime,&activation));
+    assert_int_equal(activation.anchor.scope,0);
+    assert_int_equal(activation.anchor.source_node,link);
+    assert_string_equal(activation.description,"Snowman article");
+    assert_string_equal(activation.source,"https://example.test/models/original.x3d");
+    assert_int_equal(activation.url_count,2);
+    assert_string_equal(activation.urls[0],"snowman.html");
+    assert_string_equal(activation.urls[1],"https://example.test/snowman");
+    assert_int_equal(activation.parameter_count,1);
+    assert_string_equal(activation.parameters[0],"target=_blank");
+    assert_true(activation.timestamp == release+1);
+    assert_false(sulfur_x3d_runtime_take_anchor(runtime,&activation));
+    sulfur_x3d_runtime_destroy(runtime);
+    sulfur_scene_instance_destroy(instance);
+    sulfur_x3d_destroy(model);
 }
 
 static void test_pointing_sensors(void **state)
