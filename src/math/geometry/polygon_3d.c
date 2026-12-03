@@ -82,12 +82,20 @@ static double triangle_quality(const sulfur_vec3d *points, const uint32_t *trian
     return squares > 0 ? length(area) / squares : 0;
 }
 
+static double quad_quality(const sulfur_vec3d *points, const uint32_t *triangles, sulfur_vec3d a, sulfur_vec3d b)
+{
+    const double agreement = sulfur_vec3d_dot(a, b) / (length(a) * length(b));
+    return fmin(triangle_quality(points, triangles, a), triangle_quality(points, triangles + 3, b)) *
+        (2.0 + agreement);
+}
+
+static const uint32_t quad_diagonals[][6] = {{0, 1, 2, 0, 2, 3}, {1, 2, 3, 1, 3, 0}};
+
 static uint32_t split_quad(const polygon_workspace *work, sulfur_vec3d normal, long double facing)
 {
-    const uint32_t candidates[][6] = {{0, 1, 2, 0, 2, 3}, {1, 2, 3, 1, 3, 0}};
     double best = -1;
     for (unsigned i = 0; i < 2; ++i) {
-        const uint32_t *triangles = candidates[i];
+        const uint32_t *triangles = quad_diagonals[i];
         const sulfur_vec3d a = triangle_area(work->points, triangles);
         const sulfur_vec3d b = triangle_area(work->points, triangles + 3);
         if ((polygon_turn(work->projected, triangles[0], triangles[1], triangles[2]) > 0) != (facing > 0) ||
@@ -99,13 +107,10 @@ static uint32_t split_quad(const polygon_workspace *work, sulfur_vec3d normal, l
             polygon_turn(work->projected, triangles[3], triangles[4], triangles[5]) == 0) {
             continue;
         }
-        const double agreement = sulfur_vec3d_dot(a, b) / (length(a) * length(b));
-        const double quality = fmin(triangle_quality(work->points, triangles, a),
-            triangle_quality(work->points, triangles + 3, b));
-        const double score = quality * (2.0 + agreement);
+        const double score = quad_quality(work->points, triangles, a, b);
         if (score > best) {
             best = score;
-            memcpy(work->triangles, triangles, sizeof(candidates[0]));
+            memcpy(work->triangles, triangles, sizeof(quad_diagonals[0]));
         }
     }
     return best >= 0 ? 6 : 0;
@@ -180,13 +185,38 @@ static unsigned dominant_axis(sulfur_vec3d normal)
     return fabs(normal.y) > fabs(normal.x) ? 1 : 0;
 }
 
-static bool spatial_edges_intersect(sulfur_vec3d a, sulfur_vec3d b, sulfur_vec3d c, sulfur_vec3d d)
+bool polygon_convex_quad(const sulfur_vec3d points[4], uint32_t indices[6])
+{
+    const sulfur_vec3d a = triangle_area(points, quad_diagonals[0]);
+    const sulfur_vec3d b = triangle_area(points, quad_diagonals[0] + 3);
+    const sulfur_vec3d c = triangle_area(points, quad_diagonals[1]);
+    const sulfur_vec3d d = triangle_area(points, quad_diagonals[1] + 3);
+    const sulfur_vec3d normal = sulfur_vec3d_add(a, b);
+    const unsigned axis = dominant_axis(normal);
+    const sulfur_vec3d axes[] = {{1,0,0},{0,1,0},{0,0,1}};
+    const sulfur_vec3d projection = sulfur_vec3d_dot(normal, axes[axis]) < 0 ?
+        sulfur_vec3d_scale(axes[axis], -1) : axes[axis];
+    const sulfur_vec3d areas[] = {a, b, c, d};
+    for (unsigned i = 0; i < 4; ++i) {
+        if (sulfur_vec3d_dot(areas[i], projection) <= 0 || sulfur_vec3d_dot(areas[i], normal) <= 0) return false;
+    }
+    const sulfur_vec3d edge = sulfur_vec3d_sub(points[3], points[0]);
+    const double scale = sqrt(sulfur_vec3d_length_sq(a) * sulfur_vec3d_length_sq(edge));
+    const bool planar = fabs(sulfur_vec3d_dot(a, edge)) <= 32 * DBL_EPSILON * scale;
+    const bool alternate = !planar &&
+        quad_quality(points, quad_diagonals[1], c, d) > quad_quality(points, quad_diagonals[0], a, b);
+    memcpy(indices, quad_diagonals[alternate], sizeof(quad_diagonals[0]));
+    return true;
+}
+
+bool polygon_spatial_edges_intersect(sulfur_vec3d a, sulfur_vec3d b, sulfur_vec3d c, sulfur_vec3d d,
+    double *parameters)
 {
     const sulfur_vec3d first = sulfur_vec3d_sub(b, a), second = sulfur_vec3d_sub(d, c);
     const sulfur_vec3d offset = sulfur_vec3d_sub(c, a);
     const sulfur_vec3d normal = sulfur_vec3d_cross(first, second);
     if (magnitude(normal) == 0) {
-        if (magnitude(sulfur_vec3d_cross(first, offset)) != 0) {
+        if (parameters != NULL || magnitude(sulfur_vec3d_cross(first, offset)) != 0) {
             return false;
         }
         const unsigned axis = dominant_axis(first);
@@ -202,6 +232,13 @@ static bool spatial_edges_intersect(sulfur_vec3d a, sulfur_vec3d b, sulfur_vec3d
     if (det != 0) {
         return false;
     }
+    if (parameters != NULL) {
+        const double length_sq = sulfur_vec3d_length_sq(normal);
+        if (!(length_sq > 0) || !isfinite(length_sq)) return false;
+        parameters[0] = sulfur_vec3d_dot(sulfur_vec3d_cross(offset, second), normal) / length_sq;
+        parameters[1] = sulfur_vec3d_dot(sulfur_vec3d_cross(offset, first), normal) / length_sq;
+        return parameters[0] > 0 && parameters[0] < 1 && parameters[1] > 0 && parameters[1] < 1;
+    }
     const sulfur_vec3d edge_points[] = {a, b, c, d};
     double plane[8];
     project(edge_points, 4, dominant_axis(normal), normal, plane);
@@ -216,7 +253,7 @@ static sulfur_polygon_failure spatial_boundary(const sulfur_vec3d *points, uint3
             return meter->result->failure;
         }
         for (uint32_t j = i + 2U; j < end; ++j) {
-            if (spatial_edges_intersect(points[i], points[i + 1U], points[j], points[(j + 1U) % count])) {
+            if (polygon_spatial_edges_intersect(points[i], points[i + 1U], points[j], points[(j + 1U) % count], NULL)) {
                 return SULFUR_POLYGON_INTERSECTING_BOUNDARY;
             }
         }

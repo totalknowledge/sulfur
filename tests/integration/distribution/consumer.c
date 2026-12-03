@@ -32,6 +32,23 @@ static void check_primary(void)
     assert(sulfur_version_day() == SULFUR_VERSION_DAY);
     assert(sulfur_vec3f_dot((sulfur_vec3f){1, 2, 3}, (sulfur_vec3f){4, 5, 6}) == 32);
 
+    const sulfur_vec2d profile[] = {{0,0},{-2,-1},{-2,1},{0,0},{2,1},{2,-1},{0,0}};
+    const sulfur_vec3d spine[] = {{0,0,0},{0,1,0}};
+    const sulfur_primitive_extrusion_desc extrusion = {.cross_section = profile, .cross_section_count = 7,
+        .spine = spine, .spine_count = 2, .closed_profile = true, .begin_cap = true, .retain_sources = true};
+    const sulfur_extrusion_options extrusion_options = {.split_touching_caps = true};
+    sulfur_extrusion_result extrusion_result;
+    sulfur_primitive_mesh *sweep;
+    assert(sulfur_primitive_extrusion_ex(&extrusion,NULL,&extrusion_options,&sweep,&extrusion_result) == SULFUR_STATUS_SUCCESS);
+    assert(extrusion_result.split_caps == 1 && sweep->section_count == 2);
+    sulfur_mesh_mappings mappings;
+    void *mapping_storage;
+    size_t mapping_bytes;
+    assert(sulfur_mesh_map_primitive_sources(sweep,4096,&mappings,&mapping_storage,&mapping_bytes) == SULFUR_STATUS_SUCCESS);
+    assert(mapping_bytes > 0 && mappings.corner_count == 42 && mappings.corners[36].face == UINT32_MAX);
+    free(mapping_storage);
+    sulfur_primitive_mesh_destroy(sweep);
+
     const sulfur_compute_program_desc invalid = {0};
     sulfur_compute_program *program = NULL;
     assert(sulfur_compute_program_create(&invalid, &program) == SULFUR_STATUS_INVALID_PROGRAM);

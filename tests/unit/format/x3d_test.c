@@ -320,7 +320,7 @@ static sulfur_status resolve_inline(const char *source, const char *reference, s
         "<ImageTexture url='&quot;../textures/atlas.png&quot;'/></Appearance><Box size='1 1 1'/></Shape>" END;
     static const char recursive[] = START "<Inline url='&quot;alias-root.x3d&quot;'/>" END;
     static const char semantic_error[] = START "<Shape><Sphere radius='-1'/></Shape>" END;
-    static const char extrusion[] = START "<Shape><Extrusion/></Shape>" END;
+    static const char extrusion[] = START "<Shape><Extrusion DEF='Sweep'/></Shape><EXPORT localDEF='Sweep'/>" END;
     static const unsigned char png[] = {
         0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a,0,0,0,0x0d,0x49,0x48,0x44,0x52,
         0,0,0,4,0,0,0,4,8,2,0,0,0,0x26,0x93,0x09,0x29,0,0,0,0x18,0x49,0x44,0x41,0x54,
@@ -1430,7 +1430,8 @@ static void test_explicit_allocation_cleanup(void **state)
         sulfur_x3d *model = NULL;
         remaining_allocations = i;
         inject_allocation_failure = true;
-        const sulfur_status status = sulfur_x3d_document_convert(document, NULL, &model);
+        sulfur_x3d_document_diagnostic diagnostic;
+        const sulfur_status status = sulfur_x3d_document_convert(document, &diagnostic, &model);
         inject_allocation_failure = false;
         if (status == SULFUR_STATUS_SUCCESS) {
             assert_int_equal(sulfur_x3d_get_scene(model)->mesh_count, 5);
@@ -1438,6 +1439,9 @@ static void test_explicit_allocation_cleanup(void **state)
             break;
         }
         assert_null(model);
+        if (status != SULFUR_STATUS_ALLOCATION_FAILED)
+            print_error("Allocation %zu failed with %s at %s.%s: %s\n", i, sulfur_status_string(status),
+                diagnostic.node, diagnostic.field, diagnostic.reason);
         assert_int_equal(status, SULFUR_STATUS_ALLOCATION_FAILED);
         ++failures;
     }
@@ -2723,6 +2727,33 @@ static void test_extrusion_inline(void **state)
     assert_float_equal(bounds.max.z, 11, 1e-6);
     sulfur_scene_instance_destroy(instance);
     sulfur_x3d_destroy(model);
+
+    assert_int_equal(load(START "<Inline DEF='FirstInline' url='&quot;extrusion.x3d&quot;'/>"
+        "<Transform translation='4 0 0'><Inline url='&quot;extrusion.x3d&quot;'/></Transform>"
+        "<IMPORT inlineDEF='FirstInline' importedDEF='Sweep' AS='FirstSweep'/>" END,
+        &config,NULL,&document),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_document_convert(document,NULL,&model),SULFUR_STATUS_SUCCESS);
+    asset = sulfur_x3d_get_scene(model);
+    assert_int_equal(asset->mesh_count,2);
+    assert_ptr_equal(asset->meshes[0].geometry.positions,asset->meshes[1].geometry.positions);
+    assert_int_equal(sulfur_scene_instance_create(asset,&instance),SULFUR_STATUS_SUCCESS);
+    sulfur_x3d_runtime *runtime;
+    assert_int_equal(sulfur_x3d_runtime_create(model,instance,&runtime),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_runtime_step(runtime,1,1),SULFUR_STATUS_SUCCESS);
+    const double taller[] = {0,0,0,0,3,0};
+    sulfur_x3d_name_info imported;
+    assert_int_equal(sulfur_x3d_runtime_get_name(runtime,0,&imported),SULFUR_STATUS_SUCCESS);
+    assert_string_equal(imported.name,"FirstSweep");
+    assert_int_equal(imported.status,SULFUR_X3D_NAME_RESOLVED);
+    assert_int_equal(sulfur_x3d_runtime_send(runtime,imported.target.scope,imported.target.source_node,
+        "set_spine",SULFUR_X3D_MFVEC3F,taller,6),
+        SULFUR_STATUS_SUCCESS);
+    assert_float_equal(sulfur_scene_instance_mesh_resource(instance,0,NULL)->geometry.bounds.box.max.y,3,1e-6);
+    assert_float_equal(sulfur_scene_instance_mesh_resource(instance,1,NULL)->geometry.bounds.box.max.y,1,1e-6);
+    sulfur_x3d_runtime_destroy(runtime);
+    sulfur_scene_instance_destroy(instance);
+    sulfur_x3d_destroy(model);
+    sulfur_x3d_document_destroy(document);
 }
 
 static void test_invalid_extrusion_fields(void **state)
@@ -2759,6 +2790,165 @@ static void test_invalid_extrusion_fields(void **state)
     assert_int_equal(load(START "<Shape><Extrusion/></Shape>" END, &config, NULL, &document), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_x3d_document_convert(document, NULL, &model), SULFUR_STATUS_INVALID_RANGE);
     assert_null(model);
+    sulfur_x3d_document_destroy(document);
+}
+
+static void test_extrusion_runtime(void **state)
+{
+    (void)state;
+    const char source[] = START
+        "<Shape DEF='A'><Extrusion DEF='Tube'/></Shape>"
+        "<Transform translation='4 0 0'><Shape DEF='B'><Extrusion USE='Tube'/></Shape></Transform>"
+        "<Shape><Extrusion DEF='InitiallyEmpty' spine='0 0 0 0 0 0'/></Shape>" END;
+    const sulfur_x3d_config config = {.recover_malformed_assets = true};
+    sulfur_x3d_document *document;
+    sulfur_x3d *model;
+    assert_int_equal(load(source,&config,NULL,&document),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_document_convert(document,NULL,&model),SULFUR_STATUS_SUCCESS);
+    sulfur_scene_instance *instance, *independent;
+    const sulfur_scene_asset *asset = sulfur_x3d_get_scene(model);
+    assert_int_equal(sulfur_scene_instance_create(asset,&instance),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_create(asset,&independent),SULFUR_STATUS_SUCCESS);
+    sulfur_x3d_runtime *runtime;
+    assert_int_equal(sulfur_x3d_runtime_create(model,instance,&runtime),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_runtime_step(runtime,1,1),SULFUR_STATUS_SUCCESS);
+    const uint32_t shape = sulfur_x3d_find_def(document,"Tube")->id;
+    const uint32_t empty = sulfur_x3d_find_def(document,"InitiallyEmpty")->id;
+    sulfur_x3d_binding first, second, pending;
+    assert_int_equal(sulfur_x3d_get_binding(model,shape,&first),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_get_binding(model,sulfur_x3d_find_def(document,"B")->id,&second),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_get_binding(model,empty,&pending),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(first.mesh,second.mesh);
+    assert_true(pending.mesh < asset->mesh_count);
+    assert_int_equal(sulfur_scene_instance_mesh_resource(instance,pending.mesh,NULL)->geometry.index_count,0);
+    const double straight[] = {0,0,0,0,2,0};
+    assert_int_equal(sulfur_x3d_runtime_send(runtime,0,empty,"set_spine",SULFUR_X3D_MFVEC3F,straight,6),
+        SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_mesh_resource(instance,pending.mesh,NULL)->geometry.index_count,36);
+    const double scale[] = {2,1};
+    assert_int_equal(sulfur_x3d_runtime_send(runtime,0,shape,"set_scale",SULFUR_X3D_MFVEC2F,scale,2),SULFUR_STATUS_SUCCESS);
+    const sulfur_scene_mesh *mesh = sulfur_scene_instance_mesh_resource(instance,first.mesh,NULL);
+    assert_float_equal(mesh->geometry.bounds.box.max.x,2,1e-6);
+    assert_non_null(mesh->source_mappings->vertices);
+    assert_non_null(mesh->source_mappings->corners);
+    assert_int_equal(mesh->source_mappings->corners[24].face,UINT32_MAX);
+    const uint64_t revision = sulfur_scene_instance_mesh_geometry_revision(instance,first.mesh);
+    assert_int_equal(sulfur_x3d_runtime_step(runtime,2,1),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_runtime_send(runtime,0,shape,"set_scale",SULFUR_X3D_MFVEC2F,scale,2),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_mesh_geometry_revision(instance,first.mesh),revision);
+    const double bad_scale[] = {-1,1};
+    assert_int_equal(sulfur_x3d_runtime_send(runtime,0,shape,"set_scale",SULFUR_X3D_MFVEC2F,bad_scale,2),
+        SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_scene_instance_mesh_geometry_revision(instance,first.mesh),revision);
+    const double orientation[] = {0,1,0,0,0,1,0,.2};
+    assert_int_equal(sulfur_x3d_runtime_send(runtime,0,shape,"set_orientation",SULFUR_X3D_MFROTATION,orientation,8),
+        SULFUR_STATUS_SUCCESS);
+    const double open[] = {0,0,0,2,1,2,1,1,2,1,2,0};
+    assert_int_equal(sulfur_x3d_runtime_send(runtime,0,shape,"set_crossSection",SULFUR_X3D_MFVEC2F,open,12),
+        SULFUR_STATUS_SUCCESS);
+    mesh = sulfur_scene_instance_mesh_resource(instance,first.mesh,NULL);
+    assert_int_equal(mesh->geometry.index_count,54);
+    const double collapsed[] = {0,0,0,0,0,0};
+    assert_int_equal(sulfur_x3d_runtime_send(runtime,0,shape,"set_spine",SULFUR_X3D_MFVEC3F,collapsed,6),
+        SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_mesh_resource(instance,first.mesh,NULL)->geometry.index_count,0);
+    assert_int_equal(sulfur_x3d_runtime_send(runtime,0,shape,"set_spine",SULFUR_X3D_MFVEC3F,straight,6),
+        SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_mesh_resource(instance,first.mesh,NULL)->geometry.index_count,54);
+    assert_int_equal(sulfur_scene_instance_mesh_resource(independent,first.mesh,NULL)->geometry.index_count,36);
+    const double closed[] = {0,0,0,2,1,2,1,1,2,1,2,0,0,0};
+    assert_int_equal(sulfur_x3d_runtime_send(runtime,0,shape,"set_crossSection",SULFUR_X3D_MFVEC2F,closed,14),
+        SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_mesh_resource(instance,first.mesh,NULL)->geometry.index_count,60);
+    sulfur_x3d_runtime_destroy(runtime);
+    sulfur_scene_instance_reset(instance);
+    assert_int_equal(sulfur_scene_instance_mesh_resource(instance,first.mesh,NULL)->geometry.index_count,36);
+    assert_int_equal(sulfur_scene_instance_mesh_resource(instance,pending.mesh,NULL)->geometry.index_count,0);
+    sulfur_scene_instance_destroy(independent);
+    sulfur_scene_instance_destroy(instance);
+    sulfur_x3d_destroy(model);
+    sulfur_x3d_document_destroy(document);
+}
+
+static void test_extrusion_prototype_instances(void **state)
+{
+    (void)state;
+    const char source[] = START
+        "<ProtoDeclare name='Tube'><ProtoInterface>"
+        "<field accessType='inputOnly' type='MFVec3f' name='path'/>"
+        "</ProtoInterface><ProtoBody><Shape><Extrusion DEF='Sweep'>"
+        "<IS><connect nodeField='set_spine' protoField='path'/></IS>"
+        "</Extrusion></Shape></ProtoBody></ProtoDeclare>"
+        "<ProtoInstance DEF='First' name='Tube'/><ProtoInstance DEF='Second' name='Tube'/>" END;
+    sulfur_x3d_document *document;
+    sulfur_x3d *model;
+    assert_int_equal(load(source,NULL,NULL,&document),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_document_convert(document,NULL,&model),SULFUR_STATUS_SUCCESS);
+    const sulfur_scene_asset *asset = sulfur_x3d_get_scene(model);
+    assert_int_equal(asset->mesh_count,2);
+    sulfur_scene_instance *instance;
+    sulfur_x3d_runtime *runtime;
+    assert_int_equal(sulfur_scene_instance_create(asset,&instance),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_runtime_create(model,instance,&runtime),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_runtime_step(runtime,1,1),SULFUR_STATUS_SUCCESS);
+    const uint32_t first = sulfur_x3d_find_def(document,"First")->id;
+    const double tall[] = {0,0,0,0,3,0};
+    assert_int_equal(sulfur_x3d_runtime_send(runtime,0,first,"path",SULFUR_X3D_MFVEC3F,tall,6),SULFUR_STATUS_SUCCESS);
+    unsigned changed = 0;
+    for (uint32_t i = 0; i < asset->mesh_count; ++i) {
+        const sulfur_scene_mesh *mesh = sulfur_scene_instance_mesh_resource(instance,i,NULL);
+        const float top = mesh->geometry.bounds.box.max.y;
+        assert_true(top == 1 || top == 3);
+        changed += top == 3;
+    }
+    assert_int_equal(changed,1);
+    sulfur_x3d_runtime_destroy(runtime);
+    sulfur_scene_instance_destroy(instance);
+    sulfur_x3d_destroy(model);
+    sulfur_x3d_document_destroy(document);
+}
+
+static void test_extrusion_touching_caps(void **state)
+{
+    (void)state;
+    const char source[] = START
+        "<Shape><Extrusion DEF='Touching' convex='false' "
+        "crossSection='0 0 -2 -1 -2 0 -2 1 0 0 2 1 2 -1 0 0 0 0'/>"
+        "</Shape>" END;
+    sulfur_x3d_document *document;
+    sulfur_x3d_document_diagnostic diagnostic;
+    sulfur_x3d *model;
+    assert_int_equal(load(source,NULL,NULL,&document),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_document_convert(document,&diagnostic,&model),SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_string_equal(diagnostic.field,"crossSection");
+    assert_non_null(strstr(diagnostic.reason,"Beginning cap"));
+    sulfur_x3d_document_destroy(document);
+
+    const sulfur_x3d_config config = {.recover_malformed_assets = true};
+    assert_int_equal(load(source,&config,NULL,&document),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_document_convert(document,NULL,&model),SULFUR_STATUS_SUCCESS);
+    const sulfur_x3d_scene_info *info = sulfur_x3d_get_scene_info(model);
+    assert_int_equal(info->unsupported_count,0);
+    assert_int_equal(info->diagnostic_count,1);
+    assert_true(info->diagnostics[0].recovered);
+    sulfur_x3d_binding binding;
+    assert_int_equal(sulfur_x3d_get_binding(model,sulfur_x3d_find_def(document,"Touching")->id,&binding),
+        SULFUR_STATUS_SUCCESS);
+    const sulfur_scene_mesh *mesh = &sulfur_x3d_get_scene(model)->meshes[binding.mesh];
+    assert_int_equal(mesh->geometry.section_count,3);
+    assert_int_equal(mesh->geometry.sections[0].index_count,42);
+    for (uint32_t cap = 1; cap <= 2; ++cap) {
+        const sulfur_mesh_section *section = &mesh->geometry.sections[cap];
+        assert_int_equal(section->index_count,9);
+        bool kept_collinear = false;
+        for (uint32_t i = section->first_index; i < section->first_index + section->index_count; ++i) {
+            const sulfur_mesh_corner_source corner = mesh->source_mappings->corners[i];
+            assert_int_equal(corner.face,UINT32_MAX - (cap - 1U));
+            kept_collinear |= corner.corner % 9U == 2;
+        }
+        assert_true(kept_collinear);
+    }
+    sulfur_x3d_destroy(model);
     sulfur_x3d_document_destroy(document);
 }
 
@@ -5799,6 +5989,9 @@ int main(void)
         cmocka_unit_test(test_planar_geometry), cmocka_unit_test(test_nurbs_conversion), cmocka_unit_test(test_nurbs_advanced_conversion), cmocka_unit_test(test_elevation_grid), cmocka_unit_test(test_invalid_elevation_grids), cmocka_unit_test(test_elevation_inline),
         cmocka_unit_test(test_extrusion_conversion), cmocka_unit_test(test_extrusion_inline),
         cmocka_unit_test(test_invalid_extrusion_fields),
+        cmocka_unit_test(test_extrusion_runtime),
+        cmocka_unit_test(test_extrusion_prototype_instances),
+        cmocka_unit_test(test_extrusion_touching_caps),
         cmocka_unit_test(test_document), cmocka_unit_test(test_field_types), cmocka_unit_test(test_invalid_documents),
         cmocka_unit_test(test_limits), cmocka_unit_test(test_resource_resolution),
         cmocka_unit_test(test_inline_composition), cmocka_unit_test(test_inline_failures),

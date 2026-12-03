@@ -454,6 +454,121 @@ static void test_extrusion_concave_cap(void **state)
     assert_null(mesh);
 }
 
+static bool extrusion_cancel(void *user)
+{
+    return *(bool *)user;
+}
+
+static void test_extrusion_cap_policies(void **state)
+{
+    (void)state;
+    const sulfur_vec2d touching[] = {{0,0},{-2,-1},{-2,1},{0,0},{2,1},{2,-1},{0,0},{0,0}};
+    sulfur_primitive_extrusion_desc desc = {.cross_section = touching, .cross_section_count = 8,
+        .spine = upright_spine, .spine_count = 2, .closed_profile = true,
+        .begin_cap = true, .end_cap = true, .retain_sources = true};
+    sulfur_extrusion_options policy = {0};
+    sulfur_extrusion_result result;
+    sulfur_primitive_mesh *mesh;
+    assert_int_equal(sulfur_primitive_extrusion_ex(&desc,NULL,&policy,&mesh,&result),SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_null(mesh);
+    assert_int_equal(result.failure,SULFUR_EXTRUSION_BEGIN_CAP);
+    assert_int_equal(result.cap_failure[0],SULFUR_POLYGON_INTERSECTING_BOUNDARY);
+
+    policy.split_touching_caps = true;
+    const sulfur_primitive_options options = {.tangents = true};
+    assert_int_equal(sulfur_primitive_extrusion_ex(&desc,&options,&policy,&mesh,&result),SULFUR_STATUS_SUCCESS);
+    check_primitive(mesh,3);
+    assert_int_equal(result.split_caps,3);
+    assert_int_equal(result.omitted_caps,0);
+    assert_int_equal(mesh->geometry.index_count,48);
+    assert_int_equal(mesh->sections[0].geometry.index_count,36);
+    assert_int_equal(mesh->sections[1].geometry.index_count,6);
+    assert_int_equal(mesh->sections[2].geometry.index_count,6);
+    assert_non_null(mesh->geometry.tangents);
+    for (unsigned end = 0; end < 2; ++end) {
+        const sulfur_primitive_section *section = &mesh->sections[1U + end];
+        unsigned signs = 0;
+        for (uint32_t i = 0; i < section->geometry.index_count; ++i) {
+            const uint32_t at = section->geometry.first_index + i;
+            const uint32_t vertex = mesh->indices[at], source = mesh->source_vertices[vertex];
+            assert_int_equal(mesh->source_cells[at / 3U],UINT32_MAX - end);
+            assert_int_equal(source / 8U,end);
+            signs |= 1U << (mesh->positions[vertex].x < 0);
+            assert_float_equal(mesh->normals[vertex].y,end != 0 ? 1 : -1,1e-6);
+            assert_float_equal(mesh->texcoords[vertex].x,(touching[source % 8U].x + 2) / 4,1e-6);
+        }
+        assert_int_equal(signs,3);
+    }
+    sulfur_primitive_mesh_destroy(mesh);
+
+    const sulfur_vec2d crossed[] = {{0,0},{2,2},{0,2},{2,0},{0,0}};
+    desc.cross_section = crossed;
+    desc.cross_section_count = 5;
+    policy.omit_invalid_caps = true;
+    assert_int_equal(sulfur_primitive_extrusion_ex(&desc,NULL,&policy,&mesh,&result),SULFUR_STATUS_SUCCESS);
+    check_primitive(mesh,1);
+    assert_int_equal(result.omitted_caps,3);
+    assert_int_equal(result.split_caps,0);
+    assert_int_equal(mesh->geometry.index_count,24);
+    sulfur_primitive_mesh_destroy(mesh);
+    policy.max_polygon_work = 2;
+    assert_int_equal(sulfur_primitive_extrusion_ex(&desc,NULL,&policy,&mesh,&result),SULFUR_STATUS_INVALID_RANGE);
+    assert_null(mesh);
+    assert_int_equal(result.polygon_failure,SULFUR_POLYGON_WORK_LIMIT);
+    const bool cancel = true;
+    policy.cancelled = extrusion_cancel;
+    policy.cancel_user = (void *)&cancel;
+    assert_int_equal(sulfur_primitive_extrusion_ex(&desc,NULL,&policy,&mesh,&result),SULFUR_STATUS_RESOURCE_BUSY);
+    assert_null(mesh);
+    assert_int_equal(result.failure,SULFUR_EXTRUSION_CANCELLED);
+}
+
+static void test_extrusion_coordinate_precision(void **state)
+{
+    (void)state;
+    const double scales[] = {1e-30,1e30};
+    for (unsigned i = 0; i < 2; ++i) {
+        const double scale = scales[i];
+        const sulfur_vec2d profile[] = {{0,0},{0,scale},{scale,scale},{scale,0}};
+        const sulfur_vec3d spine[] = {{0,0,0},{scale,scale,0}};
+        const sulfur_primitive_extrusion_desc desc = {.cross_section = profile,.cross_section_count = 4,
+            .spine = spine,.spine_count = 2,.begin_cap = true,.end_cap = true};
+        sulfur_primitive_mesh *mesh;
+        assert_int_equal(sulfur_primitive_extrusion(&desc,NULL,&mesh),SULFUR_STATUS_SUCCESS);
+        assert_int_equal(mesh->geometry.index_count,30);
+        sulfur_primitive_mesh_destroy(mesh);
+    }
+    const sulfur_vec3d placed[] = {{1e10,0,0},{1e10,1,0}};
+    sulfur_primitive_extrusion_desc desc = {.cross_section = square_profile,.cross_section_count = 5,
+        .spine = placed,.spine_count = 2,.begin_cap = true,.end_cap = true,.closed_profile = true};
+    sulfur_extrusion_result result;
+    sulfur_primitive_mesh *mesh;
+    assert_int_equal(sulfur_primitive_extrusion_ex(&desc,NULL,NULL,&mesh,&result),SULFUR_STATUS_INVALID_RANGE);
+    assert_int_equal(result.failure,SULFUR_EXTRUSION_PRECISION);
+    assert_null(mesh);
+    desc.origin = placed[0];
+    assert_int_equal(sulfur_primitive_extrusion_ex(&desc,NULL,NULL,&mesh,&result),SULFUR_STATUS_SUCCESS);
+    check_primitive(mesh,3);
+    sulfur_primitive_mesh_destroy(mesh);
+
+    const sulfur_vec3d bent[] = {{0,0,0},{0,1,0},{2,2,0}};
+    const sulfur_vec2d wide[] = {{2,1}};
+    desc.spine = bent;
+    desc.spine_count = 3;
+    desc.origin = (sulfur_vec3d){0};
+    desc.scales = wide;
+    desc.scale_count = 1;
+    desc.retain_sources = true;
+    assert_int_equal(sulfur_primitive_extrusion_ex(&desc,NULL,NULL,&mesh,&result),SULFUR_STATUS_SUCCESS);
+    assert_true(result.split_side_cells > 0);
+    unsigned crossing_vertices = 0;
+    for (uint32_t i = 0; i < mesh->geometry.vertex_count; ++i)
+        crossing_vertices += mesh->source_vertices[i] == UINT32_MAX;
+    assert_int_equal(crossing_vertices,result.split_side_cells * 2U);
+    check_primitive(mesh,3);
+    sulfur_primitive_mesh_destroy(mesh);
+}
+
 static void test_oriented_tangents_and_invalid_inputs(void **state)
 {
     (void)state;
@@ -684,6 +799,7 @@ int main(void)
         cmocka_unit_test(test_nurbs_curves), cmocka_unit_test(test_nurbs_surfaces), cmocka_unit_test(test_nurbs_trimming_and_boundaries),
         cmocka_unit_test(test_extrusion_primitive), cmocka_unit_test(test_extrusion_frames_and_seams),
         cmocka_unit_test(test_extrusion_concave_cap),
+        cmocka_unit_test(test_extrusion_cap_policies), cmocka_unit_test(test_extrusion_coordinate_precision),
         cmocka_unit_test(test_oriented_tangents_and_invalid_inputs),
 #ifdef __linux__
         cmocka_unit_test(test_primitive_allocation_failures),

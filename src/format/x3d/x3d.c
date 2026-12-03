@@ -34,6 +34,8 @@ enum element {
 
 struct x3d_extrusion {
     sulfur_primitive_extrusion_desc desc;
+    sulfur_mesh_mappings mappings;
+    void *mapping_storage;
     void *fields[4];
 };
 
@@ -137,6 +139,7 @@ struct sulfur_x3d {
     uint32_t document_index, mesh_offset, material_offset, camera_offset, light_offset;
     uint32_t default_view, inline_count;
     bool default_headlight, canonical_source, bindings_published;
+    bool inline_geometry_bound;
     struct x3d_mesh *meshes;
     sulfur_x3d_scene_info info;
     size_t diagnostic_capacity;
@@ -696,6 +699,7 @@ static void destroy_extrusion(struct x3d_extrusion *extrusion)
 {
     if (extrusion == NULL) return;
     for (unsigned i = 0; i < 4; ++i) free(extrusion->fields[i]);
+    free(extrusion->mapping_storage);
     free(extrusion);
 }
 
@@ -3039,6 +3043,53 @@ static sulfur_status elevation_from_document(struct conversion *conversion, cons
     return status;
 }
 
+static const char *extrusion_diagnostic(const sulfur_extrusion_result *result, char *reason, size_t size)
+{
+    static const char *const fields[] = {
+        [SULFUR_EXTRUSION_CROSS_SECTION] = "crossSection", [SULFUR_EXTRUSION_SPINE] = "spine",
+        [SULFUR_EXTRUSION_SCALE] = "scale", [SULFUR_EXTRUSION_ORIENTATION] = "orientation",
+        [SULFUR_EXTRUSION_FRAME] = "spine", [SULFUR_EXTRUSION_SIDE] = "crossSection",
+        [SULFUR_EXTRUSION_BEGIN_CAP] = "crossSection", [SULFUR_EXTRUSION_END_CAP] = "crossSection",
+    };
+    static const char *const descriptions[] = {
+        [SULFUR_EXTRUSION_ARGUMENT] = "Invalid extrusion configuration",
+        [SULFUR_EXTRUSION_CROSS_SECTION] = "Invalid or insufficient cross-section coordinates",
+        [SULFUR_EXTRUSION_SPINE] = "Invalid spine coordinates or fewer than two distinct positions",
+        [SULFUR_EXTRUSION_SCALE] = "Scale must be finite and positive with one value or one per spine point",
+        [SULFUR_EXTRUSION_ORIENTATION] = "Orientation requires a finite axis and angle with one value or one per spine point",
+        [SULFUR_EXTRUSION_FRAME] = "Cannot construct a finite spine-aligned frame",
+        [SULFUR_EXTRUSION_SIDE] = "Side cell triangulation failed",
+        [SULFUR_EXTRUSION_BEGIN_CAP] = "Beginning cap triangulation failed",
+        [SULFUR_EXTRUSION_END_CAP] = "Ending cap triangulation failed",
+        [SULFUR_EXTRUSION_NORMALS] = "Normal generation failed",
+        [SULFUR_EXTRUSION_PRECISION] = "Geometry exceeds representable coordinate precision",
+        [SULFUR_EXTRUSION_LIMIT] = "Extrusion exceeds its geometry limits",
+        [SULFUR_EXTRUSION_ALLOCATION] = "Extrusion allocation failed",
+        [SULFUR_EXTRUSION_CANCELLED] = "Extrusion generation cancelled",
+    };
+    const char *message = descriptions[result->failure];
+    size_t used = (size_t)snprintf(reason, size, "%s", message != NULL ? message : "Extrusion generation failed");
+    if (result->spine_point != UINT32_MAX && used < size)
+        used += (size_t)snprintf(reason + used, size - used, " at spine point %u", result->spine_point + 1U);
+    if (result->profile_corner != UINT32_MAX && used < size)
+        used += (size_t)snprintf(reason + used, size - used, ", cross-section corner %u", result->profile_corner + 1U);
+    if (result->polygon_failure != SULFUR_POLYGON_VALID && used < size)
+        snprintf(reason + used, size - used, " (%s)", sulfur_polygon_failure_string(result->polygon_failure));
+    return result->failure < sizeof(fields) / sizeof(*fields) ? fields[result->failure] : NULL;
+}
+
+static const char *extrusion_split_message(unsigned mask)
+{
+    return mask == 3 ? "Both caps triangulated as two outlines meeting at one authored point" :
+        mask == 1 ? "Beginning cap triangulated as two outlines meeting at one authored point" :
+        "Ending cap triangulated as two outlines meeting at one authored point";
+}
+
+static bool extrusion_deadline(void *user)
+{
+    return asset_deadline_status(user) != SULFUR_STATUS_SUCCESS;
+}
+
 static sulfur_status extrusion_from_document(struct conversion *conversion, const sulfur_x3d_node *node,
     struct x3d_mesh *mesh)
 {
@@ -3063,27 +3114,27 @@ static sulfur_status extrusion_from_document(struct conversion *conversion, cons
     if (!isfinite(crease) || crease < 0) {
         return invalid_field(conversion, node, "creaseAngle", "Crease angle must be finite and nonnegative");
     }
-    if (profile_count < 2 || spine_count < 2) {
-        return SULFUR_STATUS_SUCCESS;
-    }
     if (profile_count > 4096 || spine_count > X3D_GEOMETRY_ITEMS ||
-        (uint64_t)(profile_count - 1) * (spine_count - 1) > X3D_GEOMETRY_ITEMS / 6U) {
+        scale_count > X3D_GEOMETRY_ITEMS || rotation_count > X3D_GEOMETRY_ITEMS ||
+        (profile_count > 1 && spine_count > 1 &&
+            (uint64_t)(profile_count - 1) * (spine_count - 1) > X3D_GEOMETRY_ITEMS / 6U)) {
         return geometry_limit(conversion, node, "spine", "Extrusion exceeds the geometry item limit");
     }
-    const size_t used_scales = scale_count > spine_count ? spine_count : scale_count;
-    const size_t used_rotations = rotation_count > spine_count ? spine_count : rotation_count;
     const size_t available = conversion->composition->config->composition.max_geometry_bytes -
         conversion->composition->geometry_bytes - conversion->model->geometry_bytes;
-    if (available <= sizeof(*mesh)) {
+    const uint64_t field_bytes = sizeof(*mesh) + sizeof(struct x3d_extrusion) +
+        profile_count * sizeof(sulfur_vec2d) + spine_count * sizeof(sulfur_vec3d) +
+        scale_count * sizeof(sulfur_vec2d) + rotation_count * sizeof(sulfur_vec4d);
+    if (available <= field_bytes) {
         return geometry_limit(conversion, node, NULL, "Extrusion exceeds the composition geometry limit");
     }
-    sulfur_vec2d *profile_values = profile != NULL ? calloc(profile_count, sizeof(*profile_values)) : NULL;
-    sulfur_vec3d *spine_values = spine != NULL ? calloc(spine_count, sizeof(*spine_values)) : NULL;
-    sulfur_vec2d *scales = used_scales != 0 ? calloc(used_scales, sizeof(*scales)) : NULL;
-    sulfur_vec4d *orientations = used_rotations != 0 ? calloc(used_rotations, sizeof(*orientations)) : NULL;
+    sulfur_vec2d *profile_values = profile != NULL && profile_count != 0 ? calloc(profile_count, sizeof(*profile_values)) : NULL;
+    sulfur_vec3d *spine_values = spine != NULL && spine_count != 0 ? calloc(spine_count, sizeof(*spine_values)) : NULL;
+    sulfur_vec2d *scales = scale_count != 0 ? calloc(scale_count, sizeof(*scales)) : NULL;
+    sulfur_vec4d *orientations = rotation_count != 0 ? calloc(rotation_count, sizeof(*orientations)) : NULL;
     sulfur_status status = SULFUR_STATUS_SUCCESS;
-    if ((profile != NULL && profile_values == NULL) || (spine != NULL && spine_values == NULL) ||
-        (used_scales != 0 && scales == NULL) || (used_rotations != 0 && orientations == NULL)) {
+    if ((profile != NULL && profile_count != 0 && profile_values == NULL) || (spine != NULL && spine_count != 0 && spine_values == NULL) ||
+        (scale_count != 0 && scales == NULL) || (rotation_count != 0 && orientations == NULL)) {
         status = SULFUR_STATUS_ALLOCATION_FAILED;
         goto cleanup;
     }
@@ -3093,45 +3144,41 @@ static sulfur_status extrusion_from_document(struct conversion *conversion, cons
     for (size_t i = 0; spine != NULL && i < spine_count; ++i) {
         spine_values[i] = coordinate_value(spine->value.numbers + i * 3);
     }
-    for (size_t i = 0; i < used_scales; ++i) {
+    for (size_t i = 0; i < scale_count; ++i) {
         scales[i] = (sulfur_vec2d){scale->value.numbers[i * 2], scale->value.numbers[i * 2 + 1]};
-        if (scales[i].x <= 0 || scales[i].y <= 0) {
-            status = invalid_field(conversion, node, "scale", "Extrusion scale components must be positive");
-            goto cleanup;
-        }
     }
-    for (size_t i = 0; i < used_rotations; ++i) {
+    for (size_t i = 0; i < rotation_count; ++i) {
         const double *r = rotation->value.numbers + i * 4;
         const double angle = r[3] * conversion->angle_unit;
-        if (!isfinite(angle) || (angle != 0 && r[0] == 0 && r[1] == 0 && r[2] == 0)) {
-            status = invalid_field(conversion, node, "orientation", "A nonzero rotation requires a finite angle and nonzero axis");
-            goto cleanup;
-        }
         orientations[i] = (sulfur_vec4d){r[0],r[1],r[2],angle};
     }
 
     const sulfur_vec2d *points = profile != NULL ? profile_values : default_profile;
     const sulfur_vec3d *path = spine != NULL ? spine_values : default_spine;
-    const sulfur_vec2d last_profile = points[profile_count - 1];
-    const sulfur_vec3d last_spine = path[spine_count - 1];
-    const bool closed_profile = points[0].x == last_profile.x && points[0].y == last_profile.y;
-    const bool closed_spine = path[0].x == last_spine.x && path[0].y == last_spine.y && path[0].z == last_spine.z;
-    if (fmax(fabs(path[0].x), fmax(fabs(path[0].y), fabs(path[0].z))) > 65536) {
+    const bool closed_profile = profile_count > 1 && points[0].x == points[profile_count - 1].x &&
+        points[0].y == points[profile_count - 1].y;
+    const bool closed_spine = spine_count > 1 && path[0].x == path[spine_count - 1].x &&
+        path[0].y == path[spine_count - 1].y && path[0].z == path[spine_count - 1].z;
+    if (spine_count != 0 && fmax(fabs(path[0].x), fmax(fabs(path[0].y), fabs(path[0].z))) > 65536) {
         mesh->origin = path[0];
         mesh->rebased = true;
     }
     const sulfur_primitive_extrusion_desc extrusion = {.cross_section = points, .spine = path, .scales = scales,
         .orientations = orientations, .cross_section_count = (uint32_t)profile_count, .spine_count = (uint32_t)spine_count,
-        .scale_count = (uint32_t)used_scales, .orientation_count = (uint32_t)used_rotations,
+        .scale_count = (uint32_t)scale_count, .orientation_count = (uint32_t)rotation_count,
         .origin = mesh->origin, .crease_radians = fmin(crease, SULFUR_MATH_PI_F64),
-        .max_indices = X3D_GEOMETRY_ITEMS, .max_retained_bytes = available - sizeof(*mesh),
+        .max_indices = X3D_GEOMETRY_ITEMS, .max_retained_bytes = available - field_bytes,
         .closed_profile = closed_profile, .closed_spine = closed_spine,
         .begin_cap = document_boolean(conversion, node, "beginCap"),
         .end_cap = document_boolean(conversion, node, "endCap"),
         .reverse_winding = !document_boolean(conversion, node, "ccw"), .retain_sources = true};
     mesh->geometry_type = "Extrusion";
     mesh->solid = document_boolean(conversion, node, "solid");
-    status = sulfur_primitive_extrusion(&extrusion, NULL, &mesh->primitive);
+    const sulfur_extrusion_options options = {
+        .split_touching_caps = conversion->composition->config->recover_malformed_assets,
+        .cancelled = conversion_cancelled, .cancel_user = conversion->composition};
+    sulfur_extrusion_result result;
+    status = sulfur_primitive_extrusion_ex(&extrusion, NULL, &options, &mesh->primitive, &result);
     if (status == SULFUR_STATUS_SUCCESS) {
         mesh->extrusion = malloc(sizeof(*mesh->extrusion));
         if (mesh->extrusion == NULL) {
@@ -3139,13 +3186,26 @@ static sulfur_status extrusion_from_document(struct conversion *conversion, cons
         } else {
             *mesh->extrusion = (struct x3d_extrusion){.desc = extrusion,
                 .fields = {profile_values,spine_values,scales,orientations}};
+            if (result.split_caps != 0) {
+                sulfur_x3d_document_diagnostic diagnostic;
+                conversion_diagnostic(&diagnostic, SULFUR_X3D_DIAGNOSTIC_FIELD, node, "crossSection",
+                    extrusion_split_message(result.split_caps));
+                diagnostic_source_at(&diagnostic, document, node);
+                diagnostic.recovered = true;
+                record_diagnostic(conversion->model, &diagnostic);
+            }
             return status;
         }
     }
-    if (status == SULFUR_STATUS_INVALID_ARGUMENT) {
-        status = invalid_field(conversion, node, "crossSection", "Extrusion cap requires a simple polygon");
-    } else if (status == SULFUR_STATUS_INVALID_RANGE) {
-        status = geometry_limit(conversion, node, NULL, "Extrusion exceeds precision or geometry limits");
+    if (result.failure != SULFUR_EXTRUSION_VALID) {
+        char reason[192];
+        const char *field = extrusion_diagnostic(&result, reason, sizeof(reason));
+        const bool resource = result.failure == SULFUR_EXTRUSION_LIMIT ||
+            result.failure == SULFUR_EXTRUSION_ALLOCATION || result.failure == SULFUR_EXTRUSION_CANCELLED ||
+            result.polygon_failure == SULFUR_POLYGON_WORK_LIMIT;
+        conversion_diagnostic(conversion->diagnostic, resource ? SULFUR_X3D_DIAGNOSTIC_LIMIT :
+            SULFUR_X3D_DIAGNOSTIC_FIELD, node, field, reason);
+        diagnostic_source_at(conversion->diagnostic, document, node);
     }
 cleanup:
     free(orientations);
@@ -4352,7 +4412,18 @@ static sulfur_status resolve_geometry(struct conversion *conversion, const sulfu
         }
     }
     bytes += mesh->text.line_count * sizeof(*mesh->text.lines);
-    if (status == SULFUR_STATUS_SUCCESS && (mesh->asset.section_count != 0 || mesh->is_text)) {
+    if (status == SULFUR_STATUS_SUCCESS && mesh->extrusion != NULL && mesh->primitive != NULL) {
+        size_t mapped;
+        const size_t available = conversion->composition->config->composition.max_geometry_bytes -
+            conversion->composition->geometry_bytes - conversion->model->geometry_bytes;
+        status = sulfur_mesh_map_primitive_sources(mesh->primitive, bytes < available ? available - (size_t)bytes : 0,
+            &mesh->extrusion->mappings, &mesh->extrusion->mapping_storage, &mapped);
+        if (status == SULFUR_STATUS_INVALID_RANGE)
+            status = geometry_limit(conversion, node, "crossSection", "Extrusion source maps exceed the composition limit");
+        bytes += mapped;
+    }
+    if (status == SULFUR_STATUS_SUCCESS && (mesh->asset.section_count != 0 || mesh->is_text ||
+        (mesh->extrusion != NULL && node->def != NULL))) {
         if (bytes > conversion->composition->config->composition.max_geometry_bytes -
         conversion->composition->geometry_bytes - conversion->model->geometry_bytes) {
             conversion_diagnostic(conversion->diagnostic, SULFUR_X3D_DIAGNOSTIC_LIMIT, node, NULL,
@@ -4417,7 +4488,7 @@ static sulfur_status shape_resources(struct conversion *conversion, const sulfur
     if (status == SULFUR_STATUS_SUCCESS) {
         struct x3d_mesh *mesh = conversion->model->bindings[geometry->id].geometry;
         binding->published.font_style = conversion->model->bindings[geometry->id].published.font_style;
-        if (mesh != NULL && mesh->asset.section_count != 0) {
+        if (mesh != NULL && (mesh->asset.section_count != 0 || mesh->extrusion != NULL)) {
             binding->shape_geometry = mesh;
             binding->next_shape = mesh->first_shape;
             mesh->first_shape = shape->id;
@@ -4463,7 +4534,8 @@ static sulfur_scene_mesh scene_mesh_descriptor(const struct x3d_mesh *mesh)
     static const uint32_t back_slots[6] = {1, 1, 1, 1, 1, 1};
     return (sulfur_scene_mesh){.name = mesh->geometry_type != NULL ? mesh->geometry_type : "X3D primitive",
         .geometry = mesh->asset, .material_slots = front_slots, .shared_materials = mesh->shared_materials,
-        .back_material_slots = back_slots};
+        .back_material_slots = back_slots,
+        .source_mappings = mesh->extrusion != NULL ? &mesh->extrusion->mappings : NULL};
 }
 
 static sulfur_status publish_mesh(struct conversion *conversion, struct x3d_binding *resource,
@@ -4569,7 +4641,8 @@ static sulfur_status publish_resources(struct conversion *conversion)
     sulfur_status status = SULFUR_STATUS_SUCCESS;
     for (uint32_t i = 0; i < conversion->model->binding_count && status == SULFUR_STATUS_SUCCESS; ++i) {
         struct x3d_binding *binding = &conversion->model->bindings[i];
-        if (binding->geometry != NULL && binding->geometry->asset.section_count != 0) {
+        if (binding->geometry != NULL &&
+            (binding->geometry->asset.section_count != 0 || binding->geometry->extrusion != NULL)) {
             if (binding->geometry->index == UINT32_MAX) status = publish_mesh(conversion,binding,scratch,scratch+count);
             else binding->published.mesh = binding->geometry->index;
         }
@@ -7038,6 +7111,9 @@ static bool matches_route_target(const sulfur_x3d *model, const sulfur_x3d_node 
     case ROUTE_TEXT:
         return candidate->shape_geometry != NULL && candidate->shape_geometry->routed_text &&
             model->bindings[node->id].geometry == candidate->shape_geometry;
+    case ROUTE_EXTRUSION:
+        return candidate->shape_geometry != NULL && candidate->shape_geometry->extrusion != NULL &&
+            model->bindings[node->id].geometry == candidate->shape_geometry;
     default:
         return false;
     }
@@ -7425,7 +7501,7 @@ static sulfur_status prepare_route_field(struct conversion *conversion, const st
                 }
             }
         } else if (kind == ROUTE_MATERIAL || kind == ROUTE_TEXTURE || kind == ROUTE_COORDINATE || kind == ROUTE_NORMAL ||
-            kind == ROUTE_INDEX || kind == ROUTE_TEXT) {
+            kind == ROUTE_INDEX || kind == ROUTE_TEXT || kind == ROUTE_EXTRUSION) {
             if (kind == ROUTE_COORDINATE || kind == ROUTE_NORMAL) {
                 const sulfur_x3d_field *authored = sulfur_x3d_find_field(scope->document,source->id,
                     kind == ROUTE_COORDINATE ? "point" : "vector");
@@ -7441,7 +7517,8 @@ static sulfur_status prepare_route_field(struct conversion *conversion, const st
             if (record->target_count != 0) {
                 record->targets = malloc(record->target_count*sizeof(*record->targets));
                 if (record->targets == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
-                if (kind == ROUTE_COORDINATE || kind == ROUTE_NORMAL || kind == ROUTE_INDEX || kind == ROUTE_TEXT) {
+                if (kind == ROUTE_COORDINATE || kind == ROUTE_NORMAL || kind == ROUTE_INDEX || kind == ROUTE_TEXT ||
+                    kind == ROUTE_EXTRUSION) {
                     record->target_meshes = calloc(record->target_count,sizeof(*record->target_meshes));
                     if (record->target_meshes == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
                 }
@@ -7803,13 +7880,16 @@ static sulfur_status prepare_routes(struct composition *composition, const struc
         const struct x3d_mesh *geometry = scope->model->bindings[i].geometry;
         const bool indexed = geometry != NULL && (geometry->script_geometry || geometry->animated_polygon) &&
             geometry->geometry_source == i;
+        const bool extrusion = geometry != NULL && geometry->extrusion != NULL &&
+            geometry->geometry_source == i && source->def != NULL;
         if (source->use != NULL || (scope->model->bindings[i].published.definition == UINT32_MAX &&
-            !displacer && !motion && !utility && !script && !indexed)) continue;
+            !displacer && !motion && !utility && !script && !indexed && !extrusion)) continue;
         const bool sensor = x3d_sensor_kind(source->type) != SENSOR_NONE;
         const bool group = grouping_node(source->type);
         const bool inline_node = strcmp(source->type,"Inline") == 0;
         const bool hanim = hanim_transform(source->type) || strcmp(source->type,"HAnimSegment") == 0;
-        if (!sensor && !group && !inline_node && !hanim && !displacer && !motion && !utility && !script && !indexed) continue;
+        if (!sensor && !group && !inline_node && !hanim && !displacer && !motion && !utility && !script &&
+            !indexed && !extrusion) continue;
         if (root->node_count >= X3D_ROUTE_TARGET_LIMIT) return SULFUR_STATUS_INVALID_RANGE;
         uint32_t index;
         const enum x3d_route_node_kind kind = route_node_kind(source);
@@ -7820,12 +7900,15 @@ static sulfur_status prepare_routes(struct composition *composition, const struc
         const char *const displacer_fields[] = {"weight","coordIndex","displacements"};
         const char *const utility_fields[] = {"set_boolean","inputTrue","inputFalse","inputNegate","triggerTime",
             "set_triggerTime","triggerTrue","integerKey","triggerValue","next","previous","set_fraction","key","keyValue","value_changed"};
-        const char *const *fields[] = {sensor_fields,group_fields,inline_fields,hanim_fields,displacer_fields,utility_fields};
+        const char *const extrusion_fields[] = {"set_crossSection","set_spine","set_scale","set_orientation"};
+        const char *const *fields[] = {sensor_fields,group_fields,inline_fields,hanim_fields,displacer_fields,utility_fields,
+            extrusion_fields};
         const size_t counts[] = {sensor ? sizeof(sensor_fields)/sizeof(*sensor_fields) : 0,
             group ? sizeof(group_fields)/sizeof(*group_fields) : 0,
             inline_node ? sizeof(inline_fields)/sizeof(*inline_fields) : 0,
             hanim ? sizeof(hanim_fields)/sizeof(*hanim_fields) : 0, displacer ? sizeof(displacer_fields)/sizeof(*displacer_fields) : 0,
-            utility ? sizeof(utility_fields)/sizeof(*utility_fields) : 0};
+            utility ? sizeof(utility_fields)/sizeof(*utility_fields) : 0,
+            extrusion ? sizeof(extrusion_fields)/sizeof(*extrusion_fields) : 0};
         const unsigned version = (unsigned)strtoul(document->version,NULL,10);
         for (size_t set = 0; set < sizeof(fields)/sizeof(*fields); ++set) {
             for (size_t j = 0; j < counts[set] && status == SULFUR_STATUS_SUCCESS; ++j) {
@@ -8068,11 +8151,15 @@ static sulfur_status publish_hierarchy(struct composition *composition, sulfur_s
     if (status != SULFUR_STATUS_SUCCESS) {
         return status;
     }
+    const bool prior_inline_geometry = model->inline_geometry_bound;
+    instance->model->inline_geometry_bound = true;
     for (uint32_t i = instance->first_route_node; instance->scope != 0 && i < composition->root->node_count; ++i) {
         const struct x3d_route_node *route = &composition->root->route_nodes[i];
+        if (route->kind == ROUTE_EXTRUSION && !prior_inline_geometry) continue;
         for (uint32_t j = 0; route->target_meshes != NULL && j < route->target_count; ++j) {
             const struct x3d_mesh *mesh = route->target_meshes[j];
-            if (mesh == NULL || (mesh->explicit_mesh == NULL && !mesh->script_geometry && !mesh->routed_text)) continue;
+            if (mesh == NULL || (mesh->explicit_mesh == NULL && !mesh->script_geometry && !mesh->routed_text &&
+                mesh->extrusion == NULL)) continue;
             if (instance->mesh_copies == NULL) {
                 instance->mesh_copies = calloc(model->asset->mesh_count,sizeof(*instance->mesh_copies));
                 if (instance->mesh_copies == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
@@ -8095,7 +8182,8 @@ static sulfur_status publish_hierarchy(struct composition *composition, sulfur_s
     if (instance->mesh_copies != NULL) {
         for (uint32_t i = instance->first_route_node; i < composition->root->node_count; ++i) {
             struct x3d_route_node *route = &composition->root->route_nodes[i];
-            if ((route->kind == ROUTE_INDEX || route->kind == ROUTE_TEXT) && route->generated_mesh != NULL &&
+            if ((route->kind == ROUTE_INDEX || route->kind == ROUTE_TEXT || route->kind == ROUTE_EXTRUSION) &&
+                route->generated_mesh != NULL &&
                 route->generated_mesh->index != UINT32_MAX) {
                 const uint32_t copy = instance->mesh_copies[route->generated_mesh->index];
                 if (copy != 0) route->generated_mesh_index = copy-1;
@@ -11066,17 +11154,20 @@ static sulfur_status update_route_geometry(sulfur_x3d_runtime *runtime,const str
 struct x3d_generated_geometry {
     sulfur_primitive_mesh *primitive;
     sulfur_mesh_section sections[6];
+    sulfur_mesh_mappings mappings;
+    void *mapping_storage;
 };
 
 static void release_generated_geometry(void *owner)
 {
     struct x3d_generated_geometry *geometry = owner;
     sulfur_primitive_mesh_destroy(geometry->primitive);
+    free(geometry->mapping_storage);
     free(geometry);
 }
 
 static sulfur_status replace_generated_geometry(sulfur_x3d_runtime *runtime, uint32_t mesh,
-    const struct x3d_mesh *original, sulfur_primitive_mesh *primitive)
+    const struct x3d_mesh *original, sulfur_primitive_mesh *primitive, size_t limit, size_t field_bytes)
 {
     struct x3d_generated_geometry *owner = calloc(1,sizeof(*owner));
     if (owner == NULL) {
@@ -11084,19 +11175,34 @@ static sulfur_status replace_generated_geometry(sulfur_x3d_runtime *runtime, uin
         return SULFUR_STATUS_ALLOCATION_FAILED;
     }
     owner->primitive = primitive;
-    sulfur_mesh_asset geometry;
-    sulfur_status status = sulfur_mesh_asset_from_primitive(primitive,owner->sections,
-        sizeof(owner->sections)/sizeof(*owner->sections),&geometry);
+    sulfur_mesh_asset geometry = {0};
+    sulfur_status status = primitive != NULL ? sulfur_mesh_asset_from_primitive(primitive,owner->sections,
+        sizeof(owner->sections)/sizeof(*owner->sections),&geometry) : SULFUR_STATUS_SUCCESS;
     if (status == SULFUR_STATUS_SUCCESS) {
         for (uint32_t i = 0; i < geometry.section_count; ++i) {
             owner->sections[i].material = 0;
             owner->sections[i].double_sided = !original->solid;
             owner->sections[i].single_sided = original->solid;
         }
-        const size_t size = sizeof(*owner) + sizeof(*primitive) +
-            (size_t)geometry.vertex_count*(2*sizeof(sulfur_vec3f)+sizeof(sulfur_vec2f)) +
-            (size_t)geometry.index_count*sizeof(uint32_t) + primitive->section_count*sizeof(*primitive->sections);
-        status = sulfur_scene_instance_replace_mesh_geometry(runtime->instance,mesh,&geometry,size,owner,release_generated_geometry);
+        size_t size = sizeof(*owner) + field_bytes;
+        if (primitive != NULL) {
+            size += sizeof(*primitive) +
+                (size_t)geometry.vertex_count * (2 * sizeof(sulfur_vec3f) + sizeof(sulfur_vec2f)) +
+                (size_t)geometry.index_count * sizeof(uint32_t) + primitive->section_count * sizeof(*primitive->sections);
+        }
+        if (primitive != NULL && original->extrusion != NULL) {
+            size += (size_t)geometry.vertex_count * 2 * sizeof(uint32_t) +
+                (size_t)(geometry.index_count / 3U) * sizeof(uint32_t);
+            size_t mapped;
+            status = sulfur_mesh_map_primitive_sources(primitive, size < limit ? limit - size : 0,
+                &owner->mappings, &owner->mapping_storage, &mapped);
+            size += mapped;
+        }
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_scene_instance_replace_mesh_geometry_ex(runtime->instance, mesh, &geometry,
+                owner->mapping_storage != NULL ? &owner->mappings : NULL, size, limit, original->extrusion != NULL,
+                owner, release_generated_geometry);
+        }
     }
     if (status != SULFUR_STATUS_SUCCESS) release_generated_geometry(owner);
     return status;
@@ -11129,7 +11235,7 @@ static sulfur_status update_nurbs_geometry(sulfur_x3d_runtime *runtime, uint32_t
     sulfur_primitive_mesh *primitive = NULL;
     sulfur_status status = sulfur_nurbs_surface_tessellate(&surface,&settings,&primitive);
     if (status == SULFUR_STATUS_SUCCESS)
-        status = replace_generated_geometry(runtime,mesh,original,primitive);
+        status = replace_generated_geometry(runtime,mesh,original,primitive,64U << 20,0);
     free(points);
     return status;
 }
@@ -11143,8 +11249,7 @@ static sulfur_status update_extrusion(sulfur_x3d_runtime *runtime, uint32_t inde
         strcmp(name,"set_scale") == 0 ? 2 : 3;
     const unsigned components[] = {2,3,2,4};
     const size_t tuples = count / components[field];
-    if (count % components[field] != 0 || tuples > (field == 0 ? 4096U : X3D_GEOMETRY_ITEMS) ||
-        (field < 2 && tuples < 2)) return SULFUR_STATUS_INVALID_RANGE;
+    if (count % components[field] != 0 || tuples > (field == 0 ? 4096U : X3D_GEOMETRY_ITEMS)) return SULFUR_STATUS_INVALID_RANGE;
     struct x3d_extrusion *edit = runtime->nodes[index].extrusion;
     if (edit == NULL) {
         edit = calloc(1,sizeof(*edit));
@@ -11156,6 +11261,18 @@ static sulfur_status update_extrusion(sulfur_x3d_runtime *runtime, uint32_t inde
     const uint32_t counts[] = {previous->cross_section_count,previous->spine_count,previous->scale_count,previous->orientation_count};
     const void *const previous_values[] = {previous->cross_section,previous->spine,previous->scales,previous->orientations};
     const size_t sizes[] = {sizeof(sulfur_vec2d),sizeof(sulfur_vec3d),sizeof(sulfur_vec2d),sizeof(sulfur_vec4d)};
+    const sulfur_x3d_config *authored = sulfur_x3d_get_config(node->document);
+    const sulfur_x3d_runtime *root = runtime->root;
+    const size_t composition_limit = root->model->composition_limits.max_geometry_bytes;
+    const size_t retained = root->inline_retained[0];
+    const size_t limit = retained >= composition_limit ? 0 : composition_limit - retained;
+    const size_t geometry_limit = limit < authored->composition.max_geometry_bytes ? limit :
+        authored->composition.max_geometry_bytes;
+    size_t field_bytes = sizeof(*edit) + tuples * sizes[field];
+    for (unsigned i = 0; i < 4; ++i) {
+        if (i != field && edit->fields[i] != NULL) field_bytes += counts[i] * sizes[i];
+    }
+    if (field_bytes >= geometry_limit) return SULFUR_STATUS_INVALID_RANGE;
     void *data = tuples == 0 ? NULL : calloc(tuples,sizes[field]);
     if (tuples != 0 && data == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
     sulfur_primitive_extrusion_desc desc = edit->desc;
@@ -11164,7 +11281,7 @@ static sulfur_status update_extrusion(sulfur_x3d_runtime *runtime, uint32_t inde
         for (size_t i = 0; i < tuples; ++i) path[i] = coordinate_value(values+i*3);
         desc.spine = path;
         desc.spine_count = (uint32_t)tuples;
-        desc.closed_spine = path[0].x == path[tuples-1].x && path[0].y == path[tuples-1].y && path[0].z == path[tuples-1].z;
+        desc.closed_spine = tuples > 1 && path[0].x == path[tuples-1].x && path[0].y == path[tuples-1].y && path[0].z == path[tuples-1].z;
     } else if (field == 3) {
         sulfur_vec4d *rotations = data;
         for (size_t i = 0; i < tuples; ++i) {
@@ -11179,7 +11296,7 @@ static sulfur_status update_extrusion(sulfur_x3d_runtime *runtime, uint32_t inde
         if (field == 0) {
             desc.cross_section = pairs;
             desc.cross_section_count = (uint32_t)tuples;
-            desc.closed_profile = pairs[0].x == pairs[tuples-1].x && pairs[0].y == pairs[tuples-1].y;
+            desc.closed_profile = tuples > 1 && pairs[0].x == pairs[tuples-1].x && pairs[0].y == pairs[tuples-1].y;
         } else {
             desc.scales = pairs;
             desc.scale_count = (uint32_t)tuples;
@@ -11189,18 +11306,31 @@ static sulfur_status update_extrusion(sulfur_x3d_runtime *runtime, uint32_t inde
         free(data);
         return SULFUR_STATUS_SUCCESS;
     }
-    sulfur_primitive_extrusion_desc rebuild = desc;
-    rebuild.scale_count = rebuild.scale_count > rebuild.spine_count ? rebuild.spine_count : rebuild.scale_count;
-    rebuild.orientation_count = rebuild.orientation_count > rebuild.spine_count ? rebuild.spine_count : rebuild.orientation_count;
-    rebuild.retain_sources = false;
-    rebuild.max_retained_bytes = 64U << 20;
+    const size_t available = geometry_limit - field_bytes;
+    if (desc.max_retained_bytes > available) desc.max_retained_bytes = available;
+    asset_deadline deadline = asset_deadline_start(authored->composition.max_duration_ms,NULL,NULL);
+    const sulfur_extrusion_options options = {.split_touching_caps = authored->recover_malformed_assets,
+        .cancelled = extrusion_deadline, .cancel_user = &deadline};
+    sulfur_extrusion_result result;
     sulfur_primitive_mesh *primitive = NULL;
-    sulfur_status status = sulfur_primitive_extrusion(&rebuild,NULL,&primitive);
+    sulfur_status status = sulfur_primitive_extrusion_ex(&desc,NULL,&options,&primitive,&result);
     if (status == SULFUR_STATUS_SUCCESS)
-        status = replace_generated_geometry(runtime,node->generated_mesh_index,node->generated_mesh,primitive);
+        status = replace_generated_geometry(runtime,node->generated_mesh_index,node->generated_mesh,primitive,
+            geometry_limit,field_bytes);
+    if (status != SULFUR_STATUS_SUCCESS && result.failure != SULFUR_EXTRUSION_VALID) {
+        char reason[192];
+        (void)extrusion_diagnostic(&result, reason, sizeof(reason));
+        runtime_diagnostic(runtime,index,SULFUR_X3D_DIAGNOSTIC_RUNTIME_UPDATE,name,NULL,reason);
+    } else if (status == SULFUR_STATUS_SUCCESS && result.split_caps != 0) {
+        sulfur_x3d_document_diagnostic recovered = runtime_diagnostic_value(runtime,index,
+            SULFUR_X3D_DIAGNOSTIC_FIELD,name,NULL,extrusion_split_message(result.split_caps));
+        recovered.recovered = true;
+        record_runtime_diagnostic(runtime->root,&recovered);
+    }
     if (status == SULFUR_STATUS_SUCCESS) {
         free(edit->fields[field]);
         edit->fields[field] = data;
+        desc.max_retained_bytes = previous->max_retained_bytes;
         edit->desc = desc;
     } else {
         free(data);
@@ -14511,7 +14641,9 @@ sulfur_status sulfur_x3d_runtime_complete_inline(sulfur_x3d_runtime *runtime,sul
         const sulfur_scene_node *inline_node = sulfur_scene_get_definition(asset->native_scene,node->definition);
         bool fits = true;
         for (unsigned i = 0; i < 3; ++i) {
-            fits &= job->model->retained_bytes[i] <= root->model->inline_retained_limit[i]-root->inline_retained[i];
+            const size_t available = root->model->inline_retained_limit[i]-root->inline_retained[i];
+            const size_t edits = i == 0 ? sulfur_scene_instance_mesh_edit_bytes(runtime->instance) : 0;
+            fits &= edits <= available && job->model->retained_bytes[i] <= available - edits;
         }
         if (inline_node == NULL || sulfur_scene_next_occurrence(asset,node->definition,UINT32_MAX) == UINT32_MAX) {
             status = SULFUR_STATUS_RESOURCE_BUSY;

@@ -3,6 +3,43 @@
 #include <stdlib.h>
 #include <string.h>
 
+sulfur_status sulfur_mesh_map_primitive_sources(const sulfur_primitive_mesh *mesh, size_t limit,
+    sulfur_mesh_mappings *mappings, void **storage, size_t *bytes)
+{
+    if (mappings == NULL || storage == NULL || bytes == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
+    *mappings = (sulfur_mesh_mappings){0};
+    *storage = NULL;
+    *bytes = 0;
+    if (mesh == NULL || mesh->source_vertices == NULL || mesh->position_ids == NULL || mesh->source_cells == NULL ||
+        mesh->indices == NULL || mesh->geometry.index_count % 3U != 0)
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    const uint64_t vertex_bytes = (uint64_t)mesh->geometry.vertex_count * sizeof(sulfur_mesh_vertex_source);
+    const uint64_t size = vertex_bytes + (uint64_t)mesh->geometry.index_count * sizeof(sulfur_mesh_corner_source);
+    if (size > limit || size > SIZE_MAX) return SULFUR_STATUS_INVALID_RANGE;
+    void *allocation = malloc((size_t)size);
+    if (allocation == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+    sulfur_mesh_vertex_source *vertices = allocation;
+    sulfur_mesh_corner_source *corners = (void *)((char *)allocation + (size_t)vertex_bytes);
+    for (uint32_t i = 0; i < mesh->geometry.vertex_count; ++i) {
+        vertices[i] = (sulfur_mesh_vertex_source){.position = mesh->source_vertices[i],
+            .control_point = UINT32_MAX, .skin = UINT32_MAX, .morph = UINT32_MAX, .boundary = mesh->position_ids[i]};
+    }
+    for (uint32_t i = 0; i < mesh->geometry.index_count; ++i) {
+        if (mesh->indices[i] >= mesh->geometry.vertex_count) {
+            free(allocation);
+            return SULFUR_STATUS_INVALID_RANGE;
+        }
+        corners[i] = (sulfur_mesh_corner_source){.corner = mesh->source_vertices[mesh->indices[i]],
+            .face = mesh->source_cells[i / 3U]};
+    }
+    *mappings = (sulfur_mesh_mappings){.vertices = vertices, .corners = corners,
+        .vertex_count = mesh->geometry.vertex_count, .corner_count = mesh->geometry.index_count,
+        .section_count = mesh->section_count, .tangents = mesh->geometry.tangents};
+    *storage = allocation;
+    *bytes = (size_t)size;
+    return SULFUR_STATUS_SUCCESS;
+}
+
 static size_t attribute_width(sulfur_mesh_attribute_kind kind)
 {
     return kind == SULFUR_MESH_TEXCOORD ? sizeof(sulfur_vec2f) : sizeof(sulfur_vec4f);

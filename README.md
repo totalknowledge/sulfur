@@ -2217,24 +2217,51 @@ placement from each spine point before writing local FP32 mesh positions.
 
 Side UVs follow accumulated distance along the profile and spine. Closed
 seams retain distinct UV vertices and share geometric identities where their
-positions coincide. The two caps use the same profile polygon, normalized
-against the larger profile extent for their UVs. The side, beginning cap and
-ending cap have separate section identities and the caps have independent
-flat normals. `crease_radians` controls smoothing across side-cell boundaries.
-Zero-area triangles are omitted. Valid input with no surface returns success
-and a null mesh. Cap boundaries must be simple and may be concave. The
-generator leaves authored surface intersections in place.
+positions coincide. Each requested cap closes its own outline, so an open
+side stays open. Cap UVs use the larger dimension of the original profile
+and follow its X and Z axes. Sides and caps have separate sections. Cap
+normals follow the transformed planes, and `crease_radians` controls smoothing
+across side-cell boundaries. Suitable side quads use the shared nonplanar
+triangulator. When two side boundary edges cross in the same plane, the two
+oriented pieces meet at the crossing, with separate UVs from their crossing
+edges. The generator preserves intersections between different surfaces.
 
 With `retain_sources`, `source_vertices` gives the authored spine index
 times `cross_section_count` plus the profile index, `position_ids` links
 coincident vertices at seams, and `source_cells` gives the row-major side
 cell per triangle. Beginning and ending cap triangles use `UINT32_MAX` and
-`UINT32_MAX - 1` as their cell IDs. The primitive owns the arrays. Set
+`UINT32_MAX - 1` as their cell IDs. A generated crossing corner has source
+vertex ID `UINT32_MAX`. The primitive owns the arrays. Set
 `max_profile_points`, `max_indices`, `max_working_bytes` or
 `max_retained_bytes` to override the defaults of 4,096 points, 2,000,000
 indices, 256 MiB working and 128 MiB retained. The optional `profile` output
 reports generation times, the conservative working allocation bound and
 retained mesh storage.
+
+`sulfur_primitive_extrusion` requires simple cap boundaries and supports
+concave outlines and collinear corners. `sulfur_primitive_extrusion_ex` adds
+work and cancellation limits and reports the failure stage, source indices,
+polygon work and the result for each requested cap. Enable `split_touching_caps`
+to fill two simple outlines with the same winding whose interiors are disjoint
+and whose boundaries meet at one repeated authored point. Enable
+`omit_invalid_caps` to keep valid sides and caps when a cap boundary cannot
+be triangulated. The result identifies each omitted cap. Resource limits,
+allocation failures, cancellation and precision failures fail the operation.
+An empty extrusion returns success with a null mesh and an explicit empty result.
+
+| Extrusion API or implementation | Visibility and owning SDK library |
+| --- | --- |
+| `sulfur_primitive_extrusion_ex`, `sulfur_extrusion_options`, `sulfur_extrusion_result` | Public Math, `libsulfur-math` |
+| `extrusion.c`, `extrusion_surface.c`, shared primitive allocation and polygon triangulation | Internal Math, `libsulfur-math` |
+| `sulfur_mesh_map_primitive_sources` | Public Mesh, `libsulfur-scene` |
+| Generated geometry replacement with sections, source maps and a caller byte budget | Internal Scene, `libsulfur-scene` |
+
+The additions preserve the existing descriptor layout, legacy entry point
+and SONAME major 3. X3D reads `convex` as an authored hint and validates
+the actual cap outline. X3D's `recover_malformed_assets` option enables
+touching-outline fill. An incomplete multi-value scale or orientation array
+is rejected. Excess values are ignored until the spine has matching points.
+Initial conversion and ROUTE updates use the same geometry policy.
 
 Run the Math-only example to print vertex and triangle counts, AABBs and bounding sphere radii. The Graphics example renders a generated torus with a material, ambient and directional lighting, and a camera. Omit the arguments to run the windowed example.
 

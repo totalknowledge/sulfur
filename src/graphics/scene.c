@@ -439,6 +439,14 @@ sulfur_status sulfur_graphics_scene_renderer_prepare(sulfur_graphics_scene_rende
         (void)sulfur_scene_instance_mesh_resource(instance,mesh_id,&mesh_revision);
         if (renderer->mesh_revisions[mesh_id] != mesh_revision) {
             const uint64_t geometry_revision = sulfur_scene_instance_mesh_geometry_revision(instance,mesh_id);
+            if (source->geometry.section_count != mesh->section_count) {
+                for (uint32_t j = 0; j < renderer->occurrence_count; ++j) {
+                    struct occurrence_resource *dependent = &renderer->occurrences[j];
+                    if (dependent->mesh != mesh_id) continue;
+                    status = destroy_occurrence(renderer, dependent);
+                    if (status != SULFUR_STATUS_SUCCESS) return status;
+                }
+            }
             status = sulfur_graphics_mesh_update_attributes(mesh,&source->geometry,
                 mesh->source_geometry_revision != geometry_revision);
             if (status != SULFUR_STATUS_SUCCESS) return status;
@@ -464,9 +472,10 @@ sulfur_status sulfur_graphics_scene_renderer_prepare(sulfur_graphics_scene_rende
                 }
             }
         }
+        const bool needs_variant = changed || item->mesh != mesh_id || item->material_revision != materials;
         item->mesh = mesh_id;
         item->mesh_revision = mesh_revision;
-        if (changed || item->material_revision != materials) {
+        if (needs_variant) {
             if (item->variant == NULL) {
                 status = sulfur_graphics_mesh_create_occurrence_variant(mesh,instance,i,&item->variant);
                 if (status == SULFUR_STATUS_SUCCESS && item->variant != NULL) {

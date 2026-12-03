@@ -17,6 +17,10 @@ void sulfur_scene_commit_morphs(sulfur_scene_instance *instance, const float *va
 const sulfur_scene_mesh *sulfur_scene_definition_mesh(const sulfur_scene_instance *instance, uint32_t definition);
 sulfur_status sulfur_scene_instance_replace_mesh_geometry(sulfur_scene_instance *instance, uint32_t mesh,
     const sulfur_mesh_asset *geometry, size_t bytes, void *owner, void (*release)(void *));
+sulfur_status sulfur_scene_instance_replace_mesh_geometry_ex(sulfur_scene_instance *instance, uint32_t mesh,
+    const sulfur_mesh_asset *geometry, const sulfur_mesh_mappings *mappings, size_t bytes, size_t limit,
+    bool allow_section_changes, void *owner, void (*release)(void *));
+size_t sulfur_scene_instance_mesh_edit_bytes(const sulfur_scene_instance *instance);
 const sulfur_environment_backdrop *sulfur_scene_instance_definition_backdrop(const sulfur_scene_instance *instance,
     uint32_t definition);
 sulfur_status sulfur_scene_instance_set_definition_gradient(sulfur_scene_instance *instance, uint32_t definition,

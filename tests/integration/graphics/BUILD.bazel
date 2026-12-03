@@ -7,7 +7,12 @@ cc_test(
     data = ["//examples/graphics:geometry"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     timeout = "long",
-    deps = ["//examples/graphics:geometry_lib", "@cmocka//:cmocka"],
+    deps = [
+        "//:sulfur_format_x3d_static_scene",
+        "//:sulfur_graphics_scene",
+        "//examples/graphics:geometry_lib",
+        "@cmocka//:cmocka",
+    ],
 )
 
 cc_test(

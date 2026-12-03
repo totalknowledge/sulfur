@@ -409,6 +409,11 @@ typedef struct sulfur_mesh_mappings {
     const uint32_t *normal_domains;
 } sulfur_mesh_mappings;
 
+/* Maps retained primitive sources into Mesh identities. Free the allocation
+ * returned in storage after the mappings are no longer in use. */
+sulfur_status sulfur_mesh_map_primitive_sources(const sulfur_primitive_mesh *mesh, size_t limit,
+    sulfur_mesh_mappings *mappings, void **storage, size_t *bytes);
+
 /* Check authored polygon faces against updated positions in the mesh's render vertex order.
  * The mesh must come from a polygon batch with distinct face IDs. Invalid geometry returns INVALID_PROGRAM. */
 sulfur_status sulfur_mesh_validate_polygon_positions(const sulfur_mesh *mesh, const sulfur_vec3f *positions,

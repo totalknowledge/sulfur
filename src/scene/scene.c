@@ -720,17 +720,40 @@ sulfur_status sulfur_scene_instance_set_definition_gradient(sulfur_scene_instanc
     return SULFUR_STATUS_SUCCESS;
 }
 
-sulfur_status sulfur_scene_instance_replace_mesh_geometry(sulfur_scene_instance *instance, uint32_t mesh,
-    const sulfur_mesh_asset *geometry, size_t bytes, void *owner, void (*release)(void *))
+static sulfur_status prepare_resources(const sulfur_scene_instance *instance, uint32_t definition,
+    uint32_t mesh, const sulfur_scene_mesh *replacement, struct resource_state *resources);
+static void release_resources(struct resource_state *resources);
+static void clear_section_materials(struct section_material_edit *edit);
+
+size_t sulfur_scene_instance_mesh_edit_bytes(const sulfur_scene_instance *instance)
+{
+    return instance->mesh_edit_bytes;
+}
+
+sulfur_status sulfur_scene_instance_replace_mesh_geometry_ex(sulfur_scene_instance *instance, uint32_t mesh,
+    const sulfur_mesh_asset *geometry, const sulfur_mesh_mappings *mappings, size_t bytes, size_t limit,
+    bool allow_section_changes, void *owner, void (*release)(void *))
 {
     const sulfur_scene_mesh *source = sulfur_scene_instance_mesh_resource(instance,mesh,NULL);
     if (source == NULL || geometry == NULL || owner == NULL || release == NULL || source->skin != NULL ||
-        source->morph_count != 0 || geometry->section_count == 0 ||
-        geometry->section_count != source->geometry.section_count) return SULFUR_STATUS_INVALID_ARGUMENT;
+        source->morph_count != 0 || (geometry->section_count != 0 && geometry->sections == NULL))
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    const bool layout_changed = geometry->section_count != source->geometry.section_count;
+    if (!allow_section_changes && (layout_changed || geometry->section_count == 0))
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    if (geometry->section_count == 0 && (geometry->index_count != 0 || geometry->vertex_count != 0))
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    sulfur_mesh_asset replacement = *geometry;
+    replacement.materials = source->geometry.materials;
+    replacement.material_count = source->geometry.material_count;
+    replacement.images = source->geometry.images;
+    replacement.image_count = source->geometry.image_count;
     for (uint32_t i = 0; i < geometry->section_count; ++i) {
-        if ((geometry->sections[i].material != UINT32_MAX &&
-             geometry->sections[i].material >= source->geometry.material_count) ||
-            geometry->sections[i].topology != source->geometry.sections[i].topology) return SULFUR_STATUS_INVALID_ARGUMENT;
+        const sulfur_mesh_section *section = &geometry->sections[i];
+        if (allow_section_changes ? !sulfur_mesh_section_valid(&replacement, section) :
+            ((section->material != UINT32_MAX && section->material >= replacement.material_count) ||
+                section->topology != source->geometry.sections[i].topology))
+            return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     if (instance->mesh_edits == NULL) {
         instance->mesh_edits = calloc(instance->asset->mesh_count,sizeof(*instance->mesh_edits));
@@ -738,15 +761,24 @@ sulfur_status sulfur_scene_instance_replace_mesh_geometry(sulfur_scene_instance 
     }
     struct mesh_attribute_edit *edit = instance->mesh_edits[mesh];
     const size_t previous = edit != NULL ? edit->geometry_bytes + edit->attribute_bytes : 0;
-    if (bytes > 64U*1024*1024 - (instance->mesh_edit_bytes - previous)) return SULFUR_STATUS_INVALID_RANGE;
-    sulfur_mesh_asset replacement = *geometry;
-    replacement.materials = source->geometry.materials;
-    replacement.material_count = source->geometry.material_count;
-    replacement.images = source->geometry.images;
-    replacement.image_count = source->geometry.image_count;
+    const size_t occupied = instance->mesh_edit_bytes - previous;
+    if (occupied > limit || bytes > limit - occupied) return SULFUR_STATUS_INVALID_RANGE;
+    struct resource_state resources = {0};
+    if (layout_changed) {
+        sulfur_scene_mesh new_mesh = *source;
+        new_mesh.geometry = replacement;
+        const sulfur_status status = prepare_resources(instance, UINT32_MAX, mesh, &new_mesh, &resources);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            release_resources(&resources);
+            return status;
+        }
+    }
     if (edit == NULL) {
         edit = calloc(1,sizeof(*edit));
-        if (edit == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+        if (edit == NULL) {
+            release_resources(&resources);
+            return SULFUR_STATUS_ALLOCATION_FAILED;
+        }
         edit->mesh = *source;
         instance->mesh_edits[mesh] = edit;
     } else {
@@ -758,16 +790,45 @@ sulfur_status sulfur_scene_instance_replace_mesh_geometry(sulfur_scene_instance 
     }
     instance->mesh_edit_bytes = instance->mesh_edit_bytes - previous + bytes;
     edit->mesh.geometry = replacement;
-    edit->mesh.source_mappings = NULL;
+    edit->mesh.source_mappings = mappings;
     edit->geometry_bytes = bytes;
     edit->owner = owner;
     edit->release = release;
     edit->revision = ++instance->mesh_revision;
     edit->geometry_revision = edit->revision;
+    if (layout_changed) {
+        if (instance->authored_resources.morph_offsets == NULL) {
+            instance->authored_resources = instance->resources;
+        } else {
+            release_resources(&instance->resources);
+        }
+        instance->resources = resources;
+        ++instance->structure_revision;
+        ++instance->material_revision;
+    }
     for (uint32_t occurrence = 0; occurrence < instance->asset->node_count; ++occurrence) {
-        if (valid_node(instance,occurrence) && effective_mesh(instance,occurrence) == mesh) dirty(instance,occurrence);
+        if (!valid_node(instance,occurrence) || effective_mesh(instance,occurrence) != mesh) continue;
+        if (layout_changed && instance->section_materials != NULL) {
+            clear_section_materials(instance->section_materials[occurrence]);
+            instance->section_materials[occurrence] = NULL;
+        }
+        if (layout_changed && instance->definitions != NULL && instance->asset->native_scene != NULL) {
+            const uint32_t id = occurrence_definition(instance->asset, occurrence)->index;
+            if (instance->definitions[id] != NULL) {
+                free(instance->definitions[id]->materials);
+                instance->definitions[id]->materials = NULL;
+            }
+        }
+        dirty(instance,occurrence);
     }
     return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_scene_instance_replace_mesh_geometry(sulfur_scene_instance *instance, uint32_t mesh,
+    const sulfur_mesh_asset *geometry, size_t bytes, void *owner, void (*release)(void *))
+{
+    return sulfur_scene_instance_replace_mesh_geometry_ex(instance, mesh, geometry, NULL, bytes, 64U << 20,
+        false, owner, release);
 }
 
 sulfur_status sulfur_scene_instance_set_mesh_attributes(sulfur_scene_instance *instance, uint32_t mesh,
@@ -802,7 +863,9 @@ sulfur_status sulfur_scene_instance_set_mesh_attributes(sulfur_scene_instance *i
     bool new_positions = change_position && edit->positions == NULL;
     bool new_normals = change_normal && edit->normals == NULL;
     size_t growth = bytes*((unsigned)new_positions+(unsigned)new_normals);
-    if (growth > 64U*1024*1024-instance->mesh_edit_bytes) return SULFUR_STATUS_INVALID_RANGE;
+    const size_t limit = 64U << 20;
+    if (growth != 0 && (instance->mesh_edit_bytes > limit || growth > limit - instance->mesh_edit_bytes))
+        return SULFUR_STATUS_INVALID_RANGE;
     sulfur_vec3f *position_copy = new_positions ? malloc(bytes) : edit->positions;
     sulfur_vec3f *normal_copy = new_normals ? malloc(bytes) : edit->normals;
     if ((change_position && position_copy == NULL) || (change_normal && normal_copy == NULL)) {
@@ -1251,6 +1314,7 @@ void sulfur_scene_instance_reset(sulfur_scene_instance *instance)
         release_resources(&instance->resources);
         instance->resources = instance->authored_resources;
         instance->authored_resources = (struct resource_state){0};
+        ++instance->structure_revision;
     }
     free(instance->resources.material_overridden);
     instance->resources.material_overridden = NULL;
@@ -2332,7 +2396,7 @@ sulfur_status sulfur_scene_instance_set_definition_material(sulfur_scene_instanc
 }
 
 static sulfur_status prepare_resources(const sulfur_scene_instance *instance, uint32_t definition,
-    const sulfur_scene_mesh *replacement, struct resource_state *resources)
+    uint32_t edited_mesh, const sulfur_scene_mesh *replacement, struct resource_state *resources)
 {
     const uint32_t count = instance->asset->node_count;
     resources->material_offsets = calloc((size_t)count + 1U, sizeof(*resources->material_offsets));
@@ -2343,7 +2407,8 @@ static sulfur_status prepare_resources(const sulfur_scene_instance *instance, ui
     size_t materials = 0U, morphs = 0U;
     for (uint32_t i = 0U; i < count; ++i) {
         if (sulfur_scene_occurrence_exists(instance->asset, i)) {
-            const sulfur_scene_mesh *mesh = occurrence_definition(instance->asset, i)->index == definition ?
+            const sulfur_scene_mesh *mesh = (edited_mesh != UINT32_MAX ? effective_mesh(instance, i) == edited_mesh :
+                occurrence_definition(instance->asset, i)->index == definition) ?
                 replacement : sulfur_scene_node_mesh(instance, i);
             if (mesh != NULL) {
                 if (mesh->geometry.section_count > SIZE_MAX / sizeof(*resources->materials) - materials ||
@@ -2382,8 +2447,13 @@ static sulfur_status prepare_resources(const sulfur_scene_instance *instance, ui
             continue;
         }
         const size_t material = resources->material_offsets[i], morph = resources->morph_offsets[i];
-        if (occurrence_definition(instance->asset, i)->index == definition) {
+        if ((edited_mesh != UINT32_MAX ? effective_mesh(instance, i) == edited_mesh :
+                occurrence_definition(instance->asset, i)->index == definition)) {
             if (replacement != NULL) {
+                if (edited_mesh != UINT32_MAX) {
+                    for (uint32_t j = 0; j < replacement->geometry.section_count; ++j)
+                        resources->materials[material + j] = authored_material(&instance->asset->nodes[i], replacement, j);
+                }
                 for (uint32_t j = 0U; j < replacement->morph_count; ++j) {
                     resources->morphs[morph + j] = replacement->morphs[j].default_weight;
                 }
@@ -2393,11 +2463,12 @@ static sulfur_status prepare_resources(const sulfur_scene_instance *instance, ui
         const struct resource_state *old = &instance->resources;
         const size_t sections = resources->material_offsets[i + 1U] - material;
         const size_t weights = resources->morph_offsets[i + 1U] - morph;
-        if (sections != 0U && resources->material_overridden != NULL) {
+        if (sections != 0U && (resources->material_overridden != NULL || instance->asset->native_scene == NULL)) {
             const size_t from = old->material_offsets[i];
             memcpy(resources->materials + material, old->materials + from, sections * sizeof(*resources->materials));
-            memcpy(resources->material_overridden + material, old->material_overridden + from,
-                sections * sizeof(*resources->material_overridden));
+            if (resources->material_overridden != NULL)
+                memcpy(resources->material_overridden + material, old->material_overridden + from,
+                    sections * sizeof(*resources->material_overridden));
         }
         if (weights != 0U && old->morphs != NULL) {
             memcpy(resources->morphs + morph, old->morphs + old->morph_offsets[i], weights * sizeof(*resources->morphs));
@@ -2442,7 +2513,7 @@ sulfur_status sulfur_scene_instance_set_definition_mesh(sulfur_scene_instance *i
         return SULFUR_STATUS_SUCCESS;
     }
     struct resource_state resources = {0};
-    status = prepare_resources(instance, definition, replacement, &resources);
+    status = prepare_resources(instance, definition, UINT32_MAX, replacement, &resources);
     if (status != SULFUR_STATUS_SUCCESS) {
         release_resources(&resources);
         return status;
@@ -3927,12 +3998,27 @@ static sulfur_status migrate_resources(const sulfur_scene_instance *previous,sul
     for (uint32_t i = 0; next->definitions != NULL && i < next->asset->native_scene->definition_count; ++i) {
         if (next->definitions[i] != NULL) mesh_edit |= (next->definitions[i]->overrides & OVERRIDE_MESH) != 0;
     }
+    const uint32_t old_meshes = previous->asset->mesh_count;
+    for (uint32_t i = 0; previous->mesh_edits != NULL && i < old_meshes && i < next->asset->mesh_count; ++i) {
+        if (previous->mesh_edits[i] != NULL && previous->mesh_edits[i]->mesh.geometry.section_count !=
+            next->asset->meshes[i].geometry.section_count) mesh_edit = true;
+    }
     if (mesh_edit) {
         sulfur_scene_instance view = *next;
+        if (previous->mesh_edits != NULL) {
+            const uint32_t copy = old_meshes < next->asset->mesh_count ? old_meshes : next->asset->mesh_count;
+            if (next->mesh_edits != NULL) {
+                memcpy(next->mesh_edits, previous->mesh_edits, (size_t)copy * sizeof(*next->mesh_edits));
+            } else {
+                view.mesh_edits = previous->mesh_edits;
+            }
+        }
         view.resources.material_overridden = NULL;
         view.resources.morph_overridden = NULL;
         view.resources.morphs = NULL;
-        const sulfur_status status = prepare_resources(&view,UINT32_MAX,NULL,&effective);
+        const sulfur_status status = prepare_resources(&view,UINT32_MAX,UINT32_MAX,NULL,&effective);
+        if (next->mesh_edits != NULL)
+            memset(next->mesh_edits, 0, (size_t)next->asset->mesh_count * sizeof(*next->mesh_edits));
         if (status != SULFUR_STATUS_SUCCESS) {
             release_resources(&effective);
             return status;
@@ -4104,7 +4190,9 @@ static sulfur_status commit_hierarchy(sulfur_scene_instance *instance,sulfur_sce
     } else next->lights = instance->lights;
     next->materials = instance->materials;
     if (next->mesh_edits != NULL) {
-        memcpy(next->mesh_edits,instance->mesh_edits,(size_t)instance->asset->mesh_count*sizeof(*next->mesh_edits));
+        const uint32_t count = instance->asset->mesh_count < next->asset->mesh_count ?
+            instance->asset->mesh_count : next->asset->mesh_count;
+        memcpy(next->mesh_edits,instance->mesh_edits,(size_t)count*sizeof(*next->mesh_edits));
         free(instance->mesh_edits);
     } else next->mesh_edits = instance->mesh_edits;
     next->mesh_revision = instance->mesh_revision;

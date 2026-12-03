@@ -2,6 +2,8 @@
 
 #include "examples/graphics/geometry_gallery.h"
 
+#include <sulfur/format/x3d_static_scene.h>
+#include <sulfur/graphics_scene.h>
 #include <errno.h>
 #include <setjmp.h>
 #include <stdarg.h>
@@ -339,6 +341,65 @@ static void test_native_window_if_available(void **state)
     assert_int_equal(geom_gallery_destroy(&gallery), SULFUR_STATUS_SUCCESS);
 }
 
+static void test_runtime_extrusion_render(void **state)
+{
+    (void)state;
+    const char xml[] = "<X3D profile='Immersive' version='4.0'><Scene>"
+        "<Shape><Appearance><UnlitMaterial emissiveColor='1 .5 0'/></Appearance>"
+        "<Extrusion DEF='Sweep' solid='false'/></Shape></Scene></X3D>";
+    sulfur_x3d_document *document;
+    sulfur_x3d *model;
+    assert_int_equal(sulfur_x3d_document_load_memory(xml,sizeof(xml)-1,NULL,NULL,NULL,&document),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_document_convert(document,NULL,&model),SULFUR_STATUS_SUCCESS);
+    sulfur_scene_instance *instance;
+    sulfur_x3d_runtime *runtime;
+    assert_int_equal(sulfur_scene_instance_create(sulfur_x3d_get_scene(model),&instance),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_runtime_create(model,instance,&runtime),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_runtime_step(runtime,0,1),SULFUR_STATUS_SUCCESS);
+    enum { SIZE = 64 };
+    sulfur_graphics_context *context;
+    sulfur_graphics_target *target;
+    sulfur_graphics_scene_renderer *renderer;
+    assert_int_equal(sulfur_graphics_context_create(&context),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_offscreen_target_create(context,SIZE,SIZE,&target),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_scene_renderer_create(context,instance,&renderer),SULFUR_STATUS_SUCCESS);
+    sulfur_graphics_scene_draw draw = {.camera.view = sulfur_transform_translation_f32((sulfur_vec3f){0,0,-4}),
+        .depth = {.test = true,.write = true}};
+    assert_int_equal(sulfur_transform_orthographic_f32(-3,3,-1,3,.1f,10,&draw.camera.projection),SULFUR_STATUS_SUCCESS);
+    const uint32_t node = sulfur_x3d_find_def(document,"Sweep")->id;
+    unsigned rendered[4] = {0};
+    const double spines[][6] = {{0},{0,0,0,0,0,0},{0,0,0,0,2,0},{0,0,0,0,2,0}};
+    const double scale[] = {2,1};
+    for (unsigned frame = 0; frame < 4; ++frame) {
+        if (frame == 1 || frame == 2) {
+            assert_int_equal(sulfur_x3d_runtime_send(runtime,0,node,"set_spine",SULFUR_X3D_MFVEC3F,spines[frame],6),
+                SULFUR_STATUS_SUCCESS);
+        } else if (frame == 3) {
+            assert_int_equal(sulfur_x3d_runtime_send(runtime,0,node,"set_scale",SULFUR_X3D_MFVEC2F,scale,2),
+                SULFUR_STATUS_SUCCESS);
+        }
+        assert_int_equal(sulfur_graphics_scene_renderer_prepare(renderer,SULFUR_DEFORMATION_CPU),SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_graphics_begin(target,SIZE,SIZE,1),SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_graphics_clear(target,(sulfur_graphics_color){0,0,0,1}),SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_graphics_scene_renderer_draw(renderer,target,&draw),SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_graphics_end(target),SULFUR_STATUS_SUCCESS);
+        uint8_t pixels[SIZE*SIZE*4];
+        assert_int_equal(sulfur_graphics_target_read_rgba8(target,pixels,sizeof(pixels)),SULFUR_STATUS_SUCCESS);
+        for (size_t i = 0; i < sizeof(pixels); i += 4) rendered[frame] += pixels[i] > 64;
+    }
+    assert_true(rendered[0] > 0);
+    assert_int_equal(rendered[1],0);
+    assert_true(rendered[2] > rendered[0]);
+    assert_true(rendered[3] > rendered[2]);
+    assert_int_equal(sulfur_graphics_scene_renderer_destroy(renderer),SULFUR_STATUS_SUCCESS);
+    sulfur_graphics_target_destroy(target);
+    assert_int_equal(sulfur_graphics_context_destroy(context),SULFUR_STATUS_SUCCESS);
+    sulfur_x3d_runtime_destroy(runtime);
+    sulfur_scene_instance_destroy(instance);
+    sulfur_x3d_destroy(model);
+    sulfur_x3d_document_destroy(document);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
@@ -346,6 +407,7 @@ int main(void)
         cmocka_unit_test(test_all_nine_demonstrations_and_controls),
         cmocka_unit_test(test_navigation_resource_reuse_and_switching),
         cmocka_unit_test(test_native_window_if_available),
+        cmocka_unit_test(test_runtime_extrusion_render),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);
 }

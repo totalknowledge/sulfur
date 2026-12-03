@@ -266,6 +266,7 @@ static const struct gallery_entry {
     ENTRY("Kelp Forest Fish", "KelpForestExhibit/", "Fish", "Kelp Forest", "Animated polygon mesh"),
     ENTRY("Kelp Tank", "KelpForestExhibit/", "KelpTank", "Kelp Forest", "Tank polygon mesh"),
     ENTRY("Kelp Forest Main", "KelpForestExhibit/", "KelpForestMain", "Kelp Forest", "Composed reference scene"),
+    HANIM_ENTRY("Nancy Diving", "Legacy/NancyDiving", "Extrusion caps"),
 };
 
 enum { SCENE_COUNT = sizeof(manifest) / sizeof(manifest[0]) };

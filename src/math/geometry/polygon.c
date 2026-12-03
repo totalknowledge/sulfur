@@ -94,11 +94,82 @@ static bool polygon_contains(const double *positions, const uint32_t *contour,
         double bx = positions[(size_t)contour[previous] * 2U];
         double by = positions[(size_t)contour[previous] * 2U + 1U];
         if ((ay > y) != (by > y) &&
-            x < ax + (y - ay) * (bx - ax) / (by - ay)) {
+            x < ax + ((long double)y - ay) / ((long double)by - ay) * ((long double)bx - ax)) {
             inside = !inside;
         }
     }
     return inside;
+}
+
+sulfur_polygon_failure polygon_triangulate_touching_rings(const double *positions, uint32_t count,
+    uint32_t *ring, uint32_t *indices, polygon_work_meter *meter)
+{
+    uint32_t touch = count, repeat = count;
+    for (uint32_t i = 0; i < count; ++i) {
+        if (!polygon_charge(meter, count - i)) return meter->result->failure;
+        for (uint32_t j = i + 1; j < count; ++j) {
+            if (!polygon_same_point(positions, i, j)) continue;
+            if (touch != count) return SULFUR_POLYGON_INTERSECTING_BOUNDARY;
+            touch = i;
+            repeat = j;
+        }
+    }
+    const uint32_t first = repeat - touch, second = count - first;
+    if (first < 3 || second < 3) return SULFUR_POLYGON_INTERSECTING_BOUNDARY;
+    for (uint32_t i = 0; i < count; ++i) ring[i] = (touch + i) % count;
+    const uint32_t sizes[] = {first, second};
+    uint32_t *loops[] = {ring, ring + first};
+    long double areas[2];
+    for (unsigned i = 0; i < 2; ++i) {
+        const sulfur_polygon_failure failure = polygon_validate_ring(positions, loops[i], sizes[i], &areas[i], meter);
+        if (failure != SULFUR_POLYGON_VALID) return failure;
+    }
+    if ((areas[0] > 0) != (areas[1] > 0)) return SULFUR_POLYGON_INTERSECTING_BOUNDARY;
+    for (uint32_t i = 0; i < first; ++i) {
+        if (!polygon_charge(meter, second)) return meter->result->failure;
+        const uint32_t a = ring[i], b = ring[(i + 1U) % first];
+        for (uint32_t j = 0; j < second; ++j) {
+            const uint32_t c = loops[1][j], d = loops[1][(j + 1U) % second];
+            if (!polygon_edges_intersect(positions, a, b, c, d)) continue;
+            if ((a != touch && b != touch) || (c != repeat && d != repeat)) {
+                return SULFUR_POLYGON_INTERSECTING_BOUNDARY;
+            }
+            const uint32_t u = a == touch ? b : a, v = c == repeat ? d : c;
+            if (polygon_on_segment(positions, touch, u, v) || polygon_on_segment(positions, touch, v, u)) {
+                return SULFUR_POLYGON_INTERSECTING_BOUNDARY;
+            }
+        }
+    }
+    if (!polygon_charge(meter, count)) return meter->result->failure;
+    for (unsigned i = 0; i < 2; ++i) {
+        const size_t point = 2U * (size_t)loops[i][1];
+        if (polygon_contains(positions, loops[1U - i], sizes[1U - i], positions[point], positions[point + 1])) {
+            return SULFUR_POLYGON_INTERSECTING_BOUNDARY;
+        }
+    }
+    uint32_t written = 0;
+    for (unsigned i = 0; i < 2; ++i) {
+        if (areas[i] < 0) {
+            for (uint32_t j = 0; j < sizes[i] / 2U; ++j) {
+                const uint32_t mirror = sizes[i] - j - 1U, point = loops[i][j];
+                loops[i][j] = loops[i][mirror];
+                loops[i][mirror] = point;
+            }
+        }
+        const uint32_t count = polygon_ear_clip(positions, loops[i], sizes[i], indices + written, meter);
+        if (count != 3U * (sizes[i] - 2U)) return meter->result->failure != SULFUR_POLYGON_VALID ?
+            meter->result->failure : SULFUR_POLYGON_NO_TRIANGULATION;
+        if (areas[i] < 0) {
+            for (uint32_t j = written; j < written + count; j += 3U) {
+                const uint32_t point = indices[j + 1];
+                indices[j + 1] = indices[j + 2];
+                indices[j + 2] = point;
+            }
+        }
+        written += count;
+    }
+    meter->result->index_count = written;
+    return SULFUR_POLYGON_VALID;
 }
 
 static bool polygon_bridge_visible(const double *positions,

@@ -543,6 +543,41 @@ typedef struct sulfur_primitive_extrusion_desc {
     sulfur_extrusion_profile *profile;
 } sulfur_primitive_extrusion_desc;
 
+typedef enum sulfur_extrusion_failure {
+    SULFUR_EXTRUSION_VALID,
+    SULFUR_EXTRUSION_ARGUMENT,
+    SULFUR_EXTRUSION_CROSS_SECTION,
+    SULFUR_EXTRUSION_SPINE,
+    SULFUR_EXTRUSION_SCALE,
+    SULFUR_EXTRUSION_ORIENTATION,
+    SULFUR_EXTRUSION_FRAME,
+    SULFUR_EXTRUSION_SIDE,
+    SULFUR_EXTRUSION_BEGIN_CAP,
+    SULFUR_EXTRUSION_END_CAP,
+    SULFUR_EXTRUSION_NORMALS,
+    SULFUR_EXTRUSION_PRECISION,
+    SULFUR_EXTRUSION_LIMIT,
+    SULFUR_EXTRUSION_ALLOCATION,
+    SULFUR_EXTRUSION_CANCELLED,
+} sulfur_extrusion_failure;
+
+typedef struct sulfur_extrusion_options {
+    uint64_t max_polygon_work;
+    bool (*cancelled)(void *user);
+    void *cancel_user;
+    bool split_touching_caps, omit_invalid_caps;
+} sulfur_extrusion_options;
+
+typedef struct sulfur_extrusion_result {
+    sulfur_extrusion_failure failure;
+    uint32_t spine_point, profile_corner;
+    sulfur_polygon_failure polygon_failure, cap_failure[2];
+    uint64_t polygon_work;
+    uint32_t split_side_cells;
+    unsigned split_caps, omitted_caps;
+    bool empty;
+} sulfur_extrusion_result;
+
 sulfur_status sulfur_primitive_box(const sulfur_primitive_box_desc *desc,
     const sulfur_primitive_options *options, sulfur_primitive_mesh **mesh);
 sulfur_status sulfur_primitive_sphere(float radius, uint32_t longitude, uint32_t latitude,
@@ -569,6 +604,11 @@ sulfur_status sulfur_primitive_elevation_grid(const sulfur_primitive_elevation_d
     const sulfur_primitive_options *options, sulfur_primitive_mesh **mesh);
 sulfur_status sulfur_primitive_extrusion(const sulfur_primitive_extrusion_desc *desc,
     const sulfur_primitive_options *options, sulfur_primitive_mesh **mesh);
+/* Successful empty geometry has a null mesh. Cap masks use bit 0 for the beginning
+ * and bit 1 for the end. Source indices use UINT32_MAX when inapplicable. */
+sulfur_status sulfur_primitive_extrusion_ex(const sulfur_primitive_extrusion_desc *desc,
+    const sulfur_primitive_options *options, const sulfur_extrusion_options *extrusion_options,
+    sulfur_primitive_mesh **mesh, sulfur_extrusion_result *result);
 sulfur_status sulfur_primitive_mesh_update_bounds(sulfur_primitive_mesh *mesh);
 void sulfur_primitive_mesh_destroy(sulfur_primitive_mesh *mesh);
 
