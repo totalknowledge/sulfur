@@ -6045,6 +6045,34 @@ static sulfur_status viewpoint_from_document(struct conversion *conversion, cons
     return status;
 }
 
+static bool possible_xml(const sulfur_asset_resource *resource)
+{
+    const unsigned char *bytes = resource->data;
+    size_t start = 0;
+    if (resource->size >= 2 && ((bytes[0] == 0xff && bytes[1] == 0xfe) ||
+        (bytes[0] == 0xfe && bytes[1] == 0xff) || (bytes[0] == 0 && bytes[1] == '<'))) {
+        return true;
+    }
+    if (resource->size >= 3 && bytes[0] == 0xef && bytes[1] == 0xbb && bytes[2] == 0xbf) {
+        start = 3;
+    }
+    while (start < resource->size && isspace(bytes[start])) {
+        ++start;
+    }
+    return start < resource->size && bytes[start] == '<';
+}
+
+static sulfur_status load_xml_dependency(const sulfur_asset_resource *resource, const char *source,
+    const sulfur_x3d_config *config, sulfur_x3d_document_diagnostic *diagnostic, sulfur_x3d_document **out)
+{
+    if (!possible_xml(resource)) {
+        conversion_diagnostic(diagnostic, SULFUR_X3D_DIAGNOSTIC_UNSUPPORTED, NULL, "url",
+            "Unsupported dependency encoding (expected X3D XML)");
+        return SULFUR_STATUS_UNSUPPORTED;
+    }
+    return sulfur_x3d_document_load_memory(resource->data, resource->size, source, config, diagnostic, out);
+}
+
 static sulfur_status resolve_prototype_document(const sulfur_x3d_document *document,uint32_t declaration,
     const char *reference,void *user,sulfur_x3d_document_diagnostic *diagnostic,sulfur_x3d_document **out)
 {
@@ -6079,7 +6107,7 @@ static sulfur_status resolve_prototype_document(const sulfur_x3d_document *docum
         nested.limits.max_retained_bytes -= composition->parsed_bytes;
         const uint32_t nodes = limits->max_nodes-composition->nodes;
         if (nested.limits.max_nodes > nodes) nested.limits.max_nodes = nodes;
-        status = canonical != NULL ? sulfur_x3d_document_load_memory(resource.data,resource.size,canonical,&nested,diagnostic,out) :
+        status = canonical != NULL ? load_xml_dependency(&resource,canonical,&nested,diagnostic,out) :
             SULFUR_STATUS_ALLOCATION_FAILED;
         free(canonical);
         if (status == SULFUR_STATUS_SUCCESS) {
@@ -6166,6 +6194,12 @@ static sulfur_status prepare_document(const sulfur_x3d_document *document, struc
         model->binding_count = info->node_count;
         for (uint32_t i = 0; i < info->node_count; ++i) {
             const sulfur_x3d_node *node = sulfur_x3d_get_node(document, i);
+            if (model->expanded_document != NULL && x3d_document_proto_failure(document,i) == NULL) {
+                size_t count, omitted;
+                const sulfur_x3d_document_diagnostic *attempts = x3d_document_proto_diagnostics(document,i,&count,&omitted);
+                for (size_t k = 0; k < count; ++k) record_diagnostic(model,&attempts[k]);
+                model->info.dropped_diagnostic_count += omitted;
+            }
             const uint32_t depth = x3d_document_dependency_depth(document,i);
             if (depth > model->external_depth) model->external_depth = depth;
             model->bindings[i].root_definition = UINT32_MAX;
@@ -6338,23 +6372,6 @@ static void resource_diagnostic_url(sulfur_x3d_document_diagnostic *diagnostic, 
     snprintf(diagnostic->effective_url,sizeof(diagnostic->effective_url),"%s",url);
 }
 
-static bool possible_xml(const sulfur_asset_resource *resource)
-{
-    const unsigned char *bytes = resource->data;
-    size_t start = 0;
-    if (resource->size >= 2 && ((bytes[0] == 0xff && bytes[1] == 0xfe) ||
-        (bytes[0] == 0xfe && bytes[1] == 0xff) || (bytes[0] == 0 && bytes[1] == '<'))) {
-        return true;
-    }
-    if (resource->size >= 3 && bytes[0] == 0xef && bytes[1] == 0xbb && bytes[2] == 0xbf) {
-        start = 3;
-    }
-    while (start < resource->size && isspace(bytes[start])) {
-        ++start;
-    }
-    return start < resource->size && bytes[start] == '<';
-}
-
 static sulfur_status prepare_inline_candidate(struct conversion *conversion, const struct inline_instance *parent,
     const sulfur_asset_resource *resource, const sulfur_asset_location *location, const char *reference,
     uint32_t dependency_depth,sulfur_x3d_document_diagnostic *diagnostic,sulfur_x3d **out)
@@ -6390,11 +6407,6 @@ static sulfur_status prepare_inline_candidate(struct conversion *conversion, con
             "Composed document, node, definition or parser memory limit exceeded");
         return SULFUR_STATUS_INVALID_RANGE;
     }
-    if (!possible_xml(resource)) {
-        conversion_diagnostic(diagnostic, SULFUR_X3D_DIAGNOSTIC_UNSUPPORTED, NULL, NULL,
-            "Unsupported Inline encoding (expected X3D XML)");
-        return SULFUR_STATUS_UNSUPPORTED;
-    }
     sulfur_x3d_config config = *composition->config;
     config.limits.max_retained_bytes -= composition->parsed_bytes;
     const uint32_t available_nodes = limits->max_nodes - composition->nodes;
@@ -6402,8 +6414,7 @@ static sulfur_status prepare_inline_candidate(struct conversion *conversion, con
         config.limits.max_nodes = available_nodes;
     }
     sulfur_x3d_document *parsed = NULL;
-    sulfur_status status = sulfur_x3d_document_load_memory(resource->data, resource->size, source,
-        &config, diagnostic, &parsed);
+    sulfur_status status = load_xml_dependency(resource, source, &config, diagnostic, &parsed);
     if (status != SULFUR_STATUS_SUCCESS) {
         return status;
     }
@@ -6518,7 +6529,10 @@ static sulfur_status discover_inline(struct composition *composition, struct inl
                         status == SULFUR_STATUS_INVALID_RANGE ? "resource or composition limit exceeded" : sulfur_status_string(status));
                 }
                 resource_diagnostic_url(&diagnostic,&location,reference);
-                diagnostic_source_at(&diagnostic,instance->document,node);
+                if (diagnostic.source[0] == '\0') {
+                    const char *source = x3d_document_url_source(instance->document,node->id,"url",&diagnostic);
+                    if (source != NULL) snprintf(diagnostic.source,sizeof(diagnostic.source),"%s",source);
+                }
             }
             if (resource.release != NULL) {
                 resource.release(resource.data, resource.user);
@@ -6575,6 +6589,11 @@ static sulfur_status discover_inline(struct composition *composition, struct inl
             free(attempts);
             continue;
         }
+        for (size_t i = 0; i < attempt_count; ++i) {
+            attempts[i].recovered = true;
+            record_diagnostic(composition->root,&attempts[i]);
+        }
+        composition->root->info.dropped_diagnostic_count += omitted;
         free(attempts);
         struct inline_instance *child = calloc(1, sizeof(*child));
         if (child == NULL) {
@@ -7387,7 +7406,7 @@ static sulfur_status prepare_route_field(struct conversion *conversion, const st
                     destination += bytes;
                 }
             }
-            const char *base = x3d_document_node_source(conversion->document,source->id);
+            const char *base = x3d_document_url_source(conversion->document,source->id,"url",NULL);
             record->inline_source = strdup(base != NULL ? base : "");
             if (record->inline_source == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
             record->inline_depth = scope->depth+x3d_document_dependency_depth(scope->document,source->id);
@@ -14469,7 +14488,7 @@ static sulfur_status resolve_runtime_inline(const char *source,const char *refer
     if (status != SULFUR_STATUS_SUCCESS) {
         if (resource->release != NULL) resource->release(resource->data,resource->user);
         *resource = (sulfur_asset_resource){0};
-        *location = (sulfur_asset_location){0};
+        location->resolved = location->effective = NULL;
     }
     return status;
 }
@@ -14540,6 +14559,8 @@ sulfur_status sulfur_x3d_inline_job_load(sulfur_x3d_inline_job *job,const sulfur
         job->finished = true;
         return job->status;
     }
+    sulfur_x3d_document_diagnostic failures[8];
+    size_t failure_count = 0, omitted = 0;
     const size_t limit = config->limits.max_bytes != 0 ? config->limits.max_bytes : 16U << 20;
     for (size_t attempt = 0; attempt < job->count && !runtime_inline_cancelled(&resolution); ++attempt) {
         const size_t index = attempt == 0 ? job->preferred :
@@ -14553,7 +14574,7 @@ sulfur_status sulfur_x3d_inline_job_load(sulfur_x3d_inline_job *job,const sulfur
             const char *source = location.effective != NULL ? location.effective :
                 location.resolved != NULL ? location.resolved : urls[index];
             sulfur_x3d_document *document = NULL;
-            status = sulfur_x3d_document_load_memory(resource.data,resource.size,source,&effective,&job->diagnostic,&document);
+            status = load_xml_dependency(&resource,source,&effective,&job->diagnostic,&document);
             if (status == SULFUR_STATUS_SUCCESS)
                 status = convert_document(document,job->depth,&job->diagnostic,&job->model);
             sulfur_x3d_document_destroy(document);
@@ -14561,16 +14582,26 @@ sulfur_status sulfur_x3d_inline_job_load(sulfur_x3d_inline_job *job,const sulfur
         if (status != SULFUR_STATUS_SUCCESS && job->diagnostic.kind == SULFUR_X3D_DIAGNOSTIC_NONE) {
             conversion_diagnostic(&job->diagnostic,SULFUR_X3D_DIAGNOSTIC_IO,NULL,"url",
                 location.failure_reason[0] != '\0' ? location.failure_reason : sulfur_status_string(status));
-            snprintf(job->diagnostic.effective_url,sizeof(job->diagnostic.effective_url),"%s",
-                location.failure_url[0] != '\0' ? location.failure_url :
-                location.effective != NULL ? location.effective : location.resolved != NULL ? location.resolved : urls[index]);
         }
+        if (status != SULFUR_STATUS_SUCCESS)
+            resource_diagnostic_url(&job->diagnostic,&location,urls[index]);
         if (resource.release != NULL) resource.release(resource.data,resource.user);
         if (status == SULFUR_STATUS_SUCCESS) {
             job->preferred = index;
+            for (size_t i = 0; i < failure_count; ++i) {
+                failures[i].recovered = true;
+                record_diagnostic(job->model,&failures[i]);
+            }
+            job->model->info.dropped_diagnostic_count += omitted;
             break;
         }
         if (status == SULFUR_STATUS_ALLOCATION_FAILED) break;
+        if (failure_count < sizeof(failures)/sizeof(*failures)) {
+            sulfur_x3d_document_diagnostic *failure = &failures[failure_count++];
+            *failure = job->diagnostic;
+            if (failure->source[0] == '\0') snprintf(failure->source,sizeof(failure->source),"%s",job->base);
+            if (failure->node[0] == '\0') snprintf(failure->node,sizeof(failure->node),"Inline");
+        } else ++omitted;
     }
     if (runtime_inline_cancelled(&resolution)) status = SULFUR_STATUS_RESOURCE_BUSY;
     job->status = status;

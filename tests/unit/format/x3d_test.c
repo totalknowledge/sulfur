@@ -4888,6 +4888,11 @@ static sulfur_status resolve_external_proto_fixture(const char *source,const cha
         "</IS></ImageTexture></Appearance>"
         "<Box><IS><connect nodeField='size' protoField='dimensions'/></IS></Box></Shape>"
         "<ProtoInstance name='LocalAddon'/></Transform></ProtoBody></ProtoDeclare>"
+        "<ProtoDeclare name='Portal'><ProtoInterface><field name='scene' type='MFString' "
+        "accessType='initializeOnly'/><field name='enabled' type='SFBool' accessType='inputOutput' value='false'/>"
+        "</ProtoInterface><ProtoBody><Inline><IS><connect nodeField='url' protoField='scene'/>"
+        "<connect nodeField='load' protoField='enabled'/></IS></Inline>"
+        "</ProtoBody></ProtoDeclare>"
         "<Inline url='&quot;never-resolve.x3d&quot;'/><Transform translation='100 0 0'><Shape><Box/></Shape></Transform>" END;
     static const char nested[] = START
         "<ProtoDeclare name='Addon'><ProtoBody><Transform translation='0 3 0'><Shape><Box/></Shape>"
@@ -4908,7 +4913,12 @@ static sulfur_status resolve_external_proto_fixture(const char *source,const cha
         assert_string_equal(source,root_url);
         return SULFUR_STATUS_TRANSFER_FAILED;
     }
-    if (strcmp(reference,"library.x3d") == 0) {
+    if (strcmp(reference,"classic.wrl") == 0) {
+        static const char classic[] = "#VRML V2.0 utf8";
+        assert_string_equal(source,root_url);
+        bytes = classic;
+        size = sizeof(classic)-1;
+    } else if (strcmp(reference,"https://example.test/world/library.x3d") == 0) {
         assert_string_equal(source,root_url);
         ++fixture->libraries;
         url = library_url;
@@ -4921,6 +4931,17 @@ static sulfur_status resolve_external_proto_fixture(const char *source,const cha
         url = nested_url;
         bytes = nested;
         size = sizeof(nested)-1;
+    } else if (strcmp(reference,"missing-scene.x3d") == 0) {
+        assert_string_equal(source,root_url);
+        snprintf(location->failure_url,sizeof(location->failure_url),"https://example.test/world/missing-scene.x3d");
+        snprintf(location->failure_reason,sizeof(location->failure_reason),"HTTP 404");
+        return SULFUR_STATUS_TRANSFER_FAILED;
+    } else if (strcmp(reference,"https://example.test/world/fallback.x3d") == 0) {
+        static const char scene[] = START "<Shape><Box/></Shape>" END;
+        assert_string_equal(source,root_url);
+        url = "https://example.test/world/fallback.x3d";
+        bytes = scene;
+        size = sizeof(scene)-1;
     } else if (strcmp(reference,"missing.png") == 0) {
         assert_string_equal(source,root_url);
         return SULFUR_STATUS_TRANSFER_FAILED;
@@ -4942,9 +4963,10 @@ static void test_x3d_external_prototypes(void **state)
 {
     (void)state;
     static const char xml[] = START
-        "<ExternProtoDeclare name='FirstAlias' url='&quot;library.x3d&quot;'/>"
-        "<ExternProtoDeclare name='Selected' url='&quot;bad.x3d#Missing&quot; &quot;library.x3d#Missing&quot; "
-        "&quot;library.x3d#First&quot; &quot;library.x3d#%43hosen&quot;'>"
+        "<ExternProtoDeclare name='FirstAlias' url='&quot;https://example.test/world/library.x3d&quot;'/>"
+        "<ExternProtoDeclare name='Selected' url='&quot;bad.x3d#Missing&quot; &quot;classic.wrl#Chosen&quot; "
+        "&quot;https://example.test/world/library.x3d#Missing&quot; "
+        "&quot;https://example.test/world/library.x3d#First&quot; &quot;https://example.test/world/library.x3d#%43hosen&quot;'>"
         "<field name='position' type='SFVec3f' accessType='inputOutput'/>"
         "<field name='paint' type='MFString' accessType='initializeOnly'/></ExternProtoDeclare>"
         "<ProtoInstance DEF='A' name='Selected'/>"
@@ -4971,28 +4993,33 @@ static void test_x3d_external_prototypes(void **state)
         assert_int_equal(fixture.nested,depth_limited ? 0 : 1);
         if (cancel) {
             assert_int_equal(status,SULFUR_STATUS_RESOURCE_BUSY);
-            assert_int_equal(fixture.releases,2);
+            assert_int_equal(fixture.releases,3);
             assert_null(model);
             continue;
         }
         if (status != SULFUR_STATUS_SUCCESS) fprintf(stderr,"External prototype: %s\n",diagnostic.reason);
         assert_int_equal(status,SULFUR_STATUS_SUCCESS);
         assert_int_equal(fixture.textures,2);
-        assert_int_equal(fixture.requests,depth_limited ? 5 : 6);
-        assert_int_equal(fixture.releases,depth_limited ? 3 : 4);
+        assert_int_equal(fixture.requests,depth_limited ? 6 : 7);
+        assert_int_equal(fixture.releases,depth_limited ? 4 : 5);
         const sulfur_scene_asset *asset = sulfur_x3d_get_scene(model);
         assert_int_equal(asset->material_image_count,1);
         const sulfur_x3d_scene_info *info = sulfur_x3d_get_scene_info(model);
-        bool recovered_texture = false;
+        bool recovered_texture = false, recovered_encoding = false;
         for (size_t i = 0; i < info->diagnostic_count; ++i) {
             const sulfur_x3d_document_diagnostic *attempt = &info->diagnostics[i];
+            if (attempt->kind == SULFUR_X3D_DIAGNOSTIC_UNSUPPORTED && strstr(attempt->effective_url,"classic.wrl") != NULL) {
+                assert_true(attempt->recovered);
+                assert_string_equal(attempt->node,"ExternProtoDeclare");
+                recovered_encoding = true;
+            }
             if (strcmp(attempt->node,"ImageTexture") != 0) continue;
             assert_true(attempt->recovered);
             assert_string_equal(attempt->source,"https://example.test/world/main.x3d");
             assert_int_equal(attempt->line,2);
             recovered_texture = true;
         }
-        assert_true(recovered_texture);
+        assert_true(recovered_texture && recovered_encoding);
         sulfur_scene_instance *instance;
         sulfur_x3d_runtime *runtime;
         assert_int_equal(sulfur_scene_instance_create(asset,&instance),SULFUR_STATUS_SUCCESS);
@@ -5015,6 +5042,51 @@ static void test_x3d_external_prototypes(void **state)
         sulfur_scene_instance_destroy(instance);
         sulfur_x3d_destroy(model);
     }
+}
+
+static void test_x3d_runtime_inline_proto_url(void **state)
+{
+    (void)state;
+    const char xml[] = START
+        "<ExternProtoDeclare name='Portal' url='&quot;https://example.test/world/library.x3d#Portal&quot;'>"
+        "<field name='scene' type='MFString' accessType='initializeOnly'/>"
+        "<field name='enabled' type='SFBool' accessType='inputOutput'/></ExternProtoDeclare>"
+        "<ProtoInstance DEF='Instance' name='Portal'><fieldValue name='scene' value='&quot;missing-scene.x3d&quot; "
+        "&quot;https://example.test/world/fallback.x3d&quot;'/></ProtoInstance>" END;
+    struct external_proto_fixture fixture = {0};
+    const sulfur_x3d_config config = {.resolve_relative = resolve_external_proto_fixture,.resolve_user = &fixture};
+    sulfur_x3d_document *document;
+    sulfur_x3d *model;
+    sulfur_scene_instance *instance;
+    sulfur_x3d_runtime *runtime;
+    assert_int_equal(sulfur_x3d_document_load_memory(xml,sizeof(xml)-1,"https://example.test/world/main.x3d",
+        &config,NULL,&document),SULFUR_STATUS_SUCCESS);
+    const uint32_t authored = sulfur_x3d_find_def(document,"Instance")->id;
+    assert_int_equal(sulfur_x3d_document_convert(document,NULL,&model),SULFUR_STATUS_SUCCESS);
+    sulfur_x3d_document_destroy(document);
+    assert_int_equal(fixture.requests,1);
+    assert_int_equal(sulfur_scene_instance_create(sulfur_x3d_get_scene(model),&instance),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_runtime_create(model,instance,&runtime),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_runtime_step(runtime,1,1),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_runtime_send(runtime,0,authored,"set_enabled",SULFUR_X3D_SFBOOL,
+        (const double[]){1},1),SULFUR_STATUS_SUCCESS);
+    sulfur_x3d_inline_job *job;
+    assert_int_equal(sulfur_x3d_runtime_take_inline(runtime,1,&job),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_inline_job_load(job,&config),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_runtime_complete_inline(runtime,job,1),SULFUR_STATUS_SUCCESS);
+    sulfur_x3d_inline_job_destroy(job);
+    assert_int_equal(fixture.requests,3);
+    assert_int_equal(fixture.releases,2);
+    size_t count;
+    const sulfur_x3d_document_diagnostic *entries = sulfur_x3d_runtime_diagnostics(runtime,&count,NULL,NULL);
+    assert_int_equal(count,1);
+    assert_true(entries[0].recovered);
+    assert_string_equal(entries[0].source,"https://example.test/world/main.x3d");
+    assert_string_equal(entries[0].effective_url,"https://example.test/world/missing-scene.x3d");
+    assert_string_equal(entries[0].reason,"HTTP 404");
+    sulfur_x3d_runtime_destroy(runtime);
+    sulfur_scene_instance_destroy(instance);
+    sulfur_x3d_destroy(model);
 }
 
 static void test_x3d_external_prototype_diagnostics(void **state)
@@ -6045,6 +6117,7 @@ int main(void)
         cmocka_unit_test(test_x3d_local_prototypes), cmocka_unit_test(test_x3d_invalid_prototypes),
         cmocka_unit_test(test_x3d_prototype_internal_routes),
         cmocka_unit_test(test_x3d_external_prototypes),
+        cmocka_unit_test(test_x3d_runtime_inline_proto_url),
         cmocka_unit_test(test_x3d_external_prototype_diagnostics),
         cmocka_unit_test(test_x3d_hanim_skeleton), cmocka_unit_test(test_x3d_hanim_deformation),
         cmocka_unit_test(test_x3d_hanim_motion), cmocka_unit_test(test_x3d_invalid_hanim_motion),

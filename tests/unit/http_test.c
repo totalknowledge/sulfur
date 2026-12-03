@@ -95,10 +95,11 @@ static void *serve(void *user)
             if (strstr(request, "\r\nCache-Control: no-cache, no-store\r\n") == NULL) {
                 reply(client, "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
             } else {
-                char body[256];
+                char body[384];
                 snprintf(body, sizeof(body), "<X3D profile='Immersive' version='4.0'>"
                     "<head><meta name='title' content='Load %u'/></head><Scene>"
-                    "<Inline url='&quot;absent.x3d&quot; &quot;panel.x3d&quot;'/></Scene></X3D>", ++scene_loads);
+                    "<Inline url='&quot;absent.x3d&quot; &quot;../good&quot; "
+                    "&quot;http://127.0.0.1:%u/archive/panel.x3d&quot;'/></Scene></X3D>", ++scene_loads, local->port);
                 reply_xml(client, body);
             }
         } else if (strncmp(request, "GET /archive/panel.x3d ", sizeof("GET /archive/panel.x3d ") - 1) == 0) {
@@ -294,6 +295,18 @@ static void test_url_resolution(void **state)
     assert_int_equal(sulfur_http_resolve_url(base, "../images/earth.png#fragment", &config, &url), SULFUR_STATUS_SUCCESS);
     assert_string_equal(url, "https://www.web3d.org/archive/redirect/images/earth.png");
     free(url);
+    assert_int_equal(sulfur_http_resolve_url(base, "//www.web3d.org/published/scene.x3d", &config, &url),
+        SULFUR_STATUS_SUCCESS);
+    assert_string_equal(url, "https://www.web3d.org/published/scene.x3d");
+    free(url);
+    const char *absolute = "https://www.web3d.org:443/published/scene.x3d?edition=3#entry";
+    assert_int_equal(sulfur_http_resolve_url("local.x3d", absolute, &config, &url), SULFUR_STATUS_SUCCESS);
+    assert_string_equal(url, "https://www.web3d.org/published/scene.x3d?edition=3");
+    free(url);
+    assert_int_equal(sulfur_http_resolve_url(NULL, absolute, &config, &url), SULFUR_STATUS_SUCCESS);
+    free(url);
+    assert_int_equal(sulfur_http_resolve_url("local.x3d", "relative.x3d", &config, &url), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_null(url);
     const char *blocked[] = {"http://www.web3d.org/image.png", "//outside.example/image.png", "file:///tmp/image.png",
         "https://user@www.web3d.org/image.png", "https://www.web3d.org:4430/image.png"};
     for (size_t i = 0; i < sizeof(blocked) / sizeof(*blocked); ++i) {
@@ -331,7 +344,15 @@ static void test_x3d_remote(void **state)
     const sulfur_scene_asset *asset = sulfur_x3d_get_scene(scene.model);
     assert_int_equal(asset->mesh_count, 1);
     assert_int_equal(asset->material_image_count, 1);
-    assert_int_equal(scene.external_requests, 3);
+    assert_int_equal(scene.external_requests, 4);
+    const sulfur_x3d_scene_info *loaded = sulfur_x3d_get_scene_info(scene.model);
+    assert_int_equal(loaded->diagnostic_count, 2);
+    assert_true(loaded->diagnostics[0].recovered);
+    assert_string_equal(loaded->diagnostics[0].reason, "HTTP 404");
+    assert_non_null(strstr(loaded->diagnostics[0].effective_url, "/archive/absent.x3d"));
+    assert_true(loaded->diagnostics[1].recovered);
+    assert_non_null(strstr(loaded->diagnostics[1].effective_url, "/good"));
+    assert_non_null(strstr(sulfur_x3d_get_document_source(scene.model, 1), "/published/panel.x3d"));
     x3d_remote_close(&scene);
     assert_null(scene.document);
     assert_null(scene.model);
@@ -380,7 +401,7 @@ static void test_x3d_remote_reload(void **state)
         assert_int_equal(asset->material_image_count, 1);
         assert_int_equal(asset->mesh_count, 1);
         assert_float_equal(asset->meshes[0].geometry.bounds.box.max.x, .5f*(i+1), 0);
-        assert_int_equal(scene.external_requests, 3);
+        assert_int_equal(scene.external_requests, 4);
         assert_int_equal(open_local_scene(&scene, *state, "scene"), SULFUR_STATUS_INVALID_ARGUMENT);
         x3d_remote_close(&scene);
     }

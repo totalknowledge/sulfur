@@ -74,7 +74,7 @@ sulfur_status sulfur_http_resolve_url(const char *base, const char *reference,
 {
     if (url == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
     *url = NULL;
-    if (base == NULL || reference == NULL || *reference == '\0' || config == NULL ||
+    if (reference == NULL || *reference == '\0' || config == NULL ||
         (config->allowed_host_count != 0 && config->allowed_hosts == NULL)) return SULFUR_STATUS_INVALID_ARGUMENT;
     if (pthread_once(&curl_once, initialize_curl) != 0 || curl_status != CURLE_OK) {
         return SULFUR_STATUS_TRANSFER_FAILED;
@@ -82,8 +82,11 @@ sulfur_status sulfur_http_resolve_url(const char *base, const char *reference,
     CURLU *parts = curl_url();
     if (parts == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
     char *resolved = NULL;
-    CURLUcode result = curl_url_set(parts, CURLUPART_URL, base, CURLU_DISALLOW_USER);
-    if (result == CURLUE_OK) result = curl_url_set(parts, CURLUPART_URL, reference, CURLU_DISALLOW_USER);
+    CURLUcode result = curl_url_set(parts, CURLUPART_URL, reference, CURLU_DISALLOW_USER);
+    if ((result == CURLUE_BAD_SCHEME || result == CURLUE_NO_SCHEME) && base != NULL) {
+        result = curl_url_set(parts, CURLUPART_URL, base, CURLU_DISALLOW_USER);
+        if (result == CURLUE_OK) result = curl_url_set(parts, CURLUPART_URL, reference, CURLU_DISALLOW_USER);
+    }
     if (result == CURLUE_OK) result = curl_url_set(parts, CURLUPART_FRAGMENT, NULL, 0);
     if (result == CURLUE_OK) result = curl_url_get(parts, CURLUPART_URL, &resolved, CURLU_NO_DEFAULT_PORT);
     sulfur_status status = SULFUR_STATUS_INVALID_ARGUMENT;

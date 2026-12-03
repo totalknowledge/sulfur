@@ -1512,6 +1512,7 @@ static proto_template *resolve_external_prototype(proto_expansion *exp,const pro
     size_t used = 0;
     sulfur_x3d_document_diagnostic attempts[8];
     size_t count = 0, omitted = 0;
+    proto_template *selected = NULL;
     for (size_t i = 0; urls != NULL && i < urls->count && i < exp->original->config.composition.max_requests; ++i) {
         const char *url = urls->value.strings[i];
         const char *fragment = strchr(url,'#');
@@ -1568,7 +1569,8 @@ static proto_template *resolve_external_prototype(proto_expansion *exp,const pro
             else if (prototype_active(frame,implementation)) reason = "Recursive external prototype expansion";
             else {
                 declared->implementation_library = library;
-                return declared->implementation = implementation;
+                selected = implementation;
+                break;
             }
         }
         if (count < sizeof(attempts)/sizeof(*attempts)) {
@@ -1581,6 +1583,14 @@ static proto_template *resolve_external_prototype(proto_expansion *exp,const pro
                 const char *effective = library != NULL ? sulfur_x3d_get_info(library->document)->source : NULL;
                 snprintf(result.effective_url,sizeof(result.effective_url),"%s",effective != NULL ? effective : url);
             }
+            const sulfur_x3d_node *declaration = sulfur_x3d_get_node(caller->document, declared->declaration);
+            if (result.line == 0) {
+                result.line = declaration->line;
+                result.column = declaration->column;
+            }
+            if (result.source[0] == '\0' && caller->document->info.source != NULL)
+                snprintf(result.source, sizeof(result.source), "%s", caller->document->info.source);
+            if (result.node[0] == '\0') snprintf(result.node, sizeof(result.node), "%s", declaration->type);
             attempts[count++] = result;
         } else {
             ++omitted;
@@ -1593,11 +1603,15 @@ static proto_template *resolve_external_prototype(proto_expansion *exp,const pro
     if (count != 0) {
         sulfur_x3d_document_diagnostic *kept = retain(&exp->parse,count*sizeof(*kept));
         if (kept == NULL) return NULL;
-        memcpy(kept,attempts,count*sizeof(*kept));
+        for (size_t i = 0; i < count; ++i) {
+            kept[i] = attempts[i];
+            kept[i].recovered = selected != NULL;
+        }
         declared->diagnostics = kept;
         declared->diagnostic_count = count;
         declared->diagnostics_omitted = omitted;
     }
+    if (selected != NULL) return declared->implementation = selected;
     declared->unavailable = copy_string(&exp->parse,used != 0 ? failures : "External prototype has no URL alternatives");
     return NULL;
 }
@@ -1647,6 +1661,9 @@ static uint32_t expand_prototype(proto_expansion *exp,const proto_frame *frame,c
     node_record *record = &document->nodes[marker];
     record->proto_fields = declared->fields;
     record->proto_field_count = declared->field_count;
+    record->prototype_diagnostics = declared->diagnostics;
+    record->prototype_diagnostic_count = declared->diagnostic_count;
+    record->prototype_diagnostics_omitted = declared->diagnostics_omitted;
     if (slot != SULFUR_X3D_NO_NODE && scope == 0) record->route_source = slot;
     proto_value values[PROTOTYPE_FIELDS];
     if (exp->next_scope == UINT32_MAX) {

@@ -1300,9 +1300,13 @@ bytes with their release callback and, when available, canonical requested and
 effective locations. These locations are borrowed for the lifetime of the bytes.
 The existing resolver remains available for callers with a fixed resource policy.
 Formats leaves filesystem and network authorization to the application.
-Active-source cycle checks use the resolver's canonical identities. Conversion
-reports missing, rejected, malformed and unsupported candidates when an Inline
-exhausts its list. Supported content elsewhere continues rendering.
+Active-source cycle checks use the resolver's canonical identities. Relative XML
+references use the effective location of the document that supplied the URL,
+including an Inline URL supplied through a prototype. Absolute HTTP(S) references
+resolve independently of that base and still use the application’s network policy.
+Inline and external prototype loads report missing, malformed and unsupported
+candidates. A later successful XML candidate marks earlier failures as recovered.
+Supported content elsewhere continues rendering.
 
 The default composition budgets allow 16 Inline levels, 64 parsed documents,
 256 external resolution attempts, 64 MiB of retrieved bytes, 100,000 parsed
