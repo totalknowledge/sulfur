@@ -6,6 +6,8 @@
 #include <sulfur/embed/python.h>
 #include <sulfur/embed/sandbox.h>
 #include <sulfur/embed/webassembly.h>
+#include <sulfur/format/audio.h>
+#include <sulfur/format/image.h>
 #include <sulfur/format/svg.h>
 #include <sulfur/format/x3d.h>
 #include <sulfur/graphics.h>
@@ -74,7 +76,26 @@ static void check_primary(void)
     assert(sulfur_scene_instance_create(sulfur_scene_get_asset(scene), &instance) == SULFUR_STATUS_SUCCESS);
     sulfur_scene_destroy(scene);
     assert(sulfur_scene_instance_update(instance) == SULFUR_STATUS_SUCCESS);
+    sulfur_scene_node part = sulfur_scene_node_default();
+    const sulfur_scene_asset subscene = {.nodes = &part, .node_count = 1, .unit_meters = 1};
+    sulfur_scene_subscene_mapping mapping;
+    assert(sulfur_scene_instance_replace_subscene(instance, definition, &subscene, 2, NULL, NULL, &mapping)
+           == SULFUR_STATUS_SUCCESS);
+    const sulfur_scene_asset *composed = NULL;
+    assert(sulfur_scene_get_subscene(sulfur_scene_instance_get_asset(instance), definition, &composed, &mapping)
+           == SULFUR_STATUS_SUCCESS);
+    assert(composed == &subscene && mapping.definition != 0);
     sulfur_scene_instance_destroy(instance);
+
+    const uint8_t pixel[4] = {255, 128, 0, 255};
+    const sulfur_image_info pixel_info = {.width = 1, .height = 1, .stride = 4, .byte_count = 4};
+    sulfur_image *image = NULL, *retained = NULL;
+    assert(sulfur_image_create(&pixel_info, pixel, NULL, &image) == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_image_retain(image, &retained) == SULFUR_STATUS_SUCCESS && retained == image);
+    sulfur_image_destroy(image);
+    sulfur_image_info retained_info;
+    assert(sulfur_image_get_info(retained, &retained_info) == SULFUR_STATUS_SUCCESS && retained_info.width == 1);
+    sulfur_image_destroy(retained);
 
     sulfur_svg *svg = NULL;
     sulfur_svg_info svg_info = {0};
@@ -150,6 +171,26 @@ static void check_primary(void)
     assert(sulfur_audio_offline_render(offline_stream, &rendered_view) == SULFUR_STATUS_SUCCESS);
     assert(rendered[0] == 0.0f && rendered[1] == 0.5f && rendered[2] == -0.5f && rendered[3] == 0.0f);
     sulfur_audio_context_destroy(audio);
+
+    sulfur_audio_format wav_format = offline.format;
+    wav_format.sample_type = SULFUR_AUDIO_SAMPLE_S16;
+    sulfur_audio_encoder *wav_encoder = NULL;
+    assert(sulfur_audio_encoder_create(sulfur_audio_wav_codec(), &wav_format, &wav_encoder) == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_audio_encoder_write(wav_encoder, &rendered_view) == SULFUR_STATUS_SUCCESS);
+    const void *wav_bytes = NULL;
+    size_t wav_size = 0;
+    assert(sulfur_audio_encoder_finish(wav_encoder, &wav_bytes, &wav_size) == SULFUR_STATUS_SUCCESS);
+    size_t codec_count = 0;
+    const sulfur_audio_codec *const *codecs = sulfur_format_audio_codecs(&codec_count);
+    sulfur_audio_decoder *wav_decoder = NULL;
+    assert(sulfur_audio_decoder_open(codecs, codec_count, wav_bytes, wav_size, &wav_decoder) == SULFUR_STATUS_SUCCESS);
+    float decoded[4] = {0};
+    sulfur_audio_buffer_view decoded_view = {.format = offline.format, .planes = {decoded}, .frames = 4};
+    size_t decoded_frames = 0;
+    assert(sulfur_audio_decoder_read(wav_decoder, &decoded_view, &decoded_frames) == SULFUR_STATUS_SUCCESS);
+    assert(decoded_frames == 4 && decoded[1] == 0.5f && decoded[2] == -0.5f);
+    sulfur_audio_decoder_destroy(wav_decoder);
+    sulfur_audio_encoder_destroy(wav_encoder);
 }
 
 static void check_graphics(void)

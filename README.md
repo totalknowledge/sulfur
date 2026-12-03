@@ -724,6 +724,28 @@ callback and owner, Scene retains native assets and borrows flat assets.
 definition and resource offsets. Applications can sample the child's clips
 with the corresponding Animation definition or occurrence mapping.
 
+A failed replacement leaves the published asset unchanged and does not call
+the owner callback. Other instances of the same asset keep their hierarchy.
+Scene releases a subscene's owner and remapped skins once no published
+asset references its definitions or resources. Images are reference
+counted: `sulfur_image_retain` adds an owner, and Graphics meshes retain the
+images they upload from, so `sulfur_image_destroy` frees the pixels after
+the last owner.
+
+| Phase 6 API inventory | Visibility and owner | SDK library |
+| --- | --- | --- |
+| `sulfur_scene_subscene_mapping`, `sulfur_scene_instance_replace_subscene`, `sulfur_scene_get_subscene` | Public, Scene | `libsulfur-scene` |
+| `sulfur_scene_add_subscene` for static X3D composition | Internal, Scene, exported for the X3D adapter | `libsulfur-scene` |
+| `sulfur_image_retain` | Public, Format Image | `libsulfur-format` |
+| `sulfur_model_config.resolve_relative`, `sulfur_gltf_scene_sources.accounted_bytes` | Public, Format Model and glTF | `libsulfur-format` |
+| `sulfur_x3d_inline_info.loading` | Public, X3D runtime | `libsulfur-format-x3d` |
+| Embedded `data:` resolution in `asset_resolve` | Internal, Asset | `libsulfur-format` |
+
+`sulfur_model_config`, `sulfur_gltf_scene_sources` and
+`sulfur_x3d_inline_info` grew, so recompile SDK consumers against these
+headers. The distribution consumer publishes a subscene and retains an
+image through the modular, monolithic, shared and static SDKs.
+
 See the [glTF Phase 3 material and texture guide](docs/gltf-phase3-api.md) for
 limits, lifetime rules, extension support, and native usage. The
 [Phase 1 API inventory](docs/gltf-phase1-api.md) records the original document
@@ -2875,7 +2897,8 @@ Format provides, or link one codec target such as
 common interface is `//:sulfur_format_audio_codec` in
 `<sulfur/format/audio/codec.h>`. These targets depend on `//:sulfur_audio`
 for sample formats and buffer views. Audio does not depend on Format, and
-the other Format targets do not depend on Audio.
+the other Format targets do not depend on Audio. The distribution ships the
+codecs in `libsulfur-format`, which requires `libsulfur-audio`.
 
 `sulfur_audio_decoder_open` borrows encoded bytes, such as an asset resource,
 and uses the first codec in the caller's list that recognizes them.

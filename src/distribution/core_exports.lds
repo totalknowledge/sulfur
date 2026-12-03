@@ -78,12 +78,12 @@
     sulfur_pane_scroll_by;
     sulfur_ray_spheres_native_slice;
     sulfur_ray_triangles_native;
+    sulfur_scene_add_subscene;
     sulfur_scene_get_interpolation_workspace;
     sulfur_scene_instance_definition_backdrop;
     sulfur_scene_instance_replace_mesh_geometry;
     sulfur_scene_instance_replace_mesh_geometry_ex;
     sulfur_scene_instance_mesh_edit_bytes;
-    sulfur_scene_instance_replace_subscene;
     sulfur_scene_instance_set_definition_gradient;
     sulfur_scene_set_interpolation_workspace;
     sulfur_scheduler_execute_external_resident;

@@ -6451,7 +6451,7 @@ static sulfur_status prepare_model_inline(const sulfur_asset_resource *resource,
     gltf.cancelled = config->cancelled;
     gltf.cancel_user = config->cancel_user;
     const sulfur_model_config options = {.format = binary ? SULFUR_MODEL_GLB : SULFUR_MODEL_GLTF, .gltf = &gltf};
-    sulfur_model_diagnostic details;
+    sulfur_model_diagnostic details = {0};
     sulfur_model *asset = NULL;
     sulfur_status status = sulfur_model_load_memory(binary ? bytes : bytes + first,
         binary ? resource->size : resource->size - first, source, &options, &details, &asset);

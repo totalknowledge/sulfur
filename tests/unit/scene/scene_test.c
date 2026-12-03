@@ -899,6 +899,9 @@ static void test_subscene_publication(void **state)
     assert_int_equal(sulfur_scene_add_definition(scene, &node, &parent), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_scene_instantiate(scene, parent, UINT32_MAX, &root), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_scene_instance_create(sulfur_scene_get_asset(scene), &instance), SULFUR_STATUS_SUCCESS);
+    sulfur_scene_instance *independent;
+    assert_int_equal(sulfur_scene_instance_create(sulfur_scene_get_asset(scene), &independent), SULFUR_STATUS_SUCCESS);
+    const sulfur_scene_asset *original = sulfur_scene_instance_get_asset(independent);
 
     sulfur_scene_node nodes[] = {node, node};
     nodes[1].parent = 0;
@@ -915,6 +918,11 @@ static void test_subscene_publication(void **state)
     sulfur_mat4d world;
     assert_int_equal(sulfur_scene_instance_get_world_f64(instance, occurrence, &world, NULL), SULFUR_STATUS_SUCCESS);
     assert_true(world.m[3] == 6);
+    assert_ptr_equal(sulfur_scene_instance_get_asset(independent), original);
+    assert_int_equal(sulfur_scene_get_subscene(original, parent, &source, &mapping), SULFUR_STATUS_SUCCESS);
+    assert_null(source);
+    assert_false(sulfur_scene_occurrence_exists(original, occurrence));
+    sulfur_scene_instance_destroy(independent);
 
     sulfur_scene_node invalid = node;
     invalid.parent = 0;

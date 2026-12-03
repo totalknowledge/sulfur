@@ -225,6 +225,8 @@ sulfur_status extrusion_cap(const sulfur_vec2d *profile, uint32_t count,
     if (status == SULFUR_STATUS_SUCCESS) {
         for (uint32_t i = 0; i < result.index_count; ++i) indices[i] = map[indices[i]];
     }
+    free(map);
+    free(points);
     meter->result->work += result.work;
     meter->result->failure = result.failure;
     meter->result->index_count = result.index_count;
