@@ -197,6 +197,78 @@ static void test_schedule(void **state)
     sulfur_audio_sound_destroy(sound);
 }
 
+static void assert_event(sulfur_audio_sound *sound, sulfur_audio_sound_event_type type, uint64_t frame)
+{
+    sulfur_audio_sound_event event;
+    bool available = false;
+    assert_int_equal(sulfur_audio_sound_poll_event(sound, &event, &available), SULFUR_STATUS_SUCCESS);
+    assert_true(available);
+    assert_int_equal(event.type, type);
+    assert_int_equal(event.frame, frame);
+}
+
+static void assert_no_event(sulfur_audio_sound *sound)
+{
+    sulfur_audio_sound_event event;
+    bool available = true;
+    assert_int_equal(sulfur_audio_sound_poll_event(sound, &event, &available), SULFUR_STATUS_SUCCESS);
+    assert_false(available);
+}
+
+static void test_lifecycle_events(void **state)
+{
+    (void)state;
+    sulfur_audio_resource *resource = ramp_resource(4U);
+    sulfur_audio_sound *sound = NULL;
+    assert_int_equal(sulfur_audio_sound_create(resource, &sound), SULFUR_STATUS_SUCCESS);
+    sulfur_audio_resource_destroy(resource);
+    sulfur_audio_sound_status status;
+    assert_int_equal(sulfur_audio_sound_get_status(sound, &status), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(status.duration_frames, 4U);
+    assert_no_event(sound);
+
+    assert_int_equal(sulfur_audio_sound_start(sound, 2U), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_sound_pause(sound, 4U), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_sound_resume(sound, 6U), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_sound_stop(sound, 7U), SULFUR_STATUS_SUCCESS);
+    float output[16];
+    sulfur_audio_buffer_view view = mono_view(output, 16U);
+    assert_int_equal(sulfur_audio_sound_render(sound, 0U, &view), SULFUR_STATUS_SUCCESS);
+    assert_event(sound, SULFUR_AUDIO_SOUND_EVENT_STARTED, 2U);
+    assert_event(sound, SULFUR_AUDIO_SOUND_EVENT_PAUSED, 4U);
+    assert_event(sound, SULFUR_AUDIO_SOUND_EVENT_RESUMED, 6U);
+    assert_event(sound, SULFUR_AUDIO_SOUND_EVENT_STOPPED, 7U);
+    assert_no_event(sound);
+
+    assert_int_equal(sulfur_audio_sound_start(sound, 20U), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_sound_stop(sound, 30U), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_sound_render(sound, 16U, &view), SULFUR_STATUS_SUCCESS);
+    assert_event(sound, SULFUR_AUDIO_SOUND_EVENT_STARTED, 20U);
+    assert_event(sound, SULFUR_AUDIO_SOUND_EVENT_ENDED, 24U);
+    assert_no_event(sound);
+
+    assert_int_equal(sulfur_audio_sound_set_looping(sound, true), SULFUR_STATUS_SUCCESS);
+    for (uint64_t cycle = 0U; cycle < 10U; cycle++) {
+        uint64_t frame = 32U + cycle * 2U;
+        view.frames = 2U;
+        assert_int_equal(sulfur_audio_sound_start(sound, frame), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_audio_sound_stop(sound, frame + 1U), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_audio_sound_render(sound, frame, &view), SULFUR_STATUS_SUCCESS);
+    }
+    for (uint64_t cycle = 2U; cycle < 10U; cycle++) {
+        assert_event(sound, SULFUR_AUDIO_SOUND_EVENT_STARTED, 32U + cycle * 2U);
+        assert_event(sound, SULFUR_AUDIO_SOUND_EVENT_STOPPED, 33U + cycle * 2U);
+    }
+    assert_no_event(sound);
+
+    sulfur_audio_sound_event event;
+    bool available = false;
+    assert_int_equal(sulfur_audio_sound_poll_event(NULL, &event, &available), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_audio_sound_poll_event(sound, NULL, &available), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_audio_sound_poll_event(sound, &event, NULL), SULFUR_STATUS_INVALID_ARGUMENT);
+    sulfur_audio_sound_destroy(sound);
+}
+
 static void test_looping_and_gaps(void **state)
 {
     (void)state;
@@ -506,6 +578,7 @@ int main(void)
     const struct CMUnitTest tests[] = {
         cmocka_unit_test(test_sounds_share_resource),
         cmocka_unit_test(test_schedule),
+        cmocka_unit_test(test_lifecycle_events),
         cmocka_unit_test(test_looping_and_gaps),
         cmocka_unit_test(test_generator_sound),
         cmocka_unit_test(test_spatial_state),

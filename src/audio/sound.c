@@ -33,6 +33,11 @@ struct sulfur_audio_sound {
     uint64_t next;
     uint64_t position;
     uint64_t played;
+    bool start_announced;
+    bool pause_announced;
+    sulfur_audio_sound_event events[SULFUR_AUDIO_SOUND_EVENT_CAPACITY];
+    size_t first_event;
+    size_t event_count;
 };
 
 static const sulfur_audio_sound_spatial default_spatial = {
@@ -213,6 +218,8 @@ sulfur_status sulfur_audio_sound_start(sulfur_audio_sound *sound, uint64_t frame
     sound->start_frame = effective_frame(sound, frame);
     sound->position = 0U;
     sound->played = 0U;
+    sound->start_announced = false;
+    sound->pause_announced = false;
     return SULFUR_STATUS_SUCCESS;
 }
 
@@ -284,22 +291,69 @@ sulfur_status sulfur_audio_sound_get_status(const sulfur_audio_sound *sound, sul
         .state = state,
         .frame = frame,
         .played_frames = sound->played,
+        .duration_frames = sound->length,
         .ended = sound->ended,
     };
     return SULFUR_STATUS_SUCCESS;
 }
 
+static void announce(sulfur_audio_sound *sound, sulfur_audio_sound_event_type type, uint64_t frame)
+{
+    if (sound->event_count == SULFUR_AUDIO_SOUND_EVENT_CAPACITY) {
+        sound->first_event = (sound->first_event + 1U) % SULFUR_AUDIO_SOUND_EVENT_CAPACITY;
+        sound->event_count--;
+    }
+    size_t slot = (sound->first_event + sound->event_count) % SULFUR_AUDIO_SOUND_EVENT_CAPACITY;
+    sound->events[slot] = (sulfur_audio_sound_event){.type = type, .frame = frame};
+    sound->event_count++;
+}
+
+sulfur_status sulfur_audio_sound_poll_event(sulfur_audio_sound *sound, sulfur_audio_sound_event *event,
+                                            bool *available)
+{
+    if (sound == NULL || event == NULL || available == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *available = sound->event_count > 0U;
+    if (*available) {
+        *event = sound->events[sound->first_event];
+        sound->first_event = (sound->first_event + 1U) % SULFUR_AUDIO_SOUND_EVENT_CAPACITY;
+        sound->event_count--;
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
 static void apply_transitions(sulfur_audio_sound *sound, uint64_t frame)
 {
+    bool audible = sound->start_announced && !sound->ended;
     if (sound->has_pause && sound->has_resume && frame >= sound->resume_frame) {
+        if (sound->pause_announced && audible) {
+            announce(sound, SULFUR_AUDIO_SOUND_EVENT_RESUMED, frame);
+        }
         sound->has_pause = false;
         sound->has_resume = false;
+        sound->pause_announced = false;
     }
     if (sound->has_stop && frame >= sound->stop_frame) {
+        if (audible) {
+            announce(sound, SULFUR_AUDIO_SOUND_EVENT_STOPPED, frame);
+        }
         sound->started = false;
         sound->has_stop = false;
         sound->has_pause = false;
         sound->has_resume = false;
+        return;
+    }
+    if (!sound->started || frame < sound->start_frame) {
+        return;
+    }
+    if (!sound->start_announced) {
+        sound->start_announced = true;
+        announce(sound, SULFUR_AUDIO_SOUND_EVENT_STARTED, frame);
+    }
+    if (sound->has_pause && !sound->pause_announced && frame >= sound->pause_frame && !sound->ended) {
+        sound->pause_announced = true;
+        announce(sound, SULFUR_AUDIO_SOUND_EVENT_PAUSED, frame);
     }
 }
 
@@ -321,7 +375,7 @@ static uint64_t next_boundary(const sulfur_audio_sound *sound, uint64_t frame, u
     return earlier_event(boundary, sound->has_resume, sound->resume_frame, frame);
 }
 
-static void skip_frames(sulfur_audio_sound *sound, uint64_t frames)
+static uint64_t skip_frames(sulfur_audio_sound *sound, uint64_t frames)
 {
     if (sound->length == 0U) {
         sound->position += frames;
@@ -339,6 +393,7 @@ static void skip_frames(sulfur_audio_sound *sound, uint64_t frames)
         sound->played += frames;
     }
     (void)sulfur_audio_source_seek(sound->source, sound->position);
+    return frames;
 }
 
 static void apply_gain(const sulfur_audio_buffer_view *samples, float gain)
@@ -428,22 +483,26 @@ static sulfur_status advance(sulfur_audio_sound *sound, uint64_t from, uint64_t 
         uint64_t boundary = next_boundary(sound, frame, to);
         size_t offset = (size_t)(frame - from);
         size_t span = (size_t)(boundary - frame);
-        size_t covered = 0U;
+        uint64_t covered = 0U;
         if (active_at(sound, frame)) {
             if (output == SOUND_SKIP) {
-                skip_frames(sound, boundary - frame);
-                covered = span;
+                covered = skip_frames(sound, boundary - frame);
             } else {
-                sulfur_status status = play_frames(sound, destination, output, offset, span, &covered);
+                size_t played = 0U;
+                sulfur_status status = play_frames(sound, destination, output, offset, span, &played);
+                covered = played;
                 if (status != SULFUR_STATUS_SUCCESS) {
                     sound->next = frame + covered;
                     return status;
                 }
             }
+            if (sound->ended) {
+                announce(sound, SULFUR_AUDIO_SOUND_EVENT_ENDED, frame + covered);
+            }
         }
         if (output == SOUND_RENDER && covered < span) {
             sulfur_audio_buffer_view silent;
-            sulfur_audio_buffer_view_slice(destination, offset + covered, span - covered, &silent);
+            sulfur_audio_buffer_view_slice(destination, offset + (size_t)covered, span - (size_t)covered, &silent);
             sulfur_audio_buffer_view_silence(&silent);
         }
         frame = boundary;

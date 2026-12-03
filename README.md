@@ -2856,6 +2856,16 @@ destroy neither allocates nor blocks, so a producer thread can render sounds
 directly; callers serialize access to one sound. Control changes travel
 through a command queue once one exists.
 
+Rendering records the playback lifecycle as events on the timeline.
+`sulfur_audio_sound_poll_event` returns them oldest first:
+`SULFUR_AUDIO_SOUND_EVENT_STARTED` when a start frame is reached, `PAUSED` and
+`RESUMED` around a pause, `STOPPED` when a stop frame ends audible playback,
+and `ENDED` when a non-looping source runs out. Each carries the frame where it
+happened, so an adapter can report X3D `isActive`, `isPaused` and
+`elapsedTime` exactly. A sound keeps the latest
+`SULFUR_AUDIO_SOUND_EVENT_CAPACITY` (16) events and drops older ones. The
+status reports `duration_frames`, the resource length, or 0 for generators.
+
 `sulfur_audio_sound_set_spatial` stores a `sulfur_audio_sound_spatial`: a
 position and direction in the listener's coordinate system, in metres, an
 attenuation region of minimum and maximum distances in front of and behind

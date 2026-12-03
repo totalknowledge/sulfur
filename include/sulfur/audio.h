@@ -168,8 +168,26 @@ typedef struct sulfur_audio_sound_status {
     sulfur_audio_sound_state state;
     uint64_t frame;
     uint64_t played_frames;
+    uint64_t duration_frames;
     bool ended;
 } sulfur_audio_sound_status;
+
+typedef enum sulfur_audio_sound_event_type {
+    SULFUR_AUDIO_SOUND_EVENT_STARTED = 1,
+    SULFUR_AUDIO_SOUND_EVENT_PAUSED,
+    SULFUR_AUDIO_SOUND_EVENT_RESUMED,
+    SULFUR_AUDIO_SOUND_EVENT_STOPPED,
+    SULFUR_AUDIO_SOUND_EVENT_ENDED,
+} sulfur_audio_sound_event_type;
+
+typedef struct sulfur_audio_sound_event {
+    sulfur_audio_sound_event_type type;
+    uint64_t frame;
+} sulfur_audio_sound_event;
+
+enum {
+    SULFUR_AUDIO_SOUND_EVENT_CAPACITY = 16,
+};
 
 typedef struct sulfur_audio_sound_spatial {
     double position[3];
@@ -199,6 +217,8 @@ sulfur_status sulfur_audio_sound_stop(sulfur_audio_sound *sound, uint64_t frame)
 sulfur_status sulfur_audio_sound_pause(sulfur_audio_sound *sound, uint64_t frame);
 sulfur_status sulfur_audio_sound_resume(sulfur_audio_sound *sound, uint64_t frame);
 sulfur_status sulfur_audio_sound_get_status(const sulfur_audio_sound *sound, sulfur_audio_sound_status *status);
+sulfur_status sulfur_audio_sound_poll_event(sulfur_audio_sound *sound, sulfur_audio_sound_event *event,
+                                            bool *available);
 
 sulfur_status sulfur_audio_sound_render(sulfur_audio_sound *sound, uint64_t frame,
                                         const sulfur_audio_buffer_view *destination);
