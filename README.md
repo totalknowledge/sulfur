@@ -3115,6 +3115,23 @@ second LFE positions, and files past 4 GiB return
 little endian, so big-endian hosts return `SULFUR_STATUS_UNSUPPORTED`.
 RF64 and compressed WAV encodings are not supported.
 
+`//:sulfur_format_audio_midi` with `<sulfur/format/audio/midi.h>` reads
+Standard MIDI Files, formats 0, 1 and 2, with pulses-per-quarter-note or
+SMPTE timing. `sulfur_audio_midi_sequence_create` parses the bytes it borrows
+into one list of events from every track, ordered by tick and then by file
+order, and `sulfur_audio_midi_sequence_get_event` returns each one: channel
+messages with running status resolved, meta events and system exclusive
+messages with their bytes. Every event carries its tick, its track and its
+time in nanoseconds through the tempo map, and
+`sulfur_audio_midi_sequence_get_info` reports the format, track count,
+division, event count and duration. Parsing translates the file only;
+synthesis belongs to Audio. `sulfur_audio_midi_codec` decodes a file to
+48 kHz stereo `F32` by sending its channel messages to a
+`sulfur_audio_synth`, so MIDI plays through the same decoder, resource, sound
+and X3D `AudioClip` paths as WAV. The frame count adds one second after the
+last event for releases, and seeking replays the events before the target.
+The codec does not encode.
+
 ```bash
 bazel test //tests/unit/format:audio_test
 ```
