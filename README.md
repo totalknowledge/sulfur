@@ -2629,11 +2629,12 @@ payloads and priorities.
 
 Sulfur Audio is an independent, platform-neutral subsystem. Link
 `//:sulfur_audio` and include `<sulfur/audio.h>`. The target depends only
-on Sulfur status reporting. It builds and runs without Vulkan, Graphics,
+on Sulfur status reporting and Math Core, which supplies angles, vectors,
+quaternions and coordinate conversions for spatial rendering. It builds and runs without Vulkan, Graphics,
 Window, UI, Input, Scene, Compute, PipeWire or Wayland development headers,
 audio hardware, or a running audio service. Audio failures do not affect
 other Sulfur subsystems. The distribution stages it as `libsulfur-audio`
-with the `sulfur-audio` pkg-config module. The Linux PipeWire backend is a
+with the `sulfur-audio` pkg-config module, which requires `libsulfur-math`. The Linux PipeWire backend is a
 separate target, `//:sulfur_audio_pipewire`, staged as
 `libsulfur-audio-pipewire`. Only applications that link it need
 `libpipewire-0.3.so.0` at run time.
@@ -2978,6 +2979,162 @@ PipeWire column is implemented; the WASAPI and AAudio columns are planned:
 | Planar layout | `*P` formats | none | none |
 | Channel positions | `SPA_AUDIO_CHANNEL_*` | `SPEAKER_*` mask | `AAUDIO_CHANNEL_*` mask |
 
+### Audio elements
+
+An audio element is the rendering representation of a sound: it borrows a
+sound object and says how a renderer places it. The caller keeps the sound
+alive while the element exists, and destroying the element leaves the sound
+untouched.
+
+- `sulfur_audio_element_create_channel_based` wraps a sound of any channel
+  count. Each channel is a speaker feed at its nominal channel position.
+- `sulfur_audio_element_create_object_based` wraps a mono sound as a point
+  source; other channel counts return `SULFUR_STATUS_UNSUPPORTED`. Its
+  position is a `sulfur_audio_polar` relative to the listener: azimuth in
+  degrees, positive to the left and 0 straight ahead, elevation in degrees
+  from -90 to 90, positive upward, and distance normalized so that 1 is the
+  loudspeaker radius. It starts straight ahead at distance 1.
+  `sulfur_audio_element_set_position` and `sulfur_audio_element_get_position`
+  return `SULFUR_STATUS_UNSUPPORTED` for channel-based elements.
+- `sulfur_audio_element_set_gain` scales the element on top of the sound's
+  own gain and defaults to 1. `sulfur_audio_element_get_kind` and
+  `sulfur_audio_element_get_sound` read the remaining metadata.
+
+Scene-based (Ambisonics) elements are planned.
+
+### Output layouts
+
+A `sulfur_audio_layout` lists the loudspeakers a renderer feeds, in output
+channel order. Each `sulfur_audio_speaker` has a channel position and a
+direction in the same polar convention as elements: azimuth in degrees,
+positive to the left, and elevation in degrees, positive upward. Layouts are
+plain values, so building and copying one never allocates.
+
+`sulfur_audio_layout_get_standard` fills in a standard layout with the
+ITU-R BS.2051 directions that OAR uses:
+
+| Layout | Speakers |
+| --- | --- |
+| `MONO` | C |
+| `STEREO` | L/R at ±30° |
+| `3_1_2` | L, R, C, LFE, and top front at ±45°, 30° up |
+| `5_1` | L, R, C, LFE, and side at ±110° |
+| `5_1_2` | 5.1 and top front at ±30°, 30° up |
+| `5_1_4` | 5.1.2 and top back at ±110°, 30° up |
+| `7_1` | L, R, C, LFE, side at ±90° and back at ±135° |
+| `7_1_2` | 7.1 and top front at ±45°, 30° up |
+| `7_1_4` | 7.1.2 and top back at ±135°, 30° up |
+
+The low-frequency channels carry no direction; check one with
+`sulfur_audio_layout_is_low_frequency`. `sulfur_audio_layout_fill_format`
+writes a layout's channel count and positions into a
+`sulfur_audio_format`. `sulfur_audio_layout_from_format` goes the other way:
+when the format's channels match a standard layout in any order, the
+standard directions are used, so a 5.1 format places its side channels at
+±110°; otherwise each channel takes its nominal direction. Unpositioned
+channels return `SULFUR_STATUS_UNSUPPORTED`.
+`sulfur_audio_layout_validate` accepts custom layouts with unique,
+positioned channels, finite angles and elevations from -90 to 90.
+
+### Channel-based rendering
+
+A `sulfur_audio_renderer` renders audio elements for one output layout at one
+sample rate. `sulfur_audio_renderer_create` takes the layout, the sample
+rate and the most elements it holds. `sulfur_audio_renderer_add` and
+`sulfur_audio_renderer_remove` borrow elements, and
+`sulfur_audio_renderer_render` renders a window of the shared timeline into
+a buffer view whose channels are the layout's, in its order, in any sample
+type and layout. A sound whose sample rate differs from the renderer's
+returns `SULFUR_STATUS_UNSUPPORTED` from add; change it with
+`sulfur_audio_sound_set_sample_rate`. A full renderer returns
+`SULFUR_STATUS_RESOURCE_BUSY`. Only create and destroy allocate, so add,
+remove and render are real-time safe.
+
+Each input channel of a channel-based element takes its direction from
+`sulfur_audio_layout_from_format` and reaches the output as in the EAR
+Direct Speakers renderer that OAR uses:
+
+- A channel the output layout also has plays on that speaker unchanged.
+- A low-frequency channel plays on the output's LFE and is dropped when the
+  layout has none.
+- Any other channel is panned from its direction, so 5.1 folds down to
+  stereo with the center at -3 dB on both sides and the surrounds on their
+  own side.
+
+Changes to an element's gain ramp linearly over the next 256-frame block, so
+they never click.
+
+`sulfur_audio_layout_pan` is the point-source panner behind this. It fills
+one gain per speaker for a direction, with a total power of 1. It groups the
+directional speakers into layers by elevation, splits a source between the
+two layers around it with a constant-power law, and pans within a layer
+between the two adjacent speakers with 2D vector base amplitude panning
+(VBAP). In a layer that covers less than half the circle, such as the top
+front pair of 5.1.2, a source behind is mirrored to the front and a source
+outside the arc snaps to the nearest end speaker. Sources above or below
+every layer use the nearest layer. LFE speakers always receive 0.
+
+### Listeners and spatial coordinates
+
+A `sulfur_audio_listener` is a listening position and orientation in the
+caller's own coordinate system: a `sulfur_vec3d` position, a `sulfur_quatd`
+orientation, and the `loudspeaker_distance` in the caller's units that maps
+to the loudspeaker radius. Audio imposes no global coordinate system and no
+units. The listener's local frame follows X3D and Sulfur cameras: it faces
+-Z, with +Y up and +X to the right. `sulfur_audio_listener_default` is at
+the origin with the identity orientation and a loudspeaker distance of 1.
+Orientations need not be unit length; zero or non-finite values return
+`SULFUR_STATUS_INVALID_ARGUMENT` from `sulfur_audio_listener_validate`.
+
+`sulfur_audio_listener_locate` turns a point in the caller's coordinates
+into the `sulfur_audio_polar` that object-based elements and the panner use.
+It rotates the offset from the listener into the listener's frame with the
+Math quaternion functions, then converts it with the Math spherical
+coordinate conversion: azimuth positive to the left, elevation positive
+upward, and distance divided by the loudspeaker distance. A point at the
+listener's position is straight ahead at distance 0.
+
+### Object-based loudspeaker rendering
+
+The renderer also takes object-based elements: mono point sources at a
+position. Each block it pans the source with
+`sulfur_audio_layout_pan_position`, multiplies by the element gain, and
+ramps every speaker gain from the previous block's value, so moving sources
+glide instead of jumping.
+
+`sulfur_audio_layout_pan_position` adds distance to the direction panner,
+following the OAR combination of VBAP with distance-based amplitude panning
+(DBAP). The DBAP gains are inversely proportional to the distance from a
+virtual source, at a radius inside the loudspeaker sphere, to each speaker:
+
+| Distance `d` | DBAP virtual source radius | Share of power |
+| --- | --- | --- |
+| `d` ≥ 1 | none | VBAP only |
+| 0.9 ≤ `d` < 1 | 0.8 | DBAP falls from half to none as `d` reaches 1 |
+| 0.5 ≤ `d` < 0.9 | 2`d` - 1 | half each |
+| `d` < 0.5 | 0, every speaker equal | VBAP falls from half to none as `d` reaches 0 |
+
+The result is normalized to a total power of 1, so a source at the listener
+plays equally from every directional speaker and a source at or beyond the
+loudspeakers is pure VBAP.
+
+An object element either sits at its own `sulfur_audio_polar` position or
+follows its sound. `sulfur_audio_element_set_follows_sound` switches to the
+sound's spatial state, which the renderer reads every block through its
+listener, set with `sulfur_audio_renderer_set_listener` (the default
+listener until then):
+
+- The sound's position is located with `sulfur_audio_listener_locate`.
+- `sulfur_audio_listener_attenuation` applies the X3D Sound ellipsoids.
+  Each ellipsoid has a focus at the sound's position and its axis along the
+  sound's direction, reaching `min_front` or `max_front` ahead and
+  `min_back` or `max_back` behind. Inside the inner ellipsoid the gain is 1.
+  Between the two it falls linearly in decibels from 0 to -20 dB along the
+  ray from the sound to the listener, and outside the outer ellipsoid it is
+  0.
+- A sound with `spatialize` false keeps its attenuation but is placed at
+  distance 0, so it plays from every speaker equally.
+
 ### PipeWire backend
 
 Link `//:sulfur_audio_pipewire`, include `<sulfur/audio/pipewire.h>`, and
@@ -3165,9 +3322,8 @@ Audio separates these responsibilities:
   a dependency of Audio.
 - Decoding and encoding of audio files belong to the Format subsystem.
 
-The following concepts stay distinct. Only the context, the backend, device
-discovery, formats, buffers, resources, sources, playback streams, the
-stream clock, offline rendering and sound objects exist today:
+The following concepts stay distinct. Processing nodes and graphs do not exist yet;
+the rest of the table does:
 
 | Concept | Responsibility |
 | --- | --- |
@@ -3196,8 +3352,10 @@ the architectural and algorithmic reference for immersive rendering. IAMF
 2.0 is an interchange format. X3D 4.0 Sound is a format-specific description
 of sources, processing graphs and spatial sound. Format adapters translate
 IAMF and X3D into the shared Audio representations. Sulfur will not build a
-separate audio engine for any format. None of these representations or
-rendering algorithms is implemented yet.
+separate audio engine for any format. Channel-based and object-based
+elements, BS.2051 loudspeaker layouts and their loudspeaker renderers are
+implemented. Scene-based audio, binaural rendering, and the IAMF and X3D
+adapters are planned.
 
 ### Real-time execution
 

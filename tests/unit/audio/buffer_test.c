@@ -597,6 +597,107 @@ static void test_resampler_contract(void **state)
 #endif
 }
 
+static void assert_speaker(const sulfur_audio_speaker *speaker, sulfur_audio_channel channel, double azimuth,
+                           double elevation)
+{
+    assert_int_equal(speaker->channel, channel);
+    assert_float_equal(speaker->azimuth_degrees, azimuth, 0.0);
+    assert_float_equal(speaker->elevation_degrees, elevation, 0.0);
+}
+
+static void test_standard_layouts(void **state)
+{
+    (void)state;
+    const struct {
+        sulfur_audio_standard_layout standard;
+        uint32_t speakers;
+    } expected[] = {
+        {SULFUR_AUDIO_LAYOUT_MONO, 1U},   {SULFUR_AUDIO_LAYOUT_STEREO, 2U}, {SULFUR_AUDIO_LAYOUT_3_1_2, 6U},
+        {SULFUR_AUDIO_LAYOUT_5_1, 6U},    {SULFUR_AUDIO_LAYOUT_5_1_2, 8U},  {SULFUR_AUDIO_LAYOUT_5_1_4, 10U},
+        {SULFUR_AUDIO_LAYOUT_7_1, 8U},    {SULFUR_AUDIO_LAYOUT_7_1_2, 10U}, {SULFUR_AUDIO_LAYOUT_7_1_4, 12U},
+    };
+    for (size_t index = 0U; index < sizeof(expected) / sizeof(expected[0]); index++) {
+        sulfur_audio_layout layout;
+        assert_int_equal(sulfur_audio_layout_get_standard(expected[index].standard, &layout), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(layout.speaker_count, expected[index].speakers);
+        assert_int_equal(sulfur_audio_layout_validate(&layout), SULFUR_STATUS_SUCCESS);
+    }
+
+    sulfur_audio_layout surround;
+    assert_int_equal(sulfur_audio_layout_get_standard(SULFUR_AUDIO_LAYOUT_5_1_4, &surround), SULFUR_STATUS_SUCCESS);
+    assert_speaker(&surround.speakers[0], SULFUR_AUDIO_CHANNEL_FRONT_LEFT, 30.0, 0.0);
+    assert_speaker(&surround.speakers[3], SULFUR_AUDIO_CHANNEL_LOW_FREQUENCY, 0.0, 0.0);
+    assert_speaker(&surround.speakers[4], SULFUR_AUDIO_CHANNEL_SIDE_LEFT, 110.0, 0.0);
+    assert_speaker(&surround.speakers[9], SULFUR_AUDIO_CHANNEL_TOP_BACK_RIGHT, -110.0, 30.0);
+    assert_true(sulfur_audio_layout_is_low_frequency(&surround.speakers[3]));
+    assert_false(sulfur_audio_layout_is_low_frequency(&surround.speakers[2]));
+    assert_false(sulfur_audio_layout_is_low_frequency(NULL));
+
+    sulfur_audio_format format = {.sample_type = SULFUR_AUDIO_SAMPLE_F32,
+                                  .layout = SULFUR_AUDIO_PLANAR,
+                                  .sample_rate = 48000U};
+    assert_int_equal(sulfur_audio_layout_fill_format(&surround, &format), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(format.channel_count, 10U);
+    assert_int_equal(format.channels[8], SULFUR_AUDIO_CHANNEL_TOP_BACK_LEFT);
+    assert_int_equal(sulfur_audio_format_validate(&format), SULFUR_STATUS_SUCCESS);
+
+    sulfur_audio_layout recovered;
+    assert_int_equal(sulfur_audio_layout_from_format(&format, &recovered), SULFUR_STATUS_SUCCESS);
+    assert_memory_equal(recovered.speakers, surround.speakers, 10U * sizeof(surround.speakers[0]));
+
+    sulfur_audio_format reordered = format;
+    reordered.channels[0] = SULFUR_AUDIO_CHANNEL_FRONT_RIGHT;
+    reordered.channels[1] = SULFUR_AUDIO_CHANNEL_FRONT_LEFT;
+    assert_int_equal(sulfur_audio_layout_from_format(&reordered, &recovered), SULFUR_STATUS_SUCCESS);
+    assert_speaker(&recovered.speakers[0], SULFUR_AUDIO_CHANNEL_FRONT_RIGHT, -30.0, 0.0);
+    assert_speaker(&recovered.speakers[4], SULFUR_AUDIO_CHANNEL_SIDE_LEFT, 110.0, 0.0);
+
+    sulfur_audio_format unusual = {.sample_type = SULFUR_AUDIO_SAMPLE_F32,
+                                   .layout = SULFUR_AUDIO_INTERLEAVED,
+                                   .sample_rate = 48000U,
+                                   .channel_count = 3U,
+                                   .channels = {SULFUR_AUDIO_CHANNEL_SIDE_LEFT, SULFUR_AUDIO_CHANNEL_TOP_CENTER,
+                                                SULFUR_AUDIO_CHANNEL_FRONT_RIGHT_WIDE}};
+    assert_int_equal(sulfur_audio_layout_from_format(&unusual, &recovered), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(recovered.speaker_count, 3U);
+    assert_speaker(&recovered.speakers[0], SULFUR_AUDIO_CHANNEL_SIDE_LEFT, 90.0, 0.0);
+    assert_speaker(&recovered.speakers[1], SULFUR_AUDIO_CHANNEL_TOP_CENTER, 0.0, 90.0);
+    assert_speaker(&recovered.speakers[2], SULFUR_AUDIO_CHANNEL_FRONT_RIGHT_WIDE, -60.0, 0.0);
+
+    unusual.channels[1] = SULFUR_AUDIO_CHANNEL_UNPOSITIONED;
+    assert_int_equal(sulfur_audio_layout_from_format(&unusual, &recovered), SULFUR_STATUS_UNSUPPORTED);
+}
+
+static void test_layout_contract(void **state)
+{
+    (void)state;
+    sulfur_audio_layout layout;
+    assert_int_equal(sulfur_audio_layout_get_standard(0, &layout), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_audio_layout_get_standard(SULFUR_AUDIO_LAYOUT_STEREO, NULL),
+                     SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_audio_layout_validate(NULL), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_audio_layout_get_standard(SULFUR_AUDIO_LAYOUT_STEREO, &layout), SULFUR_STATUS_SUCCESS);
+    sulfur_audio_layout invalid = layout;
+    invalid.speakers[1].channel = SULFUR_AUDIO_CHANNEL_FRONT_LEFT;
+    assert_int_equal(sulfur_audio_layout_validate(&invalid), SULFUR_STATUS_INVALID_ARGUMENT);
+    invalid = layout;
+    invalid.speakers[1].channel = SULFUR_AUDIO_CHANNEL_UNPOSITIONED;
+    assert_int_equal(sulfur_audio_layout_validate(&invalid), SULFUR_STATUS_INVALID_ARGUMENT);
+    invalid = layout;
+    invalid.speakers[0].elevation_degrees = 120.0;
+    assert_int_equal(sulfur_audio_layout_validate(&invalid), SULFUR_STATUS_INVALID_ARGUMENT);
+    invalid = layout;
+    invalid.speakers[0].azimuth_degrees = NAN;
+    assert_int_equal(sulfur_audio_layout_validate(&invalid), SULFUR_STATUS_INVALID_ARGUMENT);
+    invalid = layout;
+    invalid.speaker_count = 0U;
+    assert_int_equal(sulfur_audio_layout_validate(&invalid), SULFUR_STATUS_INVALID_ARGUMENT);
+    sulfur_audio_format format = {0};
+    assert_int_equal(sulfur_audio_layout_fill_format(&invalid, &format), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_audio_layout_fill_format(&layout, NULL), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_audio_layout_from_format(&format, &layout), SULFUR_STATUS_INVALID_ARGUMENT);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
@@ -618,6 +719,8 @@ int main(void)
         cmocka_unit_test(test_resampler_rates),
         cmocka_unit_test(test_resampler_pitch),
         cmocka_unit_test(test_resampler_contract),
+        cmocka_unit_test(test_standard_layouts),
+        cmocka_unit_test(test_layout_contract),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);
 }

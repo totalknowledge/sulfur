@@ -1,6 +1,8 @@
 #ifndef SULFUR_AUDIO_H
 #define SULFUR_AUDIO_H
 
+#include <sulfur/math/quaternion.h>
+#include <sulfur/math/vector.h>
 #include <sulfur/status.h>
 
 #include <stdbool.h>
@@ -241,6 +243,91 @@ sulfur_status sulfur_audio_sound_render(sulfur_audio_sound *sound, uint64_t fram
                                         const sulfur_audio_buffer_view *destination);
 sulfur_status sulfur_audio_sound_mix(sulfur_audio_sound *sound, uint64_t frame,
                                      const sulfur_audio_buffer_view *destination);
+
+typedef struct sulfur_audio_polar {
+    double azimuth_degrees;
+    double elevation_degrees;
+    double distance;
+} sulfur_audio_polar;
+
+typedef enum sulfur_audio_standard_layout {
+    SULFUR_AUDIO_LAYOUT_MONO = 1,
+    SULFUR_AUDIO_LAYOUT_STEREO,
+    SULFUR_AUDIO_LAYOUT_3_1_2,
+    SULFUR_AUDIO_LAYOUT_5_1,
+    SULFUR_AUDIO_LAYOUT_5_1_2,
+    SULFUR_AUDIO_LAYOUT_5_1_4,
+    SULFUR_AUDIO_LAYOUT_7_1,
+    SULFUR_AUDIO_LAYOUT_7_1_2,
+    SULFUR_AUDIO_LAYOUT_7_1_4,
+} sulfur_audio_standard_layout;
+
+typedef struct sulfur_audio_speaker {
+    sulfur_audio_channel channel;
+    double azimuth_degrees;
+    double elevation_degrees;
+} sulfur_audio_speaker;
+
+typedef struct sulfur_audio_layout {
+    uint32_t speaker_count;
+    sulfur_audio_speaker speakers[SULFUR_AUDIO_MAX_CHANNELS];
+} sulfur_audio_layout;
+
+sulfur_status sulfur_audio_layout_get_standard(sulfur_audio_standard_layout standard, sulfur_audio_layout *layout);
+sulfur_status sulfur_audio_layout_from_format(const sulfur_audio_format *format, sulfur_audio_layout *layout);
+sulfur_status sulfur_audio_layout_validate(const sulfur_audio_layout *layout);
+bool sulfur_audio_layout_is_low_frequency(const sulfur_audio_speaker *speaker);
+sulfur_status sulfur_audio_layout_fill_format(const sulfur_audio_layout *layout, sulfur_audio_format *format);
+sulfur_status sulfur_audio_layout_pan(const sulfur_audio_layout *layout, double azimuth_degrees,
+                                      double elevation_degrees, float gains[SULFUR_AUDIO_MAX_CHANNELS]);
+sulfur_status sulfur_audio_layout_pan_position(const sulfur_audio_layout *layout, const sulfur_audio_polar *position,
+                                               float gains[SULFUR_AUDIO_MAX_CHANNELS]);
+
+typedef struct sulfur_audio_listener {
+    sulfur_vec3d position;
+    sulfur_quatd orientation;
+    double loudspeaker_distance;
+} sulfur_audio_listener;
+
+sulfur_audio_listener sulfur_audio_listener_default(void);
+sulfur_status sulfur_audio_listener_validate(const sulfur_audio_listener *listener);
+sulfur_status sulfur_audio_listener_locate(const sulfur_audio_listener *listener, sulfur_vec3d point,
+                                           sulfur_audio_polar *polar);
+sulfur_status sulfur_audio_listener_attenuation(const sulfur_audio_listener *listener,
+                                                const sulfur_audio_sound_spatial *spatial, float *gain);
+
+typedef enum sulfur_audio_element_kind {
+    SULFUR_AUDIO_ELEMENT_CHANNEL_BASED = 1,
+    SULFUR_AUDIO_ELEMENT_OBJECT_BASED,
+} sulfur_audio_element_kind;
+
+typedef struct sulfur_audio_element sulfur_audio_element;
+
+sulfur_status sulfur_audio_element_create_channel_based(sulfur_audio_sound *sound, sulfur_audio_element **element);
+sulfur_status sulfur_audio_element_create_object_based(sulfur_audio_sound *sound, sulfur_audio_element **element);
+void sulfur_audio_element_destroy(sulfur_audio_element *element);
+sulfur_status sulfur_audio_element_get_kind(const sulfur_audio_element *element, sulfur_audio_element_kind *kind);
+sulfur_status sulfur_audio_element_get_sound(const sulfur_audio_element *element, sulfur_audio_sound **sound);
+sulfur_status sulfur_audio_element_set_gain(sulfur_audio_element *element, float gain);
+sulfur_status sulfur_audio_element_get_gain(const sulfur_audio_element *element, float *gain);
+sulfur_status sulfur_audio_element_set_position(sulfur_audio_element *element, const sulfur_audio_polar *position);
+sulfur_status sulfur_audio_element_get_position(const sulfur_audio_element *element, sulfur_audio_polar *position);
+sulfur_status sulfur_audio_element_set_follows_sound(sulfur_audio_element *element, bool follows_sound);
+sulfur_status sulfur_audio_element_get_follows_sound(const sulfur_audio_element *element, bool *follows_sound);
+
+typedef struct sulfur_audio_renderer sulfur_audio_renderer;
+
+sulfur_status sulfur_audio_renderer_create(const sulfur_audio_layout *layout, uint32_t sample_rate,
+                                           size_t element_capacity, sulfur_audio_renderer **renderer);
+void sulfur_audio_renderer_destroy(sulfur_audio_renderer *renderer);
+sulfur_status sulfur_audio_renderer_get_layout(const sulfur_audio_renderer *renderer, sulfur_audio_layout *layout);
+sulfur_status sulfur_audio_renderer_set_listener(sulfur_audio_renderer *renderer, const sulfur_audio_listener *listener);
+sulfur_status sulfur_audio_renderer_get_listener(const sulfur_audio_renderer *renderer, sulfur_audio_listener *listener);
+sulfur_status sulfur_audio_renderer_add(sulfur_audio_renderer *renderer, sulfur_audio_element *element);
+sulfur_status sulfur_audio_renderer_remove(sulfur_audio_renderer *renderer, sulfur_audio_element *element);
+sulfur_status sulfur_audio_renderer_element_count(const sulfur_audio_renderer *renderer, size_t *count);
+sulfur_status sulfur_audio_renderer_render(sulfur_audio_renderer *renderer, uint64_t frame,
+                                           const sulfur_audio_buffer_view *destination);
 
 typedef struct sulfur_audio_synth sulfur_audio_synth;
 

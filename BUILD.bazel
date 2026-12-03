@@ -209,8 +209,12 @@ cc_library(
         "src/audio/buffer.c",
         "src/audio/convert.c",
         "src/audio/destination.c",
+        "src/audio/element.c",
         "src/audio/format.c",
+        "src/audio/layout.c",
+        "src/audio/listener.c",
         "src/audio/mixer.c",
+        "src/audio/renderer.c",
         "src/audio/resample.c",
         "src/audio/resource.c",
         "src/audio/sound.c",
@@ -221,7 +225,10 @@ cc_library(
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     includes = ["include"],
     linkopts = ["-lm"],
-    deps = [":sulfur_status"],
+    deps = [
+        ":sulfur_math_core",
+        ":sulfur_status",
+    ],
     visibility = ["//visibility:public"],
 )
 
