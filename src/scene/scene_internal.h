@@ -28,11 +28,7 @@ sulfur_status sulfur_scene_instance_set_definition_gradient(sulfur_scene_instanc
 sulfur_status sulfur_scene_resolve_joint(const sulfur_scene_instance *instance, uint32_t occurrence,
     uint32_t definition, uint32_t *joint);
 
-typedef struct sulfur_scene_subscene_mapping {
-    uint32_t definition, mesh, camera, light;
-} sulfur_scene_subscene_mapping;
-
-sulfur_status sulfur_scene_instance_replace_subscene(sulfur_scene_instance *instance,uint32_t parent,
-    const sulfur_scene_asset *child,double scale,void (*release)(void *),void *owner,sulfur_scene_subscene_mapping *mapping);
+sulfur_status sulfur_scene_add_subscene(sulfur_scene *scene, uint32_t parent, const sulfur_scene_asset *child,
+    double scale, uint32_t scope);
 
 #endif

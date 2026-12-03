@@ -882,6 +882,58 @@ static void test_runtime_hierarchy(void **state)
     sulfur_scene_instance_destroy(first);
 }
 
+static void count_subscene_release(void *owner)
+{
+    unsigned *releases = owner;
+    ++*releases;
+}
+
+static void test_subscene_publication(void **state)
+{
+    (void)state;
+    sulfur_scene *scene;
+    sulfur_scene_instance *instance;
+    uint32_t parent, root;
+    const sulfur_scene_node node = sulfur_scene_node_default();
+    assert_int_equal(sulfur_scene_create(NULL, &scene), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_add_definition(scene, &node, &parent), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instantiate(scene, parent, UINT32_MAX, &root), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_create(sulfur_scene_get_asset(scene), &instance), SULFUR_STATUS_SUCCESS);
+
+    sulfur_scene_node nodes[] = {node, node};
+    nodes[1].parent = 0;
+    nodes[1].local = sulfur_transform_translation_f32((sulfur_vec3f){2,0,0});
+    const sulfur_scene_asset child = {.nodes = nodes, .node_count = 2, .unit_meters = 1};
+    sulfur_scene_subscene_mapping mapping;
+    unsigned releases = 0;
+    assert_int_equal(sulfur_scene_instance_replace_subscene(instance, parent, &child, 3,
+        count_subscene_release, &releases, &mapping), SULFUR_STATUS_SUCCESS);
+    const sulfur_scene_asset *published = sulfur_scene_instance_get_asset(instance), *source;
+    assert_int_equal(sulfur_scene_get_subscene(published, parent, &source, &mapping), SULFUR_STATUS_SUCCESS);
+    assert_ptr_equal(source, &child);
+    const uint32_t occurrence = sulfur_scene_next_occurrence(published, mapping.definition + 1, UINT32_MAX);
+    sulfur_mat4d world;
+    assert_int_equal(sulfur_scene_instance_get_world_f64(instance, occurrence, &world, NULL), SULFUR_STATUS_SUCCESS);
+    assert_true(world.m[3] == 6);
+
+    sulfur_scene_node invalid = node;
+    invalid.parent = 0;
+    const sulfur_scene_asset broken = {.nodes = &invalid, .node_count = 1, .unit_meters = 1};
+    assert_int_equal(sulfur_scene_instance_replace_subscene(instance, parent, &broken, 1,
+        count_subscene_release, &releases, &mapping), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_ptr_equal(sulfur_scene_instance_get_asset(instance), published);
+    assert_int_equal(releases, 0);
+    assert_int_equal(sulfur_scene_instance_set_definition_children(instance, parent, NULL, 0), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(releases, 1);
+    published = sulfur_scene_instance_get_asset(instance);
+    assert_false(sulfur_scene_occurrence_exists(published, occurrence));
+    assert_int_equal(sulfur_scene_get_subscene(published, parent, &source, &mapping), SULFUR_STATUS_SUCCESS);
+    assert_null(source);
+    sulfur_scene_instance_destroy(instance);
+    sulfur_scene_destroy(scene);
+    assert_int_equal(releases, 1);
+}
+
 #ifdef __linux__
 static void test_runtime_hierarchy_allocation_failure(void **state)
 {
@@ -925,6 +977,7 @@ int main(void)
     const struct CMUnitTest tests[] = {
         cmocka_unit_test(test_camera_bindings),
         cmocka_unit_test(test_navigation), cmocka_unit_test(test_runtime_hierarchy),
+        cmocka_unit_test(test_subscene_publication),
         cmocka_unit_test(test_camera_picking), cmocka_unit_test(test_spatial_drag_and_regions),
         cmocka_unit_test(test_shared_appearance), cmocka_unit_test(test_native_scene), cmocka_unit_test(test_definition_ownership),
         cmocka_unit_test(test_shared_hierarchy), cmocka_unit_test(test_definition_state), cmocka_unit_test(test_definition_copy),

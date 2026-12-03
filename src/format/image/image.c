@@ -23,6 +23,7 @@ sulfur_status sulfur_image_internal_create(uint32_t width, uint32_t height,
     if (created == NULL) {
         return SULFUR_STATUS_ALLOCATION_FAILED;
     }
+    atomic_init(&created->references, 1);
     size_t stride = (size_t)width * 4U;
     size_t byte_count = stride * (size_t)height;
     created->pixels = malloc(byte_count);
@@ -105,9 +106,26 @@ sulfur_status sulfur_image_get_jpeg_info(const sulfur_image *image, sulfur_image
     return SULFUR_STATUS_SUCCESS;
 }
 
+sulfur_status sulfur_image_retain(const sulfur_image *image, sulfur_image **reference)
+{
+    if (image == NULL || reference == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    sulfur_image *shared = (sulfur_image *)image;
+    size_t count = atomic_load_explicit(&shared->references, memory_order_relaxed);
+    do {
+        if (count == SIZE_MAX) {
+            return SULFUR_STATUS_INVALID_RANGE;
+        }
+    } while (!atomic_compare_exchange_weak_explicit(&shared->references, &count, count + 1,
+        memory_order_relaxed, memory_order_relaxed));
+    *reference = shared;
+    return SULFUR_STATUS_SUCCESS;
+}
+
 void sulfur_image_destroy(sulfur_image *image)
 {
-    if (image == NULL) {
+    if (image == NULL || atomic_fetch_sub_explicit(&image->references, 1, memory_order_acq_rel) != 1) {
         return;
     }
     free(image->data_pixels);
@@ -189,6 +207,7 @@ sulfur_status sulfur_image_create(const sulfur_image_info *info, const void *pix
     }
     sulfur_image *created = calloc(1, sizeof(*created));
     if (created == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+    atomic_init(&created->references, 1);
     created->info = *info;
     created->info.stride = row;
     created->info.byte_count = row * info->height;
@@ -1254,6 +1273,7 @@ static sulfur_status decode_hdr(const uint8_t *bytes, size_t size, const sulfur_
     const size_t stride = (size_t)width * 4U * sizeof(float), count = stride * height;
     sulfur_image *image = calloc(1U, sizeof(*image));
     if (image == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+    atomic_init(&image->references, 1);
     uint8_t *row = malloc((size_t)sizes[1] * 4U);
     image->pixels = malloc(count);
     if (row == NULL || image->pixels == NULL) {

@@ -125,6 +125,7 @@ sulfur_status sulfur_image_decode_data_uri(const char *uri,
                                            uint32_t max_dimension,
                                            uint64_t max_pixels,
                                            sulfur_image **image);
+sulfur_status sulfur_image_retain(const sulfur_image *image, sulfur_image **reference);
 void sulfur_image_destroy(sulfur_image *image);
 
 #ifdef __cplusplus

@@ -29,6 +29,7 @@ typedef struct sulfur_model_config {
     const sulfur_gltf_config *gltf;
     /* Zero selects the authored default or first scene. Other values are index + 1. */
     size_t gltf_scene_selection;
+    sulfur_asset_resolve_relative_fn resolve_relative;
 } sulfur_model_config;
 
 typedef struct sulfur_model_diagnostic {

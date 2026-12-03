@@ -409,6 +409,15 @@ uint32_t sulfur_scene_next_occurrence(const sulfur_scene_asset *asset, uint32_t 
 uint32_t sulfur_scene_next_child(const sulfur_scene_asset *asset, uint32_t parent, uint32_t previous);
 const sulfur_scene_asset *sulfur_scene_instance_get_source_asset(const sulfur_scene_instance *instance);
 uint64_t sulfur_scene_instance_structure_revision(const sulfur_scene_instance *instance);
+
+typedef struct sulfur_scene_subscene_mapping {
+    uint32_t definition, mesh, camera, light;
+} sulfur_scene_subscene_mapping;
+
+sulfur_status sulfur_scene_instance_replace_subscene(sulfur_scene_instance *instance, uint32_t parent,
+    const sulfur_scene_asset *child, double scale, void (*release)(void *), void *owner, sulfur_scene_subscene_mapping *mapping);
+sulfur_status sulfur_scene_get_subscene(const sulfur_scene_asset *asset, uint32_t parent,
+    const sulfur_scene_asset **child, sulfur_scene_subscene_mapping *mapping);
 sulfur_status sulfur_scene_instance_add_definition(sulfur_scene_instance *instance,
     const sulfur_scene_node *node, uint32_t *definition);
 sulfur_status sulfur_scene_instance_instantiate(sulfur_scene_instance *instance,

@@ -3,10 +3,12 @@
 
 #include <sulfur/format/asset.h>
 #include <sulfur/format/image.h>
+#include <stdatomic.h>
 
 struct asset_deadline;
 
 struct sulfur_image {
+    atomic_size_t references;
     sulfur_image_info info;
     uint8_t *pixels;
     uint8_t *data_pixels;

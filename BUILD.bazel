@@ -226,6 +226,36 @@ cc_library(
 )
 
 cc_library(
+    name = "sulfur_format_audio_codec",
+    srcs = ["src/format/audio/codec.c"],
+    hdrs = ["include/sulfur/format/audio/codec.h", "src/format/audio/codec_internal.h"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    includes = ["include"],
+    deps = [":sulfur_audio", ":sulfur_status"],
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "sulfur_format_audio_wav",
+    srcs = ["src/format/audio/wav.c"],
+    hdrs = ["include/sulfur/format/audio/wav.h"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    includes = ["include"],
+    deps = [":sulfur_format_audio_codec"],
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "sulfur_format_audio",
+    srcs = ["src/format/audio/codecs.c"],
+    hdrs = ["include/sulfur/format/audio.h"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    includes = ["include"],
+    deps = [":sulfur_format_audio_codec", ":sulfur_format_audio_wav"],
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
     name = "sulfur_format_image",
     srcs = ["src/format/image/image.c", "src/format/image/jpeg.c"],
     hdrs = [
@@ -474,7 +504,7 @@ cc_library(
     hdrs = ["include/sulfur/format/x3d_static_scene.h"],
     includes = ["include"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
-    deps = [":libsulfur_core", ":sulfur_animation", ":sulfur_embed_sandbox", ":sulfur_event", ":sulfur_input", ":sulfur_format_image", ":sulfur_format_asset", ":sulfur_mesh", ":sulfur_format_x3d", ":sulfur_scene", ":sulfur_text"],
+    deps = [":libsulfur_core", ":sulfur_animation", ":sulfur_embed_sandbox", ":sulfur_event", ":sulfur_input", ":sulfur_format_image", ":sulfur_format_asset", ":sulfur_format_model", ":sulfur_mesh", ":sulfur_format_x3d", ":sulfur_scene", ":sulfur_text"],
     implementation_deps = ["@expat//:expat"],
     visibility = ["//visibility:public"],
 )

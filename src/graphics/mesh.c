@@ -795,6 +795,9 @@ static void release_mesh(sulfur_graphics_mesh *mesh)
         (void)sulfur_graphics_environment_destroy(mesh->reflections[i].environment);
     }
     free(mesh->reflections);
+    for (uint32_t i = 0; mesh->source_image_ids != NULL && i < mesh->image_count; ++i) {
+        sulfur_image_destroy(mesh->source_image_ids[i]);
+    }
     free(mesh->source_image_ids);
     free(mesh->sections);
     free(mesh->backs);
@@ -877,7 +880,12 @@ static sulfur_status upload_images(sulfur_graphics_mesh *mesh, const sulfur_mesh
     sulfur_status status = SULFUR_STATUS_SUCCESS;
     for (uint32_t i = 0U; i < mesh->image_count && status == SULFUR_STATUS_SUCCESS; ++i) {
         const sulfur_image *image = asset->images[i].image;
-        mesh->source_image_ids[i] = image;
+        if (image != NULL) {
+            status = sulfur_image_retain(image, &mesh->source_image_ids[i]);
+            if (status != SULFUR_STATUS_SUCCESS) {
+                break;
+            }
+        }
         if (asset->images[i].backdrop_only) continue;
         for (uint32_t j = 0U; j < i; ++j) {
             if (mesh->source_image_ids[j] == image && image_matches_mip_requirements(mesh->images[j], requirements[i])) {

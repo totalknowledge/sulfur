@@ -2199,9 +2199,6 @@ sulfur_status sulfur_x3d_resolve_resource_at(const sulfur_x3d_document *document
     if (node == NULL || max_bytes == 0) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    if (document->config.resolve == NULL && document->config.resolve_relative == NULL) {
-        return SULFUR_STATUS_UNSUPPORTED;
-    }
     if (node->use_target != SULFUR_X3D_NO_NODE) {
         node = sulfur_x3d_get_node(document, node->use_target);
     }

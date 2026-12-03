@@ -159,6 +159,7 @@ typedef struct sulfur_x3d_inline_info {
     bool load, loaded, pending;
     sulfur_status status;
     const sulfur_x3d_document_diagnostic *diagnostic;
+    bool loading;
 } sulfur_x3d_inline_info;
 
 uint32_t sulfur_x3d_runtime_inline_count(const sulfur_x3d_runtime *runtime);

@@ -57,6 +57,28 @@
 
 enum { SWITCH_RUNTIME_EXAMPLE = 128 };
 
+static const char mixed_inline_xml[] =
+    "<X3D profile='Immersive' version='4.0'><Scene><Viewpoint position='0 0 6'/>"
+    "<Transform translation='-1.5 0 0'><Inline url='&quot;data:model/gltf+json;base64,"
+    "eyJhc3NldCI6eyJ2ZXJzaW9uIjoiMi4wIn0sImJ1ZmZlcnMiOlt7ImJ5dGVMZW5ndGgiOjM2LCJ1cmkiOiJkYXRhOmFwcGxp"
+    "Y2F0aW9uL29jdGV0LXN0cmVhbTtiYXNlNjQsN0ZFNHYxSzRIcjhBQUFBQTdGRTRQMUs0SHI4QUFBQUFBQUFBQUFBQVFEOEFB"
+    "QUFBIn1dLCJidWZmZXJWaWV3cyI6W3siYnVmZmVyIjowLCJieXRlTGVuZ3RoIjozNn1dLCJhY2Nlc3NvcnMiOlt7ImJ1ZmZl"
+    "clZpZXciOjAsImNvbXBvbmVudFR5cGUiOjUxMjYsImNvdW50IjozLCJ0eXBlIjoiVkVDMyIsIm1pbiI6Wy0wLjcyLC0wLjYy"
+    "LDBdLCJtYXgiOlswLjcyLDAuNzUsMF19XSwibWF0ZXJpYWxzIjpbeyJkb3VibGVTaWRlZCI6dHJ1ZSwiZW1pc3NpdmVGYWN0"
+    "b3IiOlswLjAyNSwwLjI3LDAuMzJdfV0sIm1lc2hlcyI6W3sicHJpbWl0aXZlcyI6W3siYXR0cmlidXRlcyI6eyJQT1NJVElP"
+    "TiI6MH0sIm1hdGVyaWFsIjowfV19XSwibm9kZXMiOlt7Im1lc2giOjB9XSwic2NlbmVzIjpbeyJub2RlcyI6WzBdfV19"
+    "&quot;'/></Transform><Shape><Appearance><Material diffuseColor='0.58 0.76 0.28'/></Appearance>"
+    "<Box size='1 1 1'/></Shape>"
+    "<Transform translation='1.5 0 0'><Inline url='&quot;data:model/gltf-binary;base64,"
+    "Z2xURgIAAADYAQAAmAEAAEpTT057ImFzc2V0Ijp7InZlcnNpb24iOiIyLjAifSwiYnVmZmVycyI6W3siYnl0ZUxlbmd0aCI6"
+    "MzZ9XSwiYnVmZmVyVmlld3MiOlt7ImJ1ZmZlciI6MCwiYnl0ZUxlbmd0aCI6MzZ9XSwiYWNjZXNzb3JzIjpbeyJidWZmZXJW"
+    "aWV3IjowLCJjb21wb25lbnRUeXBlIjo1MTI2LCJjb3VudCI6MywidHlwZSI6IlZFQzMiLCJtaW4iOlstMC43MiwtMC42Miww"
+    "XSwibWF4IjpbMC43MiwwLjc1LDBdfV0sIm1hdGVyaWFscyI6W3siZG91YmxlU2lkZWQiOnRydWUsImVtaXNzaXZlRmFjdG9y"
+    "IjpbMC4yOCwwLjEyLDAuMDE1XX1dLCJtZXNoZXMiOlt7InByaW1pdGl2ZXMiOlt7ImF0dHJpYnV0ZXMiOnsiUE9TSVRJT04i"
+    "OjB9LCJtYXRlcmlhbCI6MH1dfV0sIm5vZGVzIjpbeyJtZXNoIjowfV0sInNjZW5lcyI6W3sibm9kZXMiOlswXX1dfSAkAAAA"
+    "QklOAOxROL9SuB6/AAAAAOxROD9SuB6/AAAAAAAAAAAAAEA/AAAAAA=="
+    "&quot;'/></Transform></Scene></X3D>";
+
 static const struct gallery_entry {
     const char *title, *url, *category, *milestone, *source, *license, *authored_path;
 } manifest[] = {
@@ -267,6 +289,7 @@ static const struct gallery_entry {
     ENTRY("Kelp Tank", "KelpForestExhibit/", "KelpTank", "Kelp Forest", "Tank polygon mesh"),
     ENTRY("Kelp Forest Main", "KelpForestExhibit/", "KelpForestMain", "Kelp Forest", "Composed reference scene"),
     HANIM_ENTRY("Nancy Diving", "Legacy/NancyDiving", "Extrusion caps"),
+    {"X3D, glTF and GLB Inline", NULL, "Scene composition", "Shared Scene rendering", "Sulfur", NULL, NULL},
 };
 
 enum { SCENE_COUNT = sizeof(manifest) / sizeof(manifest[0]) };
@@ -769,7 +792,10 @@ static void *load_scene_worker(void *user)
         config.cancelled = gallery_cancelled;
         config.cancel_user = job;
         job->remote.label = "Loading authored scene failed";
-        job->status = sulfur_x3d_document_load_file(entry->authored_path,&config,&job->remote.diagnostic,&job->remote.document);
+        job->status = entry->authored_path != NULL ?
+            sulfur_x3d_document_load_file(entry->authored_path,&config,&job->remote.diagnostic,&job->remote.document) :
+            sulfur_x3d_document_load_memory(mixed_inline_xml, sizeof(mixed_inline_xml) - 1, "Inline glTF and GLB",
+                &config, &job->remote.diagnostic, &job->remote.document);
         if (job->status == SULFUR_STATUS_SUCCESS) {
             job->remote.label = "Conversion failed";
             job->status = sulfur_x3d_document_convert(job->remote.document,&job->remote.diagnostic,&job->remote.model);
@@ -1563,7 +1589,7 @@ static void details(gallery *state, inspector *tree, inspector *fields, const su
         sulfur_x3d_inline_info entry;
         if (sulfur_x3d_runtime_get_inline(state->runtime,i,&entry) != SULFUR_STATUS_SUCCESS) continue;
         row(fields,muted,0,"Inline %u · %u:#%u · %s%s",i+1,entry.node.scope,entry.node.source_node,
-            entry.pending ? "Loading" : entry.loaded ? "Loaded" : entry.load ? "Waiting" : "Unloaded",
+            entry.loading ? "Loading" : entry.pending ? "Queued" : entry.loaded ? "Loaded" : entry.load ? "Waiting" : "Unloaded",
             state->inline_selection == i ? " · Selected" : "");
         if (entry.status != SULFUR_STATUS_SUCCESS) row(fields,warning,1,"%s",sulfur_status_string(entry.status));
         if (entry.diagnostic != NULL)
@@ -1727,7 +1753,8 @@ static sulfur_status draw(gallery *state, sulfur_graphics_target *target, const 
         state->selected + 1, SCENE_COUNT, manifest[state->selected].title);
     layout_label(&view, state, state->bounds[FEATURE], accent, 15, SULFUR_GRAPHICS_TEXT_LEFT, "%s%s",
         entry->category, state->renderer != NULL ? " · I Inspect" : "");
-    const char *resource = entry->url != NULL ? entry->url : entry->authored_path;
+    const char *resource = entry->url != NULL ? entry->url :
+        entry->authored_path != NULL ? entry->authored_path : "Embedded scene";
     const char *filename = strrchr(resource, '/');
     layout_label(&view, state, state->bounds[FILENAME], muted, 15, SULFUR_GRAPHICS_TEXT_CENTER, "%s%s",
         state->document != NULL && state->shown != state->selected ? "Previous · " : "",

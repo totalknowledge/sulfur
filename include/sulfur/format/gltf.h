@@ -149,6 +149,7 @@ typedef struct sulfur_gltf_scene_sources {
     size_t node_count;
     const sulfur_gltf_scene_source_channel *channels;
     size_t channel_count;
+    size_t accounted_bytes;
 } sulfur_gltf_scene_sources;
 
 typedef struct sulfur_gltf_buffer_info {

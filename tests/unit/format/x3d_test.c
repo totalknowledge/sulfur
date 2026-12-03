@@ -4686,6 +4686,109 @@ static void test_x3d_runtime_inline_jobs(void **state)
     sulfur_x3d_document_destroy(document);
 }
 
+static const char inline_gltf[] = "{\"asset\":{\"version\":\"2.0\"},"
+    "\"buffers\":[{\"byteLength\":36,\"uri\":\"points.bin\"}],\"bufferViews\":[{\"buffer\":0,\"byteLength\":36}],"
+    "\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\",\"min\":[0,0,0],\"max\":[1,1,0]}],"
+    "\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0}}]}],"
+    "\"nodes\":[{\"name\":\"Triangle\",\"mesh\":0}],\"scenes\":[{\"nodes\":[0]}]}";
+
+struct model_inline_fixture {
+    uint8_t glb[20 + ((sizeof(inline_gltf) + 2) & ~3U)];
+    unsigned dependencies;
+};
+
+static sulfur_status resolve_model_inline_fixture(const char *source, const char *reference, size_t limit, void *user,
+    sulfur_asset_resource *resource, sulfur_asset_location *location)
+{
+    struct model_inline_fixture *fixture = user;
+    static const uint8_t vertices[36] = {[14] = 0x80, [15] = 0x3f, [30] = 0x80, [31] = 0x3f};
+    const char *effective;
+    if (strcmp(reference, "points.bin") == 0) {
+        assert_true(strcmp(source, "https://example.test/assets/shape.gltf") == 0 ||
+            strcmp(source, "https://example.test/assets/shape.glb") == 0);
+        ++fixture->dependencies;
+        *resource = (sulfur_asset_resource){.data = vertices, .size = sizeof(vertices)};
+        effective = "https://example.test/assets/points.bin";
+    } else if (strcmp(reference, "shape.gltf") == 0 || strcmp(reference, "alias.gltf") == 0) {
+        assert_string_equal(source, "https://example.test/root/main.x3d");
+        *resource = (sulfur_asset_resource){.data = inline_gltf, .size = sizeof(inline_gltf) - 1};
+        effective = "https://example.test/assets/shape.gltf";
+    } else if (strcmp(reference, "shape.glb") == 0) {
+        assert_string_equal(source, "https://example.test/root/main.x3d");
+        *resource = (sulfur_asset_resource){.data = fixture->glb, .size = sizeof(fixture->glb)};
+        effective = "https://example.test/assets/shape.glb";
+    } else {
+        return SULFUR_STATUS_TRANSFER_FAILED;
+    }
+    assert_true(resource->size <= limit);
+    *location = (sulfur_asset_location){.resolved = reference, .effective = effective};
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static void test_gltf_inline_lifecycle(void **state)
+{
+    (void)state;
+    struct model_inline_fixture fixture = {.glb = {'g','l','T','F',2}};
+    memcpy(fixture.glb + 16, "JSON", 4);
+    const uint32_t size = sizeof(fixture.glb), json = size - 20;
+    for (unsigned i = 0; i < 4; ++i) {
+        fixture.glb[8 + i] = (uint8_t)(size >> (8 * i));
+        fixture.glb[12 + i] = (uint8_t)(json >> (8 * i));
+    }
+    memset(fixture.glb + 20, ' ', json);
+    memcpy(fixture.glb + 20, inline_gltf, sizeof(inline_gltf) - 1);
+    const char xml[] = START
+        "<Inline url='&quot;missing.x3d&quot; &quot;shape.gltf&quot;'/>"
+        "<Transform translation='2 0 0'><Inline url='&quot;alias.gltf&quot;'/></Transform>"
+        "<Inline DEF='Portal' load='false' url='&quot;shape.glb&quot;'/>" END;
+    const sulfur_x3d_config config = {.resolve_relative = resolve_model_inline_fixture, .resolve_user = &fixture,
+        .composition.max_documents = 3};
+    sulfur_x3d_document *document;
+    sulfur_x3d *model;
+    assert_int_equal(sulfur_x3d_document_load_memory(xml, sizeof(xml) - 1, "https://example.test/root/main.x3d",
+        &config, NULL, &document), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_document_convert(document, NULL, &model), SULFUR_STATUS_SUCCESS);
+    const sulfur_scene_asset *asset = sulfur_x3d_get_scene(model);
+    assert_int_equal(sulfur_x3d_get_scene_info(model)->document_count, 2);
+    assert_int_equal(sulfur_x3d_get_scene_info(model)->unsupported_count, 0);
+    assert_int_equal(fixture.dependencies, 1);
+    assert_int_equal(asset->mesh_count, 2);
+    assert_ptr_equal(asset->meshes[0].geometry.positions, asset->meshes[1].geometry.positions);
+
+    sulfur_scene_instance *instance;
+    sulfur_x3d_runtime *runtime;
+    assert_int_equal(sulfur_scene_instance_create(asset, &instance), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_runtime_create(model, instance, &runtime), SULFUR_STATUS_SUCCESS);
+    sulfur_x3d_inline_info info;
+    assert_int_equal(sulfur_x3d_runtime_get_inline(runtime, 2, &info), SULFUR_STATUS_SUCCESS);
+    for (unsigned i = 0; i < 4; ++i) {
+        const double time = (double)(2 * i + 1);
+        assert_int_equal(sulfur_x3d_runtime_step(runtime, time, 1), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_x3d_runtime_send(runtime, info.node.scope, info.node.source_node,
+            "set_load", SULFUR_X3D_SFBOOL, (const double[]){1}, 1), SULFUR_STATUS_SUCCESS);
+        sulfur_x3d_inline_job *job;
+        assert_int_equal(sulfur_x3d_runtime_take_inline(runtime, time, &job), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_x3d_runtime_get_inline(runtime, 2, &info), SULFUR_STATUS_SUCCESS);
+        assert_true(info.loading);
+        assert_int_equal(sulfur_x3d_inline_job_load(job, &config), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_x3d_runtime_complete_inline(runtime, job, time), SULFUR_STATUS_SUCCESS);
+        sulfur_x3d_inline_job_destroy(job);
+        const sulfur_scene_asset *active = sulfur_scene_instance_get_asset(instance);
+        const uint32_t mesh = active->mesh_count - 1;
+        assert_non_null(active->meshes[mesh].geometry.positions);
+        assert_int_equal(sulfur_x3d_runtime_step(runtime, time + 1, 1), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_x3d_runtime_send(runtime, info.node.scope, info.node.source_node,
+            "set_load", SULFUR_X3D_SFBOOL, (const double[]){0}, 1), SULFUR_STATUS_SUCCESS);
+        active = sulfur_scene_instance_get_asset(instance);
+        assert_null(active->meshes[mesh].geometry.positions);
+    }
+    assert_int_equal(fixture.dependencies, 5);
+    sulfur_x3d_runtime_destroy(runtime);
+    sulfur_scene_instance_destroy(instance);
+    sulfur_x3d_destroy(model);
+    sulfur_x3d_document_destroy(document);
+}
+
 static sulfur_status resolve_import_fixture(const char *source,const char *reference,size_t limit,void *user,
     sulfur_asset_resource *resource,sulfur_asset_location *location)
 {
@@ -6205,6 +6308,7 @@ int main(void)
         cmocka_unit_test(test_inline_routes), cmocka_unit_test(test_inline_sensor_scopes),
         cmocka_unit_test(test_x3d_runtime_grouping), cmocka_unit_test(test_x3d_runtime_inline_jobs),
         cmocka_unit_test(test_x3d_runtime_inline_limits),
+        cmocka_unit_test(test_gltf_inline_lifecycle),
         cmocka_unit_test(test_x3d_import_export_routes),
         cmocka_unit_test(test_x3d_local_prototypes), cmocka_unit_test(test_x3d_invalid_prototypes),
         cmocka_unit_test(test_x3d_prototype_internal_routes),

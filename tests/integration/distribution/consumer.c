@@ -130,6 +130,25 @@ static void check_primary(void)
         assert(sulfur_audio_device_refresh(audio) == SULFUR_STATUS_SUCCESS);
         assert(sulfur_audio_device_count(audio, &audio_devices) == SULFUR_STATUS_SUCCESS);
     }
+    assert(sulfur_audio_backend_shutdown(audio) == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_audio_backend_initialize(audio, sulfur_audio_offline_backend()) == SULFUR_STATUS_SUCCESS);
+    sulfur_audio_playback_desc offline = {
+        .format = {.sample_type = SULFUR_AUDIO_SAMPLE_F32, .layout = SULFUR_AUDIO_INTERLEAVED, .sample_rate = 48000,
+                   .channel_count = 1, .channels = {SULFUR_AUDIO_CHANNEL_FRONT_CENTER}},
+        .queue_frames = 4,
+    };
+    sulfur_audio_stream *offline_stream = NULL;
+    assert(sulfur_audio_playback_create(audio, &offline, &offline_stream) == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_audio_stream_start(offline_stream) == SULFUR_STATUS_SUCCESS);
+    float tone[2] = {0.5f, -0.5f};
+    float rendered[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+    sulfur_audio_buffer_view tone_view = {.format = offline.format, .planes = {tone}, .frames = 2};
+    sulfur_audio_buffer_view rendered_view = {.format = offline.format, .planes = {rendered}, .frames = 4};
+    size_t tone_frames = 0;
+    assert(sulfur_audio_stream_write_at(offline_stream, &tone_view, 1, &tone_frames) == SULFUR_STATUS_SUCCESS);
+    assert(tone_frames == 2);
+    assert(sulfur_audio_offline_render(offline_stream, &rendered_view) == SULFUR_STATUS_SUCCESS);
+    assert(rendered[0] == 0.0f && rendered[1] == 0.5f && rendered[2] == -0.5f && rendered[3] == 0.0f);
     sulfur_audio_context_destroy(audio);
 }
 

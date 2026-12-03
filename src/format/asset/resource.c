@@ -93,7 +93,11 @@ sulfur_status asset_resolve(const char *source, const char *reference, size_t li
         snprintf(diagnostic->reference, sizeof(diagnostic->reference), "%s", reference);
     }
     sulfur_status status = SULFUR_STATUS_UNSUPPORTED;
-    if (relative != NULL) {
+    const bool embedded = reference != NULL && strncmp(reference, "data:", 5) == 0;
+    if (embedded) {
+        char media[64];
+        status = sulfur_asset_data_uri_decode(reference, limit, media, resource);
+    } else if (relative != NULL) {
         status = relative(source, reference, limit, user, resource, location);
     } else if (legacy != NULL) {
         status = legacy(reference, limit, user, resource);
@@ -123,6 +127,9 @@ sulfur_status asset_resolve(const char *source, const char *reference, size_t li
         kind = SULFUR_ASSET_RESOURCE_LIMIT;
     } else if (status == SULFUR_STATUS_RESOURCE_BUSY) {
         kind = SULFUR_ASSET_CANCELLED;
+    } else if (embedded) {
+        kind = SULFUR_ASSET_INVALID_DATA_URI;
+        reason = "Invalid embedded data URI";
     } else {
         kind = SULFUR_ASSET_TRANSFER_FAILED;
     }

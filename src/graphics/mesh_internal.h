@@ -46,7 +46,7 @@ struct sulfur_graphics_mesh {
     sulfur_graphics_mesh *base;
     const sulfur_vec3f *source_positions;
     const uint32_t *source_indices;
-    const sulfur_image **source_image_ids;
+    sulfur_image **source_image_ids;
     const sulfur_scene_instance *instance;
     uint64_t material_revision, source_geometry_revision, texture_revision;
     struct graphics_mesh_image *replacement_images;

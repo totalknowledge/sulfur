@@ -629,9 +629,10 @@ static void release_sources(void *owned)
 
 static sulfur_status retain_sources(sulfur_scene *scene, const sulfur_gltf_document *document,
     size_t selection, const scene_node_entry *order, size_t count, const uint32_t *definitions,
-    size_t remaining, sulfur_gltf_diagnostic *diagnostic, const sulfur_gltf_scene_sources **out)
+    size_t retained, sulfur_gltf_diagnostic *diagnostic, const sulfur_gltf_scene_sources **out)
 {
     const cgltf_data *data = document->parsed;
+    const size_t remaining = document->budget.limits.max_retained_bytes - retained;
     size_t bytes = sizeof(gltf_source_tables), channels = 0, visited = 0;
     if (remaining < bytes || count > (remaining - bytes) / sizeof(sulfur_gltf_scene_source_node)) {
         return SULFUR_STATUS_INVALID_RANGE;
@@ -688,7 +689,8 @@ static sulfur_status retain_sources(sulfur_scene *scene, const sulfur_gltf_docum
         }
     }
     tables->public = (sulfur_gltf_scene_sources){.scene = selection, .nodes = tables->nodes, .node_count = count,
-        .channels = tables->channels, .channel_count = channel};
+        .channels = tables->channels, .channel_count = channel,
+        .accounted_bytes = retained + bytes + channels * sizeof(*tables->channels)};
     const sulfur_status status = sulfur_scene_own_resource(scene, tables, release_sources);
     if (status == SULFUR_STATUS_SUCCESS) {
         *out = &tables->public;
@@ -888,8 +890,7 @@ static sulfur_status build_scene(const sulfur_gltf_document *document, size_t se
     if (status == SULFUR_STATUS_SUCCESS) status = add_animations(&storage, definitions);
     const sulfur_gltf_scene_sources *metadata = NULL;
     if (status == SULFUR_STATUS_SUCCESS && sources != NULL) {
-        status = retain_sources(scene, document, selection, order, count, definitions,
-            limits.max_retained_bytes - retained, diagnostic, &metadata);
+        status = retain_sources(scene, document, selection, order, count, definitions, retained, diagnostic, &metadata);
     }
     if (status == SULFUR_STATUS_SUCCESS) {
         status = gltf_checkpoint(document, diagnostic);

@@ -1,0 +1,256 @@
+#include "codec_internal.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+enum { ENCODE_CHUNK_FRAMES = 1024 };
+
+struct sulfur_audio_decoder {
+    sulfur_audio_decoder_info info;
+    void *state;
+};
+
+struct sulfur_audio_encoder {
+    const sulfur_audio_codec *codec;
+    void *state;
+    sulfur_audio_format format;
+    sulfur_audio_buffer *scratch;
+    sulfur_audio_buffer_view scratch_view;
+    audio_codec_output output;
+    bool finished;
+};
+
+sulfur_status audio_codec_output_append(audio_codec_output *output, const void *bytes, size_t size)
+{
+    if (size > SIZE_MAX - output->size) {
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    if (output->size + size > output->capacity) {
+        size_t capacity = output->capacity == 0U ? 4096U : output->capacity;
+        while (capacity < output->size + size) {
+            capacity = capacity > SIZE_MAX / 2U ? output->size + size : capacity * 2U;
+        }
+        unsigned char *grown = realloc(output->bytes, capacity);
+        if (grown == NULL) {
+            return SULFUR_STATUS_ALLOCATION_FAILED;
+        }
+        output->bytes = grown;
+        output->capacity = capacity;
+    }
+    if (size > 0U) {
+        memcpy(output->bytes + output->size, bytes, size);
+    }
+    output->size += size;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static bool decodes(const sulfur_audio_codec *codec)
+{
+    return codec != NULL && codec->recognize != NULL && codec->open != NULL && codec->decode != NULL &&
+           codec->seek != NULL && codec->close != NULL;
+}
+
+static bool encodes(const sulfur_audio_codec *codec)
+{
+    return codec != NULL && codec->begin_encode != NULL && codec->encode != NULL && codec->finish_encode != NULL &&
+           codec->end_encode != NULL;
+}
+
+static bool same_rate_and_channels(const sulfur_audio_format *first, const sulfur_audio_format *second)
+{
+    return first->sample_rate == second->sample_rate && first->channel_count == second->channel_count &&
+           memcmp(first->channels, second->channels, first->channel_count * sizeof(first->channels[0])) == 0;
+}
+
+sulfur_status sulfur_audio_decoder_open(const sulfur_audio_codec *const *codecs, size_t codec_count,
+                                        const void *data, size_t size, sulfur_audio_decoder **decoder)
+{
+    if (decoder != NULL) {
+        *decoder = NULL;
+    }
+    if (codecs == NULL || data == NULL || decoder == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    for (size_t index = 0U; index < codec_count; index++) {
+        const sulfur_audio_codec *codec = codecs[index];
+        if (!decodes(codec) || !codec->recognize(data, size)) {
+            continue;
+        }
+        sulfur_audio_decoder *created = calloc(1, sizeof(*created));
+        if (created == NULL) {
+            return SULFUR_STATUS_ALLOCATION_FAILED;
+        }
+        created->info.codec = codec;
+        sulfur_status status = codec->open(data, size, &created->info.format, &created->info.frame_count,
+                                           &created->state);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            free(created);
+            return status;
+        }
+        *decoder = created;
+        return SULFUR_STATUS_SUCCESS;
+    }
+    return SULFUR_STATUS_UNSUPPORTED;
+}
+
+void sulfur_audio_decoder_destroy(sulfur_audio_decoder *decoder)
+{
+    if (decoder == NULL) {
+        return;
+    }
+    decoder->info.codec->close(decoder->state);
+    free(decoder);
+}
+
+sulfur_status sulfur_audio_decoder_get_info(const sulfur_audio_decoder *decoder, sulfur_audio_decoder_info *info)
+{
+    if (decoder == NULL || info == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *info = decoder->info;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_audio_decoder_read(sulfur_audio_decoder *decoder, const sulfur_audio_buffer_view *destination,
+                                        size_t *frames_read)
+{
+    if (frames_read != NULL) {
+        *frames_read = 0U;
+    }
+    if (decoder == NULL || destination == NULL || frames_read == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    sulfur_status status = sulfur_audio_buffer_view_validate(destination);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    if (!same_rate_and_channels(&destination->format, &decoder->info.format)) {
+        return SULFUR_STATUS_UNSUPPORTED;
+    }
+    size_t done = 0U;
+    while (done < destination->frames) {
+        sulfur_audio_buffer_view decoded;
+        status = decoder->info.codec->decode(decoder->state, destination->frames - done, &decoded);
+        if (status != SULFUR_STATUS_SUCCESS || decoded.frames == 0U) {
+            break;
+        }
+        sulfur_audio_buffer_view part;
+        status = sulfur_audio_buffer_view_slice(destination, done, decoded.frames, &part);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_audio_buffer_view_convert(&decoded, &part);
+        }
+        if (status != SULFUR_STATUS_SUCCESS) {
+            break;
+        }
+        done += decoded.frames;
+    }
+    *frames_read = done;
+    return status;
+}
+
+sulfur_status sulfur_audio_decoder_seek(sulfur_audio_decoder *decoder, uint64_t frame)
+{
+    if (decoder == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    return decoder->info.codec->seek(decoder->state, frame);
+}
+
+sulfur_status sulfur_audio_encoder_create(const sulfur_audio_codec *codec, const sulfur_audio_format *format,
+                                          sulfur_audio_encoder **encoder)
+{
+    if (encoder != NULL) {
+        *encoder = NULL;
+    }
+    if (codec == NULL || format == NULL || encoder == NULL ||
+        sulfur_audio_format_validate(format) != SULFUR_STATUS_SUCCESS) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (!encodes(codec)) {
+        return SULFUR_STATUS_UNSUPPORTED;
+    }
+    sulfur_audio_encoder *created = calloc(1, sizeof(*created));
+    if (created == NULL) {
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    created->codec = codec;
+    created->format = *format;
+    sulfur_status status = sulfur_audio_buffer_create(format, ENCODE_CHUNK_FRAMES, &created->scratch);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_audio_buffer_get_view(created->scratch, &created->scratch_view);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = codec->begin_encode(format, &created->output, &created->state);
+    }
+    if (status != SULFUR_STATUS_SUCCESS) {
+        sulfur_audio_buffer_destroy(created->scratch);
+        free(created->output.bytes);
+        free(created);
+        return status;
+    }
+    *encoder = created;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+void sulfur_audio_encoder_destroy(sulfur_audio_encoder *encoder)
+{
+    if (encoder == NULL) {
+        return;
+    }
+    encoder->codec->end_encode(encoder->state);
+    sulfur_audio_buffer_destroy(encoder->scratch);
+    free(encoder->output.bytes);
+    free(encoder);
+}
+
+sulfur_status sulfur_audio_encoder_write(sulfur_audio_encoder *encoder, const sulfur_audio_buffer_view *source)
+{
+    if (encoder == NULL || source == NULL || encoder->finished) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    sulfur_status status = sulfur_audio_buffer_view_validate(source);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    if (!same_rate_and_channels(&source->format, &encoder->format)) {
+        return SULFUR_STATUS_UNSUPPORTED;
+    }
+    if (source->format.sample_type == encoder->format.sample_type &&
+        source->format.layout == encoder->format.layout) {
+        return encoder->codec->encode(encoder->state, source, &encoder->output);
+    }
+    for (size_t done = 0U; done < source->frames && status == SULFUR_STATUS_SUCCESS;) {
+        size_t frames = source->frames - done < ENCODE_CHUNK_FRAMES ? source->frames - done : ENCODE_CHUNK_FRAMES;
+        sulfur_audio_buffer_view part;
+        sulfur_audio_buffer_view converted;
+        status = sulfur_audio_buffer_view_slice(source, done, frames, &part);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_audio_buffer_view_slice(&encoder->scratch_view, 0U, frames, &converted);
+        }
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_audio_buffer_view_convert(&part, &converted);
+        }
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = encoder->codec->encode(encoder->state, &converted, &encoder->output);
+        }
+        done += frames;
+    }
+    return status;
+}
+
+sulfur_status sulfur_audio_encoder_finish(sulfur_audio_encoder *encoder, const void **data, size_t *size)
+{
+    if (encoder == NULL || data == NULL || size == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (!encoder->finished) {
+        sulfur_status status = encoder->codec->finish_encode(encoder->state, &encoder->output);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            return status;
+        }
+        encoder->finished = true;
+    }
+    *data = encoder->output.bytes;
+    *size = encoder->output.size;
+    return SULFUR_STATUS_SUCCESS;
+}

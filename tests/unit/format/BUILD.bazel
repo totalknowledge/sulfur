@@ -18,6 +18,14 @@ cc_test(
 )
 
 cc_test(
+    name = "audio_test",
+    srcs = ["audio_test.c"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    deps = ["//:sulfur_format_audio", "@cmocka//:cmocka"],
+    linkstatic = True,
+)
+
+cc_test(
     name = "image_test",
     srcs = ["image_test.c"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],

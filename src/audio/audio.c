@@ -412,6 +412,13 @@ sulfur_status sulfur_audio_stream_get_format(const sulfur_audio_stream *stream, 
     return SULFUR_STATUS_SUCCESS;
 }
 
+static bool stream_accepts_view(const sulfur_audio_stream *stream, const sulfur_audio_buffer_view *view)
+{
+    const sulfur_audio_format *format = &stream->storage.format;
+    return view->format.sample_rate == format->sample_rate && view->format.channel_count == format->channel_count &&
+           memcmp(view->format.channels, format->channels, format->channel_count * sizeof(format->channels[0])) == 0;
+}
+
 /* The producer queues from the later of its own position and the device's,
  * so frames that arrive after an underrun play late instead of being lost. */
 static uint64_t producer_position(const sulfur_audio_stream *stream, uint64_t *read_position)
@@ -445,10 +452,7 @@ static sulfur_status queue_source(sulfur_audio_stream *stream, const sulfur_audi
     if (status != SULFUR_STATUS_SUCCESS) {
         return status;
     }
-    const sulfur_audio_format *format = &stream->storage.format;
-    if (source->format.sample_rate != format->sample_rate ||
-        source->format.channel_count != format->channel_count ||
-        memcmp(source->format.channels, format->channels, format->channel_count * sizeof(format->channels[0])) != 0) {
+    if (!stream_accepts_view(stream, source)) {
         return SULFUR_STATUS_UNSUPPORTED;
     }
     uint64_t read_position = 0U;
@@ -576,5 +580,102 @@ sulfur_status sulfur_audio_clock_time_at(const sulfur_audio_clock *clock, uint64
         return SULFUR_STATUS_INVALID_RANGE;
     }
     *monotonic_ns = clock->monotonic_ns - elapsed;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+typedef struct offline_stream {
+    atomic_bool started;
+} offline_stream;
+
+static sulfur_status offline_initialize(void *user, void **state)
+{
+    (void)user;
+    *state = NULL;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static void offline_shutdown(void *state)
+{
+    (void)state;
+}
+
+static sulfur_status offline_enumerate_devices(void *state, sulfur_audio_device_report_fn report, void *target)
+{
+    (void)state;
+    (void)report;
+    (void)target;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static sulfur_status offline_open_playback(void *state, const sulfur_audio_playback_desc *desc,
+                                           sulfur_audio_render_fn render, void *target, void **stream)
+{
+    (void)state;
+    (void)desc;
+    (void)render;
+    (void)target;
+    offline_stream *created = calloc(1, sizeof(*created));
+    if (created == NULL) {
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    atomic_init(&created->started, false);
+    *stream = created;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static sulfur_status offline_start_stream(void *stream)
+{
+    offline_stream *offline = stream;
+    atomic_store_explicit(&offline->started, true, memory_order_release);
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static sulfur_status offline_stop_stream(void *stream)
+{
+    offline_stream *offline = stream;
+    atomic_store_explicit(&offline->started, false, memory_order_release);
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static void offline_close_stream(void *stream)
+{
+    free(stream);
+}
+
+static const sulfur_audio_backend offline_backend = {
+    .initialize = offline_initialize,
+    .shutdown = offline_shutdown,
+    .enumerate_devices = offline_enumerate_devices,
+    .open_playback = offline_open_playback,
+    .start_stream = offline_start_stream,
+    .stop_stream = offline_stop_stream,
+    .close_stream = offline_close_stream,
+};
+
+const sulfur_audio_backend *sulfur_audio_offline_backend(void)
+{
+    return &offline_backend;
+}
+
+sulfur_status sulfur_audio_offline_render(sulfur_audio_stream *stream, const sulfur_audio_buffer_view *destination)
+{
+    if (stream == NULL || destination == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (stream->context->backend != &offline_backend) {
+        return SULFUR_STATUS_UNSUPPORTED;
+    }
+    sulfur_status status = sulfur_audio_buffer_view_validate(destination);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    if (!stream_accepts_view(stream, destination)) {
+        return SULFUR_STATUS_UNSUPPORTED;
+    }
+    offline_stream *offline = stream->backend_stream;
+    if (!atomic_load_explicit(&offline->started, memory_order_acquire)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    stream_render(stream, destination, 0U);
     return SULFUR_STATUS_SUCCESS;
 }

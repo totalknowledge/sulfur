@@ -935,6 +935,107 @@ static void test_scheduled_write(void **state)
     assert_int_equal(probe.live_allocations, 0U);
 }
 
+static void test_offline_render(void **state)
+{
+    (void)state;
+    sulfur_audio_context *context = NULL;
+    assert_int_equal(sulfur_audio_context_create(&context), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_backend_initialize(context, sulfur_audio_offline_backend()), SULFUR_STATUS_SUCCESS);
+    assert_ptr_equal(sulfur_audio_context_backend(context), sulfur_audio_offline_backend());
+    size_t count = 99U;
+    assert_int_equal(sulfur_audio_device_refresh(context), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_device_count(context, &count), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(count, 0U);
+    sulfur_audio_playback_desc desc = {
+        .format = stereo_format(SULFUR_AUDIO_SAMPLE_F32, SULFUR_AUDIO_INTERLEAVED),
+        .queue_frames = 8U,
+    };
+    sulfur_audio_stream *stream = NULL;
+    assert_int_equal(sulfur_audio_playback_create(context, &desc, &stream), SULFUR_STATUS_SUCCESS);
+
+    int16_t left[8];
+    int16_t right[8];
+    sulfur_audio_buffer_view destination = {
+        .format = stereo_format(SULFUR_AUDIO_SAMPLE_S16, SULFUR_AUDIO_PLANAR),
+        .planes = {left, right},
+        .frames = 8U,
+    };
+    assert_int_equal(sulfur_audio_offline_render(NULL, &destination), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_audio_offline_render(stream, NULL), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_audio_offline_render(stream, &destination), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_audio_stream_start(stream), SULFUR_STATUS_SUCCESS);
+    sulfur_audio_buffer_view invalid = destination;
+    invalid.planes[1] = NULL;
+    assert_int_equal(sulfur_audio_offline_render(stream, &invalid), SULFUR_STATUS_INVALID_ARGUMENT);
+    sulfur_audio_buffer_view resampled = destination;
+    resampled.format.sample_rate = 44100U;
+    assert_int_equal(sulfur_audio_offline_render(stream, &resampled), SULFUR_STATUS_UNSUPPORTED);
+
+    float samples[4] = {0.5f, -0.5f, 0.25f, -0.25f};
+    sulfur_audio_buffer_view source = {.format = desc.format, .planes = {samples}, .frames = 2U};
+    size_t consumed = 0U;
+    assert_int_equal(sulfur_audio_stream_write(stream, &source, &consumed), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(consumed, 2U);
+    assert_int_equal(sulfur_audio_stream_write_at(stream, &source, 5U, &consumed), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(consumed, 2U);
+    memset(left, 0x7f, sizeof(left));
+    memset(right, 0x7f, sizeof(right));
+    assert_int_equal(sulfur_audio_offline_render(stream, &destination), SULFUR_STATUS_SUCCESS);
+    const int16_t expected_left[8] = {16384, 8192, 0, 0, 0, 16384, 8192, 0};
+    const int16_t expected_right[8] = {-16384, -8192, 0, 0, 0, -16384, -8192, 0};
+    assert_memory_equal(left, expected_left, sizeof(left));
+    assert_memory_equal(right, expected_right, sizeof(right));
+
+    sulfur_audio_clock clock;
+    assert_int_equal(sulfur_audio_stream_get_clock(stream, &clock), SULFUR_STATUS_SUCCESS);
+    assert_false(clock.timed);
+    assert_int_equal(clock.rendered_frames, 8U);
+    assert_int_equal(clock.write_frame, 8U);
+
+    float block[960];
+    sulfur_audio_buffer_view output = {.format = desc.format, .planes = {block}, .frames = 480U};
+    for (unsigned rendered = 0U; rendered < 1000U; rendered++) {
+        assert_int_equal(sulfur_audio_offline_render(stream, &output), SULFUR_STATUS_SUCCESS);
+    }
+    assert_int_equal(sulfur_audio_stream_write_at(stream, &source, 480008U, &consumed), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(consumed, 2U);
+    assert_int_equal(sulfur_audio_offline_render(stream, &output), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(block[0], 0.5f, 0.0f);
+    assert_float_equal(block[3], -0.25f, 0.0f);
+    assert_float_equal(block[4], 0.0f, 0.0f);
+    assert_int_equal(sulfur_audio_stream_get_clock(stream, &clock), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(clock.rendered_frames, 480488U);
+
+    assert_int_equal(sulfur_audio_stream_stop(stream), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_offline_render(stream, &output), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_audio_stream_get_clock(stream, &clock), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(clock.rendered_frames, 480488U);
+    sulfur_audio_context_destroy(context);
+}
+
+static void test_offline_render_requires_offline_stream(void **state)
+{
+    (void)state;
+    test_backend_probe probe = {.connect_result = SULFUR_STATUS_SUCCESS};
+    sulfur_audio_backend backend;
+    sulfur_audio_context *context = playback_context(&probe, &backend);
+    sulfur_audio_playback_desc desc = {
+        .format = stereo_format(SULFUR_AUDIO_SAMPLE_F32, SULFUR_AUDIO_INTERLEAVED),
+        .queue_frames = 8U,
+    };
+    sulfur_audio_stream *stream = NULL;
+    assert_int_equal(sulfur_audio_playback_create(context, &desc, &stream), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_stream_start(stream), SULFUR_STATUS_SUCCESS);
+    float block[16];
+    sulfur_audio_buffer_view output = {.format = desc.format, .planes = {block}, .frames = 8U};
+    assert_int_equal(sulfur_audio_offline_render(stream, &output), SULFUR_STATUS_UNSUPPORTED);
+    sulfur_audio_clock clock;
+    assert_int_equal(sulfur_audio_stream_get_clock(stream, &clock), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(clock.rendered_frames, 0U);
+    sulfur_audio_context_destroy(context);
+    assert_int_equal(probe.live_allocations, 0U);
+}
+
 #ifdef __linux__
 static void test_playback_allocation_failure(void **state)
 {
@@ -1025,6 +1126,8 @@ int main(void)
         cmocka_unit_test(test_playback_lifecycle),
         cmocka_unit_test(test_stream_clock),
         cmocka_unit_test(test_scheduled_write),
+        cmocka_unit_test(test_offline_render),
+        cmocka_unit_test(test_offline_render_requires_offline_stream),
 #ifdef __linux__
         cmocka_unit_test(test_playback_allocation_failure),
         cmocka_unit_test(test_device_allocation_failure),

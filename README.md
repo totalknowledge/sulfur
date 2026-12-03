@@ -711,6 +711,19 @@ equivalent bindings, including when node weights override mesh defaults.
 The Scene renderer combines position, normal, and tangent morphs with
 skinning through the shared CPU and Vulkan deformation paths.
 
+X3D Inline accepts X3D XML, glTF and GLB in authored URL order. The selected
+source and its dependent buffers and images use the same relative resource
+provider. The X3D gallery's **X3D, glTF and GLB Inline** entry renders a mixed
+scene from embedded resources.
+
+Applications can prepare model data on a worker and publish it on the
+Scene instance's owning thread with `sulfur_scene_instance_replace_subscene`.
+The replacement takes the optional owner callback on success. With a null
+callback and owner, Scene retains native assets and borrows flat assets.
+`sulfur_scene_get_subscene` returns the borrowed child asset and its
+definition and resource offsets. Applications can sample the child's clips
+with the corresponding Animation definition or occurrence mapping.
+
 See the [glTF Phase 3 material and texture guide](docs/gltf-phase3-api.md) for
 limits, lifetime rules, extension support, and native usage. The
 [Phase 1 API inventory](docs/gltf-phase1-api.md) records the original document
@@ -2700,6 +2713,31 @@ underrun continues at the device position, so it plays late instead of
 dropping samples. Like writes, the clock and scheduling calls neither block
 nor allocate.
 
+### Offline rendering
+
+`sulfur_audio_offline_backend` is a backend without a device that renders
+playback streams into buffers as fast as the caller asks, faster than real
+time. It is part of `//:sulfur_audio` and needs no audio service or
+hardware. It reports no devices and opens streams on
+`SULFUR_AUDIO_DEFAULT_DEVICE`. Streams use the same queue, writes,
+`write_at` scheduling and clock as device streams.
+
+`sulfur_audio_offline_render` takes the next `destination->frames` frames
+of a started offline stream's timeline into a buffer view, as a device
+would: queued frames first, then silence. The destination needs the stream's
+sample rate and channel positions and may use another sample type or layout,
+which is converted. Each call advances `rendered_frames` and the timeline,
+so `write_at` frames keep their meaning. Offline streams report no device
+timing: their clock stays untimed, and frame N is heard at N divided by the
+sample rate seconds into the render. Like a device, a render consumes the
+queue on one consumer thread while one producer writes, and it neither
+allocates nor blocks. A stopped stream returns
+`SULFUR_STATUS_INVALID_ARGUMENT`, a stream of another backend returns
+`SULFUR_STATUS_UNSUPPORTED`, and a destination with another sample rate or
+other channel positions returns `SULFUR_STATUS_UNSUPPORTED`.
+`//tests/unit/audio:audio_test` covers offline rendering, and the
+distribution consumer renders a scheduled tone through it.
+
 ### Formats and buffers
 
 `sulfur_audio_format` describes uncompressed sample data: a
@@ -2828,6 +2866,66 @@ operating-system audio services.
 bazel test //tests/unit/audio:audio_test
 ```
 
+### Audio files
+
+Audio file decoding and encoding belong to Format. Include
+`<sulfur/format/audio.h>` and link `//:sulfur_format_audio` for every codec
+Format provides, or link one codec target such as
+`//:sulfur_format_audio_wav` with `<sulfur/format/audio/wav.h>`. The
+common interface is `//:sulfur_format_audio_codec` in
+`<sulfur/format/audio/codec.h>`. These targets depend on `//:sulfur_audio`
+for sample formats and buffer views. Audio does not depend on Format, and
+the other Format targets do not depend on Audio.
+
+`sulfur_audio_decoder_open` borrows encoded bytes, such as an asset resource,
+and uses the first codec in the caller's list that recognizes them.
+`sulfur_format_audio_codecs` lists every codec Format provides. Bytes no
+codec recognizes return `SULFUR_STATUS_UNSUPPORTED`. A recognized file with
+an unsupported encoding also returns `SULFUR_STATUS_UNSUPPORTED`, and a
+malformed one returns `SULFUR_STATUS_INVALID_ARGUMENT`.
+`sulfur_audio_decoder_get_info` reports the codec, the stored
+`sulfur_audio_format` and the frame count, or
+`SULFUR_AUDIO_UNKNOWN_FRAME_COUNT`. `sulfur_audio_decoder_read` decodes the
+next frames into a buffer view with the stored sample rate and channel
+positions and any sample type and layout. A short read marks the end.
+`sulfur_audio_decoder_seek` moves to a frame. Decoded frames feed
+`sulfur_audio_stream_write`, `sulfur_audio_stream_write_at` and offline
+rendering without a separate engine. Decode on the producer thread, not in
+real-time code.
+
+`sulfur_audio_encoder_create` starts encoding samples in a format the codec
+supports. `sulfur_audio_encoder_write` converts each source's sample type and
+layout, and `sulfur_audio_encoder_finish` returns the encoded bytes, which
+the encoder owns until `sulfur_audio_encoder_destroy`.
+
+Codecs plug in through a private descriptor in
+`src/format/audio/codec_internal.h` with recognize, open, decode, seek and
+close hooks and an optional encoding group. A codec returns decoded frames
+in the stored format, and the generic decoder converts them, so codecs do
+not convert samples.
+
+`sulfur_audio_wav_codec` reads and writes RIFF WAVE files with PCM `U8`,
+`S16`, `S24` and `S32` samples or IEEE float `F32` and `F64` samples,
+plain or `WAVE_FORMAT_EXTENSIBLE`. Speaker mask bit n is Sulfur channel
+position n + 1, from front left to top back right. Channels past the mask
+are unpositioned. Plain files with one or two channels are front center or
+front left and right; others are unpositioned. Decoding reads samples in
+place without copying. It accepts chunks in any order before `data`, skips
+unknown chunks, and accepts a truncated or streaming `data` chunk, keeping
+its whole frames. A 32-bit container with fewer valid bits decodes as `S32`.
+Encoding writes interleaved samples. It writes a plain header for `U8` and
+`S16` with default mono or stereo positions, and `WAVE_FORMAT_EXTENSIBLE`
+otherwise. Positioned channels must follow the speaker mask order and
+precede unpositioned channels. `S24_32`, planar formats, wide, top side and
+second LFE positions, and files past 4 GiB return
+`SULFUR_STATUS_UNSUPPORTED` or `SULFUR_STATUS_INVALID_RANGE`. WAV samples are
+little endian, so big-endian hosts return `SULFUR_STATUS_UNSUPPORTED`.
+RF64 and compressed WAV encodings are not supported.
+
+```bash
+bazel test //tests/unit/format:audio_test
+```
+
 ### Planned platform support
 
 Linux uses libpipewire directly. Windows will use WASAPI and MMDevice.
@@ -2858,8 +2956,8 @@ Audio separates these responsibilities:
 - Decoding and encoding of audio files belong to the Format subsystem.
 
 The following concepts stay distinct. Only the context, the backend, device
-discovery, formats, buffers, playback streams and the stream clock exist
-today:
+discovery, formats, buffers, playback streams, the stream clock and offline
+rendering exist today:
 
 | Concept | Responsibility |
 | --- | --- |

@@ -59,11 +59,24 @@ static sulfur_model_format identify(const void *data, size_t size, const char *p
     return SULFUR_MODEL_OBJ;
 }
 
+struct model_provider {
+    const char *source;
+    const sulfur_model_config *config;
+};
+
+static sulfur_status resolve_model_asset(const char *path, size_t max_bytes, void *user, sulfur_asset_resource *out)
+{
+    const struct model_provider *provider = user;
+    const sulfur_model_config *config = provider->config;
+    sulfur_asset_location location;
+    return asset_resolve(provider->source, path, max_bytes, true, config->resolve_relative,
+        config->resolve, config->resolve_user, out, &location, NULL);
+}
+
 static sulfur_status resolve_obj(const char *path, size_t max_bytes, void *user, sulfur_obj_resource *out)
 {
-    const sulfur_model_config *config = user;
     sulfur_asset_resource resource = {0};
-    const sulfur_status status = config->resolve(path, max_bytes, config->resolve_user, &resource);
+    const sulfur_status status = resolve_model_asset(path, max_bytes, user, &resource);
     *out = (sulfur_obj_resource){resource.data, resource.size, resource.release, resource.user};
     return status;
 }
@@ -118,8 +131,9 @@ static sulfur_status load(const void *data, size_t size, const char *name, bool 
             if (config->gltf != NULL) {
                 opts = *config->gltf;
             }
-            if (config->resolve != NULL && opts.resolve == NULL && opts.resolve_relative == NULL) {
+            if (opts.resolve == NULL && opts.resolve_relative == NULL) {
                 opts.resolve = config->resolve;
+                opts.resolve_relative = config->resolve_relative;
                 opts.resolve_user = config->resolve_user;
             }
         }
@@ -159,13 +173,15 @@ static sulfur_status load(const void *data, size_t size, const char *name, bool 
     sulfur_model *model = calloc(1, sizeof(*model));
     if (model == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
     sulfur_status status;
+    struct model_provider provider = {.source = name, .config = config};
+    const bool has_provider = config != NULL && (config->resolve != NULL || config->resolve_relative != NULL);
     if (format == SULFUR_MODEL_FBX) {
         sulfur_fbx_config opts;
         if (config == NULL || config->fbx == NULL) sulfur_fbx_config_default(&opts);
         else opts = *config->fbx;
-        if (config != NULL && config->resolve != NULL) {
-            opts.resolve = config->resolve;
-            opts.resolve_user = config->resolve_user;
+        if (has_provider) {
+            opts.resolve = resolve_model_asset;
+            opts.resolve_user = &provider;
         }
         sulfur_fbx_diagnostic *details = diagnostic != NULL ? &diagnostic->fbx : NULL;
         status = file ? sulfur_fbx_load_file(name, &opts, details, &model->fbx) :
@@ -174,9 +190,9 @@ static sulfur_status load(const void *data, size_t size, const char *name, bool 
         sulfur_obj_config opts;
         if (config == NULL || config->obj == NULL) sulfur_obj_config_default(&opts);
         else opts = *config->obj;
-        if (config != NULL && config->resolve != NULL) {
+        if (has_provider) {
             opts.resolve = resolve_obj;
-            opts.resolve_user = (void *)config;
+            opts.resolve_user = &provider;
         }
         sulfur_obj_diagnostic *details = diagnostic != NULL ? &diagnostic->obj : NULL;
         sulfur_obj *obj = NULL;

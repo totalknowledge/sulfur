@@ -207,6 +207,19 @@ sulfur_status sulfur_audio_clock_frame_at(const sulfur_audio_clock *clock, uint6
 sulfur_status sulfur_audio_clock_time_at(const sulfur_audio_clock *clock, uint64_t frame,
                                          uint64_t *monotonic_ns);
 
+/* Backend without a device for rendering to buffers faster than real time.
+ * It reports no devices and opens playback streams on the default device.
+ * Its streams render only when sulfur_audio_offline_render is called and
+ * never report timing, so their clocks stay untimed; schedule by frame. */
+const sulfur_audio_backend *sulfur_audio_offline_backend(void);
+
+/* Renders the next destination->frames frames of a started offline stream's
+ * timeline into destination, as a device would: queued frames, then silence.
+ * destination needs the stream's sample rate and channel positions and may
+ * use another sample type and layout. One consumer thread renders while one
+ * producer writes. Does not allocate, block or call back. */
+sulfur_status sulfur_audio_offline_render(sulfur_audio_stream *stream, const sulfur_audio_buffer_view *destination);
+
 #ifdef __cplusplus
 }
 #endif
