@@ -225,6 +225,18 @@ sulfur_status sulfur_audio_sound_render(sulfur_audio_sound *sound, uint64_t fram
 sulfur_status sulfur_audio_sound_mix(sulfur_audio_sound *sound, uint64_t frame,
                                      const sulfur_audio_buffer_view *destination);
 
+typedef struct sulfur_audio_mixer sulfur_audio_mixer;
+
+sulfur_status sulfur_audio_mixer_create(const sulfur_audio_format *format, size_t sound_capacity,
+                                        sulfur_audio_mixer **mixer);
+void sulfur_audio_mixer_destroy(sulfur_audio_mixer *mixer);
+sulfur_status sulfur_audio_mixer_add(sulfur_audio_mixer *mixer, sulfur_audio_sound *sound);
+sulfur_status sulfur_audio_mixer_remove(sulfur_audio_mixer *mixer, sulfur_audio_sound *sound);
+sulfur_status sulfur_audio_mixer_sound_count(const sulfur_audio_mixer *mixer, size_t *count);
+sulfur_status sulfur_audio_mixer_set_gain(sulfur_audio_mixer *mixer, float gain);
+sulfur_status sulfur_audio_mixer_render(sulfur_audio_mixer *mixer, uint64_t frame,
+                                        const sulfur_audio_buffer_view *destination);
+
 sulfur_status sulfur_audio_context_create(sulfur_audio_context **context);
 void sulfur_audio_context_destroy(sulfur_audio_context *context);
 sulfur_status sulfur_audio_backend_initialize(sulfur_audio_context *context,

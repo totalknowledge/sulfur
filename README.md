@@ -2856,6 +2856,17 @@ destroy neither allocates nor blocks, so a producer thread can render sounds
 directly; callers serialize access to one sound. Control changes travel
 through a command queue once one exists.
 
+A `sulfur_audio_mixer` combines many sounds into one output.
+`sulfur_audio_mixer_create` fixes its format and how many sounds it holds, so
+mixing never allocates. `sulfur_audio_mixer_add` and
+`sulfur_audio_mixer_remove` borrow sounds with the mixer's sample rate and
+channel positions; a full mixer returns `SULFUR_STATUS_RESOURCE_BUSY`.
+`sulfur_audio_mixer_render` mixes every sound in `F32` for a window of the
+timeline, applies the gain from `sulfur_audio_mixer_set_gain` and converts into
+the destination, so integer outputs saturate instead of wrapping. A sound that
+fails keeps its silence in the mix, the others still play, and render returns
+the first failure. Callers serialize access to a mixer and its sounds.
+
 Rendering records the playback lifecycle as events on the timeline.
 `sulfur_audio_sound_poll_event` returns them oldest first:
 `SULFUR_AUDIO_SOUND_EVENT_STARTED` when a start frame is reached, `PAUSED` and
