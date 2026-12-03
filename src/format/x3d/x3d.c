@@ -136,6 +136,8 @@ struct x3d_definition_ref {
 struct x3d_audio_clip {
     uint32_t definition;
     sulfur_audio_resource *resource;
+    unsigned char *encoded;
+    size_t encoded_size;
     double duration;
     float pitch, gain;
     bool loop;
@@ -732,7 +734,10 @@ void sulfur_x3d_destroy(sulfur_x3d *document)
 {
     if (document == NULL || atomic_fetch_sub_explicit(&document->references, 1, memory_order_acq_rel) != 1) return;
     free((void *)document->info.diagnostics);
-    for (uint32_t i = 0; i < document->audio_clip_count; ++i) sulfur_audio_resource_destroy(document->audio_clips[i].resource);
+    for (uint32_t i = 0; i < document->audio_clip_count; ++i) {
+        sulfur_audio_resource_destroy(document->audio_clips[i].resource);
+        free(document->audio_clips[i].encoded);
+    }
     free(document->audio_clips);
     free(document->sounds);
     sulfur_scene_destroy(document->scene);
@@ -5000,8 +5005,24 @@ static bool event_utility(const char *type)
 
 enum {
     X3D_AUDIO_SOURCE_BYTES = 16 << 20, X3D_AUDIO_DECODED_BYTES = 64 << 20, X3D_AUDIO_BLOCK_FRAMES = 4096,
-    X3D_AUDIO_SOUND_LIMIT = 64,
+    X3D_AUDIO_SOUND_LIMIT = 64, X3D_AUDIO_STREAM_SECONDS = 30, X3D_AUDIO_STREAM_QUEUE_SECONDS = 2,
 };
+
+static void downmix(const float *interleaved, size_t frames, const sulfur_audio_format *format, float *mono)
+{
+    const uint32_t channels = format->channel_count;
+    uint32_t full_range = 0;
+    for (uint32_t c = 0; c < channels; ++c)
+        full_range += !sulfur_audio_layout_is_low_frequency(&(sulfur_audio_speaker){.channel = format->channels[c]});
+    for (size_t f = 0; f < frames; ++f) {
+        float sum = 0;
+        for (uint32_t c = 0; c < channels; ++c) {
+            const bool low = sulfur_audio_layout_is_low_frequency(&(sulfur_audio_speaker){.channel = format->channels[c]});
+            if (full_range == 0 || !low) sum += interleaved[f * channels + c];
+        }
+        mono[f] = sum / (float)(full_range != 0 ? full_range : channels);
+    }
+}
 
 static sulfur_status mono_audio(struct conversion *conversion, sulfur_audio_decoder *decoder,
     const sulfur_audio_decoder_info *info, int16_t **samples, size_t *frames)
@@ -5013,10 +5034,6 @@ static sulfur_status mono_audio(struct conversion *conversion, sulfur_audio_deco
     sulfur_status status = sulfur_audio_buffer_create(&block_format,X3D_AUDIO_BLOCK_FRAMES,&block);
     sulfur_audio_buffer_view view;
     if (status == SULFUR_STATUS_SUCCESS) status = sulfur_audio_buffer_get_view(block,&view);
-    const uint32_t channels = block_format.channel_count;
-    uint32_t full_range = 0;
-    for (uint32_t c = 0; c < channels; ++c) full_range += !sulfur_audio_layout_is_low_frequency(
-        &(sulfur_audio_speaker){.channel = block_format.channels[c]});
     const size_t used = conversion->model->audio_bytes;
     const size_t limit = used < X3D_AUDIO_DECODED_BYTES ? (X3D_AUDIO_DECODED_BYTES - used) / sizeof(int16_t) : 0;
     size_t capacity = 0;
@@ -5042,16 +5059,10 @@ static sulfur_status mono_audio(struct conversion *conversion, sulfur_audio_deco
             *samples = larger;
             capacity = grown;
         }
-        const float *interleaved = view.planes[0];
-        for (size_t f = 0; f < read; ++f) {
-            float sum = 0;
-            for (uint32_t c = 0; c < channels; ++c) {
-                const bool low = sulfur_audio_layout_is_low_frequency(&(sulfur_audio_speaker){.channel = block_format.channels[c]});
-                if (full_range == 0 || !low) sum += interleaved[f * channels + c];
-            }
-            const float mono = sum / (float)(full_range != 0 ? full_range : channels);
-            (*samples)[*frames + f] = (int16_t)lrintf(fmaxf(-1.0f,fminf(1.0f,mono)) * 32767.0f);
-        }
+        float *interleaved = view.planes[0];
+        downmix(interleaved,read,&block_format,interleaved);
+        for (size_t f = 0; f < read; ++f)
+            (*samples)[*frames + f] = (int16_t)lrintf(fmaxf(-1.0f,fminf(1.0f,interleaved[f])) * 32767.0f);
         *frames += read;
         if (read < X3D_AUDIO_BLOCK_FRAMES) break;
         status = composition_status(conversion->composition);
@@ -5065,15 +5076,46 @@ static sulfur_status mono_audio(struct conversion *conversion, sulfur_audio_deco
     return status;
 }
 
-static sulfur_status decode_audio_clip(struct conversion *conversion, const sulfur_asset_resource *resource,
-    sulfur_audio_resource **out, double *duration)
+static sulfur_status open_audio_decoder(const void *data, size_t size, sulfur_audio_decoder **decoder,
+    sulfur_audio_decoder_info *info)
 {
     size_t codec_count = 0;
     const sulfur_audio_codec *const *codecs = sulfur_format_audio_codecs(&codec_count);
+    sulfur_status status = sulfur_audio_decoder_open(codecs,codec_count,data,size,decoder);
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_audio_decoder_get_info(*decoder,info);
+    return status;
+}
+
+static bool streams_audio(const sulfur_audio_decoder_info *info)
+{
+    return info->frame_count != SULFUR_AUDIO_UNKNOWN_FRAME_COUNT &&
+        info->frame_count > (uint64_t)X3D_AUDIO_STREAM_SECONDS * info->format.sample_rate;
+}
+
+static sulfur_status keep_encoded_clip(struct conversion *conversion, const sulfur_asset_resource *resource,
+    const sulfur_audio_decoder_info *info, struct x3d_audio_clip *clip)
+{
+    const size_t used = conversion->model->audio_bytes;
+    if (used > X3D_AUDIO_DECODED_BYTES || resource->size > X3D_AUDIO_DECODED_BYTES - used) return SULFUR_STATUS_INVALID_RANGE;
+    clip->encoded = malloc(resource->size);
+    if (clip->encoded == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+    memcpy(clip->encoded,resource->data,resource->size);
+    clip->encoded_size = resource->size;
+    clip->duration = (double)info->frame_count / info->format.sample_rate;
+    conversion->model->audio_bytes += resource->size;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static sulfur_status decode_audio_clip(struct conversion *conversion, const sulfur_asset_resource *resource,
+    struct x3d_audio_clip *clip)
+{
     sulfur_audio_decoder *decoder = NULL;
-    sulfur_status status = sulfur_audio_decoder_open(codecs,codec_count,resource->data,resource->size,&decoder);
     sulfur_audio_decoder_info info;
-    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_audio_decoder_get_info(decoder,&info);
+    sulfur_status status = open_audio_decoder(resource->data,resource->size,&decoder,&info);
+    if (status == SULFUR_STATUS_SUCCESS && streams_audio(&info)) {
+        sulfur_audio_decoder_destroy(decoder);
+        return keep_encoded_clip(conversion,resource,&info,clip);
+    }
     int16_t *samples = NULL;
     size_t frames = 0;
     if (status == SULFUR_STATUS_SUCCESS) status = mono_audio(conversion,decoder,&info,&samples,&frames);
@@ -5082,31 +5124,35 @@ static sulfur_status decode_audio_clip(struct conversion *conversion, const sulf
     sulfur_audio_buffer_view view = {.format = {.sample_type = SULFUR_AUDIO_SAMPLE_S16,.layout = SULFUR_AUDIO_INTERLEAVED,
         .sample_rate = info.format.sample_rate,.channel_count = 1,.channels = {SULFUR_AUDIO_CHANNEL_FRONT_CENTER}},
         .planes = {samples},.frames = frames};
-    status = sulfur_audio_resource_create(&view,out);
+    status = sulfur_audio_resource_create(&view,&clip->resource);
     free(samples);
     if (status == SULFUR_STATUS_SUCCESS) {
         conversion->model->audio_bytes += frames * sizeof(int16_t);
-        *duration = (double)frames / info.format.sample_rate;
+        clip->duration = (double)frames / info.format.sample_rate;
     }
     return status;
 }
 
-static void resolve_audio_clip(struct conversion *conversion, const sulfur_x3d_node *node,
-    sulfur_audio_resource **resource, double *duration)
+static bool audio_clip_loaded(const struct x3d_audio_clip *clip)
 {
-    *resource = NULL;
-    *duration = -1;
+    return clip->resource != NULL || clip->encoded != NULL;
+}
+
+static void resolve_audio_clip(struct conversion *conversion, const sulfur_x3d_node *node,
+    struct x3d_audio_clip *clip)
+{
+    clip->duration = -1;
     const sulfur_x3d_field *url = sulfur_x3d_find_field(conversion->document,node->id,"url");
     if (url == NULL || url->count == 0 || !document_boolean(conversion,node,"load")) return;
     sulfur_x3d_document_diagnostic attempts[8];
     size_t attempt_count = 0, omitted = 0;
-    for (size_t i = 0; i < url->count && *resource == NULL; ++i) {
+    for (size_t i = 0; i < url->count && !audio_clip_loaded(clip); ++i) {
         sulfur_asset_location location = {0};
         sulfur_asset_resource source = {0};
         sulfur_status status = composition_resource(conversion,node,i,X3D_AUDIO_SOURCE_BYTES,&source,&location);
         if (status == SULFUR_STATUS_SUCCESS && source.size == 0) status = SULFUR_STATUS_TRANSFER_FAILED;
         const bool retrieval = status != SULFUR_STATUS_SUCCESS;
-        if (status == SULFUR_STATUS_SUCCESS) status = decode_audio_clip(conversion,&source,resource,duration);
+        if (status == SULFUR_STATUS_SUCCESS) status = decode_audio_clip(conversion,&source,clip);
         sulfur_x3d_document_diagnostic attempt = {0};
         if (status != SULFUR_STATUS_SUCCESS) resource_diagnostic_url(&attempt,&location,url->value.strings[i]);
         sulfur_asset_resource_release(&source);
@@ -5128,9 +5174,10 @@ static void resolve_audio_clip(struct conversion *conversion, const sulfur_x3d_n
         attempts[attempt_count++] = attempt;
     }
     sulfur_x3d_scene_info *info = &conversion->model->info;
-    if (*resource == NULL && attempt_count != 0 && info->unsupported_count++ == 0) info->first_unsupported = attempts[0];
+    if (!audio_clip_loaded(clip) && attempt_count != 0 && info->unsupported_count++ == 0)
+        info->first_unsupported = attempts[0];
     for (size_t i = 0; i < attempt_count; ++i) {
-        attempts[i].recovered = *resource != NULL;
+        attempts[i].recovered = audio_clip_loaded(clip);
         record_diagnostic(conversion->model,&attempts[i]);
     }
     info->dropped_diagnostic_count += omitted;
@@ -5165,7 +5212,7 @@ static sulfur_status audio_clip_definition(struct conversion *conversion, const 
         conversion_warning(conversion,node,"pitch","AudioClip pitch must be positive",SULFUR_X3D_DIAGNOSTIC_FIELD);
         entry.pitch = 1.0f;
     }
-    resolve_audio_clip(conversion,node,&entry.resource,&entry.duration);
+    resolve_audio_clip(conversion,node,&entry);
     sulfur_time_sensor_inputs inputs = {.cycle_interval = entry.duration > 0 ? entry.duration / entry.pitch : 1,
         .enabled = document_boolean(conversion,node,"enabled"),.loop = entry.loop};
     const char *const names[] = {"startTime","stopTime","pauseTime","resumeTime"};
@@ -5183,6 +5230,7 @@ static sulfur_status audio_clip_definition(struct conversion *conversion, const 
     sulfur_status status = sulfur_scene_add_definition(model->scene,&definition,&entry.definition);
     if (status != SULFUR_STATUS_SUCCESS) {
         sulfur_audio_resource_destroy(entry.resource);
+        free(entry.encoded);
         return status;
     }
     model->bindings[node->id].published.definition = entry.definition;
@@ -9601,6 +9649,10 @@ struct x3d_motion_state {
 struct x3d_runtime_voice {
     sulfur_audio_sound *sound;
     sulfur_audio_element *element;
+    sulfur_audio_decoder *decoder;
+    sulfur_audio_format decoded_format;
+    sulfur_audio_buffer *block;
+    float *mono;
     uint32_t sensor, source;
     bool active, paused;
 };
@@ -11016,7 +11068,8 @@ static sulfur_status refresh_sound_voices(sulfur_x3d_runtime *runtime,uint32_t s
             status = sulfur_audio_sound_ramp(voice->sound,SULFUR_AUDIO_SOUND_PITCH,playback->pitch,
                 audio_frame(runtime->root->audio,timestamp),0);
             if (status == SULFUR_STATUS_RESOURCE_BUSY) status = sulfur_audio_sound_set_pitch(voice->sound,playback->pitch);
-            if (status == SULFUR_STATUS_SUCCESS) status = sulfur_audio_sound_set_looping(voice->sound,playback->loop);
+            if (status == SULFUR_STATUS_SUCCESS && voice->decoder == NULL)
+                status = sulfur_audio_sound_set_looping(voice->sound,playback->loop);
         }
     }
     return status;
@@ -13089,6 +13142,9 @@ static void release_voices(sulfur_x3d_runtime *runtime)
         if (runtime->root->audio != NULL) (void)sulfur_scene_audio_detach(runtime->root->audio->bridge,voice->element);
         sulfur_audio_element_destroy(voice->element);
         sulfur_audio_sound_destroy(voice->sound);
+        sulfur_audio_decoder_destroy(voice->decoder);
+        sulfur_audio_buffer_destroy(voice->block);
+        free(voice->mono);
     }
     free(runtime->voices);
     runtime->voices = NULL;
@@ -15693,6 +15749,71 @@ static uint32_t clip_occurrence(const sulfur_scene_asset *asset,uint32_t definit
     return UINT32_MAX;
 }
 
+static sulfur_status prepare_streamed_voice(const struct x3d_audio_clip *clip,struct x3d_runtime_voice *voice)
+{
+    sulfur_audio_decoder_info info;
+    sulfur_status status = open_audio_decoder(clip->encoded,clip->encoded_size,&voice->decoder,&info);
+    if (status != SULFUR_STATUS_SUCCESS) return status;
+    voice->decoded_format = info.format;
+    voice->decoded_format.sample_type = SULFUR_AUDIO_SAMPLE_F32;
+    voice->decoded_format.layout = SULFUR_AUDIO_INTERLEAVED;
+    const sulfur_audio_format mono = {.sample_type = SULFUR_AUDIO_SAMPLE_F32,.layout = SULFUR_AUDIO_INTERLEAVED,
+        .sample_rate = info.format.sample_rate,.channel_count = 1,.channels = {SULFUR_AUDIO_CHANNEL_FRONT_CENTER}};
+    status = sulfur_audio_buffer_create(&voice->decoded_format,X3D_AUDIO_BLOCK_FRAMES,&voice->block);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        voice->mono = malloc(X3D_AUDIO_BLOCK_FRAMES * sizeof(*voice->mono));
+        if (voice->mono == NULL) status = SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    if (status == SULFUR_STATUS_SUCCESS)
+        status = sulfur_audio_sound_create_stream(&mono,(size_t)info.format.sample_rate * X3D_AUDIO_STREAM_QUEUE_SECONDS,
+            &voice->sound);
+    return status;
+}
+
+static sulfur_status feed_voice(struct x3d_runtime_voice *voice,bool loop)
+{
+    sulfur_audio_source *stream = NULL;
+    size_t writable = 0;
+    sulfur_status status = sulfur_audio_sound_get_stream(voice->sound,&stream);
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_audio_source_stream_writable(stream,&writable);
+    sulfur_audio_buffer_view block;
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_audio_buffer_get_view(voice->block,&block);
+    bool rewound = false;
+    while (status == SULFUR_STATUS_SUCCESS && writable > 0) {
+        block.frames = writable < X3D_AUDIO_BLOCK_FRAMES ? writable : X3D_AUDIO_BLOCK_FRAMES;
+        size_t read = 0;
+        status = sulfur_audio_decoder_read(voice->decoder,&block,&read);
+        if (status != SULFUR_STATUS_SUCCESS) break;
+        if (read == 0) {
+            if (!loop || rewound) {
+                status = sulfur_audio_source_stream_end(stream);
+                break;
+            }
+            status = sulfur_audio_decoder_seek(voice->decoder,0);
+            rewound = true;
+            continue;
+        }
+        rewound = false;
+        downmix(block.planes[0],read,&voice->decoded_format,voice->mono);
+        const sulfur_audio_buffer_view mono = {.format = {.sample_type = SULFUR_AUDIO_SAMPLE_F32,
+            .layout = SULFUR_AUDIO_INTERLEAVED,.sample_rate = voice->decoded_format.sample_rate,.channel_count = 1,
+            .channels = {SULFUR_AUDIO_CHANNEL_FRONT_CENTER}},.planes = {voice->mono},.frames = read};
+        size_t written = 0;
+        status = sulfur_audio_source_stream_write(stream,&mono,&written);
+        writable -= written;
+    }
+    return status;
+}
+
+static sulfur_status restart_streamed_voice(struct x3d_runtime_voice *voice)
+{
+    sulfur_audio_source *stream = NULL;
+    sulfur_status status = sulfur_audio_sound_get_stream(voice->sound,&stream);
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_audio_decoder_seek(voice->decoder,0);
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_audio_source_stream_clear(stream);
+    return status;
+}
+
 static sulfur_status prepare_voice(sulfur_x3d_runtime *runtime,const struct x3d_sound *sound,uint32_t occurrence,
     struct x3d_runtime_voice *voice)
 {
@@ -15704,16 +15825,22 @@ static sulfur_status prepare_voice(sulfur_x3d_runtime *runtime,const struct x3d_
     *voice = (struct x3d_runtime_voice){.source = (uint32_t)(sound-runtime->sounds)};
     sulfur_status status = timer == UINT32_MAX ? SULFUR_STATUS_INVALID_ARGUMENT :
         sulfur_time_sensor_find(runtime->instance,timer,&voice->sensor);
-    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_audio_sound_create(clip->resource,&voice->sound);
+    if (status == SULFUR_STATUS_SUCCESS)
+        status = clip->resource != NULL ? sulfur_audio_sound_create(clip->resource,&voice->sound) :
+            prepare_streamed_voice(clip,voice);
     if (status == SULFUR_STATUS_SUCCESS) status = sulfur_audio_sound_set_sample_rate(voice->sound,audio->config.sample_rate);
     if (status == SULFUR_STATUS_SUCCESS) status = sulfur_audio_sound_set_pitch(voice->sound,playback->pitch);
-    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_audio_sound_set_looping(voice->sound,playback->loop);
+    if (status == SULFUR_STATUS_SUCCESS && voice->decoder == NULL)
+        status = sulfur_audio_sound_set_looping(voice->sound,playback->loop);
     if (status == SULFUR_STATUS_SUCCESS) status = sulfur_audio_element_create_object_based(voice->sound,&voice->element);
     const sulfur_scene_audio_emitter emitter = sound_emitter(runtime,sound);
     if (status == SULFUR_STATUS_SUCCESS) status = sulfur_scene_audio_attach(audio->bridge,occurrence,voice->element,&emitter);
     if (status != SULFUR_STATUS_SUCCESS) {
         sulfur_audio_element_destroy(voice->element);
         sulfur_audio_sound_destroy(voice->sound);
+        sulfur_audio_decoder_destroy(voice->decoder);
+        sulfur_audio_buffer_destroy(voice->block);
+        free(voice->mono);
     }
     return status;
 }
@@ -15728,7 +15855,7 @@ static sulfur_status prepare_voices(sulfur_x3d_runtime *runtime)
     for (int pass = 0; pass < 2; ++pass) {
         for (uint32_t s = 0; s < model->sound_count; ++s) {
             const struct x3d_sound *sound = &runtime->sounds[s];
-            if (sound->clip == UINT32_MAX || model->audio_clips[sound->clip].resource == NULL) continue;
+            if (sound->clip == UINT32_MAX || !audio_clip_loaded(&model->audio_clips[sound->clip])) continue;
             const uint32_t definition = sound->definition+runtime->mapping.definition;
             for (uint32_t o = sulfur_scene_next_occurrence(asset,definition,UINT32_MAX); o != UINT32_MAX;
                 o = sulfur_scene_next_occurrence(asset,definition,o)) {
@@ -15773,13 +15900,18 @@ static sulfur_status update_voices(sulfur_x3d_runtime *runtime,double time)
         sulfur_time_sensor_state state;
         status = sulfur_time_sensor_get(runtime->instance,voice->sensor,&state);
         if (status != SULFUR_STATUS_SUCCESS) break;
-        if (state.active && !voice->active) status = sulfur_audio_sound_start(voice->sound,frame);
+        if (state.active && !voice->active && voice->decoder != NULL) status = restart_streamed_voice(voice);
+        if (status == SULFUR_STATUS_SUCCESS && state.active && !voice->active)
+            status = sulfur_audio_sound_start(voice->sound,frame);
         else if (!state.active && voice->active) status = sulfur_audio_sound_stop(voice->sound,frame);
         const bool paused = state.active && state.paused;
         if (status == SULFUR_STATUS_SUCCESS && paused != voice->paused)
             status = paused ? sulfur_audio_sound_pause(voice->sound,frame) : sulfur_audio_sound_resume(voice->sound,frame);
         voice->active = state.active;
         voice->paused = paused;
+        const struct x3d_sound *source = &runtime->sounds[voice->source];
+        if (status == SULFUR_STATUS_SUCCESS && voice->decoder != NULL)
+            status = feed_voice(voice,runtime->clips[source->clip].loop);
     }
     for (uint32_t i = 0; i < runtime->inline_count && status == SULFUR_STATUS_SUCCESS; ++i) {
         sulfur_x3d_runtime *mounted = runtime->nodes[runtime->inline_nodes[i]].inline_state->mounted;

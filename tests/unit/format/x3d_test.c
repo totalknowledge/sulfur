@@ -3615,6 +3615,7 @@ static void test_time_sensor_inline(void **state)
 }
 
 static unsigned char tone_wav[44 + 4800 * 2];
+static unsigned char long_wav[44 + 8000 * 31];
 
 static void put_le(unsigned char *bytes, uint32_t value, unsigned size)
 {
@@ -3626,6 +3627,25 @@ static sulfur_status resolve_tone(const char *source, const char *reference, siz
 {
     (void)source;
     (void)user;
+    if (strcmp(reference,"long.wav") == 0 && sizeof(long_wav) <= max_bytes) {
+        memcpy(long_wav,"RIFF",4);
+        put_le(long_wav + 4,sizeof(long_wav) - 8,4);
+        memcpy(long_wav + 8,"WAVEfmt ",8);
+        put_le(long_wav + 16,16,4);
+        put_le(long_wav + 20,1,2);
+        put_le(long_wav + 22,1,2);
+        put_le(long_wav + 24,8000,4);
+        put_le(long_wav + 28,8000,4);
+        put_le(long_wav + 32,1,2);
+        put_le(long_wav + 34,8,2);
+        memcpy(long_wav + 36,"data",4);
+        put_le(long_wav + 40,8000 * 31,4);
+        memset(long_wav + 44,192,8000 * 31);
+        *resource = (sulfur_asset_resource){.data = long_wav,.size = sizeof(long_wav)};
+        *location = (sulfur_asset_location){.resolved = "https://example.test/models/long.wav",
+            .effective = "https://example.test/models/long.wav"};
+        return SULFUR_STATUS_SUCCESS;
+    }
     if (strcmp(reference,"tone.wav") != 0 || sizeof(tone_wav) > max_bytes) {
         snprintf(location->failure_reason,sizeof(location->failure_reason),"Not found");
         return SULFUR_STATUS_TRANSFER_FAILED;
@@ -3781,6 +3801,34 @@ static void test_sound_audio_clip(void **state)
     assert_int_equal(sulfur_x3d_runtime_step(runtime,10.56,1),SULFUR_STATUS_SUCCESS);
     assert_int_equal(active->deliveries,2);
     assert_float_equal(active->value[0],0,0);
+    sulfur_x3d_runtime_destroy(runtime);
+    sulfur_audio_renderer_destroy(renderer);
+    sulfur_scene_instance_destroy(instance);
+    sulfur_x3d_destroy(model);
+
+    const char streamed[] = "<X3D profile='Immersive' version='4.0'><Scene><Viewpoint position='0 0 10'/>"
+        "<Sound location='3 0 0' minFront='5' minBack='5' maxFront='50' maxBack='50'>"
+        "<AudioClip DEF='Long' startTime='10' url='&quot;long.wav&quot;'/></Sound><TimeSensor DEF='Timer'/>"
+        "<ROUTE fromNode='Long' fromField='duration_changed' toNode='Timer' toField='cycleInterval'/></Scene></X3D>";
+    assert_int_equal(load(streamed,&config,NULL,&document),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_document_convert(document,NULL,&model),SULFUR_STATUS_SUCCESS);
+    sulfur_x3d_document_destroy(document);
+    assert_int_equal(sulfur_x3d_get_scene_info(model)->unsupported_count,0);
+    assert_int_equal(sulfur_x3d_get_scene_info(model)->diagnostic_count,0);
+    assert_int_equal(sulfur_scene_instance_create(sulfur_x3d_get_scene(model),&instance),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_runtime_create(model,instance,&runtime),SULFUR_STATUS_SUCCESS);
+    sulfur_x3d_runtime_trace(runtime,true);
+    assert_int_equal(sulfur_audio_renderer_create(&stereo,48000,4,&renderer),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_runtime_enable_audio(runtime,&(sulfur_x3d_audio_config){.renderer = renderer,
+        .sample_rate = 48000,.time_origin = 10}),SULFUR_STATUS_SUCCESS);
+    for (unsigned step = 0; step <= 12; ++step) {
+        assert_int_equal(sulfur_x3d_runtime_step(runtime,10 + step * 0.5,1),SULFUR_STATUS_SUCCESS);
+        stereo_energy(renderer,step * 24000,&left,&right);
+        assert_true(right > 100 && right > 4 * left);
+    }
+    duration = sulfur_x3d_runtime_get_trace(runtime,0);
+    assert_int_equal(duration->deliveries,1);
+    assert_float_equal(duration->value[0],31,1e-9);
     sulfur_x3d_runtime_destroy(runtime);
     sulfur_audio_renderer_destroy(renderer);
     sulfur_scene_instance_destroy(instance);

@@ -471,6 +471,69 @@ static void test_decode_analyze_reencode(void **state)
     sulfur_audio_encoder_destroy(encoder);
 }
 
+static void test_decoder_feeds_stream(void **state)
+{
+    (void)state;
+    static const sulfur_audio_channel center[] = {SULFUR_AUDIO_CHANNEL_FRONT_CENTER};
+    int16_t original[10];
+    for (size_t frame = 0U; frame < 10U; frame++) {
+        original[frame] = (int16_t)((frame + 1U) * 1024U);
+    }
+    sulfur_audio_format stored = make_format(SULFUR_AUDIO_SAMPLE_S16, SULFUR_AUDIO_INTERLEAVED, 1U, center);
+    sulfur_audio_buffer_view source = {.format = stored, .planes = {original}, .frames = 10U};
+    sulfur_audio_encoder *encoder = NULL;
+    const void *data = NULL;
+    size_t size = 0U;
+    encode(&stored, &source, &encoder, &data, &size);
+    sulfur_audio_decoder *decoder = NULL;
+    assert_int_equal(sulfur_audio_decoder_open(wav_only(), 1U, data, size, &decoder), SULFUR_STATUS_SUCCESS);
+
+    sulfur_audio_format played = make_format(SULFUR_AUDIO_SAMPLE_F32, SULFUR_AUDIO_INTERLEAVED, 1U, center);
+    sulfur_audio_source *stream = NULL;
+    assert_int_equal(sulfur_audio_source_create_stream(&played, 4U, &stream), SULFUR_STATUS_SUCCESS);
+    size_t fed = 99U;
+    assert_int_equal(sulfur_audio_decoder_feed(NULL, stream, false, &fed), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(fed, 0U);
+    assert_int_equal(sulfur_audio_decoder_feed(decoder, NULL, false, &fed), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_audio_decoder_feed(decoder, stream, false, NULL), SULFUR_STATUS_INVALID_ARGUMENT);
+    sulfur_audio_format other_rate = played;
+    other_rate.sample_rate = 44100U;
+    sulfur_audio_source *mismatched = NULL;
+    assert_int_equal(sulfur_audio_source_create_stream(&other_rate, 4U, &mismatched), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_decoder_feed(decoder, mismatched, false, &fed), SULFUR_STATUS_UNSUPPORTED);
+    sulfur_audio_source_destroy(mismatched);
+
+    float samples[16];
+    sulfur_audio_buffer_view destination = {.format = played, .planes = {samples}, .frames = 4U};
+    size_t read = 0U;
+    size_t total = 0U;
+    for (unsigned pass = 0U; pass < 3U; pass++) {
+        assert_int_equal(sulfur_audio_decoder_feed(decoder, stream, false, &fed), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(fed, pass < 2U ? 4U : 2U);
+        assert_int_equal(sulfur_audio_source_read(stream, &destination, &read), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(read, fed);
+        assert_float_equal(samples[0], (float)(total + 1U) / 32.0f, 0.0f);
+        total += read;
+    }
+    assert_int_equal(sulfur_audio_source_read(stream, &destination, &read), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(read, 0U);
+    sulfur_audio_source_destroy(stream);
+
+    assert_int_equal(sulfur_audio_source_create_stream(&played, 16U, &stream), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_decoder_seek(decoder, 7U), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_decoder_feed(decoder, stream, true, &fed), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(fed, 16U);
+    destination.frames = 16U;
+    assert_int_equal(sulfur_audio_source_read(stream, &destination, &read), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(read, 16U);
+    assert_float_equal(samples[0], 8.0f / 32.0f, 0.0f);
+    assert_float_equal(samples[3], 1.0f / 32.0f, 0.0f);
+    assert_float_equal(samples[13], 1.0f / 32.0f, 0.0f);
+    sulfur_audio_source_destroy(stream);
+    sulfur_audio_decoder_destroy(decoder);
+    sulfur_audio_encoder_destroy(encoder);
+}
+
 static const unsigned char two_track_midi[] = {
     'M', 'T', 'h', 'd', 0, 0, 0, 6, 0, 1, 0, 2, 0x01, 0xE0,
     'M', 'T', 'r', 'k', 0, 0, 0, 11,
@@ -666,6 +729,7 @@ int main(void)
         cmocka_unit_test(test_wav_encoder_rejects),
         cmocka_unit_test(test_wav_decoder_parsing),
         cmocka_unit_test(test_decode_analyze_reencode),
+        cmocka_unit_test(test_decoder_feeds_stream),
         cmocka_unit_test(test_midi_sequence),
         cmocka_unit_test(test_midi_rejects),
         cmocka_unit_test(test_midi_decoding),

@@ -225,6 +225,48 @@ sulfur_status sulfur_audio_decoder_seek(sulfur_audio_decoder *decoder, uint64_t 
     return decoder->info.codec->seek(decoder->state, frame);
 }
 
+sulfur_status sulfur_audio_decoder_feed(sulfur_audio_decoder *decoder, sulfur_audio_source *source, bool loop,
+                                        size_t *frames_fed)
+{
+    if (frames_fed != NULL) {
+        *frames_fed = 0U;
+    }
+    size_t space = 0U;
+    if (decoder == NULL || frames_fed == NULL ||
+        sulfur_audio_source_stream_writable(source, &space) != SULFUR_STATUS_SUCCESS) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    sulfur_audio_format format;
+    sulfur_audio_source_get_format(source, &format);
+    if (!same_rate_and_channels(&format, &decoder->info.format)) {
+        return SULFUR_STATUS_UNSUPPORTED;
+    }
+    bool rewound = false;
+    sulfur_status status = SULFUR_STATUS_SUCCESS;
+    while (space > 0U && status == SULFUR_STATUS_SUCCESS) {
+        sulfur_audio_buffer_view decoded;
+        status = decoder->info.codec->decode(decoder->state, space, &decoded);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            break;
+        }
+        if (decoded.frames == 0U) {
+            if (!loop || rewound) {
+                status = sulfur_audio_source_stream_end(source);
+                break;
+            }
+            status = decoder->info.codec->seek(decoder->state, 0U);
+            rewound = true;
+            continue;
+        }
+        rewound = false;
+        size_t written = 0U;
+        status = sulfur_audio_source_stream_write(source, &decoded, &written);
+        *frames_fed += written;
+        space -= written;
+    }
+    return status;
+}
+
 sulfur_status sulfur_audio_encoder_create(const sulfur_audio_codec *codec, const sulfur_audio_format *format,
                                           sulfur_audio_encoder **encoder)
 {

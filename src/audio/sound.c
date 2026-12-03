@@ -30,6 +30,7 @@ typedef enum sound_output {
 
 struct sulfur_audio_sound {
     sulfur_audio_source *source;
+    bool streamed;
     sulfur_audio_format source_format;
     sulfur_audio_format format;
     uint64_t length;
@@ -278,6 +279,42 @@ sulfur_status sulfur_audio_sound_create_generator(const sulfur_audio_format *for
         return status;
     }
     return finish_create(source, 0U, sound);
+}
+
+sulfur_status sulfur_audio_sound_create_stream(const sulfur_audio_format *format, size_t queue_frames,
+                                               sulfur_audio_sound **sound)
+{
+    if (sound != NULL) {
+        *sound = NULL;
+    }
+    if (sound == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    sulfur_audio_source *source = NULL;
+    sulfur_status status = sulfur_audio_source_create_stream(format, queue_frames, &source);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    status = finish_create(source, 0U, sound);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        (*sound)->streamed = true;
+    }
+    return status;
+}
+
+sulfur_status sulfur_audio_sound_get_stream(sulfur_audio_sound *sound, sulfur_audio_source **source)
+{
+    if (source != NULL) {
+        *source = NULL;
+    }
+    if (sound == NULL || source == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (!sound->streamed) {
+        return SULFUR_STATUS_UNSUPPORTED;
+    }
+    *source = sound->source;
+    return SULFUR_STATUS_SUCCESS;
 }
 
 void sulfur_audio_sound_destroy(sulfur_audio_sound *sound)
@@ -583,6 +620,9 @@ sulfur_status sulfur_audio_sound_get_status(const sulfur_audio_sound *sound, sul
         .duration_frames = sound->length,
         .ended = sound->ended,
     };
+    if (sound->streamed) {
+        sulfur_audio_source_stream_starved(sound->source, &status->starved_frames);
+    }
     return SULFUR_STATUS_SUCCESS;
 }
 

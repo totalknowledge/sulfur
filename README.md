@@ -1541,8 +1541,13 @@ Conversion fetches the AudioClip `url` candidates in order and decodes the
 first one any `sulfur_format_audio_codecs` codec recognizes, such as WAV or a
 Standard MIDI File. The clip is stored as one mono 16-bit channel at its own
 sample rate, because a Sound is a point source. Low-frequency channels are left
-out of the mix unless the source has nothing else. Sources are limited to
-16 MiB and decoded clips to 64 MiB per document. A failed candidate is a
+out of the mix unless the source has nothing else. A clip longer than 30
+seconds whose length the codec reports is kept encoded and streamed instead:
+each playing Sound occurrence decodes it as it plays, mixes it down to mono
+the same way and keeps two seconds queued ahead, so a long soundtrack costs
+its file size rather than its decoded size. Sources are limited to 16 MiB,
+and decoded clips and kept encoded clips to 64 MiB per document. A failed
+candidate is a
 recovered diagnostic when a later one decodes, and an unsupported diagnostic
 when none does. `load` FALSE skips the fetch.
 
@@ -1570,8 +1575,8 @@ Render the renderer on the thread that steps the runtime, or serialize the two.
 ROUTEs, Scripts and `sulfur_x3d_runtime_send` reach AudioClip `startTime`,
 `stopTime`, `pauseTime`, `resumeTime`, `loop`, `enabled`, `pitch` and `gain`,
 and Sound `location`, `direction`, `intensity`, `enabled` and the four ranges.
-A new pitch takes effect at once: the playing sound changes speed and the
-clip's cycle keeps its position. Values the rules above reject are ignored.
+A new pitch takes effect at the audio frame of the event: the playing sound
+changes speed and the clip's cycle keeps its position. Values the rules above reject are ignored.
 AudioClip sends `duration_changed` with the decoded length, or -1 when nothing
 decoded, on the first step, and `isActive`, `isPaused` and `elapsedTime` as it
 plays. A Sound under an animated Transform, such as one driven by an
@@ -2953,7 +2958,31 @@ produce procedural samples in a format of its choice; a short generation ends
 it. `sulfur_audio_source_read` converts into any sample type and layout with
 the source's sample rate and channel positions, and a short read marks the
 end. `sulfur_audio_source_seek` moves the position. Resource reads, seeks and
-looping neither allocate nor block. Generator reads are real-time safe when
+looping neither allocate nor block.
+
+A stream source, from `sulfur_audio_source_create_stream`, plays samples
+that arrive while it plays, such as a long file decoded a block at a time or
+a network or synthesized feed. It owns a queue of the given number of frames
+in its format. One producer thread calls `sulfur_audio_source_stream_write`,
+which converts sample type and layout and reports how many frames fit, and
+`sulfur_audio_source_stream_writable` for the free space, while one consumer
+reads; neither side blocks or allocates. When the queue runs dry the source
+plays silence and counts it in `sulfur_audio_source_stream_starved`, so a
+late producer causes a gap, not an end. `sulfur_audio_source_stream_end`
+marks the last write: once the queue drains the source reads short and ends,
+and further writes return `SULFUR_STATUS_INVALID_ARGUMENT`.
+`sulfur_audio_source_stream_clear` drops the queued frames and the end mark
+so the producer can start over, for example after seeking its decoder; call
+it from the consumer's side while the producer is idle. Stream sources play
+forward: a seek ahead drops queued frames up to that position and a seek back
+only moves the position count. They do not loop; the producer loops its
+input instead.
+
+`sulfur_audio_sound_create_stream` makes a sound over a new stream source
+and `sulfur_audio_sound_get_stream` borrows that source for writing, or
+returns `SULFUR_STATUS_UNSUPPORTED` for other sounds. A streamed sound has no
+known duration, and its status reports `starved_frames`. Start, stop, pause,
+pitch, ramps and spatial rendering work as for any sound. Generator reads are real-time safe when
 the generator is. Callers serialize access to one source. Read sources on the
 producer thread and pass the frames to `sulfur_audio_stream_write`,
 `sulfur_audio_stream_write_at` or offline rendering. Audio generates and
@@ -3088,7 +3117,7 @@ already smooths across its blocks. `sulfur_audio_sound_set_gain`,
 the ramps of their parameter, and the getters return the value at the end of
 the last window. Ramps neither allocate nor block.
 `//tests/unit/audio:sound_test` covers sharing, scheduling, looping, gaps,
-parameter ramps, mixing and offline playback.
+parameter ramps, streamed sounds, mixing and offline playback.
 
 ### MIDI instrument synthesis
 
@@ -3450,7 +3479,12 @@ malformed one returns `SULFUR_STATUS_INVALID_ARGUMENT`.
 `SULFUR_AUDIO_UNKNOWN_FRAME_COUNT`. `sulfur_audio_decoder_read` decodes the
 next frames into a buffer view with the stored sample rate and channel
 positions and any sample type and layout. A short read marks the end.
-`sulfur_audio_decoder_seek` moves to a frame. Decoded frames feed
+`sulfur_audio_decoder_seek` moves to a frame.
+`sulfur_audio_decoder_feed` decodes straight into a stream source until its
+queue is full and reports the frames it added. The source needs the stored
+sample rate and channel positions. At the end of the file it marks the end of
+the stream, or with `loop` it seeks back to frame 0 and keeps going. Call it
+on the producer thread whenever the queue has room. Decoded frames also feed
 `sulfur_audio_stream_write`, `sulfur_audio_stream_write_at` and offline
 rendering without a separate engine. Decode on the producer thread, not in
 real-time code. `sulfur_audio_decoder_create_resource` decodes from the

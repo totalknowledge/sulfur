@@ -189,7 +189,15 @@ sulfur_status sulfur_audio_source_create_resource(const sulfur_audio_resource *r
 sulfur_status sulfur_audio_source_create_generator(const sulfur_audio_format *format,
                                                    sulfur_audio_generate_fn generate, void *user,
                                                    sulfur_audio_source **source);
+sulfur_status sulfur_audio_source_create_stream(const sulfur_audio_format *format, size_t queue_frames,
+                                                sulfur_audio_source **source);
 void sulfur_audio_source_destroy(sulfur_audio_source *source);
+sulfur_status sulfur_audio_source_stream_writable(const sulfur_audio_source *source, size_t *frames);
+sulfur_status sulfur_audio_source_stream_write(sulfur_audio_source *source, const sulfur_audio_buffer_view *samples,
+                                               size_t *frames_written);
+sulfur_status sulfur_audio_source_stream_end(sulfur_audio_source *source);
+sulfur_status sulfur_audio_source_stream_clear(sulfur_audio_source *source);
+sulfur_status sulfur_audio_source_stream_starved(const sulfur_audio_source *source, uint64_t *frames);
 sulfur_status sulfur_audio_source_get_format(const sulfur_audio_source *source, sulfur_audio_format *format);
 sulfur_status sulfur_audio_source_set_looping(sulfur_audio_source *source, bool looping);
 sulfur_status sulfur_audio_source_seek(sulfur_audio_source *source, uint64_t frame);
@@ -210,6 +218,7 @@ typedef struct sulfur_audio_sound_status {
     uint64_t frame;
     uint64_t played_frames;
     uint64_t duration_frames;
+    uint64_t starved_frames;
     bool ended;
 } sulfur_audio_sound_status;
 
@@ -253,6 +262,9 @@ sulfur_status sulfur_audio_sound_create(const sulfur_audio_resource *resource, s
 sulfur_status sulfur_audio_sound_create_generator(const sulfur_audio_format *format,
                                                   sulfur_audio_generate_fn generate, void *user,
                                                   sulfur_audio_sound **sound);
+sulfur_status sulfur_audio_sound_create_stream(const sulfur_audio_format *format, size_t queue_frames,
+                                               sulfur_audio_sound **sound);
+sulfur_status sulfur_audio_sound_get_stream(sulfur_audio_sound *sound, sulfur_audio_source **source);
 void sulfur_audio_sound_destroy(sulfur_audio_sound *sound);
 sulfur_status sulfur_audio_sound_get_format(const sulfur_audio_sound *sound, sulfur_audio_format *format);
 
