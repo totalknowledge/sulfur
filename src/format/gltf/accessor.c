@@ -166,8 +166,11 @@ static sulfur_status validate_usage(const sulfur_gltf_document *document, sulfur
             const cgltf_type type = path == cgltf_animation_path_type_rotation ? cgltf_type_vec4 :
                 path == cgltf_animation_path_type_weights ? cgltf_type_scalar : cgltf_type_vec3;
             const bool quantizable = path == cgltf_animation_path_type_rotation || path == cgltf_animation_path_type_weights;
+            const bool small_integer = a->component_type == cgltf_component_type_r_8 ||
+                a->component_type == cgltf_component_type_r_8u || a->component_type == cgltf_component_type_r_16 ||
+                a->component_type == cgltf_component_type_r_16u;
             if (path == cgltf_animation_path_type_invalid || a->type != type ||
-                (a->component_type != cgltf_component_type_r_32f && !(quantizable && a->normalized))) {
+                (a->component_type != cgltf_component_type_r_32f && !(quantizable && small_integer && a->normalized))) {
                 return invalid_accessor(diagnostic, (size_t)(a - data->accessors), "Invalid animation output accessor");
             }
         }

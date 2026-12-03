@@ -19,6 +19,7 @@ cc_test(
 math_architecture_test(
     name = "math_architecture_test",
     animation = "//:sulfur_animation",
+    audio = "//:sulfur_audio",
     combined = "//tests/integration/format:fbx_graphics_test",
     core = "//:sulfur_math_core",
     fbx = "//:sulfur_format_fbx",

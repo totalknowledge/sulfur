@@ -1,0 +1,580 @@
+#include "audio_internal.h"
+
+#include <stdatomic.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define AUDIO_DIRECTIONS (SULFUR_AUDIO_DEVICE_PLAYBACK | SULFUR_AUDIO_DEVICE_CAPTURE)
+
+typedef struct audio_device {
+    sulfur_audio_device_id id;
+    char *name;
+    char *description;
+    uint32_t directions;
+    uint32_t default_directions;
+} audio_device;
+
+typedef struct audio_device_list {
+    audio_device *devices;
+    size_t count;
+    size_t capacity;
+} audio_device_list;
+
+struct sulfur_audio_context {
+    const sulfur_audio_backend *backend;
+    void *backend_state;
+    audio_device_list devices;
+    sulfur_audio_stream *streams;
+};
+
+/* The queue is a single-producer, single-consumer ring of frames. Positions
+ * are frames on the stream timeline: read_position counts every frame the
+ * device rendered, including silence, and write_position is the next queued
+ * frame. The producer owns write_position and the render callback owns
+ * read_position and the timing snapshot, which it publishes with a sequence
+ * lock. */
+struct sulfur_audio_stream {
+    sulfur_audio_context *context;
+    sulfur_audio_stream *next;
+    void *backend_stream;
+    sulfur_audio_buffer *queue;
+    sulfur_audio_buffer_view storage;
+    size_t capacity;
+    atomic_uint_least64_t read_position;
+    atomic_uint_least64_t write_position;
+    atomic_uint_least64_t timing_sequence;
+    atomic_uint_least64_t timed_frame;
+    atomic_uint_least64_t timed_ns;
+};
+
+#define NANOSECONDS 1000000000U
+
+static void device_list_clear(audio_device_list *list)
+{
+    for (size_t index = 0U; index < list->count; index++) {
+        free(list->devices[index].name);
+        free(list->devices[index].description);
+    }
+    free(list->devices);
+    *list = (audio_device_list){0};
+}
+
+static char *copy_string(const char *text)
+{
+    size_t size = strlen(text) + 1U;
+    char *copy = malloc(size);
+    if (copy != NULL) {
+        memcpy(copy, text, size);
+    }
+    return copy;
+}
+
+static sulfur_status device_list_append(void *target, const sulfur_audio_device_info *info)
+{
+    audio_device_list *list = target;
+    if (info == NULL || info->id == SULFUR_AUDIO_DEFAULT_DEVICE || info->name == NULL || info->directions == 0U ||
+        (info->directions & ~(uint32_t)AUDIO_DIRECTIONS) != 0U ||
+        (info->default_directions & ~info->directions) != 0U) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    for (size_t index = 0U; index < list->count; index++) {
+        if (list->devices[index].id == info->id) {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+    }
+    if (list->count == list->capacity) {
+        size_t capacity = list->capacity == 0U ? 8U : list->capacity * 2U;
+        if (capacity > SIZE_MAX / sizeof(*list->devices)) {
+            return SULFUR_STATUS_ALLOCATION_FAILED;
+        }
+        audio_device *devices = realloc(list->devices, capacity * sizeof(*devices));
+        if (devices == NULL) {
+            return SULFUR_STATUS_ALLOCATION_FAILED;
+        }
+        list->devices = devices;
+        list->capacity = capacity;
+    }
+    char *name = copy_string(info->name);
+    char *description = copy_string(info->description != NULL ? info->description : info->name);
+    if (name == NULL || description == NULL) {
+        free(name);
+        free(description);
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    list->devices[list->count++] = (audio_device){
+        .id = info->id,
+        .name = name,
+        .description = description,
+        .directions = info->directions,
+        .default_directions = info->default_directions,
+    };
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static sulfur_audio_device_info device_info(const audio_device *device)
+{
+    return (sulfur_audio_device_info){
+        .id = device->id,
+        .name = device->name,
+        .description = device->description,
+        .directions = device->directions,
+        .default_directions = device->default_directions,
+    };
+}
+
+sulfur_status sulfur_audio_context_create(sulfur_audio_context **context)
+{
+    if (context == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *context = calloc(1, sizeof(**context));
+    return *context == NULL ? SULFUR_STATUS_ALLOCATION_FAILED : SULFUR_STATUS_SUCCESS;
+}
+
+void sulfur_audio_context_destroy(sulfur_audio_context *context)
+{
+    if (context == NULL) {
+        return;
+    }
+    sulfur_audio_backend_shutdown(context);
+    free(context);
+}
+
+sulfur_status sulfur_audio_backend_initialize(sulfur_audio_context *context,
+                                               const sulfur_audio_backend *backend)
+{
+    if (context == NULL || backend == NULL || backend->initialize == NULL || backend->shutdown == NULL ||
+        backend->enumerate_devices == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    bool playback = backend->open_playback != NULL;
+    if (playback != (backend->start_stream != NULL) || playback != (backend->stop_stream != NULL) ||
+        playback != (backend->close_stream != NULL)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (context->backend != NULL) {
+        return SULFUR_STATUS_RESOURCE_BUSY;
+    }
+    void *state = NULL;
+    sulfur_status status = backend->initialize(backend->user, &state);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    context->backend = backend;
+    context->backend_state = state;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_audio_backend_shutdown(sulfur_audio_context *context)
+{
+    if (context == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    while (context->streams != NULL) {
+        sulfur_audio_stream_destroy(context->streams);
+    }
+    device_list_clear(&context->devices);
+    if (context->backend == NULL) {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    context->backend->shutdown(context->backend_state);
+    context->backend = NULL;
+    context->backend_state = NULL;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+const sulfur_audio_backend *sulfur_audio_context_backend(const sulfur_audio_context *context)
+{
+    return context == NULL ? NULL : context->backend;
+}
+
+sulfur_status sulfur_audio_device_refresh(sulfur_audio_context *context)
+{
+    if (context == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (context->backend == NULL) {
+        device_list_clear(&context->devices);
+        return SULFUR_STATUS_SUCCESS;
+    }
+    audio_device_list refreshed = {0};
+    sulfur_status status = context->backend->enumerate_devices(context->backend_state, device_list_append,
+                                                               &refreshed);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        device_list_clear(&refreshed);
+        return status;
+    }
+    device_list_clear(&context->devices);
+    context->devices = refreshed;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_audio_device_count(const sulfur_audio_context *context, size_t *count)
+{
+    if (context == NULL || count == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *count = context->devices.count;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_audio_device_at(const sulfur_audio_context *context, size_t index,
+                                     sulfur_audio_device_info *info)
+{
+    if (context == NULL || info == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (index >= context->devices.count) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    *info = device_info(&context->devices.devices[index]);
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_audio_device_get(const sulfur_audio_context *context,
+                                      sulfur_audio_device_id device_id,
+                                      sulfur_audio_device_info *info)
+{
+    if (context == NULL || info == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    for (size_t index = 0U; index < context->devices.count; index++) {
+        if (context->devices.devices[index].id == device_id) {
+            *info = device_info(&context->devices.devices[index]);
+            return SULFUR_STATUS_SUCCESS;
+        }
+    }
+    return SULFUR_STATUS_INVALID_ARGUMENT;
+}
+
+/* Copies frames between the source and the ring, or writes silence into the
+ * ring when view is NULL, splitting at the end of the ring storage. */
+static sulfur_status queue_copy(const sulfur_audio_stream *stream, const sulfur_audio_buffer_view *view,
+                                uint64_t position, size_t frames, bool into_queue)
+{
+    size_t done = 0U;
+    while (done < frames) {
+        size_t start = (size_t)((position + done) % stream->capacity);
+        size_t count = frames - done;
+        if (count > stream->capacity - start) {
+            count = stream->capacity - start;
+        }
+        sulfur_audio_buffer_view ring;
+        sulfur_audio_buffer_view other;
+        sulfur_status status = sulfur_audio_buffer_view_slice(&stream->storage, start, count, &ring);
+        if (status == SULFUR_STATUS_SUCCESS && view == NULL) {
+            status = sulfur_audio_buffer_view_silence(&ring);
+        } else if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_audio_buffer_view_slice(view, done, count, &other);
+            if (status == SULFUR_STATUS_SUCCESS) {
+                status = into_queue ? sulfur_audio_buffer_view_convert(&other, &ring)
+                                    : sulfur_audio_buffer_view_convert(&ring, &other);
+            }
+        }
+        if (status != SULFUR_STATUS_SUCCESS) {
+            return status;
+        }
+        done += count;
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static void publish_timing(sulfur_audio_stream *stream, uint64_t frame, uint64_t presentation_ns)
+{
+    uint64_t sequence = atomic_load_explicit(&stream->timing_sequence, memory_order_relaxed);
+    atomic_store_explicit(&stream->timing_sequence, sequence + 1U, memory_order_relaxed);
+    atomic_thread_fence(memory_order_release);
+    atomic_store_explicit(&stream->timed_frame, frame, memory_order_relaxed);
+    atomic_store_explicit(&stream->timed_ns, presentation_ns, memory_order_relaxed);
+    atomic_store_explicit(&stream->timing_sequence, sequence + 2U, memory_order_release);
+}
+
+static void stream_render(void *target, const sulfur_audio_buffer_view *destination, uint64_t presentation_ns)
+{
+    sulfur_audio_stream *stream = target;
+    uint64_t read_position = atomic_load_explicit(&stream->read_position, memory_order_relaxed);
+    uint64_t write_position = atomic_load_explicit(&stream->write_position, memory_order_acquire);
+    size_t frames = 0U;
+    if (write_position > read_position) {
+        frames = write_position - read_position < destination->frames ? (size_t)(write_position - read_position)
+                                                                       : destination->frames;
+    }
+    if (frames > 0U && queue_copy(stream, destination, read_position, frames, false) != SULFUR_STATUS_SUCCESS) {
+        frames = 0U;
+    }
+    if (frames < destination->frames) {
+        sulfur_audio_buffer_view rest;
+        if (sulfur_audio_buffer_view_slice(destination, frames, destination->frames - frames, &rest) ==
+            SULFUR_STATUS_SUCCESS) {
+            sulfur_audio_buffer_view_silence(&rest);
+        }
+    }
+    if (presentation_ns != 0U) {
+        publish_timing(stream, read_position, presentation_ns);
+    }
+    atomic_store_explicit(&stream->read_position, read_position + destination->frames, memory_order_release);
+}
+
+static bool playback_device_available(const sulfur_audio_context *context, sulfur_audio_device_id device)
+{
+    if (device == SULFUR_AUDIO_DEFAULT_DEVICE) {
+        return true;
+    }
+    sulfur_audio_device_info info;
+    return sulfur_audio_device_get(context, device, &info) == SULFUR_STATUS_SUCCESS &&
+           (info.directions & SULFUR_AUDIO_DEVICE_PLAYBACK) != 0U;
+}
+
+sulfur_status sulfur_audio_playback_create(sulfur_audio_context *context,
+                                           const sulfur_audio_playback_desc *desc,
+                                           sulfur_audio_stream **stream)
+{
+    if (stream != NULL) {
+        *stream = NULL;
+    }
+    if (context == NULL || desc == NULL || stream == NULL || desc->queue_frames == 0U ||
+        sulfur_audio_format_validate(&desc->format) != SULFUR_STATUS_SUCCESS ||
+        !playback_device_available(context, desc->device)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (context->backend == NULL || context->backend->open_playback == NULL) {
+        return SULFUR_STATUS_UNSUPPORTED;
+    }
+    sulfur_audio_stream *created = calloc(1, sizeof(*created));
+    if (created == NULL) {
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    sulfur_status status = sulfur_audio_buffer_create(&desc->format, desc->queue_frames, &created->queue);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_audio_buffer_get_view(created->queue, &created->storage);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        created->capacity = desc->queue_frames;
+        atomic_init(&created->read_position, 0U);
+        atomic_init(&created->write_position, 0U);
+        atomic_init(&created->timing_sequence, 0U);
+        atomic_init(&created->timed_frame, 0U);
+        atomic_init(&created->timed_ns, 0U);
+        status = context->backend->open_playback(context->backend_state, desc, stream_render, created,
+                                                 &created->backend_stream);
+    }
+    if (status != SULFUR_STATUS_SUCCESS) {
+        sulfur_audio_buffer_destroy(created->queue);
+        free(created);
+        return status;
+    }
+    created->context = context;
+    created->next = context->streams;
+    context->streams = created;
+    *stream = created;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+void sulfur_audio_stream_destroy(sulfur_audio_stream *stream)
+{
+    if (stream == NULL) {
+        return;
+    }
+    sulfur_audio_context *context = stream->context;
+    context->backend->close_stream(stream->backend_stream);
+    for (sulfur_audio_stream **link = &context->streams; *link != NULL; link = &(*link)->next) {
+        if (*link == stream) {
+            *link = stream->next;
+            break;
+        }
+    }
+    sulfur_audio_buffer_destroy(stream->queue);
+    free(stream);
+}
+
+sulfur_status sulfur_audio_stream_start(sulfur_audio_stream *stream)
+{
+    if (stream == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    return stream->context->backend->start_stream(stream->backend_stream);
+}
+
+sulfur_status sulfur_audio_stream_stop(sulfur_audio_stream *stream)
+{
+    if (stream == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    return stream->context->backend->stop_stream(stream->backend_stream);
+}
+
+sulfur_status sulfur_audio_stream_get_format(const sulfur_audio_stream *stream, sulfur_audio_format *format)
+{
+    if (stream == NULL || format == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *format = stream->storage.format;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+/* The producer queues from the later of its own position and the device's,
+ * so frames that arrive after an underrun play late instead of being lost. */
+static uint64_t producer_position(const sulfur_audio_stream *stream, uint64_t *read_position)
+{
+    uint64_t write_position = atomic_load_explicit(&stream->write_position, memory_order_relaxed);
+    *read_position = atomic_load_explicit(&stream->read_position, memory_order_acquire);
+    return write_position > *read_position ? write_position : *read_position;
+}
+
+sulfur_status sulfur_audio_stream_writable(const sulfur_audio_stream *stream, size_t *frames)
+{
+    if (stream == NULL || frames == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    uint64_t read_position = 0U;
+    uint64_t position = producer_position(stream, &read_position);
+    *frames = stream->capacity - (size_t)(position - read_position);
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static sulfur_status queue_source(sulfur_audio_stream *stream, const sulfur_audio_buffer_view *source,
+                                  bool scheduled, uint64_t frame, size_t *frames_consumed)
+{
+    if (frames_consumed != NULL) {
+        *frames_consumed = 0U;
+    }
+    if (stream == NULL || source == NULL || frames_consumed == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    sulfur_status status = sulfur_audio_buffer_view_validate(source);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    const sulfur_audio_format *format = &stream->storage.format;
+    if (source->format.sample_rate != format->sample_rate ||
+        source->format.channel_count != format->channel_count ||
+        memcmp(source->format.channels, format->channels, format->channel_count * sizeof(format->channels[0])) != 0) {
+        return SULFUR_STATUS_UNSUPPORTED;
+    }
+    uint64_t read_position = 0U;
+    uint64_t position = producer_position(stream, &read_position);
+    size_t space = stream->capacity - (size_t)(position - read_position);
+    size_t skipped = 0U;
+    if (scheduled && frame < position) {
+        skipped = position - frame < source->frames ? (size_t)(position - frame) : source->frames;
+    } else if (scheduled && frame > position) {
+        size_t gap = frame - position < space ? (size_t)(frame - position) : space;
+        status = queue_copy(stream, NULL, position, gap, true);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            return status;
+        }
+        position += gap;
+        space -= gap;
+        if (position < frame) {
+            atomic_store_explicit(&stream->write_position, position, memory_order_release);
+            return SULFUR_STATUS_SUCCESS;
+        }
+    }
+    size_t frames = source->frames - skipped < space ? source->frames - skipped : space;
+    if (frames > 0U) {
+        sulfur_audio_buffer_view remaining;
+        status = sulfur_audio_buffer_view_slice(source, skipped, frames, &remaining);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = queue_copy(stream, &remaining, position, frames, true);
+        }
+        if (status != SULFUR_STATUS_SUCCESS) {
+            return status;
+        }
+    }
+    atomic_store_explicit(&stream->write_position, position + frames, memory_order_release);
+    *frames_consumed = skipped + frames;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_audio_stream_write(sulfur_audio_stream *stream,
+                                        const sulfur_audio_buffer_view *source, size_t *frames_written)
+{
+    return queue_source(stream, source, false, 0U, frames_written);
+}
+
+sulfur_status sulfur_audio_stream_write_at(sulfur_audio_stream *stream, const sulfur_audio_buffer_view *source,
+                                           uint64_t frame, size_t *frames_consumed)
+{
+    return queue_source(stream, source, true, frame, frames_consumed);
+}
+
+sulfur_status sulfur_audio_stream_get_clock(const sulfur_audio_stream *stream, sulfur_audio_clock *clock)
+{
+    if (stream == NULL || clock == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    sulfur_audio_clock result = {.sample_rate = stream->storage.format.sample_rate};
+    uint64_t first;
+    uint64_t second;
+    do {
+        first = atomic_load_explicit(&stream->timing_sequence, memory_order_acquire);
+        result.frame = atomic_load_explicit(&stream->timed_frame, memory_order_relaxed);
+        result.monotonic_ns = atomic_load_explicit(&stream->timed_ns, memory_order_relaxed);
+        atomic_thread_fence(memory_order_acquire);
+        second = atomic_load_explicit(&stream->timing_sequence, memory_order_relaxed);
+    } while (first != second || (first & 1U) != 0U);
+    result.timed = first != 0U;
+    uint64_t read_position = 0U;
+    result.write_frame = producer_position(stream, &read_position);
+    result.rendered_frames = read_position;
+    *clock = result;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+/* Scales a nonnegative difference without overflowing intermediate products. */
+static uint64_t scale(uint64_t value, uint64_t numerator, uint64_t denominator)
+{
+    return value / denominator * numerator + value % denominator * numerator / denominator;
+}
+
+sulfur_status sulfur_audio_clock_frame_at(const sulfur_audio_clock *clock, uint64_t monotonic_ns, uint64_t *frame)
+{
+    if (clock == NULL || frame == NULL || clock->sample_rate == 0U) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (!clock->timed) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    if (monotonic_ns >= clock->monotonic_ns) {
+        uint64_t frames = scale(monotonic_ns - clock->monotonic_ns, clock->sample_rate, NANOSECONDS);
+        if (frames > UINT64_MAX - clock->frame) {
+            return SULFUR_STATUS_INVALID_RANGE;
+        }
+        *frame = clock->frame + frames;
+        return SULFUR_STATUS_SUCCESS;
+    }
+    uint64_t elapsed = clock->monotonic_ns - monotonic_ns;
+    uint64_t frames = scale(elapsed, clock->sample_rate, NANOSECONDS);
+    if (scale(frames, NANOSECONDS, clock->sample_rate) < elapsed) {
+        frames++;
+    }
+    if (frames > clock->frame) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    *frame = clock->frame - frames;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_audio_clock_time_at(const sulfur_audio_clock *clock, uint64_t frame, uint64_t *monotonic_ns)
+{
+    if (clock == NULL || monotonic_ns == NULL || clock->sample_rate == 0U) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (!clock->timed) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    if (frame >= clock->frame) {
+        uint64_t elapsed = scale(frame - clock->frame, NANOSECONDS, clock->sample_rate);
+        if (elapsed > UINT64_MAX - clock->monotonic_ns) {
+            return SULFUR_STATUS_INVALID_RANGE;
+        }
+        *monotonic_ns = clock->monotonic_ns + elapsed;
+        return SULFUR_STATUS_SUCCESS;
+    }
+    uint64_t elapsed = scale(clock->frame - frame, NANOSECONDS, clock->sample_rate);
+    if (elapsed > clock->monotonic_ns) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    *monotonic_ns = clock->monotonic_ns - elapsed;
+    return SULFUR_STATUS_SUCCESS;
+}

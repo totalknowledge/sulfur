@@ -8,12 +8,14 @@ layout(set = 0, binding = 3, std430) writeonly buffer Output { float values[]; }
 layout(set = 0, binding = 4, std430) readonly buffer Offsets { float values[]; } offsets;
 layout(set = 0, binding = 5, std430) readonly buffer Weights { float values[]; } weights;
 layout(set = 0, binding = 6, std430) writeonly buffer Tangents { float values[]; } tangents;
+layout(set = 0, binding = 7, std430) writeonly buffer Attributes { float values[]; } attributes;
 layout(push_constant) uniform Params {
     uint vertices;
     uint stride;
     uint joints;
     uint shapes;
     uint tangent;
+    uint tangent_offset;
 } config;
 
 vec3 direction_or(vec3 direction, vec3 fallback)
@@ -94,6 +96,12 @@ void main()
         tangents.values[tangent_at] = t.x;
         tangents.values[tangent_at + 1] = t.y;
         tangents.values[tangent_at + 2] = t.z;
+        if (config.tangent_offset != 0) {
+            uint at = (config.tangent_offset + vertex) * 4;
+            attributes.values[at] = t.x;
+            attributes.values[at + 1] = t.y;
+            attributes.values[at + 2] = t.z;
+        }
     }
     output_vertices.values[i] = p.x;
     output_vertices.values[i + 1] = p.y;

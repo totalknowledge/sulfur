@@ -1,4 +1,5 @@
 #include <sulfur/animation.h>
+#include <sulfur/math/arithmetic.h>
 #include <sulfur/math/transform.h>
 #include <sulfur/scheduler_native.h>
 #include "src/scene/scene_internal.h"
@@ -28,12 +29,6 @@ uint32_t sulfur_animation_frame_advance(uint32_t frame,uint32_t first,uint32_t l
     return low+(uint32_t)((next%size+size)%size);
 }
 
-static sulfur_vec4f combine(sulfur_vec4f a, double wa, sulfur_vec4f b, double wb)
-{
-    return (sulfur_vec4f){(float)(wa * a.x + wb * b.x), (float)(wa * a.y + wb * b.y),
-        (float)(wa * a.z + wb * b.z), (float)(wa * a.w + wb * b.w)};
-}
-
 static uint32_t animation_upper_key(const void *keys, size_t stride, uint32_t count, double time)
 {
     uint32_t left = 0, right = count;
@@ -58,6 +53,11 @@ static void animation_hermite_weights(double t, double weights[4])
     weights[3] = cubed-squared;
 }
 
+static double animation_hermite_value(const double weights[4], double a, double b, double outgoing, double incoming)
+{
+    return weights[0]*a + weights[1]*b + weights[2]*outgoing + weights[3]*incoming;
+}
+
 sulfur_status sulfur_animation_track_sample(const sulfur_animation_track *track, double time, sulfur_vec4f *value)
 {
     if (track == NULL || value == NULL || track->key_count == 0U || track->keys == NULL || !isfinite(time)) {
@@ -73,7 +73,7 @@ sulfur_status sulfur_animation_track_sample(const sulfur_animation_track *track,
     const double duration = b->time - a->time;
     if (!(duration > 0.0) || !isfinite(duration)) return SULFUR_STATUS_INVALID_ARGUMENT;
     const double t = (time - a->time) / duration;
-    if (track->target == SULFUR_ANIMATION_ROTATION) {
+    if (track->target == SULFUR_ANIMATION_ROTATION && a->interpolation != SULFUR_ANIMATION_CUBIC) {
         const sulfur_quatf qa = {a->value.x, a->value.y, a->value.z, a->value.w};
         const sulfur_quatf qb = {b->value.x, b->value.y, b->value.z, b->value.w};
         sulfur_quatf rotation;
@@ -84,11 +84,29 @@ sulfur_status sulfur_animation_track_sample(const sulfur_animation_track *track,
     if (a->interpolation == SULFUR_ANIMATION_CUBIC) {
         double weights[4];
         animation_hermite_weights(t,weights);
-        const sulfur_vec4f point = combine(a->value,weights[0],b->value,weights[1]);
-        const sulfur_vec4f tangent = combine(a->outgoing,weights[2]*duration,b->incoming,weights[3]*duration);
-        *value = combine(point, 1., tangent, 1.);
+        weights[2] *= duration;
+        weights[3] *= duration;
+        sulfur_quatd sample = {
+            animation_hermite_value(weights, a->value.x, b->value.x, a->outgoing.x, b->incoming.x),
+            animation_hermite_value(weights, a->value.y, b->value.y, a->outgoing.y, b->incoming.y),
+            animation_hermite_value(weights, a->value.z, b->value.z, a->outgoing.z, b->incoming.z),
+            animation_hermite_value(weights, a->value.w, b->value.w, a->outgoing.w, b->incoming.w),
+        };
+        if (track->target == SULFUR_ANIMATION_ROTATION) {
+            const sulfur_status status = sulfur_quatd_normalize(sample, &sample);
+            if (status != SULFUR_STATUS_SUCCESS) return status;
+        } else if (!(fabs(sample.x) <= FLT_MAX && fabs(sample.y) <= FLT_MAX &&
+            fabs(sample.z) <= FLT_MAX && fabs(sample.w) <= FLT_MAX)) {
+            return SULFUR_STATUS_INVALID_RANGE;
+        }
+        *value = (sulfur_vec4f){(float)sample.x, (float)sample.y, (float)sample.z, (float)sample.w};
     } else {
-        *value = combine(a->value, 1. - t, b->value, t);
+        *value = (sulfur_vec4f){
+            (float)sulfur_math_lerp_f64(a->value.x, b->value.x, t),
+            (float)sulfur_math_lerp_f64(a->value.y, b->value.y, t),
+            (float)sulfur_math_lerp_f64(a->value.z, b->value.z, t),
+            (float)sulfur_math_lerp_f64(a->value.w, b->value.w, t),
+        };
     }
     return SULFUR_STATUS_SUCCESS;
 }
@@ -562,7 +580,16 @@ static sulfur_status skin_joint_node(const sulfur_scene_instance *instance,uint3
         }
         return SULFUR_STATUS_SUCCESS;
     }
-    return sulfur_scene_resolve_joint(instance,node,definition,out);
+    const sulfur_status status = sulfur_scene_resolve_joint(instance,node,definition,out);
+    if (status != SULFUR_STATUS_SUCCESS && skin->allow_external_joints) {
+        const sulfur_scene_asset *asset = sulfur_scene_instance_get_asset(instance);
+        const uint32_t first = sulfur_scene_next_occurrence(asset, definition, UINT32_MAX);
+        if (first != UINT32_MAX && sulfur_scene_next_occurrence(asset, definition, first) == UINT32_MAX) {
+            *out = first;
+            return SULFUR_STATUS_SUCCESS;
+        }
+    }
+    return status;
 }
 
 sulfur_status sulfur_scene_skin_palette(const sulfur_scene_instance *instance, uint32_t node,
@@ -698,6 +725,12 @@ sulfur_status sulfur_morph_sample(const sulfur_scene_morph *morph, float weight,
     indices[0] = indices[1] = UINT32_MAX;
     factors[0] = factors[1] = 0.f;
     if (weight == 0.f || morph->shape_count == 0U) return SULFUR_STATUS_SUCCESS;
+    if (morph->linear) {
+        if (morph->shape_count != 1) return SULFUR_STATUS_INVALID_ARGUMENT;
+        indices[0] = 0;
+        factors[0] = weight;
+        return SULFUR_STATUS_SUCCESS;
+    }
     uint32_t start = 0U;
     while (start < morph->shape_count && morph->shapes[start].weight < 0.f) ++start;
     uint32_t previous = UINT32_MAX, next = UINT32_MAX;
@@ -1880,8 +1913,8 @@ static void interpolate_batch(void *user, uint64_t begin, uint64_t end, uint32_t
         } else {
             for (unsigned i = 0; i < batch->components; ++i) {
                 const size_t element = at+i;
-                batch->result[element] = (float)((1-batch->fraction)*batch->first[element] +
-                    batch->fraction*batch->second[element]);
+                batch->result[element] = (float)sulfur_math_lerp_f64(
+                    batch->first[element], batch->second[element], batch->fraction);
             }
         }
     }
@@ -1966,7 +1999,7 @@ sulfur_status sulfur_animation_interpolator_sample(const sulfur_animation_interp
         spline_velocity(interpolator,segment.second,false,incoming);
         animation_hermite_weights(t,weights);
         for (unsigned i = 0; i < d->components; ++i) {
-            values[i] = weights[0]*a[i]+weights[1]*b[i]+weights[2]*outgoing[i]+weights[3]*incoming[i];
+            values[i] = animation_hermite_value(weights, a[i], b[i], outgoing[i], incoming[i]);
             if (!isfinite(values[i]) || fabs(values[i]) > FLT_MAX) {
                 return SULFUR_STATUS_INVALID_RANGE;
             }

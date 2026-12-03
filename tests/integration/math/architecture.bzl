@@ -35,6 +35,9 @@ def _assert_architecture(ctx):
     for dep in scene_dependencies:
         if dep not in allowed + [ctx.attr.scene.label, ctx.attr.mesh_types.label, ctx.attr.appearance.label, ctx.attr.scheduler_native.label]:
             fail("Scene depends on %s" % dep)
+    for dep in _dependencies(ctx.attr.audio):
+        if dep not in [ctx.attr.audio.label, ctx.attr.status.label]:
+            fail("Audio depends on %s" % dep)
     for dep in _dependencies(ctx.attr.scheduler_native):
         if dep != ctx.attr.scheduler_native.label:
             fail("Native Scheduler depends on %s" % dep)
@@ -185,6 +188,7 @@ math_architecture_test = rule(
         "native": attr.label(aspects = [_graph]),
         "full": attr.label(aspects = [_graph]),
         "scene": attr.label(aspects = [_graph]),
+        "audio": attr.label(aspects = [_graph]),
         "scheduler_native": attr.label(aspects = [_graph]),
         "mesh_types": attr.label(aspects = [_graph]),
         "appearance": attr.label(aspects = [_graph]),

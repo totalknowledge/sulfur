@@ -15,7 +15,7 @@ struct sulfur_graphics_mesh_deformer {
     sulfur_graphics_geometry geometry;
     sulfur_compute_program *program;
     sulfur_compute_pipeline *pipeline;
-    sulfur_buffer *buffers[7];
+    sulfur_buffer *buffers[8];
     sulfur_mat4f *palette;
     sulfur_mat3f *normal_palette;
     sulfur_vec3f *positions;
@@ -108,8 +108,8 @@ sulfur_status sulfur_graphics_mesh_deformer_create(sulfur_graphics_mesh *mesh,
     deformer->geometry = *mesh->geometry;
     deformer->geometry.frame_references = 0U;
     deformer->geometry.vertices = NULL;
-    deformer->geometry.tangent_offset = 0;
     deformer->has_tangents = source->tangents != NULL;
+    if (!deformer->has_tangents) deformer->geometry.tangent_offset = 0;
     deformer->stride = mesh->geometry->has_normals ? SULFUR_GRAPHICS_VERTEX_STRIDE : SULFUR_GRAPHICS_VERTEX_STRIDE_WITHOUT_NORMALS;
     deformer->gpu_threshold = threshold;
     deformer->shape_count = shapes;
@@ -120,7 +120,23 @@ sulfur_status sulfur_graphics_mesh_deformer_create(sulfur_graphics_mesh *mesh,
         status = make_buffer(mesh->context->device, (uint64_t)count * 3U * sizeof(float),
             SULFUR_BUFFER_STORAGE, &deformer->buffers[6]);
     }
+    if (status == SULFUR_STATUS_SUCCESS && deformer->geometry.tangent_offset != 0) {
+        sulfur_buffer *base = mesh->geometry->material_attributes;
+        status = make_buffer(mesh->context->device, base->size, SULFUR_BUFFER_STORAGE, &deformer->buffers[7]);
+        void *mapped = NULL;
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_buffer_map(deformer->buffers[7], 0, base->size, SULFUR_MAP_WRITE, &mapped);
+        }
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_buffer_read(base, 0, mapped, base->size);
+            const sulfur_status unmap = sulfur_buffer_unmap(deformer->buffers[7]);
+            if (status == SULFUR_STATUS_SUCCESS) status = unmap;
+        }
+        if (status == SULFUR_STATUS_SUCCESS) deformer->geometry.material_attributes = deformer->buffers[7];
+    }
     if (status != SULFUR_STATUS_SUCCESS) {
+        sulfur_buffer_destroy(deformer->buffers[7]);
+        sulfur_buffer_destroy(deformer->buffers[6]);
         sulfur_buffer_destroy(deformer->geometry.vertices);
         free(deformer);
         return status;
@@ -224,6 +240,9 @@ static sulfur_status prepare_gpu(sulfur_graphics_mesh_deformer *deformer)
     if (status == SULFUR_STATUS_SUCCESS && deformer->buffers[6] == NULL) {
         status = make_buffer(device,0U,SULFUR_BUFFER_STORAGE,&deformer->buffers[6]);
     }
+    if (status == SULFUR_STATUS_SUCCESS && deformer->buffers[7] == NULL) {
+        status = make_buffer(device, 0, SULFUR_BUFFER_STORAGE, &deformer->buffers[7]);
+    }
     if (status == SULFUR_STATUS_SUCCESS && deformer->buffers[6]->size > properties.limits.maxStorageBufferRange) {
         status = SULFUR_STATUS_INVALID_RANGE;
     }
@@ -240,10 +259,11 @@ static sulfur_status prepare_gpu(sulfur_graphics_mesh_deformer *deformer)
             {2,SULFUR_COMPUTE_STORAGE_BUFFER,SULFUR_COMPUTE_READ}, {3,SULFUR_COMPUTE_STORAGE_BUFFER,SULFUR_COMPUTE_WRITE},
             {4,SULFUR_COMPUTE_STORAGE_BUFFER,SULFUR_COMPUTE_READ}, {5,SULFUR_COMPUTE_STORAGE_BUFFER,SULFUR_COMPUTE_READ},
             {6,SULFUR_COMPUTE_STORAGE_BUFFER,SULFUR_COMPUTE_WRITE},
+            {7,SULFUR_COMPUTE_STORAGE_BUFFER,SULFUR_COMPUTE_WRITE},
         };
         const sulfur_compute_program_desc desc = {.spirv = sulfur_graphics_deform_spirv,
             .spirv_size = sizeof(sulfur_graphics_deform_spirv), .entry_point = "main", .bindings = bindings,
-            .binding_count = 7U, .push_constant_size = 5U * sizeof(uint32_t), .local_size = {64U,1U,1U}};
+            .binding_count = 8U, .push_constant_size = 6U * sizeof(uint32_t), .local_size = {64U,1U,1U}};
         status = sulfur_compute_program_create(&desc, &deformer->program);
         if (status == SULFUR_STATUS_SUCCESS) status = sulfur_compute_prepare(deformer->program, device, &deformer->pipeline);
     }
@@ -315,13 +335,14 @@ static sulfur_status run_gpu(sulfur_graphics_mesh_deformer *deformer, const sulf
     sulfur_status status = deformer->pipeline != NULL ? SULFUR_STATUS_SUCCESS : prepare_gpu(deformer);
     if (status == SULFUR_STATUS_SUCCESS) status = update_gpu_inputs(deformer, instance, node);
     if (status != SULFUR_STATUS_SUCCESS) return status;
-    sulfur_compute_buffer_binding bindings[7];
-    for (uint32_t i = 0U; i < 7U; ++i) {
+    sulfur_compute_buffer_binding bindings[8];
+    for (uint32_t i = 0U; i < 8U; ++i) {
         bindings[i] = (sulfur_compute_buffer_binding){i, deformer->buffers[i], 0U, deformer->buffers[i]->size};
     }
     const uint32_t count = deformer->geometry.vertex_count;
-    const uint32_t constants[] = {count, deformer->stride / sizeof(float), deformer->joint_count, deformer->shape_count, deformer->has_tangents};
-    const sulfur_compute_dispatch dispatch = {.bindings = bindings, .binding_count = 7U,
+    const uint32_t constants[] = {count, deformer->stride / sizeof(float), deformer->joint_count, deformer->shape_count,
+        deformer->has_tangents, deformer->geometry.tangent_offset};
+    const sulfur_compute_dispatch dispatch = {.bindings = bindings, .binding_count = 8U,
         .push_constants = constants, .push_constant_size = sizeof(constants), .workgroups = {(count - 1U) / 64U + 1U,1U,1U}};
     return sulfur_compute_execute(deformer->pipeline, &dispatch, timing);
 }
@@ -364,6 +385,22 @@ static sulfur_status run_cpu(sulfur_graphics_mesh_deformer *deformer, const sulf
     }
     if (deformer->has_tangents) {
         status = sulfur_buffer_write(deformer->buffers[6],0U,deformer->tangents,deformer->buffers[6]->size);
+    }
+    if (status == SULFUR_STATUS_SUCCESS && deformer->geometry.tangent_offset != 0) {
+        void *mapped = NULL;
+        status = sulfur_buffer_map(deformer->buffers[7],
+            (uint64_t)deformer->geometry.tangent_offset * sizeof(sulfur_vec4f),
+            (uint64_t)count * sizeof(sulfur_vec4f), SULFUR_MAP_READ_WRITE, &mapped);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            sulfur_vec4f *attributes = mapped;
+            for (uint32_t i = 0; i < count; ++i) {
+                const sulfur_vec3f tangent = deformer->tangents[i];
+                attributes[i].x = tangent.x;
+                attributes[i].y = tangent.y;
+                attributes[i].z = tangent.z;
+            }
+            status = sulfur_buffer_unmap(deformer->buffers[7]);
+        }
     }
     return status == SULFUR_STATUS_SUCCESS ?
         sulfur_buffer_write(deformer->geometry.vertices,0U,deformer->packed,deformer->geometry.vertices->size) : status;
@@ -448,6 +485,7 @@ sulfur_status sulfur_graphics_mesh_deformer_destroy(sulfur_graphics_mesh_deforme
     if (deformer == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
     if (deformer->geometry.frame_references != 0U) return SULFUR_STATUS_RESOURCE_BUSY;
     drop_gpu(deformer);
+    sulfur_buffer_destroy(deformer->buffers[7]);
     sulfur_buffer_destroy(deformer->buffers[6]);
     sulfur_buffer_destroy(deformer->geometry.vertices);
     free(deformer->packed);

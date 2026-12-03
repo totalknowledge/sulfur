@@ -1,3 +1,5 @@
+#include <sulfur/audio.h>
+#include <sulfur/audio/pipewire.h>
 #include <sulfur/compute.h>
 #include <sulfur/embed/java.h>
 #include <sulfur/embed/javascript.h>
@@ -115,6 +117,20 @@ static void check_primary(void)
         == SULFUR_STATUS_SUCCESS);
     assert(strcmp(url, "https://example.invalid/image.png") == 0);
     free(url);
+
+    sulfur_audio_context *audio = NULL;
+    assert(sulfur_audio_context_create(&audio) == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_audio_context_backend(audio) == NULL);
+    assert(sulfur_audio_backend_shutdown(audio) == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_audio_backend_initialize(audio, NULL) == SULFUR_STATUS_INVALID_ARGUMENT);
+    sulfur_status audio_status = sulfur_audio_backend_initialize(audio, sulfur_audio_pipewire_backend());
+    assert(audio_status == SULFUR_STATUS_SUCCESS || audio_status == SULFUR_STATUS_INITIALIZATION_FAILED);
+    if (audio_status == SULFUR_STATUS_SUCCESS) {
+        size_t audio_devices = 0;
+        assert(sulfur_audio_device_refresh(audio) == SULFUR_STATUS_SUCCESS);
+        assert(sulfur_audio_device_count(audio, &audio_devices) == SULFUR_STATUS_SUCCESS);
+    }
+    sulfur_audio_context_destroy(audio);
 }
 
 static void check_graphics(void)

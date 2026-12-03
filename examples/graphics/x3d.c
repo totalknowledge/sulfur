@@ -890,6 +890,7 @@ static sulfur_status poll_inline_load(gallery *state)
         (void)pthread_join(load->thread,NULL);
         const struct gallery_scene_revision before = scene_revision(state);
         const bool script = sulfur_x3d_inline_job_is_script(load->job);
+        const bool image = sulfur_x3d_inline_job_is_image(load->job);
         const sulfur_status status = sulfur_x3d_runtime_complete_inline(state->runtime,load->job,now);
         const bool cancelled = gallery_inline_cancelled(load);
         sulfur_x3d_inline_job_destroy(load->job);
@@ -901,9 +902,9 @@ static sulfur_status poll_inline_load(gallery *state)
                 if (created != SULFUR_STATUS_SUCCESS) return created;
             }
             sync_sensor_view(state,before);
-            note(state,false,script ? "Script sources ready" : "Inline loaded from web");
+            note(state,false,script ? "Script sources ready" : image ? "ImageTexture updated" : "Inline loaded from web");
         } else if (!cancelled && status != SULFUR_STATUS_RESOURCE_BUSY) {
-            note(state,false,"%s load failed · %s",script ? "Script" : "Inline",sulfur_status_string(status));
+            note(state,false,"%s load failed · %s",script ? "Script" : image ? "ImageTexture" : "Inline",sulfur_status_string(status));
         }
         const sulfur_status scheduled = schedule_sensors(state,now);
         if (scheduled != SULFUR_STATUS_SUCCESS) return scheduled;

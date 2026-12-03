@@ -88,6 +88,7 @@ struct x3d_background {
     sulfur_environment_source source;
     sulfur_environment_backdrop backdrop;
     sulfur_environment_color_stop *stops;
+    const sulfur_texture_resource *textures[SULFUR_ENVIRONMENT_FACE_COUNT];
 };
 
 struct x3d_interpolator;
@@ -112,6 +113,7 @@ struct x3d_binding {
     sulfur_x3d_material_texture *textures;
     uint32_t texture_count;
     sulfur_mesh_map texture;
+    sulfur_texture_resource image_binding;
     sulfur_texture_transform uv_transform;
     sulfur_font *font;
     sulfur_spatial_text_options text_options;
@@ -1682,9 +1684,15 @@ static sulfur_status resolve_texture(struct conversion *conversion, const sulfur
             }
         }
     }
+    if (!packed) {
+        binding->image_binding = (sulfur_texture_resource){.image = UINT32_MAX,.sampler = binding->texture.sampler};
+        binding->texture.texture = &binding->image_binding;
+        binding->texture.options |= SULFUR_MESH_MAP_DYNAMIC_IMAGE;
+    }
     if (!packed && !document_boolean(conversion,node,"load")) return SULFUR_STATUS_SUCCESS;
     const sulfur_status status = resolve_texture_image(conversion,node,
         sulfur_x3d_find_field(document,node->id,field),packed,backdrop,binding);
+    if (!packed) binding->image_binding.image = binding->texture.image;
     if (status == SULFUR_STATUS_SUCCESS && binding->texture.enabled && binding->texture.sampler.mipmapped) {
         conversion->composition->images[binding->texture.image].material_mipmaps = true;
     }
@@ -1714,7 +1722,7 @@ static sulfur_status apply_material_textures(struct conversion *conversion, cons
         if (status != SULFUR_STATUS_SUCCESS) return status;
         sulfur_mesh_map loaded = model->bindings[texture->id].texture;
         if (*association->mapping != '\0') loaded.texcoord_name = association->mapping;
-        if (!loaded.enabled) continue;
+        if (!loaded.enabled && (loaded.options & SULFUR_MESH_MAP_DYNAMIC_IMAGE) == 0) continue;
         const float strength = maps[i]->strength;
         *maps[i] = loaded;
         maps[i]->strength = strength;
@@ -1968,9 +1976,12 @@ static sulfur_status resolve_appearance(struct conversion *conversion, const sul
                 if (status != SULFUR_STATUS_SUCCESS) return status;
                 const struct x3d_binding *source = &conversion->model->bindings[texture->id];
                 sulfur_mesh_map map = source->texture;
-                if (!x3d_version_four(conversion) && map.enabled) {
-                    map.replaces_color = source->texture_components >= 3;
-                    map.replaces_alpha = (source->texture_components % 2) == 0;
+                if (!x3d_version_four(conversion)) {
+                    map.options |= SULFUR_MESH_MAP_REPLACE_BY_COMPONENTS;
+                    if (map.enabled) {
+                        map.replaces_color = source->texture_components >= 3;
+                        map.replaces_alpha = (source->texture_components % 2) == 0;
+                    }
                 }
                 resource->texture = map;
                 binding->image = map.image;
@@ -4870,6 +4881,7 @@ static sulfur_status background_from_document(struct conversion *conversion, con
         const sulfur_status status = resolve_texture(conversion,texture,true);
         if (status != SULFUR_STATUS_SUCCESS) return status;
         const struct x3d_binding *binding = &conversion->model->bindings[texture->id];
+        background->textures[face] = binding->texture.texture;
         if (binding->texture.enabled) {
             background->backdrop.faces[face] = composition->images[binding->texture.image].image;
             if (strcmp(texture->type,"PixelTexture") == 0) background->backdrop.nearest_faces |= 1U << face;
@@ -5210,6 +5222,8 @@ static sulfur_status spatial_definition(struct conversion *conversion, const sul
             status = navigation_from_document(conversion,node,&definition.navigation);
         } else if (background) {
             status = background_from_document(conversion,node,textured_background,&definition.background);
+            if (status == SULFUR_STATUS_SUCCESS && textured_background)
+                definition.background_texture_bindings = conversion->model->bindings[node->id].background->textures;
         } else {
             definition.has_fog = true;
             definition.local_fog = local_fog;
@@ -6685,7 +6699,7 @@ enum x3d_route_node_kind {
     ROUTE_SWITCH, ROUTE_COORDINATE, ROUTE_NORMAL, ROUTE_SENSOR, ROUTE_BOOLEAN_FILTER, ROUTE_TIME_TRIGGER,
     ROUTE_BOOLEAN_TRIGGER, ROUTE_INTEGER_TRIGGER, ROUTE_INTEGER_SEQUENCE,
     ROUTE_GROUP, ROUTE_INLINE, ROUTE_INDEX, ROUTE_TEXT,
-    ROUTE_PROTOTYPE, ROUTE_DISPLACER, ROUTE_MOTION, ROUTE_EXTRUSION, ROUTE_ELEVATION, ROUTE_SCRIPT,
+    ROUTE_PROTOTYPE, ROUTE_DISPLACER, ROUTE_MOTION, ROUTE_EXTRUSION, ROUTE_ELEVATION, ROUTE_SCRIPT, ROUTE_IMAGE,
 };
 
 struct x3d_route_node {
@@ -7018,6 +7032,7 @@ static enum x3d_route_node_kind route_node_kind(const sulfur_x3d_node *node)
     if (strcmp(name,"Material") == 0 || strcmp(name,"PhysicalMaterial") == 0 || strcmp(name,"UnlitMaterial") == 0)
         return ROUTE_MATERIAL;
     if (strcmp(name,"TextureTransform") == 0) return ROUTE_TEXTURE;
+    if (strcmp(name,"ImageTexture") == 0) return ROUTE_IMAGE;
     if (strcmp(name,"Viewpoint") == 0 || strcmp(name,"OrthoViewpoint") == 0) return ROUTE_VIEW;
     if (strcmp(name,"NavigationInfo") == 0) return ROUTE_NAVIGATION;
     if (strcmp(name,"Background") == 0 || strcmp(name,"TextureBackground") == 0) return ROUTE_BACKGROUND;
@@ -7074,6 +7089,8 @@ static bool route_field_supported(enum x3d_route_node_kind kind, const sulfur_x3
         return token_in("diffuseColor baseColor emissiveColor transparency shininess metallic roughness",name);
     case ROUTE_LIGHT:
         return token_in("color intensity on direction location",name);
+    case ROUTE_IMAGE:
+        return strcmp(name,"url") == 0;
     case ROUTE_TEXTURE:
         return token_in("translation rotation scale center",name);
     case ROUTE_VIEW:
@@ -7112,10 +7129,34 @@ static bool matches_route_target(const sulfur_x3d *model, const sulfur_x3d_node 
     enum x3d_route_node_kind kind, const struct x3d_binding *candidate)
 {
     const sulfur_x3d_binding *binding = &candidate->published;
-    if (binding->definition == UINT32_MAX || binding->mesh == UINT32_MAX) return false;
+    if (binding->definition == UINT32_MAX) return false;
+    if (kind == ROUTE_IMAGE && candidate->background != NULL) {
+        const sulfur_texture_resource *texture = &model->bindings[node->id].image_binding;
+        for (size_t face = 0; face < SULFUR_ENVIRONMENT_FACE_COUNT; ++face) {
+            if (candidate->background->textures[face] == texture) return true;
+        }
+    }
+    if (binding->mesh == UINT32_MAX) return false;
     switch (kind) {
     case ROUTE_MATERIAL:
         return binding->appearance < model->binding_count && model->bindings[binding->appearance].source_material == node->id;
+    case ROUTE_IMAGE: {
+        const sulfur_texture_resource *texture = &model->bindings[node->id].image_binding;
+        if (binding->appearance < model->binding_count &&
+            model->bindings[binding->appearance].texture.texture == texture) return true;
+        const uint32_t sides[] = {binding->material,binding->back_material};
+        for (size_t side = 0; side < sizeof(sides)/sizeof(*sides); ++side) {
+            if (sides[side] >= model->asset->material_count) continue;
+            const sulfur_mesh_material *material = &model->asset->materials[sides[side]];
+            const sulfur_mesh_map *maps[] = {&material->diffuse_map,&material->ambient_map,&material->specular_map,
+                &material->shininess_map,&material->emissive_map,&material->normal_map,&material->pbr.normal_map,
+                &material->pbr.occlusion_map,&material->pbr.metallic_map,&material->pbr.roughness_map};
+            for (size_t i = 0; i < sizeof(maps)/sizeof(*maps); ++i) {
+                if (maps[i]->texture == texture) return true;
+            }
+        }
+        return false;
+    }
     case ROUTE_TEXTURE:
         return binding->texture_transform == node->id;
     case ROUTE_COORDINATE:
@@ -7518,8 +7559,8 @@ static sulfur_status prepare_route_field(struct conversion *conversion, const st
                     }
                 }
             }
-        } else if (kind == ROUTE_MATERIAL || kind == ROUTE_TEXTURE || kind == ROUTE_COORDINATE || kind == ROUTE_NORMAL ||
-            kind == ROUTE_INDEX || kind == ROUTE_TEXT || kind == ROUTE_EXTRUSION) {
+        } else if (kind == ROUTE_MATERIAL || kind == ROUTE_TEXTURE || kind == ROUTE_IMAGE ||
+            kind == ROUTE_COORDINATE || kind == ROUTE_NORMAL || kind == ROUTE_INDEX || kind == ROUTE_TEXT || kind == ROUTE_EXTRUSION) {
             if (kind == ROUTE_COORDINATE || kind == ROUTE_NORMAL) {
                 const sulfur_x3d_field *authored = sulfur_x3d_find_field(scope->document,source->id,
                     kind == ROUTE_COORDINATE ? "point" : "vector");
@@ -7900,14 +7941,16 @@ static sulfur_status prepare_routes(struct composition *composition, const struc
             geometry->geometry_source == i;
         const bool extrusion = geometry != NULL && geometry->extrusion != NULL &&
             geometry->geometry_source == i && source->def != NULL;
+        const bool image = source->def != NULL && scope->model->bindings[i].texture_resolved &&
+            strcmp(source->type,"ImageTexture") == 0;
         if (source->use != NULL || (scope->model->bindings[i].published.definition == UINT32_MAX &&
-            !displacer && !motion && !utility && !script && !indexed && !extrusion)) continue;
+            !displacer && !motion && !utility && !script && !indexed && !extrusion && !image)) continue;
         const bool sensor = x3d_sensor_kind(source->type) != SENSOR_NONE;
         const bool group = grouping_node(source->type);
         const bool inline_node = strcmp(source->type,"Inline") == 0;
         const bool hanim = hanim_transform(source->type) || strcmp(source->type,"HAnimSegment") == 0;
         if (!sensor && !group && !inline_node && !hanim && !displacer && !motion && !utility && !script &&
-            !indexed && !extrusion) continue;
+            !indexed && !extrusion && !image) continue;
         if (root->node_count >= X3D_ROUTE_TARGET_LIMIT) return SULFUR_STATUS_INVALID_RANGE;
         uint32_t index;
         const enum x3d_route_node_kind kind = route_node_kind(source);
@@ -7934,6 +7977,9 @@ static sulfur_status prepare_routes(struct composition *composition, const struc
                 if (field != NULL) status = prepare_route_field(&conversion,scope,source,kind,field,&index);
             }
         }
+        if (image && status == SULFUR_STATUS_SUCCESS)
+            status = prepare_route_field(&conversion,scope,source,kind,
+                sulfur_x3d_find_field_definition("ImageTexture","url",version),&index);
         if (motion && status == SULFUR_STATUS_SUCCESS) {
             size_t field_count;
             const sulfur_x3d_field_definition *definitions = sulfur_x3d_get_field_definitions("HAnimMotion",&field_count);
@@ -8976,9 +9022,15 @@ struct x3d_held_key {
 
 struct x3d_inline_budget {
     atomic_uint references, requests, script_jobs;
-    atomic_size_t transferred;
+    atomic_size_t transferred, image_bytes;
     uint32_t max_requests;
-    size_t max_transfer;
+    size_t max_transfer, max_image_bytes;
+};
+
+struct x3d_replacement_image {
+    sulfur_image *image;
+    struct x3d_inline_budget *budget;
+    size_t bytes;
 };
 
 struct sulfur_x3d_inline_job {
@@ -8992,7 +9044,10 @@ struct sulfur_x3d_inline_job {
     uint32_t index, scope_base, depth, max_dependency_depth;
     sulfur_status status;
     sulfur_x3d_document_diagnostic diagnostic;
-    bool finished, script;
+    struct x3d_replacement_image *replacement;
+    sulfur_scene_texture_image image;
+    size_t image_work_bytes;
+    bool finished, script, texture;
 };
 
 struct x3d_runtime_inline {
@@ -9053,7 +9108,8 @@ struct x3d_runtime_node {
     x3d_script *script;
     struct x3d_script_access *script_access;
     x3d_script_source *script_override, *script_next;
-    sulfur_x3d_inline_job *script_job;
+    sulfur_x3d_inline_job *script_job, *texture_job;
+    bool texture_job_ready;
     char *script_urls;
     size_t script_url_count, script_url_bytes, script_source_bytes, script_next_bytes;
     bool script_replaced, script_job_ready, script_reload_ready, script_loading_enabled, script_deferred_url;
@@ -11608,6 +11664,84 @@ static void release_inline_budget(struct x3d_inline_budget *budget)
     if (budget != NULL && atomic_fetch_sub_explicit(&budget->references,1,memory_order_acq_rel) == 1) free(budget);
 }
 
+static bool reserve_inline_bytes(atomic_size_t *used, size_t bytes, size_t limit)
+{
+    size_t current = atomic_load_explicit(used,memory_order_relaxed);
+    do {
+        if (current > limit || bytes > limit-current) return false;
+    } while (!atomic_compare_exchange_weak_explicit(used,&current,current+bytes,memory_order_relaxed,memory_order_relaxed));
+    return true;
+}
+
+static void release_replacement_image(void *owner)
+{
+    struct x3d_replacement_image *image = owner;
+    if (image == NULL) return;
+    sulfur_image_destroy(image->image);
+    atomic_fetch_sub_explicit(&image->budget->image_bytes,image->bytes,memory_order_relaxed);
+    release_inline_budget(image->budget);
+    free(image);
+}
+
+static void cancel_texture_job(struct x3d_runtime_node *state)
+{
+    sulfur_x3d_inline_job_cancel(state->texture_job);
+    sulfur_x3d_inline_job_destroy(state->texture_job);
+    state->texture_job = NULL;
+    state->texture_job_ready = false;
+}
+
+static sulfur_status update_image_url(sulfur_x3d_runtime *runtime,uint32_t index,const struct x3d_event_value *value)
+{
+    if (value->count > X3D_URL_COUNT || value->bytes > X3D_URL_BYTES) return SULFUR_STATUS_INVALID_RANGE;
+    const struct x3d_route_node *node = &runtime->model->route_nodes[index];
+    struct x3d_runtime_node *state = &runtime->nodes[index];
+    struct conversion conversion = {.document = node->document};
+    const sulfur_x3d_node *source = sulfur_x3d_get_node(node->document,node->document_node);
+    if (node->target_count == 0 || !document_boolean(&conversion,source,"load")) return SULFUR_STATUS_SUCCESS;
+    if (value->count == 0) {
+        const sulfur_status status = sulfur_scene_instance_set_definition_texture_image(runtime->instance,node->targets,
+            node->target_count,&node->binding->image_binding,(sulfur_scene_texture_image){0},NULL,NULL);
+        if (status == SULFUR_STATUS_SUCCESS) cancel_texture_job(state);
+        return status;
+    }
+
+    const sulfur_x3d_inline_job *pending = state->texture_job;
+    if (pending != NULL && pending->url_bytes == value->bytes &&
+        memcmp(pending->urls,value->strings,value->bytes) == 0) return SULFUR_STATUS_SUCCESS;
+    struct x3d_inline_budget *budget = runtime->root->inline_budget;
+    const char *base = x3d_document_url_source(node->document,node->document_node,"url",NULL);
+    const size_t base_bytes = base != NULL ? strlen(base)+1 : 1;
+    const size_t bytes = sizeof(sulfur_x3d_inline_job)+value->bytes+base_bytes;
+    if (!reserve_inline_bytes(&budget->image_bytes,bytes,budget->max_image_bytes)) return SULFUR_STATUS_INVALID_RANGE;
+    sulfur_x3d_inline_job *job = calloc(1,sizeof(*job));
+    if (job == NULL) {
+        atomic_fetch_sub_explicit(&budget->image_bytes,bytes,memory_order_relaxed);
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    atomic_init(&job->references,1);
+    atomic_init(&job->cancelled,false);
+    job->budget = budget;
+    atomic_fetch_add_explicit(&budget->references,1,memory_order_relaxed);
+    job->image_work_bytes = bytes;
+    job->base = strdup(base != NULL ? base : "");
+    job->urls = malloc(value->bytes);
+    if (job->base == NULL || job->urls == NULL) {
+        sulfur_x3d_inline_job_destroy(job);
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    memcpy(job->urls,value->strings,value->bytes);
+    job->count = value->count;
+    job->url_bytes = value->bytes;
+    job->index = index;
+    job->scope_base = runtime->scope_base;
+    job->texture = true;
+    cancel_texture_job(state);
+    state->texture_job = job;
+    state->texture_job_ready = true;
+    return SULFUR_STATUS_SUCCESS;
+}
+
 static void cancel_script_job(struct x3d_runtime_node *state)
 {
     sulfur_x3d_inline_job_cancel(state->script_job);
@@ -12212,6 +12346,7 @@ static sulfur_status receive_route(const sulfur_event_delivery *delivery,void *o
         status = bind_route_node(runtime,index,values[0] != 0,delivery->timestamp);
     } else {
         switch (node->kind) {
+        case ROUTE_IMAGE: status = update_image_url(runtime,index,payload); break;
         case ROUTE_INLINE: status = update_inline_input(runtime,index,name,delivery->timestamp,payload,&accepted); break;
         case ROUTE_SENSOR: status = update_sensor_input(runtime,index,name,delivery->timestamp,payload); break;
         case ROUTE_BOOLEAN_FILTER:
@@ -12356,6 +12491,7 @@ void sulfur_x3d_runtime_destroy(sulfur_x3d_runtime *runtime)
         free(runtime->region_spans);
         free(runtime->interactive_nodes);
         for (uint32_t i = 0; runtime->nodes != NULL && i < runtime->model->node_count; ++i) {
+            cancel_texture_job(&runtime->nodes[i]);
             free(runtime->nodes[i].sequence[0]);
             free(runtime->nodes[i].sequence[1]);
             const sulfur_x3d_field *points = &runtime->nodes[i].edited_points;
@@ -12424,6 +12560,8 @@ static sulfur_status create_runtime(const sulfur_x3d *model,sulfur_scene_instanc
         atomic_init(&budget->requests,model->requests);
         atomic_init(&budget->script_jobs,0);
         atomic_init(&budget->transferred,model->transferred);
+        atomic_init(&budget->image_bytes,0);
+        budget->max_image_bytes = model->composition_limits.max_image_bytes;
         budget->max_requests = model->composition_limits.max_requests;
         budget->max_transfer = model->composition_limits.max_transfer_bytes;
         runtime->inline_budget = budget;
@@ -14319,7 +14457,7 @@ double sulfur_x3d_runtime_inline_deadline(const sulfur_x3d_runtime *runtime)
     double next = INFINITY;
     if (runtime == NULL) return next;
     for (uint32_t i = 0; i < runtime->model->node_count; ++i)
-        if (runtime->nodes[i].script_job_ready) return runtime->root->time;
+        if (runtime->nodes[i].script_job_ready || runtime->nodes[i].texture_job_ready) return runtime->root->time;
     for (uint32_t i = 0; i < runtime->inline_count; ++i) {
         const struct x3d_runtime_node *node = &runtime->nodes[runtime->inline_nodes[i]];
         const struct x3d_runtime_inline *state = node->inline_state;
@@ -14346,6 +14484,11 @@ bool sulfur_x3d_inline_job_is_script(const sulfur_x3d_inline_job *job)
     return job != NULL && job->script;
 }
 
+bool sulfur_x3d_inline_job_is_image(const sulfur_x3d_inline_job *job)
+{
+    return job != NULL && job->texture;
+}
+
 void sulfur_x3d_inline_job_destroy(sulfur_x3d_inline_job *job)
 {
     if (job == NULL || atomic_fetch_sub_explicit(&job->references,1,memory_order_acq_rel) != 1) return;
@@ -14354,6 +14497,9 @@ void sulfur_x3d_inline_job_destroy(sulfur_x3d_inline_job *job)
     free(job->urls);
     release_script_sources(job->scripts);
     if (job->script) atomic_fetch_sub_explicit(&job->budget->script_jobs,1,memory_order_relaxed);
+    release_replacement_image(job->replacement);
+    if (job->image_work_bytes != 0)
+        atomic_fetch_sub_explicit(&job->budget->image_bytes,job->image_work_bytes,memory_order_relaxed);
     release_inline_budget(job->budget);
     sulfur_x3d_destroy(job->model);
     free(job);
@@ -14369,6 +14515,14 @@ sulfur_status sulfur_x3d_runtime_take_inline(sulfur_x3d_runtime *runtime,double 
         node->script_job_ready = false;
         atomic_fetch_add_explicit(&node->script_job->references,1,memory_order_relaxed);
         *out = node->script_job;
+        return SULFUR_STATUS_SUCCESS;
+    }
+    for (uint32_t i = 0; i < runtime->model->node_count; ++i) {
+        struct x3d_runtime_node *node = &runtime->nodes[i];
+        if (!node->texture_job_ready) continue;
+        node->texture_job_ready = false;
+        atomic_fetch_add_explicit(&node->texture_job->references,1,memory_order_relaxed);
+        *out = node->texture_job;
         return SULFUR_STATUS_SUCCESS;
     }
     initialize_inline_refresh(runtime,time);
@@ -14533,6 +14687,68 @@ static sulfur_status load_script_urls(struct runtime_inline_resolution *resoluti
     return kept != 0 ? SULFUR_STATUS_SUCCESS : status;
 }
 
+static sulfur_status load_texture_urls(struct runtime_inline_resolution *resolution, const char *const *urls)
+{
+    sulfur_x3d_inline_job *job = resolution->job;
+    const uint32_t duration = resolution->host.composition.max_duration_ms;
+    const asset_deadline deadline = asset_deadline_start(duration != 0 ? duration : 30000,runtime_inline_cancelled,resolution);
+    sulfur_image_limits limits = {.max_dimension = X3D_IMAGE_DIMENSION,.max_source_bytes = X3D_IMAGE_SOURCE_BYTES,
+        .max_decoded_bytes = 32U << 20,.max_temporary_bytes = 64U << 20,.max_jpeg_coefficient_bytes = 32U << 20,
+        .retain_png_samples = true};
+    struct x3d_inline_budget *budget = job->budget;
+    if (limits.max_decoded_bytes > budget->max_image_bytes) limits.max_decoded_bytes = budget->max_image_bytes;
+    if (limits.max_decoded_bytes < 4) return SULFUR_STATUS_INVALID_RANGE;
+    sulfur_status status = SULFUR_STATUS_TRANSFER_FAILED;
+    for (size_t i = 0; i < job->count && asset_deadline_status(&deadline) == SULFUR_STATUS_SUCCESS; ++i) {
+        if (*urls[i] == '\0') continue;
+        const bool data = strncmp(urls[i],"data:",5) == 0;
+        sulfur_asset_resource resource = {0};
+        sulfur_asset_location location = {0};
+        status = data ? SULFUR_STATUS_SUCCESS : resolve_runtime_inline(job->base,urls[i],
+            limits.max_source_bytes,resolution,&resource,&location);
+        const bool retrieval = status != SULFUR_STATUS_SUCCESS;
+        asset_decoded_image decoded = {0};
+        if (!retrieval) {
+            size_t embedded = 0;
+            const size_t transferred = atomic_load_explicit(&budget->transferred,memory_order_relaxed);
+            const size_t remaining = transferred < budget->max_transfer ? budget->max_transfer-transferred : 0;
+            status = asset_image_decode_resource(&resource,data ? urls[i] : NULL,NULL,false,resource.size,
+                remaining,&embedded,&limits,&deadline,&decoded);
+            if (embedded != 0 && !reserve_inline_bytes(&budget->transferred,embedded,budget->max_transfer))
+                status = SULFUR_STATUS_INVALID_RANGE;
+        }
+        if (status == SULFUR_STATUS_SUCCESS) {
+            const size_t bytes = asset_image_retained_bytes(&decoded.info)+sizeof(struct x3d_replacement_image)+sizeof(sulfur_image);
+            if (!reserve_inline_bytes(&budget->image_bytes,bytes,budget->max_image_bytes)) {
+                status = SULFUR_STATUS_INVALID_RANGE;
+            } else {
+                job->replacement = malloc(sizeof(*job->replacement));
+                if (job->replacement == NULL) {
+                    atomic_fetch_sub_explicit(&budget->image_bytes,bytes,memory_order_relaxed);
+                    status = SULFUR_STATUS_ALLOCATION_FAILED;
+                } else {
+                    atomic_fetch_add_explicit(&budget->references,1,memory_order_relaxed);
+                    *job->replacement = (struct x3d_replacement_image){decoded.image,budget,bytes};
+                    const unsigned components = asset_image_source_components(decoded.image);
+                    job->image = (sulfur_scene_texture_image){decoded.image,decoded.transparent,
+                        components >= 3,components % 2 == 0};
+                    sulfur_asset_resource_release(&resource);
+                    return SULFUR_STATUS_SUCCESS;
+                }
+            }
+        }
+        sulfur_image_destroy(decoded.image);
+        conversion_diagnostic(&job->diagnostic,status == SULFUR_STATUS_INVALID_RANGE ? SULFUR_X3D_DIAGNOSTIC_LIMIT :
+            retrieval ? SULFUR_X3D_DIAGNOSTIC_IO : SULFUR_X3D_DIAGNOSTIC_RESOURCE_DECODING,NULL,"url",
+            location.failure_reason[0] != '\0' ? location.failure_reason : sulfur_status_string(status));
+        resource_diagnostic_url(&job->diagnostic,&location,data ? "data URI" : urls[i]);
+        sulfur_asset_resource_release(&resource);
+        if (status == SULFUR_STATUS_ALLOCATION_FAILED || status == SULFUR_STATUS_RESOURCE_BUSY) break;
+    }
+    const sulfur_status interruption = asset_deadline_status(&deadline);
+    return interruption != SULFUR_STATUS_SUCCESS ? interruption : status;
+}
+
 sulfur_status sulfur_x3d_inline_job_load(sulfur_x3d_inline_job *job,const sulfur_x3d_config *config)
 {
     if (job == NULL || config == NULL || job->finished) return SULFUR_STATUS_INVALID_ARGUMENT;
@@ -14552,6 +14768,12 @@ sulfur_status sulfur_x3d_inline_job_load(sulfur_x3d_inline_job *job,const sulfur
     for (size_t i = 0; i < job->count; ++i) {
         urls[i] = cursor;
         cursor += strlen(cursor)+1;
+    }
+    if (job->texture) {
+        status = load_texture_urls(&resolution,urls);
+        job->status = runtime_inline_cancelled(&resolution) ? SULFUR_STATUS_RESOURCE_BUSY : status;
+        job->finished = true;
+        return job->status;
     }
     if (job->script) {
         status = load_script_urls(&resolution,urls);
@@ -14622,6 +14844,32 @@ sulfur_status sulfur_x3d_runtime_complete_inline(sulfur_x3d_runtime *runtime,sul
     runtime = runtime_in_scope(root,job->scope_base);
     if (runtime == NULL || runtime->scope_base != job->scope_base || job->index >= runtime->model->node_count)
         return SULFUR_STATUS_RESOURCE_BUSY;
+    if (job->texture) {
+        struct x3d_runtime_node *state = &runtime->nodes[job->index];
+        if (state->texture_job != job) return SULFUR_STATUS_RESOURCE_BUSY;
+        const struct x3d_route_node *node = &runtime->model->route_nodes[job->index];
+        sulfur_status status = sulfur_x3d_inline_job_cancelled(job) ? SULFUR_STATUS_RESOURCE_BUSY : job->status;
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_scene_instance_set_definition_texture_image(runtime->instance,node->targets,
+                node->target_count,&node->binding->image_binding,job->image,job->replacement,release_replacement_image);
+            if (status == SULFUR_STATUS_SUCCESS) job->replacement = NULL;
+        }
+        if (status != SULFUR_STATUS_RESOURCE_BUSY &&
+            (status != SULFUR_STATUS_SUCCESS || job->diagnostic.kind != SULFUR_X3D_DIAGNOSTIC_NONE)) {
+            sulfur_x3d_document_diagnostic diagnostic = runtime_diagnostic_value(runtime,job->index,
+                job->diagnostic.kind != SULFUR_X3D_DIAGNOSTIC_NONE ? job->diagnostic.kind : SULFUR_X3D_DIAGNOSTIC_RUNTIME_UPDATE,
+                "url",job->diagnostic.effective_url,job->diagnostic.reason[0] != '\0' ?
+                    job->diagnostic.reason : sulfur_status_string(status));
+            const char *source = x3d_document_url_source(node->document,node->document_node,"url",&diagnostic);
+            if (source != NULL) snprintf(diagnostic.source,sizeof(diagnostic.source),"%s",source);
+            diagnostic.recovered = status == SULFUR_STATUS_SUCCESS;
+            record_runtime_diagnostic(root,&diagnostic);
+        }
+        state->texture_job = NULL;
+        state->texture_job_ready = false;
+        sulfur_x3d_inline_job_destroy(job);
+        return status;
+    }
     if (job->script) {
         struct x3d_runtime_node *state = &runtime->nodes[job->index];
         if (state->script_job != job) return SULFUR_STATUS_RESOURCE_BUSY;

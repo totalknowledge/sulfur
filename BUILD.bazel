@@ -203,6 +203,29 @@ cc_library(
 )
 
 cc_library(
+    name = "sulfur_audio",
+    srcs = ["src/audio/audio.c", "src/audio/buffer.c", "src/audio/convert.c", "src/audio/format.c"],
+    hdrs = ["include/sulfur/audio.h", "src/audio/audio_internal.h"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    includes = ["include"],
+    linkopts = ["-lm"],
+    deps = [":sulfur_status"],
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "sulfur_audio_pipewire",
+    srcs = ["src/audio/pipewire.c"],
+    hdrs = ["include/sulfur/audio/pipewire.h"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    includes = ["include"],
+    deps = [":sulfur_audio"],
+    implementation_deps = ["@pipewire//:libpipewire"],
+    target_compatible_with = ["@platforms//os:linux"],
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
     name = "sulfur_format_image",
     srcs = ["src/format/image/image.c", "src/format/image/jpeg.c"],
     hdrs = [
@@ -416,7 +439,7 @@ cc_library(
     textual_hdrs = ["src/format/gltf/dispatch.h"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     includes = ["include"],
-    deps = [":sulfur_format_asset", ":sulfur_format_image", ":sulfur_mesh", ":sulfur_scene"],
+    deps = [":sulfur_animation", ":sulfur_format_asset", ":sulfur_format_image", ":sulfur_mesh", ":sulfur_scene"],
     implementation_deps = ["@cgltf//:cgltf"],
     linkopts = ["-lm"],
     visibility = ["//visibility:public"],
@@ -1213,6 +1236,14 @@ cc_library(
     strip_include_prefix = "src",
     deps = [":sulfur_window"],
     visibility = ["//examples/window:__pkg__", "//tests/unit:__pkg__"],
+)
+
+cc_library(
+    name = "audio_internal_headers",
+    hdrs = ["src/audio/audio_internal.h"],
+    strip_include_prefix = "src",
+    deps = [":sulfur_audio"],
+    visibility = ["//tests/unit/audio:__pkg__"],
 )
 
 cc_library(

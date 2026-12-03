@@ -12,7 +12,7 @@ import subprocess
 import sys
 import tempfile
 
-from distribution import ADAPTERS, DIST, MAJOR, PRIMARY, ROOT, VERSION, run
+from distribution import ADAPTERS, COMPANIONS, DIST, MAJOR, PRIMARY, ROOT, VERSION, run
 from validate_distribution import loader_environment, require
 
 
@@ -116,10 +116,10 @@ def consumer(source, cwd, sdk, packages, runtimes, *, static, mono):
     elif mono:
         expected = {f"libsulfur.so.{MAJOR}"}
         if source.stem == "consumer":
-            expected |= {f"libsulfur-{name}.so.{MAJOR}" for name in ADAPTERS}
+            expected |= {f"libsulfur-{name}.so.{MAJOR}" for name in COMPANIONS}
         require(sulfur == expected, f"monolithic application loaded an incorrect set of libraries: {sulfur}")
     elif source.stem == "consumer":
-        expected = {f"libsulfur-{name}.so.{MAJOR}" for name in (*PRIMARY, *ADAPTERS)}
+        expected = {f"libsulfur-{name}.so.{MAJOR}" for name in (*PRIMARY, *COMPANIONS)}
         require(sulfur == expected, f"modular application loaded an incorrect set of libraries: {sulfur}")
     require(all(Path(path).resolve().is_relative_to(libdir) for path in
                 re.findall(r"^\s*libsulfur\S+\s+=>\s+(\S+)", loaded, re.MULTILINE)),
@@ -155,7 +155,7 @@ def main():
             shutil.copy2(source, cwd / source.name)
         for mono in (False, True) if (sdk / "monolithic").is_dir() else (False,):
             aggregate = "sulfur-monolithic" if mono else "sulfur"
-            adapters = [f"{aggregate}-{name}" for name in ADAPTERS]
+            adapters = [f"{aggregate}-{name}" for name in COMPANIONS]
             for static in (False, True):
                 consumer(sources[0], cwd, sdk, [aggregate, *adapters], runtimes, static=static, mono=mono)
                 consumer(sources[1], cwd, sdk, [aggregate] if mono else ["sulfur-format", "sulfur-graphics"], runtimes, static=static, mono=mono)

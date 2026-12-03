@@ -1,0 +1,214 @@
+#ifndef SULFUR_AUDIO_H
+#define SULFUR_AUDIO_H
+
+#include <sulfur/status.h>
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct sulfur_audio_context sulfur_audio_context;
+typedef struct sulfur_audio_backend sulfur_audio_backend;
+typedef struct sulfur_audio_stream sulfur_audio_stream;
+typedef uint64_t sulfur_audio_device_id;
+
+/* Backends never assign this ID to a device. */
+#define SULFUR_AUDIO_DEFAULT_DEVICE ((sulfur_audio_device_id)0)
+
+enum {
+    SULFUR_AUDIO_DEVICE_PLAYBACK = 1U,
+    SULFUR_AUDIO_DEVICE_CAPTURE = 2U,
+};
+
+typedef struct sulfur_audio_device_info {
+    sulfur_audio_device_id id;
+    const char *name;
+    const char *description;
+    uint32_t directions;
+    uint32_t default_directions;
+} sulfur_audio_device_info;
+
+enum {
+    SULFUR_AUDIO_MAX_CHANNELS = 64,
+};
+
+typedef enum sulfur_audio_sample_type {
+    SULFUR_AUDIO_SAMPLE_U8 = 1,
+    SULFUR_AUDIO_SAMPLE_S16,
+    SULFUR_AUDIO_SAMPLE_S24,
+    SULFUR_AUDIO_SAMPLE_S24_32,
+    SULFUR_AUDIO_SAMPLE_S32,
+    SULFUR_AUDIO_SAMPLE_F32,
+    SULFUR_AUDIO_SAMPLE_F64,
+} sulfur_audio_sample_type;
+
+typedef enum sulfur_audio_sample_layout {
+    SULFUR_AUDIO_INTERLEAVED = 1,
+    SULFUR_AUDIO_PLANAR,
+} sulfur_audio_sample_layout;
+
+typedef enum sulfur_audio_channel {
+    SULFUR_AUDIO_CHANNEL_UNPOSITIONED,
+    SULFUR_AUDIO_CHANNEL_FRONT_LEFT,
+    SULFUR_AUDIO_CHANNEL_FRONT_RIGHT,
+    SULFUR_AUDIO_CHANNEL_FRONT_CENTER,
+    SULFUR_AUDIO_CHANNEL_LOW_FREQUENCY,
+    SULFUR_AUDIO_CHANNEL_BACK_LEFT,
+    SULFUR_AUDIO_CHANNEL_BACK_RIGHT,
+    SULFUR_AUDIO_CHANNEL_FRONT_LEFT_OF_CENTER,
+    SULFUR_AUDIO_CHANNEL_FRONT_RIGHT_OF_CENTER,
+    SULFUR_AUDIO_CHANNEL_BACK_CENTER,
+    SULFUR_AUDIO_CHANNEL_SIDE_LEFT,
+    SULFUR_AUDIO_CHANNEL_SIDE_RIGHT,
+    SULFUR_AUDIO_CHANNEL_TOP_CENTER,
+    SULFUR_AUDIO_CHANNEL_TOP_FRONT_LEFT,
+    SULFUR_AUDIO_CHANNEL_TOP_FRONT_CENTER,
+    SULFUR_AUDIO_CHANNEL_TOP_FRONT_RIGHT,
+    SULFUR_AUDIO_CHANNEL_TOP_BACK_LEFT,
+    SULFUR_AUDIO_CHANNEL_TOP_BACK_CENTER,
+    SULFUR_AUDIO_CHANNEL_TOP_BACK_RIGHT,
+    SULFUR_AUDIO_CHANNEL_FRONT_LEFT_WIDE,
+    SULFUR_AUDIO_CHANNEL_FRONT_RIGHT_WIDE,
+    SULFUR_AUDIO_CHANNEL_TOP_SIDE_LEFT,
+    SULFUR_AUDIO_CHANNEL_TOP_SIDE_RIGHT,
+    SULFUR_AUDIO_CHANNEL_LOW_FREQUENCY_2,
+} sulfur_audio_channel;
+
+/* Samples use native byte order. Integer samples are signed except U8, whose
+ * silence is 128. S24 packs 24 bits into three bytes. S24_32 stores a
+ * sign-extended 24-bit sample in 32 bits. A frame holds one sample for every
+ * channel. Unpositioned channels may repeat; other positions may not. */
+typedef struct sulfur_audio_format {
+    sulfur_audio_sample_type sample_type;
+    sulfur_audio_sample_layout layout;
+    uint32_t sample_rate;
+    uint32_t channel_count;
+    sulfur_audio_channel channels[SULFUR_AUDIO_MAX_CHANNELS];
+} sulfur_audio_format;
+
+/* Interleaved views use planes[0]. Planar views use one plane per channel.
+ * Views borrow their memory. */
+typedef struct sulfur_audio_buffer_view {
+    sulfur_audio_format format;
+    void *planes[SULFUR_AUDIO_MAX_CHANNELS];
+    size_t frames;
+} sulfur_audio_buffer_view;
+
+typedef struct sulfur_audio_buffer sulfur_audio_buffer;
+
+/* device is SULFUR_AUDIO_DEFAULT_DEVICE or a playback device from the
+ * context's device snapshot. The stream plays samples in format and queues up
+ * to queue_frames frames ahead of the device. */
+typedef struct sulfur_audio_playback_desc {
+    sulfur_audio_device_id device;
+    sulfur_audio_format format;
+    size_t queue_frames;
+} sulfur_audio_playback_desc;
+
+/* A stream timeline counts frames since the stream was created, including
+ * silence the device played while the queue was empty. Times are nanoseconds
+ * of the system monotonic clock (CLOCK_MONOTONIC on Linux), the timebase of
+ * Event Loop, Runtime and Input timestamps. frame is the first frame of the
+ * most recent device buffer and monotonic_ns is when it reaches the device
+ * output. timed is false until the backend reports timing. */
+typedef struct sulfur_audio_clock {
+    uint64_t frame;
+    uint64_t monotonic_ns;
+    uint64_t rendered_frames;
+    uint64_t write_frame;
+    uint32_t sample_rate;
+    bool timed;
+} sulfur_audio_clock;
+
+sulfur_status sulfur_audio_format_validate(const sulfur_audio_format *format);
+bool sulfur_audio_format_equal(const sulfur_audio_format *first, const sulfur_audio_format *second);
+sulfur_status sulfur_audio_sample_size(sulfur_audio_sample_type sample_type, size_t *bytes);
+sulfur_status sulfur_audio_format_frame_size(const sulfur_audio_format *format, size_t *bytes);
+sulfur_status sulfur_audio_format_storage_size(const sulfur_audio_format *format, size_t frames,
+                                               size_t *bytes);
+
+/* Buffers own zero-initialized silent storage for a fixed number of frames.
+ * Create and destroy them outside real-time execution. */
+sulfur_status sulfur_audio_buffer_create(const sulfur_audio_format *format, size_t frames,
+                                         sulfur_audio_buffer **buffer);
+void sulfur_audio_buffer_destroy(sulfur_audio_buffer *buffer);
+sulfur_status sulfur_audio_buffer_get_view(sulfur_audio_buffer *buffer, sulfur_audio_buffer_view *view);
+
+/* View operations do not allocate, block or call back, and are real-time safe.
+ * Conversion requires the same sample rate and channel positions, changes
+ * sample type and layout, and requires non-overlapping views. Float to integer
+ * conversion rounds to nearest and saturates; NaN becomes silence. */
+sulfur_status sulfur_audio_buffer_view_validate(const sulfur_audio_buffer_view *view);
+sulfur_status sulfur_audio_buffer_view_slice(const sulfur_audio_buffer_view *view, size_t first_frame,
+                                             size_t frames, sulfur_audio_buffer_view *slice);
+sulfur_status sulfur_audio_buffer_view_silence(const sulfur_audio_buffer_view *view);
+sulfur_status sulfur_audio_buffer_view_convert(const sulfur_audio_buffer_view *source,
+                                               const sulfur_audio_buffer_view *destination);
+
+/* Contexts are independent and are not bound to a device, stream or Vulkan.
+ * Callers serialize access to one context. Backend descriptors are immutable
+ * and borrowed for as long as they are active in a context. A context owns
+ * the state of its active backend and shuts it down before destruction. */
+sulfur_status sulfur_audio_context_create(sulfur_audio_context **context);
+void sulfur_audio_context_destroy(sulfur_audio_context *context);
+sulfur_status sulfur_audio_backend_initialize(sulfur_audio_context *context,
+                                               const sulfur_audio_backend *backend);
+sulfur_status sulfur_audio_backend_shutdown(sulfur_audio_context *context);
+const sulfur_audio_backend *sulfur_audio_context_backend(const sulfur_audio_context *context);
+
+/* Refresh replaces the device snapshot and may block while the backend queries
+ * its audio service. A failed refresh keeps the previous snapshot. Device
+ * strings are borrowed until the next successful refresh, backend shutdown or
+ * context destruction. */
+sulfur_status sulfur_audio_device_refresh(sulfur_audio_context *context);
+sulfur_status sulfur_audio_device_count(const sulfur_audio_context *context, size_t *count);
+sulfur_status sulfur_audio_device_at(const sulfur_audio_context *context, size_t index,
+                                     sulfur_audio_device_info *info);
+sulfur_status sulfur_audio_device_get(const sulfur_audio_context *context,
+                                      sulfur_audio_device_id device_id,
+                                      sulfur_audio_device_info *info);
+
+/* Streams belong to their context. Backend shutdown and context destruction
+ * destroy the remaining streams. Create, start, stop and destroy are control
+ * operations and may block. A new stream is stopped and plays silence when
+ * its queue runs empty. */
+sulfur_status sulfur_audio_playback_create(sulfur_audio_context *context,
+                                           const sulfur_audio_playback_desc *desc,
+                                           sulfur_audio_stream **stream);
+void sulfur_audio_stream_destroy(sulfur_audio_stream *stream);
+sulfur_status sulfur_audio_stream_start(sulfur_audio_stream *stream);
+sulfur_status sulfur_audio_stream_stop(sulfur_audio_stream *stream);
+sulfur_status sulfur_audio_stream_get_format(const sulfur_audio_stream *stream,
+                                             sulfur_audio_format *format);
+
+/* One producer thread writes while the device consumes. Writes neither block
+ * nor allocate. A write converts the source's sample type and layout into the
+ * stream format and queues as many frames as fit. */
+sulfur_status sulfur_audio_stream_writable(const sulfur_audio_stream *stream, size_t *frames);
+sulfur_status sulfur_audio_stream_write(sulfur_audio_stream *stream,
+                                        const sulfur_audio_buffer_view *source, size_t *frames_written);
+
+/* Schedules source to start at a timeline frame. Silence fills any gap after
+ * the queued frames. Frames scheduled before write_frame are late and are
+ * dropped. frames_consumed counts dropped and queued source frames; it is 0
+ * while the gap does not fit yet. Real-time safe like write. */
+sulfur_status sulfur_audio_stream_write_at(sulfur_audio_stream *stream, const sulfur_audio_buffer_view *source,
+                                           uint64_t frame, size_t *frames_consumed);
+
+/* Reads the stream clock without blocking. The conversions extrapolate the
+ * clock at its sample rate, assuming the stream keeps playing. */
+sulfur_status sulfur_audio_stream_get_clock(const sulfur_audio_stream *stream, sulfur_audio_clock *clock);
+sulfur_status sulfur_audio_clock_frame_at(const sulfur_audio_clock *clock, uint64_t monotonic_ns,
+                                          uint64_t *frame);
+sulfur_status sulfur_audio_clock_time_at(const sulfur_audio_clock *clock, uint64_t frame,
+                                         uint64_t *monotonic_ns);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

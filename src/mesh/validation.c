@@ -48,7 +48,8 @@ static bool unit_interval(float value)
 
 static sulfur_status validate_map(const sulfur_mesh_map *map, uint32_t image_count)
 {
-    if (map->texture != NULL && (map->texture->image != map->image || !map->enabled)) {
+    if (map->texture != NULL && (map->texture->image != map->image ||
+        (!map->enabled && (map->options & SULFUR_MESH_MAP_DYNAMIC_IMAGE) == 0))) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     if (map->image == UINT32_MAX) {

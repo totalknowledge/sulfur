@@ -53,6 +53,8 @@ typedef enum sulfur_mesh_map_option {
     SULFUR_MESH_MAP_NEAREST_U = 4U,
     SULFUR_MESH_MAP_NEAREST_V = 8U,
     SULFUR_MESH_MAP_REQUEST_RESOLUTION = 16U,
+    SULFUR_MESH_MAP_DYNAMIC_IMAGE = 32U,
+    SULFUR_MESH_MAP_REPLACE_BY_COMPONENTS = 64U,
 } sulfur_mesh_map_option;
 
 typedef enum sulfur_mesh_reflection_type {

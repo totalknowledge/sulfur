@@ -28,7 +28,8 @@ void gltf_inspect(sulfur_gltf_document *document, sulfur_gltf_format format)
         char **extensions = required ? p->extensions_required : p->extensions_used;
         for (size_t i = 0; i < count; ++i) {
             const char *extension = extensions[i];
-            if (strcmp(extension, "KHR_texture_transform") == 0 || strcmp(extension, "KHR_materials_unlit") == 0) {
+            if (strcmp(extension, "KHR_texture_transform") == 0 || strcmp(extension, "KHR_materials_unlit") == 0 ||
+                strcmp(extension, "KHR_lights_punctual") == 0) {
                 continue;
             }
             gltf_failure(&document->warning, SULFUR_GLTF_DIAGNOSTIC_EXTENSION, i,

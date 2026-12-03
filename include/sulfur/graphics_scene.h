@@ -15,6 +15,7 @@ typedef struct sulfur_graphics_scene_camera {
     sulfur_vec3d origin;
     float near_plane;
     float far_plane;
+    bool reverse_winding;
 } sulfur_graphics_scene_camera;
 
 typedef struct sulfur_graphics_scene_draw {

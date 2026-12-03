@@ -7,6 +7,7 @@
 #include <setjmp.h>
 #include <time.h>
 #include <cmocka.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -641,6 +642,86 @@ static void test_scene_selection_and_transforms(void **state)
     sulfur_scene_instance_destroy(b);
 }
 
+static void test_scene_cameras_and_lights(void **state)
+{
+    (void)state;
+    static const char json[] = "{\"asset\":{\"version\":\"2.0\"},"
+        "\"extensionsUsed\":[\"KHR_lights_punctual\"],\"extensionsRequired\":[\"KHR_lights_punctual\"],"
+        "\"extensions\":{\"KHR_lights_punctual\":{\"lights\":[{\"type\":\"directional\",\"name\":\"Sun\"},"
+        "{\"type\":\"point\",\"range\":4,\"intensity\":3},{\"type\":\"spot\",\"spot\":{\"innerConeAngle\":0.2}}]}},"
+        "\"cameras\":[{\"name\":\"Infinite\",\"type\":\"perspective\","
+        "\"perspective\":{\"yfov\":1,\"aspectRatio\":2,\"znear\":1}},"
+        "{\"name\":\"Plan\",\"type\":\"orthographic\",\"orthographic\":{\"xmag\":-2,\"ymag\":1,\"znear\":0,\"zfar\":8}},"
+        "{\"type\":\"perspective\",\"perspective\":{\"yfov\":1,\"znear\":1,\"zfar\":5}}],"
+        "\"scenes\":[{\"nodes\":[0,2,3,4,5,6,7]}],"
+        "\"nodes\":[{\"children\":[1],\"translation\":[2,0,0],\"scale\":[3,2,1]},"
+        "{\"camera\":0,\"translation\":[1,0,0],\"rotation\":[0,0.38268343,0,0.92387953],"
+        "\"extensions\":{\"KHR_lights_punctual\":{\"light\":0}}},"
+        "{\"camera\":0},{\"camera\":1,\"scale\":[2,7,1]},"
+        "{\"camera\":2},{\"extensions\":{\"KHR_lights_punctual\":{\"light\":1}}},"
+        "{\"extensions\":{\"KHR_lights_punctual\":{\"light\":2}}},"
+        "{\"extensions\":{\"KHR_lights_punctual\":{\"light\":1}}}]}";
+    sulfur_gltf_document *document;
+    sulfur_gltf_diagnostic diagnostic;
+    assert_int_equal(load(json,NULL,&diagnostic,&document),SUCCESS);
+    assert_int_equal(sulfur_gltf_document_validate(document,&diagnostic),SUCCESS);
+    sulfur_scene *scene;
+    assert_int_equal(sulfur_gltf_build_scene(document,SULFUR_GLTF_NO_INDEX,&diagnostic,&scene),SUCCESS);
+    assert_int_equal(diagnostic.kind,SULFUR_GLTF_DIAGNOSTIC_NONE);
+    sulfur_gltf_document_destroy(document);
+    const sulfur_scene_asset *asset = sulfur_scene_get_asset(scene);
+    assert_int_equal(asset->camera_count,3);
+    assert_int_equal(asset->light_count,3);
+    assert_int_equal(asset->nodes[1].camera,asset->nodes[2].camera);
+    assert_int_equal(asset->nodes[5].light,asset->nodes[7].light);
+    assert_string_equal(asset->cameras[asset->nodes[1].camera].name,"Infinite");
+    assert_string_equal(asset->lights[asset->nodes[1].light].name,"Sun");
+    sulfur_scene_instance *instance;
+    assert_int_equal(sulfur_scene_instance_create(asset,&instance),SUCCESS);
+    sulfur_scene_destroy(scene);
+    assert_int_equal(sulfur_scene_instance_update(instance),SUCCESS);
+    sulfur_scene_camera_pose pose;
+    sulfur_mat4f projection;
+    assert_int_equal(sulfur_scene_instance_camera_pose(instance,1,1,&pose),SUCCESS);
+    assert_float_equal(pose.origin.x,5,1e-6);
+    assert_true(isinf(pose.far_plane));
+    sulfur_vec3d direction;
+    assert_int_equal(sulfur_quatd_rotate_vec3(pose.orientation,(sulfur_vec3d){0,0,-1},&direction),SUCCESS);
+    assert_float_equal(direction.x,-0.70710678,1e-6);
+    assert_float_equal(direction.z,-0.70710678,1e-6);
+    assert_int_equal(sulfur_scene_camera_projection(&pose,1,&projection),SUCCESS);
+    assert_float_equal(projection.m[0],0.5f/tanf(0.5f),1e-5);
+    assert_float_equal(projection.m[10],-1,1e-6);
+    assert_float_equal(projection.m[11],-1,1e-6);
+    assert_int_equal(sulfur_scene_instance_camera_pose(instance,3,2,&pose),SUCCESS);
+    assert_true(pose.orthographic);
+    assert_float_equal(pose.orthographic_size.x,4,1e-6);
+    assert_float_equal(pose.orthographic_size.y,2,1e-6);
+    assert_int_equal(sulfur_scene_camera_projection(&pose,2,&projection),SUCCESS);
+    assert_float_equal(projection.m[0],-0.5,1e-6);
+    assert_float_equal(projection.m[5],-1,1e-6);
+    assert_float_equal(projection.m[11],0,1e-6);
+    assert_int_equal(sulfur_scene_instance_camera_pose(instance,4,1,&pose),SUCCESS);
+    assert_int_equal(sulfur_scene_camera_projection(&pose,1,&projection),SUCCESS);
+    assert_float_equal(projection.m[10],-1.25,1e-6);
+    const sulfur_scene_light *point = &asset->lights[asset->nodes[5].light];
+    assert_int_equal(point->type,SULFUR_LIGHT_POINT);
+    assert_int_equal(point->profile.intensity_unit,SULFUR_LIGHT_INTENSITY_CANDELA);
+    assert_int_equal(point->profile.attenuation,SULFUR_LIGHT_SMOOTH_INVERSE_SQUARE);
+    assert_float_equal(point->range,4,1e-6);
+    const sulfur_scene_light *spot = &asset->lights[asset->nodes[6].light];
+    assert_int_equal(spot->type,SULFUR_LIGHT_SPOT);
+    assert_int_equal(spot->profile.falloff,SULFUR_SPOT_SQUARED_COSINE);
+    assert_false(spot->range_limited);
+    sulfur_scene_instance_destroy(instance);
+
+    const char invalid[] = "{\"asset\":{\"version\":\"2.0\"},"
+        "\"extensionsUsed\":[\"KHR_lights_punctual\"],\"extensions\":{\"KHR_lights_punctual\":"
+        "{\"lights\":[{\"type\":\"spot\",\"spot\":{\"innerConeAngle\":0.9,\"outerConeAngle\":0.1}}]}}}";
+    assert_int_equal(load(invalid,NULL,&diagnostic,&document),SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_string_equal(diagnostic.property,"KHR_lights_punctual.lights");
+}
+
 static void test_hierarchy_errors(void **state)
 {
     (void)state;
@@ -785,6 +866,6 @@ int main(void)
         cmocka_unit_test(test_filesystem), cmocka_unit_test(test_json), cmocka_unit_test(test_accessors),
         cmocka_unit_test(test_tight_sparse_matrix), cmocka_unit_test(test_glb), cmocka_unit_test(test_mesh_conversion),
         cmocka_unit_test(test_scene_selection_and_transforms), cmocka_unit_test(test_hierarchy_errors),
-        cmocka_unit_test(test_image_resources)};
+        cmocka_unit_test(test_image_resources), cmocka_unit_test(test_scene_cameras_and_lights)};
     return cmocka_run_group_tests(tests, NULL, NULL);
 }

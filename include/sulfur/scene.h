@@ -135,6 +135,7 @@ typedef struct sulfur_scene_node {
     const sulfur_time_sensor_inputs *time_sensor;
     const char *time_sensor_description;
     bool shared_time_sensor_source;
+    const sulfur_texture_resource *const *background_texture_bindings;
 } sulfur_scene_node;
 
 typedef struct sulfur_skin_joint {
@@ -158,6 +159,8 @@ struct sulfur_scene_skin {
     bool joints_are_definitions;
     bool relative_definitions;
     uint32_t binding_definition, skeleton_definition;
+    bool allow_external_joints;
+    bool translation_only_mesh_frame;
 };
 
 typedef struct sulfur_morph_shape {
@@ -178,6 +181,7 @@ struct sulfur_scene_morph {
     float max_weight;
     bool joint_space;
     uint32_t joint;
+    bool linear;
 };
 
 typedef struct sulfur_scene_morph_position_update {
@@ -216,6 +220,7 @@ typedef struct sulfur_scene_camera {
     bool retain_camera_offset, frame_on_bind, keep_camera_pose;
     bool has_navigation;
     sulfur_scene_navigation navigation;
+    bool ignore_scale, orthographic_flip_x, orthographic_flip_y;
 } sulfur_scene_camera;
 
 typedef enum sulfur_scene_bindable_kind {
@@ -234,6 +239,8 @@ typedef struct sulfur_scene_camera_pose {
     sulfur_vec2f orthographic_center, orthographic_size;
     float vertical_fov, near_plane, far_plane;
     bool orthographic;
+    float aspect;
+    bool orthographic_flip_x, orthographic_flip_y;
 } sulfur_scene_camera_pose;
 
 typedef sulfur_light_type sulfur_scene_light_type;
@@ -275,6 +282,7 @@ typedef struct sulfur_scene_light {
     sulfur_light_shadow shadow;
     bool range_limited;
     bool ignore_ancestor_light_boundaries;
+    bool ignore_scale;
 } sulfur_scene_light;
 
 typedef enum sulfur_scene_axis {
@@ -420,6 +428,7 @@ sulfur_status sulfur_scene_add_occurrence(sulfur_scene *scene, const sulfur_scen
     uint32_t parent, uint32_t *index);
 /* Transfers a resource on success. Its release function runs after the last Scene reference. */
 sulfur_status sulfur_scene_own_resource(sulfur_scene *scene, void *resource, void (*release)(void *));
+sulfur_status sulfur_scene_share_animations(sulfur_scene *scene, const sulfur_animation_clip *clips, uint32_t count);
 sulfur_status sulfur_scene_add_mesh(sulfur_scene *scene, const sulfur_scene_mesh *mesh, uint32_t *index);
 sulfur_status sulfur_scene_add_camera(sulfur_scene *scene, const sulfur_scene_camera *camera, uint32_t *index);
 sulfur_status sulfur_scene_instance_bind(sulfur_scene_instance *instance, sulfur_scene_bindable_kind kind,
@@ -448,6 +457,8 @@ sulfur_status sulfur_scene_instance_pick(const sulfur_scene_instance *instance, 
     double maximum_distance, sulfur_scene_pick_deform deform, void *user, sulfur_scene_pick_hit *hits,
     size_t capacity, size_t *count);
 uint32_t sulfur_scene_instance_parent(const sulfur_scene_instance *instance, uint32_t occurrence);
+sulfur_status sulfur_scene_instance_get_world_rotation(const sulfur_scene_instance *instance, uint32_t occurrence,
+    sulfur_quatd *rotation);
 sulfur_status sulfur_scene_camera_projection(const sulfur_scene_camera_pose *pose, float aspect, sulfur_mat4f *projection);
 sulfur_status sulfur_scene_camera_pointer_ray(const sulfur_scene_camera_pose *pose,
     sulfur_scene_viewport viewport, sulfur_vec2d pointer, sulfur_rayd *ray, double *distance);
@@ -529,6 +540,17 @@ sulfur_status sulfur_scene_instance_get_associations(const sulfur_scene_instance
     uint32_t *mesh, uint32_t *camera, uint32_t *light);
 sulfur_status sulfur_scene_instance_set_switch(sulfur_scene_instance *instance, uint32_t definition, int32_t choice);
 sulfur_status sulfur_scene_instance_set_billboard_axis(sulfur_scene_instance *instance,uint32_t definition,sulfur_vec3f axis);
+typedef struct sulfur_scene_texture_image {
+    const sulfur_image *image;
+    bool has_transparency, replaces_color, replaces_alpha;
+} sulfur_scene_texture_image;
+
+sulfur_status sulfur_scene_instance_set_definition_texture_image(sulfur_scene_instance *instance,
+    const uint32_t *definitions, uint32_t count, const sulfur_texture_resource *binding,
+    sulfur_scene_texture_image image, void *owner, void (*release)(void *));
+const sulfur_scene_texture_image *sulfur_scene_instance_texture_image(const sulfur_scene_instance *instance,
+    uint32_t occurrence, const sulfur_texture_resource *binding, uint64_t *revision);
+uint64_t sulfur_scene_instance_texture_revision(const sulfur_scene_instance *instance, uint32_t occurrence);
 sulfur_status sulfur_scene_instance_set_definition_texture_transform(sulfur_scene_instance *instance,
     uint32_t definition, const sulfur_texture_transform *transform);
 const sulfur_texture_transform *sulfur_scene_instance_texture_transform(const sulfur_scene_instance *instance, uint32_t occurrence);

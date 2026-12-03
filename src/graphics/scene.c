@@ -66,7 +66,7 @@ struct sulfur_graphics_scene_renderer {
     struct scene_backdrop *backdrops;
     const sulfur_environment_source *environment_source;
     sulfur_environment_quality environment_quality;
-    uint64_t revision, lighting_revision, shadow_hash;
+    uint64_t revision, material_revision, lighting_revision, shadow_hash;
     sulfur_vec3d light_origin, item_origin;
     sulfur_mat4f item_view;
     uint64_t item_revision;
@@ -164,7 +164,8 @@ sulfur_status sulfur_graphics_scene_camera_prepare(const sulfur_scene_instance *
         .view = {{(float)view.m[0],(float)view.m[1],(float)view.m[2],0,
             (float)view.m[3],(float)view.m[4],(float)view.m[5],0,
             (float)view.m[6],(float)view.m[7],(float)view.m[8],0,0,0,0,1}},
-        .near_plane = pose.near_plane, .far_plane = pose.far_plane};
+        .near_plane = pose.near_plane, .far_plane = pose.far_plane,
+        .reverse_winding = pose.orthographic && (pose.orthographic_flip_x != pose.orthographic_flip_y)};
     status = sulfur_scene_camera_projection(&pose,aspect,&result.projection);
     if (status == SULFUR_STATUS_SUCCESS) *out = result;
     return status;
@@ -364,10 +365,15 @@ sulfur_status sulfur_graphics_scene_renderer_prepare(sulfur_graphics_scene_rende
     const uint64_t revision = sulfur_scene_instance_revision(instance);
     const uint64_t materials = sulfur_scene_instance_material_revision(instance);
     const uint64_t structure = sulfur_scene_instance_structure_revision(instance);
-    if (renderer->prepared && renderer->revision == revision && renderer->policy == policy && !renderer->retiring_occurrences) {
+    if (renderer->prepared && renderer->revision == revision && renderer->material_revision == materials &&
+        renderer->policy == policy && !renderer->retiring_occurrences) {
         return renderer->retiring_meshes ? retire_scene_meshes(renderer) : SULFUR_STATUS_SUCCESS;
     }
     renderer->prepared = false;
+    if (renderer->material_revision != materials) {
+        renderer->items_prepared = false;
+        renderer->shadow_ready = false;
+    }
     renderer->asset = sulfur_scene_instance_get_asset(instance);
     sulfur_status storage_status = resize_scene_storage(renderer,renderer->asset);
     if (storage_status != SULFUR_STATUS_SUCCESS) return storage_status;
@@ -506,6 +512,7 @@ sulfur_status sulfur_graphics_scene_renderer_prepare(sulfur_graphics_scene_rende
     }
     renderer->structure_revision = structure;
     renderer->revision = revision;
+    renderer->material_revision = materials;
     renderer->policy = policy;
     renderer->prepared = true;
     return SULFUR_STATUS_SUCCESS;
@@ -883,6 +890,7 @@ sulfur_status sulfur_graphics_scene_renderer_draw(sulfur_graphics_scene_renderer
     if (renderer == NULL || target == NULL || draw == NULL || renderer->context != target->context ||
         !target->frame_active || !renderer->prepared || !sulfur_scene_instance_is_evaluated(renderer->instance) ||
         renderer->revision != sulfur_scene_instance_revision(renderer->instance) ||
+        renderer->material_revision != sulfur_scene_instance_material_revision(renderer->instance) ||
         !isfinite(draw->camera.origin.x) || !isfinite(draw->camera.origin.y) || !isfinite(draw->camera.origin.z) ||
         draw->mesh_filter > renderer->asset->mesh_count || draw->additional_light_count > 64U || (draw->additional_light_count != 0U && draw->additional_lights == NULL) ||
         draw->fallback_light_count > 64U || (draw->fallback_light_count != 0U && draw->fallback_lights == NULL)) {
@@ -925,10 +933,12 @@ sulfur_status sulfur_graphics_scene_renderer_draw(sulfur_graphics_scene_renderer
         }
         previous = id;
         const sulfur_mat4f model = occurrence_resource(renderer,id)->model;
+        sulfur_graphics_depth_state depth = sulfur_graphics_mesh_transform_depth(model,draw->depth);
+        depth.clockwise_front ^= draw->camera.reverse_winding;
         const sulfur_graphics_mesh_draw mesh_draw = {.model=model,.view=draw->camera.view,.projection=draw->camera.projection,
             .lighting=&lighting,.disabled_maps=draw->disabled_maps,.unlit=draw->unlit,
             .line_width=renderer->asset->nodes[id].line_width,
-            .depth=sulfur_graphics_mesh_transform_depth(model,draw->depth),.deformer=occurrence_resource(renderer,id)->deformer};
+            .depth=depth,.deformer=occurrence_resource(renderer,id)->deformer};
         status = sulfur_graphics_mesh_draw_section(target,draw_mesh(renderer,id),item.section,item.back,&mesh_draw);
     }
     if (status != SULFUR_STATUS_SUCCESS) {

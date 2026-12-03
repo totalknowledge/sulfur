@@ -1893,6 +1893,98 @@ static void test_image_texture_conversion(void **state)
     sulfur_x3d_destroy(model);
 }
 
+static sulfur_status resolve_runtime_texture(const char *source,const char *reference,size_t limit,void *user,
+    sulfur_asset_resource *resource,sulfur_asset_location *location)
+{
+    (void)limit;
+    (void)resource;
+    assert_string_equal(source,"https://example.test/models/original.x3d");
+    assert_true(strcmp(reference,"missing.png") == 0 || strcmp(reference,"https://example.test/gone.png") == 0);
+    ++*(unsigned *)user;
+    snprintf(location->failure_reason,sizeof(location->failure_reason),"HTTP 404");
+    return SULFUR_STATUS_TRANSFER_FAILED;
+}
+
+static void test_runtime_image_texture(void **state)
+{
+    (void)state;
+    const char *xml = START
+        "<Shape DEF='First'><Appearance><ImageTexture DEF='Live'/></Appearance><Box/></Shape>"
+        "<Shape DEF='Copy'><Appearance><ImageTexture USE='Live'/></Appearance><Box/></Shape>"
+        "<TextureBackground><ImageTexture USE='Live' containerField='frontTexture'/></TextureBackground>"
+        "<Shape DEF='Other'><Appearance><ImageTexture url='&quot;" X3D_RGBA_PNG "&quot;'/></Appearance><Box/></Shape>" END;
+    unsigned requests = 0;
+    const sulfur_x3d_config config = {.resolve_relative = resolve_runtime_texture,.resolve_user = &requests};
+    sulfur_x3d_document *document;
+    assert_int_equal(load(xml,&config,NULL,&document),SULFUR_STATUS_SUCCESS);
+    const sulfur_x3d_node_ref node = {0,sulfur_x3d_find_def(document,"Live")->id};
+    sulfur_x3d *model;
+    assert_int_equal(sulfur_x3d_document_convert(document,NULL,&model),SULFUR_STATUS_SUCCESS);
+    const sulfur_scene_asset *asset = sulfur_x3d_get_scene(model);
+    const uint32_t first = first_occurrence(asset,named_binding(document,model,"First"));
+    const uint32_t copy = first_occurrence(asset,named_binding(document,model,"Copy"));
+    const uint32_t other = first_occurrence(asset,named_binding(document,model,"Other"));
+    const sulfur_texture_resource *texture = asset->nodes[first].appearance_texture.texture;
+    assert_non_null(texture);
+    assert_ptr_equal(asset->nodes[copy].appearance_texture.texture,texture);
+    assert_ptr_not_equal(asset->nodes[other].appearance_texture.texture,texture);
+    sulfur_x3d_document_destroy(document);
+
+    sulfur_scene_instance *instance, *independent;
+    sulfur_x3d_runtime *runtime;
+    assert_int_equal(sulfur_scene_instance_create(asset,&instance),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_create(asset,&independent),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_runtime_create(model,instance,&runtime),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_runtime_step(runtime,0,1),SULFUR_STATUS_SUCCESS);
+    const char *alternatives[] = {"missing.png",X3D_RGBA_PNG};
+    assert_int_equal(sulfur_x3d_runtime_send_strings(runtime,node,"set_url",SULFUR_X3D_MFSTRING,alternatives,2),
+        SULFUR_STATUS_SUCCESS);
+    assert_int_equal(requests,0);
+    sulfur_x3d_inline_job *job;
+    assert_int_equal(sulfur_x3d_runtime_take_inline(runtime,0,&job),SULFUR_STATUS_SUCCESS);
+    assert_true(sulfur_x3d_inline_job_is_image(job));
+    assert_int_equal(sulfur_x3d_inline_job_load(job,&config),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(requests,1);
+    assert_null(sulfur_scene_instance_texture_image(instance,first,texture,NULL));
+    assert_int_equal(sulfur_x3d_runtime_complete_inline(runtime,job,0),SULFUR_STATUS_SUCCESS);
+    sulfur_x3d_inline_job_destroy(job);
+
+    const sulfur_scene_texture_image *replacement = sulfur_scene_instance_texture_image(instance,first,texture,NULL);
+    assert_non_null(replacement);
+    assert_true(replacement->has_transparency);
+    assert_ptr_equal(replacement,sulfur_scene_instance_texture_image(instance,copy,texture,NULL));
+    assert_null(sulfur_scene_instance_texture_image(independent,first,texture,NULL));
+    assert_null(sulfur_scene_instance_texture_image(instance,other,asset->nodes[other].appearance_texture.texture,NULL));
+    sulfur_scene_environment backdrop;
+    assert_int_equal(sulfur_scene_instance_background(instance,&backdrop),SULFUR_STATUS_SUCCESS);
+    assert_ptr_equal(backdrop.source->backdrop->faces[SULFUR_ENVIRONMENT_FRONT],replacement->image);
+
+    const char *missing[] = {"https://example.test/gone.png"};
+    assert_int_equal(sulfur_x3d_runtime_send_strings(runtime,node,"set_url",SULFUR_X3D_MFSTRING,missing,1),
+        SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_runtime_take_inline(runtime,0,&job),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_inline_job_load(job,&config),SULFUR_STATUS_TRANSFER_FAILED);
+    assert_int_equal(sulfur_x3d_runtime_complete_inline(runtime,job,0),SULFUR_STATUS_TRANSFER_FAILED);
+    sulfur_x3d_inline_job_destroy(job);
+    assert_ptr_equal(replacement,sulfur_scene_instance_texture_image(instance,first,texture,NULL));
+
+    assert_int_equal(sulfur_x3d_runtime_send_strings(runtime,node,"set_url",SULFUR_X3D_MFSTRING,alternatives+1,1),
+        SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_runtime_take_inline(runtime,0,&job),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_inline_job_load(job,&config),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_runtime_send_strings(runtime,node,"set_url",SULFUR_X3D_MFSTRING,NULL,0),SULFUR_STATUS_SUCCESS);
+    assert_true(sulfur_x3d_inline_job_cancelled(job));
+    assert_int_equal(sulfur_x3d_runtime_complete_inline(runtime,job,0),SULFUR_STATUS_RESOURCE_BUSY);
+    sulfur_x3d_inline_job_destroy(job);
+    assert_null(sulfur_scene_instance_texture_image(instance,first,texture,NULL)->image);
+    assert_int_equal(sulfur_scene_instance_background(instance,&backdrop),SULFUR_STATUS_SUCCESS);
+    assert_null(backdrop.source->backdrop->faces[SULFUR_ENVIRONMENT_FRONT]);
+    sulfur_x3d_runtime_destroy(runtime);
+    sulfur_scene_instance_destroy(independent);
+    sulfur_scene_instance_destroy(instance);
+    sulfur_x3d_destroy(model);
+}
+
 static void test_texture_material_maps(void **state)
 {
     (void)state;
@@ -6131,6 +6223,7 @@ int main(void)
         cmocka_unit_test(test_advanced_material_conversion), cmocka_unit_test(test_material_textures),
         cmocka_unit_test(test_invalid_materials),
         cmocka_unit_test(test_pixel_textures), cmocka_unit_test(test_image_texture_conversion),
+        cmocka_unit_test(test_runtime_image_texture),
         cmocka_unit_test(test_texture_material_maps), cmocka_unit_test(test_texture_diagnostics),
         cmocka_unit_test(test_texture_transform_conversion), cmocka_unit_test(test_invalid_texture_transform),
         cmocka_unit_test(test_spatial_text_layout), cmocka_unit_test(test_x3d_text_conversion),

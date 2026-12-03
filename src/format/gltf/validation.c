@@ -1,5 +1,7 @@
 #include "gltf_internal.h"
+#include <sulfur/math/arithmetic.h>
 
+#include <float.h>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -145,17 +147,36 @@ sulfur_status gltf_validate_structure(sulfur_gltf_document *document, sulfur_glt
         bool valid = false;
         if (camera->type == cgltf_camera_type_perspective) {
             const cgltf_camera_perspective *p = &camera->data.perspective;
-            valid = isfinite(p->yfov) && p->yfov > 0 && isfinite(p->znear) && p->znear > 0 &&
+            valid = p->yfov > 0 && p->yfov < SULFUR_MATH_PI_F32 && isfinite(p->znear) && p->znear > 0 &&
                 (!p->has_zfar || (isfinite(p->zfar) && p->zfar > p->znear)) &&
                 (!p->has_aspect_ratio || (isfinite(p->aspect_ratio) && p->aspect_ratio > 0));
         } else if (camera->type == cgltf_camera_type_orthographic) {
             const cgltf_camera_orthographic *o = &camera->data.orthographic;
-            valid = isfinite(o->xmag) && o->xmag != 0 && isfinite(o->ymag) && o->ymag != 0 &&
+            valid = fabsf(o->xmag) <= FLT_MAX * .5f && o->xmag != 0 &&
+                fabsf(o->ymag) <= FLT_MAX * .5f && o->ymag != 0 &&
                 isfinite(o->znear) && o->znear >= 0 && isfinite(o->zfar) && o->zfar > o->znear;
         }
         if (!valid) {
             return invalid(diagnostic, SULFUR_GLTF_DIAGNOSTIC_STRUCTURE, i, "cameras",
                 "Camera is missing required projection parameters or has invalid values");
+        }
+    }
+    for (size_t i = 0; i < data->lights_count; ++i) {
+        const cgltf_light *light = &data->lights[i];
+        const bool directional = light->type == cgltf_light_type_directional;
+        const bool spot = light->type == cgltf_light_type_spot;
+        if ((!directional && light->type != cgltf_light_type_point && !spot) ||
+            !isfinite(light->intensity) || light->intensity < 0 ||
+            !isfinite(light->range) || light->range < 0 || (directional && light->range != 0) ||
+            !(light->color[0] >= 0 && light->color[0] <= 1 && light->color[1] >= 0 && light->color[1] <= 1 &&
+                light->color[2] >= 0 && light->color[2] <= 1) ||
+            (spot && !(light->spot_inner_cone_angle >= 0 && light->spot_inner_cone_angle < light->spot_outer_cone_angle &&
+                light->spot_outer_cone_angle <= SULFUR_MATH_PI_F32 * .5f))) {
+            return invalid(diagnostic, SULFUR_GLTF_DIAGNOSTIC_STRUCTURE, i, "KHR_lights_punctual.lights",
+                "Punctual light has an invalid type, color, intensity, range or spot cone");
+        }
+        if (i % 1024 == 0 && gltf_checkpoint(document, diagnostic) != SULFUR_STATUS_SUCCESS) {
+            return diagnostic->asset.status;
         }
     }
     return gltf_checkpoint(document, diagnostic);

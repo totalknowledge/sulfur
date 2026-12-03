@@ -180,6 +180,7 @@ sulfur_status sulfur_x3d_inline_job_load(sulfur_x3d_inline_job *job,const sulfur
 void sulfur_x3d_inline_job_cancel(sulfur_x3d_inline_job *job);
 bool sulfur_x3d_inline_job_cancelled(const sulfur_x3d_inline_job *job);
 bool sulfur_x3d_inline_job_is_script(const sulfur_x3d_inline_job *job);
+bool sulfur_x3d_inline_job_is_image(const sulfur_x3d_inline_job *job);
 sulfur_status sulfur_x3d_runtime_complete_inline(sulfur_x3d_runtime *runtime,sulfur_x3d_inline_job *job,double time);
 void sulfur_x3d_inline_job_destroy(sulfur_x3d_inline_job *job);
 typedef enum sulfur_x3d_pointer_phase {

@@ -1,0 +1,10 @@
+load("@rules_cc//cc:cc_test.bzl", "cc_test")
+
+cc_test(
+    name = "pipewire_test",
+    srcs = ["pipewire_test.c"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    deps = ["//:sulfur_audio_pipewire"],
+    linkopts = ["-lm"],
+    target_compatible_with = ["@platforms//os:linux"],
+)

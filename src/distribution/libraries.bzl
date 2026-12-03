@@ -71,6 +71,18 @@ SDK_LIBRARIES = {
         "linkopts": ["-lm"],
         "symbol": "sulfur_ui_context_create",
     },
+    "audio": {
+        "owners": [":sulfur_audio"],
+        "requires": ["core"],
+        "linkopts": ["-lm"],
+        "symbol": "sulfur_audio_context_create",
+    },
+    "audio-pipewire": {
+        "owners": [":sulfur_audio_pipewire"],
+        "requires": ["audio", "core"],
+        "linkopts": ["-l:libpipewire-0.3.so.0"],
+        "symbol": "sulfur_audio_pipewire_backend",
+    },
     "network": {
         "owners": [":sulfur_network"],
         "requires": ["core"],

@@ -1,6 +1,9 @@
 #include "gltf_internal.h"
 #include "dispatch.h"
 
+#include <sulfur/animation.h>
+
+#include <float.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -9,6 +12,175 @@
 typedef struct scene_node_entry {
     uint32_t source, definition;
 } scene_node_entry;
+
+typedef struct scene_storage {
+    sulfur_scene *scene;
+    const sulfur_gltf_document *document;
+    sulfur_gltf_diagnostic *diagnostic;
+    size_t *retained;
+} scene_storage;
+
+static sulfur_status retain_array(const scene_storage *storage, size_t count, size_t width, void **out)
+{
+    *out = NULL;
+    const size_t limit = storage->document->budget.limits.max_retained_bytes;
+    if (count == 0) return SULFUR_STATUS_SUCCESS;
+    if (count > SIZE_MAX / width || !asset_charge(storage->retained, 3 * sizeof(void *), limit) ||
+        !asset_charge(storage->retained, count * width, limit)) return SULFUR_STATUS_INVALID_RANGE;
+    void *array = calloc(count, width);
+    if (array == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+    const sulfur_status status = sulfur_scene_own_resource(storage->scene, array, free);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        *out = array;
+    } else {
+        free(array);
+    }
+    return status;
+}
+
+static sulfur_status read_floats(const sulfur_gltf_document *document, const cgltf_accessor *accessor,
+    size_t first, size_t count, float *values, size_t capacity)
+{
+    return sulfur_gltf_accessor_read_f32(document, accessor - document->parsed->accessors,
+        first, count, values, capacity);
+}
+
+static size_t morph_count(const cgltf_mesh *mesh)
+{
+    return mesh != NULL && mesh->primitives_count != 0 ? mesh->primitives[0].targets_count : 0;
+}
+
+static size_t animation_channel_width(const cgltf_animation_channel *channel, const uint32_t *definitions,
+    const cgltf_data *data)
+{
+    if (channel->target_node == NULL || definitions[channel->target_node - data->nodes] == UINT32_MAX) return 0;
+    const size_t count = channel->target_path == cgltf_animation_path_type_weights ?
+        morph_count(channel->target_node->mesh) : 0;
+    return count != 0 ? count : 1;
+}
+
+static sulfur_status read_animation_channel(const scene_storage *storage, const cgltf_animation_channel *channel,
+    uint32_t definition, size_t width, sulfur_animation_clip *clip, sulfur_animation_track *tracks)
+{
+    const cgltf_animation_sampler *sampler = channel->sampler;
+    const cgltf_accessor *input = sampler->input, *output = sampler->output;
+    const bool cubic = sampler->interpolation == cgltf_interpolation_type_cubic_spline;
+    const sulfur_animation_interpolation mode = cubic ? SULFUR_ANIMATION_CUBIC :
+        sampler->interpolation == cgltf_interpolation_type_step ? SULFUR_ANIMATION_STEP : SULFUR_ANIMATION_LINEAR;
+    sulfur_animation_target target;
+    switch (channel->target_path) {
+    case cgltf_animation_path_type_translation: target = SULFUR_ANIMATION_TRANSLATION; break;
+    case cgltf_animation_path_type_scale: target = SULFUR_ANIMATION_SCALE; break;
+    case cgltf_animation_path_type_rotation: target = SULFUR_ANIMATION_ROTATION; break;
+    case cgltf_animation_path_type_weights:
+        if (morph_count(channel->target_node->mesh) == 0) return SULFUR_STATUS_INVALID_ARGUMENT;
+        target = SULFUR_ANIMATION_MORPH;
+        break;
+    default: return SULFUR_STATUS_UNSUPPORTED;
+    }
+    const size_t parts = cubic ? 3 : 1;
+    if (input->count < (cubic ? 2U : 1U) || input->count > UINT32_MAX ||
+        (target != SULFUR_ANIMATION_MORPH && channel->target_node->has_matrix) ||
+        output->count % parts != 0 || output->count / parts % width != 0 ||
+        output->count / parts / width != input->count) return SULFUR_STATUS_INVALID_ARGUMENT;
+    void *memory;
+    sulfur_status status = retain_array(storage, output->count / parts, sizeof(sulfur_animation_key), &memory);
+    if (status != SULFUR_STATUS_SUCCESS) return status;
+    sulfur_animation_key *keys = memory;
+    for (size_t i = 0; i < width; ++i) {
+        tracks[i] = (sulfur_animation_track){.target = target, .index = definition, .channel = (uint32_t)i,
+            .keys = keys + i * input->count, .key_count = (uint32_t)input->count, .scope = SULFUR_ANIMATION_DEFINITION};
+    }
+    float previous = -1;
+    const size_t components = cgltf_num_components(output->type);
+    for (size_t i = 0; i < input->count; ++i) {
+        float time;
+        status = read_floats(storage->document, input, i, 1, &time, 1);
+        if (status != SULFUR_STATUS_SUCCESS) return status;
+        if (!isfinite(time) || time < 0 || time <= previous) return SULFUR_STATUS_INVALID_ARGUMENT;
+        previous = time;
+        for (size_t j = 0; j < width; ++j) {
+            sulfur_animation_key *key = &keys[j * input->count + i];
+            *key = (sulfur_animation_key){.time = time, .interpolation = mode};
+            sulfur_vec4f *destination[] = {&key->incoming, &key->value, &key->outgoing};
+            for (size_t part = 0; part < parts; ++part) {
+                float value[4] = {0};
+                status = read_floats(storage->document, output, (i * parts + part) * width + j, 1,
+                    value, components);
+                if (status != SULFUR_STATUS_SUCCESS) return status;
+                *destination[cubic ? part : 1] = (sulfur_vec4f){value[0], value[1], value[2], value[3]};
+            }
+            if (target == SULFUR_ANIMATION_ROTATION) {
+                sulfur_quatf rotation;
+                status = sulfur_quatf_normalize(
+                    (sulfur_quatf){key->value.x, key->value.y, key->value.z, key->value.w}, &rotation);
+                if (status != SULFUR_STATUS_SUCCESS) return status;
+                key->value = (sulfur_vec4f){rotation.x, rotation.y, rotation.z, rotation.w};
+            }
+            if (j % 1024 == 0) {
+                status = gltf_checkpoint(storage->document, storage->diagnostic);
+                if (status != SULFUR_STATUS_SUCCESS) return status;
+            }
+        }
+    }
+    clip->end = fmax(clip->end, previous);
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static sulfur_status add_animations(const scene_storage *storage, const uint32_t *definitions)
+{
+    const cgltf_data *data = storage->document->parsed;
+    if (data->animations_count > UINT32_MAX) return SULFUR_STATUS_INVALID_RANGE;
+    sulfur_animation_clip *clips = NULL;
+    uint32_t count = 0;
+    for (size_t i = 0; i < data->animations_count; ++i) {
+        const cgltf_animation *source = &data->animations[i];
+        size_t track_count = 0;
+        for (size_t j = 0; j < source->channels_count; ++j) {
+            const size_t width = animation_channel_width(&source->channels[j], definitions, data);
+            if (width > UINT32_MAX - track_count) return SULFUR_STATUS_INVALID_RANGE;
+            track_count += width;
+            if (j % 1024 == 0) {
+                const sulfur_status status = gltf_checkpoint(storage->document, storage->diagnostic);
+                if (status != SULFUR_STATUS_SUCCESS) return status;
+            }
+        }
+        if (track_count == 0) continue;
+        void *memory;
+        if (clips == NULL) {
+            const sulfur_status status = retain_array(storage, data->animations_count, sizeof(*clips), &memory);
+            if (status != SULFUR_STATUS_SUCCESS) return status;
+            clips = memory;
+        }
+        sulfur_animation_clip *clip = &clips[count++];
+        if (source->name != NULL) {
+            const size_t bytes = strlen(source->name) + 1;
+            const sulfur_status status = retain_array(storage, bytes, sizeof(char), &memory);
+            if (status != SULFUR_STATUS_SUCCESS) return status;
+            clip->name = memcpy(memory, source->name, bytes);
+        }
+        sulfur_status status = retain_array(storage, track_count, sizeof(sulfur_animation_track), &memory);
+        if (status != SULFUR_STATUS_SUCCESS) return status;
+        sulfur_animation_track *tracks = memory;
+        clip->tracks = tracks;
+        clip->track_count = (uint32_t)track_count;
+        for (size_t j = 0; j < source->channels_count; ++j) {
+            const cgltf_animation_channel *channel = &source->channels[j];
+            const size_t width = animation_channel_width(channel, definitions, data);
+            if (width == 0) continue;
+            status = read_animation_channel(storage, channel, definitions[channel->target_node - data->nodes],
+                width, clip, tracks);
+            if (status != SULFUR_STATUS_SUCCESS) {
+                if (storage->diagnostic->asset.status != SULFUR_STATUS_SUCCESS) return status;
+                return gltf_failure(storage->diagnostic, SULFUR_GLTF_DIAGNOSTIC_CONVERSION, i,
+                    "animations.channels", status == SULFUR_STATUS_INVALID_RANGE ? SULFUR_ASSET_AGGREGATE_LIMIT :
+                    SULFUR_ASSET_FAILURE_NONE, status, "Cannot convert animation channel to a Scene track");
+            }
+            tracks += width;
+        }
+    }
+    return sulfur_scene_share_animations(storage->scene, clips, count);
+}
 
 sulfur_status gltf_node_transform(const cgltf_node *source, sulfur_scene_node *node)
 {
@@ -46,9 +218,85 @@ sulfur_status gltf_node_transform(const cgltf_node *source, sulfur_scene_node *n
     return sulfur_transform_is_affine_f32(node->local) ? SULFUR_STATUS_SUCCESS : SULFUR_STATUS_INVALID_ARGUMENT;
 }
 
+static sulfur_status add_camera(sulfur_scene *scene, const cgltf_camera *source, size_t *retained, size_t limit,
+    uint32_t *index)
+{
+    const size_t name_bytes = source->name != NULL ? strlen(source->name) + 1 : 0;
+    if (!asset_charge(retained, 8 * sizeof(sulfur_scene_camera), limit) ||
+        !asset_charge(retained, name_bytes + (name_bytes != 0 ? 3 * sizeof(void *) : 0), limit)) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    sulfur_scene_camera camera = {.forward = {0, 0, -1}, .up = {0, 1, 0}, .ignore_scale = true};
+    if (source->type == cgltf_camera_type_perspective) {
+        const cgltf_camera_perspective *value = &source->data.perspective;
+        camera.near_plane = value->znear;
+        camera.far_plane = value->has_zfar ? value->zfar : INFINITY;
+        camera.vertical_fov = value->yfov;
+        camera.aspect = value->has_aspect_ratio ? value->aspect_ratio : 0;
+    } else {
+        const cgltf_camera_orthographic *value = &source->data.orthographic;
+        camera.orthographic = true;
+        camera.near_plane = value->znear;
+        camera.far_plane = value->zfar;
+        camera.orthographic_size = (sulfur_vec2f){2 * fabsf(value->xmag), 2 * fabsf(value->ymag)};
+        camera.orthographic_flip_x = value->xmag < 0;
+        camera.orthographic_flip_y = value->ymag < 0;
+    }
+    if (name_bytes != 0) {
+        char *name = malloc(name_bytes);
+        if (name == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+        memcpy(name, source->name, name_bytes);
+        const sulfur_status status = sulfur_scene_own_resource(scene, name, free);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            free(name);
+            return status;
+        }
+        camera.name = name;
+    }
+    return sulfur_scene_add_camera(scene, &camera, index);
+}
+
+static sulfur_status add_light(sulfur_scene *scene, const cgltf_light *source, size_t *retained, size_t limit,
+    uint32_t *index)
+{
+    const size_t name_bytes = source->name != NULL ? strlen(source->name) + 1 : 0;
+    if (!asset_charge(retained, 8 * sizeof(sulfur_scene_light), limit) ||
+        !asset_charge(retained, name_bytes, limit)) return SULFUR_STATUS_INVALID_RANGE;
+    const sulfur_light_type type = source->type == cgltf_light_type_directional ? SULFUR_LIGHT_DIRECTIONAL :
+        source->type == cgltf_light_type_point ? SULFUR_LIGHT_POINT : SULFUR_LIGHT_SPOT;
+    sulfur_scene_light light = sulfur_scene_light_default(type);
+    light.name = source->name;
+    light.color = (sulfur_vec3f){source->color[0], source->color[1], source->color[2]};
+    light.intensity = source->intensity;
+    light.ignore_scale = true;
+    light.profile.color_encoding = SULFUR_COLOR_LINEAR;
+    light.profile.intensity_unit = type == SULFUR_LIGHT_DIRECTIONAL ? SULFUR_LIGHT_INTENSITY_LUX :
+        SULFUR_LIGHT_INTENSITY_CANDELA;
+    light.profile.attenuation = type == SULFUR_LIGHT_DIRECTIONAL ? SULFUR_LIGHT_CONSTANT :
+        SULFUR_LIGHT_SMOOTH_INVERSE_SQUARE;
+    light.profile.falloff = SULFUR_SPOT_SQUARED_COSINE;
+    light.range = source->range;
+    light.range_limited = source->range > 0;
+    if (type == SULFUR_LIGHT_SPOT) {
+        light.inner_cone = source->spot_inner_cone_angle;
+        light.outer_cone = source->spot_outer_cone_angle;
+    }
+    return sulfur_scene_add_light(scene, &light, index);
+}
+
+typedef struct scene_mesh_variant {
+    struct scene_mesh_variant *next;
+    size_t source_skin;
+    const sulfur_scene_skin *skin;
+    const sulfur_scene_morph *morphs;
+    uint32_t index;
+} scene_mesh_variant;
+
 typedef struct scene_mesh_resource {
     sulfur_mesh *mesh;
     sulfur_mesh_mappings mappings;
+    sulfur_scene_mesh descriptor;
+    scene_mesh_variant *variants;
 } scene_mesh_resource;
 
 static void release_mesh(void *owned)
@@ -58,44 +306,311 @@ static void release_mesh(void *owned)
     free(resource);
 }
 
-static sulfur_status add_mesh(sulfur_scene *scene, const sulfur_gltf_document *document, size_t source,
-    size_t *remaining, size_t temporary, sulfur_gltf_diagnostic *diagnostic, uint32_t *index)
+static sulfur_status generate_morph_normals(const scene_storage *storage, const scene_mesh_resource *mesh,
+    size_t temporary, const sulfur_vec3f *positions, sulfur_vec3f **normals)
 {
-    const size_t registration_bytes = sizeof(scene_mesh_resource) + 8 * sizeof(sulfur_scene_mesh);
-    if (*remaining <= registration_bytes || temporary == 0) {
-        return SULFUR_STATUS_INVALID_RANGE;
+    const uint32_t count = mesh->mappings.vertex_count;
+    const uint32_t *domains = mesh->mappings.normal_domains;
+    if (positions == NULL || domains == NULL) return SULFUR_STATUS_SUCCESS;
+    uint32_t vertex = 0;
+    while (vertex < count && domains[vertex] == 0) ++vertex;
+    if (vertex == count) return SULFUR_STATUS_SUCCESS;
+    const uint64_t scratch = ((uint64_t)count + 1) * (sizeof(sulfur_vec3d) + sizeof(uint32_t));
+    if (scratch > temporary || count > (temporary - scratch) / (2 * sizeof(sulfur_vec3f))) return SULFUR_STATUS_INVALID_RANGE;
+    if (*normals == NULL) {
+        void *memory;
+        const sulfur_status status = retain_array(storage, count, sizeof(sulfur_vec3f), &memory);
+        if (status != SULFUR_STATUS_SUCCESS) return status;
+        *normals = memory;
     }
-    const sulfur_mesh_limits limits = {.max_retained_bytes = *remaining - registration_bytes,
-        .max_temporary_bytes = temporary};
-    sulfur_mesh *mesh = NULL;
-    sulfur_status status = gltf_build_geometry(document, source, &limits, diagnostic, &mesh);
-    if (status != SULFUR_STATUS_SUCCESS) {
-        return status;
+    sulfur_vec3f *sample = malloc(2 * (size_t)count * sizeof(*sample));
+    if (sample == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+    sulfur_vec3f *result = sample + count;
+    const sulfur_mesh_asset *geometry = &mesh->descriptor.geometry;
+    for (uint32_t i = 0; i < count; ++i) sample[i] = sulfur_vec3f_add(geometry->positions[i], positions[i]);
+    const sulfur_status status = sulfur_mesh_deformed_polygon_normals(mesh->mesh, sample, geometry->normals, result, count);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        for (uint32_t i = vertex; i < count; ++i) {
+            if (domains[i] != 0) (*normals)[i] = sulfur_vec3f_sub(result[i], geometry->normals[i]);
+        }
     }
-    gltf_assign_materials(document, mesh);
-    scene_mesh_resource *resource = malloc(sizeof(*resource));
-    if (resource == NULL) {
-        sulfur_mesh_destroy(mesh);
-        return SULFUR_STATUS_ALLOCATION_FAILED;
+    free(sample);
+    return status;
+}
+
+static sulfur_status add_morphs(const scene_storage *storage, const cgltf_mesh *source, scene_mesh_resource *mesh,
+    size_t temporary)
+{
+    const size_t count = morph_count(source);
+    if (count > UINT32_MAX || (source->weights_count != 0 && source->weights_count != count)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    resource->mesh = mesh;
-    (void)sulfur_mesh_get_mappings(mesh, &resource->mappings);
-    status = sulfur_scene_own_resource(scene, resource, release_mesh);
+    for (size_t i = 0; i < source->primitives_count; ++i) {
+        if (source->primitives[i].targets_count != count) return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (count == 0) return SULFUR_STATUS_SUCCESS;
+    void *memory;
+    sulfur_status status = retain_array(storage, count, sizeof(sulfur_scene_morph), &memory);
+    if (status != SULFUR_STATUS_SUCCESS) return status;
+    sulfur_scene_morph *morphs = memory;
+    status = retain_array(storage, count, sizeof(sulfur_morph_shape), &memory);
+    if (status != SULFUR_STATUS_SUCCESS) return status;
+    sulfur_morph_shape *shapes = memory;
+    const size_t vertices = mesh->mappings.vertex_count;
+    for (size_t target = 0; target < count; ++target) {
+        sulfur_morph_shape *shape = &shapes[target];
+        shape->weight = 1;
+        morphs[target] = (sulfur_scene_morph){.id = target + 1, .shapes = shape, .shape_count = 1,
+            .default_weight = source->weights_count != 0 ? source->weights[target] : 0,
+            .min_weight = -FLT_MAX, .max_weight = FLT_MAX, .linear = true};
+        if (!isfinite(morphs[target].default_weight)) return SULFUR_STATUS_INVALID_ARGUMENT;
+        sulfur_vec3f *deltas[3] = {0};
+        for (size_t vertex = 0; vertex < vertices; ++vertex) {
+            const uint32_t primitive_index = mesh->mappings.attribute_origins[vertex].batch;
+            const cgltf_primitive *primitive = &source->primitives[primitive_index];
+            const cgltf_morph_target *morph = &primitive->targets[target];
+            for (size_t i = 0; i < morph->attributes_count; ++i) {
+                const cgltf_attribute *attribute = &morph->attributes[i];
+                unsigned stream;
+                switch (attribute->type) {
+                case cgltf_attribute_type_position: stream = 0; break;
+                case cgltf_attribute_type_normal: stream = 1; break;
+                case cgltf_attribute_type_tangent: stream = 2; break;
+                default: continue;
+                }
+                if (stream == 2 && mesh->mappings.normal_domains != NULL && mesh->mappings.normal_domains[vertex] != 0) {
+                    continue;
+                }
+                if (deltas[stream] == NULL) {
+                    status = retain_array(storage, vertices, sizeof(sulfur_vec3f), &memory);
+                    if (status != SULFUR_STATUS_SUCCESS) return status;
+                    deltas[stream] = memory;
+                }
+                float values[3];
+                status = read_floats(storage->document, attribute->data,
+                    mesh->mappings.vertices[vertex].control_point, 1, values, 3);
+                if (status != SULFUR_STATUS_SUCCESS) return status;
+                deltas[stream][vertex] = (sulfur_vec3f){values[0], values[1], values[2]};
+            }
+            if (vertex % 1024 == 0) {
+                status = gltf_checkpoint(storage->document, storage->diagnostic);
+                if (status != SULFUR_STATUS_SUCCESS) return status;
+            }
+        }
+        status = generate_morph_normals(storage, mesh, temporary, deltas[0], &deltas[1]);
+        if (status != SULFUR_STATUS_SUCCESS) return status;
+        shape->positions = deltas[0];
+        shape->normals = deltas[1];
+        shape->tangents = deltas[2];
+    }
+    mesh->descriptor.morphs = morphs;
+    mesh->descriptor.morph_count = (uint32_t)count;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static sulfur_status build_mesh(const scene_storage *storage, size_t source, size_t temporary, scene_mesh_resource **out)
+{
+    const sulfur_gltf_document *document = storage->document;
+    const size_t limit = document->budget.limits.max_retained_bytes;
+    if (!asset_charge(storage->retained, sizeof(scene_mesh_resource) + 3 * sizeof(void *), limit) ||
+        *storage->retained == limit || temporary == 0) return SULFUR_STATUS_INVALID_RANGE;
+    scene_mesh_resource *resource = calloc(1, sizeof(*resource));
+    if (resource == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+    sulfur_status status = sulfur_scene_own_resource(storage->scene, resource, release_mesh);
     if (status != SULFUR_STATUS_SUCCESS) {
         release_mesh(resource);
         return status;
     }
+    const sulfur_mesh_limits limits = {.max_retained_bytes = limit - *storage->retained,
+        .max_temporary_bytes = temporary};
+    status = gltf_build_geometry(document, source, &limits, storage->diagnostic, &resource->mesh);
+    if (status != SULFUR_STATUS_SUCCESS) return status;
+    sulfur_mesh *mesh = resource->mesh;
+    gltf_assign_materials(document, mesh);
+    (void)sulfur_mesh_get_mappings(mesh, &resource->mappings);
     sulfur_mesh_memory memory;
     (void)sulfur_mesh_get_memory(mesh, &memory);
-    *remaining -= memory.retained_bytes + registration_bytes;
+    *storage->retained += memory.retained_bytes;
     sulfur_mesh_asset geometry = *sulfur_mesh_view(mesh);
     geometry.materials = document->images->materials;
     geometry.material_count = document->images->material_count;
     geometry.images = document->images != NULL ? document->images->entries : NULL;
     geometry.image_count = document->images != NULL ? document->images->count : 0;
-    const sulfur_scene_mesh descriptor = {.geometry = geometry, .source_mappings = &resource->mappings,
+    resource->descriptor = (sulfur_scene_mesh){.geometry = geometry, .source_mappings = &resource->mappings,
         .name = geometry.section_count != 0 ? geometry.sections[0].object : NULL};
-    return sulfur_scene_add_mesh(scene, &descriptor, index);
+    *out = resource;
+    return add_morphs(storage, &document->parsed->meshes[source], resource, temporary);
+}
+
+static sulfur_status add_skin(const scene_storage *storage, const cgltf_node *source,
+    const uint32_t *definitions, const sulfur_mesh_mappings *mappings, const sulfur_scene_skin **out)
+{
+    const cgltf_data *data = storage->document->parsed;
+    const cgltf_skin *skin = source->skin;
+    const cgltf_accessor *matrices = skin->inverse_bind_matrices;
+    if (skin->joints_count > UINT32_MAX) return SULFUR_STATUS_INVALID_RANGE;
+    void *memory;
+    sulfur_status status = retain_array(storage, skin->joints_count, sizeof(sulfur_skin_joint), &memory);
+    if (status != SULFUR_STATUS_SUCCESS) return status;
+    sulfur_skin_joint *joints = memory;
+    for (size_t i = 0; i < skin->joints_count; ++i) {
+        const uint32_t definition = definitions[skin->joints[i] - data->nodes];
+        if (definition == UINT32_MAX) return SULFUR_STATUS_INVALID_ARGUMENT;
+        sulfur_mat4f inverse = sulfur_mat4f_identity();
+        if (matrices != NULL) {
+            status = read_floats(storage->document, matrices, i, 1, inverse.m, 16);
+            if (status != SULFUR_STATUS_SUCCESS) return status;
+            inverse = sulfur_mat4f_transpose(inverse);
+            if (!sulfur_transform_is_affine_f32(inverse)) return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        sulfur_mat4f bind;
+        status = sulfur_mat4f_inverse(inverse, &bind);
+        if (status != SULFUR_STATUS_SUCCESS) return status;
+        joints[i] = (sulfur_skin_joint){.node = definition, .bind_world = bind, .inverse_bind = inverse,
+            .geometry_to_joint = inverse};
+        if (i % 1024 == 0) {
+            status = gltf_checkpoint(storage->document, storage->diagnostic);
+            if (status != SULFUR_STATUS_SUCCESS) return status;
+        }
+    }
+    const size_t vertices = mappings->vertex_count;
+    status = retain_array(storage, vertices + 1, sizeof(uint32_t), &memory);
+    if (status != SULFUR_STATUS_SUCCESS) return status;
+    uint32_t *offsets = memory;
+    size_t capacity = 0, set_count = 0;
+    uint32_t previous = UINT32_MAX;
+    for (size_t i = 0; i < vertices; ++i) {
+        const uint32_t batch = mappings->attribute_origins[i].batch;
+        if (batch != previous) {
+            const cgltf_primitive *primitive = &source->mesh->primitives[batch];
+            set_count = 0;
+            for (size_t a = 0; a < primitive->attributes_count; ++a) {
+                set_count += primitive->attributes[a].type == cgltf_attribute_type_joints;
+            }
+            if (set_count == 0) return SULFUR_STATUS_INVALID_ARGUMENT;
+            previous = batch;
+        }
+        if (set_count > (UINT32_MAX - capacity) / 4) return SULFUR_STATUS_INVALID_RANGE;
+        capacity += 4 * set_count;
+        if (i % 1024 == 0) {
+            status = gltf_checkpoint(storage->document, storage->diagnostic);
+            if (status != SULFUR_STATUS_SUCCESS) return status;
+        }
+    }
+    status = retain_array(storage, capacity, sizeof(sulfur_skin_influence), &memory);
+    if (status != SULFUR_STATUS_SUCCESS) return status;
+    sulfur_skin_influence *influences = memory;
+    uint32_t count = 0;
+    for (size_t i = 0; i < vertices; ++i) {
+        const cgltf_primitive *primitive = &source->mesh->primitives[mappings->attribute_origins[i].batch];
+        const uint32_t vertex = mappings->vertices[i].control_point;
+        double total = 0;
+        offsets[i] = count;
+        for (size_t a = 0; a < primitive->attributes_count; ++a) {
+            const cgltf_attribute *attribute = &primitive->attributes[a];
+            if (attribute->type != cgltf_attribute_type_joints) continue;
+            const cgltf_accessor *indices = attribute->data;
+            const cgltf_accessor *weights = cgltf_find_accessor(primitive, cgltf_attribute_type_weights, attribute->index);
+            if (weights == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
+            uint32_t set_joints[4];
+            float set_weights[4];
+            status = sulfur_gltf_accessor_read_u32(storage->document, indices - data->accessors, vertex, 1, set_joints, 4);
+            if (status != SULFUR_STATUS_SUCCESS) return status;
+            status = read_floats(storage->document, weights, vertex, 1, set_weights, 4);
+            if (status != SULFUR_STATUS_SUCCESS) return status;
+            for (unsigned component = 0; component < 4; ++component) {
+                const float weight = set_weights[component];
+                if (!isfinite(weight) || weight < 0 || set_joints[component] >= skin->joints_count) {
+                    return SULFUR_STATUS_INVALID_ARGUMENT;
+                }
+                if (weight == 0) continue;
+                influences[count++] = (sulfur_skin_influence){set_joints[component], weight};
+                total += weight;
+            }
+        }
+        for (uint32_t j = offsets[i]; j < count; ++j) influences[j].weight = (float)(influences[j].weight / total);
+        if (i % 1024 == 0) {
+            status = gltf_checkpoint(storage->document, storage->diagnostic);
+            if (status != SULFUR_STATUS_SUCCESS) return status;
+        }
+    }
+    offsets[vertices] = count;
+    status = retain_array(storage, 1, sizeof(sulfur_scene_skin), &memory);
+    if (status != SULFUR_STATUS_SUCCESS) return status;
+    sulfur_scene_skin *descriptor = memory;
+    *descriptor = (sulfur_scene_skin){.joints = joints, .joint_count = (uint32_t)skin->joints_count,
+        .first_influence = offsets, .influences = influences, .influence_count = count,
+        .joints_are_definitions = true, .allow_external_joints = true, .translation_only_mesh_frame = true,
+        .skeleton_definition = skin->skeleton != NULL ? definitions[skin->skeleton - data->nodes] : UINT32_MAX};
+    *out = descriptor;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static sulfur_status mesh_variant(const scene_storage *storage, const cgltf_node *source,
+    const uint32_t *definitions, scene_mesh_resource *mesh, uint32_t *index)
+{
+    sulfur_scene_mesh descriptor = mesh->descriptor;
+    if (source->weights_count != 0 && source->weights_count != descriptor.morph_count) return SULFUR_STATUS_INVALID_ARGUMENT;
+    const size_t skin_index = source->skin != NULL ? (size_t)(source->skin - storage->document->parsed->skins) : SIZE_MAX;
+    size_t visited = 0;
+    for (const scene_mesh_variant *variant = mesh->variants; variant != NULL; variant = variant->next) {
+        if (++visited % 1024 == 0) {
+            const sulfur_status status = gltf_checkpoint(storage->document, storage->diagnostic);
+            if (status != SULFUR_STATUS_SUCCESS) return status;
+        }
+        if (variant->source_skin != skin_index) continue;
+        descriptor.skin = variant->skin;
+        uint32_t channel = 0;
+        for (; channel < descriptor.morph_count; ++channel) {
+            const float weight = source->weights_count != 0 ? source->weights[channel] : descriptor.morphs[channel].default_weight;
+            if (weight != variant->morphs[channel].default_weight) break;
+        }
+        if (channel == descriptor.morph_count) {
+            *index = variant->index;
+            return SULFUR_STATUS_SUCCESS;
+        }
+    }
+    sulfur_status status;
+    if (source->skin != NULL && descriptor.skin == NULL) {
+        status = add_skin(storage, source, definitions, &mesh->mappings, &descriptor.skin);
+        if (status != SULFUR_STATUS_SUCCESS) return status;
+    }
+    void *memory;
+    if (source->weights_count != 0) {
+        status = retain_array(storage, descriptor.morph_count, sizeof(sulfur_scene_morph), &memory);
+        if (status != SULFUR_STATUS_SUCCESS) return status;
+        sulfur_scene_morph *morphs = memory;
+        for (uint32_t i = 0; i < descriptor.morph_count; ++i) {
+            if (!isfinite(source->weights[i])) return SULFUR_STATUS_INVALID_ARGUMENT;
+            morphs[i] = descriptor.morphs[i];
+            morphs[i].default_weight = source->weights[i];
+        }
+        descriptor.morphs = morphs;
+    }
+    if ((descriptor.skin != NULL || descriptor.morph_count != 0) &&
+        mesh->descriptor.tangents == NULL && mesh->mappings.tangents != NULL) {
+        status = retain_array(storage, mesh->mappings.vertex_count, sizeof(sulfur_vec3f), &memory);
+        if (status != SULFUR_STATUS_SUCCESS) return status;
+        sulfur_vec3f *tangents = memory;
+        for (uint32_t i = 0; i < mesh->mappings.vertex_count; ++i) {
+            const sulfur_vec4f t = mesh->mappings.tangents[i];
+            tangents[i] = (sulfur_vec3f){t.x, t.y, t.z};
+        }
+        mesh->descriptor.tangents = tangents;
+    }
+    descriptor.tangents = mesh->descriptor.tangents;
+    if (!asset_charge(storage->retained, 8 * sizeof(descriptor), storage->document->budget.limits.max_retained_bytes)) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    status = sulfur_scene_add_mesh(storage->scene, &descriptor, index);
+    if (status != SULFUR_STATUS_SUCCESS) return status;
+    status = retain_array(storage, 1, sizeof(scene_mesh_variant), &memory);
+    if (status != SULFUR_STATUS_SUCCESS) return status;
+    scene_mesh_variant *variant = memory;
+    *variant = (scene_mesh_variant){.next = mesh->variants, .source_skin = skin_index, .skin = descriptor.skin,
+        .morphs = descriptor.morphs, .index = *index};
+    mesh->variants = variant;
+    return SULFUR_STATUS_SUCCESS;
 }
 
 typedef struct gltf_source_tables {
@@ -228,25 +743,45 @@ static sulfur_status build_scene(const sulfur_gltf_document *document, size_t se
     const sulfur_asset_limits limits = document->budget.limits;
     size_t temporary = 0, retained = document->budget.retained;
     const size_t nodes = data->nodes_count, meshes = data->meshes_count;
-    if (nodes > GLTF_MAX_NODES || meshes > UINT32_MAX || meshes > SIZE_MAX / sizeof(uint32_t) ||
+    const size_t cameras = data->cameras_count, lights = data->lights_count;
+    if (nodes > GLTF_MAX_NODES || meshes > UINT32_MAX || meshes > SIZE_MAX / sizeof(scene_mesh_resource *) ||
         !asset_charge(&temporary, nodes * (sizeof(scene_node_entry) + 2 * sizeof(uint32_t)), limits.max_temporary_bytes) ||
-        !asset_charge(&temporary, meshes * sizeof(uint32_t), limits.max_temporary_bytes)) {
+        !asset_charge(&temporary, meshes * sizeof(scene_mesh_resource *), limits.max_temporary_bytes) ||
+        cameras > UINT32_MAX || cameras > SIZE_MAX / sizeof(uint32_t) ||
+        !asset_charge(&temporary, cameras * sizeof(uint32_t), limits.max_temporary_bytes) ||
+        lights > UINT32_MAX || lights > SIZE_MAX / sizeof(uint32_t) ||
+        !asset_charge(&temporary, lights * sizeof(uint32_t), limits.max_temporary_bytes)) {
         return gltf_failure(diagnostic, SULFUR_GLTF_DIAGNOSTIC_CONVERSION, selection, "scenes",
             SULFUR_ASSET_AGGREGATE_LIMIT, SULFUR_STATUS_INVALID_RANGE, "Scene exceeds conversion limits");
     }
     scene_node_entry *order = nodes != 0 ? calloc(nodes, sizeof(*order)) : NULL;
     uint32_t *definitions = nodes != 0 ? malloc(nodes * sizeof(*definitions)) : NULL;
     uint32_t *children = nodes != 0 ? malloc(nodes * sizeof(*children)) : NULL;
-    uint32_t *mesh_indices = meshes != 0 ? calloc(meshes, sizeof(*mesh_indices)) : NULL;
+    scene_mesh_resource **mesh_resources = meshes != 0 ? calloc(meshes, sizeof(*mesh_resources)) : NULL;
+    uint32_t *camera_indices = cameras != 0 ? calloc(cameras, sizeof(*camera_indices)) : NULL;
+    uint32_t *light_indices = lights != 0 ? calloc(lights, sizeof(*light_indices)) : NULL;
     sulfur_scene *scene = NULL;
     if ((nodes != 0 && (order == NULL || definitions == NULL || children == NULL)) ||
-        (meshes != 0 && mesh_indices == NULL)) {
+        (meshes != 0 && mesh_resources == NULL) || (cameras != 0 && camera_indices == NULL) ||
+        (lights != 0 && light_indices == NULL)) {
         status = SULFUR_STATUS_ALLOCATION_FAILED;
         goto cleanup;
     }
 
     if (nodes != 0) {
         memset(definitions, 0xff, nodes * sizeof(*definitions));
+        memset(children, 0, nodes * sizeof(*children));
+    }
+    size_t joint_references = 0;
+    for (size_t i = 0; i < data->skins_count; ++i) {
+        const cgltf_skin *skin = &data->skins[i];
+        for (size_t j = 0; j < skin->joints_count; ++j) {
+            children[skin->joints[j] - data->nodes] = 1;
+            if (++joint_references % 1024 == 0) {
+                status = gltf_checkpoint(document, diagnostic);
+                if (status != SULFUR_STATUS_SUCCESS) goto cleanup;
+            }
+        }
     }
     status = sulfur_scene_create(NULL, &scene);
     if (status == SULFUR_STATUS_SUCCESS) {
@@ -261,7 +796,7 @@ static sulfur_status build_scene(const sulfur_gltf_document *document, size_t se
             atomic_fetch_add_explicit(&resources->references, 1, memory_order_relaxed);
         }
     }
-    bool cameras = false, skins = false, morphs = false;
+    const scene_storage storage = {scene, document, diagnostic, &retained};
     size_t count = selected->nodes_count;
     for (size_t i = 0; i < count; ++i) {
         order[i].source = (uint32_t)(selected->nodes[i] - data->nodes);
@@ -283,32 +818,33 @@ static sulfur_status build_scene(const sulfur_gltf_document *document, size_t se
         sulfur_scene_node node = sulfur_scene_node_default();
         node.name = source->name;
         node.id = (uint64_t)source_index + 1;
-        cameras |= source->camera != NULL;
-        skins |= source->skin != NULL;
+        node.separate_rotation = true;
+        node.joint = children[source_index] != 0;
         status = gltf_node_transform(source, &node);
         if (status != SULFUR_STATUS_SUCCESS) {
             gltf_failure(diagnostic, SULFUR_GLTF_DIAGNOSTIC_CONVERSION, source_index, "nodes.transform",
                 SULFUR_ASSET_FAILURE_NONE, status, "Node transform is not a finite, decomposable affine transform");
             break;
         }
-        if (source->mesh != NULL) {
-            const size_t mesh = (size_t)(source->mesh - data->meshes);
-            if (mesh_indices[mesh] == 0) {
-                for (size_t primitive = 0; primitive < source->mesh->primitives_count; ++primitive) {
-                    const cgltf_primitive *item = &source->mesh->primitives[primitive];
-                    morphs |= item->targets_count != 0;
-                }
-                size_t remaining = limits.max_retained_bytes - retained;
+        if (source->camera != NULL) {
+            const size_t camera = (size_t)(source->camera - data->cameras);
+            if (camera_indices[camera] == 0) {
                 uint32_t index;
-                status = add_mesh(scene, document, mesh, &remaining, limits.max_temporary_bytes - temporary,
-                    diagnostic, &index);
-                if (status != SULFUR_STATUS_SUCCESS) {
-                    break;
-                }
-                retained = limits.max_retained_bytes - remaining;
-                mesh_indices[mesh] = index + 1;
+                status = add_camera(scene, source->camera, &retained, limits.max_retained_bytes, &index);
+                if (status != SULFUR_STATUS_SUCCESS) break;
+                camera_indices[camera] = index + 1;
             }
-            node.mesh = mesh_indices[mesh] - 1;
+            node.camera = camera_indices[camera] - 1;
+        }
+        if (source->light != NULL) {
+            const size_t light = (size_t)(source->light - data->lights);
+            if (light_indices[light] == 0) {
+                uint32_t index;
+                status = add_light(scene, source->light, &retained, limits.max_retained_bytes, &index);
+                if (status != SULFUR_STATUS_SUCCESS) break;
+                light_indices[light] = index + 1;
+            }
+            node.light = light_indices[light] - 1;
         }
         status = sulfur_scene_add_definition(scene, &node, &order[i].definition);
         if (status != SULFUR_STATUS_SUCCESS) {
@@ -317,6 +853,24 @@ static sulfur_status build_scene(const sulfur_gltf_document *document, size_t se
         definitions[source_index] = order[i].definition;
         for (size_t j = 0; j < source->children_count; ++j) {
             order[count++].source = (uint32_t)(source->children[j] - data->nodes);
+        }
+    }
+    for (size_t i = 0; i < count && status == SULFUR_STATUS_SUCCESS; ++i) {
+        const scene_node_entry entry = order[i];
+        const cgltf_node *source = &data->nodes[entry.source];
+        if (source->mesh == NULL) continue;
+        const size_t mesh = (size_t)(source->mesh - data->meshes);
+        if (mesh_resources[mesh] == NULL) {
+            status = build_mesh(&storage, mesh, limits.max_temporary_bytes - temporary, &mesh_resources[mesh]);
+            if (status != SULFUR_STATUS_SUCCESS) break;
+        }
+        sulfur_scene_node node = *sulfur_scene_get_definition(scene, entry.definition);
+        status = mesh_variant(&storage, source, definitions, mesh_resources[mesh], &node.mesh);
+        if (status == SULFUR_STATUS_SUCCESS) status = sulfur_scene_set_definition(scene, entry.definition, &node);
+        if (status != SULFUR_STATUS_SUCCESS && diagnostic->asset.status == SULFUR_STATUS_SUCCESS) {
+            gltf_failure(diagnostic, SULFUR_GLTF_DIAGNOSTIC_CONVERSION, entry.source, "nodes.mesh",
+                status == SULFUR_STATUS_INVALID_RANGE ? SULFUR_ASSET_AGGREGATE_LIMIT : SULFUR_ASSET_FAILURE_NONE,
+                status, "Cannot attach mesh and deformation resources to Scene node");
         }
     }
     for (size_t i = count; i != 0 && status == SULFUR_STATUS_SUCCESS; --i) {
@@ -331,6 +885,7 @@ static sulfur_status build_scene(const sulfur_gltf_document *document, size_t se
         uint32_t root;
         status = sulfur_scene_instantiate(scene, order[i].definition, UINT32_MAX, &root);
     }
+    if (status == SULFUR_STATUS_SUCCESS) status = add_animations(&storage, definitions);
     const sulfur_gltf_scene_sources *metadata = NULL;
     if (status == SULFUR_STATUS_SUCCESS && sources != NULL) {
         status = retain_sources(scene, document, selection, order, count, definitions,
@@ -341,7 +896,9 @@ static sulfur_status build_scene(const sulfur_gltf_document *document, size_t se
     }
 
 cleanup:
-    free(mesh_indices);
+    free(light_indices);
+    free(camera_indices);
+    free(mesh_resources);
     free(children);
     free(definitions);
     free(order);
@@ -352,16 +909,6 @@ cleanup:
             *sources = metadata;
         }
         *diagnostic = warning;
-        if (warning.kind == SULFUR_GLTF_DIAGNOSTIC_NONE &&
-            (cameras || skins || morphs || data->animations_count != 0)) {
-            gltf_failure(diagnostic, SULFUR_GLTF_DIAGNOSTIC_CONVERSION, selection, "scenes",
-                SULFUR_ASSET_FAILURE_NONE, SULFUR_STATUS_SUCCESS, "");
-            snprintf(diagnostic->asset.source, sizeof(diagnostic->asset.source), "%s", document->source);
-            snprintf(diagnostic->asset.reason, sizeof(diagnostic->asset.reason),
-                "Static scene published. Authored data outside static rendering:%s%s%s%s",
-                cameras ? " cameras" : "", skins ? " skins" : "",
-                morphs ? " morph targets" : "", data->animations_count != 0 ? " animations" : "");
-        }
     } else {
         sulfur_scene_destroy(scene);
         if (diagnostic->asset.status == SULFUR_STATUS_SUCCESS) {

@@ -67,8 +67,8 @@ metallic-roughness map. Occlusion mixes one with the red channel according
 to strength and applies to indirect illumination. Emissive multiplies
 linear texture RGB by the authored factor. Normal textures are linear data
 and scale tangent-space X and Y before normalization. Authored or generated
-tangents supply the frame on static meshes. Deformation keeps UV selection
-and uses position and UV derivatives for normal mapping.
+tangents supply the frame for static and deformed meshes. Deformation
+preserves tangent handedness and the selected UV set.
 
 `OPAQUE` forces coverage to one even with source alpha. `MASK` keeps fragments
 at or above cutoff and writes opaque coverage, including when rendering
@@ -84,8 +84,8 @@ the origin and scale, with an optional coordinate-set override.
 `KHR_materials_unlit` uses base factor, texture, vertex color and coverage
 independently of lights and emissive lighting. Required or optional
 declarations of these extensions are recognized. Advanced material
-extensions, Basis Universal, WebP, cameras, punctual lights, animation and
-general cross-document caching are later work. An unsupported optional
+extensions, Basis Universal, WebP and general cross-document caching
+are later work. An unsupported optional
 compressed texture can use an authored core image fallback. Blit and
 storage-buffer capabilities are checked on the selected Vulkan device.
 

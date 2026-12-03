@@ -15,6 +15,7 @@ Sulfur is intended to support:
 - Native and offscreen rendering
 - Window creation and presentation
 - Keyboard, pointer, touch, and controller input
+- Audio processing and rendering
 - General-purpose desktop user interfaces
 - CPU and GPU resource discovery and utilization
 
@@ -48,6 +49,7 @@ src/physics/       Physics and scientific simulation
 src/graphics/      Vulkan graphics and visualization
 src/window/        Native window and presentation support
 src/input/         Input discovery and event handling
+src/audio/         Audio contexts, device discovery and platform backends
 src/ui/            General-purpose user interface support
 src/internal/      Private implementation definitions
 tests/unit/        Isolated unit tests
@@ -203,7 +205,9 @@ cc -std=c23 app.c $(pkg-config --cflags --libs sulfur) -o app
 Use `sulfur-format`, `sulfur-math`, or other module names for narrower
 consumers. `sulfur` selects the primary modular libraries. Link to
 `sulfur-embed-javascript`, `sulfur-embed-python`,
-`sulfur-embed-webassembly`, or `sulfur-embed-java` to use that adapter.
+`sulfur-embed-webassembly`, or `sulfur-embed-java` to use that adapter, and
+to `sulfur-audio-pipewire` for the PipeWire Audio backend. The aggregate
+`sulfur` module does not require PipeWire.
 Configure the executable's runtime search path for the SDK's `lib`
 directory. `pkg-config --static` adds static dependency flags. Select
 the actual `.a` files explicitly, or use a static-only SDK. Python and Java
@@ -215,12 +219,17 @@ statically. The corresponding library directories are
 `libsulfur.so`. Add `monolithic/lib/pkgconfig` to the pkg-config search path
 and use `sulfur-monolithic`. Use its companion
 `sulfur-monolithic-embed-*` entries for adapters with the monolithic
-runtime. Keep one Sulfur linkage model per process.
+runtime and `sulfur-monolithic-audio-pipewire` for PipeWire. The
+monolithic library itself does not link PipeWire. Keep one Sulfur linkage
+model per process.
 
 The SDK keeps native Math free of Vulkan. Compute owns the existing
 scheduled Math and GPU entry points. Scene packages Animation, neutral
-Mesh and appearance, and native font outline processing. Embed owns the
-isolated worker infrastructure. Core owns events, runtime, input,
+Mesh and appearance, and native font outline processing. Audio owns audio
+contexts, device discovery, formats, buffers and playback streams without
+Vulkan or platform audio libraries.
+The PipeWire backend is the separate `sulfur-audio-pipewire` library.
+Embed owns the isolated worker infrastructure. Core owns events, runtime, input,
 execution policy, and native scheduling.
 
 Set the release with `python3 tools/release/update_version.py major.YY.MMDD`.
@@ -682,9 +691,25 @@ unsupported required extensions on documents that can be inspected safely.
 Optional extensions remain visible. The common model loader publishes the
 selected glTF or GLB scene with shared meshes, materials and texture resources.
 Render it with the same Scene renderer used by native assets and other model
-formats. Phase 3 includes PNG and JPEG, metallic-roughness PBR, unlit materials,
-explicit alpha coverage, and per-binding UV sets and transforms. Model lighting,
-exposure and tone mapping remain application-controlled.
+formats. PNG and JPEG textures, metallic-roughness PBR, unlit materials, explicit
+alpha coverage, and per-binding UV sets and transforms are supported.
+
+glTF and GLB publish perspective and orthographic cameras as Scene occurrences.
+Use `sulfur_graphics_scene_camera_prepare` with the chosen occurrence. Perspective
+cameras support an authored aspect ratio and an infinite far plane. The Scene
+renderer also uses authored directional, point and spot lights from
+`KHR_lights_punctual`, with linear color, lux or candela, and the authored
+range and cone angles. Exposure and tone mapping remain application-controlled.
+
+glTF and GLB publish selected-scene animation clips through
+`sulfur_model_get_scene(model)->clips`. Advance playback with
+`sulfur_animation_playback_advance` and apply or blend clips with
+`sulfur_animation_apply`. Tracks drive translation, rotation, scale, and
+morph weights with step, linear, or cubic spline interpolation. Each Scene
+instance owns its pose and weights. Mesh and skin data are shared across
+equivalent bindings, including when node weights override mesh defaults.
+The Scene renderer combines position, normal, and tangent morphs with
+skinning through the shared CPU and Vulkan deformation paths.
 
 See the [glTF Phase 3 material and texture guide](docs/gltf-phase3-api.md) for
 limits, lifetime rules, extension support, and native usage. The
@@ -1254,6 +1279,16 @@ image resources. PNG decoding retains
 numerical samples when gamma or chromaticities change the color representation.
 [X3D Texturing](https://www.web3d.org/specifications/X3Dv4/ISO-IEC19775-1v4-IS/Part01/components/texturing.html) ·
 [X3D 3.3 lighting](https://www.web3d.org/documents/specifications/19775-1/V3.3/Part01/components/lighting.html#LightingModel)
+
+`ImageTexture.set_url` accepts `MFString` updates through ROUTE, IS, prototype
+interfaces, and scripts. Applications take image jobs through
+`sulfur_x3d_runtime_take_inline`, call `sulfur_x3d_inline_job_load` on a worker,
+and complete them on the runtime thread. The current texture remains visible
+while the worker tries URLs in authored order. Failure preserves the current
+texture, an empty list clears it, and superseded jobs cannot publish. DEF/USE
+shares replacements within an instance. Independent prototype and Scene
+instances retain their own state. The Scene renderer updates texture and
+material resources while retaining the mesh geometry.
 
 TextureTransform applies `T × C × R × S × inverse(C)` to the authored UVs.
 The texture sampler then flips V into image row order and applies per-axis
@@ -2554,6 +2589,336 @@ Queue, endpoint, connection, retained byte, cascade and dispatch limits
 bound the work. Ordinary subscriptions continue to receive their original
 payloads and priorities.
 
+
+## Audio
+
+Sulfur Audio is an independent, platform-neutral subsystem. Link
+`//:sulfur_audio` and include `<sulfur/audio.h>`. The target depends only
+on Sulfur status reporting. It builds and runs without Vulkan, Graphics,
+Window, UI, Input, Scene, Compute, PipeWire or Wayland development headers,
+audio hardware, or a running audio service. Audio failures do not affect
+other Sulfur subsystems. The distribution stages it as `libsulfur-audio`
+with the `sulfur-audio` pkg-config module. The Linux PipeWire backend is a
+separate target, `//:sulfur_audio_pipewire`, staged as
+`libsulfur-audio-pipewire`. Only applications that link it need
+`libpipewire-0.3.so.0` at run time.
+
+### Implemented functionality
+
+- `sulfur_audio_context_create` and `sulfur_audio_context_destroy` create
+  and destroy an opaque Audio context. Contexts are independent and share no
+  global state. Sulfur has no audio singleton or application object.
+  Creating a context does not open a device, start playback or initialize
+  another subsystem.
+- `sulfur_audio_backend_initialize` activates a borrowed, immutable backend
+  descriptor on a context. `sulfur_audio_backend_shutdown` releases it.
+  `sulfur_audio_context_backend` returns the active descriptor or `NULL`.
+  A context with no active backend remains valid. Shutting down a context
+  without a backend succeeds and changes nothing.
+- A context owns the state of its active backend. Destroying a context shuts
+  the backend down first. The caller keeps each backend descriptor valid
+  while it is active in a context. One descriptor can be active in several
+  contexts, and each context receives separate backend state.
+- Status codes reuse the existing `sulfur_status` values. `NULL` arguments and
+  incomplete descriptors return `SULFUR_STATUS_INVALID_ARGUMENT`. A second
+  initialization of an active context returns `SULFUR_STATUS_RESOURCE_BUSY`.
+  A failed context allocation returns `SULFUR_STATUS_ALLOCATION_FAILED`
+  and stores `NULL`. A backend initialization failure returns the backend's
+  status. The context is left without a backend and can be initialized again.
+- Callers serialize access to one context. Separate contexts can be used from
+  separate threads.
+- `sulfur_audio_device_refresh` asks the active backend for its devices and
+  replaces the context's device snapshot. Read it with
+  `sulfur_audio_device_count`, `sulfur_audio_device_at` and
+  `sulfur_audio_device_get`. Each `sulfur_audio_device_info` has a
+  backend-assigned `id`, a stable `name`, a human-readable `description`,
+  the `SULFUR_AUDIO_DEVICE_PLAYBACK` and `SULFUR_AUDIO_DEVICE_CAPTURE`
+  `directions` the device supports, and the `default_directions` for which it
+  is the system default. Device strings are copied into the context and are
+  borrowed until the next successful refresh, backend shutdown or context
+  destruction. Refresh is a control operation and can block while the backend
+  queries its service. A failed refresh returns the failure and keeps the
+  previous snapshot. Without an active backend the snapshot is empty. An
+  index past the end returns `SULFUR_STATUS_INVALID_RANGE`. An unknown device
+  ID returns `SULFUR_STATUS_INVALID_ARGUMENT`. Backends never assign
+  `SULFUR_AUDIO_DEFAULT_DEVICE` (0) to a device.
+- `sulfur_audio_playback_create` opens a stopped playback stream on the
+  active backend from a `sulfur_audio_playback_desc`: the
+  `SULFUR_AUDIO_DEFAULT_DEVICE` or a playback device from the snapshot, the
+  stream's `sulfur_audio_format`, and the number of frames the stream queues
+  ahead of the device. `sulfur_audio_stream_start` and
+  `sulfur_audio_stream_stop` start and pause the device, and
+  `sulfur_audio_stream_destroy` closes the stream. These are control
+  operations and can block. Streams belong to their context: backend shutdown
+  and context destruction destroy the remaining streams. Without a backend, or
+  with a backend that has no playback, creation returns
+  `SULFUR_STATUS_UNSUPPORTED`. An invalid description, an unknown device or a
+  capture-only device returns `SULFUR_STATUS_INVALID_ARGUMENT`.
+- `sulfur_audio_stream_write` queues samples from a buffer view and reports how
+  many frames fit; `sulfur_audio_stream_writable` reports the free space. One
+  producer thread writes while the device consumes. Writes neither block nor
+  allocate, and convert the source's sample type and layout into the stream
+  format. A source with another sample rate or other channel positions
+  returns `SULFUR_STATUS_UNSUPPORTED`. The device plays silence when the
+  queue runs empty. Stopping keeps queued frames.
+  `sulfur_audio_stream_get_format` returns the stream format.
+
+### Clock and scheduling
+
+Each stream has a timeline of frames that starts at 0 when the stream is
+created and counts every frame the device renders, including the silence it
+plays when the queue runs empty. Audio uses the timebase that Event Loop,
+Runtime and Input already share: nanoseconds of the system monotonic clock,
+`CLOCK_MONOTONIC` on Linux. Audio reads no clock itself. The backend reports
+when each device buffer reaches the output, and callers pass in their own
+monotonic times, such as a Runtime tick time or an Input event's
+`monotonic_ns`. Audio does not depend on Event, Runtime or Graphics.
+
+`sulfur_audio_stream_get_clock` reads a `sulfur_audio_clock` without
+blocking: `frame` and `monotonic_ns` pair the first frame of the most recent
+device buffer with the time it reaches the output, `rendered_frames` counts
+frames the device has taken, `write_frame` is the next frame a write queues,
+and `timed` stays false until the backend has reported timing.
+`sulfur_audio_clock_frame_at` converts a monotonic time to the frame heard
+at that time, and `sulfur_audio_clock_time_at` converts a frame to the time
+it is heard. Both extrapolate at the stream's sample rate and assume the
+stream keeps playing. Results before frame 0 or time 0, or past the 64-bit
+range, return `SULFUR_STATUS_INVALID_RANGE`, as do conversions before the
+clock is timed.
+
+To keep pictures and sound together, read the clock once per frame and ask
+for the audio frame heard when the picture will be presented, or the time a
+scheduled frame will be heard.
+
+`sulfur_audio_stream_write_at` schedules samples to start at a timeline
+frame. Silence fills the gap after the queued frames. Samples scheduled
+before `write_frame` are late: their leading frames are dropped so the rest
+stays on its frames. `frames_consumed` counts dropped and queued source
+frames. It is 0 while the gap does not fit into the queue yet, and the gap
+that fits is queued as silence. A plain `sulfur_audio_stream_write` after an
+underrun continues at the device position, so it plays late instead of
+dropping samples. Like writes, the clock and scheduling calls neither block
+nor allocate.
+
+### Formats and buffers
+
+`sulfur_audio_format` describes uncompressed sample data: a
+`sulfur_audio_sample_type`, an interleaved or planar
+`sulfur_audio_sample_layout`, a sample rate in frames per second, and up to
+`SULFUR_AUDIO_MAX_CHANNELS` (64) channels with a `sulfur_audio_channel`
+position each. Sample types are `U8`, `S16`, `S24` (three packed bytes),
+`S24_32` (24 bits sign-extended in 32), `S32`, `F32` and `F64`, all in native
+byte order. Integer samples map to the range -1 to 1 by dividing by 2 to the
+power of the bit depth minus one; `U8` is offset by 128. The positions cover
+the speaker layouts used by IAMF and OAR, up to 9.1.6 with wide and top-side
+speakers and a second LFE. `SULFUR_AUDIO_CHANNEL_UNPOSITIONED` marks channels
+without a speaker position, such as Ambisonics components or discrete
+outputs, and may repeat. Other positions may appear once.
+`sulfur_audio_format_validate`, `sulfur_audio_format_equal`,
+`sulfur_audio_sample_size`, `sulfur_audio_format_frame_size` and
+`sulfur_audio_format_storage_size` check formats and compute sizes with
+overflow checks. Formats describe sample data only. Compressed audio
+belongs to the Format subsystem.
+
+`sulfur_audio_buffer_create` allocates an owned buffer of silent samples for
+a fixed number of frames. Planar buffers store their planes contiguously.
+`sulfur_audio_buffer_get_view` describes its memory as a
+`sulfur_audio_buffer_view`. A view borrows memory and can also describe
+memory owned by an application or a platform backend: interleaved views use
+`planes[0]` and planar views use one plane per channel. Destroy a buffer
+only after its views are no longer used.
+
+`sulfur_audio_buffer_view_slice`, `sulfur_audio_buffer_view_silence` and
+`sulfur_audio_buffer_view_convert` neither allocate nor block, so real-time
+code can use them. Conversion changes sample type and layout between
+non-overlapping views with the same sample rate, channel positions and frame
+count. Different rates or positions return `SULFUR_STATUS_UNSUPPORTED`,
+because resampling and channel mixing are not implemented. Integer output
+rounds to nearest and saturates, and NaN becomes silence. Create and destroy
+buffers on the control side.
+
+Platform backends translate these descriptions at their boundaries. The
+PipeWire column is implemented; the WASAPI and AAudio columns are planned:
+
+| Sulfur | PipeWire (SPA) | WASAPI (`WAVEFORMATEXTENSIBLE`) | Android AAudio |
+| --- | --- | --- | --- |
+| `U8` | `SPA_AUDIO_FORMAT_U8` | PCM, 8 bits | none |
+| `S16` | `S16` | PCM, 16 bits | `PCM_I16` |
+| `S24` | `S24` | PCM, 24 bits | `PCM_I24_PACKED` |
+| `S24_32` | `S24_32` | PCM, 32 bits with 24 valid | none |
+| `S32` | `S32` | PCM, 32 bits | `PCM_I32` |
+| `F32` | `F32` | IEEE float, 32 bits | `PCM_FLOAT` |
+| `F64` | `F64` | IEEE float, 64 bits | none |
+| Planar layout | `*P` formats | none | none |
+| Channel positions | `SPA_AUDIO_CHANNEL_*` | `SPEAKER_*` mask | `AAUDIO_CHANNEL_*` mask |
+
+### PipeWire backend
+
+Link `//:sulfur_audio_pipewire`, include `<sulfur/audio/pipewire.h>`, and
+pass `sulfur_audio_pipewire_backend()` to `sulfur_audio_backend_initialize`.
+Each context opens its own connection to the session's PipeWire daemon, so
+contexts stay independent. When no daemon is reachable, initialization
+returns `SULFUR_STATUS_INITIALIZATION_FAILED` and the context remains usable
+without a backend. A refresh that loses the daemon returns
+`SULFUR_STATUS_ENUMERATION_FAILED`.
+
+The backend reports nodes whose `media.class` is `Audio/Sink` (playback),
+`Audio/Source` (capture) or `Audio/Duplex` (both), including their
+subclasses such as `Audio/Source/Virtual`. The device `id` is the node's
+`object.serial`, which PipeWire does not reuse within a session. The `name`
+is `node.name`, which persists across sessions. The `description` is
+`node.description`, then `node.nick`, then `node.name`. The default devices
+come from the `default.audio.sink` and `default.audio.source` entries of the
+`default` metadata object. Application streams and MIDI and video nodes are
+not reported.
+
+Playback uses a `pw_stream` that connects to the default sink, or to the
+selected device through `target.object`, and offers exactly the stream
+format, so PipeWire converts and resamples for the device. Unpositioned
+channels become `AUX0` and onward. The stream processes on PipeWire's
+real-time data thread and pulls frames from the generic Audio queue. Each
+context runs its PipeWire main loop on its own thread, so streams keep
+receiving PipeWire control messages between Sulfur calls. Sulfur calls take
+that loop's lock. Playback timing comes from `pw_stream_get_time_n`: the
+buffer being filled reaches the output after the graph delay and the frames
+still buffered in the stream's resampler, measured from the report's
+`CLOCK_MONOTONIC` time.
+
+The backend uses libpipewire directly. The build finds the system PipeWire
+headers with `pkg-config libpipewire-0.3`, so it needs the PipeWire
+development package, such as `libpipewire-0.3-dev`. At run time the backend
+loads the system `libpipewire-0.3.so.0`.
+
+```bash
+bazel test //tests/integration/audio:pipewire_test --test_env=XDG_RUNTIME_DIR --test_output=all
+```
+
+The integration test prints the discovered devices and plays two quiet
+quarter-second 440 Hz tones, one through the default device and one through
+the named default sink. It checks that PipeWire consumes every queued frame,
+that the clock advances at the sample rate over 200 ms of monotonic time,
+and that a short tone scheduled 100 ms ahead is queued on its frame and
+rendered.
+In the Bazel sandbox
+without `XDG_RUNTIME_DIR` it prints a skip message. Set
+`--test_env=SULFUR_TEST_REQUIRE_PIPEWIRE=1` to make an unreachable daemon
+fail the test.
+
+The backend abstraction is private to the implementation in
+`src/audio/audio_internal.h`. A `sulfur_audio_backend` holds `initialize`,
+`shutdown` and `enumerate_devices` function pointers, the optional
+`open_playback`, `start_stream`, `stop_stream` and `close_stream` group, and
+backend user data. A playback stream calls a render callback on the
+backend's real-time thread to fill each device buffer from the generic
+queue. The backend passes the monotonic time at which the buffer's first
+frame reaches the output, or 0 when it cannot tell. The generic stream
+publishes that timing with a sequence lock, so the real-time thread never
+waits for a reader.
+Enumeration reports each device through a context callback that validates
+and copies it. A failing
+`initialize` releases everything it acquired before it returns. A backend
+is limited to communication with operating-system audio services and
+devices. The generic subsystem owns processing and rendering. Public Audio
+headers contain no platform types, constants, callbacks or handles.
+`//tests/unit/audio:audio_test` uses a private test backend to verify
+lifecycle, failure cleanup, isolation and destruction order without
+operating-system audio services.
+
+```bash
+bazel test //tests/unit/audio:audio_test
+```
+
+### Planned platform support
+
+Linux uses libpipewire directly. Windows will use WASAPI and MMDevice.
+Sulfur will not implement macOS, PulseAudio, JACK or direct ALSA backends.
+Each platform backend is a separate Bazel target that provides a backend
+descriptor and keeps its system dependencies to itself. The private
+abstraction will gain device capabilities, capture streams, device and
+stream notifications, timing and latency reports, and device disconnection
+and reconnection. None of those is implemented yet; playback is. Device discovery is a snapshot: hot-plug
+notifications are planned.
+
+### Architectural boundaries
+
+Audio separates these responsibilities:
+
+- Context and resource management own lifetimes and backend activation.
+- Platform backends communicate with operating-system audio services and
+  devices only.
+- Sources and sound objects supply samples and represent playback
+  occurrences.
+- Processing graphs connect processing nodes.
+- Rendering converts channel, object and scene representations for a
+  destination.
+- Digital signal processing provides reusable sample operations.
+- Acoustic simulation models propagation in resolved physical space.
+- Scene integration connects Audio to Scene occurrences without making Scene
+  a dependency of Audio.
+- Decoding and encoding of audio files belong to the Format subsystem.
+
+The following concepts stay distinct. Only the context, the backend, device
+discovery, formats, buffers, playback streams and the stream clock exist
+today:
+
+| Concept | Responsibility |
+| --- | --- |
+| Audio buffer | Sample data |
+| Audio resource | Reusable asset that several sound objects can share |
+| Audio source | Supplies or generates samples |
+| Sound object | Independent playback and spatial occurrence of a resource |
+| Audio element | Rendering representation and metadata |
+| Audio listener | Listening position and orientation |
+| Processing node | One operation in a processing graph |
+| Processing graph | Connected processing nodes |
+| Audio renderer | Produces output for a destination layout |
+| Audio destination | Output endpoint of rendering |
+| Audio device | Operating-system input or output device |
+| Audio stream | Exchange of buffers with a device |
+
+Resources and sound objects follow the Scene distinction between reusable
+definitions and independent occurrences. Many sound objects can reference
+one resource with independent playback and spatial state.
+
+### Standards alignment
+
+One rendering environment will hold channel-based audio, object-based audio
+and scene-based audio, including Ambisonics. Open Audio Renderer (OAR) is
+the architectural and algorithmic reference for immersive rendering. IAMF
+2.0 is an interchange format. X3D 4.0 Sound is a format-specific description
+of sources, processing graphs and spatial sound. Format adapters translate
+IAMF and X3D into the shared Audio representations. Sulfur will not build a
+separate audio engine for any format. None of these representations or
+rendering algorithms is implemented yet.
+
+### Real-time execution
+
+Control operations run on application threads. They create and destroy
+resources and change configuration. Real-time execution produces audio on
+the device's schedule. It is independent of graphics frame rates and window
+event processing. Real-time processing will not allocate or free memory,
+block on synchronization, access files or the network, run unbounded work,
+wait synchronously for Vulkan, call potentially blocking application
+callbacks, or create or destroy resources. Control changes will reach the
+real-time side through bounded, real-time-safe mechanisms. Playback samples
+already do: each stream has a lock-free single-producer, single-consumer
+queue that the backend's real-time thread drains. Command queues and
+processing threads are not implemented yet.
+Vulkan remains the only GPU execution foundation for future accelerated
+audio processing.
+
+### Timing and coordinates
+
+- Processing operates on sample frames. A frame holds one sample for each
+  channel. Counts and positions distinguish frames from individual channel
+  samples.
+- Scheduling is sample-accurate on a stream timeline, and stream clocks are
+  correlated with monotonic system time. Scheduling sound objects and
+  processing graphs is planned.
+- Spatial audio imposes no global scene coordinate system. Physical acoustic
+  calculations use resolved coordinates with explicit units.
+- Coordinate transformations reuse `<sulfur/math/coordinate.h>`. OAR, IAMF
+  and X3D conventions are translated at their integration boundaries.
 
 ## Event System and Runtime
 

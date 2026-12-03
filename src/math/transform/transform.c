@@ -479,17 +479,17 @@ sulfur_status sulfur_transform_perspective_f32(float vertical_fov_radians,
                                                float far_plane, sulfur_mat4f *out)
 {
     if (out == NULL || !isfinite(vertical_fov_radians) ||
-        !isfinite(aspect) || !isfinite(near_plane) || !isfinite(far_plane) ||
+        !isfinite(aspect) || !isfinite(near_plane) || !(far_plane > near_plane) ||
         vertical_fov_radians <= 0.0f || vertical_fov_radians >= 3.14159265f ||
-        aspect <= 0.0f || near_plane <= 0.0f || far_plane <= near_plane) {
+        aspect <= 0.0f || near_plane <= 0.0f) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    float focal = 1.0f / tanf(vertical_fov_radians * 0.5f);
+    const float focal = 1.0f / tanf(vertical_fov_radians * 0.5f);
+    const float depth = isinf(far_plane) ? -1.0f : far_plane / (near_plane - far_plane);
     sulfur_mat4f projection = {{
         focal / aspect, 0.0f, 0.0f, 0.0f,
         0.0f, -focal, 0.0f, 0.0f,
-        0.0f, 0.0f, far_plane / (near_plane - far_plane),
-        far_plane * near_plane / (near_plane - far_plane),
+        0.0f, 0.0f, depth, depth * near_plane,
         0.0f, 0.0f, -1.0f, 0.0f,
     }};
     for (size_t i = 0U; i < 16U; ++i) {
@@ -509,7 +509,7 @@ sulfur_status sulfur_transform_orthographic_f32(float left, float right,
     if (out == NULL || !isfinite(left) || !isfinite(right) ||
         !isfinite(bottom) || !isfinite(top) || !isfinite(near_plane) ||
         !isfinite(far_plane) || left == right || bottom == top ||
-        near_plane <= 0.0f || far_plane <= near_plane) {
+        near_plane < 0.0f || far_plane <= near_plane) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     sulfur_mat4f projection = {{

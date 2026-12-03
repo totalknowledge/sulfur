@@ -3072,6 +3072,81 @@ static void test_x3d_runtime_inline_pixels(void **state)
     release_x3d_materials(scene);
 }
 
+static void test_x3d_runtime_image_pixels(void **state)
+{
+    const struct fixture *fixture = *state;
+    const char red[] = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==";
+    const char green[] = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNg+M/wHwAEAQH/cetH5QAAAABJRU5ErkJggg==";
+    const char blue[] = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYPj/HwADAgH/5ncLrgAAAABJRU5ErkJggg==";
+    char xml[2500];
+    const int length = snprintf(xml,sizeof(xml),"<X3D profile='Full' version='4.0'><Scene>"
+        "<Viewpoint position='0 0 5'/><Viewpoint position='5 0 5'/>"
+        "<ProtoDeclare name='Panel'><ProtoInterface><field name='urls' type='MFString' accessType='inputOutput' "
+        "value='&quot;%s&quot;'/></ProtoInterface><ProtoBody><Shape><Appearance>"
+        "<UnlitMaterial emissiveColor='1 1 1'><ImageTexture containerField='emissiveTexture'>"
+        "<IS><connect nodeField='url' protoField='urls'/></IS></ImageTexture></UnlitMaterial>"
+        "</Appearance><QuadSet><Coordinate point='-1 -1 0 1 -1 0 1 1 0 -1 1 0'/></QuadSet></Shape>"
+        "</ProtoBody></ProtoDeclare><ProtoInstance DEF='Live' name='Panel'/>"
+        "<Transform translation='5 0 0'><ProtoInstance name='Panel'/></Transform>"
+        "<Script DEF='Producer'><field name='image' type='MFString' accessType='outputOnly'/><![CDATA["
+        "function initialize(){image=new MFString('%s');}]]></Script>"
+        "<ROUTE fromNode='Producer' fromField='image' toNode='Live' toField='set_urls'/></Scene></X3D>",red,green);
+    assert_true(length > 0 && (size_t)length < sizeof(xml));
+    const sulfur_x3d_config config = {.enable_scripts = true};
+    sulfur_x3d_document *document;
+    assert_int_equal(sulfur_x3d_document_load_memory(xml,(size_t)length,NULL,&config,NULL,&document),SULFUR_STATUS_SUCCESS);
+    const sulfur_x3d_node_ref texture = {0,sulfur_x3d_find_def(document,"Live")->id};
+    const struct x3d_material_render scene = prepare_x3d_materials(fixture,document);
+    sulfur_x3d_document_destroy(document);
+    assert_int_equal(sulfur_x3d_get_scene_info(scene.model)->unsupported_count,0);
+    assert_int_equal(sulfur_x3d_get_scene(scene.model)->material_image_count,1);
+    sulfur_x3d_runtime *runtime;
+    assert_int_equal(sulfur_x3d_runtime_create(scene.model,scene.instance,&runtime),SULFUR_STATUS_SUCCESS);
+    char worker[4096];
+    assert_true(snprintf(worker,sizeof(worker),"%s/%s/sulfur_embed_javascript_worker",getenv("TEST_SRCDIR"),
+        getenv("TEST_WORKSPACE")) < (int)sizeof(worker));
+    const sulfur_x3d_script_config scripts = {.worker_path = worker};
+    assert_int_equal(sulfur_x3d_runtime_enable_scripts(runtime,&scripts),SULFUR_STATUS_SUCCESS);
+    sulfur_graphics_scene_draw draw = {.depth = {.test = true,.write = true}};
+    assert_material_rgb(material_center(fixture,&scene,0,&draw),1,0,0);
+    sulfur_graphics_scene_stats initial;
+    assert_int_equal(sulfur_graphics_scene_renderer_get_stats(scene.renderer,&initial),SULFUR_STATUS_SUCCESS);
+    for (unsigned i = 0; i < 1000 && sulfur_x3d_runtime_scripts_pending(runtime); ++i) {
+        assert_int_equal(sulfur_x3d_runtime_step(runtime,0,1),SULFUR_STATUS_SUCCESS);
+        (void)nanosleep(&(const struct timespec){.tv_nsec = 1000000},NULL);
+    }
+    assert_false(sulfur_x3d_runtime_scripts_pending(runtime));
+    assert_null(sulfur_x3d_runtime_script_error(runtime));
+    sulfur_x3d_inline_job *job;
+    assert_int_equal(sulfur_x3d_runtime_take_inline(runtime,0,&job),SULFUR_STATUS_SUCCESS);
+    assert_true(sulfur_x3d_inline_job_is_image(job));
+    assert_int_equal(sulfur_x3d_inline_job_load(job,&config),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_runtime_complete_inline(runtime,job,0),SULFUR_STATUS_SUCCESS);
+    sulfur_x3d_inline_job_destroy(job);
+    assert_material_rgb(material_center(fixture,&scene,0,&draw),0,1,0);
+    assert_material_rgb(material_center(fixture,&scene,1,&draw),1,0,0);
+
+    draw_material_view(&scene,fixture->target,0,&draw,SIDE,SIDE);
+    assert_int_equal(sulfur_x3d_runtime_send_strings(runtime,texture,"set_urls",SULFUR_X3D_MFSTRING,
+        (const char *const[]){blue},1),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_runtime_take_inline(runtime,0,&job),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_inline_job_load(job,&config),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_runtime_complete_inline(runtime,job,0),SULFUR_STATUS_SUCCESS);
+    sulfur_x3d_inline_job_destroy(job);
+    assert_int_equal(sulfur_graphics_scene_renderer_prepare(scene.renderer,SULFUR_DEFORMATION_AUTO),SULFUR_STATUS_SUCCESS);
+    assert_material_rgb(read_center(fixture),0,1,0);
+    assert_material_rgb(material_center(fixture,&scene,0,&draw),0,0,1);
+    assert_material_rgb(material_center(fixture,&scene,1,&draw),1,0,0);
+    sulfur_graphics_scene_stats stats;
+    assert_int_equal(sulfur_graphics_scene_renderer_get_stats(scene.renderer,&stats),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(stats.mesh_uploads,initial.mesh_uploads);
+    sulfur_scene_instance_reset(scene.instance);
+    assert_int_equal(sulfur_scene_instance_update(scene.instance),SULFUR_STATUS_SUCCESS);
+    assert_material_rgb(material_center(fixture,&scene,0,&draw),1,0,0);
+    sulfur_x3d_runtime_destroy(runtime);
+    release_x3d_materials(scene);
+}
+
 static void test_x3d_hanim_gpu_deformation(void **state)
 {
     const struct fixture *fixture = *state;
@@ -3184,6 +3259,7 @@ int main(void)
         cmocka_unit_test_setup_teardown(test_x3d_route_pixels,setup,teardown),
         cmocka_unit_test_setup_teardown(test_runtime_hierarchy_renderer,setup,teardown),
         cmocka_unit_test_setup_teardown(test_x3d_runtime_inline_pixels,setup,teardown),
+        cmocka_unit_test_setup_teardown(test_x3d_runtime_image_pixels,setup,teardown),
         cmocka_unit_test_setup_teardown(test_x3d_local_prototype_pixels,setup,teardown),
         cmocka_unit_test_setup_teardown(test_x3d_hanim_gpu_deformation,setup,teardown),
         cmocka_unit_test_setup_teardown(test_visual_backdrop,setup,teardown),

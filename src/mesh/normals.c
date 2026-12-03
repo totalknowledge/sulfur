@@ -224,7 +224,7 @@ sulfur_status sulfur_mesh_deformed_polygon_normals(const sulfur_mesh *mesh, cons
     const sulfur_vec3f *current_normals, sulfur_vec3f *normals, uint32_t count)
 {
     if (mesh == NULL || positions == NULL || current_normals == NULL || normals == NULL ||
-        count != mesh->asset.vertex_count || mesh->corners == NULL || mesh->asset.index_count % 3U != 0) {
+        count != mesh->asset.vertex_count || mesh->corners == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     const uint32_t *domains = mesh->normal_domains;
@@ -247,28 +247,33 @@ sulfur_status sulfur_mesh_deformed_polygon_normals(const sulfur_mesh *mesh, cons
     }
     sulfur_vec3d *sums = scratch != NULL ? scratch : local_sums;
     uint32_t *marks = scratch != NULL ? (void *)(sums + entries) : local_marks;
-    for (uint32_t first = 0; first < mesh->asset.index_count;) {
-        const sulfur_mesh_corner_source identity = mesh->corners[first];
-        uint32_t end = first;
-        sulfur_vec3d area = {0};
-        do {
-            const sulfur_vec3f points[] = {positions[vertices[end]], positions[vertices[end + 1U]],
-                positions[vertices[end + 2U]]};
-            sulfur_vec3d triangle;
-            if (sulfur_face_area_f32(points, 3, &triangle) == SULFUR_STATUS_SUCCESS) {
-                area = sulfur_vec3d_add(area, triangle);
+    for (uint32_t s = 0; s < mesh->asset.section_count; ++s) {
+        const sulfur_mesh_section *section = &mesh->asset.sections[s];
+        if (section->topology != SULFUR_MESH_TRIANGLES) continue;
+        const uint32_t limit = section->first_index + section->index_count;
+        for (uint32_t first = section->first_index; first < limit;) {
+            const sulfur_mesh_corner_source identity = mesh->corners[first];
+            uint32_t end = first;
+            sulfur_vec3d area = {0};
+            do {
+                const sulfur_vec3f points[] = {positions[vertices[end]], positions[vertices[end + 1U]],
+                    positions[vertices[end + 2U]]};
+                sulfur_vec3d triangle;
+                if (sulfur_face_area_f32(points, 3, &triangle) == SULFUR_STATUS_SUCCESS) {
+                    area = sulfur_vec3d_add(area, triangle);
+                }
+                end += 3;
+            } while (end < limit && mesh->corners[end].batch == identity.batch &&
+                mesh->corners[end].face == identity.face);
+            for (uint32_t i = first; i < end; ++i) {
+                const uint32_t domain = domains[vertices[i]];
+                if (domain != 0 && marks[domain] != first + 1U) {
+                    marks[domain] = first + 1U;
+                    sums[domain] = sulfur_vec3d_add(sums[domain], area);
+                }
             }
-            end += 3;
-        } while (end < mesh->asset.index_count && mesh->corners[end].batch == identity.batch &&
-            mesh->corners[end].face == identity.face);
-        for (uint32_t i = first; i < end; ++i) {
-            const uint32_t domain = domains[vertices[i]];
-            if (domain != 0 && marks[domain] != first + 1U) {
-                marks[domain] = first + 1U;
-                sums[domain] = sulfur_vec3d_add(sums[domain], area);
-            }
+            first = end;
         }
-        first = end;
     }
     for (uint32_t i = 0; i < count; ++i) {
         sulfur_vec3d unit;

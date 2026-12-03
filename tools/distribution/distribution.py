@@ -16,7 +16,8 @@ VERSION = re.search(r'\bversion\s*=\s*"([^"]+)"', (ROOT / "MODULE.bazel").read_t
 MAJOR = VERSION.split(".")[0]
 LIBRARIES = ast.literal_eval(ast.parse((ROOT / "src/distribution/libraries.bzl").read_text()).body[0].value)
 ADAPTERS = tuple(name for name in LIBRARIES if name.startswith("embed-"))
-PRIMARY = tuple(name for name in LIBRARIES if name not in ADAPTERS)
+COMPANIONS = ("audio-pipewire", *ADAPTERS)
+PRIMARY = tuple(name for name in LIBRARIES if name not in COMPANIONS)
 PYTHON_LINK = {"regular": "libpython3.15.so.1.0", "free_threaded": "libpython3.15t.so.1.0"}
 LICENSES = {
     "sulfur": "Sulfur-LICENSE",
@@ -83,7 +84,7 @@ class Library:
 
     @property
     def shared_target(self):
-        if self.model == "monolithic" and self.subsystem in ADAPTERS:
+        if self.model == "monolithic" and self.subsystem in COMPANIONS:
             return f"monolithic/{self.shared.name}"
         return self.shared.name
 
@@ -110,7 +111,7 @@ class Library:
 
     @property
     def pkg_name(self):
-        if self.model == "monolithic" and self.subsystem in ADAPTERS:
+        if self.model == "monolithic" and self.subsystem in COMPANIONS:
             return f"sulfur-monolithic-{self.subsystem}"
         return f"sulfur-{self.subsystem}"
 
@@ -143,7 +144,7 @@ def configuration(parser, args, *, monolithic=False):
 def inventory(config):
     entries = [Library(name, "modular") for name in config.libraries]
     if config.monolithic:
-        entries += [Library("monolithic", "monolithic"), *(Library(name, "monolithic") for name in ADAPTERS)]
+        entries += [Library("monolithic", "monolithic"), *(Library(name, "monolithic") for name in COMPANIONS)]
     return entries
 
 
@@ -289,7 +290,7 @@ def manifest(dist, config):
         "version": VERSION,
         "target_os": "linux",
         "architecture": "x86_64",
-        "included_subsystems": [name for name in config.libraries if name in PRIMARY],
+        "included_subsystems": [name for name in config.libraries if name not in ADAPTERS],
         "included_adapters": [name.removeprefix("embed-") for name in config.libraries if name in ADAPTERS],
         "python_abi": config.python_abi if "embed-python" in config.libraries else None,
         "external_runtimes": {

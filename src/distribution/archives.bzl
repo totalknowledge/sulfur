@@ -13,6 +13,7 @@ _RUNTIME = {
         "//conditions:default": ["@cpython_embed//:lib/libpython3.15.so.1.0"],
     }),
 }
+_COMPANIONS = ["audio-pipewire"]
 _WORKERS = {
     "embed-javascript": [],
     "embed-python": ["SULFUR_SANDBOX_PYTHON"],
@@ -81,12 +82,16 @@ def sdk_libraries():
         shared = _shared(stem, ":" + stem, [_shared_label(dep) for dep in spec["requires"]],
                          spec["linkopts"], runtime)
         native.alias(name = "libsulfur_" + key.replace("-", "_") + "_shared", actual = shared)
-        if key not in _WORKERS:
+        if key not in _WORKERS and key not in _COMPANIONS:
             monolithic_owners.extend(spec["owners"])
             monolithic_linkopts.extend(spec["linkopts"])
 
     _archive("sulfur-sdk-monolithic", monolithic_owners)
     _shared("sulfur", ":sulfur-sdk-monolithic", [], depset(monolithic_linkopts).to_list())
+    for key in _COMPANIONS:
+        stem = "sulfur-" + key
+        _shared("monolithic/" + stem, ":" + stem, [":libsulfur.so." + SULFUR_RELEASE_VERSION],
+                SDK_LIBRARIES[key]["linkopts"])
     for key, local_defines in _WORKERS.items():
         stem = "sulfur-" + key
         runtime = [":sdk_" + key + "_runtime_link"] if key in _RUNTIME else []

@@ -10,6 +10,7 @@ http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "ht
 new_local_repository = use_repo_rule("@bazel_tools//tools/build_defs/repo:local.bzl", "new_local_repository")
 release_configuration = use_repo_rule("//tools/dependencies:release.bzl", "release_configuration")
 release_configuration(name = "sulfur_release", module = "//:MODULE.bazel")
+system_pipewire = use_repo_rule("//tools/dependencies/pipewire:pipewire.bzl", "system_pipewire")
 
 libdecor_headers = use_repo_rule("//:src/window/libdecor.bzl", "libdecor_headers")
 
@@ -276,6 +277,8 @@ http_archive(
     strip_prefix = "python",
     build_file_content = python_embed_build.replace("@ABI@", "3.15t"),
 )
+
+system_pipewire(name = "pipewire")
 
 http_archive(
     name = "libcurl_headers",
