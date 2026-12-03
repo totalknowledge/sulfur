@@ -396,6 +396,207 @@ static void test_buffers_convert_through_views(void **state)
     sulfur_audio_buffer_destroy(mix);
 }
 
+static sulfur_audio_format mono_at(uint32_t sample_rate)
+{
+    sulfur_audio_format format = mono(SULFUR_AUDIO_SAMPLE_F32);
+    format.sample_rate = sample_rate;
+    return format;
+}
+
+static void resample_all(sulfur_audio_resampler *resampler, uint32_t input_rate, const float *input,
+                         size_t input_frames, size_t block_frames, float *output, size_t output_frames,
+                         uint32_t output_rate)
+{
+    static float silence[64];
+    size_t consumed_total = 0U;
+    size_t produced_total = 0U;
+    while (produced_total < output_frames) {
+        size_t remaining = input_frames - consumed_total;
+        sulfur_audio_buffer_view input_view = {.format = mono_at(input_rate)};
+        if (remaining == 0U) {
+            input_view.planes[0] = silence;
+            input_view.frames = 64U;
+        } else {
+            input_view.planes[0] = (void *)(input + consumed_total);
+            input_view.frames = remaining < block_frames ? remaining : block_frames;
+        }
+        size_t wanted = output_frames - produced_total < block_frames ? output_frames - produced_total
+                                                                       : block_frames;
+        sulfur_audio_buffer_view output_view = {.format = mono_at(output_rate), .planes = {output + produced_total},
+                                                .frames = wanted};
+        size_t consumed = 0U;
+        size_t produced = 0U;
+        assert_int_equal(sulfur_audio_resampler_process(resampler, &input_view, &consumed, &output_view, &produced),
+                         SULFUR_STATUS_SUCCESS);
+        assert_true(consumed > 0U || produced > 0U);
+        if (remaining > 0U) {
+            consumed_total += consumed;
+        }
+        produced_total += produced;
+    }
+}
+
+static void assert_sine(const float *samples, size_t first, size_t last, double frequency, uint32_t sample_rate,
+                        double tolerance)
+{
+    const double pi = 3.14159265358979323846;
+    for (size_t frame = first; frame < last; frame++) {
+        double expected = sin(2.0 * pi * frequency * (double)frame / sample_rate);
+        assert_float_equal(samples[frame], expected, tolerance);
+    }
+}
+
+static void fill_sine(float *samples, size_t frames, double frequency, uint32_t sample_rate)
+{
+    const double pi = 3.14159265358979323846;
+    for (size_t frame = 0U; frame < frames; frame++) {
+        samples[frame] = (float)sin(2.0 * pi * frequency * (double)frame / sample_rate);
+    }
+}
+
+static void test_resampler_identity(void **state)
+{
+    (void)state;
+    float input[1000];
+    float output[1000];
+    fill_sine(input, 1000U, 1000.0, 48000U);
+    sulfur_audio_format format = mono_at(48000U);
+    sulfur_audio_resampler *resampler = NULL;
+    assert_int_equal(sulfur_audio_resampler_create(&format, 48000U, &resampler), SULFUR_STATUS_SUCCESS);
+    resample_all(resampler, 48000U, input, 1000U, 37U, output, 1000U, 48000U);
+    for (size_t frame = 0U; frame < 1000U; frame++) {
+        assert_float_equal(output[frame], input[frame], 1e-6);
+    }
+    size_t latency = 0U;
+    assert_int_equal(sulfur_audio_resampler_latency(resampler, &latency), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(latency, 8U);
+    sulfur_audio_resampler_destroy(resampler);
+    sulfur_audio_resampler_destroy(NULL);
+}
+
+static void test_resampler_rates(void **state)
+{
+    (void)state;
+    static float input[8820];
+    static float output[19200];
+    sulfur_audio_resampler *resampler = NULL;
+
+    fill_sine(input, 4800U, 1000.0, 48000U);
+    sulfur_audio_format format = mono_at(48000U);
+    assert_int_equal(sulfur_audio_resampler_create(&format, 44100U, &resampler), SULFUR_STATUS_SUCCESS);
+    resample_all(resampler, 48000U, input, 4800U, 128U, output, 4410U, 44100U);
+    assert_sine(output, 32U, 4380U, 1000.0, 44100U, 1e-3);
+    sulfur_audio_resampler_destroy(resampler);
+
+    fill_sine(input, 8820U, 440.0, 22050U);
+    format = mono_at(22050U);
+    assert_int_equal(sulfur_audio_resampler_create(&format, 48000U, &resampler), SULFUR_STATUS_SUCCESS);
+    resample_all(resampler, 22050U, input, 8820U, 500U, output, 19200U, 48000U);
+    assert_sine(output, 32U, 19150U, 440.0, 48000U, 1e-3);
+    sulfur_audio_resampler_destroy(resampler);
+
+    for (size_t frame = 0U; frame < 8820U; frame++) {
+        input[frame] = (frame / 2U) % 2U == 0U ? 0.5f : -0.5f;
+    }
+    format = mono_at(192000U);
+    assert_int_equal(sulfur_audio_resampler_create(&format, 48000U, &resampler), SULFUR_STATUS_SUCCESS);
+    resample_all(resampler, 192000U, input, 8820U, 256U, output, 2000U, 48000U);
+    for (size_t frame = 100U; frame < 2000U; frame++) {
+        assert_float_equal(output[frame], 0.0f, 2e-3);
+    }
+    sulfur_audio_resampler_destroy(resampler);
+}
+
+static void test_resampler_pitch(void **state)
+{
+    (void)state;
+    static float input[9600];
+    static float output[4800];
+    fill_sine(input, 9600U, 500.0, 48000U);
+    sulfur_audio_format format = mono_at(48000U);
+    sulfur_audio_resampler *resampler = NULL;
+    assert_int_equal(sulfur_audio_resampler_create(&format, 48000U, &resampler), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_resampler_set_pitch(resampler, 2.0f), SULFUR_STATUS_SUCCESS);
+    resample_all(resampler, 48000U, input, 9600U, 300U, output, 4790U, 48000U);
+    assert_sine(output, 32U, 4760U, 1000.0, 48000U, 1e-3);
+    size_t latency = 0U;
+    assert_int_equal(sulfur_audio_resampler_latency(resampler, &latency), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(latency, 16U);
+
+    assert_int_equal(sulfur_audio_resampler_reset(resampler), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_resampler_set_pitch(resampler, 0.5f), SULFUR_STATUS_SUCCESS);
+    resample_all(resampler, 48000U, input, 9600U, 300U, output, 4800U, 48000U);
+    assert_sine(output, 32U, 4800U, 250.0, 48000U, 1e-3);
+
+    assert_int_equal(sulfur_audio_resampler_set_pitch(resampler, 0.0f), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_audio_resampler_set_pitch(resampler, SULFUR_AUDIO_MAX_PITCH * 2.0f),
+                     SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_audio_resampler_set_pitch(resampler, NAN), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_audio_resampler_set_pitch(NULL, 1.0f), SULFUR_STATUS_INVALID_ARGUMENT);
+    sulfur_audio_resampler_destroy(resampler);
+}
+
+static void test_resampler_contract(void **state)
+{
+    (void)state;
+    sulfur_audio_format format = stereo(SULFUR_AUDIO_SAMPLE_S16, SULFUR_AUDIO_INTERLEAVED);
+    sulfur_audio_resampler *resampler = (sulfur_audio_resampler *)1;
+    assert_int_equal(sulfur_audio_resampler_create(&format, 0U, &resampler), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_null(resampler);
+    assert_int_equal(sulfur_audio_resampler_create(NULL, 48000U, &resampler), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_audio_resampler_create(&format, 48000U, NULL), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_audio_resampler_create(&format, 100U, &resampler), SULFUR_STATUS_UNSUPPORTED);
+    assert_int_equal(sulfur_audio_resampler_create(&format, 44100U, &resampler), SULFUR_STATUS_SUCCESS);
+
+    int16_t input[8] = {16384, -16384, 16384, -16384, 16384, -16384, 16384, -16384};
+    float output[2][8];
+    sulfur_audio_buffer_view input_view = {.format = format, .planes = {input}, .frames = 4U};
+    sulfur_audio_buffer_view output_view = {.format = stereo(SULFUR_AUDIO_SAMPLE_F32, SULFUR_AUDIO_PLANAR),
+                                            .planes = {output[0], output[1]}, .frames = 8U};
+    output_view.format.sample_rate = 44100U;
+    size_t consumed = 1U;
+    size_t produced = 1U;
+    assert_int_equal(sulfur_audio_resampler_process(resampler, &input_view, &consumed, &output_view, &produced),
+                     SULFUR_STATUS_SUCCESS);
+    assert_int_equal(consumed, 4U);
+    assert_int_equal(produced, 0U);
+    assert_int_equal(sulfur_audio_resampler_process(resampler, NULL, &consumed, &output_view, &produced),
+                     SULFUR_STATUS_SUCCESS);
+    assert_int_equal(consumed, 0U);
+    assert_int_equal(produced, 0U);
+
+    output_view.format.sample_rate = 48000U;
+    assert_int_equal(sulfur_audio_resampler_process(resampler, &input_view, &consumed, &output_view, &produced),
+                     SULFUR_STATUS_UNSUPPORTED);
+    output_view.format.sample_rate = 44100U;
+    input_view.format.sample_rate = 44100U;
+    assert_int_equal(sulfur_audio_resampler_process(resampler, &input_view, &consumed, &output_view, &produced),
+                     SULFUR_STATUS_UNSUPPORTED);
+    input_view.format.sample_rate = 48000U;
+    input_view.planes[0] = NULL;
+    assert_int_equal(sulfur_audio_resampler_process(resampler, &input_view, &consumed, &output_view, &produced),
+                     SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_audio_resampler_process(resampler, NULL, &consumed, NULL, &produced),
+                     SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_audio_resampler_process(resampler, NULL, NULL, &output_view, &produced),
+                     SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_audio_resampler_process(NULL, NULL, &consumed, &output_view, &produced),
+                     SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_audio_resampler_reset(NULL), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_audio_resampler_latency(NULL, &consumed), SULFUR_STATUS_INVALID_ARGUMENT);
+    sulfur_audio_resampler_destroy(resampler);
+
+#ifdef __linux__
+    for (unsigned failure = 0U; failure < 5U; failure++) {
+        failing_calloc = true;
+        remaining_callocs = failure;
+        assert_int_equal(sulfur_audio_resampler_create(&format, 44100U, &resampler), SULFUR_STATUS_ALLOCATION_FAILED);
+        assert_null(resampler);
+    }
+    failing_calloc = false;
+#endif
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
@@ -413,6 +614,10 @@ int main(void)
         cmocka_unit_test(test_wide_integer_conversion),
         cmocka_unit_test(test_conversion_contract),
         cmocka_unit_test(test_buffers_convert_through_views),
+        cmocka_unit_test(test_resampler_identity),
+        cmocka_unit_test(test_resampler_rates),
+        cmocka_unit_test(test_resampler_pitch),
+        cmocka_unit_test(test_resampler_contract),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);
 }

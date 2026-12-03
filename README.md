@@ -2823,6 +2823,29 @@ producer thread and pass the frames to `sulfur_audio_stream_write`,
 `sulfur_audio_stream_write_at` or offline rendering. Audio generates and
 plays procedural sound without any file format code.
 
+### Resampling
+
+A `sulfur_audio_resampler` converts a stream of samples from one sample rate
+to another. `sulfur_audio_resampler_create` takes the input format and the
+output rate; the ratio between them, times the largest pitch, stays within 64.
+`sulfur_audio_resampler_process` consumes input frames of any sample type and
+layout and produces output frames with the same channel positions at the
+output rate, reporting how many of each it used. It keeps the input it still
+needs between calls, so input and output can arrive in blocks of any size.
+Passing `NULL` input only produces what the buffered input allows. Output frame
+n samples input position n times the rate ratio, starting at input frame 0;
+`sulfur_audio_resampler_latency` reports how many input frames past that
+position it needs, and feeding that much silence after the end flushes the
+tail. `sulfur_audio_resampler_set_pitch` scales the playback speed from above 0
+up to `SULFUR_AUDIO_MAX_PITCH` (4), raising pitch and shortening duration
+together. `sulfur_audio_resampler_reset` forgets the buffered input.
+
+The filter is a band-limited windowed sinc (Blackman window, eight zero
+crossings) whose cutoff follows the effective rate, so downsampling and
+raised pitch filter out frequencies the output cannot hold. Weights are
+normalized, so constant signals keep their level. Only create and destroy
+allocate; process, pitch and reset neither allocate nor block.
+
 ### Sound objects
 
 A `sulfur_audio_sound` is one independent playback and spatial occurrence.
@@ -2843,6 +2866,13 @@ continues at the paused position. Frames already rendered take effect at the
 next window. `sulfur_audio_sound_set_looping` loops resource sounds and
 `sulfur_audio_sound_set_gain` sets a linear gain.
 
+A sound plays at its source's sample rate until
+`sulfur_audio_sound_set_sample_rate` moves its timeline to another rate, such
+as the rate of the stream it feeds; that control call allocates a new
+resampler. `sulfur_audio_sound_set_pitch` changes speed and pitch at any time
+without allocating, as X3D `AudioClip` `pitch` does. A sound resamples only
+when its rates differ or its pitch is not 1.
+
 `sulfur_audio_sound_render` writes a window of the timeline into a buffer
 view: the sound times its gain while it plays and silence otherwise.
 `sulfur_audio_sound_mix` adds the same samples to an `F32` or `F64` view, so
@@ -2856,6 +2886,43 @@ destroy neither allocates nor blocks, so a producer thread can render sounds
 directly; callers serialize access to one sound. Control changes travel
 through a command queue once one exists.
 
+A `sulfur_audio_mixer` combines many sounds into one output.
+`sulfur_audio_mixer_create` fixes its format and how many sounds it holds, so
+mixing never allocates. `sulfur_audio_mixer_add` and
+`sulfur_audio_mixer_remove` borrow sounds with the mixer's sample rate and
+channel positions; a full mixer returns `SULFUR_STATUS_RESOURCE_BUSY`.
+`sulfur_audio_mixer_render` mixes every sound in `F32` for a window of the
+timeline, applies the gain from `sulfur_audio_mixer_set_gain` and converts into
+the destination, so integer outputs saturate instead of wrapping. A sound that
+fails keeps its silence in the mix, the others still play, and render returns
+the first failure. Callers serialize access to a mixer and its sounds.
+
+A `sulfur_audio_destination` is an output endpoint for rendering.
+`sulfur_audio_destination_create_stream` feeds a playback stream,
+`sulfur_audio_destination_create_buffer` fills a caller's buffer view from
+frame 0, and `sulfur_audio_destination_create_callback` hands each rendered
+block of a chosen format to a function, for example a Format encoder writing a
+file, so Audio itself never touches file formats.
+`sulfur_audio_destination_writable` reports the destination's next timeline
+frame and how many frames it accepts now: a stream's write frame and free
+queue space, a buffer's remaining frames, or no limit for a callback.
+`sulfur_audio_mixer_render_to` renders up to `max_frames` of what the
+destination accepts at that frame, so a producer thread keeps a stream full by
+calling it whenever space opens. Stream and callback destinations render
+through a block buffer allocated at creation; rendering does not allocate.
+A callback runs on the rendering thread, so it is real-time safe only if the
+callback is. A failing callback stops the render and returns its status.
+
+Rendering records the playback lifecycle as events on the timeline.
+`sulfur_audio_sound_poll_event` returns them oldest first:
+`SULFUR_AUDIO_SOUND_EVENT_STARTED` when a start frame is reached, `PAUSED` and
+`RESUMED` around a pause, `STOPPED` when a stop frame ends audible playback,
+and `ENDED` when a non-looping source runs out. Each carries the frame where it
+happened, so an adapter can report X3D `isActive`, `isPaused` and
+`elapsedTime` exactly. A sound keeps the latest
+`SULFUR_AUDIO_SOUND_EVENT_CAPACITY` (16) events and drops older ones. The
+status reports `duration_frames`, the resource length, or 0 for generators.
+
 `sulfur_audio_sound_set_spatial` stores a `sulfur_audio_sound_spatial`: a
 position and direction in the listener's coordinate system, in metres, an
 attenuation region of minimum and maximum distances in front of and behind
@@ -2865,9 +2932,36 @@ planned; sounds validate and keep the state for them. X3D `Sound` and
 `AudioClip` map onto sounds in the X3D format adapter: `location`,
 `direction`, `minFront`, `minBack`, `maxFront`, `maxBack` and `spatialize`
 onto the spatial state, `intensity` onto gain, `loop` onto looping, and the
-clip times onto timeline frames. `pitch` waits for resampling.
+clip times onto timeline frames, and `pitch` onto
+`sulfur_audio_sound_set_pitch`.
 `//tests/unit/audio:sound_test` covers sharing, scheduling, looping, gaps,
 mixing and offline playback.
+
+### MIDI instrument synthesis
+
+A `sulfur_audio_synth` turns MIDI channel messages into samples without any
+file format code. `sulfur_audio_synth_create` fixes the output format, the
+number of voices and the capacity of its event queue.
+`sulfur_audio_synth_send` queues one channel message at a timeline frame, in
+nondecreasing frame order; a full queue returns
+`SULFUR_STATUS_RESOURCE_BUSY` and system messages return
+`SULFUR_STATUS_UNSUPPORTED`. `sulfur_audio_synth_render` renders consecutive
+windows into any sample type and layout and applies each message at its exact
+frame. `sulfur_audio_synth_advance` moves the timeline forward without output,
+for seeking. `sulfur_audio_synth_generate` is a `sulfur_audio_generate_fn`, so
+`sulfur_audio_sound_create_generator` turns a synth into a sound with gain,
+pitch, lifecycle events and mixing; reset the synth with
+`sulfur_audio_synth_reset` before starting that sound again.
+
+It handles note on and off, program change, pitch bend over two semitones,
+and controllers 7 (volume), 10 (pan), 11 (expression), 64 (sustain), 120 (all
+sound off), 121 (reset controllers) and 123 (all notes off). Each General MIDI
+program family has a waveform (sine, triangle, sawtooth, square or noise)
+with an attack, decay, sustain and release envelope; channel 10 plays
+percussion from tuned sines and noise. When every voice is busy, a new note
+takes the oldest released voice, then the oldest voice. Noise comes from a
+per-synth generator, so output is deterministic. Only create and destroy
+allocate. Sample-based instruments such as SoundFont banks are planned.
 
 Platform backends translate these descriptions at their boundaries. The
 PipeWire column is implemented; the WASAPI and AAudio columns are planned:
@@ -3020,6 +3114,23 @@ second LFE positions, and files past 4 GiB return
 `SULFUR_STATUS_UNSUPPORTED` or `SULFUR_STATUS_INVALID_RANGE`. WAV samples are
 little endian, so big-endian hosts return `SULFUR_STATUS_UNSUPPORTED`.
 RF64 and compressed WAV encodings are not supported.
+
+`//:sulfur_format_audio_midi` with `<sulfur/format/audio/midi.h>` reads
+Standard MIDI Files, formats 0, 1 and 2, with pulses-per-quarter-note or
+SMPTE timing. `sulfur_audio_midi_sequence_create` parses the bytes it borrows
+into one list of events from every track, ordered by tick and then by file
+order, and `sulfur_audio_midi_sequence_get_event` returns each one: channel
+messages with running status resolved, meta events and system exclusive
+messages with their bytes. Every event carries its tick, its track and its
+time in nanoseconds through the tempo map, and
+`sulfur_audio_midi_sequence_get_info` reports the format, track count,
+division, event count and duration. Parsing translates the file only;
+synthesis belongs to Audio. `sulfur_audio_midi_codec` decodes a file to
+48 kHz stereo `F32` by sending its channel messages to a
+`sulfur_audio_synth`, so MIDI plays through the same decoder, resource, sound
+and X3D `AudioClip` paths as WAV. The frame count adds one second after the
+last event for releases, and seeking replays the events before the target.
+The codec does not encode.
 
 ```bash
 bazel test //tests/unit/format:audio_test

@@ -45,7 +45,6 @@ static void put_u32(unsigned char *bytes, uint32_t value)
     put_u16(bytes + 2, value >> 16U);
 }
 
-/* Writes a RIFF header and a 16-byte fmt chunk; returns the next offset. */
 static size_t put_header(unsigned char *bytes, uint32_t tag, uint32_t channels, uint32_t bits, uint32_t block_align)
 {
     memcpy(bytes, "RIFF", 4);
@@ -74,8 +73,9 @@ static void test_codec_list(void **state)
     (void)state;
     size_t count = 0U;
     const sulfur_audio_codec *const *codecs = sulfur_format_audio_codecs(&count);
-    assert_int_equal(count, 1U);
+    assert_int_equal(count, 2U);
     assert_ptr_equal(codecs[0], sulfur_audio_wav_codec());
+    assert_ptr_equal(codecs[1], sulfur_audio_midi_codec());
     assert_ptr_equal(sulfur_format_audio_codecs(NULL), codecs);
 }
 
@@ -391,8 +391,6 @@ static void encode(const sulfur_audio_format *format, const sulfur_audio_buffer_
     assert_int_equal(sulfur_audio_encoder_finish(*encoder, data, size), SULFUR_STATUS_SUCCESS);
 }
 
-/* Decodes a file, measures its peak, normalizes it and re-encodes it without
- * an Audio context or backend. */
 static void test_decode_analyze_reencode(void **state)
 {
     (void)state;
@@ -473,6 +471,191 @@ static void test_decode_analyze_reencode(void **state)
     sulfur_audio_encoder_destroy(encoder);
 }
 
+static const unsigned char two_track_midi[] = {
+    'M', 'T', 'h', 'd', 0, 0, 0, 6, 0, 1, 0, 2, 0x01, 0xE0,
+    'M', 'T', 'r', 'k', 0, 0, 0, 11,
+    0x00, 0xFF, 0x51, 0x03, 0x03, 0xD0, 0x90,
+    0x00, 0xFF, 0x2F, 0x00,
+    'M', 'T', 'r', 'k', 0, 0, 0, 25,
+    0x00, 0xC0, 0x00,
+    0x00, 0x90, 0x45, 0x64,
+    0x00, 0x48, 0x50,
+    0x83, 0x60, 0x45, 0x00,
+    0x00, 0x48, 0x00,
+    0x00, 0xF0, 0x01, 0xF7,
+    0x00, 0xFF, 0x2F, 0x00,
+};
+
+static sulfur_audio_midi_event midi_event_at(const sulfur_audio_midi_sequence *sequence, size_t index)
+{
+    sulfur_audio_midi_event event;
+    assert_int_equal(sulfur_audio_midi_sequence_get_event(sequence, index, &event), SULFUR_STATUS_SUCCESS);
+    return event;
+}
+
+static void test_midi_sequence(void **state)
+{
+    (void)state;
+    sulfur_audio_midi_sequence *sequence = NULL;
+    assert_int_equal(sulfur_audio_midi_sequence_create(two_track_midi, sizeof(two_track_midi), &sequence),
+                     SULFUR_STATUS_SUCCESS);
+    sulfur_audio_midi_info info;
+    assert_int_equal(sulfur_audio_midi_sequence_get_info(sequence, &info), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(info.format, 1U);
+    assert_int_equal(info.track_count, 2U);
+    assert_int_equal(info.division, 480U);
+    assert_int_equal(info.event_count, 9U);
+    assert_int_equal(info.duration_ns, 250000000U);
+
+    sulfur_audio_midi_event event = midi_event_at(sequence, 0U);
+    assert_int_equal(event.kind, SULFUR_AUDIO_MIDI_EVENT_META);
+    assert_int_equal(event.status, 0x51U);
+    assert_int_equal(event.payload_size, 3U);
+    assert_int_equal(event.track, 0U);
+    event = midi_event_at(sequence, 2U);
+    assert_int_equal(event.kind, SULFUR_AUDIO_MIDI_EVENT_CHANNEL);
+    assert_int_equal(event.status, 0xC0U);
+    assert_int_equal(event.track, 1U);
+    event = midi_event_at(sequence, 4U);
+    assert_int_equal(event.status, 0x90U);
+    assert_int_equal(event.data1, 0x48U);
+    assert_int_equal(event.data2, 0x50U);
+    event = midi_event_at(sequence, 5U);
+    assert_int_equal(event.tick, 480U);
+    assert_int_equal(event.time_ns, 250000000U);
+    assert_int_equal(event.status, 0x90U);
+    assert_int_equal(event.data2, 0U);
+    event = midi_event_at(sequence, 7U);
+    assert_int_equal(event.kind, SULFUR_AUDIO_MIDI_EVENT_SYSTEM_EXCLUSIVE);
+    assert_int_equal(event.payload_size, 1U);
+    assert_int_equal(event.payload[0], 0xF7U);
+    assert_int_equal(sulfur_audio_midi_sequence_get_event(sequence, 9U, &event), SULFUR_STATUS_INVALID_RANGE);
+    assert_int_equal(sulfur_audio_midi_sequence_get_event(NULL, 0U, &event), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_audio_midi_sequence_get_event(sequence, 0U, NULL), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_audio_midi_sequence_get_info(NULL, &info), SULFUR_STATUS_INVALID_ARGUMENT);
+    sulfur_audio_midi_sequence_destroy(sequence);
+    sulfur_audio_midi_sequence_destroy(NULL);
+
+    unsigned char smpte[sizeof(two_track_midi)];
+    memcpy(smpte, two_track_midi, sizeof(smpte));
+    smpte[12] = 0xE7U;
+    smpte[13] = 40U;
+    assert_int_equal(sulfur_audio_midi_sequence_create(smpte, sizeof(smpte), &sequence), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(midi_event_at(sequence, 5U).time_ns, 480000000U);
+    sulfur_audio_midi_sequence_destroy(sequence);
+}
+
+static void expect_midi_rejected(const unsigned char *bytes, size_t size, sulfur_status expected)
+{
+    sulfur_audio_midi_sequence *sequence = (sulfur_audio_midi_sequence *)1;
+    assert_int_equal(sulfur_audio_midi_sequence_create(bytes, size, &sequence), expected);
+    assert_null(sequence);
+}
+
+static void test_midi_rejects(void **state)
+{
+    (void)state;
+    unsigned char bytes[sizeof(two_track_midi)];
+    expect_midi_rejected(two_track_midi, 10U, SULFUR_STATUS_INVALID_ARGUMENT);
+    expect_midi_rejected(two_track_midi, sizeof(two_track_midi) - 1U, SULFUR_STATUS_INVALID_ARGUMENT);
+    memcpy(bytes, two_track_midi, sizeof(bytes));
+    bytes[0] = 'X';
+    expect_midi_rejected(bytes, sizeof(bytes), SULFUR_STATUS_INVALID_ARGUMENT);
+    memcpy(bytes, two_track_midi, sizeof(bytes));
+    bytes[9] = 3U;
+    expect_midi_rejected(bytes, sizeof(bytes), SULFUR_STATUS_INVALID_ARGUMENT);
+    memcpy(bytes, two_track_midi, sizeof(bytes));
+    bytes[9] = 0U;
+    expect_midi_rejected(bytes, sizeof(bytes), SULFUR_STATUS_INVALID_ARGUMENT);
+    memcpy(bytes, two_track_midi, sizeof(bytes));
+    bytes[12] = 0U;
+    bytes[13] = 0U;
+    expect_midi_rejected(bytes, sizeof(bytes), SULFUR_STATUS_INVALID_ARGUMENT);
+    memcpy(bytes, two_track_midi, sizeof(bytes));
+    bytes[12] = 0xE6U;
+    expect_midi_rejected(bytes, sizeof(bytes), SULFUR_STATUS_INVALID_ARGUMENT);
+    memcpy(bytes, two_track_midi, sizeof(bytes));
+    bytes[42] = 0x45U;
+    expect_midi_rejected(bytes, sizeof(bytes), SULFUR_STATUS_INVALID_ARGUMENT);
+    memcpy(bytes, two_track_midi, sizeof(bytes));
+    bytes[42] = 0xF1U;
+    expect_midi_rejected(bytes, sizeof(bytes), SULFUR_STATUS_UNSUPPORTED);
+    memcpy(bytes, two_track_midi, sizeof(bytes));
+    bytes[41] = 0xFFU;
+    bytes[42] = 0xFFU;
+    bytes[43] = 0xFFU;
+    bytes[44] = 0xFFU;
+    expect_midi_rejected(bytes, sizeof(bytes), SULFUR_STATUS_INVALID_ARGUMENT);
+    memcpy(bytes, two_track_midi, sizeof(bytes));
+    bytes[sizeof(bytes) - 3U] = 0x01U;
+    expect_midi_rejected(bytes, sizeof(bytes), SULFUR_STATUS_INVALID_ARGUMENT);
+    sulfur_audio_midi_sequence *sequence = NULL;
+    assert_int_equal(sulfur_audio_midi_sequence_create(NULL, 4U, &sequence), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_audio_midi_sequence_create(two_track_midi, sizeof(two_track_midi), NULL),
+                     SULFUR_STATUS_INVALID_ARGUMENT);
+}
+
+static void test_midi_decoding(void **state)
+{
+    (void)state;
+    size_t codec_count = 0U;
+    const sulfur_audio_codec *const *codecs = sulfur_format_audio_codecs(&codec_count);
+    sulfur_audio_decoder *decoder = NULL;
+    assert_int_equal(sulfur_audio_decoder_open(codecs, codec_count, two_track_midi, sizeof(two_track_midi), &decoder),
+                     SULFUR_STATUS_SUCCESS);
+    sulfur_audio_decoder_info info;
+    assert_int_equal(sulfur_audio_decoder_get_info(decoder, &info), SULFUR_STATUS_SUCCESS);
+    assert_ptr_equal(info.codec, sulfur_audio_midi_codec());
+    assert_int_equal(info.format.sample_rate, 48000U);
+    assert_int_equal(info.format.channel_count, 2U);
+    assert_int_equal(info.frame_count, 60000U);
+
+    static float samples[2 * 60000];
+    sulfur_audio_buffer_view view = {
+        .format = make_format(SULFUR_AUDIO_SAMPLE_F32, SULFUR_AUDIO_INTERLEAVED, 2U, stereo),
+        .planes = {samples}, .frames = 60000U};
+    size_t frames = 0U;
+    assert_int_equal(sulfur_audio_decoder_read(decoder, &view, &frames), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(frames, 60000U);
+    float loudest = 0.0f;
+    for (size_t index = 2U * 1000U; index < 2U * 12000U; index++) {
+        loudest = samples[index] > loudest ? samples[index] : loudest;
+    }
+    assert_true(loudest > 0.05f);
+    for (size_t index = 2U * 40000U; index < 2U * 60000U; index++) {
+        assert_float_equal(samples[index], 0.0f, 0.0f);
+    }
+    assert_int_equal(sulfur_audio_decoder_read(decoder, &view, &frames), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(frames, 0U);
+
+    float again[2 * 2000];
+    sulfur_audio_buffer_view again_view = view;
+    again_view.planes[0] = again;
+    again_view.frames = 2000U;
+    assert_int_equal(sulfur_audio_decoder_seek(decoder, 6000U), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_decoder_read(decoder, &again_view, &frames), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(frames, 2000U);
+    for (size_t index = 0U; index < 2U * 2000U; index++) {
+        assert_float_equal(again[index], samples[2U * 6000U + index], 1e-3);
+    }
+    assert_int_equal(sulfur_audio_decoder_seek(decoder, 60001U), SULFUR_STATUS_INVALID_RANGE);
+
+    assert_int_equal(sulfur_audio_decoder_seek(decoder, 0U), SULFUR_STATUS_SUCCESS);
+    sulfur_audio_resource *resource = NULL;
+    assert_int_equal(sulfur_audio_decoder_create_resource(decoder, NULL, &resource), SULFUR_STATUS_SUCCESS);
+    sulfur_audio_buffer_view stored;
+    assert_int_equal(sulfur_audio_resource_get_view(resource, &stored), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(stored.frames, 60000U);
+    sulfur_audio_resource_destroy(resource);
+    sulfur_audio_decoder_destroy(decoder);
+
+    unsigned char broken[sizeof(two_track_midi)];
+    memcpy(broken, two_track_midi, sizeof(broken));
+    broken[9] = 3U;
+    assert_int_equal(sulfur_audio_decoder_open(codecs, codec_count, broken, sizeof(broken), &decoder),
+                     SULFUR_STATUS_INVALID_ARGUMENT);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
@@ -483,6 +666,9 @@ int main(void)
         cmocka_unit_test(test_wav_encoder_rejects),
         cmocka_unit_test(test_wav_decoder_parsing),
         cmocka_unit_test(test_decode_analyze_reencode),
+        cmocka_unit_test(test_midi_sequence),
+        cmocka_unit_test(test_midi_rejects),
+        cmocka_unit_test(test_midi_decoding),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);
 }

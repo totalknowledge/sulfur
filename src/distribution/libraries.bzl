@@ -42,6 +42,7 @@ SDK_LIBRARIES = {
             ":sulfur_format_svg",
             ":sulfur_format_audio_codec",
             ":sulfur_format_audio_wav",
+            ":sulfur_format_audio_midi",
             ":sulfur_format_audio",
             "@ufbx//:ufbx",
             "@expat//:expat",
