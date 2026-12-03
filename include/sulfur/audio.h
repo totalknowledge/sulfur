@@ -149,6 +149,48 @@ sulfur_status sulfur_audio_buffer_view_silence(const sulfur_audio_buffer_view *v
 sulfur_status sulfur_audio_buffer_view_convert(const sulfur_audio_buffer_view *source,
                                                const sulfur_audio_buffer_view *destination);
 
+/* Resources hold immutable samples that any number of sources share. Create
+ * copies samples in their format. Each retain adds a reference, and destroy
+ * drops one; the last drop frees the samples. Create, retain and destroy
+ * outside real-time execution. Views of a resource are read-only. */
+typedef struct sulfur_audio_resource sulfur_audio_resource;
+
+sulfur_status sulfur_audio_resource_create(const sulfur_audio_buffer_view *samples,
+                                           sulfur_audio_resource **resource);
+sulfur_status sulfur_audio_resource_retain(const sulfur_audio_resource *resource,
+                                           sulfur_audio_resource **reference);
+void sulfur_audio_resource_destroy(sulfur_audio_resource *resource);
+sulfur_status sulfur_audio_resource_get_view(const sulfur_audio_resource *resource,
+                                             sulfur_audio_buffer_view *view);
+
+/* Generators fill destination, which has the generator format, with frames
+ * starting at frame of the source timeline and report how many they made.
+ * Fewer frames than requested end the source. */
+typedef sulfur_status (*sulfur_audio_generate_fn)(void *user, uint64_t frame,
+                                                  const sulfur_audio_buffer_view *destination,
+                                                  size_t *frames_generated);
+
+/* A source supplies samples from a shared resource, which it retains, or from
+ * a generator. Each source has its own position and looping; callers
+ * serialize access to one source. Reads convert into any sample type and
+ * layout with the source's sample rate and channel positions, and fewer
+ * frames than requested mean the end. Resource reads, seeks and looping do
+ * not allocate or block; generator reads are real-time safe when the
+ * generator is. Only resource sources loop. */
+typedef struct sulfur_audio_source sulfur_audio_source;
+
+sulfur_status sulfur_audio_source_create_resource(const sulfur_audio_resource *resource,
+                                                  sulfur_audio_source **source);
+sulfur_status sulfur_audio_source_create_generator(const sulfur_audio_format *format,
+                                                   sulfur_audio_generate_fn generate, void *user,
+                                                   sulfur_audio_source **source);
+void sulfur_audio_source_destroy(sulfur_audio_source *source);
+sulfur_status sulfur_audio_source_get_format(const sulfur_audio_source *source, sulfur_audio_format *format);
+sulfur_status sulfur_audio_source_set_looping(sulfur_audio_source *source, bool looping);
+sulfur_status sulfur_audio_source_seek(sulfur_audio_source *source, uint64_t frame);
+sulfur_status sulfur_audio_source_read(sulfur_audio_source *source, const sulfur_audio_buffer_view *destination,
+                                       size_t *frames_read);
+
 /* Contexts are independent and are not bound to a device, stream or Vulkan.
  * Callers serialize access to one context. Backend descriptors are immutable
  * and borrowed for as long as they are active in a context. A context owns

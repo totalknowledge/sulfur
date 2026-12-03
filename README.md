@@ -2797,6 +2797,32 @@ because resampling and channel mixing are not implemented. Integer output
 rounds to nearest and saturates, and NaN becomes silence. Create and destroy
 buffers on the control side.
 
+### Resources and sources
+
+A `sulfur_audio_resource` holds immutable samples that many sources share.
+`sulfur_audio_resource_create` copies a buffer view in its own format.
+`sulfur_audio_resource_retain` adds a reference and
+`sulfur_audio_resource_destroy` drops one; the last drop frees the samples.
+`sulfur_audio_resource_get_view` returns a read-only view. Resources follow
+the reference counting of Format images. Create, retain and destroy them on
+the control side.
+
+A `sulfur_audio_source` supplies samples. A resource source, from
+`sulfur_audio_source_create_resource`, retains its resource and keeps its own
+position, so several sources play one resource independently.
+`sulfur_audio_source_set_looping` wraps it to frame 0 at the end. A
+generator source, from `sulfur_audio_source_create_generator`, calls a
+`sulfur_audio_generate_fn` with its position on the source timeline to
+produce procedural samples in a format of its choice; a short generation ends
+it. `sulfur_audio_source_read` converts into any sample type and layout with
+the source's sample rate and channel positions, and a short read marks the
+end. `sulfur_audio_source_seek` moves the position. Resource reads, seeks and
+looping neither allocate nor block. Generator reads are real-time safe when
+the generator is. Callers serialize access to one source. Read sources on the
+producer thread and pass the frames to `sulfur_audio_stream_write`,
+`sulfur_audio_stream_write_at` or offline rendering. Audio generates and
+plays procedural sound without any file format code.
+
 Platform backends translate these descriptions at their boundaries. The
 PipeWire column is implemented; the WASAPI and AAudio columns are planned:
 
@@ -2914,7 +2940,11 @@ positions and any sample type and layout. A short read marks the end.
 `sulfur_audio_decoder_seek` moves to a frame. Decoded frames feed
 `sulfur_audio_stream_write`, `sulfur_audio_stream_write_at` and offline
 rendering without a separate engine. Decode on the producer thread, not in
-real-time code.
+real-time code. `sulfur_audio_decoder_create_resource` decodes from the
+current frame to the end into a shared `sulfur_audio_resource` in a chosen
+sample type and layout, or the stored format. With no frames left it returns
+`SULFUR_STATUS_INVALID_RANGE`. An application can decode a file, analyze
+its samples and encode the result without an Audio context or backend.
 
 `sulfur_audio_encoder_create` starts encoding samples in a format the codec
 supports. `sulfur_audio_encoder_write` converts each source's sample type and
@@ -2979,8 +3009,8 @@ Audio separates these responsibilities:
 - Decoding and encoding of audio files belong to the Format subsystem.
 
 The following concepts stay distinct. Only the context, the backend, device
-discovery, formats, buffers, playback streams, the stream clock and offline
-rendering exist today:
+discovery, formats, buffers, resources, sources, playback streams, the
+stream clock and offline rendering exist today:
 
 | Concept | Responsibility |
 | --- | --- |

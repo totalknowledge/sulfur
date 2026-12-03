@@ -37,6 +37,13 @@ sulfur_status sulfur_audio_decoder_read(sulfur_audio_decoder *decoder, const sul
                                         size_t *frames_read);
 sulfur_status sulfur_audio_decoder_seek(sulfur_audio_decoder *decoder, uint64_t frame);
 
+/* Decodes from the current frame to the end into a new shared resource in
+ * format, or in the stored format when format is NULL. format needs the
+ * stored sample rate and channel positions. No remaining frames returns
+ * SULFUR_STATUS_INVALID_RANGE. */
+sulfur_status sulfur_audio_decoder_create_resource(sulfur_audio_decoder *decoder, const sulfur_audio_format *format,
+                                                   sulfur_audio_resource **resource);
+
 /* An encoder stores samples in format, which the codec must support. Writes
  * convert the source's sample type and layout. finish completes the encoded
  * bytes, which stay borrowed until the encoder is destroyed; writes after

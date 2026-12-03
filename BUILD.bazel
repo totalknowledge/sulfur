@@ -204,7 +204,14 @@ cc_library(
 
 cc_library(
     name = "sulfur_audio",
-    srcs = ["src/audio/audio.c", "src/audio/buffer.c", "src/audio/convert.c", "src/audio/format.c"],
+    srcs = [
+        "src/audio/audio.c",
+        "src/audio/buffer.c",
+        "src/audio/convert.c",
+        "src/audio/format.c",
+        "src/audio/resource.c",
+        "src/audio/source.c",
+    ],
     hdrs = ["include/sulfur/audio.h", "src/audio/audio_internal.h"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     includes = ["include"],

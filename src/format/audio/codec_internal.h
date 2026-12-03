@@ -9,6 +9,7 @@ typedef struct audio_codec_output {
     size_t capacity;
 } audio_codec_output;
 
+/* NULL bytes reserves size uninitialized bytes. */
 sulfur_status audio_codec_output_append(audio_codec_output *output, const void *bytes, size_t size);
 
 /* recognize inspects the leading bytes only. open validates the source and
