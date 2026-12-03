@@ -13,7 +13,7 @@ typedef void (*sulfur_audio_capture_fn)(void *target, const sulfur_audio_buffer_
 
 typedef void (*sulfur_audio_devices_changed_fn)(void *target);
 
-void sulfur_audio_stream_report_disconnected(void *target);
+typedef void (*sulfur_audio_stream_lost_fn)(void *target);
 
 struct sulfur_audio_backend {
     sulfur_status (*initialize)(void *user, void **state);
@@ -21,9 +21,11 @@ struct sulfur_audio_backend {
     sulfur_status (*enumerate_devices)(void *state, sulfur_audio_device_report_fn report, void *target);
     sulfur_status (*watch_devices)(void *state, sulfur_audio_devices_changed_fn changed, void *target);
     sulfur_status (*open_playback)(void *state, const sulfur_audio_playback_desc *desc,
-                                   sulfur_audio_render_fn render, void *target, void **stream);
+                                   sulfur_audio_render_fn render, sulfur_audio_stream_lost_fn lost, void *target,
+                                   void **stream);
     sulfur_status (*open_capture)(void *state, const sulfur_audio_capture_desc *desc,
-                                  sulfur_audio_capture_fn capture, void *target, void **stream);
+                                  sulfur_audio_capture_fn capture, sulfur_audio_stream_lost_fn lost, void *target,
+                                  void **stream);
     sulfur_status (*start_stream)(void *stream);
     sulfur_status (*stop_stream)(void *stream);
     void (*close_stream)(void *stream);

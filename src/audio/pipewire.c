@@ -493,6 +493,7 @@ typedef struct pipewire_stream {
     uint32_t planes;
     sulfur_audio_render_fn render;
     sulfur_audio_capture_fn capture;
+    sulfur_audio_stream_lost_fn lost;
     void *target;
     enum pw_stream_state stream_state;
     bool connected;
@@ -556,7 +557,7 @@ static void stream_state_changed(void *data, enum pw_stream_state old, enum pw_s
     stream->stream_state = state;
     if (stream->connected && (state == PW_STREAM_STATE_ERROR ||
                               (state == PW_STREAM_STATE_UNCONNECTED && old != PW_STREAM_STATE_UNCONNECTED))) {
-        sulfur_audio_stream_report_disconnected(stream->target);
+        stream->lost(stream->target);
     }
     pw_thread_loop_signal(stream->state->thread_loop, false);
 }
@@ -758,13 +759,15 @@ static sulfur_status open_stream(pipewire_state *state, sulfur_audio_device_id d
 }
 
 static sulfur_status pipewire_open_playback(void *opaque, const sulfur_audio_playback_desc *desc,
-                                            sulfur_audio_render_fn render, void *target, void **result)
+                                            sulfur_audio_render_fn render, sulfur_audio_stream_lost_fn lost,
+                                            void *target, void **result)
 {
     pipewire_stream *playback = calloc(1, sizeof(*playback));
     if (playback == NULL) {
         return SULFUR_STATUS_ALLOCATION_FAILED;
     }
     playback->render = render;
+    playback->lost = lost;
     playback->target = target;
     sulfur_status status = open_stream(opaque, desc->device, &desc->format, false, playback);
     if (status == SULFUR_STATUS_SUCCESS) {
@@ -774,13 +777,15 @@ static sulfur_status pipewire_open_playback(void *opaque, const sulfur_audio_pla
 }
 
 static sulfur_status pipewire_open_capture(void *opaque, const sulfur_audio_capture_desc *desc,
-                                           sulfur_audio_capture_fn capture, void *target, void **result)
+                                           sulfur_audio_capture_fn capture, sulfur_audio_stream_lost_fn lost,
+                                           void *target, void **result)
 {
     pipewire_stream *recording = calloc(1, sizeof(*recording));
     if (recording == NULL) {
         return SULFUR_STATUS_ALLOCATION_FAILED;
     }
     recording->capture = capture;
+    recording->lost = lost;
     recording->target = target;
     sulfur_status status = open_stream(opaque, desc->device, &desc->format, true, recording);
     if (status == SULFUR_STATUS_SUCCESS) {

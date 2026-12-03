@@ -23,6 +23,7 @@ typedef struct test_backend_probe {
     sulfur_audio_playback_desc opened;
     sulfur_audio_render_fn render;
     void *render_target;
+    sulfur_audio_stream_lost_fn lost;
     sulfur_audio_capture_desc captured;
     sulfur_audio_capture_fn capture;
     void *capture_target;
@@ -106,7 +107,8 @@ static sulfur_status test_backend_watch_devices(void *state, sulfur_audio_device
 }
 
 static sulfur_status test_backend_open_playback(void *state, const sulfur_audio_playback_desc *desc,
-                                                sulfur_audio_render_fn render, void *target, void **stream)
+                                                sulfur_audio_render_fn render, sulfur_audio_stream_lost_fn lost,
+                                                void *target, void **stream)
 {
     test_backend_state *backend_state = state;
     test_backend_probe *probe = backend_state->probe;
@@ -116,13 +118,15 @@ static sulfur_status test_backend_open_playback(void *state, const sulfur_audio_
     }
     probe->opened = *desc;
     probe->render = render;
+    probe->lost = lost;
     probe->render_target = target;
     *stream = probe;
     return SULFUR_STATUS_SUCCESS;
 }
 
 static sulfur_status test_backend_open_capture(void *state, const sulfur_audio_capture_desc *desc,
-                                               sulfur_audio_capture_fn capture, void *target, void **stream)
+                                               sulfur_audio_capture_fn capture, sulfur_audio_stream_lost_fn lost,
+                                               void *target, void **stream)
 {
     test_backend_state *backend_state = state;
     test_backend_probe *probe = backend_state->probe;
@@ -132,6 +136,7 @@ static sulfur_status test_backend_open_capture(void *state, const sulfur_audio_c
     }
     probe->captured = *desc;
     probe->capture = capture;
+    probe->lost = lost;
     probe->capture_target = target;
     *stream = probe;
     return SULFUR_STATUS_SUCCESS;
@@ -1203,7 +1208,7 @@ static void test_device_events(void **state)
     assert_float_equal(block[3], -0.25f, 0.0f);
     assert_float_equal(block[4], 0.0f, 0.0f);
 
-    sulfur_audio_stream_report_disconnected(probe.render_target);
+    probe.lost(probe.render_target);
     expect_stream_state(headset, SULFUR_AUDIO_STREAM_DISCONNECTED);
     probe.open_result = SULFUR_STATUS_INITIALIZATION_FAILED;
     closed = probe.close_calls;

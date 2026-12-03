@@ -3434,9 +3434,9 @@ The backend abstraction is private to the implementation in
 `open_playback` and `open_capture` hooks, which need the `start_stream`,
 `stop_stream` and `close_stream` group, and backend user data. A capture
 stream calls a capture callback on the backend's real-time thread with each
-filled device buffer and the time its first frame entered the input. A
-backend that loses a stream calls `sulfur_audio_stream_report_disconnected`
-with the stream's callback target, from any thread. A playback stream calls a render callback on the
+filled device buffer and the time its first frame entered the input. Both
+hooks also receive a lost callback, which a backend that loses a stream
+calls with the stream's callback target, from any thread. A playback stream calls a render callback on the
 backend's real-time thread to fill each device buffer from the generic
 queue. The backend passes the monotonic time at which the buffer's first
 frame reaches the output, or 0 when it cannot tell. The generic stream

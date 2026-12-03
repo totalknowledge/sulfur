@@ -503,6 +503,8 @@ static bool device_available(const sulfur_audio_context *context, sulfur_audio_d
            (info.directions & direction) != 0U;
 }
 
+static void stream_lost(void *target);
+
 static sulfur_status open_backend_stream(sulfur_audio_stream *stream)
 {
     const sulfur_audio_backend *backend = stream->context->backend;
@@ -510,11 +512,11 @@ static sulfur_status open_backend_stream(sulfur_audio_stream *stream)
     if (stream->direction == SULFUR_AUDIO_DEVICE_CAPTURE) {
         const sulfur_audio_capture_desc desc = {
             .device = stream->device, .format = stream->storage.format, .queue_frames = stream->capacity};
-        return backend->open_capture(state, &desc, stream_capture, stream, &stream->backend_stream);
+        return backend->open_capture(state, &desc, stream_capture, stream_lost, stream, &stream->backend_stream);
     }
     const sulfur_audio_playback_desc desc = {
         .device = stream->device, .format = stream->storage.format, .queue_frames = stream->capacity};
-    return backend->open_playback(state, &desc, stream_render, stream, &stream->backend_stream);
+    return backend->open_playback(state, &desc, stream_render, stream_lost, stream, &stream->backend_stream);
 }
 
 static sulfur_status open_stream(sulfur_audio_context *context, uint32_t direction, sulfur_audio_device_id device,
@@ -661,7 +663,7 @@ sulfur_status sulfur_audio_stream_get_device(const sulfur_audio_stream *stream, 
     return SULFUR_STATUS_SUCCESS;
 }
 
-void sulfur_audio_stream_report_disconnected(void *target)
+static void stream_lost(void *target)
 {
     sulfur_audio_stream *stream = target;
     atomic_store_explicit(&stream->disconnected, true, memory_order_release);
@@ -957,21 +959,25 @@ static sulfur_status offline_open(void **stream)
 }
 
 static sulfur_status offline_open_playback(void *state, const sulfur_audio_playback_desc *desc,
-                                           sulfur_audio_render_fn render, void *target, void **stream)
+                                           sulfur_audio_render_fn render, sulfur_audio_stream_lost_fn lost,
+                                           void *target, void **stream)
 {
     (void)state;
     (void)desc;
     (void)render;
+    (void)lost;
     (void)target;
     return offline_open(stream);
 }
 
 static sulfur_status offline_open_capture(void *state, const sulfur_audio_capture_desc *desc,
-                                          sulfur_audio_capture_fn capture, void *target, void **stream)
+                                          sulfur_audio_capture_fn capture, sulfur_audio_stream_lost_fn lost,
+                                          void *target, void **stream)
 {
     (void)state;
     (void)desc;
     (void)capture;
+    (void)lost;
     (void)target;
     return offline_open(stream);
 }
