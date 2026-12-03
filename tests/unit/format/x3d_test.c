@@ -3614,6 +3614,124 @@ static void test_time_sensor_inline(void **state)
     sulfur_scene_destroy(scene);
 }
 
+static unsigned char tone_wav[44 + 4800 * 2];
+
+static void put_le(unsigned char *bytes, uint32_t value, unsigned size)
+{
+    for (unsigned i = 0; i < size; ++i) bytes[i] = (unsigned char)(value >> (8 * i));
+}
+
+static sulfur_status resolve_tone(const char *source, const char *reference, size_t max_bytes, void *user,
+    sulfur_asset_resource *resource, sulfur_asset_location *location)
+{
+    (void)source;
+    (void)user;
+    if (strcmp(reference,"tone.wav") != 0 || sizeof(tone_wav) > max_bytes) {
+        snprintf(location->failure_reason,sizeof(location->failure_reason),"Not found");
+        return SULFUR_STATUS_TRANSFER_FAILED;
+    }
+    memcpy(tone_wav,"RIFF",4);
+    put_le(tone_wav + 4,sizeof(tone_wav) - 8,4);
+    memcpy(tone_wav + 8,"WAVEfmt ",8);
+    put_le(tone_wav + 16,16,4);
+    put_le(tone_wav + 20,1,2);
+    put_le(tone_wav + 22,1,2);
+    put_le(tone_wav + 24,48000,4);
+    put_le(tone_wav + 28,96000,4);
+    put_le(tone_wav + 32,2,2);
+    put_le(tone_wav + 34,16,2);
+    memcpy(tone_wav + 36,"data",4);
+    put_le(tone_wav + 40,4800 * 2,4);
+    for (size_t i = 0; i < 4800; ++i) put_le(tone_wav + 44 + 2 * i,16384,2);
+    *resource = (sulfur_asset_resource){.data = tone_wav,.size = sizeof(tone_wav)};
+    *location = (sulfur_asset_location){.resolved = "https://example.test/models/tone.wav",
+        .effective = "https://example.test/models/tone.wav"};
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static void stereo_energy(sulfur_audio_renderer *renderer, uint64_t frame, double *left, double *right)
+{
+    static float samples[2][1024];
+    sulfur_audio_buffer_view view = {.format = {.sample_type = SULFUR_AUDIO_SAMPLE_F32,.layout = SULFUR_AUDIO_PLANAR,
+        .sample_rate = 48000,.channel_count = 2,.channels = {SULFUR_AUDIO_CHANNEL_FRONT_LEFT,SULFUR_AUDIO_CHANNEL_FRONT_RIGHT}},
+        .planes = {samples[0],samples[1]},.frames = 1024};
+    assert_int_equal(sulfur_audio_renderer_render(renderer,frame,&view),SULFUR_STATUS_SUCCESS);
+    *left = *right = 0;
+    for (size_t i = 0; i < 1024; ++i) {
+        *left += (double)samples[0][i] * samples[0][i];
+        *right += (double)samples[1][i] * samples[1][i];
+    }
+}
+
+static void test_sound_audio_clip(void **state)
+{
+    (void)state;
+    const sulfur_x3d_config config = {.resolve_relative = resolve_tone};
+    const char xml[] = "<X3D profile='Immersive' version='3.3'><Scene><Viewpoint position='0 0 10'/>"
+        "<Transform translation='3 0 0'><Sound DEF='Speaker' minFront='5' minBack='5' maxFront='50' maxBack='50' "
+        "priority='1'><AudioClip DEF='Tone' description='Tone' loop='true' "
+        "url='&quot;missing.wav&quot; &quot;tone.wav&quot;'/></Sound></Transform></Scene></X3D>";
+    sulfur_x3d_document *document;
+    assert_int_equal(load(xml,&config,NULL,&document),SULFUR_STATUS_SUCCESS);
+    sulfur_x3d *model;
+    assert_int_equal(sulfur_x3d_document_convert(document,NULL,&model),SULFUR_STATUS_SUCCESS);
+    sulfur_x3d_document_destroy(document);
+    const sulfur_x3d_scene_info *info = sulfur_x3d_get_scene_info(model);
+    assert_int_equal(info->unsupported_count,0);
+    assert_int_equal(info->diagnostic_count,1);
+    assert_true(info->diagnostics[0].recovered);
+    assert_int_equal(info->diagnostics[0].kind,SULFUR_X3D_DIAGNOSTIC_IO);
+    assert_string_equal(info->diagnostics[0].node,"AudioClip");
+
+    sulfur_scene_instance *instance;
+    assert_int_equal(sulfur_scene_instance_create(sulfur_x3d_get_scene(model),&instance),SULFUR_STATUS_SUCCESS);
+    sulfur_x3d_runtime *runtime;
+    assert_int_equal(sulfur_x3d_runtime_create(model,instance,&runtime),SULFUR_STATUS_SUCCESS);
+    sulfur_audio_layout stereo;
+    assert_int_equal(sulfur_audio_layout_get_standard(SULFUR_AUDIO_LAYOUT_STEREO,&stereo),SULFUR_STATUS_SUCCESS);
+    sulfur_audio_renderer *renderer;
+    assert_int_equal(sulfur_audio_renderer_create(&stereo,48000,4,&renderer),SULFUR_STATUS_SUCCESS);
+    const sulfur_x3d_audio_config audio = {.renderer = renderer,.sample_rate = 48000,.time_origin = 10};
+    assert_int_equal(sulfur_x3d_runtime_enable_audio(NULL,&audio),SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_x3d_runtime_enable_audio(runtime,&(sulfur_x3d_audio_config){.sample_rate = 48000}),
+        SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_x3d_runtime_enable_audio(runtime,&audio),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_runtime_enable_audio(runtime,&audio),SULFUR_STATUS_INVALID_ARGUMENT);
+    size_t elements = 0;
+    assert_int_equal(sulfur_audio_renderer_element_count(renderer,&elements),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(elements,0);
+    assert_int_equal(sulfur_x3d_runtime_step(runtime,10,1),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_renderer_element_count(renderer,&elements),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(elements,1);
+    double left, right;
+    stereo_energy(renderer,0,&left,&right);
+    assert_true(right > 0 && right > 4 * left);
+    stereo_energy(renderer,48000,&left,&right);
+    assert_true(right > 0);
+
+    sulfur_x3d_runtime_destroy(runtime);
+    assert_int_equal(sulfur_audio_renderer_element_count(renderer,&elements),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(elements,0);
+    sulfur_audio_renderer_destroy(renderer);
+    sulfur_scene_instance_destroy(instance);
+    sulfur_x3d_destroy(model);
+
+    assert_int_equal(load("<X3D profile='Immersive' version='3.3'><Scene><Sound intensity='2' minFront='4' maxFront='2'>"
+        "<AudioClip pitch='0' url='&quot;missing.wav&quot;'/><MovieTexture/></Sound></Scene></X3D>",&config,NULL,&document),
+        SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_document_convert(document,NULL,&model),SULFUR_STATUS_SUCCESS);
+    sulfur_x3d_document_destroy(document);
+    info = sulfur_x3d_get_scene_info(model);
+    assert_int_equal(info->unsupported_count,5);
+    bool movie = false;
+    for (size_t i = 0; i < info->diagnostic_count; ++i) {
+        movie |= strcmp(info->diagnostics[i].node,"MovieTexture") == 0;
+        assert_false(info->diagnostics[i].recovered);
+    }
+    assert_true(movie);
+    sulfur_x3d_destroy(model);
+}
+
 static void test_interpolator_nodes(void **state)
 {
     (void)state;
@@ -6297,6 +6415,7 @@ int main(void)
         cmocka_unit_test(test_background_hierarchy),
         cmocka_unit_test(test_time_sensor_playback),
         cmocka_unit_test(test_time_sensor_inline),
+        cmocka_unit_test(test_sound_audio_clip),
         cmocka_unit_test(test_conformance_diagnostics), cmocka_unit_test(test_conformance_runtime_updates),
         cmocka_unit_test(test_conformance_time_sensor_chain),
         cmocka_unit_test(test_routes), cmocka_unit_test(test_script_routes), cmocka_unit_test(test_script_scene_access),

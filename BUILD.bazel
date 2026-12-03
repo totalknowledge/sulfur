@@ -546,7 +546,7 @@ cc_library(
     hdrs = ["include/sulfur/format/x3d_static_scene.h"],
     includes = ["include"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
-    deps = [":libsulfur_core", ":sulfur_animation", ":sulfur_embed_sandbox", ":sulfur_event", ":sulfur_input", ":sulfur_format_image", ":sulfur_format_asset", ":sulfur_format_model", ":sulfur_mesh", ":sulfur_format_x3d", ":sulfur_scene", ":sulfur_text"],
+    deps = [":libsulfur_core", ":sulfur_animation", ":sulfur_embed_sandbox", ":sulfur_event", ":sulfur_input", ":sulfur_format_image", ":sulfur_format_asset", ":sulfur_format_model", ":sulfur_mesh", ":sulfur_format_x3d", ":sulfur_scene", ":sulfur_text", ":sulfur_audio", ":sulfur_format_audio", ":sulfur_scene_audio"],
     implementation_deps = ["@expat//:expat"],
     visibility = ["//visibility:public"],
 )

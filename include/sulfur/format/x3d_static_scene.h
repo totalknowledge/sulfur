@@ -3,6 +3,7 @@
 
 #include <sulfur/execution_policy.h>
 
+#include <sulfur/audio.h>
 #include <sulfur/format/x3d.h>
 #include <sulfur/event.h>
 #include <sulfur/input.h>
@@ -251,6 +252,14 @@ typedef struct sulfur_x3d_script_config {
 typedef struct sulfur_x3d_script_stats {
     size_t declared, initializing, initialized, running, failed, unavailable, loading;
 } sulfur_x3d_script_stats;
+typedef struct sulfur_x3d_audio_config {
+    sulfur_audio_renderer *renderer;
+    uint32_t sample_rate;
+    double time_origin;
+    size_t max_sounds;
+} sulfur_x3d_audio_config;
+
+sulfur_status sulfur_x3d_runtime_enable_audio(sulfur_x3d_runtime *runtime, const sulfur_x3d_audio_config *config);
 sulfur_status sulfur_x3d_runtime_enable_scripts(sulfur_x3d_runtime *runtime, const sulfur_x3d_script_config *config);
 sulfur_x3d_script_stats sulfur_x3d_runtime_script_stats(const sulfur_x3d_runtime *runtime);
 bool sulfur_x3d_runtime_scripts_pending(const sulfur_x3d_runtime *runtime);
@@ -268,20 +277,16 @@ void sulfur_x3d_runtime_trace(sulfur_x3d_runtime *runtime, bool enabled);
 const sulfur_x3d_route_trace *sulfur_x3d_runtime_get_trace(const sulfur_x3d_runtime *runtime, uint32_t route);
 
 sulfur_status sulfur_x3d_get_binding(const sulfur_x3d *model, uint32_t source_node, sulfur_x3d_binding *binding);
-/* Reports Scene resource indices and the definition from the first authored instance. */
 sulfur_status sulfur_x3d_get_document_binding(const sulfur_x3d *model, uint32_t document_index,
     uint32_t source_node, sulfur_x3d_binding *binding);
 const sulfur_mesh *sulfur_x3d_get_explicit_mesh(const sulfur_x3d *model, uint32_t source_node);
 const sulfur_spatial_text *sulfur_x3d_get_text(const sulfur_x3d *model, uint32_t source_node);
 const char *sulfur_x3d_get_font_language(const sulfur_x3d *model, uint32_t source_node);
-/* Borrowed until the model is destroyed. A mapping without a texture has texture_node == UINT32_MAX. */
 const sulfur_x3d_material_texture *sulfur_x3d_get_material_texture(
     const sulfur_x3d *model, uint32_t material_node, const char *field);
 sulfur_status sulfur_x3d_document_convert(const sulfur_x3d_document *document,
     sulfur_x3d_document_diagnostic *diagnostic, sulfur_x3d **model);
 const sulfur_x3d_scene_info *sulfur_x3d_get_scene_info(const sulfur_x3d *model);
-/* Scene node IDs combine the source document index (high 32 bits) and node ID.
- * The returned source location is borrowed until the model is destroyed. */
 const char *sulfur_x3d_get_document_source(const sulfur_x3d *model, uint32_t document_index);
 sulfur_status sulfur_x3d_get_viewpoint(const sulfur_x3d *model, uint32_t index, uint32_t *occurrence);
 sulfur_status sulfur_x3d_select_viewpoint(const sulfur_x3d *model, sulfur_scene_instance *instance, uint32_t index);
@@ -294,8 +299,6 @@ sulfur_status sulfur_x3d_load_memory(const void *data, size_t size, const sulfur
     sulfur_x3d_diagnostic *diagnostic, sulfur_x3d **document);
 sulfur_status sulfur_x3d_load_file(const char *path, const sulfur_x3d_limits *limits,
     sulfur_x3d_diagnostic *diagnostic, sulfur_x3d **document);
-/* The asset and its mesh data are borrowed until sulfur_x3d_destroy. Destroy
- * any instances and renderers using the asset before destroying the document. */
 const sulfur_scene_asset *sulfur_x3d_get_scene(const sulfur_x3d *document);
 void sulfur_x3d_destroy(sulfur_x3d *document);
 

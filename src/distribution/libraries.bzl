@@ -53,7 +53,7 @@ SDK_LIBRARIES = {
     },
     "format-x3d": {
         "owners": [":sulfur_format_x3d", ":sulfur_format_x3d_static_scene"],
-        "requires": ["format", "scene", "math", "embed", "core"],
+        "requires": ["format", "scene-audio", "scene", "audio", "math", "embed", "core"],
         "linkopts": ["-lm"],
         "symbol": "sulfur_x3d_document_destroy",
     },

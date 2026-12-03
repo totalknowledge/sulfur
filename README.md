@@ -1509,6 +1509,44 @@ supports up to 1,024 distinct sensors. `sulfur_time_sensors_deadline` returns
 an absolute timestamp for a single application timer, or infinity when
 idle. Reset or destruction releases playback state. [X3D Time component](https://www.web3d.org/specifications/X3Dv4/ISO-IEC19775-1v4-IS/Part01/components/time.html)
 
+### X3D Sound and AudioClip
+
+X3D conversion turns each `Sound` into a Scene node and its `AudioClip` source
+into a time-dependent child, so Sound plays through Audio while Scene and Audio
+stay independent of each other. `//:sulfur_format_x3d_static_scene` links
+`//:sulfur_scene_audio`, and `libsulfur-format-x3d` requires
+`libsulfur-scene-audio` and `libsulfur-audio`.
+
+Conversion fetches the AudioClip `url` candidates in order and decodes the
+first one any `sulfur_format_audio_codecs` codec recognizes, such as WAV or a
+Standard MIDI File. The clip is stored as one mono 16-bit channel at its own
+sample rate, because a Sound is a point source. Low-frequency channels are left
+out of the mix unless the source has nothing else. Sources are limited to
+16 MiB and decoded clips to 64 MiB per document. A failed candidate is a
+recovered diagnostic when a later one decodes, and an unsupported diagnostic
+when none does. `load` FALSE skips the fetch.
+
+Sound `location`, `direction`, `intensity`, `spatialize` and the four
+ellipsoid ranges become a `sulfur_scene_audio_emitter`. `enabled` FALSE plays
+the Sound silently, and AudioClip `gain` scales `intensity`. Intensity outside
+0 to 1, minimum ranges above their maximum and a pitch that is not positive are
+corrected and reported. `priority` is accepted; every Sound is rendered. A
+MovieTexture source is reported as unsupported.
+
+AudioClip `startTime`, `stopTime`, `pauseTime`, `resumeTime`, `loop` and
+`enabled` follow the TimeSensor rules above with a cycle interval of the clip
+duration divided by `pitch`. A looping clip whose start time has passed starts
+when the runtime first steps, as the Snowman example's music does.
+
+`sulfur_x3d_runtime_enable_audio` connects a runtime to a
+`sulfur_audio_renderer`. `sulfur_x3d_audio_config` names the renderer, its
+sample rate, the X3D time that is renderer frame 0, and the most Sound
+occurrences to play, 64 when zero. Each step then starts, pauses, resumes and
+stops one sound per Sound occurrence as its AudioClip changes state, moves each
+emitter with its occurrence and places the listener at the bound viewpoint.
+Occurrences beyond the limit stay silent and produce one runtime diagnostic.
+Render the renderer on the thread that steps the runtime, or serialize the two.
+
 ### X3D Interpolators
 
 The shared CPU Animation library samples scalar and Cartesian position keys,
