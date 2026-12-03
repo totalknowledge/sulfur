@@ -2,7 +2,7 @@
 #define SULFUR_GRAPHICS_MESH_H
 
 #include <sulfur/animation.h>
-#include <sulfur/format/mesh.h>
+#include <sulfur/mesh.h>
 #include <sulfur/graphics.h>
 #include <sulfur/compute.h>
 

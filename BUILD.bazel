@@ -1,9 +1,9 @@
+load("//:src/distribution/archives.bzl", "sdk_libraries")
+load("//tests/integration/format:hygiene.bzl", "repository_hygiene_test")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
-load("@rules_cc//cc:cc_shared_library.bzl", "cc_shared_library")
 
-SULFUR_RELEASE_VERSION = "0.26.1202"
-SULFUR_RELEASE_MAJOR = "0"
+exports_files(["MODULE.bazel"])
 
 cc_library(
     name = "sulfur_execution_policy",
@@ -213,8 +213,8 @@ cc_library(
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     includes = ["include", "src"],
     linkopts = ["-lm"],
-    deps = [":sulfur_status"],
     visibility = ["//visibility:public"],
+    deps = [":sulfur_format_asset", ":sulfur_status"],
 )
 
 cc_library(
@@ -286,13 +286,19 @@ cc_library(
 )
 
 cc_library(
-    name = "sulfur_mesh_types",
-    srcs = ["src/mesh.c"],
-    hdrs = ["include/sulfur/mesh.h"],
+    name = "sulfur_mesh",
+    srcs = ["src/mesh/builder.c", "src/mesh/validation.c"],
+    hdrs = ["include/sulfur/mesh.h", "src/mesh/mesh_internal.h"],
     includes = ["include"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     deps = [":sulfur_appearance", ":sulfur_math_native"],
     linkstatic = True,
+    visibility = ["//visibility:public"],
+)
+
+alias(
+    name = "sulfur_mesh_types",
+    actual = ":sulfur_mesh",
     visibility = ["//visibility:public"],
 )
 
@@ -302,17 +308,15 @@ cc_library(
     hdrs = ["include/sulfur/scene.h"],
     includes = ["include"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
-    deps = [":sulfur_appearance", ":sulfur_mesh_types", ":sulfur_math_native", ":sulfur_scheduler_native"],
+    deps = [":sulfur_appearance", ":sulfur_mesh", ":sulfur_math_native", ":sulfur_scheduler_native"],
     visibility = ["//visibility:public"],
 )
 
 cc_library(
     name = "sulfur_format_mesh",
-    srcs = ["src/format/mesh.c"],
-    hdrs = ["include/sulfur/format/mesh.h", "src/format/mesh_internal.h"],
-    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    hdrs = ["include/sulfur/format/mesh.h"],
     includes = ["include"],
-    deps = [":sulfur_format_image", ":sulfur_math_native", ":sulfur_mesh_types"],
+    deps = [":sulfur_format_image", ":sulfur_mesh"],
     visibility = ["//visibility:public"],
 )
 
@@ -322,7 +326,7 @@ cc_library(
     hdrs = ["include/sulfur/format/obj.h"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     includes = ["include"],
-    deps = [":sulfur_format_image", ":sulfur_format_mesh", ":sulfur_math_native"],
+    deps = [":sulfur_format_asset", ":sulfur_format_image", ":sulfur_mesh", ":sulfur_math_native"],
     visibility = ["//visibility:public"],
 )
 
@@ -350,7 +354,7 @@ cc_library(
     hdrs = ["include/sulfur/format/fbx.h", "include/sulfur/format/scene.h"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     includes = ["include"],
-    deps = [":sulfur_format_asset", ":sulfur_animation", ":sulfur_format_image", ":sulfur_format_mesh", ":sulfur_scene"],
+    deps = [":sulfur_format_asset", ":sulfur_animation", ":sulfur_format_image", ":sulfur_mesh", ":sulfur_scene"],
     implementation_deps = ["@ufbx//:ufbx"],
     visibility = ["//visibility:public"],
 )
@@ -361,15 +365,40 @@ cc_library(
     hdrs = ["include/sulfur/format/model.h"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     includes = ["include"],
-    deps = [":sulfur_format_fbx", ":sulfur_format_obj", ":sulfur_math_native"],
+    deps = [":sulfur_format_asset", ":sulfur_format_fbx", ":sulfur_format_gltf", ":sulfur_format_obj", ":sulfur_math_native"],
     visibility = ["//visibility:public"],
 )
 
 cc_library(
     name = "sulfur_format_asset",
+    srcs = ["src/format/asset/data_uri.c", "src/format/asset/filesystem.c", "src/format/asset/resource.c"],
+    textual_hdrs = ["src/format/asset_io_internal.h"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     hdrs = ["include/sulfur/format/asset.h"],
     includes = ["include"],
     deps = [":sulfur_status"],
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "sulfur_format_gltf",
+    srcs = [
+        "src/format/gltf/accessor.c",
+        "src/format/gltf/buffer.c",
+        "src/format/gltf/gltf.c",
+        "src/format/gltf/gltf_internal.h",
+        "src/format/gltf/inspect.c",
+        "src/format/gltf/json.c",
+        "src/format/gltf/mesh.c",
+        "src/format/gltf/validation.c",
+    ],
+    hdrs = ["include/sulfur/format/gltf.h"],
+    textual_hdrs = ["src/format/gltf/dispatch.h"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    includes = ["include"],
+    deps = [":sulfur_format_asset", ":sulfur_mesh"],
+    implementation_deps = ["@cgltf//:cgltf"],
+    linkopts = ["-lm"],
     visibility = ["//visibility:public"],
 )
 
@@ -380,7 +409,8 @@ cc_library(
     hdrs = ["include/sulfur/format/x3d.h"],
     includes = ["include"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
-    deps = [":sulfur_format_asset", ":sulfur_format_image", "@expat//:expat"],
+    deps = [":sulfur_format_asset", ":sulfur_format_image"],
+    implementation_deps = ["@expat//:expat"],
     visibility = ["//visibility:public"],
 )
 
@@ -391,7 +421,7 @@ cc_library(
     textual_hdrs = ["src/text/font_internal.h"],
     includes = ["include", "src"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
-    deps = [":sulfur_format_mesh"],
+    deps = [":sulfur_mesh"],
     visibility = ["//visibility:public"],
 )
 
@@ -401,7 +431,8 @@ cc_library(
     hdrs = ["include/sulfur/format/x3d_static_scene.h"],
     includes = ["include"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
-    deps = [":sulfur_animation", ":sulfur_embed_sandbox", ":sulfur_event", ":sulfur_input", ":sulfur_format_image", ":sulfur_format_mesh", ":sulfur_format_x3d", ":sulfur_scene", ":sulfur_text", "@expat//:expat"],
+    deps = [":libsulfur_core", ":sulfur_animation", ":sulfur_embed_sandbox", ":sulfur_event", ":sulfur_input", ":sulfur_format_image", ":sulfur_format_asset", ":sulfur_mesh", ":sulfur_format_x3d", ":sulfur_scene", ":sulfur_text"],
+    implementation_deps = ["@expat//:expat"],
     visibility = ["//visibility:public"],
 )
 
@@ -418,7 +449,8 @@ cc_library(
     ],
     includes = ["include", "src"],
     linkopts = ["-lm"],
-    deps = [":sulfur_format_image", ":sulfur_format_obj", ":sulfur_math_native", "@expat//:expat"],
+    deps = [":sulfur_format_image", ":sulfur_format_obj", ":sulfur_math_native"],
+    implementation_deps = ["@expat//:expat"],
     visibility = ["//visibility:public"],
 )
 
@@ -428,7 +460,7 @@ cc_library(
     hdrs = ["include/sulfur/graphics_svg.h"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     includes = ["include", "src"],
-    deps = [":sulfur_format_image", ":sulfur_format_svg", ":sulfur_graphics"],
+    deps = [":sulfur_format_asset", ":sulfur_format_image", ":sulfur_format_svg", ":sulfur_graphics"],
     visibility = ["//visibility:public"],
 )
 
@@ -973,8 +1005,8 @@ cc_library(
     deps = [
         ":sulfur_scheduler_native",
         ":sulfur_status",
-        "//external/vulkan:vulkan_headers",
-        "//external/vulkan:vulkan_loader",
+        "@vulkan_sdk_tools//:vulkan_headers",
+        "@vulkan_sdk_tools//:vulkan_loader",
     ],
     visibility = ["//tests/integration/math:__pkg__"],
 )
@@ -1020,14 +1052,13 @@ cc_library(
         "-Wextra",
         "-Wpedantic",
         "-Werror",
-        "-Iexternal/vulkan/1.4.363.1/x86_64/include",
     ],
     includes = ["include", "src", "src/device", "src/memory", "src/compute", "src/scheduler", "src/math"],
     linkopts = ["-lm", "-lpthread"],
     deps = [
         ":sulfur_execution_runtime",
         ":sulfur_math_native",
-        "//external/vulkan:vulkan_headers",
+        "@vulkan_sdk_tools//:vulkan_headers",
     ],
     linkstatic = True,
     visibility = ["//visibility:public"],
@@ -1108,7 +1139,7 @@ cc_library(
     ],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     includes = ["include", "src"],
-    deps = [":sulfur", ":sulfur_appearance", ":sulfur_format_image", ":sulfur_format_mesh", ":sulfur_text"],
+    deps = [":sulfur", ":sulfur_appearance", ":sulfur_format_image", ":sulfur_mesh", ":sulfur_text"],
     linkstatic = True,
     visibility = ["//visibility:public"],
 )
@@ -1134,7 +1165,7 @@ cc_library(
     hdrs = ["include/sulfur/graphics_mesh.h"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     includes = ["include", "src"],
-    deps = [":sulfur", ":sulfur_animation", ":sulfur_execution_runtime", ":sulfur_format_image", ":sulfur_format_mesh", ":sulfur_graphics"],
+    deps = [":sulfur", ":sulfur_animation", ":sulfur_execution_runtime", ":sulfur_format_image", ":sulfur_mesh", ":sulfur_graphics"],
     visibility = ["//visibility:public"],
 )
 
@@ -1174,7 +1205,7 @@ cc_library(
     name = "device_internal_headers",
     hdrs = ["src/device/device_internal.h"],
     strip_include_prefix = "src",
-    deps = ["//external/vulkan:vulkan_headers"],
+    deps = ["@vulkan_sdk_tools//:vulkan_headers"],
     visibility = ["//tests/unit:__pkg__"],
 )
 
@@ -1184,7 +1215,7 @@ cc_library(
     strip_include_prefix = "src",
     deps = [
         ":memory_internal_headers",
-        "//external/vulkan:vulkan_headers",
+        "@vulkan_sdk_tools//:vulkan_headers",
     ],
     visibility = ["//tests/unit:__pkg__"],
 )
@@ -1195,7 +1226,7 @@ cc_library(
     strip_include_prefix = "src",
     deps = [
         ":device_internal_headers",
-        "//external/vulkan:vulkan_headers",
+        "@vulkan_sdk_tools//:vulkan_headers",
     ],
     visibility = ["//tests/unit:__pkg__"],
 )
@@ -1203,7 +1234,7 @@ cc_library(
 filegroup(
     name = "math_architecture_sources",
     srcs = ["BUILD.bazel", "include/sulfur/math.h"] +
-           glob(["include/sulfur/math/*.h", "src/math/**/*.c", "src/math/**/*.h"]),
+           glob(["include/sulfur/math/*.h", "src/math/**/*.c", "src/math/**/*.h", "src/mesh/*.c"]),
     visibility = ["//tests/integration/math:__pkg__"],
 )
 
@@ -1221,26 +1252,72 @@ cc_library(
 
 cc_library(
     name = "libsulfur_core",
-    srcs = ["src/status.c", "src/version.c"],
-    hdrs = ["include/sulfur/status.h", "include/sulfur/version.h"],
+    srcs = ["src/version.c"],
+    hdrs = ["include/sulfur/version.h"],
+    deps = [":sulfur_status", "@sulfur_release//:version_values"],
     includes = ["include"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror", "-ffunction-sections", "-fdata-sections"],
     linkstatic = True,
     visibility = ["//visibility:public"],
 )
 
-cc_shared_library(
-    name = "libsulfur_core_shared",
-    shared_lib_name = "libsulfur-core.so.0.26.1202",
-    deps = [":libsulfur_core"],
-    additional_linker_inputs = [":core_exports"],
-    user_link_flags = ["-Wl,-soname,libsulfur-core.so.0", "-Wl,--version-script=$(location :core_exports)"],
-    target_compatible_with = ["@platforms//os:linux"],
-    visibility = ["//visibility:public"],
+filegroup(
+    name = "sdk_headers",
+    srcs = glob(["include/sulfur/**/*.h"]) + ["@sulfur_release//:include/sulfur/version_values.h"],
+)
+
+cc_library(
+    name = "sdk_worker_headers",
+    hdrs = glob(["include/sulfur/**/*.h"]) + ["src/embed/embed_internal.h"],
+    includes = ["include"],
+    deps = ["@sulfur_release//:version_values"],
+)
+
+genrule(
+    name = "sdk_exports",
+    srcs = [":sdk_headers", "src/distribution/core_exports.lds", "src/distribution/libraries.bzl", "MODULE.bazel"],
+    outs = ["sdk_exports.lds"],
+    tools = ["tools/distribution/generate_exports.py", "tools/distribution/distribution.py"],
+    cmd = "python3 -B $(location tools/distribution/generate_exports.py) $@ $(location src/distribution/core_exports.lds) $(locations :sdk_headers)",
 )
 
 filegroup(
-    name = "core_exports",
-    srcs = ["src/distribution/core_exports.lds"],
-    visibility = ["//visibility:public"],
+    name = "sdk_python_runtime",
+    srcs = select({
+        ":sulfur_python_free_threaded": ["@cpython_embed_free_threaded//:distribution_runtime"],
+        "//conditions:default": ["@cpython_embed//:distribution_runtime"],
+    }),
+)
+
+[
+    filegroup(name = "sdk_license_" + name, srcs = [notice])
+    for name, notice in {
+        "sulfur": "LICENSE",
+        "vulkan": "@vulkan_sdk_tools//:distribution_licenses",
+        "apache": "//tools/dependencies/vulkan:Apache-2.0",
+        "ufbx": "@ufbx//:LICENSE",
+        "cgltf": "@cgltf//:LICENSE",
+        "expat": "@expat//:COPYING",
+        "quickjs": "@quickjs//:LICENSE",
+        "wamr": "@wamr//:LICENSE",
+        "curl": "@libcurl_headers//:COPYING",
+    }.items()
+]
+
+filegroup(name = "sdk_vulkan_headers", srcs = ["@vulkan_sdk_tools//:distribution_headers"])
+filegroup(name = "sdk_java_runtime", srcs = ["@temurin_embed//:distribution_runtime"])
+filegroup(name = "sdk_python_notices", srcs = ["@cpython_embed_notices//:distribution_notices"])
+
+sdk_libraries()
+
+repository_hygiene_test(
+    name = "sdk_negative_test",
+    script = "tools/distribution/test_distribution.py",
+    args = ["--negative-only"],
+    data = [
+        "MODULE.bazel",
+        "src/distribution/libraries.bzl",
+        "tools/distribution/distribution.py",
+        "tools/distribution/validate_distribution.py",
+    ] + glob(["include/sulfur/**/*.h"]),
 )

@@ -1,0 +1,531 @@
+#define _POSIX_C_SOURCE 200809L
+#include <sulfur/format/gltf.h>
+#include <sulfur/format/model.h>
+
+#include <stdarg.h>
+#include <setjmp.h>
+#include <time.h>
+#include <cmocka.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#define SUCCESS SULFUR_STATUS_SUCCESS
+
+typedef struct fixture {
+    const uint8_t *data;
+    size_t size;
+    unsigned requests, releases;
+    bool fail, bad_pointer, cancel, delayed;
+    const char *expected_source;
+    const char *expected_reference;
+} fixture;
+
+static void release(const void *data, void *user)
+{
+    (void)data;
+    ++((fixture *)user)->releases;
+}
+
+static sulfur_status resolve(const char *source, const char *reference, size_t limit, void *user,
+    sulfur_asset_resource *resource, sulfur_asset_location *location)
+{
+    fixture *f = user;
+    ++f->requests;
+    if (f->expected_source != NULL) {
+        assert_string_equal(source, f->expected_source);
+    }
+    if (f->expected_reference != NULL) {
+        assert_string_equal(reference, f->expected_reference);
+    }
+    if (f->delayed) {
+        const struct timespec delay = {.tv_nsec = 30000000};
+        nanosleep(&delay, NULL);
+    }
+    *resource = (sulfur_asset_resource){f->bad_pointer ? NULL : f->data, f->size, release, f};
+    *location = (sulfur_asset_location){.resolved = "https://example.invalid/buffer",
+        .effective = "https://example.invalid/effective"};
+    if (f->fail) {
+        snprintf(location->failure_reason, sizeof(location->failure_reason), "fixture transfer failed");
+        return SULFUR_STATUS_TRANSFER_FAILED;
+    }
+    return f->size <= limit ? SUCCESS : SULFUR_STATUS_INVALID_RANGE;
+}
+
+static bool cancelled(void *user)
+{
+    const fixture *f = user;
+    return f->cancel && f->requests != 0;
+}
+
+static sulfur_status load(const char *json, const sulfur_gltf_config *config, sulfur_gltf_diagnostic *diag,
+    sulfur_gltf_document **document)
+{
+    return sulfur_gltf_document_load_memory(json, strlen(json), "source.gltf", config, diag, document);
+}
+
+static void test_asset(void **state)
+{
+    (void)state;
+    sulfur_asset_resource resource;
+    char media[64];
+    assert_int_equal(sulfur_asset_data_uri_decode("data:application/octet-stream,%00A%ff", 3, media, &resource), SUCCESS);
+    assert_string_equal(media, "application/octet-stream");
+    assert_memory_equal(resource.data, "\0A\xff", 3);
+    sulfur_asset_resource_release(&resource);
+    assert_null(resource.data);
+    assert_int_equal(sulfur_asset_data_uri_decode(" data:;base64,A A E=\r\n", 2, media, &resource), SUCCESS);
+    assert_memory_equal(resource.data, "\0\1", 2);
+    sulfur_asset_resource_release(&resource);
+    assert_int_equal(sulfur_asset_data_uri_decode("data:;base64,AAE", 2, media, &resource), SUCCESS);
+    sulfur_asset_resource_release(&resource);
+    assert_int_equal(sulfur_asset_data_uri_decode("data:;base64,%2Fw%3D%3D", 1, media, &resource), SUCCESS);
+    assert_int_equal(*(const uint8_t *)resource.data, 255);
+    sulfur_asset_resource_release(&resource);
+    assert_int_equal(sulfur_asset_data_uri_decode("data:,", 0, media, &resource), SUCCESS);
+    assert_int_equal(resource.size, 0);
+    sulfur_asset_resource_release(&resource);
+    assert_int_equal(sulfur_asset_data_uri_decode("data:;base64,AA==AA==", 8, media, &resource),
+        SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_asset_data_uri_decode("data:;base64,AB==", 8, media, &resource),
+        SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_asset_data_uri_decode("data:,%GG", 8, media, &resource), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_asset_data_uri_decode("data:,ab", 1, media, &resource), SULFUR_STATUS_INVALID_RANGE);
+    assert_null(resource.data);
+}
+
+static const char buffer_json[] = "{\"asset\":{\"version\":\"2.0\"},"
+    "\"buffers\":[{\"byteLength\":4,\"uri\":\"values.bin\"},{\"byteLength\":2,\"uri\":\"values.bin\"}]}";
+
+static void test_resolver(void **state)
+{
+    (void)state;
+    const uint8_t values[] = {0, 1, 2, 3};
+    fixture f = {.data = values, .size = sizeof(values), .expected_source = "source.gltf",
+        .expected_reference = "values.bin"};
+    sulfur_gltf_config cfg;
+    sulfur_gltf_config_default(&cfg);
+    cfg.resolve_relative = resolve;
+    cfg.resolve_user = &f;
+    sulfur_gltf_document *document;
+    sulfur_gltf_diagnostic diag;
+    assert_int_equal(load(buffer_json, &cfg, &diag, &document), SUCCESS);
+    sulfur_gltf_buffer_info buffer;
+    assert_int_equal(sulfur_gltf_get_buffer(document, 1, &buffer), SUCCESS);
+    assert_int_equal(buffer.size, 2);
+    assert_string_equal(buffer.effective, "https://example.invalid/effective");
+    sulfur_gltf_document_destroy(document);
+    assert_int_equal(f.requests, 1);
+    assert_int_equal(f.releases, 1);
+
+    f.fail = true;
+    assert_int_equal(load(buffer_json, &cfg, &diag, &document), SULFUR_STATUS_TRANSFER_FAILED);
+    assert_string_equal(diag.asset.reason, "fixture transfer failed");
+    assert_int_equal(f.releases, 2);
+    f.fail = false;
+    f.bad_pointer = true;
+    assert_int_equal(load(buffer_json, &cfg, &diag, &document), SULFUR_STATUS_INVALID_RANGE);
+    assert_int_equal(diag.asset.kind, SULFUR_ASSET_INVALID_RESPONSE);
+    assert_int_equal(f.releases, 3);
+    f.bad_pointer = false;
+    f.size = 3;
+    assert_int_equal(load(buffer_json, &cfg, &diag, &document), SULFUR_STATUS_INVALID_RANGE);
+    assert_int_equal(f.releases, 4);
+    f.size = sizeof(values);
+    cfg.limits.max_external_bytes = 3;
+    assert_int_equal(load(buffer_json, &cfg, &diag, &document), SULFUR_STATUS_INVALID_RANGE);
+    assert_int_equal(diag.asset.kind, SULFUR_ASSET_AGGREGATE_LIMIT);
+    assert_int_equal(f.releases, 4);
+    cfg.limits.max_external_bytes = 0;
+    cfg.cancelled = cancelled;
+    cfg.cancel_user = &f;
+    f.requests = 0;
+    f.cancel = true;
+    assert_int_equal(load(buffer_json, &cfg, &diag, &document), SULFUR_STATUS_RESOURCE_BUSY);
+    assert_int_equal(diag.asset.kind, SULFUR_ASSET_CANCELLED);
+    assert_int_equal(f.releases, 5);
+    f.cancel = false;
+    f.delayed = true;
+    cfg.limits.max_duration_ms = 15;
+    assert_int_equal(load(buffer_json, &cfg, &diag, &document), SULFUR_STATUS_INVALID_RANGE);
+    assert_int_equal(diag.asset.kind, SULFUR_ASSET_TIMEOUT);
+    assert_int_equal(f.releases, 6);
+    assert_null(document);
+}
+
+static void write_file(const char *path, const void *bytes, size_t size)
+{
+    FILE *file = fopen(path, "wb");
+    assert_non_null(file);
+    assert_int_equal(fwrite(bytes, 1, size, file), size);
+    assert_int_equal(fclose(file), 0);
+}
+
+static void test_filesystem(void **state)
+{
+    (void)state;
+    char directory[] = "/tmp/sulfur-gltf-XXXXXX";
+    assert_non_null(mkdtemp(directory));
+    char path[128], buffer_path[128], link_path[128];
+    snprintf(path, sizeof(path), "%s/model.gltf", directory);
+    snprintf(buffer_path, sizeof(buffer_path), "%s/values.bin", directory);
+    snprintf(link_path, sizeof(link_path), "%s/link.bin", directory);
+    write_file(path, buffer_json, strlen(buffer_json));
+    write_file(buffer_path, "abcd", 4);
+    assert_int_equal(symlink(buffer_path, link_path), 0);
+    sulfur_gltf_document *document;
+    sulfur_gltf_diagnostic diag;
+    assert_int_equal(sulfur_gltf_document_load_file(path, NULL, &diag, &document), SUCCESS);
+    sulfur_gltf_document_destroy(document);
+    const char *refs[] = {"./x/../%76alues.bin", "%2e%2e/values.bin", "link.bin", "missing.bin", "file:///tmp/etc",
+        "https://example.invalid/values.bin", "/tmp/values.bin"};
+    const sulfur_asset_failure kinds[] = {SULFUR_ASSET_FAILURE_NONE, SULFUR_ASSET_UNAUTHORIZED,
+        SULFUR_ASSET_UNAUTHORIZED, SULFUR_ASSET_NOT_FOUND, SULFUR_ASSET_UNSUPPORTED_SCHEME,
+        SULFUR_ASSET_UNAUTHORIZED, SULFUR_ASSET_UNAUTHORIZED};
+    for (size_t i = 0; i < sizeof(refs) / sizeof(refs[0]); ++i) {
+        char json[512];
+        const int size = snprintf(json, sizeof(json), "{\"asset\":{\"version\":\"2.0\"},"
+            "\"buffers\":[{\"byteLength\":4,\"uri\":\"%s\"}]}", refs[i]);
+        write_file(path, json, (size_t)size);
+        const sulfur_status status = sulfur_gltf_document_load_file(path, NULL, &diag, &document);
+        assert_int_equal(diag.asset.kind, kinds[i]);
+        assert_true((status == SUCCESS) == (i == 0));
+        sulfur_gltf_document_destroy(document);
+    }
+    sulfur_gltf_config cfg;
+    sulfur_gltf_config_default(&cfg);
+    cfg.asset_root = "/dev";
+    write_file(path, buffer_json, strlen(buffer_json));
+    assert_int_equal(sulfur_gltf_document_load_file(path, &cfg, &diag, &document), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(diag.asset.kind, SULFUR_ASSET_UNAUTHORIZED);
+    cfg.asset_root = directory;
+    cfg.limits.max_resource_bytes = 3;
+    assert_int_equal(sulfur_gltf_document_load_file(path, &cfg, &diag, &document), SULFUR_STATUS_INVALID_RANGE);
+    assert_int_equal(unlink(link_path), 0);
+    assert_int_equal(unlink(buffer_path), 0);
+    assert_int_equal(unlink(path), 0);
+    assert_int_equal(rmdir(directory), 0);
+}
+
+static void test_json(void **state)
+{
+    (void)state;
+    sulfur_gltf_document *document;
+    sulfur_gltf_diagnostic diag;
+    const char *valid = "{\"asset\":{\"version\":\"2.0\",\"generator\":\"unit\"},"
+        "\"nodes\":[{\"name\":\"n\",\"extras\":{\"value\":7}}],\"scenes\":[{\"nodes\":[0]}],\"scene\":0,"
+        "\"extensionsUsed\":[\"EXT_unknown\"],\"extensionsRequired\":[\"EXT_unknown\"]}";
+    assert_int_equal(load(valid, NULL, &diag, &document), SUCCESS);
+    const sulfur_gltf_info *info = sulfur_gltf_get_info(document);
+    assert_int_equal(info->counts[SULFUR_GLTF_NODE], 1);
+    assert_int_equal(info->default_scene, 0);
+    assert_string_equal(info->generator, "unit");
+    assert_string_equal(sulfur_gltf_get_extension(document, true, 0), "EXT_unknown");
+    assert_int_equal(sulfur_gltf_document_validate(document, &diag), SULFUR_STATUS_UNSUPPORTED);
+    assert_int_equal(diag.kind, SULFUR_GLTF_DIAGNOSTIC_EXTENSION);
+    sulfur_gltf_object_info object;
+    assert_int_equal(sulfur_gltf_get_object(document, SULFUR_GLTF_NODE, 0, &object), SUCCESS);
+    assert_string_equal(object.extras, "{\"value\":7}");
+    sulfur_gltf_document_destroy(document);
+    const char *invalid[] = {"{\"asset\" {\"version\":\"2.0\"}}", "{\"asset\":{\"version\":\"2.0\"},}",
+        "{\"asset\":{\"version\":\"2.0\"},\"x\":01}", "{\"asset\":{\"version\":\"2.0\"},\"scene\":9}",
+        "{\"asset\":{\"version\":\"2.0\"},\"scene\":-1}", "{\"asset\":{\"version\":\"2.0\"},\"scene\":\"0\"}",
+        "{\"asset\":{\"version\":\"2.0\"},\"nodes\":[{\"children\":[1]},{\"children\":[0]}]}",
+        "{\"asset\":{\"version\":\"2.0\"},\"extensionsRequired\":[\"EXT_undeclared\"]}"};
+    for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); ++i) {
+        assert_int_equal(load(invalid[i], NULL, &diag, &document), SULFUR_STATUS_INVALID_ARGUMENT);
+        assert_null(document);
+    }
+    assert_int_equal(load("{\"asset\":{\"version\":\"3.0\"}}", NULL, &diag, &document), SULFUR_STATUS_UNSUPPORTED);
+    assert_int_equal(load("{\"asset\":{\"version\":\"2.0\",\"minVersion\":\"2.1\"}}", NULL, &diag,
+        &document), SULFUR_STATUS_UNSUPPORTED);
+    assert_int_equal(load("{\"ass\\u0065t\":{\"version\":\"2.0\",\"generator\":\"\\ud83d\\ude80\"}}",
+        NULL, &diag, &document), SUCCESS);
+    assert_string_equal(sulfur_gltf_get_info(document)->generator, "\xf0\x9f\x9a\x80");
+    sulfur_gltf_document_destroy(document);
+    sulfur_gltf_config cfg;
+    sulfur_gltf_config_default(&cfg);
+    cfg.limits.max_temporary_bytes = 1;
+    assert_int_equal(load(valid, &cfg, &diag, &document), SULFUR_STATUS_INVALID_RANGE);
+    assert_int_equal(diag.asset.kind, SULFUR_ASSET_AGGREGATE_LIMIT);
+    sulfur_model *model;
+    sulfur_model_diagnostic model_diag;
+    const char *core = "{\"asset\":{\"version\":\"2.0\"}}";
+    assert_int_equal(sulfur_model_load_memory(core, strlen(core), NULL, NULL, &model_diag, &model),
+        SULFUR_STATUS_UNSUPPORTED);
+    assert_int_equal(model_diag.format, SULFUR_MODEL_GLTF);
+    assert_int_equal(model_diag.gltf.kind, SULFUR_GLTF_DIAGNOSTIC_CONVERSION);
+    assert_null(model);
+    assert_int_equal(sulfur_model_load_memory("{\"test\":1}", 10, NULL, NULL, &model_diag, &model),
+        SULFUR_STATUS_UNSUPPORTED);
+    assert_int_equal(model_diag.format, SULFUR_MODEL_AUTO);
+}
+
+static void test_accessors(void **state)
+{
+    (void)state;
+    uint8_t bytes[36] = {0x80, 0x7f, 0x01, 0,  0x01, 0x02, 0x03, 0,
+        0x01, 0, 0x02, 0,  0xff, 0xff, 0x03, 0,  0x04, 0, 0x05, 0,
+        0, 2, 0, 0,  0xfe, 0xff, 0xff, 0xff,  0x01, 0x00, 0x00, 0x80,
+        0, 0, 0x80, 0x3f};
+    const char *json = "{\"asset\":{\"version\":\"2.0\"},\"buffers\":[{\"byteLength\":36,\"uri\":\"x\"}],"
+        "\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":8,\"byteStride\":4},"
+        "{\"buffer\":0,\"byteOffset\":8,\"byteLength\":12},"
+        "{\"buffer\":0,\"byteOffset\":20,\"byteLength\":2},"
+        "{\"buffer\":0,\"byteOffset\":24,\"byteLength\":8},"
+        "{\"buffer\":0,\"byteOffset\":32,\"byteLength\":4}],"
+        "\"accessors\":[{\"bufferView\":0,\"componentType\":5120,\"normalized\":true,\"count\":2,\"type\":\"VEC3\"},"
+        "{\"bufferView\":1,\"componentType\":5123,\"count\":1,\"type\":\"MAT2\"},"
+        "{\"componentType\":5125,\"count\":3,\"type\":\"SCALAR\",\"sparse\":{\"count\":2,"
+        "\"indices\":{\"bufferView\":2,\"componentType\":5121},\"values\":{\"bufferView\":3}}},"
+        "{\"bufferView\":4,\"componentType\":5126,\"count\":1,\"type\":\"SCALAR\"},"
+        "{\"bufferView\":0,\"byteOffset\":2,\"componentType\":5121,\"count\":2,\"type\":\"SCALAR\"},"
+        "{\"componentType\":5122,\"count\":1,\"type\":\"MAT3\"},"
+        "{\"componentType\":5126,\"count\":1,\"type\":\"MAT4\"},"
+        "{\"componentType\":5126,\"count\":1,\"type\":\"VEC2\"},"
+        "{\"componentType\":5126,\"count\":1,\"type\":\"VEC4\"}]}";
+    fixture f = {.data = bytes, .size = sizeof(bytes)};
+    sulfur_gltf_config cfg;
+    sulfur_gltf_config_default(&cfg);
+    cfg.resolve_relative = resolve;
+    cfg.resolve_user = &f;
+    sulfur_gltf_document *document;
+    sulfur_gltf_diagnostic diag;
+    assert_int_equal(load(json, &cfg, &diag, &document), SUCCESS);
+    float real[16];
+    assert_int_equal(sulfur_gltf_accessor_read_f32(document, 0, 0, 2, real, 6), SUCCESS);
+    assert_true(real[0] == -1.0f && real[1] == 1.0f && real[5] > 0.023f);
+    assert_int_equal(sulfur_gltf_accessor_read_f32(document, 0, 0, 2, real, 5), SULFUR_STATUS_INVALID_RANGE);
+    assert_int_equal(sulfur_gltf_accessor_read_f32(document, 3, 0, 1, real, 1), SUCCESS);
+    assert_true(real[0] == 1.0f);
+    uint32_t uints[4];
+    assert_int_equal(sulfur_gltf_accessor_read_u32(document, 1, 0, 1, uints, 4), SUCCESS);
+    assert_int_equal(uints[0], 1);
+    assert_int_equal(uints[1], 2);
+    assert_int_equal(uints[2], 65535);
+    assert_int_equal(uints[3], 3);
+    assert_int_equal(sulfur_gltf_accessor_read_u32(document, 2, 1, 2, uints, 4), SUCCESS);
+    assert_int_equal(uints[0], 0);
+    assert_int_equal(uints[1], UINT32_C(0x80000001));
+    assert_int_equal(sulfur_gltf_accessor_read_u32(document, 4, 0, 2, uints, 4), SUCCESS);
+    assert_int_equal(uints[0], 1);
+    assert_int_equal(uints[1], 3);
+    double raw[16];
+    assert_int_equal(sulfur_gltf_accessor_read_raw(document, 2, 0, 1, raw, 16), SUCCESS);
+    assert_true(raw[0] == 4294967294.0);
+    for (size_t i = 5; i <= 8; ++i) {
+        assert_int_equal(sulfur_gltf_accessor_read_raw(document, i, 0, 1, raw, 16), SUCCESS);
+        assert_true(raw[0] == 0.0);
+    }
+    sulfur_gltf_document_destroy(document);
+    bytes[21] = 0;
+    assert_int_equal(load(json, &cfg, &diag, &document), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(diag.index, 2);
+    bytes[21] = 2;
+    bytes[35] = 0x7f;
+    assert_int_equal(load(json, &cfg, &diag, &document), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(diag.index, 3);
+
+    const char *layout = "{\"asset\":{\"version\":\"2.0\"},"
+        "\"buffers\":[{\"byteLength\":8,\"uri\":\"data:application/octet-stream;base64,AQIDAAAAAAA=\"}],"
+        "\"bufferViews\":[{\"buffer\":0,\"byteLength\":8}],"
+        "\"accessors\":[{\"bufferView\":0,\"byteOffset\":%s,\"componentType\":5123,\"count\":%s,\"type\":\"SCALAR\"}]}";
+    char formatted[512];
+    snprintf(formatted, sizeof(formatted), layout, "1", "1");
+    assert_int_equal(load(formatted, NULL, &diag, &document), SULFUR_STATUS_INVALID_ARGUMENT);
+    snprintf(formatted, sizeof(formatted), layout, "0", "9223372036854775807");
+    assert_int_equal(load(formatted, NULL, &diag, &document), SULFUR_STATUS_INVALID_ARGUMENT);
+    snprintf(formatted, sizeof(formatted), layout, "0", "4");
+    assert_int_equal(load(formatted, NULL, &diag, &document), SUCCESS);
+    sulfur_gltf_document_destroy(document);
+}
+
+static void put_u32(uint8_t *out, uint32_t value)
+{
+    for (unsigned i = 0; i < 4; ++i) {
+        out[i] = (uint8_t)(value >> (8U * i));
+    }
+}
+
+static void test_tight_sparse_matrix(void **state)
+{
+    (void)state;
+    const uint8_t bytes[] = {
+        1, 2, 0, 0, 3, 4, 0, 0,  10, 11, 0, 0, 12, 13, 0, 0,
+        1, 0, 0, 0,  5, 6, 0, 0, 7, 8,
+    };
+    const char json[] = "{\"asset\":{\"version\":\"2.0\"},"
+        "\"buffers\":[{\"byteLength\":26,\"uri\":\"relative\\/mat.bin\"}],"
+        "\"bufferViews\":[{\"buffer\":0,\"byteLength\":14},"
+        "{\"buffer\":0,\"byteOffset\":16,\"byteLength\":1},"
+        "{\"buffer\":0,\"byteOffset\":20,\"byteLength\":6}],"
+        "\"accessors\":[{\"bufferView\":0,\"componentType\":5121,\"count\":2,\"type\":\"MAT2\","
+        "\"sparse\":{\"count\":1,\"indices\":{\"bufferView\":1,\"componentType\":5121},"
+        "\"values\":{\"bufferView\":2}}}]}";
+    fixture f = {.data = bytes, .size = sizeof(bytes), .expected_reference = "relative/mat.bin"};
+    sulfur_gltf_config cfg = {.resolve_relative = resolve, .resolve_user = &f};
+    sulfur_gltf_document *document;
+    sulfur_gltf_diagnostic diag;
+    assert_int_equal(load(json, &cfg, &diag, &document), SUCCESS);
+    uint32_t components[8];
+    const uint32_t expected[] = {1, 2, 3, 4, 5, 6, 7, 8};
+    assert_int_equal(sulfur_gltf_accessor_read_u32(document, 0, 0, 2, components, 8), SUCCESS);
+    assert_memory_equal(components, expected, sizeof(expected));
+    sulfur_gltf_document_destroy(document);
+    assert_int_equal(f.releases, 1);
+}
+
+static void test_glb(void **state)
+{
+    (void)state;
+    const char json[] = "{\"asset\":{\"version\":\"2.0\"},\"buffers\":[{\"byteLength\":1}]}";
+    const size_t padded = (strlen(json) + 3) & ~(size_t)3;
+    uint8_t glb[160] = {0};
+    memcpy(glb, "glTF", 4);
+    put_u32(glb + 4, 2);
+    put_u32(glb + 12, (uint32_t)padded);
+    memcpy(glb + 16, "JSON", 4);
+    memset(glb + 20, ' ', padded);
+    memcpy(glb + 20, json, strlen(json));
+    uint8_t *bin = glb + 20 + padded;
+    put_u32(bin, 4);
+    memcpy(bin + 4, "BIN", 3);
+    bin[8] = 42;
+    memcpy(bin + 16, "TEST", 4);
+    const size_t length = padded + 40;
+    put_u32(glb + 8, (uint32_t)length);
+    sulfur_gltf_document *document;
+    sulfur_gltf_diagnostic diag;
+    assert_int_equal(sulfur_gltf_document_load_memory(glb, length, NULL, NULL, &diag, &document), SUCCESS);
+    sulfur_gltf_buffer_info buffer;
+    assert_int_equal(sulfur_gltf_get_buffer(document, 0, &buffer), SUCCESS);
+    bin[8] = 41;
+    assert_int_equal(*(const uint8_t *)buffer.data, 42);
+    sulfur_gltf_document_destroy(document);
+    assert_int_equal(sulfur_gltf_document_load_memory(glb, length - 1, NULL, NULL, &diag, &document),
+        SULFUR_STATUS_INVALID_ARGUMENT);
+    put_u32(bin, 5);
+    assert_int_equal(sulfur_gltf_document_load_memory(glb, length, NULL, NULL, &diag, &document),
+        SULFUR_STATUS_INVALID_ARGUMENT);
+    put_u32(bin, 4);
+    bin[9] = 1;
+    assert_int_equal(sulfur_gltf_document_load_memory(glb, length, NULL, NULL, &diag, &document),
+        SULFUR_STATUS_INVALID_ARGUMENT);
+    bin[9] = 0;
+    sulfur_model *model;
+    sulfur_model_diagnostic model_diag;
+    assert_int_equal(sulfur_model_load_memory(glb, length, NULL, NULL, &model_diag, &model), SULFUR_STATUS_UNSUPPORTED);
+    assert_int_equal(model_diag.format, SULFUR_MODEL_GLB);
+    assert_null(model);
+}
+
+static void test_mesh_conversion(void **state)
+{
+    (void)state;
+    static const char json_body[] =
+        "\"bufferViews\":[{\"buffer\":0,\"byteLength\":48},{\"buffer\":0,\"byteOffset\":48,\"byteLength\":16,\"byteStride\":4},"
+        "{\"buffer\":0,\"byteOffset\":64,\"byteLength\":48},{\"buffer\":0,\"byteOffset\":112,\"byteLength\":64},"
+        "{\"buffer\":0,\"byteOffset\":176,\"byteLength\":16,\"byteStride\":4},"
+        "{\"buffer\":0,\"byteOffset\":192,\"byteLength\":5}],"
+        "\"accessors\":[{\"bufferView\":0,\"count\":4,\"componentType\":5126,\"type\":\"VEC3\",\"min\":[0,0,0],\"max\":[1,1,0]},"
+        "{\"bufferView\":1,\"count\":4,\"componentType\":5121,\"normalized\":true,\"type\":\"VEC3\"},"
+        "{\"bufferView\":2,\"count\":4,\"componentType\":5126,\"type\":\"VEC3\"},"
+        "{\"bufferView\":3,\"count\":4,\"componentType\":5126,\"type\":\"VEC4\"},"
+        "{\"bufferView\":4,\"count\":4,\"componentType\":5123,\"normalized\":true,\"type\":\"VEC2\"},"
+        "{\"bufferView\":5,\"count\":2,\"componentType\":5121,\"type\":\"SCALAR\"},"
+        "{\"bufferView\":5,\"count\":5,\"componentType\":5121,\"type\":\"SCALAR\"}],"
+        "\"meshes\":[{\"name\":\"mixed\",\"primitives\":["
+        "{\"attributes\":{\"POSITION\":0,\"COLOR_0\":1,\"NORMAL\":2,\"TANGENT\":3,\"TEXCOORD_0\":4},\"mode\":6},"
+        "{\"attributes\":{\"POSITION\":0},\"indices\":5,\"mode\":2},"
+        "{\"attributes\":{\"POSITION\":0},\"indices\":6,\"mode\":5}]}]}";
+    uint8_t bytes[200] = {0};
+    put_u32(bytes + 12, 0x3f800000);
+    put_u32(bytes + 28, 0x3f800000);
+    put_u32(bytes + 36, 0x3f800000);
+    put_u32(bytes + 40, 0x3f800000);
+    for (unsigned i = 0; i < 4; ++i) {
+        bytes[48 + 4U * i] = 255;
+        bytes[49 + 4U * i] = 128;
+        put_u32(bytes + 72 + 12U * i, 0x3f800000);
+        put_u32(bytes + 112 + 16U * i, 0x3f800000);
+        put_u32(bytes + 124 + 16U * i, 0xbf800000);
+        bytes[176 + 4U * i] = bytes[177 + 4U * i] = 255;
+    }
+    const uint8_t indices[] = {0, 1, 2, 2, 3};
+    memcpy(bytes + 192, indices, sizeof(indices));
+    for (unsigned binary = 0; binary < 2; ++binary) {
+        char json[2048];
+        const int size = snprintf(json, sizeof(json), "{\"asset\":{\"version\":\"2.0\"},"
+            "\"buffers\":[{\"byteLength\":197%s}],%s",
+            binary != 0 ? "" : ",\"uri\":\"values.bin\"", json_body);
+        assert_true(size > 0 && (size_t)size < sizeof(json));
+        fixture f = {.data = bytes, .size = 197};
+        sulfur_gltf_document *document = NULL;
+        sulfur_gltf_diagnostic diag;
+        if (binary != 0) {
+            uint8_t glb[2304] = {0};
+            const size_t padded = ((size_t)size + 3) & ~(size_t)3;
+            memcpy(glb, "glTF", 4);
+            put_u32(glb + 4, 2);
+            put_u32(glb + 8, (uint32_t)(padded + 28U + sizeof(bytes)));
+            put_u32(glb + 12, (uint32_t)padded);
+            memcpy(glb + 16, "JSON", 4);
+            memset(glb + 20, ' ', padded);
+            memcpy(glb + 20, json, (size_t)size);
+            put_u32(glb + 20 + padded, sizeof(bytes));
+            memcpy(glb + 24 + padded, "BIN\0", 4);
+            memcpy(glb + 28 + padded, bytes, sizeof(bytes));
+            assert_int_equal(sulfur_gltf_document_load_memory(glb, padded + 28U + sizeof(bytes), NULL, NULL, &diag,
+                &document), SUCCESS);
+        } else {
+            sulfur_gltf_config config;
+            sulfur_gltf_config_default(&config);
+            config.resolve_relative = resolve;
+            config.resolve_user = &f;
+            assert_int_equal(load(json, &config, &diag, &document), SUCCESS);
+            sulfur_mesh *limited;
+            assert_int_equal(sulfur_gltf_build_mesh(document, 0, &(sulfur_mesh_limits){.max_indices = 3}, &diag,
+                &limited), SULFUR_STATUS_INVALID_RANGE);
+            assert_null(limited);
+            assert_int_equal(diag.kind, SULFUR_GLTF_DIAGNOSTIC_CONVERSION);
+        }
+        sulfur_mesh *mesh;
+        assert_int_equal(sulfur_gltf_build_mesh(document, 0, NULL, &diag, &mesh), SUCCESS);
+        sulfur_gltf_document_destroy(document);
+        assert_int_equal(f.releases, binary == 0 ? 1 : 0);
+        const sulfur_mesh_asset *asset = sulfur_mesh_view(mesh);
+        assert_int_equal(asset->section_count, 3);
+        assert_int_equal(asset->index_count, 19);
+        assert_int_equal(asset->sections[1].topology, SULFUR_MESH_LINES);
+        assert_int_equal(asset->sections[1].index_count, 4);
+        assert_int_equal(asset->sections[2].index_count, 9);
+        assert_string_equal(asset->sections[0].object, "mixed");
+        const uint32_t first = asset->indices[0];
+        assert_float_equal(asset->colors[first].y, 128.f / 255.f, .00001f);
+        assert_float_equal(asset->colors[first].w, 1.f, .00001f);
+        assert_float_equal(asset->texcoords[first].x, 1.f, .00001f);
+        assert_float_equal(asset->tangents[first].w, -1.f, .00001f);
+        assert_float_equal(asset->normals[first].z, 1.f, .00001f);
+        sulfur_mesh_mappings map;
+        assert_int_equal(sulfur_mesh_get_mappings(mesh, &map), SUCCESS);
+        assert_int_equal(map.section_identities[2], 2);
+        assert_int_equal(map.corners[10].batch, 2);
+        assert_int_equal(map.corners[11].corner, 1);
+        assert_int_equal(map.corners[13].corner, 2);
+        assert_int_equal(map.corners[13].face, 1);
+        sulfur_mesh_quality quality;
+        assert_int_equal(sulfur_mesh_asset_validate(asset,
+            &(sulfur_mesh_validation){.checks = SULFUR_MESH_CHECK_GEOMETRY}, &quality), SUCCESS);
+        assert_int_equal(quality.degenerate_triangles, 2);
+        sulfur_mesh_destroy(mesh);
+    }
+}
+
+int main(void)
+{
+    const struct CMUnitTest tests[] = {cmocka_unit_test(test_asset), cmocka_unit_test(test_resolver),
+        cmocka_unit_test(test_filesystem), cmocka_unit_test(test_json), cmocka_unit_test(test_accessors),
+        cmocka_unit_test(test_tight_sparse_matrix), cmocka_unit_test(test_glb), cmocka_unit_test(test_mesh_conversion)};
+    return cmocka_run_group_tests(tests, NULL, NULL);
+}

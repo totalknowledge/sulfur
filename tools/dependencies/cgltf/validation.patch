@@ -1,0 +1,210 @@
+--- a/cgltf.h
++++ b/cgltf.h
+@@ -923,6 +923,9 @@
+ 
+ #ifdef CGLTF_IMPLEMENTATION
+ 
++#include <errno.h>
++#include <limits.h>
++
+ #include <assert.h> /* For assert */
+ #include <string.h> /* For strncpy */
+ #include <stdio.h>  /* For fopen */
+@@ -1408,13 +1411,22 @@
+ 		case 't':  *write++ = '\t'; break;
+ 		case 'u':
+ 		{
+-			// UCS-2 codepoint \uXXXX to UTF-8
+ 			int character = 0;
+ 			for (cgltf_size i = 0; i < 4; ++i)
+ 			{
+ 				character = (character << 4) + cgltf_unhex(*read++);
+ 			}
+ 
++			if (character >= 0xD800 && character <= 0xDBFF && read[0] == '\\' && read[1] == 'u')
++			{
++				read += 2;
++				int low = 0;
++				for (cgltf_size i = 0; i < 4; ++i)
++				{
++					low = (low << 4) + cgltf_unhex(*read++);
++				}
++				character = 0x10000 + ((character - 0xD800) << 10) + (low - 0xDC00);
++			}
+ 			if (character <= 0x7F)
+ 			{
+ 				*write++ = character & 0xFF;
+@@ -1424,9 +1436,16 @@
+ 				*write++ = 0xC0 | ((character >> 6) & 0xFF);
+ 				*write++ = 0x80 | (character & 0x3F);
+ 			}
++			else if (character <= 0xFFFF)
++			{
++				*write++ = 0xE0 | ((character >> 12) & 0xFF);
++				*write++ = 0x80 | ((character >> 6) & 0x3F);
++				*write++ = 0x80 | (character & 0x3F);
++			}
+ 			else
+ 			{
+-				*write++ = 0xE0 | ((character >> 12) & 0xFF);
++				*write++ = 0xF0 | ((character >> 18) & 0x07);
++				*write++ = 0x80 | ((character >> 12) & 0x3F);
+ 				*write++ = 0x80 | ((character >> 6) & 0x3F);
+ 				*write++ = 0x80 | (character & 0x3F);
+ 			}
+@@ -1599,10 +1618,20 @@
+ 		CGLTF_ASSERT_IF(data->accessors[i].type == cgltf_type_invalid, cgltf_result_invalid_gltf);
+ 
+ 		cgltf_size element_size = cgltf_calc_size(accessor->type, accessor->component_type);
++		cgltf_size component_size = cgltf_component_size(accessor->component_type);
++		cgltf_size final_size = element_size;
++		if (accessor->type == cgltf_type_mat2 && component_size == 1)
++		{
++			final_size -= 2;
++		}
++		else if (accessor->type == cgltf_type_mat3 && component_size < 4)
++		{
++			final_size -= component_size;
++		}
+ 
+ 		if (accessor->buffer_view)
+ 		{
+-			cgltf_size req_size = accessor->offset + accessor->stride * (accessor->count - 1) + element_size;
++			cgltf_size req_size = accessor->offset + accessor->stride * (accessor->count - 1) + final_size;
+ 
+ 			CGLTF_ASSERT_IF(accessor->buffer_view->size < req_size, cgltf_result_data_too_short);
+ 		}
+@@ -1613,7 +1642,7 @@
+ 
+ 			cgltf_size indices_component_size = cgltf_component_size(sparse->indices_component_type);
+ 			cgltf_size indices_req_size = sparse->indices_byte_offset + indices_component_size * sparse->count;
+-			cgltf_size values_req_size = sparse->values_byte_offset + element_size * sparse->count;
++			cgltf_size values_req_size = sparse->values_byte_offset + element_size * (sparse->count - 1) + final_size;
+ 
+ 			CGLTF_ASSERT_IF(sparse->indices_buffer_view->size < indices_req_size ||
+ 							sparse->values_buffer_view->size < values_req_size, cgltf_result_data_too_short);
+@@ -1744,6 +1773,7 @@
+ 		}
+ 	}
+ 
++#ifndef CGLTF_VALIDATE_SKIP_PARENT_CYCLES
+ 	for (cgltf_size i = 0; i < data->nodes_count; ++i)
+ 	{
+ 		cgltf_node* p1 = data->nodes[i].parent;
+@@ -1757,6 +1787,8 @@
+ 			p2 = p2->parent ? p2->parent->parent : NULL;
+ 		}
+ 	}
++
++#endif
+ 
+ 	for (cgltf_size i = 0; i < data->scenes_count; ++i)
+ 	{
+@@ -2705,28 +2737,67 @@
+ 	CGLTF_CHECK_TOKTYPE(*tok, JSMN_STRING);
+ 	size_t const str_len = strlen(str);
+ 	size_t const name_length = (size_t)(tok->end - tok->start);
+-	return (str_len == name_length) ? strncmp((const char*)json_chunk + tok->start, str, str_len) : 128;
++	const char* name = (const char*)json_chunk + tok->start;
++	if (!memchr(name, '\\', name_length))
++	{
++		return str_len == name_length ? strncmp(name, str, str_len) : 128;
++	}
++	size_t written = 0;
++	for (size_t i = 0; i < name_length; ++i)
++	{
++		unsigned character = (unsigned char)name[i];
++		if (character == '\\')
++		{
++			if (i + 5 >= name_length || name[++i] != 'u')
++			{
++				return 128;
++			}
++			character = 0;
++			for (size_t j = 0; j < 4; ++j)
++			{
++				character = (character << 4) | cgltf_unhex(name[++i]);
++			}
++		}
++		if (written == str_len || character != (unsigned char)str[written++])
++		{
++			return 128;
++		}
++	}
++	return written == str_len ? 0 : 128;
+ }
+ 
+ static int cgltf_json_to_int(jsmntok_t const* tok, const uint8_t* json_chunk)
+ {
+-	CGLTF_CHECK_TOKTYPE(*tok, JSMN_PRIMITIVE);
++	CGLTF_CHECK_TOKTYPE_RET(*tok, JSMN_PRIMITIVE, INT_MIN);
+ 	char tmp[128];
+ 	int size = (size_t)(tok->end - tok->start) < sizeof(tmp) ? (int)(tok->end - tok->start) : (int)(sizeof(tmp) - 1);
+ 	strncpy(tmp, (const char*)json_chunk + tok->start, size);
+ 	tmp[size] = 0;
+-	return CGLTF_ATOI(tmp);
++	char* end;
++	errno = 0;
++	long long value = strtoll(tmp, &end, 10);
++	if (errno == ERANGE || end == tmp || *end || value < 0 || value >= INT_MAX)
++	{
++		return INT_MIN;
++	}
++	return (int)value;
+ }
+ 
+ static cgltf_size cgltf_json_to_size(jsmntok_t const* tok, const uint8_t* json_chunk)
+ {
+-	CGLTF_CHECK_TOKTYPE_RET(*tok, JSMN_PRIMITIVE, 0);
++	CGLTF_CHECK_TOKTYPE_RET(*tok, JSMN_PRIMITIVE, SIZE_MAX);
+ 	char tmp[128];
+ 	int size = (size_t)(tok->end - tok->start) < sizeof(tmp) ? (int)(tok->end - tok->start) : (int)(sizeof(tmp) - 1);
+ 	strncpy(tmp, (const char*)json_chunk + tok->start, size);
+ 	tmp[size] = 0;
+-	long long res = CGLTF_ATOLL(tmp);
+-	return res < 0 ? 0 : (cgltf_size)res;
++	char* end;
++	errno = 0;
++	long long value = strtoll(tmp, &end, 10);
++	if (errno == ERANGE || end == tmp || *end || value < 0 || (unsigned long long)value > SIZE_MAX)
++	{
++		return SIZE_MAX;
++	}
++	return (cgltf_size)value;
+ }
+ 
+ static cgltf_float cgltf_json_to_float(jsmntok_t const* tok, const uint8_t* json_chunk)
+@@ -2815,6 +2886,12 @@
+ 	}
+ 	strncpy(result, (const char*)json_chunk + tokens[i].start, size);
+ 	result[size] = 0;
++	cgltf_size decoded_size = cgltf_decode_string(result);
++	if (memchr(result, 0, decoded_size))
++	{
++		options->memory.free_func(options->memory.user_data, result);
++		return CGLTF_ERROR_JSON;
++	}
+ 	*out_string = result;
+ 	return i + 1;
+ }
+@@ -5121,6 +5198,10 @@
+ 			++i;
+ 			out_buffer_view->stride =
+ 					cgltf_json_to_size(tokens+i, json_chunk);
++			if (out_buffer_view->stride == 0)
++			{
++				return CGLTF_ERROR_JSON;
++			}
+ 			++i;
+ 		}
+ 		else if (cgltf_json_strcmp(tokens+i, json_chunk, "target") == 0)
+@@ -5136,8 +5217,7 @@
+ 				type = cgltf_buffer_view_type_indices;
+ 				break;
+ 			default:
+-				type = cgltf_buffer_view_type_invalid;
+-				break;
++				return CGLTF_ERROR_JSON;
+ 			}
+ 			out_buffer_view->type = (cgltf_buffer_view_type)type;
+ 			++i;

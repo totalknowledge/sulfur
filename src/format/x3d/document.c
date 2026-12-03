@@ -3,10 +3,13 @@
 #include "../asset_io_internal.h"
 
 #include <expat.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <time.h>
 #include <limits.h>
 #include <stdio.h>
 #include <stdatomic.h>
+#include <string.h>
 
 typedef union allocation allocation;
 union allocation {
@@ -787,11 +790,37 @@ static void parse_script_fields(parse_state *state, node_record *script)
             (access_name == NULL || strcmp(access_name,access_names[access]) != 0)) ++access;
         bool duplicate = field_name != NULL &&
             sulfur_x3d_find_field_definition("Script",field_name,(unsigned)strtoul(document->info.version,NULL,10)) != NULL;
+        const char *const reserved[] = {"Browser","X3DConstants","initialize","prepareEvents","eventsProcessed","shutdown",
+            "Matrix3","Matrix4","X3DMatrix3","X3DMatrix4","VrmlMatrix","__sulfur_script","__sulfur_sai"};
+        for (size_t i = 0; field_name != NULL && i < sizeof(reserved)/sizeof(*reserved); ++i)
+            duplicate |= strcmp(field_name,reserved[i]) == 0;
+        duplicate |= prototype_type(field_name) != SULFUR_X3D_RAW;
         for (size_t i = 0; valid_name(field_name) && i < used; ++i) duplicate |= strcmp(fields[i].name,field_name) == 0;
         if (!valid_name(field_name) || duplicate || type == SULFUR_X3D_RAW ||
             access == sizeof(access_names)/sizeof(access_names[0])) {
             if (document->config.recover_malformed_assets) continue;
             invalid(state,SULFUR_X3D_DIAGNOSTIC_FIELD,"field","Invalid or duplicate Script interface field");
+            return;
+        }
+        const char *raw = node_attribute(document,child->id,"value");
+        const sulfur_x3d_node *content = sulfur_x3d_get_node(document,child->first_child);
+        const bool node_type = type == SULFUR_X3D_SFNODE || type == SULFUR_X3D_MFNODE;
+        sulfur_status status = SULFUR_STATUS_SUCCESS;
+        if (((raw != NULL || content != NULL) &&
+                (access == SULFUR_X3D_INPUT_ONLY || access == SULFUR_X3D_OUTPUT_ONLY)) ||
+            (content != NULL && (!node_type || raw != NULL ||
+                (type == SULFUR_X3D_SFNODE && content->next_sibling != SULFUR_X3D_NO_NODE)))) {
+            status = SULFUR_STATUS_INVALID_ARGUMENT;
+        } else if (raw != NULL) {
+            sulfur_x3d_field *initial = NULL;
+            status = sulfur_x3d_field_parse(type,raw,document->config.limits.max_field_values,&initial);
+            sulfur_x3d_field_destroy(initial);
+        }
+        if (status != SULFUR_STATUS_SUCCESS) {
+            if (document->config.recover_malformed_assets && status == SULFUR_STATUS_INVALID_ARGUMENT) continue;
+            state->location = child;
+            fail(state,status,SULFUR_X3D_DIAGNOSTIC_FIELD,field_name,"Invalid typed Script default or field access");
+            state->location = NULL;
             return;
         }
         fields[used++] = (sulfur_x3d_field_definition){field_name,type,(sulfur_x3d_field_access)access,0};
@@ -2106,21 +2135,9 @@ sulfur_status x3d_document_resolve_reference(const sulfur_x3d_document *document
 {
     if (document == NULL || reference == NULL || max_bytes == 0 || resource == NULL || location == NULL)
         return SULFUR_STATUS_INVALID_ARGUMENT;
-    *resource = (sulfur_asset_resource){0};
-    *location = (sulfur_asset_location){0};
     const sulfur_x3d_config *config = &document->config;
-    sulfur_status status = config->resolve_relative != NULL ?
-        config->resolve_relative(x3d_document_node_source(document,id),reference,max_bytes,config->resolve_user,
-            resource,location) : config->resolve != NULL ? config->resolve(reference,max_bytes,config->resolve_user,resource) :
-        SULFUR_STATUS_UNSUPPORTED;
-    if (status == SULFUR_STATUS_SUCCESS && (resource->size > max_bytes ||
-        (resource->size != 0 && resource->data == NULL))) status = SULFUR_STATUS_INVALID_RANGE;
-    if (status != SULFUR_STATUS_SUCCESS) {
-        if (resource->release != NULL) resource->release(resource->data,resource->user);
-        *resource = (sulfur_asset_resource){0};
-        location->resolved = location->effective = NULL;
-    }
-    return status;
+    return asset_resolve(x3d_document_node_source(document,id),reference,max_bytes,true,
+        config->resolve_relative,config->resolve,config->resolve_user,resource,location,NULL);
 }
 
 sulfur_status sulfur_x3d_resolve_resource_at(const sulfur_x3d_document *document, uint32_t id, size_t url_index,

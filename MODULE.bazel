@@ -8,6 +8,9 @@ bazel_dep(name = "platforms", version = "1.0.0")
 
 http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
 new_local_repository = use_repo_rule("@bazel_tools//tools/build_defs/repo:local.bzl", "new_local_repository")
+release_configuration = use_repo_rule("//tools/dependencies:release.bzl", "release_configuration")
+release_configuration(name = "sulfur_release", module = "//:MODULE.bazel")
+
 libdecor_headers = use_repo_rule("//:src/window/libdecor.bzl", "libdecor_headers")
 
 libdecor_headers(name = "system_libdecor")
@@ -22,6 +25,8 @@ http_archive(
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 
 licenses(["notice"])
+
+exports_files(["LICENSE"])
 
 cc_library(
     name = "ufbx",
@@ -38,36 +43,49 @@ cc_library(
 )
 
 http_archive(
-    name = "expat",
-    urls = ["https://github.com/libexpat/libexpat/releases/download/R_2_10_0/expat-2.10.0.tar.xz"],
-    sha256 = "c624ba2998fc65df1163a49641ff3f9ab73138b11641d92c86bee0fb01b1bc7f",
-    strip_prefix = "expat-2.10.0",
+    name = "cgltf",
+    urls = ["https://codeload.github.com/jkuhlmann/cgltf/tar.gz/refs/tags/v1.15"],
+    type = "tar.gz",
+    sha256 = "84e352092e5cd6aab7f66de62ddb66beb5e6f18d412ca9d12950d7a55bfef25a",
+    strip_prefix = "cgltf-1.15",
+    patches = ["//tools/dependencies/cgltf:validation.patch"],
+    patch_strip = 1,
     build_file_content = """
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 
 licenses(["notice"])
+exports_files(["LICENSE"])
 
 cc_library(
-    name = "expat",
-    srcs = [
-        "lib/random_arc4random_buf.c",
-        "lib/xmlparse.c",
-        "lib/xmlrole.c",
-        "lib/xmltok.c",
-        "lib/xcs.c",
-    ],
-    hdrs = glob(["lib/*.h"]) + ["lib/xmltok_impl.c", "lib/xmltok_ns.c", "expat_config.h", "COPYING"],
-    includes = ["lib", "."],
-    linkopts = ["-lm"],
+    name = "cgltf",
+    hdrs = ["cgltf.h"],
+    includes = ["."],
     visibility = ["//visibility:public"],
 )
 """,
 )
 
-new_local_repository(
+http_archive(
+    name = "expat",
+    urls = ["https://github.com/libexpat/libexpat/releases/download/R_2_10_0/expat-2.10.0.tar.xz"],
+    sha256 = "c624ba2998fc65df1163a49641ff3f9ab73138b11641d92c86bee0fb01b1bc7f",
+    strip_prefix = "expat-2.10.0",
+    build_file = "//tools/dependencies/expat:BUILD.expat.bazel",
+)
+
+http_archive(
     name = "vulkan_sdk_tools",
-    path = "external/vulkan/1.4.363.1/x86_64",
-    build_file_content = "exports_files(['bin/glslc', 'bin/spirv-val', 'bin/spirv-dis'])",
+    urls = ["https://sdk.lunarg.com/sdk/download/1.4.363.1/linux/vulkansdk-linux-x86_64-1.4.363.1.tar.xz"],
+    sha256 = "b7867d8ca658563813af666f34b93db87f1b1c7d9d69d97e924c210c7ba33eb8",
+    strip_prefix = "1.4.363.1",
+    patch_cmds = ["mv x86_64/* ."],
+    build_file = "//tools/dependencies/vulkan:BUILD.sdk.bazel",
+)
+
+new_local_repository(
+    name = "dejavu_test_fonts",
+    path = "/usr/share/fonts/truetype/dejavu",
+    build_file_content = "exports_files(['DejaVuSerif.ttf'])",
 )
 
 new_local_repository(
@@ -78,7 +96,7 @@ new_local_repository(
 
 http_archive(
     name = "cmocka",
-    build_file = "//third_party/cmocka:BUILD.cmocka.bazel",
+    build_file = "//tools/dependencies/cmocka:BUILD.cmocka.bazel",
     sha256 = "810570eb0b8d64804331f82b29ff47c790ce9cd6b163e98d47a4807047ecad82",
     strip_prefix = "cmocka-1.1.7",
     urls = ["https://cmocka.org/files/1.1/cmocka-1.1.7.tar.xz"],
@@ -93,6 +111,8 @@ http_archive(
     patch_args = ["-p1"],
     build_file_content = """
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
+
+exports_files(["LICENSE"])
 
 cc_library(
     name = "quickjs",
@@ -114,6 +134,8 @@ http_archive(
     strip_prefix = "wasm-micro-runtime-WAMR-2.4.6",
     build_file_content = """
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
+
+exports_files(["LICENSE"])
 
 cc_library(
     name = "wamr",
@@ -192,13 +214,27 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-exports_files(["bin/jar", "bin/javac"])
+exports_files(["bin/jar", "bin/javac", "lib/server/libjvm.so"])
+
+filegroup(
+    name = "distribution_runtime",
+    srcs = glob(["lib/**", "conf/**", "legal/**"]) + ["release"],
+    visibility = ["//visibility:public"],
+)
 """,
 )
 
 python_embed_build = """
 load("@rules_cc//cc:cc_import.bzl", "cc_import")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
+
+exports_files(["lib/libpython@ABI@.so.1.0"])
+
+filegroup(
+    name = "distribution_runtime",
+    srcs = glob(["lib/**"], exclude = ["lib/pkgconfig/**", "**/__pycache__/**", "**/*.pyc", "**/*.pyo", "**/*.a"]),
+    visibility = ["//visibility:public"],
+)
 
 cc_import(
     name = "shared",
@@ -214,6 +250,23 @@ cc_library(
     visibility = ["//visibility:public"],
 )
 """
+
+http_archive(
+    name = "cpython_embed_notices",
+    urls = ["https://codeload.github.com/astral-sh/python-build-standalone/tar.gz/refs/tags/20261124"],
+    type = "tar.gz",
+    sha256 = "681b8cbee298230348ff774c20dab36e6d849c8974be0bda5c3df8677bf52488",
+    strip_prefix = "python-build-standalone-20261124",
+    build_file_content = """
+licenses(["notice"])
+
+filegroup(
+    name = "distribution_notices",
+    srcs = ["LICENSE"] + glob(["LICENSE.*.txt"]),
+    visibility = ["//visibility:public"],
+)
+""",
+)
 
 http_archive(
     name = "cpython_embed",
@@ -238,6 +291,8 @@ http_archive(
     strip_prefix = "curl-8.18.0",
     build_file_content = """
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
+
+exports_files(["COPYING"])
 
 cc_library(
     name = "libcurl",

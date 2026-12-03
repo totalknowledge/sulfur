@@ -1493,7 +1493,8 @@ static void details(gallery *state, inspector *tree, inspector *fields, const su
         row(fields,accent,0,"Live diagnostics");
         for (size_t i = 0; i < runtime_count; ++i) {
             const sulfur_x3d_document_diagnostic *entry = &runtime[i];
-            row(fields,warning,0,"%s ×%zu · %s%s%s%s%s",diagnostic_category(entry->kind),entry->occurrences,
+            row(fields,entry->recovered ? muted : warning,0,"%s%s ×%zu · %s%s%s%s%s",
+                entry->recovered ? "Fallback · " : "",diagnostic_category(entry->kind),entry->occurrences,
                 entry->node,entry->def[0] ? " DEF " : "",entry->def,entry->field[0] ? "." : "",entry->field);
             row(fields,bright,1,"%s",entry->reason);
             row(fields,muted,1,"%s:%zu:%zu",entry->source,entry->line,entry->column);
@@ -1514,7 +1515,8 @@ static void details(gallery *state, inspector *tree, inspector *fields, const su
         row(fields, accent, 0, "Diagnostics · %zu locations", scene->diagnostic_count);
         for (size_t i = 0; i < scene->diagnostic_count; ++i) {
             const sulfur_x3d_document_diagnostic *entry = &scene->diagnostics[i];
-            row(fields, warning, 0, "%s ×%zu · %s%s%s%s%s", diagnostic_category(entry->kind), entry->occurrences,
+            row(fields,entry->recovered ? muted : warning,0,"%s%s ×%zu · %s%s%s%s%s",
+                entry->recovered ? "Fallback · " : "",diagnostic_category(entry->kind),entry->occurrences,
                 entry->node, entry->def[0] ? " DEF " : "", entry->def, entry->field[0] ? "." : "", entry->field);
             row(fields, bright, 1, "%s", entry->reason);
             row(fields, muted, 1, "%s:%zu:%zu", entry->source, entry->line, entry->column);
@@ -1782,6 +1784,7 @@ static sulfur_status draw(gallery *state, sulfur_graphics_target *target, const 
     const sulfur_x3d_document_diagnostic *runtime =
         sulfur_x3d_runtime_diagnostics(state->runtime,&runtime_count,NULL,NULL);
     const bool rendering_failed = state->render_issue.kind != SULFUR_X3D_DIAGNOSTIC_NONE;
+    while (runtime_count != 0 && runtime[runtime_count-1].recovered) --runtime_count;
     const sulfur_x3d_document_diagnostic *issue = rendering_failed ? &state->render_issue :
         runtime_count != 0 ? &runtime[runtime_count-1] : NULL;
     if (issue != NULL && !state->error && state->load == NULL) {

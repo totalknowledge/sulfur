@@ -3,9 +3,14 @@
 /build-*/
 artifacts/
 
-# Vulkan SDK
-/external/vulkan/*
-!/external/vulkan/BUILD.bazel
+# Downloaded dependencies and generated distributions
+/dist/
+/third_party/
+/external/
+/vendor/
+__pycache__/
+*.pyc
+*.pyo
 /vulkansdk-*.tar.xz
 /config.json
 /.aws/
@@ -61,3 +66,10 @@ AGENTS.md
 !/examples/graphics/nurbs/SulfurNurbs.x3d
 !/tests/unit/**/*.x3d
 !/tests/integration/**/*.x3d
+
+# System font used by the X3D tests
+/tests/unit/format/DejaVuSerif.ttf
+/tests/unit/format/DejaVuSerif.LICENSE
+
+/.sulfur-distribution.lock
+/.sulfur-dist-*/

@@ -4,6 +4,7 @@
 #include <sulfur/math/geometry.h>
 #include <sulfur/math/matrix.h>
 #include <sulfur/math/transform.h>
+#include "format/asset_io_internal.h"
 #include "format/image/image_internal.h"
 #include "svg_internal.h"
 #include "graphics/graphics_internal.h"

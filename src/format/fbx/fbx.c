@@ -145,6 +145,9 @@ void sulfur_fbx_destroy(sulfur_fbx *fbx)
     for (uint32_t i = 0; i < fbx->image_count; ++i) {
         sulfur_image_destroy((sulfur_image *)fbx->images[i].image);
     }
+    for (uint32_t i = 0; i < fbx->scene.mesh_count; ++i) {
+        sulfur_mesh_destroy(fbx->meshes[i]);
+    }
     fbx_allocation *allocation = fbx->allocations;
     while (allocation != NULL) {
         fbx_allocation *next = allocation->next;
@@ -267,6 +270,7 @@ static sulfur_status fbx_convert(fbx_import *import)
     const size_t mesh_count = config->load_geometry ? source->meshes.count : 0U;
     sulfur_scene_node *nodes = fbx_alloc(import, source->nodes.count, sizeof(*nodes));
     sulfur_scene_mesh *meshes = fbx_alloc(import, mesh_count, sizeof(*meshes));
+    import->asset->meshes = fbx_alloc(import, mesh_count, sizeof(*import->asset->meshes));
     if (import->status != SULFUR_STATUS_SUCCESS) {
         return import->status;
     }
@@ -425,16 +429,7 @@ static sulfur_status fbx_load(fbx_import *import, const void *data, size_t size,
 
 sulfur_status fbx_read(int fd, size_t limit, sulfur_asset_resource *resource)
 {
-    void *data;
-    size_t size;
-    const asset_read_error result = asset_read_file(fd,limit,false,&data,&size);
-    if (result == ASSET_READ_OK) {
-        *resource = (sulfur_asset_resource){data,size,asset_release_buffer,NULL};
-        return SULFUR_STATUS_SUCCESS;
-    }
-    if (result == ASSET_READ_LIMIT) return SULFUR_STATUS_INVALID_RANGE;
-    if (result == ASSET_READ_ALLOCATE) return SULFUR_STATUS_ALLOCATION_FAILED;
-    return SULFUR_STATUS_TRANSFER_FAILED;
+    return asset_file_resource(fd,limit,false,NULL,resource,NULL);
 }
 
 static fbx_import fbx_init(const sulfur_fbx_config *config, sulfur_fbx_diagnostic *diagnostic, const char *name)
@@ -511,8 +506,7 @@ sulfur_status sulfur_fbx_load_file(const char *path, const sulfur_fbx_config *co
     }
     if (import.config.resolve != NULL && import.config.load_textures) import.resource_prefix = resource_prefix(path);
     if (import.config.resolve == NULL && import.config.load_textures) {
-        const char *slash = strrchr(path, '/');
-        char *parent = slash == NULL ? strdup(".") : strndup(path, slash == path ? 1U : (size_t)(slash - path));
+        char *parent = asset_parent_directory(path);
         if (parent == NULL) {
             status = fbx_fail(&import, SULFUR_STATUS_ALLOCATION_FAILED, SULFUR_FBX_DIAGNOSTIC_RESOURCE, "cannot allocate source directory");
         } else {
@@ -524,10 +518,9 @@ sulfur_status sulfur_fbx_load_file(const char *path, const sulfur_fbx_config *co
                 char *root = realpath(import.config.asset_root, NULL);
                 char *source = realpath(parent, NULL);
                 if (root != NULL && source != NULL) {
-                    const size_t length = strlen(root);
-                    const size_t prefix = length == 1U && root[0] == '/' ? 0U : length;
-                    if (strncmp(root, source, prefix) == 0 && source[prefix] == '/' && source[prefix + 1U] != '\0') {
-                        import.resource_prefix = strdup(source + prefix + 1U);
+                    const char *relative = asset_relative_path(root, source);
+                    if (relative != NULL && *relative != '\0') {
+                        import.resource_prefix = strdup(relative);
                         if (import.resource_prefix == NULL) status = fbx_fail(&import, SULFUR_STATUS_ALLOCATION_FAILED,
                             SULFUR_FBX_DIAGNOSTIC_RESOURCE, "cannot allocate relative source directory");
                     }
@@ -544,7 +537,7 @@ sulfur_status sulfur_fbx_load_file(const char *path, const sulfur_fbx_config *co
     if (import.root >= 0) {
         close(import.root);
     }
-    resource.release(resource.data, resource.user);
+    sulfur_asset_resource_release(&resource);
     free(import.resource_prefix);
     return status;
 }

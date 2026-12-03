@@ -6,7 +6,8 @@
 #include <sulfur/format/x3d.h>
 #include <sulfur/event.h>
 #include <sulfur/input.h>
-#include <sulfur/format/mesh.h>
+#include <sulfur/format/image.h>
+#include <sulfur/mesh.h>
 #include <sulfur/scene.h>
 #include <sulfur/text.h>
 

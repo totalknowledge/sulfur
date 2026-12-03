@@ -56,8 +56,8 @@ examples/          Independent supported examples
 sandbox/           Experimental and exploratory applications
 benchmarks/        Performance benchmarks
 docs/              Documentation
-external/vulkan/   Project-local Vulkan SDK components
-third_party/cmocka/ Native Bazel cmocka build metadata
+dist/              Generated Linux SDK (ignored by Git)
+tools/dependencies/ Bazel dependency build metadata
 ```
 
 The source directories define organizational boundaries, not mandatory implementation dependencies.
@@ -129,7 +129,14 @@ The Bazel toolchain selects Clang through `.bazelrc`. To build with GCC instead,
 
 ## Building
 
-For the full build, install the Vulkan SDK 1.4.363.1 for Linux x86_64 at `external/vulkan/1.4.363.1/x86_64`. The SDK binaries are kept out of Git. The native Mathematics target can be built independently with `bazel build //:sulfur_math_native`.
+Bazel retrieves the pinned Vulkan SDK, parsers and scripting runtimes. A
+full Linux x86-64 build uses a C23 compiler, binutils, Python 3, `xxd`,
+`wayland-scanner`, Wayland protocols with stable tablet and cursor shape
+support, and Wayland, xkbcommon, libdecor, and seccomp development packages.
+Install a Vulkan loader and driver and the libcurl runtime for execution.
+The X3D unit tests use DejaVu Serif from the system fonts package
+(`fonts-dejavu-core` on Debian and Ubuntu). Build native Math independently
+with `bazel build //:sulfur_math_native`.
 
 ```bash
 bazel build //...
@@ -139,6 +146,67 @@ bazel build --config=asan //...
 bazel build --config=tsan //...
 bazel clean
 ```
+
+## Linux SDK distribution
+
+```bash
+./scripts/distribute
+./scripts/distribute --monolithic
+python3 -B tools/distribution/validate_distribution.py --monolithic
+python3 -B tools/distribution/test_distribution.py
+```
+
+The default stages a shared library and a regular static archive for
+every subsystem and all four language adapters. Use `--shared-only`,
+`--static-only`, or one or more `--subsystem NAME` flags to select a
+smaller SDK. Subsystem selection includes dependencies automatically.
+Use `--python-abi free_threaded` for the pinned free-threaded CPython
+variant, and pass the same selection to the standalone validator.
+`--output DIRECTORY` selects a different destination. The staging command
+validates a temporary tree before it replaces an existing generated copy.
+
+Find headers under `dist/include`, libraries and pkg-config files under
+`dist/lib`, the isolated workers under `dist/libexec`, and runtime
+dependencies and license notices under `dist/share/sulfur`. Applications
+pass the corresponding worker path when configuring isolated execution.
+`manifest.json` lists artifact sizes, SHA-256 checksums, SONAMEs, and
+dependencies. The SDK uses the host Linux Vulkan loader and ICD, libcurl,
+Wayland, xkbcommon, and seccomp. A native Wayland session is needed to open
+windows. CPython and Temurin runtime files are staged along with their
+notices. The pinned releases and their upstream sources are recorded in
+[MODULE.bazel](MODULE.bazel).
+
+```bash
+export PKG_CONFIG_PATH=/path/to/sdk/lib/pkgconfig
+cc -std=c23 app.c $(pkg-config --cflags --libs sulfur) -o app
+```
+
+Use `sulfur-format`, `sulfur-math`, or other module names for narrower
+consumers. `sulfur` selects the primary modular libraries. Link to
+`sulfur-embed-javascript`, `sulfur-embed-python`,
+`sulfur-embed-webassembly`, or `sulfur-embed-java` to use that adapter.
+Configure the executable's runtime search path for the SDK's `lib`
+directory. `pkg-config --static` adds static dependency flags. Select
+the actual `.a` files explicitly, or use a static-only SDK. Python and Java
+still need the bundled runtime shared libraries when Sulfur is linked
+statically. The corresponding library directories are
+`share/sulfur/python/lib` and `share/sulfur/java/lib/server`.
+
+`--monolithic` also stages `monolithic/lib/libsulfur.a` and the versioned
+`libsulfur.so`. Add `monolithic/lib/pkgconfig` to the pkg-config search path
+and use `sulfur-monolithic`. Use its companion
+`sulfur-monolithic-embed-*` entries for adapters with the monolithic
+runtime. Keep one Sulfur linkage model per process.
+
+The SDK keeps native Math free of Vulkan. Compute owns the existing
+scheduled Math and GPU entry points. Scene packages Animation, neutral
+Mesh and appearance, and native font outline processing. Embed owns the
+isolated worker infrastructure. Core owns events, runtime, input,
+execution policy, and native scheduling.
+
+Set the release with `python3 tools/release/update_version.py major.YY.MMDD`.
+The module declaration is the release source used by Bazel, the public
+version API, and the staged metadata.
 
 ## Testing
 
@@ -534,6 +602,47 @@ SVG text uses the default Sulfur TrueType font or the caller's borrowed explicit
 
 The standalone Formats image decoder supports binary PGM (`P5`) and PPM (`P6`) with maximum sample value 255, uncompressed 24-bit BGR and 32-bit BGRA BMP, static PNG, and baseline or progressive JPEG. SVG images accept base64 or percent-encoded data URIs, including nested SVG, with at most eight nested SVG image documents. Resource references are in-document IDs or embedded data. Files can be loaded explicitly by the application.
 
+### glTF 2.0 and GLB inspection
+
+Link `//:sulfur_format_gltf` and include `<sulfur/format/gltf.h>`. Use
+`sulfur_gltf_document_load_memory` with an explicit byte count or
+`sulfur_gltf_document_load_file`. The loaders recognize glTF JSON and GLB 2.0.
+Inspect asset metadata, object tables, primitives, extension declarations, and
+extras. The document also exposes its sized JSON chunk for fields beyond the
+typed inspection surface.
+
+Buffers can come from a GLB binary chunk, a binary data URI, a file below the
+approved asset root, or a caller-provided resolver. Memory loads require a
+resolver for external buffers. A file load defaults to the source directory.
+For remote assets, provide a relative resolver and use Sulfur Networking
+separately. Resolve each authored reference against its containing document
+with `sulfur_http_resolve_url`, apply the application's host and redirect
+policy, and return the requested and effective locations with the resource.
+
+Use `sulfur_gltf_accessor_read_f32` for normalized floating-point values,
+`sulfur_gltf_accessor_read_u32` for exact unsigned values, and
+`sulfur_gltf_accessor_read_raw` for unnormalized components. Each accepts an
+element range and output capacity in scalar components. Matrices return
+column-major components without storage padding. The loader handles byte
+strides, zero-initialized bases and sparse replacements.
+
+The document owns the parsed data and its copy of memory input. Buffer views,
+JSON and metadata pointers are borrowed until document destruction. A resolver
+can transfer ownership with a release callback or lend immutable data and
+location strings for the document's lifetime. The loader enforces byte and
+request limits and checks cancellation and a monotonic deadline. Host
+callbacks that block must arrange their own cooperative interruption.
+
+Load failures include a format diagnostic with a relevant object index and
+embedded resource diagnostic. `sulfur_gltf_document_validate` reports
+unsupported required extensions on documents that can be inspected safely.
+Optional extensions remain visible. Phase 1 covers document and buffer
+inspection. The common model loader recognizes glTF and GLB and returns
+`SULFUR_STATUS_UNSUPPORTED` for scene conversion.
+
+The Linux Format distribution and API changes are documented in the
+[glTF Phase 1 API inventory](docs/gltf-phase1-api.md).
+
 ### Loading and drawing PNGs
 
 Use `sulfur_image_load_file`, `sulfur_image_decode_memory_with_limits`, or `sulfur_image_decode_data_uri_with_limits` to load an owned image by content. These APIs require only Formats. The `sulfur_image_limits` fields cap source bytes, dimensions, pixel count, decoded bytes, and temporary heap bytes. Zero selects the default for a field. The defaults are 64 MiB of source data, 16,384 pixels per dimension, 64 Mi pixels, 256 MiB of decoded pixels, and 640 MiB of temporary storage. Temporary storage includes the file or URI payload when the decoder owns it.
@@ -682,7 +791,7 @@ The FBX benchmark reports parser, geometry, texture and baking timings, CPU and 
 
 Additive and dual-quaternion skinning, vertex caches, non-mesh procedural geometry, FBX area-light translation and renderer-specific material graphs are outside the supported subset. Applications can use imported geometry with their own collision and physics state and apply resulting transforms to scene instances.
 
-FBX parsing uses ufbx v0.23.1, copyright Samuli Raivio, under the MIT license. The Bazel archive is pinned by SHA-256 and includes the upstream license. [ufbx documentation](https://ufbx.github.io/) · [MIT license](third_party/ufbx/LICENSE)
+FBX parsing uses ufbx v0.23.1, copyright Samuli Raivio, under the MIT license. The Bazel archive is pinned by SHA-256 and includes the upstream license. [ufbx documentation](https://ufbx.github.io/) · [upstream license](https://github.com/ufbx/ufbx/blob/v0.23.1/LICENSE)
 
 ## UI buttons
 
@@ -1683,16 +1792,18 @@ The ECMAScript, SAI and legacy VRML inventories are partially implemented.
 | SFVec2f/d, SFVec3f/d, SFVec4f/d and their multi-fields | Named and indexed components, add, subtract, multiply, divide, negate, length, normalize, dot and three-dimensional cross. | Complete revision-specific property and field callback behavior. |
 | SFColor, SFColorRGBA, MFColor, MFColorRGBA | Component and indexed access, HSV methods, constructor and typed events. | Complete field metadata and callback behavior. |
 | SFRotation and MFRotation | Axis-angle and direction-pair constructors, axis getters and setters, inversion, rotation composition, vector rotation and spherical interpolation. | Full revision-specific serialization and field callbacks. |
-| SFMatrix3f/d, SFMatrix4f/d and their multi-fields | Double-preserving transport for the double types, identity defaults, indexed elements, transpose, inverse and left/right matrix multiplication. | Matrix-vector and transform methods, Matrix3/Matrix4 utilities and VrmlMatrix compatibility. |
+| SFMatrix3f/d, SFMatrix4f/d and their multi-fields | Double-preserving transport for the double types, identity defaults, indexed elements, transpose, inverse and left/right matrix and vector multiplication. Matrix3, Matrix4 and VrmlMatrix expose row and column indexing. Matrix4 and VrmlMatrix reuse Sulfur's spatial transform composition. | Transform decomposition and Matrix3 transform composition. |
 | SFImage and MFImage | XML parsing, signed and unsigned packed pixels, mutable dimensions and pixels, and Script-to-Script or prototype event transport. | Runtime application of image events to PixelTexture and renderer resources. Authored PixelTexture uses the existing Sulfur decoder and uploader. |
-| SFNode and MFNode | Scope-checked handles, NULL, shared identity, `getNodeName`, `equals`, `dispose` and basic type-only XML and Classic serialization fallbacks. | `getNodeType`, `getFieldDefinitions`, full round-trip serialization, general field access and routing to a recipient without a pre-authorized handle. |
-| Browser information and console | `name`, `version`, `getName`, `getVersion`, `getWorldURL`, time and console output. | Description, navigation speed, frame rate, supported profiles and components, and rendering properties. |
+| SFNode and MFNode | Scope-checked handles, NULL, shared identity, `getNodeName`, base `getNodeType`, declared `getFieldDefinitions`, `equals`, `dispose` and basic type-only XML and Classic serialization fallbacks. | Full abstract type discovery, full round-trip serialization, general field access and routing to a recipient without a pre-authorized handle. |
+| Browser information and console | `name`, `version`, Script-local description, `getName`, `getVersion`, `getWorldURL`, time and console output. Legacy speed and frame rate getters return zero. | Live navigation speed and frame rate, supported profiles and components, and rendering properties. |
 | Browser and execution context services | `currentScene.worldURL`, XML `encoding`, `specificationVersion`, `getMetaData` and lookup of already-authorized DEFs through `getNamedNode`. Restricted native node creation/removal and dynamic ROUTEs use host opt-in capabilities. | General scene creation and replacement, URL-loading Browser services, Classic VRML source creation, prototype and root-node mutation, scoped IMPORT and EXPORT editing, SAI auxiliary objects and Browser/field listeners. The standalone gallery has no HTML DOM. |
-| Isolation | Document scripts run through the isolated QuickJS worker. The host brokers approved resources and scene changes. | Full Scripting Level 1 conformance and Script load/autoRefresh field behavior. |
+| Lifecycle and isolation | Document scripts run through the isolated QuickJS worker. The host brokers approved resources and scene changes. X3D 4.0 `Script.load` can unload and restart Script execution, including deferred URL loading. | Full Scripting Level 1 conformance and periodic `autoRefresh` behavior. |
 
 Deterministic coverage includes `test_field_types`, `test_script_typed_geometry`,
 `test_script_scene_access`, `test_script_cascade_and_replacement` and
-`test_script_inline_lifecycle` in `//tests/unit/format:x3d_test`.
+`test_script_inline_lifecycle` in `//tests/unit/format:x3d_test`. The Vulkan
+regressions `test_x3d_polypoint_pixels` and `test_x3d_script_geometry_pixels`
+read the framebuffer before and after runtime changes.
 
 Inline unload and scene replacement retire initialized Scripts asynchronously
 and revoke script-owned capabilities. Unloading an Inline disconnects its
@@ -1769,9 +1880,9 @@ inspector entries.
 | ExtrusionPentagonCrossSectionItss | 8 | 0 | The original Script delivers coordinates and strip indices, producing the comparison mesh. |
 | ExtrusionPentagonCrossSectionItssTexture | 8 | 0 | The original Script produces the comparison mesh with its authored texture. |
 | Polypoint2dExample | 0 | 0 | The same 13 visible blue points cover 208 pixels on the validation device, up from 13 pixels. Devices with `largePoints` use four-pixel points. |
-| BillboardExample | 3 | 1 | Camera-facing geometry renders. KelpTank face 12 is skipped by the polygon validity check. |
-| CollisionExample | 3 | 1 | The scene and authored collision-proxy visualization render. The shared KelpTank face 12 warning remains. |
-| BackgroundKelpForestMain | 77 | 71 | The original Nancy waypoint Script initializes its position and orientation interpolators and can route a generated label into Text. Remaining diagnostics involve invalid geometry, resource retrieval, Classic VRML fallback and texture URL updates. |
+| BillboardExample | 3 | 1 | The gallery viewport changes when cycling authored viewpoints. KelpTank face 12 is skipped by the polygon validity check. |
+| CollisionExample | 3 | 1 | The gallery responds to FLY and WALK input. The unit suite verifies the hidden proxy stops the camera and stays out of ordinary picking. The shared KelpTank face 12 warning remains. |
+| BackgroundKelpForestMain | 77 | 71 | The original Nancy waypoint Script initializes its position and orientation interpolators. An Inside Tank capture verified playback across multiple frames. Remaining diagnostics involve invalid geometry, resource retrieval, Classic VRML fallback and texture URL updates. |
 
 The Kelp Forest diagnostics include 33 invalid faces across the KelpTank and
 Fish documents, two invalid cap occurrences in NancyDiving, ten HTTP 404
@@ -1780,6 +1891,12 @@ connections to `ImageTexture.url` that lack live texture replacement.
 One conversion warning can report multiple attempted resource URLs, so these
 diagnostic occurrences use a different count from the conversion total.
 The gallery never persists downloaded official assets.
+
+The follow-up run opened 18 additional script-dependent gallery entries.
+`BackgroundTimeOfDay` sent six ground colors to a Background with four
+ground angles, which requires five colors. The inspector identifies the
+affected field and reports the cardinality error. This run sampled existing
+gallery entries, so the full archive's ECMAScript coverage remains unverified.
 
 ### X3D gallery conformance batch 1
 
@@ -1980,7 +2097,7 @@ Run `bazel run //examples/graphics:geometry -- --demo lighting-environment` (or 
 
 ## Shared mesh construction
 
-Link `//:sulfur_format_mesh` and include `<sulfur/format/mesh.h>`. Use `sulfur_mesh_build` for a batch or `sulfur_mesh_builder_create`, `sulfur_mesh_builder_append`, and `sulfur_mesh_builder_finish` for mixed geometry. Attribute streams take an explicit byte count, optional stride and offset, and optional indices. Rates select source vertex, corner, face or a constant. A batch accepts triangles, strips, fans, polygon lists, lines, line strips and loops, or points. Each batch supplies its own section identity, names, and material index. Use `UINT32_MAX` for the default material or a missing optional independently indexed attribute.
+Link `//:sulfur_mesh` and include `<sulfur/mesh.h>`. Installed C applications can link `sulfur-scene` through pkg-config. The original `<sulfur/format/mesh.h>` forwards to the shared header. Use `sulfur_mesh_build` for a batch or `sulfur_mesh_builder_create`, `sulfur_mesh_builder_append`, and `sulfur_mesh_builder_finish` for mixed geometry. Attribute streams take an explicit byte count, optional stride and offset, and optional indices. Rates select source vertex, corner, face, run, or a constant. A batch accepts triangles, strips, fans, polygon lists, lines, line strips and loops, or points. For nonpolygon batches, `run_sizes` can split the input into contiguous runs with independent strip winding, fan centers, and loop closure. Corner mappings keep batch-wide corner offsets. `map_faces_to_runs` maps each expanded element to its input run. Each batch supplies its own section identity, names, and material index. Use `UINT32_MAX` for the default material or a missing optional independently indexed attribute.
 
 Use `sulfur_mesh_copy` to copy already indexed geometry. The owned object retains CPU arrays and copies section and material metadata strings. Decoded image objects are borrowed and must outlive uses of the CPU mesh that depend on them. `sulfur_mesh_view` returns the existing `sulfur_mesh_asset` view. `sulfur_mesh_get_edit` exposes writable array contents. Mutating operations can invalidate pointers to those arrays. Destroy the owner with `sulfur_mesh_destroy`. No graphics context is required. The Format builder and the Math primitive generators share the same native vertex buffer allocation routines.
 

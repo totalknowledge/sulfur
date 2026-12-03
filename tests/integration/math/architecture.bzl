@@ -10,7 +10,7 @@ def _collect(target, ctx):
     if ctx.rule and target.label.workspace_name == "":
         for source in getattr(ctx.rule.attr, "srcs", []):
             for file in source.files.to_list():
-                if file.is_source and file.short_path.startswith("src/math/") and file.extension == "c":
+                if file.is_source and file.extension == "c" and file.short_path.startswith(("src/math/", "src/mesh/")):
                     owners.append((file.short_path, str(target.label)))
     return [_MathGraph(
         owners = depset(owners, transitive = [entry.owners for entry in graph]),
@@ -54,8 +54,11 @@ def _assert_architecture(ctx):
             fail("Graphics Scene depends on %s" % dependency)
     if ctx.attr.graphics_scene.label in _dependencies(ctx.attr.graphics):
         fail("Direct Graphics depends on scene rendering")
-    if ctx.attr.geometry.label not in scene_dependencies:
-        fail("Scene must use native Math Geometry")
+    if ctx.attr.geometry.label not in scene_dependencies or ctx.attr.mesh_types.label not in scene_dependencies:
+        fail("Scene must use native Math Geometry and shared Mesh")
+    for target in [ctx.attr.fbx, ctx.attr.x3d_scene, ctx.attr.graphics]:
+        if ctx.attr.mesh_types.label not in _dependencies(target):
+            fail("%s must use shared Mesh" % target.label)
     if ctx.attr.scene.label not in _dependencies(ctx.attr.animation):
         fail("Animation must use Scene")
     if ctx.attr.scene.label not in _dependencies(ctx.attr.fbx):
@@ -76,12 +79,20 @@ def _assert_architecture(ctx):
 
     owners = {}
     for path, owner in ctx.attr.full[_MathGraph].owners.to_list():
+        if path.startswith("src/mesh/"):
+            fail("Math builds Mesh source %s in %s" % (path, owner))
         if path in owners:
             fail("Math source %s has two owners: %s and %s" % (path, owners[path], owner))
         owners[path] = owner
+    mesh_owner = str(ctx.attr.mesh_types.label)
+    for path, owner in ctx.attr.mesh_types[_MathGraph].owners.to_list():
+        if path.startswith("src/mesh/"):
+            if owner != mesh_owner:
+                fail("Mesh source %s belongs to %s instead of %s" % (path, owner, mesh_owner))
+            owners[path] = owner
     for source in ctx.files.sources:
         if source.extension == "c" and source.short_path not in owners:
-            fail("No Math library owns %s" % source.short_path)
+            fail("No Math or Mesh library owns %s" % source.short_path)
     for path, owner in ctx.attr.native[_MathGraph].owners.to_list():
         if owners.get(path) != owner:
             fail("Native and full Math do not share %s" % path)

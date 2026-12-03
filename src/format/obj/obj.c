@@ -1,6 +1,6 @@
 #define _GNU_SOURCE
 #include "../asset_io_internal.h"
-#include "../mesh_internal.h"
+#include "../image/image_internal.h"
 
 #include <sulfur/format/obj.h>
 
@@ -35,30 +35,18 @@ typedef struct obj_key {
     uint32_t position;
     uint32_t texcoord;
     uint32_t normal;
-    uint32_t domain;
 } obj_key;
-
-typedef struct obj_slot {
-    obj_key key;
-    uint64_t hash;
-    uint32_t index;
-    bool occupied;
-} obj_slot;
 
 typedef struct obj_position {
     sulfur_vec3f point;
     sulfur_vec4f color;
 } obj_position;
 
-typedef struct obj_vertex {
-    obj_key key;
-    uint32_t generated;
-} obj_vertex;
-
-typedef struct obj_normal {
-    sulfur_vec3d sum;
-    sulfur_vec3d first;
-} obj_normal;
+typedef struct obj_corner {
+    obj_position position;
+    sulfur_vec2f texcoord;
+    sulfur_vec3f normal;
+} obj_corner;
 
 typedef enum obj_map_kind {
     OBJ_MAP_DIFFUSE,
@@ -90,6 +78,7 @@ typedef struct obj_material {
 
 struct sulfur_obj {
     sulfur_mesh_asset mesh;
+    sulfur_mesh *geometry;
     obj_array names;
     obj_array libraries;
 };
@@ -100,10 +89,9 @@ typedef struct obj_parser {
     sulfur_obj_diagnostic *diagnostic;
     sulfur_status error;
     size_t bytes;
-    size_t peak;
+    size_t peak, builder_bytes;
     size_t external_bytes;
     size_t decoded_bytes;
-    uint64_t polygon_work;
     uint32_t references;
     uint32_t faces;
     uint32_t smoothing;
@@ -114,10 +102,10 @@ typedef struct obj_parser {
     size_t line;
     int root;
     locale_t locale;
-    obj_array positions, texcoords, supplied, vertices, indices, sections, materials, images;
-    obj_array vertex_table, normal_table, name_table, normals;
-    obj_array corners, points, triangles, unified;
-    bool has_normals, has_texcoords, has_colors;
+    obj_array positions, texcoords, supplied, materials, images, name_table;
+    obj_array corners, sources, texcoord_indices, normal_indices;
+    sulfur_mesh_builder *builder;
+    bool has_colors;
 } obj_parser;
 
 typedef struct obj_reader {
@@ -170,12 +158,12 @@ void sulfur_obj_config_default(sulfur_obj_config *config)
 
 static bool charge(obj_parser *parser, size_t size)
 {
-    if (size > parser->config.max_retained_bytes - parser->bytes) {
+    if (!asset_charge(&parser->bytes, size, parser->config.max_retained_bytes - parser->builder_bytes)) {
         return false;
     }
-    parser->bytes += size;
-    if (parser->bytes > parser->peak) {
-        parser->peak = parser->bytes;
+    const size_t total = parser->bytes + parser->builder_bytes;
+    if (total > parser->peak) {
+        parser->peak = total;
     }
     return true;
 }
@@ -291,122 +279,6 @@ static sulfur_status intern(obj_parser *parser, const char *text, uint32_t *id)
     *id = (uint32_t)names->count++;
     ((obj_name *)names->data)[*id] = (obj_name){copy, OBJ_NONE, OBJ_NONE, false};
     ((uint32_t *)table->data)[slot] = *id + 1U;
-    return SULFUR_STATUS_SUCCESS;
-}
-
-static uint64_t key_hash(const obj_parser *parser, obj_key key, bool vertex)
-{
-    uint64_t hash = sulfur_mesh_hash_word(UINT64_C(0x85ebca77c2b2ae63), key.domain);
-    if (!vertex) {
-        hash = sulfur_mesh_hash_word(hash, key.position);
-    } else {
-        const obj_position *position = (const obj_position *)parser->positions.data + key.position;
-        const float attributes[] = {position->point.x, position->point.y, position->point.z,
-            position->color.x, position->color.y, position->color.z, position->color.w};
-        for (size_t i = 0; i < sizeof(attributes) / sizeof(attributes[0]); ++i) {
-            hash = sulfur_mesh_hash_word(hash, sulfur_mesh_float_key(attributes[i]));
-        }
-        if (key.texcoord != OBJ_NONE) {
-            sulfur_vec2f uv = ((const sulfur_vec2f *)parser->texcoords.data)[key.texcoord];
-            hash = sulfur_mesh_hash_word(sulfur_mesh_hash_word(hash, sulfur_mesh_float_key(uv.x)), sulfur_mesh_float_key(uv.y));
-        }
-        if (key.normal < OBJ_NONE - 1U) {
-            sulfur_vec3f normal = ((const sulfur_vec3f *)parser->supplied.data)[key.normal];
-            hash = sulfur_mesh_hash_word(sulfur_mesh_hash_word(sulfur_mesh_hash_word(hash, sulfur_mesh_float_key(normal.x)), sulfur_mesh_float_key(normal.y)),
-                             sulfur_mesh_float_key(normal.z));
-        } else {
-            hash = sulfur_mesh_hash_word(hash, key.normal);
-        }
-    }
-    hash ^= hash >> 32;
-    return hash * UINT64_C(0xc2b2ae3d27d4eb4f);
-}
-
-static bool vec3_equal(sulfur_vec3f a, sulfur_vec3f b)
-{
-    return a.x == b.x && a.y == b.y && a.z == b.z;
-}
-
-static bool keys_equal(const obj_parser *parser, obj_key a, obj_key b, bool vertex)
-{
-    if (a.domain != b.domain) {
-        return false;
-    }
-    if (!vertex) {
-        return a.position == b.position;
-    }
-    if (a.position != b.position) {
-        const obj_position *positions = parser->positions.data;
-        obj_position x = positions[a.position], y = positions[b.position];
-        if (!vec3_equal(x.point, y.point) || x.color.x != y.color.x || x.color.y != y.color.y ||
-            x.color.z != y.color.z || x.color.w != y.color.w) {
-            return false;
-        }
-    }
-    if (a.texcoord != b.texcoord) {
-        if (a.texcoord == OBJ_NONE || b.texcoord == OBJ_NONE) {
-            return false;
-        }
-        const sulfur_vec2f *texcoords = parser->texcoords.data;
-        sulfur_vec2f x = texcoords[a.texcoord], y = texcoords[b.texcoord];
-        if (x.x != y.x || x.y != y.y) {
-            return false;
-        }
-    }
-    if (a.normal != b.normal) {
-        if (a.normal >= OBJ_NONE - 1U || b.normal >= OBJ_NONE - 1U) {
-            return false;
-        }
-        const sulfur_vec3f *normals = parser->supplied.data;
-        return vec3_equal(normals[a.normal], normals[b.normal]);
-    }
-    return true;
-}
-
-static size_t key_slot(const obj_parser *parser, const obj_slot *slots, size_t capacity,
-    obj_key key, uint64_t hash, bool vertex)
-{
-    size_t slot = (hash ^ (hash >> 32)) & (capacity - 1);
-    while (slots[slot].occupied &&
-           (slots[slot].hash != hash || !keys_equal(parser, slots[slot].key, key, vertex))) {
-        slot = (slot + 1) & (capacity - 1);
-    }
-    return slot;
-}
-
-static sulfur_status lookup(obj_parser *parser, obj_array *table, obj_key key, obj_slot **out,
-    uint64_t *hash)
-{
-    bool vertex = table == &parser->vertex_table;
-    *hash = key_hash(parser, key, vertex);
-    if (table->capacity != 0) {
-        size_t slot = key_slot(parser, table->data, table->capacity, key, *hash, vertex);
-        obj_slot *existing = (obj_slot *)table->data + slot;
-        if (existing->occupied || table->count < table->capacity / 2U) {
-            *out = existing;
-            return SULFUR_STATUS_SUCCESS;
-        }
-    }
-    if (table->capacity > SIZE_MAX / 2U) {
-        return fail(parser, SULFUR_STATUS_INVALID_RANGE, "vertex lookup limit exceeded");
-    }
-    size_t capacity = table->capacity ? 2U * table->capacity : 16U;
-    obj_array replacement = {.count = table->count};
-    sulfur_status status = reserve(parser, &replacement, capacity, sizeof(obj_slot), capacity);
-    if (status != SULFUR_STATUS_SUCCESS) {
-        return status;
-    }
-    obj_slot *slots = replacement.data;
-    memset(slots, 0, capacity * sizeof(*slots));
-    const obj_slot *previous = table->data;
-    for (size_t i = 0; i < table->capacity; ++i) {
-        if (previous[i].occupied) {
-            slots[key_slot(parser, slots, capacity, previous[i].key, previous[i].hash, vertex)] = previous[i];
-        }
-    }
-    discard(parser, table, sizeof(obj_slot));
-    *table = replacement;
-    *out = slots + key_slot(parser, slots, capacity, key, *hash, vertex);
     return SULFUR_STATUS_SUCCESS;
 }
 
@@ -656,207 +528,111 @@ static bool parse_corner(obj_parser *parser, char *token, sulfur_mesh_topology t
             index_value(normal, (uint32_t)parser->supplied.count, &key->normal)));
 }
 
-static sulfur_status generated_normal(obj_parser *parser, obj_key corner,
-    sulfur_vec3d area, uint32_t *index)
-{
-    bool flat = parser->smoothing == 0;
-    obj_key key = {.position = flat ? OBJ_NONE : corner.position,
-                   .domain = flat ? parser->faces : parser->smoothing};
-    obj_slot *slot;
-    uint64_t hash;
-    sulfur_status status = lookup(parser, &parser->normal_table, key, &slot, &hash);
-    if (status != SULFUR_STATUS_SUCCESS) {
-        return status;
-    }
-    if (!slot->occupied) {
-        status = reserve(parser, &parser->normals, parser->normals.count + 1, sizeof(obj_normal),
-            parser->config.max_indices);
-        if (status != SULFUR_STATUS_SUCCESS) {
-            return status;
-        }
-        uint32_t id = (uint32_t)parser->normals.count++;
-        ((obj_normal *)parser->normals.data)[id] = (obj_normal){area, area};
-        *slot = (obj_slot){key, hash, id, true};
-        ++parser->normal_table.count;
-    } else if (!flat) {
-        obj_normal *normal = (obj_normal *)parser->normals.data + slot->index;
-        normal->sum = sulfur_vec3d_add(normal->sum, area);
-    }
-    *index = slot->index;
-    return SULFUR_STATUS_SUCCESS;
-}
-
-static sulfur_status unified_vertex(obj_parser *parser, obj_key key,
-    uint32_t generated, uint32_t *index)
-{
-    obj_slot *slot;
-    uint64_t hash;
-    sulfur_status status = lookup(parser, &parser->vertex_table, key, &slot, &hash);
-    if (status != SULFUR_STATUS_SUCCESS) {
-        return status;
-    }
-    if (!slot->occupied) {
-        status = reserve(parser, &parser->vertices, parser->vertices.count + 1, sizeof(obj_vertex),
-            parser->config.max_vertices);
-        if (status != SULFUR_STATUS_SUCCESS) {
-            return status;
-        }
-        uint32_t id = (uint32_t)parser->vertices.count++;
-        ((obj_vertex *)parser->vertices.data)[id] = (obj_vertex){key, generated};
-        *slot = (obj_slot){key, hash, id, true};
-        ++parser->vertex_table.count;
-    }
-    *index = slot->index;
-    return SULFUR_STATUS_SUCCESS;
-}
-
-static sulfur_status append_section(obj_parser *parser, sulfur_mesh_topology topology, uint32_t count)
-{
-    sulfur_mesh_section *sections = parser->sections.data;
-    const sulfur_mesh_section entry = {
-        .object = parser->object, .group = parser->group,
-        .geometry = {topology, (uint32_t)parser->indices.count, count}, .material = parser->material,
-    };
-    if (parser->sections.count != 0U) {
-        sulfur_mesh_section *last = &sections[parser->sections.count - 1U];
-        if (sulfur_mesh_sections_compatible(last,&entry)) {
-            last->index_count += count;
-            return SULFUR_STATUS_SUCCESS;
-        }
-    }
-    sulfur_status status = reserve(parser, &parser->sections, parser->sections.count + 1,
-        sizeof(sulfur_mesh_section), parser->config.max_indices);
-    if (status == SULFUR_STATUS_SUCCESS) {
-        sections = parser->sections.data;
-        sections[parser->sections.count++] = entry;
-    }
-    return status;
-}
-
 static sulfur_status parse_primitive(obj_parser *parser, sulfur_mesh_topology topology, char *cursor)
 {
-    bool face = topology == SULFUR_MESH_TRIANGLES;
-    size_t limit = face ? parser->config.max_face_vertices : parser->config.max_indices;
+    const bool face = topology == SULFUR_MESH_TRIANGLES;
+    const size_t limit = face ? parser->config.max_face_vertices : parser->config.max_indices;
     parser->corners.count = 0;
+    bool has_normals = false, has_texcoords = false;
     for (char *token = word(&cursor); token != NULL; token = word(&cursor)) {
         obj_key key;
         if (!parse_corner(parser, token, topology, &key)) {
             return fail(parser, SULFUR_STATUS_INVALID_ARGUMENT, "invalid or out-of-range vertex index");
         }
-        sulfur_status status = reserve(parser, &parser->corners, parser->corners.count + 1,
-            sizeof(obj_key), limit);
+        const size_t count = parser->corners.count + 1U;
+        sulfur_status status = reserve(parser, &parser->corners, count, sizeof(obj_corner), limit);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = reserve(parser, &parser->sources, count, sizeof(sulfur_mesh_vertex_source), limit);
+        }
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = reserve(parser, &parser->texcoord_indices, count, sizeof(uint32_t), limit);
+        }
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = reserve(parser, &parser->normal_indices, count, sizeof(uint32_t), limit);
+        }
         if (status != SULFUR_STATUS_SUCCESS) {
             return status;
         }
-        ((obj_key *)parser->corners.data)[parser->corners.count++] = key;
-        parser->has_texcoords |= key.texcoord != OBJ_NONE;
+        const size_t i = parser->corners.count++;
+        ((obj_corner *)parser->corners.data)[i] = (obj_corner){
+            .position = ((const obj_position *)parser->positions.data)[key.position],
+            .texcoord = key.texcoord != OBJ_NONE ?
+                ((const sulfur_vec2f *)parser->texcoords.data)[key.texcoord] : (sulfur_vec2f){0},
+            .normal = key.normal != OBJ_NONE ?
+                ((const sulfur_vec3f *)parser->supplied.data)[key.normal] : (sulfur_vec3f){0, 0, 1}};
+        ((sulfur_mesh_vertex_source *)parser->sources.data)[i] = (sulfur_mesh_vertex_source){
+            .position = face ? key.position : 0, .control_point = OBJ_NONE, .skin = OBJ_NONE, .morph = OBJ_NONE};
+        ((uint32_t *)parser->texcoord_indices.data)[i] = key.texcoord != OBJ_NONE ? (uint32_t)i : OBJ_NONE;
+        ((uint32_t *)parser->normal_indices.data)[i] = key.normal != OBJ_NONE ? (uint32_t)i : OBJ_NONE;
+        has_normals |= key.normal != OBJ_NONE;
+        has_texcoords |= key.texcoord != OBJ_NONE;
     }
-    uint32_t count = (uint32_t)parser->corners.count;
+    const uint32_t count = (uint32_t)parser->corners.count;
     if (count < (face ? 3U : topology == SULFUR_MESH_LINES ? 2U : 1U)) {
         return fail(parser, SULFUR_STATUS_INVALID_ARGUMENT, "too few vertices for primitive");
     }
-    uint64_t index_count = face ? ((uint64_t)count - 2U) * 3U :
-        topology == SULFUR_MESH_LINES ? ((uint64_t)count - 1U) * 2U : count;
-    if (index_count > parser->config.max_indices - parser->indices.count) {
-        return fail(parser, SULFUR_STATUS_INVALID_RANGE, "generated index limit exceeded");
+    if (parser->config.max_vertices == 0 || parser->config.max_indices == 0 ||
+        (face && count > 3 && parser->config.max_polygon_work == 0)) {
+        return fail(parser, SULFUR_STATUS_INVALID_RANGE, "geometry limits exceeded");
     }
-    obj_key *corners = parser->corners.data;
-    sulfur_vec3d area = {0};
+    if (face && parser->faces == parser->config.max_faces) {
+        return fail(parser, SULFUR_STATUS_INVALID_RANGE, "face limit exceeded");
+    }
+    if (parser->builder == NULL) {
+        const sulfur_mesh_build_options options = {.limits = {.max_source_vertices = parser->config.max_indices,
+                .max_vertices = parser->config.max_vertices, .max_indices = parser->config.max_indices,
+                .max_polygon_size = parser->config.max_face_vertices, .max_sections = parser->config.max_indices,
+                .max_temporary_bytes = parser->config.max_retained_bytes,
+                .max_retained_bytes = parser->config.max_retained_bytes,
+                .max_polygon_work = parser->config.max_polygon_work},
+            .normals = SULFUR_MESH_NORMAL_MISSING_SMOOTH, .crease_radians = 3.141592653589793,
+            .combine_sections = true, .smooth_by_position = true, .preserve_corner_order = true};
+        const sulfur_status status = sulfur_mesh_builder_create(&options, NULL, 0, NULL, 0, &parser->builder);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            return fail(parser, status, "cannot allocate OBJ mesh builder");
+        }
+    }
+    const sulfur_mesh_attribute positions = {.data = parser->corners.data, .byte_count = count * sizeof(obj_corner),
+        .stride = sizeof(obj_corner), .count = count};
+    sulfur_mesh_batch batch = {.positions = positions, .colors = positions,
+        .corner_count = count, .position_sources = parser->sources.data, .position_source_count = count,
+        .topology = face ? SULFUR_MESH_INPUT_POLYGONS : topology == SULFUR_MESH_LINES ?
+            SULFUR_MESH_INPUT_LINE_STRIP : SULFUR_MESH_INPUT_POINTS,
+        .polygon_sizes = face ? &count : NULL, .polygon_count = face ? 1U : 0U,
+        .smoothing_groups = face ? &parser->smoothing : NULL, .face_count = face ? 1U : 0U,
+        .material = OBJ_NONE, .section_identity = parser->material, .object = parser->object, .group = parser->group};
+    batch.colors.offset = offsetof(obj_corner, position.color);
+    if (has_texcoords) {
+        batch.texcoords = positions;
+        batch.texcoords.offset = offsetof(obj_corner, texcoord);
+        batch.texcoords.indices = parser->texcoord_indices.data;
+        batch.texcoords.index_count = count;
+    }
+    if (has_normals) {
+        batch.normals = positions;
+        batch.normals.offset = offsetof(obj_corner, normal);
+        batch.normals.indices = parser->normal_indices.data;
+        batch.normals.index_count = count;
+    }
+    parser->faces += face;
     sulfur_obj_profile *profile = parser->config.profile;
-    sulfur_status status;
-    if (face) {
-        if (parser->faces == parser->config.max_faces) {
-            return fail(parser, SULFUR_STATUS_INVALID_RANGE, "face limit exceeded");
-        }
-        ++parser->faces;
-        uint64_t work = sulfur_mesh_polygon_work(count);
-        if (work > parser->config.max_polygon_work - parser->polygon_work) {
-            return fail(parser, SULFUR_STATUS_INVALID_RANGE, "polygon work limit exceeded");
-        }
-        parser->polygon_work += work;
-        uint64_t start = profile ? obj_time() : 0;
-        status = reserve(parser, &parser->points, count, sizeof(sulfur_vec3f), limit);
-        if (status == SULFUR_STATUS_SUCCESS) {
-            status = reserve(parser, &parser->triangles, (size_t)index_count, sizeof(uint32_t), limit * 3U);
-        }
-        if (status != SULFUR_STATUS_SUCCESS) {
-            return status;
-        }
-        sulfur_vec3f *points = parser->points.data;
-        for (uint32_t i = 0; i < count; ++i) {
-            points[i] = ((const obj_position *)parser->positions.data)[corners[i].position].point;
-        }
-        size_t scratch = count > 3 ? (size_t)count * 24U + 32U : 0;
-        if (!charge(parser, scratch)) {
-            return fail(parser, SULFUR_STATUS_INVALID_RANGE, "polygon scratch limit exceeded");
-        }
-        status = sulfur_polygon_triangulate_3d_f32(points, count, parser->triangles.data, &area);
-        parser->bytes -= scratch;
-        if (profile != NULL) {
-            profile->triangulate_ns += obj_time() - start;
-        }
-        if (status != SULFUR_STATUS_SUCCESS) {
-            const char *reason = status == SULFUR_STATUS_ALLOCATION_FAILED ? "cannot allocate polygon scratch" :
-                "face is degenerate, nonplanar, or self-intersecting";
-            return fail(parser, status, reason);
-        }
-        parser->has_normals = true;
-    }
-    status = reserve(parser, &parser->unified, count, sizeof(uint32_t), limit);
-    if (status == SULFUR_STATUS_SUCCESS) {
-        status = reserve(parser, &parser->indices, parser->indices.count + (size_t)index_count,
-            sizeof(uint32_t), parser->config.max_indices);
-    }
-    if (status == SULFUR_STATUS_SUCCESS) {
-        status = append_section(parser, topology, (uint32_t)index_count);
+    const uint64_t start = profile != NULL ? obj_time() : 0;
+    const sulfur_status status = sulfur_mesh_builder_append(parser->builder, &batch);
+    if (profile != NULL && face) {
+        profile->triangulate_ns += obj_time() - start;
     }
     if (status != SULFUR_STATUS_SUCCESS) {
-        return status;
+        return fail(parser, status, "cannot construct OBJ primitive: check indices, polygon planarity, and mesh limits");
     }
-    uint32_t *unified = parser->unified.data;
-    for (uint32_t i = 0; i < count; ++i) {
-        obj_key key = corners[i];
-        uint32_t generated = OBJ_NONE;
-        if (face && (key.normal == OBJ_NONE || parser->smoothing != 0)) {
-            uint64_t start = profile ? obj_time() : 0;
-            status = generated_normal(parser, key, area, &generated);
-            if (profile != NULL) {
-                profile->normals_ns += obj_time() - start;
-            }
-            if (status != SULFUR_STATUS_SUCCESS) {
-                return status;
-            }
-        }
-        if (face && key.normal == OBJ_NONE) {
-            key.normal = OBJ_NONE - 1U;
-            key.domain = generated + 1U;
-        }
-        uint64_t start = profile ? obj_time() : 0;
-        status = unified_vertex(parser, key, generated, &unified[i]);
-        if (profile != NULL) {
-            profile->deduplicate_ns += obj_time() - start;
-        }
-        if (status != SULFUR_STATUS_SUCCESS) {
-            return status;
-        }
+    sulfur_mesh_memory memory;
+    size_t temporary;
+    sulfur_mesh_builder_get_memory(parser->builder, &temporary, &memory);
+    const size_t remaining = parser->config.max_retained_bytes - parser->bytes;
+    if (temporary > remaining || memory.retained_bytes > remaining - temporary) {
+        return fail(parser, SULFUR_STATUS_INVALID_RANGE, "mesh exceeds asset memory limit");
     }
-    uint32_t *indices = (uint32_t *)parser->indices.data + parser->indices.count;
-    if (face) {
-        const uint32_t *triangles = parser->triangles.data;
-        for (uint32_t i = 0; i < index_count; ++i) {
-            indices[i] = unified[triangles[i]];
-        }
-    } else if (topology == SULFUR_MESH_LINES) {
-        for (uint32_t i = 0U; i+1U < count; ++i) {
-            uint32_t segment[2];
-            sulfur_mesh_polyline_segment(i,count,segment);
-            indices[2U*(size_t)i] = unified[segment[0]];
-            indices[2U*(size_t)i+1U] = unified[segment[1]];
-        }
-    } else {
-        memcpy(indices, unified, (size_t)count * sizeof(*indices));
-    }
-    parser->indices.count += (size_t)index_count;
+    parser->builder_bytes = temporary + memory.retained_bytes;
+    charge(parser, 0);
     return SULFUR_STATUS_SUCCESS;
 }
 
@@ -1197,6 +973,15 @@ static sulfur_status read_file(obj_parser *parser, int fd, size_t limit, sulfur_
     }
 }
 
+static sulfur_status resolve_callback(const char *path, size_t limit, void *user, sulfur_asset_resource *out)
+{
+    obj_parser *parser = user;
+    sulfur_obj_resource resource = {0};
+    const sulfur_status status = parser->config.resolve(path, limit, parser->config.resolve_user, &resource);
+    *out = (sulfur_asset_resource){resource.data,resource.size,resource.release,resource.user};
+    return status;
+}
+
 static sulfur_status resolve(obj_parser *parser, const char *path, sulfur_obj_resource *resource)
 {
     if (parser->references == parser->config.max_references) {
@@ -1215,7 +1000,10 @@ static sulfur_status resolve(obj_parser *parser, const char *path, sulfur_obj_re
     uint64_t start = profile ? obj_time() : 0;
     sulfur_status status;
     if (parser->config.resolve != NULL) {
-        status = parser->config.resolve(path, limit, parser->config.resolve_user, resource);
+        sulfur_asset_resource shared;
+        sulfur_asset_location location;
+        status = asset_resolve(parser->file,path,limit,true,NULL,resolve_callback,parser,&shared,&location,NULL);
+        *resource = (sulfur_obj_resource){shared.data,shared.size,shared.release,shared.user};
     } else {
         obj_array copy = {0};
         size_t length = strlen(path) + 1;
@@ -1231,19 +1019,13 @@ static sulfur_status resolve(obj_parser *parser, const char *path, sulfur_obj_re
         profile->read_ns += obj_time() - start;
     }
     if (status != SULFUR_STATUS_SUCCESS) {
-        if (resource->release != NULL) {
-            resource->release(resource->data, resource->user);
-        }
-        *resource = (sulfur_obj_resource){0};
         return fail(parser, status, "cannot resolve referenced asset");
     }
-    if (resource->size > limit || (resource->data == NULL && resource->size != 0) ||
-        !charge(parser, resource->size)) {
-        if (resource->release != NULL) {
-            resource->release(resource->data, resource->user);
-        }
+    if (!charge(parser, resource->size)) {
+        sulfur_asset_resource shared = {resource->data,resource->size,resource->release,resource->user};
+        sulfur_asset_resource_release(&shared);
         *resource = (sulfur_obj_resource){0};
-        return fail(parser, SULFUR_STATUS_INVALID_RANGE, "resolved asset exceeds byte limit or is invalid");
+        return fail(parser, SULFUR_STATUS_INVALID_RANGE, "resolved asset exceeds byte limit");
     }
     parser->external_bytes += resource->size;
     return SULFUR_STATUS_SUCCESS;
@@ -1251,10 +1033,9 @@ static sulfur_status resolve(obj_parser *parser, const char *path, sulfur_obj_re
 
 static void release_resource(obj_parser *parser, sulfur_obj_resource *resource)
 {
-    if (resource->release != NULL) {
-        resource->release(resource->data, resource->user);
-    }
+    sulfur_asset_resource shared = {resource->data,resource->size,resource->release,resource->user};
     parser->bytes -= resource->size;
+    sulfur_asset_resource_release(&shared);
     *resource = (sulfur_obj_resource){0};
 }
 
@@ -1493,100 +1274,62 @@ static void *asset_alloc(obj_parser *parser, size_t count, size_t element)
     return data;
 }
 
-static sulfur_status finish_geometry(obj_parser *parser)
-{
-    sulfur_mesh_asset *mesh = &parser->obj->mesh;
-    if (parser->indices.count == 0) {
-        return fail(parser, SULFUR_STATUS_INVALID_ARGUMENT, "OBJ contains no faces, lines, or points");
-    }
-    uint32_t count = (uint32_t)parser->vertices.count;
-    sulfur_vec3f *positions = asset_alloc(parser, count, sizeof(*positions));
-    mesh->positions = positions;
-    if (positions == NULL) {
-        return parser->error;
-    }
-    sulfur_vec3f *normals = NULL;
-    sulfur_vec2f *texcoords = NULL;
-    sulfur_vec4f *colors = NULL;
-    if (parser->has_normals) {
-        mesh->normals = normals = asset_alloc(parser, count, sizeof(*normals));
-        if (normals == NULL) {
-            return parser->error;
-        }
-    }
-    if (parser->has_texcoords) {
-        mesh->texcoords = texcoords = asset_alloc(parser, count, sizeof(*texcoords));
-        if (texcoords == NULL) {
-            return parser->error;
-        }
-    }
-    if (parser->has_colors) {
-        mesh->colors = colors = asset_alloc(parser, count, sizeof(*colors));
-        if (colors == NULL) {
-            return parser->error;
-        }
-    }
-    uint64_t start = parser->config.profile ? obj_time() : 0;
-    obj_normal *generated = parser->normals.data;
-    for (size_t i = 0; i < parser->normals.count; ++i) {
-        if (sulfur_vec3d_normalize(generated[i].sum, &generated[i].sum) != SULFUR_STATUS_SUCCESS) {
-            sulfur_status status = sulfur_vec3d_normalize(generated[i].first, &generated[i].sum);
-            if (status != SULFUR_STATUS_SUCCESS) {
-                return fail(parser, status, "cannot normalize generated normal");
-            }
-        }
-    }
-    if (parser->config.profile != NULL) {
-        parser->config.profile->normals_ns += obj_time() - start;
-    }
-    const obj_vertex *vertices = parser->vertices.data;
-    for (uint32_t i = 0; i < count; ++i) {
-        obj_vertex vertex = vertices[i];
-        const obj_position *source = (const obj_position *)parser->positions.data + vertex.key.position;
-        positions[i] = source->point;
-        if (colors != NULL) {
-            colors[i] = source->color;
-        }
-        if (texcoords != NULL) {
-            texcoords[i] = vertex.key.texcoord == OBJ_NONE ? (sulfur_vec2f){0} :
-                ((const sulfur_vec2f *)parser->texcoords.data)[vertex.key.texcoord];
-        }
-        if (normals != NULL) {
-            uint32_t normal = vertex.key.normal;
-            if (normal == OBJ_NONE - 1U) {
-                sulfur_vec3d value = generated[vertex.generated].sum;
-                normals[i] = (sulfur_vec3f){(float)value.x, (float)value.y, (float)value.z};
-            } else {
-                normals[i] = normal == OBJ_NONE ? (sulfur_vec3f){0, 0, 1} :
-                    ((const sulfur_vec3f *)parser->supplied.data)[normal];
-            }
-        }
-    }
-    mesh->vertex_count = count;
-    mesh->indices = parser->indices.data;
-    mesh->index_count = (uint32_t)parser->indices.count;
-    mesh->sections = parser->sections.data;
-    mesh->section_count = (uint32_t)parser->sections.count;
-    parser->indices = (obj_array){0};
-    parser->sections = (obj_array){0};
-    return sulfur_mesh_asset_recalculate_bounds(mesh);
-}
-
 static void discard_geometry(obj_parser *parser)
 {
     discard(parser, &parser->positions, sizeof(obj_position));
     discard(parser, &parser->texcoords, sizeof(sulfur_vec2f));
     discard(parser, &parser->supplied, sizeof(sulfur_vec3f));
-    discard(parser, &parser->vertices, sizeof(obj_vertex));
-    discard(parser, &parser->indices, sizeof(uint32_t));
-    discard(parser, &parser->sections, sizeof(sulfur_mesh_section));
-    discard(parser, &parser->vertex_table, sizeof(obj_slot));
-    discard(parser, &parser->normal_table, sizeof(obj_slot));
-    discard(parser, &parser->normals, sizeof(obj_normal));
-    discard(parser, &parser->corners, sizeof(obj_key));
-    discard(parser, &parser->points, sizeof(sulfur_vec3f));
-    discard(parser, &parser->triangles, sizeof(uint32_t));
-    discard(parser, &parser->unified, sizeof(uint32_t));
+    discard(parser, &parser->corners, sizeof(obj_corner));
+    discard(parser, &parser->sources, sizeof(sulfur_mesh_vertex_source));
+    discard(parser, &parser->texcoord_indices, sizeof(uint32_t));
+    discard(parser, &parser->normal_indices, sizeof(uint32_t));
+}
+
+static sulfur_status finish_geometry(obj_parser *parser)
+{
+    if (parser->builder == NULL) {
+        return fail(parser, SULFUR_STATUS_INVALID_ARGUMENT, "OBJ contains no faces, lines, or points");
+    }
+    sulfur_mesh *mesh = NULL;
+    sulfur_obj_profile *profile = parser->config.profile;
+    uint64_t start = profile != NULL ? obj_time() : 0;
+    sulfur_status status = sulfur_mesh_builder_finish(parser->builder, &mesh);
+    if (profile != NULL) {
+        profile->normals_ns += obj_time() - start;
+        start = obj_time();
+    }
+    sulfur_mesh_builder_destroy(parser->builder);
+    parser->builder = NULL;
+    parser->builder_bytes = 0;
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_mesh_deduplicate(mesh, SULFUR_MESH_DEDUP_EXACT, 0., NULL);
+    }
+    if (profile != NULL) {
+        profile->deduplicate_ns += obj_time() - start;
+    }
+    if (status != SULFUR_STATUS_SUCCESS) {
+        sulfur_mesh_destroy(mesh);
+        return fail(parser, status, "cannot finish OBJ mesh");
+    }
+    sulfur_mesh_memory memory;
+    sulfur_mesh_mappings mappings;
+    sulfur_mesh_edit edit;
+    sulfur_mesh_get_memory(mesh, &memory);
+    sulfur_mesh_get_mappings(mesh, &mappings);
+    sulfur_mesh_get_edit(mesh, &edit);
+    if (!charge(parser, memory.retained_bytes)) {
+        sulfur_mesh_destroy(mesh);
+        return fail(parser, SULFUR_STATUS_INVALID_RANGE, "mesh exceeds asset memory limit");
+    }
+    parser->obj->geometry = mesh;
+    parser->obj->mesh = *sulfur_mesh_view(mesh);
+    if (!parser->has_colors) {
+        parser->obj->mesh.colors = NULL;
+    }
+    for (uint32_t i = 0; i < parser->obj->mesh.section_count; ++i) {
+        edit.sections[i].material = mappings.section_identities[i];
+    }
+    return SULFUR_STATUS_SUCCESS;
 }
 
 static sulfur_status finish_materials(obj_parser *parser)
@@ -1644,12 +1387,7 @@ void sulfur_obj_destroy(sulfur_obj *obj)
     }
     free(obj->names.data);
     free(obj->libraries.data);
-    free((void *)mesh->positions);
-    free((void *)mesh->normals);
-    free((void *)mesh->texcoords);
-    free((void *)mesh->colors);
-    free((void *)mesh->indices);
-    free((void *)mesh->sections);
+    sulfur_mesh_destroy(obj->geometry);
     free((void *)mesh->materials);
     free((void *)mesh->images);
     free(obj);
@@ -1666,24 +1404,17 @@ static sulfur_status open_source(obj_parser *parser, const char *path, bool mtl,
     bool external = mtl ? parser->config.load_textures : parser->config.load_materials;
     char *root = NULL;
     if (external || mtl) {
-        if (parser->config.asset_root != NULL) {
-            root = realpath(parser->config.asset_root, NULL);
-        } else {
-            char *slash = strrchr(canonical, '/');
-            size_t length = slash == canonical ? 1 : (size_t)(slash - canonical);
-            root = strndup(canonical, length);
-        }
+        root = parser->config.asset_root != NULL ? realpath(parser->config.asset_root, NULL) :
+            asset_parent_directory(canonical);
         if (root == NULL) {
             status = fail(parser, SULFUR_STATUS_TRANSFER_FAILED, "cannot locate asset root");
         } else {
-            size_t length = strlen(root);
-            size_t prefix = length == 1 && root[0] == '/' ? length : length + 1;
-            if (strncmp(canonical, root, length) != 0 ||
-                (prefix != length && canonical[length] != '/') || canonical[prefix] == '\0') {
+            const char *relative = asset_relative_path(root, canonical);
+            if (relative == NULL || *relative == '\0') {
                 status = fail(parser, SULFUR_STATUS_INVALID_ARGUMENT, "source file is outside asset root");
             } else {
                 uint32_t name;
-                status = normalized_path(parser, NULL, canonical + prefix, &name);
+                status = normalized_path(parser, NULL, relative, &name);
                 if (status == SULFUR_STATUS_SUCCESS && external && parser->config.resolve == NULL) {
                     parser->root = open(root, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
                     if (parser->root < 0) {
@@ -1691,7 +1422,7 @@ static sulfur_status open_source(obj_parser *parser, const char *path, bool mtl,
                     }
                 }
                 if (status == SULFUR_STATUS_SUCCESS) {
-                    status = read_file(parser, parser->root >= 0 ? open_asset(parser->root, canonical + prefix) :
+                    status = read_file(parser, parser->root >= 0 ? open_asset(parser->root, canonical + (relative - canonical)) :
                         open(canonical, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK),
                         parser->config.max_source_bytes, source);
                     if (status == SULFUR_STATUS_SUCCESS) {
@@ -1774,8 +1505,7 @@ static sulfur_status load(const void *data, size_t size, const char *source_name
             uint64_t read = profile ? profile->read_ns : 0;
             status = parse_text(&parser, source.data, source.size, mtl);
             release_resource(&parser, &source);
-            discard(&parser, &parser.vertex_table, sizeof(obj_slot));
-            discard(&parser, &parser.normal_table, sizeof(obj_slot));
+            discard_geometry(&parser);
             if (status == SULFUR_STATUS_SUCCESS && !mtl) {
                 status = finish_geometry(&parser);
             }
@@ -1788,6 +1518,7 @@ static sulfur_status load(const void *data, size_t size, const char *source_name
         }
     }
     discard_geometry(&parser);
+    sulfur_mesh_builder_destroy(parser.builder);
     if (status == SULFUR_STATUS_SUCCESS) {
         status = load_images(&parser);
     }

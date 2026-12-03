@@ -1,4 +1,4 @@
-#include <sulfur/format/mesh.h>
+#include <sulfur/mesh.h>
 
 #include <math.h>
 #include <setjmp.h>
@@ -196,6 +196,84 @@ static void test_topology_and_sections(void **state)
     sulfur_mesh_destroy(mesh);
 }
 
+static void test_all_topologies(void **state)
+{
+    (void)state;
+    const struct {
+        sulfur_mesh_input_topology input;
+        sulfur_mesh_topology output;
+        uint32_t count, invalid_count, expanded_count;
+        uint32_t corners[9];
+    } cases[] = {
+        {SULFUR_MESH_INPUT_POINTS, SULFUR_MESH_POINTS, 1, 0, 1, {0}},
+        {SULFUR_MESH_INPUT_LINES, SULFUR_MESH_LINES, 4, 3, 4, {0, 1, 2, 3}},
+        {SULFUR_MESH_INPUT_LINE_STRIP, SULFUR_MESH_LINES, 3, 1, 4, {0, 1, 1, 2}},
+        {SULFUR_MESH_INPUT_LINE_LOOP, SULFUR_MESH_LINES, 2, 1, 4, {0, 1, 1, 0}},
+        {SULFUR_MESH_INPUT_TRIANGLES, SULFUR_MESH_TRIANGLES, 3, 4, 3, {0, 1, 2}},
+        {SULFUR_MESH_INPUT_TRIANGLE_STRIP, SULFUR_MESH_TRIANGLES, 5, 2, 9, {0, 1, 2, 2, 1, 3, 2, 3, 4}},
+        {SULFUR_MESH_INPUT_TRIANGLE_FAN, SULFUR_MESH_TRIANGLES, 5, 2, 9, {0, 1, 2, 0, 2, 3, 0, 3, 4}},
+    };
+    const uint32_t reversed[] = {4, 3, 2, 1, 0};
+    const sulfur_mesh_build_options options = {.deduplication = SULFUR_MESH_DEDUP_SOURCE};
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        for (unsigned indexed = 0; indexed < 2; ++indexed) {
+            sulfur_mesh_batch batch = {.topology = cases[i].input, .material = UINT32_MAX,
+                .positions = stream(positions, sizeof(positions), 5, SULFUR_MESH_ATTRIBUTE_VERTEX),
+                .corner_count = cases[i].count, .vertices = indexed != 0 ? reversed : NULL};
+            sulfur_mesh *mesh;
+            assert_int_equal(sulfur_mesh_build(&batch, &options, NULL, 0, NULL, 0, &mesh), SULFUR_STATUS_SUCCESS);
+            const sulfur_mesh_asset *asset = sulfur_mesh_view(mesh);
+            assert_int_equal(asset->sections[0].topology, cases[i].output);
+            assert_int_equal(asset->index_count, cases[i].expanded_count);
+            sulfur_mesh_mappings mappings;
+            assert_int_equal(sulfur_mesh_get_mappings(mesh, &mappings), SULFUR_STATUS_SUCCESS);
+            for (uint32_t j = 0; j < asset->index_count; ++j) {
+                const uint32_t corner = cases[i].corners[j];
+                assert_int_equal(mappings.corners[j].corner, corner);
+                assert_int_equal(mappings.vertices[asset->indices[j]].position, indexed != 0 ? reversed[corner] : corner);
+            }
+            sulfur_mesh_destroy(mesh);
+            batch.corner_count = cases[i].invalid_count;
+            assert_int_equal(sulfur_mesh_build(&batch, &options, NULL, 0, NULL, 0, &mesh), SULFUR_STATUS_INVALID_ARGUMENT);
+            assert_null(mesh);
+        }
+    }
+}
+
+static void test_multi_run_topology(void **state)
+{
+    (void)state;
+    const uint32_t references[] = {0, 1, 2, 3, 0, 2, 4};
+    const uint32_t runs[] = {4, 3};
+    const uint32_t expected[] = {0, 1, 2, 2, 1, 3, 4, 5, 6};
+    const sulfur_vec4f colors[] = {{1, 0, 0, 1}, {0, 1, 0, 1}};
+    sulfur_mesh_batch batch = {.positions = stream(positions, sizeof(positions), 5, SULFUR_MESH_ATTRIBUTE_VERTEX),
+        .colors = stream(colors, sizeof(colors), 2, SULFUR_MESH_ATTRIBUTE_RUN), .topology = SULFUR_MESH_INPUT_TRIANGLE_STRIP,
+        .vertices = references, .corner_count = 7, .run_sizes = runs, .run_count = 2, .map_faces_to_runs = true,
+        .material = UINT32_MAX};
+    sulfur_mesh *mesh;
+    assert_int_equal(sulfur_mesh_build(&batch, NULL, NULL, 0, NULL, 0, &mesh), SULFUR_STATUS_SUCCESS);
+    const sulfur_mesh_asset *asset = sulfur_mesh_view(mesh);
+    assert_int_equal(asset->section_count, 1);
+    assert_int_equal(asset->index_count, 9);
+    sulfur_mesh_mappings mappings;
+    assert_int_equal(sulfur_mesh_get_mappings(mesh, &mappings), SULFUR_STATUS_SUCCESS);
+    for (uint32_t i = 0; i < 9; ++i) {
+        assert_int_equal(mappings.corners[i].corner, expected[i]);
+        assert_int_equal(mappings.corners[i].batch, 0);
+        assert_int_equal(mappings.corners[i].face, i < 6 ? 0 : 1);
+        assert_float_equal(asset->colors[asset->indices[i]].x, i < 6 ? 1.f : 0.f, 0.f);
+    }
+    sulfur_mesh_quality quality;
+    assert_int_equal(sulfur_mesh_asset_validate(asset,
+        &(sulfur_mesh_validation){.checks = SULFUR_MESH_CHECK_GEOMETRY}, &quality), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(quality.degenerate_triangles, 1);
+    sulfur_mesh_destroy(mesh);
+    batch.corner_count = 8;
+    assert_int_equal(sulfur_mesh_build(&batch, NULL, NULL, 0, NULL, 0, &mesh), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_null(mesh);
+}
+
 static void test_processing_and_limits(void **state)
 {
     (void)state;
@@ -376,15 +454,36 @@ static void test_primitive_asset_view(void **state)
     sulfur_mesh_destroy(copy);
 }
 
+static void test_indexed_position_rebasing(void **state)
+{
+    (void)state;
+    const double source[] = {1e12, 5, 0, 1e12 + 2, 9, 0, NAN, NAN, NAN};
+    const uint32_t indices[] = {1, 0, 1};
+    sulfur_vec3d origin = {0};
+    sulfur_vec3f local[3] = {0};
+    assert_int_equal(sulfur_mesh_rebase_f64_to_f32(source, 3, indices, 3, &origin, local), SULFUR_STATUS_SUCCESS);
+    assert_true(origin.x == 1e12 + 1 && origin.y == 7 && origin.z == 0);
+    assert_true(local[0].x == -1 && local[0].y == -2 && local[0].z == 0);
+    assert_true(local[1].x == 1 && local[1].y == 2 && local[1].z == 0);
+    assert_true(local[2].x == 0 && local[2].y == 0 && local[2].z == 0);
+
+    const double colliding[] = {0, 0, 0, 1, 0, 0, 0x1p28, 0, 0};
+    assert_int_equal(sulfur_mesh_rebase_f64_to_f32(colliding, 3, NULL, 0, &origin, local),
+        SULFUR_STATUS_INVALID_ARGUMENT);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
         cmocka_unit_test(test_attribute_consolidation),
         cmocka_unit_test(test_normal_generation),
         cmocka_unit_test(test_topology_and_sections),
+        cmocka_unit_test(test_all_topologies),
+        cmocka_unit_test(test_multi_run_topology),
         cmocka_unit_test(test_processing_and_limits),
         cmocka_unit_test(test_append_rollback),
         cmocka_unit_test(test_primitive_asset_view),
+        cmocka_unit_test(test_indexed_position_rebasing),
 #ifdef __linux__
         cmocka_unit_test(test_allocation_failure_cleanup),
 #endif

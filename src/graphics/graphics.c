@@ -1,6 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 #include <sulfur/math/arithmetic.h>
-#include <sulfur/format/mesh.h>
+#include <sulfur/mesh.h>
 #include "graphics_internal.h"
 #include "graphics/draw_vert_spirv.h"
 #include "graphics/draw_frag_spirv.h"

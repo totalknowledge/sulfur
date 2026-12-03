@@ -7,10 +7,10 @@
 typedef struct fbx_vertex {
     sulfur_vec3f position;
     sulfur_vec3f normal;
-    sulfur_vec3f tangent;
+    sulfur_vec4f tangent;
     sulfur_vec2f uv;
     sulfur_vec4f color;
-    uint32_t point;
+    sulfur_mesh_vertex_source source;
 } fbx_vertex;
 
 static bool fbx_corner(const ufbx_mesh *mesh, const ufbx_vertex_vec2 *uv, uint32_t index, fbx_vertex *out)
@@ -22,13 +22,17 @@ static bool fbx_corner(const ufbx_mesh *mesh, const ufbx_vertex_vec2 *uv, uint32
     if (point >= mesh->vertices.count) {
         return false;
     }
-    out->point = point;
+    out->source = (sulfur_mesh_vertex_source){point, point, UINT32_MAX, UINT32_MAX, 0};
     out->position = fbx_vec3(mesh->vertices.data[point]);
     if (mesh->vertex_normal.exists) {
         out->normal = fbx_vec3(ufbx_get_vertex_vec3(&mesh->vertex_normal, index));
     }
     if (mesh->vertex_tangent.exists) {
-        out->tangent = fbx_vec3(ufbx_get_vertex_vec3(&mesh->vertex_tangent, index));
+        const sulfur_vec3f tangent = fbx_vec3(ufbx_get_vertex_vec3(&mesh->vertex_tangent, index));
+        const float sign = mesh->vertex_bitangent.exists && mesh->vertex_normal.exists &&
+            sulfur_vec3f_dot(sulfur_vec3f_cross(out->normal, tangent),
+                fbx_vec3(ufbx_get_vertex_vec3(&mesh->vertex_bitangent, index))) < 0.f ? -1.f : 1.f;
+        out->tangent = (sulfur_vec4f){tangent.x, tangent.y, tangent.z, sign};
     }
     if (uv->exists) {
         out->uv = fbx_vec2(ufbx_get_vertex_vec2(uv, index));
@@ -37,7 +41,7 @@ static bool fbx_corner(const ufbx_mesh *mesh, const ufbx_vertex_vec2 *uv, uint32
         const ufbx_vec4 color = ufbx_get_vertex_vec4(&mesh->vertex_color, index);
         out->color = (sulfur_vec4f){(float)color.x, (float)color.y, (float)color.z, (float)color.w};
     }
-    return fbx_finite3(out->position) && fbx_finite3(out->normal) && fbx_finite3(out->tangent) &&
+    return fbx_finite3(out->position) && fbx_finite3(out->normal) && fbx_finite3((sulfur_vec3f){out->tangent.x, out->tangent.y, out->tangent.z}) &&
         isfinite(out->uv.x) && isfinite(out->uv.y) && isfinite(out->color.x) && isfinite(out->color.y) &&
         isfinite(out->color.z) && isfinite(out->color.w);
 }
@@ -64,87 +68,6 @@ static const ufbx_vertex_vec2 *fbx_section_uv(fbx_import *import, const ufbx_mes
     return &mesh->vertex_uv;
 }
 
-static sulfur_status fbx_generate_normals(fbx_import *import, const ufbx_mesh *mesh,
-    fbx_vertex *vertices, uint32_t count, const uint32_t *faces)
-{
-    sulfur_vec3f *positions = malloc((size_t)count * sizeof(*positions));
-    uint32_t *points = malloc((size_t)count * sizeof(*points));
-    if (positions == NULL || points == NULL) {
-        free(positions);
-        free(points);
-        return fbx_fail(import, SULFUR_STATUS_ALLOCATION_FAILED, SULFUR_FBX_DIAGNOSTIC_GEOMETRY, "cannot allocate normal input");
-    }
-    for (uint32_t i = 0; i < count; ++i) {
-        positions[i] = vertices[i].position;
-        points[i] = vertices[i].point;
-    }
-    bool *smooth_faces = NULL;
-    if (mesh->face_smoothing.count != 0U) {
-        const uint32_t triangles = count / 3U;
-        smooth_faces = calloc(triangles, sizeof(*smooth_faces));
-        if (smooth_faces == NULL) {
-            free(points);
-            free(positions);
-            return fbx_fail(import, SULFUR_STATUS_ALLOCATION_FAILED, SULFUR_FBX_DIAGNOSTIC_GEOMETRY,
-                "cannot allocate face smoothing flags");
-        }
-        for (uint32_t i = 0U; i < triangles; ++i) {
-            smooth_faces[i] = faces[i] < mesh->face_smoothing.count && mesh->face_smoothing.data[faces[i]];
-        }
-    }
-    sulfur_surface_normals result = {0};
-    const sulfur_surface_normal_desc desc = {.positions = positions, .vertex_count = count,
-        .position_ids = points, .face_ids = faces, .smooth = true,
-        .crease_radians = mesh->face_smoothing.count != 0U ? 3.141592653589793 : 1.0471975511965976,
-        .smooth_faces = smooth_faces};
-    const sulfur_status status = sulfur_surface_normals_generate(&desc, &result);
-    if (status == SULFUR_STATUS_SUCCESS) {
-        for (uint32_t i = 0; i < count; ++i) {
-            vertices[i].normal = result.normals[result.indices[i]];
-        }
-    } else {
-        fbx_fail(import, status, SULFUR_FBX_DIAGNOSTIC_GEOMETRY, "cannot generate missing surface normals");
-    }
-    sulfur_surface_normals_destroy(&result);
-    free(smooth_faces);
-    free(points);
-    free(positions);
-    return status;
-}
-
-static void fbx_store_vertices(fbx_import *import, const ufbx_mesh *source, const fbx_vertex *vertices,
-    size_t count, sulfur_scene_mesh *result)
-{
-    sulfur_vec3f *positions = fbx_alloc(import, count, sizeof(*positions));
-    sulfur_vec3f *normals = fbx_alloc(import, count, sizeof(*normals));
-    sulfur_vec3f *tangents = fbx_alloc(import, source->vertex_tangent.exists ? count : 0U, sizeof(*tangents));
-    sulfur_vec2f *uvs = fbx_alloc(import, source->vertex_uv.exists ? count : 0U, sizeof(*uvs));
-    sulfur_vec4f *colors = fbx_alloc(import, source->vertex_color.exists ? count : 0U, sizeof(*colors));
-    uint32_t *points = fbx_alloc(import, count, sizeof(*points));
-    if (import->status != SULFUR_STATUS_SUCCESS) {
-        return;
-    }
-    for (size_t i = 0; i < count; ++i) {
-        positions[i] = vertices[i].position;
-        normals[i] = vertices[i].normal;
-        points[i] = vertices[i].point;
-        if (tangents != NULL) tangents[i] = vertices[i].tangent;
-        if (uvs != NULL) uvs[i] = vertices[i].uv;
-        if (colors != NULL) colors[i] = vertices[i].color;
-    }
-    result->geometry.positions = positions;
-    result->geometry.normals = normals;
-    result->geometry.texcoords = uvs;
-    result->geometry.colors = colors;
-    result->geometry.vertex_count = (uint32_t)count;
-    result->tangents = tangents;
-    result->control_points = points;
-    const sulfur_status status = sulfur_mesh_asset_recalculate_bounds(&result->geometry);
-    if (status != SULFUR_STATUS_SUCCESS) {
-        fbx_fail(import, status, SULFUR_FBX_DIAGNOSTIC_GEOMETRY, "invalid mesh bounds");
-    }
-}
-
 sulfur_status fbx_convert_mesh(fbx_import *import, const ufbx_mesh *mesh, sulfur_scene_mesh *result)
 {
     result->name = fbx_string(import, mesh->name);
@@ -152,97 +75,157 @@ sulfur_status fbx_convert_mesh(fbx_import *import, const ufbx_mesh *mesh, sulfur
         return import->status;
     }
     const sulfur_fbx_config *config = &import->config;
-    const size_t scratch_per_corner = sizeof(fbx_vertex) + sizeof(uint32_t) + sizeof(sulfur_vec3f);
+    const size_t scratch_width = sizeof(fbx_vertex) + sizeof(sulfur_mesh_vertex_source);
     if (mesh->num_triangles > (config->max_indices - import->indices) / 3U ||
         mesh->num_vertices > config->max_vertices || mesh->material_parts.count > (size_t)config->max_materials + 1U ||
-        mesh->max_face_triangles > config->max_polygon_vertices ||
-        mesh->num_triangles > config->max_parser_bytes / scratch_per_corner / 3U) {
+        mesh->max_face_triangles > config->max_polygon_vertices || mesh->num_indices > UINT32_MAX ||
+        mesh->num_faces > UINT32_MAX || mesh->num_indices > config->max_parser_bytes / scratch_width ||
+        mesh->num_faces > (config->max_parser_bytes - mesh->num_indices * scratch_width) / (2U * sizeof(uint32_t))) {
         return fbx_fail(import, SULFUR_STATUS_INVALID_RANGE, SULFUR_FBX_DIAGNOSTIC_LIMIT, "geometry limits exceeded");
     }
-    const size_t capacity = 3U * mesh->num_triangles;
-    sulfur_mesh_section *sections = fbx_alloc(import, mesh->material_parts.count, sizeof(*sections));
-    uint32_t *slots = fbx_alloc(import, mesh->material_parts.count, sizeof(*slots));
-    uint32_t *indices = fbx_alloc(import, capacity, sizeof(*indices));
-    if (import->status != SULFUR_STATUS_SUCCESS) {
-        return import->status;
+    const size_t scratch = mesh->num_indices * scratch_width + mesh->num_faces * (2U * sizeof(uint32_t));
+    const size_t remaining = config->max_retained_bytes - import->asset->bytes;
+    if (scratch >= config->max_parser_bytes || remaining == 0U ||
+        import->vertices >= config->max_vertices || import->indices >= config->max_indices) {
+        return fbx_fail(import, SULFUR_STATUS_INVALID_RANGE, SULFUR_FBX_DIAGNOSTIC_LIMIT, "geometry limits exceeded");
     }
-    fbx_vertex *corners = calloc(capacity, sizeof(*corners));
-    uint32_t *faces = mesh->vertex_normal.exists ? NULL : malloc(mesh->num_triangles * sizeof(*faces));
-    const size_t face_capacity = 3U * mesh->max_face_triangles;
-    uint32_t *triangle = malloc(face_capacity * sizeof(*triangle));
-    if (corners == NULL || triangle == NULL || (!mesh->vertex_normal.exists && faces == NULL)) {
-        fbx_fail(import, SULFUR_STATUS_ALLOCATION_FAILED, SULFUR_FBX_DIAGNOSTIC_GEOMETRY, "cannot allocate triangle input");
-    }
-    size_t count = 0U;
-    size_t section_count = 0U;
-    for (size_t i = 0; i < mesh->material_parts.count && import->status == SULFUR_STATUS_SUCCESS; ++i) {
+    fbx_vertex *corners = calloc(mesh->num_indices, sizeof(*corners));
+    sulfur_mesh_vertex_source *sources = malloc(mesh->num_indices * sizeof(*sources));
+    uint32_t *sizes = malloc(mesh->num_faces * sizeof(*sizes));
+    uint32_t *smoothing = malloc(mesh->num_faces * sizeof(*smoothing));
+    sulfur_mesh_builder *builder = NULL;
+    const sulfur_mesh_build_options options = {.limits = {
+        .max_source_vertices = (uint32_t)mesh->num_indices,
+        .max_vertices = (uint32_t)(config->max_vertices - import->vertices),
+        .max_indices = (uint32_t)(config->max_indices - import->indices),
+        .max_polygon_size = config->max_polygon_vertices,
+        .max_temporary_bytes = config->max_parser_bytes - scratch, .max_retained_bytes = remaining},
+        .normals = mesh->vertex_normal.exists ? SULFUR_MESH_NORMAL_KEEP : SULFUR_MESH_NORMAL_MISSING_SMOOTH,
+        .crease_radians = mesh->face_smoothing.count != 0U ? 3.141592653589793 : 1.0471975511965976,
+        .polygon_planarity = 1.0};
+    sulfur_status status = corners != NULL && sources != NULL && sizes != NULL && smoothing != NULL ?
+        sulfur_mesh_builder_create(&options, NULL, 0, NULL, 0, &builder) : SULFUR_STATUS_ALLOCATION_FAILED;
+    const sulfur_mesh_asset metadata = result->geometry;
+    uint32_t section_count = 0;
+    for (size_t i = 0; i < mesh->material_parts.count && status == SULFUR_STATUS_SUCCESS; ++i) {
         const ufbx_mesh_part *part = &mesh->material_parts.data[i];
         const ufbx_material *material = i < mesh->materials.count ? mesh->materials.data[i] : NULL;
-        const ufbx_vertex_vec2 *uv = fbx_section_uv(import,mesh,material);
-        const size_t first = count;
-        for (size_t j = 0; j < part->face_indices.count && import->status == SULFUR_STATUS_SUCCESS; ++j) {
+        const ufbx_vertex_vec2 *uv = fbx_section_uv(import, mesh, material);
+        uint32_t corner_count = 0, face_count = 0;
+        for (size_t j = 0; j < part->face_indices.count && status == SULFUR_STATUS_SUCCESS; ++j) {
             const uint32_t face_index = part->face_indices.data[j];
             const ufbx_face face = mesh->faces.data[face_index];
             if (face.num_indices < 3U || (mesh->face_hole.count != 0U && mesh->face_hole.data[face_index])) {
                 continue;
             }
             if (face.num_indices > config->max_polygon_vertices) {
-                fbx_fail(import, SULFUR_STATUS_INVALID_RANGE, SULFUR_FBX_DIAGNOSTIC_LIMIT, "polygon vertex limit exceeded");
+                status = SULFUR_STATUS_INVALID_RANGE;
                 break;
             }
-            const double start = config->profile != NULL ? fbx_time() : 0.;
-            const size_t n = ufbx_triangulate_face(triangle, face_capacity, mesh, face);
-            if (config->profile != NULL) config->profile->triangulate_seconds += fbx_time() - start;
-            if (n == 0U || n > (capacity - count) / 3U) {
-                fbx_fail(import, SULFUR_STATUS_INVALID_ARGUMENT, SULFUR_FBX_DIAGNOSTIC_GEOMETRY, "invalid polygon triangulation");
-                break;
-            }
-            for (size_t k = 0; k < n * 3U; ++k) {
-                if (!fbx_corner(mesh, uv, triangle[k], &corners[count])) {
-                    fbx_fail(import, SULFUR_STATUS_INVALID_ARGUMENT, SULFUR_FBX_DIAGNOSTIC_GEOMETRY, "invalid polygon corner");
+            sizes[face_count] = face.num_indices;
+            smoothing[face_count++] = mesh->face_smoothing.count == 0U ||
+                (face_index < mesh->face_smoothing.count && mesh->face_smoothing.data[face_index]);
+            for (uint32_t k = 0; k < face.num_indices; ++k) {
+                fbx_vertex *corner = &corners[corner_count];
+                *corner = (fbx_vertex){0};
+                if (!fbx_corner(mesh, uv, face.index_begin + k, corner)) {
+                    status = SULFUR_STATUS_INVALID_ARGUMENT;
                     break;
                 }
-                if (faces != NULL && k % 3U == 0U) faces[count / 3U] = face_index;
-                ++count;
+                sources[corner_count++] = corner->source;
             }
         }
-        if (count != first) {
-            const uint32_t id = result->geometry.materials != NULL && material != NULL ? material->typed_id : UINT32_MAX;
-            slots[section_count] = (uint32_t)i;
-            sections[section_count++] = (sulfur_mesh_section){.object = result->name,
-                .group = id != UINT32_MAX ? result->geometry.materials[id].name : result->name,
-                .topology = SULFUR_MESH_TRIANGLES, .first_index = (uint32_t)first,
-                .index_count = (uint32_t)(count - first), .material = id};
+        if (status != SULFUR_STATUS_SUCCESS || corner_count == 0) {
+            continue;
         }
-    }
-    if (import->status == SULFUR_STATUS_SUCCESS && count != 0U && faces != NULL) {
-        fbx_generate_normals(import, mesh, corners, (uint32_t)count, faces);
-    }
-    if (import->status == SULFUR_STATUS_SUCCESS && count != 0U) {
-        const ufbx_vertex_stream stream = {corners, count, sizeof(*corners)};
-        const ufbx_allocator_opts memory = {.memory_limit = config->max_parser_bytes / 2U,
-            .allocation_limit = config->max_parser_allocations};
-        ufbx_error error;
+        const uint32_t id = metadata.materials != NULL && material != NULL ? material->typed_id : UINT32_MAX;
+        const sulfur_mesh_attribute position = {.data = corners, .byte_count = corner_count * sizeof(*corners),
+            .stride = sizeof(*corners), .count = corner_count, .rate = SULFUR_MESH_ATTRIBUTE_VERTEX};
+        sulfur_mesh_batch batch = {.positions = position, .corner_count = corner_count,
+            .polygon_sizes = sizes, .polygon_count = face_count, .smoothing_groups = smoothing, .face_count = face_count,
+            .position_sources = sources, .position_source_count = corner_count, .topology = SULFUR_MESH_INPUT_POLYGONS,
+            .object = result->name, .group = id == UINT32_MAX ? result->name : metadata.materials[id].name,
+            .material = UINT32_MAX, .section_identity = (uint32_t)i};
+        if (mesh->vertex_normal.exists) {
+            batch.normals = position;
+            batch.normals.offset = offsetof(fbx_vertex, normal);
+        }
+        if (mesh->vertex_tangent.exists) {
+            batch.tangents = position;
+            batch.tangents.offset = offsetof(fbx_vertex, tangent);
+        }
+        if (uv->exists) {
+            batch.texcoords = position;
+            batch.texcoords.offset = offsetof(fbx_vertex, uv);
+        }
+        if (mesh->vertex_color.exists) {
+            batch.colors = position;
+            batch.colors.offset = offsetof(fbx_vertex, color);
+        }
         const double start = config->profile != NULL ? fbx_time() : 0.;
-        const size_t unique = ufbx_generate_indices(&stream, 1, indices, count, &memory, &error);
-        if (config->profile != NULL) config->profile->deduplicate_seconds += fbx_time() - start;
-        if (unique == 0U) {
-            fbx_ufbx_error(import, &error, SULFUR_FBX_DIAGNOSTIC_GEOMETRY);
-        } else if (unique > config->max_vertices - import->vertices) {
-            fbx_fail(import, SULFUR_STATUS_INVALID_RANGE, SULFUR_FBX_DIAGNOSTIC_LIMIT, "mesh vertex limit exceeded");
-        } else {
-            result->geometry.indices = indices;
-            result->geometry.index_count = (uint32_t)count;
-            result->geometry.sections = sections;
-            result->geometry.section_count = (uint32_t)section_count;
-            result->material_slots = slots;
-            fbx_store_vertices(import, mesh, corners, unique, result);
-            import->vertices += unique;
-            import->indices += count;
+        status = sulfur_mesh_builder_append(builder, &batch);
+        if (config->profile != NULL) {
+            config->profile->triangulate_seconds += fbx_time() - start;
+        }
+        ++section_count;
+    }
+    free(smoothing);
+    free(sizes);
+    free(sources);
+    free(corners);
+    sulfur_mesh *owned = NULL;
+    if (status == SULFUR_STATUS_SUCCESS && section_count != 0U) {
+        const double start = config->profile != NULL ? fbx_time() : 0.;
+        status = sulfur_mesh_builder_finish(builder, &owned);
+        if (config->profile != NULL && !mesh->vertex_normal.exists) {
+            config->profile->deduplicate_seconds += fbx_time() - start;
         }
     }
-    free(triangle);
-    free(faces);
-    free(corners);
-    return import->status;
+    sulfur_mesh_builder_destroy(builder);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return fbx_fail(import, status, SULFUR_FBX_DIAGNOSTIC_GEOMETRY, "cannot construct mesh");
+    }
+    if (owned == NULL) {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    sulfur_mesh_memory memory;
+    sulfur_mesh_mappings mappings;
+    sulfur_mesh_edit edit;
+    sulfur_mesh_get_memory(owned, &memory);
+    sulfur_mesh_get_mappings(owned, &mappings);
+    sulfur_mesh_get_edit(owned, &edit);
+    import->asset->meshes[mesh->typed_id] = owned;
+    import->asset->bytes += memory.retained_bytes;
+    const sulfur_mesh_asset *geometry = sulfur_mesh_view(owned);
+    uint32_t *slots = fbx_alloc(import, geometry->section_count, sizeof(*slots));
+    uint32_t *points = fbx_alloc(import, geometry->vertex_count, sizeof(*points));
+    sulfur_vec3f *tangents = fbx_alloc(import, geometry->tangents != NULL ? geometry->vertex_count : 0U, sizeof(*tangents));
+    if (import->status != SULFUR_STATUS_SUCCESS) {
+        return import->status;
+    }
+    for (uint32_t i = 0; i < geometry->section_count; ++i) {
+        const uint32_t slot = mappings.section_identities[i];
+        slots[i] = slot;
+        if (metadata.materials != NULL && slot < mesh->materials.count) {
+            edit.sections[i].material = mesh->materials.data[slot]->typed_id;
+        }
+    }
+    for (uint32_t i = 0; i < geometry->vertex_count; ++i) {
+        points[i] = mappings.vertices[i].control_point;
+        if (tangents != NULL) {
+            const sulfur_vec4f t = geometry->tangents[i];
+            tangents[i] = (sulfur_vec3f){t.x, t.y, t.z};
+        }
+    }
+    result->geometry = *geometry;
+    result->geometry.materials = metadata.materials;
+    result->geometry.material_count = metadata.material_count;
+    result->geometry.images = metadata.images;
+    result->geometry.image_count = metadata.image_count;
+    result->material_slots = slots;
+    result->control_points = points;
+    result->tangents = tangents;
+    import->indices += geometry->index_count;
+    import->vertices += geometry->vertex_count;
+    return SULFUR_STATUS_SUCCESS;
 }

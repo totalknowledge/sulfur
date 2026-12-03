@@ -584,7 +584,7 @@ sulfur_status sulfur_surface_normals_generate(const sulfur_surface_normal_desc *
     }
     *normals = (sulfur_surface_normals){0};
     const double pi = acos(-1.0);
-    if (desc == NULL || desc->positions == NULL || desc->vertex_count < 3U ||
+    if (desc == NULL || desc->positions == NULL || desc->vertex_count < (desc->allow_degenerate ? 1U : 3U) ||
         (desc->indices == NULL) != (desc->index_count == 0U) ||
         !isfinite(desc->crease_radians) || desc->crease_radians < 0.0 ||
         desc->crease_radians > pi) {
@@ -613,6 +613,7 @@ sulfur_status sulfur_surface_normals_generate(const sulfur_surface_normal_desc *
         goto finish;
     }
 
+    uint32_t edge_count = 0;
     for (uint32_t i = 0U; i < triangles; ++i) {
         sulfur_vec3f positions[3];
         uint64_t ids[3];
@@ -633,18 +634,39 @@ sulfur_status sulfur_surface_normals_generate(const sulfur_surface_normal_desc *
         }
         sulfur_vec3d area = sulfur_vec3d_cross(surface_edge(positions[0], positions[1]),
                                                surface_edge(positions[0], positions[2]));
-        if (sulfur_vec3d_dot(area, area) == 0.0 || ids[0] == ids[1] ||
-            ids[1] == ids[2] || ids[2] == ids[0]) {
+        const bool degenerate = sulfur_vec3d_dot(area, area) == 0.0 || ids[0] == ids[1] ||
+            ids[1] == ids[2] || ids[2] == ids[0];
+        if (degenerate && !desc->allow_degenerate) {
             status = SULFUR_STATUS_INVALID_RANGE;
             goto finish;
+        }
+        if (degenerate) {
+            area = (sulfur_vec3d){0};
+            for (uint32_t j = 1U; j < 3U; ++j) {
+                for (uint32_t k = 0U; k < j; ++k) {
+                    if (corners[base + j].source == corners[base + k].source) {
+                        join_surface(parents, base + j, base + k);
+                    }
+                }
+            }
         }
         faces[i] = (surface_face){
             .id = desc->face_ids == NULL ? i : desc->face_ids[i], .triangle = i, .area = area,
         };
-        for (uint32_t j = 0U; j < 3U; ++j) {
+        const uint32_t group = desc->smoothing_groups != NULL ? desc->smoothing_groups[i] : 1U;
+        for (uint32_t j = 0U; j < 3U && !degenerate; ++j) {
+            if (desc->smooth_by_position && desc->smooth && group != 0U) {
+                edges[edge_count++] = (surface_half_edge){.low = ids[j], .high = group, .from = base + j};
+                continue;
+            }
+            if (desc->smooth_by_position && desc->smooth) {
+                edges[edge_count++] = (surface_half_edge){.low = ids[j],
+                    .high = UINT64_C(1) << 32U | faces[i].id, .from = base + j};
+                continue;
+            }
             uint32_t next = (j + 1U) % 3U;
             bool forward = ids[j] < ids[next];
-            edges[base + j] = (surface_half_edge){
+            edges[edge_count++] = (surface_half_edge){
                 .low = forward ? ids[j] : ids[next], .high = forward ? ids[next] : ids[j],
                 .from = base + j, .to = base + next, .forward = forward,
             };
@@ -662,21 +684,28 @@ sulfur_status sulfur_surface_normals_generate(const sulfur_surface_normal_desc *
         } while (end < triangles && faces[end].id == faces[start].id);
         faces[start].area = area;
         if (sulfur_vec3d_normalize(area, &faces[start].unit) != SULFUR_STATUS_SUCCESS) {
-            status = SULFUR_STATUS_INVALID_RANGE;
-            goto finish;
+            if (!desc->allow_degenerate) {
+                status = SULFUR_STATUS_INVALID_RANGE;
+                goto finish;
+            }
+            faces[start].unit = (sulfur_vec3d){0, 0, 1};
         }
         start = end;
     }
 
     const double crease = cos(desc->crease_radians) - 8.0 * DBL_EPSILON;
-    qsort(edges, count, sizeof(*edges), compare_surface_edges);
-    for (uint32_t start = 0U; start < count;) {
+    qsort(edges, edge_count, sizeof(*edges), compare_surface_edges);
+    for (uint32_t start = 0U; start < edge_count;) {
         uint32_t end = start + 1U;
         const surface_half_edge *a = &edges[start];
-        while (end < count && edges[end].low == a->low && edges[end].high == a->high) {
+        while (end < edge_count && edges[end].low == a->low && edges[end].high == a->high) {
             ++end;
         }
-        if (end - start == 2U) {
+        if (desc->smooth_by_position && desc->smooth) {
+            for (uint32_t j = start + 1U; j < end; ++j) {
+                join_surface(parents, a->from, edges[j].from);
+            }
+        } else if (end - start == 2U) {
             const surface_half_edge *b = &edges[start + 1U];
             uint32_t x = corners[a->from].face, y = corners[b->from].face;
             if (a->forward != b->forward &&
@@ -704,6 +733,7 @@ sulfur_status sulfur_surface_normals_generate(const sulfur_surface_normal_desc *
         if (i == 0U || corners[i - 1U].root != corner->root || corners[i - 1U].face != corner->face) {
             sums[corner->root] = sulfur_vec3d_add(sums[corner->root], faces[corner->face].area);
         }
+        parents[corner->index] = corner->face;
     }
     qsort(corners, count, sizeof(*corners), compare_corner_vertices);
     for (uint32_t i = 0U; i < count; ++i) {
@@ -711,8 +741,11 @@ sulfur_status sulfur_surface_normals_generate(const sulfur_surface_normal_desc *
         if (i == 0U || corners[i - 1U].root != corner->root || corners[i - 1U].source != corner->source) {
             sulfur_vec3d unit;
             if (sulfur_vec3d_normalize(sums[corner->root], &unit) != SULFUR_STATUS_SUCCESS) {
-                status = SULFUR_STATUS_INVALID_RANGE;
-                goto finish;
+                if (!desc->allow_degenerate && !desc->smooth_by_position) {
+                    status = SULFUR_STATUS_INVALID_RANGE;
+                    goto finish;
+                }
+                unit = faces[parents[corner->root]].unit;
             }
             uint32_t vertex = result.vertex_count++;
             result.normals[vertex] = (sulfur_vec3f){(float)unit.x, (float)unit.y, (float)unit.z};

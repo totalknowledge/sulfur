@@ -22,31 +22,16 @@ def main() -> int:
         print("usage: update_version.py <major.YY.MMDD>", file=sys.stderr)
         return 2
     try:
-        major, year2, month, day = validate(sys.argv[1])
+        validate(sys.argv[1])
     except (ValueError, OverflowError) as error:
         print(f"invalid release version: {error}", file=sys.stderr)
         return 2
 
     version = sys.argv[1]
-    header = ROOT / "include/sulfur/version.h"
-    text = header.read_text()
-    text = re.sub(r"#define SULFUR_VERSION_MAJOR \d+", f"#define SULFUR_VERSION_MAJOR {major}", text)
-    text = re.sub(r"#define SULFUR_VERSION_YEAR \d+", f"#define SULFUR_VERSION_YEAR {year2}", text)
-    text = re.sub(r"#define SULFUR_VERSION_MONTH \d+", f"#define SULFUR_VERSION_MONTH {month}", text)
-    text = re.sub(r"#define SULFUR_VERSION_DAY \d+", f"#define SULFUR_VERSION_DAY {day}", text)
-    text = re.sub(r'#define SULFUR_VERSION_STRING "[^"]+"', f'#define SULFUR_VERSION_STRING "{version}"', text)
-    header.write_text(text)
-
     module = ROOT / "MODULE.bazel"
-    module_text = module.read_text()
-    module_text = re.sub(r'(module\(\n    name = "sulfur",\n    version = ")[^"]+("[,]?)', rf"\g<1>{version}\g<2>", module_text)
-    module.write_text(module_text)
-
-    build = ROOT / "BUILD.bazel"
-    build_text = build.read_text()
-    build_text = re.sub(r'SULFUR_RELEASE_VERSION = "[^"]+"', f'SULFUR_RELEASE_VERSION = "{version}"', build_text)
-    build_text = re.sub(r'SULFUR_RELEASE_MAJOR = "[^"]+"', f'SULFUR_RELEASE_MAJOR = "{major}"', build_text)
-    build.write_text(build_text)
+    text = module.read_text()
+    module.write_text(re.sub(r'(module\(\n    name = "sulfur",\n    version = ")[^"]+"',
+                             rf'\g<1>{version}"', text, count=1))
     print(version)
     return 0
 

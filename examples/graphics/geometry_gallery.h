@@ -3,7 +3,7 @@
 
 #include <sulfur/event.h>
 #include <sulfur/format/image.h>
-#include <sulfur/format/mesh.h>
+#include <sulfur/mesh.h>
 #include <sulfur/format/obj.h>
 #include <sulfur/graphics.h>
 #include <sulfur/graphics_mesh.h>

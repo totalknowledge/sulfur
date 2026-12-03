@@ -2032,7 +2032,9 @@ static void test_invalid_texture_transform(void **state)
 static void test_spatial_text_layout(void **state)
 {
     (void)state;
-    FILE *file = fopen("tests/unit/format/DejaVuSerif.ttf", "rb");
+    const char *font_path = getenv("SULFUR_TEST_DEJAVU_SERIF");
+    assert_non_null(font_path);
+    FILE *file = fopen(font_path, "rb");
     assert_non_null(file);
     assert_int_equal(fseek(file, 0, SEEK_END), 0);
     const long size = ftell(file);
@@ -5296,6 +5298,9 @@ static void test_script_typed_geometry(void **state)
         "throw new Error(&apos;field math&apos;);"
         "var color=new SFColorRGBA(0,0,0,.25); color.setHSV(0,1,1);"
         "if(color.r!==1||color.a!==.25||color.getHSV()[1]!==1)throw new Error(&apos;color&apos;);"
+        "var utility=new VrmlMatrix(); utility.setTransform(new SFVec3f(2,0,0));"
+        "if(utility[3][0]!==2||utility.multVecMatrix(new SFVec3f(3,0,0)).x!==5||"
+        "utility.inverse()[3][0]!==-2)throw new Error(&apos;matrix utility&apos;);"
         "indices=new MFInt32(0,1,2,0,-1); points=value; "
         "matrix=new SFMatrix4d(); matrix[3]=1.0000000000000002; "
         "var pic=new SFImage(); pic.width=1; pic.height=1; pic.comp=4; "
@@ -5403,12 +5408,18 @@ static void test_script_scene_access(void **state)
     const char source[] = START
         "<Transform DEF='Target' translation='1 0 0'><Shape><Box/></Shape></Transform>"
         "<Transform DEF='Other'><Shape><Box/></Shape></Transform>"
+        "<PositionInterpolator DEF='Path' key='0 1' keyValue='1 2 3 4 5 6'/>"
         "<Script DEF='Program' directOutput='true'>"
         "<field name='node' type='SFNode' accessType='initializeOnly'><Transform USE='Target'/></field>"
         "<field name='second' type='SFNode' accessType='initializeOnly'><Transform USE='Other'/></field>"
+        "<field name='path' type='SFNode' accessType='initializeOnly'><PositionInterpolator USE='Path'/></field>"
         "<![CDATA["
         "function initialize(t){"
         " if(Browser.getCurrentTime()!==t)throw new Error('timestamp');"
+        " if(path.value_changed.x!==1 || path.keyValue[1].y!==5 || "
+        " !node.getNodeType().includes(X3DConstants.X3DNode)||"
+        " !node.getFieldDefinitions().some(f=>f.name==='translation'&&f.dataType===X3DConstants.SFVec3f))"
+        " throw new Error('field inspection');"
         " let r, c;"
         " try{r=Browser.addRoute(node,'translation_changed',second,'set_translation')}catch(e){throw Error('addRoute '+e)}"
         " try{Browser.deleteRoute(r)}catch(e){throw Error('deleteRoute '+e)}"
@@ -5594,8 +5605,25 @@ static void test_script_cascade_and_replacement(void **state)
     assert_int_equal(sulfur_scene_instance_get_world_f64(instance,occurrence,&world,NULL),SULFUR_STATUS_SUCCESS);
     assert_float_equal(world.m[3],30,1e-6);
     assert_float_equal(world.m[11],4,1e-6);
-    sulfur_x3d_runtime_shutdown_scripts(runtime);
+    assert_int_equal(sulfur_x3d_runtime_send(runtime,first.scope,first.source_node,"set_load",SULFUR_X3D_SFBOOL,
+        &(const double){0},1),SULFUR_STATUS_SUCCESS);
     drain_scripts(runtime,4);
+    const char *deferred[] = {"ecmascript:function initialize(t){position=[40,0,t];}"};
+    assert_int_equal(sulfur_x3d_runtime_send_strings(runtime,first,"url",SULFUR_X3D_MFSTRING,deferred,1),SULFUR_STATUS_SUCCESS);
+    assert_false(isfinite(sulfur_x3d_runtime_inline_deadline(runtime)));
+    assert_int_equal(sulfur_x3d_runtime_step(runtime,5,1),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_runtime_send(runtime,first.scope,first.source_node,"load",SULFUR_X3D_SFBOOL,
+        &(const double){1},1),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_runtime_take_inline(runtime,5,&job),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_inline_job_load(job,&config),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_runtime_complete_inline(runtime,job,5),SULFUR_STATUS_SUCCESS);
+    sulfur_x3d_inline_job_destroy(job);
+    drain_scripts(runtime,5);
+    assert_int_equal(sulfur_scene_instance_get_world_f64(instance,occurrence,&world,NULL),SULFUR_STATUS_SUCCESS);
+    assert_float_equal(world.m[3],40,1e-6);
+    assert_float_equal(world.m[11],5,1e-6);
+    sulfur_x3d_runtime_shutdown_scripts(runtime);
+    drain_scripts(runtime,5);
     sulfur_x3d_runtime_destroy(runtime);
     sulfur_scene_instance_destroy(instance);
     sulfur_x3d_destroy(model);

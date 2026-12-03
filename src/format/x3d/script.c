@@ -15,40 +15,55 @@ static const char prelude_start[] =
     "const nodes=new WeakMap(), handles=new Map(), tuples=new WeakMap();"
     "const unwrap=node=>{if(!nodes.has(node))throw new TypeError('Expected authorized X3D node');return nodes.get(node);};"
     "const elements=v=>tuples.get(v)??v;"
-    "function wire(v){const value=elements(v);return array(value)?Array.from(value,wire):value;}"
+    "function wire(v){if(nodes.has(v))return unwrap(v);"
+    "const value=elements(v);return array(value)?Array.from(value,wire):value;}"
     "const sai=(op,args)=>g.__sulfur_sai(op,wire(args));"
     "function print(values){sai('print',[values.map(String).join(' ')]);}"
     "function nodeRef(token){if(token===null)return null;if(handles.has(token))return handles.get(token);"
     "const type=()=>sai('nodeName',[unwrap(node)]);"
     "const methods={getNodeName:type,equals(other){return nodes.get(other)===unwrap(node);},"
+    "getNodeType(){type();return Object.freeze([X3DConstants.X3DNode]);},"
+    "getFieldDefinitions(){return Object.freeze(sai('nodeFields',[unwrap(node)]).map("
+    "([name,accessType,dataType])=>Object.freeze({name,accessType,dataType})));},"
     "toVRMLString(){return type()+' {}';},toXMLString(){return '<'+type()+'/>';},"
     "dispose(){unwrap(node);nodes.delete(node);handles.delete(token);}};"
     "const node=new Proxy(Object.create(null),{get(_,name){"
     "if(Object.hasOwn(methods,name))return methods[name];"
-    "return typeof name==='string'?decorate(sai('read',[unwrap(node),name])):undefined;},set(_,name,value){"
+    "if(typeof name!=='string')return undefined;"
+    "const [kind,value]=sai('read',[unwrap(node),name]);return field(kind,value,noop);},set(_,name,value){"
     "sai('write',[unwrap(node),name,value]);return true;}});nodes.set(node,token);handles.set(token,node);return node;}"
+    "const unsupported=name=>function(){return sai('unsupported',[name]);};"
     "const scene=Object.freeze({get worldURL(){return sai('worldURL',[]);},"
     "get specificationVersion(){return sai('specificationVersion',[]);},encoding:'XML',"
-    "getMetaData(name){return sai('meta',[name]);},getNamedNode(name){return nodeRef(sai('named',[name]));}});"
-    "own(g,'Browser',{value:Object.freeze({name:'Sulfur',version:'0.0.0',"
-    "currentScene:scene,getName(){return this.name;},getVersion(){return this.version;},"
+    "getMetaData(name){return sai('meta',[name]);},getNamedNode(name){return nodeRef(sai('named',[name]));},"
+    "createProto:unsupported('X3DExecutionContext.createProto'),"
+    "getImportedNode:unsupported('X3DExecutionContext.getImportedNode'),"
+    "getExportedNode:unsupported('X3DScene.getExportedNode')});";
+
+static const char prelude_browser[] =
+    "let description='';"
+    "own(g,'Browser',{value:Object.freeze({name:'Sulfur',get version(){return sai('version',[]);},"
+    "currentScene:scene,currentSpeed:0,currentFrameRate:0,"
+    "get description(){return description;},set description(value){description=String(value);},"
+    "getName(){return this.name;},getVersion(){return this.version;},"
+    "getCurrentSpeed(){return this.currentSpeed;},getCurrentFrameRate(){return this.currentFrameRate;},"
+    "setDescription(value){this.description=value;},"
     "getWorldURL(){return scene.worldURL;},getCurrentTime(){return sai('time',[]);},"
     "print(...values){print(values);},println(...values){print(values);},"
     "getResource(identity){return sai('resource',[identity]);},"
     "createNode(type,parent){return nodeRef(sai('create',[type,unwrap(parent)]));},"
     "removeNode(node){sai('remove',[unwrap(node)]);},"
     "addRoute(from,output,to,input){return sai('route',[unwrap(from),output,unwrap(to),input]);},"
-    "deleteRoute(route){sai('unroute',[route]);}})});"
+    "deleteRoute(route){sai('unroute',[route]);},"
+    "createX3DFromURL:unsupported('Browser.createX3DFromURL'),"
+    "createX3DFromString:unsupported('Browser.createX3DFromString'),"
+    "replaceWorld:unsupported('Browser.replaceWorld'),loadURL:unsupported('Browser.loadURL'),"
+    "createVrmlFromString:unsupported('Browser.createVrmlFromString'),"
+    "createVrmlFromURL:unsupported('Browser.createVrmlFromURL'),"
+    "addBrowserListener:unsupported('Browser.addBrowserListener'),"
+    "removeBrowserListener:unsupported('Browser.removeBrowserListener'),"
+    "importDocument:unsupported('Browser.importDocument')})});"
     "own(g,'print',{value:(...values)=>print(values),configurable:true,writable:true});"
-    "function decorate(value){if(array(value)&&value.length>=2&&value.length<=4&&"
-    "value.every(v=>typeof v==='number')&&!Object.hasOwn(value,'x')){"
-    "for(const keys of [['x','y','z','w'],['r','g','b','a'],['_x','_y','_z','angle']])"
-    "for(const [i,k] of keys.entries())if(i<value.length)own(value,k,{get(){return this[i]},set(v){this[i]=v}});"
-    "own(value,'toString',{value(){return this.join(' ');}});"
-    "if(value.length===3)for(const name of ['add','subtract','cross','dot','normalize'])"
-    "own(value,name,{value(...args){return decorate(sai('math',[name,this,...args]));}});"
-    "if(value.length===4)own(value,'multVec',{value(vec){return decorate(sai('math',['multVec',this,vec]));}});}"
-    "return value;}"
     "const identity=n=>Array.from({length:n*n},(_,i)=>+(i%(n+1)===0));"
     "const defaults={SFBool:false,SFInt32:0,SFFloat:0,SFDouble:0,SFString:'',SFTime:-1,SFNode:null,"
     "SFVec2f:[0,0],SFVec2d:[0,0],SFVec3f:[0,0,0],SFVec3d:[0,0,0],SFVec4f:[0,0,0,0],SFVec4d:[0,0,0,0],"
@@ -124,8 +139,12 @@ static const char prelude_arrays[] =
     "own(result,'getHSV',{value(){return sai('getHSV',components.slice(0,3));}});"
     "own(result,'setHSV',{value(h,s,v){const rgb=sai('setHSV',[h,s,v]);"
     "for(let i=0;i<3;i++)components[i]=rgb[i];changed();}});}"
-    "if(type.startsWith('SFMatrix'))for(const method of ['inverse','transpose','multLeft','multRight'])"
+    "if(type.startsWith('SFMatrix')){"
+    "for(const method of ['inverse','transpose','multLeft','multRight'])"
     "own(result,method,{value(...args){return tuple(type,sai('matrix',[method,this,...args]),noop);}});"
+    "const vector='SFVec'+(expected.length===9?'2':'3')+type.at(-1);"
+    "for(const method of ['multVecMatrix','multMatrixVec'])own(result,method,{value(arg){"
+    "return tuple(vector,sai('matrix',[method,this,arg]),noop);}});}"
     "return Object.preventExtensions(result);}"
     "function field(type,value,changed){"
     "if(type.startsWith('SF'))return type==='SFImage'?image(value,changed):"
@@ -166,13 +185,39 @@ static const char prelude_dispatch[] =
     "return tuple(single,initial.map((v,i)=>i<values.length?values[i]:v),noop);};"
     "if(single==='SFImage')Object.setPrototypeOf(sf.prototype,Array.prototype);"
     "own(sf.prototype,'toString',{value(){return Array.prototype.join.call(elements(this),' ');}});"
-    "classes.set(single,sf);own(g,single,{value:sf});}"
+    "classes.set(single,sf);own(g,single,{value:sf});}";
+
+static const char prelude_matrix[] =
+    "for(const size of [3,4]){"
+    "const create=(value,klass)=>{const result=Object.create(klass.prototype);"
+    "const components=elements(new g['SFMatrix'+size+'f'](value));"
+    "tuples.set(result,components);"
+    "for(let row=0;row<size;row++){const entries=Object.create(null);"
+    "for(let col=0;col<size;col++){const at=row*size+col;"
+    "own(entries,col,{get(){return components[at];},set(v){"
+    "if(!Number.isFinite(v))throw new TypeError('Invalid matrix element');components[at]=v;}});}"
+    "own(result,row,{value:Object.freeze(entries)});}"
+    "for(const method of ['inverse','transpose','multLeft','multRight'])own(result,method,{value(...args){"
+    "return create(sai('matrix',[method,this,...args]),klass);}});"
+    "for(const method of ['multVecMatrix','multMatrixVec'])own(result,method,{value(arg){"
+    "return tuple('SFVec'+(size-1)+'f',sai('matrix',[method,this,arg]),noop);}});"
+    "if(size===4)own(result,'setTransform',{value(...args){"
+    "const fitted=sai('matrixTransform',args);for(let i=0;i<16;i++)components[i]=fitted[i];}});"
+    "return Object.preventExtensions(result);};"
+    "const matrix=function(...args){return create(args.length===1&&array(elements(args[0]))?"
+    "elements(args[0]):args.length?args:identity(size),matrix);};"
+    "own(matrix.prototype,'toString',{value(){return elements(this).join(' ');}});"
+    "own(g,'Matrix'+size,{value:matrix});own(g,'X3DMatrix'+size,{value:matrix});"
+    "if(size===4)own(g,'VrmlMatrix',{value:matrix});}";
+
+static const char prelude_events[] =
     "function bound(f,value){const copy=field(f.type,value,()=>{"
     "if(f.value===copy&&(f.access===2||f.access===3))out.set(f.name,copy);});return copy;}"
     "const fromWire=(type,v)=>type==='SFNode'?nodeRef(v):type==='MFNode'?v.map(nodeRef):v;"
     "const token=node=>node===null?null:unwrap(node);"
     "const toWire=(type,v)=>type==='SFNode'?token(v):type==='MFNode'?v.map(token):wire(v);"
-    "function install(fieldsIn){for(const [name,access,value,type] of fieldsIn){"
+    "function install([fieldsIn,constants]){own(g,'X3DConstants',{value:Object.freeze(Object.fromEntries(constants))});"
+    "for(const [name,access,value,type] of fieldsIn){"
     "const f={name,access,type}; fields.set(name,f);if(access===1)continue;"
     "f.value=bound(f,fromWire(type,value));"
     "own(g,name,{get(){return f.value},set(v){f.value=bound(f,v);"
@@ -477,7 +522,7 @@ static void fail(x3d_script *script, x3d_script_report report, void *user,
     if (diagnostic.failure != 0 || diagnostic.system_error != 0)
         snprintf(reason,sizeof(reason),"%.155s (sandbox %d, system %d)",detail,diagnostic.failure,diagnostic.system_error);
     else snprintf(reason,sizeof(reason),"%s",detail);
-    report(user,script->node,kind,NULL,script->source->file,reason,script->callback,stack,script->timestamp);
+    report(user,script->node,kind,NULL,script->source->file,reason,script->callback,stack,script->timestamp,false);
     sulfur_sandbox_cancel(script->worker);
     script->phase = FAILED;
     while (script->head != NULL) pop(script);
@@ -497,7 +542,7 @@ static void outputs(x3d_script *script, const sulfur_embed_value *result, x3d_sc
         if (status != SULFUR_STATUS_SUCCESS) {
             report(user,script->node,status == SULFUR_STATUS_UNSUPPORTED ? SULFUR_X3D_DIAGNOSTIC_SCRIPT_BINDING :
                 SULFUR_X3D_DIAGNOSTIC_RUNTIME_UPDATE,fields[0].as.string.data,script->source->file,sulfur_status_string(status),
-                script->callback,NULL,script->timestamp);
+                script->callback,NULL,script->timestamp,false);
         }
     }
 }
@@ -532,6 +577,8 @@ static void pump(x3d_script *script, double cascade_time, uint64_t input_order, 
             }
             if (status == SULFUR_STATUS_SUCCESS && script->phase == SOURCE && script->source->next != NULL &&
                 strncmp(diagnostic.message,"SyntaxError:",12) == 0) {
+                report(user,script->node,SULFUR_X3D_DIAGNOSTIC_SCRIPT_COMPILATION,"url",script->source->file,
+                    diagnostic.message,NULL,diagnostic.detail,script->timestamp,true);
                 script->source = script->source->next;
                 script->phase = FIELDS;
                 sulfur_embed_value_release(&result);
@@ -575,8 +622,10 @@ static void pump(x3d_script *script, double cascade_time, uint64_t input_order, 
     sulfur_status status;
     if (script->phase == START) {
         script->phase = BOOT;
-        char prelude[sizeof(prelude_start)+sizeof(prelude_fields)+sizeof(prelude_arrays)+sizeof(prelude_dispatch)-3];
-        const char *const fragments[] = {prelude_start,prelude_fields,prelude_arrays,prelude_dispatch};
+        char prelude[sizeof(prelude_start)+sizeof(prelude_browser)+sizeof(prelude_fields)+sizeof(prelude_arrays)+
+            sizeof(prelude_dispatch)+sizeof(prelude_matrix)+sizeof(prelude_events)-6];
+        const char *const fragments[] = {prelude_start,prelude_browser,prelude_fields,prelude_arrays,
+            prelude_dispatch,prelude_matrix,prelude_events};
         size_t used = 0;
         for (size_t i = 0; i < sizeof(fragments)/sizeof(*fragments); ++i) {
             const size_t length = strlen(fragments[i]);

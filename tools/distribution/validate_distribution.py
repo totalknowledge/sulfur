@@ -1,45 +1,206 @@
-from pathlib import Path
+from __future__ import annotations
+
+import argparse
 import json
 import os
+from pathlib import Path
+import re
 import subprocess
 import sys
 
-ROOT = Path(__file__).resolve().parents[2]
-DIST = ROOT / "dist"
-VERSION = "0.26.1202"
+from distribution import (
+    ADAPTERS, LIBRARIES, MAJOR, PRIMARY, ROOT, RUNTIME_ROOT, VERSION, configuration, configuration_arguments, declared_symbols,
+    elf_properties, inventory, license_paths, manifest, pkgconfig, public_headers, run, runtime_files, symbols,
+)
 
 
-def run(tool: str, arguments: list[str]) -> str:
-    return subprocess.run([tool, *arguments], check=True, text=True,
-                          stdout=subprocess.PIPE).stdout
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
 
 
-def main() -> int:
-    if not DIST.exists():
-        print("SKIP: dist directory has not been generated", file=sys.stderr)
-        return 0
-    manifest_path = DIST / "manifest.json"
-    if not manifest_path.exists():
-        print("FAIL: missing manifest.json", file=sys.stderr)
-        return 1
-    manifest = json.loads(manifest_path.read_text())
-    if manifest.get("version") != VERSION:
-        print("FAIL: manifest release version mismatch", file=sys.stderr)
-        return 1
-    version_path = DIST / "VERSION"
-    if not version_path.exists() or version_path.read_text().strip() != VERSION:
-        print("FAIL: VERSION metadata mismatch", file=sys.stderr)
-        return 1
-    for shared in sorted((DIST / "lib").glob("*.so.*") if (DIST / "lib").exists() else []):
-        if "sulfur" not in shared.name:
+def regular(path):
+    return not path.is_symlink() and path.is_file() and path.stat().st_size > 0
+
+
+def loader_environment():
+    return {key: value for key, value in os.environ.items() if not key.startswith("LD_")}
+
+
+def checked_elf(path, soname=None, runpaths=(), dependencies=None):
+    info = run(["file", "-b", path])
+    require("ELF 64-bit" in info and "x86-64" in info, f"incorrect ELF format: {path}")
+    dynamic = elf_properties(path)
+    if soname:
+        require("shared object" in info and dynamic["SONAME"] == [soname], f"incorrect SONAME or ELF type: {path}")
+    paths = dynamic["RUNPATH"] + dynamic["RPATH"]
+    require(set(path for group in paths for path in group.split(":")) <= set(runpaths),
+            f"unexpected runtime search path in {path}: {paths}")
+    if dependencies is not None:
+        actual = {name for name in dynamic["NEEDED"] if name.startswith("libsulfur")}
+        require(actual <= dependencies, f"undeclared Sulfur dependencies in {path}: {sorted(actual - dependencies)}")
+    require(all("/" not in name for name in dynamic["NEEDED"]), f"path embedded in ELF dependency: {path}")
+    result = subprocess.run(["ldd", "-r", path], text=True, capture_output=True, env=loader_environment())
+    require(result.returncode == 0 and not re.search(r"undefined symbol|not found", result.stdout + result.stderr),
+            f"unresolved runtime dependencies in {path}\n{result.stdout}{result.stderr}")
+    return dynamic
+
+
+def check_union(group, model, linkage, public, interfaces, full):
+    definitions = {}
+    for library, names in group.items():
+        if library.model != model:
             continue
-        dynamic = run("readelf", ["-d", str(shared)])
-        if "SONAME" not in dynamic:
-            print(f"FAIL: missing SONAME: {shared}", file=sys.stderr)
-            return 1
-    print(f"PASS: distribution metadata and {len(manifest['public_headers'])} public headers validated")
+        for name in names:
+            if name.startswith("sulfur_") or name in public or name in interfaces:
+                require(name not in definitions, f"{linkage} {model} duplicate definition of {name}: "
+                        f"{definitions.get(name)} and {library.stem}")
+                definitions[name] = library.stem
+    if full:
+        missing = public - definitions.keys()
+        require(not missing, f"{linkage} {model} missing public symbols: {', '.join(sorted(missing))}")
+
+
+def validate(dist, config):
+    require(dist.is_dir(), f"missing distribution directory: {dist}")
+    require((dist / "lib").is_dir(), f"missing library directory: {dist / 'lib'}")
+    require(regular(dist / "VERSION") and (dist / "VERSION").read_text().strip() == VERSION,
+            "missing or incorrect VERSION metadata")
+
+    sul = set(public_headers())
+    require(set(path.relative_to(dist) for path in (dist / "include/sulfur").rglob("*.h")) == sul,
+            "public Sulfur header inventory differs from include/sulfur")
+    for header in sul | {Path("include/vulkan/vulkan.h"), Path("include/vulkan/vulkan_core.h"),
+                        Path("include/vk_video/vulkan_video_codecs_common.h")}:
+        require(regular(dist / header), f"missing or malformed public header: {header}")
+    for header_dir in (dist / "include").iterdir():
+        require(header_dir.name in ("sulfur", "vulkan", "vk_video"), f"unexpected include tree: {header_dir}")
+    version_header = dist / "include/sulfur/version_values.h"
+    major, year, date = VERSION.split(".")
+    values = {"MAJOR": int(major), "YEAR": int(year), "MONTH": int(date[:2]), "DAY": int(date[2:]),
+              "STRING": f'"{VERSION}"'}
+    require(all(f"#define SULFUR_VERSION_{key} {value}" in version_header.read_text().splitlines()
+                for key, value in values.items()), "public version macros disagree with the release")
+    for header in sul - {Path("include/sulfur/version_values.h")}:
+        require((dist / header).read_bytes() == (ROOT / header).read_bytes(),
+                f"out-of-date public header: {header}")
+
+    public = declared_symbols(dist / header for header in sul)
+    mesh_api = declared_symbols([dist / "include/sulfur/mesh.h"])
+    interfaces = set(re.findall(r"^\s+(\w+);$", (ROOT / "src/distribution/core_exports.lds").read_text(), re.MULTILINE))
+    shared_symbols, static_symbols = {}, {}
+    expected = set()
+    for library in inventory(config):
+        kind = library.subsystem
+        required_symbols = (
+            {LIBRARIES[name]["symbol"] for name in PRIMARY} if kind == "monolithic" else {LIBRARIES[kind]["symbol"]}
+        )
+        if kind in ("scene", "monolithic"):
+            required_symbols.update(mesh_api)
+        runtime = {
+            "embed-java": "/../share/sulfur/java/lib/server",
+            "embed-python": "/../share/sulfur/python/lib",
+        }.get(kind)
+        path_base = "$ORIGIN/.." if library.model == "monolithic" else "$ORIGIN"
+
+        if config.shared:
+            expected.update((library.shared, *library.links))
+            path = dist / library.shared
+            require(regular(path), f"missing or empty shared library: {path}")
+            for link, dest in library.links.items():
+                require((dist / link).is_symlink() and os.readlink(dist / link) == dest and (dist / link).is_file(),
+                        f"missing or broken library symlink: {link} -> {dest}")
+            allowed = {f"libsulfur-{dep}.so.{MAJOR}" if dep != "monolithic" else f"libsulfur.so.{MAJOR}"
+                       for dep in library.requires}
+            paths = ["$ORIGIN"] + ([path_base + runtime] if runtime else [])
+            info = checked_elf(path, library.soname, paths, allowed)
+            if kind in ADAPTERS:
+                provider = "libsulfur-embed" if library.model == "modular" else "libsulfur"
+                require(f"{provider}.so.{MAJOR}" in info["NEEDED"], f"{path} is disconnected from its embedding implementation")
+            definitions = symbols(path, shared=True)
+            require(required_symbols <= definitions, f"{path} missing required symbols: {required_symbols - definitions}")
+            require(definitions <= public | interfaces,
+                    f"{path} exports undesignated symbols: {sorted(definitions - public - interfaces)}")
+            shared_symbols[library] = definitions
+
+        if config.static:
+            expected.add(library.archive)
+            path = dist / library.archive
+            require(regular(path), f"missing or empty static archive: {path}")
+            with path.open("rb") as archive:
+                require(archive.read(8) == b"!<arch>\n", f"invalid or thin static archive: {path}")
+            objects = run(["ar", "t", path]).splitlines()
+            require(objects and all(member.endswith(".o") for member in objects),
+                    f"static archive must contain compiled object files: {path}")
+            definitions = symbols(path)
+            require(required_symbols <= definitions, f"{path} missing required symbols: {required_symbols - definitions}")
+            require(not any(name.startswith("XML_") for name in definitions),
+                    f"{path} contains unprefixed Expat symbols")
+            static_symbols[library] = definitions
+
+        if config.shared and config.static:
+            missing = (static_symbols[library] & public) - shared_symbols[library]
+            require(not missing, f"{library.shared} does not export its public symbols: {sorted(missing)}")
+
+    actual = {
+        path.relative_to(dist) for directory in (dist / "lib", dist / "monolithic/lib")
+        for path in directory.glob("libsulfur*")
+    }
+    require(actual == expected, f"library inventory differs: {sorted(actual ^ expected)}")
+    for model in ["modular", "monolithic"] if config.monolithic else ["modular"]:
+        if config.static:
+            check_union(static_symbols, model, "static", public, interfaces, config.libraries == tuple(LIBRARIES))
+        if config.shared:
+            check_union(shared_symbols, model, "shared", public, interfaces, config.libraries == tuple(LIBRARIES))
+
+    for path in runtime_files(config):
+        require(regular(dist / path), f"missing runtime resource: {path}")
+        if path.parent == Path("libexec"):
+            require(os.access(dist / path, os.X_OK), f"worker is not executable: {path}")
+            allowed_paths = (
+                "$ORIGIN/../share/sulfur/java/lib/server",
+                "$ORIGIN/../share/sulfur/python/lib",
+            )
+            checked_elf(dist / path, runpaths=allowed_paths, dependencies=set())
+    for path in (dist / RUNTIME_ROOT).rglob("*"):
+        if path.is_file() and (path.name.endswith(".so") or ".so." in path.name):
+            dynamic = elf_properties(path)
+            search = [entry for group in dynamic["RUNPATH"] + dynamic["RPATH"] for entry in group.split(":")]
+            require(all(entry == "$ORIGIN" or entry.startswith("$ORIGIN/") for entry in search),
+                    f"nonrelocatable bundled runtime search path in {path}: {search}")
+    for path in license_paths(config):
+        require(regular(dist / path), f"missing license notice: {path}")
+
+    metadata = pkgconfig(config)
+    directories = {path.parent for path in metadata}
+    pkg_env = {**os.environ, "PKG_CONFIG_PATH": "", "PKG_CONFIG_LIBDIR": os.pathsep.join(str(dist / path) for path in directories)}
+    for path, contents in metadata.items():
+        require(regular(dist / path) and (dist / path).read_text() == contents,
+                f"missing or incorrect pkg-config metadata: {path}")
+        require(run(["pkg-config", "--modversion", path.stem], env=pkg_env).strip() == VERSION,
+                f"pkg-config cannot resolve {path.stem}")
+
+    require(regular(dist / "manifest.json"), "missing manifest.json")
+    require(all(path.is_file() and path.relative_to(dist) in expected for path in dist.rglob("*") if path.is_symlink()),
+            "unexpected or broken symlink in the SDK")
+    require(json.loads((dist / "manifest.json").read_text()) == manifest(dist, config),
+            "manifest differs from the inventory and staged artifacts")
+    print(f"PASS: {len(static_symbols)} regular archives, {len(shared_symbols)} ELF libraries and {len(sul)} Sulfur headers")
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Validate the Sulfur SDK")
+    configuration_arguments(parser)
+    args = parser.parse_args()
+    dist = args.output.resolve()
+    config = configuration(parser, args, monolithic=(dist / "monolithic").exists())
+    try:
+        validate(dist, config)
+    except (OSError, ValueError, IndexError, subprocess.CalledProcessError) as error:
+        print(f"FAIL: {error}", file=sys.stderr)
+        return 1
     return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    sys.exit(main())

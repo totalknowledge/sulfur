@@ -58,7 +58,7 @@ cc_test(
     name = "mesh_test",
     srcs = ["mesh_test.c"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
-    deps = ["//:sulfur_format_mesh", "@cmocka//:cmocka"],
+    deps = ["//:sulfur_mesh", "@cmocka//:cmocka"],
     linkstatic = True,
     linkopts = select({
         "@platforms//os:linux": ["-Wl,--wrap=malloc", "-Wl,--wrap=calloc"],
@@ -68,8 +68,9 @@ cc_test(
 
 cc_test(
     name = "x3d_test",
+    env = {"SULFUR_TEST_DEJAVU_SERIF": "$(rootpath @dejavu_test_fonts//:DejaVuSerif.ttf)"},
     srcs = ["x3d_test.c"],
-    data = ["DejaVuSerif.ttf", "DejaVuSerif.LICENSE", "jpeg_fixtures/rgb_scans.jpg", "//:sulfur_embed_javascript_worker"],
+    data = ["@dejavu_test_fonts//:DejaVuSerif.ttf", "jpeg_fixtures/rgb_scans.jpg", "//:sulfur_embed_javascript_worker"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     deps = ["//:sulfur_animation", "//:sulfur_format_x3d_static_scene", "//:sulfur_math_native", "@cmocka//:cmocka"],
     linkstatic = True,
@@ -84,4 +85,11 @@ cc_test(
     srcs = ["x3d_static_scene_test.c"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     deps = ["//:sulfur_format_x3d_static_scene", "@cmocka//:cmocka"],
+)
+
+cc_test(
+    name = "gltf_test",
+    srcs = ["gltf_test.c"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    deps = ["//:sulfur_format_asset", "//:sulfur_format_gltf", "//:sulfur_format_model", "@cmocka//:cmocka"],
 )

@@ -19,7 +19,7 @@ cc_library(
     deps = [
         "//:sulfur_event",
         "//:sulfur_format_image",
-        "//:sulfur_format_mesh",
+        "//:sulfur_mesh",
         "//:sulfur_format_obj",
         "//:sulfur_graphics",
         "//:sulfur_graphics_mesh",

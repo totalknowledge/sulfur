@@ -1,7 +1,8 @@
 #ifndef SULFUR_FORMAT_OBJ_H
 #define SULFUR_FORMAT_OBJ_H
 
-#include <sulfur/format/mesh.h>
+#include <sulfur/format/image.h>
+#include <sulfur/mesh.h>
 
 #ifdef __cplusplus
 extern "C" {

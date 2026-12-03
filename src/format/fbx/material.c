@@ -1,6 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "fbx_internal.h"
 #include "../asset_io_internal.h"
+#include "../image/image_internal.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -59,14 +60,14 @@ static uint32_t fbx_texture_image(fbx_import *import, uint32_t file_id)
         }
         ++import->references;
         const size_t limit = import->config.max_external_bytes - import->external;
+        sulfur_asset_location location;
         const sulfur_status status = import->config.resolve != NULL ?
-            import->config.resolve(path, limit, import->config.resolve_user, &resource) :
+            asset_resolve(import->name,path,limit,true,NULL,import->config.resolve,
+                import->config.resolve_user,&resource,&location,NULL) :
             fbx_read(open_asset(import->root, path), limit, &resource);
-        if (status != SULFUR_STATUS_SUCCESS || resource.size > limit || resource.size == 0U || resource.data == NULL) {
-            if (resource.release != NULL) {
-                resource.release(resource.data, resource.user);
-            }
-            if (resource.size > limit || status == SULFUR_STATUS_INVALID_RANGE || status == SULFUR_STATUS_ALLOCATION_FAILED) {
+        if (status != SULFUR_STATUS_SUCCESS || resource.size == 0U) {
+            sulfur_asset_resource_release(&resource);
+            if (status == SULFUR_STATUS_INVALID_RANGE || status == SULFUR_STATUS_ALLOCATION_FAILED) {
                 fbx_fail(import, status == SULFUR_STATUS_ALLOCATION_FAILED ? status : SULFUR_STATUS_INVALID_RANGE,
                     SULFUR_FBX_DIAGNOSTIC_LIMIT, "external resource limit or allocation failure");
             } else {
@@ -80,7 +81,7 @@ static uint32_t fbx_texture_image(fbx_import *import, uint32_t file_id)
     const size_t decoded = import->config.max_decoded_bytes - import->decoded;
     const size_t remaining = retained < decoded ? retained : decoded;
     if (remaining < 4U || import->config.max_image_dimension == 0U) {
-        if (resource.release != NULL) resource.release(resource.data, resource.user);
+        sulfur_asset_resource_release(&resource);
         fbx_fail(import, SULFUR_STATUS_INVALID_RANGE, SULFUR_FBX_DIAGNOSTIC_LIMIT, "decoded texture limit exceeded");
         return UINT32_MAX;
     }
@@ -92,9 +93,7 @@ static uint32_t fbx_texture_image(fbx_import *import, uint32_t file_id)
     if (import->config.profile != NULL) {
         import->config.profile->texture_seconds += fbx_time() - start;
     }
-    if (resource.release != NULL) {
-        resource.release(resource.data, resource.user);
-    }
+    sulfur_asset_resource_release(&resource);
     if (status != SULFUR_STATUS_SUCCESS) {
         if (status == SULFUR_STATUS_INVALID_RANGE || status == SULFUR_STATUS_ALLOCATION_FAILED) {
             fbx_fail(import, status, SULFUR_FBX_DIAGNOSTIC_LIMIT, "texture decode exceeded resource limits");

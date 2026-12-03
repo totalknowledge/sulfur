@@ -252,7 +252,6 @@ _COMMON_COPTS = [
     "-Wextra",
     "-Wpedantic",
     "-Werror",
-    "-Iexternal/vulkan/1.4.363.1/x86_64/include",
 ]
 
 # Standalone raw Vulkan helper with NO Sulfur dependency
@@ -262,8 +261,8 @@ cc_library(
     hdrs = ["raw_vulkan.h"],
     copts = _COMMON_COPTS,
     deps = [
-        "//external/vulkan:vulkan_headers",
-        "//external/vulkan:vulkan_loader",
+        "@vulkan_sdk_tools//:vulkan_headers",
+        "@vulkan_sdk_tools//:vulkan_loader",
     ],
     visibility = ["//visibility:private"],
 )

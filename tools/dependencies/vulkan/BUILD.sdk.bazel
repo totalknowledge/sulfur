@@ -1,0 +1,31 @@
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+
+licenses(["notice"])
+
+exports_files(["bin/glslc", "bin/spirv-dis", "bin/spirv-val"])
+
+cc_library(
+    name = "vulkan_headers",
+    hdrs = glob(["include/vulkan/**/*.h", "include/vk_video/**/*.h"]),
+    strip_include_prefix = "include",
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "vulkan_loader",
+    deps = [":vulkan_headers"],
+    linkopts = ["-l:libvulkan.so.1"],
+    visibility = ["//visibility:public"],
+)
+
+filegroup(
+    name = "distribution_headers",
+    srcs = glob(["include/vulkan/**/*.h", "include/vk_video/**/*.h"]),
+    visibility = ["//visibility:public"],
+)
+
+filegroup(
+    name = "distribution_licenses",
+    srcs = ["LICENSE.txt"],
+    visibility = ["//visibility:public"],
+)

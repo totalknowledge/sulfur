@@ -5,11 +5,7 @@
 extern "C" {
 #endif
 
-#define SULFUR_VERSION_MAJOR 0
-#define SULFUR_VERSION_YEAR 26
-#define SULFUR_VERSION_MONTH 12
-#define SULFUR_VERSION_DAY 2
-#define SULFUR_VERSION_STRING "0.26.1202"
+#include <sulfur/version_values.h>
 
 const char *sulfur_version_string(void);
 unsigned int sulfur_version_major(void);

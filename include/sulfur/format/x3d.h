@@ -196,7 +196,7 @@ typedef struct sulfur_x3d_document_diagnostic {
     size_t occurrences;
     char callback[80], stack[512];
     double timestamp;
-    bool has_timestamp;
+    bool has_timestamp, recovered;
 } sulfur_x3d_document_diagnostic;
 
 void sulfur_x3d_config_default(sulfur_x3d_config *config);

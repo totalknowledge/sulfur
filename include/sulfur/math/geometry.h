@@ -40,6 +40,8 @@ typedef struct sulfur_surface_normal_desc {
     const bool *smooth_faces;
     const uint32_t *smoothing_groups;
     const uint32_t *position_domains;
+    bool allow_degenerate;
+    bool smooth_by_position;
 } sulfur_surface_normal_desc;
 
 typedef struct sulfur_surface_normals {

@@ -12,6 +12,7 @@ typedef struct fbx_allocation {
 struct sulfur_fbx {
     sulfur_scene_asset scene;
     fbx_allocation *allocations;
+    sulfur_mesh **meshes;
     sulfur_mesh_image *images;
     uint32_t image_count;
     size_t bytes;

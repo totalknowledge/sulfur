@@ -1,7 +1,11 @@
 #define _POSIX_C_SOURCE 200809L
 #include <sulfur/format/model.h>
+#include "asset_io_internal.h"
+#include "gltf/dispatch.h"
 
 #include <errno.h>
+#include <stdio.h>
+#include <strings.h>
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -16,20 +20,44 @@ struct sulfur_model {
     sulfur_scene_mesh mesh;
 };
 
+static bool starts_json(const char *bytes, size_t size)
+{
+    size_t i = 0;
+    while (i < size && (bytes[i] == ' ' || bytes[i] == '\t' || bytes[i] == '\r' || bytes[i] == '\n')) {
+        ++i;
+    }
+    return i < size && (bytes[i] == '{' || bytes[i] == '[');
+}
+
 static sulfur_model_format identify(const void *data, size_t size, const char *path)
 {
     const char *bytes = data;
     static const char binary[] = "Kaydara FBX Binary  \0\x1a";
-    if (size >= sizeof(binary) && memcmp(bytes, binary, sizeof(binary)) == 0) return SULFUR_MODEL_FBX;
+    if (size >= 4 && memcmp(bytes, "glTF", 4) == 0) {
+        return SULFUR_MODEL_GLB;
+    }
+    if (size >= sizeof(binary) && memcmp(bytes, binary, sizeof(binary)) == 0) {
+        return SULFUR_MODEL_FBX;
+    }
+    const char *suffix = path != NULL ? strrchr(path, '.') : NULL;
+    if (suffix != NULL) {
+        if (strcasecmp(suffix, ".gltf") == 0) return SULFUR_MODEL_GLTF;
+        if (strcasecmp(suffix, ".glb") == 0) return SULFUR_MODEL_GLB;
+        if (strcasecmp(suffix, ".fbx") == 0) return SULFUR_MODEL_FBX;
+    }
+    if (starts_json(bytes, size)) {
+        return SULFUR_MODEL_AUTO;
+    }
     const char *const fields[] = {"FBXHeaderExtension:", "FBXVersion:", "; FBX "};
-    for (size_t i = 0U; i < size; ++i) {
-        for (size_t j = 0U; j < sizeof(fields) / sizeof(fields[0]); ++j) {
+    for (size_t i = 0; i < size; ++i) {
+        if ((unsigned char)bytes[i] < 32U && bytes[i] != '\n' && bytes[i] != '\r' && bytes[i] != '\t') {
+            return SULFUR_MODEL_AUTO;
+        }
+        for (size_t j = 0; j < sizeof(fields) / sizeof(fields[0]); ++j) {
             const size_t length = strlen(fields[j]);
             if (length <= size - i && memcmp(bytes + i, fields[j], length) == 0) return SULFUR_MODEL_FBX;
         }
     }
-    const char *suffix = path != NULL ? strrchr(path, '.') : NULL;
-    if (suffix != NULL && (strcmp(suffix, ".fbx") == 0 || strcmp(suffix, ".FBX") == 0)) return SULFUR_MODEL_FBX;
     return SULFUR_MODEL_OBJ;
 }
 
@@ -45,8 +73,42 @@ static sulfur_status resolve_obj(const char *path, size_t max_bytes, void *user,
 static sulfur_status load(const void *data, size_t size, const char *name, bool file, sulfur_model_format format,
     const sulfur_model_config *config, sulfur_model_diagnostic *diagnostic, sulfur_model **out)
 {
-    if (format != SULFUR_MODEL_OBJ && format != SULFUR_MODEL_FBX) return SULFUR_STATUS_INVALID_ARGUMENT;
-    if (diagnostic != NULL) *diagnostic = (sulfur_model_diagnostic){.format = format};
+    if (diagnostic != NULL) {
+        *diagnostic = (sulfur_model_diagnostic){.format = format};
+    }
+    if (format == SULFUR_MODEL_GLTF || format == SULFUR_MODEL_GLB) {
+        sulfur_gltf_config opts;
+        sulfur_gltf_config_default(&opts);
+        if (config != NULL) {
+            if (config->gltf != NULL) {
+                opts = *config->gltf;
+            }
+            if (config->resolve != NULL && opts.resolve == NULL && opts.resolve_relative == NULL) {
+                opts.resolve = config->resolve;
+                opts.resolve_user = config->resolve_user;
+            }
+        }
+        opts.format = format == SULFUR_MODEL_GLB ? SULFUR_GLTF_GLB : SULFUR_GLTF_JSON;
+        sulfur_gltf_document *document = NULL;
+        sulfur_gltf_diagnostic *details = diagnostic != NULL ? &diagnostic->gltf : NULL;
+        sulfur_status status = file ? sulfur_gltf_document_load_file(name, &opts, details, &document) :
+            sulfur_gltf_document_load_memory(data, size, name, &opts, details, &document);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            const sulfur_status support = sulfur_gltf_document_validate(document, details);
+            if (support == SULFUR_STATUS_SUCCESS && details != NULL) {
+                *details = (sulfur_gltf_diagnostic){.kind = SULFUR_GLTF_DIAGNOSTIC_CONVERSION,
+                    .index = SULFUR_GLTF_NO_INDEX, .asset = {.status = SULFUR_STATUS_UNSUPPORTED}};
+                snprintf(details->asset.reason, sizeof(details->asset.reason), "glTF scene conversion is unavailable");
+                snprintf(details->asset.source, sizeof(details->asset.source), "%s", name != NULL ? name : "");
+            }
+            status = SULFUR_STATUS_UNSUPPORTED;
+        }
+        sulfur_gltf_document_destroy(document);
+        return status;
+    }
+    if (format != SULFUR_MODEL_OBJ && format != SULFUR_MODEL_FBX) {
+        return format == SULFUR_MODEL_AUTO ? SULFUR_STATUS_UNSUPPORTED : SULFUR_STATUS_INVALID_ARGUMENT;
+    }
     sulfur_model *model = calloc(1, sizeof(*model));
     if (model == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
     sulfur_status status;
@@ -90,6 +152,9 @@ static sulfur_status load(const void *data, size_t size, const char *name, bool 
 sulfur_status sulfur_model_load_file(const char *path, const sulfur_model_config *config,
     sulfur_model_diagnostic *diagnostic, sulfur_model **out)
 {
+    if (diagnostic != NULL) {
+        *diagnostic = (sulfur_model_diagnostic){0};
+    }
     if (out == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
     *out = NULL;
     if (path == NULL || *path == '\0') return SULFUR_STATUS_INVALID_ARGUMENT;
@@ -108,6 +173,22 @@ sulfur_status sulfur_model_load_file(const char *path, const sulfur_model_config
         close(fd);
         if (count <= 0) return SULFUR_STATUS_TRANSFER_FAILED;
         format = identify(prefix,(size_t)count,path);
+        if (format == SULFUR_MODEL_AUTO && starts_json(prefix, (size_t)count)) {
+            sulfur_gltf_config defaults;
+            sulfur_gltf_config_default(&defaults);
+            const size_t configured = config != NULL && config->gltf != NULL ? config->gltf->limits.max_source_bytes : 0;
+            sulfur_asset_resource bytes;
+            sulfur_status status = asset_file_resource(open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK),
+                configured != 0 ? configured : defaults.limits.max_source_bytes, false, NULL, &bytes, NULL);
+            if (status != SULFUR_STATUS_SUCCESS) {
+                return status;
+            }
+            status = gltf_identify_json(bytes.data, bytes.size);
+            sulfur_asset_resource_release(&bytes);
+            if (status == SULFUR_STATUS_SUCCESS) {
+                format = SULFUR_MODEL_GLTF;
+            }
+        }
     }
     return load(NULL, 0U, path, true, format, config, diagnostic, out);
 }
@@ -115,11 +196,20 @@ sulfur_status sulfur_model_load_file(const char *path, const sulfur_model_config
 sulfur_status sulfur_model_load_memory(const void *data, size_t size, const char *name, const sulfur_model_config *config,
     sulfur_model_diagnostic *diagnostic, sulfur_model **out)
 {
+    if (diagnostic != NULL) {
+        *diagnostic = (sulfur_model_diagnostic){0};
+    }
     if (out == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
     *out = NULL;
     if (data == NULL || size == 0U) return SULFUR_STATUS_INVALID_ARGUMENT;
     sulfur_model_format format = config != NULL ? config->format : SULFUR_MODEL_AUTO;
-    if (format == SULFUR_MODEL_AUTO) format = identify(data, size < 4096U ? size : 4096U, name);
+    if (format == SULFUR_MODEL_AUTO) {
+        format = identify(data, size < 4096U ? size : 4096U, name);
+        if (format == SULFUR_MODEL_AUTO && starts_json(data, size) &&
+            gltf_identify_json(data, size) == SULFUR_STATUS_SUCCESS) {
+            format = SULFUR_MODEL_GLTF;
+        }
+    }
     return load(data, size, name, false, format, config, diagnostic, out);
 }
 

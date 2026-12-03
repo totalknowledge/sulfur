@@ -1,7 +1,7 @@
 #ifndef SULFUR_TEXT_H
 #define SULFUR_TEXT_H
 
-#include <sulfur/format/mesh.h>
+#include <sulfur/mesh.h>
 
 #ifdef __cplusplus
 extern "C" {

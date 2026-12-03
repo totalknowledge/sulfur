@@ -2,6 +2,7 @@
 #define SULFUR_FORMAT_MODEL_H
 
 #include <sulfur/format/fbx.h>
+#include <sulfur/format/gltf.h>
 #include <sulfur/format/obj.h>
 #include <sulfur/math/geometry.h>
 
@@ -15,6 +16,8 @@ typedef enum sulfur_model_format {
     SULFUR_MODEL_AUTO,
     SULFUR_MODEL_OBJ,
     SULFUR_MODEL_FBX,
+    SULFUR_MODEL_GLTF,
+    SULFUR_MODEL_GLB,
 } sulfur_model_format;
 
 typedef struct sulfur_model_config {
@@ -23,12 +26,14 @@ typedef struct sulfur_model_config {
     const sulfur_fbx_config *fbx;
     sulfur_asset_resolve_fn resolve;
     void *resolve_user;
+    const sulfur_gltf_config *gltf;
 } sulfur_model_config;
 
 typedef struct sulfur_model_diagnostic {
     sulfur_model_format format;
     sulfur_obj_diagnostic obj;
     sulfur_fbx_diagnostic fbx;
+    sulfur_gltf_diagnostic gltf;
 } sulfur_model_diagnostic;
 
 sulfur_status sulfur_model_load_file(const char *path, const sulfur_model_config *config,
