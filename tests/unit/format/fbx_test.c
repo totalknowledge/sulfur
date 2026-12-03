@@ -292,13 +292,71 @@ static void test_limits_and_dispatch(void **state)
     sulfur_model *model = NULL;
     assert_int_equal(sulfur_model_load_memory(obj, sizeof(obj)-1U, NULL, NULL, NULL, &model), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_model_get_scene(model)->meshes[0].geometry.index_count, 3);
+    sulfur_scene_instance *instance;
+    assert_int_equal(sulfur_scene_instance_create(sulfur_model_get_scene(model),&instance),SULFUR_STATUS_SUCCESS);
     sulfur_model_destroy(model);
+    assert_int_equal(sulfur_scene_node_mesh(instance,0)->geometry.index_count,3);
+    sulfur_scene_instance_destroy(instance);
+    const sulfur_model_config model_config = {.format = SULFUR_MODEL_FBX};
+    assert_int_equal(sulfur_model_load_file(GALLERY,&model_config,NULL,&model),SULFUR_STATUS_SUCCESS);
+    assert_true(sulfur_model_get_scene(model)->mesh_count > 0);
+    sulfur_model_destroy(model);
+    FILE *file = fopen(GALLERY,"rb");
+    assert_non_null(file);
+    assert_int_equal(fseek(file,0,SEEK_END),0);
+    const long size = ftell(file);
+    assert_true(size > 0);
+    assert_int_equal(fseek(file,0,SEEK_SET),0);
+    void *bytes = malloc((size_t)size);
+    assert_non_null(bytes);
+    assert_int_equal(fread(bytes,1,(size_t)size,file),(size_t)size);
+    assert_int_equal(fclose(file),0);
+    assert_int_equal(sulfur_model_load_memory(bytes,(size_t)size,NULL,NULL,NULL,&model),SULFUR_STATUS_SUCCESS);
+    free(bytes);
+    assert_true(sulfur_model_get_scene(model)->mesh_count > 0);
+    sulfur_model_destroy(model);
+}
+
+static void test_uv_sets(void **state)
+{
+    (void)state;
+    const char ascii[] = "; FBX 7.4.0 project file\n"
+        "FBXHeaderExtension: { FBXHeaderVersion: 1003 FBXVersion: 7400 }\n"
+        "Objects: {\n"
+        "  Geometry: 1, \"Geometry::Triangle\", \"Mesh\" {\n"
+        "    Vertices: *9 { a: 0,0,0,1,0,0,0,1,0 }\n"
+        "    PolygonVertexIndex: *3 { a: 0,1,-3 }\n"
+        "    LayerElementUV: 0 {\n"
+        "      Version: 101 Name: \"base\" MappingInformationType: \"ByPolygonVertex\" ReferenceInformationType: \"IndexToDirect\"\n"
+        "      UV: *6 { a: 0,0,1,0,0,1 } UVIndex: *3 { a: 0,1,2 }\n"
+        "    }\n"
+        "    LayerElementUV: 1 {\n"
+        "      Version: 101 Name: \"other\" MappingInformationType: \"ByPolygonVertex\" ReferenceInformationType: \"IndexToDirect\"\n"
+        "      UV: *6 { a: 2,2,3,2,2,3 } UVIndex: *3 { a: 2,1,0 }\n"
+        "    }\n"
+        "    Layer: 0 { Version: 100 LayerElement: { Type: \"LayerElementUV\" TypedIndex: 0 } }\n"
+        "    Layer: 1 { Version: 100 LayerElement: { Type: \"LayerElementUV\" TypedIndex: 1 } }\n"
+        "  }\n"
+        "  Model: 2, \"Model::Triangle\", \"Mesh\" { Version: 232 }\n"
+        "}\n"
+        "Connections: { C: \"OO\",1,2 C: \"OO\",2,0 }\n";
+    sulfur_fbx *fbx;
+    assert_int_equal(sulfur_fbx_load_memory(ascii,sizeof(ascii)-1,"uv-sets.fbx",NULL,NULL,&fbx),SULFUR_STATUS_SUCCESS);
+    const sulfur_scene_mesh *mesh = &sulfur_fbx_get_scene(fbx)->meshes[0];
+    assert_int_equal(mesh->geometry.attribute_set_count,2);
+    assert_non_null(mesh->source_mappings);
+    sulfur_mesh_attribute_set uv;
+    assert_int_equal(sulfur_mesh_asset_get_attribute_set(&mesh->geometry,SULFUR_MESH_TEXCOORD,2,&uv),SULFUR_STATUS_SUCCESS);
+    assert_string_equal(uv.name,"other");
+    assert_int_equal(uv.source_indices[mesh->geometry.indices[0]],2);
+    assert_float_equal(((const sulfur_vec2f *)uv.data)[mesh->geometry.indices[0]].y,3.f,.0001f);
+    sulfur_fbx_destroy(fbx);
 }
 
 int main(void)
 {
     const struct CMUnitTest tests[] = {cmocka_unit_test(test_binary_scene), cmocka_unit_test(test_motion_binding),
         cmocka_unit_test(test_ufbx_reference), cmocka_unit_test(test_units_and_load_options),
-        cmocka_unit_test(test_animation_runtime), cmocka_unit_test(test_limits_and_dispatch)};
+        cmocka_unit_test(test_animation_runtime), cmocka_unit_test(test_limits_and_dispatch),cmocka_unit_test(test_uv_sets)};
     return cmocka_run_group_tests(tests, NULL, NULL);
 }

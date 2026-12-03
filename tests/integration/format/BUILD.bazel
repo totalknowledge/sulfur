@@ -40,6 +40,13 @@ cc_test(
 )
 
 cc_test(
+    name = "gltf_distribution_test",
+    srcs = ["gltf_distribution_test.c"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    deps = ["//:sulfur_format_mesh", "//:sulfur_format_model", "//:sulfur_graphics_scene"],
+)
+
+cc_test(
     name = "lighting_test",
     srcs = ["lighting_test.c"],
     data = ["//:sulfur_embed_javascript_worker"],

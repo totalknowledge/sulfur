@@ -11,6 +11,11 @@ extern "C" {
 
 typedef struct sulfur_image sulfur_image;
 
+typedef struct sulfur_mesh_section_source {
+    uint32_t mesh, primitive, material, morph_target_count;
+    bool present;
+} sulfur_mesh_section_source;
+
 typedef struct sulfur_mesh_section {
     const char *object;
     const char *group;
@@ -30,6 +35,7 @@ typedef struct sulfur_mesh_section {
     bool has_back_material;
     uint32_t back_material;
     bool single_sided;
+    sulfur_mesh_section_source source;
 } sulfur_mesh_section;
 
 typedef sulfur_texture_channel sulfur_mesh_map_channel;
@@ -161,6 +167,22 @@ typedef struct sulfur_mesh_image {
     bool has_transparency, backdrop_only;
 } sulfur_mesh_image;
 
+typedef enum sulfur_mesh_attribute_kind {
+    SULFUR_MESH_TEXCOORD,
+    SULFUR_MESH_COLOR,
+} sulfur_mesh_attribute_kind;
+
+/* Texture coordinates are sulfur_vec2f and colors are sulfur_vec4f.
+ * Source indices are optional. UINT32_MAX identifies an unauthored value. */
+typedef struct sulfur_mesh_attribute_set {
+    sulfur_mesh_attribute_kind kind;
+    uint32_t set;
+    const void *data;
+    const uint32_t *source_indices;
+    uint32_t count;
+    const char *name;
+} sulfur_mesh_attribute_set;
+
 /* All arrays are borrowed. Optional vertex arrays may be NULL. A section or
  * map uses UINT32_MAX for the default material or an absent image. */
 typedef struct sulfur_mesh_asset {
@@ -185,7 +207,17 @@ typedef struct sulfur_mesh_asset {
     uint32_t material_count;
     const sulfur_mesh_image *images;
     uint32_t image_count;
+    const sulfur_mesh_attribute_set *attribute_sets;
+    uint32_t attribute_set_count;
 } sulfur_mesh_asset;
+
+/* Direct arrays contain the additional sets. This accessor also resolves set zero. */
+sulfur_status sulfur_mesh_asset_get_attribute_set(const sulfur_mesh_asset *asset, sulfur_mesh_attribute_kind kind,
+    uint32_t set, sulfur_mesh_attribute_set *attribute);
+
+/* Compact selected runs in place and return original face and corner indices. */
+sulfur_status sulfur_mesh_compact_polygon_runs(uint32_t *vertices, uint32_t *corner_count,
+    uint32_t *sizes, uint32_t *run_count, const bool *keep, uint32_t *faces, uint32_t *corners);
 
 sulfur_status sulfur_mesh_rebase_f64_to_f32(const double *xyz, uint32_t count,
     const uint32_t *indices, uint32_t index_count, sulfur_vec3d *origin, sulfur_vec3f *positions);
@@ -254,6 +286,13 @@ typedef struct sulfur_mesh_corner_source {
     uint32_t face;
 } sulfur_mesh_corner_source;
 
+typedef struct sulfur_mesh_input_attribute_set {
+    sulfur_mesh_attribute_kind kind;
+    uint32_t set;
+    sulfur_mesh_attribute attribute;
+    const char *name;
+} sulfur_mesh_input_attribute_set;
+
 typedef struct sulfur_mesh_batch {
     sulfur_mesh_attribute positions;
     sulfur_mesh_attribute normals;
@@ -278,6 +317,9 @@ typedef struct sulfur_mesh_batch {
     const uint32_t *run_sizes;
     uint32_t run_count;
     bool map_faces_to_runs;
+    const sulfur_mesh_input_attribute_set *attribute_sets;
+    uint32_t attribute_set_count;
+    sulfur_mesh_section_source source;
 } sulfur_mesh_batch;
 
 typedef struct sulfur_mesh_limits {
@@ -305,6 +347,7 @@ typedef struct sulfur_mesh_build_options {
     bool reject_degenerate_primitives;
     bool smooth_by_position;
     bool preserve_corner_order;
+    bool preserve_unreferenced_vertices;
 } sulfur_mesh_build_options;
 
 typedef struct sulfur_mesh_memory {
@@ -351,6 +394,7 @@ typedef enum sulfur_mesh_validation_check {
 
 typedef struct sulfur_mesh_attribute_lengths {
     uint32_t positions, normals, texcoords, colors;
+    uint32_t tangents, fog_depths;
 } sulfur_mesh_attribute_lengths;
 
 typedef struct sulfur_mesh_quality {
@@ -360,6 +404,7 @@ typedef struct sulfur_mesh_quality {
     uint32_t inconsistent_edges;
     uint32_t nonmanifold_edges;
     uint32_t boundary_edges;
+    uint32_t degenerate_lines;
 } sulfur_mesh_quality;
 
 typedef struct sulfur_mesh_validation {
@@ -394,6 +439,11 @@ sulfur_status sulfur_mesh_asset_recalculate_bounds(sulfur_mesh_asset *asset);
 sulfur_status sulfur_mesh_asset_validate(const sulfur_mesh_asset *asset, const sulfur_mesh_validation *validation,
     sulfur_mesh_quality *quality);
 sulfur_status sulfur_mesh_recalculate_bounds(sulfur_mesh *mesh);
+/* The optional selection has one UV set per section. UINT32_MAX skips a section.
+ * With no selection, triangle sections use set zero. The optional returned map
+ * is indexed by the new vertex index and is released by the caller with free(). */
+sulfur_status sulfur_mesh_generate_tangents(sulfur_mesh *mesh, const uint32_t *section_uv_sets,
+    uint32_t section_count, bool preserve_authored, uint32_t **new_to_old);
 sulfur_status sulfur_mesh_generate_normals(sulfur_mesh *mesh, sulfur_mesh_normal_mode mode, double crease_radians,
     const uint32_t *smoothing_groups, size_t group_count, uint32_t **new_to_old);
 sulfur_status sulfur_mesh_remove_unreferenced(sulfur_mesh *mesh, uint32_t **old_to_new);

@@ -110,6 +110,53 @@ static const cgltf_primitive *find_primitive(const cgltf_data *p, size_t mesh, s
     return &p->meshes[mesh].primitives[primitive];
 }
 
+sulfur_status sulfur_gltf_get_node_links(const sulfur_gltf_document *document, size_t index,
+    sulfur_gltf_node_links *links)
+{
+    if (document == NULL || links == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    const cgltf_data *data = document->parsed;
+    if (index >= data->nodes_count) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    const cgltf_node *node = &data->nodes[index];
+    *links = (sulfur_gltf_node_links){
+        .mesh = node->mesh != NULL ? (size_t)(node->mesh - data->meshes) : SULFUR_GLTF_NO_INDEX,
+        .camera = node->camera != NULL ? (size_t)(node->camera - data->cameras) : SULFUR_GLTF_NO_INDEX,
+        .skin = node->skin != NULL ? (size_t)(node->skin - data->skins) : SULFUR_GLTF_NO_INDEX};
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_gltf_get_animation_channel(const sulfur_gltf_document *document, size_t animation,
+    size_t channel, sulfur_gltf_animation_channel *target)
+{
+    if (document == NULL || target == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    const cgltf_data *data = document->parsed;
+    if (animation >= data->animations_count || channel >= data->animations[animation].channels_count) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    const cgltf_animation_channel *source = &data->animations[animation].channels[channel];
+    sulfur_gltf_animation_path path;
+    switch (source->target_path) {
+    case cgltf_animation_path_type_translation: path = SULFUR_GLTF_TRANSLATION; break;
+    case cgltf_animation_path_type_rotation: path = SULFUR_GLTF_ROTATION; break;
+    case cgltf_animation_path_type_scale: path = SULFUR_GLTF_SCALE; break;
+    case cgltf_animation_path_type_weights: path = SULFUR_GLTF_WEIGHTS; break;
+    default: return SULFUR_STATUS_UNSUPPORTED;
+    }
+    if (source->sampler == NULL || source->sampler->input == NULL || source->sampler->output == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *target = (sulfur_gltf_animation_channel){
+        .node = source->target_node != NULL ? (size_t)(source->target_node - data->nodes) : SULFUR_GLTF_NO_INDEX,
+        .input_accessor = (size_t)(source->sampler->input - data->accessors),
+        .output_accessor = (size_t)(source->sampler->output - data->accessors), .path = path};
+    return SULFUR_STATUS_SUCCESS;
+}
+
 sulfur_status sulfur_gltf_get_primitive(const sulfur_gltf_document *document, size_t mesh, size_t primitive,
     sulfur_gltf_primitive_info *info)
 {
@@ -141,6 +188,22 @@ sulfur_status sulfur_gltf_get_attribute(const sulfur_gltf_document *document, si
     }
     *semantic = entry->attributes[attribute].name;
     *accessor = (size_t)(entry->attributes[attribute].data - document->parsed->accessors);
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_gltf_get_morph_attribute(const sulfur_gltf_document *document, size_t mesh, size_t primitive,
+    size_t target, size_t attribute, const char **semantic, size_t *accessor)
+{
+    if (document == NULL || semantic == NULL || accessor == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    const cgltf_primitive *source = find_primitive(document->parsed, mesh, primitive);
+    if (source == NULL || target >= source->targets_count || attribute >= source->targets[target].attributes_count) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    const cgltf_attribute *value = &source->targets[target].attributes[attribute];
+    *semantic = value->name;
+    *accessor = (size_t)(value->data - document->parsed->accessors);
     return SULFUR_STATUS_SUCCESS;
 }
 

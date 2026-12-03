@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 from pathlib import Path
 import re
@@ -30,7 +31,7 @@ def negative_checks(temporary):
             (incomplete / "manifest.json").write_text("{}\n")
 
 
-def removed_artifact_checks(sdk):
+def removed_artifact_checks(sdk, python_abi):
     validator = ROOT / "tools/distribution/validate_distribution.py"
     for path, expected in (
         ("lib/libsulfur-core.a", "missing or empty static archive"),
@@ -41,14 +42,50 @@ def removed_artifact_checks(sdk):
         saved = artifact.with_name("removed-artifact")
         artifact.rename(saved)
         try:
-            check = subprocess.run([sys.executable, "-B", validator, "--output", sdk], text=True, capture_output=True)
+            check = subprocess.run([sys.executable, "-B", validator, "--output", sdk, "--python-abi", python_abi], text=True, capture_output=True)
             require(check.returncode != 0 and expected in check.stderr, f"invalid SDK was accepted: {check.stdout}{check.stderr}")
             print(f"PASS: rejected missing {path}")
         finally:
             saved.rename(artifact)
 
 
-def consumer(source, cwd, sdk, packages, *, static, mono):
+    for name in ("python", "java"):
+        unwanted = sdk / "share" / "sulfur" / name
+        unwanted.mkdir()
+        (unwanted / "unexpected").write_text("external runtime")
+        try:
+            check = subprocess.run([sys.executable, "-B", validator, "--output", sdk, "--python-abi", python_abi], text=True, capture_output=True)
+            require(check.returncode != 0 and "unexpected Python, Java" in check.stderr,
+                    f"SDK accepted copied {name} tree: {check.stdout}{check.stderr}")
+            print(f"PASS: rejected copied {name} tree")
+        finally:
+            shutil.rmtree(unwanted)
+
+
+def provision(sdk, python_home, java_home):
+    requirements = json.loads((sdk / "manifest.json").read_text())["external_runtimes"]
+    home = {"embed-python": python_home, "embed-java": java_home}
+    directories = {}
+    for name, runtime in requirements.items():
+        root = home[name]
+        require(root is not None, f"missing external {name} runtime; provide --{name.removeprefix('embed-')}-home "
+                f"with {runtime['library']} ({runtime['version']}, {runtime['abi']})")
+        root = root.resolve()
+        candidates = [root / "lib", root / "lib64"] if name == "embed-python" else [root / "lib" / "server"]
+        directory = next((path for path in candidates if (path / runtime["library"]).is_file()), None)
+        require(directory is not None, f"missing {runtime['library']} for {name} under {root}")
+        if name == "embed-python":
+            version = runtime["version"] + ("t" if runtime["abi"] == "free_threaded" else "")
+            require((directory / f"python{version}" / "encodings" / "__init__.py").is_file(),
+                    f"missing CPython {version} standard library under {directory}")
+        else:
+            require((root / "lib" / "modules").is_file() and re.search(r'^JAVA_VERSION="25[."]',
+                    (root / "release").read_text(), re.MULTILINE), f"missing compatible Java 25 runtime under {root}")
+        directories[name] = directory
+    return directories
+
+
+def consumer(source, cwd, sdk, packages, runtimes, *, static, mono):
     libdir = sdk / ("monolithic/lib" if mono else "lib")
     env = loader_environment()
     env.update(PKG_CONFIG_PATH="", PKG_CONFIG_LIBDIR=str(libdir / "pkgconfig"))
@@ -61,12 +98,14 @@ def consumer(source, cwd, sdk, packages, *, static, mono):
 
     executable = cwd / source.stem
     runtime_paths = ["$ORIGIN/../sdk/" + str(libdir.relative_to(sdk))]
-    if static:
-        runtime_paths.extend(("$ORIGIN/../sdk/share/sulfur/java/lib/server", "$ORIGIN/../sdk/share/sulfur/python/lib"))
+    runtime_dirs = list(runtimes.values()) if source.stem == "consumer" else []
+    if runtime_dirs:
+        env["LD_LIBRARY_PATH"] = os.pathsep.join(str(path) for path in runtime_dirs)
+        env["SULFUR_PYTHON_HOME"] = str(runtimes["embed-python"].parent)
     subprocess.run([
         os.environ.get("CC", "clang"), "-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror",
         *cflags, source.name, "-o", executable, f"-Wl,-rpath,{':'.join(runtime_paths)}",
-        f"-Wl,-rpath-link,{libdir}", *libs,
+        f"-Wl,-rpath-link,{libdir}", *(f"-L{path}" for path in runtime_dirs), *libs,
     ], cwd=cwd, env=env, check=True)
 
     loaded = run(["ldd", executable], cwd=cwd, env=env)
@@ -85,13 +124,17 @@ def consumer(source, cwd, sdk, packages, *, static, mono):
     require(all(Path(path).resolve().is_relative_to(libdir) for path in
                 re.findall(r"^\s*libsulfur\S+\s+=>\s+(\S+)", loaded, re.MULTILINE)),
             f"application loaded a Sulfur library outside the relocated SDK:\n{loaded}")
-    subprocess.run([executable], cwd=cwd, env=env, check=True)
+    arguments = [str(sdk / "libexec"), *(str(runtimes[name]) for name in ("embed-python", "embed-java"))] \
+        if runtime_dirs else []
+    subprocess.run([executable, *arguments], cwd=cwd, env=env, check=True)
 
 
 def main():
     parser = argparse.ArgumentParser(description="Test the released Sulfur SDK with external C applications")
     parser.add_argument("--output", type=Path, default=DIST)
     parser.add_argument("--negative-only", action="store_true")
+    parser.add_argument("--python-home", type=Path, default=os.environ.get("SULFUR_PYTHON_HOME"))
+    parser.add_argument("--java-home", type=Path, default=os.environ.get("JAVA_HOME"))
     args = parser.parse_args()
 
     with tempfile.TemporaryDirectory(prefix="sulfur-sdk-consumer-") as directory:
@@ -101,7 +144,9 @@ def main():
             return
         sdk = temporary / "sdk"
         shutil.copytree(args.output, sdk, symlinks=True)
-        removed_artifact_checks(sdk)
+        abi = json.loads((sdk / "manifest.json").read_text())["python_abi"]
+        removed_artifact_checks(sdk, abi or "regular")
+        runtimes = provision(sdk, args.python_home, args.java_home)
         cwd = temporary / "application"
         cwd.mkdir()
         sources = [ROOT / "tests/integration/distribution/consumer.c",
@@ -112,8 +157,8 @@ def main():
             aggregate = "sulfur-monolithic" if mono else "sulfur"
             adapters = [f"{aggregate}-{name}" for name in ADAPTERS]
             for static in (False, True):
-                consumer(sources[0], cwd, sdk, [aggregate, *adapters], static=static, mono=mono)
-                consumer(sources[1], cwd, sdk, [aggregate if mono else "sulfur-format"], static=static, mono=mono)
+                consumer(sources[0], cwd, sdk, [aggregate, *adapters], runtimes, static=static, mono=mono)
+                consumer(sources[1], cwd, sdk, [aggregate] if mono else ["sulfur-format", "sulfur-graphics"], runtimes, static=static, mono=mono)
                 print(f"PASS: {'monolithic' if mono else 'modular'} {'static' if static else 'shared'} external consumers")
 
 

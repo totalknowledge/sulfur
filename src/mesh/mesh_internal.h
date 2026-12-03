@@ -2,6 +2,7 @@
 #define SULFUR_MESH_INTERNAL_H
 
 #include <sulfur/mesh.h>
+#include "src/math/geometry/mesh_internal.h"
 #include <math.h>
 #include <string.h>
 
@@ -131,4 +132,130 @@ static inline bool vec3_equal(sulfur_vec3f a, sulfur_vec3f b)
 {
     return a.x == b.x && a.y == b.y && a.z == b.z;
 }
+struct mesh_string {
+    struct mesh_string *next;
+    char text[];
+};
+
+struct sulfur_mesh {
+    sulfur_mesh_asset asset;
+    sulfur_mesh_edit edit;
+    float *fog_depths;
+    sulfur_mesh_vertex_source *vertices;
+    sulfur_mesh_vertex_origin *origins;
+    uint32_t *normal_domains;
+    sulfur_mesh_corner_source *corners;
+    uint32_t *section_ids;
+    sulfur_mesh_material *materials;
+    sulfur_mesh_image *images;
+    struct mesh_string *strings;
+    sulfur_mesh_attribute_set *sets;
+    sulfur_mesh_memory memory;
+    size_t retained_limit;
+    sulfur_mesh_limits limits;
+};
+
+struct mesh_attribute_value {
+    sulfur_mesh_attribute_kind kind;
+    uint32_t set, source;
+    float data[4];
+};
+
+struct build_vertex {
+    float values[16], fog_depth;
+    sulfur_mesh_vertex_source source;
+    uint32_t attribute_ids[ATTRIBUTE_COUNT];
+    uint32_t batch;
+    uint32_t normal_domain;
+    unsigned present;
+    const struct mesh_attribute_value *extra;
+    uint32_t extra_count;
+};
+
+struct build_corner {
+    uint32_t vertex;
+    uint32_t geometric_face;
+    uint32_t smoothing_group;
+    sulfur_mesh_corner_source source;
+};
+
+struct sulfur_mesh_builder {
+    sulfur_mesh_build_options options;
+    sulfur_mesh *metadata;
+    struct build_vertex *vertices;
+    struct build_corner *corners;
+    sulfur_mesh_section *sections;
+    uint32_t *section_ids;
+    struct mesh_slot *table;
+    struct mesh_attribute_value *corner_attributes;
+    sulfur_mesh_attribute_set *sets;
+    size_t set_capacity;
+    uint32_t set_count;
+    size_t vertex_capacity, corner_capacity, section_capacity, section_id_capacity, table_capacity;
+    size_t temporary_bytes, peak_temporary_bytes;
+    uint32_t vertex_count, index_count, section_count;
+    uint32_t batch_count, source_count, geometric_faces;
+    uint64_t work, polygon_work;
+    unsigned attributes;
+    bool sealed;
+};
+
+struct topology_size {
+    sulfur_mesh_topology output;
+    uint32_t faces, indices, largest_polygon;
+};
+
+extern const unsigned attribute_components[ATTRIBUTE_COUNT];
+extern const unsigned attribute_offsets[ATTRIBUTE_COUNT];
+sulfur_mesh_limits mesh_limits(const sulfur_mesh_limits *limits);
+sulfur_status mesh_alloc(sulfur_mesh *mesh, size_t count, size_t width, void **output);
+sulfur_status mesh_copy_string(sulfur_mesh *mesh, const char *source, const char **out);
+void mesh_free_vertex_data(sulfur_mesh_edit *edit, sulfur_mesh_vertex_source *sources);
+void mesh_bind_arrays(sulfur_mesh *mesh);
+sulfur_status mesh_attributes(sulfur_mesh *mesh, uint32_t count, unsigned mask, bool mappings);
+void *mesh_attribute_data(const sulfur_mesh_edit *edit, unsigned attribute);
+unsigned mesh_attribute_mask(const sulfur_mesh_edit *edit);
+sulfur_status mesh_metadata(const sulfur_mesh_material *materials, uint32_t material_count,
+                                   const sulfur_mesh_image *images, uint32_t image_count, size_t limit,
+                                   sulfur_mesh **out);
+sulfur_status mesh_index_data(sulfur_mesh *mesh, uint32_t count, uint32_t section_count, bool corner_sources,
+                                     bool section_ids);
+sulfur_status mesh_copy_sections(sulfur_mesh *mesh, const sulfur_mesh_section *sections, uint32_t count);
+sulfur_status mesh_mapping_data(sulfur_mesh *mesh, uint32_t count, bool origins, bool normal_domains);
+sulfur_status temp_acquire(sulfur_mesh_builder *builder, size_t bytes);
+sulfur_status mesh_work(sulfur_mesh_builder *builder, uint64_t work);
+sulfur_status grow_array(sulfur_mesh_builder *builder, const void *old, size_t old_count, size_t *capacity,
+                                size_t requested, size_t width, void **out);
+bool valid_build_options(const sulfur_mesh_build_options *options);
+sulfur_status read_corner(sulfur_mesh_builder *builder, const sulfur_mesh_batch *batch,
+    const sulfur_mesh_attribute *const *attributes, uint32_t corner, uint32_t face, uint32_t run,
+    struct build_vertex *vertex);
+sulfur_status mesh_builder_retain_unreferenced(sulfur_mesh_builder *builder, const sulfur_mesh_batch *batch,
+    const sulfur_mesh_attribute *const *attributes, uint32_t first);
+sulfur_status validate_attribute(sulfur_mesh_builder *builder, const sulfur_mesh_attribute *attribute,
+                                        unsigned kind);
+sulfur_status size_topology(sulfur_mesh_builder *builder, const sulfur_mesh_batch *batch,
+                                   struct topology_size *size);
+sulfur_status emit_batch(sulfur_mesh_builder *builder, const sulfur_mesh_batch *batch,
+                                const sulfur_mesh_attribute *const *attributes, const struct topology_size *size);
+void fill_table(sulfur_mesh_builder *builder);
+sulfur_status add_vertex(sulfur_mesh_builder *builder, const struct build_vertex *vertex, uint32_t *index);
+sulfur_status generate_mesh_normals(sulfur_mesh *mesh, sulfur_mesh_normal_mode mode, double crease,
+                                           const uint32_t *groups, size_t group_count, sulfur_mesh_builder *builder,
+                                           uint32_t **new_to_old);
+sulfur_status remapped_data(const sulfur_mesh *mesh, const uint32_t *new_to_old, uint32_t count,
+                                   bool regenerate_normals, sulfur_mesh *destination);
+void take_vertex_data(sulfur_mesh *mesh, const sulfur_mesh *replacement);
+sulfur_status apply_vertex_map(sulfur_mesh *mesh, const uint32_t *old_to_new, const uint32_t *new_to_old,
+                                      uint32_t count);
+int mesh_attribute_compare(sulfur_mesh_attribute_kind left_kind, uint32_t left_set,
+                           sulfur_mesh_attribute_kind right_kind, uint32_t right_set);
+sulfur_status mesh_builder_register_sets(sulfur_mesh_builder *builder, const sulfur_mesh_batch *batch);
+sulfur_status mesh_builder_store_sets(sulfur_mesh_builder *builder, sulfur_mesh *mesh);
+sulfur_status mesh_copy_sets(sulfur_mesh *mesh, const sulfur_mesh_asset *asset, const uint32_t *new_to_old);
+sulfur_status mesh_validate_sets(const sulfur_mesh_asset *asset);
+size_t mesh_set_data_size(const sulfur_mesh_asset *asset);
+void mesh_free_sets(sulfur_mesh *mesh);
+void mesh_builder_free_vertices(sulfur_mesh_builder *builder, uint32_t first);
+
 #endif

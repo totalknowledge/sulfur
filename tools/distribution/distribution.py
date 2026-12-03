@@ -28,6 +28,8 @@ LICENSES = {
     "quickjs": "QuickJS-LICENSE",
     "wamr": "WAMR-LICENSE",
     "curl": "curl-COPYING",
+    "cpython": "CPython-LICENSE",
+    "temurin": "Temurin/java.base/LICENSE",
 }
 RUNTIME_ROOT = Path("share/sulfur")
 LICENSE_ROOT = RUNTIME_ROOT / "licenses"
@@ -47,7 +49,8 @@ class Configuration:
         names = ["sulfur", "vulkan", "apache"]
         if "format" in self.libraries:
             names.extend(("ufbx", "cgltf", "expat"))
-        for library, notice in (("network", "curl"), ("embed-javascript", "quickjs"), ("embed-webassembly", "wamr")):
+        for library, notice in (("network", "curl"), ("embed-javascript", "quickjs"), ("embed-webassembly", "wamr"),
+                                ("embed-python", "cpython"), ("embed-java", "temurin")):
             if library in self.libraries:
                 names.append(notice)
         return names
@@ -193,37 +196,32 @@ def symbols(path, shared=False, defined=True):
 
 
 def runtime_files(config):
-    required = [Path("libexec") / f"sulfur-{name}-worker" for name in config.libraries if name in ADAPTERS]
-    if "embed-python" in config.libraries:
-        python_lib = RUNTIME_ROOT / "python/lib"
-        required.extend((
-            python_lib / PYTHON_LINK[config.python_abi],
-            python_lib / ("python3.15t" if config.python_abi == "free_threaded" else "python3.15") / "encodings/__init__.py",
-        ))
-    if "embed-java" in config.libraries:
-        required.extend(RUNTIME_ROOT / "java" / path for path in ("lib/server/libjvm.so", "lib/modules", "release"))
-    return required
+    return [Path("libexec") / f"sulfur-{name}-worker" for name in config.libraries if name in ADAPTERS]
+
+
+def external_runtime(config, subsystem):
+    if subsystem == "embed-python":
+        return {"library": PYTHON_LINK[config.python_abi], "version": "3.15", "abi": config.python_abi}
+    if subsystem == "embed-java":
+        return {"library": "libjvm.so", "version": "25", "abi": "JNI"}
+    return None
 
 
 def license_paths(config):
     result = [LICENSE_ROOT / LICENSES[name] for name in config.notices]
     if "embed-python" in config.libraries:
-        result.append(LICENSE_ROOT / "CPython-LICENSE")
         result.extend(PYTHON_NOTICES / name for name in (
             "LICENSE", "LICENSE.openssl-3.txt", "LICENSE.tcl.txt", "LICENSE.expat.txt",
             "LICENSE.libedit.txt", "LICENSE.libffi.txt", "LICENSE.sqlite.txt", "LICENSE.zlib.txt",
         ))
-    if "embed-java" in config.libraries:
-        result.append(LICENSE_ROOT / "Temurin/java.base/LICENSE")
     return result
 
 
 def static_linkopts(library, config):
     flags = list(library.linkopts)
-    if library.subsystem == "embed-python":
-        flags += ["-L${prefix}/share/sulfur/python/lib", f"-l:{PYTHON_LINK[config.python_abi]}"]
-    if library.subsystem == "embed-java":
-        flags += ["-L${prefix}/share/sulfur/java/lib/server", "-l:libjvm.so"]
+    runtime = external_runtime(config, library.subsystem)
+    if runtime:
+        flags.append("-l:" + runtime["library"])
     return flags
 
 
@@ -294,16 +292,15 @@ def manifest(dist, config):
         "included_subsystems": [name for name in config.libraries if name in PRIMARY],
         "included_adapters": [name.removeprefix("embed-") for name in config.libraries if name in ADAPTERS],
         "python_abi": config.python_abi if "embed-python" in config.libraries else None,
+        "external_runtimes": {
+            name: external_runtime(config, name) for name in config.libraries
+            if external_runtime(config, name) is not None
+        },
         "libraries": libraries,
         "shared_libraries": [entry["shared"] for entry in libraries if "shared" in entry],
         "static_libraries": [entry["static"] for entry in libraries if "static" in entry],
         "public_headers": [path.relative_to(dist).as_posix() for path in files if path.is_relative_to(dist / "include")],
-        "runtime_resources": [
-            path.relative_to(dist).as_posix() for path in files
-            if path.is_relative_to(dist / "libexec") or (
-                path.is_relative_to(dist / RUNTIME_ROOT) and not path.is_relative_to(dist / LICENSE_ROOT)
-            )
-        ],
+        "runtime_resources": [path.as_posix() for path in runtime_files(config)],
         "licenses": [path.relative_to(dist).as_posix() for path in files if path.is_relative_to(dist / LICENSE_ROOT)],
         "artifacts": artifacts,
     }

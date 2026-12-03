@@ -196,6 +196,7 @@ typedef struct sulfur_scene_mesh {
     uint32_t morph_count;
     const uint32_t *shared_materials;
     const uint32_t *back_material_slots;
+    const sulfur_mesh_mappings *source_mappings;
 } sulfur_scene_mesh;
 
 typedef struct sulfur_scene_camera {
@@ -367,6 +368,7 @@ typedef struct sulfur_scene_limits {
 
 /* Set limits before adding definitions. Depth counts the root as one.
  * Defaults are 256 levels and 1,048,576 occurrence slots. */
+sulfur_status sulfur_scene_set_axes(sulfur_scene *scene, sulfur_scene_axes axes, double unit_meters);
 sulfur_status sulfur_scene_set_limits(sulfur_scene *scene, const sulfur_scene_limits *limits);
 
 /* Definitions own their name and material index array. Coordinate systems, frames
@@ -383,6 +385,9 @@ sulfur_status sulfur_scene_get_occurrence_definition(const sulfur_scene_asset *a
     uint32_t *definition);
 sulfur_status sulfur_scene_remove_occurrence(sulfur_scene *scene, uint32_t occurrence);
 sulfur_status sulfur_scene_remove_definition(sulfur_scene *scene, uint32_t definition);
+/* Initialize the child edges of an unattached definition with no children or occurrences. */
+sulfur_status sulfur_scene_set_definition_children(sulfur_scene *scene, uint32_t definition,
+    const uint32_t *children, uint32_t count);
 sulfur_status sulfur_scene_add_definition_child(sulfur_scene *scene, uint32_t parent, uint32_t child, uint32_t *edge);
 sulfur_status sulfur_scene_remove_definition_child(sulfur_scene *scene, uint32_t parent, uint32_t edge);
 /* The returned array is borrowed until the next edit to this definition.
@@ -413,6 +418,8 @@ sulfur_status sulfur_scene_add_node(sulfur_scene *scene, const sulfur_scene_node
  * a new definition. Reuse by ID through sulfur_scene_instantiate. */
 sulfur_status sulfur_scene_add_occurrence(sulfur_scene *scene, const sulfur_scene_node *definition,
     uint32_t parent, uint32_t *index);
+/* Transfers a resource on success. Its release function runs after the last Scene reference. */
+sulfur_status sulfur_scene_own_resource(sulfur_scene *scene, void *resource, void (*release)(void *));
 sulfur_status sulfur_scene_add_mesh(sulfur_scene *scene, const sulfur_scene_mesh *mesh, uint32_t *index);
 sulfur_status sulfur_scene_add_camera(sulfur_scene *scene, const sulfur_scene_camera *camera, uint32_t *index);
 sulfur_status sulfur_scene_instance_bind(sulfur_scene_instance *instance, sulfur_scene_bindable_kind kind,

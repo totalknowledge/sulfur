@@ -169,10 +169,17 @@ struct definition_extent {
     uint32_t count, height;
 };
 
+struct scene_owned_resource {
+    struct scene_owned_resource *next;
+    void *value;
+    void (*release)(void *);
+};
+
 struct sulfur_scene {
     sulfur_scene_asset asset;
     sulfur_scene_environment environment;
     sulfur_scene *resource_owner;
+    struct scene_owned_resource *owned_resources;
     void (*release_subscene)(void *);
     void *subscene_owner;
     struct scene_definition **definitions;
@@ -726,10 +733,11 @@ sulfur_status sulfur_scene_instance_replace_mesh_geometry(sulfur_scene_instance 
     struct mesh_attribute_edit *edit = instance->mesh_edits[mesh];
     const size_t previous = edit != NULL ? edit->geometry_bytes + edit->attribute_bytes : 0;
     if (bytes > 64U*1024*1024 - (instance->mesh_edit_bytes - previous)) return SULFUR_STATUS_INVALID_RANGE;
-    const sulfur_mesh_asset replacement = {.geometry = geometry->geometry,.sections = geometry->sections,
-        .section_count = geometry->section_count,
-        .materials = source->geometry.materials,.material_count = source->geometry.material_count,
-        .images = source->geometry.images,.image_count = source->geometry.image_count};
+    sulfur_mesh_asset replacement = *geometry;
+    replacement.materials = source->geometry.materials;
+    replacement.material_count = source->geometry.material_count;
+    replacement.images = source->geometry.images;
+    replacement.image_count = source->geometry.image_count;
     if (edit == NULL) {
         edit = calloc(1,sizeof(*edit));
         if (edit == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
@@ -744,6 +752,7 @@ sulfur_status sulfur_scene_instance_replace_mesh_geometry(sulfur_scene_instance 
     }
     instance->mesh_edit_bytes = instance->mesh_edit_bytes - previous + bytes;
     edit->mesh.geometry = replacement;
+    edit->mesh.source_mappings = NULL;
     edit->geometry_bytes = bytes;
     edit->owner = owner;
     edit->release = release;
@@ -2928,9 +2937,44 @@ void sulfur_scene_destroy(sulfur_scene *scene)
             free((void *)scene->asset.lights);
         }
         if (scene->release_subscene != NULL) scene->release_subscene(scene->subscene_owner);
+        while (scene->owned_resources != NULL) {
+            struct scene_owned_resource *resource = scene->owned_resources;
+            scene->owned_resources = resource->next;
+            resource->release(resource->value);
+            free(resource);
+        }
         sulfur_scene_destroy(scene->resource_owner);
         free(scene);
     }
+}
+
+sulfur_status sulfur_scene_own_resource(sulfur_scene *scene, void *resource, void (*release)(void *))
+{
+    if (scene == NULL || scene->sealed || resource == NULL || release == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    struct scene_owned_resource *entry = malloc(sizeof(*entry));
+    if (entry == NULL) {
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    *entry = (struct scene_owned_resource){scene->owned_resources, resource, release};
+    scene->owned_resources = entry;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_scene_set_axes(sulfur_scene *scene, sulfur_scene_axes axes, double unit_meters)
+{
+    if (scene == NULL || scene->sealed || !isfinite(unit_meters) || unit_meters <= 0 ||
+        (unsigned)axes.right >= 7U || (unsigned)axes.up >= 7U || (unsigned)axes.front >= 7U ||
+        axes.right == 0 || axes.up == 0 || axes.front == 0 ||
+        (axes.right - 1) / 2 == (axes.up - 1) / 2 ||
+        (axes.right - 1) / 2 == (axes.front - 1) / 2 ||
+        (axes.up - 1) / 2 == (axes.front - 1) / 2) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    scene->asset.axes = axes;
+    scene->asset.unit_meters = unit_meters;
+    return SULFUR_STATUS_SUCCESS;
 }
 
 static sulfur_status reserve(const void *array, size_t width, uint32_t count, uint32_t *capacity, void **result)
@@ -3440,6 +3484,52 @@ sulfur_status sulfur_scene_instantiate(sulfur_scene *scene, uint32_t definition,
         *index = expand_occurrence(scene, source, parent, UINT32_MAX);
     }
     return status;
+}
+
+sulfur_status sulfur_scene_set_definition_children(sulfur_scene *scene, uint32_t parent,
+    const uint32_t *children, uint32_t count)
+{
+    if (sulfur_scene_get_definition(scene, parent) == NULL || scene->sealed ||
+        (count != 0 && children == NULL)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    struct scene_definition *source = scene->definitions[parent];
+    if (source->incoming != 0 || source->child_count != 0 || source->first_occurrence != UINT32_MAX) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    uint32_t expansion = 1, height = 1;
+    for (uint32_t i = 0; i < count; ++i) {
+        const uint32_t child = children[i];
+        if (child == parent || sulfur_scene_get_definition(scene, child) == NULL) {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        const struct scene_definition *branch = scene->definitions[child];
+        if (branch->height >= scene->limits.max_depth ||
+            branch->expansion > scene->limits.max_occurrences - expansion ||
+            branch->incoming > SIZE_MAX - count) {
+            return SULFUR_STATUS_INVALID_RANGE;
+        }
+        expansion += branch->expansion;
+        if (height <= branch->height) {
+            height = branch->height + 1;
+        }
+    }
+    void *edges;
+    const sulfur_status status = reserve(source->children, sizeof(*children), count, &source->child_capacity, &edges);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    if (count != 0) {
+        memcpy(edges, children, (size_t)count * sizeof(*children));
+    }
+    source->children = edges;
+    source->child_count = count;
+    source->height = height;
+    source->expansion = expansion;
+    for (uint32_t i = 0; i < count; ++i) {
+        ++scene->definitions[children[i]]->incoming;
+    }
+    return SULFUR_STATUS_SUCCESS;
 }
 
 sulfur_status sulfur_scene_add_definition_child(sulfur_scene *scene, uint32_t parent, uint32_t child, uint32_t *edge)

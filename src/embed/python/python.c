@@ -9,6 +9,8 @@
 #include "../adapter_internal.h"
 
 #include <dlfcn.h>
+#include <limits.h>
+#include <unistd.h>
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
@@ -676,22 +678,46 @@ static void initialize_mutex(void)
     process_mutex_ready = mtx_init(&process_mutex, mtx_plain) == thrd_success;
 }
 
-static char *bundled_home(void)
+static const char *python_platlibdir(const char *home)
 {
+    static const char *const directories[] = {"lib", "lib64"};
+    char encodings[PATH_MAX];
+#ifdef Py_GIL_DISABLED
+    const char abi[] = "t";
+#else
+    const char abi[] = "";
+#endif
+    for (size_t i = 0; i < sizeof(directories) / sizeof(*directories); ++i) {
+        const int length = snprintf(encodings, sizeof(encodings), "%s/%s/python%d.%d%s/encodings/__init__.py",
+            home, directories[i], PY_MAJOR_VERSION, PY_MINOR_VERSION, abi);
+        if (length > 0 && (size_t)length < sizeof(encodings) && access(encodings, R_OK) == 0) {
+            return directories[i];
+        }
+    }
+    return NULL;
+}
+
+static char *discover_python_home(void)
+{
+    void (*initialize)(void) = Py_Initialize;
+    void *address;
+    static_assert(sizeof(address) == sizeof(initialize));
+    memcpy(&address, &initialize, sizeof(address));
     Dl_info library;
-    if (dladdr(dlsym(RTLD_DEFAULT, "Py_Initialize"), &library) == 0) {
+    if (dladdr(address, &library) == 0) {
         return NULL;
     }
     char *path = realpath(library.dli_fname, NULL);
     if (path == NULL) {
         return NULL;
     }
-    char *end = strrchr(path, '/');
-    if (end != NULL) {
+    for (unsigned i = 0; i < 4; ++i) {
+        char *end = strrchr(path, '/');
+        if (end == NULL || end == path) {
+            break;
+        }
         *end = '\0';
-        end = strrchr(path, '/');
-        if (end != NULL && strcmp(end, "/lib") == 0) {
-            *end = '\0';
+        if (python_platlibdir(path) != NULL) {
             return path;
         }
     }
@@ -711,8 +737,15 @@ static sulfur_status initialize_process(python_state *state, sulfur_embed_diagno
         return SULFUR_STATUS_RESOURCE_BUSY;
     }
     if (!Py_IsInitialized()) {
-        char *detected = state->python_config.home == NULL ? bundled_home() : NULL;
-        const char *home = state->python_config.home == NULL ? detected : state->python_config.home;
+        const char *home = state->python_config.home;
+        if (home == NULL) {
+            home = getenv("SULFUR_PYTHON_HOME");
+        }
+        char *detected = home == NULL ? discover_python_home() : NULL;
+        if (home == NULL) {
+            home = detected;
+        }
+        const char *platlibdir = home != NULL ? python_platlibdir(home) : NULL;
         PyConfig config;
         PyConfig_InitIsolatedConfig(&config);
         config.install_signal_handlers = 0;
@@ -720,7 +753,11 @@ static sulfur_status initialize_process(python_state *state, sulfur_embed_diagno
         if (state->python_config.skip_site) {
             config.site_import = 0;
         }
-        PyStatus status = home == NULL ? PyStatus_Ok() : PyConfig_SetBytesString(&config, &config.home, home);
+        PyStatus status = platlibdir != NULL ? PyConfig_SetBytesString(&config, &config.home, home) :
+            PyStatus_Error("Cannot locate the compatible CPython standard library. Set SULFUR_PYTHON_HOME or adapter home.");
+        if (!PyStatus_Exception(status)) {
+            status = PyConfig_SetBytesString(&config, &config.platlibdir, platlibdir);
+        }
         if (!PyStatus_Exception(status)) {
             status = Py_InitializeFromConfig(&config);
         }

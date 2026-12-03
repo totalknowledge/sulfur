@@ -252,6 +252,8 @@ cc_library(
         "src/math/geometry/geometry.c",
         "src/math/geometry/intersection.c",
         "src/math/geometry/mesh.c",
+        "src/math/geometry/normals.c",
+        "src/math/geometry/tangents.c",
         "src/math/geometry/primitive.c",
     ],
     hdrs = ["src/math/geometry/intersection_internal.h", "src/math/geometry/mesh_internal.h"],
@@ -287,7 +289,18 @@ cc_library(
 
 cc_library(
     name = "sulfur_mesh",
-    srcs = ["src/mesh/builder.c", "src/mesh/validation.c"],
+    srcs = [
+        "src/mesh/attributes.c",
+        "src/mesh/builder.c",
+        "src/mesh/deduplication.c",
+        "src/mesh/editing.c",
+        "src/mesh/normals.c",
+        "src/mesh/rebase.c",
+        "src/mesh/storage.c",
+        "src/mesh/tangents.c",
+        "src/mesh/topology.c",
+        "src/mesh/validation.c",
+    ],
     hdrs = ["include/sulfur/mesh.h", "src/mesh/mesh_internal.h"],
     includes = ["include"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
@@ -390,13 +403,14 @@ cc_library(
         "src/format/gltf/inspect.c",
         "src/format/gltf/json.c",
         "src/format/gltf/mesh.c",
+        "src/format/gltf/scene.c",
         "src/format/gltf/validation.c",
     ],
     hdrs = ["include/sulfur/format/gltf.h"],
     textual_hdrs = ["src/format/gltf/dispatch.h"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     includes = ["include"],
-    deps = [":sulfur_format_asset", ":sulfur_mesh"],
+    deps = [":sulfur_format_asset", ":sulfur_mesh", ":sulfur_scene"],
     implementation_deps = ["@cgltf//:cgltf"],
     linkopts = ["-lm"],
     visibility = ["//visibility:public"],
@@ -1282,10 +1296,10 @@ genrule(
 )
 
 filegroup(
-    name = "sdk_python_runtime",
+    name = "sdk_license_cpython",
     srcs = select({
-        ":sulfur_python_free_threaded": ["@cpython_embed_free_threaded//:distribution_runtime"],
-        "//conditions:default": ["@cpython_embed//:distribution_runtime"],
+        ":sulfur_python_free_threaded": ["@cpython_embed_free_threaded//:lib/python3.15t/LICENSE.txt"],
+        "//conditions:default": ["@cpython_embed//:lib/python3.15/LICENSE.txt"],
     }),
 )
 
@@ -1301,11 +1315,11 @@ filegroup(
         "quickjs": "@quickjs//:LICENSE",
         "wamr": "@wamr//:LICENSE",
         "curl": "@libcurl_headers//:COPYING",
+        "temurin": "@temurin_embed//:legal/java.base/LICENSE",
     }.items()
 ]
 
 filegroup(name = "sdk_vulkan_headers", srcs = ["@vulkan_sdk_tools//:distribution_headers"])
-filegroup(name = "sdk_java_runtime", srcs = ["@temurin_embed//:distribution_runtime"])
 filegroup(name = "sdk_python_notices", srcs = ["@cpython_embed_notices//:distribution_notices"])
 
 sdk_libraries()

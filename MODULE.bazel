@@ -216,11 +216,8 @@ filegroup(
 
 exports_files(["bin/jar", "bin/javac", "lib/server/libjvm.so"])
 
-filegroup(
-    name = "distribution_runtime",
-    srcs = glob(["lib/**", "conf/**", "legal/**"]) + ["release"],
-    visibility = ["//visibility:public"],
-)
+exports_files(["legal/java.base/LICENSE"])
+
 """,
 )
 
@@ -230,11 +227,7 @@ load("@rules_cc//cc:cc_library.bzl", "cc_library")
 
 exports_files(["lib/libpython@ABI@.so.1.0"])
 
-filegroup(
-    name = "distribution_runtime",
-    srcs = glob(["lib/**"], exclude = ["lib/pkgconfig/**", "**/__pycache__/**", "**/*.pyc", "**/*.pyo", "**/*.a"]),
-    visibility = ["//visibility:public"],
-)
+exports_files(["lib/python@ABI@/LICENSE.txt"])
 
 cc_import(
     name = "shared",

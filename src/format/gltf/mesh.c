@@ -3,16 +3,33 @@
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
-
-typedef struct gltf_mesh_stream {
-    const cgltf_accessor *accessor;
-    unsigned width;
-} gltf_mesh_stream;
+#include <string.h>
 
 enum { POSITION, NORMAL, TEXCOORD, COLOR, TANGENT, STREAM_COUNT };
 
+static unsigned stream_kind(cgltf_attribute_type type)
+{
+    switch (type) {
+    case cgltf_attribute_type_position: return POSITION;
+    case cgltf_attribute_type_normal: return NORMAL;
+    case cgltf_attribute_type_texcoord: return TEXCOORD;
+    case cgltf_attribute_type_color: return COLOR;
+    case cgltf_attribute_type_tangent: return TANGENT;
+    default: return STREAM_COUNT;
+    }
+}
+
+static int compare_attribute_sets(const void *left, const void *right)
+{
+    const sulfur_mesh_input_attribute_set *a = left, *b = right;
+    if (a->kind != b->kind) {
+        return a->kind < b->kind ? -1 : 1;
+    }
+    return a->set < b->set ? -1 : a->set > b->set;
+}
+
 static sulfur_status primitive_batch(const sulfur_gltf_document *document, const cgltf_primitive *primitive,
-    size_t temporary_limit, sulfur_mesh_batch *batch, void **storage, size_t *bytes)
+    size_t temporary_limit, uint32_t position_offset, sulfur_mesh_batch *batch, void **storage, size_t *bytes)
 {
     static const sulfur_mesh_input_topology modes[] = {
         [cgltf_primitive_type_points] = SULFUR_MESH_INPUT_POINTS,
@@ -26,66 +43,77 @@ static sulfur_status primitive_batch(const sulfur_gltf_document *document, const
     if (primitive->type <= cgltf_primitive_type_invalid || primitive->type >= cgltf_primitive_type_max_enum) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    gltf_mesh_stream streams[STREAM_COUNT] = {{.width = 3}, {.width = 3}, {.width = 2}, {.width = 4}, {.width = 4}};
+    const cgltf_accessor *position = NULL;
+    bool has_normal = false, has_joints = false, has_weights = false;
+    uint32_t extra_count = 0;
     for (size_t i = 0; i < primitive->attributes_count; ++i) {
         const cgltf_attribute *attribute = &primitive->attributes[i];
-        unsigned stream = STREAM_COUNT;
-        switch (attribute->type) {
-        case cgltf_attribute_type_position: stream = POSITION; break;
-        case cgltf_attribute_type_normal: stream = NORMAL; break;
-        case cgltf_attribute_type_tangent: stream = TANGENT; break;
-        case cgltf_attribute_type_texcoord:
-            if (attribute->index == 0) {
-                stream = TEXCOORD;
-            }
-            break;
-        case cgltf_attribute_type_color:
-            if (attribute->index == 0) {
-                stream = COLOR;
-            }
-            break;
-        default: break;
-        }
-        if (stream != STREAM_COUNT) {
-            if (streams[stream].accessor != NULL) {
+        const unsigned kind = stream_kind(attribute->type);
+        if (kind == POSITION) {
+            if (position != NULL) {
                 return SULFUR_STATUS_INVALID_ARGUMENT;
             }
-            streams[stream].accessor = attribute->data;
+            position = attribute->data;
+        } else if (kind == NORMAL) {
+            has_normal = true;
+        } else if (attribute->type == cgltf_attribute_type_joints) {
+            has_joints = true;
+        } else if (attribute->type == cgltf_attribute_type_weights) {
+            has_weights = true;
+        } else if (kind == TEXCOORD || kind == COLOR) {
+            if (attribute->index < 0 || extra_count == UINT32_MAX) {
+                return SULFUR_STATUS_INVALID_RANGE;
+            }
+            extra_count += attribute->index != 0;
         }
     }
-    const cgltf_accessor *position = streams[POSITION].accessor;
     if (position == NULL) {
         return primitive->has_draco_mesh_compression ? SULFUR_STATUS_UNSUPPORTED : SULFUR_STATUS_INVALID_ARGUMENT;
     }
     if (!position->has_min || !position->has_max) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    if (streams[NORMAL].accessor == NULL) {
-        streams[TANGENT].accessor = NULL;
-    }
     if (primitive->has_draco_mesh_compression && primitive->indices != NULL &&
         primitive->indices->buffer_view == NULL && !primitive->indices->is_sparse) {
         return SULFUR_STATUS_UNSUPPORTED;
     }
     const size_t count = position->count;
+    const bool skin = has_joints && has_weights;
+    const bool morph = primitive->targets_count != 0;
+    const bool mappings = skin || morph;
     const size_t index_count = primitive->indices != NULL ? primitive->indices->count : 0;
-    if (count > UINT32_MAX || index_count > UINT32_MAX || index_count > temporary_limit / sizeof(uint32_t)) {
+    if (count > UINT32_MAX || index_count > UINT32_MAX ||
+        extra_count > temporary_limit / sizeof(sulfur_mesh_input_attribute_set)) {
         return SULFUR_STATUS_INVALID_RANGE;
     }
-    size_t size = index_count * sizeof(uint32_t);
-    for (unsigned i = 0; i < STREAM_COUNT; ++i) {
-        const gltf_mesh_stream stream = streams[i];
-        if (stream.accessor == NULL) {
+    const size_t set_bytes = (size_t)extra_count * sizeof(sulfur_mesh_input_attribute_set);
+    if (index_count > (temporary_limit - set_bytes) / sizeof(uint32_t)) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    size_t size = set_bytes + index_count * sizeof(uint32_t);
+    size_t mapping_bytes = 0;
+    if (mappings) {
+        if (count > (temporary_limit - size) / sizeof(sulfur_mesh_vertex_source)) {
+            return SULFUR_STATUS_INVALID_RANGE;
+        }
+        mapping_bytes = count * sizeof(sulfur_mesh_vertex_source);
+        size += mapping_bytes;
+    }
+    static const unsigned widths[] = {3, 3, 2, 4, 4};
+    for (size_t i = 0; i < primitive->attributes_count; ++i) {
+        const cgltf_attribute *attribute = &primitive->attributes[i];
+        const unsigned kind = stream_kind(attribute->type);
+        if (kind == STREAM_COUNT || (kind == TANGENT && !has_normal)) {
             continue;
         }
-        if (stream.accessor->count != count) {
+        if (attribute->data->count != count) {
             return SULFUR_STATUS_INVALID_ARGUMENT;
         }
-        if (primitive->has_draco_mesh_compression && stream.accessor->buffer_view == NULL &&
-            !stream.accessor->is_sparse) {
+        if (primitive->has_draco_mesh_compression && attribute->data->buffer_view == NULL &&
+            !attribute->data->is_sparse) {
             return SULFUR_STATUS_UNSUPPORTED;
         }
-        const size_t width = stream.width * sizeof(float);
+        const size_t width = widths[kind] * sizeof(float);
         if (count > (temporary_limit - size) / width) {
             return SULFUR_STATUS_INVALID_RANGE;
         }
@@ -99,8 +127,22 @@ static sulfur_status primitive_batch(const sulfur_gltf_document *document, const
     if (*storage == NULL) {
         return SULFUR_STATUS_ALLOCATION_FAILED;
     }
-    unsigned char *next = *storage;
+    sulfur_mesh_input_attribute_set *sets = *storage;
+    unsigned char *next = (unsigned char *)*storage + set_bytes;
     const cgltf_accessor *accessors = document->parsed->accessors;
+    if (mappings) {
+        if (count > UINT32_MAX - position_offset) {
+            return SULFUR_STATUS_INVALID_RANGE;
+        }
+        sulfur_mesh_vertex_source *sources = (sulfur_mesh_vertex_source *)next;
+        for (uint32_t i = 0; i < count; ++i) {
+            sources[i] = (sulfur_mesh_vertex_source){.position = position_offset + i, .control_point = i,
+                .skin = skin ? i : UINT32_MAX, .morph = morph ? i : UINT32_MAX};
+        }
+        batch->position_sources = sources;
+        batch->position_source_count = (uint32_t)count;
+        next += mapping_bytes;
+    }
     batch->topology = modes[primitive->type];
     batch->corner_count = (uint32_t)(primitive->indices != NULL ? index_count : count);
     if (primitive->indices != NULL) {
@@ -115,37 +157,79 @@ static sulfur_status primitive_batch(const sulfur_gltf_document *document, const
     }
     sulfur_mesh_attribute *attributes[] = {&batch->positions, &batch->normals, &batch->texcoords,
         &batch->colors, &batch->tangents};
-    for (unsigned i = 0; i < STREAM_COUNT; ++i) {
-        const gltf_mesh_stream stream = streams[i];
-        if (stream.accessor == NULL) {
+    uint32_t extra = 0;
+    for (size_t i = 0; i < primitive->attributes_count; ++i) {
+        const cgltf_attribute *attribute = &primitive->attributes[i];
+        const unsigned kind = stream_kind(attribute->type);
+        if (kind == STREAM_COUNT || (kind == TANGENT && !has_normal)) {
             continue;
         }
+        const cgltf_accessor *accessor = attribute->data;
         float *values = (float *)next;
-        const size_t components = cgltf_num_components(stream.accessor->type);
-        const sulfur_status status = sulfur_gltf_accessor_read_f32(document, (size_t)(stream.accessor - accessors),
-            0, count, values, count * stream.width);
+        const size_t components = cgltf_num_components(accessor->type);
+        const size_t width = widths[kind];
+        const sulfur_status status = sulfur_gltf_accessor_read_f32(document, (size_t)(accessor - accessors),
+            0, count, values, count * width);
         if (status != SULFUR_STATUS_SUCCESS) {
             return status;
         }
-        if (i == COLOR && components == 3U) {
+        if (kind == COLOR && components == 3U) {
             for (size_t j = count; j-- != 0;) {
                 const sulfur_vec4f color = {values[3U * j], values[3U * j + 1U], values[3U * j + 2U], 1.f};
-                values[4U * j] = color.x;
-                values[4U * j + 1U] = color.y;
-                values[4U * j + 2U] = color.z;
-                values[4U * j + 3U] = color.w;
+                memcpy(values + 4U * j, &color, sizeof(color));
             }
         }
-        if (i == COLOR && !stream.accessor->normalized) {
-            for (size_t j = 0; j < count * stream.width; ++j) {
+        if (kind == COLOR && attribute->index == 0 && !accessor->normalized) {
+            for (size_t j = 0; j < count * width; ++j) {
                 values[j] = fminf(1.f, fmaxf(0.f, values[j]));
             }
         }
-        const size_t width = stream.width * sizeof(*values);
-        *attributes[i] = (sulfur_mesh_attribute){.data = values, .byte_count = count * width, .count = (uint32_t)count};
-        next += count * width;
+        const size_t bytes = count * width * sizeof(*values);
+        const sulfur_mesh_attribute input = {.data = values, .byte_count = bytes, .count = (uint32_t)count};
+        if ((kind == TEXCOORD || kind == COLOR) && attribute->index != 0) {
+            sets[extra++] = (sulfur_mesh_input_attribute_set){
+                .kind = kind == TEXCOORD ? SULFUR_MESH_TEXCOORD : SULFUR_MESH_COLOR,
+                .set = (uint32_t)attribute->index, .attribute = input};
+        } else {
+            if (attributes[kind]->data != NULL) {
+                return SULFUR_STATUS_INVALID_ARGUMENT;
+            }
+            *attributes[kind] = input;
+        }
+        next += bytes;
+    }
+    if (extra_count != 0) {
+        qsort(sets, extra_count, sizeof(*sets), compare_attribute_sets);
+        batch->attribute_sets = sets;
+        batch->attribute_set_count = extra_count;
     }
     return SULFUR_STATUS_SUCCESS;
+}
+
+static sulfur_status generate_tangents(const cgltf_mesh *source, sulfur_mesh *mesh)
+{
+    const sulfur_mesh_asset *asset = sulfur_mesh_view(mesh);
+    uint32_t count = 0;
+    for (uint32_t i = 0; i < asset->section_count; ++i) {
+        const cgltf_material *material = source->primitives[asset->sections[i].source.primitive].material;
+        count += asset->sections[i].topology == SULFUR_MESH_TRIANGLES && material != NULL &&
+            material->normal_texture.texture != NULL;
+    }
+    if (count == 0) {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    uint32_t *uv_sets = malloc((size_t)asset->section_count * sizeof(*uv_sets));
+    if (uv_sets == NULL) {
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    for (uint32_t i = 0; i < asset->section_count; ++i) {
+        const cgltf_material *material = source->primitives[asset->sections[i].source.primitive].material;
+        uv_sets[i] = material != NULL && material->normal_texture.texture != NULL ?
+            (uint32_t)material->normal_texture.texcoord : UINT32_MAX;
+    }
+    const sulfur_status status = sulfur_mesh_generate_tangents(mesh, uv_sets, asset->section_count, true, NULL);
+    free(uv_sets);
+    return status;
 }
 
 sulfur_status sulfur_gltf_build_mesh(const sulfur_gltf_document *document, size_t index,
@@ -165,18 +249,26 @@ sulfur_status sulfur_gltf_build_mesh(const sulfur_gltf_document *document, size_
     if (status != SULFUR_STATUS_SUCCESS) {
         return status;
     }
+    sulfur_gltf_document operation;
+    if (!document->budget.deadline.running) {
+        operation = *document;
+        operation.budget.deadline = asset_deadline_start(document->budget.limits.max_duration_ms,
+            document->budget.deadline.cancelled, document->budget.deadline.user);
+        document = &operation;
+    }
     if (diagnostic != NULL) {
         snprintf(diagnostic->asset.source, sizeof(diagnostic->asset.source), "%s",
             document->source != NULL ? document->source : "");
     }
     const cgltf_data *data = document->parsed;
-    if (index >= data->meshes_count) {
+    if (index >= data->meshes_count || index >= UINT32_MAX || data->materials_count > UINT32_MAX) {
         return gltf_failure(diagnostic, SULFUR_GLTF_DIAGNOSTIC_CONVERSION, index, "meshes",
             SULFUR_ASSET_FAILURE_NONE, SULFUR_STATUS_INVALID_RANGE, "Mesh index is out of range");
     }
     const cgltf_mesh *mesh = &data->meshes[index];
     sulfur_mesh_build_options options = {.limits = limits != NULL ? *limits : (sulfur_mesh_limits){0},
-        .deduplication = SULFUR_MESH_DEDUP_SOURCE, .normals = SULFUR_MESH_NORMAL_MISSING_FLAT};
+        .deduplication = SULFUR_MESH_DEDUP_SOURCE, .normals = SULFUR_MESH_NORMAL_MISSING_FLAT,
+        .preserve_unreferenced_vertices = true};
     const sulfur_asset_limits asset_limits = document->budget.limits;
     if (options.limits.max_retained_bytes == 0 || options.limits.max_retained_bytes > asset_limits.max_retained_bytes) {
         options.limits.max_retained_bytes = asset_limits.max_retained_bytes;
@@ -187,8 +279,12 @@ sulfur_status sulfur_gltf_build_mesh(const sulfur_gltf_document *document, size_
     const size_t temporary_limit = options.limits.max_temporary_bytes;
     size_t scratch = 0, primitive = 0;
     for (; primitive < mesh->primitives_count; ++primitive) {
+        status = gltf_checkpoint(document, diagnostic);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            return status;
+        }
         size_t bytes = 0;
-        status = primitive_batch(document, &mesh->primitives[primitive], temporary_limit, NULL, NULL, &bytes);
+        status = primitive_batch(document, &mesh->primitives[primitive], temporary_limit, 0, NULL, NULL, &bytes);
         if (status != SULFUR_STATUS_SUCCESS) {
             break;
         }
@@ -205,13 +301,26 @@ sulfur_status sulfur_gltf_build_mesh(const sulfur_gltf_document *document, size_
         options.limits.max_temporary_bytes -= scratch;
         status = sulfur_mesh_builder_create(&options, NULL, 0, NULL, 0, &builder);
         primitive = mesh->primitives_count;
+        uint32_t position_offset = 0;
         for (size_t i = 0; i < mesh->primitives_count && status == SULFUR_STATUS_SUCCESS; ++i) {
-            sulfur_mesh_batch batch = {.object = mesh->name, .material = UINT32_MAX, .section_identity = (uint32_t)i};
+            const cgltf_primitive *source = &mesh->primitives[i];
+            if (source->targets_count > UINT32_MAX) {
+                status = SULFUR_STATUS_INVALID_RANGE;
+                primitive = i;
+                break;
+            }
+            sulfur_mesh_batch batch = {.object = mesh->name, .material = UINT32_MAX, .section_identity = (uint32_t)i,
+                .source = {.mesh = (uint32_t)index, .primitive = (uint32_t)i, .present = true,
+                    .morph_target_count = (uint32_t)source->targets_count, .material = source->material != NULL ? (uint32_t)(source->material - data->materials) : UINT32_MAX}};
+
             void *storage = NULL;
             size_t bytes;
-            status = primitive_batch(document, &mesh->primitives[i], scratch, &batch, &storage, &bytes);
+            status = primitive_batch(document, source, scratch, position_offset, &batch, &storage, &bytes);
             if (status == SULFUR_STATUS_SUCCESS) {
                 status = sulfur_mesh_builder_append(builder, &batch);
+                if (status == SULFUR_STATUS_SUCCESS) {
+                    position_offset += batch.positions.count;
+                }
             }
             free(storage);
             if (status != SULFUR_STATUS_SUCCESS) {
@@ -222,6 +331,30 @@ sulfur_status sulfur_gltf_build_mesh(const sulfur_gltf_document *document, size_
             status = sulfur_mesh_builder_finish(builder, out);
         }
         sulfur_mesh_builder_destroy(builder);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        sulfur_mesh_edit edit;
+        (void)sulfur_mesh_get_edit(*out, &edit);
+        const sulfur_mesh_asset *view = sulfur_mesh_view(*out);
+        for (uint32_t i = 0; i < view->section_count; ++i) {
+            sulfur_mesh_section *section = &edit.sections[i];
+            const cgltf_material *material = mesh->primitives[section->source.primitive].material;
+            section->double_sided = section->topology == SULFUR_MESH_TRIANGLES &&
+                material != NULL && material->double_sided;
+            section->single_sided = section->topology == SULFUR_MESH_TRIANGLES && !section->double_sided;
+        }
+        status = generate_tangents(mesh, *out);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            sulfur_mesh_destroy(*out);
+            *out = NULL;
+        }
+    }
+    const sulfur_status checkpoint = gltf_checkpoint(document, diagnostic);
+    if (checkpoint != SULFUR_STATUS_SUCCESS &&
+        (status == SULFUR_STATUS_SUCCESS || status == checkpoint)) {
+        sulfur_mesh_destroy(*out);
+        *out = NULL;
+        return checkpoint;
     }
     if (status != SULFUR_STATUS_SUCCESS) {
         char property[48];

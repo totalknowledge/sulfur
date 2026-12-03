@@ -9,8 +9,8 @@ import subprocess
 import sys
 
 from distribution import (
-    ADAPTERS, LIBRARIES, MAJOR, PRIMARY, ROOT, RUNTIME_ROOT, VERSION, configuration, configuration_arguments, declared_symbols,
-    elf_properties, inventory, license_paths, manifest, pkgconfig, public_headers, run, runtime_files, symbols,
+    ADAPTERS, LIBRARIES, MAJOR, PRIMARY, ROOT, LICENSE_ROOT, RUNTIME_ROOT, VERSION, configuration, configuration_arguments, declared_symbols,
+    elf_properties, external_runtime, inventory, license_paths, manifest, pkgconfig, public_headers, run, runtime_files, symbols,
 )
 
 
@@ -27,7 +27,7 @@ def loader_environment():
     return {key: value for key, value in os.environ.items() if not key.startswith("LD_")}
 
 
-def checked_elf(path, soname=None, runpaths=(), dependencies=None):
+def checked_elf(path, soname=None, runpaths=(), dependencies=None, runtime=None):
     info = run(["file", "-b", path])
     require("ELF 64-bit" in info and "x86-64" in info, f"incorrect ELF format: {path}")
     dynamic = elf_properties(path)
@@ -40,9 +40,18 @@ def checked_elf(path, soname=None, runpaths=(), dependencies=None):
         actual = {name for name in dynamic["NEEDED"] if name.startswith("libsulfur")}
         require(actual <= dependencies, f"undeclared Sulfur dependencies in {path}: {sorted(actual - dependencies)}")
     require(all("/" not in name for name in dynamic["NEEDED"]), f"path embedded in ELF dependency: {path}")
-    result = subprocess.run(["ldd", "-r", path], text=True, capture_output=True, env=loader_environment())
-    require(result.returncode == 0 and not re.search(r"undefined symbol|not found", result.stdout + result.stderr),
-            f"unresolved runtime dependencies in {path}\n{result.stdout}{result.stderr}")
+    external = runtime["library"] if runtime else None
+    actual = {name for name in dynamic["NEEDED"] if name.startswith("libpython") or name == "libjvm.so"}
+    require(actual == ({external} if external else set()), f"incorrect external runtime ABI in {path}: {actual}")
+    env = loader_environment()
+    result = subprocess.run(["ldd", path], text=True, capture_output=True, env=env)
+    missing = set(re.findall(r"^\s*(\S+)\s+=> not found", result.stdout, re.MULTILINE))
+    require(result.returncode == 0 and missing <= ({external} if external else set()),
+            f"unresolved required dependencies in {path}\n{result.stdout}{result.stderr}")
+    if not missing:
+        result = subprocess.run(["ldd", "-r", path], text=True, capture_output=True, env=env)
+        require(result.returncode == 0 and not re.search(r"undefined symbol|not found", result.stdout + result.stderr),
+                f"unresolved runtime dependencies in {path}\n{result.stdout}{result.stderr}")
     return dynamic
 
 
@@ -66,6 +75,12 @@ def validate(dist, config):
     require((dist / "lib").is_dir(), f"missing library directory: {dist / 'lib'}")
     require(regular(dist / "VERSION") and (dist / "VERSION").read_text().strip() == VERSION,
             "missing or incorrect VERSION metadata")
+
+    require(all(path == dist / LICENSE_ROOT for path in (dist / RUNTIME_ROOT).glob("*")),
+            "unexpected Python, Java or other runtime tree in the SDK")
+    for path in dist.rglob("*"):
+        require(not re.fullmatch(r"libpython.*\.so(?:\..*)?|libjvm\.so|python3\.15t?", path.name),
+                f"unexpected external runtime artifact: {path}")
 
     sul = set(public_headers())
     require(set(path.relative_to(dist) for path in (dist / "include/sulfur").rglob("*.h")) == sul,
@@ -97,11 +112,7 @@ def validate(dist, config):
         )
         if kind in ("scene", "monolithic"):
             required_symbols.update(mesh_api)
-        runtime = {
-            "embed-java": "/../share/sulfur/java/lib/server",
-            "embed-python": "/../share/sulfur/python/lib",
-        }.get(kind)
-        path_base = "$ORIGIN/.." if library.model == "monolithic" else "$ORIGIN"
+        runtime = external_runtime(config, kind)
 
         if config.shared:
             expected.update((library.shared, *library.links))
@@ -112,8 +123,7 @@ def validate(dist, config):
                         f"missing or broken library symlink: {link} -> {dest}")
             allowed = {f"libsulfur-{dep}.so.{MAJOR}" if dep != "monolithic" else f"libsulfur.so.{MAJOR}"
                        for dep in library.requires}
-            paths = ["$ORIGIN"] + ([path_base + runtime] if runtime else [])
-            info = checked_elf(path, library.soname, paths, allowed)
+            info = checked_elf(path, library.soname, ["$ORIGIN"], allowed, runtime)
             if kind in ADAPTERS:
                 provider = "libsulfur-embed" if library.model == "modular" else "libsulfur"
                 require(f"{provider}.so.{MAJOR}" in info["NEEDED"], f"{path} is disconnected from its embedding implementation")
@@ -153,21 +163,13 @@ def validate(dist, config):
         if config.shared:
             check_union(shared_symbols, model, "shared", public, interfaces, config.libraries == tuple(LIBRARIES))
 
-    for path in runtime_files(config):
-        require(regular(dist / path), f"missing runtime resource: {path}")
-        if path.parent == Path("libexec"):
-            require(os.access(dist / path, os.X_OK), f"worker is not executable: {path}")
-            allowed_paths = (
-                "$ORIGIN/../share/sulfur/java/lib/server",
-                "$ORIGIN/../share/sulfur/python/lib",
-            )
-            checked_elf(dist / path, runpaths=allowed_paths, dependencies=set())
-    for path in (dist / RUNTIME_ROOT).rglob("*"):
-        if path.is_file() and (path.name.endswith(".so") or ".so." in path.name):
-            dynamic = elf_properties(path)
-            search = [entry for group in dynamic["RUNPATH"] + dynamic["RPATH"] for entry in group.split(":")]
-            require(all(entry == "$ORIGIN" or entry.startswith("$ORIGIN/") for entry in search),
-                    f"nonrelocatable bundled runtime search path in {path}: {search}")
+    workers = set(runtime_files(config))
+    require({path.relative_to(dist) for path in (dist / "libexec").glob("*")} == workers,
+            "SDK worker inventory differs")
+    for path in workers:
+        require(regular(dist / path) and os.access(dist / path, os.X_OK), f"missing or invalid worker: {path}")
+        subsystem = path.name.removeprefix("sulfur-").removesuffix("-worker")
+        checked_elf(dist / path, dependencies=set(), runtime=external_runtime(config, subsystem))
     for path in license_paths(config):
         require(regular(dist / path), f"missing license notice: {path}")
 

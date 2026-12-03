@@ -2,7 +2,7 @@
 #define SULFUR_FORMAT_GLTF_H
 
 #include <sulfur/format/asset.h>
-#include <sulfur/mesh.h>
+#include <sulfur/scene.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -109,6 +109,40 @@ typedef struct sulfur_gltf_primitive_info {
     const char *extras;
 } sulfur_gltf_primitive_info;
 
+typedef struct sulfur_gltf_node_links {
+    size_t mesh, camera, skin;
+} sulfur_gltf_node_links;
+
+typedef enum sulfur_gltf_animation_path {
+    SULFUR_GLTF_TRANSLATION,
+    SULFUR_GLTF_ROTATION,
+    SULFUR_GLTF_SCALE,
+    SULFUR_GLTF_WEIGHTS,
+} sulfur_gltf_animation_path;
+
+typedef struct sulfur_gltf_animation_channel {
+    size_t node, input_accessor, output_accessor;
+    sulfur_gltf_animation_path path;
+} sulfur_gltf_animation_channel;
+
+typedef struct sulfur_gltf_scene_source_node {
+    size_t node;
+    sulfur_gltf_node_links links;
+} sulfur_gltf_scene_source_node;
+
+typedef struct sulfur_gltf_scene_source_channel {
+    size_t animation, channel;
+    sulfur_gltf_animation_channel target;
+} sulfur_gltf_scene_source_channel;
+
+typedef struct sulfur_gltf_scene_sources {
+    size_t scene;
+    const sulfur_gltf_scene_source_node *nodes;
+    size_t node_count;
+    const sulfur_gltf_scene_source_channel *channels;
+    size_t channel_count;
+} sulfur_gltf_scene_sources;
+
 typedef struct sulfur_gltf_buffer_info {
     const char *name, *uri;
     const void *data;
@@ -133,7 +167,8 @@ typedef struct sulfur_gltf_accessor_info {
 
 /* Zero limits take defaults. Loaders copy memory input and return a null document on error.
  * Memory loads require callbacks for external buffers. File loads default to the source directory.
- * Calls are synchronous. A blocking resolver must handle its own cooperative cancellation. */
+ * Calls are synchronous. A blocking resolver must handle its own cooperative cancellation.
+ * Cancellation callbacks and their user data remain valid while the document is used. */
 void sulfur_gltf_config_default(sulfur_gltf_config *config);
 sulfur_status sulfur_gltf_document_load_file(const char *path, const sulfur_gltf_config *config,
     sulfur_gltf_diagnostic *diagnostic, sulfur_gltf_document **document);
@@ -152,10 +187,16 @@ const char *sulfur_gltf_get_json(const sulfur_gltf_document *document, size_t *s
 const char *sulfur_gltf_get_extension(const sulfur_gltf_document *document, bool required, size_t index);
 sulfur_status sulfur_gltf_get_object(const sulfur_gltf_document *document, sulfur_gltf_object_kind kind,
     size_t index, sulfur_gltf_object_info *info);
+sulfur_status sulfur_gltf_get_node_links(const sulfur_gltf_document *document, size_t node,
+    sulfur_gltf_node_links *links);
+sulfur_status sulfur_gltf_get_animation_channel(const sulfur_gltf_document *document, size_t animation,
+    size_t channel, sulfur_gltf_animation_channel *target);
 sulfur_status sulfur_gltf_get_primitive(const sulfur_gltf_document *document, size_t mesh, size_t primitive,
     sulfur_gltf_primitive_info *info);
 sulfur_status sulfur_gltf_get_attribute(const sulfur_gltf_document *document, size_t mesh, size_t primitive,
     size_t attribute, const char **semantic, size_t *accessor);
+sulfur_status sulfur_gltf_get_morph_attribute(const sulfur_gltf_document *document, size_t mesh, size_t primitive,
+    size_t target, size_t attribute, const char **semantic, size_t *accessor);
 sulfur_status sulfur_gltf_get_buffer(const sulfur_gltf_document *document, size_t index, sulfur_gltf_buffer_info *info);
 sulfur_status sulfur_gltf_get_buffer_view(const sulfur_gltf_document *document, size_t index,
     sulfur_gltf_buffer_view_info *info);
@@ -173,6 +214,14 @@ sulfur_status sulfur_gltf_accessor_read_raw(const sulfur_gltf_document *document
     size_t first, size_t count, double *output, size_t capacity);
 sulfur_status sulfur_gltf_build_mesh(const sulfur_gltf_document *document, size_t index,
     const sulfur_mesh_limits *limits, sulfur_gltf_diagnostic *diagnostic, sulfur_mesh **mesh);
+/* Pass SULFUR_GLTF_NO_INDEX to select the authored default or the first scene.
+ * The returned Scene owns its resources independently of the source document. */
+sulfur_status sulfur_gltf_build_scene(const sulfur_gltf_document *document, size_t selection,
+    sulfur_gltf_diagnostic *diagnostic, sulfur_scene **scene);
+/* Source associations are borrowed from the returned Scene. Node records are
+ * indexed by definition index. Channels retain their original document indices. */
+sulfur_status sulfur_gltf_build_scene_with_sources(const sulfur_gltf_document *document, size_t selection,
+    sulfur_gltf_diagnostic *diagnostic, sulfur_scene **scene, const sulfur_gltf_scene_sources **sources);
 void sulfur_gltf_document_destroy(sulfur_gltf_document *document);
 
 #ifdef __cplusplus

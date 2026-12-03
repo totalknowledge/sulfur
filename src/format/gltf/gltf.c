@@ -336,7 +336,9 @@ static sulfur_status load(const void *bytes, size_t size, const char *source, bo
         sulfur_gltf_document_destroy(document);
         return status;
     }
-    document->source = NULL;
+    snprintf(document->source_label, sizeof(document->source_label), "%s", source != NULL ? source : "");
+    document->source = document->source_label;
+    document->budget.deadline.running = false;
     *out = document;
     return SULFUR_STATUS_SUCCESS;
 }

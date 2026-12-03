@@ -472,10 +472,80 @@ static void test_indexed_position_rebasing(void **state)
         SULFUR_STATUS_INVALID_ARGUMENT);
 }
 
+static void test_extra_attributes_and_tangents(void **state)
+{
+    (void)state;
+    const sulfur_vec3f points[] = {{0,0,0},{1,0,0},{0,1,0},{-1,0,0},{5,5,0}};
+    const sulfur_vec3f normals[] = {{0,0,1},{0,0,1},{0,0,1},{0,0,1},{0,0,1}};
+    const sulfur_vec2f uv[] = {{0,0},{1,0},{0,1},{1,0},{0,0}};
+    const sulfur_vec4f colors[] = {{1,0,0,1},{0,1,0,1},{0,0,1,1},{1,1,1,1},{.5f,.5f,.5f,1}};
+    const uint32_t source_indices[] = {9,8,7,6,5};
+    const uint32_t indices[] = {0,1,2,0,2,3};
+    const sulfur_mesh_attribute_set sets[] = {
+        {.kind = SULFUR_MESH_TEXCOORD,.set = 2,.data = uv,.source_indices = source_indices,.count = 5,.name = "UV"},
+        {.kind = SULFUR_MESH_COLOR,.set = 3,.data = colors,.source_indices = source_indices,.count = 5}
+    };
+    const sulfur_mesh_section section = {.index_count = 6,.material = UINT32_MAX,
+        .source = {.mesh = 1,.primitive = 2,.material = 3,.present = true}};
+    const sulfur_mesh_asset asset = {.positions = points,.normals = normals,.vertex_count = 5,.indices = indices,
+        .index_count = 6,.sections = &section,.section_count = 1,.attribute_sets = sets,.attribute_set_count = 2};
+    sulfur_mesh *mesh;
+    assert_int_equal(sulfur_mesh_copy(&asset,NULL,NULL,&mesh),SULFUR_STATUS_SUCCESS);
+    uint32_t *removal;
+    assert_int_equal(sulfur_mesh_remove_unreferenced(mesh,&removal),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(removal[4],UINT32_MAX);
+    free(removal);
+    uint32_t *map;
+    const uint32_t selection[] = {2};
+    assert_int_equal(sulfur_mesh_generate_tangents(mesh,selection,1,true,&map),SULFUR_STATUS_SUCCESS);
+    const sulfur_mesh_asset *view = sulfur_mesh_view(mesh);
+    assert_int_equal(view->vertex_count,6);
+    const uint32_t first = view->indices[0], mirror = view->indices[3];
+    assert_int_not_equal(first,mirror);
+    assert_int_equal(map[first],map[mirror]);
+    assert_float_equal(view->tangents[first].w,1.f,.0001f);
+    assert_float_equal(view->tangents[mirror].w,-1.f,.0001f);
+    assert_float_equal(view->tangents[first].x,1.f,.0001f);
+    assert_float_equal(view->tangents[mirror].x,-1.f,.0001f);
+    assert_float_equal(view->bounds.box.max.x,1.f,.0001f);
+    assert_int_equal(view->sections[0].source.material,3);
+    sulfur_mesh_attribute_set mapped;
+    assert_int_equal(sulfur_mesh_asset_get_attribute_set(view,SULFUR_MESH_TEXCOORD,2,&mapped),SULFUR_STATUS_SUCCESS);
+    assert_string_equal(mapped.name,"UV");
+    assert_int_equal(mapped.source_indices[mirror],9);
+    assert_int_equal(sulfur_mesh_asset_get_attribute_set(view,SULFUR_MESH_COLOR,3,&mapped),SULFUR_STATUS_SUCCESS);
+    assert_float_equal(((const sulfur_vec4f *)mapped.data)[mirror].x,1.f,.0001f);
+    free(map);
+    assert_int_equal(sulfur_mesh_deduplicate(mesh,SULFUR_MESH_DEDUP_EXACT,0,NULL),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_mesh_view(mesh)->vertex_count,6);
+    sulfur_mesh_destroy(mesh);
+
+    sulfur_vec2f collapsed_uv[5];
+    memcpy(collapsed_uv,uv,sizeof(collapsed_uv));
+    collapsed_uv[3] = (sulfur_vec2f){0,0};
+    sulfur_mesh_attribute_set collapsed_sets[] = {sets[0],sets[1]};
+    collapsed_sets[0].data = collapsed_uv;
+    sulfur_mesh_asset collapsed = asset;
+    collapsed.attribute_sets = collapsed_sets;
+    assert_int_equal(sulfur_mesh_copy(&collapsed,NULL,NULL,&mesh),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_mesh_generate_tangents(mesh,selection,1,true,NULL),SULFUR_STATUS_SUCCESS);
+    view = sulfur_mesh_view(mesh);
+    assert_float_equal(view->tangents[view->indices[3]].w,1.f,.0001f);
+    assert_float_equal(view->tangents[view->indices[5]].w,-1.f,.0001f);
+    sulfur_mesh_destroy(mesh);
+
+    assert_int_equal(sulfur_mesh_copy(&asset,NULL,&(sulfur_mesh_limits){.max_temporary_bytes = 16},&mesh),
+        SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_mesh_generate_tangents(mesh,selection,1,false,NULL),SULFUR_STATUS_INVALID_RANGE);
+    assert_null(sulfur_mesh_view(mesh)->tangents);
+    sulfur_mesh_destroy(mesh);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
         cmocka_unit_test(test_attribute_consolidation),
+        cmocka_unit_test(test_extra_attributes_and_tangents),
         cmocka_unit_test(test_normal_generation),
         cmocka_unit_test(test_topology_and_sections),
         cmocka_unit_test(test_all_topologies),

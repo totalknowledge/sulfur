@@ -153,7 +153,7 @@ bazel clean
 ./scripts/distribute
 ./scripts/distribute --monolithic
 python3 -B tools/distribution/validate_distribution.py --monolithic
-python3 -B tools/distribution/test_distribution.py
+python3 -B tools/distribution/test_distribution.py --python-home /opt/cpython-3.15 --java-home /opt/jdk-25
 ```
 
 The default stages a shared library and a regular static archive for
@@ -166,14 +166,33 @@ variant, and pass the same selection to the standalone validator.
 validates a temporary tree before it replaces an existing generated copy.
 
 Find headers under `dist/include`, libraries and pkg-config files under
-`dist/lib`, the isolated workers under `dist/libexec`, and runtime
-dependencies and license notices under `dist/share/sulfur`. Applications
-pass the corresponding worker path when configuring isolated execution.
-`manifest.json` lists artifact sizes, SHA-256 checksums, SONAMEs, and
-dependencies. The SDK uses the host Linux Vulkan loader and ICD, libcurl,
-Wayland, xkbcommon, and seccomp. A native Wayland session is needed to open
-windows. CPython and Temurin runtime files are staged along with their
-notices. The pinned releases and their upstream sources are recorded in
+`dist/lib`, workers under `dist/libexec`, and notices under
+`dist/share/sulfur/licenses`. The manifest records SHA-256 checksums, SONAMEs,
+and external runtime ABIs. The SDK uses the host Vulkan loader and ICD,
+libcurl, Wayland, xkbcommon, and seccomp. Native windows require a Wayland
+session. Provision CPython and Java separately for their adapters and workers.
+
+- The Python adapter requires CPython 3.15 with `libpython3.15.so.1.0` or the
+  free-threaded `libpython3.15t.so.1.0`, according to the SDK variant. Sulfur
+  discovers the standard library near the loaded library. To set a different
+  installation prefix, pass `sulfur_embed_python_config.home` or set
+  `SULFUR_PYTHON_HOME` before first initialization.
+- The Java adapter requires a compatible Java 25 runtime. Point the loader at
+  the runtime's `lib/server` directory. Sulfur resolves the runtime image from
+  the loaded `libjvm.so`.
+- Make external libraries discoverable with the host loader configuration or
+  `LD_LIBRARY_PATH`. Static consumers also supply the external library
+  directories with `-L` or `LIBRARY_PATH` when linking with `pkg-config --static`.
+- Use `sulfur_sandbox_create` for workers whose dependencies are visible through
+  the system loader configuration. With a separate runtime, pass its absolute
+  library directory to `sulfur_sandbox_create_with_runtime`. The worker uses it
+  during bootstrap. Landlock and seccomp restrict script execution after
+  initialization.
+- The structural validator checks artifacts, SONAMEs, and external dependency
+  metadata. The consumer test checks relocation, linking, adapter initialization
+  and worker startup with the provisioned runtimes.
+
+The pinned development builds and upstream sources are recorded in
 [MODULE.bazel](MODULE.bazel).
 
 ```bash

@@ -2,6 +2,7 @@
 #include <sulfur/embed/java.h>
 #include <sulfur/embed/javascript.h>
 #include <sulfur/embed/python.h>
+#include <sulfur/embed/sandbox.h>
 #include <sulfur/embed/webassembly.h>
 #include <sulfur/format/svg.h>
 #include <sulfur/format/x3d.h>
@@ -16,6 +17,9 @@
 #include <sulfur/window.h>
 
 #include <assert.h>
+#include <errno.h>
+#include <poll.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -114,8 +118,83 @@ static void check_graphics(void)
     assert(sulfur_graphics_context_destroy(graphics) == SULFUR_STATUS_SUCCESS);
 }
 
+static sulfur_sandbox_state wait_worker(sulfur_sandbox *worker, sulfur_sandbox_state pending)
+{
+    struct pollfd watch = {.fd = sulfur_sandbox_fd(worker),.events = POLLIN};
+    sulfur_sandbox_state state;
+    while ((state = sulfur_sandbox_poll(worker)) == pending) {
+        assert(poll(&watch,1,5000) == 1);
+    }
+    return state;
+}
+
+static void check_worker(const char *workers, const char *directory, const char *language)
+{
+    char path[4096];
+    assert(snprintf(path,sizeof(path),"%s/sulfur-embed-%s-worker",workers,language) < (int)sizeof(path));
+    sulfur_execution_policy policy;
+    assert(sulfur_execution_policy_default(SULFUR_EXECUTION_GAME_MOD,&policy) == SULFUR_STATUS_SUCCESS);
+    policy.limits.memory_bytes = (size_t)1536 << 20;
+    policy.limits.wall_time_ns = 4000000000U;
+    sulfur_sandbox *worker;
+    sulfur_sandbox_diagnostic diagnostic;
+    assert(sulfur_sandbox_create_with_runtime(path,"/nonexistent/sulfur-runtime",&policy,&worker,&diagnostic) ==
+        SULFUR_STATUS_INITIALIZATION_FAILED);
+    assert(worker == NULL && diagnostic.failure == SULFUR_SANDBOX_LAUNCH && diagnostic.system_error == ENOENT);
+    assert(sulfur_sandbox_create_with_runtime(path,directory,&policy,&worker,&diagnostic) == SULFUR_STATUS_SUCCESS);
+    const sulfur_sandbox_state started = wait_worker(worker,SULFUR_SANDBOX_STARTING);
+    if (started == SULFUR_SANDBOX_STOPPED) {
+        diagnostic = sulfur_sandbox_last_diagnostic(worker);
+        if (strcmp(language,"java") == 0 && sulfur_sandbox_discover().landlock_abi < 8 &&
+            diagnostic.failure == SULFUR_SANDBOX_LANDLOCK) {
+            printf("Java worker requires Landlock ABI 8; loaded the external JVM and verified the bootstrap diagnostic\n");
+            sulfur_sandbox_destroy(worker);
+            return;
+        }
+        fprintf(stderr,"%s worker failed (stage %d, errno %d, exit %d)\n",
+            language,diagnostic.failure,diagnostic.system_error,diagnostic.exit_code);
+    }
+    assert(started == SULFUR_SANDBOX_IDLE);
+    const bool python = strcmp(language,"python") == 0;
+    unsigned char packet[256];
+    size_t packet_size = 0;
+    if (python) {
+        const sulfur_embed_value fields[] = {
+            {.kind = SULFUR_EMBED_U64,.as.u64 = SULFUR_EMBED_EVALUATE},
+            {.kind = SULFUR_EMBED_NULL},
+            {.kind = SULFUR_EMBED_STRING,.as.string = {"6 * 7",5}},
+            {.kind = SULFUR_EMBED_BOOL,.as.boolean = true},
+        };
+        const sulfur_embed_value request = {.kind = SULFUR_EMBED_ARRAY,.as.array = {fields,4}};
+        assert(sulfur_embed_sandbox_encode(&request,packet,sizeof(packet),&packet_size) == SULFUR_STATUS_SUCCESS);
+    }
+    assert(sulfur_sandbox_submit(worker,packet,packet_size) == SULFUR_STATUS_SUCCESS);
+    assert(wait_worker(worker,SULFUR_SANDBOX_PENDING) == SULFUR_SANDBOX_REPLY);
+    sulfur_sandbox_reply reply;
+    assert(sulfur_sandbox_take_reply(worker,&reply) == SULFUR_STATUS_SUCCESS);
+    assert(reply.status == SULFUR_STATUS_SUCCESS);
+    if (python) {
+        sulfur_embed_value value;
+        assert(sulfur_embed_sandbox_decode(reply.data,reply.size,&value) == SULFUR_STATUS_SUCCESS);
+        int64_t result;
+        assert(value.kind == SULFUR_EMBED_ARRAY && value.as.array.count == 5);
+        assert(sulfur_embed_value_to_i64(&value.as.array.items[0],&result) == SULFUR_STATUS_SUCCESS && result == 42);
+        sulfur_embed_value_release(&value);
+    }
+    sulfur_sandbox_destroy(worker);
+    printf("%s worker initialized and answered with the external runtime\n",language);
+}
+
 static void check_adapters(void)
 {
+    const sulfur_embed_python_config missing = {.home = "/nonexistent/sulfur-python"};
+    const sulfur_embed_config unavailable = {.adapter_config = &missing};
+    sulfur_embed_context *invalid = NULL;
+    assert(sulfur_embed_context_create(sulfur_embed_python_adapter(),&unavailable,&invalid,NULL) == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_embed_context_initialize(invalid) == SULFUR_STATUS_INITIALIZATION_FAILED);
+    assert(strstr(sulfur_embed_last_diagnostic(invalid)->message,"compatible CPython") != NULL);
+    assert(sulfur_embed_context_destroy(invalid) == SULFUR_STATUS_SUCCESS);
+
     const sulfur_embed_adapter *const adapters[] = {
         sulfur_embed_javascript_adapter(), sulfur_embed_python_adapter(),
         sulfur_embed_webassembly_adapter(), sulfur_embed_java_adapter(),
@@ -148,10 +227,14 @@ static void check_adapters(void)
     sulfur_embed_registry_destroy(registry);
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
     check_primary();
     check_graphics();
     check_adapters();
+    if (argc == 4) {
+        check_worker(argv[1],argv[2],"python");
+        check_worker(argv[1],argv[3],"java");
+    }
     return 0;
 }

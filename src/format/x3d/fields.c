@@ -682,6 +682,7 @@ static const node_type node_types[] = {
     NODE(Color, color, IO(color, MFCOLOR)),
     NODE(ColorRGBA, color, IO(color, MFCOLORRGBA)),
     NODE(TextureCoordinate, texCoord, IO(point, MFVEC2F), IO(mapping, SFSTRING)),
+    NODE(MultiTextureCoordinate, texCoord, IO(texCoord, MFNODE)),
     NODE(Text, geometry, IO(string, MFSTRING), IO(fontStyle, SFNODE), FIELD(length, MFFLOAT),
         FIELD(maxExtent, SFFLOAT), FIELD(solid, SFBOOL)),
     NODE(FontStyle, fontStyle, FIELD(family, MFSTRING), FIELD(style, SFSTRING), FIELD(size, SFFLOAT),

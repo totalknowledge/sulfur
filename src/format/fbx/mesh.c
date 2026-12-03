@@ -83,7 +83,27 @@ sulfur_status fbx_convert_mesh(fbx_import *import, const ufbx_mesh *mesh, sulfur
         mesh->num_faces > (config->max_parser_bytes - mesh->num_indices * scratch_width) / (2U * sizeof(uint32_t))) {
         return fbx_fail(import, SULFUR_STATUS_INVALID_RANGE, SULFUR_FBX_DIAGNOSTIC_LIMIT, "geometry limits exceeded");
     }
-    const size_t scratch = mesh->num_indices * scratch_width + mesh->num_faces * (2U * sizeof(uint32_t));
+    size_t scratch = mesh->num_indices * scratch_width + mesh->num_faces * (2U * sizeof(uint32_t));
+    if (mesh->uv_sets.count >= UINT32_MAX ||
+        mesh->uv_sets.count > (config->max_parser_bytes - scratch) / sizeof(sulfur_mesh_input_attribute_set)) {
+        return fbx_fail(import, SULFUR_STATUS_INVALID_RANGE, SULFUR_FBX_DIAGNOSTIC_LIMIT, "UV set limit exceeded");
+    }
+    scratch += mesh->uv_sets.count * sizeof(sulfur_mesh_input_attribute_set);
+    for (size_t i = 0; i < mesh->uv_sets.count; ++i) {
+        const ufbx_vertex_vec2 *uv = &mesh->uv_sets.data[i].vertex_uv;
+        if (!uv->exists) {
+            continue;
+        }
+        if (mesh->num_indices > (config->max_parser_bytes - scratch) / sizeof(uint32_t)) {
+            return fbx_fail(import, SULFUR_STATUS_INVALID_RANGE, SULFUR_FBX_DIAGNOSTIC_LIMIT, "UV index limit exceeded");
+        }
+        scratch += mesh->num_indices * sizeof(uint32_t);
+        if (uv->values.count > UINT32_MAX ||
+            uv->values.count > (config->max_parser_bytes - scratch) / sizeof(sulfur_vec2f)) {
+            return fbx_fail(import, SULFUR_STATUS_INVALID_RANGE, SULFUR_FBX_DIAGNOSTIC_LIMIT, "UV value limit exceeded");
+        }
+        scratch += uv->values.count * sizeof(sulfur_vec2f);
+    }
     const size_t remaining = config->max_retained_bytes - import->asset->bytes;
     if (scratch >= config->max_parser_bytes || remaining == 0U ||
         import->vertices >= config->max_vertices || import->indices >= config->max_indices) {
@@ -105,6 +125,32 @@ sulfur_status fbx_convert_mesh(fbx_import *import, const ufbx_mesh *mesh, sulfur
         .polygon_planarity = 1.0};
     sulfur_status status = corners != NULL && sources != NULL && sizes != NULL && smoothing != NULL ?
         sulfur_mesh_builder_create(&options, NULL, 0, NULL, 0, &builder) : SULFUR_STATUS_ALLOCATION_FAILED;
+    sulfur_mesh_input_attribute_set *sets = mesh->uv_sets.count != 0 ? calloc(mesh->uv_sets.count, sizeof(*sets)) : NULL;
+    if (mesh->uv_sets.count != 0 && sets == NULL) {
+        status = SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    uint32_t set_count = 0;
+    for (size_t i = 0; i < mesh->uv_sets.count && status == SULFUR_STATUS_SUCCESS; ++i) {
+        const ufbx_uv_set *set = &mesh->uv_sets.data[i];
+        const ufbx_vertex_vec2 *uv = &set->vertex_uv;
+        if (!uv->exists) {
+            continue;
+        }
+        sulfur_vec2f *values = malloc(uv->values.count * sizeof(*values));
+        uint32_t *indices = malloc(mesh->num_indices * sizeof(*indices));
+        if (values == NULL || indices == NULL) {
+            free(values);
+            free(indices);
+            status = SULFUR_STATUS_ALLOCATION_FAILED;
+            break;
+        }
+        for (size_t j = 0; j < uv->values.count; ++j) {
+            values[j] = fbx_vec2(uv->values.data[j]);
+        }
+        sets[set_count++] = (sulfur_mesh_input_attribute_set){.kind = SULFUR_MESH_TEXCOORD, .set = (uint32_t)i + 1,
+            .name = set->name.data, .attribute = {.data = values, .byte_count = uv->values.count * sizeof(*values),
+                .count = (uint32_t)uv->values.count, .rate = SULFUR_MESH_ATTRIBUTE_CORNER, .indices = indices}};
+    }
     const sulfur_mesh_asset metadata = result->geometry;
     uint32_t section_count = 0;
     for (size_t i = 0; i < mesh->material_parts.count && status == SULFUR_STATUS_SUCCESS; ++i) {
@@ -131,6 +177,10 @@ sulfur_status fbx_convert_mesh(fbx_import *import, const ufbx_mesh *mesh, sulfur
                 if (!fbx_corner(mesh, uv, face.index_begin + k, corner)) {
                     status = SULFUR_STATUS_INVALID_ARGUMENT;
                     break;
+                }
+                for (uint32_t set = 0; set < set_count; ++set) {
+                    const ufbx_vertex_vec2 *source = &mesh->uv_sets.data[sets[set].set - 1].vertex_uv;
+                    ((uint32_t *)sets[set].attribute.indices)[corner_count] = source->indices.data[face.index_begin + k];
                 }
                 sources[corner_count++] = corner->source;
             }
@@ -162,6 +212,11 @@ sulfur_status fbx_convert_mesh(fbx_import *import, const ufbx_mesh *mesh, sulfur
             batch.colors = position;
             batch.colors.offset = offsetof(fbx_vertex, color);
         }
+        for (uint32_t set = 0; set < set_count; ++set) {
+            sets[set].attribute.index_count = corner_count;
+        }
+        batch.attribute_sets = sets;
+        batch.attribute_set_count = set_count;
         const double start = config->profile != NULL ? fbx_time() : 0.;
         status = sulfur_mesh_builder_append(builder, &batch);
         if (config->profile != NULL) {
@@ -169,6 +224,11 @@ sulfur_status fbx_convert_mesh(fbx_import *import, const ufbx_mesh *mesh, sulfur
         }
         ++section_count;
     }
+    for (uint32_t set = 0; set < set_count; ++set) {
+        free((void *)sets[set].attribute.indices);
+        free((void *)sets[set].attribute.data);
+    }
+    free(sets);
     free(smoothing);
     free(sizes);
     free(sources);
@@ -197,6 +257,7 @@ sulfur_status fbx_convert_mesh(fbx_import *import, const ufbx_mesh *mesh, sulfur
     import->asset->meshes[mesh->typed_id] = owned;
     import->asset->bytes += memory.retained_bytes;
     const sulfur_mesh_asset *geometry = sulfur_mesh_view(owned);
+    sulfur_mesh_mappings *source_mappings = fbx_alloc(import, 1, sizeof(*source_mappings));
     uint32_t *slots = fbx_alloc(import, geometry->section_count, sizeof(*slots));
     uint32_t *points = fbx_alloc(import, geometry->vertex_count, sizeof(*points));
     sulfur_vec3f *tangents = fbx_alloc(import, geometry->tangents != NULL ? geometry->vertex_count : 0U, sizeof(*tangents));
@@ -225,6 +286,8 @@ sulfur_status fbx_convert_mesh(fbx_import *import, const ufbx_mesh *mesh, sulfur
     result->material_slots = slots;
     result->control_points = points;
     result->tangents = tangents;
+    *source_mappings = mappings;
+    result->source_mappings = source_mappings;
     import->indices += geometry->index_count;
     import->vertices += geometry->vertex_count;
     return SULFUR_STATUS_SUCCESS;

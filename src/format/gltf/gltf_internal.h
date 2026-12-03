@@ -6,6 +6,8 @@
 #include <cgltf.h>
 #include "../asset_io_internal.h"
 
+enum { GLTF_MAX_DEPTH = 256, GLTF_MAX_NODES = 1048576 };
+
 typedef struct gltf_buffer {
     sulfur_asset_resource resource;
     const char *resolved, *effective;
@@ -22,6 +24,7 @@ struct sulfur_gltf_document {
     sulfur_gltf_diagnostic warning;
     asset_budget budget;
     const char *source;
+    char source_label[512];
     bool allocation_limit, interrupted, parsing;
 };
 
@@ -34,6 +37,7 @@ sulfur_status gltf_validate_structure(sulfur_gltf_document *document, sulfur_glt
 sulfur_status gltf_validate_layout(sulfur_gltf_document *document, sulfur_gltf_diagnostic *diagnostic);
 sulfur_status gltf_validate_values(sulfur_gltf_document *document, sulfur_gltf_diagnostic *diagnostic);
 sulfur_gltf_component_type gltf_component(cgltf_component_type type);
+sulfur_status gltf_node_transform(const cgltf_node *source, sulfur_scene_node *node);
 void gltf_inspect(sulfur_gltf_document *document, sulfur_gltf_format format);
 
 bool gltf_json_valid(const void *data, size_t size, const asset_deadline *deadline);

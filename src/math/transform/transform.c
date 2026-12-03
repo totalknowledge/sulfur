@@ -79,6 +79,68 @@ sulfur_status sulfur_transform_spatial_f64(const sulfur_spatial_transform *trans
     return SULFUR_STATUS_SUCCESS;
 }
 
+sulfur_status sulfur_transform_decompose_trs_f32(sulfur_mat4f transform,
+    sulfur_vec3f *translation, sulfur_quatf *rotation, sulfur_vec3f *scale)
+{
+    if (translation == NULL || rotation == NULL || scale == NULL ||
+        !sulfur_transform_is_affine_f32(transform)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    sulfur_vec3d axis[3];
+    double length[3];
+    unsigned present = 0, count = 0;
+    for (unsigned i = 0; i < 3; ++i) {
+        axis[i] = (sulfur_vec3d){transform.m[i], transform.m[4 + i], transform.m[8 + i]};
+        length[i] = sulfur_vec3d_length(axis[i]);
+        if (length[i] != 0.) {
+            axis[i] = sulfur_vec3d_scale(axis[i], 1. / length[i]);
+            present = i;
+            ++count;
+        }
+    }
+    for (unsigned i = 0; i < 3; ++i) {
+        if (fabs(sulfur_vec3d_dot(axis[i], axis[(i + 1) % 3])) > 1e-5) {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+    }
+    if (count == 0) {
+        axis[0] = (sulfur_vec3d){1, 0, 0};
+        axis[1] = (sulfur_vec3d){0, 1, 0};
+        axis[2] = (sulfur_vec3d){0, 0, 1};
+    } else if (count == 1) {
+        const sulfur_vec3d reference = fabs(axis[present].x) < 0.8 ?
+            (sulfur_vec3d){1, 0, 0} : (sulfur_vec3d){0, 1, 0};
+        axis[(present + 1) % 3] = sulfur_vec3d_cross(reference, axis[present]);
+        const sulfur_status status = sulfur_vec3d_normalize(axis[(present + 1) % 3], &axis[(present + 1) % 3]);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            return status;
+        }
+        axis[(present + 2) % 3] = sulfur_vec3d_cross(axis[present], axis[(present + 1) % 3]);
+    } else if (count == 2) {
+        for (unsigned i = 0; i < 3; ++i) {
+            if (length[i] == 0.) {
+                axis[i] = sulfur_vec3d_cross(axis[(i + 1) % 3], axis[(i + 2) % 3]);
+            }
+        }
+    } else if (sulfur_vec3d_dot(axis[0], sulfur_vec3d_cross(axis[1], axis[2])) < 0.) {
+        axis[0] = sulfur_vec3d_scale(axis[0], -1.);
+        length[0] = -length[0];
+    }
+    const sulfur_mat3f basis = {{(float)axis[0].x, (float)axis[1].x, (float)axis[2].x,
+        (float)axis[0].y, (float)axis[1].y, (float)axis[2].y,
+        (float)axis[0].z, (float)axis[1].z, (float)axis[2].z}};
+    const sulfur_vec3f scales = {(float)length[0], (float)length[1], (float)length[2]};
+    if (!isfinite(scales.x) || !isfinite(scales.y) || !isfinite(scales.z)) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    const sulfur_status status = sulfur_quatf_from_mat3(basis, rotation);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        *translation = (sulfur_vec3f){transform.m[3], transform.m[7], transform.m[11]};
+        *scale = scales;
+    }
+    return status;
+}
+
 sulfur_mat4f sulfur_transform_translation_f32(sulfur_vec3f offset)
 {
     return (sulfur_mat4f){{

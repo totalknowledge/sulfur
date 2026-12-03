@@ -355,9 +355,36 @@ static bool initialize_bridge(java_state *state)
     return !(*jni)->ExceptionCheck(jni);
 }
 
+static bool java_runtime_image(char path[static PATH_MAX], struct stat *image)
+{
+    void *address;
+    jint (JNICALL *create_vm)(JavaVM **, void **, void *) = JNI_CreateJavaVM;
+    static_assert(sizeof(address) == sizeof(create_vm));
+    memcpy(&address, &create_vm, sizeof(address));
+    Dl_info module;
+    if (dladdr(address, &module) == 0 || realpath(module.dli_fname, path) == NULL) {
+        return false;
+    }
+    const char suffix[] = "/server/libjvm.so";
+    const size_t length = strlen(path);
+    if (length < sizeof(suffix) - 1 || strcmp(path + length - sizeof(suffix) + 1, suffix) != 0) {
+        return false;
+    }
+    strcpy(path + length - sizeof(suffix) + 1, "/modules");
+    return stat(path, image) == 0 && S_ISREG(image->st_mode);
+}
+
 static sulfur_status initialize(void *user, sulfur_embed_diagnostic *diagnostic)
 {
     java_state *state = user;
+    char image_path[PATH_MAX];
+    struct stat image;
+    if (!java_runtime_image(image_path, &image)) {
+        diagnostic->kind = SULFUR_EMBED_ERROR_RUNTIME;
+        snprintf(diagnostic->message, sizeof(diagnostic->message),
+            "Cannot locate Java 25 runtime modules alongside the loaded libjvm.so");
+        return SULFUR_STATUS_INITIALIZATION_FAILED;
+    }
     if (atomic_flag_test_and_set(&jvm_started)) {
         diagnostic->kind = SULFUR_EMBED_ERROR_RUNTIME;
         snprintf(diagnostic->message, sizeof(diagnostic->message), "Only one JVM may be initialized per process");
@@ -384,7 +411,7 @@ static sulfur_status initialize(void *user, sulfur_embed_diagnostic *diagnostic)
         }
         diagnostic->kind = SULFUR_EMBED_ERROR_RUNTIME;
         diagnostic->native_code = status;
-        snprintf(diagnostic->message, sizeof(diagnostic->message), "Could not initialize the Java runtime or JNI bridge");
+        snprintf(diagnostic->message, sizeof(diagnostic->message), "Could not initialize a compatible Java 25 runtime or JNI bridge");
         return SULFUR_STATUS_INITIALIZATION_FAILED;
     }
     return SULFUR_STATUS_SUCCESS;
@@ -523,23 +550,9 @@ const sulfur_embed_adapter *sulfur_embed_java_adapter(void)
 
 int sulfur_embed_java_runtime_image_fd(void)
 {
-    void *address;
-    jint (JNICALL *create_vm)(JavaVM **, void **, void *) = JNI_CreateJavaVM;
-    static_assert(sizeof(address) == sizeof(create_vm));
-    memcpy(&address, &create_vm, sizeof(address));
-    Dl_info module;
     char path[PATH_MAX];
-    if (dladdr(address, &module) == 0 || realpath(module.dli_fname, path) == NULL) {
-        return -1;
-    }
-    const char suffix[] = "/server/libjvm.so";
-    const size_t length = strlen(path);
-    if (length < sizeof(suffix) - 1 || strcmp(path + length - sizeof(suffix) + 1, suffix) != 0) {
-        return -1;
-    }
-    strcpy(path + length - sizeof(suffix) + 1, "/modules");
     struct stat expected;
-    if (stat(path, &expected) != 0 || !S_ISREG(expected.st_mode)) {
+    if (!java_runtime_image(path, &expected)) {
         return -1;
     }
     DIR *files = opendir("/proc/self/fd");

@@ -268,6 +268,9 @@ static sulfur_status graphics_geometry_create(sulfur_graphics_context *context,
                 const float *source = &desc->normals[(size_t)i * 3U];
                 input = (sulfur_vec3f){source[0], source[1], source[2]};
             }
+            if (mesh != NULL && input.x == 0.f && input.y == 0.f && input.z == 0.f) {
+                input.z = 1.f;
+            }
             sulfur_vec3d unit;
             status = sulfur_vec3d_normalize((sulfur_vec3d){input.x, input.y, input.z}, &unit);
             if (status == SULFUR_STATUS_SUCCESS) {

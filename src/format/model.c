@@ -14,10 +14,8 @@
 
 struct sulfur_model {
     sulfur_fbx *fbx;
-    sulfur_obj *obj;
-    sulfur_scene_asset scene;
-    sulfur_scene_node node;
-    sulfur_scene_mesh mesh;
+    sulfur_scene *native;
+    const sulfur_gltf_scene_sources *gltf_sources;
 };
 
 static bool starts_json(const char *bytes, size_t size)
@@ -70,6 +68,43 @@ static sulfur_status resolve_obj(const char *path, size_t max_bytes, void *user,
     return status;
 }
 
+static void release_obj(void *resource)
+{
+    sulfur_obj_destroy(resource);
+}
+
+static sulfur_status obj_scene(sulfur_obj *obj, sulfur_scene **out)
+{
+    sulfur_scene *scene = NULL;
+    sulfur_status status = sulfur_scene_create(NULL, &scene);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_scene_own_resource(scene, obj, release_obj);
+    }
+    if (status != SULFUR_STATUS_SUCCESS) {
+        sulfur_scene_destroy(scene);
+        sulfur_obj_destroy(obj);
+        return status;
+    }
+    const sulfur_scene_mesh mesh = {.name = "Mesh", .geometry = *sulfur_obj_get_mesh(obj)};
+    sulfur_scene_node node = sulfur_scene_node_default();
+    node.name = "Mesh";
+    status = sulfur_scene_add_mesh(scene, &mesh, &node.mesh);
+    uint32_t definition, occurrence;
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_scene_add_definition(scene, &node, &definition);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_scene_instantiate(scene, definition, UINT32_MAX, &occurrence);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        (void)sulfur_scene_get_asset(scene);
+        *out = scene;
+    } else {
+        sulfur_scene_destroy(scene);
+    }
+    return status;
+}
+
 static sulfur_status load(const void *data, size_t size, const char *name, bool file, sulfur_model_format format,
     const sulfur_model_config *config, sulfur_model_diagnostic *diagnostic, sulfur_model **out)
 {
@@ -93,17 +128,29 @@ static sulfur_status load(const void *data, size_t size, const char *name, bool 
         sulfur_gltf_diagnostic *details = diagnostic != NULL ? &diagnostic->gltf : NULL;
         sulfur_status status = file ? sulfur_gltf_document_load_file(name, &opts, details, &document) :
             sulfur_gltf_document_load_memory(data, size, name, &opts, details, &document);
+        sulfur_scene *scene = NULL;
+        const sulfur_gltf_scene_sources *sources = NULL;
         if (status == SULFUR_STATUS_SUCCESS) {
-            const sulfur_status support = sulfur_gltf_document_validate(document, details);
-            if (support == SULFUR_STATUS_SUCCESS && details != NULL) {
-                *details = (sulfur_gltf_diagnostic){.kind = SULFUR_GLTF_DIAGNOSTIC_CONVERSION,
-                    .index = SULFUR_GLTF_NO_INDEX, .asset = {.status = SULFUR_STATUS_UNSUPPORTED}};
-                snprintf(details->asset.reason, sizeof(details->asset.reason), "glTF scene conversion is unavailable");
-                snprintf(details->asset.source, sizeof(details->asset.source), "%s", name != NULL ? name : "");
-            }
-            status = SULFUR_STATUS_UNSUPPORTED;
+            const size_t selected = config != NULL && config->gltf_scene_selection != 0 ?
+                config->gltf_scene_selection - 1 : SULFUR_GLTF_NO_INDEX;
+            status = sulfur_gltf_build_scene_with_sources(document, selected, details, &scene, &sources);
         }
         sulfur_gltf_document_destroy(document);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            sulfur_model *model = calloc(1, sizeof(*model));
+            if (model == NULL) {
+                sulfur_scene_destroy(scene);
+                if (details != NULL) {
+                    details->kind = SULFUR_GLTF_DIAGNOSTIC_CONVERSION;
+                    asset_diagnostic(&details->asset, SULFUR_ASSET_ALLOCATION_FAILED,
+                        SULFUR_STATUS_ALLOCATION_FAILED, "Cannot allocate common model");
+                }
+                return SULFUR_STATUS_ALLOCATION_FAILED;
+            }
+            model->native = scene;
+            model->gltf_sources = sources;
+            *out = model;
+        }
         return status;
     }
     if (format != SULFUR_MODEL_OBJ && format != SULFUR_MODEL_FBX) {
@@ -132,16 +179,11 @@ static sulfur_status load(const void *data, size_t size, const char *name, bool 
             opts.resolve_user = (void *)config;
         }
         sulfur_obj_diagnostic *details = diagnostic != NULL ? &diagnostic->obj : NULL;
-        status = file ? sulfur_obj_load_file(name, &opts, details, &model->obj) :
-            sulfur_obj_load_memory(data, size, name, &opts, details, &model->obj);
+        sulfur_obj *obj = NULL;
+        status = file ? sulfur_obj_load_file(name, &opts, details, &obj) :
+            sulfur_obj_load_memory(data, size, name, &opts, details, &obj);
         if (status == SULFUR_STATUS_SUCCESS) {
-            model->mesh = (sulfur_scene_mesh){.name = "Mesh", .geometry = *sulfur_obj_get_mesh(model->obj)};
-            const sulfur_mat4f identity = sulfur_mat4f_identity();
-            model->node = (sulfur_scene_node){.name = "Mesh", .parent = UINT32_MAX, .camera = UINT32_MAX,
-                .light = UINT32_MAX, .visible = true, .local = identity, .geometry_to_node = identity,
-                .rest = {.rotation = {0,0,0,1}, .scale = {1,1,1}}};
-            model->scene = (sulfur_scene_asset){.nodes = &model->node, .node_count = 1,
-                .meshes = &model->mesh, .mesh_count = 1};
+            status = obj_scene(obj, &model->native);
         }
     }
     if (status == SULFUR_STATUS_SUCCESS) *out = model;
@@ -215,14 +257,25 @@ sulfur_status sulfur_model_load_memory(const void *data, size_t size, const char
 
 const sulfur_scene_asset *sulfur_model_get_scene(const sulfur_model *model)
 {
-    return model == NULL ? NULL : model->fbx != NULL ? sulfur_fbx_get_scene(model->fbx) : &model->scene;
+    if (model == NULL) {
+        return NULL;
+    }
+    if (model->native != NULL) {
+        return sulfur_scene_get_asset(model->native);
+    }
+    return sulfur_fbx_get_scene(model->fbx);
+}
+
+const sulfur_gltf_scene_sources *sulfur_model_get_gltf_sources(const sulfur_model *model)
+{
+    return model != NULL ? model->gltf_sources : NULL;
 }
 
 void sulfur_model_destroy(sulfur_model *model)
 {
     if (model != NULL) {
+        sulfur_scene_destroy(model->native);
         sulfur_fbx_destroy(model->fbx);
-        sulfur_obj_destroy(model->obj);
         free(model);
     }
 }

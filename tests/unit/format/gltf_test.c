@@ -435,8 +435,9 @@ static void test_mesh_conversion(void **state)
         "{\"bufferView\":4,\"count\":4,\"componentType\":5123,\"normalized\":true,\"type\":\"VEC2\"},"
         "{\"bufferView\":5,\"count\":2,\"componentType\":5121,\"type\":\"SCALAR\"},"
         "{\"bufferView\":5,\"count\":5,\"componentType\":5121,\"type\":\"SCALAR\"}],"
+        "\"materials\":[{}],\"nodes\":[{\"mesh\":0},{\"mesh\":0}],\"scenes\":[{\"nodes\":[0,1]}],"
         "\"meshes\":[{\"name\":\"mixed\",\"primitives\":["
-        "{\"attributes\":{\"POSITION\":0,\"COLOR_0\":1,\"NORMAL\":2,\"TANGENT\":3,\"TEXCOORD_0\":4},\"mode\":6},"
+        "{\"attributes\":{\"POSITION\":0,\"COLOR_0\":1,\"NORMAL\":2,\"TANGENT\":3,\"TEXCOORD_0\":4,\"TEXCOORD_1\":4,\"COLOR_1\":1},\"mode\":6,\"material\":0},"
         "{\"attributes\":{\"POSITION\":0},\"indices\":5,\"mode\":2},"
         "{\"attributes\":{\"POSITION\":0},\"indices\":6,\"mode\":5}]}]}";
     uint8_t bytes[200] = {0};
@@ -478,6 +479,14 @@ static void test_mesh_conversion(void **state)
             memcpy(glb + 28 + padded, bytes, sizeof(bytes));
             assert_int_equal(sulfur_gltf_document_load_memory(glb, padded + 28U + sizeof(bytes), NULL, NULL, &diag,
                 &document), SUCCESS);
+            const sulfur_model_config model_config = {.format = SULFUR_MODEL_GLB};
+            sulfur_model *model;
+            assert_int_equal(sulfur_model_load_memory(glb, padded + 28U + sizeof(bytes), NULL, &model_config,
+                NULL, &model), SUCCESS);
+            const sulfur_scene_asset *scene = sulfur_model_get_scene(model);
+            assert_int_equal(scene->node_count, 2);
+            assert_int_equal(scene->mesh_count, 1);
+            sulfur_model_destroy(model);
         } else {
             sulfur_gltf_config config;
             sulfur_gltf_config_default(&config);
@@ -489,11 +498,38 @@ static void test_mesh_conversion(void **state)
                 &limited), SULFUR_STATUS_INVALID_RANGE);
             assert_null(limited);
             assert_int_equal(diag.kind, SULFUR_GLTF_DIAGNOSTIC_CONVERSION);
+            const sulfur_model_config model_config = {.gltf = &config};
+            sulfur_model *model;
+            assert_int_equal(sulfur_model_load_memory(json, (size_t)size, NULL, &model_config, NULL, &model), SUCCESS);
+            assert_int_equal(sulfur_model_get_scene(model)->mesh_count, 1);
+            sulfur_model_destroy(model);
+            char path[] = "/tmp/sulfur-model-XXXXXX";
+            const int fd = mkstemp(path);
+            assert_true(fd >= 0);
+            assert_int_equal(close(fd), 0);
+            write_file(path, json, (size_t)size);
+            assert_int_equal(sulfur_model_load_file(path, &model_config, NULL, &model), SUCCESS);
+            assert_int_equal(sulfur_model_get_scene(model)->mesh_count, 1);
+            sulfur_model_destroy(model);
+            assert_int_equal(unlink(path), 0);
         }
         sulfur_mesh *mesh;
         assert_int_equal(sulfur_gltf_build_mesh(document, 0, NULL, &diag, &mesh), SUCCESS);
+        sulfur_scene *scene;
+        assert_int_equal(sulfur_gltf_build_scene(document, SULFUR_GLTF_NO_INDEX, &diag, &scene), SUCCESS);
         sulfur_gltf_document_destroy(document);
-        assert_int_equal(f.releases, binary == 0 ? 1 : 0);
+        assert_int_equal(f.releases, binary == 0 ? 3 : 0);
+        const sulfur_scene_asset *published = sulfur_scene_get_asset(scene);
+        assert_int_equal(published->mesh_count, 1);
+        assert_int_equal(published->nodes[0].mesh, published->nodes[1].mesh);
+        assert_non_null(published->meshes[0].source_mappings);
+        sulfur_scene_instance *pose;
+        assert_int_equal(sulfur_scene_instance_create(published, &pose), SUCCESS);
+        sulfur_scene_destroy(scene);
+        assert_string_equal(sulfur_scene_node_mesh(pose, 0)->name, "mixed");
+        assert_ptr_equal(sulfur_scene_node_mesh(pose, 0), sulfur_scene_node_mesh(pose, 1));
+        assert_int_equal(sulfur_scene_instance_update(pose), SUCCESS);
+        sulfur_scene_instance_destroy(pose);
         const sulfur_mesh_asset *asset = sulfur_mesh_view(mesh);
         assert_int_equal(asset->section_count, 3);
         assert_int_equal(asset->index_count, 19);
@@ -507,6 +543,16 @@ static void test_mesh_conversion(void **state)
         assert_float_equal(asset->texcoords[first].x, 1.f, .00001f);
         assert_float_equal(asset->tangents[first].w, -1.f, .00001f);
         assert_float_equal(asset->normals[first].z, 1.f, .00001f);
+        assert_int_equal(asset->attribute_set_count, 2);
+        sulfur_mesh_attribute_set uv, color;
+        assert_int_equal(sulfur_mesh_asset_get_attribute_set(asset, SULFUR_MESH_TEXCOORD, 1, &uv), SUCCESS);
+        assert_int_equal(sulfur_mesh_asset_get_attribute_set(asset, SULFUR_MESH_COLOR, 1, &color), SUCCESS);
+        assert_int_equal(uv.source_indices[first], 0);
+        assert_int_equal(color.source_indices[asset->indices[6]], UINT32_MAX);
+        assert_float_equal(((const sulfur_vec4f *)color.data)[first].y, 128.f / 255.f, .00001f);
+        assert_true(asset->sections[0].source.present);
+        assert_int_equal(asset->sections[0].source.material, 0);
+        assert_int_equal(asset->sections[0].material, UINT32_MAX);
         sulfur_mesh_mappings map;
         assert_int_equal(sulfur_mesh_get_mappings(mesh, &map), SUCCESS);
         assert_int_equal(map.section_identities[2], 2);
@@ -517,15 +563,116 @@ static void test_mesh_conversion(void **state)
         sulfur_mesh_quality quality;
         assert_int_equal(sulfur_mesh_asset_validate(asset,
             &(sulfur_mesh_validation){.checks = SULFUR_MESH_CHECK_GEOMETRY}, &quality), SUCCESS);
+        assert_true(quality.unreferenced_vertices > 0);
         assert_int_equal(quality.degenerate_triangles, 2);
         sulfur_mesh_destroy(mesh);
     }
+}
+
+static void test_scene_selection_and_transforms(void **state)
+{
+    (void)state;
+    static const char json[] = "{\"asset\":{\"version\":\"2.0\"},\"scene\":1,"
+        "\"scenes\":[{\"nodes\":[3]},{\"nodes\":[0,2]},{}],"
+        "\"cameras\":[{\"type\":\"perspective\",\"perspective\":{\"yfov\":1,\"znear\":0.1}}],"
+        "\"accessors\":[{\"componentType\":5126,\"count\":1,\"type\":\"SCALAR\",\"min\":[0],\"max\":[0]},"
+        "{\"componentType\":5126,\"count\":1,\"type\":\"VEC3\"}],"
+        "\"animations\":[{\"samplers\":[{\"input\":0,\"output\":1}],\"channels\":["
+        "{\"sampler\":0,\"target\":{\"node\":0,\"path\":\"translation\"}},"
+        "{\"sampler\":0,\"target\":{\"node\":3,\"path\":\"translation\"}}]}],"
+        "\"nodes\":[{\"name\":\"parent\",\"children\":[1],\"translation\":[2,0,0],"
+        "\"rotation\":[0,0,0.70710678,0.70710678],\"scale\":[2,3,1]},"
+        "{\"name\":\"child\",\"matrix\":[-1,0,0,0,0,2,0,0,0,0,1,0,1,0,0,1]},"
+        "{\"name\":\"root\",\"camera\":0,\"translation\":[0,4,0]},{\"name\":\"other\"}]}";
+    sulfur_gltf_document *document;
+    assert_int_equal(load(json, NULL, NULL, &document), SUCCESS);
+    sulfur_scene *explicit_scene;
+    assert_int_equal(sulfur_gltf_build_scene(document, 0, NULL, &explicit_scene), SUCCESS);
+    assert_string_equal(sulfur_scene_get_asset(explicit_scene)->nodes[0].name, "other");
+    sulfur_scene_destroy(explicit_scene);
+    assert_int_equal(sulfur_gltf_build_scene(document, 2, NULL, &explicit_scene), SUCCESS);
+    assert_int_equal(sulfur_scene_get_asset(explicit_scene)->node_count, 0);
+    sulfur_scene_destroy(explicit_scene);
+    assert_int_equal(sulfur_gltf_build_scene(document, 3, NULL, &explicit_scene), SULFUR_STATUS_INVALID_RANGE);
+    sulfur_gltf_document_destroy(document);
+
+    sulfur_model *model;
+    assert_int_equal(sulfur_model_load_memory(json, strlen(json), NULL, NULL, NULL, &model), SUCCESS);
+    sulfur_model *selected;
+    const sulfur_model_config opts = {.format = SULFUR_MODEL_GLTF, .gltf_scene_selection = 1};
+    assert_int_equal(sulfur_model_load_memory(json, strlen(json), NULL, &opts, NULL, &selected), SUCCESS);
+    assert_string_equal(sulfur_model_get_scene(selected)->nodes[0].name, "other");
+    sulfur_model_destroy(selected);
+    const sulfur_scene_asset *asset = sulfur_model_get_scene(model);
+    assert_int_equal(asset->node_count, 3);
+    assert_int_equal(asset->nodes[1].parent, 0);
+    assert_int_equal(asset->nodes[2].parent, UINT32_MAX);
+    assert_int_equal(asset->axes.up, SULFUR_SCENE_AXIS_POSITIVE_Y);
+    assert_float_equal(asset->nodes[1].rest.scale.x, -1.f, .0001f);
+    sulfur_scene_instance *a, *b;
+    assert_int_equal(sulfur_scene_instance_create(asset, &a), SUCCESS);
+    assert_int_equal(sulfur_scene_instance_create(asset, &b), SUCCESS);
+    const sulfur_gltf_scene_sources *sources = sulfur_model_get_gltf_sources(model);
+    assert_non_null(sources);
+    assert_int_equal(sources->scene, 1);
+    uint32_t root_definition;
+    assert_int_equal(sulfur_scene_get_occurrence_definition(asset, 2, &root_definition), SUCCESS);
+    sulfur_model_destroy(model);
+    assert_int_equal(sources->nodes[root_definition].node, 2);
+    assert_int_equal(sources->nodes[root_definition].links.camera, 0);
+    assert_int_equal(sources->channel_count, 1);
+    assert_int_equal(sources->channels[0].target.node, 0);
+    assert_int_equal(sources->channels[0].target.output_accessor, 1);
+    sulfur_mat4d world;
+    assert_int_equal(sulfur_scene_instance_update(a), SUCCESS);
+    assert_int_equal(sulfur_scene_instance_get_world_f64(a, 1, &world, NULL), SUCCESS);
+    assert_float_equal(world.m[3], 2., .0001);
+    assert_float_equal(world.m[7], 2., .0001);
+    assert_float_equal(world.m[4], -2., .0001);
+    assert_int_equal(sulfur_scene_instance_set_local(a, 0, sulfur_mat4f_identity()), SUCCESS);
+    assert_int_equal(sulfur_scene_instance_update(a), SUCCESS);
+    assert_int_equal(sulfur_scene_instance_get_world_f64(a, 1, &world, NULL), SUCCESS);
+    assert_float_equal(world.m[3], 1., .0001);
+    assert_int_equal(sulfur_scene_instance_update(b), SUCCESS);
+    assert_int_equal(sulfur_scene_instance_get_world_f64(b, 1, &world, NULL), SUCCESS);
+    assert_float_equal(world.m[3], 2., .0001);
+    sulfur_scene_instance_destroy(a);
+    sulfur_scene_instance_destroy(b);
+}
+
+static void test_hierarchy_errors(void **state)
+{
+    (void)state;
+    const char *invalid[] = {
+        "{\"asset\":{\"version\":\"2.0\"},\"nodes\":[{\"children\":[1]}]}",
+        "{\"asset\":{\"version\":\"2.0\"},\"nodes\":[{\"children\":[1,1]},{}]}",
+        "{\"asset\":{\"version\":\"2.0\"},\"nodes\":[{\"children\":[1]},{\"children\":[0]}]}",
+        "{\"asset\":{\"version\":\"2.0\"},\"nodes\":[{},{\"children\":[0]},{\"children\":[0]}]}",
+        "{\"asset\":{\"version\":\"2.0\"},\"scenes\":[{\"nodes\":[0,0]}],\"nodes\":[{}]}",
+    };
+    for (size_t i = 0; i < sizeof(invalid) / sizeof(*invalid); ++i) {
+        sulfur_gltf_document *document;
+        assert_int_equal(load(invalid[i], NULL, NULL, &document), SULFUR_STATUS_INVALID_ARGUMENT);
+        assert_null(document);
+    }
+    char deep[8192];
+    size_t length = (size_t)snprintf(deep,sizeof(deep),"{\"asset\":{\"version\":\"2.0\"},\"nodes\":[");
+    for (unsigned i = 1; i <= 256; ++i) {
+        length += (size_t)snprintf(deep+length,sizeof(deep)-length,"{\"children\":[%u]},",i);
+    }
+    snprintf(deep+length,sizeof(deep)-length,"{}]}");
+    sulfur_gltf_document *document;
+    sulfur_gltf_diagnostic diagnostic;
+    assert_int_equal(load(deep, NULL, &diagnostic, &document), SULFUR_STATUS_INVALID_RANGE);
+    assert_string_equal(diagnostic.property, "nodes");
+    assert_null(document);
 }
 
 int main(void)
 {
     const struct CMUnitTest tests[] = {cmocka_unit_test(test_asset), cmocka_unit_test(test_resolver),
         cmocka_unit_test(test_filesystem), cmocka_unit_test(test_json), cmocka_unit_test(test_accessors),
-        cmocka_unit_test(test_tight_sparse_matrix), cmocka_unit_test(test_glb), cmocka_unit_test(test_mesh_conversion)};
+        cmocka_unit_test(test_tight_sparse_matrix), cmocka_unit_test(test_glb), cmocka_unit_test(test_mesh_conversion),
+        cmocka_unit_test(test_scene_selection_and_transforms), cmocka_unit_test(test_hierarchy_errors)};
     return cmocka_run_group_tests(tests, NULL, NULL);
 }

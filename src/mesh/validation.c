@@ -113,6 +113,10 @@ bool sulfur_mesh_sections_compatible(const sulfur_mesh_section *first, const sul
            first->has_back_material == second->has_back_material &&
            (!first->has_back_material || first->back_material == second->back_material) &&
            first->single_sided == second->single_sided &&
+           first->source.present == second->source.present &&
+           (!first->source.present || (first->source.mesh == second->source.mesh &&
+               first->source.primitive == second->source.primitive && first->source.material == second->source.material &&
+               first->source.morph_target_count == second->source.morph_target_count)) &&
            first->topology == second->topology && first->first_index <= second->first_index &&
            first->index_count == second->first_index - first->first_index &&
            mesh_same_string(first->object, second->object) && mesh_same_string(first->group, second->group);
@@ -223,6 +227,17 @@ static uint64_t asset_vertex_hash(const sulfur_mesh_asset *asset, const sulfur_v
                                   sulfur_mesh_float_key(t.z)),
             sulfur_mesh_float_key(t.w));
     }
+    if (asset->fog_depths != NULL) {
+        hash = sulfur_mesh_hash_word(hash, sulfur_mesh_float_key(asset->fog_depths[index]));
+    }
+    for (uint32_t set = 0; set < asset->attribute_set_count; ++set) {
+        const sulfur_mesh_attribute_set *attribute = &asset->attribute_sets[set];
+        const size_t width = attribute->kind == SULFUR_MESH_TEXCOORD ? 2 : 4;
+        const float *components = (const float *)attribute->data + index * width;
+        for (size_t j = 0; j < width; ++j) {
+            hash = sulfur_mesh_hash_word(hash, sulfur_mesh_float_key(components[j]));
+        }
+    }
     return hash_finish(hash);
 }
 
@@ -233,12 +248,26 @@ static bool vec4_equal(sulfur_vec4f a, sulfur_vec4f b)
 
 static bool asset_vertex_equal(const sulfur_mesh_asset *asset, const sulfur_vec4f *tangents, uint32_t a, uint32_t b)
 {
-    return vec3_equal(asset->positions[a], asset->positions[b]) &&
-           (asset->normals == NULL || vec3_equal(asset->normals[a], asset->normals[b])) &&
-           (asset->texcoords == NULL ||
-            (asset->texcoords[a].x == asset->texcoords[b].x && asset->texcoords[a].y == asset->texcoords[b].y)) &&
-           (asset->colors == NULL || vec4_equal(asset->colors[a], asset->colors[b])) &&
-           (tangents == NULL || vec4_equal(tangents[a], tangents[b]));
+    if (!vec3_equal(asset->positions[a], asset->positions[b]) ||
+        (asset->normals != NULL && !vec3_equal(asset->normals[a], asset->normals[b])) ||
+        (asset->texcoords != NULL &&
+            (asset->texcoords[a].x != asset->texcoords[b].x || asset->texcoords[a].y != asset->texcoords[b].y)) ||
+        (asset->colors != NULL && !vec4_equal(asset->colors[a], asset->colors[b])) ||
+        (tangents != NULL && !vec4_equal(tangents[a], tangents[b])) ||
+        (asset->fog_depths != NULL && asset->fog_depths[a] != asset->fog_depths[b])) {
+        return false;
+    }
+    for (uint32_t i = 0; i < asset->attribute_set_count; ++i) {
+        const sulfur_mesh_attribute_set *attribute = &asset->attribute_sets[i];
+        const size_t width = attribute->kind == SULFUR_MESH_TEXCOORD ? 2 : 4;
+        const float *data = attribute->data;
+        for (size_t component = 0; component < width; ++component) {
+            if (data[a * width + component] != data[b * width + component]) {
+                return false;
+            }
+        }
+    }
+    return true;
 }
 
 static sulfur_status check_quality(const sulfur_mesh_asset *asset, const sulfur_mesh_mappings *mappings,
@@ -282,6 +311,12 @@ static sulfur_status check_quality(const sulfur_mesh_asset *asset, const sulfur_
     const sulfur_mesh_vertex_source *vertex_sources = mappings != NULL ? mappings->vertices : NULL;
     for (uint32_t i = 0U; i < asset->section_count; ++i) {
         const sulfur_mesh_section section = asset->sections[i];
+        if (section.topology == SULFUR_MESH_LINES) {
+            for (uint32_t j = 0; j < section.index_count; j += 2) {
+                const uint32_t *line = asset->indices + section.first_index + j;
+                quality->degenerate_lines += vec3_equal(asset->positions[line[0]], asset->positions[line[1]]);
+            }
+        }
         if (section.topology != SULFUR_MESH_TRIANGLES) {
             continue;
         }
@@ -337,11 +372,19 @@ sulfur_status sulfur_mesh_asset_validate(const sulfur_mesh_asset *asset, const s
         !materials_valid(asset->materials, asset->material_count, asset->images, asset->image_count)) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
+    const sulfur_status attribute_status = mesh_validate_sets(asset);
+    if (attribute_status != SULFUR_STATUS_SUCCESS) {
+        return attribute_status;
+    }
     const sulfur_mesh_attribute_lengths *lengths = validation != NULL ? validation->lengths : NULL;
     if (lengths != NULL && (lengths->positions != asset->vertex_count ||
                             lengths->normals != (asset->normals != NULL ? asset->vertex_count : 0U) ||
                             lengths->texcoords != (asset->texcoords != NULL ? asset->vertex_count : 0U) ||
-                            lengths->colors != (asset->colors != NULL ? asset->vertex_count : 0U))) {
+                            lengths->colors != (asset->colors != NULL ? asset->vertex_count : 0U) ||
+                            (lengths->tangents != 0U && (lengths->tangents != asset->vertex_count ||
+                                (asset->tangents == NULL && (validation->mappings == NULL ||
+                                    validation->mappings->tangents == NULL)))) ||
+                            (lengths->fog_depths != 0U && (asset->fog_depths == NULL || lengths->fog_depths != asset->vertex_count)))) {
         return SULFUR_STATUS_INVALID_RANGE;
     }
     const sulfur_mesh_mappings *maps = validation != NULL ? validation->mappings : NULL;

@@ -13,10 +13,6 @@ _RUNTIME = {
         "//conditions:default": ["@cpython_embed//:lib/libpython3.15.so.1.0"],
     }),
 }
-_RUNPATH = {
-    "embed-java": ["/../share/sulfur/java/lib/server"],
-    "embed-python": ["/../share/sulfur/python/lib"],
-}
 _WORKERS = {
     "embed-javascript": [],
     "embed-python": ["SULFUR_SANDBOX_PYTHON"],
@@ -52,7 +48,7 @@ def _archive(stem, owners):
         target_compatible_with = _LINUX_X86_64,
     )
 
-def _shared(stem, archive, shared_deps, system_deps, runtime = [], search = []):
+def _shared(stem, archive, shared_deps, system_deps, runtime = []):
     directory, _, basename = stem.rpartition("/")
     shared = (directory + "/" if directory else "") + "lib%s.so.%s" % (basename, SULFUR_RELEASE_VERSION)
     cc_binary(
@@ -67,7 +63,7 @@ def _shared(stem, archive, shared_deps, system_deps, runtime = [], search = []):
             "-Wl,--version-script,$(location :sdk_exports)",
             "-Wl,--whole-archive,$(location %s),--no-whole-archive" % archive,
         ] + ["$(location %s)" % dep for dep in shared_deps] + ["$(locations %s)" % dep for dep in runtime] +
-             ["-Wl,-rpath,$$ORIGIN%s" % directory for directory in [""] + search] + system_deps,
+             ["-Wl,-rpath,$$ORIGIN"] + system_deps,
         target_compatible_with = _LINUX_X86_64,
     )
     return ":" + shared
@@ -83,7 +79,7 @@ def sdk_libraries():
         _archive(stem, spec["owners"])
         runtime = [":sdk_" + key + "_runtime_link"] if key in _RUNTIME else []
         shared = _shared(stem, ":" + stem, [_shared_label(dep) for dep in spec["requires"]],
-                         spec["linkopts"], runtime, _RUNPATH.get(key, []))
+                         spec["linkopts"], runtime)
         native.alias(name = "libsulfur_" + key.replace("-", "_") + "_shared", actual = shared)
         if key not in _WORKERS:
             monolithic_owners.extend(spec["owners"])
@@ -96,7 +92,7 @@ def sdk_libraries():
         runtime = [":sdk_" + key + "_runtime_link"] if key in _RUNTIME else []
         spec = SDK_LIBRARIES[key]
         _shared("monolithic/" + stem, ":" + stem, [":libsulfur.so." + SULFUR_RELEASE_VERSION],
-                spec["linkopts"], runtime, ["/.." + path for path in _RUNPATH.get(key, [])])
+                spec["linkopts"], runtime)
         worker_archives = [":" + stem, ":sulfur-embed", ":sulfur-core"]
         cc_binary(
             name = "sdk_" + key + "_worker",
@@ -107,7 +103,6 @@ def sdk_libraries():
             copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
             linkopts = ["$(location %s)" % dep for dep in worker_archives] +
                        ["$(locations %s)" % dep for dep in runtime] +
-                       ["-Wl,-rpath,$$ORIGIN%s" % path for path in _RUNPATH.get(key, [])] +
                        spec["linkopts"] + SDK_LIBRARIES["embed"]["linkopts"],
             target_compatible_with = _LINUX_X86_64,
         )

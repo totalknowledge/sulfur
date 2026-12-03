@@ -7,6 +7,7 @@
 #include <fcntl.h>
 #include <inttypes.h>
 #include <linux/landlock.h>
+#include <limits.h>
 #include <linux/seccomp.h>
 #include <signal.h>
 #include <spawn.h>
@@ -15,6 +16,7 @@
 #include <string.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -72,7 +74,8 @@ static sulfur_status validate_policy(const sulfur_execution_policy *policy, sulf
     return SULFUR_STATUS_SUCCESS;
 }
 
-static int launch_worker(const char *path, const sulfur_execution_limits *limits, int worker_fd, pid_t *pid)
+static int launch_worker(const char *path, const char *runtime_directory,
+    const sulfur_execution_limits *limits, int worker_fd, pid_t *pid)
 {
     posix_spawn_file_actions_t files;
     int error = posix_spawn_file_actions_init(&files);
@@ -113,7 +116,11 @@ static int launch_worker(const char *path, const sulfur_execution_limits *limits
         snprintf(wall, sizeof(wall), "%" PRIu64, limits->wall_time_ns);
         snprintf(output, sizeof(output), "%zu", limits->output_bytes);
         char *argv[] = {(char *)path, parent, memory, cpu, wall, output, NULL};
-        char *environment[] = {"LANG=C", NULL};
+        char search[sizeof("LD_LIBRARY_PATH=") + PATH_MAX];
+        if (runtime_directory != NULL) {
+            snprintf(search, sizeof(search), "LD_LIBRARY_PATH=%s", runtime_directory);
+        }
+        char *environment[] = {"LANG=C", runtime_directory != NULL ? search : NULL, NULL};
         error = posix_spawn(pid, path, &files, &attr, argv, environment);
     }
     if (attr_error == 0) {
@@ -188,7 +195,8 @@ static void stop(sulfur_sandbox *sandbox, sulfur_sandbox_failure failure, int er
     reap(sandbox, WNOHANG);
 }
 
-sulfur_status sulfur_sandbox_create(const char *worker_path, const sulfur_execution_policy *policy,
+sulfur_status sulfur_sandbox_create_with_runtime(const char *worker_path, const char *library_directory,
+    const sulfur_execution_policy *policy,
     sulfur_sandbox **out, sulfur_sandbox_diagnostic *diagnostic)
 {
     sulfur_sandbox_diagnostic local;
@@ -202,6 +210,21 @@ sulfur_status sulfur_sandbox_create(const char *worker_path, const sulfur_execut
     *out = NULL;
     if (worker_path == NULL || worker_path[0] != '/') {
         return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    char canonical[PATH_MAX];
+    if (library_directory != NULL) {
+        if (library_directory[0] != '/' || strpbrk(library_directory, ":;$") != NULL) {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        struct stat info;
+        if (realpath(library_directory, canonical) == NULL || stat(canonical, &info) != 0) {
+            diagnostic->failure = SULFUR_SANDBOX_LAUNCH;
+            diagnostic->system_error = errno;
+            return SULFUR_STATUS_INITIALIZATION_FAILED;
+        }
+        if (!S_ISDIR(info.st_mode) || strpbrk(canonical, ":;$") != NULL) {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
     }
     const sulfur_status status = validate_policy(policy, diagnostic);
     if (status != SULFUR_STATUS_SUCCESS) {
@@ -227,7 +250,8 @@ sulfur_status sulfur_sandbox_create(const char *worker_path, const sulfur_execut
     if (error == 0) {
         const int worker_fd = fcntl(pair[1], F_DUPFD_CLOEXEC, SANDBOX_WORKER_FD + 1);
         sandbox->launched_ns = monotonic_ns();
-        error = worker_fd < 0 ? errno : launch_worker(worker_path, &policy->limits, worker_fd, &sandbox->pid);
+        error = worker_fd < 0 ? errno : launch_worker(worker_path,
+            library_directory != NULL ? canonical : NULL, &policy->limits, worker_fd, &sandbox->pid);
         if (worker_fd >= 0) {
             close(worker_fd);
         }
@@ -255,6 +279,12 @@ sulfur_status sulfur_sandbox_create(const char *worker_path, const sulfur_execut
     sandbox->remaining_events = policy->limits.events;
     *out = sandbox;
     return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_sandbox_create(const char *worker_path, const sulfur_execution_policy *policy,
+    sulfur_sandbox **out, sulfur_sandbox_diagnostic *diagnostic)
+{
+    return sulfur_sandbox_create_with_runtime(worker_path, NULL, policy, out, diagnostic);
 }
 
 int sulfur_sandbox_fd(const sulfur_sandbox *sandbox)

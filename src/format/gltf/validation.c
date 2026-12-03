@@ -44,18 +44,19 @@ static sulfur_status validate_graph(sulfur_gltf_document *document, sulfur_gltf_
         return SULFUR_STATUS_SUCCESS;
     }
     asset_budget *budget = &document->budget;
-    if (!asset_charge(&budget->temporary, data->nodes_count, budget->limits.max_temporary_bytes)) {
+    const size_t bytes = data->nodes_count * sizeof(uint32_t);
+    if (data->nodes_count > GLTF_MAX_NODES || data->scenes_count >= UINT32_MAX ||
+        !asset_charge(&budget->temporary, bytes, budget->limits.max_temporary_bytes)) {
         return gltf_failure(diagnostic, SULFUR_GLTF_DIAGNOSTIC_STRUCTURE, SULFUR_GLTF_NO_INDEX, "nodes",
-            SULFUR_ASSET_AGGREGATE_LIMIT, SULFUR_STATUS_INVALID_RANGE, "Node validation exceeds temporary byte limit");
+            SULFUR_ASSET_AGGREGATE_LIMIT, SULFUR_STATUS_INVALID_RANGE, "Node validation exceeds hierarchy or byte limit");
     }
-    uint8_t *visited = calloc(data->nodes_count, 1);
+    uint32_t *depths = calloc(data->nodes_count, sizeof(*depths));
     sulfur_status status = SULFUR_STATUS_SUCCESS;
-    if (visited == NULL) {
-        budget->temporary -= data->nodes_count;
+    if (depths == NULL) {
+        budget->temporary -= bytes;
         return gltf_failure(diagnostic, SULFUR_GLTF_DIAGNOSTIC_STRUCTURE, SULFUR_GLTF_NO_INDEX, "nodes",
             SULFUR_ASSET_ALLOCATION_FAILED, SULFUR_STATUS_ALLOCATION_FAILED, "Cannot allocate graph validation state");
     }
-    size_t work = 0;
     for (size_t i = 0; i < data->nodes_count && status == SULFUR_STATUS_SUCCESS; ++i) {
         const cgltf_node *node = &data->nodes[i];
         if (node->has_matrix && (node->has_translation || node->has_rotation || node->has_scale)) {
@@ -63,29 +64,60 @@ static sulfur_status validate_graph(sulfur_gltf_document *document, sulfur_gltf_
                 "Matrix and TRS cannot coexist on the same node");
             break;
         }
-        const cgltf_node *at = node;
-        while (at != NULL && visited[at - data->nodes] == 0) {
-            visited[at - data->nodes] = 1;
-            at = at->parent;
-            if (++work % 1024 == 0 && gltf_checkpoint(document, diagnostic) != SULFUR_STATUS_SUCCESS) {
-                status = diagnostic->asset.status;
+        sulfur_scene_node transform = sulfur_scene_node_default();
+        status = gltf_node_transform(node, &transform);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            status = gltf_failure(diagnostic, SULFUR_GLTF_DIAGNOSTIC_STRUCTURE, i, "nodes.transform",
+                SULFUR_ASSET_FAILURE_NONE, status, "Node transform must be finite affine TRS with a unit quaternion");
+            break;
+        }
+        if (i % 1024 == 0) {
+            status = gltf_checkpoint(document, diagnostic);
+            if (status != SULFUR_STATUS_SUCCESS) {
                 break;
             }
         }
-        if (status != SULFUR_STATUS_SUCCESS) {
-            break;
+        const cgltf_node *at = node;
+        uint32_t chain = 0;
+        while (at != NULL && depths[at - data->nodes] == 0) {
+            depths[at - data->nodes] = UINT32_MAX;
+            at = at->parent;
+            ++chain;
         }
-        if (at != NULL && visited[at - data->nodes] == 1) {
+        if (at != NULL && depths[at - data->nodes] == UINT32_MAX) {
             status = invalid(diagnostic, SULFUR_GLTF_DIAGNOSTIC_STRUCTURE, (size_t)(at - data->nodes), "nodes",
                 "Node hierarchy contains a cycle");
             break;
         }
-        for (at = node; at != NULL && visited[at - data->nodes] == 1; at = at->parent) {
-            visited[at - data->nodes] = 2;
+        uint32_t depth = chain + (at != NULL ? depths[at - data->nodes] : 0);
+        if (depth > GLTF_MAX_DEPTH) {
+            status = gltf_failure(diagnostic, SULFUR_GLTF_DIAGNOSTIC_STRUCTURE, i, "nodes",
+                SULFUR_ASSET_AGGREGATE_LIMIT, SULFUR_STATUS_INVALID_RANGE, "Node hierarchy exceeds 256 levels");
+            break;
+        }
+        for (at = node; at != NULL && depths[at - data->nodes] == UINT32_MAX; at = at->parent) {
+            depths[at - data->nodes] = depth--;
         }
     }
-    free(visited);
-    budget->temporary -= data->nodes_count;
+    memset(depths, 0, bytes);
+    size_t work = 0;
+    for (size_t i = 0; i < data->scenes_count && status == SULFUR_STATUS_SUCCESS; ++i) {
+        const cgltf_scene *scene = &data->scenes[i];
+        for (size_t j = 0; j < scene->nodes_count; ++j) {
+            const size_t root = (size_t)(scene->nodes[j] - data->nodes);
+            if (depths[root] == i + 1) {
+                status = invalid(diagnostic, SULFUR_GLTF_DIAGNOSTIC_STRUCTURE, i, "scenes.nodes",
+                    "Scene lists a root more than once");
+                break;
+            }
+            depths[root] = (uint32_t)(i + 1);
+            if (++work % 1024 == 0 && (status = gltf_checkpoint(document, diagnostic)) != SULFUR_STATUS_SUCCESS) {
+                break;
+            }
+        }
+    }
+    free(depths);
+    budget->temporary -= bytes;
     return status;
 }
 

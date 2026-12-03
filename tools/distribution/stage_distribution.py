@@ -11,8 +11,8 @@ import sys
 import tempfile
 
 from distribution import (
-    ADAPTERS, LICENSES, LICENSE_ROOT, PYTHON_NOTICES, ROOT, RUNTIME_ROOT, VERSION, configuration, configuration_arguments,
-    elf_properties, inventory, manifest, pkgconfig, run,
+    ADAPTERS, LICENSES, LICENSE_ROOT, PYTHON_NOTICES, ROOT, VERSION, configuration, configuration_arguments,
+    inventory, manifest, pkgconfig, run,
 )
 from validate_distribution import validate
 
@@ -26,9 +26,7 @@ def bazel_outputs(config, args):
         *(f"sdk_{name}_worker" for name in config.libraries if name in ADAPTERS),
     }
     if "embed-python" in config.libraries:
-        labels.update(("sdk_python_runtime", "sdk_python_notices"))
-    if "embed-java" in config.libraries:
-        labels.add("sdk_java_runtime")
+        labels.add("sdk_python_notices")
     for library in inventory(config):
         if config.static:
             labels.add(archive_target(library))
@@ -63,29 +61,6 @@ def repository_path(path):
     return Path(*path.parts[2:]) if path.parts[0] == "external" else path
 
 
-def relocate_python_runtime(path):
-    paths = elf_properties(path)
-    for group in paths["RUNPATH"] + paths["RPATH"]:
-        entries = group.split(":")
-        if "/tools/deps/lib" not in entries:
-            continue
-        relative = ":".join(dict.fromkeys("$ORIGIN" if entry == "/tools/deps/lib" else entry for entry in entries))
-        original = group.encode() + b"\0"
-        replacement = relative.encode() + b"\0"
-        with tempfile.TemporaryDirectory() as temporary:
-            strings = Path(temporary) / "dynstr"
-            subprocess.run(["objcopy", "--dump-section", f".dynstr={strings}", path, Path(temporary) / "runtime"],
-                           check=True)
-            table = strings.read_bytes()
-            if table.count(original) != 1 or len(replacement) > len(original):
-                raise ValueError(f"could not relocate Python runtime search path in {path}")
-            strings.write_bytes(table.replace(original, replacement.ljust(len(original), b"\0")))
-            mode = path.stat().st_mode
-            path.chmod(mode | 0o200)
-            subprocess.run(["objcopy", "--update-section", f".dynstr={strings}", path], check=True)
-            path.chmod(mode)
-
-
 def stage(output, config, execroot, outputs):
     def copy(source, destination):
         target = output / destination
@@ -118,19 +93,6 @@ def stage(output, config, execroot, outputs):
 
     for notice in outputs.get("sdk_python_notices", []):
         copy(notice, PYTHON_NOTICES / notice.name)
-
-    for runtime in ("python", "java"):
-        for source in outputs.get(f"sdk_{runtime}_runtime", []):
-            relative = repository_path(source)
-            if relative.parts[0] == "legal":
-                copy(source, LICENSE_ROOT / "Temurin" / Path(*relative.parts[1:]))
-                continue
-            target = RUNTIME_ROOT / runtime / relative
-            copy(source, target)
-            if runtime == "python" and (relative.name.endswith(".so") or ".so." in relative.name):
-                relocate_python_runtime(output / target)
-            if runtime == "python" and len(relative.parts) == 3 and relative.name == "LICENSE.txt":
-                copy(source, LICENSE_ROOT / "CPython-LICENSE")
 
     for file, contents in pkgconfig(config).items():
         target = output / file

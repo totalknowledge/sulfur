@@ -199,6 +199,9 @@ typedef struct sulfur_mesh_bounds {
 sulfur_status sulfur_mesh_bounds_f32(const sulfur_vec3f *positions, uint32_t count,
                                       sulfur_mesh_bounds *bounds);
 
+sulfur_status sulfur_geometry_planar_texcoords_f32(const sulfur_vec3f *positions, uint32_t vertex_count,
+    const uint32_t *indices, uint32_t index_count, sulfur_vec2f *texcoords);
+
 typedef enum sulfur_mesh_topology {
     SULFUR_MESH_TRIANGLES,
     SULFUR_MESH_LINES,
@@ -247,6 +250,18 @@ typedef struct sulfur_geometry_coordinate_map {
 
 sulfur_status sulfur_geometry_map_coordinates(const sulfur_geometry_coordinate_map *source,
     sulfur_geometry_vertices output, uint32_t *triangles, sulfur_mesh_bounds *bounds);
+
+typedef struct sulfur_surface_tangent_desc {
+    const sulfur_vec3f *positions, *normals;
+    const sulfur_vec2f *texcoords;
+    uint32_t vertex_count;
+    const uint32_t *indices;
+    uint32_t index_count;
+    size_t max_temporary_bytes;
+} sulfur_surface_tangent_desc;
+
+sulfur_status sulfur_surface_tangents_generate(const sulfur_surface_tangent_desc *surface,
+    sulfur_vec4f *corner_tangents);
 
 typedef enum sulfur_primitive_surface {
     SULFUR_PRIMITIVE_SURFACE,
