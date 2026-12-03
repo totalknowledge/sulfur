@@ -215,6 +215,7 @@ cc_library(
         "src/audio/resource.c",
         "src/audio/sound.c",
         "src/audio/source.c",
+        "src/audio/synth.c",
     ],
     hdrs = ["include/sulfur/audio.h", "src/audio/audio_internal.h"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],

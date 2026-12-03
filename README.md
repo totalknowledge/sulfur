@@ -2937,6 +2937,32 @@ clip times onto timeline frames, and `pitch` onto
 `//tests/unit/audio:sound_test` covers sharing, scheduling, looping, gaps,
 mixing and offline playback.
 
+### MIDI instrument synthesis
+
+A `sulfur_audio_synth` turns MIDI channel messages into samples without any
+file format code. `sulfur_audio_synth_create` fixes the output format, the
+number of voices and the capacity of its event queue.
+`sulfur_audio_synth_send` queues one channel message at a timeline frame, in
+nondecreasing frame order; a full queue returns
+`SULFUR_STATUS_RESOURCE_BUSY` and system messages return
+`SULFUR_STATUS_UNSUPPORTED`. `sulfur_audio_synth_render` renders consecutive
+windows into any sample type and layout and applies each message at its exact
+frame. `sulfur_audio_synth_advance` moves the timeline forward without output,
+for seeking. `sulfur_audio_synth_generate` is a `sulfur_audio_generate_fn`, so
+`sulfur_audio_sound_create_generator` turns a synth into a sound with gain,
+pitch, lifecycle events and mixing; reset the synth with
+`sulfur_audio_synth_reset` before starting that sound again.
+
+It handles note on and off, program change, pitch bend over two semitones,
+and controllers 7 (volume), 10 (pan), 11 (expression), 64 (sustain), 120 (all
+sound off), 121 (reset controllers) and 123 (all notes off). Each General MIDI
+program family has a waveform (sine, triangle, sawtooth, square or noise)
+with an attack, decay, sustain and release envelope; channel 10 plays
+percussion from tuned sines and noise. When every voice is busy, a new note
+takes the oldest released voice, then the oldest voice. Noise comes from a
+per-synth generator, so output is deterministic. Only create and destroy
+allocate. Sample-based instruments such as SoundFont banks are planned.
+
 Platform backends translate these descriptions at their boundaries. The
 PipeWire column is implemented; the WASAPI and AAudio columns are planned:
 

@@ -242,6 +242,21 @@ sulfur_status sulfur_audio_sound_render(sulfur_audio_sound *sound, uint64_t fram
 sulfur_status sulfur_audio_sound_mix(sulfur_audio_sound *sound, uint64_t frame,
                                      const sulfur_audio_buffer_view *destination);
 
+typedef struct sulfur_audio_synth sulfur_audio_synth;
+
+sulfur_status sulfur_audio_synth_create(const sulfur_audio_format *format, size_t voice_count, size_t event_capacity,
+                                        sulfur_audio_synth **synth);
+void sulfur_audio_synth_destroy(sulfur_audio_synth *synth);
+sulfur_status sulfur_audio_synth_reset(sulfur_audio_synth *synth);
+sulfur_status sulfur_audio_synth_send(sulfur_audio_synth *synth, uint64_t frame, uint8_t status, uint8_t data1,
+                                      uint8_t data2);
+sulfur_status sulfur_audio_synth_advance(sulfur_audio_synth *synth, uint64_t frame);
+sulfur_status sulfur_audio_synth_render(sulfur_audio_synth *synth, uint64_t frame,
+                                        const sulfur_audio_buffer_view *destination);
+sulfur_status sulfur_audio_synth_generate(void *synth, uint64_t frame, const sulfur_audio_buffer_view *destination,
+                                          size_t *frames_generated);
+sulfur_status sulfur_audio_synth_active_voices(const sulfur_audio_synth *synth, size_t *count);
+
 typedef struct sulfur_audio_mixer sulfur_audio_mixer;
 
 sulfur_status sulfur_audio_mixer_create(const sulfur_audio_format *format, size_t sound_capacity,
