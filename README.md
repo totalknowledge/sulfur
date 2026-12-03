@@ -1214,7 +1214,7 @@ and each Shape's local material bindings.
 
 | Texture feature | Static scene support |
 | --- | --- |
-| ImageTexture | PNG, JPEG and supported image data URIs, ordered URL fallback through the application resolver, `description`, `load`, and independent `repeatS` and `repeatT` |
+| ImageTexture | PNG and JPEG from data URIs or ordered relative and absolute URLs through the shared Asset resolver, `description`, `load`, and independent `repeatS` and `repeatT` |
 | PixelTexture | Empty SFImage and intensity, intensity-alpha, RGB and RGBA pixels, bottom-origin coordinates and nearest filtering |
 | TextureProperties | Per-axis repeat and clamp boundary modes for unbordered textures |
 | TextureTransform | One per Appearance, with `center`, `rotation`, `scale`, `translation` and X3D 4.0 `mapping`. Supports DEF/USE, zero and negative scale, and document angle units. |
@@ -1241,11 +1241,16 @@ canonical texture node ID and mapping name for a material node or USE alias.
 `sulfur_x3d_get_binding` exposes a loaded texture's shared image index.
 Unavailable IDs are `UINT32_MAX`. The converted model owns its images and retains
 this metadata after the parsed document is destroyed. Release its Scene instances
-and renderers before destroying the model. Applications resolve relative URLs
-against the document's effective location. Conversion limits each image to 4096
-pixels per dimension and 32 MiB decoded, and retains at most 256 images totaling
-128 MiB per composed scene by default. An unavailable ImageTexture produces a diagnostic and the
-affected surface uses its untextured contribution. PNG decoding retains
+and renderers before destroying the model. Relative URLs use the effective
+location of the document that supplied the field value, including prototype
+defaults and instance overrides. Failed alternatives remain visible as recovered
+diagnostics when a later URL succeeds. An unavailable ImageTexture leaves the
+surface untextured and counts as unsupported. X3D and glTF share PNG and JPEG
+decoding and reuse equivalent immutable images within each import. Each texture
+keeps its own sampling settings. X3D bounds acquisitions by the composition
+transfer budget and limits each image to 4096 pixels per dimension and 32 MiB
+decoded. By default, a composed scene retains up to 256 images and 128 MiB of
+image resources. PNG decoding retains
 numerical samples when gamma or chromaticities change the color representation.
 [X3D Texturing](https://www.web3d.org/specifications/X3Dv4/ISO-IEC19775-1v4-IS/Part01/components/texturing.html) ·
 [X3D 3.3 lighting](https://www.web3d.org/documents/specifications/19775-1/V3.3/Part01/components/lighting.html#LightingModel)

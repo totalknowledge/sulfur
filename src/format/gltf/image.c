@@ -71,10 +71,9 @@ static sulfur_status load_image(sulfur_gltf_document *document, const sulfur_glt
     asset_budget *budget = &document->budget;
     const size_t prior_retained = budget->retained;
     const size_t source_limit = smaller(config->max_image_source_bytes, budget->limits.max_resource_bytes);
-    size_t temporary = budget->limits.max_temporary_bytes - budget->temporary;
-    const char *media = source->mime_type;
+    const size_t temporary = budget->limits.max_temporary_bytes - budget->temporary;
+    const bool data = source->uri != NULL && strncmp(source->uri, "data:", 5) == 0;
     const char *name = source->name;
-    char uri_media[64];
     asset_uri_resource acquired = {0};
     size_t allocation = 0, location_bytes = 0;
     gltf_image_location *location = &document->images->locations[index];
@@ -88,26 +87,8 @@ static sulfur_status load_image(sulfur_gltf_document *document, const sulfur_glt
         }
         acquired.resource = (sulfur_asset_resource){.data = (const uint8_t *)view->buffer->data + view->offset,
             .size = view->size};
-    } else if (strncmp(source->uri, "data:", 5) == 0) {
+    } else if (data) {
         snprintf(diagnostic->asset.reference, sizeof(diagnostic->asset.reference), "data URI");
-        const size_t embedded = budget->limits.max_embedded_bytes - budget->embedded;
-        const size_t limit = smaller(source_limit, smaller(embedded, temporary != 0 ? temporary - 1 : 0));
-        uint8_t *data = NULL;
-        size_t size = 0;
-        status = asset_data_uri_decode_until(source->uri, limit, uri_media, &data, &size, &allocation, &budget->deadline);
-        if (status == SULFUR_STATUS_SUCCESS) {
-            acquired.resource = (sulfur_asset_resource){data, size, asset_release_buffer, NULL};
-            budget->embedded += size;
-            if ((media != NULL && strcmp(media, uri_media) != 0) || *uri_media == '\0') {
-                status = SULFUR_STATUS_INVALID_ARGUMENT;
-            }
-            media = uri_media;
-        }
-        if (status != SULFUR_STATUS_SUCCESS) {
-            const sulfur_asset_failure interruption = asset_deadline_check(&budget->deadline);
-            asset_diagnostic(&diagnostic->asset, interruption != SULFUR_ASSET_FAILURE_NONE ? interruption :
-                SULFUR_ASSET_INVALID_DATA_URI, status, "Cannot decode an image data URI with the declared MIME type");
-        }
     } else {
         snprintf(diagnostic->asset.reference, sizeof(diagnostic->asset.reference), "%s", source->uri);
         const asset_uri_policy uri_policy = {document->source, config->asset_root, config->resolve_relative,
@@ -120,33 +101,35 @@ static sulfur_status load_image(sulfur_gltf_document *document, const sulfur_glt
             allocation = acquired.resource.size;
         }
     }
-    sulfur_image *image = NULL;
-    sulfur_image_info info;
-    bool alpha = false;
+    asset_decoded_image candidate = {0};
+    uint32_t shared = UINT32_MAX;
     char *path = NULL;
     if (status == SULFUR_STATUS_SUCCESS) {
-        const size_t available = smaller(config->max_decoded_image_bytes - *decoded,
-            budget->limits.max_retained_bytes - budget->retained);
-        const size_t individual = smaller(available, config->max_image_decoded_bytes);
-        if (individual < 4 || acquired.resource.size > source_limit || allocation >= temporary) {
+        const size_t individual = smaller(budget->limits.max_retained_bytes,
+            smaller(config->max_decoded_image_bytes, config->max_image_decoded_bytes));
+        if (individual < 4 || allocation >= temporary) {
             status = SULFUR_STATUS_INVALID_RANGE;
         } else {
             const sulfur_image_limits limits = {.max_source_bytes = source_limit, .max_decoded_bytes = individual,
-                .max_dimension = config->max_image_dimension, .max_temporary_bytes = temporary - allocation,
-                .max_jpeg_coefficient_bytes = temporary - allocation};
-            status = asset_image_decode_texture(acquired.resource.data, acquired.resource.size, media, &limits,
-                &budget->deadline, &image);
+                .max_dimension = config->max_image_dimension, .max_temporary_bytes = temporary,
+                .max_jpeg_coefficient_bytes = temporary};
+            status = asset_image_decode_resource(&acquired.resource, data ? source->uri : NULL, source->mime_type,
+                true, allocation, budget->limits.max_embedded_bytes, &budget->embedded, &limits,
+                &budget->deadline, &candidate);
         }
         if (status == SULFUR_STATUS_SUCCESS) {
-            status = asset_image_info(image, &info, &alpha);
-        }
-        if (status == SULFUR_STATUS_SUCCESS) {
+            for (uint32_t i = 0; i < document->images->count; ++i) {
+                if (asset_image_equal(document->images->entries[i].image, candidate.image)) {
+                    shared = i;
+                    break;
+                }
+            }
             status = copy_location(acquired.resolved, &location->resolved, budget, &location_bytes);
         }
         if (status == SULFUR_STATUS_SUCCESS) {
             status = copy_location(acquired.effective, &location->effective, budget, &location_bytes);
         }
-        if (status == SULFUR_STATUS_SUCCESS) {
+        if (status == SULFUR_STATUS_SUCCESS && shared == UINT32_MAX) {
             status = copy_location(name, &path, budget, &location_bytes);
         }
         if (status != SULFUR_STATUS_SUCCESS) {
@@ -154,7 +137,8 @@ static sulfur_status load_image(sulfur_gltf_document *document, const sulfur_glt
             asset_diagnostic(&diagnostic->asset, interrupted != SULFUR_ASSET_FAILURE_NONE ? interrupted :
                 status == SULFUR_STATUS_RESOURCE_BUSY ? SULFUR_ASSET_CANCELLED :
                 status == SULFUR_STATUS_INVALID_RANGE ? SULFUR_ASSET_RESOURCE_LIMIT :
-                status == SULFUR_STATUS_ALLOCATION_FAILED ? SULFUR_ASSET_ALLOCATION_FAILED : SULFUR_ASSET_INVALID_RESPONSE,
+                status == SULFUR_STATUS_ALLOCATION_FAILED ? SULFUR_ASSET_ALLOCATION_FAILED :
+                data ? SULFUR_ASSET_INVALID_DATA_URI : SULFUR_ASSET_INVALID_RESPONSE,
                 status, "Cannot decode PNG or JPEG image within limits using its declared MIME type");
         }
     }
@@ -165,22 +149,30 @@ static sulfur_status load_image(sulfur_gltf_document *document, const sulfur_glt
         status = gltf_checkpoint(document, diagnostic);
     }
     if (status == SULFUR_STATUS_SUCCESS) {
-        const size_t pixels = asset_image_retained_bytes(&info);
-        const size_t metadata = sizeof(sulfur_image) + location_bytes;
-        if (!asset_charge(&budget->retained, pixels, budget->limits.max_retained_bytes) ||
-            !asset_charge(&budget->retained, metadata, budget->limits.max_retained_bytes) ||
-            !asset_charge(decoded, pixels, config->max_decoded_image_bytes)) {
+        size_t retained = prior_retained;
+        size_t decoded_bytes = *decoded;
+        const size_t pixels = shared == UINT32_MAX ? asset_image_retained_bytes(&candidate.info) : 0;
+        const size_t object = shared == UINT32_MAX ? sizeof(sulfur_image) : 0;
+        const size_t limit = budget->limits.max_retained_bytes;
+        if (!asset_charge(&retained, pixels, limit) || !asset_charge(&retained, object, limit) ||
+            !asset_charge(&retained, location_bytes, limit) ||
+            !asset_charge(&decoded_bytes, pixels, config->max_decoded_image_bytes)) {
             status = asset_diagnostic(&diagnostic->asset, SULFUR_ASSET_AGGREGATE_LIMIT, SULFUR_STATUS_INVALID_RANGE,
                 "Decoded image exceeds retained image resource budget");
+        } else {
+            budget->retained = retained;
+            *decoded = decoded_bytes;
         }
     }
-    if (status == SULFUR_STATUS_SUCCESS) {
-        location->index = document->images->count++;
-        document->images->entries[location->index] = (sulfur_mesh_image){.path = path, .image = image, .has_transparency = alpha};
+    if (status == SULFUR_STATUS_SUCCESS && shared == UINT32_MAX) {
+        shared = document->images->count++;
+        document->images->entries[shared] = (sulfur_mesh_image){.path = path, .image = candidate.image,
+            .has_transparency = candidate.transparent};
     } else {
-        sulfur_image_destroy(image);
+        sulfur_image_destroy(candidate.image);
         free(path);
     }
+    if (status == SULFUR_STATUS_SUCCESS) location->index = shared;
     return status;
 }
 

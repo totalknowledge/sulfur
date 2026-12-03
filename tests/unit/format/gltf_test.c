@@ -739,11 +739,19 @@ static void test_image_resources(void **state)
     assert_int_equal(external.releases, 1);
 
     external = (fixture){.data = encoded.data, .size = encoded.size, .expected_reference = "pixels.png"};
-    snprintf(json, sizeof(json), "{\"asset\":{\"version\":\"2.0\"},\"images\":[{\"uri\":\"pixels.png\"}]}");
+    snprintf(json, sizeof(json), "{\"asset\":{\"version\":\"2.0\"},\"images\":["
+        "{\"uri\":\"pixels.png\"},{\"name\":\"Embedded map\",\"uri\":\"%s\"}]}", png);
+    config.max_decoded_image_bytes = 60;
     assert_int_equal(load(json, &config, &diagnostic, &document), SUCCESS);
     assert_int_equal(sulfur_gltf_get_image(document, 0, &source), SUCCESS);
     assert_string_equal(source.resolved, "https://example.invalid/buffer");
     assert_string_equal(source.effective, "https://example.invalid/effective");
+    sulfur_gltf_image_info embedded;
+    assert_int_equal(sulfur_gltf_get_image(document, 1, &embedded), SUCCESS);
+    assert_string_equal(embedded.name, "Embedded map");
+    assert_string_equal(embedded.uri, png);
+    assert_ptr_equal(embedded.image, source.image);
+    assert_null(embedded.effective);
     assert_int_equal(external.releases, 1);
     sulfur_gltf_document_destroy(document);
     external.cancel = true;

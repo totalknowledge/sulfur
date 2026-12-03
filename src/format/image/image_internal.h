@@ -1,6 +1,7 @@
 #ifndef SULFUR_FORMAT_IMAGE_INTERNAL_H
 #define SULFUR_FORMAT_IMAGE_INTERNAL_H
 
+#include <sulfur/format/asset.h>
 #include <sulfur/format/image.h>
 
 struct asset_deadline;
@@ -11,7 +12,14 @@ struct sulfur_image {
     uint8_t *data_pixels;
     sulfur_image_png_info png;
     sulfur_image_jpeg_info jpeg;
+    uint64_t texture_hash;
 };
+
+typedef struct asset_decoded_image {
+    sulfur_image *image;
+    sulfur_image_info info;
+    bool transparent;
+} asset_decoded_image;
 
 static inline sulfur_status check_image_limits(uint32_t width, uint32_t height, const sulfur_image_limits *limits)
 {
@@ -40,5 +48,10 @@ unsigned asset_image_source_components(const sulfur_image *image);
 sulfur_status asset_image_decode_texture(const void *bytes, size_t size, const char *media,
     const sulfur_image_limits *limits, const struct asset_deadline *deadline, sulfur_image **image);
 sulfur_status asset_image_info(const sulfur_image *image, sulfur_image_info *info, bool *has_alpha);
+sulfur_status asset_image_decode_resource(const sulfur_asset_resource *resource, const char *data_uri,
+    const char *media, bool ignore_color_metadata, size_t temporary_source_bytes, size_t embedded_limit,
+    size_t *embedded_bytes, const sulfur_image_limits *limits, const struct asset_deadline *deadline,
+    asset_decoded_image *decoded);
+bool asset_image_equal(const sulfur_image *a, const sulfur_image *b);
 
 #endif

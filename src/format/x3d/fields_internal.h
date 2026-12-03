@@ -35,6 +35,8 @@ uint32_t x3d_document_name_scope(const sulfur_x3d_document *document,uint32_t id
 uint32_t x3d_document_proto_root(const sulfur_x3d_document *document,uint32_t id);
 uint32_t x3d_document_original_node(const sulfur_x3d_document *document,uint32_t id);
 const char *x3d_document_node_source(const sulfur_x3d_document *document,uint32_t id);
+const char *x3d_document_url_source(const sulfur_x3d_document *document, uint32_t id, const char *field,
+    sulfur_x3d_document_diagnostic *diagnostic);
 uint32_t x3d_document_dependency_depth(const sulfur_x3d_document *document,uint32_t id);
 const char *x3d_document_proto_failure(const sulfur_x3d_document *document,uint32_t id);
 const sulfur_x3d_document_diagnostic *x3d_document_proto_diagnostics(const sulfur_x3d_document *document,uint32_t id,

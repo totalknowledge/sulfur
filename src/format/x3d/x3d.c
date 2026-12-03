@@ -1420,10 +1420,83 @@ static sulfur_status pixel_image(const sulfur_x3d_image_field *image, const sulf
     return status;
 }
 
+static void bind_texture_image(struct composition *composition, uint32_t index, bool backdrop,
+    struct x3d_binding *binding)
+{
+    binding->texture.image = binding->published.image = index;
+    binding->texture.enabled = true;
+    if (!backdrop) composition->images[index].backdrop_only = false;
+}
+
+static uint32_t find_texture_path(const struct composition *composition, const char *path)
+{
+    for (uint32_t i = 0; path != NULL && i < composition->image_count; ++i) {
+        const char *cached = composition->images[i].path;
+        if (cached != NULL && strcmp(cached, path) == 0) return i;
+    }
+    return UINT32_MAX;
+}
+
+static sulfur_status retain_texture_image(struct composition *composition, const asset_decoded_image *decoded,
+    const char *path, bool backdrop, uint32_t *index)
+{
+    for (uint32_t i = 0; i < composition->image_count; ++i) {
+        if (asset_image_equal(composition->images[i].image, decoded->image)) {
+            sulfur_image_destroy(decoded->image);
+            *index = i;
+            return SULFUR_STATUS_SUCCESS;
+        }
+    }
+    size_t retained = composition->image_bytes;
+    const size_t limit = composition->config->composition.max_image_bytes;
+    const size_t path_bytes = path != NULL ? strlen(path) + 1 : 0;
+    if (composition->image_count >= X3D_IMAGE_COUNT || !asset_charge(&retained, sizeof(sulfur_image), limit) ||
+        !asset_charge(&retained, asset_image_retained_bytes(&decoded->info), limit) ||
+        !asset_charge(&retained, path_bytes, limit)) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    char *name = path != NULL ? strdup(path) : NULL;
+    if (path != NULL && name == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+    composition->image_bytes = retained;
+    *index = composition->image_count++;
+    composition->images[*index] = (sulfur_mesh_image){.path = name, .image = decoded->image,
+        .has_transparency = decoded->transparent, .backdrop_only = backdrop};
+    return SULFUR_STATUS_SUCCESS;
+}
+
 static sulfur_status resolve_texture_image(struct conversion *conversion, const sulfur_x3d_node *node,
     const sulfur_x3d_field *value, bool packed, bool backdrop, struct x3d_binding *binding)
 {
     if (value == NULL || value->count == 0) {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    struct composition *composition = conversion->composition;
+    sulfur_image_limits limits = {.max_dimension = X3D_IMAGE_DIMENSION, .max_source_bytes = X3D_IMAGE_SOURCE_BYTES,
+        .max_decoded_bytes = 32U << 20, .max_temporary_bytes = 64U << 20, .max_jpeg_coefficient_bytes = 32U << 20,
+        .retain_png_samples = true};
+    const size_t retained_limit = composition->config->composition.max_image_bytes;
+    if (retained_limit < limits.max_decoded_bytes) limits.max_decoded_bytes = retained_limit;
+    if (packed) {
+        const size_t available = composition->config->composition.max_image_bytes - composition->image_bytes;
+        if (available < limits.max_decoded_bytes) limits.max_decoded_bytes = available;
+        asset_decoded_image decoded = {0};
+        uint32_t index;
+        sulfur_status status = SULFUR_STATUS_INVALID_RANGE;
+        if (limits.max_decoded_bytes >= 4 && composition->image_count < X3D_IMAGE_COUNT)
+            status = pixel_image(&value->value.image, &limits, &decoded.image);
+        if (status == SULFUR_STATUS_SUCCESS)
+            status = asset_image_info(decoded.image, &decoded.info, &decoded.transparent);
+        if (status == SULFUR_STATUS_SUCCESS)
+            status = retain_texture_image(composition, &decoded, NULL, backdrop, &index);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            sulfur_image_destroy(decoded.image);
+            if (status != SULFUR_STATUS_ALLOCATION_FAILED)
+                conversion_diagnostic(conversion->diagnostic, SULFUR_X3D_DIAGNOSTIC_LIMIT, node, "image",
+                    "PixelTexture exceeds configured dimension or decoded image limits");
+            return status;
+        }
+        binding->texture_components = value->value.image.components;
+        bind_texture_image(composition, index, backdrop, binding);
         return SULFUR_STATUS_SUCCESS;
     }
     size_t url_offset = 0;
@@ -1434,160 +1507,86 @@ static sulfur_status resolve_texture_image(struct conversion *conversion, const 
         if (previous->type == SULFUR_X3D_MFSTRING && (strcmp(previous->name,"url") == 0 ||
             (length > 3 && strcmp(previous->name + length - 3,"Url") == 0))) url_offset += previous->count;
     }
-    struct composition *composition = conversion->composition;
-    const size_t available = composition->config->composition.max_image_bytes - composition->image_bytes;
-    sulfur_image_limits limits = {.max_dimension = X3D_IMAGE_DIMENSION, .max_source_bytes = X3D_IMAGE_SOURCE_BYTES,
-        .max_decoded_bytes = available < (32U << 20) ? available : (32U << 20),
-        .max_temporary_bytes = 64U << 20, .max_jpeg_coefficient_bytes = 32U << 20, .retain_png_samples = true};
-    sulfur_image *image = NULL;
-    char *path = NULL;
-    sulfur_status status = SULFUR_STATUS_SUCCESS;
-    if (packed) {
-        if (limits.max_decoded_bytes < 4 || composition->image_count >= X3D_IMAGE_COUNT) {
-            status = SULFUR_STATUS_INVALID_RANGE;
-        } else {
-            status = pixel_image(&value->value.image, &limits, &image);
-        }
-        binding->texture_components = value->value.image.components;
-    } else {
-        char failures[144] = {0};
-        size_t written = 0;
-        sulfur_x3d_document_diagnostic attempts[8];
-        size_t attempt_count = 0, omitted = 0;
-        for (size_t i = 0; i < value->count; ++i) {
-            const char *url = value->value.strings[i];
-            const bool data = strncmp(url, "data:", 5) == 0;
-            const bool legacy = composition->config->resolve_relative == NULL;
-            for (uint32_t j = 0; legacy && !data && j < composition->image_count; ++j) {
-                const sulfur_mesh_image *cached = &composition->images[j];
-                if (cached->path != NULL && strcmp(cached->path, url) == 0) {
-                    binding->texture_components = asset_image_source_components(cached->image);
-                    binding->texture.image = binding->published.image = j;
-                    binding->texture.enabled = true;
-                    if (!backdrop) composition->images[j].backdrop_only = false;
-                    return SULFUR_STATUS_SUCCESS;
-                }
-            }
-            if (limits.max_decoded_bytes < 4 || composition->image_count >= X3D_IMAGE_COUNT) {
-                snprintf(failures + written, sizeof(failures) - written, "%sURL %zu: image resource limit",
-                    written != 0 ? "; " : "", i + 1);
-                break;
-            }
-            const char *phase = "decode";
-            sulfur_asset_location location = {0};
-            sulfur_x3d_document_diagnostic attempt = {0};
-            if (data) {
-                status = sulfur_image_decode_data_uri_with_limits(url, &limits, &image);
-            } else {
-                sulfur_asset_resource resource;
-                status = composition_resource(conversion, node, url_offset + i, limits.max_source_bytes, &resource, &location);
-                if (status == SULFUR_STATUS_SUCCESS && resource.size != 0) {
-                    const char *identity = location.effective != NULL ? location.effective :
-                        location.resolved != NULL ? location.resolved : legacy ? url : NULL;
-                    for (uint32_t j = 0; identity != NULL && j < composition->image_count; ++j) {
-                        const sulfur_mesh_image *cached = &composition->images[j];
-                        if (cached->path != NULL && strcmp(cached->path, identity) == 0) {
-                            binding->texture_components = asset_image_source_components(cached->image);
-                            binding->texture.image = binding->published.image = j;
-                            binding->texture.enabled = true;
-                            if (!backdrop) composition->images[j].backdrop_only = false;
-                            if (resource.release != NULL) {
-                                resource.release(resource.data, resource.user);
-                            }
-                            return SULFUR_STATUS_SUCCESS;
-                        }
-                    }
-                    status = sulfur_image_decode_memory_with_limits(resource.data, resource.size, &limits, &image);
-                    if (status == SULFUR_STATUS_SUCCESS && identity != NULL && strlen(identity) < 4096) {
-                        path = strdup(identity);
-                        if (path == NULL) {
-                            sulfur_image_destroy(image);
-                            image = NULL;
-                            status = SULFUR_STATUS_ALLOCATION_FAILED;
-                        }
-                    }
-                } else {
-                    phase = "retrieve";
-                    if (status == SULFUR_STATUS_SUCCESS) status = SULFUR_STATUS_TRANSFER_FAILED;
-                }
-                resource_diagnostic_url(&attempt,&location,url);
-                if (resource.release != NULL) resource.release(resource.data, resource.user);
-            }
+    char failures[144] = {0};
+    size_t written = 0;
+    sulfur_x3d_document_diagnostic attempts[8];
+    size_t attempt_count = 0, omitted = 0;
+    uint32_t selected = UINT32_MAX;
+    for (size_t i = 0; i < value->count; ++i) {
+        const char *url = value->value.strings[i];
+        const bool data = strncmp(url, "data:", 5) == 0;
+        const bool legacy = composition->config->resolve_relative == NULL;
+        if (legacy && !data) selected = find_texture_path(composition, url);
+        if (selected != UINT32_MAX) break;
+
+        sulfur_asset_location location = {0};
+        sulfur_asset_resource resource = {0};
+        sulfur_status status = SULFUR_STATUS_SUCCESS;
+        const char *identity = NULL;
+        if (!data) {
+            status = composition_resource(conversion, node, url_offset + i, limits.max_source_bytes, &resource, &location);
+            if (status == SULFUR_STATUS_SUCCESS && resource.size == 0) status = SULFUR_STATUS_TRANSFER_FAILED;
             if (status == SULFUR_STATUS_SUCCESS) {
-                binding->texture_components = asset_image_source_components(image);
-                if (binding->texture_components != 0) {
-                    break;
-                }
-                status = SULFUR_STATUS_UNSUPPORTED;
-                sulfur_image_destroy(image);
-                image = NULL;
-                free(path);
-                path = NULL;
-            }
-            if (status == SULFUR_STATUS_ALLOCATION_FAILED || status == SULFUR_STATUS_RESOURCE_BUSY) return status;
-            const bool retrieval = strcmp(phase,"retrieve") == 0;
-            const char *reason = location.failure_reason[0] != '\0' ? location.failure_reason : sulfur_status_string(status);
-            if (attempt_count < sizeof(attempts)/sizeof(*attempts)) {
-                char effective_url[sizeof(attempt.effective_url)];
-                memcpy(effective_url,attempt.effective_url,sizeof(effective_url));
-                conversion_diagnostic(&attempt,status == SULFUR_STATUS_INVALID_RANGE ? SULFUR_X3D_DIAGNOSTIC_LIMIT :
-                    retrieval ? SULFUR_X3D_DIAGNOSTIC_IO : SULFUR_X3D_DIAGNOSTIC_RESOURCE_DECODING,
-                    node,value->name,reason);
-                snprintf(attempt.effective_url,sizeof(attempt.effective_url),"%s",data ? "data URI" : effective_url);
-                diagnostic_source_at(&attempt,conversion->document,node);
-                attempts[attempt_count++] = attempt;
-            } else {
-                ++omitted;
-            }
-            if (written < sizeof(failures) - 1) {
-                const int chars = snprintf(failures + written, sizeof(failures) - written, "%s%zu %.32s %s: %s",
-                    written != 0 ? "; " : "", i + 1, data ? "data URI" : url, phase,
-                    status == SULFUR_STATUS_INVALID_RANGE ? "resource limit" : sulfur_status_string(status));
-                if (chars > 0) {
-                    written += (size_t)chars < sizeof(failures) - written ? (size_t)chars : sizeof(failures) - written - 1;
-                }
+                identity = location.effective != NULL ? location.effective :
+                    location.resolved != NULL ? location.resolved : legacy ? url : NULL;
+                selected = find_texture_path(composition, identity);
             }
         }
-        if (image == NULL) {
-            if (attempt_count == 0) {
-                conversion_warning(conversion,node,value->name,failures,SULFUR_X3D_DIAGNOSTIC_LIMIT);
-            } else {
-                sulfur_x3d_scene_info *info = &conversion->model->info;
-                if (info->unsupported_count++ == 0) {
-                    info->first_unsupported = attempts[0];
-                    snprintf(info->first_unsupported.reason,sizeof(info->first_unsupported.reason),"%s",failures);
-                }
-                for (size_t i = 0; i < attempt_count; ++i) record_diagnostic(conversion->model,&attempts[i]);
-                info->dropped_diagnostic_count += omitted;
+        const bool retrieval = status != SULFUR_STATUS_SUCCESS;
+        if (!retrieval && selected == UINT32_MAX && limits.max_decoded_bytes < 4) status = SULFUR_STATUS_INVALID_RANGE;
+        if (status == SULFUR_STATUS_SUCCESS && selected == UINT32_MAX) {
+            asset_decoded_image decoded;
+            status = asset_image_decode_resource(&resource, data ? url : NULL, NULL, false, resource.size,
+                composition->config->composition.max_transfer_bytes, &composition->transferred, &limits,
+                &composition->deadline, &decoded);
+            if (status == SULFUR_STATUS_SUCCESS) {
+                status = retain_texture_image(composition, &decoded, identity, backdrop, &selected);
+                if (status != SULFUR_STATUS_SUCCESS) sulfur_image_destroy(decoded.image);
             }
-            return SULFUR_STATUS_SUCCESS;
+        }
+        sulfur_x3d_document_diagnostic attempt = {0};
+        if (status != SULFUR_STATUS_SUCCESS && !data) resource_diagnostic_url(&attempt, &location, url);
+        sulfur_asset_resource_release(&resource);
+        if (status == SULFUR_STATUS_SUCCESS) break;
+        const sulfur_status interruption = composition_status(composition);
+        if (interruption != SULFUR_STATUS_SUCCESS) return interruption;
+        if (status == SULFUR_STATUS_ALLOCATION_FAILED || status == SULFUR_STATUS_RESOURCE_BUSY) return status;
+        const char *reason = location.failure_reason[0] != '\0' ? location.failure_reason : sulfur_status_string(status);
+        if (attempt_count < sizeof(attempts)/sizeof(*attempts)) {
+            char effective_url[sizeof(attempt.effective_url)];
+            memcpy(effective_url,attempt.effective_url,sizeof(effective_url));
+            conversion_diagnostic(&attempt,status == SULFUR_STATUS_INVALID_RANGE ? SULFUR_X3D_DIAGNOSTIC_LIMIT :
+                retrieval ? SULFUR_X3D_DIAGNOSTIC_IO : SULFUR_X3D_DIAGNOSTIC_RESOURCE_DECODING,
+                node,value->name,reason);
+            snprintf(attempt.effective_url,sizeof(attempt.effective_url),"%s",data ? "data URI" : effective_url);
+            const char *source = x3d_document_url_source(conversion->document, node->id, value->name, &attempt);
+            if (source != NULL) snprintf(attempt.source, sizeof(attempt.source), "%s", source);
+            attempts[attempt_count++] = attempt;
+        } else {
+            ++omitted;
+        }
+        if (written < sizeof(failures) - 1) {
+            const int chars = snprintf(failures + written, sizeof(failures) - written, "%s%zu %.32s %s: %s",
+                written != 0 ? "; " : "", i + 1, data ? "data URI" : url, retrieval ? "retrieve" : "decode",
+                status == SULFUR_STATUS_INVALID_RANGE ? "resource limit" : sulfur_status_string(status));
+            if (chars > 0) {
+                written += (size_t)chars < sizeof(failures) - written ? (size_t)chars : sizeof(failures) - written - 1;
+            }
         }
     }
-    if (status != SULFUR_STATUS_SUCCESS) {
-        if (status == SULFUR_STATUS_ALLOCATION_FAILED) return status;
-        conversion_diagnostic(conversion->diagnostic, SULFUR_X3D_DIAGNOSTIC_LIMIT, node, "image",
-            "PixelTexture exceeds configured dimension or decoded image limits");
-        return status;
+    sulfur_x3d_scene_info *info = &conversion->model->info;
+    if (selected != UINT32_MAX) {
+        binding->texture_components = asset_image_source_components(composition->images[selected].image);
+        bind_texture_image(composition, selected, backdrop, binding);
+    } else if (info->unsupported_count++ == 0) {
+        info->first_unsupported = attempts[0];
+        snprintf(info->first_unsupported.reason,sizeof(info->first_unsupported.reason),"%s",failures);
     }
-    sulfur_image_info info;
-    bool transparent;
-    status = asset_image_info(image, &info, &transparent);
-    if (status != SULFUR_STATUS_SUCCESS) {
-        free(path);
-        sulfur_image_destroy(image);
-        return status;
+    for (size_t i = 0; i < attempt_count; ++i) {
+        attempts[i].recovered = selected != UINT32_MAX;
+        record_diagnostic(conversion->model, &attempts[i]);
     }
-    const size_t bytes = asset_image_retained_bytes(&info);
-    if (bytes > available) {
-        free(path);
-        sulfur_image_destroy(image);
-        return SULFUR_STATUS_INVALID_RANGE;
-    }
-    binding->texture.enabled = true;
-    binding->texture.image = binding->published.image = composition->image_count++;
-    composition->images[binding->texture.image] =
-        (sulfur_mesh_image){.path = path, .image = image, .has_transparency = transparent, .backdrop_only = backdrop};
-    composition->image_bytes += bytes;
+    info->dropped_diagnostic_count += omitted;
     return SULFUR_STATUS_SUCCESS;
 }
 

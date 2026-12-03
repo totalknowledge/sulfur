@@ -1377,8 +1377,8 @@ sulfur_status sulfur_image_load_file(const char *path, const sulfur_image_limits
     return status;
 }
 
-sulfur_status asset_image_decode_texture(const void *data, size_t size, const char *media,
-    const sulfur_image_limits *limits, const asset_deadline *deadline, sulfur_image **out)
+static sulfur_status decode_texture(const void *data, size_t size, const char *media,
+    bool ignore_color_metadata, const sulfur_image_limits *limits, const asset_deadline *deadline, sulfur_image **out)
 {
     const uint8_t *bytes = data;
     *out = NULL;
@@ -1396,8 +1396,14 @@ sulfur_status asset_image_decode_texture(const void *data, size_t size, const ch
         return SULFUR_STATUS_INVALID_RANGE;
     }
     const sulfur_image_limits bounded = image_limits(limits);
-    return png ? decode_png(bytes, size, &bounded, deadline, true, out) :
-        sulfur_image_decode_jpeg(bytes, size, &bounded, deadline, true, out);
+    return png ? decode_png(bytes, size, &bounded, deadline, ignore_color_metadata, out) :
+        sulfur_image_decode_jpeg(bytes, size, &bounded, deadline, ignore_color_metadata, out);
+}
+
+sulfur_status asset_image_decode_texture(const void *data, size_t size, const char *media,
+    const sulfur_image_limits *limits, const asset_deadline *deadline, sulfur_image **out)
+{
+    return decode_texture(data, size, media, true, limits, deadline, out);
 }
 
 unsigned asset_image_source_components(const sulfur_image *image)
@@ -1433,6 +1439,105 @@ sulfur_status asset_image_info(const sulfur_image *image, sulfur_image_info *inf
         }
     }
     return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status asset_image_decode_resource(const sulfur_asset_resource *resource, const char *data_uri,
+    const char *media, bool ignore_color_metadata, size_t temporary_source_bytes, size_t embedded_limit,
+    size_t *embedded_bytes, const sulfur_image_limits *limits, const asset_deadline *deadline,
+    asset_decoded_image *decoded)
+{
+    *decoded = (asset_decoded_image){0};
+    sulfur_status status = asset_deadline_status(deadline);
+    if (status != SULFUR_STATUS_SUCCESS) return status;
+    sulfur_image_limits bounded = image_limits(limits);
+    const void *bytes = resource != NULL ? resource->data : NULL;
+    size_t size = resource != NULL ? resource->size : 0;
+    uint8_t *owned = NULL;
+    char uri_media[64];
+    if (data_uri != NULL) {
+        const size_t remaining = *embedded_bytes < embedded_limit ? embedded_limit - *embedded_bytes : 0;
+        size_t capacity = bounded.max_temporary_bytes - 1;
+        if (capacity > remaining) capacity = remaining;
+        if (capacity > bounded.max_source_bytes) capacity = bounded.max_source_bytes;
+        status = asset_data_uri_decode_until(data_uri, capacity, uri_media, &owned, &size,
+            &temporary_source_bytes, deadline);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            *embedded_bytes += size;
+            bytes = owned;
+            if (ignore_color_metadata) {
+                if (*uri_media == '\0' || (media != NULL && strcmp(media, uri_media) != 0)) {
+                    status = SULFUR_STATUS_INVALID_ARGUMENT;
+                }
+                media = uri_media;
+            }
+        }
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        if (temporary_source_bytes >= bounded.max_temporary_bytes) {
+            status = SULFUR_STATUS_INVALID_RANGE;
+        } else {
+            bounded.max_temporary_bytes -= temporary_source_bytes;
+            if (bounded.max_jpeg_coefficient_bytes > bounded.max_temporary_bytes)
+                bounded.max_jpeg_coefficient_bytes = bounded.max_temporary_bytes;
+            status = ignore_color_metadata ?
+                asset_image_decode_texture(bytes, size, media, &bounded, deadline, &decoded->image) :
+                decode_texture(bytes, size, media, false, &bounded, deadline, &decoded->image);
+        }
+    }
+    free(owned);
+    if (status == SULFUR_STATUS_SUCCESS)
+        status = asset_image_info(decoded->image, &decoded->info, &decoded->transparent);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        uint64_t hash = UINT64_C(14695981039346656037);
+        const uint8_t *pixels = decoded->image->pixels;
+        for (size_t i = 0; i < decoded->info.byte_count; ++i)
+            hash = (hash ^ pixels[i]) * UINT64_C(1099511628211);
+        decoded->image->texture_hash = hash != 0 ? hash : 1;
+        status = asset_deadline_status(deadline);
+    }
+    if (status != SULFUR_STATUS_SUCCESS) {
+        sulfur_image_destroy(decoded->image);
+        *decoded = (asset_decoded_image){0};
+    }
+    return status;
+}
+
+static bool png_metadata_equal(const sulfur_image_png_info *a, const sulfur_image_png_info *b)
+{
+    return a->color_type == b->color_type && a->bit_depth == b->bit_depth && a->interlaced == b->interlaced &&
+        a->alpha_channel == b->alpha_channel && a->transparency_chunk == b->transparency_chunk &&
+        a->srgb == b->srgb && a->chromaticities == b->chromaticities && a->gamma == b->gamma;
+}
+
+static bool jpeg_metadata_equal(const sulfur_image_jpeg_info *a, const sulfur_image_jpeg_info *b)
+{
+    if (a->source_width != b->source_width || a->source_height != b->source_height || a->scans != b->scans ||
+        a->precision != b->precision || a->component_count != b->component_count ||
+        a->orientation != b->orientation || a->adobe_transform != b->adobe_transform ||
+        a->progressive != b->progressive || a->jfif != b->jfif || a->exif != b->exif || a->adobe != b->adobe ||
+        a->color != b->color || a->density_unit != b->density_unit ||
+        a->horizontal_density != b->horizontal_density || a->vertical_density != b->vertical_density) {
+        return false;
+    }
+    for (unsigned i = 0; i < a->component_count; ++i) {
+        const sulfur_image_jpeg_component *first = &a->components[i], *second = &b->components[i];
+        if (first->id != second->id || first->horizontal_sampling != second->horizontal_sampling ||
+            first->vertical_sampling != second->vertical_sampling) return false;
+    }
+    return true;
+}
+
+bool asset_image_equal(const sulfur_image *a, const sulfur_image *b)
+{
+    return a->texture_hash != 0 && a->texture_hash == b->texture_hash &&
+        a->info.width == b->info.width && a->info.height == b->info.height &&
+        a->info.stride == b->info.stride && a->info.byte_count == b->info.byte_count &&
+        a->info.pixel_format == b->info.pixel_format && a->info.alpha_mode == b->info.alpha_mode &&
+        a->info.color_encoding == b->info.color_encoding && a->info.has_separate_data == b->info.has_separate_data &&
+        png_metadata_equal(&a->png, &b->png) &&
+        jpeg_metadata_equal(&a->jpeg, &b->jpeg) &&
+        memcmp(a->pixels, b->pixels, a->info.byte_count) == 0 &&
+        (!a->info.has_separate_data || memcmp(a->data_pixels, b->data_pixels, a->info.byte_count) == 0);
 }
 
 sulfur_status sulfur_image_decode_data_uri_with_limits(const char *uri, const sulfur_image_limits *limits,

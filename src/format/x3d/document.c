@@ -64,6 +64,12 @@ static void xml_release(void *data)
     }
 }
 
+typedef struct url_field_source {
+    const struct url_field_source *next;
+    const char *field, *source;
+    const sulfur_x3d_node *authored;
+} url_field_source;
+
 typedef struct node_record {
     sulfur_x3d_node node;
     uint32_t last_child, scope, route_source, prototype_root, original, dependency_depth;
@@ -71,6 +77,7 @@ typedef struct node_record {
     const sulfur_x3d_field_definition *proto_fields;
     size_t proto_field_count;
     const char *defining_source, *prototype_failure;
+    const url_field_source *url_sources;
     const sulfur_x3d_document_diagnostic *prototype_diagnostics;
     size_t prototype_diagnostic_count, prototype_diagnostics_omitted;
     bool behavior_only;
@@ -979,6 +986,7 @@ struct proto_library {
 
 typedef struct proto_value {
     const char *raw;
+    const sulfur_x3d_node *authored;
     uint32_t node, scope;
     proto_library *library;
 } proto_value;
@@ -1082,7 +1090,7 @@ static bool prototype_value(proto_expansion *exp,const sulfur_x3d_node *node,
 {
     const char *raw = node_attribute(exp->source,node->id,"value");
     const sulfur_x3d_node *child = sulfur_x3d_get_node(exp->source,node->first_child);
-    *value = (proto_value){.raw = raw != NULL ? raw : prototype_default(field->type),
+    *value = (proto_value){.raw = raw != NULL ? raw : prototype_default(field->type), .authored = node,
         .node = node->first_child,.scope = scope,.library = exp->library};
     if ((child != NULL && (!prototype_node_type(field->type) || raw != NULL ||
         (field->type == SULFUR_X3D_SFNODE && child->next_sibling != SULFUR_X3D_NO_NODE))) ||
@@ -1784,6 +1792,13 @@ static uint32_t expand_scene_node(proto_expansion *exp,const proto_frame *frame,
                 fail(&exp->parse,status,SULFUR_X3D_DIAGNOSTIC_FIELD,field->name,"Could not apply prototype field value");
                 return SULFUR_X3D_NO_NODE;
             }
+            if (field->type == SULFUR_X3D_MFSTRING && is_url_field(field->name)) {
+                url_field_source *url = retain(&exp->parse, sizeof(*url));
+                if (url == NULL) return SULFUR_X3D_NO_NODE;
+                *url = (url_field_source){document->nodes[id].url_sources, field->name,
+                    override->value.library->document->info.source, override->value.authored};
+                document->nodes[id].url_sources = url;
+            }
         }
         document->nodes[id].node.first_field = first;
         document->nodes[id].node.field_count = document->field_count-first;
@@ -1926,6 +1941,20 @@ const char *x3d_document_node_source(const sulfur_x3d_document *document,uint32_
     if (id < document->info.node_count && document->nodes[id].defining_source != NULL)
         return document->nodes[id].defining_source;
     return document->info.source;
+}
+
+const char *x3d_document_url_source(const sulfur_x3d_document *document, uint32_t id, const char *field,
+    sulfur_x3d_document_diagnostic *diagnostic)
+{
+    for (const url_field_source *url = document->nodes[id].url_sources; url != NULL; url = url->next) {
+        if (strcmp(url->field, field) != 0) continue;
+        if (diagnostic != NULL) {
+            diagnostic->line = url->authored->line;
+            diagnostic->column = url->authored->column;
+        }
+        return url->source;
+    }
+    return x3d_document_node_source(document, id);
 }
 
 uint32_t x3d_document_dependency_depth(const sulfur_x3d_document *document,uint32_t id)
@@ -2165,7 +2194,10 @@ sulfur_status sulfur_x3d_resolve_resource_at(const sulfur_x3d_document *document
             continue;
         }
         if (url_index < field->count) {
-            return x3d_document_resolve_reference(document,node->id,field->value.strings[url_index],max_bytes,resource,location);
+            const char *source = x3d_document_url_source(document, node->id, field->name, NULL);
+            const sulfur_x3d_config *config = &document->config;
+            return asset_resolve(source,field->value.strings[url_index],max_bytes,true,
+                config->resolve_relative,config->resolve,config->resolve_user,resource,location,NULL);
         }
         url_index -= field->count;
     }

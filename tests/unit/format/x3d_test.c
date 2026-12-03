@@ -2002,6 +2002,18 @@ static void test_texture_diagnostics(void **state)
     assert_string_equal(info->first_unsupported.field, "anisotropicDegree");
     sulfur_x3d_destroy(model);
     sulfur_x3d_document_destroy(document);
+
+    const char *embedded = START "<Shape><Appearance><ImageTexture url='\"" X3D_RGBA_PNG
+        "\"'/></Appearance><Sphere/></Shape>" END;
+    const sulfur_x3d_config config = {.composition.max_transfer_bytes = 16};
+    assert_int_equal(load(embedded, &config, NULL, &document), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_document_convert(document, NULL, &model), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_get_scene(model)->material_image_count, 0);
+    info = sulfur_x3d_get_scene_info(model);
+    assert_int_equal(info->unsupported_count, 1);
+    assert_int_equal(info->first_unsupported.kind, SULFUR_X3D_DIAGNOSTIC_LIMIT);
+    sulfur_x3d_destroy(model);
+    sulfur_x3d_document_destroy(document);
 }
 
 static void test_texture_transform_conversion(void **state)
@@ -4861,7 +4873,8 @@ static sulfur_status resolve_external_proto_fixture(const char *source,const cha
     static const char root_url[] = "https://example.test/world/main.x3d";
     static const char library_url[] = "https://cdn.example.test/objects/library.x3d";
     static const char nested_url[] = "https://cdn.example.test/objects/nested.x3d";
-    static const char image_url[] = "https://cdn.example.test/objects/paint.png";
+    static const char library_image_url[] = "https://cdn.example.test/objects/paint.png";
+    static const char root_image_url[] = "https://example.test/world/paint.png";
     static const char library[] = START
         "<ProtoDeclare name='First'><ProtoBody><Transform translation='-8 0 0'><Shape><Box/>"
         "</Shape></Transform></ProtoBody></ProtoDeclare>"
@@ -4869,8 +4882,10 @@ static sulfur_status resolve_external_proto_fixture(const char *source,const cha
         "<ProtoDeclare name='Chosen'><ProtoInterface>"
         "<field name='position' type='SFVec3f' accessType='inputOutput' value='2 0 0'/>"
         "<field name='dimensions' type='SFVec3f' accessType='initializeOnly' value='4 2 2'/>"
+        "<field name='paint' type='MFString' accessType='initializeOnly' value='&quot;paint.png&quot;'/>"
         "</ProtoInterface><ProtoBody><Transform><IS><connect nodeField='translation' protoField='position'/></IS>"
-        "<Shape><Appearance><ImageTexture url='&quot;paint.png&quot;'/></Appearance>"
+        "<Shape><Appearance><ImageTexture><IS><connect nodeField='url' protoField='paint'/>"
+        "</IS></ImageTexture></Appearance>"
         "<Box><IS><connect nodeField='size' protoField='dimensions'/></IS></Box></Shape>"
         "<ProtoInstance name='LocalAddon'/></Transform></ProtoBody></ProtoDeclare>"
         "<Inline url='&quot;never-resolve.x3d&quot;'/><Transform translation='100 0 0'><Shape><Box/></Shape></Transform>" END;
@@ -4906,10 +4921,12 @@ static sulfur_status resolve_external_proto_fixture(const char *source,const cha
         url = nested_url;
         bytes = nested;
         size = sizeof(nested)-1;
+    } else if (strcmp(reference,"missing.png") == 0) {
+        assert_string_equal(source,root_url);
+        return SULFUR_STATUS_TRANSFER_FAILED;
     } else if (strcmp(reference,"paint.png") == 0) {
-        assert_string_equal(source,library_url);
-        ++fixture->textures;
-        url = image_url;
+        assert_string_equal(source,fixture->textures == 0 ? library_url : root_url);
+        url = fixture->textures++ == 0 ? library_image_url : root_image_url;
         bytes = image;
         size = sizeof(image);
     } else {
@@ -4928,16 +4945,18 @@ static void test_x3d_external_prototypes(void **state)
         "<ExternProtoDeclare name='FirstAlias' url='&quot;library.x3d&quot;'/>"
         "<ExternProtoDeclare name='Selected' url='&quot;bad.x3d#Missing&quot; &quot;library.x3d#Missing&quot; "
         "&quot;library.x3d#First&quot; &quot;library.x3d#%43hosen&quot;'>"
-        "<field name='position' type='SFVec3f' accessType='inputOutput'/></ExternProtoDeclare>"
+        "<field name='position' type='SFVec3f' accessType='inputOutput'/>"
+        "<field name='paint' type='MFString' accessType='initializeOnly'/></ExternProtoDeclare>"
         "<ProtoInstance DEF='A' name='Selected'/>"
-        "<ProtoInstance DEF='B' name='Selected'><fieldValue name='position' value='8 0 0'/></ProtoInstance>"
+        "<ProtoInstance DEF='B' name='Selected'><fieldValue name='position' value='8 0 0'/>"
+        "\n<fieldValue name='paint' value='&quot;missing.png&quot; &quot;paint.png&quot;'/></ProtoInstance>"
         "<ProtoInstance name='FirstAlias'/>" END;
     for (unsigned mode = 0; mode < 3; ++mode) {
         const bool cancel = mode == 1, depth_limited = mode == 2;
         struct external_proto_fixture fixture = {.cancel_nested = cancel};
         const sulfur_x3d_config config = {.resolve_relative = resolve_external_proto_fixture,.resolve_user = &fixture,
             .cancelled = external_proto_fixture_cancelled,.cancel_user = &fixture,
-            .composition.max_inline_depth = depth_limited ? 1 : 0};
+            .composition = {.max_inline_depth = depth_limited ? 1 : 0, .max_image_bytes = 256}};
         sulfur_x3d_document *document;
         sulfur_x3d_document_diagnostic diagnostic;
         sulfur_x3d *model = NULL;
@@ -4959,10 +4978,21 @@ static void test_x3d_external_prototypes(void **state)
         if (status != SULFUR_STATUS_SUCCESS) fprintf(stderr,"External prototype: %s\n",diagnostic.reason);
         assert_int_equal(status,SULFUR_STATUS_SUCCESS);
         assert_int_equal(fixture.textures,2);
-        assert_int_equal(fixture.requests,depth_limited ? 4 : 5);
+        assert_int_equal(fixture.requests,depth_limited ? 5 : 6);
         assert_int_equal(fixture.releases,depth_limited ? 3 : 4);
         const sulfur_scene_asset *asset = sulfur_x3d_get_scene(model);
         assert_int_equal(asset->material_image_count,1);
+        const sulfur_x3d_scene_info *info = sulfur_x3d_get_scene_info(model);
+        bool recovered_texture = false;
+        for (size_t i = 0; i < info->diagnostic_count; ++i) {
+            const sulfur_x3d_document_diagnostic *attempt = &info->diagnostics[i];
+            if (strcmp(attempt->node,"ImageTexture") != 0) continue;
+            assert_true(attempt->recovered);
+            assert_string_equal(attempt->source,"https://example.test/world/main.x3d");
+            assert_int_equal(attempt->line,2);
+            recovered_texture = true;
+        }
+        assert_true(recovered_texture);
         sulfur_scene_instance *instance;
         sulfur_x3d_runtime *runtime;
         assert_int_equal(sulfur_scene_instance_create(asset,&instance),SULFUR_STATUS_SUCCESS);

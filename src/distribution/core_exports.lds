@@ -17,12 +17,15 @@
     sulfur_expat_SetUserData;
     sulfur_expat_SetXmlDeclHandler;
     sulfur_expat_StopParser;
+    asset_charge;
     asset_deadline_check;
     asset_deadline_start;
     asset_external_uri;
+    asset_image_decode_resource;
+    asset_image_decode_texture;
+    asset_image_equal;
     asset_image_info;
     asset_image_source_components;
-    asset_image_decode_texture;
     asset_read_file;
     asset_resolve;
     sulfur_buffer_create_budgeted;
