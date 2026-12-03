@@ -3074,6 +3074,26 @@ front pair of 5.1.2, a source behind is mirrored to the front and a source
 outside the arc snaps to the nearest end speaker. Sources above or below
 every layer use the nearest layer. LFE speakers always receive 0.
 
+### Listeners and spatial coordinates
+
+A `sulfur_audio_listener` is a listening position and orientation in the
+caller's own coordinate system: a `sulfur_vec3d` position, a `sulfur_quatd`
+orientation, and the `loudspeaker_distance` in the caller's units that maps
+to the loudspeaker radius. Audio imposes no global coordinate system and no
+units. The listener's local frame follows X3D and Sulfur cameras: it faces
+-Z, with +Y up and +X to the right. `sulfur_audio_listener_default` is at
+the origin with the identity orientation and a loudspeaker distance of 1.
+Orientations need not be unit length; zero or non-finite values return
+`SULFUR_STATUS_INVALID_ARGUMENT` from `sulfur_audio_listener_validate`.
+
+`sulfur_audio_listener_locate` turns a point in the caller's coordinates
+into the `sulfur_audio_polar` that object-based elements and the panner use.
+It rotates the offset from the listener into the listener's frame with the
+Math quaternion functions, then converts it with the Math spherical
+coordinate conversion: azimuth positive to the left, elevation positive
+upward, and distance divided by the loudspeaker distance. A point at the
+listener's position is straight ahead at distance 0.
+
 ### PipeWire backend
 
 Link `//:sulfur_audio_pipewire`, include `<sulfur/audio/pipewire.h>`, and

@@ -1168,6 +1168,60 @@ static void test_channel_rendering(void **state)
     sulfur_audio_sound_destroy(pair);
 }
 
+static void assert_located(const sulfur_audio_listener *listener, sulfur_vec3d point, double azimuth,
+                           double elevation, double distance)
+{
+    sulfur_audio_polar polar;
+    assert_int_equal(sulfur_audio_listener_locate(listener, point, &polar), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(polar.azimuth_degrees, azimuth, 1e-9);
+    assert_float_equal(polar.elevation_degrees, elevation, 1e-9);
+    assert_float_equal(polar.distance, distance, 1e-9);
+}
+
+static void test_listener(void **state)
+{
+    (void)state;
+    sulfur_audio_listener listener = sulfur_audio_listener_default();
+    assert_int_equal(sulfur_audio_listener_validate(&listener), SULFUR_STATUS_SUCCESS);
+    assert_located(&listener, sulfur_vec3d_make(0.0, 0.0, -2.0), 0.0, 0.0, 2.0);
+    assert_located(&listener, sulfur_vec3d_make(-1.0, 0.0, 0.0), 90.0, 0.0, 1.0);
+    assert_located(&listener, sulfur_vec3d_make(1.0, 0.0, 0.0), -90.0, 0.0, 1.0);
+    assert_located(&listener, sulfur_vec3d_make(0.0, 3.0, 0.0), 0.0, 90.0, 3.0);
+    assert_located(&listener, sulfur_vec3d_make(-1.0, 1.0, -1.0), 45.0, 35.26438968275465, sqrt(3.0));
+    assert_located(&listener, sulfur_vec3d_make(0.0, 0.0, 0.0), 0.0, 0.0, 0.0);
+    sulfur_audio_polar behind;
+    assert_int_equal(sulfur_audio_listener_locate(&listener, sulfur_vec3d_make(0.0, 0.0, 1.0), &behind),
+                     SULFUR_STATUS_SUCCESS);
+    assert_float_equal(fabs(behind.azimuth_degrees), 180.0, 1e-9);
+
+    listener.position = sulfur_vec3d_make(1.0, 2.0, 3.0);
+    assert_int_equal(sulfur_quatd_from_axis_angle(sulfur_vec3d_make(0.0, 1.0, 0.0), 3.14159265358979323846 / 2.0,
+                                                  &listener.orientation),
+                     SULFUR_STATUS_SUCCESS);
+    listener.loudspeaker_distance = 2.0;
+    assert_located(&listener, sulfur_vec3d_make(1.0, 2.0, 2.0), -90.0, 0.0, 0.5);
+    assert_located(&listener, sulfur_vec3d_make(-3.0, 2.0, 3.0), 0.0, 0.0, 2.0);
+    listener.orientation = sulfur_quatd_scale(listener.orientation, 3.0);
+    assert_located(&listener, sulfur_vec3d_make(-3.0, 2.0, 3.0), 0.0, 0.0, 2.0);
+
+    sulfur_audio_polar polar;
+    sulfur_audio_listener invalid = listener;
+    invalid.orientation = sulfur_quatd_make(0.0, 0.0, 0.0, 0.0);
+    assert_int_equal(sulfur_audio_listener_validate(&invalid), SULFUR_STATUS_INVALID_ARGUMENT);
+    invalid = listener;
+    invalid.loudspeaker_distance = 0.0;
+    assert_int_equal(sulfur_audio_listener_validate(&invalid), SULFUR_STATUS_INVALID_ARGUMENT);
+    invalid = listener;
+    invalid.position.y = INFINITY;
+    assert_int_equal(sulfur_audio_listener_locate(&invalid, sulfur_vec3d_make(0.0, 0.0, 0.0), &polar),
+                     SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_audio_listener_locate(&listener, sulfur_vec3d_make(NAN, 0.0, 0.0), &polar),
+                     SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_audio_listener_locate(&listener, sulfur_vec3d_make(0.0, 0.0, 0.0), NULL),
+                     SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_audio_listener_validate(NULL), SULFUR_STATUS_INVALID_ARGUMENT);
+}
+
 static void test_offline_playback(void **state)
 {
     (void)state;
@@ -1322,6 +1376,7 @@ int main(void)
         cmocka_unit_test(test_elements),
         cmocka_unit_test(test_layout_panning),
         cmocka_unit_test(test_channel_rendering),
+        cmocka_unit_test(test_listener),
         cmocka_unit_test(test_offline_playback),
         cmocka_unit_test(test_invalid_arguments),
 #ifdef __linux__

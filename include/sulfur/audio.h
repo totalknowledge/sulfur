@@ -1,6 +1,8 @@
 #ifndef SULFUR_AUDIO_H
 #define SULFUR_AUDIO_H
 
+#include <sulfur/math/quaternion.h>
+#include <sulfur/math/vector.h>
 #include <sulfur/status.h>
 
 #include <stdbool.h>
@@ -278,6 +280,17 @@ typedef struct sulfur_audio_polar {
     double elevation_degrees;
     double distance;
 } sulfur_audio_polar;
+
+typedef struct sulfur_audio_listener {
+    sulfur_vec3d position;
+    sulfur_quatd orientation;
+    double loudspeaker_distance;
+} sulfur_audio_listener;
+
+sulfur_audio_listener sulfur_audio_listener_default(void);
+sulfur_status sulfur_audio_listener_validate(const sulfur_audio_listener *listener);
+sulfur_status sulfur_audio_listener_locate(const sulfur_audio_listener *listener, sulfur_vec3d point,
+                                           sulfur_audio_polar *polar);
 
 typedef enum sulfur_audio_element_kind {
     SULFUR_AUDIO_ELEMENT_CHANNEL_BASED = 1,

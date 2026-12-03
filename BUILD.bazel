@@ -212,6 +212,7 @@ cc_library(
         "src/audio/element.c",
         "src/audio/format.c",
         "src/audio/layout.c",
+        "src/audio/listener.c",
         "src/audio/mixer.c",
         "src/audio/renderer.c",
         "src/audio/resample.c",
