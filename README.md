@@ -2823,6 +2823,29 @@ producer thread and pass the frames to `sulfur_audio_stream_write`,
 `sulfur_audio_stream_write_at` or offline rendering. Audio generates and
 plays procedural sound without any file format code.
 
+### Resampling
+
+A `sulfur_audio_resampler` converts a stream of samples from one sample rate
+to another. `sulfur_audio_resampler_create` takes the input format and the
+output rate; the ratio between them, times the largest pitch, stays within 64.
+`sulfur_audio_resampler_process` consumes input frames of any sample type and
+layout and produces output frames with the same channel positions at the
+output rate, reporting how many of each it used. It keeps the input it still
+needs between calls, so input and output can arrive in blocks of any size.
+Passing `NULL` input only produces what the buffered input allows. Output frame
+n samples input position n times the rate ratio, starting at input frame 0;
+`sulfur_audio_resampler_latency` reports how many input frames past that
+position it needs, and feeding that much silence after the end flushes the
+tail. `sulfur_audio_resampler_set_pitch` scales the playback speed from above 0
+up to `SULFUR_AUDIO_MAX_PITCH` (4), raising pitch and shortening duration
+together. `sulfur_audio_resampler_reset` forgets the buffered input.
+
+The filter is a band-limited windowed sinc (Blackman window, eight zero
+crossings) whose cutoff follows the effective rate, so downsampling and
+raised pitch filter out frequencies the output cannot hold. Weights are
+normalized, so constant signals keep their level. Only create and destroy
+allocate; process, pitch and reset neither allocate nor block.
+
 ### Sound objects
 
 A `sulfur_audio_sound` is one independent playback and spatial occurrence.
@@ -2842,6 +2865,13 @@ pause and resume; a stop at or before the start cancels it; a resume
 continues at the paused position. Frames already rendered take effect at the
 next window. `sulfur_audio_sound_set_looping` loops resource sounds and
 `sulfur_audio_sound_set_gain` sets a linear gain.
+
+A sound plays at its source's sample rate until
+`sulfur_audio_sound_set_sample_rate` moves its timeline to another rate, such
+as the rate of the stream it feeds; that control call allocates a new
+resampler. `sulfur_audio_sound_set_pitch` changes speed and pitch at any time
+without allocating, as X3D `AudioClip` `pitch` does. A sound resamples only
+when its rates differ or its pitch is not 1.
 
 `sulfur_audio_sound_render` writes a window of the timeline into a buffer
 view: the sound times its gain while it plays and silence otherwise.
@@ -2886,7 +2916,8 @@ planned; sounds validate and keep the state for them. X3D `Sound` and
 `AudioClip` map onto sounds in the X3D format adapter: `location`,
 `direction`, `minFront`, `minBack`, `maxFront`, `maxBack` and `spatialize`
 onto the spatial state, `intensity` onto gain, `loop` onto looping, and the
-clip times onto timeline frames. `pitch` waits for resampling.
+clip times onto timeline frames, and `pitch` onto
+`sulfur_audio_sound_set_pitch`.
 `//tests/unit/audio:sound_test` covers sharing, scheduling, looping, gaps,
 mixing and offline playback.
 

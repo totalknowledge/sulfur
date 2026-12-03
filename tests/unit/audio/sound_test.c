@@ -401,6 +401,85 @@ static void test_generator_sound(void **state)
                      SULFUR_STATUS_INVALID_ARGUMENT);
 }
 
+static sulfur_audio_resource *sine_resource(uint32_t sample_rate, double frequency, size_t frames)
+{
+    static float samples[22050];
+    const double pi = 3.14159265358979323846;
+    assert_true(frames <= 22050U);
+    for (size_t frame = 0U; frame < frames; frame++) {
+        samples[frame] = (float)sin(2.0 * pi * frequency * (double)frame / sample_rate);
+    }
+    sulfur_audio_buffer_view view = {.format = mono_format(SULFUR_AUDIO_SAMPLE_F32), .planes = {samples},
+                                     .frames = frames};
+    view.format.sample_rate = sample_rate;
+    sulfur_audio_resource *resource = NULL;
+    assert_int_equal(sulfur_audio_resource_create(&view, &resource), SULFUR_STATUS_SUCCESS);
+    return resource;
+}
+
+static void assert_rendered_sine(const float *samples, size_t first, size_t last, double frequency,
+                                 uint32_t sample_rate, double offset)
+{
+    const double pi = 3.14159265358979323846;
+    for (size_t frame = first; frame < last; frame++) {
+        double expected = sin(2.0 * pi * frequency * ((double)frame + offset) / sample_rate);
+        assert_float_equal(samples[frame], expected, 2e-3);
+    }
+}
+
+static void test_sample_rate_and_pitch(void **state)
+{
+    (void)state;
+    static float output[48000];
+    sulfur_audio_resource *resource = sine_resource(22050U, 882.0, 11025U);
+    sulfur_audio_sound *sound = NULL;
+    assert_int_equal(sulfur_audio_sound_create(resource, &sound), SULFUR_STATUS_SUCCESS);
+    sulfur_audio_resource_destroy(resource);
+    assert_int_equal(sulfur_audio_sound_set_sample_rate(sound, 48000U), SULFUR_STATUS_SUCCESS);
+    sulfur_audio_format format;
+    assert_int_equal(sulfur_audio_sound_get_format(sound, &format), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(format.sample_rate, 48000U);
+    assert_int_equal(sulfur_audio_sound_start(sound, 0U), SULFUR_STATUS_SUCCESS);
+
+    sulfur_audio_buffer_view view = mono_view(output, 30000U);
+    view.format.sample_rate = 48000U;
+    assert_int_equal(sulfur_audio_sound_render(sound, 0U, &view), SULFUR_STATUS_SUCCESS);
+    assert_rendered_sine(output, 40U, 23900U, 882.0, 48000U, 0.0);
+    for (size_t frame = 24100U; frame < 30000U; frame++) {
+        assert_float_equal(output[frame], 0.0f, 0.0f);
+    }
+    assert_event(sound, SULFUR_AUDIO_SOUND_EVENT_STARTED, 0U);
+    sulfur_audio_sound_event event;
+    bool available = false;
+    assert_int_equal(sulfur_audio_sound_poll_event(sound, &event, &available), SULFUR_STATUS_SUCCESS);
+    assert_true(available);
+    assert_int_equal(event.type, SULFUR_AUDIO_SOUND_EVENT_ENDED);
+    assert_in_range(event.frame, 24000U, 24030U);
+
+    float pitch = 0.0f;
+    assert_int_equal(sulfur_audio_sound_set_pitch(sound, 2.0f), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_sound_get_pitch(sound, &pitch), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(pitch, 2.0f, 0.0f);
+    assert_int_equal(sulfur_audio_sound_set_looping(sound, true), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_sound_start(sound, 30000U), SULFUR_STATUS_SUCCESS);
+    view.frames = 4000U;
+    assert_int_equal(sulfur_audio_sound_render(sound, 30000U, &view), SULFUR_STATUS_SUCCESS);
+    assert_rendered_sine(output, 40U, 4000U, 1764.0, 48000U, 0.0);
+
+    assert_int_equal(sulfur_audio_sound_render(sound, 34000U + 48000U, &view), SULFUR_STATUS_SUCCESS);
+    assert_rendered_sine(output, 40U, 4000U, 1764.0, 48000U, 52000.0);
+
+    assert_int_equal(sulfur_audio_sound_set_pitch(sound, 0.0f), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_audio_sound_set_pitch(sound, 5.0f), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_audio_sound_set_pitch(NULL, 1.0f), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_audio_sound_get_pitch(NULL, &pitch), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_audio_sound_get_pitch(sound, NULL), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_audio_sound_set_sample_rate(sound, 0U), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_audio_sound_set_sample_rate(NULL, 48000U), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_audio_sound_set_sample_rate(sound, 100U), SULFUR_STATUS_UNSUPPORTED);
+    sulfur_audio_sound_destroy(sound);
+}
+
 static void test_mixer(void **state)
 {
     (void)state;
@@ -627,7 +706,7 @@ static void test_allocation_failure(void **state)
 {
     (void)state;
     sulfur_audio_resource *resource = ramp_resource(2U);
-    for (unsigned failure = 1U; failure <= 4U; failure++) {
+    for (unsigned failure = 1U; failure <= 11U; failure++) {
         sulfur_audio_sound *sound = (sulfur_audio_sound *)1;
         calloc_failure_countdown = failure;
         assert_int_equal(sulfur_audio_sound_create(resource, &sound), SULFUR_STATUS_ALLOCATION_FAILED);
@@ -662,6 +741,7 @@ int main(void)
         cmocka_unit_test(test_lifecycle_events),
         cmocka_unit_test(test_looping_and_gaps),
         cmocka_unit_test(test_generator_sound),
+        cmocka_unit_test(test_sample_rate_and_pitch),
         cmocka_unit_test(test_mixer),
         cmocka_unit_test(test_spatial_state),
         cmocka_unit_test(test_offline_playback),

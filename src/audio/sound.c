@@ -14,10 +14,21 @@ typedef enum sound_output {
 
 struct sulfur_audio_sound {
     sulfur_audio_source *source;
+    sulfur_audio_format source_format;
     sulfur_audio_format format;
     uint64_t length;
     sulfur_audio_buffer *scratch;
     sulfur_audio_buffer_view scratch_view;
+    sulfur_audio_buffer *resampled;
+    sulfur_audio_buffer_view resampled_view;
+    sulfur_audio_resampler *resampler;
+    float pitch;
+    bool resampling;
+    bool source_drained;
+    size_t pending_offset;
+    size_t pending_frames;
+    size_t padding_frames;
+    double resampled_source_frames;
     sulfur_audio_sound_spatial spatial;
     float gain;
     bool looping;
@@ -58,19 +69,31 @@ static sulfur_status finish_create(sulfur_audio_source *source, uint64_t length,
     }
     created->source = source;
     created->length = length;
-    sulfur_audio_source_get_format(source, &created->format);
+    sulfur_audio_source_get_format(source, &created->source_format);
+    created->format = created->source_format;
     sulfur_audio_format scratch_format = created->format;
     scratch_format.sample_type = SULFUR_AUDIO_SAMPLE_F32;
     scratch_format.layout = SULFUR_AUDIO_PLANAR;
     sulfur_status status = sulfur_audio_buffer_create(&scratch_format, SOUND_CHUNK_FRAMES, &created->scratch);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_audio_buffer_create(&scratch_format, SOUND_CHUNK_FRAMES, &created->resampled);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_audio_resampler_create(&created->source_format, created->source_format.sample_rate,
+                                               &created->resampler);
+    }
     if (status != SULFUR_STATUS_SUCCESS) {
+        sulfur_audio_buffer_destroy(created->scratch);
+        sulfur_audio_buffer_destroy(created->resampled);
         sulfur_audio_source_destroy(source);
         free(created);
         return status;
     }
     sulfur_audio_buffer_get_view(created->scratch, &created->scratch_view);
+    sulfur_audio_buffer_get_view(created->resampled, &created->resampled_view);
     created->spatial = default_spatial;
     created->gain = 1.0f;
+    created->pitch = 1.0f;
     *sound = created;
     return SULFUR_STATUS_SUCCESS;
 }
@@ -117,6 +140,8 @@ void sulfur_audio_sound_destroy(sulfur_audio_sound *sound)
     }
     sulfur_audio_source_destroy(sound->source);
     sulfur_audio_buffer_destroy(sound->scratch);
+    sulfur_audio_buffer_destroy(sound->resampled);
+    sulfur_audio_resampler_destroy(sound->resampler);
     free(sound);
 }
 
@@ -126,6 +151,68 @@ sulfur_status sulfur_audio_sound_get_format(const sulfur_audio_sound *sound, sul
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     *format = sound->format;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static void clear_resampler_input(sulfur_audio_sound *sound)
+{
+    sulfur_audio_resampler_reset(sound->resampler);
+    sound->source_drained = false;
+    sound->pending_offset = 0U;
+    sound->pending_frames = 0U;
+    sound->padding_frames = 0U;
+}
+
+static void restart_resampling(sulfur_audio_sound *sound)
+{
+    clear_resampler_input(sound);
+    if (!sound->resampling) {
+        sound->resampled_source_frames = (double)sound->played;
+    }
+    sound->resampling = sound->format.sample_rate != sound->source_format.sample_rate || sound->pitch != 1.0f;
+}
+
+sulfur_status sulfur_audio_sound_set_sample_rate(sulfur_audio_sound *sound, uint32_t sample_rate)
+{
+    if (sound == NULL || sample_rate == 0U) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    sulfur_audio_resampler *resampler = NULL;
+    sulfur_status status = sulfur_audio_resampler_create(&sound->source_format, sample_rate, &resampler);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    sulfur_audio_resampler_set_pitch(resampler, sound->pitch);
+    sulfur_audio_resampler_destroy(sound->resampler);
+    sound->resampler = resampler;
+    sound->format.sample_rate = sample_rate;
+    sound->resampled_view.format.sample_rate = sample_rate;
+    restart_resampling(sound);
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_audio_sound_set_pitch(sulfur_audio_sound *sound, float pitch)
+{
+    if (sound == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    sulfur_status status = sulfur_audio_resampler_set_pitch(sound->resampler, pitch);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    sound->pitch = pitch;
+    if (!sound->resampling && pitch != 1.0f) {
+        restart_resampling(sound);
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_audio_sound_get_pitch(const sulfur_audio_sound *sound, float *pitch)
+{
+    if (sound == NULL || pitch == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *pitch = sound->pitch;
     return SULFUR_STATUS_SUCCESS;
 }
 
@@ -218,8 +305,11 @@ sulfur_status sulfur_audio_sound_start(sulfur_audio_sound *sound, uint64_t frame
     sound->start_frame = effective_frame(sound, frame);
     sound->position = 0U;
     sound->played = 0U;
+    sound->resampled_source_frames = 0.0;
+    sound->resampling = false;
     sound->start_announced = false;
     sound->pause_announced = false;
+    restart_resampling(sound);
     return SULFUR_STATUS_SUCCESS;
 }
 
@@ -375,8 +465,36 @@ static uint64_t next_boundary(const sulfur_audio_sound *sound, uint64_t frame, u
     return earlier_event(boundary, sound->has_resume, sound->resume_frame, frame);
 }
 
+static double source_step(const sulfur_audio_sound *sound)
+{
+    return (double)sound->source_format.sample_rate / sound->format.sample_rate * sound->pitch;
+}
+
+static uint64_t skip_resampled(sulfur_audio_sound *sound, uint64_t timeline_frames)
+{
+    double step = source_step(sound);
+    double target = sound->resampled_source_frames + (double)timeline_frames * step;
+    uint64_t covered = timeline_frames;
+    if (sound->length != 0U && !sound->looping && target >= (double)sound->length) {
+        double remaining = (double)sound->length - sound->resampled_source_frames;
+        covered = remaining > 0.0 ? (uint64_t)ceil(remaining / step) : 0U;
+        target = (double)sound->length;
+        sound->ended = true;
+    }
+    uint64_t whole = (uint64_t)target;
+    sound->position = sound->length != 0U && sound->looping ? whole % sound->length : whole;
+    (void)sulfur_audio_source_seek(sound->source, sound->position);
+    clear_resampler_input(sound);
+    sound->resampled_source_frames = target;
+    sound->played = whole;
+    return covered;
+}
+
 static uint64_t skip_frames(sulfur_audio_sound *sound, uint64_t frames)
 {
+    if (sound->resampling) {
+        return skip_resampled(sound, frames);
+    }
     if (sound->length == 0U) {
         sound->position += frames;
         sound->played += frames;
@@ -434,6 +552,81 @@ static void add_frames(const sulfur_audio_buffer_view *samples, const sulfur_aud
     }
 }
 
+static sulfur_status read_source(sulfur_audio_sound *sound, const sulfur_audio_buffer_view *chunk, size_t *read)
+{
+    sulfur_status status = sulfur_audio_source_read(sound->source, chunk, read);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    sound->position += *read;
+    if (sound->length != 0U && sound->looping) {
+        sound->position %= sound->length;
+    }
+    sound->played += *read;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static sulfur_status refill_pending(sulfur_audio_sound *sound)
+{
+    sound->pending_offset = 0U;
+    if (!sound->source_drained) {
+        size_t read = 0U;
+        sulfur_status status = read_source(sound, &sound->scratch_view, &read);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            return status;
+        }
+        sound->pending_frames = read;
+        if (read == SOUND_CHUNK_FRAMES) {
+            return SULFUR_STATUS_SUCCESS;
+        }
+        sound->source_drained = true;
+        sulfur_audio_resampler_latency(sound->resampler, &sound->padding_frames);
+        sound->padding_frames++;
+    }
+    size_t padding = SOUND_CHUNK_FRAMES - sound->pending_frames;
+    if (padding > sound->padding_frames) {
+        padding = sound->padding_frames;
+    }
+    if (padding > 0U) {
+        sulfur_audio_buffer_view silence;
+        sulfur_audio_buffer_view_slice(&sound->scratch_view, sound->pending_frames, padding, &silence);
+        sulfur_audio_buffer_view_silence(&silence);
+        sound->pending_frames += padding;
+        sound->padding_frames -= padding;
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static sulfur_status resample_frames(sulfur_audio_sound *sound, const sulfur_audio_buffer_view *chunk, size_t *made)
+{
+    size_t done = 0U;
+    while (done < chunk->frames) {
+        if (sound->pending_frames == 0U) {
+            sulfur_status status = refill_pending(sound);
+            if (status != SULFUR_STATUS_SUCCESS) {
+                *made = done;
+                return status;
+            }
+        }
+        sulfur_audio_buffer_view input;
+        sulfur_audio_buffer_view output;
+        sulfur_audio_buffer_view_slice(&sound->scratch_view, sound->pending_offset, sound->pending_frames, &input);
+        sulfur_audio_buffer_view_slice(chunk, done, chunk->frames - done, &output);
+        size_t consumed = 0U;
+        size_t produced = 0U;
+        sulfur_audio_resampler_process(sound->resampler, sound->pending_frames > 0U ? &input : NULL, &consumed,
+                                       &output, &produced);
+        sound->pending_offset += consumed;
+        sound->pending_frames -= consumed;
+        done += produced;
+        if (consumed == 0U && produced == 0U) {
+            break;
+        }
+    }
+    *made = done;
+    return SULFUR_STATUS_SUCCESS;
+}
+
 static sulfur_status play_frames(sulfur_audio_sound *sound, const sulfur_audio_buffer_view *destination,
                                  sound_output output, size_t first_frame, size_t frames, size_t *covered)
 {
@@ -442,30 +635,32 @@ static sulfur_status play_frames(sulfur_audio_sound *sound, const sulfur_audio_b
     while (done < frames) {
         size_t wanted = frames - done < SOUND_CHUNK_FRAMES ? frames - done : SOUND_CHUNK_FRAMES;
         sulfur_audio_buffer_view chunk;
-        size_t read = 0U;
-        sulfur_audio_buffer_view_slice(&sound->scratch_view, 0U, wanted, &chunk);
-        status = sulfur_audio_source_read(sound->source, &chunk, &read);
-        if (status != SULFUR_STATUS_SUCCESS) {
-            break;
+        size_t made = 0U;
+        if (sound->resampling) {
+            sulfur_audio_buffer_view_slice(&sound->resampled_view, 0U, wanted, &chunk);
+            status = resample_frames(sound, &chunk, &made);
+            sound->resampled_source_frames += (double)made * source_step(sound);
+            sound->played = (uint64_t)llround(sound->resampled_source_frames);
+        } else {
+            sulfur_audio_buffer_view_slice(&sound->scratch_view, 0U, wanted, &chunk);
+            status = read_source(sound, &chunk, &made);
         }
-        sound->position += read;
-        if (sound->length != 0U && sound->looping) {
-            sound->position %= sound->length;
-        }
-        sound->played += read;
-        if (read > 0U) {
-            chunk.frames = read;
+        if (made > 0U) {
+            chunk.frames = made;
             apply_gain(&chunk, sound->gain);
             if (output == SOUND_MIX) {
                 add_frames(&chunk, destination, first_frame + done);
             } else {
                 sulfur_audio_buffer_view part;
-                sulfur_audio_buffer_view_slice(destination, first_frame + done, read, &part);
+                sulfur_audio_buffer_view_slice(destination, first_frame + done, made, &part);
                 sulfur_audio_buffer_view_convert(&chunk, &part);
             }
         }
-        done += read;
-        if (read < wanted) {
+        done += made;
+        if (status != SULFUR_STATUS_SUCCESS) {
+            break;
+        }
+        if (made < wanted) {
             sound->ended = true;
             break;
         }

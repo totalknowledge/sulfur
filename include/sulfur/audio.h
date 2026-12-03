@@ -127,6 +127,20 @@ sulfur_status sulfur_audio_buffer_view_silence(const sulfur_audio_buffer_view *v
 sulfur_status sulfur_audio_buffer_view_convert(const sulfur_audio_buffer_view *source,
                                                const sulfur_audio_buffer_view *destination);
 
+#define SULFUR_AUDIO_MAX_PITCH 4.0f
+
+typedef struct sulfur_audio_resampler sulfur_audio_resampler;
+
+sulfur_status sulfur_audio_resampler_create(const sulfur_audio_format *input, uint32_t output_rate,
+                                            sulfur_audio_resampler **resampler);
+void sulfur_audio_resampler_destroy(sulfur_audio_resampler *resampler);
+sulfur_status sulfur_audio_resampler_set_pitch(sulfur_audio_resampler *resampler, float pitch);
+sulfur_status sulfur_audio_resampler_reset(sulfur_audio_resampler *resampler);
+sulfur_status sulfur_audio_resampler_latency(const sulfur_audio_resampler *resampler, size_t *input_frames);
+sulfur_status sulfur_audio_resampler_process(sulfur_audio_resampler *resampler, const sulfur_audio_buffer_view *input,
+                                             size_t *input_consumed, const sulfur_audio_buffer_view *output,
+                                             size_t *output_produced);
+
 typedef struct sulfur_audio_resource sulfur_audio_resource;
 
 sulfur_status sulfur_audio_resource_create(const sulfur_audio_buffer_view *samples,
@@ -206,6 +220,9 @@ sulfur_status sulfur_audio_sound_create_generator(const sulfur_audio_format *for
 void sulfur_audio_sound_destroy(sulfur_audio_sound *sound);
 sulfur_status sulfur_audio_sound_get_format(const sulfur_audio_sound *sound, sulfur_audio_format *format);
 
+sulfur_status sulfur_audio_sound_set_sample_rate(sulfur_audio_sound *sound, uint32_t sample_rate);
+sulfur_status sulfur_audio_sound_set_pitch(sulfur_audio_sound *sound, float pitch);
+sulfur_status sulfur_audio_sound_get_pitch(const sulfur_audio_sound *sound, float *pitch);
 sulfur_status sulfur_audio_sound_set_looping(sulfur_audio_sound *sound, bool looping);
 sulfur_status sulfur_audio_sound_set_gain(sulfur_audio_sound *sound, float gain);
 sulfur_status sulfur_audio_sound_get_gain(const sulfur_audio_sound *sound, float *gain);
