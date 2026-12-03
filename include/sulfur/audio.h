@@ -33,6 +33,24 @@ typedef struct sulfur_audio_device_info {
     uint32_t default_directions;
 } sulfur_audio_device_info;
 
+typedef enum sulfur_audio_device_event_type {
+    SULFUR_AUDIO_DEVICE_ADDED = 1,
+    SULFUR_AUDIO_DEVICE_REMOVED,
+    SULFUR_AUDIO_DEVICE_DEFAULT_CHANGED,
+} sulfur_audio_device_event_type;
+
+typedef struct sulfur_audio_device_event {
+    sulfur_audio_device_event_type type;
+    sulfur_audio_device_id device;
+    uint32_t directions;
+} sulfur_audio_device_event;
+
+typedef enum sulfur_audio_stream_state {
+    SULFUR_AUDIO_STREAM_STOPPED = 1,
+    SULFUR_AUDIO_STREAM_RUNNING,
+    SULFUR_AUDIO_STREAM_DISCONNECTED,
+} sulfur_audio_stream_state;
+
 enum {
     SULFUR_AUDIO_MAX_CHANNELS = 64,
 };
@@ -397,6 +415,8 @@ sulfur_status sulfur_audio_device_at(const sulfur_audio_context *context, size_t
 sulfur_status sulfur_audio_device_get(const sulfur_audio_context *context,
                                       sulfur_audio_device_id device_id,
                                       sulfur_audio_device_info *info);
+sulfur_status sulfur_audio_device_poll_event(sulfur_audio_context *context, sulfur_audio_device_event *event,
+                                             bool *available);
 
 sulfur_status sulfur_audio_playback_create(sulfur_audio_context *context,
                                            const sulfur_audio_playback_desc *desc,
@@ -408,6 +428,9 @@ sulfur_status sulfur_audio_stream_start(sulfur_audio_stream *stream);
 sulfur_status sulfur_audio_stream_stop(sulfur_audio_stream *stream);
 sulfur_status sulfur_audio_stream_get_format(const sulfur_audio_stream *stream,
                                              sulfur_audio_format *format);
+sulfur_status sulfur_audio_stream_get_state(const sulfur_audio_stream *stream, sulfur_audio_stream_state *state);
+sulfur_status sulfur_audio_stream_get_device(const sulfur_audio_stream *stream, sulfur_audio_device_id *device);
+sulfur_status sulfur_audio_stream_reconnect(sulfur_audio_stream *stream, sulfur_audio_device_id device);
 
 sulfur_status sulfur_audio_stream_writable(const sulfur_audio_stream *stream, size_t *frames);
 sulfur_status sulfur_audio_stream_write(sulfur_audio_stream *stream,

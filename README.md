@@ -2766,6 +2766,18 @@ separate target, `//:sulfur_audio_pipewire`, staged as
   index past the end returns `SULFUR_STATUS_INVALID_RANGE`. An unknown device
   ID returns `SULFUR_STATUS_INVALID_ARGUMENT`. Backends never assign
   `SULFUR_AUDIO_DEFAULT_DEVICE` (0) to a device.
+- Each refresh compares the new snapshot with the previous one and queues
+  device events: `SULFUR_AUDIO_DEVICE_REMOVED` and
+  `SULFUR_AUDIO_DEVICE_ADDED` with the device's directions, then
+  `SULFUR_AUDIO_DEVICE_DEFAULT_CHANGED` with the new default device, or
+  `SULFUR_AUDIO_DEFAULT_DEVICE` when none remains, and the directions whose
+  default moved. The first refresh announces every device.
+  `sulfur_audio_device_poll_event` returns the next event. A backend that
+  watches its service tells the context when devices or defaults change, and
+  the next poll refreshes the snapshot first, so an application that polls
+  once per frame sees hot-plugging without calling refresh. A failed refresh
+  queues nothing and the next poll retries it. Backend shutdown discards
+  pending events.
 - `sulfur_audio_playback_create` opens a stopped playback stream on the
   active backend from a `sulfur_audio_playback_desc`: the
   `SULFUR_AUDIO_DEFAULT_DEVICE` or a playback device from the snapshot, the
@@ -2786,6 +2798,18 @@ separate target, `//:sulfur_audio_pipewire`, staged as
   returns `SULFUR_STATUS_UNSUPPORTED`. The device plays silence when the
   queue runs empty. Stopping keeps queued frames.
   `sulfur_audio_stream_get_format` returns the stream format.
+- `sulfur_audio_stream_get_state` reports `SULFUR_AUDIO_STREAM_STOPPED`,
+  `SULFUR_AUDIO_STREAM_RUNNING` or `SULFUR_AUDIO_STREAM_DISCONNECTED`. A
+  stream on a named device is disconnected when a refresh no longer lists the
+  device for its direction, or when the backend reports that it lost the
+  stream. A stream on `SULFUR_AUDIO_DEFAULT_DEVICE` follows the default.
+  `sulfur_audio_stream_reconnect` reopens the stream on a device from the
+  snapshot or the default device, keeping its format, queue, timeline and
+  clock, and restarts it if it was running. It can also move a working
+  stream. If reopening fails the stream stays disconnected; start and stop
+  still record the request, which the next successful reconnect applies.
+  `sulfur_audio_stream_get_device` returns the device the stream targets.
+  Reconnect is a control operation and can block.
 - `sulfur_audio_capture_create` opens a stopped capture stream from a
   `sulfur_audio_capture_desc` with the same fields: the default device or a
   capture device from the snapshot, the format the application reads, and
@@ -3325,6 +3349,14 @@ into the generic queue on the data thread. Its capture time is the report's
 `CLOCK_MONOTONIC` time less the graph delay, the resampler's buffered
 frames and the buffer's own length.
 
+The backend keeps a registry listener on its main loop thread. When an audio
+node appears or disappears, or the `default` metadata changes the default
+sink or source, it tells the context, and the next device event poll
+refreshes. A stream on a named device sets `node.dont-reconnect`, so
+PipeWire does not move it elsewhere when the device goes away; the stream is
+reported disconnected instead and the application chooses where to
+reconnect. A stream on the default device follows PipeWire's default.
+
 The backend uses libpipewire directly. The build finds the system PipeWire
 headers with `pkg-config libpipewire-0.3`, so it needs the PipeWire
 development package, such as `libpipewire-0.3-dev`. At run time the backend
@@ -3339,8 +3371,11 @@ quarter-second 440 Hz tones, one through the default device and one through
 the named default sink. It checks that PipeWire consumes every queued frame,
 that the clock advances at the sample rate over 200 ms of monotonic time,
 and that a short tone scheduled 100 ms ahead is queued on its frame and
-rendered. It then records a quarter second from the default source and from
-the named default source, and checks the capture clock and positions.
+rendered. Halfway through each tone it reconnects the stream to the default
+device and checks that playback continues. It checks that device events
+announce every device, then records a quarter second from the default source
+and from the named default source, and checks the capture clock and
+positions.
 In the Bazel sandbox
 without `XDG_RUNTIME_DIR` it prints a skip message. Set
 `--test_env=SULFUR_TEST_REQUIRE_PIPEWIRE=1` to make an unreachable daemon
@@ -3348,11 +3383,14 @@ fail the test.
 
 The backend abstraction is private to the implementation in
 `src/audio/audio_internal.h`. A `sulfur_audio_backend` holds `initialize`,
-`shutdown` and `enumerate_devices` function pointers, the optional
+`shutdown` and `enumerate_devices` function pointers, an optional
+`watch_devices` hook that reports device changes from any thread, the optional
 `open_playback` and `open_capture` hooks, which need the `start_stream`,
 `stop_stream` and `close_stream` group, and backend user data. A capture
 stream calls a capture callback on the backend's real-time thread with each
-filled device buffer and the time its first frame entered the input. A playback stream calls a render callback on the
+filled device buffer and the time its first frame entered the input. A
+backend that loses a stream calls `sulfur_audio_stream_report_disconnected`
+with the stream's callback target, from any thread. A playback stream calls a render callback on the
 backend's real-time thread to fill each device buffer from the generic
 queue. The backend passes the monotonic time at which the buffer's first
 frame reaches the output, or 0 when it cannot tell. The generic stream
@@ -3460,10 +3498,8 @@ Linux uses libpipewire directly. Windows will use WASAPI and MMDevice.
 Sulfur will not implement macOS, PulseAudio, JACK or direct ALSA backends.
 Each platform backend is a separate Bazel target that provides a backend
 descriptor and keeps its system dependencies to itself. The private
-abstraction will gain device capabilities, device and stream notifications,
-timing and latency reports, and device disconnection and reconnection. None
-of those is implemented yet; playback and capture are. Device discovery is a snapshot: hot-plug
-notifications are planned.
+abstraction will gain device capabilities and latency reports. Playback,
+capture, device events and stream reconnection are implemented.
 
 ### Architectural boundaries
 

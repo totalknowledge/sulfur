@@ -30,6 +30,15 @@ typedef struct pipewire_state {
     int pending;
     bool done;
     int error;
+    struct pw_registry *watch_registry;
+    struct spa_hook watch_listener;
+    struct pw_metadata *watch_metadata;
+    struct spa_hook watch_metadata_listener;
+    uint32_t *audio_nodes;
+    size_t audio_node_count;
+    size_t audio_node_capacity;
+    sulfur_audio_devices_changed_fn devices_changed;
+    void *devices_changed_target;
 } pipewire_state;
 
 typedef struct pipewire_node {
@@ -99,6 +108,15 @@ static void pipewire_release(pipewire_state *state)
     if (state->running) {
         pw_thread_loop_stop(state->thread_loop);
     }
+    if (state->watch_metadata != NULL) {
+        spa_hook_remove(&state->watch_metadata_listener);
+        pw_proxy_destroy((struct pw_proxy *)state->watch_metadata);
+    }
+    if (state->watch_registry != NULL) {
+        spa_hook_remove(&state->watch_listener);
+        pw_proxy_destroy((struct pw_proxy *)state->watch_registry);
+    }
+    free(state->audio_nodes);
     if (state->listening) {
         spa_hook_remove(&state->core_listener);
     }
@@ -364,6 +382,108 @@ static sulfur_status pipewire_enumerate_devices(void *opaque, sulfur_audio_devic
     return status;
 }
 
+static void announce_devices_changed(pipewire_state *state)
+{
+    state->devices_changed(state->devices_changed_target);
+}
+
+static bool default_device_key(const char *key)
+{
+    return key == NULL || strcmp(key, "default.audio.sink") == 0 || strcmp(key, "default.audio.source") == 0;
+}
+
+static int watch_metadata_property(void *data, uint32_t subject, const char *key, const char *type,
+                                   const char *value)
+{
+    (void)type;
+    (void)value;
+    if (subject == PW_ID_CORE && default_device_key(key)) {
+        announce_devices_changed(data);
+    }
+    return 0;
+}
+
+static const struct pw_metadata_events watch_metadata_events = {
+    .version = PW_VERSION_METADATA_EVENTS,
+    .property = watch_metadata_property,
+};
+
+static void remember_audio_node(pipewire_state *state, uint32_t id)
+{
+    if (state->audio_node_count == state->audio_node_capacity) {
+        size_t capacity = state->audio_node_capacity == 0U ? 16U : state->audio_node_capacity * 2U;
+        uint32_t *nodes = capacity <= SIZE_MAX / sizeof(*nodes) ? realloc(state->audio_nodes, capacity * sizeof(*nodes))
+                                                                : NULL;
+        if (nodes == NULL) {
+            return;
+        }
+        state->audio_nodes = nodes;
+        state->audio_node_capacity = capacity;
+    }
+    state->audio_nodes[state->audio_node_count++] = id;
+}
+
+static void watch_global(void *data, uint32_t id, uint32_t permissions, const char *type, uint32_t version,
+                         const struct spa_dict *props)
+{
+    (void)permissions;
+    (void)version;
+    pipewire_state *state = data;
+    if (props == NULL) {
+        return;
+    }
+    if (strcmp(type, PW_TYPE_INTERFACE_Node) == 0) {
+        if (node_directions(spa_dict_lookup(props, PW_KEY_MEDIA_CLASS)) != 0U) {
+            remember_audio_node(state, id);
+            announce_devices_changed(state);
+        }
+        return;
+    }
+    const char *metadata_name = spa_dict_lookup(props, PW_KEY_METADATA_NAME);
+    if (strcmp(type, PW_TYPE_INTERFACE_Metadata) != 0 || state->watch_metadata != NULL || metadata_name == NULL ||
+        strcmp(metadata_name, "default") != 0) {
+        return;
+    }
+    state->watch_metadata = pw_registry_bind(state->watch_registry, id, PW_TYPE_INTERFACE_Metadata,
+                                             PW_VERSION_METADATA, 0);
+    if (state->watch_metadata != NULL) {
+        pw_metadata_add_listener(state->watch_metadata, &state->watch_metadata_listener, &watch_metadata_events,
+                                 state);
+    }
+}
+
+static void watch_global_remove(void *data, uint32_t id)
+{
+    pipewire_state *state = data;
+    for (size_t index = 0U; index < state->audio_node_count; index++) {
+        if (state->audio_nodes[index] == id) {
+            state->audio_nodes[index] = state->audio_nodes[--state->audio_node_count];
+            announce_devices_changed(state);
+            return;
+        }
+    }
+}
+
+static const struct pw_registry_events watch_events = {
+    .version = PW_VERSION_REGISTRY_EVENTS,
+    .global = watch_global,
+    .global_remove = watch_global_remove,
+};
+
+static sulfur_status pipewire_watch_devices(void *opaque, sulfur_audio_devices_changed_fn changed, void *target)
+{
+    pipewire_state *state = opaque;
+    pw_thread_loop_lock(state->thread_loop);
+    state->devices_changed = changed;
+    state->devices_changed_target = target;
+    state->watch_registry = pw_core_get_registry(state->core, PW_VERSION_REGISTRY, 0);
+    if (state->watch_registry != NULL) {
+        pw_registry_add_listener(state->watch_registry, &state->watch_listener, &watch_events, state);
+    }
+    pw_thread_loop_unlock(state->thread_loop);
+    return state->watch_registry != NULL ? SULFUR_STATUS_SUCCESS : SULFUR_STATUS_INITIALIZATION_FAILED;
+}
+
 typedef struct pipewire_stream {
     pipewire_state *state;
     struct pw_stream *stream;
@@ -375,6 +495,7 @@ typedef struct pipewire_stream {
     sulfur_audio_capture_fn capture;
     void *target;
     enum pw_stream_state stream_state;
+    bool connected;
 } pipewire_stream;
 
 static enum spa_audio_format spa_sample_format(const sulfur_audio_format *format)
@@ -430,10 +551,13 @@ static uint32_t spa_channel(sulfur_audio_channel channel, uint32_t *auxiliary)
 static void stream_state_changed(void *data, enum pw_stream_state old, enum pw_stream_state state,
                                  const char *error)
 {
-    (void)old;
     (void)error;
     pipewire_stream *stream = data;
     stream->stream_state = state;
+    if (stream->connected && (state == PW_STREAM_STATE_ERROR ||
+                              (state == PW_STREAM_STATE_UNCONNECTED && old != PW_STREAM_STATE_UNCONNECTED))) {
+        sulfur_audio_stream_report_disconnected(stream->target);
+    }
     pw_thread_loop_signal(stream->state->thread_loop, false);
 }
 
@@ -597,6 +721,7 @@ static sulfur_status open_stream(pipewire_state *state, sulfur_audio_device_id d
                                                     capture ? "Capture" : "Playback", NULL);
     if (props != NULL && device != SULFUR_AUDIO_DEFAULT_DEVICE) {
         pw_properties_setf(props, PW_KEY_TARGET_OBJECT, "%" PRIu64, device);
+        pw_properties_set(props, PW_KEY_NODE_DONT_RECONNECT, "true");
     }
     if (props != NULL) {
         stream->stream = pw_stream_new(state->core, capture ? "Sulfur capture" : "Sulfur playback", props);
@@ -625,6 +750,8 @@ static sulfur_status open_stream(pipewire_state *state, sulfur_audio_device_id d
     }
     if (status != SULFUR_STATUS_SUCCESS) {
         stream_release(stream);
+    } else {
+        stream->connected = true;
     }
     pw_thread_loop_unlock(state->thread_loop);
     return status;
@@ -694,6 +821,7 @@ static const sulfur_audio_backend pipewire_backend = {
     .initialize = pipewire_initialize,
     .shutdown = pipewire_shutdown,
     .enumerate_devices = pipewire_enumerate_devices,
+    .watch_devices = pipewire_watch_devices,
     .open_playback = pipewire_open_playback,
     .open_capture = pipewire_open_capture,
     .start_stream = pipewire_start_stream,

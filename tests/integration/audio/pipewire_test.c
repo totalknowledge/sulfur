@@ -140,7 +140,15 @@ static void check_playback(sulfur_audio_context *context, sulfur_audio_device_id
     check(sulfur_audio_stream_start(stream) == SULFUR_STATUS_SUCCESS, "start playback");
     double deadline = seconds_now() + 5.0;
     size_t writable = 0U;
+    bool moved = false;
     while ((queued < TOTAL || writable < capacity) && seconds_now() < deadline) {
+        if (!moved && queued >= TOTAL / 2) {
+            moved = true;
+            sulfur_audio_stream_state state = 0;
+            check(sulfur_audio_stream_reconnect(stream, SULFUR_AUDIO_DEFAULT_DEVICE) == SULFUR_STATUS_SUCCESS &&
+                  sulfur_audio_stream_get_state(stream, &state) == SULFUR_STATUS_SUCCESS &&
+                  state == SULFUR_AUDIO_STREAM_RUNNING, "reconnect playback to the default device");
+        }
         check(sulfur_audio_stream_writable(stream, &writable) == SULFUR_STATUS_SUCCESS, "writable frames");
         size_t frames = TOTAL - queued < CHUNK ? TOTAL - queued : CHUNK;
         if (frames > writable) {
@@ -276,6 +284,19 @@ int main(void)
     check(sulfur_audio_device_count(second, &second_count) == SULFUR_STATUS_SUCCESS && second_count == first_count,
           "shutdown leaves the other context intact");
     check(sulfur_audio_device_refresh(second) == SULFUR_STATUS_SUCCESS, "refresh after other context shutdown");
+    size_t added = 0U;
+    uint32_t defaults = 0U;
+    sulfur_audio_device_event event;
+    bool available = true;
+    while (available && sulfur_audio_device_poll_event(second, &event, &available) == SULFUR_STATUS_SUCCESS &&
+           available) {
+        added += event.type == SULFUR_AUDIO_DEVICE_ADDED;
+        defaults |= event.type == SULFUR_AUDIO_DEVICE_DEFAULT_CHANGED ? event.directions : 0U;
+        check(event.type != SULFUR_AUDIO_DEVICE_REMOVED, "no device removed while idle");
+    }
+    check(sulfur_audio_device_count(second, &second_count) == SULFUR_STATUS_SUCCESS && added == second_count,
+          "device events announce every device");
+    printf("%zu devices added, default directions 0x%x\n", added, defaults);
 
     check_playback(second, SULFUR_AUDIO_DEFAULT_DEVICE, SULFUR_AUDIO_INTERLEAVED,
                    "interleaved F32 playback on the default device");
