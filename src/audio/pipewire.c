@@ -4,8 +4,6 @@
 
 #include <sulfur/audio/pipewire.h>
 
-/* PipeWire's interface macros use GNU statement expressions and variadic
- * token pasting. Pedantic diagnostics stay enabled for Sulfur code. */
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wpedantic"
 #include <pipewire/extensions/metadata.h>
@@ -21,8 +19,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* The PipeWire main loop runs on its own thread so streams keep receiving
- * control messages between Sulfur calls. Sulfur calls hold the loop lock. */
 typedef struct pipewire_state {
     struct pw_thread_loop *thread_loop;
     struct pw_loop *loop;
@@ -82,7 +78,6 @@ static const struct pw_core_events core_events = {
     .error = core_error,
 };
 
-/* Requires the loop lock. */
 static sulfur_status roundtrip(pipewire_state *state, sulfur_status failure)
 {
     if (state->error != 0) {
@@ -369,7 +364,7 @@ static sulfur_status pipewire_enumerate_devices(void *opaque, sulfur_audio_devic
     return status;
 }
 
-typedef struct pipewire_playback {
+typedef struct pipewire_stream {
     pipewire_state *state;
     struct pw_stream *stream;
     struct spa_hook listener;
@@ -377,9 +372,10 @@ typedef struct pipewire_playback {
     size_t stride;
     uint32_t planes;
     sulfur_audio_render_fn render;
+    sulfur_audio_capture_fn capture;
     void *target;
     enum pw_stream_state stream_state;
-} pipewire_playback;
+} pipewire_stream;
 
 static enum spa_audio_format spa_sample_format(const sulfur_audio_format *format)
 {
@@ -431,54 +427,92 @@ static uint32_t spa_channel(sulfur_audio_channel channel, uint32_t *auxiliary)
     return positions[channel];
 }
 
-static void playback_state_changed(void *data, enum pw_stream_state old, enum pw_stream_state state,
-                                   const char *error)
+static void stream_state_changed(void *data, enum pw_stream_state old, enum pw_stream_state state,
+                                 const char *error)
 {
     (void)old;
     (void)error;
-    pipewire_playback *playback = data;
-    playback->stream_state = state;
-    pw_thread_loop_signal(playback->state->thread_loop, false);
+    pipewire_stream *stream = data;
+    stream->stream_state = state;
+    pw_thread_loop_signal(stream->state->thread_loop, false);
 }
 
-/* The first frame of the buffer being filled reaches the device after the
- * graph delay and the frames still buffered in the stream's resampler. */
-static uint64_t presentation_time(const pipewire_playback *playback)
+static bool stream_delays(const pipewire_stream *stream, int64_t *now, int64_t *delay_ns)
 {
     struct pw_time time;
-    if (pw_stream_get_time_n(playback->stream, &time, sizeof(time)) < 0 || time.now <= 0 ||
-        time.rate.denom == 0U) {
+    if (pw_stream_get_time_n(stream->stream, &time, sizeof(time)) < 0 || time.now <= 0 || time.rate.denom == 0U) {
+        return false;
+    }
+    int64_t graph_ns = time.delay * (int64_t)SPA_NSEC_PER_SEC * (int64_t)time.rate.num / (int64_t)time.rate.denom;
+    int64_t buffered_ns = (int64_t)(time.buffered * SPA_NSEC_PER_SEC / stream->format.sample_rate);
+    *now = time.now;
+    *delay_ns = graph_ns + buffered_ns;
+    return true;
+}
+
+static uint64_t presentation_time(const pipewire_stream *stream)
+{
+    int64_t now = 0;
+    int64_t delay_ns = 0;
+    if (!stream_delays(stream, &now, &delay_ns)) {
         return 0U;
     }
-    int64_t delay_ns = time.delay * (int64_t)SPA_NSEC_PER_SEC * (int64_t)time.rate.num / (int64_t)time.rate.denom;
-    int64_t buffered_ns = (int64_t)(time.buffered * SPA_NSEC_PER_SEC / playback->format.sample_rate);
-    int64_t presentation = time.now + delay_ns + buffered_ns;
+    int64_t presentation = now + delay_ns;
     return presentation > 0 ? (uint64_t)presentation : 0U;
 }
 
-/* Runs on PipeWire's real-time data thread. */
+static uint64_t capture_time(const pipewire_stream *stream, size_t frames)
+{
+    int64_t now = 0;
+    int64_t delay_ns = 0;
+    if (!stream_delays(stream, &now, &delay_ns)) {
+        return 0U;
+    }
+    int64_t captured = now - delay_ns - (int64_t)(frames * SPA_NSEC_PER_SEC / stream->format.sample_rate);
+    return captured > 0 ? (uint64_t)captured : 0U;
+}
+
+static bool map_planes(const pipewire_stream *stream, struct spa_buffer *spa, bool filled,
+                       sulfur_audio_buffer_view *view)
+{
+    *view = (sulfur_audio_buffer_view){.format = stream->format, .frames = SIZE_MAX};
+    if (spa->n_datas < stream->planes) {
+        view->frames = 0U;
+        return false;
+    }
+    for (uint32_t plane = 0U; plane < stream->planes; plane++) {
+        struct spa_data *data_plane = &spa->datas[plane];
+        if (data_plane->data == NULL) {
+            view->frames = 0U;
+            return false;
+        }
+        size_t offset = 0U;
+        size_t bytes = data_plane->maxsize;
+        if (filled) {
+            offset = data_plane->chunk->offset % data_plane->maxsize;
+            bytes = data_plane->chunk->size;
+            if (bytes > data_plane->maxsize - offset) {
+                bytes = data_plane->maxsize - offset;
+            }
+        }
+        view->planes[plane] = (uint8_t *)data_plane->data + offset;
+        size_t frames = bytes / stream->stride;
+        if (frames < view->frames) {
+            view->frames = frames;
+        }
+    }
+    return true;
+}
+
 static void playback_process(void *data)
 {
-    pipewire_playback *playback = data;
+    pipewire_stream *playback = data;
     struct pw_buffer *buffer = pw_stream_dequeue_buffer(playback->stream);
     if (buffer == NULL) {
         return;
     }
-    struct spa_buffer *spa = buffer->buffer;
-    sulfur_audio_buffer_view view = {.format = playback->format, .frames = SIZE_MAX};
-    bool mapped = spa->n_datas >= playback->planes;
-    for (uint32_t plane = 0U; mapped && plane < playback->planes; plane++) {
-        struct spa_data *data_plane = &spa->datas[plane];
-        mapped = data_plane->data != NULL;
-        view.planes[plane] = data_plane->data;
-        size_t frames = data_plane->maxsize / playback->stride;
-        if (frames < view.frames) {
-            view.frames = frames;
-        }
-    }
-    if (!mapped) {
-        view.frames = 0U;
-    }
+    sulfur_audio_buffer_view view;
+    bool mapped = map_planes(playback, buffer->buffer, false, &view);
     if (buffer->requested != 0U && buffer->requested < view.frames) {
         view.frames = (size_t)buffer->requested;
     }
@@ -486,7 +520,7 @@ static void playback_process(void *data)
         playback->render(playback->target, &view, presentation_time(playback));
     }
     for (uint32_t plane = 0U; mapped && plane < playback->planes; plane++) {
-        struct spa_chunk *chunk = spa->datas[plane].chunk;
+        struct spa_chunk *chunk = buffer->buffer->datas[plane].chunk;
         chunk->offset = 0U;
         chunk->stride = (int32_t)playback->stride;
         chunk->size = (uint32_t)(view.frames * playback->stride);
@@ -494,52 +528,65 @@ static void playback_process(void *data)
     pw_stream_queue_buffer(playback->stream, buffer);
 }
 
+static void capture_process(void *data)
+{
+    pipewire_stream *capture = data;
+    struct pw_buffer *buffer = pw_stream_dequeue_buffer(capture->stream);
+    if (buffer == NULL) {
+        return;
+    }
+    sulfur_audio_buffer_view view;
+    map_planes(capture, buffer->buffer, true, &view);
+    if (view.frames > 0U) {
+        capture->capture(capture->target, &view, capture_time(capture, view.frames));
+    }
+    pw_stream_queue_buffer(capture->stream, buffer);
+}
+
 static const struct pw_stream_events playback_events = {
     .version = PW_VERSION_STREAM_EVENTS,
-    .state_changed = playback_state_changed,
+    .state_changed = stream_state_changed,
     .process = playback_process,
 };
 
-/* Requires the loop lock. */
-static void playback_release(pipewire_playback *playback)
+static const struct pw_stream_events capture_events = {
+    .version = PW_VERSION_STREAM_EVENTS,
+    .state_changed = stream_state_changed,
+    .process = capture_process,
+};
+
+static void stream_release(pipewire_stream *stream)
 {
-    if (playback->stream != NULL) {
-        spa_hook_remove(&playback->listener);
-        pw_stream_destroy(playback->stream);
+    if (stream->stream != NULL) {
+        spa_hook_remove(&stream->listener);
+        pw_stream_destroy(stream->stream);
     }
-    free(playback);
+    free(stream);
 }
 
-static sulfur_status pipewire_open_playback(void *opaque, const sulfur_audio_playback_desc *desc,
-                                            sulfur_audio_render_fn render, void *target, void **result)
+static sulfur_status open_stream(pipewire_state *state, sulfur_audio_device_id device, const sulfur_audio_format *format,
+                                 bool capture, pipewire_stream *stream)
 {
-    pipewire_state *state = opaque;
     size_t sample_size = 0U;
-    sulfur_status status = sulfur_audio_sample_size(desc->format.sample_type, &sample_size);
+    sulfur_status status = sulfur_audio_sample_size(format->sample_type, &sample_size);
     if (status != SULFUR_STATUS_SUCCESS) {
+        free(stream);
         return status;
     }
-    pipewire_playback *playback = calloc(1, sizeof(*playback));
-    if (playback == NULL) {
-        return SULFUR_STATUS_ALLOCATION_FAILED;
-    }
-    playback->state = state;
-    playback->format = desc->format;
-    playback->render = render;
-    playback->target = target;
-    playback->planes = desc->format.layout == SULFUR_AUDIO_PLANAR ? desc->format.channel_count : 1U;
-    playback->stride = desc->format.layout == SULFUR_AUDIO_PLANAR ? sample_size
-                                                                  : sample_size * desc->format.channel_count;
-    playback->stream_state = PW_STREAM_STATE_UNCONNECTED;
+    stream->state = state;
+    stream->format = *format;
+    stream->planes = format->layout == SULFUR_AUDIO_PLANAR ? format->channel_count : 1U;
+    stream->stride = format->layout == SULFUR_AUDIO_PLANAR ? sample_size : sample_size * format->channel_count;
+    stream->stream_state = PW_STREAM_STATE_UNCONNECTED;
 
     struct spa_audio_info_raw info = {
-        .format = spa_sample_format(&desc->format),
-        .rate = desc->format.sample_rate,
-        .channels = desc->format.channel_count,
+        .format = spa_sample_format(format),
+        .rate = format->sample_rate,
+        .channels = format->channel_count,
     };
     uint32_t auxiliary = 0U;
-    for (uint32_t channel = 0U; channel < desc->format.channel_count; channel++) {
-        info.position[channel] = spa_channel(desc->format.channels[channel], &auxiliary);
+    for (uint32_t channel = 0U; channel < format->channel_count; channel++) {
+        info.position[channel] = spa_channel(format->channels[channel], &auxiliary);
     }
     uint8_t pod[1024];
     struct spa_pod_builder builder = SPA_POD_BUILDER_INIT(pod, sizeof(pod));
@@ -547,69 +594,99 @@ static sulfur_status pipewire_open_playback(void *opaque, const sulfur_audio_pla
 
     pw_thread_loop_lock(state->thread_loop);
     struct pw_properties *props = pw_properties_new(PW_KEY_MEDIA_TYPE, "Audio", PW_KEY_MEDIA_CATEGORY,
-                                                    "Playback", NULL);
-    if (props != NULL && desc->device != SULFUR_AUDIO_DEFAULT_DEVICE) {
-        pw_properties_setf(props, PW_KEY_TARGET_OBJECT, "%" PRIu64, desc->device);
+                                                    capture ? "Capture" : "Playback", NULL);
+    if (props != NULL && device != SULFUR_AUDIO_DEFAULT_DEVICE) {
+        pw_properties_setf(props, PW_KEY_TARGET_OBJECT, "%" PRIu64, device);
     }
     if (props != NULL) {
-        playback->stream = pw_stream_new(state->core, "Sulfur playback", props);
+        stream->stream = pw_stream_new(state->core, capture ? "Sulfur capture" : "Sulfur playback", props);
     }
-    if (params[0] == NULL || playback->stream == NULL) {
+    if (params[0] == NULL || stream->stream == NULL) {
         status = props == NULL || params[0] == NULL ? SULFUR_STATUS_ALLOCATION_FAILED
                                                     : SULFUR_STATUS_INITIALIZATION_FAILED;
     } else {
-        pw_stream_add_listener(playback->stream, &playback->listener, &playback_events, playback);
+        pw_stream_add_listener(stream->stream, &stream->listener, capture ? &capture_events : &playback_events,
+                               stream);
         enum pw_stream_flags flags = PW_STREAM_FLAG_AUTOCONNECT | PW_STREAM_FLAG_MAP_BUFFERS |
                                      PW_STREAM_FLAG_RT_PROCESS | PW_STREAM_FLAG_INACTIVE;
-        if (pw_stream_connect(playback->stream, PW_DIRECTION_OUTPUT, PW_ID_ANY, flags, params, 1U) < 0) {
+        if (pw_stream_connect(stream->stream, capture ? PW_DIRECTION_INPUT : PW_DIRECTION_OUTPUT, PW_ID_ANY, flags,
+                              params, 1U) < 0) {
             status = SULFUR_STATUS_INITIALIZATION_FAILED;
         }
         while (status == SULFUR_STATUS_SUCCESS && state->error == 0 &&
-               playback->stream_state != PW_STREAM_STATE_PAUSED &&
-               playback->stream_state != PW_STREAM_STATE_STREAMING &&
-               playback->stream_state != PW_STREAM_STATE_ERROR) {
+               stream->stream_state != PW_STREAM_STATE_PAUSED && stream->stream_state != PW_STREAM_STATE_STREAMING &&
+               stream->stream_state != PW_STREAM_STATE_ERROR) {
             pw_thread_loop_wait(state->thread_loop);
         }
         if (status == SULFUR_STATUS_SUCCESS &&
-            (state->error != 0 || playback->stream_state == PW_STREAM_STATE_ERROR)) {
+            (state->error != 0 || stream->stream_state == PW_STREAM_STATE_ERROR)) {
             status = SULFUR_STATUS_INITIALIZATION_FAILED;
         }
     }
     if (status != SULFUR_STATUS_SUCCESS) {
-        playback_release(playback);
-        pw_thread_loop_unlock(state->thread_loop);
-        return status;
+        stream_release(stream);
     }
     pw_thread_loop_unlock(state->thread_loop);
-    *result = playback;
-    return SULFUR_STATUS_SUCCESS;
+    return status;
 }
 
-static sulfur_status playback_set_active(void *opaque, bool active)
+static sulfur_status pipewire_open_playback(void *opaque, const sulfur_audio_playback_desc *desc,
+                                            sulfur_audio_render_fn render, void *target, void **result)
 {
-    pipewire_playback *playback = opaque;
-    pw_thread_loop_lock(playback->state->thread_loop);
-    int result = pw_stream_set_active(playback->stream, active);
-    pw_thread_loop_unlock(playback->state->thread_loop);
+    pipewire_stream *playback = calloc(1, sizeof(*playback));
+    if (playback == NULL) {
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    playback->render = render;
+    playback->target = target;
+    sulfur_status status = open_stream(opaque, desc->device, &desc->format, false, playback);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        *result = playback;
+    }
+    return status;
+}
+
+static sulfur_status pipewire_open_capture(void *opaque, const sulfur_audio_capture_desc *desc,
+                                           sulfur_audio_capture_fn capture, void *target, void **result)
+{
+    pipewire_stream *recording = calloc(1, sizeof(*recording));
+    if (recording == NULL) {
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    recording->capture = capture;
+    recording->target = target;
+    sulfur_status status = open_stream(opaque, desc->device, &desc->format, true, recording);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        *result = recording;
+    }
+    return status;
+}
+
+static sulfur_status stream_set_active(void *opaque, bool active)
+{
+    pipewire_stream *stream = opaque;
+    pw_thread_loop_lock(stream->state->thread_loop);
+    int result = pw_stream_set_active(stream->stream, active);
+    pw_thread_loop_unlock(stream->state->thread_loop);
     return result < 0 ? SULFUR_STATUS_INITIALIZATION_FAILED : SULFUR_STATUS_SUCCESS;
 }
 
 static sulfur_status pipewire_start_stream(void *stream)
 {
-    return playback_set_active(stream, true);
+    return stream_set_active(stream, true);
 }
 
 static sulfur_status pipewire_stop_stream(void *stream)
 {
-    return playback_set_active(stream, false);
+    return stream_set_active(stream, false);
 }
 
 static void pipewire_close_stream(void *stream)
 {
-    pipewire_playback *playback = stream;
-    struct pw_thread_loop *thread_loop = playback->state->thread_loop;
+    pipewire_stream *opened = stream;
+    struct pw_thread_loop *thread_loop = opened->state->thread_loop;
     pw_thread_loop_lock(thread_loop);
-    playback_release(playback);
+    stream_release(opened);
     pw_thread_loop_unlock(thread_loop);
 }
 
@@ -618,6 +695,7 @@ static const sulfur_audio_backend pipewire_backend = {
     .shutdown = pipewire_shutdown,
     .enumerate_devices = pipewire_enumerate_devices,
     .open_playback = pipewire_open_playback,
+    .open_capture = pipewire_open_capture,
     .start_stream = pipewire_start_stream,
     .stop_stream = pipewire_stop_stream,
     .close_stream = pipewire_close_stream,

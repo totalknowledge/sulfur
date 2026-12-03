@@ -72,8 +72,6 @@ static void pause_briefly(void)
     pause_for(2000000L);
 }
 
-/* Checks that the stream clock follows monotonic time at the sample rate and
- * that a tone scheduled 100 ms ahead lands on its frame. */
 static void check_clock(sulfur_audio_stream *stream, const sulfur_audio_buffer_view *tone)
 {
     sulfur_audio_clock clock;
@@ -111,7 +109,6 @@ static void check_clock(sulfur_audio_stream *stream, const sulfur_audio_buffer_v
           clock.rendered_frames >= target + tone->frames, "device rendered the scheduled tone");
 }
 
-/* Plays a quiet 440 Hz tone and checks that the device consumes every frame. */
 static void check_playback(sulfur_audio_context *context, sulfur_audio_device_id device,
                            sulfur_audio_sample_layout layout, const char *label)
 {
@@ -174,6 +171,63 @@ static void check_playback(sulfur_audio_context *context, sulfur_audio_device_id
     printf("%s: played %zu frames\n", label, queued);
 }
 
+static void check_capture(sulfur_audio_context *context, sulfur_audio_device_id device,
+                          sulfur_audio_sample_layout layout, const char *label)
+{
+    enum { RATE = 48000, TOTAL = RATE / 4, CHUNK = 256 };
+    sulfur_audio_capture_desc desc = {
+        .device = device,
+        .format = {.sample_type = layout == SULFUR_AUDIO_PLANAR ? SULFUR_AUDIO_SAMPLE_S16 : SULFUR_AUDIO_SAMPLE_F32,
+                   .layout = layout, .sample_rate = RATE, .channel_count = 2U,
+                   .channels = {SULFUR_AUDIO_CHANNEL_FRONT_LEFT, SULFUR_AUDIO_CHANNEL_FRONT_RIGHT}},
+        .queue_frames = RATE / 2,
+    };
+    sulfur_audio_stream *stream = NULL;
+    sulfur_status status = sulfur_audio_capture_create(context, &desc, &stream);
+    check(status == SULFUR_STATUS_SUCCESS, label);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return;
+    }
+    float samples[CHUNK * 2];
+    sulfur_audio_buffer_view destination = {
+        .format = {.sample_type = SULFUR_AUDIO_SAMPLE_F32, .layout = SULFUR_AUDIO_INTERLEAVED, .sample_rate = RATE,
+                   .channel_count = 2U,
+                   .channels = {SULFUR_AUDIO_CHANNEL_FRONT_LEFT, SULFUR_AUDIO_CHANNEL_FRONT_RIGHT}},
+        .planes = {samples},
+        .frames = CHUNK,
+    };
+    size_t readable = 99U;
+    check(sulfur_audio_stream_readable(stream, &readable) == SULFUR_STATUS_SUCCESS && readable == 0U,
+          "empty capture queue");
+    check(sulfur_audio_stream_start(stream) == SULFUR_STATUS_SUCCESS, "start capture");
+    double deadline = seconds_now() + 5.0;
+    size_t captured = 0U;
+    float peak = 0.0f;
+    while (captured < TOTAL && seconds_now() < deadline) {
+        size_t frames = 0U;
+        check(sulfur_audio_stream_read(stream, &destination, &frames) == SULFUR_STATUS_SUCCESS, "read captured frames");
+        for (size_t sample = 0U; sample < frames * 2U; sample++) {
+            float magnitude = fabsf(samples[sample]);
+            peak = magnitude > peak ? magnitude : peak;
+        }
+        captured += frames;
+        if (frames == 0U) {
+            pause_briefly();
+        }
+    }
+    check(captured >= TOTAL, "device delivered captured frames");
+    sulfur_audio_clock clock;
+    uint64_t now = monotonic_ns();
+    check(sulfur_audio_stream_get_clock(stream, &clock) == SULFUR_STATUS_SUCCESS, "capture clock");
+    check(clock.timed && clock.monotonic_ns <= now && clock.monotonic_ns + 1000000000U > now,
+          "capture clock follows monotonic time");
+    check(clock.rendered_frames >= captured && clock.write_frame == captured, "capture positions");
+    check(sulfur_audio_stream_stop(stream) == SULFUR_STATUS_SUCCESS, "stop capture");
+    sulfur_audio_stream_destroy(stream);
+    printf("%s: captured %zu frames, peak %.4f, dropped %" PRIu64 "\n", label, captured, (double)peak,
+           clock.dropped_frames);
+}
+
 int main(void)
 {
     const sulfur_audio_backend *backend = sulfur_audio_pipewire_backend();
@@ -230,6 +284,16 @@ int main(void)
         if (sulfur_audio_device_at(second, index, &info) == SULFUR_STATUS_SUCCESS &&
             (info.default_directions & SULFUR_AUDIO_DEVICE_PLAYBACK) != 0U) {
             check_playback(second, info.id, SULFUR_AUDIO_PLANAR, "planar S16 playback on the named default sink");
+        }
+    }
+
+    check_capture(second, SULFUR_AUDIO_DEFAULT_DEVICE, SULFUR_AUDIO_INTERLEAVED,
+                  "interleaved F32 capture from the default device");
+    for (size_t index = 0U; index < second_count; index++) {
+        sulfur_audio_device_info info;
+        if (sulfur_audio_device_at(second, index, &info) == SULFUR_STATUS_SUCCESS &&
+            (info.default_directions & SULFUR_AUDIO_DEVICE_CAPTURE) != 0U) {
+            check_capture(second, info.id, SULFUR_AUDIO_PLANAR, "planar S16 capture from the named default source");
         }
     }
 

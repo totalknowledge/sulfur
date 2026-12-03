@@ -2786,6 +2786,21 @@ separate target, `//:sulfur_audio_pipewire`, staged as
   returns `SULFUR_STATUS_UNSUPPORTED`. The device plays silence when the
   queue runs empty. Stopping keeps queued frames.
   `sulfur_audio_stream_get_format` returns the stream format.
+- `sulfur_audio_capture_create` opens a stopped capture stream from a
+  `sulfur_audio_capture_desc` with the same fields: the default device or a
+  capture device from the snapshot, the format the application reads, and
+  the number of frames the stream holds before the application reads them.
+  Start, stop and destroy work as for playback. A playback-only device
+  returns `SULFUR_STATUS_INVALID_ARGUMENT`, and a backend without capture
+  returns `SULFUR_STATUS_UNSUPPORTED`.
+- `sulfur_audio_stream_read` copies captured frames into a buffer view,
+  converting to its sample type and layout, and reports how many it copied.
+  `sulfur_audio_stream_readable` reports how many are waiting. One consumer
+  thread reads while the device produces, and neither side blocks or
+  allocates. When the application falls behind and the queue is full, the
+  device's newest frames are dropped and counted in the clock's
+  `dropped_frames`. Writes on a capture stream, and reads on a playback
+  stream, return `SULFUR_STATUS_INVALID_ARGUMENT`.
 
 ### Clock and scheduling
 
@@ -2803,6 +2818,11 @@ blocking: `frame` and `monotonic_ns` pair the first frame of the most recent
 device buffer with the time it reaches the output, `rendered_frames` counts
 frames the device has taken, `write_frame` is the next frame a write queues,
 and `timed` stays false until the backend has reported timing.
+On a capture stream the timeline counts captured frames: `frame` and
+`monotonic_ns` pair the first frame of the most recent device buffer with
+the time it entered the input, `rendered_frames` counts frames the device
+has delivered, `write_frame` is the next frame a read returns, and
+`dropped_frames` counts frames lost to a full queue.
 `sulfur_audio_clock_frame_at` converts a monotonic time to the frame heard
 at that time, and `sulfur_audio_clock_time_at` converts a frame to the time
 it is heard. Both extrapolate at the stream's sample rate and assume the
@@ -2846,7 +2866,10 @@ allocates nor blocks. A stopped stream returns
 `SULFUR_STATUS_INVALID_ARGUMENT`, a stream of another backend returns
 `SULFUR_STATUS_UNSUPPORTED`, and a destination with another sample rate or
 other channel positions returns `SULFUR_STATUS_UNSUPPORTED`.
-`//tests/unit/audio:audio_test` covers offline rendering, and the
+`sulfur_audio_offline_capture` delivers a buffer view to a started offline
+capture stream, as a microphone would, so tests and tools can feed recorded
+or generated samples through the capture path.
+`//tests/unit/audio:audio_test` covers offline rendering and capture, and the
 distribution consumer renders a scheduled tone through it.
 
 ### Formats and buffers
@@ -3295,6 +3318,13 @@ buffer being filled reaches the output after the graph delay and the frames
 still buffered in the stream's resampler, measured from the report's
 `CLOCK_MONOTONIC` time.
 
+Capture uses a `pw_stream` in the `Capture` media category that connects to
+the default source, or to the selected device through `target.object`, and
+asks for exactly the stream format. Each buffer PipeWire fills is pushed
+into the generic queue on the data thread. Its capture time is the report's
+`CLOCK_MONOTONIC` time less the graph delay, the resampler's buffered
+frames and the buffer's own length.
+
 The backend uses libpipewire directly. The build finds the system PipeWire
 headers with `pkg-config libpipewire-0.3`, so it needs the PipeWire
 development package, such as `libpipewire-0.3-dev`. At run time the backend
@@ -3309,7 +3339,8 @@ quarter-second 440 Hz tones, one through the default device and one through
 the named default sink. It checks that PipeWire consumes every queued frame,
 that the clock advances at the sample rate over 200 ms of monotonic time,
 and that a short tone scheduled 100 ms ahead is queued on its frame and
-rendered.
+rendered. It then records a quarter second from the default source and from
+the named default source, and checks the capture clock and positions.
 In the Bazel sandbox
 without `XDG_RUNTIME_DIR` it prints a skip message. Set
 `--test_env=SULFUR_TEST_REQUIRE_PIPEWIRE=1` to make an unreachable daemon
@@ -3318,8 +3349,10 @@ fail the test.
 The backend abstraction is private to the implementation in
 `src/audio/audio_internal.h`. A `sulfur_audio_backend` holds `initialize`,
 `shutdown` and `enumerate_devices` function pointers, the optional
-`open_playback`, `start_stream`, `stop_stream` and `close_stream` group, and
-backend user data. A playback stream calls a render callback on the
+`open_playback` and `open_capture` hooks, which need the `start_stream`,
+`stop_stream` and `close_stream` group, and backend user data. A capture
+stream calls a capture callback on the backend's real-time thread with each
+filled device buffer and the time its first frame entered the input. A playback stream calls a render callback on the
 backend's real-time thread to fill each device buffer from the generic
 queue. The backend passes the monotonic time at which the buffer's first
 frame reaches the output, or 0 when it cannot tell. The generic stream
@@ -3427,9 +3460,9 @@ Linux uses libpipewire directly. Windows will use WASAPI and MMDevice.
 Sulfur will not implement macOS, PulseAudio, JACK or direct ALSA backends.
 Each platform backend is a separate Bazel target that provides a backend
 descriptor and keeps its system dependencies to itself. The private
-abstraction will gain device capabilities, capture streams, device and
-stream notifications, timing and latency reports, and device disconnection
-and reconnection. None of those is implemented yet; playback is. Device discovery is a snapshot: hot-plug
+abstraction will gain device capabilities, device and stream notifications,
+timing and latency reports, and device disconnection and reconnection. None
+of those is implemented yet; playback and capture are. Device discovery is a snapshot: hot-plug
 notifications are planned.
 
 ### Architectural boundaries

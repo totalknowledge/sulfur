@@ -101,11 +101,18 @@ typedef struct sulfur_audio_playback_desc {
     size_t queue_frames;
 } sulfur_audio_playback_desc;
 
+typedef struct sulfur_audio_capture_desc {
+    sulfur_audio_device_id device;
+    sulfur_audio_format format;
+    size_t queue_frames;
+} sulfur_audio_capture_desc;
+
 typedef struct sulfur_audio_clock {
     uint64_t frame;
     uint64_t monotonic_ns;
     uint64_t rendered_frames;
     uint64_t write_frame;
+    uint64_t dropped_frames;
     uint32_t sample_rate;
     bool timed;
 } sulfur_audio_clock;
@@ -394,6 +401,8 @@ sulfur_status sulfur_audio_device_get(const sulfur_audio_context *context,
 sulfur_status sulfur_audio_playback_create(sulfur_audio_context *context,
                                            const sulfur_audio_playback_desc *desc,
                                            sulfur_audio_stream **stream);
+sulfur_status sulfur_audio_capture_create(sulfur_audio_context *context, const sulfur_audio_capture_desc *desc,
+                                          sulfur_audio_stream **stream);
 void sulfur_audio_stream_destroy(sulfur_audio_stream *stream);
 sulfur_status sulfur_audio_stream_start(sulfur_audio_stream *stream);
 sulfur_status sulfur_audio_stream_stop(sulfur_audio_stream *stream);
@@ -403,6 +412,10 @@ sulfur_status sulfur_audio_stream_get_format(const sulfur_audio_stream *stream,
 sulfur_status sulfur_audio_stream_writable(const sulfur_audio_stream *stream, size_t *frames);
 sulfur_status sulfur_audio_stream_write(sulfur_audio_stream *stream,
                                         const sulfur_audio_buffer_view *source, size_t *frames_written);
+
+sulfur_status sulfur_audio_stream_readable(const sulfur_audio_stream *stream, size_t *frames);
+sulfur_status sulfur_audio_stream_read(sulfur_audio_stream *stream, const sulfur_audio_buffer_view *destination,
+                                       size_t *frames_read);
 
 sulfur_status sulfur_audio_stream_write_at(sulfur_audio_stream *stream, const sulfur_audio_buffer_view *source,
                                            uint64_t frame, size_t *frames_consumed);
@@ -416,6 +429,7 @@ sulfur_status sulfur_audio_clock_time_at(const sulfur_audio_clock *clock, uint64
 const sulfur_audio_backend *sulfur_audio_offline_backend(void);
 
 sulfur_status sulfur_audio_offline_render(sulfur_audio_stream *stream, const sulfur_audio_buffer_view *destination);
+sulfur_status sulfur_audio_offline_capture(sulfur_audio_stream *stream, const sulfur_audio_buffer_view *source);
 
 #ifdef __cplusplus
 }
