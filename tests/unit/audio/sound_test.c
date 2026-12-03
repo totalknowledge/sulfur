@@ -45,7 +45,6 @@ static sulfur_audio_format stereo_format(sulfur_audio_sample_type sample_type, s
     };
 }
 
-/* A mono resource whose frame n holds (n + 1) / 16. */
 static sulfur_audio_resource *ramp_resource(size_t frames)
 {
     float samples[64];
@@ -123,7 +122,6 @@ static void test_sounds_share_resource(void **state)
     assert_true(status.ended);
     sulfur_audio_sound_destroy(first);
 
-    /* The second sound keeps the resource alive after the first is gone. */
     assert_int_equal(sulfur_audio_sound_start(second, 8U), SULFUR_STATUS_SUCCESS);
     float rendered[2] = {9.0f, 9.0f};
     sulfur_audio_buffer_view view = mono_view(rendered, 2U);
@@ -150,7 +148,6 @@ static void test_schedule(void **state)
         assert_float_equal(output[frame], 0.0f, 0.0f);
     }
 
-    /* Plays frames 15 to 17, pauses 18 to 19, resumes at 20 and stops at 23. */
     assert_int_equal(sulfur_audio_sound_start(sound, 15U), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_audio_sound_pause(sound, 18U), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_audio_sound_resume(sound, 20U), SULFUR_STATUS_SUCCESS);
@@ -176,8 +173,6 @@ static void test_schedule(void **state)
     assert_int_equal(status.played_frames, 6U);
     assert_false(status.ended);
 
-    /* Late frames take effect at the next window; a resume without a pause and
-     * a pause before a start do nothing. */
     assert_int_equal(sulfur_audio_sound_pause(sound, 0U), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_audio_sound_resume(sound, 0U), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_audio_sound_start(sound, 3U), SULFUR_STATUS_SUCCESS);
@@ -188,7 +183,6 @@ static void test_schedule(void **state)
     assert_float_equal(output[0], ramp(0U), 0.0f);
     assert_float_equal(output[1], ramp(1U), 0.0f);
 
-    /* A stop at or before the start cancels it. */
     assert_int_equal(sulfur_audio_sound_start(sound, 40U), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_audio_sound_stop(sound, 40U), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sound_state(sound), SULFUR_AUDIO_SOUND_STOPPED);
@@ -226,7 +220,6 @@ static void test_looping_and_gaps(void **state)
         assert_int_equal(mono[frame], (int16_t)lrintf(ramp(frame % 5U) * 32768.0f));
     }
 
-    /* Skipping 1,000,003 frames from source frame 2 lands on source frame 0. */
     view.frames = 3U;
     assert_int_equal(sulfur_audio_sound_render(sound, 1000015U, &view), SULFUR_STATUS_SUCCESS);
     for (size_t frame = 0U; frame < 3U; frame++) {
@@ -238,7 +231,6 @@ static void test_looping_and_gaps(void **state)
     assert_int_equal(status.frame, 1000018U);
     assert_int_equal(status.played_frames, 1000018U);
 
-    /* Without looping a gap past the end ends the sound. */
     assert_int_equal(sulfur_audio_sound_set_looping(sound, false), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_audio_sound_render(sound, 1000100U, &view), SULFUR_STATUS_SUCCESS);
     for (size_t frame = 0U; frame < 3U; frame++) {
@@ -249,7 +241,6 @@ static void test_looping_and_gaps(void **state)
     assert_true(status.ended);
     assert_int_equal(status.played_frames, 1000020U);
 
-    /* A non-looping end inside a window leaves silence after it. */
     assert_int_equal(sulfur_audio_sound_start(sound, 1000105U), SULFUR_STATUS_SUCCESS);
     float rendered[8];
     sulfur_audio_buffer_view float_view = mono_view(rendered, 8U);
@@ -316,7 +307,6 @@ static void test_generator_sound(void **state)
     assert_true(status.ended);
     assert_int_equal(status.played_frames, 600U);
 
-    /* A failing generator leaves the sound at the frame where it failed. */
     generator.fail_at = 300U;
     assert_int_equal(sulfur_audio_sound_start(sound, 800U), SULFUR_STATUS_SUCCESS);
     sulfur_audio_buffer_view render_view = {.format = format, .planes = {output[0], output[1]}, .frames = 800U};

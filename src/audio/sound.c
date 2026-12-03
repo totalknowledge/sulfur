@@ -289,7 +289,6 @@ sulfur_status sulfur_audio_sound_get_status(const sulfur_audio_sound *sound, sul
     return SULFUR_STATUS_SUCCESS;
 }
 
-/* Applies the schedule changes that take effect at frame. */
 static void apply_transitions(sulfur_audio_sound *sound, uint64_t frame)
 {
     if (sound->has_pause && sound->has_resume && frame >= sound->resume_frame) {
@@ -380,9 +379,6 @@ static void add_frames(const sulfur_audio_buffer_view *samples, const sulfur_aud
     }
 }
 
-/* Plays frames source frames into destination starting at first_frame and
- * reports how many timeline frames it covered. A short source ends the sound
- * and leaves the rest of the span to the caller. */
 static sulfur_status play_frames(sulfur_audio_sound *sound, const sulfur_audio_buffer_view *destination,
                                  sound_output output, size_t first_frame, size_t frames, size_t *covered)
 {
