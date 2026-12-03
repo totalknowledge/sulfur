@@ -9,11 +9,13 @@ typedef struct rendered_element {
     sulfur_audio_element *element;
     sulfur_audio_layout input_layout;
     float previous_gain;
+    float previous_speaker_gains[SULFUR_AUDIO_MAX_CHANNELS];
     bool primed;
 } rendered_element;
 
 struct sulfur_audio_renderer {
     sulfur_audio_layout layout;
+    sulfur_audio_listener listener;
     uint32_t sample_rate;
     rendered_element *elements;
     size_t element_count;
@@ -57,6 +59,7 @@ sulfur_status sulfur_audio_renderer_create(const sulfur_audio_layout *layout, ui
     }
     sulfur_audio_buffer_get_view(created->mix, &created->mix_view);
     created->layout = *layout;
+    created->listener = sulfur_audio_listener_default();
     created->sample_rate = sample_rate;
     created->element_capacity = element_capacity;
     *renderer = created;
@@ -83,6 +86,24 @@ sulfur_status sulfur_audio_renderer_get_layout(const sulfur_audio_renderer *rend
     return SULFUR_STATUS_SUCCESS;
 }
 
+sulfur_status sulfur_audio_renderer_set_listener(sulfur_audio_renderer *renderer, const sulfur_audio_listener *listener)
+{
+    if (renderer == NULL || sulfur_audio_listener_validate(listener) != SULFUR_STATUS_SUCCESS) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    renderer->listener = *listener;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_audio_renderer_get_listener(const sulfur_audio_renderer *renderer, sulfur_audio_listener *listener)
+{
+    if (renderer == NULL || listener == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *listener = renderer->listener;
+    return SULFUR_STATUS_SUCCESS;
+}
+
 sulfur_status sulfur_audio_renderer_add(sulfur_audio_renderer *renderer, sulfur_audio_element *element)
 {
     if (renderer == NULL || element == NULL) {
@@ -100,8 +121,9 @@ sulfur_status sulfur_audio_renderer_add(sulfur_audio_renderer *renderer, sulfur_
     sulfur_audio_element_get_sound(element, &sound);
     sulfur_audio_sound_get_format(sound, &format);
     rendered_element added = {.element = element};
-    if (kind != SULFUR_AUDIO_ELEMENT_CHANNEL_BASED || format.sample_rate != renderer->sample_rate ||
-        sulfur_audio_layout_from_format(&format, &added.input_layout) != SULFUR_STATUS_SUCCESS) {
+    if (format.sample_rate != renderer->sample_rate ||
+        (kind == SULFUR_AUDIO_ELEMENT_CHANNEL_BASED &&
+         sulfur_audio_layout_from_format(&format, &added.input_layout) != SULFUR_STATUS_SUCCESS)) {
         return SULFUR_STATUS_UNSUPPORTED;
     }
     if (renderer->element_count == renderer->element_capacity) {
@@ -180,6 +202,50 @@ static void accumulate(const float *input, size_t frames, float start_gain, floa
     }
 }
 
+static void object_gains(const sulfur_audio_renderer *renderer, const sulfur_audio_element *element,
+                         const sulfur_audio_sound *sound, float gain, float gains[SULFUR_AUDIO_MAX_CHANNELS])
+{
+    bool follows_sound = false;
+    sulfur_audio_polar position = {0};
+    sulfur_audio_element_get_follows_sound(element, &follows_sound);
+    if (follows_sound) {
+        sulfur_audio_sound_spatial spatial;
+        float attenuation = 0.0f;
+        sulfur_audio_sound_get_spatial(sound, &spatial);
+        sulfur_audio_listener_attenuation(&renderer->listener, &spatial, &attenuation);
+        gain *= attenuation;
+        if (spatial.spatialize) {
+            sulfur_audio_listener_locate(
+                &renderer->listener, sulfur_vec3d_make(spatial.position[0], spatial.position[1], spatial.position[2]),
+                &position);
+        }
+    } else {
+        sulfur_audio_element_get_position(element, &position);
+    }
+    sulfur_audio_layout_pan_position(&renderer->layout, &position, gains);
+    for (uint32_t speaker = 0U; speaker < renderer->layout.speaker_count; speaker++) {
+        gains[speaker] *= gain;
+    }
+}
+
+static void render_object(sulfur_audio_renderer *renderer, rendered_element *rendered, const sulfur_audio_sound *sound,
+                          float gain, const float *input, const sulfur_audio_buffer_view *mix)
+{
+    float gains[SULFUR_AUDIO_MAX_CHANNELS];
+    object_gains(renderer, rendered->element, sound, gain, gains);
+    if (!rendered->primed) {
+        memcpy(rendered->previous_speaker_gains, gains, renderer->layout.speaker_count * sizeof(gains[0]));
+        rendered->primed = true;
+    }
+    for (uint32_t speaker = 0U; speaker < renderer->layout.speaker_count; speaker++) {
+        float start_gain = rendered->previous_speaker_gains[speaker];
+        if (start_gain != 0.0f || gains[speaker] != 0.0f) {
+            accumulate(input, mix->frames, start_gain, gains[speaker], mix->planes[speaker]);
+        }
+        rendered->previous_speaker_gains[speaker] = gains[speaker];
+    }
+}
+
 static sulfur_status render_element(sulfur_audio_renderer *renderer, rendered_element *rendered, uint64_t frame,
                                     const sulfur_audio_buffer_view *mix)
 {
@@ -197,6 +263,12 @@ static sulfur_status render_element(sulfur_audio_renderer *renderer, rendered_el
     sulfur_status status = sulfur_audio_sound_render(sound, frame, &input);
     if (status != SULFUR_STATUS_SUCCESS) {
         return status;
+    }
+    sulfur_audio_element_kind kind;
+    sulfur_audio_element_get_kind(rendered->element, &kind);
+    if (kind == SULFUR_AUDIO_ELEMENT_OBJECT_BASED) {
+        render_object(renderer, rendered, sound, gain, input.planes[0], mix);
+        return SULFUR_STATUS_SUCCESS;
     }
     float start_gain = rendered->primed ? rendered->previous_gain : gain;
     rendered->previous_gain = gain;

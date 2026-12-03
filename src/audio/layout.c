@@ -386,3 +386,73 @@ sulfur_status sulfur_audio_layout_pan(const sulfur_audio_layout *layout, double 
               sin(fraction * SULFUR_MATH_PI_F64 / 2.0), gains);
     return SULFUR_STATUS_SUCCESS;
 }
+
+static sulfur_vec3d front_left_up(double azimuth_degrees, double elevation_degrees, double radius)
+{
+    double azimuth = sulfur_math_deg_to_rad_f64(azimuth_degrees);
+    double elevation = sulfur_math_deg_to_rad_f64(elevation_degrees);
+    return sulfur_vec3d_make(radius * cos(elevation) * cos(azimuth), radius * cos(elevation) * sin(azimuth),
+                             radius * sin(elevation));
+}
+
+static void pan_by_distance(const sulfur_audio_layout *layout, sulfur_vec3d source, float *gains)
+{
+    for (uint32_t index = 0U; index < layout->speaker_count; index++) {
+        const sulfur_audio_speaker *speaker = &layout->speakers[index];
+        gains[index] = 0.0f;
+        if (!sulfur_audio_layout_is_low_frequency(speaker)) {
+            sulfur_vec3d position = front_left_up(speaker->azimuth_degrees, speaker->elevation_degrees, 1.0);
+            gains[index] = (float)(1.0 / sulfur_vec3d_distance(source, position));
+        }
+    }
+}
+
+static void normalize_power(float *gains, uint32_t count)
+{
+    double power = 0.0;
+    for (uint32_t index = 0U; index < count; index++) {
+        power += (double)gains[index] * gains[index];
+    }
+    if (power <= 0.0) {
+        return;
+    }
+    double scale = 1.0 / sqrt(power);
+    for (uint32_t index = 0U; index < count; index++) {
+        gains[index] = (float)(gains[index] * scale);
+    }
+}
+
+sulfur_status sulfur_audio_layout_pan_position(const sulfur_audio_layout *layout, const sulfur_audio_polar *position,
+                                               float gains[SULFUR_AUDIO_MAX_CHANNELS])
+{
+    if (position == NULL || !isfinite(position->distance) || position->distance < 0.0) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    sulfur_status status =
+        sulfur_audio_layout_pan(layout, position->azimuth_degrees, position->elevation_degrees, gains);
+    double distance = position->distance;
+    if (status != SULFUR_STATUS_SUCCESS || distance >= 1.0) {
+        return status;
+    }
+    double distance_panning_radius = 0.8;
+    double distance_panning_share = 0.5 * (1.0 - distance) / 0.1;
+    if (distance < 0.5) {
+        distance_panning_radius = 0.0;
+        distance_panning_share = 1.0 - distance;
+    } else if (distance < 0.9) {
+        distance_panning_radius = 2.0 * distance - 1.0;
+        distance_panning_share = 0.5;
+    }
+    float by_distance[SULFUR_AUDIO_MAX_CHANNELS];
+    pan_by_distance(layout,
+                    front_left_up(position->azimuth_degrees, position->elevation_degrees, distance_panning_radius),
+                    by_distance);
+    normalize_power(by_distance, layout->speaker_count);
+    double direction_weight = sqrt(1.0 - distance_panning_share);
+    double distance_weight = sqrt(distance_panning_share);
+    for (uint32_t index = 0U; index < layout->speaker_count; index++) {
+        gains[index] = (float)(direction_weight * gains[index] + distance_weight * by_distance[index]);
+    }
+    normalize_power(gains, layout->speaker_count);
+    return SULFUR_STATUS_SUCCESS;
+}

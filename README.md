@@ -3094,6 +3094,47 @@ coordinate conversion: azimuth positive to the left, elevation positive
 upward, and distance divided by the loudspeaker distance. A point at the
 listener's position is straight ahead at distance 0.
 
+### Object-based loudspeaker rendering
+
+The renderer also takes object-based elements: mono point sources at a
+position. Each block it pans the source with
+`sulfur_audio_layout_pan_position`, multiplies by the element gain, and
+ramps every speaker gain from the previous block's value, so moving sources
+glide instead of jumping.
+
+`sulfur_audio_layout_pan_position` adds distance to the direction panner,
+following the OAR combination of VBAP with distance-based amplitude panning
+(DBAP). The DBAP gains are inversely proportional to the distance from a
+virtual source, at a radius inside the loudspeaker sphere, to each speaker:
+
+| Distance `d` | DBAP virtual source radius | Share of power |
+| --- | --- | --- |
+| `d` ≥ 1 | none | VBAP only |
+| 0.9 ≤ `d` < 1 | 0.8 | DBAP falls from half to none as `d` reaches 1 |
+| 0.5 ≤ `d` < 0.9 | 2`d` - 1 | half each |
+| `d` < 0.5 | 0, every speaker equal | VBAP falls from half to none as `d` reaches 0 |
+
+The result is normalized to a total power of 1, so a source at the listener
+plays equally from every directional speaker and a source at or beyond the
+loudspeakers is pure VBAP.
+
+An object element either sits at its own `sulfur_audio_polar` position or
+follows its sound. `sulfur_audio_element_set_follows_sound` switches to the
+sound's spatial state, which the renderer reads every block through its
+listener, set with `sulfur_audio_renderer_set_listener` (the default
+listener until then):
+
+- The sound's position is located with `sulfur_audio_listener_locate`.
+- `sulfur_audio_listener_attenuation` applies the X3D Sound ellipsoids.
+  Each ellipsoid has a focus at the sound's position and its axis along the
+  sound's direction, reaching `min_front` or `max_front` ahead and
+  `min_back` or `max_back` behind. Inside the inner ellipsoid the gain is 1.
+  Between the two it falls linearly in decibels from 0 to -20 dB along the
+  ray from the sound to the listener, and outside the outer ellipsoid it is
+  0.
+- A sound with `spatialize` false keeps its attenuation but is placed at
+  distance 0, so it plays from every speaker equally.
+
 ### PipeWire backend
 
 Link `//:sulfur_audio_pipewire`, include `<sulfur/audio/pipewire.h>`, and
@@ -3281,9 +3322,8 @@ Audio separates these responsibilities:
   a dependency of Audio.
 - Decoding and encoding of audio files belong to the Format subsystem.
 
-The following concepts stay distinct. Only the context, the backend, device
-discovery, formats, buffers, resources, sources, playback streams, the
-stream clock, offline rendering and sound objects exist today:
+The following concepts stay distinct. Processing nodes and graphs do not exist yet;
+the rest of the table does:
 
 | Concept | Responsibility |
 | --- | --- |
@@ -3312,8 +3352,10 @@ the architectural and algorithmic reference for immersive rendering. IAMF
 2.0 is an interchange format. X3D 4.0 Sound is a format-specific description
 of sources, processing graphs and spatial sound. Format adapters translate
 IAMF and X3D into the shared Audio representations. Sulfur will not build a
-separate audio engine for any format. None of these representations or
-rendering algorithms is implemented yet.
+separate audio engine for any format. Channel-based and object-based
+elements, BS.2051 loudspeaker layouts and their loudspeaker renderers are
+implemented. Scene-based audio, binaural rendering, and the IAMF and X3D
+adapters are planned.
 
 ### Real-time execution
 

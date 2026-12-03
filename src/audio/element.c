@@ -8,6 +8,7 @@ struct sulfur_audio_element {
     sulfur_audio_sound *sound;
     float gain;
     sulfur_audio_polar position;
+    bool follows_sound;
 };
 
 static const sulfur_audio_polar front_at_loudspeaker_distance = {.distance = 1.0};
@@ -118,5 +119,26 @@ sulfur_status sulfur_audio_element_get_position(const sulfur_audio_element *elem
         return SULFUR_STATUS_UNSUPPORTED;
     }
     *position = element->position;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_audio_element_set_follows_sound(sulfur_audio_element *element, bool follows_sound)
+{
+    if (element == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (element->kind != SULFUR_AUDIO_ELEMENT_OBJECT_BASED) {
+        return SULFUR_STATUS_UNSUPPORTED;
+    }
+    element->follows_sound = follows_sound;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_audio_element_get_follows_sound(const sulfur_audio_element *element, bool *follows_sound)
+{
+    if (element == NULL || follows_sound == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *follows_sound = element->follows_sound;
     return SULFUR_STATUS_SUCCESS;
 }

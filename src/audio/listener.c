@@ -61,3 +61,42 @@ sulfur_status sulfur_audio_listener_locate(const sulfur_audio_listener *listener
     };
     return SULFUR_STATUS_SUCCESS;
 }
+
+static double ellipsoid_reach(double front, double back, double cosine)
+{
+    double semi_major = (front + back) / 2.0;
+    double focus_offset = (front - back) / 2.0;
+    double denominator = semi_major - focus_offset * cosine;
+    if (denominator <= 0.0) {
+        return cosine > 0.0 ? front : back;
+    }
+    return front * back / denominator;
+}
+
+sulfur_status sulfur_audio_listener_attenuation(const sulfur_audio_listener *listener,
+                                                const sulfur_audio_sound_spatial *spatial, float *gain)
+{
+    if (spatial == NULL || gain == NULL || sulfur_audio_listener_validate(listener) != SULFUR_STATUS_SUCCESS) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    sulfur_vec3d source = sulfur_vec3d_make(spatial->position[0], spatial->position[1], spatial->position[2]);
+    sulfur_vec3d facing;
+    if (sulfur_vec3d_normalize(sulfur_vec3d_make(spatial->direction[0], spatial->direction[1], spatial->direction[2]),
+                               &facing) != SULFUR_STATUS_SUCCESS) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    sulfur_vec3d toward_listener = sulfur_vec3d_sub(listener->position, source);
+    double distance = sulfur_vec3d_length(toward_listener);
+    double cosine = distance > 0.0 ? sulfur_vec3d_dot(toward_listener, facing) / distance : 1.0;
+    double inner = ellipsoid_reach(spatial->min_front, spatial->min_back, cosine);
+    double outer = ellipsoid_reach(spatial->max_front, spatial->max_back, cosine);
+    if (distance <= inner) {
+        *gain = 1.0f;
+    } else if (distance >= outer) {
+        *gain = 0.0f;
+    } else {
+        double decibels = -20.0 * (distance - inner) / (outer - inner);
+        *gain = (float)pow(10.0, decibels / 20.0);
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
