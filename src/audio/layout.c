@@ -1,4 +1,5 @@
 #include <sulfur/audio.h>
+#include <sulfur/math/arithmetic.h>
 
 #include <math.h>
 #include <string.h>
@@ -202,5 +203,186 @@ sulfur_status sulfur_audio_layout_fill_format(const sulfur_audio_layout *layout,
     for (uint32_t index = 0U; index < layout->speaker_count; index++) {
         format->channels[index] = layout->speakers[index].channel;
     }
+    return SULFUR_STATUS_SUCCESS;
+}
+
+enum { LAYER_TOLERANCE_DEGREES = 10 };
+
+typedef struct layer_speaker {
+    uint32_t index;
+    double azimuth;
+} layer_speaker;
+
+typedef struct speaker_layer {
+    double elevation;
+    uint32_t first;
+    uint32_t count;
+} speaker_layer;
+
+static double wrap_half_turn(double degrees)
+{
+    return sulfur_math_rad_to_deg_f64(sulfur_math_wrap_angle_f64(sulfur_math_deg_to_rad_f64(degrees)));
+}
+
+static double wrap_full_turn(double degrees)
+{
+    double wrapped = fmod(degrees, 360.0);
+    return wrapped < 0.0 ? wrapped + 360.0 : wrapped;
+}
+
+static void pan_pair(layer_speaker first, layer_speaker second, double azimuth, double weight, float *gains)
+{
+    double first_x = cos(sulfur_math_deg_to_rad_f64(first.azimuth));
+    double first_y = sin(sulfur_math_deg_to_rad_f64(first.azimuth));
+    double second_x = cos(sulfur_math_deg_to_rad_f64(second.azimuth));
+    double second_y = sin(sulfur_math_deg_to_rad_f64(second.azimuth));
+    double source_x = cos(sulfur_math_deg_to_rad_f64(azimuth));
+    double source_y = sin(sulfur_math_deg_to_rad_f64(azimuth));
+    double determinant = first_x * second_y - second_x * first_y;
+    double first_gain = 0.5;
+    double second_gain = 0.5;
+    if (fabs(determinant) > 1e-9) {
+        first_gain = fmax((source_x * second_y - second_x * source_y) / determinant, 0.0);
+        second_gain = fmax((first_x * source_y - source_x * first_y) / determinant, 0.0);
+    } else {
+        double span = wrap_full_turn(second.azimuth - first.azimuth);
+        double fraction = span > 0.0 ? wrap_full_turn(azimuth - first.azimuth) / span : 0.5;
+        first_gain = cos(fraction * SULFUR_MATH_PI_F64 / 2.0);
+        second_gain = sin(fraction * SULFUR_MATH_PI_F64 / 2.0);
+    }
+    double power = sqrt(first_gain * first_gain + second_gain * second_gain);
+    if (power <= 0.0) {
+        first_gain = 1.0;
+        power = 1.0;
+    }
+    gains[first.index] += (float)(weight * first_gain / power);
+    gains[second.index] += (float)(weight * second_gain / power);
+}
+
+static void sort_by_azimuth(layer_speaker *speakers, uint32_t count)
+{
+    for (uint32_t index = 1U; index < count; index++) {
+        layer_speaker moving = speakers[index];
+        uint32_t position = index;
+        while (position > 0U && speakers[position - 1U].azimuth > moving.azimuth) {
+            speakers[position] = speakers[position - 1U];
+            position--;
+        }
+        speakers[position] = moving;
+    }
+}
+
+static double clamp_to_arc(double azimuth, double arc_start, double arc_length)
+{
+    double offset = wrap_full_turn(azimuth - arc_start);
+    if (offset <= arc_length) {
+        return azimuth;
+    }
+    double mirrored = 180.0 - azimuth;
+    double mirrored_offset = wrap_full_turn(mirrored - arc_start);
+    if (mirrored_offset <= arc_length) {
+        return mirrored;
+    }
+    double past_end = offset - arc_length;
+    double before_start = 360.0 - offset;
+    return past_end < before_start ? arc_start + arc_length : arc_start;
+}
+
+static void pan_layer(layer_speaker *speakers, uint32_t count, double azimuth, double weight, float *gains)
+{
+    if (count == 1U) {
+        gains[speakers[0].index] += (float)weight;
+        return;
+    }
+    sort_by_azimuth(speakers, count);
+    uint32_t widest_gap_end = 0U;
+    double widest_gap = speakers[0].azimuth + 360.0 - speakers[count - 1U].azimuth;
+    for (uint32_t index = 1U; index < count; index++) {
+        double gap = speakers[index].azimuth - speakers[index - 1U].azimuth;
+        if (gap > widest_gap) {
+            widest_gap = gap;
+            widest_gap_end = index;
+        }
+    }
+    if (widest_gap >= 180.0) {
+        double arc_start = speakers[widest_gap_end].azimuth;
+        azimuth = clamp_to_arc(azimuth, arc_start, 360.0 - widest_gap);
+    }
+    double source_offset = wrap_full_turn(azimuth - speakers[widest_gap_end].azimuth);
+    for (uint32_t step = 0U; step < count; step++) {
+        layer_speaker first = speakers[(widest_gap_end + step) % count];
+        layer_speaker second = speakers[(widest_gap_end + step + 1U) % count];
+        double first_offset = wrap_full_turn(first.azimuth - speakers[widest_gap_end].azimuth);
+        double second_offset = step + 1U == count ? 360.0
+                                                  : wrap_full_turn(second.azimuth - speakers[widest_gap_end].azimuth);
+        if (source_offset >= first_offset && source_offset <= second_offset) {
+            pan_pair(first, second, azimuth, weight, gains);
+            return;
+        }
+    }
+    gains[speakers[widest_gap_end].index] += (float)weight;
+}
+
+sulfur_status sulfur_audio_layout_pan(const sulfur_audio_layout *layout, double azimuth_degrees,
+                                      double elevation_degrees, float gains[SULFUR_AUDIO_MAX_CHANNELS])
+{
+    if (gains == NULL || sulfur_audio_layout_validate(layout) != SULFUR_STATUS_SUCCESS ||
+        !isfinite(azimuth_degrees) || !isfinite(elevation_degrees)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    for (uint32_t index = 0U; index < layout->speaker_count; index++) {
+        gains[index] = 0.0f;
+    }
+    layer_speaker by_elevation[SULFUR_AUDIO_MAX_CHANNELS];
+    double elevations[SULFUR_AUDIO_MAX_CHANNELS];
+    uint32_t directional_count = 0U;
+    for (uint32_t index = 0U; index < layout->speaker_count; index++) {
+        const sulfur_audio_speaker *speaker = &layout->speakers[index];
+        if (sulfur_audio_layout_is_low_frequency(speaker)) {
+            continue;
+        }
+        uint32_t position = directional_count++;
+        while (position > 0U && elevations[position - 1U] > speaker->elevation_degrees) {
+            by_elevation[position] = by_elevation[position - 1U];
+            elevations[position] = elevations[position - 1U];
+            position--;
+        }
+        by_elevation[position] = (layer_speaker){index, wrap_half_turn(speaker->azimuth_degrees)};
+        elevations[position] = speaker->elevation_degrees;
+    }
+    if (directional_count == 0U) {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    speaker_layer layers[SULFUR_AUDIO_MAX_CHANNELS];
+    uint32_t layer_count = 0U;
+    for (uint32_t index = 0U; index < directional_count; index++) {
+        speaker_layer *current = layer_count > 0U ? &layers[layer_count - 1U] : NULL;
+        if (current != NULL && elevations[index] - elevations[current->first] <= LAYER_TOLERANCE_DEGREES) {
+            current->count++;
+            current->elevation += (elevations[index] - current->elevation) / current->count;
+        } else {
+            layers[layer_count++] = (speaker_layer){elevations[index], index, 1U};
+        }
+    }
+    double elevation = fmin(fmax(elevation_degrees, -90.0), 90.0);
+    double azimuth = wrap_half_turn(azimuth_degrees);
+    if (elevation <= layers[0].elevation || layer_count == 1U) {
+        pan_layer(&by_elevation[layers[0].first], layers[0].count, azimuth, 1.0, gains);
+        return SULFUR_STATUS_SUCCESS;
+    }
+    const speaker_layer *top = &layers[layer_count - 1U];
+    if (elevation >= top->elevation) {
+        pan_layer(&by_elevation[top->first], top->count, azimuth, 1.0, gains);
+        return SULFUR_STATUS_SUCCESS;
+    }
+    uint32_t lower = 0U;
+    while (layers[lower + 1U].elevation < elevation) {
+        lower++;
+    }
+    double fraction = (elevation - layers[lower].elevation) / (layers[lower + 1U].elevation - layers[lower].elevation);
+    pan_layer(&by_elevation[layers[lower].first], layers[lower].count, azimuth,
+              cos(fraction * SULFUR_MATH_PI_F64 / 2.0), gains);
+    pan_layer(&by_elevation[layers[lower + 1U].first], layers[lower + 1U].count, azimuth,
+              sin(fraction * SULFUR_MATH_PI_F64 / 2.0), gains);
     return SULFUR_STATUS_SUCCESS;
 }

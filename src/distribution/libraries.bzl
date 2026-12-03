@@ -77,13 +77,13 @@ SDK_LIBRARIES = {
     },
     "audio": {
         "owners": [":sulfur_audio"],
-        "requires": ["core"],
+        "requires": ["math", "core"],
         "linkopts": ["-lm"],
         "symbol": "sulfur_audio_context_create",
     },
     "audio-pipewire": {
         "owners": [":sulfur_audio_pipewire"],
-        "requires": ["audio", "core"],
+        "requires": ["audio", "math", "core"],
         "linkopts": ["-l:libpipewire-0.3.so.0"],
         "symbol": "sulfur_audio_pipewire_backend",
     },

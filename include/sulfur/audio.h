@@ -270,6 +270,8 @@ sulfur_status sulfur_audio_layout_from_format(const sulfur_audio_format *format,
 sulfur_status sulfur_audio_layout_validate(const sulfur_audio_layout *layout);
 bool sulfur_audio_layout_is_low_frequency(const sulfur_audio_speaker *speaker);
 sulfur_status sulfur_audio_layout_fill_format(const sulfur_audio_layout *layout, sulfur_audio_format *format);
+sulfur_status sulfur_audio_layout_pan(const sulfur_audio_layout *layout, double azimuth_degrees,
+                                      double elevation_degrees, float gains[SULFUR_AUDIO_MAX_CHANNELS]);
 
 typedef struct sulfur_audio_polar {
     double azimuth_degrees;
@@ -293,6 +295,18 @@ sulfur_status sulfur_audio_element_set_gain(sulfur_audio_element *element, float
 sulfur_status sulfur_audio_element_get_gain(const sulfur_audio_element *element, float *gain);
 sulfur_status sulfur_audio_element_set_position(sulfur_audio_element *element, const sulfur_audio_polar *position);
 sulfur_status sulfur_audio_element_get_position(const sulfur_audio_element *element, sulfur_audio_polar *position);
+
+typedef struct sulfur_audio_renderer sulfur_audio_renderer;
+
+sulfur_status sulfur_audio_renderer_create(const sulfur_audio_layout *layout, uint32_t sample_rate,
+                                           size_t element_capacity, sulfur_audio_renderer **renderer);
+void sulfur_audio_renderer_destroy(sulfur_audio_renderer *renderer);
+sulfur_status sulfur_audio_renderer_get_layout(const sulfur_audio_renderer *renderer, sulfur_audio_layout *layout);
+sulfur_status sulfur_audio_renderer_add(sulfur_audio_renderer *renderer, sulfur_audio_element *element);
+sulfur_status sulfur_audio_renderer_remove(sulfur_audio_renderer *renderer, sulfur_audio_element *element);
+sulfur_status sulfur_audio_renderer_element_count(const sulfur_audio_renderer *renderer, size_t *count);
+sulfur_status sulfur_audio_renderer_render(sulfur_audio_renderer *renderer, uint64_t frame,
+                                           const sulfur_audio_buffer_view *destination);
 
 typedef struct sulfur_audio_synth sulfur_audio_synth;
 

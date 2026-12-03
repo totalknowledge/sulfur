@@ -2629,11 +2629,12 @@ payloads and priorities.
 
 Sulfur Audio is an independent, platform-neutral subsystem. Link
 `//:sulfur_audio` and include `<sulfur/audio.h>`. The target depends only
-on Sulfur status reporting. It builds and runs without Vulkan, Graphics,
+on Sulfur status reporting and Math Core, which supplies angles, vectors,
+quaternions and coordinate conversions for spatial rendering. It builds and runs without Vulkan, Graphics,
 Window, UI, Input, Scene, Compute, PipeWire or Wayland development headers,
 audio hardware, or a running audio service. Audio failures do not affect
 other Sulfur subsystems. The distribution stages it as `libsulfur-audio`
-with the `sulfur-audio` pkg-config module. The Linux PipeWire backend is a
+with the `sulfur-audio` pkg-config module, which requires `libsulfur-math`. The Linux PipeWire backend is a
 separate target, `//:sulfur_audio_pipewire`, staged as
 `libsulfur-audio-pipewire`. Only applications that link it need
 `libpipewire-0.3.so.0` at run time.
@@ -3034,6 +3035,44 @@ standard directions are used, so a 5.1 format places its side channels at
 channels return `SULFUR_STATUS_UNSUPPORTED`.
 `sulfur_audio_layout_validate` accepts custom layouts with unique,
 positioned channels, finite angles and elevations from -90 to 90.
+
+### Channel-based rendering
+
+A `sulfur_audio_renderer` renders audio elements for one output layout at one
+sample rate. `sulfur_audio_renderer_create` takes the layout, the sample
+rate and the most elements it holds. `sulfur_audio_renderer_add` and
+`sulfur_audio_renderer_remove` borrow elements, and
+`sulfur_audio_renderer_render` renders a window of the shared timeline into
+a buffer view whose channels are the layout's, in its order, in any sample
+type and layout. A sound whose sample rate differs from the renderer's
+returns `SULFUR_STATUS_UNSUPPORTED` from add; change it with
+`sulfur_audio_sound_set_sample_rate`. A full renderer returns
+`SULFUR_STATUS_RESOURCE_BUSY`. Only create and destroy allocate, so add,
+remove and render are real-time safe.
+
+Each input channel of a channel-based element takes its direction from
+`sulfur_audio_layout_from_format` and reaches the output as in the EAR
+Direct Speakers renderer that OAR uses:
+
+- A channel the output layout also has plays on that speaker unchanged.
+- A low-frequency channel plays on the output's LFE and is dropped when the
+  layout has none.
+- Any other channel is panned from its direction, so 5.1 folds down to
+  stereo with the center at -3 dB on both sides and the surrounds on their
+  own side.
+
+Changes to an element's gain ramp linearly over the next 256-frame block, so
+they never click.
+
+`sulfur_audio_layout_pan` is the point-source panner behind this. It fills
+one gain per speaker for a direction, with a total power of 1. It groups the
+directional speakers into layers by elevation, splits a source between the
+two layers around it with a constant-power law, and pans within a layer
+between the two adjacent speakers with 2D vector base amplitude panning
+(VBAP). In a layer that covers less than half the circle, such as the top
+front pair of 5.1.2, a source behind is mirrored to the front and a source
+outside the arc snaps to the nearest end speaker. Sources above or below
+every layer use the nearest layer. LFE speakers always receive 0.
 
 ### PipeWire backend
 
