@@ -1,4 +1,5 @@
 #include "format/image/image_internal.h"
+#include "format/asset_io_internal.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -42,6 +43,7 @@ typedef struct jpeg_component {
 
 typedef struct jpeg_decoder {
     jpeg_stream stream;
+    const asset_deadline *deadline;
     sulfur_image_jpeg_info info;
     jpeg_component components[JPEG_CHANNELS];
     jpeg_huffman huffman[2][JPEG_TABLES];
@@ -592,6 +594,8 @@ static sulfur_status jpeg_read_scan(jpeg_decoder *decoder, const uint8_t *data, 
     unsigned until_restart = decoder->restart_interval;
     unsigned next_restart = 0U;
     for (size_t y = 0U; y < rows; ++y) {
+        const sulfur_status interrupted = asset_deadline_status(decoder->deadline);
+        if (interrupted != SULFUR_STATUS_SUCCESS) return interrupted;
         for (size_t x = 0U; x < columns; ++x) {
             for (unsigned i = 0U; i < scan.count; ++i) {
                 jpeg_scan_component *selected = &scan.components[i];
@@ -917,6 +921,11 @@ static sulfur_status jpeg_reconstruct(jpeg_decoder *decoder, const unsigned orde
         component->samples = next;
         next += component->width * component->height;
         for (size_t y = 0U; y < component->blocks_y; ++y) {
+            const sulfur_status interrupted = asset_deadline_status(decoder->deadline);
+            if (interrupted != SULFUR_STATUS_SUCCESS) {
+                free(storage);
+                return interrupted;
+            }
             const size_t sy = y * JPEG_SIDE;
             const size_t height = component->height - sy < JPEG_SIDE ? component->height - sy : JPEG_SIDE;
             for (size_t x = 0U; x < component->blocks_x; ++x) {
@@ -934,6 +943,13 @@ static sulfur_status jpeg_reconstruct(jpeg_decoder *decoder, const unsigned orde
     if (status == SULFUR_STATUS_SUCCESS) {
         (*image)->jpeg = decoder->info;
         for (size_t y = 0U; y < height; ++y) {
+            const sulfur_status interrupted = asset_deadline_status(decoder->deadline);
+            if (interrupted != SULFUR_STATUS_SUCCESS) {
+                free(storage);
+                sulfur_image_destroy(*image);
+                *image = NULL;
+                return interrupted;
+            }
             for (size_t x = 0U; x < width; ++x) {
                 uint8_t *pixel = (*image)->pixels + 4U * jpeg_pixel_offset(&decoder->info, x, y);
                 jpeg_color_pixel(decoder, order, x, y, pixel);
@@ -945,14 +961,17 @@ static sulfur_status jpeg_reconstruct(jpeg_decoder *decoder, const unsigned orde
 }
 
 sulfur_status sulfur_image_decode_jpeg(const uint8_t *bytes, size_t size, const sulfur_image_limits *limits,
-    sulfur_image **image)
+    const asset_deadline *deadline, bool ignore_color_metadata, sulfur_image **image)
 {
-    jpeg_decoder decoder = {.stream = {.bytes = bytes, .size = size, .position = 2U}, .info = {.orientation = 1U}};
+    jpeg_decoder decoder = {.stream = {.bytes = bytes, .size = size, .position = 2U},
+        .info = {.orientation = 1U}, .deadline = deadline};
     jpeg_stream *stream = &decoder.stream;
     int16_t *coefficients = NULL;
     sulfur_status status = SULFUR_STATUS_SUCCESS;
     bool ended = false;
     while (!ended && status == SULFUR_STATUS_SUCCESS) {
+        status = asset_deadline_status(deadline);
+        if (status != SULFUR_STATUS_SUCCESS) break;
         const unsigned marker = jpeg_marker(stream);
         if (marker == 0xd9U) {
             ended = true;
@@ -994,6 +1013,9 @@ sulfur_status sulfur_image_decode_jpeg(const uint8_t *bytes, size_t size, const 
         case 0xfeU:
             break;
         default:
+            if (ignore_color_metadata && marker == 0xe2U) {
+                break;
+            }
             if (marker >= 0xe0U && marker <= 0xefU) {
                 status = jpeg_metadata(&decoder, marker, payload, payload_size) ? SULFUR_STATUS_SUCCESS : SULFUR_STATUS_INVALID_ARGUMENT;
             } else {

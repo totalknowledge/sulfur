@@ -952,6 +952,9 @@ sulfur_status sulfur_graphics_scene_renderer_get_stats(const sulfur_graphics_sce
                     const sulfur_graphics_texture *texture = mesh->images[j];
                     stats.texture_upload_bytes += (uint64_t)texture->width*texture->height*
                         (texture->hdr ? 4U * sizeof(float) : 4U) * (texture->separate_data ? 2U : 1U);
+                    if (texture->numeric_mips != NULL) {
+                        stats.texture_upload_bytes += (uint64_t)texture->width * texture->height * 4U;
+                    }
                     ++stats.textures;
                 }
             }

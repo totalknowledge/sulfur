@@ -784,6 +784,8 @@ static sulfur_status parse_map(obj_parser *parser, char *cursor, obj_material *m
             const bool enabled = strcmp(value,"on") == 0;
             if (option[1] == 'c') {
                 result.clamp = enabled;
+                result.sampler.wrap_u = result.sampler.wrap_v =
+                    enabled ? SULFUR_TEXTURE_WRAP_CLAMP : SULFUR_TEXTURE_WRAP_REPEAT;
             } else {
                 const unsigned flag = option[6] == 'u' ? SULFUR_MESH_MAP_NEAREST_U : SULFUR_MESH_MAP_NEAREST_V;
                 result.options = enabled ? result.options & ~flag : result.options | flag;
@@ -1220,11 +1222,12 @@ static sulfur_status load_image(obj_parser *parser, sulfur_mesh_map *map)
         sulfur_image_destroy(image);
         return fail(parser, status, "material texture must use RGBA8");
     }
-    if (!charge(parser, info.byte_count)) {
+    const size_t decoded = asset_image_retained_bytes(&info);
+    if (!charge(parser, decoded)) {
         sulfur_image_destroy(image);
         return fail(parser, SULFUR_STATUS_INVALID_RANGE, "decoded image exceeds asset memory limit");
     }
-    parser->decoded_bytes += info.byte_count;
+    parser->decoded_bytes += decoded;
     status = reserve(parser, &parser->images, parser->images.count + 1, sizeof(sulfur_mesh_image),
         parser->config.max_references);
     if (status != SULFUR_STATUS_SUCCESS) {

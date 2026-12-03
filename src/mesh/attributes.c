@@ -1,6 +1,7 @@
 #include "mesh_internal.h"
 
 #include <stdlib.h>
+#include <string.h>
 
 static size_t attribute_width(sulfur_mesh_attribute_kind kind)
 {
@@ -32,7 +33,8 @@ sulfur_status sulfur_mesh_asset_get_attribute_set(const sulfur_mesh_asset *asset
     if (set == 0) {
         const void *data = kind == SULFUR_MESH_TEXCOORD ? (const void *)asset->texcoords : asset->colors;
         if (data != NULL) {
-            *attribute = (sulfur_mesh_attribute_set){.kind = kind, .data = data, .count = asset->vertex_count};
+            *attribute = (sulfur_mesh_attribute_set){.kind = kind, .data = data, .count = asset->vertex_count,
+                .name = kind == SULFUR_MESH_TEXCOORD ? asset->texcoord_name : NULL};
             return SULFUR_STATUS_SUCCESS;
         }
     } else if (asset->attribute_set_count != 0) {
@@ -46,6 +48,72 @@ sulfur_status sulfur_mesh_asset_get_attribute_set(const sulfur_mesh_asset *asset
     }
     *attribute = (sulfur_mesh_attribute_set){0};
     return SULFUR_STATUS_INVALID_RANGE;
+}
+
+sulfur_status sulfur_mesh_asset_get_named_texcoords(const sulfur_mesh_asset *asset, const char *name,
+    sulfur_mesh_attribute_set *attribute)
+{
+    if (asset == NULL || name == NULL || attribute == NULL ||
+        (asset->attribute_set_count != 0 && asset->attribute_sets == NULL)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (asset->texcoord_name != NULL && strcmp(asset->texcoord_name, name) == 0) {
+        return sulfur_mesh_asset_get_attribute_set(asset, SULFUR_MESH_TEXCOORD, 0, attribute);
+    }
+    for (uint32_t i = 0; i < asset->attribute_set_count; ++i) {
+        const sulfur_mesh_attribute_set *set = &asset->attribute_sets[i];
+        if (set->kind == SULFUR_MESH_TEXCOORD && set->name != NULL && strcmp(set->name, name) == 0) {
+            *attribute = *set;
+            return SULFUR_STATUS_SUCCESS;
+        }
+    }
+    *attribute = (sulfur_mesh_attribute_set){0};
+    return SULFUR_STATUS_INVALID_RANGE;
+}
+
+sulfur_status sulfur_mesh_material_validate_texcoords(const sulfur_mesh_material *material, const sulfur_mesh_asset *asset,
+    const sulfur_mesh_section *section)
+{
+    if (material == NULL || asset == NULL || section == NULL ||
+        section->first_index > asset->index_count || section->index_count > asset->index_count - section->first_index ||
+        (section->index_count != 0 && asset->indices == NULL)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    const sulfur_mesh_map *maps[] = {&material->diffuse_map, &material->opacity_map, &material->emissive_map,
+        &material->bump_map, &material->normal_map, &material->ambient_map, &material->specular_map,
+        &material->shininess_map, &material->pbr.normal_map, &material->pbr.occlusion_map, &material->pbr.emissive_map,
+        &material->pbr.metallic_map, &material->pbr.roughness_map};
+    const size_t count = material->shading == SULFUR_SHADING_UNLIT ? 3 :
+        material->shading == SULFUR_SHADING_PBR ? sizeof(maps) / sizeof(*maps) : 10;
+    for (size_t i = 0; i < count; ++i) {
+        const sulfur_mesh_map *map = maps[i];
+        if (map->image == UINT32_MAX || (i >= 2 && i < 9 && !map->enabled && map->path == NULL)) {
+            continue;
+        }
+        sulfur_mesh_attribute_set set;
+        sulfur_status status = map->texcoord_name != NULL ?
+            sulfur_mesh_asset_get_named_texcoords(asset, map->texcoord_name, &set) : SULFUR_STATUS_INVALID_RANGE;
+        if (status != SULFUR_STATUS_SUCCESS && !map->require_texcoord_name) {
+            status = sulfur_mesh_asset_get_attribute_set(asset, SULFUR_MESH_TEXCOORD, map->texcoord_set, &set);
+            if (status != SULFUR_STATUS_SUCCESS && map->texcoord_set == 0 && map->texture == NULL &&
+                !material->coverage_explicit) {
+                continue;
+            }
+        }
+        if (status != SULFUR_STATUS_SUCCESS) {
+            return status;
+        }
+        if (set.source_indices != NULL) {
+            const uint32_t end = section->first_index + section->index_count;
+            for (uint32_t j = section->first_index; j < end; ++j) {
+                const uint32_t vertex = asset->indices[j];
+                if (vertex >= set.count || set.source_indices[vertex] == UINT32_MAX) {
+                    return SULFUR_STATUS_INVALID_RANGE;
+                }
+            }
+        }
+    }
+    return SULFUR_STATUS_SUCCESS;
 }
 
 sulfur_status mesh_validate_sets(const sulfur_mesh_asset *asset)

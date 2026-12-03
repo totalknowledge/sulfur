@@ -1,4 +1,5 @@
 #define _POSIX_C_SOURCE 200809L
+#include <sulfur/format/image.h>
 #include <sulfur/format/gltf.h>
 #include <sulfur/format/model.h>
 
@@ -552,7 +553,7 @@ static void test_mesh_conversion(void **state)
         assert_float_equal(((const sulfur_vec4f *)color.data)[first].y, 128.f / 255.f, .00001f);
         assert_true(asset->sections[0].source.present);
         assert_int_equal(asset->sections[0].source.material, 0);
-        assert_int_equal(asset->sections[0].material, UINT32_MAX);
+        assert_int_equal(asset->sections[0].material, 0);
         sulfur_mesh_mappings map;
         assert_int_equal(sulfur_mesh_get_mappings(mesh, &map), SUCCESS);
         assert_int_equal(map.section_identities[2], 2);
@@ -668,11 +669,114 @@ static void test_hierarchy_errors(void **state)
     assert_null(document);
 }
 
+static void test_image_resources(void **state)
+{
+    (void)state;
+    const char png[] = "data:image/png;base64,"
+        "iVBORw0KGgoAAAANSUhEUgAAAAMAAAAFCAYAAACAcVaiAAAABGdBTUEAAYagMeiWXwAAABlJREFUeJxjaGBgcGD4D8UoHAaG/3CAmwMAd7kkX0IcR5AAAAAASUVORK5CYII=";
+    const char jpeg[] = "data:image/jpeg;base64,"
+        "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/"
+        "wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAAAP/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AP//Z";
+    char json[2048];
+    snprintf(json, sizeof(json), "{\"asset\":{\"version\":\"2.0\"},\"images\":[{\"uri\":\"%s\"},{\"uri\":\"%s\"}]}",
+        png, jpeg);
+    sulfur_gltf_document *document;
+    sulfur_gltf_diagnostic diagnostic;
+    assert_int_equal(load(json, NULL, &diagnostic, &document), SUCCESS);
+    sulfur_gltf_image_info source;
+    sulfur_image_info info;
+    const uint8_t *pixels, *numeric;
+    assert_int_equal(sulfur_gltf_get_image(document, 0, &source), SUCCESS);
+    assert_string_equal(source.uri, png);
+    assert_int_equal(source.buffer_view, SULFUR_GLTF_NO_INDEX);
+    assert_int_equal(sulfur_image_get_info(source.image, &info), SUCCESS);
+    assert_int_equal(info.width, 3);
+    assert_int_equal(info.height, 5);
+    assert_int_equal(sulfur_image_get_pixels(source.image, &pixels), SUCCESS);
+    assert_int_equal(sulfur_image_get_data_pixels(source.image, &numeric), SUCCESS);
+    assert_ptr_equal(pixels, numeric);
+    assert_int_equal(pixels[0], 128);
+    assert_int_equal(pixels[3], 64);
+    assert_int_equal(sulfur_gltf_get_image(document, 1, &source), SUCCESS);
+    assert_string_equal(source.uri, jpeg);
+    assert_int_equal(sulfur_image_get_info(source.image, &info), SUCCESS);
+    assert_int_equal(info.width, 1);
+    assert_int_equal(sulfur_image_get_pixels(source.image, &pixels), SUCCESS);
+    assert_int_equal(pixels[0], 128);
+    assert_int_equal(pixels[3], 255);
+    assert_int_equal(sulfur_gltf_get_image(document, 2, &source), SULFUR_STATUS_INVALID_RANGE);
+    sulfur_gltf_document_destroy(document);
+
+    const sulfur_gltf_config limits[] = {
+        {.max_images = 1}, {.max_image_source_bytes = 97}, {.max_image_decoded_bytes = 59},
+        {.max_decoded_image_bytes = 63}, {.max_image_dimension = 4},
+    };
+    for (size_t i = 0; i < sizeof(limits) / sizeof(*limits); ++i) {
+        assert_int_equal(load(json, &limits[i], &diagnostic, &document), SULFUR_STATUS_INVALID_RANGE);
+        assert_null(document);
+    }
+    snprintf(json, sizeof(json), "{\"asset\":{\"version\":\"2.0\"},\"images\":[{\"uri\":\"%s\",\"mimeType\":\"image/jpeg\"}]}",
+        png);
+    assert_int_equal(load(json, NULL, &diagnostic, &document), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_null(document);
+
+    sulfur_asset_resource encoded;
+    char media[64];
+    assert_int_equal(sulfur_asset_data_uri_decode(png, 1024, media, &encoded), SUCCESS);
+    fixture external = {.data = encoded.data, .size = encoded.size, .expected_reference = "pixels.bin"};
+    sulfur_gltf_config config = {.resolve_relative = resolve, .resolve_user = &external,
+        .cancelled = cancelled, .cancel_user = &external};
+    snprintf(json, sizeof(json), "{\"asset\":{\"version\":\"2.0\"},\"buffers\":[{\"uri\":\"pixels.bin\","
+        "\"byteLength\":%zu}],\"bufferViews\":[{\"buffer\":0,\"byteLength\":%zu}],"
+        "\"images\":[{\"bufferView\":0,\"mimeType\":\"image/png\"}]}",
+        encoded.size, encoded.size);
+    assert_int_equal(load(json, &config, &diagnostic, &document), SUCCESS);
+    assert_int_equal(sulfur_gltf_get_image(document, 0, &source), SUCCESS);
+    assert_int_equal(source.buffer_view, 0);
+    assert_int_equal(sulfur_image_get_pixels(source.image, &pixels), SUCCESS);
+    assert_int_equal(pixels[3], 64);
+    sulfur_gltf_document_destroy(document);
+    assert_int_equal(external.releases, 1);
+
+    external = (fixture){.data = encoded.data, .size = encoded.size, .expected_reference = "pixels.png"};
+    snprintf(json, sizeof(json), "{\"asset\":{\"version\":\"2.0\"},\"images\":[{\"uri\":\"pixels.png\"}]}");
+    assert_int_equal(load(json, &config, &diagnostic, &document), SUCCESS);
+    assert_int_equal(sulfur_gltf_get_image(document, 0, &source), SUCCESS);
+    assert_string_equal(source.resolved, "https://example.invalid/buffer");
+    assert_string_equal(source.effective, "https://example.invalid/effective");
+    assert_int_equal(external.releases, 1);
+    sulfur_gltf_document_destroy(document);
+    external.cancel = true;
+    external.requests = 0;
+    assert_int_equal(load(json, &config, &diagnostic, &document), SULFUR_STATUS_RESOURCE_BUSY);
+    assert_int_equal(diagnostic.asset.kind, SULFUR_ASSET_CANCELLED);
+    assert_int_equal(external.releases, 2);
+    sulfur_asset_resource_release(&encoded);
+
+    static const char *invalid[] = {
+        "\"images\":[{\"uri\":\"data:image/png;base64,iVBORw0KGgo=\"}]",
+        "\"images\":[{\"bufferView\":0}]",
+        "\"images\":[{\"uri\":\"data:image/png;base64,iVBORw0KGgo=\",\"bufferView\":0,\"mimeType\":\"image/png\"}]",
+        "\"samplers\":[{\"minFilter\":0}]",
+        "\"samplers\":[{\"magFilter\":9987}]",
+        "\"materials\":[{\"alphaMode\":\"UNKNOWN\"}]",
+        "\"textures\":[{\"source\":1}]",
+    };
+    for (size_t i = 0; i < sizeof(invalid) / sizeof(*invalid); ++i) {
+        snprintf(json, sizeof(json), "{\"asset\":{\"version\":\"2.0\"},"
+            "\"buffers\":[{\"byteLength\":4,\"uri\":\"data:application/octet-stream;base64,AAAAAA==\"}],"
+            "\"bufferViews\":[{\"buffer\":0,\"byteLength\":4}],%s}", invalid[i]);
+        assert_int_not_equal(load(json, NULL, &diagnostic, &document), SUCCESS);
+        assert_null(document);
+    }
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {cmocka_unit_test(test_asset), cmocka_unit_test(test_resolver),
         cmocka_unit_test(test_filesystem), cmocka_unit_test(test_json), cmocka_unit_test(test_accessors),
         cmocka_unit_test(test_tight_sparse_matrix), cmocka_unit_test(test_glb), cmocka_unit_test(test_mesh_conversion),
-        cmocka_unit_test(test_scene_selection_and_transforms), cmocka_unit_test(test_hierarchy_errors)};
+        cmocka_unit_test(test_scene_selection_and_transforms), cmocka_unit_test(test_hierarchy_errors),
+        cmocka_unit_test(test_image_resources)};
     return cmocka_run_group_tests(tests, NULL, NULL);
 }

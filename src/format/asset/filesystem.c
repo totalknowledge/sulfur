@@ -1,11 +1,13 @@
-#define _POSIX_C_SOURCE 200809L
+#define _XOPEN_SOURCE 700
 #include "../asset_io_internal.h"
 
 #include <errno.h>
 #include <fcntl.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -193,4 +195,164 @@ sulfur_status asset_file_resource(int fd, size_t limit, bool allow_empty,
             "Asset file changed or could not be read");
     }
     return SULFUR_STATUS_TRANSFER_FAILED;
+}
+
+static asset_path_result decode_path(char *out, const char *uri, size_t prefix)
+{
+    size_t length = prefix;
+    for (const char *p = uri; *p != 0; ++p) {
+        unsigned char c = (unsigned char)*p;
+        if (c == '%') {
+            if (p[1] == 0 || p[2] == 0 || asset_hex_digit((unsigned char)p[1]) < 0 || asset_hex_digit((unsigned char)p[2]) < 0) {
+                return ASSET_PATH_INVALID;
+            }
+            c = (unsigned char)(asset_hex_digit((unsigned char)p[1]) * 16 + asset_hex_digit((unsigned char)p[2]));
+            p += 2;
+            if (c == '/') {
+                return ASSET_PATH_INVALID;
+            }
+        }
+        if (c < 32 || c == 127 || c == '\\' || c == ':' || c == '?' || c == '#') {
+            return ASSET_PATH_INVALID;
+        }
+        out[length++] = (char)c;
+    }
+    out[length] = 0;
+    return asset_normalize_path(out, out + prefix, prefix, true, false);
+}
+
+static sulfur_status filesystem_resource(asset_budget *budget, const asset_uri_policy *policy,
+    const char *uri, size_t limit, asset_uri_resource *destination, sulfur_asset_diagnostic *diagnostic)
+{
+    const char *source = policy->source;
+    const char *slash = strrchr(source, '/');
+    const size_t dir_size = slash == NULL ? 1U : slash == source ? 1U : (size_t)(slash - source);
+    if (dir_size >= sizeof(diagnostic->resolved) || strlen(uri) >= sizeof(diagnostic->resolved)) {
+        return asset_diagnostic(diagnostic, SULFUR_ASSET_INVALID_PATH, SULFUR_STATUS_INVALID_RANGE,
+            "Asset path is too long");
+    }
+    char dir[sizeof(diagnostic->resolved)];
+    memcpy(dir, slash == NULL ? "." : source, dir_size);
+    dir[dir_size] = 0;
+    const char *root = dir;
+    const char *prefix = "";
+    char canonical_dir[4096], canonical_root[4096];
+    if (policy->root != NULL) {
+        if (realpath(policy->root, canonical_root) == NULL || realpath(dir, canonical_dir) == NULL) {
+            return asset_diagnostic(diagnostic, SULFUR_ASSET_NOT_FOUND, SULFUR_STATUS_TRANSFER_FAILED,
+                "Asset root or source directory was not found");
+        }
+        root = canonical_root;
+        prefix = asset_relative_path(root, canonical_dir);
+        if (prefix == NULL) {
+            return asset_diagnostic(diagnostic, SULFUR_ASSET_UNAUTHORIZED, SULFUR_STATUS_INVALID_ARGUMENT,
+                "Document is outside the configured asset root");
+        }
+    }
+    const size_t prefix_size = strlen(prefix);
+    if (prefix_size + strlen(uri) + 2 > sizeof(diagnostic->resolved)) {
+        return asset_diagnostic(diagnostic, SULFUR_ASSET_INVALID_PATH, SULFUR_STATUS_INVALID_RANGE,
+            "Asset path is too long");
+    }
+    memcpy(diagnostic->resolved, prefix, prefix_size);
+    if (prefix_size != 0) {
+        diagnostic->resolved[prefix_size] = '/';
+    }
+    const asset_path_result path = decode_path(diagnostic->resolved, uri, prefix_size + (prefix_size != 0));
+    if (path != ASSET_PATH_VALID) {
+        return asset_diagnostic(diagnostic, path == ASSET_PATH_ESCAPES_ROOT ? SULFUR_ASSET_UNAUTHORIZED :
+            SULFUR_ASSET_INVALID_PATH, SULFUR_STATUS_INVALID_ARGUMENT, "Expected a relative path inside the asset root");
+    }
+    const int directory = open(root, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    int fd = -1;
+    if (directory >= 0) {
+        fd = open_asset(directory, diagnostic->resolved);
+        const int error = errno;
+        close(directory);
+        errno = error;
+    }
+    sulfur_status status = asset_file_resource(fd, limit, true, &budget->deadline,
+        &destination->resource, diagnostic);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        const size_t bytes = strlen(root) + strlen(diagnostic->resolved) + 2;
+        const size_t remaining = budget->limits.max_retained_bytes - budget->retained - destination->resource.size;
+        if (bytes > remaining) {
+            return asset_diagnostic(diagnostic, SULFUR_ASSET_AGGREGATE_LIMIT, SULFUR_STATUS_INVALID_RANGE,
+                "Resource path exceeds retained memory budget");
+        }
+        destination->local_location = malloc(bytes);
+        if (destination->local_location == NULL) {
+            return asset_diagnostic(diagnostic, SULFUR_ASSET_ALLOCATION_FAILED, SULFUR_STATUS_ALLOCATION_FAILED,
+                "Cannot retain resource location");
+        }
+        snprintf(destination->local_location, bytes, "%s%s%s", root, strcmp(root, "/") == 0 ? "" : "/",
+            diagnostic->resolved);
+        destination->resolved = destination->effective = destination->local_location;
+        budget->retained += bytes;
+    }
+    return status;
+}
+
+sulfur_status asset_external_uri(asset_budget *budget, const asset_uri_policy *policy,
+    const char *uri, size_t minimum, size_t capacity, asset_uri_resource *destination, sulfur_asset_diagnostic *diagnostic)
+{
+    const size_t scheme = strcspn(uri, ":/?#");
+    const bool has_scheme = uri[scheme] == ':';
+    const bool http = strncasecmp(uri, "https://", 8) == 0 || strncasecmp(uri, "http://", 7) == 0;
+    if (has_scheme && !http) {
+        return asset_diagnostic(diagnostic, SULFUR_ASSET_UNSUPPORTED_SCHEME, SULFUR_STATUS_UNSUPPORTED,
+            "Unsupported external resource URI scheme");
+    }
+    if (uri[0] == '/' || uri[0] == '\\' || uri[0] == 0 || (http && policy->relative == NULL)) {
+        return asset_diagnostic(diagnostic, SULFUR_ASSET_UNAUTHORIZED, SULFUR_STATUS_UNSUPPORTED,
+            "External resource needs an authorized resolver or relative asset path");
+    }
+    const size_t external = budget->limits.max_external_bytes - budget->external;
+    const size_t retained = budget->limits.max_retained_bytes - budget->retained;
+    if (!asset_charge(&budget->requests, 1, budget->limits.max_external_requests) ||
+        minimum > external || minimum > retained) {
+        return asset_diagnostic(diagnostic, SULFUR_ASSET_AGGREGATE_LIMIT, SULFUR_STATUS_INVALID_RANGE,
+            "External resource exceeds aggregate limits");
+    }
+    const size_t limit = budget->limits.max_resource_bytes < external ? budget->limits.max_resource_bytes : external;
+    size_t request_limit = limit < retained ? limit : retained;
+    if (request_limit > capacity) {
+        request_limit = capacity;
+    }
+    sulfur_asset_location location = {0};
+    sulfur_status status;
+    if (policy->relative != NULL) {
+        status = asset_resolve(policy->source, uri, request_limit, true,
+            policy->relative, policy->legacy, policy->user,
+            &destination->resource, &location, diagnostic);
+    } else if (policy->legacy != NULL) {
+        char path[sizeof(diagnostic->resolved)];
+        if (strlen(uri) >= sizeof(path) || decode_path(path, uri, 0) != ASSET_PATH_VALID) {
+            return asset_diagnostic(diagnostic, SULFUR_ASSET_INVALID_PATH, SULFUR_STATUS_INVALID_ARGUMENT,
+                "Legacy resolver requires a safe relative asset path");
+        }
+        status = asset_resolve(policy->source, path, request_limit, true, NULL,
+            policy->legacy, policy->user, &destination->resource, &location, diagnostic);
+        snprintf(diagnostic->reference, sizeof(diagnostic->reference), "%s", uri);
+        snprintf(diagnostic->resolved, sizeof(diagnostic->resolved), "%s", path);
+    } else if (policy->filesystem) {
+        status = filesystem_resource(budget, policy, uri, request_limit, destination, diagnostic);
+    } else {
+        return asset_diagnostic(diagnostic, SULFUR_ASSET_UNAUTHORIZED, SULFUR_STATUS_UNSUPPORTED,
+            "Memory input needs a resolver for external resources");
+    }
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    if (destination->resource.size < minimum) {
+        return asset_diagnostic(diagnostic, SULFUR_ASSET_INVALID_RESPONSE, SULFUR_STATUS_INVALID_RANGE,
+            "External resource is shorter than its declared byte length");
+    }
+    budget->external += destination->resource.size;
+    budget->retained += destination->resource.size;
+    if (destination->local_location == NULL) {
+        destination->resolved = location.resolved;
+        destination->effective = location.effective;
+    }
+    return SULFUR_STATUS_SUCCESS;
 }

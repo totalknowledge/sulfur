@@ -404,11 +404,82 @@ static sulfur_status shared_appearance(sulfur_graphics_context *context, sulfur_
     return status;
 }
 
+static sulfur_status material_textures(sulfur_graphics_context *context, sulfur_graphics_target *target, const char *path)
+{
+    sulfur_image *image = NULL;
+    uint64_t decoding[REPEATS];
+    sulfur_status status = SULFUR_STATUS_SUCCESS;
+    for (unsigned i = 0; i < REPEATS && status == SULFUR_STATUS_SUCCESS; ++i) {
+        sulfur_image_destroy(image);
+        const uint64_t start = now();
+        status = sulfur_image_load_file(path, NULL, &image);
+        decoding[i] = now() - start;
+    }
+    sulfur_image_info info;
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_image_get_info(image, &info);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        qsort(decoding, REPEATS, sizeof(*decoding), compare);
+        printf("%u x %u, %zu decoded pixel bytes, median file load and decode %.3f ms\n",
+            info.width, info.height, info.byte_count, decoding[REPEATS / 2] * 1e-6);
+    }
+    const sulfur_vec3f positions[] = {{-1,-1,0}, {1,-1,0}, {1,1,0}, {-1,1,0}};
+    const sulfur_vec2f coordinates[] = {{0,0}, {64,0}, {64,64}, {0,64}};
+    const uint32_t indices[] = {0,1,2,0,2,3};
+    const sulfur_mesh_section section = {.topology = SULFUR_MESH_TRIANGLES, .material = 0, .index_count = 6};
+    const sulfur_mesh_image pixels = {.image = image};
+    sulfur_mesh_material material = sulfur_mesh_material_default(SULFUR_SHADING_UNLIT);
+    sulfur_mesh_asset asset = {.positions = positions, .texcoords = coordinates, .vertex_count = 4,
+        .indices = indices, .index_count = 6, .sections = &section, .section_count = 1,
+        .materials = &material, .material_count = 1, .images = &pixels};
+    const sulfur_mat4f identity = sulfur_mat4f_identity();
+    const sulfur_graphics_mesh_draw draw = {.view = identity, .projection = identity};
+    const char *modes[] = {"untextured", "base-level texture", "mipmapped texture"};
+    for (unsigned mode = 0; mode < 3 && status == SULFUR_STATUS_SUCCESS; ++mode) {
+        material.diffuse_map.image = mode != 0 ? 0 : UINT32_MAX;
+        material.diffuse_map.sampler.mipmapped = mode == 2;
+        asset.image_count = mode != 0;
+        sulfur_graphics_mesh *mesh = NULL;
+        uint64_t upload[REPEATS], record[REPEATS], frame[REPEATS];
+        for (unsigned repeat = 0; repeat <= REPEATS && status == SULFUR_STATUS_SUCCESS; ++repeat) {
+            if (mesh != NULL) status = sulfur_graphics_mesh_destroy(mesh);
+            if (status != SULFUR_STATUS_SUCCESS) break;
+            const uint64_t start = now();
+            status = sulfur_graphics_mesh_create(context, &asset, &mesh);
+            if (repeat != 0) upload[repeat - 1] = now() - start;
+            if (status != SULFUR_STATUS_SUCCESS) break;
+            status = sulfur_graphics_begin(target, SIDE, SIDE, 1);
+            if (status != SULFUR_STATUS_SUCCESS) break;
+            const uint64_t recorded = now();
+            status = sulfur_graphics_draw_mesh(target, mesh, &draw);
+            const uint64_t submitted = now();
+            if (status == SULFUR_STATUS_SUCCESS) status = sulfur_graphics_end(target);
+            if (status == SULFUR_STATUS_SUCCESS) status = sulfur_graphics_target_wait(target);
+            if (repeat != 0) {
+                record[repeat - 1] = submitted - recorded;
+                frame[repeat - 1] = now() - submitted;
+            }
+        }
+        if (status == SULFUR_STATUS_SUCCESS) {
+            uint64_t bytes;
+            status = sulfur_graphics_mesh_get_allocation(mesh, &bytes);
+            qsort(upload, REPEATS, sizeof(*upload), compare);
+            qsort(record, REPEATS, sizeof(*record), compare);
+            qsort(frame, REPEATS, sizeof(*frame), compare);
+            printf("%s, %" PRIu64 " GPU bytes, upload %.3f ms, record %.3f ms, prepare/submit/wait %.3f ms\n",
+                modes[mode], bytes, upload[REPEATS / 2] * 1e-6, record[REPEATS / 2] * 1e-6, frame[REPEATS / 2] * 1e-6);
+        }
+        if (mesh != NULL) (void)sulfur_graphics_mesh_destroy(mesh);
+    }
+    sulfur_image_destroy(image);
+    return status;
+}
+
 int main(int argc, char **argv)
 {
     const bool worlds = argc == 2 && strcmp(argv[1], "--large-world") == 0;
     const bool scene = argc == 2 && strcmp(argv[1], "--scene") == 0;
-    if (argc != 1 && !worlds && !scene) return 2;
+    const bool textures = argc == 3 && strcmp(argv[1], "--material-textures") == 0;
+    if (argc != 1 && !worlds && !scene && !textures) return 2;
     sulfur_graphics_context *context = NULL;
     sulfur_graphics_target *target = NULL;
     sulfur_graphics_geometry *quad = NULL;
@@ -422,8 +493,9 @@ int main(int argc, char **argv)
     if (status == SULFUR_STATUS_SUCCESS) status = sulfur_graphics_geometry_create(context, &geometry, &quad);
     if (status == SULFUR_STATUS_SUCCESS && worlds) status = large_world(target, quad);
     if (status == SULFUR_STATUS_SUCCESS && scene) status = shared_appearance(context,target);
-    if (status == SULFUR_STATUS_SUCCESS && !worlds && !scene) status = area_cases(target, quad);
-    if (status == SULFUR_STATUS_SUCCESS && !worlds && !scene) status = environment_cases(context, target, quad);
+    if (status == SULFUR_STATUS_SUCCESS && textures) status = material_textures(context, target, argv[2]);
+    if (status == SULFUR_STATUS_SUCCESS && argc == 1) status = area_cases(target, quad);
+    if (status == SULFUR_STATUS_SUCCESS && argc == 1) status = environment_cases(context, target, quad);
     sulfur_graphics_target_destroy(target);
     if (quad != NULL) (void)sulfur_graphics_geometry_destroy(quad);
     if (context != NULL) (void)sulfur_graphics_context_destroy(context);

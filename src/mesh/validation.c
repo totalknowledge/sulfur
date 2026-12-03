@@ -8,6 +8,19 @@ sulfur_mesh_map sulfur_mesh_map_default(void)
         .image = UINT32_MAX, .scale = {1, 1}, .value_gain = 1.f, .strength = 1.f, .depth_scale = 1.f};
 }
 
+sulfur_status sulfur_mesh_map_set_texture(sulfur_mesh_map *map, const sulfur_texture_resource *texture)
+{
+    if (map == NULL || (texture != NULL &&
+        (texture->image == UINT32_MAX || !sulfur_texture_sampler_valid(texture->sampler)))) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    map->texture = texture;
+    map->enabled = texture != NULL;
+    map->image = texture != NULL ? texture->image : UINT32_MAX;
+    map->sampler = texture != NULL ? texture->sampler : (sulfur_texture_sampler){0};
+    return SULFUR_STATUS_SUCCESS;
+}
+
 sulfur_mesh_material sulfur_mesh_material_default(sulfur_shading_model shading)
 {
     const sulfur_mesh_map empty = sulfur_mesh_map_default();
@@ -35,18 +48,21 @@ static bool unit_interval(float value)
 
 static sulfur_status validate_map(const sulfur_mesh_map *map, uint32_t image_count)
 {
+    if (map->texture != NULL && (map->texture->image != map->image || !map->enabled)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
     if (map->image == UINT32_MAX) {
         return SULFUR_STATUS_SUCCESS;
     }
     if (map->image >= image_count || map->channel < SULFUR_TEXTURE_LUMINANCE ||
-        (unsigned)map->wrap_u > SULFUR_TEXTURE_WRAP_REPEAT || (unsigned)map->wrap_v > SULFUR_TEXTURE_WRAP_REPEAT ||
-        map->channel > SULFUR_TEXTURE_ALPHA || !sulfur_texture_transform_valid(map->uv_transform) ||
+        (unsigned)map->wrap_u > SULFUR_TEXTURE_WRAP_MIRRORED_REPEAT || (unsigned)map->wrap_v > SULFUR_TEXTURE_WRAP_MIRRORED_REPEAT ||
+        map->channel > SULFUR_TEXTURE_ALPHA || !sulfur_texture_sampler_valid(map->sampler) || !sulfur_texture_transform_valid(map->uv_transform) ||
         ((map->options & SULFUR_MESH_MAP_VALUE_RANGE) != 0U &&
             (!isfinite(map->value_base) || !isfinite(map->value_gain))) ||
         ((map->options & SULFUR_MESH_MAP_STRENGTH) != 0U && !isfinite(map->strength))) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    return map->texcoord_set == 0U ? SULFUR_STATUS_SUCCESS : SULFUR_STATUS_UNSUPPORTED;
+    return SULFUR_STATUS_SUCCESS;
 }
 
 sulfur_status sulfur_mesh_material_validate(const sulfur_mesh_material *material, uint32_t image_count)
@@ -64,14 +80,14 @@ sulfur_status sulfur_mesh_material_validate(const sulfur_mesh_material *material
     const sulfur_coverage coverage = material->coverage_explicit ? material->coverage : material->pbr.coverage;
     const float cutoff = material->coverage_explicit ? material->alpha_cutoff : material->pbr.alpha_cutoff;
     if ((pbr || material->coverage_explicit) &&
-        (!unit_interval(cutoff) || coverage < SULFUR_COVERAGE_OPAQUE || coverage > SULFUR_COVERAGE_BLENDED)) {
+        (!isfinite(cutoff) || cutoff < 0.f || coverage < SULFUR_COVERAGE_OPAQUE || coverage > SULFUR_COVERAGE_BLENDED)) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     const sulfur_mesh_pbr_material *properties = &material->pbr;
     if (pbr && (!unit_interval(properties->metallic) || !unit_interval(properties->roughness) ||
         !unit_interval(properties->specular_reflectance) || !unit_interval(properties->occlusion) ||
         !isfinite(properties->emissive_intensity) || properties->emissive_intensity < 0.f ||
-        !isfinite(properties->normal_strength) || properties->normal_strength < 0.f)) {
+        !isfinite(properties->normal_strength))) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     const sulfur_mesh_map *maps[] = {&material->diffuse_map, &material->opacity_map, &material->bump_map,
@@ -109,6 +125,8 @@ bool sulfur_mesh_sections_compatible(const sulfur_mesh_section *first, const sul
     return first != NULL && second != NULL && first->material == second->material && first->double_sided == second->double_sided &&
            first->vertex_color_replaces_diffuse == second->vertex_color_replaces_diffuse &&
            first->vertex_alpha_replaces_opacity == second->vertex_alpha_replaces_opacity &&
+           first->vertex_color_linear == second->vertex_color_linear &&
+           first->material_sidedness == second->material_sidedness &&
            first->unlit_uses_emissive == second->unlit_uses_emissive &&
            first->has_back_material == second->has_back_material &&
            (!first->has_back_material || first->back_material == second->back_material) &&

@@ -18,8 +18,33 @@ typedef struct asset_budget {
     size_t requests, external, embedded, retained, temporary;
 } asset_budget;
 
+typedef struct asset_uri_policy {
+    const char *source, *root;
+    sulfur_asset_resolve_relative_fn relative;
+    sulfur_asset_resolve_fn legacy;
+    void *user;
+    bool filesystem;
+} asset_uri_policy;
+
+typedef struct asset_uri_resource {
+    sulfur_asset_resource resource;
+    const char *resolved, *effective;
+    char *local_location;
+} asset_uri_resource;
+
+sulfur_status asset_external_uri(asset_budget *budget, const asset_uri_policy *policy,
+    const char *uri, size_t minimum, size_t capacity, asset_uri_resource *out, sulfur_asset_diagnostic *diagnostic);
+
 asset_deadline asset_deadline_start(uint32_t duration_ms, bool (*cancelled)(void *), void *user);
 sulfur_asset_failure asset_deadline_check(const asset_deadline *deadline);
+static inline sulfur_status asset_deadline_status(const asset_deadline *deadline)
+{
+    switch (asset_deadline_check(deadline)) {
+    case SULFUR_ASSET_TIMEOUT: return SULFUR_STATUS_INVALID_RANGE;
+    case SULFUR_ASSET_CANCELLED: return SULFUR_STATUS_RESOURCE_BUSY;
+    default: return SULFUR_STATUS_SUCCESS;
+    }
+}
 bool asset_charge(size_t *used, size_t amount, size_t limit);
 const char *asset_relative_path(const char *root, const char *canonical);
 char *asset_parent_directory(const char *path);

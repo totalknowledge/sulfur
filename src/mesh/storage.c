@@ -94,6 +94,7 @@ void sulfur_mesh_destroy(sulfur_mesh *mesh)
     free(mesh->section_ids);
     free(mesh->materials);
     free(mesh->images);
+    if (mesh->release_material_resource != NULL) mesh->release_material_resource(mesh->material_resource);
     while (mesh->strings != NULL) {
         struct mesh_string *next = mesh->strings->next;
         free(mesh->strings);
@@ -178,6 +179,9 @@ sulfur_status mesh_metadata(const sulfur_mesh_material *materials, uint32_t mate
             &material->normal_map,       &material->displacement_map};
         for (unsigned j = 0U; j < sizeof(maps) / sizeof(maps[0]) && status == SULFUR_STATUS_SUCCESS; ++j) {
             status = mesh_copy_string(mesh, maps[j]->path, &maps[j]->path);
+            if (status == SULFUR_STATUS_SUCCESS) {
+                status = mesh_copy_string(mesh, maps[j]->texcoord_name, &maps[j]->texcoord_name);
+            }
         }
         for (unsigned j = 0U; j < SULFUR_MESH_REFLECTION_COUNT && status == SULFUR_STATUS_SUCCESS; ++j) {
             sulfur_mesh_map *map = &material->reflection_maps[j];
@@ -197,6 +201,31 @@ sulfur_status mesh_metadata(const sulfur_mesh_material *materials, uint32_t mate
     mesh->asset.images = mesh->images;
     mesh->asset.image_count = image_count;
     *out = mesh;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_mesh_share_materials(sulfur_mesh *mesh, const sulfur_mesh_material *materials,
+    uint32_t material_count, const sulfur_mesh_image *images, uint32_t image_count,
+    void *resource, void (*release)(void *))
+{
+    if (mesh == NULL || mesh->asset.material_count != 0 || mesh->asset.image_count != 0 ||
+        mesh->release_material_resource != NULL || (resource == NULL) != (release == NULL) ||
+        !materials_valid(materials, material_count, images, image_count)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    sulfur_mesh_asset asset = mesh->asset;
+    asset.materials = materials;
+    asset.material_count = material_count;
+    asset.images = images;
+    asset.image_count = image_count;
+    for (uint32_t i = 0; i < asset.section_count; ++i) {
+        if (!sulfur_mesh_section_valid(&asset, &asset.sections[i])) {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+    }
+    mesh->asset = asset;
+    mesh->material_resource = resource;
+    mesh->release_material_resource = release;
     return SULFUR_STATUS_SUCCESS;
 }
 
@@ -351,7 +380,10 @@ sulfur_status sulfur_mesh_copy(const sulfur_mesh_asset *asset, const sulfur_mesh
             mask |= 1U << i;
         }
     }
-    status = mesh_attributes(mesh, asset->vertex_count, mask, mappings != NULL && mappings->vertices != NULL);
+    status = mesh_copy_string(mesh, asset->texcoord_name, &mesh->asset.texcoord_name);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = mesh_attributes(mesh, asset->vertex_count, mask, mappings != NULL && mappings->vertices != NULL);
+    }
     if (status == SULFUR_STATUS_SUCCESS) {
         status = mesh_index_data(mesh, asset->index_count, asset->section_count,
                                  mappings != NULL && mappings->corners != NULL,

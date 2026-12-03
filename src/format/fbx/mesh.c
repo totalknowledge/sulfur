@@ -46,28 +46,6 @@ static bool fbx_corner(const ufbx_mesh *mesh, const ufbx_vertex_vec2 *uv, uint32
         isfinite(out->color.z) && isfinite(out->color.w);
 }
 
-static const ufbx_vertex_vec2 *fbx_section_uv(fbx_import *import, const ufbx_mesh *mesh, const ufbx_material *material)
-{
-    if (material == NULL || !import->config.load_textures || !import->config.load_materials) return &mesh->vertex_uv;
-    const char *name = NULL;
-    for (size_t i = 0U; i < material->textures.count; ++i) {
-        const ufbx_texture *texture = material->textures.data[i].texture;
-        if (texture == NULL || texture->uv_set.length == 0U || strcmp(texture->uv_set.data,"default") == 0) continue;
-        if (name != NULL && strcmp(name,texture->uv_set.data) != 0) {
-            fbx_warn(import,SULFUR_FBX_DIAGNOSTIC_UNSUPPORTED,"material textures use conflicting UV sets");
-            return &mesh->vertex_uv;
-        }
-        name = texture->uv_set.data;
-    }
-    if (name == NULL) return &mesh->vertex_uv;
-    for (size_t i = 0U; i < mesh->uv_sets.count; ++i) {
-        const ufbx_uv_set *candidate = &mesh->uv_sets.data[i];
-        if (candidate->vertex_uv.exists && strcmp(candidate->name.data,name) == 0) return &candidate->vertex_uv;
-    }
-    fbx_warn(import,SULFUR_FBX_DIAGNOSTIC_RESOURCE,"material texture UV set was not found");
-    return &mesh->vertex_uv;
-}
-
 sulfur_status fbx_convert_mesh(fbx_import *import, const ufbx_mesh *mesh, sulfur_scene_mesh *result)
 {
     result->name = fbx_string(import, mesh->name);
@@ -156,7 +134,7 @@ sulfur_status fbx_convert_mesh(fbx_import *import, const ufbx_mesh *mesh, sulfur
     for (size_t i = 0; i < mesh->material_parts.count && status == SULFUR_STATUS_SUCCESS; ++i) {
         const ufbx_mesh_part *part = &mesh->material_parts.data[i];
         const ufbx_material *material = i < mesh->materials.count ? mesh->materials.data[i] : NULL;
-        const ufbx_vertex_vec2 *uv = fbx_section_uv(import, mesh, material);
+        const ufbx_vertex_vec2 *uv = &mesh->vertex_uv;
         uint32_t corner_count = 0, face_count = 0;
         for (size_t j = 0; j < part->face_indices.count && status == SULFUR_STATUS_SUCCESS; ++j) {
             const uint32_t face_index = part->face_indices.data[j];

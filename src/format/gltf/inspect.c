@@ -22,16 +22,24 @@ void gltf_inspect(sulfur_gltf_document *document, sulfur_gltf_format format)
             [SULFUR_GLTF_ACCESSOR] = p->accessors_count,
         },
     };
-    if (p->extensions_used_count != 0 || p->extensions_required_count != 0) {
-        const bool required = p->extensions_required_count != 0;
-        const char *extension = required ? p->extensions_required[0] : p->extensions_used[0];
-        gltf_failure(&document->warning, SULFUR_GLTF_DIAGNOSTIC_EXTENSION, 0,
-            required ? "extensionsRequired" : "extensionsUsed", SULFUR_ASSET_FAILURE_NONE,
-            required ? SULFUR_STATUS_UNSUPPORTED : SULFUR_STATUS_SUCCESS,
-            required ? "Required glTF extension is unsupported" : "Optional glTF extension is outside core inspection");
-        snprintf(document->warning.asset.reference, sizeof(document->warning.asset.reference), "%s", extension);
-        snprintf(document->warning.asset.source, sizeof(document->warning.asset.source), "%s",
-            document->source != NULL ? document->source : "");
+    for (size_t pass = 0; pass < 2; ++pass) {
+        const bool required = pass == 0;
+        const size_t count = required ? p->extensions_required_count : p->extensions_used_count;
+        char **extensions = required ? p->extensions_required : p->extensions_used;
+        for (size_t i = 0; i < count; ++i) {
+            const char *extension = extensions[i];
+            if (strcmp(extension, "KHR_texture_transform") == 0 || strcmp(extension, "KHR_materials_unlit") == 0) {
+                continue;
+            }
+            gltf_failure(&document->warning, SULFUR_GLTF_DIAGNOSTIC_EXTENSION, i,
+                required ? "extensionsRequired" : "extensionsUsed", SULFUR_ASSET_FAILURE_NONE,
+                required ? SULFUR_STATUS_UNSUPPORTED : SULFUR_STATUS_SUCCESS,
+                required ? "Required glTF extension is unsupported" : "Optional glTF extension is outside core support");
+            snprintf(document->warning.asset.reference, sizeof(document->warning.asset.reference), "%s", extension);
+            snprintf(document->warning.asset.source, sizeof(document->warning.asset.source), "%s",
+                document->source != NULL ? document->source : "");
+            return;
+        }
     }
 }
 

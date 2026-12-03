@@ -212,7 +212,7 @@ static sulfur_status generate_tangents(const cgltf_mesh *source, sulfur_mesh *me
     uint32_t count = 0;
     for (uint32_t i = 0; i < asset->section_count; ++i) {
         const cgltf_material *material = source->primitives[asset->sections[i].source.primitive].material;
-        count += asset->sections[i].topology == SULFUR_MESH_TRIANGLES && material != NULL &&
+        count += asset->sections[i].topology == SULFUR_MESH_TRIANGLES && material != NULL && !material->unlit &&
             material->normal_texture.texture != NULL;
     }
     if (count == 0) {
@@ -224,15 +224,16 @@ static sulfur_status generate_tangents(const cgltf_mesh *source, sulfur_mesh *me
     }
     for (uint32_t i = 0; i < asset->section_count; ++i) {
         const cgltf_material *material = source->primitives[asset->sections[i].source.primitive].material;
-        uv_sets[i] = material != NULL && material->normal_texture.texture != NULL ?
-            (uint32_t)material->normal_texture.texcoord : UINT32_MAX;
+        uv_sets[i] = asset->sections[i].topology == SULFUR_MESH_TRIANGLES && material != NULL &&
+            !material->unlit && material->normal_texture.texture != NULL ?
+            (uint32_t)gltf_texcoord(&material->normal_texture) : UINT32_MAX;
     }
     const sulfur_status status = sulfur_mesh_generate_tangents(mesh, uv_sets, asset->section_count, true, NULL);
     free(uv_sets);
     return status;
 }
 
-sulfur_status sulfur_gltf_build_mesh(const sulfur_gltf_document *document, size_t index,
+sulfur_status gltf_build_geometry(const sulfur_gltf_document *document, size_t index,
     const sulfur_mesh_limits *limits, sulfur_gltf_diagnostic *diagnostic, sulfur_mesh **out)
 {
     if (diagnostic != NULL) {
@@ -282,6 +283,11 @@ sulfur_status sulfur_gltf_build_mesh(const sulfur_gltf_document *document, size_
         status = gltf_checkpoint(document, diagnostic);
         if (status != SULFUR_STATUS_SUCCESS) {
             return status;
+        }
+        status = gltf_validate_primitive_textures(&mesh->primitives[primitive]);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            return gltf_failure(diagnostic, SULFUR_GLTF_DIAGNOSTIC_CONVERSION, index, "primitives.texCoord",
+                SULFUR_ASSET_FAILURE_NONE, status, "Material selects a texture coordinate set absent from its primitive");
         }
         size_t bytes = 0;
         status = primitive_batch(document, &mesh->primitives[primitive], temporary_limit, 0, NULL, NULL, &bytes);
@@ -333,16 +339,6 @@ sulfur_status sulfur_gltf_build_mesh(const sulfur_gltf_document *document, size_
         sulfur_mesh_builder_destroy(builder);
     }
     if (status == SULFUR_STATUS_SUCCESS) {
-        sulfur_mesh_edit edit;
-        (void)sulfur_mesh_get_edit(*out, &edit);
-        const sulfur_mesh_asset *view = sulfur_mesh_view(*out);
-        for (uint32_t i = 0; i < view->section_count; ++i) {
-            sulfur_mesh_section *section = &edit.sections[i];
-            const cgltf_material *material = mesh->primitives[section->source.primitive].material;
-            section->double_sided = section->topology == SULFUR_MESH_TRIANGLES &&
-                material != NULL && material->double_sided;
-            section->single_sided = section->topology == SULFUR_MESH_TRIANGLES && !section->double_sided;
-        }
         status = generate_tangents(mesh, *out);
         if (status != SULFUR_STATUS_SUCCESS) {
             sulfur_mesh_destroy(*out);
@@ -368,4 +364,51 @@ sulfur_status sulfur_gltf_build_mesh(const sulfur_gltf_document *document, size_
             status, "Cannot convert mesh topology or vertex attributes");
     }
     return SULFUR_STATUS_SUCCESS;
+}
+
+
+void gltf_assign_materials(const sulfur_gltf_document *document, sulfur_mesh *mesh)
+{
+    sulfur_mesh_edit edit;
+    (void)sulfur_mesh_get_edit(mesh, &edit);
+    const sulfur_mesh_asset *view = sulfur_mesh_view(mesh);
+    for (uint32_t i = 0; i < view->section_count; ++i) {
+        sulfur_mesh_section *section = &edit.sections[i];
+        section->material = section->source.material != UINT32_MAX ? section->source.material :
+            (uint32_t)document->parsed->materials_count;
+        section->vertex_color_linear = true;
+        section->material_sidedness = section->topology == SULFUR_MESH_TRIANGLES;
+    }
+}
+
+sulfur_status sulfur_gltf_build_mesh(const sulfur_gltf_document *document, size_t index,
+    const sulfur_mesh_limits *limits, sulfur_gltf_diagnostic *diagnostic, sulfur_mesh **out)
+{
+    sulfur_mesh_limits bounded = limits != NULL ? *limits : (sulfur_mesh_limits){0};
+    if (document != NULL) {
+        const size_t remaining = document->budget.limits.max_retained_bytes - document->budget.retained;
+        if (remaining == 0 && out != NULL) {
+            *out = NULL;
+            return gltf_failure(diagnostic, SULFUR_GLTF_DIAGNOSTIC_RESOURCE, index, "meshes",
+                SULFUR_ASSET_AGGREGATE_LIMIT, SULFUR_STATUS_INVALID_RANGE, "No retained memory budget remains for meshes");
+        }
+        if (bounded.max_retained_bytes == 0 || bounded.max_retained_bytes > remaining) {
+            bounded.max_retained_bytes = remaining;
+        }
+    }
+    sulfur_status status = gltf_build_geometry(document, index, &bounded, diagnostic, out);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    gltf_assign_materials(document, *out);
+    gltf_images *resources = document->images;
+    status = sulfur_mesh_share_materials(*out, resources->materials, resources->material_count,
+        resources->entries, resources->count, resources, gltf_release_images);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        atomic_fetch_add_explicit(&resources->references, 1, memory_order_relaxed);
+    } else {
+        sulfur_mesh_destroy(*out);
+        *out = NULL;
+    }
+    return status;
 }

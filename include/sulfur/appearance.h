@@ -24,7 +24,28 @@ typedef enum sulfur_texture_wrap {
     SULFUR_TEXTURE_WRAP_DEFAULT,
     SULFUR_TEXTURE_WRAP_CLAMP,
     SULFUR_TEXTURE_WRAP_REPEAT,
+    SULFUR_TEXTURE_WRAP_MIRRORED_REPEAT,
 } sulfur_texture_wrap;
+
+typedef enum sulfur_texture_filter {
+    SULFUR_TEXTURE_FILTER_DEFAULT,
+    SULFUR_TEXTURE_FILTER_NEAREST,
+    SULFUR_TEXTURE_FILTER_LINEAR,
+} sulfur_texture_filter;
+
+typedef struct sulfur_texture_sampler {
+    sulfur_texture_wrap wrap_u, wrap_v;
+    sulfur_texture_filter magnification, minification, mipmap;
+    bool mipmapped, lod_limits;
+    float min_lod, max_lod;
+} sulfur_texture_sampler;
+
+typedef struct sulfur_texture_resource {
+    uint32_t image;
+    sulfur_texture_sampler sampler;
+} sulfur_texture_resource;
+
+bool sulfur_texture_sampler_valid(sulfur_texture_sampler sampler);
 
 typedef enum sulfur_shading_model {
     SULFUR_SHADING_UNLIT,

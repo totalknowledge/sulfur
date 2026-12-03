@@ -1,0 +1,290 @@
+#include "gltf_internal.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+int gltf_texcoord(const cgltf_texture_view *view)
+{
+    return view->has_transform && view->transform.has_texcoord ? view->transform.texcoord : view->texcoord;
+}
+
+static sulfur_texture_wrap wrap_mode(cgltf_wrap_mode wrap)
+{
+    switch (wrap) {
+    case cgltf_wrap_mode_clamp_to_edge: return SULFUR_TEXTURE_WRAP_CLAMP;
+    case cgltf_wrap_mode_repeat: return SULFUR_TEXTURE_WRAP_REPEAT;
+    case cgltf_wrap_mode_mirrored_repeat: return SULFUR_TEXTURE_WRAP_MIRRORED_REPEAT;
+    default: return SULFUR_TEXTURE_WRAP_DEFAULT;
+    }
+}
+
+static sulfur_status sampler_from_gltf(const cgltf_sampler *source, sulfur_texture_sampler *sampler)
+{
+    *sampler = (sulfur_texture_sampler){.wrap_u = SULFUR_TEXTURE_WRAP_REPEAT,
+        .wrap_v = SULFUR_TEXTURE_WRAP_REPEAT, .mipmapped = true};
+    if (source == NULL) {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    sampler->wrap_u = wrap_mode(source->wrap_s);
+    sampler->wrap_v = wrap_mode(source->wrap_t);
+    if (sampler->wrap_u == SULFUR_TEXTURE_WRAP_DEFAULT || sampler->wrap_v == SULFUR_TEXTURE_WRAP_DEFAULT) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    switch (source->mag_filter) {
+    case cgltf_filter_type_undefined: break;
+    case cgltf_filter_type_nearest: sampler->magnification = SULFUR_TEXTURE_FILTER_NEAREST; break;
+    case cgltf_filter_type_linear: sampler->magnification = SULFUR_TEXTURE_FILTER_LINEAR; break;
+    default: return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    switch (source->min_filter) {
+    case cgltf_filter_type_undefined: break;
+    case cgltf_filter_type_nearest:
+    case cgltf_filter_type_linear:
+        sampler->mipmapped = false;
+        sampler->minification = source->min_filter == cgltf_filter_type_nearest ?
+            SULFUR_TEXTURE_FILTER_NEAREST : SULFUR_TEXTURE_FILTER_LINEAR;
+        break;
+    case cgltf_filter_type_nearest_mipmap_nearest:
+    case cgltf_filter_type_linear_mipmap_nearest:
+    case cgltf_filter_type_nearest_mipmap_linear:
+    case cgltf_filter_type_linear_mipmap_linear:
+        sampler->minification = source->min_filter == cgltf_filter_type_nearest_mipmap_nearest ||
+            source->min_filter == cgltf_filter_type_nearest_mipmap_linear ?
+            SULFUR_TEXTURE_FILTER_NEAREST : SULFUR_TEXTURE_FILTER_LINEAR;
+        sampler->mipmap = source->min_filter == cgltf_filter_type_nearest_mipmap_nearest ||
+            source->min_filter == cgltf_filter_type_linear_mipmap_nearest ?
+            SULFUR_TEXTURE_FILTER_NEAREST : SULFUR_TEXTURE_FILTER_LINEAR;
+        break;
+    default: return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status gltf_load_textures(sulfur_gltf_document *document, sulfur_gltf_diagnostic *diagnostic)
+{
+    const cgltf_data *data = document->parsed;
+    for (size_t i = 0; i < data->samplers_count; ++i) {
+        sulfur_status status = gltf_checkpoint(document, diagnostic);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            return status;
+        }
+        sulfur_texture_sampler sampler;
+        status = sampler_from_gltf(&data->samplers[i], &sampler);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            return gltf_failure(diagnostic, SULFUR_GLTF_DIAGNOSTIC_CONVERSION, i, "samplers",
+                SULFUR_ASSET_FAILURE_NONE, status, "Invalid sampler wrapping or filtering");
+        }
+    }
+    if (data->textures_count == 0) {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    if (document->images == NULL) {
+        return gltf_failure(diagnostic, SULFUR_GLTF_DIAGNOSTIC_CONVERSION, SULFUR_GLTF_NO_INDEX, "textures",
+            SULFUR_ASSET_INVALID_RESPONSE, SULFUR_STATUS_INVALID_ARGUMENT, "Textures require at least one image");
+    }
+    asset_budget *budget = &document->budget;
+    const size_t count = data->textures_count;
+    if (count > SIZE_MAX / sizeof(sulfur_texture_resource) ||
+        !asset_charge(&budget->retained, count * sizeof(sulfur_texture_resource), budget->limits.max_retained_bytes)) {
+        return gltf_failure(diagnostic, SULFUR_GLTF_DIAGNOSTIC_RESOURCE, SULFUR_GLTF_NO_INDEX, "textures",
+            SULFUR_ASSET_AGGREGATE_LIMIT, SULFUR_STATUS_INVALID_RANGE, "Texture table exceeds retained byte limit");
+    }
+    document->images->textures = calloc(count, sizeof(sulfur_texture_resource));
+    if (document->images->textures == NULL) {
+        return gltf_failure(diagnostic, SULFUR_GLTF_DIAGNOSTIC_RESOURCE, SULFUR_GLTF_NO_INDEX, "textures",
+            SULFUR_ASSET_ALLOCATION_FAILED, SULFUR_STATUS_ALLOCATION_FAILED, "Cannot allocate texture table");
+    }
+    for (size_t i = 0; i < count; ++i) {
+        sulfur_status status = gltf_checkpoint(document, diagnostic);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            return status;
+        }
+        const cgltf_texture *texture = &data->textures[i];
+        if (texture->image == NULL && texture->basisu_image == NULL && texture->webp_image == NULL) {
+            return gltf_failure(diagnostic, SULFUR_GLTF_DIAGNOSTIC_CONVERSION, i, "textures",
+                SULFUR_ASSET_INVALID_RESPONSE, SULFUR_STATUS_INVALID_ARGUMENT, "Texture requires an image");
+        }
+        sulfur_texture_resource *resource = &document->images->textures[i];
+        resource->image = texture->image != NULL ?
+            document->images->locations[texture->image - data->images].index : UINT32_MAX;
+        (void)sampler_from_gltf(texture->sampler, &resource->sampler);
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static sulfur_status binding(const sulfur_gltf_document *document, const cgltf_texture_view *view, sulfur_mesh_map *map)
+{
+    if (view->texture == NULL) {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    const cgltf_texture *texture = view->texture;
+    if (texture->image == NULL) {
+        return SULFUR_STATUS_UNSUPPORTED;
+    }
+    if (view->texcoord < 0 || gltf_texcoord(view) < 0) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    const sulfur_texture_resource *resource = &document->images->textures[texture - document->parsed->textures];
+    const sulfur_status status = sulfur_mesh_map_set_texture(map, resource);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    map->texcoord_set = (uint32_t)gltf_texcoord(view);
+    if (view->has_transform) {
+        const cgltf_texture_transform *transform = &view->transform;
+        map->offset = (sulfur_vec2f){transform->offset[0], transform->offset[1]};
+        map->scale = (sulfur_vec2f){transform->scale[0], transform->scale[1]};
+        map->rotation = transform->rotation;
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static sulfur_status material_from_gltf(const sulfur_gltf_document *document, const cgltf_material *source,
+    sulfur_mesh_material *out)
+{
+    *out = sulfur_mesh_material_default(source != NULL && source->unlit ? SULFUR_SHADING_UNLIT : SULFUR_SHADING_PBR);
+    out->color_encoding = SULFUR_COLOR_LINEAR;
+    out->pbr.metallic = 1.f;
+    if (source == NULL) {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    const cgltf_pbr_metallic_roughness *pbr = &source->pbr_metallic_roughness;
+    for (size_t i = 0; i < 4; ++i) {
+        if (!(pbr->base_color_factor[i] >= 0.f && pbr->base_color_factor[i] <= 1.f)) {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+    }
+    out->diffuse = (sulfur_vec3f){pbr->base_color_factor[0], pbr->base_color_factor[1], pbr->base_color_factor[2]};
+    out->opacity = pbr->base_color_factor[3];
+    out->alpha_cutoff = source->alpha_cutoff;
+    out->double_sided = source->double_sided;
+    switch (source->alpha_mode) {
+    case cgltf_alpha_mode_opaque: break;
+    case cgltf_alpha_mode_mask: out->coverage = SULFUR_COVERAGE_MASKED; break;
+    case cgltf_alpha_mode_blend: out->coverage = SULFUR_COVERAGE_BLENDED; break;
+    default: return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    sulfur_status status = binding(document, &pbr->base_color_texture, &out->diffuse_map);
+    if (status != SULFUR_STATUS_SUCCESS || source->unlit) {
+        return status;
+    }
+
+    out->pbr.metallic = pbr->metallic_factor;
+    out->pbr.roughness = pbr->roughness_factor;
+    for (size_t i = 0; i < 3; ++i) {
+        if (!(source->emissive_factor[i] >= 0.f && source->emissive_factor[i] <= 1.f)) {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+    }
+    out->emissive = (sulfur_vec3f){source->emissive_factor[0], source->emissive_factor[1], source->emissive_factor[2]};
+    const cgltf_texture_view *views[] = {&pbr->metallic_roughness_texture, &source->normal_texture,
+        &source->occlusion_texture, &source->emissive_texture};
+    sulfur_mesh_map *maps[] = {&out->pbr.metallic_map, &out->pbr.normal_map,
+        &out->pbr.occlusion_map, &out->pbr.emissive_map};
+    for (size_t i = 0; i < sizeof(views) / sizeof(*views); ++i) {
+        status = binding(document, views[i], maps[i]);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            return status;
+        }
+    }
+    out->pbr.roughness_map = out->pbr.metallic_map;
+    out->pbr.metallic_map.channel = SULFUR_MESH_MAP_BLUE;
+    out->pbr.roughness_map.channel = SULFUR_MESH_MAP_GREEN;
+    if (out->pbr.normal_map.enabled) {
+        out->pbr.normal_strength = source->normal_texture.scale;
+    }
+    if (out->pbr.occlusion_map.enabled) {
+        const float strength = source->occlusion_texture.scale;
+        if (!(strength >= 0.f && strength <= 1.f)) {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        out->pbr.occlusion_map.channel = SULFUR_MESH_MAP_RED;
+        out->pbr.occlusion_map.options |= SULFUR_MESH_MAP_VALUE_RANGE;
+        out->pbr.occlusion_map.value_base = 1.f - strength;
+        out->pbr.occlusion_map.value_gain = strength;
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status gltf_validate_primitive_textures(const cgltf_primitive *primitive)
+{
+    const cgltf_material *material = primitive->material;
+    if (material == NULL) {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    const cgltf_pbr_metallic_roughness *pbr = &material->pbr_metallic_roughness;
+    const cgltf_texture_view *views[] = {&pbr->base_color_texture, &pbr->metallic_roughness_texture,
+        &material->normal_texture, &material->occlusion_texture, &material->emissive_texture};
+    const size_t count = material->unlit ? 1 : sizeof(views) / sizeof(*views);
+    for (size_t i = 0; i < count; ++i) {
+        if (views[i]->texture == NULL) {
+            continue;
+        }
+        const int set = gltf_texcoord(views[i]);
+        bool found = false;
+        for (size_t j = 0; j < primitive->attributes_count; ++j) {
+            const cgltf_attribute *attribute = &primitive->attributes[j];
+            found |= attribute->type == cgltf_attribute_type_texcoord && attribute->index == set;
+        }
+        if (!found) {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status gltf_load_materials(sulfur_gltf_document *document, sulfur_gltf_diagnostic *diagnostic)
+{
+    gltf_images *resources = document->images;
+    if (resources == NULL) {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    const cgltf_data *data = document->parsed;
+    asset_budget *budget = &document->budget;
+    const size_t limit = budget->limits.max_retained_bytes;
+    if (data->materials_count >= UINT32_MAX || (data->materials_count + 1) > (limit - budget->retained) /
+        sizeof(sulfur_mesh_material)) {
+        return gltf_failure(diagnostic, SULFUR_GLTF_DIAGNOSTIC_RESOURCE, SULFUR_GLTF_NO_INDEX, "materials",
+            SULFUR_ASSET_AGGREGATE_LIMIT, SULFUR_STATUS_INVALID_RANGE, "Material definitions exceed retained memory limit");
+    }
+    const size_t count = data->materials_count + 1;
+    budget->retained += count * sizeof(sulfur_mesh_material);
+    resources->materials = calloc(count, sizeof(*resources->materials));
+    if (resources->materials == NULL) {
+        return gltf_failure(diagnostic, SULFUR_GLTF_DIAGNOSTIC_RESOURCE, SULFUR_GLTF_NO_INDEX, "materials",
+            SULFUR_ASSET_ALLOCATION_FAILED, SULFUR_STATUS_ALLOCATION_FAILED, "Cannot allocate material definitions");
+    }
+    resources->material_count = (uint32_t)count;
+    for (size_t i = 0; i < count; ++i) {
+        sulfur_status status = gltf_checkpoint(document, diagnostic);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            return status;
+        }
+        const cgltf_material *source = i < data->materials_count ? &data->materials[i] : NULL;
+        sulfur_mesh_material *material = &resources->materials[i];
+        status = material_from_gltf(document, source, material);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_mesh_material_validate(material, resources->count);
+        }
+        if (status != SULFUR_STATUS_SUCCESS) {
+            return gltf_failure(diagnostic, SULFUR_GLTF_DIAGNOSTIC_CONVERSION, i, "materials",
+                SULFUR_ASSET_FAILURE_NONE, status, "Invalid or unsupported material texture binding or factor");
+        }
+        if (source != NULL && source->name != NULL) {
+            const size_t size = strlen(source->name) + 1;
+            if (!asset_charge(&budget->retained, size, limit)) {
+                return gltf_failure(diagnostic, SULFUR_GLTF_DIAGNOSTIC_RESOURCE, i, "materials.name",
+                    SULFUR_ASSET_AGGREGATE_LIMIT, SULFUR_STATUS_INVALID_RANGE, "Material name exceeds retained memory limit");
+            }
+            char *name = malloc(size);
+            if (name == NULL) {
+                return gltf_failure(diagnostic, SULFUR_GLTF_DIAGNOSTIC_RESOURCE, i, "materials.name",
+                    SULFUR_ASSET_ALLOCATION_FAILED, SULFUR_STATUS_ALLOCATION_FAILED, "Cannot allocate material name");
+            }
+            memcpy(name, source->name, size);
+            material->name = name;
+        }
+    }
+    return SULFUR_STATUS_SUCCESS;
+}

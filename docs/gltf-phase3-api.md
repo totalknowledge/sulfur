@@ -1,0 +1,170 @@
+# glTF and GLB materials
+
+Use `sulfur_model_load_file` or `sulfur_model_load_memory` to load the selected
+scene. Create a `sulfur_scene_instance` from `sulfur_model_get_scene` and draw it
+with `sulfur_graphics_scene_renderer`. Meshes preserve source material indices
+and use the Scene's shared material table. Scene instances retain the native
+asset and can independently override materials. Standalone
+`sulfur_gltf_build_mesh` results share the same immutable source materials,
+textures and images and may outlive their document.
+
+Core PNG and JPEG images may come from a relative resource, a data URI, or
+the exact byte range of a buffer view in an external buffer or GLB. The
+loader uses the same resolver, approved root, byte limits, cancellation
+callback and deadline for external buffers and images. A document decodes
+each core image declaration once. Use `sulfur_gltf_get_image` to inspect the
+borrowed decoded image, authored source and MIME type, and any resolved and
+effective locations while the document is alive.
+
+The glTF configuration defaults to 4,096 image declarations, 64 MiB of source
+bytes per image, 128 MiB decoded per image, 256 MiB aggregate decoded bytes,
+and 8,192 pixels per dimension. The common Asset limits further constrain
+requests, embedded and external bytes, retained memory and temporary decoder
+allocations. Zero selects the corresponding default. If the application
+provides a blocking resolver, the resolver controls cancellation during its
+own work.
+
+## Native materials and textures
+
+1. Create or decode a `sulfur_image` and place it in a `sulfur_mesh_image`
+   table. Give each `sulfur_texture_resource` its image table index and an
+   independent `sulfur_texture_sampler`. A single image can support several
+   texture resources with different sampling properties.
+2. Initialize a `sulfur_mesh_material` with `sulfur_mesh_material_default`.
+   Attach the immutable texture resource to each property with
+   `sulfur_mesh_map_set_texture`. Each binding can select a coordinate set,
+   channel, transform or value range. Keep borrowed texture resources and
+   decoded images alive for CPU models that reference them.
+3. Supply UV set zero through `texcoords` and additional sets through
+   `sulfur_mesh_attribute_set`. Supply a numeric set with `texcoord_set` or,
+   for named associations, `texcoord_name`. A shared native Scene or Mesh
+   may adopt lifetime control for a material inventory through
+   `sulfur_scene_share_materials` or `sulfur_mesh_share_materials`. An accepted
+   release callback runs when the owner is destroyed. Scene instance
+   overrides remain available with shared or locally registered materials.
+4. For direct Graphics, pass additional coordinate sets and optional
+   handed tangents in `sulfur_graphics_geometry_desc`, and create a sampled
+   image with `sulfur_graphics_texture_create_material`. Request mipmaps
+   for minification and numeric mipmaps for sRGB images used in mipmapped
+   numeric bindings. Use `sulfur_graphics_map_sampling` to select a sampler
+   and UV set for each binding. GPU images and samplers have Graphics
+   lifetimes and are retained by recorded draws as appropriate.
+
+Samplers support clamp-to-edge, repeat and mirrored repeat on each axis,
+independent nearest or linear minification and magnification, and optional
+nearest or linear mip selection. glTF defaults to repeat on both axes and
+automatic linear filtering with linear mip selection. Vulkan generates
+mipmaps when requested. Sampling an sRGB image decodes RGB to linear light,
+with alpha kept linear. Numeric channels sample unmodified source values.
+Mipmapped numeric sampling can require a separate UNORM mip chain. Standalone
+2D, UI and SVG texture creation uses the existing one-level path.
+
+## Material behavior
+
+glTF base color multiplies the authored factor, the texture, and linear
+vertex color. Metallic uses blue and roughness uses green from a packed
+metallic-roughness map. Occlusion mixes one with the red channel according
+to strength and applies to indirect illumination. Emissive multiplies
+linear texture RGB by the authored factor. Normal textures are linear data
+and scale tangent-space X and Y before normalization. Authored or generated
+tangents supply the frame on static meshes. Deformation keeps UV selection
+and uses position and UV derivatives for normal mapping.
+
+`OPAQUE` forces coverage to one even with source alpha. `MASK` keeps fragments
+at or above cutoff and writes opaque coverage, including when rendering
+masked shadows. A cutoff above one discards the surface. `BLEND` uses the
+existing Scene depth and section ordering. Ordering is by section and
+transformed occurrence, so intersecting blended triangles can still show
+ordering artifacts. Double-sided surfaces use the reverse lighting frame on
+the back. Points and lines can render their applicable base appearance
+without triangle lighting.
+
+`KHR_texture_transform` selects a per-binding UV offset, rotation about
+the origin and scale, with an optional coordinate-set override.
+`KHR_materials_unlit` uses base factor, texture, vertex color and coverage
+independently of lights and emissive lighting. Required or optional
+declarations of these extensions are recognized. Advanced material
+extensions, Basis Universal, WebP, cameras, punctual lights, animation and
+general cross-document caching are later work. An unsupported optional
+compressed texture can use an authored core image fallback. Blit and
+storage-buffer capabilities are checked on the selected Vulkan device.
+
+## API and distribution inventory
+
+| Identifiers | Owner and installed library | Consumers and verification |
+| --- | --- | --- |
+| `sulfur_texture_sampler`, `sulfur_texture_filter`, `sulfur_texture_resource`, `sulfur_texture_sampler_valid`, `SULFUR_TEXTURE_WRAP_MIRRORED_REPEAT` | Public Appearance in `libsulfur-scene` | Native Mesh and Graphics, glTF, FBX, X3D and OBJ |
+| `sulfur_mesh_map_set_texture`, `sulfur_mesh_share_materials`, `sulfur_mesh_asset_get_named_texcoords`, `sulfur_mesh_material_validate_texcoords` | Public Mesh in `libsulfur-scene` | Scene overrides, native material construction, FBX and X3D UV bindings, glTF mesh conversion |
+| `sulfur_scene_share_materials` | Public Scene in `libsulfur-scene` | Model's shared material inventory and native Scene construction |
+| `sulfur_gltf_image_info`, `sulfur_gltf_get_image` and the five `sulfur_gltf_config` image limit fields | Public Format in `libsulfur-format` | Image inspection, configurable loading and data URI tests |
+| `sulfur_graphics_texture_create_material`, extended `sulfur_graphics_geometry_desc` and `sulfur_graphics_map_sampling` | Public Graphics in `libsulfur-graphics` | Native Vulkan sampling, texture replacement and Scene renderer |
+| `asset_external_uri`, `asset_image_decode_texture`, `asset_image_source_components` | Internal Asset and Image in `libsulfur-core` | Shared URI acquisition for glTF buffers and images, Image decoder reuse, X3D source components |
+| `graphics_material_sampler`, `graphics_material_attributes`, `graphics_material_uv_offset`, `graphics_texture_record_upload`, `graphics_texture_generate_mips` | Internal Graphics | Vulkan sampler cache, UV selection, tangent storage, layout transitions and mip generation |
+
+Public structure layouts changed across Appearance consumers, Mesh, Scene,
+Graphics and glTF configuration. The Linux SDK uses SONAME major 1 for
+these interfaces. Recompile consumers against the corresponding headers and
+relink existing static executables. Existing source initializations that
+specify members by name can omit new optional fields.
+
+Specifications. [glTF 2.0](https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html),
+[KHR_texture_transform](https://github.com/KhronosGroup/glTF/tree/main/extensions/2.0/Khronos/KHR_texture_transform),
+[KHR_materials_unlit](https://github.com/KhronosGroup/glTF/tree/main/extensions/2.0/Khronos/KHR_materials_unlit),
+and [Vulkan samplers](https://docs.vulkan.org/spec/latest/chapters/samplers.html).
+
+## Phase 3 integration evidence
+
+| Roadmap item | Shared work and caller changes | Verification |
+| --- | --- | --- |
+| 11. Images | Moved the glTF buffer URI policy into Asset and reused it for images. Moved X3D's encoded-component inspection into Image. OBJ, FBX and X3D share decoded-byte accounting and the existing alpha inspection. | glTF tests cover PNG and JPEG data URIs, external PNG and buffer-view acquisition, GLB bytes, MIME mismatches, limits, cancellation and resolver release. |
+| 12. Texture and sampler | Cached Vulkan samplers by effective state, shared decoded image identity, and added sRGB/UNORM mip generation. X3D translates TextureProperties. FBX uses independent wrap axes and OBJ maps its MTL clamp option to the shared sampler. | Native readback verifies texture replacement and sampler reuse. The GLB readback fixture exercises all six minification modes and checks sampled mip pixels against base-level aliasing. |
+| 13. Coordinate selection | Reused the Phase 2 mesh attribute sets. Graphics passes binding-selected UVs through a storage buffer and the existing material shaders. Removed FBX's section-wide UV selection. X3D resolves authored coordinate names through Mesh. | Native readback selects set 6. GLB readback selects set 4 and rejects a primitive with a missing binding set. Existing mesh, FBX and X3D regressions cover attribute retention and remapping. |
+| 14. PBR | Reuses the existing metallic-roughness lighting and shared normal generation. glTF translates packed channels, color encodings, linear vertex factors, strength and emissive properties. | GLB tests inspect packed channel associations and check emissive output, source sample preservation and the visible effect of authored tangent handedness. |
+| 15. Coverage | Reuses the alpha, depth, shadow and section ordering paths. The shared validator accepts nonnegative cutoffs above one. glTF sections follow their effective material's sidedness. | Vulkan tests read back opaque, masked and blended materials, including an invisible cutoff above one and a mirrored placement. Existing shadow and lighting suites exercise the common path. |
+| 16. Transformations | Reuses Appearance's affine transform and combines an applicable X3D appearance transform with the binding's transform. X3D runtime updates remain occurrence-scoped. | GLB readback covers rotation, offset, negative scale and a UV override. Native readback covers a centered transform. |
+| 17. Unlit | Reuses the shared unlit shader and material bridge. The adapter keeps lighting-related PBR properties out of unlit materials and permits applicable base appearance on points and lines. | Required and optional declarations render the same pixels. Unlit readback is independent of a change in scene lighting. |
+
+New implementation files contain 267 lines for the glTF image adapter, 290
+for the glTF material adapter, 275 for Graphics material resources, and
+139 for the shared material sampling shader.
+
+The material texture benchmark runs in the existing lighting benchmark.
+
+```bash
+bazel run //benchmarks:lighting_bench -- --material-textures /path/to/image.png
+```
+
+A 63 × 47 checker on the software Vulkan device used 11,844 decoded pixel
+bytes and took 0.189 ms for median file load and decode. Mesh allocation was
+168 bytes untextured, 12,456 bytes with a base-level texture, and 17,320 bytes
+with mipmaps. Median mesh upload was 0.013, 0.060, and 0.527 ms respectively.
+Median CPU draw recording was 0.001 ms in each case. Frame preparation,
+submission and wait together took 0.291, 0.215, and 0.231 ms respectively.
+Upload includes allocation and synchronization. Frame preparation includes
+descriptor work. These timings describe the fixture and software device.
+
+The existing shared-appearance benchmark used 192 materials, 384 mesh and
+light occurrences, and 24 draws per frame. The sampled optimized builds
+measured 1.451 ms median frames before the change and 1.356 ms after it.
+Initial Scene and material preparation went from 0.607 to 1.407 ms.
+Material updates went from 0.134 to 0.715 ms per benchmark iteration, and
+reported host Scene allocation went from 774,768 to 1,113,456 bytes.
+Mesh device bytes and upload buffer allocations matched in the two runs.
+
+The full Bazel build passed. The optimized suite passed 57 of 58 targets,
+including the Math architecture audit, HTTP, OBJ/MTL, FBX, X3D lighting and
+materials, PNG, JPEG, SVG, native Graphics, UI and offscreen visual examples.
+The Math integration executable failed its execution-path expectation when
+the adaptive scheduler chose native-multi RK4. The cached pre-change
+executable reproduced that failure in standalone execution.
+
+The glTF unit tests passed under AddressSanitizer, UndefinedBehaviorSanitizer,
+and standalone LeakSanitizer. Render verification used Vulkan with llvmpipe
+and inspected pixels. The environment lacked an isolated Wayland compositor
+and the Khronos validation layer, so verification covers offscreen rendering
+and build-time SPIR-V validation.
+
+The staged Linux SDK passed inventory validation with 20 regular archives,
+20 ELF libraries, and 73 Sulfur headers. External consumers linked and ran
+with modular shared, modular static, monolithic shared, and monolithic
+static linkage.

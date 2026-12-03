@@ -2,6 +2,7 @@
 #define SULFUR_GRAPHICS_H
 
 #include <sulfur/appearance.h>
+#include <sulfur/mesh.h>
 #include <sulfur/device.h>
 #include <sulfur/format/image.h>
 #include <sulfur/math/geometry.h>
@@ -65,6 +66,9 @@ typedef struct sulfur_graphics_geometry_desc {
     sulfur_graphics_topology topology;
     const float *normals;
     const float *fog_depths;
+    const sulfur_mesh_attribute_set *attribute_sets;
+    uint32_t attribute_set_count;
+    const sulfur_vec4f *tangents;
 } sulfur_graphics_geometry_desc;
 
 typedef enum sulfur_graphics_cull_mode {
@@ -115,6 +119,10 @@ typedef struct sulfur_graphics_map_sampling {
     bool nearest_u;
     bool nearest_v;
     sulfur_texture_wrap wrap_u, wrap_v;
+    sulfur_texture_sampler sampler;
+    uint32_t texcoord_set;
+    sulfur_texture_transform appearance_transform;
+    bool apply_appearance_transform;
 } sulfur_graphics_map_sampling;
 
 typedef sulfur_texture_channel sulfur_graphics_opacity_channel;
@@ -172,6 +180,7 @@ typedef struct sulfur_graphics_material {
     sulfur_graphics_environment *reflection_environment;
     sulfur_color_encoding color_encoding;
     bool diffuse_map_replaces_color, diffuse_map_replaces_alpha;
+    bool vertex_color_linear;
 } sulfur_graphics_material;
 
 typedef struct sulfur_graphics_directional_light {
@@ -612,6 +621,8 @@ sulfur_status sulfur_graphics_texture_create(sulfur_graphics_context *context,
 sulfur_status sulfur_graphics_texture_update(sulfur_graphics_texture *texture,
                                              sulfur_graphics_image_region region,
                                              const uint8_t *rgba);
+sulfur_status sulfur_graphics_texture_create_material(sulfur_graphics_context *context,
+    const sulfur_image *image, bool mipmaps, bool numeric_mipmaps, sulfur_graphics_texture **texture);
 sulfur_status sulfur_graphics_texture_create_from_image(sulfur_graphics_context *context,
     const sulfur_image *image, sulfur_graphics_texture **texture);
 sulfur_status sulfur_graphics_texture_update_from_image(sulfur_graphics_texture *texture,

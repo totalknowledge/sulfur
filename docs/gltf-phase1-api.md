@@ -183,8 +183,9 @@ corners within 0.00001 for direction and exactly for handedness. The fixtures
 covered welded vertices, mirrored UVs, angle weighting, UV seams, collapsed
 UVs, and degenerate geometry. [MikkTSpace reference](https://github.com/mmikk/MikkTSpace/tree/3e895b49d05ea07e4c2133156cfa94369e19e409)
 
-Static sections use the renderer's default appearance and retain the source
-mesh, primitive, and unresolved material index. Geometry origin maps and
+Phase 3 resolves section materials against the shared table while retaining each
+authored mesh, primitive and material index. See the
+[Phase 3 material and texture guide](gltf-phase3-api.md). Geometry origin maps and
 source node IDs link the published resources to document inspection. Scene
 conversion can retain a table of camera and skin indices and animation
 channels for the selected nodes. The common model loader retains this table

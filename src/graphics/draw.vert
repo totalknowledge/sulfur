@@ -1,22 +1,42 @@
 #version 450
 
-#if defined(SULFUR_MATERIAL)
+#if defined(SULFUR_SHADOW_OPAQUE)
+layout(location = 0) in vec3 position;
+layout(push_constant) uniform ShadowParameters {
+    mat4 transform;
+    vec4 clip;
+    uint base;
+    uint srgb_attachment;
+    float point_size;
+} parameters;
+
+void main()
+{
+    gl_Position = parameters.transform * vec4(position, 1.0);
+    gl_PointSize = parameters.point_size;
+}
+#elif defined(SULFUR_MATERIAL)
 layout(location = 0) in vec3 position;
 layout(location = 1) in vec4 vertex_color;
 layout(location = 2) in vec2 vertex_texcoord;
 layout(location = 0) out vec4 surface_color;
 layout(location = 1) out vec2 surface_uv;
+layout(location = 5) out vec2 binding_uv[9];
+layout(std430, set = 0, binding = 12) readonly buffer MaterialAttributes {
+    vec4 attributes[];
+};
+layout(std430, set = 0, binding = 0) readonly buffer MaterialData {
+    vec4 material[];
+};
 #ifndef SULFUR_SHADOW
 layout(location = 4) in float vertex_fog_depth;
 layout(location = 2) out vec3 world_position;
 layout(location = 4) out float fog_depth;
-layout(std430, set = 0, binding = 0) readonly buffer MaterialData {
-    vec4 material[];
-};
 #endif
 #ifdef SULFUR_MATERIAL_TRADITIONAL
 layout(location = 3) in vec3 vertex_normal;
 layout(location = 3) out vec3 world_normal;
+layout(location = 14) out vec4 world_tangent;
 #endif
 layout(push_constant) uniform MaterialParameters {
     mat4 transform;
@@ -33,10 +53,22 @@ void main()
     gl_PointSize = parameters.point_size;
     vec3 low = vertex_color.rgb / 12.92;
     vec3 high = pow((vertex_color.rgb + 0.055) / 1.055, vec3(2.4));
-    surface_color = vec4(mix(low, high, step(vec3(0.04045), vertex_color.rgb)), vertex_color.a);
-    surface_uv = vertex_texcoord;
-#ifndef SULFUR_SHADOW
     uint base = parameters.base;
+    uint flags = uint(material[base + 6u].w);
+    uint extra_offset = uint(material[base + 11u].w);
+    uint extra = base + extra_offset;
+    surface_color = (flags & (1u << 18u)) != 0u ? vertex_color :
+        vec4(mix(low, high, step(vec3(0.04045), vertex_color.rgb)), vertex_color.a);
+    surface_uv = vertex_texcoord;
+    if (extra_offset != 0u) {
+        for (uint slot = 0u; slot < 9u; ++slot) {
+            uint offset = uint(material[extra + 3u + 3u * slot].z);
+            if (offset != 0u) {
+                binding_uv[slot] = attributes[offset + uint(gl_VertexIndex)].xy;
+            }
+        }
+    }
+#ifndef SULFUR_SHADOW
     fog_depth = vertex_fog_depth;
     world_position = vec3(dot(material[base + 7u], point),
                           dot(material[base + 8u], point),
@@ -46,6 +78,16 @@ void main()
     world_normal = vec3(dot(material[base + 10u].xyz, vertex_normal),
                         dot(material[base + 11u].xyz, vertex_normal),
                         dot(material[base + 12u].xyz, vertex_normal));
+    world_tangent = vec4(0);
+    if (extra_offset != 0u) {
+        float offset = material[extra + 27u].w;
+        if (offset != 0.0) {
+            vec4 tangent = attributes[uint(abs(offset)) + uint(gl_VertexIndex)];
+            world_tangent = vec4(dot(material[base + 7u].xyz, tangent.xyz),
+                dot(material[base + 8u].xyz, tangent.xyz), dot(material[base + 9u].xyz, tangent.xyz),
+                tangent.w * sign(offset));
+        }
+    }
 #endif
 }
 #elif defined(SULFUR_NORMAL)

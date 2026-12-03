@@ -148,6 +148,8 @@ struct sulfur_mesh {
     uint32_t *section_ids;
     sulfur_mesh_material *materials;
     sulfur_mesh_image *images;
+    void *material_resource;
+    void (*release_material_resource)(void *);
     struct mesh_string *strings;
     sulfur_mesh_attribute_set *sets;
     sulfur_mesh_memory memory;

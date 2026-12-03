@@ -32,7 +32,8 @@ void sulfur_gltf_config_default(sulfur_gltf_config *config)
             .max_external_bytes = 512U * mib, .max_external_requests = 256,
             .max_embedded_bytes = 256U * mib, .max_retained_bytes = 768U * mib,
             .max_temporary_bytes = 128U * mib, .max_duration_ms = 30000,
-        }};
+        }, .max_images = 4096, .max_image_source_bytes = 64U * mib, .max_image_decoded_bytes = 128U * mib,
+            .max_decoded_image_bytes = 256U * mib, .max_image_dimension = 8192};
     }
 }
 
@@ -41,9 +42,9 @@ static sulfur_gltf_config effective_config(const sulfur_gltf_config *requested)
     sulfur_gltf_config result;
     sulfur_gltf_config_default(&result);
     if (requested != NULL) {
-        sulfur_asset_limits defaults = result.limits;
+        const sulfur_gltf_config defaults = result;
         result = *requested;
-#define LIMIT(name) if (result.limits.name == 0) { result.limits.name = defaults.name; }
+#define LIMIT(name) if (result.limits.name == 0) { result.limits.name = defaults.limits.name; }
         LIMIT(max_source_bytes)
         LIMIT(max_resource_bytes)
         LIMIT(max_external_bytes)
@@ -53,6 +54,13 @@ static sulfur_gltf_config effective_config(const sulfur_gltf_config *requested)
         LIMIT(max_temporary_bytes)
         LIMIT(max_duration_ms)
 #undef LIMIT
+#define IMAGE_LIMIT(name) if (result.name == 0) { result.name = defaults.name; }
+        IMAGE_LIMIT(max_images)
+        IMAGE_LIMIT(max_image_source_bytes)
+        IMAGE_LIMIT(max_image_decoded_bytes)
+        IMAGE_LIMIT(max_decoded_image_bytes)
+        IMAGE_LIMIT(max_image_dimension)
+#undef IMAGE_LIMIT
     }
     return result;
 }
@@ -266,6 +274,15 @@ static sulfur_status parse(sulfur_gltf_document *document, const sulfur_gltf_con
     if (status == SULFUR_STATUS_SUCCESS) {
         status = gltf_validate_values(document, diagnostic);
     }
+    if (status == SULFUR_STATUS_SUCCESS && document->warning.asset.status == SULFUR_STATUS_SUCCESS) {
+        status = gltf_load_images(document, config, file, diagnostic);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = gltf_load_textures(document, diagnostic);
+        }
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = gltf_load_materials(document, diagnostic);
+        }
+    }
     return status == SULFUR_STATUS_SUCCESS ? gltf_checkpoint(document, diagnostic) : status;
 }
 
@@ -338,6 +355,7 @@ static sulfur_status load(const void *bytes, size_t size, const char *source, bo
     }
     snprintf(document->source_label, sizeof(document->source_label), "%s", source != NULL ? source : "");
     document->source = document->source_label;
+    document->load_deadline_started = document->budget.deadline.running;
     document->budget.deadline.running = false;
     *out = document;
     return SULFUR_STATUS_SUCCESS;
@@ -364,6 +382,7 @@ void sulfur_gltf_document_destroy(sulfur_gltf_document *document)
                 free(document->buffers[i].local_location);
             }
         }
+        gltf_release_images(document->images);
         free(document->buffers);
         cgltf_free(document->parsed);
         while (document->parser_allocations != NULL) {

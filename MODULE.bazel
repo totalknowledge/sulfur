@@ -1,6 +1,6 @@
 module(
     name = "sulfur",
-    version = "0.26.1202",
+    version = "1.26.1202",
 )
 
 bazel_dep(name = "rules_cc", version = "0.2.28")

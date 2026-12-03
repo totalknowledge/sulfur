@@ -45,7 +45,8 @@ struct sulfur_graphics_context {
     VkDescriptorSetLayout texture_descriptor_layout;
     VkDescriptorSetLayout material_descriptor_layout;
     struct sulfur_graphics_environment_backend *environment_backend;
-    VkSampler material_repeat_samplers[3][2];
+    struct graphics_sampler_cache *material_samplers;
+    uint32_t material_sampler_count;
     sulfur_graphics_texture *material_neutral;
     float retention_preference;
     uint64_t retained_pane_bytes;
@@ -58,6 +59,9 @@ struct sulfur_graphics_geometry {
     sulfur_buffer *vertices;
     sulfur_buffer *indices;
     sulfur_buffer *fog_depths;
+    sulfur_buffer *material_attributes;
+    uint32_t *uv_sets;
+    uint32_t uv_set_count, tangent_offset;
     uint32_t vertex_count;
     uint32_t index_count;
     sulfur_graphics_topology topology;
@@ -98,6 +102,8 @@ struct sulfur_graphics_texture {
     VkDeviceMemory memory;
     VkImageView view;
     VkImageView data_view;
+    sulfur_graphics_texture *numeric_mips;
+    uint32_t mip_levels;
     VkSampler samplers[2];
     VkDescriptorPool descriptor_pool;
     VkDescriptorSet descriptor_sets[2];
@@ -108,6 +114,7 @@ struct sulfur_graphics_texture {
     uint32_t height;
     uint32_t frame_references;
     bool initialized;
+    bool shared_samplers;
     bool premultiplied;
     bool supports_data_view;
     bool separate_data;
@@ -221,7 +228,7 @@ struct sulfur_graphics_draw {
     bool composite_replace;
     bool visualize_normals;
     bool use_material;
-    uint32_t material_repeat_maps;
+    VkSampler material_samplers[9];
     uint32_t material_data_maps;
     bool shadow_depth;
     sulfur_graphics_shading_model material_shading;
@@ -231,6 +238,15 @@ struct sulfur_graphics_draw {
     sulfur_graphics_environment *reflection;
 };
 
+void graphics_destroy_material_samplers(sulfur_graphics_context *context);
+sulfur_status graphics_material_sampler(sulfur_graphics_context *context, sulfur_graphics_map_sampling sampling,
+    sulfur_graphics_material_map map, VkSampler *sampler);
+sulfur_status graphics_material_attributes(sulfur_graphics_geometry *geometry,
+    const sulfur_mesh_attribute_set *sets, uint32_t count, const sulfur_vec4f *tangents,
+    struct sulfur_memory_budget *budget);
+sulfur_status graphics_material_uv_offset(const sulfur_graphics_geometry *geometry, uint32_t set, uint32_t *offset);
+void graphics_texture_record_upload(const sulfur_graphics_texture *texture, VkCommandBuffer command, VkBuffer staging,
+    sulfur_graphics_image_region region, VkDeviceSize offset, VkDeviceSize layer_bytes);
 sulfur_status graphics_select_device(sulfur_graphics_context *context, VkSurfaceKHR surface);
 void graphics_texture_invalidate(sulfur_graphics_texture *texture);
 void sulfur_graphics_environment_backend_destroy(sulfur_graphics_context *context);

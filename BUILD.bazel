@@ -400,8 +400,10 @@ cc_library(
         "src/format/gltf/buffer.c",
         "src/format/gltf/gltf.c",
         "src/format/gltf/gltf_internal.h",
+        "src/format/gltf/image.c",
         "src/format/gltf/inspect.c",
         "src/format/gltf/json.c",
+        "src/format/gltf/material.c",
         "src/format/gltf/mesh.c",
         "src/format/gltf/scene.c",
         "src/format/gltf/validation.c",
@@ -410,7 +412,7 @@ cc_library(
     textual_hdrs = ["src/format/gltf/dispatch.h"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     includes = ["include"],
-    deps = [":sulfur_format_asset", ":sulfur_mesh", ":sulfur_scene"],
+    deps = [":sulfur_format_asset", ":sulfur_format_image", ":sulfur_mesh", ":sulfur_scene"],
     implementation_deps = ["@cgltf//:cgltf"],
     linkopts = ["-lm"],
     visibility = ["//visibility:public"],
@@ -946,7 +948,7 @@ genrule(
     [
         genrule(
             name = "graphics_material_%s_%s_spv" % (model, stage),
-            srcs = ["src/graphics/draw.%s" % stage],
+            srcs = ["src/graphics/draw.%s" % stage] + (["src/graphics/material_sampling.glsl"] if stage == "frag" else []),
             outs = ["src/graphics/material_%s.%s.spv" % (model, stage)],
             tools = ["@vulkan_sdk_tools//:bin/glslc", "@vulkan_sdk_tools//:bin/spirv-val"],
             cmd = "$(location @vulkan_sdk_tools//:bin/glslc) --target-env=vulkan1.0 -DSULFUR_MATERIAL %s $(location src/graphics/draw.%s) -o $@ && $(location @vulkan_sdk_tools//:bin/spirv-val) --target-env vulkan1.0 $@" % (defines, stage),
@@ -963,10 +965,11 @@ genrule(
         ("traditional", "-DSULFUR_MATERIAL_TRADITIONAL"),
         ("lighting", "-DSULFUR_MATERIAL_TRADITIONAL -DSULFUR_LIGHTING"),
         ("shadow", "-DSULFUR_SHADOW"),
+        ("shadow_opaque", "-DSULFUR_SHADOW_OPAQUE"),
         ("environment_traditional", "-DSULFUR_MATERIAL_TRADITIONAL -DSULFUR_IBL"),
         ("environment_lighting", "-DSULFUR_MATERIAL_TRADITIONAL -DSULFUR_LIGHTING -DSULFUR_IBL"),
     ]
-    for stage in ["vert", "frag"]
+    for stage in (["vert"] if model == "shadow_opaque" else ["vert", "frag"])
 ]
 
 genrule(
@@ -1126,7 +1129,7 @@ cc_library(
 
 cc_library(
     name = "sulfur_graphics",
-    srcs = ["src/graphics/graphics.c", "src/graphics/text.c", "src/graphics/environment.c"] +
+    srcs = ["src/graphics/graphics.c", "src/graphics/text.c", "src/graphics/environment.c", "src/graphics/material.c"] +
            [":graphics_environment_%d_embed" % mode for mode in range(5)],
     hdrs = [
         "include/sulfur/graphics.h",
@@ -1147,6 +1150,7 @@ cc_library(
         ":graphics_material_lighting_vert_embed",
         ":graphics_material_lighting_frag_embed",
         ":graphics_material_shadow_vert_embed",
+        ":graphics_material_shadow_opaque_vert_embed",
         ":graphics_material_shadow_frag_embed",
         ":graphics_material_environment_traditional_frag_embed",
         ":graphics_material_environment_lighting_frag_embed",

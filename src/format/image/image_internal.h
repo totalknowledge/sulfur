@@ -3,6 +3,8 @@
 
 #include <sulfur/format/image.h>
 
+struct asset_deadline;
+
 struct sulfur_image {
     sulfur_image_info info;
     uint8_t *pixels;
@@ -27,7 +29,16 @@ static inline sulfur_status check_image_limits(uint32_t width, uint32_t height, 
 sulfur_status sulfur_image_internal_create(uint32_t width, uint32_t height,
                                             sulfur_image **image);
 sulfur_status sulfur_image_decode_jpeg(const uint8_t *bytes, size_t size, const sulfur_image_limits *limits,
-    sulfur_image **image);
+    const struct asset_deadline *deadline, bool ignore_color_metadata, sulfur_image **image);
+static inline size_t asset_image_retained_bytes(const sulfur_image_info *info)
+{
+    return info->has_separate_data && info->byte_count > SIZE_MAX / 2 ? SIZE_MAX :
+        info->byte_count * (info->has_separate_data ? 2U : 1U);
+}
+
+unsigned asset_image_source_components(const sulfur_image *image);
+sulfur_status asset_image_decode_texture(const void *bytes, size_t size, const char *media,
+    const sulfur_image_limits *limits, const struct asset_deadline *deadline, sulfur_image **image);
 sulfur_status asset_image_info(const sulfur_image *image, sulfur_image_info *info, bool *has_alpha);
 
 #endif

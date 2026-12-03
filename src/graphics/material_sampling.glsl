@@ -1,0 +1,139 @@
+vec2 map_dx[9], map_dy[9];
+
+vec4 material_sample(sampler2D map, uint slot, uvec2 maps, vec2 uv)
+{
+    uint map_bit = 1u << slot;
+    if ((maps.x & map_bit) == 0u) {
+        return vec4(1.0);
+    }
+    vec4 sample_color = textureGrad(map, uv, map_dx[slot], map_dy[slot]);
+    if ((maps.y & map_bit) != 0u) {
+        sample_color.rgb = sample_color.a > 0.0 ? sample_color.rgb / sample_color.a : vec3(0.0);
+    }
+    return sample_color;
+}
+
+vec3 material_unit(vec3 direction)
+{
+    float magnitude = max(abs(direction.x), max(abs(direction.y), abs(direction.z)));
+    return magnitude > 0.0 && !any(isinf(direction)) && !any(isnan(direction))
+        ? normalize(direction / magnitude) : vec3(0.0);
+}
+
+vec2 material_uv(vec4 transform, bool flip_v)
+{
+    vec2 uv = surface_uv * transform.xy + transform.zw;
+    return flip_v ? vec2(uv.x, 1.0 - uv.y) : uv;
+}
+
+vec2 map_uv(uint base, uint extra, uint slot, uint flags)
+{
+    if (extra != 0u) {
+        vec4 m = material[extra + 1u + 3u*slot];
+        vec3 binding = material[extra + 3u + 3u*slot].xyz;
+        vec2 input_uv = binding.z != 0.0 ? binding_uv[slot] : surface_uv;
+        vec2 uv = input_uv * m.xy + input_uv.yx * binding.xy + m.zw;
+        return (flags & (32u<<slot)) != 0u ? vec2(uv.x, 1.0 - uv.y) : uv;
+    }
+    if (slot == 0u) return material_uv(material[base + 13u], (flags & 4u) != 0u);
+    if (slot == 4u) return material_uv(material[base + 14u], (flags & 8u) != 0u);
+#ifdef SULFUR_LIGHTING
+    if (slot == 1u || slot >= 5u) {
+        uint row = slot == 1u ? 15u : 11u + slot;
+        return material_uv(material[base+row], (flags & (32u<<slot)) != 0u);
+    }
+#endif
+    return surface_uv;
+}
+
+vec4 map_sample(sampler2D image, uint slot, uint extra, uvec2 maps, vec2 uv)
+{
+    if (extra != 0u && (maps.x & (1u<<slot)) != 0u) {
+        bvec2 nearest = greaterThan(material[extra + 2u + 3u*slot].zw, vec2(0.0));
+        if (any(nearest)) {
+            vec2 size = vec2(textureSize(image,0));
+            uv = mix(uv,(floor(uv*size)+0.5)/size,nearest);
+        }
+    }
+    return material_sample(image,slot,maps,uv);
+}
+
+vec3 map_color(sampler2D image, uint slot, uint base, uint extra, uvec4 flags)
+{
+    if ((flags.x & (1u<<slot)) == 0u) return vec3(1);
+    vec3 rgb = map_sample(image,slot,extra,flags.xy,map_uv(base,extra,slot,flags.w)).rgb;
+    if (extra != 0u) {
+        vec2 range = material[extra + 2u + 3u*slot].xy;
+        return max(vec3(0), range.x + range.y*rgb);
+    }
+    return rgb;
+}
+
+float material_scalar(vec4 value, uint channel)
+{
+    return channel == 0u ? dot(value.rgb, vec3(0.2126, 0.7152, 0.0722)) : value[channel - 1u];
+}
+
+float map_scalar(float scalar, uint slot, uint extra)
+{
+    if (extra == 0u) return scalar;
+    vec2 range = material[extra + 2u + 3u*slot].xy;
+    return range.x + range.y*scalar;
+}
+
+#ifdef SULFUR_MATERIAL_TRADITIONAL
+float map_factor(sampler2D image, uint base, uint extra, uint slot, uvec4 flags, uint channel)
+{
+    if ((flags.x & (1u<<slot)) == 0u) return 1.0;
+    vec4 sample_value = map_sample(image,slot,extra,flags.xy,map_uv(base,extra,slot,flags.w));
+    return clamp(map_scalar(material_scalar(sample_value,channel),slot,extra),0.0,1.0);
+}
+
+vec3 material_normal(vec3 normal, vec2 uv, vec3 sample_normal, float strength, uint extra, uint flags)
+{
+    if (strength == 0.0) return normal;
+    vec3 tangent, bitangent;
+    if (world_tangent.w != 0.0) {
+        tangent = material_unit(world_tangent.xyz - normal * dot(normal, world_tangent.xyz));
+        bitangent = cross(normal, tangent) * sign(world_tangent.w);
+        if (extra != 0u) {
+            vec2 diagonal = material[extra + 25u].xy;
+            vec2 cross_uv = material[extra + 27u].xy;
+            if ((flags & (32u << 8u)) != 0u) {
+                diagonal.y = -diagonal.y;
+                cross_uv.y = -cross_uv.y;
+            }
+            float determinant = diagonal.x * diagonal.y - cross_uv.x * cross_uv.y;
+            if (determinant == 0.0) {
+                return normal;
+            }
+            vec3 transformed = (tangent * diagonal.y - bitangent * cross_uv.y) * sign(determinant);
+            bitangent = (bitangent * diagonal.x - tangent * cross_uv.x) * sign(determinant);
+            tangent = transformed;
+        }
+    } else {
+        vec3 dx = dFdx(world_position);
+        vec3 dy = dFdy(world_position);
+        vec2 du = dFdx(uv);
+        vec2 dv = dFdy(uv);
+        float determinant = du.x * dv.y - du.y * dv.x;
+        float uv_scale = length(du) * length(dv);
+        if (!(abs(determinant) > 1e-5 * uv_scale) || isinf(uv_scale)) {
+            return normal;
+        }
+        tangent = (dx * dv.y - dy * du.y) * sign(determinant);
+        bitangent = (dy * du.x - dx * dv.x) * sign(determinant);
+    }
+    tangent = material_unit(tangent - normal * dot(normal, tangent));
+    float handedness = dot(cross(normal, tangent), material_unit(bitangent));
+    if (!(abs(handedness) > 1e-5)) {
+        return normal;
+    }
+    vec3 n = sample_normal * 2.0 - 1.0;
+    n = material_unit(vec3(n.xy * strength, n.z));
+    return dot(n, n) > 0.0
+        ? material_unit(tangent * n.x + (cross(normal, tangent) * sign(handedness)) * n.y + normal * n.z)
+        : normal;
+}
+
+#endif

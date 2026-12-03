@@ -547,7 +547,7 @@ static void test_material_defaults_and_validation(void **state)
     sulfur_graphics_material invalid[] = {unlit, unlit, unlit, unlit, unlit, lit, lit, lit};
     invalid[0].coverage = (sulfur_graphics_coverage)-1;
     invalid[1].opacity = NAN;
-    invalid[2].alpha_cutoff = 1.01f;
+    invalid[2].alpha_cutoff = -0.01f;
     invalid[3].diffuse.x = -.01f;
     invalid[4].emissive.z = INFINITY;
     invalid[5].properties.traditional.ambient_intensity = -1.f;
@@ -577,7 +577,7 @@ static void test_pbr_validation(void **state)
     invalid[1].roughness = -.1f;
     invalid[2].specular_reflectance = 1.1f;
     invalid[3].emissive_intensity = INFINITY;
-    invalid[4].normal_strength = -1.f;
+    invalid[4].normal_strength = INFINITY;
     invalid[5].occlusion = NAN;
     invalid[6].roughness_channel = (sulfur_graphics_opacity_channel)7;
     invalid[7].normal_sampling = (sulfur_graphics_map_sampling){.transform = true, .offset = {NAN, 0.f}};
@@ -585,6 +585,64 @@ static void test_pbr_validation(void **state)
     for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); ++i) {
         assert_int_equal(sulfur_graphics_lit_material_validate(&invalid[i]), SULFUR_STATUS_INVALID_ARGUMENT);
     }
+}
+
+static void test_native_material_sampling(void **state)
+{
+    (void)state;
+    enum { SIDE = 24 };
+    const float positions[] = {-.95f, -.95f, .2f, .95f, -.95f, .2f, 0, .95f, .2f};
+    const float uv0[] = {.01f, .01f, .01f, .01f, .01f, .01f};
+    const sulfur_vec2f uv[] = {{.25f, .5f}, {.25f, .5f}, {.25f, .5f}};
+    const sulfur_mesh_attribute_set attribute = {.kind = SULFUR_MESH_TEXCOORD, .set = 6, .data = uv, .count = 3};
+    sulfur_graphics_context *context;
+    sulfur_graphics_target *target;
+    sulfur_graphics_geometry *geometry;
+    sulfur_graphics_texture *texture;
+    sulfur_image *image;
+    assert_int_equal(sulfur_graphics_context_create(&context), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_offscreen_target_create(context, SIDE, SIDE, &target), SULFUR_STATUS_SUCCESS);
+    const sulfur_graphics_geometry_desc desc = {.positions = positions, .position_components = 3, .vertex_count = 3,
+        .texcoords = uv0, .attribute_sets = &attribute, .attribute_set_count = 1};
+    assert_int_equal(sulfur_graphics_geometry_create(context, &desc, &geometry), SULFUR_STATUS_SUCCESS);
+    const sulfur_image_info info = {.width = 3, .height = 1, .stride = 12, .byte_count = 12};
+    const uint8_t source[] = {255,0,0,255, 0,255,0,255, 0,0,255,255};
+    const uint8_t replacement[] = {255,0,0,255, 255,255,0,255, 0,0,255,255};
+    assert_int_equal(sulfur_image_create(&info, source, NULL, &image), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_texture_create_material(context, image, true, true, &texture), SULFUR_STATUS_SUCCESS);
+    sulfur_image_destroy(image);
+    sulfur_graphics_material material;
+    assert_int_equal(sulfur_graphics_material_init(&material, SULFUR_GRAPHICS_SHADING_UNLIT), SULFUR_STATUS_SUCCESS);
+    material.diffuse_map.texture = texture;
+    material.diffuse_sampling = (sulfur_graphics_map_sampling){.texcoord_set = 6, .transform = true,
+        .uv_transform = {.scale = {-1, 1}, .center = {.375f, .5f}},
+        .sampler = {.mipmapped = true, .wrap_u = SULFUR_TEXTURE_WRAP_CLAMP,
+            .magnification = SULFUR_TEXTURE_FILTER_NEAREST, .minification = SULFUR_TEXTURE_FILTER_LINEAR}};
+    const sulfur_mat4f identity = sulfur_mat4f_identity();
+    const size_t center = 4 * (SIDE * (SIDE / 2) + SIDE / 2);
+    uint8_t pixels[SIDE * SIDE * 4];
+    for (unsigned pass = 0; pass < 2; ++pass) {
+        if (pass != 0) {
+            assert_int_equal(sulfur_image_create(&info, replacement, NULL, &image), SULFUR_STATUS_SUCCESS);
+            assert_int_equal(sulfur_graphics_texture_update_from_image(texture,
+                (sulfur_graphics_image_region){0, 0, 3, 1}, image), SULFUR_STATUS_SUCCESS);
+            sulfur_image_destroy(image);
+        }
+        assert_int_equal(sulfur_graphics_begin(target, SIDE, SIDE, 1), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_graphics_clear(target, (sulfur_graphics_color){0,0,0,1}), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_graphics_draw_spatial_material(target, geometry, &material, NULL,
+            identity, identity, identity, (sulfur_graphics_depth_state){0}), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_graphics_end(target), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_graphics_target_read_rgba8(target, pixels, sizeof(pixels)), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(pixels[center], pass == 0 ? 0 : 255);
+        assert_int_equal(pixels[center + 1], 255);
+        assert_int_equal(pixels[center + 2], 0);
+    }
+    assert_int_equal(context->material_sampler_count, 3);
+    assert_int_equal(sulfur_graphics_texture_destroy(texture), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_geometry_destroy(geometry), SULFUR_STATUS_SUCCESS);
+    sulfur_graphics_target_destroy(target);
+    assert_int_equal(sulfur_graphics_context_destroy(context), SULFUR_STATUS_SUCCESS);
 }
 
 static void test_spotlight_validation(void **state)
@@ -1545,6 +1603,7 @@ int main(void)
         cmocka_unit_test(test_direct_pane_command_reuse),
         cmocka_unit_test(test_material_defaults_and_validation),
         cmocka_unit_test(test_pbr_validation),
+        cmocka_unit_test(test_native_material_sampling),
         cmocka_unit_test(test_shadow_projection_and_regions),
         cmocka_unit_test(test_spotlight_validation),
         cmocka_unit_test(test_retained_material_snapshot),

@@ -969,7 +969,7 @@ static bool valid_node_associations(const sulfur_scene_asset *asset, const sulfu
         sulfur_transform_is_affine_f32(node->local) && sulfur_transform_is_affine_f32(node->geometry_to_node) &&
         valid_placement(&node->placement) && (!coverage.enabled ||
             (coverage.mode >= SULFUR_COVERAGE_OPAQUE && coverage.mode <= SULFUR_COVERAGE_BLENDED &&
-             coverage.alpha_cutoff >= 0.f && coverage.alpha_cutoff <= 1.f));
+             coverage.alpha_cutoff >= 0.f));
 }
 
 static uint32_t authored_material(const sulfur_scene_node *node, const sulfur_scene_mesh *mesh, uint32_t section)
@@ -2185,6 +2185,9 @@ static sulfur_status set_occurrence_surface(sulfur_scene_instance *instance, uin
     if (value != NULL) {
         const sulfur_status status = sulfur_mesh_material_validate(value, mesh->geometry.image_count);
         if (status != SULFUR_STATUS_SUCCESS) return status;
+        const sulfur_status coordinates = sulfur_mesh_material_validate_texcoords(value, &mesh->geometry,
+            &mesh->geometry.sections[section]);
+        if (coordinates != SULFUR_STATUS_SUCCESS) return coordinates;
     }
     if (instance->section_materials == NULL) {
         if (value == NULL) return SULFUR_STATUS_SUCCESS;
@@ -2929,7 +2932,7 @@ void sulfur_scene_destroy(sulfur_scene *scene)
                 free((void *)scene->asset.lights[i].name);
             }
             free((void *)scene->asset.lights);
-            free((void *)scene->asset.materials);
+            if (scene->material_capacity != 0) free((void *)scene->asset.materials);
         }
         if (scene->owns_import_tables) {
             free((void *)scene->asset.meshes);
@@ -3096,12 +3099,37 @@ sulfur_status sulfur_scene_set_unit_meters(sulfur_scene *scene, double unit_mete
     return SULFUR_STATUS_SUCCESS;
 }
 
+sulfur_status sulfur_scene_share_materials(sulfur_scene *scene, const sulfur_mesh_material *materials,
+    uint32_t material_count, const sulfur_mesh_image *images, uint32_t image_count,
+    void *resource, void (*release)(void *))
+{
+    if (scene == NULL || scene->sealed || scene->asset.material_count != 0 ||
+        materials == NULL || material_count == 0 || (image_count != 0 && images == NULL) ||
+        (resource == NULL) != (release == NULL)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    for (uint32_t i = 0; i < material_count; ++i) {
+        const sulfur_status status = sulfur_mesh_material_validate(&materials[i], image_count);
+        if (status != SULFUR_STATUS_SUCCESS) return status;
+    }
+    if (release != NULL) {
+        const sulfur_status status = sulfur_scene_own_resource(scene, resource, release);
+        if (status != SULFUR_STATUS_SUCCESS) return status;
+    }
+    scene->asset.materials = materials;
+    scene->asset.material_count = material_count;
+    scene->asset.material_images = images;
+    scene->asset.material_image_count = image_count;
+    return SULFUR_STATUS_SUCCESS;
+}
+
 sulfur_status sulfur_scene_add_material(sulfur_scene *scene, const sulfur_mesh_material *material,
     const sulfur_mesh_image *images, uint32_t image_count, uint32_t *index)
 {
     if (scene == NULL || scene->sealed || index == NULL || (image_count != 0U && images == NULL) ||
         (scene->asset.material_count != 0U &&
-            (scene->asset.material_images != images || scene->asset.material_image_count != image_count))) {
+            (scene->material_capacity == 0 || scene->asset.material_images != images ||
+                scene->asset.material_image_count != image_count))) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     sulfur_status status = sulfur_mesh_material_validate(material, image_count);

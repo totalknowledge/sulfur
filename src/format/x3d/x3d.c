@@ -1415,21 +1415,6 @@ static sulfur_status pixel_image(const sulfur_x3d_image_field *image, const sulf
     return status;
 }
 
-static unsigned encoded_components(const sulfur_image *image)
-{
-    sulfur_image_png_info png;
-    sulfur_image_jpeg_info jpeg;
-    if (sulfur_image_get_png_info(image, &png) == SULFUR_STATUS_SUCCESS) {
-        const bool gray = png.color_type == 0 || png.color_type == 4;
-        const bool alpha = png.alpha_channel || png.transparency_chunk;
-        return (gray ? 1U : 3U) + alpha;
-    }
-    if (sulfur_image_get_jpeg_info(image, &jpeg) == SULFUR_STATUS_SUCCESS) {
-        return jpeg.color == SULFUR_IMAGE_JPEG_GRAYSCALE ? 1U : 3U;
-    }
-    return 0;
-}
-
 static sulfur_status resolve_texture_image(struct conversion *conversion, const sulfur_x3d_node *node,
     const sulfur_x3d_field *value, bool packed, bool backdrop, struct x3d_binding *binding)
 {
@@ -1471,7 +1456,7 @@ static sulfur_status resolve_texture_image(struct conversion *conversion, const 
             for (uint32_t j = 0; legacy && !data && j < composition->image_count; ++j) {
                 const sulfur_mesh_image *cached = &composition->images[j];
                 if (cached->path != NULL && strcmp(cached->path, url) == 0) {
-                    binding->texture_components = encoded_components(cached->image);
+                    binding->texture_components = asset_image_source_components(cached->image);
                     binding->texture.image = binding->published.image = j;
                     binding->texture.enabled = true;
                     if (!backdrop) composition->images[j].backdrop_only = false;
@@ -1497,7 +1482,7 @@ static sulfur_status resolve_texture_image(struct conversion *conversion, const 
                     for (uint32_t j = 0; identity != NULL && j < composition->image_count; ++j) {
                         const sulfur_mesh_image *cached = &composition->images[j];
                         if (cached->path != NULL && strcmp(cached->path, identity) == 0) {
-                            binding->texture_components = encoded_components(cached->image);
+                            binding->texture_components = asset_image_source_components(cached->image);
                             binding->texture.image = binding->published.image = j;
                             binding->texture.enabled = true;
                             if (!backdrop) composition->images[j].backdrop_only = false;
@@ -1524,7 +1509,7 @@ static sulfur_status resolve_texture_image(struct conversion *conversion, const 
                 if (resource.release != NULL) resource.release(resource.data, resource.user);
             }
             if (status == SULFUR_STATUS_SUCCESS) {
-                binding->texture_components = encoded_components(image);
+                binding->texture_components = asset_image_source_components(image);
                 if (binding->texture_components != 0) {
                     break;
                 }
@@ -1587,7 +1572,7 @@ static sulfur_status resolve_texture_image(struct conversion *conversion, const 
         sulfur_image_destroy(image);
         return status;
     }
-    const size_t bytes = info.byte_count * (info.has_separate_data ? 2U : 1U);
+    const size_t bytes = asset_image_retained_bytes(&info);
     if (bytes > available) {
         free(path);
         sulfur_image_destroy(image);
@@ -1599,6 +1584,43 @@ static sulfur_status resolve_texture_image(struct conversion *conversion, const 
         (sulfur_mesh_image){.path = path, .image = image, .has_transparency = transparent, .backdrop_only = backdrop};
     composition->image_bytes += bytes;
     return SULFUR_STATUS_SUCCESS;
+}
+
+static void texture_filters(struct conversion *conversion, const sulfur_x3d_node *properties, sulfur_mesh_map *map)
+{
+    const char *fields[] = {"magnificationFilter", "minificationFilter"};
+    sulfur_texture_filter *filters[] = {&map->sampler.magnification, &map->sampler.minification};
+    map->sampler.mipmapped = document_boolean(conversion, properties, "generateMipMaps");
+    for (unsigned i = 0; i < 2; ++i) {
+        const sulfur_x3d_field *field = sulfur_x3d_find_field(conversion->document, properties->id, fields[i]);
+        if (field == NULL || strcmp(field->value.strings[0], "DEFAULT") == 0) continue;
+        const char *value = field->value.strings[0];
+        if (token_in("NEAREST_PIXEL FASTEST", value)) {
+            *filters[i] = SULFUR_TEXTURE_FILTER_NEAREST;
+        } else if (token_in("AVG_PIXEL NICEST", value)) {
+            *filters[i] = SULFUR_TEXTURE_FILTER_LINEAR;
+        } else if (i == 1 && token_in("NEAREST_PIXEL_NEAREST_MIPMAP NEAREST_PIXEL_AVG_MIPMAP "
+            "AVG_PIXEL_NEAREST_MIPMAP AVG_PIXEL_AVG_MIPMAP", value)) {
+            *filters[i] = strncmp(value, "NEAREST", 7) == 0 ?
+                SULFUR_TEXTURE_FILTER_NEAREST : SULFUR_TEXTURE_FILTER_LINEAR;
+            map->sampler.mipmap = strstr(value, "_NEAREST_MIPMAP") != NULL ?
+                SULFUR_TEXTURE_FILTER_NEAREST : SULFUR_TEXTURE_FILTER_LINEAR;
+            map->sampler.mipmapped = true;
+        } else {
+            unsupported(conversion, properties, fields[i], "Unsupported texture filter");
+        }
+    }
+    const unsigned nearest = SULFUR_MESH_MAP_NEAREST_U | SULFUR_MESH_MAP_NEAREST_V;
+    if ((map->options & nearest) == nearest && (map->sampler.magnification != SULFUR_TEXTURE_FILTER_DEFAULT ||
+        map->sampler.minification != SULFUR_TEXTURE_FILTER_DEFAULT || map->sampler.mipmapped)) {
+        map->options &= ~nearest;
+        if (map->sampler.magnification == SULFUR_TEXTURE_FILTER_DEFAULT) {
+            map->sampler.magnification = SULFUR_TEXTURE_FILTER_NEAREST;
+        }
+        if (map->sampler.minification == SULFUR_TEXTURE_FILTER_DEFAULT) {
+            map->sampler.minification = SULFUR_TEXTURE_FILTER_NEAREST;
+        }
+    }
 }
 
 static sulfur_status resolve_texture(struct conversion *conversion, const sulfur_x3d_node *node, bool backdrop)
@@ -1636,7 +1658,9 @@ static sulfur_status resolve_texture(struct conversion *conversion, const sulfur
         properties = resolved;
     }
     if (properties != NULL) {
-        inspect_fields(conversion, properties, "boundaryModeR boundaryModeS boundaryModeT");
+        inspect_fields(conversion, properties, "boundaryModeR boundaryModeS boundaryModeT "
+            "minificationFilter magnificationFilter generateMipMaps");
+        texture_filters(conversion, properties, &binding->texture);
         inspect_children(conversion, properties);
         const char *names[] = {"boundaryModeS", "boundaryModeT"};
         sulfur_texture_wrap *wrap[] = {&binding->texture.wrap_u, &binding->texture.wrap_v};
@@ -1647,13 +1671,20 @@ static sulfur_status resolve_texture(struct conversion *conversion, const sulfur
             if (strcmp(mode->value.strings[0], "CLAMP_TO_EDGE") == 0 ||
                 strcmp(mode->value.strings[0], "CLAMP") == 0) {
                 *wrap[i] = SULFUR_TEXTURE_WRAP_CLAMP;
+            } else if (strcmp(mode->value.strings[0], "MIRRORED_REPEAT") == 0) {
+                *wrap[i] = SULFUR_TEXTURE_WRAP_MIRRORED_REPEAT;
             } else {
                 unsupported(conversion, properties, names[i], "Unsupported texture boundary mode");
             }
         }
     }
     if (!packed && !document_boolean(conversion,node,"load")) return SULFUR_STATUS_SUCCESS;
-    return resolve_texture_image(conversion,node,sulfur_x3d_find_field(document,node->id,field),packed,backdrop,binding);
+    const sulfur_status status = resolve_texture_image(conversion,node,
+        sulfur_x3d_find_field(document,node->id,field),packed,backdrop,binding);
+    if (status == SULFUR_STATUS_SUCCESS && binding->texture.enabled && binding->texture.sampler.mipmapped) {
+        conversion->composition->images[binding->texture.image].material_mipmaps = true;
+    }
+    return status;
 }
 
 static sulfur_status apply_material_textures(struct conversion *conversion, const sulfur_x3d_node *node,
@@ -1677,7 +1708,8 @@ static sulfur_status apply_material_textures(struct conversion *conversion, cons
         }
         const sulfur_status status = resolve_texture(conversion,texture,false);
         if (status != SULFUR_STATUS_SUCCESS) return status;
-        const sulfur_mesh_map loaded = model->bindings[texture->id].texture;
+        sulfur_mesh_map loaded = model->bindings[texture->id].texture;
+        if (*association->mapping != '\0') loaded.texcoord_name = association->mapping;
         if (!loaded.enabled) continue;
         const float strength = maps[i]->strength;
         *maps[i] = loaded;
@@ -2382,7 +2414,7 @@ static sulfur_status additional_texcoords(struct conversion *conversion, const s
         }
         if (property.attribute.data != NULL) {
             (*sets)[(*count)++] = (sulfur_mesh_input_attribute_set){.kind = SULFUR_MESH_TEXCOORD,.set = i,
-                .attribute = property.attribute,.name = mapping != NULL ? mapping->raw : NULL};
+                .attribute = property.attribute,.name = mapping != NULL ? mapping->value.strings[0] : NULL};
             bytes += values*sizeof(sulfur_vec2f);
         }
     }
@@ -4447,7 +4479,7 @@ static sulfur_status shape_resources(struct conversion *conversion, const sulfur
 }
 
 static void inspect_texture_mappings(struct conversion *conversion, const sulfur_x3d_binding *shape,
-    uint32_t texcoord)
+    const sulfur_mesh_asset *geometry)
 {
     const sulfur_x3d *model = conversion->model;
     const uint32_t material_id = model->bindings[shape->appearance].source_material;
@@ -4455,13 +4487,13 @@ static void inspect_texture_mappings(struct conversion *conversion, const sulfur
     const struct x3d_binding *material = &model->bindings[material_id];
     if (material->texture_count == 0) return;
     const sulfur_x3d_document *document = conversion->document;
-    const sulfur_x3d_field *coordinate_mapping = sulfur_x3d_find_field(document, texcoord, "mapping");
     const sulfur_x3d_field *transform_mapping = sulfur_x3d_find_field(document, shape->texture_transform, "mapping");
     for (uint32_t i = 0; i < material->texture_count; ++i) {
         const sulfur_x3d_material_texture *association = &material->textures[i];
         if (*association->mapping == '\0' || association->texture_node == UINT32_MAX) continue;
-        const bool coord_match = coordinate_mapping != NULL &&
-            strcmp(association->mapping, coordinate_mapping->value.strings[0]) == 0;
+        sulfur_mesh_attribute_set coordinates;
+        const bool coord_match = sulfur_mesh_asset_get_named_texcoords(geometry, association->mapping, &coordinates) ==
+            SULFUR_STATUS_SUCCESS;
         const bool transform_match = transform_mapping != NULL &&
             strcmp(association->mapping, transform_mapping->value.strings[0]) == 0;
         if (coord_match && transform_match) continue;
@@ -4528,6 +4560,8 @@ static sulfur_status publish_mesh(struct conversion *conversion, struct x3d_bind
             mesh->sections[i].unlit_uses_emissive = !surface;
         }
     }
+    const sulfur_x3d_field *mapping = sulfur_x3d_find_field(conversion->document, resource->published.texcoord, "mapping");
+    mesh->asset.texcoord_name = mapping != NULL && mapping->value.strings[0][0] != '\0' ? mapping->value.strings[0] : NULL;
     mesh->asset.materials = mesh->local_materials;
     mesh->asset.material_count = count;
     mesh->asset.images = conversion->composition->images;
@@ -4550,7 +4584,7 @@ static sulfur_status publish_mesh(struct conversion *conversion, struct x3d_bind
         if (binding->appearance != UINT32_MAX) {
             definition.appearance_texture = model->bindings[binding->appearance].texture;
             definition.line_width = model->bindings[binding->appearance].line_width;
-            inspect_texture_mappings(conversion, binding, resource->published.texcoord);
+            inspect_texture_mappings(conversion, binding, &mesh->asset);
         }
         if (binding->texture_transform != UINT32_MAX) {
             definition.appearance_texture_transform = &model->bindings[binding->texture_transform].uv_transform;

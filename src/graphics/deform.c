@@ -108,6 +108,7 @@ sulfur_status sulfur_graphics_mesh_deformer_create(sulfur_graphics_mesh *mesh,
     deformer->geometry = *mesh->geometry;
     deformer->geometry.frame_references = 0U;
     deformer->geometry.vertices = NULL;
+    deformer->geometry.tangent_offset = 0;
     deformer->has_tangents = source->tangents != NULL;
     deformer->stride = mesh->geometry->has_normals ? SULFUR_GRAPHICS_VERTEX_STRIDE : SULFUR_GRAPHICS_VERTEX_STRIDE_WITHOUT_NORMALS;
     deformer->gpu_threshold = threshold;

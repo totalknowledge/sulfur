@@ -1,4 +1,5 @@
 #include "gltf_internal.h"
+#include "dispatch.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -67,10 +68,11 @@ static sulfur_status add_mesh(sulfur_scene *scene, const sulfur_gltf_document *d
     const sulfur_mesh_limits limits = {.max_retained_bytes = *remaining - registration_bytes,
         .max_temporary_bytes = temporary};
     sulfur_mesh *mesh = NULL;
-    sulfur_status status = sulfur_gltf_build_mesh(document, source, &limits, diagnostic, &mesh);
+    sulfur_status status = gltf_build_geometry(document, source, &limits, diagnostic, &mesh);
     if (status != SULFUR_STATUS_SUCCESS) {
         return status;
     }
+    gltf_assign_materials(document, mesh);
     scene_mesh_resource *resource = malloc(sizeof(*resource));
     if (resource == NULL) {
         sulfur_mesh_destroy(mesh);
@@ -86,9 +88,13 @@ static sulfur_status add_mesh(sulfur_scene *scene, const sulfur_gltf_document *d
     sulfur_mesh_memory memory;
     (void)sulfur_mesh_get_memory(mesh, &memory);
     *remaining -= memory.retained_bytes + registration_bytes;
-    const sulfur_mesh_asset *geometry = sulfur_mesh_view(mesh);
-    const sulfur_scene_mesh descriptor = {.geometry = *geometry, .source_mappings = &resource->mappings,
-        .name = geometry->section_count != 0 ? geometry->sections[0].object : NULL};
+    sulfur_mesh_asset geometry = *sulfur_mesh_view(mesh);
+    geometry.materials = document->images->materials;
+    geometry.material_count = document->images->material_count;
+    geometry.images = document->images != NULL ? document->images->entries : NULL;
+    geometry.image_count = document->images != NULL ? document->images->count : 0;
+    const sulfur_scene_mesh descriptor = {.geometry = geometry, .source_mappings = &resource->mappings,
+        .name = geometry.section_count != 0 ? geometry.sections[0].object : NULL};
     return sulfur_scene_add_mesh(scene, &descriptor, index);
 }
 
@@ -177,8 +183,8 @@ static sulfur_status retain_sources(sulfur_scene *scene, const sulfur_gltf_docum
     return status;
 }
 
-sulfur_status sulfur_gltf_build_scene_with_sources(const sulfur_gltf_document *document, size_t selection,
-    sulfur_gltf_diagnostic *diagnostic, sulfur_scene **out, const sulfur_gltf_scene_sources **sources)
+static sulfur_status build_scene(const sulfur_gltf_document *document, size_t selection,
+    sulfur_gltf_diagnostic *diagnostic, sulfur_scene **out, const sulfur_gltf_scene_sources **sources, bool for_model)
 {
     if (sources != NULL) {
         *sources = NULL;
@@ -196,8 +202,12 @@ sulfur_status sulfur_gltf_build_scene_with_sources(const sulfur_gltf_document *d
         return status;
     }
     sulfur_gltf_document operation = *document;
-    operation.budget.deadline = asset_deadline_start(document->budget.limits.max_duration_ms,
-        document->budget.deadline.cancelled, document->budget.deadline.user);
+    if (for_model) {
+        operation.budget.deadline.running = document->load_deadline_started;
+    } else {
+        operation.budget.deadline = asset_deadline_start(document->budget.limits.max_duration_ms,
+            document->budget.deadline.cancelled, document->budget.deadline.user);
+    }
     document = &operation;
     const cgltf_data *data = document->parsed;
     const sulfur_gltf_diagnostic warning = *diagnostic;
@@ -243,7 +253,15 @@ sulfur_status sulfur_gltf_build_scene_with_sources(const sulfur_gltf_document *d
         status = sulfur_scene_set_axes(scene, (sulfur_scene_axes){
             SULFUR_SCENE_AXIS_NEGATIVE_X, SULFUR_SCENE_AXIS_POSITIVE_Y, SULFUR_SCENE_AXIS_POSITIVE_Z}, 1.);
     }
-    bool cameras = false, skins = false, morphs = false, materials = false;
+    if (status == SULFUR_STATUS_SUCCESS && document->images != NULL) {
+        gltf_images *resources = document->images;
+        status = sulfur_scene_share_materials(scene, resources->materials, resources->material_count,
+            resources->entries, resources->count, resources, gltf_release_images);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            atomic_fetch_add_explicit(&resources->references, 1, memory_order_relaxed);
+        }
+    }
+    bool cameras = false, skins = false, morphs = false;
     size_t count = selected->nodes_count;
     for (size_t i = 0; i < count; ++i) {
         order[i].source = (uint32_t)(selected->nodes[i] - data->nodes);
@@ -279,7 +297,6 @@ sulfur_status sulfur_gltf_build_scene_with_sources(const sulfur_gltf_document *d
                 for (size_t primitive = 0; primitive < source->mesh->primitives_count; ++primitive) {
                     const cgltf_primitive *item = &source->mesh->primitives[primitive];
                     morphs |= item->targets_count != 0;
-                    materials |= item->material != NULL;
                 }
                 size_t remaining = limits.max_retained_bytes - retained;
                 uint32_t index;
@@ -336,13 +353,13 @@ cleanup:
         }
         *diagnostic = warning;
         if (warning.kind == SULFUR_GLTF_DIAGNOSTIC_NONE &&
-            (cameras || skins || morphs || materials || data->animations_count != 0)) {
+            (cameras || skins || morphs || data->animations_count != 0)) {
             gltf_failure(diagnostic, SULFUR_GLTF_DIAGNOSTIC_CONVERSION, selection, "scenes",
                 SULFUR_ASSET_FAILURE_NONE, SULFUR_STATUS_SUCCESS, "");
             snprintf(diagnostic->asset.source, sizeof(diagnostic->asset.source), "%s", document->source);
             snprintf(diagnostic->asset.reason, sizeof(diagnostic->asset.reason),
-                "Static scene published. Authored data outside static rendering:%s%s%s%s%s",
-                materials ? " materials" : "", cameras ? " cameras" : "", skins ? " skins" : "",
+                "Static scene published. Authored data outside static rendering:%s%s%s%s",
+                cameras ? " cameras" : "", skins ? " skins" : "",
                 morphs ? " morph targets" : "", data->animations_count != 0 ? " animations" : "");
         }
     } else {
@@ -357,6 +374,18 @@ cleanup:
     return status;
 }
 
+
+sulfur_status sulfur_gltf_build_scene_with_sources(const sulfur_gltf_document *document, size_t selection,
+    sulfur_gltf_diagnostic *diagnostic, sulfur_scene **out, const sulfur_gltf_scene_sources **sources)
+{
+    return build_scene(document, selection, diagnostic, out, sources, false);
+}
+
+sulfur_status gltf_build_model_scene(const sulfur_gltf_document *document, size_t selection,
+    sulfur_gltf_diagnostic *diagnostic, sulfur_scene **out, const sulfur_gltf_scene_sources **sources)
+{
+    return build_scene(document, selection, diagnostic, out, sources, true);
+}
 
 sulfur_status sulfur_gltf_build_scene(const sulfur_gltf_document *document, size_t selection,
     sulfur_gltf_diagnostic *diagnostic, sulfur_scene **out)

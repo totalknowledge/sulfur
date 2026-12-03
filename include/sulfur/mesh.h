@@ -35,6 +35,8 @@ typedef struct sulfur_mesh_section {
     bool has_back_material;
     uint32_t back_material;
     bool single_sided;
+    bool vertex_color_linear;
+    bool material_sidedness;
     sulfur_mesh_section_source source;
 } sulfur_mesh_section;
 
@@ -90,6 +92,10 @@ typedef struct sulfur_mesh_map {
     uint32_t texcoord_set;
     sulfur_texture_wrap wrap_u, wrap_v;
     bool replaces_color, replaces_alpha;
+    sulfur_texture_sampler sampler;
+    const char *texcoord_name;
+    bool require_texcoord_name;
+    const sulfur_texture_resource *texture;
 } sulfur_mesh_map;
 
 typedef sulfur_shading_model sulfur_mesh_shading;
@@ -158,13 +164,14 @@ typedef struct sulfur_mesh_material {
 } sulfur_mesh_material;
 
 sulfur_mesh_map sulfur_mesh_map_default(void);
+sulfur_status sulfur_mesh_map_set_texture(sulfur_mesh_map *map, const sulfur_texture_resource *texture);
 sulfur_mesh_material sulfur_mesh_material_default(sulfur_shading_model shading);
 sulfur_status sulfur_mesh_material_validate(const sulfur_mesh_material *material, uint32_t image_count);
 
 typedef struct sulfur_mesh_image {
     const char *path;
     const sulfur_image *image;
-    bool has_transparency, backdrop_only;
+    bool has_transparency, backdrop_only, material_mipmaps;
 } sulfur_mesh_image;
 
 typedef enum sulfur_mesh_attribute_kind {
@@ -209,11 +216,17 @@ typedef struct sulfur_mesh_asset {
     uint32_t image_count;
     const sulfur_mesh_attribute_set *attribute_sets;
     uint32_t attribute_set_count;
+    const char *texcoord_name;
 } sulfur_mesh_asset;
 
 /* Direct arrays contain the additional sets. This accessor also resolves set zero. */
 sulfur_status sulfur_mesh_asset_get_attribute_set(const sulfur_mesh_asset *asset, sulfur_mesh_attribute_kind kind,
     uint32_t set, sulfur_mesh_attribute_set *attribute);
+
+sulfur_status sulfur_mesh_material_validate_texcoords(const sulfur_mesh_material *material, const sulfur_mesh_asset *asset,
+    const sulfur_mesh_section *section);
+sulfur_status sulfur_mesh_asset_get_named_texcoords(const sulfur_mesh_asset *asset, const char *name,
+    sulfur_mesh_attribute_set *attribute);
 
 /* Compact selected runs in place and return original face and corner indices. */
 sulfur_status sulfur_mesh_compact_polygon_runs(uint32_t *vertices, uint32_t *corner_count,
@@ -427,6 +440,9 @@ sulfur_status sulfur_mesh_build(const sulfur_mesh_batch *batch, const sulfur_mes
 sulfur_status sulfur_mesh_copy(const sulfur_mesh_asset *asset, const sulfur_mesh_mappings *mappings,
     const sulfur_mesh_limits *limits, sulfur_mesh **mesh);
 const sulfur_mesh_asset *sulfur_mesh_view(const sulfur_mesh *mesh);
+sulfur_status sulfur_mesh_share_materials(sulfur_mesh *mesh, const sulfur_mesh_material *materials,
+    uint32_t material_count, const sulfur_mesh_image *images, uint32_t image_count,
+    void *resource, void (*release)(void *));
 sulfur_status sulfur_mesh_set_fog_depths(sulfur_mesh *mesh, const float *depths, uint32_t count);
 sulfur_status sulfur_mesh_get_mappings(const sulfur_mesh *mesh, sulfur_mesh_mappings *mappings);
 sulfur_status sulfur_mesh_get_edit(sulfur_mesh *mesh, sulfur_mesh_edit *edit);

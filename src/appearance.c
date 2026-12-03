@@ -16,6 +16,17 @@ bool sulfur_light_color_valid(sulfur_vec3f color, sulfur_color_encoding encoding
             (encoding == SULFUR_COLOR_SRGB && color.x <= 1.f && color.y <= 1.f && color.z <= 1.f));
 }
 
+bool sulfur_texture_sampler_valid(sulfur_texture_sampler sampler)
+{
+    return (unsigned)sampler.wrap_u <= SULFUR_TEXTURE_WRAP_MIRRORED_REPEAT &&
+        (unsigned)sampler.wrap_v <= SULFUR_TEXTURE_WRAP_MIRRORED_REPEAT &&
+        (unsigned)sampler.magnification <= SULFUR_TEXTURE_FILTER_LINEAR &&
+        (unsigned)sampler.minification <= SULFUR_TEXTURE_FILTER_LINEAR &&
+        (unsigned)sampler.mipmap <= SULFUR_TEXTURE_FILTER_LINEAR &&
+        (!sampler.lod_limits || (isfinite(sampler.min_lod) && isfinite(sampler.max_lod) &&
+            sampler.min_lod >= 0.f && sampler.max_lod >= sampler.min_lod));
+}
+
 bool sulfur_texture_transform_valid(sulfur_texture_transform transform)
 {
     return isfinite(transform.scale.x) && isfinite(transform.scale.y) &&

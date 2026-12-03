@@ -187,7 +187,31 @@
  	*out_string = result;
  	return i + 1;
  }
-@@ -5121,6 +5198,10 @@
+@@ -3880,1 +3957,1 @@
+-	return i;
++	return out_texture_view->texture != NULL ? i : CGLTF_ERROR_JSON;
+@@ -4513,1 +4590,5 @@
+-				= (cgltf_filter_type)cgltf_json_to_int(tokens + i, json_chunk);
++				= (cgltf_filter_type)cgltf_json_to_int(tokens + i, json_chunk);
++			if (out_sampler->mag_filter == cgltf_filter_type_undefined)
++			{
++				return CGLTF_ERROR_JSON;
++			}
+@@ -4520,1 +4601,5 @@
+-				= (cgltf_filter_type)cgltf_json_to_int(tokens + i, json_chunk);
++				= (cgltf_filter_type)cgltf_json_to_int(tokens + i, json_chunk);
++			if (out_sampler->min_filter == cgltf_filter_type_undefined)
++			{
++				return CGLTF_ERROR_JSON;
++			}
+@@ -4761,1 +4846,5 @@
+-			}
++			}
++			else
++			{
++				return CGLTF_ERROR_JSON;
++			}
+@@ -5121,6 +5210,10 @@
  			++i;
  			out_buffer_view->stride =
  					cgltf_json_to_size(tokens+i, json_chunk);
@@ -198,7 +222,7 @@
  			++i;
  		}
  		else if (cgltf_json_strcmp(tokens+i, json_chunk, "target") == 0)
-@@ -5136,8 +5217,7 @@
+@@ -5136,8 +5229,7 @@
  				type = cgltf_buffer_view_type_indices;
  				break;
  			default:

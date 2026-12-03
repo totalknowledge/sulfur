@@ -307,7 +307,7 @@ static bool huff_decode(deflate_bits *b, const huff_table *h, uint16_t *sym)
 
 static sulfur_status zlib_inflate(const uint8_t *src, size_t src_len,
                                   uint8_t *dst, size_t dst_cap,
-                                  size_t *dst_len_out)
+                                  size_t *dst_len_out, const asset_deadline *deadline)
 {
     if (src_len < 6U) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
@@ -345,7 +345,10 @@ static sulfur_status zlib_inflate(const uint8_t *src, size_t src_len,
     };
 
     uint32_t bfinal = 0U;
+    size_t work = 0;
     do {
+        const sulfur_status interrupted = asset_deadline_status(deadline);
+        if (interrupted != SULFUR_STATUS_SUCCESS) return interrupted;
         uint32_t btype = 0U;
         if (!bits_read(&bits, 1U, &bfinal) || !bits_read(&bits, 2U, &btype)) {
             return SULFUR_STATUS_INVALID_ARGUMENT;
@@ -454,6 +457,10 @@ static sulfur_status zlib_inflate(const uint8_t *src, size_t src_len,
                 }
             }
             for (;;) {
+                if (deadline != NULL && (++work & 4095U) == 0U) {
+                    const sulfur_status interrupted = asset_deadline_status(deadline);
+                    if (interrupted != SULFUR_STATUS_SUCCESS) return interrupted;
+                }
                 uint16_t sym = 0U;
                 if (!huff_decode(&bits, &lit_huff, &sym)) {
                     return SULFUR_STATUS_INVALID_ARGUMENT;
@@ -502,6 +509,10 @@ static sulfur_status zlib_inflate(const uint8_t *src, size_t src_len,
     }
     uint32_t s1 = 1U, s2 = 0U;
     for (size_t i = 0U; i < out_pos; ++i) {
+        if (deadline != NULL && (i & 65535U) == 0U) {
+            const sulfur_status interrupted = asset_deadline_status(deadline);
+            if (interrupted != SULFUR_STATUS_SUCCESS) return interrupted;
+        }
         s1 = (s1 + dst[i]) % 65521U;
         s2 = (s2 + s1) % 65521U;
     }
@@ -668,11 +679,13 @@ static bool png_chunk_type_valid(const uint8_t *type)
 }
 
 static sulfur_status png_chunks(const uint8_t *bytes, size_t size, const sulfur_image_limits *limits,
-    png_decoder *png, size_t *idat_length)
+    png_decoder *png, size_t *idat_length, const asset_deadline *deadline)
 {
     bool header = false, data = false, ended_data = false;
     size_t pos = 8U;
     while (size - pos >= 12U) {
+        const sulfur_status interrupted = asset_deadline_status(deadline);
+        if (interrupted != SULFUR_STATUS_SUCCESS) return interrupted;
         const uint32_t length = read_be32(bytes + pos);
         const uint8_t *type = bytes + pos + 4U;
         const uint8_t *chunk = type + 4U;
@@ -823,7 +836,7 @@ static sulfur_status png_unfilter(uint8_t *current, const uint8_t *previous, siz
 }
 
 static sulfur_status png_pixels(png_decoder *png, const png_pass *passes, size_t pass_count,
-    size_t channels, uint8_t *raw, const sulfur_image_limits *limits, sulfur_image *image)
+    size_t channels, uint8_t *raw, const sulfur_image_limits *limits, const asset_deadline *deadline, sulfur_image *image)
 {
     const uint8_t type = png->info.color_type, depth = png->info.bit_depth;
     const bool grayscale = type == 0U || type == 4U;
@@ -860,6 +873,8 @@ static sulfur_status png_pixels(png_decoder *png, const png_pass *passes, size_t
         }
         const uint8_t *previous = NULL;
         for (uint32_t y = 0U; y < layout->height; ++y) {
+            const sulfur_status interrupted = asset_deadline_status(deadline);
+            if (interrupted != SULFUR_STATUS_SUCCESS) return interrupted;
             const uint8_t filter = *raw++;
             sulfur_status status = png_unfilter(raw, previous, layout->row_bytes, (channels * depth + 7U) / 8U, filter);
             if (status != SULFUR_STATUS_SUCCESS) {
@@ -902,15 +917,15 @@ static sulfur_status png_pixels(png_decoder *png, const png_pass *passes, size_t
 }
 
 static sulfur_status decode_png(const uint8_t *bytes, size_t size, const sulfur_image_limits *limits,
-    sulfur_image **image)
+    const asset_deadline *deadline, bool ignore_color_metadata, sulfur_image **image)
 {
     png_decoder png = {0};
     size_t idat_length = 0U;
-    sulfur_status status = png_chunks(bytes, size, limits, &png, &idat_length);
+    sulfur_status status = png_chunks(bytes, size, limits, &png, &idat_length, deadline);
     if (status != SULFUR_STATUS_SUCCESS) {
         return status;
     }
-    if ((png.cicp && !png.cicp_srgb) || (png.icc_profile && !png.cicp_srgb)) {
+    if (!ignore_color_metadata && ((png.cicp && !png.cicp_srgb) || (png.icc_profile && !png.cicp_srgb))) {
         return SULFUR_STATUS_UNSUPPORTED;
     }
     png_pass passes[7] = {
@@ -961,14 +976,18 @@ static sulfur_status decode_png(const uint8_t *bytes, size_t size, const sulfur_
         pos += (size_t)length + 12U;
     }
     size_t expanded = 0U;
-    status = zlib_inflate(idat, idat_length, raw, raw_size, &expanded);
+    status = zlib_inflate(idat, idat_length, raw, raw_size, &expanded, deadline);
     free(idat);
     if (status == SULFUR_STATUS_SUCCESS) {
         status = expanded == raw_size ? sulfur_image_internal_create(png.width, png.height, image) :
             SULFUR_STATUS_INVALID_ARGUMENT;
     }
     if (status == SULFUR_STATUS_SUCCESS) {
-        status = png_pixels(&png, passes, pass_count, channels, raw, limits, *image);
+        const sulfur_image_png_info metadata = png.info;
+        if (ignore_color_metadata) {
+            png.info.srgb = true;
+        }
+        status = png_pixels(&png, passes, pass_count, channels, raw, limits, deadline, *image);
         if (status == SULFUR_STATUS_SUCCESS) {
             sulfur_image *decoded = *image;
             if (decoded->data_pixels != NULL &&
@@ -977,7 +996,7 @@ static sulfur_status decode_png(const uint8_t *bytes, size_t size, const sulfur_
                 decoded->data_pixels = NULL;
                 decoded->info.has_separate_data = false;
             }
-            decoded->png = png.info;
+            decoded->png = metadata;
         } else {
             sulfur_image_destroy(*image);
             *image = NULL;
@@ -1268,6 +1287,8 @@ static sulfur_status decode_hdr(const uint8_t *bytes, size_t size, const sulfur_
     return SULFUR_STATUS_SUCCESS;
 }
 
+static const uint8_t png_signature[] = {137, 80, 78, 71, 13, 10, 26, 10};
+
 static sulfur_status image_decode(const void *data, size_t byte_count, const sulfur_image_limits *limits,
     sulfur_image **image)
 {
@@ -1279,18 +1300,17 @@ static sulfur_status image_decode(const void *data, size_t byte_count, const sul
         return SULFUR_STATUS_INVALID_RANGE;
     }
     const uint8_t *bytes = data;
-    static const uint8_t png_sig[8] = {137U, 80U, 78U, 71U, 13U, 10U, 26U, 10U};
     if ((byte_count >= 11U && memcmp(bytes, "#?RADIANCE", 10U) == 0 &&
             (bytes[10] == '\n' || bytes[10] == '\r')) ||
         (byte_count >= 7U && memcmp(bytes, "#?RGBE", 6U) == 0 &&
             (bytes[6] == '\n' || bytes[6] == '\r'))) {
         return decode_hdr(bytes, byte_count, limits, image);
     }
-    if (byte_count >= 8U && memcmp(bytes, png_sig, 8U) == 0) {
-        return decode_png(bytes, byte_count, limits, image);
+    if (byte_count >= sizeof(png_signature) && memcmp(bytes, png_signature, sizeof(png_signature)) == 0) {
+        return decode_png(bytes, byte_count, limits, NULL, false, image);
     }
     if (byte_count >= 2U && bytes[0] == 0xffU && bytes[1] == 0xd8U) {
-        return sulfur_image_decode_jpeg(bytes, byte_count, limits, image);
+        return sulfur_image_decode_jpeg(bytes, byte_count, limits, NULL, false, image);
     }
     if (byte_count >= 2U && bytes[0] == 'B' && bytes[1] == 'M') {
         return decode_bmp(bytes, byte_count, limits, image);
@@ -1355,6 +1375,44 @@ sulfur_status sulfur_image_load_file(const char *path, const sulfur_image_limits
     }
     free(bytes);
     return status;
+}
+
+sulfur_status asset_image_decode_texture(const void *data, size_t size, const char *media,
+    const sulfur_image_limits *limits, const asset_deadline *deadline, sulfur_image **out)
+{
+    const uint8_t *bytes = data;
+    *out = NULL;
+    if (bytes == NULL || size < 2) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    const bool png = size >= sizeof(png_signature) && memcmp(bytes, png_signature, sizeof(png_signature)) == 0;
+    if (!png && (bytes[0] != 0xff || bytes[1] != 0xd8)) {
+        return SULFUR_STATUS_UNSUPPORTED;
+    }
+    if (media != NULL && strcmp(media, png ? "image/png" : "image/jpeg") != 0) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (size > limits->max_source_bytes) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    const sulfur_image_limits bounded = image_limits(limits);
+    return png ? decode_png(bytes, size, &bounded, deadline, true, out) :
+        sulfur_image_decode_jpeg(bytes, size, &bounded, deadline, true, out);
+}
+
+unsigned asset_image_source_components(const sulfur_image *image)
+{
+    sulfur_image_png_info png;
+    sulfur_image_jpeg_info jpeg;
+    if (sulfur_image_get_png_info(image, &png) == SULFUR_STATUS_SUCCESS) {
+        const bool gray = png.color_type == 0 || png.color_type == 4;
+        const bool alpha = png.alpha_channel || png.transparency_chunk;
+        return (gray ? 1U : 3U) + alpha;
+    }
+    if (sulfur_image_get_jpeg_info(image, &jpeg) == SULFUR_STATUS_SUCCESS) {
+        return jpeg.color == SULFUR_IMAGE_JPEG_GRAYSCALE ? 1U : 3U;
+    }
+    return 0;
 }
 
 sulfur_status asset_image_info(const sulfur_image *image, sulfur_image_info *info, bool *has_alpha)

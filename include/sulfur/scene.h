@@ -476,6 +476,9 @@ sulfur_status sulfur_scene_instance_advance_camera(sulfur_scene_instance *instan
 bool sulfur_scene_instance_viewpoint_available(const sulfur_scene_instance *instance, uint32_t occurrence,
     sulfur_vec3d viewer);
 sulfur_status sulfur_scene_set_unit_meters(sulfur_scene *scene, double unit_meters);
+sulfur_status sulfur_scene_share_materials(sulfur_scene *scene, const sulfur_mesh_material *materials,
+    uint32_t material_count, const sulfur_mesh_image *images, uint32_t image_count,
+    void *resource, void (*release)(void *));
 sulfur_status sulfur_scene_add_material(sulfur_scene *scene, const sulfur_mesh_material *material,
     const sulfur_mesh_image *images, uint32_t image_count, uint32_t *index);
 sulfur_scene_environment sulfur_scene_environment_default(const sulfur_environment_source *source);

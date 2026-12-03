@@ -89,6 +89,8 @@ typedef struct sulfur_gltf_config {
     void *resolve_user;
     bool (*cancelled)(void *user);
     void *cancel_user;
+    size_t max_images, max_image_source_bytes, max_image_decoded_bytes, max_decoded_image_bytes;
+    uint32_t max_image_dimension;
 } sulfur_gltf_config;
 
 typedef struct sulfur_gltf_info {
@@ -97,6 +99,12 @@ typedef struct sulfur_gltf_info {
     size_t counts[SULFUR_GLTF_OBJECT_COUNT];
     size_t default_scene, extensions_used_count, extensions_required_count;
 } sulfur_gltf_info;
+
+typedef struct sulfur_gltf_image_info {
+    const char *name, *uri, *mime_type, *resolved, *effective;
+    size_t buffer_view;
+    const sulfur_image *image;
+} sulfur_gltf_image_info;
 
 typedef struct sulfur_gltf_object_info {
     const char *name, *extras;
@@ -197,6 +205,7 @@ sulfur_status sulfur_gltf_get_attribute(const sulfur_gltf_document *document, si
     size_t attribute, const char **semantic, size_t *accessor);
 sulfur_status sulfur_gltf_get_morph_attribute(const sulfur_gltf_document *document, size_t mesh, size_t primitive,
     size_t target, size_t attribute, const char **semantic, size_t *accessor);
+sulfur_status sulfur_gltf_get_image(const sulfur_gltf_document *document, size_t index, sulfur_gltf_image_info *info);
 sulfur_status sulfur_gltf_get_buffer(const sulfur_gltf_document *document, size_t index, sulfur_gltf_buffer_info *info);
 sulfur_status sulfur_gltf_get_buffer_view(const sulfur_gltf_document *document, size_t index,
     sulfur_gltf_buffer_view_info *info);

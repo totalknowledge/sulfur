@@ -112,8 +112,8 @@ static uint32_t fbx_texture_image(fbx_import *import, uint32_t file_id)
     sulfur_fbx *asset = import->asset;
     const uint32_t index = asset->image_count++;
     asset->images[index] = (sulfur_mesh_image){.path = path, .image = image, .has_transparency = transparent};
-    import->decoded += info.byte_count;
-    asset->bytes += info.byte_count;
+    import->decoded += asset_image_retained_bytes(&info);
+    asset->bytes += asset_image_retained_bytes(&info);
     return index;
 }
 
@@ -134,10 +134,6 @@ static sulfur_mesh_map fbx_map(fbx_import *import, ufbx_material_map source, con
         return map;
     }
     const ufbx_matrix m = texture->uv_to_texture;
-    if (texture->wrap_u != texture->wrap_v) {
-        fbx_warn(import, SULFUR_FBX_DIAGNOSTIC_UNSUPPORTED, "texture requires independent axis wrapping");
-        return map;
-    }
     if (texture->has_uv_transform) {
         map.offset = (sulfur_vec2f){(float)m.m03, (float)m.m13};
         if (fabs(m.m01) <= 1e-7 && fabs(m.m10) <= 1e-7) {
@@ -159,7 +155,13 @@ static sulfur_mesh_map fbx_map(fbx_import *import, ufbx_material_map source, con
     }
     map.image = image;
     map.path = import->asset->images[image].path;
+    map.sampler.wrap_u = texture->wrap_u == UFBX_WRAP_CLAMP ? SULFUR_TEXTURE_WRAP_CLAMP : SULFUR_TEXTURE_WRAP_REPEAT;
+    map.sampler.wrap_v = texture->wrap_v == UFBX_WRAP_CLAMP ? SULFUR_TEXTURE_WRAP_CLAMP : SULFUR_TEXTURE_WRAP_REPEAT;
     map.clamp = texture->wrap_u == UFBX_WRAP_CLAMP;
+    if (texture->uv_set.length != 0U && strcmp(texture->uv_set.data, "default") != 0) {
+        map.texcoord_name = fbx_string(import, texture->uv_set);
+        map.require_texcoord_name = true;
+    }
     map.flip_v = true;
     return map;
 }

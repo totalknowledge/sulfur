@@ -930,7 +930,7 @@ static void test_scene_renderer(void **state)
     assert_int_equal(remapped_stats.mesh_device_bytes,second.mesh_device_bytes);
     assert_int_equal(remapped_stats.material_updates,second.material_updates+1U);
     remapped.diffuse_map.texcoord_set = 1U;
-    assert_int_equal(sulfur_scene_instance_set_occurrence_material(instance,third,0U,&remapped),SULFUR_STATUS_UNSUPPORTED);
+    assert_int_equal(sulfur_scene_instance_set_occurrence_material(instance,third,0U,&remapped),SULFUR_STATUS_INVALID_RANGE);
     const sulfur_mesh_material *current;
     assert_int_equal(sulfur_scene_instance_resolve_material(instance,third,0U,NULL,&current),SULFUR_STATUS_SUCCESS);
     assert_int_equal(current->diffuse_map.image,1U);

@@ -133,7 +133,7 @@ static sulfur_status load(const void *data, size_t size, const char *name, bool 
         if (status == SULFUR_STATUS_SUCCESS) {
             const size_t selected = config != NULL && config->gltf_scene_selection != 0 ?
                 config->gltf_scene_selection - 1 : SULFUR_GLTF_NO_INDEX;
-            status = sulfur_gltf_build_scene_with_sources(document, selected, details, &scene, &sources);
+            status = gltf_build_model_scene(document, selected, details, &scene, &sources);
         }
         sulfur_gltf_document_destroy(document);
         if (status == SULFUR_STATUS_SUCCESS) {
