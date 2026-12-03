@@ -3,7 +3,9 @@
 #include "examples/graphics/x3d_remote.h"
 
 #include <sulfur/animation.h>
+#include <sulfur/audio/pipewire.h>
 #include <sulfur/format/x3d_static_scene.h>
+#include <sulfur/network.h>
 #include <sulfur/format/svg.h>
 #include <sulfur/graphics_scene.h>
 #include <sulfur/ui.h>
@@ -15,8 +17,10 @@
 #include <stdarg.h>
 #include <stdatomic.h>
 #include <pthread.h>
+#include <spawn.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <sys/wait.h>
 #include <time.h>
 
 #define WEB3D_EXAMPLES "/x3d/content/examples/"
@@ -311,6 +315,8 @@ struct gallery_inline_load {
     bool disable_scripts;
 };
 
+enum { GALLERY_AUDIO_RATE = 48000, GALLERY_AUDIO_BLOCK = 480, GALLERY_AUDIO_QUEUE = 9600 };
+
 typedef struct gallery {
     sulfur_window *window;
     sulfur_ui_context *ui;
@@ -355,6 +361,14 @@ typedef struct gallery {
     bool redraw, load_pending, error;
     uint64_t window_id;
     char status[384];
+    sulfur_audio_context *audio;
+    sulfur_audio_stream *audio_stream;
+    sulfur_audio_renderer *audio_renderer;
+    sulfur_audio_buffer *audio_block;
+    sulfur_event_timer audio_timer;
+    uint64_t audio_frame;
+    bool disable_audio;
+    pid_t browser;
 } gallery;
 
 static const char *diagnostic_category(sulfur_x3d_diagnostic_kind kind)
@@ -451,6 +465,99 @@ static void poll_runtime_diagnostics(gallery *state)
     }
     state->redraw |= state->inspect || count != state->logged_diagnostics;
     state->logged_diagnostics = count;
+}
+
+static void close_audio(gallery *state)
+{
+    if (state->audio_timer != 0) (void)sulfur_event_loop_cancel_timer(state->loop,state->audio_timer);
+    state->audio_timer = 0;
+    sulfur_audio_stream_destroy(state->audio_stream);
+    sulfur_audio_renderer_destroy(state->audio_renderer);
+    sulfur_audio_buffer_destroy(state->audio_block);
+    sulfur_audio_context_destroy(state->audio);
+    state->audio_stream = NULL;
+    state->audio_renderer = NULL;
+    state->audio_block = NULL;
+    state->audio = NULL;
+}
+
+static void pump_audio(void *user)
+{
+    gallery *state = user;
+    state->audio_timer = 0;
+    sulfur_audio_buffer_view block;
+    sulfur_status status = sulfur_audio_buffer_get_view(state->audio_block,&block);
+    size_t writable = 0;
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_audio_stream_writable(state->audio_stream,&writable);
+    while (status == SULFUR_STATUS_SUCCESS && writable >= GALLERY_AUDIO_BLOCK) {
+        size_t written = 0;
+        status = sulfur_audio_renderer_render(state->audio_renderer,state->audio_frame,&block);
+        if (status == SULFUR_STATUS_SUCCESS) status = sulfur_audio_stream_write(state->audio_stream,&block,&written);
+        state->audio_frame += written;
+        writable -= written;
+        if (written < GALLERY_AUDIO_BLOCK) break;
+    }
+    if (status == SULFUR_STATUS_SUCCESS)
+        status = sulfur_event_loop_after(state->loop,UINT64_C(5000000),pump_audio,state,&state->audio_timer);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        fprintf(stderr,"X3D gallery audio stopped · %s\n",sulfur_status_string(status));
+        close_audio(state);
+    }
+}
+
+static void open_audio(gallery *state)
+{
+    sulfur_audio_layout stereo;
+    sulfur_audio_format format = {.sample_type = SULFUR_AUDIO_SAMPLE_F32,.layout = SULFUR_AUDIO_INTERLEAVED,
+        .sample_rate = GALLERY_AUDIO_RATE};
+    sulfur_status status = sulfur_audio_context_create(&state->audio);
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_audio_backend_initialize(state->audio,sulfur_audio_pipewire_backend());
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_audio_layout_get_standard(SULFUR_AUDIO_LAYOUT_STEREO,&stereo);
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_audio_layout_fill_format(&stereo,&format);
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_audio_playback_create(state->audio,
+        &(const sulfur_audio_playback_desc){.device = SULFUR_AUDIO_DEFAULT_DEVICE,.format = format,
+            .queue_frames = GALLERY_AUDIO_QUEUE},&state->audio_stream);
+    if (status == SULFUR_STATUS_SUCCESS)
+        status = sulfur_audio_renderer_create(&stereo,GALLERY_AUDIO_RATE,64,&state->audio_renderer);
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_audio_buffer_create(&format,GALLERY_AUDIO_BLOCK,&state->audio_block);
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_audio_stream_start(state->audio_stream);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        pump_audio(state);
+        return;
+    }
+    fprintf(stderr,"X3D gallery audio output unavailable · %s\n",sulfur_status_string(status));
+    close_audio(state);
+}
+
+extern char **environ;
+
+static void reap_browser(gallery *state)
+{
+    if (state->browser > 0 && waitpid(state->browser,NULL,WNOHANG) != 0) state->browser = 0;
+}
+
+static void follow_anchor(gallery *state)
+{
+    sulfur_x3d_anchor_activation activation;
+    if (state->runtime == NULL || !sulfur_x3d_runtime_take_anchor(state->runtime,&activation)) return;
+    reap_browser(state);
+    sulfur_http_config web;
+    sulfur_http_config_default(&web);
+    web.require_https = true;
+    for (size_t i = 0; i < activation.url_count; ++i) {
+        char *target = NULL;
+        if (sulfur_http_resolve_url(activation.source,activation.urls[i],&web,&target) != SULFUR_STATUS_SUCCESS) continue;
+        note(state,false,"Anchor · %s · %s",activation.description[0] != '\0' ? activation.description : "link",target);
+        fprintf(stderr,"X3D Anchor %s\n",target);
+        if (state->browser == 0) {
+            char *const arguments[] = {"xdg-open",target,NULL};
+            pid_t child;
+            if (posix_spawnp(&child,"xdg-open",NULL,NULL,arguments,environ) == 0) state->browser = child;
+        }
+        free(target);
+        return;
+    }
+    note(state,true,"Anchor · no HTTPS URL to open");
 }
 
 static double navigation_now(void);
@@ -671,6 +778,11 @@ static bool show_document(gallery *state, sulfur_x3d_document *document, sulfur_
         const sulfur_x3d_script_config config = {.worker_path = state->script_worker,.event_loop = state->loop,
             .request_timeout_ns = UINT64_C(5000000000),.print = print_script_console,.print_user = state};
         status = sulfur_x3d_runtime_enable_scripts(runtime,&config);
+    }
+    if (status == SULFUR_STATUS_SUCCESS && state->audio_renderer != NULL) {
+        const sulfur_x3d_audio_config config = {.renderer = state->audio_renderer,.sample_rate = GALLERY_AUDIO_RATE,
+            .time_origin = sensor_now(state)-(double)state->audio_frame/GALLERY_AUDIO_RATE};
+        status = sulfur_x3d_runtime_enable_audio(runtime,&config);
     }
     if (status == SULFUR_STATUS_SUCCESS && (asset->mesh_count != 0 ||
         asset->initial_bindings[SULFUR_SCENE_BIND_BACKGROUND] != 0)) {
@@ -1124,6 +1236,7 @@ static sulfur_status scene_pointer_input(gallery *state,const sulfur_input_event
     const struct gallery_scene_revision before = scene_revision(state);
     const sulfur_status status = sulfur_x3d_runtime_pointer(state->runtime,now,viewport,
         (sulfur_vec2d){event->x,event->y},phase,captured);
+    if (status == SULFUR_STATUS_SUCCESS) follow_anchor(state);
     return finish_sensor_update(state,now,before,status);
 }
 
@@ -2005,6 +2118,8 @@ int main(int argc, char **argv)
             limit = 1;
         } else if (strcmp(argv[i], "--no-scripts") == 0) {
             state.disable_scripts = true;
+        } else if (strcmp(argv[i], "--no-audio") == 0) {
+            state.disable_audio = true;
         } else if (strcmp(argv[i], "--frames") == 0 && i + 1 < argc &&
             sulfur_example_parse_frames(argv[i + 1], &limit)) {
             ++i;
@@ -2012,7 +2127,7 @@ int main(int argc, char **argv)
             sulfur_example_parse_frames(argv[i + 1], &scene) && scene <= SCENE_COUNT) {
             ++i;
         } else {
-            fputs("Usage: x3d [--scene N] [--frames N] [--no-scripts]\n", stderr);
+            fputs("Usage: x3d [--scene N] [--frames N] [--no-scripts] [--no-audio]\n", stderr);
             return 1;
         }
     }
@@ -2083,6 +2198,7 @@ int main(int argc, char **argv)
     STEP(sulfur_event_on(events, &sulfur_input_event_type, 0, input_event, &state, &subscription));
     STEP(gallery_layout(&state, pane));
     STEP(controls(&state, &info));
+    if (status == SULFUR_STATUS_SUCCESS && !state.disable_audio) open_audio(&state);
     if (status == SULFUR_STATUS_SUCCESS) {
         select_scene(&state, scene - 1U);
     }
@@ -2155,6 +2271,8 @@ int main(int argc, char **argv)
     if (status == SULFUR_STATUS_SUCCESS) {
         status = release;
     }
+    close_audio(&state);
+    if (state.browser > 0) (void)waitpid(state.browser,NULL,0);
     sulfur_ui_context_destroy(state.ui);
     sulfur_svg_destroy(state.arrows[0]);
     sulfur_svg_destroy(state.arrows[1]);

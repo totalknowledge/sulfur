@@ -47,7 +47,9 @@ sulfur_status sulfur_audio_destination_create_stream(sulfur_audio_stream *stream
     if (destination != NULL) {
         *destination = NULL;
     }
-    if (stream == NULL || destination == NULL || block_frames == 0U) {
+    size_t writable = 0U;
+    if (stream == NULL || destination == NULL || block_frames == 0U ||
+        sulfur_audio_stream_writable(stream, &writable) != SULFUR_STATUS_SUCCESS) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     sulfur_audio_format format;

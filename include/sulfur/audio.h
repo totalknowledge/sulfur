@@ -33,6 +33,24 @@ typedef struct sulfur_audio_device_info {
     uint32_t default_directions;
 } sulfur_audio_device_info;
 
+typedef enum sulfur_audio_device_event_type {
+    SULFUR_AUDIO_DEVICE_ADDED = 1,
+    SULFUR_AUDIO_DEVICE_REMOVED,
+    SULFUR_AUDIO_DEVICE_DEFAULT_CHANGED,
+} sulfur_audio_device_event_type;
+
+typedef struct sulfur_audio_device_event {
+    sulfur_audio_device_event_type type;
+    sulfur_audio_device_id device;
+    uint32_t directions;
+} sulfur_audio_device_event;
+
+typedef enum sulfur_audio_stream_state {
+    SULFUR_AUDIO_STREAM_STOPPED = 1,
+    SULFUR_AUDIO_STREAM_RUNNING,
+    SULFUR_AUDIO_STREAM_DISCONNECTED,
+} sulfur_audio_stream_state;
+
 enum {
     SULFUR_AUDIO_MAX_CHANNELS = 64,
 };
@@ -101,11 +119,18 @@ typedef struct sulfur_audio_playback_desc {
     size_t queue_frames;
 } sulfur_audio_playback_desc;
 
+typedef struct sulfur_audio_capture_desc {
+    sulfur_audio_device_id device;
+    sulfur_audio_format format;
+    size_t queue_frames;
+} sulfur_audio_capture_desc;
+
 typedef struct sulfur_audio_clock {
     uint64_t frame;
     uint64_t monotonic_ns;
     uint64_t rendered_frames;
     uint64_t write_frame;
+    uint64_t dropped_frames;
     uint32_t sample_rate;
     bool timed;
 } sulfur_audio_clock;
@@ -164,7 +189,15 @@ sulfur_status sulfur_audio_source_create_resource(const sulfur_audio_resource *r
 sulfur_status sulfur_audio_source_create_generator(const sulfur_audio_format *format,
                                                    sulfur_audio_generate_fn generate, void *user,
                                                    sulfur_audio_source **source);
+sulfur_status sulfur_audio_source_create_stream(const sulfur_audio_format *format, size_t queue_frames,
+                                                sulfur_audio_source **source);
 void sulfur_audio_source_destroy(sulfur_audio_source *source);
+sulfur_status sulfur_audio_source_stream_writable(const sulfur_audio_source *source, size_t *frames);
+sulfur_status sulfur_audio_source_stream_write(sulfur_audio_source *source, const sulfur_audio_buffer_view *samples,
+                                               size_t *frames_written);
+sulfur_status sulfur_audio_source_stream_end(sulfur_audio_source *source);
+sulfur_status sulfur_audio_source_stream_clear(sulfur_audio_source *source);
+sulfur_status sulfur_audio_source_stream_starved(const sulfur_audio_source *source, uint64_t *frames);
 sulfur_status sulfur_audio_source_get_format(const sulfur_audio_source *source, sulfur_audio_format *format);
 sulfur_status sulfur_audio_source_set_looping(sulfur_audio_source *source, bool looping);
 sulfur_status sulfur_audio_source_seek(sulfur_audio_source *source, uint64_t frame);
@@ -185,6 +218,7 @@ typedef struct sulfur_audio_sound_status {
     uint64_t frame;
     uint64_t played_frames;
     uint64_t duration_frames;
+    uint64_t starved_frames;
     bool ended;
 } sulfur_audio_sound_status;
 
@@ -215,10 +249,22 @@ typedef struct sulfur_audio_sound_spatial {
     bool spatialize;
 } sulfur_audio_sound_spatial;
 
+typedef enum sulfur_audio_sound_parameter {
+    SULFUR_AUDIO_SOUND_GAIN = 1,
+    SULFUR_AUDIO_SOUND_PITCH,
+} sulfur_audio_sound_parameter;
+
+enum {
+    SULFUR_AUDIO_SOUND_RAMP_CAPACITY = 4,
+};
+
 sulfur_status sulfur_audio_sound_create(const sulfur_audio_resource *resource, sulfur_audio_sound **sound);
 sulfur_status sulfur_audio_sound_create_generator(const sulfur_audio_format *format,
                                                   sulfur_audio_generate_fn generate, void *user,
                                                   sulfur_audio_sound **sound);
+sulfur_status sulfur_audio_sound_create_stream(const sulfur_audio_format *format, size_t queue_frames,
+                                               sulfur_audio_sound **sound);
+sulfur_status sulfur_audio_sound_get_stream(sulfur_audio_sound *sound, sulfur_audio_source **source);
 void sulfur_audio_sound_destroy(sulfur_audio_sound *sound);
 sulfur_status sulfur_audio_sound_get_format(const sulfur_audio_sound *sound, sulfur_audio_format *format);
 
@@ -230,6 +276,10 @@ sulfur_status sulfur_audio_sound_set_gain(sulfur_audio_sound *sound, float gain)
 sulfur_status sulfur_audio_sound_get_gain(const sulfur_audio_sound *sound, float *gain);
 sulfur_status sulfur_audio_sound_set_spatial(sulfur_audio_sound *sound, const sulfur_audio_sound_spatial *spatial);
 sulfur_status sulfur_audio_sound_get_spatial(const sulfur_audio_sound *sound, sulfur_audio_sound_spatial *spatial);
+sulfur_status sulfur_audio_sound_ramp(sulfur_audio_sound *sound, sulfur_audio_sound_parameter parameter, float value,
+                                      uint64_t frame, uint64_t frames);
+sulfur_status sulfur_audio_sound_ramp_spatial(sulfur_audio_sound *sound, const sulfur_audio_sound_spatial *spatial,
+                                              uint64_t frame, uint64_t frames);
 
 sulfur_status sulfur_audio_sound_start(sulfur_audio_sound *sound, uint64_t frame);
 sulfur_status sulfur_audio_sound_stop(sulfur_audio_sound *sound, uint64_t frame);
@@ -390,19 +440,30 @@ sulfur_status sulfur_audio_device_at(const sulfur_audio_context *context, size_t
 sulfur_status sulfur_audio_device_get(const sulfur_audio_context *context,
                                       sulfur_audio_device_id device_id,
                                       sulfur_audio_device_info *info);
+sulfur_status sulfur_audio_device_poll_event(sulfur_audio_context *context, sulfur_audio_device_event *event,
+                                             bool *available);
 
 sulfur_status sulfur_audio_playback_create(sulfur_audio_context *context,
                                            const sulfur_audio_playback_desc *desc,
                                            sulfur_audio_stream **stream);
+sulfur_status sulfur_audio_capture_create(sulfur_audio_context *context, const sulfur_audio_capture_desc *desc,
+                                          sulfur_audio_stream **stream);
 void sulfur_audio_stream_destroy(sulfur_audio_stream *stream);
 sulfur_status sulfur_audio_stream_start(sulfur_audio_stream *stream);
 sulfur_status sulfur_audio_stream_stop(sulfur_audio_stream *stream);
 sulfur_status sulfur_audio_stream_get_format(const sulfur_audio_stream *stream,
                                              sulfur_audio_format *format);
+sulfur_status sulfur_audio_stream_get_state(const sulfur_audio_stream *stream, sulfur_audio_stream_state *state);
+sulfur_status sulfur_audio_stream_get_device(const sulfur_audio_stream *stream, sulfur_audio_device_id *device);
+sulfur_status sulfur_audio_stream_reconnect(sulfur_audio_stream *stream, sulfur_audio_device_id device);
 
 sulfur_status sulfur_audio_stream_writable(const sulfur_audio_stream *stream, size_t *frames);
 sulfur_status sulfur_audio_stream_write(sulfur_audio_stream *stream,
                                         const sulfur_audio_buffer_view *source, size_t *frames_written);
+
+sulfur_status sulfur_audio_stream_readable(const sulfur_audio_stream *stream, size_t *frames);
+sulfur_status sulfur_audio_stream_read(sulfur_audio_stream *stream, const sulfur_audio_buffer_view *destination,
+                                       size_t *frames_read);
 
 sulfur_status sulfur_audio_stream_write_at(sulfur_audio_stream *stream, const sulfur_audio_buffer_view *source,
                                            uint64_t frame, size_t *frames_consumed);
@@ -416,6 +477,7 @@ sulfur_status sulfur_audio_clock_time_at(const sulfur_audio_clock *clock, uint64
 const sulfur_audio_backend *sulfur_audio_offline_backend(void);
 
 sulfur_status sulfur_audio_offline_render(sulfur_audio_stream *stream, const sulfur_audio_buffer_view *destination);
+sulfur_status sulfur_audio_offline_capture(sulfur_audio_stream *stream, const sulfur_audio_buffer_view *source);
 
 #ifdef __cplusplus
 }

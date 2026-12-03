@@ -206,7 +206,8 @@ Use `sulfur-format`, `sulfur-math`, or other module names for narrower
 consumers. `sulfur` selects the primary modular libraries. Link to
 `sulfur-embed-javascript`, `sulfur-embed-python`,
 `sulfur-embed-webassembly`, or `sulfur-embed-java` to use that adapter, and
-to `sulfur-audio-pipewire` for the PipeWire Audio backend. The aggregate
+to `sulfur-audio-pipewire` for the PipeWire Audio backend.
+`sulfur-scene-audio` connects Scene occurrences to Audio. The aggregate
 `sulfur` module does not require PipeWire.
 Configure the executable's runtime search path for the SDK's `lib`
 directory. `pkg-config --static` adds static dependency flags. Select
@@ -1528,6 +1529,59 @@ supports up to 1,024 distinct sensors. `sulfur_time_sensors_deadline` returns
 an absolute timestamp for a single application timer, or infinity when
 idle. Reset or destruction releases playback state. [X3D Time component](https://www.web3d.org/specifications/X3Dv4/ISO-IEC19775-1v4-IS/Part01/components/time.html)
 
+### X3D Sound and AudioClip
+
+X3D conversion turns each `Sound` into a Scene node and its `AudioClip` source
+into a time-dependent child, so Sound plays through Audio while Scene and Audio
+stay independent of each other. `//:sulfur_format_x3d_static_scene` links
+`//:sulfur_scene_audio`, and `libsulfur-format-x3d` requires
+`libsulfur-scene-audio` and `libsulfur-audio`.
+
+Conversion fetches the AudioClip `url` candidates in order and decodes the
+first one any `sulfur_format_audio_codecs` codec recognizes, such as WAV or a
+Standard MIDI File. The clip is stored as one mono 16-bit channel at its own
+sample rate, because a Sound is a point source. Low-frequency channels are left
+out of the mix unless the source has nothing else. A clip longer than 30
+seconds whose length the codec reports is kept encoded and streamed instead:
+each playing Sound occurrence decodes it as it plays, mixes it down to mono
+the same way and keeps two seconds queued ahead, so a long soundtrack costs
+its file size rather than its decoded size. Sources are limited to 16 MiB,
+and decoded clips and kept encoded clips to 64 MiB per document. A failed
+candidate is a
+recovered diagnostic when a later one decodes, and an unsupported diagnostic
+when none does. `load` FALSE skips the fetch.
+
+Sound `location`, `direction`, `intensity`, `spatialize` and the four
+ellipsoid ranges become a `sulfur_scene_audio_emitter`. `enabled` FALSE plays
+the Sound silently, and AudioClip `gain` scales `intensity`. Intensity outside
+0 to 1, minimum ranges above their maximum and a pitch that is not positive are
+corrected and reported. `priority` is accepted; every Sound is rendered. A
+MovieTexture source is reported as unsupported.
+
+AudioClip `startTime`, `stopTime`, `pauseTime`, `resumeTime`, `loop` and
+`enabled` follow the TimeSensor rules above with a cycle interval of the clip
+duration divided by `pitch`. A looping clip whose start time has passed starts
+when the runtime first steps, as the Snowman example's music does.
+
+`sulfur_x3d_runtime_enable_audio` connects a runtime to a
+`sulfur_audio_renderer`. `sulfur_x3d_audio_config` names the renderer, its
+sample rate, the X3D time that is renderer frame 0, and the most Sound
+occurrences to play, 64 when zero. Each step then starts, pauses, resumes and
+stops one sound per Sound occurrence as its AudioClip changes state, moves each
+emitter with its occurrence and places the listener at the bound viewpoint.
+Occurrences beyond the limit stay silent and produce one runtime diagnostic.
+Render the renderer on the thread that steps the runtime, or serialize the two.
+
+ROUTEs, Scripts and `sulfur_x3d_runtime_send` reach AudioClip `startTime`,
+`stopTime`, `pauseTime`, `resumeTime`, `loop`, `enabled`, `pitch` and `gain`,
+and Sound `location`, `direction`, `intensity`, `enabled` and the four ranges.
+A new pitch takes effect at the audio frame of the event: the playing sound
+changes speed and the clip's cycle keeps its position. Values the rules above reject are ignored.
+AudioClip sends `duration_changed` with the decoded length, or -1 when nothing
+decoded, on the first step, and `isActive`, `isPaused` and `elapsedTime` as it
+plays. A Sound under an animated Transform, such as one driven by an
+interpolator, moves with it on every step.
+
 ### X3D Interpolators
 
 The shared CPU Animation library samples scalar and Cartesian position keys,
@@ -1818,6 +1872,16 @@ available independently of ROUTE tracing.
 [X3D pointing sensors](https://www.web3d.org/documents/specifications/19775-1/V4.0/Part01/components/pointingDeviceSensor.html) ·
 [X3D keyboard sensors](https://www.web3d.org/documents/specifications/19775-1/V4.0/Part01/components/keyDeviceSensor.html)
 
+An Anchor is a pointing sensor for its own children. Pressing and releasing
+the pointer over its geometry activates it, and a sensor nested deeper in the
+Anchor's children takes the press first. The runtime does not navigate on its
+own: `sulfur_x3d_runtime_take_anchor` returns the latest activation once, with
+the Anchor's node, `description`, `url` candidates in order, `parameter`
+strings, the source document URL for resolving relative candidates, and the
+timestamp. The strings stay valid until the model is destroyed. The host
+decides how to follow the link, such as replacing the scene or opening a
+browser. [X3D Anchor](https://www.web3d.org/documents/specifications/19775-1/V4.0/Part01/components/networking.html#Anchor)
+
 Step the runtime after camera or Scene changes to evaluate environmental
 sensors. ProximitySensor and TransformSensor interpolate boundary times
 between sampled local poses. VisibilitySensor uses frustum intersection,
@@ -1913,6 +1977,14 @@ path and fetches official examples and their scripts when the user selects or
 refreshes them. Launch the gallery with `--no-scripts` to disable execution for
 the selected world and its dependencies. The gallery reports affected Script
 nodes as restricted by policy. [X3D Scripting component](https://www.web3d.org/specifications/X3Dv4/ISO-IEC19775-1v4-IS/Part01/components/scripting.html)
+
+The gallery plays X3D Sound through PipeWire. It opens a stereo 48 kHz stream
+on the default output, renders the Scene's Sound nodes every 5 ms on the event
+loop thread with about 200 ms queued, and places the listener at the bound
+viewpoint. Without a PipeWire session it prints one line and shows the scene
+silently. Launch it with `--no-audio` to skip audio output. Clicking an Anchor
+resolves its first HTTPS URL against the document and opens it with
+`xdg-open`; the status line shows the description and the URL.
 
 | Feature | Current support |
 | --- | --- |
@@ -2108,7 +2180,7 @@ authored keyboard sensor focus. In a focused StringSensor scene, use
 **Ctrl+I**, **Ctrl+V**, **Ctrl+B** and **Ctrl+N** for the gallery shortcuts
 that otherwise use those letters. **F11** is reserved for fullscreen.
 The XML inspector shows each sensor's current state and recent outputs.
-Sound and unsupported Script bindings retain diagnostics.
+Unsupported Script bindings retain diagnostics.
 The gallery can skip individual untriangulable polygons and reports them
 as diagnostics, as in the official Doors scene.
 [Web3D user interactivity examples](https://www.web3d.org/x3d/content/examples/X3dForWebAuthors/Chapter08UserInteractivity/) ·
@@ -2132,8 +2204,9 @@ nested documents establish their own base URLs, and URL fallback candidates are
 tried in order. The HTTPS client verifies certificates, checks each redirect
 against the Web3D allowlist, and enforces request, byte, and time limits. The
 gallery distinguishes retrieval, parsing, and conversion failures from
-partial rendering. Unsupported resource-bearing nodes, including audio and
-video, are reported when encountered and their resources are not fetched.
+partial rendering. AudioClip URLs are fetched and decoded like textures.
+Unsupported resource-bearing nodes, such as MovieTexture, are reported when
+encountered and their resources are not fetched.
 [Web3D example archives](https://www.web3d.org/x3d/content/examples/X3dResources.html#Examples)
 
 Builds and ordinary tests run without the Web3D service. Parser and Vulkan
@@ -2698,6 +2771,18 @@ separate target, `//:sulfur_audio_pipewire`, staged as
   index past the end returns `SULFUR_STATUS_INVALID_RANGE`. An unknown device
   ID returns `SULFUR_STATUS_INVALID_ARGUMENT`. Backends never assign
   `SULFUR_AUDIO_DEFAULT_DEVICE` (0) to a device.
+- Each refresh compares the new snapshot with the previous one and queues
+  device events: `SULFUR_AUDIO_DEVICE_REMOVED` and
+  `SULFUR_AUDIO_DEVICE_ADDED` with the device's directions, then
+  `SULFUR_AUDIO_DEVICE_DEFAULT_CHANGED` with the new default device, or
+  `SULFUR_AUDIO_DEFAULT_DEVICE` when none remains, and the directions whose
+  default moved. The first refresh announces every device.
+  `sulfur_audio_device_poll_event` returns the next event. A backend that
+  watches its service tells the context when devices or defaults change, and
+  the next poll refreshes the snapshot first, so an application that polls
+  once per frame sees hot-plugging without calling refresh. A failed refresh
+  queues nothing and the next poll retries it. Backend shutdown discards
+  pending events.
 - `sulfur_audio_playback_create` opens a stopped playback stream on the
   active backend from a `sulfur_audio_playback_desc`: the
   `SULFUR_AUDIO_DEFAULT_DEVICE` or a playback device from the snapshot, the
@@ -2718,6 +2803,33 @@ separate target, `//:sulfur_audio_pipewire`, staged as
   returns `SULFUR_STATUS_UNSUPPORTED`. The device plays silence when the
   queue runs empty. Stopping keeps queued frames.
   `sulfur_audio_stream_get_format` returns the stream format.
+- `sulfur_audio_stream_get_state` reports `SULFUR_AUDIO_STREAM_STOPPED`,
+  `SULFUR_AUDIO_STREAM_RUNNING` or `SULFUR_AUDIO_STREAM_DISCONNECTED`. A
+  stream on a named device is disconnected when a refresh no longer lists the
+  device for its direction, or when the backend reports that it lost the
+  stream. A stream on `SULFUR_AUDIO_DEFAULT_DEVICE` follows the default.
+  `sulfur_audio_stream_reconnect` reopens the stream on a device from the
+  snapshot or the default device, keeping its format, queue, timeline and
+  clock, and restarts it if it was running. It can also move a working
+  stream. If reopening fails the stream stays disconnected; start and stop
+  still record the request, which the next successful reconnect applies.
+  `sulfur_audio_stream_get_device` returns the device the stream targets.
+  Reconnect is a control operation and can block.
+- `sulfur_audio_capture_create` opens a stopped capture stream from a
+  `sulfur_audio_capture_desc` with the same fields: the default device or a
+  capture device from the snapshot, the format the application reads, and
+  the number of frames the stream holds before the application reads them.
+  Start, stop and destroy work as for playback. A playback-only device
+  returns `SULFUR_STATUS_INVALID_ARGUMENT`, and a backend without capture
+  returns `SULFUR_STATUS_UNSUPPORTED`.
+- `sulfur_audio_stream_read` copies captured frames into a buffer view,
+  converting to its sample type and layout, and reports how many it copied.
+  `sulfur_audio_stream_readable` reports how many are waiting. One consumer
+  thread reads while the device produces, and neither side blocks or
+  allocates. When the application falls behind and the queue is full, the
+  device's newest frames are dropped and counted in the clock's
+  `dropped_frames`. Writes on a capture stream, and reads on a playback
+  stream, return `SULFUR_STATUS_INVALID_ARGUMENT`.
 
 ### Clock and scheduling
 
@@ -2735,6 +2847,11 @@ blocking: `frame` and `monotonic_ns` pair the first frame of the most recent
 device buffer with the time it reaches the output, `rendered_frames` counts
 frames the device has taken, `write_frame` is the next frame a write queues,
 and `timed` stays false until the backend has reported timing.
+On a capture stream the timeline counts captured frames: `frame` and
+`monotonic_ns` pair the first frame of the most recent device buffer with
+the time it entered the input, `rendered_frames` counts frames the device
+has delivered, `write_frame` is the next frame a read returns, and
+`dropped_frames` counts frames lost to a full queue.
 `sulfur_audio_clock_frame_at` converts a monotonic time to the frame heard
 at that time, and `sulfur_audio_clock_time_at` converts a frame to the time
 it is heard. Both extrapolate at the stream's sample rate and assume the
@@ -2778,7 +2895,10 @@ allocates nor blocks. A stopped stream returns
 `SULFUR_STATUS_INVALID_ARGUMENT`, a stream of another backend returns
 `SULFUR_STATUS_UNSUPPORTED`, and a destination with another sample rate or
 other channel positions returns `SULFUR_STATUS_UNSUPPORTED`.
-`//tests/unit/audio:audio_test` covers offline rendering, and the
+`sulfur_audio_offline_capture` delivers a buffer view to a started offline
+capture stream, as a microphone would, so tests and tools can feed recorded
+or generated samples through the capture path.
+`//tests/unit/audio:audio_test` covers offline rendering and capture, and the
 distribution consumer renders a scheduled tone through it.
 
 ### Formats and buffers
@@ -2838,7 +2958,31 @@ produce procedural samples in a format of its choice; a short generation ends
 it. `sulfur_audio_source_read` converts into any sample type and layout with
 the source's sample rate and channel positions, and a short read marks the
 end. `sulfur_audio_source_seek` moves the position. Resource reads, seeks and
-looping neither allocate nor block. Generator reads are real-time safe when
+looping neither allocate nor block.
+
+A stream source, from `sulfur_audio_source_create_stream`, plays samples
+that arrive while it plays, such as a long file decoded a block at a time or
+a network or synthesized feed. It owns a queue of the given number of frames
+in its format. One producer thread calls `sulfur_audio_source_stream_write`,
+which converts sample type and layout and reports how many frames fit, and
+`sulfur_audio_source_stream_writable` for the free space, while one consumer
+reads; neither side blocks or allocates. When the queue runs dry the source
+plays silence and counts it in `sulfur_audio_source_stream_starved`, so a
+late producer causes a gap, not an end. `sulfur_audio_source_stream_end`
+marks the last write: once the queue drains the source reads short and ends,
+and further writes return `SULFUR_STATUS_INVALID_ARGUMENT`.
+`sulfur_audio_source_stream_clear` drops the queued frames and the end mark
+so the producer can start over, for example after seeking its decoder; call
+it from the consumer's side while the producer is idle. Stream sources play
+forward: a seek ahead drops queued frames up to that position and a seek back
+only moves the position count. They do not loop; the producer loops its
+input instead.
+
+`sulfur_audio_sound_create_stream` makes a sound over a new stream source
+and `sulfur_audio_sound_get_stream` borrows that source for writing, or
+returns `SULFUR_STATUS_UNSUPPORTED` for other sounds. A streamed sound has no
+known duration, and its status reports `starved_frames`. Start, stop, pause,
+pitch, ramps and spatial rendering work as for any sound. Generator reads are real-time safe when
 the generator is. Callers serialize access to one source. Read sources on the
 producer thread and pass the frames to `sulfur_audio_stream_write`,
 `sulfur_audio_stream_write_at` or offline rendering. Audio generates and
@@ -2953,10 +3097,27 @@ planned; sounds validate and keep the state for them. X3D `Sound` and
 `AudioClip` map onto sounds in the X3D format adapter: `location`,
 `direction`, `minFront`, `minBack`, `maxFront`, `maxBack` and `spatialize`
 onto the spatial state, `intensity` onto gain, `loop` onto looping, and the
-clip times onto timeline frames, and `pitch` onto
-`sulfur_audio_sound_set_pitch`.
+clip times onto timeline frames, and `pitch` onto a pitch step at the
+audio frame of the routed event.
+
+Sound parameters animate on the timeline. `sulfur_audio_sound_ramp` moves
+`SULFUR_AUDIO_SOUND_GAIN` or `SULFUR_AUDIO_SOUND_PITCH` in a straight line
+from the value it has at `frame` to a new value over `frames` frames, and 0
+frames makes a step at `frame`. `sulfur_audio_sound_ramp_spatial` does the
+same for the position, direction and attenuation region; `spatialize` takes
+its new value where the ramp starts, and a direction that would pass
+through zero length takes the new direction. A frame already rendered means
+the next window. A ramp replaces any ramps that start at or after its frame,
+so a sound keeps up to `SULFUR_AUDIO_SOUND_RAMP_CAPACITY` (4) pending ramps
+per parameter and another returns `SULFUR_STATUS_RESOURCE_BUSY`. Gain
+follows its ramps sample by sample, pitch in steps of 256 frames, and the
+spatial state at the end of each rendered window, which the renderer
+already smooths across its blocks. `sulfur_audio_sound_set_gain`,
+`sulfur_audio_sound_set_pitch` and `sulfur_audio_sound_set_spatial` cancel
+the ramps of their parameter, and the getters return the value at the end of
+the last window. Ramps neither allocate nor block.
 `//tests/unit/audio:sound_test` covers sharing, scheduling, looping, gaps,
-mixing and offline playback.
+parameter ramps, streamed sounds, mixing and offline playback.
 
 ### MIDI instrument synthesis
 
@@ -3155,6 +3316,46 @@ listener until then):
 - A sound with `spatialize` false keeps its attenuation but is placed at
   distance 0, so it plays from every speaker equally.
 
+### Scene integration
+
+`//:sulfur_scene_audio`, staged as `libsulfur-scene-audio` with the
+`sulfur-scene-audio` pkg-config module, connects Audio to Scene occurrences.
+Include `<sulfur/scene_audio.h>`. Scene does not depend on Audio, and Audio
+does not depend on Scene; only this bridge links both.
+
+A `sulfur_scene_audio` bridge borrows a Scene instance and an Audio renderer.
+`sulfur_scene_audio_attach` ties an object-based element to an occurrence with
+a `sulfur_scene_audio_emitter`: a location and direction in the occurrence's
+local coordinates, the inner and outer ellipsoid ranges, a gain and whether
+the sound is spatialized. Attaching makes the element follow its sound and
+adds it to the renderer; `sulfur_scene_audio_detach` and destroying the bridge
+remove it again. The caller keeps the sound, element, renderer and instance
+alive while they are attached. `sulfur_scene_audio_set_emitter` replaces an
+emitter's description.
+
+`sulfur_scene_audio_update` runs on the control thread after the Scene
+instance is updated. It sets the renderer's listener and, for every emitter,
+transforms the location and direction by the occurrence's world transform
+into the sound's spatial state. An occurrence that is not visible, for
+example in an unselected Switch branch or under a hidden parent, plays with
+gain 0, so its sound keeps its position on the timeline.
+
+### Scene coordinates
+
+The bridge places sounds in the Scene's own world coordinates and units, so
+no global coordinate system is imposed. The occurrence's world transform,
+including placements and reference frames, moves the emitter's location and
+turns its direction. A scale along the direction stretches the ellipsoid
+ranges with it, so an emitter under a node scaled by 2 reaches twice as far.
+
+`sulfur_scene_audio_listener` builds the listener from a
+`sulfur_scene_camera_pose`: the camera's origin and orientation, whose local
+frame already faces -Z with +Y up. Its loudspeaker distance is the bridge's
+loudspeaker radius, 1 metre by default and set with
+`sulfur_scene_audio_set_loudspeaker_distance`, converted to Scene units with
+the asset's `unit_meters`. A Scene in centimetres therefore uses a
+loudspeaker distance of 100. Pass the result to `sulfur_scene_audio_update`.
+
 ### PipeWire backend
 
 Link `//:sulfur_audio_pipewire`, include `<sulfur/audio/pipewire.h>`, and
@@ -3187,6 +3388,21 @@ buffer being filled reaches the output after the graph delay and the frames
 still buffered in the stream's resampler, measured from the report's
 `CLOCK_MONOTONIC` time.
 
+Capture uses a `pw_stream` in the `Capture` media category that connects to
+the default source, or to the selected device through `target.object`, and
+asks for exactly the stream format. Each buffer PipeWire fills is pushed
+into the generic queue on the data thread. Its capture time is the report's
+`CLOCK_MONOTONIC` time less the graph delay, the resampler's buffered
+frames and the buffer's own length.
+
+The backend keeps a registry listener on its main loop thread. When an audio
+node appears or disappears, or the `default` metadata changes the default
+sink or source, it tells the context, and the next device event poll
+refreshes. A stream on a named device sets `node.dont-reconnect`, so
+PipeWire does not move it elsewhere when the device goes away; the stream is
+reported disconnected instead and the application chooses where to
+reconnect. A stream on the default device follows PipeWire's default.
+
 The backend uses libpipewire directly. The build finds the system PipeWire
 headers with `pkg-config libpipewire-0.3`, so it needs the PipeWire
 development package, such as `libpipewire-0.3-dev`. At run time the backend
@@ -3201,7 +3417,11 @@ quarter-second 440 Hz tones, one through the default device and one through
 the named default sink. It checks that PipeWire consumes every queued frame,
 that the clock advances at the sample rate over 200 ms of monotonic time,
 and that a short tone scheduled 100 ms ahead is queued on its frame and
-rendered.
+rendered. Halfway through each tone it reconnects the stream to the default
+device and checks that playback continues. It checks that device events
+announce every device, then records a quarter second from the default source
+and from the named default source, and checks the capture clock and
+positions.
 In the Bazel sandbox
 without `XDG_RUNTIME_DIR` it prints a skip message. Set
 `--test_env=SULFUR_TEST_REQUIRE_PIPEWIRE=1` to make an unreachable daemon
@@ -3209,9 +3429,14 @@ fail the test.
 
 The backend abstraction is private to the implementation in
 `src/audio/audio_internal.h`. A `sulfur_audio_backend` holds `initialize`,
-`shutdown` and `enumerate_devices` function pointers, the optional
-`open_playback`, `start_stream`, `stop_stream` and `close_stream` group, and
-backend user data. A playback stream calls a render callback on the
+`shutdown` and `enumerate_devices` function pointers, an optional
+`watch_devices` hook that reports device changes from any thread, the optional
+`open_playback` and `open_capture` hooks, which need the `start_stream`,
+`stop_stream` and `close_stream` group, and backend user data. A capture
+stream calls a capture callback on the backend's real-time thread with each
+filled device buffer and the time its first frame entered the input. Both
+hooks also receive a lost callback, which a backend that loses a stream
+calls with the stream's callback target, from any thread. A playback stream calls a render callback on the
 backend's real-time thread to fill each device buffer from the generic
 queue. The backend passes the monotonic time at which the buffer's first
 frame reaches the output, or 0 when it cannot tell. The generic stream
@@ -3254,7 +3479,12 @@ malformed one returns `SULFUR_STATUS_INVALID_ARGUMENT`.
 `SULFUR_AUDIO_UNKNOWN_FRAME_COUNT`. `sulfur_audio_decoder_read` decodes the
 next frames into a buffer view with the stored sample rate and channel
 positions and any sample type and layout. A short read marks the end.
-`sulfur_audio_decoder_seek` moves to a frame. Decoded frames feed
+`sulfur_audio_decoder_seek` moves to a frame.
+`sulfur_audio_decoder_feed` decodes straight into a stream source until its
+queue is full and reports the frames it added. The source needs the stored
+sample rate and channel positions. At the end of the file it marks the end of
+the stream, or with `loop` it seeks back to frame 0 and keeps going. Call it
+on the producer thread whenever the queue has room. Decoded frames also feed
 `sulfur_audio_stream_write`, `sulfur_audio_stream_write_at` and offline
 rendering without a separate engine. Decode on the producer thread, not in
 real-time code. `sulfur_audio_decoder_create_resource` decodes from the
@@ -3319,10 +3549,8 @@ Linux uses libpipewire directly. Windows will use WASAPI and MMDevice.
 Sulfur will not implement macOS, PulseAudio, JACK or direct ALSA backends.
 Each platform backend is a separate Bazel target that provides a backend
 descriptor and keeps its system dependencies to itself. The private
-abstraction will gain device capabilities, capture streams, device and
-stream notifications, timing and latency reports, and device disconnection
-and reconnection. None of those is implemented yet; playback is. Device discovery is a snapshot: hot-plug
-notifications are planned.
+abstraction will gain device capabilities and latency reports. Playback,
+capture, device events and stream reconnection are implemented.
 
 ### Architectural boundaries
 

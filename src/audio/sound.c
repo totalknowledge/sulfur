@@ -4,7 +4,23 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum { SOUND_CHUNK_FRAMES = 256 };
+enum {
+    SOUND_CHUNK_FRAMES = 256,
+    SOUND_RAMP_POINTS = SULFUR_AUDIO_SOUND_RAMP_CAPACITY * 2 + 1,
+    SPATIAL_VALUES = 11,
+    SPATIALIZE_VALUE = 10,
+};
+
+typedef struct sound_point {
+    uint64_t frame;
+    double values[SPATIAL_VALUES];
+} sound_point;
+
+typedef struct sound_automation {
+    sound_point points[SOUND_RAMP_POINTS];
+    size_t count;
+    size_t width;
+} sound_automation;
 
 typedef enum sound_output {
     SOUND_SKIP,
@@ -14,6 +30,7 @@ typedef enum sound_output {
 
 struct sulfur_audio_sound {
     sulfur_audio_source *source;
+    bool streamed;
     sulfur_audio_format source_format;
     sulfur_audio_format format;
     uint64_t length;
@@ -30,6 +47,9 @@ struct sulfur_audio_sound {
     size_t padding_frames;
     double resampled_source_frames;
     sulfur_audio_sound_spatial spatial;
+    sound_automation gain_automation;
+    sound_automation pitch_automation;
+    sound_automation spatial_automation;
     float gain;
     bool looping;
     bool started;
@@ -59,6 +79,132 @@ static const sulfur_audio_sound_spatial default_spatial = {
     .max_back = 10.0,
     .spatialize = true,
 };
+
+static void automation_hold(sound_automation *automation, size_t width, const double *values)
+{
+    automation->count = 1U;
+    automation->width = width;
+    automation->points[0].frame = 0U;
+    memcpy(automation->points[0].values, values, width * sizeof(*values));
+}
+
+static void automation_value(const sound_automation *automation, uint64_t frame, double *values)
+{
+    size_t index = 0U;
+    while (index + 1U < automation->count && automation->points[index + 1U].frame <= frame) {
+        index++;
+    }
+    const sound_point *from = &automation->points[index];
+    if (index + 1U == automation->count || frame < from->frame) {
+        memcpy(values, from->values, automation->width * sizeof(*values));
+        return;
+    }
+    const sound_point *to = &automation->points[index + 1U];
+    double progress = (double)(frame - from->frame) / (double)(to->frame - from->frame);
+    for (size_t value = 0U; value < automation->width; value++) {
+        values[value] = from->values[value] + (to->values[value] - from->values[value]) * progress;
+    }
+}
+
+static bool automation_bends_within(const sound_automation *automation, uint64_t first, uint64_t end)
+{
+    for (size_t index = 0U; index < automation->count; index++) {
+        if (automation->points[index].frame > first && automation->points[index].frame < end) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void automation_prune(sound_automation *automation, uint64_t frame)
+{
+    size_t passed = 0U;
+    while (passed + 1U < automation->count && automation->points[passed + 1U].frame <= frame) {
+        passed++;
+    }
+    if (passed > 0U) {
+        automation->count -= passed;
+        memmove(automation->points, &automation->points[passed], automation->count * sizeof(automation->points[0]));
+    }
+}
+
+static sulfur_status automation_ramp(sound_automation *automation, const double *values, uint64_t now, uint64_t frame,
+                                     uint64_t frames)
+{
+    if (frame < now) {
+        frame = now;
+    }
+    if (frames > UINT64_MAX - frame) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    automation_prune(automation, now);
+    size_t kept = automation->count;
+    while (kept > 0U && automation->points[kept - 1U].frame >= frame) {
+        kept--;
+    }
+    if (kept + 2U > SOUND_RAMP_POINTS) {
+        return SULFUR_STATUS_RESOURCE_BUSY;
+    }
+    sound_point start = {.frame = frame};
+    automation_value(automation, frame, start.values);
+    if (automation->width == SPATIAL_VALUES) {
+        start.values[SPATIALIZE_VALUE] = values[SPATIALIZE_VALUE];
+    }
+    sound_point end = {.frame = frame + frames};
+    memcpy(end.values, values, automation->width * sizeof(*values));
+    automation->points[kept] = start;
+    automation->points[kept + 1U] = end;
+    automation->count = kept + 2U;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static void spatial_values(const sulfur_audio_sound_spatial *spatial, double values[SPATIAL_VALUES])
+{
+    for (size_t axis = 0U; axis < 3U; axis++) {
+        values[axis] = spatial->position[axis];
+        values[3U + axis] = spatial->direction[axis];
+    }
+    values[6] = spatial->min_front;
+    values[7] = spatial->min_back;
+    values[8] = spatial->max_front;
+    values[9] = spatial->max_back;
+    values[SPATIALIZE_VALUE] = spatial->spatialize ? 1.0 : 0.0;
+}
+
+static void spatial_at(const sulfur_audio_sound *sound, uint64_t frame, sulfur_audio_sound_spatial *spatial)
+{
+    double values[SPATIAL_VALUES];
+    automation_value(&sound->spatial_automation, frame, values);
+    double length = 0.0;
+    for (size_t axis = 0U; axis < 3U; axis++) {
+        spatial->position[axis] = values[axis];
+        spatial->direction[axis] = values[3U + axis];
+        length += values[3U + axis] * values[3U + axis];
+    }
+    if (!(length > 1e-12)) {
+        const sound_point *last = &sound->spatial_automation.points[sound->spatial_automation.count - 1U];
+        memcpy(spatial->direction, &last->values[3], sizeof(spatial->direction));
+    }
+    spatial->min_front = values[6];
+    spatial->min_back = values[7];
+    spatial->max_front = values[8] > values[6] ? values[8] : values[6];
+    spatial->max_back = values[9] > values[7] ? values[9] : values[7];
+    spatial->spatialize = values[SPATIALIZE_VALUE] > 0.5;
+}
+
+static void hold_scalar(sound_automation *automation, float value)
+{
+    const double values[1] = {value};
+    automation_hold(automation, 1U, values);
+}
+
+static void hold_spatial(sulfur_audio_sound *sound, const sulfur_audio_sound_spatial *spatial)
+{
+    double values[SPATIAL_VALUES];
+    spatial_values(spatial, values);
+    automation_hold(&sound->spatial_automation, SPATIAL_VALUES, values);
+    sound->spatial = *spatial;
+}
 
 static sulfur_status finish_create(sulfur_audio_source *source, uint64_t length, sulfur_audio_sound **sound)
 {
@@ -91,9 +237,11 @@ static sulfur_status finish_create(sulfur_audio_source *source, uint64_t length,
     }
     sulfur_audio_buffer_get_view(created->scratch, &created->scratch_view);
     sulfur_audio_buffer_get_view(created->resampled, &created->resampled_view);
-    created->spatial = default_spatial;
+    hold_spatial(created, &default_spatial);
     created->gain = 1.0f;
     created->pitch = 1.0f;
+    hold_scalar(&created->gain_automation, 1.0f);
+    hold_scalar(&created->pitch_automation, 1.0f);
     *sound = created;
     return SULFUR_STATUS_SUCCESS;
 }
@@ -131,6 +279,42 @@ sulfur_status sulfur_audio_sound_create_generator(const sulfur_audio_format *for
         return status;
     }
     return finish_create(source, 0U, sound);
+}
+
+sulfur_status sulfur_audio_sound_create_stream(const sulfur_audio_format *format, size_t queue_frames,
+                                               sulfur_audio_sound **sound)
+{
+    if (sound != NULL) {
+        *sound = NULL;
+    }
+    if (sound == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    sulfur_audio_source *source = NULL;
+    sulfur_status status = sulfur_audio_source_create_stream(format, queue_frames, &source);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    status = finish_create(source, 0U, sound);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        (*sound)->streamed = true;
+    }
+    return status;
+}
+
+sulfur_status sulfur_audio_sound_get_stream(sulfur_audio_sound *sound, sulfur_audio_source **source)
+{
+    if (source != NULL) {
+        *source = NULL;
+    }
+    if (sound == NULL || source == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (!sound->streamed) {
+        return SULFUR_STATUS_UNSUPPORTED;
+    }
+    *source = sound->source;
+    return SULFUR_STATUS_SUCCESS;
 }
 
 void sulfur_audio_sound_destroy(sulfur_audio_sound *sound)
@@ -191,10 +375,10 @@ sulfur_status sulfur_audio_sound_set_sample_rate(sulfur_audio_sound *sound, uint
     return SULFUR_STATUS_SUCCESS;
 }
 
-sulfur_status sulfur_audio_sound_set_pitch(sulfur_audio_sound *sound, float pitch)
+static sulfur_status apply_pitch(sulfur_audio_sound *sound, float pitch)
 {
-    if (sound == NULL) {
-        return SULFUR_STATUS_INVALID_ARGUMENT;
+    if (pitch == sound->pitch) {
+        return SULFUR_STATUS_SUCCESS;
     }
     sulfur_status status = sulfur_audio_resampler_set_pitch(sound->resampler, pitch);
     if (status != SULFUR_STATUS_SUCCESS) {
@@ -205,6 +389,30 @@ sulfur_status sulfur_audio_sound_set_pitch(sulfur_audio_sound *sound, float pitc
         restart_resampling(sound);
     }
     return SULFUR_STATUS_SUCCESS;
+}
+
+static bool pitch_valid(float pitch)
+{
+    return isfinite(pitch) && pitch > 0.0f && pitch <= SULFUR_AUDIO_MAX_PITCH;
+}
+
+sulfur_status sulfur_audio_sound_set_pitch(sulfur_audio_sound *sound, float pitch)
+{
+    if (sound == NULL || !pitch_valid(pitch)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    sulfur_status status = apply_pitch(sound, pitch);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        hold_scalar(&sound->pitch_automation, pitch);
+    }
+    return status;
+}
+
+static void follow_pitch(sulfur_audio_sound *sound, uint64_t frame)
+{
+    double pitch = 1.0;
+    automation_value(&sound->pitch_automation, frame, &pitch);
+    (void)apply_pitch(sound, (float)pitch);
 }
 
 sulfur_status sulfur_audio_sound_get_pitch(const sulfur_audio_sound *sound, float *pitch)
@@ -234,6 +442,7 @@ sulfur_status sulfur_audio_sound_set_gain(sulfur_audio_sound *sound, float gain)
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     sound->gain = gain;
+    hold_scalar(&sound->gain_automation, gain);
     return SULFUR_STATUS_SUCCESS;
 }
 
@@ -270,7 +479,7 @@ sulfur_status sulfur_audio_sound_set_spatial(sulfur_audio_sound *sound, const su
     if (sound == NULL || spatial == NULL || !spatial_valid(spatial)) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    sound->spatial = *spatial;
+    hold_spatial(sound, spatial);
     return SULFUR_STATUS_SUCCESS;
 }
 
@@ -281,6 +490,33 @@ sulfur_status sulfur_audio_sound_get_spatial(const sulfur_audio_sound *sound, su
     }
     *spatial = sound->spatial;
     return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_audio_sound_ramp(sulfur_audio_sound *sound, sulfur_audio_sound_parameter parameter, float value,
+                                      uint64_t frame, uint64_t frames)
+{
+    if (sound == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    const double values[1] = {value};
+    if (parameter == SULFUR_AUDIO_SOUND_GAIN && isfinite(value) && value >= 0.0f) {
+        return automation_ramp(&sound->gain_automation, values, sound->next, frame, frames);
+    }
+    if (parameter == SULFUR_AUDIO_SOUND_PITCH && pitch_valid(value)) {
+        return automation_ramp(&sound->pitch_automation, values, sound->next, frame, frames);
+    }
+    return SULFUR_STATUS_INVALID_ARGUMENT;
+}
+
+sulfur_status sulfur_audio_sound_ramp_spatial(sulfur_audio_sound *sound, const sulfur_audio_sound_spatial *spatial,
+                                              uint64_t frame, uint64_t frames)
+{
+    if (sound == NULL || spatial == NULL || !spatial_valid(spatial)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    double values[SPATIAL_VALUES];
+    spatial_values(spatial, values);
+    return automation_ramp(&sound->spatial_automation, values, sound->next, frame, frames);
 }
 
 static uint64_t effective_frame(const sulfur_audio_sound *sound, uint64_t frame)
@@ -384,6 +620,9 @@ sulfur_status sulfur_audio_sound_get_status(const sulfur_audio_sound *sound, sul
         .duration_frames = sound->length,
         .ended = sound->ended,
     };
+    if (sound->streamed) {
+        sulfur_audio_source_stream_starved(sound->source, &status->starved_frames);
+    }
     return SULFUR_STATUS_SUCCESS;
 }
 
@@ -514,15 +753,28 @@ static uint64_t skip_frames(sulfur_audio_sound *sound, uint64_t frames)
     return frames;
 }
 
-static void apply_gain(const sulfur_audio_buffer_view *samples, float gain)
+static void apply_gain(sulfur_audio_sound *sound, const sulfur_audio_buffer_view *samples, uint64_t first)
 {
-    if (gain == 1.0f) {
+    const sound_automation *automation = &sound->gain_automation;
+    uint64_t end = first + samples->frames;
+    double start_gain = 1.0;
+    double end_gain = 1.0;
+    automation_value(automation, first, &start_gain);
+    automation_value(automation, end, &end_gain);
+    sound->gain = (float)end_gain;
+    bool straight = !automation_bends_within(automation, first, end);
+    if (straight && start_gain == 1.0 && end_gain == 1.0) {
         return;
     }
-    for (uint32_t channel = 0U; channel < samples->format.channel_count; channel++) {
-        float *plane = samples->planes[channel];
-        for (size_t frame = 0U; frame < samples->frames; frame++) {
-            plane[frame] *= gain;
+    double step = (end_gain - start_gain) / (double)samples->frames;
+    for (size_t frame = 0U; frame < samples->frames; frame++) {
+        double gain = start_gain + step * (double)frame;
+        if (!straight) {
+            automation_value(automation, first + frame, &gain);
+        }
+        for (uint32_t channel = 0U; channel < samples->format.channel_count; channel++) {
+            float *plane = samples->planes[channel];
+            plane[frame] *= (float)gain;
         }
     }
 }
@@ -628,12 +880,14 @@ static sulfur_status resample_frames(sulfur_audio_sound *sound, const sulfur_aud
 }
 
 static sulfur_status play_frames(sulfur_audio_sound *sound, const sulfur_audio_buffer_view *destination,
-                                 sound_output output, size_t first_frame, size_t frames, size_t *covered)
+                                 sound_output output, uint64_t timeline_frame, size_t first_frame, size_t frames,
+                                 size_t *covered)
 {
     size_t done = 0U;
     sulfur_status status = SULFUR_STATUS_SUCCESS;
     while (done < frames) {
         size_t wanted = frames - done < SOUND_CHUNK_FRAMES ? frames - done : SOUND_CHUNK_FRAMES;
+        follow_pitch(sound, timeline_frame + done);
         sulfur_audio_buffer_view chunk;
         size_t made = 0U;
         if (sound->resampling) {
@@ -647,7 +901,7 @@ static sulfur_status play_frames(sulfur_audio_sound *sound, const sulfur_audio_b
         }
         if (made > 0U) {
             chunk.frames = made;
-            apply_gain(&chunk, sound->gain);
+            apply_gain(sound, &chunk, timeline_frame + done);
             if (output == SOUND_MIX) {
                 add_frames(&chunk, destination, first_frame + done);
             } else {
@@ -681,10 +935,11 @@ static sulfur_status advance(sulfur_audio_sound *sound, uint64_t from, uint64_t 
         uint64_t covered = 0U;
         if (active_at(sound, frame)) {
             if (output == SOUND_SKIP) {
+                follow_pitch(sound, frame);
                 covered = skip_frames(sound, boundary - frame);
             } else {
                 size_t played = 0U;
-                sulfur_status status = play_frames(sound, destination, output, offset, span, &played);
+                sulfur_status status = play_frames(sound, destination, output, frame, offset, span, &played);
                 covered = played;
                 if (status != SULFUR_STATUS_SUCCESS) {
                     sound->next = frame + covered;
@@ -703,6 +958,14 @@ static sulfur_status advance(sulfur_audio_sound *sound, uint64_t from, uint64_t 
         frame = boundary;
     }
     sound->next = to;
+    follow_pitch(sound, to);
+    double gain = 1.0;
+    automation_value(&sound->gain_automation, to, &gain);
+    sound->gain = (float)gain;
+    spatial_at(sound, to, &sound->spatial);
+    automation_prune(&sound->gain_automation, to);
+    automation_prune(&sound->pitch_automation, to);
+    automation_prune(&sound->spatial_automation, to);
     return SULFUR_STATUS_SUCCESS;
 }
 

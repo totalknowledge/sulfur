@@ -916,6 +916,235 @@ static void test_spatial_state(void **state)
     sulfur_audio_sound_destroy(second);
 }
 
+static sulfur_status generate_ones(void *user, uint64_t frame, const sulfur_audio_buffer_view *destination,
+                                   size_t *frames_generated)
+{
+    (void)user;
+    (void)frame;
+    float *samples = destination->planes[0];
+    for (size_t index = 0U; index < destination->frames; index++) {
+        samples[index] = 1.0f;
+    }
+    *frames_generated = destination->frames;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static void test_parameter_ramps(void **state)
+{
+    (void)state;
+    const sulfur_audio_format format = mono_format(SULFUR_AUDIO_SAMPLE_F32);
+    sulfur_audio_sound *sound = NULL;
+    assert_int_equal(sulfur_audio_sound_create_generator(&format, generate_ones, NULL, &sound), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_sound_start(sound, 0U), SULFUR_STATUS_SUCCESS);
+    static float output[2048];
+
+    assert_int_equal(sulfur_audio_sound_ramp(NULL, SULFUR_AUDIO_SOUND_GAIN, 0.0f, 0U, 1U),
+                     SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_audio_sound_ramp(sound, SULFUR_AUDIO_SOUND_GAIN, -1.0f, 0U, 1U),
+                     SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_audio_sound_ramp(sound, SULFUR_AUDIO_SOUND_GAIN, NAN, 0U, 1U),
+                     SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_audio_sound_ramp(sound, SULFUR_AUDIO_SOUND_PITCH, 0.0f, 0U, 1U),
+                     SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_audio_sound_ramp(sound, SULFUR_AUDIO_SOUND_PITCH, 5.0f, 0U, 1U),
+                     SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_audio_sound_ramp(sound, (sulfur_audio_sound_parameter)99, 1.0f, 0U, 1U),
+                     SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_audio_sound_ramp(sound, SULFUR_AUDIO_SOUND_GAIN, 0.5f, 10U, UINT64_MAX),
+                     SULFUR_STATUS_INVALID_RANGE);
+
+    assert_int_equal(sulfur_audio_sound_ramp(sound, SULFUR_AUDIO_SOUND_GAIN, 0.0f, 100U, 100U), SULFUR_STATUS_SUCCESS);
+    sulfur_audio_buffer_view view = mono_view(output, 300U);
+    assert_int_equal(sulfur_audio_sound_render(sound, 0U, &view), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(output[0], 1.0f, 0.0f);
+    assert_float_equal(output[100], 1.0f, 1e-6f);
+    assert_float_equal(output[150], 0.5f, 1e-6f);
+    assert_float_equal(output[199], 0.01f, 1e-6f);
+    assert_float_equal(output[200], 0.0f, 0.0f);
+    assert_float_equal(output[299], 0.0f, 0.0f);
+    float gain = 1.0f;
+    assert_int_equal(sulfur_audio_sound_get_gain(sound, &gain), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(gain, 0.0f, 0.0f);
+
+    assert_int_equal(sulfur_audio_sound_ramp(sound, SULFUR_AUDIO_SOUND_GAIN, 1.0f, 250U, 0U), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_sound_ramp(sound, SULFUR_AUDIO_SOUND_GAIN, 0.5f, 320U, 10U), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_sound_ramp(sound, SULFUR_AUDIO_SOUND_GAIN, 1.0f, 340U, 0U), SULFUR_STATUS_SUCCESS);
+    view.frames = 100U;
+    assert_int_equal(sulfur_audio_sound_render(sound, 300U, &view), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(output[0], 1.0f, 0.0f);
+    assert_float_equal(output[25], 0.75f, 1e-6f);
+    assert_float_equal(output[35], 0.5f, 1e-6f);
+    assert_float_equal(output[39], 0.5f, 1e-6f);
+    assert_float_equal(output[40], 1.0f, 0.0f);
+
+    for (uint64_t ramp_index = 0U; ramp_index < SULFUR_AUDIO_SOUND_RAMP_CAPACITY; ramp_index++) {
+        assert_int_equal(sulfur_audio_sound_ramp(sound, SULFUR_AUDIO_SOUND_GAIN, 0.25f, 500U + ramp_index * 10U, 5U),
+                         SULFUR_STATUS_SUCCESS);
+    }
+    assert_int_equal(sulfur_audio_sound_ramp(sound, SULFUR_AUDIO_SOUND_GAIN, 0.5f, 600U, 5U),
+                     SULFUR_STATUS_RESOURCE_BUSY);
+    assert_int_equal(sulfur_audio_sound_ramp(sound, SULFUR_AUDIO_SOUND_GAIN, 0.5f, 505U, 5U), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_sound_set_gain(sound, 2.0f), SULFUR_STATUS_SUCCESS);
+    view.frames = 300U;
+    assert_int_equal(sulfur_audio_sound_render(sound, 400U, &view), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(output[110], 2.0f, 0.0f);
+    assert_float_equal(output[299], 2.0f, 0.0f);
+
+    float pitch = 0.0f;
+    assert_int_equal(sulfur_audio_sound_ramp(sound, SULFUR_AUDIO_SOUND_PITCH, 2.0f, 1000U, 1024U),
+                     SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_sound_get_pitch(sound, &pitch), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(pitch, 1.0f, 0.0f);
+    view.frames = 812U;
+    assert_int_equal(sulfur_audio_sound_render(sound, 700U, &view), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_sound_get_pitch(sound, &pitch), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(pitch, 1.5f, 1e-6f);
+    view.frames = 1024U;
+    assert_int_equal(sulfur_audio_sound_render(sound, 1512U, &view), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_sound_get_pitch(sound, &pitch), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(pitch, 2.0f, 0.0f);
+    assert_float_equal(output[1000], 2.0f, 1e-3f);
+
+    const sulfur_audio_sound_spatial moved = {.position = {10.0, 0.0, -4.0}, .direction = {0.0, 0.0, -1.0},
+                                              .min_front = 3.0, .min_back = 1.0, .max_front = 30.0,
+                                              .max_back = 10.0};
+    sulfur_audio_sound_spatial spatial;
+    sulfur_audio_sound_spatial invalid = moved;
+    invalid.max_front = 1.0;
+    assert_int_equal(sulfur_audio_sound_ramp_spatial(sound, &invalid, 3000U, 1000U), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_audio_sound_ramp_spatial(NULL, &moved, 3000U, 1000U), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_audio_sound_ramp_spatial(sound, NULL, 3000U, 1000U), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_audio_sound_ramp_spatial(sound, &moved, 3000U, 1000U), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_sound_get_spatial(sound, &spatial), SULFUR_STATUS_SUCCESS);
+    assert_true(spatial.spatialize);
+    assert_float_equal(spatial.position[0], 0.0, 0.0);
+    view.frames = 964U;
+    assert_int_equal(sulfur_audio_sound_render(sound, 2536U, &view), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_sound_get_spatial(sound, &spatial), SULFUR_STATUS_SUCCESS);
+    assert_false(spatial.spatialize);
+    assert_float_equal(spatial.position[0], 5.0, 1e-9);
+    assert_float_equal(spatial.position[2], -2.0, 1e-9);
+    assert_float_equal(spatial.direction[2], -1.0, 0.0);
+    assert_float_equal(spatial.min_front, 2.0, 1e-9);
+    assert_float_equal(spatial.max_front, 20.0, 1e-9);
+    view.frames = 1000U;
+    assert_int_equal(sulfur_audio_sound_render(sound, 3500U, &view), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_sound_get_spatial(sound, &spatial), SULFUR_STATUS_SUCCESS);
+    assert_memory_equal(&spatial, &moved, sizeof(spatial));
+    sulfur_audio_sound_destroy(sound);
+}
+
+static void test_streamed_sound(void **state)
+{
+    (void)state;
+    const sulfur_audio_format format = mono_format(SULFUR_AUDIO_SAMPLE_F32);
+    sulfur_audio_sound *sound = (sulfur_audio_sound *)&format;
+    assert_int_equal(sulfur_audio_sound_create_stream(NULL, 8U, &sound), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_null(sound);
+    assert_int_equal(sulfur_audio_sound_create_stream(&format, 0U, &sound), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_audio_sound_create_stream(&format, 8U, NULL), SULFUR_STATUS_INVALID_ARGUMENT);
+    sulfur_audio_resource *resource = ramp_resource(2U);
+    sulfur_audio_sound *stored = NULL;
+    assert_int_equal(sulfur_audio_sound_create(resource, &stored), SULFUR_STATUS_SUCCESS);
+    sulfur_audio_resource_destroy(resource);
+    sulfur_audio_source *source = (sulfur_audio_source *)&format;
+    assert_int_equal(sulfur_audio_sound_get_stream(stored, &source), SULFUR_STATUS_UNSUPPORTED);
+    assert_null(source);
+    size_t frames = 0U;
+    uint64_t starved = 0U;
+    assert_int_equal(sulfur_audio_source_stream_writable(NULL, &frames), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_audio_source_stream_end(NULL), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_audio_source_stream_clear(NULL), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_audio_source_stream_starved(NULL, &starved), SULFUR_STATUS_INVALID_ARGUMENT);
+    sulfur_audio_sound_destroy(stored);
+
+    assert_int_equal(sulfur_audio_sound_create_stream(&format, 8U, &sound), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_sound_get_stream(NULL, &source), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_audio_sound_get_stream(sound, NULL), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_audio_sound_get_stream(sound, &source), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_sound_set_looping(sound, true), SULFUR_STATUS_UNSUPPORTED);
+    assert_int_equal(sulfur_audio_source_stream_writable(source, NULL), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_audio_source_stream_writable(source, &frames), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(frames, 8U);
+
+    int16_t pcm[6] = {16384, 8192, 4096, 2048, 1024, 512};
+    sulfur_audio_buffer_view samples = {.format = mono_format(SULFUR_AUDIO_SAMPLE_S16), .planes = {pcm}, .frames = 6U};
+    size_t written = 99U;
+    assert_int_equal(sulfur_audio_source_stream_write(source, NULL, &written), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(written, 0U);
+    assert_int_equal(sulfur_audio_source_stream_write(source, &samples, NULL), SULFUR_STATUS_INVALID_ARGUMENT);
+    sulfur_audio_buffer_view other_rate = samples;
+    other_rate.format.sample_rate = 44100U;
+    assert_int_equal(sulfur_audio_source_stream_write(source, &other_rate, &written), SULFUR_STATUS_UNSUPPORTED);
+    assert_int_equal(sulfur_audio_source_stream_write(source, &samples, &written), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(written, 6U);
+    assert_int_equal(sulfur_audio_source_stream_write(source, &samples, &written), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(written, 2U);
+    assert_int_equal(sulfur_audio_source_stream_writable(source, &frames), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(frames, 0U);
+
+    float output[16];
+    sulfur_audio_buffer_view view = mono_view(output, 10U);
+    assert_int_equal(sulfur_audio_sound_start(sound, 0U), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_sound_render(sound, 0U, &view), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(output[0], 0.5f, 0.0f);
+    assert_float_equal(output[5], 1.0f / 64.0f, 0.0f);
+    assert_float_equal(output[6], 0.5f, 0.0f);
+    assert_float_equal(output[7], 0.25f, 0.0f);
+    assert_float_equal(output[8], 0.0f, 0.0f);
+    assert_float_equal(output[9], 0.0f, 0.0f);
+    sulfur_audio_sound_status status;
+    assert_int_equal(sulfur_audio_sound_get_status(sound, &status), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(status.state, SULFUR_AUDIO_SOUND_PLAYING);
+    assert_int_equal(status.starved_frames, 2U);
+    assert_int_equal(status.duration_frames, 0U);
+    assert_false(status.ended);
+
+    samples.frames = 3U;
+    assert_int_equal(sulfur_audio_source_stream_write(source, &samples, &written), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_source_stream_end(source), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_source_stream_write(source, &samples, &written), SULFUR_STATUS_INVALID_ARGUMENT);
+    view.frames = 5U;
+    assert_int_equal(sulfur_audio_sound_render(sound, 10U, &view), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(output[0], 0.5f, 0.0f);
+    assert_float_equal(output[2], 0.125f, 0.0f);
+    assert_float_equal(output[3], 0.0f, 0.0f);
+    assert_event(sound, SULFUR_AUDIO_SOUND_EVENT_STARTED, 0U);
+    assert_event(sound, SULFUR_AUDIO_SOUND_EVENT_ENDED, 13U);
+    assert_int_equal(sulfur_audio_sound_get_status(sound, &status), SULFUR_STATUS_SUCCESS);
+    assert_true(status.ended);
+    assert_int_equal(status.starved_frames, 2U);
+
+    assert_int_equal(sulfur_audio_source_stream_clear(source), SULFUR_STATUS_SUCCESS);
+    samples.frames = 4U;
+    assert_int_equal(sulfur_audio_source_stream_write(source, &samples, &written), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(written, 4U);
+    assert_int_equal(sulfur_audio_sound_start(sound, 20U), SULFUR_STATUS_SUCCESS);
+    view.frames = 4U;
+    assert_int_equal(sulfur_audio_sound_render(sound, 18U, &view), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(output[1], 0.0f, 0.0f);
+    assert_float_equal(output[2], 0.5f, 0.0f);
+    assert_float_equal(output[3], 0.25f, 0.0f);
+    assert_int_equal(sulfur_audio_sound_render(sound, 30U, &view), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(output[0], 0.0f, 0.0f);
+    assert_int_equal(sulfur_audio_source_stream_writable(source, &frames), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(frames, 8U);
+    assert_int_equal(sulfur_audio_source_stream_starved(source, &starved), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(starved, 6U);
+    sulfur_audio_sound_destroy(sound);
+
+    assert_int_equal(sulfur_audio_source_create_stream(&format, 4U, &source), SULFUR_STATUS_SUCCESS);
+    float direct[4];
+    view.frames = 4U;
+    view.planes[0] = direct;
+    assert_int_equal(sulfur_audio_source_read(source, &view, &frames), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(frames, 4U);
+    assert_int_equal(sulfur_audio_source_stream_end(source), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_source_read(source, &view, &frames), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(frames, 0U);
+    sulfur_audio_source_destroy(source);
+}
+
 static sulfur_audio_sound *stereo_sound(void)
 {
     float samples[8] = {0.0f};
@@ -1546,6 +1775,8 @@ int main(void)
         cmocka_unit_test(test_synth_notes),
         cmocka_unit_test(test_synth_contract),
         cmocka_unit_test(test_spatial_state),
+        cmocka_unit_test(test_parameter_ramps),
+        cmocka_unit_test(test_streamed_sound),
         cmocka_unit_test(test_elements),
         cmocka_unit_test(test_layout_panning),
         cmocka_unit_test(test_channel_rendering),

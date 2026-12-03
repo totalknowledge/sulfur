@@ -175,7 +175,7 @@ cc_binary(
         "nurbs/SulfurNurbs.x3d",
     ],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
-    deps = ["//:sulfur_animation", "//:sulfur_event", "//:sulfur_format_svg", "//:sulfur_format_x3d_static_scene", "//:sulfur_graphics", "//:sulfur_graphics_scene",
+    deps = ["//:sulfur_animation", "//:sulfur_audio", "//:sulfur_audio_pipewire", "//:sulfur_event", "//:sulfur_network", "//:sulfur_format_svg", "//:sulfur_format_x3d_static_scene", "//:sulfur_graphics", "//:sulfur_graphics_scene",
             ":x3d_remote", "//:sulfur_input", "//:sulfur_math_native", "//:sulfur_ui", "//:sulfur_window", "//tests/integration:visual_options"],
     linkopts = ["-lpthread"],
     visibility = ["//examples:__pkg__", "//tests/integration/graphics:__pkg__"],
