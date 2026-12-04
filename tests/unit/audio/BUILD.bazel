@@ -103,3 +103,11 @@ cc_test(
         "//conditions:default": [],
     }),
 )
+
+cc_test(
+    name = "oar_validation_test",
+    srcs = ["oar_validation_test.c"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    deps = ["//:sulfur_audio", "@cmocka//:cmocka"],
+    linkstatic = True,
+)

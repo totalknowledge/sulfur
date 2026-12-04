@@ -3962,7 +3962,7 @@ lifecycle, failure cleanup, isolation and destruction order without
 operating-system audio services.
 
 ```bash
-bazel test //tests/unit/audio:audio_test //tests/unit/audio:renderer_test //tests/unit/audio:ambisonics_test //tests/unit/audio:hrtf_test //tests/unit/audio:binaural_test //tests/unit/audio:post_test
+bazel test //tests/unit/audio:audio_test //tests/unit/audio:renderer_test //tests/unit/audio:ambisonics_test //tests/unit/audio:hrtf_test //tests/unit/audio:binaural_test //tests/unit/audio:post_test //tests/unit/audio:oar_validation_test
 ```
 
 ### Audio files
@@ -4113,6 +4113,25 @@ elements, BS.2051 loudspeaker layouts and their loudspeaker renderers are
 implemented, and so are scene-based Ambisonics elements and their loudspeaker
 decoding, and binaural rendering of all three. The IAMF and X3D adapters
 are planned.
+
+### OAR reference validation
+
+`//tests/unit/audio:oar_validation_test` checks the renderer against
+properties that OAR v1.0.0 states. It does not compare against OAR output
+files, because Sulfur ships no reference audio. The checks are:
+
+| OAR property | What the test verifies |
+| --- | --- |
+| Loudspeaker layouts | Every standard layout lists the BS.2051 and IAMF channel order, including 9.1.6, 7.1.5.4 and 22.2 |
+| Channel-based identity | A bed rendered to its own layout passes through unchanged, and every LFE channel feeds the target LFE |
+| Static height downmix | 7.1.4 to 7.1.2 gives Ltf2 = Ltf4 + 0.707 Ltb and the same on the right |
+| Object distance zones | Gains at a distance of 1 or more match direction-only VBAP, gains inside the head keep unit power and leave the LFE silent, the 0.5, 0.9 and 1.0 zone edges are continuous, and distance 0 spreads evenly |
+| Asymmetric layers | 7.1.2 keeps elevated sources in the top front pair within 45 degrees of azimuth and fades them to the main layer behind |
+| Ambisonics conventions | ACN index to order and degree, and third-order SN3D harmonics against closed forms |
+| Binaural object rendering | Distances from 0.1 out give identical output, closer sources collapse toward a centred image, and a head turn matches the same relative source direction |
+| Mix linearity | Two objects rendered together equal the sum of each rendered alone |
+| Loudness | EBU Tech 3341 style cases: -23 and -33 LUFS sine at 44.1, 48 and 96 kHz, relative and absolute gating, a level step, and 5.1 channel weights |
+| True-peak ceiling | The limiter holds 7.1.4 sines from 50 Hz to 19 kHz at -1 dBTP within the meter's 0.2 dB oversampling tolerance |
 
 ### Real-time execution
 
