@@ -3536,6 +3536,37 @@ listener until then):
 - A sound with `spatialize` false keeps its attenuation but is placed at
   distance 0, so it plays from every speaker equally.
 
+### Motion and Doppler
+
+`sulfur_audio_renderer_enable_motion` gives every object-based element a
+propagation delay, so sound takes time to travel and a moving source or
+listener changes its pitch. A `sulfur_audio_motion` holds the
+`speed_of_sound` in the caller's units per second, a `doppler_factor` that
+scales the delay, and the longest delay in `max_delay_seconds`.
+`sulfur_audio_motion_default` uses 343 units per second, a factor of 1 and
+one second, which suits metres. A factor of 0 removes the delay and the
+pitch change.
+
+Each block the renderer measures how far the sound travels: from the sound's
+position to the listener for an element that follows its sound, or the
+element's polar distance times the listener's loudspeaker distance. The
+delay is that distance divided by the speed of sound and multiplied by the
+factor. The renderer writes the element's samples into a delay line and reads
+them back with cubic Hermite interpolation while the delay glides linearly
+across the block. A delay that grows plays lower and one that shrinks plays
+higher, so a source receding at a tenth of the speed of sound plays at nine
+tenths of its pitch. The delay changes by at most three quarters of a frame
+per frame, which bounds the pitch between a quarter and one and three
+quarters of the original, so a jump in position glides instead of clicking.
+A sound with `spatialize` false travels no distance.
+
+Enabling motion allocates one delay line for each element the renderer can
+hold, so call it on the control side, and call it again to change the
+settings. `sulfur_audio_renderer_disable_motion` frees the delay lines and
+`sulfur_audio_renderer_get_motion` reports the settings and whether motion
+is on. Rendering with motion neither allocates nor blocks. An element added
+to the renderer starts with an empty delay line at its current delay.
+
 ### Scene integration
 
 `//:sulfur_scene_audio`, staged as `libsulfur-scene-audio` with the
@@ -3673,7 +3704,7 @@ lifecycle, failure cleanup, isolation and destruction order without
 operating-system audio services.
 
 ```bash
-bazel test //tests/unit/audio:audio_test
+bazel test //tests/unit/audio:audio_test //tests/unit/audio:renderer_test
 ```
 
 ### Audio files

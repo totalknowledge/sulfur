@@ -379,6 +379,18 @@ sulfur_status sulfur_audio_renderer_element_count(const sulfur_audio_renderer *r
 sulfur_status sulfur_audio_renderer_render(sulfur_audio_renderer *renderer, uint64_t frame,
                                            const sulfur_audio_buffer_view *destination);
 
+typedef struct sulfur_audio_motion {
+    double speed_of_sound;
+    double doppler_factor;
+    double max_delay_seconds;
+} sulfur_audio_motion;
+
+sulfur_audio_motion sulfur_audio_motion_default(void);
+sulfur_status sulfur_audio_renderer_enable_motion(sulfur_audio_renderer *renderer, const sulfur_audio_motion *motion);
+sulfur_status sulfur_audio_renderer_disable_motion(sulfur_audio_renderer *renderer);
+sulfur_status sulfur_audio_renderer_get_motion(const sulfur_audio_renderer *renderer, sulfur_audio_motion *motion,
+                                               bool *enabled);
+
 typedef struct sulfur_audio_synth sulfur_audio_synth;
 
 sulfur_status sulfur_audio_synth_create(const sulfur_audio_format *format, size_t voice_count, size_t event_capacity,
