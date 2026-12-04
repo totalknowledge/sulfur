@@ -1,0 +1,69 @@
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+
+licenses(["notice"])
+
+exports_files(["COPYING.Xiph"])
+
+cc_library(
+    name = "private_headers",
+    hdrs = glob([
+        "include/share/*.h",
+        "src/libFLAC/include/private/*.h",
+        "src/libFLAC/include/protected/*.h",
+        "src/libFLAC/deduplication/*.c",
+    ]),
+    includes = ["include", "src/libFLAC/include"],
+)
+
+cc_library(
+    name = "flac",
+    srcs = [
+        "src/libFLAC/bitmath.c",
+        "src/libFLAC/bitreader.c",
+        "src/libFLAC/bitwriter.c",
+        "src/libFLAC/cpu.c",
+        "src/libFLAC/crc.c",
+        "src/libFLAC/fixed.c",
+        "src/libFLAC/float.c",
+        "src/libFLAC/format.c",
+        "src/libFLAC/lpc.c",
+        "src/libFLAC/md5.c",
+        "src/libFLAC/memory.c",
+        "src/libFLAC/metadata_iterators.c",
+        "src/libFLAC/metadata_object.c",
+        "src/libFLAC/ogg_decoder_aspect.c",
+        "src/libFLAC/ogg_encoder_aspect.c",
+        "src/libFLAC/ogg_helper.c",
+        "src/libFLAC/ogg_mapping.c",
+        "src/libFLAC/stream_decoder.c",
+        "src/libFLAC/stream_encoder.c",
+        "src/libFLAC/stream_encoder_framing.c",
+        "src/libFLAC/window.c",
+    ],
+    hdrs = glob(["include/FLAC/*.h"]),
+    copts = ["-w"],
+    includes = ["include"],
+    local_defines = [
+        "CPU_IS_BIG_ENDIAN=0",
+        "CPU_IS_LITTLE_ENDIAN=1",
+        "ENABLE_64_BIT_WORDS=1",
+        "FLAC__HAS_OGG=1",
+        "FLAC__HAS_X86INTRIN=0",
+        "FLAC__HAS_NEONINTRIN=0",
+        "FLAC__HAS_A64NEONINTRIN=0",
+        "FLAC__NO_ASM",
+        "HAVE_LROUND=1",
+        "HAVE_STDINT_H",
+        "HAVE_INTTYPES_H",
+        "HAVE_STRING_H",
+        "HAVE_STDLIB_H",
+        "HAVE_FSEEKO",
+        "_GNU_SOURCE",
+        "PACKAGE_VERSION=\\\"1.5.0\\\"",
+    ],
+    defines = ["FLAC__NO_DLL"],
+    linkopts = ["-lm"],
+    implementation_deps = [":private_headers"],
+    deps = ["@ogg"],
+    visibility = ["//visibility:public"],
+)

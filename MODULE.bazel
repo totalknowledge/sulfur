@@ -252,6 +252,14 @@ http_archive(
 )
 
 http_archive(
+    name = "flac",
+    urls = ["https://downloads.xiph.org/releases/flac/flac-1.5.0.tar.xz"],
+    sha256 = "f2c1c76592a82ffff8413ba3c4a1299b6c7ab06c734dee03fd88630485c2b920",
+    strip_prefix = "flac-1.5.0",
+    build_file = "//tools/dependencies/flac:BUILD.flac.bazel",
+)
+
+http_archive(
     name = "expat",
     urls = ["https://github.com/libexpat/libexpat/releases/download/R_2_10_0/expat-2.10.0.tar.xz"],
     sha256 = "c624ba2998fc65df1163a49641ff3f9ab73138b11641d92c86bee0fb01b1bc7f",

@@ -4214,6 +4214,22 @@ Vorbis order. Opus decoders predict band energies from earlier packets, so
 the first frames after a seek can differ slightly in level from continuous
 decoding.
 
+`//:sulfur_format_audio_flac` with `<sulfur/format/audio/flac.h>` reads and
+writes FLAC through libFLAC (BSD-3-Clause; the GPL command-line tools in the
+same release are not built). `sulfur_audio_flac_codec` decodes native FLAC,
+with or without a leading ID3v2 tag, and Ogg FLAC. Files of up to 16 bits
+decode as interleaved `S16` and deeper files as `S32`, both shifted to full
+scale, so decoding is exact. Seeking is sample-accurate. Channels follow the
+FLAC defaults, mono front center through 7.1, unless a
+`WAVEFORMATEXTENSIBLE_CHANNEL_MASK` comment gives a speaker mask, which maps
+like WAV. Encoding writes native FLAC with `U8` as 8 bits, `S16` as 16 bits,
+`S32` as 32 bits, and 24-bit or float input as 24 bits. Channels that match
+the default order are reordered; other positioned channels must follow the
+speaker mask order and are described by the mask comment. More than eight
+channels return `SULFUR_STATUS_UNSUPPORTED`. `quality` selects compression
+levels 0 to 8, default 5. The encoder rewrites STREAMINFO when it finishes,
+so the output carries the total length and MD5 signature.
+
 ```bash
 bazel test //tests/unit/format:audio_test
 ```

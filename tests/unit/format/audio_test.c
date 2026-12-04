@@ -75,11 +75,12 @@ static void test_codec_list(void **state)
     (void)state;
     size_t count = 0U;
     const sulfur_audio_codec *const *codecs = sulfur_format_audio_codecs(&count);
-    assert_int_equal(count, 4U);
+    assert_int_equal(count, 5U);
     assert_ptr_equal(codecs[0], sulfur_audio_wav_codec());
     assert_ptr_equal(codecs[1], sulfur_audio_midi_codec());
     assert_ptr_equal(codecs[2], sulfur_audio_vorbis_codec());
     assert_ptr_equal(codecs[3], sulfur_audio_opus_codec());
+    assert_ptr_equal(codecs[4], sulfur_audio_flac_codec());
     assert_ptr_equal(sulfur_format_audio_codecs(NULL), codecs);
 }
 
@@ -969,6 +970,122 @@ static void test_opus_round_trip(void **state)
                      SULFUR_STATUS_UNSUPPORTED);
 }
 
+static void flac_exact(sulfur_audio_sample_type sample_type, uint32_t channel_count,
+                       const sulfur_audio_channel *channels, size_t frames)
+{
+    sulfur_audio_format format = make_format(sample_type, SULFUR_AUDIO_INTERLEAVED, channel_count, channels);
+    size_t frame_size = 0U;
+    sulfur_audio_format_frame_size(&format, &frame_size);
+    unsigned char *original = malloc(frames * frame_size);
+    assert_non_null(original);
+    size_t sample_size = frame_size / channel_count;
+    uint32_t seed = 12345U;
+    for (size_t frame = 0U; frame < frames; frame++) {
+        for (uint32_t channel = 0U; channel < channel_count; channel++) {
+            seed = seed * 1103515245U + 12345U;
+            double value = 0.6 * sin((double)frame * (0.01 + 0.003 * channel)) + 0.01 * (double)(seed >> 16U) / 65536.0;
+            int32_t scaled = (int32_t)(value * 2147483647.0);
+            unsigned char *sample = original + frame * frame_size + channel * sample_size;
+            if (sample_type == SULFUR_AUDIO_SAMPLE_U8) {
+                sample[0] = (unsigned char)((scaled >> 24) + 128);
+            } else {
+                for (size_t byte = 0U; byte < sample_size; byte++) {
+                    sample[byte] = (unsigned char)((uint32_t)scaled >> (8U * (4U - sample_size + byte)));
+                }
+            }
+        }
+    }
+    sulfur_audio_buffer_view source = {.format = format, .planes = {original}, .frames = frames};
+    sulfur_audio_encoder *encoder = NULL;
+    assert_int_equal(sulfur_audio_encoder_create(sulfur_audio_flac_codec(), &format, &encoder), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_encoder_write(encoder, &source), SULFUR_STATUS_SUCCESS);
+    const void *data = NULL;
+    size_t size = 0U;
+    assert_int_equal(sulfur_audio_encoder_finish(encoder, &data, &size), SULFUR_STATUS_SUCCESS);
+    assert_true(size < frames * frame_size);
+    size_t codec_count = 0U;
+    const sulfur_audio_codec *const *codecs = sulfur_format_audio_codecs(&codec_count);
+    sulfur_audio_decoder *decoder = NULL;
+    assert_int_equal(sulfur_audio_decoder_open(codecs, codec_count, data, size, &decoder), SULFUR_STATUS_SUCCESS);
+    sulfur_audio_decoder_info info;
+    sulfur_audio_decoder_get_info(decoder, &info);
+    assert_ptr_equal(info.codec, sulfur_audio_flac_codec());
+    assert_int_equal(info.frame_count, frames);
+    assert_memory_equal(info.format.channels, channels, channel_count * sizeof(channels[0]));
+    sulfur_audio_resource *resource = NULL;
+    assert_int_equal(sulfur_audio_decoder_create_resource(decoder, &format, &resource), SULFUR_STATUS_SUCCESS);
+    sulfur_audio_buffer_view decoded;
+    sulfur_audio_resource_get_view(resource, &decoded);
+    assert_int_equal(decoded.frames, frames);
+    assert_memory_equal(decoded.planes[0], original, frames * frame_size);
+
+    assert_int_equal(sulfur_audio_decoder_seek(decoder, frames / 3U), SULFUR_STATUS_SUCCESS);
+    unsigned char *chunk = malloc(500U * frame_size);
+    assert_non_null(chunk);
+    sulfur_audio_buffer_view chunk_view = {.format = format, .planes = {chunk}, .frames = 500U};
+    size_t read = 0U;
+    assert_int_equal(sulfur_audio_decoder_read(decoder, &chunk_view, &read), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(read, 500U);
+    assert_memory_equal(chunk, original + frames / 3U * frame_size, 500U * frame_size);
+    assert_int_equal(sulfur_audio_decoder_seek(decoder, frames), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_decoder_read(decoder, &chunk_view, &read), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(read, 0U);
+    assert_int_equal(sulfur_audio_decoder_seek(decoder, frames + 1U), SULFUR_STATUS_INVALID_RANGE);
+    assert_int_equal(sulfur_audio_decoder_seek(decoder, 7U), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_decoder_read(decoder, &chunk_view, &read), SULFUR_STATUS_SUCCESS);
+    assert_memory_equal(chunk, original + 7U * frame_size, 500U * frame_size);
+    free(chunk);
+    sulfur_audio_resource_destroy(resource);
+    sulfur_audio_decoder_destroy(decoder);
+    sulfur_audio_encoder_destroy(encoder);
+    free(original);
+}
+
+static void test_flac_lossless(void **state)
+{
+    (void)state;
+    static const sulfur_audio_channel mono[] = {SULFUR_AUDIO_CHANNEL_FRONT_CENTER};
+    static const sulfur_audio_channel surround[] = {
+        SULFUR_AUDIO_CHANNEL_FRONT_LEFT,    SULFUR_AUDIO_CHANNEL_FRONT_RIGHT, SULFUR_AUDIO_CHANNEL_FRONT_CENTER,
+        SULFUR_AUDIO_CHANNEL_LOW_FREQUENCY, SULFUR_AUDIO_CHANNEL_BACK_LEFT,   SULFUR_AUDIO_CHANNEL_BACK_RIGHT,
+    };
+    static const sulfur_audio_channel heights[] = {
+        SULFUR_AUDIO_CHANNEL_FRONT_LEFT,
+        SULFUR_AUDIO_CHANNEL_FRONT_RIGHT,
+        SULFUR_AUDIO_CHANNEL_TOP_FRONT_LEFT,
+        SULFUR_AUDIO_CHANNEL_TOP_FRONT_RIGHT,
+    };
+    flac_exact(SULFUR_AUDIO_SAMPLE_S16, 2U, stereo, 20000U);
+    flac_exact(SULFUR_AUDIO_SAMPLE_S24, 6U, surround, 9000U);
+    flac_exact(SULFUR_AUDIO_SAMPLE_U8, 1U, mono, 5000U);
+    flac_exact(SULFUR_AUDIO_SAMPLE_S32, 4U, heights, 7000U);
+
+    static const sulfur_audio_channel reversed[] = {SULFUR_AUDIO_CHANNEL_TOP_FRONT_LEFT, SULFUR_AUDIO_CHANNEL_FRONT_LEFT};
+    sulfur_audio_format unordered = make_format(SULFUR_AUDIO_SAMPLE_S16, SULFUR_AUDIO_INTERLEAVED, 2U, reversed);
+    sulfur_audio_encoder *encoder = NULL;
+    assert_int_equal(sulfur_audio_encoder_create(sulfur_audio_flac_codec(), &unordered, &encoder),
+                     SULFUR_STATUS_UNSUPPORTED);
+
+    round_trip trip = {
+        .codec = sulfur_audio_flac_codec(),
+        .sample_rate = 96000U,
+        .channel_count = 2U,
+        .channels = stereo,
+        .frames = 40000U,
+        .decoded_rate = 96000U,
+        .tone_ratio = 0.999,
+        .level_tolerance = 0.001,
+        .options = {.quality = 1.0f},
+    };
+    check_round_trip(&trip, NULL, NULL);
+
+    const unsigned char broken[] = {'f', 'L', 'a', 'C', 0x80, 0x00, 0x00, 0x05, 1, 2, 3, 4, 5};
+    sulfur_audio_decoder *decoder = NULL;
+    const sulfur_audio_codec *flac[] = {sulfur_audio_flac_codec()};
+    assert_int_equal(sulfur_audio_decoder_open(flac, 1U, broken, sizeof(broken), &decoder),
+                     SULFUR_STATUS_INVALID_ARGUMENT);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
@@ -985,6 +1102,7 @@ int main(void)
         cmocka_unit_test(test_midi_decoding),
         cmocka_unit_test(test_vorbis_round_trip),
         cmocka_unit_test(test_opus_round_trip),
+        cmocka_unit_test(test_flac_lossless),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);
 }
