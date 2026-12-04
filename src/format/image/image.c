@@ -167,6 +167,7 @@ void sulfur_image_destroy(sulfur_image *image)
     free(image->data_pixels);
     free(image->mip_offsets);
     free(image->pixels);
+    sulfur_image_destroy(image->gpu_variant);
     free(image);
 }
 
@@ -1704,7 +1705,254 @@ static unsigned replicate_bits(unsigned value, unsigned width, unsigned target)
     return expanded >> (bits - target);
 }
 
-static bool uastc_decode_block(const uint8_t block[16], bool srgb, uint8_t pixels[16][4])
+
+typedef struct bc7_partition {
+    uint32_t subsets;
+    uint8_t index, anchors[3];
+} bc7_partition;
+
+static const bc7_partition bc7_uastc_two[] = {
+    {0x50505050U,  0, {0,15}},
+    {0x40404040U,  1, {0,15}},
+    {0x54545454U,  2, {0,15}},
+    {0x54505040U,  3, {0,15}},
+    {0x50404000U,  4, {0,15}},
+    {0x55545450U,  5, {0,15}},
+    {0x55545040U,  6, {0,15}},
+    {0x54504000U,  7, {0,15}},
+    {0x50400000U,  8, {0,15}},
+    {0x55555450U,  9, {0,15}},
+    {0x55544000U, 10, {0,15}},
+    {0x54400000U, 11, {0,15}},
+    {0x55555440U, 12, {0,15}},
+    {0x55550000U, 13, {0,15}},
+    {0x55555500U, 14, {0,15}},
+    {0x55000000U, 15, {0,15}},
+    {0x00004054U, 17, {0,2}},
+    {0x15010000U, 18, {0,8}},
+    {0x00405054U, 19, {0,2}},
+    {0x00004050U, 20, {0,2}},
+    {0x15050100U, 21, {0,8}},
+    {0x05010000U, 22, {0,8}},
+    {0x40505054U, 23, {0,15}},
+    {0x00404050U, 24, {0,2}},
+    {0x05010100U, 25, {0,8}},
+    {0x14141414U, 26, {0,2}},
+    {0x00555500U, 29, {0,8}},
+    {0x44444444U, 32, {0,15}},
+    {0x55005500U, 33, {0,15}},
+    {0x50410514U, 52, {0,15}},
+};
+
+static const bc7_partition bc7_uastc_three[] = {
+    {0xa5a50000U,  4, {0,8,15}},
+    {0xaa550000U,  8, {0,8,15}},
+    {0xaa555500U,  9, {0,8,15}},
+    {0xaaaa5500U, 10, {0,6,15}},
+    {0x90909090U, 11, {0,6,15}},
+    {0x94949494U, 12, {0,6,15}},
+    {0xa4a4a4a4U, 13, {0,5,15}},
+    {0xa8a85454U, 20, {0,3,15}},
+    {0x24242424U, 35, {0,5,10}},
+    {0x00aa5500U, 36, {0,6,10}},
+    {0xa05050a0U, 57, {0,10,15}},
+};
+
+static const bc7_partition bc7_uastc_split[] = {
+    {0xaaaa5500U, 10, {0,6,15}},
+    {0x90909090U, 11, {0,6,15}},
+    {0xaa685050U,  0, {0,3,15}},
+    {0x5a5a4200U,  2, {0,15,8}},
+    {0xaa550000U,  8, {0,8,15}},
+    {0xa4a4a4a4U, 13, {0,5,15}},
+    {0x6a5a5040U,  1, {0,3,8}},
+    {0x5090a0a8U, 33, {0,15,3}},
+    {0x500aa550U, 40, {0,15,6}},
+    {0xa8a85454U, 20, {0,3,15}},
+    {0x6a6a4040U, 21, {0,3,8}},
+    {0xa0a5a5a0U, 58, {0,8,15}},
+    {0x5450a0a8U,  3, {0,15,3}},
+    {0xa9a58000U, 32, {0,8,15}},
+    {0x96000000U, 59, {0,13,15}},
+    {0xa8a09050U, 34, {0,3,15}},
+    {0xa8a85454U, 20, {0,3,15}},
+    {0xa9a59450U, 14, {0,3,15}},
+    {0x6a5a0200U, 31, {0,15,8}},
+};
+
+typedef struct bc7_mode {
+    uint8_t subsets, partition_bits, rgb_bits, alpha_bits, weight_bits;
+    bool endpoint_bits, subset_bits, dual_plane;
+} bc7_mode;
+
+static const bc7_mode bc7_modes[] = {
+    [1] = {2,6,6,0,3,false,true,false},
+    [2] = {3,6,5,0,2,false,false,false},
+    [3] = {2,6,7,0,2,true,false,false},
+    [5] = {1,0,7,8,2,false,false,true},
+    [6] = {1,0,7,7,4,true,false,false},
+    [7] = {2,6,5,5,2,true,false,false},
+};
+
+static void bc7_write_bits(uint8_t bytes[16], unsigned *position, unsigned value, unsigned count)
+{
+    while (count != 0) {
+        const unsigned offset = *position & 7;
+        const unsigned available = 8 - offset;
+        const unsigned chunk = count < available ? count : available;
+        bytes[*position >> 3] |= (uint8_t)((value & ((1U << chunk) - 1)) << offset);
+        value >>= chunk;
+        *position += chunk;
+        count -= chunk;
+    }
+}
+
+static void bc7_write_block(uint8_t bytes[16], unsigned index, const bc7_partition *partition, unsigned rotation,
+    const uint8_t endpoints[3][4][2], const uint8_t pbits[3][2], const uint8_t weights[2][16])
+{
+    const bc7_mode *mode = &bc7_modes[index];
+    unsigned position = 0, anchors = 0;
+    memset(bytes, 0, 16);
+    bc7_write_bits(bytes, &position, 1U << index, index + 1);
+    bc7_write_bits(bytes, &position, partition->index, mode->partition_bits);
+    if (mode->dual_plane) {
+        bc7_write_bits(bytes, &position, rotation, 2);
+    }
+    for (unsigned c = 0; c < 4; ++c) {
+        const unsigned bits = c == 3 ? mode->alpha_bits : mode->rgb_bits;
+        for (unsigned subset = 0; subset < mode->subsets; ++subset) {
+            for (unsigned end = 0; end < 2; ++end) {
+                bc7_write_bits(bytes, &position, endpoints[subset][c][end], bits);
+            }
+        }
+    }
+    for (unsigned subset = 0; subset < mode->subsets; ++subset) {
+        anchors |= 1U << partition->anchors[subset];
+        if (mode->subset_bits || mode->endpoint_bits) {
+            bc7_write_bits(bytes, &position, pbits[subset][0], 1);
+        }
+        if (mode->endpoint_bits) {
+            bc7_write_bits(bytes, &position, pbits[subset][1], 1);
+        }
+    }
+    for (unsigned plane = 0; plane < 1U + mode->dual_plane; ++plane) {
+        for (unsigned i = 0; i < 16; ++i) {
+            bc7_write_bits(bytes, &position, weights[plane][i], mode->weight_bits - ((anchors >> i) & 1U));
+        }
+    }
+}
+
+static void bc7_solid_color(uint8_t bytes[16], const uint8_t rgba[4])
+{
+    static const uint8_t weights[2][16] = {{1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1}, {0}};
+    uint8_t endpoints[3][4][2] = {0};
+    for (unsigned c = 0; c < 3; ++c) {
+        const int value = rgba[c];
+        endpoints[0][c][0] = (uint8_t)(value >> 1);
+        endpoints[0][c][1] = (uint8_t)((value >> 1) + (value < 128 && (value & 1)) -
+            (value >= 128 && (value & 1) == 0));
+    }
+    endpoints[0][3][0] = endpoints[0][3][1] = rgba[3];
+    bc7_write_block(bytes, 5, &(const bc7_partition){0}, 0, endpoints, (const uint8_t[3][2]){{0}}, weights);
+}
+
+static void bc7_quantize(const bc7_mode *mode, uint8_t endpoints[4][2], uint8_t pbits[2])
+{
+    const unsigned channels = mode->alpha_bits != 0 ? 4 : 3;
+    const bool extra = mode->subset_bits || mode->endpoint_bits;
+    unsigned best[2] = {UINT32_MAX, UINT32_MAX};
+    uint8_t quantized[4][2] = {0};
+    for (unsigned p = 0; p < 1U + extra; ++p) {
+        uint8_t candidate[4][2];
+        unsigned errors[2] = {0};
+        for (unsigned c = 0; c < channels; ++c) {
+            const unsigned bits = (c == 3 ? mode->alpha_bits : mode->rgb_bits) + extra;
+            const unsigned scale = (1U << bits) - 1;
+            for (unsigned end = 0; end < 2; ++end) {
+                const unsigned value = endpoints[c][end];
+                unsigned q = !extra ? (value * scale + 127) / 255 : (value * scale + 255 - p * 255) / 510;
+                if (extra) {
+                    if (q > scale / 2) {
+                        q = scale / 2;
+                    }
+                    q = q * 2 + p;
+                }
+                const int error = (int)replicate_bits(q, bits, 8) - (int)value;
+                errors[end] += (unsigned)(error * error);
+                if (c == 3 && (value == 0 || value == 255) && error != 0 && extra) {
+                    errors[end] += 512;
+                }
+                candidate[c][end] = (uint8_t)(q >> extra);
+            }
+        }
+        for (unsigned end = 0; end < 2; ++end) {
+            const unsigned error = mode->subset_bits ? errors[0] + errors[1] : errors[end];
+            if (error < best[end]) {
+                best[end] = error;
+                pbits[end] = (uint8_t)p;
+                for (unsigned c = 0; c < channels; ++c) {
+                    quantized[c][end] = candidate[c][end];
+                }
+            }
+        }
+    }
+    memcpy(endpoints, quantized, sizeof(quantized));
+}
+
+static void uastc_encode_bc7(uint8_t bytes[16], unsigned index, unsigned pattern, uint32_t subsets,
+    unsigned second_channel, const uint8_t source_endpoints[3][4][2], uint8_t weights[2][16], bool alpha)
+{
+    static const uint8_t modes[] = {6,3,1,2,3,6,5,2,5,7,6,5,6,5,6,6,7,5,6};
+    static const uint8_t to_four_3[] = {0,2,4,6,9,11,13,15};
+    static const uint8_t to_four_5[] = {0,0,1,1,2,2,3,3,4,4,5,5,6,6,6,7,
+        8,9,9,9,10,10,11,11,12,12,13,13,14,14,15,15};
+    const unsigned bc7_index = modes[index];
+    const bc7_mode *mode = &bc7_modes[bc7_index];
+    const bc7_partition *partition = mode->subsets == 1 ? &(const bc7_partition){0} :
+        index == 7 ? &bc7_uastc_split[pattern] : index == 3 ? &bc7_uastc_three[pattern] : &bc7_uastc_two[pattern];
+    const unsigned source_bits = uastc_modes[index].weight_bits;
+    for (unsigned i = 0; i < 16 && source_bits != mode->weight_bits; ++i) {
+        if (bc7_index == 5) {
+            weights[0][i] *= 3;
+            weights[1][i] *= 3;
+        } else {
+            const unsigned value = weights[0][i];
+            weights[0][i] = source_bits == 2 ? (uint8_t)(value * 5) :
+                source_bits == 3 ? to_four_3[value] : to_four_5[value];
+        }
+    }
+    const unsigned rotation = mode->dual_plane && second_channel < 3 ? second_channel + 1 : 0;
+    uint8_t endpoints[3][4][2] = {0}, pbits[3][2] = {0};
+    for (unsigned subset = 0; subset < mode->subsets; ++subset) {
+        const unsigned anchor = partition->anchors[subset];
+        const unsigned source = (subsets >> (anchor * 2)) & 3U;
+        uint8_t *const color_weights = weights[0];
+        const unsigned high = (1U << mode->weight_bits) - 1;
+        const bool swap_color = color_weights[anchor] > high / 2;
+        const bool swap_alpha = mode->dual_plane ? weights[1][anchor] > high / 2 : swap_color;
+        for (unsigned c = 0; c < 4; ++c) {
+            const unsigned chan = rotation == 0 ? c : c == 3 ? rotation - 1 : c == rotation - 1 ? 3 : c;
+            const unsigned swap = c == 3 ? swap_alpha : swap_color;
+            for (unsigned end = 0; end < 2; ++end) {
+                endpoints[subset][c][end] = chan == 3 && !alpha ? 255 : source_endpoints[source][chan][end ^ swap];
+            }
+        }
+        for (unsigned i = 0; i < 16; ++i) {
+            if (((partition->subsets >> (i * 2)) & 3U) == subset) {
+                if (swap_color) {
+                    color_weights[i] = (uint8_t)(high - color_weights[i]);
+                }
+                if (mode->dual_plane && swap_alpha) {
+                    weights[1][i] = (uint8_t)(high - weights[1][i]);
+                }
+            }
+        }
+        bc7_quantize(mode, endpoints[subset], pbits[subset]);
+    }
+    bc7_write_block(bytes, bc7_index, partition, rotation, endpoints, pbits, weights);
+}
+
+static bool uastc_decode_block(const uint8_t block[16], bool srgb, bool alpha, uint8_t pixels[16][4], uint8_t *bc7)
 {
     unsigned index = 0;
     while (index < sizeof(uastc_modes) / sizeof(*uastc_modes) &&
@@ -1723,12 +1971,17 @@ static bool uastc_decode_block(const uint8_t block[16], bool srgb, uint8_t pixel
         for (unsigned i = 1; i < 16; ++i) {
             memcpy(pixels[i], pixels[0], 4);
         }
+        if (bc7 != NULL) {
+            const uint8_t *color = pixels[0];
+            bc7_solid_color(bc7, (const uint8_t[]){color[0], color[1], color[2], alpha ? color[3] : 255});
+        }
         return true;
     }
     position += mode->hints;
     uint32_t partitions = 0;
+    unsigned pattern = 0;
     if (mode->subsets > 1) {
-        const unsigned pattern = uastc_read(block, &position, mode->subsets == 3 ? 4 : 5);
+        pattern = uastc_read(block, &position, mode->subsets == 3 ? 4 : 5);
         const uint32_t *table = mode->subsets == 3 ? uastc_three_subsets :
             index == 7 ? uastc_mode7_subsets : uastc_two_subsets;
         const unsigned count = mode->subsets == 3 ? 11 : index == 7 ? 19 : 30;
@@ -1773,6 +2026,7 @@ static bool uastc_decode_block(const uint8_t block[16], bool srgb, uint8_t pixel
             memcpy(endpoints[subset][2], endpoints[subset][0], 2);
         }
     }
+    uint8_t weights[2][16];
     unsigned seen = 0;
     for (unsigned i = 0; i < 16; ++i) {
         const unsigned subset = (partitions >> (i * 2)) & 3U;
@@ -1780,6 +2034,8 @@ static bool uastc_decode_block(const uint8_t block[16], bool srgb, uint8_t pixel
         seen |= 1U << subset;
         const unsigned first = uastc_read(block, &position, bits);
         const unsigned second = mode->dual_plane ? uastc_read(block, &position, bits) : 0;
+        weights[0][i] = (uint8_t)first;
+        weights[1][i] = (uint8_t)second;
         for (unsigned c = 0; c < 4; ++c) {
             unsigned weight = replicate_bits(c == second_channel ? second : first, mode->weight_bits, 6);
             weight += weight > 32;
@@ -1789,11 +2045,14 @@ static bool uastc_decode_block(const uint8_t block[16], bool srgb, uint8_t pixel
             pixels[i][c] = (uint8_t)((lo * (64 - weight) + hi * weight + 32) >> 14);
         }
     }
+    if (position <= 128 && bc7 != NULL) {
+        uastc_encode_bc7(bc7, index, pattern, partitions, second_channel, endpoints, weights, alpha);
+    }
     return position <= 128;
 }
 
 static sulfur_status uastc_decode_level(uint8_t *out, const ktx2_level *level,
-    bool srgb, unsigned channels, const asset_deadline *deadline)
+    bool srgb, unsigned channels, uint8_t *bc7, const asset_deadline *deadline)
 {
     const uint8_t *blocks = level->bytes;
     for (size_t y = 0; y < level->height; y += 4) {
@@ -1803,8 +2062,11 @@ static sulfur_status uastc_decode_level(uint8_t *out, const ktx2_level *level,
         }
         for (size_t x = 0; x < level->width; x += 4, blocks += 16) {
             uint8_t pixels[16][4];
-            if (!uastc_decode_block(blocks, srgb, pixels)) {
+            if (!uastc_decode_block(blocks, srgb, channels == 3, pixels, bc7)) {
                 return SULFUR_STATUS_INVALID_ARGUMENT;
+            }
+            if (bc7 != NULL) {
+                bc7 += 16;
             }
             if (channels != 3) {
                 for (unsigned i = 0; i < 16; ++i) {
@@ -2142,6 +2404,128 @@ static sulfur_status etc1s_decode_level(const etc1s_codebook *book, const ktx2_l
     return SULFUR_STATUS_SUCCESS;
 }
 
+static sulfur_status etc1s_encode_bc7(const uint8_t *rgba, const ktx2_level *level,
+    uint8_t *bc7, const asset_deadline *deadline)
+{
+    static const unsigned interpolation[] = {0, 21, 43, 64};
+    for (size_t y = 0; y < level->height; y += 4) {
+        const sulfur_status status = asset_deadline_status(deadline);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            return status;
+        }
+        for (size_t x = 0; x < level->width; x += 4, bc7 += 16) {
+            const uint8_t *pixels[16];
+            unsigned minimum = UINT32_MAX, maximum = 0, alpha_min = 255, alpha_max = 0;
+            const uint8_t *low = rgba + (y * level->width + x) * 4, *high = low;
+            for (unsigned i = 0; i < 16; ++i) {
+                const size_t col = x + i % 4, row = y + i / 4;
+                const uint8_t *pixel = rgba + 4 * ((row < level->height ? row : level->height - 1) *
+                    level->width + (col < level->width ? col : level->width - 1));
+                pixels[i] = pixel;
+                const unsigned sum = (unsigned)pixel[0] + pixel[1] + pixel[2];
+                if (sum < minimum) {
+                    minimum = sum;
+                    low = pixel;
+                }
+                if (sum > maximum) {
+                    maximum = sum;
+                    high = pixel;
+                }
+                alpha_min = pixel[3] < alpha_min ? pixel[3] : alpha_min;
+                alpha_max = pixel[3] > alpha_max ? pixel[3] : alpha_max;
+            }
+            if (minimum == maximum && alpha_min == alpha_max) {
+                bc7_solid_color(bc7, low);
+                continue;
+            }
+            uint8_t endpoints[3][4][2] = {0}, weights[2][16] = {0};
+            const uint8_t pbits[3][2] = {0};
+            for (unsigned c = 0; c < 3; ++c) {
+                endpoints[0][c][0] = (uint8_t)((low[c] * 127 + 127) / 255);
+                endpoints[0][c][1] = (uint8_t)((high[c] * 127 + 127) / 255);
+            }
+            endpoints[0][3][0] = (uint8_t)alpha_min;
+            endpoints[0][3][1] = (uint8_t)alpha_max;
+            for (unsigned plane = 0; plane < 2; ++plane) {
+                const unsigned begin = plane == 0 ? 0 : 3, end = plane == 0 ? 3 : 4;
+                uint8_t palette[4][4];
+                for (unsigned w = 0; w < 4; ++w) {
+                    for (unsigned c = begin; c < end; ++c) {
+                        const unsigned bits = c == 3 ? 8 : 7;
+                        const unsigned lo = replicate_bits(endpoints[0][c][0], bits, 8);
+                        const unsigned hi = replicate_bits(endpoints[0][c][1], bits, 8);
+                        palette[w][c] = (uint8_t)((lo * (64 - interpolation[w]) + hi * interpolation[w] + 32) / 64);
+                    }
+                }
+                for (unsigned i = 0; i < 16; ++i) {
+                    unsigned best = UINT32_MAX;
+                    for (unsigned w = 0; w < 4; ++w) {
+                        unsigned error = 0;
+                        for (unsigned c = begin; c < end; ++c) {
+                            const int difference = palette[w][c] - pixels[i][c];
+                            error += (unsigned)(difference * difference);
+                        }
+                        if (error < best) {
+                            best = error;
+                            weights[plane][i] = (uint8_t)w;
+                        }
+                    }
+                    if (best > 12U * 12U) {
+                        return SULFUR_STATUS_UNSUPPORTED;
+                    }
+                }
+                if (weights[plane][0] >= 2) {
+                    for (unsigned c = begin; c < end; ++c) {
+                        const uint8_t swap = endpoints[0][c][0];
+                        endpoints[0][c][0] = endpoints[0][c][1];
+                        endpoints[0][c][1] = swap;
+                    }
+                    for (unsigned i = 0; i < 16; ++i) {
+                        weights[plane][i] = (uint8_t)(3 - weights[plane][i]);
+                    }
+                }
+            }
+            bc7_write_block(bc7, 5, &(const bc7_partition){0}, 0, endpoints, pbits, weights);
+        }
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static sulfur_image *basis_bc7_variant(const ktx2_level *levels, uint32_t count, bool srgb, size_t available)
+{
+    const size_t metadata = sizeof(sulfur_image) + ((size_t)count + 1) * sizeof(size_t);
+    if (available < metadata) {
+        return NULL;
+    }
+    available -= metadata;
+    size_t offsets[33] = {0};
+    for (uint32_t i = 0; i < count; ++i) {
+        const size_t columns = (levels[i].width + 3) / 4, rows = (levels[i].height + 3) / 4;
+        if (columns > (available - offsets[i]) / 16 / rows) {
+            return NULL;
+        }
+        offsets[i + 1] = offsets[i] + columns * rows * 16;
+    }
+    sulfur_image *variant = calloc(1, sizeof(*variant));
+    if (variant == NULL) {
+        return NULL;
+    }
+    atomic_init(&variant->references, 1);
+    variant->mip_offsets = malloc(((size_t)count + 1) * sizeof(*offsets));
+    variant->pixels = malloc(offsets[count]);
+    if (variant->mip_offsets == NULL || variant->pixels == NULL) {
+        sulfur_image_destroy(variant);
+        return NULL;
+    }
+    memcpy(variant->mip_offsets, offsets, ((size_t)count + 1) * sizeof(*offsets));
+    variant->mip_count = count;
+    variant->block_width = variant->block_height = 4;
+    variant->info = (sulfur_image_info){.width = (uint32_t)levels[0].width, .height = (uint32_t)levels[0].height,
+        .stride = ((levels[0].width + 3) / 4) * 16, .byte_count = offsets[1], .pixel_format = SULFUR_IMAGE_BC7,
+        .color_encoding = srgb ? SULFUR_IMAGE_COLOR_SRGB : SULFUR_IMAGE_COLOR_LINEAR};
+    return variant;
+}
+
 static sulfur_status decode_ktx2(const uint8_t *bytes, size_t size, const sulfur_image_limits *limits,
     const asset_deadline *deadline, sulfur_image **out)
 {
@@ -2347,6 +2731,9 @@ static sulfur_status decode_ktx2(const uint8_t *bytes, size_t size, const sulfur
     if (image->pixels == NULL || image->mip_offsets == NULL || (scheme == 3 && unpack && scratch == NULL)) {
         status = SULFUR_STATUS_ALLOCATION_FAILED;
     }
+    if (status == SULFUR_STATUS_SUCCESS && ((uastc && channels != 5) || (etc1s && second_channel != 1))) {
+        image->gpu_variant = basis_bc7_variant(levels, count, format->srgb, limits->max_decoded_bytes - offsets[count]);
+    }
     for (uint32_t i = 0; i < count && status == SULFUR_STATUS_SUCCESS; ++i) {
         status = asset_deadline_status(deadline);
         if (status != SULFUR_STATUS_SUCCESS) {
@@ -2354,11 +2741,21 @@ static sulfur_status decode_ktx2(const uint8_t *bytes, size_t size, const sulfur
         }
         const ktx2_level *level = &levels[i];
         uint8_t *destination = image->pixels + offsets[i];
+        sulfur_image *variant = image->gpu_variant;
+        uint8_t *bc7 = variant != NULL ? variant->pixels + variant->mip_offsets[i] : NULL;
         const uint8_t *source = level->bytes;
         if (etc1s) {
             status = etc1s_decode_level(codebook, level, i, second_channel, destination, etc_scratch, deadline);
+            if (status == SULFUR_STATUS_SUCCESS && bc7 != NULL) {
+                status = etc1s_encode_bc7(destination, level, bc7, deadline);
+                if (status == SULFUR_STATUS_UNSUPPORTED) {
+                    sulfur_image_destroy(variant);
+                    image->gpu_variant = NULL;
+                    status = SULFUR_STATUS_SUCCESS;
+                }
+            }
         } else if (uastc) {
-            status = uastc_decode_level(destination, level, format->srgb, channels, deadline);
+            status = uastc_decode_level(destination, level, format->srgb, channels, bc7, deadline);
         } else if (scheme == 3) {
             uint8_t *expanded = unpack ? scratch : destination;
             size_t produced = 0;
@@ -2786,6 +3183,9 @@ bool asset_image_equal(const sulfur_image *a, const sulfur_image *b)
         jpeg_metadata_equal(&a->jpeg, &b->jpeg) &&
         a->webp_components == b->webp_components && a->ktx_components == b->ktx_components &&
         a->mip_count == b->mip_count &&
+        ((a->gpu_variant == NULL && b->gpu_variant == NULL) ||
+         (a->gpu_variant != NULL && b->gpu_variant != NULL &&
+          memcmp(a->gpu_variant->pixels, b->gpu_variant->pixels, a->gpu_variant->mip_offsets[a->mip_count]) == 0)) &&
         memcmp(a->pixels, b->pixels, a->mip_offsets != NULL ? a->mip_offsets[a->mip_count] : a->info.byte_count) == 0 &&
         (!a->info.has_separate_data || memcmp(a->data_pixels, b->data_pixels, a->info.byte_count) == 0);
 }

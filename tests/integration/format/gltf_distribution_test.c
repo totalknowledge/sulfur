@@ -519,7 +519,7 @@ static const uint8_t palette_basis[208] = {
 };
 
 enum { FIXTURE_CHECKER = 1, FIXTURE_REQUIRED = 2, FIXTURE_MISSING_UV = 4, FIXTURE_PBR = 8, FIXTURE_TANGENT = 16,
-    FIXTURE_WEBP = 32, FIXTURE_BASIS = 64 };
+    FIXTURE_WEBP = 32, FIXTURE_BASIS = 64, FIXTURE_IMAGE_BUDGET = 128 };
 
 static sulfur_status textured_model(const char *coverage, unsigned min_filter, unsigned wrap, unsigned flags,
     struct texture_fixture *external, sulfur_model **model,
@@ -603,7 +603,8 @@ static sulfur_status textured_model(const char *coverage, unsigned min_filter, u
     memcpy(bin + 4, "BIN", 3);
     memcpy(bin + 8, vertices, sizeof(vertices));
     memcpy(bin + 8 + sizeof(vertices), image, image_size);
-    const sulfur_gltf_config gltf = {.resolve_relative = external != NULL ? resolve_fixture : NULL, .resolve_user = external};
+    const sulfur_gltf_config gltf = {.resolve_relative = external != NULL ? resolve_fixture : NULL, .resolve_user = external,
+        .max_decoded_image_bytes = (flags & FIXTURE_IMAGE_BUDGET) != 0 ? 104 : 0};
     const sulfur_model_config config = {.gltf = &gltf};
     return sulfur_model_load_memory(glb, size, "https://example.invalid/phase3.gltf", &config, diagnostic, model);
 }
@@ -651,6 +652,11 @@ static void render_textured_models(void)
     render_material(context, target, model, NULL, comparison);
     assert(comparison[center] > 0 && comparison[center] < comparison[center + 1] &&
         comparison[center + 1] < comparison[center + 2]);
+    assert(textured_model("", 9987, 33648, FIXTURE_BASIS | FIXTURE_IMAGE_BUDGET, NULL,
+        &model, &diagnostic) == SULFUR_STATUS_SUCCESS);
+    uint8_t portable[sizeof(comparison)];
+    render_material(context, target, model, NULL, portable);
+    assert(memcmp(comparison, portable, sizeof(portable)) == 0);
 
     assert(textured_model("\"alphaMode\":\"MASK\",\"alphaCutoff\":1.1,", 9728, 33648, 0, NULL,
         &model, &diagnostic) == SULFUR_STATUS_SUCCESS);

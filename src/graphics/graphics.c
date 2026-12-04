@@ -2026,6 +2026,22 @@ sulfur_status sulfur_graphics_texture_create_material(sulfur_graphics_context *c
         return SULFUR_STATUS_UNSUPPORTED;
     }
     mipmaps |= numeric_mipmaps;
+    const sulfur_image *variant = image->gpu_variant;
+    if (variant != NULL && (!mipmaps || authored != NULL || (info.width == 1 && info.height == 1))) {
+        status = graphics_texture_create_pixels(context, info.width, info.height, variant->pixels, NULL, false,
+            graphics_image_format(&variant->info), false, variant, NULL, texture);
+        if (status == SULFUR_STATUS_SUCCESS && numeric_mipmaps && !(*texture)->supports_data_view) {
+            sulfur_graphics_texture_release_idle(*texture);
+            *texture = NULL;
+            status = SULFUR_STATUS_UNSUPPORTED;
+        }
+        if (status == SULFUR_STATUS_SUCCESS) {
+            (*texture)->compressed_variant = true;
+        }
+        if (status != SULFUR_STATUS_UNSUPPORTED) {
+            return status;
+        }
+    }
     status = graphics_texture_create_pixels(context, info.width, info.height, pixels, mipmaps ? NULL : data,
         false, format, mipmaps, authored, NULL, texture);
     if (status == SULFUR_STATUS_SUCCESS && authored == NULL && format == VK_FORMAT_R8G8B8A8_SRGB &&
@@ -2050,6 +2066,10 @@ sulfur_status sulfur_graphics_texture_update_from_image(sulfur_graphics_texture 
     sulfur_graphics_image_region region, const sulfur_image *image)
 {
     if (texture == NULL || texture->premultiplied) return SULFUR_STATUS_INVALID_ARGUMENT;
+    if (image != NULL && image->gpu_variant != NULL &&
+        texture->upload_format == graphics_image_format(&image->gpu_variant->info)) {
+        image = image->gpu_variant;
+    }
     sulfur_image_info info;
     const void *pixels;
     sulfur_status status = sulfur_image_get_mip_level(image, 0, &info, &pixels);

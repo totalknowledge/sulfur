@@ -171,6 +171,17 @@ static sulfur_status load_image(sulfur_gltf_document *document, const sulfur_glt
         status = gltf_checkpoint(document, diagnostic);
     }
     if (status == SULFUR_STATUS_SUCCESS) {
+        if (shared == UINT32_MAX && candidate.image->gpu_variant != NULL) {
+            const size_t pixels = asset_image_retained_bytes(candidate.image);
+            size_t retained = prior_retained, decoded_bytes = *decoded;
+            const size_t limit = budget->limits.max_retained_bytes;
+            if (!asset_charge(&retained, pixels, limit) || !asset_charge(&retained, sizeof(sulfur_image), limit) ||
+                !asset_charge(&retained, location_bytes, limit) ||
+                !asset_charge(&decoded_bytes, pixels, config->max_decoded_image_bytes)) {
+                sulfur_image_destroy(candidate.image->gpu_variant);
+                candidate.image->gpu_variant = NULL;
+            }
+        }
         size_t retained = prior_retained;
         size_t decoded_bytes = *decoded;
         const size_t pixels = shared == UINT32_MAX ? asset_image_retained_bytes(candidate.image) : 0;

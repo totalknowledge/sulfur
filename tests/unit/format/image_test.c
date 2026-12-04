@@ -1,5 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 #include <sulfur/format/image.h>
+#include "format/image/image_internal.h"
 
 #include <setjmp.h>
 #include <stdarg.h>
@@ -682,6 +683,13 @@ static void test_basis_ktx2(void **state)
     assert_int_equal(info.width, 2);
     assert_int_equal(info.height, 2);
     assert_memory_equal(pixels, ((const uint8_t[]){255,0,0,255}), 4);
+    assert_non_null(image->gpu_variant);
+    assert_int_equal(sulfur_image_get_mip_level(image->gpu_variant, 1, &info, &pixels), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(info.pixel_format, SULFUR_IMAGE_BC7);
+    assert_int_equal(info.color_encoding, SULFUR_IMAGE_COLOR_SRGB);
+    assert_int_equal(info.width, 2);
+    assert_int_equal(info.byte_count, 16);
+    assert_int_equal(((const uint8_t *)pixels)[0], 128);
     sulfur_image_destroy(image);
 
     assert_int_equal(sulfur_image_decode_data_uri_with_limits(etc1s, NULL, &image), SULFUR_STATUS_SUCCESS);
@@ -690,8 +698,16 @@ static void test_basis_ktx2(void **state)
     for (size_t i = 0; i < info.byte_count; ++i) {
         assert_int_equal(((const uint8_t *)pixels)[i], 134);
     }
+    assert_non_null(image->gpu_variant);
+    assert_int_equal(sulfur_image_get_mip_level(image->gpu_variant, 0, &info, &pixels), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(info.pixel_format, SULFUR_IMAGE_BC7);
+    assert_int_equal(((const uint8_t *)pixels)[0], 32);
     sulfur_image_destroy(image);
 
+    assert_int_equal(sulfur_image_decode_data_uri_with_limits(uastc,
+        &(sulfur_image_limits){.max_decoded_bytes = 80}, &image), SULFUR_STATUS_SUCCESS);
+    assert_null(image->gpu_variant);
+    sulfur_image_destroy(image);
     assert_int_equal(sulfur_image_decode_data_uri_with_limits(uastc,
         &(sulfur_image_limits){.max_decoded_bytes = 79}, &image), SULFUR_STATUS_INVALID_RANGE);
     assert_null(image);

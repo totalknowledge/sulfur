@@ -85,8 +85,10 @@ the origin and scale, with an optional coordinate-set override.
 independently of lights and emissive lighting. Required or optional
 declarations of these extensions are recognized. `EXT_texture_webp` uses
 the shared WebP decoder. `KHR_texture_basisu` uses the shared KTX2 decoder
-for ETC1S with BasisLZ and UASTC LDR without supercompression, preserving
-the authored mip chain in RGBA8. An unsupported optional compressed
+for ETC1S with BasisLZ and UASTC LDR without supercompression. Graphics
+selects BC7 blocks when available and supported by the device and sampler.
+RGBA8 is the portable representation and supports generating missing mip
+levels from a single authored level. An unsupported optional compressed
 texture can use an authored core image fallback. Blit and storage-buffer
 capabilities are checked on the selected Vulkan device.
 
