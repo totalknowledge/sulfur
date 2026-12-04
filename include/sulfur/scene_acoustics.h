@@ -32,6 +32,21 @@ typedef struct sulfur_scene_acoustic_room {
     size_t surface_count;
 } sulfur_scene_acoustic_room;
 
+enum { SULFUR_SCENE_ACOUSTIC_MAX_PROBES = 32 };
+
+typedef struct sulfur_scene_acoustic_occlusion_desc {
+    uint32_t probe_count;
+    double probe_radius;
+    float detour_gain[SULFUR_AUDIO_ACOUSTIC_BANDS];
+} sulfur_scene_acoustic_occlusion_desc;
+
+typedef struct sulfur_scene_acoustic_occlusion {
+    float obstruction;
+    float occlusion;
+    float transmission[SULFUR_AUDIO_ACOUSTIC_BANDS];
+    float gains[SULFUR_AUDIO_ACOUSTIC_BANDS];
+} sulfur_scene_acoustic_occlusion;
+
 sulfur_status sulfur_scene_acoustic_geometry_create(const sulfur_audio_acoustic_material *materials,
                                                     size_t material_count, size_t triangle_capacity,
                                                     sulfur_scene_acoustic_geometry **geometry);
@@ -48,6 +63,11 @@ sulfur_status sulfur_scene_acoustic_geometry_trace(const sulfur_scene_acoustic_g
 sulfur_status sulfur_scene_acoustic_geometry_transmission(const sulfur_scene_acoustic_geometry *geometry,
                                                           sulfur_vec3d from, sulfur_vec3d to,
                                                           float gains[SULFUR_AUDIO_ACOUSTIC_BANDS]);
+sulfur_scene_acoustic_occlusion_desc sulfur_scene_acoustic_occlusion_desc_default(void);
+sulfur_status sulfur_scene_acoustic_geometry_occlusion(const sulfur_scene_acoustic_geometry *geometry,
+                                                       sulfur_vec3d source, sulfur_vec3d listener,
+                                                       const sulfur_scene_acoustic_occlusion_desc *desc,
+                                                       sulfur_scene_acoustic_occlusion *occlusion);
 sulfur_status sulfur_scene_acoustic_geometry_room(const sulfur_scene_acoustic_geometry *geometry,
                                                   sulfur_audio_acoustic_surface *surfaces, size_t surface_capacity,
                                                   sulfur_scene_acoustic_room *room);

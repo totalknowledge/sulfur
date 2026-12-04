@@ -29,7 +29,7 @@ static sulfur_scene_acoustic_geometry *box_room(void)
     assert_int_equal(sulfur_audio_acoustic_material_get_preset(SULFUR_AUDIO_ACOUSTIC_GLASS, &materials[WINDOW]),
                      SULFUR_STATUS_SUCCESS);
     sulfur_scene_acoustic_geometry *geometry = NULL;
-    assert_int_equal(sulfur_scene_acoustic_geometry_create(materials, MATERIALS, 12U, &geometry),
+    assert_int_equal(sulfur_scene_acoustic_geometry_create(materials, MATERIALS, 14U, &geometry),
                      SULFUR_STATUS_SUCCESS);
     const struct {
         const uint32_t *indices;
@@ -126,6 +126,7 @@ static void test_room_and_contract(void **state)
                                         .indices = floor_indices,
                                         .index_count = 6U,
                                         .material = WALLS};
+    assert_int_equal(sulfur_scene_acoustic_geometry_add_mesh(geometry, &extra, NULL), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_scene_acoustic_geometry_add_mesh(geometry, &extra, NULL), SULFUR_STATUS_RESOURCE_BUSY);
     extra.material = MATERIALS;
     assert_int_equal(sulfur_scene_acoustic_geometry_add_mesh(geometry, &extra, NULL), SULFUR_STATUS_INVALID_ARGUMENT);
@@ -153,11 +154,59 @@ static void test_room_and_contract(void **state)
     assert_null(rejected);
 }
 
+static void test_occlusion_and_obstruction(void **state)
+{
+    (void)state;
+    sulfur_scene_acoustic_geometry *geometry = box_room();
+    sulfur_scene_acoustic_occlusion_desc desc = sulfur_scene_acoustic_occlusion_desc_default();
+    desc.probe_radius = 1.2;
+    sulfur_scene_acoustic_occlusion result;
+    sulfur_vec3d listener = {2.0, 1.5, 1.0};
+    sulfur_vec3d source = {2.0, 1.5, 4.0};
+    assert_int_equal(sulfur_scene_acoustic_geometry_occlusion(geometry, source, listener, &desc, &result),
+                     SULFUR_STATUS_SUCCESS);
+    assert_float_equal(result.obstruction, 0.0f, 0.0f);
+    assert_float_equal(result.occlusion, 0.0f, 0.0f);
+    assert_float_equal(result.gains[5], 1.0f, 0.0f);
+
+    const sulfur_vec3d panel[4] = {{1.5, 1.0, 2.5}, {2.5, 1.0, 2.5}, {2.5, 2.0, 2.5}, {1.5, 2.0, 2.5}};
+    const uint32_t panel_indices[6] = {0U, 1U, 2U, 0U, 2U, 3U};
+    sulfur_scene_acoustic_mesh screen = {.positions = panel,
+                                         .position_count = 4U,
+                                         .indices = panel_indices,
+                                         .index_count = 6U,
+                                         .material = WALLS};
+    assert_int_equal(sulfur_scene_acoustic_geometry_add_mesh(geometry, &screen, NULL), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_acoustic_geometry_occlusion(geometry, source, listener, &desc, &result),
+                     SULFUR_STATUS_SUCCESS);
+    assert_float_equal(result.obstruction, 1.0f, 0.0f);
+    assert_float_equal(result.occlusion, 0.5f, 1e-6);
+    for (uint32_t band = 0U; band < SULFUR_AUDIO_ACOUSTIC_BANDS; band++) {
+        assert_float_equal(result.transmission[band], 0.0f, 0.0f);
+        assert_float_equal(result.gains[band], 0.5f * desc.detour_gain[band], 1e-6);
+    }
+    assert_true(result.gains[0] > result.gains[5]);
+
+    sulfur_vec3d outside = {2.0, 1.5, 10.0};
+    assert_int_equal(sulfur_scene_acoustic_geometry_occlusion(geometry, outside, (sulfur_vec3d){2.0, 1.5, 4.0},
+                                                              &desc, &result),
+                     SULFUR_STATUS_SUCCESS);
+    assert_float_equal(result.obstruction, 1.0f, 0.0f);
+    assert_float_equal(result.occlusion, 1.0f, 0.0f);
+    assert_float_equal(result.gains[0], 0.0f, 0.0f);
+
+    desc.probe_count = 0U;
+    assert_int_equal(sulfur_scene_acoustic_geometry_occlusion(geometry, source, listener, &desc, &result),
+                     SULFUR_STATUS_INVALID_ARGUMENT);
+    sulfur_scene_acoustic_geometry_destroy(geometry);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
         cmocka_unit_test(test_trace_and_transmission),
         cmocka_unit_test(test_room_and_contract),
+        cmocka_unit_test(test_occlusion_and_obstruction),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);
 }

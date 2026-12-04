@@ -3924,6 +3924,28 @@ enclosed volume of a closed mesh, which feed
 `sulfur_audio_acoustic_reverberation_time` directly. Queries test every
 triangle, use the Math ray-triangle intersection, and do not allocate.
 
+### Occlusion and obstruction
+
+`sulfur_scene_acoustic_geometry_occlusion` describes how the geometry
+between a source and a listener changes what the listener hears. The
+direct path is obstructed when any surface lies on it; `obstruction` is
+then 1, otherwise 0. The function then probes detours: points on a ring of
+`probe_radius` around the source, at right angles to the direct path. A
+detour is open when neither its leg from the listener nor its leg to the
+source crosses a surface. `occlusion` is the share of blocked detours, so a
+screen in the same room obstructs the source while a source in another
+closed room is fully occluded.
+
+`transmission` holds the per-band amplitude that passes through the
+surfaces on the direct path. `gains` combines it with the open detours: a
+clear path gives 1, and a blocked one gives the transmission plus the rest
+scaled by the open share and `detour_gain`. Low frequencies bend around
+obstacles more easily, so `sulfur_scene_acoustic_occlusion_desc_default`
+uses 8 probes at radius 1 and detour gains that fall from 1 at 125 Hz to 0.2
+at 4 kHz. These gains are a heuristic, not a diffraction model. The renderer
+does not yet apply per-band gains; callers can feed them to a filter or use
+them as element gains.
+
 ### PipeWire backend
 
 Link `//:sulfur_audio_pipewire`, include `<sulfur/audio/pipewire.h>`, and
