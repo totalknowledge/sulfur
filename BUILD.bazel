@@ -249,11 +249,13 @@ cc_library(
     ],
     hdrs = [
         "include/sulfur/audio.h",
+        "include/sulfur/audio/acoustics.h",
         "include/sulfur/audio/ambisonics.h",
         "include/sulfur/audio/binaural.h",
         "include/sulfur/audio/graph.h",
         "include/sulfur/audio/hrtf.h",
         "include/sulfur/audio/post.h",
+        "include/sulfur/audio/reverb.h",
         "src/audio/audio_internal.h",
     ],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],

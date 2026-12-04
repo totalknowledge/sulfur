@@ -1863,7 +1863,9 @@ mesh, section, triangle, world position and normal, barycentric weights,
 and interpolated UVs when present. The ray begins at the near plane and
 the query distance is in world units. Scene uses evaluated visibility,
 transforms and mesh revisions. Callers with skin or morph deformation can
-supply CPU-deformed positions and normals through the pick callback.
+supply CPU-deformed positions and normals through the pick callback. `sulfur_scene_instance_intersect` returns the same hits for a
+world-space ray without culling back faces, with each normal as wound, for
+physical queries such as acoustics.
 Large nearest-hit queries over static geometry use the native Scheduler.
 Use `--scene-pick` on the existing mesh benchmark to measure this path.
 
@@ -3939,25 +3941,37 @@ loudspeaker distance of 100. Pass the result to `sulfur_scene_audio_update`.
 ### Acoustic geometry
 
 Include `<sulfur/scene_acoustics.h>`, also in `//:sulfur_scene_audio`. A
-`sulfur_scene_acoustic_geometry` holds triangles in world coordinates, each
-tagged with one of the acoustic materials given at creation.
-`sulfur_scene_acoustic_geometry_create` takes the material table and a
-triangle capacity and allocates everything up front.
-`sulfur_scene_acoustic_geometry_add_mesh` adds a `sulfur_scene_acoustic_mesh`
-(positions, triangle indices and a material index) and optionally moves it
-by a world transform, such as an occurrence's transform from Scene.
-`sulfur_scene_acoustic_geometry_clear` empties it for a rebuild.
+`sulfur_scene_acoustic_geometry` reads an evaluated `sulfur_scene_instance`
+directly: the same meshes, occurrence transforms, visibility and material
+bindings that Graphics draws. It keeps no copy of the geometry, so moving an
+occurrence, hiding it or switching a material variant changes what sound
+meets after the next `sulfur_scene_instance_update`.
 
-`sulfur_scene_acoustic_geometry_trace` finds the nearest surface along a
-ray within a distance, with the hit point, the normal facing the ray and the
-material. `sulfur_scene_acoustic_geometry_transmission` multiplies the
-amplitude transmission of every surface between two points, band by band,
-so an open path gives 1 and a wall that lets nothing through gives 0. A
-crossing on an edge shared by two triangles counts once.
-`sulfur_scene_acoustic_geometry_room` sums the area of each material and the
-enclosed volume of a closed mesh, which feed
-`sulfur_audio_acoustic_reverberation_time` directly. Queries test every
-triangle, use the Math ray-triangle intersection, and do not allocate.
+`sulfur_scene_acoustic_geometry_create` takes the instance and a fallback
+acoustic material, or NULL for `sulfur_audio_acoustic_material_default`.
+`sulfur_scene_acoustic_geometry_set_material` attaches an acoustic material
+to a Scene shared material index, the index that
+`sulfur_scene_add_material` returns and `sulfur_scene_instance_resolve_material`
+reports; passing NULL removes it. Surfaces whose material has no acoustic
+binding, or no shared material at all, use the fallback.
+`sulfur_scene_acoustic_geometry_get_material` returns the acoustic material
+used for an index.
+
+Rays use `sulfur_scene_instance_intersect`, which tests both faces of every
+visible triangle. `sulfur_scene_acoustic_geometry_trace` finds the nearest
+surface along a ray within a distance, with the hit point, the normal facing
+the ray, the occurrence, the shared material and its acoustic material.
+`sulfur_scene_acoustic_geometry_transmission` multiplies the amplitude
+transmission of every surface between two points, band by band, so an open
+path gives 1 and a wall that lets nothing through gives 0. A crossing on an
+edge shared by two triangles counts once.
+`sulfur_scene_acoustic_geometry_room` sums the area of each shared material
+and the enclosed volume of the visible meshes, which feed
+`sulfur_audio_acoustic_reverberation_time` directly. It needs room for one
+surface per shared material plus a last entry for the fallback. Positions
+stay in Scene coordinates; areas, volumes, probe radii, listener radii and
+travel times use the asset's `unit_meters`, so a Scene in centimetres still
+reports square metres and seconds.
 
 ### Occlusion and obstruction
 
@@ -3977,9 +3991,21 @@ clear path gives 1, and a blocked one gives the transmission plus the rest
 scaled by the open share and `detour_gain`. Low frequencies bend around
 obstacles more easily, so `sulfur_scene_acoustic_occlusion_desc_default`
 uses 8 probes at radius 1 and detour gains that fall from 1 at 125 Hz to 0.2
-at 4 kHz. These gains are a heuristic, not a diffraction model. The renderer
-does not yet apply per-band gains; callers can feed them to a filter or use
-them as element gains.
+at 4 kHz. These gains are a heuristic, not a diffraction model.
+
+`sulfur_audio_renderer_set_element_bands`, declared in
+`<sulfur/audio/acoustics.h>`, gives an object-based element one gain per
+band in one renderer, so each listener of a renderer group hears its own
+occlusion. The loudest band sets the element's level and a low shelf, four
+octave peaking filters and a high shelf shape the rest, down to -60 dB.
+Equal gains only change the level. Channel-based and scene-based elements
+return `SULFUR_STATUS_UNSUPPORTED`.
+
+`sulfur_scene_audio_set_acoustics` gives a Scene audio bridge acoustic
+geometry and an occlusion description, or NULL for the default. Each
+`sulfur_scene_audio_update` then measures occlusion from every emitter to the
+listener and passes the gains to the renderer. Passing NULL geometry
+restores flat bands.
 
 ### Acoustic ray tracing
 
@@ -3997,7 +4023,7 @@ that passes through the listener sphere adds its energy at its travel time.
 `sulfur_scene_acoustic_ray_desc_default` uses 4096 rays, 32 reflections, a
 0.5 m sphere, 343 m/s and 200 bins of 10 ms. The result can be used to read
 early reflections and the decay of a room; it runs on the control thread and
-does not allocate.
+spreads rays over the native Scheduler workers.
 
 ### PipeWire backend
 

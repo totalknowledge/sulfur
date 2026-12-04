@@ -1,3 +1,4 @@
+#include <sulfur/audio/acoustics.h>
 #include <sulfur/audio/ambisonics.h>
 
 #include <math.h>
@@ -740,6 +741,72 @@ static void test_multiple_listeners(void **state)
     sulfur_audio_sound_destroy(shared_sound);
 }
 
+static double banded_amplitude(double frequency, const float gains[SULFUR_AUDIO_ACOUSTIC_BANDS])
+{
+    enum { FRAMES = 9600 };
+    sine_generator sine = {.frequency = frequency};
+    sulfur_audio_sound *sound = sine_sound(&sine);
+    sulfur_audio_element *object = NULL;
+    assert_int_equal(sulfur_audio_element_create_object_based(sound, &object), SULFUR_STATUS_SUCCESS);
+    sulfur_audio_layout mono = standard_layout(SULFUR_AUDIO_LAYOUT_MONO);
+    sulfur_audio_renderer *renderer = NULL;
+    assert_int_equal(sulfur_audio_renderer_create(&mono, SAMPLE_RATE, 1U, &renderer), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_renderer_add(renderer, object), SULFUR_STATUS_SUCCESS);
+    if (gains != NULL) {
+        assert_int_equal(sulfur_audio_renderer_set_element_bands(renderer, object, gains), SULFUR_STATUS_SUCCESS);
+    }
+    static float output[FRAMES];
+    render_planar(renderer, 0U, output, FRAMES);
+    double energy = 0.0;
+    for (size_t frame = FRAMES / 2U; frame < FRAMES; frame++) {
+        energy += (double)output[frame] * output[frame];
+    }
+    sulfur_audio_renderer_destroy(renderer);
+    sulfur_audio_element_destroy(object);
+    sulfur_audio_sound_destroy(sound);
+    return sqrt(energy / (FRAMES / 2U));
+}
+
+static void test_element_bands(void **state)
+{
+    (void)state;
+    const float muffled[SULFUR_AUDIO_ACOUSTIC_BANDS] = {1.0f, 0.8f, 0.5f, 0.25f, 0.1f, 0.05f};
+    const float halved[SULFUR_AUDIO_ACOUSTIC_BANDS] = {0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f};
+    double low = banded_amplitude(100.0, NULL);
+    double high = banded_amplitude(6000.0, NULL);
+    assert_true(low > 0.1);
+    assert_float_equal(banded_amplitude(100.0, muffled) / low, 1.0, 0.1);
+    assert_true(banded_amplitude(6000.0, muffled) / high < 0.1);
+    assert_float_equal(banded_amplitude(1000.0, halved) / banded_amplitude(1000.0, NULL), 0.5, 1e-3);
+
+    sulfur_audio_layout stereo = standard_layout(SULFUR_AUDIO_LAYOUT_STEREO);
+    sulfur_audio_renderer *renderer = NULL;
+    assert_int_equal(sulfur_audio_renderer_create(&stereo, SAMPLE_RATE, 2U, &renderer), SULFUR_STATUS_SUCCESS);
+    sulfur_audio_sound *sound = impulse_sound();
+    sulfur_audio_element *object = NULL;
+    sulfur_audio_element *channels = NULL;
+    assert_int_equal(sulfur_audio_element_create_object_based(sound, &object), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_element_create_channel_based(sound, &channels), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_renderer_set_element_bands(renderer, object, muffled), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_audio_renderer_add(renderer, object), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_renderer_add(renderer, channels), SULFUR_STATUS_SUCCESS);
+    float read[SULFUR_AUDIO_ACOUSTIC_BANDS];
+    assert_int_equal(sulfur_audio_renderer_get_element_bands(renderer, object, read), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(read[3], 1.0f, 0.0f);
+    assert_int_equal(sulfur_audio_renderer_set_element_bands(renderer, object, muffled), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_renderer_get_element_bands(renderer, object, read), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(read[3], 0.25f, 0.0f);
+    assert_int_equal(sulfur_audio_renderer_set_element_bands(renderer, channels, muffled), SULFUR_STATUS_UNSUPPORTED);
+    float negative[SULFUR_AUDIO_ACOUSTIC_BANDS] = {1.0f, 1.0f, -1.0f, 1.0f, 1.0f, 1.0f};
+    assert_int_equal(sulfur_audio_renderer_set_element_bands(renderer, object, negative),
+                     SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_audio_renderer_get_element_bands(renderer, object, NULL), SULFUR_STATUS_INVALID_ARGUMENT);
+    sulfur_audio_renderer_destroy(renderer);
+    sulfur_audio_element_destroy(channels);
+    sulfur_audio_element_destroy(object);
+    sulfur_audio_sound_destroy(sound);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
@@ -752,6 +819,7 @@ int main(void)
         cmocka_unit_test(test_ambisonic_decoder),
         cmocka_unit_test(test_scene_rendering),
         cmocka_unit_test(test_multiple_listeners),
+        cmocka_unit_test(test_element_bands),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);
 }

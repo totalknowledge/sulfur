@@ -288,12 +288,80 @@ static void test_scene_coordinates(void **state)
     sulfur_scene_destroy(scene);
 }
 
+static void test_emitters_hear_through_walls(void **state)
+{
+    (void)state;
+    const sulfur_vec3f corners[4] = {{-2.0f, -5.0f, -5.0f}, {-2.0f, 5.0f, -5.0f}, {-2.0f, 5.0f, 5.0f},
+                                     {-2.0f, -5.0f, 5.0f}};
+    const uint32_t indices[6] = {0U, 1U, 2U, 0U, 2U, 3U};
+    const sulfur_mesh_section section = {.topology = SULFUR_MESH_TRIANGLES, .index_count = 6U, .material = UINT32_MAX};
+    sulfur_scene *scene = NULL;
+    assert_int_equal(sulfur_scene_create(&cartesian, &scene), SULFUR_STATUS_SUCCESS);
+    sulfur_scene_mesh wall = {.geometry = {.positions = corners,
+                                           .vertex_count = 4U,
+                                           .indices = indices,
+                                           .index_count = 6U,
+                                           .sections = &section,
+                                           .section_count = 1U,
+                                           .bounds.box = {{-2.0f, -5.0f, -5.0f}, {-2.0f, 5.0f, 5.0f}}}};
+    sulfur_scene_node node = sulfur_scene_node_default();
+    assert_int_equal(sulfur_scene_add_mesh(scene, &wall, &node.mesh), SULFUR_STATUS_SUCCESS);
+    uint32_t partition = 0U;
+    assert_int_equal(sulfur_scene_add_node(scene, &node, &partition), SULFUR_STATUS_SUCCESS);
+    sulfur_scene_node speaker = sulfur_scene_node_default();
+    speaker.local = sulfur_transform_translation_f32((sulfur_vec3f){-4.0f, 0.0f, 0.0f});
+    uint32_t occurrence = 0U;
+    assert_int_equal(sulfur_scene_add_node(scene, &speaker, &occurrence), SULFUR_STATUS_SUCCESS);
+    sulfur_scene_instance *instance = NULL;
+    assert_int_equal(sulfur_scene_instance_create(sulfur_scene_get_asset(scene), &instance), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_update(instance), SULFUR_STATUS_SUCCESS);
+    sulfur_scene_acoustic_geometry *geometry = NULL;
+    assert_int_equal(sulfur_scene_acoustic_geometry_create(instance, NULL, &geometry), SULFUR_STATUS_SUCCESS);
+
+    listening_room room = open_room();
+    sulfur_scene_audio *bridge = NULL;
+    assert_int_equal(sulfur_scene_audio_create(instance, room.renderer, 1U, &bridge), SULFUR_STATUS_SUCCESS);
+    sulfur_scene_audio_emitter emitter = sulfur_scene_audio_emitter_default();
+    assert_int_equal(sulfur_scene_audio_attach(bridge, occurrence, room.element, &emitter), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_audio_set_acoustics(bridge, geometry, NULL), SULFUR_STATUS_SUCCESS);
+    sulfur_audio_listener listener = sulfur_audio_listener_default();
+    assert_int_equal(sulfur_scene_audio_update(bridge, &listener), SULFUR_STATUS_SUCCESS);
+    float bands[SULFUR_AUDIO_ACOUSTIC_BANDS];
+    assert_int_equal(sulfur_audio_renderer_get_element_bands(room.renderer, room.element, bands),
+                     SULFUR_STATUS_SUCCESS);
+    for (uint32_t band = 0U; band < SULFUR_AUDIO_ACOUSTIC_BANDS; band++) {
+        assert_float_equal(bands[band], 0.0f, 0.0f);
+    }
+    listener.position = (sulfur_vec3d){-3.0, 0.0, 0.0};
+    assert_int_equal(sulfur_scene_audio_update(bridge, &listener), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_renderer_get_element_bands(room.renderer, room.element, bands),
+                     SULFUR_STATUS_SUCCESS);
+    assert_float_equal(bands[5], 1.0f, 0.0f);
+    listener.position = (sulfur_vec3d){0.0, 0.0, 0.0};
+    sulfur_scene_acoustic_occlusion_desc broken = sulfur_scene_acoustic_occlusion_desc_default();
+    broken.probe_count = 0U;
+    assert_int_equal(sulfur_scene_audio_set_acoustics(bridge, geometry, &broken), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_audio_update(bridge, &listener), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_scene_audio_set_acoustics(bridge, NULL, NULL), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_audio_update(bridge, &listener), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_renderer_get_element_bands(room.renderer, room.element, bands),
+                     SULFUR_STATUS_SUCCESS);
+    assert_float_equal(bands[0], 1.0f, 0.0f);
+    assert_int_equal(sulfur_scene_audio_set_acoustics(NULL, geometry, NULL), SULFUR_STATUS_INVALID_ARGUMENT);
+    sulfur_scene_audio_destroy(bridge);
+    close_room(&room);
+    sulfur_scene_acoustic_geometry_destroy(geometry);
+    sulfur_scene_instance_destroy(instance);
+    sulfur_scene_destroy(scene);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
         cmocka_unit_test(test_emitters_follow_occurrences),
         cmocka_unit_test(test_bridge_contract),
         cmocka_unit_test(test_scene_coordinates),
+        cmocka_unit_test(test_emitters_hear_through_walls),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);
 }

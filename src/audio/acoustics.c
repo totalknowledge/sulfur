@@ -1,4 +1,5 @@
 #include <sulfur/audio/acoustics.h>
+#include <sulfur/math/arithmetic.h>
 
 #include <math.h>
 
@@ -154,12 +155,12 @@ sulfur_status sulfur_audio_acoustic_refract(const sulfur_audio_acoustic_medium *
                                             sulfur_audio_acoustic_refraction *refraction)
 {
     if (refraction == NULL || !valid_medium(incident) || !valid_medium(transmitted) || !isfinite(incident_angle) ||
-        incident_angle < 0.0 || incident_angle >= 1.5707963267948966) {
+        incident_angle < 0.0 || incident_angle >= (SULFUR_MATH_PI_F64 / 2.0)) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     double sine = sin(incident_angle) * transmitted->speed_of_sound / incident->speed_of_sound;
     if (sine >= 1.0) {
-        *refraction = (sulfur_audio_acoustic_refraction){.refracted_angle = 1.5707963267948966,
+        *refraction = (sulfur_audio_acoustic_refraction){.refracted_angle = (SULFUR_MATH_PI_F64 / 2.0),
                                                          .transmitted = 0.0,
                                                          .reflected = 1.0,
                                                          .total_reflection = true};
@@ -204,7 +205,7 @@ static double barrier_decibels(double fresnel)
         return 0.0;
     }
     if (fresnel < 0.0) {
-        double root = sqrt(-2.0 * 3.14159265358979323846 * fresnel);
+        double root = sqrt(-2.0 * SULFUR_MATH_PI_F64 * fresnel);
         return fmax(0.0, 5.0 + 20.0 * log10(root / tan(root)));
     }
     return fmin(10.0 * log10(3.0 + 20.0 * fresnel), maximum_barrier_decibels);

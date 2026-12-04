@@ -1,5 +1,7 @@
 #include "renderer_internal.h"
+#include "../dsp_internal.h"
 
+#include <sulfur/audio/acoustics.h>
 #include <sulfur/audio/binaural.h>
 #include <sulfur/audio/post.h>
 
@@ -15,6 +17,11 @@ typedef struct rendered_element {
     bool primed;
     sulfur_quatd previous_orientation;
     motion_line motion;
+    float band_gains[SULFUR_AUDIO_ACOUSTIC_BANDS];
+    float band_level;
+    bool band_shaped;
+    biquad_coefficients band_stages[SULFUR_AUDIO_ACOUSTIC_BANDS];
+    biquad_history band_history[SULFUR_AUDIO_ACOUSTIC_BANDS];
 } rendered_element;
 
 struct sulfur_audio_renderer {
@@ -26,6 +33,7 @@ struct sulfur_audio_renderer {
     size_t element_capacity;
     float *input_samples;
     float *delayed_samples;
+    float *shaped_samples;
     sulfur_audio_motion motion;
     bool motion_enabled;
     float *decoders;
@@ -79,6 +87,7 @@ void sulfur_audio_renderer_destroy(sulfur_audio_renderer *renderer)
     free(renderer->bypass_samples);
     free(renderer->decoders);
     free(renderer->delayed_samples);
+    free(renderer->shaped_samples);
     free(renderer->input_samples);
     free(renderer->elements);
     free(renderer);
@@ -126,6 +135,7 @@ static sulfur_status create_renderer(const sulfur_audio_layout *layout, uint32_t
     created->elements = calloc(element_capacity, sizeof(*created->elements));
     created->input_samples = calloc((size_t)SULFUR_AUDIO_MAX_CHANNELS * RENDER_CHUNK_FRAMES, sizeof(float));
     created->delayed_samples = calloc(RENDER_CHUNK_FRAMES, sizeof(float));
+    created->shaped_samples = calloc(RENDER_CHUNK_FRAMES, sizeof(float));
     if (binaural == NULL) {
         created->decoders = calloc(decoder_offset(layout, SULFUR_AUDIO_AMBISONICS_MAX_ORDER + 1U), sizeof(float));
     }
@@ -134,7 +144,8 @@ static sulfur_status create_renderer(const sulfur_audio_layout *layout, uint32_t
                                       .sample_rate = sample_rate};
     sulfur_audio_layout_fill_format(layout, &mix_format);
     sulfur_status status = created->elements == NULL || created->input_samples == NULL ||
-                                   created->delayed_samples == NULL || (binaural == NULL && created->decoders == NULL)
+                                   created->delayed_samples == NULL || created->shaped_samples == NULL ||
+                                   (binaural == NULL && created->decoders == NULL)
                                ? SULFUR_STATUS_ALLOCATION_FAILED
                                : sulfur_audio_buffer_create(&mix_format, RENDER_CHUNK_FRAMES, &created->mix);
     if (status == SULFUR_STATUS_SUCCESS) {
@@ -258,7 +269,10 @@ sulfur_status sulfur_audio_renderer_add(sulfur_audio_renderer *renderer, sulfur_
     sulfur_audio_element_get_kind(element, &kind);
     sulfur_audio_element_get_sound(element, &sound);
     sulfur_audio_sound_get_format(sound, &format);
-    rendered_element added = {.element = element};
+    rendered_element added = {.element = element, .band_level = 1.0f};
+    for (uint32_t band = 0U; band < SULFUR_AUDIO_ACOUSTIC_BANDS; band++) {
+        added.band_gains[band] = 1.0f;
+    }
     if (format.sample_rate != renderer->sample_rate ||
         (kind == SULFUR_AUDIO_ELEMENT_CHANNEL_BASED &&
          sulfur_audio_layout_from_format(&format, &added.input_layout) != SULFUR_STATUS_SUCCESS)) {
@@ -445,7 +459,17 @@ static void render_object(sulfur_audio_renderer *renderer, rendered_element *ren
 {
     float gains[SULFUR_AUDIO_MAX_CHANNELS];
     double travel_distance = 0.0;
-    object_gains(renderer, rendered->element, sound, gain, gains, &travel_distance);
+    object_gains(renderer, rendered->element, sound, gain * rendered->band_level, gains, &travel_distance);
+    if (rendered->band_shaped) {
+        for (size_t frame = 0U; frame < mix->frames; frame++) {
+            double sample = input[frame];
+            for (uint32_t band = 0U; band < SULFUR_AUDIO_ACOUSTIC_BANDS; band++) {
+                sample = biquad_step(&rendered->band_stages[band], &rendered->band_history[band], sample);
+            }
+            renderer->shaped_samples[frame] = (float)sample;
+        }
+        input = renderer->shaped_samples;
+    }
     if (renderer->motion_enabled) {
         double delay_frames = renderer->motion.doppler_factor * travel_distance / renderer->motion.speed_of_sound *
                               (double)renderer->sample_rate;
@@ -1057,5 +1081,78 @@ sulfur_status sulfur_audio_renderer_get_latency(const sulfur_audio_renderer *ren
         sulfur_audio_limiter_latency(renderer->limiter, &limiter_frames);
     }
     *frames = (renderer->binaural != NULL ? SULFUR_AUDIO_BINAURAL_LATENCY_FRAMES : 0U) + limiter_frames;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static const float band_floor = 0.001f;
+static const double half_octave = 1.4142135623730951;
+
+static rendered_element *find_rendered(sulfur_audio_renderer *renderer, const sulfur_audio_element *element)
+{
+    for (size_t index = 0U; renderer != NULL && index < renderer->element_count; index++) {
+        if (renderer->elements[index].element == element) {
+            return &renderer->elements[index];
+        }
+    }
+    return NULL;
+}
+
+sulfur_status sulfur_audio_renderer_set_element_bands(sulfur_audio_renderer *renderer,
+                                                      const sulfur_audio_element *element,
+                                                      const float gains[SULFUR_AUDIO_ACOUSTIC_BANDS])
+{
+    rendered_element *rendered = find_rendered(renderer, element);
+    if (rendered == NULL || gains == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    float level = 0.0f;
+    for (uint32_t band = 0U; band < SULFUR_AUDIO_ACOUSTIC_BANDS; band++) {
+        if (!isfinite(gains[band]) || gains[band] < 0.0f) {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        level = fmaxf(level, gains[band]);
+    }
+    sulfur_audio_element_kind kind;
+    sulfur_audio_element_get_kind(element, &kind);
+    if (kind != SULFUR_AUDIO_ELEMENT_OBJECT_BASED) {
+        return SULFUR_STATUS_UNSUPPORTED;
+    }
+    bool shaped = false;
+    biquad_coefficients stages[SULFUR_AUDIO_ACOUSTIC_BANDS];
+    for (uint32_t band = 0U; band < SULFUR_AUDIO_ACOUSTIC_BANDS; band++) {
+        double relative = level > 0.0f ? fmaxf(gains[band] / level, band_floor) : 1.0f;
+        double decibels = 20.0 * log10(relative);
+        double centre = 0.0;
+        sulfur_audio_acoustic_band_frequency(band, &centre);
+        sulfur_audio_biquad_type type = SULFUR_AUDIO_BIQUAD_PEAKING;
+        if (band == 0U) {
+            type = SULFUR_AUDIO_BIQUAD_LOWSHELF;
+            centre *= half_octave;
+        } else if (band + 1U == SULFUR_AUDIO_ACOUSTIC_BANDS) {
+            type = SULFUR_AUDIO_BIQUAD_HIGHSHELF;
+            centre /= half_octave;
+        }
+        stages[band] = biquad_compute(type, renderer->sample_rate, centre, 0.0, half_octave, decibels);
+        shaped = shaped || decibels != 0.0;
+    }
+    if (shaped && !rendered->band_shaped) {
+        memset(rendered->band_history, 0, sizeof(rendered->band_history));
+    }
+    memcpy(rendered->band_stages, stages, sizeof(stages));
+    memcpy(rendered->band_gains, gains, sizeof(rendered->band_gains));
+    rendered->band_level = level;
+    rendered->band_shaped = shaped;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_audio_renderer_get_element_bands(const sulfur_audio_renderer *renderer,
+                                                      const sulfur_audio_element *element,
+                                                      float gains[SULFUR_AUDIO_ACOUSTIC_BANDS])
+{
+    const rendered_element *rendered = find_rendered((sulfur_audio_renderer *)renderer, element);
+    if (rendered == NULL || gains == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    memcpy(gains, rendered->band_gains, sizeof(rendered->band_gains));
     return SULFUR_STATUS_SUCCESS;
 }

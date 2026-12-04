@@ -71,6 +71,12 @@ sulfur_status sulfur_audio_acoustic_material_from_coefficients(float absorption,
                                                                sulfur_audio_acoustic_material *material);
 sulfur_status sulfur_audio_acoustic_material_reflect(const sulfur_audio_acoustic_material *material,
                                                      sulfur_audio_acoustic_reflection *reflection);
+sulfur_status sulfur_audio_renderer_set_element_bands(sulfur_audio_renderer *renderer,
+                                                      const sulfur_audio_element *element,
+                                                      const float gains[SULFUR_AUDIO_ACOUSTIC_BANDS]);
+sulfur_status sulfur_audio_renderer_get_element_bands(const sulfur_audio_renderer *renderer,
+                                                      const sulfur_audio_element *element,
+                                                      float gains[SULFUR_AUDIO_ACOUSTIC_BANDS]);
 sulfur_status sulfur_audio_acoustic_reverberation_time(const sulfur_audio_acoustic_surface *surfaces, size_t count,
                                                        double volume, sulfur_audio_reverberation_formula formula,
                                                        double seconds[SULFUR_AUDIO_ACOUSTIC_BANDS]);

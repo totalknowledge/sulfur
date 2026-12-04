@@ -753,6 +753,10 @@ static void test_camera_picking(void **state)
     ray.direction.z = 1;
     assert_int_equal(sulfur_scene_instance_pick(instance,ray,limit,NULL,NULL,hit,1,&count),SULFUR_STATUS_SUCCESS);
     assert_int_equal(count,0);
+    assert_int_equal(sulfur_scene_instance_intersect(instance,ray,limit,hit,2,&count),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(count,2);
+    assert_true(hit[0].occurrence == far && hit[1].occurrence == near && hit[0].normal.z == 1);
+    assert_int_equal(sulfur_scene_instance_intersect(instance,ray,limit,hit,0,&count),SULFUR_STATUS_INVALID_ARGUMENT);
     assert_int_equal(sulfur_scene_instance_set_visible(instance,parent,false),SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_scene_instance_update(instance),SULFUR_STATUS_SUCCESS);
     ray.origin.z = 3;

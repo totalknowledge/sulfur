@@ -6010,6 +6010,13 @@ sulfur_status sulfur_scene_instance_pick(const sulfur_scene_instance *instance, 
     return scene_trace(instance,ray,maximum_distance,false,true,deform,user,hits,capacity,count);
 }
 
+sulfur_status sulfur_scene_instance_intersect(const sulfur_scene_instance *instance, sulfur_rayd ray,
+    double maximum_distance, sulfur_scene_pick_hit *hits, size_t capacity, size_t *count)
+{
+    if (hits == NULL || capacity == 0 || count == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
+    return scene_trace(instance,ray,maximum_distance,false,false,NULL,NULL,hits,capacity,count);
+}
+
 sulfur_status sulfur_scene_instance_ray_cast(const sulfur_scene_instance *instance, sulfur_rayd ray,
     double maximum_distance, bool navigation_collision, sulfur_scene_ray_hit *hit)
 {

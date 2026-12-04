@@ -1,6 +1,8 @@
 #ifndef SULFUR_AUDIO_DSP_INTERNAL_H
 #define SULFUR_AUDIO_DSP_INTERNAL_H
 
+#include <sulfur/audio/graph.h>
+#include <sulfur/math/arithmetic.h>
 #include <sulfur/math/fft.h>
 #include <sulfur/status.h>
 
@@ -37,6 +39,9 @@ static inline double biquad_step(const biquad_coefficients *coefficients, biquad
     history->output1 = result;
     return result;
 }
+
+biquad_coefficients biquad_compute(sulfur_audio_biquad_type type, double sample_rate, double frequency, double detune,
+                                   double quality, double gain);
 
 typedef struct partitioned_convolution {
     uint32_t block_frames;

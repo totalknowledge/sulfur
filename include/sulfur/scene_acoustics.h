@@ -3,6 +3,7 @@
 
 #include <sulfur/audio/acoustics.h>
 #include <sulfur/math.h>
+#include <sulfur/scene.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -10,20 +11,13 @@ extern "C" {
 
 typedef struct sulfur_scene_acoustic_geometry sulfur_scene_acoustic_geometry;
 
-typedef struct sulfur_scene_acoustic_mesh {
-    const sulfur_vec3d *positions;
-    size_t position_count;
-    const uint32_t *indices;
-    size_t index_count;
-    uint32_t material;
-} sulfur_scene_acoustic_mesh;
-
 typedef struct sulfur_scene_acoustic_hit {
     double distance;
     sulfur_vec3d point;
     sulfur_vec3d normal;
+    uint32_t occurrence;
     uint32_t material;
-    size_t triangle;
+    sulfur_audio_acoustic_material acoustic;
 } sulfur_scene_acoustic_hit;
 
 typedef struct sulfur_scene_acoustic_room {
@@ -56,16 +50,15 @@ typedef struct sulfur_scene_acoustic_ray_desc {
     size_t bin_count;
 } sulfur_scene_acoustic_ray_desc;
 
-sulfur_status sulfur_scene_acoustic_geometry_create(const sulfur_audio_acoustic_material *materials,
-                                                    size_t material_count, size_t triangle_capacity,
+sulfur_status sulfur_scene_acoustic_geometry_create(const sulfur_scene_instance *instance,
+                                                    const sulfur_audio_acoustic_material *fallback,
                                                     sulfur_scene_acoustic_geometry **geometry);
 void sulfur_scene_acoustic_geometry_destroy(sulfur_scene_acoustic_geometry *geometry);
-sulfur_status sulfur_scene_acoustic_geometry_add_mesh(sulfur_scene_acoustic_geometry *geometry,
-                                                      const sulfur_scene_acoustic_mesh *mesh,
-                                                      const sulfur_mat4d *transform);
-sulfur_status sulfur_scene_acoustic_geometry_clear(sulfur_scene_acoustic_geometry *geometry);
-sulfur_status sulfur_scene_acoustic_geometry_triangle_count(const sulfur_scene_acoustic_geometry *geometry,
-                                                            size_t *count);
+sulfur_status sulfur_scene_acoustic_geometry_set_material(sulfur_scene_acoustic_geometry *geometry, uint32_t material,
+                                                          const sulfur_audio_acoustic_material *acoustic);
+sulfur_status sulfur_scene_acoustic_geometry_get_material(const sulfur_scene_acoustic_geometry *geometry,
+                                                          uint32_t material,
+                                                          sulfur_audio_acoustic_material *acoustic);
 sulfur_status sulfur_scene_acoustic_geometry_trace(const sulfur_scene_acoustic_geometry *geometry,
                                                    sulfur_vec3d origin, sulfur_vec3d direction, double max_distance,
                                                    sulfur_scene_acoustic_hit *hit, bool *found);

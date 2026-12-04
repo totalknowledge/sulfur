@@ -3,6 +3,7 @@
 
 #include <sulfur/audio.h>
 #include <sulfur/scene.h>
+#include <sulfur/scene_acoustics.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -32,6 +33,9 @@ sulfur_status sulfur_scene_audio_set_emitter(sulfur_scene_audio *bridge, sulfur_
                                              const sulfur_scene_audio_emitter *emitter);
 sulfur_status sulfur_scene_audio_emitter_count(const sulfur_scene_audio *bridge, size_t *count);
 sulfur_status sulfur_scene_audio_update(sulfur_scene_audio *bridge, const sulfur_audio_listener *listener);
+sulfur_status sulfur_scene_audio_set_acoustics(sulfur_scene_audio *bridge,
+                                               const sulfur_scene_acoustic_geometry *geometry,
+                                               const sulfur_scene_acoustic_occlusion_desc *desc);
 sulfur_status sulfur_scene_audio_set_loudspeaker_distance(sulfur_scene_audio *bridge, double meters);
 sulfur_status sulfur_scene_audio_listener(const sulfur_scene_audio *bridge, const sulfur_scene_camera_pose *pose,
                                           sulfur_audio_listener *listener);

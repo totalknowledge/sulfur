@@ -18,6 +18,8 @@ struct sulfur_scene_audio {
     size_t emitter_count;
     size_t emitter_capacity;
     double loudspeaker_meters;
+    const sulfur_scene_acoustic_geometry *acoustics;
+    sulfur_scene_acoustic_occlusion_desc occlusion;
 };
 
 sulfur_scene_audio_emitter sulfur_scene_audio_emitter_default(void)
@@ -159,7 +161,23 @@ sulfur_status sulfur_scene_audio_emitter_count(const sulfur_scene_audio *bridge,
     return SULFUR_STATUS_SUCCESS;
 }
 
-static sulfur_status place_emitter(const sulfur_scene_audio *bridge, const attached_emitter *attached)
+static sulfur_status shape_emitter(const sulfur_scene_audio *bridge, const attached_emitter *attached,
+                                   sulfur_vec3d location, const sulfur_audio_listener *listener)
+{
+    sulfur_scene_acoustic_occlusion occlusion = {.gains = {1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f}};
+    if (bridge->acoustics != NULL && listener != NULL) {
+        sulfur_status status = sulfur_scene_acoustic_geometry_occlusion(bridge->acoustics, location,
+                                                                        listener->position, &bridge->occlusion,
+                                                                        &occlusion);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            return status;
+        }
+    }
+    return sulfur_audio_renderer_set_element_bands(bridge->renderer, attached->element, occlusion.gains);
+}
+
+static sulfur_status place_emitter(const sulfur_scene_audio *bridge, const attached_emitter *attached,
+                                   const sulfur_audio_listener *listener)
 {
     sulfur_mat4d world;
     bool visible = false;
@@ -198,6 +216,9 @@ static sulfur_status place_emitter(const sulfur_scene_audio *bridge, const attac
     if (status == SULFUR_STATUS_SUCCESS) {
         status = sulfur_audio_element_set_gain(attached->element, visible ? emitter->gain : 0.0f);
     }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = shape_emitter(bridge, attached, location, listener);
+    }
     return status;
 }
 
@@ -208,9 +229,21 @@ sulfur_status sulfur_scene_audio_update(sulfur_scene_audio *bridge, const sulfur
     }
     sulfur_status status = sulfur_audio_renderer_set_listener(bridge->renderer, listener);
     for (size_t index = 0U; index < bridge->emitter_count && status == SULFUR_STATUS_SUCCESS; index++) {
-        status = place_emitter(bridge, &bridge->emitters[index]);
+        status = place_emitter(bridge, &bridge->emitters[index], listener);
     }
     return status;
+}
+
+sulfur_status sulfur_scene_audio_set_acoustics(sulfur_scene_audio *bridge,
+                                               const sulfur_scene_acoustic_geometry *geometry,
+                                               const sulfur_scene_acoustic_occlusion_desc *desc)
+{
+    if (bridge == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    bridge->acoustics = geometry;
+    bridge->occlusion = desc != NULL ? *desc : sulfur_scene_acoustic_occlusion_desc_default();
+    return SULFUR_STATUS_SUCCESS;
 }
 
 sulfur_status sulfur_scene_audio_set_loudspeaker_distance(sulfur_scene_audio *bridge, double meters)

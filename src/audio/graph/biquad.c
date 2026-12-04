@@ -13,98 +13,10 @@ typedef struct biquad_node {
     biquad_history *history;
 } biquad_node;
 
-static const double pi = 3.14159265358979323846264338327950288;
-
-static biquad_coefficients compute(sulfur_audio_biquad_type type, double sample_rate, double frequency,
-                                   double detune, double quality, double gain)
-{
-    double hertz = frequency * exp2(detune / 1200.0);
-    double angle = 2.0 * pi * hertz / sample_rate;
-    angle = angle < 1e-6 ? 1e-6 : (angle > pi - 1e-6 ? pi - 1e-6 : angle);
-    double cosine = cos(angle);
-    double sine = sin(angle);
-    double amplitude = pow(10.0, gain / 40.0);
-    double alpha = sine / (2.0 * (quality == 0.0 ? 1e-6 : quality));
-    double alpha_db = sine / (2.0 * pow(10.0, quality / 20.0));
-    double shelf = sine / 2.0 * sqrt(2.0);
-    double root = 2.0 * shelf * sqrt(amplitude);
-    double b0 = 1.0;
-    double b1 = 0.0;
-    double b2 = 0.0;
-    double a0 = 1.0;
-    double a1 = 0.0;
-    double a2 = 0.0;
-    switch (type) {
-    case SULFUR_AUDIO_BIQUAD_LOWPASS:
-        b0 = (1.0 - cosine) / 2.0;
-        b1 = 1.0 - cosine;
-        b2 = b0;
-        a0 = 1.0 + alpha_db;
-        a1 = -2.0 * cosine;
-        a2 = 1.0 - alpha_db;
-        break;
-    case SULFUR_AUDIO_BIQUAD_HIGHPASS:
-        b0 = (1.0 + cosine) / 2.0;
-        b1 = -(1.0 + cosine);
-        b2 = b0;
-        a0 = 1.0 + alpha_db;
-        a1 = -2.0 * cosine;
-        a2 = 1.0 - alpha_db;
-        break;
-    case SULFUR_AUDIO_BIQUAD_BANDPASS:
-        b0 = alpha;
-        b2 = -alpha;
-        a0 = 1.0 + alpha;
-        a1 = -2.0 * cosine;
-        a2 = 1.0 - alpha;
-        break;
-    case SULFUR_AUDIO_BIQUAD_NOTCH:
-        b1 = -2.0 * cosine;
-        b2 = 1.0;
-        a0 = 1.0 + alpha;
-        a1 = -2.0 * cosine;
-        a2 = 1.0 - alpha;
-        break;
-    case SULFUR_AUDIO_BIQUAD_ALLPASS:
-        b0 = 1.0 - alpha;
-        b1 = -2.0 * cosine;
-        b2 = 1.0 + alpha;
-        a0 = 1.0 + alpha;
-        a1 = -2.0 * cosine;
-        a2 = 1.0 - alpha;
-        break;
-    case SULFUR_AUDIO_BIQUAD_PEAKING:
-        b0 = 1.0 + alpha * amplitude;
-        b1 = -2.0 * cosine;
-        b2 = 1.0 - alpha * amplitude;
-        a0 = 1.0 + alpha / amplitude;
-        a1 = -2.0 * cosine;
-        a2 = 1.0 - alpha / amplitude;
-        break;
-    case SULFUR_AUDIO_BIQUAD_LOWSHELF:
-        b0 = amplitude * ((amplitude + 1.0) - (amplitude - 1.0) * cosine + root);
-        b1 = 2.0 * amplitude * ((amplitude - 1.0) - (amplitude + 1.0) * cosine);
-        b2 = amplitude * ((amplitude + 1.0) - (amplitude - 1.0) * cosine - root);
-        a0 = (amplitude + 1.0) + (amplitude - 1.0) * cosine + root;
-        a1 = -2.0 * ((amplitude - 1.0) + (amplitude + 1.0) * cosine);
-        a2 = (amplitude + 1.0) + (amplitude - 1.0) * cosine - root;
-        break;
-    case SULFUR_AUDIO_BIQUAD_HIGHSHELF:
-        b0 = amplitude * ((amplitude + 1.0) + (amplitude - 1.0) * cosine + root);
-        b1 = -2.0 * amplitude * ((amplitude - 1.0) + (amplitude + 1.0) * cosine);
-        b2 = amplitude * ((amplitude + 1.0) + (amplitude - 1.0) * cosine - root);
-        a0 = (amplitude + 1.0) - (amplitude - 1.0) * cosine + root;
-        a1 = 2.0 * ((amplitude - 1.0) - (amplitude + 1.0) * cosine);
-        a2 = (amplitude + 1.0) - (amplitude - 1.0) * cosine - root;
-        break;
-    }
-    return (biquad_coefficients){b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0};
-}
-
 static biquad_coefficients coefficients_at(const sulfur_audio_node *node, sulfur_audio_biquad_type type,
                                            uint32_t index)
 {
-    return compute(type, node->graph->format.sample_rate, node->params[0].values[index],
+    return biquad_compute(type, node->graph->format.sample_rate, node->params[0].values[index],
                    node->params[1].values[index], node->params[2].values[index], node->params[3].values[index]);
 }
 
@@ -234,14 +146,14 @@ sulfur_status sulfur_audio_node_biquad_response(const sulfur_audio_node *node, c
     }
     double rate = node->graph->format.sample_rate;
     biquad_coefficients coefficients =
-        compute(((const biquad_node *)node->state)->control_type, rate, values[0], values[1], values[2], values[3]);
+        biquad_compute(((const biquad_node *)node->state)->control_type, rate, values[0], values[1], values[2], values[3]);
     for (size_t index = 0U; index < count; index++) {
         if (!(frequencies[index] >= 0.0f) || frequencies[index] > 0.5 * rate) {
             magnitudes[index] = NAN;
             phases[index] = NAN;
             continue;
         }
-        double angle = 2.0 * pi * frequencies[index] / rate;
+        double angle = 2.0 * SULFUR_MATH_PI_F64 * frequencies[index] / rate;
         double cos1 = cos(angle);
         double sin1 = sin(angle);
         double cos2 = cos(2.0 * angle);

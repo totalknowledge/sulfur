@@ -11,6 +11,7 @@ static const double maximum_pre_delay_seconds = 0.5;
 static const double minimum_size = 0.1;
 static const double maximum_size = 4.0;
 static const double reference_room_meters = 10.0;
+static const double speed_of_sound = 343.0;
 static const uint32_t line_lengths[LINES] = {1031U, 1327U, 1523U, 1871U, 2053U, 2311U, 2539U, 2789U};
 
 typedef struct reverb_line {
@@ -67,7 +68,7 @@ sulfur_status sulfur_audio_reverb_desc_from_room(const double decay_seconds[SULF
     sulfur_audio_reverb_desc built = sulfur_audio_reverb_desc_default();
     double width = cbrt(volume_cubic_meters);
     built.size = fmin(fmax(width / reference_room_meters, minimum_size), maximum_size);
-    built.pre_delay_seconds = fmin(width / 343.0, maximum_pre_delay_seconds);
+    built.pre_delay_seconds = fmin(width / speed_of_sound, maximum_pre_delay_seconds);
     for (uint32_t band = 0U; band < SULFUR_AUDIO_ACOUSTIC_BANDS; band++) {
         built.decay_seconds[band] = decay_seconds[band];
     }
