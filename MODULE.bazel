@@ -260,6 +260,15 @@ http_archive(
 )
 
 http_archive(
+    name = "minimp3",
+    urls = ["https://codeload.github.com/lieff/minimp3/tar.gz/48e3a085f0e1a99446b34614e1e7f17f09dc2e82"],
+    type = "tar.gz",
+    sha256 = "3689bb4fe81cc2ac4a8201f03429387627ef03f817493298e28d0e36cad18c89",
+    strip_prefix = "minimp3-48e3a085f0e1a99446b34614e1e7f17f09dc2e82",
+    build_file = "//tools/dependencies/minimp3:BUILD.minimp3.bazel",
+)
+
+http_archive(
     name = "expat",
     urls = ["https://github.com/libexpat/libexpat/releases/download/R_2_10_0/expat-2.10.0.tar.xz"],
     sha256 = "c624ba2998fc65df1163a49641ff3f9ab73138b11641d92c86bee0fb01b1bc7f",

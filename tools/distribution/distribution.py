@@ -36,6 +36,7 @@ LICENSES = {
     "opusfile": "opusfile-COPYING",
     "opusenc": "libopusenc-COPYING",
     "flac": "libFLAC-COPYING.Xiph",
+    "minimp3": "minimp3-LICENSE",
     "quickjs": "QuickJS-LICENSE",
     "wamr": "WAMR-LICENSE",
     "curl": "curl-COPYING",
@@ -61,7 +62,7 @@ class Configuration:
         if "format" in self.libraries:
             names.extend(("ufbx", "cgltf", "expat", "meshoptimizer", "draco", "webp", "webp_patents",
                           "ogg", "vorbis", "opus", "opusfile", "opusenc",
-                          "flac"))
+                          "flac", "minimp3"))
         for library, notice in (("network", "curl"), ("embed-javascript", "quickjs"), ("embed-webassembly", "wamr"),
                                 ("embed-python", "cpython"), ("embed-java", "temurin")):
             if library in self.libraries:

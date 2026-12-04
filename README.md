@@ -4230,6 +4230,16 @@ channels return `SULFUR_STATUS_UNSUPPORTED`. `quality` selects compression
 levels 0 to 8, default 5. The encoder rewrites STREAMINFO when it finishes,
 so the output carries the total length and MD5 signature.
 
+`//:sulfur_format_audio_mp3` with `<sulfur/format/audio/mp3.h>` decodes MPEG-1,
+MPEG-2 and MPEG-2.5 audio layers I, II and III through minimp3 (CC0). The
+MP3 patents have expired. `sulfur_audio_mp3_codec` recognizes a leading
+ID3v2 tag or a valid frame header followed by a run of consistent frames,
+skips ID3v1 and APE tags, decodes mono as front center and stereo as front
+left and right in interleaved `F32`, removes encoder delay and padding that a
+LAME or Xing header declares, and seeks to an exact frame through a frame
+index it builds on first use. A change of rate or channel count mid-stream
+ends decoding.
+
 ```bash
 bazel test //tests/unit/format:audio_test
 ```

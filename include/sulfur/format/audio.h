@@ -4,6 +4,7 @@
 #include <sulfur/format/audio/codec.h>
 #include <sulfur/format/audio/flac.h>
 #include <sulfur/format/audio/midi.h>
+#include <sulfur/format/audio/mp3.h>
 #include <sulfur/format/audio/opus.h>
 #include <sulfur/format/audio/vorbis.h>
 #include <sulfur/format/audio/wav.h>

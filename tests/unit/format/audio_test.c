@@ -75,12 +75,13 @@ static void test_codec_list(void **state)
     (void)state;
     size_t count = 0U;
     const sulfur_audio_codec *const *codecs = sulfur_format_audio_codecs(&count);
-    assert_int_equal(count, 5U);
+    assert_int_equal(count, 6U);
     assert_ptr_equal(codecs[0], sulfur_audio_wav_codec());
     assert_ptr_equal(codecs[1], sulfur_audio_midi_codec());
     assert_ptr_equal(codecs[2], sulfur_audio_vorbis_codec());
     assert_ptr_equal(codecs[3], sulfur_audio_opus_codec());
     assert_ptr_equal(codecs[4], sulfur_audio_flac_codec());
+    assert_ptr_equal(codecs[5], sulfur_audio_mp3_codec());
     assert_ptr_equal(sulfur_format_audio_codecs(NULL), codecs);
 }
 
@@ -1086,6 +1087,63 @@ static void test_flac_lossless(void **state)
                      SULFUR_STATUS_INVALID_ARGUMENT);
 }
 
+static void test_mp3_silent_frames(void **state)
+{
+    (void)state;
+    enum { FRAMES = 20, FRAME_BYTES = 417, TAG_BYTES = 30 };
+    static unsigned char file[TAG_BYTES + FRAMES * FRAME_BYTES];
+    memset(file, 0, sizeof(file));
+    memcpy(file, "ID3\x04\x00\x00\x00\x00\x00\x14", 10);
+    for (size_t frame = 0U; frame < FRAMES; frame++) {
+        unsigned char *header = file + TAG_BYTES + frame * FRAME_BYTES;
+        header[0] = 0xFFU;
+        header[1] = 0xFBU;
+        header[2] = 0x90U;
+        header[3] = 0xC0U;
+    }
+    size_t codec_count = 0U;
+    const sulfur_audio_codec *const *codecs = sulfur_format_audio_codecs(&codec_count);
+    for (size_t offset = 0U; offset <= TAG_BYTES; offset += TAG_BYTES) {
+        sulfur_audio_decoder *decoder = NULL;
+        assert_int_equal(sulfur_audio_decoder_open(codecs, codec_count, file + offset, sizeof(file) - offset, &decoder),
+                         SULFUR_STATUS_SUCCESS);
+        sulfur_audio_decoder_info info;
+        sulfur_audio_decoder_get_info(decoder, &info);
+        assert_ptr_equal(info.codec, sulfur_audio_mp3_codec());
+        assert_int_equal(info.format.sample_rate, 44100U);
+        assert_int_equal(info.format.channel_count, 1U);
+        assert_int_equal(info.format.channels[0], SULFUR_AUDIO_CHANNEL_FRONT_CENTER);
+        assert_int_equal(info.frame_count, FRAMES * 1152U);
+        sulfur_audio_resource *resource = NULL;
+        assert_int_equal(sulfur_audio_decoder_create_resource(decoder, NULL, &resource), SULFUR_STATUS_SUCCESS);
+        sulfur_audio_buffer_view decoded;
+        sulfur_audio_resource_get_view(resource, &decoded);
+        assert_int_equal(decoded.frames, FRAMES * 1152U);
+        const float *samples = decoded.planes[0];
+        for (size_t index = 0U; index < decoded.frames; index++) {
+            assert_float_equal(samples[index], 0.0f, 0.0f);
+        }
+        assert_int_equal(sulfur_audio_decoder_seek(decoder, 5000U), SULFUR_STATUS_SUCCESS);
+        float chunk[3000];
+        sulfur_audio_buffer_view view = {.format = info.format, .planes = {chunk}, .frames = 3000U};
+        size_t read = 0U;
+        assert_int_equal(sulfur_audio_decoder_read(decoder, &view, &read), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(read, 3000U);
+        assert_int_equal(sulfur_audio_decoder_seek(decoder, FRAMES * 1152U + 1U), SULFUR_STATUS_INVALID_RANGE);
+        sulfur_audio_resource_destroy(resource);
+        sulfur_audio_decoder_destroy(decoder);
+    }
+    sulfur_audio_encoder *encoder = NULL;
+    sulfur_audio_format format = make_format(SULFUR_AUDIO_SAMPLE_S16, SULFUR_AUDIO_INTERLEAVED, 2U, stereo);
+    if (sulfur_audio_encoder_create(sulfur_audio_mp3_codec(), &format, &encoder) == SULFUR_STATUS_SUCCESS) {
+        sulfur_audio_encoder_destroy(encoder);
+    }
+    const unsigned char noise[] = {0xFF, 0xFB, 0x90, 0xC0, 1, 2, 3};
+    sulfur_audio_decoder *decoder = NULL;
+    assert_int_equal(sulfur_audio_decoder_open(codecs, codec_count, noise, sizeof(noise), &decoder),
+                     SULFUR_STATUS_UNSUPPORTED);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
@@ -1103,6 +1161,7 @@ int main(void)
         cmocka_unit_test(test_vorbis_round_trip),
         cmocka_unit_test(test_opus_round_trip),
         cmocka_unit_test(test_flac_lossless),
+        cmocka_unit_test(test_mp3_silent_frames),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);
 }
