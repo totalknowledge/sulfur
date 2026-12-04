@@ -240,6 +240,7 @@ cc_library(
         "src/audio/renderer/motion.c",
         "src/audio/renderer/renderer.c",
         "src/audio/renderer/renderer_internal.h",
+        "src/audio/renderer/reverb.c",
         "src/audio/resample.c",
         "src/audio/resource.c",
         "src/audio/sound.c",

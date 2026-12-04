@@ -119,3 +119,11 @@ cc_test(
     deps = ["//:sulfur_audio", "@cmocka//:cmocka"],
     linkstatic = True,
 )
+
+cc_test(
+    name = "reverb_test",
+    srcs = ["reverb_test.c"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    deps = ["//:sulfur_audio", "@cmocka//:cmocka"],
+    linkstatic = True,
+)
