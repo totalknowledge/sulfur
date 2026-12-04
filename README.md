@@ -3401,7 +3401,54 @@ untouched.
   own gain and defaults to 1. `sulfur_audio_element_get_kind` and
   `sulfur_audio_element_get_sound` read the remaining metadata.
 
-Scene-based (Ambisonics) elements are planned.
+- `sulfur_audio_element_create_scene_based`, from
+  `<sulfur/audio/ambisonics.h>`, wraps an Ambisonics sound. Its channel
+  count sets the order, from 0 (1 channel) to 7 (64 channels), and the call
+  names its `SULFUR_AUDIO_AMBISONICS_SN3D` or `SULFUR_AUDIO_AMBISONICS_N3D`
+  normalization. Other channel counts return `SULFUR_STATUS_UNSUPPORTED`.
+  `sulfur_audio_element_get_ambisonics` reads the order and normalization,
+  and `sulfur_audio_element_set_orientation` turns the whole sound field,
+  as described under Ambisonics. Positions and following a sound do not apply
+  to scene-based elements.
+
+### Ambisonics
+
+Scene-based audio carries a sound field as spherical harmonic components in
+the AmbiX convention that OAR requires: Ambisonics Channel Number (ACN)
+ordering with SN3D normalization, as in ITU-R BS.2076-2. Channel `k` holds
+order `n = ⌊√k⌋` and degree `m = k − n(n + 1)`, which
+`sulfur_audio_ambisonics_component` returns;
+`sulfur_audio_ambisonics_channel_count` and
+`sulfur_audio_ambisonics_order_from_channels` convert between orders and
+channel counts. Orders run from 0 to 7, so a field fits in the 64 channels of
+a format. Ambisonics channels are `SULFUR_AUDIO_CHANNEL_UNPOSITIONED`.
+
+`sulfur_audio_ambisonics_encode` evaluates the real spherical harmonics for
+a direction in the polar convention of elements and layouts, azimuth
+positive to the left and elevation positive upward, without the
+Condon-Shortley phase. With SN3D the zeroth component is 1 and the first
+order is `Y = sin(az) cos(el)`, `Z = sin(el)`, `X = cos(az) cos(el)`. N3D
+scales order `n` by `√(2n + 1)`, so its components are orthonormal over the
+sphere; `sulfur_audio_ambisonics_normalization_gain` returns the factor
+between the two for a channel. Multiplying a mono signal by the coefficients
+encodes it at that direction.
+
+`sulfur_audio_ambisonics_rotation_create` builds the rotation of a field up
+to an order from a `sulfur_quatd` in the listener's frame: a source at
+direction `d` moves to the direction the quaternion turns `d` to. It builds
+the first-order block from the rotation matrix and each higher order with
+the Ivanic and Ruedenberg recursion, and stores the blocks, which never mix
+orders, in `sulfur_audio_ambisonics_rotation`. Building one is a bounded
+computation without allocation. `sulfur_audio_ambisonics_rotate` applies it
+to one frame of components, and `sulfur_audio_ambisonics_rotate_view` turns
+a planar `F32` buffer view of that order in place. Neither allocates nor
+blocks. The same blocks rotate SN3D and N3D fields, because the two differ
+by a gain per order.
+
+`//tests/unit/audio:ambisonics_test` checks the channel numbering, the
+closed forms up to second order, the orthonormality of N3D up to seventh
+order by integrating over the sphere, and that rotating an encoded direction
+matches encoding the rotated direction for arbitrary rotations.
 
 ### Output layouts
 
@@ -3727,7 +3774,7 @@ lifecycle, failure cleanup, isolation and destruction order without
 operating-system audio services.
 
 ```bash
-bazel test //tests/unit/audio:audio_test //tests/unit/audio:renderer_test
+bazel test //tests/unit/audio:audio_test //tests/unit/audio:renderer_test //tests/unit/audio:ambisonics_test
 ```
 
 ### Audio files

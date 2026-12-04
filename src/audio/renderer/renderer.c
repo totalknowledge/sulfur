@@ -130,7 +130,7 @@ sulfur_status sulfur_audio_renderer_add(sulfur_audio_renderer *renderer, sulfur_
     sulfur_audio_element_get_sound(element, &sound);
     sulfur_audio_sound_get_format(sound, &format);
     rendered_element added = {.element = element};
-    if (format.sample_rate != renderer->sample_rate ||
+    if (format.sample_rate != renderer->sample_rate || kind == SULFUR_AUDIO_ELEMENT_SCENE_BASED ||
         (kind == SULFUR_AUDIO_ELEMENT_CHANNEL_BASED &&
          sulfur_audio_layout_from_format(&format, &added.input_layout) != SULFUR_STATUS_SUCCESS)) {
         return SULFUR_STATUS_UNSUPPORTED;

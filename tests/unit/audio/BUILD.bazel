@@ -59,3 +59,11 @@ cc_test(
         "//conditions:default": [],
     }),
 )
+
+cc_test(
+    name = "ambisonics_test",
+    srcs = ["ambisonics_test.c"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    deps = ["//:sulfur_audio", "@cmocka//:cmocka"],
+    linkstatic = True,
+)

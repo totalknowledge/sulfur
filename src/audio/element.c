@@ -1,4 +1,4 @@
-#include <sulfur/audio.h>
+#include <sulfur/audio/ambisonics.h>
 
 #include <math.h>
 #include <stdlib.h>
@@ -9,6 +9,9 @@ struct sulfur_audio_element {
     float gain;
     sulfur_audio_polar position;
     bool follows_sound;
+    uint32_t ambisonic_order;
+    sulfur_audio_ambisonics_normalization normalization;
+    sulfur_quatd orientation;
 };
 
 static const sulfur_audio_polar front_at_loudspeaker_distance = {.distance = 1.0};
@@ -24,6 +27,8 @@ static sulfur_status create_element(sulfur_audio_element_kind kind, sulfur_audio
     created->sound = sound;
     created->gain = 1.0f;
     created->position = front_at_loudspeaker_distance;
+    created->normalization = SULFUR_AUDIO_AMBISONICS_SN3D;
+    created->orientation = sulfur_quatd_identity();
     *element = created;
     return SULFUR_STATUS_SUCCESS;
 }
@@ -140,5 +145,70 @@ sulfur_status sulfur_audio_element_get_follows_sound(const sulfur_audio_element 
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     *follows_sound = element->follows_sound;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_audio_element_create_scene_based(sulfur_audio_sound *sound,
+                                                      sulfur_audio_ambisonics_normalization normalization,
+                                                      sulfur_audio_element **element)
+{
+    if (element != NULL) {
+        *element = NULL;
+    }
+    if (sound == NULL || element == NULL ||
+        (normalization != SULFUR_AUDIO_AMBISONICS_SN3D && normalization != SULFUR_AUDIO_AMBISONICS_N3D)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    sulfur_audio_format format;
+    uint32_t order = 0U;
+    sulfur_audio_sound_get_format(sound, &format);
+    if (sulfur_audio_ambisonics_order_from_channels(format.channel_count, &order) != SULFUR_STATUS_SUCCESS) {
+        return SULFUR_STATUS_UNSUPPORTED;
+    }
+    sulfur_status status = create_element(SULFUR_AUDIO_ELEMENT_SCENE_BASED, sound, element);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        (*element)->ambisonic_order = order;
+        (*element)->normalization = normalization;
+    }
+    return status;
+}
+
+sulfur_status sulfur_audio_element_get_ambisonics(const sulfur_audio_element *element, uint32_t *order,
+                                                  sulfur_audio_ambisonics_normalization *normalization)
+{
+    if (element == NULL || order == NULL || normalization == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (element->kind != SULFUR_AUDIO_ELEMENT_SCENE_BASED) {
+        return SULFUR_STATUS_UNSUPPORTED;
+    }
+    *order = element->ambisonic_order;
+    *normalization = element->normalization;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_audio_element_set_orientation(sulfur_audio_element *element, sulfur_quatd orientation)
+{
+    sulfur_quatd unit;
+    if (element == NULL || !isfinite(orientation.x) || !isfinite(orientation.y) || !isfinite(orientation.z) ||
+        !isfinite(orientation.w) || sulfur_quatd_normalize(orientation, &unit) != SULFUR_STATUS_SUCCESS) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (element->kind != SULFUR_AUDIO_ELEMENT_SCENE_BASED) {
+        return SULFUR_STATUS_UNSUPPORTED;
+    }
+    element->orientation = unit;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_audio_element_get_orientation(const sulfur_audio_element *element, sulfur_quatd *orientation)
+{
+    if (element == NULL || orientation == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (element->kind != SULFUR_AUDIO_ELEMENT_SCENE_BASED) {
+        return SULFUR_STATUS_UNSUPPORTED;
+    }
+    *orientation = element->orientation;
     return SULFUR_STATUS_SUCCESS;
 }

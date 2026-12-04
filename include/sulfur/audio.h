@@ -357,6 +357,7 @@ sulfur_status sulfur_audio_listener_attenuation(const sulfur_audio_listener *lis
 typedef enum sulfur_audio_element_kind {
     SULFUR_AUDIO_ELEMENT_CHANNEL_BASED = 1,
     SULFUR_AUDIO_ELEMENT_OBJECT_BASED,
+    SULFUR_AUDIO_ELEMENT_SCENE_BASED,
 } sulfur_audio_element_kind;
 
 typedef struct sulfur_audio_element sulfur_audio_element;

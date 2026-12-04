@@ -205,6 +205,7 @@ cc_library(
 cc_library(
     name = "sulfur_audio",
     srcs = [
+        "src/audio/ambisonics.c",
         "src/audio/audio.c",
         "src/audio/buffer.c",
         "src/audio/convert.c",
@@ -237,7 +238,12 @@ cc_library(
         "src/audio/source.c",
         "src/audio/synth.c",
     ],
-    hdrs = ["include/sulfur/audio.h", "include/sulfur/audio/graph.h", "src/audio/audio_internal.h"],
+    hdrs = [
+        "include/sulfur/audio.h",
+        "include/sulfur/audio/ambisonics.h",
+        "include/sulfur/audio/graph.h",
+        "src/audio/audio_internal.h",
+    ],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     includes = ["include"],
     linkopts = ["-lm"],
