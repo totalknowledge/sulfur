@@ -42,6 +42,21 @@ typedef enum sulfur_audio_reverberation_formula {
     SULFUR_AUDIO_REVERBERATION_EYRING,
 } sulfur_audio_reverberation_formula;
 
+typedef struct sulfur_audio_acoustic_medium {
+    double speed_of_sound;
+    double density;
+} sulfur_audio_acoustic_medium;
+
+typedef struct sulfur_audio_acoustic_refraction {
+    double refracted_angle;
+    double transmitted;
+    double reflected;
+    bool total_reflection;
+} sulfur_audio_acoustic_refraction;
+
+sulfur_status sulfur_audio_acoustic_refract(const sulfur_audio_acoustic_medium *incident,
+                                            const sulfur_audio_acoustic_medium *transmitted, double incident_angle,
+                                            sulfur_audio_acoustic_refraction *refraction);
 sulfur_status sulfur_audio_acoustic_band_frequency(uint32_t band, double *hertz);
 sulfur_audio_acoustic_material sulfur_audio_acoustic_material_default(void);
 sulfur_status sulfur_audio_acoustic_material_validate(const sulfur_audio_acoustic_material *material);

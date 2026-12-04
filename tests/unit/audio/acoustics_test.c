@@ -107,12 +107,37 @@ static void test_reverberation_time(void **state)
                      SULFUR_STATUS_INVALID_ARGUMENT);
 }
 
+static void test_refraction(void **state)
+{
+    (void)state;
+    const sulfur_audio_acoustic_medium air = {343.0, 1.204};
+    const sulfur_audio_acoustic_medium water = {1481.0, 998.0};
+    sulfur_audio_acoustic_refraction result;
+    assert_int_equal(sulfur_audio_acoustic_refract(&air, &air, 0.6, &result), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(result.refracted_angle, 0.6, 1e-12);
+    assert_float_equal(result.transmitted, 1.0, 1e-12);
+    assert_int_equal(sulfur_audio_acoustic_refract(&air, &water, 0.0, &result), SULFUR_STATUS_SUCCESS);
+    double air_impedance = 343.0 * 1.204;
+    double water_impedance = 1481.0 * 998.0;
+    double expected = 4.0 * air_impedance * water_impedance /
+                      ((air_impedance + water_impedance) * (air_impedance + water_impedance));
+    assert_float_equal(result.transmitted, expected, 1e-12);
+    assert_float_equal(result.reflected + result.transmitted, 1.0, 1e-12);
+    assert_int_equal(sulfur_audio_acoustic_refract(&air, &water, 0.2, &result), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(sin(result.refracted_angle) / 1481.0, sin(0.2) / 343.0, 1e-12);
+    assert_int_equal(sulfur_audio_acoustic_refract(&air, &water, 0.5, &result), SULFUR_STATUS_SUCCESS);
+    assert_true(result.total_reflection);
+    assert_float_equal(result.transmitted, 0.0, 0.0);
+    assert_int_equal(sulfur_audio_acoustic_refract(&air, &water, 2.0, &result), SULFUR_STATUS_INVALID_ARGUMENT);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
         cmocka_unit_test(test_bands_and_presets),
         cmocka_unit_test(test_reflection_energy),
         cmocka_unit_test(test_reverberation_time),
+        cmocka_unit_test(test_refraction),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);
 }
