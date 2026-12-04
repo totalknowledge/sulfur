@@ -193,28 +193,37 @@
 @@ -3880,1 +3957,1 @@
 -	return i;
 +	return out_texture_view->texture != NULL ? i : CGLTF_ERROR_JSON;
-@@ -4513,1 +4590,5 @@
+@@ -4243,1 +4320,7 @@
+-			out_emissive_strength->emissive_strength = cgltf_json_to_float(tokens + i, json_chunk);
++			CGLTF_CHECK_TOKTYPE(tokens[i], JSMN_PRIMITIVE);
++			const uint8_t first = json_chunk[tokens[i].start];
++			if (first != '-' && (first < '0' || first > '9'))
++			{
++				return CGLTF_ERROR_JSON;
++			}
++			out_emissive_strength->emissive_strength = cgltf_json_to_float(tokens + i, json_chunk);
+@@ -4513,1 +4596,5 @@
 -				= (cgltf_filter_type)cgltf_json_to_int(tokens + i, json_chunk);
 +				= (cgltf_filter_type)cgltf_json_to_int(tokens + i, json_chunk);
 +			if (out_sampler->mag_filter == cgltf_filter_type_undefined)
 +			{
 +				return CGLTF_ERROR_JSON;
 +			}
-@@ -4520,1 +4601,5 @@
+@@ -4520,1 +4607,5 @@
 -				= (cgltf_filter_type)cgltf_json_to_int(tokens + i, json_chunk);
 +				= (cgltf_filter_type)cgltf_json_to_int(tokens + i, json_chunk);
 +			if (out_sampler->min_filter == cgltf_filter_type_undefined)
 +			{
 +				return CGLTF_ERROR_JSON;
 +			}
-@@ -4761,1 +4846,5 @@
+@@ -4761,1 +4852,5 @@
 -			}
 +			}
 +			else
 +			{
 +				return CGLTF_ERROR_JSON;
 +			}
-@@ -5121,6 +5210,10 @@
+@@ -5121,6 +5216,10 @@
  			++i;
  			out_buffer_view->stride =
  					cgltf_json_to_size(tokens+i, json_chunk);
@@ -225,7 +234,7 @@
  			++i;
  		}
  		else if (cgltf_json_strcmp(tokens+i, json_chunk, "target") == 0)
-@@ -5136,8 +5229,7 @@
+@@ -5136,8 +5235,7 @@
  				type = cgltf_buffer_view_type_indices;
  				break;
  			default:
@@ -235,7 +244,7 @@
  			}
  			out_buffer_view->type = (cgltf_buffer_view_type)type;
  			++i;
-@@ -6686,4 +6780,0 @@
+@@ -6686,4 +6786,0 @@
 -				for (cgltf_size m = 0; m < data->meshes[i].primitives[j].draco_mesh_compression.attributes_count; ++m)
 -				{
 -					CGLTF_PTRFIXUP_REQ(data->meshes[i].primitives[j].draco_mesh_compression.attributes[m].data, data->accessors, data->accessors_count);

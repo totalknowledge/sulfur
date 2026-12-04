@@ -83,7 +83,15 @@ without triangle lighting.
 the origin and scale, with an optional coordinate-set override.
 `KHR_materials_unlit` uses base factor, texture, vertex color and coverage
 independently of lights and emissive lighting. Required or optional
-declarations of these extensions are recognized. `EXT_texture_webp` uses
+declarations of these extensions are recognized.
+`KHR_materials_emissive_strength` maps to the shared PBR
+`emissive_intensity`. Its finite, nonnegative multiplier defaults to
+`1.0` and scales the linear emissive factor and sampled emissive texture
+before tone mapping. HDR targets retain emission above `1.0`. glTF
+disallows combining the extension with `KHR_materials_unlit` on one
+material.
+
+`EXT_texture_webp` uses
 the shared WebP decoder. `KHR_texture_basisu` uses the shared KTX2 decoder
 for ETC1S with BasisLZ and UASTC LDR without supercompression. Graphics
 selects BC7 blocks when available and supported by the device and sampler.

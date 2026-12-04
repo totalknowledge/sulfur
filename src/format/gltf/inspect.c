@@ -38,6 +38,7 @@ void gltf_inspect(sulfur_gltf_document *document, sulfur_gltf_format format)
                 strcmp(extension, "KHR_draco_mesh_compression") == 0 ||
                 strcmp(extension, "KHR_texture_transform") == 0 || strcmp(extension, "KHR_materials_unlit") == 0 ||
                 strcmp(extension, "KHR_lights_punctual") == 0 ||
+                strcmp(extension, "KHR_materials_emissive_strength") == 0 ||
                 strcmp(extension, "KHR_materials_variants") == 0) {
                 continue;
             }

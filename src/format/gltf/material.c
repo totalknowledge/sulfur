@@ -1,5 +1,6 @@
 #include "gltf_internal.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -183,6 +184,9 @@ static sulfur_status material_from_gltf(const sulfur_gltf_document *document, co
 
     out->pbr.metallic = pbr->metallic_factor;
     out->pbr.roughness = pbr->roughness_factor;
+    if (source->has_emissive_strength) {
+        out->pbr.emissive_intensity = source->emissive_strength.emissive_strength;
+    }
     for (size_t i = 0; i < 3; ++i) {
         if (!(source->emissive_factor[i] >= 0.f && source->emissive_factor[i] <= 1.f)) {
             return SULFUR_STATUS_INVALID_ARGUMENT;
@@ -281,6 +285,15 @@ sulfur_status gltf_load_materials(sulfur_gltf_document *document, sulfur_gltf_di
             return status;
         }
         const cgltf_material *source = i < data->materials_count ? &data->materials[i] : NULL;
+        if (source != NULL && source->has_emissive_strength) {
+            const float strength = source->emissive_strength.emissive_strength;
+            if (source->unlit || !isfinite(strength) || strength < 0.f) {
+                return gltf_failure(diagnostic, SULFUR_GLTF_DIAGNOSTIC_EXTENSION, i, "KHR_materials_emissive_strength",
+                    SULFUR_ASSET_FAILURE_NONE, SULFUR_STATUS_INVALID_ARGUMENT,
+                    source->unlit ? "Emissive strength cannot be combined with KHR_materials_unlit" :
+                        "Emissive strength must be finite and nonnegative");
+            }
+        }
         sulfur_mesh_material *material = &resources->materials[i];
         status = material_from_gltf(document, source, material);
         if (status == SULFUR_STATUS_SUCCESS) {

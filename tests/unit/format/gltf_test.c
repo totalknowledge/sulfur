@@ -1068,6 +1068,57 @@ static void test_material_variants(void **state)
     sulfur_scene_instance_destroy(second);
 }
 
+static void test_emissive_strength(void **state)
+{
+    (void)state;
+    const char format[] = "{\"asset\":{\"version\":\"2.0\"},"
+        "\"extensionsUsed\":[\"KHR_materials_emissive_strength\",\"KHR_materials_unlit\"],"
+        "\"extensionsRequired\":[\"KHR_materials_emissive_strength\"],"
+        "\"materials\":[{\"emissiveFactor\":[0.25,0.5,1]%s}],"
+        "\"nodes\":[{}],\"scenes\":[{\"nodes\":[0]}]}";
+    const struct {
+        const char *extensions;
+        float expected;
+    } valid[] = {
+        {"", 1.f},
+        {",\"extensions\":{\"KHR_materials_emissive_strength\":{}}", 1.f},
+        {",\"extensions\":{\"KHR_materials_emissive_strength\":{\"emissiveStrength\":0}}", 0.f},
+        {",\"extensions\":{\"KHR_materials_emissive_strength\":{\"emissiveStrength\":8.5}}", 8.5f},
+    };
+    char json[512];
+    sulfur_gltf_document *document;
+    sulfur_gltf_diagnostic diagnostic;
+    for (size_t i = 0; i < sizeof(valid) / sizeof(*valid); ++i) {
+        snprintf(json, sizeof(json), format, valid[i].extensions);
+        assert_int_equal(load(json, NULL, &diagnostic, &document), SUCCESS);
+        assert_int_equal(sulfur_gltf_document_validate(document, &diagnostic), SUCCESS);
+        assert_null(sulfur_gltf_get_diagnostic(document));
+        sulfur_scene *scene;
+        assert_int_equal(sulfur_gltf_build_scene(document, 0, &diagnostic, &scene), SUCCESS);
+        sulfur_gltf_document_destroy(document);
+        const sulfur_mesh_material *material = sulfur_scene_get_asset(scene)->materials;
+        assert_float_equal(material->pbr.emissive_intensity, valid[i].expected, 0.f);
+        assert_float_equal(material->emissive.x, .25f, 0.f);
+        assert_float_equal(material->emissive.y, .5f, 0.f);
+        assert_float_equal(material->emissive.z, 1.f, 0.f);
+        sulfur_scene_destroy(scene);
+    }
+    const char *invalid[] = {"-1", "1e50", "true", "null", "\"2\"", "[]"};
+    for (size_t i = 0; i < sizeof(invalid) / sizeof(*invalid); ++i) {
+        char extension[128];
+        snprintf(extension, sizeof(extension),
+            ",\"extensions\":{\"KHR_materials_emissive_strength\":{\"emissiveStrength\":%s}}", invalid[i]);
+        snprintf(json, sizeof(json), format, extension);
+        assert_int_equal(load(json, NULL, &diagnostic, &document), SULFUR_STATUS_INVALID_ARGUMENT);
+        assert_null(document);
+    }
+    snprintf(json, sizeof(json), format,
+        ",\"extensions\":{\"KHR_materials_unlit\":{},\"KHR_materials_emissive_strength\":{}}");
+    assert_int_equal(load(json, NULL, &diagnostic, &document), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(diagnostic.kind, SULFUR_GLTF_DIAGNOSTIC_EXTENSION);
+    assert_null(document);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {cmocka_unit_test(test_asset), cmocka_unit_test(test_resolver),
@@ -1075,7 +1126,8 @@ int main(void)
         cmocka_unit_test(test_tight_sparse_matrix), cmocka_unit_test(test_glb), cmocka_unit_test(test_mesh_conversion),
         cmocka_unit_test(test_scene_selection_and_transforms), cmocka_unit_test(test_hierarchy_errors),
         cmocka_unit_test(test_image_resources), cmocka_unit_test(test_scene_cameras_and_lights),
-        cmocka_unit_test(test_material_variants), cmocka_unit_test(test_webp_texture_sources),
+        cmocka_unit_test(test_material_variants), cmocka_unit_test(test_emissive_strength),
+        cmocka_unit_test(test_webp_texture_sources),
         cmocka_unit_test(test_basis_texture_sources),
         cmocka_unit_test(test_draco_geometry)};
     return cmocka_run_group_tests(tests, NULL, NULL);
