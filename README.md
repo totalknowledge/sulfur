@@ -3160,6 +3160,53 @@ PipeWire column is implemented; the WASAPI and AAudio columns are planned:
 | Planar layout | `*P` formats | none | none |
 | Channel positions | `SPA_AUDIO_CHANNEL_*` | `SPEAKER_*` mask | `AAUDIO_CHANNEL_*` mask |
 
+### Processing graphs
+
+A `sulfur_audio_graph`, declared in `<sulfur/audio/graph.h>` and part of
+`//:sulfur_audio`, connects processing nodes the way Web Audio and X3D 4.0
+Sound do, so one engine backs every format. `sulfur_audio_graph_create` takes
+a `sulfur_audio_graph_desc`: the output `format`, whose sample rate and
+channel positions every render uses, the `block_frames` the graph processes
+at a time (`SULFUR_AUDIO_GRAPH_BLOCK_FRAMES`, 128, when 0), the most channels
+a connection carries (`channel_capacity`, the output channel count and at
+least 2 when 0), and how many nodes, connections and pending commands it
+holds. The graph allocates everything it needs up front: node creation
+allocates on the control thread, and rendering never allocates.
+
+Every graph has one output node, `SULFUR_AUDIO_NODE_OUTPUT`, from
+`sulfur_audio_graph_get_output`. `sulfur_audio_graph_create_sound` adds a
+`SULFUR_AUDIO_NODE_SOUND` node that plays a borrowed `sulfur_audio_sound`
+with the graph's sample rate, so resources, generators, streamed sounds,
+schedules, pitch and gain ramps all feed the graph. The caller keeps the sound
+alive while the graph exists. `sulfur_audio_node_get_info` reports a node's
+kind and how many inputs and outputs it has.
+
+`sulfur_audio_node_connect` routes an output of one node into an input of
+another. An input sums every connection into it, and an output can feed any
+number of inputs. Connecting twice changes nothing, a connection that would
+close a cycle returns `SULFUR_STATUS_INVALID_ARGUMENT`, and a full graph
+returns `SULFUR_STATUS_RESOURCE_BUSY`. `sulfur_audio_node_disconnect` removes
+a connection.
+
+`sulfur_audio_graph_render` renders a window of the graph's timeline into a
+buffer view with the output's sample rate and channel positions, in any
+sample type and layout. The graph processes whole blocks in dependency order
+and keeps the rest of a block for the next window, so windows of any length
+produce the same samples. A window that does not follow the previous one
+starts a new block at its frame. `sulfur_audio_graph_generate` is a
+`sulfur_audio_generate_fn`, so `sulfur_audio_sound_create_generator` turns a
+graph into a sound for a mixer, a stream destination, or an object element
+in the renderer, as X3D `SpatialSound` needs.
+
+One control thread creates nodes and changes connections while one real-time
+thread renders. Changes travel to the renderer through a fixed-size,
+lock-free command queue and take effect at the next block; a full queue
+returns `SULFUR_STATUS_RESOURCE_BUSY` until the next render drains it.
+Connections the renderer has released return to the control thread through
+a second queue, so neither side blocks, allocates or frees on the other's
+behalf. Destroying the graph destroys its nodes; do not render while it is
+destroyed. `//tests/unit/audio:graph_test` covers the graph.
+
 ### Audio elements
 
 An audio element is the rendering representation of a sound: it borrows a
@@ -3570,8 +3617,7 @@ Audio separates these responsibilities:
   a dependency of Audio.
 - Decoding and encoding of audio files belong to the Format subsystem.
 
-The following concepts stay distinct. Processing nodes and graphs do not exist yet;
-the rest of the table does:
+The following concepts stay distinct:
 
 | Concept | Responsibility |
 | --- | --- |
@@ -3616,8 +3662,9 @@ wait synchronously for Vulkan, call potentially blocking application
 callbacks, or create or destroy resources. Control changes will reach the
 real-time side through bounded, real-time-safe mechanisms. Playback samples
 already do: each stream has a lock-free single-producer, single-consumer
-queue that the backend's real-time thread drains. Command queues and
-processing threads are not implemented yet.
+queue that the backend's real-time thread drains, and processing graphs
+receive control changes through a bounded command queue. Processing threads
+are not implemented yet.
 Vulkan remains the only GPU execution foundation for future accelerated
 audio processing.
 
