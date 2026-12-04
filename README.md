@@ -3860,6 +3860,12 @@ formula, which is more accurate for absorbent rooms. The area and volume
 use the same unit of length, in metres for the 0.161 constant. A room that
 absorbs nothing in a band reports an infinite time.
 
+`sulfur_audio_acoustic_refract` handles a boundary between two media, each
+a `sulfur_audio_acoustic_medium` with a speed of sound and a density. It
+bends the ray by Snell's law and splits the energy by the media's
+impedances, so `transmitted` and `reflected` add up to 1. Past the critical
+angle it reports total reflection. Angles are radians from the normal.
+
 ### Environmental reverberation
 
 Include `<sulfur/audio/reverb.h>`. A `sulfur_audio_reverb` adds a room's

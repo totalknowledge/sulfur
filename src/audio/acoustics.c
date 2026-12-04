@@ -142,3 +142,40 @@ sulfur_status sulfur_audio_acoustic_reverberation_time(const sulfur_audio_acoust
     }
     return SULFUR_STATUS_SUCCESS;
 }
+
+static bool valid_medium(const sulfur_audio_acoustic_medium *medium)
+{
+    return medium != NULL && isfinite(medium->speed_of_sound) && medium->speed_of_sound > 0.0 &&
+           isfinite(medium->density) && medium->density > 0.0;
+}
+
+sulfur_status sulfur_audio_acoustic_refract(const sulfur_audio_acoustic_medium *incident,
+                                            const sulfur_audio_acoustic_medium *transmitted, double incident_angle,
+                                            sulfur_audio_acoustic_refraction *refraction)
+{
+    if (refraction == NULL || !valid_medium(incident) || !valid_medium(transmitted) || !isfinite(incident_angle) ||
+        incident_angle < 0.0 || incident_angle >= 1.5707963267948966) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    double sine = sin(incident_angle) * transmitted->speed_of_sound / incident->speed_of_sound;
+    if (sine >= 1.0) {
+        *refraction = (sulfur_audio_acoustic_refraction){.refracted_angle = 1.5707963267948966,
+                                                         .transmitted = 0.0,
+                                                         .reflected = 1.0,
+                                                         .total_reflection = true};
+        return SULFUR_STATUS_SUCCESS;
+    }
+    double refracted = asin(sine);
+    double incident_impedance = incident->density * incident->speed_of_sound;
+    double transmitted_impedance = transmitted->density * transmitted->speed_of_sound;
+    double incident_cosine = cos(incident_angle);
+    double refracted_cosine = cos(refracted);
+    double denominator = transmitted_impedance * incident_cosine + incident_impedance * refracted_cosine;
+    double share = 4.0 * incident_impedance * transmitted_impedance * incident_cosine * refracted_cosine /
+                   (denominator * denominator);
+    *refraction = (sulfur_audio_acoustic_refraction){.refracted_angle = refracted,
+                                                     .transmitted = share,
+                                                     .reflected = 1.0 - share,
+                                                     .total_reflection = false};
+    return SULFUR_STATUS_SUCCESS;
+}
