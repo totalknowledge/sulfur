@@ -15,6 +15,9 @@ struct sulfur_image {
     sulfur_image_png_info png;
     sulfur_image_jpeg_info jpeg;
     unsigned webp_components;
+    unsigned ktx_components;
+    uint32_t mip_count;
+    size_t *mip_offsets;
     uint64_t texture_hash;
 };
 
@@ -41,8 +44,14 @@ sulfur_status sulfur_image_internal_create(uint32_t width, uint32_t height,
                                             sulfur_image **image);
 sulfur_status sulfur_image_decode_jpeg(const uint8_t *bytes, size_t size, const sulfur_image_limits *limits,
     const struct asset_deadline *deadline, bool ignore_color_metadata, sulfur_image **image);
-static inline size_t asset_image_retained_bytes(const sulfur_image_info *info)
+static inline size_t asset_image_retained_bytes(const sulfur_image *image)
 {
+    if (image->mip_offsets != NULL) {
+        const size_t metadata = ((size_t)image->mip_count + 1) * sizeof(*image->mip_offsets);
+        const size_t bytes = image->mip_offsets[image->mip_count];
+        return bytes > SIZE_MAX - metadata ? SIZE_MAX : bytes + metadata;
+    }
+    const sulfur_image_info *info = &image->info;
     return info->has_separate_data && info->byte_count > SIZE_MAX / 2 ? SIZE_MAX :
         info->byte_count * (info->has_separate_data ? 2U : 1U);
 }

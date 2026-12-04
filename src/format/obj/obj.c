@@ -1223,7 +1223,7 @@ static sulfur_status load_image(obj_parser *parser, sulfur_mesh_map *map)
         sulfur_image_destroy(image);
         return fail(parser, status, "material texture must use RGBA8");
     }
-    const size_t decoded = asset_image_retained_bytes(&info);
+    const size_t decoded = asset_image_retained_bytes(image);
     if (!charge(parser, decoded)) {
         sulfur_image_destroy(image);
         return fail(parser, SULFUR_STATUS_INVALID_RANGE, "decoded image exceeds asset memory limit");

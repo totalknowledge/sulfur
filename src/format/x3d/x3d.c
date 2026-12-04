@@ -1481,7 +1481,7 @@ static sulfur_status retain_texture_image(struct composition *composition, const
     const size_t limit = composition->config->composition.max_image_bytes;
     const size_t path_bytes = path != NULL ? strlen(path) + 1 : 0;
     if (composition->image_count >= X3D_IMAGE_COUNT || !asset_charge(&retained, sizeof(sulfur_image), limit) ||
-        !asset_charge(&retained, asset_image_retained_bytes(&decoded->info), limit) ||
+        !asset_charge(&retained, asset_image_retained_bytes(decoded->image), limit) ||
         !asset_charge(&retained, path_bytes, limit)) {
         return SULFUR_STATUS_INVALID_RANGE;
     }
@@ -15466,7 +15466,7 @@ static sulfur_status load_texture_urls(struct runtime_inline_resolution *resolut
                 status = SULFUR_STATUS_INVALID_RANGE;
         }
         if (status == SULFUR_STATUS_SUCCESS) {
-            const size_t bytes = asset_image_retained_bytes(&decoded.info)+sizeof(struct x3d_replacement_image)+sizeof(sulfur_image);
+            const size_t bytes = asset_image_retained_bytes(decoded.image)+sizeof(struct x3d_replacement_image)+sizeof(sulfur_image);
             if (!reserve_inline_bytes(&budget->image_bytes,bytes,budget->max_image_bytes)) {
                 status = SULFUR_STATUS_INVALID_RANGE;
             } else {

@@ -847,6 +847,7 @@ static uint8_t *mesh_image_mip_requirements(const sulfur_mesh_asset *asset)
 static bool image_matches_mip_requirements(const sulfur_graphics_texture *texture, uint8_t requirements)
 {
     if (texture == NULL) return false;
+    if (texture->authored_levels) return true;
     if ((requirements & MESH_IMAGE_MIPS) == 0 || (texture->width == 1 && texture->height == 1)) return true;
     if (texture->mip_levels <= 1) return false;
     return (requirements & MESH_IMAGE_NUMERIC_MIPS) == 0 || texture->upload_format != VK_FORMAT_R8G8B8A8_SRGB ||

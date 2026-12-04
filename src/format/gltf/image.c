@@ -125,7 +125,8 @@ static sulfur_status load_image(sulfur_gltf_document *document, const sulfur_glt
             status = asset_image_decode_resource(&acquired.resource, data ? source->uri : NULL, media,
                 true, allocation, budget->limits.max_embedded_bytes, &budget->embedded, &limits,
                 &budget->deadline, &candidate);
-            if (status == SULFUR_STATUS_SUCCESS && !webp && candidate.image->webp_components != 0) {
+            if (status == SULFUR_STATUS_SUCCESS && !webp &&
+                (candidate.image->webp_components != 0 || candidate.image->mip_offsets != NULL)) {
                 status = SULFUR_STATUS_UNSUPPORTED;
             }
         }
@@ -164,7 +165,7 @@ static sulfur_status load_image(sulfur_gltf_document *document, const sulfur_glt
     if (status == SULFUR_STATUS_SUCCESS) {
         size_t retained = prior_retained;
         size_t decoded_bytes = *decoded;
-        const size_t pixels = shared == UINT32_MAX ? asset_image_retained_bytes(&candidate.info) : 0;
+        const size_t pixels = shared == UINT32_MAX ? asset_image_retained_bytes(candidate.image) : 0;
         const size_t object = shared == UINT32_MAX ? sizeof(sulfur_image) : 0;
         const size_t limit = budget->limits.max_retained_bytes;
         if (!asset_charge(&retained, pixels, limit) || !asset_charge(&retained, object, limit) ||

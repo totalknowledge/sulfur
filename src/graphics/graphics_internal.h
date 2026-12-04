@@ -118,6 +118,7 @@ struct sulfur_graphics_texture {
     bool premultiplied;
     bool supports_data_view;
     bool separate_data;
+    bool authored_levels;
     VkFormat upload_format;
     bool frame_owned;
     bool release_pending;
@@ -248,7 +249,8 @@ sulfur_status graphics_material_attributes(sulfur_graphics_geometry *geometry,
     struct sulfur_memory_budget *budget);
 sulfur_status graphics_material_uv_offset(const sulfur_graphics_geometry *geometry, uint32_t set, uint32_t *offset);
 void graphics_texture_record_upload(const sulfur_graphics_texture *texture, VkCommandBuffer command, VkBuffer staging,
-    sulfur_graphics_image_region region, VkDeviceSize offset, VkDeviceSize layer_bytes);
+    sulfur_graphics_image_region region, VkDeviceSize offset, VkDeviceSize layer_bytes,
+    const VkBufferImageCopy *authored);
 sulfur_status graphics_select_device(sulfur_graphics_context *context, VkSurfaceKHR surface);
 void graphics_texture_invalidate(sulfur_graphics_texture *texture);
 void sulfur_graphics_environment_backend_destroy(sulfur_graphics_context *context);

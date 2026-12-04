@@ -5,6 +5,7 @@
 #include <stdarg.h>
 #include <cmocka.h>
 
+#include <stdio.h>
 #include <string.h>
 
 enum { WIDTH = 65, HEIGHT = 48 };
@@ -200,12 +201,68 @@ static void test_sprite_silhouette(void **state)
     assert_in_range(pixel(pixels, 6, 18)[3], 126, 129);
 }
 
+static void test_ktx2_authored_bc_mips(void **state)
+{
+    image_fixture *fixture = *state;
+    const char encoded[] = "data:image/ktx2;base64,"
+        "q0tUWCAyMLsNChoKhAAAAAEAAAAEAAAABAAAAAAAAAAAAAAAAQAAAAIAAAAAAAAAgAAAACwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAC4AAAAAAAA"
+        "AAgAAAAAAAAACAAAAAAAAACwAAAAAAAAAAgAAAAAAAAACAAAAAAAAAAsAAAAAAAAAAIAKACAAQIAAwMAAAgAAAAAAAAAAAA/AAAAAAAAAAAA/////wAAAADgBwAAAAAAAAD4AAAAAAAA";
+    sulfur_image *image;
+    assert_int_equal(sulfur_image_decode_data_uri_with_limits(encoded, NULL, &image), SULFUR_STATUS_SUCCESS);
+    sulfur_image_info info;
+    const void *bytes;
+    assert_int_equal(sulfur_image_get_mip_level(image, 1, &info, &bytes), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(info.pixel_format, SULFUR_IMAGE_BC1_RGB);
+    assert_int_equal(info.width, 2);
+    assert_int_equal(info.height, 2);
+    assert_int_equal(info.byte_count, 8);
+    const uint8_t *pixels;
+    assert_int_equal(sulfur_image_get_pixels(image, &pixels), SULFUR_STATUS_UNSUPPORTED);
+    const sulfur_status status = sulfur_graphics_texture_create_from_image(fixture->graphics, image, &fixture->texture);
+    if (status == SULFUR_STATUS_UNSUPPORTED) {
+        sulfur_image_destroy(image);
+        puts("BC1 texture sampling is unavailable on this Vulkan device.");
+        skip();
+    }
+    assert_int_equal(status, SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_texture_update_from_image(fixture->texture,
+        (sulfur_graphics_image_region){0, 0, 4, 4}, image), SULFUR_STATUS_SUCCESS);
+    sulfur_image_destroy(image);
+
+    uint8_t rendered[WIDTH * HEIGHT * 4U];
+    sulfur_graphics_target *target = begin(fixture, (sulfur_graphics_color){0, 0, 0, 1});
+    assert_int_equal(sulfur_graphics_draw_textured(target, fixture->quad, fixture->texture, NULL,
+        SULFUR_GRAPHICS_FILTER_NEAREST, white), SULFUR_STATUS_SUCCESS);
+    read_frame(fixture, target, rendered);
+    assert_memory_equal(pixel(rendered, 32, 24), ((const uint8_t[]){255,0,0,255}), 4);
+    assert_int_equal(sulfur_graphics_texture_copy_from_target(fixture->texture,
+        (sulfur_graphics_image_region){0, 0, 4, 4}, target), SULFUR_STATUS_UNSUPPORTED);
+
+    target = begin(fixture, (sulfur_graphics_color){0, 0, 0, 1});
+    sulfur_graphics_material material;
+    assert_int_equal(sulfur_graphics_material_init(&material, SULFUR_GRAPHICS_SHADING_UNLIT), SULFUR_STATUS_SUCCESS);
+    material.diffuse_map = (sulfur_graphics_material_map){fixture->texture, SULFUR_GRAPHICS_FILTER_NEAREST};
+    material.diffuse_sampling.sampler = (sulfur_texture_sampler){.mipmapped = true, .lod_limits = true,
+        .min_lod = 1, .max_lod = 1};
+    material.opacity_map = material.diffuse_map;
+    material.opacity_sampling = material.diffuse_sampling;
+    material.opacity_channel = SULFUR_GRAPHICS_OPACITY_GREEN;
+    const sulfur_mat4f identity = sulfur_mat4f_identity();
+    const sulfur_mat4f model = sulfur_transform_compose_f32(sulfur_transform_translation_f32((sulfur_vec3f){-1,-1,.5f}),
+        sulfur_transform_scale_f32((sulfur_vec3f){2,2,1}));
+    assert_int_equal(sulfur_graphics_draw_spatial_material_lights(target, fixture->quad, &material, NULL, 0,
+        model, identity, identity, (sulfur_graphics_depth_state){.test = true, .write = true}), SULFUR_STATUS_SUCCESS);
+    read_frame(fixture, target, rendered);
+    assert_memory_equal(pixel(rendered, 32, 24), ((const uint8_t[]){0,255,0,255}), 4);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
         cmocka_unit_test_setup_teardown(test_decoded_texture_sampling, setup, teardown),
         cmocka_unit_test_setup_teardown(test_jpeg_texture_and_material, setup, teardown),
         cmocka_unit_test_setup_teardown(test_sprite_silhouette, setup, teardown),
+        cmocka_unit_test_setup_teardown(test_ktx2_authored_bc_mips, setup, teardown),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);
 }

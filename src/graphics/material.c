@@ -221,7 +221,7 @@ static void graphics_texture_generate_mips(const sulfur_graphics_texture *textur
 
 
 void graphics_texture_record_upload(const sulfur_graphics_texture *texture, VkCommandBuffer command, VkBuffer staging,
-    sulfur_graphics_image_region region, VkDeviceSize offset, VkDeviceSize layer_bytes)
+    sulfur_graphics_image_region region, VkDeviceSize offset, VkDeviceSize layer_bytes, const VkBufferImageCopy *authored)
 {
     const uint32_t layers = texture->separate_data ? 2U : 1U;
     const uint32_t levels = texture->mip_levels;
@@ -254,8 +254,9 @@ void graphics_texture_record_upload(const sulfur_graphics_texture *texture, VkCo
         copies[1].imageSubresource.baseArrayLayer = 1U;
     }
     vkCmdCopyBufferToImage(command, staging, texture->image,
-                           VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, layers, copies);
-    if (levels > 1U) {
+                           VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, authored != NULL ? levels : layers,
+                           authored != NULL ? authored : copies);
+    if (authored == NULL && levels > 1U) {
         graphics_texture_generate_mips(texture, command);
     }
     const VkImageMemoryBarrier to_sample = {
@@ -267,7 +268,8 @@ void graphics_texture_record_upload(const sulfur_graphics_texture *texture, VkCo
         .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
         .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
         .image = texture->image,
-        .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, levels - 1U, 1U, 0U, layers},
+        .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, authored != NULL ? 0U : levels - 1U,
+            authored != NULL ? levels : 1U, 0U, layers},
     };
     vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT,
         VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0U, 0U, NULL, 0U, NULL,

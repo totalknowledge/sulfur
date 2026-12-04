@@ -15,6 +15,17 @@ typedef struct sulfur_image sulfur_image;
 typedef enum sulfur_image_pixel_format {
     SULFUR_IMAGE_RGBA8,
     SULFUR_IMAGE_RGBA32F,
+    SULFUR_IMAGE_BC1_RGB,
+    SULFUR_IMAGE_BC1_RGBA,
+    SULFUR_IMAGE_BC2,
+    SULFUR_IMAGE_BC3,
+    SULFUR_IMAGE_BC4_UNORM,
+    SULFUR_IMAGE_BC4_SNORM,
+    SULFUR_IMAGE_BC5_UNORM,
+    SULFUR_IMAGE_BC5_SNORM,
+    SULFUR_IMAGE_BC6H_UFLOAT,
+    SULFUR_IMAGE_BC6H_SFLOAT,
+    SULFUR_IMAGE_BC7,
 } sulfur_image_pixel_format;
 
 typedef enum sulfur_image_alpha_mode {
@@ -102,6 +113,9 @@ sulfur_status sulfur_image_create(const sulfur_image_info *info, const void *pix
     const sulfur_image_limits *limits, sulfur_image **image);
 sulfur_status sulfur_image_get_info(const sulfur_image *image,
                                     sulfur_image_info *info);
+uint32_t sulfur_image_mip_level_count(const sulfur_image *image);
+sulfur_status sulfur_image_get_mip_level(const sulfur_image *image, uint32_t level,
+    sulfur_image_info *info, const void **bytes);
 sulfur_status sulfur_image_get_pixels(const sulfur_image *image,
                                       const uint8_t **pixels);
 sulfur_status sulfur_image_get_data_pixels(const sulfur_image *image, const uint8_t **pixels);

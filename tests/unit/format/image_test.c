@@ -505,13 +505,85 @@ static void test_webp(void **state)
     sulfur_image_destroy(image);
 }
 
+static void test_ktx2(void **state)
+{
+    (void)state;
+    uint8_t ktx[284] = {
+        0xab,'K','T','X',' ','2','0',0xbb,13,10,26,10,
+        [12] = 43, [16] = 1, [20] = 2, [24] = 2, [36] = 1, [40] = 2,
+        [48] = 128, [52] = 92, [56] = 220, [60] = 44,
+        [80] = 12, 1, [88] = 16, [96] = 16, [104] = 8, 1, [112] = 4, [120] = 4,
+        [128] = 92, [136] = 2, [138] = 88, [140] = 1, 1, 2, [148] = 4,
+        [158] = 7, [168] = 255, [172] = 8, [174] = 7, 1, [184] = 255,
+        [188] = 16, [190] = 7, 2, [200] = 255, [204] = 24, [206] = 7, 31, [216] = 255,
+        [220] = 18, [244] = 16,
+        [264] = 12,34,230,180, 10,11,12,13, 14,15,16,17, 18,19,20,21, 22,23,24,25,
+    };
+    memcpy(ktx + 224, "KTXorientation\0ru", 18);
+    memcpy(ktx + 248, "KTXswizzle\0bgra", 16);
+    sulfur_image *image;
+    sulfur_image_info info;
+    const void *bytes;
+    const uint8_t *pixels;
+    const uint8_t base[] = {20,19,18,21, 24,23,22,25, 12,11,10,13, 16,15,14,17};
+    const uint8_t low[] = {230,34,12,180};
+    assert_int_equal(sulfur_image_decode_memory(ktx, sizeof(ktx), 0, 0, &image), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_image_mip_level_count(image), 2);
+    assert_int_equal(sulfur_image_get_pixels(image, &pixels), SULFUR_STATUS_SUCCESS);
+    assert_memory_equal(pixels, base, sizeof(base));
+    assert_int_equal(sulfur_image_get_mip_level(image, 1, &info, &bytes), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(info.width, 1);
+    assert_int_equal(info.height, 1);
+    assert_int_equal(info.stride, 4);
+    assert_int_equal(info.byte_count, sizeof(low));
+    assert_int_equal(info.color_encoding, SULFUR_IMAGE_COLOR_SRGB);
+    assert_memory_equal(bytes, low, sizeof(low));
+    assert_int_equal(sulfur_image_get_mip_level(image, 2, &info, &bytes), SULFUR_STATUS_INVALID_RANGE);
+    assert_null(bytes);
+    sulfur_image_destroy(image);
+
+    assert_int_equal(sulfur_image_decode_memory_with_limits(ktx, sizeof(ktx),
+        &(sulfur_image_limits){.max_decoded_bytes = 19}, &image), SULFUR_STATUS_INVALID_RANGE);
+    assert_null(image);
+    assert_int_equal(sulfur_image_decode_memory(ktx, sizeof(ktx) - 1, 0, 0, &image), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_null(image);
+
+    const buffer small = stored(ktx + 264, 4);
+    const buffer large = stored(ktx + 268, 16);
+    uint8_t encoded[336];
+    memcpy(encoded, ktx, 264);
+    encoded[44] = 3;
+    encoded[80] = (uint8_t)(264 + small.length);
+    encoded[88] = (uint8_t)large.length;
+    encoded[112] = (uint8_t)small.length;
+    memcpy(encoded + 264, small.bytes, small.length);
+    memcpy(encoded + 264 + small.length, large.bytes, large.length);
+    const size_t encoded_size = 264 + small.length + large.length;
+    assert_int_equal(sulfur_image_decode_memory(encoded, encoded_size, 0, 0, &image), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_image_get_pixels(image, &pixels), SULFUR_STATUS_SUCCESS);
+    assert_memory_equal(pixels, base, sizeof(base));
+    sulfur_image_destroy(image);
+    assert_int_equal(sulfur_image_decode_memory_with_limits(encoded, encoded_size,
+        &(sulfur_image_limits){.max_temporary_bytes = 15}, &image), SULFUR_STATUS_INVALID_RANGE);
+
+    memcpy(ktx + 259, "agbr", 4);
+    assert_int_equal(sulfur_image_decode_memory(ktx, sizeof(ktx), 0, 0, &image), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_image_get_mip_level(image, 1, &info, &bytes), SULFUR_STATUS_SUCCESS);
+    assert_memory_equal(bytes, ((const uint8_t[]){219,34,230,1}), 4);
+    sulfur_image_destroy(image);
+
+    ktx[80] = 8;
+    assert_int_equal(sulfur_image_decode_memory(ktx, sizeof(ktx), 0, 0, &image), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_null(image);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {cmocka_unit_test(test_sample_formats),
         cmocka_unit_test(test_interlace_and_filters), cmocka_unit_test(test_huffman_blocks),
         cmocka_unit_test(test_color_metadata), cmocka_unit_test(test_malformed_and_limits),
         cmocka_unit_test(test_file_and_uri), cmocka_unit_test(test_hdr_rgbe), cmocka_unit_test(test_raw_image),
-        cmocka_unit_test(test_webp),
+        cmocka_unit_test(test_webp), cmocka_unit_test(test_ktx2),
 #ifdef __linux__
         cmocka_unit_test(test_raw_image_allocation),
 #endif

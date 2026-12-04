@@ -106,14 +106,20 @@ static uint32_t fbx_texture_image(fbx_import *import, uint32_t file_id)
     bool transparent;
     if (asset_image_info(image,&info,&transparent) != SULFUR_STATUS_SUCCESS) {
         sulfur_image_destroy(image);
-        fbx_warn(import,SULFUR_FBX_DIAGNOSTIC_RESOURCE,"material texture must use RGBA8");
+        fbx_warn(import,SULFUR_FBX_DIAGNOSTIC_RESOURCE,"unsupported material texture format");
+        return UINT32_MAX;
+    }
+    const size_t footprint = asset_image_retained_bytes(image);
+    if (footprint > remaining) {
+        sulfur_image_destroy(image);
+        fbx_fail(import, SULFUR_STATUS_INVALID_RANGE, SULFUR_FBX_DIAGNOSTIC_LIMIT, "decoded texture limit exceeded");
         return UINT32_MAX;
     }
     sulfur_fbx *asset = import->asset;
     const uint32_t index = asset->image_count++;
     asset->images[index] = (sulfur_mesh_image){.path = path, .image = image, .has_transparency = transparent};
-    import->decoded += asset_image_retained_bytes(&info);
-    asset->bytes += asset_image_retained_bytes(&info);
+    import->decoded += footprint;
+    asset->bytes += footprint;
     return index;
 }
 
