@@ -16,9 +16,33 @@ bool sulfur_light_color_valid(sulfur_vec3f color, sulfur_color_encoding encoding
             (encoding == SULFUR_COLOR_SRGB && color.x <= 1.f && color.y <= 1.f && color.z <= 1.f));
 }
 
+sulfur_pbr_optics sulfur_pbr_optics_default(void)
+{
+    return (sulfur_pbr_optics){
+        .attenuation_color = {1.f, 1.f, 1.f},
+        .iridescence_ior = 1.3f,
+        .iridescence_thickness_min_nm = 100.f,
+        .iridescence_thickness_max_nm = 400.f,
+    };
+}
+
 bool sulfur_pbr_layers_valid(const sulfur_pbr_layers *layers)
 {
-    return layers != NULL && (!layers->specular_enabled ||
+    if (layers == NULL) {
+        return false;
+    }
+    const sulfur_pbr_optics *optics = &layers->optics;
+    return optics->transmission >= 0.f && optics->transmission <= 1.f &&
+        isfinite(optics->ior) && (optics->ior == 0.f || optics->ior >= 1.f) &&
+        isfinite(optics->thickness) && optics->thickness >= 0.f &&
+        optics->attenuation_distance >= 0.f &&
+        sulfur_light_color_valid(optics->attenuation_color, SULFUR_COLOR_SRGB) &&
+        optics->iridescence >= 0.f && optics->iridescence <= 1.f &&
+        isfinite(optics->iridescence_ior) && (optics->iridescence_ior == 0.f || optics->iridescence_ior >= 1.f) &&
+        isfinite(optics->iridescence_thickness_min_nm) && optics->iridescence_thickness_min_nm >= 0.f &&
+        isfinite(optics->iridescence_thickness_max_nm) && optics->iridescence_thickness_max_nm >= 0.f &&
+        isfinite(optics->dispersion) && optics->dispersion >= 0.f &&
+        (!layers->specular_enabled ||
         (sulfur_appearance_color_valid(layers->specular_color) &&
          layers->specular_strength >= 0.f && layers->specular_strength <= 1.f)) &&
         layers->clearcoat >= 0.f && layers->clearcoat <= 1.f &&
@@ -33,7 +57,8 @@ bool sulfur_pbr_layers_valid(const sulfur_pbr_layers *layers)
 bool sulfur_pbr_layer_map_uses_data(sulfur_pbr_layer_map map)
 {
     return map == SULFUR_PBR_CLEARCOAT || map == SULFUR_PBR_CLEARCOAT_ROUGHNESS ||
-        map == SULFUR_PBR_CLEARCOAT_NORMAL || map == SULFUR_PBR_ANISOTROPY;
+        map == SULFUR_PBR_CLEARCOAT_NORMAL || map == SULFUR_PBR_ANISOTROPY ||
+        (map >= SULFUR_PBR_TRANSMISSION && map < SULFUR_PBR_LAYER_MAP_COUNT);
 }
 
 bool sulfur_texture_sampler_valid(sulfur_texture_sampler sampler)

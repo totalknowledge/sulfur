@@ -21,7 +21,10 @@ layout(location = 1) in vec4 vertex_color;
 layout(location = 2) in vec2 vertex_texcoord;
 layout(location = 0) out vec4 surface_color;
 layout(location = 1) out vec2 surface_uv;
-#ifdef SULFUR_PBR_LAYER_MAPS
+#if defined(SULFUR_OPTICAL_MAPS)
+#define MATERIAL_UV_COUNT 21
+#define MATERIAL_TANGENT_LOCATION 26
+#elif defined(SULFUR_PBR_LAYER_MAPS)
 #define MATERIAL_UV_COUNT 17
 #define MATERIAL_TANGENT_LOCATION 22
 #else
@@ -38,7 +41,11 @@ layout(std430, set = 0, binding = 0) readonly buffer MaterialData {
 #ifndef SULFUR_SHADOW
 layout(location = 4) in float vertex_fog_depth;
 layout(location = 2) out vec3 world_position;
+#ifdef SULFUR_LIGHTING
+layout(location = 4) out vec3 fog_and_transform;
+#else
 layout(location = 4) out float fog_depth;
+#endif
 #endif
 #ifdef SULFUR_MATERIAL_TRADITIONAL
 layout(location = 3) in vec3 vertex_normal;
@@ -81,8 +88,12 @@ void main()
         }
     }
 #ifndef SULFUR_SHADOW
-    fog_depth = vertex_fog_depth;
     world_position = world;
+#ifdef SULFUR_LIGHTING
+    fog_and_transform = vec3(vertex_fog_depth, float(transform & 0xffffu), float(transform >> 16u));
+#else
+    fog_depth = vertex_fog_depth;
+#endif
 #endif
 #ifdef SULFUR_MATERIAL_TRADITIONAL
     world_normal = vec3(dot(material[transform + 3u].xyz, vertex_normal),

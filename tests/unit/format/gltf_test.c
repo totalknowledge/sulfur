@@ -1250,7 +1250,7 @@ static void test_pbr_layers(void **state)
         assert_float_equal(layers->anisotropy_rotation, i ? -2.f : 0.f, 0.f);
         if (i) {
             const sulfur_mesh_map *maps = pbr->layer_maps;
-            for (size_t j = 0; j < SULFUR_PBR_LAYER_MAP_COUNT; ++j) {
+            for (size_t j = 0; j < SULFUR_PBR_TRANSMISSION; ++j) {
                 assert_true(maps[j].enabled);
                 assert_ptr_equal(maps[j].texture, maps[0].texture);
                 assert_int_equal(maps[j].sampler.magnification, SULFUR_TEXTURE_FILTER_NEAREST);
@@ -1281,6 +1281,86 @@ static void test_pbr_layers(void **state)
     };
     for (size_t i = 0; i < sizeof(invalid) / sizeof(*invalid); ++i) {
         snprintf(json, sizeof(json), format, invalid[i]);
+        assert_int_equal(load(json, NULL, &diagnostic, &document), SULFUR_STATUS_INVALID_ARGUMENT);
+        assert_null(document);
+    }
+}
+
+static void test_optical_materials(void **state)
+{
+    (void)state;
+    const char format[] = "{\"asset\":{\"version\":\"2.0\"},"
+        "\"extensionsUsed\":[\"KHR_materials_transmission\",\"KHR_materials_volume\","
+        "\"KHR_materials_iridescence\",\"KHR_materials_dispersion\"],"
+        "\"extensionsRequired\":[\"KHR_materials_transmission\",\"KHR_materials_volume\","
+        "\"KHR_materials_iridescence\",\"KHR_materials_dispersion\"],"
+        "\"images\":[{\"uri\":\"data:image/png;base64,"
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNocPjvAAAFAwIA7risDgAAAABJRU5ErkJggg==\"}],"
+        "\"textures\":[{\"source\":0}],\"materials\":[{\"doubleSided\":true,\"extensions\":{%s}}],"
+        "\"nodes\":[{}],\"scenes\":[{\"nodes\":[0]}]}";
+    const char authored[] =
+        "\"KHR_materials_transmission\":{\"transmissionFactor\":0.75,\"transmissionTexture\":{\"index\":0}},"
+        "\"KHR_materials_volume\":{\"thicknessFactor\":2,\"thicknessTexture\":{\"index\":0},"
+        "\"attenuationColor\":[1,0.5,0],\"attenuationDistance\":4},"
+        "\"KHR_materials_iridescence\":{\"iridescenceFactor\":0.5,\"iridescenceIor\":1.5,"
+        "\"iridescenceThicknessMinimum\":300,\"iridescenceThicknessMaximum\":200,"
+        "\"iridescenceTexture\":{\"index\":0},\"iridescenceThicknessTexture\":{\"index\":0}},"
+        "\"KHR_materials_dispersion\":{\"dispersion\":2}";
+    const char defaults[] =
+        "\"KHR_materials_transmission\":{},\"KHR_materials_volume\":{},"
+        "\"KHR_materials_iridescence\":{},\"KHR_materials_dispersion\":{}";
+    char json[2048];
+    for (size_t i = 0; i < 2; ++i) {
+        snprintf(json, sizeof(json), format, i ? authored : defaults);
+        sulfur_gltf_document *document;
+        sulfur_gltf_diagnostic diagnostic;
+        assert_int_equal(load(json, NULL, &diagnostic, &document), SUCCESS);
+        assert_int_equal(sulfur_gltf_document_validate(document, &diagnostic), SUCCESS);
+        sulfur_scene *scene;
+        assert_int_equal(sulfur_gltf_build_scene(document, 0, &diagnostic, &scene), SUCCESS);
+        sulfur_gltf_document_destroy(document);
+        const sulfur_mesh_material *material = sulfur_scene_get_asset(scene)->materials;
+        const sulfur_pbr_optics *optics = &material->pbr.layers.optics;
+        assert_int_equal(material->double_sided, i == 0);
+        assert_float_equal(optics->transmission, i ? .75f : 0.f, 0.f);
+        assert_float_equal(optics->thickness, i ? 2.f : 0.f, 0.f);
+        if (i) {
+            assert_float_equal(optics->attenuation_distance, 4.f, 0.f);
+        } else {
+            assert_true(isinf(optics->attenuation_distance));
+        }
+        assert_float_equal(optics->attenuation_color.y, i ? .5f : 1.f, 0.f);
+        assert_float_equal(optics->iridescence, i ? .5f : 0.f, 0.f);
+        assert_float_equal(optics->iridescence_ior, i ? 1.5f : 1.3f, 0.f);
+        assert_float_equal(optics->iridescence_thickness_min_nm, i ? 300.f : 100.f, 0.f);
+        assert_float_equal(optics->iridescence_thickness_max_nm, i ? 200.f : 400.f, 0.f);
+        assert_float_equal(optics->dispersion, i ? 2.f : 0.f, 0.f);
+        const sulfur_mesh_map *maps = material->pbr.layer_maps;
+        for (size_t j = SULFUR_PBR_TRANSMISSION; j < SULFUR_PBR_LAYER_MAP_COUNT; ++j) {
+            assert_int_equal(maps[j].enabled, i != 0);
+            assert_true(sulfur_pbr_layer_map_uses_data(j));
+        }
+        assert_int_equal(maps[SULFUR_PBR_TRANSMISSION].channel, SULFUR_TEXTURE_RED);
+        assert_int_equal(maps[SULFUR_PBR_THICKNESS].channel, SULFUR_TEXTURE_GREEN);
+        assert_int_equal(maps[SULFUR_PBR_IRIDESCENCE].channel, SULFUR_TEXTURE_RED);
+        assert_int_equal(maps[SULFUR_PBR_IRIDESCENCE_THICKNESS].channel, SULFUR_TEXTURE_GREEN);
+        sulfur_scene_destroy(scene);
+    }
+    const char *invalid[] = {
+        "\"KHR_materials_transmission\":{\"transmissionFactor\":true}",
+        "\"KHR_materials_transmission\":{\"transmissionFactor\":1.1}",
+        "\"KHR_materials_transmission\":{},\"KHR_materials_volume\":{\"attenuationDistance\":0}",
+        "\"KHR_materials_transmission\":{},\"KHR_materials_volume\":{\"attenuationDistance\":1e100}",
+        "\"KHR_materials_volume\":{\"thicknessFactor\":1}",
+        "\"KHR_materials_iridescence\":{\"iridescenceIor\":0.9}",
+        "\"KHR_materials_iridescence\":{\"iridescenceThicknessMaximum\":-1}",
+        "\"KHR_materials_dispersion\":{\"dispersion\":0.5}",
+        "\"KHR_materials_unlit\":{},\"KHR_materials_transmission\":{}",
+    };
+    for (size_t i = 0; i < sizeof(invalid) / sizeof(*invalid); ++i) {
+        snprintf(json, sizeof(json), format, invalid[i]);
+        sulfur_gltf_document *document;
+        sulfur_gltf_diagnostic diagnostic;
         assert_int_equal(load(json, NULL, &diagnostic, &document), SULFUR_STATUS_INVALID_ARGUMENT);
         assert_null(document);
     }
@@ -1323,6 +1403,7 @@ int main(void)
         cmocka_unit_test(test_image_resources), cmocka_unit_test(test_scene_cameras_and_lights),
         cmocka_unit_test(test_material_variants), cmocka_unit_test(test_emissive_strength),
         cmocka_unit_test(test_index_of_refraction), cmocka_unit_test(test_pbr_layers),
+        cmocka_unit_test(test_optical_materials),
         cmocka_unit_test(test_webp_texture_sources),
         cmocka_unit_test(test_basis_texture_sources),
         cmocka_unit_test(test_draco_geometry)};

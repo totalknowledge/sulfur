@@ -1,5 +1,6 @@
 #include "gltf_internal.h"
 
+#include <float.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -162,6 +163,10 @@ static void layer_texture_views(const cgltf_material *material, const cgltf_text
     views[SULFUR_PBR_SHEEN_COLOR] = &material->sheen.sheen_color_texture;
     views[SULFUR_PBR_SHEEN_ROUGHNESS] = &material->sheen.sheen_roughness_texture;
     views[SULFUR_PBR_ANISOTROPY] = &material->anisotropy.anisotropy_texture;
+    views[SULFUR_PBR_TRANSMISSION] = &material->transmission.transmission_texture;
+    views[SULFUR_PBR_THICKNESS] = &material->volume.thickness_texture;
+    views[SULFUR_PBR_IRIDESCENCE] = &material->iridescence.iridescence_texture;
+    views[SULFUR_PBR_IRIDESCENCE_THICKNESS] = &material->iridescence.iridescence_thickness_texture;
 }
 
 static sulfur_status material_from_gltf(const sulfur_gltf_document *document, const cgltf_material *source,
@@ -182,7 +187,7 @@ static sulfur_status material_from_gltf(const sulfur_gltf_document *document, co
     out->diffuse = (sulfur_vec3f){pbr->base_color_factor[0], pbr->base_color_factor[1], pbr->base_color_factor[2]};
     out->opacity = pbr->base_color_factor[3];
     out->alpha_cutoff = source->alpha_cutoff;
-    out->double_sided = source->double_sided;
+    out->double_sided = source->double_sided && source->volume.thickness_factor == 0.f;
     switch (source->alpha_mode) {
     case cgltf_alpha_mode_opaque: break;
     case cgltf_alpha_mode_mask: out->coverage = SULFUR_COVERAGE_MASKED; break;
@@ -229,7 +234,12 @@ static sulfur_status material_from_gltf(const sulfur_gltf_document *document, co
         [SULFUR_PBR_CLEARCOAT] = SULFUR_TEXTURE_RED,
         [SULFUR_PBR_CLEARCOAT_ROUGHNESS] = SULFUR_TEXTURE_GREEN,
         [SULFUR_PBR_SHEEN_ROUGHNESS] = SULFUR_TEXTURE_ALPHA,
+        [SULFUR_PBR_TRANSMISSION] = SULFUR_TEXTURE_RED,
+        [SULFUR_PBR_THICKNESS] = SULFUR_TEXTURE_GREEN,
+        [SULFUR_PBR_IRIDESCENCE] = SULFUR_TEXTURE_RED,
+        [SULFUR_PBR_IRIDESCENCE_THICKNESS] = SULFUR_TEXTURE_GREEN,
     };
+    const sulfur_pbr_optics defaults = out->pbr.layers.optics;
     out->pbr.layers = (sulfur_pbr_layers){
         .specular_enabled = source->has_specular,
         .specular_color = {specular[0], specular[1], specular[2]},
@@ -242,6 +252,21 @@ static sulfur_status material_from_gltf(const sulfur_gltf_document *document, co
         .sheen_roughness = source->sheen.sheen_roughness_factor,
         .anisotropy = source->anisotropy.anisotropy_strength,
         .anisotropy_rotation = source->anisotropy.anisotropy_rotation,
+        .optics = {
+            .transmission = source->transmission.transmission_factor,
+            .ior = source->has_ior ? (float)fmin(source->ior.ior, FLT_MAX) : 0.f,
+            .thickness = source->volume.thickness_factor,
+            .attenuation_distance = source->has_volume ? source->volume.attenuation_distance : 0.f,
+            .attenuation_color = {source->volume.attenuation_color[0], source->volume.attenuation_color[1],
+                source->volume.attenuation_color[2]},
+            .iridescence = source->iridescence.iridescence_factor,
+            .iridescence_ior = source->has_iridescence ? source->iridescence.iridescence_ior : defaults.iridescence_ior,
+            .iridescence_thickness_min_nm = source->has_iridescence ? source->iridescence.iridescence_thickness_min :
+                defaults.iridescence_thickness_min_nm,
+            .iridescence_thickness_max_nm = source->has_iridescence ? source->iridescence.iridescence_thickness_max :
+                defaults.iridescence_thickness_max_nm,
+            .dispersion = source->dispersion.dispersion,
+        },
     };
     for (size_t i = 0; i < SULFUR_PBR_LAYER_MAP_COUNT; ++i) {
         status = binding(document, layer_views[i], &out->pbr.layer_maps[i]);
@@ -345,7 +370,11 @@ sulfur_status gltf_load_materials(sulfur_gltf_document *document, sulfur_gltf_di
             const char *extension = source->has_specular ? "KHR_materials_specular" :
                 source->has_clearcoat ? "KHR_materials_clearcoat" :
                 source->has_sheen ? "KHR_materials_sheen" :
-                source->has_anisotropy ? "KHR_materials_anisotropy" : NULL;
+                source->has_anisotropy ? "KHR_materials_anisotropy" :
+                source->has_transmission ? "KHR_materials_transmission" :
+                source->has_volume ? "KHR_materials_volume" :
+                source->has_iridescence ? "KHR_materials_iridescence" :
+                source->has_dispersion ? "KHR_materials_dispersion" : NULL;
             if (extension != NULL) {
                 return gltf_failure(diagnostic, SULFUR_GLTF_DIAGNOSTIC_EXTENSION, i, extension,
                     SULFUR_ASSET_FAILURE_NONE, SULFUR_STATUS_INVALID_ARGUMENT,
@@ -373,6 +402,22 @@ sulfur_status gltf_load_materials(sulfur_gltf_document *document, sulfur_gltf_di
                     source->unlit ? "Emissive strength cannot be combined with KHR_materials_unlit" :
                         "Emissive strength must be finite and nonnegative");
             }
+        }
+        if (source != NULL && source->has_volume &&
+            (!(source->volume.attenuation_distance > 0.f) ||
+                (!source->has_transmission && !source->has_diffuse_transmission))) {
+            return gltf_failure(diagnostic, SULFUR_GLTF_DIAGNOSTIC_EXTENSION, i, "KHR_materials_volume",
+                SULFUR_ASSET_FAILURE_NONE, SULFUR_STATUS_INVALID_ARGUMENT,
+                "Volume requires a transmissive material and a positive attenuation distance");
+        }
+        if (source != NULL && source->has_iridescence && !(source->iridescence.iridescence_ior >= 1.f)) {
+            return gltf_failure(diagnostic, SULFUR_GLTF_DIAGNOSTIC_EXTENSION, i, "KHR_materials_iridescence",
+                SULFUR_ASSET_FAILURE_NONE, SULFUR_STATUS_INVALID_ARGUMENT,
+                "Index of refraction must be at least one");
+        }
+        if (source != NULL && source->has_dispersion && !source->has_volume) {
+            return gltf_failure(diagnostic, SULFUR_GLTF_DIAGNOSTIC_EXTENSION, i, "KHR_materials_dispersion",
+                SULFUR_ASSET_FAILURE_NONE, SULFUR_STATUS_INVALID_ARGUMENT, "Dispersion requires volume properties");
         }
         sulfur_mesh_material *material = &resources->materials[i];
         status = material_from_gltf(document, source, material);

@@ -1127,6 +1127,8 @@ genrule(
         ("environment_lighting", "-DSULFUR_MATERIAL_TRADITIONAL -DSULFUR_LIGHTING -DSULFUR_IBL"),
         ("lighting_layers", "-DSULFUR_MATERIAL_TRADITIONAL -DSULFUR_LIGHTING -DSULFUR_PBR_LAYER_MAPS"),
         ("environment_lighting_layers", "-DSULFUR_MATERIAL_TRADITIONAL -DSULFUR_LIGHTING -DSULFUR_IBL -DSULFUR_PBR_LAYER_MAPS"),
+        ("lighting_optical", "-DSULFUR_MATERIAL_TRADITIONAL -DSULFUR_LIGHTING -DSULFUR_PBR_LAYER_MAPS -DSULFUR_OPTICAL_MAPS"),
+        ("environment_lighting_optical", "-DSULFUR_MATERIAL_TRADITIONAL -DSULFUR_LIGHTING -DSULFUR_IBL -DSULFUR_PBR_LAYER_MAPS -DSULFUR_OPTICAL_MAPS"),
     ]
     for stage in (["vert"] if model == "shadow_opaque" else ["vert", "frag"])
 ]
@@ -1316,6 +1318,9 @@ cc_library(
         ":graphics_material_lighting_layers_vert_embed",
         ":graphics_material_lighting_layers_frag_embed",
         ":graphics_material_environment_lighting_layers_frag_embed",
+        ":graphics_material_lighting_optical_vert_embed",
+        ":graphics_material_lighting_optical_frag_embed",
+        ":graphics_material_environment_lighting_optical_frag_embed",
     ],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     includes = ["include", "src"],

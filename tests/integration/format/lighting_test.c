@@ -69,6 +69,81 @@ static sulfur_vec4f shade(const struct fixture *fixture, const sulfur_graphics_l
     return read_center(fixture);
 }
 
+static sulfur_vec4f render_optics(const struct fixture *fixture, const sulfur_graphics_lit_material *material,
+    sulfur_mat4f model, bool split_background)
+{
+    const sulfur_mat4f identity = sulfur_mat4f_identity();
+    assert_int_equal(sulfur_graphics_begin(fixture->target, SIDE, SIDE, 1U), SULFUR_STATUS_SUCCESS);
+    const float background = split_background ? 0.f : 1.f;
+    assert_int_equal(sulfur_graphics_clear(fixture->target,
+        (sulfur_graphics_color){background, background, background, 1.f}), SULFUR_STATUS_SUCCESS);
+    if (split_background) {
+        const float edge = SIDE * .45f;
+        assert_int_equal(sulfur_graphics_fill_rect(fixture->target, edge, 0.f, SIDE - edge, SIDE,
+            (sulfur_graphics_color){1,1,1,1}), SULFUR_STATUS_SUCCESS);
+    }
+    assert_int_equal(sulfur_graphics_draw_spatial_lit(fixture->target, fixture->quad, material, NULL,
+        model, identity, identity, (sulfur_graphics_depth_state){.test = true, .write = true}), SULFUR_STATUS_SUCCESS);
+    return read_center(fixture);
+}
+
+static void test_optical_material_pixels(void **state)
+{
+    const struct fixture *fixture = *state;
+    const sulfur_mat4f identity = sulfur_mat4f_identity();
+    sulfur_graphics_lit_material material;
+    assert_int_equal(sulfur_graphics_lit_material_init(&material, SULFUR_GRAPHICS_SHADING_PBR), SULFUR_STATUS_SUCCESS);
+    material.surface.diffuse = (sulfur_vec3f){1,1,1};
+    material.roughness = 0.f;
+    sulfur_pbr_optics *optics = &material.layers.optics;
+    optics->transmission = 1.f;
+    sulfur_vec4f pixel = render_optics(fixture, &material, identity, false);
+    assert_float_equal(pixel.x, .96f, .001f);
+    assert_float_equal(pixel.w, 1.f, .001f);
+    optics->thickness = .5f;
+    optics->attenuation_distance = 1.f;
+    optics->attenuation_color = (sulfur_vec3f){.25f, .5f, 1.f};
+    const sulfur_mat4f scaled = sulfur_transform_scale_f32((sulfur_vec3f){2,2,2});
+    pixel = render_optics(fixture, &material, scaled, false);
+    assert_float_equal(pixel.x, .24f, .001f);
+    assert_float_equal(pixel.y, .48f, .001f);
+    assert_float_equal(pixel.z, .96f, .001f);
+
+    const uint8_t mask[] = {255, 128, 0, 255};
+    sulfur_graphics_texture *texture;
+    assert_int_equal(sulfur_graphics_texture_create(fixture->context, 1, 1, mask, &texture), SULFUR_STATUS_SUCCESS);
+    material.layer_maps[SULFUR_PBR_TRANSMISSION] = (sulfur_graphics_material_map){texture, SULFUR_GRAPHICS_FILTER_NEAREST};
+    material.transmission_channel = SULFUR_TEXTURE_GREEN;
+    pixel = render_optics(fixture, &material, scaled, false);
+    assert_float_equal(pixel.x, .24f * (128.f / 255.f), .001f);
+    assert_float_equal(pixel.z, .96f * (128.f / 255.f), .001f);
+    material.layer_maps[SULFUR_PBR_TRANSMISSION] = (sulfur_graphics_material_map){0};
+    assert_int_equal(sulfur_graphics_texture_destroy(texture), SULFUR_STATUS_SUCCESS);
+
+    optics->thickness = .75f;
+    optics->attenuation_distance = 0.f;
+    sulfur_mat4f tilted = sulfur_transform_rotate_y_f32(.6f);
+    tilted.m[11] = .5f;
+    const sulfur_vec4f achromatic = render_optics(fixture, &material, tilted, true);
+    assert_float_equal(achromatic.x, achromatic.z, .001f);
+    optics->dispersion = 40.f;
+    pixel = render_optics(fixture, &material, tilted, true);
+    assert_true(pixel.x > pixel.z + .5f);
+
+    *optics = (sulfur_pbr_optics){0};
+    material.surface.diffuse = (sulfur_vec3f){0,0,0};
+    material.roughness = .45f;
+    const sulfur_graphics_light light = {.type = SULFUR_GRAPHICS_LIGHT_DIRECTIONAL, .enabled = true,
+        .color = {1,1,1}, .direction = {0,0,-1}, .intensity = 1.f};
+    const sulfur_graphics_lighting lighting = {.lights = &light, .light_count = 1};
+    const sulfur_vec4f plain = shade(fixture, &material, &lighting);
+    optics->iridescence = 1.f;
+    assert_float_equal(shade(fixture, &material, &lighting).x, plain.x, .001f);
+    optics->iridescence_thickness_max_nm = 325.f;
+    pixel = shade(fixture, &material, &lighting);
+    assert_true(fabsf(pixel.x - pixel.y) > .01f);
+}
+
 static sulfur_vec4f background(const struct fixture *fixture, sulfur_graphics_environment *environment,
     const sulfur_graphics_environment_settings *settings, sulfur_mat4f view, sulfur_mat4f projection)
 {
@@ -807,6 +882,68 @@ static void test_environment(void **state)
         SULFUR_GRAPHICS_TONE_MAP_NONE), SULFUR_STATUS_INVALID_ARGUMENT);
     assert_int_equal(sulfur_graphics_end(fixture->target), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_graphics_environment_destroy(environment), SULFUR_STATUS_SUCCESS);
+}
+
+static void test_optical_scene_order(void **state)
+{
+    const struct fixture *fixture = *state;
+    const sulfur_vec3f positions[] = {
+        {-1,-1,.4f}, {1,-1,.4f}, {1,1,.4f}, {-1,1,.4f},
+        {-1,-1,.8f}, {1,-1,.8f}, {1,1,.8f}, {-1,1,.8f},
+    };
+    const sulfur_vec3f normals[] = {
+        {0,0,1}, {0,0,1}, {0,0,1}, {0,0,1}, {0,0,1}, {0,0,1}, {0,0,1}, {0,0,1},
+    };
+    const uint32_t indices[] = {0,1,2,0,2,3,4,5,6,4,6,7};
+    const sulfur_mesh_section sections[] = {
+        {.topology = SULFUR_MESH_TRIANGLES, .index_count = 6, .material = 0},
+        {.topology = SULFUR_MESH_TRIANGLES, .first_index = 6, .index_count = 6, .material = 1},
+    };
+    sulfur_mesh_material materials[] = {
+        sulfur_mesh_material_default(SULFUR_SHADING_PBR), sulfur_mesh_material_default(SULFUR_SHADING_UNLIT),
+    };
+    materials[0].diffuse = (sulfur_vec3f){1,1,1};
+    materials[0].pbr.roughness = 0.f;
+    materials[0].pbr.layers.optics.transmission = 1.f;
+    materials[1].diffuse = (sulfur_vec3f){1,0,0};
+    const sulfur_scene_mesh source = {.geometry = {
+        .positions = positions, .normals = normals, .indices = indices, .vertex_count = 8, .index_count = 12,
+        .sections = sections, .section_count = 2, .materials = materials, .material_count = 2,
+        .bounds.box = {{-1,-1,.4f},{1,1,.8f}},
+    }};
+    const sulfur_mat4f identity = sulfur_mat4f_identity();
+    const sulfur_graphics_depth_state depth = {.test = true, .write = true};
+    sulfur_graphics_mesh *mesh;
+    assert_int_equal(sulfur_graphics_mesh_create(fixture->context, &source.geometry, &mesh), SULFUR_STATUS_SUCCESS);
+    const sulfur_graphics_mesh_draw mesh_draw = {.model = identity, .view = identity, .projection = identity, .depth = depth};
+    assert_int_equal(sulfur_graphics_begin(fixture->target, SIDE, SIDE, 1), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_draw_mesh(fixture->target, mesh, &mesh_draw), SULFUR_STATUS_SUCCESS);
+    sulfur_vec4f pixel = read_center(fixture);
+    assert_float_equal(pixel.x, .96f, .001f);
+    assert_float_equal(pixel.y, 0.f, .001f);
+    assert_int_equal(sulfur_graphics_mesh_destroy(mesh), SULFUR_STATUS_SUCCESS);
+
+    sulfur_scene *scene;
+    assert_int_equal(sulfur_scene_create(NULL, &scene), SULFUR_STATUS_SUCCESS);
+    sulfur_scene_node node = sulfur_scene_node_default();
+    assert_int_equal(sulfur_scene_add_mesh(scene, &source, &node.mesh), SULFUR_STATUS_SUCCESS);
+    uint32_t occurrence;
+    assert_int_equal(sulfur_scene_add_node(scene, &node, &occurrence), SULFUR_STATUS_SUCCESS);
+    sulfur_scene_instance *instance;
+    assert_int_equal(sulfur_scene_instance_create(sulfur_scene_get_asset(scene), &instance), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_update(instance), SULFUR_STATUS_SUCCESS);
+    sulfur_graphics_scene_renderer *renderer;
+    assert_int_equal(sulfur_graphics_scene_renderer_create(fixture->context, instance, &renderer), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_scene_renderer_prepare(renderer, SULFUR_DEFORMATION_AUTO), SULFUR_STATUS_SUCCESS);
+    const sulfur_graphics_scene_draw draw = {.camera = {.view = identity, .projection = identity}, .depth = depth};
+    assert_int_equal(sulfur_graphics_begin(fixture->target, SIDE, SIDE, 1), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_scene_renderer_draw(renderer, fixture->target, &draw), SULFUR_STATUS_SUCCESS);
+    pixel = read_center(fixture);
+    assert_float_equal(pixel.x, .96f, .001f);
+    assert_float_equal(pixel.y, 0.f, .001f);
+    assert_int_equal(sulfur_graphics_scene_renderer_destroy(renderer), SULFUR_STATUS_SUCCESS);
+    sulfur_scene_instance_destroy(instance);
+    sulfur_scene_destroy(scene);
 }
 
 static void test_scene_renderer(void **state)
@@ -3256,6 +3393,8 @@ int main(void)
 {
     const struct CMUnitTest tests[] = {
         cmocka_unit_test(test_asymmetric_camera),
+        cmocka_unit_test_setup_teardown(test_optical_material_pixels,setup,teardown),
+        cmocka_unit_test_setup_teardown(test_optical_scene_order,setup,teardown),
         cmocka_unit_test_setup_teardown(test_x3d_route_pixels,setup,teardown),
         cmocka_unit_test_setup_teardown(test_runtime_hierarchy_renderer,setup,teardown),
         cmocka_unit_test_setup_teardown(test_x3d_runtime_inline_pixels,setup,teardown),

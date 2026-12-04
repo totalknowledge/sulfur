@@ -39,6 +39,7 @@ sulfur_mesh_material sulfur_mesh_material_default(sulfur_shading_model shading)
         material.reflection_maps[i] = empty;
     }
     material.pbr.layers.clearcoat_normal_strength = 1.f;
+    material.pbr.layers.optics = sulfur_pbr_optics_default();
     for (size_t i = 0U; i < SULFUR_PBR_LAYER_MAP_COUNT; ++i) {
         material.pbr.layer_maps[i] = empty;
     }

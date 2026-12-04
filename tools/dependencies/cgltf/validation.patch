@@ -6,17 +6,18 @@
 @@ -596,0 +597,2 @@
 +	void* decoded_indices;
 +	cgltf_size decoded_indices_count;
-@@ -923,6 +925,9 @@
+@@ -923,6 +925,10 @@
  
  #ifdef CGLTF_IMPLEMENTATION
  
 +#include <errno.h>
 +#include <limits.h>
++#include <math.h>
 +
  #include <assert.h> /* For assert */
  #include <string.h> /* For strncpy */
  #include <stdio.h>  /* For fopen */
-@@ -1408,13 +1413,22 @@
+@@ -1408,13 +1414,22 @@
  		case 't':  *write++ = '\t'; break;
  		case 'u':
  		{
@@ -40,7 +41,7 @@
  			if (character <= 0x7F)
  			{
  				*write++ = character & 0xFF;
-@@ -1424,9 +1438,16 @@
+@@ -1424,9 +1439,16 @@
  				*write++ = 0xC0 | ((character >> 6) & 0xFF);
  				*write++ = 0x80 | (character & 0x3F);
  			}
@@ -58,7 +59,7 @@
  				*write++ = 0x80 | ((character >> 6) & 0x3F);
  				*write++ = 0x80 | (character & 0x3F);
  			}
-@@ -1599,10 +1620,20 @@
+@@ -1599,10 +1621,20 @@
  		CGLTF_ASSERT_IF(data->accessors[i].type == cgltf_type_invalid, cgltf_result_invalid_gltf);
  
  		cgltf_size element_size = cgltf_calc_size(accessor->type, accessor->component_type);
@@ -80,7 +81,7 @@
  
  			CGLTF_ASSERT_IF(accessor->buffer_view->size < req_size, cgltf_result_data_too_short);
  		}
-@@ -1613,7 +1644,7 @@
+@@ -1613,7 +1645,7 @@
  
  			cgltf_size indices_component_size = cgltf_component_size(sparse->indices_component_type);
  			cgltf_size indices_req_size = sparse->indices_byte_offset + indices_component_size * sparse->count;
@@ -89,7 +90,7 @@
  
  			CGLTF_ASSERT_IF(sparse->indices_buffer_view->size < indices_req_size ||
  							sparse->values_buffer_view->size < values_req_size, cgltf_result_data_too_short);
-@@ -1744,6 +1775,7 @@
+@@ -1744,6 +1776,7 @@
  		}
  	}
  
@@ -97,7 +98,7 @@
  	for (cgltf_size i = 0; i < data->nodes_count; ++i)
  	{
  		cgltf_node* p1 = data->nodes[i].parent;
-@@ -1757,6 +1789,8 @@
+@@ -1757,6 +1790,8 @@
  			p2 = p2->parent ? p2->parent->parent : NULL;
  		}
  	}
@@ -106,7 +107,7 @@
  
  	for (cgltf_size i = 0; i < data->scenes_count; ++i)
  	{
-@@ -2705,28 +2739,67 @@
+@@ -2705,28 +2740,67 @@
  	CGLTF_CHECK_TOKTYPE(*tok, JSMN_STRING);
  	size_t const str_len = strlen(str);
  	size_t const name_length = (size_t)(tok->end - tok->start);
@@ -180,17 +181,17 @@
  }
  
  static cgltf_float cgltf_json_to_float(jsmntok_t const* tok, const uint8_t* json_chunk)
-@@ -2731,0 +2805,6 @@
+@@ -2731,0 +2806,6 @@
 +static cgltf_bool cgltf_json_is_number(jsmntok_t const* tok, const uint8_t* json_chunk)
 +{
 +	return tok->type == JSMN_PRIMITIVE &&
 +		(json_chunk[tok->start] == '-' || (json_chunk[tok->start] >= '0' && json_chunk[tok->start] <= '9'));
 +}
 +
-@@ -2796,1 +2875,1 @@
+@@ -2796,1 +2876,1 @@
 -		CGLTF_CHECK_TOKTYPE(tokens[i], JSMN_PRIMITIVE);
 +		if (!cgltf_json_is_number(tokens + i, json_chunk)) return CGLTF_ERROR_JSON;
-@@ -2815,6 +2894,12 @@
+@@ -2815,6 +2895,12 @@
  	}
  	strncpy(result, (const char*)json_chunk + tokens[i].start, size);
  	result[size] = 0;
@@ -203,26 +204,26 @@
  	*out_string = result;
  	return i + 1;
  }
-@@ -3831,1 +3916,2 @@
+@@ -3831,1 +3917,2 @@
 -			out_texture_view->scale = cgltf_json_to_float(tokens + i, json_chunk);
 +			if (!cgltf_json_is_number(tokens + i, json_chunk)) return CGLTF_ERROR_JSON;
 +			out_texture_view->scale = cgltf_json_to_float(tokens + i, json_chunk);
-@@ -3837,1 +3923,2 @@
+@@ -3837,1 +3924,2 @@
 -			out_texture_view->scale = cgltf_json_to_float(tokens + i, json_chunk);
 +			if (!cgltf_json_is_number(tokens + i, json_chunk)) return CGLTF_ERROR_JSON;
 +			out_texture_view->scale = cgltf_json_to_float(tokens + i, json_chunk);
-@@ -3880,1 +3967,1 @@
+@@ -3880,1 +3968,1 @@
 -	return i;
 +	return out_texture_view->texture != NULL ? i : CGLTF_ERROR_JSON;
-@@ -3993,1 +4080,2 @@
+@@ -3993,1 +4081,2 @@
 -			out_clearcoat->clearcoat_factor = cgltf_json_to_float(tokens + i, json_chunk);
 +			if (!cgltf_json_is_number(tokens + i, json_chunk)) return CGLTF_ERROR_JSON;
 +			out_clearcoat->clearcoat_factor = cgltf_json_to_float(tokens + i, json_chunk);
-@@ -3999,1 +4087,2 @@
+@@ -3999,1 +4088,2 @@
 -			out_clearcoat->clearcoat_roughness_factor = cgltf_json_to_float(tokens + i, json_chunk);
 +			if (!cgltf_json_is_number(tokens + i, json_chunk)) return CGLTF_ERROR_JSON;
 +			out_clearcoat->clearcoat_roughness_factor = cgltf_json_to_float(tokens + i, json_chunk);
-@@ -4044,1 +4133,14 @@
+@@ -4044,1 +4134,14 @@
 -			out_ior->ior = cgltf_json_to_float(tokens + i, json_chunk);
 +			CGLTF_CHECK_TOKTYPE(tokens[i], JSMN_PRIMITIVE);
 +			const char* number = (const char*)json_chunk + tokens[i].start;
@@ -238,15 +239,28 @@
 +			{
 +				return CGLTF_ERROR_JSON;
 +			}
-@@ -4078,1 +4180,2 @@
+@@ -4078,1 +4181,2 @@
 -			out_specular->specular_factor = cgltf_json_to_float(tokens + i, json_chunk);
 +			if (!cgltf_json_is_number(tokens + i, json_chunk)) return CGLTF_ERROR_JSON;
 +			out_specular->specular_factor = cgltf_json_to_float(tokens + i, json_chunk);
-@@ -4206,1 +4309,2 @@
+@@ -4120,1 +4224,2 @@
+-			out_transmission->transmission_factor = cgltf_json_to_float(tokens + i, json_chunk);
++			if (!cgltf_json_is_number(tokens + i, json_chunk)) return CGLTF_ERROR_JSON;
++			out_transmission->transmission_factor = cgltf_json_to_float(tokens + i, json_chunk);
+@@ -4154,1 +4259,2 @@
+-			out_volume->thickness_factor = cgltf_json_to_float(tokens + i, json_chunk);
++			if (!cgltf_json_is_number(tokens + i, json_chunk)) return CGLTF_ERROR_JSON;
++			out_volume->thickness_factor = cgltf_json_to_float(tokens + i, json_chunk);
+@@ -4168,1 +4274,3 @@
+-			out_volume->attenuation_distance = cgltf_json_to_float(tokens + i, json_chunk);
++			if (!cgltf_json_is_number(tokens + i, json_chunk)) return CGLTF_ERROR_JSON;
++			out_volume->attenuation_distance = cgltf_json_to_float(tokens + i, json_chunk);
++			if (!isfinite(out_volume->attenuation_distance)) return CGLTF_ERROR_JSON;
+@@ -4206,1 +4314,2 @@
 -			out_sheen->sheen_roughness_factor = cgltf_json_to_float(tokens + i, json_chunk);
 +			if (!cgltf_json_is_number(tokens + i, json_chunk)) return CGLTF_ERROR_JSON;
 +			out_sheen->sheen_roughness_factor = cgltf_json_to_float(tokens + i, json_chunk);
-@@ -4243,1 +4347,7 @@
+@@ -4243,1 +4352,7 @@
 -			out_emissive_strength->emissive_strength = cgltf_json_to_float(tokens + i, json_chunk);
 +			CGLTF_CHECK_TOKTYPE(tokens[i], JSMN_PRIMITIVE);
 +			const uint8_t first = json_chunk[tokens[i].start];
@@ -255,36 +269,59 @@
 +				return CGLTF_ERROR_JSON;
 +			}
 +			out_emissive_strength->emissive_strength = cgltf_json_to_float(tokens + i, json_chunk);
-@@ -4381,1 +4491,2 @@
+@@ -4278,1 +4393,2 @@
+-			out_iridescence->iridescence_factor = cgltf_json_to_float(tokens + i, json_chunk);
++			if (!cgltf_json_is_number(tokens + i, json_chunk)) return CGLTF_ERROR_JSON;
++			out_iridescence->iridescence_factor = cgltf_json_to_float(tokens + i, json_chunk);
+@@ -4288,1 +4404,2 @@
+-			out_iridescence->iridescence_ior = cgltf_json_to_float(tokens + i, json_chunk);
++			if (!cgltf_json_is_number(tokens + i, json_chunk)) return CGLTF_ERROR_JSON;
++			out_iridescence->iridescence_ior = cgltf_json_to_float(tokens + i, json_chunk);
+@@ -4294,1 +4411,2 @@
+-			out_iridescence->iridescence_thickness_min = cgltf_json_to_float(tokens + i, json_chunk);
++			if (!cgltf_json_is_number(tokens + i, json_chunk)) return CGLTF_ERROR_JSON;
++			out_iridescence->iridescence_thickness_min = cgltf_json_to_float(tokens + i, json_chunk);
+@@ -4300,1 +4418,2 @@
+-			out_iridescence->iridescence_thickness_max = cgltf_json_to_float(tokens + i, json_chunk);
++			if (!cgltf_json_is_number(tokens + i, json_chunk)) return CGLTF_ERROR_JSON;
++			out_iridescence->iridescence_thickness_max = cgltf_json_to_float(tokens + i, json_chunk);
+@@ -4381,1 +4500,2 @@
 -			out_anisotropy->anisotropy_strength = cgltf_json_to_float(tokens + i, json_chunk);
 +			if (!cgltf_json_is_number(tokens + i, json_chunk)) return CGLTF_ERROR_JSON;
 +			out_anisotropy->anisotropy_strength = cgltf_json_to_float(tokens + i, json_chunk);
-@@ -4387,1 +4498,2 @@
+@@ -4387,1 +4507,2 @@
 -			out_anisotropy->anisotropy_rotation = cgltf_json_to_float(tokens + i, json_chunk);
 +			if (!cgltf_json_is_number(tokens + i, json_chunk)) return CGLTF_ERROR_JSON;
 +			out_anisotropy->anisotropy_rotation = cgltf_json_to_float(tokens + i, json_chunk);
-@@ -4513,1 +4625,5 @@
+@@ -4422,1 +4543,2 @@
+-			out_dispersion->dispersion = cgltf_json_to_float(tokens + i, json_chunk);
++			if (!cgltf_json_is_number(tokens + i, json_chunk)) return CGLTF_ERROR_JSON;
++			out_dispersion->dispersion = cgltf_json_to_float(tokens + i, json_chunk);
+@@ -4513,1 +4635,5 @@
 -				= (cgltf_filter_type)cgltf_json_to_int(tokens + i, json_chunk);
 +				= (cgltf_filter_type)cgltf_json_to_int(tokens + i, json_chunk);
 +			if (out_sampler->mag_filter == cgltf_filter_type_undefined)
 +			{
 +				return CGLTF_ERROR_JSON;
 +			}
-@@ -4520,1 +4636,5 @@
+@@ -4520,1 +4646,5 @@
 -				= (cgltf_filter_type)cgltf_json_to_int(tokens + i, json_chunk);
 +				= (cgltf_filter_type)cgltf_json_to_int(tokens + i, json_chunk);
 +			if (out_sampler->min_filter == cgltf_filter_type_undefined)
 +			{
 +				return CGLTF_ERROR_JSON;
 +			}
-@@ -4761,1 +4881,5 @@
+@@ -4708,1 +4838,1 @@
+-	out_material->volume.attenuation_distance = FLT_MAX;
++	out_material->volume.attenuation_distance = INFINITY;
+@@ -4761,1 +4891,5 @@
 -			}
 +			}
 +			else
 +			{
 +				return CGLTF_ERROR_JSON;
 +			}
-@@ -5121,6 +5245,10 @@
+@@ -5121,6 +5255,10 @@
  			++i;
  			out_buffer_view->stride =
  					cgltf_json_to_size(tokens+i, json_chunk);
@@ -295,7 +332,7 @@
  			++i;
  		}
  		else if (cgltf_json_strcmp(tokens+i, json_chunk, "target") == 0)
-@@ -5136,8 +5264,7 @@
+@@ -5136,8 +5274,7 @@
  				type = cgltf_buffer_view_type_indices;
  				break;
  			default:
@@ -305,7 +342,7 @@
  			}
  			out_buffer_view->type = (cgltf_buffer_view_type)type;
  			++i;
-@@ -6686,4 +6812,0 @@
+@@ -6686,4 +6822,0 @@
 -				for (cgltf_size m = 0; m < data->meshes[i].primitives[j].draco_mesh_compression.attributes_count; ++m)
 -				{
 -					CGLTF_PTRFIXUP_REQ(data->meshes[i].primitives[j].draco_mesh_compression.attributes[m].data, data->accessors, data->accessors_count);

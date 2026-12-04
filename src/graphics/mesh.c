@@ -704,6 +704,10 @@ static sulfur_status section_material(sulfur_graphics_mesh *mesh, const sulfur_m
     if (pbr) {
         const sulfur_mesh_pbr_material *properties = &source->pbr;
         lit_material->layers = properties->layers;
+        lit_material->transmission_channel = properties->layer_maps[SULFUR_PBR_TRANSMISSION].channel;
+        lit_material->thickness_channel = properties->layer_maps[SULFUR_PBR_THICKNESS].channel;
+        lit_material->iridescence_channel = properties->layer_maps[SULFUR_PBR_IRIDESCENCE].channel;
+        lit_material->iridescence_thickness_channel = properties->layer_maps[SULFUR_PBR_IRIDESCENCE_THICKNESS].channel;
         for (size_t i = 0U; i < SULFUR_PBR_LAYER_MAP_COUNT; ++i) {
             const sulfur_mesh_map *map = &properties->layer_maps[i];
             if (!section_map_enabled(mesh, map)) continue;
@@ -1430,6 +1434,9 @@ static sulfur_status draw_section(sulfur_graphics_target *target, sulfur_graphic
             lit_material.layer_maps[SULFUR_PBR_CLEARCOAT_ROUGHNESS] = empty;
             lit_material.layer_maps[SULFUR_PBR_SHEEN_ROUGHNESS] = empty;
             lit_material.layer_maps[SULFUR_PBR_ANISOTROPY] = empty;
+            for (size_t i = SULFUR_PBR_TRANSMISSION; i < SULFUR_PBR_LAYER_MAP_COUNT; ++i) {
+                lit_material.layer_maps[i] = empty;
+            }
         }
     }
     if ((disabled & SULFUR_GRAPHICS_MESH_MAP_REFLECTION) != 0U) material->reflection_environment = NULL;
@@ -1508,6 +1515,8 @@ sulfur_status sulfur_graphics_mesh_shadow_casters(const sulfur_graphics_mesh *me
             const bool split = sides[1] != NULL;
             if (section->topology != SULFUR_GRAPHICS_TRIANGLES ||
                 section->material.surface.coverage == SULFUR_GRAPHICS_COVERAGE_BLENDED ||
+                (graphics_material_transmits(&section->material) && section->material.layers.optics.transmission == 1.f &&
+                    section->material.metallic == 0.f && section->material.layer_maps[SULFUR_PBR_TRANSMISSION].texture == NULL) ||
                 ((split || section->single_sided) && side == 0 && depth.cull == SULFUR_GRAPHICS_CULL_FRONT)) continue;
             if (casters != NULL && *count < capacity) {
                 casters[*count] = (sulfur_graphics_shadow_caster){.geometry = mesh->geometry, .model = model,
@@ -1553,11 +1562,17 @@ sulfur_status sulfur_graphics_draw_mesh(sulfur_graphics_target *target,
     }
     size_t first_draw = target->draw_count, first_aux = target->aux_count;
     sulfur_status status = SULFUR_STATUS_SUCCESS;
-    for (uint32_t i = 0; i < mesh->section_count && status == SULFUR_STATUS_SUCCESS; ++i) {
-        const graphics_mesh_section *sides[] = {&mesh->sections[i], sulfur_graphics_mesh_back(mesh, i)};
-        for (unsigned side = 0; side < 2 && sides[side] != NULL && status == SULFUR_STATUS_SUCCESS; ++side) {
-            if (sides[side]->material.surface.coverage != SULFUR_GRAPHICS_COVERAGE_BLENDED) {
-                status = draw_section(target, geometry, sides[side], draw, sides[1] != NULL, side != 0);
+    bool has_transmission = false;
+    for (unsigned pass = 0; pass < 1U + has_transmission && status == SULFUR_STATUS_SUCCESS; ++pass) {
+        for (uint32_t i = 0; i < mesh->section_count && status == SULFUR_STATUS_SUCCESS; ++i) {
+            const graphics_mesh_section *sides[] = {&mesh->sections[i], sulfur_graphics_mesh_back(mesh, i)};
+            for (unsigned side = 0; side < 2 && sides[side] != NULL && status == SULFUR_STATUS_SUCCESS; ++side) {
+                if (sides[side]->material.surface.coverage == SULFUR_GRAPHICS_COVERAGE_BLENDED) continue;
+                const bool transmission = !draw->unlit && graphics_material_transmits(&sides[side]->material);
+                has_transmission |= transmission;
+                if (transmission == (pass != 0U)) {
+                    status = draw_section(target, geometry, sides[side], draw, sides[1] != NULL, side != 0);
+                }
             }
         }
     }

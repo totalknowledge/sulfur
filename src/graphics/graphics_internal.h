@@ -44,7 +44,7 @@ struct sulfur_graphics_context {
     uint64_t resource_revision;
     VkDescriptorSetLayout texture_descriptor_layout;
     VkDescriptorSetLayout material_descriptor_layout;
-    bool material_layer_maps;
+    bool material_layer_maps, optical_layer_maps;
     struct sulfur_graphics_environment_backend *environment_backend;
     struct graphics_sampler_cache *material_samplers;
     uint32_t material_sampler_count;
@@ -198,6 +198,8 @@ enum sulfur_graphics_geometry_pipeline {
     SULFUR_GRAPHICS_PIPELINE_ENVIRONMENT_PBR,
     SULFUR_GRAPHICS_PIPELINE_PBR_TEXTURE_LAYERS,
     SULFUR_GRAPHICS_PIPELINE_ENVIRONMENT_PBR_TEXTURE_LAYERS,
+    SULFUR_GRAPHICS_PIPELINE_PBR_OPTICAL_MAPS,
+    SULFUR_GRAPHICS_PIPELINE_ENVIRONMENT_PBR_OPTICAL_MAPS,
     SULFUR_GRAPHICS_PIPELINE_SHADOW,
     SULFUR_GRAPHICS_PIPELINE_SHADOW_OPAQUE,
     SULFUR_GRAPHICS_GEOMETRY_PIPELINE_COUNT,
@@ -240,6 +242,7 @@ struct sulfur_graphics_draw {
     bool visualize_normals;
     bool use_material;
     bool material_layer_maps;
+    bool optical_layer_maps, transmission;
     VkSampler material_samplers[SULFUR_GRAPHICS_MATERIAL_SAMPLING_COUNT];
     uint32_t material_data_maps;
     bool shadow_depth;
@@ -249,6 +252,13 @@ struct sulfur_graphics_draw {
     sulfur_graphics_environment *environment;
     sulfur_graphics_environment *reflection;
 };
+
+static inline bool graphics_material_transmits(const sulfur_graphics_lit_material *material)
+{
+    return material->surface.shading == SULFUR_GRAPHICS_SHADING_PBR &&
+        material->layers.optics.transmission > 0.f &&
+        (material->metallic < 1.f || material->metallic_map.texture != NULL);
+}
 
 void graphics_destroy_material_samplers(sulfur_graphics_context *context);
 sulfur_status graphics_material_sampler(sulfur_graphics_context *context, sulfur_graphics_map_sampling sampling,
@@ -339,7 +349,9 @@ struct sulfur_graphics_target {
     VkImageView *views;
     VkFramebuffer *framebuffers;
     uint32_t image_count;
-    VkRenderPass render_pass;
+    VkRenderPass render_pass, transmission_render_pass, resume_render_pass;
+    sulfur_graphics_texture *transmission_image;
+    bool transfer_source;
     VkPipelineLayout pipeline_layout;
     VkPipeline pipeline;
     VkPipeline geometry_pipelines[SULFUR_GRAPHICS_GEOMETRY_PIPELINE_COUNT][5][32][2];

@@ -274,6 +274,8 @@ typedef struct sulfur_graphics_lit_material {
     sulfur_pbr_layers layers;
     sulfur_graphics_material_map layer_maps[SULFUR_PBR_LAYER_MAP_COUNT];
     sulfur_graphics_map_sampling layer_sampling[SULFUR_PBR_LAYER_MAP_COUNT];
+    sulfur_texture_channel transmission_channel, thickness_channel;
+    sulfur_texture_channel iridescence_channel, iridescence_thickness_channel;
 } sulfur_graphics_lit_material;
 
 typedef enum sulfur_graphics_tone_map {

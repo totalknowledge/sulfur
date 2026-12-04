@@ -69,8 +69,23 @@ typedef enum sulfur_pbr_layer_map {
     SULFUR_PBR_SHEEN_COLOR,
     SULFUR_PBR_SHEEN_ROUGHNESS,
     SULFUR_PBR_ANISOTROPY,
+    SULFUR_PBR_TRANSMISSION,
+    SULFUR_PBR_THICKNESS,
+    SULFUR_PBR_IRIDESCENCE,
+    SULFUR_PBR_IRIDESCENCE_THICKNESS,
     SULFUR_PBR_LAYER_MAP_COUNT,
 } sulfur_pbr_layer_map;
+
+typedef struct sulfur_pbr_optics {
+    float transmission, ior;
+    float thickness, attenuation_distance;
+    sulfur_vec3f attenuation_color;
+    float iridescence, iridescence_ior;
+    float iridescence_thickness_min_nm, iridescence_thickness_max_nm;
+    float dispersion;
+} sulfur_pbr_optics;
+
+sulfur_pbr_optics sulfur_pbr_optics_default(void);
 
 typedef struct sulfur_pbr_layers {
     bool specular_enabled;
@@ -79,6 +94,7 @@ typedef struct sulfur_pbr_layers {
     float clearcoat, clearcoat_roughness, clearcoat_normal_strength;
     float sheen_roughness;
     float anisotropy, anisotropy_rotation;
+    sulfur_pbr_optics optics;
 } sulfur_pbr_layers;
 
 bool sulfur_pbr_layers_valid(const sulfur_pbr_layers *layers);

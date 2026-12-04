@@ -937,6 +937,13 @@ static void render_pbr_layers(void)
     const sulfur_vec3f specular = render_layer_material(context, target, &front, NULL,
         "\"KHR_materials_specular\":{\"specularColorFactor\":[2,0,1],\"specularTexture\":{\"index\":0},"
         "\"specularColorTexture\":{\"index\":0,\"extensions\":{\"KHR_texture_transform\":{\"texCoord\":1}}}}");
+    const sulfur_pbr_optics defaults = sulfur_pbr_optics_default();
+    assert(defaults.transmission == 0.f && defaults.iridescence_thickness_max_nm == 400.f);
+    const sulfur_vec3f thin_film = render_layer_material(context, target, &front, NULL,
+        "\"KHR_materials_iridescence\":{\"iridescenceFactor\":1,\"iridescenceThicknessMinimum\":325,"
+        "\"iridescenceThicknessMaximum\":325,\"iridescenceTexture\":{\"index\":0}}");
+    assert(fabsf(thin_film.x - thin_film.y) > .001f);
+
     const float pi = 3.141592654f;
     const float specular_blue = .04f * (64.f / 255.f) / (.25f * pi);
     assert(fabsf(specular.z - specular_blue) < .0001f);

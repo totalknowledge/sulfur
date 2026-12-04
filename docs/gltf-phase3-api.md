@@ -127,6 +127,42 @@ levels from a single authored level. An unsupported optional compressed
 texture can use an authored core image fallback. Blit and storage-buffer
 capabilities are checked on the selected Vulkan device.
 
+### Optical materials
+
+Native Mesh and direct Graphics share `sulfur_pbr_layers.optics`. The
+glTF adapter translates these extensions into that description and uses the
+existing image, sampler, UV transform, and material variant paths.
+
+| Extension | Shared properties and glTF texture channels |
+| --- | --- |
+| `KHR_materials_transmission` | Transmission is a fraction of the light entering the surface. The linear red channel multiplies the factor. Coverage retains its authored alpha mode. |
+| `KHR_materials_volume` | The linear green channel multiplies thickness in mesh units. The renderer applies the model transform to the path and measures absorption against the attenuation distance in world units. The attenuation color is linear RGB. Zero native attenuation distance or positive infinity disables absorption. |
+| `KHR_materials_iridescence` | The linear red channel multiplies film strength. The linear green channel interpolates from minimum to maximum film thickness in nanometers. A missing thickness texture selects the maximum. |
+| `KHR_materials_dispersion` | Dispersion is 20 divided by the Abbe number. Zero disables dispersion. Each RGB channel uses its own refractive index for nonzero volume thickness. |
+
+Mesh and Graphics initialize the shared defaults from
+`sulfur_pbr_optics_default()`. The default film thickness ranges from 100 to
+400 nm, and the attenuation color is white. A zero native bulk or film IOR
+selects 1.5 or 1.3, respectively. An authored
+bulk IOR also determines the normal-incidence dielectric reflectance. An
+explicit zero glTF IOR keeps the glTF compatibility behavior described above.
+
+Graphics captures the already-drawn background and opaque geometry in each
+draw range that contains transmission. Native Mesh and the Scene renderer
+submit these surfaces before transmission. Direct Graphics callers control
+capture contents through draw order. Refraction samples screen-space color,
+with a roughness-dependent filter. HDR targets keep transmitted radiance
+linear. On SDR targets the snapshot contains the already tone-mapped
+background. Thin-film interference uses three representative wavelengths.
+The captured background provides a single layer for each draw range.
+Optical texture maps require 27 combined image samplers and sampled images
+across material and environment bindings. Window targets require swapchain
+images that support transfer-source usage.
+
+Native and imported optical materials use the same Vulkan implementation.
+Format-specific adapters supply optical properties only when the source
+format defines them.
+
 ### Runtime material variants
 
 `KHR_materials_variants` is available for glTF and GLB. Read the variant

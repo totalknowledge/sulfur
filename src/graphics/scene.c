@@ -23,7 +23,7 @@ struct scene_draw_item {
     uint32_t occurrence, section;
     sulfur_coverage coverage;
     float depth;
-    bool back;
+    bool back, transmission;
 };
 
 struct scene_light {
@@ -536,6 +536,9 @@ static sulfur_graphics_mesh *draw_mesh(const sulfur_graphics_scene_renderer *ren
 static int draw_order(const void *left, const void *right)
 {
     const struct scene_draw_item *a = left, *b = right;
+    const unsigned pass_a = a->coverage == SULFUR_COVERAGE_BLENDED ? 2U : a->transmission ? 1U : 0U;
+    const unsigned pass_b = b->coverage == SULFUR_COVERAGE_BLENDED ? 2U : b->transmission ? 1U : 0U;
+    if (pass_a != pass_b) return (pass_a > pass_b) - (pass_a < pass_b);
     if (a->coverage != b->coverage) return (a->coverage > b->coverage) - (a->coverage < b->coverage);
     if (a->coverage == SULFUR_COVERAGE_BLENDED && a->depth != b->depth) return (a->depth > b->depth) - (a->depth < b->depth);
     if (a->occurrence != b->occurrence) return (a->occurrence > b->occurrence) - (a->occurrence < b->occurrence);
@@ -589,7 +592,9 @@ static sulfur_status build_items(sulfur_graphics_scene_renderer *renderer, const
                     if (status != SULFUR_STATUS_SUCCESS) return status;
                     depth = center.z;
                 }
-                renderer->items[renderer->stats.draw_sections++] = (struct scene_draw_item){id,j,coverage,depth,side != 0};
+                renderer->items[renderer->stats.draw_sections++] = (struct scene_draw_item){
+                    id, j, coverage, depth, side != 0, graphics_material_transmits(&sides[side]->material),
+                };
             }
         }
     }

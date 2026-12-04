@@ -44,6 +44,10 @@ void gltf_inspect(sulfur_gltf_document *document, sulfur_gltf_format format)
                 strcmp(extension, "KHR_materials_clearcoat") == 0 ||
                 strcmp(extension, "KHR_materials_sheen") == 0 ||
                 strcmp(extension, "KHR_materials_anisotropy") == 0 ||
+                strcmp(extension, "KHR_materials_transmission") == 0 ||
+                strcmp(extension, "KHR_materials_volume") == 0 ||
+                strcmp(extension, "KHR_materials_iridescence") == 0 ||
+                strcmp(extension, "KHR_materials_dispersion") == 0 ||
                 strcmp(extension, "KHR_materials_variants") == 0) {
                 continue;
             }
