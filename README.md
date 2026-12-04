@@ -3896,6 +3896,30 @@ loudspeaker radius, 1 metre by default and set with
 the asset's `unit_meters`. A Scene in centimetres therefore uses a
 loudspeaker distance of 100. Pass the result to `sulfur_scene_audio_update`.
 
+
+### Acoustic geometry
+
+Include `<sulfur/scene_acoustics.h>`, also in `//:sulfur_scene_audio`. A
+`sulfur_scene_acoustic_geometry` holds triangles in world coordinates, each
+tagged with one of the acoustic materials given at creation.
+`sulfur_scene_acoustic_geometry_create` takes the material table and a
+triangle capacity and allocates everything up front.
+`sulfur_scene_acoustic_geometry_add_mesh` adds a `sulfur_scene_acoustic_mesh`
+(positions, triangle indices and a material index) and optionally moves it
+by a world transform, such as an occurrence's transform from Scene.
+`sulfur_scene_acoustic_geometry_clear` empties it for a rebuild.
+
+`sulfur_scene_acoustic_geometry_trace` finds the nearest surface along a
+ray within a distance, with the hit point, the normal facing the ray and the
+material. `sulfur_scene_acoustic_geometry_transmission` multiplies the
+amplitude transmission of every surface between two points, band by band,
+so an open path gives 1 and a wall that lets nothing through gives 0. A
+crossing on an edge shared by two triangles counts once.
+`sulfur_scene_acoustic_geometry_room` sums the area of each material and the
+enclosed volume of a closed mesh, which feed
+`sulfur_audio_acoustic_reverberation_time` directly. Queries test every
+triangle, use the Math ray-triangle intersection, and do not allocate.
+
 ### PipeWire backend
 
 Link `//:sulfur_audio_pipewire`, include `<sulfur/audio/pipewire.h>`, and

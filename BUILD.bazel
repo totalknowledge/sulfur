@@ -449,8 +449,8 @@ cc_library(
 
 cc_library(
     name = "sulfur_scene_audio",
-    srcs = ["src/scene/audio.c"],
-    hdrs = ["include/sulfur/scene_audio.h"],
+    srcs = ["src/scene/acoustic_geometry.c", "src/scene/audio.c"],
+    hdrs = ["include/sulfur/scene_acoustics.h", "include/sulfur/scene_audio.h"],
     includes = ["include"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     deps = [
