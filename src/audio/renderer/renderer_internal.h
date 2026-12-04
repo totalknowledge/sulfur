@@ -26,6 +26,29 @@ sulfur_status ambisonics_decoder_accumulate(const sulfur_audio_layout *layout, u
 void ambisonics_decoder_from_panning(const sulfur_audio_layout *layout, const float *panning,
                                      uint32_t panning_order, uint32_t order, float *matrix);
 
+enum {
+    TRUE_PEAK_PHASES = 4,
+    TRUE_PEAK_TAPS = 12,
+    TRUE_PEAK_DELAY_FRAMES = 6,
+};
+
+typedef struct true_peak_filter {
+    float taps[TRUE_PEAK_PHASES - 1][TRUE_PEAK_TAPS];
+} true_peak_filter;
+
+typedef struct true_peak_history {
+    float samples[TRUE_PEAK_TAPS];
+} true_peak_history;
+
+void true_peak_filter_init(true_peak_filter *filter);
+float true_peak_push(const true_peak_filter *filter, true_peak_history *history, float sample);
+
+typedef struct sulfur_audio_limiter sulfur_audio_limiter;
+typedef struct sulfur_audio_limiter_desc sulfur_audio_limiter_desc;
+
+bool limiter_desc_valid(const sulfur_audio_limiter_desc *desc);
+sulfur_status limiter_process_planes(sulfur_audio_limiter *limiter, float *const *planes, size_t frames);
+
 typedef struct binaural_engine binaural_engine;
 
 sulfur_status binaural_engine_create(const sulfur_audio_hrtf *hrtf, uint32_t order, binaural_engine **engine);

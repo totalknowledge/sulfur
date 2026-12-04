@@ -91,3 +91,15 @@ cc_test(
         "//conditions:default": [],
     }),
 )
+
+cc_test(
+    name = "post_test",
+    srcs = ["post_test.c"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    deps = ["//:sulfur_audio", "@cmocka//:cmocka"],
+    linkstatic = True,
+    linkopts = select({
+        "@platforms//os:linux": ["-Wl,--wrap=calloc"],
+        "//conditions:default": [],
+    }),
+)

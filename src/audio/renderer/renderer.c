@@ -1,6 +1,7 @@
 #include "renderer_internal.h"
 
 #include <sulfur/audio/binaural.h>
+#include <sulfur/audio/post.h>
 
 #include <math.h>
 #include <stdlib.h>
@@ -39,6 +40,9 @@ struct sulfur_audio_renderer {
     sulfur_quatd head_orientation;
     sulfur_quatd previous_head_orientation;
     bool head_primed;
+    sulfur_audio_post_processing post;
+    sulfur_audio_limiter *limiter;
+    float previous_post_gain;
 };
 
 static size_t decoder_offset(const sulfur_audio_layout *layout, uint32_t order)
@@ -68,6 +72,7 @@ void sulfur_audio_renderer_destroy(sulfur_audio_renderer *renderer)
         return;
     }
     sulfur_audio_renderer_disable_motion(renderer);
+    sulfur_audio_limiter_destroy(renderer->limiter);
     binaural_engine_destroy(renderer->binaural);
     sulfur_audio_buffer_destroy(renderer->field);
     sulfur_audio_buffer_destroy(renderer->mix);
@@ -115,6 +120,8 @@ static sulfur_status create_renderer(const sulfur_audio_layout *layout, uint32_t
     created->sample_rate = sample_rate;
     created->element_capacity = element_capacity;
     created->head_orientation = sulfur_quatd_identity();
+    created->post = sulfur_audio_post_processing_default();
+    created->previous_post_gain = 1.0f;
     created->previous_head_orientation = created->head_orientation;
     created->elements = calloc(element_capacity, sizeof(*created->elements));
     created->input_samples = calloc((size_t)SULFUR_AUDIO_MAX_CHANNELS * RENDER_CHUNK_FRAMES, sizeof(float));
@@ -609,6 +616,38 @@ static sulfur_status render_element(sulfur_audio_renderer *renderer, rendered_el
     return SULFUR_STATUS_SUCCESS;
 }
 
+static float post_gain(const sulfur_audio_post_processing *post)
+{
+    float gain = (float)pow(10.0, post->output_gain_db / 20.0);
+    float normalization = 1.0f;
+    if (post->normalize_loudness &&
+        sulfur_audio_loudness_normalization_gain(post->program_loudness_lufs, post->target_loudness_lufs,
+                                                 post->max_normalization_gain_db,
+                                                 &normalization) == SULFUR_STATUS_SUCCESS) {
+        gain *= normalization;
+    }
+    return gain;
+}
+
+static void post_process(sulfur_audio_renderer *renderer, const sulfur_audio_buffer_view *mix)
+{
+    float gain = post_gain(&renderer->post);
+    float start = renderer->previous_post_gain;
+    renderer->previous_post_gain = gain;
+    if (start != 1.0f || gain != 1.0f) {
+        float step = (gain - start) / (float)mix->frames;
+        for (uint32_t channel = 0U; channel < mix->format.channel_count; channel++) {
+            float *samples = mix->planes[channel];
+            for (size_t frame = 0U; frame < mix->frames; frame++) {
+                samples[frame] *= start + step * (float)(frame + 1U);
+            }
+        }
+    }
+    if (renderer->limiter != NULL) {
+        limiter_process_planes(renderer->limiter, (float *const *)mix->planes, mix->frames);
+    }
+}
+
 static void turn_field(sulfur_audio_renderer *renderer, const sulfur_audio_buffer_view *field)
 {
     sulfur_quatd head = renderer->head_orientation;
@@ -693,6 +732,7 @@ sulfur_status sulfur_audio_renderer_render(sulfur_audio_renderer *renderer, uint
             binaural_engine_process(renderer->binaural, (float *const *)target.planes, renderer->bypass_samples,
                                     frames, mix.planes[0], mix.planes[1]);
         }
+        post_process(renderer, &mix);
         sulfur_audio_buffer_view_convert(&mix, &part);
         done += frames;
     }
@@ -758,5 +798,67 @@ sulfur_status sulfur_audio_renderer_get_motion(const sulfur_audio_renderer *rend
     }
     *motion = renderer->motion;
     *enabled = renderer->motion_enabled;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_audio_post_processing sulfur_audio_post_processing_default(void)
+{
+    return (sulfur_audio_post_processing){
+        .target_loudness_lufs = -23.0,
+        .program_loudness_lufs = -23.0,
+        .max_normalization_gain_db = INFINITY,
+        .limiter = sulfur_audio_limiter_desc_default(),
+    };
+}
+
+static bool valid_post(const sulfur_audio_post_processing *post)
+{
+    return post != NULL && isfinite(post->output_gain_db) && post->output_gain_db <= 60.0 &&
+           (!post->normalize_loudness ||
+            (isfinite(post->program_loudness_lufs) && isfinite(post->target_loudness_lufs) &&
+             !isnan(post->max_normalization_gain_db))) &&
+           (!post->limit || limiter_desc_valid(&post->limiter));
+}
+
+sulfur_status sulfur_audio_renderer_set_post_processing(sulfur_audio_renderer *renderer,
+                                                        const sulfur_audio_post_processing *post)
+{
+    if (renderer == NULL || !valid_post(post)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    sulfur_audio_limiter *limiter = NULL;
+    if (post->limit) {
+        sulfur_status status = sulfur_audio_limiter_create(&post->limiter, renderer->layout.speaker_count,
+                                                           renderer->sample_rate, &limiter);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            return status;
+        }
+    }
+    sulfur_audio_limiter_destroy(renderer->limiter);
+    renderer->limiter = limiter;
+    renderer->post = *post;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_audio_renderer_get_post_processing(const sulfur_audio_renderer *renderer,
+                                                        sulfur_audio_post_processing *post)
+{
+    if (renderer == NULL || post == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *post = renderer->post;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_audio_renderer_get_latency(const sulfur_audio_renderer *renderer, size_t *frames)
+{
+    if (renderer == NULL || frames == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    size_t limiter_frames = 0U;
+    if (renderer->limiter != NULL) {
+        sulfur_audio_limiter_latency(renderer->limiter, &limiter_frames);
+    }
+    *frames = (renderer->binaural != NULL ? SULFUR_AUDIO_BINAURAL_LATENCY_FRAMES : 0U) + limiter_frames;
     return SULFUR_STATUS_SUCCESS;
 }

@@ -3736,6 +3736,62 @@ truncated field cannot carry the full time difference, which is why OBR
 designs its filters for perception. Sulfur's filters are a plain virtual
 loudspeaker decode without magnitude-least-squares optimization.
 
+### Final mix and post-processing
+
+`<sulfur/audio/post.h>` follows the OAR mixer and post-processor. The
+renderer already sums its elements, each with its own gain, into one mix.
+`sulfur_audio_renderer_set_post_processing` then processes that mix before it
+is converted to the destination's sample type, in OAR's order:
+
+1. `output_gain_db`, OAR's output mix gain.
+2. With `normalize_loudness`, the gain that takes `program_loudness_lufs`,
+   such as the loudness an IAMF mix presentation declares or a meter
+   measured, to `target_loudness_lufs`, capped at
+   `max_normalization_gain_db`. `sulfur_audio_loudness_normalization_gain`
+   computes the same gain for applications that mix several renderers, as
+   OAR normalizes each sub-mix before summing them.
+3. With `limit`, a true-peak limiter on every channel, linked across them.
+
+Gain changes ramp across the block. `sulfur_audio_post_processing_default`
+turns everything off and targets -23 LUFS. Setting post-processing with the
+limiter allocates it, so call it on the control side; rendering stays
+real-time safe. `sulfur_audio_renderer_get_latency` reports how many frames
+the output trails the timeline: the binaural latency plus the limiter's.
+
+`sulfur_audio_limiter` holds output below `threshold_dbtp`, -1 dBTP by
+default as OAR requires. It estimates the true peak of every channel by four
+times oversampling with a windowed-sinc interpolator, as ITU-R BS.1770-4
+describes, and takes the largest. It delays the audio by `lookahead_seconds`
+(2 ms by default) plus the interpolator's 6 frames, and its gain is the
+smallest gain any peak in the look-ahead window needs, smoothed by a moving
+average over the window so it reaches each peak's gain gradually without
+overshooting. The gain then recovers exponentially with `release_seconds`
+(50 ms by default). A signal 6 dB over full scale comes out at -1 dBTP and a
+signal below the threshold passes unchanged, only delayed.
+`sulfur_audio_limiter_process` works in place on planar `F32` views, and
+`sulfur_audio_limiter_gain_reduction` reports the current reduction.
+
+`sulfur_audio_loudness_meter` measures ITU-R BS.1770-4 loudness for a
+layout:
+
+- Each channel is K-weighted by the BS.1770 shelving and high-pass filters,
+  derived for any sample rate.
+- Channels are weighted 1.0, or 1.41 for surround speakers between 60° and
+  120° to either side below 30° of elevation. LFE channels are excluded.
+- Momentary loudness covers the last 400 ms and short-term the last 3 s, in
+  100 ms steps.
+- Integrated loudness gates 400 ms blocks overlapping by 75% at -70 LUFS and
+  then 10 LU below the mean of the remaining blocks. Blocks go into 0.1 LU
+  bins that keep their exact energy, so an hour of audio uses the same fixed
+  memory as a second.
+- The meter also reports the sample peak and the true peak from the same
+  oversampling interpolator as the limiter.
+
+`sulfur_audio_loudness_meter_process` accepts any sample type and layout of
+the meter's channels and neither allocates nor blocks. A 1 kHz stereo sine
+at -23 dBFS reads -23 LUFS, and EBU Tech 3341's gating case, 10 s at -36,
+60 s at -23 and 10 s at -36 dBFS, reads -23 LUFS integrated.
+
 ### Motion and Doppler
 
 `sulfur_audio_renderer_enable_motion` gives every object-based element a
@@ -3906,7 +3962,7 @@ lifecycle, failure cleanup, isolation and destruction order without
 operating-system audio services.
 
 ```bash
-bazel test //tests/unit/audio:audio_test //tests/unit/audio:renderer_test //tests/unit/audio:ambisonics_test //tests/unit/audio:hrtf_test //tests/unit/audio:binaural_test
+bazel test //tests/unit/audio:audio_test //tests/unit/audio:renderer_test //tests/unit/audio:ambisonics_test //tests/unit/audio:hrtf_test //tests/unit/audio:binaural_test //tests/unit/audio:post_test
 ```
 
 ### Audio files
