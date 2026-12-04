@@ -26,7 +26,19 @@ typedef enum sulfur_audio_node_kind {
     SULFUR_AUDIO_NODE_GAIN,
     SULFUR_AUDIO_NODE_DELAY,
     SULFUR_AUDIO_NODE_OSCILLATOR,
+    SULFUR_AUDIO_NODE_BIQUAD,
 } sulfur_audio_node_kind;
+
+typedef enum sulfur_audio_biquad_type {
+    SULFUR_AUDIO_BIQUAD_LOWPASS = 1,
+    SULFUR_AUDIO_BIQUAD_HIGHPASS,
+    SULFUR_AUDIO_BIQUAD_BANDPASS,
+    SULFUR_AUDIO_BIQUAD_LOWSHELF,
+    SULFUR_AUDIO_BIQUAD_HIGHSHELF,
+    SULFUR_AUDIO_BIQUAD_PEAKING,
+    SULFUR_AUDIO_BIQUAD_NOTCH,
+    SULFUR_AUDIO_BIQUAD_ALLPASS,
+} sulfur_audio_biquad_type;
 
 typedef enum sulfur_audio_oscillator_type {
     SULFUR_AUDIO_OSCILLATOR_SINE = 1,
@@ -59,6 +71,7 @@ typedef enum sulfur_audio_param {
     SULFUR_AUDIO_PARAM_DELAY_TIME,
     SULFUR_AUDIO_PARAM_FREQUENCY,
     SULFUR_AUDIO_PARAM_DETUNE,
+    SULFUR_AUDIO_PARAM_Q,
 } sulfur_audio_param;
 
 typedef enum sulfur_audio_param_ramp {
@@ -107,6 +120,8 @@ sulfur_status sulfur_audio_graph_create_delay(sulfur_audio_graph *graph, double 
                                               sulfur_audio_node **node);
 sulfur_status sulfur_audio_graph_create_oscillator(sulfur_audio_graph *graph, sulfur_audio_oscillator_type type,
                                                    sulfur_audio_node **node);
+sulfur_status sulfur_audio_graph_create_biquad(sulfur_audio_graph *graph, sulfur_audio_biquad_type type,
+                                               sulfur_audio_node **node);
 sulfur_status sulfur_audio_graph_create_splitter(sulfur_audio_graph *graph, uint32_t output_count,
                                                  sulfur_audio_node **node);
 sulfur_status sulfur_audio_graph_create_merger(sulfur_audio_graph *graph, uint32_t input_count,
@@ -123,6 +138,10 @@ sulfur_status sulfur_audio_periodic_wave_retain(const sulfur_audio_periodic_wave
 void sulfur_audio_periodic_wave_destroy(sulfur_audio_periodic_wave *wave);
 sulfur_status sulfur_audio_node_set_oscillator(sulfur_audio_node *node, sulfur_audio_oscillator_type type);
 sulfur_status sulfur_audio_node_set_periodic_wave(sulfur_audio_node *node, const sulfur_audio_periodic_wave *wave);
+
+sulfur_status sulfur_audio_node_set_biquad(sulfur_audio_node *node, sulfur_audio_biquad_type type);
+sulfur_status sulfur_audio_node_biquad_response(const sulfur_audio_node *node, const float *frequencies,
+                                                size_t count, float *magnitudes, float *phases);
 
 sulfur_status sulfur_audio_node_set_channel_config(sulfur_audio_node *node, const sulfur_audio_channel_config *config);
 sulfur_status sulfur_audio_node_get_channel_config(const sulfur_audio_node *node, sulfur_audio_channel_config *config);

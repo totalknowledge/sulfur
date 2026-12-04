@@ -932,6 +932,97 @@ static void test_periodic_wave(void **state)
     sulfur_audio_periodic_wave_destroy(loud);
 }
 
+
+static float filtered_peak(sulfur_audio_graph *graph, sulfur_audio_node *oscillator, float frequency)
+{
+    assert_int_equal(sulfur_audio_node_set_param(oscillator, SULFUR_AUDIO_PARAM_FREQUENCY, frequency),
+                     SULFUR_STATUS_SUCCESS);
+    static float samples[4800];
+    static uint64_t frame;
+    render_mono(graph, frame, samples, 4800U);
+    frame += 4800U;
+    float peak = 0.0f;
+    for (size_t index = 3840U; index < 4800U; index++) {
+        peak = fabsf(samples[index]) > peak ? fabsf(samples[index]) : peak;
+    }
+    return peak;
+}
+
+static void test_biquad_filters(void **state)
+{
+    (void)state;
+    const sulfur_audio_biquad_type types[] = {
+        SULFUR_AUDIO_BIQUAD_LOWPASS,  SULFUR_AUDIO_BIQUAD_HIGHPASS,  SULFUR_AUDIO_BIQUAD_BANDPASS,
+        SULFUR_AUDIO_BIQUAD_LOWSHELF, SULFUR_AUDIO_BIQUAD_HIGHSHELF, SULFUR_AUDIO_BIQUAD_PEAKING,
+        SULFUR_AUDIO_BIQUAD_NOTCH,    SULFUR_AUDIO_BIQUAD_ALLPASS,
+    };
+    const float frequencies[] = {100.0f, 1000.0f, 10000.0f};
+    sulfur_audio_graph *graph = create_graph(mono_format(), 2U, 2U);
+    sulfur_audio_node *oscillator = NULL;
+    sulfur_audio_node *filter = NULL;
+    assert_int_equal(sulfur_audio_graph_create_oscillator(graph, SULFUR_AUDIO_OSCILLATOR_SINE, &oscillator),
+                     SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_graph_create_biquad(graph, SULFUR_AUDIO_BIQUAD_LOWPASS, &filter),
+                     SULFUR_STATUS_SUCCESS);
+    sulfur_audio_node_info info;
+    sulfur_audio_node_get_info(filter, &info);
+    assert_int_equal(info.kind, SULFUR_AUDIO_NODE_BIQUAD);
+    assert_int_equal(sulfur_audio_node_connect(oscillator, 0U, filter, 0U), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_node_connect(filter, 0U, output_of(graph), 0U), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_node_start(oscillator, 0U), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_node_set_param(filter, SULFUR_AUDIO_PARAM_FREQUENCY, 1000.0f),
+                     SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_node_set_param(filter, SULFUR_AUDIO_PARAM_GAIN, 6.0f), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_node_set_param(filter, SULFUR_AUDIO_PARAM_Q, 2.0f), SULFUR_STATUS_SUCCESS);
+    float silence[128];
+    render_mono(graph, 0U, silence, 128U);
+    filtered_peak(graph, oscillator, 100.0f);
+    for (size_t type = 0U; type < sizeof(types) / sizeof(types[0]); type++) {
+        assert_int_equal(sulfur_audio_node_set_biquad(filter, types[type]), SULFUR_STATUS_SUCCESS);
+        float magnitudes[3];
+        float phases[3];
+        assert_int_equal(sulfur_audio_node_biquad_response(filter, frequencies, 3U, magnitudes, phases),
+                         SULFUR_STATUS_SUCCESS);
+        for (size_t index = 0U; index < 3U; index++) {
+            float peak = filtered_peak(graph, oscillator, frequencies[index]);
+            assert_float_equal(peak, magnitudes[index], 0.02f * magnitudes[index] + 1e-3f);
+        }
+        if (types[type] == SULFUR_AUDIO_BIQUAD_LOWPASS) {
+            assert_true(magnitudes[0] > 0.99f && magnitudes[2] < 0.02f);
+        } else if (types[type] == SULFUR_AUDIO_BIQUAD_HIGHPASS) {
+            assert_true(magnitudes[0] < 0.02f && magnitudes[2] > 0.99f);
+        } else if (types[type] == SULFUR_AUDIO_BIQUAD_PEAKING) {
+            assert_float_equal(magnitudes[1], powf(10.0f, 6.0f / 20.0f), 1e-3f);
+        } else if (types[type] == SULFUR_AUDIO_BIQUAD_NOTCH) {
+            assert_true(magnitudes[1] < 1e-3f);
+        } else if (types[type] == SULFUR_AUDIO_BIQUAD_ALLPASS) {
+            for (size_t index = 0U; index < 3U; index++) {
+                assert_float_equal(magnitudes[index], 1.0f, 1e-4f);
+            }
+        }
+    }
+    float outside[] = {-1.0f, 30000.0f};
+    float magnitudes[2];
+    float phases[2];
+    assert_int_equal(sulfur_audio_node_biquad_response(filter, outside, 2U, magnitudes, phases), SULFUR_STATUS_SUCCESS);
+    assert_true(isnan(magnitudes[0]) && isnan(phases[1]));
+    assert_int_equal(sulfur_audio_node_ramp_param(filter, SULFUR_AUDIO_PARAM_FREQUENCY, 5000.0f, 30000U,
+                                                  SULFUR_AUDIO_PARAM_EXPONENTIAL),
+                     SULFUR_STATUS_SUCCESS);
+    float peak = filtered_peak(graph, oscillator, 3000.0f);
+    assert_true(isfinite(peak));
+    assert_int_equal(sulfur_audio_node_biquad_response(output_of(graph), outside, 2U, magnitudes, phases),
+                     SULFUR_STATUS_UNSUPPORTED);
+    assert_int_equal(sulfur_audio_node_set_biquad(output_of(graph), SULFUR_AUDIO_BIQUAD_LOWPASS),
+                     SULFUR_STATUS_UNSUPPORTED);
+    assert_int_equal(sulfur_audio_node_set_biquad(filter, (sulfur_audio_biquad_type)0),
+                     SULFUR_STATUS_INVALID_ARGUMENT);
+    sulfur_audio_node *invalid = NULL;
+    assert_int_equal(sulfur_audio_graph_create_biquad(graph, (sulfur_audio_biquad_type)9, &invalid),
+                     SULFUR_STATUS_INVALID_ARGUMENT);
+    sulfur_audio_graph_destroy(graph);
+}
+
 static void test_allocation_failure(void **state)
 {
     (void)state;
@@ -976,6 +1067,14 @@ static void test_allocation_failure(void **state)
         calloc_failure_countdown = 0U;
         assert_null(node);
     }
+    for (unsigned failure = 1U; failure <= 7U; failure++) {
+        sulfur_audio_node *node = NULL;
+        calloc_failure_countdown = failure;
+        assert_int_equal(sulfur_audio_graph_create_biquad(graph, SULFUR_AUDIO_BIQUAD_NOTCH, &node),
+                         SULFUR_STATUS_ALLOCATION_FAILED);
+        calloc_failure_countdown = 0U;
+        assert_null(node);
+    }
     for (unsigned failure = 1U; failure <= 8U; failure++) {
         sulfur_audio_node *node = NULL;
         calloc_failure_countdown = failure;
@@ -1008,6 +1107,7 @@ int main(void)
         cmocka_unit_test(test_sine_oscillator),
         cmocka_unit_test(test_builtin_waveforms),
         cmocka_unit_test(test_periodic_wave),
+        cmocka_unit_test(test_biquad_filters),
         cmocka_unit_test(test_allocation_failure),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);

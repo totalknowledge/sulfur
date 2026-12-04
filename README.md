@@ -3295,6 +3295,19 @@ harmonics per octave, up to 1024, and an oscillator reads the richest table
 whose harmonics stay below the Nyquist frequency, so waves do not alias.
 Waves an oscillator stops using return to the control thread for release.
 
+`sulfur_audio_graph_create_biquad` adds the X3D `BiquadFilter`,
+`SULFUR_AUDIO_NODE_BIQUAD`, a second-order filter per channel with the Web
+Audio coefficients from the Audio EQ Cookbook. Its
+`sulfur_audio_biquad_type` is `LOWPASS`, `HIGHPASS`, `BANDPASS`,
+`LOWSHELF`, `HIGHSHELF`, `PEAKING`, `NOTCH` or `ALLPASS`, changed with
+`sulfur_audio_node_set_biquad`. `SULFUR_AUDIO_PARAM_FREQUENCY` (350 Hz),
+`DETUNE`, `Q` (1) and `GAIN` (0 dB) follow the Web Audio meaning for each
+type. The filter recomputes its coefficients once per block while the
+parameters hold still and every sample while they move.
+`sulfur_audio_node_biquad_response` fills the magnitude and phase at a list of
+frequencies for the current type and the parameter values of the last
+rendered block, with NaN outside 0 to the Nyquist frequency.
+
 One control thread creates nodes and changes connections while one real-time
 thread renders. Changes, including node removal, scheduling and
 parameter automation, travel to the renderer through a fixed-size,
