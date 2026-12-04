@@ -91,6 +91,14 @@ before tone mapping. HDR targets retain emission above `1.0`. glTF
 disallows combining the extension with `KHR_materials_unlit` on one
 material.
 
+`KHR_materials_ior` sets the normal-incidence dielectric reflectance in
+the shared PBR material. The default IOR is `1.5` and gives reflectance
+`0.04`. Values of at least `1.0` use the dielectric Fresnel response
+at an air interface. Zero selects the glTF compatibility mode with
+full dielectric Fresnel reflection at every angle. This extension
+controls surface reflection. Refraction through transparent materials
+requires separate transmission or volume support.
+
 `EXT_texture_webp` uses
 the shared WebP decoder. `KHR_texture_basisu` uses the shared KTX2 decoder
 for ETC1S with BasisLZ and UASTC LDR without supercompression. Graphics

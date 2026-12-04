@@ -794,6 +794,66 @@ static void render_emissive_strength(void)
     assert(sulfur_graphics_context_destroy(context) == SULFUR_STATUS_SUCCESS);
 }
 
+static void render_index_of_refraction(void)
+{
+    const char format[] = "{\"asset\":{\"version\":\"2.0\"},"
+        "\"extensionsUsed\":[\"KHR_materials_ior\"],\"extensionsRequired\":[\"KHR_materials_ior\"],"
+        "\"buffers\":[{\"byteLength\":36,\"uri\":\"data:application/octet-stream;base64,"
+        "AACAvwAAgL8AAAAAAAAAQAAAgL8AAAAAAAAAvwAAAEAAAAAA\"}],"
+        "\"bufferViews\":[{\"buffer\":0,\"byteLength\":36}],"
+        "\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\","
+        "\"min\":[-1,-1,0],\"max\":[2,2,0]}],"
+        "\"materials\":[{\"doubleSided\":true,\"pbrMetallicRoughness\":{"
+        "\"baseColorFactor\":[0.4,0.4,0.4,1],\"metallicFactor\":0.5,\"roughnessFactor\":1},"
+        "\"extensions\":{\"KHR_materials_ior\":{\"ior\":%s}}}],"
+        "\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0},\"material\":0}]}],"
+        "\"nodes\":[{\"mesh\":0}],\"scenes\":[{\"nodes\":[0]}]}";
+    const char *ior[] = {"1", "1.5", "2.42", "0"};
+    const float reflectance[] = {0.f, .04f, .17239492f, 1.f};
+    const sulfur_graphics_light ambient = {.type = SULFUR_LIGHT_AMBIENT, .color = {1,1,1},
+        .intensity = 1.f, .enabled = true};
+    const sulfur_graphics_light directional = {.type = SULFUR_LIGHT_DIRECTIONAL, .color = {1,1,1},
+        .direction = {0,0,-1}, .intensity = 1.f, .enabled = true};
+    sulfur_graphics_context *context;
+    sulfur_graphics_target *target;
+    assert(sulfur_graphics_context_create(&context) == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_graphics_offscreen_target_create_hdr(context, MATERIAL_SIZE, MATERIAL_SIZE, &target) == SULFUR_STATUS_SUCCESS);
+    float pixels[MATERIAL_SIZE * MATERIAL_SIZE * 4];
+    const size_t center = 4 * (MATERIAL_SIZE * (MATERIAL_SIZE / 2) + MATERIAL_SIZE / 2);
+    for (size_t i = 0; i < sizeof(ior) / sizeof(*ior); ++i) {
+        uint8_t glb[20 + sizeof(format) + 16] = {0};
+        const int length = snprintf((char *)glb + 20, sizeof(glb) - 20, format, ior[i]);
+        assert(length > 0 && (size_t)length < sizeof(glb) - 20);
+        const uint32_t padded = ((uint32_t)length + 3U) & ~3U;
+        memcpy(glb, "glTF", 4);
+        put_u32(glb + 4, 2);
+        put_u32(glb + 8, 20U + padded);
+        put_u32(glb + 12, padded);
+        memcpy(glb + 16, "JSON", 4);
+        memset(glb + 20 + length, ' ', padded - (uint32_t)length);
+        sulfur_model *model;
+        assert(sulfur_model_load_memory(glb, 20U + padded, NULL, NULL, NULL, &model) == SULFUR_STATUS_SUCCESS);
+        sulfur_scene_instance *instance;
+        sulfur_graphics_scene_renderer *renderer;
+        assert(sulfur_scene_instance_create(sulfur_model_get_scene(model), &instance) == SULFUR_STATUS_SUCCESS);
+        sulfur_model_destroy(model);
+        assert(sulfur_scene_instance_update(instance) == SULFUR_STATUS_SUCCESS);
+        assert(sulfur_graphics_scene_renderer_create(context, instance, &renderer) == SULFUR_STATUS_SUCCESS);
+        const float diffuse = .2f * (1.f - reflectance[i]);
+        draw_material_frame(renderer, target, &ambient);
+        assert(sulfur_graphics_target_read_rgba32f(target, pixels, sizeof(pixels) / sizeof(*pixels)) == SULFUR_STATUS_SUCCESS);
+        assert(fabsf(pixels[center] - diffuse) < .0001f);
+        draw_material_frame(renderer, target, &directional);
+        assert(sulfur_graphics_target_read_rgba32f(target, pixels, sizeof(pixels) / sizeof(*pixels)) == SULFUR_STATUS_SUCCESS);
+        const float reflection = .5f * (reflectance[i] + .4f);
+        assert(fabsf(pixels[center] - (diffuse + .25f * reflection) / 3.14159265f) < .0001f);
+        assert(sulfur_graphics_scene_renderer_destroy(renderer) == SULFUR_STATUS_SUCCESS);
+        sulfur_scene_instance_destroy(instance);
+    }
+    sulfur_graphics_target_destroy(target);
+    assert(sulfur_graphics_context_destroy(context) == SULFUR_STATUS_SUCCESS);
+}
+
 int main(void)
 {
     render_common_model();
@@ -801,6 +861,7 @@ int main(void)
     render_animated_glb();
     render_textured_models();
     render_emissive_strength();
+    render_index_of_refraction();
     const char external[] = "{\"asset\":{\"version\":\"2.0\"},"
         "\"buffers\":[{\"byteLength\":4,\"uri\":\"values.bin\"}],"
         "\"bufferViews\":[{\"buffer\":0,\"byteLength\":4}],"

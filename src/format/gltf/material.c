@@ -184,6 +184,11 @@ static sulfur_status material_from_gltf(const sulfur_gltf_document *document, co
 
     out->pbr.metallic = pbr->metallic_factor;
     out->pbr.roughness = pbr->roughness_factor;
+    if (source->has_ior) {
+        const double ior = source->ior.ior;
+        const double ratio = ior == 0. ? 1. : (ior - 1.) / (ior + 1.);
+        out->pbr.specular_reflectance = (float)(ratio * ratio);
+    }
     if (source->has_emissive_strength) {
         out->pbr.emissive_intensity = source->emissive_strength.emissive_strength;
     }
@@ -285,6 +290,19 @@ sulfur_status gltf_load_materials(sulfur_gltf_document *document, sulfur_gltf_di
             return status;
         }
         const cgltf_material *source = i < data->materials_count ? &data->materials[i] : NULL;
+        if (source != NULL && source->has_ior) {
+            const double ior = source->ior.ior;
+            if (source->unlit || source->has_pbr_specular_glossiness) {
+                return gltf_failure(diagnostic, SULFUR_GLTF_DIAGNOSTIC_EXTENSION, i, "KHR_materials_ior",
+                    SULFUR_ASSET_FAILURE_NONE, SULFUR_STATUS_INVALID_ARGUMENT,
+                    "Index of refraction requires a metallic-roughness material");
+            }
+            if (!isfinite(ior) || (ior != 0. && ior < 1.)) {
+                return gltf_failure(diagnostic, SULFUR_GLTF_DIAGNOSTIC_EXTENSION, i, "KHR_materials_ior",
+                    SULFUR_ASSET_FAILURE_NONE, SULFUR_STATUS_INVALID_ARGUMENT,
+                    "Index of refraction must be zero or a finite number of at least one");
+            }
+        }
         if (source != NULL && source->has_emissive_strength) {
             const float strength = source->emissive_strength.emissive_strength;
             if (source->unlit || !isfinite(strength) || strength < 0.f) {

@@ -224,7 +224,7 @@ vec3 material_bump(vec3 normal, uint slot, uint extra, uvec4 flags, vec2 uv)
 #endif
 
 #ifdef SULFUR_LIGHTING
-vec3 material_brdf(vec3 normal, vec3 view, vec3 direction, vec3 base_color, vec3 f0,
+vec3 material_brdf(vec3 normal, vec3 view, vec3 direction, vec3 dielectric_diffuse, vec3 f0,
                    float metallic, float roughness, float nl)
 {
     const float inv_pi = 0.3183098861837907;
@@ -244,8 +244,9 @@ vec3 material_brdf(vec3 normal, vec3 view, vec3 direction, vec3 base_color, vec3
     float visibility_times_nl = (0.5 * nl) / max(smith_l + smith_v, 1e-20);
     float grazing = 1.0 - vh;
     float grazing2 = grazing * grazing;
-    vec3 fresnel = f0 + (1.0 - f0) * (grazing2 * grazing2 * grazing);
-    vec3 diffuse = (1.0 - fresnel) * base_color * ((1.0 - metallic) * inv_pi * nl);
+    float grazing5 = grazing2 * grazing2 * grazing;
+    vec3 fresnel = f0 + (1.0 - f0) * grazing5;
+    vec3 diffuse = dielectric_diffuse * ((1.0 - grazing5) * (1.0 - metallic) * inv_pi * nl);
     return diffuse + fresnel * distribution * visibility_times_nl;
 }
 #endif
@@ -487,7 +488,8 @@ void main()
     float roughness = max(0.045,pbr.y * map_factor(roughness_map,base,extra,6u,flags,uint(pbr_channels.y)));
     float occlusion = pbr.w * map_factor(occlusion_map,base,extra,7u,flags,uint(pbr_channels.z));
     vec3 f0 = mix(vec3(pbr.z), base_color, metallic);
-    vec3 ambient_color = base_color * (1.0 - f0) * ((1.0 - metallic) * occlusion);
+    vec3 dielectric_diffuse = base_color * (1.0 - pbr.z);
+    vec3 ambient_color = dielectric_diffuse * ((1.0 - metallic) * occlusion);
     color *= emission.w;
     const uint header_size = 20u;
 #else
@@ -533,7 +535,7 @@ void main()
         }
 #ifdef SULFUR_LIGHTING
         vec2 brdf = textureLod(environment_brdf, vec2(nv, roughness), 0.0).rg;
-        vec3 fresnel = f0 + (max(vec3(1.0 - roughness), f0) - f0) * pow(1.0 - nv, 5.0);
+        float fresnel = pbr.z + (max(1.0 - roughness, pbr.z) - pbr.z) * pow(1.0 - nv, 5.0);
         color += occlusion * (min(diffuse_scale * indirect_diffuse, vec3(1e30)) *
             (base_color * (1.0 - metallic) * (1.0 - fresnel)) +
             min(specular_scale * indirect_specular, vec3(1e30)) * (f0 * brdf.x + brdf.y));
@@ -568,7 +570,7 @@ void main()
             vec4 axis2 = material[light_base + 3u];
 #ifdef SULFUR_LIGHTING
             vec3 integrated = area_integrate(source.xyz - world_position, axis1, axis2, normal, towards_view,
-                base_color, f0, metallic, roughness);
+                dielectric_diffuse, f0, metallic, roughness);
 #else
             vec3 integrated = area_integrate(source.xyz - world_position, axis1, axis2, normal, towards_view,
                 base_color, reflected, 0.0, max(1.0, specular.w * shine));
@@ -664,7 +666,7 @@ void main()
         }
         if (incidence > 0.0 && strength > 0.0 && visibility > 0.0) {
 #ifdef SULFUR_LIGHTING
-            vec3 response = light_color * material_brdf(normal, towards_view, direction, base_color, f0,
+            vec3 response = light_color * material_brdf(normal, towards_view, direction, dielectric_diffuse, f0,
                 metallic, roughness, min(incidence, 1.0));
 #else
             vec3 halfway = material_unit(direction + towards_view);

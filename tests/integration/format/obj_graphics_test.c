@@ -368,7 +368,7 @@ static void test_pbr_brdf_and_maps(void **state)
     for (size_t channel = 0; channel < 3; ++channel) {
         float base = linear_byte(packed[channel]);
         float f0 = .04f * (1.f - metal) + base * metal;
-        float diffuse = (1.f - f0) * (1.f - metal) * base;
+        float diffuse = .96f * (1.f - metal) * base;
         float reference = inv_pi * (diffuse + f0 / (4.f * powf(roughness, 4.f))) + .5f * ao * diffuse;
         assert_float_equal(sample[channel], reference, .002f);
     }
@@ -893,11 +893,10 @@ static void test_shared_builder_mtl_maps(void **state)
 
     light.type = SULFUR_GRAPHICS_LIGHT_AMBIENT;
     render(fixture,variants[4],&draw,pixels);
-    const float metallic = linear_byte(pixels[offset]);
-    assert_true(metallic > .2f);
+    assert_float_equal(linear_byte(pixels[offset]), .96f * (1.f - .8f * (128.f / 255.f)), .006f);
     draw.disabled_maps = SULFUR_GRAPHICS_MESH_MAP_SURFACE;
     render(fixture,variants[4],&draw,pixels);
-    assert_true(linear_byte(pixels[offset]) < metallic*.25f);
+    assert_float_equal(linear_byte(pixels[offset]), .96f * (1.f - .8f), .006f);
 
     draw.light_count = 0u;
     draw.disabled_maps = 0U;
