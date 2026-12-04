@@ -3635,6 +3635,55 @@ by the element's orientation and converting N3D to SN3D, and scales it by the
 element gain. A change of gain or orientation ramps every speaker gain across
 the block. An order 0 field plays equally from every directional speaker.
 
+### HRTF and HRIR sets
+
+`<sulfur/audio/hrtf.h>` holds head-related impulse responses (HRIRs): for a
+set of directions, the impulse response from a source in that direction to
+each ear. Sulfur ships no measured HRIR data. Applications load a measured
+set, such as one converted from a SOFA file, and pass it to
+`sulfur_audio_hrtf_create` in a `sulfur_audio_hrir_set_desc`: the sample
+rate, the number of measurements, the frames in every response, up to
+`SULFUR_AUDIO_HRIR_MAX_FRAMES` (4096), a `sulfur_audio_polar` direction per
+measurement in the convention of elements and layouts, and the left and right
+responses one measurement after another. The set copies the samples, so the
+caller's arrays can go once it returns. Directions outside -90° to 90°
+elevation and samples that are not finite return
+`SULFUR_STATUS_INVALID_ARGUMENT`. `sulfur_audio_hrtf_get_info` and
+`sulfur_audio_hrtf_get_measurement` read the set back.
+
+`sulfur_audio_hrtf_create_spherical_head` generates a set from the Brown and
+Duda structural model of a spherical head, so binaural rendering works
+without any data file. A `sulfur_audio_spherical_head` from
+`sulfur_audio_spherical_head_default` describes an 8.75 cm head in air at
+343 m/s with ears 100° to either side:
+
+- The interaural time difference follows Woodworth's formula on the sphere:
+  a source reaches an ear after `r/c (1 − cos θ)` while the ear faces it and
+  after `r/c (1 + θ − π/2)` once it wraps around the head, where `θ` is the
+  angle between the source and the ear.
+- Head shadow is a one-pole, one-zero filter, discretized with the bilinear
+  transform, whose high frequencies rise by up to 6 dB toward the source and
+  fall to `minimum_shadow` (0.1) at `shadow_angle_degrees` (150°) from the ear.
+- With `pinna_echoes` each ear adds five pinna reflections whose delays
+  depend on elevation, which give elevation-dependent notches.
+
+The model is sampled every 10° of elevation from -80° to straight up, with
+rings about every 5° of azimuth, into responses of at least 5 ms: 256 frames
+at 48 kHz.
+
+`sulfur_audio_hrtf_interpolate` returns the responses for any direction. It
+splits every measurement into its onset, the frame where the response first
+reaches a tenth of its peak, and the response aligned to that onset. For the
+target it blends the three measurements nearest in angle, weighted by the
+inverse of their angular distance, and blends the onsets in the same way, so
+the time difference glides smoothly between measurements instead of combing.
+The blended response is then delayed to the blended onset with cubic
+interpolation. A direction that matches a measurement returns it unchanged.
+Interpolation is a bounded computation without allocation that scans every
+measurement, so do it on the control side. Sets keep their sample rate; a
+renderer needs a set at its own rate, which a `sulfur_audio_resampler` or
+the spherical-head generator provides.
+
 ### Motion and Doppler
 
 `sulfur_audio_renderer_enable_motion` gives every object-based element a
@@ -3805,7 +3854,7 @@ lifecycle, failure cleanup, isolation and destruction order without
 operating-system audio services.
 
 ```bash
-bazel test //tests/unit/audio:audio_test //tests/unit/audio:renderer_test //tests/unit/audio:ambisonics_test
+bazel test //tests/unit/audio:audio_test //tests/unit/audio:renderer_test //tests/unit/audio:ambisonics_test //tests/unit/audio:hrtf_test
 ```
 
 ### Audio files
