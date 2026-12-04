@@ -56,8 +56,19 @@ sulfur_status sulfur_math_context_create(sulfur_math_context **context)
         free(created);
         return SULFUR_STATUS_ALLOCATION_FAILED;
     }
+    created->executor = (sulfur_math_executor){
+        .context = created,
+        .matrix_multiply = sulfur_matrix_multiply,
+        .fft_f32 = sulfur_fft_1d_f32,
+        .intersect_triangles_f64 = sulfur_ray_intersect_triangles_f64,
+    };
     *context = created;
     return SULFUR_STATUS_SUCCESS;
+}
+
+const sulfur_math_executor *sulfur_math_context_executor(sulfur_math_context *context)
+{
+    return context != NULL ? &context->executor : NULL;
 }
 
 void sulfur_math_context_destroy(sulfur_math_context *context)

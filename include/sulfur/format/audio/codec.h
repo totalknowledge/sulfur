@@ -48,6 +48,8 @@ sulfur_status sulfur_audio_encoder_create_with_options(const sulfur_audio_codec 
                                                        sulfur_audio_encoder **encoder);
 void sulfur_audio_encoder_destroy(sulfur_audio_encoder *encoder);
 sulfur_status sulfur_audio_encoder_write(sulfur_audio_encoder *encoder, const sulfur_audio_buffer_view *source);
+sulfur_status sulfur_audio_encoder_record(sulfur_audio_encoder *encoder, sulfur_audio_stream *capture,
+                                          size_t max_frames, size_t *frames_recorded);
 sulfur_status sulfur_audio_encoder_finish(sulfur_audio_encoder *encoder, const void **data, size_t *size);
 
 #ifdef __cplusplus

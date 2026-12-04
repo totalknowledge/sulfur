@@ -105,4 +105,23 @@ sulfur_status sulfur_math_last_diagnostics(const sulfur_math_context *context,
 #include <sulfur/math/hash.h>
 #include <sulfur/math/spherical_harmonics.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+struct sulfur_math_executor {
+    sulfur_math_context *context;
+    sulfur_status (*matrix_multiply)(sulfur_math_context *, const sulfur_matrix *, const sulfur_matrix *, sulfur_matrix *);
+    sulfur_status (*fft_f32)(sulfur_math_context *, const sulfur_complexf *, sulfur_complexf *,
+                             uint64_t, uint64_t, sulfur_fft_direction);
+    sulfur_status (*intersect_triangles_f64)(sulfur_math_context *, const sulfur_rayd *, uint64_t,
+                                            const sulfur_triangled *, uint32_t, sulfur_ray_hitd *);
+};
+
+const sulfur_math_executor *sulfur_math_context_executor(sulfur_math_context *context);
+
+#ifdef __cplusplus
+}
+#endif
+
 #endif

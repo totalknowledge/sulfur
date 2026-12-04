@@ -721,12 +721,24 @@ static uint64_t producer_position(const sulfur_audio_stream *stream, uint64_t *r
 
 sulfur_status sulfur_audio_stream_writable(const sulfur_audio_stream *stream, size_t *frames)
 {
-    if (stream == NULL || frames == NULL || stream->direction != SULFUR_AUDIO_DEVICE_PLAYBACK) {
+    if (frames == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    uint64_t read_position = 0U;
-    uint64_t position = producer_position(stream, &read_position);
-    *frames = stream->capacity - (size_t)(position - read_position);
+    uint64_t frame;
+    size_t queued;
+    return sulfur_audio_playback_queue(stream, &frame, &queued, frames);
+}
+
+sulfur_status sulfur_audio_playback_queue(const sulfur_audio_stream *stream, uint64_t *frame,
+                                          size_t *queued, size_t *writable)
+{
+    if (stream == NULL || stream->direction != SULFUR_AUDIO_DEVICE_PLAYBACK) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    uint64_t read_position;
+    *frame = producer_position(stream, &read_position);
+    *queued = (size_t)(*frame - read_position);
+    *writable = stream->capacity - *queued;
     return SULFUR_STATUS_SUCCESS;
 }
 
@@ -866,9 +878,15 @@ sulfur_status sulfur_audio_stream_get_clock(const sulfur_audio_stream *stream, s
     return SULFUR_STATUS_SUCCESS;
 }
 
-static uint64_t scale(uint64_t value, uint64_t numerator, uint64_t denominator)
+static bool scale(uint64_t value, uint64_t numerator, uint64_t denominator, uint64_t *scaled)
 {
-    return value / denominator * numerator + value % denominator * numerator / denominator;
+    uint64_t whole = value / denominator;
+    uint64_t fraction = value % denominator * numerator / denominator;
+    if (whole > (UINT64_MAX - fraction) / numerator) {
+        return false;
+    }
+    *scaled = whole * numerator + fraction;
+    return true;
 }
 
 sulfur_status sulfur_audio_clock_frame_at(const sulfur_audio_clock *clock, uint64_t monotonic_ns, uint64_t *frame)
@@ -880,16 +898,23 @@ sulfur_status sulfur_audio_clock_frame_at(const sulfur_audio_clock *clock, uint6
         return SULFUR_STATUS_INVALID_RANGE;
     }
     if (monotonic_ns >= clock->monotonic_ns) {
-        uint64_t frames = scale(monotonic_ns - clock->monotonic_ns, clock->sample_rate, NANOSECONDS);
-        if (frames > UINT64_MAX - clock->frame) {
+        uint64_t frames;
+        if (!scale(monotonic_ns - clock->monotonic_ns, clock->sample_rate, NANOSECONDS, &frames) ||
+            frames > UINT64_MAX - clock->frame) {
             return SULFUR_STATUS_INVALID_RANGE;
         }
         *frame = clock->frame + frames;
         return SULFUR_STATUS_SUCCESS;
     }
     uint64_t elapsed = clock->monotonic_ns - monotonic_ns;
-    uint64_t frames = scale(elapsed, clock->sample_rate, NANOSECONDS);
-    if (scale(frames, NANOSECONDS, clock->sample_rate) < elapsed) {
+    uint64_t frames;
+    if (!scale(elapsed, clock->sample_rate, NANOSECONDS, &frames)) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    if (elapsed % NANOSECONDS * clock->sample_rate % NANOSECONDS != 0U) {
+        if (frames == UINT64_MAX) {
+            return SULFUR_STATUS_INVALID_RANGE;
+        }
         frames++;
     }
     if (frames > clock->frame) {
@@ -908,19 +933,48 @@ sulfur_status sulfur_audio_clock_time_at(const sulfur_audio_clock *clock, uint64
         return SULFUR_STATUS_INVALID_RANGE;
     }
     if (frame >= clock->frame) {
-        uint64_t elapsed = scale(frame - clock->frame, NANOSECONDS, clock->sample_rate);
-        if (elapsed > UINT64_MAX - clock->monotonic_ns) {
+        uint64_t elapsed;
+        if (!scale(frame - clock->frame, NANOSECONDS, clock->sample_rate, &elapsed) ||
+            elapsed > UINT64_MAX - clock->monotonic_ns) {
             return SULFUR_STATUS_INVALID_RANGE;
         }
         *monotonic_ns = clock->monotonic_ns + elapsed;
         return SULFUR_STATUS_SUCCESS;
     }
-    uint64_t elapsed = scale(clock->frame - frame, NANOSECONDS, clock->sample_rate);
-    if (elapsed > clock->monotonic_ns) {
+    uint64_t elapsed;
+    if (!scale(clock->frame - frame, NANOSECONDS, clock->sample_rate, &elapsed) || elapsed > clock->monotonic_ns) {
         return SULFUR_STATUS_INVALID_RANGE;
     }
     *monotonic_ns = clock->monotonic_ns - elapsed;
     return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_audio_video_sync(const sulfur_audio_clock *clock, uint64_t audio_anchor_frame,
+                                      uint64_t media_anchor_ns, uint64_t video_pts_ns, uint64_t video_duration_ns,
+                                      uint64_t now_ns, sulfur_audio_video_sync_result *result)
+{
+    if (clock == NULL || clock->sample_rate == 0U || video_duration_ns == 0U || result == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (!clock->timed) {
+        return SULFUR_STATUS_RESOURCE_BUSY;
+    }
+    bool earlier = video_pts_ns < media_anchor_ns;
+    uint64_t elapsed = earlier ? media_anchor_ns - video_pts_ns : video_pts_ns - media_anchor_ns;
+    uint64_t frames;
+    if (!scale(elapsed, clock->sample_rate, NANOSECONDS, &frames) ||
+        frames > (earlier ? audio_anchor_frame : UINT64_MAX - audio_anchor_frame)) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    uint64_t frame = earlier ? audio_anchor_frame - frames : audio_anchor_frame + frames;
+    uint64_t presentation_ns;
+    sulfur_status status = sulfur_audio_clock_time_at(clock, frame, &presentation_ns);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        result->presentation_ns = presentation_ns;
+        result->action = now_ns < presentation_ns ? SULFUR_AUDIO_VIDEO_HOLD :
+            (now_ns - presentation_ns >= video_duration_ns ? SULFUR_AUDIO_VIDEO_DROP : SULFUR_AUDIO_VIDEO_PRESENT);
+    }
+    return status;
 }
 
 typedef struct offline_stream {

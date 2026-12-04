@@ -354,6 +354,22 @@ sulfur_status sulfur_audio_graph_get_output(sulfur_audio_graph *graph, sulfur_au
     return SULFUR_STATUS_SUCCESS;
 }
 
+sulfur_status sulfur_audio_node_set_bypass(sulfur_audio_node *node, bool bypass)
+{
+    if (node == NULL || node->destroyed) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (node->input_count != 1U || node->output_count != 1U ||
+        node->type->kind == SULFUR_AUDIO_NODE_CHANNEL_SELECTOR ||
+        node->type->kind == SULFUR_AUDIO_NODE_CHANNEL_SPLITTER ||
+        node->type->kind == SULFUR_AUDIO_NODE_CHANNEL_MERGER) {
+        return SULFUR_STATUS_UNSUPPORTED;
+    }
+    graph_collect(node->graph);
+    return graph_post(node->graph,
+        &(graph_command){.type = GRAPH_COMMAND_BYPASS, .node = node, .index = bypass});
+}
+
 sulfur_status sulfur_audio_node_get_info(const sulfur_audio_node *node, sulfur_audio_node_info *info)
 {
     if (node == NULL || info == NULL) {
@@ -613,6 +629,9 @@ static void apply_commands(sulfur_audio_graph *graph)
         case GRAPH_COMMAND_NODE:
             command->node->type->apply(command->node, command);
             break;
+        case GRAPH_COMMAND_BYPASS:
+            command->node->bypass = command->index != 0U;
+            break;
         }
     }
     atomic_store_explicit(&graph->command_read, read, memory_order_release);
@@ -688,6 +707,11 @@ static void render_block(sulfur_audio_graph *graph, uint64_t frame)
             graph_param_render(graph, &node->params[param], frame);
         }
         node->type->process(node, frame);
+        if (node->bypass && !node->feedback) {
+            node->outputs[0].channel_count = node->inputs[0].channel_count;
+            memcpy(node->outputs[0].samples, node->inputs[0].samples,
+                   (size_t)node->inputs[0].channel_count * graph->block_frames * sizeof(float));
+        }
     }
     for (size_t position = 0U; position < graph->order_count; position++) {
         sulfur_audio_node *node = graph->order[position];
@@ -704,8 +728,8 @@ static bool same_timeline(const sulfur_audio_format *first, const sulfur_audio_f
            memcmp(first->channels, second->channels, first->channel_count * sizeof(first->channels[0])) == 0;
 }
 
-sulfur_status sulfur_audio_graph_render(sulfur_audio_graph *graph, uint64_t frame,
-                                        const sulfur_audio_buffer_view *destination)
+sulfur_status sulfur_audio_graph_render_accelerated(sulfur_audio_graph *graph, const sulfur_math_executor *executor,
+                                                    uint64_t frame, const sulfur_audio_buffer_view *destination)
 {
     if (graph == NULL || destination == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
@@ -732,7 +756,9 @@ sulfur_status sulfur_audio_graph_render(sulfur_audio_graph *graph, uint64_t fram
     }
     for (size_t done = 0U; done < destination->frames;) {
         if (graph->block_offset == graph->block_frames) {
+            graph->render_executor = executor;
             render_block(graph, graph->block_frame);
+            graph->render_executor = NULL;
             atomic_store_explicit(&graph->rendered_frame, graph->block_frame, memory_order_release);
             graph->block_frame += graph->block_frames;
             graph->block_offset = 0U;
@@ -749,6 +775,12 @@ sulfur_status sulfur_audio_graph_render(sulfur_audio_graph *graph, uint64_t fram
     }
     graph->next_frame = frame + destination->frames;
     return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_audio_graph_render(sulfur_audio_graph *graph, uint64_t frame,
+                                        const sulfur_audio_buffer_view *destination)
+{
+    return sulfur_audio_graph_render_accelerated(graph, NULL, frame, destination);
 }
 
 sulfur_status sulfur_audio_graph_generate(void *graph, uint64_t frame, const sulfur_audio_buffer_view *destination,

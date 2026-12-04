@@ -104,12 +104,18 @@ struct x3d_name_binding;
 struct x3d_proto_route;
 struct x3d_motion;
 struct x3d_motion_association;
+struct x3d_stream_identifiers;
+static void destroy_stream_identifiers(struct x3d_stream_identifiers *identifiers);
+
 static void x3d_routes_destroy(sulfur_x3d *model);
 static void x3d_interpolator_destroy(struct x3d_interpolator *interpolator);
 
 struct x3d_binding {
     sulfur_x3d_binding published;
     struct x3d_background *background;
+    float acoustic_coefficients[4];
+    uint32_t acoustic_source;
+    bool acoustic_enabled, acoustic_authored;
     float line_width;
     struct x3d_interpolator *interpolator;
     struct x3d_mesh *geometry;
@@ -135,8 +141,13 @@ struct x3d_definition_ref {
     bool transform_target, hanim_segment;
 };
 
+struct x3d_stream_identifiers {
+    char **values;
+    size_t count;
+};
+
 enum x3d_audio_source_kind {
-    AUDIO_CLIP, AUDIO_BUFFER, AUDIO_OSCILLATOR, AUDIO_MICROPHONE, AUDIO_LISTENER,
+    AUDIO_CLIP, AUDIO_BUFFER, AUDIO_OSCILLATOR, AUDIO_MICROPHONE, AUDIO_LISTENER, AUDIO_STREAM,
 };
 
 struct x3d_audio_clip {
@@ -151,9 +162,25 @@ struct x3d_audio_clip {
     sulfur_audio_oscillator_type waveform;
     sulfur_audio_periodic_wave *wave;
     char *device;
+    struct x3d_stream_identifiers identifiers;
     uint64_t loop_first, loop_end;
     sulfur_vec3d position;
     sulfur_quatd orientation;
+};
+
+struct x3d_audio_processor {
+    sulfur_audio_node_kind kind;
+    sulfur_audio_biquad_type filter;
+    sulfur_audio_channel_config channels;
+    uint32_t selected_channel, output_count, input_count, oversample;
+    uint32_t *outputs;
+    double max_delay, delay;
+    float gain, frequency, detune, quality;
+    float dynamics[5];
+    sulfur_audio_analyser_config analyser;
+    float *samples;
+    size_t sample_count;
+    bool normalize;
 };
 
 struct x3d_sound {
@@ -163,7 +190,9 @@ struct x3d_sound {
     uint32_t max_channels;
     float intensity;
     sulfur_audio_channel_count_mode channel_mode;
-    bool enabled, destination, hrtf;
+    bool enabled, destination, hrtf, stream_destination;
+    struct x3d_stream_identifiers identifiers;
+    struct x3d_audio_processor processor;
 };
 
 struct sulfur_x3d {
@@ -755,10 +784,16 @@ void sulfur_x3d_destroy(sulfur_x3d *document)
         sulfur_audio_resource_destroy(document->audio_clips[i].resource);
         free(document->audio_clips[i].encoded);
         free(document->audio_clips[i].device);
+        destroy_stream_identifiers(&document->audio_clips[i].identifiers);
         sulfur_audio_periodic_wave_destroy(document->audio_clips[i].wave);
     }
     free(document->audio_clips);
-    for (uint32_t i = 0; i < document->sound_count; ++i) free(document->sounds[i].device);
+    for (uint32_t i = 0; i < document->sound_count; ++i) {
+        free(document->sounds[i].device);
+        destroy_stream_identifiers(&document->sounds[i].identifiers);
+        free(document->sounds[i].processor.outputs);
+        free(document->sounds[i].processor.samples);
+    }
     free(document->sounds);
     sulfur_scene_destroy(document->scene);
     sulfur_model_destroy(document->external_model);
@@ -1886,6 +1921,37 @@ static sulfur_status resolve_texture_transform(struct conversion *conversion, co
     return SULFUR_STATUS_SUCCESS;
 }
 
+static sulfur_status resolve_acoustic_properties(struct conversion *conversion,const sulfur_x3d_node *node,
+    struct x3d_binding *appearance)
+{
+    if (!x3d_version_four(conversion)) {
+        unsupported(conversion,node,NULL,"AcousticProperties requires X3D 4.0");
+        return SULFUR_STATUS_SUCCESS;
+    }
+    inspect_fields(conversion,node,"absorption diffuse specular refraction enabled description");
+    inspect_children(conversion,node);
+    const float absorption = document_number(conversion,node,"absorption",0);
+    const float diffuse = document_number(conversion,node,"diffuse",0);
+    const float refraction = document_number(conversion,node,"refraction",0);
+    const float specular = document_number(conversion,node,"specular",0);
+    struct x3d_binding *source = &conversion->model->bindings[node->id];
+    source->acoustic_coefficients[0] = absorption;
+    source->acoustic_coefficients[1] = diffuse;
+    source->acoustic_coefficients[2] = refraction;
+    source->acoustic_coefficients[3] = specular;
+    appearance->acoustic_source = node->id;
+    sulfur_audio_acoustic_material material;
+    sulfur_status status = sulfur_audio_acoustic_material_from_coefficients(absorption,diffuse,refraction,specular,
+        &material);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        unsupported(conversion,node,NULL,"Acoustic coefficients do not fit the Audio energy budget");
+        return SULFUR_STATUS_SUCCESS;
+    }
+    source->acoustic_authored = true;
+    source->acoustic_enabled = document_boolean(conversion,node,"enabled");
+    return SULFUR_STATUS_SUCCESS;
+}
+
 static sulfur_status resolve_appearance(struct conversion *conversion, const sulfur_x3d_node *appearance,
     sulfur_x3d_binding *target)
 {
@@ -1897,13 +1963,20 @@ static sulfur_status resolve_appearance(struct conversion *conversion, const sul
     sulfur_x3d_binding *binding = &resource->published;
     if (binding->appearance == UINT32_MAX) {
         const sulfur_x3d_document *document = conversion->document;
-        const sulfur_x3d_node *front = NULL, *back = NULL, *texture = NULL, *transform = NULL, *line = NULL;
+        const sulfur_x3d_node *front = NULL, *back = NULL, *texture = NULL, *transform = NULL, *line = NULL, *acoustic = NULL;
         inspect_fields(conversion, appearance, "alphaMode alphaCutoff");
         sulfur_status status = appearance_coverage(conversion, appearance, &binding->coverage);
         if (status != SULFUR_STATUS_SUCCESS) return status;
         for (const sulfur_x3d_node *child = sulfur_x3d_get_node(document, appearance->first_child);
              child != NULL; child = sulfur_x3d_get_node(document, child->next_sibling)) {
             if (metadata_node(child)) continue;
+            if (strcmp(child->type,"AcousticProperties") == 0) {
+                const sulfur_x3d_node *resolved = resolved_node(conversion,child,"acousticProperties",true);
+                if (resolved != NULL && acoustic != NULL)
+                    return invalid_field(conversion,child,"containerField","Appearance has more than one AcousticProperties node");
+                if (resolved != NULL) acoustic = resolved;
+                continue;
+            }
             if (strcmp(child->type,"LineProperties") == 0) {
                 const sulfur_x3d_node *resolved = resolved_node(conversion,child,"lineProperties",true);
                 if (resolved != NULL && line != NULL)
@@ -1943,6 +2016,10 @@ static sulfur_status resolve_appearance(struct conversion *conversion, const sul
                 return invalid_field(conversion, child, "containerField", "Appearance field has more than one material");
             }
             *slot = resolved;
+        }
+        if (acoustic != NULL) {
+            status = resolve_acoustic_properties(conversion,acoustic,resource);
+            if (status != SULFUR_STATUS_SUCCESS) return status;
         }
         if (line != NULL) {
             inspect_fields(conversion,line,"applied linetype linewidthScaleFactor");
@@ -4912,6 +4989,7 @@ static bool event_utility(const char *type)
 enum {
     X3D_AUDIO_SOURCE_BYTES = 16 << 20, X3D_AUDIO_DECODED_BYTES = 64 << 20, X3D_AUDIO_BLOCK_FRAMES = 4096,
     X3D_AUDIO_SOUND_LIMIT = 64, X3D_AUDIO_STREAM_SECONDS = 30, X3D_AUDIO_STREAM_QUEUE_SECONDS = 2,
+    X3D_AUDIO_GRAPH_NODES = 128, X3D_AUDIO_DELAY_BYTES = 64 << 20,
 };
 
 static sulfur_status mono_audio(struct conversion *conversion, sulfur_audio_decoder *decoder,
@@ -5094,12 +5172,55 @@ static void resolve_audio_clip(struct conversion *conversion, const sulfur_x3d_n
 
 static bool audio_source_node(const char *type)
 {
-    return token_in("AudioClip BufferAudioSource OscillatorSource MicrophoneSource ListenerPointSource",type);
+    return token_in("AudioClip BufferAudioSource OscillatorSource MicrophoneSource ListenerPointSource StreamAudioSource",type);
+}
+
+static void destroy_stream_identifiers(struct x3d_stream_identifiers *identifiers)
+{
+    for (size_t i = 0; i < identifiers->count; ++i) free(identifiers->values[i]);
+    free(identifiers->values);
+}
+
+static sulfur_status read_stream_identifiers(struct conversion *conversion,const sulfur_x3d_node *node,
+    struct x3d_stream_identifiers *identifiers)
+{
+    const sulfur_x3d_field *field = sulfur_x3d_find_field(conversion->document,node->id,"streamIdentifier");
+    if (field == NULL || field->count == 0) return SULFUR_STATUS_SUCCESS;
+    identifiers->values = calloc(field->count,sizeof(*identifiers->values));
+    if (identifiers->values == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+    for (size_t i = 0; i < field->count; ++i) {
+        identifiers->values[i] = strdup(field->value.strings[i]);
+        if (identifiers->values[i] == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+        ++identifiers->count;
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static sulfur_audio_node_kind audio_processor_kind(const char *type)
+{
+    if (strcmp(type,"ChannelMerger") == 0) return SULFUR_AUDIO_NODE_CHANNEL_MERGER;
+    if (strcmp(type,"ChannelSplitter") == 0) return SULFUR_AUDIO_NODE_CHANNEL_SPLITTER;
+    if (strcmp(type,"ChannelSelector") == 0) return SULFUR_AUDIO_NODE_CHANNEL_SELECTOR;
+    if (token_in("Gain StreamAudioDestination",type)) return SULFUR_AUDIO_NODE_GAIN;
+    if (strcmp(type,"Delay") == 0) return SULFUR_AUDIO_NODE_DELAY;
+    if (strcmp(type,"BiquadFilter") == 0) return SULFUR_AUDIO_NODE_BIQUAD;
+    if (strcmp(type,"Convolver") == 0) return SULFUR_AUDIO_NODE_CONVOLVER;
+    if (strcmp(type,"DynamicsCompressor") == 0) return SULFUR_AUDIO_NODE_COMPRESSOR;
+    if (strcmp(type,"WaveShaper") == 0) return SULFUR_AUDIO_NODE_WAVESHAPER;
+    if (strcmp(type,"Analyser") == 0) return SULFUR_AUDIO_NODE_ANALYSER;
+    return 0;
+}
+
+static bool audio_processor_timed(sulfur_audio_node_kind kind)
+{
+    return kind == SULFUR_AUDIO_NODE_GAIN || kind == SULFUR_AUDIO_NODE_DELAY || kind == SULFUR_AUDIO_NODE_BIQUAD ||
+        kind == SULFUR_AUDIO_NODE_CONVOLVER || kind == SULFUR_AUDIO_NODE_COMPRESSOR ||
+        kind == SULFUR_AUDIO_NODE_WAVESHAPER || kind == SULFUR_AUDIO_NODE_ANALYSER;
 }
 
 static bool audio_group_node(const char *type)
 {
-    return token_in("Sound SpatialSound AudioDestination",type);
+    return token_in("Sound SpatialSound AudioDestination",type) || audio_processor_kind(type) != 0;
 }
 
 static const char *audio_string(const struct conversion *conversion,const sulfur_x3d_node *node,
@@ -5220,7 +5341,8 @@ static sulfur_status audio_clip_definition(struct conversion *conversion, const 
     const char *type = node->type;
     const enum x3d_audio_source_kind kind = strcmp(type,"BufferAudioSource") == 0 ? AUDIO_BUFFER :
         strcmp(type,"OscillatorSource") == 0 ? AUDIO_OSCILLATOR : strcmp(type,"MicrophoneSource") == 0 ? AUDIO_MICROPHONE :
-        strcmp(type,"ListenerPointSource") == 0 ? AUDIO_LISTENER : AUDIO_CLIP;
+        strcmp(type,"ListenerPointSource") == 0 ? AUDIO_LISTENER :
+        strcmp(type,"StreamAudioSource") == 0 ? AUDIO_STREAM : AUDIO_CLIP;
     if (kind != AUDIO_CLIP && !x3d_version_four(conversion)) {
         unsupported(conversion,node,NULL,"This audio source requires X3D 4.0");
         return SULFUR_STATUS_SUCCESS;
@@ -5231,7 +5353,9 @@ static sulfur_status audio_clip_definition(struct conversion *conversion, const 
         "description frequency detune startTime stopTime pauseTime resumeTime gain enabled" : kind == AUDIO_MICROPHONE ?
         "description mediaDeviceID startTime stopTime pauseTime resumeTime gain enabled" : kind == AUDIO_LISTENER ?
         "description position orientation trackCurrentView dopplerEnabled interauralDistance startTime stopTime pauseTime "
-        "resumeTime gain enabled" : "description url loop pitch startTime stopTime pauseTime resumeTime load gain enabled");
+        "resumeTime gain enabled" : kind == AUDIO_STREAM ?
+        "description streamIdentifier channelCountMode channelInterpretation startTime stopTime pauseTime resumeTime gain enabled" :
+        "description url loop pitch startTime stopTime pauseTime resumeTime load gain enabled");
     if (kind != AUDIO_OSCILLATOR) inspect_children(conversion,node);
     if (model->audio_clip_count == model->audio_clip_capacity) {
         const uint32_t capacity = model->audio_clip_capacity == 0 ? 4 : model->audio_clip_capacity * 2;
@@ -5298,6 +5422,8 @@ static sulfur_status audio_clip_definition(struct conversion *conversion, const 
     } else if (kind == AUDIO_MICROPHONE) {
         entry.device = strdup(audio_string(conversion,node,"mediaDeviceID",""));
         if (entry.device == NULL) status = SULFUR_STATUS_ALLOCATION_FAILED;
+    } else if (kind == AUDIO_STREAM) {
+        status = read_stream_identifiers(conversion,node,&entry.identifiers);
     } else if (kind == AUDIO_LISTENER) {
         const sulfur_vec3f position = document_vector(conversion,node,"position",(sulfur_vec3f){0});
         entry.position = (sulfur_vec3d){position.x,position.y,position.z};
@@ -5335,6 +5461,7 @@ static sulfur_status audio_clip_definition(struct conversion *conversion, const 
         sulfur_audio_periodic_wave_destroy(entry.wave);
         free(entry.device);
         free(entry.encoded);
+        destroy_stream_identifiers(&entry.identifiers);
         return status;
     }
     model->bindings[node->id].published.definition = entry.definition;
@@ -5346,28 +5473,197 @@ static sulfur_status audio_clip_definition(struct conversion *conversion, const 
 static sulfur_status spatial_definition(struct conversion *conversion,const sulfur_x3d_node *source,
     const char *container,uint32_t depth,uint32_t *out);
 
+static sulfur_audio_channel_count_mode audio_channel_count_mode(const char *name)
+{
+    if (strcmp(name,"MAX") == 0) return SULFUR_AUDIO_CHANNELS_MAX;
+    if (strcmp(name,"CLAMPED_MAX") == 0) return SULFUR_AUDIO_CHANNELS_CLAMPED_MAX;
+    if (strcmp(name,"EXPLICIT") == 0) return SULFUR_AUDIO_CHANNELS_EXPLICIT;
+    return 0;
+}
+
+static sulfur_audio_channel_interpretation audio_channel_interpretation(const char *name)
+{
+    if (strcmp(name,"SPEAKERS") == 0) return SULFUR_AUDIO_INTERPRETATION_SPEAKERS;
+    if (strcmp(name,"DISCRETE") == 0) return SULFUR_AUDIO_INTERPRETATION_DISCRETE;
+    return 0;
+}
+
+static sulfur_audio_biquad_type audio_filter_type(const char *name)
+{
+    const char *const names[] = {"LOWPASS","HIGHPASS","BANDPASS","LOWSHELF","HIGHSHELF","PEAKING","NOTCH","ALLPASS"};
+    for (size_t i = 0; i < sizeof(names)/sizeof(*names); ++i) {
+        if (strcmp(name,names[i]) == 0) return (sulfur_audio_biquad_type)(SULFUR_AUDIO_BIQUAD_LOWPASS + i);
+    }
+    return 0;
+}
+
+static const char *const compressor_fields[] = {"threshold","knee","ratio","attack","release"};
+static const sulfur_audio_param compressor_parameters[] = {
+    SULFUR_AUDIO_PARAM_THRESHOLD,SULFUR_AUDIO_PARAM_KNEE,SULFUR_AUDIO_PARAM_RATIO,
+    SULFUR_AUDIO_PARAM_ATTACK,SULFUR_AUDIO_PARAM_RELEASE,
+};
+
+static sulfur_status audio_processor_samples(struct conversion *conversion,const sulfur_x3d_node *node,
+    struct x3d_audio_processor *processor)
+{
+    const bool curve = processor->kind == SULFUR_AUDIO_NODE_WAVESHAPER;
+    const char *name = curve ? "curve" : "buffer";
+    const sulfur_x3d_field *field = sulfur_x3d_find_field(conversion->document,node->id,name);
+    if (field == NULL || field->count == 0) return SULFUR_STATUS_SUCCESS;
+    if ((curve && field->count < 2) || field->count > X3D_AUDIO_SOURCE_BYTES/sizeof(float) ||
+        field->count > (X3D_AUDIO_DECODED_BYTES-conversion->model->audio_bytes)/sizeof(float))
+        return invalid_field(conversion,node,name,"Invalid Audio graph sample array size");
+    for (size_t i = 0; i < field->count; ++i) {
+        if (!isfinite(field->value.numbers[i]) || fabs(field->value.numbers[i]) > FLT_MAX)
+            return invalid_field(conversion,node,name,"Audio graph samples must be finite float values");
+    }
+    processor->samples = malloc(field->count*sizeof(float));
+    if (processor->samples == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+    for (size_t i = 0; i < field->count; ++i) processor->samples[i] = (float)field->value.numbers[i];
+    processor->sample_count = field->count;
+    conversion->model->audio_bytes += field->count*sizeof(float);
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static sulfur_status audio_processor_fields(struct conversion *conversion,const sulfur_x3d_node *node,
+    struct x3d_audio_processor *processor,sulfur_time_sensor_inputs *timer)
+{
+    processor->channels = (sulfur_audio_channel_config){
+        .channel_count = 2,
+        .mode = audio_channel_count_mode(audio_string(conversion,node,"channelCountMode","MAX")),
+        .interpretation = audio_channel_interpretation(audio_string(conversion,node,"channelInterpretation","SPEAKERS")),
+    };
+    if (processor->channels.mode == 0)
+        return invalid_field(conversion,node,"channelCountMode","Unknown audio channel count mode");
+    if (processor->channels.interpretation == 0)
+        return invalid_field(conversion,node,"channelInterpretation","Unknown audio channel interpretation");
+    const bool stream = strcmp(node->type,"StreamAudioDestination") == 0;
+    const bool timed = !stream && audio_processor_timed(processor->kind);
+    const char *const extra = stream ? "mediaDeviceID streamIdentifier" : processor->kind == SULFUR_AUDIO_NODE_CHANNEL_SELECTOR ? "channelSelection" :
+        processor->kind == SULFUR_AUDIO_NODE_CHANNEL_SPLITTER ? "outputs" :
+        processor->kind == SULFUR_AUDIO_NODE_DELAY ? "delayTime maxDelayTime" :
+        processor->kind == SULFUR_AUDIO_NODE_BIQUAD ? "frequency detune qualityFactor type tailTime" :
+        processor->kind == SULFUR_AUDIO_NODE_CONVOLVER ? "buffer normalize tailTime" :
+        processor->kind == SULFUR_AUDIO_NODE_COMPRESSOR ? "threshold knee ratio attack release tailTime" :
+        processor->kind == SULFUR_AUDIO_NODE_WAVESHAPER ? "curve oversample tailTime" :
+        processor->kind == SULFUR_AUDIO_NODE_ANALYSER ? "fftSize minDecibels maxDecibels smoothingTimeConstant tailTime" :
+        processor->kind == SULFUR_AUDIO_NODE_GAIN ? "tailTime" : "";
+    char fields[228];
+    snprintf(fields,sizeof(fields),"children description enabled gain channelInterpretation channelCountMode %s %s",
+        timed ? "startTime stopTime pauseTime resumeTime" : "",extra);
+    inspect_fields(conversion,node,fields);
+    processor->gain = document_number(conversion,node,"gain",1.f);
+    if (!isfinite(processor->gain)) return invalid_field(conversion,node,"gain","Audio gain must be finite");
+    if (processor->kind == SULFUR_AUDIO_NODE_CHANNEL_SELECTOR) {
+        const sulfur_x3d_field *selection = sulfur_x3d_find_field(conversion->document,node->id,"channelSelection");
+        if (selection != NULL && (selection->value.integers[0] < 0 ||
+            selection->value.integers[0] >= SULFUR_AUDIO_MAX_CHANNELS))
+            return invalid_field(conversion,node,"channelSelection","Channel index is outside the Audio graph range");
+        processor->selected_channel = selection != NULL ? (uint32_t)selection->value.integers[0] : 0;
+    }
+    if (processor->kind == SULFUR_AUDIO_NODE_DELAY) {
+        const sulfur_x3d_field *maximum = sulfur_x3d_find_field(conversion->document,node->id,"maxDelayTime");
+        const sulfur_x3d_field *delay = sulfur_x3d_find_field(conversion->document,node->id,"delayTime");
+        processor->max_delay = maximum != NULL ? maximum->value.numbers[0] : 1;
+        processor->delay = delay != NULL ? delay->value.numbers[0] : 0;
+        if (!(processor->max_delay >= 0 && processor->max_delay <= 180))
+            return invalid_field(conversion,node,"maxDelayTime","Audio graph delay capacity must be between 0 and 180 seconds");
+        if (!(processor->delay >= 0 && processor->delay <= processor->max_delay))
+            return invalid_field(conversion,node,"delayTime","Delay must be between zero and maxDelayTime");
+    }
+    if (processor->kind == SULFUR_AUDIO_NODE_BIQUAD) {
+        processor->filter = audio_filter_type(audio_string(conversion,node,"type","LOWPASS"));
+        processor->gain = document_number(conversion,node,"gain",1.f);
+        processor->frequency = document_number(conversion,node,"frequency",350.f);
+        processor->detune = document_number(conversion,node,"detune",0.f);
+        processor->quality = document_number(conversion,node,"qualityFactor",1.f);
+        if (processor->filter == 0) return invalid_field(conversion,node,"type","Unknown biquad filter type");
+        if (!isfinite(processor->frequency) || processor->frequency < 0 || !isfinite(processor->detune) ||
+            !isfinite(processor->quality) || processor->quality < 0)
+            return invalid_field(conversion,node,"frequency","Biquad frequency and quality must be finite and nonnegative");
+    }
+    if (processor->kind == SULFUR_AUDIO_NODE_ANALYSER) {
+        const sulfur_x3d_field *fft = sulfur_x3d_find_field(conversion->document,node->id,"fftSize");
+        processor->analyser = (sulfur_audio_analyser_config){.fft_size = fft == NULL ? 2048 : (uint32_t)fft->value.integers[0],
+            .min_decibels = document_number(conversion,node,"minDecibels",-100),
+            .max_decibels = document_number(conversion,node,"maxDecibels",-30),
+            .smoothing = document_number(conversion,node,"smoothingTimeConstant",0.8f)};
+        if (!sulfur_audio_analyser_config_valid(&processor->analyser))
+            return invalid_field(conversion,node,"fftSize","Invalid analyser FFT size, decibel interval, or smoothing");
+    }
+    if (processor->kind == SULFUR_AUDIO_NODE_COMPRESSOR) {
+        const float defaults[] = {-24,30,12,0.003f,0.25f};
+        for (size_t i = 0; i < sizeof(defaults)/sizeof(*defaults); ++i) {
+            processor->dynamics[i] = document_number(conversion,node,compressor_fields[i],defaults[i]);
+            if (!isfinite(processor->dynamics[i]))
+                return invalid_field(conversion,node,compressor_fields[i],"Compressor parameter must be finite");
+        }
+    }
+    if (processor->kind == SULFUR_AUDIO_NODE_WAVESHAPER) {
+        const char *oversample = audio_string(conversion,node,"oversample","NONE");
+        if (!token_in("NONE 2X 4X",oversample)) return invalid_field(conversion,node,"oversample","Unknown oversampling mode");
+        processor->oversample = strcmp(oversample,"2X") == 0 ? 2 : strcmp(oversample,"4X") == 0 ? 4 : 1;
+    }
+    if (processor->kind == SULFUR_AUDIO_NODE_CONVOLVER) {
+        const sulfur_x3d_field *normalize = sulfur_x3d_find_field(conversion->document,node->id,"normalize");
+        processor->normalize = normalize != NULL && normalize->value.boolean;
+    }
+    if (document_number(conversion,node,"tailTime",0) != 0)
+        unsupported(conversion,node,"tailTime","The Audio graph uses the native processing tail");
+    if (timed) {
+        *timer = (sulfur_time_sensor_inputs){.cycle_interval = 1,.enabled = document_boolean(conversion,node,"enabled"),.loop = true};
+        const char *const names[] = {"startTime","stopTime","pauseTime","resumeTime"};
+        double *values[] = {&timer->start_time,&timer->stop_time,&timer->pause_time,&timer->resume_time};
+        for (size_t i = 0; i < sizeof(names)/sizeof(*names); ++i) {
+            const sulfur_x3d_field *field = sulfur_x3d_find_field(conversion->document,node->id,names[i]);
+            if (field != NULL) *values[i] = field->value.numbers[0];
+        }
+    }
+    if (processor->kind == SULFUR_AUDIO_NODE_CONVOLVER || processor->kind == SULFUR_AUDIO_NODE_WAVESHAPER)
+        return audio_processor_samples(conversion,node,processor);
+    return SULFUR_STATUS_SUCCESS;
+}
+
 static sulfur_status sound_definition(struct conversion *conversion,const sulfur_x3d_node *node,
     sulfur_scene_node *definition,uint32_t depth,uint32_t *out)
 {
     sulfur_x3d *model = conversion->model;
     const bool destination = strcmp(node->type,"AudioDestination") == 0;
     const bool advanced = strcmp(node->type,"SpatialSound") == 0;
-    inspect_fields(conversion,node,destination ?
+    const bool stream = strcmp(node->type,"StreamAudioDestination") == 0;
+    const sulfur_audio_node_kind processor = audio_processor_kind(node->type);
+    if (processor == 0) inspect_fields(conversion,node,destination ?
         "description enabled gain channelCountMode channelInterpretation maxChannelCount mediaDeviceID" : advanced ?
         "description enabled gain direction intensity location priority spatialize referenceDistance maxDistance rolloffFactor "
         "distanceModel coneInnerAngle coneOuterAngle coneOuterGain dopplerEnabled enableHRTF" :
         "direction intensity location maxBack maxFront minBack minFront priority spatialize description enabled");
     struct x3d_sound entry = {.enabled = document_boolean(conversion,node,"enabled"),.destination = destination,
-        .intensity = document_number(conversion,node,"intensity",1),.emitter = sulfur_scene_audio_emitter_default()};
+        .intensity = document_number(conversion,node,"intensity",1),.emitter = sulfur_scene_audio_emitter_default(),
+        .processor.kind = processor,.stream_destination = stream};
     sulfur_scene_audio_emitter *emitter = &entry.emitter;
-    emitter->gain = document_number(conversion,node,"gain",1);
+    if (processor == 0) emitter->gain = document_number(conversion,node,"gain",1);
     if (!(isfinite(emitter->gain) && emitter->gain >= 0))
         return invalid_field(conversion,node,"gain","Audio gain must be finite and nonnegative");
     if (!(entry.intensity >= 0 && entry.intensity <= 1)) {
         conversion_warning(conversion,node,"intensity","Sound intensity must be between 0 and 1",SULFUR_X3D_DIAGNOSTIC_FIELD);
         entry.intensity = fmaxf(0,fminf(1,isfinite(entry.intensity) ? entry.intensity : 1));
     }
-    if (destination) {
+    sulfur_time_sensor_inputs timer;
+    if (processor != 0) {
+        const sulfur_status parsed = audio_processor_fields(conversion,node,&entry.processor,&timer);
+        if (parsed != SULFUR_STATUS_SUCCESS) return parsed;
+        if (!stream && audio_processor_timed(processor)) definition->time_sensor = &timer;
+        if (stream) {
+            entry.device = strdup(audio_string(conversion,node,"mediaDeviceID",""));
+            if (entry.device == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+            const sulfur_status identifiers = read_stream_identifiers(conversion,node,&entry.identifiers);
+            if (identifiers != SULFUR_STATUS_SUCCESS) {
+                free(entry.device);
+                destroy_stream_identifiers(&entry.identifiers);
+                return identifiers;
+            }
+        }
+    } else if (destination) {
         const char *mode = audio_string(conversion,node,"channelCountMode","MAX");
         entry.channel_mode = strcmp(mode,"EXPLICIT") == 0 ? SULFUR_AUDIO_CHANNELS_EXPLICIT :
             strcmp(mode,"CLAMPED_MAX") == 0 ? SULFUR_AUDIO_CHANNELS_CLAMPED_MAX : SULFUR_AUDIO_CHANNELS_MAX;
@@ -5434,25 +5730,45 @@ static sulfur_status sound_definition(struct conversion *conversion,const sulfur
     }
     uint32_t group;
     sulfur_status status = sulfur_scene_add_definition(model->scene,definition,&group);
-    unsigned inputs = 0;
+    uint32_t outputs[SULFUR_AUDIO_MAX_CHANNELS];
+    unsigned inputs = 0, output_count = 0;
     for (const sulfur_x3d_node *child = sulfur_x3d_get_node(conversion->document,node->first_child);
         child != NULL && status == SULFUR_STATUS_SUCCESS; child = sulfur_x3d_get_node(conversion->document,child->next_sibling)) {
         if (metadata_node(child)) continue;
+        const bool output = child->container_field != NULL && strcmp(child->container_field,"outputs") == 0;
         uint32_t input = UINT32_MAX;
-        if (audio_source_node(child->type) && (x3d_version_four(conversion) || inputs == 0)) {
+        if (output && (processor != SULFUR_AUDIO_NODE_CHANNEL_SPLITTER || audio_processor_kind(child->type) == 0)) {
+            unsupported(conversion,child,"containerField","A splitter output must target a supported audio processing or channel node");
+        } else if (!output && audio_source_node(child->type) && (x3d_version_four(conversion) || inputs == 0)) {
             uint32_t clip;
             status = audio_clip_definition(conversion,child,&clip);
             if (status == SULFUR_STATUS_SUCCESS && clip != UINT32_MAX) input = model->audio_clips[clip].definition;
-        } else if (destination && audio_group_node(child->type) && strcmp(child->type,"AudioDestination") != 0) {
-            status = spatial_definition(conversion,child,child->container_field,depth+1,&input);
+        } else if (audio_processor_kind(child->type) != 0 ||
+            (destination && token_in("Sound SpatialSound",child->type))) {
+            status = spatial_definition(conversion,child,output ? "outputs" : "children",depth+1,&input);
         } else {
             unsupported(conversion,child,NULL,strcmp(child->type,"MovieTexture") == 0 ?
                 "MovieTexture sound sources are unavailable" : "Unsupported sound graph input");
         }
         if (status == SULFUR_STATUS_SUCCESS && input != UINT32_MAX) {
+            if ((output && output_count == SULFUR_AUDIO_MAX_CHANNELS) ||
+                (processor == SULFUR_AUDIO_NODE_CHANNEL_MERGER && inputs == SULFUR_AUDIO_MAX_CHANNELS)) {
+                status = invalid_field(conversion,child,"containerField","Too many Audio graph channels");
+                break;
+            }
             uint32_t edge;
             status = sulfur_scene_add_definition_child(model->scene,group,input,&edge);
-            ++inputs;
+            if (output) outputs[output_count++] = input;
+            else ++inputs;
+        }
+    }
+    entry.processor.input_count = inputs;
+    if (status == SULFUR_STATUS_SUCCESS && output_count != 0) {
+        entry.processor.outputs = malloc(output_count * sizeof(*outputs));
+        if (entry.processor.outputs == NULL) status = SULFUR_STATUS_ALLOCATION_FAILED;
+        else {
+            memcpy(entry.processor.outputs,outputs,output_count * sizeof(*outputs));
+            entry.processor.output_count = output_count;
         }
     }
     if (status == SULFUR_STATUS_SUCCESS && model->sound_count == model->sound_capacity) {
@@ -5460,6 +5776,9 @@ static sulfur_status sound_definition(struct conversion *conversion,const sulfur
         struct x3d_sound *sounds = realloc(model->sounds,capacity * sizeof(*sounds));
         if (sounds == NULL) {
             free(entry.device);
+            free(entry.processor.outputs);
+            free(entry.processor.samples);
+            destroy_stream_identifiers(&entry.identifiers);
             return SULFUR_STATUS_ALLOCATION_FAILED;
         }
         model->sounds = sounds;
@@ -5469,7 +5788,12 @@ static sulfur_status sound_definition(struct conversion *conversion,const sulfur
         entry.definition = group;
         model->sounds[model->sound_count++] = entry;
         *out = group;
-    } else free(entry.device);
+    } else {
+        free(entry.device);
+        free(entry.processor.outputs);
+        free(entry.processor.samples);
+        destroy_stream_identifiers(&entry.identifiers);
+    }
     return status;
 }
 
@@ -6678,6 +7002,7 @@ static sulfur_status prepare_document(const sulfur_x3d_document *document, struc
             const uint32_t depth = x3d_document_dependency_depth(document,i);
             if (depth > model->external_depth) model->external_depth = depth;
             model->bindings[i].root_definition = UINT32_MAX;
+            model->bindings[i].acoustic_source = UINT32_MAX;
             model->bindings[i].published = (sulfur_x3d_binding){
                 .source_node = node->use == NULL ? i : node->use_target, .definition = UINT32_MAX,
                 .mesh = UINT32_MAX, .appearance = UINT32_MAX, .material = UINT32_MAX, .back_material = UINT32_MAX,
@@ -7225,7 +7550,7 @@ enum x3d_route_node_kind {
     ROUTE_BOOLEAN_TRIGGER, ROUTE_INTEGER_TRIGGER, ROUTE_INTEGER_SEQUENCE,
     ROUTE_GROUP, ROUTE_INLINE, ROUTE_INDEX, ROUTE_TEXT,
     ROUTE_PROTOTYPE, ROUTE_DISPLACER, ROUTE_MOTION, ROUTE_EXTRUSION, ROUTE_ELEVATION, ROUTE_SCRIPT, ROUTE_IMAGE,
-    ROUTE_AUDIO_CLIP, ROUTE_SOUND,
+    ROUTE_AUDIO_CLIP, ROUTE_SOUND, ROUTE_AUDIO_PROCESSOR, ROUTE_ACOUSTIC,
 };
 
 struct x3d_route_node {
@@ -7548,7 +7873,9 @@ static enum x3d_route_node_kind route_node_kind(const sulfur_x3d_node *node)
     if (x3d_interpolator_type(name) != NULL) return ROUTE_INTERPOLATOR;
     if (authored_light_type(node) != SULFUR_LIGHT_UNSUPPORTED) return ROUTE_LIGHT;
     if (strcmp(name,"TimeSensor") == 0) return ROUTE_TIMER;
+    if (strcmp(name,"AcousticProperties") == 0) return ROUTE_ACOUSTIC;
     if (audio_source_node(name)) return ROUTE_AUDIO_CLIP;
+    if (audio_processor_kind(name) != 0) return ROUTE_AUDIO_PROCESSOR;
     if (audio_group_node(name)) return ROUTE_SOUND;
     if (x3d_sensor_kind(name) != SENSOR_NONE) return ROUTE_SENSOR;
     if (strcmp(name,"BooleanFilter") == 0) return ROUTE_BOOLEAN_FILTER;
@@ -7612,6 +7939,12 @@ static bool route_field_supported(enum x3d_route_node_kind kind, const sulfur_x3
     case ROUTE_AUDIO_CLIP:
         return token_in("loop pitch playbackRate detune frequency position orientation trackCurrentView startTime stopTime "
             "pauseTime resumeTime gain enabled duration_changed bufferDuration bufferLength channelCount elapsedTime isActive isPaused",name);
+    case ROUTE_ACOUSTIC:
+        return token_in("enabled absorption diffuse refraction specular",name);
+    case ROUTE_AUDIO_PROCESSOR:
+        return token_in("gain enabled channelCountMode channelInterpretation channelSelection delayTime frequency "
+            "detune qualityFactor type startTime stopTime pauseTime resumeTime channelCount isActive isPaused elapsedTime "
+            "threshold knee ratio attack release reduction fftSize minDecibels maxDecibels smoothingTimeConstant oversample",name);
     case ROUTE_SOUND:
         return token_in("direction intensity location maxBack maxFront minBack minFront gain enabled coneInnerAngle "
             "coneOuterAngle coneOuterGain referenceDistance maxDistance rolloffFactor channelCount isActive",name);
@@ -7672,6 +8005,8 @@ static bool matches_route_target(const sulfur_x3d *model, const sulfur_x3d_node 
     }
     if (binding->mesh == UINT32_MAX) return false;
     switch (kind) {
+    case ROUTE_ACOUSTIC:
+        return binding->appearance < model->binding_count && model->bindings[binding->appearance].acoustic_source == node->id;
     case ROUTE_MATERIAL:
         return binding->appearance < model->binding_count && model->bindings[binding->appearance].source_material == node->id;
     case ROUTE_IMAGE: {
@@ -8130,7 +8465,7 @@ static sulfur_status prepare_route_field(struct conversion *conversion, const st
                     }
                 }
             }
-        } else if (kind == ROUTE_MATERIAL || kind == ROUTE_TEXTURE || kind == ROUTE_IMAGE ||
+        } else if (kind == ROUTE_MATERIAL || kind == ROUTE_TEXTURE || kind == ROUTE_IMAGE || kind == ROUTE_ACOUSTIC ||
             kind == ROUTE_COORDINATE || kind == ROUTE_NORMAL || kind == ROUTE_INDEX || kind == ROUTE_TEXT || kind == ROUTE_EXTRUSION) {
             if (kind == ROUTE_COORDINATE || kind == ROUTE_NORMAL) {
                 const sulfur_x3d_field *authored = sulfur_x3d_find_field(scope->document,source->id,
@@ -8514,13 +8849,14 @@ static sulfur_status prepare_routes(struct composition *composition, const struc
             geometry->geometry_source == i && source->def != NULL;
         const bool image = source->def != NULL && scope->model->bindings[i].texture_resolved &&
             strcmp(source->type,"ImageTexture") == 0;
+        const bool acoustic = scope->model->bindings[i].acoustic_authored;
         if (source->use != NULL || (scope->model->bindings[i].published.definition == UINT32_MAX &&
-            !displacer && !motion && !utility && !script && !indexed && !extrusion && !image)) continue;
+            !displacer && !motion && !utility && !script && !indexed && !extrusion && !image && !acoustic)) continue;
         const bool sensor = x3d_sensor_kind(source->type) != SENSOR_NONE;
         const bool group = grouping_node(source->type);
         const bool inline_node = strcmp(source->type,"Inline") == 0;
         const bool hanim = hanim_transform(source->type) || strcmp(source->type,"HAnimSegment") == 0;
-        const bool audio = audio_source_node(source->type) || audio_group_node(source->type);
+        const bool audio = acoustic || audio_source_node(source->type) || audio_group_node(source->type);
         if (!sensor && !group && !inline_node && !hanim && !displacer && !motion && !utility && !script &&
             !indexed && !extrusion && !image && !audio) continue;
         if (root->node_count >= X3D_ROUTE_TARGET_LIMIT) return SULFUR_STATUS_INVALID_RANGE;
@@ -9655,6 +9991,8 @@ struct x3d_runtime_node {
     sulfur_fog fog;
     sulfur_mesh_material material;
     sulfur_scene_light light;
+    float acoustic_coefficients[4];
+    bool acoustic_enabled, acoustic_edited;
     bool material_initialized, light_initialized, visible, script_started;
     int32_t integer_key;
     double *sequence[2];
@@ -9699,17 +10037,35 @@ struct x3d_motion_state {
     bool enabled, associated;
 };
 
+struct x3d_graph_node {
+    sulfur_audio_node *node, *input, *output, *gain;
+    struct x3d_runtime_voice *source;
+    uint32_t definition, occurrence, group, channels;
+    bool compiling, controls_set, processing;
+    float applied_gain, reduction;
+};
+
+struct x3d_runtime_graph {
+    uint32_t count, channel_capacity;
+    size_t delay_bytes;
+    struct x3d_graph_node nodes[X3D_AUDIO_GRAPH_NODES];
+};
+
 struct x3d_runtime_voice {
     sulfur_audio_sound *sound;
     sulfur_audio_element *element;
     sulfur_audio_decoder *decoder;
     sulfur_audio_graph *graph;
     sulfur_audio_node *oscillator;
+    struct x3d_runtime_graph *processing;
+    sulfur_audio_stream *stream;
+    sulfur_audio_buffer *stream_buffer;
+    uint64_t stream_frame;
     sulfur_audio_format decoded_format;
     sulfur_audio_buffer *block;
     float *mono;
     uint32_t sensor, source, clip, destination;
-    bool active, paused;
+    bool active, paused, stream_channels_announced;
 };
 
 struct x3d_runtime_clip {
@@ -9728,9 +10084,13 @@ struct x3d_pending_anchor {
 
 struct x3d_runtime_audio {
     sulfur_scene_audio *bridge;
+    sulfur_scene_acoustic_geometry *acoustics;
+    uint64_t acoustic_revision;
+    bool acoustics_prepared;
     sulfur_x3d_audio_config config;
     float listener_gain;
     bool capacity_reported;
+    size_t delay_bytes;
 };
 
 struct sulfur_x3d_runtime {
@@ -11094,7 +11454,8 @@ static sulfur_scene_audio_emitter sound_emitter(const sulfur_x3d_runtime *runtim
         emitter = source->emitter;
         emitter.gain *= source->enabled ? source->intensity : 0.f;
     }
-    double gain = (double)emitter.gain * runtime->clips[voice->clip].gain * runtime->root->audio->listener_gain;
+    const float clip_gain = voice->clip == UINT32_MAX ? 1.f : runtime->clips[voice->clip].gain;
+    double gain = (double)emitter.gain * clip_gain * runtime->root->audio->listener_gain;
     if (voice->destination != UINT32_MAX) {
         const struct x3d_sound *destination = &runtime->sounds[voice->destination];
         gain *= destination->enabled ? destination->emitter.gain : 0.f;
@@ -11152,30 +11513,46 @@ static uint64_t audio_frame(const struct x3d_runtime_audio *audio,double time)
     return frames > 0 ? (uint64_t)frames : 0;
 }
 
+static sulfur_status refresh_audio_input(sulfur_x3d_runtime *runtime,struct x3d_runtime_voice *voice,double timestamp)
+{
+    const struct x3d_audio_clip *definition = &runtime->model->audio_clips[voice->clip];
+    const struct x3d_runtime_clip *playback = &runtime->clips[voice->clip];
+    sulfur_status status = SULFUR_STATUS_SUCCESS;
+    if (voice->oscillator != NULL) {
+        status = sulfur_audio_node_set_param(voice->oscillator,SULFUR_AUDIO_PARAM_FREQUENCY,playback->frequency);
+        if (status == SULFUR_STATUS_SUCCESS)
+            status = sulfur_audio_node_set_param(voice->oscillator,SULFUR_AUDIO_PARAM_DETUNE,playback->detune);
+    } else if (definition->kind <= AUDIO_BUFFER) {
+        const float pitch = definition->kind == AUDIO_BUFFER ?
+            playback->pitch * exp2f(playback->detune / 1200.f) : playback->pitch;
+        status = sulfur_audio_sound_ramp(voice->sound,SULFUR_AUDIO_SOUND_PITCH,pitch,
+            audio_frame(runtime->root->audio,timestamp),0);
+        if (status == SULFUR_STATUS_RESOURCE_BUSY) status = sulfur_audio_sound_set_pitch(voice->sound,pitch);
+        if (status == SULFUR_STATUS_SUCCESS && voice->decoder == NULL)
+            status = sulfur_audio_sound_set_looping(voice->sound,playback->loop);
+    }
+    return status;
+}
+
 static sulfur_status refresh_sound_voices(sulfur_x3d_runtime *runtime,uint32_t sound,uint32_t clip,double timestamp)
 {
     sulfur_status status = SULFUR_STATUS_SUCCESS;
     for (uint32_t i = 0; i < runtime->voice_count && status == SULFUR_STATUS_SUCCESS; ++i) {
         struct x3d_runtime_voice *voice = &runtime->voices[i];
         if (sound != UINT32_MAX && voice->source != sound && voice->destination != sound) continue;
-        if (clip != UINT32_MAX && voice->clip != clip) continue;
-        const sulfur_scene_audio_emitter emitter = sound_emitter(runtime,voice);
-        status = sulfur_scene_audio_set_emitter(runtime->root->audio->bridge,voice->element,&emitter);
-        if (status != SULFUR_STATUS_SUCCESS || clip == UINT32_MAX) continue;
-        const struct x3d_audio_clip *definition = &runtime->model->audio_clips[voice->clip];
-        const struct x3d_runtime_clip *playback = &runtime->clips[voice->clip];
-        if (voice->oscillator != NULL) {
-            status = sulfur_audio_node_set_param(voice->oscillator,SULFUR_AUDIO_PARAM_FREQUENCY,playback->frequency);
+        if (voice->element != NULL && (clip == UINT32_MAX || voice->clip == clip)) {
+            const sulfur_scene_audio_emitter emitter = sound_emitter(runtime,voice);
+            status = sulfur_scene_audio_set_emitter(runtime->root->audio->bridge,voice->element,&emitter);
+            if (status == SULFUR_STATUS_SUCCESS && clip != UINT32_MAX)
+                status = refresh_audio_input(runtime,voice,timestamp);
+        }
+        if (clip == UINT32_MAX || voice->processing == NULL) continue;
+        for (uint32_t j = 0; j < voice->processing->count && status == SULFUR_STATUS_SUCCESS; ++j) {
+            struct x3d_runtime_voice *input = voice->processing->nodes[j].source;
+            if (input == NULL || input->sound == NULL || input->clip != clip) continue;
+            status = refresh_audio_input(runtime,input,timestamp);
             if (status == SULFUR_STATUS_SUCCESS)
-                status = sulfur_audio_node_set_param(voice->oscillator,SULFUR_AUDIO_PARAM_DETUNE,playback->detune);
-        } else if (definition->kind <= AUDIO_BUFFER) {
-            const float pitch = definition->kind == AUDIO_BUFFER ?
-                playback->pitch * exp2f(playback->detune / 1200.f) : playback->pitch;
-            status = sulfur_audio_sound_ramp(voice->sound,SULFUR_AUDIO_SOUND_PITCH,pitch,
-                audio_frame(runtime->root->audio,timestamp),0);
-            if (status == SULFUR_STATUS_RESOURCE_BUSY) status = sulfur_audio_sound_set_pitch(voice->sound,pitch);
-            if (status == SULFUR_STATUS_SUCCESS && voice->decoder == NULL)
-                status = sulfur_audio_sound_set_looping(voice->sound,playback->loop);
+                status = sulfur_audio_sound_set_gain(input->sound,runtime->clips[clip].gain);
         }
     }
     return status;
@@ -11230,6 +11607,146 @@ static sulfur_status update_audio_clip(sulfur_x3d_runtime *runtime,uint32_t node
     }
     if (*accepted && status == SULFUR_STATUS_SUCCESS && runtime->root->audio != NULL)
         status = refresh_sound_voices(runtime,UINT32_MAX,clip,timestamp);
+    return status;
+}
+
+static sulfur_status update_acoustic_properties(sulfur_x3d_runtime *runtime,uint32_t node,const char *field,
+    double value,bool *accepted)
+{
+    struct x3d_runtime_node *state = &runtime->nodes[node];
+    const struct x3d_route_node *route = &runtime->model->route_nodes[node];
+    float coefficients[4];
+    bool enabled = state->acoustic_edited ? state->acoustic_enabled : route->binding->acoustic_enabled;
+    memcpy(coefficients,state->acoustic_edited ? state->acoustic_coefficients : route->binding->acoustic_coefficients,
+        sizeof(coefficients));
+    if (strcmp(field,"enabled") == 0) enabled = value != 0;
+    else {
+        const char *const names[] = {"absorption","diffuse","refraction","specular"};
+        for (size_t i = 0; i < sizeof(names)/sizeof(*names); ++i) {
+            if (strcmp(names[i],field) == 0) coefficients[i] = (float)value;
+        }
+    }
+    sulfur_audio_acoustic_material material;
+    *accepted = sulfur_audio_acoustic_material_from_coefficients(coefficients[0],coefficients[1],
+        coefficients[2],coefficients[3],&material) == SULFUR_STATUS_SUCCESS;
+    if (*accepted) {
+        memcpy(state->acoustic_coefficients,coefficients,sizeof(coefficients));
+        state->acoustic_enabled = enabled;
+        state->acoustic_edited = true;
+        if (runtime->root->audio != NULL) runtime->root->audio->acoustics_prepared = false;
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static sulfur_status update_audio_processor(sulfur_x3d_runtime *runtime,uint32_t node,const char *name,
+    const struct x3d_event_value *payload,double timestamp,bool *accepted)
+{
+    const uint32_t group = runtime_sound(runtime,runtime->model->route_nodes[node].definition);
+    if (group == UINT32_MAX) return SULFUR_STATUS_UNSUPPORTED;
+    struct x3d_sound *sound = &runtime->sounds[group];
+    struct x3d_audio_processor next = sound->processor;
+    const double value = payload->scalar[0];
+    const char *text = payload->text != NULL ? payload->text : "";
+    sulfur_audio_param parameter = 0;
+    bool enabled = sound->enabled;
+    *accepted = true;
+    if (strcmp(name,"enabled") == 0) {
+        enabled = value != 0;
+        if (audio_processor_timed(next.kind) && runtime->nodes[node].sensor != UINT32_MAX) {
+            const sulfur_status status = apply_time_input(runtime,node,name,value,accepted);
+            if (status != SULFUR_STATUS_SUCCESS || !*accepted) return status;
+        }
+    } else if (token_in("startTime stopTime pauseTime resumeTime",name)) {
+        if (runtime->nodes[node].sensor == UINT32_MAX) return SULFUR_STATUS_UNSUPPORTED;
+        return apply_time_input(runtime,node,name,value,accepted);
+    } else if (strcmp(name,"channelSelection") == 0) {
+        *accepted = value >= 0 && value < SULFUR_AUDIO_MAX_CHANNELS;
+        if (*accepted) next.selected_channel = (uint32_t)value;
+    } else if (strcmp(name,"channelCountMode") == 0) {
+        next.channels.mode = audio_channel_count_mode(text);
+        *accepted = next.channels.mode != 0;
+    } else if (strcmp(name,"channelInterpretation") == 0) {
+        next.channels.interpretation = audio_channel_interpretation(text);
+        *accepted = next.channels.interpretation != 0;
+    } else if (strcmp(name,"oversample") == 0) {
+        *accepted = token_in("NONE 2X 4X",text);
+        next.oversample = strcmp(text,"2X") == 0 ? 2 : strcmp(text,"4X") == 0 ? 4 : 1;
+    } else if (strcmp(name,"type") == 0) {
+        next.filter = audio_filter_type(text);
+        *accepted = next.filter != 0;
+    } else if (token_in("fftSize minDecibels maxDecibels smoothingTimeConstant",name)) {
+        if (strcmp(name,"fftSize") == 0) next.analyser.fft_size = value >= 0 && value <= UINT32_MAX ? (uint32_t)value : 0;
+        else if (strcmp(name,"minDecibels") == 0) next.analyser.min_decibels = (float)value;
+        else if (strcmp(name,"maxDecibels") == 0) next.analyser.max_decibels = (float)value;
+        else next.analyser.smoothing = (float)value;
+        *accepted = sulfur_audio_analyser_config_valid(&next.analyser);
+    } else if (strcmp(name,"delayTime") == 0) {
+        *accepted = value >= 0 && value <= next.max_delay;
+        next.delay = value;
+        parameter = SULFUR_AUDIO_PARAM_DELAY_TIME;
+    } else {
+        *accepted = isfinite(value) && fabs(value) <= FLT_MAX;
+        if (!*accepted) return SULFUR_STATUS_SUCCESS;
+        const float number = (float)value;
+        if (strcmp(name,"gain") == 0) {
+            next.gain = number;
+            if (next.kind == SULFUR_AUDIO_NODE_BIQUAD) parameter = SULFUR_AUDIO_PARAM_GAIN;
+        } else if (strcmp(name,"frequency") == 0 && number >= 0) {
+            next.frequency = number;
+            parameter = SULFUR_AUDIO_PARAM_FREQUENCY;
+        } else if (strcmp(name,"qualityFactor") == 0 && number >= 0) {
+            next.quality = number;
+            parameter = SULFUR_AUDIO_PARAM_Q;
+        } else if (strcmp(name,"detune") == 0) {
+            next.detune = number;
+            parameter = SULFUR_AUDIO_PARAM_DETUNE;
+        } else {
+            for (size_t i = 0; i < sizeof(compressor_parameters)/sizeof(*compressor_parameters); ++i) {
+                if (strcmp(name,compressor_fields[i]) == 0) {
+                    next.dynamics[i] = number;
+                    parameter = compressor_parameters[i];
+                    break;
+                }
+            }
+            *accepted = parameter != 0;
+        }
+    }
+    if (!*accepted) return SULFUR_STATUS_SUCCESS;
+    sulfur_status status = SULFUR_STATUS_SUCCESS;
+    for (uint32_t i = 0; i < runtime->voice_count && status == SULFUR_STATUS_SUCCESS; ++i) {
+        struct x3d_runtime_graph *graph = runtime->voices[i].processing;
+        if (graph == NULL) continue;
+        for (uint32_t j = 0; j < graph->count && status == SULFUR_STATUS_SUCCESS; ++j) {
+            struct x3d_graph_node *entry = &graph->nodes[j];
+            if (entry->group != group) continue;
+            if (parameter != 0) {
+                const uint64_t frame = audio_frame(runtime->root->audio,timestamp);
+                status = sulfur_audio_node_set_param_at(entry->node,parameter,(float)value,frame);
+            } else if (token_in("fftSize minDecibels maxDecibels smoothingTimeConstant",name)) {
+                status = sulfur_audio_node_set_analyser(entry->node,&next.analyser);
+            } else if (strcmp(name,"oversample") == 0) {
+                if (next.oversample != sound->processor.oversample)
+                    status = sulfur_audio_node_set_waveshaper_oversample(entry->node,next.oversample);
+            } else if (strcmp(name,"type") == 0) {
+                status = sulfur_audio_node_set_biquad(entry->node,next.filter);
+            } else if (strcmp(name,"channelSelection") == 0 && next.selected_channel < graph->channel_capacity) {
+                status = sulfur_audio_node_select_channel(entry->node,next.selected_channel);
+            } else if (token_in("channelCountMode channelInterpretation",name)) {
+                sulfur_audio_channel_config config = next.channels;
+                if (next.kind == SULFUR_AUDIO_NODE_CHANNEL_MERGER) {
+                    config.channel_count = 1;
+                    config.mode = SULFUR_AUDIO_CHANNELS_EXPLICIT;
+                }
+                if ((next.kind == SULFUR_AUDIO_NODE_CONVOLVER || next.kind == SULFUR_AUDIO_NODE_COMPRESSOR) &&
+                    config.mode == SULFUR_AUDIO_CHANNELS_MAX) config.mode = SULFUR_AUDIO_CHANNELS_CLAMPED_MAX;
+                status = sulfur_audio_node_set_channel_config(entry->input,&config);
+            }
+        }
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        sound->processor = next;
+        sound->enabled = enabled;
+    }
     return status;
 }
 
@@ -13051,6 +13568,12 @@ static sulfur_status receive_route(const sulfur_event_delivery *delivery,void *o
         case ROUTE_AUDIO_CLIP:
             status = update_audio_clip(runtime,index,name,values,delivery->timestamp,&accepted);
             break;
+        case ROUTE_ACOUSTIC:
+            status = update_acoustic_properties(runtime,index,name,values[0],&accepted);
+            break;
+        case ROUTE_AUDIO_PROCESSOR:
+            status = update_audio_processor(runtime,index,name,payload,delivery->timestamp,&accepted);
+            break;
         case ROUTE_SOUND: status = update_sound(runtime,index,name,values,delivery->timestamp,&accepted); break;
         case ROUTE_INTERPOLATOR:
             status = strcmp(name,"set_fraction") == 0 ? interpolate_route(runtime,index,delivery->timestamp,values) :
@@ -13128,18 +13651,33 @@ const sulfur_x3d_route_info *sulfur_x3d_get_route(const sulfur_x3d *model,uint32
     return index < sulfur_x3d_route_count(model) ? &model->routes[index].info : NULL;
 }
 
+static void destroy_audio_voice(sulfur_x3d_runtime *runtime,struct x3d_runtime_voice *voice)
+{
+    if (voice->element != NULL && runtime->root->audio != NULL)
+        (void)sulfur_scene_audio_detach(runtime->root->audio->bridge,voice->element);
+    sulfur_audio_element_destroy(voice->element);
+    sulfur_audio_sound_destroy(voice->sound);
+    sulfur_audio_graph_destroy(voice->graph);
+    sulfur_audio_decoder_destroy(voice->decoder);
+    sulfur_audio_buffer_destroy(voice->block);
+    sulfur_audio_buffer_destroy(voice->stream_buffer);
+    free(voice->mono);
+    if (voice->processing != NULL) {
+        runtime->root->audio->delay_bytes -= voice->processing->delay_bytes;
+        for (uint32_t i = 0; i < voice->processing->count; ++i) {
+            struct x3d_runtime_voice *input = voice->processing->nodes[i].source;
+            if (input != NULL) {
+                destroy_audio_voice(runtime,input);
+                free(input);
+            }
+        }
+        free(voice->processing);
+    }
+}
+
 static void release_voices(sulfur_x3d_runtime *runtime)
 {
-    for (uint32_t i = 0; i < runtime->voice_count; ++i) {
-        struct x3d_runtime_voice *voice = &runtime->voices[i];
-        if (runtime->root->audio != NULL) (void)sulfur_scene_audio_detach(runtime->root->audio->bridge,voice->element);
-        sulfur_audio_element_destroy(voice->element);
-        sulfur_audio_sound_destroy(voice->sound);
-        sulfur_audio_graph_destroy(voice->graph);
-        sulfur_audio_decoder_destroy(voice->decoder);
-        sulfur_audio_buffer_destroy(voice->block);
-        free(voice->mono);
-    }
+    for (uint32_t i = 0; i < runtime->voice_count; ++i) destroy_audio_voice(runtime,&runtime->voices[i]);
     free(runtime->voices);
     runtime->voices = NULL;
     runtime->voice_count = 0;
@@ -13186,6 +13724,7 @@ void sulfur_x3d_runtime_destroy(sulfur_x3d_runtime *runtime)
         free(runtime->clips);
         if (runtime->root == runtime && runtime->audio != NULL) {
             sulfur_scene_audio_destroy(runtime->audio->bridge);
+            sulfur_scene_acoustic_geometry_destroy(runtime->audio->acoustics);
             free(runtime->audio);
         }
         if (runtime->root == runtime) sulfur_event_context_destroy(runtime->events);
@@ -13446,7 +13985,9 @@ static sulfur_status create_runtime(const sulfur_x3d *model,sulfur_scene_instanc
                 memcpy(inline_state->urls,node->inline_urls,inline_state->bytes);
             }
         }
-        if ((node->kind == ROUTE_TIMER || node->kind == ROUTE_AUDIO_CLIP) && state->occurrence != UINT32_MAX) {
+        if ((node->kind == ROUTE_TIMER || node->kind == ROUTE_AUDIO_CLIP ||
+            (node->kind == ROUTE_AUDIO_PROCESSOR && definition != NULL && definition->time_sensor != NULL)) &&
+            state->occurrence != UINT32_MAX) {
             status = sulfur_time_sensor_find(instance,state->occurrence,&state->sensor);
             if (status == SULFUR_STATUS_SUCCESS) runtime->timer_nodes[state->sensor] = i;
         }
@@ -14617,7 +15158,10 @@ static sulfur_status refresh_runtime_topology(sulfur_x3d_runtime *runtime,double
             cancel_inline_job(inline_state);
             inline_state->pending = inline_state->load && !inline_state->loaded && inline_state->url_count != 0;
         }
-        if (node->kind == ROUTE_TIMER || node->kind == ROUTE_AUDIO_CLIP) {
+        const uint32_t group = node->kind == ROUTE_AUDIO_PROCESSOR ? runtime_sound(runtime,node->definition) : UINT32_MAX;
+        if (node->kind == ROUTE_TIMER || node->kind == ROUTE_AUDIO_CLIP ||
+            (group != UINT32_MAX && !runtime->sounds[group].stream_destination &&
+             audio_processor_timed(runtime->sounds[group].processor.kind))) {
             state->sensor = UINT32_MAX;
             if (state->occurrence != UINT32_MAX) {
                 status = sulfur_time_sensor_find(runtime->instance,state->occurrence,&state->sensor);
@@ -15681,40 +16225,41 @@ static void audio_runtime_diagnostic(sulfur_x3d_runtime *runtime,uint32_t defini
     }
 }
 
-static sulfur_status prepare_voice(sulfur_x3d_runtime *runtime,uint32_t clip_index,uint32_t occurrence,
-    struct x3d_runtime_voice *voice)
+static bool audio_output_owner(const sulfur_x3d_runtime *runtime,uint32_t occurrence,struct x3d_runtime_voice *voice,
+    uint32_t *emitter)
 {
     const sulfur_scene_asset *asset = sulfur_scene_instance_get_asset(runtime->instance);
-    uint32_t emitter = occurrence;
-    *voice = (struct x3d_runtime_voice){.clip = clip_index,.source = UINT32_MAX,.destination = UINT32_MAX};
+    *emitter = occurrence;
+    voice->source = voice->destination = UINT32_MAX;
     for (uint32_t parent = sulfur_scene_instance_parent(runtime->instance,occurrence); parent != UINT32_MAX;
          parent = sulfur_scene_instance_parent(runtime->instance,parent)) {
         uint32_t definition;
         if (sulfur_scene_get_occurrence_definition(asset,parent,&definition) != SULFUR_STATUS_SUCCESS) break;
         const uint32_t group = runtime_sound(runtime,definition);
         if (group == UINT32_MAX) continue;
+        if (runtime->sounds[group].processor.kind != 0) return false;
         if (runtime->sounds[group].destination) {
             voice->destination = group;
             break;
         }
         if (voice->source == UINT32_MAX) {
             voice->source = group;
-            emitter = parent;
+            *emitter = parent;
         }
     }
-    if (voice->source == UINT32_MAX && voice->destination == UINT32_MAX) return SULFUR_STATUS_SUCCESS;
+    return voice->source != UINT32_MAX || voice->destination != UINT32_MAX;
+}
 
+static sulfur_status validate_audio_output(sulfur_x3d_runtime *runtime,const struct x3d_runtime_voice *voice,
+    sulfur_audio_layout *layout,bool *available)
+{
     struct x3d_runtime_audio *audio = runtime->root->audio;
-    const struct x3d_audio_clip *clip = &runtime->model->audio_clips[clip_index];
-    const struct x3d_runtime_clip *playback = &runtime->clips[clip_index];
-    sulfur_status status = sulfur_time_sensor_find(runtime->instance,occurrence,&voice->sensor);
+    *available = false;
+    sulfur_status status = sulfur_audio_renderer_get_layout(audio->config.renderer,layout);
     if (status != SULFUR_STATUS_SUCCESS) return status;
     if (voice->destination != UINT32_MAX) {
         const struct x3d_sound *destination = &runtime->sounds[voice->destination];
-        sulfur_audio_layout layout;
-        status = sulfur_audio_renderer_get_layout(audio->config.renderer,&layout);
-        if (status != SULFUR_STATUS_SUCCESS) return status;
-        const char *mismatch = destination_mismatch(audio,destination,&layout);
+        const char *mismatch = destination_mismatch(audio,destination,layout);
         if (mismatch != NULL) {
             audio_runtime_diagnostic(runtime,destination->definition,mismatch,
                 "The host renderer does not match the authored audio destination");
@@ -15728,16 +16273,36 @@ static sulfur_status prepare_voice(sulfur_x3d_runtime *runtime,uint32_t clip_ind
         if (!binaural) audio_runtime_diagnostic(runtime,runtime->sounds[voice->source].definition,"enableHRTF",
             "The host supplied a speaker renderer without an HRTF");
     }
+    *available = true;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static sulfur_status prepare_audio_input(sulfur_x3d_runtime *runtime,uint32_t clip_index,uint32_t occurrence,
+    struct x3d_runtime_voice *voice)
+{
+    struct x3d_runtime_audio *audio = runtime->root->audio;
+    const struct x3d_audio_clip *clip = &runtime->model->audio_clips[clip_index];
+    const struct x3d_runtime_clip *playback = &runtime->clips[clip_index];
+    voice->clip = clip_index;
+    if (clip->kind == AUDIO_LISTENER || (clip->kind <= AUDIO_BUFFER && !audio_clip_loaded(clip)))
+        return SULFUR_STATUS_SUCCESS;
+    sulfur_status status = sulfur_time_sensor_find(runtime->instance,occurrence,&voice->sensor);
+    if (status != SULFUR_STATUS_SUCCESS) return status;
     if (clip->kind == AUDIO_OSCILLATOR) {
         status = prepare_oscillator(clip,playback,audio->config.sample_rate,voice);
-    } else if (clip->kind == AUDIO_MICROPHONE) {
+    } else if (clip->kind == AUDIO_MICROPHONE || clip->kind == AUDIO_STREAM) {
         sulfur_audio_stream *capture = NULL;
         size_t readable;
         sulfur_audio_format format;
-        if (audio->config.capture == NULL ||
-            audio->config.capture(audio->config.capture_user,clip->device,&capture) != SULFUR_STATUS_SUCCESS ||
-            sulfur_audio_stream_readable(capture,&readable) != SULFUR_STATUS_SUCCESS) {
-            audio_runtime_diagnostic(runtime,clip->definition,"mediaDeviceID","The host did not supply a microphone capture stream");
+        if (clip->kind == AUDIO_STREAM && audio->config.resolve_stream != NULL) {
+            status = audio->config.resolve_stream(audio->config.stream_user,false,NULL,
+                (const char *const *)clip->identifiers.values,clip->identifiers.count,&capture);
+        } else if (clip->kind == AUDIO_MICROPHONE && audio->config.capture != NULL) {
+            status = audio->config.capture(audio->config.capture_user,clip->device,&capture);
+        } else status = SULFUR_STATUS_UNSUPPORTED;
+        if (status != SULFUR_STATUS_SUCCESS || sulfur_audio_stream_readable(capture,&readable) != SULFUR_STATUS_SUCCESS) {
+            audio_runtime_diagnostic(runtime,clip->definition,clip->kind == AUDIO_STREAM ? "streamIdentifier" : "mediaDeviceID",
+                "The host did not supply a readable audio stream");
             return SULFUR_STATUS_SUCCESS;
         }
         status = sulfur_audio_stream_get_format(capture,&format);
@@ -15754,24 +16319,375 @@ static sulfur_status prepare_voice(sulfur_x3d_runtime *runtime,uint32_t clip_ind
             status = sulfur_audio_sound_set_looping(voice->sound,playback->loop);
     }
     if (status == SULFUR_STATUS_SUCCESS) status = sulfur_audio_sound_set_sample_rate(voice->sound,audio->config.sample_rate);
+    return status;
+}
+
+static sulfur_status attach_audio_output(sulfur_x3d_runtime *runtime,uint32_t occurrence,struct x3d_runtime_voice *voice)
+{
     sulfur_audio_format format;
-    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_audio_sound_get_format(voice->sound,&format);
+    sulfur_status status = sulfur_audio_sound_get_format(voice->sound,&format);
     if (status == SULFUR_STATUS_SUCCESS) {
         status = voice->source != UINT32_MAX && format.channel_count == 1 ?
             sulfur_audio_element_create_object_based(voice->sound,&voice->element) :
             sulfur_audio_element_create_spatial_channels(voice->sound,&voice->element);
     }
     const sulfur_scene_audio_emitter properties = sound_emitter(runtime,voice);
-    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_scene_audio_attach(audio->bridge,emitter,voice->element,&properties);
-    if (status != SULFUR_STATUS_SUCCESS) {
-        sulfur_audio_element_destroy(voice->element);
-        sulfur_audio_sound_destroy(voice->sound);
-        sulfur_audio_graph_destroy(voice->graph);
-        sulfur_audio_decoder_destroy(voice->decoder);
-        sulfur_audio_buffer_destroy(voice->block);
-        free(voice->mono);
+    if (status == SULFUR_STATUS_SUCCESS)
+        status = sulfur_scene_audio_attach(runtime->root->audio->bridge,occurrence,voice->element,&properties);
+    return status;
+}
+
+static sulfur_status prepare_voice(sulfur_x3d_runtime *runtime,uint32_t clip,uint32_t occurrence,
+    struct x3d_runtime_voice *voice)
+{
+    uint32_t emitter;
+    *voice = (struct x3d_runtime_voice){0};
+    if (!audio_output_owner(runtime,occurrence,voice,&emitter)) return SULFUR_STATUS_SUCCESS;
+    sulfur_audio_layout layout;
+    bool available;
+    sulfur_status status = validate_audio_output(runtime,voice,&layout,&available);
+    if (status == SULFUR_STATUS_SUCCESS && available) status = prepare_audio_input(runtime,clip,occurrence,voice);
+    if (status == SULFUR_STATUS_SUCCESS && voice->sound != NULL) status = attach_audio_output(runtime,emitter,voice);
+    return status;
+}
+
+static sulfur_status create_audio_processor(sulfur_x3d_runtime *runtime,struct x3d_runtime_voice *voice,
+    struct x3d_graph_node *entry,const struct x3d_audio_processor *processor)
+{
+    struct x3d_runtime_graph *processing = voice->processing;
+    sulfur_audio_graph *graph = voice->graph;
+    const uint32_t capacity = processing->channel_capacity;
+    sulfur_audio_channel_config channels = processor->channels;
+    sulfur_status status;
+    switch (processor->kind) {
+    case SULFUR_AUDIO_NODE_GAIN:
+        status = sulfur_audio_graph_create_gain(graph,&entry->node);
+        break;
+    case SULFUR_AUDIO_NODE_DELAY: {
+        struct x3d_runtime_audio *audio = runtime->root->audio;
+        const double sample_rate = audio->config.sample_rate;
+        const double maximum = fmax(processor->max_delay,1 / sample_rate);
+        const double frames = ceil(maximum * sample_rate) + SULFUR_AUDIO_GRAPH_BLOCK_FRAMES + 2;
+        const double bytes = frames * capacity * sizeof(float);
+        if (bytes > X3D_AUDIO_DELAY_BYTES - audio->delay_bytes) return SULFUR_STATUS_INVALID_RANGE;
+        status = sulfur_audio_graph_create_delay(graph,maximum,&entry->node);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            processing->delay_bytes += (size_t)bytes;
+            audio->delay_bytes += (size_t)bytes;
+            status = sulfur_audio_node_set_param(entry->node,SULFUR_AUDIO_PARAM_DELAY_TIME,(float)processor->delay);
+        }
+        break;
+    }
+    case SULFUR_AUDIO_NODE_BIQUAD:
+        status = sulfur_audio_graph_create_biquad(graph,processor->filter,&entry->node);
+        if (status == SULFUR_STATUS_SUCCESS)
+            status = sulfur_audio_node_set_param(entry->node,SULFUR_AUDIO_PARAM_FREQUENCY,processor->frequency);
+        if (status == SULFUR_STATUS_SUCCESS)
+            status = sulfur_audio_node_set_param(entry->node,SULFUR_AUDIO_PARAM_DETUNE,processor->detune);
+        if (status == SULFUR_STATUS_SUCCESS)
+            status = sulfur_audio_node_set_param(entry->node,SULFUR_AUDIO_PARAM_Q,processor->quality);
+        if (status == SULFUR_STATUS_SUCCESS)
+            status = sulfur_audio_node_set_param(entry->node,SULFUR_AUDIO_PARAM_GAIN,processor->gain);
+        break;
+    case SULFUR_AUDIO_NODE_CONVOLVER: {
+        if (channels.mode == SULFUR_AUDIO_CHANNELS_MAX) channels.mode = SULFUR_AUDIO_CHANNELS_CLAMPED_MAX;
+        status = sulfur_audio_graph_create_convolver(graph,&entry->node);
+        if (status != SULFUR_STATUS_SUCCESS || processor->sample_count == 0) break;
+        const sulfur_audio_buffer_view view = {
+            .format = {.sample_type = SULFUR_AUDIO_SAMPLE_F32,.layout = SULFUR_AUDIO_PLANAR,
+                .sample_rate = runtime->root->audio->config.sample_rate,.channel_count = 1,
+                .channels = {SULFUR_AUDIO_CHANNEL_FRONT_CENTER}},
+            .frames = processor->sample_count,.planes = {processor->samples},
+        };
+        sulfur_audio_resource *impulse = NULL;
+        status = sulfur_audio_resource_create(&view,&impulse);
+        if (status == SULFUR_STATUS_SUCCESS)
+            status = sulfur_audio_node_set_convolver(entry->node,impulse,processor->normalize);
+        sulfur_audio_resource_destroy(impulse);
+        break;
+    }
+    case SULFUR_AUDIO_NODE_COMPRESSOR:
+        status = sulfur_audio_graph_create_compressor(graph,&entry->node);
+        for (size_t i = 0; i < sizeof(compressor_parameters)/sizeof(*compressor_parameters) &&
+            status == SULFUR_STATUS_SUCCESS; ++i)
+            status = sulfur_audio_node_set_param(entry->node,compressor_parameters[i],processor->dynamics[i]);
+        if (channels.mode == SULFUR_AUDIO_CHANNELS_MAX) channels.mode = SULFUR_AUDIO_CHANNELS_CLAMPED_MAX;
+        break;
+    case SULFUR_AUDIO_NODE_WAVESHAPER:
+        status = sulfur_audio_graph_create_waveshaper(graph,&entry->node);
+        if (status == SULFUR_STATUS_SUCCESS)
+            status = sulfur_audio_node_set_waveshaper_curve(entry->node,processor->samples,processor->sample_count);
+        if (status == SULFUR_STATUS_SUCCESS && processor->oversample > 1)
+            status = sulfur_audio_node_set_waveshaper_oversample(entry->node,processor->oversample);
+        break;
+    case SULFUR_AUDIO_NODE_ANALYSER:
+        status = sulfur_audio_graph_create_analyser(graph,&entry->node);
+        if (status == SULFUR_STATUS_SUCCESS) status = sulfur_audio_node_set_analyser(entry->node,&processor->analyser);
+        break;
+    case SULFUR_AUDIO_NODE_CHANNEL_MERGER:
+        entry->channels = processor->input_count != 0 ? processor->input_count : 1;
+        status = sulfur_audio_graph_create_merger(graph,entry->channels,&entry->node);
+        channels.channel_count = 1;
+        channels.mode = SULFUR_AUDIO_CHANNELS_EXPLICIT;
+        break;
+    case SULFUR_AUDIO_NODE_CHANNEL_SPLITTER:
+        entry->channels = processor->output_count != 0 ? processor->output_count : capacity;
+        status = sulfur_audio_graph_create_splitter(graph,entry->channels,&entry->node);
+        if (status == SULFUR_STATUS_SUCCESS) status = sulfur_audio_graph_create_gain(graph,&entry->gain);
+        if (status == SULFUR_STATUS_SUCCESS) status = sulfur_audio_node_connect(entry->gain,0,entry->node,0);
+        entry->input = entry->gain;
+        break;
+    case SULFUR_AUDIO_NODE_CHANNEL_SELECTOR:
+        entry->channels = 1;
+        status = sulfur_audio_graph_create_selector(graph,processor->selected_channel < capacity ?
+            processor->selected_channel : capacity-1,&entry->node);
+        break;
+    default:
+        return SULFUR_STATUS_UNSUPPORTED;
+    }
+    if (status != SULFUR_STATUS_SUCCESS) return status;
+    if (entry->input == NULL) entry->input = entry->node;
+    status = sulfur_audio_node_set_channel_config(entry->input,&channels);
+    if (status != SULFUR_STATUS_SUCCESS) return status;
+    entry->output = entry->node;
+    if (processor->kind == SULFUR_AUDIO_NODE_GAIN) entry->gain = entry->node;
+    else if (processor->kind != SULFUR_AUDIO_NODE_CHANNEL_SPLITTER && processor->kind != SULFUR_AUDIO_NODE_BIQUAD) {
+        status = sulfur_audio_graph_create_gain(graph,&entry->gain);
+        if (status == SULFUR_STATUS_SUCCESS) status = sulfur_audio_node_connect(entry->node,0,entry->gain,0);
+        entry->output = entry->gain;
     }
     return status;
+}
+
+static sulfur_status compile_audio_node(sulfur_x3d_runtime *runtime,struct x3d_runtime_voice *voice,uint32_t occurrence,
+    struct x3d_graph_node **result);
+
+static sulfur_status connect_splitter_outputs(sulfur_x3d_runtime *runtime,struct x3d_runtime_voice *voice,
+    struct x3d_graph_node *entry)
+{
+    const sulfur_scene_asset *asset = sulfur_scene_instance_get_asset(runtime->instance);
+    for (uint32_t i = 0; i < runtime->model->sound_count; ++i) {
+        const struct x3d_sound *split = &runtime->sounds[i];
+        const struct x3d_audio_processor *processor = &split->processor;
+        for (uint32_t port = 0; port < processor->output_count; ++port) {
+            if (processor->outputs[port] + runtime->mapping.definition != entry->definition) continue;
+            const uint32_t occurrence = sulfur_scene_next_occurrence(asset,
+                split->definition + runtime->mapping.definition,UINT32_MAX);
+            if (occurrence == UINT32_MAX) continue;
+            struct x3d_graph_node *upstream;
+            sulfur_status status = compile_audio_node(runtime,voice,occurrence,&upstream);
+            if (status == SULFUR_STATUS_SUCCESS && upstream->node != NULL)
+                status = sulfur_audio_node_connect(upstream->node,port,entry->input,0);
+            if (status != SULFUR_STATUS_SUCCESS) return status;
+        }
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static sulfur_status connect_audio_input(const sulfur_x3d_runtime *runtime,sulfur_audio_graph *graph,
+    const struct x3d_graph_node *from,sulfur_audio_node *to,uint32_t port)
+{
+    if (from->output == NULL) return SULFUR_STATUS_SUCCESS;
+    if (from->group != UINT32_MAX &&
+        runtime->sounds[from->group].processor.kind == SULFUR_AUDIO_NODE_CHANNEL_SPLITTER) {
+        sulfur_audio_node *merger;
+        sulfur_status status = sulfur_audio_graph_create_merger(graph,from->channels,&merger);
+        for (uint32_t channel = 0; channel < from->channels && status == SULFUR_STATUS_SUCCESS; ++channel)
+            status = sulfur_audio_node_connect(from->node,channel,merger,channel);
+        if (status != SULFUR_STATUS_SUCCESS) return status;
+        return sulfur_audio_node_connect(merger,0,to,port);
+    }
+    return sulfur_audio_node_connect(from->output,0,to,port);
+}
+
+static sulfur_status compile_audio_node(sulfur_x3d_runtime *runtime,struct x3d_runtime_voice *voice,uint32_t occurrence,
+    struct x3d_graph_node **result)
+{
+    const sulfur_scene_asset *asset = sulfur_scene_instance_get_asset(runtime->instance);
+    struct x3d_runtime_graph *graph = voice->processing;
+    uint32_t definition;
+    sulfur_status status = sulfur_scene_get_occurrence_definition(asset,occurrence,&definition);
+    if (status != SULFUR_STATUS_SUCCESS) return status;
+    for (uint32_t i = 0; i < graph->count; ++i) {
+        if (graph->nodes[i].definition != definition) continue;
+        *result = &graph->nodes[i];
+        return graph->nodes[i].compiling ? SULFUR_STATUS_INVALID_ARGUMENT : SULFUR_STATUS_SUCCESS;
+    }
+    if (graph->count == X3D_AUDIO_GRAPH_NODES) return SULFUR_STATUS_INVALID_RANGE;
+    struct x3d_graph_node *entry = &graph->nodes[graph->count++];
+    *entry = (struct x3d_graph_node){.definition = definition,.occurrence = occurrence,
+        .group = runtime_sound(runtime,definition),.compiling = true,.channels = 1};
+    const uint32_t clip = runtime_clip(runtime,definition);
+    if (clip != UINT32_MAX) {
+        entry->source = calloc(1,sizeof(*entry->source));
+        if (entry->source == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+        status = prepare_audio_input(runtime,clip,occurrence,entry->source);
+        if (status == SULFUR_STATUS_SUCCESS && entry->source->sound != NULL) {
+            sulfur_audio_format format;
+            status = sulfur_audio_sound_get_format(entry->source->sound,&format);
+            if (status == SULFUR_STATUS_SUCCESS)
+                status = sulfur_audio_sound_set_gain(entry->source->sound,runtime->clips[clip].gain);
+            if (status == SULFUR_STATUS_SUCCESS)
+                status = sulfur_audio_graph_create_sound(voice->graph,entry->source->sound,&entry->node);
+            if (status == SULFUR_STATUS_SUCCESS) {
+                entry->channels = format.channel_count;
+                entry->output = entry->node;
+            }
+        }
+    } else if (entry->group != UINT32_MAX) {
+        const struct x3d_audio_processor *processor = &runtime->sounds[entry->group].processor;
+        status = create_audio_processor(runtime,voice,entry,processor);
+        const bool merger = processor->kind == SULFUR_AUDIO_NODE_CHANNEL_MERGER;
+        uint32_t port = 0, widest = 1;
+        for (uint32_t child = sulfur_scene_next_child(asset,occurrence,UINT32_MAX);
+             child != UINT32_MAX && status == SULFUR_STATUS_SUCCESS;
+             child = sulfur_scene_next_child(asset,occurrence,child)) {
+            uint32_t child_definition;
+            status = sulfur_scene_get_occurrence_definition(asset,child,&child_definition);
+            if (status != SULFUR_STATUS_SUCCESS) break;
+            bool output = false;
+            for (uint32_t j = 0; j < processor->output_count; ++j)
+                output |= processor->outputs[j]+runtime->mapping.definition == child_definition;
+            if (output) continue;
+            struct x3d_graph_node *input;
+            status = compile_audio_node(runtime,voice,child,&input);
+            if (status == SULFUR_STATUS_SUCCESS) {
+                status = connect_audio_input(runtime,voice->graph,input,entry->input,port);
+                if (input->channels > widest) widest = input->channels;
+            }
+            if (merger) ++port;
+        }
+        if (status == SULFUR_STATUS_SUCCESS) status = connect_splitter_outputs(runtime,voice,entry);
+        if (processor->kind == SULFUR_AUDIO_NODE_CHANNEL_SPLITTER && processor->output_count == 0) {
+            entry->channels = widest;
+        } else if (audio_processor_timed(processor->kind)) {
+            const sulfur_audio_channel_config *config = &processor->channels;
+            entry->channels = config->mode == SULFUR_AUDIO_CHANNELS_EXPLICIT ||
+                (config->mode == SULFUR_AUDIO_CHANNELS_CLAMPED_MAX && widest > config->channel_count) ?
+                config->channel_count : widest;
+        }
+    }
+    entry->compiling = false;
+    *result = entry;
+    return status;
+}
+
+static uint32_t audio_graph_capacity(const sulfur_x3d_runtime *runtime,uint32_t channels)
+{
+    uint32_t capacity = channels > 8 ? channels : 8;
+    for (uint32_t i = 0; i < runtime->model->audio_clip_count; ++i) {
+        const struct x3d_audio_clip *clip = &runtime->model->audio_clips[i];
+        sulfur_audio_buffer_view view;
+        if (clip->resource != NULL && sulfur_audio_resource_get_view(clip->resource,&view) == SULFUR_STATUS_SUCCESS &&
+            view.format.channel_count > capacity) capacity = view.format.channel_count;
+        if ((clip->kind == AUDIO_MICROPHONE && runtime->root->audio->config.capture != NULL) ||
+            (clip->kind == AUDIO_STREAM && runtime->root->audio->config.resolve_stream != NULL))
+            capacity = SULFUR_AUDIO_MAX_CHANNELS;
+    }
+    for (uint32_t i = 0; i < runtime->model->sound_count; ++i) {
+        const struct x3d_audio_processor *processor = &runtime->sounds[i].processor;
+        if (processor->output_count > capacity) capacity = processor->output_count;
+        if (processor->kind == SULFUR_AUDIO_NODE_CHANNEL_MERGER && processor->input_count > capacity)
+            capacity = processor->input_count;
+    }
+    return capacity;
+}
+
+static sulfur_status prepare_audio_graph(sulfur_x3d_runtime *runtime,uint32_t occurrence,struct x3d_runtime_voice *voice)
+{
+    uint32_t emitter;
+    *voice = (struct x3d_runtime_voice){.clip = UINT32_MAX};
+    const bool output = audio_output_owner(runtime,occurrence,voice,&emitter);
+    const sulfur_scene_asset *asset = sulfur_scene_instance_get_asset(runtime->instance);
+    uint32_t definition;
+    sulfur_status status = sulfur_scene_get_occurrence_definition(asset,occurrence,&definition);
+    if (status != SULFUR_STATUS_SUCCESS) return status;
+    const uint32_t group = runtime_sound(runtime,definition);
+    const struct x3d_sound *node = &runtime->sounds[group];
+    if (!output && !node->stream_destination) return SULFUR_STATUS_SUCCESS;
+    sulfur_audio_graph_desc desc = {.format = {.sample_type = SULFUR_AUDIO_SAMPLE_F32,.layout = SULFUR_AUDIO_PLANAR,
+        .sample_rate = runtime->root->audio->config.sample_rate},
+        .node_capacity = X3D_AUDIO_GRAPH_NODES*3,.connection_capacity = X3D_AUDIO_GRAPH_NODES*8};
+    if (node->stream_destination) {
+        struct x3d_runtime_audio *audio = runtime->root->audio;
+        size_t writable;
+        if (audio->config.resolve_stream == NULL ||
+            audio->config.resolve_stream(audio->config.stream_user,true,node->device,
+                (const char *const *)node->identifiers.values,node->identifiers.count,&voice->stream) != SULFUR_STATUS_SUCCESS ||
+            sulfur_audio_stream_writable(voice->stream,&writable) != SULFUR_STATUS_SUCCESS) {
+            audio_runtime_diagnostic(runtime,node->definition,"streamIdentifier","The host did not supply a writable audio stream");
+            return SULFUR_STATUS_SUCCESS;
+        }
+        status = sulfur_audio_stream_get_format(voice->stream,&desc.format);
+        if (status != SULFUR_STATUS_SUCCESS) return status;
+        if (desc.format.sample_rate != audio->config.sample_rate) {
+            audio_runtime_diagnostic(runtime,node->definition,"streamIdentifier","The output stream sample rate differs from the X3D Audio graph");
+            return SULFUR_STATUS_SUCCESS;
+        }
+        voice->stream_frame = audio_frame(audio,runtime->root->time);
+        status = sulfur_audio_buffer_create(&desc.format,SULFUR_AUDIO_GRAPH_BLOCK_FRAMES,&voice->stream_buffer);
+        if (status != SULFUR_STATUS_SUCCESS) return status;
+    } else {
+        sulfur_audio_layout layout;
+        bool available;
+        status = validate_audio_output(runtime,voice,&layout,&available);
+        if (status != SULFUR_STATUS_SUCCESS || !available) return status;
+        if (voice->source != UINT32_MAX && runtime->sounds[voice->source].emitter.spatialize) {
+            status = sulfur_audio_layout_get_standard(SULFUR_AUDIO_LAYOUT_MONO,&layout);
+            if (status != SULFUR_STATUS_SUCCESS) return status;
+        }
+        desc.format.channel_count = layout.speaker_count;
+        for (uint32_t i = 0; i < layout.speaker_count; ++i) desc.format.channels[i] = layout.speakers[i].channel;
+    }
+    desc.channel_capacity = audio_graph_capacity(runtime,desc.format.channel_count);
+    voice->processing = calloc(1,sizeof(*voice->processing));
+    if (voice->processing == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+    voice->processing->channel_capacity = desc.channel_capacity;
+    status = sulfur_audio_graph_create(&desc,&voice->graph);
+    struct x3d_graph_node *root;
+    if (status == SULFUR_STATUS_SUCCESS) status = compile_audio_node(runtime,voice,occurrence,&root);
+    sulfur_audio_node *sink;
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_audio_graph_get_output(voice->graph,&sink);
+    if (status == SULFUR_STATUS_SUCCESS && node->stream_destination) {
+        const sulfur_audio_channel_config channels = {.channel_count = desc.format.channel_count,
+            .mode = SULFUR_AUDIO_CHANNELS_EXPLICIT,.interpretation = node->processor.channels.interpretation};
+        status = sulfur_audio_node_set_channel_config(sink,&channels);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        const struct x3d_audio_processor *processor = &runtime->sounds[root->group].processor;
+        if (processor->output_count != 0) {
+            const sulfur_scene_asset *asset = sulfur_scene_instance_get_asset(runtime->instance);
+            for (uint32_t i = 0; i < processor->output_count && status == SULFUR_STATUS_SUCCESS; ++i) {
+                const uint32_t target = sulfur_scene_next_occurrence(asset,
+                    processor->outputs[i]+runtime->mapping.definition,UINT32_MAX);
+                if (target == UINT32_MAX) continue;
+                struct x3d_graph_node *out;
+                status = compile_audio_node(runtime,voice,target,&out);
+                if (status == SULFUR_STATUS_SUCCESS) status = connect_audio_input(runtime,voice->graph,out,sink,0);
+            }
+        } else status = connect_audio_input(runtime,voice->graph,root,sink,0);
+    }
+    if (node->stream_destination) {
+        if (status == SULFUR_STATUS_SUCCESS) root->channels = desc.format.channel_count;
+        return status;
+    }
+    if (status == SULFUR_STATUS_SUCCESS)
+        status = sulfur_audio_sound_create_generator(&desc.format,sulfur_audio_graph_generate,voice->graph,&voice->sound);
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_audio_sound_start(voice->sound,0);
+    if (status == SULFUR_STATUS_SUCCESS) status = attach_audio_output(runtime,emitter,voice);
+    return status;
+}
+
+static void audio_capacity_diagnostic(sulfur_x3d_runtime *runtime)
+{
+    struct x3d_runtime_audio *audio = runtime->root->audio;
+    if (audio->capacity_reported) return;
+    sulfur_x3d_document_diagnostic diagnostic;
+    conversion_diagnostic(&diagnostic,SULFUR_X3D_DIAGNOSTIC_LIMIT,NULL,NULL,
+        "More audio outputs than the runtime or renderer can hold");
+    snprintf(diagnostic.node,sizeof(diagnostic.node),"Sound");
+    record_runtime_diagnostic(runtime->root,&diagnostic);
+    audio->capacity_reported = true;
 }
 
 static sulfur_status prepare_voices(sulfur_x3d_runtime *runtime)
@@ -15781,42 +16697,62 @@ static sulfur_status prepare_voices(sulfur_x3d_runtime *runtime)
     const sulfur_x3d *model = runtime->model;
     const sulfur_scene_asset *asset = sulfur_scene_instance_get_asset(runtime->instance);
     uint32_t count = 0;
+    const size_t capacity = runtime->root->audio->config.max_sounds;
     for (int pass = 0; pass < 2; ++pass) {
-        for (uint32_t clip = 0; clip < model->audio_clip_count; ++clip) {
-            const struct x3d_audio_clip *source = &model->audio_clips[clip];
-            if (source->kind == AUDIO_LISTENER || (source->kind <= AUDIO_BUFFER && !audio_clip_loaded(source))) continue;
-            const uint32_t definition = source->definition+runtime->mapping.definition;
+        const uint32_t definitions = model->audio_clip_count + model->sound_count;
+        for (uint32_t i = 0; i < definitions; ++i) {
+            const bool processed = i >= model->audio_clip_count;
+            const uint32_t index = processed ? i-model->audio_clip_count : i;
+            uint32_t definition;
+            if (processed) {
+                if (model->sounds[index].processor.kind == 0) continue;
+                definition = model->sounds[index].definition;
+            } else {
+                const struct x3d_audio_clip *source = &model->audio_clips[index];
+                if (source->kind == AUDIO_LISTENER || (source->kind <= AUDIO_BUFFER && !audio_clip_loaded(source))) continue;
+                definition = source->definition;
+            }
+            definition += runtime->mapping.definition;
             for (uint32_t o = sulfur_scene_next_occurrence(asset,definition,UINT32_MAX); o != UINT32_MAX;
                 o = sulfur_scene_next_occurrence(asset,definition,o)) {
+                struct x3d_runtime_voice owner;
+                uint32_t emitter;
+                if ((!processed || !model->sounds[index].stream_destination) &&
+                    !audio_output_owner(runtime,o,&owner,&emitter)) continue;
                 if (pass == 0) {
                     ++count;
                     continue;
                 }
+                if (runtime->voice_count >= capacity) {
+                    audio_capacity_diagnostic(runtime);
+                    return SULFUR_STATUS_SUCCESS;
+                }
                 struct x3d_runtime_voice *voice = &runtime->voices[runtime->voice_count];
-                const sulfur_status status = prepare_voice(runtime,clip,o,voice);
-                if (status == SULFUR_STATUS_RESOURCE_BUSY) {
-                    struct x3d_runtime_audio *audio = runtime->root->audio;
-                    if (!audio->capacity_reported) {
-                        sulfur_x3d_document_diagnostic diagnostic;
-                        conversion_diagnostic(&diagnostic,SULFUR_X3D_DIAGNOSTIC_LIMIT,NULL,NULL,
-                            "More sound occurrences than the audio renderer holds");
-                        snprintf(diagnostic.node,sizeof(diagnostic.node),"Sound");
-                        record_runtime_diagnostic(runtime->root,&diagnostic);
-                        audio->capacity_reported = true;
+                sulfur_status status = processed ? prepare_audio_graph(runtime,o,voice) : prepare_voice(runtime,index,o,voice);
+                if (status != SULFUR_STATUS_SUCCESS) {
+                    destroy_audio_voice(runtime,voice);
+                    *voice = (struct x3d_runtime_voice){0};
+                    if (processed && (status == SULFUR_STATUS_INVALID_RANGE || status == SULFUR_STATUS_INVALID_ARGUMENT ||
+                        status == SULFUR_STATUS_UNSUPPORTED)) {
+                        audio_runtime_diagnostic(runtime,definition-runtime->mapping.definition,"children",
+                            "Audio graph has an invalid, cyclic, or oversized processing branch");
+                        status = SULFUR_STATUS_SUCCESS;
                     }
+                }
+                if (status == SULFUR_STATUS_RESOURCE_BUSY) {
+                    audio_capacity_diagnostic(runtime);
                     return SULFUR_STATUS_SUCCESS;
                 }
                 if (status != SULFUR_STATUS_SUCCESS) {
                     release_voices(runtime);
                     return status;
                 }
-                if (voice->sound != NULL) ++runtime->voice_count;
+                if (voice->sound != NULL || (voice->stream != NULL && voice->graph != NULL)) ++runtime->voice_count;
             }
         }
         if (pass == 0) {
             if (count == 0) return SULFUR_STATUS_SUCCESS;
-            const size_t capacity = runtime->root->audio->config.max_sounds;
-            runtime->voices = calloc(count <= capacity ? count : capacity + 1U,sizeof(*runtime->voices));
+            runtime->voices = calloc(count <= capacity ? count : capacity,sizeof(*runtime->voices));
             if (runtime->voices == NULL) {
                 runtime->voices_prepared = false;
                 return SULFUR_STATUS_ALLOCATION_FAILED;
@@ -15824,6 +16760,97 @@ static sulfur_status prepare_voices(sulfur_x3d_runtime *runtime)
         }
     }
     return SULFUR_STATUS_SUCCESS;
+}
+
+static sulfur_status step_audio_input(sulfur_x3d_runtime *runtime,struct x3d_runtime_voice *voice,double time,uint64_t frame)
+{
+    sulfur_time_sensor_state state;
+    sulfur_status status = sulfur_time_sensor_get(runtime->instance,voice->sensor,&state);
+    if (status != SULFUR_STATUS_SUCCESS) return status;
+    if (state.active && !voice->active && voice->decoder != NULL) status = restart_streamed_voice(voice);
+    if (status == SULFUR_STATUS_SUCCESS && state.active != voice->active)
+        status = state.active ? sulfur_audio_sound_start(voice->sound,frame) : sulfur_audio_sound_stop(voice->sound,frame);
+    const bool paused = state.active && state.paused;
+    if (status == SULFUR_STATUS_SUCCESS && paused != voice->paused)
+        status = paused ? sulfur_audio_sound_pause(voice->sound,frame) : sulfur_audio_sound_resume(voice->sound,frame);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        voice->active = state.active;
+        voice->paused = paused;
+        if (voice->decoder != NULL) status = feed_voice(voice,runtime->clips[voice->clip].loop);
+    }
+    if (status == SULFUR_STATUS_SUCCESS && !voice->stream_channels_announced &&
+        runtime->model->audio_clips[voice->clip].kind == AUDIO_STREAM) {
+        const uint32_t definition = runtime->model->audio_clips[voice->clip].definition+runtime->mapping.definition;
+        sulfur_audio_format format;
+        status = sulfur_audio_sound_get_format(voice->sound,&format);
+        for (uint32_t i = 0; i < runtime->model->node_count && status == SULFUR_STATUS_SUCCESS; ++i) {
+            if (runtime->model->route_nodes[i].definition != definition) continue;
+            status = emit_route_field(runtime,i,"channelCount",time,
+                &(const struct x3d_event_value){.count = 1,.scalar = {format.channel_count}});
+            break;
+        }
+        if (status == SULFUR_STATUS_SUCCESS) voice->stream_channels_announced = true;
+    }
+    return status;
+}
+
+static sulfur_status step_audio_processor(sulfur_x3d_runtime *runtime,const struct x3d_runtime_graph *graph,
+    struct x3d_graph_node *entry,double time,uint64_t frame)
+{
+    const struct x3d_sound *sound = &runtime->sounds[entry->group];
+    const struct x3d_audio_processor *processor = &sound->processor;
+    const bool timed = !sound->stream_destination && audio_processor_timed(processor->kind);
+    bool active = sound->enabled;
+    sulfur_status status = SULFUR_STATUS_SUCCESS;
+    if (timed) {
+        uint32_t sensor;
+        sulfur_time_sensor_state state;
+        status = sulfur_time_sensor_find(runtime->instance,entry->occurrence,&sensor);
+        if (status == SULFUR_STATUS_SUCCESS) status = sulfur_time_sensor_get(runtime->instance,sensor,&state);
+        if (status != SULFUR_STATUS_SUCCESS) return status;
+        active = active && state.active && !state.paused;
+    }
+    if ((!entry->controls_set || active != entry->processing) &&
+        (timed && processor->kind != SULFUR_AUDIO_NODE_GAIN)) {
+        status = sulfur_audio_node_set_bypass(entry->node,!active);
+    }
+    float gain = active ? processor->gain : sound->stream_destination ? 0.f : 1.f;
+    if (processor->kind == SULFUR_AUDIO_NODE_CHANNEL_SELECTOR &&
+        processor->selected_channel >= graph->channel_capacity) gain = 0;
+    if (status == SULFUR_STATUS_SUCCESS && entry->gain != NULL && (!entry->controls_set || gain != entry->applied_gain)) {
+        status = entry->controls_set ? sulfur_audio_node_set_param_at(entry->gain,SULFUR_AUDIO_PARAM_GAIN,gain,frame) :
+            sulfur_audio_node_set_param(entry->gain,SULFUR_AUDIO_PARAM_GAIN,gain);
+    }
+    if (status == SULFUR_STATUS_SUCCESS && processor->kind == SULFUR_AUDIO_NODE_COMPRESSOR) {
+        float reduction;
+        status = sulfur_audio_node_compressor_reduction(entry->node,&reduction);
+        if (status == SULFUR_STATUS_SUCCESS && (!entry->controls_set || reduction != entry->reduction)) {
+            for (uint32_t i = 0; i < runtime->model->node_count; ++i) {
+                if (runtime->model->route_nodes[i].definition == entry->definition) {
+                    status = emit_route_field(runtime,i,"reduction",time,
+                        &(const struct x3d_event_value){.count = 1,.scalar = {reduction}});
+                    break;
+                }
+            }
+            entry->reduction = reduction;
+        }
+    }
+    if (status == SULFUR_STATUS_SUCCESS && !entry->controls_set) {
+        for (uint32_t i = 0; i < runtime->model->node_count && status == SULFUR_STATUS_SUCCESS; ++i) {
+            if (runtime->model->route_nodes[i].definition != entry->definition) continue;
+            status = emit_route_field(runtime,i,"channelCount",time,
+                &(const struct x3d_event_value){.count = 1,.scalar = {entry->channels}});
+            if (status == SULFUR_STATUS_SUCCESS && processor->kind == SULFUR_AUDIO_NODE_GAIN)
+                status = emit_route_field(runtime,i,"tailTime",time,
+                    &(const struct x3d_event_value){.count = 1,.scalar = {0}});
+        }
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        entry->controls_set = true;
+        entry->processing = active;
+        entry->applied_gain = gain;
+    }
+    return status;
 }
 
 static sulfur_status update_voices(sulfur_x3d_runtime *runtime,double time)
@@ -15834,21 +16861,18 @@ static sulfur_status update_voices(sulfur_x3d_runtime *runtime,double time)
     const uint64_t frame = audio_frame(runtime->root->audio,time);
     for (uint32_t i = 0; i < runtime->voice_count && status == SULFUR_STATUS_SUCCESS; ++i) {
         struct x3d_runtime_voice *voice = &runtime->voices[i];
-        sulfur_time_sensor_state state;
-        status = sulfur_time_sensor_get(runtime->instance,voice->sensor,&state);
-        if (status != SULFUR_STATUS_SUCCESS) break;
-        if (state.active && !voice->active && voice->decoder != NULL) status = restart_streamed_voice(voice);
-        if (status == SULFUR_STATUS_SUCCESS && state.active && !voice->active)
-            status = sulfur_audio_sound_start(voice->sound,frame);
-        else if (!state.active && voice->active) status = sulfur_audio_sound_stop(voice->sound,frame);
-        const bool paused = state.active && state.paused;
-        if (status == SULFUR_STATUS_SUCCESS && paused != voice->paused)
-            status = paused ? sulfur_audio_sound_pause(voice->sound,frame) : sulfur_audio_sound_resume(voice->sound,frame);
-        voice->active = state.active;
-        voice->paused = paused;
-        if (status == SULFUR_STATUS_SUCCESS && voice->decoder != NULL)
-            status = feed_voice(voice,runtime->clips[voice->clip].loop);
-        if (status == SULFUR_STATUS_SUCCESS) {
+        if (voice->processing == NULL) {
+            status = step_audio_input(runtime,voice,time,frame);
+        } else {
+            struct x3d_runtime_graph *graph = voice->processing;
+            for (uint32_t j = 0; j < graph->count && status == SULFUR_STATUS_SUCCESS; ++j) {
+                struct x3d_graph_node *entry = &graph->nodes[j];
+                if (entry->source != NULL && entry->source->sound != NULL)
+                    status = step_audio_input(runtime,entry->source,time,frame);
+                else if (entry->group != UINT32_MAX) status = step_audio_processor(runtime,graph,entry,time,frame);
+            }
+        }
+        if (status == SULFUR_STATUS_SUCCESS && voice->element != NULL) {
             const sulfur_scene_audio_emitter emitter = sound_emitter(runtime,voice);
             status = sulfur_scene_audio_set_emitter(runtime->root->audio->bridge,voice->element,&emitter);
         }
@@ -15902,13 +16926,60 @@ static sulfur_status authored_audio_listener(sulfur_x3d_runtime *runtime,sulfur_
     return SULFUR_STATUS_SUCCESS;
 }
 
+static sulfur_status bind_acoustic_appearance(sulfur_x3d_runtime *runtime,sulfur_scene_acoustic_geometry **geometry)
+{
+    for (uint32_t i = 0; i < runtime->model->node_count; ++i) {
+        const struct x3d_route_node *node = &runtime->model->route_nodes[i];
+        const struct x3d_runtime_node *state = &runtime->nodes[i];
+        if (node->kind != ROUTE_ACOUSTIC || node->target_count == 0 || !active_scope(runtime,node->scope)) continue;
+        const bool enabled = state->acoustic_edited ? state->acoustic_enabled : node->binding->acoustic_enabled;
+        if (!enabled) continue;
+        sulfur_audio_acoustic_material material;
+        const float *coefficients = state->acoustic_edited ? state->acoustic_coefficients : node->binding->acoustic_coefficients;
+        sulfur_status status = sulfur_audio_acoustic_material_from_coefficients(coefficients[0],coefficients[1],
+            coefficients[2],coefficients[3],&material);
+        if (status != SULFUR_STATUS_SUCCESS) return status;
+        if (*geometry == NULL) {
+            sulfur_audio_acoustic_material transparent = {0};
+            for (uint32_t band = 0; band < SULFUR_AUDIO_ACOUSTIC_BANDS; ++band)
+                transparent.absorption[band] = transparent.transmission[band] = 1.f;
+            status = sulfur_scene_acoustic_geometry_create(runtime->instance,&transparent,geometry);
+        }
+        for (uint32_t j = 0; j < node->target_count && status == SULFUR_STATUS_SUCCESS; ++j)
+            status = sulfur_scene_acoustic_geometry_set_definition_material(*geometry,node->targets[j],&material);
+        if (status != SULFUR_STATUS_SUCCESS) return status;
+    }
+    for (uint32_t i = 0; i < runtime->inline_count; ++i) {
+        sulfur_x3d_runtime *mounted = runtime->nodes[runtime->inline_nodes[i]].inline_state->mounted;
+        if (mounted != NULL) {
+            const sulfur_status status = bind_acoustic_appearance(mounted,geometry);
+            if (status != SULFUR_STATUS_SUCCESS) return status;
+        }
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
 static sulfur_status update_audio(sulfur_x3d_runtime *runtime)
 {
     sulfur_scene_camera_pose pose;
     sulfur_audio_listener listener;
     bool found = false;
     runtime->audio->listener_gain = 1.f;
-    sulfur_status status = evaluated_sensor_camera(runtime,runtime->time,runtime->aspect,&pose);
+    sulfur_status status = SULFUR_STATUS_SUCCESS;
+    struct x3d_runtime_audio *audio = runtime->audio;
+    const uint64_t revision = sulfur_scene_instance_structure_revision(runtime->instance);
+    if (!audio->acoustics_prepared || revision != audio->acoustic_revision) {
+        sulfur_scene_acoustic_geometry *geometry = NULL;
+        status = bind_acoustic_appearance(runtime,&geometry);
+        if (status == SULFUR_STATUS_SUCCESS) status = sulfur_scene_audio_set_acoustics(audio->bridge,geometry,NULL);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            sulfur_scene_acoustic_geometry_destroy(audio->acoustics);
+            audio->acoustics = geometry;
+            audio->acoustics_prepared = true;
+            audio->acoustic_revision = revision;
+        } else sulfur_scene_acoustic_geometry_destroy(geometry);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) status = evaluated_sensor_camera(runtime,runtime->time,runtime->aspect,&pose);
     if (status == SULFUR_STATUS_SUCCESS) status = authored_audio_listener(runtime,&pose,&found);
     if (status == SULFUR_STATUS_SUCCESS) status = update_voices(runtime,runtime->time);
     if (status == SULFUR_STATUS_SUCCESS) status = sulfur_scene_audio_listener(runtime->audio->bridge,&pose,&listener);
@@ -16016,9 +17087,74 @@ sulfur_status sulfur_x3d_runtime_step(sulfur_x3d_runtime *runtime,double time,fl
     }
     if (status == SULFUR_STATUS_SUCCESS && runtime->initialized)
         status = sulfur_scene_instance_update_at(runtime->instance,runtime->time);
-    if (status == SULFUR_STATUS_SUCCESS && runtime->initialized && runtime->audio != NULL) status = update_audio(runtime);
+    if (status == SULFUR_STATUS_SUCCESS && runtime->initialized && runtime->audio != NULL) {
+        status = update_audio(runtime);
+        if (status == SULFUR_STATUS_SUCCESS) status = dispatch_routes(runtime);
+    }
     runtime->stepping = false;
     return status;
+}
+
+static sulfur_status render_audio_streams(sulfur_x3d_runtime *runtime,size_t max_frames)
+{
+    sulfur_status status = SULFUR_STATUS_SUCCESS;
+    for (uint32_t i = 0; i < runtime->voice_count && status == SULFUR_STATUS_SUCCESS; ++i) {
+        struct x3d_runtime_voice *voice = &runtime->voices[i];
+        if (voice->stream_buffer == NULL) continue;
+        size_t frames;
+        status = sulfur_audio_stream_writable(voice->stream,&frames);
+        if (status != SULFUR_STATUS_SUCCESS) return status;
+        if (frames > max_frames) frames = max_frames;
+        sulfur_audio_buffer_view buffer;
+        status = sulfur_audio_buffer_get_view(voice->stream_buffer,&buffer);
+        while (status == SULFUR_STATUS_SUCCESS && frames != 0) {
+            sulfur_audio_buffer_view block = buffer;
+            if (block.frames > frames) block.frames = frames;
+            status = sulfur_audio_graph_render(voice->graph,voice->stream_frame,&block);
+            size_t written = 0;
+            if (status == SULFUR_STATUS_SUCCESS) status = sulfur_audio_stream_write(voice->stream,&block,&written);
+            if (status == SULFUR_STATUS_SUCCESS && written != block.frames) status = SULFUR_STATUS_RESOURCE_BUSY;
+            voice->stream_frame += written;
+            frames -= written;
+        }
+    }
+    for (uint32_t i = 0; i < runtime->inline_count && status == SULFUR_STATUS_SUCCESS; ++i) {
+        sulfur_x3d_runtime *mounted = runtime->nodes[runtime->inline_nodes[i]].inline_state->mounted;
+        if (mounted != NULL) status = render_audio_streams(mounted,max_frames);
+    }
+    return status;
+}
+
+sulfur_status sulfur_x3d_runtime_render_streams(sulfur_x3d_runtime *runtime,size_t max_frames)
+{
+    if (runtime == NULL || runtime != runtime->root || runtime->audio == NULL || runtime->stepping)
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    return render_audio_streams(runtime,max_frames);
+}
+
+sulfur_status sulfur_x3d_runtime_analyser_data(sulfur_x3d_runtime *runtime,sulfur_x3d_node_ref target,
+    bool frequency,float *samples,size_t count)
+{
+    runtime = runtime_in_scope(runtime,target.scope);
+    if (runtime == NULL || samples == NULL || count == 0 || runtime->root->stepping)
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    const uint32_t scope = target.scope-runtime->scope_base;
+    for (uint32_t i = 0; i < runtime->model->node_count; ++i) {
+        const struct x3d_route_node *node = &runtime->model->route_nodes[i];
+        if (node->scope != scope || node->source != target.source_node || node->kind != ROUTE_AUDIO_PROCESSOR)
+            continue;
+        for (uint32_t j = 0; j < runtime->voice_count; ++j) {
+            const struct x3d_runtime_graph *graph = runtime->voices[j].processing;
+            if (graph == NULL) continue;
+            for (uint32_t k = 0; k < graph->count; ++k) {
+                const struct x3d_graph_node *entry = &graph->nodes[k];
+                if (entry->definition != node->definition) continue;
+                return frequency ? sulfur_audio_node_analyser_frequency_data(entry->node,samples,count) :
+                    sulfur_audio_node_analyser_time_data(entry->node,samples,count);
+            }
+        }
+    }
+    return SULFUR_STATUS_UNSUPPORTED;
 }
 
 static sulfur_status send_runtime_value(sulfur_x3d_runtime *runtime,sulfur_x3d_node_ref target,

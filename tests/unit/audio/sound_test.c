@@ -1,10 +1,12 @@
 #include <sulfur/audio.h>
+#include <sulfur/math.h>
 
 #include <math.h>
 #include <setjmp.h>
 #include <stdarg.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -480,6 +482,21 @@ static void test_sample_rate_and_pitch(void **state)
     sulfur_audio_sound_destroy(sound);
 }
 
+sulfur_status sulfur_matrix_multiply_tiled_resident(sulfur_math_context *context, const sulfur_matrix *a,
+                                                    const sulfur_matrix *b, sulfur_matrix *out, uint64_t tile_dim);
+
+static sulfur_status exercise_mixer_matrix(sulfur_math_context *context, const sulfur_matrix *a,
+                                            const sulfur_matrix *b, sulfur_matrix *out)
+{
+    if (context == NULL) {
+        return sulfur_matrix_multiply(NULL, a, b, out);
+    }
+    if (getenv("SULFUR_TEST_AUDIO_VULKAN") != NULL) {
+        return sulfur_matrix_multiply_tiled_resident(context, a, b, out, 64U);
+    }
+    return SULFUR_STATUS_DEVICE_LOST;
+}
+
 static void test_mixer(void **state)
 {
     (void)state;
@@ -508,6 +525,11 @@ static void test_mixer(void **state)
     assert_int_equal(count, 2U);
     assert_int_equal(sulfur_audio_mixer_set_gain(mixer, 0.5f), SULFUR_STATUS_SUCCESS);
 
+    sulfur_math_context *math = NULL;
+    assert_int_equal(sulfur_math_context_create(&math), SULFUR_STATUS_SUCCESS);
+    const sulfur_math_executor executor = {.context = math, .matrix_multiply = exercise_mixer_matrix};
+    assert_int_equal(sulfur_audio_mixer_set_acceleration(mixer, &executor), SULFUR_STATUS_SUCCESS);
+
     int16_t output[600];
     sulfur_audio_buffer_view view = {.format = format, .planes = {output}, .frames = 600U};
     assert_int_equal(sulfur_audio_mixer_render(mixer, 0U, &view), SULFUR_STATUS_SUCCESS);
@@ -524,6 +546,12 @@ static void test_mixer(void **state)
         assert_int_equal(output[frame], expected);
     }
     assert_int_equal(output[11], 32767);
+    if (getenv("SULFUR_TEST_AUDIO_VULKAN") != NULL) {
+        sulfur_math_diagnostics diagnostics;
+        assert_int_equal(sulfur_math_last_diagnostics(math, &diagnostics), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(diagnostics.path, SULFUR_MATH_EXECUTION_SCHEDULED);
+        printf("Mixer sum: %.3f ms on Vulkan\n", diagnostics.compute_device_seconds * 1000.0);
+    }
 
     sulfur_audio_format stereo = stereo_format(SULFUR_AUDIO_SAMPLE_F32, SULFUR_AUDIO_INTERLEAVED);
     float stereo_output[2];
@@ -539,6 +567,7 @@ static void test_mixer(void **state)
     assert_int_equal(sulfur_audio_mixer_remove(mixer, NULL), SULFUR_STATUS_INVALID_ARGUMENT);
     assert_int_equal(sulfur_audio_mixer_sound_count(NULL, &count), SULFUR_STATUS_INVALID_ARGUMENT);
     sulfur_audio_mixer_destroy(mixer);
+    sulfur_math_context_destroy(math);
     sulfur_audio_mixer_destroy(NULL);
 
     sulfur_audio_mixer *stereo_mixer = NULL;
@@ -689,20 +718,50 @@ static void test_stream_destination(void **state)
                      SULFUR_STATUS_INVALID_ARGUMENT);
     assert_int_equal(sulfur_audio_destination_create_stream(stream, 3U, &destination), SULFUR_STATUS_SUCCESS);
 
+    sulfur_audio_resource *resource = ramp_resource(20U);
+    sulfur_audio_sound *second = NULL;
+    assert_int_equal(sulfur_audio_sound_create(resource, &second), SULFUR_STATUS_SUCCESS);
+    sulfur_audio_resource_destroy(resource);
+    assert_int_equal(sulfur_audio_sound_start(second, 0U), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_sound_set_gain(second, 0.25f), SULFUR_STATUS_SUCCESS);
+    sulfur_audio_mixer_destroy(mixer);
+    assert_int_equal(sulfur_audio_mixer_create(&desc.format, 2U, &mixer), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_mixer_add(mixer, sound), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_mixer_add(mixer, second), SULFUR_STATUS_SUCCESS);
+    sulfur_math_context *math = NULL;
+    assert_int_equal(sulfur_math_context_create(&math), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_mixer_set_acceleration(mixer, sulfur_math_context_executor(math)),
+                     SULFUR_STATUS_SUCCESS);
+
+    size_t frames = 0U;
+    assert_int_equal(sulfur_audio_mixer_service_stream(mixer, destination, 9U, 3U, &frames),
+                     SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_audio_mixer_service_stream(mixer, destination, 8U, 9U, &frames),
+                     SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(frames, 0U);
     float rendered[5];
     sulfur_audio_buffer_view rendered_view = mono_view(rendered, 5U);
     for (size_t pass = 0U; pass < 4U; pass++) {
-        size_t frames = 0U;
-        assert_int_equal(sulfur_audio_mixer_render_to(mixer, destination, SIZE_MAX, &frames), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_audio_mixer_service_stream(mixer, destination, 8U, pass == 0U ? 8U : 3U, &frames),
+                         SULFUR_STATUS_SUCCESS);
         assert_int_equal(frames, pass == 0U ? 8U : 5U);
+        sulfur_math_diagnostics diagnostics;
+        assert_int_equal(sulfur_math_last_diagnostics(math, &diagnostics), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(diagnostics.path, pass == 0U ? SULFUR_MATH_EXECUTION_NONE : SULFUR_MATH_EXECUTION_NATIVE);
+        assert_int_equal(sulfur_audio_mixer_service_stream(mixer, destination, 8U, 3U, &frames),
+                         SULFUR_STATUS_SUCCESS);
+        assert_int_equal(frames, 0U);
         assert_int_equal(sulfur_audio_offline_render(stream, &rendered_view), SULFUR_STATUS_SUCCESS);
         for (size_t index = 0U; index < 5U; index++) {
             size_t timeline = pass * 5U + index;
-            float quantized = fminf(lrintf(ramp(timeline) * 32768.0f), 32767.0f) / 32768.0f;
+            float quantized = fminf(lrintf(1.25f * ramp(timeline) * 32768.0f), 32767.0f) / 32768.0f;
             float expected = timeline < 20U ? quantized : 0.0f;
             assert_float_equal(rendered[index], expected, 1e-6);
         }
     }
+    sulfur_audio_sound_destroy(second);
+    assert_int_equal(sulfur_audio_mixer_set_acceleration(mixer, NULL), SULFUR_STATUS_SUCCESS);
+    sulfur_math_context_destroy(math);
     sulfur_audio_destination_destroy(destination);
     sulfur_audio_context_destroy(context);
     sulfur_audio_mixer_destroy(mixer);

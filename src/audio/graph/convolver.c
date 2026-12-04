@@ -71,6 +71,7 @@ static void process_convolver(sulfur_audio_node *node, uint64_t frame)
         partitioned_convolution_push(convolution, channel,
                                      graph_channel(graph, input, channel < input->channel_count ? channel : 0U));
     }
+    partitioned_convolution_transform(convolution, graph->render_executor);
     uint32_t outputs = engine->response_channels == 1U ? input->channel_count : 2U;
     for (uint32_t channel = 0U; channel < outputs; channel++) {
         partitioned_convolution_begin_output(convolution);

@@ -142,6 +142,7 @@ struct sulfur_ray_query_state;
 struct sulfur_native_pool;
 
 struct sulfur_math_context {
+    sulfur_math_executor executor;
     sulfur_scheduler *scheduler;
     struct sulfur_scheduler_policy *policy;
     bool scheduler_unavailable;

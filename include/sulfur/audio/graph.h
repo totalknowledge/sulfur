@@ -32,6 +32,7 @@ typedef enum sulfur_audio_node_kind {
     SULFUR_AUDIO_NODE_COMPRESSOR,
     SULFUR_AUDIO_NODE_CONVOLVER,
     SULFUR_AUDIO_NODE_ANALYSER,
+    SULFUR_AUDIO_NODE_WAVESHAPER,
 } sulfur_audio_node_kind;
 
 typedef enum sulfur_audio_biquad_type {
@@ -125,6 +126,8 @@ sulfur_status sulfur_audio_graph_get_output(sulfur_audio_graph *graph, sulfur_au
 sulfur_status sulfur_audio_graph_collect(sulfur_audio_graph *graph, size_t *pending_nodes);
 sulfur_status sulfur_audio_graph_render(sulfur_audio_graph *graph, uint64_t frame,
                                         const sulfur_audio_buffer_view *destination);
+sulfur_status sulfur_audio_graph_render_accelerated(sulfur_audio_graph *graph, const sulfur_math_executor *executor,
+                                                    uint64_t frame, const sulfur_audio_buffer_view *destination);
 sulfur_status sulfur_audio_graph_generate(void *graph, uint64_t frame, const sulfur_audio_buffer_view *destination,
                                           size_t *frames_generated);
 
@@ -141,6 +144,9 @@ sulfur_status sulfur_audio_graph_create_biquad(sulfur_audio_graph *graph, sulfur
                                                sulfur_audio_node **node);
 sulfur_status sulfur_audio_graph_create_compressor(sulfur_audio_graph *graph, sulfur_audio_node **node);
 sulfur_status sulfur_audio_graph_create_convolver(sulfur_audio_graph *graph, sulfur_audio_node **node);
+sulfur_status sulfur_audio_graph_create_waveshaper(sulfur_audio_graph *graph, sulfur_audio_node **node);
+sulfur_status sulfur_audio_node_set_waveshaper_curve(sulfur_audio_node *node, const float *curve, size_t count);
+sulfur_status sulfur_audio_node_set_waveshaper_oversample(sulfur_audio_node *node, uint32_t factor);
 sulfur_status sulfur_audio_graph_create_analyser(sulfur_audio_graph *graph, sulfur_audio_node **node);
 sulfur_status sulfur_audio_graph_create_splitter(sulfur_audio_graph *graph, uint32_t output_count,
                                                  sulfur_audio_node **node);
@@ -150,6 +156,7 @@ sulfur_status sulfur_audio_graph_create_selector(sulfur_audio_graph *graph, uint
                                                  sulfur_audio_node **node);
 
 sulfur_status sulfur_audio_node_destroy(sulfur_audio_node *node);
+sulfur_status sulfur_audio_node_set_bypass(sulfur_audio_node *node, bool bypass);
 sulfur_status sulfur_audio_node_get_info(const sulfur_audio_node *node, sulfur_audio_node_info *info);
 sulfur_status sulfur_audio_periodic_wave_create(const float *real, const float *imaginary, size_t count,
                                                 bool normalize, sulfur_audio_periodic_wave **wave);
@@ -168,6 +175,7 @@ sulfur_status sulfur_audio_node_compressor_reduction(const sulfur_audio_node *no
 sulfur_status sulfur_audio_node_set_convolver(sulfur_audio_node *node, const sulfur_audio_resource *impulse,
                                               bool normalize);
 
+bool sulfur_audio_analyser_config_valid(const sulfur_audio_analyser_config *config);
 sulfur_status sulfur_audio_node_set_analyser(sulfur_audio_node *node, const sulfur_audio_analyser_config *config);
 sulfur_status sulfur_audio_node_get_analyser(const sulfur_audio_node *node, sulfur_audio_analyser_config *config);
 sulfur_status sulfur_audio_node_analyser_time_data(sulfur_audio_node *node, float *samples, size_t count);

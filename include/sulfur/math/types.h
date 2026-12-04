@@ -17,5 +17,6 @@ typedef enum sulfur_math_type {
 } sulfur_math_type;
 
 typedef struct sulfur_math_context sulfur_math_context;
+typedef struct sulfur_math_executor sulfur_math_executor;
 
 #endif

@@ -267,6 +267,9 @@ bool sulfur_x3d_runtime_take_anchor(sulfur_x3d_runtime *runtime, sulfur_x3d_anch
 typedef sulfur_status (*sulfur_x3d_audio_capture_fn)(void *user, const char *device_id,
     sulfur_audio_stream **stream);
 
+typedef sulfur_status (*sulfur_x3d_audio_stream_fn)(void *user, bool output, const char *device_id,
+    const char *const *identifiers, size_t identifier_count, sulfur_audio_stream **stream);
+
 typedef struct sulfur_x3d_audio_config {
     sulfur_audio_renderer *renderer;
     uint32_t sample_rate;
@@ -275,9 +278,14 @@ typedef struct sulfur_x3d_audio_config {
     sulfur_x3d_audio_capture_fn capture;
     void *capture_user;
     const char *destination_device_id;
+    sulfur_x3d_audio_stream_fn resolve_stream;
+    void *stream_user;
 } sulfur_x3d_audio_config;
 
 sulfur_status sulfur_x3d_runtime_enable_audio(sulfur_x3d_runtime *runtime, const sulfur_x3d_audio_config *config);
+sulfur_status sulfur_x3d_runtime_render_streams(sulfur_x3d_runtime *runtime, size_t max_frames);
+sulfur_status sulfur_x3d_runtime_analyser_data(sulfur_x3d_runtime *runtime, sulfur_x3d_node_ref node,
+    bool frequency, float *samples, size_t count);
 sulfur_status sulfur_x3d_runtime_enable_scripts(sulfur_x3d_runtime *runtime, const sulfur_x3d_script_config *config);
 sulfur_x3d_script_stats sulfur_x3d_runtime_script_stats(const sulfur_x3d_runtime *runtime);
 bool sulfur_x3d_runtime_scripts_pending(const sulfur_x3d_runtime *runtime);

@@ -105,6 +105,13 @@ sulfur_status sulfur_heat_diffusion_2d_f64(sulfur_math_context *context,
                                            uint32_t steps,
                                            sulfur_heat_boundary boundary);
 
+sulfur_status sulfur_acoustic_wave_2d_f32(sulfur_math_context *context, const float *current, const float *previous,
+                                         float *out, uint32_t width, uint32_t height, float speed,
+                                         float dx, float dy, float dt, uint32_t steps, sulfur_heat_boundary boundary);
+sulfur_status sulfur_acoustic_wave_2d_f64(sulfur_math_context *context, const double *current, const double *previous,
+                                         double *out, uint32_t width, uint32_t height, double speed,
+                                         double dx, double dy, double dt, uint32_t steps, sulfur_heat_boundary boundary);
+
 typedef struct sulfur_elastic_material {
     double youngs_modulus;
     double density;

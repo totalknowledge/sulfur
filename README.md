@@ -1625,6 +1625,34 @@ listener and falls back to the active viewpoint. HRTF playback uses the host's
 binaural renderer. Sulfur reports requests for Doppler processing or an authored
 interaural distance.
 
+#### Sound component coverage
+
+The following describes the XML loader and runtime against X3D 4.0 Sound
+§16.5 and Shape §12.4.1. It is a coverage audit, with remaining gaps called out
+below.
+
+| Nodes | Runtime coverage |
+| --- | --- |
+| `AudioClip`, `Sound` | Codec-backed playback, timed control, panning and attenuation. Long clips stream from their encoded resources. Device capacity determines how many voices play. Authored priority sorting and the `MovieTexture` sound source remain open. |
+| `AudioDestination`, `BufferAudioSource` | Speaker output and in-memory or codec-backed samples, including detune and loop regions. Output layout comes from the host. Reverse and zero-rate playback, live buffer or URL replacement, optional URL refresh, and discrete speaker destinations remain open. |
+| `SpatialSound`, `ListenerPointSource` | Shared distance and cone models, a host-provided HRTF renderer, and one authored or camera-tracking listener. Multiple listener outputs, explicit interaural distance and Doppler remain open. Doppler is optional at Sound level 2 and required at level 3. |
+| `OscillatorSource`, `PeriodicWave`, `MicrophoneSource` | Built-in and authored waveforms, source timing, oscillator frequency and detune, and host capture. Live waveform and capture-device replacement remain open. |
+| `ChannelMerger`, `ChannelSplitter`, `ChannelSelector` | Native channel ports, zero-based selection, and ordered splitter outputs connected to downstream nodes with `DEF` and `USE`. The merger uses one mono input per channel. The splitter uses discrete output ports. |
+| `Gain`, `Delay`, `BiquadFilter` | Signed linear gain, bounded fractional delays in seconds, and eight biquad types with native frequency, detune, Q and filter gain. `BiquadFilter.gain` is in decibels. `maxDelayTime` sets graph capacity at construction. |
+| `Convolver`, `DynamicsCompressor`, `WaveShaper` | Mono impulse responses, native compressor parameters and reduction events, and curve interpolation with NONE, 2X and 4X oversampling. Impulse and curve replacement through ROUTEs and authored tail-time control remain open. |
+| `Analyser` | Native pass-through and time-domain or decibel spectrum reads through `sulfur_x3d_runtime_analyser_data`. FFT size is a power of two from 32 through 32768. |
+| `StreamAudioSource`, `StreamAudioDestination` | Host-supplied streams resolved by `streamIdentifier`. The host calls `sulfur_x3d_runtime_render_streams` to fill the writable part of each destination, up to the requested number of frames. The host owns stream lifetimes and creates or authorizes the underlying media connection. Live reassignment and implicit WebRTC negotiation remain open. |
+| `AcousticProperties` | Coefficients on `Appearance` map into the shared Scene acoustic geometry for direct sound occlusion. The model validates the Audio energy budget. Coefficients are broadband, and the shared transmission model handles refraction as transmitted energy. Directional refraction and automatic reflection or reverb synthesis from X3D appearances remain open. |
+
+The runtime uses Scene time-dependent nodes for playback and processor
+start, stop, pause and resume events. Disabled or paused processors pass
+audio through. ROUTEs can change processor parameters, select channels and
+edit acoustic coefficients. Native parameter events use the X3D audio-frame
+clock. Topology is assembled from authored audio connections. Live graph
+rewiring, feedback between authored X3D nodes, and full per-instance channel
+count events remain open. The gaps above prevent a claim of complete Sound
+component conformance.
+
 ### X3D Interpolators
 
 The shared CPU Animation library samples scalar and Cartesian position keys,
@@ -4502,10 +4530,114 @@ callbacks, or create or destroy resources. Control changes will reach the
 real-time side through bounded, real-time-safe mechanisms. Playback samples
 already do: each stream has a lock-free single-producer, single-consumer
 queue that the backend's real-time thread drains, and processing graphs
-receive control changes through a bounded command queue. Processing threads
-are not implemented yet.
-Vulkan remains the only GPU execution foundation for future accelerated
-audio processing.
+receive control changes through a bounded command queue.
+
+Applications can drive `sulfur_audio_mixer_service_stream` from a producer
+thread or an application timer. It fills the existing playback queue up to
+the requested frame count and uses native mixing below the configured queue
+reserve. Schedule the producer often enough to maintain that reserve. The
+device callback drains the queue independently.
+
+For Vulkan acceleration, link Audio and Compute and create a
+`sulfur_math_context`. Pass its `sulfur_math_context_executor` to
+`sulfur_audio_mixer_set_acceleration`,
+`sulfur_audio_graph_render_accelerated`,
+`sulfur_audio_renderer_render_accelerated`, or
+`sulfur_scene_acoustic_geometry_trace_energy_accelerated`. Keep the context
+alive while its executor is in use and serialize use of each context. Pass
+`NULL` to the mixer setter to release its acceleration workspace. Run the
+accelerated calls on the producer thread or during offline rendering.
+
+The existing Math scheduler selects native or Vulkan execution for source
+mixing, batched forward FFTs in the graph convolver and binaural renderer,
+and batched FP64 triangle intersections for acoustic reflections. Inspect
+`sulfur_math_last_diagnostics` for the most recent Math operation.
+
+`sulfur_acoustic_wave_2d_f32` and `sulfur_acoustic_wave_2d_f64` advance a
+row-major pressure grid from two consecutive time levels. The output holds
+the last time level and can alias either input exactly. Supply sound
+speed in meters per second, cell spacing in meters, and the step duration in
+seconds. Stability requires `(speed * dt / dx)^2 + (speed * dt / dy)^2 <= 1`.
+Dirichlet boundaries keep the current edge pressure fixed and Neumann
+boundaries use zero normal pressure gradient. Vulkan keeps both time levels
+on the selected device across the step batch. With a `NULL` context, the
+same operation runs natively.
+
+The Audio and Scene acoustics tests accept
+`--test_env=SULFUR_TEST_AUDIO_VULKAN=1` to require Vulkan dispatch when
+checking numerical agreement with native execution.
+
+### Multimedia and remote audio
+
+Use `sulfur_audio_video_sync` with a fresh playback clock snapshot. Provide
+one audio frame and media timestamp that refer to the same instant, then
+pass each video's frame timestamp, duration, and the current monotonic time
+in nanoseconds. The result gives the presentation time and tells the video
+presenter to hold, present, or drop the frame. Refresh the anchor after a
+seek or timeline discontinuity. Include codec and renderer latency when
+anchoring remotely decoded audio.
+
+`sulfur_audio_encoder_record` drains up to the requested number of queued
+capture frames into any supported encoder. Capture and encoder formats
+share a sample rate and channel order. Their PCM sample type and layout
+may differ. Use `sulfur_audio_encoder_write` for rendered PCM. Call
+`sulfur_audio_encoder_finish` to get the file bytes, such as WAV, FLAC, or
+Ogg Opus. The bytes belong to the encoder. Record on the
+application thread and inspect the capture clock's `dropped_frames` for
+gaps caused by a full capture queue.
+
+Remote endpoints use `<sulfur/format/audio/opus.h>`. The application agrees
+on the stream ID, channel count, packet frame count, and whether the stream
+is positional. Use 48 kHz PCM with Front Center for mono or Front Left
+followed by Front Right for stereo. Packet durations are 2.5, 5, 10, and
+20 ms. Voice mode uses mono. Set the expected loss percentage with 10 or
+20 ms voice packets to enable Opus in-band FEC. Advertise the value from
+`sulfur_audio_opus_sender_get_latency` in the shared media clock setup when
+synchronizing remote video.
+
+1. Pass one PCM packet to `sulfur_audio_opus_sender_encode`, or use
+   `sulfur_audio_opus_sender_capture` to assemble it from a capture stream.
+   Use the first sample's media frame as the timestamp. Use the same frame
+   and capture stream on retries while a capture packet is accumulating.
+2. Send the resulting bytes as one WebTransport datagram. Pass the current
+   session's outgoing datagram size as the encode capacity. To multiplex
+   talkers or media tracks, route datagrams by
+   `sulfur_audio_opus_datagram_stream_id` and use one receiver per ID.
+3. Submit each received datagram with its local monotonic arrival time. The
+   receiver buffers up to 64 packet positions, starts after its configured
+   delay, and decodes in timestamp order. It attempts FEC from the next
+   timely packet and generates concealment when recovery is unavailable.
+4. Register the receiver's borrowed element with a 48 kHz renderer. Call
+   `sulfur_audio_opus_receiver_playout` with the local presentation time
+   and audio frame immediately before rendering the corresponding packet.
+   Render each packet before feeding the next. Use the returned media
+   frame and the local audio frame to maintain the synchronization anchor.
+   Reset the receiver to rebuffer after a discontinuity. Remove the element
+   from the renderer before destroying its receiver.
+
+Positional streams carry a mono source and a position in the application's
+shared Cartesian reference frame in meters. The receiver applies position
+updates at playout and keeps the latest position through packet loss. The
+existing object renderer handles listener-relative placement for speakers
+and headphones. Serialize packet ingestion, playout, and rendering on the
+producer side of the playback queue. The planned WebTransport backend
+will supply session establishment and datagram I/O.
+
+Each datagram begins with the following big-endian application header.
+
+| Byte offset | Field |
+| --- | --- |
+| 0 | Four bytes `SAO1` |
+| 4 | Unsigned 32-bit stream ID |
+| 8 | Unsigned 64-bit media frame at 48 kHz |
+| 16 | Unsigned 16-bit frames per packet |
+| 18 | Flags with bit 0 for positional mono and bit 1 for stereo |
+| 19 | Reserved byte set to zero |
+| 20 | Three signed 32-bit millimeter coordinates when positional |
+| 20 or 32 | One raw Opus packet through the end of the datagram |
+
+The application datagram is at most 1,200 bytes. A WebTransport session
+may report a smaller limit. [WebTransport datagrams](https://www.w3.org/TR/webtransport/)
 
 ### Timing and coordinates
 

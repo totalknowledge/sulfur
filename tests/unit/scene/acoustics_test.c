@@ -1,3 +1,4 @@
+#include <sulfur/math.h>
 #include <sulfur/math/transform.h>
 #include <sulfur/scene_acoustics.h>
 
@@ -6,6 +7,8 @@
 #include <stdarg.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
 
 #include <cmocka.h>
 
@@ -307,6 +310,38 @@ static void test_ray_traced_energy(void **state)
     double late = tail_energy(energies, 30U, 50U);
     assert_true(early > 0.0);
     assert_true(late > 0.0 && late < early);
+
+    sulfur_math_context *math = NULL;
+    assert_int_equal(sulfur_math_context_create(&math), SULFUR_STATUS_SUCCESS);
+    static float accelerated[50 * SULFUR_AUDIO_ACOUSTIC_BANDS];
+    assert_int_equal(sulfur_scene_acoustic_geometry_trace_energy_accelerated(
+                         room.geometry, sulfur_math_context_executor(math), source, listener, &desc, accelerated),
+                     SULFUR_STATUS_SUCCESS);
+    for (size_t index = 0U; index < 50U * SULFUR_AUDIO_ACOUSTIC_BANDS; index++) {
+        assert_float_equal(accelerated[index], energies[index], 1e-6);
+    }
+    sulfur_math_context_destroy(math);
+
+    if (getenv("SULFUR_TEST_AUDIO_VULKAN") != NULL) {
+        sulfur_scene_acoustic_ray_desc larger = desc;
+        larger.ray_count = 65536U;
+        larger.max_order = 0U;
+        float reference[50 * SULFUR_AUDIO_ACOUSTIC_BANDS];
+        assert_int_equal(sulfur_math_context_create(&math), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_scene_acoustic_geometry_trace_energy_accelerated(
+                             room.geometry, sulfur_math_context_executor(math), source, listener, &larger, accelerated),
+                         SULFUR_STATUS_SUCCESS);
+        sulfur_math_diagnostics diagnostics;
+        assert_int_equal(sulfur_math_last_diagnostics(math, &diagnostics), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(diagnostics.path, SULFUR_MATH_EXECUTION_SCHEDULED);
+        printf("Acoustic ray intersections: %.3f ms on Vulkan\n", diagnostics.compute_device_seconds * 1000.0);
+        assert_int_equal(sulfur_scene_acoustic_geometry_trace_energy(room.geometry, source, listener, &larger, reference),
+                         SULFUR_STATUS_SUCCESS);
+        for (size_t index = 0U; index < 50U * SULFUR_AUDIO_ACOUSTIC_BANDS; index++) {
+            assert_float_equal(accelerated[index], reference[index], 5e-6);
+        }
+        sulfur_math_context_destroy(math);
+    }
 
     sulfur_audio_acoustic_material dead = sulfur_audio_acoustic_material_default();
     for (uint32_t band = 0U; band < SULFUR_AUDIO_ACOUSTIC_BANDS; band++) {

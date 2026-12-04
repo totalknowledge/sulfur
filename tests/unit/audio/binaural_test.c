@@ -1,10 +1,12 @@
 #include <sulfur/audio/binaural.h>
+#include <sulfur/math.h>
 
 #include <math.h>
 #include <setjmp.h>
 #include <stdarg.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -67,7 +69,7 @@ static sulfur_audio_sound *impulse_sound(uint32_t channel_count, const float *le
     return sound;
 }
 
-static void render_ears(sulfur_audio_renderer *renderer, ears *heard)
+static bool render_ears(sulfur_audio_renderer *renderer, const sulfur_math_executor *executor, ears *heard)
 {
     sulfur_audio_buffer_view view = {.format = {.sample_type = SULFUR_AUDIO_SAMPLE_F32,
                                                 .layout = SULFUR_AUDIO_PLANAR,
@@ -76,14 +78,24 @@ static void render_ears(sulfur_audio_renderer *renderer, ears *heard)
                                                 .channels = {SULFUR_AUDIO_CHANNEL_FRONT_LEFT,
                                                              SULFUR_AUDIO_CHANNEL_FRONT_RIGHT}},
                                      .planes = {heard->left, heard->right}};
+    bool scheduled = false;
     for (size_t done = 0U; done < RENDER_FRAMES;) {
         size_t frames = RENDER_FRAMES - done < 100U ? RENDER_FRAMES - done : 100U;
         sulfur_audio_buffer_view part;
         view.frames = RENDER_FRAMES;
         assert_int_equal(sulfur_audio_buffer_view_slice(&view, done, frames, &part), SULFUR_STATUS_SUCCESS);
-        assert_int_equal(sulfur_audio_renderer_render(renderer, done, &part), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_audio_renderer_render_accelerated(renderer, executor, done, &part), SULFUR_STATUS_SUCCESS);
+        if (executor != NULL && !scheduled) {
+            sulfur_math_diagnostics diagnostics;
+            assert_int_equal(sulfur_math_last_diagnostics(executor->context, &diagnostics), SULFUR_STATUS_SUCCESS);
+            scheduled = diagnostics.path == SULFUR_MATH_EXECUTION_SCHEDULED;
+            if (scheduled && getenv("SULFUR_TEST_AUDIO_VULKAN") != NULL) {
+                printf("Binaural forward FFT batch: %.3f ms on Vulkan\n", diagnostics.compute_device_seconds * 1000.0);
+            }
+        }
         done += frames;
     }
+    return scheduled;
 }
 
 static double energy(const float *samples)
@@ -149,8 +161,8 @@ static void low_pass(const ears *heard, ears *smoothed)
     }
 }
 
-static void render_object_at(const sulfur_audio_hrtf *hrtf, const sulfur_audio_polar *position, sulfur_quatd head,
-                             ears *heard)
+static bool render_object_at(const sulfur_audio_hrtf *hrtf, const sulfur_audio_polar *position, sulfur_quatd head,
+                             const sulfur_math_executor *executor, ears *heard)
 {
     float level = 1.0f;
     sulfur_audio_sound *click = impulse_sound(1U, &level);
@@ -163,10 +175,11 @@ static void render_object_at(const sulfur_audio_hrtf *hrtf, const sulfur_audio_p
                      SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_audio_renderer_set_head_orientation(renderer, head), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_audio_renderer_add(renderer, object), SULFUR_STATUS_SUCCESS);
-    render_ears(renderer, heard);
+    bool scheduled = render_ears(renderer, executor, heard);
     sulfur_audio_renderer_destroy(renderer);
     sulfur_audio_element_destroy(object);
     sulfur_audio_sound_destroy(click);
+    return scheduled;
 }
 
 static void test_binaural_objects(void **state)
@@ -179,9 +192,23 @@ static void test_binaural_objects(void **state)
     sulfur_audio_polar left = {.azimuth_degrees = 90.0, .distance = 1.0};
     sulfur_audio_polar right = {.azimuth_degrees = -90.0, .distance = 1.0};
     sulfur_audio_polar front = {.distance = 1.0};
-    render_object_at(hrtf, &left, sulfur_quatd_identity(), &left_source);
-    render_object_at(hrtf, &right, sulfur_quatd_identity(), &right_source);
-    render_object_at(hrtf, &front, sulfur_quatd_identity(), &front_source);
+    render_object_at(hrtf, &left, sulfur_quatd_identity(), NULL, &left_source);
+    render_object_at(hrtf, &right, sulfur_quatd_identity(), NULL, &right_source);
+    render_object_at(hrtf, &front, sulfur_quatd_identity(), NULL, &front_source);
+
+    sulfur_math_context *math = NULL;
+    assert_int_equal(sulfur_math_context_create(&math), SULFUR_STATUS_SUCCESS);
+    static ears accelerated;
+    bool scheduled = render_object_at(hrtf, &left, sulfur_quatd_identity(), sulfur_math_context_executor(math),
+                                      &accelerated);
+    if (getenv("SULFUR_TEST_AUDIO_VULKAN") != NULL) {
+        assert_true(scheduled);
+    }
+    for (size_t frame = 0U; frame < RENDER_FRAMES; frame++) {
+        assert_float_equal(accelerated.left[frame], left_source.left[frame], 1e-5);
+        assert_float_equal(accelerated.right[frame], left_source.right[frame], 1e-5);
+    }
+    sulfur_math_context_destroy(math);
 
     assert_true(first_sound(left_source.left) >= SULFUR_AUDIO_BINAURAL_LATENCY_FRAMES);
     assert_true(10.0 * log10(energy(left_source.left) / energy(left_source.right)) > 3.0);
@@ -204,7 +231,7 @@ static void test_binaural_objects(void **state)
 
     static ears turned;
     sulfur_quatd look_left = {.y = sin(pi / 4.0), .w = cos(pi / 4.0)};
-    render_object_at(hrtf, &front, look_left, &turned);
+    render_object_at(hrtf, &front, look_left, NULL, &turned);
     for (size_t frame = 0U; frame < RENDER_FRAMES; frame++) {
         assert_float_equal(turned.left[frame], right_source.left[frame], 1e-3);
         assert_float_equal(turned.right[frame], right_source.right[frame], 1e-3);
@@ -212,7 +239,7 @@ static void test_binaural_objects(void **state)
 
     static ears inside;
     sulfur_audio_polar centre = {.azimuth_degrees = 90.0, .distance = 0.0};
-    render_object_at(hrtf, &centre, sulfur_quatd_identity(), &inside);
+    render_object_at(hrtf, &centre, sulfur_quatd_identity(), NULL, &inside);
     for (size_t frame = 0U; frame < RENDER_FRAMES; frame++) {
         assert_float_equal(inside.left[frame], inside.right[frame], 1e-4);
     }
@@ -257,7 +284,7 @@ static void test_binaural_channels_and_scenes(void **state)
     assert_int_equal(sulfur_audio_element_create_channel_based(bed, &channels), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_audio_renderer_add(renderer, channels), SULFUR_STATUS_SUCCESS);
     static ears heard;
-    render_ears(renderer, &heard);
+    render_ears(renderer, NULL, &heard);
     assert_true(energy(heard.left) > energy(heard.right) * 1.5);
     assert_int_equal(sulfur_audio_renderer_remove(renderer, channels), SULFUR_STATUS_SUCCESS);
 
@@ -269,7 +296,7 @@ static void test_binaural_channels_and_scenes(void **state)
     sulfur_audio_renderer *fresh = NULL;
     assert_int_equal(sulfur_audio_renderer_create_binaural(&desc, SAMPLE_RATE, 1U, &fresh), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_audio_renderer_add(fresh, omni_field), SULFUR_STATUS_SUCCESS);
-    render_ears(fresh, &heard);
+    render_ears(fresh, NULL, &heard);
     for (size_t frame = 0U; frame < RENDER_FRAMES; frame++) {
         float expected = frame == SULFUR_AUDIO_BINAURAL_LATENCY_FRAMES ? 0.5f : 0.0f;
         assert_float_equal(heard.left[frame], expected, 1e-6);
@@ -288,7 +315,7 @@ static void test_binaural_channels_and_scenes(void **state)
                      SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_audio_renderer_create_binaural(&desc, SAMPLE_RATE, 1U, &fresh), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_audio_renderer_add(fresh, field), SULFUR_STATUS_SUCCESS);
-    render_ears(fresh, &heard);
+    render_ears(fresh, NULL, &heard);
     assert_true(energy(heard.left) > energy(heard.right) * 2.0);
     sulfur_audio_renderer_destroy(fresh);
 

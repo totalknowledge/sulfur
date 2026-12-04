@@ -1,5 +1,7 @@
 #include "dsp_internal.h"
 
+#include <sulfur/math.h>
+
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -16,6 +18,7 @@ void partitioned_convolution_destroy(partitioned_convolution *convolution)
         return;
     }
     free(convolution->sum);
+    free(convolution->transformed);
     free(convolution->work);
     free(convolution->history);
     free(convolution->input_spectra);
@@ -26,7 +29,7 @@ void partitioned_convolution_destroy(partitioned_convolution *convolution)
 sulfur_status partitioned_convolution_create(uint32_t block_frames, size_t response_frames, uint32_t input_count,
                                              uint32_t response_count, partitioned_convolution **convolution)
 {
-    if (block_frames == 0U || block_frames > UINT32_MAX / 2U || input_count == 0U || response_count == 0U ||
+    if (block_frames == 0U || block_frames > (UINT32_C(1) << 30U) || input_count == 0U || response_count == 0U ||
         convolution == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
@@ -40,7 +43,8 @@ sulfur_status partitioned_convolution_create(uint32_t block_frames, size_t respo
     }
     uint32_t bins = size / 2U + 1U;
     uint32_t channels = input_count > response_count ? input_count : response_count;
-    if (partitions > UINT32_MAX || partitions > SIZE_MAX / sizeof(sulfur_complexf) / bins / channels) {
+    if (partitions > UINT32_MAX || partitions > SIZE_MAX / sizeof(sulfur_complexf) / bins / channels ||
+        input_count > SIZE_MAX / sizeof(sulfur_complexf) / size) {
         return SULFUR_STATUS_INVALID_RANGE;
     }
     partitioned_convolution *created = calloc(1, sizeof(*created));
@@ -57,10 +61,11 @@ sulfur_status partitioned_convolution_create(uint32_t block_frames, size_t respo
     created->responses = calloc(spectrum_count * response_count, sizeof(sulfur_complexf));
     created->input_spectra = calloc(spectrum_count * input_count, sizeof(sulfur_complexf));
     created->history = calloc((size_t)size * input_count, sizeof(float));
-    created->work = calloc(size, sizeof(sulfur_complexf));
+    created->work = calloc((size_t)size * input_count, sizeof(sulfur_complexf));
+    created->transformed = calloc((size_t)size * input_count, sizeof(sulfur_complexf));
     created->sum = calloc(size, sizeof(sulfur_complexf));
     if (created->responses == NULL || created->input_spectra == NULL || created->history == NULL ||
-        created->work == NULL || created->sum == NULL) {
+        created->work == NULL || created->transformed == NULL || created->sum == NULL) {
         partitioned_convolution_destroy(created);
         return SULFUR_STATUS_ALLOCATION_FAILED;
     }
@@ -97,12 +102,29 @@ void partitioned_convolution_push(partitioned_convolution *convolution, uint32_t
     float *history = convolution->history + (size_t)input * size;
     memmove(history, history + frames, (size_t)(size - frames) * sizeof(float));
     memcpy(history + size - frames, block, (size_t)frames * sizeof(float));
+    sulfur_complexf *work = convolution->work + (size_t)input * size;
     for (uint32_t index = 0U; index < size; index++) {
-        convolution->work[index] = (sulfur_complexf){history[index], 0.0f};
+        work[index] = (sulfur_complexf){history[index], 0.0f};
     }
-    sulfur_fft_1d_native_f32(convolution->work, convolution->work, size, SULFUR_FFT_FORWARD);
-    memcpy(spectrum(convolution, convolution->input_spectra, input, convolution->newest), convolution->work,
-           (size_t)convolution->bins * sizeof(sulfur_complexf));
+}
+
+void partitioned_convolution_transform(partitioned_convolution *convolution, const sulfur_math_executor *executor)
+{
+    uint32_t size = convolution->fft_frames;
+    sulfur_complexf *transformed = convolution->transformed;
+    if (executor == NULL || executor->fft_f32 == NULL ||
+        executor->fft_f32(executor->context, convolution->work, transformed, size, convolution->input_count,
+                           SULFUR_FFT_FORWARD) != SULFUR_STATUS_SUCCESS) {
+        transformed = convolution->work;
+        for (uint32_t input = 0; input < convolution->input_count; ++input) {
+            sulfur_complexf *work = transformed + (size_t)input * size;
+            sulfur_fft_1d_native_f32(work, work, size, SULFUR_FFT_FORWARD);
+        }
+    }
+    for (uint32_t input = 0; input < convolution->input_count; ++input) {
+        memcpy(spectrum(convolution, convolution->input_spectra, input, convolution->newest),
+               transformed + (size_t)input * size, (size_t)convolution->bins * sizeof(sulfur_complexf));
+    }
 }
 
 void partitioned_convolution_begin_output(partitioned_convolution *convolution)

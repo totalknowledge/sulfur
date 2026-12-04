@@ -1775,6 +1775,250 @@ static void test_mp3_silent_frames(void **state)
                      SULFUR_STATUS_UNSUPPORTED);
 }
 
+static void test_capture_recording(void **state)
+{
+    (void)state;
+    enum { FRAMES = 2113 };
+    const sulfur_audio_channel mono[] = {SULFUR_AUDIO_CHANNEL_FRONT_CENTER};
+    sulfur_audio_format pcm = make_format(SULFUR_AUDIO_SAMPLE_F32, SULFUR_AUDIO_PLANAR, 1U, mono);
+    sulfur_audio_format wav = make_format(SULFUR_AUDIO_SAMPLE_S16, SULFUR_AUDIO_INTERLEAVED, 1U, mono);
+    sulfur_audio_context *context;
+    assert_int_equal(sulfur_audio_context_create(&context), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_backend_initialize(context, sulfur_audio_offline_backend()), SULFUR_STATUS_SUCCESS);
+    sulfur_audio_capture_desc desc = {.format = pcm, .queue_frames = FRAMES};
+    sulfur_audio_stream *capture;
+    assert_int_equal(sulfur_audio_capture_create(context, &desc, &capture), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_stream_start(capture), SULFUR_STATUS_SUCCESS);
+    sulfur_audio_encoder *encoder;
+    assert_int_equal(sulfur_audio_encoder_create(sulfur_audio_wav_codec(), &wav, &encoder), SULFUR_STATUS_SUCCESS);
+    float samples[FRAMES];
+    for (size_t i = 0U; i < FRAMES; ++i) {
+        samples[i] = ((float)(i % 17U) - 8.0f) / 16.0f;
+    }
+    sulfur_audio_buffer_view view = {.format = pcm, .frames = FRAMES, .planes = {samples}};
+    size_t written;
+    assert_int_equal(sulfur_audio_encoder_record(encoder, capture, FRAMES, &written), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(written, 0U);
+    assert_int_equal(sulfur_audio_offline_capture(capture, &view), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_encoder_record(encoder, capture, 37U, &written), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(written, 37U);
+    assert_int_equal(sulfur_audio_stream_stop(capture), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_encoder_record(encoder, capture, SIZE_MAX, &written), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(written, FRAMES - 37U);
+
+    const void *bytes;
+    size_t size;
+    assert_int_equal(sulfur_audio_encoder_finish(encoder, &bytes, &size), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_encoder_record(encoder, capture, 1U, &written), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(written, 0U);
+    sulfur_audio_decoder *decoder;
+    assert_int_equal(sulfur_audio_decoder_open(wav_only(), 1U, bytes, size, &decoder), SULFUR_STATUS_SUCCESS);
+    float decoded[FRAMES];
+    view.planes[0] = decoded;
+    assert_int_equal(sulfur_audio_decoder_read(decoder, &view, &written), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(written, FRAMES);
+    assert_memory_equal(samples, decoded, sizeof(samples));
+    sulfur_audio_decoder_destroy(decoder);
+    sulfur_audio_encoder_destroy(encoder);
+    sulfur_audio_context_destroy(context);
+}
+
+static void test_remote_opus_voice(void **state)
+{
+    (void)state;
+    enum { PACKETS = 7, FRAMES = 960, DATAGRAM_BYTES = 180 };
+    const uint64_t first = UINT64_C(0xa010000000) + 10001U;
+    const uint64_t arrival = 1000000000U;
+    const uint64_t period = 20000000U;
+    const sulfur_audio_channel mono[] = {SULFUR_AUDIO_CHANNEL_FRONT_CENTER};
+    sulfur_audio_format pcm = make_format(SULFUR_AUDIO_SAMPLE_F32, SULFUR_AUDIO_INTERLEAVED, 1U, mono);
+    sulfur_audio_format output = make_format(SULFUR_AUDIO_SAMPLE_F32, SULFUR_AUDIO_PLANAR, 2U, stereo);
+    sulfur_audio_opus_stream_desc desc = {.stream_id = 42U, .channel_count = 1U, .packet_frames = FRAMES,
+                                           .positional = true};
+    sulfur_audio_opus_sender_options opts = {.bitrate = 16000U, .voice = true, .expected_loss_percent = 25U};
+    sulfur_audio_opus_sender *sender;
+    sulfur_audio_opus_receiver *receiver;
+    assert_int_equal(sulfur_audio_opus_sender_create(&desc, &opts, &sender), SULFUR_STATUS_SUCCESS);
+    uint32_t latency;
+    assert_int_equal(sulfur_audio_opus_sender_get_latency(sender, &latency), SULFUR_STATUS_SUCCESS);
+    assert_true(latency > 0U && latency < FRAMES);
+    assert_int_equal(sulfur_audio_opus_receiver_create(&desc, 2U, &receiver), SULFUR_STATUS_SUCCESS);
+    sulfur_audio_context *context;
+    sulfur_audio_stream *capture;
+    assert_int_equal(sulfur_audio_context_create(&context), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_backend_initialize(context, sulfur_audio_offline_backend()), SULFUR_STATUS_SUCCESS);
+    sulfur_audio_capture_desc capture_desc = {.format = pcm, .queue_frames = FRAMES};
+    assert_int_equal(sulfur_audio_capture_create(context, &capture_desc, &capture), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_stream_start(capture), SULFUR_STATUS_SUCCESS);
+    unsigned char packets[PACKETS][DATAGRAM_BYTES];
+    size_t sizes[PACKETS];
+    float samples[FRAMES];
+    sulfur_audio_buffer_view view = {.format = pcm, .frames = FRAMES, .planes = {samples}};
+    sulfur_vec3d left = {-0.5004, 0.0, -0.8663};
+    sulfur_vec3d right = {0.4996, 0.0, -0.8663};
+    for (size_t packet = 0U; packet < PACKETS; ++packet) {
+        for (size_t frame = 0U; frame < FRAMES; ++frame) {
+            double index = (double)(packet * FRAMES + frame);
+            samples[frame] = (float)(0.25 * sin(index * 0.05) + 0.1 * sin(index * 0.1));
+        }
+        uint64_t media_frame = first + packet * FRAMES;
+        if (packet == 0U) {
+            sulfur_audio_buffer_view half = view;
+            half.frames = FRAMES / 2U;
+            assert_int_equal(sulfur_audio_offline_capture(capture, &half), SULFUR_STATUS_SUCCESS);
+            assert_int_equal(sulfur_audio_opus_sender_capture(sender, capture, first, &left,
+                                                              packets[0], 30U, &sizes[0]), SULFUR_STATUS_INVALID_RANGE);
+            size_t readable;
+            assert_int_equal(sulfur_audio_stream_readable(capture, &readable), SULFUR_STATUS_SUCCESS);
+            assert_int_equal(readable, half.frames);
+            assert_int_equal(sulfur_audio_opus_sender_capture(sender, capture, first, &left,
+                                                              packets[0], DATAGRAM_BYTES, &sizes[0]),
+                             SULFUR_STATUS_RESOURCE_BUSY);
+            assert_int_equal(sizes[0], 0U);
+            assert_int_equal(sulfur_audio_opus_sender_capture(sender, capture, first + FRAMES, &left,
+                                                              packets[0], DATAGRAM_BYTES, &sizes[0]),
+                             SULFUR_STATUS_INVALID_ARGUMENT);
+            half.planes[0] = samples + half.frames;
+            assert_int_equal(sulfur_audio_offline_capture(capture, &half), SULFUR_STATUS_SUCCESS);
+            assert_int_equal(sulfur_audio_opus_sender_capture(sender, capture, first, &left,
+                                                              packets[0], DATAGRAM_BYTES, &sizes[0]),
+                             SULFUR_STATUS_SUCCESS);
+        } else {
+            assert_int_equal(sulfur_audio_opus_sender_encode(sender, media_frame, &view, packet <= 1U ? &left : &right,
+                                                             packets[packet], DATAGRAM_BYTES, &sizes[packet]),
+                             SULFUR_STATUS_SUCCESS);
+        }
+        assert_true(sizes[packet] <= DATAGRAM_BYTES);
+    }
+    size_t bytes;
+    assert_int_equal(sulfur_audio_opus_sender_encode(sender, first, &view, &left, packets[0], DATAGRAM_BYTES, &bytes),
+                     SULFUR_STATUS_INVALID_RANGE);
+    uint32_t id;
+    assert_int_equal(sulfur_audio_opus_datagram_stream_id(packets[0], sizes[0], &id), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(id, 42U);
+    assert_memory_equal(packets[0], "SAO1\0\0\0\x2a", 8);
+    assert_int_equal(sulfur_audio_opus_receiver_push(receiver, packets[0], 30U, arrival), SULFUR_STATUS_INVALID_ARGUMENT);
+    packets[0][19] = 1U;
+    assert_int_equal(sulfur_audio_opus_receiver_push(receiver, packets[0], sizes[0], arrival), SULFUR_STATUS_INVALID_ARGUMENT);
+    packets[0][19] = 0U;
+    assert_int_equal(sulfur_audio_opus_receiver_push(receiver, packets[1], sizes[1], arrival), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_opus_receiver_push(receiver, packets[0], sizes[0], arrival + 1U), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_opus_receiver_push(receiver, packets[0], sizes[0], arrival + 2U), SULFUR_STATUS_SUCCESS);
+    unsigned char outside[DATAGRAM_BYTES];
+    assert_int_equal(sulfur_audio_opus_sender_encode(sender, first + SULFUR_AUDIO_OPUS_JITTER_CAPACITY * FRAMES,
+                                                     &view, &left, outside, sizeof(outside), &bytes), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_opus_receiver_push(receiver, outside, bytes, arrival + 3U), SULFUR_STATUS_INVALID_RANGE);
+    assert_int_equal(sulfur_audio_opus_receiver_push(receiver, packets[3], sizes[3], arrival + period * 3U),
+                     SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_opus_receiver_push(receiver, packets[6], sizes[6], arrival + period * 6U),
+                     SULFUR_STATUS_SUCCESS);
+
+    sulfur_audio_layout layout;
+    assert_int_equal(sulfur_audio_layout_get_standard(SULFUR_AUDIO_LAYOUT_STEREO, &layout), SULFUR_STATUS_SUCCESS);
+    sulfur_audio_renderer *renderer;
+    sulfur_audio_element *element = sulfur_audio_opus_receiver_element(receiver);
+    sulfur_audio_sound *sound;
+    assert_int_equal(sulfur_audio_element_get_sound(element, &sound), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_renderer_create(&layout, 48000U, 1U, &renderer), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_renderer_add(renderer, element), SULFUR_STATUS_SUCCESS);
+    sulfur_audio_opus_playout playout;
+    uint64_t onset = arrival + 2U * period;
+    assert_int_equal(sulfur_audio_opus_receiver_playout(receiver, onset - 1U, 48000U, &playout), SULFUR_STATUS_RESOURCE_BUSY);
+    float ears[2][FRAMES];
+    sulfur_audio_buffer_view out = {.format = output, .frames = FRAMES, .planes = {ears[0], ears[1]}};
+    for (size_t packet = 0U; packet < PACKETS; ++packet) {
+        uint64_t audio_frame = 48000U + packet * FRAMES;
+        uint64_t presentation = onset + packet * period;
+        assert_int_equal(sulfur_audio_opus_receiver_playout(receiver, presentation, audio_frame, &playout),
+                         SULFUR_STATUS_SUCCESS);
+        assert_int_equal(playout.media_frame, first + packet * FRAMES);
+        if (packet == 2U || packet == 5U) {
+            assert_int_equal(playout.kind, SULFUR_AUDIO_OPUS_RECOVERED);
+        } else {
+            assert_int_equal(playout.kind, packet == 4U ? SULFUR_AUDIO_OPUS_CONCEALED : SULFUR_AUDIO_OPUS_RECEIVED);
+        }
+        assert_int_equal(sulfur_audio_opus_receiver_playout(receiver, presentation, audio_frame + FRAMES, &playout),
+                         SULFUR_STATUS_RESOURCE_BUSY);
+        sulfur_audio_sound_spatial spatial;
+        assert_int_equal(sulfur_audio_sound_get_spatial(sound, &spatial), SULFUR_STATUS_SUCCESS);
+        assert_float_equal(spatial.position[0], packet < 3U ? -0.5 : 0.5, 1e-9);
+        assert_float_equal(spatial.position[2], -0.866, 1e-9);
+        assert_int_equal(sulfur_audio_renderer_render(renderer, audio_frame, &out), SULFUR_STATUS_SUCCESS);
+        if (packet == 1U || packet == 6U) {
+            double energy[2] = {0};
+            for (size_t frame = FRAMES / 2U; frame < FRAMES; ++frame) {
+                energy[0] += (double)ears[0][frame] * ears[0][frame];
+                energy[1] += (double)ears[1][frame] * ears[1][frame];
+            }
+            size_t near = packet == 1U ? 0U : 1U;
+            assert_true(energy[near] > 0.01);
+            assert_true(energy[near] > energy[1U - near] * 4.0);
+        }
+    }
+    assert_int_equal(sulfur_audio_opus_receiver_push(receiver, packets[0], sizes[0], onset), SULFUR_STATUS_INVALID_RANGE);
+    assert_int_equal(sulfur_audio_opus_receiver_reset(receiver), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_opus_receiver_playout(receiver, onset, 0U, &playout), SULFUR_STATUS_RESOURCE_BUSY);
+    assert_int_equal(sulfur_audio_opus_receiver_push(receiver, packets[0], sizes[0], onset), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_opus_receiver_playout(receiver, onset + 2U * period, 48000U + PACKETS * FRAMES, &playout),
+                     SULFUR_STATUS_SUCCESS);
+    assert_int_equal(playout.media_frame, first);
+    sulfur_audio_renderer_destroy(renderer);
+    sulfur_audio_opus_receiver_destroy(receiver);
+    sulfur_audio_opus_sender_destroy(sender);
+    sulfur_audio_context_destroy(context);
+}
+
+static void test_remote_opus_stereo(void **state)
+{
+    (void)state;
+    enum { FRAMES = 480 };
+    sulfur_audio_opus_stream_desc desc = {.channel_count = 2U, .packet_frames = FRAMES};
+    sulfur_audio_opus_sender *sender;
+    sulfur_audio_opus_receiver *receiver;
+    assert_int_equal(sulfur_audio_opus_sender_create(&desc, NULL, &sender), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_opus_receiver_create(&desc, 0U, &receiver), SULFUR_STATUS_SUCCESS);
+    sulfur_audio_element *element = sulfur_audio_opus_receiver_element(receiver);
+    sulfur_audio_element_kind kind;
+    assert_int_equal(sulfur_audio_element_get_kind(element, &kind), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(kind, SULFUR_AUDIO_ELEMENT_CHANNEL_BASED);
+    sulfur_audio_sound *sound;
+    assert_int_equal(sulfur_audio_element_get_sound(element, &sound), SULFUR_STATUS_SUCCESS);
+    int16_t samples[FRAMES * 2U];
+    float output[FRAMES * 2U];
+    sulfur_audio_buffer_view input = {.format = make_format(SULFUR_AUDIO_SAMPLE_S16, SULFUR_AUDIO_INTERLEAVED, 2U, stereo),
+                                      .frames = FRAMES, .planes = {samples}};
+    sulfur_audio_buffer_view out = {.format = make_format(SULFUR_AUDIO_SAMPLE_F32, SULFUR_AUDIO_INTERLEAVED, 2U, stereo),
+                                    .frames = FRAMES, .planes = {output}};
+    unsigned char packet[SULFUR_AUDIO_OPUS_MAX_DATAGRAM_SIZE];
+    for (size_t block = 0U; block < 4U; ++block) {
+        for (size_t frame = 0U; frame < FRAMES; ++frame) {
+            samples[frame * 2U] = (int16_t)(9000.0 * sin((double)(block * FRAMES + frame) * 0.05));
+            samples[frame * 2U + 1U] = 0;
+        }
+        size_t bytes;
+        assert_int_equal(sulfur_audio_opus_sender_encode(sender, block * FRAMES, &input, NULL,
+                                                         packet, sizeof(packet), &bytes), SULFUR_STATUS_SUCCESS);
+        uint64_t arrival = 10000000U * block;
+        assert_int_equal(sulfur_audio_opus_receiver_push(receiver, packet, bytes, arrival), SULFUR_STATUS_SUCCESS);
+        sulfur_audio_opus_playout playout;
+        assert_int_equal(sulfur_audio_opus_receiver_playout(receiver, arrival, block * FRAMES, &playout),
+                         SULFUR_STATUS_SUCCESS);
+        assert_int_equal(playout.kind, SULFUR_AUDIO_OPUS_RECEIVED);
+        assert_int_equal(sulfur_audio_sound_render(sound, block * FRAMES, &out), SULFUR_STATUS_SUCCESS);
+    }
+    double energy[2] = {0};
+    for (size_t frame = 0U; frame < FRAMES; ++frame) {
+        for (size_t channel = 0U; channel < 2U; ++channel) {
+            float sample = output[frame * 2U + channel];
+            energy[channel] += (double)sample * sample;
+        }
+    }
+    assert_true(energy[0] > 0.1);
+    assert_true(energy[0] > 4.0 * energy[1]);
+    sulfur_audio_opus_receiver_destroy(receiver);
+    sulfur_audio_opus_sender_destroy(sender);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
@@ -1791,6 +2035,9 @@ int main(void)
         cmocka_unit_test(test_midi_decoding),
         cmocka_unit_test(test_vorbis_round_trip),
         cmocka_unit_test(test_opus_round_trip),
+        cmocka_unit_test(test_capture_recording),
+        cmocka_unit_test(test_remote_opus_voice),
+        cmocka_unit_test(test_remote_opus_stereo),
         cmocka_unit_test(test_flac_lossless),
         cmocka_unit_test(test_aac_round_trip),
         cmocka_unit_test(test_aac_transients),

@@ -1,4 +1,6 @@
-#include <sulfur/audio.h>
+#include "audio_internal.h"
+
+#include <sulfur/math.h>
 
 #include <math.h>
 #include <stdlib.h>
@@ -13,6 +15,10 @@ struct sulfur_audio_mixer {
     size_t sound_capacity;
     sulfur_audio_buffer *mix;
     sulfur_audio_buffer_view mix_view;
+    const sulfur_math_executor *executor;
+    float *mix_inputs;
+    float *mix_weights;
+    float *mix_output;
     float gain;
 };
 
@@ -65,6 +71,7 @@ void sulfur_audio_mixer_destroy(sulfur_audio_mixer *mixer)
         return;
     }
     sulfur_audio_buffer_destroy(mixer->mix);
+    free(mixer->mix_inputs);
     free(mixer->sounds);
     free(mixer);
 }
@@ -125,6 +132,74 @@ sulfur_status sulfur_audio_mixer_set_gain(sulfur_audio_mixer *mixer, float gain)
     return SULFUR_STATUS_SUCCESS;
 }
 
+sulfur_status sulfur_audio_mixer_set_acceleration(sulfur_audio_mixer *mixer, const sulfur_math_executor *executor)
+{
+    if (mixer == NULL || (executor != NULL && executor->matrix_multiply == NULL)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (executor == NULL) {
+        free(mixer->mix_inputs);
+        mixer->mix_inputs = NULL;
+        mixer->mix_weights = NULL;
+        mixer->mix_output = NULL;
+    } else if (mixer->mix_inputs == NULL) {
+        size_t samples = MIXER_CHUNK_FRAMES * mixer->format.channel_count;
+        if (mixer->sound_capacity > (SIZE_MAX / sizeof(float) - samples) / (samples + 1U)) {
+            return SULFUR_STATUS_INVALID_RANGE;
+        }
+        size_t input_samples = mixer->sound_capacity * samples;
+        float *workspace = malloc((input_samples + mixer->sound_capacity + samples) * sizeof(*workspace));
+        if (workspace == NULL) {
+            return SULFUR_STATUS_ALLOCATION_FAILED;
+        }
+        mixer->mix_inputs = workspace;
+        mixer->mix_weights = workspace + input_samples;
+        mixer->mix_output = mixer->mix_weights + mixer->sound_capacity;
+        for (size_t i = 0; i < mixer->sound_capacity; ++i) {
+            mixer->mix_weights[i] = 1.0f;
+        }
+    }
+    mixer->executor = executor;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static sulfur_status mix_sources(sulfur_audio_mixer *mixer, uint64_t frame, const sulfur_audio_buffer_view *mix,
+                                 bool accelerate)
+{
+    sulfur_status first_failure = SULFUR_STATUS_SUCCESS;
+    size_t samples = mix->frames * mix->format.channel_count;
+    for (size_t index = 0; index < mixer->sound_count; ++index) {
+        sulfur_audio_buffer_view target = *mix;
+        if (accelerate) {
+            float *input = mixer->mix_inputs + index * samples;
+            for (uint32_t channel = 0; channel < target.format.channel_count; ++channel) {
+                target.planes[channel] = input + channel * mix->frames;
+            }
+            sulfur_audio_buffer_view_silence(&target);
+        }
+        sulfur_status status = sulfur_audio_sound_mix(mixer->sounds[index], frame, &target);
+        if (first_failure == SULFUR_STATUS_SUCCESS) {
+            first_failure = status;
+        }
+    }
+    if (accelerate) {
+        sulfur_matrix weights, inputs, output;
+        sulfur_matrix_view(1U, mixer->sound_count, SULFUR_MATH_F32, mixer->mix_weights, &weights);
+        sulfur_matrix_view(mixer->sound_count, samples, SULFUR_MATH_F32, mixer->mix_inputs, &inputs);
+        sulfur_matrix_view(1U, samples, SULFUR_MATH_F32, mixer->mix_output, &output);
+        if (mixer->executor->matrix_multiply(mixer->executor->context, &weights, &inputs, &output) != SULFUR_STATUS_SUCCESS) {
+            sulfur_status status = mixer->executor->matrix_multiply(NULL, &weights, &inputs, &output);
+            if (status != SULFUR_STATUS_SUCCESS) {
+                return status;
+            }
+        }
+        for (uint32_t channel = 0; channel < mix->format.channel_count; ++channel) {
+            memcpy(mix->planes[channel], mixer->mix_output + channel * mix->frames, mix->frames * sizeof(float));
+        }
+    }
+    return first_failure;
+}
+
 static void scale_mix(const sulfur_audio_buffer_view *mix, float gain)
 {
     if (gain == 1.0f) {
@@ -138,8 +213,8 @@ static void scale_mix(const sulfur_audio_buffer_view *mix, float gain)
     }
 }
 
-sulfur_status sulfur_audio_mixer_render(sulfur_audio_mixer *mixer, uint64_t frame,
-                                        const sulfur_audio_buffer_view *destination)
+sulfur_status sulfur_audio_mix_block(sulfur_audio_mixer *mixer, uint64_t frame,
+                                      const sulfur_audio_buffer_view *destination, bool allow_acceleration)
 {
     if (mixer == NULL || destination == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
@@ -155,6 +230,7 @@ sulfur_status sulfur_audio_mixer_render(sulfur_audio_mixer *mixer, uint64_t fram
         return SULFUR_STATUS_INVALID_RANGE;
     }
     sulfur_status first_failure = SULFUR_STATUS_SUCCESS;
+    bool accelerate = allow_acceleration && mixer->executor != NULL && mixer->sound_count > 1U;
     for (size_t done = 0U; done < destination->frames;) {
         size_t frames = destination->frames - done < MIXER_CHUNK_FRAMES ? destination->frames - done
                                                                           : MIXER_CHUNK_FRAMES;
@@ -163,15 +239,19 @@ sulfur_status sulfur_audio_mixer_render(sulfur_audio_mixer *mixer, uint64_t fram
         sulfur_audio_buffer_view_slice(&mixer->mix_view, 0U, frames, &mix);
         sulfur_audio_buffer_view_slice(destination, done, frames, &part);
         sulfur_audio_buffer_view_silence(&mix);
-        for (size_t index = 0U; index < mixer->sound_count; index++) {
-            status = sulfur_audio_sound_mix(mixer->sounds[index], frame + done, &mix);
-            if (first_failure == SULFUR_STATUS_SUCCESS) {
-                first_failure = status;
-            }
+        status = mix_sources(mixer, frame + done, &mix, accelerate);
+        if (first_failure == SULFUR_STATUS_SUCCESS) {
+            first_failure = status;
         }
         scale_mix(&mix, mixer->gain);
         sulfur_audio_buffer_view_convert(&mix, &part);
         done += frames;
     }
     return first_failure;
+}
+
+sulfur_status sulfur_audio_mixer_render(sulfur_audio_mixer *mixer, uint64_t frame,
+                                        const sulfur_audio_buffer_view *destination)
+{
+    return sulfur_audio_mix_block(mixer, frame, destination, true);
 }

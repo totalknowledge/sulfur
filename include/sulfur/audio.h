@@ -140,6 +140,17 @@ typedef struct sulfur_audio_clock {
     bool timed;
 } sulfur_audio_clock;
 
+typedef enum sulfur_audio_video_action {
+    SULFUR_AUDIO_VIDEO_HOLD,
+    SULFUR_AUDIO_VIDEO_PRESENT,
+    SULFUR_AUDIO_VIDEO_DROP,
+} sulfur_audio_video_action;
+
+typedef struct sulfur_audio_video_sync_result {
+    uint64_t presentation_ns;
+    sulfur_audio_video_action action;
+} sulfur_audio_video_sync_result;
+
 sulfur_status sulfur_audio_format_validate(const sulfur_audio_format *format);
 bool sulfur_audio_format_equal(const sulfur_audio_format *first, const sulfur_audio_format *second);
 sulfur_status sulfur_audio_sample_size(sulfur_audio_sample_type sample_type, size_t *bytes);
@@ -408,6 +419,8 @@ sulfur_status sulfur_audio_renderer_remove(sulfur_audio_renderer *renderer, sulf
 sulfur_status sulfur_audio_renderer_element_count(const sulfur_audio_renderer *renderer, size_t *count);
 sulfur_status sulfur_audio_renderer_render(sulfur_audio_renderer *renderer, uint64_t frame,
                                            const sulfur_audio_buffer_view *destination);
+sulfur_status sulfur_audio_renderer_render_accelerated(sulfur_audio_renderer *renderer, const sulfur_math_executor *executor,
+                                                       uint64_t frame, const sulfur_audio_buffer_view *destination);
 
 typedef struct sulfur_audio_renderer_group sulfur_audio_renderer_group;
 
@@ -456,6 +469,7 @@ sulfur_status sulfur_audio_mixer_add(sulfur_audio_mixer *mixer, sulfur_audio_sou
 sulfur_status sulfur_audio_mixer_remove(sulfur_audio_mixer *mixer, sulfur_audio_sound *sound);
 sulfur_status sulfur_audio_mixer_sound_count(const sulfur_audio_mixer *mixer, size_t *count);
 sulfur_status sulfur_audio_mixer_set_gain(sulfur_audio_mixer *mixer, float gain);
+sulfur_status sulfur_audio_mixer_set_acceleration(sulfur_audio_mixer *mixer, const sulfur_math_executor *executor);
 sulfur_status sulfur_audio_mixer_render(sulfur_audio_mixer *mixer, uint64_t frame,
                                         const sulfur_audio_buffer_view *destination);
 
@@ -478,6 +492,9 @@ sulfur_status sulfur_audio_destination_writable(const sulfur_audio_destination *
                                                 size_t *frames);
 sulfur_status sulfur_audio_mixer_render_to(sulfur_audio_mixer *mixer, sulfur_audio_destination *destination,
                                            size_t max_frames, size_t *frames_rendered);
+sulfur_status sulfur_audio_mixer_service_stream(sulfur_audio_mixer *mixer, sulfur_audio_destination *destination,
+                                                size_t target_frames, size_t native_below_frames,
+                                                size_t *frames_rendered);
 
 sulfur_status sulfur_audio_context_create(sulfur_audio_context **context);
 void sulfur_audio_context_destroy(sulfur_audio_context *context);
@@ -526,6 +543,9 @@ sulfur_status sulfur_audio_clock_frame_at(const sulfur_audio_clock *clock, uint6
                                           uint64_t *frame);
 sulfur_status sulfur_audio_clock_time_at(const sulfur_audio_clock *clock, uint64_t frame,
                                          uint64_t *monotonic_ns);
+sulfur_status sulfur_audio_video_sync(const sulfur_audio_clock *clock, uint64_t audio_anchor_frame,
+                                      uint64_t media_anchor_ns, uint64_t video_pts_ns, uint64_t video_duration_ns,
+                                      uint64_t now_ns, sulfur_audio_video_sync_result *result);
 
 const sulfur_audio_backend *sulfur_audio_offline_backend(void);
 

@@ -1,10 +1,12 @@
 #include <sulfur/audio/graph.h>
+#include <sulfur/math.h>
 
 #include <math.h>
 #include <setjmp.h>
 #include <stdarg.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -691,6 +693,33 @@ static void test_gain(void **state)
     sulfur_audio_graph_destroy(graph);
 }
 
+static void test_waveshaper(void **state)
+{
+    (void)state;
+    sulfur_audio_graph *graph = create_graph(mono_format(),2,2);
+    sulfur_audio_node *constant, *shaper;
+    assert_int_equal(sulfur_audio_graph_create_constant(graph,&constant),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_node_set_param(constant,SULFUR_AUDIO_PARAM_OFFSET,0.5f),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_node_start(constant,0),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_graph_create_waveshaper(graph,&shaper),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_node_connect(constant,0,shaper,0),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_node_connect(shaper,0,output_of(graph),0),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_node_set_waveshaper_curve(shaper,(const float[]){1,0,-1},3),SULFUR_STATUS_SUCCESS);
+    float samples[512];
+    render_mono(graph,0,samples,512);
+    assert_float_equal(samples[0],-0.5f,1e-6);
+    for (uint32_t factor = 2; factor <= 4; factor *= 2) {
+        assert_int_equal(sulfur_audio_node_set_waveshaper_oversample(shaper,factor),SULFUR_STATUS_SUCCESS);
+        render_mono(graph,(uint64_t)(factor/2)*512,samples,512);
+        assert_float_equal(samples[0],0.f,1e-6);
+        assert_float_equal(samples[511],-0.5f,1e-5);
+    }
+    assert_int_equal(sulfur_audio_node_set_bypass(shaper,true),SULFUR_STATUS_SUCCESS);
+    render_mono(graph,1536,samples,512);
+    assert_float_equal(samples[0],0.5f,1e-6);
+    sulfur_audio_graph_destroy(graph);
+}
+
 static void test_delay(void **state)
 {
     (void)state;
@@ -1112,6 +1141,9 @@ static void test_convolution_matches_direct_sum(void **state)
         response[frame] = response_value(frame);
     }
     sulfur_audio_resource *resource = response_resource(response, 1U, RESPONSE, RATE);
+    sulfur_math_context *math = NULL;
+    assert_int_equal(sulfur_math_context_create(&math), SULFUR_STATUS_SUCCESS);
+    bool scheduled = false;
     static const uint32_t blocks[] = {0U, 100U};
     for (size_t block = 0U; block < sizeof(blocks) / sizeof(blocks[0]); block++) {
         sulfur_audio_graph_desc desc = {
@@ -1128,7 +1160,22 @@ static void test_convolution_matches_direct_sum(void **state)
         assert_int_equal(sulfur_audio_node_connect(convolver, 0U, output_of(graph), 0U), SULFUR_STATUS_SUCCESS);
         static float samples[FRAMES];
         render_mono(graph, 0U, samples, 777U);
-        render_mono(graph, 777U, samples + 777, FRAMES - 777U);
+        for (size_t done = 777U; done < FRAMES;) {
+            sulfur_audio_buffer_view tail = {.format = mono_format(), .planes = {samples + done},
+                                              .frames = FRAMES - done < 64U ? FRAMES - done : 64U};
+            assert_int_equal(sulfur_audio_graph_render_accelerated(graph, sulfur_math_context_executor(math),
+                                                                   done, &tail), SULFUR_STATUS_SUCCESS);
+            if (!scheduled) {
+                sulfur_math_diagnostics diagnostics;
+                assert_int_equal(sulfur_math_last_diagnostics(math, &diagnostics), SULFUR_STATUS_SUCCESS);
+                scheduled = diagnostics.path == SULFUR_MATH_EXECUTION_SCHEDULED;
+                if (scheduled && getenv("SULFUR_TEST_AUDIO_VULKAN") != NULL) {
+                    printf("Convolver forward FFT batch: %.3f ms on Vulkan\n",
+                           diagnostics.compute_device_seconds * 1000.0);
+                }
+            }
+            done += tail.frames;
+        }
         for (size_t frame = 0U; frame < FRAMES; frame++) {
             double expected = 0.0;
             for (size_t tap = 0U; tap < RESPONSE && tap <= frame; tap++) {
@@ -1141,6 +1188,10 @@ static void test_convolution_matches_direct_sum(void **state)
         sulfur_audio_graph_destroy(graph);
         sulfur_audio_sound_destroy(sound);
     }
+    if (getenv("SULFUR_TEST_AUDIO_VULKAN") != NULL) {
+        assert_true(scheduled);
+    }
+    sulfur_math_context_destroy(math);
     sulfur_audio_resource_destroy(resource);
 }
 
@@ -1525,6 +1576,7 @@ int main(void)
         cmocka_unit_test(test_channel_mixing),
         cmocka_unit_test(test_speaker_up_mixing),
         cmocka_unit_test(test_gain),
+        cmocka_unit_test(test_waveshaper),
         cmocka_unit_test(test_delay),
         cmocka_unit_test(test_feedback_delay),
         cmocka_unit_test(test_sine_oscillator),

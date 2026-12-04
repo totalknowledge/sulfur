@@ -150,6 +150,11 @@ static analyser_node *analyser_of(const sulfur_audio_node *node, sulfur_status *
     return node->state;
 }
 
+bool sulfur_audio_analyser_config_valid(const sulfur_audio_analyser_config *config)
+{
+    return config != NULL && valid_config(config);
+}
+
 sulfur_status sulfur_audio_node_set_analyser(sulfur_audio_node *node, const sulfur_audio_analyser_config *config)
 {
     sulfur_status status = SULFUR_STATUS_SUCCESS;
@@ -157,7 +162,7 @@ sulfur_status sulfur_audio_node_set_analyser(sulfur_audio_node *node, const sulf
     if (analyser == NULL) {
         return status;
     }
-    if (config == NULL || !valid_config(config)) {
+    if (!sulfur_audio_analyser_config_valid(config)) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     if (config->fft_size != analyser->config.fft_size) {

@@ -1,5 +1,6 @@
 #include <sulfur/audio/acoustics.h>
 #include <sulfur/audio/physical.h>
+#include <sulfur/math.h>
 #include <sulfur/math/arithmetic.h>
 
 #include <math.h>
@@ -7,6 +8,8 @@
 #include <stdarg.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
 
 #include <cmocka.h>
 
@@ -272,6 +275,60 @@ static void test_physical_synthesis(void **state)
     assert_null(rejected);
 }
 
+static void test_acoustic_wave(void **state)
+{
+    (void)state;
+    float impulse[25] = {[12] = 1.0f};
+    float step[25];
+    assert_int_equal(sulfur_acoustic_wave_2d_f32(NULL, impulse, impulse, step, 5U, 5U,
+                                                1.0f, 1.0f, 1.0f, 0.25f, 1U, SULFUR_HEAT_BC_DIRICHLET),
+                     SULFUR_STATUS_SUCCESS);
+    for (size_t index = 0; index < 25U; ++index) {
+        float expected = index == 12U ? 0.75f :
+            (index == 7U || index == 11U || index == 13U || index == 17U ? 0.0625f : 0.0f);
+        assert_float_equal(step[index], expected, 0.0f);
+    }
+    assert_int_equal(sulfur_acoustic_wave_2d_f32(NULL, impulse, impulse, impulse, 5U, 5U,
+                                                1.0f, 1.0f, 1.0f, 0.25f, 1U, SULFUR_HEAT_BC_DIRICHLET),
+                     SULFUR_STATUS_SUCCESS);
+    assert_memory_equal(impulse, step, sizeof(step));
+    assert_int_equal(sulfur_acoustic_wave_2d_f32(NULL, impulse, impulse, step, 5U, 5U,
+                                                1.0f, 1.0f, 1.0f, 1.0f, 1U, SULFUR_HEAT_BC_DIRICHLET),
+                     SULFUR_STATUS_INVALID_ARGUMENT);
+
+    enum { WIDTH = 129, HEIGHT = 131, STEPS = 64 };
+    static double current[WIDTH * HEIGHT];
+    static double cpu[WIDTH * HEIGHT];
+    static double actual[WIDTH * HEIGHT];
+    current[(HEIGHT / 2U) * WIDTH + WIDTH / 2U] = 1.0;
+    sulfur_math_context *math = NULL;
+    assert_int_equal(sulfur_math_context_create(&math), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_acoustic_wave_2d_f64(NULL, current, current, cpu, WIDTH, HEIGHT,
+                                                343.0, 1.0, 1.0, 0.001, STEPS, SULFUR_HEAT_BC_NEUMANN),
+                     SULFUR_STATUS_SUCCESS);
+    bool scheduled = false;
+    for (size_t attempt = 0U; attempt < 6U && !scheduled; ++attempt) {
+        assert_int_equal(sulfur_acoustic_wave_2d_f64(math, current, current, actual, WIDTH, HEIGHT,
+                                                    343.0, 1.0, 1.0, 0.001, STEPS, SULFUR_HEAT_BC_NEUMANN),
+                         SULFUR_STATUS_SUCCESS);
+        for (size_t index = 0U; index < WIDTH * HEIGHT; ++index) {
+            assert_float_equal(actual[index], cpu[index], 1e-10);
+        }
+        sulfur_math_diagnostics diagnostics;
+        assert_int_equal(sulfur_math_last_diagnostics(math, &diagnostics), SULFUR_STATUS_SUCCESS);
+        scheduled = diagnostics.path == SULFUR_MATH_EXECUTION_SCHEDULED;
+        if (scheduled) {
+            assert_int_equal(diagnostics.dispatches, STEPS);
+            printf("Wave stencil: %llu dispatches in %.3f ms on Vulkan\n",
+                   (unsigned long long)diagnostics.dispatches, diagnostics.compute_device_seconds * 1000.0);
+        }
+    }
+    if (getenv("SULFUR_TEST_AUDIO_VULKAN") != NULL) {
+        assert_true(scheduled);
+    }
+    sulfur_math_context_destroy(math);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
@@ -282,6 +339,7 @@ int main(void)
         cmocka_unit_test(test_diffraction),
         cmocka_unit_test(test_physical_bodies),
         cmocka_unit_test(test_physical_synthesis),
+        cmocka_unit_test(test_acoustic_wave),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);
 }

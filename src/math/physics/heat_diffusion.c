@@ -63,7 +63,7 @@ static void record_resident_heat_profile(sulfur_math_context *context, bool fp64
 static sulfur_status heat_execute_single_resident(sulfur_math_context *context,
                                                   sulfur_compute_program *program,
                                                   size_t dev_idx, bool fp64,
-                                                  const void *initial, void *out,
+                                                  const void *initial, const void *previous, void *out,
                                                   uint32_t width, uint32_t height,
                                                   double rx, double ry, uint32_t steps,
                                                   sulfur_heat_boundary boundary,
@@ -116,6 +116,10 @@ static sulfur_status heat_execute_single_resident(sulfur_math_context *context,
 
     status = sulfur_scheduler_resident_upload(context->scheduler, dev_idx, 0U, initial, 0U,
                                               grid_bytes, &upload_s, &up_bytes);
+    if (status == SULFUR_STATUS_SUCCESS && previous != NULL) {
+        status = sulfur_scheduler_resident_upload(context->scheduler, dev_idx, 1U, previous, 0U,
+                                                  grid_bytes, &upload_s, &up_bytes);
+    }
     if (status == SULFUR_STATUS_SUCCESS) {
         const heat_push_f32 push32 = {
             .width = width,
@@ -125,7 +129,7 @@ static sulfur_status heat_execute_single_resident(sulfur_math_context *context,
             .halo_top = 0U,
             .halo_bottom = 0U,
             .boundary_mode = (uint32_t)boundary,
-            .pad0 = 0U,
+            .pad0 = previous != NULL,
             .rx = (float)rx,
             .ry = (float)ry,
         };
@@ -137,7 +141,7 @@ static sulfur_status heat_execute_single_resident(sulfur_math_context *context,
             .halo_top = 0U,
             .halo_bottom = 0U,
             .boundary_mode = (uint32_t)boundary,
-            .pad0 = 0U,
+            .pad0 = previous != NULL,
             .rx = rx,
             .ry = ry,
         };
@@ -243,7 +247,8 @@ static sulfur_status heat_execute_single_resident(sulfur_math_context *context,
             .device_resident = true,
         };
         snprintf(context->last_diagnostics.variant,
-                 sizeof(context->last_diagnostics.variant), "batched-resident-heat");
+                 sizeof(context->last_diagnostics.variant),
+                 previous != NULL ? "batched-resident-wave" : "batched-resident-heat");
         sulfur_scheduler_resident_observe(context->scheduler, dev_idx, program, profile_key,
                                           height, upload_s, compute_host_s, compute_dev_s,
                                           readback_s, has_dev_time);
@@ -521,6 +526,7 @@ static sulfur_status heat_execute_hetero_resident(sulfur_math_context *context,
 
 typedef struct heat_mt_args {
     bool fp64;
+    bool wave;
     const void *src;
     void *dst;
     uint32_t width;
@@ -532,7 +538,7 @@ typedef struct heat_mt_args {
 
 static void heat_step_cpu_f32_range(const float *src, float *dst, uint32_t width, uint32_t height,
                                     uint32_t y_start, uint32_t y_end,
-                                    float rx, float ry, sulfur_heat_boundary boundary)
+                                    float rx, float ry, sulfur_heat_boundary boundary, bool wave)
 {
     const size_t w = width;
     for (uint32_t y = y_start; y < y_end; ++y) {
@@ -549,15 +555,15 @@ static void heat_step_cpu_f32_range(const float *src, float *dst, uint32_t width
             dst[row + w - 1U] = src[row + w - 1U];
         } else {
             const float c0 = src[row];
-            dst[row] = c0 + rx * (src[row + 1U] - c0) +
+            dst[row] = (wave ? c0 + (c0 - dst[row]) : c0) + rx * (src[row + 1U] - c0) +
                        ry * ((src[up_row] - c0) + (src[dn_row] - c0));
             const float cn = src[row + w - 1U];
-            dst[row + w - 1U] = cn + rx * (src[row + w - 2U] - cn) +
+            dst[row + w - 1U] = (wave ? cn + (cn - dst[row + w - 1U]) : cn) + rx * (src[row + w - 2U] - cn) +
                                 ry * ((src[up_row + w - 1U] - cn) + (src[dn_row + w - 1U] - cn));
         }
         for (uint32_t x = 1U; x + 1U < width; ++x) {
             const float c = src[row + x];
-            dst[row + x] = c +
+            dst[row + x] = (wave ? c + (c - dst[row + x]) : c) +
                            rx * ((src[row + x - 1U] - c) + (src[row + x + 1U] - c)) +
                            ry * ((src[up_row + x] - c) + (src[dn_row + x] - c));
         }
@@ -566,7 +572,7 @@ static void heat_step_cpu_f32_range(const float *src, float *dst, uint32_t width
 
 static void heat_step_cpu_f64_range(const double *src, double *dst, uint32_t width, uint32_t height,
                                     uint32_t y_start, uint32_t y_end,
-                                    double rx, double ry, sulfur_heat_boundary boundary)
+                                    double rx, double ry, sulfur_heat_boundary boundary, bool wave)
 {
     const size_t w = width;
     for (uint32_t y = y_start; y < y_end; ++y) {
@@ -583,15 +589,15 @@ static void heat_step_cpu_f64_range(const double *src, double *dst, uint32_t wid
             dst[row + w - 1U] = src[row + w - 1U];
         } else {
             const double c0 = src[row];
-            dst[row] = c0 + rx * (src[row + 1U] - c0) +
+            dst[row] = (wave ? c0 + (c0 - dst[row]) : c0) + rx * (src[row + 1U] - c0) +
                        ry * ((src[up_row] - c0) + (src[dn_row] - c0));
             const double cn = src[row + w - 1U];
-            dst[row + w - 1U] = cn + rx * (src[row + w - 2U] - cn) +
+            dst[row + w - 1U] = (wave ? cn + (cn - dst[row + w - 1U]) : cn) + rx * (src[row + w - 2U] - cn) +
                                 ry * ((src[up_row + w - 1U] - cn) + (src[dn_row + w - 1U] - cn));
         }
         for (uint32_t x = 1U; x + 1U < width; ++x) {
             const double c = src[row + x];
-            dst[row + x] = c +
+            dst[row + x] = (wave ? c + (c - dst[row + x]) : c) +
                            rx * ((src[row + x - 1U] - c) + (src[row + x + 1U] - c)) +
                            ry * ((src[up_row + x] - c) + (src[dn_row + x] - c));
         }
@@ -604,16 +610,16 @@ static void heat_mt_fn(void *raw, uint64_t start, uint64_t end, uint32_t worker_
     const heat_mt_args *a = raw;
     if (a->fp64) {
         heat_step_cpu_f64_range(a->src, a->dst, a->width, a->height,
-                                (uint32_t)start, (uint32_t)end, a->rx, a->ry, a->boundary);
+                                (uint32_t)start, (uint32_t)end, a->rx, a->ry, a->boundary, a->wave);
     } else {
         heat_step_cpu_f32_range(a->src, a->dst, a->width, a->height,
                                 (uint32_t)start, (uint32_t)end,
-                                (float)a->rx, (float)a->ry, a->boundary);
+                                (float)a->rx, (float)a->ry, a->boundary, a->wave);
     }
 }
 
 static sulfur_status heat_run_internal(sulfur_math_context *context, bool fp64,
-                                       const void *initial, void *out,
+                                       const void *initial, const void *previous, void *out,
                                        uint32_t width, uint32_t height,
                                        double alpha, double dx, double dy, double dt,
                                        uint32_t steps, sulfur_heat_boundary boundary,
@@ -626,13 +632,16 @@ static sulfur_status heat_run_internal(sulfur_math_context *context, bool fp64,
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
 
-    const double inv_dx2 = 1.0 / (dx * dx);
-    const double inv_dy2 = 1.0 / (dy * dy);
-    const double rx = alpha * dt * inv_dx2;
-    const double ry = alpha * dt * inv_dy2;
-    const double cfl = alpha * dt * (inv_dx2 + inv_dy2);
+    const bool wave = previous != NULL;
+    const double inv_dx2 = wave ? 0.0 : 1.0 / (dx * dx);
+    const double inv_dy2 = wave ? 0.0 : 1.0 / (dy * dy);
+    const double courant_x = wave ? alpha * (dt / dx) : 0.0;
+    const double courant_y = wave ? alpha * (dt / dy) : 0.0;
+    const double rx = wave ? courant_x * courant_x : alpha * dt * inv_dx2;
+    const double ry = wave ? courant_y * courant_y : alpha * dt * inv_dy2;
+    const double cfl = wave ? rx + ry : alpha * dt * (inv_dx2 + inv_dy2);
     if (!isfinite(inv_dx2) || !isfinite(inv_dy2) || !isfinite(rx) || !isfinite(ry) ||
-        !isfinite(cfl) || cfl > 0.5) {
+        !isfinite(cfl) || cfl > (wave ? 1.0 : 0.5)) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
 
@@ -647,7 +656,8 @@ static sulfur_status heat_run_internal(sulfur_math_context *context, bool fp64,
         return SULFUR_STATUS_INVALID_RANGE;
     }
 
-    if (sulfur_math_ranges_partial_overlap(initial, out, grid_bytes)) {
+    if (sulfur_math_ranges_partial_overlap(initial, out, grid_bytes) ||
+        (wave && sulfur_math_ranges_partial_overlap(previous, out, grid_bytes))) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
 
@@ -667,9 +677,10 @@ static sulfur_status heat_run_internal(sulfur_math_context *context, bool fp64,
 
     const double operation_started = sulfur_math_now();
     const double work_ops = (double)cells * (double)steps * 8.0;
-    const uint64_t xfer = grid_bytes <= UINT64_MAX / 2U ? grid_bytes * 2U : UINT64_MAX;
+    const uint64_t transfers = wave ? 3U : 2U;
+    const uint64_t xfer = grid_bytes <= UINT64_MAX / transfers ? grid_bytes * transfers : UINT64_MAX;
     const uint64_t strat_key = sulfur_math_workload_key(
-        SULFUR_MATH_CLASS_HEAT_DIFFUSION, (uint32_t)boundary,
+        SULFUR_MATH_CLASS_HEAT_DIFFUSION, (uint32_t)boundary + (wave ? 2U : 0U),
         fp64 ? SULFUR_MATH_F64 : SULFUR_MATH_F32, cells, steps);
     const bool allow_multi = !force_heterogeneous && height > 1U;
     const bool allow_sched = context != NULL && !context->scheduler_unavailable;
@@ -699,7 +710,7 @@ static sulfur_status heat_run_internal(sulfur_math_context *context, bool fp64,
                 {.binding = 0U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER,
                  .access = SULFUR_COMPUTE_READ},
                 {.binding = 1U, .kind = SULFUR_COMPUTE_STORAGE_BUFFER,
-                 .access = SULFUR_COMPUTE_WRITE},
+                 .access = SULFUR_COMPUTE_READ | SULFUR_COMPUTE_WRITE},
             };
             const sulfur_compute_program_desc prog_desc = {
                 .spirv = fp64 ? (const void *)sulfur_math_heat_diffusion_fp64_spirv :
@@ -720,14 +731,15 @@ static sulfur_status heat_run_internal(sulfur_math_context *context, bool fp64,
                                                      SULFUR_MATH_PROG_HEAT_DIFFUSION_F32;
             if (sulfur_math_get_program(context, id, &prog_desc, &program) ==
                 SULFUR_STATUS_SUCCESS) {
-                const uint64_t profile_key = ((uint64_t)fp64 << 48U) ^ (720ULL << 32U) ^
+                const uint64_t profile_key = ((uint64_t)fp64 << 48U) ^ ((wave ? 721ULL : 720ULL) << 32U) ^
                                              ((uint64_t)width << 16U) ^ steps;
                 size_t dev_indices[4] = {0};
                 double dev_shares[4] = {0.0};
                 size_t dev_count = 0U;
                 const sulfur_status sel = sulfur_scheduler_select_devices(
                     context->scheduler, program, profile_key, height, grid_bytes,
-                    grid_bytes * 2U, row_bytes * 2U, steps, true, 4U,
+                    grid_bytes <= UINT64_MAX / 2U ? grid_bytes * 2U : UINT64_MAX,
+                    row_bytes * 2U, steps, !wave, wave ? 1U : 4U,
                     dev_indices, dev_shares, &dev_count);
                 if (sel == SULFUR_STATUS_SUCCESS && dev_count > 0U) {
                     if (force_heterogeneous && dev_count == 1U &&
@@ -758,7 +770,7 @@ static sulfur_status heat_run_internal(sulfur_math_context *context, bool fp64,
                                 work_ops, profile_key, true, operation_started);
                         }
                         return heat_execute_single_resident(
-                            context, program, dev_indices[0], fp64, initial, out, width, height,
+                            context, program, dev_indices[0], fp64, initial, previous, out, width, height,
                             rx, ry, steps, boundary, grid_bytes, work_ops, profile_key,
                             operation_started);
                     }
@@ -778,7 +790,7 @@ static sulfur_status heat_run_internal(sulfur_math_context *context, bool fp64,
                             const uint32_t cand = order[attempt];
                             const sulfur_status st = cand == 0U
                                 ? heat_execute_single_resident(
-                                      context, program, dev_indices[0], fp64, initial, out, width,
+                                      context, program, dev_indices[0], fp64, initial, previous, out, width,
                                       height, rx, ry, steps, boundary, grid_bytes, work_ops,
                                       profile_key, operation_started)
                                 : heat_execute_hetero_resident(
@@ -811,7 +823,7 @@ static sulfur_status heat_run_internal(sulfur_math_context *context, bool fp64,
                         }
                     } else {
                         const sulfur_status st = heat_execute_single_resident(
-                            context, program, dev_indices[0], fp64, initial, out, width, height,
+                            context, program, dev_indices[0], fp64, initial, previous, out, width, height,
                             rx, ry, steps, boundary, grid_bytes, work_ops, profile_key,
                             operation_started);
                         if (st == SULFUR_STATUS_SUCCESS) {
@@ -849,7 +861,7 @@ static sulfur_status heat_run_internal(sulfur_math_context *context, bool fp64,
 
     const double native_started = sulfur_math_now();
     void *tmp = NULL;
-    if (steps > 1U || initial == out) {
+    if (wave || steps > 1U || initial == out) {
         tmp = malloc((size_t)grid_bytes);
         if (tmp == NULL) {
             return SULFUR_STATUS_ALLOCATION_FAILED;
@@ -858,7 +870,14 @@ static sulfur_status heat_run_internal(sulfur_math_context *context, bool fp64,
 
     const void *cur = initial;
     void *dst = NULL;
-    if (initial == out) {
+    if (wave) {
+        memcpy(tmp, initial, (size_t)grid_bytes);
+        if (previous != out) {
+            memcpy(out, previous, (size_t)grid_bytes);
+        }
+        cur = tmp;
+        dst = out;
+    } else if (initial == out) {
         dst = tmp;
     } else {
         dst = (steps & 1U) != 0U ? out : tmp;
@@ -873,6 +892,7 @@ static sulfur_status heat_run_internal(sulfur_math_context *context, bool fp64,
         if (use_mt) {
             heat_mt_args args = {
                 .fp64 = fp64,
+                .wave = wave,
                 .src = cur,
                 .dst = dst,
                 .width = width,
@@ -884,10 +904,10 @@ static sulfur_status heat_run_internal(sulfur_math_context *context, bool fp64,
             workers_used = sulfur_scheduler_native_for(
                 pool, height, work_ops / steps, heat_mt_fn, &args);
         } else if (fp64) {
-            heat_step_cpu_f64_range(cur, dst, width, height, 0U, height, rx, ry, boundary);
+            heat_step_cpu_f64_range(cur, dst, width, height, 0U, height, rx, ry, boundary, wave);
         } else {
             heat_step_cpu_f32_range(cur, dst, width, height, 0U, height,
-                                    (float)rx, (float)ry, boundary);
+                                    (float)rx, (float)ry, boundary, wave);
         }
         cur = dst;
         dst = (dst == out) ? tmp : out;
@@ -904,7 +924,7 @@ static sulfur_status heat_run_internal(sulfur_math_context *context, bool fp64,
     sulfur_math_observe_strategy(context, strat_key, actual_strat, native_elapsed, false);
     sulfur_math_record_native_ex(context, SULFUR_MATH_CLASS_HEAT_DIFFUSION, fp64, work_ops, xfer,
                                  native_elapsed, workers_used,
-                                 workers_used > 1U ? "native-multi-heat" : "native-single-heat",
+                                 wave ? "native-wave" : (workers_used > 1U ? "native-multi-heat" : "native-single-heat"),
                                  reason, exclusion);
     return SULFUR_STATUS_SUCCESS;
 }
@@ -922,7 +942,7 @@ sulfur_status sulfur_heat_diffusion_2d_heterogeneous(sulfur_math_context *contex
                                                      uint32_t steps,
                                                      sulfur_heat_boundary boundary)
 {
-    return heat_run_internal(context, fp64, initial, out, width, height, alpha, dx, dy, dt,
+    return heat_run_internal(context, fp64, initial, NULL, out, width, height, alpha, dx, dy, dt,
                              steps, boundary, true);
 }
 
@@ -938,7 +958,7 @@ sulfur_status sulfur_heat_diffusion_2d_f32(sulfur_math_context *context,
                                            uint32_t steps,
                                            sulfur_heat_boundary boundary)
 {
-    return heat_run_internal(context, false, initial, out, width, height,
+    return heat_run_internal(context, false, initial, NULL, out, width, height,
                              (double)alpha, (double)dx, (double)dy, (double)dt,
                              steps, boundary, false);
 }
@@ -955,6 +975,28 @@ sulfur_status sulfur_heat_diffusion_2d_f64(sulfur_math_context *context,
                                            uint32_t steps,
                                            sulfur_heat_boundary boundary)
 {
-    return heat_run_internal(context, true, initial, out, width, height,
+    return heat_run_internal(context, true, initial, NULL, out, width, height,
                              alpha, dx, dy, dt, steps, boundary, false);
+}
+
+sulfur_status sulfur_acoustic_wave_2d_f32(sulfur_math_context *context, const float *current, const float *previous,
+                                         float *out, uint32_t width, uint32_t height, float speed,
+                                         float dx, float dy, float dt, uint32_t steps, sulfur_heat_boundary boundary)
+{
+    if (previous == NULL || speed <= 0.0f || dt <= 0.0f) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    return heat_run_internal(context, false, current, previous, out, width, height, speed, dx, dy, dt,
+                             steps, boundary, false);
+}
+
+sulfur_status sulfur_acoustic_wave_2d_f64(sulfur_math_context *context, const double *current, const double *previous,
+                                         double *out, uint32_t width, uint32_t height, double speed,
+                                         double dx, double dy, double dt, uint32_t steps, sulfur_heat_boundary boundary)
+{
+    if (previous == NULL || speed <= 0.0 || dt <= 0.0) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    return heat_run_internal(context, true, current, previous, out, width, height, speed, dx, dy, dt,
+                             steps, boundary, false);
 }

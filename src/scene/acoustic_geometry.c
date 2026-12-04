@@ -1,3 +1,4 @@
+#include <sulfur/math.h>
 #include <sulfur/scene_acoustics.h>
 #include <sulfur/scheduler_native.h>
 
@@ -10,12 +11,19 @@ enum { MAXIMUM_CROSSINGS = 64 };
 
 static const double surface_tolerance = 1e-9;
 
+typedef struct acoustic_definition {
+    sulfur_audio_acoustic_material material;
+    bool bound;
+} acoustic_definition;
+
 struct sulfur_scene_acoustic_geometry {
     const sulfur_scene_instance *instance;
     sulfur_audio_acoustic_material fallback;
     sulfur_audio_acoustic_material *materials;
     bool *bound;
     uint32_t material_count;
+    acoustic_definition *definitions;
+    uint32_t definition_count;
 };
 
 void sulfur_scene_acoustic_geometry_destroy(sulfur_scene_acoustic_geometry *geometry)
@@ -25,6 +33,7 @@ void sulfur_scene_acoustic_geometry_destroy(sulfur_scene_acoustic_geometry *geom
     }
     free(geometry->materials);
     free(geometry->bound);
+    free(geometry->definitions);
     free(geometry);
 }
 
@@ -81,6 +90,28 @@ sulfur_status sulfur_scene_acoustic_geometry_set_material(sulfur_scene_acoustic_
     return SULFUR_STATUS_SUCCESS;
 }
 
+sulfur_status sulfur_scene_acoustic_geometry_set_definition_material(sulfur_scene_acoustic_geometry *geometry,
+    uint32_t definition,const sulfur_audio_acoustic_material *acoustic)
+{
+    if (geometry == NULL || definition >= sulfur_scene_definition_slots(sulfur_scene_instance_get_asset(geometry->instance)) ||
+        (acoustic != NULL && sulfur_audio_acoustic_material_validate(acoustic) != SULFUR_STATUS_SUCCESS)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (definition >= geometry->definition_count) {
+        if (acoustic == NULL) return SULFUR_STATUS_SUCCESS;
+        const uint32_t count = definition+1U;
+        acoustic_definition *definitions = realloc(geometry->definitions,(size_t)count*sizeof(*definitions));
+        if (definitions == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+        memset(definitions+geometry->definition_count,0,(count-geometry->definition_count)*sizeof(*definitions));
+        geometry->definitions = definitions;
+        geometry->definition_count = count;
+    }
+    acoustic_definition *entry = &geometry->definitions[definition];
+    entry->bound = acoustic != NULL;
+    if (acoustic != NULL) entry->material = *acoustic;
+    return SULFUR_STATUS_SUCCESS;
+}
+
 static const sulfur_audio_acoustic_material *acoustic_material(const sulfur_scene_acoustic_geometry *geometry,
                                                                uint32_t material)
 {
@@ -122,6 +153,32 @@ static uint32_t surface_material(const sulfur_scene_acoustic_geometry *geometry,
     return shared;
 }
 
+static const sulfur_audio_acoustic_material *surface_acoustic(const sulfur_scene_acoustic_geometry *geometry,
+    uint32_t occurrence,uint32_t material)
+{
+    uint32_t definition;
+    if (geometry->definition_count != 0 &&
+        sulfur_scene_get_occurrence_definition(sulfur_scene_instance_get_asset(geometry->instance),occurrence,&definition) ==
+        SULFUR_STATUS_SUCCESS && definition < geometry->definition_count && geometry->definitions[definition].bound)
+        return &geometry->definitions[definition].material;
+    return acoustic_material(geometry,material);
+}
+
+static sulfur_scene_acoustic_hit acoustic_hit(const sulfur_scene_acoustic_geometry *geometry, sulfur_rayd ray,
+                                               sulfur_vec3d point, sulfur_vec3d normal, double distance,
+                                               uint32_t occurrence, uint32_t material)
+{
+    if (sulfur_vec3d_dot(normal, ray.direction) > 0.0) {
+        normal = sulfur_vec3d_scale(normal, -1.0);
+    }
+    return (sulfur_scene_acoustic_hit){.distance = distance,
+                                       .point = point,
+                                       .normal = normal,
+                                       .occurrence = occurrence,
+                                       .material = material,
+                                       .acoustic = *surface_acoustic(geometry, occurrence, material)};
+}
+
 static sulfur_status nearest_surface(const sulfur_scene_acoustic_geometry *geometry, sulfur_rayd ray,
                                      double max_distance, sulfur_scene_acoustic_hit *hit, bool *found)
 {
@@ -133,17 +190,8 @@ static sulfur_status nearest_surface(const sulfur_scene_acoustic_geometry *geome
     if (!*found) {
         return status;
     }
-    sulfur_vec3d normal = nearest.normal;
-    if (sulfur_vec3d_dot(normal, ray.direction) > 0.0) {
-        normal = sulfur_vec3d_scale(normal, -1.0);
-    }
-    uint32_t material = surface_material(geometry, nearest.occurrence, nearest.section);
-    *hit = (sulfur_scene_acoustic_hit){.distance = nearest.distance,
-                                       .point = nearest.position,
-                                       .normal = normal,
-                                       .occurrence = nearest.occurrence,
-                                       .material = material,
-                                       .acoustic = *acoustic_material(geometry, material)};
+    *hit = acoustic_hit(geometry, ray, nearest.position, nearest.normal, nearest.distance,
+                        nearest.occurrence, surface_material(geometry, nearest.occurrence, nearest.section));
     return SULFUR_STATUS_SUCCESS;
 }
 
@@ -211,8 +259,8 @@ sulfur_status sulfur_scene_acoustic_geometry_transmission(const sulfur_scene_aco
         }
         previous = distance;
         const sulfur_audio_acoustic_material *material =
-            acoustic_material(geometry, surface_material(geometry, crossings[index].occurrence,
-                                                         crossings[index].section));
+            surface_acoustic(geometry,crossings[index].occurrence,
+                surface_material(geometry,crossings[index].occurrence,crossings[index].section));
         for (uint32_t band = 0U; band < SULFUR_AUDIO_ACOUSTIC_BANDS; band++) {
             gains[band] *= sqrtf(material->transmission[band]);
         }
@@ -340,53 +388,74 @@ static void deposit(const energy_trace *trace, float *energies, double path,
     }
 }
 
-static void trace_ray(const energy_trace *trace, uint32_t ray, float *energies)
+typedef struct acoustic_ray_state {
+    sulfur_rayd ray;
+    double travelled;
+    float energy[SULFUR_AUDIO_ACOUSTIC_BANDS];
+} acoustic_ray_state;
+
+static acoustic_ray_state start_ray(const energy_trace *trace, uint32_t ray)
 {
     const sulfur_scene_acoustic_ray_desc *desc = trace->desc;
-    double radius_squared = trace->radius * trace->radius;
     double golden_angle = SULFUR_MATH_PI_F64 * (3.0 - sqrt(5.0));
     double height = 1.0 - 2.0 * ((double)ray + 0.5) / (double)desc->ray_count;
     double ring = sqrt(fmax(0.0, 1.0 - height * height));
-    sulfur_vec3d direction = {ring * cos(golden_angle * ray), height, ring * sin(golden_angle * ray)};
-    sulfur_vec3d origin = trace->source;
-    float energy[SULFUR_AUDIO_ACOUSTIC_BANDS];
+    acoustic_ray_state state = {.ray = {trace->source,
+                                      {ring * cos(golden_angle * ray), height, ring * sin(golden_angle * ray)}}};
     for (uint32_t band = 0U; band < SULFUR_AUDIO_ACOUSTIC_BANDS; band++) {
-        energy[band] = 1.0f / (float)desc->ray_count;
+        state.energy[band] = 1.0f / (float)desc->ray_count;
     }
-    double travelled = 0.0;
-    for (uint32_t order = 0U; order <= desc->max_order; order++) {
+    return state;
+}
+
+static void trace_bounce(const energy_trace *trace, uint64_t order, const sulfur_scene_acoustic_hit *hit,
+                          acoustic_ray_state *state, float *energies)
+{
+    double radius_squared = trace->radius * trace->radius;
+    sulfur_vec3d origin = state->ray.origin;
+    sulfur_vec3d direction = state->ray.direction;
+    if (order > 0U) {
+        sulfur_vec3d toward = sulfur_vec3d_sub(trace->listener, origin);
+        double along = sulfur_vec3d_dot(toward, direction);
+        double limit = hit != NULL ? hit->distance : INFINITY;
+        if (along > 0.0 && along < limit && sulfur_vec3d_length_sq(toward) - along * along <= radius_squared) {
+            deposit(trace, energies, state->travelled + along, state->energy, 1.0);
+        }
+    }
+    if (hit == NULL) {
+        return;
+    }
+    state->travelled += hit->distance;
+    sulfur_vec3d offset = sulfur_vec3d_sub(trace->listener, hit->point);
+    double distance = sulfur_vec3d_length(offset);
+    double facing = distance > 0.0 ? sulfur_vec3d_dot(offset, hit->normal) / distance : 0.0;
+    float diffuse[SULFUR_AUDIO_ACOUSTIC_BANDS];
+    bool has_diffuse = false;
+    for (uint32_t band = 0U; band < SULFUR_AUDIO_ACOUSTIC_BANDS; band++) {
+        float reflected = state->energy[band] * (1.0f - hit->acoustic.absorption[band]);
+        diffuse[band] = reflected * hit->acoustic.scattering[band];
+        state->energy[band] = reflected - diffuse[band];
+        has_diffuse |= diffuse[band] > 0.0f;
+    }
+    if (has_diffuse && facing > 0.0 && !path_blocked(trace->geometry, hit->point, trace->listener)) {
+        double share = distance > trace->radius ? facing * radius_squared / (distance * distance) : 1.0;
+        deposit(trace, energies, state->travelled + distance, diffuse, share);
+    }
+    state->ray = (sulfur_rayd){hit->point, sulfur_vec3d_sub(direction,
+        sulfur_vec3d_scale(hit->normal, 2.0 * sulfur_vec3d_dot(direction, hit->normal)))};
+}
+
+static void trace_ray(const energy_trace *trace, uint32_t ray, float *energies)
+{
+    acoustic_ray_state state = start_ray(trace, ray);
+    for (uint64_t order = 0U; order <= trace->desc->max_order; order++) {
         sulfur_scene_acoustic_hit hit;
         bool found = false;
-        nearest_surface(trace->geometry, (sulfur_rayd){origin, direction}, DBL_MAX, &hit, &found);
-        if (order > 0U) {
-            sulfur_vec3d toward = sulfur_vec3d_sub(trace->listener, origin);
-            double along = sulfur_vec3d_dot(toward, direction);
-            double limit = found ? hit.distance : INFINITY;
-            if (along > 0.0 && along < limit && sulfur_vec3d_length_sq(toward) - along * along <= radius_squared) {
-                deposit(trace, energies, travelled + along, energy, 1.0);
-            }
-        }
+        nearest_surface(trace->geometry, state.ray, DBL_MAX, &hit, &found);
+        trace_bounce(trace, order, found ? &hit : NULL, &state, energies);
         if (!found) {
-            return;
+            break;
         }
-        travelled += hit.distance;
-        sulfur_vec3d offset = sulfur_vec3d_sub(trace->listener, hit.point);
-        double distance = sulfur_vec3d_length(offset);
-        double facing = distance > 0.0 ? sulfur_vec3d_dot(offset, hit.normal) / distance : 0.0;
-        bool visible = facing > 0.0 && !path_blocked(trace->geometry, hit.point, trace->listener);
-        float diffuse[SULFUR_AUDIO_ACOUSTIC_BANDS];
-        for (uint32_t band = 0U; band < SULFUR_AUDIO_ACOUSTIC_BANDS; band++) {
-            float reflected = energy[band] * (1.0f - hit.acoustic.absorption[band]);
-            diffuse[band] = reflected * hit.acoustic.scattering[band];
-            energy[band] = reflected - diffuse[band];
-        }
-        if (visible) {
-            double share = distance > trace->radius ? facing * radius_squared / (distance * distance) : 1.0;
-            deposit(trace, energies, travelled + distance, diffuse, share);
-        }
-        direction = sulfur_vec3d_sub(direction,
-                                     sulfur_vec3d_scale(hit.normal, 2.0 * sulfur_vec3d_dot(direction, hit.normal)));
-        origin = hit.point;
     }
 }
 
@@ -405,10 +474,180 @@ static void trace_rays(void *user, uint64_t first, uint64_t end, uint32_t worker
     }
 }
 
-sulfur_status sulfur_scene_acoustic_geometry_trace_energy(const sulfur_scene_acoustic_geometry *geometry,
-                                                          sulfur_vec3d source, sulfur_vec3d listener,
-                                                          const sulfur_scene_acoustic_ray_desc *desc,
-                                                          float *energies)
+static sulfur_vec3d world_vertex(sulfur_mat4d world, sulfur_vec3f position)
+{
+    sulfur_vec3d point = {position.x, position.y, position.z};
+    sulfur_transform_point_f64(world, point, &point);
+    return point;
+}
+
+typedef bool (*acoustic_triangle_visit)(void *user, sulfur_triangled triangle, uint32_t occurrence,
+                                         uint32_t material);
+
+static bool visit_triangles(const sulfur_scene_acoustic_geometry *geometry, sulfur_vec3d origin,
+                            acoustic_triangle_visit visit, void *user, bool for_rays)
+{
+    const sulfur_scene_asset *asset = sulfur_scene_instance_get_asset(geometry->instance);
+    for (uint32_t occurrence = 0U; occurrence < asset->node_count; occurrence++) {
+        const sulfur_scene_mesh *mesh = sulfur_scene_node_mesh(geometry->instance, occurrence);
+        bool visible = false;
+        sulfur_mat4d world;
+        if (mesh == NULL || mesh->geometry.positions == NULL || mesh->geometry.indices == NULL ||
+            sulfur_scene_instance_get_visible(geometry->instance, occurrence, &visible) != SULFUR_STATUS_SUCCESS ||
+            !visible ||
+            sulfur_scene_instance_get_world_f64(geometry->instance, occurrence, NULL, &world) != SULFUR_STATUS_SUCCESS) {
+            continue;
+        }
+        if (for_rays) {
+            sulfur_mat4d inverse;
+            world.m[3] -= origin.x;
+            world.m[7] -= origin.y;
+            world.m[11] -= origin.z;
+            if (sulfur_transform_inverse_f64(world, &inverse) != SULFUR_STATUS_SUCCESS) {
+                continue;
+            }
+        }
+        const sulfur_mesh_asset *shape = &mesh->geometry;
+        for (uint32_t section = 0U; section < shape->section_count; section++) {
+            const sulfur_mesh_section *part = &shape->sections[section];
+            if (part->topology != SULFUR_MESH_TRIANGLES || part->first_index > shape->index_count ||
+                shape->index_count - part->first_index < part->index_count) {
+                continue;
+            }
+            uint32_t material = surface_material(geometry, occurrence, section);
+            const uint32_t *indices = shape->indices + part->first_index;
+            for (uint32_t corner = 0U; corner + 2U < part->index_count; corner += 3U) {
+                uint32_t a = indices[corner], b = indices[corner + 1U], c = indices[corner + 2U];
+                if (a >= shape->vertex_count || b >= shape->vertex_count || c >= shape->vertex_count) {
+                    continue;
+                }
+                sulfur_triangled triangle = {world_vertex(world, shape->positions[a]),
+                                             world_vertex(world, shape->positions[b]),
+                                             world_vertex(world, shape->positions[c])};
+                if (!visit(user, triangle, occurrence, material)) {
+                    return false;
+                }
+            }
+        }
+    }
+    return true;
+}
+
+typedef struct acoustic_triangle_surface {
+    uint32_t occurrence;
+    uint32_t material;
+} acoustic_triangle_surface;
+
+typedef struct acoustic_triangle_batch {
+    uint32_t count;
+    sulfur_triangled *triangles;
+    acoustic_triangle_surface *surfaces;
+} acoustic_triangle_batch;
+
+static bool collect_triangle(void *user, sulfur_triangled triangle, uint32_t occurrence, uint32_t material)
+{
+    acoustic_triangle_batch *batch = user;
+    if (batch->count == UINT32_MAX) {
+        return false;
+    }
+    if (batch->triangles != NULL) {
+        batch->triangles[batch->count] = triangle;
+        batch->surfaces[batch->count] = (acoustic_triangle_surface){occurrence, material};
+    }
+    batch->count++;
+    return true;
+}
+
+static bool batch_hit(const energy_trace *trace, const acoustic_triangle_batch *batch, sulfur_rayd ray,
+                      sulfur_vec3d unit_direction, sulfur_ray_hitd nearest, sulfur_scene_acoustic_hit *hit)
+{
+    if (nearest.hit_count == 0U) {
+        return false;
+    }
+    if (nearest.closest_triangle < batch->count && isfinite(nearest.t) && nearest.t > 1e-8 &&
+        nearest.u > 1e-12 && nearest.v > 1e-12 && nearest.u + nearest.v < 1.0 - 1e-12) {
+        sulfur_triangled triangle = batch->triangles[nearest.closest_triangle];
+        sulfur_vec3d normal;
+        if (sulfur_vec3d_normalize(sulfur_vec3d_cross(sulfur_vec3d_sub(triangle.v1, triangle.v0),
+                                                    sulfur_vec3d_sub(triangle.v2, triangle.v0)),
+                                    &normal) == SULFUR_STATUS_SUCCESS) {
+            acoustic_triangle_surface surface = batch->surfaces[nearest.closest_triangle];
+            sulfur_vec3d point = sulfur_vec3d_add(ray.origin, sulfur_vec3d_scale(unit_direction, nearest.t));
+            *hit = acoustic_hit(trace->geometry, ray, point, normal, nearest.t, surface.occurrence, surface.material);
+            return true;
+        }
+    }
+    bool found = false;
+    nearest_surface(trace->geometry, ray, DBL_MAX, hit, &found);
+    return found;
+}
+
+static bool trace_batched(const energy_trace *trace, const sulfur_math_executor *executor, float *energies, size_t values)
+{
+    acoustic_triangle_batch batch = {0};
+    if (!visit_triangles(trace->geometry, trace->source, collect_triangle, &batch, true) || batch.count == 0U) {
+        return false;
+    }
+    uint32_t ray_count = trace->desc->ray_count;
+    uint32_t triangle_count = batch.count;
+    batch.triangles = calloc(triangle_count, sizeof(*batch.triangles));
+    batch.surfaces = calloc(triangle_count, sizeof(*batch.surfaces));
+    acoustic_ray_state *states = calloc(ray_count, sizeof(*states));
+    sulfur_rayd *rays = calloc(ray_count, sizeof(*rays));
+    sulfur_ray_hitd *hits = calloc(ray_count, sizeof(*hits));
+    float *reflected = calloc(values, sizeof(*reflected));
+    bool complete = false;
+    if (batch.triangles == NULL || batch.surfaces == NULL || states == NULL || rays == NULL || hits == NULL ||
+        reflected == NULL) {
+        goto cleanup;
+    }
+    batch.count = 0U;
+    visit_triangles(trace->geometry, trace->source, collect_triangle, &batch, true);
+    for (uint32_t index = 0U; index < ray_count; index++) {
+        states[index] = start_ray(trace, index);
+    }
+    for (uint64_t order = 0U; order <= trace->desc->max_order && ray_count != 0U; order++) {
+        for (uint32_t index = 0U; index < ray_count; index++) {
+            rays[index].origin = sulfur_vec3d_sub(states[index].ray.origin, trace->source);
+            if (sulfur_vec3d_normalize(states[index].ray.direction, &rays[index].direction) != SULFUR_STATUS_SUCCESS) {
+                goto cleanup;
+            }
+        }
+        if (executor->intersect_triangles_f64(executor->context, rays, ray_count, batch.triangles, triangle_count, hits) !=
+            SULFUR_STATUS_SUCCESS) {
+            goto cleanup;
+        }
+        uint32_t remaining = 0U;
+        for (uint32_t index = 0U; index < ray_count; index++) {
+            sulfur_scene_acoustic_hit hit;
+            bool found = batch_hit(trace, &batch, states[index].ray, rays[index].direction, hits[index], &hit);
+            trace_bounce(trace, order, found ? &hit : NULL, &states[index], reflected);
+            if (found) {
+                states[remaining++] = states[index];
+            }
+        }
+        ray_count = remaining;
+    }
+    for (size_t index = 0U; index < values; index++) {
+        energies[index] += reflected[index];
+    }
+    complete = true;
+
+cleanup:
+    free(reflected);
+    free(hits);
+    free(rays);
+    free(states);
+    free(batch.surfaces);
+    free(batch.triangles);
+    return complete;
+}
+
+sulfur_status sulfur_scene_acoustic_geometry_trace_energy_accelerated(const sulfur_scene_acoustic_geometry *geometry,
+                                                                     const sulfur_math_executor *executor,
+                                                                     sulfur_vec3d source, sulfur_vec3d listener,
+                                                                     const sulfur_scene_acoustic_ray_desc *desc,
+                                                                     float *energies)
 {
     if (geometry == NULL || desc == NULL || energies == NULL || !valid_ray_desc(desc) || !finite_point(source) ||
         !finite_point(listener) || !sulfur_scene_instance_is_evaluated(geometry->instance)) {
@@ -429,7 +668,11 @@ sulfur_status sulfur_scene_acoustic_geometry_trace_energy(const sulfur_scene_aco
         double share = direct > trace.radius ? trace.radius * trace.radius / (4.0 * direct * direct) : 1.0;
         deposit(&trace, energies, direct, unit, share);
     }
-    uint32_t workers = sulfur_scheduler_run_native(desc->ray_count, 4096.0 * desc->ray_count * (desc->max_order + 1U),
+    if (executor != NULL && executor->intersect_triangles_f64 != NULL &&
+        trace_batched(&trace, executor, energies, values)) {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    uint32_t workers = sulfur_scheduler_run_native(desc->ray_count, 4096.0 * desc->ray_count * (desc->max_order + 1.0),
                                                    trace_rays, &trace);
     sulfur_status status = SULFUR_STATUS_SUCCESS;
     for (uint32_t worker = 0U; worker < workers; worker++) {
@@ -444,11 +687,12 @@ sulfur_status sulfur_scene_acoustic_geometry_trace_energy(const sulfur_scene_aco
     return status;
 }
 
-static sulfur_vec3d world_vertex(sulfur_mat4d world, sulfur_vec3f position)
+sulfur_status sulfur_scene_acoustic_geometry_trace_energy(const sulfur_scene_acoustic_geometry *geometry,
+                                                          sulfur_vec3d source, sulfur_vec3d listener,
+                                                          const sulfur_scene_acoustic_ray_desc *desc,
+                                                          float *energies)
 {
-    sulfur_vec3d point = {position.x, position.y, position.z};
-    sulfur_transform_point_f64(world, point, &point);
-    return point;
+    return sulfur_scene_acoustic_geometry_trace_energy_accelerated(geometry, NULL, source, listener, desc, energies);
 }
 
 typedef struct acoustic_region {
@@ -466,6 +710,33 @@ static bool inside_region(const acoustic_region *region, sulfur_vec3d a, sulfur_
     sulfur_transform_point_f64(region->world_to_shape, centroid, &local);
     double tolerance = 1e-5 * (1.0 + sulfur_vec3d_length(local));
     return sulfur_sdf_eval_point_f64(local, region->shape, 1U) <= tolerance;
+}
+
+typedef struct room_measurement {
+    const acoustic_region *region;
+    sulfur_audio_acoustic_surface *surfaces;
+    size_t fallback;
+    double meters;
+    double volume;
+    double area;
+} room_measurement;
+
+static bool measure_triangle(void *user, sulfur_triangled triangle, uint32_t occurrence, uint32_t material)
+{
+    (void)occurrence;
+    room_measurement *measurement = user;
+    sulfur_vec3d a = triangle.v0;
+    sulfur_vec3d b = triangle.v1;
+    sulfur_vec3d c = triangle.v2;
+    if (inside_region(measurement->region, a, b, c)) {
+        size_t slot = material < measurement->fallback ? material : measurement->fallback;
+        double area = 0.5 * sulfur_vec3d_length(sulfur_vec3d_cross(sulfur_vec3d_sub(b, a), sulfur_vec3d_sub(c, a))) *
+                      measurement->meters * measurement->meters;
+        measurement->volume += sulfur_vec3d_dot(a, sulfur_vec3d_cross(b, c)) / 6.0;
+        measurement->area += area;
+        measurement->surfaces[slot].area += area;
+    }
+    return true;
 }
 
 static sulfur_status measure_room(const sulfur_scene_acoustic_geometry *geometry, const acoustic_region *region,
@@ -489,50 +760,11 @@ static sulfur_status measure_room(const sulfur_scene_acoustic_geometry *geometry
     }
     surfaces[fallback].material = geometry->fallback;
     double meters = meters_per_unit(geometry);
-    double volume = 0.0;
-    double area = 0.0;
-    for (uint32_t occurrence = 0U; occurrence < asset->node_count; occurrence++) {
-        const sulfur_scene_mesh *mesh = sulfur_scene_node_mesh(geometry->instance, occurrence);
-        bool visible = false;
-        sulfur_mat4d world;
-        if (mesh == NULL || mesh->geometry.positions == NULL || mesh->geometry.indices == NULL ||
-            sulfur_scene_instance_get_visible(geometry->instance, occurrence, &visible) != SULFUR_STATUS_SUCCESS ||
-            !visible ||
-            sulfur_scene_instance_get_world_f64(geometry->instance, occurrence, NULL, &world) != SULFUR_STATUS_SUCCESS) {
-            continue;
-        }
-        const sulfur_mesh_asset *shape = &mesh->geometry;
-        for (uint32_t section = 0U; section < shape->section_count; section++) {
-            const sulfur_mesh_section *part = &shape->sections[section];
-            if (part->topology != SULFUR_MESH_TRIANGLES || part->first_index > shape->index_count ||
-                shape->index_count - part->first_index < part->index_count) {
-                continue;
-            }
-            uint32_t material = surface_material(geometry, occurrence, section);
-            size_t slot = material < fallback ? material : fallback;
-            const uint32_t *indices = shape->indices + part->first_index;
-            for (uint32_t corner = 0U; corner + 2U < part->index_count; corner += 3U) {
-                if (indices[corner] >= shape->vertex_count || indices[corner + 1U] >= shape->vertex_count ||
-                    indices[corner + 2U] >= shape->vertex_count) {
-                    continue;
-                }
-                sulfur_vec3d a = world_vertex(world, shape->positions[indices[corner]]);
-                sulfur_vec3d b = world_vertex(world, shape->positions[indices[corner + 1U]]);
-                sulfur_vec3d c = world_vertex(world, shape->positions[indices[corner + 2U]]);
-                if (!inside_region(region, a, b, c)) {
-                    continue;
-                }
-                double triangle_area =
-                    0.5 * sulfur_vec3d_length(sulfur_vec3d_cross(sulfur_vec3d_sub(b, a), sulfur_vec3d_sub(c, a))) *
-                    meters * meters;
-                volume += sulfur_vec3d_dot(a, sulfur_vec3d_cross(b, c)) / 6.0;
-                area += triangle_area;
-                surfaces[slot].area += triangle_area;
-            }
-        }
-    }
-    *room = (sulfur_scene_acoustic_room){.volume = fabs(volume) * meters * meters * meters,
-                                         .area = area,
+    room_measurement measurement = {.region = region, .surfaces = surfaces,
+                                     .fallback = fallback, .meters = meters};
+    visit_triangles(geometry, (sulfur_vec3d){0}, measure_triangle, &measurement, false);
+    *room = (sulfur_scene_acoustic_room){.volume = fabs(measurement.volume) * meters * meters * meters,
+                                         .area = measurement.area,
                                          .surface_count = fallback + 1U};
     return SULFUR_STATUS_SUCCESS;
 }

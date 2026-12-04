@@ -56,7 +56,7 @@ typedef struct binaural_engine binaural_engine;
 
 sulfur_status binaural_engine_create(const sulfur_audio_hrtf *hrtf, uint32_t order, binaural_engine **engine);
 void binaural_engine_destroy(binaural_engine *engine);
-void binaural_engine_process(binaural_engine *engine, float *const *field, const float *bypass, size_t frames,
-                             float *left, float *right);
+void binaural_engine_process(binaural_engine *engine, const sulfur_math_executor *executor, float *const *field,
+                             const float *bypass, size_t frames, float *left, float *right);
 
 #endif

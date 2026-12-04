@@ -13,7 +13,7 @@ layout(std430, set = 0, binding = 0) readonly buffer GridIn {
     SCALAR grid_in[];
 };
 
-layout(std430, set = 0, binding = 1) writeonly buffer GridOut {
+layout(std430, set = 0, binding = 1) buffer GridOut {
     SCALAR grid_out[];
 };
 
@@ -72,7 +72,9 @@ void main()
     const SCALAR up = tile[ly][lx + 1u];
     const SCALAR down = tile[ly + 2u][lx + 1u];
 
-    grid_out[out_idx] = center +
+    const bool wave = params.pad0 != 0u;
+    const SCALAR base = wave ? center + (center - grid_out[out_idx]) : center;
+    grid_out[out_idx] = base +
                         params.rx * ((left - center) + (right - center)) +
                         params.ry * ((up - center) + (down - center));
 }

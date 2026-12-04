@@ -861,6 +861,8 @@ static void test_stream_clock(void **state)
     assert_int_equal(sulfur_audio_clock_frame_at(&clock, 1U, NULL), SULFUR_STATUS_INVALID_ARGUMENT);
     assert_int_equal(sulfur_audio_clock_time_at(NULL, 0U, &time), SULFUR_STATUS_INVALID_ARGUMENT);
     assert_int_equal(sulfur_audio_clock_time_at(&clock, 0U, NULL), SULFUR_STATUS_INVALID_ARGUMENT);
+    sulfur_audio_video_sync_result video;
+    assert_int_equal(sulfur_audio_video_sync(&clock, 0U, 0U, 0U, 1000U, 0U, &video), SULFUR_STATUS_RESOURCE_BUSY);
 
     float output[16];
     render_frames(&probe, output, 4U);
@@ -891,6 +893,23 @@ static void test_stream_clock(void **state)
     assert_int_equal(time, start + 83333U + 1000000000U);
     assert_int_equal(sulfur_audio_clock_time_at(&clock, 0U, &time), SULFUR_STATUS_SUCCESS);
     assert_int_equal(time, start + 83333U - 166666U);
+    const uint64_t video_time = start + 83333U + 1000000000U;
+    assert_int_equal(sulfur_audio_video_sync(&clock, 8U, 400000000U, 1400000000U, 40000000U, video_time - 1U,
+                                            &video), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(video.presentation_ns, video_time);
+    assert_int_equal(video.action, SULFUR_AUDIO_VIDEO_HOLD);
+    assert_int_equal(sulfur_audio_video_sync(&clock, 8U, 400000000U, 1400000000U, 40000000U, video_time + 39999999U,
+                                            &video), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(video.action, SULFUR_AUDIO_VIDEO_PRESENT);
+    assert_int_equal(sulfur_audio_video_sync(&clock, 8U, 400000000U, 1400000000U, 40000000U, video_time + 40000000U,
+                                            &video), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(video.action, SULFUR_AUDIO_VIDEO_DROP);
+    assert_int_equal(sulfur_audio_video_sync(&clock, 48008U, 1400000000U, 400000000U, 40000000U, start, &video),
+                     SULFUR_STATUS_SUCCESS);
+    assert_int_equal(video.presentation_ns, start + 83333U);
+    assert_int_equal(sulfur_audio_video_sync(&clock, 8U, 400000000U, 0U, 40000000U, start, &video),
+                     SULFUR_STATUS_INVALID_RANGE);
+    assert_int_equal(sulfur_audio_clock_time_at(&clock, UINT64_MAX, &time), SULFUR_STATUS_INVALID_RANGE);
     sulfur_audio_clock early = clock;
     early.monotonic_ns = 10U;
     assert_int_equal(sulfur_audio_clock_time_at(&early, 0U, &time), SULFUR_STATUS_INVALID_RANGE);

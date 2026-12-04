@@ -3,6 +3,11 @@
 
 #include <sulfur/audio.h>
 
+sulfur_status sulfur_audio_mix_block(sulfur_audio_mixer *mixer, uint64_t frame,
+                                      const sulfur_audio_buffer_view *destination, bool allow_acceleration);
+sulfur_status sulfur_audio_playback_queue(const sulfur_audio_stream *stream, uint64_t *frame,
+                                          size_t *queued, size_t *writable);
+
 typedef sulfur_status (*sulfur_audio_device_report_fn)(void *target,
                                                        const sulfur_audio_device_info *info);
 

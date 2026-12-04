@@ -12,6 +12,7 @@
 #include <sulfur/format/svg.h>
 #include <sulfur/format/x3d.h>
 #include <sulfur/graphics.h>
+#include <sulfur/math.h>
 #include <sulfur/math/hash.h>
 #include <sulfur/math/vector.h>
 #include <sulfur/network.h>
@@ -177,6 +178,48 @@ static void check_primary(void)
     assert(tone_frames == 2);
     assert(sulfur_audio_offline_render(offline_stream, &rendered_view) == SULFUR_STATUS_SUCCESS);
     assert(rendered[0] == 0.0f && rendered[1] == 0.5f && rendered[2] == -0.5f && rendered[3] == 0.0f);
+
+    sulfur_math_context *math = NULL;
+    sulfur_audio_mixer *mixer = NULL;
+    sulfur_audio_destination *destination = NULL;
+    assert(sulfur_math_context_create(&math) == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_audio_mixer_create(&offline.format, 2U, &mixer) == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_audio_mixer_set_acceleration(mixer, sulfur_math_context_executor(math)) == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_audio_destination_create_stream(offline_stream, 2U, &destination) == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_audio_mixer_service_stream(mixer, destination, 4U, 2U, &tone_frames) == SULFUR_STATUS_SUCCESS);
+    assert(tone_frames == 4U);
+    float pressure[9] = {[4] = 1.0f};
+    assert(sulfur_acoustic_wave_2d_f32(math, pressure, pressure, pressure, 3U, 3U,
+                                      1.0f, 1.0f, 1.0f, 0.25f, 1U, SULFUR_HEAT_BC_DIRICHLET) ==
+           SULFUR_STATUS_SUCCESS);
+    assert(pressure[4] == 0.75f);
+    sulfur_audio_destination_destroy(destination);
+    sulfur_audio_mixer_destroy(mixer);
+    sulfur_math_context_destroy(math);
+
+    const sulfur_audio_clock clock = {.sample_rate = 48000U, .monotonic_ns = 1000000000U, .timed = true};
+    sulfur_audio_video_sync_result video;
+    assert(sulfur_audio_video_sync(&clock, 0U, 0U, 0U, 40000000U, clock.monotonic_ns, &video) ==
+           SULFUR_STATUS_SUCCESS);
+    assert(video.action == SULFUR_AUDIO_VIDEO_PRESENT);
+    const sulfur_audio_opus_stream_desc remote = {.stream_id = 7U, .channel_count = 1U, .packet_frames = 120U};
+    sulfur_audio_opus_sender *sender;
+    sulfur_audio_opus_receiver *receiver;
+    assert(sulfur_audio_opus_sender_create(&remote, NULL, &sender) == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_audio_opus_receiver_create(&remote, 0U, &receiver) == SULFUR_STATUS_SUCCESS);
+    float packet_pcm[120] = {0};
+    sulfur_audio_buffer_view packet_view = {.format = offline.format, .planes = {packet_pcm}, .frames = 120U};
+    unsigned char datagram[SULFUR_AUDIO_OPUS_MAX_DATAGRAM_SIZE];
+    size_t datagram_size;
+    assert(sulfur_audio_opus_sender_encode(sender, 100U, &packet_view, NULL, datagram, sizeof(datagram), &datagram_size) ==
+           SULFUR_STATUS_SUCCESS);
+    assert(sulfur_audio_opus_receiver_push(receiver, datagram, datagram_size, 1000U) == SULFUR_STATUS_SUCCESS);
+    sulfur_audio_opus_playout playout;
+    assert(sulfur_audio_opus_receiver_playout(receiver, 1000U, 0U, &playout) == SULFUR_STATUS_SUCCESS);
+    assert(playout.media_frame == 100U && playout.kind == SULFUR_AUDIO_OPUS_RECEIVED);
+    sulfur_audio_opus_receiver_destroy(receiver);
+    sulfur_audio_opus_sender_destroy(sender);
+
     sulfur_audio_context_destroy(audio);
 
     sulfur_audio_format wav_format = offline.format;

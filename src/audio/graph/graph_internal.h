@@ -89,6 +89,7 @@ typedef enum graph_command_type {
     GRAPH_COMMAND_STOP,
     GRAPH_COMMAND_CHANNELS,
     GRAPH_COMMAND_NODE,
+    GRAPH_COMMAND_BYPASS,
 } graph_command_type;
 
 typedef struct graph_command {
@@ -142,10 +143,12 @@ struct sulfur_audio_node {
     uint32_t render_mark;
     uint32_t pending_sources;
     bool feedback;
+    bool bypass;
 };
 
 struct sulfur_audio_graph {
     sulfur_audio_format format;
+    const sulfur_math_executor *render_executor;
     uint32_t block_frames;
     uint32_t channel_capacity;
     size_t node_capacity;

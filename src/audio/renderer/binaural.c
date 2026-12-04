@@ -113,13 +113,14 @@ sulfur_status binaural_engine_create(const sulfur_audio_hrtf *hrtf, uint32_t ord
     return SULFUR_STATUS_SUCCESS;
 }
 
-static void convolve_block(binaural_engine *engine)
+static void convolve_block(binaural_engine *engine, const sulfur_math_executor *executor)
 {
     partitioned_convolution *convolution = engine->convolution;
     partitioned_convolution_advance(convolution);
     for (uint32_t channel = 0U; channel < engine->channel_count; channel++) {
         partitioned_convolution_push(convolution, channel, engine->pending_input + (size_t)channel * BLOCK_FRAMES);
     }
+    partitioned_convolution_transform(convolution, executor);
     for (uint32_t ear = 0U; ear < EARS; ear++) {
         partitioned_convolution_begin_output(convolution);
         for (uint32_t channel = 0U; channel < engine->channel_count; channel++) {
@@ -133,8 +134,8 @@ static void convolve_block(binaural_engine *engine)
     }
 }
 
-void binaural_engine_process(binaural_engine *engine, float *const *field, const float *bypass, size_t frames,
-                             float *left, float *right)
+void binaural_engine_process(binaural_engine *engine, const sulfur_math_executor *executor, float *const *field,
+                             const float *bypass, size_t frames, float *left, float *right)
 {
     size_t done = 0U;
     while (done < frames) {
@@ -152,7 +153,7 @@ void binaural_engine_process(binaural_engine *engine, float *const *field, const
         engine->filled += (uint32_t)span;
         done += span;
         if (engine->filled == BLOCK_FRAMES) {
-            convolve_block(engine);
+            convolve_block(engine, executor);
             engine->filled = 0U;
         }
     }

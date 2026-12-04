@@ -460,6 +460,42 @@ sulfur_status sulfur_audio_encoder_write(sulfur_audio_encoder *encoder, const su
     return status;
 }
 
+sulfur_status sulfur_audio_encoder_record(sulfur_audio_encoder *encoder, sulfur_audio_stream *capture,
+                                          size_t max_frames, size_t *frames_recorded)
+{
+    if (frames_recorded != NULL) {
+        *frames_recorded = 0U;
+    }
+    size_t available;
+    if (encoder == NULL || encoder->finished || frames_recorded == NULL ||
+        sulfur_audio_stream_readable(capture, &available) != SULFUR_STATUS_SUCCESS) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    sulfur_audio_format format;
+    sulfur_audio_stream_get_format(capture, &format);
+    if (!same_rate_and_channels(&encoder->format, &format)) {
+        return SULFUR_STATUS_UNSUPPORTED;
+    }
+    size_t remaining = available < max_frames ? available : max_frames;
+    while (remaining != 0U) {
+        sulfur_audio_buffer_view block = encoder->scratch_view;
+        block.frames = remaining < block.frames ? remaining : block.frames;
+        size_t count;
+        sulfur_status status = sulfur_audio_stream_read(capture, &block, &count);
+        if (status != SULFUR_STATUS_SUCCESS || count == 0U) {
+            return status;
+        }
+        block.frames = count;
+        status = sulfur_audio_encoder_write(encoder, &block);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            return status;
+        }
+        *frames_recorded += count;
+        remaining -= count;
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
 sulfur_status sulfur_audio_encoder_finish(sulfur_audio_encoder *encoder, const void **data, size_t *size)
 {
     if (encoder == NULL || data == NULL || size == NULL) {

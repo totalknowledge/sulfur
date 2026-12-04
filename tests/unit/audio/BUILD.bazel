@@ -28,7 +28,7 @@ cc_test(
     name = "sound_test",
     srcs = ["sound_test.c"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
-    deps = ["//:sulfur_audio", "@cmocka//:cmocka"],
+    deps = ["//:sulfur", "//:sulfur_audio", "@cmocka//:cmocka"],
     linkstatic = True,
     linkopts = select({
         "@platforms//os:linux": ["-Wl,--wrap=calloc"],
@@ -40,7 +40,7 @@ cc_test(
     name = "graph_test",
     srcs = ["graph_test.c"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
-    deps = ["//:sulfur_audio", "@cmocka//:cmocka"],
+    deps = ["//:sulfur", "//:sulfur_audio", "@cmocka//:cmocka"],
     linkstatic = True,
     linkopts = select({
         "@platforms//os:linux": ["-Wl,--wrap=calloc"],
@@ -84,7 +84,7 @@ cc_test(
     name = "binaural_test",
     srcs = ["binaural_test.c"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
-    deps = ["//:sulfur_audio", "@cmocka//:cmocka"],
+    deps = ["//:sulfur", "//:sulfur_audio", "@cmocka//:cmocka"],
     linkstatic = True,
     linkopts = select({
         "@platforms//os:linux": ["-Wl,--wrap=calloc"],
@@ -116,7 +116,7 @@ cc_test(
     name = "acoustics_test",
     srcs = ["acoustics_test.c"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
-    deps = ["//:sulfur_audio", "@cmocka//:cmocka"],
+    deps = ["//:sulfur", "//:sulfur_audio", "@cmocka//:cmocka"],
     linkstatic = True,
 )
 

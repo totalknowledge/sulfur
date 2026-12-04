@@ -55,6 +55,7 @@ typedef struct partitioned_convolution {
     sulfur_complexf *input_spectra;
     float *history;
     sulfur_complexf *work;
+    sulfur_complexf *transformed;
     sulfur_complexf *sum;
 } partitioned_convolution;
 
@@ -65,6 +66,7 @@ void partitioned_convolution_set_response(partitioned_convolution *convolution, 
                                           const float *samples, size_t frames, float scale);
 void partitioned_convolution_advance(partitioned_convolution *convolution);
 void partitioned_convolution_push(partitioned_convolution *convolution, uint32_t input, const float *block);
+void partitioned_convolution_transform(partitioned_convolution *convolution, const sulfur_math_executor *executor);
 void partitioned_convolution_begin_output(partitioned_convolution *convolution);
 void partitioned_convolution_accumulate(partitioned_convolution *convolution, uint32_t input, uint32_t response);
 void partitioned_convolution_finish_output(partitioned_convolution *convolution, float *output);
