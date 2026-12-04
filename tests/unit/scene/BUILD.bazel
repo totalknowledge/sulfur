@@ -23,3 +23,11 @@ cc_test(
         "//conditions:default": [],
     }),
 )
+
+cc_test(
+    name = "acoustics_test",
+    srcs = ["acoustics_test.c"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    deps = ["//:sulfur_scene_audio", "@cmocka//:cmocka"],
+    linkstatic = True,
+)

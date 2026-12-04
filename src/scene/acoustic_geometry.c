@@ -1,0 +1,243 @@
+#include <sulfur/scene_acoustics.h>
+
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+
+static const double surface_tolerance = 1e-9;
+
+typedef struct acoustic_triangle {
+    sulfur_triangled corners;
+    sulfur_vec3d normal;
+    double area;
+    uint32_t material;
+} acoustic_triangle;
+
+struct sulfur_scene_acoustic_geometry {
+    sulfur_audio_acoustic_material *materials;
+    size_t material_count;
+    acoustic_triangle *triangles;
+    size_t triangle_count;
+    size_t triangle_capacity;
+};
+
+void sulfur_scene_acoustic_geometry_destroy(sulfur_scene_acoustic_geometry *geometry)
+{
+    if (geometry == NULL) {
+        return;
+    }
+    free(geometry->triangles);
+    free(geometry->materials);
+    free(geometry);
+}
+
+sulfur_status sulfur_scene_acoustic_geometry_create(const sulfur_audio_acoustic_material *materials,
+                                                    size_t material_count, size_t triangle_capacity,
+                                                    sulfur_scene_acoustic_geometry **geometry)
+{
+    if (geometry != NULL) {
+        *geometry = NULL;
+    }
+    if (geometry == NULL || materials == NULL || material_count == 0U || material_count > UINT32_MAX ||
+        triangle_capacity == 0U) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    for (size_t index = 0U; index < material_count; index++) {
+        if (sulfur_audio_acoustic_material_validate(&materials[index]) != SULFUR_STATUS_SUCCESS) {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+    }
+    sulfur_scene_acoustic_geometry *created = calloc(1, sizeof(*created));
+    if (created == NULL) {
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    created->materials = calloc(material_count, sizeof(*created->materials));
+    created->triangles = calloc(triangle_capacity, sizeof(*created->triangles));
+    if (created->materials == NULL || created->triangles == NULL) {
+        sulfur_scene_acoustic_geometry_destroy(created);
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    memcpy(created->materials, materials, material_count * sizeof(*materials));
+    created->material_count = material_count;
+    created->triangle_capacity = triangle_capacity;
+    *geometry = created;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static bool finite_point(sulfur_vec3d point)
+{
+    return isfinite(point.x) && isfinite(point.y) && isfinite(point.z);
+}
+
+sulfur_status sulfur_scene_acoustic_geometry_add_mesh(sulfur_scene_acoustic_geometry *geometry,
+                                                      const sulfur_scene_acoustic_mesh *mesh,
+                                                      const sulfur_mat4d *transform)
+{
+    if (geometry == NULL || mesh == NULL || mesh->positions == NULL || mesh->indices == NULL ||
+        mesh->index_count % 3U != 0U || mesh->material >= geometry->material_count) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    for (size_t index = 0U; index < mesh->index_count; index++) {
+        if (mesh->indices[index] >= mesh->position_count) {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+    }
+    size_t added = mesh->index_count / 3U;
+    if (added > geometry->triangle_capacity - geometry->triangle_count) {
+        return SULFUR_STATUS_RESOURCE_BUSY;
+    }
+    size_t first = geometry->triangle_count;
+    for (size_t triangle = 0U; triangle < added; triangle++) {
+        sulfur_vec3d corners[3];
+        for (size_t corner = 0U; corner < 3U; corner++) {
+            corners[corner] = mesh->positions[mesh->indices[triangle * 3U + corner]];
+            if (transform != NULL &&
+                sulfur_transform_point_f64(*transform, corners[corner], &corners[corner]) != SULFUR_STATUS_SUCCESS) {
+                return SULFUR_STATUS_INVALID_ARGUMENT;
+            }
+            if (!finite_point(corners[corner])) {
+                return SULFUR_STATUS_INVALID_ARGUMENT;
+            }
+        }
+        sulfur_vec3d cross = sulfur_vec3d_cross(sulfur_vec3d_sub(corners[1], corners[0]),
+                                                sulfur_vec3d_sub(corners[2], corners[0]));
+        double length = sulfur_vec3d_length(cross);
+        acoustic_triangle *stored = &geometry->triangles[first + triangle];
+        stored->corners = (sulfur_triangled){corners[0], corners[1], corners[2]};
+        stored->area = 0.5 * length;
+        stored->normal = length > 0.0 ? sulfur_vec3d_scale(cross, 1.0 / length) : (sulfur_vec3d){0.0, 0.0, 0.0};
+        stored->material = mesh->material;
+    }
+    geometry->triangle_count += added;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_scene_acoustic_geometry_clear(sulfur_scene_acoustic_geometry *geometry)
+{
+    if (geometry == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    geometry->triangle_count = 0U;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_scene_acoustic_geometry_triangle_count(const sulfur_scene_acoustic_geometry *geometry,
+                                                            size_t *count)
+{
+    if (geometry == NULL || count == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *count = geometry->triangle_count;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static bool unit_direction(sulfur_vec3d direction, sulfur_vec3d *unit)
+{
+    return finite_point(direction) && sulfur_vec3d_normalize(direction, unit) == SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_scene_acoustic_geometry_trace(const sulfur_scene_acoustic_geometry *geometry,
+                                                   sulfur_vec3d origin, sulfur_vec3d direction, double max_distance,
+                                                   sulfur_scene_acoustic_hit *hit, bool *found)
+{
+    sulfur_vec3d unit;
+    if (geometry == NULL || hit == NULL || found == NULL || !finite_point(origin) ||
+        !unit_direction(direction, &unit) || isnan(max_distance) || max_distance <= 0.0) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *found = false;
+    sulfur_rayd ray = {origin, unit};
+    double nearest = max_distance;
+    for (size_t index = 0U; index < geometry->triangle_count; index++) {
+        const acoustic_triangle *triangle = &geometry->triangles[index];
+        double distance = 0.0;
+        if (sulfur_ray_intersect_triangle_f64(ray, triangle->corners, &distance, NULL, NULL) &&
+            distance > surface_tolerance && distance <= nearest) {
+            nearest = distance;
+            *found = true;
+            sulfur_vec3d normal = triangle->normal;
+            if (sulfur_vec3d_dot(normal, unit) > 0.0) {
+                normal = sulfur_vec3d_scale(normal, -1.0);
+            }
+            *hit = (sulfur_scene_acoustic_hit){.distance = distance,
+                                               .point = sulfur_vec3d_add(origin, sulfur_vec3d_scale(unit, distance)),
+                                               .normal = normal,
+                                               .material = triangle->material,
+                                               .triangle = index};
+        }
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static bool crossed_earlier(const sulfur_scene_acoustic_geometry *geometry, sulfur_rayd ray, size_t before,
+                            double distance)
+{
+    for (size_t index = 0U; index < before; index++) {
+        double earlier = 0.0;
+        if (sulfur_ray_intersect_triangle_f64(ray, geometry->triangles[index].corners, &earlier, NULL, NULL) &&
+            fabs(earlier - distance) <= surface_tolerance * fmax(1.0, distance)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+sulfur_status sulfur_scene_acoustic_geometry_transmission(const sulfur_scene_acoustic_geometry *geometry,
+                                                          sulfur_vec3d from, sulfur_vec3d to,
+                                                          float gains[SULFUR_AUDIO_ACOUSTIC_BANDS])
+{
+    if (geometry == NULL || gains == NULL || !finite_point(from) || !finite_point(to)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    for (uint32_t band = 0U; band < SULFUR_AUDIO_ACOUSTIC_BANDS; band++) {
+        gains[band] = 1.0f;
+    }
+    sulfur_vec3d offset = sulfur_vec3d_sub(to, from);
+    double span = sulfur_vec3d_length(offset);
+    if (span <= surface_tolerance) {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    sulfur_rayd ray = {from, sulfur_vec3d_scale(offset, 1.0 / span)};
+    for (size_t index = 0U; index < geometry->triangle_count; index++) {
+        const acoustic_triangle *triangle = &geometry->triangles[index];
+        double distance = 0.0;
+        if (sulfur_ray_intersect_triangle_f64(ray, triangle->corners, &distance, NULL, NULL) &&
+            distance > surface_tolerance && distance < span - surface_tolerance &&
+            !crossed_earlier(geometry, ray, index, distance)) {
+            const sulfur_audio_acoustic_material *material = &geometry->materials[triangle->material];
+            for (uint32_t band = 0U; band < SULFUR_AUDIO_ACOUSTIC_BANDS; band++) {
+                gains[band] *= sqrtf(material->transmission[band]);
+            }
+        }
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_scene_acoustic_geometry_room(const sulfur_scene_acoustic_geometry *geometry,
+                                                  sulfur_audio_acoustic_surface *surfaces, size_t surface_capacity,
+                                                  sulfur_scene_acoustic_room *room)
+{
+    if (geometry == NULL || room == NULL || (surfaces == NULL && surface_capacity > 0U)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (surface_capacity < geometry->material_count) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    for (size_t index = 0U; index < geometry->material_count; index++) {
+        surfaces[index] = (sulfur_audio_acoustic_surface){.material = geometry->materials[index], .area = 0.0};
+    }
+    double volume = 0.0;
+    double area = 0.0;
+    for (size_t index = 0U; index < geometry->triangle_count; index++) {
+        const acoustic_triangle *triangle = &geometry->triangles[index];
+        volume += sulfur_vec3d_dot(triangle->corners.v0,
+                                   sulfur_vec3d_cross(triangle->corners.v1, triangle->corners.v2)) /
+                  6.0;
+        area += triangle->area;
+        surfaces[triangle->material].area += triangle->area;
+    }
+    *room = (sulfur_scene_acoustic_room){.volume = fabs(volume),
+                                         .area = area,
+                                         .surface_count = geometry->material_count};
+    return SULFUR_STATUS_SUCCESS;
+}
