@@ -138,12 +138,8 @@ static sulfur_status load_image(sulfur_gltf_document *document, const sulfur_glt
             }
         }
         if (status == SULFUR_STATUS_SUCCESS) {
-            for (uint32_t i = 0; i < document->images->count; ++i) {
-                if (asset_image_equal(document->images->entries[i].image, candidate.image)) {
-                    shared = i;
-                    break;
-                }
-            }
+            shared = sulfur_image_find_equivalent(candidate.image, document->images->count,
+                sulfur_mesh_image_at, document->images->entries);
             status = copy_location(acquired.resolved, &location->resolved, budget, &location_bytes);
         }
         if (status == SULFUR_STATUS_SUCCESS) {
@@ -175,8 +171,7 @@ static sulfur_status load_image(sulfur_gltf_document *document, const sulfur_glt
             const size_t pixels = asset_image_retained_bytes(candidate.image);
             size_t retained = prior_retained, decoded_bytes = *decoded;
             const size_t limit = budget->limits.max_retained_bytes;
-            if (!asset_charge(&retained, pixels, limit) || !asset_charge(&retained, sizeof(sulfur_image), limit) ||
-                !asset_charge(&retained, location_bytes, limit) ||
+            if (!sulfur_image_charge_retention(candidate.image, location_bytes, limit, &retained) ||
                 !asset_charge(&decoded_bytes, pixels, config->max_decoded_image_bytes)) {
                 sulfur_image_destroy(candidate.image->gpu_variant);
                 candidate.image->gpu_variant = NULL;
@@ -185,11 +180,11 @@ static sulfur_status load_image(sulfur_gltf_document *document, const sulfur_glt
         size_t retained = prior_retained;
         size_t decoded_bytes = *decoded;
         const size_t pixels = shared == UINT32_MAX ? asset_image_retained_bytes(candidate.image) : 0;
-        const size_t object = shared == UINT32_MAX ? sizeof(sulfur_image) : 0;
         const size_t limit = budget->limits.max_retained_bytes;
-        if (!asset_charge(&retained, pixels, limit) || !asset_charge(&retained, object, limit) ||
-            !asset_charge(&retained, location_bytes, limit) ||
-            !asset_charge(&decoded_bytes, pixels, config->max_decoded_image_bytes)) {
+        const bool retained_image = shared == UINT32_MAX ?
+            sulfur_image_charge_retention(candidate.image, location_bytes, limit, &retained) :
+            asset_charge(&retained, location_bytes, limit);
+        if (!retained_image || !asset_charge(&decoded_bytes, pixels, config->max_decoded_image_bytes)) {
             status = asset_diagnostic(&diagnostic->asset, SULFUR_ASSET_AGGREGATE_LIMIT, SULFUR_STATUS_INVALID_RANGE,
                 "Decoded image exceeds retained image resource budget");
         } else {

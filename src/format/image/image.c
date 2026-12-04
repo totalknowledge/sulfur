@@ -3172,9 +3172,9 @@ static bool jpeg_metadata_equal(const sulfur_image_jpeg_info *a, const sulfur_im
     return true;
 }
 
-bool asset_image_equal(const sulfur_image *a, const sulfur_image *b)
+static bool asset_image_equal(const sulfur_image *a, const sulfur_image *b)
 {
-    return a->texture_hash != 0 && a->texture_hash == b->texture_hash &&
+    return (a->texture_hash == 0 || b->texture_hash == 0 || a->texture_hash == b->texture_hash) &&
         a->info.width == b->info.width && a->info.height == b->info.height &&
         a->info.stride == b->info.stride && a->info.byte_count == b->info.byte_count &&
         a->info.pixel_format == b->info.pixel_format && a->info.alpha_mode == b->info.alpha_mode &&
@@ -3183,11 +3183,89 @@ bool asset_image_equal(const sulfur_image *a, const sulfur_image *b)
         jpeg_metadata_equal(&a->jpeg, &b->jpeg) &&
         a->webp_components == b->webp_components && a->ktx_components == b->ktx_components &&
         a->mip_count == b->mip_count &&
+        ((a->mip_offsets == NULL && b->mip_offsets == NULL) ||
+         (a->mip_offsets != NULL && b->mip_offsets != NULL &&
+          memcmp(a->mip_offsets, b->mip_offsets, ((size_t)a->mip_count + 1U) * sizeof(*a->mip_offsets)) == 0)) &&
         ((a->gpu_variant == NULL && b->gpu_variant == NULL) ||
          (a->gpu_variant != NULL && b->gpu_variant != NULL &&
+          a->gpu_variant->info.pixel_format == b->gpu_variant->info.pixel_format &&
+          memcmp(a->gpu_variant->mip_offsets, b->gpu_variant->mip_offsets,
+              ((size_t)a->mip_count + 1U) * sizeof(*a->mip_offsets)) == 0 &&
           memcmp(a->gpu_variant->pixels, b->gpu_variant->pixels, a->gpu_variant->mip_offsets[a->mip_count]) == 0)) &&
         memcmp(a->pixels, b->pixels, a->mip_offsets != NULL ? a->mip_offsets[a->mip_count] : a->info.byte_count) == 0 &&
         (!a->info.has_separate_data || memcmp(a->data_pixels, b->data_pixels, a->info.byte_count) == 0);
+}
+
+uint32_t sulfur_image_find_equivalent(const sulfur_image *image, uint32_t count,
+    sulfur_image_lookup_fn lookup, const void *user)
+{
+    if (image == NULL || lookup == NULL) {
+        return UINT32_MAX;
+    }
+    for (uint32_t i = 0; i < count; ++i) {
+        const sulfur_image *entry = lookup(i, user);
+        if (entry == image || (entry != NULL && asset_image_equal(entry, image))) {
+            return i;
+        }
+    }
+    return UINT32_MAX;
+}
+
+bool sulfur_image_charge_retention(const sulfur_image *image, size_t overhead, size_t limit, size_t *used)
+{
+    if (image == NULL || used == NULL) {
+        return false;
+    }
+    size_t next = *used;
+    if (!asset_charge(&next, sizeof(*image), limit) ||
+        !asset_charge(&next, asset_image_retained_bytes(image), limit) ||
+        !asset_charge(&next, overhead, limit)) {
+        return false;
+    }
+    *used = next;
+    return true;
+}
+
+sulfur_status sulfur_image_create_packed_u32(uint32_t width, uint32_t height, unsigned components,
+    const uint32_t *pixels, size_t count, bool bottom_up, const sulfur_image_limits *limits, sulfur_image **image)
+{
+    if (image == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *image = NULL;
+    if (components < 1U || components > 4U || pixels == NULL || (uint64_t)width * height != count) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    sulfur_image_limits resolved = image_limits(limits);
+    sulfur_status status = check_image_limits(width, height, &resolved);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    status = sulfur_image_internal_create(width, height, image);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    (*image)->block_width = (*image)->block_height = 1;
+    const size_t row = (*image)->info.stride;
+    uint8_t *rgba = (*image)->pixels;
+    for (uint32_t y = 0; y < height; ++y) {
+        const uint32_t *source = pixels + (size_t)(bottom_up ? height - 1U - y : y) * width;
+        uint8_t *destination = rgba + y * row;
+        for (uint32_t x = 0; x < width; ++x, destination += 4) {
+            const uint32_t packed = source[x];
+            if (components <= 2U) {
+                const uint8_t intensity = (uint8_t)(packed >> (8U * (components - 1U)));
+                destination[0] = destination[1] = destination[2] = intensity;
+            } else {
+                const unsigned alpha_shift = components == 4U ? 8U : 0U;
+                destination[0] = (uint8_t)(packed >> (16U + alpha_shift));
+                destination[1] = (uint8_t)(packed >> (8U + alpha_shift));
+                destination[2] = (uint8_t)(packed >> alpha_shift);
+            }
+            destination[3] = components == 2U || components == 4U ? (uint8_t)packed : 255U;
+        }
+    }
+    return SULFUR_STATUS_SUCCESS;
 }
 
 sulfur_status sulfur_image_decode_data_uri_with_limits(const char *uri, const sulfur_image_limits *limits,

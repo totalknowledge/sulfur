@@ -114,6 +114,86 @@ static bool valid_utf8(const void *data, size_t size)
     return true;
 }
 
+bool sulfur_input_key_text_event(sulfur_input_captured_key *keys, size_t count, const sulfur_input_event *event,
+    char text[5], bool *any_held)
+{
+    if (event == NULL || text == NULL || any_held == NULL || (keys == NULL && count != 0)) {
+        return false;
+    }
+    text[0] = '\0';
+    sulfur_input_captured_key *match = NULL, *empty = NULL;
+    for (size_t i = 0; i < count; ++i) {
+        sulfur_input_captured_key *key = &keys[i];
+        if (key->held && key->control == event->control_index && key->device == event->device_id) {
+            match = key;
+            break;
+        }
+        if (!key->held && empty == NULL) {
+            empty = key;
+        }
+    }
+    if (event->kind == SULFUR_INPUT_KEY_PRESSED && match == NULL && empty != NULL) {
+        *empty = (sulfur_input_captured_key){.control = event->control_index, .device = event->device_id, .held = true};
+    } else if (match != NULL && event->kind == SULFUR_INPUT_TEXT_COMMITTED && event->text != NULL &&
+        (unsigned char)event->text[0] >= 32U && event->text[0] != 127) {
+        size_t length = 1;
+        while (length < 4 && ((unsigned char)event->text[length] & 0xc0U) == 0x80U) {
+            ++length;
+        }
+        if (valid_utf8(event->text, length)) {
+            memcpy(match->text, event->text, length);
+            match->text[length] = '\0';
+            memcpy(text, match->text, length + 1U);
+        }
+    } else if (match != NULL && event->kind == SULFUR_INPUT_KEY_RELEASED) {
+        memcpy(text, match->text, sizeof(match->text));
+        *match = (sulfur_input_captured_key){0};
+    }
+    *any_held = false;
+    for (size_t i = 0; i < count && !*any_held; ++i) {
+        *any_held = keys[i].held;
+    }
+    return text[0] != '\0';
+}
+
+sulfur_status sulfur_input_edit_text(char *text, size_t capacity, size_t *length,
+    size_t delete_before, const char *insert, bool *changed)
+{
+    if (text == NULL || length == NULL || changed == NULL || *length >= capacity ||
+        text[*length] != '\0') {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    const size_t previous = *length;
+    size_t cursor = delete_before > previous ? 0 : previous - delete_before;
+    while (cursor > 0 && ((unsigned char)text[cursor] & 0xc0U) == 0x80U) {
+        --cursor;
+    }
+    bool modified = cursor != previous;
+    if (insert != NULL) {
+        const size_t room = capacity - 1U - cursor;
+        size_t bytes = strnlen(insert, room);
+        while (bytes != 0 && ((unsigned char)insert[bytes] & 0xc0U) == 0x80U) {
+            --bytes;
+        }
+        if (!valid_utf8(insert, bytes)) {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        memmove(text + cursor, insert, bytes);
+        const char *input = text + cursor;
+        for (size_t i = 0; i < bytes; ++i) {
+            const unsigned char value = (unsigned char)input[i];
+            if (value >= 32U && value != 127U) {
+                text[cursor++] = input[i];
+                modified = true;
+            }
+        }
+    }
+    text[cursor] = '\0';
+    *length = cursor;
+    *changed = modified;
+    return SULFUR_STATUS_SUCCESS;
+}
+
 static sulfur_status copy_clipboard_event(void *destination, const void *source, void *user)
 {
     (void)user;

@@ -220,11 +220,11 @@ sulfur_status sulfur_mesh_generate_normals(sulfur_mesh *mesh, sulfur_mesh_normal
     return generate_mesh_normals(mesh, mode, crease, smoothing_groups, group_count, NULL, new_to_old);
 }
 
-sulfur_status sulfur_mesh_deformed_polygon_normals(const sulfur_mesh *mesh, const sulfur_vec3f *positions,
-    const sulfur_vec3f *current_normals, sulfur_vec3f *normals, uint32_t count)
+static sulfur_status deformed_normals(const sulfur_mesh *mesh, const sulfur_vec3f *positions,
+    const sulfur_vec3f *current_normals, sulfur_vec3f *normals, uint32_t count, bool polygons)
 {
     if (mesh == NULL || positions == NULL || current_normals == NULL || normals == NULL ||
-        count != mesh->asset.vertex_count || mesh->corners == NULL) {
+        count != mesh->asset.vertex_count || (polygons && mesh->corners == NULL)) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     const uint32_t *domains = mesh->normal_domains;
@@ -252,7 +252,7 @@ sulfur_status sulfur_mesh_deformed_polygon_normals(const sulfur_mesh *mesh, cons
         if (section->topology != SULFUR_MESH_TRIANGLES) continue;
         const uint32_t limit = section->first_index + section->index_count;
         for (uint32_t first = section->first_index; first < limit;) {
-            const sulfur_mesh_corner_source identity = mesh->corners[first];
+            const sulfur_mesh_corner_source identity = polygons ? mesh->corners[first] : (sulfur_mesh_corner_source){0};
             uint32_t end = first;
             sulfur_vec3d area = {0};
             do {
@@ -263,11 +263,11 @@ sulfur_status sulfur_mesh_deformed_polygon_normals(const sulfur_mesh *mesh, cons
                     area = sulfur_vec3d_add(area, triangle);
                 }
                 end += 3;
-            } while (end < limit && mesh->corners[end].batch == identity.batch &&
+            } while (polygons && end < limit && mesh->corners[end].batch == identity.batch &&
                 mesh->corners[end].face == identity.face);
             for (uint32_t i = first; i < end; ++i) {
                 const uint32_t domain = domains[vertices[i]];
-                if (domain != 0 && marks[domain] != first + 1U) {
+                if (domain != 0 && (!polygons || marks[domain] != first + 1U)) {
                     marks[domain] = first + 1U;
                     sums[domain] = sulfur_vec3d_add(sums[domain], area);
                 }
@@ -282,4 +282,60 @@ sulfur_status sulfur_mesh_deformed_polygon_normals(const sulfur_mesh *mesh, cons
     }
     free(scratch);
     return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_mesh_deformed_polygon_normals(const sulfur_mesh *mesh, const sulfur_vec3f *positions,
+    const sulfur_vec3f *current_normals, sulfur_vec3f *normals, uint32_t count)
+{
+    return deformed_normals(mesh, positions, current_normals, normals, count, true);
+}
+
+sulfur_status sulfur_mesh_deformed_normals(const sulfur_mesh *mesh, const sulfur_vec3f *positions,
+    const sulfur_vec3f *current_normals, sulfur_vec3f *normals, uint32_t count)
+{
+    return deformed_normals(mesh, positions, current_normals, normals, count, false);
+}
+
+sulfur_status sulfur_mesh_map_vertex_vectors_ex(const sulfur_mesh_mappings *mappings, const double *source,
+    size_t source_count, sulfur_mesh_vector_mapping kind, sulfur_vec3d origin, const sulfur_vec3f *fallback,
+    sulfur_vec3f *output, uint32_t count)
+{
+    if (mappings == NULL || source == NULL || output == NULL || source_count > SIZE_MAX / (3U * sizeof(*source)) ||
+        count != mappings->vertex_count || kind < SULFUR_MESH_VECTOR_POSITION || kind > SULFUR_MESH_VECTOR_UNIT_NORMAL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (mappings->attribute_origins == NULL) return SULFUR_STATUS_UNSUPPORTED;
+    const bool normal = kind != SULFUR_MESH_VECTOR_POSITION;
+    for (uint32_t i = 0; i < count; ++i) {
+        const sulfur_mesh_vertex_origin mapping = mappings->attribute_origins[i];
+        const size_t index = normal ? mapping.normal : mapping.position;
+        if (index == UINT32_MAX && fallback != NULL) {
+            output[i] = fallback[i];
+            continue;
+        }
+        if (index >= source_count) return SULFUR_STATUS_INVALID_RANGE;
+        const double *v = source + 3U * index;
+        const sulfur_vec3d value = normal ? (sulfur_vec3d){v[0],v[1],v[2]} :
+            (sulfur_vec3d){v[0]-origin.x,v[1]-origin.y,v[2]-origin.z};
+        if (!(fabs(value.x) <= FLT_MAX && fabs(value.y) <= FLT_MAX && fabs(value.z) <= FLT_MAX)) {
+            return SULFUR_STATUS_INVALID_RANGE;
+        }
+        const sulfur_vec3f converted = {(float)value.x, (float)value.y, (float)value.z};
+        if (kind == SULFUR_MESH_VECTOR_UNIT_NORMAL) {
+            const sulfur_status status = sulfur_vec3f_normalize(converted,&output[i]);
+            if (status != SULFUR_STATUS_SUCCESS) return status;
+        } else {
+            output[i] = converted;
+        }
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_mesh_map_vertex_vectors(const sulfur_mesh *mesh, const double *source, size_t source_count,
+    bool normal, sulfur_vec3d origin, sulfur_vec3f *output, uint32_t count)
+{
+    if (mesh == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
+    const sulfur_mesh_mappings mappings = {.vertex_count = mesh->asset.vertex_count, .attribute_origins = mesh->origins};
+    return sulfur_mesh_map_vertex_vectors_ex(&mappings,source,source_count,
+        normal ? SULFUR_MESH_VECTOR_UNIT_NORMAL : SULFUR_MESH_VECTOR_POSITION,origin,NULL,output,count);
 }

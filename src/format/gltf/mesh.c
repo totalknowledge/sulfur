@@ -32,8 +32,10 @@ enum { GLTF_NO_NORMAL_TEXCOORD = -1, GLTF_MULTIPLE_NORMAL_TEXCOORDS = -2 };
 
 static int normal_texcoord(const cgltf_material *material)
 {
-    return material != NULL && !material->unlit && material->normal_texture.texture != NULL ?
-        gltf_texcoord(&material->normal_texture) : GLTF_NO_NORMAL_TEXCOORD;
+    if (material == NULL || material->unlit) return GLTF_NO_NORMAL_TEXCOORD;
+    if (material->normal_texture.texture != NULL) return gltf_texcoord(&material->normal_texture);
+    const cgltf_texture_view *coat = &material->clearcoat.clearcoat_normal_texture;
+    return coat->texture != NULL ? gltf_texcoord(coat) : GLTF_NO_NORMAL_TEXCOORD;
 }
 
 static int primitive_normal_texcoord(const cgltf_primitive *primitive)

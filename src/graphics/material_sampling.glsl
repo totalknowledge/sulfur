@@ -1,4 +1,4 @@
-vec2 map_dx[9], map_dy[9];
+vec2 map_dx[MATERIAL_UV_COUNT], map_dy[MATERIAL_UV_COUNT];
 
 vec4 material_sample(sampler2D map, uint slot, uvec2 maps, vec2 uv)
 {
@@ -30,10 +30,11 @@ vec2 map_uv(uint base, uint extra, uint slot, uint flags)
 {
     if (extra != 0u) {
         vec4 m = material[extra + 1u + 3u*slot];
-        vec3 binding = material[extra + 3u + 3u*slot].xyz;
+        vec4 binding = material[extra + 3u + 3u*slot];
         vec2 input_uv = binding.z != 0.0 ? binding_uv[slot] : surface_uv;
         vec2 uv = input_uv * m.xy + input_uv.yx * binding.xy + m.zw;
-        return (flags & (32u<<slot)) != 0u ? vec2(uv.x, 1.0 - uv.y) : uv;
+        bool flip = slot < 9u ? (flags & (32u << slot)) != 0u : binding.w != 0.0;
+        return flip ? vec2(uv.x, 1.0 - uv.y) : uv;
     }
     if (slot == 0u) return material_uv(material[base + 13u], (flags & 4u) != 0u);
     if (slot == 4u) return material_uv(material[base + 14u], (flags & 8u) != 0u);
@@ -89,23 +90,24 @@ float map_factor(sampler2D image, uint base, uint extra, uint slot, uvec4 flags,
     return clamp(map_scalar(material_scalar(sample_value,channel),slot,extra),0.0,1.0);
 }
 
-vec3 material_normal(vec3 normal, vec2 uv, vec3 sample_normal, float strength, uint extra, uint flags)
+bool material_tangent_frame(vec3 normal, vec2 uv, uint slot, uint extra, uint flags, bool authored,
+    out vec3 tangent, out vec3 bitangent)
 {
-    if (strength == 0.0) return normal;
-    vec3 tangent, bitangent;
-    if (world_tangent.w != 0.0) {
+    if (authored && world_tangent.w != 0.0) {
         tangent = material_unit(world_tangent.xyz - normal * dot(normal, world_tangent.xyz));
         bitangent = cross(normal, tangent) * sign(world_tangent.w);
-        if (extra != 0u) {
-            vec2 diagonal = material[extra + 25u].xy;
-            vec2 cross_uv = material[extra + 27u].xy;
-            if ((flags & (32u << 8u)) != 0u) {
+        if (extra != 0u && slot < MATERIAL_UV_COUNT) {
+            vec2 diagonal = material[extra + 1u + 3u * slot].xy;
+            vec4 binding = material[extra + 3u + 3u * slot];
+            vec2 cross_uv = binding.xy;
+            bool flip = slot < 9u ? (flags & (32u << slot)) != 0u : binding.w != 0.0;
+            if (flip) {
                 diagonal.y = -diagonal.y;
                 cross_uv.y = -cross_uv.y;
             }
             float determinant = diagonal.x * diagonal.y - cross_uv.x * cross_uv.y;
             if (determinant == 0.0) {
-                return normal;
+                return false;
             }
             vec3 transformed = (tangent * diagonal.y - bitangent * cross_uv.y) * sign(determinant);
             bitangent = (bitangent * diagonal.x - tangent * cross_uv.x) * sign(determinant);
@@ -119,7 +121,7 @@ vec3 material_normal(vec3 normal, vec2 uv, vec3 sample_normal, float strength, u
         float determinant = du.x * dv.y - du.y * dv.x;
         float uv_scale = length(du) * length(dv);
         if (!(abs(determinant) > 1e-5 * uv_scale) || isinf(uv_scale)) {
-            return normal;
+            return false;
         }
         tangent = (dx * dv.y - dy * du.y) * sign(determinant);
         bitangent = (dy * du.x - dx * dv.x) * sign(determinant);
@@ -127,12 +129,23 @@ vec3 material_normal(vec3 normal, vec2 uv, vec3 sample_normal, float strength, u
     tangent = material_unit(tangent - normal * dot(normal, tangent));
     float handedness = dot(cross(normal, tangent), material_unit(bitangent));
     if (!(abs(handedness) > 1e-5)) {
+        return false;
+    }
+    bitangent = cross(normal, tangent) * sign(handedness);
+    return true;
+}
+
+vec3 material_normal(vec3 normal, vec2 uv, vec3 sample_normal, float strength,
+    uint slot, uint extra, uint flags, bool authored)
+{
+    vec3 tangent, bitangent;
+    if (strength == 0.0 || !material_tangent_frame(normal, uv, slot, extra, flags, authored, tangent, bitangent)) {
         return normal;
     }
     vec3 n = sample_normal * 2.0 - 1.0;
     n = material_unit(vec3(n.xy * strength, n.z));
     return dot(n, n) > 0.0
-        ? material_unit(tangent * n.x + (cross(normal, tangent) * sign(handedness)) * n.y + normal * n.z)
+        ? material_unit(tangent * n.x + bitangent * n.y + normal * n.z)
         : normal;
 }
 

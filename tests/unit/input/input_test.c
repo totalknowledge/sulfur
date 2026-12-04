@@ -463,6 +463,45 @@ static void test_text_and_clipboard_application_backend(void **state)
     sulfur_event_context_destroy(events);
 }
 
+static void test_bounded_text_edit(void **state)
+{
+    (void)state;
+    char text[7] = "A\xC3\xA9";
+    size_t length = 3;
+    bool changed = false;
+    assert_int_equal(sulfur_input_edit_text(text, sizeof(text), &length, 1, "B\n", &changed), SULFUR_STATUS_SUCCESS);
+    assert_true(changed);
+    assert_string_equal(text, "AB");
+    assert_int_equal(sulfur_input_edit_text(text, sizeof(text), &length, 0, "xy\xE2\x82\xAC", &changed), SULFUR_STATUS_SUCCESS);
+    assert_string_equal(text, "ABxy");
+    assert_int_equal(sulfur_input_edit_text(text, sizeof(text), &length, 2, text, &changed), SULFUR_STATUS_SUCCESS);
+    assert_string_equal(text, "ABABxy");
+    assert_int_equal(length, 6);
+}
+
+static void test_key_text_capture(void **state)
+{
+    (void)state;
+    sulfur_input_captured_key keys[2] = {0};
+    sulfur_input_event event = {.kind=SULFUR_INPUT_KEY_PRESSED,.device_id=7,.control_index=4};
+    char text[5];
+    bool active;
+    assert_false(sulfur_input_key_text_event(keys,2,&event,text,&active));
+    assert_true(active);
+    event.kind = SULFUR_INPUT_TEXT_COMMITTED;
+    event.text = "\xC3\xA9x";
+    assert_true(sulfur_input_key_text_event(keys,2,&event,text,&active));
+    assert_string_equal(text,"\xC3\xA9");
+    event.kind = SULFUR_INPUT_KEY_RELEASED;
+    event.device_id = 8;
+    assert_false(sulfur_input_key_text_event(keys,2,&event,text,&active));
+    assert_true(active);
+    event.device_id = 7;
+    assert_true(sulfur_input_key_text_event(keys,2,&event,text,&active));
+    assert_string_equal(text,"\xC3\xA9");
+    assert_false(active);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
@@ -473,6 +512,7 @@ int main(void)
         cmocka_unit_test(test_disconnection_after_loss),
         cmocka_unit_test(test_wayland_events),
         cmocka_unit_test(test_text_and_clipboard_application_backend),
+        cmocka_unit_test(test_bounded_text_edit), cmocka_unit_test(test_key_text_capture),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);
 }

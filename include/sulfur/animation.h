@@ -219,6 +219,24 @@ sulfur_status sulfur_animation_bind_with_diagnostic(const sulfur_scene_asset *so
 sulfur_status sulfur_animation_apply(sulfur_scene_instance *instance, const sulfur_animation_sample *first,
     const sulfur_animation_sample *second, float blend);
 sulfur_status sulfur_morph_sample(const sulfur_scene_morph *morph, float weight, uint32_t indices[2], float factors[2]);
+typedef struct sulfur_skin_joint_weights {
+    const int32_t *vertices;
+    const double *weights;
+    size_t count;
+} sulfur_skin_joint_weights;
+
+typedef struct sulfur_skin_weights {
+    uint32_t *offsets;
+    sulfur_skin_influence *influences;
+    uint32_t vertex_count, influence_count;
+} sulfur_skin_weights;
+
+sulfur_status sulfur_skin_weights_from_joints(const sulfur_skin_joint_weights *groups, uint32_t joint_count,
+    uint32_t vertex_count, uint32_t max_influences, sulfur_skin_weights *weights, uint32_t *invalid_joint);
+sulfur_status sulfur_skin_weights_remap(const sulfur_skin_weights *source, const sulfur_mesh_mappings *mappings,
+    uint32_t max_influences, size_t max_bytes, sulfur_skin_weights *weights);
+void sulfur_skin_weights_destroy(sulfur_skin_weights *weights);
+
 sulfur_status sulfur_scene_skin_palette(const sulfur_scene_instance *instance, uint32_t node,
     sulfur_mat4f *positions, sulfur_mat3f *normals, uint32_t capacity);
 sulfur_status sulfur_scene_morph_joint_transform(const sulfur_scene_instance *instance, uint32_t node,
@@ -235,6 +253,45 @@ typedef struct sulfur_animation_frames {
 const double *sulfur_animation_frame_values(sulfur_animation_frames frames,uint32_t frame);
 uint32_t sulfur_animation_frame_advance(uint32_t frame, uint32_t first, uint32_t last,
     int32_t increment, bool wrap, bool *crossed);
+
+typedef enum sulfur_animation_transform_component {
+    SULFUR_ANIMATION_TRANSLATE_X, SULFUR_ANIMATION_TRANSLATE_Y, SULFUR_ANIMATION_TRANSLATE_Z,
+    SULFUR_ANIMATION_ROTATE_X, SULFUR_ANIMATION_ROTATE_Y, SULFUR_ANIMATION_ROTATE_Z,
+    SULFUR_ANIMATION_SCALE_X, SULFUR_ANIMATION_SCALE_Y, SULFUR_ANIMATION_SCALE_Z,
+} sulfur_animation_transform_component;
+
+sulfur_status sulfur_animation_frame_transform(sulfur_animation_frames frames, uint32_t frame,
+    uint32_t first_channel, const uint8_t *components, size_t count, const bool *enabled, size_t enabled_count,
+    double angle_turn, sulfur_quatd rotation_baseline, sulfur_spatial_transform *transform, bool *changed);
+
+typedef enum sulfur_animation_sequence_action {
+    SULFUR_ANIMATION_SEQUENCE_SEEK,
+    SULFUR_ANIMATION_SEQUENCE_NEXT,
+    SULFUR_ANIMATION_SEQUENCE_PREVIOUS,
+} sulfur_animation_sequence_action;
+
+sulfur_status sulfur_animation_validate_integer_sequence(const double *values, size_t count, bool keys);
+bool sulfur_animation_step_sequence(const double *keys, size_t count, sulfur_animation_sequence_action action,
+    double time, size_t *index, bool *sampled);
+
+typedef struct sulfur_animation_frame_player {
+    double duration, deadline, started, elapsed;
+    uint32_t first, last, frame, selected_frame;
+    int32_t increment;
+    bool running, loop, seek_pending;
+} sulfur_animation_frame_player;
+
+typedef enum sulfur_animation_frame_event {
+    SULFUR_ANIMATION_FRAME_IDLE,
+    SULFUR_ANIMATION_FRAME_STARTED,
+    SULFUR_ANIMATION_FRAME_SAMPLED,
+    SULFUR_ANIMATION_FRAME_LOOPED,
+} sulfur_animation_frame_event;
+
+void sulfur_animation_frame_player_reschedule(sulfur_animation_frame_player *player, double time);
+bool sulfur_animation_frame_player_seek(sulfur_animation_frame_player *player, uint32_t frame, uint32_t frame_count);
+sulfur_animation_frame_event sulfur_animation_frame_player_step(sulfur_animation_frame_player *player,
+    uint32_t frame_count, double time);
 
 #ifdef __cplusplus
 }

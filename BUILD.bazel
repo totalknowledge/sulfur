@@ -1125,6 +1125,8 @@ genrule(
         ("shadow_opaque", "-DSULFUR_SHADOW_OPAQUE"),
         ("environment_traditional", "-DSULFUR_MATERIAL_TRADITIONAL -DSULFUR_IBL"),
         ("environment_lighting", "-DSULFUR_MATERIAL_TRADITIONAL -DSULFUR_LIGHTING -DSULFUR_IBL"),
+        ("lighting_layers", "-DSULFUR_MATERIAL_TRADITIONAL -DSULFUR_LIGHTING -DSULFUR_PBR_LAYER_MAPS"),
+        ("environment_lighting_layers", "-DSULFUR_MATERIAL_TRADITIONAL -DSULFUR_LIGHTING -DSULFUR_IBL -DSULFUR_PBR_LAYER_MAPS"),
     ]
     for stage in (["vert"] if model == "shadow_opaque" else ["vert", "frag"])
 ]
@@ -1311,6 +1313,9 @@ cc_library(
         ":graphics_material_shadow_frag_embed",
         ":graphics_material_environment_traditional_frag_embed",
         ":graphics_material_environment_lighting_frag_embed",
+        ":graphics_material_lighting_layers_vert_embed",
+        ":graphics_material_lighting_layers_frag_embed",
+        ":graphics_material_environment_lighting_layers_frag_embed",
     ],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     includes = ["include", "src"],
@@ -1434,10 +1439,20 @@ cc_library(
 )
 
 cc_library(
+    name = "sulfur_cache",
+    srcs = ["src/cache.c"],
+    hdrs = ["include/sulfur/cache.h"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror", "-ffunction-sections", "-fdata-sections"],
+    includes = ["include"],
+    deps = [":sulfur_status"],
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
     name = "libsulfur_core",
     srcs = ["src/version.c"],
     hdrs = ["include/sulfur/version.h"],
-    deps = [":sulfur_status", "@sulfur_release//:version_values"],
+    deps = [":sulfur_cache", ":sulfur_status", "@sulfur_release//:version_values"],
     includes = ["include"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror", "-ffunction-sections", "-fdata-sections"],
     linkstatic = True,

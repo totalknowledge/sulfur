@@ -29,6 +29,111 @@ uint32_t sulfur_animation_frame_advance(uint32_t frame,uint32_t first,uint32_t l
     return low+(uint32_t)((next%size+size)%size);
 }
 
+sulfur_status sulfur_animation_frame_transform(sulfur_animation_frames frames, uint32_t frame,
+    uint32_t first_channel, const uint8_t *components, size_t count, const bool *enabled, size_t enabled_count,
+    double angle_turn, sulfur_quatd rotation_baseline, sulfur_spatial_transform *transform, bool *changed)
+{
+    const double *values = sulfur_animation_frame_values(frames, frame);
+    if (values == NULL || transform == NULL || changed == NULL || !(angle_turn > 0 && isfinite(angle_turn)) ||
+        (components == NULL && count != 0) ||
+        (enabled == NULL && enabled_count != 0) || first_channel > frames.channel_count ||
+        count > frames.channel_count - first_channel || enabled_count > frames.channel_count) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    static const sulfur_vec3d axes[] = {{1,0,0},{0,1,0},{0,0,1}};
+    double translation[] = {transform->translation.x, transform->translation.y, transform->translation.z};
+    double scale[] = {transform->scale.x, transform->scale.y, transform->scale.z};
+    sulfur_quatd rotation = sulfur_quatd_identity();
+    unsigned turned = 0;
+    *changed = false;
+    for (size_t c = 0; c < count; ++c) {
+        const size_t channel = first_channel + c;
+        if (channel < enabled_count && !enabled[channel]) {
+            continue;
+        }
+        const unsigned field = components[c], axis = field % 3U;
+        const double value = values[channel];
+        if (field > SULFUR_ANIMATION_SCALE_Z || !isfinite(value)) {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        if (field < SULFUR_ANIMATION_ROTATE_X) {
+            translation[axis] = value;
+        } else if (field < SULFUR_ANIMATION_SCALE_X) {
+            sulfur_quatd part;
+            const double radians = remainder(value, angle_turn) * (2.0 * SULFUR_MATH_PI_F64 / angle_turn);
+            const sulfur_status status = sulfur_quatd_from_axis_angle(axes[axis], radians, &part);
+            if (status != SULFUR_STATUS_SUCCESS) {
+                return status;
+            }
+            rotation = sulfur_quatd_mul(rotation, part);
+            ++turned;
+        } else {
+            scale[axis] = value;
+        }
+        *changed = true;
+    }
+    transform->translation = (sulfur_vec3d){translation[0],translation[1],translation[2]};
+    transform->scale = (sulfur_vec3d){scale[0],scale[1],scale[2]};
+    if (turned != 0) {
+        transform->rotation = turned == 3 ? rotation : sulfur_quatd_mul(rotation_baseline, rotation);
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
+void sulfur_animation_frame_player_reschedule(sulfur_animation_frame_player *player, double time)
+{
+    if (player != NULL) {
+        player->deadline = player->running && player->increment != 0 ?
+            fmax(nextafter(time, INFINITY), time + player->duration) : INFINITY;
+    }
+}
+
+bool sulfur_animation_frame_player_seek(sulfur_animation_frame_player *player, uint32_t frame, uint32_t frame_count)
+{
+    if (player == NULL || frame_count == 0) {
+        return false;
+    }
+    player->selected_frame = frame < frame_count ? frame : frame_count - 1U;
+    player->seek_pending = player->running && isfinite(player->deadline);
+    if (!player->seek_pending) {
+        player->frame = player->selected_frame;
+    }
+    return !player->seek_pending;
+}
+
+sulfur_animation_frame_event sulfur_animation_frame_player_step(sulfur_animation_frame_player *player,
+    uint32_t frame_count, double time)
+{
+    if (player == NULL || frame_count == 0 || !isfinite(time) ||
+        !(player->duration > 0 && isfinite(player->duration)) ||
+        player->first >= frame_count || player->last >= frame_count || player->frame >= frame_count) {
+        return SULFUR_ANIMATION_FRAME_IDLE;
+    }
+    if (!player->running) {
+        player->running = true;
+        player->started = time;
+        player->elapsed = 0;
+        sulfur_animation_frame_player_reschedule(player, time);
+        return SULFUR_ANIMATION_FRAME_STARTED;
+    }
+    if (!(player->deadline <= time)) {
+        return SULFUR_ANIMATION_FRAME_IDLE;
+    }
+    bool crossed = false;
+    if (player->seek_pending) {
+        player->frame = player->selected_frame < frame_count ? player->selected_frame : frame_count - 1U;
+        player->seek_pending = false;
+    } else {
+        const int32_t step = player->first > player->last && player->increment != INT32_MIN ?
+            -player->increment : player->increment;
+        player->frame = sulfur_animation_frame_advance(player->frame, player->first, player->last, step, player->loop, &crossed);
+    }
+    player->deadline = crossed && !player->loop ? INFINITY :
+        fmax(nextafter(time, INFINITY), player->deadline + player->duration);
+    player->elapsed = time - player->started;
+    return crossed && player->loop ? SULFUR_ANIMATION_FRAME_LOOPED : SULFUR_ANIMATION_FRAME_SAMPLED;
+}
+
 static uint32_t animation_upper_key(const void *keys, size_t stride, uint32_t count, double time)
 {
     uint32_t left = 0, right = count;
@@ -42,6 +147,51 @@ static uint32_t animation_upper_key(const void *keys, size_t stride, uint32_t co
         }
     }
     return left;
+}
+
+sulfur_status sulfur_animation_validate_integer_sequence(const double *values, size_t count, bool keys)
+{
+    if (count != 0 && values == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
+    for (size_t i = 0; i < count; ++i) {
+        if (!isfinite(values[i]) || (keys ? (i != 0 && values[i] < values[i-1]) :
+            (values[i] < INT32_MIN || values[i] > INT32_MAX || trunc(values[i]) != values[i]))) {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
+bool sulfur_animation_step_sequence(const double *keys, size_t count, sulfur_animation_sequence_action action,
+    double time, size_t *index, bool *sampled)
+{
+    if (keys == NULL || count == 0 || index == NULL || *index >= count || sampled == NULL) return false;
+    size_t selected = *index;
+    switch (action) {
+    case SULFUR_ANIMATION_SEQUENCE_SEEK: {
+        if (!isfinite(time)) return false;
+        size_t lo = 0, hi = count;
+        while (lo < hi) {
+            const size_t mid = lo + (hi-lo)/2;
+            if (keys[mid] < time) lo = mid+1;
+            else hi = mid;
+        }
+        selected = lo == 0 || (lo < count && keys[lo] == time) ? lo : lo-1;
+        while (selected != 0 && keys[selected] == keys[selected-1]) --selected;
+        if (*sampled && selected == *index) return false;
+        break;
+    }
+    case SULFUR_ANIMATION_SEQUENCE_NEXT:
+        selected = (selected+1) % count;
+        break;
+    case SULFUR_ANIMATION_SEQUENCE_PREVIOUS:
+        selected = selected == 0 ? count-1 : selected-1;
+        break;
+    default:
+        return false;
+    }
+    *index = selected;
+    *sampled = true;
+    return true;
 }
 
 static void animation_hermite_weights(double t, double weights[4])
@@ -590,6 +740,145 @@ static sulfur_status skin_joint_node(const sulfur_scene_instance *instance,uint3
         }
     }
     return status;
+}
+
+void sulfur_skin_weights_destroy(sulfur_skin_weights *weights)
+{
+    if (weights != NULL) {
+        free(weights->influences);
+        free(weights->offsets);
+        *weights = (sulfur_skin_weights){0};
+    }
+}
+
+sulfur_status sulfur_skin_weights_from_joints(const sulfur_skin_joint_weights *groups, uint32_t joint_count,
+    uint32_t vertex_count, uint32_t max_influences, sulfur_skin_weights *weights, uint32_t *invalid_joint)
+{
+    if (weights == NULL || (joint_count != 0 && groups == NULL) ||
+        (uint64_t)vertex_count + 1 > SIZE_MAX / sizeof(uint32_t)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *weights = (sulfur_skin_weights){0};
+    if (invalid_joint != NULL) {
+        *invalid_joint = UINT32_MAX;
+    }
+    sulfur_skin_weights result = {.vertex_count = vertex_count,
+        .offsets = calloc((size_t)vertex_count + 1U, sizeof(*result.offsets))};
+    if (result.offsets == NULL) {
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    sulfur_status status = SULFUR_STATUS_SUCCESS;
+    bool limited = false;
+    for (uint32_t j = 0; j < joint_count && status == SULFUR_STATUS_SUCCESS; ++j) {
+        const sulfur_skin_joint_weights group = groups[j];
+        if (group.count != 0 && (group.vertices == NULL || group.weights == NULL)) {
+            status = SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        for (size_t i = 0; i < group.count && status == SULFUR_STATUS_SUCCESS; ++i) {
+            const uint32_t vertex = (uint32_t)group.vertices[i];
+            const double weight = group.weights[i];
+            if (group.vertices[i] < 0 || vertex >= vertex_count) {
+                status = SULFUR_STATUS_INVALID_RANGE;
+            } else if (!(weight >= 0 && weight <= 1)) {
+                status = SULFUR_STATUS_INVALID_ARGUMENT;
+            } else if ((float)weight > 0) {
+                if (result.influence_count == max_influences) {
+                    status = SULFUR_STATUS_INVALID_RANGE;
+                    limited = true;
+                } else {
+                    ++result.offsets[(size_t)vertex + 1U];
+                    ++result.influence_count;
+                }
+            }
+        }
+        if (status != SULFUR_STATUS_SUCCESS && !limited && invalid_joint != NULL) {
+            *invalid_joint = j;
+        }
+    }
+    if (status != SULFUR_STATUS_SUCCESS) {
+        sulfur_skin_weights_destroy(&result);
+        return status;
+    }
+    for (uint32_t i = 0; i < vertex_count; ++i) {
+        result.offsets[(size_t)i + 1U] += result.offsets[i];
+    }
+    if (result.influence_count != 0) {
+        if ((uint64_t)result.influence_count * sizeof(*result.influences) > SIZE_MAX) {
+            sulfur_skin_weights_destroy(&result);
+            return SULFUR_STATUS_INVALID_RANGE;
+        }
+        uint32_t *cursor = malloc((size_t)vertex_count * sizeof(*cursor));
+        result.influences = malloc((size_t)result.influence_count * sizeof(*result.influences));
+        if (cursor == NULL || result.influences == NULL) {
+            free(cursor);
+            sulfur_skin_weights_destroy(&result);
+            return SULFUR_STATUS_ALLOCATION_FAILED;
+        }
+        memcpy(cursor, result.offsets, (size_t)vertex_count * sizeof(*cursor));
+        for (uint32_t j = 0; j < joint_count; ++j) {
+            const sulfur_skin_joint_weights group = groups[j];
+            for (size_t i = 0; i < group.count; ++i) {
+                const float weight = (float)group.weights[i];
+                if (weight > 0) {
+                    result.influences[cursor[(uint32_t)group.vertices[i]]++] = (sulfur_skin_influence){j, weight};
+                }
+            }
+        }
+        free(cursor);
+    }
+    *weights = result;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_skin_weights_remap(const sulfur_skin_weights *source, const sulfur_mesh_mappings *mappings,
+    uint32_t max_influences, size_t max_bytes, sulfur_skin_weights *weights)
+{
+    if (weights == NULL || source == NULL || source == weights || source->offsets == NULL || mappings == NULL ||
+        (mappings->vertex_count != 0 && mappings->attribute_origins == NULL) ||
+        (source->influence_count != 0 && source->influences == NULL)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *weights = (sulfur_skin_weights){0};
+    const uint32_t vertices = mappings->vertex_count;
+    const uint64_t offset_bytes = ((uint64_t)vertices + 1U) * sizeof(uint32_t);
+    if (offset_bytes > max_bytes) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    uint64_t total = 0;
+    for (uint32_t i = 0; i < vertices; ++i) {
+        const uint32_t point = mappings->attribute_origins[i].position;
+        if (point >= source->vertex_count) {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        const uint32_t first = source->offsets[point], last = source->offsets[(size_t)point + 1U];
+        if (last < first || last > source->influence_count) {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        total += last - first;
+        if (total > max_influences || total > (max_bytes - offset_bytes) / sizeof(*source->influences)) {
+            return SULFUR_STATUS_INVALID_RANGE;
+        }
+    }
+    sulfur_skin_weights result = {.vertex_count = vertices, .influence_count = (uint32_t)total,
+        .offsets = malloc((size_t)offset_bytes),
+        .influences = total != 0 ? malloc((size_t)total * sizeof(*result.influences)) : NULL};
+    if (result.offsets == NULL || (total != 0 && result.influences == NULL)) {
+        sulfur_skin_weights_destroy(&result);
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    uint32_t at = 0;
+    result.offsets[0] = 0;
+    for (uint32_t i = 0; i < vertices; ++i) {
+        const uint32_t point = mappings->attribute_origins[i].position;
+        const uint32_t first = source->offsets[point], count = source->offsets[(size_t)point + 1U] - first;
+        if (count != 0) {
+            memcpy(result.influences + at, source->influences + first, (size_t)count * sizeof(*result.influences));
+        }
+        at += count;
+        result.offsets[(size_t)i + 1U] = at;
+    }
+    *weights = result;
+    return SULFUR_STATUS_SUCCESS;
 }
 
 sulfur_status sulfur_scene_skin_palette(const sulfur_scene_instance *instance, uint32_t node,

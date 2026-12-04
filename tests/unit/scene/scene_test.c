@@ -739,6 +739,18 @@ static void test_camera_picking(void **state)
     assert_true(hit[0].distance == 3.875 && hit[0].position.x == origin-.5 && hit[0].position.z == 1);
     assert_true(hit[0].normal.z == 1 && hit[0].barycentric.x == .5);
     assert_true(hit[0].has_texcoord && hit[0].texcoord.x == .25 && hit[0].texcoord.y == .25);
+    bool found;
+    assert_int_equal(sulfur_scene_instance_pick_viewport(instance,&pose,viewport,(sulfur_vec2d){120,80},true,
+        NULL,NULL,&ray,hit,&found),SULFUR_STATUS_SUCCESS);
+    assert_true(found && hit[0].occurrence == near);
+    assert_true(sulfur_scene_instance_within(instance,near,parent));
+    assert_false(sulfur_scene_instance_within(instance,far,parent));
+    sulfur_vec3d point, normal;
+    assert_int_equal(sulfur_scene_instance_local_hit(instance,parent,&hit[0],&point,&normal),SULFUR_STATUS_SUCCESS);
+    assert_true(point.x == -.5 && point.y == -.5 && point.z == 0 && normal.z == 1);
+    assert_int_equal(sulfur_scene_instance_pick_viewport(instance,&pose,viewport,(sulfur_vec2d){19,80},true,
+        NULL,NULL,&ray,hit,&found),SULFUR_STATUS_SUCCESS);
+    assert_false(found);
     pose.orthographic = true;
     pose.orthographic_size = (sulfur_vec2f){4,2};
     assert_int_equal(sulfur_scene_camera_pointer_ray(&pose,viewport,(sulfur_vec2d){145,55},&ray,&limit),SULFUR_STATUS_SUCCESS);
@@ -766,6 +778,87 @@ static void test_camera_picking(void **state)
     assert_int_equal(hit[0].occurrence,far);
     sulfur_scene_instance_destroy(instance);
     sulfur_scene_destroy(scene);
+}
+
+struct region_crossings {
+    unsigned count;
+    double time[2];
+    sulfur_scene_region_change change[2];
+};
+
+static void record_region_crossing(uint32_t occurrence, double time, sulfur_scene_region_change change,
+    sulfur_scene_region_pose pose, void *user)
+{
+    struct region_crossings *crossings = user;
+    assert_int_equal(occurrence, 7);
+    assert_true(fabs(pose.position.x) == 1);
+    assert_true(crossings->count < 2);
+    const unsigned index = crossings->count++;
+    crossings->time[index] = time;
+    crossings->change[index] = change;
+}
+
+static void test_region_crossings(void **state)
+{
+    (void)state;
+    const sulfur_vec3d center = {0}, size = {2, 2, 2};
+    const sulfur_mat4d world = sulfur_transform_translation_f64((sulfur_vec3d){1000,0,0});
+    const sulfur_mat4d from = sulfur_transform_translation_f64((sulfur_vec3d){996,0,0});
+    const sulfur_mat4d to = sulfur_transform_translation_f64((sulfur_vec3d){1004,0,0});
+    sulfur_scene_region_sample sample = {0};
+    sulfur_scene_region_span span = {.occurrence = 7};
+    assert_false(sulfur_scene_region_track(center, size, world, from, NULL, false, &sample, &span));
+    assert_true(sulfur_scene_region_track(center, size, world, to, NULL, true, &sample, &span));
+    struct region_crossings crossings = {0};
+    sulfur_scene_region_transitions(&span, 1, 1, 9, false, UINT32_MAX,
+        (sulfur_scene_region_pose){0}, true, record_region_crossing, &crossings);
+    assert_int_equal(crossings.count, 2);
+    assert_int_equal(crossings.change[0], SULFUR_SCENE_REGION_ENTER);
+    assert_int_equal(crossings.change[1], SULFUR_SCENE_REGION_EXIT);
+    assert_true(crossings.time[0] == 4 && crossings.time[1] == 6);
+}
+
+static void test_append_resources(void **state)
+{
+    (void)state;
+    sulfur_scene *scene;
+    assert_int_equal(sulfur_scene_create(NULL, &scene), SULFUR_STATUS_SUCCESS);
+    const sulfur_scene_camera camera = {.near_plane = 1, .far_plane = 8};
+    const sulfur_scene_mesh mesh = {.name = "borrowed"};
+    sulfur_scene_light light = sulfur_scene_light_default(SULFUR_LIGHT_POINT);
+    light.attenuation_unit_meters = 2;
+    light.intensity = -1;
+    const sulfur_scene_asset source = {.unit_meters = 2, .cameras = &camera, .camera_count = 1,
+        .meshes = &mesh, .mesh_count = 1, .lights = &light, .light_count = 1};
+    sulfur_scene_resource_offsets offsets;
+    assert_int_equal(sulfur_scene_append_resources(scene, &source, NULL, 0, &offsets), SULFUR_STATUS_INVALID_ARGUMENT);
+    light.intensity = 1;
+    assert_int_equal(sulfur_scene_append_resources(scene, &source, NULL, 0, &offsets), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(offsets.camera, 0);
+    assert_int_equal(offsets.mesh, 0);
+    assert_int_equal(offsets.light, 0);
+    const sulfur_scene_asset *asset = sulfur_scene_get_asset(scene);
+    assert_int_equal(asset->camera_count, 1);
+    assert_int_equal(asset->mesh_count, 1);
+    assert_int_equal(asset->light_count, 1);
+    assert_true(asset->cameras[0].near_plane == 2 && asset->cameras[0].far_plane == 16);
+    assert_true(asset->lights[0].attenuation_unit_meters == 1);
+    sulfur_scene_destroy(scene);
+}
+
+static void test_constrained_scene_drag(void **state)
+{
+    (void)state;
+    sulfur_scene_drag drag;
+    const sulfur_mat4d world = sulfur_transform_translation_f64((sulfur_vec3d){10,0,0});
+    const sulfur_quatd identity = sulfur_quatd_identity();
+    assert_int_equal(sulfur_scene_drag_begin_oriented(&drag,SULFUR_SCENE_DRAG_PLANE,world,identity,
+        (sulfur_rayd){{10,0,5},{0,0,-1}},(sulfur_vec3d){10,0,1},0),SULFUR_STATUS_SUCCESS);
+    const sulfur_scene_drag_constraints constraints = {.offset={1,0,0},.minimum={-2,-1},.maximum={2,1}};
+    sulfur_scene_drag_result result;
+    assert_true(sulfur_scene_drag_move_constrained(&drag,(sulfur_rayd){{14,3,5},{0,0,-1}},identity,&constraints,&result));
+    assert_true(result.track.x == 4 && result.track.y == 3 && result.track.z == 1);
+    assert_true(result.translation.x == 2 && result.translation.y == 1 && result.translation.z == 0);
 }
 
 static void test_spatial_drag_and_regions(void **state)
@@ -1006,7 +1099,8 @@ int main(void)
     const struct CMUnitTest tests[] = {
         cmocka_unit_test(test_camera_bindings),
         cmocka_unit_test(test_navigation), cmocka_unit_test(test_runtime_hierarchy),
-        cmocka_unit_test(test_subscene_publication),
+        cmocka_unit_test(test_subscene_publication), cmocka_unit_test(test_append_resources),
+        cmocka_unit_test(test_region_crossings), cmocka_unit_test(test_constrained_scene_drag),
         cmocka_unit_test(test_camera_picking), cmocka_unit_test(test_spatial_drag_and_regions),
         cmocka_unit_test(test_shared_appearance), cmocka_unit_test(test_native_scene), cmocka_unit_test(test_definition_ownership),
         cmocka_unit_test(test_shared_hierarchy), cmocka_unit_test(test_definition_state), cmocka_unit_test(test_definition_copy),

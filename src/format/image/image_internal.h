@@ -73,6 +73,5 @@ sulfur_status asset_image_decode_resource(const sulfur_asset_resource *resource,
     const char *media, bool ignore_color_metadata, size_t temporary_source_bytes, size_t embedded_limit,
     size_t *embedded_bytes, const sulfur_image_limits *limits, const struct asset_deadline *deadline,
     asset_decoded_image *decoded);
-bool asset_image_equal(const sulfur_image *a, const sulfur_image *b);
 
 #endif

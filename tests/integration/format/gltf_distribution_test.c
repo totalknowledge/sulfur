@@ -473,13 +473,13 @@ static sulfur_status resolve_fixture(const char *source, const char *reference, 
 
 enum { MATERIAL_SIZE = 64 };
 
-static void draw_material_frame(sulfur_graphics_scene_renderer *renderer, sulfur_graphics_target *target,
-    const sulfur_graphics_light *light)
+static void draw_material_frame_with_environment(sulfur_graphics_scene_renderer *renderer, sulfur_graphics_target *target,
+    const sulfur_graphics_light *light, sulfur_graphics_environment *environment)
 {
     assert(sulfur_graphics_scene_renderer_prepare(renderer, SULFUR_DEFORMATION_CPU) == SULFUR_STATUS_SUCCESS);
     sulfur_graphics_scene_draw draw = {.camera.view = sulfur_transform_translation_f32((sulfur_vec3f){0, 0, -2}),
         .depth = {.test = true, .write = true, .cull = SULFUR_GRAPHICS_CULL_BACK},
-        .additional_lights = light, .additional_light_count = light != NULL};
+        .additional_lights = light, .additional_light_count = light != NULL, .prepared_environment = environment};
     assert(sulfur_transform_orthographic_f32(-1, 1, -1, 1, .1f, 10, &draw.camera.projection) == SULFUR_STATUS_SUCCESS);
     assert(sulfur_graphics_begin(target, MATERIAL_SIZE, MATERIAL_SIZE, 1) == SULFUR_STATUS_SUCCESS);
     assert(sulfur_graphics_clear(target, (sulfur_graphics_color){0, 0, 0, 1}) == SULFUR_STATUS_SUCCESS);
@@ -488,6 +488,12 @@ static void draw_material_frame(sulfur_graphics_scene_renderer *renderer, sulfur
     sulfur_graphics_scene_stats stats;
     assert(sulfur_graphics_scene_renderer_get_stats(renderer, &stats) == SULFUR_STATUS_SUCCESS);
     assert(stats.mesh_uploads == 1);
+}
+
+static void draw_material_frame(sulfur_graphics_scene_renderer *renderer, sulfur_graphics_target *target,
+    const sulfur_graphics_light *light)
+{
+    draw_material_frame_with_environment(renderer, target, light, NULL);
 }
 
 static void render_material_frame(sulfur_graphics_scene_renderer *renderer, sulfur_graphics_target *target,
@@ -854,6 +860,134 @@ static void render_index_of_refraction(void)
     assert(sulfur_graphics_context_destroy(context) == SULFUR_STATUS_SUCCESS);
 }
 
+static sulfur_vec3f render_layer_material(sulfur_graphics_context *context, sulfur_graphics_target *target,
+    const sulfur_graphics_light *light, sulfur_graphics_environment *environment, const char *extensions)
+{
+    const char format[] = "{\"asset\":{\"version\":\"2.0\"},"
+        "\"extensionsUsed\":[\"KHR_materials_specular\",\"KHR_materials_clearcoat\",\"KHR_materials_sheen\","
+        "\"KHR_materials_anisotropy\",\"KHR_texture_transform\"],"
+        "\"buffers\":[{\"byteLength\":144,\"uri\":\"data:application/octet-stream;base64,"
+        "AACAvwAAgL8AAAAAAAAAQAAAgL8AAAAAAACAvwAAAEAAAAAAAAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/"
+        "AACAPwAAAAAAAAAAAACAPwAAgD8AAAAAAAAAAAAAgD8AAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/\"}],"
+        "\"bufferViews\":[{\"buffer\":0,\"byteLength\":36},{\"buffer\":0,\"byteOffset\":36,\"byteLength\":36},"
+        "{\"buffer\":0,\"byteOffset\":72,\"byteLength\":48},{\"buffer\":0,\"byteOffset\":120,\"byteLength\":24}],"
+        "\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\","
+        "\"min\":[-1,-1,0],\"max\":[2,2,0]},{\"bufferView\":1,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"},"
+        "{\"bufferView\":2,\"componentType\":5126,\"count\":3,\"type\":\"VEC4\"},"
+        "{\"bufferView\":3,\"componentType\":5126,\"count\":3,\"type\":\"VEC2\"}],"
+        "\"images\":[{\"uri\":\"data:image/png;base64,"
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNocPjvAAAFAwIA7risDgAAAABJRU5ErkJggg==\"},"
+        "{\"uri\":\"data:image/png;base64,"
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP43/D/PwAIfgN+VfwVfQAAAABJRU5ErkJggg==\"},"
+        "{\"uri\":\"data:image/png;base64,"
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP42nDuPwAH9ANDYVCAgwAAAABJRU5ErkJggg==\"}],"
+        "\"textures\":[{\"source\":0},{\"source\":1},{\"source\":2}],"
+        "\"materials\":[{\"pbrMetallicRoughness\":{"
+        "\"baseColorFactor\":[0,0,0,1],\"metallicFactor\":0,\"roughnessFactor\":0.5},\"extensions\":{%s}}],"
+        "\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0,\"NORMAL\":1,\"TANGENT\":2,"
+        "\"TEXCOORD_0\":3,\"TEXCOORD_1\":3},\"material\":0}]}],"
+        "\"nodes\":[{\"mesh\":0}],\"scenes\":[{\"nodes\":[0]}]}";
+    uint8_t glb[20 + sizeof(format) + 512] = {0};
+    const int length = snprintf((char *)glb + 20, sizeof(glb) - 20, format, extensions);
+    assert(length > 0 && (size_t)length < sizeof(glb) - 20);
+    const uint32_t padded = ((uint32_t)length + 3U) & ~3U;
+    memcpy(glb, "glTF", 4);
+    put_u32(glb + 4, 2);
+    put_u32(glb + 8, 20U + padded);
+    put_u32(glb + 12, padded);
+    memcpy(glb + 16, "JSON", 4);
+    memset(glb + 20 + length, ' ', padded - (uint32_t)length);
+    sulfur_model *model;
+    assert(sulfur_model_load_memory(glb, 20U + padded, NULL, NULL, NULL, &model) == SULFUR_STATUS_SUCCESS);
+    sulfur_scene_instance *instance;
+    sulfur_graphics_scene_renderer *renderer;
+    assert(sulfur_scene_instance_create(sulfur_model_get_scene(model), &instance) == SULFUR_STATUS_SUCCESS);
+    sulfur_model_destroy(model);
+    if (environment != NULL) {
+        static const sulfur_environment_source placeholder = {.type = SULFUR_ENVIRONMENT_PREPARED};
+        const sulfur_scene_environment lighting = {.source = &placeholder,
+            .settings = sulfur_environment_default_settings(), .enabled = true};
+        assert(sulfur_scene_instance_set_environment(instance, &lighting) == SULFUR_STATUS_SUCCESS);
+    }
+    assert(sulfur_scene_instance_update(instance) == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_graphics_scene_renderer_create(context, instance, &renderer) == SULFUR_STATUS_SUCCESS);
+    draw_material_frame_with_environment(renderer, target, light, environment);
+    float pixels[MATERIAL_SIZE * MATERIAL_SIZE * 4];
+    assert(sulfur_graphics_target_read_rgba32f(target, pixels, sizeof(pixels) / sizeof(*pixels)) == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_graphics_scene_renderer_destroy(renderer) == SULFUR_STATUS_SUCCESS);
+    sulfur_scene_instance_destroy(instance);
+    const size_t center = 4 * (MATERIAL_SIZE * (MATERIAL_SIZE / 2) + MATERIAL_SIZE / 2);
+    assert(pixels[center + 3] == 1.f);
+    return (sulfur_vec3f){pixels[center], pixels[center + 1], pixels[center + 2]};
+}
+
+static void render_pbr_layers(void)
+{
+    sulfur_graphics_context *context;
+    sulfur_graphics_target *target;
+    assert(sulfur_graphics_context_create(&context) == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_graphics_offscreen_target_create_hdr(context, MATERIAL_SIZE, MATERIAL_SIZE, &target) == SULFUR_STATUS_SUCCESS);
+    const sulfur_graphics_light front = {.type = SULFUR_LIGHT_DIRECTIONAL, .color = {1, 1, 1},
+        .direction = {0, 0, -1}, .intensity = 1.f, .enabled = true};
+    sulfur_graphics_light side = front;
+    side.direction = (sulfur_vec3f){-.6f, 0, -.8f};
+    const sulfur_vec3f black = render_layer_material(context, target, &front, NULL,
+        "\"KHR_materials_specular\":{\"specularFactor\":0}");
+    assert(black.x == 0.f && black.y == 0.f && black.z == 0.f);
+    const sulfur_vec3f specular = render_layer_material(context, target, &front, NULL,
+        "\"KHR_materials_specular\":{\"specularColorFactor\":[2,0,1],\"specularTexture\":{\"index\":0},"
+        "\"specularColorTexture\":{\"index\":0,\"extensions\":{\"KHR_texture_transform\":{\"texCoord\":1}}}}");
+    const float pi = 3.141592654f;
+    const float specular_blue = .04f * (64.f / 255.f) / (.25f * pi);
+    assert(fabsf(specular.z - specular_blue) < .0001f);
+    assert(fabsf(specular.x - specular_blue * (2.f * .2158605f)) < .0001f && specular.y == 0.f);
+
+    const sulfur_vec3f coat = render_layer_material(context, target, &front, NULL,
+        "\"KHR_materials_specular\":{\"specularFactor\":0},\"KHR_materials_clearcoat\":{"
+        "\"clearcoatFactor\":1,\"clearcoatRoughnessFactor\":0.8,\"clearcoatTexture\":{\"index\":0},"
+        "\"clearcoatRoughnessTexture\":{\"index\":0}}");
+    const float coat_roughness = .8f * (64.f / 255.f);
+    const float coat_alpha = coat_roughness * coat_roughness;
+    const float coat_red = .04f * (128.f / 255.f) / (4.f * pi * coat_alpha * coat_alpha);
+    assert(fabsf(coat.x - coat_red) < .0003f && coat.x == coat.y && coat.y == coat.z);
+    const sulfur_vec3f coat_tilted = render_layer_material(context, target, &front, NULL,
+        "\"KHR_materials_specular\":{\"specularFactor\":0},\"KHR_materials_clearcoat\":{"
+        "\"clearcoatFactor\":1,\"clearcoatRoughnessFactor\":0.8,\"clearcoatTexture\":{\"index\":0},"
+        "\"clearcoatRoughnessTexture\":{\"index\":0},\"clearcoatNormalTexture\":{\"index\":2}}");
+    assert(coat_tilted.x > 0.f && coat_tilted.x < coat.x * .05f);
+
+    const sulfur_vec3f sheen = render_layer_material(context, target, &side, NULL,
+        "\"KHR_materials_specular\":{\"specularFactor\":0},\"KHR_materials_sheen\":{"
+        "\"sheenColorFactor\":[1,0,0],\"sheenRoughnessFactor\":0.9}");
+    const sulfur_vec3f sheen_textured = render_layer_material(context, target, &side, NULL,
+        "\"KHR_materials_specular\":{\"specularFactor\":0},\"KHR_materials_sheen\":{"
+        "\"sheenColorFactor\":[1,0,0],\"sheenRoughnessFactor\":0.9,"
+        "\"sheenColorTexture\":{\"index\":0},\"sheenRoughnessTexture\":{\"index\":1}}");
+    assert(sheen.x > .005f && sheen.y == 0.f && sheen.z == 0.f);
+    assert(fabsf(sheen_textured.x - sheen.x * .2158605f) < .0001f);
+
+    const sulfur_vec3f tangent = render_layer_material(context, target, &side, NULL,
+        "\"KHR_materials_anisotropy\":{\"anisotropyStrength\":1,\"anisotropyTexture\":{\"index\":1}}");
+    const sulfur_vec3f rotated = render_layer_material(context, target, &side, NULL,
+        "\"KHR_materials_anisotropy\":{\"anisotropyStrength\":1,\"anisotropyRotation\":1.5707963,"
+        "\"anisotropyTexture\":{\"index\":1}}");
+    assert(rotated.x > 0.f && tangent.x > 3.f * rotated.x);
+
+    sulfur_graphics_environment *environment;
+    const sulfur_graphics_environment_source source = {.type = SULFUR_GRAPHICS_ENVIRONMENT_UNIFORM, .color = {1, 1, 1}};
+    const sulfur_graphics_environment_quality quality = {.face_size = 4, .diffuse_size = 2,
+        .diffuse_samples = 16, .specular_samples = 16};
+    assert(sulfur_graphics_environment_create(context, &source, &quality, &environment) == SULFUR_STATUS_SUCCESS);
+    const sulfur_vec3f layered = render_layer_material(context, target, NULL, environment,
+        "\"KHR_materials_specular\":{\"specularFactor\":0},\"KHR_materials_sheen\":{"
+        "\"sheenColorFactor\":[1,0,0],\"sheenRoughnessFactor\":1,\"sheenColorTexture\":{\"index\":0}},"
+        "\"KHR_materials_clearcoat\":{\"clearcoatFactor\":0.5,\"clearcoatRoughnessFactor\":0.5}");
+    assert(layered.x > layered.y && layered.y > 0.f && layered.y == layered.z);
+    sulfur_graphics_target_destroy(target);
+    assert(sulfur_graphics_environment_destroy(environment) == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_graphics_context_destroy(context) == SULFUR_STATUS_SUCCESS);
+}
+
 int main(void)
 {
     render_common_model();
@@ -862,6 +996,7 @@ int main(void)
     render_textured_models();
     render_emissive_strength();
     render_index_of_refraction();
+    render_pbr_layers();
     const char external[] = "{\"asset\":{\"version\":\"2.0\"},"
         "\"buffers\":[{\"byteLength\":4,\"uri\":\"values.bin\"}],"
         "\"bufferViews\":[{\"buffer\":0,\"byteLength\":4}],"

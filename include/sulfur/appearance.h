@@ -60,6 +60,30 @@ typedef enum sulfur_coverage {
     SULFUR_COVERAGE_BLENDED,
 } sulfur_coverage;
 
+typedef enum sulfur_pbr_layer_map {
+    SULFUR_PBR_SPECULAR_STRENGTH,
+    SULFUR_PBR_SPECULAR_COLOR,
+    SULFUR_PBR_CLEARCOAT,
+    SULFUR_PBR_CLEARCOAT_ROUGHNESS,
+    SULFUR_PBR_CLEARCOAT_NORMAL,
+    SULFUR_PBR_SHEEN_COLOR,
+    SULFUR_PBR_SHEEN_ROUGHNESS,
+    SULFUR_PBR_ANISOTROPY,
+    SULFUR_PBR_LAYER_MAP_COUNT,
+} sulfur_pbr_layer_map;
+
+typedef struct sulfur_pbr_layers {
+    bool specular_enabled;
+    sulfur_vec3f specular_color, sheen_color;
+    float specular_strength;
+    float clearcoat, clearcoat_roughness, clearcoat_normal_strength;
+    float sheen_roughness;
+    float anisotropy, anisotropy_rotation;
+} sulfur_pbr_layers;
+
+bool sulfur_pbr_layers_valid(const sulfur_pbr_layers *layers);
+bool sulfur_pbr_layer_map_uses_data(sulfur_pbr_layer_map map);
+
 typedef struct sulfur_image sulfur_image;
 
 typedef struct sulfur_texture_transform {

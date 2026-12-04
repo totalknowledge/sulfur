@@ -6,6 +6,12 @@
 const unsigned attribute_components[] = {3U, 3U, 2U, 4U, 4U};
 const unsigned attribute_offsets[] = {0U, 3U, 6U, 8U, 12U};
 
+const sulfur_image *sulfur_mesh_image_at(uint32_t index, const void *images)
+{
+    const sulfur_mesh_image *entries = images;
+    return entries != NULL ? entries[index].image : NULL;
+}
+
 sulfur_mesh_limits mesh_limits(const sulfur_mesh_limits *limits)
 {
     sulfur_mesh_limits resolved = limits != NULL ? *limits : (sulfur_mesh_limits){0};
@@ -177,10 +183,12 @@ sulfur_status mesh_metadata(const sulfur_mesh_material *materials, uint32_t mate
             &material->pbr.emissive_map, &material->pbr.normal_map,    &material->ambient_map,
             &material->specular_map,     &material->shininess_map,     &material->emissive_map,
             &material->normal_map,       &material->displacement_map};
-        for (unsigned j = 0U; j < sizeof(maps) / sizeof(maps[0]) && status == SULFUR_STATUS_SUCCESS; ++j) {
-            status = mesh_copy_string(mesh, maps[j]->path, &maps[j]->path);
+        const size_t base_count = sizeof(maps) / sizeof(*maps);
+        for (size_t j = 0U; j < base_count + SULFUR_PBR_LAYER_MAP_COUNT && status == SULFUR_STATUS_SUCCESS; ++j) {
+            sulfur_mesh_map *map = j < base_count ? maps[j] : &material->pbr.layer_maps[j - base_count];
+            status = mesh_copy_string(mesh, map->path, &map->path);
             if (status == SULFUR_STATUS_SUCCESS) {
-                status = mesh_copy_string(mesh, maps[j]->texcoord_name, &maps[j]->texcoord_name);
+                status = mesh_copy_string(mesh, map->texcoord_name, &map->texcoord_name);
             }
         }
         for (unsigned j = 0U; j < SULFUR_MESH_REFLECTION_COUNT && status == SULFUR_STATUS_SUCCESS; ++j) {

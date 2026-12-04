@@ -476,6 +476,9 @@ typedef struct sulfur_nurbs_tessellation {
 
 sulfur_status sulfur_nurbs_knots_f64(uint32_t count, uint32_t order, bool clamped, double *knots);
 sulfur_status sulfur_nurbs_axis_domain(const sulfur_nurbs_axis *axis, sulfur_vec2d *domain);
+sulfur_status sulfur_nurbs_continuous_axis_domain(const sulfur_nurbs_axis *axis, sulfur_vec2d *domain);
+bool sulfur_nurbs_grid_has_unit_weight_seam_f64(const double *points, const double *weights,
+    uint32_t u_count, uint32_t v_count, uint32_t tuple_size, uint32_t order, bool along_v);
 sulfur_status sulfur_nurbs_axis_sample(const sulfur_nurbs_axis *axis, uint32_t subdivisions,
     const sulfur_nurbs_limits *limits, sulfur_nurbs_parameter **samples, uint32_t *count);
 sulfur_status sulfur_nurbs_curve_evaluate_f64(const sulfur_nurbs_curve *curve, double parameter,
@@ -486,6 +489,9 @@ sulfur_status sulfur_nurbs_curve_evaluate_many_f64(const sulfur_nurbs_curve *cur
     const double *parameters, uint32_t count, const sulfur_nurbs_limits *limits, sulfur_nurbs_curve_result *results);
 sulfur_status sulfur_nurbs_surface_evaluate_many_f64(const sulfur_nurbs_surface *surface,
     const sulfur_vec2d *parameters, uint32_t count, const sulfur_nurbs_limits *limits, sulfur_nurbs_surface_result *results);
+bool sulfur_polyline_points_match_f64(sulfur_vec3d reference, sulfur_vec3d point, double tolerance);
+sulfur_status sulfur_nurbs_curve_polyline_f64(const sulfur_nurbs_curve *curve, uint32_t subdivisions,
+    double tolerance, const sulfur_nurbs_limits *limits, sulfur_vec3d **points, uint32_t *count);
 sulfur_status sulfur_nurbs_curve_tessellate(const sulfur_nurbs_curve *curve, const sulfur_nurbs_tessellation *settings,
     sulfur_primitive_mesh **mesh);
 sulfur_status sulfur_nurbs_surface_tessellate(const sulfur_nurbs_surface *surface, const sulfur_nurbs_tessellation *settings,
@@ -704,6 +710,10 @@ typedef struct sulfur_contour_f64 {
     size_t count;
     bool closed;
 } sulfur_contour_f64;
+
+sulfur_status sulfur_contour_append_planar_f64(sulfur_contour_f64 *contour, const sulfur_vec3d *points,
+    size_t count, size_t max_points, double tolerance);
+bool sulfur_contour_close_f64(sulfur_contour_f64 *contour, double tolerance);
 
 sulfur_status sulfur_nurbs_trimmed_surface_tessellate(const sulfur_nurbs_surface *surface,
     const sulfur_nurbs_tessellation *settings, const sulfur_contour_f64 *contours, size_t contour_count,

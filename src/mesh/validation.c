@@ -38,6 +38,10 @@ sulfur_mesh_material sulfur_mesh_material_default(sulfur_shading_model shading)
     for (size_t i = 0U; i < SULFUR_MESH_REFLECTION_COUNT; ++i) {
         material.reflection_maps[i] = empty;
     }
+    material.pbr.layers.clearcoat_normal_strength = 1.f;
+    for (size_t i = 0U; i < SULFUR_PBR_LAYER_MAP_COUNT; ++i) {
+        material.pbr.layer_maps[i] = empty;
+    }
     return material;
 }
 
@@ -88,7 +92,7 @@ sulfur_status sulfur_mesh_material_validate(const sulfur_mesh_material *material
     if (pbr && (!unit_interval(properties->metallic) || !unit_interval(properties->roughness) ||
         !unit_interval(properties->specular_reflectance) || !unit_interval(properties->occlusion) ||
         !isfinite(properties->emissive_intensity) || properties->emissive_intensity < 0.f ||
-        !isfinite(properties->normal_strength))) {
+        !isfinite(properties->normal_strength) || !sulfur_pbr_layers_valid(&properties->layers))) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     const sulfur_mesh_map *maps[] = {&material->diffuse_map, &material->opacity_map, &material->bump_map,
@@ -105,6 +109,13 @@ sulfur_status sulfur_mesh_material_validate(const sulfur_mesh_material *material
         const sulfur_status status = validate_map(map, image_count);
         if (status != SULFUR_STATUS_SUCCESS && (i != 13U || status != SULFUR_STATUS_UNSUPPORTED)) {
             return status;
+        }
+    }
+    for (size_t i = 0U; pbr && i < SULFUR_PBR_LAYER_MAP_COUNT; ++i) {
+        const sulfur_mesh_map *map = &properties->layer_maps[i];
+        if (map->enabled || map->path != NULL || map->texture != NULL) {
+            const sulfur_status status = validate_map(map, image_count);
+            if (status != SULFUR_STATUS_SUCCESS) return status;
         }
     }
     for (size_t i = 0U; i < SULFUR_MESH_REFLECTION_COUNT; ++i) {

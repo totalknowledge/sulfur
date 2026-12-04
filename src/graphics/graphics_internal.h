@@ -44,6 +44,7 @@ struct sulfur_graphics_context {
     uint64_t resource_revision;
     VkDescriptorSetLayout texture_descriptor_layout;
     VkDescriptorSetLayout material_descriptor_layout;
+    bool material_layer_maps;
     struct sulfur_graphics_environment_backend *environment_backend;
     struct graphics_sampler_cache *material_samplers;
     uint32_t material_sampler_count;
@@ -195,13 +196,18 @@ enum sulfur_graphics_geometry_pipeline {
     SULFUR_GRAPHICS_PIPELINE_SPATIAL_LIGHTING,
     SULFUR_GRAPHICS_PIPELINE_ENVIRONMENT_TRADITIONAL,
     SULFUR_GRAPHICS_PIPELINE_ENVIRONMENT_PBR,
+    SULFUR_GRAPHICS_PIPELINE_PBR_TEXTURE_LAYERS,
+    SULFUR_GRAPHICS_PIPELINE_ENVIRONMENT_PBR_TEXTURE_LAYERS,
     SULFUR_GRAPHICS_PIPELINE_SHADOW,
     SULFUR_GRAPHICS_PIPELINE_SHADOW_OPAQUE,
     SULFUR_GRAPHICS_GEOMETRY_PIPELINE_COUNT,
 };
 
-#define SULFUR_GRAPHICS_MATERIAL_MAP_COUNT 11U
-#define SULFUR_GRAPHICS_MATERIAL_REFERENCE_COUNT 12U
+#define SULFUR_GRAPHICS_BASE_MATERIAL_MAP_COUNT 11U
+#define SULFUR_GRAPHICS_BASE_MATERIAL_SAMPLING_COUNT 9U
+#define SULFUR_GRAPHICS_MATERIAL_MAP_COUNT (SULFUR_GRAPHICS_BASE_MATERIAL_MAP_COUNT + SULFUR_PBR_LAYER_MAP_COUNT)
+#define SULFUR_GRAPHICS_MATERIAL_SAMPLING_COUNT (SULFUR_GRAPHICS_BASE_MATERIAL_SAMPLING_COUNT + SULFUR_PBR_LAYER_MAP_COUNT)
+#define SULFUR_GRAPHICS_MATERIAL_REFERENCE_COUNT (SULFUR_GRAPHICS_MATERIAL_MAP_COUNT + 1U)
 
 struct sulfur_graphics_draw {
     sulfur_graphics_geometry *geometry;
@@ -233,7 +239,8 @@ struct sulfur_graphics_draw {
     bool composite_replace;
     bool visualize_normals;
     bool use_material;
-    VkSampler material_samplers[9];
+    bool material_layer_maps;
+    VkSampler material_samplers[SULFUR_GRAPHICS_MATERIAL_SAMPLING_COUNT];
     uint32_t material_data_maps;
     bool shadow_depth;
     sulfur_graphics_shading_model material_shading;

@@ -628,9 +628,55 @@ static void test_extra_attributes_and_tangents(void **state)
     sulfur_mesh_destroy(mesh);
 }
 
+static void test_mapped_geometry_update(void **state)
+{
+    (void)state;
+    const sulfur_vec3f source[] = {{0,0,0}, {1,0,0}, {0,1,0}};
+    const uint32_t indices[] = {0,1,2};
+    const sulfur_mesh_batch batch = {.topology = SULFUR_MESH_INPUT_TRIANGLES,
+        .positions = {.data = source, .count = 3, .byte_count = sizeof(source)},
+        .vertices = indices, .corner_count = 3, .material = UINT32_MAX};
+    const sulfur_mesh_build_options options = {.normals = SULFUR_MESH_NORMAL_MISSING_FLAT,
+        .retain_attribute_origins = true};
+    sulfur_mesh *mesh;
+    assert_int_equal(sulfur_mesh_build(&batch, &options, NULL, 0, NULL, 0, &mesh), SULFUR_STATUS_SUCCESS);
+    const sulfur_mesh_asset *asset = sulfur_mesh_view(mesh);
+    const double update[] = {10,0,0, 11,0,0, 10,1,1};
+    sulfur_vec3f positions[3], normals[3];
+    assert_int_equal(sulfur_mesh_map_vertex_vectors(mesh, update, 3, false,
+        (sulfur_vec3d){10,0,0}, positions, 3), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_mesh_deformed_normals(mesh, positions, asset->normals, normals, 3), SULFUR_STATUS_SUCCESS);
+    for (unsigned i = 0; i < 3; ++i) {
+        assert_float_equal(normals[i].x, 0, 1e-6f);
+        assert_float_equal(normals[i].y, -.70710678f, 1e-6f);
+        assert_float_equal(normals[i].z, .70710678f, 1e-6f);
+    }
+    sulfur_mesh_destroy(mesh);
+}
+
+static void test_sparse_geometry_offsets(void **state)
+{
+    (void)state;
+    const sulfur_mesh_vertex_origin origins[] = {{.position=1},{.position=0},{.position=1}};
+    const sulfur_mesh_mappings mappings = {.vertex_count=3,.attribute_origins=origins};
+    const int32_t indices[] = {1,1,0};
+    const double deltas[] = {1,0,0, 0,2,0};
+    sulfur_vec3f source[2], positions[3];
+    const sulfur_mat4d scaled = sulfur_transform_scale_f64((sulfur_vec3d){2,3,4});
+    assert_int_equal(sulfur_mesh_map_sparse_offsets(&mappings,2,indices,3,deltas,2,scaled,source,positions),
+        SULFUR_STATUS_SUCCESS);
+    assert_true(positions[0].x == 2 && positions[0].y == 6 && positions[0].z == 0);
+    assert_true(positions[1].x == 0 && positions[1].y == 0 && positions[1].z == 0);
+    assert_memory_equal(&positions[0],&positions[2],sizeof(positions[0]));
+    assert_int_equal(sulfur_mesh_map_sparse_offsets(&mappings,2,(int32_t[]){-1},1,deltas,1,scaled,source,positions),
+        SULFUR_STATUS_INVALID_RANGE);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
+        cmocka_unit_test(test_mapped_geometry_update),
+        cmocka_unit_test(test_sparse_geometry_offsets),
         cmocka_unit_test(test_attribute_consolidation),
         cmocka_unit_test(test_polygon_recovery_mappings),
         cmocka_unit_test(test_extra_attributes_and_tangents),

@@ -232,9 +232,83 @@ static void test_shared_interpolator(void **state)
     sulfur_animation_interpolator_destroy(sampler);
 }
 
+static void test_frame_player(void **state)
+{
+    (void)state;
+    sulfur_animation_frame_player player = {.first = 0, .last = 2, .duration = .5, .increment = 1, .loop = true};
+    assert_int_equal(sulfur_animation_frame_player_step(&player, 3, 4), SULFUR_ANIMATION_FRAME_STARTED);
+    assert_int_equal(sulfur_animation_frame_player_step(&player, 3, 4.25), SULFUR_ANIMATION_FRAME_IDLE);
+    assert_false(sulfur_animation_frame_player_seek(&player, 2, 3));
+    assert_int_equal(sulfur_animation_frame_player_step(&player, 3, 4.5), SULFUR_ANIMATION_FRAME_SAMPLED);
+    assert_int_equal(player.frame, 2);
+    assert_int_equal(sulfur_animation_frame_player_step(&player, 3, 5), SULFUR_ANIMATION_FRAME_LOOPED);
+    assert_int_equal(player.frame, 0);
+    assert_true(player.elapsed == 1);
+
+    const sulfur_animation_frames frames = {(double[]){3, SULFUR_MATH_PI_F64 / 2, 42}, 1, 3};
+    const uint8_t components[] = {SULFUR_ANIMATION_TRANSLATE_X, SULFUR_ANIMATION_ROTATE_Z, SULFUR_ANIMATION_SCALE_Y};
+    const bool enabled[] = {true, true, false};
+    sulfur_spatial_transform transform = {.translation = {1, 2, 3}, .scale = {1, 1, 1}, .rotation = {0, 0, 0, 1}};
+    bool changed;
+    assert_int_equal(sulfur_animation_frame_transform(frames, 0, 0, components, 3, enabled, 3,
+        2 * SULFUR_MATH_PI_F64, sulfur_quatd_identity(), &transform, &changed), SULFUR_STATUS_SUCCESS);
+    assert_true(changed);
+    assert_true(transform.translation.x == 3 && transform.translation.y == 2 && transform.scale.y == 1);
+    assert_true(fabs(transform.rotation.z - sqrt(.5)) < 1e-10);
+}
+
+static void test_skin_weight_tables(void **state)
+{
+    (void)state;
+    const sulfur_skin_joint_weights groups[] = {
+        {(int32_t[]){1,0,1},(double[]){.25,0,.25},3},
+        {(int32_t[]){0,1},(double[]){1,.5},2},
+    };
+    sulfur_skin_weights source, remapped;
+    uint32_t invalid;
+    assert_int_equal(sulfur_skin_weights_from_joints(groups,2,2,3,&source,&invalid),SULFUR_STATUS_INVALID_RANGE);
+    assert_null(source.offsets);
+    assert_int_equal(sulfur_skin_weights_from_joints(groups,2,2,4,&source,&invalid),SULFUR_STATUS_SUCCESS);
+    const sulfur_mesh_vertex_origin origins[] = {{.position=1},{.position=0},{.position=1}};
+    const sulfur_mesh_mappings mappings = {.vertex_count=3,.attribute_origins=origins};
+    assert_int_equal(sulfur_skin_weights_remap(&source,&mappings,6,128,&remapped),SULFUR_STATUS_INVALID_RANGE);
+    assert_int_equal(sulfur_skin_weights_remap(&source,&mappings,7,128,&remapped),SULFUR_STATUS_SUCCESS);
+    assert_memory_equal(remapped.offsets,((uint32_t[]){0,3,4,7}),4*sizeof(uint32_t));
+    assert_int_equal(remapped.influences[0].joint,0);
+    assert_float_equal(remapped.influences[2].weight,.5f,0.00001f);
+    assert_int_equal(remapped.influences[3].joint,1);
+    assert_memory_equal(remapped.influences,remapped.influences+4,3*sizeof(sulfur_skin_influence));
+    sulfur_skin_weights_destroy(&remapped);
+    sulfur_skin_weights_destroy(&source);
+}
+
+static void test_discrete_sequence(void **state)
+{
+    (void)state;
+    const double keys[] = {0,.25,.25,1};
+    const size_t count = sizeof(keys)/sizeof(*keys);
+    size_t index = 0;
+    bool sampled = false;
+    assert_int_equal(sulfur_animation_validate_integer_sequence(keys,count,true),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_animation_validate_integer_sequence((double[]){0,2,1},3,true),SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_animation_validate_integer_sequence((double[]){1.25},1,false),SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_true(sulfur_animation_step_sequence(keys,count,SULFUR_ANIMATION_SEQUENCE_SEEK,.25,&index,&sampled));
+    assert_int_equal(index,1);
+    assert_false(sulfur_animation_step_sequence(keys,count,SULFUR_ANIMATION_SEQUENCE_SEEK,.5,&index,&sampled));
+    assert_true(sulfur_animation_step_sequence(keys,count,SULFUR_ANIMATION_SEQUENCE_NEXT,0,&index,&sampled));
+    assert_int_equal(index,2);
+    assert_true(sulfur_animation_step_sequence(keys,count,SULFUR_ANIMATION_SEQUENCE_SEEK,5,&index,&sampled));
+    assert_int_equal(index,3);
+    assert_true(sulfur_animation_step_sequence(keys,count,SULFUR_ANIMATION_SEQUENCE_NEXT,0,&index,&sampled));
+    assert_int_equal(index,0);
+    assert_true(sulfur_animation_step_sequence(keys,count,SULFUR_ANIMATION_SEQUENCE_PREVIOUS,0,&index,&sampled));
+    assert_int_equal(index,3);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {cmocka_unit_test(test_policy), cmocka_unit_test(test_shared_animation),
-        cmocka_unit_test(test_shared_interpolator)};
+        cmocka_unit_test(test_shared_interpolator), cmocka_unit_test(test_frame_player),
+        cmocka_unit_test(test_skin_weight_tables), cmocka_unit_test(test_discrete_sequence)};
     return cmocka_run_group_tests(tests, NULL, NULL);
 }

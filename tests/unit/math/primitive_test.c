@@ -790,13 +790,41 @@ static void test_nurbs_trimming_and_boundaries(void **state)
     assert_null(mesh);
 }
 
+static void test_nurbs_contour_assembly(void **state)
+{
+    (void)state;
+    const double knots[] = {0,0,1,1};
+    const sulfur_nurbs_curve curve = {.axis = {knots,2,2,4},
+        .control_points = (sulfur_vec3d[]){{0,0,0},{1,0,0}}};
+    sulfur_vec3d *points;
+    uint32_t count;
+    const sulfur_nurbs_limits limits = {.max_samples = 8};
+    assert_int_equal(sulfur_nurbs_curve_polyline_f64(&curve,2,1e-12,&limits,&points,&count),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(count,3);
+    assert_true(points[1].x == .5);
+    sulfur_contour_f64 contour = {0};
+    assert_int_equal(sulfur_contour_append_planar_f64(&contour,points,count,5,1e-12),SULFUR_STATUS_SUCCESS);
+    free(points);
+    const sulfur_vec3d disconnected[] = {{2,0,0},{0,0,0}};
+    assert_int_equal(sulfur_contour_append_planar_f64(&contour,disconnected,2,5,1e-12),SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(contour.count,3);
+    const sulfur_vec3d rest[] = {{1,0,0},{1,1,0},{0,0,0}};
+    assert_int_equal(sulfur_contour_append_planar_f64(&contour,rest,3,4,1e-12),SULFUR_STATUS_INVALID_RANGE);
+    assert_int_equal(sulfur_contour_append_planar_f64(&contour,rest,3,5,1e-12),SULFUR_STATUS_SUCCESS);
+    assert_true(sulfur_contour_close_f64(&contour,1e-12));
+    assert_int_equal(contour.count,4);
+    assert_true(sulfur_contour_close_f64(&contour,1e-12));
+    assert_int_equal(contour.count,4);
+    free(contour.points);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
         cmocka_unit_test(test_basic_primitives),
         cmocka_unit_test(test_other_primitives),
         cmocka_unit_test(test_elevation_primitive), cmocka_unit_test(test_elevation_frame),
-        cmocka_unit_test(test_nurbs_curves), cmocka_unit_test(test_nurbs_surfaces), cmocka_unit_test(test_nurbs_trimming_and_boundaries),
+        cmocka_unit_test(test_nurbs_curves), cmocka_unit_test(test_nurbs_surfaces), cmocka_unit_test(test_nurbs_trimming_and_boundaries), cmocka_unit_test(test_nurbs_contour_assembly),
         cmocka_unit_test(test_extrusion_primitive), cmocka_unit_test(test_extrusion_frames_and_seams),
         cmocka_unit_test(test_extrusion_concave_cap),
         cmocka_unit_test(test_extrusion_cap_policies), cmocka_unit_test(test_extrusion_coordinate_precision),

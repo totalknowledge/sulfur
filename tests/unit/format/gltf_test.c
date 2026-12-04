@@ -67,6 +67,35 @@ static sulfur_status load(const char *json, const sulfur_gltf_config *config, su
     return sulfur_gltf_document_load_memory(json, strlen(json), "source.gltf", config, diag, document);
 }
 
+static void test_asset_transfer_budget(void **state)
+{
+    (void)state;
+    sulfur_asset_transfer_budget *budget;
+    assert_int_equal(sulfur_asset_transfer_budget_create((sulfur_asset_transfer_usage){3,5},
+        (sulfur_asset_transfer_usage){0},&budget), SUCCESS);
+    sulfur_asset_transfer_scope first = {.limit = {1,3}}, second = {.limit = {2,5}};
+    const sulfur_asset_resolver resolver = {0};
+    sulfur_asset_resource resource;
+    sulfur_asset_location location;
+    assert_int_equal(sulfur_asset_transfer_resolve(budget,&first,&resolver,NULL,"data:,abc",5,false,&resource,&location), SUCCESS);
+    assert_int_equal(resource.size,3);
+    assert_memory_equal(resource.data,"abc",3);
+    sulfur_asset_resource_release(&resource);
+    assert_int_equal(sulfur_asset_transfer_resolve(budget,&first,&resolver,NULL,"data:,x",5,false,&resource,&location),
+        SULFUR_STATUS_INVALID_RANGE);
+    assert_true(sulfur_asset_transfer_charge_bytes(budget,1));
+    assert_false(sulfur_asset_transfer_charge_bytes(budget,2));
+    assert_int_equal(sulfur_asset_transfer_resolve(budget,&second,&resolver,NULL,"data:,xy",5,false,&resource,&location),
+        SULFUR_STATUS_INVALID_RANGE);
+    assert_null(resource.data);
+    assert_int_equal(sulfur_asset_transfer_resolve(budget,&second,&resolver,NULL,"data:,x",5,false,&resource,&location), SUCCESS);
+    sulfur_asset_resource_release(&resource);
+    const sulfur_asset_transfer_usage remaining = sulfur_asset_transfer_remaining(budget);
+    assert_int_equal(remaining.requests,0);
+    assert_int_equal(remaining.bytes,0);
+    sulfur_asset_transfer_budget_destroy(budget);
+}
+
 static void test_asset(void **state)
 {
     (void)state;
@@ -1172,15 +1201,128 @@ static void test_index_of_refraction(void **state)
     }
 }
 
+static void test_pbr_layers(void **state)
+{
+    (void)state;
+    const char format[] = "{\"asset\":{\"version\":\"2.0\"},"
+        "\"extensionsUsed\":[\"KHR_materials_specular\",\"KHR_materials_clearcoat\","
+        "\"KHR_materials_sheen\",\"KHR_materials_anisotropy\",\"KHR_texture_transform\"],"
+        "\"extensionsRequired\":[\"KHR_materials_specular\",\"KHR_materials_clearcoat\","
+        "\"KHR_materials_sheen\",\"KHR_materials_anisotropy\"],"
+        "\"images\":[{\"uri\":\"data:image/png;base64,"
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNocPjvAAAFAwIA7risDgAAAABJRU5ErkJggg==\"}],"
+        "\"samplers\":[{\"magFilter\":9728,\"wrapS\":33071}],\"textures\":[{\"source\":0,\"sampler\":0}],"
+        "\"materials\":[{\"extensions\":{%s}}],\"nodes\":[{}],\"scenes\":[{\"nodes\":[0]}]}";
+    const char authored[] =
+        "\"KHR_materials_specular\":{\"specularFactor\":0.5,\"specularColorFactor\":[3,1,0],"
+            "\"specularTexture\":{\"index\":0},\"specularColorTexture\":{\"index\":0}},"
+        "\"KHR_materials_clearcoat\":{\"clearcoatFactor\":0.75,\"clearcoatRoughnessFactor\":0.25,"
+            "\"clearcoatTexture\":{\"index\":0},\"clearcoatRoughnessTexture\":{\"index\":0},"
+            "\"clearcoatNormalTexture\":{\"index\":0,\"scale\":-0.5}},"
+        "\"KHR_materials_sheen\":{\"sheenColorFactor\":[0.75,0.5,0.25],\"sheenRoughnessFactor\":0.5,"
+            "\"sheenColorTexture\":{\"index\":0},\"sheenRoughnessTexture\":{\"index\":0}},"
+        "\"KHR_materials_anisotropy\":{\"anisotropyStrength\":0.5,\"anisotropyRotation\":-2,"
+            "\"anisotropyTexture\":{\"index\":0,\"extensions\":{\"KHR_texture_transform\":"
+            "{\"texCoord\":2,\"offset\":[0.25,0],\"rotation\":0.5}}}}";
+    const char defaults[] = "\"KHR_materials_specular\":{},\"KHR_materials_clearcoat\":{},"
+        "\"KHR_materials_sheen\":{},\"KHR_materials_anisotropy\":{}";
+    char json[2048];
+    sulfur_gltf_document *document;
+    sulfur_gltf_diagnostic diagnostic;
+    for (size_t i = 0; i < 2; ++i) {
+        snprintf(json, sizeof(json), format, i ? authored : defaults);
+        assert_int_equal(load(json, NULL, &diagnostic, &document), SUCCESS);
+        assert_int_equal(sulfur_gltf_document_validate(document, &diagnostic), SUCCESS);
+        sulfur_scene *scene;
+        assert_int_equal(sulfur_gltf_build_scene(document, 0, &diagnostic, &scene), SUCCESS);
+        sulfur_gltf_document_destroy(document);
+        const sulfur_mesh_pbr_material *pbr = &sulfur_scene_get_asset(scene)->materials[0].pbr;
+        const sulfur_pbr_layers *layers = &pbr->layers;
+        assert_true(layers->specular_enabled);
+        assert_float_equal(layers->specular_strength, i ? .5f : 1.f, 0.f);
+        assert_float_equal(layers->specular_color.x, i ? 3.f : 1.f, 0.f);
+        assert_float_equal(layers->clearcoat, i ? .75f : 0.f, 0.f);
+        assert_float_equal(layers->clearcoat_roughness, i ? .25f : 0.f, 0.f);
+        assert_float_equal(layers->clearcoat_normal_strength, i ? -.5f : 1.f, 0.f);
+        assert_float_equal(layers->sheen_color.x, i ? .75f : 0.f, 0.f);
+        assert_float_equal(layers->sheen_roughness, i ? .5f : 0.f, 0.f);
+        assert_float_equal(layers->anisotropy, i ? .5f : 0.f, 0.f);
+        assert_float_equal(layers->anisotropy_rotation, i ? -2.f : 0.f, 0.f);
+        if (i) {
+            const sulfur_mesh_map *maps = pbr->layer_maps;
+            for (size_t j = 0; j < SULFUR_PBR_LAYER_MAP_COUNT; ++j) {
+                assert_true(maps[j].enabled);
+                assert_ptr_equal(maps[j].texture, maps[0].texture);
+                assert_int_equal(maps[j].sampler.magnification, SULFUR_TEXTURE_FILTER_NEAREST);
+                assert_int_equal(maps[j].sampler.wrap_u, SULFUR_TEXTURE_WRAP_CLAMP);
+            }
+            assert_int_equal(maps[SULFUR_PBR_SPECULAR_STRENGTH].channel, SULFUR_TEXTURE_ALPHA);
+            assert_int_equal(maps[SULFUR_PBR_CLEARCOAT].channel, SULFUR_TEXTURE_RED);
+            assert_int_equal(maps[SULFUR_PBR_CLEARCOAT_ROUGHNESS].channel, SULFUR_TEXTURE_GREEN);
+            assert_int_equal(maps[SULFUR_PBR_SHEEN_ROUGHNESS].channel, SULFUR_TEXTURE_ALPHA);
+            assert_int_equal(maps[SULFUR_PBR_ANISOTROPY].texcoord_set, 2);
+            assert_float_equal(maps[SULFUR_PBR_ANISOTROPY].offset.x, .25f, 0.f);
+            assert_float_equal(maps[SULFUR_PBR_ANISOTROPY].rotation, .5f, 0.f);
+        }
+        sulfur_scene_destroy(scene);
+    }
+    const char *invalid[] = {
+        "\"KHR_materials_specular\":{\"specularFactor\":true}",
+        "\"KHR_materials_specular\":{\"specularColorFactor\":[1,0,-1]}",
+        "\"KHR_materials_clearcoat\":{\"clearcoatFactor\":1.1}",
+        "\"KHR_materials_clearcoat\":{\"clearcoatRoughnessFactor\":null}",
+        "\"KHR_materials_clearcoat\":{\"clearcoatNormalTexture\":{\"index\":0,\"scale\":[]}}",
+        "\"KHR_materials_sheen\":{\"sheenColorFactor\":[0,false,0]}",
+        "\"KHR_materials_sheen\":{\"sheenRoughnessFactor\":-1}",
+        "\"KHR_materials_anisotropy\":{\"anisotropyStrength\":2}",
+        "\"KHR_materials_anisotropy\":{\"anisotropyRotation\":1e100}",
+        "\"KHR_materials_unlit\":{},\"KHR_materials_sheen\":{}",
+        "\"KHR_materials_pbrSpecularGlossiness\":{},\"KHR_materials_clearcoat\":{}",
+    };
+    for (size_t i = 0; i < sizeof(invalid) / sizeof(*invalid); ++i) {
+        snprintf(json, sizeof(json), format, invalid[i]);
+        assert_int_equal(load(json, NULL, &diagnostic, &document), SULFUR_STATUS_INVALID_ARGUMENT);
+        assert_null(document);
+    }
+}
+
+static void test_asset_url_alternatives(void **state)
+{
+    (void)state;
+    const char *const references[] = {"first","","last"};
+    size_t attempt = 0, index;
+    assert_true(sulfur_asset_next_alternative(references,3,2,&attempt,&index));
+    assert_int_equal(index,2);
+    assert_true(sulfur_asset_next_alternative(references,3,2,&attempt,&index));
+    assert_int_equal(index,0);
+    assert_false(sulfur_asset_next_alternative(references,3,2,&attempt,&index));
+    sulfur_asset_location location = {.resolved = "redirect", .effective = "destination"};
+    const char ancestry[] = "other\0redirect";
+    assert_true(sulfur_asset_location_in_ancestry(&location,"original",ancestry,sizeof(ancestry)));
+    assert_false(sulfur_asset_location_in_ancestry(&location,"original",ancestry,sizeof(ancestry)-1));
+    assert_false(sulfur_asset_location_matches(&location,"original","original"));
+    assert_true(sulfur_asset_location_matches(&(sulfur_asset_location){0},"original","original"));
+
+    sulfur_asset_transfer_scope scope = {.limit = {2,5}};
+    size_t allowed = 0;
+    assert_int_equal(sulfur_asset_transfer_scope_begin(&scope,7,&allowed),SUCCESS);
+    assert_int_equal(allowed,5);
+    assert_true(sulfur_asset_transfer_scope_charge(&scope,2));
+    assert_false(sulfur_asset_transfer_scope_charge(&scope,4));
+    assert_int_equal(sulfur_asset_transfer_scope_begin(&scope,7,&allowed),SUCCESS);
+    assert_int_equal(allowed,3);
+    assert_int_equal(sulfur_asset_transfer_scope_begin(&scope,1,&allowed),SULFUR_STATUS_INVALID_RANGE);
+}
+
 int main(void)
 {
-    const struct CMUnitTest tests[] = {cmocka_unit_test(test_asset), cmocka_unit_test(test_resolver),
+    const struct CMUnitTest tests[] = {cmocka_unit_test(test_asset), cmocka_unit_test(test_asset_transfer_budget), cmocka_unit_test(test_asset_url_alternatives), cmocka_unit_test(test_resolver),
         cmocka_unit_test(test_filesystem), cmocka_unit_test(test_json), cmocka_unit_test(test_accessors),
         cmocka_unit_test(test_tight_sparse_matrix), cmocka_unit_test(test_glb), cmocka_unit_test(test_mesh_conversion),
         cmocka_unit_test(test_scene_selection_and_transforms), cmocka_unit_test(test_hierarchy_errors),
         cmocka_unit_test(test_image_resources), cmocka_unit_test(test_scene_cameras_and_lights),
         cmocka_unit_test(test_material_variants), cmocka_unit_test(test_emissive_strength),
-        cmocka_unit_test(test_index_of_refraction),
+        cmocka_unit_test(test_index_of_refraction), cmocka_unit_test(test_pbr_layers),
         cmocka_unit_test(test_webp_texture_sources),
         cmocka_unit_test(test_basis_texture_sources),
         cmocka_unit_test(test_draco_geometry)};

@@ -34,7 +34,14 @@ vec3 sulfur_tone_map(vec3 color, float exposure_ev, uint mode)
 #if defined(SULFUR_MATERIAL)
 layout(location = 0) in vec4 surface_color;
 layout(location = 1) in vec2 surface_uv;
-layout(location = 5) in vec2 binding_uv[9];
+#ifdef SULFUR_PBR_LAYER_MAPS
+#define MATERIAL_UV_COUNT 17
+#define MATERIAL_TANGENT_LOCATION 22
+#else
+#define MATERIAL_UV_COUNT 9
+#define MATERIAL_TANGENT_LOCATION 14
+#endif
+layout(location = 5) in vec2 binding_uv[MATERIAL_UV_COUNT];
 #ifndef SULFUR_SHADOW
 layout(location = 0) out vec4 output_color;
 layout(location = 2) in vec3 world_position;
@@ -48,7 +55,7 @@ layout(set = 0, binding = 2) uniform sampler2D emissive_map;
 layout(set = 0, binding = 5) uniform sampler2D opacity_map;
 #ifdef SULFUR_MATERIAL_TRADITIONAL
 layout(location = 3) in vec3 world_normal;
-layout(location = 14) in vec4 world_tangent;
+layout(location = MATERIAL_TANGENT_LOCATION) in vec4 world_tangent;
 layout(set = 0, binding = 3) uniform sampler2D specular_map;
 layout(set = 0, binding = 9) uniform sampler2D normal_map;
 layout(set = 0, binding = 10) uniform sampler2D shadow_atlas;
@@ -223,31 +230,131 @@ vec3 material_bump(vec3 normal, uint slot, uint extra, uvec4 flags, vec2 uv)
 }
 #endif
 
+#ifdef SULFUR_MATERIAL_TRADITIONAL
+struct MaterialResponse {
+    vec3 base_color, f0;
+    float roughness;
 #ifdef SULFUR_LIGHTING
-vec3 material_brdf(vec3 normal, vec3 view, vec3 direction, vec3 dielectric_diffuse, vec3 f0,
-                   float metallic, float roughness, float nl)
+    vec3 dielectric_f0, sheen_color, coat_normal, tangent, bitangent;
+    float metallic, specular_strength, sheen_alpha, sheen_albedo, coat_weight, coat_roughness, anisotropy;
+#endif
+};
+#endif
+
+#ifdef SULFUR_LIGHTING
+#ifdef SULFUR_PBR_LAYER_MAPS
+layout(set = 0, binding = 13) uniform sampler2D specular_strength_map;
+layout(set = 0, binding = 14) uniform sampler2D specular_color_map;
+layout(set = 0, binding = 15) uniform sampler2D coat_map;
+layout(set = 0, binding = 16) uniform sampler2D coat_roughness_map;
+layout(set = 0, binding = 17) uniform sampler2D coat_normal_map;
+layout(set = 0, binding = 18) uniform sampler2D sheen_color_map;
+layout(set = 0, binding = 19) uniform sampler2D sheen_roughness_map;
+layout(set = 0, binding = 20) uniform sampler2D anisotropy_map;
+#endif
+
+const float material_inv_pi = 0.3183098861837907;
+
+float max_component(vec3 value)
 {
-    const float inv_pi = 0.3183098861837907;
-    float nv = max(dot(normal, view), 0.0);
-    if (nv <= 0.0) {
-        return vec3(0.0);
-    }
-    vec3 halfway = material_unit(view + direction);
+    return max(value.x, max(value.y, value.z));
+}
+
+float schlick_weight(float cosine)
+{
+    float x = 1.0 - clamp(cosine, 0.0, 1.0);
+    return x * x * x * x * x;
+}
+
+float ggx_cosine(vec3 normal, vec3 view, vec3 light, vec3 halfway, float roughness,
+    float nv, float nl, vec3 tangent, vec3 bitangent, float anisotropy)
+{
     float nh = clamp(dot(normal, halfway), 0.0, 1.0);
-    float vh = clamp(dot(view, halfway), 0.0, 1.0);
     float a = roughness * roughness;
     float a2 = a * a;
     float d = (1.0 - nh * nh) + nh * nh * a2;
-    float distribution = inv_pi * a2 / (d * d);
+    float distribution = material_inv_pi * a2 / (d * d);
     float smith_l = nv * sqrt(nl * nl * (1.0 - a2) + a2);
     float smith_v = nl * sqrt(nv * nv * (1.0 - a2) + a2);
-    float visibility_times_nl = (0.5 * nl) / max(smith_l + smith_v, 1e-20);
-    float grazing = 1.0 - vh;
-    float grazing2 = grazing * grazing;
-    float grazing5 = grazing2 * grazing2 * grazing;
-    vec3 fresnel = f0 + (1.0 - f0) * grazing5;
-    vec3 diffuse = dielectric_diffuse * ((1.0 - grazing5) * (1.0 - metallic) * inv_pi * nl);
-    return diffuse + fresnel * distribution * visibility_times_nl;
+    if (anisotropy > 0.0) {
+        float at = mix(a, 1.0, anisotropy * anisotropy);
+        float at_ab = at * a;
+        vec3 h = vec3(a * dot(tangent, halfway), at * dot(bitangent, halfway), at_ab * nh);
+        float weight = at_ab / max(dot(h, h), 1e-20);
+        distribution = material_inv_pi * at_ab * weight * weight;
+        smith_l = nv * length(vec3(at * dot(tangent, light), a * dot(bitangent, light), nl));
+        smith_v = nl * length(vec3(at * dot(tangent, view), a * dot(bitangent, view), nv));
+    }
+    return distribution * (0.5 * nl) / max(smith_l + smith_v, 1e-20);
+}
+
+float sheen_lambda_fit(float cosine, float alpha)
+{
+    float q = (1.0 - alpha) * (1.0 - alpha);
+    vec3 abc = mix(vec3(21.5473, 3.82987, 0.19823), vec3(25.3245, 3.32435, 0.16801), q);
+    vec2 de = mix(vec2(-1.97760, -4.32054), vec2(-1.27393, -4.85967), q);
+    return abc.x / (1.0 + abc.y * pow(cosine, abc.z)) + de.x * cosine + de.y;
+}
+
+float sheen_lambda(float cosine, float alpha)
+{
+    return exp(cosine < 0.5 ? sheen_lambda_fit(cosine, alpha) :
+        2.0 * sheen_lambda_fit(0.5, alpha) - sheen_lambda_fit(1.0 - cosine, alpha));
+}
+
+float sheen_albedo(float cosine, float alpha)
+{
+    const float albedo[64] = float[64](
+        4.275982, 2.400061, 0.382928, 0.012616, 0.000019, 0.000000, 0.000000, 0.000000,
+        1.413425, 1.291335, 0.671915, 0.258037, 0.064552, 0.007739, 0.000199, 0.000000,
+        0.824220, 0.867184, 0.597876, 0.361035, 0.186731, 0.075164, 0.019120, 0.000597,
+        0.699180, 0.772186, 0.587723, 0.411461, 0.264611, 0.147977, 0.065968, 0.012747,
+        0.710306, 0.788549, 0.628448, 0.471096, 0.334351, 0.216121, 0.122276, 0.045686,
+        0.787567, 0.851229, 0.692701, 0.536900, 0.400244, 0.278352, 0.177576, 0.089703,
+        0.877251, 0.911748, 0.748267, 0.589751, 0.451323, 0.326953, 0.223266, 0.132087,
+        0.895681, 0.913864, 0.755019, 0.602481, 0.469966, 0.350591, 0.251134, 0.163764
+    );
+    vec2 uv = sqrt(clamp(vec2(cosine, alpha), 0.0, 1.0)) * 7.0;
+    ivec2 lower = ivec2(uv);
+    ivec2 upper = min(lower + 1, ivec2(7));
+    vec2 blend = fract(uv);
+    return mix(mix(albedo[lower.y * 8 + lower.x], albedo[lower.y * 8 + upper.x], blend.x),
+        mix(albedo[upper.y * 8 + lower.x], albedo[upper.y * 8 + upper.x], blend.x), blend.y);
+}
+
+vec3 material_brdf(MaterialResponse response, vec3 normal, vec3 view, vec3 direction)
+{
+    float nv = clamp(dot(normal, view), 0.0, 1.0);
+    float nl = clamp(dot(normal, direction), 0.0, 1.0);
+    vec3 halfway = material_unit(view + direction);
+    vec3 base = vec3(0.0);
+    if (nl > 0.0 && nv > 0.0) {
+        float grazing = schlick_weight(dot(view, halfway));
+        vec3 dielectric_fresnel = mix(response.dielectric_f0, vec3(response.specular_strength), grazing);
+        vec3 fresnel = mix(response.f0, vec3(mix(response.specular_strength, 1.0, response.metallic)), grazing);
+        float diffuse_weight = (1.0 - max_component(dielectric_fresnel)) * (1.0 - response.metallic);
+        base = response.base_color * (diffuse_weight * material_inv_pi * nl) +
+            fresnel * ggx_cosine(normal, view, direction, halfway, response.roughness, nv, nl,
+                response.tangent, response.bitangent, response.anisotropy);
+        if (max_component(response.sheen_color) > 0.0) {
+            float alpha = response.sheen_alpha;
+            float nh = clamp(dot(normal, halfway), 0.0, 1.0);
+            float distribution = (2.0 + 1.0 / alpha) * pow(1.0 - nh * nh, 0.5 / alpha) * (0.5 * material_inv_pi);
+            float visibility_cosine = 0.25 / max(nv * (1.0 + sheen_lambda(nv, alpha) + sheen_lambda(nl, alpha)), 1e-20);
+            float albedo = max(response.sheen_albedo, sheen_albedo(nl, alpha));
+            base *= 1.0 - max_component(response.sheen_color) * min(albedo, 1.0);
+            base += response.sheen_color * (distribution * visibility_cosine / max(albedo, 1.0));
+        }
+    }
+    if (response.coat_weight > 0.0) {
+        float coat_nv = clamp(dot(response.coat_normal, view), 0.0, 1.0);
+        float coat_nl = clamp(dot(response.coat_normal, direction), 0.0, 1.0);
+        float coat = coat_nv > 0.0 && coat_nl > 0.0 ?
+            ggx_cosine(response.coat_normal, view, direction, halfway, response.coat_roughness,
+                coat_nv, coat_nl, vec3(0), vec3(0), 0.0) : 0.0;
+        base = mix(base, vec3(coat), response.coat_weight);
+    }
+    return base;
 }
 #endif
 
@@ -260,24 +367,23 @@ float area_length(vec3 v)
     return scale > 0.0 ? scale * length(v / scale) : 0.0;
 }
 
-vec3 area_response(vec3 normal, vec3 view, vec3 direction, vec3 diffuse, vec3 specular,
-    float metallic, float roughness)
+vec3 area_response(vec3 normal, vec3 view, vec3 direction, MaterialResponse response)
 {
+#ifdef SULFUR_LIGHTING
+    return material_brdf(response, normal, view, direction);
+#else
     float incidence = clamp(dot(normal, direction), 0.0, 1.0);
     if (incidence == 0.0) {
         return vec3(0.0);
     }
-#ifdef SULFUR_LIGHTING
-    return material_brdf(normal, view, direction, diffuse, specular, metallic, roughness, incidence);
-#else
     float highlight = dot(normal, view) > 0.0
-        ? pow(max(dot(normal, material_unit(direction + view)), 0.0), roughness) : 0.0;
-    return (diffuse + specular * highlight) * incidence;
+        ? pow(max(dot(normal, material_unit(direction + view)), 0.0), response.roughness) : 0.0;
+    return (response.base_color + response.f0 * highlight) * incidence;
 #endif
 }
 
 vec3 area_integrate(vec3 center, vec4 axis1, vec4 axis2, vec3 normal, vec3 view,
-    vec3 diffuse, vec3 specular, float metallic, float roughness)
+    MaterialResponse response)
 {
     uint flags = uint(axis2.w);
     uint shape = flags & 3u;
@@ -316,7 +422,7 @@ vec3 area_integrate(vec3 center, vec4 axis1, vec4 axis2, vec3 normal, vec3 view,
                     continue;
                 }
             }
-            sum += area_response(normal, view, direction, diffuse, specular, metallic, roughness);
+            sum += area_response(normal, view, direction, response);
         }
         return sum * ((2.0 * area_pi * cone) / float(count));
     }
@@ -362,7 +468,7 @@ vec3 area_integrate(vec3 center, vec4 axis1, vec4 axis2, vec3 normal, vec3 view,
                     continue;
                 }
                 vec3 direction = tangent * sqrt(max(0.0, polar * (2.0 - polar))) - face * (sign(side) * cosine);
-                sum += area_response(normal, view, direction, diffuse, specular, metallic, roughness) * span;
+                sum += area_response(normal, view, direction, response) * span;
             }
         }
         return sum * (2.0 * area_pi / float(count));
@@ -384,7 +490,7 @@ vec3 area_integrate(vec3 center, vec4 axis1, vec4 axis2, vec3 normal, vec3 view,
             continue;
         }
         float solid_angle = min(2.0 * area_pi, ((patch_area / distance) / distance) * clamp(height / distance, 0.0, 1.0));
-        sum += area_response(normal, view, offset / distance, diffuse, specular, metallic, roughness) * solid_angle;
+        sum += area_response(normal, view, offset / distance, response) * solid_angle;
     }
     return sum;
 }
@@ -398,7 +504,7 @@ void main()
     uvec4 flags = uvec4(material[base + 6u]);
     uint extra_offset = uint(material[base+11u].w);
     uint extra = extra_offset != 0u ? base + extra_offset : 0u;
-    for (uint slot = 0u; slot < 9u; ++slot) {
+    for (uint slot = 0u; slot < MATERIAL_UV_COUNT; ++slot) {
         if ((flags.x & (1u << slot)) != 0u) {
             vec2 uv = map_uv(base, extra, slot, flags.w);
             map_dx[slot] = dFdx(uv);
@@ -420,10 +526,56 @@ void main()
     if ((flags.x & 256u) != 0u) {
         vec2 normal_uv = map_uv(base,extra,8u,flags.w);
         normal = material_normal(normal,normal_uv,map_sample(normal_map,8u,extra,flags.xy,normal_uv).rgb,
-            normal_strength,extra,flags.w);
+            normal_strength, 8u, extra, flags.w, true);
     } else if ((flags.x & (1u<<bump_slot)) != 0u && extra != 0u && material[extra].x != 0.0) {
         normal = material_bump(normal,bump_slot,extra,flags,map_uv(base,extra,bump_slot,flags.w));
     }
+#ifdef SULFUR_LIGHTING
+    vec4 coat = material[base + 22u];
+    vec3 coat_normal = material_unit(world_normal);
+    vec3 anisotropy_sample = vec3(1, 0.5, 1);
+    vec2 anisotropy_uv = surface_uv;
+    bool anisotropy_authored = true;
+    if ((flags.x & (1u << 8u)) != 0u) {
+        anisotropy_uv = map_uv(base, extra, 8u, flags.w);
+    }
+#ifdef SULFUR_PBR_LAYER_MAPS
+    if (coat.x > 0.0 && (flags.x & (1u << 13u)) != 0u) {
+        vec2 uv = map_uv(base, extra, 13u, flags.w);
+        bool authored = (flags.x & (1u << 8u)) == 0u ||
+            material[extra + 3u + 3u * 13u].z == material[extra + 3u + 3u * 8u].z;
+        coat_normal = material_normal(coat_normal, uv, map_sample(coat_normal_map, 13u, extra, flags.xy, uv).rgb,
+            coat.z, 13u, extra, flags.w, authored);
+    }
+    if (coat.w > 0.0 && (flags.x & (1u << 16u)) != 0u) {
+        vec2 uv = map_uv(base, extra, 16u, flags.w);
+        anisotropy_sample = map_sample(anisotropy_map, 16u, extra, flags.xy, uv).rgb;
+        float anisotropy_uv_offset = material[extra + 3u + 3u * 16u].z;
+        if ((flags.x & (1u << 8u)) != 0u && anisotropy_uv_offset != material[extra + 3u + 3u * 8u].z) {
+            anisotropy_uv = anisotropy_uv_offset == 0.0 ? surface_uv : binding_uv[16];
+            anisotropy_authored = false;
+        }
+    }
+#endif
+    vec3 anisotropy_tangent = vec3(0), anisotropy_bitangent = vec3(0);
+    float anisotropy = coat.w * anisotropy_sample.b;
+    if (anisotropy > 0.0) {
+        vec3 tangent, bitangent;
+        if (material_tangent_frame(normal, anisotropy_uv, uint(MATERIAL_UV_COUNT), extra, flags.w,
+                anisotropy_authored, tangent, bitangent)) {
+            vec2 direction = anisotropy_sample.rg * 2.0 - 1.0;
+            direction = dot(direction, direction) > 1e-12 ? normalize(direction) : vec2(1, 0);
+            float angle = material[base + 10u].w;
+            float c = cos(angle), si = sin(angle);
+            direction = vec2(c * direction.x - si * direction.y, si * direction.x + c * direction.y);
+            anisotropy_tangent = material_unit(tangent * direction.x + bitangent * direction.y);
+            anisotropy_bitangent = cross(normal, anisotropy_tangent);
+        } else {
+            anisotropy = 0.0;
+        }
+    }
+    if (back_face) coat_normal = -coat_normal;
+#endif
     if (back_face) normal = -normal;
 #endif
     if (gl_FragCoord.x < parameters.clip.x || gl_FragCoord.y < parameters.clip.y ||
@@ -482,16 +634,52 @@ void main()
     vec3 color = (linear_factors ? emission.rgb : sulfur_srgb_to_linear(emission.rgb)) *
         map_color(emissive_map,1u,base,extra,flags);
 #ifdef SULFUR_MATERIAL_TRADITIONAL
+    vec3 view_position = material[base + 5u].xyz;
+    vec3 towards_view = material_unit((flags.w & 2u) != 0u ? view_position : view_position - world_position);
+    MaterialResponse response_material;
+    response_material.base_color = base_color;
 #ifdef SULFUR_LIGHTING
     vec4 pbr = material[base + 2u];
     float metallic = pbr.x * map_factor(metallic_map,base,extra,5u,flags,uint(pbr_channels.x));
     float roughness = max(0.045,pbr.y * map_factor(roughness_map,base,extra,6u,flags,uint(pbr_channels.y)));
     float occlusion = pbr.w * map_factor(occlusion_map,base,extra,7u,flags,uint(pbr_channels.z));
-    vec3 f0 = mix(vec3(pbr.z), base_color, metallic);
-    vec3 dielectric_diffuse = base_color * (1.0 - pbr.z);
-    vec3 ambient_color = dielectric_diffuse * ((1.0 - metallic) * occlusion);
-    color *= emission.w;
-    const uint header_size = 20u;
+    vec4 specular = material[base + 20u];
+    vec4 sheen = material[base + 21u];
+#ifdef SULFUR_PBR_LAYER_MAPS
+    specular.rgb *= pbr.z;
+    specular.rgb *= map_color(specular_color_map, 10u, base, extra, flags);
+    specular.a *= map_factor(specular_strength_map, base, extra, 9u, flags, 4u);
+    coat.x *= map_factor(coat_map, base, extra, 11u, flags, 1u);
+    coat.y *= map_factor(coat_roughness_map, base, extra, 12u, flags, 2u);
+    sheen.rgb *= min(vec3(1.0), map_color(sheen_color_map, 14u, base, extra, flags));
+    sheen.a *= map_factor(sheen_roughness_map, base, extra, 15u, flags, 4u);
+#else
+    specular.rgb *= pbr.z;
+#endif
+    vec3 dielectric_f0 = min(vec3(1.0), specular.rgb) * specular.a;
+    float sheen_alpha = max(0.045, sheen.a) * max(0.045, sheen.a);
+    float directional_sheen = max_component(sheen.rgb) > 0.0 ?
+        sheen_albedo(dot(normal, towards_view), sheen_alpha) : 0.0;
+    float sheen_base = 1.0 - max_component(sheen.rgb) * min(1.0, directional_sheen);
+    float coat_weight = coat.x * mix(0.04, 1.0, schlick_weight(abs(dot(coat_normal, towards_view))));
+    response_material.f0 = mix(dielectric_f0, base_color, metallic);
+    response_material.roughness = roughness;
+    response_material.dielectric_f0 = dielectric_f0;
+    response_material.specular_strength = specular.a;
+    response_material.metallic = metallic;
+    response_material.coat_normal = coat_normal;
+    response_material.coat_weight = coat_weight;
+    response_material.coat_roughness = max(0.045, coat.y);
+    response_material.sheen_color = sheen.rgb;
+    response_material.sheen_alpha = sheen_alpha;
+    response_material.sheen_albedo = directional_sheen;
+    response_material.tangent = anisotropy_tangent;
+    response_material.bitangent = anisotropy_bitangent;
+    response_material.anisotropy = anisotropy;
+    vec3 ambient_color = base_color * ((1.0 - max_component(dielectric_f0)) * (1.0 - metallic) *
+        occlusion * sheen_base * (1.0 - coat_weight));
+    color *= emission.w * (1.0 - coat_weight);
+    const uint header_size = 23u;
 #else
     vec4 specular = material[base + 2u];
     vec4 ambient = material[base + 3u];
@@ -503,8 +691,6 @@ void main()
     ambient_color *= occlusion * map_color(ambient_map,5u,base,extra,flags);
     const uint header_size = 15u;
 #endif
-    vec3 view_position = material[base + 5u].xyz;
-    vec3 towards_view = material_unit((flags.w & 2u) != 0u ? view_position : view_position - world_position);
 #ifndef SULFUR_LIGHTING
     float shine = 1.0;
     if ((flags.x & 8u) != 0u) {
@@ -515,6 +701,8 @@ void main()
     }
     vec3 reflected = (linear_factors ? specular.rgb : sulfur_srgb_to_linear(specular.rgb)) *
         map_color(specular_map,2u,base,extra,flags);
+    response_material.f0 = reflected;
+    response_material.roughness = max(1.0, specular.w * shine);
 #endif
 #ifdef SULFUR_IBL
     vec3 diffuse_scale = environment_scale(env, material[env].w);
@@ -529,16 +717,49 @@ void main()
         vec3 indirect_specular = vec3(0);
         if (nv > 0.0 && any(greaterThan(specular_scale, vec3(0)))) {
             vec3 ray = reflect(-towards_view, normal);
+#ifdef SULFUR_LIGHTING
+            if (anisotropy > 0.0) {
+                vec3 bent = material_unit(towards_view - anisotropy_bitangent * dot(anisotropy_bitangent, towards_view));
+                float weight = 1.0 - anisotropy * (1.0 - roughness);
+                weight *= weight;
+                bent = material_unit(mix(bent, normal, weight * weight));
+                if (dot(bent, bent) > 0.0) {
+                    ray = material_unit(mix(reflect(-towards_view, bent), bent, roughness * roughness));
+                }
+            }
+#endif
             indirect_specular = local_levels > 0.0 ?
                 textureLod(material_reflection,ray,roughness*(local_levels-1.0)).rgb :
                 textureLod(environment_specular,environment_direction(env,ray),roughness*material[env+4u].x).rgb;
         }
 #ifdef SULFUR_LIGHTING
         vec2 brdf = textureLod(environment_brdf, vec2(nv, roughness), 0.0).rg;
-        float fresnel = pbr.z + (max(1.0 - roughness, pbr.z) - pbr.z) * pow(1.0 - nv, 5.0);
-        color += occlusion * (min(diffuse_scale * indirect_diffuse, vec3(1e30)) *
+        vec3 dielectric_grazing = max(vec3((1.0 - roughness) * specular.a), dielectric_f0);
+        float fresnel = max_component(mix(dielectric_f0, dielectric_grazing, schlick_weight(nv)));
+        float f90 = mix(specular.a, 1.0, metallic);
+        vec3 indirect = min(diffuse_scale * indirect_diffuse, vec3(1e30)) *
             (base_color * (1.0 - metallic) * (1.0 - fresnel)) +
-            min(specular_scale * indirect_specular, vec3(1e30)) * (f0 * brdf.x + brdf.y));
+            min(specular_scale * indirect_specular, vec3(1e30)) * (response_material.f0 * brdf.x + f90 * brdf.y);
+        if (directional_sheen > 0.0) {
+            vec3 ray = reflect(-towards_view, normal);
+            float level = max(0.25, sheen.a);
+            vec3 radiance = local_levels > 0.0 ?
+                textureLod(material_reflection, ray, level * (local_levels - 1.0)).rgb :
+                textureLod(environment_specular, environment_direction(env, ray), level * material[env + 4u].x).rgb;
+            indirect = indirect * sheen_base +
+                min(specular_scale * radiance, vec3(1e30)) * sheen.rgb * min(directional_sheen, 1.0);
+        }
+        if (coat_weight > 0.0) {
+            float coat_nv = clamp(dot(coat_normal, towards_view), 0.0, 1.0);
+            vec3 ray = reflect(-towards_view, coat_normal);
+            float level = response_material.coat_roughness;
+            vec3 radiance = local_levels > 0.0 ?
+                textureLod(material_reflection, ray, level * (local_levels - 1.0)).rgb :
+                textureLod(environment_specular, environment_direction(env, ray), level * material[env + 4u].x).rgb;
+            vec2 coat_brdf = textureLod(environment_brdf, vec2(coat_nv, level), 0.0).rg;
+            indirect = mix(indirect, min(specular_scale * radiance, vec3(1e30)) * (coat_brdf.x + coat_brdf.y), coat_weight);
+        }
+        color += occlusion * indirect;
 #else
         color += occlusion * (min(diffuse_scale * indirect_diffuse, vec3(1e30)) * base_color +
             min(specular_scale * indirect_specular, vec3(1e30)) * reflected);
@@ -568,13 +789,8 @@ void main()
         if (kind == 4u) {
             vec4 axis1 = material[light_base + 2u];
             vec4 axis2 = material[light_base + 3u];
-#ifdef SULFUR_LIGHTING
             vec3 integrated = area_integrate(source.xyz - world_position, axis1, axis2, normal, towards_view,
-                dielectric_diffuse, f0, metallic, roughness);
-#else
-            vec3 integrated = area_integrate(source.xyz - world_position, axis1, axis2, normal, towards_view,
-                base_color, reflected, 0.0, max(1.0, specular.w * shine));
-#endif
+                response_material);
             color += min(integrated * (light_color * light.w), vec3(1e30));
             continue;
         }
@@ -649,10 +865,15 @@ void main()
         }
         float strength = light.w * attenuation_factor;
         float incidence = dot(normal, direction);
+#ifdef SULFUR_LIGHTING
+        float layer_incidence = coat_weight > 0.0 ? max(incidence, dot(coat_normal, direction)) : incidence;
+#else
+        float layer_incidence = incidence;
+#endif
         uint shadow_settings = uint(material[light_base + 3u].w);
         float visibility = 1.0;
         if (shadow_settings != 0u && any(notEqual(direction, vec3(0.0))) &&
-            (incidence > 0.0 || (independent_ambient && profile.w > 0.0))) {
+            (layer_incidence > 0.0 || (independent_ambient && profile.w > 0.0))) {
             visibility = shadow_visibility(base, shadow_settings, kind, world_position, shadow_normal, direction, source.xyz);
         }
 #ifdef SULFUR_LIGHTING
@@ -664,10 +885,9 @@ void main()
             if (inverse_square) ambient_strength = (ambient_strength / distance_clamped) / distance_clamped;
             color += ambient_color * light_color * (profile.w * ambient_strength);
         }
-        if (incidence > 0.0 && strength > 0.0 && visibility > 0.0) {
+        if (layer_incidence > 0.0 && strength > 0.0 && visibility > 0.0) {
 #ifdef SULFUR_LIGHTING
-            vec3 response = light_color * material_brdf(normal, towards_view, direction, dielectric_diffuse, f0,
-                metallic, roughness, min(incidence, 1.0));
+            vec3 response = light_color * material_brdf(response_material, normal, towards_view, direction);
 #else
             vec3 halfway = material_unit(direction + towards_view);
             float highlight = dot(normal, towards_view) > 0.0

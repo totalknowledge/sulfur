@@ -31,6 +31,41 @@ typedef struct sulfur_asset_location {
 typedef sulfur_status (*sulfur_asset_resolve_relative_fn)(const char *source, const char *reference,
     size_t max_bytes, void *user, sulfur_asset_resource *resource, sulfur_asset_location *location);
 
+typedef struct sulfur_asset_transfer_budget sulfur_asset_transfer_budget;
+
+typedef struct sulfur_asset_transfer_usage {
+    size_t requests, bytes;
+} sulfur_asset_transfer_usage;
+
+typedef struct sulfur_asset_transfer_scope {
+    sulfur_asset_transfer_usage limit, used;
+} sulfur_asset_transfer_scope;
+
+typedef struct sulfur_asset_resolver {
+    sulfur_asset_resolve_relative_fn relative;
+    sulfur_asset_resolve_fn path;
+    void *user;
+} sulfur_asset_resolver;
+
+sulfur_status sulfur_asset_transfer_scope_begin(sulfur_asset_transfer_scope *scope, size_t requested_bytes,
+    size_t *max_bytes);
+bool sulfur_asset_transfer_scope_charge(sulfur_asset_transfer_scope *scope, size_t bytes);
+
+bool sulfur_asset_next_alternative(const char *const *references, size_t count, size_t preferred,
+    size_t *attempt, size_t *index);
+bool sulfur_asset_location_matches(const sulfur_asset_location *location, const char *fallback, const char *source);
+bool sulfur_asset_location_in_ancestry(const sulfur_asset_location *location, const char *fallback,
+    const char *nul_delimited_sources, size_t source_bytes);
+
+sulfur_status sulfur_asset_transfer_budget_create(sulfur_asset_transfer_usage limit,
+    sulfur_asset_transfer_usage used, sulfur_asset_transfer_budget **budget);
+void sulfur_asset_transfer_budget_destroy(sulfur_asset_transfer_budget *budget);
+sulfur_asset_transfer_usage sulfur_asset_transfer_remaining(const sulfur_asset_transfer_budget *budget);
+bool sulfur_asset_transfer_charge_bytes(sulfur_asset_transfer_budget *budget, size_t bytes);
+sulfur_status sulfur_asset_transfer_resolve(sulfur_asset_transfer_budget *budget,
+    sulfur_asset_transfer_scope *scope, const sulfur_asset_resolver *resolver, const char *source, const char *reference,
+    size_t max_bytes, bool allow_empty, sulfur_asset_resource *resource, sulfur_asset_location *location);
+
 typedef struct sulfur_asset_limits {
     size_t max_source_bytes, max_resource_bytes, max_external_bytes, max_external_requests;
     size_t max_embedded_bytes, max_retained_bytes, max_temporary_bytes;

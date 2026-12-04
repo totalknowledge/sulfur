@@ -126,6 +126,8 @@ typedef struct sulfur_mesh_pbr_material {
     sulfur_mesh_map occlusion_map;
     sulfur_mesh_map emissive_map;
     sulfur_mesh_map normal_map;
+    sulfur_pbr_layers layers;
+    sulfur_mesh_map layer_maps[SULFUR_PBR_LAYER_MAP_COUNT];
 } sulfur_mesh_pbr_material;
 
 typedef struct sulfur_mesh_material {
@@ -175,6 +177,8 @@ typedef struct sulfur_mesh_image {
     const sulfur_image *image;
     bool has_transparency, backdrop_only, material_mipmaps;
 } sulfur_mesh_image;
+
+const sulfur_image *sulfur_mesh_image_at(uint32_t index, const void *images);
 
 typedef enum sulfur_mesh_attribute_kind {
     SULFUR_MESH_TEXCOORD,
@@ -421,6 +425,24 @@ sulfur_status sulfur_mesh_map_primitive_sources(const sulfur_primitive_mesh *mes
 sulfur_status sulfur_mesh_validate_polygon_positions(const sulfur_mesh *mesh, const sulfur_vec3f *positions,
     uint32_t vertex_count, bool reverse_winding);
 /* Refresh generated normal domains after polygon positions change. Authored normals are copied from current_normals. */
+sulfur_status sulfur_mesh_deformed_normals(const sulfur_mesh *mesh, const sulfur_vec3f *positions,
+    const sulfur_vec3f *current_normals, sulfur_vec3f *normals, uint32_t count);
+sulfur_status sulfur_mesh_map_sparse_offsets(const sulfur_mesh_mappings *mappings, uint32_t source_count,
+    const int32_t *indices, size_t index_count, const double *deltas, size_t delta_count,
+    sulfur_mat4d to_mesh, sulfur_vec3f *source_scratch, sulfur_vec3f *positions);
+
+typedef enum sulfur_mesh_vector_mapping {
+    SULFUR_MESH_VECTOR_POSITION,
+    SULFUR_MESH_VECTOR_NORMAL,
+    SULFUR_MESH_VECTOR_UNIT_NORMAL,
+} sulfur_mesh_vector_mapping;
+
+sulfur_status sulfur_mesh_map_vertex_vectors_ex(const sulfur_mesh_mappings *mappings, const double *source,
+    size_t source_count, sulfur_mesh_vector_mapping kind, sulfur_vec3d origin, const sulfur_vec3f *fallback,
+    sulfur_vec3f *output, uint32_t count);
+
+sulfur_status sulfur_mesh_map_vertex_vectors(const sulfur_mesh *mesh, const double *source, size_t source_count,
+    bool normal, sulfur_vec3d origin, sulfur_vec3f *output, uint32_t count);
 sulfur_status sulfur_mesh_deformed_polygon_normals(const sulfur_mesh *mesh, const sulfur_vec3f *positions,
     const sulfur_vec3f *current_normals, sulfur_vec3f *normals, uint32_t count);
 

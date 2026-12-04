@@ -152,6 +152,18 @@ static sulfur_status binding(const sulfur_gltf_document *document, const cgltf_t
     return SULFUR_STATUS_SUCCESS;
 }
 
+static void layer_texture_views(const cgltf_material *material, const cgltf_texture_view **views)
+{
+    views[SULFUR_PBR_SPECULAR_STRENGTH] = &material->specular.specular_texture;
+    views[SULFUR_PBR_SPECULAR_COLOR] = &material->specular.specular_color_texture;
+    views[SULFUR_PBR_CLEARCOAT] = &material->clearcoat.clearcoat_texture;
+    views[SULFUR_PBR_CLEARCOAT_ROUGHNESS] = &material->clearcoat.clearcoat_roughness_texture;
+    views[SULFUR_PBR_CLEARCOAT_NORMAL] = &material->clearcoat.clearcoat_normal_texture;
+    views[SULFUR_PBR_SHEEN_COLOR] = &material->sheen.sheen_color_texture;
+    views[SULFUR_PBR_SHEEN_ROUGHNESS] = &material->sheen.sheen_roughness_texture;
+    views[SULFUR_PBR_ANISOTROPY] = &material->anisotropy.anisotropy_texture;
+}
+
 static sulfur_status material_from_gltf(const sulfur_gltf_document *document, const cgltf_material *source,
     sulfur_mesh_material *out)
 {
@@ -208,6 +220,34 @@ static sulfur_status material_from_gltf(const sulfur_gltf_document *document, co
             return status;
         }
     }
+    const cgltf_texture_view *layer_views[SULFUR_PBR_LAYER_MAP_COUNT];
+    layer_texture_views(source, layer_views);
+    const float *specular = source->specular.specular_color_factor;
+    const float *sheen = source->sheen.sheen_color_factor;
+    const sulfur_texture_channel channels[SULFUR_PBR_LAYER_MAP_COUNT] = {
+        [SULFUR_PBR_SPECULAR_STRENGTH] = SULFUR_TEXTURE_ALPHA,
+        [SULFUR_PBR_CLEARCOAT] = SULFUR_TEXTURE_RED,
+        [SULFUR_PBR_CLEARCOAT_ROUGHNESS] = SULFUR_TEXTURE_GREEN,
+        [SULFUR_PBR_SHEEN_ROUGHNESS] = SULFUR_TEXTURE_ALPHA,
+    };
+    out->pbr.layers = (sulfur_pbr_layers){
+        .specular_enabled = source->has_specular,
+        .specular_color = {specular[0], specular[1], specular[2]},
+        .specular_strength = source->specular.specular_factor,
+        .clearcoat = source->clearcoat.clearcoat_factor,
+        .clearcoat_roughness = source->clearcoat.clearcoat_roughness_factor,
+        .clearcoat_normal_strength = source->clearcoat.clearcoat_normal_texture.texture != NULL ?
+            source->clearcoat.clearcoat_normal_texture.scale : 1.f,
+        .sheen_color = {sheen[0], sheen[1], sheen[2]},
+        .sheen_roughness = source->sheen.sheen_roughness_factor,
+        .anisotropy = source->anisotropy.anisotropy_strength,
+        .anisotropy_rotation = source->anisotropy.anisotropy_rotation,
+    };
+    for (size_t i = 0; i < SULFUR_PBR_LAYER_MAP_COUNT; ++i) {
+        status = binding(document, layer_views[i], &out->pbr.layer_maps[i]);
+        if (status != SULFUR_STATUS_SUCCESS) return status;
+        out->pbr.layer_maps[i].channel = channels[i];
+    }
     out->pbr.roughness_map = out->pbr.metallic_map;
     out->pbr.metallic_map.channel = SULFUR_MESH_MAP_BLUE;
     out->pbr.roughness_map.channel = SULFUR_MESH_MAP_GREEN;
@@ -232,9 +272,20 @@ static sulfur_status validate_primitive_material(const cgltf_primitive *primitiv
     if (material == NULL) {
         return SULFUR_STATUS_SUCCESS;
     }
+    if (material->normal_texture.texture == NULL &&
+        (material->has_anisotropy || material->clearcoat.clearcoat_normal_texture.texture != NULL)) {
+        bool normal = false, tangent = false;
+        for (size_t i = 0; i < primitive->attributes_count; ++i) {
+            normal |= primitive->attributes[i].type == cgltf_attribute_type_normal;
+            tangent |= primitive->attributes[i].type == cgltf_attribute_type_tangent;
+        }
+        if (!normal || !tangent) return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
     const cgltf_pbr_metallic_roughness *pbr = &material->pbr_metallic_roughness;
     const cgltf_texture_view *views[] = {&pbr->base_color_texture, &pbr->metallic_roughness_texture,
-        &material->normal_texture, &material->occlusion_texture, &material->emissive_texture};
+        &material->normal_texture, &material->occlusion_texture, &material->emissive_texture,
+        [4 + SULFUR_PBR_LAYER_MAP_COUNT] = NULL};
+    layer_texture_views(material, views + 5);
     const size_t count = material->unlit ? 1 : sizeof(views) / sizeof(*views);
     for (size_t i = 0; i < count; ++i) {
         if (views[i]->texture == NULL) {
@@ -290,6 +341,17 @@ sulfur_status gltf_load_materials(sulfur_gltf_document *document, sulfur_gltf_di
             return status;
         }
         const cgltf_material *source = i < data->materials_count ? &data->materials[i] : NULL;
+        if (source != NULL && (source->unlit || source->has_pbr_specular_glossiness)) {
+            const char *extension = source->has_specular ? "KHR_materials_specular" :
+                source->has_clearcoat ? "KHR_materials_clearcoat" :
+                source->has_sheen ? "KHR_materials_sheen" :
+                source->has_anisotropy ? "KHR_materials_anisotropy" : NULL;
+            if (extension != NULL) {
+                return gltf_failure(diagnostic, SULFUR_GLTF_DIAGNOSTIC_EXTENSION, i, extension,
+                    SULFUR_ASSET_FAILURE_NONE, SULFUR_STATUS_INVALID_ARGUMENT,
+                    "PBR material layers require a metallic-roughness material");
+            }
+        }
         if (source != NULL && source->has_ior) {
             const double ior = source->ior.ior;
             if (source->unlit || source->has_pbr_specular_glossiness) {

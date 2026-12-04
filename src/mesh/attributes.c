@@ -120,11 +120,13 @@ sulfur_status sulfur_mesh_material_validate_texcoords(const sulfur_mesh_material
         &material->bump_map, &material->normal_map, &material->ambient_map, &material->specular_map,
         &material->shininess_map, &material->pbr.normal_map, &material->pbr.occlusion_map, &material->pbr.emissive_map,
         &material->pbr.metallic_map, &material->pbr.roughness_map};
+    const size_t base_count = sizeof(maps) / sizeof(*maps);
     const size_t count = material->shading == SULFUR_SHADING_UNLIT ? 3 :
-        material->shading == SULFUR_SHADING_PBR ? sizeof(maps) / sizeof(*maps) : 10;
+        material->shading == SULFUR_SHADING_PBR ? base_count + SULFUR_PBR_LAYER_MAP_COUNT : 10;
     for (size_t i = 0; i < count; ++i) {
-        const sulfur_mesh_map *map = maps[i];
-        if (map->image == UINT32_MAX || (i >= 2 && i < 9 && !map->enabled && map->path == NULL)) {
+        const sulfur_mesh_map *map = i < base_count ? maps[i] : &material->pbr.layer_maps[i - base_count];
+        if (map->image == UINT32_MAX ||
+            (((i >= 2 && i < 9) || i >= base_count) && !map->enabled && map->path == NULL)) {
             continue;
         }
         sulfur_mesh_attribute_set set;

@@ -99,6 +99,25 @@ full dielectric Fresnel reflection at every angle. This extension
 controls surface reflection. Refraction through transparent materials
 requires separate transmission or volume support.
 
+`KHR_materials_specular`, `KHR_materials_clearcoat`,
+`KHR_materials_sheen`, and `KHR_materials_anisotropy` use the same
+`sulfur_pbr_layers` description in Mesh and direct Graphics. Layer textures
+share the normal sampler, UV transform, resource lifetime, and material variant
+paths. Layer map slots carry fixed channel meanings.
+
+| Layer | Factors and texture channels |
+| --- | --- |
+| Specular | Strength multiplies texture alpha. Color multiplies sRGB texture RGB and scales dielectric reflectance from IOR. Defaults are strength one and white color. Set `specular_enabled` to supply native factors. |
+| Clearcoat | Weight uses red and roughness uses green. An independent linear normal map supplies the coat orientation. The coat attenuates the base layers and emission by its dielectric Fresnel response. |
+| Sheen | Color uses sRGB RGB and roughness uses alpha. Charlie distribution and directional albedo control the sheen and the underlying reflection. Environment lighting approximates the sheen with the shared prefiltered environment. |
+| Anisotropy | The texture's linear red and green encode the tangent-space direction and blue scales its strength. Rotation is counterclockwise in radians. Lighting uses anisotropic GGX and environment lighting approximates its reflection direction with a bent normal. |
+
+Clearcoat, sheen, and anisotropy default to zero contribution. Direct and area
+lights evaluate the layers in the same shader. Layer textures require Vulkan
+limits of at least 23 combined image samplers and sampled images across the
+material and environment bindings. Untextured layers use the baseline descriptor
+layout when the device provides fewer slots.
+
 `EXT_texture_webp` uses
 the shared WebP decoder. `KHR_texture_basisu` uses the shared KTX2 decoder
 for ETC1S with BasisLZ and UASTC LDR without supercompression. Graphics

@@ -218,6 +218,18 @@ sulfur_status sulfur_input_text_inject(sulfur_input_context *context,
 sulfur_status sulfur_input_get_diagnostics(const sulfur_input_context *context,
                                             sulfur_input_diagnostics *diagnostics);
 
+typedef struct sulfur_input_captured_key {
+    size_t control;
+    sulfur_input_device_id device;
+    char text[5];
+    bool held;
+} sulfur_input_captured_key;
+
+bool sulfur_input_key_text_event(sulfur_input_captured_key *keys, size_t count, const sulfur_input_event *event,
+    char text[5], bool *any_held);
+sulfur_status sulfur_input_edit_text(char *text, size_t capacity, size_t *length,
+    size_t delete_before, const char *insert, bool *changed);
+
 typedef enum sulfur_input_text_purpose {
     SULFUR_INPUT_TEXT_PURPOSE_GENERAL,
     SULFUR_INPUT_TEXT_PURPOSE_MULTILINE,

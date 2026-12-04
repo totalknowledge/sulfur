@@ -1,6 +1,18 @@
 load("@rules_cc//cc:cc_test.bzl", "cc_test")
 
 cc_test(
+    name = "cache_test",
+    srcs = ["cache_test.c"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    linkopts = select({
+        "@platforms//os:linux": ["-Wl,--wrap=malloc", "-Wl,--wrap=calloc", "-Wl,--wrap=realloc"],
+        "//conditions:default": [],
+    }),
+    linkstatic = True,
+    deps = ["//:sulfur_cache", "@cmocka//:cmocka"],
+)
+
+cc_test(
     name = "event_test",
     srcs = ["event_test.c"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],

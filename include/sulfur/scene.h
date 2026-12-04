@@ -417,6 +417,13 @@ typedef struct sulfur_scene_subscene_mapping {
     uint32_t definition, mesh, camera, light;
 } sulfur_scene_subscene_mapping;
 
+typedef struct sulfur_scene_resource_offsets {
+    uint32_t mesh, material, camera, light;
+} sulfur_scene_resource_offsets;
+
+sulfur_status sulfur_scene_append_resources(sulfur_scene *scene, const sulfur_scene_asset *source,
+    const sulfur_mesh_image *shared_images, uint32_t shared_image_count, sulfur_scene_resource_offsets *offsets);
+
 sulfur_status sulfur_scene_instance_replace_subscene(sulfur_scene_instance *instance, uint32_t parent,
     const sulfur_scene_asset *child, double scale, void (*release)(void *), void *owner, sulfur_scene_subscene_mapping *mapping);
 sulfur_status sulfur_scene_get_subscene(const sulfur_scene_asset *asset, uint32_t parent,
@@ -431,6 +438,16 @@ sulfur_status sulfur_scene_instance_add_definition_children(sulfur_scene_instanc
     uint32_t parent, const uint32_t *children, uint32_t count);
 sulfur_status sulfur_scene_instance_remove_definition_children(sulfur_scene_instance *instance,
     uint32_t parent, const uint32_t *children, uint32_t count);
+typedef enum sulfur_scene_child_edit {
+    SULFUR_SCENE_CHILD_REPLACE,
+    SULFUR_SCENE_CHILD_ADD,
+    SULFUR_SCENE_CHILD_REMOVE,
+} sulfur_scene_child_edit;
+
+sulfur_status sulfur_scene_instance_edit_child_set(sulfur_scene_instance *instance, uint32_t parent,
+    sulfur_scene_child_edit edit, const uint32_t *children, uint32_t count, uint32_t *result,
+    uint32_t capacity, uint32_t *result_count, bool *changed);
+
 sulfur_status sulfur_scene_instance_set_definition_children(sulfur_scene_instance *instance,
     uint32_t parent, const uint32_t *children, uint32_t count);
 sulfur_status sulfur_scene_add_node(sulfur_scene *scene, const sulfur_scene_node *node, uint32_t *index);
@@ -471,6 +488,42 @@ sulfur_status sulfur_scene_instance_get_world_rotation(const sulfur_scene_instan
 sulfur_status sulfur_scene_camera_projection(const sulfur_scene_camera_pose *pose, float aspect, sulfur_mat4f *projection);
 sulfur_status sulfur_scene_camera_pointer_ray(const sulfur_scene_camera_pose *pose,
     sulfur_scene_viewport viewport, sulfur_vec2d pointer, sulfur_rayd *ray, double *distance);
+sulfur_status sulfur_scene_instance_pick_viewport(const sulfur_scene_instance *instance,
+    const sulfur_scene_camera_pose *pose, sulfur_scene_viewport viewport, sulfur_vec2d position,
+    bool enabled, sulfur_scene_pick_deform deform, void *user, sulfur_rayd *ray, sulfur_scene_pick_hit *hit, bool *found);
+
+typedef struct sulfur_scene_region_pose {
+    sulfur_vec3d position, pivot;
+    sulfur_quatd orientation;
+} sulfur_scene_region_pose;
+
+typedef struct sulfur_scene_region_sample {
+    sulfur_scene_region_pose previous;
+    bool sampled;
+} sulfur_scene_region_sample;
+
+typedef struct sulfur_scene_region_span {
+    double enter, exit;
+    uint32_t occurrence;
+    sulfur_scene_region_pose first, last, current;
+} sulfur_scene_region_span;
+
+typedef enum sulfur_scene_region_change {
+    SULFUR_SCENE_REGION_ENTER,
+    SULFUR_SCENE_REGION_MOVE,
+    SULFUR_SCENE_REGION_EXIT,
+} sulfur_scene_region_change;
+
+typedef void (*sulfur_scene_region_emit)(uint32_t occurrence, double time,
+    sulfur_scene_region_change change, sulfur_scene_region_pose pose, void *user);
+
+bool sulfur_scene_region_track(sulfur_vec3d center, sulfur_vec3d size, sulfur_mat4d world,
+    sulfur_mat4d tracked, const sulfur_vec3d *world_pivot, bool interpolate, sulfur_scene_region_sample *sample,
+    sulfur_scene_region_span *span);
+void sulfur_scene_region_transitions(sulfur_scene_region_span *spans, uint32_t count, double previous, double now,
+    bool active, uint32_t occurrence, sulfur_scene_region_pose pose, bool report_motion,
+    sulfur_scene_region_emit emit, void *user);
+
 bool sulfur_scene_region_clip(sulfur_vec3d center, sulfur_vec3d size, sulfur_vec3d from, sulfur_vec3d to,
     double *enter, double *exit);
 bool sulfur_scene_region_visible(sulfur_vec3d center, sulfur_vec3d size, sulfur_mat4d world,
@@ -479,6 +532,27 @@ sulfur_status sulfur_scene_drag_begin(sulfur_scene_drag *drag, sulfur_scene_drag
     sulfur_mat4d world_to_axis, sulfur_rayd ray, sulfur_vec3d hit, double disk_angle);
 bool sulfur_scene_drag_move(sulfur_scene_drag *drag, sulfur_rayd ray, sulfur_vec3d *track,
     sulfur_vec3d *translation, sulfur_quatd *rotation);
+typedef struct sulfur_scene_drag_constraints {
+    sulfur_vec3d offset;
+    sulfur_vec2d minimum, maximum;
+    double angle, minimum_angle, maximum_angle;
+    sulfur_quatd orientation;
+} sulfur_scene_drag_constraints;
+
+typedef struct sulfur_scene_drag_result {
+    sulfur_vec3d track, translation, axis;
+    sulfur_quatd rotation;
+    double angle;
+} sulfur_scene_drag_result;
+
+sulfur_status sulfur_scene_drag_begin_oriented(sulfur_scene_drag *drag, sulfur_scene_drag_mode mode,
+    sulfur_mat4d world, sulfur_quatd axis, sulfur_rayd ray, sulfur_vec3d hit, double disk_angle);
+bool sulfur_scene_drag_move_constrained(sulfur_scene_drag *drag, sulfur_rayd ray, sulfur_quatd axis,
+    const sulfur_scene_drag_constraints *constraints, sulfur_scene_drag_result *result);
+bool sulfur_scene_instance_within(const sulfur_scene_instance *instance, uint32_t occurrence, uint32_t ancestor);
+sulfur_status sulfur_scene_instance_local_hit(const sulfur_scene_instance *instance, uint32_t frame,
+    const sulfur_scene_pick_hit *world_hit, sulfur_vec3d *point, sulfur_vec3d *normal);
+
 void sulfur_scene_drag_end(sulfur_scene_drag *drag);
 sulfur_status sulfur_scene_instance_ray_cast(const sulfur_scene_instance *instance, sulfur_rayd ray,
     double maximum_distance, bool navigation_collision, sulfur_scene_ray_hit *hit);
@@ -568,6 +642,9 @@ sulfur_status sulfur_scene_instance_set_mesh_attributes(sulfur_scene_instance *i
     const sulfur_vec3f *positions, const sulfur_vec3f *normals, uint32_t count);
 const sulfur_scene_mesh *sulfur_scene_instance_mesh_resource(const sulfur_scene_instance *instance, uint32_t mesh,
     uint64_t *revision);
+sulfur_status sulfur_scene_instance_replace_primitive(sulfur_scene_instance *instance, uint32_t mesh,
+    sulfur_primitive_mesh **owned_primitive, uint32_t material, bool solid, bool retain_sources,
+    bool allow_section_changes, size_t retained_overhead, size_t byte_limit);
 bool sulfur_scene_instance_mesh_geometry_replaced(const sulfur_scene_instance *instance, uint32_t mesh);
 uint64_t sulfur_scene_instance_mesh_geometry_revision(const sulfur_scene_instance *instance, uint32_t mesh);
 const sulfur_scene_mesh *sulfur_scene_node_mesh(const sulfur_scene_instance *instance, uint32_t occurrence);

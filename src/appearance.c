@@ -16,6 +16,26 @@ bool sulfur_light_color_valid(sulfur_vec3f color, sulfur_color_encoding encoding
             (encoding == SULFUR_COLOR_SRGB && color.x <= 1.f && color.y <= 1.f && color.z <= 1.f));
 }
 
+bool sulfur_pbr_layers_valid(const sulfur_pbr_layers *layers)
+{
+    return layers != NULL && (!layers->specular_enabled ||
+        (sulfur_appearance_color_valid(layers->specular_color) &&
+         layers->specular_strength >= 0.f && layers->specular_strength <= 1.f)) &&
+        layers->clearcoat >= 0.f && layers->clearcoat <= 1.f &&
+        layers->clearcoat_roughness >= 0.f && layers->clearcoat_roughness <= 1.f &&
+        isfinite(layers->clearcoat_normal_strength) &&
+        sulfur_light_color_valid(layers->sheen_color, SULFUR_COLOR_SRGB) &&
+        layers->sheen_roughness >= 0.f && layers->sheen_roughness <= 1.f &&
+        layers->anisotropy >= 0.f && layers->anisotropy <= 1.f &&
+        isfinite(layers->anisotropy_rotation);
+}
+
+bool sulfur_pbr_layer_map_uses_data(sulfur_pbr_layer_map map)
+{
+    return map == SULFUR_PBR_CLEARCOAT || map == SULFUR_PBR_CLEARCOAT_ROUGHNESS ||
+        map == SULFUR_PBR_CLEARCOAT_NORMAL || map == SULFUR_PBR_ANISOTROPY;
+}
+
 bool sulfur_texture_sampler_valid(sulfur_texture_sampler sampler)
 {
     return (unsigned)sampler.wrap_u <= SULFUR_TEXTURE_WRAP_MIRRORED_REPEAT &&

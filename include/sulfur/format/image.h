@@ -160,6 +160,14 @@ sulfur_status sulfur_image_decode_data_uri(const char *uri,
                                            uint32_t max_dimension,
                                            uint64_t max_pixels,
                                            sulfur_image **image);
+sulfur_status sulfur_image_create_packed_u32(uint32_t width, uint32_t height, unsigned components,
+    const uint32_t *pixels, size_t count, bool bottom_up, const sulfur_image_limits *limits, sulfur_image **image);
+
+typedef const sulfur_image *(*sulfur_image_lookup_fn)(uint32_t index, const void *user);
+uint32_t sulfur_image_find_equivalent(const sulfur_image *image, uint32_t count,
+    sulfur_image_lookup_fn lookup, const void *user);
+bool sulfur_image_charge_retention(const sulfur_image *image, size_t overhead, size_t limit, size_t *used);
+
 sulfur_status sulfur_image_retain(const sulfur_image *image, sulfur_image **reference);
 void sulfur_image_destroy(sulfur_image *image);
 

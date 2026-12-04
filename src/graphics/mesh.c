@@ -703,6 +703,14 @@ static sulfur_status section_material(sulfur_graphics_mesh *mesh, const sulfur_m
     }
     if (pbr) {
         const sulfur_mesh_pbr_material *properties = &source->pbr;
+        lit_material->layers = properties->layers;
+        for (size_t i = 0U; i < SULFUR_PBR_LAYER_MAP_COUNT; ++i) {
+            const sulfur_mesh_map *map = &properties->layer_maps[i];
+            if (!section_map_enabled(mesh, map)) continue;
+            status = mesh_apply_map(mesh, asset, map, &lit_material->layer_maps[i],
+                &lit_material->layer_sampling[i], appearance);
+            if (status != SULFUR_STATUS_SUCCESS) return status;
+        }
         lit_material->metallic = properties->metallic;
         lit_material->roughness = properties->roughness;
         lit_material->specular_reflectance = properties->specular_reflectance;
@@ -822,6 +830,13 @@ static uint8_t *mesh_image_mip_requirements(const sulfur_mesh_asset *asset)
         const sulfur_mesh_map *numeric[] = {&m->bump_map, &m->normal_map, &m->opacity_map,
             &m->shininess_map, &m->pbr.normal_map, &m->pbr.occlusion_map, &m->pbr.roughness_map,
             &m->pbr.metallic_map};
+        for (size_t j = 0; j < SULFUR_PBR_LAYER_MAP_COUNT; ++j) {
+            const sulfur_mesh_map *map = &m->pbr.layer_maps[j];
+            if (map->enabled && map->image < asset->image_count && map->sampler.mipmapped) {
+                requirements[map->image] |= MESH_IMAGE_MIPS;
+                if (sulfur_pbr_layer_map_uses_data(j)) requirements[map->image] |= MESH_IMAGE_NUMERIC_MIPS;
+            }
+        }
         for (size_t j = 0; j < sizeof(color) / sizeof(*color); ++j) {
             if (color[j]->image < asset->image_count && color[j]->sampler.mipmapped) {
                 requirements[color[j]->image] |= MESH_IMAGE_MIPS;
@@ -1394,17 +1409,27 @@ static sulfur_status draw_section(sulfur_graphics_target *target, sulfur_graphic
         material->diffuse_map = material->emissive_map = empty;
         if (material->shading != SULFUR_GRAPHICS_SHADING_PBR) {
             material->properties.traditional.ambient_map = material->properties.traditional.specular_map = empty;
+        } else {
+            lit_material.layer_maps[SULFUR_PBR_SPECULAR_COLOR] = empty;
+            lit_material.layer_maps[SULFUR_PBR_SHEEN_COLOR] = empty;
         }
     }
     if ((disabled & SULFUR_GRAPHICS_MESH_MAP_OPACITY) != 0U) material->opacity_map = empty;
     if ((disabled & SULFUR_GRAPHICS_MESH_MAP_NORMALS) != 0U) {
         material->bump_map = lit_material.normal_map = empty;
+        lit_material.layer_maps[SULFUR_PBR_CLEARCOAT_NORMAL] = empty;
         if (material->shading != SULFUR_GRAPHICS_SHADING_PBR) material->properties.traditional.normal_map = empty;
     }
     if ((disabled & SULFUR_GRAPHICS_MESH_MAP_SURFACE) != 0U) {
         lit_material.roughness_map = lit_material.metallic_map = lit_material.occlusion_map = empty;
         if (material->shading != SULFUR_GRAPHICS_SHADING_PBR) {
             material->properties.traditional.shininess_map = material->properties.traditional.occlusion_map = empty;
+        } else {
+            lit_material.layer_maps[SULFUR_PBR_SPECULAR_STRENGTH] = empty;
+            lit_material.layer_maps[SULFUR_PBR_CLEARCOAT] = empty;
+            lit_material.layer_maps[SULFUR_PBR_CLEARCOAT_ROUGHNESS] = empty;
+            lit_material.layer_maps[SULFUR_PBR_SHEEN_ROUGHNESS] = empty;
+            lit_material.layer_maps[SULFUR_PBR_ANISOTROPY] = empty;
         }
     }
     if ((disabled & SULFUR_GRAPHICS_MESH_MAP_REFLECTION) != 0U) material->reflection_environment = NULL;

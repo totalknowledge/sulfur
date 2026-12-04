@@ -21,7 +21,14 @@ layout(location = 1) in vec4 vertex_color;
 layout(location = 2) in vec2 vertex_texcoord;
 layout(location = 0) out vec4 surface_color;
 layout(location = 1) out vec2 surface_uv;
-layout(location = 5) out vec2 binding_uv[9];
+#ifdef SULFUR_PBR_LAYER_MAPS
+#define MATERIAL_UV_COUNT 17
+#define MATERIAL_TANGENT_LOCATION 22
+#else
+#define MATERIAL_UV_COUNT 9
+#define MATERIAL_TANGENT_LOCATION 14
+#endif
+layout(location = 5) out vec2 binding_uv[MATERIAL_UV_COUNT];
 layout(std430, set = 0, binding = 12) readonly buffer MaterialAttributes {
     vec4 attributes[];
 };
@@ -36,7 +43,7 @@ layout(location = 4) out float fog_depth;
 #ifdef SULFUR_MATERIAL_TRADITIONAL
 layout(location = 3) in vec3 vertex_normal;
 layout(location = 3) out vec3 world_normal;
-layout(location = 14) out vec4 world_tangent;
+layout(location = MATERIAL_TANGENT_LOCATION) out vec4 world_tangent;
 #endif
 layout(push_constant) uniform MaterialParameters {
     mat4 transform;
@@ -66,7 +73,7 @@ void main()
         vec4(mix(low, high, step(vec3(0.04045), vertex_color.rgb)), vertex_color.a);
     surface_uv = vertex_texcoord;
     if (extra_offset != 0u) {
-        for (uint slot = 0u; slot < 9u; ++slot) {
+        for (uint slot = 0u; slot < MATERIAL_UV_COUNT; ++slot) {
             uint offset = uint(material[extra + 3u + 3u * slot].z);
             if (offset != 0u) {
                 binding_uv[slot] = attributes[offset + uint(gl_VertexIndex)].xy;

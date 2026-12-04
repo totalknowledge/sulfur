@@ -1,5 +1,6 @@
 #include <sulfur/audio.h>
 #include <sulfur/audio/pipewire.h>
+#include <sulfur/cache.h>
 #include <sulfur/compute.h>
 #include <sulfur/embed/java.h>
 #include <sulfur/embed/javascript.h>
@@ -30,6 +31,12 @@
 static void check_primary(void)
 {
     assert(strcmp(sulfur_version_string(), SULFUR_VERSION_STRING) == 0);
+    sulfur_cache *cache;
+    sulfur_cache_stats stats;
+    assert(sulfur_cache_create(&(sulfur_cache_desc){.budget_bytes = 4096}, &cache) == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_cache_get_stats(cache, &stats) == SULFUR_STATUS_SUCCESS);
+    assert(stats.budget_bytes == 4096 && stats.entry_count == 0);
+    assert(sulfur_cache_destroy(cache) == SULFUR_STATUS_SUCCESS);
     assert(sulfur_version_major() == SULFUR_VERSION_MAJOR);
     assert(sulfur_version_year() == SULFUR_VERSION_YEAR);
     assert(sulfur_version_month() == SULFUR_VERSION_MONTH);

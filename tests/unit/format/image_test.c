@@ -716,6 +716,34 @@ static void test_basis_ktx2(void **state)
     assert_null(image);
 }
 
+static const sulfur_image *test_image_lookup(uint32_t index, const void *user)
+{
+    const sulfur_image *const *images = user;
+    return images[index];
+}
+
+static void test_packed_texture_retention(void **state)
+{
+    (void)state;
+    const uint32_t packed[] = {0x20ffU, 0x8000U};
+    sulfur_image *image, *copy;
+    assert_int_equal(sulfur_image_create_packed_u32(1, 2, 2, packed, 2, true, NULL, &image), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_image_create_packed_u32(1, 2, 2, packed, 2, true, NULL, &copy), SULFUR_STATUS_SUCCESS);
+    const uint8_t *pixels;
+    assert_int_equal(sulfur_image_get_pixels(image, &pixels), SULFUR_STATUS_SUCCESS);
+    const uint8_t expected[] = {0x80, 0x80, 0x80, 0, 0x20, 0x20, 0x20, 255};
+    assert_memory_equal(pixels, expected, sizeof(expected));
+    const sulfur_image *entries[] = {NULL, image};
+    assert_int_equal(sulfur_image_find_equivalent(copy, 2, test_image_lookup, entries), 1);
+    size_t used = 13;
+    assert_false(sulfur_image_charge_retention(image, 0, 14, &used));
+    assert_int_equal(used, 13);
+    assert_true(sulfur_image_charge_retention(image, 5, SIZE_MAX, &used));
+    assert_true(used >= 26);
+    sulfur_image_destroy(copy);
+    sulfur_image_destroy(image);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {cmocka_unit_test(test_sample_formats),
@@ -727,6 +755,7 @@ int main(void)
         cmocka_unit_test(test_raw_compressed_image),
 #ifdef __linux__
         cmocka_unit_test(test_raw_image_allocation),
+        cmocka_unit_test(test_packed_texture_retention),
 #endif
     };
     return cmocka_run_group_tests(tests, NULL, NULL);

@@ -1,7 +1,9 @@
 #define _POSIX_C_SOURCE 200809L
 #include "../asset_io_internal.h"
 
+#include <stdatomic.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 void sulfur_asset_resource_release(sulfur_asset_resource *resource)
@@ -23,6 +25,63 @@ bool asset_charge(size_t *used, size_t amount, size_t limit)
     }
     *used += amount;
     return true;
+}
+
+sulfur_status sulfur_asset_transfer_scope_begin(sulfur_asset_transfer_scope *scope, size_t requested_bytes,
+    size_t *max_bytes)
+{
+    if (scope == NULL || max_bytes == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
+    if (scope->used.requests >= scope->limit.requests || scope->used.bytes >= scope->limit.bytes) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    ++scope->used.requests;
+    const size_t remaining = scope->limit.bytes-scope->used.bytes;
+    *max_bytes = requested_bytes < remaining ? requested_bytes : remaining;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+bool sulfur_asset_transfer_scope_charge(sulfur_asset_transfer_scope *scope, size_t bytes)
+{
+    return scope != NULL && asset_charge(&scope->used.bytes,bytes,scope->limit.bytes);
+}
+
+bool sulfur_asset_next_alternative(const char *const *references, size_t count, size_t preferred,
+    size_t *attempt, size_t *index)
+{
+    if (references == NULL || attempt == NULL || index == NULL) return false;
+    while (*attempt < count) {
+        const size_t order = (*attempt)++;
+        const size_t candidate = preferred >= count ? order : order == 0 ? preferred :
+            order <= preferred ? order-1 : order;
+        if (references[candidate] != NULL && *references[candidate] != '\0') {
+            *index = candidate;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool sulfur_asset_location_matches(const sulfur_asset_location *location, const char *fallback, const char *source)
+{
+    if (location == NULL || source == NULL) return false;
+    const char *resolved = location->resolved;
+    const char *effective = location->effective;
+    if (effective == NULL && resolved == NULL) return fallback != NULL && strcmp(fallback,source) == 0;
+    return (resolved != NULL && strcmp(resolved,source) == 0) || (effective != NULL && strcmp(effective,source) == 0);
+}
+
+bool sulfur_asset_location_in_ancestry(const sulfur_asset_location *location, const char *fallback,
+    const char *nul_delimited_sources, size_t source_bytes)
+{
+    if (nul_delimited_sources == NULL) return false;
+    for (size_t i = 0; i < source_bytes;) {
+        const char *source = nul_delimited_sources+i;
+        const char *end = memchr(source,0,source_bytes-i);
+        if (end == NULL) return false;
+        if (sulfur_asset_location_matches(location,fallback,source)) return true;
+        i += (size_t)(end-source)+1;
+    }
+    return false;
 }
 
 asset_deadline asset_deadline_start(uint32_t duration_ms, bool (*cancelled)(void *), void *user)
@@ -146,4 +205,97 @@ sulfur_status asset_resolve(const char *source, const char *reference, size_t li
         return asset_diagnostic(diagnostic, kind, status, reason);
     }
     return status;
+}
+
+struct sulfur_asset_transfer_budget {
+    sulfur_asset_transfer_usage limit;
+    atomic_size_t requests, bytes;
+};
+
+sulfur_status sulfur_asset_transfer_budget_create(sulfur_asset_transfer_usage limit,
+    sulfur_asset_transfer_usage used, sulfur_asset_transfer_budget **budget)
+{
+    if (budget == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *budget = NULL;
+    if (used.requests > limit.requests || used.bytes > limit.bytes) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    sulfur_asset_transfer_budget *created = malloc(sizeof(*created));
+    if (created == NULL) {
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    created->limit = limit;
+    atomic_init(&created->requests, used.requests);
+    atomic_init(&created->bytes, used.bytes);
+    *budget = created;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+void sulfur_asset_transfer_budget_destroy(sulfur_asset_transfer_budget *budget)
+{
+    free(budget);
+}
+
+sulfur_asset_transfer_usage sulfur_asset_transfer_remaining(const sulfur_asset_transfer_budget *budget)
+{
+    if (budget == NULL) {
+        return (sulfur_asset_transfer_usage){0};
+    }
+    const size_t requests = atomic_load_explicit(&budget->requests, memory_order_relaxed);
+    const size_t bytes = atomic_load_explicit(&budget->bytes, memory_order_relaxed);
+    return (sulfur_asset_transfer_usage){budget->limit.requests - requests, budget->limit.bytes - bytes};
+}
+
+static bool charge_transfer(atomic_size_t *used, size_t amount, size_t limit)
+{
+    size_t current = atomic_load_explicit(used, memory_order_relaxed);
+    do {
+        if (amount > limit - current) {
+            return false;
+        }
+    } while (!atomic_compare_exchange_weak_explicit(used, &current, current + amount,
+        memory_order_relaxed, memory_order_relaxed));
+    return true;
+}
+
+bool sulfur_asset_transfer_charge_bytes(sulfur_asset_transfer_budget *budget, size_t bytes)
+{
+    return budget != NULL && charge_transfer(&budget->bytes, bytes, budget->limit.bytes);
+}
+
+sulfur_status sulfur_asset_transfer_resolve(sulfur_asset_transfer_budget *budget,
+    sulfur_asset_transfer_scope *scope, const sulfur_asset_resolver *resolver, const char *source, const char *reference,
+    size_t max_bytes, bool allow_empty, sulfur_asset_resource *resource, sulfur_asset_location *location)
+{
+    if (resource == NULL || location == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *resource = (sulfur_asset_resource){0};
+    *location = (sulfur_asset_location){0};
+    if (budget == NULL || scope == NULL || resolver == NULL || reference == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    const size_t shared_bytes = sulfur_asset_transfer_remaining(budget).bytes;
+    if (shared_bytes == 0) return SULFUR_STATUS_INVALID_RANGE;
+    const sulfur_status begun = sulfur_asset_transfer_scope_begin(scope,max_bytes,&max_bytes);
+    if (begun != SULFUR_STATUS_SUCCESS) return begun;
+    if (!charge_transfer(&budget->requests,1,budget->limit.requests)) {
+        --scope->used.requests;
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    if (max_bytes > shared_bytes) max_bytes = shared_bytes;
+    const sulfur_status status = asset_resolve(source, reference, max_bytes, allow_empty,
+        resolver->relative, resolver->path, resolver->user, resource, location, NULL);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    (void)sulfur_asset_transfer_scope_charge(scope,resource->size);
+    if (!sulfur_asset_transfer_charge_bytes(budget, resource->size)) {
+        sulfur_asset_resource_release(resource);
+        location->resolved = location->effective = NULL;
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    return SULFUR_STATUS_SUCCESS;
 }

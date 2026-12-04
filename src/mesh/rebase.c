@@ -1,7 +1,9 @@
 #include "mesh_internal.h"
+#include <sulfur/math/transform.h>
 
 #include <float.h>
 #include <stdlib.h>
+#include <string.h>
 
 struct rebased_position {
     sulfur_vec3f position;
@@ -113,4 +115,48 @@ finish:
     free(packed);
     free(used);
     return status;
+}
+
+sulfur_status sulfur_mesh_map_sparse_offsets(const sulfur_mesh_mappings *mappings, uint32_t source_count,
+    const int32_t *indices, size_t index_count, const double *deltas, size_t delta_count,
+    sulfur_mat4d to_mesh, sulfur_vec3f *source_scratch, sulfur_vec3f *positions)
+{
+    if (mappings == NULL || (mappings->vertex_count != 0 &&
+        (positions == NULL || mappings->attribute_origins == NULL)) || (source_count != 0 && source_scratch == NULL) ||
+        (index_count != 0 && indices == NULL) || (delta_count != 0 && deltas == NULL) ||
+        delta_count > SIZE_MAX / sizeof(*deltas) / 3U ||
+        !allocation_fits(source_count, sizeof(*source_scratch))) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (source_count != 0) {
+        memset(source_scratch, 0, (size_t)source_count * sizeof(*source_scratch));
+    }
+    for (size_t i = 0; i < index_count; ++i) {
+        const uint32_t source = (uint32_t)indices[i];
+        if (indices[i] < 0 || source >= source_count) {
+            return SULFUR_STATUS_INVALID_RANGE;
+        }
+        if (i < delta_count) {
+            const double *d = deltas + 3U * i;
+            const sulfur_vec3d offset = sulfur_transform_direction_f64(to_mesh, (sulfur_vec3d){d[0], d[1], d[2]});
+            if (!(fabs(offset.x) <= FLT_MAX && fabs(offset.y) <= FLT_MAX && fabs(offset.z) <= FLT_MAX)) {
+                return SULFUR_STATUS_INVALID_ARGUMENT;
+            }
+            const sulfur_vec3f sum = sulfur_vec3f_add(source_scratch[source],
+                (sulfur_vec3f){(float)offset.x, (float)offset.y, (float)offset.z});
+            if (!isfinite(sum.x) || !isfinite(sum.y) || !isfinite(sum.z)) {
+                return SULFUR_STATUS_INVALID_ARGUMENT;
+            }
+            source_scratch[source] = sum;
+        }
+    }
+    for (uint32_t i = 0; i < mappings->vertex_count; ++i) {
+        if (mappings->attribute_origins[i].position >= source_count) {
+            return SULFUR_STATUS_INVALID_RANGE;
+        }
+    }
+    for (uint32_t i = 0; i < mappings->vertex_count; ++i) {
+        positions[i] = source_scratch[mappings->attribute_origins[i].position];
+    }
+    return SULFUR_STATUS_SUCCESS;
 }

@@ -331,6 +331,43 @@ sulfur_status sulfur_bezier_cubic_flatten_f64(
                              capacity, max_points);
 }
 
+sulfur_status sulfur_contour_append_planar_f64(sulfur_contour_f64 *contour, const sulfur_vec3d *points,
+    size_t count, size_t max_points, double tolerance)
+{
+    if (contour == NULL || points == NULL || count < 2 || contour->closed ||
+        (contour->count != 0 && contour->points == NULL) || !(tolerance >= 0 && isfinite(tolerance))) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    const bool join = contour->count != 0;
+    if (join) {
+        const sulfur_vec2d last = contour->points[contour->count-1];
+        if (!sulfur_polyline_points_match_f64((sulfur_vec3d){last.x,last.y,0},points[0],tolerance)) {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+    }
+    if (max_points > SIZE_MAX/sizeof(*contour->points)) max_points = SIZE_MAX/sizeof(*contour->points);
+    if (contour->count > max_points || count-join > max_points-contour->count) return SULFUR_STATUS_INVALID_RANGE;
+    sulfur_vec2d *joined = realloc(contour->points,(contour->count+count-join)*sizeof(*joined));
+    if (joined == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+    contour->points = joined;
+    for (size_t i = join; i < count; ++i) {
+        contour->points[contour->count++] = (sulfur_vec2d){points[i].x,points[i].y};
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
+bool sulfur_contour_close_f64(sulfur_contour_f64 *contour, double tolerance)
+{
+    if (contour == NULL || contour->points == NULL || !(tolerance >= 0 && isfinite(tolerance))) return false;
+    if (contour->closed) return contour->count >= 3;
+    if (contour->count < 4) return false;
+    const sulfur_vec2d first = contour->points[0], last = contour->points[contour->count-1];
+    contour->closed = sulfur_polyline_points_match_f64((sulfur_vec3d){first.x,first.y,0},
+        (sulfur_vec3d){last.x,last.y,0},tolerance);
+    if (contour->closed) --contour->count;
+    return contour->closed;
+}
+
 void sulfur_contours_free_f64(sulfur_contour_f64 *contours, size_t count)
 {
     if (contours == NULL) {
@@ -862,6 +899,42 @@ sulfur_status sulfur_nurbs_axis_domain(const sulfur_nurbs_axis *axis, sulfur_vec
     return SULFUR_STATUS_SUCCESS;
 }
 
+sulfur_status sulfur_nurbs_continuous_axis_domain(const sulfur_nurbs_axis *axis, sulfur_vec2d *domain)
+{
+    sulfur_vec2d range;
+    if (domain == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
+    const sulfur_status status = sulfur_nurbs_axis_domain(axis,&range);
+    if (status != SULFUR_STATUS_SUCCESS) return status;
+    for (uint32_t i = axis->order-1; i < axis->count; ++i) {
+        const double knot = axis->knots[i];
+        if (knot > range.x && knot < range.y && knot == axis->knots[i-axis->order+1]) {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+    }
+    *domain = range;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+bool sulfur_nurbs_grid_has_unit_weight_seam_f64(const double *points, const double *weights,
+    uint32_t u_count, uint32_t v_count, uint32_t tuple_size, uint32_t order, bool along_v)
+{
+    const uint32_t length = along_v ? v_count : u_count, lines = along_v ? u_count : v_count;
+    const size_t stride = along_v ? u_count : 1;
+    if (points == NULL || order < 2 || length <= order || lines == 0 || tuple_size == 0 ||
+        u_count > SIZE_MAX / sizeof(*points) / v_count / tuple_size) return false;
+    for (uint32_t line = 0; line < lines; ++line) {
+        const size_t first = along_v ? line : (size_t)line*u_count;
+        const size_t last = first+(length-1)*stride;
+        for (uint32_t c = 0; c < tuple_size; ++c) {
+            if (points[first*tuple_size+c] != points[last*tuple_size+c]) return false;
+        }
+        for (uint32_t c = 0; weights != NULL && c+1 < order; ++c) {
+            if (weights[first+c*stride] != 1 || weights[last-c*stride] != 1) return false;
+        }
+    }
+    return true;
+}
+
 static bool nurbs_ended(const sulfur_nurbs_limits *limits)
 {
     return limits != NULL && limits->cancelled != NULL && limits->cancelled(limits->user);
@@ -1054,6 +1127,61 @@ sulfur_status sulfur_nurbs_curve_evaluate_many_f64(const sulfur_nurbs_curve *cur
                 curve->axis.order, &unit, 1, &result);
         }
         if (status == SULFUR_STATUS_SUCCESS) results[i] = (sulfur_nurbs_curve_result){result.position, result.du};
+    }
+    return status;
+}
+
+bool sulfur_polyline_points_match_f64(sulfur_vec3d reference, sulfur_vec3d point, double tolerance)
+{
+    if (!isfinite(reference.x) || !isfinite(reference.y) || !isfinite(reference.z) ||
+        !isfinite(point.x) || !isfinite(point.y) || !isfinite(point.z)) return false;
+    const double scale = fmax(1,fmax(fabs(reference.x),fmax(fabs(reference.y),fabs(reference.z))));
+    return sulfur_vec3d_approx_equal(reference,point,scale*tolerance,0);
+}
+
+sulfur_status sulfur_nurbs_curve_polyline_f64(const sulfur_nurbs_curve *curve, uint32_t subdivisions,
+    double tolerance, const sulfur_nurbs_limits *limits, sulfur_vec3d **points, uint32_t *count)
+{
+    if (curve == NULL || points == NULL || count == NULL || !(tolerance >= 0 && isfinite(tolerance))) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *points = NULL;
+    *count = 0;
+    sulfur_nurbs_parameter *samples = NULL;
+    uint32_t sampled = 0;
+    sulfur_status status = sulfur_nurbs_axis_sample(&curve->axis,subdivisions,limits,&samples,&sampled);
+    if (status != SULFUR_STATUS_SUCCESS) return status;
+    const size_t width = sizeof(*samples)+sizeof(double)+sizeof(sulfur_nurbs_curve_result)+sizeof(sulfur_vec3d);
+    const size_t budget = limits != NULL && limits->max_working_bytes != 0 ? limits->max_working_bytes : SIZE_MAX;
+    if (sampled > budget/width || (limits != NULL && limits->max_retained_bytes != 0 &&
+        sampled > limits->max_retained_bytes/sizeof(sulfur_vec3d))) {
+        free(samples);
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    double *parameters = malloc((size_t)sampled*sizeof(*parameters));
+    sulfur_nurbs_curve_result *results = malloc((size_t)sampled*sizeof(*results));
+    sulfur_vec3d *positions = malloc((size_t)sampled*sizeof(*positions));
+    if (parameters == NULL || results == NULL || positions == NULL) {
+        status = SULFUR_STATUS_ALLOCATION_FAILED;
+    } else {
+        for (uint32_t i = 0; i < sampled; ++i) parameters[i] = samples[i].value;
+        status = sulfur_nurbs_curve_evaluate_many_f64(curve,parameters,sampled,limits,results);
+    }
+    uint32_t used = 0;
+    for (uint32_t i = 0; status == SULFUR_STATUS_SUCCESS && i < sampled; ++i) {
+        const sulfur_vec3d position = results[i].position;
+        if (used != 0 && sulfur_polyline_points_match_f64(position,positions[used-1],tolerance)) continue;
+        if (samples[i].break_before) status = SULFUR_STATUS_UNSUPPORTED;
+        else positions[used++] = position;
+    }
+    free(results);
+    free(parameters);
+    free(samples);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        *points = positions;
+        *count = used;
+    } else {
+        free(positions);
     }
     return status;
 }
