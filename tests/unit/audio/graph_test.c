@@ -1023,6 +1023,63 @@ static void test_biquad_filters(void **state)
     sulfur_audio_graph_destroy(graph);
 }
 
+
+static void test_compressor(void **state)
+{
+    (void)state;
+    sulfur_audio_graph *graph = create_graph(mono_format(), 2U, 2U);
+    sulfur_audio_node *level = started_constant(graph, 1.0f);
+    sulfur_audio_node *compressor = NULL;
+    assert_int_equal(sulfur_audio_graph_create_compressor(graph, &compressor), SULFUR_STATUS_SUCCESS);
+    sulfur_audio_node_info info;
+    sulfur_audio_node_get_info(compressor, &info);
+    assert_int_equal(info.kind, SULFUR_AUDIO_NODE_COMPRESSOR);
+    sulfur_audio_param_info param;
+    assert_int_equal(sulfur_audio_node_get_param_info(compressor, SULFUR_AUDIO_PARAM_RATIO, &param),
+                     SULFUR_STATUS_SUCCESS);
+    assert_true(param.default_value == 12.0f && !param.audio_rate);
+    assert_int_equal(sulfur_audio_node_connect(level, 0U, compressor, 0U), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_node_connect(compressor, 0U, output_of(graph), 0U), SULFUR_STATUS_SUCCESS);
+
+    static float samples[9600];
+    render_mono(graph, 0U, samples, 9600U);
+    for (size_t frame = 0U; frame < 288U; frame++) {
+        assert_true(samples[frame] == 0.0f);
+    }
+    double curve = (1.0 / 12.0 - 1.0) * 24.0 * 24.0 / 60.0;
+    double makeup = -0.6 * curve;
+    assert_float_equal(samples[9599], (float)pow(10.0, (curve + makeup) / 20.0), 1e-3f);
+    float reduction = 0.0f;
+    assert_int_equal(sulfur_audio_node_compressor_reduction(compressor, &reduction), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(reduction, (float)curve, 1e-3f);
+
+    assert_int_equal(sulfur_audio_node_set_param(level, SULFUR_AUDIO_PARAM_OFFSET, 0.001f), SULFUR_STATUS_SUCCESS);
+    render_mono(graph, 9600U, samples, 9600U);
+    assert_float_equal(reduction, (float)curve, 1e-3f);
+    sulfur_audio_node_compressor_reduction(compressor, &reduction);
+    assert_float_equal(reduction, (float)(curve * exp(-9600.0 / (0.25 * RATE))), 0.05f);
+    render_mono(graph, 19200U, samples, 9600U);
+    render_mono(graph, 28800U, samples, 9600U);
+    double released = curve * exp(-28799.0 / (0.25 * RATE));
+    assert_float_equal(samples[9599], (float)(0.001 * pow(10.0, (released + makeup) / 20.0)), 1e-5f);
+
+    assert_int_equal(sulfur_audio_node_set_param(level, SULFUR_AUDIO_PARAM_OFFSET, 1.0f), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_node_set_param(compressor, SULFUR_AUDIO_PARAM_KNEE, 0.0f), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_node_set_param(compressor, SULFUR_AUDIO_PARAM_RATIO, 4.0f), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_node_set_param(compressor, SULFUR_AUDIO_PARAM_THRESHOLD, -20.0f),
+                     SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_node_set_param(compressor, SULFUR_AUDIO_PARAM_ATTACK, 0.0f), SULFUR_STATUS_SUCCESS);
+    render_mono(graph, 38400U, samples, 1024U);
+    sulfur_audio_node_compressor_reduction(compressor, &reduction);
+    assert_float_equal(reduction, -15.0f, 1e-3f);
+    assert_float_equal(samples[1023], (float)pow(10.0, (-15.0 + 9.0) / 20.0), 1e-4f);
+
+    assert_int_equal(sulfur_audio_node_compressor_reduction(output_of(graph), &reduction), SULFUR_STATUS_UNSUPPORTED);
+    assert_int_equal(sulfur_audio_node_compressor_reduction(NULL, &reduction), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_audio_graph_create_compressor(NULL, &compressor), SULFUR_STATUS_INVALID_ARGUMENT);
+    sulfur_audio_graph_destroy(graph);
+}
+
 static void test_allocation_failure(void **state)
 {
     (void)state;
@@ -1074,6 +1131,10 @@ static void test_allocation_failure(void **state)
                          SULFUR_STATUS_ALLOCATION_FAILED);
         calloc_failure_countdown = 0U;
         assert_null(node);
+        calloc_failure_countdown = failure;
+        assert_int_equal(sulfur_audio_graph_create_compressor(graph, &node), SULFUR_STATUS_ALLOCATION_FAILED);
+        calloc_failure_countdown = 0U;
+        assert_null(node);
     }
     for (unsigned failure = 1U; failure <= 8U; failure++) {
         sulfur_audio_node *node = NULL;
@@ -1108,6 +1169,7 @@ int main(void)
         cmocka_unit_test(test_builtin_waveforms),
         cmocka_unit_test(test_periodic_wave),
         cmocka_unit_test(test_biquad_filters),
+        cmocka_unit_test(test_compressor),
         cmocka_unit_test(test_allocation_failure),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);

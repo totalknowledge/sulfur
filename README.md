@@ -3308,6 +3308,20 @@ parameters hold still and every sample while they move.
 frequencies for the current type and the parameter values of the last
 rendered block, with NaN outside 0 to the Nyquist frequency.
 
+`sulfur_audio_graph_create_compressor` adds the X3D `DynamicsCompressor`,
+`SULFUR_AUDIO_NODE_COMPRESSOR`. It follows the loudest channel's peak in
+decibels and reduces it above `SULFUR_AUDIO_PARAM_THRESHOLD` (-24 dB) by
+`SULFUR_AUDIO_PARAM_RATIO` (12), with a quadratic soft knee
+`SULFUR_AUDIO_PARAM_KNEE` (30 dB) wide that starts at the threshold. The
+reduction moves toward its target with `SULFUR_AUDIO_PARAM_ATTACK` (0.003 s)
+when it deepens and `SULFUR_AUDIO_PARAM_RELEASE` (0.25 s) when it recovers,
+as one-pole time constants. Like Web Audio, it applies the gain to the signal
+delayed by a 6 ms look-ahead, adds makeup gain of 0.6 times the reduction a
+full-scale signal receives, takes up to 2 channels (`CLAMPED_MAX`) by
+default, and reads its parameters once per block.
+`sulfur_audio_node_compressor_reduction` reports the reduction in decibels
+at the end of the last rendered block.
+
 One control thread creates nodes and changes connections while one real-time
 thread renders. Changes, including node removal, scheduling and
 parameter automation, travel to the renderer through a fixed-size,

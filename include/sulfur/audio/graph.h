@@ -27,6 +27,7 @@ typedef enum sulfur_audio_node_kind {
     SULFUR_AUDIO_NODE_DELAY,
     SULFUR_AUDIO_NODE_OSCILLATOR,
     SULFUR_AUDIO_NODE_BIQUAD,
+    SULFUR_AUDIO_NODE_COMPRESSOR,
 } sulfur_audio_node_kind;
 
 typedef enum sulfur_audio_biquad_type {
@@ -72,6 +73,11 @@ typedef enum sulfur_audio_param {
     SULFUR_AUDIO_PARAM_FREQUENCY,
     SULFUR_AUDIO_PARAM_DETUNE,
     SULFUR_AUDIO_PARAM_Q,
+    SULFUR_AUDIO_PARAM_THRESHOLD,
+    SULFUR_AUDIO_PARAM_KNEE,
+    SULFUR_AUDIO_PARAM_RATIO,
+    SULFUR_AUDIO_PARAM_ATTACK,
+    SULFUR_AUDIO_PARAM_RELEASE,
 } sulfur_audio_param;
 
 typedef enum sulfur_audio_param_ramp {
@@ -122,6 +128,7 @@ sulfur_status sulfur_audio_graph_create_oscillator(sulfur_audio_graph *graph, su
                                                    sulfur_audio_node **node);
 sulfur_status sulfur_audio_graph_create_biquad(sulfur_audio_graph *graph, sulfur_audio_biquad_type type,
                                                sulfur_audio_node **node);
+sulfur_status sulfur_audio_graph_create_compressor(sulfur_audio_graph *graph, sulfur_audio_node **node);
 sulfur_status sulfur_audio_graph_create_splitter(sulfur_audio_graph *graph, uint32_t output_count,
                                                  sulfur_audio_node **node);
 sulfur_status sulfur_audio_graph_create_merger(sulfur_audio_graph *graph, uint32_t input_count,
@@ -142,6 +149,8 @@ sulfur_status sulfur_audio_node_set_periodic_wave(sulfur_audio_node *node, const
 sulfur_status sulfur_audio_node_set_biquad(sulfur_audio_node *node, sulfur_audio_biquad_type type);
 sulfur_status sulfur_audio_node_biquad_response(const sulfur_audio_node *node, const float *frequencies,
                                                 size_t count, float *magnitudes, float *phases);
+
+sulfur_status sulfur_audio_node_compressor_reduction(const sulfur_audio_node *node, float *decibels);
 
 sulfur_status sulfur_audio_node_set_channel_config(sulfur_audio_node *node, const sulfur_audio_channel_config *config);
 sulfur_status sulfur_audio_node_get_channel_config(const sulfur_audio_node *node, sulfur_audio_channel_config *config);

@@ -214,6 +214,7 @@ cc_library(
         "src/audio/graph/biquad.c",
         "src/audio/graph/channel.c",
         "src/audio/graph/delay.c",
+        "src/audio/graph/dynamics.c",
         "src/audio/graph/gain.c",
         "src/audio/graph/graph.c",
         "src/audio/graph/graph_internal.h",
