@@ -101,6 +101,7 @@ typedef struct graph_command {
 
 typedef struct graph_retired {
     sulfur_audio_node *node;
+    sulfur_audio_periodic_wave *wave;
     uint32_t edge;
 } graph_retired;
 
@@ -160,6 +161,8 @@ struct sulfur_audio_graph {
     atomic_size_t retired_write;
     atomic_size_t retired_read;
     atomic_uint_least64_t rendered_frame;
+    size_t pending_waves;
+    sulfur_audio_periodic_wave *builtin_waves[3];
 
     sulfur_audio_node **render_search;
     uint32_t render_generation;
@@ -203,6 +206,10 @@ bool graph_timeline_insert(graph_timeline *timeline, const graph_event *event);
 void graph_timeline_cancel(graph_timeline *timeline, uint64_t frame);
 void graph_param_apply(graph_param *param, const graph_command *command);
 void graph_param_render(sulfur_audio_graph *graph, graph_param *param, uint64_t frame);
+
+void graph_retire_wave(sulfur_audio_graph *graph, sulfur_audio_periodic_wave *wave);
+float graph_wave_sample(const sulfur_audio_periodic_wave *wave, double phase, double cycles_per_frame);
+sulfur_status graph_wave_builtin(sulfur_audio_oscillator_type type, sulfur_audio_periodic_wave **wave);
 
 void graph_schedule_apply(sulfur_audio_node *node, const graph_command *command);
 bool graph_schedule_span(sulfur_audio_node *node, uint64_t frame, uint32_t *first, uint32_t *end);

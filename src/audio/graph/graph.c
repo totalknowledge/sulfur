@@ -164,6 +164,11 @@ static void retire(sulfur_audio_graph *graph, graph_retired retired)
     atomic_store_explicit(&graph->retired_write, write + 1U, memory_order_release);
 }
 
+void graph_retire_wave(sulfur_audio_graph *graph, sulfur_audio_periodic_wave *wave)
+{
+    retire(graph, (graph_retired){.wave = wave, .edge = GRAPH_NO_EDGE});
+}
+
 static void release_node(sulfur_audio_graph *graph, sulfur_audio_node *node)
 {
     for (size_t index = 0U; index < graph->node_count; index++) {
@@ -183,6 +188,9 @@ void graph_collect(sulfur_audio_graph *graph)
         graph_retired retired = graph->retired[read % graph->retired_capacity];
         if (retired.node != NULL) {
             release_node(graph, retired.node);
+        } else if (retired.wave != NULL || retired.edge == GRAPH_NO_EDGE) {
+            sulfur_audio_periodic_wave_destroy(retired.wave);
+            graph->pending_waves--;
         } else {
             graph->edges[retired.edge].in_use = false;
         }
@@ -239,7 +247,7 @@ sulfur_status sulfur_audio_graph_create(const sulfur_audio_graph_desc *desc, sul
     created->node_capacity = node_capacity;
     created->connection_capacity = desc->connection_capacity;
     created->command_capacity = command_capacity;
-    created->retired_capacity = node_capacity + desc->connection_capacity;
+    created->retired_capacity = 2U * node_capacity + desc->connection_capacity;
     created->nodes = calloc(node_capacity, sizeof(*created->nodes));
     created->search = calloc(node_capacity, sizeof(*created->search));
     created->render_search = calloc(node_capacity, sizeof(*created->render_search));
@@ -292,6 +300,9 @@ void sulfur_audio_graph_destroy(sulfur_audio_graph *graph)
         for (size_t index = 0U; index < graph->node_count; index++) {
             graph_node_free(graph->nodes[index]);
         }
+    }
+    for (size_t index = 0U; index < sizeof(graph->builtin_waves) / sizeof(graph->builtin_waves[0]); index++) {
+        sulfur_audio_periodic_wave_destroy(graph->builtin_waves[index]);
     }
     free(graph->scratch);
     free(graph->retired);
@@ -540,7 +551,7 @@ static void remove_node(sulfur_audio_graph *graph, sulfur_audio_node *node)
     size_t index = node->active_index;
     graph->active[index] = graph->active[--graph->active_count];
     graph->active[index]->active_index = index;
-    retire(graph, (graph_retired){.node = node});
+    retire(graph, (graph_retired){.node = node, .edge = GRAPH_NO_EDGE});
 }
 
 static void apply_commands(sulfur_audio_graph *graph)

@@ -3276,6 +3276,25 @@ as in Web Audio, so echoes and feedback networks work; a delay in a cycle
 delays by at least one block, and a cycle without one returns
 `SULFUR_STATUS_INVALID_ARGUMENT`.
 
+`sulfur_audio_graph_create_oscillator` adds the X3D `OscillatorSource`,
+`SULFUR_AUDIO_NODE_OSCILLATOR`, a scheduled source with a
+`sulfur_audio_oscillator_type` of `SINE`, `SQUARE`, `SAWTOOTH` or
+`TRIANGLE`. `SULFUR_AUDIO_PARAM_FREQUENCY`, 440 Hz by default and within the
+Nyquist frequency, and `SULFUR_AUDIO_PARAM_DETUNE` in cents set its pitch
+sample by sample. A `sulfur_audio_periodic_wave`, the X3D `PeriodicWave`, is
+an immutable, reference-counted waveform from the cosine (`real`) and sine
+(`imaginary`) coefficients of its harmonics, with the first entry, the
+constant term, ignored. `sulfur_audio_periodic_wave_create` computes it once
+on the control thread, normalized to a peak of 1 unless asked not to, and
+`sulfur_audio_periodic_wave_retain` and `sulfur_audio_periodic_wave_destroy`
+share it. `sulfur_audio_node_set_periodic_wave` plays it as the `CUSTOM`
+type, and `sulfur_audio_node_set_oscillator` returns to a built-in type.
+Square, sawtooth and triangle are periodic waves from the Web Audio Fourier
+series, made once per graph. Each wave keeps 2048-sample tables with fewer
+harmonics per octave, up to 1024, and an oscillator reads the richest table
+whose harmonics stay below the Nyquist frequency, so waves do not alias.
+Waves an oscillator stops using return to the control thread for release.
+
 One control thread creates nodes and changes connections while one real-time
 thread renders. Changes, including node removal, scheduling and
 parameter automation, travel to the renderer through a fixed-size,

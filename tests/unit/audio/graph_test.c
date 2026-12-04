@@ -789,6 +789,149 @@ static void test_feedback_delay(void **state)
     sulfur_audio_sound_destroy(sound);
 }
 
+
+static const double test_two_pi = 2.0 * 3.14159265358979323846264338327950288;
+
+static sulfur_audio_node *oscillator_to_output(sulfur_audio_graph *graph, sulfur_audio_oscillator_type type,
+                                              float frequency)
+{
+    sulfur_audio_node *oscillator = NULL;
+    assert_int_equal(sulfur_audio_graph_create_oscillator(graph, type, &oscillator), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_node_set_param(oscillator, SULFUR_AUDIO_PARAM_FREQUENCY, frequency),
+                     SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_node_connect(oscillator, 0U, output_of(graph), 0U), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_node_start(oscillator, 0U), SULFUR_STATUS_SUCCESS);
+    return oscillator;
+}
+
+static void test_sine_oscillator(void **state)
+{
+    (void)state;
+    sulfur_audio_graph *graph = create_graph(mono_format(), 2U, 2U);
+    sulfur_audio_node *oscillator = oscillator_to_output(graph, SULFUR_AUDIO_OSCILLATOR_SINE, 1000.0f);
+    sulfur_audio_node_info info;
+    sulfur_audio_node_get_info(oscillator, &info);
+    assert_int_equal(info.kind, SULFUR_AUDIO_NODE_OSCILLATOR);
+    sulfur_audio_param_info param;
+    assert_int_equal(sulfur_audio_node_get_param_info(oscillator, SULFUR_AUDIO_PARAM_FREQUENCY, &param),
+                     SULFUR_STATUS_SUCCESS);
+    assert_true(param.default_value == 440.0f);
+    assert_true(param.maximum == 24000.0f);
+    assert_int_equal(sulfur_audio_node_stop(oscillator, 384U), SULFUR_STATUS_SUCCESS);
+    float samples[512];
+    render_mono(graph, 0U, samples, 256U);
+    for (size_t frame = 0U; frame < 256U; frame++) {
+        assert_float_equal(samples[frame], (float)sin(test_two_pi * 1000.0 * (double)frame / RATE), 1e-5f);
+    }
+    assert_int_equal(sulfur_audio_node_set_param(oscillator, SULFUR_AUDIO_PARAM_DETUNE, 1200.0f),
+                     SULFUR_STATUS_SUCCESS);
+    render_mono(graph, 256U, samples + 256U, 256U);
+    for (size_t frame = 256U; frame < 384U; frame++) {
+        double phase = 1000.0 * 256.0 / RATE + 2000.0 * (double)(frame - 256U) / RATE;
+        assert_float_equal(samples[frame], (float)sin(test_two_pi * phase), 1e-4f);
+    }
+    for (size_t frame = 384U; frame < 512U; frame++) {
+        assert_true(samples[frame] == 0.0f);
+    }
+    assert_int_equal(node_state(oscillator), SULFUR_AUDIO_SOUND_STOPPED);
+    sulfur_audio_graph_destroy(graph);
+}
+
+static void test_builtin_waveforms(void **state)
+{
+    (void)state;
+    const sulfur_audio_oscillator_type types[] = {SULFUR_AUDIO_OSCILLATOR_SQUARE, SULFUR_AUDIO_OSCILLATOR_SAWTOOTH,
+                                                  SULFUR_AUDIO_OSCILLATOR_TRIANGLE};
+    const float quarter[] = {0.8f, 0.4f, 0.98f};
+    for (size_t type = 0U; type < 3U; type++) {
+        sulfur_audio_graph *graph = create_graph(mono_format(), 1U, 1U);
+        oscillator_to_output(graph, types[type], 100.0f);
+        float samples[480];
+        render_mono(graph, 0U, samples, 480U);
+        float peak = 0.0f;
+        double sum = 0.0;
+        for (size_t frame = 0U; frame < 480U; frame++) {
+            peak = fabsf(samples[frame]) > peak ? fabsf(samples[frame]) : peak;
+            sum += samples[frame];
+        }
+        assert_true(peak <= 1.0001f);
+        assert_true(peak > 0.85f);
+        assert_true(fabs(sum / 480.0) < 1e-3);
+        assert_true(samples[120] > quarter[type]);
+        assert_true(samples[360] < -quarter[type]);
+        sulfur_audio_graph_destroy(graph);
+    }
+
+    sulfur_audio_graph *graph = create_graph(mono_format(), 1U, 1U);
+    oscillator_to_output(graph, SULFUR_AUDIO_OSCILLATOR_SQUARE, 15000.0f);
+    float samples[256];
+    render_mono(graph, 0U, samples, 256U);
+    double ratio = 0.0;
+    for (size_t frame = 1U; frame < 256U; frame++) {
+        double sine = sin(test_two_pi * 15000.0 * (double)frame / RATE);
+        if (fabs(sine) > 0.5) {
+            if (ratio == 0.0) {
+                ratio = samples[frame] / sine;
+            }
+            assert_float_equal(samples[frame] / sine, ratio, 2e-2);
+        }
+    }
+    assert_true(ratio > 1.0);
+    sulfur_audio_graph_destroy(graph);
+}
+
+static void test_periodic_wave(void **state)
+{
+    (void)state;
+    float real[3] = {5.0f, 0.0f, 0.0f};
+    float imaginary[3] = {0.0f, 0.5f, 0.0f};
+    sulfur_audio_periodic_wave *quiet = NULL;
+    sulfur_audio_periodic_wave *loud = NULL;
+    assert_int_equal(sulfur_audio_periodic_wave_create(real, imaginary, 3U, false, &quiet), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_periodic_wave_create(NULL, imaginary, 3U, true, &loud), SULFUR_STATUS_SUCCESS);
+    sulfur_audio_graph *graph = create_graph(mono_format(), 1U, 1U);
+    sulfur_audio_node *oscillator = oscillator_to_output(graph, SULFUR_AUDIO_OSCILLATOR_SINE, 375.0f);
+    assert_int_equal(sulfur_audio_node_set_periodic_wave(oscillator, quiet), SULFUR_STATUS_SUCCESS);
+    sulfur_audio_periodic_wave_destroy(quiet);
+    float samples[128];
+    render_mono(graph, 0U, samples, 128U);
+    for (size_t frame = 0U; frame < 128U; frame++) {
+        assert_float_equal(samples[frame], 0.5f * (float)sin(test_two_pi * 375.0 * (double)frame / RATE), 1e-4f);
+    }
+    assert_int_equal(sulfur_audio_node_set_periodic_wave(oscillator, loud), SULFUR_STATUS_SUCCESS);
+    render_mono(graph, 128U, samples, 128U);
+    for (size_t frame = 0U; frame < 128U; frame++) {
+        assert_float_equal(samples[frame], (float)sin(test_two_pi * 375.0 * (double)(frame + 128U) / RATE), 1e-4f);
+    }
+    assert_int_equal(sulfur_audio_node_set_oscillator(oscillator, SULFUR_AUDIO_OSCILLATOR_SINE), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_node_set_oscillator(oscillator, SULFUR_AUDIO_OSCILLATOR_TRIANGLE),
+                     SULFUR_STATUS_SUCCESS);
+    render_mono(graph, 256U, samples, 128U);
+    size_t pending = 1U;
+    assert_int_equal(sulfur_audio_graph_collect(graph, &pending), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(pending, 0U);
+
+    assert_int_equal(sulfur_audio_node_set_oscillator(oscillator, SULFUR_AUDIO_OSCILLATOR_CUSTOM),
+                     SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_audio_node_set_periodic_wave(oscillator, NULL), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_audio_node_set_oscillator(output_of(graph), SULFUR_AUDIO_OSCILLATOR_SINE),
+                     SULFUR_STATUS_UNSUPPORTED);
+    sulfur_audio_node *invalid = NULL;
+    assert_int_equal(sulfur_audio_graph_create_oscillator(graph, SULFUR_AUDIO_OSCILLATOR_CUSTOM, &invalid),
+                     SULFUR_STATUS_INVALID_ARGUMENT);
+    sulfur_audio_periodic_wave *wave = NULL;
+    assert_int_equal(sulfur_audio_periodic_wave_create(real, imaginary, 1U, false, &wave),
+                     SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_audio_periodic_wave_create(NULL, NULL, 3U, false, &wave), SULFUR_STATUS_INVALID_ARGUMENT);
+    imaginary[2] = INFINITY;
+    assert_int_equal(sulfur_audio_periodic_wave_create(NULL, imaginary, 3U, false, &wave),
+                     SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_audio_periodic_wave_retain(NULL, &wave), SULFUR_STATUS_INVALID_ARGUMENT);
+    sulfur_audio_periodic_wave_destroy(NULL);
+    sulfur_audio_graph_destroy(graph);
+    sulfur_audio_periodic_wave_destroy(loud);
+}
+
 static void test_allocation_failure(void **state)
 {
     (void)state;
@@ -833,6 +976,14 @@ static void test_allocation_failure(void **state)
         calloc_failure_countdown = 0U;
         assert_null(node);
     }
+    for (unsigned failure = 1U; failure <= 8U; failure++) {
+        sulfur_audio_node *node = NULL;
+        calloc_failure_countdown = failure;
+        assert_int_equal(sulfur_audio_graph_create_oscillator(graph, SULFUR_AUDIO_OSCILLATOR_SQUARE, &node),
+                         SULFUR_STATUS_ALLOCATION_FAILED);
+        calloc_failure_countdown = 0U;
+        assert_null(node);
+    }
     sulfur_audio_graph_destroy(graph);
     sulfur_audio_sound_destroy(sound);
 #endif
@@ -854,6 +1005,9 @@ int main(void)
         cmocka_unit_test(test_gain),
         cmocka_unit_test(test_delay),
         cmocka_unit_test(test_feedback_delay),
+        cmocka_unit_test(test_sine_oscillator),
+        cmocka_unit_test(test_builtin_waveforms),
+        cmocka_unit_test(test_periodic_wave),
         cmocka_unit_test(test_allocation_failure),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);

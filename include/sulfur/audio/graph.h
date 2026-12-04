@@ -9,6 +9,7 @@ extern "C" {
 
 typedef struct sulfur_audio_graph sulfur_audio_graph;
 typedef struct sulfur_audio_node sulfur_audio_node;
+typedef struct sulfur_audio_periodic_wave sulfur_audio_periodic_wave;
 
 enum {
     SULFUR_AUDIO_GRAPH_BLOCK_FRAMES = 128,
@@ -24,7 +25,16 @@ typedef enum sulfur_audio_node_kind {
     SULFUR_AUDIO_NODE_CHANNEL_SELECTOR,
     SULFUR_AUDIO_NODE_GAIN,
     SULFUR_AUDIO_NODE_DELAY,
+    SULFUR_AUDIO_NODE_OSCILLATOR,
 } sulfur_audio_node_kind;
+
+typedef enum sulfur_audio_oscillator_type {
+    SULFUR_AUDIO_OSCILLATOR_SINE = 1,
+    SULFUR_AUDIO_OSCILLATOR_SQUARE,
+    SULFUR_AUDIO_OSCILLATOR_SAWTOOTH,
+    SULFUR_AUDIO_OSCILLATOR_TRIANGLE,
+    SULFUR_AUDIO_OSCILLATOR_CUSTOM,
+} sulfur_audio_oscillator_type;
 
 typedef enum sulfur_audio_channel_count_mode {
     SULFUR_AUDIO_CHANNELS_MAX = 1,
@@ -47,6 +57,8 @@ typedef enum sulfur_audio_param {
     SULFUR_AUDIO_PARAM_OFFSET = 1,
     SULFUR_AUDIO_PARAM_GAIN,
     SULFUR_AUDIO_PARAM_DELAY_TIME,
+    SULFUR_AUDIO_PARAM_FREQUENCY,
+    SULFUR_AUDIO_PARAM_DETUNE,
 } sulfur_audio_param;
 
 typedef enum sulfur_audio_param_ramp {
@@ -93,6 +105,8 @@ sulfur_status sulfur_audio_graph_create_constant(sulfur_audio_graph *graph, sulf
 sulfur_status sulfur_audio_graph_create_gain(sulfur_audio_graph *graph, sulfur_audio_node **node);
 sulfur_status sulfur_audio_graph_create_delay(sulfur_audio_graph *graph, double max_delay_seconds,
                                               sulfur_audio_node **node);
+sulfur_status sulfur_audio_graph_create_oscillator(sulfur_audio_graph *graph, sulfur_audio_oscillator_type type,
+                                                   sulfur_audio_node **node);
 sulfur_status sulfur_audio_graph_create_splitter(sulfur_audio_graph *graph, uint32_t output_count,
                                                  sulfur_audio_node **node);
 sulfur_status sulfur_audio_graph_create_merger(sulfur_audio_graph *graph, uint32_t input_count,
@@ -102,6 +116,14 @@ sulfur_status sulfur_audio_graph_create_selector(sulfur_audio_graph *graph, uint
 
 sulfur_status sulfur_audio_node_destroy(sulfur_audio_node *node);
 sulfur_status sulfur_audio_node_get_info(const sulfur_audio_node *node, sulfur_audio_node_info *info);
+sulfur_status sulfur_audio_periodic_wave_create(const float *real, const float *imaginary, size_t count,
+                                                bool normalize, sulfur_audio_periodic_wave **wave);
+sulfur_status sulfur_audio_periodic_wave_retain(const sulfur_audio_periodic_wave *wave,
+                                                sulfur_audio_periodic_wave **reference);
+void sulfur_audio_periodic_wave_destroy(sulfur_audio_periodic_wave *wave);
+sulfur_status sulfur_audio_node_set_oscillator(sulfur_audio_node *node, sulfur_audio_oscillator_type type);
+sulfur_status sulfur_audio_node_set_periodic_wave(sulfur_audio_node *node, const sulfur_audio_periodic_wave *wave);
+
 sulfur_status sulfur_audio_node_set_channel_config(sulfur_audio_node *node, const sulfur_audio_channel_config *config);
 sulfur_status sulfur_audio_node_get_channel_config(const sulfur_audio_node *node, sulfur_audio_channel_config *config);
 sulfur_status sulfur_audio_node_select_channel(sulfur_audio_node *node, uint32_t channel);
