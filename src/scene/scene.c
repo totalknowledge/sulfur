@@ -147,6 +147,7 @@ struct sulfur_scene_instance {
     sulfur_scene_light **lights, **occurrence_lights;
     struct material_edit **materials;
     struct section_material_edit **section_materials;
+    uint32_t material_variant;
     sulfur_scene_environment environment;
     struct binding_stack bindings[SULFUR_SCENE_BINDABLE_COUNT];
     uint32_t root_local_fog;
@@ -203,6 +204,8 @@ struct scene_subscene {
 
 struct sulfur_scene {
     sulfur_scene_asset asset;
+    void *variant_storage;
+    size_t variant_storage_bytes;
     sulfur_scene_environment environment;
     sulfur_scene *resource_owner;
     struct scene_owned_resource *owned_resources;
@@ -221,6 +224,31 @@ struct sulfur_scene {
 static const struct scene_definition *occurrence_definition(const sulfur_scene_asset *asset, uint32_t node)
 {
     return (const struct scene_definition *)asset->nodes[node].definition;
+}
+
+static int compare_variant_bindings(const void *first, const void *second)
+{
+    const sulfur_scene_material_variant_binding *a = first, *b = second;
+    if (a->mesh != b->mesh) {
+        return a->mesh < b->mesh ? -1 : 1;
+    }
+    return (a->section > b->section) - (a->section < b->section);
+}
+
+static bool valid_variant(const sulfur_scene_asset *asset, const sulfur_scene_material_variant *variant)
+{
+    if (variant->name == NULL || (variant->binding_count != 0 && variant->bindings == NULL)) {
+        return false;
+    }
+    for (uint32_t i = 0; i < variant->binding_count; ++i) {
+        const sulfur_scene_material_variant_binding *binding = &variant->bindings[i];
+        if (binding->mesh >= asset->mesh_count || binding->section >= asset->meshes[binding->mesh].geometry.section_count ||
+            binding->material >= asset->material_count ||
+            (i != 0 && compare_variant_bindings(binding - 1, binding) >= 0)) {
+            return false;
+        }
+    }
+    return true;
 }
 
 static const struct definition_state *definition_state(const sulfur_scene_instance *instance, uint32_t node)
@@ -1271,8 +1299,12 @@ sulfur_status sulfur_scene_instance_create(const sulfur_scene_asset *asset, sulf
         (asset->camera_count != 0U && asset->cameras == NULL) ||
         (asset->light_count != 0U && asset->lights == NULL) ||
         (asset->material_count != 0U && asset->materials == NULL) ||
-        (asset->material_image_count != 0U && asset->material_images == NULL)) {
+        (asset->material_image_count != 0U && asset->material_images == NULL) ||
+        (asset->material_variant_count != 0U && asset->material_variants == NULL)) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    for (uint32_t i = 0; asset->native_scene == NULL && i < asset->material_variant_count; ++i) {
+        if (!valid_variant(asset, &asset->material_variants[i])) return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     if (asset->environment != NULL) {
         const sulfur_status status = sulfur_scene_environment_validate(asset->environment);
@@ -1320,6 +1352,7 @@ sulfur_status sulfur_scene_instance_create(const sulfur_scene_asset *asset, sulf
         return SULFUR_STATUS_INVALID_RANGE;
     }
     instance->asset = instance->source_asset = asset;
+    instance->material_variant = UINT32_MAX;
     instance->root = sulfur_mat4f_identity();
     const size_t allocated = count != 0U ? count : 1U;
     instance->local = calloc(allocated, sizeof(*instance->local));
@@ -1420,6 +1453,7 @@ void sulfur_scene_instance_reset(sulfur_scene_instance *instance)
     clear_definitions(instance);
     clear_light_edits(instance);
     clear_material_edits(instance);
+    instance->material_variant = UINT32_MAX;
     for (unsigned i = 0; i < SULFUR_SCENE_BINDABLE_COUNT; ++i) {
         struct binding_stack *stack = &instance->bindings[i];
         stack->count = 0;
@@ -2256,7 +2290,7 @@ sulfur_status sulfur_scene_instance_get_stats(const sulfur_scene_instance *insta
             (size_t)scene->node_capacity * sizeof(*asset->nodes) + (size_t)scene->mesh_capacity * sizeof(*asset->meshes) +
             (size_t)scene->camera_capacity * sizeof(*asset->cameras) + (size_t)scene->light_capacity * sizeof(*asset->lights) +
             (size_t)scene->occurrence_capacity * sizeof(*scene->occurrences) +
-            (size_t)scene->material_capacity * sizeof(*asset->materials);
+            (size_t)scene->material_capacity * sizeof(*asset->materials) + scene->variant_storage_bytes;
         for (uint32_t i = 0; i < asset->light_count; ++i) {
             if (asset->lights[i].name != NULL) value.owned_asset_bytes += strlen(asset->lights[i].name) + 1;
         }
@@ -2304,7 +2338,8 @@ sulfur_status sulfur_scene_instance_set_material(sulfur_scene_instance *instance
     uint32_t current;
     sulfur_scene_instance_get_material(instance, node, section, &current);
     const size_t index = instance->resources.material_offsets[node] + section;
-    if (instance->asset->native_scene != NULL) {
+    bool new_override = false;
+    if (instance->asset->native_scene != NULL || instance->asset->material_variant_count != 0) {
         if (instance->resources.material_overridden == NULL) {
             const size_t count = instance->resources.material_offsets[instance->asset->node_count];
             instance->resources.material_overridden = calloc(count, sizeof(*instance->resources.material_overridden));
@@ -2312,10 +2347,11 @@ sulfur_status sulfur_scene_instance_set_material(sulfur_scene_instance *instance
                 return SULFUR_STATUS_ALLOCATION_FAILED;
             }
         }
+        new_override = !instance->resources.material_overridden[index];
         instance->resources.material_overridden[index] = true;
     }
     instance->resources.materials[index] = material;
-    if (current != material) {
+    if (current != material || (new_override && instance->material_variant != UINT32_MAX)) {
         ++instance->material_revision;
         ++instance->revision;
     }
@@ -2348,6 +2384,25 @@ sulfur_status sulfur_scene_instance_get_shared_material(const sulfur_scene_insta
     *value = instance->materials != NULL && instance->materials[material] != NULL ?
         &instance->materials[material]->value : &instance->asset->materials[material];
     return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_scene_instance_set_material_variant(sulfur_scene_instance *instance, uint32_t variant)
+{
+    if (instance == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
+    if (variant != UINT32_MAX && variant >= instance->asset->material_variant_count) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    if (instance->material_variant != variant) {
+        instance->material_variant = variant;
+        ++instance->material_revision;
+        ++instance->revision;
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
+uint32_t sulfur_scene_instance_get_material_variant(const sulfur_scene_instance *instance)
+{
+    return instance != NULL ? instance->material_variant : UINT32_MAX;
 }
 
 sulfur_status sulfur_scene_instance_set_shared_material(sulfur_scene_instance *instance, uint32_t material,
@@ -2456,6 +2511,24 @@ static sulfur_status resolve_surface(const sulfur_scene_instance *instance, uint
             binding = mesh->shared_materials[local];
         } else if (mesh->geometry.materials == instance->asset->materials && local < instance->asset->material_count) {
             binding = local;
+        }
+    }
+    if (!back && instance->material_variant != UINT32_MAX) {
+        const size_t index = instance->resources.material_offsets[occurrence] + section;
+        const struct definition_state *definition = definition_state(instance, occurrence);
+        const bool overridden = (instance->resources.material_overridden != NULL &&
+            instance->resources.material_overridden[index]) ||
+            (definition != NULL && definition->materials != NULL && definition->materials[section] != 0);
+        if (!overridden) {
+            const sulfur_scene_material_variant *variant = &instance->asset->material_variants[instance->material_variant];
+            if (variant->binding_count != 0) {
+                const sulfur_scene_material_variant_binding key = {.mesh = effective_mesh(instance, occurrence), .section = section};
+                const sulfur_scene_material_variant_binding *selected = bsearch(&key, variant->bindings,
+                    variant->binding_count, sizeof(*variant->bindings), compare_variant_bindings);
+                if (selected != NULL) {
+                    binding = selected->material;
+                }
+            }
         }
     }
     if (shared != NULL) *shared = binding;
@@ -3149,6 +3222,7 @@ void sulfur_scene_destroy(sulfur_scene *scene)
         }
         free(scene->definitions);
         free(scene->occurrences);
+        free(scene->variant_storage);
         free((void *)scene->asset.nodes);
         if (!scene->borrowed_resources) {
             free((void *)scene->asset.meshes);
@@ -3262,6 +3336,61 @@ static sulfur_status append(const void *array, const void *value, size_t width, 
 
 SCENE_APPEND(mesh, sulfur_scene_mesh, meshes, mesh_capacity, mesh_count)
 SCENE_APPEND(camera, sulfur_scene_camera, cameras, camera_capacity, camera_count)
+
+sulfur_status sulfur_scene_set_material_variants(sulfur_scene *scene,
+    const sulfur_scene_material_variant *variants, uint32_t count)
+{
+    if (scene == NULL || scene->sealed || scene->borrowed_resources || (count != 0 && variants == NULL)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    const uint64_t descriptors = (uint64_t)count * sizeof(*variants);
+    if (descriptors > SIZE_MAX) return SULFUR_STATUS_INVALID_RANGE;
+    size_t bindings = 0, names = 0;
+    for (uint32_t i = 0; i < count; ++i) {
+        const sulfur_scene_material_variant *variant = &variants[i];
+        if (variant->name == NULL || (variant->binding_count != 0 && variant->bindings == NULL)) {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        const size_t length = strlen(variant->name) + 1;
+        if (variant->binding_count > (SIZE_MAX - bindings) / sizeof(*variant->bindings) || length > SIZE_MAX - names) {
+            return SULFUR_STATUS_INVALID_RANGE;
+        }
+        bindings += (size_t)variant->binding_count * sizeof(*variant->bindings);
+        names += length;
+    }
+    if (bindings > SIZE_MAX - descriptors || names > SIZE_MAX - descriptors - bindings) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    const size_t bytes = (size_t)descriptors + bindings + names;
+    sulfur_scene_material_variant *copy = bytes != 0 ? malloc(bytes) : NULL;
+    if (bytes != 0 && copy == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+    if (copy != NULL) {
+        sulfur_scene_material_variant_binding *destination = (void *)(copy + count);
+        char *name = (char *)destination + bindings;
+        for (uint32_t i = 0; i < count; ++i) {
+            const sulfur_scene_material_variant *source = &variants[i];
+            const size_t length = strlen(source->name) + 1;
+            memcpy(name, source->name, length);
+            copy[i] = (sulfur_scene_material_variant){name, destination, source->binding_count};
+            if (source->binding_count != 0) {
+                memcpy(destination, source->bindings, (size_t)source->binding_count * sizeof(*destination));
+                qsort(destination, source->binding_count, sizeof(*destination), compare_variant_bindings);
+                if (!valid_variant(&scene->asset, &copy[i])) {
+                    free(copy);
+                    return SULFUR_STATUS_INVALID_ARGUMENT;
+                }
+            }
+            name += length;
+            destination += source->binding_count;
+        }
+    }
+    free(scene->variant_storage);
+    scene->variant_storage = copy;
+    scene->variant_storage_bytes = bytes;
+    scene->asset.material_variants = copy;
+    scene->asset.material_variant_count = count;
+    return SULFUR_STATUS_SUCCESS;
+}
 
 sulfur_scene_environment sulfur_scene_environment_default(const sulfur_environment_source *source)
 {
@@ -4480,6 +4609,7 @@ static sulfur_status commit_hierarchy(sulfur_scene_instance *instance,sulfur_sce
         free(instance->lights);
     } else next->lights = instance->lights;
     next->materials = instance->materials;
+    next->material_variant = instance->material_variant;
     if (next->mesh_edits != NULL) {
         const uint32_t count = instance->asset->mesh_count < next->asset->mesh_count ?
             instance->asset->mesh_count : next->asset->mesh_count;

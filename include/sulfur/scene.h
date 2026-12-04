@@ -310,6 +310,16 @@ struct sulfur_scene_environment {
     uint64_t source_revision;
 };
 
+typedef struct sulfur_scene_material_variant_binding {
+    uint32_t mesh, section, material;
+} sulfur_scene_material_variant_binding;
+
+typedef struct sulfur_scene_material_variant {
+    const char *name;
+    const sulfur_scene_material_variant_binding *bindings;
+    uint32_t binding_count;
+} sulfur_scene_material_variant;
+
 typedef struct sulfur_scene_asset {
     const sulfur_scene_node *nodes;
     uint32_t node_count;
@@ -331,6 +341,8 @@ typedef struct sulfur_scene_asset {
     uint32_t material_image_count;
     const sulfur_scene_environment *environment;
     uint32_t initial_bindings[SULFUR_SCENE_BINDABLE_COUNT];
+    const sulfur_scene_material_variant *material_variants;
+    uint32_t material_variant_count;
 } sulfur_scene_asset;
 
 /* Native assets retain their owning Scene for the lifetime of each instance.
@@ -347,6 +359,8 @@ sulfur_status sulfur_scene_instance_get_shared_material(const sulfur_scene_insta
     const sulfur_mesh_material **value);
 sulfur_status sulfur_scene_instance_set_shared_material(sulfur_scene_instance *instance, uint32_t material,
     const sulfur_mesh_material *value);
+sulfur_status sulfur_scene_instance_set_material_variant(sulfur_scene_instance *instance, uint32_t variant);
+uint32_t sulfur_scene_instance_get_material_variant(const sulfur_scene_instance *instance);
 sulfur_status sulfur_scene_instance_set_occurrence_material(sulfur_scene_instance *instance, uint32_t occurrence,
     uint32_t section, const sulfur_mesh_material *value);
 sulfur_status sulfur_scene_instance_resolve_material(const sulfur_scene_instance *instance, uint32_t occurrence,
@@ -368,6 +382,8 @@ const sulfur_scene_asset *sulfur_scene_instance_get_asset(const sulfur_scene_ins
 sulfur_scene_node sulfur_scene_node_default(void);
 sulfur_status sulfur_scene_create(const sulfur_coordinate_system *coordinates, sulfur_scene **scene);
 void sulfur_scene_destroy(sulfur_scene *scene);
+sulfur_status sulfur_scene_set_material_variants(sulfur_scene *scene,
+    const sulfur_scene_material_variant *variants, uint32_t count);
 
 typedef struct sulfur_scene_limits {
     uint32_t max_depth;

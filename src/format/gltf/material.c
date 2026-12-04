@@ -218,9 +218,8 @@ static sulfur_status material_from_gltf(const sulfur_gltf_document *document, co
     return SULFUR_STATUS_SUCCESS;
 }
 
-sulfur_status gltf_validate_primitive_textures(const cgltf_primitive *primitive)
+static sulfur_status validate_primitive_material(const cgltf_primitive *primitive, const cgltf_material *material)
 {
-    const cgltf_material *material = primitive->material;
     if (material == NULL) {
         return SULFUR_STATUS_SUCCESS;
     }
@@ -243,6 +242,15 @@ sulfur_status gltf_validate_primitive_textures(const cgltf_primitive *primitive)
         }
     }
     return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status gltf_validate_primitive_textures(const cgltf_primitive *primitive)
+{
+    sulfur_status status = validate_primitive_material(primitive, primitive->material);
+    for (size_t i = 0; i < primitive->mappings_count && status == SULFUR_STATUS_SUCCESS; ++i) {
+        status = validate_primitive_material(primitive, primitive->mappings[i].material);
+    }
+    return status;
 }
 
 sulfur_status gltf_load_materials(sulfur_gltf_document *document, sulfur_gltf_diagnostic *diagnostic)

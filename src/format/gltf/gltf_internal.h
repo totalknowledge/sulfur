@@ -68,6 +68,7 @@ sulfur_status gltf_build_geometry(const sulfur_gltf_document *document, size_t i
     const sulfur_mesh_limits *limits, sulfur_gltf_diagnostic *diagnostic, sulfur_mesh **out);
 void gltf_assign_materials(const sulfur_gltf_document *document, sulfur_mesh *mesh);
 sulfur_status gltf_validate_primitive_textures(const cgltf_primitive *primitive);
+sulfur_status gltf_validate_material_variants(sulfur_gltf_document *document, sulfur_gltf_diagnostic *diagnostic);
 int gltf_texcoord(const cgltf_texture_view *view);
 sulfur_status gltf_validate_structure(sulfur_gltf_document *document, sulfur_gltf_diagnostic *diagnostic);
 sulfur_status gltf_validate_layout(sulfur_gltf_document *document, sulfur_gltf_diagnostic *diagnostic);

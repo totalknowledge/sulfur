@@ -730,6 +730,93 @@ static sulfur_status mesh_variant(const scene_storage *storage, const cgltf_node
     return SULFUR_STATUS_SUCCESS;
 }
 
+static sulfur_status add_material_variants(const scene_storage *storage, scene_mesh_resource *const *meshes,
+    size_t temporary)
+{
+    const cgltf_data *data = storage->document->parsed;
+    const size_t count = data->variants_count;
+    if (count == 0) return SULFUR_STATUS_SUCCESS;
+    sulfur_scene_material_variant *variants;
+    if (count > temporary / sizeof(*variants)) return SULFUR_STATUS_INVALID_RANGE;
+    const size_t descriptor_bytes = count * sizeof(*variants);
+    temporary -= descriptor_bytes;
+    variants = calloc(count, sizeof(*variants));
+    if (variants == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+    size_t retained = descriptor_bytes, binding_bytes = 0;
+    const size_t limit = storage->document->budget.limits.max_retained_bytes;
+    sulfur_status status = SULFUR_STATUS_SUCCESS;
+    for (size_t i = 0; i < count; ++i) {
+        variants[i].name = data->variants[i].name;
+        if (!asset_charge(&retained, strlen(variants[i].name) + 1, limit)) {
+            status = SULFUR_STATUS_INVALID_RANGE;
+            break;
+        }
+    }
+    sulfur_scene_material_variant_binding *bindings = NULL;
+    for (unsigned pass = 0; pass < 2 && status == SULFUR_STATUS_SUCCESS; ++pass) {
+        for (size_t i = 0; i < data->meshes_count && status == SULFUR_STATUS_SUCCESS; ++i) {
+            const scene_mesh_resource *mesh = meshes[i];
+            if (mesh == NULL) continue;
+            status = gltf_checkpoint(storage->document, storage->diagnostic);
+            for (uint32_t section = 0; section < mesh->descriptor.geometry.section_count &&
+                status == SULFUR_STATUS_SUCCESS; ++section) {
+                if (section != 0 && (section & 1023U) == 0) {
+                    status = gltf_checkpoint(storage->document, storage->diagnostic);
+                    if (status != SULFUR_STATUS_SUCCESS) break;
+                }
+                const uint32_t index = mesh->descriptor.geometry.sections[section].source.primitive;
+                const cgltf_primitive *primitive = &data->meshes[i].primitives[index];
+                if (primitive->mappings_count == 0) continue;
+                for (const scene_mesh_variant *copy = mesh->variants; copy != NULL &&
+                    status == SULFUR_STATUS_SUCCESS; copy = copy->next) {
+                    for (size_t k = 0; k < primitive->mappings_count; ++k) {
+                        const cgltf_material_mapping *mapping = &primitive->mappings[k];
+                        sulfur_scene_material_variant *variant = &variants[mapping->variant];
+                        if (pass == 0) {
+                            if (variant->binding_count == UINT32_MAX ||
+                                !asset_charge(&binding_bytes, sizeof(*bindings), temporary)) {
+                                status = SULFUR_STATUS_INVALID_RANGE;
+                                break;
+                            }
+                            ++variant->binding_count;
+                        } else {
+                            sulfur_scene_material_variant_binding *entry = (void *)variant->bindings;
+                            entry[variant->binding_count++] = (sulfur_scene_material_variant_binding){copy->index,
+                                section, (uint32_t)(mapping->material - data->materials)};
+                        }
+                    }
+                }
+            }
+        }
+        if (pass == 0 && status == SULFUR_STATUS_SUCCESS) {
+            if (!asset_charge(&retained, binding_bytes, limit) ||
+                !asset_charge(storage->retained, retained, limit)) {
+                status = SULFUR_STATUS_INVALID_RANGE;
+                break;
+            }
+            if (binding_bytes != 0) {
+                bindings = malloc(binding_bytes);
+                if (bindings == NULL) {
+                    status = SULFUR_STATUS_ALLOCATION_FAILED;
+                    break;
+                }
+            }
+            size_t offset = 0;
+            for (size_t i = 0; i < count; ++i) {
+                variants[i].bindings = variants[i].binding_count != 0 ? bindings + offset : NULL;
+                offset += variants[i].binding_count;
+                variants[i].binding_count = 0;
+            }
+        }
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_scene_set_material_variants(storage->scene, variants, (uint32_t)count);
+    }
+    free(bindings);
+    free(variants);
+    return status;
+}
+
 typedef struct gltf_source_tables {
     sulfur_gltf_scene_sources public;
     sulfur_gltf_scene_source_node *nodes;
@@ -1015,6 +1102,14 @@ static sulfur_status build_scene(const sulfur_gltf_document *document, size_t se
     for (size_t i = 0; i < selected->nodes_count && status == SULFUR_STATUS_SUCCESS; ++i) {
         uint32_t root;
         status = sulfur_scene_instantiate(scene, order[i].definition, UINT32_MAX, &root);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = add_material_variants(&storage, mesh_resources, limits.max_temporary_bytes - temporary);
+        if (status != SULFUR_STATUS_SUCCESS && diagnostic->asset.status == SULFUR_STATUS_SUCCESS) {
+            gltf_failure(diagnostic, SULFUR_GLTF_DIAGNOSTIC_EXTENSION, selection, "KHR_materials_variants",
+                status == SULFUR_STATUS_INVALID_RANGE ? SULFUR_ASSET_AGGREGATE_LIMIT : SULFUR_ASSET_FAILURE_NONE,
+                status, "Cannot publish material variant bindings for the selected Scene");
+        }
     }
     if (status == SULFUR_STATUS_SUCCESS) status = add_animations(&storage, definitions, order);
     const sulfur_gltf_scene_sources *metadata = NULL;

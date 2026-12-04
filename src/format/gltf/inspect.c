@@ -1,6 +1,7 @@
 #include "gltf_internal.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 void gltf_inspect(sulfur_gltf_document *document, sulfur_gltf_format format)
@@ -20,6 +21,7 @@ void gltf_inspect(sulfur_gltf_document *document, sulfur_gltf_format format)
             [SULFUR_GLTF_SKIN] = p->skins_count, [SULFUR_GLTF_ANIMATION] = p->animations_count,
             [SULFUR_GLTF_BUFFER] = p->buffers_count, [SULFUR_GLTF_BUFFER_VIEW] = p->buffer_views_count,
             [SULFUR_GLTF_ACCESSOR] = p->accessors_count,
+            [SULFUR_GLTF_MATERIAL_VARIANT] = p->variants_count,
         },
     };
     for (size_t pass = 0; pass < 2; ++pass) {
@@ -35,7 +37,8 @@ void gltf_inspect(sulfur_gltf_document *document, sulfur_gltf_format format)
                 strcmp(extension, "KHR_texture_basisu") == 0 ||
                 strcmp(extension, "KHR_draco_mesh_compression") == 0 ||
                 strcmp(extension, "KHR_texture_transform") == 0 || strcmp(extension, "KHR_materials_unlit") == 0 ||
-                strcmp(extension, "KHR_lights_punctual") == 0) {
+                strcmp(extension, "KHR_lights_punctual") == 0 ||
+                strcmp(extension, "KHR_materials_variants") == 0) {
                 continue;
             }
             gltf_failure(&document->warning, SULFUR_GLTF_DIAGNOSTIC_EXTENSION, i,
@@ -48,6 +51,47 @@ void gltf_inspect(sulfur_gltf_document *document, sulfur_gltf_format format)
             return;
         }
     }
+}
+
+sulfur_status gltf_validate_material_variants(sulfur_gltf_document *document, sulfur_gltf_diagnostic *diagnostic)
+{
+    const cgltf_data *data = document->parsed;
+    const size_t count = data->variants_count;
+    if (count == 0) return SULFUR_STATUS_SUCCESS;
+    if (count > UINT32_MAX || count > document->budget.limits.max_temporary_bytes - document->budget.temporary) {
+        return gltf_failure(diagnostic, SULFUR_GLTF_DIAGNOSTIC_EXTENSION, SULFUR_GLTF_NO_INDEX, "KHR_materials_variants",
+            SULFUR_ASSET_AGGREGATE_LIMIT, SULFUR_STATUS_INVALID_RANGE, "Material variant table exceeds conversion limits");
+    }
+    uint8_t *seen = calloc(count, sizeof(*seen));
+    if (seen == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+    sulfur_status status = SULFUR_STATUS_SUCCESS;
+    for (size_t i = 0; i < data->meshes_count && status == SULFUR_STATUS_SUCCESS; ++i) {
+        const cgltf_mesh *mesh = &data->meshes[i];
+        for (size_t j = 0; j < mesh->primitives_count && status == SULFUR_STATUS_SUCCESS; ++j) {
+            const cgltf_primitive *primitive = &mesh->primitives[j];
+            for (size_t k = 0; k < primitive->mappings_count; ++k) {
+                if ((k & 1023U) == 0U) {
+                    status = gltf_checkpoint(document, diagnostic);
+                    if (status != SULFUR_STATUS_SUCCESS) break;
+                }
+                const cgltf_material_mapping *mapping = &primitive->mappings[k];
+                if (mapping->material == NULL || mapping->variant >= count || seen[mapping->variant]) {
+                    status = gltf_failure(diagnostic, SULFUR_GLTF_DIAGNOSTIC_EXTENSION, i, "KHR_materials_variants",
+                        SULFUR_ASSET_FAILURE_NONE, SULFUR_STATUS_INVALID_ARGUMENT,
+                        "A primitive must map each variant to at most one valid material");
+                    break;
+                }
+                seen[mapping->variant] = 1;
+            }
+            if (status == SULFUR_STATUS_SUCCESS) {
+                for (size_t k = 0; k < primitive->mappings_count; ++k) {
+                    seen[primitive->mappings[k].variant] = 0;
+                }
+            }
+        }
+    }
+    free(seen);
+    return status;
 }
 
 sulfur_status sulfur_gltf_document_validate(const sulfur_gltf_document *document, sulfur_gltf_diagnostic *diagnostic)
@@ -101,6 +145,7 @@ sulfur_status sulfur_gltf_get_object(const sulfur_gltf_document *document, sulfu
     case SULFUR_GLTF_SCENE: *info = OBJECT(scenes, p->scenes[index].nodes_count); break;
     case SULFUR_GLTF_NODE: *info = OBJECT(nodes, p->nodes[index].children_count); break;
     case SULFUR_GLTF_MESH: *info = OBJECT(meshes, p->meshes[index].primitives_count); break;
+    case SULFUR_GLTF_MATERIAL_VARIANT: *info = OBJECT(variants, 0); break;
     case SULFUR_GLTF_MATERIAL: *info = OBJECT(materials, 0); break;
     case SULFUR_GLTF_TEXTURE: *info = OBJECT(textures, 0); break;
     case SULFUR_GLTF_IMAGE: *info = OBJECT(images, 0); break;

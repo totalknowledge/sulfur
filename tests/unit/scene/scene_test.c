@@ -491,10 +491,20 @@ static void test_shared_appearance(void **state)
     sulfur_mesh_material material = sulfur_mesh_material_default(SULFUR_SHADING_PBR);
     uint32_t material_id, mesh_id, light_id, light_definition, root, sibling, inside, outside;
     assert_int_equal(sulfur_scene_add_material(scene, &material, NULL, 0U, &material_id), SULFUR_STATUS_SUCCESS);
+    uint32_t alternate;
+    assert_int_equal(sulfur_scene_add_material(scene, &material, NULL, 0U, &alternate), SULFUR_STATUS_SUCCESS);
     const sulfur_mesh_section section = {.topology = SULFUR_MESH_TRIANGLES, .material = 0U};
     const sulfur_scene_mesh mesh = {.geometry = {.sections = &section, .section_count = 1U,
         .materials = &material, .material_count = 1U}, .shared_materials = &material_id};
     assert_int_equal(sulfur_scene_add_mesh(scene, &mesh, &mesh_id), SULFUR_STATUS_SUCCESS);
+    char variant_name[] = "Alternate";
+    const sulfur_scene_material_variant_binding binding = {mesh_id, 0, alternate};
+    const sulfur_scene_material_variant variant = {variant_name, &binding, 1};
+    assert_int_equal(sulfur_scene_set_material_variants(scene, &variant, 1), SULFUR_STATUS_SUCCESS);
+    const sulfur_scene_material_variant_binding duplicates[] = {binding, binding};
+    const sulfur_scene_material_variant invalid_variant = {"Duplicate", duplicates, 2};
+    assert_int_equal(sulfur_scene_set_material_variants(scene, &invalid_variant, 1), SULFUR_STATUS_INVALID_ARGUMENT);
+    variant_name[0] = 'X';
     sulfur_scene_light light = sulfur_scene_light_default(SULFUR_LIGHT_SPOT);
     light.scope = SULFUR_SCENE_LIGHT_PARENT_SUBTREE;
     light.profile.attenuation = SULFUR_LIGHT_POLYNOMIAL;
@@ -526,6 +536,8 @@ static void test_shared_appearance(void **state)
     assert_int_equal(sulfur_scene_set_environment(scene, &environment), SULFUR_STATUS_SUCCESS);
 
     const sulfur_scene_asset *asset = sulfur_scene_get_asset(scene);
+    assert_int_equal(asset->material_variant_count, 1);
+    assert_string_equal(asset->material_variants[0].name, "Alternate");
     sulfur_scene_instance *first, *second;
     assert_int_equal(sulfur_scene_instance_create(asset, &first), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_scene_instance_create(asset, &second), SULFUR_STATUS_SUCCESS);
@@ -559,6 +571,11 @@ static void test_shared_appearance(void **state)
     assert_float_equal(resolved_material->pbr.roughness, .5f, 0.f);
     assert_int_equal(sulfur_scene_instance_resolve_material(second, root, 0U, NULL, &resolved_material), SULFUR_STATUS_SUCCESS);
     assert_float_equal(resolved_material->pbr.roughness, 1.f, 0.f);
+    assert_int_equal(sulfur_scene_instance_set_material_variant(first, 0), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_resolve_material(first, root, 0, &shared, &resolved_material), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(shared, alternate);
+    assert_int_equal(sulfur_scene_instance_resolve_material(first, sibling, 0, NULL, &resolved_material), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(resolved_material->pbr.roughness, .5f, 0.f);
 
     environment.settings.background_visible = true;
     assert_int_equal(sulfur_scene_instance_set_environment(first, &environment), SULFUR_STATUS_SUCCESS);

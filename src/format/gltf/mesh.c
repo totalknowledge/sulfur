@@ -28,6 +28,29 @@ static int compare_attribute_sets(const void *left, const void *right)
     return a->set < b->set ? -1 : a->set > b->set;
 }
 
+enum { GLTF_NO_NORMAL_TEXCOORD = -1, GLTF_MULTIPLE_NORMAL_TEXCOORDS = -2 };
+
+static int normal_texcoord(const cgltf_material *material)
+{
+    return material != NULL && !material->unlit && material->normal_texture.texture != NULL ?
+        gltf_texcoord(&material->normal_texture) : GLTF_NO_NORMAL_TEXCOORD;
+}
+
+static int primitive_normal_texcoord(const cgltf_primitive *primitive)
+{
+    int selected = normal_texcoord(primitive->material);
+    for (size_t i = 0; i < primitive->mappings_count; ++i) {
+        const int alternative = normal_texcoord(primitive->mappings[i].material);
+        if (alternative != GLTF_NO_NORMAL_TEXCOORD) {
+            if (selected != GLTF_NO_NORMAL_TEXCOORD && selected != alternative) {
+                return GLTF_MULTIPLE_NORMAL_TEXCOORDS;
+            }
+            selected = alternative;
+        }
+    }
+    return selected;
+}
+
 static sulfur_status primitive_batch(const sulfur_gltf_document *document, const cgltf_primitive *primitive,
     size_t temporary_limit, uint32_t position_offset, sulfur_mesh_batch *batch, void **storage, size_t *bytes)
 {
@@ -97,10 +120,13 @@ static sulfur_status primitive_batch(const sulfur_gltf_document *document, const
         size += mapping_bytes;
     }
     static const unsigned widths[] = {3, 3, 2, 4, 4};
+    const int uv = primitive_normal_texcoord(primitive);
+    const bool use_tangents = has_normal && uv != GLTF_MULTIPLE_NORMAL_TEXCOORDS &&
+        (primitive->mappings_count == 0 || normal_texcoord(primitive->material) >= 0 || uv <= 0);
     for (size_t i = 0; i < primitive->attributes_count; ++i) {
         const cgltf_attribute *attribute = &primitive->attributes[i];
         const unsigned kind = stream_kind(attribute->type);
-        if (kind == STREAM_COUNT || (kind == TANGENT && !has_normal)) {
+        if (kind == STREAM_COUNT || (kind == TANGENT && !use_tangents)) {
             continue;
         }
         if (attribute->data->count != count) {
@@ -157,7 +183,7 @@ static sulfur_status primitive_batch(const sulfur_gltf_document *document, const
     for (size_t i = 0; i < primitive->attributes_count; ++i) {
         const cgltf_attribute *attribute = &primitive->attributes[i];
         const unsigned kind = stream_kind(attribute->type);
-        if (kind == STREAM_COUNT || (kind == TANGENT && !has_normal)) {
+        if (kind == STREAM_COUNT || (kind == TANGENT && !use_tangents)) {
             continue;
         }
         const cgltf_accessor *accessor = attribute->data;
@@ -207,9 +233,8 @@ static sulfur_status generate_tangents(const cgltf_mesh *source, sulfur_mesh *me
     const sulfur_mesh_asset *asset = sulfur_mesh_view(mesh);
     uint32_t count = 0;
     for (uint32_t i = 0; i < asset->section_count; ++i) {
-        const cgltf_material *material = source->primitives[asset->sections[i].source.primitive].material;
-        count += asset->sections[i].topology == SULFUR_MESH_TRIANGLES && material != NULL && !material->unlit &&
-            material->normal_texture.texture != NULL;
+        const cgltf_primitive *primitive = &source->primitives[asset->sections[i].source.primitive];
+        count += asset->sections[i].topology == SULFUR_MESH_TRIANGLES && primitive_normal_texcoord(primitive) >= 0;
     }
     if (count == 0) {
         return SULFUR_STATUS_SUCCESS;
@@ -219,10 +244,9 @@ static sulfur_status generate_tangents(const cgltf_mesh *source, sulfur_mesh *me
         return SULFUR_STATUS_ALLOCATION_FAILED;
     }
     for (uint32_t i = 0; i < asset->section_count; ++i) {
-        const cgltf_material *material = source->primitives[asset->sections[i].source.primitive].material;
-        uv_sets[i] = asset->sections[i].topology == SULFUR_MESH_TRIANGLES && material != NULL &&
-            !material->unlit && material->normal_texture.texture != NULL ?
-            (uint32_t)gltf_texcoord(&material->normal_texture) : UINT32_MAX;
+        const cgltf_primitive *primitive = &source->primitives[asset->sections[i].source.primitive];
+        const int uv = primitive_normal_texcoord(primitive);
+        uv_sets[i] = asset->sections[i].topology == SULFUR_MESH_TRIANGLES && uv >= 0 ? (uint32_t)uv : UINT32_MAX;
     }
     const sulfur_status status = sulfur_mesh_generate_tangents(mesh, uv_sets, asset->section_count, true, NULL);
     free(uv_sets);

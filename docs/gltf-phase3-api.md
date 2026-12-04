@@ -92,6 +92,27 @@ levels from a single authored level. An unsupported optional compressed
 texture can use an authored core image fallback. Blit and storage-buffer
 capabilities are checked on the selected Vulkan device.
 
+### Runtime material variants
+
+`KHR_materials_variants` is available for glTF and GLB. Read the variant
+names from `sulfur_scene_asset.material_variants` and select an index with
+`sulfur_scene_instance_set_material_variant`. Use `UINT32_MAX` to return
+to authored materials. A primitive without a mapping for the selected
+variant keeps its authored material. Each Scene instance has its own
+selection. Explicit occurrence and definition material overrides take
+precedence, and shared material edits apply to the resolved material.
+
+Native Scene builders can use `sulfur_scene_set_material_variants` after
+adding the referenced meshes and shared materials and before sealing the
+asset. Each binding identifies a mesh, its section, and a shared material.
+Scene copies the names and bindings. For a caller-authored flat asset
+with borrowed bindings, each variant's bindings must be ordered by mesh
+and section. Use `sulfur_scene_instance_resolve_material` to inspect the
+material that will be drawn.
+
+`sulfur_scene_asset` and `sulfur_gltf_info` grew with the variant tables.
+Recompile SDK consumers against the updated public headers.
+
 ## API and distribution inventory
 
 | Identifiers | Owner and installed library | Consumers and verification |

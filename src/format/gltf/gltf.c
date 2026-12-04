@@ -269,6 +269,9 @@ static sulfur_status parse(sulfur_gltf_document *document, const sulfur_gltf_con
         status = gltf_validate_layout(document, diagnostic);
     }
     if (status == SULFUR_STATUS_SUCCESS) {
+        status = gltf_validate_material_variants(document, diagnostic);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
         status = gltf_load_buffers(document, config, file, bin, bin_size, diagnostic);
     }
     if (status == SULFUR_STATUS_SUCCESS) {

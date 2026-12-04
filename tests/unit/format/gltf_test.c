@@ -989,6 +989,85 @@ static void test_draco_geometry(void **state)
     assert_string_equal(diagnostic.property, "KHR_draco_mesh_compression");
 }
 
+static void test_material_variants(void **state)
+{
+    (void)state;
+    const char format[] = "{\"asset\":{\"version\":\"2.0\"},"
+        "\"extensionsUsed\":[\"KHR_materials_variants\"],\"extensionsRequired\":[\"KHR_materials_variants\"],"
+        "\"extensions\":{\"KHR_materials_variants\":{\"variants\":[{\"name\":\"Green\"},{\"name\":\"Blue\"}]}},"
+        "\"buffers\":[{\"byteLength\":36,\"uri\":\"data:application/octet-stream;base64,"
+        "AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAA\"}],"
+        "\"bufferViews\":[{\"buffer\":0,\"byteLength\":36}],"
+        "\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\","
+        "\"min\":[0,0,0],\"max\":[1,1,0]}],"
+        "\"materials\":[{\"name\":\"default\"},{\"name\":\"green\"},{\"name\":\"blue\"}],"
+        "\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0},\"material\":0,"
+        "\"extensions\":{\"KHR_materials_variants\":{\"mappings\":[{\"material\":1,\"variants\":[0]},"
+        "{\"material\":2,\"variants\":[%u]}]}}},{\"attributes\":{\"POSITION\":0},\"material\":0}]}],"
+        "\"nodes\":[{\"mesh\":0},{\"mesh\":0}],\"scenes\":[{\"nodes\":[0,1]}]}";
+    char json[sizeof(format)];
+    snprintf(json, sizeof(json), format, 0U);
+    sulfur_gltf_document *document;
+    sulfur_gltf_diagnostic diagnostic;
+    assert_int_equal(load(json, NULL, &diagnostic, &document), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(diagnostic.kind, SULFUR_GLTF_DIAGNOSTIC_EXTENSION);
+    assert_null(document);
+    snprintf(json, sizeof(json), format, 1U);
+    assert_int_equal(load(json, NULL, &diagnostic, &document), SUCCESS);
+    sulfur_gltf_object_info variant;
+    assert_int_equal(sulfur_gltf_get_object(document, SULFUR_GLTF_MATERIAL_VARIANT, 1, &variant), SUCCESS);
+    assert_string_equal(variant.name, "Blue");
+    sulfur_scene *scene;
+    assert_int_equal(sulfur_gltf_build_scene(document, 0, &diagnostic, &scene), SUCCESS);
+    sulfur_gltf_document_destroy(document);
+
+    const sulfur_scene_asset *asset = sulfur_scene_get_asset(scene);
+    assert_int_equal(asset->material_variant_count, 2);
+    assert_string_equal(asset->material_variants[0].name, "Green");
+    assert_int_equal(asset->mesh_count, 1);
+    assert_int_equal(asset->meshes[0].geometry.section_count, 2);
+    sulfur_scene_instance *first, *second;
+    assert_int_equal(sulfur_scene_instance_create(asset, &first), SUCCESS);
+    assert_int_equal(sulfur_scene_instance_create(asset, &second), SUCCESS);
+    sulfur_scene_destroy(scene);
+    assert_int_equal(sulfur_scene_instance_get_material_variant(first), UINT32_MAX);
+    assert_int_equal(sulfur_scene_instance_set_material_variant(first, 0), SUCCESS);
+    const uint64_t revision = sulfur_scene_instance_material_revision(first);
+    assert_int_equal(sulfur_scene_instance_set_material_variant(first, 0), SUCCESS);
+    assert_int_equal(sulfur_scene_instance_set_material_variant(first, 2), SULFUR_STATUS_INVALID_RANGE);
+    assert_int_equal(sulfur_scene_instance_material_revision(first), revision);
+    const sulfur_mesh_material *material;
+    uint32_t shared;
+    assert_int_equal(sulfur_scene_instance_resolve_material(first, 1, 0, &shared, &material), SUCCESS);
+    assert_int_equal(shared, 1);
+    assert_string_equal(material->name, "green");
+    assert_int_equal(sulfur_scene_instance_resolve_material(first, 1, 1, &shared, &material), SUCCESS);
+    assert_int_equal(shared, 0);
+    assert_int_equal(sulfur_scene_instance_resolve_material(second, 1, 0, &shared, &material), SUCCESS);
+    assert_int_equal(shared, 0);
+
+    sulfur_mesh_material edited = asset->materials[2];
+    edited.pbr.roughness = .25f;
+    assert_int_equal(sulfur_scene_instance_set_shared_material(first, 2, &edited), SUCCESS);
+    assert_int_equal(sulfur_scene_instance_set_material_variant(first, 1), SUCCESS);
+    assert_int_equal(sulfur_scene_instance_set_material(first, 0, 0, 0), SUCCESS);
+    assert_int_equal(sulfur_scene_instance_resolve_material(first, 0, 0, &shared, &material), SUCCESS);
+    assert_int_equal(shared, 0);
+    assert_int_equal(sulfur_scene_instance_resolve_material(first, 1, 0, &shared, &material), SUCCESS);
+    assert_int_equal(shared, 2);
+    assert_float_equal(material->pbr.roughness, .25f, 0.f);
+    assert_int_equal(sulfur_scene_instance_set_material_variant(first, UINT32_MAX), SUCCESS);
+    assert_int_equal(sulfur_scene_instance_resolve_material(first, 1, 0, &shared, &material), SUCCESS);
+    assert_int_equal(shared, 0);
+    assert_int_equal(sulfur_scene_instance_set_material_variant(first, 0), SUCCESS);
+    sulfur_scene_instance_reset(first);
+    assert_int_equal(sulfur_scene_instance_get_material_variant(first), UINT32_MAX);
+    assert_int_equal(sulfur_scene_instance_resolve_material(first, 1, 0, &shared, &material), SUCCESS);
+    assert_int_equal(shared, 0);
+    sulfur_scene_instance_destroy(first);
+    sulfur_scene_instance_destroy(second);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {cmocka_unit_test(test_asset), cmocka_unit_test(test_resolver),
@@ -996,7 +1075,7 @@ int main(void)
         cmocka_unit_test(test_tight_sparse_matrix), cmocka_unit_test(test_glb), cmocka_unit_test(test_mesh_conversion),
         cmocka_unit_test(test_scene_selection_and_transforms), cmocka_unit_test(test_hierarchy_errors),
         cmocka_unit_test(test_image_resources), cmocka_unit_test(test_scene_cameras_and_lights),
-        cmocka_unit_test(test_webp_texture_sources),
+        cmocka_unit_test(test_material_variants), cmocka_unit_test(test_webp_texture_sources),
         cmocka_unit_test(test_basis_texture_sources),
         cmocka_unit_test(test_draco_geometry)};
     return cmocka_run_group_tests(tests, NULL, NULL);

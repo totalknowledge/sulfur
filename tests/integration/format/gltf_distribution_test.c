@@ -473,16 +473,9 @@ static sulfur_status resolve_fixture(const char *source, const char *reference, 
 
 enum { MATERIAL_SIZE = 64 };
 
-static void render_material(sulfur_graphics_context *context, sulfur_graphics_target *target, sulfur_model *model,
+static void render_material_frame(sulfur_graphics_scene_renderer *renderer, sulfur_graphics_target *target,
     const sulfur_graphics_light *light, uint8_t pixels[static MATERIAL_SIZE * MATERIAL_SIZE * 4])
 {
-    const sulfur_scene_asset *asset = sulfur_model_get_scene(model);
-    sulfur_scene_instance *instance;
-    sulfur_graphics_scene_renderer *renderer;
-    assert(sulfur_scene_instance_create(asset, &instance) == SULFUR_STATUS_SUCCESS);
-    sulfur_model_destroy(model);
-    assert(sulfur_scene_instance_update(instance) == SULFUR_STATUS_SUCCESS);
-    assert(sulfur_graphics_scene_renderer_create(context, instance, &renderer) == SULFUR_STATUS_SUCCESS);
     assert(sulfur_graphics_scene_renderer_prepare(renderer, SULFUR_DEFORMATION_CPU) == SULFUR_STATUS_SUCCESS);
     sulfur_graphics_scene_draw draw = {.camera.view = sulfur_transform_translation_f32((sulfur_vec3f){0, 0, -2}),
         .depth = {.test = true, .write = true, .cull = SULFUR_GRAPHICS_CULL_BACK},
@@ -496,8 +489,20 @@ static void render_material(sulfur_graphics_context *context, sulfur_graphics_ta
     sulfur_graphics_scene_stats stats;
     assert(sulfur_graphics_scene_renderer_get_stats(renderer, &stats) == SULFUR_STATUS_SUCCESS);
     assert(stats.mesh_uploads == 1);
-    sulfur_scene_instance_destroy(instance);
+}
+
+static void render_material(sulfur_graphics_context *context, sulfur_graphics_target *target, sulfur_model *model,
+    const sulfur_graphics_light *light, uint8_t pixels[static MATERIAL_SIZE * MATERIAL_SIZE * 4])
+{
+    sulfur_scene_instance *instance;
+    sulfur_graphics_scene_renderer *renderer;
+    assert(sulfur_scene_instance_create(sulfur_model_get_scene(model), &instance) == SULFUR_STATUS_SUCCESS);
+    sulfur_model_destroy(model);
+    assert(sulfur_scene_instance_update(instance) == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_graphics_scene_renderer_create(context, instance, &renderer) == SULFUR_STATUS_SUCCESS);
+    render_material_frame(renderer, target, light, pixels);
     assert(sulfur_graphics_scene_renderer_destroy(renderer) == SULFUR_STATUS_SUCCESS);
+    sulfur_scene_instance_destroy(instance);
 }
 
 static const uint8_t palette_webp[] = {
@@ -519,7 +524,7 @@ static const uint8_t palette_basis[208] = {
 };
 
 enum { FIXTURE_CHECKER = 1, FIXTURE_REQUIRED = 2, FIXTURE_MISSING_UV = 4, FIXTURE_PBR = 8, FIXTURE_TANGENT = 16,
-    FIXTURE_WEBP = 32, FIXTURE_BASIS = 64, FIXTURE_IMAGE_BUDGET = 128 };
+    FIXTURE_WEBP = 32, FIXTURE_BASIS = 64, FIXTURE_IMAGE_BUDGET = 128, FIXTURE_VARIANTS = 256 };
 
 static sulfur_status textured_model(const char *coverage, unsigned min_filter, unsigned wrap, unsigned flags,
     struct texture_fixture *external, sulfur_model **model,
@@ -527,6 +532,7 @@ static sulfur_status textured_model(const char *coverage, unsigned min_filter, u
 {
     const bool checker = (flags & FIXTURE_CHECKER) != 0, pbr = (flags & FIXTURE_PBR) != 0;
     const bool webp = (flags & FIXTURE_WEBP) != 0, basis = (flags & FIXTURE_BASIS) != 0;
+    const bool variants = (flags & FIXTURE_VARIANTS) != 0;
     const uint8_t *image = basis ? palette_basis : webp ? palette_webp : checker ? checker_png : palette_png;
     const size_t image_size = basis ? sizeof(palette_basis) : webp ? sizeof(palette_webp) :
         checker ? sizeof(checker_png) : sizeof(palette_png);
@@ -544,7 +550,7 @@ static sulfur_status textured_model(const char *coverage, unsigned min_filter, u
     char json[4096];
     const int written = snprintf(json, sizeof(json),
         "{\"asset\":{\"version\":\"2.0\"},"
-        "\"extensionsUsed\":[\"KHR_texture_transform\",\"KHR_materials_unlit\"%s],%s"
+        "\"extensionsUsed\":[\"KHR_texture_transform\",\"KHR_materials_unlit\"%s%s],%s%s"
         "\"buffers\":[{\"byteLength\":%zu}],"
         "\"bufferViews\":[{\"buffer\":0,\"byteLength\":36},{\"buffer\":0,\"byteOffset\":36,\"byteLength\":24},"
         "{\"buffer\":0,\"byteOffset\":60,\"byteLength\":24},{\"buffer\":0,\"byteOffset\":84,\"byteLength\":48},"
@@ -564,14 +570,16 @@ static sulfur_status textured_model(const char *coverage, unsigned min_filter, u
         "\"pbrMetallicRoughness\":{\"baseColorFactor\":[1,0.5,1,1],\"baseColorTexture\":{\"index\":0,"
         "\"extensions\":{\"KHR_texture_transform\":{\"texCoord\":4,\"scale\":[-1,1],"
         "\"offset\":[1.35,0.5],\"rotation\":1.57079632679}}}%s},"
-        "\"emissiveFactor\":[0.5,0.5,0.5],\"emissiveTexture\":{\"index\":1},%s}],"
+        "\"emissiveFactor\":[0.5,0.5,0.5],\"emissiveTexture\":{\"index\":1},%s}%s],"
         "\"meshes\":[{\"primitives\":[{\"material\":0,\"attributes\":{\"POSITION\":0,"
-        "\"TEXCOORD_0\":1,\"TEXCOORD_1\":1,\"TEXCOORD_%u\":2,\"COLOR_0\":3,\"NORMAL\":4%s}}]}],"
+        "\"TEXCOORD_0\":1,\"TEXCOORD_1\":1,\"TEXCOORD_%u\":2,\"COLOR_0\":3,\"NORMAL\":4%s}%s}]}],"
         "\"nodes\":[{\"mesh\":0,\"scale\":[-1,1,1]}],\"scenes\":[{\"nodes\":[0]}]}",
         basis ? ",\"KHR_texture_basisu\"" : webp ? ",\"EXT_texture_webp\"" : "",
+        variants ? ",\"KHR_materials_variants\"" : "",
         basis ? "\"extensionsRequired\":[\"KHR_texture_basisu\"]," :
             webp ? "\"extensionsRequired\":[\"EXT_texture_webp\"]," : (flags & FIXTURE_REQUIRED) != 0 ?
             "\"extensionsRequired\":[\"KHR_texture_transform\",\"KHR_materials_unlit\"]," : "",
+        variants ? "\"extensions\":{\"KHR_materials_variants\":{\"variants\":[{\"name\":\"Red\"},{\"name\":\"Default\"}]}}," : "",
         sizeof(vertices) + image_size, image_size,
         external != NULL ? "\"uri\":\"texture.jpg\"" : basis ? "\"bufferView\":6,\"mimeType\":\"image/ktx2\"" :
             webp ? "\"bufferView\":6,\"mimeType\":\"image/webp\"" :
@@ -584,7 +592,10 @@ static sulfur_status textured_model(const char *coverage, unsigned min_filter, u
               "\"metallicRoughnessTexture\":{\"index\":1,\"texCoord\":1}" : "",
         pbr ? "\"normalTexture\":{\"index\":2,\"texCoord\":1,\"scale\":0.75},"
               "\"occlusionTexture\":{\"index\":1,\"strength\":0.2}" : "\"extensions\":{\"KHR_materials_unlit\":{}}",
-        (flags & FIXTURE_MISSING_UV) != 0 ? 3U : 4U, (flags & FIXTURE_TANGENT) != 0 ? ",\"TANGENT\":5" : "");
+        variants ? ",{\"name\":\"Red\",\"doubleSided\":true,\"extensions\":{\"KHR_materials_unlit\":{}},"
+            "\"pbrMetallicRoughness\":{\"baseColorFactor\":[1,0,0,1]}}" : "",
+        (flags & FIXTURE_MISSING_UV) != 0 ? 3U : 4U, (flags & FIXTURE_TANGENT) != 0 ? ",\"TANGENT\":5" : "",
+        variants ? ",\"extensions\":{\"KHR_materials_variants\":{\"mappings\":[{\"material\":1,\"variants\":[0]}]}}" : "");
     assert(written > 0 && (size_t)written < sizeof(json));
     const size_t padded = ((size_t)written + 3) & ~(size_t)3;
     const size_t bin_size = (sizeof(vertices) + image_size + 3) & ~(size_t)3;
@@ -657,6 +668,26 @@ static void render_textured_models(void)
     uint8_t portable[sizeof(comparison)];
     render_material(context, target, model, NULL, portable);
     assert(memcmp(comparison, portable, sizeof(portable)) == 0);
+
+    assert(textured_model("", 9728, 33648, FIXTURE_VARIANTS, NULL, &model, &diagnostic) == SULFUR_STATUS_SUCCESS);
+    sulfur_scene_instance *instance;
+    sulfur_graphics_scene_renderer *renderer;
+    scene = sulfur_model_get_scene(model);
+    assert(scene->material_variant_count == 2);
+    assert(sulfur_scene_instance_create(scene, &instance) == SULFUR_STATUS_SUCCESS);
+    sulfur_model_destroy(model);
+    assert(sulfur_scene_instance_update(instance) == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_graphics_scene_renderer_create(context, instance, &renderer) == SULFUR_STATUS_SUCCESS);
+    render_material_frame(renderer, target, NULL, comparison);
+    assert(memcmp(pixels, comparison, sizeof(pixels)) == 0);
+    assert(sulfur_scene_instance_set_material_variant(instance, 0) == SULFUR_STATUS_SUCCESS);
+    render_material_frame(renderer, target, NULL, comparison);
+    assert(comparison[center] > 0 && comparison[center + 1] == 0 && comparison[center + 2] == 0);
+    assert(sulfur_scene_instance_set_material_variant(instance, 1) == SULFUR_STATUS_SUCCESS);
+    render_material_frame(renderer, target, NULL, comparison);
+    assert(memcmp(pixels, comparison, sizeof(pixels)) == 0);
+    assert(sulfur_graphics_scene_renderer_destroy(renderer) == SULFUR_STATUS_SUCCESS);
+    sulfur_scene_instance_destroy(instance);
 
     assert(textured_model("\"alphaMode\":\"MASK\",\"alphaCutoff\":1.1,", 9728, 33648, 0, NULL,
         &model, &diagnostic) == SULFUR_STATUS_SUCCESS);

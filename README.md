@@ -753,6 +753,10 @@ limits, lifetime rules, extension support, and native usage. The
 [Phase 1 API inventory](docs/gltf-phase1-api.md) records the original document
 and accessor contracts.
 
+glTF and GLB material variants use the same Scene instance API as native
+assets. See [runtime material variants](docs/gltf-phase3-api.md#runtime-material-variants)
+for selection, reset, and override precedence.
+
 ### glTF geometry extensions and GPU instancing
 
 glTF and GLB accept `KHR_mesh_quantization`, `EXT_meshopt_compression`,

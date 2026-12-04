@@ -32,6 +32,7 @@ typedef enum sulfur_gltf_object_kind {
     SULFUR_GLTF_BUFFER,
     SULFUR_GLTF_BUFFER_VIEW,
     SULFUR_GLTF_ACCESSOR,
+    SULFUR_GLTF_MATERIAL_VARIANT,
     SULFUR_GLTF_OBJECT_COUNT,
 } sulfur_gltf_object_kind;
 
