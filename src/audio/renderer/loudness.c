@@ -1,4 +1,5 @@
 #include "renderer_internal.h"
+#include "../dsp_internal.h"
 
 #include <sulfur/audio/post.h>
 #include <sulfur/math/arithmetic.h>
@@ -22,18 +23,10 @@ static const double subblock_seconds = 0.1;
 static const double surround_weight = 1.41;
 static const double silence_lufs = -INFINITY;
 
-typedef struct biquad {
-    double b0, b1, b2, a1, a2;
-} biquad;
-
-typedef struct biquad_state {
-    double input1, input2, output1, output2;
-} biquad_state;
-
 typedef struct meter_channel {
     double weight;
-    biquad_state shelf;
-    biquad_state high_pass;
+    biquad_history shelf;
+    biquad_history high_pass;
     true_peak_history peak_history;
 } meter_channel;
 
@@ -41,8 +34,8 @@ struct sulfur_audio_loudness_meter {
     sulfur_audio_layout layout;
     uint32_t sample_rate;
     uint32_t channel_count;
-    biquad shelf;
-    biquad high_pass;
+    biquad_coefficients shelf;
+    biquad_coefficients high_pass;
     true_peak_filter peak_filter;
     meter_channel channels[SULFUR_AUDIO_MAX_CHANNELS];
     float *converted;
@@ -94,7 +87,7 @@ float true_peak_push(const true_peak_filter *filter, true_peak_history *history,
     return peak;
 }
 
-static biquad shelving_filter(uint32_t sample_rate)
+static biquad_coefficients shelving_filter(uint32_t sample_rate)
 {
     const double centre = 1681.974450955533;
     const double gain_db = 3.999843853973347;
@@ -103,7 +96,7 @@ static biquad shelving_filter(uint32_t sample_rate)
     double high = pow(10.0, gain_db / 20.0);
     double band = pow(high, 0.4996667741545416);
     double denominator = 1.0 + k / quality + k * k;
-    return (biquad){
+    return (biquad_coefficients){
         .b0 = (high + band * k / quality + k * k) / denominator,
         .b1 = 2.0 * (k * k - high) / denominator,
         .b2 = (high - band * k / quality + k * k) / denominator,
@@ -112,30 +105,19 @@ static biquad shelving_filter(uint32_t sample_rate)
     };
 }
 
-static biquad revised_low_frequency_filter(uint32_t sample_rate)
+static biquad_coefficients revised_low_frequency_filter(uint32_t sample_rate)
 {
     const double centre = 38.13547087602444;
     const double quality = 0.5003270373238773;
     double k = tan(pi * centre / sample_rate);
     double denominator = 1.0 + k / quality + k * k;
-    return (biquad){
+    return (biquad_coefficients){
         .b0 = 1.0,
         .b1 = -2.0,
         .b2 = 1.0,
         .a1 = 2.0 * (k * k - 1.0) / denominator,
         .a2 = (1.0 - k / quality + k * k) / denominator,
     };
-}
-
-static double filter_sample(const biquad *filter, biquad_state *state, double input)
-{
-    double output = filter->b0 * input + filter->b1 * state->input1 + filter->b2 * state->input2 -
-                    filter->a1 * state->output1 - filter->a2 * state->output2;
-    state->input2 = state->input1;
-    state->input1 = input;
-    state->output2 = state->output1;
-    state->output1 = output;
-    return output;
 }
 
 static double channel_weight(const sulfur_audio_speaker *speaker)
@@ -254,8 +236,8 @@ static void measure_chunk(sulfur_audio_loudness_meter *meter, size_t frames)
             meter->sample_peak = fmax(meter->sample_peak, fabs((double)sample));
             meter->true_peak = fmax(meter->true_peak,
                                     (double)true_peak_push(&meter->peak_filter, &state->peak_history, sample));
-            double shaped = filter_sample(&meter->shelf, &state->shelf, sample);
-            shaped = filter_sample(&meter->high_pass, &state->high_pass, shaped);
+            double shaped = biquad_step(&meter->shelf, &state->shelf, sample);
+            shaped = biquad_step(&meter->high_pass, &state->high_pass, shaped);
             weighted += state->weight * shaped * shaped;
         }
         meter->subblock_energy += weighted;

@@ -210,6 +210,8 @@ cc_library(
         "src/audio/buffer.c",
         "src/audio/convert.c",
         "src/audio/destination.c",
+        "src/audio/dsp.c",
+        "src/audio/dsp_internal.h",
         "src/audio/element.c",
         "src/audio/format.c",
         "src/audio/graph/analyser.c",
