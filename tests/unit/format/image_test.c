@@ -577,6 +577,54 @@ static void test_ktx2(void **state)
     assert_null(image);
 }
 
+static void test_ktx2_compressed_block_layout(void **state)
+{
+    (void)state;
+    uint8_t ktx[288] = {
+        0xab,'K','T','X',' ','2','0',0xbb,13,10,26,10,
+        [12] = 160, [16] = 1, [20] = 11, [24] = 6, [36] = 1, [40] = 2,
+        [48] = 128, [52] = 44,
+        [80] = 192, [88] = 96, [96] = 96, [104] = 176, [112] = 16, [120] = 16,
+        [128] = 44, [136] = 2, [138] = 40, [140] = 162, 1, 2, [144] = 4, 3, [148] = 16,
+        [158] = 127, [168] = 255, 255, 255, 255,
+        [176] = 0xfc,0xfd,0xff,0xff,0xff,0xff,0xff,0xff,0,0,0,0,0xff,0xff,0xff,0xff,
+    };
+    for (size_t i = 192; i < sizeof(ktx); i += 16) {
+        memcpy(ktx + i, ktx + 176, 16);
+    }
+    sulfur_image *image;
+    sulfur_image_info info;
+    const void *bytes;
+    assert_int_equal(sulfur_image_decode_memory(ktx, sizeof(ktx), 0, 0, &image), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_image_get_mip_level(image, 0, &info, &bytes), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(info.pixel_format, SULFUR_IMAGE_ASTC_5X4);
+    assert_int_equal(info.stride, 48);
+    assert_int_equal(info.byte_count, 96);
+    assert_int_equal(sulfur_image_get_mip_level(image, 1, &info, &bytes), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(info.width, 5);
+    assert_int_equal(info.height, 3);
+    assert_int_equal(info.stride, 16);
+    assert_memory_equal(bytes, ktx + 176, 16);
+    sulfur_image_destroy(image);
+    ktx[144] = 3;
+    assert_int_equal(sulfur_image_decode_memory(ktx, sizeof(ktx), 0, 0, &image), SULFUR_STATUS_INVALID_ARGUMENT);
+
+    ktx[12] = 148;
+    ktx[88] = ktx[96] = 48;
+    ktx[140] = 161;
+    ktx[144] = 3;
+    ktx[148] = 8;
+    ktx[158] = 63;
+    ktx[159] = 2;
+    memset(ktx + 176, 0, 64);
+    assert_int_equal(sulfur_image_decode_memory(ktx, 240, 0, 0, &image), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_image_get_mip_level(image, 1, &info, &bytes), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(info.pixel_format, SULFUR_IMAGE_ETC2_RGB);
+    assert_int_equal(info.stride, 16);
+    assert_int_equal(info.byte_count, 16);
+    sulfur_image_destroy(image);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {cmocka_unit_test(test_sample_formats),
@@ -584,6 +632,7 @@ int main(void)
         cmocka_unit_test(test_color_metadata), cmocka_unit_test(test_malformed_and_limits),
         cmocka_unit_test(test_file_and_uri), cmocka_unit_test(test_hdr_rgbe), cmocka_unit_test(test_raw_image),
         cmocka_unit_test(test_webp), cmocka_unit_test(test_ktx2),
+        cmocka_unit_test(test_ktx2_compressed_block_layout),
 #ifdef __linux__
         cmocka_unit_test(test_raw_image_allocation),
 #endif

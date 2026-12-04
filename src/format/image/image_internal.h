@@ -17,6 +17,7 @@ struct sulfur_image {
     unsigned webp_components;
     unsigned ktx_components;
     uint32_t mip_count;
+    uint8_t block_height;
     size_t *mip_offsets;
     uint64_t texture_hash;
 };

@@ -749,6 +749,8 @@ static sulfur_status sulfur_device_open_internal(
         features.wideLines = graphics_features.wideLines;
         features.largePoints = graphics_features.largePoints;
         features.textureCompressionBC = graphics_features.textureCompressionBC;
+        features.textureCompressionETC2 = graphics_features.textureCompressionETC2;
+        features.textureCompressionASTC_LDR = graphics_features.textureCompressionASTC_LDR;
     }
     VkPhysicalDeviceVulkan11Features features11 = {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES,

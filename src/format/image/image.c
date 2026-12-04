@@ -81,7 +81,7 @@ sulfur_status sulfur_image_get_mip_level(const sulfur_image *image, uint32_t lev
         if (info->height == 0) {
             info->height = 1;
         }
-        const size_t rows = info->pixel_format >= SULFUR_IMAGE_BC1_RGB ? ((size_t)info->height + 3) / 4 : info->height;
+        const size_t rows = ((uint64_t)info->height + image->block_height - 1) / image->block_height;
         const size_t offset = image->mip_offsets[level];
         info->byte_count = image->mip_offsets[level + 1] - offset;
         info->stride = info->byte_count / rows;
@@ -1361,39 +1361,77 @@ static const uint8_t ktx2_signature[] = {171, 75, 84, 88, 32, 50, 48, 187, 13, 1
 typedef struct ktx2_format {
     uint32_t vk_format;
     sulfur_image_pixel_format pixel_format;
-    uint8_t model, block_bytes, components;
+    uint8_t model, block_bytes, components, block_width, block_height;
     bool srgb, bgr;
 } ktx2_format;
 
 static const ktx2_format ktx2_formats[] = {
-    {9, SULFUR_IMAGE_RGBA8, 1, 1, 1, false, false},
-    {15, SULFUR_IMAGE_RGBA8, 1, 1, 1, true, false},
-    {16, SULFUR_IMAGE_RGBA8, 1, 2, 2, false, false},
-    {22, SULFUR_IMAGE_RGBA8, 1, 2, 2, true, false},
-    {23, SULFUR_IMAGE_RGBA8, 1, 3, 3, false, false},
-    {29, SULFUR_IMAGE_RGBA8, 1, 3, 3, true, false},
-    {30, SULFUR_IMAGE_RGBA8, 1, 3, 3, false, true},
-    {36, SULFUR_IMAGE_RGBA8, 1, 3, 3, true, true},
-    {37, SULFUR_IMAGE_RGBA8, 1, 4, 4, false, false},
-    {43, SULFUR_IMAGE_RGBA8, 1, 4, 4, true, false},
-    {44, SULFUR_IMAGE_RGBA8, 1, 4, 4, false, true},
-    {50, SULFUR_IMAGE_RGBA8, 1, 4, 4, true, true},
-    {131, SULFUR_IMAGE_BC1_RGB, 128, 8, 3, false, false},
-    {132, SULFUR_IMAGE_BC1_RGB, 128, 8, 3, true, false},
-    {133, SULFUR_IMAGE_BC1_RGBA, 128, 8, 4, false, false},
-    {134, SULFUR_IMAGE_BC1_RGBA, 128, 8, 4, true, false},
-    {135, SULFUR_IMAGE_BC2, 129, 16, 4, false, false},
-    {136, SULFUR_IMAGE_BC2, 129, 16, 4, true, false},
-    {137, SULFUR_IMAGE_BC3, 130, 16, 4, false, false},
-    {138, SULFUR_IMAGE_BC3, 130, 16, 4, true, false},
-    {139, SULFUR_IMAGE_BC4_UNORM, 131, 8, 3, false, false},
-    {140, SULFUR_IMAGE_BC4_SNORM, 131, 8, 3, false, false},
-    {141, SULFUR_IMAGE_BC5_UNORM, 132, 16, 3, false, false},
-    {142, SULFUR_IMAGE_BC5_SNORM, 132, 16, 3, false, false},
-    {143, SULFUR_IMAGE_BC6H_UFLOAT, 133, 16, 3, false, false},
-    {144, SULFUR_IMAGE_BC6H_SFLOAT, 133, 16, 3, false, false},
-    {145, SULFUR_IMAGE_BC7, 134, 16, 4, false, false},
-    {146, SULFUR_IMAGE_BC7, 134, 16, 4, true, false},
+    {9, SULFUR_IMAGE_RGBA8, 1, 1, 1, 1, 1, false, false},
+    {15, SULFUR_IMAGE_RGBA8, 1, 1, 1, 1, 1, true, false},
+    {16, SULFUR_IMAGE_RGBA8, 1, 2, 2, 1, 1, false, false},
+    {22, SULFUR_IMAGE_RGBA8, 1, 2, 2, 1, 1, true, false},
+    {23, SULFUR_IMAGE_RGBA8, 1, 3, 3, 1, 1, false, false},
+    {29, SULFUR_IMAGE_RGBA8, 1, 3, 3, 1, 1, true, false},
+    {30, SULFUR_IMAGE_RGBA8, 1, 3, 3, 1, 1, false, true},
+    {36, SULFUR_IMAGE_RGBA8, 1, 3, 3, 1, 1, true, true},
+    {37, SULFUR_IMAGE_RGBA8, 1, 4, 4, 1, 1, false, false},
+    {43, SULFUR_IMAGE_RGBA8, 1, 4, 4, 1, 1, true, false},
+    {44, SULFUR_IMAGE_RGBA8, 1, 4, 4, 1, 1, false, true},
+    {50, SULFUR_IMAGE_RGBA8, 1, 4, 4, 1, 1, true, true},
+    {131, SULFUR_IMAGE_BC1_RGB, 128, 8, 3, 4, 4, false, false},
+    {132, SULFUR_IMAGE_BC1_RGB, 128, 8, 3, 4, 4, true, false},
+    {133, SULFUR_IMAGE_BC1_RGBA, 128, 8, 4, 4, 4, false, false},
+    {134, SULFUR_IMAGE_BC1_RGBA, 128, 8, 4, 4, 4, true, false},
+    {135, SULFUR_IMAGE_BC2, 129, 16, 4, 4, 4, false, false},
+    {136, SULFUR_IMAGE_BC2, 129, 16, 4, 4, 4, true, false},
+    {137, SULFUR_IMAGE_BC3, 130, 16, 4, 4, 4, false, false},
+    {138, SULFUR_IMAGE_BC3, 130, 16, 4, 4, 4, true, false},
+    {139, SULFUR_IMAGE_BC4_UNORM, 131, 8, 3, 4, 4, false, false},
+    {140, SULFUR_IMAGE_BC4_SNORM, 131, 8, 3, 4, 4, false, false},
+    {141, SULFUR_IMAGE_BC5_UNORM, 132, 16, 3, 4, 4, false, false},
+    {142, SULFUR_IMAGE_BC5_SNORM, 132, 16, 3, 4, 4, false, false},
+    {143, SULFUR_IMAGE_BC6H_UFLOAT, 133, 16, 3, 4, 4, false, false},
+    {144, SULFUR_IMAGE_BC6H_SFLOAT, 133, 16, 3, 4, 4, false, false},
+    {145, SULFUR_IMAGE_BC7, 134, 16, 4, 4, 4, false, false},
+    {146, SULFUR_IMAGE_BC7, 134, 16, 4, 4, 4, true, false},
+    {147, SULFUR_IMAGE_ETC2_RGB, 161, 8, 3, 4, 4, false, false},
+    {148, SULFUR_IMAGE_ETC2_RGB, 161, 8, 3, 4, 4, true, false},
+    {149, SULFUR_IMAGE_ETC2_RGBA1, 161, 8, 4, 4, 4, false, false},
+    {150, SULFUR_IMAGE_ETC2_RGBA1, 161, 8, 4, 4, 4, true, false},
+    {151, SULFUR_IMAGE_ETC2_RGBA8, 161, 16, 4, 4, 4, false, false},
+    {152, SULFUR_IMAGE_ETC2_RGBA8, 161, 16, 4, 4, 4, true, false},
+    {153, SULFUR_IMAGE_EAC_R11_UNORM, 161, 8, 3, 4, 4, false, false},
+    {154, SULFUR_IMAGE_EAC_R11_SNORM, 161, 8, 3, 4, 4, false, false},
+    {155, SULFUR_IMAGE_EAC_RG11_UNORM, 161, 16, 3, 4, 4, false, false},
+    {156, SULFUR_IMAGE_EAC_RG11_SNORM, 161, 16, 3, 4, 4, false, false},
+    {157, SULFUR_IMAGE_ASTC_4X4, 162, 16, 4, 4, 4, false, false},
+    {158, SULFUR_IMAGE_ASTC_4X4, 162, 16, 4, 4, 4, true, false},
+    {159, SULFUR_IMAGE_ASTC_5X4, 162, 16, 4, 5, 4, false, false},
+    {160, SULFUR_IMAGE_ASTC_5X4, 162, 16, 4, 5, 4, true, false},
+    {161, SULFUR_IMAGE_ASTC_5X5, 162, 16, 4, 5, 5, false, false},
+    {162, SULFUR_IMAGE_ASTC_5X5, 162, 16, 4, 5, 5, true, false},
+    {163, SULFUR_IMAGE_ASTC_6X5, 162, 16, 4, 6, 5, false, false},
+    {164, SULFUR_IMAGE_ASTC_6X5, 162, 16, 4, 6, 5, true, false},
+    {165, SULFUR_IMAGE_ASTC_6X6, 162, 16, 4, 6, 6, false, false},
+    {166, SULFUR_IMAGE_ASTC_6X6, 162, 16, 4, 6, 6, true, false},
+    {167, SULFUR_IMAGE_ASTC_8X5, 162, 16, 4, 8, 5, false, false},
+    {168, SULFUR_IMAGE_ASTC_8X5, 162, 16, 4, 8, 5, true, false},
+    {169, SULFUR_IMAGE_ASTC_8X6, 162, 16, 4, 8, 6, false, false},
+    {170, SULFUR_IMAGE_ASTC_8X6, 162, 16, 4, 8, 6, true, false},
+    {171, SULFUR_IMAGE_ASTC_8X8, 162, 16, 4, 8, 8, false, false},
+    {172, SULFUR_IMAGE_ASTC_8X8, 162, 16, 4, 8, 8, true, false},
+    {173, SULFUR_IMAGE_ASTC_10X5, 162, 16, 4, 10, 5, false, false},
+    {174, SULFUR_IMAGE_ASTC_10X5, 162, 16, 4, 10, 5, true, false},
+    {175, SULFUR_IMAGE_ASTC_10X6, 162, 16, 4, 10, 6, false, false},
+    {176, SULFUR_IMAGE_ASTC_10X6, 162, 16, 4, 10, 6, true, false},
+    {177, SULFUR_IMAGE_ASTC_10X8, 162, 16, 4, 10, 8, false, false},
+    {178, SULFUR_IMAGE_ASTC_10X8, 162, 16, 4, 10, 8, true, false},
+    {179, SULFUR_IMAGE_ASTC_10X10, 162, 16, 4, 10, 10, false, false},
+    {180, SULFUR_IMAGE_ASTC_10X10, 162, 16, 4, 10, 10, true, false},
+    {181, SULFUR_IMAGE_ASTC_12X10, 162, 16, 4, 12, 10, false, false},
+    {182, SULFUR_IMAGE_ASTC_12X10, 162, 16, 4, 12, 10, true, false},
+    {183, SULFUR_IMAGE_ASTC_12X12, 162, 16, 4, 12, 12, false, false},
+    {184, SULFUR_IMAGE_ASTC_12X12, 162, 16, 4, 12, 12, true, false},
 };
 
 typedef struct ktx2_level {
@@ -1550,10 +1588,9 @@ static sulfur_status decode_ktx2(const uint8_t *bytes, size_t size, const sulfur
     }
     const uint8_t *dfd = bytes + dfd_offset + 4;
     const size_t descriptor_size = asset_read_le(dfd + 6, 2);
-    const uint8_t block_dim = compressed ? 3 : 0;
     if (asset_read_le(bytes + dfd_offset, 4) != dfd_size || descriptor_size < 40 || descriptor_size > dfd_size - 4 ||
         (descriptor_size - 24) % 16 != 0 || asset_read_le(dfd, 4) != 0 || dfd[8] != format->model ||
-        dfd[12] != block_dim || dfd[13] != block_dim || dfd[14] != 0 || dfd[15] != 0 ||
+        dfd[12] != format->block_width - 1 || dfd[13] != format->block_height - 1 || dfd[14] != 0 || dfd[15] != 0 ||
         (dfd[16] != format->block_bytes && !(scheme == 3 && dfd[16] == 0)) ||
         memcmp(dfd + 17, (const uint8_t[7]){0}, 7) != 0 || (format->srgb && dfd[10] != 2)) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
@@ -1585,8 +1622,8 @@ static sulfur_status decode_ktx2(const uint8_t *bytes, size_t size, const sulfur
             return SULFUR_STATUS_INVALID_ARGUMENT;
         }
         const size_t w = width >> i ? width >> i : 1, h = height >> i ? height >> i : 1;
-        const uint64_t columns = compressed ? ((uint64_t)w + 3) / 4 : w;
-        const uint64_t rows = compressed ? ((uint64_t)h + 3) / 4 : h;
+        const uint64_t columns = ((uint64_t)w + format->block_width - 1) / format->block_width;
+        const uint64_t rows = ((uint64_t)h + format->block_height - 1) / format->block_height;
         const uint64_t texels = columns * rows;
         if (texels > SIZE_MAX / (compressed ? format->block_bytes : 4U)) {
             return SULFUR_STATUS_INVALID_RANGE;
@@ -1617,6 +1654,7 @@ static sulfur_status decode_ktx2(const uint8_t *bytes, size_t size, const sulfur
     }
     atomic_init(&image->references, 1);
     image->mip_count = count;
+    image->block_height = format->block_height;
     image->mip_offsets = malloc(((size_t)count + 1) * sizeof(*offsets));
     image->pixels = malloc(offsets[count]);
     uint8_t *scratch = scheme == 3 && unpack ? malloc(largest) : NULL;
@@ -1654,7 +1692,7 @@ static sulfur_status decode_ktx2(const uint8_t *bytes, size_t size, const sulfur
     memcpy(image->mip_offsets, offsets, ((size_t)count + 1) * sizeof(*offsets));
     image->ktx_components = compressed ? format->components :
         (mapping.swizzle[3] == 4 || mapping.swizzle[3] < format->components ? 4U : 3U);
-    const size_t rows = compressed ? ((size_t)height + 3) / 4 : height;
+    const size_t rows = ((uint64_t)height + format->block_height - 1) / format->block_height;
     image->info = (sulfur_image_info){.width = width, .height = height, .stride = offsets[1] / rows,
         .byte_count = offsets[1], .pixel_format = format->pixel_format, .alpha_mode = SULFUR_IMAGE_ALPHA_STRAIGHT,
         .color_encoding = format->srgb ? SULFUR_IMAGE_COLOR_SRGB : SULFUR_IMAGE_COLOR_LINEAR};
