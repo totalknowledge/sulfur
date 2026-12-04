@@ -364,19 +364,50 @@ cc_library(
 )
 
 cc_library(
+    name = "sulfur_format_audio_aac_core",
+    srcs = ["src/format/audio/aac_decoder.c"],
+    hdrs = ["src/format/audio/aac_internal.h"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    includes = ["include"],
+    deps = [":sulfur_audio"],
+    implementation_deps = [":sulfur_math_core", "@vo_aacenc"],
+)
+
+cc_library(
     name = "sulfur_format_audio_aac",
-    srcs = [
-        "src/format/audio/aac.c",
-        "src/format/audio/aac_decoder.c",
-        "src/format/audio/aac_internal.h",
-    ],
+    srcs = ["src/format/audio/aac.c"],
     hdrs = ["include/sulfur/format/audio/aac.h"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     includes = ["include"],
     deps = [":sulfur_format_audio_codec"],
     implementation_deps = [
+        ":sulfur_format_audio_aac_core",
         ":sulfur_format_audio_mp4",
-        ":sulfur_math_core",
+        "@vo_aacenc",
+        "@vo_aacenc//:headers",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "sulfur_format_audio_iamf",
+    srcs = [
+        "src/format/audio/iamf.c",
+        "src/format/audio/iamf_decode.c",
+        "src/format/audio/iamf_encode.c",
+        "src/format/audio/iamf_internal.h",
+        "src/format/audio/iamf_layers.c",
+        "src/format/audio/iamf_render.c",
+    ],
+    hdrs = ["include/sulfur/format/audio/iamf.h"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    includes = ["include"],
+    deps = [":sulfur_audio", ":sulfur_format_audio_codec"],
+    implementation_deps = [
+        ":sulfur_format_audio_aac_core",
+        ":sulfur_format_audio_mp4",
+        "@flac",
+        "@opus",
         "@vo_aacenc",
         "@vo_aacenc//:headers",
     ],
@@ -393,6 +424,7 @@ cc_library(
         ":sulfur_format_audio_aac",
         ":sulfur_format_audio_codec",
         ":sulfur_format_audio_flac",
+        ":sulfur_format_audio_iamf",
         ":sulfur_format_audio_midi",
         ":sulfur_format_audio_mp3",
         ":sulfur_format_audio_opus",

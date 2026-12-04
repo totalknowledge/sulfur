@@ -19,7 +19,7 @@ cc_library(
     hdrs = glob(["include/*.h"]),
     copts = ["-w"],
     includes = ["include"],
-    local_defines = ["OPUS_BUILD", "USE_ALLOCA", "HAVE_LRINTF", "HAVE_LRINT", "PACKAGE_VERSION=\\\"1.5.2\\\""],
+    local_defines = ["OPUS_BUILD", "VAR_ARRAYS", "HAVE_LRINTF", "HAVE_LRINT", "PACKAGE_VERSION=\\\"1.5.2\\\""],
     linkopts = ["-lm"],
     implementation_deps = [":private_headers"],
     visibility = ["//visibility:public"],

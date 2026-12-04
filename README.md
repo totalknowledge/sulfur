@@ -4258,6 +4258,29 @@ twelve AAC sample rates. `bitrate` is passed through, or `quality` selects
 24 to 160 kbit/s per channel. AAC-LC remains subject to patent licensing,
 which is the distributor's concern.
 
+`//:sulfur_format_audio_iamf` with `<sulfur/format/audio/iamf.h>` reads IAMF
+2.0 from raw OBU streams and from the `iamf` sample entry of MP4 files.
+`sulfur_iamf_document_parse` exposes the sequence header, codec
+configurations, audio elements, mix presentations, parameter blocks and
+temporal units. Substreams decode through Opus, AAC-LC, FLAC or LPCM.
+`sulfur_iamf_decode_audio_element` reconstructs a channel-based element at
+its highest layer: scalable layers are demixed with the signalled demixing
+mode and recon gains, and output gain is applied. Scene-based elements decode
+mono and projection Ambisonics. Rendering does not have its own engine:
+`sulfur_iamf_presentation_create` turns a mix presentation into Audio
+elements with their mix gains, `sulfur_iamf_presentation_attach` places them
+in any Audio renderer, and `sulfur_iamf_render` renders a mix to a
+loudspeaker layout or binaurally, optionally normalized to the declared
+loudness. `sulfur_iamf_select_mix` chooses the mix and loudness entry for a
+playback layout. `sulfur_iamf_encode` writes raw IAMF or MP4 from
+channel-based elements, with optional scalable layers built by downmixing,
+and from mono Ambisonics, using LPCM, Opus, AAC-LC or FLAC; loudness is
+measured on the rendered result for each requested layout. The
+`sulfur_audio_iamf_codec` descriptor decodes the first mix to its first
+loudness layout. Object-based elements are parsed but are not positioned,
+element gain offset and position parameters are ignored, recon gain is
+smoothed per frame, and Opus encoding requires 48 kHz.
+
 ```bash
 bazel test //tests/unit/format:audio_test
 ```
@@ -4321,8 +4344,8 @@ IAMF and X3D into the shared Audio representations. Sulfur will not build a
 separate audio engine for any format. Channel-based and object-based
 elements, BS.2051 loudspeaker layouts and their loudspeaker renderers are
 implemented, and so are scene-based Ambisonics elements and their loudspeaker
-decoding, and binaural rendering of all three. The IAMF and X3D adapters
-are planned.
+decoding, and binaural rendering of all three. The IAMF adapter is
+implemented and the X3D adapter is planned.
 
 ### OAR reference validation
 

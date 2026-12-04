@@ -376,7 +376,9 @@ static FLAC__StreamEncoderWriteStatus write_bytes(const FLAC__StreamEncoder *str
     flac_encoder *encoder = user;
     audio_codec_output *output = encoder->output;
     size_t overlap = output->size - encoder->position < size ? output->size - encoder->position : size;
-    memcpy(output->bytes + encoder->position, bytes, overlap);
+    if (overlap > 0) {
+        memcpy(output->bytes + encoder->position, bytes, overlap);
+    }
     if (encoder->status == SULFUR_STATUS_SUCCESS) {
         encoder->status = audio_codec_output_append(output, bytes + overlap, size - overlap);
     }

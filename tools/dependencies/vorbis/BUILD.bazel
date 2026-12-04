@@ -1,1 +1,1 @@
-exports_files(["BUILD.vorbis.bazel"])
+exports_files(["BUILD.vorbis.bazel", "residue.patch"])

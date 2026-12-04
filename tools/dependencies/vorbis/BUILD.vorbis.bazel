@@ -38,6 +38,7 @@ cc_library(
     ],
     hdrs = ["include/vorbis/codec.h", "include/vorbis/vorbisenc.h", "include/vorbis/vorbisfile.h"],
     copts = ["-w"],
+    local_defines = ["alloca=__builtin_alloca"],
     includes = ["include"],
     linkopts = ["-lm"],
     implementation_deps = [":private_headers"],

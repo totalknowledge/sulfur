@@ -225,6 +225,8 @@ http_archive(
     sha256 = "b33cc4934322bcbf6efcbacf49e3ca01aadbea4114ec9589d1b1e9d20f72954b",
     strip_prefix = "libvorbis-1.3.7",
     build_file = "//tools/dependencies/vorbis:BUILD.vorbis.bazel",
+    patches = ["//tools/dependencies/vorbis:residue.patch"],
+    patch_strip = 1,
 )
 
 http_archive(
