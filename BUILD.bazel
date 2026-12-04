@@ -351,6 +351,8 @@ cc_library(
         "src/math/transform/transform.c",
         "src/math/coordinate/coordinate.c",
         "src/math/fft/fft_native.c",
+        "src/math/convolution/fir_design.c",
+        "src/math/spherical_harmonics/spherical_harmonics.c",
     ],
     hdrs = ["include/sulfur/math.h", "src/math/native_internal.h"] + glob(["include/sulfur/math/*.h"]),
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],

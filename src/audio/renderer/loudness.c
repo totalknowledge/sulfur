@@ -3,6 +3,7 @@
 
 #include <sulfur/audio/post.h>
 #include <sulfur/math/arithmetic.h>
+#include <sulfur/math/convolution.h>
 
 #include <math.h>
 #include <stdlib.h>
@@ -56,18 +57,16 @@ static const double pi = SULFUR_MATH_PI_F64;
 
 void true_peak_filter_init(true_peak_filter *filter)
 {
+    double prototype[TRUE_PEAK_PHASES * TRUE_PEAK_TAPS + 1];
+    sulfur_fir_lowpass_f64(TRUE_PEAK_PHASES * TRUE_PEAK_TAPS + 1, 0.5 / TRUE_PEAK_PHASES, prototype);
     for (uint32_t phase = 1U; phase < TRUE_PEAK_PHASES; phase++) {
         double sum = 0.0;
-        double taps[TRUE_PEAK_TAPS];
         for (uint32_t tap = 0U; tap < TRUE_PEAK_TAPS; tap++) {
-            double offset = (double)(TRUE_PEAK_DELAY_FRAMES - 1) - (double)tap + (double)phase / TRUE_PEAK_PHASES;
-            double sinc = offset == 0.0 ? 1.0 : sin(pi * offset) / (pi * offset);
-            double window = 0.5 + 0.5 * cos(pi * offset / TRUE_PEAK_DELAY_FRAMES);
-            taps[tap] = sinc * window;
-            sum += taps[tap];
+            sum += prototype[(TRUE_PEAK_TAPS - 1U - tap) * TRUE_PEAK_PHASES + phase];
         }
         for (uint32_t tap = 0U; tap < TRUE_PEAK_TAPS; tap++) {
-            filter->taps[phase - 1U][tap] = (float)(taps[tap] / sum);
+            filter->taps[phase - 1U][tap] =
+                (float)(prototype[(TRUE_PEAK_TAPS - 1U - tap) * TRUE_PEAK_PHASES + phase] / sum);
         }
     }
 }

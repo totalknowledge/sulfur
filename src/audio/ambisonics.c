@@ -1,11 +1,9 @@
 #include <sulfur/audio/ambisonics.h>
 #include <sulfur/math/arithmetic.h>
+#include <sulfur/math/spherical_harmonics.h>
 
 #include <math.h>
-#include <stdlib.h>
 #include <string.h>
-
-enum { MAX_BAND_WIDTH = 2 * SULFUR_AUDIO_AMBISONICS_MAX_ORDER + 1 };
 
 static bool valid_normalization(sulfur_audio_ambisonics_normalization normalization)
 {
@@ -46,33 +44,6 @@ sulfur_status sulfur_audio_ambisonics_component(uint32_t channel, uint32_t *orde
     return SULFUR_STATUS_SUCCESS;
 }
 
-static double factorial_ratio(uint32_t smaller, uint32_t larger)
-{
-    double ratio = 1.0;
-    for (uint32_t value = smaller + 1U; value <= larger; value++) {
-        ratio /= (double)value;
-    }
-    return ratio;
-}
-
-static void associated_legendre(uint32_t order, double sine, double cosine,
-                                double values[SULFUR_AUDIO_AMBISONICS_MAX_ORDER + 1]
-                                            [SULFUR_AUDIO_AMBISONICS_MAX_ORDER + 1])
-{
-    values[0][0] = 1.0;
-    for (uint32_t degree = 1U; degree <= order; degree++) {
-        values[degree][degree] = (double)(2U * degree - 1U) * cosine * values[degree - 1U][degree - 1U];
-    }
-    for (uint32_t degree = 0U; degree < order; degree++) {
-        values[degree + 1U][degree] = (double)(2U * degree + 1U) * sine * values[degree][degree];
-        for (uint32_t band = degree + 2U; band <= order; band++) {
-            values[band][degree] = ((double)(2U * band - 1U) * sine * values[band - 1U][degree] -
-                                    (double)(band + degree - 1U) * values[band - 2U][degree]) /
-                                   (double)(band - degree);
-        }
-    }
-}
-
 sulfur_status sulfur_audio_ambisonics_encode(uint32_t order, sulfur_audio_ambisonics_normalization normalization,
                                              double azimuth_degrees, double elevation_degrees,
                                              float coefficients[SULFUR_AUDIO_MAX_CHANNELS])
@@ -81,18 +52,14 @@ sulfur_status sulfur_audio_ambisonics_encode(uint32_t order, sulfur_audio_ambiso
         !isfinite(azimuth_degrees) || !isfinite(elevation_degrees)) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    double azimuth = sulfur_math_deg_to_rad_f64(azimuth_degrees);
-    double elevation = sulfur_math_deg_to_rad_f64(fmin(fmax(elevation_degrees, -90.0), 90.0));
-    double legendre[SULFUR_AUDIO_AMBISONICS_MAX_ORDER + 1][SULFUR_AUDIO_AMBISONICS_MAX_ORDER + 1];
-    associated_legendre(order, sin(elevation), cos(elevation), legendre);
+    double harmonics[SULFUR_AUDIO_MAX_CHANNELS];
+    sulfur_real_spherical_harmonics_f64(order, sulfur_math_deg_to_rad_f64(azimuth_degrees),
+                                        sulfur_math_deg_to_rad_f64(fmin(fmax(elevation_degrees, -90.0), 90.0)),
+                                        harmonics);
     for (uint32_t band = 0U; band <= order; band++) {
         double band_scale = normalization == SULFUR_AUDIO_AMBISONICS_N3D ? sqrt(2.0 * band + 1.0) : 1.0;
-        for (int32_t degree = -(int32_t)band; degree <= (int32_t)band; degree++) {
-            uint32_t magnitude = (uint32_t)abs(degree);
-            double scale = sqrt((magnitude == 0U ? 1.0 : 2.0) * factorial_ratio(band - magnitude, band + magnitude));
-            double angular = degree >= 0 ? cos((double)magnitude * azimuth) : sin((double)magnitude * azimuth);
-            coefficients[(int32_t)(band * (band + 1U)) + degree] =
-                (float)(band_scale * scale * legendre[band][magnitude] * angular);
+        for (uint32_t channel = band * band; channel < (band + 1U) * (band + 1U); channel++) {
+            coefficients[channel] = (float)(band_scale * harmonics[channel]);
         }
     }
     return SULFUR_STATUS_SUCCESS;
@@ -111,95 +78,6 @@ sulfur_status sulfur_audio_ambisonics_normalization_gain(uint32_t channel,
     double scale = sqrt(2.0 * order + 1.0);
     *gain = from == to ? 1.0f : (float)(to == SULFUR_AUDIO_AMBISONICS_N3D ? scale : 1.0 / scale);
     return SULFUR_STATUS_SUCCESS;
-}
-
-typedef struct band_matrix {
-    int32_t band;
-    double values[MAX_BAND_WIDTH][MAX_BAND_WIDTH];
-} band_matrix;
-
-static double band_at(const band_matrix *matrix, int32_t row, int32_t column)
-{
-    return matrix->values[row + matrix->band][column + matrix->band];
-}
-
-static double rotation_term(int32_t axis, int32_t band, int32_t row, int32_t column, const band_matrix *first,
-                            const band_matrix *previous)
-{
-    double along = band_at(first, axis, 1);
-    double against = band_at(first, axis, -1);
-    if (column == band) {
-        return along * band_at(previous, row, band - 1) - against * band_at(previous, row, -band + 1);
-    }
-    if (column == -band) {
-        return along * band_at(previous, row, -band + 1) + against * band_at(previous, row, band - 1);
-    }
-    return band_at(first, axis, 0) * band_at(previous, row, column);
-}
-
-static double term_u(int32_t band, int32_t row, int32_t column, const band_matrix *first,
-                     const band_matrix *previous)
-{
-    return rotation_term(0, band, row, column, first, previous);
-}
-
-static double term_v(int32_t band, int32_t row, int32_t column, const band_matrix *first,
-                     const band_matrix *previous)
-{
-    if (row == 0) {
-        return rotation_term(1, band, 1, column, first, previous) +
-               rotation_term(-1, band, -1, column, first, previous);
-    }
-    if (row > 0) {
-        double edge = row == 1 ? 1.0 : 0.0;
-        return rotation_term(1, band, row - 1, column, first, previous) * sqrt(1.0 + edge) -
-               rotation_term(-1, band, -row + 1, column, first, previous) * (1.0 - edge);
-    }
-    double edge = row == -1 ? 1.0 : 0.0;
-    return rotation_term(1, band, row + 1, column, first, previous) * (1.0 - edge) +
-           rotation_term(-1, band, -row - 1, column, first, previous) * sqrt(1.0 + edge);
-}
-
-static double term_w(int32_t band, int32_t row, int32_t column, const band_matrix *first,
-                     const band_matrix *previous)
-{
-    if (row > 0) {
-        return rotation_term(1, band, row + 1, column, first, previous) +
-               rotation_term(-1, band, -row - 1, column, first, previous);
-    }
-    return rotation_term(1, band, row - 1, column, first, previous) -
-           rotation_term(-1, band, -row + 1, column, first, previous);
-}
-
-static void next_band(const band_matrix *first, const band_matrix *previous, band_matrix *next)
-{
-    int32_t band = previous->band + 1;
-    next->band = band;
-    for (int32_t row = -band; row <= band; row++) {
-        for (int32_t column = -band; column <= band; column++) {
-            double zero_row = row == 0 ? 1.0 : 0.0;
-            int32_t magnitude = abs(row);
-            double denominator = abs(column) == band ? (double)(2 * band) * (double)(2 * band - 1)
-                                                     : (double)(band + column) * (double)(band - column);
-            double u = sqrt((double)(band + row) * (double)(band - row) / denominator);
-            double v = 0.5 * sqrt((1.0 + zero_row) * (double)(band + magnitude - 1) * (double)(band + magnitude) /
-                                  denominator) *
-                       (1.0 - 2.0 * zero_row);
-            double w = -0.5 * sqrt((double)(band - magnitude - 1) * (double)(band - magnitude) / denominator) *
-                       (1.0 - zero_row);
-            double value = 0.0;
-            if (u != 0.0) {
-                value += u * term_u(band, row, column, first, previous);
-            }
-            if (v != 0.0) {
-                value += v * term_v(band, row, column, first, previous);
-            }
-            if (w != 0.0) {
-                value += w * term_w(band, row, column, first, previous);
-            }
-            next->values[row + band][column + band] = value;
-        }
-    }
 }
 
 static sulfur_vec3d ambisonic_to_listener(sulfur_vec3d ambisonic)
@@ -221,41 +99,27 @@ sulfur_status sulfur_audio_ambisonics_rotation_create(uint32_t order, sulfur_qua
         sulfur_quatd_normalize(orientation, &unit) != SULFUR_STATUS_SUCCESS) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    double cartesian[3][3];
+    double cartesian[9];
     const sulfur_vec3d axes[3] = {sulfur_vec3d_make(1.0, 0.0, 0.0), sulfur_vec3d_make(0.0, 1.0, 0.0),
                                   sulfur_vec3d_make(0.0, 0.0, 1.0)};
     for (uint32_t column = 0U; column < 3U; column++) {
         sulfur_vec3d turned;
         sulfur_quatd_rotate_vec3(unit, ambisonic_to_listener(axes[column]), &turned);
         sulfur_vec3d ambisonic = listener_to_ambisonic(turned);
-        cartesian[0][column] = ambisonic.x;
-        cartesian[1][column] = ambisonic.y;
-        cartesian[2][column] = ambisonic.z;
+        cartesian[column] = ambisonic.x;
+        cartesian[3U + column] = ambisonic.y;
+        cartesian[6U + column] = ambisonic.z;
     }
-    static const uint32_t axis_of_degree[3] = {1U, 2U, 0U};
-    band_matrix first = {.band = 1};
-    for (uint32_t row = 0U; row < 3U; row++) {
-        for (uint32_t column = 0U; column < 3U; column++) {
-            first.values[row][column] = cartesian[axis_of_degree[row]][axis_of_degree[column]];
-        }
-    }
+    double blocks[SULFUR_AUDIO_AMBISONICS_ROTATION_COEFFICIENTS];
+    sulfur_real_spherical_harmonics_rotation_f64(order, cartesian, blocks);
     memset(rotation, 0, sizeof(*rotation));
     rotation->order = order;
-    rotation->coefficients[0] = 1.0f;
-    size_t offset = 1U;
-    band_matrix current = first;
-    for (uint32_t band = 1U; band <= order; band++) {
-        if (band > 1U) {
-            band_matrix previous = current;
-            next_band(&first, &previous, &current);
-        }
-        uint32_t width = 2U * band + 1U;
-        for (uint32_t row = 0U; row < width; row++) {
-            for (uint32_t column = 0U; column < width; column++) {
-                rotation->coefficients[offset + row * width + column] = (float)current.values[row][column];
-            }
-        }
-        offset += (size_t)width * width;
+    size_t count = 0U;
+    for (uint32_t band = 0U; band <= order; band++) {
+        count += (size_t)(2U * band + 1U) * (2U * band + 1U);
+    }
+    for (size_t index = 0U; index < count; index++) {
+        rotation->coefficients[index] = (float)blocks[index];
     }
     return SULFUR_STATUS_SUCCESS;
 }

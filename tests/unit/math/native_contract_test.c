@@ -217,6 +217,61 @@ static void test_native_fft(void **state)
     assert_int_equal(sulfur_fft_1d_native_f32(signal, spectrum, 8, (sulfur_fft_direction)7), SULFUR_STATUS_INVALID_ARGUMENT);
 }
 
+static void assert_close(double actual, double expected, double tolerance)
+{
+    assert_true(fabs(actual - expected) <= tolerance);
+}
+
+static void test_spherical_harmonics(void **state)
+{
+    (void)state;
+    double value = 0.0;
+    assert_int_equal(sulfur_legendre_polynomial_f64(3U, 0.4, &value), SULFUR_STATUS_SUCCESS);
+    assert_close(value, 0.5 * (5.0 * 0.064 - 3.0 * 0.4), 1e-15);
+    assert_int_equal(sulfur_legendre_polynomial_f64(1U, NAN, &value), SULFUR_STATUS_INVALID_ARGUMENT);
+
+    double legendre[10];
+    assert_int_equal(sulfur_associated_legendre_f64(3U, 0.5, legendre), SULFUR_STATUS_SUCCESS);
+    double sine = sqrt(0.75);
+    assert_close(legendre[3], 0.5 * (3.0 * 0.25 - 1.0), 1e-15);
+    assert_close(legendre[4], 3.0 * 0.5 * sine, 1e-15);
+    assert_close(legendre[9], 15.0 * sine * sine * sine, 1e-13);
+    assert_int_equal(sulfur_associated_legendre_f64(2U, 1.5, legendre), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_associated_legendre_f64(SULFUR_SPHERICAL_HARMONICS_MAX_DEGREE + 1U, 0.0, legendre),
+                     SULFUR_STATUS_INVALID_ARGUMENT);
+
+    double azimuth = 0.7;
+    double elevation = -0.3;
+    double harmonics[16];
+    assert_int_equal(sulfur_real_spherical_harmonics_f64(3U, azimuth, elevation, harmonics), SULFUR_STATUS_SUCCESS);
+    assert_close(harmonics[0], 1.0, 0.0);
+    assert_close(harmonics[1], cos(elevation) * sin(azimuth), 1e-15);
+    assert_close(harmonics[2], sin(elevation), 1e-15);
+    assert_close(harmonics[3], cos(elevation) * cos(azimuth), 1e-15);
+    assert_close(harmonics[15], sqrt(5.0 / 8.0) * pow(cos(elevation), 3.0) * cos(3.0 * azimuth), 1e-14);
+
+    double turn = 0.4;
+    const double rotation[9] = {cos(turn), -sin(turn), 0.0, sin(turn), cos(turn), 0.0, 0.0, 0.0, 1.0};
+    double blocks[1 + 9 + 25 + 49];
+    assert_int_equal(sulfur_real_spherical_harmonics_rotation_f64(3U, rotation, blocks), SULFUR_STATUS_SUCCESS);
+    double turned[16];
+    assert_int_equal(sulfur_real_spherical_harmonics_f64(3U, azimuth + turn, elevation, turned), SULFUR_STATUS_SUCCESS);
+    size_t offset = 0U;
+    for (uint32_t degree = 0U; degree <= 3U; degree++) {
+        uint32_t width = 2U * degree + 1U;
+        for (uint32_t row = 0U; row < width; row++) {
+            double sum = 0.0;
+            for (uint32_t column = 0U; column < width; column++) {
+                sum += blocks[offset + row * width + column] * harmonics[degree * degree + column];
+            }
+            assert_close(sum, turned[degree * degree + row], 1e-12);
+        }
+        offset += (size_t)width * width;
+    }
+    const double broken[9] = {NAN, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0};
+    assert_int_equal(sulfur_real_spherical_harmonics_rotation_f64(3U, broken, blocks), SULFUR_STATUS_INVALID_ARGUMENT);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
@@ -225,6 +280,7 @@ int main(void)
         cmocka_unit_test(test_projection_and_geometry),
         cmocka_unit_test(test_polygon_policies),
         cmocka_unit_test(test_native_fft),
+        cmocka_unit_test(test_spherical_harmonics),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);
 }

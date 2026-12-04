@@ -2,6 +2,7 @@
 
 #include <sulfur/audio/ambisonics.h>
 #include <sulfur/math/arithmetic.h>
+#include <sulfur/math/spherical_harmonics.h>
 
 #include <math.h>
 #include <string.h>
@@ -11,21 +12,6 @@ enum { DESIGN_POINTS = 2702 };
 static const double golden_angle_degrees = 137.50776405003785;
 static const double max_energy_spread_degrees = 137.9;
 static const double max_energy_order_offset = 1.51;
-
-static double legendre_polynomial(uint32_t degree, double x)
-{
-    double previous = 1.0;
-    double current = x;
-    if (degree == 0U) {
-        return previous;
-    }
-    for (uint32_t band = 2U; band <= degree; band++) {
-        double next = ((double)(2U * band - 1U) * x * current - (double)(band - 1U) * previous) / (double)band;
-        previous = current;
-        current = next;
-    }
-    return current;
-}
 
 void design_direction(uint32_t point, uint32_t point_count, double *azimuth_degrees, double *elevation_degrees)
 {
@@ -37,7 +23,9 @@ void design_direction(uint32_t point, uint32_t point_count, double *azimuth_degr
 double ambisonics_max_energy_weight(uint32_t band, uint32_t order)
 {
     double spread = sulfur_math_deg_to_rad_f64(max_energy_spread_degrees / ((double)order + max_energy_order_offset));
-    return legendre_polynomial(band, cos(spread));
+    double weight = 0.0;
+    sulfur_legendre_polynomial_f64(band, cos(spread), &weight);
+    return weight;
 }
 
 static double lowest_layer_elevation(const sulfur_audio_layout *layout)

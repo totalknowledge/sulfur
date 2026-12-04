@@ -445,7 +445,7 @@ bazel build --config=release //examples/scheduler:rotation
 
 Use `<sulfur/math.h>` with either public Bazel target.
 
-- `//:sulfur_math_native` provides context-free arithmetic, vectors, fixed matrices, dynamic matrix storage and native operations such as inversion, single power-of-two FFTs, quaternions, transformations, coordinate systems and reference frames, curves, scalar intersections, and native mesh geometry. It links the same Math Core and Geometry archives used by the full target. The previous `//:sulfur_math_curves` label is a compatibility alias.
+- `//:sulfur_math_native` provides context-free arithmetic, vectors, fixed matrices, dynamic matrix storage and native operations such as inversion, single power-of-two FFTs, windowed-sinc FIR kernel design, Legendre polynomials, real spherical harmonics and their rotation matrices, quaternions, transformations, coordinate systems and reference frames, curves, scalar intersections, and native mesh geometry. It links the same Math Core and Geometry archives used by the full target. The previous `//:sulfur_math_curves` label is a compatibility alias.
 - `//:sulfur` provides the full Math API, including context-taking operations even when the caller opts into their native path by passing a null context. It owns bulk dispatch, the scheduler-enabled geometry operations, numerical solvers, reductions, and Math/Physics. Device, Compute, GPU memory and Scheduler are dependencies of the full target, through the existing execution runtime.
 
 The common Math status enum and messages live in `<sulfur/status.h>`. The device header still exposes them. Include `<sulfur/device.h>` explicitly for Device APIs. Individual Math headers can also be included directly from C23 or C++.

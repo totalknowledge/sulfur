@@ -103,5 +103,6 @@ sulfur_status sulfur_math_last_diagnostics(const sulfur_math_context *context,
 #include <sulfur/math/ode.h>
 #include <sulfur/math/compaction.h>
 #include <sulfur/math/hash.h>
+#include <sulfur/math/spherical_harmonics.h>
 
 #endif
