@@ -229,6 +229,7 @@ cc_library(
         "src/audio/layout.c",
         "src/audio/listener.c",
         "src/audio/mixer.c",
+        "src/audio/renderer/decoder.c",
         "src/audio/renderer/motion.c",
         "src/audio/renderer/renderer.c",
         "src/audio/renderer/renderer_internal.h",

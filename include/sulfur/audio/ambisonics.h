@@ -38,6 +38,8 @@ sulfur_status sulfur_audio_ambisonics_rotate(const sulfur_audio_ambisonics_rotat
                                              float output[SULFUR_AUDIO_MAX_CHANNELS]);
 sulfur_status sulfur_audio_ambisonics_rotate_view(const sulfur_audio_ambisonics_rotation *rotation,
                                                   const sulfur_audio_buffer_view *field);
+sulfur_status sulfur_audio_ambisonics_decoder_matrix(const sulfur_audio_layout *layout, uint32_t order,
+                                                     float *matrix, size_t matrix_count);
 
 sulfur_status sulfur_audio_element_create_scene_based(sulfur_audio_sound *sound,
                                                       sulfur_audio_ambisonics_normalization normalization,

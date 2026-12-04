@@ -1,4 +1,4 @@
-#include <sulfur/audio.h>
+#include <sulfur/audio/ambisonics.h>
 
 #include <math.h>
 #include <setjmp.h>
@@ -448,6 +448,182 @@ static void test_height_downmix(void **state)
     sulfur_audio_sound_destroy(bed);
 }
 
+static void decoded_energy(const sulfur_audio_layout *layout, const float *matrix, uint32_t order, double azimuth,
+                           double elevation, double *energy, double direction[3])
+{
+    uint32_t channel_count = (order + 1U) * (order + 1U);
+    float harmonics[SULFUR_AUDIO_MAX_CHANNELS];
+    assert_int_equal(sulfur_audio_ambisonics_encode(order, SULFUR_AUDIO_AMBISONICS_SN3D, azimuth, elevation,
+                                                    harmonics),
+                     SULFUR_STATUS_SUCCESS);
+    *energy = 0.0;
+    direction[0] = direction[1] = direction[2] = 0.0;
+    for (uint32_t speaker = 0U; speaker < layout->speaker_count; speaker++) {
+        double gain = 0.0;
+        for (uint32_t channel = 0U; channel < channel_count; channel++) {
+            gain += (double)matrix[speaker * channel_count + channel] * harmonics[channel];
+        }
+        double power = gain * gain;
+        double a = layout->speakers[speaker].azimuth_degrees * pi / 180.0;
+        double e = layout->speakers[speaker].elevation_degrees * pi / 180.0;
+        *energy += power;
+        direction[0] += power * cos(a) * cos(e);
+        direction[1] += power * sin(a) * cos(e);
+        direction[2] += power * sin(e);
+    }
+}
+
+static void test_ambisonic_decoder(void **state)
+{
+    (void)state;
+    sulfur_audio_layout layout = standard_layout(SULFUR_AUDIO_LAYOUT_7_1_4);
+    static float matrix[12 * 64];
+    assert_int_equal(sulfur_audio_ambisonics_decoder_matrix(&layout, 3U, matrix, 12U * 16U), SULFUR_STATUS_SUCCESS);
+    for (uint32_t channel = 0U; channel < 16U; channel++) {
+        assert_float_equal(matrix[3U * 16U + channel], 0.0f, 0.0f);
+    }
+    double lowest = 1e9;
+    double highest = 0.0;
+    for (double azimuth = -180.0; azimuth < 180.0; azimuth += 15.0) {
+        for (double elevation = 0.0; elevation <= 60.0; elevation += 15.0) {
+            double energy = 0.0;
+            double direction[3];
+            decoded_energy(&layout, matrix, 3U, azimuth, elevation, &energy, direction);
+            lowest = fmin(lowest, energy);
+            highest = fmax(highest, energy);
+            double a = azimuth * pi / 180.0;
+            double e = elevation * pi / 180.0;
+            double length = sqrt(direction[0] * direction[0] + direction[1] * direction[1] +
+                                 direction[2] * direction[2]);
+            double cosine = (direction[0] * cos(a) * cos(e) + direction[1] * sin(a) * cos(e) +
+                             direction[2] * sin(e)) /
+                            length;
+            assert_true(cosine > cos(25.0 * pi / 180.0));
+        }
+    }
+    assert_true(10.0 * log10(highest / lowest) < 3.0);
+
+    double energy = 0.0;
+    double direction[3];
+    decoded_energy(&layout, matrix, 3U, 30.0, 0.0, &energy, direction);
+    float largest = 0.0f;
+    uint32_t loudest = 0U;
+    float harmonics[SULFUR_AUDIO_MAX_CHANNELS];
+    sulfur_audio_ambisonics_encode(3U, SULFUR_AUDIO_AMBISONICS_SN3D, 30.0, 0.0, harmonics);
+    for (uint32_t speaker = 0U; speaker < 12U; speaker++) {
+        float gain = 0.0f;
+        for (uint32_t channel = 0U; channel < 16U; channel++) {
+            gain += matrix[speaker * 16U + channel] * harmonics[channel];
+        }
+        if (gain > largest) {
+            largest = gain;
+            loudest = speaker;
+        }
+    }
+    assert_int_equal(loudest, 0U);
+
+    assert_int_equal(sulfur_audio_ambisonics_decoder_matrix(&layout, 3U, matrix, 12U * 16U - 1U),
+                     SULFUR_STATUS_INVALID_RANGE);
+    assert_int_equal(sulfur_audio_ambisonics_decoder_matrix(&layout, 8U, matrix, 12U * 81U),
+                     SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_audio_ambisonics_decoder_matrix(NULL, 1U, matrix, 64U), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_audio_ambisonics_decoder_matrix(&layout, 1U, NULL, 64U), SULFUR_STATUS_INVALID_ARGUMENT);
+}
+
+static sulfur_audio_sound *encoded_sound(uint32_t order, sulfur_audio_ambisonics_normalization normalization,
+                                         double azimuth, double elevation, float level)
+{
+    uint32_t channel_count = (order + 1U) * (order + 1U);
+    float harmonics[SULFUR_AUDIO_MAX_CHANNELS];
+    assert_int_equal(sulfur_audio_ambisonics_encode(order, normalization, azimuth, elevation, harmonics),
+                     SULFUR_STATUS_SUCCESS);
+    static float samples[SULFUR_AUDIO_MAX_CHANNELS * 1024];
+    for (uint32_t channel = 0U; channel < channel_count; channel++) {
+        for (size_t frame = 0U; frame < 1024U; frame++) {
+            samples[channel * 1024U + frame] = level * harmonics[channel];
+        }
+    }
+    sulfur_audio_format format = planar_format(channel_count);
+    for (uint32_t channel = 0U; channel < channel_count; channel++) {
+        format.channels[channel] = SULFUR_AUDIO_CHANNEL_UNPOSITIONED;
+    }
+    return samples_sound(&format, samples, 1024U);
+}
+
+static uint32_t loudest_speaker(const float *output, uint32_t speaker_count, size_t frame)
+{
+    uint32_t loudest = 0U;
+    for (uint32_t speaker = 1U; speaker < speaker_count; speaker++) {
+        if (fabsf(output[speaker * BLOCK_FRAMES + frame]) > fabsf(output[loudest * BLOCK_FRAMES + frame])) {
+            loudest = speaker;
+        }
+    }
+    return loudest;
+}
+
+static void test_scene_rendering(void **state)
+{
+    (void)state;
+    sulfur_audio_layout layout = standard_layout(SULFUR_AUDIO_LAYOUT_7_1_4);
+    sulfur_audio_sound *front = encoded_sound(3U, SULFUR_AUDIO_AMBISONICS_SN3D, 0.0, 0.0, 0.5f);
+    sulfur_audio_sound *front_n3d = encoded_sound(3U, SULFUR_AUDIO_AMBISONICS_N3D, 0.0, 0.0, 0.5f);
+    sulfur_audio_element *field = NULL;
+    sulfur_audio_element *field_n3d = NULL;
+    assert_int_equal(sulfur_audio_element_create_scene_based(front, SULFUR_AUDIO_AMBISONICS_SN3D, &field),
+                     SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_element_create_scene_based(front_n3d, SULFUR_AUDIO_AMBISONICS_N3D, &field_n3d),
+                     SULFUR_STATUS_SUCCESS);
+    sulfur_audio_renderer *renderer = NULL;
+    sulfur_audio_renderer *other = NULL;
+    assert_int_equal(sulfur_audio_renderer_create(&layout, SAMPLE_RATE, 2U, &renderer), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_renderer_create(&layout, SAMPLE_RATE, 2U, &other), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_renderer_add(renderer, field), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_renderer_add(other, field_n3d), SULFUR_STATUS_SUCCESS);
+    static float output[12 * BLOCK_FRAMES];
+    static float compared[12 * BLOCK_FRAMES];
+    render_planar(renderer, 0U, output, BLOCK_FRAMES);
+    render_planar(other, 0U, compared, BLOCK_FRAMES);
+    assert_int_equal(loudest_speaker(output, 12U, 0U), 2U);
+    for (size_t index = 0U; index < 12U * BLOCK_FRAMES; index++) {
+        assert_float_equal(output[index], compared[index], 1e-5);
+    }
+
+    sulfur_quatd left_turn = {.y = sin(pi / 4.0), .w = cos(pi / 4.0)};
+    assert_int_equal(sulfur_audio_element_set_orientation(field, left_turn), SULFUR_STATUS_SUCCESS);
+    render_planar(renderer, BLOCK_FRAMES, output, BLOCK_FRAMES);
+    assert_int_equal(loudest_speaker(output, 12U, BLOCK_FRAMES - 1U), 4U);
+    assert_int_equal(loudest_speaker(output, 12U, 0U), 2U);
+    render_planar(renderer, 2U * BLOCK_FRAMES, output, BLOCK_FRAMES);
+    assert_int_equal(loudest_speaker(output, 12U, 0U), 4U);
+    assert_float_equal(output[3U * BLOCK_FRAMES], 0.0f, 0.0f);
+    sulfur_audio_renderer_destroy(other);
+    sulfur_audio_renderer_destroy(renderer);
+
+    sulfur_audio_sound *omni = encoded_sound(0U, SULFUR_AUDIO_AMBISONICS_SN3D, 0.0, 0.0, 0.5f);
+    sulfur_audio_element *omni_field = NULL;
+    assert_int_equal(sulfur_audio_element_create_scene_based(omni, SULFUR_AUDIO_AMBISONICS_SN3D, &omni_field),
+                     SULFUR_STATUS_SUCCESS);
+    sulfur_audio_layout surround = standard_layout(SULFUR_AUDIO_LAYOUT_5_1);
+    assert_int_equal(sulfur_audio_renderer_create(&surround, SAMPLE_RATE, 1U, &renderer), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_renderer_add(renderer, omni_field), SULFUR_STATUS_SUCCESS);
+    static float surround_output[6 * BLOCK_FRAMES];
+    render_planar(renderer, 0U, surround_output, BLOCK_FRAMES);
+    double total = 0.0;
+    for (uint32_t speaker = 0U; speaker < 6U; speaker++) {
+        float sample = surround_output[speaker * BLOCK_FRAMES];
+        total += (double)sample * sample;
+        assert_true(speaker == 3U ? sample == 0.0f : sample > 0.0f);
+    }
+    assert_float_equal(total, 0.25, 1e-4);
+    sulfur_audio_renderer_destroy(renderer);
+    sulfur_audio_element_destroy(omni_field);
+    sulfur_audio_sound_destroy(omni);
+    sulfur_audio_element_destroy(field_n3d);
+    sulfur_audio_element_destroy(field);
+    sulfur_audio_sound_destroy(front_n3d);
+    sulfur_audio_sound_destroy(front);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
@@ -457,6 +633,8 @@ int main(void)
         cmocka_unit_test(test_immersive_layouts),
         cmocka_unit_test(test_frontal_height_layers),
         cmocka_unit_test(test_height_downmix),
+        cmocka_unit_test(test_ambisonic_decoder),
+        cmocka_unit_test(test_scene_rendering),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);
 }

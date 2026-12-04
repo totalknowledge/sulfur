@@ -3604,6 +3604,37 @@ listener until then):
 - A sound with `spatialize` false keeps its attenuation but is placed at
   distance 0, so it plays from every speaker equally.
 
+### Scene-based loudspeaker rendering
+
+The renderer also takes scene-based elements and decodes them to its
+loudspeakers, as the EAR HOA renderer that OAR uses does, with all-round
+Ambisonics decoding (AllRAD). `sulfur_audio_ambisonics_decoder_matrix`
+returns the same decoder for a layout and order, one row of channel gains per
+speaker:
+
+- 2702 virtual sources on a Fibonacci sphere, a near-uniform design that
+  integrates spherical harmonics to seventh order, are panned onto the
+  layout with `sulfur_audio_layout_pan`, so the decoder inherits its layers,
+  frontal-layer rule and VBAP.
+- Virtual sources below the lowest speaker layer fade out toward straight
+  down, as if they reached an imaginary speaker underneath whose signal is
+  discarded. Sources above the top layer are kept on it.
+- Each order is weighted for maximum energy vector length (max-rE),
+  `Pₙ(cos(137.9° / (N + 1.51)))`, and the decoder is scaled so that a sound
+  field averaged over every direction keeps its energy.
+- LFE speakers receive nothing.
+
+A front source in third order on 7.1.4 is loudest from the center, its
+energy varies by less than 3 dB around the upper hemisphere, and its energy
+vector points within 25° of the source.
+
+The renderer computes the decoders for every order from 0 to 7 when it is
+created, so adding a scene-based element stays real-time safe. Each block it
+multiplies the field by the decoder of the element's order, after turning it
+by the element's orientation and converting N3D to SN3D, and scales it by the
+element gain. A change of gain or orientation ramps every speaker gain across
+the block. An order 0 field plays equally from every directional speaker.
+
 ### Motion and Doppler
 
 `sulfur_audio_renderer_enable_motion` gives every object-based element a
@@ -3922,8 +3953,8 @@ of sources, processing graphs and spatial sound. Format adapters translate
 IAMF and X3D into the shared Audio representations. Sulfur will not build a
 separate audio engine for any format. Channel-based and object-based
 elements, BS.2051 loudspeaker layouts and their loudspeaker renderers are
-implemented. Scene-based audio, binaural rendering, and the IAMF and X3D
-adapters are planned.
+implemented, and so are scene-based Ambisonics elements and their loudspeaker
+decoding. Binaural rendering and the IAMF and X3D adapters are planned.
 
 ### Real-time execution
 

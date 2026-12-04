@@ -19,4 +19,9 @@ void motion_line_reset(motion_line *line);
 void motion_line_process(motion_line *line, const float *input, float *output, size_t frames,
                          double target_delay_frames);
 
+double ambisonics_max_energy_weight(uint32_t band, uint32_t order);
+sulfur_status ambisonics_decoder_accumulate(const sulfur_audio_layout *layout, uint32_t order, float *panning);
+void ambisonics_decoder_from_panning(const sulfur_audio_layout *layout, const float *panning,
+                                     uint32_t panning_order, uint32_t order, float *matrix);
+
 #endif
