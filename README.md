@@ -4201,6 +4201,19 @@ reorders channels whose positions match a Vorbis order, and writes variable
 bitrate audio from `quality`, which maps to Vorbis quality -0.1 to 1.0 with a
 default of 0.4, or managed bitrate audio from `bitrate`.
 
+`//:sulfur_format_audio_opus` with `<sulfur/format/audio/opus.h>` reads and
+writes Ogg Opus (RFC 7845) through libopus, opusfile and libopusenc
+(BSD-3-Clause). `sulfur_audio_opus_codec` decodes interleaved `F32` at
+48 kHz, as Opus always does, applies the pre-skip and output gain, and seeks
+to an exact frame. Channel mapping families 0 and 1 carry one to eight
+channels in the Vorbis order; families 2, 3 and 255 return
+`SULFUR_STATUS_UNSUPPORTED`. Encoding takes any input rate, which libopusenc
+resamples, chooses the bitrate automatically, from `bitrate`, or from
+`quality` as 6 to 128 kbit/s per channel, and accepts the channel sets of the
+Vorbis order. Opus decoders predict band energies from earlier packets, so
+the first frames after a seek can differ slightly in level from continuous
+decoding.
+
 ```bash
 bazel test //tests/unit/format:audio_test
 ```
