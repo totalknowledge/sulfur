@@ -211,6 +211,7 @@ cc_library(
         "src/audio/destination.c",
         "src/audio/element.c",
         "src/audio/format.c",
+        "src/audio/graph/channel.c",
         "src/audio/graph/graph.c",
         "src/audio/graph/graph_internal.h",
         "src/audio/graph/param.c",

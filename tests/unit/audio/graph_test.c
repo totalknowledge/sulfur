@@ -490,6 +490,167 @@ static void test_param_connections(void **state)
     sulfur_audio_graph_destroy(graph);
 }
 
+
+static void render_stereo(sulfur_audio_graph *graph, uint64_t frame, float *samples, size_t frames)
+{
+    sulfur_audio_buffer_view view = {.format = stereo_format(), .planes = {samples}, .frames = frames};
+    assert_int_equal(sulfur_audio_graph_render(graph, frame, &view), SULFUR_STATUS_SUCCESS);
+}
+
+static sulfur_audio_node *surround_merger(sulfur_audio_graph *graph)
+{
+    sulfur_audio_node *merger = NULL;
+    assert_int_equal(sulfur_audio_graph_create_merger(graph, 6U, &merger), SULFUR_STATUS_SUCCESS);
+    for (uint32_t channel = 0U; channel < 6U; channel++) {
+        sulfur_audio_node *constant = started_constant(graph, (float)(channel + 1U));
+        assert_int_equal(sulfur_audio_node_connect(constant, 0U, merger, channel), SULFUR_STATUS_SUCCESS);
+    }
+    return merger;
+}
+
+static void test_channel_mixing(void **state)
+{
+    (void)state;
+    sulfur_audio_graph_desc desc = {
+        .format = stereo_format(),
+        .channel_capacity = 8U,
+        .node_capacity = 12U,
+        .connection_capacity = 16U,
+    };
+    sulfur_audio_graph *graph = NULL;
+    assert_int_equal(sulfur_audio_graph_create(&desc, &graph), SULFUR_STATUS_SUCCESS);
+    sulfur_audio_node *output = output_of(graph);
+    sulfur_audio_node *merger = surround_merger(graph);
+    sulfur_audio_node_info info;
+    sulfur_audio_node_get_info(merger, &info);
+    assert_int_equal(info.kind, SULFUR_AUDIO_NODE_CHANNEL_MERGER);
+    assert_int_equal(info.input_count, 6U);
+    assert_int_equal(sulfur_audio_node_connect(merger, 0U, output, 0U), SULFUR_STATUS_SUCCESS);
+    float samples[2 * 128];
+    render_stereo(graph, 0U, samples, 128U);
+    const float half_power = 0.70710678f;
+    assert_float_equal(samples[0], 1.0f + half_power * (3.0f + 5.0f), 1e-5f);
+    assert_float_equal(samples[1], 2.0f + half_power * (3.0f + 6.0f), 1e-5f);
+
+    sulfur_audio_channel_config config;
+    assert_int_equal(sulfur_audio_node_get_channel_config(output, &config), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(config.channel_count, 2U);
+    assert_int_equal(config.mode, SULFUR_AUDIO_CHANNELS_EXPLICIT);
+    config.interpretation = SULFUR_AUDIO_INTERPRETATION_DISCRETE;
+    assert_int_equal(sulfur_audio_node_set_channel_config(output, &config), SULFUR_STATUS_SUCCESS);
+    render_stereo(graph, 128U, samples, 128U);
+    assert_true(samples[0] == 1.0f);
+    assert_true(samples[1] == 2.0f);
+    config.channel_count = 3U;
+    assert_int_equal(sulfur_audio_node_set_channel_config(output, &config), SULFUR_STATUS_UNSUPPORTED);
+    config.channel_count = 2U;
+    config.mode = SULFUR_AUDIO_CHANNELS_MAX;
+    assert_int_equal(sulfur_audio_node_set_channel_config(output, &config), SULFUR_STATUS_UNSUPPORTED);
+    assert_int_equal(sulfur_audio_node_disconnect(merger, 0U, output, 0U), SULFUR_STATUS_SUCCESS);
+
+    sulfur_audio_node *splitter = NULL;
+    assert_int_equal(sulfur_audio_graph_create_splitter(graph, 6U, &splitter), SULFUR_STATUS_SUCCESS);
+    sulfur_audio_node_get_info(splitter, &info);
+    assert_int_equal(info.kind, SULFUR_AUDIO_NODE_CHANNEL_SPLITTER);
+    assert_int_equal(info.output_count, 6U);
+    assert_int_equal(sulfur_audio_node_get_channel_config(splitter, &config), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(config.interpretation, SULFUR_AUDIO_INTERPRETATION_DISCRETE);
+    config.channel_count = 2U;
+    assert_int_equal(sulfur_audio_node_set_channel_config(splitter, &config), SULFUR_STATUS_UNSUPPORTED);
+    assert_int_equal(sulfur_audio_node_connect(merger, 0U, splitter, 0U), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_node_connect(splitter, 3U, output, 0U), SULFUR_STATUS_SUCCESS);
+    render_stereo(graph, 256U, samples, 128U);
+    assert_true(samples[0] == 4.0f);
+    assert_true(samples[1] == 0.0f);
+    config = (sulfur_audio_channel_config){2U, SULFUR_AUDIO_CHANNELS_EXPLICIT, SULFUR_AUDIO_INTERPRETATION_SPEAKERS};
+    assert_int_equal(sulfur_audio_node_set_channel_config(output, &config), SULFUR_STATUS_SUCCESS);
+    render_stereo(graph, 384U, samples, 128U);
+    assert_true(samples[0] == 4.0f);
+    assert_true(samples[1] == 4.0f);
+    assert_int_equal(sulfur_audio_node_disconnect(splitter, 3U, output, 0U), SULFUR_STATUS_SUCCESS);
+
+    sulfur_audio_node *selector = NULL;
+    assert_int_equal(sulfur_audio_graph_create_selector(graph, 2U, &selector), SULFUR_STATUS_SUCCESS);
+    sulfur_audio_node_get_info(selector, &info);
+    assert_int_equal(info.kind, SULFUR_AUDIO_NODE_CHANNEL_SELECTOR);
+    assert_int_equal(sulfur_audio_node_connect(merger, 0U, selector, 0U), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_node_connect(selector, 0U, output, 0U), SULFUR_STATUS_SUCCESS);
+    render_stereo(graph, 512U, samples, 128U);
+    assert_true(samples[0] == 3.0f);
+    assert_int_equal(sulfur_audio_node_select_channel(selector, 5U), SULFUR_STATUS_SUCCESS);
+    render_stereo(graph, 640U, samples, 128U);
+    assert_true(samples[0] == 6.0f);
+    assert_int_equal(sulfur_audio_node_select_channel(selector, 7U), SULFUR_STATUS_SUCCESS);
+    render_stereo(graph, 768U, samples, 128U);
+    assert_true(samples[0] == 0.0f);
+    assert_int_equal(sulfur_audio_node_select_channel(selector, 0U), SULFUR_STATUS_SUCCESS);
+    config = (sulfur_audio_channel_config){2U, SULFUR_AUDIO_CHANNELS_CLAMPED_MAX, SULFUR_AUDIO_INTERPRETATION_SPEAKERS};
+    assert_int_equal(sulfur_audio_node_set_channel_config(selector, &config), SULFUR_STATUS_SUCCESS);
+    render_stereo(graph, 896U, samples, 128U);
+    assert_float_equal(samples[0], 1.0f + half_power * (3.0f + 5.0f), 1e-5f);
+    config.mode = SULFUR_AUDIO_CHANNELS_EXPLICIT;
+    config.channel_count = 1U;
+    assert_int_equal(sulfur_audio_node_set_channel_config(selector, &config), SULFUR_STATUS_SUCCESS);
+    render_stereo(graph, 1024U, samples, 128U);
+    assert_float_equal(samples[0], half_power * 3.0f + 3.0f + 0.5f * 11.0f, 1e-5f);
+
+    assert_int_equal(sulfur_audio_node_select_channel(selector, 8U), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_audio_node_select_channel(merger, 0U), SULFUR_STATUS_UNSUPPORTED);
+    config.channel_count = 0U;
+    assert_int_equal(sulfur_audio_node_set_channel_config(selector, &config), SULFUR_STATUS_INVALID_ARGUMENT);
+    config.channel_count = 9U;
+    assert_int_equal(sulfur_audio_node_set_channel_config(selector, &config), SULFUR_STATUS_INVALID_ARGUMENT);
+    config.channel_count = 1U;
+    config.mode = (sulfur_audio_channel_count_mode)0;
+    assert_int_equal(sulfur_audio_node_set_channel_config(selector, &config), SULFUR_STATUS_INVALID_ARGUMENT);
+    config.mode = SULFUR_AUDIO_CHANNELS_MAX;
+    config.interpretation = (sulfur_audio_channel_interpretation)0;
+    assert_int_equal(sulfur_audio_node_set_channel_config(selector, &config), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_audio_node_get_channel_config(NULL, &config), SULFUR_STATUS_INVALID_ARGUMENT);
+    sulfur_audio_node *invalid = NULL;
+    assert_int_equal(sulfur_audio_graph_create_splitter(graph, 0U, &invalid), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_audio_graph_create_merger(graph, 9U, &invalid), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_audio_graph_create_selector(graph, 8U, &invalid), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_audio_graph_create_selector(NULL, 0U, &invalid), SULFUR_STATUS_INVALID_ARGUMENT);
+    sulfur_audio_graph_destroy(graph);
+}
+
+static void test_speaker_up_mixing(void **state)
+{
+    (void)state;
+    sulfur_audio_graph *graph = create_graph(stereo_format(), 2U, 2U);
+    sulfur_audio_node *constant = started_constant(graph, 0.25f);
+    assert_int_equal(sulfur_audio_node_connect(constant, 0U, output_of(graph), 0U), SULFUR_STATUS_SUCCESS);
+    float samples[2 * 64];
+    render_stereo(graph, 0U, samples, 64U);
+    for (size_t index = 0U; index < 128U; index++) {
+        assert_true(samples[index] == 0.25f);
+    }
+    sulfur_audio_graph_destroy(graph);
+
+    graph = create_graph(mono_format(), 2U, 2U);
+    sulfur_audio_format format = stereo_format();
+    float stereo[4] = {1.0f, 3.0f, 1.0f, 3.0f};
+    sulfur_audio_buffer_view view = {.format = format, .planes = {stereo}, .frames = 2U};
+    sulfur_audio_resource *resource = NULL;
+    assert_int_equal(sulfur_audio_resource_create(&view, &resource), SULFUR_STATUS_SUCCESS);
+    sulfur_audio_sound *sound = NULL;
+    assert_int_equal(sulfur_audio_sound_create(resource, &sound), SULFUR_STATUS_SUCCESS);
+    sulfur_audio_resource_destroy(resource);
+    assert_int_equal(sulfur_audio_sound_set_looping(sound, true), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_sound_start(sound, 0U), SULFUR_STATUS_SUCCESS);
+    sulfur_audio_node *node = NULL;
+    assert_int_equal(sulfur_audio_graph_create_sound(graph, sound, &node), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_node_connect(node, 0U, output_of(graph), 0U), SULFUR_STATUS_SUCCESS);
+    float mono[64];
+    render_mono(graph, 0U, mono, 64U);
+    for (size_t index = 0U; index < 64U; index++) {
+        assert_true(mono[index] == 2.0f);
+    }
+    sulfur_audio_graph_destroy(graph);
+    sulfur_audio_sound_destroy(sound);
+}
+
 static void test_allocation_failure(void **state)
 {
     (void)state;
@@ -539,6 +700,8 @@ int main(void)
         cmocka_unit_test(test_node_lifecycle),
         cmocka_unit_test(test_param_automation),
         cmocka_unit_test(test_param_connections),
+        cmocka_unit_test(test_channel_mixing),
+        cmocka_unit_test(test_speaker_up_mixing),
         cmocka_unit_test(test_allocation_failure),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);

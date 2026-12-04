@@ -8,6 +8,12 @@
 #define GRAPH_NO_EDGE UINT32_MAX
 #define GRAPH_NO_PARAM UINT32_MAX
 
+enum {
+    GRAPH_LOCK_COUNT = 1U,
+    GRAPH_LOCK_MODE = 2U,
+    GRAPH_LOCK_INTERPRETATION = 4U,
+};
+
 typedef struct graph_port {
     float *samples;
     uint32_t channel_count;
@@ -78,6 +84,7 @@ typedef enum graph_command_type {
     GRAPH_COMMAND_PARAM_CANCEL,
     GRAPH_COMMAND_START,
     GRAPH_COMMAND_STOP,
+    GRAPH_COMMAND_CHANNELS,
     GRAPH_COMMAND_NODE,
 } graph_command_type;
 
@@ -87,6 +94,7 @@ typedef struct graph_command {
     uint32_t edge;
     uint32_t index;
     graph_event event;
+    sulfur_audio_channel_config channels;
     double values[4];
     void *object;
 } graph_command;
@@ -112,6 +120,9 @@ struct sulfur_audio_node {
     graph_port *outputs;
     graph_param *params;
     uint32_t param_count;
+    sulfur_audio_channel_config control_channels;
+    sulfur_audio_channel_config channels;
+    uint32_t channel_locks;
     bool scheduled;
     graph_schedule control_schedule;
     graph_schedule schedule;
@@ -174,6 +185,11 @@ float *graph_channel(const sulfur_audio_graph *graph, const graph_port *port, ui
 void graph_silence(const sulfur_audio_graph *graph, graph_port *port, uint32_t channel_count);
 graph_param *graph_find_param(const sulfur_audio_node *node, sulfur_audio_param name);
 void graph_mix_to_mono(const sulfur_audio_graph *graph, const graph_port *source, float *destination);
+void graph_mix_add(const sulfur_audio_graph *graph, const graph_port *source, graph_port *destination,
+                   sulfur_audio_channel_interpretation interpretation);
+void graph_gather_input(sulfur_audio_node *node, graph_port *port);
+void graph_node_lock_channels(sulfur_audio_node *node, uint32_t channel_count, sulfur_audio_channel_count_mode mode,
+                              uint32_t locks);
 
 void graph_timeline_reset(graph_timeline *timeline, float value);
 void graph_timeline_advance(graph_timeline *timeline, uint64_t frame);

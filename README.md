@@ -3236,6 +3236,31 @@ adds a node's output, mixed down to mono, to a parameter sample by sample,
 and `sulfur_audio_node_disconnect_param` removes it. A node or parameter a
 node does not have returns `SULFUR_STATUS_UNSUPPORTED`.
 
+Each node mixes the connections into its inputs with Web Audio channel rules,
+set with `sulfur_audio_node_set_channel_config` and read with
+`sulfur_audio_node_get_channel_config`. A `sulfur_audio_channel_config` holds
+a `channel_count` and a count mode: `SULFUR_AUDIO_CHANNELS_MAX` uses the
+largest connection, `CLAMPED_MAX` limits that to `channel_count`, and
+`EXPLICIT` always uses `channel_count`. With
+`SULFUR_AUDIO_INTERPRETATION_SPEAKERS`, mono, stereo, quad (L, R, SL, SR) and
+5.1 (L, R, C, LFE, SL, SR) mix up and down with the Web Audio speaker
+equations, such as stereo to mono at half of each side and 5.1 to stereo with
+center and surrounds at -3 dB; other counts, and
+`SULFUR_AUDIO_INTERPRETATION_DISCRETE`, copy channels by index and fill or
+drop the rest. Nodes start at 2 channels, `MAX` and speakers, and the output
+node is fixed at the output format's channel count with `EXPLICIT`, so its
+channels follow the format's order. A setting a node fixes returns
+`SULFUR_STATUS_UNSUPPORTED`.
+
+`sulfur_audio_graph_create_splitter` adds a `SULFUR_AUDIO_NODE_CHANNEL_SPLITTER`
+with one mono output per input channel, read discretely.
+`sulfur_audio_graph_create_merger` adds a `SULFUR_AUDIO_NODE_CHANNEL_MERGER`
+whose inputs are each mixed to mono and become the channels of its one
+output. `sulfur_audio_graph_create_selector` adds the X3D `ChannelSelector`,
+`SULFUR_AUDIO_NODE_CHANNEL_SELECTOR`, which outputs one channel of its input,
+or silence when the input has fewer channels;
+`sulfur_audio_node_select_channel` changes the channel.
+
 One control thread creates nodes and changes connections while one real-time
 thread renders. Changes, including node removal, scheduling and
 parameter automation, travel to the renderer through a fixed-size,

@@ -19,7 +19,27 @@ typedef enum sulfur_audio_node_kind {
     SULFUR_AUDIO_NODE_OUTPUT = 1,
     SULFUR_AUDIO_NODE_SOUND,
     SULFUR_AUDIO_NODE_CONSTANT,
+    SULFUR_AUDIO_NODE_CHANNEL_SPLITTER,
+    SULFUR_AUDIO_NODE_CHANNEL_MERGER,
+    SULFUR_AUDIO_NODE_CHANNEL_SELECTOR,
 } sulfur_audio_node_kind;
+
+typedef enum sulfur_audio_channel_count_mode {
+    SULFUR_AUDIO_CHANNELS_MAX = 1,
+    SULFUR_AUDIO_CHANNELS_CLAMPED_MAX,
+    SULFUR_AUDIO_CHANNELS_EXPLICIT,
+} sulfur_audio_channel_count_mode;
+
+typedef enum sulfur_audio_channel_interpretation {
+    SULFUR_AUDIO_INTERPRETATION_SPEAKERS = 1,
+    SULFUR_AUDIO_INTERPRETATION_DISCRETE,
+} sulfur_audio_channel_interpretation;
+
+typedef struct sulfur_audio_channel_config {
+    uint32_t channel_count;
+    sulfur_audio_channel_count_mode mode;
+    sulfur_audio_channel_interpretation interpretation;
+} sulfur_audio_channel_config;
 
 typedef enum sulfur_audio_param {
     SULFUR_AUDIO_PARAM_OFFSET = 1,
@@ -66,9 +86,18 @@ sulfur_status sulfur_audio_graph_create_sound(sulfur_audio_graph *graph, sulfur_
                                               sulfur_audio_node **node);
 
 sulfur_status sulfur_audio_graph_create_constant(sulfur_audio_graph *graph, sulfur_audio_node **node);
+sulfur_status sulfur_audio_graph_create_splitter(sulfur_audio_graph *graph, uint32_t output_count,
+                                                 sulfur_audio_node **node);
+sulfur_status sulfur_audio_graph_create_merger(sulfur_audio_graph *graph, uint32_t input_count,
+                                               sulfur_audio_node **node);
+sulfur_status sulfur_audio_graph_create_selector(sulfur_audio_graph *graph, uint32_t channel,
+                                                 sulfur_audio_node **node);
 
 sulfur_status sulfur_audio_node_destroy(sulfur_audio_node *node);
 sulfur_status sulfur_audio_node_get_info(const sulfur_audio_node *node, sulfur_audio_node_info *info);
+sulfur_status sulfur_audio_node_set_channel_config(sulfur_audio_node *node, const sulfur_audio_channel_config *config);
+sulfur_status sulfur_audio_node_get_channel_config(const sulfur_audio_node *node, sulfur_audio_channel_config *config);
+sulfur_status sulfur_audio_node_select_channel(sulfur_audio_node *node, uint32_t channel);
 sulfur_status sulfur_audio_node_connect(sulfur_audio_node *source, uint32_t output, sulfur_audio_node *destination,
                                         uint32_t input);
 sulfur_status sulfur_audio_node_disconnect(sulfur_audio_node *source, uint32_t output,

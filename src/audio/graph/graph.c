@@ -44,6 +44,12 @@ sulfur_status graph_node_create(sulfur_audio_graph *graph, const graph_node_type
     created->input_count = input_count;
     created->output_count = output_count;
     atomic_init(&created->playback_state, SULFUR_AUDIO_SOUND_STOPPED);
+    created->channels = (sulfur_audio_channel_config){
+        .channel_count = 2U,
+        .mode = SULFUR_AUDIO_CHANNELS_MAX,
+        .interpretation = SULFUR_AUDIO_INTERPRETATION_SPEAKERS,
+    };
+    created->control_channels = created->channels;
     created->inputs = port_count > 0U ? calloc(port_count, sizeof(graph_port)) : NULL;
     float *samples = port_count > 0U ? calloc(port_count * port_samples, sizeof(float)) : NULL;
     created->state = state_size > 0U ? calloc(1, state_size) : NULL;
@@ -262,6 +268,8 @@ sulfur_status sulfur_audio_graph_create(const sulfur_audio_graph_desc *desc, sul
         return status;
     }
     created->output->inputs[0].channel_count = desc->format.channel_count;
+    graph_node_lock_channels(created->output, desc->format.channel_count, SULFUR_AUDIO_CHANNELS_EXPLICIT,
+                             GRAPH_LOCK_COUNT | GRAPH_LOCK_MODE);
     created->output_view.format = desc->format;
     created->output_view.format.sample_type = SULFUR_AUDIO_SAMPLE_F32;
     created->output_view.format.layout = SULFUR_AUDIO_PLANAR;
@@ -560,6 +568,9 @@ static void apply_commands(sulfur_audio_graph *graph)
         case GRAPH_COMMAND_STOP:
             graph_schedule_apply(command->node, command);
             break;
+        case GRAPH_COMMAND_CHANNELS:
+            command->node->channels = command->channels;
+            break;
         case GRAPH_COMMAND_NODE:
             command->node->type->apply(command->node, command);
             break;
@@ -596,71 +607,12 @@ static void order_nodes(sulfur_audio_graph *graph)
     graph->topology_changed = false;
 }
 
-void graph_mix_to_mono(const sulfur_audio_graph *graph, const graph_port *source, float *destination)
-{
-    const float *first = graph_channel(graph, source, 0U);
-    if (source->channel_count == 1U) {
-        memcpy(destination, first, graph->block_frames * sizeof(float));
-        return;
-    }
-    const float *second = graph_channel(graph, source, 1U);
-    for (uint32_t frame = 0U; frame < graph->block_frames; frame++) {
-        destination[frame] = 0.5f * (first[frame] + second[frame]);
-    }
-}
-
-static void gather_input(sulfur_audio_graph *graph, graph_port *port)
-{
-    uint32_t channel_count = 1U;
-    for (uint32_t index = port->first_edge; index != GRAPH_NO_EDGE; index = graph->edges[index].next) {
-        const graph_edge *edge = &graph->edges[index];
-        uint32_t source_channels = edge->source->outputs[edge->output].channel_count;
-        if (source_channels > channel_count) {
-            channel_count = source_channels;
-        }
-    }
-    graph_silence(graph, port, channel_count);
-    for (uint32_t index = port->first_edge; index != GRAPH_NO_EDGE; index = graph->edges[index].next) {
-        const graph_edge *edge = &graph->edges[index];
-        const graph_port *source = &edge->source->outputs[edge->output];
-        for (uint32_t channel = 0U; channel < source->channel_count; channel++) {
-            const float *from = graph_channel(graph, source, channel);
-            float *to = graph_channel(graph, port, channel);
-            for (uint32_t frame = 0U; frame < graph->block_frames; frame++) {
-                to[frame] += from[frame];
-            }
-        }
-    }
-}
-
-static void gather_output(sulfur_audio_graph *graph, graph_port *port)
-{
-    uint32_t channel_count = port->channel_count;
-    graph_silence(graph, port, channel_count);
-    for (uint32_t index = port->first_edge; index != GRAPH_NO_EDGE; index = graph->edges[index].next) {
-        const graph_edge *edge = &graph->edges[index];
-        const graph_port *source = &edge->source->outputs[edge->output];
-        uint32_t shared = source->channel_count < channel_count ? source->channel_count : channel_count;
-        for (uint32_t channel = 0U; channel < shared; channel++) {
-            const float *from = graph_channel(graph, source, channel);
-            float *to = graph_channel(graph, port, channel);
-            for (uint32_t frame = 0U; frame < graph->block_frames; frame++) {
-                to[frame] += from[frame];
-            }
-        }
-    }
-}
-
 static void render_block(sulfur_audio_graph *graph, uint64_t frame)
 {
     for (size_t position = 0U; position < graph->order_count; position++) {
         sulfur_audio_node *node = graph->order[position];
-        if (node == graph->output) {
-            gather_output(graph, &node->inputs[0]);
-            continue;
-        }
         for (uint32_t input = 0U; input < node->input_count; input++) {
-            gather_input(graph, &node->inputs[input]);
+            graph_gather_input(node, &node->inputs[input]);
         }
         for (uint32_t param = 0U; param < node->param_count; param++) {
             graph_param_render(graph, &node->params[param], frame);
