@@ -1,6 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include <sulfur/math/arithmetic.h>
 #include <sulfur/mesh.h>
+#include "format/image/image_internal.h"
 #include "graphics_internal.h"
 #include "graphics/draw_vert_spirv.h"
 #include "graphics/draw_frag_spirv.h"
@@ -1602,7 +1603,7 @@ static sulfur_status graphics_texture_upload(sulfur_graphics_texture *texture,
         region.x >= texture->width || region.y >= texture->height ||
         region.width > texture->width - region.x ||
         region.height > texture->height - region.y ||
-        (uint64_t)region.width * region.height > SIZE_MAX / (pixel_bytes * copies)) {
+        (mip_source == NULL && (uint64_t)region.width * region.height > SIZE_MAX / (pixel_bytes * copies))) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     if (texture->frame_references != 0U) {
@@ -1612,14 +1613,20 @@ static sulfur_status graphics_texture_upload(sulfur_graphics_texture *texture,
         return SULFUR_STATUS_UNSUPPORTED;
     }
     VkBufferImageCopy mip_regions[32];
-    size_t layer_bytes = (size_t)region.width * region.height * pixel_bytes;
+    size_t layer_bytes = mip_source == NULL ? (size_t)region.width * region.height * pixel_bytes : 0;
     if (mip_source != NULL) {
-        if (region.x != 0 || region.y != 0 || region.width != texture->width || region.height != texture->height ||
-            texture->mip_levels != sulfur_image_mip_level_count(mip_source) ||
+        const bool whole = region.x == 0 && region.y == 0 && region.width == texture->width &&
+            region.height == texture->height;
+        if (texture->mip_levels != sulfur_image_mip_level_count(mip_source) ||
             texture->mip_levels > sizeof(mip_regions) / sizeof(*mip_regions)) {
             return SULFUR_STATUS_INVALID_ARGUMENT;
         }
-        layer_bytes = 0;
+        if (!whole && (!texture->block_compressed || texture->mip_levels != 1 ||
+            region.x % mip_source->block_width != 0 || region.y % mip_source->block_height != 0 ||
+            (region.width % mip_source->block_width != 0 && region.width != texture->width - region.x) ||
+            (region.height % mip_source->block_height != 0 && region.height != texture->height - region.y))) {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
         for (uint32_t i = 0; i < texture->mip_levels; ++i) {
             sulfur_image_info level;
             const void *bytes;
@@ -1629,7 +1636,11 @@ static sulfur_status graphics_texture_upload(sulfur_graphics_texture *texture,
             }
             mip_regions[i] = (VkBufferImageCopy){.bufferOffset = layer_bytes,
                 .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, i, 0U, 1U},
+                .imageOffset = {(int32_t)region.x, (int32_t)region.y, 0},
                 .imageExtent = {level.width, level.height, 1U}};
+            if (level.byte_count > SIZE_MAX / copies - layer_bytes) {
+                return SULFUR_STATUS_INVALID_RANGE;
+            }
             layer_bytes += level.byte_count;
         }
     }
@@ -1747,14 +1758,13 @@ static sulfur_status graphics_texture_create_pixels(sulfur_graphics_context *con
     }
     *texture = NULL;
     const bool hdr = format == VK_FORMAT_R32G32B32A32_SFLOAT;
+    const bool block_compressed = mip_source != NULL && mip_source->block_width > 1;
     const size_t pixel_bytes = hdr ? 16U : 4U;
     const uint32_t layers = data != NULL ? 2U : 1U;
-    const VkImageCreateFlags flags = !premultiplied && graphics_texture_data_format(format) != format ?
-        VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT : 0U;
     if (context->device == NULL || context->texture_descriptor_layout == VK_NULL_HANDLE ||
         rgba == NULL || width == 0U || height == 0U ||
         width > INT32_MAX || height > INT32_MAX ||
-        (uint64_t)width * height > SIZE_MAX / (pixel_bytes * layers) ||
+        (mip_source == NULL && (uint64_t)width * height > SIZE_MAX / (pixel_bytes * layers)) ||
         context->texture_count == UINT32_MAX) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
@@ -1763,13 +1773,21 @@ static sulfur_status graphics_texture_create_pixels(sulfur_graphics_context *con
     VkFormatProperties properties;
     vkGetPhysicalDeviceFormatProperties(sulfur->physical, format,
                                         &properties);
-    if ((properties.optimalTilingFeatures &
-         (VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT |
-          VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT)) !=
-        (VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT |
-         VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT)) {
+    const VkFormatFeatureFlags sampling = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT |
+        VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+    const VkFormatFeatureFlags upload = sampling | VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
+    if ((properties.optimalTilingFeatures & upload) != upload) {
         return SULFUR_STATUS_UNSUPPORTED;
     }
+    const VkFormat data_format = graphics_texture_data_format(format);
+    bool supports_data_view = !premultiplied;
+    if (supports_data_view && data_format != format) {
+        VkFormatProperties data_properties;
+        vkGetPhysicalDeviceFormatProperties(sulfur->physical, data_format, &data_properties);
+        supports_data_view = (data_properties.optimalTilingFeatures & sampling) == sampling;
+    }
+    const VkImageCreateFlags flags = supports_data_view && data_format != format ?
+        VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT : 0U;
     uint32_t levels = mip_source != NULL ? sulfur_image_mip_level_count(mip_source) : 1;
     if (mipmaps && mip_source == NULL) {
         for (uint32_t dim = width > height ? width : height; dim > 1U; dim /= 2U) {
@@ -1788,9 +1806,12 @@ static sulfur_status graphics_texture_create_pixels(sulfur_graphics_context *con
         format, VK_IMAGE_TYPE_2D, VK_IMAGE_TILING_OPTIMAL,
         usage, flags,
         &image_properties);
-    if (format_result != VK_SUCCESS || width > image_properties.maxExtent.width ||
-        height > image_properties.maxExtent.height || layers > image_properties.maxArrayLayers ||
-        levels > image_properties.maxMipLevels) {
+    if (format_result != VK_SUCCESS) {
+        return format_result == VK_ERROR_FORMAT_NOT_SUPPORTED ? SULFUR_STATUS_UNSUPPORTED :
+            sulfur_vk_status(format_result);
+    }
+    if (width > image_properties.maxExtent.width || height > image_properties.maxExtent.height ||
+        layers > image_properties.maxArrayLayers || levels > image_properties.maxMipLevels) {
         return SULFUR_STATUS_UNSUPPORTED;
     }
     sulfur_graphics_texture *created = calloc(1U, sizeof(*created));
@@ -1800,12 +1821,13 @@ static sulfur_status graphics_texture_create_pixels(sulfur_graphics_context *con
     created->context = context;
     created->mip_levels = levels;
     created->authored_levels = mip_source != NULL;
+    created->block_compressed = block_compressed;
     created->hdr = hdr;
     created->upload_format = format;
     created->width = width;
     created->height = height;
     created->premultiplied = premultiplied;
-    created->supports_data_view = !premultiplied;
+    created->supports_data_view = supports_data_view;
     created->separate_data = data != NULL;
     const VkImageCreateInfo image_info = {
         .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,

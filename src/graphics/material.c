@@ -42,7 +42,7 @@ sulfur_status graphics_material_sampler(sulfur_graphics_context *context, sulfur
     sulfur_graphics_material_map map, VkSampler *sampler)
 {
     const sulfur_texture_sampler source = sampling.sampler;
-    if (source.mipmapped && map.texture->mip_levels <= 1 &&
+    if (source.mipmapped && map.texture->mip_levels <= 1 && !map.texture->block_compressed &&
         (map.texture->width > 1 || map.texture->height > 1)) {
         return SULFUR_STATUS_UNSUPPORTED;
     }

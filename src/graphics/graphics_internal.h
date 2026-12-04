@@ -119,6 +119,7 @@ struct sulfur_graphics_texture {
     bool supports_data_view;
     bool separate_data;
     bool authored_levels;
+    bool block_compressed;
     VkFormat upload_format;
     bool frame_owned;
     bool release_pending;

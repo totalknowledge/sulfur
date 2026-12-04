@@ -18,7 +18,7 @@ struct sulfur_image {
     unsigned ktx_components;
     bool basis_texture;
     uint32_t mip_count;
-    uint8_t block_height;
+    uint8_t block_width, block_height;
     size_t *mip_offsets;
     uint64_t texture_hash;
 };

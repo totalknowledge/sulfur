@@ -256,6 +256,68 @@ static void test_ktx2_authored_bc_mips(void **state)
     assert_memory_equal(pixel(rendered, 32, 24), ((const uint8_t[]){0,255,0,255}), 4);
 }
 
+static void test_compressed_texture_regions(void **state)
+{
+    image_fixture *fixture = *state;
+    uint8_t red_blocks[48] = {0};
+    for (size_t i = 0; i < sizeof(red_blocks); i += 8) {
+        red_blocks[i + 1] = 0xf8;
+    }
+    const sulfur_image_info base = {.width = 9, .height = 7, .stride = 24, .byte_count = sizeof(red_blocks),
+        .pixel_format = SULFUR_IMAGE_BC1_RGB, .color_encoding = SULFUR_IMAGE_COLOR_SRGB};
+    sulfur_image *image;
+    assert_int_equal(sulfur_image_create(&base, red_blocks, NULL, &image), SULFUR_STATUS_SUCCESS);
+    const sulfur_status status = sulfur_graphics_texture_create_from_image(fixture->graphics, image, &fixture->texture);
+    sulfur_image_destroy(image);
+    if (status == SULFUR_STATUS_UNSUPPORTED) {
+        skip();
+    }
+    assert_int_equal(status, SULFUR_STATUS_SUCCESS);
+
+    const uint8_t green_blocks[16] = {0xe0,0x07,0,0,0,0,0,0, 0xe0,0x07,0,0,0,0,0,0};
+    sulfur_image_info tile = base;
+    tile.width = 5;
+    tile.height = 3;
+    tile.stride = sizeof(green_blocks);
+    tile.byte_count = sizeof(green_blocks);
+    assert_int_equal(sulfur_image_create(&tile, green_blocks, NULL, &image), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_texture_update_from_image(fixture->texture,
+        (sulfur_graphics_image_region){2, 4, 5, 3}, image), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_graphics_texture_update_from_image(fixture->texture,
+        (sulfur_graphics_image_region){0, 4, 5, 3}, image), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_graphics_texture_update_from_image(fixture->texture,
+        (sulfur_graphics_image_region){4, 0, 5, 3}, image), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_graphics_texture_update_from_image(fixture->texture,
+        (sulfur_graphics_image_region){4, 4, 5, 3}, image), SULFUR_STATUS_SUCCESS);
+    sulfur_image_destroy(image);
+
+    uint8_t rendered[WIDTH * HEIGHT * 4U];
+    sulfur_graphics_target *target = begin(fixture, (sulfur_graphics_color){0, 0, 0, 1});
+    assert_int_equal(sulfur_graphics_draw_textured(target, fixture->quad, fixture->texture, NULL,
+        SULFUR_GRAPHICS_FILTER_NEAREST, white), SULFUR_STATUS_SUCCESS);
+    read_frame(fixture, target, rendered);
+    assert_memory_equal(pixel(rendered, 53, 42), ((const uint8_t[]){0,255,0,255}), 4);
+    assert_memory_equal(pixel(rendered, 17, 42), ((const uint8_t[]){255,0,0,255}), 4);
+    assert_memory_equal(pixel(rendered, 53, 12), ((const uint8_t[]){255,0,0,255}), 4);
+
+    target = begin(fixture, (sulfur_graphics_color){0, 0, 0, 1});
+    sulfur_graphics_material material;
+    assert_int_equal(sulfur_graphics_material_init(&material, SULFUR_GRAPHICS_SHADING_UNLIT), SULFUR_STATUS_SUCCESS);
+    material.diffuse_map = (sulfur_graphics_material_map){fixture->texture, SULFUR_GRAPHICS_FILTER_LINEAR};
+    material.diffuse_sampling.sampler = (sulfur_texture_sampler){.mipmapped = true};
+    const sulfur_mat4f identity = sulfur_mat4f_identity();
+    const sulfur_mat4f model = sulfur_transform_compose_f32(sulfur_transform_translation_f32((sulfur_vec3f){-1,-1,.5f}),
+        sulfur_transform_scale_f32((sulfur_vec3f){2,2,1}));
+    assert_int_equal(sulfur_graphics_draw_spatial_material_lights(target, fixture->quad, &material, NULL, 0,
+        model, identity, identity, (sulfur_graphics_depth_state){.test = true, .write = true}), SULFUR_STATUS_SUCCESS);
+    read_frame(fixture, target, rendered);
+    const uint8_t *edge = pixel(rendered, 28, 42);
+    assert_in_range(edge[0], 145, 228);
+    assert_in_range(edge[1], 145, 228);
+    assert_int_equal(edge[2], 0);
+    assert_int_equal(edge[3], 255);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
@@ -263,6 +325,7 @@ int main(void)
         cmocka_unit_test_setup_teardown(test_jpeg_texture_and_material, setup, teardown),
         cmocka_unit_test_setup_teardown(test_sprite_silhouette, setup, teardown),
         cmocka_unit_test_setup_teardown(test_ktx2_authored_bc_mips, setup, teardown),
+        cmocka_unit_test_setup_teardown(test_compressed_texture_regions, setup, teardown),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);
 }

@@ -224,6 +224,9 @@ static sulfur_image_limits image_limits(const sulfur_image_limits *limits)
     return resolved;
 }
 
+static bool image_block_layout(const sulfur_image_info *info, unsigned *width, unsigned *height,
+    unsigned *bytes, unsigned *components);
+
 sulfur_status sulfur_image_create(const sulfur_image_info *info, const void *pixels,
     const sulfur_image_limits *limits, sulfur_image **image)
 {
@@ -231,18 +234,28 @@ sulfur_status sulfur_image_create(const sulfur_image_info *info, const void *pix
     *image = NULL;
     if (info == NULL || pixels == NULL || info->alpha_mode != SULFUR_IMAGE_ALPHA_STRAIGHT ||
         (info->color_encoding != SULFUR_IMAGE_COLOR_SRGB && info->color_encoding != SULFUR_IMAGE_COLOR_LINEAR) ||
-        (info->pixel_format != SULFUR_IMAGE_RGBA8 && info->pixel_format != SULFUR_IMAGE_RGBA32F) ||
         (info->pixel_format == SULFUR_IMAGE_RGBA32F && info->color_encoding != SULFUR_IMAGE_COLOR_LINEAR)) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
+    unsigned block_width = 1, block_height = 1, components = 0;
+    unsigned block_bytes = info->pixel_format == SULFUR_IMAGE_RGBA8 ? 4U : 4U * sizeof(float);
+    if (info->pixel_format != SULFUR_IMAGE_RGBA8 && info->pixel_format != SULFUR_IMAGE_RGBA32F &&
+        !image_block_layout(info, &block_width, &block_height, &block_bytes, &components)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (info->width == 0 || info->height == 0) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
     const sulfur_image_limits resolved = image_limits(limits);
-    sulfur_status status = check_image_limits(info->width, info->height, &resolved);
-    if (status != SULFUR_STATUS_SUCCESS) return status;
-    const size_t pixel_bytes = info->pixel_format == SULFUR_IMAGE_RGBA8 ? 4U : 4U * sizeof(float);
-    if (info->width > resolved.max_decoded_bytes / pixel_bytes) return SULFUR_STATUS_INVALID_RANGE;
-    const size_t row = (size_t)info->width * pixel_bytes;
-    if (info->height > resolved.max_decoded_bytes / row || info->stride < row || info->byte_count < row ||
-        (size_t)(info->height - 1U) > (info->byte_count - row) / info->stride) {
+    const size_t columns = ((uint64_t)info->width + block_width - 1) / block_width;
+    const size_t rows = ((uint64_t)info->height + block_height - 1) / block_height;
+    if (info->width > resolved.max_dimension || info->height > resolved.max_dimension ||
+        (uint64_t)info->width * info->height > resolved.max_pixels ||
+        columns > resolved.max_decoded_bytes / block_bytes / rows) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    const size_t row = columns * block_bytes;
+    if (info->stride < row || info->byte_count < row || rows - 1 > (info->byte_count - row) / info->stride) {
         return SULFUR_STATUS_INVALID_RANGE;
     }
     sulfur_image *created = calloc(1, sizeof(*created));
@@ -250,14 +263,17 @@ sulfur_status sulfur_image_create(const sulfur_image_info *info, const void *pix
     atomic_init(&created->references, 1);
     created->info = *info;
     created->info.stride = row;
-    created->info.byte_count = row * info->height;
+    created->info.byte_count = row * rows;
     created->info.has_separate_data = false;
+    created->block_width = (uint8_t)block_width;
+    created->block_height = (uint8_t)block_height;
+    created->ktx_components = components;
     created->pixels = malloc(created->info.byte_count);
     if (created->pixels == NULL) {
         free(created);
         return SULFUR_STATUS_ALLOCATION_FAILED;
     }
-    for (uint32_t y = 0; y < info->height; ++y) {
+    for (size_t y = 0; y < rows; ++y) {
         memcpy(created->pixels + y * row, (const uint8_t *)pixels + y * info->stride, row);
     }
     *image = created;
@@ -1445,6 +1461,23 @@ static const ktx2_format ktx2_formats[] = {
     {184, SULFUR_IMAGE_ASTC_12X12, 162, 16, 4, 12, 12, true, false},
 };
 
+static bool image_block_layout(const sulfur_image_info *info, unsigned *width, unsigned *height,
+    unsigned *bytes, unsigned *components)
+{
+    const bool srgb = info->color_encoding == SULFUR_IMAGE_COLOR_SRGB;
+    for (size_t i = 0; i < sizeof(ktx2_formats) / sizeof(*ktx2_formats); ++i) {
+        const ktx2_format *format = &ktx2_formats[i];
+        if (format->pixel_format == info->pixel_format && format->srgb == srgb) {
+            *width = format->block_width;
+            *height = format->block_height;
+            *bytes = format->block_bytes;
+            *components = format->components;
+            return true;
+        }
+    }
+    return false;
+}
+
 typedef struct ktx2_level {
     const uint8_t *bytes;
     size_t encoded, decoded;
@@ -2305,6 +2338,7 @@ static sulfur_status decode_ktx2(const uint8_t *bytes, size_t size, const sulfur
     }
     atomic_init(&image->references, 1);
     image->mip_count = count;
+    image->block_width = basis ? 1 : format->block_width;
     image->block_height = basis ? 1 : format->block_height;
     image->basis_texture = basis;
     image->mip_offsets = malloc(((size_t)count + 1) * sizeof(*offsets));

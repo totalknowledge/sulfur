@@ -430,6 +430,41 @@ static void test_raw_image(void **state)
     assert_null(image);
 }
 
+static void test_raw_compressed_image(void **state)
+{
+    (void)state;
+    uint8_t source[104];
+    memset(source, 27, 48);
+    memset(source + 48, 0, 8);
+    memset(source + 56, 53, 48);
+    sulfur_image_info info = {.width = 11, .height = 7, .stride = 56, .byte_count = sizeof(source),
+        .pixel_format = SULFUR_IMAGE_ASTC_5X4, .color_encoding = SULFUR_IMAGE_COLOR_SRGB};
+    sulfur_image *image;
+    assert_int_equal(sulfur_image_create(&info, source, &(sulfur_image_limits){.max_decoded_bytes = 96}, &image),
+        SULFUR_STATUS_SUCCESS);
+    const void *blocks;
+    sulfur_image_info stored;
+    assert_int_equal(sulfur_image_get_mip_level(image, 0, &stored, &blocks), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(stored.width, 11);
+    assert_int_equal(stored.height, 7);
+    assert_int_equal(stored.stride, 48);
+    assert_int_equal(stored.byte_count, 96);
+    assert_memory_equal(blocks, source, 48);
+    assert_memory_equal((const uint8_t *)blocks + 48, source + 56, 48);
+    const uint8_t *pixels;
+    assert_int_equal(sulfur_image_get_pixels(image, &pixels), SULFUR_STATUS_UNSUPPORTED);
+    sulfur_image_destroy(image);
+    assert_int_equal(sulfur_image_create(&info, source, &(sulfur_image_limits){.max_decoded_bytes = 95}, &image),
+        SULFUR_STATUS_INVALID_RANGE);
+    assert_null(image);
+    --info.byte_count;
+    assert_int_equal(sulfur_image_create(&info, source, NULL, &image), SULFUR_STATUS_INVALID_RANGE);
+    assert_null(image);
+    info.pixel_format = SULFUR_IMAGE_BC4_UNORM;
+    assert_int_equal(sulfur_image_create(&info, source, NULL, &image), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_null(image);
+}
+
 #ifdef __linux__
 static unsigned fail_allocation;
 
@@ -673,6 +708,7 @@ int main(void)
         cmocka_unit_test(test_file_and_uri), cmocka_unit_test(test_hdr_rgbe), cmocka_unit_test(test_raw_image),
         cmocka_unit_test(test_webp), cmocka_unit_test(test_ktx2),
         cmocka_unit_test(test_ktx2_compressed_block_layout), cmocka_unit_test(test_basis_ktx2),
+        cmocka_unit_test(test_raw_compressed_image),
 #ifdef __linux__
         cmocka_unit_test(test_raw_image_allocation),
 #endif
