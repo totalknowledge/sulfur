@@ -140,6 +140,34 @@ static void write_sample(unsigned char *address, sulfur_audio_sample_type sample
     }
 }
 
+sulfur_status sulfur_audio_buffer_view_downmix_mono(const sulfur_audio_buffer_view *source, float *samples)
+{
+    const sulfur_status status = sulfur_audio_buffer_view_validate(source);
+    if (status != SULFUR_STATUS_SUCCESS || samples == NULL) {
+        return status != SULFUR_STATUS_SUCCESS ? status : SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    const sulfur_audio_format *format = &source->format;
+    const sample_cursor reader = cursor_for(format);
+    bool audible[SULFUR_AUDIO_MAX_CHANNELS];
+    uint32_t full_range = 0U;
+    for (uint32_t channel = 0U; channel < format->channel_count; ++channel) {
+        const sulfur_audio_speaker speaker = {.channel = format->channels[channel]};
+        audible[channel] = !sulfur_audio_layout_is_low_frequency(&speaker);
+        full_range += audible[channel];
+    }
+    const uint32_t count = full_range > 0U ? full_range : format->channel_count;
+    for (size_t frame = 0U; frame < source->frames; ++frame) {
+        double sum = 0.0;
+        for (uint32_t channel = 0U; channel < format->channel_count; ++channel) {
+            if (audible[channel] || full_range == 0U) {
+                sum += read_sample(sample_address(source, &reader, channel, frame), format->sample_type);
+            }
+        }
+        samples[frame] = (float)(sum / count);
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
 sulfur_status sulfur_audio_buffer_view_convert(const sulfur_audio_buffer_view *source,
                                                const sulfur_audio_buffer_view *destination)
 {

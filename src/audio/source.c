@@ -15,6 +15,7 @@ struct sulfur_audio_source {
     sulfur_audio_buffer_view scratch_view;
     sulfur_audio_format format;
     uint64_t position;
+    uint64_t loop_first, loop_end;
     bool looping;
     sulfur_audio_buffer *queue;
     sulfur_audio_buffer_view queue_view;
@@ -44,6 +45,7 @@ sulfur_status sulfur_audio_source_create_resource(const sulfur_audio_resource *r
     }
     sulfur_audio_resource_get_view(created->resource, &created->samples);
     created->format = created->samples.format;
+    created->loop_end = created->samples.frames;
     *source = created;
     return SULFUR_STATUS_SUCCESS;
 }
@@ -247,6 +249,25 @@ sulfur_status sulfur_audio_source_set_looping(sulfur_audio_source *source, bool 
     return SULFUR_STATUS_SUCCESS;
 }
 
+sulfur_status sulfur_audio_source_set_loop_region(sulfur_audio_source *source, uint64_t first, uint64_t end)
+{
+    if (source == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (source->resource == NULL) {
+        return SULFUR_STATUS_UNSUPPORTED;
+    }
+    if (end == 0) {
+        end = source->samples.frames;
+    }
+    if (first >= end || end > source->samples.frames) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    source->loop_first = first;
+    source->loop_end = end;
+    return SULFUR_STATUS_SUCCESS;
+}
+
 sulfur_status sulfur_audio_source_seek(sulfur_audio_source *source, uint64_t frame)
 {
     if (source == NULL) {
@@ -284,14 +305,15 @@ static sulfur_status read_resource(sulfur_audio_source *source, const sulfur_aud
                                    size_t *frames_read)
 {
     size_t done = 0U;
+    const uint64_t end = source->looping ? source->loop_end : source->samples.frames;
     while (done < destination->frames) {
-        if (source->position >= source->samples.frames) {
+        if (source->position >= end) {
             if (!source->looping) {
                 break;
             }
-            source->position = 0U;
+            source->position = source->loop_first;
         }
-        size_t available = source->samples.frames - (size_t)source->position;
+        size_t available = (size_t)(end - source->position);
         size_t frames = destination->frames - done < available ? destination->frames - done : available;
         sulfur_status status = copy_frames(&source->samples, (size_t)source->position, destination, done, frames);
         if (status != SULFUR_STATUS_SUCCESS) {
@@ -300,6 +322,9 @@ static sulfur_status read_resource(sulfur_audio_source *source, const sulfur_aud
         }
         source->position += frames;
         done += frames;
+    }
+    if (source->looping && source->position == end) {
+        source->position = source->loop_first;
     }
     *frames_read = done;
     return SULFUR_STATUS_SUCCESS;

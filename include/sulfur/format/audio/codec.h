@@ -30,6 +30,8 @@ sulfur_status sulfur_audio_decoder_seek(sulfur_audio_decoder *decoder, uint64_t 
 sulfur_status sulfur_audio_decoder_feed(sulfur_audio_decoder *decoder, sulfur_audio_source *source, bool loop,
                                         size_t *frames_fed);
 
+sulfur_status sulfur_audio_decoder_create_resource_limited(sulfur_audio_decoder *decoder,
+    const sulfur_audio_format *format, size_t max_bytes, sulfur_audio_resource **resource);
 sulfur_status sulfur_audio_decoder_create_resource(sulfur_audio_decoder *decoder, const sulfur_audio_format *format,
                                                    sulfur_audio_resource **resource);
 

@@ -3683,6 +3683,126 @@ static void stereo_energy(sulfur_audio_renderer *renderer, uint64_t frame, doubl
     }
 }
 
+static sulfur_status supply_test_capture(void *user,const char *device,sulfur_audio_stream **stream)
+{
+    assert_string_equal(device,"fixture");
+    *stream = user;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static void test_x3d_sound_graph(void **state)
+{
+    (void)state;
+    const char *const scenes[] = {
+        ("<AudioDestination DEF='Output' mediaDeviceID='fixture' channelCountMode='EXPLICIT' maxChannelCount='2'>"
+        "<SpatialSound location='3 0 0' distanceModel='LINEAR' referenceDistance='1' maxDistance='5'>"
+        "<BufferAudioSource DEF='Buffer' numberOfChannels='2' sampleRate='8000' buffer='0 1 1 0 0 1 1 0' loop='true' "
+        "loopStart='0.000125' loopEnd='0.000375'/></SpatialSound></AudioDestination>"
+        "<Transform translation='0 0 1'><ListenerPointSource position='0 0 1' gain='1' trackCurrentView='false'/></Transform>"
+        "<TimeSensor DEF='Timer'/><BooleanFilter DEF='Filter'/>"
+        "<ROUTE fromNode='Buffer' fromField='bufferDuration' toNode='Timer' toField='cycleInterval'/>"
+        "<ROUTE fromNode='Output' fromField='isActive' toNode='Filter' toField='set_boolean'/>"),
+        ("<AudioDestination DEF='Output'><OscillatorSource frequency='440'>"
+        "<PeriodicWave type='CUSTOM' optionsReal='0 0' optionsImag='0 1'/></OscillatorSource></AudioDestination>"),
+        ("<AudioDestination DEF='Output'><MicrophoneSource mediaDeviceID='fixture'/></AudioDestination>"),
+        ("<AudioDestination DEF='Output'><BufferAudioSource url='&quot;tone.wav&quot;' loop='true'/></AudioDestination>"),
+        "<AudioDestination DEF='Output'><MicrophoneSource mediaDeviceID='fixture'/></AudioDestination>",
+    };
+    const sulfur_x3d_config config = {.resolve_relative = resolve_tone};
+    sulfur_audio_layout stereo;
+    assert_int_equal(sulfur_audio_layout_get_standard(SULFUR_AUDIO_LAYOUT_STEREO,&stereo),SULFUR_STATUS_SUCCESS);
+    sulfur_audio_context *context;
+    assert_int_equal(sulfur_audio_context_create(&context),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_backend_initialize(context,sulfur_audio_offline_backend()),SULFUR_STATUS_SUCCESS);
+    const sulfur_audio_capture_desc capture_desc = {.format = {.layout = SULFUR_AUDIO_PLANAR,
+        .sample_type = SULFUR_AUDIO_SAMPLE_F32,.sample_rate = 48000,.channel_count = 2,
+        .channels = {SULFUR_AUDIO_CHANNEL_FRONT_LEFT,SULFUR_AUDIO_CHANNEL_FRONT_RIGHT}},.queue_frames = 1024};
+    sulfur_audio_stream *capture;
+    assert_int_equal(sulfur_audio_capture_create(context,&capture_desc,&capture),SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_stream_start(capture),SULFUR_STATUS_SUCCESS);
+    float input[2][1024] = {0};
+    for (size_t i = 0; i < 1024; ++i) input[0][i] = 0.5f;
+    const sulfur_audio_buffer_view captured = {.format = capture_desc.format,
+        .planes = {input[0],input[1]},.frames = 1024};
+
+    for (size_t i = 0; i < sizeof(scenes)/sizeof(scenes[0]); ++i) {
+        char xml[1024];
+        snprintf(xml,sizeof(xml),"<X3D profile='Full' version='4.0'><Scene>%s</Scene></X3D>",scenes[i]);
+        sulfur_x3d_document *document;
+        assert_int_equal(load(xml,&config,NULL,&document),SULFUR_STATUS_SUCCESS);
+        const uint32_t output = sulfur_x3d_find_def(document,"Output")->id;
+        sulfur_x3d *model;
+        assert_int_equal(sulfur_x3d_document_convert(document,NULL,&model),SULFUR_STATUS_SUCCESS);
+        sulfur_x3d_document_destroy(document);
+        assert_int_equal(sulfur_x3d_get_scene_info(model)->unsupported_count,0);
+        sulfur_scene_instance *instance;
+        assert_int_equal(sulfur_scene_instance_create(sulfur_x3d_get_scene(model),&instance),SULFUR_STATUS_SUCCESS);
+        sulfur_x3d_runtime *runtime;
+        assert_int_equal(sulfur_x3d_runtime_create(model,instance,&runtime),SULFUR_STATUS_SUCCESS);
+        sulfur_audio_renderer *renderer;
+        assert_int_equal(sulfur_audio_renderer_create(&stereo,48000,4,&renderer),SULFUR_STATUS_SUCCESS);
+        const sulfur_x3d_audio_config audio = {.renderer = renderer,.sample_rate = 48000,.time_origin = 10,
+            .destination_device_id = "fixture",.capture = i == 4 ? NULL : supply_test_capture,.capture_user = capture};
+        sulfur_x3d_runtime_trace(runtime,true);
+        assert_int_equal(sulfur_x3d_runtime_enable_audio(runtime,&audio),SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_x3d_runtime_step(runtime,10,1),SULFUR_STATUS_SUCCESS);
+        double left, right;
+
+        if (i == 2) {
+            stereo_energy(renderer,0,&left,&right);
+            assert_true(left == 0 && right == 0);
+            assert_int_equal(sulfur_audio_offline_capture(capture,&captured),SULFUR_STATUS_SUCCESS);
+            stereo_energy(renderer,1024,&left,&right);
+            assert_true(left > 100 && right == 0);
+            stereo_energy(renderer,2048,&left,&right);
+            assert_true(left == 0 && right == 0);
+        } else if (i == 4) {
+            size_t count = 0;
+            const sulfur_x3d_document_diagnostic *diagnostics = sulfur_x3d_runtime_diagnostics(runtime,&count,NULL,NULL);
+            assert_int_equal(count,1);
+            assert_string_equal(diagnostics[0].node,"MicrophoneSource");
+            assert_string_equal(diagnostics[0].field,"mediaDeviceID");
+            stereo_energy(renderer,0,&left,&right);
+            assert_true(left == 0 && right == 0);
+        } else {
+            stereo_energy(renderer,0,&left,&right);
+            assert_true(right > 1);
+            if (i == 0) {
+                const sulfur_x3d_route_trace *duration = sulfur_x3d_runtime_get_trace(runtime,0);
+                assert_int_equal(duration->deliveries,1);
+                assert_float_equal(duration->value[0],0.0005,1e-9);
+                const sulfur_x3d_route_trace *active = sulfur_x3d_runtime_get_trace(runtime,1);
+                assert_int_equal(active->deliveries,1);
+                assert_float_equal(active->value[0],1,0);
+                sulfur_audio_listener listener;
+                assert_int_equal(sulfur_audio_renderer_get_listener(renderer,&listener),SULFUR_STATUS_SUCCESS);
+                assert_float_equal(listener.position.z,2,1e-6);
+                assert_true(right > 4 * left);
+            } else {
+                assert_float_equal(left,right,1e-6);
+            }
+        }
+        assert_int_equal(sulfur_x3d_runtime_step(runtime,10.05,1),SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_x3d_runtime_send(runtime,0,output,"enabled",SULFUR_X3D_SFBOOL,(const double[]){0},1),
+            SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_x3d_runtime_step(runtime,10.064,1),SULFUR_STATUS_SUCCESS);
+        if (i == 0) {
+            const sulfur_x3d_route_trace *active = sulfur_x3d_runtime_get_trace(runtime,1);
+            assert_int_equal(active->deliveries,2);
+            assert_float_equal(active->value[0],0,0);
+        }
+        stereo_energy(renderer,3072,&left,&right);
+        stereo_energy(renderer,4096,&left,&right);
+        assert_true(left == 0 && right == 0);
+        sulfur_x3d_runtime_destroy(runtime);
+        sulfur_audio_renderer_destroy(renderer);
+        sulfur_scene_instance_destroy(instance);
+        sulfur_x3d_destroy(model);
+    }
+    sulfur_audio_stream_destroy(capture);
+    sulfur_audio_context_destroy(context);
+}
+
 static void test_sound_audio_clip(void **state)
 {
     (void)state;
@@ -6559,7 +6679,7 @@ int main(void)
         cmocka_unit_test(test_background_hierarchy),
         cmocka_unit_test(test_time_sensor_playback),
         cmocka_unit_test(test_time_sensor_inline),
-        cmocka_unit_test(test_sound_audio_clip),
+        cmocka_unit_test(test_sound_audio_clip), cmocka_unit_test(test_x3d_sound_graph),
         cmocka_unit_test(test_conformance_diagnostics), cmocka_unit_test(test_conformance_runtime_updates),
         cmocka_unit_test(test_conformance_time_sensor_chain),
         cmocka_unit_test(test_routes), cmocka_unit_test(test_script_routes), cmocka_unit_test(test_script_scene_access),

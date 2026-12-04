@@ -18,6 +18,7 @@ typedef struct sulfur_scene_audio_emitter {
     double max_back;
     float gain;
     bool spatialize;
+    sulfur_audio_spatial_profile profile;
 } sulfur_scene_audio_emitter;
 
 typedef struct sulfur_scene_audio sulfur_scene_audio;

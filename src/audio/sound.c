@@ -7,8 +7,9 @@
 enum {
     SOUND_CHUNK_FRAMES = 256,
     SOUND_RAMP_POINTS = SULFUR_AUDIO_SOUND_RAMP_CAPACITY * 2 + 1,
-    SPATIAL_VALUES = 11,
+    SPATIAL_VALUES = 16,
     SPATIALIZE_VALUE = 10,
+    DISTANCE_MODEL_VALUE = 11,
 };
 
 typedef struct sound_point {
@@ -63,6 +64,7 @@ struct sulfur_audio_sound {
     uint64_t resume_frame;
     uint64_t next;
     uint64_t position;
+    uint64_t loop_first, loop_end;
     uint64_t played;
     bool start_announced;
     bool pause_announced;
@@ -149,6 +151,7 @@ static sulfur_status automation_ramp(sound_automation *automation, const double 
     automation_value(automation, frame, start.values);
     if (automation->width == SPATIAL_VALUES) {
         start.values[SPATIALIZE_VALUE] = values[SPATIALIZE_VALUE];
+        start.values[DISTANCE_MODEL_VALUE] = values[DISTANCE_MODEL_VALUE];
     }
     sound_point end = {.frame = frame + frames};
     memcpy(end.values, values, automation->width * sizeof(*values));
@@ -169,6 +172,11 @@ static void spatial_values(const sulfur_audio_sound_spatial *spatial, double val
     values[8] = spatial->max_front;
     values[9] = spatial->max_back;
     values[SPATIALIZE_VALUE] = spatial->spatialize ? 1.0 : 0.0;
+    values[DISTANCE_MODEL_VALUE] = spatial->profile.distance_model;
+    values[12] = spatial->profile.rolloff;
+    values[13] = spatial->profile.cone_inner_angle;
+    values[14] = spatial->profile.cone_outer_angle;
+    values[15] = spatial->profile.cone_outer_gain;
 }
 
 static void spatial_at(const sulfur_audio_sound *sound, uint64_t frame, sulfur_audio_sound_spatial *spatial)
@@ -190,6 +198,10 @@ static void spatial_at(const sulfur_audio_sound *sound, uint64_t frame, sulfur_a
     spatial->max_front = values[8] > values[6] ? values[8] : values[6];
     spatial->max_back = values[9] > values[7] ? values[9] : values[7];
     spatial->spatialize = values[SPATIALIZE_VALUE] > 0.5;
+    spatial->profile = (sulfur_audio_spatial_profile){
+        .distance_model = (sulfur_audio_distance_model)values[DISTANCE_MODEL_VALUE], .rolloff = values[12],
+        .cone_inner_angle = values[13], .cone_outer_angle = values[14], .cone_outer_gain = (float)values[15],
+    };
 }
 
 static void hold_scalar(sound_automation *automation, float value)
@@ -215,6 +227,7 @@ static sulfur_status finish_create(sulfur_audio_source *source, uint64_t length,
     }
     created->source = source;
     created->length = length;
+    created->loop_end = length;
     sulfur_audio_source_get_format(source, &created->source_format);
     created->format = created->source_format;
     sulfur_audio_format scratch_format = created->format;
@@ -436,6 +449,19 @@ sulfur_status sulfur_audio_sound_set_looping(sulfur_audio_sound *sound, bool loo
     return status;
 }
 
+sulfur_status sulfur_audio_sound_set_loop_region(sulfur_audio_sound *sound, uint64_t first, uint64_t end)
+{
+    if (sound == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    const sulfur_status status = sulfur_audio_source_set_loop_region(sound->source, first, end);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        sound->loop_first = first;
+        sound->loop_end = end == 0 ? sound->length : end;
+    }
+    return status;
+}
+
 sulfur_status sulfur_audio_sound_set_gain(sulfur_audio_sound *sound, float gain)
 {
     if (sound == NULL || !isfinite(gain) || gain < 0.0f) {
@@ -471,7 +497,7 @@ static bool spatial_valid(const sulfur_audio_sound_spatial *spatial)
         }
     }
     return length > 0.0 && isfinite(length) && spatial->max_front >= spatial->min_front &&
-           spatial->max_back >= spatial->min_back;
+           spatial->max_back >= spatial->min_back && sulfur_audio_spatial_profile_valid(&spatial->profile);
 }
 
 sulfur_status sulfur_audio_sound_set_spatial(sulfur_audio_sound *sound, const sulfur_audio_sound_spatial *spatial)
@@ -709,6 +735,19 @@ static double source_step(const sulfur_audio_sound *sound)
     return (double)sound->source_format.sample_rate / sound->format.sample_rate * sound->pitch;
 }
 
+static uint64_t advance_loop(const sulfur_audio_sound *sound, uint64_t position, uint64_t frames)
+{
+    const uint64_t span = sound->loop_end - sound->loop_first;
+    if (position < sound->loop_end) {
+        const uint64_t remaining = sound->loop_end - position;
+        if (frames < remaining) {
+            return position + frames;
+        }
+        return sound->loop_first + (frames - remaining) % span;
+    }
+    return sound->loop_first + frames % span;
+}
+
 static uint64_t skip_resampled(sulfur_audio_sound *sound, uint64_t timeline_frames)
 {
     double step = source_step(sound);
@@ -721,7 +760,7 @@ static uint64_t skip_resampled(sulfur_audio_sound *sound, uint64_t timeline_fram
         sound->ended = true;
     }
     uint64_t whole = (uint64_t)target;
-    sound->position = sound->length != 0U && sound->looping ? whole % sound->length : whole;
+    sound->position = sound->length != 0U && sound->looping ? advance_loop(sound, 0, whole) : whole;
     (void)sulfur_audio_source_seek(sound->source, sound->position);
     clear_resampler_input(sound);
     sound->resampled_source_frames = target;
@@ -738,7 +777,7 @@ static uint64_t skip_frames(sulfur_audio_sound *sound, uint64_t frames)
         sound->position += frames;
         sound->played += frames;
     } else if (sound->looping) {
-        sound->position = (sound->position % sound->length + frames % sound->length) % sound->length;
+        sound->position = advance_loop(sound, sound->position, frames);
         sound->played += frames;
     } else {
         uint64_t remaining = sound->length - sound->position;
@@ -810,9 +849,10 @@ static sulfur_status read_source(sulfur_audio_sound *sound, const sulfur_audio_b
     if (status != SULFUR_STATUS_SUCCESS) {
         return status;
     }
-    sound->position += *read;
     if (sound->length != 0U && sound->looping) {
-        sound->position %= sound->length;
+        sound->position = advance_loop(sound, sound->position, *read);
+    } else {
+        sound->position += *read;
     }
     sound->played += *read;
     return SULFUR_STATUS_SUCCESS;

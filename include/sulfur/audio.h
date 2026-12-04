@@ -156,6 +156,7 @@ sulfur_status sulfur_audio_buffer_view_validate(const sulfur_audio_buffer_view *
 sulfur_status sulfur_audio_buffer_view_slice(const sulfur_audio_buffer_view *view, size_t first_frame,
                                              size_t frames, sulfur_audio_buffer_view *slice);
 sulfur_status sulfur_audio_buffer_view_silence(const sulfur_audio_buffer_view *view);
+sulfur_status sulfur_audio_buffer_view_downmix_mono(const sulfur_audio_buffer_view *source, float *samples);
 sulfur_status sulfur_audio_buffer_view_convert(const sulfur_audio_buffer_view *source,
                                                const sulfur_audio_buffer_view *destination);
 
@@ -205,6 +206,7 @@ sulfur_status sulfur_audio_source_stream_clear(sulfur_audio_source *source);
 sulfur_status sulfur_audio_source_stream_starved(const sulfur_audio_source *source, uint64_t *frames);
 sulfur_status sulfur_audio_source_get_format(const sulfur_audio_source *source, sulfur_audio_format *format);
 sulfur_status sulfur_audio_source_set_looping(sulfur_audio_source *source, bool looping);
+sulfur_status sulfur_audio_source_set_loop_region(sulfur_audio_source *source, uint64_t first, uint64_t end);
 sulfur_status sulfur_audio_source_seek(sulfur_audio_source *source, uint64_t frame);
 sulfur_status sulfur_audio_source_read(sulfur_audio_source *source, const sulfur_audio_buffer_view *destination,
                                        size_t *frames_read);
@@ -244,6 +246,22 @@ enum {
     SULFUR_AUDIO_SOUND_EVENT_CAPACITY = 16,
 };
 
+typedef enum sulfur_audio_distance_model {
+    SULFUR_AUDIO_DISTANCE_ELLIPSOID,
+    SULFUR_AUDIO_DISTANCE_LINEAR,
+    SULFUR_AUDIO_DISTANCE_INVERSE,
+    SULFUR_AUDIO_DISTANCE_EXPONENTIAL,
+    SULFUR_AUDIO_DISTANCE_NONE,
+} sulfur_audio_distance_model;
+
+typedef struct sulfur_audio_spatial_profile {
+    sulfur_audio_distance_model distance_model;
+    double rolloff, cone_inner_angle, cone_outer_angle;
+    float cone_outer_gain;
+} sulfur_audio_spatial_profile;
+
+bool sulfur_audio_spatial_profile_valid(const sulfur_audio_spatial_profile *profile);
+
 typedef struct sulfur_audio_sound_spatial {
     double position[3];
     double direction[3];
@@ -252,6 +270,7 @@ typedef struct sulfur_audio_sound_spatial {
     double max_front;
     double max_back;
     bool spatialize;
+    sulfur_audio_spatial_profile profile;
 } sulfur_audio_sound_spatial;
 
 typedef enum sulfur_audio_sound_parameter {
@@ -277,6 +296,7 @@ sulfur_status sulfur_audio_sound_set_sample_rate(sulfur_audio_sound *sound, uint
 sulfur_status sulfur_audio_sound_set_pitch(sulfur_audio_sound *sound, float pitch);
 sulfur_status sulfur_audio_sound_get_pitch(const sulfur_audio_sound *sound, float *pitch);
 sulfur_status sulfur_audio_sound_set_looping(sulfur_audio_sound *sound, bool looping);
+sulfur_status sulfur_audio_sound_set_loop_region(sulfur_audio_sound *sound, uint64_t first, uint64_t end);
 sulfur_status sulfur_audio_sound_set_gain(sulfur_audio_sound *sound, float gain);
 sulfur_status sulfur_audio_sound_get_gain(const sulfur_audio_sound *sound, float *gain);
 sulfur_status sulfur_audio_sound_set_spatial(sulfur_audio_sound *sound, const sulfur_audio_sound_spatial *spatial);
@@ -363,6 +383,7 @@ typedef enum sulfur_audio_element_kind {
 typedef struct sulfur_audio_element sulfur_audio_element;
 
 sulfur_status sulfur_audio_element_create_channel_based(sulfur_audio_sound *sound, sulfur_audio_element **element);
+sulfur_status sulfur_audio_element_create_spatial_channels(sulfur_audio_sound *sound, sulfur_audio_element **element);
 sulfur_status sulfur_audio_element_create_object_based(sulfur_audio_sound *sound, sulfur_audio_element **element);
 void sulfur_audio_element_destroy(sulfur_audio_element *element);
 sulfur_status sulfur_audio_element_get_kind(const sulfur_audio_element *element, sulfur_audio_element_kind *kind);

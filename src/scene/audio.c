@@ -47,7 +47,8 @@ static bool emitter_valid(const sulfur_scene_audio_emitter *emitter)
            sulfur_vec3d_length_sq(emitter->direction) > 0.0 && isfinite(emitter->min_front) &&
            isfinite(emitter->min_back) && isfinite(emitter->max_front) && isfinite(emitter->max_back) &&
            emitter->min_front >= 0.0 && emitter->min_back >= 0.0 && emitter->max_front >= emitter->min_front &&
-           emitter->max_back >= emitter->min_back && isfinite(emitter->gain) && emitter->gain >= 0.0f;
+           emitter->max_back >= emitter->min_back && isfinite(emitter->gain) && emitter->gain >= 0.0f &&
+           sulfur_audio_spatial_profile_valid(&emitter->profile);
 }
 
 sulfur_status sulfur_scene_audio_create(const sulfur_scene_instance *instance, sulfur_audio_renderer *renderer,
@@ -221,6 +222,7 @@ static sulfur_status place_emitter(const sulfur_scene_audio *bridge, const attac
         .max_front = emitter->max_front * stretch,
         .max_back = emitter->max_back * stretch,
         .spatialize = emitter->spatialize,
+        .profile = emitter->profile,
     };
     sulfur_audio_sound *sound = NULL;
     sulfur_audio_element_get_sound(attached->element, &sound);

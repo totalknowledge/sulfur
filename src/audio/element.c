@@ -8,7 +8,7 @@ struct sulfur_audio_element {
     sulfur_audio_sound *sound;
     float gain;
     sulfur_audio_polar position;
-    bool follows_sound;
+    bool follows_sound, spatial_channels;
     uint32_t ambisonic_order;
     sulfur_audio_ambisonics_normalization normalization;
     sulfur_quatd orientation;
@@ -42,6 +42,16 @@ sulfur_status sulfur_audio_element_create_channel_based(sulfur_audio_sound *soun
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     return create_element(SULFUR_AUDIO_ELEMENT_CHANNEL_BASED, sound, element);
+}
+
+sulfur_status sulfur_audio_element_create_spatial_channels(sulfur_audio_sound *sound, sulfur_audio_element **element)
+{
+    const sulfur_status status = sulfur_audio_element_create_channel_based(sound, element);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        (*element)->spatial_channels = true;
+        (*element)->follows_sound = true;
+    }
+    return status;
 }
 
 sulfur_status sulfur_audio_element_create_object_based(sulfur_audio_sound *sound, sulfur_audio_element **element)
@@ -132,7 +142,7 @@ sulfur_status sulfur_audio_element_set_follows_sound(sulfur_audio_element *eleme
     if (element == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    if (element->kind != SULFUR_AUDIO_ELEMENT_OBJECT_BASED) {
+    if (element->kind != SULFUR_AUDIO_ELEMENT_OBJECT_BASED && !element->spatial_channels) {
         return SULFUR_STATUS_UNSUPPORTED;
     }
     element->follows_sound = follows_sound;

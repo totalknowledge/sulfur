@@ -1597,6 +1597,34 @@ decoded, on the first step, and `isActive`, `isPaused` and `elapsedTime` as it
 plays. A Sound under an animated Transform, such as one driven by an
 interpolator, moves with it on every step.
 
+### X3D 4 audio graphs
+
+`AudioDestination` connects its sources to the renderer supplied in
+`sulfur_x3d_audio_config`. Match an authored `mediaDeviceID` with
+`destination_device_id`. The renderer supplies the output layout and handles
+speaker channel mapping. Its channel count and the destination's active state
+are available to ROUTEs. Sulfur reports a device mismatch, an incompatible
+channel count, or a request for discrete channel routing.
+
+`BufferAudioSource` plays inline planar samples or buffers decoded through the
+shared Audio codecs. It preserves source channels and supports detune, positive
+playback rates within Audio's supported pitch range, and authored loop points
+in seconds. Source and destination gain factors are nonnegative.
+Buffer duration, frame count, and channel count are available to ROUTEs.
+`OscillatorSource` uses the native Audio graph with the built-in or custom
+harmonics supplied by `PeriodicWave`. `MicrophoneSource` receives a started
+capture stream from the host's optional `capture` callback and outputs silence
+during underflow. The host owns the stream, renderer, and destination ID, and
+keeps them valid until the runtime is destroyed. Supply a separate capture
+stream for each source that needs an independent read cursor.
+
+`SpatialSound` uses shared distance and cone attenuation for both native and
+imported audio. `ListenerPointSource` uses its Scene position and orientation
+or tracks the active viewpoint. Each renderer uses the first active authored
+listener and falls back to the active viewpoint. HRTF playback uses the host's
+binaural renderer. Sulfur reports requests for Doppler processing or an authored
+interaural distance.
+
 ### X3D Interpolators
 
 The shared CPU Animation library samples scalar and Cartesian position keys,

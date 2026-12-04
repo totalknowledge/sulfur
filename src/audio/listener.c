@@ -73,6 +73,15 @@ static double ellipsoid_reach(double front, double back, double cosine)
     return front * back / denominator;
 }
 
+bool sulfur_audio_spatial_profile_valid(const sulfur_audio_spatial_profile *profile)
+{
+    return profile != NULL && (unsigned)profile->distance_model <= SULFUR_AUDIO_DISTANCE_NONE &&
+        isfinite(profile->rolloff) && profile->rolloff >= 0.0 &&
+        profile->cone_inner_angle >= 0.0 && profile->cone_outer_angle >= profile->cone_inner_angle &&
+        profile->cone_outer_angle <= 2.0 * SULFUR_MATH_PI_F64 &&
+        profile->cone_outer_gain >= 0.f && profile->cone_outer_gain <= 1.f;
+}
+
 sulfur_status sulfur_audio_listener_attenuation(const sulfur_audio_listener *listener,
                                                 const sulfur_audio_sound_spatial *spatial, float *gain)
 {
@@ -88,6 +97,43 @@ sulfur_status sulfur_audio_listener_attenuation(const sulfur_audio_listener *lis
     sulfur_vec3d toward_listener = sulfur_vec3d_sub(listener->position, source);
     double distance = sulfur_vec3d_length(toward_listener);
     double cosine = distance > 0.0 ? sulfur_vec3d_dot(toward_listener, facing) / distance : 1.0;
+    const sulfur_audio_spatial_profile *profile = &spatial->profile;
+    if (!sulfur_audio_spatial_profile_valid(profile)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (profile->distance_model == SULFUR_AUDIO_DISTANCE_NONE) {
+        *gain = 1.0f;
+        return SULFUR_STATUS_SUCCESS;
+    }
+    if (profile->distance_model != SULFUR_AUDIO_DISTANCE_ELLIPSOID) {
+        const double reference = spatial->min_front;
+        const double maximum = spatial->max_front;
+        const double offset = fmax(0.0, fmin(distance, maximum) - reference);
+        double level = 1.0;
+        if (offset > 0.0 && profile->rolloff > 0.0) {
+            switch (profile->distance_model) {
+            case SULFUR_AUDIO_DISTANCE_LINEAR:
+                level = fmax(0.0, 1.0 - profile->rolloff * (offset / (maximum - reference)));
+                break;
+            case SULFUR_AUDIO_DISTANCE_INVERSE:
+                level = reference / (reference + profile->rolloff * offset);
+                break;
+            case SULFUR_AUDIO_DISTANCE_EXPONENTIAL:
+                level = reference == 0.0 ? 0.0 : pow(1.0 + offset / reference, -profile->rolloff);
+                break;
+            default:
+                break;
+            }
+        }
+        const double angle = 2.0 * acos(fmax(-1.0, fmin(1.0, cosine)));
+        if (angle > profile->cone_inner_angle) {
+            const double progress = angle >= profile->cone_outer_angle ? 1.0 :
+                (angle - profile->cone_inner_angle) / (profile->cone_outer_angle - profile->cone_inner_angle);
+            level *= 1.0 + progress * (profile->cone_outer_gain - 1.0);
+        }
+        *gain = (float)level;
+        return SULFUR_STATUS_SUCCESS;
+    }
     double inner = ellipsoid_reach(spatial->min_front, spatial->min_back, cosine);
     double outer = ellipsoid_reach(spatial->max_front, spatial->max_back, cosine);
     if (distance <= inner) {

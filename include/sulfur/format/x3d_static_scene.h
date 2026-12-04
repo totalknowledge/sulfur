@@ -264,11 +264,17 @@ typedef struct sulfur_x3d_anchor_activation {
 
 bool sulfur_x3d_runtime_take_anchor(sulfur_x3d_runtime *runtime, sulfur_x3d_anchor_activation *activation);
 
+typedef sulfur_status (*sulfur_x3d_audio_capture_fn)(void *user, const char *device_id,
+    sulfur_audio_stream **stream);
+
 typedef struct sulfur_x3d_audio_config {
     sulfur_audio_renderer *renderer;
     uint32_t sample_rate;
     double time_origin;
     size_t max_sounds;
+    sulfur_x3d_audio_capture_fn capture;
+    void *capture_user;
+    const char *destination_device_id;
 } sulfur_x3d_audio_config;
 
 sulfur_status sulfur_x3d_runtime_enable_audio(sulfur_x3d_runtime *runtime, const sulfur_x3d_audio_config *config);

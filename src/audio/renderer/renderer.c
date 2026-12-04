@@ -626,6 +626,22 @@ static void spatialize_element(sulfur_audio_renderer *renderer, rendered_element
         render_scene(renderer, rendered, gain, &input, mix);
         return;
     }
+    bool follows_sound;
+    sulfur_audio_element_get_follows_sound(rendered->element, &follows_sound);
+    if (follows_sound) {
+        sulfur_audio_sound_spatial spatial;
+        sulfur_audio_sound_get_spatial(sound, &spatial);
+        if (spatial.spatialize) {
+            float mono[RENDER_CHUNK_FRAMES];
+            if (sulfur_audio_buffer_view_downmix_mono(&input, mono) == SULFUR_STATUS_SUCCESS) {
+                render_object(renderer, rendered, sound, gain, mono, mix);
+            }
+            return;
+        }
+        float attenuation = 0.f;
+        sulfur_audio_listener_attenuation(&renderer->listener, &spatial, &attenuation);
+        gain *= attenuation * rendered->band_level;
+    }
     float start_gain = rendered->primed ? rendered->previous_gain : gain;
     rendered->previous_gain = gain;
     rendered->primed = true;
@@ -1114,7 +1130,9 @@ sulfur_status sulfur_audio_renderer_set_element_bands(sulfur_audio_renderer *ren
     }
     sulfur_audio_element_kind kind;
     sulfur_audio_element_get_kind(element, &kind);
-    if (kind != SULFUR_AUDIO_ELEMENT_OBJECT_BASED) {
+    bool follows_sound;
+    sulfur_audio_element_get_follows_sound(element, &follows_sound);
+    if (kind != SULFUR_AUDIO_ELEMENT_OBJECT_BASED && !follows_sound) {
         return SULFUR_STATUS_UNSUPPORTED;
     }
     bool shaped = false;

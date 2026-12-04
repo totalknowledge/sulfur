@@ -238,33 +238,38 @@ sulfur_status sulfur_audio_decoder_read(sulfur_audio_decoder *decoder, const sul
 }
 
 static sulfur_status decode_remaining(sulfur_audio_decoder *decoder, const sulfur_audio_format *interleaved,
-                                      audio_codec_output *samples, size_t *frames)
+                                      audio_codec_output *samples, size_t limit, size_t *frames)
 {
     size_t frame_size = 0U;
     sulfur_audio_format_frame_size(interleaved, &frame_size);
     *frames = 0U;
     for (;;) {
-        sulfur_status status = audio_codec_output_append(samples, NULL, (size_t)ENCODE_CHUNK_FRAMES * frame_size);
+        size_t remaining = limit / frame_size - *frames;
+        const size_t capacity = remaining < ENCODE_CHUNK_FRAMES ? remaining + 1U : ENCODE_CHUNK_FRAMES;
+        sulfur_status status = audio_codec_output_append(samples, NULL, capacity * frame_size);
         if (status != SULFUR_STATUS_SUCCESS) {
             return status;
         }
         sulfur_audio_buffer_view chunk = {
             .format = *interleaved,
             .planes = {samples->bytes + *frames * frame_size},
-            .frames = ENCODE_CHUNK_FRAMES,
+            .frames = capacity,
         };
         size_t read = 0U;
         status = sulfur_audio_decoder_read(decoder, &chunk, &read);
+        if (read > remaining) {
+            return SULFUR_STATUS_INVALID_RANGE;
+        }
         *frames += read;
         samples->size = *frames * frame_size;
-        if (status != SULFUR_STATUS_SUCCESS || read < ENCODE_CHUNK_FRAMES) {
+        if (status != SULFUR_STATUS_SUCCESS || read < capacity) {
             return status;
         }
     }
 }
 
-sulfur_status sulfur_audio_decoder_create_resource(sulfur_audio_decoder *decoder, const sulfur_audio_format *format,
-                                                   sulfur_audio_resource **resource)
+sulfur_status sulfur_audio_decoder_create_resource_limited(sulfur_audio_decoder *decoder,
+    const sulfur_audio_format *format, size_t max_bytes, sulfur_audio_resource **resource)
 {
     if (resource != NULL) {
         *resource = NULL;
@@ -283,7 +288,7 @@ sulfur_status sulfur_audio_decoder_create_resource(sulfur_audio_decoder *decoder
     interleaved.layout = SULFUR_AUDIO_INTERLEAVED;
     audio_codec_output samples = {0};
     size_t frames = 0U;
-    sulfur_status status = decode_remaining(decoder, &interleaved, &samples, &frames);
+    sulfur_status status = decode_remaining(decoder, &interleaved, &samples, max_bytes, &frames);
     if (status == SULFUR_STATUS_SUCCESS && frames == 0U) {
         status = SULFUR_STATUS_INVALID_RANGE;
     }
@@ -304,6 +309,12 @@ sulfur_status sulfur_audio_decoder_create_resource(sulfur_audio_decoder *decoder
     sulfur_audio_buffer_destroy(planar);
     free(samples.bytes);
     return status;
+}
+
+sulfur_status sulfur_audio_decoder_create_resource(sulfur_audio_decoder *decoder, const sulfur_audio_format *format,
+                                                   sulfur_audio_resource **resource)
+{
+    return sulfur_audio_decoder_create_resource_limited(decoder, format, SIZE_MAX, resource);
 }
 
 sulfur_status sulfur_audio_decoder_seek(sulfur_audio_decoder *decoder, uint64_t frame)
