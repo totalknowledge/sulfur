@@ -3198,8 +3198,47 @@ starts a new block at its frame. `sulfur_audio_graph_generate` is a
 graph into a sound for a mixer, a stream destination, or an object element
 in the renderer, as X3D `SpatialSound` needs.
 
+`sulfur_audio_node_destroy` disconnects a node and removes it from the
+graph; the output node cannot be destroyed. The renderer hands the node back
+to the control thread, which frees it during later graph calls or
+`sulfur_audio_graph_collect`. Collect also reports how many destroyed nodes
+the renderer has not released yet: keep a sound borrowed by a sound node
+alive until that count reaches 0 or the graph is destroyed.
+
+Scheduled source nodes play between a start and a stop frame on the graph's
+timeline. `sulfur_audio_node_start` sets the start frame and clears the stop,
+`sulfur_audio_node_stop` sets the stop frame of a started node, and a stop at
+or before the start keeps the node silent. `sulfur_audio_node_get_state`
+reports `SULFUR_AUDIO_SOUND_SCHEDULED`, `PLAYING` or `STOPPED` at the end of
+the last rendered block; nodes without a schedule return
+`SULFUR_STATUS_UNSUPPORTED`. `sulfur_audio_graph_create_constant` adds a
+`SULFUR_AUDIO_NODE_CONSTANT` source that outputs its
+`SULFUR_AUDIO_PARAM_OFFSET` parameter, 1 by default, for driving other
+parameters.
+
+Node parameters follow Web Audio `AudioParam` automation on the graph's
+timeline of frames. `sulfur_audio_node_get_param_info` reports a parameter's
+default, nominal range and whether it changes per sample or per block, and
+`sulfur_audio_node_get_param` the value at the end of the last rendered
+block. `sulfur_audio_node_set_param` cancels every scheduled change and sets
+the value from the next block, which is how an X3D field event applies.
+`sulfur_audio_node_set_param_at` steps to a value at a frame,
+`sulfur_audio_node_ramp_param` ramps linearly or exponentially from the
+previous event's frame and value to a value at a frame, and
+`sulfur_audio_node_approach_param` moves exponentially toward a target from a
+frame with a time constant in frames. An exponential ramp between values of
+different signs or from 0 holds until its end frame. `sulfur_audio_node_cancel_param`
+removes the changes at and after a frame. Each parameter holds
+`SULFUR_AUDIO_PARAM_EVENT_CAPACITY` (16) future changes; another returns
+`SULFUR_STATUS_RESOURCE_BUSY` until rendering passes the earlier ones.
+Values are clamped to the nominal range. `sulfur_audio_node_connect_param`
+adds a node's output, mixed down to mono, to a parameter sample by sample,
+and `sulfur_audio_node_disconnect_param` removes it. A node or parameter a
+node does not have returns `SULFUR_STATUS_UNSUPPORTED`.
+
 One control thread creates nodes and changes connections while one real-time
-thread renders. Changes travel to the renderer through a fixed-size,
+thread renders. Changes, including node removal, scheduling and
+parameter automation, travel to the renderer through a fixed-size,
 lock-free command queue and take effect at the next block; a full queue
 returns `SULFUR_STATUS_RESOURCE_BUSY` until the next render drains it.
 Connections the renderer has released return to the control thread through
@@ -3675,7 +3714,8 @@ audio processing.
   samples.
 - Scheduling is sample-accurate on a stream timeline, and stream clocks are
   correlated with monotonic system time. Sound objects schedule start, stop,
-  pause and resume on that timeline. Scheduling processing graphs is planned.
+  pause and resume on that timeline, and processing graphs schedule source
+  nodes and parameter changes on theirs.
 - Spatial audio imposes no global scene coordinate system. Physical acoustic
   calculations use resolved coordinates with explicit units.
 - Coordinate transformations reuse `<sulfur/math/coordinate.h>`. OAR, IAMF

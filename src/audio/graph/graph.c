@@ -43,6 +43,7 @@ sulfur_status graph_node_create(sulfur_audio_graph *graph, const graph_node_type
     created->type = type;
     created->input_count = input_count;
     created->output_count = output_count;
+    atomic_init(&created->playback_state, SULFUR_AUDIO_SOUND_STOPPED);
     created->inputs = port_count > 0U ? calloc(port_count, sizeof(graph_port)) : NULL;
     float *samples = port_count > 0U ? calloc(port_count * port_samples, sizeof(float)) : NULL;
     created->state = state_size > 0U ? calloc(1, state_size) : NULL;
@@ -64,6 +65,44 @@ sulfur_status graph_node_create(sulfur_audio_graph *graph, const graph_node_type
     return SULFUR_STATUS_SUCCESS;
 }
 
+sulfur_status graph_node_add_params(sulfur_audio_node *node, const sulfur_audio_param *names,
+                                    const sulfur_audio_param_info *infos, uint32_t count)
+{
+    sulfur_audio_graph *graph = node->graph;
+    node->params = calloc(count, sizeof(*node->params));
+    float *values = calloc((size_t)count * graph->block_frames, sizeof(float));
+    if (node->params == NULL || values == NULL) {
+        free(values);
+        free(node->params);
+        node->params = NULL;
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    node->param_count = count;
+    for (uint32_t index = 0U; index < count; index++) {
+        graph_param *param = &node->params[index];
+        param->name = names[index];
+        param->info = infos[index];
+        param->first_edge = GRAPH_NO_EDGE;
+        param->values = values + (size_t)index * graph->block_frames;
+        graph_timeline_reset(&param->control, infos[index].default_value);
+        graph_timeline_reset(&param->render, infos[index].default_value);
+        uint32_t bits = 0U;
+        memcpy(&bits, &infos[index].default_value, sizeof(bits));
+        atomic_init(&param->published, bits);
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
+graph_param *graph_find_param(const sulfur_audio_node *node, sulfur_audio_param name)
+{
+    for (uint32_t index = 0U; index < node->param_count; index++) {
+        if (node->params[index].name == name) {
+            return &node->params[index];
+        }
+    }
+    return NULL;
+}
+
 void graph_node_free(sulfur_audio_node *node)
 {
     if (node->type->release != NULL) {
@@ -72,9 +111,20 @@ void graph_node_free(sulfur_audio_node *node)
     if (node->inputs != NULL) {
         free(node->inputs[0].samples);
     }
+    if (node->params != NULL) {
+        free(node->params[0].values);
+    }
+    free(node->params);
     free(node->inputs);
     free(node->state);
     free(node);
+}
+
+size_t graph_command_space(sulfur_audio_graph *graph)
+{
+    size_t write = atomic_load_explicit(&graph->command_write, memory_order_relaxed);
+    size_t read = atomic_load_explicit(&graph->command_read, memory_order_acquire);
+    return graph->command_capacity - (write - read);
 }
 
 sulfur_status graph_post(sulfur_audio_graph *graph, const graph_command *command)
@@ -108,15 +158,46 @@ static void retire(sulfur_audio_graph *graph, graph_retired retired)
     atomic_store_explicit(&graph->retired_write, write + 1U, memory_order_release);
 }
 
+static void release_node(sulfur_audio_graph *graph, sulfur_audio_node *node)
+{
+    for (size_t index = 0U; index < graph->node_count; index++) {
+        if (graph->nodes[index] == node) {
+            graph->nodes[index] = graph->nodes[--graph->node_count];
+            break;
+        }
+    }
+    graph_node_free(node);
+}
+
 void graph_collect(sulfur_audio_graph *graph)
 {
     size_t read = atomic_load_explicit(&graph->retired_read, memory_order_relaxed);
     size_t write = atomic_load_explicit(&graph->retired_write, memory_order_acquire);
     for (; read != write; read++) {
         graph_retired retired = graph->retired[read % graph->retired_capacity];
-        graph->edges[retired.edge].in_use = false;
+        if (retired.node != NULL) {
+            release_node(graph, retired.node);
+        } else {
+            graph->edges[retired.edge].in_use = false;
+        }
     }
     atomic_store_explicit(&graph->retired_read, read, memory_order_release);
+}
+
+sulfur_status sulfur_audio_graph_collect(sulfur_audio_graph *graph, size_t *pending_nodes)
+{
+    if (graph == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    graph_collect(graph);
+    if (pending_nodes != NULL) {
+        size_t pending = 0U;
+        for (size_t index = 0U; index < graph->node_count; index++) {
+            pending += graph->nodes[index]->destroyed ? 1U : 0U;
+        }
+        *pending_nodes = pending;
+    }
+    return SULFUR_STATUS_SUCCESS;
 }
 
 sulfur_status sulfur_audio_graph_create(const sulfur_audio_graph_desc *desc, sulfur_audio_graph **graph)
@@ -160,13 +241,16 @@ sulfur_status sulfur_audio_graph_create(const sulfur_audio_graph_desc *desc, sul
     created->edges = calloc(desc->connection_capacity, sizeof(*created->edges));
     created->commands = calloc(command_capacity, sizeof(*created->commands));
     created->retired = calloc(created->retired_capacity, sizeof(*created->retired));
+    created->scratch = calloc((size_t)channel_capacity * block_frames, sizeof(float));
     atomic_init(&created->command_write, 0U);
     atomic_init(&created->command_read, 0U);
     atomic_init(&created->retired_write, 0U);
     atomic_init(&created->retired_read, 0U);
+    atomic_init(&created->rendered_frame, 0U);
     sulfur_status status = SULFUR_STATUS_ALLOCATION_FAILED;
     if (created->nodes != NULL && created->search != NULL && created->active != NULL && created->order != NULL &&
-        created->edges != NULL && created->commands != NULL && created->retired != NULL) {
+        created->edges != NULL && created->commands != NULL && created->retired != NULL &&
+        created->scratch != NULL) {
         status = graph_node_create(created, &output_type, 1U, 0U, 0U, &created->output);
     }
     if (status == SULFUR_STATUS_SUCCESS) {
@@ -199,6 +283,7 @@ void sulfur_audio_graph_destroy(sulfur_audio_graph *graph)
             graph_node_free(graph->nodes[index]);
         }
     }
+    free(graph->scratch);
     free(graph->retired);
     free(graph->commands);
     free(graph->edges);
@@ -263,28 +348,30 @@ static bool reaches(sulfur_audio_graph *graph, sulfur_audio_node *from, const su
 }
 
 static graph_edge *find_edge(sulfur_audio_graph *graph, const sulfur_audio_node *source, uint32_t output,
-                             const sulfur_audio_node *destination, uint32_t input)
+                             const sulfur_audio_node *destination, uint32_t input, uint32_t param)
 {
     for (size_t index = 0U; index < graph->connection_capacity; index++) {
         graph_edge *edge = &graph->edges[index];
         if (edge->connected && edge->source == source && edge->output == output &&
-            edge->destination == destination && edge->input == input) {
+            edge->destination == destination && edge->input == input && edge->param == param) {
             return edge;
         }
     }
     return NULL;
 }
 
-sulfur_status sulfur_audio_node_connect(sulfur_audio_node *source, uint32_t output, sulfur_audio_node *destination,
-                                        uint32_t input)
+static bool connectable(const sulfur_audio_node *source, uint32_t output, const sulfur_audio_node *destination)
 {
-    if (source == NULL || destination == NULL || source->graph != destination->graph ||
-        output >= source->output_count || input >= destination->input_count) {
-        return SULFUR_STATUS_INVALID_ARGUMENT;
-    }
+    return source != NULL && destination != NULL && source->graph == destination->graph && !source->destroyed &&
+           !destination->destroyed && output < source->output_count;
+}
+
+static sulfur_status connect_edge(sulfur_audio_node *source, uint32_t output, sulfur_audio_node *destination,
+                                  uint32_t input, uint32_t param)
+{
     sulfur_audio_graph *graph = source->graph;
     graph_collect(graph);
-    if (find_edge(graph, source, output, destination, input) != NULL) {
+    if (find_edge(graph, source, output, destination, input, param) != NULL) {
         return SULFUR_STATUS_SUCCESS;
     }
     if (reaches(graph, destination, source)) {
@@ -302,6 +389,7 @@ sulfur_status sulfur_audio_node_connect(sulfur_audio_node *source, uint32_t outp
         .output = output,
         .destination = destination,
         .input = input,
+        .param = param,
         .next = GRAPH_NO_EDGE,
     };
     sulfur_status status = graph_post(graph, &(graph_command){.type = GRAPH_COMMAND_LINK, .edge = slot});
@@ -313,15 +401,12 @@ sulfur_status sulfur_audio_node_connect(sulfur_audio_node *source, uint32_t outp
     return SULFUR_STATUS_SUCCESS;
 }
 
-sulfur_status sulfur_audio_node_disconnect(sulfur_audio_node *source, uint32_t output,
-                                           sulfur_audio_node *destination, uint32_t input)
+static sulfur_status disconnect_edge(sulfur_audio_node *source, uint32_t output, sulfur_audio_node *destination,
+                                     uint32_t input, uint32_t param)
 {
-    if (source == NULL || destination == NULL || source->graph != destination->graph) {
-        return SULFUR_STATUS_INVALID_ARGUMENT;
-    }
     sulfur_audio_graph *graph = source->graph;
     graph_collect(graph);
-    graph_edge *edge = find_edge(graph, source, output, destination, input);
+    graph_edge *edge = find_edge(graph, source, output, destination, input, param);
     if (edge == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
@@ -334,26 +419,112 @@ sulfur_status sulfur_audio_node_disconnect(sulfur_audio_node *source, uint32_t o
     return SULFUR_STATUS_SUCCESS;
 }
 
+sulfur_status sulfur_audio_node_connect(sulfur_audio_node *source, uint32_t output, sulfur_audio_node *destination,
+                                        uint32_t input)
+{
+    if (!connectable(source, output, destination) || input >= destination->input_count) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    return connect_edge(source, output, destination, input, GRAPH_NO_PARAM);
+}
+
+sulfur_status sulfur_audio_node_disconnect(sulfur_audio_node *source, uint32_t output,
+                                           sulfur_audio_node *destination, uint32_t input)
+{
+    if (source == NULL || destination == NULL || source->graph != destination->graph) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    return disconnect_edge(source, output, destination, input, GRAPH_NO_PARAM);
+}
+
+sulfur_status sulfur_audio_node_connect_param(sulfur_audio_node *source, uint32_t output,
+                                              sulfur_audio_node *destination, sulfur_audio_param param)
+{
+    if (!connectable(source, output, destination)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    const graph_param *found = graph_find_param(destination, param);
+    if (found == NULL) {
+        return SULFUR_STATUS_UNSUPPORTED;
+    }
+    return connect_edge(source, output, destination, 0U, (uint32_t)(found - destination->params));
+}
+
+sulfur_status sulfur_audio_node_disconnect_param(sulfur_audio_node *source, uint32_t output,
+                                                 sulfur_audio_node *destination, sulfur_audio_param param)
+{
+    if (source == NULL || destination == NULL || source->graph != destination->graph) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    const graph_param *found = graph_find_param(destination, param);
+    if (found == NULL) {
+        return SULFUR_STATUS_UNSUPPORTED;
+    }
+    return disconnect_edge(source, output, destination, 0U, (uint32_t)(found - destination->params));
+}
+
+sulfur_status sulfur_audio_node_destroy(sulfur_audio_node *node)
+{
+    if (node == NULL || node->destroyed || node == node->graph->output) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    sulfur_audio_graph *graph = node->graph;
+    graph_collect(graph);
+    size_t needed = 1U;
+    for (size_t index = 0U; index < graph->connection_capacity; index++) {
+        const graph_edge *edge = &graph->edges[index];
+        needed += edge->connected && (edge->source == node || edge->destination == node) ? 1U : 0U;
+    }
+    if (graph_command_space(graph) < needed) {
+        return SULFUR_STATUS_RESOURCE_BUSY;
+    }
+    for (size_t index = 0U; index < graph->connection_capacity; index++) {
+        graph_edge *edge = &graph->edges[index];
+        if (edge->connected && (edge->source == node || edge->destination == node)) {
+            graph_post(graph, &(graph_command){.type = GRAPH_COMMAND_UNLINK, .edge = (uint32_t)index});
+            edge->connected = false;
+        }
+    }
+    graph_post(graph, &(graph_command){.type = GRAPH_COMMAND_REMOVE, .node = node});
+    node->destroyed = true;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static uint32_t *edge_list(const graph_edge *edge)
+{
+    if (edge->param != GRAPH_NO_PARAM) {
+        return &edge->destination->params[edge->param].first_edge;
+    }
+    return &edge->destination->inputs[edge->input].first_edge;
+}
+
 static void link_edge(sulfur_audio_graph *graph, uint32_t index)
 {
     graph_edge *edge = &graph->edges[index];
-    graph_port *port = &edge->destination->inputs[edge->input];
-    edge->next = port->first_edge;
+    uint32_t *first = edge_list(edge);
+    edge->next = *first;
     edge->linked = true;
-    port->first_edge = index;
+    *first = index;
 }
 
 static void unlink_edge(sulfur_audio_graph *graph, uint32_t index)
 {
     graph_edge *edge = &graph->edges[index];
-    graph_port *port = &edge->destination->inputs[edge->input];
-    uint32_t *link = &port->first_edge;
+    uint32_t *link = edge_list(edge);
     while (*link != index) {
         link = &graph->edges[*link].next;
     }
     *link = edge->next;
     edge->linked = false;
     retire(graph, (graph_retired){.edge = index});
+}
+
+static void remove_node(sulfur_audio_graph *graph, sulfur_audio_node *node)
+{
+    size_t index = node->active_index;
+    graph->active[index] = graph->active[--graph->active_count];
+    graph->active[index]->active_index = index;
+    retire(graph, (graph_retired){.node = node});
 }
 
 static void apply_commands(sulfur_audio_graph *graph)
@@ -364,16 +535,35 @@ static void apply_commands(sulfur_audio_graph *graph)
         const graph_command *command = &graph->commands[read % graph->command_capacity];
         switch (command->type) {
         case GRAPH_COMMAND_INSERT:
+            command->node->active_index = graph->active_count;
             graph->active[graph->active_count++] = command->node;
+            graph->topology_changed = true;
+            break;
+        case GRAPH_COMMAND_REMOVE:
+            remove_node(graph, command->node);
+            graph->topology_changed = true;
             break;
         case GRAPH_COMMAND_LINK:
             link_edge(graph, command->edge);
+            graph->topology_changed = true;
             break;
         case GRAPH_COMMAND_UNLINK:
             unlink_edge(graph, command->edge);
+            graph->topology_changed = true;
+            break;
+        case GRAPH_COMMAND_PARAM_EVENT:
+        case GRAPH_COMMAND_PARAM_SET:
+        case GRAPH_COMMAND_PARAM_CANCEL:
+            graph_param_apply(&command->node->params[command->index], command);
+            break;
+        case GRAPH_COMMAND_START:
+        case GRAPH_COMMAND_STOP:
+            graph_schedule_apply(command->node, command);
+            break;
+        case GRAPH_COMMAND_NODE:
+            command->node->type->apply(command->node, command);
             break;
         }
-        graph->topology_changed = true;
     }
     atomic_store_explicit(&graph->command_read, read, memory_order_release);
 }
@@ -404,6 +594,19 @@ static void order_nodes(sulfur_audio_graph *graph)
         }
     }
     graph->topology_changed = false;
+}
+
+void graph_mix_to_mono(const sulfur_audio_graph *graph, const graph_port *source, float *destination)
+{
+    const float *first = graph_channel(graph, source, 0U);
+    if (source->channel_count == 1U) {
+        memcpy(destination, first, graph->block_frames * sizeof(float));
+        return;
+    }
+    const float *second = graph_channel(graph, source, 1U);
+    for (uint32_t frame = 0U; frame < graph->block_frames; frame++) {
+        destination[frame] = 0.5f * (first[frame] + second[frame]);
+    }
 }
 
 static void gather_input(sulfur_audio_graph *graph, graph_port *port)
@@ -459,6 +662,9 @@ static void render_block(sulfur_audio_graph *graph, uint64_t frame)
         for (uint32_t input = 0U; input < node->input_count; input++) {
             gather_input(graph, &node->inputs[input]);
         }
+        for (uint32_t param = 0U; param < node->param_count; param++) {
+            graph_param_render(graph, &node->params[param], frame);
+        }
         node->type->process(node, frame);
     }
 }
@@ -498,6 +704,7 @@ sulfur_status sulfur_audio_graph_render(sulfur_audio_graph *graph, uint64_t fram
     for (size_t done = 0U; done < destination->frames;) {
         if (graph->block_offset == graph->block_frames) {
             render_block(graph, graph->block_frame);
+            atomic_store_explicit(&graph->rendered_frame, graph->block_frame, memory_order_release);
             graph->block_frame += graph->block_frames;
             graph->block_offset = 0U;
         }

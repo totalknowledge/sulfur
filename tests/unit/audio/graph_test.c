@@ -296,12 +296,206 @@ static void test_graph_as_sound(void **state)
     sulfur_audio_sound_destroy(inner);
 }
 
+
+static sulfur_audio_node *started_constant(sulfur_audio_graph *graph, float offset)
+{
+    sulfur_audio_node *node = NULL;
+    assert_int_equal(sulfur_audio_graph_create_constant(graph, &node), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_node_set_param(node, SULFUR_AUDIO_PARAM_OFFSET, offset), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_node_start(node, 0U), SULFUR_STATUS_SUCCESS);
+    return node;
+}
+
+static sulfur_audio_sound_state node_state(const sulfur_audio_node *node)
+{
+    sulfur_audio_sound_state state = 0;
+    assert_int_equal(sulfur_audio_node_get_state(node, &state), SULFUR_STATUS_SUCCESS);
+    return state;
+}
+
+static void test_node_lifecycle(void **state)
+{
+    (void)state;
+    sulfur_audio_graph *graph = create_graph(mono_format(), 2U, 2U);
+    sulfur_audio_node *output = output_of(graph);
+    sulfur_audio_node *constant = NULL;
+    assert_int_equal(sulfur_audio_graph_create_constant(graph, &constant), SULFUR_STATUS_SUCCESS);
+    sulfur_audio_node_info info;
+    sulfur_audio_node_get_info(constant, &info);
+    assert_int_equal(info.kind, SULFUR_AUDIO_NODE_CONSTANT);
+    assert_int_equal(sulfur_audio_node_connect(constant, 0U, output, 0U), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(node_state(constant), SULFUR_AUDIO_SOUND_STOPPED);
+    assert_int_equal(sulfur_audio_node_stop(constant, 10U), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_audio_node_start(constant, 200U), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_node_stop(constant, 300U), SULFUR_STATUS_SUCCESS);
+
+    float samples[512];
+    render_mono(graph, 0U, samples, 128U);
+    assert_int_equal(node_state(constant), SULFUR_AUDIO_SOUND_SCHEDULED);
+    render_mono(graph, 128U, samples + 128U, 128U);
+    assert_int_equal(node_state(constant), SULFUR_AUDIO_SOUND_PLAYING);
+    render_mono(graph, 256U, samples + 256U, 256U);
+    assert_int_equal(node_state(constant), SULFUR_AUDIO_SOUND_STOPPED);
+    for (size_t index = 0U; index < 512U; index++) {
+        assert_true(samples[index] == (index >= 200U && index < 300U ? 1.0f : 0.0f));
+    }
+
+    sulfur_audio_sound *sound = ramp_sound(64U, 1.0f);
+    sulfur_audio_node *sound_node = NULL;
+    assert_int_equal(sulfur_audio_graph_create_sound(graph, sound, &sound_node), SULFUR_STATUS_SUCCESS);
+    sulfur_audio_sound_state ignored;
+    assert_int_equal(sulfur_audio_node_get_state(sound_node, &ignored), SULFUR_STATUS_UNSUPPORTED);
+    assert_int_equal(sulfur_audio_node_start(sound_node, 0U), SULFUR_STATUS_UNSUPPORTED);
+    sulfur_audio_node *extra = NULL;
+    assert_int_equal(sulfur_audio_graph_create_constant(graph, &extra), SULFUR_STATUS_RESOURCE_BUSY);
+
+    assert_int_equal(sulfur_audio_node_destroy(output), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_audio_node_destroy(NULL), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_audio_node_destroy(constant), SULFUR_STATUS_SUCCESS);
+    size_t pending = 0U;
+    assert_int_equal(sulfur_audio_graph_collect(graph, &pending), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(pending, 1U);
+    assert_int_equal(sulfur_audio_node_destroy(constant), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_audio_graph_create_constant(graph, &extra), SULFUR_STATUS_RESOURCE_BUSY);
+    render_mono(graph, 512U, samples, 128U);
+    assert_int_equal(sulfur_audio_graph_collect(graph, &pending), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(pending, 0U);
+    assert_int_equal(sulfur_audio_graph_collect(NULL, &pending), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_audio_graph_create_constant(graph, &extra), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_node_connect(extra, 0U, output, 0U), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_node_connect(sound_node, 0U, output, 0U), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_node_destroy(sound_node), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_node_connect(sound_node, 0U, output, 0U), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_audio_node_start(extra, 1000U), SULFUR_STATUS_SUCCESS);
+    render_mono(graph, 1000U, samples, 128U);
+    for (size_t index = 0U; index < 128U; index++) {
+        assert_true(samples[index] == 1.0f);
+    }
+    assert_int_equal(sulfur_audio_graph_collect(graph, NULL), SULFUR_STATUS_SUCCESS);
+    sulfur_audio_sound_destroy(sound);
+    sulfur_audio_graph_destroy(graph);
+}
+
+static void test_param_automation(void **state)
+{
+    (void)state;
+    sulfur_audio_graph *graph = create_graph(mono_format(), 1U, 1U);
+    sulfur_audio_node *constant = started_constant(graph, 0.0f);
+    assert_int_equal(sulfur_audio_node_connect(constant, 0U, output_of(graph), 0U), SULFUR_STATUS_SUCCESS);
+    sulfur_audio_param_info info;
+    assert_int_equal(sulfur_audio_node_get_param_info(constant, SULFUR_AUDIO_PARAM_OFFSET, &info),
+                     SULFUR_STATUS_SUCCESS);
+    assert_true(info.default_value == 1.0f);
+    assert_true(info.audio_rate);
+    assert_int_equal(sulfur_audio_node_set_param_at(constant, SULFUR_AUDIO_PARAM_OFFSET, 1.0f, 100U),
+                     SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_node_ramp_param(constant, SULFUR_AUDIO_PARAM_OFFSET, 3.0f, 300U,
+                                                  SULFUR_AUDIO_PARAM_LINEAR),
+                     SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_node_ramp_param(constant, SULFUR_AUDIO_PARAM_OFFSET, 12.0f, 500U,
+                                                  SULFUR_AUDIO_PARAM_EXPONENTIAL),
+                     SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_node_approach_param(constant, SULFUR_AUDIO_PARAM_OFFSET, 2.0f, 600U, 50.0),
+                     SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_node_set_param_at(constant, SULFUR_AUDIO_PARAM_OFFSET, 7.0f, 900U),
+                     SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_node_cancel_param(constant, SULFUR_AUDIO_PARAM_OFFSET, 800U),
+                     SULFUR_STATUS_SUCCESS);
+
+    float samples[1024];
+    render_mono(graph, 0U, samples, 300U);
+    render_mono(graph, 300U, samples + 300U, 724U);
+    for (size_t frame = 0U; frame < 1024U; frame++) {
+        double expected = 0.0;
+        if (frame >= 100U && frame < 300U) {
+            expected = 1.0 + 2.0 * (double)(frame - 100U) / 200.0;
+        } else if (frame >= 300U && frame < 500U) {
+            expected = 3.0 * pow(4.0, (double)(frame - 300U) / 200.0);
+        } else if (frame >= 500U && frame < 600U) {
+            expected = 12.0;
+        } else if (frame >= 600U) {
+            expected = 2.0 + 10.0 * exp(-(double)(frame - 600U) / 50.0);
+        }
+        assert_float_equal(samples[frame], (float)expected, 1e-3f);
+    }
+    float value = 0.0f;
+    assert_int_equal(sulfur_audio_node_get_param(constant, SULFUR_AUDIO_PARAM_OFFSET, &value), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(value, samples[1023], 1e-6f);
+
+    assert_int_equal(sulfur_audio_node_set_param(constant, SULFUR_AUDIO_PARAM_OFFSET, -4.0f), SULFUR_STATUS_SUCCESS);
+    render_mono(graph, 1024U, samples, 128U);
+    for (size_t index = 0U; index < 128U; index++) {
+        assert_true(samples[index] == -4.0f);
+    }
+    for (uint64_t index = 0U; index < SULFUR_AUDIO_PARAM_EVENT_CAPACITY; index++) {
+        assert_int_equal(sulfur_audio_node_set_param_at(constant, SULFUR_AUDIO_PARAM_OFFSET, 1.0f, 5000U + index),
+                         SULFUR_STATUS_SUCCESS);
+    }
+    assert_int_equal(sulfur_audio_node_set_param_at(constant, SULFUR_AUDIO_PARAM_OFFSET, 1.0f, 6000U),
+                     SULFUR_STATUS_RESOURCE_BUSY);
+    render_mono(graph, 5100U, samples, 128U);
+    assert_int_equal(sulfur_audio_node_set_param_at(constant, SULFUR_AUDIO_PARAM_OFFSET, 1.0f, 6000U),
+                     SULFUR_STATUS_SUCCESS);
+
+    assert_int_equal(sulfur_audio_node_ramp_param(constant, SULFUR_AUDIO_PARAM_OFFSET, 0.0f, 10U,
+                                                  SULFUR_AUDIO_PARAM_EXPONENTIAL),
+                     SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_audio_node_ramp_param(constant, SULFUR_AUDIO_PARAM_OFFSET, 1.0f, 10U,
+                                                  (sulfur_audio_param_ramp)9),
+                     SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_audio_node_approach_param(constant, SULFUR_AUDIO_PARAM_OFFSET, 1.0f, 10U, -1.0),
+                     SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_audio_node_set_param(constant, SULFUR_AUDIO_PARAM_OFFSET, NAN),
+                     SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_audio_node_set_param(constant, (sulfur_audio_param)99, 1.0f), SULFUR_STATUS_UNSUPPORTED);
+    assert_int_equal(sulfur_audio_node_get_param(constant, (sulfur_audio_param)99, &value), SULFUR_STATUS_UNSUPPORTED);
+    assert_int_equal(sulfur_audio_node_get_param_info(constant, (sulfur_audio_param)99, &info),
+                     SULFUR_STATUS_UNSUPPORTED);
+    assert_int_equal(sulfur_audio_node_cancel_param(NULL, SULFUR_AUDIO_PARAM_OFFSET, 0U),
+                     SULFUR_STATUS_INVALID_ARGUMENT);
+    sulfur_audio_graph_destroy(graph);
+}
+
+static void test_param_connections(void **state)
+{
+    (void)state;
+    sulfur_audio_graph *graph = create_graph(mono_format(), 3U, 3U);
+    sulfur_audio_node *modulator = started_constant(graph, 0.5f);
+    sulfur_audio_node *carrier = started_constant(graph, 1.0f);
+    assert_int_equal(sulfur_audio_node_connect_param(modulator, 0U, carrier, SULFUR_AUDIO_PARAM_OFFSET),
+                     SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_node_connect(carrier, 0U, output_of(graph), 0U), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_node_connect_param(carrier, 0U, modulator, SULFUR_AUDIO_PARAM_OFFSET),
+                     SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_audio_node_connect_param(carrier, 0U, output_of(graph), SULFUR_AUDIO_PARAM_OFFSET),
+                     SULFUR_STATUS_UNSUPPORTED);
+    float samples[128];
+    render_mono(graph, 0U, samples, 128U);
+    for (size_t index = 0U; index < 128U; index++) {
+        assert_true(samples[index] == 1.5f);
+    }
+    float value = 0.0f;
+    sulfur_audio_node_get_param(carrier, SULFUR_AUDIO_PARAM_OFFSET, &value);
+    assert_true(value == 1.5f);
+    assert_int_equal(sulfur_audio_node_disconnect_param(modulator, 0U, carrier, SULFUR_AUDIO_PARAM_OFFSET),
+                     SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_node_disconnect_param(modulator, 0U, carrier, SULFUR_AUDIO_PARAM_OFFSET),
+                     SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_audio_node_disconnect_param(modulator, 0U, output_of(graph), SULFUR_AUDIO_PARAM_OFFSET),
+                     SULFUR_STATUS_UNSUPPORTED);
+    render_mono(graph, 128U, samples, 128U);
+    for (size_t index = 0U; index < 128U; index++) {
+        assert_true(samples[index] == 1.0f);
+    }
+    sulfur_audio_graph_destroy(graph);
+}
+
 static void test_allocation_failure(void **state)
 {
     (void)state;
 #ifdef __linux__
     sulfur_audio_graph_desc desc = {.format = stereo_format(), .node_capacity = 2U, .connection_capacity = 2U};
-    for (unsigned failure = 1U; failure <= 12U; failure++) {
+    for (unsigned failure = 1U; failure <= 14U; failure++) {
         sulfur_audio_graph *graph = NULL;
         calloc_failure_countdown = failure;
         sulfur_status status = sulfur_audio_graph_create(&desc, &graph);
@@ -322,6 +516,13 @@ static void test_allocation_failure(void **state)
         calloc_failure_countdown = 0U;
         assert_null(node);
     }
+    for (unsigned failure = 1U; failure <= 5U; failure++) {
+        sulfur_audio_node *node = NULL;
+        calloc_failure_countdown = failure;
+        assert_int_equal(sulfur_audio_graph_create_constant(graph, &node), SULFUR_STATUS_ALLOCATION_FAILED);
+        calloc_failure_countdown = 0U;
+        assert_null(node);
+    }
     sulfur_audio_graph_destroy(graph);
     sulfur_audio_sound_destroy(sound);
 #endif
@@ -335,6 +536,9 @@ int main(void)
         cmocka_unit_test(test_connection_rules),
         cmocka_unit_test(test_command_capacity),
         cmocka_unit_test(test_graph_as_sound),
+        cmocka_unit_test(test_node_lifecycle),
+        cmocka_unit_test(test_param_automation),
+        cmocka_unit_test(test_param_connections),
         cmocka_unit_test(test_allocation_failure),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);

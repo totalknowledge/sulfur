@@ -12,12 +12,30 @@ typedef struct sulfur_audio_node sulfur_audio_node;
 
 enum {
     SULFUR_AUDIO_GRAPH_BLOCK_FRAMES = 128,
+    SULFUR_AUDIO_PARAM_EVENT_CAPACITY = 16,
 };
 
 typedef enum sulfur_audio_node_kind {
     SULFUR_AUDIO_NODE_OUTPUT = 1,
     SULFUR_AUDIO_NODE_SOUND,
+    SULFUR_AUDIO_NODE_CONSTANT,
 } sulfur_audio_node_kind;
+
+typedef enum sulfur_audio_param {
+    SULFUR_AUDIO_PARAM_OFFSET = 1,
+} sulfur_audio_param;
+
+typedef enum sulfur_audio_param_ramp {
+    SULFUR_AUDIO_PARAM_LINEAR = 1,
+    SULFUR_AUDIO_PARAM_EXPONENTIAL,
+} sulfur_audio_param_ramp;
+
+typedef struct sulfur_audio_param_info {
+    float default_value;
+    float minimum;
+    float maximum;
+    bool audio_rate;
+} sulfur_audio_param_info;
 
 typedef struct sulfur_audio_graph_desc {
     sulfur_audio_format format;
@@ -38,6 +56,7 @@ sulfur_status sulfur_audio_graph_create(const sulfur_audio_graph_desc *desc, sul
 void sulfur_audio_graph_destroy(sulfur_audio_graph *graph);
 sulfur_status sulfur_audio_graph_get_format(const sulfur_audio_graph *graph, sulfur_audio_format *format);
 sulfur_status sulfur_audio_graph_get_output(sulfur_audio_graph *graph, sulfur_audio_node **output);
+sulfur_status sulfur_audio_graph_collect(sulfur_audio_graph *graph, size_t *pending_nodes);
 sulfur_status sulfur_audio_graph_render(sulfur_audio_graph *graph, uint64_t frame,
                                         const sulfur_audio_buffer_view *destination);
 sulfur_status sulfur_audio_graph_generate(void *graph, uint64_t frame, const sulfur_audio_buffer_view *destination,
@@ -46,11 +65,34 @@ sulfur_status sulfur_audio_graph_generate(void *graph, uint64_t frame, const sul
 sulfur_status sulfur_audio_graph_create_sound(sulfur_audio_graph *graph, sulfur_audio_sound *sound,
                                               sulfur_audio_node **node);
 
+sulfur_status sulfur_audio_graph_create_constant(sulfur_audio_graph *graph, sulfur_audio_node **node);
+
+sulfur_status sulfur_audio_node_destroy(sulfur_audio_node *node);
 sulfur_status sulfur_audio_node_get_info(const sulfur_audio_node *node, sulfur_audio_node_info *info);
 sulfur_status sulfur_audio_node_connect(sulfur_audio_node *source, uint32_t output, sulfur_audio_node *destination,
                                         uint32_t input);
 sulfur_status sulfur_audio_node_disconnect(sulfur_audio_node *source, uint32_t output,
                                            sulfur_audio_node *destination, uint32_t input);
+sulfur_status sulfur_audio_node_connect_param(sulfur_audio_node *source, uint32_t output,
+                                              sulfur_audio_node *destination, sulfur_audio_param param);
+sulfur_status sulfur_audio_node_disconnect_param(sulfur_audio_node *source, uint32_t output,
+                                                 sulfur_audio_node *destination, sulfur_audio_param param);
+
+sulfur_status sulfur_audio_node_start(sulfur_audio_node *node, uint64_t frame);
+sulfur_status sulfur_audio_node_stop(sulfur_audio_node *node, uint64_t frame);
+sulfur_status sulfur_audio_node_get_state(const sulfur_audio_node *node, sulfur_audio_sound_state *state);
+
+sulfur_status sulfur_audio_node_get_param_info(const sulfur_audio_node *node, sulfur_audio_param param,
+                                               sulfur_audio_param_info *info);
+sulfur_status sulfur_audio_node_get_param(const sulfur_audio_node *node, sulfur_audio_param param, float *value);
+sulfur_status sulfur_audio_node_set_param(sulfur_audio_node *node, sulfur_audio_param param, float value);
+sulfur_status sulfur_audio_node_set_param_at(sulfur_audio_node *node, sulfur_audio_param param, float value,
+                                             uint64_t frame);
+sulfur_status sulfur_audio_node_ramp_param(sulfur_audio_node *node, sulfur_audio_param param, float value,
+                                           uint64_t frame, sulfur_audio_param_ramp ramp);
+sulfur_status sulfur_audio_node_approach_param(sulfur_audio_node *node, sulfur_audio_param param, float target,
+                                               uint64_t frame, double time_constant_frames);
+sulfur_status sulfur_audio_node_cancel_param(sulfur_audio_node *node, sulfur_audio_param param, uint64_t frame);
 
 #ifdef __cplusplus
 }
