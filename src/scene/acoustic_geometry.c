@@ -451,9 +451,26 @@ static sulfur_vec3d world_vertex(sulfur_mat4d world, sulfur_vec3f position)
     return point;
 }
 
-sulfur_status sulfur_scene_acoustic_geometry_room(const sulfur_scene_acoustic_geometry *geometry,
-                                                  sulfur_audio_acoustic_surface *surfaces, size_t surface_capacity,
-                                                  sulfur_scene_acoustic_room *room)
+typedef struct acoustic_region {
+    const sulfur_sdf_primitived *shape;
+    sulfur_mat4d world_to_shape;
+} acoustic_region;
+
+static bool inside_region(const acoustic_region *region, sulfur_vec3d a, sulfur_vec3d b, sulfur_vec3d c)
+{
+    if (region == NULL) {
+        return true;
+    }
+    sulfur_vec3d centroid = sulfur_vec3d_scale(sulfur_vec3d_add(sulfur_vec3d_add(a, b), c), 1.0 / 3.0);
+    sulfur_vec3d local = centroid;
+    sulfur_transform_point_f64(region->world_to_shape, centroid, &local);
+    double tolerance = 1e-5 * (1.0 + sulfur_vec3d_length(local));
+    return sulfur_sdf_eval_point_f64(local, region->shape, 1U) <= tolerance;
+}
+
+static sulfur_status measure_room(const sulfur_scene_acoustic_geometry *geometry, const acoustic_region *region,
+                                  sulfur_audio_acoustic_surface *surfaces, size_t surface_capacity,
+                                  sulfur_scene_acoustic_room *room)
 {
     if (geometry == NULL || room == NULL || (surfaces == NULL && surface_capacity > 0U)) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
@@ -502,6 +519,9 @@ sulfur_status sulfur_scene_acoustic_geometry_room(const sulfur_scene_acoustic_ge
                 sulfur_vec3d a = world_vertex(world, shape->positions[indices[corner]]);
                 sulfur_vec3d b = world_vertex(world, shape->positions[indices[corner + 1U]]);
                 sulfur_vec3d c = world_vertex(world, shape->positions[indices[corner + 2U]]);
+                if (!inside_region(region, a, b, c)) {
+                    continue;
+                }
                 double triangle_area =
                     0.5 * sulfur_vec3d_length(sulfur_vec3d_cross(sulfur_vec3d_sub(b, a), sulfur_vec3d_sub(c, a))) *
                     meters * meters;
@@ -515,4 +535,47 @@ sulfur_status sulfur_scene_acoustic_geometry_room(const sulfur_scene_acoustic_ge
                                          .area = area,
                                          .surface_count = fallback + 1U};
     return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_scene_acoustic_geometry_room(const sulfur_scene_acoustic_geometry *geometry,
+                                                  sulfur_audio_acoustic_surface *surfaces, size_t surface_capacity,
+                                                  sulfur_scene_acoustic_room *room)
+{
+    return measure_room(geometry, NULL, surfaces, surface_capacity, room);
+}
+
+static double shape_volume(const sulfur_sdf_primitived *shape)
+{
+    double sphere = 4.0 / 3.0 * SULFUR_MATH_PI_F64 * shape->radius * shape->radius * shape->radius;
+    if (shape->type == SULFUR_SDF_BOX) {
+        return 8.0 * shape->p1.x * shape->p1.y * shape->p1.z;
+    }
+    if (shape->type == SULFUR_SDF_CAPSULE) {
+        return sphere + SULFUR_MATH_PI_F64 * shape->radius * shape->radius *
+                            sulfur_vec3d_distance(shape->p0, shape->p1);
+    }
+    return sphere;
+}
+
+sulfur_status sulfur_scene_acoustic_geometry_room_within(const sulfur_scene_acoustic_geometry *geometry,
+                                                         uint32_t occurrence, const sulfur_sdf_primitived *shape,
+                                                         sulfur_audio_acoustic_surface *surfaces,
+                                                         size_t surface_capacity, sulfur_scene_acoustic_room *room)
+{
+    sulfur_mat4d world = sulfur_mat4d_identity();
+    if (geometry == NULL || shape == NULL || isnan(sulfur_sdf_eval_point_f64((sulfur_vec3d){0.0, 0.0, 0.0}, shape, 1U)) ||
+        (occurrence != UINT32_MAX &&
+         sulfur_scene_instance_get_world_f64(geometry->instance, occurrence, &world, NULL) != SULFUR_STATUS_SUCCESS)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    acoustic_region region = {.shape = shape};
+    if (sulfur_transform_inverse_f64(world, &region.world_to_shape) != SULFUR_STATUS_SUCCESS) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    sulfur_status status = measure_room(geometry, &region, surfaces, surface_capacity, room);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        double meters = meters_per_unit(geometry);
+        room->volume = shape_volume(shape) * fabs(sulfur_mat4d_determinant(world)) * meters * meters * meters;
+    }
+    return status;
 }

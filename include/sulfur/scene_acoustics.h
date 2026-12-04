@@ -2,6 +2,7 @@
 #define SULFUR_SCENE_ACOUSTICS_H
 
 #include <sulfur/audio/acoustics.h>
+#include <sulfur/audio/reverb.h>
 #include <sulfur/math.h>
 #include <sulfur/scene.h>
 
@@ -50,6 +51,17 @@ typedef struct sulfur_scene_acoustic_ray_desc {
     size_t bin_count;
 } sulfur_scene_acoustic_ray_desc;
 
+typedef struct sulfur_scene_acoustic_zone {
+    uint32_t occurrence;
+    sulfur_sdf_primitived shape;
+    double fade;
+    int32_t priority;
+    float transmission[SULFUR_AUDIO_ACOUSTIC_BANDS];
+    sulfur_audio_reverb_desc reverb;
+} sulfur_scene_acoustic_zone;
+
+typedef struct sulfur_scene_acoustic_zones sulfur_scene_acoustic_zones;
+
 sulfur_status sulfur_scene_acoustic_geometry_create(const sulfur_scene_instance *instance,
                                                     const sulfur_audio_acoustic_material *fallback,
                                                     sulfur_scene_acoustic_geometry **geometry);
@@ -78,6 +90,33 @@ sulfur_status sulfur_scene_acoustic_geometry_trace_energy(const sulfur_scene_aco
 sulfur_status sulfur_scene_acoustic_geometry_room(const sulfur_scene_acoustic_geometry *geometry,
                                                   sulfur_audio_acoustic_surface *surfaces, size_t surface_capacity,
                                                   sulfur_scene_acoustic_room *room);
+sulfur_status sulfur_scene_acoustic_geometry_room_within(const sulfur_scene_acoustic_geometry *geometry,
+                                                         uint32_t occurrence, const sulfur_sdf_primitived *shape,
+                                                         sulfur_audio_acoustic_surface *surfaces,
+                                                         size_t surface_capacity, sulfur_scene_acoustic_room *room);
+
+sulfur_scene_acoustic_zone sulfur_scene_acoustic_zone_default(void);
+sulfur_status sulfur_scene_acoustic_zones_create(const sulfur_scene_instance *instance, uint32_t capacity,
+                                                 sulfur_scene_acoustic_zones **zones);
+void sulfur_scene_acoustic_zones_destroy(sulfur_scene_acoustic_zones *zones);
+sulfur_status sulfur_scene_acoustic_zones_add(sulfur_scene_acoustic_zones *zones,
+                                              const sulfur_scene_acoustic_zone *zone, uint32_t *index);
+sulfur_status sulfur_scene_acoustic_zones_set(sulfur_scene_acoustic_zones *zones, uint32_t index,
+                                              const sulfur_scene_acoustic_zone *zone);
+sulfur_status sulfur_scene_acoustic_zones_get(const sulfur_scene_acoustic_zones *zones, uint32_t index,
+                                              sulfur_scene_acoustic_zone *zone);
+sulfur_status sulfur_scene_acoustic_zones_remove(sulfur_scene_acoustic_zones *zones, uint32_t index);
+sulfur_status sulfur_scene_acoustic_zones_weights(const sulfur_scene_acoustic_zones *zones, sulfur_vec3d point,
+                                                  float *weights, uint32_t weight_count, float *outside);
+sulfur_status sulfur_scene_acoustic_zones_reverb(const sulfur_scene_acoustic_zones *zones, sulfur_vec3d point,
+                                                 const sulfur_audio_reverb_desc *outside,
+                                                 sulfur_audio_reverb_desc *desc);
+sulfur_status sulfur_scene_acoustic_zones_transmission(const sulfur_scene_acoustic_zones *zones, sulfur_vec3d source,
+                                                       sulfur_vec3d listener,
+                                                       float gains[SULFUR_AUDIO_ACOUSTIC_BANDS]);
+sulfur_status sulfur_scene_acoustic_zones_estimate(sulfur_scene_acoustic_zones *zones, uint32_t index,
+                                                   const sulfur_scene_acoustic_geometry *geometry,
+                                                   sulfur_audio_reverberation_formula formula);
 
 #ifdef __cplusplus
 }

@@ -348,6 +348,31 @@ static void test_emitters_hear_through_walls(void **state)
                      SULFUR_STATUS_SUCCESS);
     assert_float_equal(bands[0], 1.0f, 0.0f);
     assert_int_equal(sulfur_scene_audio_set_acoustics(NULL, geometry, NULL), SULFUR_STATUS_INVALID_ARGUMENT);
+
+    sulfur_scene_acoustic_zones *zones = NULL;
+    assert_int_equal(sulfur_scene_acoustic_zones_create(instance, 1U, &zones), SULFUR_STATUS_SUCCESS);
+    sulfur_scene_acoustic_zone booth = sulfur_scene_acoustic_zone_default();
+    booth.occurrence = occurrence;
+    booth.shape = (sulfur_sdf_primitived){.type = SULFUR_SDF_SPHERE, .radius = 1.0};
+    booth.fade = 0.0;
+    for (uint32_t band = 0U; band < SULFUR_AUDIO_ACOUSTIC_BANDS; band++) {
+        booth.transmission[band] = 0.25f;
+    }
+    uint32_t zone = 0U;
+    assert_int_equal(sulfur_scene_acoustic_zones_add(zones, &booth, &zone), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_audio_set_zones(bridge, zones), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_audio_update(bridge, &listener), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_renderer_get_element_bands(room.renderer, room.element, bands),
+                     SULFUR_STATUS_SUCCESS);
+    assert_float_equal(bands[2], 0.25f, 1e-6);
+    listener.position = (sulfur_vec3d){-4.0, 0.5, 0.0};
+    assert_int_equal(sulfur_scene_audio_update(bridge, &listener), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_renderer_get_element_bands(room.renderer, room.element, bands),
+                     SULFUR_STATUS_SUCCESS);
+    assert_float_equal(bands[2], 1.0f, 1e-6);
+    assert_int_equal(sulfur_scene_audio_set_zones(bridge, NULL), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_audio_set_zones(NULL, zones), SULFUR_STATUS_INVALID_ARGUMENT);
+    sulfur_scene_acoustic_zones_destroy(zones);
     sulfur_scene_audio_destroy(bridge);
     close_room(&room);
     sulfur_scene_acoustic_geometry_destroy(geometry);

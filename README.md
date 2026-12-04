@@ -4025,6 +4025,42 @@ that passes through the listener sphere adds its energy at its travel time.
 early reflections and the decay of a room; it runs on the control thread and
 spreads rays over the native Scheduler workers.
 
+### Acoustic zones
+
+A `sulfur_scene_acoustic_zones` set holds regions of a Scene instance that
+sound treats as rooms. Each `sulfur_scene_acoustic_zone` is a Math signed
+distance shape (box, sphere or capsule) in the local frame of an
+`occurrence`, or in world coordinates with `UINT32_MAX`, so a zone moves and
+hides with its occurrence. `fade` is the depth in metres over which a point
+crossing the boundary moves from outside to fully inside; 0 makes a hard
+edge. `priority` decides nested zones: a higher priority zone claims its
+share first and lower zones and the outside divide the rest.
+`transmission` is the per-band amplitude that passes the zone's boundary,
+and `reverb` is the zone's `sulfur_audio_reverb_desc`.
+`sulfur_scene_acoustic_zone_default` is a 2 m box at the world origin with a
+1 m fade, open boundaries and the default reverb.
+
+`sulfur_scene_acoustic_zones_create` takes a fixed capacity, and
+`add`, `set`, `get` and `remove` manage zones by stable index.
+`sulfur_scene_acoustic_zones_weights` gives each zone's share at a point,
+plus the share left outside every zone, in a buffer of at least the capacity.
+`sulfur_scene_acoustic_zones_reverb` blends the zones' decay times,
+pre-delay, wet and dry at the listener with an outside description; the
+result keeps the outside `size`, so it can be passed straight to
+`sulfur_audio_reverb_set_desc` for a reverb created with that size.
+`sulfur_scene_acoustic_zones_transmission` multiplies the boundary
+transmission of every zone that holds the source and not the listener, or
+the reverse, so a source shut in another room is muffled without geometry.
+`sulfur_scene_acoustic_zones_estimate` measures the surfaces of the
+acoustic geometry inside a zone with
+`sulfur_scene_acoustic_geometry_room_within`, which uses the shape's own
+volume, and sets the zone's decay times, pre-delay and size from Sabine or
+Eyring. `sulfur_scene_audio_set_zones` makes the Scene audio bridge apply
+zone transmission on top of geometric occlusion at each update.
+
+Shapes are evaluated with `sulfur_sdf_eval_point_f64`, which belongs to
+native Math Geometry and needs no Vulkan context.
+
 ### PipeWire backend
 
 Link `//:sulfur_audio_pipewire`, include `<sulfur/audio/pipewire.h>`, and

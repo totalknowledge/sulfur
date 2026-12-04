@@ -324,6 +324,148 @@ static void test_ray_traced_energy(void **state)
     close_room(&room);
 }
 
+static void test_acoustic_zones(void **state)
+{
+    (void)state;
+    acoustic_room room = open_room(false, 1.0);
+    sulfur_scene_acoustic_zones *zones = NULL;
+    assert_int_equal(sulfur_scene_acoustic_zones_create(room.instance, 3U, &zones), SULFUR_STATUS_SUCCESS);
+    sulfur_scene_acoustic_zone hall = sulfur_scene_acoustic_zone_default();
+    hall.shape = (sulfur_sdf_primitived){.type = SULFUR_SDF_BOX, .p0 = {2.0, 1.5, 2.5}, .p1 = {2.0, 1.5, 2.5}};
+    hall.fade = 0.5;
+    const float walls[SULFUR_AUDIO_ACOUSTIC_BANDS] = {0.5f, 0.4f, 0.3f, 0.2f, 0.1f, 0.05f};
+    for (uint32_t band = 0U; band < SULFUR_AUDIO_ACOUSTIC_BANDS; band++) {
+        hall.transmission[band] = walls[band];
+        hall.reverb.decay_seconds[band] = 0.8;
+    }
+    sulfur_scene_acoustic_zone booth = sulfur_scene_acoustic_zone_default();
+    booth.shape = (sulfur_sdf_primitived){.type = SULFUR_SDF_SPHERE, .p0 = {1.0, 1.5, 1.0}, .radius = 0.5};
+    booth.fade = 0.0;
+    booth.priority = 1;
+    for (uint32_t band = 0U; band < SULFUR_AUDIO_ACOUSTIC_BANDS; band++) {
+        booth.transmission[band] = 0.5f;
+        booth.reverb.decay_seconds[band] = 0.2;
+    }
+    uint32_t hall_index = UINT32_MAX;
+    uint32_t booth_index = UINT32_MAX;
+    assert_int_equal(sulfur_scene_acoustic_zones_add(zones, &hall, &hall_index), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_acoustic_zones_add(zones, &booth, &booth_index), SULFUR_STATUS_SUCCESS);
+
+    float weights[3];
+    float outside = 0.0f;
+    assert_int_equal(sulfur_scene_acoustic_zones_weights(zones, (sulfur_vec3d){2.0, 1.5, 2.5}, weights, 3U, &outside),
+                     SULFUR_STATUS_SUCCESS);
+    assert_float_equal(weights[hall_index], 1.0f, 1e-6);
+    assert_float_equal(outside, 0.0f, 1e-6);
+    assert_int_equal(sulfur_scene_acoustic_zones_weights(zones, (sulfur_vec3d){2.0, 1.5, 0.25}, weights, 3U, &outside),
+                     SULFUR_STATUS_SUCCESS);
+    assert_float_equal(weights[hall_index], 0.5f, 1e-6);
+    assert_float_equal(outside, 0.5f, 1e-6);
+    assert_int_equal(sulfur_scene_acoustic_zones_weights(zones, (sulfur_vec3d){1.0, 1.5, 1.0}, weights, 3U, &outside),
+                     SULFUR_STATUS_SUCCESS);
+    assert_float_equal(weights[booth_index], 1.0f, 0.0f);
+    assert_float_equal(weights[hall_index], 0.0f, 0.0f);
+    assert_int_equal(sulfur_scene_acoustic_zones_weights(zones, (sulfur_vec3d){9.0, 0.0, 0.0}, weights, 3U, &outside),
+                     SULFUR_STATUS_SUCCESS);
+    assert_float_equal(outside, 1.0f, 0.0f);
+    assert_int_equal(sulfur_scene_acoustic_zones_weights(zones, (sulfur_vec3d){9.0, 0.0, 0.0}, weights, 2U, &outside),
+                     SULFUR_STATUS_INVALID_RANGE);
+
+    sulfur_audio_reverb_desc open_air = sulfur_audio_reverb_desc_default();
+    for (uint32_t band = 0U; band < SULFUR_AUDIO_ACOUSTIC_BANDS; band++) {
+        open_air.decay_seconds[band] = 2.0;
+    }
+    sulfur_audio_reverb_desc heard;
+    assert_int_equal(sulfur_scene_acoustic_zones_reverb(zones, (sulfur_vec3d){2.0, 1.5, 0.25}, &open_air, &heard),
+                     SULFUR_STATUS_SUCCESS);
+    assert_float_equal(heard.decay_seconds[3], 1.4, 1e-6);
+    assert_float_equal(heard.size, open_air.size, 0.0);
+    assert_float_equal(heard.wet, open_air.wet, 1e-6);
+
+    float gains[SULFUR_AUDIO_ACOUSTIC_BANDS];
+    assert_int_equal(sulfur_scene_acoustic_zones_transmission(zones, (sulfur_vec3d){2.0, 1.5, 2.5},
+                                                              (sulfur_vec3d){9.0, 0.0, 0.0}, gains),
+                     SULFUR_STATUS_SUCCESS);
+    for (uint32_t band = 0U; band < SULFUR_AUDIO_ACOUSTIC_BANDS; band++) {
+        assert_float_equal(gains[band], walls[band], 1e-6);
+    }
+    assert_int_equal(sulfur_scene_acoustic_zones_transmission(zones, (sulfur_vec3d){1.0, 1.5, 1.0},
+                                                              (sulfur_vec3d){2.0, 1.5, 2.5}, gains),
+                     SULFUR_STATUS_SUCCESS);
+    assert_float_equal(gains[0], 0.5f, 1e-6);
+
+    sulfur_audio_acoustic_surface surfaces[MATERIALS + 1U];
+    sulfur_scene_acoustic_room estimate;
+    double expected[SULFUR_AUDIO_ACOUSTIC_BANDS];
+    assert_int_equal(sulfur_scene_acoustic_geometry_room(room.geometry, surfaces, MATERIALS + 1U, &estimate),
+                     SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_acoustic_reverberation_time(surfaces, estimate.surface_count, estimate.volume,
+                                                              SULFUR_AUDIO_REVERBERATION_SABINE, expected),
+                     SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_acoustic_zones_estimate(zones, hall_index, room.geometry,
+                                                          SULFUR_AUDIO_REVERBERATION_SABINE),
+                     SULFUR_STATUS_SUCCESS);
+    sulfur_scene_acoustic_zone estimated;
+    assert_int_equal(sulfur_scene_acoustic_zones_get(zones, hall_index, &estimated), SULFUR_STATUS_SUCCESS);
+    for (uint32_t band = 0U; band < SULFUR_AUDIO_ACOUSTIC_BANDS; band++) {
+        assert_float_equal(estimated.reverb.decay_seconds[band], expected[band], 1e-9);
+    }
+    assert_float_equal(estimated.reverb.wet, hall.reverb.wet, 0.0);
+    assert_int_equal(sulfur_scene_acoustic_geometry_room_within(room.geometry, UINT32_MAX, &booth.shape, surfaces,
+                                                                MATERIALS + 1U, &estimate),
+                     SULFUR_STATUS_SUCCESS);
+    assert_float_equal(estimate.volume, 4.0 / 3.0 * SULFUR_MATH_PI_F64 * 0.125, 1e-9);
+    assert_float_equal(estimate.area, 0.0, 0.0);
+
+    sulfur_scene_acoustic_zone attached = hall;
+    attached.occurrence = 0U;
+    attached.priority = 2;
+    attached.shape.p0 = (sulfur_vec3d){10.0, 1.5, 2.5};
+    uint32_t attached_index = UINT32_MAX;
+    assert_int_equal(sulfur_scene_acoustic_zones_add(zones, &attached, &attached_index), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_acoustic_zones_add(zones, &attached, &attached_index), SULFUR_STATUS_RESOURCE_BUSY);
+    assert_int_equal(sulfur_scene_instance_set_local_f64(room.instance, 0U,
+                                                         sulfur_transform_translation_f64((sulfur_vec3d){-8.0, 0.0,
+                                                                                                         0.0})),
+                     SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_update(room.instance), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_acoustic_zones_weights(zones, (sulfur_vec3d){2.0, 1.5, 2.5}, weights, 3U, &outside),
+                     SULFUR_STATUS_SUCCESS);
+    assert_float_equal(weights[attached_index], 1.0f, 1e-6);
+    assert_float_equal(weights[hall_index], 0.0f, 0.0f);
+    assert_int_equal(sulfur_scene_instance_set_visible(room.instance, 0U, false), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_update(room.instance), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_acoustic_zones_weights(zones, (sulfur_vec3d){2.0, 1.5, 2.5}, weights, 3U, &outside),
+                     SULFUR_STATUS_SUCCESS);
+    assert_float_equal(weights[attached_index], 0.0f, 0.0f);
+    assert_float_equal(weights[hall_index], 1.0f, 1e-6);
+
+    assert_int_equal(sulfur_scene_acoustic_zones_remove(zones, attached_index), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_acoustic_zones_remove(zones, attached_index), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_scene_acoustic_zones_get(zones, attached_index, &estimated), SULFUR_STATUS_INVALID_ARGUMENT);
+    sulfur_scene_acoustic_zone broken = hall;
+    broken.fade = -1.0;
+    assert_int_equal(sulfur_scene_acoustic_zones_set(zones, hall_index, &broken), SULFUR_STATUS_INVALID_ARGUMENT);
+    broken = hall;
+    broken.transmission[2] = 2.0f;
+    assert_int_equal(sulfur_scene_acoustic_zones_add(zones, &broken, &attached_index), SULFUR_STATUS_INVALID_ARGUMENT);
+    broken = hall;
+    broken.occurrence = 99U;
+    assert_int_equal(sulfur_scene_acoustic_zones_add(zones, &broken, &attached_index), SULFUR_STATUS_INVALID_ARGUMENT);
+    broken = hall;
+    broken.shape.type = 9U;
+    assert_int_equal(sulfur_scene_acoustic_zones_add(zones, &broken, &attached_index), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_scene_acoustic_geometry_room_within(room.geometry, UINT32_MAX, &broken.shape, surfaces,
+                                                                MATERIALS + 1U, &estimate),
+                     SULFUR_STATUS_INVALID_ARGUMENT);
+    sulfur_scene_acoustic_zones *rejected = NULL;
+    assert_int_equal(sulfur_scene_acoustic_zones_create(room.instance, 0U, &rejected), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_null(rejected);
+    sulfur_scene_acoustic_zones_destroy(zones);
+    sulfur_scene_acoustic_zones_destroy(NULL);
+    close_room(&room);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
@@ -331,6 +473,7 @@ int main(void)
         cmocka_unit_test(test_room_and_contract),
         cmocka_unit_test(test_occlusion_and_obstruction),
         cmocka_unit_test(test_ray_traced_energy),
+        cmocka_unit_test(test_acoustic_zones),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);
 }
