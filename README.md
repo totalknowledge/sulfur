@@ -3860,6 +3860,27 @@ formula, which is more accurate for absorbent rooms. The area and volume
 use the same unit of length, in metres for the 0.161 constant. A room that
 absorbs nothing in a band reports an infinite time.
 
+### Environmental reverberation
+
+Include `<sulfur/audio/reverb.h>`. A `sulfur_audio_reverb` adds a room's
+reverberant tail to planar F32 audio in place, so it can follow
+`sulfur_audio_renderer_render` or run on a bus. It is an eight-line feedback
+delay network with a Householder feedback matrix. Each line has a one-pole
+absorption filter, so the low bands (125 to 500 Hz) and the high bands (1 to
+4 kHz) of `decay_seconds` set the RT60 at low and high frequencies. The input
+channels are summed and the lines feed every output channel with different
+taps and signs, so the tail is decorrelated.
+
+`sulfur_audio_reverb_desc` also holds a pre-delay of up to 0.5 seconds, a
+`size` from 0.1 to 4 that scales the delay lengths, and the `wet` and `dry`
+gains. `sulfur_audio_reverb_desc_default` decays in 1.5 seconds with a
+20 ms pre-delay. `sulfur_audio_reverb_desc_from_room` takes the per-band
+times from `sulfur_audio_acoustic_reverberation_time` and the room volume,
+and derives the size and pre-delay from the room's width.
+`sulfur_audio_reverb_create` allocates every delay line for the chosen size;
+`sulfur_audio_reverb_set_desc` changes the decay, pre-delay and gains
+without allocating, but not the size. Processing does not allocate or block.
+
 ### Scene integration
 
 `//:sulfur_scene_audio`, staged as `libsulfur-scene-audio` with the
@@ -4045,7 +4066,7 @@ lifecycle, failure cleanup, isolation and destruction order without
 operating-system audio services.
 
 ```bash
-bazel test //tests/unit/audio:audio_test //tests/unit/audio:renderer_test //tests/unit/audio:ambisonics_test //tests/unit/audio:hrtf_test //tests/unit/audio:binaural_test //tests/unit/audio:post_test //tests/unit/audio:oar_validation_test //tests/unit/audio:acoustics_test
+bazel test //tests/unit/audio:audio_test //tests/unit/audio:renderer_test //tests/unit/audio:ambisonics_test //tests/unit/audio:hrtf_test //tests/unit/audio:binaural_test //tests/unit/audio:post_test //tests/unit/audio:oar_validation_test //tests/unit/audio:acoustics_test //tests/unit/audio:reverb_test
 ```
 
 ### Audio files
