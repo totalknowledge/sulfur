@@ -1,0 +1,26 @@
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+
+licenses(["notice"])
+
+exports_files(["COPYING"])
+
+cc_library(
+    name = "private_headers",
+    hdrs = glob(["celt/*.h", "silk/*.h", "silk/float/*.h", "src/*.h"]),
+    includes = ["celt", "silk", "silk/float", "src"],
+)
+
+cc_library(
+    name = "opus",
+    srcs = glob(
+        ["src/*.c", "celt/*.c", "silk/*.c", "silk/float/*.c"],
+        exclude = ["src/opus_demo.c", "src/opus_compare.c", "src/repacketizer_demo.c", "celt/opus_custom_demo.c"],
+    ),
+    hdrs = glob(["include/*.h"]),
+    copts = ["-w"],
+    includes = ["include"],
+    local_defines = ["OPUS_BUILD", "VAR_ARRAYS", "HAVE_LRINTF", "HAVE_LRINT", "PACKAGE_VERSION=\\\"1.5.2\\\""],
+    linkopts = ["-lm"],
+    implementation_deps = [":private_headers"],
+    visibility = ["//visibility:public"],
+)

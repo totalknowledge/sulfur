@@ -313,12 +313,126 @@ cc_library(
 )
 
 cc_library(
+    name = "sulfur_format_audio_vorbis",
+    srcs = ["src/format/audio/vorbis.c"],
+    hdrs = ["include/sulfur/format/audio/vorbis.h"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    includes = ["include"],
+    deps = [":sulfur_format_audio_codec"],
+    implementation_deps = ["@ogg", "@vorbis"],
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "sulfur_format_audio_opus",
+    srcs = ["src/format/audio/opus.c"],
+    hdrs = ["include/sulfur/format/audio/opus.h"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    includes = ["include"],
+    deps = [":sulfur_format_audio_codec"],
+    implementation_deps = ["@opus", "@opusenc", "@opusfile"],
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "sulfur_format_audio_flac",
+    srcs = ["src/format/audio/flac.c"],
+    hdrs = ["include/sulfur/format/audio/flac.h"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    includes = ["include"],
+    deps = [":sulfur_format_audio_codec"],
+    implementation_deps = ["@flac"],
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "sulfur_format_audio_mp3",
+    srcs = ["src/format/audio/mp3.c"],
+    hdrs = ["include/sulfur/format/audio/mp3.h"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    includes = ["include"],
+    deps = [":sulfur_format_audio_codec"],
+    implementation_deps = ["@minimp3"],
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "sulfur_format_audio_mp4",
+    srcs = ["src/format/audio/mp4.c"],
+    hdrs = ["src/format/audio/mp4_internal.h"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    includes = ["include"],
+    deps = [":sulfur_status"],
+)
+
+cc_library(
+    name = "sulfur_format_audio_aac_core",
+    srcs = ["src/format/audio/aac_decoder.c"],
+    hdrs = ["src/format/audio/aac_internal.h"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    includes = ["include"],
+    deps = [":sulfur_audio"],
+    implementation_deps = [":sulfur_math_core", "@vo_aacenc"],
+)
+
+cc_library(
+    name = "sulfur_format_audio_aac",
+    srcs = ["src/format/audio/aac.c"],
+    hdrs = ["include/sulfur/format/audio/aac.h"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    includes = ["include"],
+    deps = [":sulfur_format_audio_codec"],
+    implementation_deps = [
+        ":sulfur_format_audio_aac_core",
+        ":sulfur_format_audio_mp4",
+        "@vo_aacenc",
+        "@vo_aacenc//:headers",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "sulfur_format_audio_iamf",
+    srcs = [
+        "src/format/audio/iamf.c",
+        "src/format/audio/iamf_decode.c",
+        "src/format/audio/iamf_encode.c",
+        "src/format/audio/iamf_internal.h",
+        "src/format/audio/iamf_layers.c",
+        "src/format/audio/iamf_render.c",
+    ],
+    hdrs = ["include/sulfur/format/audio/iamf.h"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    includes = ["include"],
+    deps = [":sulfur_audio", ":sulfur_format_audio_codec"],
+    implementation_deps = [
+        ":sulfur_format_audio_aac_core",
+        ":sulfur_format_audio_mp4",
+        "@flac",
+        "@opus",
+        "@vo_aacenc",
+        "@vo_aacenc//:headers",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
     name = "sulfur_format_audio",
     srcs = ["src/format/audio/codecs.c"],
     hdrs = ["include/sulfur/format/audio.h"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     includes = ["include"],
-    deps = [":sulfur_format_audio_codec", ":sulfur_format_audio_midi", ":sulfur_format_audio_wav"],
+    deps = [
+        ":sulfur_format_audio_aac",
+        ":sulfur_format_audio_codec",
+        ":sulfur_format_audio_flac",
+        ":sulfur_format_audio_iamf",
+        ":sulfur_format_audio_midi",
+        ":sulfur_format_audio_mp3",
+        ":sulfur_format_audio_opus",
+        ":sulfur_format_audio_vorbis",
+        ":sulfur_format_audio_wav",
+    ],
     visibility = ["//visibility:public"],
 )
 
@@ -357,6 +471,7 @@ cc_library(
         "src/math/transform/transform.c",
         "src/math/coordinate/coordinate.c",
         "src/math/fft/fft_native.c",
+        "src/math/fft/mdct_native.c",
         "src/math/convolution/fir_design.c",
         "src/math/physics/elastic.c",
         "src/math/spherical_harmonics/spherical_harmonics.c",
@@ -1505,6 +1620,15 @@ filegroup(
         "webp": "@sulfur_libwebp//:COPYING",
         "webp_patents": "@sulfur_libwebp//:PATENTS",
         "expat": "@expat//:COPYING",
+        "ogg": "@ogg//:COPYING",
+        "opus": "@opus//:COPYING",
+        "opusfile": "@opusfile//:COPYING",
+        "opusenc": "@opusenc//:COPYING",
+        "flac": "@flac//:COPYING.Xiph",
+        "minimp3": "@minimp3//:LICENSE",
+        "vo_aacenc": "@vo_aacenc//:COPYING",
+        "vo_aacenc_notice": "@vo_aacenc//:NOTICE",
+        "vorbis": "@vorbis//:COPYING",
         "quickjs": "@quickjs//:LICENSE",
         "wamr": "@wamr//:LICENSE",
         "curl": "@libcurl_headers//:COPYING",

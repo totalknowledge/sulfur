@@ -1,0 +1,22 @@
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+
+licenses(["unencumbered"])
+
+exports_files(["LICENSE"])
+
+genrule(
+    name = "implementation",
+    outs = ["minimp3_implementation.c"],
+    cmd = "printf '%s\\n' '#define MINIMP3_IMPLEMENTATION' '#include \"minimp3_ex.h\"' > $@",
+)
+
+cc_library(
+    name = "minimp3",
+    srcs = [":implementation"],
+    hdrs = ["minimp3.h", "minimp3_ex.h"],
+    copts = ["-w"],
+    defines = ["MINIMP3_FLOAT_OUTPUT", "MINIMP3_NO_STDIO"],
+    includes = ["."],
+    linkopts = ["-lm"],
+    visibility = ["//visibility:public"],
+)

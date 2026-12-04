@@ -1,0 +1,47 @@
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+
+licenses(["notice"])
+
+exports_files(["COPYING"])
+
+cc_library(
+    name = "private_headers",
+    hdrs = glob(["lib/*.h", "lib/books/**/*.h", "lib/modes/*.h"]),
+    includes = ["lib"],
+)
+
+cc_library(
+    name = "vorbis",
+    srcs = [
+        "lib/analysis.c",
+        "lib/bitrate.c",
+        "lib/block.c",
+        "lib/codebook.c",
+        "lib/envelope.c",
+        "lib/floor0.c",
+        "lib/floor1.c",
+        "lib/info.c",
+        "lib/lookup.c",
+        "lib/lpc.c",
+        "lib/lsp.c",
+        "lib/mapping0.c",
+        "lib/mdct.c",
+        "lib/psy.c",
+        "lib/registry.c",
+        "lib/res0.c",
+        "lib/sharedbook.c",
+        "lib/smallft.c",
+        "lib/synthesis.c",
+        "lib/vorbisenc.c",
+        "lib/vorbisfile.c",
+        "lib/window.c",
+    ],
+    hdrs = ["include/vorbis/codec.h", "include/vorbis/vorbisenc.h", "include/vorbis/vorbisfile.h"],
+    copts = ["-w"],
+    local_defines = ["alloca=__builtin_alloca"],
+    includes = ["include"],
+    linkopts = ["-lm"],
+    implementation_deps = [":private_headers"],
+    deps = ["@ogg"],
+    visibility = ["//visibility:public"],
+)

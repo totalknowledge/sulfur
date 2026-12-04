@@ -1,0 +1,22 @@
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+
+licenses(["notice"])
+
+exports_files(["COPYING"])
+
+cc_library(
+    name = "opusenc",
+    srcs = glob(["src/*.c", "src/*.h"]),
+    hdrs = ["include/opusenc.h"],
+    copts = ["-w"],
+    includes = ["include"],
+    local_defines = [
+        "OUTSIDE_SPEEX",
+        "RANDOM_PREFIX=libopusenc",
+        "PACKAGE_NAME=\\\"libopusenc\\\"",
+        "PACKAGE_VERSION=\\\"0.2.1\\\"",
+    ],
+    linkopts = ["-lm"],
+    deps = ["@opus"],
+    visibility = ["//visibility:public"],
+)

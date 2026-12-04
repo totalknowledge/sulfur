@@ -217,6 +217,67 @@ static void test_native_fft(void **state)
     assert_int_equal(sulfur_fft_1d_native_f32(signal, spectrum, 8, (sulfur_fft_direction)7), SULFUR_STATUS_INVALID_ARGUMENT);
 }
 
+static void test_native_mdct(void **state)
+{
+    (void)state;
+    enum { N = 64, LONG = 2048 };
+    float coefficients[N / 2];
+    float samples[N];
+    float transformed[N / 2];
+    for (uint32_t k = 0; k < N / 2; k++) {
+        coefficients[k] = (float)sin(0.37 * k + 0.1) * (float)(k % 5 + 1);
+    }
+    assert_int_equal(sulfur_imdct_native_f32(coefficients, samples, N), SULFUR_STATUS_SUCCESS);
+    for (uint32_t n = 0; n < N; n++) {
+        double expected = 0.0;
+        for (uint32_t k = 0; k < N / 2; k++) {
+            expected += coefficients[k] * cos(2.0 * SULFUR_MATH_PI_F64 / N * (n + 0.5 + N / 4.0) * (k + 0.5));
+        }
+        assert_float_equal(samples[n], expected, 1e-4);
+    }
+    assert_int_equal(sulfur_mdct_native_f32(samples, transformed, N), SULFUR_STATUS_SUCCESS);
+    for (uint32_t k = 0; k < N / 2; k++) {
+        double expected = 0.0;
+        for (uint32_t n = 0; n < N; n++) {
+            expected += samples[n] * cos(2.0 * SULFUR_MATH_PI_F64 / N * (n + 0.5 + N / 4.0) * (k + 0.5));
+        }
+        assert_float_equal(transformed[k], expected, 1e-3);
+    }
+
+    static float window[LONG], signal[LONG * 2], output[LONG * 2], block[LONG], spectrum[LONG / 2];
+    assert_int_equal(sulfur_kbd_window_f32(LONG, 4.0f, window), SULFUR_STATUS_SUCCESS);
+    for (uint32_t n = 0; n < LONG / 2; n++) {
+        assert_float_equal(window[n] * window[n] + window[n + LONG / 2] * window[n + LONG / 2], 1.0f, 1e-5);
+        assert_float_equal(window[n], window[LONG - 1 - n], 0.0f);
+    }
+    for (uint32_t n = 0; n < LONG * 2; n++) {
+        signal[n] = (float)sin(0.05 * n) + 0.25f * (float)cos(0.31 * n);
+    }
+    for (uint32_t start = 0; start + LONG <= LONG * 2; start += LONG / 2) {
+        for (uint32_t n = 0; n < LONG; n++) {
+            block[n] = signal[start + n] * window[n];
+        }
+        assert_int_equal(sulfur_mdct_native_f32(block, spectrum, LONG), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_imdct_native_f32(spectrum, block, LONG), SULFUR_STATUS_SUCCESS);
+        for (uint32_t n = 0; n < LONG; n++) {
+            output[start + n] += block[n] * window[n] * (4.0f / LONG);
+        }
+    }
+    for (uint32_t n = LONG / 2; n < LONG * 3 / 2; n++) {
+        assert_float_equal(output[n], signal[n], 1e-4);
+    }
+
+    float sine[8];
+    assert_int_equal(sulfur_sine_window_f32(8, sine), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(sine[0] * sine[0] + sine[4] * sine[4], 1.0f, 1e-6);
+    assert_int_equal(sulfur_imdct_native_f32(coefficients, samples, 48), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_imdct_native_f32(coefficients, samples, 4), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_mdct_native_f32(samples, samples, N), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_kbd_window_f32(7, 4.0f, window), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_kbd_window_f32(8, NAN, window), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_sine_window_f32(0, sine), SULFUR_STATUS_INVALID_ARGUMENT);
+}
+
 static void assert_close(double actual, double expected, double tolerance)
 {
     assert_true(fabs(actual - expected) <= tolerance);
@@ -324,6 +385,7 @@ int main(void)
         cmocka_unit_test(test_projection_and_geometry),
         cmocka_unit_test(test_polygon_policies),
         cmocka_unit_test(test_native_fft),
+        cmocka_unit_test(test_native_mdct),
         cmocka_unit_test(test_spherical_harmonics),
         cmocka_unit_test(test_elastic_vibration),
     };

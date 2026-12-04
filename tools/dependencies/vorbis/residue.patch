@@ -1,0 +1,11 @@
+--- a/lib/vorbisenc.c	2026-12-03 23:32:35.737206544 -0500
++++ b/lib/vorbisenc.c	2026-12-03 23:32:35.747812705 -0500
+@@ -459,6 +459,8 @@
+   codec_setup_info *ci=vi->codec_setup;
+   int i;
+ 
++  if(ci->residue_param[number])
++    _ogg_free(ci->residue_param[number]);
+   vorbis_info_residue0 *r=ci->residue_param[number]=
+     _ogg_malloc(sizeof(*r));
+ 

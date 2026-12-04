@@ -1,0 +1,16 @@
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+
+licenses(["notice"])
+
+exports_files(["COPYING"])
+
+cc_library(
+    name = "opusfile",
+    srcs = ["src/info.c", "src/internal.c", "src/internal.h", "src/opusfile.c", "src/stream.c"],
+    hdrs = ["include/opusfile.h"],
+    copts = ["-w"],
+    includes = ["include"],
+    linkopts = ["-lm"],
+    deps = ["@ogg", "@opus"],
+    visibility = ["//visibility:public"],
+)

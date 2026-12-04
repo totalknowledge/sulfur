@@ -30,6 +30,15 @@ LICENSES = {
     "webp": "libwebp-COPYING",
     "webp_patents": "libwebp-PATENTS",
     "expat": "Expat-COPYING",
+    "ogg": "libogg-COPYING",
+    "vorbis": "libvorbis-COPYING",
+    "opus": "libopus-COPYING",
+    "opusfile": "opusfile-COPYING",
+    "opusenc": "libopusenc-COPYING",
+    "flac": "libFLAC-COPYING.Xiph",
+    "minimp3": "minimp3-LICENSE",
+    "vo_aacenc": "vo-aacenc-COPYING",
+    "vo_aacenc_notice": "vo-aacenc-NOTICE",
     "quickjs": "QuickJS-LICENSE",
     "wamr": "WAMR-LICENSE",
     "curl": "curl-COPYING",
@@ -53,7 +62,9 @@ class Configuration:
     def notices(self):
         names = ["sulfur", "vulkan", "apache"]
         if "format" in self.libraries:
-            names.extend(("ufbx", "cgltf", "expat", "meshoptimizer", "draco", "webp", "webp_patents"))
+            names.extend(("ufbx", "cgltf", "expat", "meshoptimizer", "draco", "webp", "webp_patents",
+                          "ogg", "vorbis", "opus", "opusfile", "opusenc",
+                          "flac", "minimp3", "vo_aacenc", "vo_aacenc_notice"))
         for library, notice in (("network", "curl"), ("embed-javascript", "quickjs"), ("embed-webassembly", "wamr"),
                                 ("embed-python", "cpython"), ("embed-java", "temurin")):
             if library in self.libraries:

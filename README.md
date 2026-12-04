@@ -461,7 +461,7 @@ The previous build compiled six source files twice with mutually exclusive branc
 | Matrix | Fixed matrices and context-free dynamic storage, transpose, trace, matrix-vector operations, determinant and inverse | Bulk matrix operations, direct and tiled GEMM, solvers and shaders |
 | Quaternion | Quaternion algebra, normalization, rotation and interpolation | Bulk quaternion products and rotations |
 | Transform | Scalar affine transforms, projections and conversion helpers | Bulk point, direction and matrix transforms |
-| FFT | `sulfur_fft_1d_native_f32` and `sulfur_fft_1d_native_f64`, the CPU radix-2 kernel for one transform | Batches, worker partitions and shaders through `sulfur_fft_1d_f32` and `sulfur_fft_1d_f64` |
+| FFT | `sulfur_fft_1d_native_f32` and `sulfur_fft_1d_native_f64`, the CPU radix-2 kernel for one transform; `sulfur_mdct_native_f32` and `sulfur_imdct_native_f32`, the unnormalized MDCT pair through a quarter-length complex FFT; sine and Kaiser-Bessel-derived windows | Batches, worker partitions and shaders through `sulfur_fft_1d_f32` and `sulfur_fft_1d_f64` |
 | Geometry | Curves, scalar ray tests, the shared native ray loops, mesh algorithms and primitives | Ray-query acceleration, shader dispatch and native fallback selection |
 
 Fixed-size 3×3 and 4×4 inversion and dynamic inversion now share the same pivoting and elimination loop. Fixed-size calls retain their stack storage and the FP64 scratch threshold of 1e−12. Dynamic FP32 retains its 1e−7 pivot threshold. The fixed-size 2×2 closed-form path remains intact. Fixed and dynamic determinants share their elimination loop while retaining their prior pivot handling and result types. Dynamic determinant now rejects dimensions whose FP64 scratch size would overflow. Scalar and native batch ray-triangle tests reject a NaN hit distance, matching the shader distance predicate. Shader algorithms, SPIR-V validation, device selection, adaptive policies, worker pools and GPU resource reuse retain their existing execution code.
@@ -4238,6 +4238,11 @@ its samples and encode the result without an Audio context or backend.
 supports. `sulfur_audio_encoder_write` converts each source's sample type and
 layout, and `sulfur_audio_encoder_finish` returns the encoded bytes, which
 the encoder owns until `sulfur_audio_encoder_destroy`.
+`sulfur_audio_encoder_create_with_options` also takes a
+`sulfur_audio_encoder_options`. `quality` runs from 0 to 1, where 0 picks
+the codec's default, and a nonzero `bitrate` in bits per second asks a lossy
+codec for that rate instead. Lossless codecs read `quality` as compression
+effort, and WAV ignores both.
 
 Codecs plug in through a private descriptor in
 `src/format/audio/codec_internal.h` with recognize, open, decode, seek and
@@ -4279,6 +4284,98 @@ synthesis belongs to Audio. `sulfur_audio_midi_codec` decodes a file to
 and X3D `AudioClip` paths as WAV. The frame count adds one second after the
 last event for releases, and seeking replays the events before the target.
 The codec does not encode.
+
+`//:sulfur_format_audio_vorbis` with `<sulfur/format/audio/vorbis.h>` reads
+and writes Ogg Vorbis through the Xiph.Org libogg and libvorbis libraries
+(BSD-3-Clause), fetched by Bazel and built into `libsulfur-format`.
+`sulfur_audio_vorbis_codec` decodes to planar `F32` at the stream's rate with
+sample-accurate seeking, and maps one to eight channels in the Vorbis I
+order: mono front center, then L R, L C R, quad, 5.0, 5.1, 6.1 and 7.1 with
+the LFE last. More channels are unpositioned. A chained file ends where the
+rate or channel count changes. Encoding accepts any sample type and layout,
+reorders channels whose positions match a Vorbis order, and writes variable
+bitrate audio from `quality`, which maps to Vorbis quality -0.1 to 1.0 with a
+default of 0.4, or managed bitrate audio from `bitrate`.
+
+`//:sulfur_format_audio_opus` with `<sulfur/format/audio/opus.h>` reads and
+writes Ogg Opus (RFC 7845) through libopus, opusfile and libopusenc
+(BSD-3-Clause). `sulfur_audio_opus_codec` decodes interleaved `F32` at
+48 kHz, as Opus always does, applies the pre-skip and output gain, and seeks
+to an exact frame. Channel mapping families 0 and 1 carry one to eight
+channels in the Vorbis order; families 2, 3 and 255 return
+`SULFUR_STATUS_UNSUPPORTED`. Encoding takes any input rate, which libopusenc
+resamples, chooses the bitrate automatically, from `bitrate`, or from
+`quality` as 6 to 128 kbit/s per channel, and accepts the channel sets of the
+Vorbis order. Opus decoders predict band energies from earlier packets, so
+the first frames after a seek can differ slightly in level from continuous
+decoding.
+
+`//:sulfur_format_audio_flac` with `<sulfur/format/audio/flac.h>` reads and
+writes FLAC through libFLAC (BSD-3-Clause; the GPL command-line tools in the
+same release are not built). `sulfur_audio_flac_codec` decodes native FLAC,
+with or without a leading ID3v2 tag, and Ogg FLAC. Files of up to 16 bits
+decode as interleaved `S16` and deeper files as `S32`, both shifted to full
+scale, so decoding is exact. Seeking is sample-accurate. Channels follow the
+FLAC defaults, mono front center through 7.1, unless a
+`WAVEFORMATEXTENSIBLE_CHANNEL_MASK` comment gives a speaker mask, which maps
+like WAV. Encoding writes native FLAC with `U8` as 8 bits, `S16` as 16 bits,
+`S32` as 32 bits, and 24-bit or float input as 24 bits. Channels that match
+the default order are reordered; other positioned channels must follow the
+speaker mask order and are described by the mask comment. More than eight
+channels return `SULFUR_STATUS_UNSUPPORTED`. `quality` selects compression
+levels 0 to 8, default 5. The encoder rewrites STREAMINFO when it finishes,
+so the output carries the total length and MD5 signature.
+
+`//:sulfur_format_audio_mp3` with `<sulfur/format/audio/mp3.h>` decodes MPEG-1,
+MPEG-2 and MPEG-2.5 audio layers I, II and III through minimp3 (CC0). The
+MP3 patents have expired. `sulfur_audio_mp3_codec` recognizes a leading
+ID3v2 tag or a valid frame header followed by a run of consistent frames,
+skips ID3v1 and APE tags, decodes mono as front center and stereo as front
+left and right in interleaved `F32`, removes encoder delay and padding that a
+LAME or Xing header declares, and seeks to an exact frame through a frame
+index it builds on first use. A change of rate or channel count mid-stream
+ends decoding.
+
+`//:sulfur_format_audio_aac` with `<sulfur/format/audio/aac.h>` reads AAC-LC
+from ADTS streams and from the `mp4a` track of MP4 and M4A files. Decoding is
+native: Sulfur parses the syntax elements and reconstructs the spectrum with
+intensity, mid/side, perceptual noise substitution, pulse data and temporal
+noise shaping, and the filterbank uses the Math MDCT and windows. The
+Huffman and band tables come from vo-aacenc. Channel configurations 1 to 7,
+11, 12 and 14 decode to planar `F32` in their standard positions. An MP4 edit
+list removes encoder priming and padding; ADTS has no such field, so its
+length is a whole number of 1024-frame blocks. Seeking decodes the preceding
+block to rebuild the overlap. HE-AAC streams decode their AAC-LC core at the
+core rate, without SBR or parametric stereo. Main, SSR, LTP and 960-frame
+profiles, coupling channel elements and configuration 0 with a program config
+element return `SULFUR_STATUS_UNSUPPORTED`. Encoding goes through vo-aacenc
+(Apache 2.0) and writes ADTS for mono front center or stereo at one of the
+twelve AAC sample rates. `bitrate` is passed through, or `quality` selects
+24 to 160 kbit/s per channel. AAC-LC remains subject to patent licensing,
+which is the distributor's concern.
+
+`//:sulfur_format_audio_iamf` with `<sulfur/format/audio/iamf.h>` reads IAMF
+2.0 from raw OBU streams and from the `iamf` sample entry of MP4 files.
+`sulfur_iamf_document_parse` exposes the sequence header, codec
+configurations, audio elements, mix presentations, parameter blocks and
+temporal units. Substreams decode through Opus, AAC-LC, FLAC or LPCM.
+`sulfur_iamf_decode_audio_element` reconstructs a channel-based element at
+its highest layer: scalable layers are demixed with the signalled demixing
+mode and recon gains, and output gain is applied. Scene-based elements decode
+mono and projection Ambisonics. Rendering does not have its own engine:
+`sulfur_iamf_presentation_create` turns a mix presentation into Audio
+elements with their mix gains, `sulfur_iamf_presentation_attach` places them
+in any Audio renderer, and `sulfur_iamf_render` renders a mix to a
+loudspeaker layout or binaurally, optionally normalized to the declared
+loudness. `sulfur_iamf_select_mix` chooses the mix and loudness entry for a
+playback layout. `sulfur_iamf_encode` writes raw IAMF or MP4 from
+channel-based elements, with optional scalable layers built by downmixing,
+and from mono Ambisonics, using LPCM, Opus, AAC-LC or FLAC; loudness is
+measured on the rendered result for each requested layout. The
+`sulfur_audio_iamf_codec` descriptor decodes the first mix to its first
+loudness layout. Object-based elements are parsed but are not positioned,
+element gain offset and position parameters are ignored, recon gain is
+smoothed per frame, and Opus encoding requires 48 kHz.
 
 ```bash
 bazel test //tests/unit/format:audio_test
@@ -4343,8 +4440,8 @@ IAMF and X3D into the shared Audio representations. Sulfur will not build a
 separate audio engine for any format. Channel-based and object-based
 elements, BS.2051 loudspeaker layouts and their loudspeaker renderers are
 implemented, and so are scene-based Ambisonics elements and their loudspeaker
-decoding, and binaural rendering of all three. The IAMF and X3D adapters
-are planned.
+decoding, and binaural rendering of all three. The IAMF adapter is
+implemented and the X3D adapter is planned.
 
 ### OAR reference validation
 
