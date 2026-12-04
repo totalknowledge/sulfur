@@ -4,6 +4,7 @@
 #include <sulfur/audio/acoustics.h>
 #include <sulfur/audio/binaural.h>
 #include <sulfur/audio/post.h>
+#include <sulfur/audio/reverb.h>
 
 #include <math.h>
 #include <stdlib.h>
@@ -14,9 +15,11 @@ typedef struct rendered_element {
     sulfur_audio_layout input_layout;
     float previous_gain;
     float previous_speaker_gains[SULFUR_AUDIO_MAX_CHANNELS];
-    bool primed;
+    bool primed, motion_bypassed;
     sulfur_quatd previous_orientation;
-    motion_line motion;
+    motion_line motion, reflection;
+    double reflection_delay;
+    float reflection_gain;
     float band_gains[SULFUR_AUDIO_ACOUSTIC_BANDS];
     float band_level;
     bool band_shaped;
@@ -36,6 +39,7 @@ struct sulfur_audio_renderer {
     float *shaped_samples;
     sulfur_audio_motion motion;
     bool motion_enabled;
+    float output_gain;
     float *decoders;
     sulfur_audio_buffer *mix;
     sulfur_audio_buffer_view mix_view;
@@ -50,6 +54,8 @@ struct sulfur_audio_renderer {
     bool head_primed;
     sulfur_audio_post_processing post;
     sulfur_audio_limiter *limiter;
+    sulfur_audio_reverb *reverb;
+    float reflection_samples[RENDER_CHUNK_FRAMES];
     float previous_post_gain;
 };
 
@@ -80,6 +86,9 @@ void sulfur_audio_renderer_destroy(sulfur_audio_renderer *renderer)
         return;
     }
     sulfur_audio_renderer_disable_motion(renderer);
+    for (size_t index = 0; index < renderer->element_count; ++index)
+        motion_line_destroy(&renderer->elements[index].reflection);
+    sulfur_audio_reverb_destroy(renderer->reverb);
     sulfur_audio_limiter_destroy(renderer->limiter);
     binaural_engine_destroy(renderer->binaural);
     sulfur_audio_buffer_destroy(renderer->field);
@@ -127,6 +136,7 @@ static sulfur_status create_renderer(const sulfur_audio_layout *layout, uint32_t
     created->listener = sulfur_audio_listener_default();
     created->motion = sulfur_audio_motion_default();
     created->sample_rate = sample_rate;
+    created->output_gain = 1.0f;
     created->element_capacity = element_capacity;
     created->head_orientation = sulfur_quatd_identity();
     created->post = sulfur_audio_post_processing_default();
@@ -295,6 +305,7 @@ sulfur_status sulfur_audio_renderer_remove(sulfur_audio_renderer *renderer, sulf
     for (size_t index = 0U; index < renderer->element_count; index++) {
         if (renderer->elements[index].element == element) {
             motion_line released = renderer->elements[index].motion;
+            motion_line_destroy(&renderer->elements[index].reflection);
             memmove(&renderer->elements[index], &renderer->elements[index + 1U],
                     (renderer->element_count - index - 1U) * sizeof(renderer->elements[0]));
             renderer->element_count--;
@@ -303,6 +314,13 @@ sulfur_status sulfur_audio_renderer_remove(sulfur_audio_renderer *renderer, sulf
         }
     }
     return SULFUR_STATUS_INVALID_ARGUMENT;
+}
+
+sulfur_status sulfur_audio_renderer_element_capacity(const sulfur_audio_renderer *renderer,size_t *capacity)
+{
+    if (renderer == NULL || capacity == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
+    *capacity = renderer->element_capacity;
+    return SULFUR_STATUS_SUCCESS;
 }
 
 sulfur_status sulfur_audio_renderer_element_count(const sulfur_audio_renderer *renderer, size_t *count)
@@ -460,6 +478,20 @@ static void render_object(sulfur_audio_renderer *renderer, rendered_element *ren
     float gains[SULFUR_AUDIO_MAX_CHANNELS];
     double travel_distance = 0.0;
     object_gains(renderer, rendered->element, sound, gain * rendered->band_level, gains, &travel_distance);
+    if (rendered->reflection.history != NULL) {
+        motion_line_process(&rendered->reflection,input,renderer->reflection_samples,mix->frames,
+            rendered->reflection_delay*renderer->sample_rate);
+        if (gain != 0.f && rendered->reflection_gain != 0.f) {
+            const sulfur_audio_polar center = {0};
+            float reflected[SULFUR_AUDIO_MAX_CHANNELS];
+            place_object(renderer,&center,reflected);
+            for (uint32_t channel = 0; channel < target_count(renderer); ++channel) {
+                const float level = gain*rendered->reflection_gain*reflected[channel];
+                if (level != 0.f)
+                    accumulate(renderer->reflection_samples,mix->frames,level,level,mix->planes[channel]);
+            }
+        }
+    }
     if (rendered->band_shaped) {
         for (size_t frame = 0U; frame < mix->frames; frame++) {
             double sample = input[frame];
@@ -470,7 +502,7 @@ static void render_object(sulfur_audio_renderer *renderer, rendered_element *ren
         }
         input = renderer->shaped_samples;
     }
-    if (renderer->motion_enabled) {
+    if (renderer->motion_enabled && !rendered->motion_bypassed) {
         double delay_frames = renderer->motion.doppler_factor * travel_distance / renderer->motion.speed_of_sound *
                               (double)renderer->sample_rate;
         motion_line_process(&rendered->motion, input, renderer->delayed_samples, mix->frames, delay_frames);
@@ -751,6 +783,34 @@ static sulfur_status validate_destination(const sulfur_audio_renderer *renderer,
     return SULFUR_STATUS_SUCCESS;
 }
 
+sulfur_status sulfur_audio_renderer_set_reverb(sulfur_audio_renderer *renderer,const sulfur_audio_reverb_desc *desc)
+{
+    if (renderer == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
+    if (desc == NULL) {
+        sulfur_audio_reverb_destroy(renderer->reverb);
+        renderer->reverb = NULL;
+        return SULFUR_STATUS_SUCCESS;
+    }
+    if (renderer->reverb != NULL) {
+        sulfur_status status = sulfur_audio_reverb_set_desc(renderer->reverb,desc);
+        if (status != SULFUR_STATUS_UNSUPPORTED) return status;
+    }
+    sulfur_audio_reverb *next;
+    sulfur_status status = sulfur_audio_reverb_create(desc,renderer->layout.speaker_count,renderer->sample_rate,&next);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        sulfur_audio_reverb_destroy(renderer->reverb);
+        renderer->reverb = next;
+    }
+    return status;
+}
+
+sulfur_status sulfur_audio_renderer_set_output_gain(sulfur_audio_renderer *renderer, float gain)
+{
+    if (renderer == NULL || !isfinite(gain) || gain < 0.f) return SULFUR_STATUS_INVALID_ARGUMENT;
+    renderer->output_gain = gain;
+    return SULFUR_STATUS_SUCCESS;
+}
+
 static sulfur_status render_chunk(sulfur_audio_renderer *renderer, uint64_t frame, size_t done, size_t frames,
                                   const sulfur_audio_buffer_view *destination, sulfur_audio_renderer_group *group,
                                   const sulfur_math_executor *executor)
@@ -783,6 +843,18 @@ static sulfur_status render_chunk(sulfur_audio_renderer *renderer, uint64_t fram
         turn_field(renderer, &target);
         binaural_engine_process(renderer->binaural, executor, (float *const *)target.planes,
                                 renderer->bypass_samples, frames, mix.planes[0], mix.planes[1]);
+    }
+    if (renderer->reverb != NULL) {
+        sulfur_status status = sulfur_audio_reverb_process(renderer->reverb,&mix);
+        if (first_failure == SULFUR_STATUS_SUCCESS) first_failure = status;
+    }
+    if (renderer->output_gain == 0.f) {
+        sulfur_audio_buffer_view_silence(&mix);
+    } else if (renderer->output_gain != 1.f) {
+        for (uint32_t channel = 0; channel < mix.format.channel_count; ++channel) {
+            float *samples = mix.planes[channel];
+            for (size_t index = 0; index < frames; ++index) samples[index] *= renderer->output_gain;
+        }
     }
     post_process(renderer, &mix);
     sulfur_audio_buffer_view_convert(&mix, &part);
@@ -1118,6 +1190,33 @@ static rendered_element *find_rendered(sulfur_audio_renderer *renderer, const su
         }
     }
     return NULL;
+}
+
+sulfur_status sulfur_audio_renderer_set_element_reflection(sulfur_audio_renderer *renderer,
+    const sulfur_audio_element *element,double delay_seconds,float gain)
+{
+    rendered_element *rendered = find_rendered(renderer,element);
+    if (rendered == NULL || !isfinite(delay_seconds) || delay_seconds < 0 ||
+        delay_seconds > SULFUR_AUDIO_MAX_REFLECTION_DELAY_SECONDS || !isfinite(gain) || gain < 0)
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    if (gain > 0.f && rendered->reflection.history == NULL) {
+        const size_t frames = (size_t)ceil(SULFUR_AUDIO_MAX_REFLECTION_DELAY_SECONDS*renderer->sample_rate);
+        sulfur_status status = motion_line_create(frames,&rendered->reflection);
+        if (status != SULFUR_STATUS_SUCCESS) return status;
+    }
+    rendered->reflection_delay = delay_seconds;
+    rendered->reflection_gain = gain;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_audio_renderer_set_element_motion(sulfur_audio_renderer *renderer,
+                                                        const sulfur_audio_element *element, bool enabled)
+{
+    rendered_element *rendered = find_rendered(renderer, element);
+    if (rendered == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
+    if (rendered->motion_bypassed == enabled) motion_line_reset(&rendered->motion);
+    rendered->motion_bypassed = !enabled;
+    return SULFUR_STATUS_SUCCESS;
 }
 
 sulfur_status sulfur_audio_renderer_set_element_bands(sulfur_audio_renderer *renderer,

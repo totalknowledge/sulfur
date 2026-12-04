@@ -567,6 +567,17 @@ static void append_node(parse_state *state, const char *name, const char **attri
         if (target != NULL) {
             for (uint32_t ancestor = parent; ancestor != SULFUR_X3D_NO_NODE; ancestor = nodes[ancestor].node.parent) {
                 if (ancestor == target->id) {
+                    bool delayed = false;
+                    bool audio = document->info.version != NULL && document->info.version[0] == '4';
+                    for (uint32_t current = parent; audio; current = nodes[current].node.parent) {
+                        const char *type = nodes[current].node.type;
+                        audio = x3d_attribute_type(type,"channelCountMode") == SULFUR_X3D_SFSTRING &&
+                            x3d_attribute_type(type,"children") == SULFUR_X3D_MFNODE;
+                        delayed |= strcmp(type,"Delay") == 0;
+                        if (current == ancestor) break;
+                    }
+                    if (audio && delayed && (node->container_field == NULL ||
+                        strcmp(node->container_field,"children") == 0)) break;
                     invalid(state, SULFUR_X3D_DIAGNOSTIC_REFERENCE, "USE", "USE creates a circular reference");
                     return;
                 }

@@ -643,11 +643,9 @@ cleanup:
     return complete;
 }
 
-sulfur_status sulfur_scene_acoustic_geometry_trace_energy_accelerated(const sulfur_scene_acoustic_geometry *geometry,
-                                                                     const sulfur_math_executor *executor,
-                                                                     sulfur_vec3d source, sulfur_vec3d listener,
-                                                                     const sulfur_scene_acoustic_ray_desc *desc,
-                                                                     float *energies)
+static sulfur_status trace_energy(const sulfur_scene_acoustic_geometry *geometry,
+    const sulfur_math_executor *executor, sulfur_vec3d source, sulfur_vec3d listener,
+    const sulfur_scene_acoustic_ray_desc *desc, float *energies, bool reflections_only)
 {
     if (geometry == NULL || desc == NULL || energies == NULL || !valid_ray_desc(desc) || !finite_point(source) ||
         !finite_point(listener) || !sulfur_scene_instance_is_evaluated(geometry->instance)) {
@@ -663,7 +661,7 @@ sulfur_status sulfur_scene_acoustic_geometry_trace_energy_accelerated(const sulf
                           .radius = desc->listener_radius / meters,
                           .seconds_per_unit = meters / desc->speed_of_sound};
     double direct = sulfur_vec3d_length(sulfur_vec3d_sub(listener, source));
-    if (!path_blocked(geometry, source, listener)) {
+    if (!reflections_only && !path_blocked(geometry, source, listener)) {
         const float unit[SULFUR_AUDIO_ACOUSTIC_BANDS] = {1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f};
         double share = direct > trace.radius ? trace.radius * trace.radius / (4.0 * direct * direct) : 1.0;
         deposit(&trace, energies, direct, unit, share);
@@ -685,6 +683,21 @@ sulfur_status sulfur_scene_acoustic_geometry_trace_energy_accelerated(const sulf
         free(trace.histograms[worker]);
     }
     return status;
+}
+
+sulfur_status sulfur_scene_acoustic_geometry_trace_energy_accelerated(const sulfur_scene_acoustic_geometry *geometry,
+                                                                     const sulfur_math_executor *executor,
+                                                                     sulfur_vec3d source, sulfur_vec3d listener,
+                                                                     const sulfur_scene_acoustic_ray_desc *desc,
+                                                                     float *energies)
+{
+    return trace_energy(geometry,executor,source,listener,desc,energies,false);
+}
+
+sulfur_status sulfur_scene_acoustic_geometry_trace_reflections(const sulfur_scene_acoustic_geometry *geometry,
+    sulfur_vec3d source, sulfur_vec3d listener, const sulfur_scene_acoustic_ray_desc *desc, float *energies)
+{
+    return trace_energy(geometry,NULL,source,listener,desc,energies,true);
 }
 
 sulfur_status sulfur_scene_acoustic_geometry_trace_energy(const sulfur_scene_acoustic_geometry *geometry,
@@ -713,6 +726,7 @@ static bool inside_region(const acoustic_region *region, sulfur_vec3d a, sulfur_
 }
 
 typedef struct room_measurement {
+    const sulfur_scene_acoustic_geometry *geometry;
     const acoustic_region *region;
     sulfur_audio_acoustic_surface *surfaces;
     size_t fallback;
@@ -723,7 +737,6 @@ typedef struct room_measurement {
 
 static bool measure_triangle(void *user, sulfur_triangled triangle, uint32_t occurrence, uint32_t material)
 {
-    (void)occurrence;
     room_measurement *measurement = user;
     sulfur_vec3d a = triangle.v0;
     sulfur_vec3d b = triangle.v1;
@@ -734,7 +747,23 @@ static bool measure_triangle(void *user, sulfur_triangled triangle, uint32_t occ
                       measurement->meters * measurement->meters;
         measurement->volume += sulfur_vec3d_dot(a, sulfur_vec3d_cross(b, c)) / 6.0;
         measurement->area += area;
-        measurement->surfaces[slot].area += area;
+        sulfur_audio_acoustic_surface *surface = &measurement->surfaces[slot];
+        if (area > 0) {
+            const sulfur_audio_acoustic_material *acoustic = surface_acoustic(measurement->geometry,occurrence,material);
+            const double share = area/(surface->area+area);
+            for (uint32_t band = 0; band < SULFUR_AUDIO_ACOUSTIC_BANDS; ++band) {
+                const double old_reflection = 1.0-surface->material.absorption[band];
+                const double new_reflection = 1.0-acoustic->absorption[band];
+                const double reflected = (1.0-share)*old_reflection+share*new_reflection;
+                const double diffuse = (1.0-share)*old_reflection*surface->material.scattering[band] +
+                    share*new_reflection*acoustic->scattering[band];
+                surface->material.absorption[band] = (float)(1.0-reflected);
+                surface->material.scattering[band] = reflected > 0.0 ? (float)(diffuse/reflected) : 0.f;
+                surface->material.transmission[band] = (float)((1.0-share)*surface->material.transmission[band] +
+                    share*acoustic->transmission[band]);
+            }
+            surface->area += area;
+        }
     }
     return true;
 }
@@ -760,7 +789,7 @@ static sulfur_status measure_room(const sulfur_scene_acoustic_geometry *geometry
     }
     surfaces[fallback].material = geometry->fallback;
     double meters = meters_per_unit(geometry);
-    room_measurement measurement = {.region = region, .surfaces = surfaces,
+    room_measurement measurement = {.geometry = geometry, .region = region, .surfaces = surfaces,
                                      .fallback = fallback, .meters = meters};
     visit_triangles(geometry, (sulfur_vec3d){0}, measure_triangle, &measurement, false);
     *room = (sulfur_scene_acoustic_room){.volume = fabs(measurement.volume) * meters * meters * meters,

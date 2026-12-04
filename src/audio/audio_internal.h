@@ -3,6 +3,8 @@
 
 #include <sulfur/audio.h>
 
+void sulfur_audio_source_reverse(sulfur_audio_source *source, bool reverse);
+
 sulfur_status sulfur_audio_mix_block(sulfur_audio_mixer *mixer, uint64_t frame,
                                       const sulfur_audio_buffer_view *destination, bool allow_acceleration);
 sulfur_status sulfur_audio_playback_queue(const sulfur_audio_stream *stream, uint64_t *frame,

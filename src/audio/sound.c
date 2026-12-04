@@ -1,4 +1,4 @@
-#include <sulfur/audio.h>
+#include "audio_internal.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -52,7 +52,7 @@ struct sulfur_audio_sound {
     sound_automation pitch_automation;
     sound_automation spatial_automation;
     float gain;
-    bool looping;
+    bool looping, reverse, hold_playhead;
     bool started;
     bool ended;
     bool has_stop;
@@ -421,6 +421,46 @@ sulfur_status sulfur_audio_sound_set_pitch(sulfur_audio_sound *sound, float pitc
     return status;
 }
 
+sulfur_status sulfur_audio_sound_set_playback_rate(sulfur_audio_sound *sound, float rate)
+{
+    if (sound == NULL || !isfinite(rate) || fabsf(rate) > SULFUR_AUDIO_MAX_PITCH) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (sound->length == 0U) {
+        return SULFUR_STATUS_UNSUPPORTED;
+    }
+    sound->hold_playhead = rate == 0.0f;
+    if (sound->hold_playhead) {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    bool reverse = rate < 0.0f;
+    bool changed = reverse != sound->reverse;
+    if (changed) {
+        uint64_t position = sound->position;
+        if (sound->resampling && sound->resampled_source_frames < (double)UINT64_MAX) {
+            position = (uint64_t)sound->resampled_source_frames;
+            if (sound->looping && position >= sound->loop_end) {
+                position = sound->loop_first + (position - sound->loop_end) % (sound->loop_end - sound->loop_first);
+            }
+        }
+        uint64_t first = sound->length - sound->loop_end;
+        uint64_t end = sound->length - sound->loop_first;
+        sulfur_audio_source_set_loop_region(sound->source, first, end);
+        sound->loop_first = first;
+        sound->loop_end = end;
+        sound->position = sound->started && position < sound->length ? sound->length - 1U - position : 0U;
+        sound->reverse = reverse;
+        sulfur_audio_source_reverse(sound->source, reverse);
+        sulfur_audio_source_seek(sound->source, sound->position);
+        restart_resampling(sound);
+    }
+    sulfur_status status = sulfur_audio_sound_set_pitch(sound, fabsf(rate));
+    if (changed) {
+        sound->resampled_source_frames = (double)sound->position;
+    }
+    return status;
+}
+
 static void follow_pitch(sulfur_audio_sound *sound, uint64_t frame)
 {
     double pitch = 1.0;
@@ -453,6 +493,14 @@ sulfur_status sulfur_audio_sound_set_loop_region(sulfur_audio_sound *sound, uint
 {
     if (sound == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (sound->reverse) {
+        uint64_t last = end == 0U ? sound->length : end;
+        if (first >= last || last > sound->length) {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        end = sound->length - first;
+        first = sound->length - last;
     }
     const sulfur_status status = sulfur_audio_source_set_loop_region(sound->source, first, end);
     if (status == SULFUR_STATUS_SUCCESS) {
@@ -770,6 +818,9 @@ static uint64_t skip_resampled(sulfur_audio_sound *sound, uint64_t timeline_fram
 
 static uint64_t skip_frames(sulfur_audio_sound *sound, uint64_t frames)
 {
+    if (sound->hold_playhead) {
+        return frames;
+    }
     if (sound->resampling) {
         return skip_resampled(sound, frames);
     }
@@ -923,6 +974,10 @@ static sulfur_status play_frames(sulfur_audio_sound *sound, const sulfur_audio_b
                                  sound_output output, uint64_t timeline_frame, size_t first_frame, size_t frames,
                                  size_t *covered)
 {
+    if (sound->hold_playhead) {
+        *covered = 0U;
+        return SULFUR_STATUS_SUCCESS;
+    }
     size_t done = 0U;
     sulfur_status status = SULFUR_STATUS_SUCCESS;
     while (done < frames) {

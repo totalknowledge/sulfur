@@ -1570,8 +1570,13 @@ Sound `location`, `direction`, `intensity`, `spatialize` and the four
 ellipsoid ranges become a `sulfur_scene_audio_emitter`. `enabled` FALSE plays
 the Sound silently, and AudioClip `gain` scales `intensity`. Intensity outside
 0 to 1, minimum ranges above their maximum and a pitch that is not positive are
-corrected and reported. `priority` is accepted; every Sound is rendered. A
-MovieTexture source is reported as unsupported.
+corrected and reported. When a runtime scope has more speaker voices than it
+can render, it selects active voices by descending priority. At equal
+priorities greater than 0.5, the newest start time wins. Other ties use
+intensity at the primary listener, including distance attenuation.
+A `MovieTexture` used as a sound source uses the same timed playback path.
+It can play media that the Audio codecs can decode, including the AAC
+soundtrack of an MP4. Video texture rendering is tracked separately.
 
 AudioClip `startTime`, `stopTime`, `pauseTime`, `resumeTime`, `loop` and
 `enabled` follow the TimeSensor rules above with a cycle interval of the clip
@@ -1585,7 +1590,9 @@ occurrences to play, 64 when zero. Each step then starts, pauses, resumes and
 stops one sound per Sound occurrence as its AudioClip changes state, moves each
 emitter with its occurrence and places the listener at the bound viewpoint.
 Occurrences beyond the limit stay silent and produce one runtime diagnostic.
-Render the renderer on the thread that steps the runtime, or serialize the two.
+Priority selection applies within each runtime scope. A voice evicted because
+of capacity starts again if it is selected later. Render on the thread that
+steps the runtime, or serialize the two operations.
 
 ROUTEs, Scripts and `sulfur_x3d_runtime_send` reach AudioClip `startTime`,
 `stopTime`, `pauseTime`, `resumeTime`, `loop`, `enabled`, `pitch` and `gain`,
@@ -1607,9 +1614,12 @@ are available to ROUTEs. Sulfur reports a device mismatch, an incompatible
 channel count, or a request for discrete channel routing.
 
 `BufferAudioSource` plays inline planar samples or buffers decoded through the
-shared Audio codecs. It preserves source channels and supports detune, positive
-playback rates within Audio's supported pitch range, and authored loop points
-in seconds. Source and destination gain factors are nonnegative.
+shared Audio codecs. It preserves source channels and supports detune,
+forward and reverse playback, and authored loop points in seconds. Zero
+playback rate emits silence and holds the playhead. A live `buffer` or `url`
+change decodes a replacement before swapping it into the running instance.
+Replacement starts the new source from the beginning, or the end at a
+negative playback rate. Source and destination gain factors are nonnegative.
 Buffer duration, frame count, and channel count are available to ROUTEs.
 `OscillatorSource` uses the native Audio graph with the built-in or custom
 harmonics supplied by `PeriodicWave`. `MicrophoneSource` receives a started
@@ -1620,10 +1630,17 @@ stream for each source that needs an independent read cursor.
 
 `SpatialSound` uses shared distance and cone attenuation for both native and
 imported audio. `ListenerPointSource` uses its Scene position and orientation
-or tracks the active viewpoint. Each renderer uses the first active authored
-listener and falls back to the active viewpoint. HRTF playback uses the host's
-binaural renderer. Sulfur reports requests for Doppler processing or an authored
-interaural distance.
+or tracks the active viewpoint. Register an additional authored listener with
+`sulfur_x3d_runtime_add_audio_listener` after enabling audio and before the
+first step. Each additional listener uses a dedicated host renderer at the
+same sample rate. Call `sulfur_x3d_runtime_render_audio` with equal-length
+buffers in renderer registration order, starting with the primary renderer.
+The primary renders from the first unassigned active listener or the active
+viewpoint. An inactive additional listener renders silence. Renderers share
+source reads and apply their own listener pose and gain. `dopplerEnabled` on
+a listener or a spatial emitter uses the native motion effect. HRTF playback
+uses the host's binaural renderer. Authored interaural distance is still
+reported as unsupported.
 
 #### Sound component coverage
 
@@ -1633,24 +1650,24 @@ below.
 
 | Nodes | Runtime coverage |
 | --- | --- |
-| `AudioClip`, `Sound` | Codec-backed playback, timed control, panning and attenuation. Long clips stream from their encoded resources. Device capacity determines how many voices play. Authored priority sorting and the `MovieTexture` sound source remain open. |
-| `AudioDestination`, `BufferAudioSource` | Speaker output and in-memory or codec-backed samples, including detune and loop regions. Output layout comes from the host. Reverse and zero-rate playback, live buffer or URL replacement, optional URL refresh, and discrete speaker destinations remain open. |
-| `SpatialSound`, `ListenerPointSource` | Shared distance and cone models, a host-provided HRTF renderer, and one authored or camera-tracking listener. Multiple listener outputs, explicit interaural distance and Doppler remain open. Doppler is optional at Sound level 2 and required at level 3. |
-| `OscillatorSource`, `PeriodicWave`, `MicrophoneSource` | Built-in and authored waveforms, source timing, oscillator frequency and detune, and host capture. Live waveform and capture-device replacement remain open. |
+| `AudioClip`, `MovieTexture`, `Sound` | Codec-backed audio, timed control, panning, attenuation, and priority selection under voice limits. Long clips stream from encoded media. Live URL replacement uses the document resolver. |
+| `AudioDestination`, `BufferAudioSource` | Speaker output and in-memory or codec-backed samples, including signed rates, detune, loop regions and live buffer or URL replacement. Optional URL refresh and discrete speaker destinations remain open. |
+| `SpatialSound`, `ListenerPointSource` | Shared distance and cone models, a host-provided HRTF renderer, separate authored listener outputs, and Doppler. Explicit interaural distance remains open. |
+| `OscillatorSource`, `PeriodicWave`, `MicrophoneSource` | Built-in and authored waveforms, live `periodicWave` reassignment, source timing, oscillator frequency and detune, and host capture. Live capture-device replacement remains open. |
 | `ChannelMerger`, `ChannelSplitter`, `ChannelSelector` | Native channel ports, zero-based selection, and ordered splitter outputs connected to downstream nodes with `DEF` and `USE`. The merger uses one mono input per channel. The splitter uses discrete output ports. |
 | `Gain`, `Delay`, `BiquadFilter` | Signed linear gain, bounded fractional delays in seconds, and eight biquad types with native frequency, detune, Q and filter gain. `BiquadFilter.gain` is in decibels. `maxDelayTime` sets graph capacity at construction. |
-| `Convolver`, `DynamicsCompressor`, `WaveShaper` | Mono impulse responses, native compressor parameters and reduction events, and curve interpolation with NONE, 2X and 4X oversampling. Impulse and curve replacement through ROUTEs and authored tail-time control remain open. |
+| `Convolver`, `DynamicsCompressor`, `WaveShaper` | Inline mono impulse responses and host-supplied mono, stereo, or true-stereo impulses through `sulfur_x3d_runtime_set_convolver_impulse`. Native compressor parameters and reduction events. Curve interpolation with NONE, 2X and 4X oversampling. Impulse and curve replacement through ROUTEs and authored tail-time control remain open. |
 | `Analyser` | Native pass-through and time-domain or decibel spectrum reads through `sulfur_x3d_runtime_analyser_data`. FFT size is a power of two from 32 through 32768. |
-| `StreamAudioSource`, `StreamAudioDestination` | Host-supplied streams resolved by `streamIdentifier`. The host calls `sulfur_x3d_runtime_render_streams` to fill the writable part of each destination, up to the requested number of frames. The host owns stream lifetimes and creates or authorizes the underlying media connection. Live reassignment and implicit WebRTC negotiation remain open. |
-| `AcousticProperties` | Coefficients on `Appearance` map into the shared Scene acoustic geometry for direct sound occlusion. The model validates the Audio energy budget. Coefficients are broadband, and the shared transmission model handles refraction as transmitted energy. Directional refraction and automatic reflection or reverb synthesis from X3D appearances remain open. |
+| `StreamAudioSource`, `StreamAudioDestination` | Host-supplied streams resolved by `streamIdentifier`. The host calls `sulfur_x3d_runtime_render_streams` to fill the writable part of each destination, up to the requested number of frames. The host owns stream lifetimes and creates or authorizes the underlying media connection. Changing `streamIdentifier` rebinds the source or destination through the host resolver on the next audio update. Implicit WebRTC negotiation remains open. |
+| `AcousticProperties` | Appearance coefficients drive direct occlusion, a broadband early reflection from the strongest first-order ray bin, and an Eyring late reverb based on measured scene surfaces and volume. The early reflection is rendered at the center. Directional reflections, directional refraction, and room-specific reverberation remain open. |
 
 The runtime uses Scene time-dependent nodes for playback and processor
 start, stop, pause and resume events. Disabled or paused processors pass
 audio through. ROUTEs can change processor parameters, select channels and
 edit acoustic coefficients. Native parameter events use the X3D audio-frame
-clock. Topology is assembled from authored audio connections. Live graph
-rewiring, feedback between authored X3D nodes, and full per-instance channel
-count events remain open. The gaps above prevent a claim of complete Sound
+clock. Processor graphs take live `children` edits and support feedback paths
+through `Delay`. Rebuilding an affected scope resets graph processing history.
+Full per-instance channel count events remain open. The gaps above prevent a claim of complete Sound
 component conformance.
 
 ### X3D Interpolators
@@ -2278,7 +2295,7 @@ tried in order. The HTTPS client verifies certificates, checks each redirect
 against the Web3D allowlist, and enforces request, byte, and time limits. The
 gallery distinguishes retrieval, parsing, and conversion failures from
 partial rendering. AudioClip URLs are fetched and decoded like textures.
-Unsupported resource-bearing nodes, such as MovieTexture, are reported when
+Unsupported visual resources, including MovieTexture video, are reported when
 encountered and their resources are not fetched.
 [Web3D example archives](https://www.web3d.org/x3d/content/examples/X3dResources.html#Examples)
 

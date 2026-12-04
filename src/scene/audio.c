@@ -9,6 +9,9 @@ typedef struct attached_emitter {
     sulfur_audio_element *element;
     uint32_t occurrence;
     sulfur_scene_audio_emitter emitter;
+    sulfur_vec3d reflection_source, reflection_listener;
+    uint64_t reflection_revision;
+    bool reflection_valid;
 } attached_emitter;
 
 struct sulfur_scene_audio {
@@ -20,6 +23,7 @@ struct sulfur_scene_audio {
     double loudspeaker_meters;
     const sulfur_scene_acoustic_geometry *acoustics;
     sulfur_scene_acoustic_occlusion_desc occlusion;
+    bool reflections;
     const sulfur_scene_acoustic_zones *zones;
 };
 
@@ -189,23 +193,24 @@ static sulfur_status shape_emitter(const sulfur_scene_audio *bridge, const attac
     return sulfur_audio_renderer_set_element_bands(bridge->renderer, attached->element, occlusion.gains);
 }
 
-static sulfur_status place_emitter(const sulfur_scene_audio *bridge, const attached_emitter *attached,
-                                   const sulfur_audio_listener *listener)
+sulfur_status sulfur_scene_audio_emitter_spatial(const sulfur_scene_audio *bridge, uint32_t occurrence,
+                                                 const sulfur_scene_audio_emitter *emitter,
+                                                 sulfur_audio_sound_spatial *spatial, bool *visible)
 {
+    if (bridge == NULL || emitter == NULL || spatial == NULL || visible == NULL)
+        return SULFUR_STATUS_INVALID_ARGUMENT;
     sulfur_mat4d world;
-    bool visible = false;
-    sulfur_status status = sulfur_scene_instance_get_world_f64(bridge->instance, attached->occurrence, &world, NULL);
+    sulfur_status status = sulfur_scene_instance_get_world_f64(bridge->instance, occurrence, &world, NULL);
     if (status == SULFUR_STATUS_SUCCESS) {
-        status = sulfur_scene_instance_get_visible(bridge->instance, attached->occurrence, &visible);
+        status = sulfur_scene_instance_get_visible(bridge->instance, occurrence, visible);
     }
     sulfur_vec3d location;
     if (status == SULFUR_STATUS_SUCCESS) {
-        status = sulfur_transform_point_f64(world, attached->emitter.location, &location);
+        status = sulfur_transform_point_f64(world, emitter->location, &location);
     }
     if (status != SULFUR_STATUS_SUCCESS) {
         return status;
     }
-    const sulfur_scene_audio_emitter *emitter = &attached->emitter;
     sulfur_vec3d facing = emitter->direction;
     sulfur_vec3d_normalize(emitter->direction, &facing);
     sulfur_vec3d stretched = sulfur_transform_direction_f64(world, facing);
@@ -214,7 +219,7 @@ static sulfur_status place_emitter(const sulfur_scene_audio *bridge, const attac
     if (!isfinite(stretch) || sulfur_vec3d_normalize(stretched, &direction) != SULFUR_STATUS_SUCCESS) {
         stretch = 0.0;
     }
-    sulfur_audio_sound_spatial spatial = {
+    *spatial = (sulfur_audio_sound_spatial){
         .position = {location.x, location.y, location.z},
         .direction = {direction.x, direction.y, direction.z},
         .min_front = emitter->min_front * stretch,
@@ -224,15 +229,72 @@ static sulfur_status place_emitter(const sulfur_scene_audio *bridge, const attac
         .spatialize = emitter->spatialize,
         .profile = emitter->profile,
     };
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static sulfur_status reflect_emitter(const sulfur_scene_audio *bridge,attached_emitter *attached,
+    sulfur_vec3d location,const sulfur_audio_listener *listener)
+{
+    if (!bridge->reflections || bridge->acoustics == NULL || !attached->emitter.spatialize) {
+        attached->reflection_valid = false;
+        return sulfur_audio_renderer_set_element_reflection(bridge->renderer,attached->element,0,0);
+    }
+    const uint64_t revision = sulfur_scene_instance_revision(bridge->instance);
+    if (attached->reflection_valid && attached->reflection_revision == revision &&
+        sulfur_vec3d_distance(attached->reflection_source,location) < 1e-9 &&
+        sulfur_vec3d_distance(attached->reflection_listener,listener->position) < 1e-9) return SULFUR_STATUS_SUCCESS;
+    enum { bins = 32 };
+    sulfur_scene_acoustic_ray_desc rays = sulfur_scene_acoustic_ray_desc_default();
+    rays.ray_count = 96;
+    rays.max_order = 1;
+    rays.bin_count = bins;
+    rays.bin_seconds = SULFUR_AUDIO_MAX_REFLECTION_DELAY_SECONDS/bins;
+    float energy[bins*SULFUR_AUDIO_ACOUSTIC_BANDS];
+    sulfur_status status = sulfur_scene_acoustic_geometry_trace_reflections(bridge->acoustics,location,listener->position,
+        &rays,energy);
+    if (status != SULFUR_STATUS_SUCCESS) return status;
+    float strongest = 0.f;
+    double delay = 0;
+    for (size_t bin = 0; bin < bins; ++bin) {
+        float average = 0.f;
+        for (size_t band = 0; band < SULFUR_AUDIO_ACOUSTIC_BANDS; ++band)
+            average += energy[bin*SULFUR_AUDIO_ACOUSTIC_BANDS+band];
+        average /= SULFUR_AUDIO_ACOUSTIC_BANDS;
+        if (average > strongest) {
+            strongest = average;
+            delay = (bin+0.5)*rays.bin_seconds;
+        }
+    }
+    status = sulfur_audio_renderer_set_element_reflection(bridge->renderer,attached->element,delay,sqrtf(strongest));
+    if (status == SULFUR_STATUS_SUCCESS) {
+        attached->reflection_source = location;
+        attached->reflection_listener = listener->position;
+        attached->reflection_revision = revision;
+        attached->reflection_valid = true;
+    }
+    return status;
+}
+
+static sulfur_status place_emitter(const sulfur_scene_audio *bridge, attached_emitter *attached,
+                                   const sulfur_audio_listener *listener)
+{
+    sulfur_audio_sound_spatial spatial;
+    bool visible;
+    sulfur_status status = sulfur_scene_audio_emitter_spatial(bridge, attached->occurrence, &attached->emitter,
+                                                               &spatial, &visible);
+    if (status != SULFUR_STATUS_SUCCESS) return status;
     sulfur_audio_sound *sound = NULL;
     sulfur_audio_element_get_sound(attached->element, &sound);
     status = sulfur_audio_sound_set_spatial(sound, &spatial);
     if (status == SULFUR_STATUS_SUCCESS) {
-        status = sulfur_audio_element_set_gain(attached->element, visible ? emitter->gain : 0.0f);
+        status = sulfur_audio_element_set_gain(attached->element, visible ? attached->emitter.gain : 0.0f);
     }
+    const sulfur_vec3d position = {spatial.position[0],spatial.position[1],spatial.position[2]};
     if (status == SULFUR_STATUS_SUCCESS) {
-        status = shape_emitter(bridge, attached, location, listener);
+        status = shape_emitter(bridge, attached, position, listener);
     }
+    if (status == SULFUR_STATUS_SUCCESS && (bridge->reflections || attached->reflection_valid))
+        status = reflect_emitter(bridge,attached,position,listener);
     return status;
 }
 
@@ -255,8 +317,25 @@ sulfur_status sulfur_scene_audio_set_acoustics(sulfur_scene_audio *bridge,
     if (bridge == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
+    if (bridge->acoustics != geometry)
+        for (size_t index = 0; index < bridge->emitter_count; ++index)
+            bridge->emitters[index].reflection_valid = false;
     bridge->acoustics = geometry;
     bridge->occlusion = desc != NULL ? *desc : sulfur_scene_acoustic_occlusion_desc_default();
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_scene_audio_set_reflections(sulfur_scene_audio *bridge,bool enabled)
+{
+    if (bridge == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
+    if (bridge->reflections && !enabled) {
+        for (size_t index = 0; index < bridge->emitter_count; ++index) {
+            attached_emitter *attached = &bridge->emitters[index];
+            attached->reflection_valid = false;
+            (void)sulfur_audio_renderer_set_element_reflection(bridge->renderer,attached->element,0,0);
+        }
+    }
+    bridge->reflections = enabled;
     return SULFUR_STATUS_SUCCESS;
 }
 

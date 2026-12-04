@@ -305,6 +305,7 @@ sulfur_status sulfur_audio_sound_get_format(const sulfur_audio_sound *sound, sul
 
 sulfur_status sulfur_audio_sound_set_sample_rate(sulfur_audio_sound *sound, uint32_t sample_rate);
 sulfur_status sulfur_audio_sound_set_pitch(sulfur_audio_sound *sound, float pitch);
+sulfur_status sulfur_audio_sound_set_playback_rate(sulfur_audio_sound *sound, float rate);
 sulfur_status sulfur_audio_sound_get_pitch(const sulfur_audio_sound *sound, float *pitch);
 sulfur_status sulfur_audio_sound_set_looping(sulfur_audio_sound *sound, bool looping);
 sulfur_status sulfur_audio_sound_set_loop_region(sulfur_audio_sound *sound, uint64_t first, uint64_t end);
@@ -412,10 +413,12 @@ sulfur_status sulfur_audio_renderer_create(const sulfur_audio_layout *layout, ui
                                            size_t element_capacity, sulfur_audio_renderer **renderer);
 void sulfur_audio_renderer_destroy(sulfur_audio_renderer *renderer);
 sulfur_status sulfur_audio_renderer_get_layout(const sulfur_audio_renderer *renderer, sulfur_audio_layout *layout);
+sulfur_status sulfur_audio_renderer_set_output_gain(sulfur_audio_renderer *renderer, float gain);
 sulfur_status sulfur_audio_renderer_set_listener(sulfur_audio_renderer *renderer, const sulfur_audio_listener *listener);
 sulfur_status sulfur_audio_renderer_get_listener(const sulfur_audio_renderer *renderer, sulfur_audio_listener *listener);
 sulfur_status sulfur_audio_renderer_add(sulfur_audio_renderer *renderer, sulfur_audio_element *element);
 sulfur_status sulfur_audio_renderer_remove(sulfur_audio_renderer *renderer, sulfur_audio_element *element);
+sulfur_status sulfur_audio_renderer_element_capacity(const sulfur_audio_renderer *renderer, size_t *capacity);
 sulfur_status sulfur_audio_renderer_element_count(const sulfur_audio_renderer *renderer, size_t *count);
 sulfur_status sulfur_audio_renderer_render(sulfur_audio_renderer *renderer, uint64_t frame,
                                            const sulfur_audio_buffer_view *destination);
@@ -444,6 +447,9 @@ sulfur_status sulfur_audio_renderer_enable_motion(sulfur_audio_renderer *rendere
 sulfur_status sulfur_audio_renderer_disable_motion(sulfur_audio_renderer *renderer);
 sulfur_status sulfur_audio_renderer_get_motion(const sulfur_audio_renderer *renderer, sulfur_audio_motion *motion,
                                                bool *enabled);
+
+sulfur_status sulfur_audio_renderer_set_element_motion(sulfur_audio_renderer *renderer,
+                                                        const sulfur_audio_element *element, bool enabled);
 
 typedef struct sulfur_audio_synth sulfur_audio_synth;
 

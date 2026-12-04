@@ -1,4 +1,4 @@
-#include <sulfur/audio.h>
+#include "audio_internal.h"
 
 #include <stdatomic.h>
 #include <stdlib.h>
@@ -16,7 +16,7 @@ struct sulfur_audio_source {
     sulfur_audio_format format;
     uint64_t position;
     uint64_t loop_first, loop_end;
-    bool looping;
+    bool looping, reverse;
     sulfur_audio_buffer *queue;
     sulfur_audio_buffer_view queue_view;
     size_t queue_capacity;
@@ -315,7 +315,12 @@ static sulfur_status read_resource(sulfur_audio_source *source, const sulfur_aud
         }
         size_t available = (size_t)(end - source->position);
         size_t frames = destination->frames - done < available ? destination->frames - done : available;
-        sulfur_status status = copy_frames(&source->samples, (size_t)source->position, destination, done, frames);
+        size_t first = (size_t)source->position;
+        if (source->reverse) {
+            first = source->samples.frames - 1U - first;
+            frames = 1U;
+        }
+        sulfur_status status = copy_frames(&source->samples, first, destination, done, frames);
         if (status != SULFUR_STATUS_SUCCESS) {
             *frames_read = done;
             return status;
@@ -328,6 +333,11 @@ static sulfur_status read_resource(sulfur_audio_source *source, const sulfur_aud
     }
     *frames_read = done;
     return SULFUR_STATUS_SUCCESS;
+}
+
+void sulfur_audio_source_reverse(sulfur_audio_source *source, bool reverse)
+{
+    source->reverse = reverse;
 }
 
 static sulfur_status read_stream(sulfur_audio_source *source, const sulfur_audio_buffer_view *destination,

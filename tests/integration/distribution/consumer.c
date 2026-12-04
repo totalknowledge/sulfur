@@ -11,6 +11,7 @@
 #include <sulfur/format/image.h>
 #include <sulfur/format/svg.h>
 #include <sulfur/format/x3d.h>
+#include <sulfur/format/x3d_static_scene.h>
 #include <sulfur/graphics.h>
 #include <sulfur/math.h>
 #include <sulfur/math/hash.h>
@@ -28,6 +29,39 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+static void check_x3d_audio(void)
+{
+    const char xml[] = "<X3D profile='Full' version='4.0'><Scene><AudioDestination>"
+        "<BufferAudioSource sampleRate='48000' numberOfChannels='1' loop='true' "
+        "buffer='0.25 0.5' playbackRate='-1'/></AudioDestination></Scene></X3D>";
+    sulfur_x3d_document *document;
+    assert(sulfur_x3d_document_load_memory(xml, sizeof(xml) - 1U, NULL, NULL, NULL, &document) == SULFUR_STATUS_SUCCESS);
+    sulfur_x3d *model;
+    assert(sulfur_x3d_document_convert(document, NULL, &model) == SULFUR_STATUS_SUCCESS);
+    sulfur_x3d_document_destroy(document);
+    sulfur_scene_instance *instance;
+    assert(sulfur_scene_instance_create(sulfur_x3d_get_scene(model), &instance) == SULFUR_STATUS_SUCCESS);
+    sulfur_x3d_runtime *runtime;
+    assert(sulfur_x3d_runtime_create(model, instance, &runtime) == SULFUR_STATUS_SUCCESS);
+    sulfur_audio_layout layout;
+    assert(sulfur_audio_layout_get_standard(SULFUR_AUDIO_LAYOUT_MONO, &layout) == SULFUR_STATUS_SUCCESS);
+    sulfur_audio_renderer *renderer;
+    assert(sulfur_audio_renderer_create(&layout, 48000U, 1U, &renderer) == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_x3d_runtime_enable_audio(runtime, &(sulfur_x3d_audio_config){
+        .renderer = renderer, .sample_rate = 48000U, .time_origin = 1.0}) == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_x3d_runtime_step(runtime, 1.0, 1.0f) == SULFUR_STATUS_SUCCESS);
+    float samples[2];
+    const sulfur_audio_buffer_view output = {.format = {.layout = SULFUR_AUDIO_PLANAR,
+        .sample_type = SULFUR_AUDIO_SAMPLE_F32, .sample_rate = 48000U, .channel_count = 1U,
+        .channels = {SULFUR_AUDIO_CHANNEL_FRONT_CENTER}}, .planes = {samples}, .frames = 2U};
+    assert(sulfur_x3d_runtime_render_audio(runtime, 0, &output, 1) == SULFUR_STATUS_SUCCESS);
+    assert(samples[0] == 0.5f && samples[1] == 0.25f);
+    sulfur_x3d_runtime_destroy(runtime);
+    sulfur_audio_renderer_destroy(renderer);
+    sulfur_scene_instance_destroy(instance);
+    sulfur_x3d_destroy(model);
+}
 
 static void check_primary(void)
 {
@@ -119,6 +153,7 @@ static void check_primary(void)
         == SULFUR_STATUS_SUCCESS);
     assert(sulfur_x3d_find_def(document, "Root") != NULL);
     sulfur_x3d_document_destroy(document);
+    check_x3d_audio();
 
     sulfur_window_config window;
     sulfur_window_config_default(&window);

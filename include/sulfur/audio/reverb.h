@@ -9,6 +9,8 @@ extern "C" {
 
 typedef struct sulfur_audio_reverb sulfur_audio_reverb;
 
+#define SULFUR_AUDIO_MAX_REFLECTION_DELAY_SECONDS 0.128
+
 typedef struct sulfur_audio_reverb_desc {
     double decay_seconds[SULFUR_AUDIO_ACOUSTIC_BANDS];
     double pre_delay_seconds;
@@ -27,6 +29,10 @@ sulfur_status sulfur_audio_reverb_set_desc(sulfur_audio_reverb *reverb, const su
 sulfur_status sulfur_audio_reverb_get_desc(const sulfur_audio_reverb *reverb, sulfur_audio_reverb_desc *desc);
 sulfur_status sulfur_audio_reverb_reset(sulfur_audio_reverb *reverb);
 sulfur_status sulfur_audio_reverb_process(sulfur_audio_reverb *reverb, const sulfur_audio_buffer_view *buffer);
+
+sulfur_status sulfur_audio_renderer_set_reverb(sulfur_audio_renderer *renderer, const sulfur_audio_reverb_desc *desc);
+sulfur_status sulfur_audio_renderer_set_element_reflection(sulfur_audio_renderer *renderer,
+    const sulfur_audio_element *element, double delay_seconds, float gain);
 
 #ifdef __cplusplus
 }

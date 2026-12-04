@@ -94,6 +94,8 @@ sulfur_status sulfur_scene_acoustic_geometry_trace_energy_accelerated(const sulf
                                                                      sulfur_vec3d source, sulfur_vec3d listener,
                                                                      const sulfur_scene_acoustic_ray_desc *desc,
                                                                      float *energies);
+sulfur_status sulfur_scene_acoustic_geometry_trace_reflections(const sulfur_scene_acoustic_geometry *geometry,
+    sulfur_vec3d source, sulfur_vec3d listener, const sulfur_scene_acoustic_ray_desc *desc, float *energies);
 sulfur_status sulfur_scene_acoustic_geometry_room(const sulfur_scene_acoustic_geometry *geometry,
                                                   sulfur_audio_acoustic_surface *surfaces, size_t surface_capacity,
                                                   sulfur_scene_acoustic_room *room);

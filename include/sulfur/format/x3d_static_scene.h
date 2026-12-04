@@ -283,6 +283,12 @@ typedef struct sulfur_x3d_audio_config {
 } sulfur_x3d_audio_config;
 
 sulfur_status sulfur_x3d_runtime_enable_audio(sulfur_x3d_runtime *runtime, const sulfur_x3d_audio_config *config);
+sulfur_status sulfur_x3d_runtime_add_audio_listener(sulfur_x3d_runtime *runtime,sulfur_x3d_node_ref listener,
+    sulfur_audio_renderer *renderer);
+sulfur_status sulfur_x3d_runtime_render_audio(sulfur_x3d_runtime *runtime,uint64_t frame,
+    const sulfur_audio_buffer_view *destinations,size_t count);
+sulfur_status sulfur_x3d_runtime_set_convolver_impulse(sulfur_x3d_runtime *runtime,sulfur_x3d_node_ref target,
+    const sulfur_audio_resource *impulse,bool normalize);
 sulfur_status sulfur_x3d_runtime_render_streams(sulfur_x3d_runtime *runtime, size_t max_frames);
 sulfur_status sulfur_x3d_runtime_analyser_data(sulfur_x3d_runtime *runtime, sulfur_x3d_node_ref node,
     bool frequency, float *samples, size_t count);

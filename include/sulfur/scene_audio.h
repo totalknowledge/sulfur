@@ -33,10 +33,14 @@ sulfur_status sulfur_scene_audio_detach(sulfur_scene_audio *bridge, sulfur_audio
 sulfur_status sulfur_scene_audio_set_emitter(sulfur_scene_audio *bridge, sulfur_audio_element *element,
                                              const sulfur_scene_audio_emitter *emitter);
 sulfur_status sulfur_scene_audio_emitter_count(const sulfur_scene_audio *bridge, size_t *count);
+sulfur_status sulfur_scene_audio_emitter_spatial(const sulfur_scene_audio *bridge, uint32_t occurrence,
+                                                 const sulfur_scene_audio_emitter *emitter,
+                                                 sulfur_audio_sound_spatial *spatial, bool *visible);
 sulfur_status sulfur_scene_audio_update(sulfur_scene_audio *bridge, const sulfur_audio_listener *listener);
 sulfur_status sulfur_scene_audio_set_acoustics(sulfur_scene_audio *bridge,
                                                const sulfur_scene_acoustic_geometry *geometry,
                                                const sulfur_scene_acoustic_occlusion_desc *desc);
+sulfur_status sulfur_scene_audio_set_reflections(sulfur_scene_audio *bridge, bool enabled);
 sulfur_status sulfur_scene_audio_set_zones(sulfur_scene_audio *bridge, const sulfur_scene_acoustic_zones *zones);
 sulfur_status sulfur_scene_audio_set_loudspeaker_distance(sulfur_scene_audio *bridge, double meters);
 sulfur_status sulfur_scene_audio_listener(const sulfur_scene_audio *bridge, const sulfur_scene_camera_pose *pose,
