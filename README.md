@@ -3827,6 +3827,35 @@ settings. `sulfur_audio_renderer_disable_motion` frees the delay lines and
 is on. Rendering with motion neither allocates nor blocks. An element added
 to the renderer starts with an empty delay line at its current delay.
 
+### Acoustic materials
+
+Include `<sulfur/audio/acoustics.h>`. A `sulfur_audio_acoustic_material`
+describes how a surface treats sound in six octave bands from 125 Hz to
+4 kHz; `sulfur_audio_acoustic_band_frequency` gives each band's centre. Each
+band holds three energy coefficients from 0 to 1. `absorption` is the share
+that is not reflected, including what passes through. `transmission` is the
+part of that share that passes through, so it never exceeds `absorption`.
+`scattering` is the share of the reflected energy that is diffuse rather
+than specular. `sulfur_audio_acoustic_material_validate` checks these rules,
+and `sulfur_audio_acoustic_material_default` absorbs 10 percent in every
+band.
+
+`sulfur_audio_acoustic_material_get_preset` fills common published
+absorption values for concrete, brick, plaster, wood floor, glass, carpet,
+heavy curtain and acoustic ceiling tile.
+`sulfur_audio_acoustic_material_from_coefficients` takes the X3D 4.0
+AcousticProperties fields `absorption`, `diffuse`, `refraction` and
+`specular` and applies them to every band.
+`sulfur_audio_acoustic_material_reflect` turns a material into amplitude
+gains for the specular, diffuse and transmitted paths, whose squares are
+the energy shares.
+
+`sulfur_audio_acoustic_reverberation_time` estimates a room's RT60 in each
+band from its surfaces and volume, using Sabine's formula or Eyring's
+formula, which is more accurate for absorbent rooms. The area and volume
+use the same unit of length, in metres for the 0.161 constant. A room that
+absorbs nothing in a band reports an infinite time.
+
 ### Scene integration
 
 `//:sulfur_scene_audio`, staged as `libsulfur-scene-audio` with the
@@ -3966,7 +3995,7 @@ lifecycle, failure cleanup, isolation and destruction order without
 operating-system audio services.
 
 ```bash
-bazel test //tests/unit/audio:audio_test //tests/unit/audio:renderer_test //tests/unit/audio:ambisonics_test //tests/unit/audio:hrtf_test //tests/unit/audio:binaural_test //tests/unit/audio:post_test //tests/unit/audio:oar_validation_test
+bazel test //tests/unit/audio:audio_test //tests/unit/audio:renderer_test //tests/unit/audio:ambisonics_test //tests/unit/audio:hrtf_test //tests/unit/audio:binaural_test //tests/unit/audio:post_test //tests/unit/audio:oar_validation_test //tests/unit/audio:acoustics_test
 ```
 
 ### Audio files
