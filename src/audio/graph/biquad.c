@@ -1,24 +1,10 @@
 #include "graph_internal.h"
+#include "../dsp_internal.h"
 
 #include <float.h>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
-
-typedef struct biquad_coefficients {
-    double b0;
-    double b1;
-    double b2;
-    double a1;
-    double a2;
-} biquad_coefficients;
-
-typedef struct biquad_history {
-    double input1;
-    double input2;
-    double output1;
-    double output2;
-} biquad_history;
 
 typedef struct biquad_node {
     sulfur_audio_biquad_type type;
@@ -144,19 +130,9 @@ static void process_biquad(sulfur_audio_node *node, uint64_t frame)
             coefficients = coefficients_at(node, biquad->type, index);
         }
         for (uint32_t channel = 0U; channel < input->channel_count; channel++) {
-            biquad_history *history = &biquad->history[channel];
             double sample = graph_channel(node->graph, input, channel)[index];
-            double result = coefficients.b0 * sample + coefficients.b1 * history->input1 +
-                            coefficients.b2 * history->input2 - coefficients.a1 * history->output1 -
-                            coefficients.a2 * history->output2;
-            if (!isfinite(result) || fabs(result) < 1e-30) {
-                result = 0.0;
-            }
-            history->input2 = history->input1;
-            history->input1 = sample;
-            history->output2 = history->output1;
-            history->output1 = result;
-            graph_channel(node->graph, output, channel)[index] = (float)result;
+            graph_channel(node->graph, output, channel)[index] =
+                (float)biquad_step(&coefficients, &biquad->history[channel], sample);
         }
     }
 }

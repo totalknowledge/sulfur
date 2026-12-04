@@ -47,3 +47,67 @@ cc_test(
         "//conditions:default": [],
     }),
 )
+
+cc_test(
+    name = "renderer_test",
+    srcs = ["renderer_test.c"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    deps = ["//:sulfur_audio", "@cmocka//:cmocka"],
+    linkstatic = True,
+    linkopts = select({
+        "@platforms//os:linux": ["-Wl,--wrap=calloc"],
+        "//conditions:default": [],
+    }),
+)
+
+cc_test(
+    name = "ambisonics_test",
+    srcs = ["ambisonics_test.c"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    deps = ["//:sulfur_audio", "@cmocka//:cmocka"],
+    linkstatic = True,
+)
+
+cc_test(
+    name = "hrtf_test",
+    srcs = ["hrtf_test.c"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    deps = ["//:sulfur_audio", "@cmocka//:cmocka"],
+    linkstatic = True,
+    linkopts = select({
+        "@platforms//os:linux": ["-Wl,--wrap=calloc"],
+        "//conditions:default": [],
+    }),
+)
+
+cc_test(
+    name = "binaural_test",
+    srcs = ["binaural_test.c"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    deps = ["//:sulfur_audio", "@cmocka//:cmocka"],
+    linkstatic = True,
+    linkopts = select({
+        "@platforms//os:linux": ["-Wl,--wrap=calloc"],
+        "//conditions:default": [],
+    }),
+)
+
+cc_test(
+    name = "post_test",
+    srcs = ["post_test.c"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    deps = ["//:sulfur_audio", "@cmocka//:cmocka"],
+    linkstatic = True,
+    linkopts = select({
+        "@platforms//os:linux": ["-Wl,--wrap=calloc"],
+        "//conditions:default": [],
+    }),
+)
+
+cc_test(
+    name = "oar_validation_test",
+    srcs = ["oar_validation_test.c"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    deps = ["//:sulfur_audio", "@cmocka//:cmocka"],
+    linkstatic = True,
+)

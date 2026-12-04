@@ -1,6 +1,5 @@
 #include "graph_internal.h"
-
-#include <sulfur/math/fft.h>
+#include "../dsp_internal.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -8,14 +7,7 @@
 
 typedef struct convolver_engine {
     uint32_t response_channels;
-    uint32_t partitions;
-    uint32_t fft_frames;
-    uint32_t newest;
-    sulfur_complexf *responses;
-    sulfur_complexf *input_spectra;
-    float *history;
-    sulfur_complexf *work;
-    sulfur_complexf *sum;
+    partitioned_convolution *convolution;
 } convolver_engine;
 
 typedef struct convolver_node {
@@ -41,18 +33,8 @@ static void release_engine(void *object)
     if (engine == NULL) {
         return;
     }
-    free(engine->sum);
-    free(engine->work);
-    free(engine->history);
-    free(engine->input_spectra);
-    free(engine->responses);
+    partitioned_convolution_destroy(engine->convolution);
     free(engine);
-}
-
-static sulfur_complexf *spectrum(const convolver_engine *engine, sulfur_complexf *spectra, uint32_t channel,
-                                 uint32_t partition)
-{
-    return spectra + ((size_t)channel * engine->partitions + partition) * engine->fft_frames;
 }
 
 static uint32_t output_paths(const convolver_engine *engine, uint32_t output, convolver_path *paths)
@@ -71,20 +53,6 @@ static uint32_t output_paths(const convolver_engine *engine, uint32_t output, co
     }
 }
 
-static void accumulate(convolver_engine *engine, convolver_path path)
-{
-    uint32_t bins = engine->fft_frames / 2U + 1U;
-    for (uint32_t partition = 0U; partition < engine->partitions; partition++) {
-        uint32_t slot = (engine->newest + engine->partitions - partition) % engine->partitions;
-        const sulfur_complexf *input = spectrum(engine, engine->input_spectra, path.input, slot);
-        const sulfur_complexf *response = spectrum(engine, engine->responses, path.response, partition);
-        for (uint32_t bin = 0U; bin < bins; bin++) {
-            engine->sum[bin].re += input[bin].re * response[bin].re - input[bin].im * response[bin].im;
-            engine->sum[bin].im += input[bin].re * response[bin].im + input[bin].im * response[bin].re;
-        }
-    }
-}
-
 static void process_convolver(sulfur_audio_node *node, uint64_t frame)
 {
     (void)frame;
@@ -97,36 +65,21 @@ static void process_convolver(sulfur_audio_node *node, uint64_t frame)
         output->channel_count = 1U;
         return;
     }
-    uint32_t block = graph->block_frames;
-    uint32_t size = engine->fft_frames;
-    engine->newest = (engine->newest + 1U) % engine->partitions;
+    partitioned_convolution *convolution = engine->convolution;
+    partitioned_convolution_advance(convolution);
     for (uint32_t channel = 0U; channel < CONVOLVER_INPUTS; channel++) {
-        float *history = engine->history + (size_t)channel * size;
-        memmove(history, history + block, (size_t)(size - block) * sizeof(float));
-        memcpy(history + size - block, graph_channel(graph, input, channel < input->channel_count ? channel : 0U),
-               (size_t)block * sizeof(float));
-        for (uint32_t index = 0U; index < size; index++) {
-            engine->work[index] = (sulfur_complexf){history[index], 0.0f};
-        }
-        sulfur_fft_1d_native_f32(engine->work, spectrum(engine, engine->input_spectra, channel, engine->newest), size,
-                                 SULFUR_FFT_FORWARD);
+        partitioned_convolution_push(convolution, channel,
+                                     graph_channel(graph, input, channel < input->channel_count ? channel : 0U));
     }
     uint32_t outputs = engine->response_channels == 1U ? input->channel_count : 2U;
     for (uint32_t channel = 0U; channel < outputs; channel++) {
-        memset(engine->sum, 0, (size_t)size * sizeof(*engine->sum));
+        partitioned_convolution_begin_output(convolution);
         convolver_path paths[2];
         uint32_t path_count = output_paths(engine, channel, paths);
         for (uint32_t path = 0U; path < path_count; path++) {
-            accumulate(engine, paths[path]);
+            partitioned_convolution_accumulate(convolution, paths[path].input, paths[path].response);
         }
-        for (uint32_t bin = size / 2U + 1U; bin < size; bin++) {
-            engine->sum[bin] = (sulfur_complexf){engine->sum[size - bin].re, -engine->sum[size - bin].im};
-        }
-        sulfur_fft_1d_native_f32(engine->sum, engine->sum, size, SULFUR_FFT_INVERSE);
-        float *samples = graph_channel(graph, output, channel);
-        for (uint32_t index = 0U; index < block; index++) {
-            samples[index] = engine->sum[size - block + index].re;
-        }
+        partitioned_convolution_finish_output(convolution, graph_channel(graph, output, channel));
     }
     output->channel_count = outputs;
 }
@@ -219,38 +172,6 @@ static sulfur_status read_impulse(const sulfur_audio_resource *impulse, uint32_t
     return status;
 }
 
-static sulfur_status allocate_engine(uint32_t channels, size_t frames, uint32_t block, convolver_engine **engine)
-{
-    uint32_t size = 1U;
-    while (size < 2U * block) {
-        size <<= 1U;
-    }
-    size_t partitions = frames / block + (frames % block != 0U ? 1U : 0U);
-    if (partitions > UINT32_MAX || partitions > SIZE_MAX / sizeof(sulfur_complexf) / size / 4U) {
-        return SULFUR_STATUS_INVALID_RANGE;
-    }
-    size_t spectrum_count = partitions * size;
-    convolver_engine *created = calloc(1, sizeof(*created));
-    if (created == NULL) {
-        return SULFUR_STATUS_ALLOCATION_FAILED;
-    }
-    created->response_channels = channels;
-    created->partitions = (uint32_t)partitions;
-    created->fft_frames = size;
-    created->responses = calloc(spectrum_count * channels, sizeof(sulfur_complexf));
-    created->input_spectra = calloc(spectrum_count * CONVOLVER_INPUTS, sizeof(sulfur_complexf));
-    created->history = calloc((size_t)size * CONVOLVER_INPUTS, sizeof(float));
-    created->work = calloc(size, sizeof(sulfur_complexf));
-    created->sum = calloc(size, sizeof(sulfur_complexf));
-    if (created->responses == NULL || created->input_spectra == NULL || created->history == NULL ||
-        created->work == NULL || created->sum == NULL) {
-        release_engine(created);
-        return SULFUR_STATUS_ALLOCATION_FAILED;
-    }
-    *engine = created;
-    return SULFUR_STATUS_SUCCESS;
-}
-
 static sulfur_status build_engine(const sulfur_audio_graph *graph, const sulfur_audio_resource *impulse,
                                   bool normalize, convolver_engine **engine)
 {
@@ -262,29 +183,27 @@ static sulfur_status build_engine(const sulfur_audio_graph *graph, const sulfur_
     }
     uint32_t channels = planar.format.channel_count;
     size_t frames = planar.frames;
-    status = allocate_engine(channels, frames, graph->block_frames, engine);
+    convolver_engine *created = calloc(1, sizeof(*created));
+    if (created == NULL) {
+        free(samples);
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    created->response_channels = channels;
+    status = partitioned_convolution_create(graph->block_frames, frames, CONVOLVER_INPUTS, channels,
+                                            &created->convolution);
     if (status != SULFUR_STATUS_SUCCESS) {
+        free(created);
         free(samples);
         return status;
     }
-    convolver_engine *created = *engine;
     float scale = normalize ? normalization_scale(samples, frames * channels, channels, graph->format.sample_rate)
                             : 1.0f;
-    uint32_t block = graph->block_frames;
     for (uint32_t channel = 0U; channel < channels; channel++) {
-        const float *response = samples + (size_t)channel * frames;
-        for (uint32_t partition = 0U; partition < created->partitions; partition++) {
-            memset(created->work, 0, (size_t)created->fft_frames * sizeof(*created->work));
-            size_t first = (size_t)partition * block;
-            size_t count = frames - first < block ? frames - first : block;
-            for (size_t index = 0U; index < count; index++) {
-                created->work[index].re = response[first + index] * scale;
-            }
-            sulfur_fft_1d_native_f32(created->work, spectrum(created, created->responses, channel, partition),
-                                     created->fft_frames, SULFUR_FFT_FORWARD);
-        }
+        partitioned_convolution_set_response(created->convolution, channel, samples + (size_t)channel * frames,
+                                             frames, scale);
     }
     free(samples);
+    *engine = created;
     return SULFUR_STATUS_SUCCESS;
 }
 

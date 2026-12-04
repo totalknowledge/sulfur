@@ -445,7 +445,7 @@ bazel build --config=release //examples/scheduler:rotation
 
 Use `<sulfur/math.h>` with either public Bazel target.
 
-- `//:sulfur_math_native` provides context-free arithmetic, vectors, fixed matrices, dynamic matrix storage and native operations such as inversion, single power-of-two FFTs, quaternions, transformations, coordinate systems and reference frames, curves, scalar intersections, and native mesh geometry. It links the same Math Core and Geometry archives used by the full target. The previous `//:sulfur_math_curves` label is a compatibility alias.
+- `//:sulfur_math_native` provides context-free arithmetic, vectors, fixed matrices, dynamic matrix storage and native operations such as inversion, single power-of-two FFTs, windowed-sinc FIR kernel design, Legendre polynomials, real spherical harmonics and their rotation matrices, quaternions, transformations, coordinate systems and reference frames, curves, scalar intersections, and native mesh geometry. It links the same Math Core and Geometry archives used by the full target. The previous `//:sulfur_math_curves` label is a compatibility alias.
 - `//:sulfur` provides the full Math API, including context-taking operations even when the caller opts into their native path by passing a null context. It owns bulk dispatch, the scheduler-enabled geometry operations, numerical solvers, reductions, and Math/Physics. Device, Compute, GPU memory and Scheduler are dependencies of the full target, through the existing execution runtime.
 
 The common Math status enum and messages live in `<sulfur/status.h>`. The device header still exposes them. Include `<sulfur/device.h>` explicitly for Device APIs. Individual Math headers can also be included directly from C23 or C++.
@@ -2920,8 +2920,8 @@ position each. Sample types are `U8`, `S16`, `S24` (three packed bytes),
 `S24_32` (24 bits sign-extended in 32), `S32`, `F32` and `F64`, all in native
 byte order. Integer samples map to the range -1 to 1 by dividing by 2 to the
 power of the bit depth minus one; `U8` is offset by 128. The positions cover
-the speaker layouts used by IAMF and OAR, up to 9.1.6 with wide and top-side
-speakers and a second LFE. `SULFUR_AUDIO_CHANNEL_UNPOSITIONED` marks channels
+the speaker layouts used by IAMF and OAR, up to 22.2 with wide, top-side and
+bottom speakers and a second LFE. `SULFUR_AUDIO_CHANNEL_UNPOSITIONED` marks channels
 without a speaker position, such as Ambisonics components or discrete
 outputs, and may repeat. Other positions may appear once.
 `sulfur_audio_format_validate`, `sulfur_audio_format_equal`,
@@ -3403,7 +3403,54 @@ untouched.
   own gain and defaults to 1. `sulfur_audio_element_get_kind` and
   `sulfur_audio_element_get_sound` read the remaining metadata.
 
-Scene-based (Ambisonics) elements are planned.
+- `sulfur_audio_element_create_scene_based`, from
+  `<sulfur/audio/ambisonics.h>`, wraps an Ambisonics sound. Its channel
+  count sets the order, from 0 (1 channel) to 7 (64 channels), and the call
+  names its `SULFUR_AUDIO_AMBISONICS_SN3D` or `SULFUR_AUDIO_AMBISONICS_N3D`
+  normalization. Other channel counts return `SULFUR_STATUS_UNSUPPORTED`.
+  `sulfur_audio_element_get_ambisonics` reads the order and normalization,
+  and `sulfur_audio_element_set_orientation` turns the whole sound field,
+  as described under Ambisonics. Positions and following a sound do not apply
+  to scene-based elements.
+
+### Ambisonics
+
+Scene-based audio carries a sound field as spherical harmonic components in
+the AmbiX convention that OAR requires: Ambisonics Channel Number (ACN)
+ordering with SN3D normalization, as in ITU-R BS.2076-2. Channel `k` holds
+order `n = ⌊√k⌋` and degree `m = k − n(n + 1)`, which
+`sulfur_audio_ambisonics_component` returns;
+`sulfur_audio_ambisonics_channel_count` and
+`sulfur_audio_ambisonics_order_from_channels` convert between orders and
+channel counts. Orders run from 0 to 7, so a field fits in the 64 channels of
+a format. Ambisonics channels are `SULFUR_AUDIO_CHANNEL_UNPOSITIONED`.
+
+`sulfur_audio_ambisonics_encode` evaluates the real spherical harmonics for
+a direction in the polar convention of elements and layouts, azimuth
+positive to the left and elevation positive upward, without the
+Condon-Shortley phase. With SN3D the zeroth component is 1 and the first
+order is `Y = sin(az) cos(el)`, `Z = sin(el)`, `X = cos(az) cos(el)`. N3D
+scales order `n` by `√(2n + 1)`, so its components are orthonormal over the
+sphere; `sulfur_audio_ambisonics_normalization_gain` returns the factor
+between the two for a channel. Multiplying a mono signal by the coefficients
+encodes it at that direction.
+
+`sulfur_audio_ambisonics_rotation_create` builds the rotation of a field up
+to an order from a `sulfur_quatd` in the listener's frame: a source at
+direction `d` moves to the direction the quaternion turns `d` to. It builds
+the first-order block from the rotation matrix and each higher order with
+the Ivanic and Ruedenberg recursion, and stores the blocks, which never mix
+orders, in `sulfur_audio_ambisonics_rotation`. Building one is a bounded
+computation without allocation. `sulfur_audio_ambisonics_rotate` applies it
+to one frame of components, and `sulfur_audio_ambisonics_rotate_view` turns
+a planar `F32` buffer view of that order in place. Neither allocates nor
+blocks. The same blocks rotate SN3D and N3D fields, because the two differ
+by a gain per order.
+
+`//tests/unit/audio:ambisonics_test` checks the channel numbering, the
+closed forms up to second order, the orthonormality of N3D up to seventh
+order by integrating over the sphere, and that rotating an encoded direction
+matches encoding the rotated direction for arbitrary rotations.
 
 ### Output layouts
 
@@ -3427,6 +3474,13 @@ ITU-R BS.2051 directions that OAR uses:
 | `7_1` | L, R, C, LFE, side at ±90° and back at ±135° |
 | `7_1_2` | 7.1 and top front at ±45°, 30° up |
 | `7_1_4` | 7.1.2 and top back at ±135°, 30° up |
+| `9_1_6` | wide at ±60°, L/R at ±30°, C, LFE, side at ±90°, back at ±135°, and top front at ±45°, top side at ±90° and top back at ±135°, 30° up |
+| `7_1_5_4` | 7.1.4, top center straight up, and bottom front at ±45° and bottom back at ±135°, 30° down |
+| `22_2` | 9.1.6 with back center at 180°, a second LFE, top front center and top back center 30° up, top center, and bottom front center and bottom front at ±45°, 30° down |
+
+The 9.1.6 and 22.2 orders follow IAMF: the wide pair comes first, as IAMF's
+FL and FR, and the ±30° pair takes IAMF's FLc and FRc places. The 7.1.5.4
+bottom speakers sit 30° down at the azimuths of the layers above them.
 
 The low-frequency channels carry no direction; check one with
 `sulfur_audio_layout_is_low_frequency`. `sulfur_audio_layout_fill_format`
@@ -3476,6 +3530,20 @@ between the two adjacent speakers with 2D vector base amplitude panning
 front pair of 5.1.2, a source behind is mirrored to the front and a source
 outside the arc snaps to the nearest end speaker. Sources above or below
 every layer use the nearest layer. LFE speakers always receive 0.
+
+Layers that cover only the front, such as the top front pair of 7.1.2 or the
+bottom front speakers of 22.2, follow the OAR rule for asymmetric layers.
+Within 45° of straight ahead a source keeps its elevation. Further round, its
+elevation moves toward the neighbouring layer in proportion to how far past
+45° it is, until a source straight behind plays entirely in that layer, so a
+source above and behind a 7.1.2 listener comes from the back surrounds
+instead of the front heights. A layer straight up or down, such as the top
+center speaker, is never asymmetric.
+
+A channel-based element with top back channels rendered to a layout with top
+front speakers but no top back ones uses the OAR height downmix: each top
+back channel joins the top front speaker on its side at 0.707, so 7.1.4 plays
+on 7.1.2 as `Ltf2 = Ltf4 + 0.707 × Ltb`.
 
 ### Listeners and spatial coordinates
 
@@ -3537,6 +3605,225 @@ listener until then):
   0.
 - A sound with `spatialize` false keeps its attenuation but is placed at
   distance 0, so it plays from every speaker equally.
+
+### Scene-based loudspeaker rendering
+
+The renderer also takes scene-based elements and decodes them to its
+loudspeakers, as the EAR HOA renderer that OAR uses does, with all-round
+Ambisonics decoding (AllRAD). `sulfur_audio_ambisonics_decoder_matrix`
+returns the same decoder for a layout and order, one row of channel gains per
+speaker:
+
+- 2702 virtual sources on a Fibonacci sphere, a near-uniform design that
+  integrates spherical harmonics to seventh order, are panned onto the
+  layout with `sulfur_audio_layout_pan`, so the decoder inherits its layers,
+  frontal-layer rule and VBAP.
+- Virtual sources below the lowest speaker layer fade out toward straight
+  down, as if they reached an imaginary speaker underneath whose signal is
+  discarded. Sources above the top layer are kept on it.
+- Each order is weighted for maximum energy vector length (max-rE),
+  `Pₙ(cos(137.9° / (N + 1.51)))`, and the decoder is scaled so that a sound
+  field averaged over every direction keeps its energy.
+- LFE speakers receive nothing.
+
+A front source in third order on 7.1.4 is loudest from the center, its
+energy varies by less than 3 dB around the upper hemisphere, and its energy
+vector points within 25° of the source.
+
+The renderer computes the decoders for every order from 0 to 7 when it is
+created, so adding a scene-based element stays real-time safe. Each block it
+multiplies the field by the decoder of the element's order, after turning it
+by the element's orientation and converting N3D to SN3D, and scales it by the
+element gain. A change of gain or orientation ramps every speaker gain across
+the block. An order 0 field plays equally from every directional speaker.
+
+### HRTF and HRIR sets
+
+`<sulfur/audio/hrtf.h>` holds head-related impulse responses (HRIRs): for a
+set of directions, the impulse response from a source in that direction to
+each ear. Sulfur ships no measured HRIR data. Applications load a measured
+set, such as one converted from a SOFA file, and pass it to
+`sulfur_audio_hrtf_create` in a `sulfur_audio_hrir_set_desc`: the sample
+rate, the number of measurements, the frames in every response, up to
+`SULFUR_AUDIO_HRIR_MAX_FRAMES` (4096), a `sulfur_audio_polar` direction per
+measurement in the convention of elements and layouts, and the left and right
+responses one measurement after another. The set copies the samples, so the
+caller's arrays can go once it returns. Directions outside -90° to 90°
+elevation and samples that are not finite return
+`SULFUR_STATUS_INVALID_ARGUMENT`. `sulfur_audio_hrtf_get_info` and
+`sulfur_audio_hrtf_get_measurement` read the set back.
+
+`sulfur_audio_hrtf_create_spherical_head` generates a set from the Brown and
+Duda structural model of a spherical head, so binaural rendering works
+without any data file. A `sulfur_audio_spherical_head` from
+`sulfur_audio_spherical_head_default` describes an 8.75 cm head in air at
+343 m/s with ears 100° to either side:
+
+- The interaural time difference follows Woodworth's formula on the sphere:
+  a source reaches an ear after `r/c (1 − cos θ)` while the ear faces it and
+  after `r/c (1 + θ − π/2)` once it wraps around the head, where `θ` is the
+  angle between the source and the ear.
+- Head shadow is a one-pole, one-zero filter, discretized with the bilinear
+  transform, whose high frequencies rise by up to 6 dB toward the source and
+  fall to `minimum_shadow` (0.1) at `shadow_angle_degrees` (150°) from the ear.
+- With `pinna_echoes` each ear adds five pinna reflections whose delays
+  depend on elevation, which give elevation-dependent notches.
+
+The model is sampled every 10° of elevation from -80° to straight up, with
+rings about every 5° of azimuth, into responses of at least 5 ms: 256 frames
+at 48 kHz.
+
+`sulfur_audio_hrtf_interpolate` returns the responses for any direction. It
+splits every measurement into its onset, the frame where the response first
+reaches a tenth of its peak, and the response aligned to that onset. For the
+target it blends the three measurements nearest in angle, weighted by the
+inverse of their angular distance, and blends the onsets in the same way, so
+the time difference glides smoothly between measurements instead of combing.
+The blended response is then delayed to the blended onset with cubic
+interpolation. A direction that matches a measurement returns it unchanged.
+Interpolation is a bounded computation without allocation that scans every
+measurement, so do it on the control side. Sets keep their sample rate; a
+renderer needs a set at its own rate, which a `sulfur_audio_resampler` or
+the spherical-head generator provides.
+
+### Binaural rendering
+
+`sulfur_audio_renderer_create_binaural`, from `<sulfur/audio/binaural.h>`,
+creates a renderer for headphones, following the Open Binaural Renderer (OBR)
+that OAR uses. A `sulfur_audio_binaural_desc` names an HRTF set at the
+renderer's sample rate, or `SULFUR_STATUS_UNSUPPORTED` is returned, and the
+Ambisonics order of its internal sound field, from 1 to 7.
+`SULFUR_AUDIO_BINAURAL_DEFAULT_ORDER` is 3, the order OBR renders channel and
+object audio at. Its layout is stereo, left ear then right ear, and it takes
+the same elements, listener, motion and render calls as a loudspeaker
+renderer. `sulfur_audio_renderer_is_binaural` tells the two apart.
+
+Every block, each element is encoded into one SN3D field at the renderer's
+order:
+
+- An object is encoded at its direction, with the encoding coefficients
+  ramped across the block so moving sources glide. As in OBR, distances from
+  0.1 to 1 and beyond add no distance processing, and below 0.1 each order
+  `n` is scaled by `(d / 0.1)ⁿ`, so a source at the listener collapses to
+  the zeroth order and sits inside the head. Attenuation from following a
+  sound and motion delays apply as on loudspeakers.
+- Each channel of a channel-based element is encoded at its direction at
+  unit distance; LFE channels feed the zeroth order.
+- A scene-based element is turned by its orientation, converted to SN3D, and
+  truncated to the renderer's order, or fills only its own orders when it has
+  fewer. An order 0 element bypasses binaural processing and reaches both
+  ears unchanged, as OAR requires.
+
+`sulfur_audio_renderer_set_head_orientation` takes a head tracker's
+orientation relative to the listener. The field is turned by the inverse
+rotation, ramped across the block, so the scene stays still while the head
+moves: a source straight ahead sounds from the right after the head turns
+90° to the left. Loudspeaker renderers return `SULFUR_STATUS_UNSUPPORTED`.
+
+The field reaches the ears through SH-domain filters, the Ambisonics binaural
+decoder of OBR. When the renderer is created it decodes the field to a
+virtual loudspeaker set, four virtual speakers per field channel and at least
+50, placed on a Fibonacci sphere and mirrored left to right so the result is
+symmetric, and sums each speaker's interpolated HRIRs into one filter per
+field channel and ear. Every 256-frame block it convolves the field with those
+filters by uniformly partitioned overlap-save FFT convolution with the Math
+Core FFT, one forward transform per field channel and one inverse transform
+per ear. The output is therefore `SULFUR_AUDIO_BINAURAL_LATENCY_FRAMES`
+(256) frames late, whatever block sizes the caller renders. Creation
+allocates and designs every filter; rendering neither allocates nor blocks.
+
+A third-order field keeps the interaural time difference of the HRTF set
+below about 2 kHz and the level difference above it. Above that, a
+truncated field cannot carry the full time difference, which is why OBR
+designs its filters for perception. Sulfur's filters are a plain virtual
+loudspeaker decode without magnitude-least-squares optimization.
+
+### Final mix and post-processing
+
+`<sulfur/audio/post.h>` follows the OAR mixer and post-processor. The
+renderer already sums its elements, each with its own gain, into one mix.
+`sulfur_audio_renderer_set_post_processing` then processes that mix before it
+is converted to the destination's sample type, in OAR's order:
+
+1. `output_gain_db`, OAR's output mix gain.
+2. With `normalize_loudness`, the gain that takes `program_loudness_lufs`,
+   such as the loudness an IAMF mix presentation declares or a meter
+   measured, to `target_loudness_lufs`, capped at
+   `max_normalization_gain_db`. `sulfur_audio_loudness_normalization_gain`
+   computes the same gain for applications that mix several renderers, as
+   OAR normalizes each sub-mix before summing them.
+3. With `limit`, a true-peak limiter on every channel, linked across them.
+
+Gain changes ramp across the block. `sulfur_audio_post_processing_default`
+turns everything off and targets -23 LUFS. Setting post-processing with the
+limiter allocates it, so call it on the control side; rendering stays
+real-time safe. `sulfur_audio_renderer_get_latency` reports how many frames
+the output trails the timeline: the binaural latency plus the limiter's.
+
+`sulfur_audio_limiter` holds output below `threshold_dbtp`, -1 dBTP by
+default as OAR requires. It estimates the true peak of every channel by four
+times oversampling with a windowed-sinc interpolator, as ITU-R BS.1770-4
+describes, and takes the largest. It delays the audio by `lookahead_seconds`
+(2 ms by default) plus the interpolator's 6 frames, and its gain is the
+smallest gain any peak in the look-ahead window needs, smoothed by a moving
+average over the window so it reaches each peak's gain gradually without
+overshooting. The gain then recovers exponentially with `release_seconds`
+(50 ms by default). A signal 6 dB over full scale comes out at -1 dBTP and a
+signal below the threshold passes unchanged, only delayed.
+`sulfur_audio_limiter_process` works in place on planar `F32` views, and
+`sulfur_audio_limiter_gain_reduction` reports the current reduction.
+
+`sulfur_audio_loudness_meter` measures ITU-R BS.1770-4 loudness for a
+layout:
+
+- Each channel is K-weighted by the BS.1770 shelving and high-pass filters,
+  derived for any sample rate.
+- Channels are weighted 1.0, or 1.41 for surround speakers between 60° and
+  120° to either side below 30° of elevation. LFE channels are excluded.
+- Momentary loudness covers the last 400 ms and short-term the last 3 s, in
+  100 ms steps.
+- Integrated loudness gates 400 ms blocks overlapping by 75% at -70 LUFS and
+  then 10 LU below the mean of the remaining blocks. Blocks go into 0.1 LU
+  bins that keep their exact energy, so an hour of audio uses the same fixed
+  memory as a second.
+- The meter also reports the sample peak and the true peak from the same
+  oversampling interpolator as the limiter.
+
+`sulfur_audio_loudness_meter_process` accepts any sample type and layout of
+the meter's channels and neither allocates nor blocks. A 1 kHz stereo sine
+at -23 dBFS reads -23 LUFS, and EBU Tech 3341's gating case, 10 s at -36,
+60 s at -23 and 10 s at -36 dBFS, reads -23 LUFS integrated.
+
+### Motion and Doppler
+
+`sulfur_audio_renderer_enable_motion` gives every object-based element a
+propagation delay, so sound takes time to travel and a moving source or
+listener changes its pitch. A `sulfur_audio_motion` holds the
+`speed_of_sound` in the caller's units per second, a `doppler_factor` that
+scales the delay, and the longest delay in `max_delay_seconds`.
+`sulfur_audio_motion_default` uses 343 units per second, a factor of 1 and
+one second, which suits metres. A factor of 0 removes the delay and the
+pitch change.
+
+Each block the renderer measures how far the sound travels: from the sound's
+position to the listener for an element that follows its sound, or the
+element's polar distance times the listener's loudspeaker distance. The
+delay is that distance divided by the speed of sound and multiplied by the
+factor. The renderer writes the element's samples into a delay line and reads
+them back with cubic Hermite interpolation while the delay glides linearly
+across the block. A delay that grows plays lower and one that shrinks plays
+higher, so a source receding at a tenth of the speed of sound plays at nine
+tenths of its pitch. The delay changes by at most three quarters of a frame
+per frame, which bounds the pitch between a quarter and one and three
+quarters of the original, so a jump in position glides instead of clicking.
+A sound with `spatialize` false travels no distance.
+
+Enabling motion allocates one delay line for each element the renderer can
+hold, so call it on the control side, and call it again to change the
+settings. `sulfur_audio_renderer_disable_motion` frees the delay lines and
+`sulfur_audio_renderer_get_motion` reports the settings and whether motion
+is on. Rendering with motion neither allocates nor blocks. An element added
+to the renderer starts with an empty delay line at its current delay.
 
 ### Scene integration
 
@@ -3601,7 +3888,9 @@ not reported.
 Playback uses a `pw_stream` that connects to the default sink, or to the
 selected device through `target.object`, and offers exactly the stream
 format, so PipeWire converts and resamples for the device. Unpositioned
-channels become `AUX0` and onward. The stream processes on PipeWire's
+channels become `AUX0` and onward. The bottom front center, left and right
+positions become PipeWire's `BC`, `BLC` and `BRC`; PipeWire has no bottom
+back positions, so those channels become auxiliary channels too. The stream processes on PipeWire's
 real-time data thread and pulls frames from the generic Audio queue. Each
 context runs its PipeWire main loop on its own thread, so streams keep
 receiving PipeWire control messages between Sulfur calls. Sulfur calls take
@@ -3675,7 +3964,7 @@ lifecycle, failure cleanup, isolation and destruction order without
 operating-system audio services.
 
 ```bash
-bazel test //tests/unit/audio:audio_test
+bazel test //tests/unit/audio:audio_test //tests/unit/audio:renderer_test //tests/unit/audio:ambisonics_test //tests/unit/audio:hrtf_test //tests/unit/audio:binaural_test //tests/unit/audio:post_test //tests/unit/audio:oar_validation_test
 ```
 
 ### Audio files
@@ -3823,8 +4112,28 @@ of sources, processing graphs and spatial sound. Format adapters translate
 IAMF and X3D into the shared Audio representations. Sulfur will not build a
 separate audio engine for any format. Channel-based and object-based
 elements, BS.2051 loudspeaker layouts and their loudspeaker renderers are
-implemented. Scene-based audio, binaural rendering, and the IAMF and X3D
-adapters are planned.
+implemented, and so are scene-based Ambisonics elements and their loudspeaker
+decoding, and binaural rendering of all three. The IAMF and X3D adapters
+are planned.
+
+### OAR reference validation
+
+`//tests/unit/audio:oar_validation_test` checks the renderer against
+properties that OAR v1.0.0 states. It does not compare against OAR output
+files, because Sulfur ships no reference audio. The checks are:
+
+| OAR property | What the test verifies |
+| --- | --- |
+| Loudspeaker layouts | Every standard layout lists the BS.2051 and IAMF channel order, including 9.1.6, 7.1.5.4 and 22.2 |
+| Channel-based identity | A bed rendered to its own layout passes through unchanged, and every LFE channel feeds the target LFE |
+| Static height downmix | 7.1.4 to 7.1.2 gives Ltf2 = Ltf4 + 0.707 Ltb and the same on the right |
+| Object distance zones | Gains at a distance of 1 or more match direction-only VBAP, gains inside the head keep unit power and leave the LFE silent, the 0.5, 0.9 and 1.0 zone edges are continuous, and distance 0 spreads evenly |
+| Asymmetric layers | 7.1.2 keeps elevated sources in the top front pair within 45 degrees of azimuth and fades them to the main layer behind |
+| Ambisonics conventions | ACN index to order and degree, and third-order SN3D harmonics against closed forms |
+| Binaural object rendering | Distances from 0.1 out give identical output, closer sources collapse toward a centred image, and a head turn matches the same relative source direction |
+| Mix linearity | Two objects rendered together equal the sum of each rendered alone |
+| Loudness | EBU Tech 3341 style cases: -23 and -33 LUFS sine at 44.1, 48 and 96 kHz, relative and absolute gating, a level step, and 5.1 channel weights |
+| True-peak ceiling | The limiter holds 7.1.4 sines from 50 Hz to 19 kHz at -1 dBTP within the meter's 0.2 dB oversampling tolerance |
 
 ### Real-time execution
 

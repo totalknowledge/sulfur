@@ -95,6 +95,11 @@ typedef enum sulfur_audio_channel {
     SULFUR_AUDIO_CHANNEL_TOP_SIDE_LEFT,
     SULFUR_AUDIO_CHANNEL_TOP_SIDE_RIGHT,
     SULFUR_AUDIO_CHANNEL_LOW_FREQUENCY_2,
+    SULFUR_AUDIO_CHANNEL_BOTTOM_FRONT_CENTER,
+    SULFUR_AUDIO_CHANNEL_BOTTOM_FRONT_LEFT,
+    SULFUR_AUDIO_CHANNEL_BOTTOM_FRONT_RIGHT,
+    SULFUR_AUDIO_CHANNEL_BOTTOM_BACK_LEFT,
+    SULFUR_AUDIO_CHANNEL_BOTTOM_BACK_RIGHT,
 } sulfur_audio_channel;
 
 typedef struct sulfur_audio_format {
@@ -310,6 +315,9 @@ typedef enum sulfur_audio_standard_layout {
     SULFUR_AUDIO_LAYOUT_7_1,
     SULFUR_AUDIO_LAYOUT_7_1_2,
     SULFUR_AUDIO_LAYOUT_7_1_4,
+    SULFUR_AUDIO_LAYOUT_9_1_6,
+    SULFUR_AUDIO_LAYOUT_7_1_5_4,
+    SULFUR_AUDIO_LAYOUT_22_2,
 } sulfur_audio_standard_layout;
 
 typedef struct sulfur_audio_speaker {
@@ -349,6 +357,7 @@ sulfur_status sulfur_audio_listener_attenuation(const sulfur_audio_listener *lis
 typedef enum sulfur_audio_element_kind {
     SULFUR_AUDIO_ELEMENT_CHANNEL_BASED = 1,
     SULFUR_AUDIO_ELEMENT_OBJECT_BASED,
+    SULFUR_AUDIO_ELEMENT_SCENE_BASED,
 } sulfur_audio_element_kind;
 
 typedef struct sulfur_audio_element sulfur_audio_element;
@@ -378,6 +387,18 @@ sulfur_status sulfur_audio_renderer_remove(sulfur_audio_renderer *renderer, sulf
 sulfur_status sulfur_audio_renderer_element_count(const sulfur_audio_renderer *renderer, size_t *count);
 sulfur_status sulfur_audio_renderer_render(sulfur_audio_renderer *renderer, uint64_t frame,
                                            const sulfur_audio_buffer_view *destination);
+
+typedef struct sulfur_audio_motion {
+    double speed_of_sound;
+    double doppler_factor;
+    double max_delay_seconds;
+} sulfur_audio_motion;
+
+sulfur_audio_motion sulfur_audio_motion_default(void);
+sulfur_status sulfur_audio_renderer_enable_motion(sulfur_audio_renderer *renderer, const sulfur_audio_motion *motion);
+sulfur_status sulfur_audio_renderer_disable_motion(sulfur_audio_renderer *renderer);
+sulfur_status sulfur_audio_renderer_get_motion(const sulfur_audio_renderer *renderer, sulfur_audio_motion *motion,
+                                               bool *enabled);
 
 typedef struct sulfur_audio_synth sulfur_audio_synth;
 

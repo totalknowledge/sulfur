@@ -38,10 +38,10 @@ sulfur_status sulfur_audio_format_validate(const sulfur_audio_format *format)
         format->channel_count > SULFUR_AUDIO_MAX_CHANNELS) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    bool seen[SULFUR_AUDIO_CHANNEL_LOW_FREQUENCY_2 + 1] = {0};
+    bool seen[SULFUR_AUDIO_CHANNEL_BOTTOM_BACK_RIGHT + 1] = {0};
     for (uint32_t channel = 0U; channel < format->channel_count; channel++) {
         sulfur_audio_channel position = format->channels[channel];
-        if (position < SULFUR_AUDIO_CHANNEL_UNPOSITIONED || position > SULFUR_AUDIO_CHANNEL_LOW_FREQUENCY_2) {
+        if (position < SULFUR_AUDIO_CHANNEL_UNPOSITIONED || position > SULFUR_AUDIO_CHANNEL_BOTTOM_BACK_RIGHT) {
             return SULFUR_STATUS_INVALID_ARGUMENT;
         }
         if (position != SULFUR_AUDIO_CHANNEL_UNPOSITIONED && seen[position]) {
