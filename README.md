@@ -445,7 +445,7 @@ bazel build --config=release //examples/scheduler:rotation
 
 Use `<sulfur/math.h>` with either public Bazel target.
 
-- `//:sulfur_math_native` provides context-free arithmetic, vectors, fixed matrices, dynamic matrix storage and native operations such as inversion, quaternions, transformations, coordinate systems and reference frames, curves, scalar intersections, and native mesh geometry. It links the same Math Core and Geometry archives used by the full target. The previous `//:sulfur_math_curves` label is a compatibility alias.
+- `//:sulfur_math_native` provides context-free arithmetic, vectors, fixed matrices, dynamic matrix storage and native operations such as inversion, single power-of-two FFTs, quaternions, transformations, coordinate systems and reference frames, curves, scalar intersections, and native mesh geometry. It links the same Math Core and Geometry archives used by the full target. The previous `//:sulfur_math_curves` label is a compatibility alias.
 - `//:sulfur` provides the full Math API, including context-taking operations even when the caller opts into their native path by passing a null context. It owns bulk dispatch, the scheduler-enabled geometry operations, numerical solvers, reductions, and Math/Physics. Device, Compute, GPU memory and Scheduler are dependencies of the full target, through the existing execution runtime.
 
 The common Math status enum and messages live in `<sulfur/status.h>`. The device header still exposes them. Include `<sulfur/device.h>` explicitly for Device APIs. Individual Math headers can also be included directly from C23 or C++.
@@ -461,6 +461,7 @@ The previous build compiled six source files twice with mutually exclusive branc
 | Matrix | Fixed matrices and context-free dynamic storage, transpose, trace, matrix-vector operations, determinant and inverse | Bulk matrix operations, direct and tiled GEMM, solvers and shaders |
 | Quaternion | Quaternion algebra, normalization, rotation and interpolation | Bulk quaternion products and rotations |
 | Transform | Scalar affine transforms, projections and conversion helpers | Bulk point, direction and matrix transforms |
+| FFT | `sulfur_fft_1d_native_f32` and `sulfur_fft_1d_native_f64`, the CPU radix-2 kernel for one transform | Batches, worker partitions and shaders through `sulfur_fft_1d_f32` and `sulfur_fft_1d_f64` |
 | Geometry | Curves, scalar ray tests, the shared native ray loops, mesh algorithms and primitives | Ray-query acceleration, shader dispatch and native fallback selection |
 
 Fixed-size 3×3 and 4×4 inversion and dynamic inversion now share the same pivoting and elimination loop. Fixed-size calls retain their stack storage and the FP64 scratch threshold of 1e−12. Dynamic FP32 retains its 1e−7 pivot threshold. The fixed-size 2×2 closed-form path remains intact. Fixed and dynamic determinants share their elimination loop while retaining their prior pivot handling and result types. Dynamic determinant now rejects dimensions whose FP64 scratch size would overflow. Scalar and native batch ray-triangle tests reject a NaN hit distance, matching the shader distance predicate. Shader algorithms, SPIR-V validation, device selection, adaptive policies, worker pools and GPU resource reuse retain their existing execution code.
@@ -3321,6 +3322,25 @@ full-scale signal receives, takes up to 2 channels (`CLAMPED_MAX`) by
 default, and reads its parameters once per block.
 `sulfur_audio_node_compressor_reduction` reports the reduction in decibels
 at the end of the last rendered block.
+
+`sulfur_audio_graph_create_convolver` adds the X3D `Convolver`,
+`SULFUR_AUDIO_NODE_CONVOLVER`, which convolves its input with an impulse
+response. `sulfur_audio_node_set_convolver` takes the response as a
+`sulfur_audio_resource` with 1, 2 or 4 channels at the graph's sample rate,
+and NULL for silence; other channel counts and rates return
+`SULFUR_STATUS_UNSUPPORTED`. With `normalize`, the response is scaled by the
+Web Audio power normalization so responses of any loudness play at a similar
+level. The control thread converts the response and computes its spectra
+with the Math Core FFT, and the renderer swaps it in at the next block and
+hands the previous one back for release. The renderer applies uniform
+partitioned FFT convolution with one partition per block, so the output has
+no added latency and each block costs time in proportion to the response
+length. Input takes up to 2 channels (`CLAMPED_MAX`; more channels or `MAX`
+return `SULFUR_STATUS_UNSUPPORTED`) and follows the Web Audio channel rules:
+a mono response convolves each input channel, a stereo response maps a mono
+input to both outputs or each input channel to its own response, and a
+4-channel response is true stereo, with left out from L·r0 + R·r2 and right
+out from L·r1 + R·r3.
 
 One control thread creates nodes and changes connections while one real-time
 thread renders. Changes, including node removal, scheduling and

@@ -12,6 +12,7 @@ enum {
     GRAPH_LOCK_COUNT = 1U,
     GRAPH_LOCK_MODE = 2U,
     GRAPH_LOCK_INTERPRETATION = 4U,
+    GRAPH_LOCK_STEREO = 8U,
 };
 
 typedef struct graph_port {
@@ -74,6 +75,8 @@ typedef struct graph_schedule {
     uint64_t stop;
 } graph_schedule;
 
+typedef void (*graph_release_fn)(void *object);
+
 typedef enum graph_command_type {
     GRAPH_COMMAND_INSERT = 1,
     GRAPH_COMMAND_REMOVE,
@@ -97,11 +100,13 @@ typedef struct graph_command {
     sulfur_audio_channel_config channels;
     double values[4];
     void *object;
+    graph_release_fn release;
 } graph_command;
 
 typedef struct graph_retired {
     sulfur_audio_node *node;
-    sulfur_audio_periodic_wave *wave;
+    void *object;
+    graph_release_fn release;
     uint32_t edge;
 } graph_retired;
 
@@ -161,7 +166,7 @@ struct sulfur_audio_graph {
     atomic_size_t retired_write;
     atomic_size_t retired_read;
     atomic_uint_least64_t rendered_frame;
-    size_t pending_waves;
+    size_t pending_swaps;
     sulfur_audio_periodic_wave *builtin_waves[3];
 
     sulfur_audio_node **render_search;
@@ -207,7 +212,9 @@ void graph_timeline_cancel(graph_timeline *timeline, uint64_t frame);
 void graph_param_apply(graph_param *param, const graph_command *command);
 void graph_param_render(sulfur_audio_graph *graph, graph_param *param, uint64_t frame);
 
-void graph_retire_wave(sulfur_audio_graph *graph, sulfur_audio_periodic_wave *wave);
+bool graph_reserve_swap(sulfur_audio_graph *graph);
+void graph_retire_swap(sulfur_audio_graph *graph, void *object, graph_release_fn release);
+void graph_release_wave(void *wave);
 float graph_wave_sample(const sulfur_audio_periodic_wave *wave, double phase, double cycles_per_frame);
 sulfur_status graph_wave_builtin(sulfur_audio_oscillator_type type, sulfur_audio_periodic_wave **wave);
 

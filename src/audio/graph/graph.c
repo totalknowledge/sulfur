@@ -164,9 +164,15 @@ static void retire(sulfur_audio_graph *graph, graph_retired retired)
     atomic_store_explicit(&graph->retired_write, write + 1U, memory_order_release);
 }
 
-void graph_retire_wave(sulfur_audio_graph *graph, sulfur_audio_periodic_wave *wave)
+void graph_retire_swap(sulfur_audio_graph *graph, void *object, graph_release_fn release)
 {
-    retire(graph, (graph_retired){.wave = wave, .edge = GRAPH_NO_EDGE});
+    retire(graph, (graph_retired){.object = object, .release = release, .edge = GRAPH_NO_EDGE});
+}
+
+bool graph_reserve_swap(sulfur_audio_graph *graph)
+{
+    graph_collect(graph);
+    return graph->pending_swaps < graph->node_capacity;
 }
 
 static void release_node(sulfur_audio_graph *graph, sulfur_audio_node *node)
@@ -188,9 +194,11 @@ void graph_collect(sulfur_audio_graph *graph)
         graph_retired retired = graph->retired[read % graph->retired_capacity];
         if (retired.node != NULL) {
             release_node(graph, retired.node);
-        } else if (retired.wave != NULL || retired.edge == GRAPH_NO_EDGE) {
-            sulfur_audio_periodic_wave_destroy(retired.wave);
-            graph->pending_waves--;
+        } else if (retired.edge == GRAPH_NO_EDGE) {
+            if (retired.release != NULL) {
+                retired.release(retired.object);
+            }
+            graph->pending_swaps--;
         } else {
             graph->edges[retired.edge].in_use = false;
         }
@@ -295,6 +303,18 @@ void sulfur_audio_graph_destroy(sulfur_audio_graph *graph)
 {
     if (graph == NULL) {
         return;
+    }
+    if (graph->retired != NULL) {
+        graph_collect(graph);
+    }
+    if (graph->commands != NULL) {
+        size_t write = atomic_load_explicit(&graph->command_write, memory_order_acquire);
+        for (size_t read = atomic_load_explicit(&graph->command_read, memory_order_relaxed); read != write; read++) {
+            const graph_command *command = &graph->commands[read % graph->command_capacity];
+            if (command->release != NULL) {
+                command->release(command->object);
+            }
+        }
     }
     if (graph->nodes != NULL) {
         for (size_t index = 0U; index < graph->node_count; index++) {

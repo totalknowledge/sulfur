@@ -28,6 +28,7 @@ typedef enum sulfur_audio_node_kind {
     SULFUR_AUDIO_NODE_OSCILLATOR,
     SULFUR_AUDIO_NODE_BIQUAD,
     SULFUR_AUDIO_NODE_COMPRESSOR,
+    SULFUR_AUDIO_NODE_CONVOLVER,
 } sulfur_audio_node_kind;
 
 typedef enum sulfur_audio_biquad_type {
@@ -129,6 +130,7 @@ sulfur_status sulfur_audio_graph_create_oscillator(sulfur_audio_graph *graph, su
 sulfur_status sulfur_audio_graph_create_biquad(sulfur_audio_graph *graph, sulfur_audio_biquad_type type,
                                                sulfur_audio_node **node);
 sulfur_status sulfur_audio_graph_create_compressor(sulfur_audio_graph *graph, sulfur_audio_node **node);
+sulfur_status sulfur_audio_graph_create_convolver(sulfur_audio_graph *graph, sulfur_audio_node **node);
 sulfur_status sulfur_audio_graph_create_splitter(sulfur_audio_graph *graph, uint32_t output_count,
                                                  sulfur_audio_node **node);
 sulfur_status sulfur_audio_graph_create_merger(sulfur_audio_graph *graph, uint32_t input_count,
@@ -151,6 +153,9 @@ sulfur_status sulfur_audio_node_biquad_response(const sulfur_audio_node *node, c
                                                 size_t count, float *magnitudes, float *phases);
 
 sulfur_status sulfur_audio_node_compressor_reduction(const sulfur_audio_node *node, float *decibels);
+
+sulfur_status sulfur_audio_node_set_convolver(sulfur_audio_node *node, const sulfur_audio_resource *impulse,
+                                              bool normalize);
 
 sulfur_status sulfur_audio_node_set_channel_config(sulfur_audio_node *node, const sulfur_audio_channel_config *config);
 sulfur_status sulfur_audio_node_get_channel_config(const sulfur_audio_node *node, sulfur_audio_channel_config *config);

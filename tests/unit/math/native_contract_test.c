@@ -189,6 +189,34 @@ static void test_polygon_policies(void **state)
     free(planar);
 }
 
+static void test_native_fft(void **state)
+{
+    (void)state;
+    sulfur_complexf signal[8] = {{1, 0}, {2, 0}, {3, 0}, {4, 0}, {0, 0}, {0, 0}, {0, 0}, {0, 0}};
+    sulfur_complexf spectrum[8];
+    assert_int_equal(sulfur_fft_1d_native_f32(signal, spectrum, 8, SULFUR_FFT_FORWARD), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(spectrum[0].re, 10.f, 1e-5f);
+    assert_float_equal(spectrum[4].re, -2.f, 1e-5f);
+    assert_float_equal(spectrum[2].re, -2.f, 1e-5f);
+    assert_float_equal(spectrum[2].im, 2.f, 1e-5f);
+    assert_int_equal(sulfur_fft_1d_native_f32(spectrum, spectrum, 8, SULFUR_FFT_INVERSE), SULFUR_STATUS_SUCCESS);
+    for (int i = 0; i < 8; ++i) {
+        assert_float_equal(spectrum[i].re, signal[i].re, 1e-5f);
+        assert_float_equal(spectrum[i].im, 0.f, 1e-5f);
+    }
+
+    sulfur_complexd wide[4] = {{0, 1}, {0, 0}, {0, 0}, {0, 0}};
+    assert_int_equal(sulfur_fft_1d_native_f64(wide, wide, 4, SULFUR_FFT_FORWARD), SULFUR_STATUS_SUCCESS);
+    for (int i = 0; i < 4; ++i) {
+        assert_float_equal(wide[i].re, 0.0, 1e-12);
+        assert_float_equal(wide[i].im, 1.0, 1e-12);
+    }
+    assert_int_equal(sulfur_fft_1d_native_f64(wide, wide + 1, 2, SULFUR_FFT_FORWARD), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_fft_1d_native_f64(wide, wide, 3, SULFUR_FFT_FORWARD), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_fft_1d_native_f32(NULL, spectrum, 8, SULFUR_FFT_FORWARD), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_fft_1d_native_f32(signal, spectrum, 8, (sulfur_fft_direction)7), SULFUR_STATUS_INVALID_ARGUMENT);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
@@ -196,6 +224,7 @@ int main(void)
         cmocka_unit_test(test_matrix_policies),
         cmocka_unit_test(test_projection_and_geometry),
         cmocka_unit_test(test_polygon_policies),
+        cmocka_unit_test(test_native_fft),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);
 }

@@ -34,158 +34,6 @@ typedef struct fft_push_f64 {
     double pad;
 } fft_push_f64;
 
-static uint32_t fft_log2_u64(uint64_t n)
-{
-    uint32_t bits = 0U;
-    while (n > 1U) {
-        n >>= 1U;
-        ++bits;
-    }
-    return bits;
-}
-
-static void fft_native_one_f64(const sulfur_complexd *in, sulfur_complexd *out,
-                               uint64_t n, uint32_t log2_n, bool inverse)
-{
-    if (in == out) {
-        uint64_t j = 0U;
-        for (uint64_t i = 0U; i < n; ++i) {
-            if (i < j) {
-                const sulfur_complexd tmp = out[i];
-                out[i] = out[j];
-                out[j] = tmp;
-            }
-            uint64_t bit = n >> 1U;
-            while (bit > 0U && (j & bit) != 0U) {
-                j ^= bit;
-                bit >>= 1U;
-            }
-            j |= bit;
-        }
-    } else {
-        uint64_t j = 0U;
-        for (uint64_t i = 0U; i < n; ++i) {
-            out[j] = in[i];
-            uint64_t bit = n >> 1U;
-            while (bit > 0U && (j & bit) != 0U) {
-                j ^= bit;
-                bit >>= 1U;
-            }
-            j |= bit;
-        }
-    }
-
-    const double sign = inverse ? SULFUR_MATH_PI_F64 : -SULFUR_MATH_PI_F64;
-    for (uint32_t s = 0U; s < log2_n; ++s) {
-        const uint64_t m = 1ULL << s;
-        const uint64_t step = m << 1U;
-        const double angle_step = sign / (double)m;
-        const double w_step_re = cos(angle_step);
-        const double w_step_im = sin(angle_step);
-        for (uint64_t base = 0U; base < n; base += step) {
-            double w_re = 1.0;
-            double w_im = 0.0;
-            for (uint64_t k = 0U; k < m; ++k) {
-                if ((k & 63U) == 0U && k != 0U) {
-                    const double theta = angle_step * (double)k;
-                    w_re = cos(theta);
-                    w_im = sin(theta);
-                }
-                const sulfur_complexd u = out[base + k];
-                const sulfur_complexd v = out[base + k + m];
-                const double t_re = w_re * v.re - w_im * v.im;
-                const double t_im = w_re * v.im + w_im * v.re;
-                out[base + k] = (sulfur_complexd){u.re + t_re, u.im + t_im};
-                out[base + k + m] = (sulfur_complexd){u.re - t_re, u.im - t_im};
-                const double next_re = w_re * w_step_re - w_im * w_step_im;
-                const double next_im = w_re * w_step_im + w_im * w_step_re;
-                w_re = next_re;
-                w_im = next_im;
-            }
-        }
-    }
-
-    if (inverse) {
-        const double inv_n = 1.0 / (double)n;
-        for (uint64_t i = 0U; i < n; ++i) {
-            out[i].re *= inv_n;
-            out[i].im *= inv_n;
-        }
-    }
-}
-
-static void fft_native_one_f32(const sulfur_complexf *in, sulfur_complexf *out,
-                               uint64_t n, uint32_t log2_n, bool inverse)
-{
-    if (in == out) {
-        uint64_t j = 0U;
-        for (uint64_t i = 0U; i < n; ++i) {
-            if (i < j) {
-                const sulfur_complexf tmp = out[i];
-                out[i] = out[j];
-                out[j] = tmp;
-            }
-            uint64_t bit = n >> 1U;
-            while (bit > 0U && (j & bit) != 0U) {
-                j ^= bit;
-                bit >>= 1U;
-            }
-            j |= bit;
-        }
-    } else {
-        uint64_t j = 0U;
-        for (uint64_t i = 0U; i < n; ++i) {
-            out[j] = in[i];
-            uint64_t bit = n >> 1U;
-            while (bit > 0U && (j & bit) != 0U) {
-                j ^= bit;
-                bit >>= 1U;
-            }
-            j |= bit;
-        }
-    }
-
-    const double sign = inverse ? SULFUR_MATH_PI_F64 : -SULFUR_MATH_PI_F64;
-    for (uint32_t s = 0U; s < log2_n; ++s) {
-        const uint64_t m = 1ULL << s;
-        const uint64_t step = m << 1U;
-        const double angle_step = sign / (double)m;
-        const double w_step_re = cos(angle_step);
-        const double w_step_im = sin(angle_step);
-        for (uint64_t base = 0U; base < n; base += step) {
-            double w_re = 1.0;
-            double w_im = 0.0;
-            for (uint64_t k = 0U; k < m; ++k) {
-                if ((k & 63U) == 0U && k != 0U) {
-                    const double theta = angle_step * (double)k;
-                    w_re = cos(theta);
-                    w_im = sin(theta);
-                }
-                const float wr = (float)w_re;
-                const float wi = (float)w_im;
-                const sulfur_complexf u = out[base + k];
-                const sulfur_complexf v = out[base + k + m];
-                const float t_re = wr * v.re - wi * v.im;
-                const float t_im = wr * v.im + wi * v.re;
-                out[base + k] = (sulfur_complexf){u.re + t_re, u.im + t_im};
-                out[base + k + m] = (sulfur_complexf){u.re - t_re, u.im - t_im};
-                const double next_re = w_re * w_step_re - w_im * w_step_im;
-                const double next_im = w_re * w_step_im + w_im * w_step_re;
-                w_re = next_re;
-                w_im = next_im;
-            }
-        }
-    }
-
-    if (inverse) {
-        const float inv_n = 1.0f / (float)n;
-        for (uint64_t i = 0U; i < n; ++i) {
-            out[i].re *= inv_n;
-            out[i].im *= inv_n;
-        }
-    }
-}
-
 typedef struct fft_device_worker {
     sulfur_scheduler *scheduler;
     sulfur_compute_pipeline *pipe;
@@ -653,14 +501,14 @@ static void fft_mt_batch_fn(void *raw, uint64_t start, uint64_t end, uint32_t wo
         const sulfur_complexd *src = a->in;
         sulfur_complexd *dst = a->out;
         for (uint64_t b = start; b < end; ++b) {
-            fft_native_one_f64(src + b * a->length, dst + b * a->length,
+            sulfur_math_fft_kernel_f64(src + b * a->length, dst + b * a->length,
                                a->length, a->log2_n, a->inverse);
         }
     } else {
         const sulfur_complexf *src = a->in;
         sulfur_complexf *dst = a->out;
         for (uint64_t b = start; b < end; ++b) {
-            fft_native_one_f32(src + b * a->length, dst + b * a->length,
+            sulfur_math_fft_kernel_f32(src + b * a->length, dst + b * a->length,
                                a->length, a->log2_n, a->inverse);
         }
     }
@@ -701,7 +549,7 @@ static sulfur_status fft_run(sulfur_math_context *context, bool fp64,
         return SULFUR_STATUS_SUCCESS;
     }
 
-    const uint32_t log2_n = fft_log2_u64(length);
+    const uint32_t log2_n = sulfur_math_fft_log2(length);
     const bool inverse = direction == SULFUR_FFT_INVERSE;
     const double work_ops = 5.0 * (double)batch_count * (double)length * (double)log2_n;
     const uint64_t strat_key = sulfur_math_workload_key(
@@ -763,13 +611,13 @@ static sulfur_status fft_run(sulfur_math_context *context, bool fp64,
             const sulfur_complexd *src = in;
             sulfur_complexd *dst = out;
             for (uint64_t b = 0U; b < batch_count; ++b) {
-                fft_native_one_f64(src + b * length, dst + b * length, length, log2_n, inverse);
+                sulfur_math_fft_kernel_f64(src + b * length, dst + b * length, length, log2_n, inverse);
             }
         } else {
             const sulfur_complexf *src = in;
             sulfur_complexf *dst = out;
             for (uint64_t b = 0U; b < batch_count; ++b) {
-                fft_native_one_f32(src + b * length, dst + b * length, length, log2_n, inverse);
+                sulfur_math_fft_kernel_f32(src + b * length, dst + b * length, length, log2_n, inverse);
             }
         }
     }

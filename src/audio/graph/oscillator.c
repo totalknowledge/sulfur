@@ -44,7 +44,7 @@ static void process_oscillator(sulfur_audio_node *node, uint64_t frame)
 static void apply_oscillator(sulfur_audio_node *node, const graph_command *command)
 {
     oscillator_node *oscillator = node->state;
-    graph_retire_wave(node->graph, oscillator->wave);
+    graph_retire_swap(node->graph, oscillator->wave, graph_release_wave);
     oscillator->type = (sulfur_audio_oscillator_type)command->index;
     oscillator->wave = command->object;
 }
@@ -134,8 +134,7 @@ static sulfur_status change_waveform(sulfur_audio_node *node, sulfur_audio_oscil
         return SULFUR_STATUS_UNSUPPORTED;
     }
     sulfur_audio_graph *graph = node->graph;
-    graph_collect(graph);
-    if (graph->pending_waves == graph->node_capacity) {
+    if (!graph_reserve_swap(graph)) {
         return SULFUR_STATUS_RESOURCE_BUSY;
     }
     sulfur_audio_periodic_wave *wave = NULL;
@@ -148,12 +147,13 @@ static sulfur_status change_waveform(sulfur_audio_node *node, sulfur_audio_oscil
                                    .node = node,
                                    .index = (uint32_t)type,
                                    .object = wave,
+                                   .release = graph_release_wave,
                                });
     if (status != SULFUR_STATUS_SUCCESS) {
         sulfur_audio_periodic_wave_destroy(wave);
         return status;
     }
-    graph->pending_waves++;
+    graph->pending_swaps++;
     return SULFUR_STATUS_SUCCESS;
 }
 

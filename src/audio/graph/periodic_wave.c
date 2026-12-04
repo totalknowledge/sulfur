@@ -110,6 +110,11 @@ sulfur_status sulfur_audio_periodic_wave_retain(const sulfur_audio_periodic_wave
     return SULFUR_STATUS_SUCCESS;
 }
 
+void graph_release_wave(void *wave)
+{
+    sulfur_audio_periodic_wave_destroy(wave);
+}
+
 void sulfur_audio_periodic_wave_destroy(sulfur_audio_periodic_wave *wave)
 {
     if (wave == NULL || atomic_fetch_sub_explicit(&wave->references, 1U, memory_order_acq_rel) != 1U) {

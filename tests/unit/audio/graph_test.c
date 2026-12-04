@@ -1080,6 +1080,198 @@ static void test_compressor(void **state)
     sulfur_audio_graph_destroy(graph);
 }
 
+static sulfur_audio_resource *response_resource(const float *samples, uint32_t channels, size_t frames,
+                                                uint32_t sample_rate)
+{
+    sulfur_audio_buffer_view view = {
+        .format = {.sample_type = SULFUR_AUDIO_SAMPLE_F32,
+                   .layout = SULFUR_AUDIO_PLANAR,
+                   .sample_rate = sample_rate,
+                   .channel_count = channels},
+        .frames = frames,
+    };
+    for (uint32_t channel = 0U; channel < channels; channel++) {
+        view.planes[channel] = (void *)(samples + (size_t)channel * frames);
+    }
+    sulfur_audio_resource *resource = NULL;
+    assert_int_equal(sulfur_audio_resource_create(&view, &resource), SULFUR_STATUS_SUCCESS);
+    return resource;
+}
+
+static float response_value(size_t frame)
+{
+    return (float)sin(0.37 * (double)frame) * expf(-(float)frame / 300.0f);
+}
+
+static void test_convolution_matches_direct_sum(void **state)
+{
+    (void)state;
+    enum { RESPONSE = 700, SIGNAL = 1000, FRAMES = 2048 };
+    static float response[RESPONSE];
+    for (size_t frame = 0U; frame < RESPONSE; frame++) {
+        response[frame] = response_value(frame);
+    }
+    sulfur_audio_resource *resource = response_resource(response, 1U, RESPONSE, RATE);
+    static const uint32_t blocks[] = {0U, 100U};
+    for (size_t block = 0U; block < sizeof(blocks) / sizeof(blocks[0]); block++) {
+        sulfur_audio_graph_desc desc = {
+            .format = mono_format(), .block_frames = blocks[block], .node_capacity = 2U, .connection_capacity = 2U};
+        sulfur_audio_graph *graph = NULL;
+        assert_int_equal(sulfur_audio_graph_create(&desc, &graph), SULFUR_STATUS_SUCCESS);
+        sulfur_audio_sound *sound = ramp_sound(SIGNAL, 1.0f);
+        sulfur_audio_node *source = NULL;
+        sulfur_audio_node *convolver = NULL;
+        assert_int_equal(sulfur_audio_graph_create_sound(graph, sound, &source), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_audio_graph_create_convolver(graph, &convolver), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_audio_node_set_convolver(convolver, resource, false), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_audio_node_connect(source, 0U, convolver, 0U), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_audio_node_connect(convolver, 0U, output_of(graph), 0U), SULFUR_STATUS_SUCCESS);
+        static float samples[FRAMES];
+        render_mono(graph, 0U, samples, 777U);
+        render_mono(graph, 777U, samples + 777, FRAMES - 777U);
+        for (size_t frame = 0U; frame < FRAMES; frame++) {
+            double expected = 0.0;
+            for (size_t tap = 0U; tap < RESPONSE && tap <= frame; tap++) {
+                if (frame - tap < SIGNAL) {
+                    expected += (double)response[tap] * ramp_value(frame - tap);
+                }
+            }
+            assert_float_equal(samples[frame], (float)expected, 2e-4f);
+        }
+        sulfur_audio_graph_destroy(graph);
+        sulfur_audio_sound_destroy(sound);
+    }
+    sulfur_audio_resource_destroy(resource);
+}
+
+static void test_convolution_channels(void **state)
+{
+    (void)state;
+    sulfur_audio_graph_desc desc = {
+        .format = stereo_format(), .channel_capacity = 4U, .node_capacity = 8U, .connection_capacity = 8U};
+    sulfur_audio_graph *graph = NULL;
+    assert_int_equal(sulfur_audio_graph_create(&desc, &graph), SULFUR_STATUS_SUCCESS);
+    sulfur_audio_node *convolver = NULL;
+    assert_int_equal(sulfur_audio_graph_create_convolver(graph, &convolver), SULFUR_STATUS_SUCCESS);
+    sulfur_audio_node_info info;
+    sulfur_audio_node_get_info(convolver, &info);
+    assert_int_equal(info.kind, SULFUR_AUDIO_NODE_CONVOLVER);
+    sulfur_audio_channel_config config;
+    assert_int_equal(sulfur_audio_node_get_channel_config(convolver, &config), SULFUR_STATUS_SUCCESS);
+    assert_true(config.channel_count == 2U && config.mode == SULFUR_AUDIO_CHANNELS_CLAMPED_MAX);
+    config.channel_count = 3U;
+    assert_int_equal(sulfur_audio_node_set_channel_config(convolver, &config), SULFUR_STATUS_UNSUPPORTED);
+    config.channel_count = 1U;
+    config.mode = SULFUR_AUDIO_CHANNELS_MAX;
+    assert_int_equal(sulfur_audio_node_set_channel_config(convolver, &config), SULFUR_STATUS_UNSUPPORTED);
+    config.mode = SULFUR_AUDIO_CHANNELS_EXPLICIT;
+    assert_int_equal(sulfur_audio_node_set_channel_config(convolver, &config), SULFUR_STATUS_SUCCESS);
+    config.channel_count = 2U;
+    config.mode = SULFUR_AUDIO_CHANNELS_CLAMPED_MAX;
+    assert_int_equal(sulfur_audio_node_set_channel_config(convolver, &config), SULFUR_STATUS_SUCCESS);
+
+    sulfur_audio_node *merger = NULL;
+    assert_int_equal(sulfur_audio_graph_create_merger(graph, 2U, &merger), SULFUR_STATUS_SUCCESS);
+    sulfur_audio_node *left = started_constant(graph, 1.0f);
+    sulfur_audio_node *right = started_constant(graph, 10.0f);
+    assert_int_equal(sulfur_audio_node_connect(left, 0U, merger, 0U), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_node_connect(right, 0U, merger, 1U), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_node_connect(merger, 0U, convolver, 0U), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_node_connect(convolver, 0U, output_of(graph), 0U), SULFUR_STATUS_SUCCESS);
+
+    static float samples[2U * 512U];
+    render_stereo(graph, 0U, samples, 256U);
+    for (size_t index = 0U; index < 512U; index++) {
+        assert_true(samples[index] == 0.0f);
+    }
+
+    static const float true_stereo[4][2] = {{1.0f, 0.5f}, {2.0f, 0.0f}, {0.0f, 3.0f}, {0.25f, 0.25f}};
+    float planar[8];
+    for (uint32_t channel = 0U; channel < 4U; channel++) {
+        planar[channel * 2U] = true_stereo[channel][0];
+        planar[channel * 2U + 1U] = true_stereo[channel][1];
+    }
+    sulfur_audio_resource *resource = response_resource(planar, 4U, 2U, RATE);
+    assert_int_equal(sulfur_audio_node_set_convolver(convolver, resource, false), SULFUR_STATUS_SUCCESS);
+    sulfur_audio_resource_destroy(resource);
+    render_stereo(graph, 256U, samples, 512U);
+    assert_float_equal(samples[0], 1.0f, 1e-4f);
+    assert_float_equal(samples[1], 2.0f + 10.0f * 0.25f, 1e-4f);
+    assert_float_equal(samples[2], 1.5f + 10.0f * 3.0f, 1e-4f);
+    assert_float_equal(samples[3], 2.0f + 10.0f * 0.5f, 1e-4f);
+    assert_float_equal(samples[1022], 31.5f, 1e-4f);
+    assert_float_equal(samples[1023], 7.0f, 1e-4f);
+
+    resource = response_resource(planar, 2U, 4U, RATE);
+    assert_int_equal(sulfur_audio_node_set_convolver(convolver, resource, false), SULFUR_STATUS_SUCCESS);
+    sulfur_audio_resource_destroy(resource);
+    config.channel_count = 1U;
+    assert_int_equal(sulfur_audio_node_set_channel_config(convolver, &config), SULFUR_STATUS_SUCCESS);
+    render_stereo(graph, 768U, samples, 512U);
+    float mono = 0.5f * (1.0f + 10.0f);
+    assert_float_equal(samples[1022], mono * (1.0f + 0.5f + 2.0f + 0.0f), 1e-3f);
+    assert_float_equal(samples[1023], mono * (0.0f + 3.0f + 0.25f + 0.25f), 1e-3f);
+
+    float spike = 1.0f;
+    resource = response_resource(&spike, 1U, 1U, RATE);
+    assert_int_equal(sulfur_audio_node_set_convolver(convolver, resource, false), SULFUR_STATUS_SUCCESS);
+    sulfur_audio_resource_destroy(resource);
+    render_stereo(graph, 1280U, samples, 512U);
+    assert_float_equal(samples[1022], mono, 1e-4f);
+    assert_float_equal(samples[1023], mono, 1e-4f);
+
+    assert_int_equal(sulfur_audio_node_set_convolver(convolver, NULL, true), SULFUR_STATUS_SUCCESS);
+    render_stereo(graph, 1792U, samples, 512U);
+    for (size_t index = 0U; index < 1024U; index++) {
+        assert_true(samples[index] == 0.0f);
+    }
+    sulfur_audio_graph_destroy(graph);
+}
+
+static void test_convolution_normalize_and_errors(void **state)
+{
+    (void)state;
+    sulfur_audio_graph *graph = create_graph(mono_format(), 3U, 2U);
+    sulfur_audio_sound *sound = impulse_sound();
+    sulfur_audio_node *source = NULL;
+    sulfur_audio_node *convolver = NULL;
+    assert_int_equal(sulfur_audio_graph_create_sound(graph, sound, &source), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_graph_create_convolver(graph, &convolver), SULFUR_STATUS_SUCCESS);
+    float response[200];
+    for (size_t frame = 0U; frame < 200U; frame++) {
+        response[frame] = frame % 2U == 0U ? 0.5f : -0.5f;
+    }
+    sulfur_audio_resource *resource = response_resource(response, 1U, 200U, RATE);
+    assert_int_equal(sulfur_audio_node_set_convolver(convolver, resource, true), SULFUR_STATUS_SUCCESS);
+    sulfur_audio_resource_destroy(resource);
+    assert_int_equal(sulfur_audio_node_connect(source, 0U, convolver, 0U), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_node_connect(convolver, 0U, output_of(graph), 0U), SULFUR_STATUS_SUCCESS);
+    float samples[256];
+    render_mono(graph, 0U, samples, 256U);
+    float scale = (float)(0.00125 / 0.5 * 44100.0 / RATE);
+    assert_float_equal(samples[0], 0.5f * scale, 1e-6f);
+    assert_float_equal(samples[199], -0.5f * scale, 1e-6f);
+    assert_true(fabsf(samples[200]) < 1e-6f);
+
+    float silent[4] = {0.0f};
+    resource = response_resource(silent, 4U, 1U, RATE);
+    assert_int_equal(sulfur_audio_node_set_convolver(convolver, resource, true), SULFUR_STATUS_SUCCESS);
+    sulfur_audio_resource_destroy(resource);
+    float three[3] = {1.0f, 1.0f, 1.0f};
+    resource = response_resource(three, 3U, 1U, RATE);
+    assert_int_equal(sulfur_audio_node_set_convolver(convolver, resource, true), SULFUR_STATUS_UNSUPPORTED);
+    sulfur_audio_resource_destroy(resource);
+    resource = response_resource(three, 1U, 3U, RATE / 2U);
+    assert_int_equal(sulfur_audio_node_set_convolver(convolver, resource, true), SULFUR_STATUS_UNSUPPORTED);
+    assert_int_equal(sulfur_audio_node_set_convolver(output_of(graph), resource, true), SULFUR_STATUS_UNSUPPORTED);
+    assert_int_equal(sulfur_audio_node_set_convolver(NULL, resource, true), SULFUR_STATUS_INVALID_ARGUMENT);
+    sulfur_audio_resource_destroy(resource);
+    assert_int_equal(sulfur_audio_graph_create_convolver(NULL, &convolver), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_audio_graph_create_convolver(graph, NULL), SULFUR_STATUS_INVALID_ARGUMENT);
+    sulfur_audio_graph_destroy(graph);
+    sulfur_audio_sound_destroy(sound);
+}
+
 static void test_allocation_failure(void **state)
 {
     (void)state;
@@ -1144,6 +1336,24 @@ static void test_allocation_failure(void **state)
         calloc_failure_countdown = 0U;
         assert_null(node);
     }
+    for (unsigned failure = 1U; failure <= 4U; failure++) {
+        sulfur_audio_node *node = NULL;
+        calloc_failure_countdown = failure;
+        assert_int_equal(sulfur_audio_graph_create_convolver(graph, &node), SULFUR_STATUS_ALLOCATION_FAILED);
+        calloc_failure_countdown = 0U;
+        assert_null(node);
+    }
+    sulfur_audio_node *convolver = NULL;
+    assert_int_equal(sulfur_audio_graph_create_convolver(graph, &convolver), SULFUR_STATUS_SUCCESS);
+    float response[3] = {1.0f, 0.5f, 0.25f};
+    sulfur_audio_resource *resource = response_resource(response, 1U, 3U, RATE);
+    for (unsigned failure = 1U; failure <= 7U; failure++) {
+        calloc_failure_countdown = failure;
+        assert_int_equal(sulfur_audio_node_set_convolver(convolver, resource, true), SULFUR_STATUS_ALLOCATION_FAILED);
+        calloc_failure_countdown = 0U;
+    }
+    assert_int_equal(sulfur_audio_node_set_convolver(convolver, resource, true), SULFUR_STATUS_SUCCESS);
+    sulfur_audio_resource_destroy(resource);
     sulfur_audio_graph_destroy(graph);
     sulfur_audio_sound_destroy(sound);
 #endif
@@ -1170,6 +1380,9 @@ int main(void)
         cmocka_unit_test(test_periodic_wave),
         cmocka_unit_test(test_biquad_filters),
         cmocka_unit_test(test_compressor),
+        cmocka_unit_test(test_convolution_matches_direct_sum),
+        cmocka_unit_test(test_convolution_channels),
+        cmocka_unit_test(test_convolution_normalize_and_errors),
         cmocka_unit_test(test_allocation_failure),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);

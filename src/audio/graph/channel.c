@@ -181,7 +181,9 @@ sulfur_status sulfur_audio_node_set_channel_config(sulfur_audio_node *node, cons
     if (((node->channel_locks & GRAPH_LOCK_COUNT) != 0U && config->channel_count != current->channel_count) ||
         ((node->channel_locks & GRAPH_LOCK_MODE) != 0U && config->mode != current->mode) ||
         ((node->channel_locks & GRAPH_LOCK_INTERPRETATION) != 0U &&
-         config->interpretation != current->interpretation)) {
+         config->interpretation != current->interpretation) ||
+        ((node->channel_locks & GRAPH_LOCK_STEREO) != 0U &&
+         (config->channel_count > 2U || config->mode == SULFUR_AUDIO_CHANNELS_MAX))) {
         return SULFUR_STATUS_UNSUPPORTED;
     }
     graph_collect(node->graph);
