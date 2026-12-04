@@ -461,7 +461,7 @@ The previous build compiled six source files twice with mutually exclusive branc
 | Matrix | Fixed matrices and context-free dynamic storage, transpose, trace, matrix-vector operations, determinant and inverse | Bulk matrix operations, direct and tiled GEMM, solvers and shaders |
 | Quaternion | Quaternion algebra, normalization, rotation and interpolation | Bulk quaternion products and rotations |
 | Transform | Scalar affine transforms, projections and conversion helpers | Bulk point, direction and matrix transforms |
-| FFT | `sulfur_fft_1d_native_f32` and `sulfur_fft_1d_native_f64`, the CPU radix-2 kernel for one transform | Batches, worker partitions and shaders through `sulfur_fft_1d_f32` and `sulfur_fft_1d_f64` |
+| FFT | `sulfur_fft_1d_native_f32` and `sulfur_fft_1d_native_f64`, the CPU radix-2 kernel for one transform; `sulfur_mdct_native_f32` and `sulfur_imdct_native_f32`, the unnormalized MDCT pair through a quarter-length complex FFT; sine and Kaiser-Bessel-derived windows | Batches, worker partitions and shaders through `sulfur_fft_1d_f32` and `sulfur_fft_1d_f64` |
 | Geometry | Curves, scalar ray tests, the shared native ray loops, mesh algorithms and primitives | Ray-query acceleration, shader dispatch and native fallback selection |
 
 Fixed-size 3×3 and 4×4 inversion and dynamic inversion now share the same pivoting and elimination loop. Fixed-size calls retain their stack storage and the FP64 scratch threshold of 1e−12. Dynamic FP32 retains its 1e−7 pivot threshold. The fixed-size 2×2 closed-form path remains intact. Fixed and dynamic determinants share their elimination loop while retaining their prior pivot handling and result types. Dynamic determinant now rejects dimensions whose FP64 scratch size would overflow. Scalar and native batch ray-triangle tests reject a NaN hit distance, matching the shader distance predicate. Shader algorithms, SPIR-V validation, device selection, adaptive policies, worker pools and GPU resource reuse retain their existing execution code.
@@ -4239,6 +4239,24 @@ left and right in interleaved `F32`, removes encoder delay and padding that a
 LAME or Xing header declares, and seeks to an exact frame through a frame
 index it builds on first use. A change of rate or channel count mid-stream
 ends decoding.
+
+`//:sulfur_format_audio_aac` with `<sulfur/format/audio/aac.h>` reads AAC-LC
+from ADTS streams and from the `mp4a` track of MP4 and M4A files. Decoding is
+native: Sulfur parses the syntax elements and reconstructs the spectrum with
+intensity, mid/side, perceptual noise substitution, pulse data and temporal
+noise shaping, and the filterbank uses the Math MDCT and windows. The
+Huffman and band tables come from vo-aacenc. Channel configurations 1 to 7,
+11, 12 and 14 decode to planar `F32` in their standard positions. An MP4 edit
+list removes encoder priming and padding; ADTS has no such field, so its
+length is a whole number of 1024-frame blocks. Seeking decodes the preceding
+block to rebuild the overlap. HE-AAC streams decode their AAC-LC core at the
+core rate, without SBR or parametric stereo. Main, SSR, LTP and 960-frame
+profiles, coupling channel elements and configuration 0 with a program config
+element return `SULFUR_STATUS_UNSUPPORTED`. Encoding goes through vo-aacenc
+(Apache 2.0) and writes ADTS for mono front center or stereo at one of the
+twelve AAC sample rates. `bitrate` is passed through, or `quality` selects
+24 to 160 kbit/s per channel. AAC-LC remains subject to patent licensing,
+which is the distributor's concern.
 
 ```bash
 bazel test //tests/unit/format:audio_test

@@ -75,13 +75,14 @@ static void test_codec_list(void **state)
     (void)state;
     size_t count = 0U;
     const sulfur_audio_codec *const *codecs = sulfur_format_audio_codecs(&count);
-    assert_int_equal(count, 6U);
+    assert_int_equal(count, 7U);
     assert_ptr_equal(codecs[0], sulfur_audio_wav_codec());
     assert_ptr_equal(codecs[1], sulfur_audio_midi_codec());
     assert_ptr_equal(codecs[2], sulfur_audio_vorbis_codec());
     assert_ptr_equal(codecs[3], sulfur_audio_opus_codec());
     assert_ptr_equal(codecs[4], sulfur_audio_flac_codec());
-    assert_ptr_equal(codecs[5], sulfur_audio_mp3_codec());
+    assert_ptr_equal(codecs[5], sulfur_audio_aac_codec());
+    assert_ptr_equal(codecs[6], sulfur_audio_mp3_codec());
     assert_ptr_equal(sulfur_format_audio_codecs(NULL), codecs);
 }
 
@@ -1087,6 +1088,302 @@ static void test_flac_lossless(void **state)
                      SULFUR_STATUS_INVALID_ARGUMENT);
 }
 
+typedef struct byte_builder {
+    unsigned char *bytes;
+    size_t size;
+} byte_builder;
+
+static void append_bytes(byte_builder *builder, const void *bytes, size_t size)
+{
+    builder->bytes = realloc(builder->bytes, builder->size + size);
+    assert_non_null(builder->bytes);
+    memcpy(builder->bytes + builder->size, bytes, size);
+    builder->size += size;
+}
+
+static void append_u32(byte_builder *builder, uint32_t value)
+{
+    unsigned char bytes[4] = {(unsigned char)(value >> 24U), (unsigned char)(value >> 16U),
+                              (unsigned char)(value >> 8U), (unsigned char)value};
+    append_bytes(builder, bytes, sizeof(bytes));
+}
+
+static void append_zeros(byte_builder *builder, size_t count)
+{
+    for (size_t index = 0U; index < count; index++) {
+        append_bytes(builder, "", 1U);
+    }
+}
+
+static size_t box_begin(byte_builder *builder, const char *type)
+{
+    size_t start = builder->size;
+    append_u32(builder, 0U);
+    append_bytes(builder, type, 4U);
+    return start;
+}
+
+static void box_end(byte_builder *builder, size_t start)
+{
+    uint32_t size = (uint32_t)(builder->size - start);
+    unsigned char *at = builder->bytes + start;
+    at[0] = (unsigned char)(size >> 24U);
+    at[1] = (unsigned char)(size >> 16U);
+    at[2] = (unsigned char)(size >> 8U);
+    at[3] = (unsigned char)size;
+}
+
+static unsigned char *adts_to_mp4(const unsigned char *adts, size_t adts_size, uint64_t priming, uint64_t duration,
+                                  size_t *mp4_size)
+{
+    byte_builder frames = {0};
+    uint32_t sizes[512];
+    uint32_t count = 0U;
+    for (size_t offset = 0U; offset + 7U <= adts_size; count++) {
+        assert_true(count < 512U);
+        size_t frame = (size_t)(adts[offset + 3U] & 3U) << 11U | (size_t)adts[offset + 4U] << 3U |
+                       (size_t)(adts[offset + 5U] >> 5U);
+        size_t header = (adts[offset + 1U] & 1U) != 0U ? 7U : 9U;
+        append_bytes(&frames, adts + offset + header, frame - header);
+        sizes[count] = (uint32_t)(frame - header);
+        offset += frame;
+    }
+    byte_builder file = {0};
+    size_t box = box_begin(&file, "ftyp");
+    append_bytes(&file, "M4A \0\0\0\0isom", 12U);
+    box_end(&file, box);
+    box = box_begin(&file, "mdat");
+    uint32_t data_offset = (uint32_t)file.size;
+    append_bytes(&file, frames.bytes, frames.size);
+    box_end(&file, box);
+    free(frames.bytes);
+    size_t moov = box_begin(&file, "moov");
+    box = box_begin(&file, "mvhd");
+    append_zeros(&file, 12U);
+    append_u32(&file, 1000U);
+    append_u32(&file, (uint32_t)(duration * 1000U / 44100U));
+    append_zeros(&file, 80U);
+    box_end(&file, box);
+    size_t trak = box_begin(&file, "trak");
+    size_t edts = box_begin(&file, "edts");
+    box = box_begin(&file, "elst");
+    append_zeros(&file, 4U);
+    append_u32(&file, 1U);
+    append_u32(&file, (uint32_t)(duration * 1000U / 44100U));
+    append_u32(&file, (uint32_t)priming);
+    append_u32(&file, 0x00010000U);
+    box_end(&file, box);
+    box_end(&file, edts);
+    size_t mdia = box_begin(&file, "mdia");
+    box = box_begin(&file, "mdhd");
+    append_zeros(&file, 12U);
+    append_u32(&file, 44100U);
+    append_u32(&file, count * 1024U);
+    append_zeros(&file, 4U);
+    box_end(&file, box);
+    box = box_begin(&file, "hdlr");
+    append_zeros(&file, 8U);
+    append_bytes(&file, "soun", 4U);
+    append_zeros(&file, 13U);
+    box_end(&file, box);
+    size_t minf = box_begin(&file, "minf");
+    size_t stbl = box_begin(&file, "stbl");
+    size_t stsd = box_begin(&file, "stsd");
+    append_zeros(&file, 4U);
+    append_u32(&file, 1U);
+    size_t entry = box_begin(&file, "mp4a");
+    static const unsigned char audio_entry[28] = {0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0,
+                                                  0, 2, 0, 16, 0, 0, 0, 0, 0xAC, 0x44, 0, 0};
+    append_bytes(&file, audio_entry, sizeof(audio_entry));
+    box = box_begin(&file, "esds");
+    static const unsigned char descriptor[] = {0,    0,    0,    0,    0x03, 25,   0,    1,    0,    0x04, 17,
+                                               0x40, 0x15, 0,    0,    0,    0,    0,    0,    0,    0,    0,
+                                               0,    0,    0x05, 2,    0x12, 0x10, 0x06, 1,    0x02};
+    append_bytes(&file, descriptor, sizeof(descriptor));
+    box_end(&file, box);
+    box_end(&file, entry);
+    box_end(&file, stsd);
+    box = box_begin(&file, "stts");
+    append_zeros(&file, 4U);
+    append_u32(&file, 1U);
+    append_u32(&file, count);
+    append_u32(&file, 1024U);
+    box_end(&file, box);
+    box = box_begin(&file, "stsc");
+    append_zeros(&file, 4U);
+    append_u32(&file, 1U);
+    append_u32(&file, 1U);
+    append_u32(&file, count);
+    append_u32(&file, 1U);
+    box_end(&file, box);
+    box = box_begin(&file, "stsz");
+    append_zeros(&file, 8U);
+    append_u32(&file, count);
+    for (uint32_t index = 0U; index < count; index++) {
+        append_u32(&file, sizes[index]);
+    }
+    box_end(&file, box);
+    box = box_begin(&file, "stco");
+    append_zeros(&file, 4U);
+    append_u32(&file, 1U);
+    append_u32(&file, data_offset);
+    box_end(&file, box);
+    box_end(&file, stbl);
+    box_end(&file, minf);
+    box_end(&file, mdia);
+    box_end(&file, trak);
+    box_end(&file, moov);
+    *mp4_size = file.size;
+    return file.bytes;
+}
+
+static void test_aac_round_trip(void **state)
+{
+    (void)state;
+    static const sulfur_audio_channel mono[] = {SULFUR_AUDIO_CHANNEL_FRONT_CENTER};
+    round_trip trip = {
+        .codec = sulfur_audio_aac_codec(),
+        .sample_rate = 44100U,
+        .channel_count = 2U,
+        .channels = stereo,
+        .frames = 44100U,
+        .decoded_rate = 44100U,
+        .length_tolerance = 2100U,
+        .tone_ratio = 0.95,
+        .level_tolerance = 0.08,
+    };
+    const void *encoded = NULL;
+    size_t encoded_size = 0U;
+    check_round_trip(&trip, &encoded, &encoded_size);
+    trip.channel_count = 1U;
+    trip.channels = mono;
+    trip.sample_rate = 48000U;
+    trip.decoded_rate = 48000U;
+    trip.frames = 30000U;
+    trip.options.quality = 0.8f;
+    check_round_trip(&trip, NULL, NULL);
+
+    size_t codec_count = 0U;
+    const sulfur_audio_codec *const *codecs = sulfur_format_audio_codecs(&codec_count);
+    sulfur_audio_decoder *adts = NULL;
+    assert_int_equal(sulfur_audio_decoder_open(codecs, codec_count, encoded, encoded_size, &adts),
+                     SULFUR_STATUS_SUCCESS);
+    sulfur_audio_resource *adts_resource = NULL;
+    assert_int_equal(sulfur_audio_decoder_create_resource(adts, NULL, &adts_resource), SULFUR_STATUS_SUCCESS);
+    sulfur_audio_buffer_view adts_view;
+    sulfur_audio_resource_get_view(adts_resource, &adts_view);
+
+    size_t mp4_size = 0U;
+    unsigned char *mp4 = adts_to_mp4(encoded, encoded_size, 1024U, 44100U, &mp4_size);
+    sulfur_audio_decoder *decoder = NULL;
+    assert_int_equal(sulfur_audio_decoder_open(codecs, codec_count, mp4, mp4_size, &decoder), SULFUR_STATUS_SUCCESS);
+    sulfur_audio_decoder_info info;
+    sulfur_audio_decoder_get_info(decoder, &info);
+    assert_ptr_equal(info.codec, sulfur_audio_aac_codec());
+    assert_int_equal(info.format.sample_rate, 44100U);
+    assert_int_equal(info.format.channel_count, 2U);
+    assert_int_equal(info.frame_count, 44100U);
+    sulfur_audio_resource *resource = NULL;
+    assert_int_equal(sulfur_audio_decoder_create_resource(decoder, &adts_view.format, &resource),
+                     SULFUR_STATUS_SUCCESS);
+    sulfur_audio_buffer_view view;
+    sulfur_audio_resource_get_view(resource, &view);
+    assert_int_equal(view.frames, 44100U);
+    for (uint32_t channel = 0U; channel < 2U; channel++) {
+        const float *trimmed = view.planes[channel];
+        const float *whole = (const float *)adts_view.planes[channel] + 1024U;
+        for (size_t frame = 0U; frame < view.frames; frame++) {
+            assert_float_equal(trimmed[frame], whole[frame], 1e-6f);
+        }
+    }
+    assert_int_equal(sulfur_audio_decoder_seek(decoder, 44101U), SULFUR_STATUS_INVALID_RANGE);
+    sulfur_audio_resource_destroy(resource);
+    sulfur_audio_decoder_destroy(decoder);
+    sulfur_audio_resource_destroy(adts_resource);
+    sulfur_audio_decoder_destroy(adts);
+    free(mp4);
+
+    sulfur_audio_format surround = make_format(SULFUR_AUDIO_SAMPLE_S16, SULFUR_AUDIO_INTERLEAVED, 2U, stereo);
+    surround.sample_rate = 44000U;
+    sulfur_audio_encoder *encoder = NULL;
+    assert_int_equal(sulfur_audio_encoder_create(sulfur_audio_aac_codec(), &surround, &encoder),
+                     SULFUR_STATUS_UNSUPPORTED);
+    unsigned char *truncated = malloc(encoded_size);
+    assert_non_null(truncated);
+    memcpy(truncated, encoded, encoded_size);
+    truncated[4] = 0xFFU;
+    sulfur_audio_decoder *broken = NULL;
+    const sulfur_audio_codec *aac[] = {sulfur_audio_aac_codec()};
+    assert_int_equal(sulfur_audio_decoder_open(aac, 1U, truncated, 9U, &broken), SULFUR_STATUS_UNSUPPORTED);
+    free(truncated);
+    free((void *)encoded);
+}
+
+static void test_aac_transients(void **state)
+{
+    (void)state;
+    enum { RATE = 44100, FRAMES = 44100, SEARCH = 4096 };
+    sulfur_audio_format format = make_format(SULFUR_AUDIO_SAMPLE_F32, SULFUR_AUDIO_INTERLEAVED, 2U, stereo);
+    format.sample_rate = RATE;
+    float *samples = malloc(FRAMES * 2U * sizeof(float));
+    assert_non_null(samples);
+    uint32_t noise = 12345U;
+    for (size_t frame = 0U; frame < FRAMES; frame++) {
+        size_t since = frame % 5000U;
+        double burst = since < 600U ? exp(-(double)since / 80.0) : 0.0;
+        noise = noise * 1664525U + 1013904223U;
+        double click = burst * ((double)(noise >> 8U) / 8388608.0 - 1.0);
+        double tone = 0.2 * sin(2.0 * 3.14159265358979323846 * 330.0 * (double)frame / RATE);
+        samples[frame * 2U] = (float)(0.6 * click + tone);
+        samples[frame * 2U + 1U] = (float)(0.4 * click - tone);
+    }
+    sulfur_audio_encoder_options options = {.bitrate = 192000U};
+    sulfur_audio_encoder *encoder = NULL;
+    assert_int_equal(sulfur_audio_encoder_create_with_options(sulfur_audio_aac_codec(), &format, &options, &encoder),
+                     SULFUR_STATUS_SUCCESS);
+    sulfur_audio_buffer_view source = {.format = format, .planes = {samples}, .frames = FRAMES};
+    assert_int_equal(sulfur_audio_encoder_write(encoder, &source), SULFUR_STATUS_SUCCESS);
+    const void *data = NULL;
+    size_t size = 0U;
+    assert_int_equal(sulfur_audio_encoder_finish(encoder, &data, &size), SULFUR_STATUS_SUCCESS);
+    const sulfur_audio_codec *aac[] = {sulfur_audio_aac_codec()};
+    sulfur_audio_decoder *decoder = NULL;
+    assert_int_equal(sulfur_audio_decoder_open(aac, 1U, data, size, &decoder), SULFUR_STATUS_SUCCESS);
+    sulfur_audio_resource *resource = NULL;
+    assert_int_equal(sulfur_audio_decoder_create_resource(decoder, &format, &resource), SULFUR_STATUS_SUCCESS);
+    sulfur_audio_buffer_view decoded;
+    sulfur_audio_resource_get_view(resource, &decoded);
+    const float *output = decoded.planes[0];
+    assert_true(decoded.frames >= FRAMES);
+    size_t best_lag = 0U;
+    double best = -1.0;
+    for (size_t lag = 0U; lag < SEARCH; lag++) {
+        double product = 0.0;
+        for (size_t frame = 10000U; frame < 20000U; frame++) {
+            product += (double)samples[frame * 2U] * output[(frame + lag) * 2U];
+        }
+        if (product > best) {
+            best = product;
+            best_lag = lag;
+        }
+    }
+    double signal = 0.0;
+    double error = 0.0;
+    for (size_t frame = 0U; frame + best_lag < decoded.frames && frame < FRAMES; frame++) {
+        for (size_t channel = 0U; channel < 2U; channel++) {
+            double expected = samples[frame * 2U + channel];
+            double difference = output[(frame + best_lag) * 2U + channel] - expected;
+            signal += expected * expected;
+            error += difference * difference;
+        }
+    }
+    assert_true(10.0 * log10(signal / error) >= 15.0);
+    sulfur_audio_resource_destroy(resource);
+    sulfur_audio_decoder_destroy(decoder);
+    sulfur_audio_encoder_destroy(encoder);
+    free(samples);
+}
+
 static void test_mp3_silent_frames(void **state)
 {
     (void)state;
@@ -1161,6 +1458,8 @@ int main(void)
         cmocka_unit_test(test_vorbis_round_trip),
         cmocka_unit_test(test_opus_round_trip),
         cmocka_unit_test(test_flac_lossless),
+        cmocka_unit_test(test_aac_round_trip),
+        cmocka_unit_test(test_aac_transients),
         cmocka_unit_test(test_mp3_silent_frames),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);

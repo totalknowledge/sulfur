@@ -50,6 +50,11 @@ sulfur_status sulfur_fft_1d_native_f64(const sulfur_complexd *in,
                                        uint64_t length,
                                        sulfur_fft_direction direction);
 
+sulfur_status sulfur_mdct_native_f32(const float *in, float *out, uint64_t length);
+sulfur_status sulfur_imdct_native_f32(const float *in, float *out, uint64_t length);
+sulfur_status sulfur_sine_window_f32(uint64_t length, float *window);
+sulfur_status sulfur_kbd_window_f32(uint64_t length, float alpha, float *window);
+
 #ifdef __cplusplus
 }
 #endif
