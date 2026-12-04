@@ -3866,6 +3866,14 @@ bends the ray by Snell's law and splits the energy by the media's
 impedances, so `transmitted` and `reflected` add up to 1. Past the critical
 angle it reports total reflection. Angles are radians from the normal.
 
+`sulfur_audio_acoustic_diffraction` estimates how much sound bends over an
+edge, such as the top of a wall, from the extra path length over the edge;
+`sulfur_audio_acoustic_path_difference` measures it from the source, edge
+and listener positions. Each band's Fresnel number sets the attenuation by
+Maekawa's barrier formula, capped at 24 dB, so low frequencies wrap around
+the edge more than high ones. Just inside the line of sight it uses the
+Kurze and Anderson form, and well above it the gain is 1.
+
 ### Environmental reverberation
 
 Include `<sulfur/audio/reverb.h>`. A `sulfur_audio_reverb` adds a room's

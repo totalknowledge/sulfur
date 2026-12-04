@@ -179,3 +179,47 @@ sulfur_status sulfur_audio_acoustic_refract(const sulfur_audio_acoustic_medium *
                                                      .total_reflection = false};
     return SULFUR_STATUS_SUCCESS;
 }
+
+static const double maximum_barrier_decibels = 24.0;
+static const double shadow_boundary_fresnel = -0.1916;
+
+sulfur_status sulfur_audio_acoustic_path_difference(sulfur_vec3d source, sulfur_vec3d edge, sulfur_vec3d listener,
+                                                    double *difference)
+{
+    if (difference == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    double value = sulfur_vec3d_distance(source, edge) + sulfur_vec3d_distance(edge, listener) -
+                   sulfur_vec3d_distance(source, listener);
+    if (!isfinite(value)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *difference = value;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static double barrier_decibels(double fresnel)
+{
+    if (fresnel <= shadow_boundary_fresnel) {
+        return 0.0;
+    }
+    if (fresnel < 0.0) {
+        double root = sqrt(-2.0 * 3.14159265358979323846 * fresnel);
+        return fmax(0.0, 5.0 + 20.0 * log10(root / tan(root)));
+    }
+    return fmin(10.0 * log10(3.0 + 20.0 * fresnel), maximum_barrier_decibels);
+}
+
+sulfur_status sulfur_audio_acoustic_diffraction(double path_difference, double speed_of_sound,
+                                                float gains[SULFUR_AUDIO_ACOUSTIC_BANDS])
+{
+    if (gains == NULL || !isfinite(path_difference) || !isfinite(speed_of_sound) || speed_of_sound <= 0.0) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    for (uint32_t band = 0U; band < SULFUR_AUDIO_ACOUSTIC_BANDS; band++) {
+        double hertz = lowest_band_hertz * exp2((double)band);
+        double fresnel = 2.0 * path_difference * hertz / speed_of_sound;
+        gains[band] = (float)pow(10.0, -barrier_decibels(fresnel) / 20.0);
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
