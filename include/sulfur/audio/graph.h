@@ -22,6 +22,8 @@ typedef enum sulfur_audio_node_kind {
     SULFUR_AUDIO_NODE_CHANNEL_SPLITTER,
     SULFUR_AUDIO_NODE_CHANNEL_MERGER,
     SULFUR_AUDIO_NODE_CHANNEL_SELECTOR,
+    SULFUR_AUDIO_NODE_GAIN,
+    SULFUR_AUDIO_NODE_DELAY,
 } sulfur_audio_node_kind;
 
 typedef enum sulfur_audio_channel_count_mode {
@@ -43,6 +45,8 @@ typedef struct sulfur_audio_channel_config {
 
 typedef enum sulfur_audio_param {
     SULFUR_AUDIO_PARAM_OFFSET = 1,
+    SULFUR_AUDIO_PARAM_GAIN,
+    SULFUR_AUDIO_PARAM_DELAY_TIME,
 } sulfur_audio_param;
 
 typedef enum sulfur_audio_param_ramp {
@@ -86,6 +90,9 @@ sulfur_status sulfur_audio_graph_create_sound(sulfur_audio_graph *graph, sulfur_
                                               sulfur_audio_node **node);
 
 sulfur_status sulfur_audio_graph_create_constant(sulfur_audio_graph *graph, sulfur_audio_node **node);
+sulfur_status sulfur_audio_graph_create_gain(sulfur_audio_graph *graph, sulfur_audio_node **node);
+sulfur_status sulfur_audio_graph_create_delay(sulfur_audio_graph *graph, double max_delay_seconds,
+                                              sulfur_audio_node **node);
 sulfur_status sulfur_audio_graph_create_splitter(sulfur_audio_graph *graph, uint32_t output_count,
                                                  sulfur_audio_node **node);
 sulfur_status sulfur_audio_graph_create_merger(sulfur_audio_graph *graph, uint32_t input_count,

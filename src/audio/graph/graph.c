@@ -242,6 +242,7 @@ sulfur_status sulfur_audio_graph_create(const sulfur_audio_graph_desc *desc, sul
     created->retired_capacity = node_capacity + desc->connection_capacity;
     created->nodes = calloc(node_capacity, sizeof(*created->nodes));
     created->search = calloc(node_capacity, sizeof(*created->search));
+    created->render_search = calloc(node_capacity, sizeof(*created->render_search));
     created->active = calloc(node_capacity, sizeof(*created->active));
     created->order = calloc(node_capacity, sizeof(*created->order));
     created->edges = calloc(desc->connection_capacity, sizeof(*created->edges));
@@ -254,7 +255,8 @@ sulfur_status sulfur_audio_graph_create(const sulfur_audio_graph_desc *desc, sul
     atomic_init(&created->retired_read, 0U);
     atomic_init(&created->rendered_frame, 0U);
     sulfur_status status = SULFUR_STATUS_ALLOCATION_FAILED;
-    if (created->nodes != NULL && created->search != NULL && created->active != NULL && created->order != NULL &&
+    if (created->nodes != NULL && created->search != NULL && created->render_search != NULL &&
+        created->active != NULL && created->order != NULL &&
         created->edges != NULL && created->commands != NULL && created->retired != NULL &&
         created->scratch != NULL) {
         status = graph_node_create(created, &output_type, 1U, 0U, 0U, &created->output);
@@ -297,6 +299,7 @@ void sulfur_audio_graph_destroy(sulfur_audio_graph *graph)
     free(graph->edges);
     free(graph->order);
     free(graph->active);
+    free(graph->render_search);
     free(graph->search);
     free(graph->nodes);
     free(graph);
@@ -333,8 +336,12 @@ sulfur_status sulfur_audio_node_get_info(const sulfur_audio_node *node, sulfur_a
     return SULFUR_STATUS_SUCCESS;
 }
 
-static bool reaches(sulfur_audio_graph *graph, sulfur_audio_node *from, const sulfur_audio_node *target)
+static bool closes_cycle_without_delay(sulfur_audio_graph *graph, sulfur_audio_node *from,
+                                       const sulfur_audio_node *target)
 {
+    if (from->type->breaks_cycles || target->type->breaks_cycles) {
+        return false;
+    }
     uint32_t mark = ++graph->visit_generation;
     size_t depth = 0U;
     graph->search[depth++] = from;
@@ -346,7 +353,8 @@ static bool reaches(sulfur_audio_graph *graph, sulfur_audio_node *from, const su
         }
         for (size_t index = 0U; index < graph->connection_capacity; index++) {
             const graph_edge *edge = &graph->edges[index];
-            if (edge->connected && edge->source == node && edge->destination->visit_mark != mark) {
+            if (edge->connected && edge->source == node && edge->destination->visit_mark != mark &&
+                !edge->destination->type->breaks_cycles) {
                 edge->destination->visit_mark = mark;
                 graph->search[depth++] = edge->destination;
             }
@@ -382,7 +390,7 @@ static sulfur_status connect_edge(sulfur_audio_node *source, uint32_t output, su
     if (find_edge(graph, source, output, destination, input, param) != NULL) {
         return SULFUR_STATUS_SUCCESS;
     }
-    if (reaches(graph, destination, source)) {
+    if (closes_cycle_without_delay(graph, destination, source)) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     uint32_t slot = 0U;
@@ -579,13 +587,44 @@ static void apply_commands(sulfur_audio_graph *graph)
     atomic_store_explicit(&graph->command_read, read, memory_order_release);
 }
 
+static bool feeds_itself(sulfur_audio_graph *graph, sulfur_audio_node *start)
+{
+    uint32_t mark = ++graph->render_generation;
+    size_t depth = 0U;
+    graph->render_search[depth++] = start;
+    while (depth > 0U) {
+        const sulfur_audio_node *node = graph->render_search[--depth];
+        for (size_t index = 0U; index < graph->connection_capacity; index++) {
+            const graph_edge *edge = &graph->edges[index];
+            if (!edge->linked || edge->source != node) {
+                continue;
+            }
+            if (edge->destination == start) {
+                return true;
+            }
+            if (edge->destination->render_mark != mark) {
+                edge->destination->render_mark = mark;
+                graph->render_search[depth++] = edge->destination;
+            }
+        }
+    }
+    return false;
+}
+
+static bool orders_after_source(const graph_edge *edge)
+{
+    return edge->linked && !edge->destination->feedback;
+}
+
 static void order_nodes(sulfur_audio_graph *graph)
 {
     for (size_t index = 0U; index < graph->active_count; index++) {
-        graph->active[index]->pending_sources = 0U;
+        sulfur_audio_node *node = graph->active[index];
+        node->pending_sources = 0U;
+        node->feedback = node->type->breaks_cycles && feeds_itself(graph, node);
     }
     for (size_t index = 0U; index < graph->connection_capacity; index++) {
-        if (graph->edges[index].linked) {
+        if (orders_after_source(&graph->edges[index])) {
             graph->edges[index].destination->pending_sources++;
         }
     }
@@ -599,7 +638,7 @@ static void order_nodes(sulfur_audio_graph *graph)
         const sulfur_audio_node *node = graph->order[position];
         for (size_t index = 0U; index < graph->connection_capacity; index++) {
             graph_edge *edge = &graph->edges[index];
-            if (edge->linked && edge->source == node && --edge->destination->pending_sources == 0U) {
+            if (orders_after_source(edge) && edge->source == node && --edge->destination->pending_sources == 0U) {
                 graph->order[graph->order_count++] = edge->destination;
             }
         }
@@ -611,13 +650,20 @@ static void render_block(sulfur_audio_graph *graph, uint64_t frame)
 {
     for (size_t position = 0U; position < graph->order_count; position++) {
         sulfur_audio_node *node = graph->order[position];
-        for (uint32_t input = 0U; input < node->input_count; input++) {
+        for (uint32_t input = 0U; input < node->input_count && !node->feedback; input++) {
             graph_gather_input(node, &node->inputs[input]);
         }
         for (uint32_t param = 0U; param < node->param_count; param++) {
             graph_param_render(graph, &node->params[param], frame);
         }
         node->type->process(node, frame);
+    }
+    for (size_t position = 0U; position < graph->order_count; position++) {
+        sulfur_audio_node *node = graph->order[position];
+        if (node->feedback) {
+            graph_gather_input(node, &node->inputs[0]);
+            node->type->write(node);
+        }
     }
 }
 

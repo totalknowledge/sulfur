@@ -109,6 +109,8 @@ typedef struct graph_node_type {
     void (*process)(sulfur_audio_node *node, uint64_t frame);
     void (*apply)(sulfur_audio_node *node, const graph_command *command);
     void (*release)(sulfur_audio_node *node);
+    void (*write)(sulfur_audio_node *node);
+    bool breaks_cycles;
 } graph_node_type;
 
 struct sulfur_audio_node {
@@ -131,7 +133,9 @@ struct sulfur_audio_node {
     bool destroyed;
     size_t active_index;
     uint32_t visit_mark;
+    uint32_t render_mark;
     uint32_t pending_sources;
+    bool feedback;
 };
 
 struct sulfur_audio_graph {
@@ -157,6 +161,8 @@ struct sulfur_audio_graph {
     atomic_size_t retired_read;
     atomic_uint_least64_t rendered_frame;
 
+    sulfur_audio_node **render_search;
+    uint32_t render_generation;
     sulfur_audio_node **active;
     size_t active_count;
     sulfur_audio_node **order;

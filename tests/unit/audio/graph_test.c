@@ -651,6 +651,144 @@ static void test_speaker_up_mixing(void **state)
     sulfur_audio_sound_destroy(sound);
 }
 
+
+static sulfur_audio_sound *impulse_sound(void)
+{
+    float one = 1.0f;
+    sulfur_audio_buffer_view view = {.format = mono_format(), .planes = {&one}, .frames = 1U};
+    sulfur_audio_resource *resource = NULL;
+    assert_int_equal(sulfur_audio_resource_create(&view, &resource), SULFUR_STATUS_SUCCESS);
+    sulfur_audio_sound *sound = NULL;
+    assert_int_equal(sulfur_audio_sound_create(resource, &sound), SULFUR_STATUS_SUCCESS);
+    sulfur_audio_resource_destroy(resource);
+    assert_int_equal(sulfur_audio_sound_start(sound, 0U), SULFUR_STATUS_SUCCESS);
+    return sound;
+}
+
+static void test_gain(void **state)
+{
+    (void)state;
+    sulfur_audio_graph *graph = create_graph(mono_format(), 2U, 2U);
+    sulfur_audio_node *constant = started_constant(graph, 2.0f);
+    sulfur_audio_node *gain = NULL;
+    assert_int_equal(sulfur_audio_graph_create_gain(graph, &gain), SULFUR_STATUS_SUCCESS);
+    sulfur_audio_node_info info;
+    sulfur_audio_node_get_info(gain, &info);
+    assert_int_equal(info.kind, SULFUR_AUDIO_NODE_GAIN);
+    assert_int_equal(sulfur_audio_node_connect(constant, 0U, gain, 0U), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_node_connect(gain, 0U, output_of(graph), 0U), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_node_set_param_at(gain, SULFUR_AUDIO_PARAM_GAIN, 0.0f, 0U), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_node_ramp_param(gain, SULFUR_AUDIO_PARAM_GAIN, 1.0f, 256U, SULFUR_AUDIO_PARAM_LINEAR),
+                     SULFUR_STATUS_SUCCESS);
+    float samples[300];
+    render_mono(graph, 0U, samples, 300U);
+    for (size_t frame = 0U; frame < 300U; frame++) {
+        float expected = frame < 256U ? 2.0f * (float)frame / 256.0f : 2.0f;
+        assert_float_equal(samples[frame], expected, 1e-5f);
+    }
+    assert_int_equal(sulfur_audio_node_connect(gain, 0U, gain, 0U), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_audio_graph_create_gain(NULL, &gain), SULFUR_STATUS_INVALID_ARGUMENT);
+    sulfur_audio_graph_destroy(graph);
+}
+
+static void test_delay(void **state)
+{
+    (void)state;
+    sulfur_audio_graph *graph = create_graph(mono_format(), 2U, 2U);
+    sulfur_audio_sound *sound = ramp_sound(1000U, 1.0f);
+    sulfur_audio_node *source = NULL;
+    sulfur_audio_node *delay = NULL;
+    assert_int_equal(sulfur_audio_graph_create_sound(graph, sound, &source), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_graph_create_delay(graph, 0.01, &delay), SULFUR_STATUS_SUCCESS);
+    sulfur_audio_node_info info;
+    sulfur_audio_node_get_info(delay, &info);
+    assert_int_equal(info.kind, SULFUR_AUDIO_NODE_DELAY);
+    sulfur_audio_param_info param;
+    assert_int_equal(sulfur_audio_node_get_param_info(delay, SULFUR_AUDIO_PARAM_DELAY_TIME, &param),
+                     SULFUR_STATUS_SUCCESS);
+    assert_float_equal(param.maximum, 0.01f, 1e-7f);
+    assert_int_equal(sulfur_audio_node_connect(source, 0U, delay, 0U), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_node_connect(delay, 0U, output_of(graph), 0U), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_node_set_param(delay, SULFUR_AUDIO_PARAM_DELAY_TIME, 100.5f / RATE),
+                     SULFUR_STATUS_SUCCESS);
+    float samples[900];
+    render_mono(graph, 0U, samples, 900U);
+    for (size_t frame = 0U; frame < 900U; frame++) {
+        float expected = 0.0f;
+        if (frame == 100U) {
+            expected = 0.5f * ramp_value(0U);
+        } else if (frame > 100U) {
+            expected = 0.5f * (ramp_value(frame - 101U) + ramp_value(frame - 100U));
+        }
+        assert_float_equal(samples[frame], expected, 1e-5f);
+    }
+    assert_int_equal(sulfur_audio_node_set_param(delay, SULFUR_AUDIO_PARAM_DELAY_TIME, 1.0f), SULFUR_STATUS_SUCCESS);
+    float clamped = 0.0f;
+    render_mono(graph, 900U, samples, 228U);
+    assert_int_equal(sulfur_audio_node_get_param(delay, SULFUR_AUDIO_PARAM_DELAY_TIME, &clamped),
+                     SULFUR_STATUS_SUCCESS);
+    assert_float_equal(clamped, 0.01f, 1e-7f);
+    assert_int_equal(sulfur_audio_graph_create_delay(graph, 0.0, &delay), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_audio_graph_create_delay(graph, 181.0, &delay), SULFUR_STATUS_INVALID_ARGUMENT);
+    sulfur_audio_graph_destroy(graph);
+    sulfur_audio_sound_destroy(sound);
+}
+
+static void test_feedback_delay(void **state)
+{
+    (void)state;
+    sulfur_audio_graph *graph = create_graph(mono_format(), 4U, 6U);
+    sulfur_audio_sound *sound = impulse_sound();
+    sulfur_audio_node *source = NULL;
+    sulfur_audio_node *gain = NULL;
+    sulfur_audio_node *delay = NULL;
+    sulfur_audio_node *other = NULL;
+    assert_int_equal(sulfur_audio_graph_create_sound(graph, sound, &source), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_graph_create_gain(graph, &gain), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_graph_create_delay(graph, 1.0, &delay), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_graph_create_gain(graph, &other), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_node_set_param(gain, SULFUR_AUDIO_PARAM_GAIN, 0.5f), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_node_set_param(delay, SULFUR_AUDIO_PARAM_DELAY_TIME, 375.0f / RATE),
+                     SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_node_connect(source, 0U, gain, 0U), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_node_connect(gain, 0U, delay, 0U), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_node_connect(delay, 0U, gain, 0U), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_node_connect(gain, 0U, output_of(graph), 0U), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_node_connect(gain, 0U, other, 0U), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_node_connect(other, 0U, gain, 0U), SULFUR_STATUS_INVALID_ARGUMENT);
+    float samples[2000];
+    render_mono(graph, 0U, samples, 2000U);
+    for (size_t frame = 0U; frame < 2000U; frame++) {
+        float expected = 0.0f;
+        if (frame % 375U == 0U) {
+            expected = powf(0.5f, (float)(frame / 375U) + 1.0f);
+        }
+        assert_float_equal(samples[frame], expected, 1e-6f);
+    }
+    sulfur_audio_graph_destroy(graph);
+
+    sulfur_audio_sound_destroy(sound);
+    sound = impulse_sound();
+    graph = create_graph(mono_format(), 3U, 4U);
+    assert_int_equal(sulfur_audio_graph_create_sound(graph, sound, &source), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_graph_create_gain(graph, &gain), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_graph_create_delay(graph, 1.0, &delay), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_node_set_param(gain, SULFUR_AUDIO_PARAM_GAIN, 0.5f), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_node_set_param(delay, SULFUR_AUDIO_PARAM_DELAY_TIME, 10.0f / RATE),
+                     SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_node_connect(source, 0U, gain, 0U), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_node_connect(gain, 0U, delay, 0U), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_node_connect(delay, 0U, gain, 0U), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_node_connect(gain, 0U, output_of(graph), 0U), SULFUR_STATUS_SUCCESS);
+    render_mono(graph, 0U, samples, 300U);
+    for (size_t frame = 0U; frame < 300U; frame++) {
+        float expected = frame % 128U == 0U ? powf(0.5f, (float)(frame / 128U) + 1.0f) : 0.0f;
+        assert_float_equal(samples[frame], expected, 1e-6f);
+    }
+    sulfur_audio_graph_destroy(graph);
+    sulfur_audio_sound_destroy(sound);
+}
+
 static void test_allocation_failure(void **state)
 {
     (void)state;
@@ -683,6 +821,17 @@ static void test_allocation_failure(void **state)
         assert_int_equal(sulfur_audio_graph_create_constant(graph, &node), SULFUR_STATUS_ALLOCATION_FAILED);
         calloc_failure_countdown = 0U;
         assert_null(node);
+        calloc_failure_countdown = failure;
+        assert_int_equal(sulfur_audio_graph_create_gain(graph, &node), SULFUR_STATUS_ALLOCATION_FAILED);
+        calloc_failure_countdown = 0U;
+        assert_null(node);
+    }
+    for (unsigned failure = 1U; failure <= 7U; failure++) {
+        sulfur_audio_node *node = NULL;
+        calloc_failure_countdown = failure;
+        assert_int_equal(sulfur_audio_graph_create_delay(graph, 0.1, &node), SULFUR_STATUS_ALLOCATION_FAILED);
+        calloc_failure_countdown = 0U;
+        assert_null(node);
     }
     sulfur_audio_graph_destroy(graph);
     sulfur_audio_sound_destroy(sound);
@@ -702,6 +851,9 @@ int main(void)
         cmocka_unit_test(test_param_connections),
         cmocka_unit_test(test_channel_mixing),
         cmocka_unit_test(test_speaker_up_mixing),
+        cmocka_unit_test(test_gain),
+        cmocka_unit_test(test_delay),
+        cmocka_unit_test(test_feedback_delay),
         cmocka_unit_test(test_allocation_failure),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);

@@ -3184,7 +3184,8 @@ kind and how many inputs and outputs it has.
 `sulfur_audio_node_connect` routes an output of one node into an input of
 another. An input sums every connection into it, and an output can feed any
 number of inputs. Connecting twice changes nothing, a connection that would
-close a cycle returns `SULFUR_STATUS_INVALID_ARGUMENT`, and a full graph
+close a cycle without a delay node returns `SULFUR_STATUS_INVALID_ARGUMENT`,
+and a full graph
 returns `SULFUR_STATUS_RESOURCE_BUSY`. `sulfur_audio_node_disconnect` removes
 a connection.
 
@@ -3260,6 +3261,20 @@ output. `sulfur_audio_graph_create_selector` adds the X3D `ChannelSelector`,
 `SULFUR_AUDIO_NODE_CHANNEL_SELECTOR`, which outputs one channel of its input,
 or silence when the input has fewer channels;
 `sulfur_audio_node_select_channel` changes the channel.
+
+Parameter values use Web Audio units: seconds for times, hertz for
+frequencies, cents for detune and decibels for levels.
+`sulfur_audio_graph_create_gain` adds the X3D `Gain` node,
+`SULFUR_AUDIO_NODE_GAIN`, which multiplies every channel by
+`SULFUR_AUDIO_PARAM_GAIN` sample by sample, 1 by default.
+`sulfur_audio_graph_create_delay` adds the X3D `Delay` node,
+`SULFUR_AUDIO_NODE_DELAY`, with a maximum delay of up to 180 seconds that
+sizes its history once. `SULFUR_AUDIO_PARAM_DELAY_TIME`, 0 by default and at
+most the maximum, delays each sample by a fractional number of frames with
+linear interpolation. A cycle is allowed when it passes through a delay node,
+as in Web Audio, so echoes and feedback networks work; a delay in a cycle
+delays by at least one block, and a cycle without one returns
+`SULFUR_STATUS_INVALID_ARGUMENT`.
 
 One control thread creates nodes and changes connections while one real-time
 thread renders. Changes, including node removal, scheduling and
