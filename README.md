@@ -3342,6 +3342,28 @@ input to both outputs or each input channel to its own response, and a
 4-channel response is true stereo, with left out from L·r0 + R·r2 and right
 out from L·r1 + R·r3.
 
+`sulfur_audio_graph_create_analyser` adds the X3D `Analyser`,
+`SULFUR_AUDIO_NODE_ANALYSER`, which passes its input through unchanged and
+records it, mixed down to mono, for the control thread to inspect. The
+renderer writes each block into a fixed history with relaxed atomic stores,
+so it never waits for a reader. A `sulfur_audio_analyser_config` holds the
+Web Audio `fft_size`, a power of two from
+`SULFUR_AUDIO_ANALYSER_MIN_FFT_SIZE` (32) to
+`SULFUR_AUDIO_ANALYSER_MAX_FFT_SIZE` (32768) and 2048 by default,
+`min_decibels` (-100) and `max_decibels` (-30), and the `smoothing` time
+constant from 0 to 1 (0.8); `sulfur_audio_node_set_analyser` and
+`sulfur_audio_node_get_analyser` change and read it.
+`sulfur_audio_node_analyser_time_data` copies the most recent `fft_size`
+frames, and `sulfur_audio_node_analyser_time_bytes` the same as bytes where
+128 is silence. `sulfur_audio_node_analyser_frequency_data` reports
+`fft_size / 2` bins in decibels from a Blackman window, the Math Core FFT and
+smoothing with the previous analysis, computed at most once per rendered
+block, and `sulfur_audio_node_analyser_frequency_bytes` maps them from
+`min_decibels` to `max_decibels` onto 0 to 255. Each read fills at most
+`count` values, and a new `fft_size` restarts the smoothing. A reader that
+falls a whole history behind the renderer returns
+`SULFUR_STATUS_RESOURCE_BUSY`.
+
 One control thread creates nodes and changes connections while one real-time
 thread renders. Changes, including node removal, scheduling and
 parameter automation, travel to the renderer through a fixed-size,

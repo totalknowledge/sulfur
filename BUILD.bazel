@@ -211,6 +211,7 @@ cc_library(
         "src/audio/destination.c",
         "src/audio/element.c",
         "src/audio/format.c",
+        "src/audio/graph/analyser.c",
         "src/audio/graph/biquad.c",
         "src/audio/graph/channel.c",
         "src/audio/graph/convolver.c",

@@ -14,6 +14,8 @@ typedef struct sulfur_audio_periodic_wave sulfur_audio_periodic_wave;
 enum {
     SULFUR_AUDIO_GRAPH_BLOCK_FRAMES = 128,
     SULFUR_AUDIO_PARAM_EVENT_CAPACITY = 16,
+    SULFUR_AUDIO_ANALYSER_MIN_FFT_SIZE = 32,
+    SULFUR_AUDIO_ANALYSER_MAX_FFT_SIZE = 32768,
 };
 
 typedef enum sulfur_audio_node_kind {
@@ -29,6 +31,7 @@ typedef enum sulfur_audio_node_kind {
     SULFUR_AUDIO_NODE_BIQUAD,
     SULFUR_AUDIO_NODE_COMPRESSOR,
     SULFUR_AUDIO_NODE_CONVOLVER,
+    SULFUR_AUDIO_NODE_ANALYSER,
 } sulfur_audio_node_kind;
 
 typedef enum sulfur_audio_biquad_type {
@@ -66,6 +69,13 @@ typedef struct sulfur_audio_channel_config {
     sulfur_audio_channel_count_mode mode;
     sulfur_audio_channel_interpretation interpretation;
 } sulfur_audio_channel_config;
+
+typedef struct sulfur_audio_analyser_config {
+    uint32_t fft_size;
+    float min_decibels;
+    float max_decibels;
+    float smoothing;
+} sulfur_audio_analyser_config;
 
 typedef enum sulfur_audio_param {
     SULFUR_AUDIO_PARAM_OFFSET = 1,
@@ -131,6 +141,7 @@ sulfur_status sulfur_audio_graph_create_biquad(sulfur_audio_graph *graph, sulfur
                                                sulfur_audio_node **node);
 sulfur_status sulfur_audio_graph_create_compressor(sulfur_audio_graph *graph, sulfur_audio_node **node);
 sulfur_status sulfur_audio_graph_create_convolver(sulfur_audio_graph *graph, sulfur_audio_node **node);
+sulfur_status sulfur_audio_graph_create_analyser(sulfur_audio_graph *graph, sulfur_audio_node **node);
 sulfur_status sulfur_audio_graph_create_splitter(sulfur_audio_graph *graph, uint32_t output_count,
                                                  sulfur_audio_node **node);
 sulfur_status sulfur_audio_graph_create_merger(sulfur_audio_graph *graph, uint32_t input_count,
@@ -156,6 +167,13 @@ sulfur_status sulfur_audio_node_compressor_reduction(const sulfur_audio_node *no
 
 sulfur_status sulfur_audio_node_set_convolver(sulfur_audio_node *node, const sulfur_audio_resource *impulse,
                                               bool normalize);
+
+sulfur_status sulfur_audio_node_set_analyser(sulfur_audio_node *node, const sulfur_audio_analyser_config *config);
+sulfur_status sulfur_audio_node_get_analyser(const sulfur_audio_node *node, sulfur_audio_analyser_config *config);
+sulfur_status sulfur_audio_node_analyser_time_data(sulfur_audio_node *node, float *samples, size_t count);
+sulfur_status sulfur_audio_node_analyser_time_bytes(sulfur_audio_node *node, uint8_t *samples, size_t count);
+sulfur_status sulfur_audio_node_analyser_frequency_data(sulfur_audio_node *node, float *decibels, size_t count);
+sulfur_status sulfur_audio_node_analyser_frequency_bytes(sulfur_audio_node *node, uint8_t *levels, size_t count);
 
 sulfur_status sulfur_audio_node_set_channel_config(sulfur_audio_node *node, const sulfur_audio_channel_config *config);
 sulfur_status sulfur_audio_node_get_channel_config(const sulfur_audio_node *node, sulfur_audio_channel_config *config);
