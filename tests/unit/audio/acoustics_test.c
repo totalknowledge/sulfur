@@ -1,4 +1,6 @@
 #include <sulfur/audio/acoustics.h>
+#include <sulfur/audio/physical.h>
+#include <sulfur/math/arithmetic.h>
 
 #include <math.h>
 #include <setjmp.h>
@@ -155,6 +157,156 @@ static void test_diffraction(void **state)
     assert_int_equal(sulfur_audio_acoustic_diffraction(0.1, 0.0, gains), SULFUR_STATUS_INVALID_ARGUMENT);
 }
 
+static void test_physical_bodies(void **state)
+{
+    (void)state;
+    sulfur_audio_elastic_material steel;
+    assert_int_equal(sulfur_audio_elastic_material_get_preset(SULFUR_AUDIO_ELASTIC_STEEL, &steel),
+                     SULFUR_STATUS_SUCCESS);
+    sulfur_audio_physical_body bar;
+    assert_int_equal(sulfur_audio_physical_body_from_bar(&steel, 0.5, 0.01, 4U, &bar), SULFUR_STATUS_SUCCESS);
+    double stiffness = sqrt(200e9 * 1e-4 / (12.0 * 7850.0));
+    double root = 4.730040744862704;
+    assert_int_equal(bar.mode_count, 4U);
+    assert_float_equal(bar.modes[0].frequency, root * root / (2.0 * SULFUR_MATH_PI_F64 * 0.25) * stiffness, 1e-9);
+    assert_float_equal(bar.modes[1].frequency / bar.modes[0].frequency, pow(2.5 * SULFUR_MATH_PI_F64 / root, 2.0),
+                       1e-9);
+    assert_float_equal(bar.modes[0].decay_seconds,
+                       log(1000.0) / (SULFUR_MATH_PI_F64 * bar.modes[0].frequency * steel.loss_factor), 1e-9);
+    float total = 0.0f;
+    for (uint32_t index = 0U; index < bar.mode_count; index++) {
+        total += bar.modes[index].amplitude;
+    }
+    assert_float_equal(total, 1.0f, 1e-6);
+    assert_true(bar.modes[0].amplitude > bar.modes[3].amplitude);
+    assert_int_equal(sulfur_audio_physical_body_validate(&bar), SULFUR_STATUS_SUCCESS);
+
+    sulfur_audio_physical_body plate;
+    assert_int_equal(sulfur_audio_physical_body_from_plate(&steel, 1.0, 1.0, 0.002, 4U, &plate),
+                     SULFUR_STATUS_SUCCESS);
+    assert_float_equal(plate.modes[1].frequency / plate.modes[0].frequency, 2.5, 1e-9);
+    assert_float_equal(plate.modes[2].frequency / plate.modes[0].frequency, 2.5, 1e-9);
+    assert_float_equal(plate.modes[3].frequency / plate.modes[0].frequency, 4.0, 1e-9);
+
+    double slow = 0.0;
+    double fast = 0.0;
+    assert_int_equal(sulfur_audio_elastic_contact_seconds(&steel, &steel, 0.01, 0.01, 1.0, &slow),
+                     SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_elastic_contact_seconds(&steel, &steel, 0.01, 0.01, 32.0, &fast),
+                     SULFUR_STATUS_SUCCESS);
+    assert_true(slow > 1e-6 && slow < 1e-3);
+    assert_float_equal(slow / fast, 2.0, 1e-9);
+
+    sulfur_audio_elastic_material broken = steel;
+    broken.poisson_ratio = 0.5;
+    assert_int_equal(sulfur_audio_physical_body_from_bar(&broken, 0.5, 0.01, 4U, &bar), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_audio_physical_body_from_plate(&steel, 1.0, 1.0, 0.002, 0U, &plate),
+                     SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_audio_elastic_material_get_preset((sulfur_audio_elastic_preset)0, &broken),
+                     SULFUR_STATUS_INVALID_ARGUMENT);
+    plate.modes[0].decay_seconds = 0.0;
+    assert_int_equal(sulfur_audio_physical_body_validate(&plate), SULFUR_STATUS_INVALID_ARGUMENT);
+}
+
+enum { PHYSICAL_RATE = 48000, PHYSICAL_FRAMES = 4800 };
+
+static sulfur_audio_format physical_format(void)
+{
+    return (sulfur_audio_format){.sample_type = SULFUR_AUDIO_SAMPLE_F32,
+                                 .layout = SULFUR_AUDIO_PLANAR,
+                                 .sample_rate = PHYSICAL_RATE,
+                                 .channel_count = 1U,
+                                 .channels = {SULFUR_AUDIO_CHANNEL_FRONT_CENTER}};
+}
+
+static void render_physical(sulfur_audio_physical_synth *synth, uint64_t frame, float *samples, size_t frames)
+{
+    sulfur_audio_buffer_view view = {.format = physical_format(), .planes = {samples}, .frames = frames};
+    assert_int_equal(sulfur_audio_physical_synth_render(synth, frame, &view), SULFUR_STATUS_SUCCESS);
+}
+
+static double window_peak(const float *samples, size_t first, size_t last)
+{
+    double peak = 0.0;
+    for (size_t index = first; index < last; index++) {
+        peak = fmax(peak, fabs(samples[index]));
+    }
+    return peak;
+}
+
+static void test_physical_synthesis(void **state)
+{
+    (void)state;
+    sulfur_audio_physical_body bell = {.mode_count = 1U, .modes = {{.frequency = 1000.0, .decay_seconds = 0.5,
+                                                                     .amplitude = 1.0f}}};
+    sulfur_audio_format format = physical_format();
+    sulfur_audio_physical_synth *synth = NULL;
+    assert_int_equal(sulfur_audio_physical_synth_create(&format, 2U, 4U, &synth), SULFUR_STATUS_SUCCESS);
+    sulfur_audio_physical_impact tap = {.speed = 1.0, .contact_seconds = 0.0, .gain = 1.0f};
+    assert_int_equal(sulfur_audio_physical_synth_strike(synth, 100U, &bell, &tap), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_physical_synth_strike(synth, 50U, &bell, &tap), SULFUR_STATUS_INVALID_RANGE);
+    static float samples[PHYSICAL_FRAMES * 30];
+    render_physical(synth, 0U, samples, PHYSICAL_FRAMES * 3U);
+    assert_float_equal(window_peak(samples, 0U, 100U), 0.0, 0.0);
+    size_t crossings = 0U;
+    for (size_t index = 101U; index < 4900U; index++) {
+        crossings += samples[index - 1U] < 0.0f && samples[index] >= 0.0f ? 1U : 0U;
+    }
+    assert_true(crossings >= 99U && crossings <= 101U);
+    double early = window_peak(samples, 100U, 2500U);
+    double late = window_peak(samples, 100U + 12000U, 2500U + 12000U);
+    assert_float_equal(early, 1.0, 0.02);
+    assert_float_equal(late / early, pow(10.0, -3.0 * 0.25 / 0.5), 0.003);
+    size_t active = 0U;
+    assert_int_equal(sulfur_audio_physical_synth_active_voices(synth, &active), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(active, 1U);
+    render_physical(synth, PHYSICAL_FRAMES * 3U, samples, PHYSICAL_FRAMES * 30U);
+    assert_int_equal(sulfur_audio_physical_synth_active_voices(synth, &active), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(active, 0U);
+
+    sulfur_audio_physical_impact soft = {.speed = 1.0, .contact_seconds = 0.0015, .gain = 1.0f};
+    uint64_t later = PHYSICAL_FRAMES * 33U;
+    assert_int_equal(sulfur_audio_physical_synth_strike(synth, later, &bell, &soft), SULFUR_STATUS_SUCCESS);
+    render_physical(synth, later, samples, PHYSICAL_FRAMES);
+    assert_true(window_peak(samples, 0U, PHYSICAL_FRAMES) < 1e-6);
+
+    sulfur_audio_physical_scrape drag = {.speed = 0.5, .roughness_meters = 0.001, .seconds = 0.05, .gain = 1.0f};
+    later += PHYSICAL_FRAMES;
+    assert_int_equal(sulfur_audio_physical_synth_scrape(synth, later, &bell, &drag), SULFUR_STATUS_SUCCESS);
+    sulfur_audio_sound *sound = NULL;
+    assert_int_equal(sulfur_audio_sound_create_generator(&format, sulfur_audio_physical_synth_generate, synth, &sound),
+                     SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_sound_start(sound, 0U), SULFUR_STATUS_SUCCESS);
+    sulfur_audio_buffer_view view = {.format = format, .planes = {samples}, .frames = PHYSICAL_FRAMES};
+    assert_int_equal(sulfur_audio_sound_render(sound, later, &view), SULFUR_STATUS_SUCCESS);
+    assert_true(window_peak(samples, 0U, PHYSICAL_FRAMES) > 1e-4);
+    sulfur_audio_sound_destroy(sound);
+
+    sulfur_audio_physical_synth_reset(synth);
+    for (uint64_t index = 0U; index < 4U; index++) {
+        assert_int_equal(sulfur_audio_physical_synth_strike(synth, index, &bell, &tap), SULFUR_STATUS_SUCCESS);
+    }
+    assert_int_equal(sulfur_audio_physical_synth_strike(synth, 9U, &bell, &tap), SULFUR_STATUS_RESOURCE_BUSY);
+    render_physical(synth, 0U, samples, 16U);
+    assert_int_equal(sulfur_audio_physical_synth_active_voices(synth, &active), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(active, 2U);
+    sulfur_audio_format stereo = format;
+    stereo.channel_count = 2U;
+    stereo.channels[1] = SULFUR_AUDIO_CHANNEL_FRONT_RIGHT;
+    stereo.channels[0] = SULFUR_AUDIO_CHANNEL_FRONT_LEFT;
+    float right[16];
+    sulfur_audio_buffer_view wide = {.format = stereo, .planes = {samples, right}, .frames = 16U};
+    assert_int_equal(sulfur_audio_physical_synth_render(synth, 16U, &wide), SULFUR_STATUS_UNSUPPORTED);
+    sulfur_audio_physical_impact reversed = {.speed = -1.0, .gain = 1.0f};
+    assert_int_equal(sulfur_audio_physical_synth_strike(synth, 20U, &bell, &reversed), SULFUR_STATUS_INVALID_ARGUMENT);
+    drag.roughness_meters = 0.0;
+    assert_int_equal(sulfur_audio_physical_synth_scrape(synth, 20U, &bell, &drag), SULFUR_STATUS_INVALID_ARGUMENT);
+    sulfur_audio_physical_synth_destroy(synth);
+    sulfur_audio_physical_synth *rejected = NULL;
+    assert_int_equal(sulfur_audio_physical_synth_create(&format, 0U, 4U, &rejected), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_null(rejected);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
@@ -163,6 +315,8 @@ int main(void)
         cmocka_unit_test(test_reverberation_time),
         cmocka_unit_test(test_refraction),
         cmocka_unit_test(test_diffraction),
+        cmocka_unit_test(test_physical_bodies),
+        cmocka_unit_test(test_physical_synthesis),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);
 }

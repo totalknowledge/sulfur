@@ -4061,6 +4061,38 @@ zone transmission on top of geometric occlusion at each update.
 Shapes are evaluated with `sulfur_sdf_eval_point_f64`, which belongs to
 native Math Geometry and needs no Vulkan context.
 
+### Procedural physical sound
+
+`sulfur/audio/physical.h` synthesises impacts and scraping from the
+vibration modes of a body. A `sulfur_audio_physical_body` lists up to
+`SULFUR_AUDIO_PHYSICAL_MAX_MODES` modes, each a frequency in hertz, a decay
+time to -60 dB in seconds and a relative amplitude.
+`sulfur_audio_physical_body_from_bar` fills the flexural modes of a free bar
+from Euler-Bernoulli beam theory, and `sulfur_audio_physical_body_from_plate`
+fills the modes of a simply supported rectangular plate from Kirchhoff plate
+theory, both in ascending frequency. Each mode decays in
+ln(1000) / (pi f eta) seconds for the material's loss factor eta, and the
+amplitudes sum to 1. A `sulfur_audio_elastic_material` gives Young's modulus
+in pascals, density in kg/m³, Poisson's ratio and loss factor;
+`sulfur_audio_elastic_material_get_preset` returns steel, aluminium, glass,
+oak, concrete or rubber. `sulfur_audio_elastic_contact_seconds` gives the
+Hertz contact time of a sphere of the given mass and radius striking a body
+at a speed in m/s.
+
+A `sulfur_audio_physical_synth` renders mono F32 planar audio at its
+format's rate, writing the same signal to every channel. `strike` schedules
+an impact at a frame: the excitation scales with speed and gain, and a
+nonzero `contact_seconds` rolls off modes whose period is shorter than the
+contact, so a soft strike sounds dull. `scrape` drives the modes for
+`seconds` with noise filtered at speed / roughness and scaled by the square
+root of speed. Events must be scheduled in frame order and fill a fixed
+queue; a full queue returns `SULFUR_STATUS_RESOURCE_BUSY`. Each event takes a
+voice, the oldest voice is reused when all are busy, modes at or above 0.45
+of the sample rate are skipped, and a voice ends once its level falls below
+-140 dB. `sulfur_audio_physical_synth_generate` is a generator callback for
+`sulfur_audio_sound_create_generator`, so impacts can play through any
+renderer element.
+
 ### PipeWire backend
 
 Link `//:sulfur_audio_pipewire`, include `<sulfur/audio/pipewire.h>`, and
