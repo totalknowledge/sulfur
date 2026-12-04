@@ -213,6 +213,101 @@ sulfur_status sulfur_scene_acoustic_geometry_transmission(const sulfur_scene_aco
     return SULFUR_STATUS_SUCCESS;
 }
 
+sulfur_scene_acoustic_occlusion_desc sulfur_scene_acoustic_occlusion_desc_default(void)
+{
+    return (sulfur_scene_acoustic_occlusion_desc){
+        .probe_count = 8U,
+        .probe_radius = 1.0,
+        .detour_gain = {1.0f, 0.8f, 0.6f, 0.45f, 0.3f, 0.2f},
+    };
+}
+
+static bool path_blocked(const sulfur_scene_acoustic_geometry *geometry, sulfur_vec3d from, sulfur_vec3d to)
+{
+    sulfur_vec3d offset = sulfur_vec3d_sub(to, from);
+    double span = sulfur_vec3d_length(offset);
+    if (span <= surface_tolerance) {
+        return false;
+    }
+    sulfur_rayd ray = {from, sulfur_vec3d_scale(offset, 1.0 / span)};
+    for (size_t index = 0U; index < geometry->triangle_count; index++) {
+        double distance = 0.0;
+        if (sulfur_ray_intersect_triangle_f64(ray, geometry->triangles[index].corners, &distance, NULL, NULL) &&
+            distance > surface_tolerance && distance < span - surface_tolerance) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void perpendicular_basis(sulfur_vec3d axis, sulfur_vec3d *first, sulfur_vec3d *second)
+{
+    sulfur_vec3d helper = fabs(axis.x) < 0.9 ? (sulfur_vec3d){1.0, 0.0, 0.0} : (sulfur_vec3d){0.0, 1.0, 0.0};
+    sulfur_vec3d_normalize(sulfur_vec3d_cross(axis, helper), first);
+    *second = sulfur_vec3d_cross(axis, *first);
+}
+
+static bool valid_occlusion_desc(const sulfur_scene_acoustic_occlusion_desc *desc)
+{
+    if (desc->probe_count == 0U || desc->probe_count > SULFUR_SCENE_ACOUSTIC_MAX_PROBES ||
+        !isfinite(desc->probe_radius) || desc->probe_radius <= 0.0) {
+        return false;
+    }
+    for (uint32_t band = 0U; band < SULFUR_AUDIO_ACOUSTIC_BANDS; band++) {
+        if (!isfinite(desc->detour_gain[band]) || desc->detour_gain[band] < 0.0f || desc->detour_gain[band] > 1.0f) {
+            return false;
+        }
+    }
+    return true;
+}
+
+sulfur_status sulfur_scene_acoustic_geometry_occlusion(const sulfur_scene_acoustic_geometry *geometry,
+                                                       sulfur_vec3d source, sulfur_vec3d listener,
+                                                       const sulfur_scene_acoustic_occlusion_desc *desc,
+                                                       sulfur_scene_acoustic_occlusion *occlusion)
+{
+    if (geometry == NULL || desc == NULL || occlusion == NULL || !valid_occlusion_desc(desc)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    sulfur_status status = sulfur_scene_acoustic_geometry_transmission(geometry, listener, source,
+                                                                       occlusion->transmission);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    occlusion->obstruction = 0.0f;
+    occlusion->occlusion = 0.0f;
+    for (uint32_t band = 0U; band < SULFUR_AUDIO_ACOUSTIC_BANDS; band++) {
+        occlusion->gains[band] = 1.0f;
+    }
+    if (!path_blocked(geometry, listener, source)) {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    sulfur_vec3d axis;
+    sulfur_vec3d first = {0.0, 0.0, 0.0};
+    sulfur_vec3d second = {0.0, 0.0, 0.0};
+    if (sulfur_vec3d_normalize(sulfur_vec3d_sub(source, listener), &axis) == SULFUR_STATUS_SUCCESS) {
+        perpendicular_basis(axis, &first, &second);
+    }
+    uint32_t open = 0U;
+    for (uint32_t probe = 0U; probe < desc->probe_count; probe++) {
+        double angle = 2.0 * SULFUR_MATH_PI_F64 * (double)probe / (double)desc->probe_count;
+        sulfur_vec3d offset = sulfur_vec3d_add(sulfur_vec3d_scale(first, desc->probe_radius * cos(angle)),
+                                               sulfur_vec3d_scale(second, desc->probe_radius * sin(angle)));
+        sulfur_vec3d detour = sulfur_vec3d_add(source, offset);
+        if (!path_blocked(geometry, listener, detour) && !path_blocked(geometry, detour, source)) {
+            open++;
+        }
+    }
+    float open_share = (float)open / (float)desc->probe_count;
+    occlusion->obstruction = 1.0f;
+    occlusion->occlusion = 1.0f - open_share;
+    for (uint32_t band = 0U; band < SULFUR_AUDIO_ACOUSTIC_BANDS; band++) {
+        float through = occlusion->transmission[band];
+        occlusion->gains[band] = through + (1.0f - through) * open_share * desc->detour_gain[band];
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
 sulfur_status sulfur_scene_acoustic_geometry_room(const sulfur_scene_acoustic_geometry *geometry,
                                                   sulfur_audio_acoustic_surface *surfaces, size_t surface_capacity,
                                                   sulfur_scene_acoustic_room *room)
