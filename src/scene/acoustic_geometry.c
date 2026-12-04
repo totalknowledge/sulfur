@@ -308,6 +308,105 @@ sulfur_status sulfur_scene_acoustic_geometry_occlusion(const sulfur_scene_acoust
     return SULFUR_STATUS_SUCCESS;
 }
 
+sulfur_scene_acoustic_ray_desc sulfur_scene_acoustic_ray_desc_default(void)
+{
+    return (sulfur_scene_acoustic_ray_desc){.ray_count = 4096U,
+                                            .max_order = 32U,
+                                            .listener_radius = 0.5,
+                                            .speed_of_sound = 343.0,
+                                            .bin_seconds = 0.01,
+                                            .bin_count = 200U};
+}
+
+static void deposit(const sulfur_scene_acoustic_ray_desc *desc, float *energies, double path,
+                    const float energy[SULFUR_AUDIO_ACOUSTIC_BANDS], double scale)
+{
+    double bin = floor(path / desc->speed_of_sound / desc->bin_seconds);
+    if (bin < 0.0 || bin >= (double)desc->bin_count) {
+        return;
+    }
+    float *slot = &energies[(size_t)bin * SULFUR_AUDIO_ACOUSTIC_BANDS];
+    for (uint32_t band = 0U; band < SULFUR_AUDIO_ACOUSTIC_BANDS; band++) {
+        slot[band] += (float)(energy[band] * scale);
+    }
+}
+
+static bool valid_ray_desc(const sulfur_scene_acoustic_ray_desc *desc)
+{
+    return desc->ray_count > 0U && isfinite(desc->listener_radius) && desc->listener_radius > 0.0 &&
+           isfinite(desc->speed_of_sound) && desc->speed_of_sound > 0.0 && isfinite(desc->bin_seconds) &&
+           desc->bin_seconds > 0.0 && desc->bin_count > 0U;
+}
+
+sulfur_status sulfur_scene_acoustic_geometry_trace_energy(const sulfur_scene_acoustic_geometry *geometry,
+                                                          sulfur_vec3d source, sulfur_vec3d listener,
+                                                          const sulfur_scene_acoustic_ray_desc *desc,
+                                                          float *energies)
+{
+    if (geometry == NULL || desc == NULL || energies == NULL || !valid_ray_desc(desc) || !finite_point(source) ||
+        !finite_point(listener)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    memset(energies, 0, desc->bin_count * SULFUR_AUDIO_ACOUSTIC_BANDS * sizeof(float));
+    double radius_squared = desc->listener_radius * desc->listener_radius;
+    double direct = sulfur_vec3d_length(sulfur_vec3d_sub(listener, source));
+    const float unit[SULFUR_AUDIO_ACOUSTIC_BANDS] = {1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f};
+    if (!path_blocked(geometry, source, listener)) {
+        double share = direct > desc->listener_radius ? radius_squared / (4.0 * direct * direct) : 1.0;
+        deposit(desc, energies, direct, unit, share);
+    }
+    double golden_angle = SULFUR_MATH_PI_F64 * (3.0 - sqrt(5.0));
+    for (uint32_t ray = 0U; ray < desc->ray_count; ray++) {
+        double height = 1.0 - 2.0 * ((double)ray + 0.5) / (double)desc->ray_count;
+        double ring = sqrt(fmax(0.0, 1.0 - height * height));
+        sulfur_vec3d direction = {ring * cos(golden_angle * ray), height, ring * sin(golden_angle * ray)};
+        sulfur_vec3d origin = source;
+        float energy[SULFUR_AUDIO_ACOUSTIC_BANDS];
+        for (uint32_t band = 0U; band < SULFUR_AUDIO_ACOUSTIC_BANDS; band++) {
+            energy[band] = 1.0f / (float)desc->ray_count;
+        }
+        double travelled = 0.0;
+        for (uint32_t order = 0U; order <= desc->max_order; order++) {
+            sulfur_scene_acoustic_hit hit;
+            bool found = false;
+            sulfur_scene_acoustic_geometry_trace(geometry, origin, direction, INFINITY, &hit, &found);
+            if (order > 0U) {
+                sulfur_vec3d toward = sulfur_vec3d_sub(listener, origin);
+                double along = sulfur_vec3d_dot(toward, direction);
+                double limit = found ? hit.distance : INFINITY;
+                if (along > 0.0 && along < limit &&
+                    sulfur_vec3d_length_sq(toward) - along * along <= radius_squared) {
+                    deposit(desc, energies, travelled + along, energy, 1.0);
+                }
+            }
+            if (!found) {
+                break;
+            }
+            travelled += hit.distance;
+            const sulfur_audio_acoustic_material *material = &geometry->materials[hit.material];
+            sulfur_vec3d offset = sulfur_vec3d_sub(listener, hit.point);
+            double distance = sulfur_vec3d_length(offset);
+            double facing = distance > 0.0 ? sulfur_vec3d_dot(offset, hit.normal) / distance : 0.0;
+            bool visible = facing > 0.0 && !path_blocked(geometry, hit.point, listener);
+            float diffuse[SULFUR_AUDIO_ACOUSTIC_BANDS];
+            for (uint32_t band = 0U; band < SULFUR_AUDIO_ACOUSTIC_BANDS; band++) {
+                float reflected = energy[band] * (1.0f - material->absorption[band]);
+                diffuse[band] = reflected * material->scattering[band];
+                energy[band] = reflected - diffuse[band];
+            }
+            if (visible) {
+                double share = distance > desc->listener_radius ? facing * radius_squared / (distance * distance)
+                                                                 : 1.0;
+                deposit(desc, energies, travelled + distance, diffuse, share);
+            }
+            direction = sulfur_vec3d_sub(direction,
+                                         sulfur_vec3d_scale(hit.normal, 2.0 * sulfur_vec3d_dot(direction, hit.normal)));
+            origin = hit.point;
+        }
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
 sulfur_status sulfur_scene_acoustic_geometry_room(const sulfur_scene_acoustic_geometry *geometry,
                                                   sulfur_audio_acoustic_surface *surfaces, size_t surface_capacity,
                                                   sulfur_scene_acoustic_room *room)

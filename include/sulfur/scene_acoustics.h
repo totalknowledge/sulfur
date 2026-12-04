@@ -47,6 +47,15 @@ typedef struct sulfur_scene_acoustic_occlusion {
     float gains[SULFUR_AUDIO_ACOUSTIC_BANDS];
 } sulfur_scene_acoustic_occlusion;
 
+typedef struct sulfur_scene_acoustic_ray_desc {
+    uint32_t ray_count;
+    uint32_t max_order;
+    double listener_radius;
+    double speed_of_sound;
+    double bin_seconds;
+    size_t bin_count;
+} sulfur_scene_acoustic_ray_desc;
+
 sulfur_status sulfur_scene_acoustic_geometry_create(const sulfur_audio_acoustic_material *materials,
                                                     size_t material_count, size_t triangle_capacity,
                                                     sulfur_scene_acoustic_geometry **geometry);
@@ -68,6 +77,11 @@ sulfur_status sulfur_scene_acoustic_geometry_occlusion(const sulfur_scene_acoust
                                                        sulfur_vec3d source, sulfur_vec3d listener,
                                                        const sulfur_scene_acoustic_occlusion_desc *desc,
                                                        sulfur_scene_acoustic_occlusion *occlusion);
+sulfur_scene_acoustic_ray_desc sulfur_scene_acoustic_ray_desc_default(void);
+sulfur_status sulfur_scene_acoustic_geometry_trace_energy(const sulfur_scene_acoustic_geometry *geometry,
+                                                          sulfur_vec3d source, sulfur_vec3d listener,
+                                                          const sulfur_scene_acoustic_ray_desc *desc,
+                                                          float *energies);
 sulfur_status sulfur_scene_acoustic_geometry_room(const sulfur_scene_acoustic_geometry *geometry,
                                                   sulfur_audio_acoustic_surface *surfaces, size_t surface_capacity,
                                                   sulfur_scene_acoustic_room *room);
