@@ -131,6 +131,30 @@ static void test_refraction(void **state)
     assert_int_equal(sulfur_audio_acoustic_refract(&air, &water, 2.0, &result), SULFUR_STATUS_INVALID_ARGUMENT);
 }
 
+static void test_diffraction(void **state)
+{
+    (void)state;
+    double difference = 0.0;
+    assert_int_equal(sulfur_audio_acoustic_path_difference((sulfur_vec3d){-3.0, 0.0, 0.0}, (sulfur_vec3d){0.0, 4.0, 0.0},
+                                                           (sulfur_vec3d){3.0, 0.0, 0.0}, &difference),
+                     SULFUR_STATUS_SUCCESS);
+    assert_float_equal(difference, 4.0, 1e-12);
+    float gains[SULFUR_AUDIO_ACOUSTIC_BANDS];
+    assert_int_equal(sulfur_audio_acoustic_diffraction(0.1, 343.0, gains), SULFUR_STATUS_SUCCESS);
+    double fresnel = 2.0 * 0.1 * 125.0 / 343.0;
+    assert_float_equal(gains[0], pow(10.0, -10.0 * log10(3.0 + 20.0 * fresnel) / 20.0), 1e-6);
+    for (uint32_t band = 1U; band < SULFUR_AUDIO_ACOUSTIC_BANDS; band++) {
+        assert_true(gains[band] < gains[band - 1U]);
+    }
+    assert_int_equal(sulfur_audio_acoustic_diffraction(100.0, 343.0, gains), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(gains[5], pow(10.0, -24.0 / 20.0), 1e-6);
+    assert_int_equal(sulfur_audio_acoustic_diffraction(0.0, 343.0, gains), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(gains[0], pow(10.0, -10.0 * log10(3.0) / 20.0), 1e-6);
+    assert_int_equal(sulfur_audio_acoustic_diffraction(-1.0, 343.0, gains), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(gains[0], 1.0f, 0.0f);
+    assert_int_equal(sulfur_audio_acoustic_diffraction(0.1, 0.0, gains), SULFUR_STATUS_INVALID_ARGUMENT);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
@@ -138,6 +162,7 @@ int main(void)
         cmocka_unit_test(test_reflection_energy),
         cmocka_unit_test(test_reverberation_time),
         cmocka_unit_test(test_refraction),
+        cmocka_unit_test(test_diffraction),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);
 }

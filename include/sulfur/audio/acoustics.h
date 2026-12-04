@@ -57,6 +57,10 @@ typedef struct sulfur_audio_acoustic_refraction {
 sulfur_status sulfur_audio_acoustic_refract(const sulfur_audio_acoustic_medium *incident,
                                             const sulfur_audio_acoustic_medium *transmitted, double incident_angle,
                                             sulfur_audio_acoustic_refraction *refraction);
+sulfur_status sulfur_audio_acoustic_path_difference(sulfur_vec3d source, sulfur_vec3d edge, sulfur_vec3d listener,
+                                                    double *difference);
+sulfur_status sulfur_audio_acoustic_diffraction(double path_difference, double speed_of_sound,
+                                                float gains[SULFUR_AUDIO_ACOUSTIC_BANDS]);
 sulfur_status sulfur_audio_acoustic_band_frequency(uint32_t band, double *hertz);
 sulfur_audio_acoustic_material sulfur_audio_acoustic_material_default(void);
 sulfur_status sulfur_audio_acoustic_material_validate(const sulfur_audio_acoustic_material *material);
