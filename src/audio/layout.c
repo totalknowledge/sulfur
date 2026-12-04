@@ -7,13 +7,28 @@
 typedef struct standard_layout_speakers {
     sulfur_audio_standard_layout standard;
     uint32_t speaker_count;
-    sulfur_audio_speaker speakers[12];
+    sulfur_audio_speaker speakers[24];
 } standard_layout_speakers;
 
 #define LEFT_FRONT {SULFUR_AUDIO_CHANNEL_FRONT_LEFT, 30.0, 0.0}
 #define RIGHT_FRONT {SULFUR_AUDIO_CHANNEL_FRONT_RIGHT, -30.0, 0.0}
 #define CENTER {SULFUR_AUDIO_CHANNEL_FRONT_CENTER, 0.0, 0.0}
 #define LOW_FREQUENCY {SULFUR_AUDIO_CHANNEL_LOW_FREQUENCY, 0.0, 0.0}
+#define SIDE_LEFT_90 {SULFUR_AUDIO_CHANNEL_SIDE_LEFT, 90.0, 0.0}
+#define SIDE_RIGHT_90 {SULFUR_AUDIO_CHANNEL_SIDE_RIGHT, -90.0, 0.0}
+#define BACK_LEFT_135 {SULFUR_AUDIO_CHANNEL_BACK_LEFT, 135.0, 0.0}
+#define BACK_RIGHT_135 {SULFUR_AUDIO_CHANNEL_BACK_RIGHT, -135.0, 0.0}
+#define TOP_FRONT_LEFT_45 {SULFUR_AUDIO_CHANNEL_TOP_FRONT_LEFT, 45.0, 30.0}
+#define TOP_FRONT_RIGHT_45 {SULFUR_AUDIO_CHANNEL_TOP_FRONT_RIGHT, -45.0, 30.0}
+#define TOP_BACK_LEFT_135 {SULFUR_AUDIO_CHANNEL_TOP_BACK_LEFT, 135.0, 30.0}
+#define TOP_BACK_RIGHT_135 {SULFUR_AUDIO_CHANNEL_TOP_BACK_RIGHT, -135.0, 30.0}
+#define FRONT_LEFT_WIDE {SULFUR_AUDIO_CHANNEL_FRONT_LEFT_WIDE, 60.0, 0.0}
+#define FRONT_RIGHT_WIDE {SULFUR_AUDIO_CHANNEL_FRONT_RIGHT_WIDE, -60.0, 0.0}
+#define TOP_SIDE_LEFT {SULFUR_AUDIO_CHANNEL_TOP_SIDE_LEFT, 90.0, 30.0}
+#define TOP_SIDE_RIGHT {SULFUR_AUDIO_CHANNEL_TOP_SIDE_RIGHT, -90.0, 30.0}
+#define TOP_CENTER {SULFUR_AUDIO_CHANNEL_TOP_CENTER, 0.0, 90.0}
+#define BOTTOM_FRONT_LEFT {SULFUR_AUDIO_CHANNEL_BOTTOM_FRONT_LEFT, 45.0, -30.0}
+#define BOTTOM_FRONT_RIGHT {SULFUR_AUDIO_CHANNEL_BOTTOM_FRONT_RIGHT, -45.0, -30.0}
 
 static const standard_layout_speakers standard_layouts[] = {
     {SULFUR_AUDIO_LAYOUT_MONO, 1U, {CENTER}},
@@ -55,6 +70,25 @@ static const standard_layout_speakers standard_layouts[] = {
       {SULFUR_AUDIO_CHANNEL_BACK_RIGHT, -135.0, 0.0}, {SULFUR_AUDIO_CHANNEL_TOP_FRONT_LEFT, 45.0, 30.0},
       {SULFUR_AUDIO_CHANNEL_TOP_FRONT_RIGHT, -45.0, 30.0}, {SULFUR_AUDIO_CHANNEL_TOP_BACK_LEFT, 135.0, 30.0},
       {SULFUR_AUDIO_CHANNEL_TOP_BACK_RIGHT, -135.0, 30.0}}},
+    {SULFUR_AUDIO_LAYOUT_9_1_6,
+     16U,
+     {FRONT_LEFT_WIDE, FRONT_RIGHT_WIDE, CENTER, LOW_FREQUENCY, BACK_LEFT_135, BACK_RIGHT_135, LEFT_FRONT,
+      RIGHT_FRONT, SIDE_LEFT_90, SIDE_RIGHT_90, TOP_FRONT_LEFT_45, TOP_FRONT_RIGHT_45, TOP_BACK_LEFT_135,
+      TOP_BACK_RIGHT_135, TOP_SIDE_LEFT, TOP_SIDE_RIGHT}},
+    {SULFUR_AUDIO_LAYOUT_7_1_5_4,
+     17U,
+     {LEFT_FRONT, RIGHT_FRONT, CENTER, LOW_FREQUENCY, SIDE_LEFT_90, SIDE_RIGHT_90, BACK_LEFT_135, BACK_RIGHT_135,
+      TOP_FRONT_LEFT_45, TOP_FRONT_RIGHT_45, TOP_CENTER, TOP_BACK_LEFT_135, TOP_BACK_RIGHT_135, BOTTOM_FRONT_LEFT,
+      BOTTOM_FRONT_RIGHT, {SULFUR_AUDIO_CHANNEL_BOTTOM_BACK_LEFT, 135.0, -30.0},
+      {SULFUR_AUDIO_CHANNEL_BOTTOM_BACK_RIGHT, -135.0, -30.0}}},
+    {SULFUR_AUDIO_LAYOUT_22_2,
+     24U,
+     {FRONT_LEFT_WIDE, FRONT_RIGHT_WIDE, CENTER, LOW_FREQUENCY, BACK_LEFT_135, BACK_RIGHT_135, LEFT_FRONT,
+      RIGHT_FRONT, {SULFUR_AUDIO_CHANNEL_BACK_CENTER, 180.0, 0.0}, {SULFUR_AUDIO_CHANNEL_LOW_FREQUENCY_2, 0.0, 0.0},
+      SIDE_LEFT_90, SIDE_RIGHT_90, TOP_FRONT_LEFT_45, TOP_FRONT_RIGHT_45,
+      {SULFUR_AUDIO_CHANNEL_TOP_FRONT_CENTER, 0.0, 30.0}, TOP_CENTER, TOP_BACK_LEFT_135, TOP_BACK_RIGHT_135,
+      TOP_SIDE_LEFT, TOP_SIDE_RIGHT, {SULFUR_AUDIO_CHANNEL_TOP_BACK_CENTER, 180.0, 30.0},
+      {SULFUR_AUDIO_CHANNEL_BOTTOM_FRONT_CENTER, 0.0, -30.0}, BOTTOM_FRONT_LEFT, BOTTOM_FRONT_RIGHT}},
 };
 
 static const sulfur_audio_speaker nominal_directions[] = {
@@ -81,6 +115,11 @@ static const sulfur_audio_speaker nominal_directions[] = {
     {SULFUR_AUDIO_CHANNEL_TOP_SIDE_LEFT, 90.0, 30.0},
     {SULFUR_AUDIO_CHANNEL_TOP_SIDE_RIGHT, -90.0, 30.0},
     {SULFUR_AUDIO_CHANNEL_LOW_FREQUENCY_2, 0.0, 0.0},
+    {SULFUR_AUDIO_CHANNEL_BOTTOM_FRONT_CENTER, 0.0, -30.0},
+    BOTTOM_FRONT_LEFT,
+    BOTTOM_FRONT_RIGHT,
+    {SULFUR_AUDIO_CHANNEL_BOTTOM_BACK_LEFT, 135.0, -30.0},
+    {SULFUR_AUDIO_CHANNEL_BOTTOM_BACK_RIGHT, -135.0, -30.0},
 };
 
 static const size_t standard_layout_count = sizeof(standard_layouts) / sizeof(standard_layouts[0]);
@@ -180,11 +219,11 @@ sulfur_status sulfur_audio_layout_validate(const sulfur_audio_layout *layout)
     if (layout == NULL || layout->speaker_count == 0U || layout->speaker_count > SULFUR_AUDIO_MAX_CHANNELS) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    bool seen[SULFUR_AUDIO_CHANNEL_LOW_FREQUENCY_2 + 1] = {0};
+    bool seen[SULFUR_AUDIO_CHANNEL_BOTTOM_BACK_RIGHT + 1] = {0};
     for (uint32_t index = 0U; index < layout->speaker_count; index++) {
         const sulfur_audio_speaker *speaker = &layout->speakers[index];
         if (speaker->channel <= SULFUR_AUDIO_CHANNEL_UNPOSITIONED ||
-            speaker->channel > SULFUR_AUDIO_CHANNEL_LOW_FREQUENCY_2 || seen[speaker->channel] ||
+            speaker->channel > SULFUR_AUDIO_CHANNEL_BOTTOM_BACK_RIGHT || seen[speaker->channel] ||
             !isfinite(speaker->azimuth_degrees) || !isfinite(speaker->elevation_degrees) ||
             speaker->elevation_degrees < -90.0 || speaker->elevation_degrees > 90.0) {
             return SULFUR_STATUS_INVALID_ARGUMENT;
@@ -323,6 +362,71 @@ static void pan_layer(layer_speaker *speakers, uint32_t count, double azimuth, d
     gains[speakers[widest_gap_end].index] += (float)weight;
 }
 
+enum {
+    FRONTAL_LAYER_HALF_WIDTH_DEGREES = 45,
+    POLAR_LAYER_DEGREES = 80,
+};
+
+static bool frontal_layer(const layer_speaker *speakers, const speaker_layer *layer)
+{
+    if (fabs(layer->elevation) >= POLAR_LAYER_DEGREES) {
+        return false;
+    }
+    if (layer->count == 1U) {
+        return true;
+    }
+    double sorted[SULFUR_AUDIO_MAX_CHANNELS];
+    for (uint32_t index = 0U; index < layer->count; index++) {
+        double azimuth = speakers[layer->first + index].azimuth;
+        uint32_t position = index;
+        while (position > 0U && sorted[position - 1U] > azimuth) {
+            sorted[position] = sorted[position - 1U];
+            position--;
+        }
+        sorted[position] = azimuth;
+    }
+    double widest_gap = sorted[0] + 360.0 - sorted[layer->count - 1U];
+    for (uint32_t index = 1U; index < layer->count; index++) {
+        widest_gap = fmax(widest_gap, sorted[index] - sorted[index - 1U]);
+    }
+    return widest_gap >= 180.0;
+}
+
+static double toward_complete_layer(const layer_speaker *speakers, const speaker_layer *layers, uint32_t layer_count,
+                                    double azimuth, double elevation)
+{
+    uint32_t main = 0U;
+    for (uint32_t index = 1U; index < layer_count; index++) {
+        if (fabs(layers[index].elevation) < fabs(layers[main].elevation)) {
+            main = index;
+        }
+    }
+    uint32_t outer = main;
+    uint32_t neighbour = main;
+    if (elevation > layers[main].elevation && main + 1U < layer_count) {
+        outer = main + 1U;
+        while (outer + 1U < layer_count && layers[outer].elevation < elevation) {
+            outer++;
+        }
+        neighbour = outer - 1U;
+    } else if (elevation < layers[main].elevation && main > 0U) {
+        outer = main - 1U;
+        while (outer > 0U && layers[outer].elevation > elevation) {
+            outer--;
+        }
+        neighbour = outer + 1U;
+    }
+    if (outer == main || !frontal_layer(speakers, &layers[outer])) {
+        return elevation;
+    }
+    double off_front = fabs(azimuth) - FRONTAL_LAYER_HALF_WIDTH_DEGREES;
+    if (off_front <= 0.0) {
+        return elevation;
+    }
+    double share = off_front / (180.0 - FRONTAL_LAYER_HALF_WIDTH_DEGREES);
+    return elevation + (layers[neighbour].elevation - elevation) * share;
+}
+
 sulfur_status sulfur_audio_layout_pan(const sulfur_audio_layout *layout, double azimuth_degrees,
                                       double elevation_degrees, float gains[SULFUR_AUDIO_MAX_CHANNELS])
 {
@@ -364,8 +468,9 @@ sulfur_status sulfur_audio_layout_pan(const sulfur_audio_layout *layout, double 
             layers[layer_count++] = (speaker_layer){elevations[index], index, 1U};
         }
     }
-    double elevation = fmin(fmax(elevation_degrees, -90.0), 90.0);
     double azimuth = wrap_half_turn(azimuth_degrees);
+    double elevation = toward_complete_layer(by_elevation, layers, layer_count, azimuth,
+                                             fmin(fmax(elevation_degrees, -90.0), 90.0));
     if (elevation <= layers[0].elevation || layer_count == 1U) {
         pan_layer(&by_elevation[layers[0].first], layers[0].count, azimuth, 1.0, gains);
         return SULFUR_STATUS_SUCCESS;

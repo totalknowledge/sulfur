@@ -97,7 +97,7 @@ static void test_format_validation(void **state)
     invalid.channels[1] = SULFUR_AUDIO_CHANNEL_FRONT_LEFT;
     assert_int_equal(sulfur_audio_format_validate(&invalid), SULFUR_STATUS_INVALID_ARGUMENT);
     invalid = format;
-    invalid.channels[1] = (sulfur_audio_channel)(SULFUR_AUDIO_CHANNEL_LOW_FREQUENCY_2 + 1);
+    invalid.channels[1] = (sulfur_audio_channel)(SULFUR_AUDIO_CHANNEL_BOTTOM_BACK_RIGHT + 1);
     assert_int_equal(sulfur_audio_format_validate(&invalid), SULFUR_STATUS_INVALID_ARGUMENT);
 
     sulfur_audio_format ambisonic = {

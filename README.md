@@ -2918,8 +2918,8 @@ position each. Sample types are `U8`, `S16`, `S24` (three packed bytes),
 `S24_32` (24 bits sign-extended in 32), `S32`, `F32` and `F64`, all in native
 byte order. Integer samples map to the range -1 to 1 by dividing by 2 to the
 power of the bit depth minus one; `U8` is offset by 128. The positions cover
-the speaker layouts used by IAMF and OAR, up to 9.1.6 with wide and top-side
-speakers and a second LFE. `SULFUR_AUDIO_CHANNEL_UNPOSITIONED` marks channels
+the speaker layouts used by IAMF and OAR, up to 22.2 with wide, top-side and
+bottom speakers and a second LFE. `SULFUR_AUDIO_CHANNEL_UNPOSITIONED` marks channels
 without a speaker position, such as Ambisonics components or discrete
 outputs, and may repeat. Other positions may appear once.
 `sulfur_audio_format_validate`, `sulfur_audio_format_equal`,
@@ -3425,6 +3425,13 @@ ITU-R BS.2051 directions that OAR uses:
 | `7_1` | L, R, C, LFE, side at ±90° and back at ±135° |
 | `7_1_2` | 7.1 and top front at ±45°, 30° up |
 | `7_1_4` | 7.1.2 and top back at ±135°, 30° up |
+| `9_1_6` | wide at ±60°, L/R at ±30°, C, LFE, side at ±90°, back at ±135°, and top front at ±45°, top side at ±90° and top back at ±135°, 30° up |
+| `7_1_5_4` | 7.1.4, top center straight up, and bottom front at ±45° and bottom back at ±135°, 30° down |
+| `22_2` | 9.1.6 with back center at 180°, a second LFE, top front center and top back center 30° up, top center, and bottom front center and bottom front at ±45°, 30° down |
+
+The 9.1.6 and 22.2 orders follow IAMF: the wide pair comes first, as IAMF's
+FL and FR, and the ±30° pair takes IAMF's FLc and FRc places. The 7.1.5.4
+bottom speakers sit 30° down at the azimuths of the layers above them.
 
 The low-frequency channels carry no direction; check one with
 `sulfur_audio_layout_is_low_frequency`. `sulfur_audio_layout_fill_format`
@@ -3474,6 +3481,20 @@ between the two adjacent speakers with 2D vector base amplitude panning
 front pair of 5.1.2, a source behind is mirrored to the front and a source
 outside the arc snaps to the nearest end speaker. Sources above or below
 every layer use the nearest layer. LFE speakers always receive 0.
+
+Layers that cover only the front, such as the top front pair of 7.1.2 or the
+bottom front speakers of 22.2, follow the OAR rule for asymmetric layers.
+Within 45° of straight ahead a source keeps its elevation. Further round, its
+elevation moves toward the neighbouring layer in proportion to how far past
+45° it is, until a source straight behind plays entirely in that layer, so a
+source above and behind a 7.1.2 listener comes from the back surrounds
+instead of the front heights. A layer straight up or down, such as the top
+center speaker, is never asymmetric.
+
+A channel-based element with top back channels rendered to a layout with top
+front speakers but no top back ones uses the OAR height downmix: each top
+back channel joins the top front speaker on its side at 0.707, so 7.1.4 plays
+on 7.1.2 as `Ltf2 = Ltf4 + 0.707 × Ltb`.
 
 ### Listeners and spatial coordinates
 
@@ -3630,7 +3651,9 @@ not reported.
 Playback uses a `pw_stream` that connects to the default sink, or to the
 selected device through `target.object`, and offers exactly the stream
 format, so PipeWire converts and resamples for the device. Unpositioned
-channels become `AUX0` and onward. The stream processes on PipeWire's
+channels become `AUX0` and onward. The bottom front center, left and right
+positions become PipeWire's `BC`, `BLC` and `BRC`; PipeWire has no bottom
+back positions, so those channels become auxiliary channels too. The stream processes on PipeWire's
 real-time data thread and pulls frames from the generic Audio queue. Each
 context runs its PipeWire main loop on its own thread, so streams keep
 receiving PipeWire control messages between Sulfur calls. Sulfur calls take

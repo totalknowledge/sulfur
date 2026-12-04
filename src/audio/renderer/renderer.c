@@ -182,6 +182,24 @@ static bool matching_speaker(const sulfur_audio_layout *layout, sulfur_audio_cha
     return false;
 }
 
+static const float top_back_fold_gain = 0.707f;
+
+static bool folds_into_top_front(const sulfur_audio_layout *output, sulfur_audio_channel channel, uint32_t *speaker)
+{
+    uint32_t unused = 0U;
+    if (matching_speaker(output, SULFUR_AUDIO_CHANNEL_TOP_BACK_LEFT, &unused) ||
+        matching_speaker(output, SULFUR_AUDIO_CHANNEL_TOP_BACK_RIGHT, &unused)) {
+        return false;
+    }
+    if (channel == SULFUR_AUDIO_CHANNEL_TOP_BACK_LEFT) {
+        return matching_speaker(output, SULFUR_AUDIO_CHANNEL_TOP_FRONT_LEFT, speaker);
+    }
+    if (channel == SULFUR_AUDIO_CHANNEL_TOP_BACK_RIGHT) {
+        return matching_speaker(output, SULFUR_AUDIO_CHANNEL_TOP_FRONT_RIGHT, speaker);
+    }
+    return false;
+}
+
 static void channel_gains(const sulfur_audio_layout *output, const sulfur_audio_speaker *input,
                           float gains[SULFUR_AUDIO_MAX_CHANNELS])
 {
@@ -189,6 +207,11 @@ static void channel_gains(const sulfur_audio_layout *output, const sulfur_audio_
     if (matching_speaker(output, input->channel, &speaker)) {
         memset(gains, 0, output->speaker_count * sizeof(gains[0]));
         gains[speaker] = 1.0f;
+        return;
+    }
+    if (folds_into_top_front(output, input->channel, &speaker)) {
+        memset(gains, 0, output->speaker_count * sizeof(gains[0]));
+        gains[speaker] = top_back_fold_gain;
         return;
     }
     if (sulfur_audio_layout_is_low_frequency(input)) {

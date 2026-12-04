@@ -1299,7 +1299,7 @@ static void test_layout_panning(void **state)
     assert_pan(SULFUR_AUDIO_LAYOUT_5_1_2, 0.0, 15.0,
                (float[]){0, 0, half_power, 0, 0, 0, 0.5f, 0.5f});
     assert_pan(SULFUR_AUDIO_LAYOUT_5_1_2, 180.0, 30.0,
-               (float[]){0, 0, 0, 0, 0, 0, half_power, half_power});
+               (float[]){0, 0, 0, 0, half_power, half_power, 0, 0});
 
     sulfur_audio_layout stereo = standard_layout(SULFUR_AUDIO_LAYOUT_STEREO);
     float gains[SULFUR_AUDIO_MAX_CHANNELS];

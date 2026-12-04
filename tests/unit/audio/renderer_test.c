@@ -293,12 +293,170 @@ static void test_motion_contract(void **state)
     sulfur_audio_sound_destroy(first);
 }
 
+static void assert_speaker(const sulfur_audio_layout *layout, uint32_t index, sulfur_audio_channel channel,
+                           double azimuth, double elevation)
+{
+    assert_int_equal(layout->speakers[index].channel, channel);
+    assert_float_equal(layout->speakers[index].azimuth_degrees, azimuth, 0.0);
+    assert_float_equal(layout->speakers[index].elevation_degrees, elevation, 0.0);
+}
+
+static uint32_t speaker_index(const sulfur_audio_layout *layout, sulfur_audio_channel channel)
+{
+    for (uint32_t index = 0U; index < layout->speaker_count; index++) {
+        if (layout->speakers[index].channel == channel) {
+            return index;
+        }
+    }
+    fail();
+    return 0U;
+}
+
+static void pan_gains(sulfur_audio_standard_layout standard, double azimuth, double elevation,
+                      float gains[SULFUR_AUDIO_MAX_CHANNELS])
+{
+    sulfur_audio_layout layout = standard_layout(standard);
+    assert_int_equal(sulfur_audio_layout_pan(&layout, azimuth, elevation, gains), SULFUR_STATUS_SUCCESS);
+    double power = 0.0;
+    for (uint32_t speaker = 0U; speaker < layout.speaker_count; speaker++) {
+        power += (double)gains[speaker] * gains[speaker];
+    }
+    assert_float_equal(power, 1.0, 1e-5);
+}
+
+static void test_immersive_layouts(void **state)
+{
+    (void)state;
+    sulfur_audio_layout layout = standard_layout(SULFUR_AUDIO_LAYOUT_9_1_6);
+    assert_int_equal(layout.speaker_count, 16U);
+    assert_speaker(&layout, 0U, SULFUR_AUDIO_CHANNEL_FRONT_LEFT_WIDE, 60.0, 0.0);
+    assert_speaker(&layout, 6U, SULFUR_AUDIO_CHANNEL_FRONT_LEFT, 30.0, 0.0);
+    assert_speaker(&layout, 15U, SULFUR_AUDIO_CHANNEL_TOP_SIDE_RIGHT, -90.0, 30.0);
+    layout = standard_layout(SULFUR_AUDIO_LAYOUT_7_1_5_4);
+    assert_int_equal(layout.speaker_count, 17U);
+    assert_speaker(&layout, 10U, SULFUR_AUDIO_CHANNEL_TOP_CENTER, 0.0, 90.0);
+    assert_speaker(&layout, 16U, SULFUR_AUDIO_CHANNEL_BOTTOM_BACK_RIGHT, -135.0, -30.0);
+    layout = standard_layout(SULFUR_AUDIO_LAYOUT_22_2);
+    assert_int_equal(layout.speaker_count, 24U);
+    assert_speaker(&layout, 9U, SULFUR_AUDIO_CHANNEL_LOW_FREQUENCY_2, 0.0, 0.0);
+    assert_speaker(&layout, 21U, SULFUR_AUDIO_CHANNEL_BOTTOM_FRONT_CENTER, 0.0, -30.0);
+    assert_true(sulfur_audio_layout_is_low_frequency(&layout.speakers[3]));
+    assert_true(sulfur_audio_layout_is_low_frequency(&layout.speakers[9]));
+
+    sulfur_audio_format format = {.sample_type = SULFUR_AUDIO_SAMPLE_F32,
+                                  .layout = SULFUR_AUDIO_INTERLEAVED,
+                                  .sample_rate = SAMPLE_RATE};
+    assert_int_equal(sulfur_audio_layout_fill_format(&layout, &format), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_format_validate(&format), SULFUR_STATUS_SUCCESS);
+    sulfur_audio_layout round_trip;
+    assert_int_equal(sulfur_audio_layout_from_format(&format, &round_trip), SULFUR_STATUS_SUCCESS);
+    assert_memory_equal(&round_trip.speakers, &layout.speakers, layout.speaker_count * sizeof(layout.speakers[0]));
+
+    float gains[SULFUR_AUDIO_MAX_CHANNELS];
+    pan_gains(SULFUR_AUDIO_LAYOUT_22_2, 0.0, -30.0, gains);
+    assert_float_equal(gains[21], 1.0f, 1e-6);
+    pan_gains(SULFUR_AUDIO_LAYOUT_22_2, 0.0, 90.0, gains);
+    assert_float_equal(gains[15], 1.0f, 1e-6);
+    pan_gains(SULFUR_AUDIO_LAYOUT_7_1_5_4, 135.0, -30.0, gains);
+    assert_float_equal(gains[15], 1.0f, 1e-6);
+    pan_gains(SULFUR_AUDIO_LAYOUT_7_1_5_4, 135.0, -60.0, gains);
+    assert_float_equal(gains[15], 1.0f, 1e-6);
+    pan_gains(SULFUR_AUDIO_LAYOUT_7_1_5_4, 135.0, -15.0, gains);
+    assert_float_equal(gains[6], 0.70710678f, 1e-5);
+    assert_float_equal(gains[15], 0.70710678f, 1e-5);
+}
+
+static void test_frontal_height_layers(void **state)
+{
+    (void)state;
+    float gains[SULFUR_AUDIO_MAX_CHANNELS];
+    pan_gains(SULFUR_AUDIO_LAYOUT_7_1_2, 45.0, 30.0, gains);
+    assert_float_equal(gains[8], 1.0f, 1e-6);
+    pan_gains(SULFUR_AUDIO_LAYOUT_7_1_2, -30.0, 30.0, gains);
+    assert_float_equal(gains[8] * gains[8] + gains[9] * gains[9], 1.0f, 1e-5);
+    pan_gains(SULFUR_AUDIO_LAYOUT_7_1_2, 180.0, 30.0, gains);
+    assert_float_equal(gains[6], 0.70710678f, 1e-5);
+    assert_float_equal(gains[7], 0.70710678f, 1e-5);
+    assert_float_equal(gains[8], 0.0f, 1e-6);
+    pan_gains(SULFUR_AUDIO_LAYOUT_7_1_2, 135.0, 30.0, gains);
+    double top = (double)gains[8] * gains[8] + (double)gains[9] * gains[9];
+    double expected_elevation = 30.0 * (1.0 - 90.0 / 135.0);
+    assert_float_equal(top, pow(sin(expected_elevation / 30.0 * pi / 2.0), 2.0), 1e-5);
+    assert_float_equal(gains[6], cos(expected_elevation / 30.0 * pi / 2.0), 1e-5);
+    pan_gains(SULFUR_AUDIO_LAYOUT_7_1_4, 135.0, 30.0, gains);
+    assert_float_equal(gains[10], 1.0f, 1e-6);
+    pan_gains(SULFUR_AUDIO_LAYOUT_22_2, 180.0, -30.0, gains);
+    assert_float_equal(gains[8], 1.0f, 1e-6);
+    pan_gains(SULFUR_AUDIO_LAYOUT_22_2, 180.0, 90.0, gains);
+    assert_float_equal(gains[15], 1.0f, 1e-6);
+}
+
+static void test_height_downmix(void **state)
+{
+    (void)state;
+    sulfur_audio_layout source_layout = standard_layout(SULFUR_AUDIO_LAYOUT_7_1_4);
+    sulfur_audio_layout target_layout = standard_layout(SULFUR_AUDIO_LAYOUT_7_1_2);
+    static float samples[12 * 1024];
+    for (uint32_t channel = 0U; channel < 12U; channel++) {
+        for (size_t frame = 0U; frame < 1024U; frame++) {
+            samples[channel * 1024U + frame] = (float)(channel + 1U) / 16.0f;
+        }
+    }
+    sulfur_audio_format format = planar_format(12U);
+    assert_int_equal(sulfur_audio_layout_fill_format(&source_layout, &format), SULFUR_STATUS_SUCCESS);
+    sulfur_audio_sound *bed = samples_sound(&format, samples, 1024U);
+    sulfur_audio_element *element = NULL;
+    assert_int_equal(sulfur_audio_element_create_channel_based(bed, &element), SULFUR_STATUS_SUCCESS);
+    sulfur_audio_renderer *renderer = NULL;
+    assert_int_equal(sulfur_audio_renderer_create(&target_layout, SAMPLE_RATE, 1U, &renderer),
+                     SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_renderer_add(renderer, element), SULFUR_STATUS_SUCCESS);
+    static float output[10 * BLOCK_FRAMES];
+    render_planar(renderer, 0U, output, BLOCK_FRAMES);
+    for (uint32_t speaker = 0U; speaker < 8U; speaker++) {
+        assert_float_equal(output[speaker * BLOCK_FRAMES], (float)(speaker + 1U) / 16.0f, 1e-6);
+    }
+    assert_float_equal(output[8U * BLOCK_FRAMES], (9.0f + 0.707f * 11.0f) / 16.0f, 1e-6);
+    assert_float_equal(output[9U * BLOCK_FRAMES], (10.0f + 0.707f * 12.0f) / 16.0f, 1e-6);
+    sulfur_audio_renderer_destroy(renderer);
+
+    sulfur_audio_layout tall = standard_layout(SULFUR_AUDIO_LAYOUT_22_2);
+    static float tall_samples[24 * 1024];
+    memset(tall_samples, 0, sizeof(tall_samples));
+    uint32_t second_bass = speaker_index(&tall, SULFUR_AUDIO_CHANNEL_LOW_FREQUENCY_2);
+    uint32_t bottom = speaker_index(&tall, SULFUR_AUDIO_CHANNEL_BOTTOM_FRONT_CENTER);
+    for (size_t frame = 0U; frame < 1024U; frame++) {
+        tall_samples[second_bass * 1024U + frame] = 0.25f;
+        tall_samples[bottom * 1024U + frame] = 0.5f;
+    }
+    sulfur_audio_format tall_format = planar_format(24U);
+    assert_int_equal(sulfur_audio_layout_fill_format(&tall, &tall_format), SULFUR_STATUS_SUCCESS);
+    sulfur_audio_sound *tall_bed = samples_sound(&tall_format, tall_samples, 1024U);
+    sulfur_audio_element *tall_element = NULL;
+    assert_int_equal(sulfur_audio_element_create_channel_based(tall_bed, &tall_element), SULFUR_STATUS_SUCCESS);
+    sulfur_audio_layout seven = standard_layout(SULFUR_AUDIO_LAYOUT_7_1_4);
+    assert_int_equal(sulfur_audio_renderer_create(&seven, SAMPLE_RATE, 1U, &renderer), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_renderer_add(renderer, tall_element), SULFUR_STATUS_SUCCESS);
+    static float seven_output[12 * BLOCK_FRAMES];
+    render_planar(renderer, 0U, seven_output, BLOCK_FRAMES);
+    assert_float_equal(seven_output[2U * BLOCK_FRAMES], 0.5f, 1e-6);
+    assert_float_equal(seven_output[3U * BLOCK_FRAMES], 0.25f, 1e-6);
+    sulfur_audio_renderer_destroy(renderer);
+    sulfur_audio_element_destroy(tall_element);
+    sulfur_audio_sound_destroy(tall_bed);
+    sulfur_audio_element_destroy(element);
+    sulfur_audio_sound_destroy(bed);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
         cmocka_unit_test(test_motion_delays_by_distance),
         cmocka_unit_test(test_doppler_shift),
         cmocka_unit_test(test_motion_contract),
+        cmocka_unit_test(test_immersive_layouts),
+        cmocka_unit_test(test_frontal_height_layers),
+        cmocka_unit_test(test_height_downmix),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);
 }
