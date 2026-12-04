@@ -102,6 +102,7 @@ def validate(dist, config):
 
     public = declared_symbols(dist / header for header in sul)
     mesh_api = declared_symbols([dist / "include/sulfur/mesh.h"])
+    cache_api = declared_symbols([dist / "include/sulfur/cache.h"])
     interfaces = set(re.findall(r"^\s+(\w+);$", (ROOT / "src/distribution/core_exports.lds").read_text(), re.MULTILINE))
     shared_symbols, static_symbols = {}, {}
     expected = set()
@@ -110,6 +111,8 @@ def validate(dist, config):
         required_symbols = (
             {LIBRARIES[name]["symbol"] for name in PRIMARY} if kind == "monolithic" else {LIBRARIES[kind]["symbol"]}
         )
+        if kind in ("core", "monolithic"):
+            required_symbols.update(cache_api)
         if kind in ("scene", "monolithic"):
             required_symbols.update(mesh_api)
         runtime = external_runtime(config, kind)

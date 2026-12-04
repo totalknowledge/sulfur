@@ -2,6 +2,7 @@ SDK_LIBRARIES = {
     "core": {
         "owners": [
             ":libsulfur_core",
+            ":sulfur_cache",
             ":sulfur_status",
             ":sulfur_event",
             ":sulfur_runtime",
