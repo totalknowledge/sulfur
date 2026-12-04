@@ -625,6 +625,46 @@ static void test_ktx2_compressed_block_layout(void **state)
     sulfur_image_destroy(image);
 }
 
+static void test_basis_ktx2(void **state)
+{
+    (void)state;
+    const char uastc[] = "data:image/ktx2;base64,"
+        "q0tUWCAyMLsNChoKAAAAAAEAAAAEAAAABAAAAAAAAAAAAAAAAQAAAAIAAAAAAAAAgAAAACwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADAAAAAAAAAABAAAAAAAAAAEAAAAAAAAACwAAAAAAAAABAAAAAAAAAAEAAAAAAAAAAsAAAAAAAAAAIAKACmAQIAAwMAABAAAAAAAAAAAAB/AwAAAAAAAAAA/////wAAAAAPAAAA/gEA/gH+ARABAAAAV8TUXBUAAAAAAAAAAAAAAA==";
+    const char etc1s[] = "data:image/ktx2;base64,"
+        "q0tUWCAyMLsNChoKAAAAAAEAAAAEAAAABAAAAAAAAAAAAAAAAQAAAAEAAAABAAAAaAAAADwAAAAAAAAAAAAAAKgAAAAAAAAAdQAAAAAAAAAdAQAAAAAAAAIAAAAAAAAAAAAAAAAAAAA8AAAAAAAAAAIAOACjAQIAAwMAAAgIAAAAAAAAAAA/AAAAAAAAAAAA/////0AAPw8AAAAAAAAAAP////8AAAAAAQABACcAAAAFAAAAIQAAAAAAAAAAAAAAAAAAAAEAAAABAAAAAQAAAAHABIAAAAAAADIAmAAQAAAAAEAGABMAAgAAAADIAGACQAAAAAAAGVRVVVUFBMAEgAAAAAAAggHABIAAAAAAADIAmAAQAAAAAEACAAAAAAA=";
+    sulfur_image *image;
+    sulfur_image_info info;
+    const void *pixels;
+    assert_int_equal(sulfur_image_decode_data_uri_with_limits(uastc, NULL, &image), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_image_get_mip_level(image, 0, &info, &pixels), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(info.pixel_format, SULFUR_IMAGE_RGBA8);
+    assert_int_equal(info.color_encoding, SULFUR_IMAGE_COLOR_SRGB);
+    assert_int_equal(info.stride, 16);
+    for (size_t i = 0; i < 16; ++i) {
+        assert_memory_equal((const uint8_t *)pixels + i * 4, ((const uint8_t[]){34,166,230,170}), 4);
+    }
+    assert_int_equal(sulfur_image_get_mip_level(image, 1, &info, &pixels), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(info.width, 2);
+    assert_int_equal(info.height, 2);
+    assert_memory_equal(pixels, ((const uint8_t[]){255,0,0,255}), 4);
+    sulfur_image_destroy(image);
+
+    assert_int_equal(sulfur_image_decode_data_uri_with_limits(etc1s, NULL, &image), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_image_get_mip_level(image, 0, &info, &pixels), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(info.byte_count, 64);
+    for (size_t i = 0; i < info.byte_count; ++i) {
+        assert_int_equal(((const uint8_t *)pixels)[i], 134);
+    }
+    sulfur_image_destroy(image);
+
+    assert_int_equal(sulfur_image_decode_data_uri_with_limits(uastc,
+        &(sulfur_image_limits){.max_decoded_bytes = 79}, &image), SULFUR_STATUS_INVALID_RANGE);
+    assert_null(image);
+    assert_int_equal(sulfur_image_decode_data_uri_with_limits(etc1s,
+        &(sulfur_image_limits){.max_temporary_bytes = 4096}, &image), SULFUR_STATUS_INVALID_RANGE);
+    assert_null(image);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {cmocka_unit_test(test_sample_formats),
@@ -632,7 +672,7 @@ int main(void)
         cmocka_unit_test(test_color_metadata), cmocka_unit_test(test_malformed_and_limits),
         cmocka_unit_test(test_file_and_uri), cmocka_unit_test(test_hdr_rgbe), cmocka_unit_test(test_raw_image),
         cmocka_unit_test(test_webp), cmocka_unit_test(test_ktx2),
-        cmocka_unit_test(test_ktx2_compressed_block_layout),
+        cmocka_unit_test(test_ktx2_compressed_block_layout), cmocka_unit_test(test_basis_ktx2),
 #ifdef __linux__
         cmocka_unit_test(test_raw_image_allocation),
 #endif

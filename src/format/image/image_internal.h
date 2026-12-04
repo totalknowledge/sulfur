@@ -16,6 +16,7 @@ struct sulfur_image {
     sulfur_image_jpeg_info jpeg;
     unsigned webp_components;
     unsigned ktx_components;
+    bool basis_texture;
     uint32_t mip_count;
     uint8_t block_height;
     size_t *mip_offsets;

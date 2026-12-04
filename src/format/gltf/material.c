@@ -101,16 +101,23 @@ sulfur_status gltf_load_textures(sulfur_gltf_document *document, sulfur_gltf_dia
             return status;
         }
         const cgltf_texture *texture = &data->textures[i];
-        if ((texture->has_webp && texture->webp_image == NULL) ||
+        if ((texture->has_webp && texture->webp_image == NULL) || (texture->has_basisu && texture->basisu_image == NULL) ||
             (texture->image == NULL && texture->basisu_image == NULL && texture->webp_image == NULL)) {
             return gltf_failure(diagnostic, SULFUR_GLTF_DIAGNOSTIC_CONVERSION, i, "textures",
                 SULFUR_ASSET_INVALID_RESPONSE, SULFUR_STATUS_INVALID_ARGUMENT, "Texture requires an image");
         }
         sulfur_texture_resource *resource = &document->images->textures[i];
-        resource->image = texture->webp_image != NULL ?
-            document->images->locations[texture->webp_image - data->images].index : UINT32_MAX;
+        resource->image = texture->basisu_image != NULL ?
+            document->images->locations[texture->basisu_image - data->images].index : UINT32_MAX;
+        if (resource->image == UINT32_MAX && texture->webp_image != NULL) {
+            resource->image = document->images->locations[texture->webp_image - data->images].index;
+        }
         if (resource->image == UINT32_MAX && texture->image != NULL) {
             resource->image = document->images->locations[texture->image - data->images].index;
+        }
+        if (resource->image == UINT32_MAX) {
+            return gltf_failure(diagnostic, SULFUR_GLTF_DIAGNOSTIC_RESOURCE, i, "textures",
+                SULFUR_ASSET_INVALID_RESPONSE, SULFUR_STATUS_UNSUPPORTED, "No supported texture source could be loaded");
         }
         (void)sampler_from_gltf(texture->sampler, &resource->sampler);
     }

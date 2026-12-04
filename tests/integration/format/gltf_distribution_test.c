@@ -507,17 +507,31 @@ static const uint8_t palette_webp[] = {
     0xb9,0xc1,0xfa,0x44,0xf4,0x3f,0x38,0x00,
 };
 
+static const uint8_t palette_basis[208] = {
+    0xab,'K','T','X',' ','2','0',0xbb,13,10,26,10,
+    [16] = 1, [20] = 4, [24] = 4, [36] = 1, [40] = 2,
+    [48] = 128, [52] = 44,
+    [80] = 192, [88] = 16, [96] = 16, [104] = 176, [112] = 16, [120] = 16,
+    [128] = 44, [136] = 2, [138] = 40, [140] = 166,1,2, [144] = 3,3, [148] = 16,
+    [158] = 127,3, [168] = 255,255,255,255,
+    [176] = 0x0f,0,0,0,0xfe,0x01,0,0xfe,0x01,0xfe,0x01,0x10,0x01,
+    [192] = 0x57,0xc4,0xd4,0x5c,0x15,
+};
+
 enum { FIXTURE_CHECKER = 1, FIXTURE_REQUIRED = 2, FIXTURE_MISSING_UV = 4, FIXTURE_PBR = 8, FIXTURE_TANGENT = 16,
-    FIXTURE_WEBP = 32 };
+    FIXTURE_WEBP = 32, FIXTURE_BASIS = 64 };
 
 static sulfur_status textured_model(const char *coverage, unsigned min_filter, unsigned wrap, unsigned flags,
     struct texture_fixture *external, sulfur_model **model,
     sulfur_model_diagnostic *diagnostic)
 {
     const bool checker = (flags & FIXTURE_CHECKER) != 0, pbr = (flags & FIXTURE_PBR) != 0;
-    const bool webp = (flags & FIXTURE_WEBP) != 0;
-    const uint8_t *image = webp ? palette_webp : checker ? checker_png : palette_png;
-    const size_t image_size = webp ? sizeof(palette_webp) : checker ? sizeof(checker_png) : sizeof(palette_png);
+    const bool webp = (flags & FIXTURE_WEBP) != 0, basis = (flags & FIXTURE_BASIS) != 0;
+    const uint8_t *image = basis ? palette_basis : webp ? palette_webp : checker ? checker_png : palette_png;
+    const size_t image_size = basis ? sizeof(palette_basis) : webp ? sizeof(palette_webp) :
+        checker ? sizeof(checker_png) : sizeof(palette_png);
+    const char *texture_source = basis ? "\"extensions\":{\"KHR_texture_basisu\":{\"source\":0}}" :
+        webp ? "\"extensions\":{\"EXT_texture_webp\":{\"source\":0}}" : "\"source\":0";
     const float span = checker ? 256.f : 0.f;
     const float vertices[] = {
         -.9f, -.9f, 0, .9f, -.9f, 0, 0, .9f, 0,
@@ -554,17 +568,17 @@ static sulfur_status textured_model(const char *coverage, unsigned min_filter, u
         "\"meshes\":[{\"primitives\":[{\"material\":0,\"attributes\":{\"POSITION\":0,"
         "\"TEXCOORD_0\":1,\"TEXCOORD_1\":1,\"TEXCOORD_%u\":2,\"COLOR_0\":3,\"NORMAL\":4%s}}]}],"
         "\"nodes\":[{\"mesh\":0,\"scale\":[-1,1,1]}],\"scenes\":[{\"nodes\":[0]}]}",
-        webp ? ",\"EXT_texture_webp\"" : "",
-        webp ? "\"extensionsRequired\":[\"EXT_texture_webp\"]," : (flags & FIXTURE_REQUIRED) != 0 ?
+        basis ? ",\"KHR_texture_basisu\"" : webp ? ",\"EXT_texture_webp\"" : "",
+        basis ? "\"extensionsRequired\":[\"KHR_texture_basisu\"]," :
+            webp ? "\"extensionsRequired\":[\"EXT_texture_webp\"]," : (flags & FIXTURE_REQUIRED) != 0 ?
             "\"extensionsRequired\":[\"KHR_texture_transform\",\"KHR_materials_unlit\"]," : "",
         sizeof(vertices) + image_size, image_size,
-        external != NULL ? "\"uri\":\"texture.jpg\"" : webp ? "\"bufferView\":6,\"mimeType\":\"image/webp\"" :
+        external != NULL ? "\"uri\":\"texture.jpg\"" : basis ? "\"bufferView\":6,\"mimeType\":\"image/ktx2\"" :
+            webp ? "\"bufferView\":6,\"mimeType\":\"image/webp\"" :
             "\"bufferView\":6,\"mimeType\":\"image/png\"",
         pbr ? ",{\"uri\":\"data:image/png;base64,"
               "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNouHoPAAQMAjRPO+b/AAAAAElFTkSuQmCC\"}" : "",
-        wrap, min_filter,
-        webp ? "\"extensions\":{\"EXT_texture_webp\":{\"source\":0}}" : "\"source\":0",
-        webp ? "\"extensions\":{\"EXT_texture_webp\":{\"source\":0}}" : "\"source\":0",
+        wrap, min_filter, texture_source, texture_source,
         pbr ? ",{\"source\":1}" : "", coverage,
         pbr ? ",\"metallicFactor\":0.7,\"roughnessFactor\":0.8,"
               "\"metallicRoughnessTexture\":{\"index\":1,\"texCoord\":1}" : "",
@@ -629,6 +643,14 @@ static void render_textured_models(void)
     assert(sulfur_model_get_scene(model)->material_image_count == 1);
     render_material(context, target, model, NULL, comparison);
     assert(memcmp(pixels, comparison, sizeof(pixels)) == 0);
+
+    assert(textured_model("", 9987, 33648, FIXTURE_BASIS, NULL, &model, &diagnostic) == SULFUR_STATUS_SUCCESS);
+    scene = sulfur_model_get_scene(model);
+    assert(scene->material_image_count == 1 && scene->material_images[0].has_transparency);
+    assert(sulfur_image_mip_level_count(scene->material_images[0].image) == 2);
+    render_material(context, target, model, NULL, comparison);
+    assert(comparison[center] > 0 && comparison[center] < comparison[center + 1] &&
+        comparison[center + 1] < comparison[center + 2]);
 
     assert(textured_model("\"alphaMode\":\"MASK\",\"alphaCutoff\":1.1,", 9728, 33648, 0, NULL,
         &model, &diagnostic) == SULFUR_STATUS_SUCCESS);

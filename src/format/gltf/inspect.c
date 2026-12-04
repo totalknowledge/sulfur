@@ -32,6 +32,7 @@ void gltf_inspect(sulfur_gltf_document *document, sulfur_gltf_format format)
                 strcmp(extension, "EXT_meshopt_compression") == 0 ||
                 strcmp(extension, "EXT_mesh_gpu_instancing") == 0 ||
                 strcmp(extension, "EXT_texture_webp") == 0 ||
+                strcmp(extension, "KHR_texture_basisu") == 0 ||
                 strcmp(extension, "KHR_draco_mesh_compression") == 0 ||
                 strcmp(extension, "KHR_texture_transform") == 0 || strcmp(extension, "KHR_materials_unlit") == 0 ||
                 strcmp(extension, "KHR_lights_punctual") == 0) {

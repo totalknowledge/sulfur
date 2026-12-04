@@ -900,6 +900,46 @@ static void test_webp_texture_sources(void **state)
     assert_null(document);
 }
 
+static void test_basis_texture_sources(void **state)
+{
+    (void)state;
+    const char valid[] = "data:image/ktx2;base64,"
+        "q0tUWCAyMLsNChoKAAAAAAEAAAAEAAAABAAAAAAAAAAAAAAAAQAAAAIAAAAAAAAAgAAAACwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADAAAAAAAAAABAAAAAAAAAAEAAAAAAAAACwAAAAAAAAABAAAAAAAAAAEAAAAAAAAAAsAAAAAAAAAAIAKACmAQIAAwMAABAAAAAAAAAAAAB/AwAAAAAAAAAA/////wAAAAAPAAAA/gEA/gH+ARABAAAAV8TUXBUAAAAAAAAAAAAAAA==";
+    const char png[] = "data:image/png;base64,"
+        "iVBORw0KGgoAAAANSUhEUgAAAAMAAAAFCAYAAACAcVaiAAAABGdBTUEAAYagMeiWXwAAABlJREFUeJxjaGBgcGD4D8UoHAaG/3CAmwMAd7kkX0IcR5AAAAAASUVORK5CYII=";
+    const char format[] = "{\"asset\":{\"version\":\"2.0\"},\"extensionsUsed\":[\"KHR_texture_basisu\"],%s"
+        "\"images\":[{\"uri\":\"%s\"},{\"uri\":\"%s\"}],"
+        "\"textures\":[{%s\"extensions\":{\"KHR_texture_basisu\":{\"source\":1}}}]}";
+    const char required[] = "\"extensionsRequired\":[\"KHR_texture_basisu\"],";
+    const char invalid[] = "data:image/ktx2;base64,q0tUWCAyMLsNChoK";
+    char json[1024];
+    sulfur_gltf_document *document;
+    sulfur_gltf_diagnostic diagnostic;
+    sulfur_gltf_image_info core, basis;
+    snprintf(json, sizeof(json), format, required, "unused.png", valid, "\"source\":0,");
+    assert_int_equal(load(json, NULL, &diagnostic, &document), SUCCESS);
+    assert_int_equal(sulfur_gltf_document_validate(document, &diagnostic), SUCCESS);
+    assert_int_equal(sulfur_gltf_get_image(document, 0, &core), SUCCESS);
+    assert_null(core.image);
+    assert_int_equal(sulfur_gltf_get_image(document, 1, &basis), SUCCESS);
+    const uint8_t *pixels;
+    assert_int_equal(sulfur_image_get_pixels(basis.image, &pixels), SUCCESS);
+    assert_memory_equal(pixels, ((const uint8_t[]){34,166,230,170}), 4);
+    sulfur_gltf_document_destroy(document);
+
+    snprintf(json, sizeof(json), format, "", png, invalid, "\"source\":0,");
+    assert_int_equal(load(json, NULL, &diagnostic, &document), SUCCESS);
+    assert_int_equal(sulfur_gltf_get_image(document, 0, &core), SUCCESS);
+    assert_non_null(core.image);
+    assert_int_equal(sulfur_gltf_get_image(document, 1, &basis), SUCCESS);
+    assert_null(basis.image);
+    sulfur_gltf_document_destroy(document);
+
+    snprintf(json, sizeof(json), format, required, png, invalid, "\"source\":0,");
+    assert_int_not_equal(load(json, NULL, &diagnostic, &document), SUCCESS);
+    assert_null(document);
+}
+
 static void test_draco_geometry(void **state)
 {
     (void)state;
@@ -957,6 +997,7 @@ int main(void)
         cmocka_unit_test(test_scene_selection_and_transforms), cmocka_unit_test(test_hierarchy_errors),
         cmocka_unit_test(test_image_resources), cmocka_unit_test(test_scene_cameras_and_lights),
         cmocka_unit_test(test_webp_texture_sources),
+        cmocka_unit_test(test_basis_texture_sources),
         cmocka_unit_test(test_draco_geometry)};
     return cmocka_run_group_tests(tests, NULL, NULL);
 }
