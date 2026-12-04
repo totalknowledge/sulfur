@@ -445,7 +445,7 @@ bazel build --config=release //examples/scheduler:rotation
 
 Use `<sulfur/math.h>` with either public Bazel target.
 
-- `//:sulfur_math_native` provides context-free arithmetic, vectors, fixed matrices, dynamic matrix storage and native operations such as inversion, quaternions, transformations, coordinate systems and reference frames, curves, scalar intersections, and native mesh geometry. It links the same Math Core and Geometry archives used by the full target. The previous `//:sulfur_math_curves` label is a compatibility alias.
+- `//:sulfur_math_native` provides context-free arithmetic, vectors, fixed matrices, dynamic matrix storage and native operations such as inversion, single power-of-two FFTs, quaternions, transformations, coordinate systems and reference frames, curves, scalar intersections, and native mesh geometry. It links the same Math Core and Geometry archives used by the full target. The previous `//:sulfur_math_curves` label is a compatibility alias.
 - `//:sulfur` provides the full Math API, including context-taking operations even when the caller opts into their native path by passing a null context. It owns bulk dispatch, the scheduler-enabled geometry operations, numerical solvers, reductions, and Math/Physics. Device, Compute, GPU memory and Scheduler are dependencies of the full target, through the existing execution runtime.
 
 The common Math status enum and messages live in `<sulfur/status.h>`. The device header still exposes them. Include `<sulfur/device.h>` explicitly for Device APIs. Individual Math headers can also be included directly from C23 or C++.
@@ -461,6 +461,7 @@ The previous build compiled six source files twice with mutually exclusive branc
 | Matrix | Fixed matrices and context-free dynamic storage, transpose, trace, matrix-vector operations, determinant and inverse | Bulk matrix operations, direct and tiled GEMM, solvers and shaders |
 | Quaternion | Quaternion algebra, normalization, rotation and interpolation | Bulk quaternion products and rotations |
 | Transform | Scalar affine transforms, projections and conversion helpers | Bulk point, direction and matrix transforms |
+| FFT | `sulfur_fft_1d_native_f32` and `sulfur_fft_1d_native_f64`, the CPU radix-2 kernel for one transform | Batches, worker partitions and shaders through `sulfur_fft_1d_f32` and `sulfur_fft_1d_f64` |
 | Geometry | Curves, scalar ray tests, the shared native ray loops, mesh algorithms and primitives | Ray-query acceleration, shader dispatch and native fallback selection |
 
 Fixed-size 3×3 and 4×4 inversion and dynamic inversion now share the same pivoting and elimination loop. Fixed-size calls retain their stack storage and the FP64 scratch threshold of 1e−12. Dynamic FP32 retains its 1e−7 pivot threshold. The fixed-size 2×2 closed-form path remains intact. Fixed and dynamic determinants share their elimination loop while retaining their prior pivot handling and result types. Dynamic determinant now rejects dimensions whose FP64 scratch size would overflow. Scalar and native batch ray-triangle tests reject a NaN hit distance, matching the shader distance predicate. Shader algorithms, SPIR-V validation, device selection, adaptive policies, worker pools and GPU resource reuse retain their existing execution code.
@@ -3166,6 +3167,219 @@ PipeWire column is implemented; the WASAPI and AAudio columns are planned:
 | Planar layout | `*P` formats | none | none |
 | Channel positions | `SPA_AUDIO_CHANNEL_*` | `SPEAKER_*` mask | `AAUDIO_CHANNEL_*` mask |
 
+### Processing graphs
+
+A `sulfur_audio_graph`, declared in `<sulfur/audio/graph.h>` and part of
+`//:sulfur_audio`, connects processing nodes the way Web Audio and X3D 4.0
+Sound do, so one engine backs every format. `sulfur_audio_graph_create` takes
+a `sulfur_audio_graph_desc`: the output `format`, whose sample rate and
+channel positions every render uses, the `block_frames` the graph processes
+at a time (`SULFUR_AUDIO_GRAPH_BLOCK_FRAMES`, 128, when 0), the most channels
+a connection carries (`channel_capacity`, the output channel count and at
+least 2 when 0), and how many nodes, connections and pending commands it
+holds. The graph allocates everything it needs up front: node creation
+allocates on the control thread, and rendering never allocates.
+
+Every graph has one output node, `SULFUR_AUDIO_NODE_OUTPUT`, from
+`sulfur_audio_graph_get_output`. `sulfur_audio_graph_create_sound` adds a
+`SULFUR_AUDIO_NODE_SOUND` node that plays a borrowed `sulfur_audio_sound`
+with the graph's sample rate, so resources, generators, streamed sounds,
+schedules, pitch and gain ramps all feed the graph. The caller keeps the sound
+alive while the graph exists. `sulfur_audio_node_get_info` reports a node's
+kind and how many inputs and outputs it has.
+
+`sulfur_audio_node_connect` routes an output of one node into an input of
+another. An input sums every connection into it, and an output can feed any
+number of inputs. Connecting twice changes nothing, a connection that would
+close a cycle without a delay node returns `SULFUR_STATUS_INVALID_ARGUMENT`,
+and a full graph
+returns `SULFUR_STATUS_RESOURCE_BUSY`. `sulfur_audio_node_disconnect` removes
+a connection.
+
+`sulfur_audio_graph_render` renders a window of the graph's timeline into a
+buffer view with the output's sample rate and channel positions, in any
+sample type and layout. The graph processes whole blocks in dependency order
+and keeps the rest of a block for the next window, so windows of any length
+produce the same samples. A window that does not follow the previous one
+starts a new block at its frame. `sulfur_audio_graph_generate` is a
+`sulfur_audio_generate_fn`, so `sulfur_audio_sound_create_generator` turns a
+graph into a sound for a mixer, a stream destination, or an object element
+in the renderer, as X3D `SpatialSound` needs.
+
+`sulfur_audio_node_destroy` disconnects a node and removes it from the
+graph; the output node cannot be destroyed. The renderer hands the node back
+to the control thread, which frees it during later graph calls or
+`sulfur_audio_graph_collect`. Collect also reports how many destroyed nodes
+the renderer has not released yet: keep a sound borrowed by a sound node
+alive until that count reaches 0 or the graph is destroyed.
+
+Scheduled source nodes play between a start and a stop frame on the graph's
+timeline. `sulfur_audio_node_start` sets the start frame and clears the stop,
+`sulfur_audio_node_stop` sets the stop frame of a started node, and a stop at
+or before the start keeps the node silent. `sulfur_audio_node_get_state`
+reports `SULFUR_AUDIO_SOUND_SCHEDULED`, `PLAYING` or `STOPPED` at the end of
+the last rendered block; nodes without a schedule return
+`SULFUR_STATUS_UNSUPPORTED`. `sulfur_audio_graph_create_constant` adds a
+`SULFUR_AUDIO_NODE_CONSTANT` source that outputs its
+`SULFUR_AUDIO_PARAM_OFFSET` parameter, 1 by default, for driving other
+parameters.
+
+Node parameters follow Web Audio `AudioParam` automation on the graph's
+timeline of frames. `sulfur_audio_node_get_param_info` reports a parameter's
+default, nominal range and whether it changes per sample or per block, and
+`sulfur_audio_node_get_param` the value at the end of the last rendered
+block. `sulfur_audio_node_set_param` cancels every scheduled change and sets
+the value from the next block, which is how an X3D field event applies.
+`sulfur_audio_node_set_param_at` steps to a value at a frame,
+`sulfur_audio_node_ramp_param` ramps linearly or exponentially from the
+previous event's frame and value to a value at a frame, and
+`sulfur_audio_node_approach_param` moves exponentially toward a target from a
+frame with a time constant in frames. An exponential ramp between values of
+different signs or from 0 holds until its end frame. `sulfur_audio_node_cancel_param`
+removes the changes at and after a frame. Each parameter holds
+`SULFUR_AUDIO_PARAM_EVENT_CAPACITY` (16) future changes; another returns
+`SULFUR_STATUS_RESOURCE_BUSY` until rendering passes the earlier ones.
+Values are clamped to the nominal range. `sulfur_audio_node_connect_param`
+adds a node's output, mixed down to mono, to a parameter sample by sample,
+and `sulfur_audio_node_disconnect_param` removes it. A node or parameter a
+node does not have returns `SULFUR_STATUS_UNSUPPORTED`.
+
+Each node mixes the connections into its inputs with Web Audio channel rules,
+set with `sulfur_audio_node_set_channel_config` and read with
+`sulfur_audio_node_get_channel_config`. A `sulfur_audio_channel_config` holds
+a `channel_count` and a count mode: `SULFUR_AUDIO_CHANNELS_MAX` uses the
+largest connection, `CLAMPED_MAX` limits that to `channel_count`, and
+`EXPLICIT` always uses `channel_count`. With
+`SULFUR_AUDIO_INTERPRETATION_SPEAKERS`, mono, stereo, quad (L, R, SL, SR) and
+5.1 (L, R, C, LFE, SL, SR) mix up and down with the Web Audio speaker
+equations, such as stereo to mono at half of each side and 5.1 to stereo with
+center and surrounds at -3 dB; other counts, and
+`SULFUR_AUDIO_INTERPRETATION_DISCRETE`, copy channels by index and fill or
+drop the rest. Nodes start at 2 channels, `MAX` and speakers, and the output
+node is fixed at the output format's channel count with `EXPLICIT`, so its
+channels follow the format's order. A setting a node fixes returns
+`SULFUR_STATUS_UNSUPPORTED`.
+
+`sulfur_audio_graph_create_splitter` adds a `SULFUR_AUDIO_NODE_CHANNEL_SPLITTER`
+with one mono output per input channel, read discretely.
+`sulfur_audio_graph_create_merger` adds a `SULFUR_AUDIO_NODE_CHANNEL_MERGER`
+whose inputs are each mixed to mono and become the channels of its one
+output. `sulfur_audio_graph_create_selector` adds the X3D `ChannelSelector`,
+`SULFUR_AUDIO_NODE_CHANNEL_SELECTOR`, which outputs one channel of its input,
+or silence when the input has fewer channels;
+`sulfur_audio_node_select_channel` changes the channel.
+
+Parameter values use Web Audio units: seconds for times, hertz for
+frequencies, cents for detune and decibels for levels.
+`sulfur_audio_graph_create_gain` adds the X3D `Gain` node,
+`SULFUR_AUDIO_NODE_GAIN`, which multiplies every channel by
+`SULFUR_AUDIO_PARAM_GAIN` sample by sample, 1 by default.
+`sulfur_audio_graph_create_delay` adds the X3D `Delay` node,
+`SULFUR_AUDIO_NODE_DELAY`, with a maximum delay of up to 180 seconds that
+sizes its history once. `SULFUR_AUDIO_PARAM_DELAY_TIME`, 0 by default and at
+most the maximum, delays each sample by a fractional number of frames with
+linear interpolation. A cycle is allowed when it passes through a delay node,
+as in Web Audio, so echoes and feedback networks work; a delay in a cycle
+delays by at least one block, and a cycle without one returns
+`SULFUR_STATUS_INVALID_ARGUMENT`.
+
+`sulfur_audio_graph_create_oscillator` adds the X3D `OscillatorSource`,
+`SULFUR_AUDIO_NODE_OSCILLATOR`, a scheduled source with a
+`sulfur_audio_oscillator_type` of `SINE`, `SQUARE`, `SAWTOOTH` or
+`TRIANGLE`. `SULFUR_AUDIO_PARAM_FREQUENCY`, 440 Hz by default and within the
+Nyquist frequency, and `SULFUR_AUDIO_PARAM_DETUNE` in cents set its pitch
+sample by sample. A `sulfur_audio_periodic_wave`, the X3D `PeriodicWave`, is
+an immutable, reference-counted waveform from the cosine (`real`) and sine
+(`imaginary`) coefficients of its harmonics, with the first entry, the
+constant term, ignored. `sulfur_audio_periodic_wave_create` computes it once
+on the control thread, normalized to a peak of 1 unless asked not to, and
+`sulfur_audio_periodic_wave_retain` and `sulfur_audio_periodic_wave_destroy`
+share it. `sulfur_audio_node_set_periodic_wave` plays it as the `CUSTOM`
+type, and `sulfur_audio_node_set_oscillator` returns to a built-in type.
+Square, sawtooth and triangle are periodic waves from the Web Audio Fourier
+series, made once per graph. Each wave keeps 2048-sample tables with fewer
+harmonics per octave, up to 1024, and an oscillator reads the richest table
+whose harmonics stay below the Nyquist frequency, so waves do not alias.
+Waves an oscillator stops using return to the control thread for release.
+
+`sulfur_audio_graph_create_biquad` adds the X3D `BiquadFilter`,
+`SULFUR_AUDIO_NODE_BIQUAD`, a second-order filter per channel with the Web
+Audio coefficients from the Audio EQ Cookbook. Its
+`sulfur_audio_biquad_type` is `LOWPASS`, `HIGHPASS`, `BANDPASS`,
+`LOWSHELF`, `HIGHSHELF`, `PEAKING`, `NOTCH` or `ALLPASS`, changed with
+`sulfur_audio_node_set_biquad`. `SULFUR_AUDIO_PARAM_FREQUENCY` (350 Hz),
+`DETUNE`, `Q` (1) and `GAIN` (0 dB) follow the Web Audio meaning for each
+type. The filter recomputes its coefficients once per block while the
+parameters hold still and every sample while they move.
+`sulfur_audio_node_biquad_response` fills the magnitude and phase at a list of
+frequencies for the current type and the parameter values of the last
+rendered block, with NaN outside 0 to the Nyquist frequency.
+
+`sulfur_audio_graph_create_compressor` adds the X3D `DynamicsCompressor`,
+`SULFUR_AUDIO_NODE_COMPRESSOR`. It follows the loudest channel's peak in
+decibels and reduces it above `SULFUR_AUDIO_PARAM_THRESHOLD` (-24 dB) by
+`SULFUR_AUDIO_PARAM_RATIO` (12), with a quadratic soft knee
+`SULFUR_AUDIO_PARAM_KNEE` (30 dB) wide that starts at the threshold. The
+reduction moves toward its target with `SULFUR_AUDIO_PARAM_ATTACK` (0.003 s)
+when it deepens and `SULFUR_AUDIO_PARAM_RELEASE` (0.25 s) when it recovers,
+as one-pole time constants. Like Web Audio, it applies the gain to the signal
+delayed by a 6 ms look-ahead, adds makeup gain of 0.6 times the reduction a
+full-scale signal receives, takes up to 2 channels (`CLAMPED_MAX`) by
+default, and reads its parameters once per block.
+`sulfur_audio_node_compressor_reduction` reports the reduction in decibels
+at the end of the last rendered block.
+
+`sulfur_audio_graph_create_convolver` adds the X3D `Convolver`,
+`SULFUR_AUDIO_NODE_CONVOLVER`, which convolves its input with an impulse
+response. `sulfur_audio_node_set_convolver` takes the response as a
+`sulfur_audio_resource` with 1, 2 or 4 channels at the graph's sample rate,
+and NULL for silence; other channel counts and rates return
+`SULFUR_STATUS_UNSUPPORTED`. With `normalize`, the response is scaled by the
+Web Audio power normalization so responses of any loudness play at a similar
+level. The control thread converts the response and computes its spectra
+with the Math Core FFT, and the renderer swaps it in at the next block and
+hands the previous one back for release. The renderer applies uniform
+partitioned FFT convolution with one partition per block, so the output has
+no added latency and each block costs time in proportion to the response
+length. Input takes up to 2 channels (`CLAMPED_MAX`; more channels or `MAX`
+return `SULFUR_STATUS_UNSUPPORTED`) and follows the Web Audio channel rules:
+a mono response convolves each input channel, a stereo response maps a mono
+input to both outputs or each input channel to its own response, and a
+4-channel response is true stereo, with left out from L·r0 + R·r2 and right
+out from L·r1 + R·r3.
+
+`sulfur_audio_graph_create_analyser` adds the X3D `Analyser`,
+`SULFUR_AUDIO_NODE_ANALYSER`, which passes its input through unchanged and
+records it, mixed down to mono, for the control thread to inspect. The
+renderer writes each block into a fixed history with relaxed atomic stores,
+so it never waits for a reader. A `sulfur_audio_analyser_config` holds the
+Web Audio `fft_size`, a power of two from
+`SULFUR_AUDIO_ANALYSER_MIN_FFT_SIZE` (32) to
+`SULFUR_AUDIO_ANALYSER_MAX_FFT_SIZE` (32768) and 2048 by default,
+`min_decibels` (-100) and `max_decibels` (-30), and the `smoothing` time
+constant from 0 to 1 (0.8); `sulfur_audio_node_set_analyser` and
+`sulfur_audio_node_get_analyser` change and read it.
+`sulfur_audio_node_analyser_time_data` copies the most recent `fft_size`
+frames, and `sulfur_audio_node_analyser_time_bytes` the same as bytes where
+128 is silence. `sulfur_audio_node_analyser_frequency_data` reports
+`fft_size / 2` bins in decibels from a Blackman window, the Math Core FFT and
+smoothing with the previous analysis, computed at most once per rendered
+block, and `sulfur_audio_node_analyser_frequency_bytes` maps them from
+`min_decibels` to `max_decibels` onto 0 to 255. Each read fills at most
+`count` values, and a new `fft_size` restarts the smoothing. A reader that
+falls a whole history behind the renderer returns
+`SULFUR_STATUS_RESOURCE_BUSY`.
+
+One control thread creates nodes and changes connections while one real-time
+thread renders. Changes, including node removal, scheduling and
+parameter automation, travel to the renderer through a fixed-size,
+lock-free command queue and take effect at the next block; a full queue
+returns `SULFUR_STATUS_RESOURCE_BUSY` until the next render drains it.
+Connections the renderer has released return to the control thread through
+a second queue, so neither side blocks, allocates or frees on the other's
+behalf. Destroying the graph destroys its nodes; do not render while it is
+destroyed. `//tests/unit/audio:graph_test` covers the graph.
+
 ### Audio elements
 
 An audio element is the rendering representation of a sound: it borrows a
@@ -3576,8 +3790,7 @@ Audio separates these responsibilities:
   a dependency of Audio.
 - Decoding and encoding of audio files belong to the Format subsystem.
 
-The following concepts stay distinct. Processing nodes and graphs do not exist yet;
-the rest of the table does:
+The following concepts stay distinct:
 
 | Concept | Responsibility |
 | --- | --- |
@@ -3622,8 +3835,9 @@ wait synchronously for Vulkan, call potentially blocking application
 callbacks, or create or destroy resources. Control changes will reach the
 real-time side through bounded, real-time-safe mechanisms. Playback samples
 already do: each stream has a lock-free single-producer, single-consumer
-queue that the backend's real-time thread drains. Command queues and
-processing threads are not implemented yet.
+queue that the backend's real-time thread drains, and processing graphs
+receive control changes through a bounded command queue. Processing threads
+are not implemented yet.
 Vulkan remains the only GPU execution foundation for future accelerated
 audio processing.
 
@@ -3634,7 +3848,8 @@ audio processing.
   samples.
 - Scheduling is sample-accurate on a stream timeline, and stream clocks are
   correlated with monotonic system time. Sound objects schedule start, stop,
-  pause and resume on that timeline. Scheduling processing graphs is planned.
+  pause and resume on that timeline, and processing graphs schedule source
+  nodes and parameter changes on theirs.
 - Spatial audio imposes no global scene coordinate system. Physical acoustic
   calculations use resolved coordinates with explicit units.
 - Coordinate transformations reuse `<sulfur/math/coordinate.h>`. OAR, IAMF

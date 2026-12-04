@@ -40,6 +40,16 @@ sulfur_status sulfur_fft_1d_f64(sulfur_math_context *context,
                                 uint64_t batch_count,
                                 sulfur_fft_direction direction);
 
+sulfur_status sulfur_fft_1d_native_f32(const sulfur_complexf *in,
+                                       sulfur_complexf *out,
+                                       uint64_t length,
+                                       sulfur_fft_direction direction);
+
+sulfur_status sulfur_fft_1d_native_f64(const sulfur_complexd *in,
+                                       sulfur_complexd *out,
+                                       uint64_t length,
+                                       sulfur_fft_direction direction);
+
 #ifdef __cplusplus
 }
 #endif
