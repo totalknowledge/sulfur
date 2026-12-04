@@ -89,8 +89,6 @@ static bool sample_type_for(uint32_t tag, uint32_t bits, sulfur_audio_sample_typ
     return false;
 }
 
-/* Speaker mask bit n is Sulfur channel position n + 1. Channels past the
- * mask's speakers are unpositioned. */
 static void channels_from_mask(uint32_t mask, sulfur_audio_format *format)
 {
     uint32_t channel = 0U;
@@ -223,8 +221,6 @@ static void wav_close(void *state)
     free(state);
 }
 
-/* Positioned channels must follow the speaker mask order and precede any
- * unpositioned channels. */
 static bool mask_for(const sulfur_audio_format *format, uint32_t *mask)
 {
     *mask = 0U;
@@ -244,8 +240,10 @@ static bool mask_for(const sulfur_audio_format *format, uint32_t *mask)
     return true;
 }
 
-static sulfur_status wav_begin_encode(const sulfur_audio_format *format, audio_codec_output *output, void **state)
+static sulfur_status wav_begin_encode(const sulfur_audio_format *format, const sulfur_audio_encoder_options *options,
+                                      audio_codec_output *output, void **state)
 {
+    (void)options;
     uint32_t tag = WAV_FORMAT_PCM;
     switch (format->sample_type) {
     case SULFUR_AUDIO_SAMPLE_U8:

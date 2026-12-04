@@ -4142,6 +4142,11 @@ its samples and encode the result without an Audio context or backend.
 supports. `sulfur_audio_encoder_write` converts each source's sample type and
 layout, and `sulfur_audio_encoder_finish` returns the encoded bytes, which
 the encoder owns until `sulfur_audio_encoder_destroy`.
+`sulfur_audio_encoder_create_with_options` also takes a
+`sulfur_audio_encoder_options`. `quality` runs from 0 to 1, where 0 picks
+the codec's default, and a nonzero `bitrate` in bits per second asks a lossy
+codec for that rate instead. Lossless codecs read `quality` as compression
+effort, and WAV ignores both.
 
 Codecs plug in through a private descriptor in
 `src/format/audio/codec_internal.h` with recognize, open, decode, seek and
@@ -4183,6 +4188,18 @@ synthesis belongs to Audio. `sulfur_audio_midi_codec` decodes a file to
 and X3D `AudioClip` paths as WAV. The frame count adds one second after the
 last event for releases, and seeking replays the events before the target.
 The codec does not encode.
+
+`//:sulfur_format_audio_vorbis` with `<sulfur/format/audio/vorbis.h>` reads
+and writes Ogg Vorbis through the Xiph.Org libogg and libvorbis libraries
+(BSD-3-Clause), fetched by Bazel and built into `libsulfur-format`.
+`sulfur_audio_vorbis_codec` decodes to planar `F32` at the stream's rate with
+sample-accurate seeking, and maps one to eight channels in the Vorbis I
+order: mono front center, then L R, L C R, quad, 5.0, 5.1, 6.1 and 7.1 with
+the LFE last. More channels are unpositioned. A chained file ends where the
+rate or channel count changes. Encoding accepts any sample type and layout,
+reorders channels whose positions match a Vorbis order, and writes variable
+bitrate audio from `quality`, which maps to Vorbis quality -0.1 to 1.0 with a
+default of 0.4, or managed bitrate audio from `bitrate`.
 
 ```bash
 bazel test //tests/unit/format:audio_test

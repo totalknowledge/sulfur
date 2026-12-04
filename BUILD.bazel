@@ -249,11 +249,13 @@ cc_library(
     ],
     hdrs = [
         "include/sulfur/audio.h",
+        "include/sulfur/audio/acoustics.h",
         "include/sulfur/audio/ambisonics.h",
         "include/sulfur/audio/binaural.h",
         "include/sulfur/audio/graph.h",
         "include/sulfur/audio/hrtf.h",
         "include/sulfur/audio/post.h",
+        "include/sulfur/audio/reverb.h",
         "src/audio/audio_internal.h",
     ],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
@@ -309,12 +311,28 @@ cc_library(
 )
 
 cc_library(
+    name = "sulfur_format_audio_vorbis",
+    srcs = ["src/format/audio/vorbis.c"],
+    hdrs = ["include/sulfur/format/audio/vorbis.h"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    includes = ["include"],
+    deps = [":sulfur_format_audio_codec"],
+    implementation_deps = ["@ogg", "@vorbis"],
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
     name = "sulfur_format_audio",
     srcs = ["src/format/audio/codecs.c"],
     hdrs = ["include/sulfur/format/audio.h"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     includes = ["include"],
-    deps = [":sulfur_format_audio_codec", ":sulfur_format_audio_midi", ":sulfur_format_audio_wav"],
+    deps = [
+        ":sulfur_format_audio_codec",
+        ":sulfur_format_audio_midi",
+        ":sulfur_format_audio_vorbis",
+        ":sulfur_format_audio_wav",
+    ],
     visibility = ["//visibility:public"],
 )
 
@@ -1476,6 +1494,8 @@ filegroup(
         "webp": "@sulfur_libwebp//:COPYING",
         "webp_patents": "@sulfur_libwebp//:PATENTS",
         "expat": "@expat//:COPYING",
+        "ogg": "@ogg//:COPYING",
+        "vorbis": "@vorbis//:COPYING",
         "quickjs": "@quickjs//:LICENSE",
         "wamr": "@wamr//:LICENSE",
         "curl": "@libcurl_headers//:COPYING",

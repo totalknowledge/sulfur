@@ -44,6 +44,95 @@ sulfur_status audio_codec_output_append(audio_codec_output *output, const void *
     return SULFUR_STATUS_SUCCESS;
 }
 
+bool audio_codec_ogg_first_packet(const unsigned char *data, size_t size, const unsigned char **packet,
+                                  size_t *packet_size)
+{
+    enum { OGG_PAGE_HEADER = 27 };
+    if (size < OGG_PAGE_HEADER || memcmp(data, "OggS", 4) != 0 || data[4] != 0U) {
+        return false;
+    }
+    size_t segments = data[26];
+    if (size < OGG_PAGE_HEADER + segments) {
+        return false;
+    }
+    size_t length = 0U;
+    for (size_t index = 0U; index < segments; index++) {
+        length += data[OGG_PAGE_HEADER + index];
+        if (data[OGG_PAGE_HEADER + index] < 255U) {
+            break;
+        }
+    }
+    size_t start = OGG_PAGE_HEADER + segments;
+    *packet = data + start;
+    *packet_size = length < size - start ? length : size - start;
+    return true;
+}
+
+bool audio_codec_vorbis_channels(uint32_t count, sulfur_audio_channel *channels)
+{
+    enum {
+        L = SULFUR_AUDIO_CHANNEL_FRONT_LEFT,
+        R = SULFUR_AUDIO_CHANNEL_FRONT_RIGHT,
+        C = SULFUR_AUDIO_CHANNEL_FRONT_CENTER,
+        LFE = SULFUR_AUDIO_CHANNEL_LOW_FREQUENCY,
+        BL = SULFUR_AUDIO_CHANNEL_BACK_LEFT,
+        BR = SULFUR_AUDIO_CHANNEL_BACK_RIGHT,
+        BC = SULFUR_AUDIO_CHANNEL_BACK_CENTER,
+        SL = SULFUR_AUDIO_CHANNEL_SIDE_LEFT,
+        SR = SULFUR_AUDIO_CHANNEL_SIDE_RIGHT,
+    };
+    static const sulfur_audio_channel orders[8][8] = {
+        {C},
+        {L, R},
+        {L, C, R},
+        {L, R, BL, BR},
+        {L, C, R, BL, BR},
+        {L, C, R, BL, BR, LFE},
+        {L, C, R, SL, SR, BC, LFE},
+        {L, C, R, SL, SR, BL, BR, LFE},
+    };
+    if (count == 0U || count > 8U) {
+        return false;
+    }
+    memcpy(channels, orders[count - 1U], count * sizeof(channels[0]));
+    return true;
+}
+
+bool audio_codec_channel_positions(const sulfur_audio_format *format, const sulfur_audio_channel *order,
+                                   uint32_t *positions)
+{
+    if (format->channel_count == 1U) {
+        positions[0] = 0U;
+        return true;
+    }
+    for (uint32_t source = 0U; source < format->channel_count; source++) {
+        uint32_t found = format->channel_count;
+        for (uint32_t target = 0U; target < format->channel_count; target++) {
+            if (order[target] == format->channels[source]) {
+                found = target;
+            }
+        }
+        for (uint32_t earlier = 0U; earlier < source && found < format->channel_count; earlier++) {
+            if (positions[earlier] == found) {
+                found = format->channel_count;
+            }
+        }
+        if (found == format->channel_count) {
+            return false;
+        }
+        positions[source] = found;
+    }
+    return true;
+}
+
+float audio_codec_quality(const sulfur_audio_encoder_options *options, float fallback)
+{
+    if (options->quality <= 0.0f) {
+        return fallback;
+    }
+    return options->quality < 1.0f ? options->quality : 1.0f;
+}
+
 static bool decodes(const sulfur_audio_codec *codec)
 {
     return codec != NULL && codec->recognize != NULL && codec->open != NULL && codec->decode != NULL &&
@@ -270,11 +359,21 @@ sulfur_status sulfur_audio_decoder_feed(sulfur_audio_decoder *decoder, sulfur_au
 sulfur_status sulfur_audio_encoder_create(const sulfur_audio_codec *codec, const sulfur_audio_format *format,
                                           sulfur_audio_encoder **encoder)
 {
+    return sulfur_audio_encoder_create_with_options(codec, format, NULL, encoder);
+}
+
+sulfur_status sulfur_audio_encoder_create_with_options(const sulfur_audio_codec *codec,
+                                                       const sulfur_audio_format *format,
+                                                       const sulfur_audio_encoder_options *options,
+                                                       sulfur_audio_encoder **encoder)
+{
+    const sulfur_audio_encoder_options defaults = {0};
     if (encoder != NULL) {
         *encoder = NULL;
     }
     if (codec == NULL || format == NULL || encoder == NULL ||
-        sulfur_audio_format_validate(format) != SULFUR_STATUS_SUCCESS) {
+        sulfur_audio_format_validate(format) != SULFUR_STATUS_SUCCESS ||
+        (options != NULL && (options->quality < 0.0f || options->quality > 1.0f))) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     if (!encodes(codec)) {
@@ -291,7 +390,8 @@ sulfur_status sulfur_audio_encoder_create(const sulfur_audio_codec *codec, const
         status = sulfur_audio_buffer_get_view(created->scratch, &created->scratch_view);
     }
     if (status == SULFUR_STATUS_SUCCESS) {
-        status = codec->begin_encode(format, &created->output, &created->state);
+        status = codec->begin_encode(format, options != NULL ? options : &defaults, &created->output,
+                                     &created->state);
     }
     if (status != SULFUR_STATUS_SUCCESS) {
         sulfur_audio_buffer_destroy(created->scratch);

@@ -33,8 +33,17 @@ sulfur_status sulfur_audio_decoder_feed(sulfur_audio_decoder *decoder, sulfur_au
 sulfur_status sulfur_audio_decoder_create_resource(sulfur_audio_decoder *decoder, const sulfur_audio_format *format,
                                                    sulfur_audio_resource **resource);
 
+typedef struct sulfur_audio_encoder_options {
+    float quality;
+    uint32_t bitrate;
+} sulfur_audio_encoder_options;
+
 sulfur_status sulfur_audio_encoder_create(const sulfur_audio_codec *codec, const sulfur_audio_format *format,
                                           sulfur_audio_encoder **encoder);
+sulfur_status sulfur_audio_encoder_create_with_options(const sulfur_audio_codec *codec,
+                                                       const sulfur_audio_format *format,
+                                                       const sulfur_audio_encoder_options *options,
+                                                       sulfur_audio_encoder **encoder);
 void sulfur_audio_encoder_destroy(sulfur_audio_encoder *encoder);
 sulfur_status sulfur_audio_encoder_write(sulfur_audio_encoder *encoder, const sulfur_audio_buffer_view *source);
 sulfur_status sulfur_audio_encoder_finish(sulfur_audio_encoder *encoder, const void **data, size_t *size);

@@ -3,6 +3,7 @@
 
 #include <sulfur/format/audio/codec.h>
 #include <sulfur/format/audio/midi.h>
+#include <sulfur/format/audio/vorbis.h>
 #include <sulfur/format/audio/wav.h>
 
 #ifdef __cplusplus
