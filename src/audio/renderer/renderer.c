@@ -1,6 +1,6 @@
 #include "renderer_internal.h"
 
-#include <sulfur/audio/ambisonics.h>
+#include <sulfur/audio/binaural.h>
 
 #include <math.h>
 #include <stdlib.h>
@@ -30,6 +30,15 @@ struct sulfur_audio_renderer {
     float *decoders;
     sulfur_audio_buffer *mix;
     sulfur_audio_buffer_view mix_view;
+    binaural_engine *binaural;
+    uint32_t field_order;
+    uint32_t field_channels;
+    sulfur_audio_buffer *field;
+    sulfur_audio_buffer_view field_view;
+    float *bypass_samples;
+    sulfur_quatd head_orientation;
+    sulfur_quatd previous_head_orientation;
+    bool head_primed;
 };
 
 static size_t decoder_offset(const sulfur_audio_layout *layout, uint32_t order)
@@ -53,6 +62,86 @@ static sulfur_status prepare_decoders(const sulfur_audio_layout *layout, float *
     return status;
 }
 
+void sulfur_audio_renderer_destroy(sulfur_audio_renderer *renderer)
+{
+    if (renderer == NULL) {
+        return;
+    }
+    sulfur_audio_renderer_disable_motion(renderer);
+    binaural_engine_destroy(renderer->binaural);
+    sulfur_audio_buffer_destroy(renderer->field);
+    sulfur_audio_buffer_destroy(renderer->mix);
+    free(renderer->bypass_samples);
+    free(renderer->decoders);
+    free(renderer->delayed_samples);
+    free(renderer->input_samples);
+    free(renderer->elements);
+    free(renderer);
+}
+
+static sulfur_status prepare_binaural(sulfur_audio_renderer *renderer, const sulfur_audio_binaural_desc *desc)
+{
+    renderer->field_order = desc->order;
+    renderer->field_channels = (desc->order + 1U) * (desc->order + 1U);
+    sulfur_audio_format field_format = {.sample_type = SULFUR_AUDIO_SAMPLE_F32,
+                                        .layout = SULFUR_AUDIO_PLANAR,
+                                        .sample_rate = renderer->sample_rate,
+                                        .channel_count = renderer->field_channels};
+    renderer->bypass_samples = calloc(RENDER_CHUNK_FRAMES, sizeof(float));
+    if (renderer->bypass_samples == NULL) {
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    sulfur_status status = sulfur_audio_buffer_create(&field_format, RENDER_CHUNK_FRAMES, &renderer->field);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    sulfur_audio_buffer_get_view(renderer->field, &renderer->field_view);
+    return binaural_engine_create(desc->hrtf, desc->order, &renderer->binaural);
+}
+
+static sulfur_status create_renderer(const sulfur_audio_layout *layout, uint32_t sample_rate, size_t element_capacity,
+                                     const sulfur_audio_binaural_desc *binaural, sulfur_audio_renderer **renderer)
+{
+    if (element_capacity > SIZE_MAX / sizeof(rendered_element)) {
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    sulfur_audio_renderer *created = calloc(1, sizeof(*created));
+    if (created == NULL) {
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    created->layout = *layout;
+    created->listener = sulfur_audio_listener_default();
+    created->motion = sulfur_audio_motion_default();
+    created->sample_rate = sample_rate;
+    created->element_capacity = element_capacity;
+    created->head_orientation = sulfur_quatd_identity();
+    created->previous_head_orientation = created->head_orientation;
+    created->elements = calloc(element_capacity, sizeof(*created->elements));
+    created->input_samples = calloc((size_t)SULFUR_AUDIO_MAX_CHANNELS * RENDER_CHUNK_FRAMES, sizeof(float));
+    created->delayed_samples = calloc(RENDER_CHUNK_FRAMES, sizeof(float));
+    if (binaural == NULL) {
+        created->decoders = calloc(decoder_offset(layout, SULFUR_AUDIO_AMBISONICS_MAX_ORDER + 1U), sizeof(float));
+    }
+    sulfur_audio_format mix_format = {.sample_type = SULFUR_AUDIO_SAMPLE_F32,
+                                      .layout = SULFUR_AUDIO_PLANAR,
+                                      .sample_rate = sample_rate};
+    sulfur_audio_layout_fill_format(layout, &mix_format);
+    sulfur_status status = created->elements == NULL || created->input_samples == NULL ||
+                                   created->delayed_samples == NULL || (binaural == NULL && created->decoders == NULL)
+                               ? SULFUR_STATUS_ALLOCATION_FAILED
+                               : sulfur_audio_buffer_create(&mix_format, RENDER_CHUNK_FRAMES, &created->mix);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        sulfur_audio_buffer_get_view(created->mix, &created->mix_view);
+        status = binaural == NULL ? prepare_decoders(layout, created->decoders) : prepare_binaural(created, binaural);
+    }
+    if (status != SULFUR_STATUS_SUCCESS) {
+        sulfur_audio_renderer_destroy(created);
+        return status;
+    }
+    *renderer = created;
+    return SULFUR_STATUS_SUCCESS;
+}
+
 sulfur_status sulfur_audio_renderer_create(const sulfur_audio_layout *layout, uint32_t sample_rate,
                                            size_t element_capacity, sulfur_audio_renderer **renderer)
 {
@@ -63,61 +152,60 @@ sulfur_status sulfur_audio_renderer_create(const sulfur_audio_layout *layout, ui
         sulfur_audio_layout_validate(layout) != SULFUR_STATUS_SUCCESS) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    if (element_capacity > SIZE_MAX / sizeof(rendered_element)) {
-        return SULFUR_STATUS_ALLOCATION_FAILED;
+    return create_renderer(layout, sample_rate, element_capacity, NULL, renderer);
+}
+
+sulfur_status sulfur_audio_renderer_create_binaural(const sulfur_audio_binaural_desc *desc, uint32_t sample_rate,
+                                                    size_t element_capacity, sulfur_audio_renderer **renderer)
+{
+    if (renderer != NULL) {
+        *renderer = NULL;
     }
-    sulfur_audio_renderer *created = calloc(1, sizeof(*created));
-    if (created == NULL) {
-        return SULFUR_STATUS_ALLOCATION_FAILED;
+    sulfur_audio_hrtf_info info;
+    if (renderer == NULL || desc == NULL || sample_rate == 0U || element_capacity == 0U || desc->order == 0U ||
+        desc->order > SULFUR_AUDIO_AMBISONICS_MAX_ORDER ||
+        sulfur_audio_hrtf_get_info(desc->hrtf, &info) != SULFUR_STATUS_SUCCESS) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    created->elements = calloc(element_capacity, sizeof(*created->elements));
-    created->input_samples = calloc((size_t)SULFUR_AUDIO_MAX_CHANNELS * RENDER_CHUNK_FRAMES, sizeof(float));
-    created->delayed_samples = calloc(RENDER_CHUNK_FRAMES, sizeof(float));
-    created->decoders = calloc(decoder_offset(layout, SULFUR_AUDIO_AMBISONICS_MAX_ORDER + 1U), sizeof(float));
-    sulfur_audio_format mix_format = {.sample_type = SULFUR_AUDIO_SAMPLE_F32,
-                                      .layout = SULFUR_AUDIO_PLANAR,
-                                      .sample_rate = sample_rate};
-    sulfur_audio_layout_fill_format(layout, &mix_format);
-    sulfur_status status = created->elements == NULL || created->input_samples == NULL ||
-                                   created->delayed_samples == NULL || created->decoders == NULL
-                               ? SULFUR_STATUS_ALLOCATION_FAILED
-                               : sulfur_audio_buffer_create(&mix_format, RENDER_CHUNK_FRAMES, &created->mix);
-    if (status == SULFUR_STATUS_SUCCESS) {
-        status = prepare_decoders(layout, created->decoders);
-        if (status != SULFUR_STATUS_SUCCESS) {
-            sulfur_audio_buffer_destroy(created->mix);
-        }
+    if (info.sample_rate != sample_rate) {
+        return SULFUR_STATUS_UNSUPPORTED;
     }
-    if (status != SULFUR_STATUS_SUCCESS) {
-        free(created->decoders);
-        free(created->delayed_samples);
-        free(created->input_samples);
-        free(created->elements);
-        free(created);
-        return status;
+    sulfur_audio_layout stereo;
+    sulfur_audio_layout_get_standard(SULFUR_AUDIO_LAYOUT_STEREO, &stereo);
+    return create_renderer(&stereo, sample_rate, element_capacity, desc, renderer);
+}
+
+sulfur_status sulfur_audio_renderer_is_binaural(const sulfur_audio_renderer *renderer, bool *binaural)
+{
+    if (renderer == NULL || binaural == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    sulfur_audio_buffer_get_view(created->mix, &created->mix_view);
-    created->layout = *layout;
-    created->listener = sulfur_audio_listener_default();
-    created->motion = sulfur_audio_motion_default();
-    created->sample_rate = sample_rate;
-    created->element_capacity = element_capacity;
-    *renderer = created;
+    *binaural = renderer->binaural != NULL;
     return SULFUR_STATUS_SUCCESS;
 }
 
-void sulfur_audio_renderer_destroy(sulfur_audio_renderer *renderer)
+sulfur_status sulfur_audio_renderer_set_head_orientation(sulfur_audio_renderer *renderer, sulfur_quatd orientation)
 {
-    if (renderer == NULL) {
-        return;
+    sulfur_quatd unit;
+    if (renderer == NULL || !isfinite(orientation.x) || !isfinite(orientation.y) || !isfinite(orientation.z) ||
+        !isfinite(orientation.w) || sulfur_quatd_normalize(orientation, &unit) != SULFUR_STATUS_SUCCESS) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    sulfur_audio_renderer_disable_motion(renderer);
-    sulfur_audio_buffer_destroy(renderer->mix);
-    free(renderer->decoders);
-    free(renderer->delayed_samples);
-    free(renderer->input_samples);
-    free(renderer->elements);
-    free(renderer);
+    if (renderer->binaural == NULL) {
+        return SULFUR_STATUS_UNSUPPORTED;
+    }
+    renderer->head_orientation = unit;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_audio_renderer_get_head_orientation(const sulfur_audio_renderer *renderer,
+                                                         sulfur_quatd *orientation)
+{
+    if (renderer == NULL || orientation == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *orientation = renderer->head_orientation;
+    return SULFUR_STATUS_SUCCESS;
 }
 
 sulfur_status sulfur_audio_renderer_get_layout(const sulfur_audio_renderer *renderer, sulfur_audio_layout *layout)
@@ -234,9 +322,31 @@ static bool folds_into_top_front(const sulfur_audio_layout *output, sulfur_audio
     return false;
 }
 
-static void channel_gains(const sulfur_audio_layout *output, const sulfur_audio_speaker *input,
+static uint32_t target_count(const sulfur_audio_renderer *renderer)
+{
+    return renderer->binaural != NULL ? renderer->field_channels : renderer->layout.speaker_count;
+}
+
+static void field_gains(const sulfur_audio_renderer *renderer, const sulfur_audio_speaker *input,
+                        float gains[SULFUR_AUDIO_MAX_CHANNELS])
+{
+    if (sulfur_audio_layout_is_low_frequency(input)) {
+        memset(gains, 0, renderer->field_channels * sizeof(gains[0]));
+        gains[0] = 1.0f;
+        return;
+    }
+    sulfur_audio_ambisonics_encode(renderer->field_order, SULFUR_AUDIO_AMBISONICS_SN3D, input->azimuth_degrees,
+                                   input->elevation_degrees, gains);
+}
+
+static void channel_gains(const sulfur_audio_renderer *renderer, const sulfur_audio_speaker *input,
                           float gains[SULFUR_AUDIO_MAX_CHANNELS])
 {
+    if (renderer->binaural != NULL) {
+        field_gains(renderer, input, gains);
+        return;
+    }
+    const sulfur_audio_layout *output = &renderer->layout;
     uint32_t speaker = 0U;
     if (matching_speaker(output, input->channel, &speaker)) {
         memset(gains, 0, output->speaker_count * sizeof(gains[0]));
@@ -272,6 +382,27 @@ static void accumulate(const float *input, size_t frames, float start_gain, floa
     }
 }
 
+static const double near_field_distance = 0.1;
+
+static void place_object(const sulfur_audio_renderer *renderer, const sulfur_audio_polar *position,
+                         float gains[SULFUR_AUDIO_MAX_CHANNELS])
+{
+    if (renderer->binaural == NULL) {
+        sulfur_audio_layout_pan_position(&renderer->layout, position, gains);
+        return;
+    }
+    sulfur_audio_ambisonics_encode(renderer->field_order, SULFUR_AUDIO_AMBISONICS_SN3D, position->azimuth_degrees,
+                                   position->elevation_degrees, gains);
+    if (position->distance >= near_field_distance) {
+        return;
+    }
+    double closeness = position->distance / near_field_distance;
+    for (uint32_t channel = 1U; channel < renderer->field_channels; channel++) {
+        uint32_t band = (uint32_t)floor(sqrt((double)channel));
+        gains[channel] *= (float)pow(closeness, (double)band);
+    }
+}
+
 static void object_gains(const sulfur_audio_renderer *renderer, const sulfur_audio_element *element,
                          const sulfur_audio_sound *sound, float gain, float gains[SULFUR_AUDIO_MAX_CHANNELS],
                          double *travel_distance)
@@ -296,8 +427,8 @@ static void object_gains(const sulfur_audio_renderer *renderer, const sulfur_aud
         sulfur_audio_element_get_position(element, &position);
         *travel_distance = position.distance * renderer->listener.loudspeaker_distance;
     }
-    sulfur_audio_layout_pan_position(&renderer->layout, &position, gains);
-    for (uint32_t speaker = 0U; speaker < renderer->layout.speaker_count; speaker++) {
+    place_object(renderer, &position, gains);
+    for (uint32_t speaker = 0U; speaker < target_count(renderer); speaker++) {
         gains[speaker] *= gain;
     }
 }
@@ -315,10 +446,10 @@ static void render_object(sulfur_audio_renderer *renderer, rendered_element *ren
         input = renderer->delayed_samples;
     }
     if (!rendered->primed) {
-        memcpy(rendered->previous_speaker_gains, gains, renderer->layout.speaker_count * sizeof(gains[0]));
+        memcpy(rendered->previous_speaker_gains, gains, target_count(renderer) * sizeof(gains[0]));
         rendered->primed = true;
     }
-    for (uint32_t speaker = 0U; speaker < renderer->layout.speaker_count; speaker++) {
+    for (uint32_t speaker = 0U; speaker < target_count(renderer); speaker++) {
         float start_gain = rendered->previous_speaker_gains[speaker];
         if (start_gain != 0.0f || gains[speaker] != 0.0f) {
             accumulate(input, mix->frames, start_gain, gains[speaker], mix->planes[speaker]);
@@ -362,6 +493,33 @@ static void scene_matrix(const sulfur_audio_renderer *renderer, uint32_t order,
     }
 }
 
+static void field_matrix(const sulfur_audio_renderer *renderer, uint32_t order,
+                         sulfur_audio_ambisonics_normalization normalization, sulfur_quatd orientation, float gain,
+                         float *matrix)
+{
+    uint32_t channel_count = (order + 1U) * (order + 1U);
+    uint32_t shared_order = order < renderer->field_order ? order : renderer->field_order;
+    memset(matrix, 0, (size_t)renderer->field_channels * channel_count * sizeof(float));
+    sulfur_audio_ambisonics_rotation rotation;
+    sulfur_audio_ambisonics_rotation_create(shared_order, orientation, &rotation);
+    matrix[0] = gain;
+    size_t offset = 1U;
+    for (uint32_t band = 1U; band <= shared_order; band++) {
+        uint32_t width = 2U * band + 1U;
+        uint32_t first_channel = band * band;
+        for (uint32_t row = 0U; row < width; row++) {
+            for (uint32_t column = 0U; column < width; column++) {
+                float conversion = 1.0f;
+                sulfur_audio_ambisonics_normalization_gain(first_channel + column, normalization,
+                                                           SULFUR_AUDIO_AMBISONICS_SN3D, &conversion);
+                matrix[(size_t)(first_channel + row) * channel_count + first_channel + column] =
+                    gain * conversion * rotation.coefficients[offset + row * width + column];
+            }
+        }
+        offset += (size_t)width * width;
+    }
+}
+
 static void render_scene(sulfur_audio_renderer *renderer, rendered_element *rendered, float gain,
                          const sulfur_audio_buffer_view *input, const sulfur_audio_buffer_view *mix)
 {
@@ -376,16 +534,22 @@ static void render_scene(sulfur_audio_renderer *renderer, rendered_element *rend
         rendered->primed = true;
     }
     uint32_t channel_count = (order + 1U) * (order + 1U);
+    if (renderer->binaural != NULL && order == 0U) {
+        accumulate(input->planes[0], mix->frames, rendered->previous_gain, gain, renderer->bypass_samples);
+        rendered->previous_gain = gain;
+        return;
+    }
+    void (*build)(const sulfur_audio_renderer *, uint32_t, sulfur_audio_ambisonics_normalization, sulfur_quatd,
+                  float, float *) = renderer->binaural != NULL ? field_matrix : scene_matrix;
     float current[(size_t)SULFUR_AUDIO_MAX_CHANNELS * SULFUR_AUDIO_MAX_CHANNELS];
     float previous[(size_t)SULFUR_AUDIO_MAX_CHANNELS * SULFUR_AUDIO_MAX_CHANNELS];
-    scene_matrix(renderer, order, normalization, orientation, gain, current);
+    build(renderer, order, normalization, orientation, gain, current);
     bool steady = rendered->previous_gain == gain &&
                   memcmp(&rendered->previous_orientation, &orientation, sizeof(orientation)) == 0;
     if (!steady) {
-        scene_matrix(renderer, order, normalization, rendered->previous_orientation, rendered->previous_gain,
-                     previous);
+        build(renderer, order, normalization, rendered->previous_orientation, rendered->previous_gain, previous);
     }
-    for (uint32_t speaker = 0U; speaker < renderer->layout.speaker_count; speaker++) {
+    for (uint32_t speaker = 0U; speaker < target_count(renderer); speaker++) {
         for (uint32_t channel = 0U; channel < channel_count; channel++) {
             size_t index = (size_t)speaker * channel_count + channel;
             float start = steady ? current[index] : previous[index];
@@ -434,8 +598,8 @@ static sulfur_status render_element(sulfur_audio_renderer *renderer, rendered_el
     }
     float speaker_gains[SULFUR_AUDIO_MAX_CHANNELS];
     for (uint32_t channel = 0U; channel < input.format.channel_count; channel++) {
-        channel_gains(&renderer->layout, &rendered->input_layout.speakers[channel], speaker_gains);
-        for (uint32_t speaker = 0U; speaker < renderer->layout.speaker_count; speaker++) {
+        channel_gains(renderer, &rendered->input_layout.speakers[channel], speaker_gains);
+        for (uint32_t speaker = 0U; speaker < target_count(renderer); speaker++) {
             if (speaker_gains[speaker] != 0.0f) {
                 accumulate(input.planes[channel], mix->frames, start_gain * speaker_gains[speaker],
                            gain * speaker_gains[speaker], mix->planes[speaker]);
@@ -443,6 +607,46 @@ static sulfur_status render_element(sulfur_audio_renderer *renderer, rendered_el
         }
     }
     return SULFUR_STATUS_SUCCESS;
+}
+
+static void turn_field(sulfur_audio_renderer *renderer, const sulfur_audio_buffer_view *field)
+{
+    sulfur_quatd head = renderer->head_orientation;
+    sulfur_quatd previous_head = renderer->head_primed ? renderer->previous_head_orientation : head;
+    renderer->head_primed = true;
+    renderer->previous_head_orientation = head;
+    sulfur_quatd identity = sulfur_quatd_identity();
+    bool steady = memcmp(&head, &previous_head, sizeof(head)) == 0;
+    if (steady && memcmp(&head, &identity, sizeof(head)) == 0) {
+        return;
+    }
+    sulfur_audio_ambisonics_rotation current;
+    sulfur_audio_ambisonics_rotation previous;
+    sulfur_audio_ambisonics_rotation_create(renderer->field_order, sulfur_quatd_conjugate(head), &current);
+    if (!steady) {
+        sulfur_audio_ambisonics_rotation_create(renderer->field_order, sulfur_quatd_conjugate(previous_head),
+                                                &previous);
+    }
+    uint32_t channel_count = renderer->field_channels;
+    for (size_t frame = 0U; frame < field->frames; frame++) {
+        float input[SULFUR_AUDIO_MAX_CHANNELS];
+        float turned[SULFUR_AUDIO_MAX_CHANNELS];
+        for (uint32_t channel = 0U; channel < channel_count; channel++) {
+            input[channel] = ((const float *)field->planes[channel])[frame];
+        }
+        sulfur_audio_ambisonics_rotate(&current, input, turned);
+        if (!steady) {
+            float earlier[SULFUR_AUDIO_MAX_CHANNELS];
+            float progress = (float)(frame + 1U) / (float)field->frames;
+            sulfur_audio_ambisonics_rotate(&previous, input, earlier);
+            for (uint32_t channel = 0U; channel < channel_count; channel++) {
+                turned[channel] = earlier[channel] + (turned[channel] - earlier[channel]) * progress;
+            }
+        }
+        for (uint32_t channel = 0U; channel < channel_count; channel++) {
+            ((float *)field->planes[channel])[frame] = turned[channel];
+        }
+    }
 }
 
 sulfur_status sulfur_audio_renderer_render(sulfur_audio_renderer *renderer, uint64_t frame,
@@ -472,12 +676,22 @@ sulfur_status sulfur_audio_renderer_render(sulfur_audio_renderer *renderer, uint
         sulfur_audio_buffer_view part;
         sulfur_audio_buffer_view_slice(&renderer->mix_view, 0U, frames, &mix);
         sulfur_audio_buffer_view_slice(destination, done, frames, &part);
-        sulfur_audio_buffer_view_silence(&mix);
+        sulfur_audio_buffer_view target = mix;
+        if (renderer->binaural != NULL) {
+            sulfur_audio_buffer_view_slice(&renderer->field_view, 0U, frames, &target);
+            memset(renderer->bypass_samples, 0, frames * sizeof(float));
+        }
+        sulfur_audio_buffer_view_silence(&target);
         for (size_t index = 0U; index < renderer->element_count; index++) {
-            status = render_element(renderer, &renderer->elements[index], frame + done, &mix);
+            status = render_element(renderer, &renderer->elements[index], frame + done, &target);
             if (first_failure == SULFUR_STATUS_SUCCESS) {
                 first_failure = status;
             }
+        }
+        if (renderer->binaural != NULL) {
+            turn_field(renderer, &target);
+            binaural_engine_process(renderer->binaural, (float *const *)target.planes, renderer->bypass_samples,
+                                    frames, mix.planes[0], mix.planes[1]);
         }
         sulfur_audio_buffer_view_convert(&mix, &part);
         done += frames;

@@ -3684,6 +3684,58 @@ measurement, so do it on the control side. Sets keep their sample rate; a
 renderer needs a set at its own rate, which a `sulfur_audio_resampler` or
 the spherical-head generator provides.
 
+### Binaural rendering
+
+`sulfur_audio_renderer_create_binaural`, from `<sulfur/audio/binaural.h>`,
+creates a renderer for headphones, following the Open Binaural Renderer (OBR)
+that OAR uses. A `sulfur_audio_binaural_desc` names an HRTF set at the
+renderer's sample rate, or `SULFUR_STATUS_UNSUPPORTED` is returned, and the
+Ambisonics order of its internal sound field, from 1 to 7.
+`SULFUR_AUDIO_BINAURAL_DEFAULT_ORDER` is 3, the order OBR renders channel and
+object audio at. Its layout is stereo, left ear then right ear, and it takes
+the same elements, listener, motion and render calls as a loudspeaker
+renderer. `sulfur_audio_renderer_is_binaural` tells the two apart.
+
+Every block, each element is encoded into one SN3D field at the renderer's
+order:
+
+- An object is encoded at its direction, with the encoding coefficients
+  ramped across the block so moving sources glide. As in OBR, distances from
+  0.1 to 1 and beyond add no distance processing, and below 0.1 each order
+  `n` is scaled by `(d / 0.1)ⁿ`, so a source at the listener collapses to
+  the zeroth order and sits inside the head. Attenuation from following a
+  sound and motion delays apply as on loudspeakers.
+- Each channel of a channel-based element is encoded at its direction at
+  unit distance; LFE channels feed the zeroth order.
+- A scene-based element is turned by its orientation, converted to SN3D, and
+  truncated to the renderer's order, or fills only its own orders when it has
+  fewer. An order 0 element bypasses binaural processing and reaches both
+  ears unchanged, as OAR requires.
+
+`sulfur_audio_renderer_set_head_orientation` takes a head tracker's
+orientation relative to the listener. The field is turned by the inverse
+rotation, ramped across the block, so the scene stays still while the head
+moves: a source straight ahead sounds from the right after the head turns
+90° to the left. Loudspeaker renderers return `SULFUR_STATUS_UNSUPPORTED`.
+
+The field reaches the ears through SH-domain filters, the Ambisonics binaural
+decoder of OBR. When the renderer is created it decodes the field to a
+virtual loudspeaker set, four virtual speakers per field channel and at least
+50, placed on a Fibonacci sphere and mirrored left to right so the result is
+symmetric, and sums each speaker's interpolated HRIRs into one filter per
+field channel and ear. Every 256-frame block it convolves the field with those
+filters by uniformly partitioned overlap-save FFT convolution with the Math
+Core FFT, one forward transform per field channel and one inverse transform
+per ear. The output is therefore `SULFUR_AUDIO_BINAURAL_LATENCY_FRAMES`
+(256) frames late, whatever block sizes the caller renders. Creation
+allocates and designs every filter; rendering neither allocates nor blocks.
+
+A third-order field keeps the interaural time difference of the HRTF set
+below about 2 kHz and the level difference above it. Above that, a
+truncated field cannot carry the full time difference, which is why OBR
+designs its filters for perception. Sulfur's filters are a plain virtual
+loudspeaker decode without magnitude-least-squares optimization.
+
 ### Motion and Doppler
 
 `sulfur_audio_renderer_enable_motion` gives every object-based element a
@@ -3854,7 +3906,7 @@ lifecycle, failure cleanup, isolation and destruction order without
 operating-system audio services.
 
 ```bash
-bazel test //tests/unit/audio:audio_test //tests/unit/audio:renderer_test //tests/unit/audio:ambisonics_test //tests/unit/audio:hrtf_test
+bazel test //tests/unit/audio:audio_test //tests/unit/audio:renderer_test //tests/unit/audio:ambisonics_test //tests/unit/audio:hrtf_test //tests/unit/audio:binaural_test
 ```
 
 ### Audio files
@@ -4003,7 +4055,8 @@ IAMF and X3D into the shared Audio representations. Sulfur will not build a
 separate audio engine for any format. Channel-based and object-based
 elements, BS.2051 loudspeaker layouts and their loudspeaker renderers are
 implemented, and so are scene-based Ambisonics elements and their loudspeaker
-decoding. Binaural rendering and the IAMF and X3D adapters are planned.
+decoding, and binaural rendering of all three. The IAMF and X3D adapters
+are planned.
 
 ### Real-time execution
 

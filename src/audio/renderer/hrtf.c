@@ -7,12 +7,14 @@
 
 enum {
     INTERPOLATION_NEIGHBOURS = 3,
+    NEIGHBOUR_CANDIDATES = 8,
     MINIMUM_RESPONSE_FRAMES = 64,
     PINNA_ECHOES = 5,
     LEADING_FRAMES = 2,
 };
 
 static const double onset_threshold = 0.1;
+static const double tie_tolerance = 1e-9;
 static const double response_seconds = 0.005;
 static const double pinna_reference_rate = 44100.0;
 static const double pinna_reflections[PINNA_ECHOES] = {0.5, -1.0, 0.5, -0.25, 0.25};
@@ -221,29 +223,37 @@ sulfur_status sulfur_audio_hrtf_interpolate(const sulfur_audio_hrtf *hrtf, doubl
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     sulfur_vec3d target = front_left_up(azimuth_degrees, fmin(fmax(elevation_degrees, -90.0), 90.0));
-    uint32_t nearest[INTERPOLATION_NEIGHBOURS] = {0};
-    double angles[INTERPOLATION_NEIGHBOURS] = {INFINITY, INFINITY, INFINITY};
+    uint32_t nearest[NEIGHBOUR_CANDIDATES] = {0};
+    double angles[NEIGHBOUR_CANDIDATES];
     uint32_t found = 0U;
     for (uint32_t index = 0U; index < hrtf->info.measurement_count; index++) {
         double cosine = fmin(fmax(sulfur_vec3d_dot(target, hrtf->unit_directions[index]), -1.0), 1.0);
         double angle = acos(cosine);
-        uint32_t position = found < INTERPOLATION_NEIGHBOURS ? found++ : INTERPOLATION_NEIGHBOURS;
+        uint32_t position = found < NEIGHBOUR_CANDIDATES ? found++ : NEIGHBOUR_CANDIDATES;
         while (position > 0U && angles[position - 1U] > angle) {
-            if (position < INTERPOLATION_NEIGHBOURS) {
+            if (position < NEIGHBOUR_CANDIDATES) {
                 angles[position] = angles[position - 1U];
                 nearest[position] = nearest[position - 1U];
             }
             position--;
         }
-        if (position < INTERPOLATION_NEIGHBOURS) {
+        if (position < NEIGHBOUR_CANDIDATES) {
             angles[position] = angle;
             nearest[position] = index;
         }
     }
-    double weights[INTERPOLATION_NEIGHBOURS] = {0};
+    uint32_t last = found < INTERPOLATION_NEIGHBOURS ? found - 1U : INTERPOLATION_NEIGHBOURS - 1U;
+    while (last + 1U < found && angles[last + 1U] - angles[last] < tie_tolerance) {
+        last++;
+    }
+    while (last > 0U && angles[0] < tie_tolerance && angles[last] >= tie_tolerance) {
+        last--;
+    }
+    found = last + 1U;
+    double weights[NEIGHBOUR_CANDIDATES] = {0};
     double total = 0.0;
     for (uint32_t neighbour = 0U; neighbour < found; neighbour++) {
-        weights[neighbour] = angles[0] < 1e-9 ? (neighbour == 0U ? 1.0 : 0.0) : 1.0 / angles[neighbour];
+        weights[neighbour] = angles[0] < tie_tolerance ? 1.0 : 1.0 / angles[neighbour];
         total += weights[neighbour];
     }
     uint32_t response_frames = hrtf->info.response_frames;

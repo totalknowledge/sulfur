@@ -229,6 +229,7 @@ cc_library(
         "src/audio/layout.c",
         "src/audio/listener.c",
         "src/audio/mixer.c",
+        "src/audio/renderer/binaural.c",
         "src/audio/renderer/decoder.c",
         "src/audio/renderer/hrtf.c",
         "src/audio/renderer/motion.c",
@@ -243,6 +244,7 @@ cc_library(
     hdrs = [
         "include/sulfur/audio.h",
         "include/sulfur/audio/ambisonics.h",
+        "include/sulfur/audio/binaural.h",
         "include/sulfur/audio/graph.h",
         "include/sulfur/audio/hrtf.h",
         "src/audio/audio_internal.h",

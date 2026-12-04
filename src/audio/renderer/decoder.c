@@ -27,6 +27,13 @@ static double legendre_polynomial(uint32_t degree, double x)
     return current;
 }
 
+void design_direction(uint32_t point, uint32_t point_count, double *azimuth_degrees, double *elevation_degrees)
+{
+    double height = 1.0 - 2.0 * ((double)point + 0.5) / point_count;
+    *elevation_degrees = sulfur_math_rad_to_deg_f64(asin(height));
+    *azimuth_degrees = fmod(golden_angle_degrees * (double)point, 360.0);
+}
+
 double ambisonics_max_energy_weight(uint32_t band, uint32_t order)
 {
     double spread = sulfur_math_deg_to_rad_f64(max_energy_spread_degrees / ((double)order + max_energy_order_offset));
@@ -61,9 +68,9 @@ sulfur_status ambisonics_decoder_accumulate(const sulfur_audio_layout *layout, u
     double sums[(size_t)SULFUR_AUDIO_MAX_CHANNELS * SULFUR_AUDIO_MAX_CHANNELS];
     memset(sums, 0, matrix_limit * sizeof(sums[0]));
     for (uint32_t point = 0U; point < DESIGN_POINTS; point++) {
-        double height = 1.0 - 2.0 * ((double)point + 0.5) / DESIGN_POINTS;
-        double elevation = sulfur_math_rad_to_deg_f64(asin(height));
-        double azimuth = fmod(golden_angle_degrees * (double)point, 360.0);
+        double azimuth = 0.0;
+        double elevation = 0.0;
+        design_direction(point, DESIGN_POINTS, &azimuth, &elevation);
         float gains[SULFUR_AUDIO_MAX_CHANNELS];
         float harmonics[SULFUR_AUDIO_MAX_CHANNELS];
         sulfur_status status = sulfur_audio_layout_pan(layout, azimuth, elevation, gains);
