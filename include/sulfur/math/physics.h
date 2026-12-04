@@ -105,6 +105,38 @@ sulfur_status sulfur_heat_diffusion_2d_f64(sulfur_math_context *context,
                                            uint32_t steps,
                                            sulfur_heat_boundary boundary);
 
+typedef struct sulfur_elastic_material {
+    double youngs_modulus;
+    double density;
+    double poisson_ratio;
+    double loss_factor;
+} sulfur_elastic_material;
+
+typedef enum sulfur_elastic_preset {
+    SULFUR_ELASTIC_STEEL = 1,
+    SULFUR_ELASTIC_ALUMINIUM,
+    SULFUR_ELASTIC_GLASS,
+    SULFUR_ELASTIC_OAK,
+    SULFUR_ELASTIC_CONCRETE,
+    SULFUR_ELASTIC_RUBBER,
+} sulfur_elastic_preset;
+
+typedef struct sulfur_vibration_mode {
+    double frequency;
+    double decay_seconds;
+    double amplitude;
+} sulfur_vibration_mode;
+
+sulfur_status sulfur_elastic_material_get_preset(sulfur_elastic_preset preset, sulfur_elastic_material *material);
+sulfur_status sulfur_elastic_contact_seconds(const sulfur_elastic_material *body,
+                                             const sulfur_elastic_material *striker, double striker_mass,
+                                             double striker_radius, double speed, double *seconds);
+double sulfur_elastic_contact_spectrum(double frequency, double contact_seconds);
+sulfur_status sulfur_vibration_modes_bar(const sulfur_elastic_material *material, double length, double thickness,
+                                         uint32_t count, sulfur_vibration_mode *modes);
+sulfur_status sulfur_vibration_modes_plate(const sulfur_elastic_material *material, double width, double depth,
+                                           double thickness, uint32_t count, sulfur_vibration_mode *modes);
+
 #ifdef __cplusplus
 }
 #endif

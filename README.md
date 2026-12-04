@@ -4065,19 +4065,21 @@ native Math Geometry and needs no Vulkan context.
 
 `sulfur/audio/physical.h` synthesises impacts and scraping from the
 vibration modes of a body. A `sulfur_audio_physical_body` lists up to
-`SULFUR_AUDIO_PHYSICAL_MAX_MODES` modes, each a frequency in hertz, a decay
-time to -60 dB in seconds and a relative amplitude.
-`sulfur_audio_physical_body_from_bar` fills the flexural modes of a free bar
-from Euler-Bernoulli beam theory, and `sulfur_audio_physical_body_from_plate`
-fills the modes of a simply supported rectangular plate from Kirchhoff plate
-theory, both in ascending frequency. Each mode decays in
-ln(1000) / (pi f eta) seconds for the material's loss factor eta, and the
-amplitudes sum to 1. A `sulfur_audio_elastic_material` gives Young's modulus
-in pascals, density in kg/m³, Poisson's ratio and loss factor;
-`sulfur_audio_elastic_material_get_preset` returns steel, aluminium, glass,
-oak, concrete or rubber. `sulfur_audio_elastic_contact_seconds` gives the
-Hertz contact time of a sphere of the given mass and radius striking a body
-at a speed in m/s.
+`SULFUR_AUDIO_PHYSICAL_MAX_MODES` Math `sulfur_vibration_mode` values, each a
+frequency in hertz, a decay time to -60 dB in seconds and a relative
+amplitude. The physics lives in `sulfur/math/physics.h`:
+`sulfur_vibration_modes_bar` fills the flexural modes of a free bar from
+Euler-Bernoulli beam theory, and `sulfur_vibration_modes_plate` fills the
+modes of a simply supported rectangular plate from Kirchhoff plate theory,
+both in ascending frequency. Each mode decays in ln(1000) / (pi f eta)
+seconds for the material's loss factor eta, and the amplitudes sum to 1. A
+`sulfur_elastic_material` gives Young's modulus in pascals, density in
+kg/m³, Poisson's ratio and loss factor; `sulfur_elastic_material_get_preset`
+returns steel, aluminium, glass, oak, concrete or rubber.
+`sulfur_elastic_contact_seconds` gives the Hertz contact time of a sphere of
+the given mass and radius striking a body at a speed in m/s, and
+`sulfur_elastic_contact_spectrum` gives the relative excitation of a
+frequency by a half-sine contact of that length.
 
 A `sulfur_audio_physical_synth` renders mono F32 planar audio at its
 format's rate, writing the same signal to every channel. `strike` schedules

@@ -272,6 +272,50 @@ static void test_spherical_harmonics(void **state)
     assert_int_equal(sulfur_real_spherical_harmonics_rotation_f64(3U, broken, blocks), SULFUR_STATUS_INVALID_ARGUMENT);
 }
 
+static void test_elastic_vibration(void **state)
+{
+    (void)state;
+    sulfur_elastic_material steel;
+    assert_int_equal(sulfur_elastic_material_get_preset(SULFUR_ELASTIC_STEEL, &steel), SULFUR_STATUS_SUCCESS);
+    sulfur_vibration_mode bar[4];
+    assert_int_equal(sulfur_vibration_modes_bar(&steel, 0.5, 0.01, 4U, bar), SULFUR_STATUS_SUCCESS);
+    double stiffness = sqrt(200e9 * 1e-4 / (12.0 * 7850.0));
+    double root = 4.730040744862704;
+    assert_close(bar[0].frequency, root * root / (2.0 * SULFUR_MATH_PI_F64 * 0.25) * stiffness, 1e-9);
+    assert_close(bar[1].frequency / bar[0].frequency, pow(2.5 * SULFUR_MATH_PI_F64 / root, 2.0), 1e-9);
+    assert_close(bar[0].decay_seconds, log(1000.0) / (SULFUR_MATH_PI_F64 * bar[0].frequency * steel.loss_factor),
+                 1e-9);
+    double total = 0.0;
+    for (uint32_t index = 0U; index < 4U; index++) {
+        total += bar[index].amplitude;
+    }
+    assert_close(total, 1.0, 1e-12);
+    assert_true(bar[0].amplitude > bar[3].amplitude);
+
+    sulfur_vibration_mode plate[4];
+    assert_int_equal(sulfur_vibration_modes_plate(&steel, 1.0, 1.0, 0.002, 4U, plate), SULFUR_STATUS_SUCCESS);
+    assert_close(plate[1].frequency / plate[0].frequency, 2.5, 1e-9);
+    assert_close(plate[2].frequency / plate[0].frequency, 2.5, 1e-9);
+    assert_close(plate[3].frequency / plate[0].frequency, 4.0, 1e-9);
+
+    double slow = 0.0;
+    double fast = 0.0;
+    assert_int_equal(sulfur_elastic_contact_seconds(&steel, &steel, 0.01, 0.01, 1.0, &slow), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_elastic_contact_seconds(&steel, &steel, 0.01, 0.01, 32.0, &fast), SULFUR_STATUS_SUCCESS);
+    assert_true(slow > 1e-6 && slow < 1e-3);
+    assert_close(slow / fast, 2.0, 1e-9);
+    assert_close(sulfur_elastic_contact_spectrum(1000.0, 0.0), 1.0, 0.0);
+    assert_close(sulfur_elastic_contact_spectrum(500.0, 0.001), SULFUR_MATH_PI_F64 / 4.0, 1e-12);
+    assert_close(sulfur_elastic_contact_spectrum(1500.0, 0.001), 0.0, 1e-12);
+
+    sulfur_elastic_material broken = steel;
+    broken.poisson_ratio = 0.5;
+    assert_int_equal(sulfur_vibration_modes_bar(&broken, 0.5, 0.01, 4U, bar), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_vibration_modes_plate(&steel, 1.0, 1.0, 0.002, 0U, plate), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_elastic_material_get_preset((sulfur_elastic_preset)0, &broken),
+                     SULFUR_STATUS_INVALID_ARGUMENT);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
@@ -281,6 +325,7 @@ int main(void)
         cmocka_unit_test(test_polygon_policies),
         cmocka_unit_test(test_native_fft),
         cmocka_unit_test(test_spherical_harmonics),
+        cmocka_unit_test(test_elastic_vibration),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);
 }

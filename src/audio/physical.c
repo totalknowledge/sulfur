@@ -5,20 +5,8 @@
 #include <stdlib.h>
 #include <string.h>
 
-static const double hertz_constant = 2.87;
-static const double sixty_decibel_log = 6.907755278982137;
-static const double free_bar_first_root = 4.730040744862704;
 static const double silent_level = 1e-7;
 static const double highest_mode_fraction = 0.45;
-
-static const sulfur_audio_elastic_material presets[] = {
-    [SULFUR_AUDIO_ELASTIC_STEEL] = {200e9, 7850.0, 0.29, 0.0005},
-    [SULFUR_AUDIO_ELASTIC_ALUMINIUM] = {69e9, 2700.0, 0.33, 0.0008},
-    [SULFUR_AUDIO_ELASTIC_GLASS] = {70e9, 2500.0, 0.22, 0.002},
-    [SULFUR_AUDIO_ELASTIC_OAK] = {11e9, 750.0, 0.35, 0.01},
-    [SULFUR_AUDIO_ELASTIC_CONCRETE] = {30e9, 2400.0, 0.2, 0.02},
-    [SULFUR_AUDIO_ELASTIC_RUBBER] = {0.05e9, 1100.0, 0.49, 0.1},
-};
 
 typedef enum excitation_kind {
     EXCITATION_IMPACT,
@@ -70,120 +58,18 @@ static bool positive(double value)
     return isfinite(value) && value > 0.0;
 }
 
-static bool valid_material(const sulfur_audio_elastic_material *material)
-{
-    return material != NULL && positive(material->youngs_modulus) && positive(material->density) &&
-           isfinite(material->poisson_ratio) && material->poisson_ratio >= 0.0 && material->poisson_ratio < 0.5 &&
-           positive(material->loss_factor);
-}
-
-sulfur_status sulfur_audio_elastic_material_get_preset(sulfur_audio_elastic_preset preset,
-                                                       sulfur_audio_elastic_material *material)
-{
-    if (material == NULL || preset < SULFUR_AUDIO_ELASTIC_STEEL || preset > SULFUR_AUDIO_ELASTIC_RUBBER) {
-        return SULFUR_STATUS_INVALID_ARGUMENT;
-    }
-    *material = presets[preset];
-    return SULFUR_STATUS_SUCCESS;
-}
-
-sulfur_status sulfur_audio_elastic_contact_seconds(const sulfur_audio_elastic_material *body,
-                                                   const sulfur_audio_elastic_material *striker, double striker_mass,
-                                                   double striker_radius, double speed, double *seconds)
-{
-    if (seconds == NULL || !valid_material(body) || !valid_material(striker) || !positive(striker_mass) ||
-        !positive(striker_radius) || !positive(speed)) {
-        return SULFUR_STATUS_INVALID_ARGUMENT;
-    }
-    double compliance = (1.0 - body->poisson_ratio * body->poisson_ratio) / body->youngs_modulus +
-                        (1.0 - striker->poisson_ratio * striker->poisson_ratio) / striker->youngs_modulus;
-    double modulus = 1.0 / compliance;
-    *seconds = hertz_constant * pow(striker_mass * striker_mass / (striker_radius * modulus * modulus * speed), 0.2);
-    return SULFUR_STATUS_SUCCESS;
-}
-
 sulfur_status sulfur_audio_physical_body_validate(const sulfur_audio_physical_body *body)
 {
     if (body == NULL || body->mode_count == 0U || body->mode_count > SULFUR_AUDIO_PHYSICAL_MAX_MODES) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     for (uint32_t index = 0U; index < body->mode_count; index++) {
-        const sulfur_audio_physical_mode *mode = &body->modes[index];
+        const sulfur_vibration_mode *mode = &body->modes[index];
         if (!positive(mode->frequency) || !positive(mode->decay_seconds) || !isfinite(mode->amplitude) ||
-            mode->amplitude < 0.0f) {
+            mode->amplitude < 0.0) {
             return SULFUR_STATUS_INVALID_ARGUMENT;
         }
     }
-    return SULFUR_STATUS_SUCCESS;
-}
-
-static void finish_body(const sulfur_audio_elastic_material *material, const double *frequencies, uint32_t count,
-                        sulfur_audio_physical_body *body)
-{
-    double total = 0.0;
-    for (uint32_t index = 0U; index < count; index++) {
-        total += sqrt(frequencies[0] / frequencies[index]);
-    }
-    *body = (sulfur_audio_physical_body){.mode_count = count};
-    for (uint32_t index = 0U; index < count; index++) {
-        body->modes[index] = (sulfur_audio_physical_mode){
-            .frequency = frequencies[index],
-            .decay_seconds = sixty_decibel_log / (SULFUR_MATH_PI_F64 * frequencies[index] * material->loss_factor),
-            .amplitude = (float)(sqrt(frequencies[0] / frequencies[index]) / total)};
-    }
-}
-
-sulfur_status sulfur_audio_physical_body_from_bar(const sulfur_audio_elastic_material *material, double length,
-                                                  double thickness, uint32_t mode_count,
-                                                  sulfur_audio_physical_body *body)
-{
-    if (body == NULL || !valid_material(material) || !positive(length) || !positive(thickness) || mode_count == 0U ||
-        mode_count > SULFUR_AUDIO_PHYSICAL_MAX_MODES) {
-        return SULFUR_STATUS_INVALID_ARGUMENT;
-    }
-    double stiffness = sqrt(material->youngs_modulus * thickness * thickness / (12.0 * material->density));
-    double frequencies[SULFUR_AUDIO_PHYSICAL_MAX_MODES];
-    for (uint32_t index = 0U; index < mode_count; index++) {
-        double root = index == 0U ? free_bar_first_root : (2.0 * index + 3.0) * SULFUR_MATH_PI_F64 / 2.0;
-        frequencies[index] = root * root / (2.0 * SULFUR_MATH_PI_F64 * length * length) * stiffness;
-    }
-    finish_body(material, frequencies, mode_count, body);
-    return SULFUR_STATUS_SUCCESS;
-}
-
-sulfur_status sulfur_audio_physical_body_from_plate(const sulfur_audio_elastic_material *material, double width,
-                                                    double depth, double thickness, uint32_t mode_count,
-                                                    sulfur_audio_physical_body *body)
-{
-    if (body == NULL || !valid_material(material) || !positive(width) || !positive(depth) || !positive(thickness) ||
-        mode_count == 0U || mode_count > SULFUR_AUDIO_PHYSICAL_MAX_MODES) {
-        return SULFUR_STATUS_INVALID_ARGUMENT;
-    }
-    double rigidity = material->youngs_modulus * thickness * thickness * thickness /
-                      (12.0 * (1.0 - material->poisson_ratio * material->poisson_ratio));
-    double scale = SULFUR_MATH_PI_F64 / 2.0 * sqrt(rigidity / (material->density * thickness));
-    double frequencies[SULFUR_AUDIO_PHYSICAL_MAX_MODES];
-    uint32_t count = 0U;
-    for (uint32_t across = 1U; across <= mode_count; across++) {
-        for (uint32_t along = 1U; along <= mode_count; along++) {
-            double ratio = (double)across / width;
-            double other = (double)along / depth;
-            double frequency = scale * (ratio * ratio + other * other);
-            uint32_t position = count < mode_count ? count++ : mode_count;
-            if (position == mode_count && frequency >= frequencies[mode_count - 1U]) {
-                continue;
-            }
-            if (position == mode_count) {
-                position--;
-            }
-            while (position > 0U && frequencies[position - 1U] > frequency) {
-                frequencies[position] = frequencies[position - 1U];
-                position--;
-            }
-            frequencies[position] = frequency;
-        }
-    }
-    finish_body(material, frequencies, mode_count, body);
     return SULFUR_STATUS_SUCCESS;
 }
 
@@ -298,23 +184,13 @@ static physical_voice *claim_voice(sulfur_audio_physical_synth *synth)
     return oldest;
 }
 
-static double pulse_spectrum(double frequency, double contact_seconds)
-{
-    double cycles = frequency * contact_seconds;
-    double denominator = 1.0 - 4.0 * cycles * cycles;
-    if (fabs(denominator) < 1e-9) {
-        return SULFUR_MATH_PI_F64 / 4.0;
-    }
-    return fabs(cos(SULFUR_MATH_PI_F64 * cycles) / denominator);
-}
-
 static void start_voice(sulfur_audio_physical_synth *synth, const physical_event *event)
 {
     physical_voice *voice = claim_voice(synth);
     double rate = synth->format.sample_rate;
     *voice = (physical_voice){.active = true, .serial = ++synth->serial};
     for (uint32_t index = 0U; index < event->body.mode_count; index++) {
-        const sulfur_audio_physical_mode *mode = &event->body.modes[index];
+        const sulfur_vibration_mode *mode = &event->body.modes[index];
         if (mode->frequency >= highest_mode_fraction * rate) {
             continue;
         }
@@ -323,7 +199,7 @@ static void start_voice(sulfur_audio_physical_synth *synth, const physical_event
         double weight = mode->amplitude;
         if (event->kind == EXCITATION_IMPACT) {
             weight *= event->impact.speed * event->impact.gain *
-                      pulse_spectrum(mode->frequency, event->impact.contact_seconds);
+                      sulfur_elastic_contact_spectrum(mode->frequency, event->impact.contact_seconds);
         }
         voice->modes[voice->mode_count++] = (resonator){.feedback = 2.0 * radius * cos(angle),
                                                         .damping = -radius * radius,

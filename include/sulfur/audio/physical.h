@@ -2,6 +2,7 @@
 #define SULFUR_AUDIO_PHYSICAL_H
 
 #include <sulfur/audio.h>
+#include <sulfur/math/physics.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -9,30 +10,8 @@ extern "C" {
 
 enum { SULFUR_AUDIO_PHYSICAL_MAX_MODES = 32 };
 
-typedef struct sulfur_audio_elastic_material {
-    double youngs_modulus;
-    double density;
-    double poisson_ratio;
-    double loss_factor;
-} sulfur_audio_elastic_material;
-
-typedef enum sulfur_audio_elastic_preset {
-    SULFUR_AUDIO_ELASTIC_STEEL = 1,
-    SULFUR_AUDIO_ELASTIC_ALUMINIUM,
-    SULFUR_AUDIO_ELASTIC_GLASS,
-    SULFUR_AUDIO_ELASTIC_OAK,
-    SULFUR_AUDIO_ELASTIC_CONCRETE,
-    SULFUR_AUDIO_ELASTIC_RUBBER,
-} sulfur_audio_elastic_preset;
-
-typedef struct sulfur_audio_physical_mode {
-    double frequency;
-    double decay_seconds;
-    float amplitude;
-} sulfur_audio_physical_mode;
-
 typedef struct sulfur_audio_physical_body {
-    sulfur_audio_physical_mode modes[SULFUR_AUDIO_PHYSICAL_MAX_MODES];
+    sulfur_vibration_mode modes[SULFUR_AUDIO_PHYSICAL_MAX_MODES];
     uint32_t mode_count;
 } sulfur_audio_physical_body;
 
@@ -51,18 +30,7 @@ typedef struct sulfur_audio_physical_scrape {
 
 typedef struct sulfur_audio_physical_synth sulfur_audio_physical_synth;
 
-sulfur_status sulfur_audio_elastic_material_get_preset(sulfur_audio_elastic_preset preset,
-                                                       sulfur_audio_elastic_material *material);
-sulfur_status sulfur_audio_elastic_contact_seconds(const sulfur_audio_elastic_material *body,
-                                                   const sulfur_audio_elastic_material *striker, double striker_mass,
-                                                   double striker_radius, double speed, double *seconds);
 sulfur_status sulfur_audio_physical_body_validate(const sulfur_audio_physical_body *body);
-sulfur_status sulfur_audio_physical_body_from_bar(const sulfur_audio_elastic_material *material, double length,
-                                                  double thickness, uint32_t mode_count,
-                                                  sulfur_audio_physical_body *body);
-sulfur_status sulfur_audio_physical_body_from_plate(const sulfur_audio_elastic_material *material, double width,
-                                                    double depth, double thickness, uint32_t mode_count,
-                                                    sulfur_audio_physical_body *body);
 
 sulfur_status sulfur_audio_physical_synth_create(const sulfur_audio_format *format, size_t voice_count,
                                                  size_t event_capacity, sulfur_audio_physical_synth **synth);

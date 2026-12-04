@@ -160,50 +160,15 @@ static void test_diffraction(void **state)
 static void test_physical_bodies(void **state)
 {
     (void)state;
-    sulfur_audio_elastic_material steel;
-    assert_int_equal(sulfur_audio_elastic_material_get_preset(SULFUR_AUDIO_ELASTIC_STEEL, &steel),
+    sulfur_elastic_material steel;
+    assert_int_equal(sulfur_elastic_material_get_preset(SULFUR_ELASTIC_STEEL, &steel), SULFUR_STATUS_SUCCESS);
+    sulfur_audio_physical_body plate = {.mode_count = 4U};
+    assert_int_equal(sulfur_vibration_modes_plate(&steel, 1.0, 1.0, 0.002, plate.mode_count, plate.modes),
                      SULFUR_STATUS_SUCCESS);
-    sulfur_audio_physical_body bar;
-    assert_int_equal(sulfur_audio_physical_body_from_bar(&steel, 0.5, 0.01, 4U, &bar), SULFUR_STATUS_SUCCESS);
-    double stiffness = sqrt(200e9 * 1e-4 / (12.0 * 7850.0));
-    double root = 4.730040744862704;
-    assert_int_equal(bar.mode_count, 4U);
-    assert_float_equal(bar.modes[0].frequency, root * root / (2.0 * SULFUR_MATH_PI_F64 * 0.25) * stiffness, 1e-9);
-    assert_float_equal(bar.modes[1].frequency / bar.modes[0].frequency, pow(2.5 * SULFUR_MATH_PI_F64 / root, 2.0),
-                       1e-9);
-    assert_float_equal(bar.modes[0].decay_seconds,
-                       log(1000.0) / (SULFUR_MATH_PI_F64 * bar.modes[0].frequency * steel.loss_factor), 1e-9);
-    float total = 0.0f;
-    for (uint32_t index = 0U; index < bar.mode_count; index++) {
-        total += bar.modes[index].amplitude;
-    }
-    assert_float_equal(total, 1.0f, 1e-6);
-    assert_true(bar.modes[0].amplitude > bar.modes[3].amplitude);
-    assert_int_equal(sulfur_audio_physical_body_validate(&bar), SULFUR_STATUS_SUCCESS);
-
-    sulfur_audio_physical_body plate;
-    assert_int_equal(sulfur_audio_physical_body_from_plate(&steel, 1.0, 1.0, 0.002, 4U, &plate),
-                     SULFUR_STATUS_SUCCESS);
-    assert_float_equal(plate.modes[1].frequency / plate.modes[0].frequency, 2.5, 1e-9);
-    assert_float_equal(plate.modes[2].frequency / plate.modes[0].frequency, 2.5, 1e-9);
-    assert_float_equal(plate.modes[3].frequency / plate.modes[0].frequency, 4.0, 1e-9);
-
-    double slow = 0.0;
-    double fast = 0.0;
-    assert_int_equal(sulfur_audio_elastic_contact_seconds(&steel, &steel, 0.01, 0.01, 1.0, &slow),
-                     SULFUR_STATUS_SUCCESS);
-    assert_int_equal(sulfur_audio_elastic_contact_seconds(&steel, &steel, 0.01, 0.01, 32.0, &fast),
-                     SULFUR_STATUS_SUCCESS);
-    assert_true(slow > 1e-6 && slow < 1e-3);
-    assert_float_equal(slow / fast, 2.0, 1e-9);
-
-    sulfur_audio_elastic_material broken = steel;
-    broken.poisson_ratio = 0.5;
-    assert_int_equal(sulfur_audio_physical_body_from_bar(&broken, 0.5, 0.01, 4U, &bar), SULFUR_STATUS_INVALID_ARGUMENT);
-    assert_int_equal(sulfur_audio_physical_body_from_plate(&steel, 1.0, 1.0, 0.002, 0U, &plate),
-                     SULFUR_STATUS_INVALID_ARGUMENT);
-    assert_int_equal(sulfur_audio_elastic_material_get_preset((sulfur_audio_elastic_preset)0, &broken),
-                     SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_audio_physical_body_validate(&plate), SULFUR_STATUS_SUCCESS);
+    plate.mode_count = SULFUR_AUDIO_PHYSICAL_MAX_MODES + 1U;
+    assert_int_equal(sulfur_audio_physical_body_validate(&plate), SULFUR_STATUS_INVALID_ARGUMENT);
+    plate.mode_count = 4U;
     plate.modes[0].decay_seconds = 0.0;
     assert_int_equal(sulfur_audio_physical_body_validate(&plate), SULFUR_STATUS_INVALID_ARGUMENT);
 }
@@ -238,7 +203,7 @@ static void test_physical_synthesis(void **state)
 {
     (void)state;
     sulfur_audio_physical_body bell = {.mode_count = 1U, .modes = {{.frequency = 1000.0, .decay_seconds = 0.5,
-                                                                     .amplitude = 1.0f}}};
+                                                                     .amplitude = 1.0}}};
     sulfur_audio_format format = physical_format();
     sulfur_audio_physical_synth *synth = NULL;
     assert_int_equal(sulfur_audio_physical_synth_create(&format, 2U, 4U, &synth), SULFUR_STATUS_SUCCESS);
