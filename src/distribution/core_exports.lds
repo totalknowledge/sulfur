@@ -61,6 +61,9 @@
     sulfur_graphics_unwatch_textures;
     sulfur_graphics_watch_draw_textures;
     sulfur_image_internal_create;
+    sulfur_math_fft_kernel_f32;
+    sulfur_math_fft_kernel_f64;
+    sulfur_math_fft_log2;
     sulfur_math_matrix_element_size;
     sulfur_math_matrix_valid;
     sulfur_math_mul_u64;
