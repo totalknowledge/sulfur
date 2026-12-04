@@ -3967,6 +3967,24 @@ at 4 kHz. These gains are a heuristic, not a diffraction model. The renderer
 does not yet apply per-band gains; callers can feed them to a filter or use
 them as element gains.
 
+### Acoustic ray tracing
+
+`sulfur_scene_acoustic_geometry_trace_energy` traces sound energy from a
+source to a listener through the acoustic geometry and fills an energy
+histogram: `bin_count` bins of `bin_seconds`, each with one value per band,
+in a caller buffer of `bin_count * SULFUR_AUDIO_ACOUSTIC_BANDS` floats. The
+direct sound adds its share of a listener sphere of `listener_radius` when
+nothing blocks it. Rays leave the source in an even Fibonacci spread, each
+with an equal share of unit energy. At every surface a ray loses its
+material's absorption; the scattered part is sent straight to the listener
+as Lambertian diffuse energy when the listener is visible from the hit, and
+the rest reflects specularly, up to `max_order` reflections. A specular ray
+that passes through the listener sphere adds its energy at its travel time.
+`sulfur_scene_acoustic_ray_desc_default` uses 4096 rays, 32 reflections, a
+0.5 m sphere, 343 m/s and 200 bins of 10 ms. The result can be used to read
+early reflections and the decay of a room; it runs on the control thread and
+does not allocate.
+
 ### PipeWire backend
 
 Link `//:sulfur_audio_pipewire`, include `<sulfur/audio/pipewire.h>`, and

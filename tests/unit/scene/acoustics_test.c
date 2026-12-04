@@ -201,12 +201,69 @@ static void test_occlusion_and_obstruction(void **state)
     sulfur_scene_acoustic_geometry_destroy(geometry);
 }
 
+static double tail_energy(const float *energies, size_t first, size_t last)
+{
+    double sum = 0.0;
+    for (size_t bin = first; bin < last; bin++) {
+        sum += energies[bin * SULFUR_AUDIO_ACOUSTIC_BANDS + 2U];
+    }
+    return sum;
+}
+
+static void test_ray_traced_energy(void **state)
+{
+    (void)state;
+    sulfur_scene_acoustic_geometry *geometry = box_room();
+    sulfur_scene_acoustic_ray_desc desc = sulfur_scene_acoustic_ray_desc_default();
+    desc.ray_count = 512U;
+    desc.bin_count = 50U;
+    static float energies[50 * SULFUR_AUDIO_ACOUSTIC_BANDS];
+    sulfur_vec3d source = {1.0, 1.5, 1.0};
+    sulfur_vec3d listener = {3.0, 1.5, 4.0};
+    assert_int_equal(sulfur_scene_acoustic_geometry_trace_energy(geometry, source, listener, &desc, energies),
+                     SULFUR_STATUS_SUCCESS);
+    double distance = sqrt(13.0);
+    size_t direct_bin = (size_t)floor(distance / desc.speed_of_sound / desc.bin_seconds);
+    assert_true(energies[direct_bin * SULFUR_AUDIO_ACOUSTIC_BANDS] >= 0.25f / (4.0f * 13.0f) - 1e-7f);
+    for (size_t bin = 0U; bin < direct_bin; bin++) {
+        assert_float_equal(energies[bin * SULFUR_AUDIO_ACOUSTIC_BANDS], 0.0f, 0.0f);
+    }
+    double early = tail_energy(energies, direct_bin + 1U, 20U);
+    double late = tail_energy(energies, 30U, 50U);
+    assert_true(early > 0.0);
+    assert_true(late > 0.0 && late < early);
+    sulfur_scene_acoustic_geometry_destroy(geometry);
+
+    sulfur_audio_acoustic_material dead = sulfur_audio_acoustic_material_default();
+    for (uint32_t band = 0U; band < SULFUR_AUDIO_ACOUSTIC_BANDS; band++) {
+        dead.absorption[band] = 1.0f;
+    }
+    sulfur_scene_acoustic_geometry *anechoic = NULL;
+    assert_int_equal(sulfur_scene_acoustic_geometry_create(&dead, 1U, 12U, &anechoic), SULFUR_STATUS_SUCCESS);
+    sulfur_scene_acoustic_mesh shell = {.positions = room_corners, .position_count = 8U, .material = 0U};
+    const uint32_t *parts[] = {floor_indices, ceiling_indices, side_indices, window_indices};
+    const size_t counts[] = {6U, 6U, 18U, 6U};
+    for (size_t part = 0U; part < 4U; part++) {
+        shell.indices = parts[part];
+        shell.index_count = counts[part];
+        assert_int_equal(sulfur_scene_acoustic_geometry_add_mesh(anechoic, &shell, NULL), SULFUR_STATUS_SUCCESS);
+    }
+    assert_int_equal(sulfur_scene_acoustic_geometry_trace_energy(anechoic, source, listener, &desc, energies),
+                     SULFUR_STATUS_SUCCESS);
+    assert_float_equal(tail_energy(energies, direct_bin + 1U, 50U), 0.0, 0.0);
+    desc.bin_count = 0U;
+    assert_int_equal(sulfur_scene_acoustic_geometry_trace_energy(anechoic, source, listener, &desc, energies),
+                     SULFUR_STATUS_INVALID_ARGUMENT);
+    sulfur_scene_acoustic_geometry_destroy(anechoic);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
         cmocka_unit_test(test_trace_and_transmission),
         cmocka_unit_test(test_room_and_contract),
         cmocka_unit_test(test_occlusion_and_obstruction),
+        cmocka_unit_test(test_ray_traced_energy),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);
 }
