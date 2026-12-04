@@ -569,39 +569,44 @@ static void render_scene(sulfur_audio_renderer *renderer, rendered_element *rend
     rendered->previous_orientation = orientation;
 }
 
-static sulfur_status render_element(sulfur_audio_renderer *renderer, rendered_element *rendered, uint64_t frame,
-                                    const sulfur_audio_buffer_view *mix)
+static sulfur_status fetch_element(const sulfur_audio_element *element, uint64_t frame, size_t frames,
+                                   float *samples, sulfur_audio_buffer_view *input)
+{
+    sulfur_audio_sound *sound = NULL;
+    sulfur_audio_element_get_sound(element, &sound);
+    *input = (sulfur_audio_buffer_view){.frames = frames};
+    sulfur_audio_sound_get_format(sound, &input->format);
+    input->format.sample_type = SULFUR_AUDIO_SAMPLE_F32;
+    input->format.layout = SULFUR_AUDIO_PLANAR;
+    for (uint32_t channel = 0U; channel < input->format.channel_count; channel++) {
+        input->planes[channel] = &samples[(size_t)channel * RENDER_CHUNK_FRAMES];
+    }
+    return sulfur_audio_sound_render(sound, frame, input);
+}
+
+static void spatialize_element(sulfur_audio_renderer *renderer, rendered_element *rendered,
+                               const sulfur_audio_buffer_view *fetched, const sulfur_audio_buffer_view *mix)
 {
     sulfur_audio_sound *sound = NULL;
     float gain = 1.0f;
     sulfur_audio_element_get_sound(rendered->element, &sound);
     sulfur_audio_element_get_gain(rendered->element, &gain);
-    sulfur_audio_buffer_view input = {.frames = mix->frames};
-    sulfur_audio_sound_get_format(sound, &input.format);
-    input.format.sample_type = SULFUR_AUDIO_SAMPLE_F32;
-    input.format.layout = SULFUR_AUDIO_PLANAR;
-    for (uint32_t channel = 0U; channel < input.format.channel_count; channel++) {
-        input.planes[channel] = &renderer->input_samples[(size_t)channel * RENDER_CHUNK_FRAMES];
-    }
-    sulfur_status status = sulfur_audio_sound_render(sound, frame, &input);
-    if (status != SULFUR_STATUS_SUCCESS) {
-        return status;
-    }
+    sulfur_audio_buffer_view input = *fetched;
     sulfur_audio_element_kind kind;
     sulfur_audio_element_get_kind(rendered->element, &kind);
     if (kind == SULFUR_AUDIO_ELEMENT_OBJECT_BASED) {
         render_object(renderer, rendered, sound, gain, input.planes[0], mix);
-        return SULFUR_STATUS_SUCCESS;
+        return;
     }
     if (kind == SULFUR_AUDIO_ELEMENT_SCENE_BASED) {
         render_scene(renderer, rendered, gain, &input, mix);
-        return SULFUR_STATUS_SUCCESS;
+        return;
     }
     float start_gain = rendered->primed ? rendered->previous_gain : gain;
     rendered->previous_gain = gain;
     rendered->primed = true;
     if (start_gain == 0.0f && gain == 0.0f) {
-        return SULFUR_STATUS_SUCCESS;
+        return;
     }
     float speaker_gains[SULFUR_AUDIO_MAX_CHANNELS];
     for (uint32_t channel = 0U; channel < input.format.channel_count; channel++) {
@@ -613,7 +618,6 @@ static sulfur_status render_element(sulfur_audio_renderer *renderer, rendered_el
             }
         }
     }
-    return SULFUR_STATUS_SUCCESS;
 }
 
 static float post_gain(const sulfur_audio_post_processing *post)
@@ -688,12 +692,9 @@ static void turn_field(sulfur_audio_renderer *renderer, const sulfur_audio_buffe
     }
 }
 
-sulfur_status sulfur_audio_renderer_render(sulfur_audio_renderer *renderer, uint64_t frame,
-                                           const sulfur_audio_buffer_view *destination)
+static sulfur_status validate_destination(const sulfur_audio_renderer *renderer, uint64_t frame,
+                                          const sulfur_audio_buffer_view *destination)
 {
-    if (renderer == NULL || destination == NULL) {
-        return SULFUR_STATUS_INVALID_ARGUMENT;
-    }
     sulfur_status status = sulfur_audio_buffer_view_validate(destination);
     if (status != SULFUR_STATUS_SUCCESS) {
         return status;
@@ -707,33 +708,229 @@ sulfur_status sulfur_audio_renderer_render(sulfur_audio_renderer *renderer, uint
     if (destination->frames > UINT64_MAX - frame) {
         return SULFUR_STATUS_INVALID_RANGE;
     }
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static sulfur_status render_chunk(sulfur_audio_renderer *renderer, uint64_t frame, size_t done, size_t frames,
+                                  const sulfur_audio_buffer_view *destination, sulfur_audio_renderer_group *group)
+{
+    sulfur_status first_failure = SULFUR_STATUS_SUCCESS;
+    sulfur_audio_buffer_view mix;
+    sulfur_audio_buffer_view part;
+    sulfur_audio_buffer_view_slice(&renderer->mix_view, 0U, frames, &mix);
+    sulfur_audio_buffer_view_slice(destination, done, frames, &part);
+    sulfur_audio_buffer_view target = mix;
+    if (renderer->binaural != NULL) {
+        sulfur_audio_buffer_view_slice(&renderer->field_view, 0U, frames, &target);
+        memset(renderer->bypass_samples, 0, frames * sizeof(float));
+    }
+    sulfur_audio_buffer_view_silence(&target);
+    for (size_t index = 0U; index < renderer->element_count; index++) {
+        rendered_element *rendered = &renderer->elements[index];
+        sulfur_audio_buffer_view input;
+        sulfur_status status = group == NULL
+                                   ? fetch_element(rendered->element, frame + done, frames, renderer->input_samples,
+                                                   &input)
+                                   : renderer_group_fetch(group, rendered->element, frame + done, frames, &input);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            spatialize_element(renderer, rendered, &input, &target);
+        } else if (first_failure == SULFUR_STATUS_SUCCESS) {
+            first_failure = status;
+        }
+    }
+    if (renderer->binaural != NULL) {
+        turn_field(renderer, &target);
+        binaural_engine_process(renderer->binaural, (float *const *)target.planes, renderer->bypass_samples, frames,
+                                mix.planes[0], mix.planes[1]);
+    }
+    post_process(renderer, &mix);
+    sulfur_audio_buffer_view_convert(&mix, &part);
+    return first_failure;
+}
+
+sulfur_status sulfur_audio_renderer_render(sulfur_audio_renderer *renderer, uint64_t frame,
+                                           const sulfur_audio_buffer_view *destination)
+{
+    if (renderer == NULL || destination == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    sulfur_status status = validate_destination(renderer, frame, destination);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
     sulfur_status first_failure = SULFUR_STATUS_SUCCESS;
     for (size_t done = 0U; done < destination->frames;) {
         size_t frames = destination->frames - done < RENDER_CHUNK_FRAMES ? destination->frames - done
                                                                            : RENDER_CHUNK_FRAMES;
-        sulfur_audio_buffer_view mix;
-        sulfur_audio_buffer_view part;
-        sulfur_audio_buffer_view_slice(&renderer->mix_view, 0U, frames, &mix);
-        sulfur_audio_buffer_view_slice(destination, done, frames, &part);
-        sulfur_audio_buffer_view target = mix;
-        if (renderer->binaural != NULL) {
-            sulfur_audio_buffer_view_slice(&renderer->field_view, 0U, frames, &target);
-            memset(renderer->bypass_samples, 0, frames * sizeof(float));
+        status = render_chunk(renderer, frame, done, frames, destination, NULL);
+        if (first_failure == SULFUR_STATUS_SUCCESS) {
+            first_failure = status;
         }
-        sulfur_audio_buffer_view_silence(&target);
-        for (size_t index = 0U; index < renderer->element_count; index++) {
-            status = render_element(renderer, &renderer->elements[index], frame + done, &target);
+        done += frames;
+    }
+    return first_failure;
+}
+
+struct sulfur_audio_renderer_group {
+    sulfur_audio_renderer **renderers;
+    size_t renderer_count;
+    size_t renderer_capacity;
+    const sulfur_audio_element **cached_elements;
+    sulfur_status *cached_status;
+    size_t cached_count;
+    size_t cache_capacity;
+    float *cache;
+    uint64_t cached_frame;
+};
+
+sulfur_status renderer_group_fetch(sulfur_audio_renderer_group *group, const sulfur_audio_element *element,
+                                   uint64_t frame, size_t frames, sulfur_audio_buffer_view *input)
+{
+    if (group->cached_frame != frame) {
+        group->cached_frame = frame;
+        group->cached_count = 0U;
+    }
+    for (size_t index = 0U; index < group->cached_count; index++) {
+        if (group->cached_elements[index] == element) {
+            sulfur_audio_sound *sound = NULL;
+            sulfur_audio_element_get_sound(element, &sound);
+            *input = (sulfur_audio_buffer_view){.frames = frames};
+            sulfur_audio_sound_get_format(sound, &input->format);
+            input->format.sample_type = SULFUR_AUDIO_SAMPLE_F32;
+            input->format.layout = SULFUR_AUDIO_PLANAR;
+            float *samples = &group->cache[index * SULFUR_AUDIO_MAX_CHANNELS * RENDER_CHUNK_FRAMES];
+            for (uint32_t channel = 0U; channel < input->format.channel_count; channel++) {
+                input->planes[channel] = &samples[(size_t)channel * RENDER_CHUNK_FRAMES];
+            }
+            return group->cached_status[index];
+        }
+    }
+    if (group->cached_count == group->cache_capacity) {
+        return SULFUR_STATUS_RESOURCE_BUSY;
+    }
+    size_t slot = group->cached_count++;
+    group->cached_elements[slot] = element;
+    group->cached_status[slot] =
+        fetch_element(element, frame, frames, &group->cache[slot * SULFUR_AUDIO_MAX_CHANNELS * RENDER_CHUNK_FRAMES],
+                      input);
+    return group->cached_status[slot];
+}
+
+void sulfur_audio_renderer_group_destroy(sulfur_audio_renderer_group *group)
+{
+    if (group == NULL) {
+        return;
+    }
+    free(group->cache);
+    free(group->cached_status);
+    free(group->cached_elements);
+    free(group->renderers);
+    free(group);
+}
+
+sulfur_status sulfur_audio_renderer_group_create(size_t renderer_capacity, size_t element_capacity,
+                                                 sulfur_audio_renderer_group **group)
+{
+    if (group != NULL) {
+        *group = NULL;
+    }
+    if (group == NULL || renderer_capacity == 0U || element_capacity == 0U ||
+        element_capacity > SIZE_MAX / sizeof(float) / SULFUR_AUDIO_MAX_CHANNELS / RENDER_CHUNK_FRAMES) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    sulfur_audio_renderer_group *created = calloc(1, sizeof(*created));
+    if (created == NULL) {
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    created->renderer_capacity = renderer_capacity;
+    created->cache_capacity = element_capacity;
+    created->cached_frame = UINT64_MAX;
+    created->renderers = calloc(renderer_capacity, sizeof(*created->renderers));
+    created->cached_elements = calloc(element_capacity, sizeof(*created->cached_elements));
+    created->cached_status = calloc(element_capacity, sizeof(*created->cached_status));
+    created->cache = calloc(element_capacity * SULFUR_AUDIO_MAX_CHANNELS * RENDER_CHUNK_FRAMES, sizeof(float));
+    if (created->renderers == NULL || created->cached_elements == NULL || created->cached_status == NULL ||
+        created->cache == NULL) {
+        sulfur_audio_renderer_group_destroy(created);
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    *group = created;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_audio_renderer_group_add(sulfur_audio_renderer_group *group, sulfur_audio_renderer *renderer)
+{
+    if (group == NULL || renderer == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    for (size_t index = 0U; index < group->renderer_count; index++) {
+        if (group->renderers[index] == renderer) {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+    }
+    if (group->renderer_count > 0U && group->renderers[0]->sample_rate != renderer->sample_rate) {
+        return SULFUR_STATUS_UNSUPPORTED;
+    }
+    if (group->renderer_count == group->renderer_capacity) {
+        return SULFUR_STATUS_RESOURCE_BUSY;
+    }
+    group->renderers[group->renderer_count++] = renderer;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_audio_renderer_group_remove(sulfur_audio_renderer_group *group, sulfur_audio_renderer *renderer)
+{
+    if (group == NULL || renderer == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    for (size_t index = 0U; index < group->renderer_count; index++) {
+        if (group->renderers[index] == renderer) {
+            memmove(&group->renderers[index], &group->renderers[index + 1U],
+                    (group->renderer_count - index - 1U) * sizeof(group->renderers[0]));
+            group->renderer_count--;
+            return SULFUR_STATUS_SUCCESS;
+        }
+    }
+    return SULFUR_STATUS_INVALID_ARGUMENT;
+}
+
+sulfur_status sulfur_audio_renderer_group_count(const sulfur_audio_renderer_group *group, size_t *count)
+{
+    if (group == NULL || count == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *count = group->renderer_count;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_audio_renderer_group_render(sulfur_audio_renderer_group *group, uint64_t frame,
+                                                 const sulfur_audio_buffer_view *destinations)
+{
+    if (group == NULL || destinations == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    size_t total = 0U;
+    for (size_t index = 0U; index < group->renderer_count; index++) {
+        sulfur_status status = validate_destination(group->renderers[index], frame, &destinations[index]);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            return status;
+        }
+        if (index > 0U && destinations[index].frames != total) {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        total = destinations[index].frames;
+    }
+    sulfur_status first_failure = SULFUR_STATUS_SUCCESS;
+    for (size_t done = 0U; done < total;) {
+        size_t frames = total - done < RENDER_CHUNK_FRAMES ? total - done : RENDER_CHUNK_FRAMES;
+        group->cached_frame = UINT64_MAX;
+        for (size_t index = 0U; index < group->renderer_count; index++) {
+            sulfur_status status =
+                render_chunk(group->renderers[index], frame, done, frames, &destinations[index], group);
             if (first_failure == SULFUR_STATUS_SUCCESS) {
                 first_failure = status;
             }
         }
-        if (renderer->binaural != NULL) {
-            turn_field(renderer, &target);
-            binaural_engine_process(renderer->binaural, (float *const *)target.planes, renderer->bypass_samples,
-                                    frames, mix.planes[0], mix.planes[1]);
-        }
-        post_process(renderer, &mix);
-        sulfur_audio_buffer_view_convert(&mix, &part);
         done += frames;
     }
     return first_failure;

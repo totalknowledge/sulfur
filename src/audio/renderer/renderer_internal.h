@@ -6,6 +6,9 @@
 
 enum { RENDER_CHUNK_FRAMES = 256 };
 
+sulfur_status renderer_group_fetch(sulfur_audio_renderer_group *group, const sulfur_audio_element *element,
+                                   uint64_t frame, size_t frames, sulfur_audio_buffer_view *input);
+
 typedef struct motion_line {
     float *history;
     size_t mask;
