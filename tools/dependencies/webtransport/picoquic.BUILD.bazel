@@ -1,0 +1,30 @@
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+
+exports_files(["LICENSE"])
+
+_SERVER_SOURCES = glob(["picoquic/*.c", "picohttp/*.c", "loglib/*.c"], exclude = [
+    "picoquic/picoqmux.c",
+    "picoquic/picoquic_ptls_minicrypto.c",
+    "picoquic/picoquic_mbedtls.c",
+    "picohttp/wt_baton.c",
+    "picohttp/wt_interop.c",
+])
+
+_HEADERS = glob(["picoquic/*.h", "picohttp/*.h", "loglib/*.h"])
+
+filegroup(
+    name = "notice_sources",
+    srcs = _SERVER_SOURCES + _HEADERS,
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "picoquic",
+    srcs = _SERVER_SOURCES,
+    hdrs = _HEADERS,
+    includes = ["picoquic", "picohttp", "loglib"],
+    copts = ["-std=gnu11", "-fPIC"],
+    deps = ["@sulfur_webtransport_picotls//:picotls"],
+    linkopts = ["-pthread", "-lm"],
+    visibility = ["//visibility:public"],
+)

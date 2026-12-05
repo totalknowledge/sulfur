@@ -52,3 +52,5 @@ cc_test(
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     deps = ["//:sulfur"],
 )
+
+exports_files(["distribution/webtransport_consumer.c", "distribution/webtransport_credentials.sh"])

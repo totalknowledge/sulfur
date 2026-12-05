@@ -9,7 +9,7 @@ import subprocess
 import sys
 
 from distribution import (
-    ADAPTERS, LIBRARIES, MAJOR, PRIMARY, ROOT, LICENSE_ROOT, RUNTIME_ROOT, VERSION, configuration, configuration_arguments, declared_symbols,
+    ADAPTERS, LIBRARIES, MAJOR, PRIMARY, ROOT, LICENSE_ROOT, RUNTIME_ROOT, STANDARD, VERSION, configuration, configuration_arguments, declared_symbols,
     elf_properties, external_runtime, inventory, license_paths, manifest, pkgconfig, public_headers, run, runtime_files, symbols,
 )
 
@@ -41,12 +41,15 @@ def checked_elf(path, soname=None, runpaths=(), dependencies=None, runtime=None)
         require(actual <= dependencies, f"undeclared Sulfur dependencies in {path}: {sorted(actual - dependencies)}")
     require(all("/" not in name for name in dynamic["NEEDED"]), f"path embedded in ELF dependency: {path}")
     external = runtime["library"] if runtime else None
-    actual = {name for name in dynamic["NEEDED"] if name.startswith("libpython") or name == "libjvm.so"}
+    crypto = {name for name in dynamic["NEEDED"] if re.fullmatch(r"lib(?:crypto|ssl)\.so(?:\..+)?", name)}
+    require(crypto == ({"libcrypto.so.3"} if external == "libcrypto.so.3" else set()),
+            f"incorrect direct OpenSSL dependency in {path}: {crypto}")
+    actual = {name for name in dynamic["NEEDED"] if name.startswith("libpython") or name == "libjvm.so"} | crypto
     require(actual == ({external} if external else set()), f"incorrect external runtime ABI in {path}: {actual}")
     env = loader_environment()
     result = subprocess.run(["ldd", path], text=True, capture_output=True, env=env)
     missing = set(re.findall(r"^\s*(\S+)\s+=> not found", result.stdout, re.MULTILINE))
-    require(result.returncode == 0 and missing <= ({external} if external else set()),
+    require(result.returncode == 0 and missing <= ({external} if external and external != "libcrypto.so.3" else set()),
             f"unresolved required dependencies in {path}\n{result.stdout}{result.stderr}")
     if not missing:
         result = subprocess.run(["ldd", "-r", path], text=True, capture_output=True, env=env)
@@ -81,8 +84,10 @@ def validate(dist, config):
     for path in dist.rglob("*"):
         require(not re.fullmatch(r"libpython.*\.so(?:\..*)?|libjvm\.so|python3\.15t?", path.name),
                 f"unexpected external runtime artifact: {path}")
+        require(not re.fullmatch(r"lib(?:crypto|ssl)(?:\.a|\.so(?:\..*)?)|openssl|picotls|picoquic", path.name) and
+                path.suffix not in (".c", ".cc", ".cpp", ".S"), f"unexpected source or OpenSSL artifact: {path}")
 
-    sul = set(public_headers())
+    sul = set(public_headers(config))
     require(set(path.relative_to(dist) for path in (dist / "include/sulfur").rglob("*.h")) == sul,
             "public Sulfur header inventory differs from include/sulfur")
     for header in sul | {Path("include/vulkan/vulkan.h"), Path("include/vulkan/vulkan_core.h"),
@@ -99,6 +104,12 @@ def validate(dist, config):
     for header in sul - {Path("include/sulfur/version_values.h")}:
         require((dist / header).read_bytes() == (ROOT / header).read_bytes(),
                 f"out-of-date public header: {header}")
+    webtransport_header = Path("include/sulfur/webtransport.h")
+    if webtransport_header in sul:
+        content = (dist / webtransport_header).read_text()
+        require(not re.search(r"\b(?:picoquic_|picowt_|h3zero_|ptls_|OPENSSL_|SSL_|X509_|EVP_)|"
+                              r'#\s*include\s*[<"](?:openssl|picotls|picoquic|h3zero)', content),
+                "public WebTransport header exposes backend types")
 
     public = declared_symbols(dist / header for header in sul)
     mesh_api = declared_symbols([dist / "include/sulfur/mesh.h"])
@@ -149,6 +160,17 @@ def validate(dist, config):
             require(required_symbols <= definitions, f"{path} missing required symbols: {required_symbols - definitions}")
             require(not any(name.startswith("XML_") for name in definitions),
                     f"{path} contains unprefixed Expat symbols")
+            require(not any(name.startswith(("OPENSSL_", "OSSL_", "SSL_", "X509_", "EVP_", "CRYPTO_", "BIO_",
+                                             "PEM_", "ASN1_", "BN_", "RSA_")) for name in definitions),
+                    f"{path} incorporates OpenSSL objects")
+            backend = {name for name in definitions if name.startswith(("picoquic_", "picowt_", "h3zero_", "ptls_"))}
+            if kind == "network-webtransport":
+                require({"picoquic_create", "h3zero_callback", "ptls_openssl_init_verify_certificate"} <= backend and
+                        not any("minicrypto" in name for name in backend),
+                        f"{path} lacks the OpenSSL WebTransport backend or includes Minicrypto")
+            else:
+                require(not backend and not any(name.startswith("sulfur_webtransport_") for name in definitions),
+                        f"{path} contains WebTransport objects")
             static_symbols[library] = definitions
 
         if config.shared and config.static:
@@ -162,9 +184,9 @@ def validate(dist, config):
     require(actual == expected, f"library inventory differs: {sorted(actual ^ expected)}")
     for model in ["modular", "monolithic"] if config.monolithic else ["modular"]:
         if config.static:
-            check_union(static_symbols, model, "static", public, interfaces, config.libraries == tuple(LIBRARIES))
+            check_union(static_symbols, model, "static", public, interfaces, set(STANDARD) <= set(config.libraries))
         if config.shared:
-            check_union(shared_symbols, model, "shared", public, interfaces, config.libraries == tuple(LIBRARIES))
+            check_union(shared_symbols, model, "shared", public, interfaces, set(STANDARD) <= set(config.libraries))
 
     workers = set(runtime_files(config))
     require({path.relative_to(dist) for path in (dist / "libexec").glob("*")} == workers,

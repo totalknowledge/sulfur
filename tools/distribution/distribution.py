@@ -17,7 +17,9 @@ MAJOR = VERSION.split(".")[0]
 LIBRARIES = ast.literal_eval(ast.parse((ROOT / "src/distribution/libraries.bzl").read_text()).body[0].value)
 ADAPTERS = tuple(name for name in LIBRARIES if name.startswith("embed-"))
 COMPANIONS = ("audio-pipewire", *ADAPTERS)
-PRIMARY = tuple(name for name in LIBRARIES if name not in COMPANIONS)
+OPTIONAL = tuple(name for name, spec in LIBRARIES.items() if spec.get("optional"))
+STANDARD = tuple(name for name in LIBRARIES if name not in OPTIONAL)
+PRIMARY = tuple(name for name in STANDARD if name not in COMPANIONS)
 PYTHON_LINK = {"regular": "libpython3.15.so.1.0", "free_threaded": "libpython3.15t.so.1.0"}
 LICENSES = {
     "sulfur": "Sulfur-LICENSE",
@@ -42,6 +44,10 @@ LICENSES = {
     "quickjs": "QuickJS-LICENSE",
     "wamr": "WAMR-LICENSE",
     "curl": "curl-COPYING",
+    "picoquic": "Picoquic-LICENSE",
+    "picoquic_notices": "Picoquic-source-notices.txt",
+    "picotls_notices": "Picotls-source-notices.txt",
+    "openssl_webtransport": "OpenSSL-WebTransport-LICENSE.txt",
     "cpython": "CPython-LICENSE",
     "temurin": "Temurin/java.base/LICENSE",
 }
@@ -65,6 +71,8 @@ class Configuration:
             names.extend(("ufbx", "cgltf", "expat", "meshoptimizer", "draco", "webp", "webp_patents",
                           "ogg", "vorbis", "opus", "opusfile", "opusenc",
                           "flac", "minimp3", "vo_aacenc", "vo_aacenc_notice"))
+        if "network-webtransport" in self.libraries:
+            names.extend(("picoquic", "picoquic_notices", "picotls_notices", "openssl_webtransport"))
         for library, notice in (("network", "curl"), ("embed-javascript", "quickjs"), ("embed-webassembly", "wamr"),
                                 ("embed-python", "cpython"), ("embed-java", "temurin")):
             if library in self.libraries:
@@ -99,7 +107,7 @@ class Library:
 
     @property
     def shared_target(self):
-        if self.model == "monolithic" and self.subsystem in COMPANIONS:
+        if self.model == "monolithic" and self.subsystem in (*COMPANIONS, *OPTIONAL):
             return f"monolithic/{self.shared.name}"
         return self.shared.name
 
@@ -126,7 +134,7 @@ class Library:
 
     @property
     def pkg_name(self):
-        if self.model == "monolithic" and self.subsystem in COMPANIONS:
+        if self.model == "monolithic" and self.subsystem in (*COMPANIONS, *OPTIONAL):
             return f"sulfur-monolithic-{self.subsystem}"
         return f"sulfur-{self.subsystem}"
 
@@ -142,9 +150,11 @@ def configuration_arguments(parser: argparse.ArgumentParser):
 
 
 def configuration(parser, args, *, monolithic=False):
-    selected = set(args.subsystem or LIBRARIES)
-    if (args.monolithic or monolithic) and args.subsystem:
+    selected = set(args.subsystem or STANDARD)
+    if (args.monolithic or monolithic) and set(args.subsystem or ()) - set(OPTIONAL):
         parser.error("--monolithic requires the full subsystem inventory")
+    if args.monolithic or monolithic:
+        selected.update(STANDARD)
     while True:
         dependencies = {dep for name in selected for dep in LIBRARIES[name]["requires"]}
         if dependencies <= selected:
@@ -159,7 +169,8 @@ def configuration(parser, args, *, monolithic=False):
 def inventory(config):
     entries = [Library(name, "modular") for name in config.libraries]
     if config.monolithic:
-        entries += [Library("monolithic", "monolithic"), *(Library(name, "monolithic") for name in COMPANIONS)]
+        companions = [name for name in (*COMPANIONS, *OPTIONAL) if name in config.libraries]
+        entries += [Library("monolithic", "monolithic"), *(Library(name, "monolithic") for name in companions)]
     return entries
 
 
@@ -175,11 +186,13 @@ def sha256(path):
     return digest.hexdigest()
 
 
-def public_headers():
+def public_headers(config):
     base = ROOT / "include"
+    headers = [path.relative_to(ROOT) for path in base.joinpath("sulfur").rglob("*.h")]
+    if "network-webtransport" not in config.libraries:
+        headers.remove(Path("include/sulfur/webtransport.h"))
     return sorted(
-        [path.relative_to(ROOT) for path in base.joinpath("sulfur").rglob("*.h")]
-        + [Path("include/sulfur/version_values.h")]
+        headers + [Path("include/sulfur/version_values.h")]
     )
 
 
@@ -220,6 +233,8 @@ def external_runtime(config, subsystem):
         return {"library": PYTHON_LINK[config.python_abi], "version": "3.15", "abi": config.python_abi}
     if subsystem == "embed-java":
         return {"library": "libjvm.so", "version": "25", "abi": "JNI"}
+    if subsystem == "network-webtransport":
+        return {"library": "libcrypto.so.3", "version": "3.5", "abi": "OpenSSL 3"}
     return None
 
 

@@ -29,6 +29,29 @@ def negative_checks(temporary):
             (incomplete / "lib").mkdir()
             (incomplete / "VERSION").write_text(VERSION + "\n")
             (incomplete / "manifest.json").write_text("{}\n")
+    copied_openssl = incomplete / "lib" / "libcrypto.so.3"
+    copied_openssl.write_text("unwanted runtime")
+    check = subprocess.run([sys.executable, "-B", validator, "--output", incomplete], text=True, capture_output=True)
+    require(check.returncode != 0 and "unexpected source or OpenSSL artifact" in check.stderr,
+            f"invalid SDK accepted a bundled OpenSSL runtime: {check.stdout}{check.stderr}")
+    print("PASS: rejected bundled OpenSSL runtime")
+
+
+def webtransport_build_isolation(temporary, startup, options):
+    output_base = temporary / "bazel"
+    bazel = [os.environ.get("BAZEL", "bazel"), *startup, f"--output_base={output_base}"]
+    targets = ["//:sulfur-core", "//:libsulfur_core_shared", "//:sulfur-sdk-monolithic",
+               f"//:libsulfur.so.{VERSION}", "//tests/unit:http_test"]
+    try:
+        subprocess.run([*bazel, "test", *options, "--build_tests_only=false", *targets], cwd=ROOT, check=True)
+        repos = list((output_base / "external").glob("*sulfur_webtransport_*"))
+        require(not repos, f"standard targets fetched the optional WebTransport stack: {repos}")
+        graph = run([*bazel, "aquery", *options, 'mnemonic("CppLink|CppArchive", deps(set(' +
+                     " ".join(targets) + ")))"], cwd=ROOT)
+        require("sulfur_webtransport_" not in graph, "standard targets include a WebTransport build or linker input")
+        print("PASS: fresh Core, monolithic and HTTP builds fetched no WebTransport dependencies")
+    finally:
+        subprocess.run([*bazel, "shutdown", "--repo_contents_cache="], cwd=ROOT, check=False)
 
 
 def removed_artifact_checks(sdk, python_abi):
@@ -67,6 +90,8 @@ def provision(sdk, python_home, java_home):
     home = {"embed-python": python_home, "embed-java": java_home}
     directories = {}
     for name, runtime in requirements.items():
+        if name == "network-webtransport":
+            continue
         root = home[name]
         require(root is not None, f"missing external {name} runtime; provide --{name.removeprefix('embed-')}-home "
                 f"with {runtime['library']} ({runtime['version']}, {runtime['abi']})")
@@ -83,6 +108,49 @@ def provision(sdk, python_home, java_home):
                     (root / "release").read_text(), re.MULTILINE), f"missing compatible Java 25 runtime under {root}")
         directories[name] = directory
     return directories
+
+
+def webtransport_consumers(sdk, temporary):
+    manifest = json.loads((sdk / "manifest.json").read_text())
+    expected = {"library": "libcrypto.so.3", "version": "3.5", "abi": "OpenSSL 3"}
+    runtime = manifest["external_runtimes"].get("network-webtransport")
+    require(runtime == expected, f"missing or incorrect WebTransport runtime metadata: {runtime}")
+    fixtures = temporary / "credentials"
+    fixtures.mkdir()
+    run(["bash", ROOT / "tests/integration/distribution/webtransport_credentials.sh", fixtures])
+    arguments = [str(fixtures / name) for name in (
+        "webtransport-ca.pem", "webtransport-server.pem", "webtransport-server.key", "webtransport-unrelated.pem",
+    )]
+    source = ROOT / "tests/integration/distribution/webtransport_consumer.c"
+    seen = set()
+    for library in manifest["libraries"]:
+        if library["subsystem"] != "network-webtransport":
+            continue
+        mono = library["model"] == "monolithic"
+        libdir = sdk / ("monolithic/lib" if mono else "lib")
+        package = "sulfur-monolithic-network-webtransport" if mono else "sulfur-network-webtransport"
+        for static in (False, True):
+            if ("static" if static else "shared") not in library:
+                continue
+            env = loader_environment()
+            env.update(PKG_CONFIG_PATH="", PKG_CONFIG_LIBDIR=str(libdir / "pkgconfig"))
+            flags = shlex.split(run(["pkg-config", *(["--static"] if static else []), "--libs", package], env=env))
+            if static:
+                flags = [str(libdir / ("lib" + flag[2:] + ".a")) if flag.startswith("-lsulfur") else flag for flag in flags]
+                flags = ["-Wl,--start-group", *flags, "-Wl,--end-group"]
+            executable = temporary / "webtransport-consumer"
+            run([os.environ.get("CC", "clang"), "-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror",
+                 "-I", sdk / "include", source, "-o", executable,
+                 f"-Wl,-rpath,{libdir}", f"-Wl,-rpath-link,{libdir}", *flags], env=env)
+            loaded = run(["ldd", executable], env=env)
+            crypto = re.search(r"^\s*libcrypto\.so\.3 => (\S+)", loaded, re.MULTILINE)
+            require(crypto is not None and "not found" not in loaded and
+                    not Path(crypto[1]).resolve().is_relative_to(sdk), loaded)
+            subprocess.run([executable, *arguments], env=env, check=True, timeout=10)
+            linkage = "static" if static else "shared"
+            seen.add((library["model"], linkage))
+            print(f"PASS: {library['model']} {linkage} WebTransport external consumer with system OpenSSL")
+    require(seen, "SDK contains no WebTransport libraries to exercise")
 
 
 def consumer(source, cwd, sdk, packages, runtimes, *, static, mono):
@@ -133,17 +201,27 @@ def main():
     parser = argparse.ArgumentParser(description="Test the released Sulfur SDK with external C applications")
     parser.add_argument("--output", type=Path, default=DIST)
     parser.add_argument("--negative-only", action="store_true")
+    parser.add_argument("--webtransport-only", action="store_true")
+    parser.add_argument("--webtransport-build-isolation", action="store_true")
+    parser.add_argument("--bazel-startup-option", action="append", default=[])
+    parser.add_argument("--bazel-option", action="append", default=[])
     parser.add_argument("--python-home", type=Path, default=os.environ.get("SULFUR_PYTHON_HOME"))
     parser.add_argument("--java-home", type=Path, default=os.environ.get("JAVA_HOME"))
     args = parser.parse_args()
 
     with tempfile.TemporaryDirectory(prefix="sulfur-sdk-consumer-") as directory:
         temporary = Path(directory)
+        if args.webtransport_build_isolation:
+            webtransport_build_isolation(temporary, args.bazel_startup_option, args.bazel_option)
+            return
         negative_checks(temporary)
         if args.negative_only:
             return
         sdk = temporary / "sdk"
         shutil.copytree(args.output, sdk, symlinks=True)
+        if args.webtransport_only:
+            webtransport_consumers(sdk, temporary)
+            return
         abi = json.loads((sdk / "manifest.json").read_text())["python_abi"]
         removed_artifact_checks(sdk, abi or "regular")
         runtimes = provision(sdk, args.python_home, args.java_home)

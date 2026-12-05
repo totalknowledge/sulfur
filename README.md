@@ -2422,17 +2422,61 @@ The callback runs once on that thread and can poll or destroy the request.
 Detach or destroy attached requests on that thread before destroying the
 loop. The same request can be polled directly.
 
-### WebTransport backend selection
+### Optional WebTransport
 
-Picoquic with its H3zero WebTransport implementation is the selected backend
-for the planned native client and server. Its C API handles HTTP/3 Extended
-CONNECT, reliable streams, unreliable datagrams, and session closure. It
-uses Picotls with OpenSSL for TLS. The Sulfur adapter is pending.
-[Picoquic WebTransport documentation](https://github.com/private-octopus/picoquic/blob/master/doc/pico_webtransport.md)
+Link `//:sulfur_network_webtransport` on Linux x86-64 and include
+`<sulfur/webtransport.h>`. The native client and server establish verified
+WebTransport sessions with HTTP/3 Extended CONNECT over QUIC. Create a
+server with a certificate chain, its private key, a route, and a browser
+Origin or explicit permission for native clients. The client uses system
+certificate authorities by default and accepts a PEM CA bundle for private
+deployments. Both paths verify the server chain and hostname.
 
-The planned adapter belongs in an optional Networking library with opaque
-Sulfur handles. The client and server will use the same session and stream
-interfaces.
+Drive the endpoint with `sulfur_webtransport_endpoint_poll` from its owner
+thread. Bind addresses are numeric and default to IPv4 loopback. A port of
+zero requests an ephemeral port. Client setup resolves the peer hostname
+synchronously. The server accepts sessions with `sulfur_webtransport_accept`.
+Session diagnostics report rejected CONNECT requests and transport setup
+failures. After requesting a graceful close, continue polling to send its
+close capsule. Destroy sessions before their endpoint to release them
+individually. Destroying the endpoint releases any remaining sessions.
+
+Bazel automatically retrieves checksum-pinned Picoquic
+`v2026.12.03.2a8c43f` (including H3zero), Picotls
+`e446233b4100ebcdec60901c05bfb7f4cd369c5d`, and OpenSSL 3.5.9 LTS. The
+OpenSSL build uses its upstream Perl configuration and Make under a Bazel
+action. It needs a C toolchain, Perl, and GNU Make. Its shared libraries
+and generated headers stay in Bazel's output tree. The adapter uses the
+OpenSSL provider for QUIC TLS 1.3. [Picoquic WebTransport documentation](https://github.com/private-octopus/picoquic/blob/master/doc/pico_webtransport.md)
+· [OpenSSL 3.5.9](https://github.com/openssl/openssl/releases/tag/openssl-3.5.9)
+
+Run `scripts/distribute --subsystem network-webtransport` to stage
+`libsulfur-network-webtransport` with Core. Add `--monolithic` to include
+the full SDK and the separate WebTransport companion in each layout.
+Applications link `sulfur-network-webtransport` or
+`sulfur-monolithic-network-webtransport` through pkg-config. Standard
+distributions and the core and monolithic libraries exclude the adapter.
+The existing HTTP client continues to use the system libcurl runtime,
+whose own TLS dependencies are determined by the system.
+
+Supply the maintained OpenSSL 3.5 LTS runtime through the deployment
+environment. The adapter's direct ELF dependency is `libcrypto.so.3`
+(OpenSSL 3 ABI), including when linking the Sulfur static adapter.
+The dynamic loader reports a missing or incompatible runtime. Sulfur
+redistributes the Picoquic and Picotls objects with their original license
+notices. The SDK includes the OpenSSL license for reference and keeps
+OpenSSL code and binaries external.
+
+`bazel test //:webtransport_test` exercises client and server session
+establishment, close, hostname and CA rejection, mismatched server
+credentials, Origin policy, and the default OpenSSL trust-store path. This
+test uses the `openssl` CLI to create local
+certificate fixtures. To verify the installed component, run
+`python3 -B tools/distribution/test_distribution.py --webtransport-only --output PATH`.
+Run the same script with `--webtransport-build-isolation` to check a fresh
+Bazel output base for unexpected fetches and linker inputs.
+
+The following transport features remain planned.
 
 | Work item | Planned behavior |
 | --- | --- |
@@ -2442,7 +2486,6 @@ interfaces.
 | Event integration | An endpoint can be driven directly or attached to a borrowed Sulfur Event Loop. The loop watches socket readiness and schedules a one-shot timer for the next QUIC deadline. Deliver session and I/O notifications on the owner thread through the existing Event context. |
 | Flow control and backpressure | Use QUIC flow control and bound adapter queues. Report how many stream bytes were accepted and when writes can resume. A full outgoing datagram queue rejects the whole message so callers can drop or retry it. |
 | Session lifecycle | Distinguish connecting, open, closing, and terminal states. Report peer close codes, rejection, timeout, and transport failure. Closing a session ends its streams and preserves the terminal outcome for inspection until destruction. |
-| Security configuration | Verify the server certificate chain and hostname using system trust or a configured CA. Configure the server certificate and key separately from its authority, path, and browser Origin policies. |
 | Network diagnostics | Report the stage and reason for failed connection attempts and session closure. Expose queue pressure and local datagram drops separately from transport loss measurements. Make backend traces opt-in. |
 | Interoperability and performance | Test native client and server over loopback in both drive modes, then test against an independent implementation and a browser. Measure handshake time, stream goodput, datagram latency and drops, and CPU cost under simultaneous stream and datagram load. |
 
@@ -4763,8 +4806,8 @@ shared Cartesian reference frame in meters. The receiver applies position
 updates at playout and keeps the latest position through packet loss. The
 existing object renderer handles listener-relative placement for speakers
 and headphones. Serialize packet ingestion, playout, and rendering on the
-producer side of the playback queue. The planned WebTransport backend
-will supply session establishment and datagram I/O.
+producer side of the playback queue. WebTransport supplies verified native
+sessions. Datagram I/O for Opus packets is planned.
 
 Each datagram begins with the following big-endian application header.
 

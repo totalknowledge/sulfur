@@ -41,15 +41,16 @@ archive_inputs = rule(
     attrs = {"deps": attr.label_list(providers = [CcInfo])},
 )
 
-def _archive(stem, owners):
-    archive_inputs(name = stem + "_objects", deps = owners, target_compatible_with = _LINUX_X86_64)
+def _archive(stem, owners, tags = []):
+    archive_inputs(name = stem + "_objects", deps = owners, target_compatible_with = _LINUX_X86_64, tags = tags)
     cc_static_library(
         name = stem,
         deps = [":" + stem + "_objects"],
+        tags = tags,
         target_compatible_with = _LINUX_X86_64,
     )
 
-def _shared(stem, archive, shared_deps, system_deps, runtime = []):
+def _shared(stem, archive, shared_deps, system_deps, runtime = [], tags = []):
     directory, _, basename = stem.rpartition("/")
     shared = (directory + "/" if directory else "") + "lib%s.so.%s" % (basename, SULFUR_RELEASE_VERSION)
     cc_binary(
@@ -66,6 +67,7 @@ def _shared(stem, archive, shared_deps, system_deps, runtime = []):
         ] + ["$(location %s)" % dep for dep in shared_deps] + ["$(locations %s)" % dep for dep in runtime] +
              ["-Wl,-rpath,$$ORIGIN"] + system_deps,
         target_compatible_with = _LINUX_X86_64,
+        tags = tags,
     )
     return ":" + shared
 
@@ -77,12 +79,19 @@ def sdk_libraries():
     monolithic_linkopts = []
     for key, spec in SDK_LIBRARIES.items():
         stem = "sulfur-" + key
-        _archive(stem, spec["owners"])
+        optional = spec.get("optional", False)
+        tags = ["manual"] if optional else []
+        _archive(stem, spec["owners"], tags)
         runtime = [":sdk_" + key + "_runtime_link"] if key in _RUNTIME else []
+        if key == "network-webtransport":
+            runtime = ["@sulfur_webtransport_openssl//:libcrypto.so.3"]
         shared = _shared(stem, ":" + stem, [_shared_label(dep) for dep in spec["requires"]],
-                         spec["linkopts"], runtime)
-        native.alias(name = "libsulfur_" + key.replace("-", "_") + "_shared", actual = shared)
-        if key not in _WORKERS and key not in _COMPANIONS:
+                         spec["linkopts"], runtime, tags)
+        native.alias(name = "libsulfur_" + key.replace("-", "_") + "_shared", actual = shared, tags = tags)
+        if optional:
+            _shared("monolithic/" + stem, ":" + stem, [":libsulfur.so." + SULFUR_RELEASE_VERSION],
+                    spec["linkopts"], runtime, tags)
+        elif key not in _WORKERS and key not in _COMPANIONS:
             monolithic_owners.extend(spec["owners"])
             monolithic_linkopts.extend(spec["linkopts"])
 

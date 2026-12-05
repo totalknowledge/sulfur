@@ -1,1 +1,1 @@
-exports_files(["release.bzl"])
+exports_files(["release.bzl", "webtransport/source_notices.py"])

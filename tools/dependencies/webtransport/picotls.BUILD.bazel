@@ -1,0 +1,20 @@
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+
+exports_files(["README.md"])
+
+filegroup(
+    name = "notice_sources",
+    srcs = ["include/picotls.h", "include/picotls/asn1.h", "include/picotls/openssl.h",
+            "lib/asn1.c", "lib/hpke.c", "lib/openssl.c", "lib/pembase64.c", "lib/picotls.c"] + glob(["lib/*.h"]),
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "picotls",
+    srcs = ["lib/asn1.c", "lib/hpke.c", "lib/openssl.c", "lib/pembase64.c", "lib/picotls.c"] + glob(["lib/*.h"]),
+    hdrs = glob(["include/**/*.h"]),
+    includes = ["include"],
+    copts = ["-std=gnu11", "-fPIC"],
+    deps = ["@sulfur_webtransport_openssl//:crypto"],
+    visibility = ["//visibility:public"],
+)

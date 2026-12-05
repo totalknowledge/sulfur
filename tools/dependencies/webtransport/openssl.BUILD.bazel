@@ -1,0 +1,25 @@
+load("@rules_cc//cc:cc_import.bzl", "cc_import")
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+load("@sulfur//tools/dependencies:webtransport/openssl.bzl", "openssl_shared")
+
+exports_files(["LICENSE.txt"])
+
+openssl_shared(
+    name = "shared",
+    configure = "Configure",
+    srcs = glob(["**"], exclude = ["BUILD.bazel"]),
+    crypto = "libcrypto.so.3",
+    ssl = "libssl.so.3",
+    visibility = ["//visibility:public"],
+)
+
+cc_import(
+    name = "crypto_import",
+    shared_library = ":libcrypto.so.3",
+)
+
+cc_library(
+    name = "crypto",
+    deps = [":crypto_import", ":shared"],
+    visibility = ["//visibility:public"],
+)

@@ -12,6 +12,35 @@ release_configuration = use_repo_rule("//tools/dependencies:release.bzl", "relea
 release_configuration(name = "sulfur_release", module = "//:MODULE.bazel")
 
 http_archive(
+    name = "sulfur_webtransport_openssl",
+    urls = ["https://codeload.github.com/openssl/openssl/tar.gz/refs/tags/openssl-3.5.9"],
+    type = "tar.gz",
+    sha256 = "796831ec533bf41998eaaee9d632d921b8a69f57394fa4086ff01a941113d26d",
+    strip_prefix = "openssl-openssl-3.5.9",
+    build_file = "//tools/dependencies:webtransport/openssl.BUILD.bazel",
+)
+
+http_archive(
+    name = "sulfur_webtransport_picotls",
+    urls = ["https://codeload.github.com/h2o/picotls/tar.gz/e446233b4100ebcdec60901c05bfb7f4cd369c5d"],
+    type = "tar.gz",
+    sha256 = "e59194fb970484377ac5c7e39522bbb4103b1e0721d6c409d7b45bb34f8a6f49",
+    strip_prefix = "picotls-e446233b4100ebcdec60901c05bfb7f4cd369c5d",
+    build_file = "//tools/dependencies:webtransport/picotls.BUILD.bazel",
+)
+
+http_archive(
+    name = "sulfur_webtransport_picoquic",
+    urls = ["https://codeload.github.com/private-octopus/picoquic/tar.gz/refs/tags/v2026.12.03.2a8c43f"],
+    type = "tar.gz",
+    sha256 = "eb75fac0f30c8f647b847c468009ad0ed81005a8cf1d46c724a73a7d3fb6cbb8",
+    strip_prefix = "picoquic-2026.12.03.2a8c43f",
+    build_file = "//tools/dependencies:webtransport/picoquic.BUILD.bazel",
+    patches = ["//tools/dependencies:webtransport/picoquic-openssl-only.patch"],
+    patch_args = ["-p1"],
+)
+
+http_archive(
     name = "sulfur_libwebp",
     urls = ["https://codeload.github.com/webmproject/libwebp/tar.gz/refs/tags/v1.6.0"],
     type = "tar.gz",

@@ -120,6 +120,17 @@ SDK_LIBRARIES = {
         "linkopts": ["-l:libcurl.so.4", "-pthread"],
         "symbol": "sulfur_http_request_destroy",
     },
+    "network-webtransport": {
+        "owners": [
+            ":sulfur_network_webtransport",
+            "@sulfur_webtransport_picoquic//:picoquic",
+            "@sulfur_webtransport_picotls//:picotls",
+        ],
+        "requires": ["core"],
+        "linkopts": ["-pthread", "-lm"],
+        "symbol": "sulfur_webtransport_endpoint_create",
+        "optional": True,
+    },
     "embed": {
         "owners": [":sulfur_embed", ":sulfur_embed_sandbox", ":sulfur_embed_runtime", ":sulfur_sandbox"],
         "requires": ["core"],

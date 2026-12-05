@@ -2,6 +2,7 @@ load("//:src/distribution/archives.bzl", "sdk_libraries")
 load("//tests/integration/format:hygiene.bzl", "repository_hygiene_test")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
+load("@rules_cc//cc:cc_test.bzl", "cc_test")
 
 exports_files(["MODULE.bazel"])
 
@@ -1559,6 +1560,23 @@ cc_library(
 )
 
 cc_library(
+    name = "sulfur_network_webtransport",
+    srcs = ["src/network/webtransport.c"],
+    hdrs = ["include/sulfur/webtransport.h"],
+    includes = ["include"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    deps = [":sulfur_status"],
+    implementation_deps = [
+        "@sulfur_webtransport_openssl//:crypto",
+        "@sulfur_webtransport_picoquic//:picoquic",
+    ],
+    linkopts = ["-pthread"],
+    tags = ["manual"],
+    target_compatible_with = ["@platforms//os:linux", "@platforms//cpu:x86_64"],
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
     name = "sulfur_cache",
     srcs = ["src/cache.c"],
     hdrs = ["include/sulfur/cache.h"],
@@ -1581,8 +1599,11 @@ cc_library(
 
 filegroup(
     name = "sdk_headers",
-    srcs = glob(["include/sulfur/**/*.h"]) + ["@sulfur_release//:include/sulfur/version_values.h"],
+    srcs = glob(["include/sulfur/**/*.h"], exclude = ["include/sulfur/webtransport.h"]) +
+        ["@sulfur_release//:include/sulfur/version_values.h"],
 )
+
+filegroup(name = "sdk_webtransport_headers", srcs = ["include/sulfur/webtransport.h"], tags = ["manual"])
 
 cc_library(
     name = "sdk_worker_headers",
@@ -1593,11 +1614,31 @@ cc_library(
 
 genrule(
     name = "sdk_exports",
-    srcs = [":sdk_headers", "src/distribution/core_exports.lds", "src/distribution/libraries.bzl", "MODULE.bazel"],
+    srcs = [":sdk_headers", ":sdk_webtransport_headers", "src/distribution/core_exports.lds", "src/distribution/libraries.bzl", "MODULE.bazel"],
     outs = ["sdk_exports.lds"],
     tools = ["tools/distribution/generate_exports.py", "tools/distribution/distribution.py"],
-    cmd = "python3 -B $(location tools/distribution/generate_exports.py) $@ $(location src/distribution/core_exports.lds) $(locations :sdk_headers)",
+    cmd = "python3 -B $(location tools/distribution/generate_exports.py) $@ $(location src/distribution/core_exports.lds) $(locations :sdk_headers) $(locations :sdk_webtransport_headers)",
 )
+
+[
+    filegroup(name = "sdk_license_" + name, srcs = [notice], tags = ["manual"])
+    for name, notice in {
+        "picoquic": "@sulfur_webtransport_picoquic//:LICENSE",
+        "openssl_webtransport": "@sulfur_webtransport_openssl//:LICENSE.txt",
+    }.items()
+]
+
+[
+    genrule(
+        name = "sdk_license_" + component + "_notices",
+        srcs = ["@sulfur_webtransport_" + component + "//:notice_sources"],
+        tools = ["//tools/dependencies:webtransport/source_notices.py"],
+        outs = [component + "-source-notices.txt"],
+        cmd = "python3 -B $(location //tools/dependencies:webtransport/source_notices.py) $@ $(SRCS)",
+        tags = ["manual"],
+    )
+    for component in ["picoquic", "picotls"]
+]
 
 filegroup(
     name = "sdk_license_cpython",
@@ -1640,6 +1681,33 @@ filegroup(name = "sdk_vulkan_headers", srcs = ["@vulkan_sdk_tools//:distribution
 filegroup(name = "sdk_python_notices", srcs = ["@cpython_embed_notices//:distribution_notices"])
 
 sdk_libraries()
+
+_WEBTRANSPORT_TEST_CREDENTIALS = [
+    "webtransport-ca.pem",
+    "webtransport-server.pem",
+    "webtransport-server.key",
+    "webtransport-unrelated.pem",
+]
+
+genrule(
+    name = "webtransport_test_credentials",
+    tools = ["//tests/integration:distribution/webtransport_credentials.sh"],
+    outs = _WEBTRANSPORT_TEST_CREDENTIALS,
+    cmd = "work=$$(mktemp -d); trap 'rm -rf \"$$work\"' EXIT; " +
+          "bash $(location //tests/integration:distribution/webtransport_credentials.sh) \"$$work\" && " +
+          "for file in $(OUTS); do cp \"$$work/$$(basename \"$$file\")\" \"$$file\" || exit 1; done",
+    tags = ["manual"],
+)
+
+cc_test(
+    name = "webtransport_test",
+    srcs = ["//tests/integration:distribution/webtransport_consumer.c"],
+    data = _WEBTRANSPORT_TEST_CREDENTIALS,
+    args = ["$(location :%s)" % file for file in _WEBTRANSPORT_TEST_CREDENTIALS],
+    deps = [":sulfur_network_webtransport"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    tags = ["manual"],
+)
 
 repository_hygiene_test(
     name = "sdk_negative_test",
