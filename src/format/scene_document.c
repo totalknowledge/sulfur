@@ -1,0 +1,912 @@
+#define _POSIX_C_SOURCE 200809L
+#include <sulfur/format/scene_document.h>
+#include <sulfur/animation.h>
+
+#include <errno.h>
+#include <fcntl.h>
+#include <math.h>
+#include <linux/input-event-codes.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <unistd.h>
+
+struct sulfur_scene_document {
+    sulfur_scene_document_format format;
+    sulfur_x3d *x3d;
+    sulfur_model *model;
+    sulfur_x3d_config x3d_config;
+    bool retain_scripts;
+    char *source;
+};
+
+struct sulfur_scene_document_runtime {
+    const sulfur_scene_document *document;
+    sulfur_scene_instance *instance;
+    sulfur_x3d_runtime *x3d;
+    uint32_t animation;
+    sulfur_animation_playback playback;
+    double time;
+};
+
+struct sulfur_scene_document_load {
+    sulfur_x3d_inline_job *job;
+    const sulfur_x3d_config *config;
+};
+
+void sulfur_scene_document_config_default(sulfur_scene_document_config *config)
+{
+    if (config != NULL) {
+        *config = (sulfur_scene_document_config){.format = SULFUR_SCENE_DOCUMENT_AUTO};
+    }
+}
+
+void sulfur_scene_document_runtime_config_default(sulfur_scene_document_runtime_config *config)
+{
+    if (config != NULL) {
+        *config = (sulfur_scene_document_runtime_config){.animation = SULFUR_SCENE_DOCUMENT_NONE,
+            .playback = {.speed = 1., .loop = true}};
+    }
+}
+
+const char *sulfur_scene_document_format_name(sulfur_scene_document_format format)
+{
+    switch (format) {
+    case SULFUR_SCENE_DOCUMENT_X3D: return "X3D";
+    case SULFUR_SCENE_DOCUMENT_GLTF: return "glTF";
+    case SULFUR_SCENE_DOCUMENT_GLB: return "GLB";
+    case SULFUR_SCENE_DOCUMENT_OBJ: return "OBJ";
+    case SULFUR_SCENE_DOCUMENT_FBX: return "FBX";
+    case SULFUR_SCENE_DOCUMENT_AUTO: break;
+    }
+    return "unknown";
+}
+
+static bool contains(const char *bytes, size_t size, const char *text)
+{
+    const size_t length = strlen(text);
+    for (size_t i = 0; length <= size && i <= size - length; ++i) {
+        if (memcmp(bytes + i, text, length) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool obj_statement(const char *line, size_t length)
+{
+    static const char *const keywords[] = {"v", "vt", "vn", "vp", "f", "l", "p", "o", "g", "s", "mtllib", "usemtl"};
+    size_t word = 0;
+    while (word < length && line[word] != ' ' && line[word] != '\t') {
+        ++word;
+    }
+    for (size_t i = 0; i < sizeof(keywords) / sizeof(keywords[0]); ++i) {
+        if (strlen(keywords[i]) == word && memcmp(line, keywords[i], word) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* OBJ has no signature, so text qualifies when its first statement is an OBJ keyword. */
+static bool starts_obj(const char *bytes, size_t size)
+{
+    size_t i = 0;
+    while (i < size) {
+        while (i < size && (bytes[i] == ' ' || bytes[i] == '\t' || bytes[i] == '\r' || bytes[i] == '\n')) {
+            ++i;
+        }
+        size_t end = i;
+        while (end < size && bytes[end] != '\n' && bytes[end] != '\r') {
+            if ((unsigned char)bytes[end] < 32U && bytes[end] != '\t') {
+                return false;
+            }
+            ++end;
+        }
+        if (end > i && bytes[i] != '#') {
+            return obj_statement(bytes + i, end - i);
+        }
+        i = end;
+    }
+    return false;
+}
+
+static sulfur_scene_document_format identify_suffix(const char *source)
+{
+    const char *suffix = source != NULL ? strrchr(source, '.') : NULL;
+    if (suffix == NULL || strchr(suffix, '/') != NULL) {
+        return SULFUR_SCENE_DOCUMENT_AUTO;
+    }
+    static const struct {
+        const char *suffix;
+        sulfur_scene_document_format format;
+    } suffixes[] = {{".x3d", SULFUR_SCENE_DOCUMENT_X3D}, {".gltf", SULFUR_SCENE_DOCUMENT_GLTF},
+        {".glb", SULFUR_SCENE_DOCUMENT_GLB}, {".obj", SULFUR_SCENE_DOCUMENT_OBJ}, {".fbx", SULFUR_SCENE_DOCUMENT_FBX}};
+    for (size_t i = 0; i < sizeof(suffixes) / sizeof(suffixes[0]); ++i) {
+        if (strcasecmp(suffix, suffixes[i].suffix) == 0) {
+            return suffixes[i].format;
+        }
+    }
+    return SULFUR_SCENE_DOCUMENT_AUTO;
+}
+
+sulfur_status sulfur_scene_document_identify(const void *data, size_t size, const char *source,
+    sulfur_scene_document_format *format)
+{
+    if (format == NULL || (data == NULL && size != 0U)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *format = SULFUR_SCENE_DOCUMENT_AUTO;
+    const char *bytes = data;
+    static const char fbx_binary[] = "Kaydara FBX Binary  \0\x1a";
+    if (size >= 4U && memcmp(bytes, "glTF", 4) == 0) {
+        *format = SULFUR_SCENE_DOCUMENT_GLB;
+        return SULFUR_STATUS_SUCCESS;
+    }
+    if (size >= sizeof(fbx_binary) && memcmp(bytes, fbx_binary, sizeof(fbx_binary)) == 0) {
+        *format = SULFUR_SCENE_DOCUMENT_FBX;
+        return SULFUR_STATUS_SUCCESS;
+    }
+    size_t first = size >= 3U && memcmp(bytes, "\xEF\xBB\xBF", 3) == 0 ? 3U : 0U;
+    while (first < size && (bytes[first] == ' ' || bytes[first] == '\t' || bytes[first] == '\r' || bytes[first] == '\n')) {
+        ++first;
+    }
+    const sulfur_scene_document_format suffix = identify_suffix(source);
+    /* X3D XML is Sulfur's only XML scene encoding. */
+    if (first < size && bytes[first] == '<') {
+        *format = SULFUR_SCENE_DOCUMENT_X3D;
+    } else if (first < size && bytes[first] == '{') {
+        if (contains(bytes + first, size - first, "\"asset\"") || suffix == SULFUR_SCENE_DOCUMENT_GLTF) {
+            *format = SULFUR_SCENE_DOCUMENT_GLTF;
+        }
+    } else if (contains(bytes, size, "FBXHeaderExtension:") || contains(bytes, size, "; FBX ")) {
+        *format = SULFUR_SCENE_DOCUMENT_FBX;
+    } else if (starts_obj(bytes + first, size - first)) {
+        *format = SULFUR_SCENE_DOCUMENT_OBJ;
+    } else if (size == 0U) {
+        *format = suffix;
+    }
+    return *format != SULFUR_SCENE_DOCUMENT_AUTO ? SULFUR_STATUS_SUCCESS : SULFUR_STATUS_UNSUPPORTED;
+}
+
+static void diagnostic_text(char *destination, size_t capacity, const char *text)
+{
+    snprintf(destination, capacity, "%s", text != NULL ? text : "");
+}
+
+static sulfur_scene_document_diagnostic_kind x3d_kind(sulfur_x3d_diagnostic_kind kind)
+{
+    switch (kind) {
+    case SULFUR_X3D_DIAGNOSTIC_NONE: return SULFUR_SCENE_DOCUMENT_DIAGNOSTIC_NONE;
+    case SULFUR_X3D_DIAGNOSTIC_IO:
+    case SULFUR_X3D_DIAGNOSTIC_RESOURCE_DECODING:
+    case SULFUR_X3D_DIAGNOSTIC_DEPENDENCY: return SULFUR_SCENE_DOCUMENT_DIAGNOSTIC_RESOURCE;
+    case SULFUR_X3D_DIAGNOSTIC_XML: return SULFUR_SCENE_DOCUMENT_DIAGNOSTIC_SYNTAX;
+    case SULFUR_X3D_DIAGNOSTIC_STRUCTURE:
+    case SULFUR_X3D_DIAGNOSTIC_FIELD:
+    case SULFUR_X3D_DIAGNOSTIC_REFERENCE:
+    case SULFUR_X3D_DIAGNOSTIC_ROUTE:
+    case SULFUR_X3D_DIAGNOSTIC_PROTOTYPE: return SULFUR_SCENE_DOCUMENT_DIAGNOSTIC_STRUCTURE;
+    case SULFUR_X3D_DIAGNOSTIC_LIMIT: return SULFUR_SCENE_DOCUMENT_DIAGNOSTIC_LIMIT;
+    case SULFUR_X3D_DIAGNOSTIC_UNSUPPORTED:
+    case SULFUR_X3D_DIAGNOSTIC_VERSION:
+    case SULFUR_X3D_DIAGNOSTIC_UNSUPPORTED_NODE:
+    case SULFUR_X3D_DIAGNOSTIC_UNSUPPORTED_FIELD:
+    case SULFUR_X3D_DIAGNOSTIC_UNSUPPORTED_VALUE:
+    case SULFUR_X3D_DIAGNOSTIC_UNSUPPORTED_RENDERING:
+    case SULFUR_X3D_DIAGNOSTIC_UNSUPPORTED_RUNTIME:
+    case SULFUR_X3D_DIAGNOSTIC_UNSUPPORTED_NAVIGATION:
+    case SULFUR_X3D_DIAGNOSTIC_UNSUPPORTED_COLLISION:
+    case SULFUR_X3D_DIAGNOSTIC_RENDERING: return SULFUR_SCENE_DOCUMENT_DIAGNOSTIC_UNSUPPORTED;
+    case SULFUR_X3D_DIAGNOSTIC_CONVERSION: return SULFUR_SCENE_DOCUMENT_DIAGNOSTIC_CONVERSION;
+    case SULFUR_X3D_DIAGNOSTIC_SCRIPT_LANGUAGE:
+    case SULFUR_X3D_DIAGNOSTIC_SCRIPT_BINDING:
+    case SULFUR_X3D_DIAGNOSTIC_SCRIPT_COMPILATION:
+    case SULFUR_X3D_DIAGNOSTIC_SCRIPT_EXECUTION:
+    case SULFUR_X3D_DIAGNOSTIC_SCRIPT_PERMISSION: return SULFUR_SCENE_DOCUMENT_DIAGNOSTIC_SCRIPT;
+    case SULFUR_X3D_DIAGNOSTIC_DEFERRED_EXECUTION:
+    case SULFUR_X3D_DIAGNOSTIC_RUNTIME_UPDATE: return SULFUR_SCENE_DOCUMENT_DIAGNOSTIC_RUNTIME;
+    }
+    return SULFUR_SCENE_DOCUMENT_DIAGNOSTIC_STRUCTURE;
+}
+
+static void from_x3d(const sulfur_x3d_document_diagnostic *source, sulfur_status status,
+    sulfur_scene_document_diagnostic *diagnostic)
+{
+    *diagnostic = (sulfur_scene_document_diagnostic){.format = SULFUR_SCENE_DOCUMENT_X3D,
+        .kind = x3d_kind(source->kind), .status = status, .line = source->line, .column = source->column,
+        .recovered = source->recovered};
+    diagnostic_text(diagnostic->source, sizeof(diagnostic->source),
+        source->effective_url[0] != '\0' ? source->effective_url : source->source);
+    diagnostic_text(diagnostic->subject, sizeof(diagnostic->subject),
+        source->node[0] != '\0' ? source->node : source->field);
+    diagnostic_text(diagnostic->reason, sizeof(diagnostic->reason), source->reason);
+}
+
+static sulfur_scene_document_diagnostic_kind status_kind(sulfur_status status)
+{
+    switch (status) {
+    case SULFUR_STATUS_TRANSFER_FAILED: return SULFUR_SCENE_DOCUMENT_DIAGNOSTIC_RESOURCE;
+    case SULFUR_STATUS_INVALID_RANGE: return SULFUR_SCENE_DOCUMENT_DIAGNOSTIC_LIMIT;
+    case SULFUR_STATUS_UNSUPPORTED: return SULFUR_SCENE_DOCUMENT_DIAGNOSTIC_UNSUPPORTED;
+    default: return SULFUR_SCENE_DOCUMENT_DIAGNOSTIC_SYNTAX;
+    }
+}
+
+static sulfur_scene_document_diagnostic_kind fbx_kind(sulfur_fbx_diagnostic_kind kind, sulfur_status status)
+{
+    switch (kind) {
+    case SULFUR_FBX_DIAGNOSTIC_PARSER: return SULFUR_SCENE_DOCUMENT_DIAGNOSTIC_SYNTAX;
+    case SULFUR_FBX_DIAGNOSTIC_UNSUPPORTED: return SULFUR_SCENE_DOCUMENT_DIAGNOSTIC_UNSUPPORTED;
+    case SULFUR_FBX_DIAGNOSTIC_RESOURCE: return SULFUR_SCENE_DOCUMENT_DIAGNOSTIC_RESOURCE;
+    case SULFUR_FBX_DIAGNOSTIC_GEOMETRY:
+    case SULFUR_FBX_DIAGNOSTIC_SKELETON:
+    case SULFUR_FBX_DIAGNOSTIC_ANIMATION: return SULFUR_SCENE_DOCUMENT_DIAGNOSTIC_CONVERSION;
+    case SULFUR_FBX_DIAGNOSTIC_LIMIT: return SULFUR_SCENE_DOCUMENT_DIAGNOSTIC_LIMIT;
+    case SULFUR_FBX_DIAGNOSTIC_NONE: break;
+    }
+    return status_kind(status);
+}
+
+static sulfur_scene_document_diagnostic_kind gltf_kind(sulfur_gltf_diagnostic_kind kind, sulfur_status status)
+{
+    switch (kind) {
+    case SULFUR_GLTF_DIAGNOSTIC_JSON:
+    case SULFUR_GLTF_DIAGNOSTIC_CONTAINER: return SULFUR_SCENE_DOCUMENT_DIAGNOSTIC_SYNTAX;
+    case SULFUR_GLTF_DIAGNOSTIC_VERSION:
+    case SULFUR_GLTF_DIAGNOSTIC_EXTENSION: return SULFUR_SCENE_DOCUMENT_DIAGNOSTIC_UNSUPPORTED;
+    case SULFUR_GLTF_DIAGNOSTIC_STRUCTURE:
+    case SULFUR_GLTF_DIAGNOSTIC_BUFFER_VIEW:
+    case SULFUR_GLTF_DIAGNOSTIC_ACCESSOR: return SULFUR_SCENE_DOCUMENT_DIAGNOSTIC_STRUCTURE;
+    case SULFUR_GLTF_DIAGNOSTIC_RESOURCE: return SULFUR_SCENE_DOCUMENT_DIAGNOSTIC_RESOURCE;
+    case SULFUR_GLTF_DIAGNOSTIC_CONVERSION: return SULFUR_SCENE_DOCUMENT_DIAGNOSTIC_CONVERSION;
+    case SULFUR_GLTF_DIAGNOSTIC_NONE: break;
+    }
+    return status_kind(status);
+}
+
+static void from_model(const sulfur_model_diagnostic *source, sulfur_scene_document_format format,
+    sulfur_status status, const char *name, sulfur_scene_document_diagnostic *diagnostic)
+{
+    *diagnostic = (sulfur_scene_document_diagnostic){.format = format, .status = status};
+    switch (format) {
+    case SULFUR_SCENE_DOCUMENT_OBJ:
+        diagnostic->kind = status_kind(status);
+        diagnostic->line = source->obj.line;
+        diagnostic_text(diagnostic->source, sizeof(diagnostic->source), source->obj.file);
+        diagnostic_text(diagnostic->reason, sizeof(diagnostic->reason), source->obj.reason);
+        break;
+    case SULFUR_SCENE_DOCUMENT_FBX:
+        diagnostic->kind = fbx_kind(source->fbx.kind, status);
+        diagnostic_text(diagnostic->source, sizeof(diagnostic->source), source->fbx.file);
+        diagnostic_text(diagnostic->reason, sizeof(diagnostic->reason), source->fbx.reason);
+        break;
+    default: {
+        const sulfur_asset_diagnostic *asset = &source->gltf.asset;
+        diagnostic->kind = gltf_kind(source->gltf.kind, status);
+        diagnostic_text(diagnostic->source, sizeof(diagnostic->source),
+            asset->effective[0] != '\0' ? asset->effective : asset->resolved[0] != '\0' ? asset->resolved : asset->source);
+        diagnostic_text(diagnostic->subject, sizeof(diagnostic->subject), source->gltf.property);
+        diagnostic_text(diagnostic->reason, sizeof(diagnostic->reason), asset->reason);
+        break;
+    }
+    }
+    if (diagnostic->source[0] == '\0') {
+        diagnostic_text(diagnostic->source, sizeof(diagnostic->source), name);
+    }
+}
+
+static void finish_diagnostic(sulfur_scene_document_diagnostic *diagnostic, sulfur_status status)
+{
+    if (diagnostic != NULL && status != SULFUR_STATUS_SUCCESS && diagnostic->reason[0] == '\0') {
+        diagnostic->status = status;
+        diagnostic_text(diagnostic->reason, sizeof(diagnostic->reason), sulfur_status_string(status));
+    }
+}
+
+static bool has_resolver(const sulfur_scene_document_config *config)
+{
+    return config != NULL && (config->resolver.relative != NULL || config->resolver.path != NULL);
+}
+
+static sulfur_status load_x3d(const void *data, size_t size, const char *name, bool file,
+    const sulfur_scene_document_config *config, sulfur_scene_document_diagnostic *diagnostic,
+    sulfur_scene_document *document)
+{
+    sulfur_x3d_config *x3d = &document->x3d_config;
+    if (config != NULL && config->x3d != NULL) {
+        *x3d = *config->x3d;
+    } else {
+        sulfur_x3d_config_default(x3d);
+    }
+    if (has_resolver(config)) {
+        x3d->resolve = config->resolver.path;
+        x3d->resolve_relative = config->resolver.relative;
+        x3d->resolve_user = config->resolver.user;
+    }
+    if (config != NULL && config->cancelled != NULL) {
+        x3d->cancelled = config->cancelled;
+        x3d->cancel_user = config->cancel_user;
+    }
+    x3d->enable_scripts = document->retain_scripts;
+    sulfur_x3d_document_diagnostic details = {0};
+    sulfur_x3d_document *parsed = NULL;
+    sulfur_status status = file ? sulfur_x3d_document_load_file(name, x3d, &details, &parsed) :
+        sulfur_x3d_document_load_memory(data, size, name, x3d, &details, &parsed);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_x3d_document_convert(parsed, &details, &document->x3d);
+    }
+    sulfur_x3d_document_destroy(parsed);
+    if (status != SULFUR_STATUS_SUCCESS && diagnostic != NULL) {
+        from_x3d(&details, status, diagnostic);
+    }
+    return status;
+}
+
+static sulfur_status load_model(const void *data, size_t size, const char *name, bool file,
+    const sulfur_scene_document_config *config, sulfur_scene_document_diagnostic *diagnostic,
+    sulfur_scene_document *document)
+{
+    static const sulfur_model_format formats[] = {
+        [SULFUR_SCENE_DOCUMENT_GLTF] = SULFUR_MODEL_GLTF, [SULFUR_SCENE_DOCUMENT_GLB] = SULFUR_MODEL_GLB,
+        [SULFUR_SCENE_DOCUMENT_OBJ] = SULFUR_MODEL_OBJ, [SULFUR_SCENE_DOCUMENT_FBX] = SULFUR_MODEL_FBX};
+    sulfur_model_config model = {0};
+    if (config != NULL && config->model != NULL) {
+        model = *config->model;
+    }
+    model.format = formats[document->format];
+    if (has_resolver(config)) {
+        model.resolve = config->resolver.path;
+        model.resolve_relative = config->resolver.relative;
+        model.resolve_user = config->resolver.user;
+    }
+    sulfur_gltf_config gltf;
+    if (config != NULL && config->cancelled != NULL) {
+        if (model.gltf != NULL) {
+            gltf = *model.gltf;
+        } else {
+            sulfur_gltf_config_default(&gltf);
+        }
+        gltf.cancelled = config->cancelled;
+        gltf.cancel_user = config->cancel_user;
+        model.gltf = &gltf;
+    }
+    sulfur_model_diagnostic details = {0};
+    const sulfur_status status = file ? sulfur_model_load_file(name, &model, &details, &document->model) :
+        sulfur_model_load_memory(data, size, name, &model, &details, &document->model);
+    if (status != SULFUR_STATUS_SUCCESS && diagnostic != NULL) {
+        from_model(&details, document->format, status, name, diagnostic);
+    }
+    return status;
+}
+
+static sulfur_status load(const void *data, size_t size, const char *name, bool file,
+    sulfur_scene_document_format format, const sulfur_scene_document_config *config,
+    sulfur_scene_document_diagnostic *diagnostic, sulfur_scene_document **out)
+{
+    sulfur_scene_document *document = calloc(1, sizeof(*document));
+    if (document == NULL) {
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    document->format = format;
+    document->retain_scripts = config != NULL && config->retain_scripts;
+    if (name != NULL && (document->source = strdup(name)) == NULL) {
+        free(document);
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    const sulfur_status status = format == SULFUR_SCENE_DOCUMENT_X3D ?
+        load_x3d(data, size, name, file, config, diagnostic, document) :
+        load_model(data, size, name, file, config, diagnostic, document);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        sulfur_scene_document_destroy(document);
+        return status;
+    }
+    *out = document;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static sulfur_status select_format(const void *data, size_t size, const char *name,
+    const sulfur_scene_document_config *config, sulfur_scene_document_diagnostic *diagnostic,
+    sulfur_scene_document_format *format)
+{
+    *format = config != NULL ? config->format : SULFUR_SCENE_DOCUMENT_AUTO;
+    if ((unsigned)*format > SULFUR_SCENE_DOCUMENT_FBX) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (*format != SULFUR_SCENE_DOCUMENT_AUTO) {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    const sulfur_status status = sulfur_scene_document_identify(data, size, name, format);
+    if (status != SULFUR_STATUS_SUCCESS && diagnostic != NULL) {
+        *diagnostic = (sulfur_scene_document_diagnostic){.kind = SULFUR_SCENE_DOCUMENT_DIAGNOSTIC_IDENTIFICATION,
+            .status = status};
+        diagnostic_text(diagnostic->source, sizeof(diagnostic->source), name);
+        diagnostic_text(diagnostic->reason, sizeof(diagnostic->reason),
+            "unrecognized scene format (expected X3D XML, glTF, GLB, OBJ or FBX)");
+    }
+    return status;
+}
+
+sulfur_status sulfur_scene_document_load_memory(const void *data, size_t size, const char *source,
+    const sulfur_scene_document_config *config, sulfur_scene_document_diagnostic *diagnostic,
+    sulfur_scene_document **document)
+{
+    if (diagnostic != NULL) {
+        *diagnostic = (sulfur_scene_document_diagnostic){0};
+    }
+    if (document == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *document = NULL;
+    if (data == NULL || size == 0U) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    sulfur_scene_document_format format;
+    sulfur_status status = select_format(data, size, source, config, diagnostic, &format);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = load(data, size, source, false, format, config, diagnostic, document);
+    }
+    finish_diagnostic(diagnostic, status);
+    return status;
+}
+
+sulfur_status sulfur_scene_document_load_file(const char *path, const sulfur_scene_document_config *config,
+    sulfur_scene_document_diagnostic *diagnostic, sulfur_scene_document **document)
+{
+    if (diagnostic != NULL) {
+        *diagnostic = (sulfur_scene_document_diagnostic){0};
+    }
+    if (document == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *document = NULL;
+    if (path == NULL || *path == '\0') {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    char prefix[4096];
+    ssize_t count = 0;
+    if (config == NULL || config->format == SULFUR_SCENE_DOCUMENT_AUTO) {
+        const int descriptor = open(path, O_RDONLY | O_CLOEXEC);
+        if (descriptor >= 0) {
+            do {
+                count = read(descriptor, prefix, sizeof(prefix));
+            } while (count < 0 && errno == EINTR);
+            close(descriptor);
+        }
+        if (descriptor < 0 || count < 0) {
+            if (diagnostic != NULL) {
+                *diagnostic = (sulfur_scene_document_diagnostic){.kind = SULFUR_SCENE_DOCUMENT_DIAGNOSTIC_RESOURCE,
+                    .status = SULFUR_STATUS_TRANSFER_FAILED};
+                diagnostic_text(diagnostic->source, sizeof(diagnostic->source), path);
+                diagnostic_text(diagnostic->reason, sizeof(diagnostic->reason), strerror(errno));
+            }
+            return SULFUR_STATUS_TRANSFER_FAILED;
+        }
+    }
+    sulfur_scene_document_format format;
+    sulfur_status status = select_format(prefix, (size_t)count, path, config, diagnostic, &format);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = load(NULL, 0U, path, true, format, config, diagnostic, document);
+    }
+    finish_diagnostic(diagnostic, status);
+    return status;
+}
+
+const sulfur_scene_asset *sulfur_scene_document_get_scene(const sulfur_scene_document *document)
+{
+    if (document == NULL) {
+        return NULL;
+    }
+    return document->x3d != NULL ? sulfur_x3d_get_scene(document->x3d) : sulfur_model_get_scene(document->model);
+}
+
+static bool is_viewpoint(const sulfur_scene_asset *asset, uint32_t occurrence)
+{
+    return asset->nodes[occurrence].camera != UINT32_MAX && sulfur_scene_occurrence_exists(asset, occurrence);
+}
+
+/* Model viewpoints are the camera occurrences in occurrence order. */
+static uint32_t model_viewpoint(const sulfur_scene_asset *asset, uint32_t index)
+{
+    for (uint32_t occurrence = 0; occurrence < asset->node_count; ++occurrence) {
+        if (is_viewpoint(asset, occurrence) && index-- == 0U) {
+            return occurrence;
+        }
+    }
+    return UINT32_MAX;
+}
+
+/* The authored initial viewpoint, otherwise the first camera, as the formats' default camera. */
+static uint32_t model_initial_occurrence(const sulfur_scene_asset *asset)
+{
+    const uint32_t bound = asset->initial_bindings[SULFUR_SCENE_BIND_VIEWPOINT];
+    return bound != 0U ? bound - 1U : model_viewpoint(asset, 0U);
+}
+
+sulfur_status sulfur_scene_document_get_info(const sulfur_scene_document *document, sulfur_scene_document_info *info)
+{
+    if (document == NULL || info == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    const sulfur_scene_asset *asset = sulfur_scene_document_get_scene(document);
+    *info = (sulfur_scene_document_info){.format = document->format, .source = document->source,
+        .initial_viewpoint = SULFUR_SCENE_DOCUMENT_NONE, .animation_count = asset->clip_count,
+        .interactive = asset->clip_count != 0U};
+    if (document->x3d != NULL) {
+        const sulfur_x3d_scene_info *scene = sulfur_x3d_get_scene_info(document->x3d);
+        info->title = scene->title != NULL && scene->title[0] != '\0' ? scene->title : NULL;
+        info->viewpoint_count = scene->viewpoint_count;
+        info->initial_viewpoint = scene->viewpoint_count != 0U ? scene->initial_viewpoint : SULFUR_SCENE_DOCUMENT_NONE;
+        info->diagnostic_count = scene->diagnostic_count;
+        info->omitted_diagnostic_count = scene->dropped_diagnostic_count;
+        info->interactive = info->interactive || sulfur_x3d_route_count(document->x3d) != 0U;
+        for (uint32_t i = 0; i < asset->node_count && !info->interactive; ++i) {
+            info->interactive = asset->nodes[i].time_sensor != NULL;
+        }
+        return SULFUR_STATUS_SUCCESS;
+    }
+    const uint32_t initial = model_initial_occurrence(asset);
+    for (uint32_t occurrence = 0; occurrence < asset->node_count; ++occurrence) {
+        if (occurrence == initial) {
+            info->initial_viewpoint = info->viewpoint_count;
+        }
+        info->viewpoint_count += is_viewpoint(asset, occurrence);
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_scene_document_get_diagnostic(const sulfur_scene_document *document, size_t index,
+    sulfur_scene_document_diagnostic *diagnostic)
+{
+    if (document == NULL || diagnostic == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    const sulfur_x3d_scene_info *scene = document->x3d != NULL ? sulfur_x3d_get_scene_info(document->x3d) : NULL;
+    if (scene == NULL || index >= scene->diagnostic_count) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    from_x3d(&scene->diagnostics[index], SULFUR_STATUS_SUCCESS, diagnostic);
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_scene_document_instance_create(const sulfur_scene_document *document,
+    sulfur_scene_instance **instance)
+{
+    if (instance == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *instance = NULL;
+    if (document == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    const sulfur_scene_asset *asset = sulfur_scene_document_get_scene(document);
+    sulfur_scene_instance *created = NULL;
+    sulfur_status status = sulfur_scene_instance_create(asset, &created);
+    if (status == SULFUR_STATUS_SUCCESS && document->model != NULL &&
+        asset->initial_bindings[SULFUR_SCENE_BIND_VIEWPOINT] == 0U) {
+        const uint32_t camera = model_viewpoint(asset, 0U);
+        if (camera != UINT32_MAX) {
+            status = sulfur_scene_instance_bind(created, SULFUR_SCENE_BIND_VIEWPOINT, camera, true, 0.);
+        }
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_scene_instance_update(created);
+    }
+    if (status != SULFUR_STATUS_SUCCESS) {
+        sulfur_scene_instance_destroy(created);
+        return status;
+    }
+    *instance = created;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static sulfur_status start_animation(sulfur_scene_document_runtime *runtime, uint32_t animation,
+    const sulfur_animation_playback *playback)
+{
+    const sulfur_scene_asset *asset = sulfur_scene_instance_get_asset(runtime->instance);
+    if (animation != SULFUR_SCENE_DOCUMENT_NONE && animation >= asset->clip_count) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    runtime->animation = animation;
+    if (playback != NULL) {
+        runtime->playback = *playback;
+    } else {
+        runtime->playback = (sulfur_animation_playback){.speed = 1., .loop = true};
+    }
+    if (animation == SULFUR_SCENE_DOCUMENT_NONE) {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    const sulfur_animation_clip *clip = &asset->clips[animation];
+    if (runtime->playback.time < clip->start) {
+        runtime->playback.time = clip->start;
+    }
+    const sulfur_animation_sample sample = {.clip = clip, .time = runtime->playback.time};
+    return sulfur_animation_apply(runtime->instance, &sample, NULL, 0.f);
+}
+
+sulfur_status sulfur_scene_document_runtime_create(const sulfur_scene_document *document,
+    sulfur_scene_instance *instance, const sulfur_scene_document_runtime_config *config,
+    sulfur_scene_document_runtime **out)
+{
+    if (out == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *out = NULL;
+    if (document == NULL || instance == NULL ||
+        sulfur_scene_instance_get_source_asset(instance) != sulfur_scene_document_get_scene(document)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    sulfur_scene_document_runtime_config defaults;
+    if (config == NULL) {
+        sulfur_scene_document_runtime_config_default(&defaults);
+        config = &defaults;
+    }
+    if (!isfinite(config->start_time)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    sulfur_scene_document_runtime *runtime = calloc(1, sizeof(*runtime));
+    if (runtime == NULL) {
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    *runtime = (sulfur_scene_document_runtime){.document = document, .instance = instance,
+        .animation = SULFUR_SCENE_DOCUMENT_NONE, .time = config->start_time};
+    sulfur_status status = SULFUR_STATUS_SUCCESS;
+    if (document->x3d != NULL) {
+        status = sulfur_x3d_runtime_create(document->x3d, instance, &runtime->x3d);
+        if (status == SULFUR_STATUS_SUCCESS && document->retain_scripts && config->script_worker_path != NULL) {
+            const sulfur_x3d_script_config scripts = {.worker_path = config->script_worker_path,
+                .policy = config->script_policy, .event_loop = config->event_loop,
+                .print = config->print, .print_user = config->print_user};
+            status = sulfur_x3d_runtime_enable_scripts(runtime->x3d, &scripts);
+        }
+        if (status == SULFUR_STATUS_SUCCESS && config->audio_renderer != NULL) {
+            const sulfur_x3d_audio_config audio = {.renderer = config->audio_renderer,
+                .sample_rate = config->audio_sample_rate, .time_origin = config->start_time};
+            status = sulfur_x3d_runtime_enable_audio(runtime->x3d, &audio);
+        }
+    }
+    if (status == SULFUR_STATUS_SUCCESS && config->animation != SULFUR_SCENE_DOCUMENT_NONE) {
+        status = start_animation(runtime, config->animation, &config->playback);
+    }
+    if (status != SULFUR_STATUS_SUCCESS) {
+        sulfur_scene_document_runtime_destroy(runtime);
+        return status;
+    }
+    *out = runtime;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_scene_document_runtime_step(sulfur_scene_document_runtime *runtime, double time, float aspect)
+{
+    if (runtime == NULL || !isfinite(time) || time < runtime->time || !(aspect > 0.f)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    const double elapsed = time - runtime->time;
+    runtime->time = time;
+    sulfur_status status = SULFUR_STATUS_SUCCESS;
+    if (runtime->animation != SULFUR_SCENE_DOCUMENT_NONE) {
+        const sulfur_animation_clip *clip = &sulfur_scene_instance_get_asset(runtime->instance)->clips[runtime->animation];
+        status = sulfur_animation_playback_advance(clip, elapsed, &runtime->playback);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            const sulfur_animation_sample sample = {.clip = clip, .time = runtime->playback.time};
+            status = sulfur_animation_apply(runtime->instance, &sample, NULL, 0.f);
+        }
+    }
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    return runtime->x3d != NULL ? sulfur_x3d_runtime_step(runtime->x3d, time, aspect) :
+        sulfur_scene_instance_update_at(runtime->instance, time);
+}
+
+sulfur_status sulfur_scene_document_runtime_play_animation(sulfur_scene_document_runtime *runtime, uint32_t animation,
+    const sulfur_animation_playback *playback)
+{
+    if (runtime == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    return start_animation(runtime, animation, playback);
+}
+
+sulfur_status sulfur_scene_document_runtime_select_viewpoint(sulfur_scene_document_runtime *runtime,
+    uint32_t viewpoint, float aspect, double time)
+{
+    if (runtime == NULL || !(aspect > 0.f) || !isfinite(time)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (runtime->x3d != NULL) {
+        return sulfur_x3d_select_viewpoint_at(runtime->document->x3d, runtime->instance, viewpoint, aspect, time);
+    }
+    const uint32_t occurrence = model_viewpoint(sulfur_scene_instance_get_asset(runtime->instance), viewpoint);
+    if (occurrence == UINT32_MAX) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    return sulfur_scene_instance_bind_viewpoint(runtime->instance, occurrence, aspect, SULFUR_SCENE_CAMERA_TELEPORT,
+        time, 0.);
+}
+
+sulfur_status sulfur_scene_document_runtime_pointer(sulfur_scene_document_runtime *runtime, double time,
+    sulfur_scene_viewport viewport, sulfur_vec2d position, sulfur_scene_document_pointer_phase phase, bool *captured)
+{
+    static const sulfur_x3d_pointer_phase phases[] = {
+        [SULFUR_SCENE_DOCUMENT_POINTER_MOVE] = SULFUR_X3D_POINTER_MOVE,
+        [SULFUR_SCENE_DOCUMENT_POINTER_PRESS] = SULFUR_X3D_POINTER_PRESS,
+        [SULFUR_SCENE_DOCUMENT_POINTER_RELEASE] = SULFUR_X3D_POINTER_RELEASE,
+        [SULFUR_SCENE_DOCUMENT_POINTER_LEAVE] = SULFUR_X3D_POINTER_LEAVE};
+    if (runtime == NULL || captured == NULL || (unsigned)phase > SULFUR_SCENE_DOCUMENT_POINTER_LEAVE) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *captured = false;
+    return runtime->x3d != NULL ?
+        sulfur_x3d_runtime_pointer(runtime->x3d, time, viewport, position, phases[phase], captured) :
+        SULFUR_STATUS_SUCCESS;
+}
+
+/* Sulfur input reports keyboard controls by their evdev key codes. */
+static sulfur_x3d_key_action x3d_key_action(size_t key)
+{
+    if (key >= KEY_F1 && key <= KEY_F10) {
+        return (sulfur_x3d_key_action)(SULFUR_X3D_KEY_F1 + (key - KEY_F1));
+    }
+    switch (key) {
+    case KEY_F11: return (sulfur_x3d_key_action)(SULFUR_X3D_KEY_F1 + 10);
+    case KEY_F12: return SULFUR_X3D_KEY_F12;
+    case KEY_HOME: return SULFUR_X3D_KEY_HOME;
+    case KEY_END: return SULFUR_X3D_KEY_END;
+    case KEY_PAGEUP: return SULFUR_X3D_KEY_PAGE_UP;
+    case KEY_PAGEDOWN: return SULFUR_X3D_KEY_PAGE_DOWN;
+    case KEY_UP: return SULFUR_X3D_KEY_UP;
+    case KEY_DOWN: return SULFUR_X3D_KEY_DOWN;
+    case KEY_LEFT: return SULFUR_X3D_KEY_LEFT;
+    case KEY_RIGHT: return SULFUR_X3D_KEY_RIGHT;
+    case KEY_BACKSPACE: return SULFUR_X3D_KEY_BACKSPACE;
+    case KEY_ENTER:
+    case KEY_KPENTER: return SULFUR_X3D_KEY_ENTER;
+    case KEY_ESC: return SULFUR_X3D_KEY_ESCAPE;
+    default: return SULFUR_X3D_KEY_CHARACTER;
+    }
+}
+
+sulfur_status sulfur_scene_document_runtime_key(sulfur_scene_document_runtime *runtime, double time,
+    const sulfur_input_event *event, bool *consumed)
+{
+    if (runtime == NULL || event == NULL || consumed == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *consumed = false;
+    return runtime->x3d != NULL ?
+        sulfur_x3d_runtime_key_input(runtime->x3d, time, event, x3d_key_action(event->control_index), consumed) :
+        SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_scene_document_runtime_cancel_input(sulfur_scene_document_runtime *runtime, double time)
+{
+    if (runtime == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    return runtime->x3d != NULL ? sulfur_x3d_runtime_cancel_input(runtime->x3d, time) : SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_scene_document_runtime_take_load(sulfur_scene_document_runtime *runtime, double time,
+    sulfur_scene_document_load **load)
+{
+    if (load == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *load = NULL;
+    if (runtime == NULL || !isfinite(time)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (runtime->x3d == NULL || sulfur_x3d_runtime_inline_deadline(runtime->x3d) > time) {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    sulfur_scene_document_load *taken = calloc(1, sizeof(*taken));
+    if (taken == NULL) {
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    taken->config = &runtime->document->x3d_config;
+    const sulfur_status status = sulfur_x3d_runtime_take_inline(runtime->x3d, time, &taken->job);
+    if (status != SULFUR_STATUS_SUCCESS || taken->job == NULL) {
+        free(taken);
+        return status == SULFUR_STATUS_RESOURCE_BUSY ? SULFUR_STATUS_SUCCESS : status;
+    }
+    *load = taken;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_scene_document_load_run(sulfur_scene_document_load *load)
+{
+    return load != NULL ? sulfur_x3d_inline_job_load(load->job, load->config) : SULFUR_STATUS_INVALID_ARGUMENT;
+}
+
+void sulfur_scene_document_load_cancel(sulfur_scene_document_load *load)
+{
+    if (load != NULL) {
+        sulfur_x3d_inline_job_cancel(load->job);
+    }
+}
+
+sulfur_status sulfur_scene_document_runtime_complete_load(sulfur_scene_document_runtime *runtime,
+    sulfur_scene_document_load *load, double time)
+{
+    if (runtime == NULL || load == NULL || runtime->x3d == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    return sulfur_x3d_runtime_complete_inline(runtime->x3d, load->job, time);
+}
+
+void sulfur_scene_document_load_destroy(sulfur_scene_document_load *load)
+{
+    if (load != NULL) {
+        sulfur_x3d_inline_job_destroy(load->job);
+        free(load);
+    }
+}
+
+size_t sulfur_scene_document_runtime_diagnostic_count(const sulfur_scene_document_runtime *runtime,
+    uint64_t *revision)
+{
+    size_t count = 0, omitted = 0;
+    uint64_t current = 0;
+    if (runtime != NULL && runtime->x3d != NULL) {
+        (void)sulfur_x3d_runtime_diagnostics(runtime->x3d, &count, &omitted, &current);
+    }
+    if (revision != NULL) {
+        *revision = current;
+    }
+    return count;
+}
+
+sulfur_status sulfur_scene_document_runtime_get_diagnostic(const sulfur_scene_document_runtime *runtime,
+    size_t index, sulfur_scene_document_diagnostic *diagnostic)
+{
+    if (runtime == NULL || diagnostic == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    size_t count = 0, omitted = 0;
+    uint64_t revision = 0;
+    const sulfur_x3d_document_diagnostic *diagnostics = runtime->x3d != NULL ?
+        sulfur_x3d_runtime_diagnostics(runtime->x3d, &count, &omitted, &revision) : NULL;
+    if (diagnostics == NULL || index >= count) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    from_x3d(&diagnostics[index], SULFUR_STATUS_SUCCESS, diagnostic);
+    return SULFUR_STATUS_SUCCESS;
+}
+
+void sulfur_scene_document_runtime_destroy(sulfur_scene_document_runtime *runtime)
+{
+    if (runtime != NULL) {
+        if (runtime->x3d != NULL) {
+            sulfur_x3d_runtime_shutdown_scripts(runtime->x3d);
+            sulfur_x3d_runtime_destroy(runtime->x3d);
+        }
+        free(runtime);
+    }
+}
+
+void sulfur_scene_document_destroy(sulfur_scene_document *document)
+{
+    if (document != NULL) {
+        sulfur_x3d_destroy(document->x3d);
+        sulfur_model_destroy(document->model);
+        free(document->source);
+        free(document);
+    }
+}
+
+const sulfur_x3d *sulfur_scene_document_get_x3d(const sulfur_scene_document *document)
+{
+    return document != NULL ? document->x3d : NULL;
+}
+
+const sulfur_model *sulfur_scene_document_get_model(const sulfur_scene_document *document)
+{
+    return document != NULL ? document->model : NULL;
+}
+
+sulfur_x3d_runtime *sulfur_scene_document_runtime_get_x3d(sulfur_scene_document_runtime *runtime)
+{
+    return runtime != NULL ? runtime->x3d : NULL;
+}

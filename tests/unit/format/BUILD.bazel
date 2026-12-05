@@ -110,3 +110,11 @@ cc_test(
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     deps = ["//:sulfur_format_asset", "//:sulfur_format_gltf", "//:sulfur_format_model", "@cmocka//:cmocka"],
 )
+
+cc_test(
+    name = "scene_document_test",
+    srcs = ["scene_document_test.c"],
+    data = ["//examples/graphics:fbx_assets"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    deps = ["//:sulfur_format_scene_document", "@cmocka//:cmocka"],
+)
