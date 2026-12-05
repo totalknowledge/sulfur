@@ -1,7 +1,9 @@
 #define _POSIX_C_SOURCE 200809L
+#include <sulfur/event.h>
 #include <sulfur/network.h>
 
 #include <curl/curl.h>
+#include <errno.h>
 #include <limits.h>
 #include <pthread.h>
 #include <stdatomic.h>
@@ -9,16 +11,37 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/eventfd.h>
 #include <time.h>
+#include <unistd.h>
+
+struct sulfur_http_client {
+    pthread_mutex_t mutex;
+    CURLM **idle;
+    unsigned maximum, active, idle_count;
+};
 
 struct sulfur_http_request {
     pthread_t worker;
     atomic_bool cancelled, completed;
     bool consumed;
+    atomic_int completion_fd;
+    sulfur_event_loop *loop;
+    sulfur_event_source source;
+    sulfur_http_ready_fn ready;
+    void *ready_user;
+    sulfur_http_client *client;
+    CURLM *multi;
     sulfur_http_config config;
+    sulfur_http_request_desc desc;
     char *url;
     char **hosts;
-    size_t capacity;
+    struct curl_slist *headers;
+    void *body;
+    size_t capacity, uploaded;
+    sulfur_http_header *response_headers;
+    size_t response_header_count;
+    bool custom_headers, redirect_response, redirect_body;
     sulfur_http_response response;
 };
 
@@ -107,6 +130,28 @@ static void result(sulfur_http_response *response, sulfur_http_result outcome, c
     snprintf(response->diagnostic, sizeof(response->diagnostic), "%s", diagnostic);
 }
 
+static bool redirect_status(unsigned status)
+{
+    return status == 301 || status == 302 || status == 303 || status == 307 || status == 308;
+}
+
+static size_t receive_header(char *bytes, size_t size, size_t count, void *user)
+{
+    sulfur_http_request *request = user;
+    const size_t length = size * count;
+    if (length >= 5 && memcmp(bytes, "HTTP/", 5) == 0) {
+        const char *space = memchr(bytes, ' ', length);
+        request->redirect_response = false;
+        if (space != NULL && bytes + length - space >= 4 && space[1] == '3' && space[2] == '0') {
+            request->redirect_response = redirect_status((unsigned)(300 + space[3] - '0'));
+        }
+        request->redirect_body = false;
+    } else if (request->redirect_response && length > 11 && strncasecmp(bytes, "Location:", 9) == 0) {
+        request->redirect_body = true;
+    }
+    return length;
+}
+
 static size_t receive(char *bytes, size_t size, size_t count, void *user)
 {
     sulfur_http_request *request = user;
@@ -121,6 +166,14 @@ static size_t receive(char *bytes, size_t size, size_t count, void *user)
         return 0;
     }
     const size_t needed = response->size + received;
+    if (request->desc.download != NULL) {
+        if (!request->redirect_body && !request->desc.download(request->desc.user, bytes, received)) {
+            result(response, SULFUR_HTTP_CANCELLED, "HTTP download callback stopped the transfer");
+            return 0;
+        }
+        response->size = needed;
+        return received;
+    }
     if (needed > request->capacity) {
         size_t capacity = request->capacity == 0 ? 4096 : request->capacity;
         if (capacity > limit) {
@@ -140,6 +193,42 @@ static size_t receive(char *bytes, size_t size, size_t count, void *user)
     memcpy(response->body + response->size, bytes, received);
     response->size = needed;
     return received;
+}
+
+static size_t send_body(char *bytes, size_t size, size_t count, void *user)
+{
+    sulfur_http_request *request = user;
+    size_t available = request->desc.body_size - request->uploaded;
+    if (available == 0) {
+        return 0;
+    }
+    const size_t capacity = size * count;
+    if (available > capacity) {
+        available = capacity;
+    }
+    if (request->desc.upload != NULL) {
+        const size_t supplied = request->desc.upload(request->desc.user, bytes, available);
+        if (supplied == 0 || supplied > available) {
+            result(&request->response, SULFUR_HTTP_TRANSPORT_ERROR, "HTTP upload callback returned an invalid size");
+            return CURL_READFUNC_ABORT;
+        }
+        available = supplied;
+    } else {
+        memcpy(bytes, (const unsigned char *)request->body + request->uploaded, available);
+    }
+    request->uploaded += available;
+    return available;
+}
+
+static int seek_body(void *user, curl_off_t offset, int origin)
+{
+    sulfur_http_request *request = user;
+    if (origin != SEEK_SET || offset < 0 || (uintmax_t)offset > request->desc.body_size ||
+        (request->desc.upload != NULL && (uintmax_t)offset != request->uploaded)) {
+        return CURL_SEEKFUNC_CANTSEEK;
+    }
+    request->uploaded = (size_t)offset;
+    return CURL_SEEKFUNC_OK;
 }
 
 static int cancelled(void *user, curl_off_t download_total, curl_off_t downloaded,
@@ -193,17 +282,11 @@ static uint64_t now_ms(void)
     return (uint64_t)time.tv_sec * 1000 + (uint64_t)time.tv_nsec / 1000000;
 }
 
-static bool redirect_status(unsigned status)
-{
-    return status == 301 || status == 302 || status == 303 || status == 307 || status == 308;
-}
-
 static CURLcode prepare(CURL *easy, sulfur_http_request *request, char *error)
 {
     CURLcode status = CURLE_OK;
 #define SET(option, value) if (status == CURLE_OK) status = curl_easy_setopt(easy, option, value)
     SET(CURLOPT_ERRORBUFFER, error);
-    SET(CURLOPT_HTTPGET, 1L);
     SET(CURLOPT_FOLLOWLOCATION, 0L);
     SET(CURLOPT_PROTOCOLS_STR, request->config.require_https ? "https" : "http,https");
     SET(CURLOPT_NOSIGNAL, 1L);
@@ -211,12 +294,87 @@ static CURLcode prepare(CURL *easy, sulfur_http_request *request, char *error)
     SET(CURLOPT_SSL_VERIFYHOST, 2L);
     SET(CURLOPT_WRITEFUNCTION, receive);
     SET(CURLOPT_WRITEDATA, request);
+    SET(CURLOPT_READFUNCTION, send_body);
+    SET(CURLOPT_READDATA, request);
+    SET(CURLOPT_SEEKFUNCTION, seek_body);
+    SET(CURLOPT_SEEKDATA, request);
+    SET(CURLOPT_HTTPHEADER, request->headers);
+    if (request->desc.download != NULL) {
+        SET(CURLOPT_HEADERFUNCTION, receive_header);
+        SET(CURLOPT_HEADERDATA, request);
+    }
     SET(CURLOPT_XFERINFOFUNCTION, cancelled);
     SET(CURLOPT_XFERINFODATA, request);
     SET(CURLOPT_NOPROGRESS, 0L);
     SET(CURLOPT_USERAGENT, "Sulfur/0.0");
 #undef SET
     return status;
+}
+
+static CURLcode prepare_method(CURL *easy, sulfur_http_method method, size_t body_size)
+{
+    static const char *const names[] = {"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"};
+    CURLcode status = CURLE_OK;
+#define SET(option, value) if (status == CURLE_OK) status = curl_easy_setopt(easy, option, value)
+    SET(CURLOPT_HTTPGET, 1L);
+    SET(CURLOPT_CUSTOMREQUEST, names[method]);
+    if (method == SULFUR_HTTP_HEAD) {
+        SET(CURLOPT_NOBODY, 1L);
+    } else if (method == SULFUR_HTTP_POST) {
+        SET(CURLOPT_POST, 1L);
+        SET(CURLOPT_POSTFIELDSIZE_LARGE, (curl_off_t)body_size);
+    } else if (body_size != 0 || method == SULFUR_HTTP_PUT || method == SULFUR_HTTP_PATCH) {
+        SET(CURLOPT_UPLOAD, 1L);
+        SET(CURLOPT_INFILESIZE_LARGE, (curl_off_t)body_size);
+    }
+#undef SET
+    return status;
+}
+
+static bool same_origin(const char *first, const char *second)
+{
+    CURLU *a = curl_url(), *b = curl_url();
+    bool same = a != NULL && b != NULL &&
+        curl_url_set(a, CURLUPART_URL, first, CURLU_DISALLOW_USER) == CURLUE_OK &&
+        curl_url_set(b, CURLUPART_URL, second, CURLU_DISALLOW_USER) == CURLUE_OK;
+    const CURLUPart part[] = {CURLUPART_SCHEME, CURLUPART_HOST, CURLUPART_PORT};
+    for (size_t i = 0; same && i < sizeof(part) / sizeof(part[0]); ++i) {
+        char *left = NULL, *right = NULL;
+        same = curl_url_get(a, part[i], &left, CURLU_DEFAULT_PORT) == CURLUE_OK &&
+            curl_url_get(b, part[i], &right, CURLU_DEFAULT_PORT) == CURLUE_OK &&
+            strcasecmp(left, right) == 0;
+        curl_free(left);
+        curl_free(right);
+    }
+    curl_url_cleanup(a);
+    curl_url_cleanup(b);
+    return same;
+}
+
+static bool copy_response_headers(sulfur_http_request *request, CURL *easy)
+{
+    struct curl_header *header = NULL;
+    size_t count = 0;
+    while ((header = curl_easy_nextheader(easy, CURLH_HEADER, -1, header)) != NULL) {
+        ++count;
+    }
+    if (count == 0) {
+        return true;
+    }
+    request->response_headers = calloc(count, sizeof(*request->response_headers));
+    if (request->response_headers == NULL) {
+        return false;
+    }
+    while ((header = curl_easy_nextheader(easy, CURLH_HEADER, -1, header)) != NULL) {
+        char *name = strdup(header->name), *value = strdup(header->value);
+        if (name == NULL || value == NULL) {
+            free(name);
+            free(value);
+            return false;
+        }
+        request->response_headers[request->response_header_count++] = (sulfur_http_header){name, value};
+    }
+    return true;
 }
 
 static void perform(sulfur_http_request *request, CURLM *multi, CURL *easy, char *error)
@@ -238,7 +396,11 @@ static void perform(sulfur_http_request *request, CURLM *multi, CURL *easy, char
         const long connect = (long)request->config.connect_timeout_ms;
         const long max_time = connect < remaining ? connect : remaining;
         error[0] = '\0';
-        if ((status = curl_easy_setopt(easy, CURLOPT_URL, request->url)) == CURLE_OK &&
+        request->redirect_body = false;
+        request->redirect_response = false;
+        request->uploaded = 0;
+        if ((status = prepare_method(easy, request->desc.method, request->desc.body_size)) == CURLE_OK &&
+            (status = curl_easy_setopt(easy, CURLOPT_URL, request->url)) == CURLE_OK &&
             (status = curl_easy_setopt(easy, CURLOPT_TIMEOUT_MS, remaining)) == CURLE_OK &&
             (status = curl_easy_setopt(easy, CURLOPT_CONNECTTIMEOUT_MS, max_time)) == CURLE_OK) {
             status = transfer(multi, easy, request);
@@ -249,12 +411,22 @@ static void perform(sulfur_http_request *request, CURLM *multi, CURL *easy, char
         curl_easy_getinfo(easy, CURLINFO_EFFECTIVE_URL, &effective);
         curl_easy_getinfo(easy, CURLINFO_CONTENT_TYPE, &content_type);
         response->status_code = (unsigned)code;
+        if (request->redirect_body) {
+            response->size = 0;
+        }
         if (status == CURLE_OK && redirect_status((unsigned)code) &&
             curl_easy_getinfo(easy, CURLINFO_REDIRECT_URL, &location) == CURLE_OK && location != NULL) {
+            const bool get = (code == 303 && request->desc.method != SULFUR_HTTP_HEAD) ||
+                ((code == 301 || code == 302) && request->desc.method == SULFUR_HTTP_POST);
             if (redirects == request->config.max_redirects) {
                 result(response, SULFUR_HTTP_REDIRECT_LIMIT, "HTTP redirect limit exceeded");
-            } else if (!allowed_url(&request->config, location)) {
+            } else if (!allowed_url(&request->config, location) ||
+                ((request->custom_headers || request->desc.body_size != 0 ||
+                  (request->desc.method != SULFUR_HTTP_GET && request->desc.method != SULFUR_HTTP_HEAD)) &&
+                 !same_origin(request->url, location))) {
                 result(response, SULFUR_HTTP_URL_REJECTED, "HTTP redirect target is outside the configured URL policy");
+            } else if (!get && request->desc.upload != NULL && request->uploaded != 0) {
+                result(response, SULFUR_HTTP_TRANSPORT_ERROR, "HTTP redirect requires replaying the streaming upload");
             } else {
                 char *next = strdup(location);
                 if (next == NULL) {
@@ -262,6 +434,11 @@ static void perform(sulfur_http_request *request, CURLM *multi, CURL *easy, char
                 } else {
                     free(request->url);
                     request->url = next;
+                    if (get) {
+                        request->desc.method = SULFUR_HTTP_GET;
+                        request->desc.body_size = 0;
+                        request->desc.upload = NULL;
+                    }
                     response->size = 0;
                     continue;
                 }
@@ -274,40 +451,64 @@ static void perform(sulfur_http_request *request, CURLM *multi, CURL *easy, char
         response->effective_url = effective == NULL ? NULL : strdup(effective);
         response->content_type = content_type == NULL ? NULL : strdup(content_type);
         if ((effective != NULL && response->effective_url == NULL) ||
-            (content_type != NULL && response->content_type == NULL)) {
+            (content_type != NULL && response->content_type == NULL) ||
+            !copy_response_headers(request, easy)) {
             result(response, SULFUR_HTTP_TRANSPORT_ERROR, "Could not copy HTTP response metadata");
         }
         break;
     }
 }
 
+static void release_connection(sulfur_http_request *request, CURLM *multi)
+{
+    if (request->client != NULL) {
+        sulfur_http_client *client = request->client;
+        pthread_mutex_lock(&client->mutex);
+        if (multi != NULL) {
+            client->idle[client->idle_count++] = multi;
+        }
+        --client->active;
+        pthread_mutex_unlock(&client->mutex);
+    } else if (multi != NULL) {
+        curl_multi_cleanup(multi);
+    }
+}
+
+static void signal_completion(int fd)
+{
+    if (fd >= 0) {
+        while (eventfd_write(fd, 1) < 0 && errno == EINTR) {
+        }
+    }
+}
+
 static void *worker(void *user)
 {
     sulfur_http_request *request = user;
-    CURLM *multi = curl_multi_init();
+    CURLM *multi = request->multi;
+    if (multi == NULL) {
+        multi = curl_multi_init();
+        if (multi != NULL && request->client != NULL && curl_multi_setopt(multi, CURLMOPT_MAXCONNECTS, 1L) != CURLM_OK) {
+            curl_multi_cleanup(multi);
+            multi = NULL;
+        }
+    }
     CURL *easy = curl_easy_init();
-    struct curl_slist *headers = NULL;
     char error[CURL_ERROR_SIZE] = {0};
     if (multi == NULL || easy == NULL) {
         result(&request->response, SULFUR_HTTP_TRANSPORT_ERROR, "Could not initialize HTTP transfer");
-    } else if (request->config.no_cache &&
-        ((headers = curl_slist_append(NULL, "Cache-Control: no-cache, no-store")) == NULL ||
-            curl_easy_setopt(easy, CURLOPT_HTTPHEADER, headers) != CURLE_OK)) {
-        result(&request->response, SULFUR_HTTP_TRANSPORT_ERROR, "Could not configure HTTP cache control");
     } else {
         perform(request, multi, easy, error);
     }
     if (easy != NULL) {
         curl_easy_cleanup(easy);
     }
-    curl_slist_free_all(headers);
-    if (multi != NULL) {
-        curl_multi_cleanup(multi);
-    }
+    release_connection(request, multi);
     if (atomic_load_explicit(&request->cancelled, memory_order_relaxed)) {
         result(&request->response, SULFUR_HTTP_CANCELLED, "HTTP request cancelled");
     }
-    atomic_store_explicit(&request->completed, true, memory_order_release);
+    atomic_store(&request->completed, true);
+    signal_completion(atomic_load(&request->completion_fd));
     return NULL;
 }
 
@@ -319,12 +520,126 @@ static void free_request(sulfur_http_request *request)
             free(request->hosts[i]);
         }
     }
+    for (size_t i = 0; i < request->response_header_count; ++i) {
+        free((void *)request->response_headers[i].name);
+        free((void *)request->response_headers[i].value);
+    }
+    free(request->response_headers);
+    curl_slist_free_all(request->headers);
+    free(request->body);
     free(request->hosts);
     free(request->url);
+    const int fd = atomic_load(&request->completion_fd);
+    if (fd >= 0) {
+        close(fd);
+    }
     free(request);
 }
 
-sulfur_status sulfur_http_get(const char *url, const sulfur_http_config *requested, sulfur_http_request **out)
+sulfur_status sulfur_http_client_create(unsigned max_concurrent, sulfur_http_client **out)
+{
+    if (out == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *out = NULL;
+    if (max_concurrent == 0) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    sulfur_http_client *client = calloc(1, sizeof(*client));
+    if (client == NULL) {
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    client->idle = calloc(max_concurrent, sizeof(*client->idle));
+    if (client->idle == NULL) {
+        free(client);
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    if (pthread_mutex_init(&client->mutex, NULL) != 0) {
+        free(client->idle);
+        free(client);
+        return SULFUR_STATUS_INITIALIZATION_FAILED;
+    }
+    client->maximum = max_concurrent;
+    *out = client;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_http_client_destroy(sulfur_http_client *client)
+{
+    if (client == NULL) {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    pthread_mutex_lock(&client->mutex);
+    const bool busy = client->active != 0;
+    pthread_mutex_unlock(&client->mutex);
+    if (busy) {
+        return SULFUR_STATUS_RESOURCE_BUSY;
+    }
+    for (unsigned i = 0; i < client->idle_count; ++i) {
+        curl_multi_cleanup(client->idle[i]);
+    }
+    pthread_mutex_destroy(&client->mutex);
+    free(client->idle);
+    free(client);
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static bool header_valid(const sulfur_http_header *header)
+{
+    const char *token = "!#$%&'*+-.^_`|~0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+    if (header->name == NULL || header->name[0] == '\0' || header->value == NULL ||
+        header->name[strspn(header->name, token)] != '\0' ||
+        strcasecmp(header->name, "Host") == 0 || strcasecmp(header->name, "Content-Length") == 0 ||
+        strcasecmp(header->name, "Transfer-Encoding") == 0) {
+        return false;
+    }
+    for (const unsigned char *c = (const unsigned char *)header->value; *c != '\0'; ++c) {
+        if ((*c < 32 && *c != '\t') || *c == 127) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static sulfur_status copy_request_headers(sulfur_http_request *request)
+{
+    const sulfur_http_request_desc *desc = &request->desc;
+    for (size_t i = 0; i < desc->header_count; ++i) {
+        const sulfur_http_header *header = &desc->headers[i];
+        if (!header_valid(header)) {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        if (request->config.no_cache && strcasecmp(header->name, "Cache-Control") == 0) {
+            continue;
+        }
+        const size_t name = strlen(header->name), value = strlen(header->value);
+        if (name > SIZE_MAX - 3 || value > SIZE_MAX - 3 - name) {
+            return SULFUR_STATUS_INVALID_RANGE;
+        }
+        char *line = malloc(name + value + 3);
+        if (line == NULL) {
+            return SULFUR_STATUS_ALLOCATION_FAILED;
+        }
+        snprintf(line, name + value + 3, value == 0 ? "%s;" : "%s: %s", header->name, header->value);
+        struct curl_slist *headers = curl_slist_append(request->headers, line);
+        free(line);
+        if (headers == NULL) {
+            return SULFUR_STATUS_ALLOCATION_FAILED;
+        }
+        request->headers = headers;
+    }
+    if (request->config.no_cache) {
+        struct curl_slist *headers = curl_slist_append(request->headers, "Cache-Control: no-cache, no-store");
+        if (headers == NULL) {
+            return SULFUR_STATUS_ALLOCATION_FAILED;
+        }
+        request->headers = headers;
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_http_submit(sulfur_http_client *client, const char *url, const sulfur_http_config *requested,
+    const sulfur_http_request_desc *desc, sulfur_http_request **out)
 {
     if (out == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
@@ -335,7 +650,13 @@ sulfur_status sulfur_http_get(const char *url, const sulfur_http_config *request
     if (requested != NULL) {
         config = *requested;
     }
-    if (url == NULL || config.connect_timeout_ms == 0 || config.transfer_timeout_ms == 0 ||
+    const sulfur_http_request_desc options = desc == NULL ? (sulfur_http_request_desc){0} : *desc;
+    if (url == NULL || (unsigned)options.method > SULFUR_HTTP_OPTIONS ||
+        (options.header_count != 0 && options.headers == NULL) || (uintmax_t)options.body_size > INT64_MAX ||
+        (options.body != NULL && options.upload != NULL) ||
+        (options.body_size != 0 && (options.method == SULFUR_HTTP_GET || options.method == SULFUR_HTTP_HEAD ||
+            (options.body == NULL && options.upload == NULL))) ||
+        config.connect_timeout_ms == 0 || config.transfer_timeout_ms == 0 ||
         config.connect_timeout_ms > INT32_MAX || config.transfer_timeout_ms > INT32_MAX ||
         config.max_response_bytes == 0 || config.allowed_host_count > SIZE_MAX / sizeof(char *) ||
         (config.allowed_host_count != 0 && config.allowed_hosts == NULL)) {
@@ -358,7 +679,11 @@ sulfur_status sulfur_http_get(const char *url, const sulfur_http_config *request
     }
     atomic_init(&request->cancelled, false);
     atomic_init(&request->completed, false);
+    atomic_init(&request->completion_fd, -1);
+    request->client = client;
     request->config = config;
+    request->desc = options;
+    request->custom_headers = options.header_count != 0;
     request->url = strdup(url);
     if (config.allowed_host_count != 0) {
         request->hosts = calloc(config.allowed_host_count, sizeof(*request->hosts));
@@ -373,12 +698,131 @@ sulfur_status sulfur_http_get(const char *url, const sulfur_http_config *request
         return SULFUR_STATUS_ALLOCATION_FAILED;
     }
     request->config.allowed_hosts = (const char *const *)request->hosts;
+    sulfur_status status = copy_request_headers(request);
+    request->desc.headers = NULL;
+    request->desc.body = NULL;
+    if (status == SULFUR_STATUS_SUCCESS && options.body_size != 0 && options.body != NULL) {
+        request->body = malloc(options.body_size);
+        if (request->body == NULL) {
+            status = SULFUR_STATUS_ALLOCATION_FAILED;
+        } else {
+            memcpy(request->body, options.body, options.body_size);
+        }
+    }
+    if (status != SULFUR_STATUS_SUCCESS) {
+        free_request(request);
+        return status;
+    }
+    if (client != NULL) {
+        pthread_mutex_lock(&client->mutex);
+        const bool busy = client->active == client->maximum;
+        if (!busy) {
+            ++client->active;
+            if (client->idle_count != 0) {
+                request->multi = client->idle[--client->idle_count];
+            }
+        }
+        pthread_mutex_unlock(&client->mutex);
+        if (busy) {
+            free_request(request);
+            return SULFUR_STATUS_RESOURCE_BUSY;
+        }
+    }
     if (pthread_create(&request->worker, NULL, worker, request) != 0) {
+        release_connection(request, request->multi);
         free_request(request);
         return SULFUR_STATUS_INITIALIZATION_FAILED;
     }
     *out = request;
     return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_http_get(const char *url, const sulfur_http_config *config, sulfur_http_request **out)
+{
+    return sulfur_http_submit(NULL, url, config, NULL, out);
+}
+
+sulfur_status sulfur_http_response_headers(const sulfur_http_request *request,
+    const sulfur_http_header **headers, size_t *count)
+{
+    if (headers == NULL || count == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *headers = NULL;
+    *count = 0;
+    if (request == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (!atomic_load(&request->completed)) {
+        return SULFUR_STATUS_RESOURCE_BUSY;
+    }
+    *headers = request->response_headers;
+    *count = request->response_header_count;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_http_request_detach_event_loop(sulfur_http_request *request)
+{
+    if (request == NULL || (request->loop != NULL && !sulfur_event_loop_is_owner_thread(request->loop))) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (request->loop == NULL) {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    sulfur_status status = sulfur_event_loop_remove_source(request->loop, request->source);
+    request->loop = NULL;
+    return status;
+}
+
+static sulfur_status completion_ready(void *user, uint32_t readiness)
+{
+    sulfur_http_request *request = user;
+    if ((readiness & SULFUR_EVENT_READABLE) == 0) {
+        return SULFUR_STATUS_TRANSFER_FAILED;
+    }
+    eventfd_t value;
+    int status;
+    do {
+        status = eventfd_read(atomic_load(&request->completion_fd), &value);
+    } while (status != 0 && errno == EINTR);
+    if (status != 0) {
+        return SULFUR_STATUS_TRANSFER_FAILED;
+    }
+    sulfur_status detached = sulfur_http_request_detach_event_loop(request);
+    if (detached == SULFUR_STATUS_SUCCESS) {
+        request->ready(request, request->ready_user);
+    }
+    return detached;
+}
+
+sulfur_status sulfur_http_request_attach_event_loop(sulfur_http_request *request, sulfur_event_loop *loop,
+    sulfur_http_ready_fn ready, void *user)
+{
+    if (request == NULL || ready == NULL || !sulfur_event_loop_is_owner_thread(loop) || request->consumed) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (request->loop != NULL) {
+        return SULFUR_STATUS_RESOURCE_BUSY;
+    }
+    int fd = atomic_load(&request->completion_fd);
+    if (fd < 0) {
+        fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+        if (fd < 0) {
+            return SULFUR_STATUS_INITIALIZATION_FAILED;
+        }
+        atomic_store(&request->completion_fd, fd);
+    }
+    sulfur_status status = sulfur_event_loop_add_source(loop, fd, SULFUR_EVENT_READABLE, NULL,
+        completion_ready, NULL, request, &request->source);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        request->loop = loop;
+        request->ready = ready;
+        request->ready_user = user;
+        if (atomic_load(&request->completed)) {
+            signal_completion(fd);
+        }
+    }
+    return status;
 }
 
 void sulfur_http_cancel(sulfur_http_request *request)
@@ -421,6 +865,10 @@ void sulfur_http_request_destroy(sulfur_http_request *request)
     if (request == NULL) {
         return;
     }
+    if (request->loop != NULL && !sulfur_event_loop_is_owner_thread(request->loop)) {
+        return;
+    }
+    sulfur_http_request_detach_event_loop(request);
     sulfur_http_cancel(request);
     pthread_join(request->worker, NULL);
     free_request(request);

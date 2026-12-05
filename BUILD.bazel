@@ -1552,7 +1552,7 @@ cc_library(
     hdrs = ["include/sulfur/network.h"],
     includes = ["include"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
-    deps = [":sulfur_status", "@libcurl_headers//:libcurl"],
+    deps = [":sulfur_event", ":sulfur_status", "@libcurl_headers//:libcurl"],
     linkopts = ["-lpthread"],
     target_compatible_with = ["@platforms//os:linux"],
     visibility = ["//visibility:public"],

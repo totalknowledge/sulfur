@@ -1,5 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 #include "examples/graphics/x3d_remote.h"
+#include <sulfur/event.h>
 #include <sulfur/network.h>
 
 #include <stdarg.h>
@@ -55,6 +56,29 @@ static void reply_xml(int client, const char *body)
     reply(client, body);
 }
 
+static bool read_request(int client, char *buffer, size_t capacity)
+{
+    size_t used = 0;
+    buffer[0] = '\0';
+    while (used < capacity - 1) {
+        const ssize_t received = recv(client, buffer + used, capacity - 1 - used, 0);
+        if (received <= 0) {
+            return false;
+        }
+        used += (size_t)received;
+        buffer[used] = '\0';
+        const char *end = strstr(buffer, "\r\n\r\n");
+        if (end != NULL) {
+            const char *field = strstr(buffer, "\r\nContent-Length: ");
+            const unsigned long length = field != NULL && field < end ? strtoul(field + 18, NULL, 10) : 0;
+            if (used - (size_t)(end + 4 - buffer) >= length) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 static void *serve(void *user)
 {
     const server *local = user;
@@ -64,15 +88,43 @@ static void *serve(void *user)
         const struct timeval timeout = {.tv_usec = 250000};
         setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
         char request[4096] = {0};
-        size_t used = 0;
-        while (used < sizeof(request) - 1 && strstr(request, "\r\n\r\n") == NULL) {
-            const ssize_t received = recv(client, request + used, sizeof(request) - 1 - used, 0);
-            if (received <= 0) {
-                break;
-            }
-            used += (size_t)received;
+        if (!read_request(client, request, sizeof(request))) {
+            close(client);
+            continue;
         }
-        if (strncmp(request, "GET /good ", 10) == 0) {
+        if (strncmp(request, "GET /reuse ", 11) == 0) {
+            reply(client, "HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\n1");
+            if (read_request(client, request, sizeof(request)) && strncmp(request, "GET /reuse ", 11) == 0) {
+                reply(client, "HTTP/1.1 200 OK\r\nContent-Length: 1\r\nConnection: close\r\n\r\n2");
+            }
+        } else if (strstr(request, " /method ") != NULL) {
+            const char *method_end = strchr(request, ' ');
+            const bool head = strncmp(request, "HEAD ", 5) == 0;
+            char header[200];
+            snprintf(header, sizeof(header), "HTTP/1.1 200 OK\r\nContent-Length: %zu\r\n"
+                "X-Test: first\r\nX-Test: second\r\nLocation: /good\r\nConnection: close\r\n\r\n",
+                (size_t)(method_end - request));
+            reply(client, header);
+            if (!head) {
+                reply_bytes(client, request, (size_t)(method_end - request));
+            }
+        } else if (strncmp(request, "PATCH /upload ", 14) == 0) {
+            const char payload[] = {'a', '\0', 'z'};
+            const char *body = strstr(request, "\r\n\r\n") + 4;
+            if (memcmp(body, payload, sizeof(payload)) == 0 &&
+                strstr(request, "\r\nX-Request: custom\r\n") != NULL) {
+                reply(client, "HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\n");
+                reply_bytes(client, payload, sizeof(payload));
+            } else {
+                reply(client, "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            }
+        } else if (strncmp(request, "PATCH /preserve ", 16) == 0) {
+            reply(client, "HTTP/1.1 307 Temporary Redirect\r\nLocation: /upload\r\n"
+                "Content-Length: 3\r\nConnection: close\r\n\r\nold");
+        } else if (strncmp(request, "POST /convert ", 14) == 0) {
+            reply(client, "HTTP/1.1 303 See Other\r\nLocation: /good\r\n"
+                "Content-Length: 3\r\nConnection: close\r\n\r\nold");
+        } else if (strncmp(request, "GET /good ", 10) == 0) {
             reply(client, "HTTP/1.1 200 OK\r\nContent-Type: application/xml\r\nContent-Length: 5\r\n"
                 "Connection: close\r\n\r\n<X3D>");
         } else if (strncmp(request, "GET /redirect ", 14) == 0) {
@@ -176,7 +228,15 @@ static sulfur_http_request *get(const server *local, const char *path, const sul
     return request;
 }
 
-static sulfur_http_response completed(sulfur_http_request *request)
+static sulfur_status submit(const server *local, const char *path, sulfur_http_client *client,
+    const sulfur_http_request_desc *desc, sulfur_http_request **request)
+{
+    char url[128];
+    snprintf(url, sizeof(url), "http://127.0.0.1:%u/%s", local->port, path);
+    return sulfur_http_submit(client, url, NULL, desc, request);
+}
+
+static sulfur_http_response poll_complete(sulfur_http_request *request)
 {
     sulfur_http_response response = {0};
     sulfur_status status = SULFUR_STATUS_RESOURCE_BUSY;
@@ -189,6 +249,12 @@ static sulfur_http_response completed(sulfur_http_request *request)
     assert_int_equal(status, SULFUR_STATUS_SUCCESS);
     sulfur_http_response unwanted;
     assert_int_equal(sulfur_http_poll(request, &unwanted), SULFUR_STATUS_INVALID_ARGUMENT);
+    return response;
+}
+
+static sulfur_http_response completed(sulfur_http_request *request)
+{
+    sulfur_http_response response = poll_complete(request);
     sulfur_http_request_destroy(request);
     return response;
 }
@@ -211,6 +277,237 @@ static void test_completion(void **state)
     assert_int_equal(response.size, 7);
     assert_memory_equal(response.body, "missing", 7);
     sulfur_http_response_destroy(&response);
+}
+
+static void test_request_methods(void **state)
+{
+    const char *const methods[] = {"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"};
+    for (size_t i = 0; i < sizeof(methods) / sizeof(methods[0]); ++i) {
+        const sulfur_http_request_desc desc = {.method = (sulfur_http_method)i};
+        sulfur_http_request *request;
+        assert_int_equal(submit(*state, "method", NULL, &desc, &request), SULFUR_STATUS_SUCCESS);
+        sulfur_http_response response = poll_complete(request);
+        assert_int_equal(response.result, SULFUR_HTTP_COMPLETE);
+        assert_int_equal(response.status_code, 200);
+        const size_t size = i == SULFUR_HTTP_HEAD ? 0 : strlen(methods[i]);
+        assert_int_equal(response.size, size);
+        if (size != 0) {
+            assert_memory_equal(response.body, methods[i], size);
+        }
+        const sulfur_http_header *headers;
+        size_t count, matching = 0;
+        assert_int_equal(sulfur_http_response_headers(request, &headers, &count), SULFUR_STATUS_SUCCESS);
+        for (size_t j = 0; j < count; ++j) {
+            if (strcmp(headers[j].name, "X-Test") == 0) {
+                assert_string_equal(headers[j].value, matching == 0 ? "first" : "second");
+                ++matching;
+            }
+        }
+        assert_int_equal(matching, 2);
+        sulfur_http_response_destroy(&response);
+        sulfur_http_request_destroy(request);
+    }
+    const sulfur_http_header invalid = {"X-Test", "line\r\nbreak"};
+    const sulfur_http_request_desc desc = {.headers = &invalid, .header_count = 1};
+    sulfur_http_request *request;
+    assert_int_equal(submit(*state, "method", NULL, &desc, &request), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_null(request);
+    const sulfur_http_header custom = {"X-Request", "custom"};
+    const sulfur_http_request_desc cross_origin = {.headers = &custom, .header_count = 1};
+    assert_int_equal(submit(*state, "forbidden", NULL, &cross_origin, &request), SULFUR_STATUS_SUCCESS);
+    sulfur_http_response response = completed(request);
+    assert_int_equal(response.result, SULFUR_HTTP_URL_REJECTED);
+    sulfur_http_response_destroy(&response);
+}
+
+typedef struct transfer_data {
+    unsigned char bytes[32];
+    size_t uploaded, downloaded;
+} transfer_data;
+
+static const unsigned char payload[] = {'a', '\0', 'z'};
+
+static size_t upload(void *user, void *buffer, size_t capacity)
+{
+    transfer_data *data = user;
+    if (data->uploaded == sizeof(payload) || capacity == 0) {
+        return 0;
+    }
+    *(unsigned char *)buffer = payload[data->uploaded++];
+    return 1;
+}
+
+static size_t upload_after_release(void *user, void *buffer, size_t capacity)
+{
+    pthread_mutex_t *gate = user;
+    pthread_mutex_lock(gate);
+    pthread_mutex_unlock(gate);
+    if (capacity != 0) {
+        *(unsigned char *)buffer = 'a';
+        return 1;
+    }
+    return 0;
+}
+
+static bool download(void *user, const void *buffer, size_t size)
+{
+    transfer_data *data = user;
+    if (size > sizeof(data->bytes) - data->downloaded) {
+        return false;
+    }
+    memcpy(data->bytes + data->downloaded, buffer, size);
+    data->downloaded += size;
+    return true;
+}
+
+static void test_transfer_bodies(void **state)
+{
+    const sulfur_http_header header = {"X-Request", "custom"};
+    unsigned char body[sizeof(payload)];
+    memcpy(body, payload, sizeof(body));
+    sulfur_http_request_desc desc = {.method = SULFUR_HTTP_PATCH, .headers = &header, .header_count = 1,
+        .body = body, .body_size = sizeof(body)};
+    sulfur_http_request *request;
+    assert_int_equal(submit(*state, "preserve", NULL, &desc, &request), SULFUR_STATUS_SUCCESS);
+    memset(body, 0, sizeof(body));
+    sulfur_http_response response = completed(request);
+    assert_int_equal(response.result, SULFUR_HTTP_COMPLETE);
+    assert_int_equal(response.status_code, 200);
+    assert_int_equal(response.size, sizeof(payload));
+    assert_memory_equal(response.body, payload, sizeof(payload));
+    sulfur_http_response_destroy(&response);
+
+    transfer_data data = {0};
+    desc.body = NULL;
+    desc.upload = upload;
+    desc.download = download;
+    desc.user = &data;
+    assert_int_equal(submit(*state, "upload", NULL, &desc, &request), SULFUR_STATUS_SUCCESS);
+    response = completed(request);
+    assert_int_equal(response.result, SULFUR_HTTP_COMPLETE);
+    assert_int_equal(response.status_code, 200);
+    assert_int_equal(response.size, sizeof(payload));
+    assert_null(response.body);
+    assert_int_equal(data.uploaded, sizeof(payload));
+    assert_int_equal(data.downloaded, sizeof(payload));
+    assert_memory_equal(data.bytes, payload, sizeof(payload));
+    sulfur_http_response_destroy(&response);
+
+    data = (transfer_data){0};
+    assert_int_equal(submit(*state, "preserve", NULL, &desc, &request), SULFUR_STATUS_SUCCESS);
+    response = completed(request);
+    assert_int_equal(response.result, SULFUR_HTTP_TRANSPORT_ERROR);
+    assert_int_equal(response.status_code, 307);
+    assert_int_equal(data.downloaded, 0);
+    sulfur_http_response_destroy(&response);
+
+    data = (transfer_data){0};
+    desc.method = SULFUR_HTTP_POST;
+    assert_int_equal(submit(*state, "convert", NULL, &desc, &request), SULFUR_STATUS_SUCCESS);
+    response = completed(request);
+    assert_int_equal(response.result, SULFUR_HTTP_COMPLETE);
+    assert_int_equal(response.status_code, 200);
+    assert_int_equal(data.downloaded, 5);
+    assert_memory_equal(data.bytes, "<X3D>", 5);
+    sulfur_http_response_destroy(&response);
+
+    data = (transfer_data){0};
+    desc = (sulfur_http_request_desc){.download = download, .user = &data};
+    assert_int_equal(submit(*state, "method", NULL, &desc, &request), SULFUR_STATUS_SUCCESS);
+    response = completed(request);
+    assert_int_equal(response.result, SULFUR_HTTP_COMPLETE);
+    assert_int_equal(data.downloaded, 3);
+    assert_memory_equal(data.bytes, "GET", 3);
+    sulfur_http_response_destroy(&response);
+
+    sulfur_http_config config;
+    sulfur_http_config_default(&config);
+    config.max_response_bytes = 10;
+    char url[128];
+    snprintf(url, sizeof(url), "http://127.0.0.1:%u/large", ((server *)*state)->port);
+    data = (transfer_data){0};
+    assert_int_equal(sulfur_http_submit(NULL, url, &config, &desc, &request), SULFUR_STATUS_SUCCESS);
+    response = completed(request);
+    assert_int_equal(response.result, SULFUR_HTTP_RESPONSE_LIMIT);
+    assert_true(data.downloaded <= config.max_response_bytes);
+    assert_null(response.body);
+    sulfur_http_response_destroy(&response);
+}
+
+static void test_connection_reuse(void **state)
+{
+    sulfur_http_client *client;
+    assert_int_equal(sulfur_http_client_create(1, &client), SULFUR_STATUS_SUCCESS);
+    for (unsigned char value = '1'; value <= '2'; ++value) {
+        sulfur_http_request *request;
+        assert_int_equal(submit(*state, "reuse", client, NULL, &request), SULFUR_STATUS_SUCCESS);
+        sulfur_http_response response = completed(request);
+        assert_int_equal(response.result, SULFUR_HTTP_COMPLETE);
+        assert_int_equal(response.status_code, 200);
+        assert_int_equal(response.size, 1);
+        assert_int_equal(response.body[0], value);
+        sulfur_http_response_destroy(&response);
+    }
+    pthread_mutex_t gate = PTHREAD_MUTEX_INITIALIZER;
+    pthread_mutex_lock(&gate);
+    const sulfur_http_request_desc desc = {.method = SULFUR_HTTP_POST, .upload = upload_after_release,
+        .body_size = 1, .user = &gate};
+    sulfur_http_request *active, *extra;
+    const sulfur_status submitted = submit(*state, "method", client, &desc, &active);
+    const sulfur_status limited = submit(*state, "method", client, NULL, &extra);
+    const sulfur_status busy = sulfur_http_client_destroy(client);
+    pthread_mutex_unlock(&gate);
+    assert_int_equal(submitted, SULFUR_STATUS_SUCCESS);
+    assert_int_equal(limited, SULFUR_STATUS_RESOURCE_BUSY);
+    assert_null(extra);
+    assert_int_equal(busy, SULFUR_STATUS_RESOURCE_BUSY);
+    sulfur_http_response response = completed(active);
+    assert_int_equal(response.result, SULFUR_HTTP_COMPLETE);
+    assert_int_equal(response.status_code, 200);
+    sulfur_http_response_destroy(&response);
+    pthread_mutex_destroy(&gate);
+    assert_int_equal(sulfur_http_client_destroy(client), SULFUR_STATUS_SUCCESS);
+}
+
+static void http_ready(sulfur_http_request *request, void *user)
+{
+    unsigned *called = user;
+    ++*called;
+    sulfur_http_response response;
+    assert_int_equal(sulfur_http_poll(request, &response), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(response.status_code, 200);
+    sulfur_http_response_destroy(&response);
+    sulfur_http_request_destroy(request);
+}
+
+static void test_event_completion(void **state)
+{
+    sulfur_event_context *events;
+    sulfur_event_loop *loop;
+    assert_int_equal(sulfur_event_context_create(NULL, &events), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_event_loop_create(events, NULL, &loop), SULFUR_STATUS_SUCCESS);
+    for (unsigned i = 0; i < 2; ++i) {
+        sulfur_http_request *request = get(*state, i == 0 ? "slow" : "good", NULL);
+        unsigned called = 0;
+        if (i == 1) {
+            assert_int_equal(sulfur_http_request_attach_event_loop(request, loop, http_ready, &called),
+                SULFUR_STATUS_SUCCESS);
+            assert_int_equal(sulfur_http_request_detach_event_loop(request), SULFUR_STATUS_SUCCESS);
+            pause_ms(10);
+            assert_int_equal(sulfur_event_loop_poll(loop), SULFUR_STATUS_SUCCESS);
+            assert_int_equal(called, 0);
+        }
+        assert_int_equal(sulfur_http_request_attach_event_loop(request, loop, http_ready, &called),
+            SULFUR_STATUS_SUCCESS);
+        for (unsigned step = 0; called == 0 && step < 4; ++step) {
+            assert_int_equal(sulfur_event_loop_wait_timeout(loop, 500000000), SULFUR_STATUS_SUCCESS);
+        }
+        assert_int_equal(called, 1);
+        assert_int_equal(sulfur_event_loop_poll(loop), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(called, 1);
+    }
+    sulfur_event_loop_destroy(loop);
+    sulfur_event_context_destroy(events);
 }
 
 static void test_limits(void **state)
@@ -412,6 +709,10 @@ int main(void)
     const struct CMUnitTest tests[] = {
         cmocka_unit_test(test_url_resolution),
         cmocka_unit_test_setup_teardown(test_completion, server_start, server_stop),
+        cmocka_unit_test_setup_teardown(test_request_methods, server_start, server_stop),
+        cmocka_unit_test_setup_teardown(test_transfer_bodies, server_start, server_stop),
+        cmocka_unit_test_setup_teardown(test_connection_reuse, server_start, server_stop),
+        cmocka_unit_test_setup_teardown(test_event_completion, server_start, server_stop),
         cmocka_unit_test_setup_teardown(test_limits, server_start, server_stop),
         cmocka_unit_test_setup_teardown(test_cancel, server_start, server_stop),
         cmocka_unit_test_setup_teardown(test_redirects, server_start, server_stop),

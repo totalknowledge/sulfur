@@ -11,6 +11,37 @@ extern "C" {
 #endif
 
 typedef struct sulfur_http_request sulfur_http_request;
+typedef struct sulfur_http_client sulfur_http_client;
+typedef struct sulfur_event_loop sulfur_event_loop;
+
+typedef enum sulfur_http_method {
+    SULFUR_HTTP_GET,
+    SULFUR_HTTP_HEAD,
+    SULFUR_HTTP_POST,
+    SULFUR_HTTP_PUT,
+    SULFUR_HTTP_PATCH,
+    SULFUR_HTTP_DELETE,
+    SULFUR_HTTP_OPTIONS,
+} sulfur_http_method;
+
+typedef struct sulfur_http_header {
+    const char *name, *value;
+} sulfur_http_header;
+
+typedef size_t (*sulfur_http_upload_fn)(void *user, void *buffer, size_t capacity);
+typedef bool (*sulfur_http_download_fn)(void *user, const void *bytes, size_t size);
+typedef void (*sulfur_http_ready_fn)(sulfur_http_request *request, void *user);
+
+typedef struct sulfur_http_request_desc {
+    sulfur_http_method method;
+    const sulfur_http_header *headers;
+    size_t header_count;
+    const void *body;
+    size_t body_size;
+    sulfur_http_upload_fn upload;
+    sulfur_http_download_fn download;
+    void *user;
+} sulfur_http_request_desc;
 
 typedef struct sulfur_http_config {
     uint32_t connect_timeout_ms, transfer_timeout_ms;
@@ -45,6 +76,15 @@ void sulfur_http_config_default(sulfur_http_config *config);
 sulfur_status sulfur_http_resolve_url(const char *base, const char *reference,
     const sulfur_http_config *config, char **url);
 sulfur_status sulfur_http_get(const char *url, const sulfur_http_config *config, sulfur_http_request **request);
+sulfur_status sulfur_http_client_create(unsigned max_concurrent, sulfur_http_client **client);
+sulfur_status sulfur_http_client_destroy(sulfur_http_client *client);
+sulfur_status sulfur_http_submit(sulfur_http_client *client, const char *url, const sulfur_http_config *config,
+    const sulfur_http_request_desc *desc, sulfur_http_request **request);
+sulfur_status sulfur_http_response_headers(const sulfur_http_request *request,
+    const sulfur_http_header **headers, size_t *count);
+sulfur_status sulfur_http_request_attach_event_loop(sulfur_http_request *request, sulfur_event_loop *loop,
+    sulfur_http_ready_fn ready, void *user);
+sulfur_status sulfur_http_request_detach_event_loop(sulfur_http_request *request);
 void sulfur_http_cancel(sulfur_http_request *request);
 sulfur_status sulfur_http_poll(sulfur_http_request *request, sulfur_http_response *response);
 void sulfur_http_response_destroy(sulfur_http_response *response);

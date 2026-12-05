@@ -2387,6 +2387,79 @@ until `sulfur_http_response_destroy`. Keep polling and destruction on the caller
 owning thread. The worker copies request options and URL data before submission returns.
 [libcurl API documentation](https://curl.se/libcurl/)
 
+Use `sulfur_http_submit` for GET, HEAD, POST, PUT, PATCH, DELETE, and
+OPTIONS. Set the method, request headers, and binary body in
+`sulfur_http_request_desc`. Submission copies the request headers and any
+buffered body. After completion, `sulfur_http_response_headers` borrows the
+final response header fields from the request, including repeated fields.
+Keep the request alive while using those fields.
+
+Set `upload` to produce a known-length body incrementally or `download`
+to consume chunks as they arrive. Both callbacks run on the request's
+worker. Keep their user data valid until the worker finishes and return
+promptly so deadlines and cancellation can take effect. The upload
+callback returns the number of bytes produced. The download callback
+returns false to cancel. With a download callback, the completion reports
+the byte count and the response body pointer is null. The response byte
+limit also applies to streamed downloads.
+
+Redirects that require replaying an already-read upload stream fail.
+Buffered bodies can be replayed. A 303 switches requests other than HEAD
+to GET, and a 301 or 302 switches POST to GET. Requests with custom
+headers, bodies, or methods other than GET and HEAD follow same-origin
+redirects only. Streamed downloads deliver the final response body.
+
+Create a `sulfur_http_client` to reuse connections across requests.
+`max_concurrent` bounds the active transfers and each idle transfer slot
+holds one cached connection. Submission at capacity returns
+`SULFUR_STATUS_RESOURCE_BUSY`. Submit requests and destroy the client from
+its owner thread. Destroying a client with active transfers returns
+`SULFUR_STATUS_RESOURCE_BUSY`.
+
+For optional completion notification, use
+`sulfur_http_request_attach_event_loop` from the Event Loop's owner thread.
+The callback runs once on that thread and can poll or destroy the request.
+Detach or destroy attached requests on that thread before destroying the
+loop. The same request can be polled directly.
+
+### WebTransport backend selection
+
+Picoquic with its H3zero WebTransport implementation is the selected backend
+for the planned native client and server. Its C API handles HTTP/3 Extended
+CONNECT, reliable streams, unreliable datagrams, and session closure. It
+uses Picotls with OpenSSL for TLS. The Sulfur adapter is pending.
+[Picoquic WebTransport documentation](https://github.com/private-octopus/picoquic/blob/master/doc/pico_webtransport.md)
+
+The planned adapter belongs in an optional Networking library with opaque
+Sulfur handles. The client and server will use the same session and stream
+interfaces.
+
+| Work item | Planned behavior |
+| --- | --- |
+| Bidirectional streams | Either peer can open a reliable byte stream. Each direction can finish independently, and the receiver can distinguish normal end-of-stream from a reset. |
+| Unidirectional streams | The peer that opens the stream sends, and the other peer receives. Either peer can open a stream. |
+| Datagram communication | Preserve message boundaries and report the session's current outgoing payload limit. Use bounded queues and keep loss and ordering semantics visible to callers. Audio owns Opus packetization and playout. |
+| Event integration | An endpoint can be driven directly or attached to a borrowed Sulfur Event Loop. The loop watches socket readiness and schedules a one-shot timer for the next QUIC deadline. Deliver session and I/O notifications on the owner thread through the existing Event context. |
+| Flow control and backpressure | Use QUIC flow control and bound adapter queues. Report how many stream bytes were accepted and when writes can resume. A full outgoing datagram queue rejects the whole message so callers can drop or retry it. |
+| Session lifecycle | Distinguish connecting, open, closing, and terminal states. Report peer close codes, rejection, timeout, and transport failure. Closing a session ends its streams and preserves the terminal outcome for inspection until destruction. |
+| Security configuration | Verify the server certificate chain and hostname using system trust or a configured CA. Configure the server certificate and key separately from its authority, path, and browser Origin policies. |
+| Network diagnostics | Report the stage and reason for failed connection attempts and session closure. Expose queue pressure and local datagram drops separately from transport loss measurements. Make backend traces opt-in. |
+| Interoperability and performance | Test native client and server over loopback in both drive modes, then test against an independent implementation and a browser. Measure handshake time, stream goodput, datagram latency and drops, and CPU cost under simultaneous stream and datagram load. |
+
+Network I/O runs independently of the audio callback. Event integration
+uses the same endpoint state as direct polling. Readiness notifications
+tell consumers when to drain received data from the endpoint, which owns
+the buffers. Detach the socket source and cancel its timer before freeing
+the endpoint.
+
+Picoquic relies on QUIC connection and stream flow control, with one
+WebTransport session per QUIC connection. Pooling multiple sessions on one
+connection needs the WebTransport session-level flow-control extension,
+which Picoquic currently omits. Verify the HTTP/3 draft versions and browser
+interoperability against the pinned backend build.
+[Picoquic conformance policy](https://github.com/private-octopus/picoquic/blob/master/doc/webtransport_conformance.md)
+· [IETF WebTransport over HTTP/3 draft](https://datatracker.ietf.org/doc/draft-ietf-webtrans-http3/)
+
 ## Area and environmental lighting
 
 Set `sulfur_graphics_light.type` to `SULFUR_GRAPHICS_LIGHT_AREA`. A rectangle takes a full width and height. Disks and spheres take a radius. The direction points out of the emitting face and the up vector sets its roll. Spheres emit radially. Enable `area_double_sided` to emit from both planar faces or from the inside of a sphere. An outside observer sees the near cap of a sphere. Range is measured from each contributing point on the emitter. Zero range is unlimited.
