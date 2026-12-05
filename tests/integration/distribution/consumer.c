@@ -189,6 +189,14 @@ static void check_primary(void)
     assert(sulfur_event_context_create(NULL, &events) == SULFUR_STATUS_SUCCESS);
     const sulfur_ui_config ui_config = {.events = events, .context_id = 1, .width = 80, .height = 40};
     assert(sulfur_ui_context_create(&ui_config, &ui) == SULFUR_STATUS_SUCCESS);
+    sulfur_ui_control *label = NULL;
+    assert(sulfur_ui_label_create(ui, &label) == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_ui_control_set_text(label, "Ready") == SULFUR_STATUS_SUCCESS);
+    sulfur_ui_accessibility accessible;
+    assert(sulfur_ui_control_get_accessibility(label, &accessible) == SULFUR_STATUS_SUCCESS);
+    assert(accessible.role == SULFUR_UI_ROLE_LABEL && strcmp(accessible.name, "Ready") == 0);
+    sulfur_ui_label_destroy(label);
+    assert(sulfur_window_set_application_icon(NULL, NULL) == SULFUR_STATUS_INVALID_ARGUMENT);
     assert(sulfur_ui_button_create(ui, &button) == SULFUR_STATUS_SUCCESS);
     assert(sulfur_ui_button_set_enabled(button, false) == SULFUR_STATUS_SUCCESS);
     assert(sulfur_ui_button_get_state(button, &button_state) == SULFUR_STATUS_SUCCESS);

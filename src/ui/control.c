@@ -7,6 +7,95 @@
 #include <stdlib.h>
 #include <string.h>
 
+typedef struct ui_label {
+    sulfur_ui_control control;
+    sulfur_ui_content content;
+    sulfur_ui_style style;
+} ui_label;
+
+static void label_release_graphics(sulfur_ui_control *control)
+{
+    sulfur_ui_content_release_texture(control->content);
+}
+
+static void label_destroy(sulfur_ui_control *control)
+{
+    label_release_graphics(control);
+    free(control->content->text);
+}
+
+static sulfur_status label_measure(const sulfur_ui_control *control, double *width, double *height)
+{
+    sulfur_ui_style_values values;
+    sulfur_ui_style_resolve(control->context->theme, control->style, &(sulfur_ui_visual){.enabled = true}, &values);
+    return sulfur_ui_indicator_measure(control, control->content, &(sulfur_ui_indicator){0}, &values, width, height);
+}
+
+static sulfur_status label_render(sulfur_ui_control *control, sulfur_graphics_target *target, double scale)
+{
+    const sulfur_ui_rect bounds = control->bounds;
+    if (bounds.width <= 0.0 || bounds.height <= 0.0) {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    const sulfur_ui_visual state = sulfur_ui_control_visual(control, false, false);
+    sulfur_ui_style_values values;
+    sulfur_ui_style_resolve(control->context->theme, control->style, &state, &values);
+    const sulfur_status status = sulfur_ui_indicator_draw_surface(bounds, values.radius, 1.0, &values, target);
+    return status == SULFUR_STATUS_SUCCESS ?
+        sulfur_ui_content_draw(control, control->content, bounds, sulfur_ui_control_padding(control), target, scale, &values) :
+        status;
+}
+
+static void label_accessibility(const sulfur_ui_control *control, sulfur_ui_accessibility *info)
+{
+    if (info->name == NULL) {
+        info->name = control->content->text;
+    }
+}
+
+static const sulfur_ui_control_ops label_ops = {
+    .destroy = label_destroy,
+    .release_graphics = label_release_graphics,
+    .measure = label_measure,
+    .render = label_render,
+    .accessibility = label_accessibility,
+};
+
+sulfur_status sulfur_ui_label_create(sulfur_ui_context *context, sulfur_ui_control **label)
+{
+    if (label == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *label = NULL;
+    if (context == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    ui_label *created = calloc(1U, sizeof(*created));
+    if (created == NULL) {
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    const sulfur_status status = sulfur_ui_control_register(context, &created->control,
+        &label_ops, SULFUR_UI_ROLE_LABEL, (sulfur_ui_rect){0});
+    if (status != SULFUR_STATUS_SUCCESS) {
+        free(created);
+        return status;
+    }
+    created->control.content = &created->content;
+    created->control.style = &created->style;
+    created->content.vertical_alignment = SULFUR_UI_ALIGN_CENTER;
+    sulfur_ui_style_init(&created->style, SULFUR_UI_STYLE_FLAT);
+    *label = &created->control;
+    sulfur_ui_notify_dirty(context);
+    return SULFUR_STATUS_SUCCESS;
+}
+
+void sulfur_ui_label_destroy(sulfur_ui_control *label)
+{
+    if (label != NULL && label->ops == &label_ops) {
+        sulfur_ui_control_destroy(label);
+    }
+}
+
 double sulfur_ui_axis_drag_fraction(double coordinate, double offset, double start, double travel)
 {
     return travel > 0.0 ? fmax(0.0, fmin(1.0, (coordinate - offset - start) / travel)) : 0.0;

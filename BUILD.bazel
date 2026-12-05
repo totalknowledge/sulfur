@@ -1099,6 +1099,27 @@ genrule(
 _MATH_SHADER_EMBEDS.append(":math_sha256_embed")
 
 genrule(
+    name = "xdg_toplevel_icon_protocol_header",
+    srcs = ["@wayland_protocols//:staging/xdg-toplevel-icon/xdg-toplevel-icon-v1.xml"],
+    outs = ["src/window/xdg-toplevel-icon-client-protocol.h"],
+    cmd = "wayland-scanner client-header $< $@",
+)
+
+genrule(
+    name = "xdg_toplevel_icon_protocol_source",
+    srcs = ["@wayland_protocols//:staging/xdg-toplevel-icon/xdg-toplevel-icon-v1.xml"],
+    outs = ["src/window/xdg-toplevel-icon-protocol.c"],
+    cmd = "wayland-scanner private-code $< $@",
+)
+
+genrule(
+    name = "sdk_license_xdg_toplevel_icon",
+    srcs = ["@wayland_protocols//:staging/xdg-toplevel-icon/xdg-toplevel-icon-v1.xml"],
+    outs = ["src/window/xdg-toplevel-icon-LICENSE"],
+    cmd = "sed -n '/<copyright>/,/<\\/copyright>/{ /<.*copyright>/d; s/^    //; p; }' $< > $@ && test -s $@",
+)
+
+genrule(
     name = "xdg_shell_protocol_header",
     srcs = ["@wayland_protocols//:stable/xdg-shell/xdg-shell.xml"],
     outs = ["src/window/xdg-shell-client-protocol.h"],
@@ -1392,6 +1413,7 @@ cc_library(
         "src/window/window.c",
         "src/window/wayland.c",
         ":xdg_shell_protocol_source",
+        ":xdg_toplevel_icon_protocol_source",
         ":xdg_decoration_protocol_source",
         ":cursor_shape_protocol_source",
         ":tablet_protocol_source",
@@ -1400,6 +1422,7 @@ cc_library(
         "include/sulfur/window.h",
         "src/window/window_internal.h",
         ":xdg_shell_protocol_header",
+        ":xdg_toplevel_icon_protocol_header",
         ":xdg_decoration_protocol_header",
         ":cursor_shape_protocol_header",
         ":text_input_protocol_header",
@@ -1407,7 +1430,7 @@ cc_library(
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     includes = ["include", "src"],
     linkopts = ["-lwayland-client", "-lxkbcommon", "-ldl"],
-    deps = [":sulfur", ":sulfur_event", ":sulfur_graphics", ":sulfur_input"],
+    deps = [":sulfur", ":sulfur_event", ":sulfur_format_image", ":sulfur_graphics", ":sulfur_input"],
     implementation_deps = ["@system_libdecor//:headers"],
     linkstatic = True,
     visibility = ["//visibility:public"],

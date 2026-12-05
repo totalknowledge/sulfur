@@ -79,6 +79,7 @@ typedef enum sulfur_ui_role {
     SULFUR_UI_ROLE_TREE,
     SULFUR_UI_ROLE_TREE_ITEM,
     SULFUR_UI_ROLE_PROGRESS,
+    SULFUR_UI_ROLE_LABEL,
 } sulfur_ui_role;
 
 typedef struct sulfur_ui_accessibility {
@@ -182,6 +183,8 @@ sulfur_status sulfur_ui_text_field_set_selection(sulfur_ui_text_field *field, si
 sulfur_status sulfur_ui_text_field_get_selection(const sulfur_ui_text_field *field, size_t *anchor, size_t *caret);
 const sulfur_pane *sulfur_ui_text_field_viewport(const sulfur_ui_text_field *field);
 
+sulfur_status sulfur_ui_label_create(sulfur_ui_context *context, sulfur_ui_control **label);
+void sulfur_ui_label_destroy(sulfur_ui_control *label);
 sulfur_status sulfur_ui_control_set_text(sulfur_ui_control *control, const char *text);
 sulfur_status sulfur_ui_control_set_image(sulfur_ui_control *control, sulfur_graphics_texture *texture,
     sulfur_graphics_image_region region, double width, double height);

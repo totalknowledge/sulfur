@@ -1,6 +1,7 @@
-#define _POSIX_C_SOURCE 200809L
+#define _GNU_SOURCE
 #define VK_USE_PLATFORM_WAYLAND_KHR
 
+#include <sulfur/format/image.h>
 #include <sulfur/graphics.h>
 #include <sulfur/input.h>
 #include "graphics/graphics_internal.h"
@@ -8,6 +9,7 @@
 #include "window/cursor-shape-client-protocol.h"
 #include "window/xdg-decoration-client-protocol.h"
 #include "window/xdg-shell-client-protocol.h"
+#include "window/xdg-toplevel-icon-client-protocol.h"
 
 #include <libdecor.h>
 #include <wayland-client.h>
@@ -17,6 +19,7 @@
 
 #include <dlfcn.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <inttypes.h>
 #include <limits.h>
 #include <linux/input-event-codes.h>
@@ -72,6 +75,7 @@ struct wayland_libdecor {
     typeof(&libdecor_frame_map) frame_map;
     typeof(&libdecor_frame_set_title) frame_set_title;
     typeof(&libdecor_frame_set_app_id) frame_set_app_id;
+    typeof(&libdecor_frame_get_xdg_toplevel) frame_get_xdg_toplevel;
     typeof(&libdecor_frame_set_min_content_size) frame_set_min_content_size;
     typeof(&libdecor_frame_set_max_content_size) frame_set_max_content_size;
     typeof(&libdecor_frame_set_capabilities) frame_set_capabilities;
@@ -96,6 +100,8 @@ struct sulfur_wayland_context {
     struct wl_registry *registry;
     struct wl_compositor *compositor;
     struct xdg_wm_base *wm_base;
+    struct xdg_toplevel_icon_manager_v1 *icon_manager;
+    struct wl_shm *shm;
     struct wl_subcompositor *subcompositor;
     sulfur_graphics_context *graphics;
     struct wl_seat *seat;
@@ -227,6 +233,32 @@ static sulfur_status destroy_graphics_surface(struct sulfur_wayland_context *con
     return status;
 }
 
+static void shm_format(void *data, struct wl_shm *shm, uint32_t format)
+{
+    (void)data;
+    (void)shm;
+    (void)format;
+}
+
+static const struct wl_shm_listener shm_listener = {.format = shm_format};
+
+static void icon_manager_size(void *data, struct xdg_toplevel_icon_manager_v1 *manager, int32_t size)
+{
+    (void)data;
+    (void)manager;
+    (void)size;
+}
+
+static void icon_manager_done(void *data, struct xdg_toplevel_icon_manager_v1 *manager)
+{
+    (void)data;
+    (void)manager;
+}
+
+static const struct xdg_toplevel_icon_manager_v1_listener icon_manager_listener = {
+    .icon_size = icon_manager_size, .done = icon_manager_done,
+};
+
 static void registry_global(void *data, struct wl_registry *registry,
                             uint32_t name, const char *interface, uint32_t version)
 {
@@ -252,6 +284,19 @@ static void registry_global(void *data, struct wl_registry *registry,
                native->cursor_manager == NULL) {
         native->cursor_manager = wl_registry_bind(
             registry, name, &wp_cursor_shape_manager_v1_interface, 1U);
+    } else if (strcmp(interface, wl_shm_interface.name) == 0 && native->shm == NULL) {
+        native->shm = wl_registry_bind(registry, name, &wl_shm_interface, 1U);
+        if (native->shm != NULL && wl_shm_add_listener(native->shm, &shm_listener, NULL) < 0) {
+            wl_shm_destroy(native->shm);
+            native->shm = NULL;
+        }
+    } else if (strcmp(interface, xdg_toplevel_icon_manager_v1_interface.name) == 0 && native->icon_manager == NULL) {
+        native->icon_manager = wl_registry_bind(registry, name, &xdg_toplevel_icon_manager_v1_interface, 1U);
+        if (native->icon_manager != NULL &&
+            xdg_toplevel_icon_manager_v1_add_listener(native->icon_manager, &icon_manager_listener, NULL) < 0) {
+            xdg_toplevel_icon_manager_v1_destroy(native->icon_manager);
+            native->icon_manager = NULL;
+        }
     }
 }
 
@@ -628,6 +673,9 @@ static sulfur_status initialize_libdecor(struct sulfur_wayland_context *native)
     LOAD_LIBDECOR(state_free);
     LOAD_LIBDECOR(frame_commit);
 #undef LOAD_LIBDECOR
+    void *toplevel_symbol = dlsym(decor->library, "libdecor_frame_get_xdg_toplevel");
+    static_assert(sizeof(decor->frame_get_xdg_toplevel) == sizeof(toplevel_symbol));
+    memcpy(&decor->frame_get_xdg_toplevel, &toplevel_symbol, sizeof(toplevel_symbol));
     struct sulfur_wayland_context *previous = dispatching_libdecor;
     dispatching_libdecor = native;
     decor->context = decor->new(native->display, &libdecor_interface);
@@ -757,6 +805,12 @@ sulfur_status sulfur_window_wayland_context_destroy(sulfur_window_context *conte
     }
     if (native->decoration_manager != NULL) {
         zxdg_decoration_manager_v1_destroy(native->decoration_manager);
+    }
+    if (native->icon_manager != NULL) {
+        xdg_toplevel_icon_manager_v1_destroy(native->icon_manager);
+    }
+    if (native->shm != NULL) {
+        wl_shm_destroy(native->shm);
     }
     if (native->wm_base != NULL) {
         xdg_wm_base_destroy(native->wm_base);
@@ -2620,6 +2674,102 @@ sulfur_status sulfur_window_set_title_icon(sulfur_window *window, const sulfur_i
     native->title_icon = replacement;
     native->decoration_rendered = false;
     return SULFUR_STATUS_SUCCESS;
+}
+
+static sulfur_status create_icon_buffer(struct wl_shm *shm, const sulfur_image *image, struct wl_buffer **buffer)
+{
+    sulfur_image_info info;
+    const uint8_t *pixels;
+    sulfur_status status = sulfur_image_get_info(image, &info);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_image_get_pixels(image, &pixels);
+    }
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    if (info.color_encoding != SULFUR_IMAGE_COLOR_SRGB) {
+        return SULFUR_STATUS_UNSUPPORTED;
+    }
+    const uint32_t edge = info.width > info.height ? info.width : info.height;
+    const uint64_t pixel_count = (uint64_t)edge * edge;
+    if (pixel_count > INT32_MAX / 4U) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    const int32_t stride = (int32_t)(edge * 4U);
+    const int32_t bytes = (int32_t)(pixel_count * 4U);
+    const int fd = memfd_create("sulfur-toplevel-icon", MFD_CLOEXEC);
+    if (fd < 0) {
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    if (posix_fallocate(fd, 0, bytes) != 0) {
+        close(fd);
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    uint8_t *mapped = mmap(NULL, (size_t)bytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    if (mapped == MAP_FAILED) {
+        close(fd);
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    const uint32_t left = (edge - info.width) / 2U, top = (edge - info.height) / 2U;
+    for (uint32_t y = 0; y < info.height; ++y) {
+        const uint8_t *source = pixels + (size_t)y * info.stride;
+        uint8_t *destination = mapped + (size_t)(top + y) * (size_t)stride + (size_t)left * 4U;
+        for (uint32_t x = 0; x < info.width; ++x, source += 4, destination += 4) {
+            const unsigned alpha = source[3];
+            destination[0] = (uint8_t)((source[2] * alpha + 127U) / 255U);
+            destination[1] = (uint8_t)((source[1] * alpha + 127U) / 255U);
+            destination[2] = (uint8_t)((source[0] * alpha + 127U) / 255U);
+            destination[3] = (uint8_t)alpha;
+        }
+    }
+    munmap(mapped, (size_t)bytes);
+    struct wl_shm_pool *pool = wl_shm_create_pool(shm, fd, bytes);
+    close(fd);
+    if (pool == NULL) {
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    *buffer = wl_shm_pool_create_buffer(pool, 0, (int32_t)edge, (int32_t)edge, stride, WL_SHM_FORMAT_ARGB8888);
+    wl_shm_pool_destroy(pool);
+    return *buffer == NULL ? SULFUR_STATUS_ALLOCATION_FAILED : SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_window_set_application_icon(sulfur_window *window, const sulfur_image *image)
+{
+    if (window == NULL || window->native == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (window->confirmed.close_requested) {
+        return SULFUR_STATUS_RESOURCE_BUSY;
+    }
+    struct sulfur_wayland_context *context = window->context->native;
+    struct sulfur_wayland_window *native = window->native;
+    struct xdg_toplevel *toplevel = native->toplevel;
+    if (toplevel == NULL && native->libdecor_frame != NULL && context->libdecor.frame_get_xdg_toplevel != NULL &&
+        !context->libdecor.failed) {
+        toplevel = context->libdecor.frame_get_xdg_toplevel(native->libdecor_frame);
+    }
+    if (toplevel == NULL || context->icon_manager == NULL || (image != NULL && context->shm == NULL)) {
+        return SULFUR_STATUS_UNSUPPORTED;
+    }
+    if (image == NULL) {
+        xdg_toplevel_icon_manager_v1_set_icon(context->icon_manager, toplevel, NULL);
+        return flush_window(window);
+    }
+    struct wl_buffer *buffer = NULL;
+    const sulfur_status status = create_icon_buffer(context->shm, image, &buffer);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    struct xdg_toplevel_icon_v1 *icon = xdg_toplevel_icon_manager_v1_create_icon(context->icon_manager);
+    if (icon == NULL) {
+        wl_buffer_destroy(buffer);
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    xdg_toplevel_icon_v1_add_buffer(icon, buffer, 1);
+    xdg_toplevel_icon_manager_v1_set_icon(context->icon_manager, toplevel, icon);
+    xdg_toplevel_icon_v1_destroy(icon);
+    wl_buffer_destroy(buffer);
+    return flush_window(window);
 }
 
 sulfur_status sulfur_window_wayland_present_solid(sulfur_window *window,

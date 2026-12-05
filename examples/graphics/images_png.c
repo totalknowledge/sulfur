@@ -72,6 +72,12 @@ sulfur_status images_png_prepare(sulfur_graphics_context *graphics, sulfur_windo
         if (icon_status != SULFUR_STATUS_UNSUPPORTED) {
             status = icon_status;
         }
+        if (status == SULFUR_STATUS_SUCCESS) {
+            const sulfur_status application_icon_status = sulfur_window_set_application_icon(window, source);
+            if (application_icon_status != SULFUR_STATUS_UNSUPPORTED) {
+                status = application_icon_status;
+            }
+        }
     }
     if (status == SULFUR_STATUS_SUCCESS) {
         if (demo->has_png_info) {

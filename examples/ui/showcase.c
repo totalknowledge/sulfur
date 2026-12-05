@@ -73,21 +73,22 @@ static void put(gallery *demo, sulfur_pane *pane, sulfur_ui_control *control, su
 
 static sulfur_ui_control *button(gallery *demo, sulfur_pane *pane, const char *label, bool heading)
 {
-    sulfur_ui_button *button = NULL;
-    keep(demo, sulfur_ui_button_create(demo->ui, &button));
-    sulfur_ui_control *control = sulfur_ui_button_control(button);
-    keep(demo, sulfur_ui_control_set_text(control, label));
+    sulfur_ui_control *control = NULL;
     if (heading) {
+        keep(demo, sulfur_ui_label_create(demo->ui, &control));
         sulfur_ui_style style;
         sulfur_ui_style_init(&style, SULFUR_UI_STYLE_FLAT);
         style.states[SULFUR_UI_VISUAL_NORMAL] = (sulfur_ui_style_override){
             .fields = SULFUR_UI_STYLE_FONT_SIZE, .values.font_size = 21,
         };
         keep(demo, sulfur_ui_control_set_style(control, &style));
-        keep(demo, sulfur_ui_control_set_accepts_input(control, false));
-        keep(demo, sulfur_ui_control_set_focusable(control, false));
-        keep(demo, sulfur_ui_control_set_hit_testable(control, false));
+        keep(demo, sulfur_ui_control_set_alignment(control, SULFUR_UI_ALIGN_CENTER, SULFUR_UI_ALIGN_CENTER));
+    } else {
+        sulfur_ui_button *button = NULL;
+        keep(demo, sulfur_ui_button_create(demo->ui, &button));
+        control = sulfur_ui_button_control(button);
     }
+    keep(demo, sulfur_ui_control_set_text(control, label));
     put(demo, pane, control, (sulfur_layout_size){0}, (sulfur_layout_size){0});
     return control;
 }

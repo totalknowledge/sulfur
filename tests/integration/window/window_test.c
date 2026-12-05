@@ -1,6 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include <sulfur/math/arithmetic.h>
+#include <sulfur/format/image.h>
 #include <sulfur/graphics.h>
 #include <sulfur/window.h>
 
@@ -56,6 +57,48 @@ static sulfur_status wait_for_decoration_state(sulfur_event_loop *loop, sulfur_w
     return SULFUR_STATUS_INITIALIZATION_FAILED;
 }
 
+static sulfur_status test_application_icon(sulfur_event_loop *loop, sulfur_window *window)
+{
+    const uint8_t pixels[] = {255, 90, 30, 128, 0, 120, 255, 255};
+    const sulfur_image_info info = {
+        .width = 2, .height = 1, .stride = sizeof(pixels), .byte_count = sizeof(pixels),
+        .pixel_format = SULFUR_IMAGE_RGBA8, .color_encoding = SULFUR_IMAGE_COLOR_SRGB,
+    };
+    sulfur_image *image = NULL;
+    sulfur_status status = sulfur_image_create(&info, pixels, NULL, &image);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_window_set_application_icon(window, image);
+    }
+    if (status == SULFUR_STATUS_UNSUPPORTED) {
+        sulfur_image_destroy(image);
+        status = sulfur_window_set_application_icon(window, NULL);
+        return status == SULFUR_STATUS_UNSUPPORTED ? SULFUR_STATUS_SUCCESS : status;
+    }
+    for (unsigned frame = 0; status == SULFUR_STATUS_SUCCESS && frame < 3; ++frame) {
+        if (frame == 1) {
+            status = sulfur_window_set_application_icon(window, image);
+            sulfur_image_destroy(image);
+            image = NULL;
+        } else if (frame == 2) {
+            status = sulfur_window_set_application_icon(window, NULL);
+        }
+        sulfur_graphics_target *target = NULL;
+        if (status == SULFUR_STATUS_SUCCESS) status = sulfur_window_frame_begin(window, &target);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_graphics_clear(target, (sulfur_graphics_color){.blue = .25f, .alpha = 1.f});
+            const sulfur_status end = sulfur_window_frame_end(window);
+            if (status == SULFUR_STATUS_SUCCESS) status = end;
+        }
+        if (status == SULFUR_STATUS_SUCCESS) status = sulfur_event_loop_poll(loop);
+        if (status == SULFUR_STATUS_SUCCESS) status = sulfur_event_loop_dispatch(loop, 0U, NULL);
+    }
+    sulfur_image_destroy(image);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        puts("Wayland application icon set, replaced, and cleared");
+    }
+    return status;
+}
+
 static sulfur_status test_decoration_modes(sulfur_window_context *context)
 {
     const sulfur_window_decoration_mode modes[] = {SULFUR_WINDOW_DECORATION_NONE,
@@ -81,6 +124,9 @@ static sulfur_status test_decoration_modes(sulfur_window_context *context)
         config.decoration_mode = modes[i];
         config.maximized = modes[i] == SULFUR_WINDOW_DECORATION_LIBDECOR;
         status = sulfur_window_create(context, &config, &windows[i]);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = test_application_icon(loop, windows[i]);
+        }
         sulfur_window_info actual, requested;
         if (status == SULFUR_STATUS_SUCCESS) {
             status = sulfur_window_get_requested_info(windows[i], &requested);

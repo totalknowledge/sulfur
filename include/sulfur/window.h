@@ -254,6 +254,7 @@ sulfur_status sulfur_window_get_requested_info(const sulfur_window *window,
                                                sulfur_window_info *info);
 sulfur_status sulfur_window_set_title(sulfur_window *window, const char *title);
 sulfur_status sulfur_window_set_title_icon(sulfur_window *window, const sulfur_image *image);
+sulfur_status sulfur_window_set_application_icon(sulfur_window *window, const sulfur_image *image);
 sulfur_status sulfur_window_set_resizable(sulfur_window *window, bool resizable);
 sulfur_status sulfur_window_set_size_limits(sulfur_window *window,
                                              uint32_t min_width, uint32_t min_height,

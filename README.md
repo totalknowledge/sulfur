@@ -133,8 +133,9 @@ The Bazel toolchain selects Clang through `.bazelrc`. To build with GCC instead,
 
 Bazel retrieves the pinned Vulkan SDK, parsers and scripting runtimes. A
 full Linux x86-64 build uses a C23 compiler, binutils, Python 3, `xxd`,
-`wayland-scanner`, Wayland protocols with stable tablet and cursor shape
-support, and Wayland, xkbcommon, libdecor, and seccomp development packages.
+`wayland-scanner`, Wayland protocols with stable tablet, cursor shape, and
+XDG toplevel icon support, and Wayland, xkbcommon, libdecor, and seccomp
+development packages.
 Install a Vulkan loader and driver and the libcurl runtime for execution.
 The X3D unit tests use DejaVu Serif from the system fonts package
 (`fonts-dejavu-core` on Debian and Ubuntu). Build native Math independently
@@ -949,7 +950,9 @@ FBX parsing uses ufbx v0.23.1, copyright Samuli Raivio, under the MIT license. T
 
 ## UI buttons
 
-`//:sulfur_ui` registers buttons, checkboxes, sliders, radio buttons, and switches as independent controls through [include/sulfur/ui.h](include/sulfur/ui.h). The UI context borrows Event and optionally Input and Graphics. Each control has a stable ID within its context and can be destroyed individually. Shared operations set bounds, visibility, enabled state, stacking, navigation order, hit testing, input participation, focusability, and accessibility. Use `sulfur_ui_control_measure` to get the constrained preferred size. Setting either dimension to zero requests its preferred size.
+`//:sulfur_ui` registers labels, buttons, checkboxes, sliders, radio buttons, and switches as independent controls through [include/sulfur/ui.h](include/sulfur/ui.h). The UI context borrows Event and optionally Input and Graphics. Each control has a stable ID within its context and can be destroyed individually. Shared operations set bounds, visibility, enabled state, stacking, navigation order, hit testing, input participation, focusability, and accessibility. Use `sulfur_ui_control_measure` to get the constrained preferred size. Setting either dimension to zero requests its preferred size.
+
+Create a static label with `sulfur_ui_label_create` and set its text with `sulfur_ui_control_set_text`. The returned control uses shared sizing, pane layout, alignment, styles, and optional image content. Labels skip focus and hit testing by default and expose `SULFUR_UI_ROLE_LABEL` with the displayed text as their default accessible name. Use `sulfur_ui_label_destroy` for early removal or let the UI context clean up its labels.
 
 Visual stacking uses `sulfur_ui_control_set_stacking`. Tab and controller navigation use `sulfur_ui_control_set_navigation_order` with lower values first and registration order for ties. Navigation skips hidden, disabled, unfocusable, and input-disabled controls. `sulfur_ui_control_set_hit_testable` controls geometry queries independently of input participation. A control that participates in hit tests and has input disabled can be returned by `sulfur_ui_hit_test` and lets pointer input reach eligible controls behind it.
 
@@ -3251,6 +3254,8 @@ Compare decorations with `bazel run //examples/window:window -- --native`, `--su
 `sulfur_window_config.decoration_mode` accepts `AUTO`, `LIBDECOR`, `SULFUR`, and `NONE` under the `SULFUR_WINDOW_DECORATION_` prefix. `AUTO` and `LIBDECOR` both prefer native decorations and can fall back to Sulfur-rendered Vulkan decorations. An explicit mode takes precedence over `decorated`. Automatic with `decorated = false` keeps the borderless request. The Wayland compositor has final authority over server decorations. `app_id` selects the Wayland application ID at creation.
 
 Native mode negotiates compositor decorations when the compositor supports `xdg-decoration`. Otherwise it uses libdecor's standard initialization and plugin selection. Sulfur checks for client frame activity before presenting. Requested policy and effective provider are available through `sulfur_window_get_requested_info` and `sulfur_window_get_info`. Fullscreen can suppress decorations.
+
+Use `sulfur_window_set_application_icon` to supply a compositor icon for a native window through Wayland's `xdg-toplevel-icon-v1`. It copies straight-alpha sRGB RGBA8 pixels and centers rectangular images on a transparent square. Pass `NULL` to restore the compositor's default icon. The change takes effect on the next surface commit, normally when the window presents. The API returns `SULFUR_STATUS_UNSUPPORTED` when the compositor or active decoration backend lacks the required support. Desktop launchers use the desktop entry associated with `app_id`. Sulfur-drawn title bars use `sulfur_window_set_title_icon`.
 
 Building the Linux Window library uses the system `libdecor-0` development headers discovered through pkg-config. The runtime library is optional. Sulfur reports backend startup failures and the selection of the Vulkan fallback. Graphics allocation and presentation errors propagate to the caller.
 

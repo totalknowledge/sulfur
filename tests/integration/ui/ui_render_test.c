@@ -128,6 +128,36 @@ int main(void)
         .context_id = 55U, .width = 160.0, .height = 100.0,
     };
     if (status == SULFUR_STATUS_SUCCESS) status = sulfur_ui_context_create(&config, &ui);
+    sulfur_ui_control *label = NULL;
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_ui_label_create(ui, &label);
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_ui_control_set_text(label, "Ready");
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_ui_control_set_bounds(label, (sulfur_ui_rect){5, 60, 95, 35});
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        sulfur_ui_style style;
+        sulfur_ui_style_init(&style, SULFUR_UI_STYLE_FLAT);
+        style.states[SULFUR_UI_VISUAL_NORMAL] = (sulfur_ui_style_override){
+            .fields = SULFUR_UI_STYLE_TEXT, .values.text = {1, 0, 0, 1},
+        };
+        status = sulfur_ui_control_set_style(label, &style);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) status = frame(ui, target, 1.0);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        uint8_t pixels[160 * 100 * 4];
+        status = sulfur_graphics_target_read_rgba8(target, pixels, sizeof(pixels));
+        size_t ink = 0;
+        for (size_t y = 60; status == SULFUR_STATUS_SUCCESS && y < 95; ++y) {
+            for (size_t x = 5; x < 100; ++x) {
+                const uint8_t *pixel = pixels + (y * 160 + x) * 4;
+                ink += pixel[0] > 200 && pixel[1] < 40 && pixel[2] < 40 && pixel[3] > 180;
+            }
+        }
+        if (status == SULFUR_STATUS_SUCCESS && (ink < 15 || ink > 500)) {
+            status = SULFUR_STATUS_INITIALIZATION_FAILED;
+        }
+    }
+    sulfur_ui_label_destroy(label);
     if (status == SULFUR_STATUS_SUCCESS) status = sulfur_ui_button_create(ui, &button);
     if (status == SULFUR_STATUS_SUCCESS) status = sulfur_ui_button_set_bounds(button,
         (sulfur_ui_rect){20.0, 20.0, 80.0, 40.0});

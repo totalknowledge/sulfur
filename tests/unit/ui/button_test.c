@@ -700,6 +700,45 @@ static void test_layout_control_hit_and_modal(void **state)
     sulfur_pane_destroy(child);
 }
 
+static void test_static_label(void **state)
+{
+    fixture *test = *state;
+    sulfur_ui_control *label = NULL;
+    assert_int_equal(sulfur_ui_label_create(test->ui, &label), SULFUR_STATUS_SUCCESS);
+    char text[] = "Read-only status";
+    assert_int_equal(sulfur_ui_control_set_text(label, text), SULFUR_STATUS_SUCCESS);
+    text[0] = 'X';
+    double width, height;
+    assert_int_equal(sulfur_ui_control_measure(label, &width, &height), SULFUR_STATUS_SUCCESS);
+    assert_true(width > 0 && height > 0);
+    assert_int_equal(sulfur_ui_control_set_bounds(label, (sulfur_ui_rect){10, 10, 100, 40}),
+        SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_control_set_stacking(label, 100), SULFUR_STATUS_SUCCESS);
+    sulfur_ui_control *hit = NULL;
+    assert_int_equal(sulfur_ui_hit_test(test->ui, 20, 20, &hit), SULFUR_STATUS_SUCCESS);
+    assert_ptr_equal(hit, sulfur_ui_button_control(test->first));
+    assert_int_equal(sulfur_ui_focus_control(test->ui, label, true), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_ui_control_activate(label), SULFUR_STATUS_INVALID_ARGUMENT);
+    sulfur_ui_accessibility info;
+    assert_int_equal(sulfur_ui_control_get_accessibility(label, &info), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(info.role, SULFUR_UI_ROLE_LABEL);
+    assert_false(info.can_activate);
+    assert_true(info.enabled && info.visible);
+    assert_string_equal(info.name, "Read-only status");
+    assert_int_equal(sulfur_ui_control_set_text(label, "Ready"), SULFUR_STATUS_SUCCESS);
+    double shorter, next_height;
+    assert_int_equal(sulfur_ui_control_measure(label, &shorter, &next_height), SULFUR_STATUS_SUCCESS);
+    assert_true(shorter < width && next_height == height);
+    assert_int_equal(sulfur_ui_control_get_accessibility(label, &info), SULFUR_STATUS_SUCCESS);
+    assert_string_equal(info.name, "Ready");
+    assert_int_equal(sulfur_ui_control_set_accessibility(label, "Readiness", NULL), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_control_get_accessibility(label, &info), SULFUR_STATUS_SUCCESS);
+    assert_string_equal(info.name, "Readiness");
+    sulfur_ui_label_destroy(label);
+    assert_int_equal(sulfur_ui_hit_test(test->ui, 20, 20, &hit), SULFUR_STATUS_SUCCESS);
+    assert_ptr_equal(hit, sulfur_ui_button_control(test->first));
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
@@ -707,6 +746,7 @@ int main(void)
         cmocka_unit_test_setup_teardown(test_layout_control_hit_and_modal, setup, teardown),
         cmocka_unit_test_setup_teardown(test_common_controls_and_navigation, setup, teardown),
         cmocka_unit_test_setup_teardown(test_passive_control, setup, teardown),
+        cmocka_unit_test_setup_teardown(test_static_label, setup, teardown),
         cmocka_unit_test_setup_teardown(test_capture_ownership_and_destruction, setup, teardown),
         cmocka_unit_test_setup_teardown(test_destroy_from_hit_callback, setup, teardown),
         cmocka_unit_test_setup_teardown(test_pointer_capture_and_activation, setup, teardown),

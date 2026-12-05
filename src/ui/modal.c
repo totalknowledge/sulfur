@@ -1548,15 +1548,10 @@ static sulfur_status modal_label(sulfur_ui_modal *modal, sulfur_pane *pane, cons
         grip->resize = resize;
         control = &grip->binary.control;
     } else {
-        sulfur_ui_button *button = NULL;
-        status = sulfur_ui_button_create(modal->context, &button);
+        status = sulfur_ui_label_create(modal->context, &control);
         if (status != SULFUR_STATUS_SUCCESS) {
             return status;
         }
-        control = sulfur_ui_button_control(button);
-        control->role = SULFUR_UI_ROLE_GENERIC;
-        control->accepts_input = false;
-        control->hit_testable = false;
     }
     control->focusable = false;
     sulfur_ui_style style;

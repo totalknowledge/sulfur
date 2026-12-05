@@ -25,6 +25,7 @@ LICENSES = {
     "sulfur": "Sulfur-LICENSE",
     "vulkan": "Vulkan-SDK-LICENSE",
     "apache": "Vulkan-Headers-Apache-2.0",
+    "xdg_toplevel_icon": "xdg-toplevel-icon-LICENSE",
     "ufbx": "ufbx-LICENSE",
     "cgltf": "cgltf-LICENSE",
     "meshoptimizer": "meshoptimizer-LICENSE",
@@ -75,6 +76,8 @@ class Configuration:
     @property
     def notices(self):
         names = ["sulfur", "vulkan", "apache"]
+        if "window" in self.libraries:
+            names.append("xdg_toplevel_icon")
         if "format" in self.libraries:
             names.extend(("ufbx", "cgltf", "expat", "meshoptimizer", "draco", "webp", "webp_patents", "lcms", "zstd",
                           "libaom", "libaom_patents", "libaom_fastfeat", "libaom_vector", "libwebm", "libwebm_patents",

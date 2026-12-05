@@ -107,7 +107,7 @@ SDK_LIBRARIES = {
     },
     "window": {
         "owners": [":sulfur_window"],
-        "requires": ["graphics", "compute", "math", "core"],
+        "requires": ["graphics", "format", "compute", "math", "core"],
         "linkopts": ["-l:libvulkan.so.1", "-lwayland-client", "-lxkbcommon", "-ldl", "-lm"],
         "symbol": "sulfur_window_context_create",
     },
