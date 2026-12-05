@@ -1,21 +1,210 @@
-#include <sulfur/audio/binaural.h>
-#include <sulfur/audio/post.h>
-
 #include <math.h>
-#include <setjmp.h>
-#include <stdarg.h>
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
-#include <string.h>
-
-#include <cmocka.h>
 
 enum {
     SAMPLE_RATE = 48000,
     BLOCK_FRAMES = 256,
-    BINAURAL_FRAMES = 2048,
+    REFERENCE_BLOCKS = 24,
+    REFERENCE_CHANNELS = 12,
 };
+
+typedef enum reference_input {
+    REFERENCE_BED,
+    REFERENCE_OBJECT,
+    REFERENCE_AMBISONICS,
+    REFERENCE_BINAURAL,
+    REFERENCE_LOUDNESS,
+    REFERENCE_LIMITER,
+} reference_input;
+
+typedef struct reference_case {
+    const char *name;
+    reference_input input;
+    uint32_t input_channels, output_channels, source_channel;
+    float position[3];
+    double tolerance;
+    bool require_match;
+    double expected[REFERENCE_CHANNELS];
+} reference_case;
+
+static const reference_case reference_cases[] = {
+    {"7.1.4 bed identity", REFERENCE_BED, 12, 12, 0, {0}, 1e-6, true,
+     {0.03125, 0.0625, 0.09375, 0.125, 0.15625, 0.1875, 0.21875, 0.25, 0.28125, 0.3125, 0.34375, 0.375}},
+    {"7.1.4 to 7.1.2 fold-down", REFERENCE_BED, 12, 10, 0, {0}, 5e-5, true,
+     {0.03125, 0.0625, 0.09375, 0.125, 0.15625, 0.1875, 0.21875, 0.25, 0.52431798, 0.577665031}},
+    {"Front-center object", REFERENCE_OBJECT, 1, 12, 0, {0, 0, 1}, 1e-6, true, {0, 0, 0.125}},
+    {"Object at distance 0", REFERENCE_OBJECT, 1, 12, 0, {70, 20, 0}, 1e-6, false,
+     {0.0213884078, 0.0213884078, 0.0213884078, 0, 0.0213884078, 0.0213884078, 0.0213884097,
+      0.0213884097, 0.0557287037, 0.0557287037, 0.0557287037, 0.0557287037}},
+    {"Object at distance 0.5", REFERENCE_OBJECT, 1, 12, 0, {40, 10, 0.5f}, 1e-6, false,
+     {0.0885022208, 0.0247192997, 0.0247192997, 0, 0.0391777046, 0.0247192997, 0.0247193016,
+      0.0247193016, 0.0482174419, 0.0189221017, 0.0161133576, 0.0161133576}},
+    {"Object at distance 0.7", REFERENCE_OBJECT, 1, 12, 0, {40, 10, 0.7f}, 1e-6, false,
+     {0.0984157398, 0.0173562169, 0.0277755931, 0, 0.0368365385, 0.00927523617, 0.0125798425,
+      0.00794736575, 0.054129336, 0.0125528909, 0.00898058619, 0.00583408913}},
+    {"Object at distance 0.95", REFERENCE_OBJECT, 1, 12, 0, {40, 10, 0.95f}, 1e-6, false,
+     {0.109011002, 0.00216822792, 0.00551425805, 0, 0.0223848056, 0.00089994102, 0.00134324795,
+      0.000743807293, 0.0563369282, 0.00513939932, 0.00122589886, 0.00069427985}},
+    {"First-order Ambisonics W", REFERENCE_AMBISONICS, 4, 12, 0, {0}, 1e-6, false,
+     {0.0191562437, 0.0191574246, 0.017554136, 0, 0.0243598316, 0.0243600402, 0.0285714585,
+      0.028569445, 0.0222046468, 0.022203356, 0.0222416315, 0.0222421158}},
+    {"First-order Ambisonics X", REFERENCE_AMBISONICS, 4, 12, 3, {0}, 1e-6, false,
+     {0.0254581515, 0.0254582185, 0.0307709128, 0, 0.00412420137, 0.00412095105, -0.04654295,
+      -0.0465410016, 0.0217506699, 0.0217506029, -0.0218037814, -0.0218034796}},
+    {"Binaural left impulse", REFERENCE_BINAURAL, 1, 2, 0, {60, 0, 1}, 1e-6, false, {0.14221914, 0.0226497351}},
+    {"Binaural right impulse", REFERENCE_BINAURAL, 1, 2, 0, {-60, 0, 1}, 1e-6, false, {0.022667867, 0.142224556}},
+    {"Binaural center impulse", REFERENCE_BINAURAL, 1, 2, 0, {0, 0, 1}, 1e-6, false, {0.0946183093, 0.0946169119}},
+    {"Loudness gain from -18 to -24 LUFS", REFERENCE_LOUDNESS, 2, 2, 0, {0}, 1e-6, true, {0.0626484007, 0}},
+    {"Limiter at -1 dBTP", REFERENCE_LIMITER, 2, 2, 0, {0}, 1e-3, true, {0.891250908, 0}},
+};
+
+static float reference_sample(const reference_case *fixture, uint32_t channel, size_t frame)
+{
+    if (fixture->input == REFERENCE_BED) {
+        return (float)(channel + 1U) / 32.0f;
+    }
+    if (channel != fixture->source_channel) {
+        return 0.0f;
+    }
+    if (fixture->input == REFERENCE_BINAURAL) {
+        return frame == 4U * BLOCK_FRAMES ? 0.125f : 0.0f;
+    }
+    if (fixture->input == REFERENCE_LIMITER) {
+        return (float)(1.5 * sin(6.2831853071795864769 * 1000.0 * (double)frame / SAMPLE_RATE));
+    }
+    return 0.125f;
+}
+
+static void observe_reference(const reference_case *fixture, uint32_t block, const float *output, double *values)
+{
+    for (uint32_t channel = 0; channel < fixture->output_channels; ++channel) {
+        const float *plane = output + channel * BLOCK_FRAMES;
+        if (fixture->input == REFERENCE_BINAURAL && block >= 4U) {
+            for (size_t frame = 0; frame < BLOCK_FRAMES; ++frame) {
+                values[channel] += (double)plane[frame] * plane[frame];
+            }
+            if (block + 1U == REFERENCE_BLOCKS) {
+                values[channel] = sqrt(values[channel]);
+            }
+        } else if (fixture->input == REFERENCE_LIMITER && block >= 16U) {
+            for (size_t frame = 0; frame < BLOCK_FRAMES; ++frame) {
+                values[channel] = fmax(values[channel], fabs(plane[frame]));
+            }
+        } else if (block + 1U == REFERENCE_BLOCKS) {
+            values[channel] = plane[BLOCK_FRAMES - 1U];
+        }
+    }
+}
+
+#if defined(SULFUR_CAPTURE_OAR_REFERENCE)
+#include "oar.h"
+
+static void check_oar(int status)
+{
+    if (status != ck_oar_ok) {
+        fprintf(stderr, "Reference OAR returned %d\n", status);
+        exit(EXIT_FAILURE);
+    }
+}
+
+static void capture_oar(const reference_case *fixture, double *values)
+{
+    const bool binaural = fixture->input == REFERENCE_BINAURAL;
+    const oar_layout_t layout = binaural ? ck_oar_layout_binaural :
+        fixture->output_channels == 12U ? ck_oar_layout_714 :
+        fixture->output_channels == 10U ? ck_oar_layout_712 : ck_oar_layout_stereo;
+    const oar_config_t config = {.target_layout = layout, .samples_per_channel = BLOCK_FRAMES,
+                                 .sampling_rate = SAMPLE_RATE};
+    oar_t *oar = oar_create(&config);
+    if (oar == NULL) {
+        fprintf(stderr, "Could not create reference OAR for %s\n", fixture->name);
+        exit(EXIT_FAILURE);
+    }
+    const int group = oar_add_audio_group(oar);
+    if (group < 0) {
+        check_oar(group);
+    }
+    const bool object = fixture->input == REFERENCE_OBJECT || binaural;
+    oar_audio_element_config_t element = {.type = ck_channel_based,
+        .cbc.layout = fixture->input == REFERENCE_BED ? ck_oar_layout_714 : ck_oar_layout_stereo};
+    if (object) {
+        element.type = ck_object_based;
+        element.obc.num_objects = 1;
+        element.parameters.flags = def_parameter_set_flag_iamf_element_rendering_config;
+        element.parameters.element_rendering_config.headphones_rendering_mode = ck_world_locked;
+        element.parameters.element_rendering_config.binaural_filter_profile = ck_direct;
+    } else if (fixture->input == REFERENCE_AMBISONICS) {
+        element.type = ck_scene_based;
+        element.sbc.order = ck_oar_1oa;
+    }
+    check_oar(oar_add_audio_element(oar, (uint32_t)group, 0, &element));
+    if (oar_get_number_of_audio_element_channels(oar, 0) != fixture->input_channels ||
+        oar_get_number_of_output_channels(oar) != fixture->output_channels) {
+        fprintf(stderr, "Unexpected reference OAR channel count for %s\n", fixture->name);
+        exit(EXIT_FAILURE);
+    }
+    const bool loudness = fixture->input == REFERENCE_LOUDNESS;
+    const bool limiter = fixture->input == REFERENCE_LIMITER;
+    check_oar(oar_enable_loudness_processor(oar, loudness));
+    check_oar(oar_enable_limiter(oar, limiter));
+    if (loudness) {
+        check_oar(oar_set_loudness(oar, (uint32_t)group, -18.0f, -24.0f));
+    }
+    if (limiter) {
+        check_oar(oar_set_limiter_threshold(oar, -1.0f));
+    }
+    const oar_metadata_t metadata = {.type = ck_metadata_object_positions, .duration = BLOCK_FRAMES,
+        .object_positions = {.param_type = ck_param_constant, .position_type = ck_polar, .num_objects = 1,
+            .polar_positions = {{fixture->position[0], fixture->position[1], fixture->position[2]}}}};
+    float samples[REFERENCE_CHANNELS * BLOCK_FRAMES], rendered[REFERENCE_CHANNELS * BLOCK_FRAMES];
+    oar_audio_block_t input = {.data = samples, .channels = fixture->input_channels, .samples_per_channel = BLOCK_FRAMES};
+    oar_audio_block_t output = {.data = rendered, .channels = fixture->output_channels, .samples_per_channel = BLOCK_FRAMES};
+    for (uint32_t block = 0; block < REFERENCE_BLOCKS; ++block) {
+        for (uint32_t channel = 0; channel < fixture->input_channels; ++channel) {
+            for (size_t frame = 0; frame < BLOCK_FRAMES; ++frame) {
+                samples[channel * BLOCK_FRAMES + frame] = reference_sample(fixture, channel, block * BLOCK_FRAMES + frame);
+            }
+        }
+        if (object) {
+            check_oar(oar_update_audio_element_metadata(oar, 0, &metadata));
+        }
+        check_oar(oar_update_audio_element_data(oar, 0, &input));
+        check_oar(oar_render(oar, &output));
+        observe_reference(fixture, block, rendered, values);
+    }
+    oar_destroy(oar);
+}
+
+int main(void)
+{
+    for (size_t index = 0; index < sizeof(reference_cases) / sizeof(reference_cases[0]); ++index) {
+        const reference_case *fixture = &reference_cases[index];
+        double values[REFERENCE_CHANNELS] = {0};
+        capture_oar(fixture, values);
+        printf("%s", fixture->name);
+        for (uint32_t channel = 0; channel < fixture->output_channels; ++channel) {
+            printf(" %.9g", values[channel]);
+        }
+        putchar('\n');
+    }
+    return EXIT_SUCCESS;
+}
+
+#else
+#include <sulfur/audio/binaural.h>
+#include <sulfur/audio/post.h>
+
+#include <setjmp.h>
+#include <stdarg.h>
+#include <string.h>
+
+#include <cmocka.h>
+
+enum { BINAURAL_FRAMES = 2048 };
 
 static const double pi = 3.14159265358979323846;
 
@@ -539,6 +728,103 @@ static void test_true_peak_ceiling(void **state)
     }
 }
 
+static void render_reference_case(const reference_case *fixture, double *values)
+{
+    const bool binaural = fixture->input == REFERENCE_BINAURAL;
+    const bool object = fixture->input == REFERENCE_OBJECT || binaural;
+    sulfur_audio_layout output = standard_layout(fixture->output_channels == 12U ? SULFUR_AUDIO_LAYOUT_7_1_4 :
+        fixture->output_channels == 10U ? SULFUR_AUDIO_LAYOUT_7_1_2 : SULFUR_AUDIO_LAYOUT_STEREO);
+    sulfur_audio_format input = {.sample_type = SULFUR_AUDIO_SAMPLE_F32, .layout = SULFUR_AUDIO_PLANAR,
+                                  .sample_rate = SAMPLE_RATE, .channel_count = fixture->input_channels};
+    if (fixture->input == REFERENCE_BED) {
+        const sulfur_audio_layout source = standard_layout(SULFUR_AUDIO_LAYOUT_7_1_4);
+        assert_int_equal(sulfur_audio_layout_fill_format(&source, &input), SULFUR_STATUS_SUCCESS);
+    } else if (object) {
+        input.channels[0] = C;
+    } else if (fixture->input != REFERENCE_AMBISONICS) {
+        assert_int_equal(sulfur_audio_layout_fill_format(&output, &input), SULFUR_STATUS_SUCCESS);
+    }
+    const size_t frames = REFERENCE_BLOCKS * BLOCK_FRAMES;
+    float *samples = malloc(fixture->input_channels * frames * sizeof(*samples));
+    assert_non_null(samples);
+    for (uint32_t channel = 0; channel < fixture->input_channels; ++channel) {
+        for (size_t frame = 0; frame < frames; ++frame) {
+            samples[channel * frames + frame] = reference_sample(fixture, channel, frame);
+        }
+    }
+    sulfur_audio_sound *sound = planar_sound(&input, samples, frames);
+    free(samples);
+    sulfur_audio_element *element;
+    if (object) {
+        assert_int_equal(sulfur_audio_element_create_object_based(sound, &element), SULFUR_STATUS_SUCCESS);
+        const sulfur_audio_polar position = {fixture->position[0], fixture->position[1], fixture->position[2]};
+        assert_int_equal(sulfur_audio_element_set_position(element, &position), SULFUR_STATUS_SUCCESS);
+    } else if (fixture->input == REFERENCE_AMBISONICS) {
+        assert_int_equal(sulfur_audio_element_create_scene_based(sound, SULFUR_AUDIO_AMBISONICS_SN3D, &element),
+                         SULFUR_STATUS_SUCCESS);
+    } else {
+        assert_int_equal(sulfur_audio_element_create_channel_based(sound, &element), SULFUR_STATUS_SUCCESS);
+    }
+    sulfur_audio_renderer *renderer;
+    sulfur_audio_hrtf *hrtf = NULL;
+    if (binaural) {
+        const sulfur_audio_spherical_head head = sulfur_audio_spherical_head_default();
+        assert_int_equal(sulfur_audio_hrtf_create_spherical_head(&head, SAMPLE_RATE, &hrtf), SULFUR_STATUS_SUCCESS);
+        const sulfur_audio_binaural_desc desc = {.hrtf = hrtf, .order = 3};
+        assert_int_equal(sulfur_audio_renderer_create_binaural(&desc, SAMPLE_RATE, 1, &renderer), SULFUR_STATUS_SUCCESS);
+    } else {
+        assert_int_equal(sulfur_audio_renderer_create(&output, SAMPLE_RATE, 1, &renderer), SULFUR_STATUS_SUCCESS);
+    }
+    sulfur_audio_post_processing post = sulfur_audio_post_processing_default();
+    post.normalize_loudness = fixture->input == REFERENCE_LOUDNESS;
+    post.program_loudness_lufs = -18.0;
+    post.target_loudness_lufs = -24.0;
+    post.limit = fixture->input == REFERENCE_LIMITER;
+    post.limiter.threshold_dbtp = -1.0;
+    assert_int_equal(sulfur_audio_renderer_set_post_processing(renderer, &post), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_audio_renderer_add(renderer, element), SULFUR_STATUS_SUCCESS);
+    float rendered[REFERENCE_CHANNELS * BLOCK_FRAMES];
+    for (uint32_t block = 0; block < REFERENCE_BLOCKS; ++block) {
+        render_block(renderer, (uint64_t)block * BLOCK_FRAMES, rendered, BLOCK_FRAMES);
+        observe_reference(fixture, block, rendered, values);
+    }
+    sulfur_audio_renderer_destroy(renderer);
+    sulfur_audio_hrtf_destroy(hrtf);
+    sulfur_audio_element_destroy(element);
+    sulfur_audio_sound_destroy(sound);
+}
+
+static void test_oar_reference_output(void **state)
+{
+    (void)state;
+    const char *strict_env = getenv("SULFUR_OAR_REQUIRE_MATCH");
+    const bool strict = strict_env != NULL && strcmp(strict_env, "1") == 0;
+    size_t failures = 0;
+    for (size_t index = 0; index < sizeof(reference_cases) / sizeof(reference_cases[0]); ++index) {
+        const reference_case *fixture = &reference_cases[index];
+        double values[REFERENCE_CHANNELS] = {0};
+        render_reference_case(fixture, values);
+        double maximum = 0.0;
+        uint32_t worst = 0;
+        for (uint32_t channel = 0; channel < fixture->output_channels; ++channel) {
+            assert_true(isfinite(values[channel]));
+            const double delta = fabs(values[channel] - fixture->expected[channel]);
+            if (delta > maximum) {
+                maximum = delta;
+                worst = channel;
+            }
+        }
+        const bool matches = maximum <= fixture->tolerance;
+        print_message("%s  %s  max delta %.9g  channel %u  Sulfur %.9g  OAR %.9g\n",
+            fixture->name, matches ? "MATCH" : "DIFFERS", maximum,
+            worst + 1U, values[worst], fixture->expected[worst]);
+        if (!matches && (fixture->require_match || strict)) {
+            ++failures;
+        }
+    }
+    assert_int_equal(failures, 0);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
@@ -552,6 +838,8 @@ int main(void)
         cmocka_unit_test(test_mix_linearity),
         cmocka_unit_test(test_ebu_loudness_cases),
         cmocka_unit_test(test_true_peak_ceiling),
+        cmocka_unit_test(test_oar_reference_output),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);
 }
+#endif

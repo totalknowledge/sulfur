@@ -4530,9 +4530,50 @@ implemented and the X3D adapter is planned.
 
 ### OAR reference validation
 
-`//tests/unit/audio:oar_validation_test` checks the renderer against
-properties that OAR v1.0.0 states. It does not compare against OAR output
-files, because Sulfur ships no reference audio. The checks are:
+`//tests/unit/audio:oar_validation_test` compares Sulfur against numerical
+outputs captured from the [AOMedia OAR reference renderer](https://github.com/AOMediaCodec/oar/tree/fd429b5bfb4dc0b138bca76d47ea8e6c6482e3a4)
+at commit `fd429b5bfb4dc0b138bca76d47ea8e6c6482e3a4`. Both renderers use the
+same synthetic 48 kHz inputs in 256-frame blocks. The test stores only the
+observed channel values. No reference audio files or renderer dependencies
+are needed for a normal test run.
+
+| Reference comparison | Measurement |
+| --- | --- |
+| 7.1.4 bed identity and 7.1.2 fold-down | Steady sample per output channel. The fold-down tolerance is 0.00005 to allow the rounding from the published 0.707 coefficient. |
+| Object placement and distance | Steady sample per speaker at the listener origin, off-axis at distances 0.5, 0.7, and 0.95, and front-center at distance 1. |
+| First-order Ambisonics | Steady sample per speaker for separate ACN/SN3D W and X inputs. |
+| Binaural objects | Per-ear L2 norm of left, right, and center impulse responses. OAR uses its own filter set and Sulfur uses its spherical-head HRTF. |
+| Loudness and limiter | Steady gain for -18 to -24 LUFS and the steady sample peak of a 1 kHz tone limited at -1 dBTP. |
+
+The default suite requires agreement for bed identity, height fold-down,
+front-center placement, loudness gain, and the limiter peak within their
+declared tolerances. It reports the speaker or ear with the largest difference
+for every case, including the current differences in object distance panning,
+Ambisonics decoding, and binaural response. Set
+`--test_env=SULFUR_OAR_REQUIRE_MATCH=1` to fail on differences in any fixture.
+
+```bash
+bazel test //tests/unit/audio:oar_validation_test --test_output=all
+```
+
+To regenerate the reference measurements, copy
+`tests/unit/audio/oar_validation_test.c` into a temporary checkout of the
+pinned OAR revision as `sulfur_oar_capture.c`. Add a temporary Bazel target to
+the OAR checkout's root `BUILD.bazel`, using its existing `cc_binary` load,
+and run `bazel run //:sulfur_oar_capture` with the default OAR build options
+(binaural enabled, Ambisonics LFE disabled).
+
+```starlark
+cc_binary(
+    name = "sulfur_oar_capture",
+    srcs = ["sulfur_oar_capture.c"],
+    defines = ["SULFUR_CAPTURE_OAR_REFERENCE"],
+    deps = [":oar"],
+)
+```
+
+The suite also checks these properties from the specification and EBU
+loudness tests.
 
 | OAR property | What the test verifies |
 | --- | --- |
