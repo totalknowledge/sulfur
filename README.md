@@ -1304,6 +1304,15 @@ authored settings. Built-in lighting and shadow passes still use their own shade
 interfaces. A null override removes the local binding, and material variants can
 inherit the base mesh's binding.
 
+Use `sulfur_graphics_scene_renderer_set_occurrence_shader` to override the visible
+surface shader for one occurrence and zero-based mesh section. The renderer
+stores the binding locally using the occurrence's current mesh ID. The binding
+applies when that occurrence uses the assigned mesh and section, including both
+sides of a split section. Pass `NULL` to clear the binding, even if the occurrence
+has switched meshes. Assignments and removals take effect on the next draw and
+require no additional prepare call. Occurrences still share geometry, and the
+Scene renderer uses the authored material for shadow casting.
+
 Use `sulfur_graphics_draw_post_process` to write into a destination viewport.
 Pass the completed texture of another offscreen target or an ordinary sampled
 texture. Chain effects by alternating between targets. The destination must be
@@ -1340,11 +1349,11 @@ mask of premultiplied input textures, and `metadata.z` is the texture count.
 Produce premultiplied output using the target's encoding.
 
 Shader creation consumes SPIR-V immediately. Draws copy tint, parameters and
-bindings. Meshes retain attached shader programs and borrow their textures.
-Keep borrowed textures alive while bound. Invalidate retained panes when their
-draw parameters or mesh shader bindings change. Destroy a shader after clearing
-its mesh bindings and dropping retained pane references. Shader layout and Vulkan
-pipeline compatibility follow the [Khronos Vulkan specification](https://docs.vulkan.org/spec/latest/chapters/pipelines.html).
+bindings. Meshes and Scene renderers retain attached shader programs and borrow
+their textures. Keep borrowed textures alive while bound. Invalidate retained
+panes when their draw parameters or shader bindings change. Destroy a shader
+after clearing its bindings and dropping recorded draw references. Shader layout
+and Vulkan pipeline compatibility follow the [Khronos Vulkan specification](https://docs.vulkan.org/spec/latest/chapters/pipelines.html).
 
 ### Spatial shadows
 

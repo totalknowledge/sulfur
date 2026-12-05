@@ -19,7 +19,13 @@ struct occurrence_resource {
     sulfur_mat4f model;
 };
 
+struct occurrence_shader {
+    uint32_t occurrence, section, mesh;
+    sulfur_graphics_shader_material material;
+};
+
 struct scene_draw_item {
+    const sulfur_graphics_shader_material *shader;
     uint32_t occurrence, section;
     sulfur_coverage coverage;
     float depth;
@@ -47,6 +53,8 @@ struct sulfur_graphics_scene_renderer {
     uint32_t *mesh_order;
     uint64_t *mesh_revisions;
     struct occurrence_resource *occurrences;
+    struct occurrence_shader *shaders;
+    size_t shader_count, shader_capacity;
     uint32_t *occurrence_index, *visible;
     uint32_t occurrence_count, occurrence_slots, mesh_slots;
     bool *mesh_references;
@@ -104,6 +112,10 @@ static bool same_origin(sulfur_vec3d a, sulfur_vec3d b)
 
 static void release_storage(sulfur_graphics_scene_renderer *renderer)
 {
+    for (size_t i = 0; i < renderer->shader_count; ++i) {
+        graphics_shader_release_material(&renderer->shaders[i].material);
+    }
+    free(renderer->shaders);
     free(renderer->shadow_views);
     free(renderer->casters);
     free(renderer->items);
@@ -150,6 +162,66 @@ sulfur_status sulfur_graphics_scene_renderer_create(sulfur_graphics_context *con
     }
     ++context->scene_renderer_count;
     *out = renderer;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static size_t shader_lower_bound(const sulfur_graphics_scene_renderer *renderer, uint32_t occurrence, uint32_t section)
+{
+    size_t first = 0, last = renderer->shader_count;
+    while (first < last) {
+        const size_t middle = first + (last - first) / 2;
+        const struct occurrence_shader *entry = &renderer->shaders[middle];
+        if (entry->occurrence < occurrence || (entry->occurrence == occurrence && entry->section < section)) {
+            first = middle + 1;
+        } else {
+            last = middle;
+        }
+    }
+    return first;
+}
+
+sulfur_status sulfur_graphics_scene_renderer_set_occurrence_shader(sulfur_graphics_scene_renderer *renderer,
+    uint32_t occurrence, uint32_t section, const sulfur_graphics_shader_material *material)
+{
+    if (renderer == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
+    const size_t index = shader_lower_bound(renderer, occurrence, section);
+    const bool exists = index < renderer->shader_count && renderer->shaders[index].occurrence == occurrence &&
+        renderer->shaders[index].section == section;
+    if (material == NULL && exists) {
+        struct occurrence_shader *entry = &renderer->shaders[index];
+        graphics_shader_release_material(&entry->material);
+        --renderer->shader_count;
+        memmove(entry, entry + 1, (renderer->shader_count - index) * sizeof(*entry));
+        renderer->items_prepared = false;
+        return SULFUR_STATUS_SUCCESS;
+    }
+
+    uint32_t mesh;
+    sulfur_status status = sulfur_scene_instance_get_associations(renderer->instance, occurrence, &mesh, NULL, NULL);
+    if (status != SULFUR_STATUS_SUCCESS) return status;
+    const sulfur_scene_mesh *source = sulfur_scene_instance_mesh_resource(renderer->instance, mesh, NULL);
+    if (source == NULL || section >= source->geometry.section_count) return SULFUR_STATUS_INVALID_ARGUMENT;
+    if (material == NULL) return SULFUR_STATUS_SUCCESS;
+
+    status = graphics_shader_retain_material(renderer->context, material);
+    if (status != SULFUR_STATUS_SUCCESS) return status;
+    if (exists) {
+        graphics_shader_release_material(&renderer->shaders[index].material);
+    } else {
+        void *storage;
+        status = reserve(renderer->shaders, renderer->shader_count + 1, sizeof(*renderer->shaders),
+            &renderer->shader_capacity, &storage);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            graphics_shader_release_material(material);
+            return status;
+        }
+        renderer->shaders = storage;
+        struct occurrence_shader *entry = &renderer->shaders[index];
+        memmove(entry + 1, entry, (renderer->shader_count - index) * sizeof(*entry));
+        ++renderer->shader_count;
+    }
+    renderer->shaders[index] = (struct occurrence_shader){occurrence, section, mesh, *material};
+    renderer->items_prepared = false;
     return SULFUR_STATUS_SUCCESS;
 }
 
@@ -578,10 +650,18 @@ static sulfur_status build_items(sulfur_graphics_scene_renderer *renderer, const
         const uint32_t id = renderer->visible[i];
         if (!selected_mesh(renderer,id,filter)) continue;
         const sulfur_graphics_mesh *mesh = draw_mesh(renderer,id);
-        status = sulfur_scene_instance_get_render_transform(renderer->instance,id,camera->origin,&occurrence_resource(renderer,id)->model);
+        struct occurrence_resource *resource = occurrence_resource(renderer,id);
+        status = sulfur_scene_instance_get_render_transform(renderer->instance,id,camera->origin,&resource->model);
         if (status != SULFUR_STATUS_SUCCESS) return status;
-        const sulfur_mat4f model_view = sulfur_transform_compose_f32(camera->view,occurrence_resource(renderer,id)->model);
+        const sulfur_mat4f model_view = sulfur_transform_compose_f32(camera->view,resource->model);
+        size_t binding = shader_lower_bound(renderer, id, 0);
         for (uint32_t j = 0U; j < mesh->section_count; ++j) {
+            const sulfur_graphics_shader_material *shader = NULL;
+            if (binding < renderer->shader_count && renderer->shaders[binding].occurrence == id &&
+                renderer->shaders[binding].section == j) {
+                const struct occurrence_shader *entry = &renderer->shaders[binding++];
+                if (entry->mesh == resource->mesh) shader = &entry->material;
+            }
             const graphics_mesh_section *sides[] = {&mesh->sections[j], sulfur_graphics_mesh_back(mesh, j)};
             for (unsigned side = 0; side < 2 && sides[side] != NULL; ++side) {
                 const sulfur_coverage coverage = sides[side]->material.surface.coverage;
@@ -593,7 +673,7 @@ static sulfur_status build_items(sulfur_graphics_scene_renderer *renderer, const
                     depth = center.z;
                 }
                 renderer->items[renderer->stats.draw_sections++] = (struct scene_draw_item){
-                    id, j, coverage, depth, side != 0, graphics_material_transmits(&sides[side]->material),
+                    shader, id, j, coverage, depth, side != 0, shader == NULL && graphics_material_transmits(&sides[side]->material),
                 };
             }
         }
@@ -951,13 +1031,13 @@ sulfur_status sulfur_graphics_scene_renderer_draw(sulfur_graphics_scene_renderer
             .depth=depth,.deformer=occurrence_resource(renderer,id)->deformer};
         const sulfur_graphics_mesh *mesh = draw_mesh(renderer, id);
         size_t end = i + 1;
-        if (item.coverage != SULFUR_COVERAGE_BLENDED && mesh_draw.deformer == NULL &&
+        if (item.shader == NULL && item.coverage != SULFUR_COVERAGE_BLENDED && mesh_draw.deformer == NULL &&
             lighting.fog == NULL && !renderer->has_scoped_lights) {
             while (end < renderer->stats.draw_sections && end - i < 4096) {
                 const struct scene_draw_item next = renderer->items[end];
                 const uint32_t candidate = next.occurrence;
                 const struct occurrence_resource *resource = occurrence_resource(renderer, candidate);
-                if (next.coverage != item.coverage || next.section != item.section || next.back != item.back ||
+                if (next.shader != NULL || next.coverage != item.coverage || next.section != item.section || next.back != item.back ||
                     draw_mesh(renderer, candidate) != mesh || resource->deformer != NULL ||
                     renderer->asset->nodes[candidate].line_width != mesh_draw.line_width ||
                     sulfur_graphics_mesh_transform_depth(resource->model, draw->depth).clockwise_front !=
@@ -975,7 +1055,7 @@ sulfur_status sulfur_graphics_scene_renderer_draw(sulfur_graphics_scene_renderer
         }
         const size_t batch_start = target->draw_count;
         if (status == SULFUR_STATUS_SUCCESS) {
-            status = sulfur_graphics_mesh_draw_section(target, mesh, item.section, item.back, &mesh_draw);
+            status = sulfur_graphics_mesh_draw_section(target, mesh, item.section, item.back, item.shader, &mesh_draw);
         }
         if (status == SULFUR_STATUS_SUCCESS && end > i + 1) {
             void *storage;
@@ -1024,6 +1104,7 @@ sulfur_status sulfur_graphics_scene_renderer_get_stats(const sulfur_graphics_sce
         (renderer->mesh_references != NULL ? renderer->mesh_slots*sizeof(*renderer->mesh_references) : 0) +
         renderer->occurrence_slots*sizeof(*renderer->occurrence_index) +
         renderer->occurrence_capacity*sizeof(*renderer->occurrences) + renderer->visible_capacity*sizeof(*renderer->visible) +
+        renderer->shader_capacity*sizeof(*renderer->shaders) +
         renderer->light_capacity*sizeof(*renderer->lights) + renderer->item_capacity*sizeof(*renderer->items) +
         renderer->instance_capacity*sizeof(*renderer->instance_models) +
         renderer->caster_capacity*sizeof(*renderer->casters) + renderer->shadow_capacity*sizeof(*renderer->shadow_views);

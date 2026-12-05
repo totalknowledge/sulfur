@@ -499,6 +499,125 @@ static void test_managed_shaders(void **state)
     assert_int_equal(sulfur_graphics_context_destroy(context), SULFUR_STATUS_SUCCESS);
 }
 
+static void test_scene_occurrence_shaders(void **state)
+{
+    (void)state;
+    enum { SIZE = 48 };
+    sulfur_graphics_context *context;
+    sulfur_graphics_target *target;
+    assert_int_equal(sulfur_graphics_context_create(&context), SULFUR_STATUS_SUCCESS);
+    const sulfur_status status = sulfur_graphics_offscreen_target_create(context, SIZE, SIZE, &target);
+    if (status == SULFUR_STATUS_NO_PHYSICAL_DEVICES || status == SULFUR_STATUS_NO_VULKAN_IMPLEMENTATION ||
+        status == SULFUR_STATUS_UNSUPPORTED_VULKAN_VERSION) {
+        assert_int_equal(sulfur_graphics_context_destroy(context), SULFUR_STATUS_SUCCESS);
+        skip();
+    }
+    assert_int_equal(status, SULFUR_STATUS_SUCCESS);
+    const sulfur_graphics_shader_desc desc = {
+        .kind = SULFUR_GRAPHICS_SHADER_GEOMETRY,
+        .vertex = {managed_vert_spirv, sizeof(managed_vert_spirv), NULL},
+        .fragment = {vulkan_interop_frag_spirv, sizeof(vulkan_interop_frag_spirv), NULL},
+    };
+    sulfur_graphics_shader *red, *green;
+    assert_int_equal(sulfur_graphics_shader_create(context, &desc, &red), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_shader_create(context, &desc, &green), SULFUR_STATUS_SUCCESS);
+    const sulfur_graphics_shader_material red_material = {.shader = red, .color = {1, 0, 0, 1}};
+    const sulfur_graphics_shader_material green_material = {.shader = green, .color = {0, 1, 0, 1}};
+
+    const sulfur_vec3f positions[] = {{-.2f, -.3f, .5f}, {.2f, -.3f, .5f}, {-.2f, .3f, .5f}, {.2f, .3f, .5f}};
+    const uint32_t indices[] = {0, 1, 2, 2, 1, 3};
+    const sulfur_mesh_section section = {.topology = SULFUR_MESH_TRIANGLES, .index_count = 6, .material = UINT32_MAX};
+    const sulfur_scene_mesh mesh = {.geometry = {.positions = positions, .vertex_count = 4, .indices = indices,
+        .index_count = 6, .sections = &section, .section_count = 1}};
+    sulfur_scene *scene;
+    assert_int_equal(sulfur_scene_create(NULL, &scene), SULFUR_STATUS_SUCCESS);
+    uint32_t shared_mesh, replacement_mesh, definition, occurrences[3];
+    assert_int_equal(sulfur_scene_add_mesh(scene, &mesh, &shared_mesh), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_add_mesh(scene, &mesh, &replacement_mesh), SULFUR_STATUS_SUCCESS);
+    sulfur_scene_node node = sulfur_scene_node_default();
+    node.mesh = shared_mesh;
+    assert_int_equal(sulfur_scene_add_definition(scene, &node, &definition), SULFUR_STATUS_SUCCESS);
+    for (unsigned i = 0; i < 3; ++i) {
+        assert_int_equal(sulfur_scene_instantiate(scene, definition, UINT32_MAX, &occurrences[i]), SULFUR_STATUS_SUCCESS);
+    }
+    sulfur_scene_instance *instance;
+    assert_int_equal(sulfur_scene_instance_create(sulfur_scene_get_asset(scene), &instance), SULFUR_STATUS_SUCCESS);
+    for (unsigned i = 0; i < 3; ++i) {
+        const sulfur_mat4f placement = sulfur_transform_translation_f32((sulfur_vec3f){.65f * ((float)i - 1), 0, 0});
+        assert_int_equal(sulfur_scene_instance_set_local(instance, occurrences[i], placement), SULFUR_STATUS_SUCCESS);
+    }
+    assert_int_equal(sulfur_scene_instance_update(instance), SULFUR_STATUS_SUCCESS);
+
+    sulfur_graphics_scene_renderer *renderer;
+    assert_int_equal(sulfur_graphics_scene_renderer_create(context, instance, &renderer), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_scene_renderer_set_occurrence_shader(renderer, UINT32_MAX, 0, &red_material),
+        SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_graphics_scene_renderer_set_occurrence_shader(renderer, occurrences[2], 1, &red_material),
+        SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_int_equal(sulfur_graphics_scene_renderer_set_occurrence_shader(renderer, occurrences[2], 0, &red_material),
+        SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_shader_destroy(red), SULFUR_STATUS_RESOURCE_BUSY);
+    assert_int_equal(sulfur_graphics_scene_renderer_prepare(renderer, SULFUR_DEFORMATION_CPU), SULFUR_STATUS_SUCCESS);
+
+    const sulfur_mat4f identity = sulfur_mat4f_identity();
+    const sulfur_graphics_scene_draw draw = {.camera.view = identity, .camera.projection = identity, .unlit = true};
+    const uint8_t red_pixel[] = {255, 0, 0, 255}, green_pixel[] = {0, 255, 0, 255};
+    uint8_t baseline[4] = {0};
+    const uint8_t *const expected_left[] = {baseline, red_pixel, green_pixel, baseline, green_pixel, baseline};
+    for (unsigned frame = 0; frame < sizeof(expected_left) / sizeof(*expected_left); ++frame) {
+        if (frame == 1) {
+            assert_int_equal(sulfur_graphics_scene_renderer_set_occurrence_shader(renderer, occurrences[0], 0, &red_material),
+                SULFUR_STATUS_SUCCESS);
+            assert_int_equal(sulfur_graphics_scene_renderer_set_occurrence_shader(renderer, occurrences[2], 0, NULL),
+                SULFUR_STATUS_SUCCESS);
+        } else if (frame == 2) {
+            assert_int_equal(sulfur_graphics_scene_renderer_set_occurrence_shader(renderer, occurrences[0], 0, &green_material),
+                SULFUR_STATUS_SUCCESS);
+            assert_int_equal(sulfur_graphics_shader_destroy(red), SULFUR_STATUS_SUCCESS);
+        } else if (frame == 3 || frame == 4) {
+            assert_int_equal(sulfur_scene_instance_set_definition_mesh(instance, definition,
+                frame == 3 ? replacement_mesh : shared_mesh), SULFUR_STATUS_SUCCESS);
+            assert_int_equal(sulfur_scene_instance_update(instance), SULFUR_STATUS_SUCCESS);
+            assert_int_equal(sulfur_graphics_scene_renderer_prepare(renderer, SULFUR_DEFORMATION_CPU), SULFUR_STATUS_SUCCESS);
+        }
+        assert_int_equal(sulfur_graphics_begin(target, SIZE, SIZE, 1), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_graphics_clear(target, (sulfur_graphics_color){0, 0, 0, 1}), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_graphics_scene_renderer_draw(renderer, target, &draw), SULFUR_STATUS_SUCCESS);
+        const bool stock_only = frame == 3 || frame == 5;
+        size_t draws;
+        assert_int_equal(sulfur_graphics_scene_renderer_get_mesh_draw_calls(renderer, &draws), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(draws, stock_only ? 1 : 2);
+        if (frame == 4) {
+            assert_int_equal(sulfur_graphics_scene_renderer_set_occurrence_shader(renderer, occurrences[0], 0, NULL),
+                SULFUR_STATUS_SUCCESS);
+            assert_int_equal(sulfur_graphics_shader_destroy(green), SULFUR_STATUS_RESOURCE_BUSY);
+        }
+        assert_int_equal(sulfur_graphics_end(target), SULFUR_STATUS_SUCCESS);
+        uint8_t pixels[SIZE * SIZE * 4];
+        assert_int_equal(sulfur_graphics_target_read_rgba8(target, pixels, sizeof(pixels)), SULFUR_STATUS_SUCCESS);
+        const uint8_t *center = pixels + (SIZE / 2 * SIZE + SIZE / 2) * 4;
+        if (frame == 0) {
+            memcpy(baseline, center, sizeof(baseline));
+            assert_true(baseline[0] > 0 && baseline[1] > 0 && baseline[2] > 0);
+        }
+        assert_memory_equal(center, baseline, sizeof(baseline));
+        assert_memory_equal(center - 16 * 4, expected_left[frame], 4);
+        assert_memory_equal(center + 16 * 4, frame == 0 ? red_pixel : baseline, 4);
+        sulfur_graphics_scene_stats stats;
+        assert_int_equal(sulfur_graphics_scene_renderer_get_stats(renderer, &stats), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(stats.material_variants, 0);
+        if (frame < 3) assert_int_equal(stats.mesh_uploads, 1);
+    }
+    assert_int_equal(sulfur_graphics_scene_renderer_set_occurrence_shader(renderer, occurrences[1], 0, &green_material),
+        SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_scene_renderer_destroy(renderer), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_shader_destroy(green), SULFUR_STATUS_SUCCESS);
+    sulfur_graphics_target_destroy(target);
+    assert_int_equal(sulfur_graphics_context_destroy(context), SULFUR_STATUS_SUCCESS);
+    sulfur_scene_instance_destroy(instance);
+    sulfur_scene_destroy(scene);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
@@ -508,6 +627,7 @@ int main(void)
         cmocka_unit_test(test_native_window_if_available),
         cmocka_unit_test(test_runtime_extrusion_render),
         cmocka_unit_test(test_managed_shaders),
+        cmocka_unit_test(test_scene_occurrence_shaders),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);
 }

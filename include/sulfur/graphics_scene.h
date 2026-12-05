@@ -61,6 +61,8 @@ sulfur_status sulfur_graphics_scene_renderer_create(sulfur_graphics_context *con
     const sulfur_scene_instance *instance, sulfur_graphics_scene_renderer **renderer);
 sulfur_status sulfur_graphics_scene_renderer_prepare(sulfur_graphics_scene_renderer *renderer,
     sulfur_deformation_policy deformation);
+sulfur_status sulfur_graphics_scene_renderer_set_occurrence_shader(sulfur_graphics_scene_renderer *renderer,
+    uint32_t occurrence, uint32_t section, const sulfur_graphics_shader_material *material);
 sulfur_status sulfur_graphics_scene_camera_prepare(const sulfur_scene_instance *instance, uint32_t occurrence,
     float aspect, sulfur_graphics_scene_camera *camera);
 sulfur_status sulfur_graphics_scene_camera_ray(const sulfur_graphics_scene_camera *camera, sulfur_vec2f ndc,

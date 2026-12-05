@@ -1538,14 +1538,15 @@ static sulfur_status draw_section(sulfur_graphics_target *target, sulfur_graphic
 }
 
 sulfur_status sulfur_graphics_mesh_draw_section(sulfur_graphics_target *target, const sulfur_graphics_mesh *mesh,
-    uint32_t section, bool back, const sulfur_graphics_mesh_draw *draw)
+    uint32_t section, bool back, const sulfur_graphics_shader_material *shader, const sulfur_graphics_mesh_draw *draw)
 {
     sulfur_graphics_geometry *geometry = draw->deformer == NULL ? mesh->geometry :
         sulfur_deformer_draw_geometry(draw->deformer,mesh);
     const graphics_mesh_section *inside = sulfur_graphics_mesh_back(mesh, section);
     const graphics_mesh_section *surface = back ? inside : &mesh->sections[section];
-    return geometry != NULL && surface != NULL ? draw_section(target, geometry, surface, section_shader(mesh, section), draw, inside != NULL, back) :
-        SULFUR_STATUS_INVALID_ARGUMENT;
+    if (geometry == NULL || surface == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
+    if (shader == NULL) shader = section_shader(mesh, section);
+    return draw_section(target, geometry, surface, shader, draw, inside != NULL, back);
 }
 
 sulfur_graphics_depth_state sulfur_graphics_mesh_transform_depth(sulfur_mat4f model, sulfur_graphics_depth_state depth)

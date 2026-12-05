@@ -67,7 +67,7 @@ static inline const graphics_mesh_section *sulfur_graphics_mesh_back(const sulfu
 sulfur_status sulfur_graphics_mesh_update_attributes(sulfur_graphics_mesh *mesh,const sulfur_mesh_asset *asset,
     bool replace_geometry);
 sulfur_status sulfur_graphics_mesh_draw_section(sulfur_graphics_target *target, const sulfur_graphics_mesh *mesh,
-    uint32_t section, bool back, const sulfur_graphics_mesh_draw *draw);
+    uint32_t section, bool back, const sulfur_graphics_shader_material *shader, const sulfur_graphics_mesh_draw *draw);
 sulfur_graphics_depth_state sulfur_graphics_mesh_transform_depth(sulfur_mat4f model, sulfur_graphics_depth_state depth);
 sulfur_status sulfur_graphics_scene_light_resolve(const sulfur_scene_instance *instance, uint32_t occurrence,
     const sulfur_scene_light *source, sulfur_vec3d origin, sulfur_graphics_light *light);
