@@ -12,6 +12,25 @@ release_configuration = use_repo_rule("//tools/dependencies:release.bzl", "relea
 release_configuration(name = "sulfur_release", module = "//:MODULE.bazel")
 
 http_archive(
+    name = "libaom",
+    urls = ["https://storage.googleapis.com/aom-releases/libaom-3.13.1.tar.gz"],
+    sha256 = "19e45a5a7192d690565229983dad900e76b513a02306c12053fb9a262cbeca7d",
+    strip_prefix = "libaom-3.13.1",
+    build_file = "//tools/dependencies/libaom:BUILD.libaom.bazel",
+)
+
+http_archive(
+    name = "libwebm",
+    urls = ["https://codeload.github.com/webmproject/libwebm/tar.gz/refs/tags/libwebm-1.0.0.32"],
+    type = "tar.gz",
+    sha256 = "7fd5e085bda9f8031cf2ad2a1e52d9b7b29cba9c0b96ad2ce794ce89e4249eb8",
+    strip_prefix = "libwebm-libwebm-1.0.0.32",
+    build_file = "//tools/dependencies/libwebm:BUILD.libwebm.bazel",
+    patches = ["//tools/dependencies/libwebm:bounded-io.patch"],
+    patch_strip = 1,
+)
+
+http_archive(
     name = "sulfur_webtransport_openssl",
     urls = ["https://codeload.github.com/openssl/openssl/tar.gz/refs/tags/openssl-3.5.9"],
     type = "tar.gz",

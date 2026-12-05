@@ -15,6 +15,36 @@ enum {
     SULFUR_AUDIO_OPUS_JITTER_CAPACITY = 64,
 };
 
+typedef struct sulfur_audio_opus_packet_encoder sulfur_audio_opus_packet_encoder;
+typedef struct sulfur_audio_opus_packet_decoder sulfur_audio_opus_packet_decoder;
+
+typedef struct sulfur_audio_opus_packet {
+    const void *data;
+    size_t size;
+    uint64_t first_sample;
+    uint32_t samples, end_trim;
+} sulfur_audio_opus_packet;
+
+typedef sulfur_status (*sulfur_audio_opus_packet_fn)(const sulfur_audio_opus_packet *packet, void *user);
+
+sulfur_status sulfur_audio_opus_packet_encoder_create(const sulfur_audio_format *format,
+    const sulfur_audio_encoder_options *options, sulfur_audio_opus_packet_fn write, void *user,
+    sulfur_audio_opus_packet_encoder **encoder);
+const void *sulfur_audio_opus_packet_encoder_header(const sulfur_audio_opus_packet_encoder *encoder,
+    size_t *size, uint32_t *pre_skip);
+sulfur_status sulfur_audio_opus_packet_encoder_write(sulfur_audio_opus_packet_encoder *encoder,
+    const sulfur_audio_buffer_view *source);
+sulfur_status sulfur_audio_opus_packet_encoder_drain(sulfur_audio_opus_packet_encoder *encoder);
+void sulfur_audio_opus_packet_encoder_destroy(sulfur_audio_opus_packet_encoder *encoder);
+
+sulfur_status sulfur_audio_opus_packet_decoder_create(const void *header, size_t size,
+    sulfur_audio_opus_packet_decoder **decoder);
+sulfur_status sulfur_audio_opus_packet_decoder_read(sulfur_audio_opus_packet_decoder *decoder,
+    const void *data, size_t size, uint32_t end_trim, sulfur_audio_buffer_view *view,
+    uint32_t *decoded_samples, uint32_t *pre_skipped_samples);
+sulfur_status sulfur_audio_opus_packet_decoder_reset(sulfur_audio_opus_packet_decoder *decoder, bool from_start);
+void sulfur_audio_opus_packet_decoder_destroy(sulfur_audio_opus_packet_decoder *decoder);
+
 typedef struct sulfur_audio_opus_stream_desc {
     uint32_t stream_id;
     uint32_t channel_count;

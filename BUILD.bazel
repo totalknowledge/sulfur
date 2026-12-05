@@ -1453,10 +1453,12 @@ cc_library(
 
 cc_library(
     name = "sulfur_graphics",
-    srcs = ["src/graphics/graphics.c", "src/graphics/text.c", "src/graphics/environment.c", "src/graphics/material.c"] +
+    srcs = ["src/graphics/graphics.c", "src/graphics/text.c", "src/graphics/environment.c", "src/graphics/material.c",
+            "src/graphics/video.c", ":graphics_video_shader"] +
            [":graphics_environment_%d_embed" % mode for mode in range(5)],
     hdrs = [
         "include/sulfur/graphics.h",
+        "include/sulfur/graphics_video.h",
         "src/graphics/graphics_internal.h",
         ":graphics_vert_embed",
         ":graphics_custom_draw_vert_embed",
@@ -1489,7 +1491,7 @@ cc_library(
     ],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     includes = ["include", "src"],
-    deps = [":sulfur", ":sulfur_appearance", ":sulfur_format_image", ":sulfur_mesh", ":sulfur_text"],
+    deps = [":sulfur", ":sulfur_appearance", ":sulfur_format_image", ":sulfur_mesh", ":sulfur_text", ":sulfur_video"],
     linkstatic = True,
     visibility = ["//visibility:public"],
 )
@@ -1564,7 +1566,7 @@ cc_library(
     hdrs = ["src/device/device_internal.h"],
     strip_include_prefix = "src",
     deps = ["@vulkan_sdk_tools//:vulkan_headers"],
-    visibility = ["//tests/unit:__pkg__"],
+    visibility = ["//:__pkg__", "//tests/unit:__pkg__"],
 )
 
 cc_library(
@@ -1730,6 +1732,12 @@ filegroup(
         "webp_patents": "@sulfur_libwebp//:PATENTS",
         "expat": "@expat//:COPYING",
         "ogg": "@ogg//:COPYING",
+        "libaom": "@libaom//:LICENSE",
+        "libaom_patents": "@libaom//:PATENTS",
+        "libaom_fastfeat": "@libaom//:third_party/fastfeat/LICENSE",
+        "libaom_vector": "@libaom//:third_party/vector/LICENSE",
+        "libwebm": "@libwebm//:LICENSE.TXT",
+        "libwebm_patents": "@libwebm//:PATENTS.TXT",
         "opus": "@opus//:COPYING",
         "opusfile": "@opusfile//:COPYING",
         "opusenc": "@opusenc//:COPYING",
@@ -1798,4 +1806,104 @@ repository_hygiene_test(
         "tools/distribution/distribution.py",
         "tools/distribution/validate_distribution.py",
     ] + glob(["include/sulfur/**/*.h"]),
+)
+
+cc_library(
+    name = "sulfur_video",
+    srcs = ["src/video/codec.c", "src/video/frame.c"],
+    hdrs = ["include/sulfur/video.h"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    includes = ["include"],
+    deps = [":sulfur_status"],
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "sulfur_format_video_av1",
+    srcs = ["src/format/video/av1.c"],
+    hdrs = ["include/sulfur/format/video/av1.h"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    includes = ["include"],
+    deps = [":sulfur_video"],
+    implementation_deps = ["@libaom"],
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "sulfur_format_webm",
+    srcs = ["src/format/video/webm.cc"],
+    hdrs = ["include/sulfur/format/webm.h"],
+    copts = ["-std=c++17", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    includes = ["include"],
+    deps = [":sulfur_format_asset"],
+    implementation_deps = ["@libwebm"],
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "sulfur_video_recording",
+    srcs = ["src/format/video/recording.c"],
+    hdrs = ["include/sulfur/format/video/recording.h"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    includes = ["include"],
+    deps = [":sulfur_video", ":sulfur_format_audio_opus", ":sulfur_format_webm"],
+    visibility = ["//visibility:public"],
+)
+
+genrule(
+    name = "graphics_video_spv",
+    srcs = ["src/graphics/video.comp"],
+    outs = ["graphics_video.spv"],
+    tools = ["@vulkan_sdk_tools//:bin/glslc", "@vulkan_sdk_tools//:bin/spirv-val"],
+    cmd = "$(location @vulkan_sdk_tools//:bin/glslc) --target-env=vulkan1.0 $(SRCS) -o $@ && " +
+          "$(location @vulkan_sdk_tools//:bin/spirv-val) --target-env vulkan1.0 $@",
+)
+
+genrule(
+    name = "graphics_video_shader",
+    srcs = [":graphics_video_spv"],
+    outs = ["src/graphics/video_spirv.h"],
+    cmd = "xxd -i -n sulfur_graphics_video_spirv $(SRCS) | " +
+          "sed -e 's/^unsigned char/alignas(4) static const unsigned char/' -e '/^unsigned int /d' > $@",
+)
+
+cc_library(
+    name = "sulfur_video_vulkan",
+    srcs = ["src/device/video.c"],
+    hdrs = ["include/sulfur/video_vulkan.h"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    includes = ["include", "src/device"],
+    deps = [":sulfur", "@vulkan_sdk_tools//:vulkan_headers"],
+    implementation_deps = [":device_internal_headers"],
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "sulfur_format_webm_video",
+    srcs = ["src/format/video/webm_video.c"],
+    hdrs = ["include/sulfur/format/video/webm.h"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    includes = ["include"],
+    deps = [":sulfur_format_webm", ":sulfur_video"],
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "sulfur_video_playback",
+    srcs = ["src/video/playback.c"],
+    hdrs = ["include/sulfur/video_playback.h"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    includes = ["include"],
+    deps = [":sulfur_video", ":sulfur_audio", ":sulfur_event"],
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "sulfur_format_webm_audio",
+    srcs = ["src/format/audio/webm.c"],
+    hdrs = ["include/sulfur/format/audio/webm.h"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    includes = ["include"],
+    deps = [":sulfur_format_audio_opus", ":sulfur_format_webm"],
+    visibility = ["//visibility:public"],
 )

@@ -1,0 +1,99 @@
+#version 450
+
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(std430, binding = 0) readonly buffer Input { uint source[]; };
+layout(std430, binding = 1) writeonly buffer Output { uint result[]; };
+layout(push_constant) uniform Conversion {
+    uint width, height, chroma_width, chroma_height;
+    uint step_x, step_y, depth, full_range;
+    uint transfer, to_video;
+    float kr, kb;
+} config;
+
+vec3 srgb_encode(vec3 linear)
+{
+    return mix(1.055 * pow(linear, vec3(1.0 / 2.4)) - 0.055,
+               12.92 * linear, lessThanEqual(linear, vec3(0.0031308)));
+}
+
+vec3 srgb_decode(vec3 encoded)
+{
+    return mix(pow((encoded + 0.055) / 1.055, vec3(2.4)),
+               encoded / 12.92, lessThanEqual(encoded, vec3(0.04045)));
+}
+
+vec3 video_encode(vec3 rgb)
+{
+    if (config.transfer == 13u) {
+        return rgb;
+    }
+    vec3 linear = srgb_decode(rgb);
+    if (config.transfer == 8u) {
+        return linear;
+    }
+    return mix(1.099 * pow(linear, vec3(0.45)) - 0.099,
+               4.5 * linear, lessThan(linear, vec3(0.018)));
+}
+
+vec3 video_decode(vec3 rgb)
+{
+    if (config.transfer == 13u) {
+        return rgb;
+    }
+    if (config.transfer != 8u) {
+        rgb = mix(pow((rgb + 0.099) / 1.099, vec3(1.0 / 0.45)),
+                  rgb / 4.5, lessThan(rgb, vec3(0.081)));
+    }
+    return srgb_encode(rgb);
+}
+
+vec3 rgb_to_yuv(uvec2 pixel, float kg)
+{
+    vec3 rgb = video_encode(unpackUnorm4x8(source[pixel.y * config.width + pixel.x]).rgb);
+    float y = dot(rgb, vec3(config.kr, kg, config.kb));
+    return vec3(y, (rgb.b - y) / (2.0 * (1.0 - config.kb)), (rgb.r - y) / (2.0 * (1.0 - config.kr)));
+}
+
+void main()
+{
+    uvec2 pixel = gl_GlobalInvocationID.xy;
+    if (pixel.x >= config.width || pixel.y >= config.height) {
+        return;
+    }
+    uint index = pixel.y * config.width + pixel.x;
+    uint pixels = config.width * config.height;
+    uint chroma_pixels = config.chroma_width * config.chroma_height;
+    uint chroma = (pixel.y / config.step_y) * config.chroma_width + pixel.x / config.step_x;
+    float scale = float(1u << (config.depth - 8u));
+    float peak = float((1u << config.depth) - 1u);
+    float y_offset = config.full_range == 1u ? 0.0 : 16.0 * scale;
+    float y_scale = config.full_range == 1u ? peak : 219.0 * scale;
+    float uv_scale = config.full_range == 1u ? peak : 224.0 * scale;
+    float uv_offset = 128.0 * scale;
+    float kg = 1.0 - config.kr - config.kb;
+    if (config.to_video == 0u) {
+        float y = (float(source[index]) - y_offset) / y_scale;
+        float u = (float(source[pixels + chroma]) - uv_offset) / uv_scale;
+        float v = (float(source[pixels + chroma_pixels + chroma]) - uv_offset) / uv_scale;
+        float r = y + 2.0 * (1.0 - config.kr) * v;
+        float b = y + 2.0 * (1.0 - config.kb) * u;
+        vec3 rgb = vec3(r, (y - config.kr * r - config.kb * b) / kg, b);
+        result[index] = packUnorm4x8(vec4(video_decode(clamp(rgb, 0.0, 1.0)), 1.0));
+        return;
+    }
+    vec3 yuv = rgb_to_yuv(pixel, kg);
+    result[index] = uint(round(clamp(yuv.x * y_scale + y_offset, 0.0, peak)));
+    if (pixel.x % config.step_x == 0u && pixel.y % config.step_y == 0u) {
+        vec2 uv = vec2(0.0);
+        uint count = 0u;
+        for (uint y = 0u; y < config.step_y && pixel.y + y < config.height; ++y) {
+            for (uint x = 0u; x < config.step_x && pixel.x + x < config.width; ++x) {
+                uv += rgb_to_yuv(pixel + uvec2(x, y), kg).yz;
+                ++count;
+            }
+        }
+        uvec2 converted = uvec2(round(clamp(uv * (uv_scale / float(count)) + uv_offset, 0.0, peak)));
+        result[pixels + chroma] = converted.x;
+        result[pixels + chroma_pixels + chroma] = converted.y;
+    }
+}

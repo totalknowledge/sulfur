@@ -32,6 +32,7 @@
     sulfur_data_uri_decode;
     sulfur_device_init_graphics;
     sulfur_device_open_graphics;
+    sulfur_extension_available;
     sulfur_embed_copy_source;
     sulfur_embed_module_allowed;
     sulfur_embed_module_policy_active;

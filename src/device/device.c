@@ -35,7 +35,7 @@ uint32_t sulfur_device_decode_vulkan_version(uint32_t encoded_version)
     return encoded_version;
 }
 
-static bool sulfur_extension_available(VkPhysicalDevice device, const char *required_extension)
+bool sulfur_extension_available(VkPhysicalDevice device, const char *required_extension)
 {
     uint32_t count = 0U;
     if (vkEnumerateDeviceExtensionProperties(device, NULL, &count, NULL) != VK_SUCCESS) {

@@ -23,6 +23,7 @@
 #include <sulfur/ui/button.h>
 #include <sulfur/ui.h>
 #include <sulfur/version.h>
+#include <sulfur/video_vulkan.h>
 #include <sulfur/window.h>
 
 #include <assert.h>
@@ -518,6 +519,8 @@ static void check_adapters(void)
 int main(int argc, char **argv)
 {
     check_primary();
+    sulfur_vulkan_video_queues video_queues;
+    assert(sulfur_vulkan_video_discover(NULL, 0, &video_queues) == SULFUR_STATUS_INVALID_ARGUMENT);
     check_iamf_object();
     check_graphics();
     check_adapters();

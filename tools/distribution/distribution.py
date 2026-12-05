@@ -34,6 +34,12 @@ LICENSES = {
     "expat": "Expat-COPYING",
     "ogg": "libogg-COPYING",
     "vorbis": "libvorbis-COPYING",
+    "libaom": "libaom-LICENSE",
+    "libaom_patents": "libaom-PATENTS",
+    "libaom_fastfeat": "libaom-fastfeat-LICENSE",
+    "libaom_vector": "libaom-vector-LICENSE",
+    "libwebm": "libwebm-LICENSE",
+    "libwebm_patents": "libwebm-PATENTS",
     "opus": "libopus-COPYING",
     "opusfile": "opusfile-COPYING",
     "opusenc": "libopusenc-COPYING",
@@ -69,6 +75,7 @@ class Configuration:
         names = ["sulfur", "vulkan", "apache"]
         if "format" in self.libraries:
             names.extend(("ufbx", "cgltf", "expat", "meshoptimizer", "draco", "webp", "webp_patents",
+                          "libaom", "libaom_patents", "libaom_fastfeat", "libaom_vector", "libwebm", "libwebm_patents",
                           "ogg", "vorbis", "opus", "opusfile", "opusenc",
                           "flac", "minimp3", "vo_aacenc", "vo_aacenc_notice"))
         if "network-webtransport" in self.libraries:

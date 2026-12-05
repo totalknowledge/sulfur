@@ -1,0 +1,37 @@
+load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
+load("@rules_cc//cc:cc_test.bzl", "cc_test")
+
+_CINEMATIC_DEPS = [
+    "//:sulfur_format_video_av1",
+    "//:sulfur_format_webm_video",
+    "//:sulfur_video_recording",
+    "//:sulfur_graphics",
+]
+
+cc_binary(
+    name = "cinematic",
+    srcs = ["cinematic.c"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    deps = _CINEMATIC_DEPS,
+)
+
+cc_test(
+    name = "cinematic_test",
+    srcs = ["cinematic.c"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    deps = _CINEMATIC_DEPS,
+)
+
+cc_binary(
+    name = "inspect",
+    srcs = ["inspect.c"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    deps = ["//:sulfur_format_video_av1", "//:sulfur_format_webm", "//:sulfur_video_vulkan"],
+)
+
+cc_binary(
+    name = "play",
+    srcs = ["play.c"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    deps = ["//:sulfur_format_video_av1", "//:sulfur_format_webm_video", "//:sulfur_graphics", "//:sulfur_video_playback", "//:sulfur_window"],
+)

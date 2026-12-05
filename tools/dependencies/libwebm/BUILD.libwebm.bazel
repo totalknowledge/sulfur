@@ -1,0 +1,16 @@
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+
+cc_library(
+    name = "libwebm",
+    srcs = [
+        "mkvmuxer/mkvmuxer.cc",
+        "mkvmuxer/mkvmuxerutil.cc",
+        "mkvmuxer/mkvwriter.cc",
+        "mkvparser/mkvparser.cc",
+    ],
+    hdrs = glob(["common/*.h", "mkvmuxer/*.h", "mkvparser/*.h"]),
+    includes = ["."],
+    visibility = ["//visibility:public"],
+)
+
+exports_files(["LICENSE.TXT", "PATENTS.TXT"])

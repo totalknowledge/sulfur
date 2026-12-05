@@ -66,6 +66,7 @@ struct sulfur_device {
 };
 
 sulfur_status sulfur_vk_status(VkResult result);
+bool sulfur_extension_available(VkPhysicalDevice device, const char *required_extension);
 sulfur_status sulfur_device_init_graphics(sulfur_device_context **context);
 sulfur_status sulfur_device_open_graphics(sulfur_device_context *context, size_t index,
                                           VkSurfaceKHR surface, sulfur_device **device);

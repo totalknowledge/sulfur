@@ -196,6 +196,10 @@ def consumer(source, cwd, sdk, packages, runtimes, *, static, mono):
             f"application loaded a Sulfur library outside the relocated SDK:\n{loaded}")
     arguments = [str(sdk / "libexec"), *(str(runtimes[name]) for name in ("embed-python", "embed-java"))] \
         if runtime_dirs else []
+    if source.stem == "round_trip_test":
+        arguments = [str(cwd / "external-video.webm")]
+        if not mono:
+            require(not re.search(r"lib(?:vulkan|pipewire|wayland)", loaded), loaded)
     subprocess.run([executable, *arguments], cwd=cwd, env=env, check=True)
 
 
@@ -230,7 +234,8 @@ def main():
         cwd = temporary / "application"
         cwd.mkdir()
         sources = [ROOT / "tests/integration/distribution/consumer.c",
-                   ROOT / "tests/integration/format/gltf_distribution_test.c"]
+                   ROOT / "tests/integration/format/gltf_distribution_test.c",
+                   ROOT / "tests/integration/video/round_trip_test.c"]
         for source in sources:
             shutil.copy2(source, cwd / source.name)
         for mono in (False, True) if (sdk / "monolithic").is_dir() else (False,):
@@ -239,6 +244,7 @@ def main():
             for static in (False, True):
                 consumer(sources[0], cwd, sdk, [aggregate, *adapters], runtimes, static=static, mono=mono)
                 consumer(sources[1], cwd, sdk, [aggregate] if mono else ["sulfur-format", "sulfur-graphics"], runtimes, static=static, mono=mono)
+                consumer(sources[2], cwd, sdk, [aggregate] if mono else ["sulfur-format"], runtimes, static=static, mono=mono)
                 print(f"PASS: {'monolithic' if mono else 'modular'} {'static' if static else 'shared'} external consumers")
 
 

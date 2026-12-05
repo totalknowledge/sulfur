@@ -2,6 +2,7 @@
 
 #include <sulfur/format/audio/opus.h>
 
+#include <opus_multistream.h>
 #include <opusenc.h>
 #include <opusfile.h>
 
@@ -27,6 +28,7 @@ typedef struct ogg_opus_encoder {
     OggOpusEnc *encoder;
     audio_codec_output *output;
     sulfur_status status;
+    bool discard_pages;
     uint32_t channel_count;
     uint32_t positions[SULFUR_AUDIO_MAX_CHANNELS];
     float converted[OPUS_ENCODE_FRAMES * SULFUR_AUDIO_MAX_CHANNELS];
@@ -112,7 +114,7 @@ static void ogg_opus_close(void *state)
 static int write_page(void *user, const unsigned char *bytes, opus_int32 size)
 {
     ogg_opus_encoder *encoder = user;
-    if (encoder->status == SULFUR_STATUS_SUCCESS) {
+    if (!encoder->discard_pages && encoder->status == SULFUR_STATUS_SUCCESS) {
         encoder->status = audio_codec_output_append(encoder->output, bytes, (size_t)size);
     }
     return encoder->status == SULFUR_STATUS_SUCCESS ? 0 : 1;
@@ -866,4 +868,245 @@ sulfur_status sulfur_audio_opus_receiver_reset(sulfur_audio_opus_receiver *recei
         receiver->playing = false;
     }
     return status;
+}
+
+struct sulfur_audio_opus_packet_encoder {
+    ogg_opus_encoder *codec;
+    sulfur_audio_format format;
+    sulfur_audio_opus_packet_fn write;
+    void *user;
+    unsigned char header[21 + SULFUR_AUDIO_MAX_CHANNELS];
+    size_t header_size;
+    uint64_t input_frames, encoded_frames, final_sample;
+    uint32_t pre_skip;
+    bool draining, finished;
+};
+
+struct sulfur_audio_opus_packet_decoder {
+    OpusMSDecoder *codec;
+    sulfur_audio_format format;
+    uint32_t pre_skip, remaining_skip;
+    float samples[];
+};
+
+static void emit_opus_packet(void *user, const unsigned char *data, opus_int32 size, opus_uint32 flags)
+{
+    (void)flags;
+    sulfur_audio_opus_packet_encoder *encoder = user;
+    if (encoder->codec->status != SULFUR_STATUS_SUCCESS) {
+        return;
+    }
+    if (!encoder->header_size) {
+        OpusHead head;
+        if (size < 19 || (size_t)size > sizeof(encoder->header) || opus_head_parse(&head, data, (size_t)size) != 0) {
+            encoder->codec->status = SULFUR_STATUS_INVALID_PROGRAM;
+            return;
+        }
+        memcpy(encoder->header, data, (size_t)size);
+        encoder->header_size = (size_t)size;
+        encoder->pre_skip = head.pre_skip;
+        return;
+    }
+    if (size >= 8 && memcmp(data, "OpusTags", 8) == 0) {
+        return;
+    }
+    int samples = opus_packet_get_nb_samples(data, size, OPUS_RATE);
+    if (samples <= 0 || (uint64_t)samples > UINT64_MAX - encoder->encoded_frames) {
+        encoder->codec->status = SULFUR_STATUS_INVALID_PROGRAM;
+        return;
+    }
+    const uint64_t end = encoder->encoded_frames + (uint32_t)samples;
+    const uint64_t trim = encoder->draining && end > encoder->final_sample ? end - encoder->final_sample : 0;
+    if (trim > (uint32_t)samples) {
+        encoder->codec->status = SULFUR_STATUS_INVALID_PROGRAM;
+        return;
+    }
+    const sulfur_audio_opus_packet packet = {
+        .data = data, .size = (size_t)size, .first_sample = encoder->encoded_frames,
+        .samples = (uint32_t)samples, .end_trim = (uint32_t)trim,
+    };
+    encoder->codec->status = encoder->write(&packet, encoder->user);
+    encoder->encoded_frames = end;
+}
+
+sulfur_status sulfur_audio_opus_packet_encoder_create(const sulfur_audio_format *format,
+    const sulfur_audio_encoder_options *options, sulfur_audio_opus_packet_fn write, void *user,
+    sulfur_audio_opus_packet_encoder **encoder)
+{
+    if (!encoder || !write || sulfur_audio_format_validate(format) != SULFUR_STATUS_SUCCESS ||
+        format->sample_rate > INT32_MAX) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *encoder = NULL;
+    sulfur_audio_opus_packet_encoder *created = calloc(1, sizeof(*created));
+    if (!created) {
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    const sulfur_audio_encoder_options defaults = {0};
+    void *state = NULL;
+    sulfur_status status = ogg_opus_begin_encode(format, options ? options : &defaults, NULL, &state);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        free(created);
+        return status;
+    }
+    created->codec = state;
+    created->format = *format;
+    created->write = write;
+    created->user = user;
+    created->codec->discard_pages = true;
+    if (ope_encoder_ctl(created->codec->encoder, OPE_SET_DECISION_DELAY(0)) != OPE_OK ||
+        ope_encoder_ctl(created->codec->encoder, OPE_SET_PACKET_CALLBACK(emit_opus_packet, created)) != OPE_OK ||
+        ope_encoder_flush_header(created->codec->encoder) != OPE_OK || !created->header_size) {
+        status = created->codec->status == SULFUR_STATUS_SUCCESS ?
+            SULFUR_STATUS_INITIALIZATION_FAILED : created->codec->status;
+        sulfur_audio_opus_packet_encoder_destroy(created);
+        return status;
+    }
+    *encoder = created;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+const void *sulfur_audio_opus_packet_encoder_header(const sulfur_audio_opus_packet_encoder *encoder,
+    size_t *size, uint32_t *pre_skip)
+{
+    if (!encoder || !size || !pre_skip) {
+        return NULL;
+    }
+    *size = encoder->header_size;
+    *pre_skip = encoder->pre_skip;
+    return encoder->header;
+}
+
+sulfur_status sulfur_audio_opus_packet_encoder_write(sulfur_audio_opus_packet_encoder *encoder,
+    const sulfur_audio_buffer_view *source)
+{
+    if (!encoder || !source || encoder->draining || !sulfur_audio_format_equal(&source->format, &encoder->format) ||
+        source->frames > (uint64_t)(INT64_MAX - INT32_MAX) / OPUS_RATE - encoder->input_frames) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    sulfur_status status = ogg_opus_encode(encoder->codec, source, NULL);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        encoder->input_frames += source->frames;
+    } else {
+        encoder->codec->status = status;
+    }
+    return status;
+}
+
+sulfur_status sulfur_audio_opus_packet_encoder_drain(sulfur_audio_opus_packet_encoder *encoder)
+{
+    if (!encoder) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (encoder->finished || encoder->codec->status != SULFUR_STATUS_SUCCESS) {
+        return encoder->codec->status;
+    }
+    encoder->draining = true;
+    encoder->final_sample = (encoder->input_frames * OPUS_RATE + encoder->format.sample_rate - 1) /
+        encoder->format.sample_rate + encoder->pre_skip;
+    encoder->codec->status = ogg_opus_finish_encode(encoder->codec, NULL);
+    encoder->finished = true;
+    return encoder->codec->status;
+}
+
+void sulfur_audio_opus_packet_encoder_destroy(sulfur_audio_opus_packet_encoder *encoder)
+{
+    if (encoder) {
+        ogg_opus_end_encode(encoder->codec);
+        free(encoder);
+    }
+}
+
+sulfur_status sulfur_audio_opus_packet_decoder_create(const void *header, size_t size,
+    sulfur_audio_opus_packet_decoder **decoder)
+{
+    if (!header || !size || !decoder) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *decoder = NULL;
+    OpusHead head;
+    int parsed = opus_head_parse(&head, header, size);
+    if (parsed != 0) {
+        return parsed == OP_EIMPL || parsed == OP_EVERSION ? SULFUR_STATUS_UNSUPPORTED : SULFUR_STATUS_INVALID_PROGRAM;
+    }
+    sulfur_audio_format format = {.sample_type = SULFUR_AUDIO_SAMPLE_F32, .layout = SULFUR_AUDIO_INTERLEAVED,
+        .sample_rate = OPUS_RATE, .channel_count = (uint32_t)head.channel_count};
+    if (!audio_codec_vorbis_channels(format.channel_count, format.channels)) {
+        return SULFUR_STATUS_UNSUPPORTED;
+    }
+    sulfur_audio_opus_packet_decoder *created = calloc(1, sizeof(*created) +
+        sizeof(float) * format.channel_count * OPUS_DECODE_FRAMES);
+    if (!created) {
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    int error;
+    created->codec = opus_multistream_decoder_create(OPUS_RATE, head.channel_count, head.stream_count,
+        head.coupled_count, head.mapping, &error);
+    if (error == OPUS_OK) {
+        error = opus_multistream_decoder_ctl(created->codec, OPUS_SET_GAIN(head.output_gain));
+    }
+    if (error != OPUS_OK) {
+        sulfur_audio_opus_packet_decoder_destroy(created);
+        return remote_opus_status(error);
+    }
+    created->format = format;
+    created->pre_skip = head.pre_skip;
+    created->remaining_skip = head.pre_skip;
+    *decoder = created;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_audio_opus_packet_decoder_read(sulfur_audio_opus_packet_decoder *decoder,
+    const void *data, size_t size, uint32_t end_trim, sulfur_audio_buffer_view *view,
+    uint32_t *decoded_samples, uint32_t *pre_skipped_samples)
+{
+    if (!decoder || !data || !size || size > INT32_MAX || !view) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *view = (sulfur_audio_buffer_view){0};
+    const int samples = opus_packet_get_nb_samples(data, (opus_int32)size, OPUS_RATE);
+    if (samples <= 0 || end_trim > (uint32_t)samples) {
+        return SULFUR_STATUS_INVALID_PROGRAM;
+    }
+    const int decoded = opus_multistream_decode_float(decoder->codec, data, (opus_int32)size,
+        decoder->samples, OPUS_DECODE_FRAMES, 0);
+    if (decoded < 0) {
+        return remote_opus_status(decoded);
+    }
+    if (decoded != samples) {
+        return SULFUR_STATUS_INVALID_PROGRAM;
+    }
+    const uint32_t skip = decoder->remaining_skip < (uint32_t)decoded ? decoder->remaining_skip : (uint32_t)decoded;
+    decoder->remaining_skip -= skip;
+    const uint32_t usable = (uint32_t)decoded - skip;
+    if (decoded_samples) {
+        *decoded_samples = (uint32_t)decoded;
+    }
+    if (pre_skipped_samples) {
+        *pre_skipped_samples = skip;
+    }
+    *view = (sulfur_audio_buffer_view){.format = decoder->format,
+        .planes = {decoder->samples + (size_t)skip * decoder->format.channel_count},
+        .frames = usable > end_trim ? usable - end_trim : 0};
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_audio_opus_packet_decoder_reset(sulfur_audio_opus_packet_decoder *decoder, bool from_start)
+{
+    if (!decoder) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    const int error = opus_multistream_decoder_ctl(decoder->codec, OPUS_RESET_STATE);
+    if (error == OPUS_OK) {
+        decoder->remaining_skip = from_start ? decoder->pre_skip : 0;
+    }
+    return remote_opus_status(error);
+}
+
+void sulfur_audio_opus_packet_decoder_destroy(sulfur_audio_opus_packet_decoder *decoder)
+{
+    if (decoder) {
+        opus_multistream_decoder_destroy(decoder->codec);
+        free(decoder);
+    }
 }

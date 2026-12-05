@@ -1,0 +1,60 @@
+#ifndef SULFUR_VIDEO_PLAYBACK_H
+#define SULFUR_VIDEO_PLAYBACK_H
+
+#include <sulfur/audio.h>
+#include <sulfur/event.h>
+#include <sulfur/video.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct sulfur_video_playback sulfur_video_playback;
+
+typedef enum sulfur_video_playback_state {
+    SULFUR_VIDEO_STOPPED,
+    SULFUR_VIDEO_PLAYING,
+    SULFUR_VIDEO_PAUSED,
+    SULFUR_VIDEO_BUFFERING,
+    SULFUR_VIDEO_ENDED,
+} sulfur_video_playback_state;
+
+typedef sulfur_status (*sulfur_video_playback_seek_fn)(uint64_t position_ns, void *user);
+
+typedef struct sulfur_video_playback_config {
+    size_t queue_frames, preload_frames;
+    uint64_t duration_ns, default_frame_duration_ns;
+    sulfur_video_playback_seek_fn seek;
+    void *user;
+    sulfur_event_context *events;
+    uint64_t event_id;
+} sulfur_video_playback_config;
+
+typedef struct sulfur_video_playback_event {
+    uint64_t id, position_ns;
+    sulfur_video_playback_state state;
+} sulfur_video_playback_event;
+
+const sulfur_event_type *sulfur_video_playback_event_type(void);
+sulfur_status sulfur_video_playback_create(const sulfur_video_playback_config *config, sulfur_video_playback **playback);
+void sulfur_video_playback_destroy(sulfur_video_playback *playback);
+sulfur_status sulfur_video_playback_queue(sulfur_video_playback *playback, sulfur_video_frame *frame);
+void sulfur_video_playback_end_input(sulfur_video_playback *playback);
+sulfur_status sulfur_video_playback_play(sulfur_video_playback *playback, uint64_t now_ns);
+sulfur_status sulfur_video_playback_pause(sulfur_video_playback *playback);
+sulfur_status sulfur_video_playback_stop(sulfur_video_playback *playback);
+sulfur_status sulfur_video_playback_seek(sulfur_video_playback *playback, uint64_t position_ns);
+sulfur_status sulfur_video_playback_speed(sulfur_video_playback *playback, double speed);
+sulfur_status sulfur_video_playback_loop(sulfur_video_playback *playback, bool enabled, uint64_t start_ns, uint64_t end_ns);
+sulfur_status sulfur_video_playback_step(sulfur_video_playback *playback, sulfur_video_frame **frame);
+sulfur_status sulfur_video_playback_update(sulfur_video_playback *playback, uint64_t now_ns,
+    const sulfur_audio_clock *active_audio, sulfur_video_frame **frame);
+sulfur_video_playback_state sulfur_video_playback_get_state(const sulfur_video_playback *playback);
+uint64_t sulfur_video_playback_position(const sulfur_video_playback *playback);
+uint64_t sulfur_video_playback_duration(const sulfur_video_playback *playback);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif
