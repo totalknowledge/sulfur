@@ -278,6 +278,30 @@ static void check_primary(void)
     sulfur_audio_encoder_destroy(wav_encoder);
 }
 
+static void check_iamf_object(void)
+{
+    const unsigned char iamf[] = {
+        0xf8,6,'i','a','m','f',5,5,
+        0,14,0,'i','p','c','m',8,0,0,1,16,0,0,0xbb,0x80,
+        8,8,0,0x40,0,1,0,0,1,1,
+        0x10,41,0,0,1,1,0,0x20,13,1,3,1,0xc0,0xbb,1,0x80,0x0f,0,127,0,0xfa,0,
+        2,0x80,0xf7,2,0x80,0xfa,0,3,0x80,0xf7,2,0x80,0,0,1,0x80,0,0xe8,0,0,0,
+        0x18,7,1,4,4,0,0xf1,0,127,
+        0x30,16,0,64,0,64,0,64,0,64,0,64,0,64,0,64,0,64,
+    };
+    sulfur_iamf_document *document;
+    assert(sulfur_iamf_document_parse(iamf, sizeof(iamf), &document) == SULFUR_STATUS_SUCCESS);
+    sulfur_audio_resource *rendered;
+    assert(sulfur_iamf_render(document, 0, NULL, false, &rendered) == SULFUR_STATUS_SUCCESS);
+    sulfur_audio_buffer_view view;
+    assert(sulfur_audio_resource_get_view(rendered, &view) == SULFUR_STATUS_SUCCESS);
+    assert(view.frames == 8 && view.format.channel_count == 2);
+    const float *left = view.planes[0], *right = view.planes[1];
+    assert(left[0] < 0.00001f && right[0] > 0.125f && right[0] < 0.126f);
+    sulfur_audio_resource_destroy(rendered);
+    sulfur_iamf_document_destroy(document);
+}
+
 static void check_graphics(void)
 {
     sulfur_graphics_context *graphics = NULL;
@@ -419,6 +443,7 @@ static void check_adapters(void)
 int main(int argc, char **argv)
 {
     check_primary();
+    check_iamf_object();
     check_graphics();
     check_adapters();
     if (argc == 4) {

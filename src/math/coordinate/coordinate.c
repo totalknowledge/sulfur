@@ -388,6 +388,57 @@ sulfur_status sulfur_coordinate_evaluate_f64(const sulfur_coordinate_system *sys
     return status == SULFUR_STATUS_SUCCESS && !finite_values(output, rows * cols) ? SULFUR_STATUS_INVALID_RANGE : status;
 }
 
+sulfur_status sulfur_coordinate_adm_to_polar_f64(const double xyz[3], double azimuth_elevation_distance[3])
+{
+    if (xyz == NULL || azimuth_elevation_distance == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    for (size_t axis = 0U; axis < 3U; ++axis) {
+        if (!isfinite(xyz[axis])) {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        if (fabs(xyz[axis]) > 1.0) {
+            return SULFUR_STATUS_INVALID_RANGE;
+        }
+    }
+    const double x = fabs(xyz[0]);
+    const double y = xyz[1];
+    const double z = xyz[2];
+    const double horizontal = fmax(x, fabs(y));
+    double azimuth = 0.0;
+    if (horizontal > 0.0) {
+        double middle, half_angle, fraction;
+        if (y >= x) {
+            middle = 15.0;
+            half_angle = 15.0;
+            fraction = x / horizontal;
+        } else if (-y >= x) {
+            middle = 180.0;
+            half_angle = 70.0;
+            fraction = 0.5 * (1.0 - x / horizontal);
+        } else {
+            middle = 70.0;
+            half_angle = 40.0;
+            fraction = 0.5 * (1.0 - y / horizontal);
+        }
+        const double angle = sulfur_math_deg_to_rad_f64(90.0 * fraction);
+        const double right = sin(angle);
+        const double balance = right / (cos(angle) + right);
+        azimuth = middle + sulfur_math_rad_to_deg_f64(atan((2.0 * balance - 1.0) *
+            tan(sulfur_math_deg_to_rad_f64(half_angle))));
+        if (xyz[0] > 0.0) {
+            azimuth = -azimuth;
+        }
+    }
+    const double tilted = sulfur_math_rad_to_deg_f64(atan2(fabs(z), horizontal));
+    const double elevation = tilted <= 45.0 ? tilted * (30.0 / 45.0) :
+        30.0 + (tilted - 45.0) * (60.0 / 45.0);
+    azimuth_elevation_distance[0] = azimuth;
+    azimuth_elevation_distance[1] = copysign(elevation, z);
+    azimuth_elevation_distance[2] = fmax(horizontal, fabs(z));
+    return SULFUR_STATUS_SUCCESS;
+}
+
 sulfur_status sulfur_coordinate_convert_bulk_f64(const sulfur_coordinate_system *from, const sulfur_coordinate_system *to,
     const double *input, double *output, size_t count)
 {

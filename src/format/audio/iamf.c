@@ -290,7 +290,7 @@ typedef struct parse_state {
     size_t mix_capacity;
     size_t parameter_capacity;
     size_t substream_capacity;
-    bool data_started;
+    bool data_started, unsupported_mix;
 } parse_state;
 
 const iamf_codec_entry *iamf_find_codec(const sulfur_iamf_document *document, uint32_t id)
@@ -402,13 +402,51 @@ static sulfur_status parse_codec_config(parse_state *state, iamf_reader *reader)
     return status;
 }
 
+static void skip_bytes(iamf_reader *reader, uint64_t count);
+
+static unsigned position_object_count(uint32_t type)
+{
+    if (type >= IAMF_PARAMETER_POLAR && type <= IAMF_PARAMETER_DUAL_CART16) {
+        return type >= IAMF_PARAMETER_DUAL_POLAR ? 2U : 1U;
+    }
+    return 0U;
+}
+
+bool iamf_polar_parameter(uint32_t type)
+{
+    return type == IAMF_PARAMETER_POLAR || type == IAMF_PARAMETER_DUAL_POLAR;
+}
+
+static float read_position_value(iamf_reader *reader, uint32_t type, unsigned axis)
+{
+    if (iamf_polar_parameter(type)) {
+        if (axis == 2U) {
+            return (float)iamf_read_bits(reader, 7U) / 127.0f;
+        }
+        const float limit = axis == 0U ? 180.0f : 90.0f;
+        const float value = (float)iamf_read_signed(reader, axis == 0U ? 9U : 8U);
+        return fmaxf(-limit, fminf(limit, value));
+    }
+    const bool wide = type == IAMF_PARAMETER_CART16 || type == IAMF_PARAMETER_DUAL_CART16;
+    return fmaxf(-1.0f, (float)iamf_read_signed(reader, wide ? 16U : 8U) / (wide ? 32767.0f : 127.0f));
+}
+
 static sulfur_status add_parameter(parse_state *state, const iamf_parameter_definition *definition)
 {
     sulfur_iamf_document *document = state->document;
     const iamf_parameter_definition *existing = iamf_find_parameter(document, definition->id);
     if (existing != NULL) {
+        const bool same_position = position_object_count(definition->type) == 0U ||
+            (existing->element_index == definition->element_index && existing->rate == definition->rate &&
+             existing->mode == definition->mode && existing->duration == definition->duration &&
+             existing->constant_duration == definition->constant_duration &&
+             existing->subblock_count == definition->subblock_count &&
+             memcmp(existing->default_position, definition->default_position, sizeof(definition->default_position)) == 0 &&
+             (definition->subblock_durations == NULL || (existing->subblock_durations != NULL &&
+              memcmp(existing->subblock_durations, definition->subblock_durations,
+                     definition->subblock_count * sizeof(uint32_t)) == 0)));
         free(definition->subblock_durations);
-        return existing->type == definition->type ? SULFUR_STATUS_SUCCESS : SULFUR_STATUS_INVALID_ARGUMENT;
+        return existing->type == definition->type && same_position ? SULFUR_STATUS_SUCCESS : SULFUR_STATUS_INVALID_ARGUMENT;
     }
     sulfur_status status = grow((void **)&document->parameters, &state->parameter_capacity,
                                 document->parameter_count, sizeof(*document->parameters));
@@ -444,8 +482,8 @@ static sulfur_status read_parameter_definition(iamf_reader *reader, uint32_t typ
                 definition->subblock_durations[index] = (uint32_t)iamf_read_leb128(reader);
             }
         } else {
-            definition->subblock_count = (definition->duration + definition->constant_duration - 1U) /
-                                         definition->constant_duration;
+            definition->subblock_count = definition->duration / definition->constant_duration +
+                                         (definition->duration % definition->constant_duration != 0U);
         }
     }
     if (reader->overrun || definition->rate == 0U) {
@@ -599,10 +637,14 @@ static sulfur_status parse_audio_element(parse_state *state, iamf_reader *reader
     } else if (element->type == SULFUR_IAMF_ELEMENT_SCENE_BASED) {
         status = parse_ambisonics(reader, entry);
     } else if (element->type == SULFUR_IAMF_ELEMENT_OBJECT_BASED) {
-        iamf_read_leb128(reader);
+        const uint64_t config_size = iamf_read_leb128(reader);
+        if (config_size == 0U || element->substream_count != 1U) {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
         element->object_count = iamf_read_bits(reader, 8U);
-        status = element->object_count == 1U || element->object_count == 2U ? SULFUR_STATUS_SUCCESS
-                                                                             : SULFUR_STATUS_INVALID_ARGUMENT;
+        skip_bytes(reader, config_size - 1U);
+        status = !reader->overrun && (element->object_count == 1U || element->object_count == 2U) ?
+            SULFUR_STATUS_SUCCESS : SULFUR_STATUS_INVALID_ARGUMENT;
     } else {
         status = SULFUR_STATUS_UNSUPPORTED;
     }
@@ -662,18 +704,71 @@ static void skip_bytes(iamf_reader *reader, uint64_t count)
     reader->position += (size_t)count * 8U;
 }
 
-static sulfur_status read_rendering_config(iamf_reader *reader, sulfur_iamf_mix_element *element)
+static sulfur_status read_rendering_config(parse_state *state, iamf_reader *reader,
+    sulfur_iamf_mix_element *element, iamf_rendering_config *config, uint32_t element_index)
 {
     element->headphones_rendering_mode = iamf_read_bits(reader, 2U);
-    bool gain_offset = iamf_read_bits(reader, 1U) != 0U;
+    const bool gain_offset = iamf_read_bits(reader, 1U) != 0U;
     iamf_read_bits(reader, 5U);
-    uint64_t extension = iamf_read_leb128(reader);
-    if (gain_offset || extension != 0U) {
-        size_t start = iamf_reader_byte(reader);
-        skip_bytes(reader, extension);
-        (void)start;
+    const uint64_t length = iamf_read_leb128(reader);
+    const size_t start = iamf_reader_byte(reader);
+    if (reader->overrun || length > reader->size - start) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    return reader->overrun ? SULFUR_STATUS_INVALID_ARGUMENT : SULFUR_STATUS_SUCCESS;
+    const uint32_t objects = state->document->elements[element_index].element.object_count;
+    if (objects == 0U && !gain_offset) {
+        skip_bytes(reader, length);
+        return SULFUR_STATUS_SUCCESS;
+    }
+    if (length == 0U) {
+        return gain_offset || objects != 0U ? SULFUR_STATUS_INVALID_ARGUMENT : SULFUR_STATUS_SUCCESS;
+    }
+    iamf_reader extension = {.data = reader->data + start, .size = (size_t)length};
+    skip_bytes(reader, length);
+    const uint64_t count = iamf_read_leb128(&extension);
+    if (count > 1U || (objects != 0U) != (count != 0U)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (count != 0U) {
+        const uint64_t type = iamf_read_leb128(&extension);
+        if (type > IAMF_PARAMETER_DUAL_CART16 || position_object_count((uint32_t)type) != objects) {
+            return SULFUR_STATUS_UNSUPPORTED;
+        }
+        iamf_parameter_definition definition;
+        sulfur_status status = read_parameter_definition(&extension, (uint32_t)type, &definition);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            return status;
+        }
+        for (unsigned object = 0; object < objects; ++object) {
+            for (unsigned axis = 0; axis < 3U; ++axis) {
+                definition.default_position[object][axis] = read_position_value(&extension, (uint32_t)type, axis);
+            }
+        }
+        if (extension.overrun) {
+            free(definition.subblock_durations);
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        definition.element_index = element_index;
+        config->position_id = definition.id;
+        config->has_position = true;
+        status = add_parameter(state, &definition);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            return status;
+        }
+    }
+    if (gain_offset) {
+        const uint32_t type = iamf_read_bits(&extension, 8U);
+        if (type <= 1U) {
+            config->gain_offset_db = (float)iamf_read_signed(&extension, 16U) / 256.0f;
+            if (type == 1U) {
+                iamf_read_bits(&extension, 32U);
+            }
+        } else {
+            const uint64_t size = iamf_read_leb128(&extension);
+            skip_bytes(&extension, size);
+        }
+    }
+    return extension.overrun ? SULFUR_STATUS_INVALID_ARGUMENT : SULFUR_STATUS_SUCCESS;
 }
 
 static sulfur_status read_loudness(iamf_reader *reader, sulfur_iamf_loudness *loudness)
@@ -730,7 +825,10 @@ static sulfur_status parse_mix_presentation(parse_state *state, iamf_reader *rea
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     entry->sub_mixes = calloc((size_t)sub_mixes, sizeof(*entry->sub_mixes));
-    if (entry->sub_mixes == NULL) {
+    entry->rendering = calloc((size_t)sub_mixes, sizeof(*entry->rendering));
+    if (entry->sub_mixes == NULL || entry->rendering == NULL) {
+        free(entry->sub_mixes);
+        free(entry->rendering);
         return SULFUR_STATUS_ALLOCATION_FAILED;
     }
     entry->presentation.sub_mixes = entry->sub_mixes;
@@ -743,30 +841,32 @@ static sulfur_status parse_mix_presentation(parse_state *state, iamf_reader *rea
             return SULFUR_STATUS_INVALID_ARGUMENT;
         }
         sulfur_iamf_mix_element *items = calloc((size_t)elements, sizeof(*items));
-        if (items == NULL) {
+        sub_mix->elements = items;
+        entry->rendering[mix] = calloc((size_t)elements, sizeof(*entry->rendering[mix]));
+        if (items == NULL || entry->rendering[mix] == NULL) {
             return SULFUR_STATUS_ALLOCATION_FAILED;
         }
-        sub_mix->elements = items;
         sub_mix->element_count = (size_t)elements;
         for (size_t index = 0U; index < sub_mix->element_count; index++) {
             items[index].audio_element_id = (uint32_t)iamf_read_leb128(reader);
             for (uint64_t label = 0U; label < labels; label++) {
                 iamf_read_string(reader, NULL, 0U);
             }
-            status = read_rendering_config(reader, &items[index]);
+            uint32_t element = 0U;
+            while (element < document->element_count &&
+                   document->elements[element].element.id != items[index].audio_element_id) {
+                ++element;
+            }
+            if (element == document->element_count) {
+                return SULFUR_STATUS_INVALID_ARGUMENT;
+            }
+            status = read_rendering_config(state, reader, &items[index], &entry->rendering[mix][index], element);
             if (status == SULFUR_STATUS_SUCCESS) {
                 status = read_mix_gain_definition(state, reader, &items[index].mix_gain_parameter_id,
                                                   &items[index].mix_gain_db);
             }
             if (status != SULFUR_STATUS_SUCCESS) {
                 return status;
-            }
-            bool found = false;
-            for (size_t element = 0U; element < document->element_count; element++) {
-                found = found || document->elements[element].element.id == items[index].audio_element_id;
-            }
-            if (!found) {
-                return SULFUR_STATUS_INVALID_ARGUMENT;
             }
         }
         status = read_mix_gain_definition(state, reader, &sub_mix->output_mix_gain_parameter_id,
@@ -809,6 +909,47 @@ static float read_q78(iamf_reader *reader)
     return (float)iamf_read_signed(reader, 16U) / 256.0f;
 }
 
+static bool read_position_segment(iamf_reader *reader, uint32_t type, float previous[2][3],
+    uint32_t rate, uint32_t sample_rate, uint32_t used, uint32_t duration, iamf_position_segment *position)
+{
+    const uint64_t animation = iamf_read_leb128(reader);
+    const bool polar = iamf_polar_parameter(type);
+    if (animation != IAMF_ANIMATION_STEP && animation != IAMF_ANIMATION_INTER_LINEAR &&
+        (polar || animation != IAMF_ANIMATION_INTER_BEZIER)) {
+        return false;
+    }
+    const uint64_t first = (uint64_t)used * sample_rate / rate;
+    const uint64_t end = ((uint64_t)used + duration) * sample_rate / rate;
+    for (unsigned object = 0; object < position_object_count(type); ++object) {
+        for (unsigned axis = 0; axis < 3U; ++axis) {
+            iamf_animation *value = &position->axes[object][axis];
+            if (animation == IAMF_ANIMATION_STEP) {
+                value->start = value->end = read_position_value(reader, type, axis);
+                value->type = IAMF_ANIMATION_STEP;
+            } else {
+                value->type = animation == IAMF_ANIMATION_INTER_LINEAR ? IAMF_ANIMATION_LINEAR : IAMF_ANIMATION_BEZIER;
+                value->start = previous[object][axis];
+                value->end = read_position_value(reader, type, axis);
+                if (value->type == IAMF_ANIMATION_BEZIER) {
+                    value->control = read_position_value(reader, type, axis);
+                    const uint32_t control_time = iamf_read_bits(reader, 8U);
+                    if (control_time == 0U) {
+                        value->type = IAMF_ANIMATION_LINEAR;
+                    } else {
+                        const uint64_t relative = ((uint64_t)duration * control_time + 128U) / 256U;
+                        const uint64_t control = ((uint64_t)used + relative) * sample_rate / rate;
+                        value->control_time = end > first ? (float)((double)(control - first) / (double)(end - first)) : 0.0f;
+                    }
+                }
+            }
+            previous[object][axis] = value->end;
+        }
+    }
+    position->start += first;
+    position->end = position->start + (end - first);
+    return true;
+}
+
 static sulfur_status parse_parameter_block(parse_state *state, iamf_reader *reader)
 {
     sulfur_iamf_document *document = state->document;
@@ -817,6 +958,25 @@ static sulfur_status parse_parameter_block(parse_state *state, iamf_reader *read
     if (definition == NULL) {
         return SULFUR_STATUS_SUCCESS;
     }
+    const bool positioned = position_object_count(definition->type) != 0U;
+    uint64_t block_frame = 0U;
+    uint32_t sample_rate = 0U;
+    float previous[2][3] = {{0}};
+    if (positioned) {
+        const sulfur_iamf_audio_element *element = &document->elements[definition->element_index].element;
+        const iamf_substream *substream = iamf_find_substream(document, element->substream_ids[0]);
+        const iamf_codec_entry *codec = iamf_find_codec(document, element->codec_config_id);
+        sample_rate = codec->config.sample_rate;
+        if (substream != NULL && substream->count > UINT64_MAX / codec->config.samples_per_frame) {
+            return SULFUR_STATUS_INVALID_RANGE;
+        }
+        block_frame = substream != NULL ? (uint64_t)substream->count * codec->config.samples_per_frame : 0U;
+        if (block_frame < definition->next_start) {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        memcpy(previous, block_frame != 0U && block_frame == definition->next_start ?
+                         definition->previous_position : definition->default_position, sizeof(previous));
+    }
     uint32_t duration = definition->duration;
     uint32_t constant = definition->constant_duration;
     uint32_t count = definition->subblock_count;
@@ -824,11 +984,16 @@ static sulfur_status parse_parameter_block(parse_state *state, iamf_reader *read
         duration = (uint32_t)iamf_read_leb128(reader);
         constant = (uint32_t)iamf_read_leb128(reader);
         count = constant == 0U ? (uint32_t)iamf_read_leb128(reader)
-                               : (duration + constant - 1U) / (constant == 0U ? 1U : constant);
+                               : duration / constant + (duration % constant != 0U);
     }
     if (count == 0U || count > 4096U || duration == 0U) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
+    const uint64_t block_end = positioned ? (uint64_t)duration * sample_rate / definition->rate : duration;
+    if (block_end > UINT64_MAX - (positioned ? block_frame : definition->next_start)) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    const size_t initial_segments = document->segment_count;
     uint64_t start = definition->next_start;
     uint32_t used = 0U;
     for (uint32_t index = 0U; index < count && !reader->overrun; index++) {
@@ -840,7 +1005,18 @@ static sulfur_status parse_parameter_block(parse_state *state, iamf_reader *read
         } else {
             segment.duration = definition->subblock_durations[index];
         }
-        if (definition->type == IAMF_PARAMETER_MIX_GAIN) {
+        if (segment.duration == 0U || segment.duration > duration - used) {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        if (positioned) {
+            segment.position.start = block_frame;
+            const bool recognized = read_position_segment(reader, definition->type, previous, definition->rate,
+                sample_rate, used, segment.duration, &segment.position);
+            if (!recognized) {
+                document->segment_count = initial_segments;
+                return reader->overrun ? SULFUR_STATUS_INVALID_ARGUMENT : SULFUR_STATUS_SUCCESS;
+            }
+        } else if (definition->type == IAMF_PARAMETER_MIX_GAIN) {
             segment.gain.type = (uint32_t)iamf_read_leb128(reader);
             segment.gain.start = read_q78(reader);
             segment.gain.end = segment.gain.start;
@@ -876,8 +1052,16 @@ static sulfur_status parse_parameter_block(parse_state *state, iamf_reader *read
         start += segment.duration;
         used += segment.duration;
     }
-    definition->next_start += duration;
-    return reader->overrun ? SULFUR_STATUS_INVALID_ARGUMENT : SULFUR_STATUS_SUCCESS;
+    if (reader->overrun || used != duration) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (positioned) {
+        definition->next_start = block_frame + block_end;
+        memcpy(definition->previous_position, previous, sizeof(previous));
+    } else {
+        definition->next_start += duration;
+    }
+    return SULFUR_STATUS_SUCCESS;
 }
 
 static sulfur_status add_frame(parse_state *state, uint32_t id, const iamf_frame *frame)
@@ -908,6 +1092,17 @@ static sulfur_status add_frame(parse_state *state, uint32_t id, const iamf_frame
         substream->frames[substream->count++] = *frame;
     }
     return status;
+}
+
+static void release_mix(iamf_mix_entry *entry)
+{
+    for (size_t index = 0U; index < entry->presentation.sub_mix_count; ++index) {
+        free((void *)entry->sub_mixes[index].elements);
+        free((void *)entry->sub_mixes[index].loudness);
+        free(entry->rendering[index]);
+    }
+    free(entry->sub_mixes);
+    free(entry->rendering);
 }
 
 static sulfur_status parse_obus(parse_state *state, const unsigned char *data, size_t size, size_t base)
@@ -965,9 +1160,20 @@ static sulfur_status parse_obus(parse_state *state, const unsigned char *data, s
         case IAMF_OBU_AUDIO_ELEMENT:
             status = parse_audio_element(state, &payload);
             break;
-        case IAMF_OBU_MIX_PRESENTATION:
+        case IAMF_OBU_MIX_PRESENTATION: {
+            const size_t definitions = document->parameter_count;
+            const size_t mixes = document->mix_count;
             status = parse_mix_presentation(state, &payload, flag);
+            if (status == SULFUR_STATUS_UNSUPPORTED && document->mix_count > mixes) {
+                release_mix(&document->mixes[--document->mix_count]);
+                while (document->parameter_count > definitions) {
+                    free(document->parameters[--document->parameter_count].subblock_durations);
+                }
+                state->unsupported_mix = true;
+                status = SULFUR_STATUS_SUCCESS;
+            }
             break;
+        }
         case IAMF_OBU_PARAMETER_BLOCK:
             state->data_started = true;
             status = parse_parameter_block(state, &payload);
@@ -1028,11 +1234,7 @@ void sulfur_iamf_document_destroy(sulfur_iamf_document *document)
         free(document->elements[index].demixing_matrix);
     }
     for (size_t index = 0U; index < document->mix_count; index++) {
-        for (size_t mix = 0U; mix < document->mixes[index].presentation.sub_mix_count; mix++) {
-            free((void *)document->mixes[index].sub_mixes[mix].elements);
-            free((void *)document->mixes[index].sub_mixes[mix].loudness);
-        }
-        free(document->mixes[index].sub_mixes);
+        release_mix(&document->mixes[index]);
     }
     for (size_t index = 0U; index < document->substream_count; index++) {
         free(document->substreams[index].frames);
@@ -1106,7 +1308,8 @@ sulfur_status sulfur_iamf_document_parse(const void *data, size_t size, sulfur_i
     }
     if (status == SULFUR_STATUS_SUCCESS && (created->codec_count == 0U || created->element_count == 0U ||
                                             created->mix_count == 0U)) {
-        status = SULFUR_STATUS_INVALID_ARGUMENT;
+        status = state.unsupported_mix && created->mix_count == 0U ?
+            SULFUR_STATUS_UNSUPPORTED : SULFUR_STATUS_INVALID_ARGUMENT;
     }
     if (status == SULFUR_STATUS_SUCCESS) {
         for (size_t index = 0U; index < created->substream_count; index++) {
@@ -1186,6 +1389,7 @@ sulfur_status sulfur_iamf_document_get_mix_presentation(const sulfur_iamf_docume
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     *presentation = document->mixes[index].presentation;
+    presentation->annotation = document->mixes[index].annotation;
     return SULFUR_STATUS_SUCCESS;
 }
 
@@ -1211,6 +1415,13 @@ static float animate(const iamf_animation *animation, double fraction)
     t = t < 0.0 ? 0.0 : t > 1.0 ? 1.0 : t;
     return (float)((1.0 - t) * (1.0 - t) * animation->start + 2.0 * t * (1.0 - t) * animation->control +
                    t * t * animation->end);
+}
+
+void iamf_evaluate_position_axes(const iamf_animation axes[3], double fraction, float values[3])
+{
+    for (unsigned axis = 0; axis < 3U; ++axis) {
+        values[axis] = animate(&axes[axis], fraction);
+    }
 }
 
 void iamf_fill_gains(const sulfur_iamf_document *document, uint32_t parameter_id, float fallback_db, uint64_t frame,

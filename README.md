@@ -4446,9 +4446,21 @@ channel-based elements, with optional scalable layers built by downmixing,
 and from mono Ambisonics, using LPCM, Opus, AAC-LC or FLAC; loudness is
 measured on the rendered result for each requested layout. The
 `sulfur_audio_iamf_codec` descriptor decodes the first mix to its first
-loudness layout. Object-based elements are parsed but are not positioned,
-element gain offset and position parameters are ignored, recon gain is
-smoothed per frame, and Opus encoding requires 48 kHz.
+loudness layout. A single-object element becomes one native object voice,
+and a dual-object element becomes two independently positioned mono voices.
+The adapter reads polar and 8-bit or 16-bit Cartesian positions, including
+defaults and timed updates. Cartesian positions use the ITU-R BS.2127
+ADM conversion in Sulfur Math. The adapter aligns position parameters to the decoded
+audio timeline, including leading trim. Fixed element gain offsets and
+ranged offsets at their authored default combine with the existing element
+and output mix gains. Recon gain is smoothed per frame. Opus encoding
+requires 48 kHz, and object-based support is on the decoding side.
+
+The native object position provider receives the absolute render frame and
+returns the number of frames that share the supplied position, up to the
+requested span. Providers run on the rendering thread. The caller supplies
+valid positions, keeps callback state alive while attached, and serializes
+configuration edits with rendering.
 
 ```bash
 bazel test //tests/unit/format:audio_test

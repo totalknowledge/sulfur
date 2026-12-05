@@ -1,3 +1,4 @@
+#include <sulfur/math/coordinate.h>
 #include <sulfur/format/audio.h>
 
 #include <math.h>
@@ -1614,6 +1615,192 @@ static void test_iamf_codecs(void **state)
     }
 }
 
+static void append_iamf_test_obu(byte_builder *file, unsigned char header, const void *data, size_t size)
+{
+    assert_true(size < 128U);
+    const unsigned char framing[] = {header, (unsigned char)size};
+    append_bytes(file, framing, sizeof(framing));
+    append_bytes(file, data, size);
+}
+
+static void append_iamf_test_position(byte_builder *buffer, unsigned type, bool left, bool bezier)
+{
+    const unsigned encoding = (type - 3U) % 3U;
+    if (encoding == 0U) {
+        const uint32_t azimuth = (left ? 30U : 482U) << 15U;
+        const unsigned char angles[] = {(unsigned char)(azimuth >> 16U), (unsigned char)(azimuth >> 8U), 127U};
+        append_bytes(buffer, angles, sizeof(angles));
+    } else {
+        const unsigned width = encoding == 1U ? 1U : 2U;
+        const uint32_t limit = width == 1U ? 127U : 32767U;
+        const uint32_t x = left ? -limit : limit;
+        for (unsigned axis = 0U; axis < 3U; ++axis) {
+            const uint32_t value = axis == 0U ? x : axis == 1U ? limit : 0U;
+            const unsigned char target[] = {(unsigned char)(value >> 8U), (unsigned char)value};
+            append_bytes(buffer, target + 2U - width, width);
+            if (bezier) {
+                const uint32_t center = axis == 1U ? limit : 0U;
+                const unsigned char control[] = {(unsigned char)(center >> 8U), (unsigned char)center,
+                    axis == 0U && encoding == 2U ? 0U : 128U};
+                append_bytes(buffer, control + 2U - width, width + 1U);
+            }
+        }
+    }
+}
+
+static byte_builder iamf_object_fixture(unsigned type, bool malformed)
+{
+    const unsigned objects = type >= 6U ? 2U : 1U;
+    const unsigned char sequence[] = {'i','a','m','f',5U,5U};
+    const unsigned char codec[] = {0U,'i','p','c','m',8U,0U,0U,1U,16U,0U,0U,0xbbU,0x80U};
+    const unsigned char element[] = {0U,2U << 5U,0U,1U,0U,0U,1U,(unsigned char)objects};
+    byte_builder file = {0};
+    append_iamf_test_obu(&file, 31U << 3U, sequence, sizeof(sequence));
+    append_iamf_test_obu(&file, 0U, codec, sizeof(codec));
+    append_iamf_test_obu(&file, 1U << 3U, element, sizeof(element));
+
+    byte_builder extension = {0};
+    const bool explicit_duration = (type & 1U) != 0U;
+    const unsigned char parameter[] = {1U,(unsigned char)type,1U,0xc0U,0xbbU,1U,explicit_duration ? 0x80U : 0U};
+    append_bytes(&extension, parameter, sizeof(parameter));
+    if (!explicit_duration) {
+        append_bytes(&extension, (const unsigned char[]){4U,4U}, 2U);
+    }
+    for (unsigned object = 0U; object < objects; ++object) {
+        append_iamf_test_position(&extension, type, object == 0U, false);
+    }
+    const unsigned char offset[] = {objects == 1U ? 0U : 1U,0xfaU,0U,0xfdU,0U,3U,0U};
+    append_bytes(&extension, offset, objects == 1U ? 3U : sizeof(offset));
+    byte_builder mix = {0};
+    const unsigned char config[] = {0U,0U,1U,1U,0U,0x20U,(unsigned char)(extension.size - (malformed ? 1U : 0U))};
+    append_bytes(&mix, config, sizeof(config));
+    append_bytes(&mix, extension.bytes, extension.size);
+    free(extension.bytes);
+    const unsigned char gains_and_layout[] = {
+        2U,0x80U,0xf7U,2U,0x80U,0xfaU,0U, 3U,0x80U,0xf7U,2U,0x80U,0U,0U,
+        1U,0x80U,0U,0xe8U,0U,0U,0U};
+    append_bytes(&mix, gains_and_layout, sizeof(gains_and_layout));
+    if (!malformed && type == 8U) {
+        mix.bytes[8] = 9U;
+        append_iamf_test_obu(&file, 2U << 3U, mix.bytes, mix.size);
+        mix.bytes[8] = (unsigned char)type;
+        mix.bytes[0] = 1U;
+    }
+    append_iamf_test_obu(&file, 2U << 3U, mix.bytes, mix.size);
+    free(mix.bytes);
+
+    for (unsigned unit = 0U; unit < 4U; ++unit) {
+        const bool bezier = unit == 3U && ((type - 3U) % 3U) != 0U;
+        if (unit != 1U) {
+            byte_builder block = {0};
+            append_bytes(&block, (const unsigned char[]){1U}, 1U);
+            if (explicit_duration) {
+                append_bytes(&block, (const unsigned char[]){4U,4U}, 2U);
+            }
+            const unsigned char animation = unit == 0U ? 0U : bezier ? 4U : 3U;
+            append_bytes(&block, &animation, 1U);
+            for (unsigned object = 0U; object < objects; ++object) {
+                append_iamf_test_position(&block, type, unit == 3U ? object == 0U : object != 0U, bezier);
+            }
+            append_iamf_test_obu(&file, 3U << 3U, block.bytes, block.size);
+            free(block.bytes);
+        }
+        unsigned char pcm[34] = {0U,2U};
+        const unsigned begin = unit == 0U ? 2U : 0U;
+        for (unsigned sample = 0U; sample < 8U; ++sample) {
+            for (unsigned object = 0U; object < objects; ++object) {
+                pcm[begin + 2U * (sample * objects + object) + 1U] = object == 0U ? 64U : 32U;
+            }
+        }
+        append_iamf_test_obu(&file, (6U << 3U) | (unit == 0U ? 2U : 0U), pcm, begin + 16U * objects);
+    }
+    return file;
+}
+
+static void test_iamf_object_rendering(void **state)
+{
+    (void)state;
+    sulfur_audio_layout stereo;
+    assert_int_equal(sulfur_audio_layout_get_standard(SULFUR_AUDIO_LAYOUT_STEREO, &stereo), SULFUR_STATUS_SUCCESS);
+    const float gain = powf(10.0f, -12.0f / 20.0f);
+    for (unsigned type = 3U; type <= 8U; ++type) {
+        const unsigned objects = type >= 6U ? 2U : 1U;
+        byte_builder file = iamf_object_fixture(type, false);
+        sulfur_iamf_document *document;
+        assert_int_equal(sulfur_iamf_document_parse(file.bytes, file.size, &document), SULFUR_STATUS_SUCCESS);
+        free(file.bytes);
+        sulfur_audio_resource *rendered = NULL;
+        assert_int_equal(sulfur_iamf_render(document, 0U, &stereo, false, &rendered), SULFUR_STATUS_SUCCESS);
+        sulfur_audio_buffer_view view;
+        assert_int_equal(sulfur_audio_resource_get_view(rendered, &view), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(view.frames, 30U);
+        const float *left = view.planes[0], *right = view.planes[1];
+        const float second = objects == 2U ? 0.25f * gain : 0.f;
+        assert_float_equal(left[0], second, 1e-5f);
+        assert_float_equal(right[0], 0.5f * gain, 1e-5f);
+        assert_float_equal(left[5], second, 1e-5f);
+        assert_float_equal(left[6], 0.5f * gain, 1e-5f);
+        assert_float_equal(right[6], second, 1e-5f);
+        assert_float_equal(left[14], 0.5f * gain, 1e-5f);
+        assert_float_equal(right[14], second, 1e-5f);
+        assert_true(right[21] > left[21]);
+        assert_true(left[29] > right[29]);
+        if (type == 5U) {
+            double polar[3];
+            float expected[SULFUR_AUDIO_MAX_CHANNELS];
+            assert_int_equal(sulfur_coordinate_adm_to_polar_f64((const double[]){0.75,1.0,0.0}, polar),
+                SULFUR_STATUS_SUCCESS);
+            assert_int_equal(sulfur_audio_layout_pan_position(&stereo,
+                &(const sulfur_audio_polar){polar[0],polar[1],polar[2]}, expected), SULFUR_STATUS_SUCCESS);
+            assert_float_equal(left[23], expected[0] * 0.5f * gain, 1e-6f);
+            assert_float_equal(right[23], expected[1] * 0.5f * gain, 1e-6f);
+        }
+
+        sulfur_iamf_presentation *presentation;
+        assert_int_equal(sulfur_iamf_presentation_create(document, 0U, &presentation), SULFUR_STATUS_SUCCESS);
+        sulfur_iamf_document_destroy(document);
+        size_t count;
+        assert_int_equal(sulfur_iamf_presentation_element_count(presentation, &count), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(count, objects);
+        for (size_t index = 0U; index < count; ++index) {
+            sulfur_audio_element *element;
+            sulfur_audio_element_kind kind;
+            assert_int_equal(sulfur_iamf_presentation_get_element(presentation, index, &element), SULFUR_STATUS_SUCCESS);
+            assert_int_equal(sulfur_audio_element_get_kind(element, &kind), SULFUR_STATUS_SUCCESS);
+            assert_int_equal(kind, SULFUR_AUDIO_ELEMENT_OBJECT_BASED);
+            sulfur_audio_polar position;
+            assert_int_equal(sulfur_audio_element_get_position(element, &position), SULFUR_STATUS_SUCCESS);
+            assert_float_equal(position.azimuth_degrees, index == 0U ? 30.0 : -30.0, 1e-8);
+            assert_float_equal(position.distance, 1.0, 1e-8);
+        }
+        sulfur_audio_renderer *renderer;
+        assert_int_equal(sulfur_audio_renderer_create(&stereo, 48000U, objects, &renderer), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_iamf_presentation_attach(presentation, renderer, 5U), SULFUR_STATUS_SUCCESS);
+        float actual[2][35];
+        sulfur_audio_buffer_view offset = {.format = view.format, .planes = {actual[0],actual[1]}, .frames = 35U};
+        sulfur_audio_buffer_view part;
+        assert_int_equal(sulfur_audio_buffer_view_slice(&offset, 0U, 13U, &part), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_audio_renderer_render(renderer, 0U, &part), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_audio_buffer_view_slice(&offset, 13U, 22U, &part), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_audio_renderer_render(renderer, 13U, &part), SULFUR_STATUS_SUCCESS);
+        for (unsigned channel = 0U; channel < 2U; ++channel) {
+            const float *expected = view.planes[channel];
+            for (unsigned sample = 0U; sample < 35U; ++sample) {
+                assert_float_equal(actual[channel][sample], sample < 5U ? 0.f : expected[sample-5U], 1e-6f);
+            }
+        }
+        assert_int_equal(sulfur_iamf_presentation_detach(presentation, renderer), SULFUR_STATUS_SUCCESS);
+        sulfur_audio_renderer_destroy(renderer);
+        sulfur_iamf_presentation_destroy(presentation);
+        sulfur_audio_resource_destroy(rendered);
+    }
+    byte_builder file = iamf_object_fixture(7U, true);
+    sulfur_iamf_document *document = NULL;
+    assert_int_equal(sulfur_iamf_document_parse(file.bytes, file.size, &document), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_null(document);
+    free(file.bytes);
+}
+
 static void test_iamf_mix_and_scene(void **state)
 {
     (void)state;
@@ -2046,6 +2233,7 @@ int main(void)
         cmocka_unit_test(test_iamf_scalable_layers),
         cmocka_unit_test(test_iamf_codecs),
         cmocka_unit_test(test_iamf_mix_and_scene),
+        cmocka_unit_test(test_iamf_object_rendering),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);
 }

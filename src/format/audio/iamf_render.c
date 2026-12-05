@@ -5,23 +5,38 @@
 #include <sulfur/audio/binaural.h>
 #include <sulfur/audio/hrtf.h>
 #include <sulfur/audio/post.h>
+#include <sulfur/math/arithmetic.h>
+#include <sulfur/math/coordinate.h>
+
+#include <math.h>
 
 #include <stdlib.h>
 #include <string.h>
 
 enum { RENDER_BLOCK = 1024 };
 
+typedef struct presentation_position {
+    uint64_t start, end;
+    iamf_animation axes[3];
+    sulfur_vec3d direction;
+    sulfur_quatd arc;
+} presentation_position;
+
 typedef struct presentation_item {
     sulfur_audio_sound *sound;
     sulfur_audio_element *element;
-    uint64_t frames;
+    uint64_t frames, origin, trim;
+    sulfur_audio_polar default_position;
+    bool polar;
+    presentation_position *positions;
+    size_t position_count;
 } presentation_item;
 
 struct sulfur_iamf_presentation {
     presentation_item *items;
     size_t count;
-    const sulfur_iamf_sub_mix *sub_mixes;
-    size_t sub_mix_count;
+    sulfur_iamf_loudness *loudness;
+    size_t loudness_count;
     uint64_t frames;
     uint32_t sample_rate;
 };
@@ -104,7 +119,8 @@ static const iamf_element_entry *find_element(const sulfur_iamf_document *docume
 }
 
 static sulfur_status apply_mix_gains(const sulfur_iamf_document *document, const sulfur_iamf_mix_element *mix_element,
-                                     const sulfur_iamf_sub_mix *sub_mix, sulfur_audio_resource **resource)
+                                     const sulfur_iamf_sub_mix *sub_mix, uint64_t trim,
+                                     sulfur_audio_resource **resource)
 {
     sulfur_audio_buffer_view source;
     sulfur_status status = sulfur_audio_resource_get_view(*resource, &source);
@@ -124,9 +140,9 @@ static sulfur_status apply_mix_gains(const sulfur_iamf_document *document, const
     }
     if (status == SULFUR_STATUS_SUCCESS) {
         uint32_t rate = source.format.sample_rate;
-        iamf_fill_gains(document, mix_element->mix_gain_parameter_id, mix_element->mix_gain_db, 0U, source.frames,
+        iamf_fill_gains(document, mix_element->mix_gain_parameter_id, mix_element->mix_gain_db, trim, source.frames,
                         rate, element_gain);
-        iamf_fill_gains(document, sub_mix->output_mix_gain_parameter_id, sub_mix->output_mix_gain_db, 0U,
+        iamf_fill_gains(document, sub_mix->output_mix_gain_parameter_id, sub_mix->output_mix_gain_db, trim,
                         source.frames, rate, output_gain);
         for (uint32_t channel = 0U; channel < source.format.channel_count; channel++) {
             const float *input = source.planes[channel];
@@ -148,39 +164,197 @@ static sulfur_status apply_mix_gains(const sulfur_iamf_document *document, const
     return status;
 }
 
+static sulfur_audio_polar object_polar(bool polar, const float values[3])
+{
+    if (polar) {
+        return (sulfur_audio_polar){values[0], values[1], values[2]};
+    }
+    const double xyz[] = {values[0], values[1], values[2]};
+    double position[3] = {0};
+    sulfur_coordinate_adm_to_polar_f64(xyz, position);
+    return (sulfur_audio_polar){position[0], position[1], position[2]};
+}
+
+static sulfur_vec3d object_direction(float azimuth, float elevation)
+{
+    const sulfur_coordinate_system spherical = {.kind = SULFUR_COORDINATE_SPHERICAL};
+    const sulfur_coordinate_system cartesian = {.kind = SULFUR_COORDINATE_CARTESIAN_3D};
+    const double polar[] = {1.0, sulfur_math_deg_to_rad_f64(90.0 - elevation), sulfur_math_deg_to_rad_f64(azimuth)};
+    double front_left_up[3] = {1.0, 0.0, 0.0};
+    sulfur_coordinate_convert_f64(&spherical, &cartesian, polar, front_left_up);
+    return sulfur_vec3d_make(-front_left_up[1], front_left_up[2], -front_left_up[0]);
+}
+
+static size_t position_at(void *user, uint64_t frame, size_t frames, sulfur_audio_polar *position)
+{
+    const presentation_item *item = user;
+    *position = item->default_position;
+    if (frame < item->origin) {
+        const uint64_t available = item->origin - frame;
+        return available < frames ? (size_t)available : frames;
+    }
+    const uint64_t elapsed = frame - item->origin;
+    if (elapsed >= item->frames) {
+        return frames;
+    }
+    const uint64_t sample = elapsed + item->trim;
+    size_t first = 0U, end = item->position_count;
+    while (first < end) {
+        const size_t middle = first + (end - first) / 2U;
+        if (item->positions[middle].end <= sample) {
+            first = middle + 1U;
+        } else {
+            end = middle;
+        }
+    }
+    if (first == item->position_count) {
+        return frames;
+    }
+    const presentation_position *segment = &item->positions[first];
+    if (sample < segment->start) {
+        const uint64_t available = segment->start - sample;
+        return available < frames ? (size_t)available : frames;
+    }
+    const double fraction = (double)(sample - segment->start) / (double)(segment->end - segment->start);
+    if (segment->axes[0].type == IAMF_ANIMATION_STEP) {
+        const float values[] = {segment->axes[0].start, segment->axes[1].start, segment->axes[2].start};
+        *position = object_polar(item->polar, values);
+        const uint64_t available = segment->end - sample;
+        return available < frames ? (size_t)available : frames;
+    }
+    if (item->polar) {
+        sulfur_quatd rotation;
+        sulfur_vec3d direction = segment->direction;
+        const sulfur_audio_listener listener = sulfur_audio_listener_default();
+        sulfur_quatd_slerp(sulfur_quatd_identity(), segment->arc, fraction, &rotation);
+        sulfur_quatd_rotate_vec3(rotation, direction, &direction);
+        sulfur_audio_listener_locate(&listener, direction, position);
+        position->distance = (1.0 - fraction) * segment->axes[2].start + fraction * segment->axes[2].end;
+    } else {
+        float values[3];
+        iamf_evaluate_position_axes(segment->axes, fraction, values);
+        *position = object_polar(false, values);
+    }
+    return 1U;
+}
+
+static sulfur_status prepare_position(const sulfur_iamf_document *document, const iamf_rendering_config *config,
+                                      unsigned object, presentation_item *item)
+{
+    if (!config->has_position) {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    const iamf_parameter_definition *definition = iamf_find_parameter(document, config->position_id);
+    item->polar = iamf_polar_parameter(definition->type);
+    item->default_position = object_polar(item->polar, definition->default_position[object]);
+    sulfur_status status = sulfur_audio_element_set_position(item->element, &item->default_position);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    size_t count = 0U;
+    for (size_t index = 0U; index < document->segment_count; ++index) {
+        if (document->segments[index].parameter_id == config->position_id &&
+            document->segments[index].position.end > document->segments[index].position.start) {
+            ++count;
+        }
+    }
+    if (count == 0U) {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    item->positions = calloc(count, sizeof(*item->positions));
+    if (item->positions == NULL) {
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    for (size_t index = 0U; index < document->segment_count; ++index) {
+        const iamf_parameter_segment *entry = &document->segments[index];
+        if (entry->parameter_id != config->position_id || entry->position.end <= entry->position.start) {
+            continue;
+        }
+        const iamf_position_segment *source = &entry->position;
+        presentation_position *target = &item->positions[item->position_count++];
+        target->start = source->start;
+        target->end = source->end;
+        memcpy(target->axes, source->axes[object], sizeof(target->axes));
+        if (item->polar && target->axes[0].type == IAMF_ANIMATION_LINEAR) {
+            target->direction = object_direction(target->axes[0].start, target->axes[1].start);
+            const sulfur_vec3d end_direction = object_direction(target->axes[0].end, target->axes[1].end);
+            status = sulfur_quatd_from_directions(target->direction, end_direction, &target->arc);
+            if (status != SULFUR_STATUS_SUCCESS) {
+                return status;
+            }
+        }
+    }
+    return sulfur_audio_element_set_position_provider(item->element, position_at, item);
+}
+
 static sulfur_status create_item(const sulfur_iamf_document *document, const sulfur_iamf_mix_element *mix_element,
-                                 const sulfur_iamf_sub_mix *sub_mix, presentation_item *item)
+    const sulfur_iamf_sub_mix *sub_mix, const iamf_rendering_config *rendering, sulfur_iamf_presentation *presentation)
 {
     size_t index = 0U;
     const iamf_element_entry *entry = find_element(document, mix_element->audio_element_id, &index);
     if (entry == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
+    const sulfur_iamf_audio_element *element = &entry->element;
+    const iamf_substream *stream = iamf_find_substream(document, element->substream_ids[0]);
+    const iamf_codec_entry *codec = iamf_find_codec(document, element->codec_config_id);
+    uint64_t trim = 0U;
+    for (size_t unit = 0U; stream != NULL && unit < stream->count; ++unit) {
+        const uint32_t leading = stream->frames[unit].trim_start;
+        trim += leading < codec->config.samples_per_frame ? leading : codec->config.samples_per_frame;
+        if (leading < codec->config.samples_per_frame) {
+            break;
+        }
+    }
     sulfur_audio_resource *resource = NULL;
     sulfur_status status = sulfur_iamf_decode_audio_element(document, index, &resource);
     if (status == SULFUR_STATUS_SUCCESS) {
-        status = apply_mix_gains(document, mix_element, sub_mix, &resource);
+        status = apply_mix_gains(document, mix_element, sub_mix, trim, &resource);
     }
     sulfur_audio_buffer_view view;
     if (status == SULFUR_STATUS_SUCCESS) {
         status = sulfur_audio_resource_get_view(resource, &view);
-        item->frames = view.frames;
     }
-    if (status == SULFUR_STATUS_SUCCESS) {
-        status = sulfur_audio_sound_create(resource, &item->sound);
+    const unsigned voices = element->object_count == 2U ? 2U : 1U;
+    const float gain = powf(10.0f, rendering->gain_offset_db / 20.0f);
+    for (unsigned object = 0; object < voices && status == SULFUR_STATUS_SUCCESS; ++object) {
+        presentation_item *item = &presentation->items[presentation->count++];
+        item->frames = view.frames;
+        item->trim = trim;
+        sulfur_audio_resource *mono = NULL;
+        if (voices == 2U) {
+            sulfur_audio_buffer_view channel = view;
+            channel.format.channel_count = 1U;
+            channel.format.channels[0] = SULFUR_AUDIO_CHANNEL_UNPOSITIONED;
+            channel.planes[0] = view.planes[object];
+            status = sulfur_audio_resource_create(&channel, &mono);
+        }
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_audio_sound_create(mono != NULL ? mono : resource, &item->sound);
+        }
+        sulfur_audio_resource_destroy(mono);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            break;
+        }
+        if (element->type == SULFUR_IAMF_ELEMENT_SCENE_BASED) {
+            status = sulfur_audio_element_create_scene_based(item->sound, SULFUR_AUDIO_AMBISONICS_SN3D, &item->element);
+        } else if (element->type == SULFUR_IAMF_ELEMENT_OBJECT_BASED) {
+            status = sulfur_audio_element_create_object_based(item->sound, &item->element);
+            if (status == SULFUR_STATUS_SUCCESS) {
+                status = prepare_position(document, rendering, object, item);
+            }
+        } else {
+            status = sulfur_audio_element_create_channel_based(item->sound, &item->element);
+        }
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_audio_element_set_gain(item->element, gain);
+        }
+        if (item->frames > presentation->frames) {
+            presentation->frames = item->frames;
+        }
+        presentation->sample_rate = view.format.sample_rate;
     }
     sulfur_audio_resource_destroy(resource);
-    if (status != SULFUR_STATUS_SUCCESS) {
-        return status;
-    }
-    const sulfur_iamf_audio_element *element = &entry->element;
-    if (element->type == SULFUR_IAMF_ELEMENT_SCENE_BASED) {
-        status = sulfur_audio_element_create_scene_based(item->sound, SULFUR_AUDIO_AMBISONICS_SN3D, &item->element);
-    } else if (element->type == SULFUR_IAMF_ELEMENT_OBJECT_BASED && element->object_count == 1U) {
-        status = sulfur_audio_element_create_object_based(item->sound, &item->element);
-    } else {
-        status = sulfur_audio_element_create_channel_based(item->sound, &item->element);
-    }
     return status;
 }
 
@@ -192,8 +366,10 @@ void sulfur_iamf_presentation_destroy(sulfur_iamf_presentation *presentation)
     for (size_t index = 0U; index < presentation->count; index++) {
         sulfur_audio_element_destroy(presentation->items[index].element);
         sulfur_audio_sound_destroy(presentation->items[index].sound);
+        free(presentation->items[index].positions);
     }
     free(presentation->items);
+    free(presentation->loudness);
     free(presentation);
 }
 
@@ -206,32 +382,38 @@ sulfur_status sulfur_iamf_presentation_create(const sulfur_iamf_document *docume
     if (document == NULL || presentation == NULL || mix_index >= document->mix_count) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    const sulfur_iamf_mix_presentation *mix = &document->mixes[mix_index].presentation;
+    const iamf_mix_entry *entry = &document->mixes[mix_index];
+    const sulfur_iamf_mix_presentation *mix = &entry->presentation;
     size_t total = 0U;
-    for (size_t index = 0U; index < mix->sub_mix_count; index++) {
-        total += mix->sub_mixes[index].element_count;
+    for (size_t sub = 0U; sub < mix->sub_mix_count; ++sub) {
+        const sulfur_iamf_sub_mix *sub_mix = &mix->sub_mixes[sub];
+        for (size_t index = 0U; index < sub_mix->element_count; ++index) {
+            size_t element_index;
+            const iamf_element_entry *element = find_element(document, sub_mix->elements[index].audio_element_id,
+                &element_index);
+            if (element == NULL) {
+                return SULFUR_STATUS_INVALID_ARGUMENT;
+            }
+            total += element->element.object_count == 2U ? 2U : 1U;
+        }
     }
     sulfur_iamf_presentation *created = calloc(1, sizeof(*created));
     if (created == NULL) {
         return SULFUR_STATUS_ALLOCATION_FAILED;
     }
     created->items = calloc(total, sizeof(*created->items));
-    created->sub_mixes = mix->sub_mixes;
-    created->sub_mix_count = mix->sub_mix_count;
-    sulfur_status status = created->items == NULL ? SULFUR_STATUS_ALLOCATION_FAILED : SULFUR_STATUS_SUCCESS;
+    created->loudness_count = mix->sub_mixes[0].loudness_count;
+    created->loudness = malloc(created->loudness_count * sizeof(*created->loudness));
+    sulfur_status status = created->items == NULL || created->loudness == NULL ?
+        SULFUR_STATUS_ALLOCATION_FAILED : SULFUR_STATUS_SUCCESS;
+    if (status == SULFUR_STATUS_SUCCESS) {
+        memcpy(created->loudness, mix->sub_mixes[0].loudness,
+            created->loudness_count * sizeof(*created->loudness));
+    }
     for (size_t sub = 0U; sub < mix->sub_mix_count && status == SULFUR_STATUS_SUCCESS; sub++) {
         const sulfur_iamf_sub_mix *sub_mix = &mix->sub_mixes[sub];
         for (size_t index = 0U; index < sub_mix->element_count && status == SULFUR_STATUS_SUCCESS; index++) {
-            presentation_item *item = &created->items[created->count++];
-            status = create_item(document, &sub_mix->elements[index], sub_mix, item);
-            if (item->frames > created->frames) {
-                created->frames = item->frames;
-            }
-            if (item->sound != NULL) {
-                sulfur_audio_format format;
-                sulfur_audio_sound_get_format(item->sound, &format);
-                created->sample_rate = format.sample_rate;
-            }
+            status = create_item(document, &sub_mix->elements[index], sub_mix, &entry->rendering[sub][index], created);
         }
     }
     if (status != SULFUR_STATUS_SUCCESS) {
@@ -264,13 +446,12 @@ sulfur_status sulfur_iamf_presentation_get_element(const sulfur_iamf_presentatio
 static const sulfur_iamf_loudness *matching_loudness(const sulfur_iamf_presentation *presentation,
                                                      const sulfur_audio_renderer *renderer)
 {
-    const sulfur_iamf_sub_mix *sub_mix = &presentation->sub_mixes[0];
     bool binaural = false;
     sulfur_audio_renderer_is_binaural(renderer, &binaural);
     sulfur_audio_layout layout;
     sulfur_audio_renderer_get_layout(renderer, &layout);
-    for (size_t index = 0U; index < sub_mix->loudness_count; index++) {
-        const sulfur_iamf_loudness *loudness = &sub_mix->loudness[index];
+    for (size_t index = 0U; index < presentation->loudness_count; index++) {
+        const sulfur_iamf_loudness *loudness = &presentation->loudness[index];
         sulfur_audio_layout candidate;
         if (binaural ? loudness->layout_type == SULFUR_IAMF_LAYOUT_BINAURAL
                      : sulfur_iamf_layout_for_loudness(loudness, &candidate) == SULFUR_STATUS_SUCCESS &&
@@ -278,7 +459,7 @@ static const sulfur_iamf_loudness *matching_loudness(const sulfur_iamf_presentat
             return loudness;
         }
     }
-    return &sub_mix->loudness[0];
+    return &presentation->loudness[0];
 }
 
 sulfur_status sulfur_iamf_presentation_attach(sulfur_iamf_presentation *presentation,
@@ -289,8 +470,11 @@ sulfur_status sulfur_iamf_presentation_attach(sulfur_iamf_presentation *presenta
     }
     sulfur_status status = SULFUR_STATUS_SUCCESS;
     size_t added = 0U;
-    for (; added < presentation->count && status == SULFUR_STATUS_SUCCESS; added++) {
+    while (added < presentation->count && status == SULFUR_STATUS_SUCCESS) {
         status = sulfur_audio_renderer_add(renderer, presentation->items[added].element);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            ++added;
+        }
     }
     for (size_t index = 0U; index < presentation->count && status == SULFUR_STATUS_SUCCESS; index++) {
         status = sulfur_audio_sound_start(presentation->items[index].sound, start_frame);
@@ -303,7 +487,11 @@ sulfur_status sulfur_iamf_presentation_attach(sulfur_iamf_presentation *presenta
         post.program_loudness_lufs = matching_loudness(presentation, renderer)->integrated_lufs;
         status = sulfur_audio_renderer_set_post_processing(renderer, &post);
     }
-    if (status != SULFUR_STATUS_SUCCESS) {
+    if (status == SULFUR_STATUS_SUCCESS) {
+        for (size_t index = 0U; index < added; ++index) {
+            presentation->items[index].origin = start_frame;
+        }
+    } else {
         for (size_t index = 0U; index < added; index++) {
             sulfur_audio_renderer_remove(renderer, presentation->items[index].element);
         }

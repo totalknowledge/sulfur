@@ -57,6 +57,7 @@ sulfur_status sulfur_coordinate_evaluate_f64(const sulfur_coordinate_system *sys
     sulfur_coordinate_operation operation, const double *input, double *output);
 sulfur_status sulfur_coordinate_convert_f64(const sulfur_coordinate_system *from, const sulfur_coordinate_system *to,
     const double *input, double *output);
+sulfur_status sulfur_coordinate_adm_to_polar_f64(const double xyz[3], double azimuth_elevation_distance[3]);
 sulfur_status sulfur_coordinate_convert_bulk_f64(const sulfur_coordinate_system *from, const sulfur_coordinate_system *to,
     const double *input, double *output, size_t count);
 sulfur_status sulfur_coordinate_convert_f32(const sulfur_coordinate_system *from, const sulfur_coordinate_system *to,

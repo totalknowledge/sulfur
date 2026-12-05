@@ -39,4 +39,7 @@ struct sulfur_audio_backend {
     void *user;
 };
 
+sulfur_audio_object_position_fn sulfur_audio_element_position_provider(const sulfur_audio_element *element,
+                                                                       void **user);
+
 #endif

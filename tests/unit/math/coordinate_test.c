@@ -50,6 +50,22 @@ static void test_builtins(void **state)
     assert_float_equal(output32[2], -1, FLT_EPSILON);
 }
 
+static void test_adm_polar(void **state)
+{
+    (void)state;
+    const double points[][3] = {{0, 0, 0}, {0, 1, 0}, {-1, 1, 1}, {1, -1, -1}, {0, -1, 0}, {0, 0, 0.5}};
+    const double expected[][3] = {{0, 0, 0}, {0, 0, 1}, {30, 30, 1}, {-110, -30, 1}, {180, 0, 1}, {0, 90, 0.5}};
+    double position[3];
+    for (size_t index = 0U; index < sizeof(points) / sizeof(points[0]); ++index) {
+        assert_int_equal(sulfur_coordinate_adm_to_polar_f64(points[index], position), SULFUR_STATUS_SUCCESS);
+        for (unsigned axis = 0U; axis < 3U; ++axis) {
+            close_to(position[axis], expected[index][axis], 1e-12);
+        }
+    }
+    assert_int_equal(sulfur_coordinate_adm_to_polar_f64((double[]){1.1, 0, 0}, position), SULFUR_STATUS_INVALID_RANGE);
+    assert_int_equal(sulfur_coordinate_adm_to_polar_f64((double[]){0, NAN, 0}, position), SULFUR_STATUS_INVALID_ARGUMENT);
+}
+
 static void test_geodetic(void **state)
 {
     (void)state;
@@ -220,7 +236,7 @@ static void test_frame_and_differentials(void **state)
 int main(void)
 {
     const struct CMUnitTest tests[] = {
-        cmocka_unit_test(test_builtins), cmocka_unit_test(test_geodetic),
+        cmocka_unit_test(test_builtins), cmocka_unit_test(test_adm_polar), cmocka_unit_test(test_geodetic),
         cmocka_unit_test(test_custom_and_geometry), cmocka_unit_test(test_frame_and_differentials),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);

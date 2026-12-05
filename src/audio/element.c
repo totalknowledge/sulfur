@@ -1,3 +1,5 @@
+#include "audio_internal.h"
+
 #include <sulfur/audio/ambisonics.h>
 
 #include <math.h>
@@ -8,6 +10,8 @@ struct sulfur_audio_element {
     sulfur_audio_sound *sound;
     float gain;
     sulfur_audio_polar position;
+    sulfur_audio_object_position_fn position_provider;
+    void *position_user;
     bool follows_sound, spatial_channels;
     uint32_t ambisonic_order;
     sulfur_audio_ambisonics_normalization normalization;
@@ -123,6 +127,27 @@ sulfur_status sulfur_audio_element_set_position(sulfur_audio_element *element, c
     }
     element->position = *position;
     return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_audio_element_set_position_provider(sulfur_audio_element *element,
+    sulfur_audio_object_position_fn provider, void *user)
+{
+    if (element == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (element->kind != SULFUR_AUDIO_ELEMENT_OBJECT_BASED) {
+        return SULFUR_STATUS_UNSUPPORTED;
+    }
+    element->position_provider = provider;
+    element->position_user = user;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_audio_object_position_fn sulfur_audio_element_position_provider(const sulfur_audio_element *element,
+                                                                       void **user)
+{
+    *user = element->position_user;
+    return element->position_provider;
 }
 
 sulfur_status sulfur_audio_element_get_position(const sulfur_audio_element *element, sulfur_audio_polar *position)

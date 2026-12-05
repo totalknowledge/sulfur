@@ -402,6 +402,11 @@ sulfur_status sulfur_audio_element_get_kind(const sulfur_audio_element *element,
 sulfur_status sulfur_audio_element_get_sound(const sulfur_audio_element *element, sulfur_audio_sound **sound);
 sulfur_status sulfur_audio_element_set_gain(sulfur_audio_element *element, float gain);
 sulfur_status sulfur_audio_element_get_gain(const sulfur_audio_element *element, float *gain);
+typedef size_t (*sulfur_audio_object_position_fn)(void *user, uint64_t frame, size_t frames,
+                                                  sulfur_audio_polar *position);
+sulfur_status sulfur_audio_element_set_position_provider(sulfur_audio_element *element,
+    sulfur_audio_object_position_fn provider, void *user);
+
 sulfur_status sulfur_audio_element_set_position(sulfur_audio_element *element, const sulfur_audio_polar *position);
 sulfur_status sulfur_audio_element_get_position(const sulfur_audio_element *element, sulfur_audio_polar *position);
 sulfur_status sulfur_audio_element_set_follows_sound(sulfur_audio_element *element, bool follows_sound);

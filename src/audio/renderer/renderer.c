@@ -1,5 +1,6 @@
 #include "renderer_internal.h"
 #include "../dsp_internal.h"
+#include "../audio_internal.h"
 
 #include <sulfur/audio/acoustics.h>
 #include <sulfur/audio/binaural.h>
@@ -443,14 +444,17 @@ static void place_object(const sulfur_audio_renderer *renderer, const sulfur_aud
 }
 
 static void object_gains(const sulfur_audio_renderer *renderer, const sulfur_audio_element *element,
-                         const sulfur_audio_sound *sound, float gain, float gains[SULFUR_AUDIO_MAX_CHANNELS],
-                         double *travel_distance)
+                         const sulfur_audio_sound *sound, const sulfur_audio_polar *specified, float gain,
+                         float gains[SULFUR_AUDIO_MAX_CHANNELS], double *travel_distance)
 {
     bool follows_sound = false;
     sulfur_audio_polar position = {0};
     sulfur_audio_element_get_follows_sound(element, &follows_sound);
     *travel_distance = 0.0;
-    if (follows_sound) {
+    if (specified != NULL) {
+        position = *specified;
+        *travel_distance = position.distance * renderer->listener.loudspeaker_distance;
+    } else if (follows_sound) {
         sulfur_audio_sound_spatial spatial;
         float attenuation = 0.0f;
         sulfur_audio_sound_get_spatial(sound, &spatial);
@@ -473,11 +477,12 @@ static void object_gains(const sulfur_audio_renderer *renderer, const sulfur_aud
 }
 
 static void render_object(sulfur_audio_renderer *renderer, rendered_element *rendered, const sulfur_audio_sound *sound,
-                          float gain, const float *input, const sulfur_audio_buffer_view *mix)
+                          const sulfur_audio_polar *position, float gain, const float *input,
+                          const sulfur_audio_buffer_view *mix)
 {
     float gains[SULFUR_AUDIO_MAX_CHANNELS];
     double travel_distance = 0.0;
-    object_gains(renderer, rendered->element, sound, gain * rendered->band_level, gains, &travel_distance);
+    object_gains(renderer, rendered->element, sound, position, gain * rendered->band_level, gains, &travel_distance);
     if (rendered->reflection.history != NULL) {
         motion_line_process(&rendered->reflection,input,renderer->reflection_samples,mix->frames,
             rendered->reflection_delay*renderer->sample_rate);
@@ -508,7 +513,7 @@ static void render_object(sulfur_audio_renderer *renderer, rendered_element *ren
         motion_line_process(&rendered->motion, input, renderer->delayed_samples, mix->frames, delay_frames);
         input = renderer->delayed_samples;
     }
-    if (!rendered->primed) {
+    if (!rendered->primed || position != NULL) {
         memcpy(rendered->previous_speaker_gains, gains, target_count(renderer) * sizeof(gains[0]));
         rendered->primed = true;
     }
@@ -641,7 +646,8 @@ static sulfur_status fetch_element(const sulfur_audio_element *element, uint64_t
 }
 
 static void spatialize_element(sulfur_audio_renderer *renderer, rendered_element *rendered,
-                               const sulfur_audio_buffer_view *fetched, const sulfur_audio_buffer_view *mix)
+                               const sulfur_audio_buffer_view *fetched, const sulfur_audio_buffer_view *mix,
+                               uint64_t frame)
 {
     sulfur_audio_sound *sound = NULL;
     float gain = 1.0f;
@@ -651,7 +657,31 @@ static void spatialize_element(sulfur_audio_renderer *renderer, rendered_element
     sulfur_audio_element_kind kind;
     sulfur_audio_element_get_kind(rendered->element, &kind);
     if (kind == SULFUR_AUDIO_ELEMENT_OBJECT_BASED) {
-        render_object(renderer, rendered, sound, gain, input.planes[0], mix);
+        void *user;
+        const sulfur_audio_object_position_fn provider = sulfur_audio_element_position_provider(rendered->element, &user);
+        if (provider == NULL) {
+            render_object(renderer, rendered, sound, NULL, gain, input.planes[0], mix);
+        } else {
+            const float *samples = input.planes[0];
+            for (size_t done = 0; done < mix->frames;) {
+                sulfur_audio_polar position = {0};
+                const size_t frames = provider(user, frame + done, mix->frames - done, &position);
+                sulfur_audio_buffer_view part = *mix;
+                if (frames == 0 || frames > mix->frames - done || !isfinite(position.azimuth_degrees) ||
+                    !isfinite(position.elevation_degrees) || fabs(position.elevation_degrees) > 90.0 ||
+                    !isfinite(position.distance) || position.distance < 0.0) {
+                    sulfur_audio_buffer_view_slice(mix, done, mix->frames - done, &part);
+                    render_object(renderer, rendered, sound, NULL, gain, samples + done, &part);
+                    break;
+                }
+                part.frames = frames;
+                for (uint32_t channel = 0; channel < part.format.channel_count; ++channel) {
+                    part.planes[channel] = (float *)mix->planes[channel] + done;
+                }
+                render_object(renderer, rendered, sound, &position, gain, samples + done, &part);
+                done += frames;
+            }
+        }
         return;
     }
     if (kind == SULFUR_AUDIO_ELEMENT_SCENE_BASED) {
@@ -666,7 +696,7 @@ static void spatialize_element(sulfur_audio_renderer *renderer, rendered_element
         if (spatial.spatialize) {
             float mono[RENDER_CHUNK_FRAMES];
             if (sulfur_audio_buffer_view_downmix_mono(&input, mono) == SULFUR_STATUS_SUCCESS) {
-                render_object(renderer, rendered, sound, gain, mono, mix);
+                render_object(renderer, rendered, sound, NULL, gain, mono, mix);
             }
             return;
         }
@@ -834,7 +864,7 @@ static sulfur_status render_chunk(sulfur_audio_renderer *renderer, uint64_t fram
                                                    &input)
                                    : renderer_group_fetch(group, rendered->element, frame + done, frames, &input);
         if (status == SULFUR_STATUS_SUCCESS) {
-            spatialize_element(renderer, rendered, &input, &target);
+            spatialize_element(renderer, rendered, &input, &target, frame + done);
         } else if (first_failure == SULFUR_STATUS_SUCCESS) {
             first_failure = status;
         }

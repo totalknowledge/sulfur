@@ -17,9 +17,17 @@ enum {
     IAMF_PARAMETER_MIX_GAIN = 0,
     IAMF_PARAMETER_DEMIXING = 1,
     IAMF_PARAMETER_RECON_GAIN = 2,
+    IAMF_PARAMETER_POLAR = 3,
+    IAMF_PARAMETER_CART8 = 4,
+    IAMF_PARAMETER_CART16 = 5,
+    IAMF_PARAMETER_DUAL_POLAR = 6,
+    IAMF_PARAMETER_DUAL_CART8 = 7,
+    IAMF_PARAMETER_DUAL_CART16 = 8,
     IAMF_ANIMATION_STEP = 0,
     IAMF_ANIMATION_LINEAR = 1,
     IAMF_ANIMATION_BEZIER = 2,
+    IAMF_ANIMATION_INTER_LINEAR = 3,
+    IAMF_ANIMATION_INTER_BEZIER = 4,
     IAMF_LAYOUT_EXPANDED = 15,
     IAMF_RECON_CHANNELS = 12,
     IAMF_MAX_CHANNELS = 28,
@@ -65,6 +73,8 @@ typedef struct iamf_parameter_definition {
     uint32_t *subblock_durations;
     uint32_t element_index;
     uint64_t next_start;
+    float default_position[2][3];
+    float previous_position[2][3];
 } iamf_parameter_definition;
 
 typedef struct iamf_animation {
@@ -75,14 +85,24 @@ typedef struct iamf_animation {
     float control_time;
 } iamf_animation;
 
+typedef struct iamf_position_segment {
+    uint64_t start, end;
+    iamf_animation axes[2][3];
+} iamf_position_segment;
+
 typedef struct iamf_parameter_segment {
     uint32_t parameter_id;
     uint64_t start;
     uint32_t duration;
-    iamf_animation gain;
-    uint32_t dmixp_mode;
-    uint8_t recon[SULFUR_IAMF_MAX_LAYERS][IAMF_RECON_CHANNELS];
-    uint16_t recon_flags[SULFUR_IAMF_MAX_LAYERS];
+    union {
+        iamf_animation gain;
+        uint32_t dmixp_mode;
+        struct {
+            uint8_t recon[SULFUR_IAMF_MAX_LAYERS][IAMF_RECON_CHANNELS];
+            uint16_t recon_flags[SULFUR_IAMF_MAX_LAYERS];
+        };
+        iamf_position_segment position;
+    };
 } iamf_parameter_segment;
 
 typedef struct iamf_frame {
@@ -114,10 +134,17 @@ typedef struct iamf_element_entry {
     bool has_recon_gain;
 } iamf_element_entry;
 
+typedef struct iamf_rendering_config {
+    float gain_offset_db;
+    uint32_t position_id;
+    bool has_position;
+} iamf_rendering_config;
+
 typedef struct iamf_mix_entry {
     sulfur_iamf_mix_presentation presentation;
     char annotation[IAMF_STRING_MAX];
     sulfur_iamf_sub_mix *sub_mixes;
+    iamf_rendering_config **rendering;
 } iamf_mix_entry;
 
 struct sulfur_iamf_document {
@@ -148,6 +175,8 @@ bool iamf_layout_channels(uint32_t layout, uint32_t expanded, sulfur_audio_forma
 uint32_t iamf_substream_order(const sulfur_audio_format *format, uint32_t coupled, uint32_t *order);
 sulfur_status iamf_element_format(const iamf_element_entry *entry, uint32_t sample_rate, sulfur_audio_format *format);
 uint32_t iamf_parameter_rate(const sulfur_iamf_document *document, const iamf_parameter_definition *definition);
+bool iamf_polar_parameter(uint32_t type);
+void iamf_evaluate_position_axes(const iamf_animation axes[3], double fraction, float values[3]);
 void iamf_fill_gains(const sulfur_iamf_document *document, uint32_t parameter_id, float fallback_db, uint64_t frame,
                      size_t count, uint32_t sample_rate, float *gains);
 
