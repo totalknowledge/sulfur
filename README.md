@@ -1358,6 +1358,17 @@ FBX light intensity retains the artistic interpretation supplied by ufbx. Its no
 
 Run `bazel run //examples/graphics:geometry -- --demo lighting-scene` (or `--scene`) for common light types, attenuation and spot comparisons, four material models, shared and independent edits, and a matching native and OBJ/MTL pair. The gallery opens a window by default and displays its controls. `--headless --frames 8` cycles the light types through offscreen Vulkan. Run `bazel run --config=release //benchmarks:lighting_bench -- --scene` for timing and allocation checks on shared materials, scoped lights, and environment edits.
 
+## Format-independent scene documents
+
+Link `//:sulfur_format_scene_document` and include `<sulfur/format/scene_document.h>` to consume any supported scene format without format-specific calls. The SDK ships it in `libsulfur-format-x3d`, beside the X3D composition it uses.
+
+1. `sulfur_scene_document_identify` recognizes X3D XML, glTF JSON, GLB, OBJ and FBX from the leading bytes, then from the source name's suffix. `sulfur_scene_document_load_memory` and `sulfur_scene_document_load_file` identify the format unless `format` is set, select the loader and convert the result into a shared Scene asset. One `sulfur_asset_resolver` resolves every dependent resource of every format, including composed X3D Inline documents. Memory loads perform no I/O except through that resolver. Optional `x3d` and `model` settings reach the format loaders for specialized needs.
+2. A failure fills `sulfur_scene_document_diagnostic` with the format, a format-independent kind, the status, the location and the reason. Recovered composition problems are counted in `sulfur_scene_document_info` and read with `sulfur_scene_document_get_diagnostic`. The info also reports the title, viewpoints, the initial viewpoint and animations.
+3. `sulfur_scene_document_instance_create` creates and evaluates an instance with the scene's initial bindings. For model scenes that bind no viewpoint it binds the first camera occurrence.
+4. `sulfur_scene_document_runtime_create` executes the document's behavior on a borrowed instance. Steps run X3D routes, sensors, interpolators, scripts and sound through the X3D runtime and Sulfur Event, or advance and apply an Animation clip for model scenes. Pointer, key and cancellation entry points publish input and report whether the document used it. Scripts run only when the document was loaded with `retain_scripts` and the runtime is given a worker path. Deferred loads use `take_load`, `load_run` on any thread, and `complete_load`.
+
+Destroy runtimes before their instances and instances before the document. `sulfur_scene_document_get_x3d`, `sulfur_scene_document_get_model` and `sulfur_scene_document_runtime_get_x3d` expose the format-specific objects to specialized consumers. The format-specific APIs remain available and unchanged.
+
 ## Format-independent scene renderer
 
 Link `//:sulfur_graphics_scene` to render an evaluated `sulfur_scene_instance`. The layer relies on Scene for authoritative definitions, visibility, transforms, and resource bindings. Applications own time, call Animation for playback and property application, and evaluate the Scene before renderer preparation. Graphics preparation never advances the simulation. The same evaluated instance can render to multiple active targets and can have a separate renderer for each Graphics context.

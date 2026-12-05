@@ -726,6 +726,17 @@ cc_library(
 )
 
 cc_library(
+    name = "sulfur_format_scene_document",
+    srcs = ["src/format/scene_document.c"],
+    hdrs = ["include/sulfur/format/scene_document.h"],
+    includes = ["include"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    deps = [":sulfur_animation", ":sulfur_format_model", ":sulfur_format_x3d_static_scene", ":sulfur_scene"],
+    linkopts = ["-lm"],
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
     name = "sulfur_format_svg",
     srcs = ["src/format/svg/svg.c"],
     hdrs = [

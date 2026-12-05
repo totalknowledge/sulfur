@@ -9,6 +9,7 @@
 #include <sulfur/embed/webassembly.h>
 #include <sulfur/format/audio.h>
 #include <sulfur/format/image.h>
+#include <sulfur/format/scene_document.h>
 #include <sulfur/format/svg.h>
 #include <sulfur/format/x3d.h>
 #include <sulfur/format/x3d_static_scene.h>
@@ -61,6 +62,24 @@ static void check_x3d_audio(void)
     sulfur_audio_renderer_destroy(renderer);
     sulfur_scene_instance_destroy(instance);
     sulfur_x3d_destroy(model);
+}
+
+static void check_scene_document(void)
+{
+    const char obj[] = "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n";
+    sulfur_scene_document *document;
+    assert(sulfur_scene_document_load_memory(obj, sizeof(obj) - 1U, NULL, NULL, NULL, &document) == SULFUR_STATUS_SUCCESS);
+    sulfur_scene_document_info info;
+    assert(sulfur_scene_document_get_info(document, &info) == SULFUR_STATUS_SUCCESS);
+    assert(info.format == SULFUR_SCENE_DOCUMENT_OBJ);
+    sulfur_scene_instance *instance;
+    assert(sulfur_scene_document_instance_create(document, &instance) == SULFUR_STATUS_SUCCESS);
+    sulfur_scene_document_runtime *runtime;
+    assert(sulfur_scene_document_runtime_create(document, instance, NULL, &runtime) == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_scene_document_runtime_step(runtime, 1.0, 1.0f) == SULFUR_STATUS_SUCCESS);
+    sulfur_scene_document_runtime_destroy(runtime);
+    sulfur_scene_instance_destroy(instance);
+    sulfur_scene_document_destroy(document);
 }
 
 static void check_primary(void)
@@ -154,6 +173,7 @@ static void check_primary(void)
     assert(sulfur_x3d_find_def(document, "Root") != NULL);
     sulfur_x3d_document_destroy(document);
     check_x3d_audio();
+    check_scene_document();
 
     sulfur_window_config window;
     sulfur_window_config_default(&window);
