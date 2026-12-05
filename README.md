@@ -783,7 +783,11 @@ Create or update a texture with `sulfur_graphics_texture_create_from_image` or `
 
 Inspect an image with `bazel run //examples/format:png -- image.png`. Open the consolidated image gallery with `bazel run --config=release //examples/graphics:images` and optionally pass an image path (`.png`, `.jpg`, `.svg`, `.webp`). Use `--list` to inspect available demonstrations, `--edges` to show sprite triangles, and `--headless --frames 3` to render offscreen.
 
-The shared image API decodes static lossy and lossless WebP into straight-alpha RGBA8. WebP decoding uses libwebp and honors the existing source, dimension, pixel, decoded-byte, and temporary-memory limits. Standalone decoding supports sRGB WebP. Animated WebP and standalone ICC profiles return `SULFUR_STATUS_UNSUPPORTED`. In glTF and GLB, `EXT_texture_webp` selects the WebP source and can use an authored PNG or JPEG fallback for an optional WebP source that fails to load.
+The shared image API decodes lossy, lossless, and animated WebP into straight-alpha sRGB RGBA8. MIT-licensed Little CMS converts embedded RGB ICC profiles to sRGB and preserves alpha. Animated frames use libwebp canvas composition with transparent disposal. The decoded-byte limit covers all retained frame pixels. A zero frame delay is displayed for 10 ms, and encoded cycle durations above libwebp's signed millisecond range return `SULFUR_STATUS_INVALID_RANGE`. The existing source, dimension, pixel, and temporary-memory limits also apply.
+
+`sulfur_image_get_pixels` returns the first canvas. Use `sulfur_image_get_animation_info` for the frame count, cycle duration, and loop count, where zero loops means continuous playback. `sulfur_image_get_animation_frame` borrows a canvas and its timing for the lifetime of the image. `sulfur_image_animation_frame_at` maps elapsed milliseconds to a frame, repeating or holding the final frame according to the loop count. Create a texture with `sulfur_graphics_texture_create_from_image` and upload each new frame with `sulfur_graphics_texture_update_image_frame` before recording draws that use it. The image gallery uses `sulfur_animation_playback_advance` to play external animated WebP files.
+
+In glTF and GLB, `EXT_texture_webp` selects the WebP source and can use an authored PNG or JPEG fallback for an optional WebP source that fails to load. The extension path uses static, unmodified texture samples.
 
 Run the WebP transparency and sprite example with `bazel run //examples/graphics:images -- --demo webp`.
 

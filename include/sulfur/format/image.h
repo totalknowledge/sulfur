@@ -69,6 +69,18 @@ typedef struct sulfur_image_info {
     bool has_separate_data;
 } sulfur_image_info;
 
+typedef struct sulfur_image_animation_info {
+    uint32_t frame_count;
+    uint32_t loop_count;
+    uint64_t duration_ms;
+} sulfur_image_animation_info;
+
+typedef struct sulfur_image_frame {
+    const uint8_t *pixels;
+    uint64_t start_ms;
+    uint64_t duration_ms;
+} sulfur_image_frame;
+
 typedef enum sulfur_image_swizzle {
     SULFUR_IMAGE_SWIZZLE_R,
     SULFUR_IMAGE_SWIZZLE_G,
@@ -163,6 +175,9 @@ sulfur_status sulfur_image_get_data_pixels(const sulfur_image *image, const uint
 sulfur_status sulfur_image_get_pixels_rgba32f(const sulfur_image *image, const float **pixels);
 sulfur_status sulfur_image_get_png_info(const sulfur_image *image, sulfur_image_png_info *info);
 sulfur_status sulfur_image_get_jpeg_info(const sulfur_image *image, sulfur_image_jpeg_info *info);
+sulfur_status sulfur_image_get_animation_info(const sulfur_image *image, sulfur_image_animation_info *info);
+sulfur_status sulfur_image_get_animation_frame(const sulfur_image *image, uint32_t index, sulfur_image_frame *frame);
+sulfur_status sulfur_image_animation_frame_at(const sulfur_image *image, uint64_t elapsed_ms, uint32_t *index);
 sulfur_status sulfur_image_load_file(const char *path, const sulfur_image_limits *limits, sulfur_image **image);
 sulfur_status sulfur_image_decode_memory_with_limits(const void *data, size_t byte_count,
     const sulfur_image_limits *limits, sulfur_image **image);

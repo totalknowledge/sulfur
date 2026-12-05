@@ -36,7 +36,7 @@ static const images_demo_entry demo_manifest[IMAGES_DEMO_COUNT] = {
         .slug = "webp",
         .title = "WebP Texture, Transparency & Sprites",
         .format = "WebP",
-        .summary = "Lossless WebP with alpha, sampling, and sprite silhouettes",
+        .summary = "WebP alpha, sampling, and animated textures",
     },
 };
 
@@ -1006,9 +1006,14 @@ sulfur_status images_gallery_render_frame(images_gallery *gallery)
     sulfur_status status = SULFUR_STATUS_SUCCESS;
     if (gallery->selected == IMAGES_DEMO_SVG) {
         status = images_svg_sync(gallery->graphics, gallery->pane, &gallery->svg, &gallery->view);
-        if (status != SULFUR_STATUS_SUCCESS) {
-            return status;
-        }
+    } else if (gallery->selected == IMAGES_DEMO_WEBP && gallery->png.animation != NULL) {
+        const uint64_t now = gallery->headless ?
+            (gallery->png.animation_started ? gallery->png.last_tick_ns + 16666667U : 0U) :
+            sulfur_event_loop_now_ns(gallery->loop);
+        status = images_png_sync(&gallery->png, now);
+    }
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
     }
 
     if (gallery->headless) {
@@ -1179,7 +1184,9 @@ int images_run(int argc, char **argv)
                 }
                 gallery.redraw = true;
             }
-            const bool animated = gallery.selected == IMAGES_DEMO_JPEG;
+            const bool animated = gallery.selected == IMAGES_DEMO_JPEG ||
+                (gallery.png.animation != NULL && (gallery.png.playback.loop ||
+                    gallery.png.playback.time < gallery.png.clip.end));
             if (status == SULFUR_STATUS_SUCCESS && !info.minimized &&
                 info.logical_width > 0U && info.logical_height > 0U &&
                 (gallery.redraw || sulfur_ui_is_dirty(gallery.ui) ||

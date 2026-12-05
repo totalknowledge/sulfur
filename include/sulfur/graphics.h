@@ -677,6 +677,8 @@ sulfur_status sulfur_graphics_texture_get_native(const sulfur_graphics_texture *
     VkImageViewType *view_type, VkDescriptorImageInfo *descriptor);
 sulfur_status sulfur_graphics_texture_update_from_image(sulfur_graphics_texture *texture,
     sulfur_graphics_image_region region, const sulfur_image *image);
+sulfur_status sulfur_graphics_texture_update_image_frame(sulfur_graphics_texture *texture,
+    const sulfur_image *image, uint32_t frame_index);
 sulfur_status sulfur_graphics_texture_destroy(sulfur_graphics_texture *texture);
 void sulfur_graphics_texture_release(sulfur_graphics_texture *texture);
 sulfur_status sulfur_graphics_target_create(sulfur_graphics_context *context,

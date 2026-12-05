@@ -39,13 +39,20 @@ sulfur_status images_png_prepare(sulfur_graphics_context *graphics, sulfur_windo
         demo->has_png_info = sulfur_image_get_png_info(source, &demo->png) == SULFUR_STATUS_SUCCESS;
         status = sulfur_graphics_texture_create_from_image(graphics, source, &demo->texture);
     }
+    if (status == SULFUR_STATUS_SUCCESS &&
+        sulfur_image_get_animation_info(source, &demo->animation_info) == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_image_retain(source, &demo->animation);
+        const uint32_t loops = demo->animation_info.loop_count;
+        demo->clip.end = (double)demo->animation_info.duration_ms * (loops != 0 ? loops : 1U) / 1000.;
+        demo->playback = (sulfur_animation_playback){.speed = 1., .loop = loops == 0};
+    }
     if (status == SULFUR_STATUS_SUCCESS) {
         status = images_create_unit_quad(graphics, &demo->quad);
     }
     const float extent = (float)(demo->image.width > demo->image.height ?
         demo->image.width : demo->image.height);
     const float errors[IMAGES_PNG_SPRITES] = {extent / 12.f, extent / 44.f, extent / 180.f};
-    for (size_t i = 0U; i < IMAGES_PNG_SPRITES && status == SULFUR_STATUS_SUCCESS; ++i) {
+    for (size_t i = 0U; i < IMAGES_PNG_SPRITES && status == SULFUR_STATUS_SUCCESS && demo->animation == NULL; ++i) {
         const sulfur_graphics_sprite_settings settings = {
             .alpha_threshold = 16U,
             .max_error = errors[i],
@@ -74,6 +81,11 @@ sulfur_status images_png_prepare(sulfur_graphics_context *graphics, sulfur_windo
                 demo->png.bit_depth,
                 demo->png.alpha_channel || demo->png.transparency_chunk ? " · alpha" : "",
                 demo->png.interlaced ? " · Adam7" : "");
+        } else if (demo->animation != NULL) {
+            snprintf(demo->subtitle, sizeof(demo->subtitle),
+                "Format: %s · %s · %u × %u px · %u frames",
+                demo->format_label, display_name, demo->image.width, demo->image.height,
+                demo->animation_info.frame_count);
         } else {
             snprintf(demo->subtitle, sizeof(demo->subtitle),
                 "Format: %s · %s · %u × %u px · RGBA8 texture & sprite meshes",
@@ -113,7 +125,38 @@ sulfur_status images_png_destroy(images_png_demo *demo)
             status = end;
         }
     }
+    sulfur_image_destroy(demo->animation);
+    demo->animation = NULL;
     demo->active = false;
+    return status;
+}
+
+sulfur_status images_png_sync(images_png_demo *demo, uint64_t now_ns)
+{
+    if (demo->animation == NULL) {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    if (!demo->animation_started) {
+        demo->animation_started = true;
+        demo->last_tick_ns = now_ns;
+        return SULFUR_STATUS_SUCCESS;
+    }
+    const double elapsed = now_ns >= demo->last_tick_ns ? (double)(now_ns - demo->last_tick_ns) / 1e9 : 0.;
+    sulfur_animation_playback next = demo->playback;
+    sulfur_status status = sulfur_animation_playback_advance(&demo->clip, elapsed, &next);
+    uint32_t frame_index;
+    if (status == SULFUR_STATUS_SUCCESS) {
+        const uint64_t time_ms = (uint64_t)floor(next.time * 1000. + 1e-6);
+        status = sulfur_image_animation_frame_at(demo->animation, time_ms, &frame_index);
+    }
+    if (status == SULFUR_STATUS_SUCCESS && frame_index != demo->frame_index) {
+        status = sulfur_graphics_texture_update_image_frame(demo->texture, demo->animation, frame_index);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        demo->frame_index = frame_index;
+        demo->last_tick_ns = now_ns;
+        demo->playback = next;
+    }
     return status;
 }
 
@@ -158,7 +201,9 @@ sulfur_status images_png_draw(sulfur_graphics_target *target, const images_png_d
         const float center_x = inner_x + inner_w * .5f;
         const float center_y = inner_y + inner_h * .5f;
 
-        status = images_draw_card_frame(target, x, y, card_w, card_h, labels[i]);
+        const bool animation_preview = i == 8U && demo->animation != NULL;
+        status = images_draw_card_frame(target, x, y, card_w, card_h,
+            animation_preview ? "Animation canvas" : labels[i]);
         if (status == SULFUR_STATUS_SUCCESS) {
             status = sulfur_graphics_set_clip(target, inner_x, inner_y, inner_w, inner_h);
         }
@@ -174,7 +219,7 @@ sulfur_status images_png_draw(sulfur_graphics_target *target, const images_png_d
         if (i == 4U) {
             status = images_draw_checkerboard(target, inner_x, inner_y, inner_w, inner_h, 14.f);
         }
-        if (status == SULFUR_STATUS_SUCCESS && i < 7U) {
+        if (status == SULFUR_STATUS_SUCCESS && (i < 7U || animation_preview)) {
             const bool rotated = i == 3U;
             const sulfur_graphics_color tint = i == 5U ?
                 (sulfur_graphics_color){.64f, .86f, .98f, .55f} : white_color;

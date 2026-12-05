@@ -1,6 +1,7 @@
 #ifndef SULFUR_EXAMPLES_GRAPHICS_IMAGES_H
 #define SULFUR_EXAMPLES_GRAPHICS_IMAGES_H
 
+#include <sulfur/animation.h>
 #include <sulfur/event.h>
 #include <sulfur/format/image.h>
 #include <sulfur/format/svg.h>
@@ -81,6 +82,13 @@ typedef struct images_view_state {
 typedef struct images_png_demo {
     sulfur_image_info image;
     sulfur_image_png_info png;
+    sulfur_image *animation;
+    sulfur_image_animation_info animation_info;
+    sulfur_animation_clip clip;
+    sulfur_animation_playback playback;
+    uint64_t last_tick_ns;
+    uint32_t frame_index;
+    bool animation_started;
     bool has_png_info;
     char format_label[32];
     char subtitle[192];
@@ -194,6 +202,7 @@ sulfur_status images_draw_sprite_slot(sulfur_graphics_target *target,
 sulfur_status images_png_prepare(sulfur_graphics_context *graphics, sulfur_window *window,
     const images_external_asset *external, images_demo_kind kind, images_png_demo *demo);
 sulfur_status images_png_destroy(images_png_demo *demo);
+sulfur_status images_png_sync(images_png_demo *demo, uint64_t now_ns);
 sulfur_status images_png_draw(sulfur_graphics_target *target, const images_png_demo *demo,
     const images_view_state *view);
 

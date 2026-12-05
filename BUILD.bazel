@@ -449,7 +449,7 @@ cc_library(
     includes = ["include", "src"],
     linkopts = ["-lm"],
     visibility = ["//visibility:public"],
-    deps = [":sulfur_format_asset", ":sulfur_status", "@sulfur_libwebp//:webp", "@sulfur_zstd//:decompress"],
+    deps = [":sulfur_format_asset", ":sulfur_status", "@sulfur_lcms//:lcms", "@sulfur_libwebp//:webp", "@sulfur_zstd//:decompress"],
 )
 
 cc_library(
@@ -1730,6 +1730,7 @@ filegroup(
         "draco": "@draco//:LICENSE",
         "webp": "@sulfur_libwebp//:COPYING",
         "webp_patents": "@sulfur_libwebp//:PATENTS",
+        "lcms": "@sulfur_lcms//:LICENSE",
         "zstd": "@sulfur_zstd//:LICENSE",
         "expat": "@expat//:COPYING",
         "ogg": "@ogg//:COPYING",

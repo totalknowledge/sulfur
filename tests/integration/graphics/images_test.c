@@ -504,6 +504,59 @@ static void test_native_window_if_available(void **state)
     assert_int_equal(images_gallery_destroy(&gallery), SULFUR_STATUS_SUCCESS);
 }
 
+static void test_animated_webp_texture(void **state)
+{
+    (void)state;
+    const char uri[] = "data:image/webp;base64,"
+        "UklGRrQAAABXRUJQVlA4WAoAAAASAAAAAwAAAQAAQU5JTQYAAAAAAAAAAgBBTk1GKAAAAAAAAAAAAAEAAAEAACgAAAJWUDhMDwAA"
+        "AC8BQAAABxD9j/4HIqL/AQBBTk1GKAAAAAAAAAAAAAEAAAEAAFoAAAFWUDhMDwAAAC8BQAAQBxDR/wIGIqL/AQBBTk1GKAAAAAEA"
+        "AAAAAAEAAAEAAAAAAAJWUDhMDwAAAC8BQAAAB9D/iP4HIqL/AQA=";
+    const images_options options = {.initial_demo = IMAGES_DEMO_WEBP, .headless = true, .max_frames = 1U};
+    images_gallery gallery;
+    assert_int_equal(images_gallery_init(&gallery, &options, stderr), SULFUR_STATUS_SUCCESS);
+    gallery.external = (images_external_asset){
+        .preferred_demo = IMAGES_DEMO_WEBP, .format_name = "WebP",
+        .display_name = "Animated WebP", .loaded = true,
+    };
+    assert_int_equal(sulfur_image_decode_data_uri_with_limits(uri, NULL, &gallery.external.image),
+        SULFUR_STATUS_SUCCESS);
+    assert_int_equal(images_gallery_select(&gallery, IMAGES_DEMO_WEBP), SULFUR_STATUS_SUCCESS);
+    assert_non_null(gallery.png.animation);
+    const sulfur_graphics_texture *texture = gallery.png.texture;
+    VkImageViewType view_type;
+    VkDescriptorImageInfo before, after;
+    assert_int_equal(sulfur_graphics_texture_get_native(texture, &view_type, &before), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(images_gallery_render_frame(&gallery), SULFUR_STATUS_SUCCESS);
+    uint32_t x0, y0, x1, y1;
+    card_inner_bounds(8U, 14.f, 12.f, &x0, &y0, &x1, &y1);
+    const uint32_t middle_y = (y0 + y1) / 2U;
+    const uint32_t left = x0 + (x1 - x0) / 4U, right = x1 - (x1 - x0) / 4U;
+    uint8_t *pixels = read_offscreen(&gallery);
+    const uint8_t *pixel = pixel_at(pixels, left, middle_y);
+    assert_true(pixel[0] > 230 && pixel[1] < 20 && pixel[2] < 20);
+    free(pixels);
+
+    assert_int_equal(images_png_sync(&gallery.png, 50000000U), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(images_gallery_render_frame(&gallery), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(gallery.png.frame_index, 1);
+    pixels = read_offscreen(&gallery);
+    pixel = pixel_at(pixels, left, middle_y);
+    assert_true(pixel[0] > 100 && pixel[1] < 20 && pixel[2] > 100);
+    free(pixels);
+
+    assert_int_equal(images_png_sync(&gallery.png, 280000000U), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(images_gallery_render_frame(&gallery), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(gallery.png.frame_index, 2);
+    pixels = read_offscreen(&gallery);
+    pixel = pixel_at(pixels, right, middle_y);
+    assert_true(pixel[0] < 20 && pixel[1] > 230 && pixel[2] < 20);
+    free(pixels);
+    assert_ptr_equal(gallery.png.texture, texture);
+    assert_int_equal(sulfur_graphics_texture_get_native(texture, &view_type, &after), SULFUR_STATUS_SUCCESS);
+    assert_true(before.imageView == after.imageView);
+    assert_int_equal(images_gallery_destroy(&gallery), SULFUR_STATUS_SUCCESS);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
@@ -513,6 +566,7 @@ int main(void)
         cmocka_unit_test(test_svg_scaling_stylesheets_and_sprites),
         cmocka_unit_test(test_gallery_navigation_and_switch_cleanup),
         cmocka_unit_test(test_external_image_files),
+        cmocka_unit_test(test_animated_webp_texture),
         cmocka_unit_test(test_native_window_if_available),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);

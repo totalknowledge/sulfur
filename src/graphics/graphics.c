@@ -2183,8 +2183,8 @@ sulfur_status sulfur_graphics_texture_get_native(const sulfur_graphics_texture *
     return SULFUR_STATUS_SUCCESS;
 }
 
-sulfur_status sulfur_graphics_texture_update_from_image(sulfur_graphics_texture *texture,
-    sulfur_graphics_image_region region, const sulfur_image *image)
+static sulfur_status graphics_texture_update_image(sulfur_graphics_texture *texture,
+    sulfur_graphics_image_region region, const sulfur_image *image, const uint8_t *frame_pixels)
 {
     if (texture == NULL || texture->premultiplied) return SULFUR_STATUS_INVALID_ARGUMENT;
     for (const sulfur_image *variant = image != NULL ? image->gpu_variant : NULL;
@@ -2213,7 +2213,30 @@ sulfur_status sulfur_graphics_texture_update_from_image(sulfur_graphics_texture 
     const uint8_t *data = NULL;
     if (info.has_separate_data) status = sulfur_image_get_data_pixels(image, &data);
     if (status != SULFUR_STATUS_SUCCESS) return status;
-    return graphics_texture_upload(texture, region, pixels, data, texture->authored_levels ? image : NULL);
+    return graphics_texture_upload(texture, region, frame_pixels != NULL ? frame_pixels : pixels,
+        data, frame_pixels == NULL && texture->authored_levels ? image : NULL);
+}
+
+sulfur_status sulfur_graphics_texture_update_from_image(sulfur_graphics_texture *texture,
+    sulfur_graphics_image_region region, const sulfur_image *image)
+{
+    return graphics_texture_update_image(texture, region, image, NULL);
+}
+
+sulfur_status sulfur_graphics_texture_update_image_frame(sulfur_graphics_texture *texture,
+    const sulfur_image *image, uint32_t frame_index)
+{
+    sulfur_image_frame frame;
+    const sulfur_status status = sulfur_image_get_animation_frame(image, frame_index, &frame);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    if (texture == NULL || texture->width != image->info.width || texture->height != image->info.height) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    return graphics_texture_update_image(texture, (sulfur_graphics_image_region){
+        .width = image->info.width, .height = image->info.height,
+    }, image, frame.pixels);
 }
 
 sulfur_status sulfur_graphics_texture_destroy(sulfur_graphics_texture *texture)

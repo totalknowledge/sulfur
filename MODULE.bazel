@@ -74,7 +74,7 @@ exports_files(["COPYING", "PATENTS"])
 cc_library(
     name = "webp",
     srcs = glob(
-        ["src/dec/*.c", "src/dsp/*.c", "src/utils/*.c"],
+        ["src/dec/*.c", "src/demux/*.c", "src/dsp/*.c", "src/utils/*.c"],
         exclude = [
             "src/dsp/cost*.c", "src/dsp/enc*.c", "src/dsp/lossless_enc*.c", "src/dsp/ssim*.c",
             "src/utils/bit_writer_utils.c", "src/utils/huffman_encode_utils.c", "src/utils/quant_levels_utils.c",
@@ -85,6 +85,30 @@ cc_library(
     copts = ["-std=c17", "-Wno-error"],
     local_defines = ["WEBP_USE_THREAD", "malloc=sulfur_webp_malloc", "calloc=sulfur_webp_calloc", "free=sulfur_webp_free"],
     linkopts = ["-pthread"],
+    visibility = ["//visibility:public"],
+)
+""",
+)
+
+http_archive(
+    name = "sulfur_lcms",
+    urls = ["https://codeload.github.com/mm2/Little-CMS/tar.gz/refs/tags/lcms2.19.1"],
+    type = "tar.gz",
+    sha256 = "267705e278e2f7c2fb886c259dadcbaeb2be52748bcbc71c79f08aacacb7a709",
+    strip_prefix = "Little-CMS-lcms2.19.1",
+    build_file_content = """
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+
+licenses(["notice"])
+exports_files(["LICENSE"])
+
+cc_library(
+    name = "lcms",
+    srcs = glob(["src/*.c", "src/*.h"]),
+    hdrs = glob(["include/*.h"]),
+    includes = ["include"],
+    copts = ["-std=c17", "-Wno-error"],
+    linkopts = ["-lm", "-pthread"],
     visibility = ["//visibility:public"],
 )
 """,

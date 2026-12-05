@@ -75,6 +75,7 @@ cc_library(
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     linkopts = ["-lm"],
     deps = [
+        "//:sulfur_animation",
         "//:sulfur_event",
         "//:sulfur_format_image",
         "//:sulfur_format_svg",

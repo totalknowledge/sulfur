@@ -7,6 +7,11 @@
 
 struct asset_deadline;
 
+typedef struct image_animation {
+    sulfur_image_animation_info info;
+    uint64_t ends_ms[];
+} image_animation;
+
 struct sulfur_image {
     atomic_size_t references;
     sulfur_image_info info;
@@ -14,12 +19,12 @@ struct sulfur_image {
     uint8_t *data_pixels;
     sulfur_image_png_info png;
     sulfur_image_jpeg_info jpeg;
-    unsigned webp_components;
-    unsigned ktx_components;
+    uint8_t webp_components, ktx_components;
+    uint8_t block_width, block_height;
     bool basis_texture, has_layout, basis_mapping, basis_uastc;
     uint32_t mip_count;
-    uint8_t block_width, block_height;
     size_t *mip_offsets;
+    image_animation *animation;
     sulfur_image *gpu_variant;
     uint64_t texture_hash;
     sulfur_image_layout layout[];
@@ -48,8 +53,20 @@ sulfur_status sulfur_image_internal_create(uint32_t width, uint32_t height,
                                             sulfur_image **image);
 sulfur_status sulfur_image_decode_jpeg(const uint8_t *bytes, size_t size, const sulfur_image_limits *limits,
     const struct asset_deadline *deadline, bool ignore_color_metadata, sulfur_image **image);
+static inline size_t asset_image_pixel_bytes(const sulfur_image *image)
+{
+    if (image->mip_offsets != NULL) {
+        return image->mip_offsets[image->mip_count];
+    }
+    return image->info.byte_count * (image->animation != NULL ? image->animation->info.frame_count : 1U);
+}
+
 static inline size_t asset_image_retained_bytes(const sulfur_image *image)
 {
+    if (image->animation != NULL) {
+        return asset_image_pixel_bytes(image) + sizeof(*image->animation) +
+            (size_t)image->animation->info.frame_count * sizeof(*image->animation->ends_ms);
+    }
     if (image->mip_offsets != NULL) {
         size_t total = 0;
         for (const sulfur_image *variant = image; variant != NULL; variant = variant->gpu_variant) {

@@ -3,18 +3,20 @@
 
 #include <ctype.h>
 #include <errno.h>
+#include <lcms2_plugin.h>
+#include <limits.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <webp/decode.h>
+#include <webp/demux.h>
 #define ZSTD_STATIC_LINKING_ONLY
 #include <zstd.h>
 
-sulfur_status sulfur_image_internal_create(uint32_t width, uint32_t height,
-                                           sulfur_image **image)
+static sulfur_status image_create_rgba8(uint32_t width, uint32_t height, uint32_t frame_count, sulfur_image **image)
 {
-    if (image == NULL || width == 0U || height == 0U) {
+    if (image == NULL || width == 0U || height == 0U || frame_count == 0U) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     *image = NULL;
@@ -22,14 +24,17 @@ sulfur_status sulfur_image_internal_create(uint32_t width, uint32_t height,
         (size_t)height > SIZE_MAX / ((size_t)width * 4U)) {
         return SULFUR_STATUS_INVALID_RANGE;
     }
+    const size_t stride = (size_t)width * 4U;
+    const size_t byte_count = stride * height;
+    if (frame_count > SIZE_MAX / byte_count) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
     sulfur_image *created = calloc(1U, sizeof(*created));
     if (created == NULL) {
         return SULFUR_STATUS_ALLOCATION_FAILED;
     }
     atomic_init(&created->references, 1);
-    size_t stride = (size_t)width * 4U;
-    size_t byte_count = stride * (size_t)height;
-    created->pixels = malloc(byte_count);
+    created->pixels = malloc(byte_count * frame_count);
     if (created->pixels == NULL) {
         free(created);
         return SULFUR_STATUS_ALLOCATION_FAILED;
@@ -45,6 +50,11 @@ sulfur_status sulfur_image_internal_create(uint32_t width, uint32_t height,
     };
     *image = created;
     return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_image_internal_create(uint32_t width, uint32_t height, sulfur_image **image)
+{
+    return image_create_rgba8(width, height, 1, image);
 }
 
 sulfur_status sulfur_image_get_info(const sulfur_image *image,
@@ -169,6 +179,67 @@ sulfur_status sulfur_image_get_jpeg_info(const sulfur_image *image, sulfur_image
     return SULFUR_STATUS_SUCCESS;
 }
 
+sulfur_status sulfur_image_get_animation_info(const sulfur_image *image, sulfur_image_animation_info *info)
+{
+    if (image == NULL || info == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (image->animation == NULL) {
+        return SULFUR_STATUS_UNSUPPORTED;
+    }
+    *info = image->animation->info;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_image_get_animation_frame(const sulfur_image *image, uint32_t index, sulfur_image_frame *frame)
+{
+    if (image == NULL || frame == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    const image_animation *animation = image->animation;
+    if (animation == NULL) {
+        return SULFUR_STATUS_UNSUPPORTED;
+    }
+    if (index >= animation->info.frame_count) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+    const uint64_t start = index == 0 ? 0 : animation->ends_ms[index - 1];
+    *frame = (sulfur_image_frame){
+        .pixels = image->pixels + (size_t)index * image->info.byte_count,
+        .start_ms = start,
+        .duration_ms = animation->ends_ms[index] - start,
+    };
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_image_animation_frame_at(const sulfur_image *image, uint64_t elapsed_ms, uint32_t *index)
+{
+    if (image == NULL || index == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    const image_animation *animation = image->animation;
+    if (animation == NULL) {
+        return SULFUR_STATUS_UNSUPPORTED;
+    }
+    const sulfur_image_animation_info *info = &animation->info;
+    if (info->loop_count != 0 && elapsed_ms / info->duration_ms >= info->loop_count) {
+        *index = info->frame_count - 1;
+        return SULFUR_STATUS_SUCCESS;
+    }
+    const uint64_t time = elapsed_ms % info->duration_ms;
+    uint32_t first = 0, end = info->frame_count;
+    while (first < end) {
+        const uint32_t middle = first + (end - first) / 2;
+        if (animation->ends_ms[middle] <= time) {
+            first = middle + 1;
+        } else {
+            end = middle;
+        }
+    }
+    *index = first;
+    return SULFUR_STATUS_SUCCESS;
+}
+
 sulfur_status sulfur_image_retain(const sulfur_image *image, sulfur_image **reference)
 {
     if (image == NULL || reference == NULL) {
@@ -193,6 +264,7 @@ void sulfur_image_destroy(sulfur_image *image)
     }
     free(image->data_pixels);
     free(image->mip_offsets);
+    free(image->animation);
     free(image->pixels);
     sulfur_image_destroy(image->gpu_variant);
     free(image);
@@ -3338,7 +3410,7 @@ static sulfur_status decode_ktx2(const uint8_t *bytes, size_t size, const sulfur
 
 typedef struct webp_memory {
     size_t available;
-    bool exceeded;
+    bool exceeded, allocation_failed;
 } webp_memory;
 
 typedef union webp_allocation {
@@ -3361,6 +3433,9 @@ static void *webp_allocate(size_t size, bool clear)
     const size_t bytes = sizeof(webp_allocation) + size;
     webp_allocation *allocation = clear ? calloc(1, bytes) : malloc(bytes);
     if (allocation == NULL) {
+        if (memory != NULL) {
+            memory->allocation_failed = true;
+        }
         return NULL;
     }
     allocation->size = bytes;
@@ -3394,6 +3469,171 @@ void sulfur_webp_free(void *pixels)
     }
 }
 
+static void *webp_icc_malloc(cmsContext context, cmsUInt32Number size)
+{
+    (void)context;
+    return webp_allocate(size, false);
+}
+
+static void webp_icc_free(cmsContext context, void *pixels)
+{
+    (void)context;
+    sulfur_webp_free(pixels);
+}
+
+static void *webp_icc_realloc(cmsContext context, void *pixels, cmsUInt32Number size)
+{
+    if (pixels == NULL) {
+        return webp_icc_malloc(context, size);
+    }
+    webp_memory *budget = active_webp_memory;
+    webp_allocation *allocation = (webp_allocation *)pixels - 1;
+    const size_t available = budget->available + allocation->size;
+    if (available < sizeof(*allocation) || size > available - sizeof(*allocation)) {
+        budget->exceeded = true;
+        return NULL;
+    }
+    const size_t bytes = sizeof(*allocation) + size;
+    allocation = realloc(allocation, bytes);
+    if (allocation == NULL) {
+        budget->allocation_failed = true;
+        return NULL;
+    }
+    allocation->size = bytes;
+    budget->available = available - bytes;
+    return allocation + 1;
+}
+
+typedef struct webp_color_transform {
+    cmsContext context;
+    cmsHTRANSFORM transform;
+} webp_color_transform;
+
+static sulfur_status webp_open_profile(const WebPDemuxer *demux, webp_color_transform *color)
+{
+    WebPChunkIterator chunk;
+    if (!WebPDemuxGetChunk(demux, "ICCP", 1, &chunk)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    sulfur_status status = SULFUR_STATUS_INVALID_ARGUMENT;
+    if (chunk.num_chunks == 1 && chunk.chunk.size >= 132 && chunk.chunk.size <= UINT32_MAX &&
+        read_be32(chunk.chunk.bytes) == chunk.chunk.size) {
+        cmsPluginMemHandler memory = {
+            .base = {cmsPluginMagicNumber, LCMS_VERSION, cmsPluginMemHandlerSig, NULL},
+            .MallocPtr = webp_icc_malloc,
+            .FreePtr = webp_icc_free,
+            .ReallocPtr = webp_icc_realloc,
+        };
+        color->context = cmsCreateContext(&memory, NULL);
+        if (color->context != NULL) {
+            cmsHPROFILE input = cmsOpenProfileFromMemTHR(color->context, chunk.chunk.bytes, (uint32_t)chunk.chunk.size);
+            if (input != NULL) {
+                if (cmsGetColorSpace(input) == cmsSigRgbData) {
+                    cmsHPROFILE output = cmsCreate_sRGBProfileTHR(color->context);
+                    if (output != NULL) {
+                        color->transform = cmsCreateTransformTHR(color->context, input, TYPE_RGBA_8,
+                            output, TYPE_RGBA_8, INTENT_RELATIVE_COLORIMETRIC, cmsFLAGS_COPY_ALPHA);
+                        cmsCloseProfile(output);
+                    }
+                    if (color->transform != NULL) {
+                        status = SULFUR_STATUS_SUCCESS;
+                    }
+                } else {
+                    status = SULFUR_STATUS_UNSUPPORTED;
+                }
+                cmsCloseProfile(input);
+            }
+        }
+    }
+    WebPDemuxReleaseChunkIterator(&chunk);
+    return status;
+}
+
+static sulfur_status webp_copy_frame(const sulfur_image_info *info, const uint8_t *source, uint8_t *destination,
+    cmsHTRANSFORM transform, const asset_deadline *deadline)
+{
+    if (transform == NULL) {
+        if (source != destination) {
+            memcpy(destination, source, info->byte_count);
+        }
+        return asset_deadline_status(deadline);
+    }
+    for (uint32_t y = 0; y < info->height; ++y) {
+        const sulfur_status status = asset_deadline_status(deadline);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            return status;
+        }
+        cmsDoTransform(transform, source + (size_t)y * info->stride,
+            destination + (size_t)y * info->stride, info->width);
+    }
+    return asset_deadline_status(deadline);
+}
+
+static sulfur_status webp_decode_animation(WebPAnimDecoder *decoder, const WebPAnimInfo *info,
+    const sulfur_image_limits *limits, cmsHTRANSFORM transform, const asset_deadline *deadline, sulfur_image **out)
+{
+    const size_t canvas_bytes = (size_t)info->canvas_width * info->canvas_height * 4;
+    const uint32_t count = info->frame_count;
+    if (count == 0) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (count > limits->max_decoded_bytes / canvas_bytes ||
+        count > (SIZE_MAX - sizeof(image_animation)) / canvas_bytes ||
+        count > (SIZE_MAX - sizeof(image_animation) - (size_t)count * canvas_bytes) / sizeof(uint64_t)) {
+        return SULFUR_STATUS_INVALID_RANGE;
+    }
+
+    WebPIterator frame;
+    if (!WebPDemuxGetFrame(WebPAnimDecoderGetDemuxer(decoder), 1, &frame)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    uint64_t raw_duration = 0;
+    sulfur_status status;
+    do {
+        raw_duration += (uint32_t)frame.duration;
+        status = asset_deadline_status(deadline);
+    } while (status == SULFUR_STATUS_SUCCESS && raw_duration <= INT_MAX && WebPDemuxNextFrame(&frame));
+    WebPDemuxReleaseIterator(&frame);
+    if (status != SULFUR_STATUS_SUCCESS || raw_duration > INT_MAX) {
+        return status != SULFUR_STATUS_SUCCESS ? status : SULFUR_STATUS_INVALID_RANGE;
+    }
+
+    sulfur_image *image;
+    status = image_create_rgba8(info->canvas_width, info->canvas_height, count, &image);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    *out = image;
+    image->animation = malloc(sizeof(*image->animation) + (size_t)count * sizeof(uint64_t));
+    if (image->animation == NULL) {
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    uint64_t elapsed = 0;
+    int previous_timestamp = 0;
+    for (uint32_t i = 0; i < count; ++i) {
+        status = asset_deadline_status(deadline);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            return status;
+        }
+        uint8_t *pixels;
+        int timestamp;
+        if (!WebPAnimDecoderGetNext(decoder, &pixels, &timestamp)) {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        status = webp_copy_frame(&image->info, pixels, image->pixels + (size_t)i * canvas_bytes, transform, deadline);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            return status;
+        }
+        elapsed += timestamp == previous_timestamp ? 10U : (uint64_t)(timestamp - previous_timestamp);
+        image->animation->ends_ms[i] = elapsed;
+        previous_timestamp = timestamp;
+    }
+    image->animation->info = (sulfur_image_animation_info){
+        .frame_count = count, .loop_count = info->loop_count, .duration_ms = elapsed,
+    };
+    return SULFUR_STATUS_SUCCESS;
+}
+
 static bool webp_signature(const uint8_t *bytes, size_t size)
 {
     return size >= 12 && memcmp(bytes, "RIFF", 4) == 0 && memcmp(bytes + 8, "WEBP", 4) == 0;
@@ -3415,44 +3655,86 @@ static sulfur_status decode_webp(const uint8_t *bytes, size_t size, const sulfur
     if (header != VP8_STATUS_OK) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    const bool profile = size >= 30 && memcmp(bytes + 12, "VP8X", 4) == 0 && (bytes[20] & 0x20) != 0;
-    if (config.input.has_animation || (profile && !ignore_color_metadata)) {
+    if (config.input.has_animation && ignore_color_metadata) {
         return SULFUR_STATUS_UNSUPPORTED;
     }
+    const bool profile = !ignore_color_metadata && size >= 30 &&
+        memcmp(bytes + 12, "VP8X", 4) == 0 && (bytes[20] & ICCP_FLAG) != 0;
     const uint32_t width = (uint32_t)config.input.width, height = (uint32_t)config.input.height;
     sulfur_status status = check_image_limits(width, height, limits);
     if (status == SULFUR_STATUS_SUCCESS) {
         status = asset_deadline_status(deadline);
     }
-    sulfur_image *decoded = NULL;
-    if (status == SULFUR_STATUS_SUCCESS) {
-        status = sulfur_image_internal_create(width, height, &decoded);
-    }
     if (status != SULFUR_STATUS_SUCCESS) {
         return status;
     }
 
-    decoded->webp_components = config.input.has_alpha ? 4U : 3U;
-    config.output.colorspace = MODE_RGBA;
-    config.output.is_external_memory = 1;
-    config.output.u.RGBA = (WebPRGBABuffer){.rgba = decoded->pixels, .stride = (int)decoded->info.stride,
-        .size = decoded->info.byte_count};
     webp_memory budget = {.available = limits->max_temporary_bytes};
     webp_memory *previous = active_webp_memory;
     active_webp_memory = &budget;
-    const VP8StatusCode result = WebPDecode(bytes, size, &config);
-    WebPFreeDecBuffer(&config.output);
+
+    const WebPData source = {.bytes = bytes, .size = size};
+    WebPDemuxer *demux = NULL;
+    WebPAnimDecoder *animation = NULL;
+    WebPAnimInfo info;
+    webp_color_transform color = {0};
+    sulfur_image *decoded = NULL;
+    if (config.input.has_animation) {
+        animation = WebPAnimDecoderNew(&source, NULL);
+        if (animation == NULL || !WebPAnimDecoderGetInfo(animation, &info) ||
+            info.canvas_width != width || info.canvas_height != height) {
+            status = SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+    } else if (profile) {
+        demux = WebPDemux(&source);
+        if (demux == NULL) {
+            status = SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+    }
+    if (status == SULFUR_STATUS_SUCCESS && profile) {
+        status = webp_open_profile(animation != NULL ? WebPAnimDecoderGetDemuxer(animation) : demux, &color);
+    }
+    if (status == SULFUR_STATUS_SUCCESS && animation != NULL) {
+        status = webp_decode_animation(animation, &info, limits, color.transform, deadline, &decoded);
+    } else if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_image_internal_create(width, height, &decoded);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            config.output.colorspace = MODE_RGBA;
+            config.output.is_external_memory = 1;
+            config.output.u.RGBA = (WebPRGBABuffer){.rgba = decoded->pixels, .stride = (int)decoded->info.stride,
+                .size = decoded->info.byte_count};
+            const VP8StatusCode result = WebPDecode(bytes, size, &config);
+            WebPFreeDecBuffer(&config.output);
+            if (result == VP8_STATUS_OK) {
+                status = webp_copy_frame(&decoded->info, decoded->pixels, decoded->pixels, color.transform, deadline);
+            } else {
+                status = result == VP8_STATUS_OUT_OF_MEMORY ? SULFUR_STATUS_ALLOCATION_FAILED : SULFUR_STATUS_INVALID_ARGUMENT;
+            }
+        }
+    }
+    if (color.transform != NULL) {
+        cmsDeleteTransform(color.transform);
+    }
+    if (color.context != NULL) {
+        cmsDeleteContext(color.context);
+    }
+    WebPAnimDecoderDelete(animation);
+    WebPDemuxDelete(demux);
     active_webp_memory = previous;
 
-    status = asset_deadline_status(deadline);
-    if (status == SULFUR_STATUS_SUCCESS && result != VP8_STATUS_OK) {
-        status = budget.exceeded ? SULFUR_STATUS_INVALID_RANGE :
-            result == VP8_STATUS_OUT_OF_MEMORY ? SULFUR_STATUS_ALLOCATION_FAILED : SULFUR_STATUS_INVALID_ARGUMENT;
+    const sulfur_status deadline_status = asset_deadline_status(deadline);
+    if (deadline_status != SULFUR_STATUS_SUCCESS) {
+        status = deadline_status;
+    } else if (budget.exceeded) {
+        status = SULFUR_STATUS_INVALID_RANGE;
+    } else if (budget.allocation_failed) {
+        status = SULFUR_STATUS_ALLOCATION_FAILED;
     }
     if (status != SULFUR_STATUS_SUCCESS) {
         sulfur_image_destroy(decoded);
         return status;
     }
+    decoded->webp_components = config.input.has_alpha || config.input.has_animation ? 4U : 3U;
     *out = decoded;
     return SULFUR_STATUS_SUCCESS;
 }
@@ -3622,9 +3904,10 @@ sulfur_status asset_image_info(const sulfur_image *image, sulfur_image_info *inf
     status = sulfur_image_get_pixels(image,&pixels);
     if (status != SULFUR_STATUS_SUCCESS) return status;
     *has_alpha = false;
-    for (uint32_t y = 0U; y < info->height && !*has_alpha; ++y) {
-        const uint8_t *row = pixels+(size_t)y*info->stride;
-        for (size_t i = 3U; i < (size_t)info->width*4U; i += 4U) {
+    const size_t rows = image->animation != NULL ? (size_t)info->height * image->animation->info.frame_count : info->height;
+    for (size_t y = 0U; y < rows && !*has_alpha; ++y) {
+        const uint8_t *row = pixels + y * info->stride;
+        for (size_t i = 3U; i < (size_t)info->width * 4U; i += 4U) {
             if (row[i] != 255U) {
                 *has_alpha = true;
                 break;
@@ -3683,8 +3966,7 @@ sulfur_status asset_image_decode_resource(const sulfur_asset_resource *resource,
     if (status == SULFUR_STATUS_SUCCESS) {
         uint64_t hash = UINT64_C(14695981039346656037);
         const uint8_t *pixels = decoded->image->pixels;
-        const size_t size = decoded->image->mip_offsets != NULL ?
-            decoded->image->mip_offsets[decoded->image->mip_count] : decoded->info.byte_count;
+        const size_t size = asset_image_pixel_bytes(decoded->image);
         for (size_t i = 0; i < size; ++i)
             hash = (hash ^ pixels[i]) * UINT64_C(1099511628211);
         decoded->image->texture_hash = hash != 0 ? hash : 1;
@@ -3746,7 +4028,13 @@ static bool asset_image_equal(const sulfur_image *a, const sulfur_image *b)
         ((a->gpu_variant == NULL && b->gpu_variant == NULL) ||
          (a->gpu_variant != NULL && b->gpu_variant != NULL &&
           asset_image_equal(a->gpu_variant, b->gpu_variant))) &&
-        memcmp(a->pixels, b->pixels, a->mip_offsets != NULL ? a->mip_offsets[a->mip_count] : a->info.byte_count) == 0 &&
+        ((a->animation == NULL && b->animation == NULL) ||
+         (a->animation != NULL && b->animation != NULL &&
+          a->animation->info.frame_count == b->animation->info.frame_count &&
+          a->animation->info.loop_count == b->animation->info.loop_count &&
+          memcmp(a->animation->ends_ms, b->animation->ends_ms,
+              (size_t)a->animation->info.frame_count * sizeof(uint64_t)) == 0)) &&
+        memcmp(a->pixels, b->pixels, asset_image_pixel_bytes(a)) == 0 &&
         (!a->info.has_separate_data || memcmp(a->data_pixels, b->data_pixels, a->info.byte_count) == 0);
 }
 

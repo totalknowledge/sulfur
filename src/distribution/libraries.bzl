@@ -78,6 +78,7 @@ SDK_LIBRARIES = {
             ":sulfur_draco_adapter",
             "@expat//:expat",
             "@sulfur_libwebp//:webp",
+            "@sulfur_lcms//:lcms",
             "@sulfur_zstd//:decompress",
             "@ogg//:ogg",
             "@vorbis//:vorbis",

@@ -29,7 +29,7 @@ cc_test(
     name = "image_test",
     srcs = ["image_test.c"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
-    deps = ["//:sulfur_format_image", "@cmocka//:cmocka"],
+    deps = ["//:sulfur_format_image", "@cmocka//:cmocka", "@sulfur_lcms//:lcms"],
     linkstatic = True,
     linkopts = select({
         "@platforms//os:linux": ["-Wl,--wrap=malloc", "-Wl,--wrap=calloc"],

@@ -6,6 +6,7 @@
 #include <stdarg.h>
 #include <cmocka.h>
 
+#include <lcms2.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -498,6 +499,44 @@ static void test_raw_image_allocation(void **state)
 }
 #endif
 
+static void webp_write_size(uint8_t *destination, uint32_t size)
+{
+    for (unsigned i = 0; i < 4; ++i) {
+        destination[i] = (uint8_t)(size >> (8U * i));
+    }
+}
+
+static buffer webp_embed_linear_profile(const uint8_t *file, size_t size)
+{
+    assert_memory_equal(file + 12, "VP8X", 4);
+    buffer encoded = {.length = 38};
+    memcpy(encoded.bytes, file, 30);
+    encoded.bytes[20] |= 0x20;
+    memcpy(encoded.bytes + 30, "ICCP", 4);
+    const cmsCIExyY white = {.x = .3127, .y = .3290, .Y = 1};
+    const cmsCIExyYTRIPLE primaries = {
+        .Red = {.x = .64, .y = .33, .Y = 1}, .Green = {.x = .30, .y = .60, .Y = 1},
+        .Blue = {.x = .15, .y = .06, .Y = 1},
+    };
+    cmsToneCurve *linear = cmsBuildGamma(NULL, 1.0);
+    assert_non_null(linear);
+    cmsToneCurve *curves[] = {linear, linear, linear};
+    cmsHPROFILE profile = cmsCreateRGBProfile(&white, &primaries, curves);
+    assert_non_null(profile);
+    cmsUInt32Number profile_size = 0;
+    assert_true(cmsSaveProfileToMem(profile, NULL, &profile_size));
+    assert_true(profile_size < sizeof(encoded.bytes) - encoded.length - (size - 30));
+    assert_true(cmsSaveProfileToMem(profile, encoded.bytes + encoded.length, &profile_size));
+    cmsCloseProfile(profile);
+    cmsFreeToneCurve(linear);
+    webp_write_size(encoded.bytes + 34, profile_size);
+    encoded.length += profile_size + (profile_size & 1U);
+    memcpy(encoded.bytes + encoded.length, file + 30, size - 30);
+    encoded.length += size - 30;
+    webp_write_size(encoded.bytes + 4, (uint32_t)encoded.length - 8U);
+    return encoded;
+}
+
 static void test_webp(void **state)
 {
     (void)state;
@@ -538,6 +577,121 @@ static void test_webp(void **state)
     assert_int_equal(pixels[7], 100);
     assert_int_equal(pixels[11], 145);
     assert_int_equal(pixels[15], 0);
+    sulfur_image_destroy(image);
+
+    uint8_t extended[sizeof(lossless) + 18] = {
+        'R','I','F','F',0,0,0,0,'W','E','B','P','V','P','8','X',10,0,0,0,16,0,0,0,1,0,0,1,0,0,
+    };
+    memcpy(extended + 30, lossless + 12, sizeof(lossless) - 12);
+    const buffer managed = webp_embed_linear_profile(extended, sizeof(extended));
+    assert_int_equal(sulfur_image_decode_memory(managed.bytes, managed.length, 0, 0, &image),
+        SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_image_get_pixels(image, &pixels), SULFUR_STATUS_SUCCESS);
+    assert_in_range(pixels[4], 95, 97);
+    assert_in_range(pixels[5], 159, 161);
+    assert_in_range(pixels[6], 223, 225);
+    for (size_t i = 3; i < sizeof(expected); i += 4) {
+        assert_int_equal(pixels[i], expected[i]);
+    }
+    sulfur_image_animation_info animation;
+    assert_int_equal(sulfur_image_get_animation_info(image, &animation), SULFUR_STATUS_UNSUPPORTED);
+    sulfur_image_destroy(image);
+    assert_int_equal(asset_image_decode_texture(managed.bytes, managed.length, "image/webp",
+        &(sulfur_image_limits){.max_source_bytes = managed.length}, NULL, &image), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_image_get_pixels(image, &pixels), SULFUR_STATUS_SUCCESS);
+    assert_memory_equal(pixels, expected, sizeof(expected));
+    sulfur_image_destroy(image);
+    assert_int_equal(sulfur_image_decode_memory_with_limits(managed.bytes, managed.length,
+        &(sulfur_image_limits){.max_temporary_bytes = 256}, &image), SULFUR_STATUS_INVALID_RANGE);
+    assert_null(image);
+
+    buffer malformed = managed;
+    malformed.bytes[38 + 36] = 'x';
+    assert_int_equal(sulfur_image_decode_memory(malformed.bytes, malformed.length, 0, 0, &image),
+        SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_null(image);
+    webp_write_size(extended + 4, (uint32_t)sizeof(extended) - 8U);
+    extended[20] |= 0x20;
+    assert_int_equal(sulfur_image_decode_memory(extended, sizeof(extended), 0, 0, &image),
+        SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_null(image);
+}
+
+static void test_animated_webp(void **state)
+{
+    (void)state;
+    uint8_t bytes[] = {
+        'R','I','F','F',180,0,0,0,'W','E','B','P','V','P','8','X',10,0,0,0,18,0,0,0,3,0,0,1,0,0,
+        'A','N','I','M',6,0,0,0,0,0,0,0,2,0,
+        'A','N','M','F',40,0,0,0,0,0,0,0,0,0,1,0,0,1,0,0,40,0,0,2,
+        'V','P','8','L',15,0,0,0,0x2f,1,0x40,0,0,7,0x10,0xfd,0x8f,0xfe,7,0x22,0xa2,0xff,1,0,
+        'A','N','M','F',40,0,0,0,0,0,0,0,0,0,1,0,0,1,0,0,90,0,0,1,
+        'V','P','8','L',15,0,0,0,0x2f,1,0x40,0,0x10,7,0x10,0xd1,0xff,2,6,0x22,0xa2,0xff,1,0,
+        'A','N','M','F',40,0,0,0,1,0,0,0,0,0,1,0,0,1,0,0,0,0,0,2,
+        'V','P','8','L',15,0,0,0,0x2f,1,0x40,0,0,7,0xd0,0xff,0x88,0xfe,7,0x22,0xa2,0xff,1,0,
+    };
+    sulfur_image *image;
+    assert_int_equal(sulfur_image_decode_memory(bytes, sizeof(bytes), 0, 0, &image), SULFUR_STATUS_SUCCESS);
+    sulfur_image_animation_info info;
+    assert_int_equal(sulfur_image_get_animation_info(image, &info), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(info.frame_count, 3);
+    assert_int_equal(info.loop_count, 2);
+    assert_int_equal(info.duration_ms, 140);
+    const uint8_t *pixels;
+    assert_int_equal(sulfur_image_get_pixels(image, &pixels), SULFUR_STATUS_SUCCESS);
+    sulfur_image_frame frame;
+    assert_int_equal(sulfur_image_get_animation_frame(image, 0, &frame), SULFUR_STATUS_SUCCESS);
+    assert_ptr_equal(frame.pixels, pixels);
+    assert_int_equal(frame.start_ms, 0);
+    assert_int_equal(frame.duration_ms, 40);
+    const uint8_t first[] = {255,0,0,255, 255,0,0,255, 0,0,0,0, 0,0,0,0};
+    assert_memory_equal(frame.pixels, first, sizeof(first));
+    assert_int_equal(sulfur_image_get_animation_frame(image, 1, &frame), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(frame.start_ms, 40);
+    assert_int_equal(frame.duration_ms, 90);
+    assert_in_range(frame.pixels[0], 125, 128);
+    assert_in_range(frame.pixels[2], 127, 129);
+    assert_int_equal(frame.pixels[3], 255);
+    assert_int_equal(sulfur_image_get_animation_frame(image, 2, &frame), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(frame.start_ms, 130);
+    assert_int_equal(frame.duration_ms, 10);
+    const uint8_t last[] = {0,0,0,0, 0,0,0,0, 0,255,0,255, 0,255,0,255};
+    assert_memory_equal(frame.pixels, last, sizeof(last));
+    assert_int_equal(sulfur_image_get_animation_frame(image, 3, &frame), SULFUR_STATUS_INVALID_RANGE);
+    const struct { uint64_t elapsed; uint32_t index; } timings[] = {
+        {0,0}, {39,0}, {40,1}, {129,1}, {130,2}, {139,2}, {140,0}, {179,0}, {180,1}, {280,2}, {UINT64_MAX,2},
+    };
+    for (size_t i = 0; i < sizeof(timings) / sizeof(*timings); ++i) {
+        uint32_t index;
+        assert_int_equal(sulfur_image_animation_frame_at(image, timings[i].elapsed, &index), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(index, timings[i].index);
+    }
+    size_t retained = 0;
+    assert_false(sulfur_image_charge_retention(image, 0, sizeof(*image) + 96, &retained));
+    assert_int_equal(retained, 0);
+    sulfur_image_destroy(image);
+
+    bytes[42] = 0;
+    assert_int_equal(sulfur_image_decode_memory(bytes, sizeof(bytes), 0, 0, &image), SULFUR_STATUS_SUCCESS);
+    uint32_t index;
+    assert_int_equal(sulfur_image_animation_frame_at(image, 280, &index), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(index, 0);
+    sulfur_image_destroy(image);
+    const sulfur_image_limits limits[] = {{.max_decoded_bytes = 95}, {.max_temporary_bytes = 256}};
+    for (size_t i = 0; i < sizeof(limits) / sizeof(*limits); ++i) {
+        assert_int_equal(sulfur_image_decode_memory_with_limits(bytes, sizeof(bytes), &limits[i], &image),
+            SULFUR_STATUS_INVALID_RANGE);
+        assert_null(image);
+    }
+    assert_int_equal(sulfur_image_decode_memory(bytes, sizeof(bytes) - 1, 0, 0, &image), SULFUR_STATUS_INVALID_ARGUMENT);
+    assert_null(image);
+    const buffer managed = webp_embed_linear_profile(bytes, sizeof(bytes));
+    assert_int_equal(sulfur_image_decode_memory(managed.bytes, managed.length, 0, 0, &image),
+        SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_image_get_animation_frame(image, 1, &frame), SULFUR_STATUS_SUCCESS);
+    assert_true(frame.pixels[0] > 170);
+    assert_true(frame.pixels[2] > 170);
+    assert_int_equal(frame.pixels[3], 255);
     sulfur_image_destroy(image);
 }
 
@@ -962,7 +1116,7 @@ int main(void)
         cmocka_unit_test(test_interlace_and_filters), cmocka_unit_test(test_huffman_blocks),
         cmocka_unit_test(test_color_metadata), cmocka_unit_test(test_malformed_and_limits),
         cmocka_unit_test(test_file_and_uri), cmocka_unit_test(test_hdr_rgbe), cmocka_unit_test(test_raw_image),
-        cmocka_unit_test(test_webp), cmocka_unit_test(test_ktx2),
+        cmocka_unit_test(test_webp), cmocka_unit_test(test_animated_webp), cmocka_unit_test(test_ktx2),
         cmocka_unit_test(test_ktx2_zstandard),
         cmocka_unit_test(test_ktx2_compressed_block_layout), cmocka_unit_test(test_ktx2_subresource_layout),
         cmocka_unit_test(test_basis_ktx2), cmocka_unit_test(test_basis_astc_blocks),
