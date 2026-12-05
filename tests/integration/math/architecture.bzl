@@ -24,7 +24,7 @@ def _dependencies(target):
 
 def _assert_architecture(ctx):
     native = [ctx.attr.core, ctx.attr.geometry, ctx.attr.native]
-    allowed = [ctx.attr.core.label, ctx.attr.geometry.label, ctx.attr.native.label, ctx.attr.status.label]
+    allowed = [ctx.attr.core.label, ctx.attr.geometry.label, ctx.attr.native.label, ctx.attr.status.label, ctx.attr.ed25519.label]
     for target in native:
         for dep in _dependencies(target):
             if dep not in allowed:
@@ -36,7 +36,7 @@ def _assert_architecture(ctx):
         if dep not in allowed + [ctx.attr.scene.label, ctx.attr.mesh_types.label, ctx.attr.appearance.label, ctx.attr.scheduler_native.label]:
             fail("Scene depends on %s" % dep)
     for dep in _dependencies(ctx.attr.audio):
-        if dep not in [ctx.attr.audio.label, ctx.attr.core.label, ctx.attr.status.label]:
+        if dep not in [ctx.attr.audio.label, ctx.attr.core.label, ctx.attr.status.label, ctx.attr.ed25519.label]:
             fail("Audio depends on %s" % dep)
     for dep in _dependencies(ctx.attr.scheduler_native):
         if dep != ctx.attr.scheduler_native.label:
@@ -184,6 +184,7 @@ math_architecture_test = rule(
     test = True,
     attrs = {
         "core": attr.label(aspects = [_graph]),
+        "ed25519": attr.label(),
         "geometry": attr.label(aspects = [_graph]),
         "native": attr.label(aspects = [_graph]),
         "full": attr.label(aspects = [_graph]),

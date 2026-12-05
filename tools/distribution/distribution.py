@@ -33,6 +33,7 @@ LICENSES = {
     "webp": "libwebp-COPYING",
     "webp_patents": "libwebp-PATENTS",
     "lcms": "Little-CMS-LICENSE",
+    "monocypher": "Monocypher-LICENCE.md",
     "zstd": "Zstandard-LICENSE",
     "expat": "Expat-COPYING",
     "ogg": "libogg-COPYING",
@@ -76,6 +77,8 @@ class Configuration:
     @property
     def notices(self):
         names = ["sulfur", "vulkan", "apache"]
+        if "math" in self.libraries:
+            names.append("monocypher")
         if "window" in self.libraries:
             names.append("xdg_toplevel_icon")
         if "format" in self.libraries:

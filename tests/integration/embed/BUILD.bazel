@@ -23,9 +23,19 @@ cc_test(
         "//:sulfur_embed_python_worker",
         "//:sulfur_embed_webassembly_worker",
         "//examples/embed:webassembly_workload",
+        "//examples/embed:webassembly_typed_workload",
         "//examples/embed:java_workload",
     ],
-    deps = ["//:sulfur_embed_java", "//:sulfur_embed_sandbox", "//:sulfur_embed_webassembly", "//:sulfur_sandbox", "@cmocka//:cmocka"],
+    deps = [
+        "//:sulfur_embed_java",
+        "//:sulfur_embed_javascript",
+        "//:sulfur_embed_python",
+        "//:sulfur_embed_sandbox",
+        "//:sulfur_embed_webassembly",
+        "//:sulfur_sandbox",
+        "//:sulfur_scheduler_native",
+        "@cmocka//:cmocka",
+    ],
     target_compatible_with = ["@platforms//os:linux", "@platforms//cpu:x86_64"],
 )
 

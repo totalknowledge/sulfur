@@ -7,7 +7,8 @@
 typedef struct x3d_script x3d_script;
 typedef struct x3d_script_source {
     struct x3d_script_source *next;
-    char *code, *file;
+    char *code, *file, *origin;
+    bool external;
 } x3d_script_source;
 typedef sulfur_status (*x3d_script_emit)(void *user, uint32_t node, const char *field,
     const sulfur_embed_value *value, double time);
@@ -16,6 +17,7 @@ typedef void (*x3d_script_report)(void *user, uint32_t node, sulfur_x3d_diagnost
     bool recovered);
 
 sulfur_status x3d_script_create(const sulfur_x3d_script_config *config, const x3d_script_source *source,
+    const char *document_origin, sulfur_x3d_script_permission_fn allow_script, void *permission_user,
     const sulfur_embed_value *fields, const sulfur_embed_binding *binding, sulfur_embed_sandbox_broker *broker,
     sulfur_event_context *events, uint32_t node, double initialization_time, x3d_script **script);
 double x3d_script_timestamp(const x3d_script *script);

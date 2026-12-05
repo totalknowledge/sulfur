@@ -6,6 +6,7 @@
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wunused-parameter"
 #pragma GCC diagnostic ignored "-Wpedantic"
+#include <cutils.h>
 #include <quickjs.h>
 #pragma GCC diagnostic pop
 
@@ -19,6 +20,21 @@
 
 static once_flag class_once = ONCE_FLAG_INIT;
 static JSClassID capsule_class;
+
+static bool valid_utf8(const char *text, size_t size)
+{
+    if (size == 0) return true;
+    if (text == NULL) return false;
+    const uint8_t *cursor = (const uint8_t *)text;
+    const uint8_t *end = cursor + size;
+    while (cursor < end) {
+        if (*cursor > 0xf4) return false;
+        const size_t remaining = (size_t)(end - cursor);
+        const int codepoint = unicode_from_utf8(cursor, remaining < 4 ? (int)remaining : 4, &cursor);
+        if (codepoint < 0 || codepoint > 0x10ffff || (codepoint >= 0xd800 && codepoint <= 0xdfff)) return false;
+    }
+    return true;
+}
 
 typedef struct javascript_export javascript_export;
 
@@ -300,7 +316,7 @@ static JSValue to_javascript(javascript_state *state, const sulfur_embed_value *
     case SULFUR_EMBED_F64:
         return JS_NewFloat64(js, value->as.f64);
     case SULFUR_EMBED_STRING:
-        if (value->as.string.data != NULL || value->as.string.size == 0U) {
+        if (valid_utf8(value->as.string.data, value->as.string.size)) {
             return JS_NewStringLen(js, value->as.string.data == NULL ? "" : value->as.string.data, value->as.string.size);
         }
         break;
@@ -507,7 +523,7 @@ static sulfur_status from_javascript(javascript_state *state, JSValue value, sul
         sulfur_status status = SULFUR_STATUS_SUCCESS;
         if (JS_IsString(value)) {
             const sulfur_embed_value string = {.kind = SULFUR_EMBED_STRING, .as.string = {text, length}};
-            status = sulfur_embed_value_retain(&string, result);
+            status = valid_utf8(text, length) ? sulfur_embed_value_retain(&string, result) : SULFUR_STATUS_INVALID_ARGUMENT;
         } else {
             errno = 0;
             if (text[0] == '-') {
@@ -1022,17 +1038,27 @@ static sulfur_status execute(void *user, const sulfur_embed_request *request,
     return status;
 }
 
+static sulfur_status acquire_thread(void *user)
+{
+    javascript_state *state = user;
+    if (state->runtime != NULL) {
+        JS_UpdateStackTop(state->runtime);
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
 const sulfur_embed_adapter *sulfur_embed_javascript_adapter(void)
 {
     static const sulfur_embed_adapter adapter = {
         .abi_version = SULFUR_EMBED_ABI_VERSION, .struct_size = sizeof(adapter),
         .name = "javascript", .version = "QuickJS 2026-06-04",
-        .capabilities = (SULFUR_EMBED_SUPPORTS(SULFUR_EMBED_OPERATION_COUNT) - 1U) |
+        .capabilities = (SULFUR_EMBED_SUPPORTS(SULFUR_EMBED_REGISTER_TYPED_BINDING) - 1U) |
             SULFUR_EMBED_MULTIPLE_CONTEXTS | SULFUR_EMBED_INTERRUPTIBLE | SULFUR_EMBED_REENTRANT |
             SULFUR_EMBED_TIME_LIMIT | SULFUR_EMBED_MEMORY_LIMIT | SULFUR_EMBED_MODULE_POLICY |
-            SULFUR_EMBED_ISOLATED_CONTEXTS | SULFUR_EMBED_CONCURRENT_CONTEXTS,
+            SULFUR_EMBED_ISOLATED_CONTEXTS | SULFUR_EMBED_CONCURRENT_CONTEXTS |
+            SULFUR_EMBED_THREAD_HANDOFF | SULFUR_EMBED_RESTRICTED_EXECUTION,
         .create = create, .initialize = initialize, .destroy = destroy, .execute = execute,
-        .interrupt = interrupt, .native = native,
+        .interrupt = interrupt, .native = native, .acquire_thread = acquire_thread,
     };
     return &adapter;
 }

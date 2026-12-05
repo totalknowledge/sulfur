@@ -40,6 +40,12 @@ typedef enum sulfur_embed_binding_kind {
     SULFUR_EMBED_BIND_CLASS,
 } sulfur_embed_binding_kind;
 
+struct sulfur_embed_signature {
+    const sulfur_embed_value_kind *parameters;
+    size_t count;
+    sulfur_embed_value_kind result;
+};
+
 /* Callbacks borrow arguments and transfer any owned result. Class descriptors and
  * userdata remain valid until bindings and surviving native objects are released.
  * A constant can carry a map to expose an enumeration. */
@@ -58,6 +64,8 @@ sulfur_status sulfur_embed_value_native_object(const sulfur_embed_native_class *
     void *object, sulfur_embed_value *value);
 sulfur_status sulfur_embed_register_bindings(sulfur_embed_context *context,
     const sulfur_embed_binding *bindings, size_t count);
+sulfur_status sulfur_embed_register_typed_binding(sulfur_embed_context *context,
+    const sulfur_embed_binding *binding, const sulfur_embed_signature *signature);
 
 #ifdef __cplusplus
 }

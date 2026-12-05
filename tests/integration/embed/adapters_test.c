@@ -480,12 +480,95 @@ static void test_artifacts_and_files(void **unused)
     }
 }
 
+struct handoff_test {
+    sulfur_embed_context *context;
+    atomic_bool acquired, finish;
+    sulfur_status take, evaluate, release;
+    int64_t value;
+};
+
+static int acquire_on_worker(void *user)
+{
+    struct handoff_test *test = user;
+    test->take = sulfur_embed_context_acquire_thread(test->context);
+    atomic_store(&test->acquired, true);
+    while (!atomic_load(&test->finish)) thrd_yield();
+    if (test->take == SULFUR_STATUS_SUCCESS) {
+        sulfur_embed_value result = {0};
+        test->evaluate = evaluate(test->context, "shared + 2", true, &result);
+        if (test->evaluate == SULFUR_STATUS_SUCCESS)
+            test->evaluate = sulfur_embed_value_to_i64(&result, &test->value);
+        sulfur_embed_value_release(&result);
+        test->release = sulfur_embed_context_release_thread(test->context);
+    }
+    return 0;
+}
+
+static sulfur_status release_in_binding(sulfur_embed_context *context, void *object,
+    const sulfur_embed_value *arguments, size_t count, sulfur_embed_value *result,
+    sulfur_embed_diagnostic *diagnostic, void *user)
+{
+    (void)object;
+    (void)arguments;
+    (void)count;
+    (void)diagnostic;
+    (void)user;
+    *result = (sulfur_embed_value){.kind = SULFUR_EMBED_BOOL,
+        .as.boolean = sulfur_embed_context_release_thread(context) == SULFUR_STATUS_RESOURCE_BUSY};
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static void test_thread_handoff(void **unused)
+{
+    (void)unused;
+    const sulfur_embed_adapter *adapters[] = {sulfur_embed_python_adapter(), sulfur_embed_javascript_adapter()};
+    const sulfur_embed_binding bind = {.name = "try_release", .kind = SULFUR_EMBED_BIND_FUNCTION,
+        .as.function.call = release_in_binding};
+    for (size_t i = 0; i < 2; ++i) {
+        struct handoff_test test = {.context = open_context(adapters[i], NULL)};
+        assert_int_equal(sulfur_embed_context_acquire_thread(test.context), SULFUR_STATUS_RESOURCE_BUSY);
+        expect(test.context, sulfur_embed_register_bindings(test.context, &bind, 1));
+        sulfur_embed_value busy = {0};
+        expect(test.context, evaluate(test.context, "try_release()", true, &busy));
+        assert_int_equal(busy.kind, SULFUR_EMBED_BOOL);
+        assert_true(busy.as.boolean);
+        sulfur_embed_value_release(&busy);
+        expect(test.context, evaluate(test.context, i == 0 ? "shared = 40" : "globalThis.shared = 40", false, NULL));
+
+        sulfur_event_context *events = NULL;
+        assert_int_equal(sulfur_event_context_create(NULL, &events), SULFUR_STATUS_SUCCESS);
+        static const sulfur_event_type event = {.size = sizeof(uint32_t)};
+        sulfur_embed_registration registration;
+        const sulfur_embed_callback callback = {.function = {.kind = SULFUR_EMBED_STRING,
+            .as.string = {"try_release", 11}}};
+        expect(test.context, sulfur_embed_event_on(test.context, events, &event, 0, &callback, NULL, &registration));
+        assert_int_equal(sulfur_embed_context_release_thread(test.context), SULFUR_STATUS_RESOURCE_BUSY);
+        expect(test.context, sulfur_embed_registration_remove(test.context, registration));
+        sulfur_event_context_destroy(events);
+        expect(test.context, sulfur_embed_context_release_thread(test.context));
+        assert_false(sulfur_embed_context_is_owner(test.context));
+        thrd_t worker;
+        assert_int_equal(thrd_create(&worker, acquire_on_worker, &test), thrd_success);
+        while (!atomic_load(&test.acquired)) thrd_yield();
+        const sulfur_status contested = sulfur_embed_context_acquire_thread(test.context);
+        atomic_store(&test.finish, true);
+        assert_int_equal(thrd_join(worker, NULL), thrd_success);
+        assert_int_equal(test.take, SULFUR_STATUS_SUCCESS);
+        assert_int_equal(contested, SULFUR_STATUS_RESOURCE_BUSY);
+        assert_int_equal(test.evaluate, SULFUR_STATUS_SUCCESS);
+        assert_int_equal(test.value, 42);
+        assert_int_equal(test.release, SULFUR_STATUS_SUCCESS);
+        expect(test.context, sulfur_embed_context_acquire_thread(test.context));
+        assert_int_equal(sulfur_embed_context_destroy(test.context), SULFUR_STATUS_SUCCESS);
+    }
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
         cmocka_unit_test(test_python), cmocka_unit_test(test_javascript), cmocka_unit_test(test_coexistence),
         cmocka_unit_test(test_concurrency), cmocka_unit_test(test_execution_controls),
-        cmocka_unit_test(test_artifacts_and_files),
+        cmocka_unit_test(test_artifacts_and_files), cmocka_unit_test(test_thread_handoff),
     };
     int failures = cmocka_run_group_tests(tests, NULL, NULL);
     if (failures == 0 && Py_IsInitialized()) {

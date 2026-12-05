@@ -7,6 +7,10 @@
 
 #include <sulfur/embed/sandbox.h>
 #include <sulfur/embed/webassembly.h>
+#include <sulfur/embed/java.h>
+#include <sulfur/embed/javascript.h>
+#include <sulfur/embed/python.h>
+#include <sulfur/scheduler_native.h>
 
 #include "src/sandbox/budget.h"
 
@@ -18,6 +22,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <threads.h>
 #include <unistd.h>
 
 static char worker_path[4096];
@@ -648,9 +653,12 @@ static void test_webassembly(void **unused)
 
     sulfur_execution_policy policy;
     assert_int_equal(sulfur_execution_policy_default_with_lifetime(SULFUR_EXECUTION_GAME_MOD, SULFUR_EXECUTION_PERSISTENT, &policy), SULFUR_STATUS_SUCCESS);
-    const sulfur_execution_grant grant = {.access = SULFUR_EXECUTION_BINDING, .name = "test.double"};
-    policy.grants = &grant;
-    policy.grant_count = 1;
+    const sulfur_execution_grant grants[] = {
+        {.access = SULFUR_EXECUTION_BINDING, .name = "test", .descendants = true},
+        {.access = SULFUR_EXECUTION_MODULE, .name = "test"},
+    };
+    policy.grants = grants;
+    policy.grant_count = sizeof(grants) / sizeof(*grants);
     sulfur_embed_sandbox_broker *broker = NULL;
     assert_int_equal(sulfur_embed_sandbox_broker_create(&policy, &broker), SULFUR_STATUS_SUCCESS);
     binding.as.function.call = double_value;
@@ -689,6 +697,253 @@ static void test_webassembly(void **unused)
     sulfur_embed_value_release(&result);
     sulfur_sandbox_destroy(sandbox);
     sulfur_embed_sandbox_broker_destroy(broker);
+}
+
+struct scheduled_context {
+    sulfur_embed_context *context;
+    sulfur_embed_request request;
+    sulfur_status status;
+    int64_t value;
+};
+
+static void execute_scheduled(void *user, uint64_t first, uint64_t end, uint32_t worker)
+{
+    (void)worker;
+    struct scheduled_context *items = user;
+    for (uint64_t i = first; i < end; ++i) {
+        struct scheduled_context *entry = &items[i];
+        entry->status = sulfur_embed_context_acquire_thread(entry->context);
+        if (entry->status == SULFUR_STATUS_SUCCESS) {
+            sulfur_embed_value result = {0};
+            entry->status = sulfur_embed_execute(entry->context, &entry->request, &result);
+            if (entry->status == SULFUR_STATUS_SUCCESS) {
+                entry->status = sulfur_embed_value_to_i64(&result, &entry->value);
+            }
+            sulfur_embed_value_release(&result);
+            const sulfur_status released = sulfur_embed_context_release_thread(entry->context);
+            if (entry->status == SULFUR_STATUS_SUCCESS) entry->status = released;
+        }
+    }
+}
+
+static sulfur_status typed_binding(sulfur_embed_context *context, void *object, const sulfur_embed_value *args,
+    size_t count, sulfur_embed_value *result, sulfur_embed_diagnostic *diagnostic, void *user)
+{
+    (void)object;
+    (void)diagnostic;
+    const unsigned index = *(const unsigned *)user;
+    assert_int_equal(count, 6);
+    assert_int_equal(args[0].kind, SULFUR_EMBED_BOOL);
+    assert_true(args[0].as.boolean);
+    assert_int_equal(args[1].kind, SULFUR_EMBED_I64);
+    assert_true(args[1].as.i64 == -4294967297LL);
+    assert_float_equal(args[2].as.f64, 1.25, 1e-12);
+    assert_int_equal(args[3].kind, SULFUR_EMBED_STRING);
+    assert_int_equal(args[3].as.string.size, 5);
+    assert_memory_equal(args[3].as.string.data, "café", 5);
+    assert_int_equal(args[4].kind, SULFUR_EMBED_BYTES);
+    assert_int_equal(args[4].as.bytes.size, 3);
+    assert_memory_equal(args[4].as.bytes.data, ((const uint8_t[]){0,255,7}), 3);
+    assert_int_equal(args[5].kind, SULFUR_EMBED_CALLABLE);
+    assert_ptr_equal(args[5].as.runtime_object.context, context);
+    static const uint8_t outputs[][3] = {{7,0,255}, {1,2,3}};
+    *result = (sulfur_embed_value){.kind = SULFUR_EMBED_BYTES, .as.bytes = {outputs[index], 3}};
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static void test_typed_dynamic_contexts(void **unused)
+{
+    (void)unused;
+    const sulfur_embed_adapter *adapters[] = {sulfur_embed_javascript_adapter(), sulfur_embed_python_adapter()};
+    const char *valid[] = {
+        "convert(true, -4294967297, 1.25, 'café', new Uint8Array([0,255,7]), x => x+3)",
+        "convert(True, -4294967297, 1.25, 'café', bytes([0,255,7]), lambda x: x+3)",
+    };
+    const char *invalid[] = {
+        "convert(1, -4294967297, 1.25, 'café', new Uint8Array([0,255,7]), x => x+3)",
+        "convert(1, -4294967297, 1.25, 'café', bytes([0,255,7]), lambda x: x+3)",
+    };
+    const sulfur_embed_value_kind parameters[] = {SULFUR_EMBED_BOOL, SULFUR_EMBED_I64, SULFUR_EMBED_F64,
+        SULFUR_EMBED_STRING, SULFUR_EMBED_BYTES, SULFUR_EMBED_CALLABLE};
+    const sulfur_embed_signature signature = {.parameters = parameters, .count = 6, .result = SULFUR_EMBED_BYTES};
+    unsigned contents = 0;
+    const sulfur_embed_binding binding = {.kind = SULFUR_EMBED_BIND_FUNCTION, .name = "convert",
+        .as.function = {.call = typed_binding, .user = &contents}};
+    for (size_t i = 0; i < 2; ++i) {
+        sulfur_embed_context *context = NULL;
+        assert_int_equal(sulfur_embed_context_create(adapters[i], NULL, &context, NULL), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_embed_context_initialize(context), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_embed_register_typed_binding(context, &binding, &signature), SULFUR_STATUS_SUCCESS);
+        const sulfur_embed_request good = {.operation = SULFUR_EMBED_EVALUATE,
+            .as.evaluate = {valid[i], strlen(valid[i]), "typed", true}};
+        sulfur_embed_value result = {0};
+        assert_int_equal(sulfur_embed_execute(context, &good, &result), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(result.kind, SULFUR_EMBED_BYTES);
+        assert_int_equal(result.as.bytes.size, 3);
+        assert_memory_equal(result.as.bytes.data, ((const uint8_t[]){7, 0, 255}), 3);
+        sulfur_embed_value_release(&result);
+        const sulfur_embed_request bad = {.operation = SULFUR_EMBED_EVALUATE,
+            .as.evaluate = {invalid[i], strlen(invalid[i]), "typed", true}};
+        assert_int_not_equal(sulfur_embed_execute(context, &bad, NULL), SULFUR_STATUS_SUCCESS);
+        assert_non_null(strstr(sulfur_embed_last_diagnostic(context)->message, "argument 1"));
+        const char unpaired[] = "'\\ud800'";
+        const sulfur_embed_request malformed = {.operation = SULFUR_EMBED_EVALUATE,
+            .as.evaluate = {unpaired, sizeof(unpaired) - 1, "typed", true}};
+        assert_int_not_equal(sulfur_embed_execute(context, &malformed, &result), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_embed_context_destroy(context), SULFUR_STATUS_SUCCESS);
+    }
+    const sulfur_execution_policy policy = {.mode = SULFUR_EXECUTION_RESTRICTED, .unrestricted_module_imports = true};
+    const sulfur_embed_config config = {.execution_policy = &policy};
+    const sulfur_embed_adapter *unsupported[] = {sulfur_embed_python_adapter(), sulfur_embed_java_adapter()};
+    for (size_t i = 0; i < 2; ++i) {
+        sulfur_embed_context *context = NULL;
+        sulfur_embed_diagnostic diagnostic;
+        assert_int_equal(sulfur_embed_context_create(unsupported[i], &config, &context, &diagnostic), SULFUR_STATUS_UNSUPPORTED);
+        assert_null(context);
+        assert_int_equal(diagnostic.kind, SULFUR_EMBED_ERROR_POLICY);
+    }
+}
+
+static void test_typed_wasm_contexts(void **unused)
+{
+    (void)unused;
+    char path[4096];
+    assert_true(snprintf(path, sizeof(path), "%s/%s/examples/embed/typed_workload.wasm",
+        getenv("TEST_SRCDIR"), getenv("TEST_WORKSPACE")) < (int)sizeof(path));
+    FILE *file = fopen(path, "rb");
+    assert_non_null(file);
+    uint8_t program[8192];
+    const size_t size = fread(program, 1, sizeof(program), file);
+    assert_true(size > 8 && size < sizeof(program));
+    assert_int_equal(fclose(file), 0);
+    const sulfur_embed_request load = {.operation = SULFUR_EMBED_LOAD_ARTIFACT, .as.artifact = {program, size}};
+    const sulfur_execution_grant grants[] = {
+        {.access = SULFUR_EXECUTION_MODULE, .name = "engine", .descendants = true},
+        {.access = SULFUR_EXECUTION_BINDING, .name = "engine.tools", .descendants = true},
+    };
+    sulfur_execution_policy policy = {.mode = SULFUR_EXECUTION_RESTRICTED, .grants = grants, .grant_count = 2,
+        .limits.memory_bytes = 4U << 20};
+    const sulfur_embed_config options = {.execution_policy = &policy, .require_concurrent_contexts = true};
+    const sulfur_embed_value_kind parameters[] = {SULFUR_EMBED_BOOL, SULFUR_EMBED_I64, SULFUR_EMBED_F64,
+        SULFUR_EMBED_STRING, SULFUR_EMBED_BYTES, SULFUR_EMBED_CALLABLE};
+    const sulfur_embed_signature signature = {.parameters = parameters, .count = 6, .result = SULFUR_EMBED_BYTES};
+    sulfur_embed_binding binding = {.kind = SULFUR_EMBED_BIND_FUNCTION, .name = "convert", .space = "engine.tools",
+        .as.function.call = typed_binding};
+    const unsigned contents[] = {0, 1};
+    sulfur_embed_value flag = {.kind = SULFUR_EMBED_I64, .as.i64 = 1};
+    struct scheduled_context jobs[2] = {0};
+    for (size_t i = 0; i < 2; ++i) {
+        assert_int_equal(sulfur_embed_context_create(sulfur_embed_webassembly_adapter(), &options, &jobs[i].context,
+            NULL), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_embed_context_initialize(jobs[i].context), SULFUR_STATUS_SUCCESS);
+        assert_null(sulfur_embed_native(jobs[i].context));
+        binding.as.function.user = (void *)&contents[i];
+        assert_int_equal(sulfur_embed_register_typed_binding(jobs[i].context, &binding, &signature), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_embed_execute(jobs[i].context, &load, NULL), SULFUR_STATUS_SUCCESS);
+        jobs[i].request = (sulfur_embed_request){.operation = SULFUR_EMBED_CALL,
+            .as.call = {"convert", NULL, &flag, 1}};
+        assert_int_equal(sulfur_embed_context_release_thread(jobs[i].context), SULFUR_STATUS_SUCCESS);
+    }
+    (void)sulfur_scheduler_run_native(2, 1e8, execute_scheduled, jobs);
+    assert_int_equal(jobs[0].status, SULFUR_STATUS_SUCCESS);
+    assert_int_equal(jobs[1].status, SULFUR_STATUS_SUCCESS);
+    assert_int_equal(jobs[0].value, 3);
+    assert_int_equal(jobs[1].value, -1);
+    for (size_t i = 0; i < 2; ++i) {
+        assert_int_equal(sulfur_embed_context_acquire_thread(jobs[i].context), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_embed_context_destroy(jobs[i].context), SULFUR_STATUS_SUCCESS);
+    }
+    policy.grants = grants + 1;
+    policy.grant_count = 1;
+    sulfur_embed_context *denied = NULL;
+    assert_int_equal(sulfur_embed_context_create(sulfur_embed_webassembly_adapter(), &options, &denied, NULL),
+        SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_embed_context_initialize(denied), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_embed_register_typed_binding(denied, &binding, &signature), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_embed_execute(denied, &load, NULL), SULFUR_STATUS_UNSUPPORTED);
+    assert_int_equal(sulfur_embed_last_diagnostic(denied)->kind, SULFUR_EMBED_ERROR_POLICY);
+    assert_int_equal(sulfur_embed_context_destroy(denied), SULFUR_STATUS_SUCCESS);
+}
+
+static int start_java_context(void *user)
+{
+    sulfur_embed_context **context = user;
+    const sulfur_embed_config config = {.require_concurrent_contexts = true};
+    sulfur_status status = sulfur_embed_context_create(sulfur_embed_java_adapter(), &config, context, NULL);
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_embed_context_initialize(*context);
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_embed_context_release_thread(*context);
+    if (status != SULFUR_STATUS_SUCCESS) (void)sulfur_embed_context_destroy(*context);
+    return status;
+}
+
+static void test_java_contexts(void **unused)
+{
+    (void)unused;
+    FILE *file = fopen(java_class_path, "rb");
+    assert_non_null(file);
+    uint8_t program[8192];
+    const size_t size = fread(program, 1, sizeof(program), file);
+    assert_true(size > 4 && size < sizeof(program));
+    assert_int_equal(fclose(file), 0);
+    const sulfur_embed_request load = {.operation = SULFUR_EMBED_LOAD_ARTIFACT, .as.artifact = {program, size}};
+    const sulfur_embed_config config = {.require_concurrent_contexts = true};
+    struct scheduled_context jobs[2] = {0};
+    thrd_t starter;
+    int started;
+    assert_int_equal(thrd_create(&starter, start_java_context, &jobs[0].context), thrd_success);
+    assert_int_equal(thrd_join(starter, &started), thrd_success);
+    assert_int_equal(started, SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_embed_context_acquire_thread(jobs[0].context), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_embed_context_create(sulfur_embed_java_adapter(), &config, &jobs[1].context, NULL),
+        SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_embed_context_initialize(jobs[1].context), SULFUR_STATUS_SUCCESS);
+    for (size_t i = 0; i < 2; ++i) {
+        assert_int_equal(sulfur_embed_execute(jobs[i].context, &load, NULL), SULFUR_STATUS_SUCCESS);
+        jobs[i].request = (sulfur_embed_request){.operation = SULFUR_EMBED_CALL, .as.call.name = "nextCall"};
+        assert_int_equal(sulfur_embed_context_release_thread(jobs[i].context), SULFUR_STATUS_SUCCESS);
+    }
+    (void)sulfur_scheduler_run_native(2, 1e8, execute_scheduled, jobs);
+    for (size_t i = 0; i < 2; ++i) {
+        assert_int_equal(jobs[i].status, SULFUR_STATUS_SUCCESS);
+        assert_int_equal(jobs[i].value, 1);
+        assert_int_equal(sulfur_embed_context_acquire_thread(jobs[i].context), SULFUR_STATUS_SUCCESS);
+    }
+    sulfur_embed_value callback = {0};
+    assert_int_equal(sulfur_embed_execute(jobs[0].context, &(sulfur_embed_request){
+        .operation = SULFUR_EMBED_CALL, .as.call.name = "callback"}, &callback), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(callback.kind, SULFUR_EMBED_CALLABLE);
+    assert_int_equal(sulfur_embed_context_release_thread(jobs[0].context), SULFUR_STATUS_RESOURCE_BUSY);
+    const sulfur_embed_value input = {.kind = SULFUR_EMBED_I64, .as.i64 = 5};
+    const sulfur_embed_request invoke = {.operation = SULFUR_EMBED_CALL,
+        .as.call = {NULL, &callback, &input, 1}};
+    assert_int_equal(sulfur_embed_execute(jobs[1].context, &invoke, NULL), SULFUR_STATUS_INVALID_ARGUMENT);
+    sulfur_embed_value result = {0};
+    assert_int_equal(sulfur_embed_execute(jobs[0].context, &invoke, &result), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(result.as.i64, 8);
+    sulfur_embed_value_release(&result);
+    sulfur_embed_value_release(&callback);
+    const sulfur_embed_value_kind parameters[] = {SULFUR_EMBED_BOOL, SULFUR_EMBED_I64, SULFUR_EMBED_F64,
+        SULFUR_EMBED_STRING, SULFUR_EMBED_BYTES, SULFUR_EMBED_CALLABLE};
+    const sulfur_embed_signature signature = {.parameters = parameters, .count = 6, .result = SULFUR_EMBED_BYTES};
+    unsigned contents = 0;
+    const sulfur_embed_binding binding = {.kind = SULFUR_EMBED_BIND_FUNCTION, .name = "convert", .space = "engine.tools",
+        .as.function = {.call = typed_binding, .user = &contents}};
+    assert_int_equal(sulfur_embed_register_typed_binding(jobs[0].context, &binding, &signature), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_embed_execute(jobs[0].context, &(sulfur_embed_request){
+        .operation = SULFUR_EMBED_CALL, .as.call.name = "typedBinding"}, &result), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(result.kind, SULFUR_EMBED_BYTES);
+    assert_int_equal(result.as.bytes.size, 3);
+    assert_memory_equal(result.as.bytes.data, ((const uint8_t[]){7, 0, 255}), 3);
+    sulfur_embed_value_release(&result);
+    const sulfur_embed_value large = {.kind = SULFUR_EMBED_U64, .as.u64 = UINT64_MAX};
+    assert_int_equal(sulfur_embed_execute(jobs[0].context, &(sulfur_embed_request){
+        .operation = SULFUR_EMBED_CALL, .as.call = {"echo", NULL, &large, 1}}, &result), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(result.kind, SULFUR_EMBED_U64);
+    assert_true(result.as.u64 == UINT64_MAX);
+    sulfur_embed_value_release(&result);
+    for (size_t i = 0; i < 2; ++i) {
+        assert_int_equal(sulfur_embed_context_destroy(jobs[i].context), SULFUR_STATUS_SUCCESS);
+    }
 }
 
 static void test_java(void **unused)
@@ -831,6 +1086,7 @@ int main(void)
         cmocka_unit_test(test_application_output_limit),
         cmocka_unit_test(test_persistent_serialized_packet_limit),
         cmocka_unit_test(test_typed_broker), cmocka_unit_test(test_script_workers), cmocka_unit_test(test_webassembly),
-        cmocka_unit_test(test_java)};
+        cmocka_unit_test(test_typed_wasm_contexts), cmocka_unit_test(test_typed_dynamic_contexts),
+        cmocka_unit_test(test_java_contexts), cmocka_unit_test(test_java)};
     return cmocka_run_group_tests(tests, NULL, NULL);
 }

@@ -21,6 +21,7 @@ typedef struct python_state {
     sulfur_embed_config config;
     sulfur_embed_python_config python_config;
     PyThreadState *thread;
+    PyInterpreterState *interpreter;
     PyObject *globals;
     PyObject *buffer_type;
     PyObject *object_type;
@@ -29,6 +30,7 @@ typedef struct python_state {
     sulfur_embed_error_kind stopped;
     unsigned int depth;
     uint64_t started;
+    bool transferring;
 } python_state;
 
 typedef struct python_scope {
@@ -137,7 +139,7 @@ static PyObject *call_native(PyObject *capsule, PyObject *args)
         return NULL;
     }
     python_state *state = binding->state;
-    if (!sulfur_embed_context_is_owner(state->context)) {
+    if (!sulfur_embed_context_is_owner(state->context) || state->transferring) {
         return PyErr_Format(PyExc_RuntimeError, "Sulfur callbacks require the embedding context's owner thread");
     }
     Py_ssize_t count = PyTuple_GET_SIZE(args);
@@ -912,6 +914,7 @@ static void end_interpreter(python_state *state)
     Py_CLEAR(state->globals);
     Py_EndInterpreter(state->thread);
     state->thread = NULL;
+    state->interpreter = NULL;
 }
 
 static sulfur_status initialize(void *user, sulfur_embed_diagnostic *diagnostic)
@@ -940,6 +943,7 @@ static sulfur_status initialize(void *user, sulfur_embed_diagnostic *diagnostic)
             created.err_msg == NULL ? "Could not create a CPython subinterpreter" : created.err_msg);
         status = SULFUR_STATUS_INITIALIZATION_FAILED;
     } else {
+        state->interpreter = PyThreadState_GetInterpreter(state->thread);
         PyType_Spec buffer = {
             .name = "sulfur.Buffer", .basicsize = sizeof(python_holder),
             .flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_DISALLOW_INSTANTIATION, .slots = buffer_slots,
@@ -1241,17 +1245,44 @@ static sulfur_status execute(void *user, const sulfur_embed_request *request,
     return status;
 }
 
+static sulfur_status release_thread(void *user)
+{
+    python_state *state = user;
+    if (state->thread == NULL) return SULFUR_STATUS_SUCCESS;
+    if (state->python_config.allow_threads || PyThreadState_GetUnchecked() == state->thread)
+        return SULFUR_STATUS_RESOURCE_BUSY;
+    const python_scope scope = enter(state);
+    state->transferring = true;
+    PyThreadState_Clear(state->thread);
+    PyThreadState_DeleteCurrent();
+    state->thread = NULL;
+    state->transferring = false;
+    if (scope.previous != NULL) PyEval_AcquireThread(scope.previous);
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static sulfur_status acquire_thread(void *user)
+{
+    python_state *state = user;
+    if (state->interpreter != NULL) {
+        state->thread = PyThreadState_New(state->interpreter);
+        if (state->thread == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
 const sulfur_embed_adapter *sulfur_embed_python_adapter(void)
 {
     static const sulfur_embed_adapter adapter = {
         .abi_version = SULFUR_EMBED_ABI_VERSION, .struct_size = sizeof(adapter),
         .name = "python", .version = "CPython 3.15",
-        .capabilities = ((SULFUR_EMBED_SUPPORTS(SULFUR_EMBED_OPERATION_COUNT) - 1U) &
+        .capabilities = ((SULFUR_EMBED_SUPPORTS(SULFUR_EMBED_REGISTER_TYPED_BINDING) - 1U) &
             ~SULFUR_EMBED_SUPPORTS(SULFUR_EMBED_PROCESS_TASKS)) |
             SULFUR_EMBED_MULTIPLE_CONTEXTS | SULFUR_EMBED_INTERRUPTIBLE | SULFUR_EMBED_REENTRANT |
-            SULFUR_EMBED_TIME_LIMIT | SULFUR_EMBED_ISOLATED_CONTEXTS | SULFUR_EMBED_CONCURRENT_CONTEXTS,
+            SULFUR_EMBED_TIME_LIMIT | SULFUR_EMBED_ISOLATED_CONTEXTS | SULFUR_EMBED_CONCURRENT_CONTEXTS |
+            SULFUR_EMBED_THREAD_HANDOFF,
         .create = create, .initialize = initialize, .destroy = destroy, .execute = execute,
-        .interrupt = interrupt, .native = native,
+        .interrupt = interrupt, .native = native, .acquire_thread = acquire_thread, .release_thread = release_thread,
     };
     return &adapter;
 }

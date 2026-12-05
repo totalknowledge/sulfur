@@ -14,6 +14,7 @@ extern "C" {
 
 typedef struct sulfur_embed_registry sulfur_embed_registry;
 typedef struct sulfur_embed_binding sulfur_embed_binding;
+typedef struct sulfur_embed_signature sulfur_embed_signature;
 
 #define SULFUR_EMBED_ABI_VERSION 1U
 
@@ -28,6 +29,7 @@ typedef enum sulfur_embed_operation {
     SULFUR_EMBED_WRITE,
     SULFUR_EMBED_PROCESS_TASKS,
     SULFUR_EMBED_COLLECT,
+    SULFUR_EMBED_REGISTER_TYPED_BINDING,
     SULFUR_EMBED_OPERATION_COUNT,
 } sulfur_embed_operation;
 
@@ -41,6 +43,9 @@ typedef enum sulfur_embed_operation {
 #define SULFUR_EMBED_ISOLATED_CONTEXTS (UINT64_C(1) << 38)
 #define SULFUR_EMBED_CONCURRENT_CONTEXTS (UINT64_C(1) << 39)
 #define SULFUR_EMBED_PROCESS_ISOLATION (UINT64_C(1) << 40)
+#define SULFUR_EMBED_THREAD_HANDOFF (UINT64_C(1) << 41)
+#define SULFUR_EMBED_RESTRICTED_EXECUTION (UINT64_C(1) << 42)
+#define SULFUR_EMBED_POLICY_ARTIFACTS (UINT64_C(1) << 43)
 
 typedef enum sulfur_embed_error_kind {
     SULFUR_EMBED_ERROR_NONE,
@@ -88,6 +93,7 @@ typedef struct sulfur_embed_request {
         struct { const sulfur_embed_binding *bindings; size_t count; } bind;
         struct { const char *name; const sulfur_embed_value *value; } variable;
         struct { size_t limit; size_t *processed; } tasks;
+        struct { const sulfur_embed_binding *binding; const sulfur_embed_signature *signature; } typed_binding;
     } as;
 } sulfur_embed_request;
 
@@ -105,6 +111,8 @@ typedef struct sulfur_embed_adapter {
         sulfur_embed_value *result, sulfur_embed_diagnostic *diagnostic);
     void (*interrupt)(void *state);
     void *(*native)(void *state);
+    sulfur_status (*acquire_thread)(void *state);
+    sulfur_status (*release_thread)(void *state);
 } sulfur_embed_adapter;
 
 sulfur_status sulfur_embed_registry_create(sulfur_embed_registry **registry);
@@ -117,14 +125,16 @@ size_t sulfur_embed_registry_count(const sulfur_embed_registry *registry);
 const sulfur_embed_adapter *sulfur_embed_registry_at(const sulfur_embed_registry *registry,
                                                       size_t index);
 
-/* Adapter descriptors are immutable and borrowed. A context is bound to its creating
- * thread. Only interrupt can be called from another thread, with destruction
- * serialized by the caller. Isolation concerns runtime state, not process security. */
+/* Adapter descriptors are immutable and borrowed. A context initially belongs to
+ * its creating thread. Serialize destruction with cross-thread operations.
+ * Isolation concerns runtime state, not process security. */
 sulfur_status sulfur_embed_context_create(const sulfur_embed_adapter *adapter,
     const sulfur_embed_config *config, sulfur_embed_context **context,
     sulfur_embed_diagnostic *diagnostic);
 sulfur_status sulfur_embed_context_initialize(sulfur_embed_context *context);
 sulfur_status sulfur_embed_context_destroy(sulfur_embed_context *context);
+sulfur_status sulfur_embed_context_release_thread(sulfur_embed_context *context);
+sulfur_status sulfur_embed_context_acquire_thread(sulfur_embed_context *context);
 bool sulfur_embed_context_is_owner(const sulfur_embed_context *context);
 const sulfur_embed_adapter *sulfur_embed_context_adapter(const sulfur_embed_context *context);
 sulfur_status sulfur_embed_execute(sulfur_embed_context *context,

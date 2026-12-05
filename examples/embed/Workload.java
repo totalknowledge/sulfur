@@ -1,11 +1,16 @@
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.function.Function;
 
 public final class Workload {
     private static long calls;
 
     public static long nextCall() {
         return ++calls;
+    }
+
+    public static Function<Object[], Object> callback() {
+        return args -> ((Long)args[0]) + 3;
     }
 
     public static long add(long first, long second) {
@@ -16,6 +21,18 @@ public final class Workload {
         var bridge = Class.forName("SulfurJavaBridge");
         var call = bridge.getMethod("call", String.class, Object[].class);
         return (Long)call.invoke(null, "test.double", new Object[] {number});
+    }
+
+    public static Object typedBinding() throws ReflectiveOperationException {
+        var bridge = Class.forName("SulfurJavaBridge");
+        var call = bridge.getMethod("call", String.class, Object[].class);
+        return call.invoke(null, "engine.tools.convert", new Object[] {
+            true, -4294967297L, 1.25, "café", new byte[] {0, (byte)255, 7}, callback()
+        });
+    }
+
+    public static Object echo(Object input) {
+        return input;
     }
 
     public static Object[] values(String text, long[] numbers) {

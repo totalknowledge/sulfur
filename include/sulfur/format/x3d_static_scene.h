@@ -238,6 +238,8 @@ typedef struct sulfur_x3d_script_resource {
     size_t size;
 } sulfur_x3d_script_resource;
 
+typedef bool (*sulfur_x3d_script_permission_fn)(const char *document_origin, const char *resource_origin, void *user);
+
 typedef struct sulfur_x3d_script_config {
     const char *worker_path;
     const sulfur_execution_policy *policy;
@@ -293,6 +295,8 @@ sulfur_status sulfur_x3d_runtime_render_streams(sulfur_x3d_runtime *runtime, siz
 sulfur_status sulfur_x3d_runtime_analyser_data(sulfur_x3d_runtime *runtime, sulfur_x3d_node_ref node,
     bool frequency, float *samples, size_t count);
 sulfur_status sulfur_x3d_runtime_enable_scripts(sulfur_x3d_runtime *runtime, const sulfur_x3d_script_config *config);
+sulfur_status sulfur_x3d_runtime_enable_scripts_with_permission(sulfur_x3d_runtime *runtime,
+    const sulfur_x3d_script_config *config, sulfur_x3d_script_permission_fn allow_script, void *permission_user);
 sulfur_x3d_script_stats sulfur_x3d_runtime_script_stats(const sulfur_x3d_runtime *runtime);
 bool sulfur_x3d_runtime_scripts_pending(const sulfur_x3d_runtime *runtime);
 bool sulfur_x3d_runtime_scripts_initializing(const sulfur_x3d_runtime *runtime);

@@ -39,6 +39,7 @@ sulfur_status sulfur_embed_sandbox_submit_request(sulfur_sandbox *sandbox, const
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     sulfur_embed_value fields[4] = {{.kind = SULFUR_EMBED_U64, .as.u64 = request->operation}};
+    sulfur_embed_value types[33];
     switch (request->operation) {
     case SULFUR_EMBED_EVALUATE:
         if (request->as.evaluate.source == NULL) {
@@ -80,6 +81,25 @@ sulfur_status sulfur_embed_sandbox_submit_request(sulfur_sandbox *sandbox, const
         }
         break;
     }
+    case SULFUR_EMBED_REGISTER_TYPED_BINDING: {
+        const sulfur_embed_binding *binding = request->as.typed_binding.binding;
+        const sulfur_embed_signature *signature = request->as.typed_binding.signature;
+        if (binding == NULL || signature == NULL || signature->count > 32 ||
+            (signature->count != 0 && signature->parameters == NULL)) return SULFUR_STATUS_INVALID_ARGUMENT;
+        if (binding->space != NULL && !sulfur_sandbox_allows(sandbox, SULFUR_EXECUTION_MODULE,
+            binding->space, 0)) return SULFUR_STATUS_UNSUPPORTED;
+        const sulfur_embed_request legacy = {.operation = SULFUR_EMBED_REGISTER_BINDINGS, .as.bind = {binding, 1}};
+        const sulfur_status status = export_binding(sandbox, &legacy, fields);
+        if (status != SULFUR_STATUS_SUCCESS) return status;
+        for (size_t i = 0; i <= signature->count; ++i) {
+            const sulfur_embed_value_kind kind = i == 0 ? signature->result : signature->parameters[i - 1];
+            if ((unsigned)kind > SULFUR_EMBED_BYTES || (i != 0 && kind == SULFUR_EMBED_NULL))
+                return SULFUR_STATUS_UNSUPPORTED;
+            types[i] = (sulfur_embed_value){.kind = SULFUR_EMBED_U64, .as.u64 = kind};
+        }
+        fields[3] = (sulfur_embed_value){.kind = SULFUR_EMBED_ARRAY, .as.array = {types, signature->count + 1}};
+        break;
+    }
     case SULFUR_EMBED_READ:
     case SULFUR_EMBED_WRITE:
         if (request->as.variable.name == NULL || *request->as.variable.name == '\0' ||
@@ -106,8 +126,11 @@ sulfur_status sulfur_embed_sandbox_submit_request(sulfur_sandbox *sandbox, const
 sulfur_status sulfur_embed_sandbox_export_wasm_import(sulfur_sandbox *sandbox,
     const sulfur_embed_binding *binding, const char *signature)
 {
-    if (sandbox == NULL || signature == NULL) {
+    if (sandbox == NULL || binding == NULL || binding->space == NULL || signature == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (!sulfur_sandbox_allows(sandbox, SULFUR_EXECUTION_MODULE, binding->space, 0)) {
+        return SULFUR_STATUS_UNSUPPORTED;
     }
     const sulfur_embed_request request = {.operation = SULFUR_EMBED_REGISTER_BINDINGS,
         .as.bind = {.bindings = binding, .count = 1}};

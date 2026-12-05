@@ -377,6 +377,53 @@ static void test_elastic_vibration(void **state)
                      SULFUR_STATUS_INVALID_ARGUMENT);
 }
 
+static void test_native_crypto(void **state)
+{
+    (void)state;
+    const unsigned char expected[] = {
+        0xba,0x78,0x16,0xbf,0x8f,0x01,0xcf,0xea,0x41,0x41,0x40,0xde,0x5d,0xae,0x22,0x23,
+        0xb0,0x03,0x61,0xa3,0x96,0x17,0x7a,0x9c,0xb4,0x10,0xff,0x61,0xf2,0x00,0x15,0xad,
+    };
+    sulfur_sha256_stream stream;
+    sulfur_sha256_digest digest, reference;
+    assert_int_equal(sulfur_sha256_init(&stream), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_sha256_update(&stream, "ab", 2), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_sha256_update(&stream, NULL, 0), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_sha256_update(&stream, "c", 1), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_sha256_finish(&stream, &digest), SULFUR_STATUS_SUCCESS);
+    assert_memory_equal(digest.bytes, expected, sizeof(expected));
+    unsigned char data[313];
+    for (size_t i = 0; i < sizeof(data); ++i) data[i] = (unsigned char)i;
+    assert_int_equal(sulfur_sha256_single(data, sizeof(data), &reference), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_sha256_init(&stream), SULFUR_STATUS_SUCCESS);
+    for (size_t i = 0; i < sizeof(data); ++i) {
+        assert_int_equal(sulfur_sha256_update(&stream, data + i, 1), SULFUR_STATUS_SUCCESS);
+    }
+    assert_int_equal(sulfur_sha256_finish(&stream, &digest), SULFUR_STATUS_SUCCESS);
+    assert_memory_equal(digest.bytes, reference.bytes, sizeof(digest.bytes));
+    stream.length = UINT64_MAX / 8U;
+    assert_int_equal(sulfur_sha256_update(&stream, data, 1), SULFUR_STATUS_INVALID_RANGE);
+
+    const uint8_t key[32] = {
+        0xd7,0x5a,0x98,0x01,0x82,0xb1,0x0a,0xb7,0xd5,0x4b,0xfe,0xd3,0xc9,0x64,0x07,0x3a,
+        0x0e,0xe1,0x72,0xf3,0xda,0xa6,0x23,0x25,0xaf,0x02,0x1a,0x68,0xf7,0x07,0x51,0x1a,
+    };
+    uint8_t signature[64] = {
+        0xe5,0x56,0x43,0x00,0xc3,0x60,0xac,0x72,0x90,0x86,0xe2,0xcc,0x80,0x6e,0x82,0x8a,
+        0x84,0x87,0x7f,0x1e,0xb8,0xe5,0xd9,0x74,0xd8,0x73,0xe0,0x65,0x22,0x49,0x01,0x55,
+        0x5f,0xb8,0x82,0x15,0x90,0xa3,0x3b,0xac,0xc6,0x1e,0x39,0x70,0x1c,0xf9,0xb4,0x6b,
+        0xd2,0x5b,0xf5,0xf0,0x59,0x5b,0xbe,0x24,0x65,0x51,0x41,0x43,0x8e,0x7a,0x10,0x0b,
+    };
+    bool valid = false;
+    assert_int_equal(sulfur_ed25519_verify(key, signature, NULL, 0, &valid), SULFUR_STATUS_SUCCESS);
+    assert_true(valid);
+    assert_int_equal(sulfur_ed25519_verify(key, signature, "x", 1, &valid), SULFUR_STATUS_SUCCESS);
+    assert_false(valid);
+    signature[5] ^= 1;
+    assert_int_equal(sulfur_ed25519_verify(key, signature, NULL, 0, &valid), SULFUR_STATUS_SUCCESS);
+    assert_false(valid);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
@@ -388,6 +435,7 @@ int main(void)
         cmocka_unit_test(test_native_mdct),
         cmocka_unit_test(test_spherical_harmonics),
         cmocka_unit_test(test_elastic_vibration),
+        cmocka_unit_test(test_native_crypto),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);
 }

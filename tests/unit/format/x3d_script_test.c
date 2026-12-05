@@ -123,8 +123,113 @@ static void test_time_sensor_script_session(void **unused)
     sulfur_x3d_document_destroy(document);
 }
 
+static const char root_origin[] = "https://trusted.test/root.x3d";
+static const char inline_origin[] = "https://blocked.test/resolved/inline.x3d";
+static const char redirected_script[] = "https://blocked.test/redirect.js";
+static const char allowed_script[] = "https://trusted.test/fallback.js";
+
+struct permission_observations {
+    unsigned blocked_documents, blocked_resources, allowed_resources, executions;
+};
+
+static sulfur_status resolve_script_origin(const char *source, const char *reference, size_t maximum, void *user,
+    sulfur_asset_resource *resource, sulfur_asset_location *location)
+{
+    (void)user;
+    static const char child[] = "<X3D profile='Immersive' version='4.0'><Scene>"
+        "<Script><![CDATA[function initialize(){Browser.println('denied child');}]]></Script></Scene></X3D>";
+    static const char bad[] = "function initialize(){Browser.println('denied script');}";
+    static const char good[] = "function initialize(){Browser.println('allowed');}";
+    if (strcmp(source, root_origin) != 0) return SULFUR_STATUS_INVALID_ARGUMENT;
+    const char *content;
+    if (strcmp(reference, "inline.x3d") == 0) {
+        content = child;
+        location->effective = inline_origin;
+    } else if (strcmp(reference, "redirect.js") == 0) {
+        content = bad;
+        location->resolved = "https://trusted.test/redirect.js";
+        location->effective = redirected_script;
+    } else if (strcmp(reference, "fallback.js") == 0) {
+        content = good;
+        location->resolved = allowed_script;
+        location->effective = allowed_script;
+    } else {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    const size_t length = strlen(content);
+    if (length > maximum) return SULFUR_STATUS_INVALID_RANGE;
+    *resource = (sulfur_asset_resource){.data = content, .size = length};
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static bool allow_script_origin(const char *document, const char *resource, void *user)
+{
+    struct permission_observations *seen = user;
+    assert_non_null(document);
+    if (strcmp(document, inline_origin) == 0) {
+        ++seen->blocked_documents;
+        return false;
+    }
+    assert_string_equal(document, root_origin);
+    if (resource == NULL) return true;
+    if (strcmp(resource, redirected_script) == 0) {
+        ++seen->blocked_resources;
+        return false;
+    }
+    assert_string_equal(resource, allowed_script);
+    ++seen->allowed_resources;
+    return true;
+}
+
+static void observe_script_origin(double time, const char *message, void *user)
+{
+    (void)time;
+    struct permission_observations *seen = user;
+    assert_string_equal(message, "allowed");
+    ++seen->executions;
+}
+
+static void test_script_origins(void **unused)
+{
+    (void)unused;
+    const char root[] = "<X3D profile='Immersive' version='4.0'><Scene>"
+        "<Script url='&quot;redirect.js&quot; &quot;fallback.js&quot;'/>"
+        "<Inline url='&quot;inline.x3d&quot;'/><Inline url='&quot;inline.x3d&quot;'/>"
+        "</Scene></X3D>";
+    sulfur_x3d_config config;
+    sulfur_x3d_config_default(&config);
+    config.enable_scripts = true;
+    config.resolve_relative = resolve_script_origin;
+    sulfur_x3d_document *document;
+    sulfur_x3d *model;
+    sulfur_scene_instance *instance;
+    sulfur_x3d_runtime *runtime;
+    assert_int_equal(sulfur_x3d_document_load_memory(root, sizeof(root)-1, root_origin, &config, NULL, &document),
+        SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_document_convert(document, NULL, &model), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_scene_instance_create(sulfur_x3d_get_scene(model), &instance), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_x3d_runtime_create(model, instance, &runtime), SULFUR_STATUS_SUCCESS);
+    char worker[4096];
+    assert_true(snprintf(worker, sizeof(worker), "%s/%s/sulfur_embed_javascript_worker",
+        getenv("TEST_SRCDIR"), getenv("TEST_WORKSPACE")) < (int)sizeof(worker));
+    struct permission_observations seen = {0};
+    const sulfur_x3d_script_config scripts = {.worker_path = worker, .print = observe_script_origin, .print_user = &seen};
+    assert_int_equal(sulfur_x3d_runtime_enable_scripts_with_permission(runtime, &scripts, allow_script_origin, &seen),
+        SULFUR_STATUS_SUCCESS);
+    drain(runtime, 1);
+    assert_int_equal(seen.blocked_documents, 2);
+    assert_int_equal(seen.blocked_resources, 1);
+    assert_int_equal(seen.allowed_resources, 1);
+    assert_int_equal(seen.executions, 1);
+    sulfur_x3d_runtime_destroy(runtime);
+    sulfur_scene_instance_destroy(instance);
+    sulfur_x3d_destroy(model);
+    sulfur_x3d_document_destroy(document);
+}
+
 int main(void)
 {
-    const struct CMUnitTest tests[] = {cmocka_unit_test(test_time_sensor_script_session)};
+    const struct CMUnitTest tests[] = {cmocka_unit_test(test_time_sensor_script_session),
+        cmocka_unit_test(test_script_origins)};
     return cmocka_run_group_tests(tests, NULL, NULL);
 }

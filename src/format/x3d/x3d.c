@@ -7864,6 +7864,7 @@ static void release_script_sources(x3d_script_source *source)
         x3d_script_source *next = source->next;
         free(source->code);
         free(source->file);
+        free(source->origin);
         free(source);
         source = next;
     }
@@ -8216,17 +8217,22 @@ static bool other_script_language(const char *url)
 enum { MAX_SCRIPT_BYTES = 8U << 20, MAX_SCRIPT_SOURCE = SULFUR_SANDBOX_PACKET_BYTES - 2048U };
 
 static sulfur_status copy_script_source(size_t *retained,x3d_script_source **slot,
-    const char *body,size_t length,const char *name)
+    const char *body,size_t length,const char *name,bool external,const char *origin)
 {
-    const size_t bytes = length+strlen(name)+2+sizeof(x3d_script_source);
+    const size_t origin_bytes = origin != NULL ? strlen(origin)+1 : 0;
+    if (origin_bytes > MAX_SCRIPT_BYTES) return SULFUR_STATUS_INVALID_RANGE;
+    const size_t bytes = length+strlen(name)+2+sizeof(x3d_script_source)+origin_bytes;
     if (length > MAX_SCRIPT_SOURCE || bytes > MAX_SCRIPT_BYTES-*retained) return SULFUR_STATUS_INVALID_RANGE;
     x3d_script_source *script = calloc(1,sizeof(*script));
     if (script == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
     script->code = strndup(body,length);
     script->file = strdup(name);
-    if (script->code == NULL || script->file == NULL) {
+    script->external = external;
+    script->origin = origin != NULL ? strdup(origin) : NULL;
+    if (script->code == NULL || script->file == NULL || (origin != NULL && script->origin == NULL)) {
         free(script->code);
         free(script->file);
+        free(script->origin);
         free(script);
         return SULFUR_STATUS_ALLOCATION_FAILED;
     }
@@ -8253,6 +8259,7 @@ static sulfur_status prepare_script_source(struct conversion *conversion, const 
     for (size_t i = 0; urls != NULL && i < urls->count && kept < 8; ++i) {
         const char *reference = urls->value.strings[i];
         const char *body = inline_ecmascript(reference);
+        const bool external = body == NULL;
         sulfur_asset_resource resource = {0};
         sulfur_asset_location location = {0};
         const char *name = base;
@@ -8281,7 +8288,8 @@ static sulfur_status prepare_script_source(struct conversion *conversion, const 
         }
         sulfur_status copied = SULFUR_STATUS_SUCCESS;
         if (body != NULL && length <= MAX_SCRIPT_SOURCE)
-            copied = copy_script_source(&conversion->composition->script_bytes,next,body,length,strlen(name) < 1024 ? name : base);
+            copied = copy_script_source(&conversion->composition->script_bytes,next,body,length,strlen(name) < 1024 ? name : base,
+                external,location.effective != NULL ? location.effective : location.resolved);
         if ((body == NULL || copied != SULFUR_STATUS_SUCCESS) && *reference != '\0' &&
             attempt_count < sizeof(attempts)/sizeof(*attempts)) {
             sulfur_x3d_document_diagnostic *attempt = &attempts[attempt_count++];
@@ -8304,7 +8312,7 @@ static sulfur_status prepare_script_source(struct conversion *conversion, const 
         strlen(source->text) <= MAX_SCRIPT_SOURCE) {
         const char *body = inline_ecmascript(source->text);
         if (body == NULL) body = source->text;
-        const sulfur_status status = copy_script_source(&conversion->composition->script_bytes,next,body,strlen(body),base);
+        const sulfur_status status = copy_script_source(&conversion->composition->script_bytes,next,body,strlen(body),base,false,NULL);
         if (status == SULFUR_STATUS_ALLOCATION_FAILED) return status;
     }
     for (size_t i = 0; i < attempt_count; ++i) {
@@ -10204,6 +10212,8 @@ struct sulfur_x3d_runtime {
     sulfur_vec3f *vertices, *normals;
     uint32_t vertex_capacity;
     sulfur_x3d_script_config script_config;
+    sulfur_x3d_script_permission_fn allow_script;
+    void *script_permission_user;
     char script_error[384];
     sulfur_x3d_document_diagnostic *runtime_diagnostics;
     size_t runtime_diagnostic_count, runtime_diagnostic_omitted;
@@ -11463,6 +11473,7 @@ static sulfur_status start_script(sulfur_x3d_runtime *runtime,uint32_t index,dou
         const sulfur_embed_value data = {.kind = SULFUR_EMBED_ARRAY,.as.array = {environment,2}};
         if (status == SULFUR_STATUS_SUCCESS)
             status = x3d_script_create(&local,runtime_script_source(runtime,index),
+                x3d_document_node_source(document,node->document_node),runtime->root->allow_script,runtime->root->script_permission_user,
                 &data,allow_broker ? &binding : NULL,access->broker,runtime->events,index,time,&runtime->nodes[index].script);
     }
     for (size_t i = 0; i < used; ++i) sulfur_embed_value_release(&values[i][2]);
@@ -14930,7 +14941,8 @@ static bool request_scripts_prepare(sulfur_x3d_runtime *runtime,double time)
     return requested;
 }
 
-sulfur_status sulfur_x3d_runtime_enable_scripts(sulfur_x3d_runtime *runtime,const sulfur_x3d_script_config *config)
+sulfur_status sulfur_x3d_runtime_enable_scripts_with_permission(sulfur_x3d_runtime *runtime,
+    const sulfur_x3d_script_config *config, sulfur_x3d_script_permission_fn allow_script, void *permission_user)
 {
     if (runtime == NULL || runtime->root != runtime || config == NULL ||
         config->worker_path == NULL || config->worker_path[0] != '/' || config->request_timeout_ns > UINT64_C(60000000000) ||
@@ -14979,8 +14991,15 @@ sulfur_status sulfur_x3d_runtime_enable_scripts(sulfur_x3d_runtime *runtime,cons
     runtime->script_config.worker_path = path;
     runtime->script_config.policy = policy;
     runtime->script_config.resources = resources;
+    runtime->allow_script = allow_script;
+    runtime->script_permission_user = permission_user;
     runtime->script_worker_limit = policy == NULL || policy->limits.resources >= 16 ? 16 : policy->limits.resources;
     return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_x3d_runtime_enable_scripts(sulfur_x3d_runtime *runtime,const sulfur_x3d_script_config *config)
+{
+    return sulfur_x3d_runtime_enable_scripts_with_permission(runtime,config,NULL,NULL);
 }
 
 const char *sulfur_x3d_runtime_script_error(const sulfur_x3d_runtime *runtime)
@@ -16104,6 +16123,7 @@ static sulfur_status load_script_urls(struct runtime_inline_resolution *resoluti
     for (size_t attempt = 0, i; kept < 8 && !runtime_inline_cancelled(resolution) &&
         sulfur_asset_next_alternative(urls,job->count,SIZE_MAX,&attempt,&i);) {
         const char *body = inline_ecmascript(urls[i]);
+        const bool external = body == NULL;
         const char *name = job->base;
         size_t length = body != NULL ? strlen(body) : 0;
         sulfur_asset_resource resource = {0};
@@ -16124,7 +16144,8 @@ static sulfur_status load_script_urls(struct runtime_inline_resolution *resoluti
             }
         }
         if (body != NULL)
-            status = copy_script_source(&job->script_bytes,slot,body,length,strlen(name) < 1024 ? name : "X3D Script");
+            status = copy_script_source(&job->script_bytes,slot,body,length,strlen(name) < 1024 ? name : "X3D Script",
+                external,location.effective != NULL ? location.effective : location.resolved);
         if (resource.release != NULL) resource.release(resource.data,resource.user);
         if (status == SULFUR_STATUS_ALLOCATION_FAILED) return status;
         if (*slot != NULL) {

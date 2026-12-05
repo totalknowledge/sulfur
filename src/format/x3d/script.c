@@ -251,6 +251,9 @@ struct x3d_script {
     sulfur_embed_value fields;
     sulfur_embed_binding binding;
     const x3d_script_source *source;
+    const char *document_origin;
+    sulfur_x3d_script_permission_fn allow_script;
+    void *permission_user;
     const char *callback;
     pending_input *head, *tail;
     double timestamp, shutdown_at;
@@ -312,6 +315,7 @@ static sulfur_status script_broker(const void *request,size_t request_size,void 
 }
 
 sulfur_status x3d_script_create(const sulfur_x3d_script_config *config, const x3d_script_source *source,
+    const char *document_origin, sulfur_x3d_script_permission_fn allow_script, void *permission_user,
     const sulfur_embed_value *fields, const sulfur_embed_binding *binding, sulfur_embed_sandbox_broker *broker,
     sulfur_event_context *events, uint32_t node, double initialization_time, x3d_script **out)
 {
@@ -323,6 +327,9 @@ sulfur_status x3d_script_create(const sulfur_x3d_script_config *config, const x3
     x3d_script *script = calloc(1, sizeof(*script));
     if (script == NULL) return SULFUR_STATUS_ALLOCATION_FAILED;
     script->source = source;
+    script->document_origin = document_origin;
+    script->allow_script = allow_script;
+    script->permission_user = permission_user;
     script->events = events;
     script->timestamp = initialization_time;
     script->broker = broker;
@@ -661,6 +668,22 @@ static void pump(x3d_script *script, double cascade_time, uint64_t input_order, 
             .as.call = {"__sulfur_script.install", NULL, &script->fields, 1}};
         status = sulfur_embed_sandbox_submit_request(script->worker, &request);
     } else if (script->phase == FIELDS) {
+        if (script->allow_script != NULL) {
+            if (!script->allow_script(script->document_origin, NULL, script->permission_user)) {
+                fail(script,report,user,SULFUR_X3D_DIAGNOSTIC_SCRIPT_PERMISSION,"Script document origin denied",NULL);
+                return;
+            }
+            while (script->source->external && (script->source->origin == NULL ||
+                !script->allow_script(script->document_origin, script->source->origin, script->permission_user))) {
+                if (script->source->next == NULL) {
+                    fail(script,report,user,SULFUR_X3D_DIAGNOSTIC_SCRIPT_PERMISSION,"Script resource origin denied",NULL);
+                    return;
+                }
+                report(user,script->node,SULFUR_X3D_DIAGNOSTIC_SCRIPT_PERMISSION,"url",script->source->file,
+                    "Script resource origin denied",NULL,NULL,script->timestamp,true);
+                script->source = script->source->next;
+            }
+        }
         script->phase = SOURCE;
         status = evaluate(script, script->source->code, script->source->file);
     } else if (script->phase == SOURCE) {

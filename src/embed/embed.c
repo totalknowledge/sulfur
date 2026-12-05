@@ -15,12 +15,14 @@ struct sulfur_embed_registry {
 static bool valid_adapter(const sulfur_embed_adapter *adapter)
 {
     return adapter != NULL && adapter->abi_version == SULFUR_EMBED_ABI_VERSION &&
-        adapter->struct_size >= sizeof(*adapter) && adapter->name != NULL &&
+        adapter->struct_size >= offsetof(sulfur_embed_adapter, acquire_thread) && adapter->name != NULL &&
         adapter->name[0] != '\0' && adapter->version != NULL &&
         adapter->create != NULL && adapter->initialize != NULL &&
         adapter->destroy != NULL && adapter->execute != NULL &&
         ((adapter->capabilities & SULFUR_EMBED_INTERRUPTIBLE) == 0U ||
-         adapter->interrupt != NULL);
+         adapter->interrupt != NULL) &&
+        ((adapter->capabilities & SULFUR_EMBED_THREAD_HANDOFF) == 0 ||
+         (adapter->struct_size >= offsetof(sulfur_embed_adapter, release_thread) && adapter->acquire_thread != NULL));
 }
 
 sulfur_status sulfur_embed_registry_create(sulfur_embed_registry **registry)
@@ -133,7 +135,8 @@ sulfur_status sulfur_embed_context_create(const sulfur_embed_adapter *adapter,
         (requested.memory_limit_bytes != 0U ? SULFUR_EMBED_MEMORY_LIMIT : 0U) |
         (sulfur_embed_module_policy_active(&requested) ? SULFUR_EMBED_MODULE_POLICY : 0U) |
         (requested.require_isolated_context ? SULFUR_EMBED_ISOLATED_CONTEXTS : 0U) |
-        (requested.require_concurrent_contexts ? SULFUR_EMBED_CONCURRENT_CONTEXTS : 0U);
+        (requested.require_concurrent_contexts ? SULFUR_EMBED_CONCURRENT_CONTEXTS : 0U) |
+        (policy != NULL && policy->mode == SULFUR_EXECUTION_RESTRICTED ? SULFUR_EMBED_RESTRICTED_EXECUTION : 0U);
     if ((required & ~adapter->capabilities) != 0U) {
         if (policy != NULL) {
             diagnostic->kind = SULFUR_EMBED_ERROR_POLICY;
@@ -156,12 +159,19 @@ sulfur_status sulfur_embed_context_create(const sulfur_embed_adapter *adapter,
     }
     created->config = requested;
     created->owner = thrd_current();
+    created->owned = true;
+    if (mtx_init(&created->ownership, mtx_plain) != thrd_success) {
+        sulfur_execution_policy_destroy(created->execution_policy);
+        free(created);
+        return SULFUR_STATUS_INITIALIZATION_FAILED;
+    }
     sulfur_status status = adapter->create(created, &created->config, &created->state, diagnostic);
     if (status != SULFUR_STATUS_SUCCESS) {
         if (created->state != NULL) {
             adapter->destroy(created->state);
         }
         sulfur_execution_policy_destroy(created->execution_policy);
+        mtx_destroy(&created->ownership);
         free(created);
         return status;
     }
@@ -171,7 +181,49 @@ sulfur_status sulfur_embed_context_create(const sulfur_embed_adapter *adapter,
 
 bool sulfur_embed_context_is_owner(const sulfur_embed_context *context)
 {
-    return context != NULL && thrd_equal(context->owner, thrd_current());
+    if (context == NULL) return false;
+    mtx_t *ownership = &((sulfur_embed_context *)context)->ownership;
+    mtx_lock(ownership);
+    const bool owner = context->owned && thrd_equal(context->owner, thrd_current());
+    mtx_unlock(ownership);
+    return owner;
+}
+
+sulfur_status sulfur_embed_context_release_thread(sulfur_embed_context *context)
+{
+    if (!sulfur_embed_context_is_owner(context)) return SULFUR_STATUS_INVALID_ARGUMENT;
+    if ((context->adapter->capabilities & SULFUR_EMBED_THREAD_HANDOFF) == 0) return SULFUR_STATUS_UNSUPPORTED;
+    if (context->execution_depth != 0 || context->dispatch_depth != 0 || context->destroying ||
+        context->attachments != NULL || context->references != 0) {
+        return SULFUR_STATUS_RESOURCE_BUSY;
+    }
+    if (context->adapter->struct_size >= sizeof(*context->adapter) && context->adapter->release_thread != NULL) {
+        ++context->execution_depth;
+        const sulfur_status status = context->adapter->release_thread(context->state);
+        --context->execution_depth;
+        if (status != SULFUR_STATUS_SUCCESS) return status;
+    }
+    mtx_lock(&context->ownership);
+    context->owned = false;
+    mtx_unlock(&context->ownership);
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_embed_context_acquire_thread(sulfur_embed_context *context)
+{
+    if (context == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
+    if ((context->adapter->capabilities & SULFUR_EMBED_THREAD_HANDOFF) == 0) return SULFUR_STATUS_UNSUPPORTED;
+    mtx_lock(&context->ownership);
+    sulfur_status status = SULFUR_STATUS_RESOURCE_BUSY;
+    if (!context->owned) {
+        status = context->adapter->acquire_thread(context->state);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            context->owner = thrd_current();
+            context->owned = true;
+        }
+    }
+    mtx_unlock(&context->ownership);
+    return status;
 }
 
 const sulfur_embed_adapter *sulfur_embed_context_adapter(const sulfur_embed_context *context)
@@ -217,7 +269,9 @@ sulfur_status sulfur_embed_context_destroy(sulfur_embed_context *context)
         return SULFUR_STATUS_RESOURCE_BUSY;
     }
     context->adapter->destroy(context->state);
+    sulfur_embed_typed_bindings_destroy(context);
     sulfur_execution_policy_destroy(context->execution_policy);
+    mtx_destroy(&context->ownership);
     free(context);
     return SULFUR_STATUS_SUCCESS;
 }
@@ -299,8 +353,9 @@ static sulfur_status check_request(const sulfur_embed_context *context,
     switch (request->operation) {
     case SULFUR_EMBED_LOAD_SOURCE_FILE:
         if (name_present(request->as.file.path) && context->execution_policy != NULL &&
-            !sulfur_execution_policy_allows(context->execution_policy, SULFUR_EXECUTION_FILE_READ,
-                request->as.file.path, 0)) {
+            (context->execution_policy->mode == SULFUR_EXECUTION_RESTRICTED ||
+             !sulfur_execution_policy_allows(context->execution_policy, SULFUR_EXECUTION_FILE_READ,
+                request->as.file.path, 0))) {
             diagnostic->kind = SULFUR_EMBED_ERROR_POLICY;
             snprintf(diagnostic->message, sizeof(diagnostic->message), "Source file denied: %s", request->as.file.path);
             return SULFUR_STATUS_UNSUPPORTED;
@@ -311,7 +366,8 @@ static sulfur_status check_request(const sulfur_embed_context *context,
             (request->as.module.source != NULL || request->as.module.size == 0U)
             ? SULFUR_STATUS_SUCCESS : SULFUR_STATUS_INVALID_ARGUMENT;
     case SULFUR_EMBED_LOAD_ARTIFACT:
-        if (context->execution_policy != NULL && context->execution_policy->mode == SULFUR_EXECUTION_RESTRICTED) {
+        if (context->execution_policy != NULL && context->execution_policy->mode == SULFUR_EXECUTION_RESTRICTED &&
+            (context->adapter->capabilities & SULFUR_EMBED_POLICY_ARTIFACTS) == 0) {
             diagnostic->kind = SULFUR_EMBED_ERROR_POLICY;
             strcpy(diagnostic->message, "Restricted execution requires source");
             return SULFUR_STATUS_UNSUPPORTED;
@@ -332,6 +388,16 @@ static sulfur_status check_request(const sulfur_embed_context *context,
     }
     case SULFUR_EMBED_REGISTER_BINDINGS:
         return check_bindings(request, &context->config, diagnostic);
+    case SULFUR_EMBED_REGISTER_TYPED_BINDING: {
+        const sulfur_embed_binding *binding = request->as.typed_binding.binding;
+        const sulfur_embed_signature *signature = request->as.typed_binding.signature;
+        if (binding == NULL || binding->kind != SULFUR_EMBED_BIND_FUNCTION) return SULFUR_STATUS_INVALID_ARGUMENT;
+        const sulfur_status status = sulfur_embed_typed_binding_validate(signature);
+        if (status != SULFUR_STATUS_SUCCESS) return status;
+        const sulfur_embed_request bindings = {.operation = SULFUR_EMBED_REGISTER_BINDINGS,
+            .as.bind = {binding, 1}};
+        return check_bindings(&bindings, &context->config, diagnostic);
+    }
     case SULFUR_EMBED_READ:
     case SULFUR_EMBED_WRITE:
         return name_present(request->as.variable.name) &&
@@ -355,7 +421,11 @@ sulfur_status sulfur_embed_execute(sulfur_embed_context *context,
         return SULFUR_STATUS_RESOURCE_BUSY;
     }
     context->diagnostic = (sulfur_embed_diagnostic){0};
-    if ((context->adapter->capabilities & SULFUR_EMBED_SUPPORTS(request->operation)) == 0U) {
+    const uint64_t capabilities = context->adapter->capabilities;
+    const bool use_common_marshalling = request->operation == SULFUR_EMBED_REGISTER_TYPED_BINDING &&
+        (capabilities & SULFUR_EMBED_SUPPORTS(SULFUR_EMBED_REGISTER_TYPED_BINDING)) == 0 &&
+        (capabilities & SULFUR_EMBED_SUPPORTS(SULFUR_EMBED_REGISTER_BINDINGS)) != 0;
+    if (!use_common_marshalling && (capabilities & SULFUR_EMBED_SUPPORTS(request->operation)) == 0U) {
         return SULFUR_STATUS_UNSUPPORTED;
     }
     sulfur_embed_diagnostic diagnostic = {0};
@@ -369,14 +439,16 @@ sulfur_status sulfur_embed_execute(sulfur_embed_context *context,
             diagnostic.kind = SULFUR_EMBED_ERROR_POLICY;
             snprintf(diagnostic.message, sizeof(diagnostic.message), "Module loading denied: %s", name);
             status = SULFUR_STATUS_UNSUPPORTED;
-        } else if (request->operation == SULFUR_EMBED_LOAD_ARTIFACT) {
+        } else if (request->operation == SULFUR_EMBED_LOAD_ARTIFACT &&
+            (context->adapter->capabilities & SULFUR_EMBED_POLICY_ARTIFACTS) == 0) {
             diagnostic.kind = SULFUR_EMBED_ERROR_POLICY;
             strcpy(diagnostic.message, "Module policy requires source with an explicit name");
             status = SULFUR_STATUS_UNSUPPORTED;
         }
     }
     if (status == SULFUR_STATUS_SUCCESS) {
-        status = context->adapter->execute(context->state, request, &returned, &diagnostic);
+        status = use_common_marshalling ? sulfur_embed_typed_binding_register(context, request, &returned, &diagnostic) :
+            context->adapter->execute(context->state, request, &returned, &diagnostic);
     }
     if (result != NULL && status == SULFUR_STATUS_SUCCESS) {
         *result = returned;

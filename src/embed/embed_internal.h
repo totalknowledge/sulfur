@@ -4,6 +4,7 @@
 #include <sulfur/embed.h>
 
 int sulfur_embed_java_runtime_image_fd(void);
+extern const char sulfur_embed_java_worker_thread;
 sulfur_status embed_sandbox_encode_packet(const sulfur_embed_value *value, void *data, size_t capacity, size_t *size);
 
 #include <threads.h>
@@ -13,12 +14,16 @@ typedef struct sulfur_embed_attachment {
     void (*detach)(struct sulfur_embed_attachment *attachment);
 } sulfur_embed_attachment;
 
+typedef struct sulfur_embed_typed_binding sulfur_embed_typed_binding;
+
 struct sulfur_embed_context {
     const sulfur_embed_adapter *adapter;
     sulfur_embed_config config;
     sulfur_execution_policy *execution_policy;
     void *state;
+    mtx_t ownership;
     thrd_t owner;
+    bool owned;
     bool initialized;
     bool destroying;
     unsigned int execution_depth;
@@ -26,7 +31,13 @@ struct sulfur_embed_context {
     size_t references;
     uint64_t next_attachment;
     sulfur_embed_attachment *attachments;
+    sulfur_embed_typed_binding *typed_bindings;
     sulfur_embed_diagnostic diagnostic;
 };
+
+sulfur_status sulfur_embed_typed_binding_validate(const sulfur_embed_signature *signature);
+sulfur_status sulfur_embed_typed_binding_register(sulfur_embed_context *context,
+    const sulfur_embed_request *request, sulfur_embed_value *result, sulfur_embed_diagnostic *diagnostic);
+void sulfur_embed_typed_bindings_destroy(sulfur_embed_context *context);
 
 #endif

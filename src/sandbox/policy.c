@@ -8,6 +8,35 @@ static bool file_access(sulfur_execution_access access)
     return access <= SULFUR_EXECUTION_FILE_EXECUTE || access == SULFUR_EXECUTION_NATIVE_LIBRARY;
 }
 
+static bool namespace_access(sulfur_execution_access access)
+{
+    return access == SULFUR_EXECUTION_BINDING || access == SULFUR_EXECUTION_MODULE;
+}
+
+static bool namespace_name(const char *name, char separator)
+{
+    if (name == NULL || *name == '\0') {
+        return false;
+    }
+    while (*name != '\0') {
+        const char *end = strchr(name, separator);
+        const size_t length = end == NULL ? strlen(name) : (size_t)(end - name);
+        if (length == 0 || (name[0] == '.' && (length == 1 || (length == 2 && name[1] == '.')))) {
+            return false;
+        }
+        if (end == NULL) {
+            return true;
+        }
+        name = end + 1;
+    }
+    return false;
+}
+
+static char namespace_separator(sulfur_execution_access access, const char *name)
+{
+    return access == SULFUR_EXECUTION_MODULE && name != NULL && strchr(name, '/') != NULL ? '/' : '.';
+}
+
 static bool normalized_path(const char *path)
 {
     if (path == NULL || *path++ != '/') {
@@ -112,7 +141,9 @@ sulfur_status sulfur_execution_policy_validate(const sulfur_execution_policy *po
         const bool unnamed = identity || grant->access == SULFUR_EXECUTION_PROCESS || grant->access == SULFUR_EXECUTION_THREAD;
         if (identity != (grant->identity != 0) || unnamed != (grant->name == NULL) ||
             (grant->name != NULL && *grant->name == '\0') ||
-            (grant->descendants && !file_access(grant->access)) ||
+            (grant->descendants && !file_access(grant->access) &&
+             (!namespace_access(grant->access) ||
+              !namespace_name(grant->name, namespace_separator(grant->access, grant->name)))) ||
             (file_access(grant->access) && !normalized_path(grant->name))) {
             return SULFUR_STATUS_INVALID_ARGUMENT;
         }
@@ -192,8 +223,18 @@ bool sulfur_execution_policy_allows(const sulfur_execution_policy *policy, sulfu
             }
         } else {
             const size_t prefix = strlen(grant->name);
-            if (strncmp(name, grant->name, prefix) == 0 &&
-                (name[prefix] == '\0' || (grant->descendants && (prefix == 1 || name[prefix] == '/')))) {
+            if (strncmp(name, grant->name, prefix) != 0) {
+                continue;
+            }
+            if (name[prefix] == '\0') {
+                return true;
+            }
+            if (grant->descendants && file_access(access) && (prefix == 1 || name[prefix] == '/')) {
+                return true;
+            }
+            const char separator = namespace_separator(access, name);
+            if (grant->descendants && namespace_access(access) && name[prefix] == separator &&
+                namespace_name(name, separator)) {
                 return true;
             }
         }

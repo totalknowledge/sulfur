@@ -483,6 +483,7 @@ cc_library(
     linkopts = ["-lm"],
     linkstatic = True,
     deps = [":sulfur_status"],
+    implementation_deps = ["@sulfur_monocypher//:ed25519"],
     visibility = ["//tests/integration/math:__pkg__"],
 )
 
@@ -1754,6 +1755,7 @@ filegroup(
         "webp": "@sulfur_libwebp//:COPYING",
         "webp_patents": "@sulfur_libwebp//:PATENTS",
         "lcms": "@sulfur_lcms//:LICENSE",
+        "monocypher": "@sulfur_monocypher//:LICENCE.md",
         "zstd": "@sulfur_zstd//:LICENSE",
         "expat": "@expat//:COPYING",
         "ogg": "@ogg//:COPYING",

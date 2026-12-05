@@ -124,9 +124,12 @@ static bool run(const workload *demo, const char *runfiles, sulfur_event_context
     policy.limits.wall_time_ns = UINT64_C(15000000000);
     policy.limits.output_bytes = 64U << 20;
     policy.limits.events = 4096;
-    const sulfur_execution_grant grant = {.access = SULFUR_EXECUTION_BINDING, .name = "test.double"};
-    policy.grants = &grant;
-    policy.grant_count = 1;
+    const sulfur_execution_grant grants[] = {
+        {.access = SULFUR_EXECUTION_BINDING, .name = "test.double"},
+        {.access = SULFUR_EXECUTION_MODULE, .name = "test"},
+    };
+    policy.grants = grants;
+    policy.grant_count = sizeof(grants) / sizeof(*grants);
     sulfur_sandbox *sandbox = NULL;
     sulfur_sandbox_diagnostic sandbox_error = {0};
     sulfur_embed_diagnostic script_error = {0};

@@ -21,7 +21,7 @@ SDK_LIBRARIES = {
         "symbol": "sulfur_compute_program_create",
     },
     "math": {
-        "owners": [":sulfur_math_core", ":sulfur_math_geometry"],
+        "owners": [":sulfur_math_core", ":sulfur_math_geometry", "@sulfur_monocypher//:ed25519"],
         "requires": ["core"],
         "linkopts": ["-lm"],
         "symbol": "sulfur_mat4f_mul",

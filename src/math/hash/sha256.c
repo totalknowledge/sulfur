@@ -9,135 +9,6 @@
 
 #include "src/math/hash/sha256.inc"
 
-static const uint32_t SHA256_K[64] = {
-    0x428a2f98U, 0x71374491U, 0xb5c0fbcfU, 0xe9b5dba5U,
-    0x3956c25bU, 0x59f111f1U, 0x923f82a4U, 0xab1c5ed5U,
-    0xd807aa98U, 0x12835b01U, 0x243185beU, 0x550c7dc3U,
-    0x72be5d74U, 0x80deb1feU, 0x9bdc06a7U, 0xc19bf174U,
-    0xe49b69c1U, 0xefbe4786U, 0x0fc19dc6U, 0x240ca1ccU,
-    0x2de92c6fU, 0x4a7484aaU, 0x5cb0a9dcU, 0x76f988daU,
-    0x983e5152U, 0xa831c66dU, 0xb00327c8U, 0xbf597fc7U,
-    0xc6e00bf3U, 0xd5a79147U, 0x06ca6351U, 0x14292967U,
-    0x27b70a85U, 0x2e1b2138U, 0x4d2c6dfcU, 0x53380d13U,
-    0x650a7354U, 0x766a0abbU, 0x81c2c92eU, 0x92722c85U,
-    0xa2bfe8a1U, 0xa81a664bU, 0xc24b8b70U, 0xc76c51a3U,
-    0xd192e819U, 0xd6990624U, 0xf40e3585U, 0x106aa070U,
-    0x19a4c116U, 0x1e376c08U, 0x2748774cU, 0x34b0bcb5U,
-    0x391c0cb3U, 0x4ed8aa4aU, 0x5b9cca4fU, 0x682e6ff3U,
-    0x748f82eeU, 0x78a5636fU, 0x84c87814U, 0x8cc70208U,
-    0x90befffaU, 0xa4506cebU, 0xbef9a3f7U, 0xc67178f2U,
-};
-
-static uint32_t sha256_rotr(uint32_t x, uint32_t n)
-{
-    return (x >> n) | (x << (32U - n));
-}
-
-static uint32_t sha256_load_be32(const uint8_t *p)
-{
-    return ((uint32_t)p[0] << 24U) |
-           ((uint32_t)p[1] << 16U) |
-           ((uint32_t)p[2] << 8U)  |
-           ((uint32_t)p[3]);
-}
-
-static void sha256_store_be32(uint8_t *p, uint32_t v)
-{
-    p[0] = (uint8_t)(v >> 24U);
-    p[1] = (uint8_t)(v >> 16U);
-    p[2] = (uint8_t)(v >> 8U);
-    p[3] = (uint8_t)(v);
-}
-
-static void sha256_compress_block(uint32_t state[8], const uint8_t block[64])
-{
-    uint32_t w[64];
-    for (uint32_t i = 0U; i < 16U; ++i) {
-        w[i] = sha256_load_be32(block + (size_t)i * 4U);
-    }
-    for (uint32_t i = 16U; i < 64U; ++i) {
-        const uint32_t s0 = sha256_rotr(w[i - 15U], 7U) ^
-                            sha256_rotr(w[i - 15U], 18U) ^
-                            (w[i - 15U] >> 3U);
-        const uint32_t s1 = sha256_rotr(w[i - 2U], 17U) ^
-                            sha256_rotr(w[i - 2U], 19U) ^
-                            (w[i - 2U] >> 10U);
-        w[i] = w[i - 16U] + s0 + w[i - 7U] + s1;
-    }
-
-    uint32_t a = state[0];
-    uint32_t b = state[1];
-    uint32_t c = state[2];
-    uint32_t d = state[3];
-    uint32_t e = state[4];
-    uint32_t f = state[5];
-    uint32_t g = state[6];
-    uint32_t h = state[7];
-
-    for (uint32_t i = 0U; i < 64U; ++i) {
-        const uint32_t s1 = sha256_rotr(e, 6U) ^ sha256_rotr(e, 11U) ^ sha256_rotr(e, 25U);
-        const uint32_t ch = (e & f) ^ ((~e) & g);
-        const uint32_t temp1 = h + s1 + ch + SHA256_K[i] + w[i];
-        const uint32_t s0 = sha256_rotr(a, 2U) ^ sha256_rotr(a, 13U) ^ sha256_rotr(a, 22U);
-        const uint32_t maj = (a & b) ^ (a & c) ^ (b & c);
-        const uint32_t temp2 = s0 + maj;
-
-        h = g;
-        g = f;
-        f = e;
-        e = d + temp1;
-        d = c;
-        c = b;
-        b = a;
-        a = temp1 + temp2;
-    }
-
-    state[0] += a;
-    state[1] += b;
-    state[2] += c;
-    state[3] += d;
-    state[4] += e;
-    state[5] += f;
-    state[6] += g;
-    state[7] += h;
-}
-
-static void sha256_compute_native(const uint8_t *data, uint64_t length, sulfur_sha256_digest *out)
-{
-    uint32_t state[8] = {
-        0x6a09e667U, 0xbb67ae85U, 0x3c6ef372U, 0xa54ff53aU,
-        0x510e527fU, 0x9b05688cU, 0x1f83d9abU, 0x5be0cd19U,
-    };
-
-    uint64_t full_blocks = length >> 6U;
-    uint64_t offset = 0U;
-    for (uint64_t b = 0U; b < full_blocks; ++b) {
-        sha256_compress_block(state, data + (size_t)offset);
-        offset += 64U;
-    }
-
-    uint8_t tail[64];
-    memset(tail, 0, sizeof(tail));
-    const uint64_t rem = length - offset;
-    if (rem > 0U) {
-        memcpy(tail, data + (size_t)offset, (size_t)rem);
-    }
-    tail[rem] = 0x80U;
-    if (rem >= 56U) {
-        sha256_compress_block(state, tail);
-        memset(tail, 0, sizeof(tail));
-    }
-
-    const uint64_t bit_len = length << 3U;
-    sha256_store_be32(tail + 56U, (uint32_t)(bit_len >> 32U));
-    sha256_store_be32(tail + 60U, (uint32_t)(bit_len));
-    sha256_compress_block(state, tail);
-
-    for (uint32_t i = 0U; i < 8U; ++i) {
-        sha256_store_be32(out->bytes + (size_t)i * 4U, state[i]);
-    }
-}
-
 typedef struct sha256_push {
     uint32_t message_count;
     uint32_t fixed_length;
@@ -204,19 +75,6 @@ static sulfur_status sha256_get_program(sulfur_math_context *context,
     return sulfur_math_get_program(context, SULFUR_MATH_PROG_SHA256, &desc, program);
 }
 
-sulfur_status sulfur_sha256_single(const void *data, uint64_t length,
-                                   sulfur_sha256_digest *out)
-{
-    if (out == NULL || (length > 0U && data == NULL)) {
-        return SULFUR_STATUS_INVALID_ARGUMENT;
-    }
-    if (length > (UINT64_MAX >> 3U)) {
-        return SULFUR_STATUS_INVALID_RANGE;
-    }
-    sha256_compute_native((const uint8_t *)data, length, out);
-    return SULFUR_STATUS_SUCCESS;
-}
-
 typedef struct sha256_native_ctx {
     const uint8_t *buffer;
     const uint64_t *offsets;
@@ -233,11 +91,11 @@ static void sha256_native_slice(void *user, uint64_t begin, uint64_t end, uint32
     if (c->variable) {
         for (uint64_t i = begin; i < end; ++i) {
             const uint8_t *msg = c->lengths[i] > 0U ? (c->buffer + (size_t)c->offsets[i]) : NULL;
-            sha256_compute_native(msg, c->lengths[i], &c->digests_out[i]);
+            (void)sulfur_sha256_single(msg, c->lengths[i], &c->digests_out[i]);
         }
     } else {
         for (uint64_t i = begin; i < end; ++i) {
-            sha256_compute_native(c->buffer + (size_t)(i * c->fixed_length),
+            (void)sulfur_sha256_single(c->buffer + (size_t)(i * c->fixed_length),
                                   c->fixed_length, &c->digests_out[i]);
         }
     }
@@ -278,7 +136,7 @@ sulfur_status sulfur_sha256_batch_fixed(sulfur_math_context *context,
     if (message_length == 0U) {
         const double native_started = sulfur_math_now();
         sulfur_sha256_digest empty_digest;
-        sha256_compute_native(NULL, 0U, &empty_digest);
+        (void)sulfur_sha256_single(NULL, 0U, &empty_digest);
         for (uint64_t i = 0U; i < message_count; ++i) {
             digests_out[i] = empty_digest;
         }

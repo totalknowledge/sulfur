@@ -4,8 +4,12 @@ import java.lang.reflect.Array;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
+import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
+import java.nio.ByteBuffer;
+import java.nio.CharBuffer;
 import java.util.HashMap;
+import java.util.function.Function;
 import java.util.zip.ZipInputStream;
 
 public final class SulfurJavaBridge extends ClassLoader {
@@ -20,12 +24,19 @@ public final class SulfurJavaBridge extends ClassLoader {
 
     public static native Object call(String name, Object[] args);
 
-    public static String decode(byte[] bytes) {
-        return new String(bytes, StandardCharsets.UTF_8);
+    public static String decode(byte[] bytes) throws Exception {
+        return StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString();
     }
 
-    public static byte[] encode(String text) {
-        return text.getBytes(StandardCharsets.UTF_8);
+    public static byte[] encode(String text) throws Exception {
+        ByteBuffer encoded = StandardCharsets.UTF_8.newEncoder().encode(CharBuffer.wrap(text));
+        byte[] bytes = new byte[encoded.remaining()];
+        encoded.get(bytes);
+        return bytes;
+    }
+
+    public static BigInteger unsignedLong(long bits) {
+        return BigInteger.valueOf(bits & Long.MAX_VALUE).setBit(63);
     }
 
     public static Object[] unpack(Object array) {
@@ -42,11 +53,21 @@ public final class SulfurJavaBridge extends ClassLoader {
 
     public static Object normalize(Object value) {
         if (value == null || value instanceof Boolean || value instanceof Long || value instanceof Double ||
-                value instanceof String || value instanceof byte[] || value instanceof Object[]) {
+                value instanceof String || value instanceof byte[] || value instanceof Object[] ||
+                value instanceof Function<?, ?>) {
             return value;
         }
         if (value instanceof Byte || value instanceof Short || value instanceof Integer) {
             return ((Number)value).longValue();
+        }
+        if (value instanceof BigInteger integer) {
+            if (integer.bitLength() <= 63) {
+                return integer.longValue();
+            }
+            if (integer.signum() > 0 && integer.bitLength() == 64) {
+                return integer;
+            }
+            throw new IllegalArgumentException("Java integer exceeds transfer range");
         }
         if (value instanceof Float number) {
             return number.doubleValue();
@@ -62,6 +83,7 @@ public final class SulfurJavaBridge extends ClassLoader {
 
     public static void warm() throws Exception {
         decode(encode("Sulfur"));
+        normalize(unsignedLong(-1));
         unpack(new long[] {1});
         try (ZipInputStream archive = new ZipInputStream(new ByteArrayInputStream(new byte[0]))) {
             archive.getNextEntry();

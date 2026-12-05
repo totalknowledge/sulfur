@@ -11,6 +11,18 @@ typedef struct sulfur_sha256_digest {
     uint8_t bytes[32];
 } sulfur_sha256_digest;
 
+typedef struct sulfur_sha256_stream {
+    uint32_t state[8];
+    uint64_t length;
+    uint8_t block[64];
+} sulfur_sha256_stream;
+
+sulfur_status sulfur_sha256_init(sulfur_sha256_stream *stream);
+sulfur_status sulfur_sha256_update(sulfur_sha256_stream *stream, const void *data, size_t size);
+sulfur_status sulfur_sha256_finish(const sulfur_sha256_stream *stream, sulfur_sha256_digest *out);
+sulfur_status sulfur_ed25519_verify(const uint8_t public_key[32], const uint8_t signature[64],
+    const void *message, size_t size, bool *valid);
+
 /*
  * Integer-only FIPS 180-4 SHA-256 hashing (single message, fixed-length batch, variable-length batch).
  *

@@ -22,6 +22,7 @@ math_architecture_test(
     audio = "//:sulfur_audio",
     combined = "//tests/integration/format:fbx_graphics_test",
     core = "//:sulfur_math_core",
+    ed25519 = "@sulfur_monocypher//:ed25519",
     fbx = "//:sulfur_format_fbx",
     x3d = "//:sulfur_format_x3d",
     x3d_scene = "//:sulfur_format_x3d_static_scene",

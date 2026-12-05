@@ -127,6 +127,18 @@ static void check_primary(void)
     sulfur_sha256_digest digest;
     assert(sulfur_sha256_batch_fixed(NULL, "abc", 1, 3, &digest) == SULFUR_STATUS_SUCCESS);
     assert(memcmp(digest.bytes, expected_digest, sizeof(expected_digest)) == 0);
+    sulfur_sha256_stream stream;
+    assert(sulfur_sha256_init(&stream) == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_sha256_update(&stream, "a", 1) == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_sha256_update(&stream, "bc", 2) == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_sha256_finish(&stream, &digest) == SULFUR_STATUS_SUCCESS);
+    assert(memcmp(digest.bytes, expected_digest, sizeof(expected_digest)) == 0);
+    const uint8_t key[32] = {0};
+    uint8_t signature[64] = {0};
+    memset(signature + 32, 255, 32);
+    bool valid = true;
+    assert(sulfur_ed25519_verify(key, signature, NULL, 0, &valid) == SULFUR_STATUS_SUCCESS);
+    assert(!valid);
 
     sulfur_scene *scene = NULL;
     sulfur_scene_node group = sulfur_scene_node_default();

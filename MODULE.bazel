@@ -91,6 +91,29 @@ cc_library(
 )
 
 http_archive(
+    name = "sulfur_monocypher",
+    urls = ["https://codeload.github.com/LoupVaillant/Monocypher/tar.gz/refs/tags/4.0.3"],
+    type = "tar.gz",
+    sha256 = "a7cbae546fbdc489bca632c3747e1ceb8ca3d4bd39e2706a0916f28ccd280e50",
+    strip_prefix = "Monocypher-4.0.3",
+    build_file_content = """
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+
+licenses(["notice"])
+exports_files(["LICENCE.md"])
+
+cc_library(
+    name = "ed25519",
+    srcs = ["src/monocypher.c", "src/optional/monocypher-ed25519.c"],
+    hdrs = ["src/monocypher.h", "src/optional/monocypher-ed25519.h"],
+    includes = ["src", "src/optional"],
+    copts = ["-std=c17", "-Wno-error"],
+    visibility = ["//visibility:public"],
+)
+""",
+)
+
+http_archive(
     name = "sulfur_lcms",
     urls = ["https://codeload.github.com/mm2/Little-CMS/tar.gz/refs/tags/lcms2.19.1"],
     type = "tar.gz",
@@ -486,6 +509,7 @@ cc_library(
         "WASM_DISABLE_STACK_HW_BOUND_CHECK=1",
         "WASM_ENABLE_INTERP=1",
         "WASM_ENABLE_INSTRUCTION_METERING=1",
+        "WASM_MEM_ALLOC_WITH_USAGE=1",
         "WASM_HAVE_MREMAP=1",
     ],
     linkopts = ["-lm", "-lpthread"],

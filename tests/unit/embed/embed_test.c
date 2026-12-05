@@ -59,7 +59,8 @@ static const sulfur_embed_adapter adapter = {
     .abi_version = SULFUR_EMBED_ABI_VERSION, .struct_size = sizeof(adapter),
     .name = "test", .version = "1",
     .capabilities = SULFUR_EMBED_SUPPORTS(SULFUR_EMBED_EVALUATE) |
-        SULFUR_EMBED_SUPPORTS(SULFUR_EMBED_REGISTER_BINDINGS) | SULFUR_EMBED_INTERRUPTIBLE,
+        SULFUR_EMBED_SUPPORTS(SULFUR_EMBED_REGISTER_BINDINGS) | SULFUR_EMBED_INTERRUPTIBLE |
+        SULFUR_EMBED_RESTRICTED_EXECUTION,
     .create = create, .initialize = initialize, .destroy = destroy,
     .execute = execute, .interrupt = interrupt,
 };
@@ -239,6 +240,20 @@ static void test_execution_policy(void **unused)
     grants[0].name = "/assets/../outside";
     assert_int_equal(sulfur_execution_policy_validate(&policy), SULFUR_STATUS_INVALID_ARGUMENT);
     grants[0].name = "/assets";
+    const sulfur_execution_grant namespaces[] = {
+        {.access = SULFUR_EXECUTION_BINDING, .name = "engine.math", .descendants = true},
+        {.access = SULFUR_EXECUTION_MODULE, .name = "engine", .descendants = true},
+    };
+    const sulfur_execution_policy scoped = {.mode = SULFUR_EXECUTION_RESTRICTED,
+        .grants = namespaces, .grant_count = 2};
+    assert_int_equal(sulfur_execution_policy_validate(&scoped), SULFUR_STATUS_SUCCESS);
+    assert_true(sulfur_execution_policy_allows(&scoped, SULFUR_EXECUTION_BINDING, "engine.math.add", 0));
+    assert_false(sulfur_execution_policy_allows(&scoped, SULFUR_EXECUTION_BINDING, "engine.mathematics.add", 0));
+    assert_false(sulfur_execution_policy_allows(&scoped, SULFUR_EXECUTION_BINDING, "engine.math..add", 0));
+    assert_true(sulfur_execution_policy_allows(&scoped, SULFUR_EXECUTION_MODULE, "engine.tools.future", 0));
+    assert_true(sulfur_execution_policy_allows(&scoped, SULFUR_EXECUTION_MODULE, "engine/tools/main.js", 0));
+    assert_false(sulfur_execution_policy_allows(&scoped, SULFUR_EXECUTION_MODULE, "engine/tools/../outside", 0));
+    assert_false(sulfur_execution_policy_allows(&scoped, SULFUR_EXECUTION_MODULE, "engines/tools", 0));
     assert_int_equal(sulfur_embed_context_create(&adapter, &config, &context, NULL), SULFUR_STATUS_SUCCESS);
     assert_int_equal(sulfur_embed_context_initialize(context), SULFUR_STATUS_SUCCESS);
     name[0] = 'x';
