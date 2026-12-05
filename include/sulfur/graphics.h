@@ -673,6 +673,8 @@ sulfur_status sulfur_graphics_texture_create_material(sulfur_graphics_context *c
     const sulfur_image *image, bool mipmaps, bool numeric_mipmaps, sulfur_graphics_texture **texture);
 sulfur_status sulfur_graphics_texture_create_from_image(sulfur_graphics_context *context,
     const sulfur_image *image, sulfur_graphics_texture **texture);
+sulfur_status sulfur_graphics_texture_get_native(const sulfur_graphics_texture *texture,
+    VkImageViewType *view_type, VkDescriptorImageInfo *descriptor);
 sulfur_status sulfur_graphics_texture_update_from_image(sulfur_graphics_texture *texture,
     sulfur_graphics_image_region region, const sulfur_image *image);
 sulfur_status sulfur_graphics_texture_destroy(sulfur_graphics_texture *texture);

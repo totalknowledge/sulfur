@@ -661,6 +661,118 @@ static void test_ktx2_compressed_block_layout(void **state)
     sulfur_image_destroy(image);
 }
 
+static void test_ktx2_zstandard(void **state)
+{
+    (void)state;
+    uint8_t ktx[268] = {
+        0xab,'K','T','X',' ','2','0',0xbb,13,10,26,10,
+        [12] = 37, [16] = 1, [20] = 8, [24] = 8, [36] = 1, [40] = 2, [44] = 2,
+        [48] = 128, [52] = 92,
+        [80] = 239, [88] = 21, [96] = 0,1, [104] = 220, [112] = 19, [120] = 64,
+        [128] = 92, [136] = 2, [138] = 88, [140] = 1, 1, 1, [148] = 4,
+        [158] = 7, [168] = 255, [172] = 8, [174] = 7, 1, [184] = 255,
+        [188] = 16, [190] = 7, 2, [200] = 255, [204] = 24, [206] = 7, 31, [216] = 255,
+        [220] = 0x28,0xb5,0x2f,0xfd,0x20,0x40,0x55,0,0,0x20,0xea,0x13,0x21,0xff,1,0,0x59,0x72,0x44,
+        [239] = 0x28,0xb5,0x2f,0xfd,0x60,0,0,0x5d,0,0,0x20,0x32,0x3c,0x46,0xff,1,0,0xf9,0x29,0x47,4,
+        [260] = 0x50,0x2a,0x4d,0x18,0,0,0,0,
+    };
+    sulfur_image *image = NULL;
+    assert_int_equal(sulfur_image_decode_memory(ktx, 260, 0, 0, &image), SULFUR_STATUS_SUCCESS);
+    const uint8_t expected[][4] = {{50,60,70,255}, {234,19,33,255}};
+    for (uint32_t level = 0; level < 2; ++level) {
+        sulfur_image_info info;
+        const void *bytes;
+        assert_int_equal(sulfur_image_get_mip_level(image, level, &info, &bytes), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(info.byte_count, 256U >> (2U * level));
+        for (size_t offset = 0; offset < info.byte_count; offset += 4U) {
+            assert_memory_equal((const uint8_t *)bytes + offset, expected[level], 4);
+        }
+    }
+    sulfur_image_destroy(image);
+    assert_int_equal(sulfur_image_decode_memory_with_limits(ktx, 260,
+        &(sulfur_image_limits){.max_temporary_bytes = 1024}, &image), SULFUR_STATUS_INVALID_RANGE);
+    assert_null(image);
+    assert_int_equal(sulfur_image_decode_memory(ktx, 259, 0, 0, &image), SULFUR_STATUS_INVALID_ARGUMENT);
+    ktx[225] = 128;
+    assert_int_equal(sulfur_image_decode_memory(ktx, 260, 0, 0, &image), SULFUR_STATUS_INVALID_ARGUMENT);
+    ktx[225] = 64;
+    ktx[88] = 22;
+    assert_int_equal(sulfur_image_decode_memory(ktx, 261, 0, 0, &image), SULFUR_STATUS_INVALID_ARGUMENT);
+    ktx[88] = 29;
+    assert_int_equal(sulfur_image_decode_memory(ktx, sizeof(ktx), 0, 0, &image), SULFUR_STATUS_SUCCESS);
+    sulfur_image_destroy(image);
+}
+
+static void test_ktx2_subresource_layout(void **state)
+{
+    (void)state;
+    uint8_t ktx[344] = {
+        0xab,'K','T','X',' ','2','0',0xbb,13,10,26,10,
+        [12] = 37, [16] = 1, [20] = 2, [24] = 2, [36] = 6, [40] = 2,
+        [48] = 128, [52] = 92,
+        [80] = 244, [88] = 96, [96] = 96, [104] = 220, [112] = 24, [120] = 24,
+        [128] = 92, [136] = 2, [138] = 88, [140] = 1, 1, 1, [148] = 4,
+        [158] = 7, [168] = 255, [172] = 8, [174] = 7, 1, [184] = 255,
+        [188] = 16, [190] = 7, 2, [200] = 255, [204] = 24, [206] = 7, 31, [216] = 255,
+    };
+    ktx[220] = 10;
+    ktx[224] = 20;
+    ktx[260] = 30;
+    sulfur_image *image;
+    sulfur_image_layout layout;
+    sulfur_image_info info;
+    const void *bytes;
+    assert_int_equal(sulfur_image_decode_memory(ktx, sizeof(ktx), 0, 0, &image), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_image_get_layout(image, &layout), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(layout.dimensions, 2);
+    assert_int_equal(layout.faces, 6);
+    assert_false(layout.array);
+    assert_int_equal(sulfur_image_get_mip_level(image, 1, &info, &bytes), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(info.stride, 4);
+    assert_int_equal(info.byte_count, 24);
+    assert_int_equal(((const uint8_t *)bytes)[4], 20);
+    assert_int_equal(sulfur_image_get_mip_level(image, 0, &info, &bytes), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(info.stride, 8);
+    assert_int_equal(((const uint8_t *)bytes)[16], 30);
+    sulfur_image_destroy(image);
+
+    ktx[36] = 1;
+    ktx[32] = 6;
+    assert_int_equal(sulfur_image_decode_memory(ktx, sizeof(ktx), 0, 0, &image), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_image_get_layout(image, &layout), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(layout.faces, 1);
+    assert_int_equal(layout.layers, 6);
+    assert_true(layout.array);
+    sulfur_image_destroy(image);
+    assert_int_equal(sulfur_image_decode_memory(ktx, sizeof(ktx), 0, 23, &image), SULFUR_STATUS_INVALID_RANGE);
+
+    ktx[32] = 0;
+    ktx[28] = 2;
+    ktx[56] = 220;
+    ktx[60] = 24;
+    ktx[80] = 248;
+    ktx[88] = ktx[96] = 32;
+    ktx[104] = 244;
+    ktx[112] = ktx[120] = 4;
+    memset(ktx + 220, 0, sizeof(ktx) - 220);
+    ktx[220] = 19;
+    memcpy(ktx + 224, "KTXorientation\0rdo", 19);
+    ktx[248] = 42;
+    ktx[264] = 99;
+    assert_int_equal(sulfur_image_decode_memory(ktx, 280, 0, 0, &image), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_image_get_layout(image, &layout), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(layout.dimensions, 3);
+    assert_int_equal(layout.depth, 2);
+    assert_false(layout.flip_z);
+    assert_int_equal(sulfur_image_get_mip_level(image, 0, &info, &bytes), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(info.byte_count, 32);
+    assert_int_equal(((const uint8_t *)bytes)[0], 99);
+    assert_int_equal(((const uint8_t *)bytes)[16], 42);
+    sulfur_image_destroy(image);
+    ktx[36] = 6;
+    assert_int_equal(sulfur_image_decode_memory(ktx, 280, 0, 0, &image), SULFUR_STATUS_INVALID_ARGUMENT);
+}
+
 static void test_basis_ktx2(void **state)
 {
     (void)state;
@@ -668,6 +780,16 @@ static void test_basis_ktx2(void **state)
         "q0tUWCAyMLsNChoKAAAAAAEAAAAEAAAABAAAAAAAAAAAAAAAAQAAAAIAAAAAAAAAgAAAACwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADAAAAAAAAAABAAAAAAAAAAEAAAAAAAAACwAAAAAAAAABAAAAAAAAAAEAAAAAAAAAAsAAAAAAAAAAIAKACmAQIAAwMAABAAAAAAAAAAAAB/AwAAAAAAAAAA/////wAAAAAPAAAA/gEA/gH+ARABAAAAV8TUXBUAAAAAAAAAAAAAAA==";
     const char etc1s[] = "data:image/ktx2;base64,"
         "q0tUWCAyMLsNChoKAAAAAAEAAAAEAAAABAAAAAAAAAAAAAAAAQAAAAEAAAABAAAAaAAAADwAAAAAAAAAAAAAAKgAAAAAAAAAdQAAAAAAAAAdAQAAAAAAAAIAAAAAAAAAAAAAAAAAAAA8AAAAAAAAAAIAOACjAQIAAwMAAAgIAAAAAAAAAAA/AAAAAAAAAAAA/////0AAPw8AAAAAAAAAAP////8AAAAAAQABACcAAAAFAAAAIQAAAAAAAAAAAAAAAAAAAAEAAAABAAAAAQAAAAHABIAAAAAAADIAmAAQAAAAAEAGABMAAgAAAADIAGACQAAAAAAAGVRVVVUFBMAEgAAAAAAAggHABIAAAAAAADIAmAAQAAAAAEACAAAAAAA=";
+    const char uastc_volume[] = "data:image/ktx2;base64,"
+        "q0tUWCAyMLsNChoKAAAAAAEAAAAEAAAABAAAAAIAAAAAAAAAAQAAAAIAAAACAAAAgAAAACwAAACsAAAALAAAAAAAAAAAAAAAAAAAAAAAA"
+        "ADxAAAAAAAAACUAAAAAAAAAIAAAAAAAAADYAAAAAAAAABkAAAAAAAAAEAAAAAAAAAAsAAAAAAAAAAIAKACmAQIAAwMAABAAAAAAAAAAAA"
+        "B/AwAAAAAAAAAA/////xMAAABLVFhvcmllbnRhdGlvbgByZG8AABAAAABLVFhzd2l6emxlAGJncmEAKLUv/SAQgQAADwAAAP4BAP4B/gE"
+        "QAQAAACi1L/0gIOUAALBXxNRcFQAPAAAA/gEA/gH+ARABAAAAAQAbKAI=";
+    const char etc1s_array[] = "data:image/ktx2;base64,"
+        "q0tUWCAyMLsNChoKAAAAAAEAAAAEAAAABAAAAAAAAAACAAAAAQAAAAEAAAABAAAAaAAAADwAAAAAAAAAAAAAAKgAAAAAAAAAiQAAAAAAA"
+        "AAxAQAAAAAAAAQAAAAAAAAAAAAAAAAAAAA8AAAAAAAAAAIAOACjAQIAAwMAAAgIAAAAAAAAAAA/AAAAAAAAAAAA/////0AAPw8AAAAAAA"
+        "AAAP////8AAAAAAQABACcAAAAFAAAAIQAAAAAAAAAAAAAAAAAAAAEAAAABAAAAAQAAAAAAAAACAAAAAQAAAAMAAAABAAAAAcAEgAAAAAA"
+        "AMgCYABAAAAAAQAYAEwACAAAAAMgAYAJAAAAAAAAZVFVVVQUEwASAAAAAAACCAcAEgAAAAAAAMgCYABAAAAAAQAIAAAAAAAAA";
     sulfur_image *image;
     sulfur_image_info info;
     const void *pixels;
@@ -714,6 +836,28 @@ static void test_basis_ktx2(void **state)
     assert_int_equal(sulfur_image_decode_data_uri_with_limits(etc1s,
         &(sulfur_image_limits){.max_temporary_bytes = 4096}, &image), SULFUR_STATUS_INVALID_RANGE);
     assert_null(image);
+
+    sulfur_image_layout layout;
+    assert_int_equal(sulfur_image_decode_data_uri_with_limits(uastc_volume, NULL, &image), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_image_get_layout(image, &layout), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(layout.depth, 2);
+    assert_false(layout.flip_z);
+    assert_int_equal(sulfur_image_get_mip_level(image, 0, &info, &pixels), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(info.byte_count, 128);
+    assert_memory_equal(pixels, ((const uint8_t[]){0,0,255,255}), 4);
+    assert_memory_equal((const uint8_t *)pixels + 64, ((const uint8_t[]){230,166,34,170}), 4);
+    sulfur_image_destroy(image);
+
+    assert_int_equal(sulfur_image_decode_data_uri_with_limits(etc1s_array, NULL, &image), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_image_get_layout(image, &layout), SULFUR_STATUS_SUCCESS);
+    assert_true(layout.array);
+    assert_int_equal(layout.layers, 2);
+    assert_int_equal(sulfur_image_get_mip_level(image, 0, &info, &pixels), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(info.byte_count, 128);
+    for (size_t i = 0; i < info.byte_count; ++i) {
+        assert_int_equal(((const uint8_t *)pixels)[i], 134);
+    }
+    sulfur_image_destroy(image);
 }
 
 static const sulfur_image *test_image_lookup(uint32_t index, const void *user)
@@ -751,7 +895,9 @@ int main(void)
         cmocka_unit_test(test_color_metadata), cmocka_unit_test(test_malformed_and_limits),
         cmocka_unit_test(test_file_and_uri), cmocka_unit_test(test_hdr_rgbe), cmocka_unit_test(test_raw_image),
         cmocka_unit_test(test_webp), cmocka_unit_test(test_ktx2),
-        cmocka_unit_test(test_ktx2_compressed_block_layout), cmocka_unit_test(test_basis_ktx2),
+        cmocka_unit_test(test_ktx2_zstandard),
+        cmocka_unit_test(test_ktx2_compressed_block_layout), cmocka_unit_test(test_ktx2_subresource_layout),
+        cmocka_unit_test(test_basis_ktx2),
         cmocka_unit_test(test_raw_compressed_image),
 #ifdef __linux__
         cmocka_unit_test(test_raw_image_allocation),

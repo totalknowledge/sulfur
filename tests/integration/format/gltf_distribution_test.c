@@ -995,8 +995,44 @@ static void render_pbr_layers(void)
     assert(sulfur_graphics_context_destroy(context) == SULFUR_STATUS_SUCCESS);
 }
 
+static void load_zstandard_cubemap(void)
+{
+    const uint8_t ktx[215] = {
+        0xab,'K','T','X',' ','2','0',0xbb,13,10,26,10,
+        [12] = 37, [16] = 1, [20] = 1, [24] = 1, [36] = 6, [40] = 1, [44] = 2,
+        [48] = 104, [52] = 92, [80] = 196, [88] = 19, [96] = 24,
+        [104] = 92, [112] = 2, [114] = 88, [116] = 1, 1, 1, [124] = 4,
+        [134] = 7, [144] = 255, [148] = 8, [150] = 7, 1, [160] = 255,
+        [164] = 16, [166] = 7, 2, [176] = 255, [180] = 24, [182] = 7, 31, [192] = 255,
+        [196] = 0x28,0xb5,0x2f,0xfd,0x20,0x18,0x55,0,0,0x20,0x32,0x3c,0x46,0xff,1,0,0xd3,0x8e,0x08,
+    };
+    sulfur_image *image;
+    assert(sulfur_image_decode_memory(ktx, sizeof(ktx), 0, 0, &image) == SULFUR_STATUS_SUCCESS);
+    sulfur_image_layout layout;
+    assert(sulfur_image_get_layout(image, &layout) == SULFUR_STATUS_SUCCESS && layout.faces == 6);
+    sulfur_image_info info;
+    const void *bytes;
+    assert(sulfur_image_get_mip_level(image, 0, &info, &bytes) == SULFUR_STATUS_SUCCESS && info.byte_count == 24);
+    assert(memcmp((const uint8_t *)bytes + 20, (const uint8_t[]){50,60,70,255}, 4) == 0);
+    sulfur_graphics_context *context;
+    sulfur_graphics_target *target;
+    sulfur_graphics_texture *texture;
+    assert(sulfur_graphics_context_create(&context) == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_graphics_offscreen_target_create(context, 4, 4, &target) == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_graphics_texture_create_from_image(context, image, &texture) == SULFUR_STATUS_SUCCESS);
+    VkImageViewType type;
+    VkDescriptorImageInfo descriptor;
+    assert(sulfur_graphics_texture_get_native(texture, &type, &descriptor) == SULFUR_STATUS_SUCCESS);
+    assert(type == VK_IMAGE_VIEW_TYPE_CUBE && descriptor.imageView != VK_NULL_HANDLE);
+    assert(sulfur_graphics_texture_destroy(texture) == SULFUR_STATUS_SUCCESS);
+    sulfur_graphics_target_destroy(target);
+    assert(sulfur_graphics_context_destroy(context) == SULFUR_STATUS_SUCCESS);
+    sulfur_image_destroy(image);
+}
+
 int main(void)
 {
+    load_zstandard_cubemap();
     render_common_model();
     render_instanced_gltf();
     render_animated_glb();

@@ -131,7 +131,7 @@ static sulfur_status load_image(sulfur_gltf_document *document, const sulfur_glt
                 if (kind == GLTF_IMAGE_CORE &&
                     (candidate.image->webp_components != 0 || candidate.image->mip_offsets != NULL)) {
                     status = SULFUR_STATUS_UNSUPPORTED;
-                } else if (kind == GLTF_IMAGE_BASIS && (!candidate.image->basis_texture ||
+                } else if (kind == GLTF_IMAGE_BASIS && (!candidate.image->basis_texture || candidate.image->basis_mapping ||
                     candidate.info.width % 4 != 0 || candidate.info.height % 4 != 0)) {
                     status = SULFUR_STATUS_INVALID_ARGUMENT;
                 }

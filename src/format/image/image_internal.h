@@ -16,12 +16,13 @@ struct sulfur_image {
     sulfur_image_jpeg_info jpeg;
     unsigned webp_components;
     unsigned ktx_components;
-    bool basis_texture;
+    bool basis_texture, has_layout, basis_mapping;
     uint32_t mip_count;
     uint8_t block_width, block_height;
     size_t *mip_offsets;
     sulfur_image *gpu_variant;
     uint64_t texture_hash;
+    sulfur_image_layout layout[];
 };
 
 typedef struct asset_decoded_image {
@@ -54,7 +55,8 @@ static inline size_t asset_image_retained_bytes(const sulfur_image *image)
         const size_t bytes = image->mip_offsets[image->mip_count];
         const sulfur_image *variant = image->gpu_variant;
         const size_t extra = variant != NULL ? variant->mip_offsets[variant->mip_count] : 0;
-        const size_t overhead = metadata + (variant != NULL ? sizeof(*variant) + metadata : 0);
+        const size_t overhead = metadata + (image->has_layout ? sizeof(*image->layout) : 0) +
+            (variant != NULL ? sizeof(*variant) + metadata : 0);
         if (bytes > SIZE_MAX - overhead || extra > SIZE_MAX - overhead - bytes) {
             return SIZE_MAX;
         }

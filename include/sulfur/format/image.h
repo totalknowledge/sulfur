@@ -69,6 +69,25 @@ typedef struct sulfur_image_info {
     bool has_separate_data;
 } sulfur_image_info;
 
+typedef enum sulfur_image_swizzle {
+    SULFUR_IMAGE_SWIZZLE_R,
+    SULFUR_IMAGE_SWIZZLE_G,
+    SULFUR_IMAGE_SWIZZLE_B,
+    SULFUR_IMAGE_SWIZZLE_A,
+    SULFUR_IMAGE_SWIZZLE_ZERO,
+    SULFUR_IMAGE_SWIZZLE_ONE,
+} sulfur_image_swizzle;
+
+typedef struct sulfur_image_layout {
+    uint32_t dimensions;
+    uint32_t depth;
+    uint32_t layers;
+    uint32_t faces;
+    bool array;
+    bool flip_x, flip_y, flip_z;
+    sulfur_image_swizzle swizzle[4];
+} sulfur_image_layout;
+
 typedef struct sulfur_image_limits {
     size_t max_source_bytes;
     uint32_t max_dimension;
@@ -135,6 +154,7 @@ sulfur_status sulfur_image_create(const sulfur_image_info *info, const void *pix
 sulfur_status sulfur_image_get_info(const sulfur_image *image,
                                     sulfur_image_info *info);
 uint32_t sulfur_image_mip_level_count(const sulfur_image *image);
+sulfur_status sulfur_image_get_layout(const sulfur_image *image, sulfur_image_layout *layout);
 sulfur_status sulfur_image_get_mip_level(const sulfur_image *image, uint32_t level,
     sulfur_image_info *info, const void **bytes);
 sulfur_status sulfur_image_get_pixels(const sulfur_image *image,

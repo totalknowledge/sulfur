@@ -31,6 +31,7 @@ LICENSES = {
     "draco": "draco-LICENSE",
     "webp": "libwebp-COPYING",
     "webp_patents": "libwebp-PATENTS",
+    "zstd": "Zstandard-LICENSE",
     "expat": "Expat-COPYING",
     "ogg": "libogg-COPYING",
     "vorbis": "libvorbis-COPYING",
@@ -74,7 +75,7 @@ class Configuration:
     def notices(self):
         names = ["sulfur", "vulkan", "apache"]
         if "format" in self.libraries:
-            names.extend(("ufbx", "cgltf", "expat", "meshoptimizer", "draco", "webp", "webp_patents",
+            names.extend(("ufbx", "cgltf", "expat", "meshoptimizer", "draco", "webp", "webp_patents", "zstd",
                           "libaom", "libaom_patents", "libaom_fastfeat", "libaom_vector", "libwebm", "libwebm_patents",
                           "ogg", "vorbis", "opus", "opusfile", "opusenc",
                           "flac", "minimp3", "vo_aacenc", "vo_aacenc_notice"))

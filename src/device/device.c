@@ -748,6 +748,7 @@ static sulfur_status sulfur_device_open_internal(
         vkGetPhysicalDeviceFeatures(context->physical_devices[index], &graphics_features);
         features.wideLines = graphics_features.wideLines;
         features.largePoints = graphics_features.largePoints;
+        features.imageCubeArray = graphics_features.imageCubeArray;
         features.textureCompressionBC = graphics_features.textureCompressionBC;
         features.textureCompressionETC2 = graphics_features.textureCompressionETC2;
         features.textureCompressionASTC_LDR = graphics_features.textureCompressionASTC_LDR;

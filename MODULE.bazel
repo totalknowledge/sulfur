@@ -91,6 +91,30 @@ cc_library(
 )
 
 http_archive(
+    name = "sulfur_zstd",
+    urls = ["https://codeload.github.com/facebook/zstd/tar.gz/refs/tags/v1.5.7"],
+    type = "tar.gz",
+    sha256 = "37d7284556b20954e56e1ca85b80226768902e2edabd3b649e9e72c0c9012ee3",
+    strip_prefix = "zstd-1.5.7",
+    build_file_content = """
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+
+licenses(["notice"])
+exports_files(["LICENSE"])
+
+cc_library(
+    name = "decompress",
+    srcs = glob(["lib/common/*.c", "lib/decompress/*.c"]),
+    hdrs = glob(["lib/common/*.h", "lib/decompress/*.h"]) + ["lib/zstd.h", "lib/zstd_errors.h"],
+    includes = ["lib"],
+    local_defines = ["XXH_NAMESPACE=ZSTD_", "ZSTD_DISABLE_ASM"],
+    linkstatic = True,
+    visibility = ["//visibility:public"],
+)
+""",
+)
+
+http_archive(
     name = "meshoptimizer",
     urls = ["https://codeload.github.com/zeux/meshoptimizer/tar.gz/refs/tags/v0.25"],
     type = "tar.gz",

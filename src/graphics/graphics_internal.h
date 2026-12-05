@@ -114,6 +114,9 @@ struct sulfur_graphics_texture {
     VkFence upload_fence;
     uint32_t width;
     uint32_t height;
+    uint32_t depth, array_layers;
+    VkImageViewType view_type;
+    VkComponentMapping components;
     uint32_t frame_references;
     bool initialized;
     bool shared_samplers;
@@ -122,6 +125,7 @@ struct sulfur_graphics_texture {
     bool separate_data;
     bool authored_levels;
     bool block_compressed;
+    bool reoriented;
     bool compressed_variant;
     VkFormat upload_format;
     bool frame_owned;
@@ -283,6 +287,8 @@ void graphics_texture_record_upload(const sulfur_graphics_texture *texture, VkCo
     const VkBufferImageCopy *authored);
 sulfur_status graphics_select_device(sulfur_graphics_context *context, VkSurfaceKHR surface);
 void graphics_texture_invalidate(sulfur_graphics_texture *texture);
+sulfur_status graphics_texture_reorient(sulfur_graphics_texture *texture, const sulfur_graphics_texture *source,
+    const sulfur_image_layout *layout, VkFormat output_format, VkFormat input_format);
 void sulfur_graphics_environment_backend_destroy(sulfur_graphics_context *context);
 VkDescriptorImageInfo sulfur_graphics_environment_specular(const sulfur_graphics_environment *environment);
 VkDescriptorSetLayout sulfur_graphics_environment_layout(const sulfur_graphics_context *context);

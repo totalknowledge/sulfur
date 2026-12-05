@@ -812,6 +812,45 @@ static void test_environment(void **state)
     const float seam = background(fixture,environment,&settings,identity,identity).x;
     assert_float_equal(seam, 3.5f, .025f);
 
+    uint8_t ktx[580] = {
+        0xab,'K','T','X',' ','2','0',0xbb,13,10,26,10,
+        [12] = 37, [16] = 1, [20] = 4, [24] = 4, [36] = 6, [40] = 1,
+        [48] = 104, [52] = 92, [80] = 196, [88] = 128, 1, [96] = 128, 1,
+        [104] = 92, [112] = 2, [114] = 88, [116] = 1, 1, 1, [124] = 4,
+        [134] = 7, [144] = 255, [148] = 8, [150] = 7, 1, [160] = 255,
+        [164] = 16, [166] = 7, 2, [176] = 255, [180] = 24, [182] = 7, 31, [192] = 255,
+    };
+    for (size_t i = 0; i < 6U * 16U; ++i) {
+        ktx[196U + 4U * i] = (uint8_t)(32U * (i / 16U + 1U));
+        ktx[199U + 4U * i] = 255;
+    }
+    sulfur_image *cubemap = NULL;
+    assert_int_equal(sulfur_image_decode_memory(ktx, sizeof(ktx), 0, 0, &cubemap), SULFUR_STATUS_SUCCESS);
+    const sulfur_graphics_environment_source cube_image = {.type = SULFUR_GRAPHICS_ENVIRONMENT_CUBEMAP,
+        .image = cubemap};
+    assert_int_equal(sulfur_graphics_environment_replace(environment, &cube_image, &quality), SULFUR_STATUS_SUCCESS);
+    for (unsigned i = 0U; i < 6U; ++i) {
+        settings.orientation = rotations[i];
+        const sulfur_vec4f color = background(fixture, environment, &settings, identity, identity);
+        assert_float_equal(color.x, (float)(32U * (i + 1U)) / 255.f, .02f);
+        assert_float_equal(color.y, 0.f, .001f);
+    }
+    sulfur_graphics_texture *cube_texture = NULL;
+    assert_int_equal(sulfur_graphics_texture_create_from_image(fixture->context, cubemap, &cube_texture),
+        SULFUR_STATUS_SUCCESS);
+    sulfur_image_destroy(cubemap);
+    const sulfur_graphics_environment_source cube_resource = {.type = SULFUR_GRAPHICS_ENVIRONMENT_CUBEMAP,
+        .texture = cube_texture};
+    assert_int_equal(sulfur_graphics_environment_replace(environment, &cube_resource, &quality), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_texture_destroy(cube_texture), SULFUR_STATUS_SUCCESS);
+    sulfur_graphics_lit_material diffuse;
+    assert_int_equal(sulfur_graphics_lit_material_init(&diffuse, SULFUR_GRAPHICS_SHADING_LAMBERT), SULFUR_STATUS_SUCCESS);
+    diffuse.surface.diffuse = (sulfur_vec3f){1,1,1};
+    lighting.light_count = 0U;
+    const sulfur_vec4f indirect = shade(fixture, &diffuse, &lighting);
+    assert_true(indirect.x > .2f);
+    assert_float_equal(indirect.y, 0.f, .001f);
+
     for (unsigned i = 0; i < 6; ++i) cube[i][0] = 0.f;
     cube[4][0] = 6.f;
     cube[0][1] = 10.f;

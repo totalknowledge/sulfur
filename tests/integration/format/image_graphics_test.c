@@ -256,6 +256,107 @@ static void test_ktx2_authored_bc_mips(void **state)
     assert_memory_equal(pixel(rendered, 32, 24), ((const uint8_t[]){0,255,0,255}), 4);
 }
 
+static void test_ktx2_compressed_mapping(void **state)
+{
+    image_fixture *fixture = *state;
+    uint8_t ktx[216] = {
+        0xab,'K','T','X',' ','2','0',0xbb,13,10,26,10,
+        [12] = 132, [16] = 1, [20] = 5, [24] = 3, [36] = 1, [40] = 1,
+        [48] = 104, [52] = 44, [56] = 148, [60] = 44,
+        [80] = 192, [88] = 16, [96] = 16,
+        [104] = 44, [112] = 2, [114] = 40, [116] = 128, 1, 2, [120] = 3, 3, [124] = 8,
+        [134] = 63, [144] = 255, 255, 255, 255,
+        [148] = 18, [172] = 16,
+        [192] = 0x00, 0xf8, [200] = 0x1f, 0x00,
+    };
+    memcpy(ktx + 152, "KTXorientation\0ld", 18);
+    memcpy(ktx + 176, "KTXswizzle\0b0r1", 16);
+    sulfur_image *image = NULL;
+    assert_int_equal(sulfur_image_decode_memory(ktx, 208, 0, 0, &image), SULFUR_STATUS_SUCCESS);
+    sulfur_image_layout layout;
+    assert_int_equal(sulfur_image_get_layout(image, &layout), SULFUR_STATUS_SUCCESS);
+    assert_true(layout.flip_x);
+    assert_int_equal(layout.swizzle[0], SULFUR_IMAGE_SWIZZLE_B);
+    const sulfur_status status = sulfur_graphics_texture_create_from_image(fixture->graphics, image, &fixture->texture);
+    sulfur_image_destroy(image);
+    if (status == SULFUR_STATUS_UNSUPPORTED) {
+        puts("Mapped BC1 texture sampling is unavailable on this Vulkan device.");
+        skip();
+    }
+    assert_int_equal(status, SULFUR_STATUS_SUCCESS);
+
+    uint8_t rendered[WIDTH * HEIGHT * 4U];
+    sulfur_graphics_target *target = begin(fixture, (sulfur_graphics_color){0, 0, 0, 1});
+    assert_int_equal(sulfur_graphics_draw_textured(target, fixture->quad, fixture->texture, NULL,
+        SULFUR_GRAPHICS_FILTER_NEAREST, white), SULFUR_STATUS_SUCCESS);
+    read_frame(fixture, target, rendered);
+    assert_memory_equal(pixel(rendered, 4, 24), ((const uint8_t[]){255,0,0,255}), 4);
+    assert_memory_equal(pixel(rendered, 15, 24), ((const uint8_t[]){0,0,255,255}), 4);
+    assert_memory_equal(pixel(rendered, 60, 24), ((const uint8_t[]){0,0,255,255}), 4);
+
+    assert_int_equal(sulfur_graphics_texture_destroy(fixture->texture), SULFUR_STATUS_SUCCESS);
+    fixture->texture = NULL;
+    ktx[167] = 'r';
+    assert_int_equal(sulfur_image_decode_memory(ktx, 208, 0, 0, &image), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_texture_create_from_image(fixture->graphics, image, &fixture->texture),
+        SULFUR_STATUS_SUCCESS);
+    sulfur_image_destroy(image);
+    target = begin(fixture, (sulfur_graphics_color){0, 0, 0, 1});
+    assert_int_equal(sulfur_graphics_draw_textured(target, fixture->quad, fixture->texture, NULL,
+        SULFUR_GRAPHICS_FILTER_NEAREST, white), SULFUR_STATUS_SUCCESS);
+    read_frame(fixture, target, rendered);
+    assert_memory_equal(pixel(rendered, 4, 24), ((const uint8_t[]){0,0,255,255}), 4);
+    assert_memory_equal(pixel(rendered, 60, 24), ((const uint8_t[]){255,0,0,255}), 4);
+}
+
+static void test_ktx2_native_views(void **state)
+{
+    image_fixture *fixture = *state;
+    uint8_t ktx[244] = {
+        0xab,'K','T','X',' ','2','0',0xbb,13,10,26,10,
+        [12] = 37, [16] = 1, [20] = 1, [24] = 1, [32] = 2, [36] = 6, [40] = 1,
+        [48] = 104, [52] = 92, [80] = 196, [88] = 48, [96] = 48,
+        [104] = 92, [112] = 2, [114] = 88, [116] = 1, 1, 1, [124] = 4,
+        [134] = 7, [144] = 255, [148] = 8, [150] = 7, 1, [160] = 255,
+        [164] = 16, [166] = 7, 2, [176] = 255, [180] = 24, [182] = 7, 31, [192] = 255,
+    };
+    const struct {
+        uint8_t height, depth, layers, faces, bytes;
+        VkImageViewType type;
+    } cases[] = {
+        {0, 0, 3, 1, 12, VK_IMAGE_VIEW_TYPE_1D_ARRAY},
+        {1, 0, 1, 1, 4, VK_IMAGE_VIEW_TYPE_2D_ARRAY},
+        {1, 0, 2, 6, 48, VK_IMAGE_VIEW_TYPE_CUBE_ARRAY},
+        {1, 3, 0, 1, 12, VK_IMAGE_VIEW_TYPE_3D},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
+        ktx[24] = cases[i].height;
+        ktx[28] = cases[i].depth;
+        ktx[32] = cases[i].layers;
+        ktx[36] = cases[i].faces;
+        ktx[88] = ktx[96] = cases[i].bytes;
+        sulfur_image *image = NULL;
+        assert_int_equal(sulfur_image_decode_memory(ktx, 196 + cases[i].bytes, 0, 0, &image), SULFUR_STATUS_SUCCESS);
+        const sulfur_status status = sulfur_graphics_texture_create_from_image(fixture->graphics, image, &fixture->texture);
+        sulfur_image_destroy(image);
+        if (cases[i].type == VK_IMAGE_VIEW_TYPE_CUBE_ARRAY && status == SULFUR_STATUS_UNSUPPORTED) {
+            continue;
+        }
+        assert_int_equal(status, SULFUR_STATUS_SUCCESS);
+        VkImageViewType type;
+        VkDescriptorImageInfo descriptor;
+        assert_int_equal(sulfur_graphics_texture_get_native(fixture->texture, &type, &descriptor), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(type, cases[i].type);
+        assert_true(descriptor.imageView != VK_NULL_HANDLE);
+        sulfur_graphics_target *target = begin(fixture, (sulfur_graphics_color){0, 0, 0, 1});
+        assert_int_equal(sulfur_graphics_draw_textured(target, fixture->quad, fixture->texture, NULL,
+            SULFUR_GRAPHICS_FILTER_NEAREST, white), SULFUR_STATUS_INVALID_ARGUMENT);
+        assert_int_equal(sulfur_pane_frame_end(fixture->pane), SULFUR_STATUS_SUCCESS);
+        assert_int_equal(sulfur_graphics_texture_destroy(fixture->texture), SULFUR_STATUS_SUCCESS);
+        fixture->texture = NULL;
+    }
+}
+
 static void test_compressed_texture_regions(void **state)
 {
     image_fixture *fixture = *state;
@@ -325,6 +426,8 @@ int main(void)
         cmocka_unit_test_setup_teardown(test_jpeg_texture_and_material, setup, teardown),
         cmocka_unit_test_setup_teardown(test_sprite_silhouette, setup, teardown),
         cmocka_unit_test_setup_teardown(test_ktx2_authored_bc_mips, setup, teardown),
+        cmocka_unit_test_setup_teardown(test_ktx2_compressed_mapping, setup, teardown),
+        cmocka_unit_test_setup_teardown(test_ktx2_native_views, setup, teardown),
         cmocka_unit_test_setup_teardown(test_compressed_texture_regions, setup, teardown),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);

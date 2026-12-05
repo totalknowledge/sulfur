@@ -225,7 +225,8 @@ sulfur_status sulfur_environment_source_validate(const sulfur_environment_source
     }
     if (source->image != NULL) {
         return source->pixels == NULL &&
-            (source->type == SULFUR_ENVIRONMENT_PANORAMA || source->type == SULFUR_ENVIRONMENT_SPHERE) ?
+            (source->type == SULFUR_ENVIRONMENT_PANORAMA || source->type == SULFUR_ENVIRONMENT_SPHERE ||
+                source->type == SULFUR_ENVIRONMENT_CUBEMAP) ?
             SULFUR_STATUS_SUCCESS : SULFUR_STATUS_INVALID_ARGUMENT;
     }
     if (source->pixels == NULL || source->encoding < SULFUR_ENVIRONMENT_RGBA8_SRGB ||

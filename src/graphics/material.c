@@ -42,7 +42,7 @@ sulfur_status graphics_material_sampler(sulfur_graphics_context *context, sulfur
     sulfur_graphics_material_map map, VkSampler *sampler)
 {
     const sulfur_texture_sampler source = sampling.sampler;
-    if (source.mipmapped && map.texture->mip_levels <= 1 && !map.texture->block_compressed &&
+    if (source.mipmapped && map.texture->mip_levels <= 1 && !map.texture->block_compressed && !map.texture->reoriented &&
         (map.texture->width > 1 || map.texture->height > 1)) {
         return SULFUR_STATUS_UNSUPPORTED;
     }
@@ -223,7 +223,7 @@ static void graphics_texture_generate_mips(const sulfur_graphics_texture *textur
 void graphics_texture_record_upload(const sulfur_graphics_texture *texture, VkCommandBuffer command, VkBuffer staging,
     sulfur_graphics_image_region region, VkDeviceSize offset, VkDeviceSize layer_bytes, const VkBufferImageCopy *authored)
 {
-    const uint32_t layers = texture->separate_data ? 2U : 1U;
+    const uint32_t layers = texture->array_layers + texture->separate_data;
     const uint32_t levels = texture->mip_levels;
     const VkImageMemoryBarrier to_transfer = {
         .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
@@ -238,7 +238,7 @@ void graphics_texture_record_upload(const sulfur_graphics_texture *texture, VkCo
         .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0U, levels, 0U, layers},
     };
     vkCmdPipelineBarrier(command,
-        texture->initialized ? VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT
+        texture->initialized ? VK_PIPELINE_STAGE_ALL_COMMANDS_BIT
                              : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
         VK_PIPELINE_STAGE_TRANSFER_BIT, 0U, 0U, NULL, 0U, NULL,
         1U, &to_transfer);
@@ -248,7 +248,7 @@ void graphics_texture_record_upload(const sulfur_graphics_texture *texture, VkCo
         .imageOffset = {(int32_t)region.x, (int32_t)region.y, 0},
         .imageExtent = {region.width, region.height, 1U},
     }};
-    if (layers == 2U) {
+    if (texture->separate_data) {
         copies[1] = copies[0];
         copies[1].bufferOffset = offset + layer_bytes;
         copies[1].imageSubresource.baseArrayLayer = 1U;
@@ -272,6 +272,6 @@ void graphics_texture_record_upload(const sulfur_graphics_texture *texture, VkCo
             authored != NULL ? levels : 1U, 0U, layers},
     };
     vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT,
-        VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0U, 0U, NULL, 0U, NULL,
+        VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0U, 0U, NULL, 0U, NULL,
         1U, &to_sample);
 }

@@ -398,7 +398,7 @@ static void test_textured_draw_resources(void **state)
     sulfur_graphics_geometry quad = {.context = &context, .has_texcoords = true};
     sulfur_graphics_geometry triangle = {.context = &context, .has_texcoords = true};
     sulfur_graphics_texture texture = {
-        .context = &context, .width = 128U, .height = 128U, .initialized = true,
+        .context = &context, .width = 128U, .height = 128U, .initialized = true, .view_type = VK_IMAGE_VIEW_TYPE_2D,
     };
     sulfur_graphics_image_region region = {64U, 0U, 64U, 64U};
     const sulfur_graphics_color white = {1.0f, 1.0f, 1.0f, 1.0f};
@@ -705,7 +705,7 @@ static void test_retained_material_snapshot(void **state)
     sulfur_graphics_context context = {0};
     sulfur_graphics_target target = {.context = &context};
     sulfur_graphics_geometry geometry = {.context = &context, .has_texcoords = true};
-    sulfur_graphics_texture texture = {.context = &context, .initialized = true};
+    sulfur_graphics_texture texture = {.context = &context, .initialized = true, .view_type = VK_IMAGE_VIEW_TYPE_2D};
     sulfur_pane pane = {.cache_valid = true};
     sulfur_graphics_material material;
     assert_int_equal(sulfur_graphics_material_init(&material, SULFUR_GRAPHICS_SHADING_UNLIT),
@@ -788,11 +788,11 @@ static void test_virtual_pane_contracts_and_feedback_loops(void **state)
     sulfur_graphics_target vp2_target = {.context = &context, .offscreen = true};
     sulfur_graphics_texture vp1_tex = {
         .context = &context, .owner_target = &vp1_target,
-        .width = 128U, .height = 128U, .initialized = true,
+        .width = 128U, .height = 128U, .initialized = true, .view_type = VK_IMAGE_VIEW_TYPE_2D,
     };
     sulfur_graphics_texture vp2_tex = {
         .context = &context, .owner_target = &vp2_target,
-        .width = 128U, .height = 128U, .initialized = true,
+        .width = 128U, .height = 128U, .initialized = true, .view_type = VK_IMAGE_VIEW_TYPE_2D,
     };
     vp1_target.offscreen_texture = &vp1_tex;
     vp2_target.offscreen_texture = &vp2_tex;

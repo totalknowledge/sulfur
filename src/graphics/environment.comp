@@ -1,6 +1,35 @@
 #version 450
 
 layout(local_size_x = 8, local_size_y = 8) in;
+#if MODE >= 5
+#if MODE == 5
+layout(set = 0, binding = 1, rgba32f) uniform writeonly image2DArray oriented;
+#elif MODE == 6
+layout(set = 0, binding = 1, rgba8) uniform writeonly image2DArray oriented;
+#elif MODE == 7
+layout(set = 0, binding = 1, rgba32f) uniform writeonly image3D oriented;
+#else
+layout(set = 0, binding = 1, rgba8) uniform writeonly image3D oriented;
+#endif
+#if MODE == 5 || MODE == 6
+layout(set = 0, binding = 0) uniform sampler2DArray blocks;
+#else
+layout(set = 0, binding = 0) uniform sampler3D blocks;
+#endif
+layout(push_constant) uniform Parameters {
+    uvec4 extent;
+    uvec4 flip;
+} orientation;
+
+void main()
+{
+    uvec3 id = gl_GlobalInvocationID;
+    if (any(greaterThanEqual(id, orientation.extent.xyz))) return;
+    uvec3 source = mix(id, orientation.extent.xyz - 1u - id,
+        notEqual(orientation.flip.xyz, uvec3(0)));
+    imageStore(oriented, ivec3(id), texelFetch(blocks, ivec3(source), 0));
+}
+#else
 layout(set = 0, binding = 1, rgba32f) uniform writeonly image2DArray output_image;
 #if MODE == 0
 layout(std430, set = 0, binding = 2) readonly buffer SourceData { uint pixels[]; };
@@ -212,16 +241,20 @@ void main()
     result = pc.data.y == 0u ? sampled.rgb : sampled.a > 0.0 ? sampled.rgb / sampled.a : vec3(0);
     result = pc.sampling.x + pc.sampling.y*result;
 #elif MODE == 2
-    float weight = 0.0;
-    for (int y = -1; y <= 1; y += 2) {
-        for (int x = -1; x <= 1; x += 2) {
-            vec2 q = p + vec2(x, y) * (0.5 / float(pc.work.x));
-            float solid_angle = pow(1.0 + dot(q, q), -1.5);
-            result += textureLod(source_cube, face_direction(id.z, q), 0.0).rgb * solid_angle;
-            weight += solid_angle;
+    if (pc.data.x == 3u) {
+        result = textureLod(source_cube, n, float(pc.work.w)).rgb;
+    } else {
+        float weight = 0.0;
+        for (int y = -1; y <= 1; y += 2) {
+            for (int x = -1; x <= 1; x += 2) {
+                vec2 q = p + vec2(x, y) * (0.5 / float(pc.work.x));
+                float solid_angle = pow(1.0 + dot(q, q), -1.5);
+                result += textureLod(source_cube, face_direction(id.z, q), 0.0).rgb * solid_angle;
+                weight += solid_angle;
+            }
         }
+        result /= weight;
     }
-    result /= weight;
 #elif MODE == 3
     mat3 basis = hemisphere(n);
     if (pc.work.y == 0u) {
@@ -275,3 +308,4 @@ void main()
     result = clamp(mix(result, vec3(0), isnan(result)), vec3(0), vec3(1e30));
     imageStore(output_image, ivec3(id), vec4(result, 1.0));
 }
+#endif

@@ -449,7 +449,7 @@ cc_library(
     includes = ["include", "src"],
     linkopts = ["-lm"],
     visibility = ["//visibility:public"],
-    deps = [":sulfur_format_asset", ":sulfur_status", "@sulfur_libwebp//:webp"],
+    deps = [":sulfur_format_asset", ":sulfur_status", "@sulfur_libwebp//:webp", "@sulfur_zstd//:decompress"],
 )
 
 cc_library(
@@ -1429,7 +1429,7 @@ cc_library(
             cmd = "xxd -i -n sulfur_graphics_environment_%d_spirv $(location :graphics_environment_%d_spv) | sed -e 's/^unsigned char/alignas(4) static const unsigned char/' -e '/^unsigned int /d' > $@" % (mode, mode),
         ),
     ]
-    for mode in range(5)
+    for mode in range(9)
 ]
 
 [
@@ -1455,7 +1455,7 @@ cc_library(
     name = "sulfur_graphics",
     srcs = ["src/graphics/graphics.c", "src/graphics/text.c", "src/graphics/environment.c", "src/graphics/material.c",
             "src/graphics/video.c", ":graphics_video_shader"] +
-           [":graphics_environment_%d_embed" % mode for mode in range(5)],
+           [":graphics_environment_%d_embed" % mode for mode in range(9)],
     hdrs = [
         "include/sulfur/graphics.h",
         "include/sulfur/graphics_video.h",
@@ -1730,6 +1730,7 @@ filegroup(
         "draco": "@draco//:LICENSE",
         "webp": "@sulfur_libwebp//:COPYING",
         "webp_patents": "@sulfur_libwebp//:PATENTS",
+        "zstd": "@sulfur_zstd//:LICENSE",
         "expat": "@expat//:COPYING",
         "ogg": "@ogg//:COPYING",
         "libaom": "@libaom//:LICENSE",

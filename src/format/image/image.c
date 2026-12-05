@@ -8,6 +8,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <webp/decode.h>
+#define ZSTD_STATIC_LINKING_ONLY
+#include <zstd.h>
 
 sulfur_status sulfur_image_internal_create(uint32_t width, uint32_t height,
                                            sulfur_image **image)
@@ -60,6 +62,20 @@ uint32_t sulfur_image_mip_level_count(const sulfur_image *image)
     return image == NULL ? 0 : image->mip_count != 0 ? image->mip_count : 1;
 }
 
+sulfur_status sulfur_image_get_layout(const sulfur_image *image, sulfur_image_layout *layout)
+{
+    if (image == NULL || layout == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (image->has_layout) {
+        *layout = image->layout[0];
+    } else {
+        *layout = (sulfur_image_layout){.dimensions = 2, .depth = 1, .layers = 1, .faces = 1,
+            .swizzle = {SULFUR_IMAGE_SWIZZLE_R, SULFUR_IMAGE_SWIZZLE_G, SULFUR_IMAGE_SWIZZLE_B, SULFUR_IMAGE_SWIZZLE_A}};
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
 sulfur_status sulfur_image_get_mip_level(const sulfur_image *image, uint32_t level,
     sulfur_image_info *info, const void **bytes)
 {
@@ -82,12 +98,21 @@ sulfur_status sulfur_image_get_mip_level(const sulfur_image *image, uint32_t lev
             info->height = 1;
         }
         const size_t rows = ((uint64_t)info->height + image->block_height - 1) / image->block_height;
+        sulfur_image_layout layout;
+        sulfur_image_get_layout(image, &layout);
+        const uint32_t depth = layout.depth >> level;
         const size_t offset = image->mip_offsets[level];
         info->byte_count = image->mip_offsets[level + 1] - offset;
-        info->stride = info->byte_count / rows;
+        info->stride = info->byte_count / rows / layout.faces / layout.layers / (depth != 0 ? depth : 1U);
         *bytes = image->pixels + offset;
     }
     return SULFUR_STATUS_SUCCESS;
+}
+
+static bool image_is_2d(const sulfur_image *image)
+{
+    return !image->has_layout || (image->layout[0].dimensions == 2 && !image->layout[0].array &&
+        image->layout[0].faces == 1);
 }
 
 sulfur_status sulfur_image_get_pixels(const sulfur_image *image,
@@ -97,7 +122,9 @@ sulfur_status sulfur_image_get_pixels(const sulfur_image *image,
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     *pixels = NULL;
-    if (image->info.pixel_format != SULFUR_IMAGE_RGBA8) return SULFUR_STATUS_UNSUPPORTED;
+    if (image->info.pixel_format != SULFUR_IMAGE_RGBA8 || !image_is_2d(image)) {
+        return SULFUR_STATUS_UNSUPPORTED;
+    }
     *pixels = image->pixels;
     return SULFUR_STATUS_SUCCESS;
 }
@@ -177,7 +204,7 @@ sulfur_status sulfur_image_alpha_hit_test(const sulfur_image *image, uint32_t x,
     if (image == NULL || inside == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    if (image->info.pixel_format >= SULFUR_IMAGE_BC1_RGB) {
+    if (image->info.pixel_format >= SULFUR_IMAGE_BC1_RGB || !image_is_2d(image)) {
         return SULFUR_STATUS_UNSUPPORTED;
     }
     if (image->info.pixel_format == SULFUR_IMAGE_RGBA32F) {
@@ -1482,20 +1509,31 @@ static bool image_block_layout(const sulfur_image_info *info, unsigned *width, u
 typedef struct ktx2_level {
     const uint8_t *bytes;
     size_t encoded, decoded;
-    size_t width, height;
+    size_t width, height, depth;
 } ktx2_level;
-
-typedef struct ktx2_mapping {
-    bool flip_x, flip_y;
-    uint8_t swizzle[4];
-} ktx2_mapping;
 
 static uint64_t ktx2_read_u64(const uint8_t *bytes)
 {
     return (uint64_t)asset_read_le(bytes, 4) | ((uint64_t)asset_read_le(bytes + 4, 4) << 32);
 }
 
-static sulfur_status ktx2_read_mapping(const uint8_t *bytes, size_t size, ktx2_mapping *mapping,
+static sulfur_status ktx2_expand_level(const ktx2_level *level, uint8_t *destination, ZSTD_DCtx *zstd,
+    const asset_deadline *deadline)
+{
+    if (zstd != NULL) {
+        const size_t produced = ZSTD_decompressDCtx(zstd, destination, level->decoded, level->bytes, level->encoded);
+        if (ZSTD_isError(produced) || produced != level->decoded) {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        return asset_deadline_status(deadline);
+    }
+    size_t produced = 0;
+    const sulfur_status status = zlib_inflate(level->bytes, level->encoded, destination, level->decoded,
+        &produced, deadline);
+    return status == SULFUR_STATUS_SUCCESS && produced != level->decoded ? SULFUR_STATUS_INVALID_ARGUMENT : status;
+}
+
+static sulfur_status ktx2_read_mapping(const uint8_t *bytes, size_t size, sulfur_image_layout *mapping,
     const asset_deadline *deadline)
 {
     bool orientation = false, swizzle = false;
@@ -1522,12 +1560,17 @@ static sulfur_status ktx2_read_mapping(const uint8_t *bytes, size_t size, ktx2_m
         const uint8_t *value = key_end + 1;
         const size_t value_length = length - key_length - 1;
         if (key_length == sizeof("KTXorientation") - 1 && memcmp(bytes, "KTXorientation", key_length) == 0) {
-            if (orientation || (value_length != 2 && (value_length != 3 || value[2] != 0)) ||
-                (value[0] != 'r' && value[0] != 'l') || (value[1] != 'd' && value[1] != 'u')) {
+            const uint32_t dimensions = mapping->dimensions;
+            if (orientation || (value_length != dimensions && (value_length != dimensions + 1 ||
+                    value[dimensions] != 0)) || (value[0] != 'r' && value[0] != 'l') ||
+                (dimensions >= 2 && value[1] != 'd' && value[1] != 'u') ||
+                (dimensions == 3 && value[2] != 'i' && value[2] != 'o') ||
+                (mapping->faces == 6 && (value[0] != 'r' || value[1] != 'd'))) {
                 return SULFUR_STATUS_INVALID_ARGUMENT;
             }
             mapping->flip_x = value[0] == 'l';
-            mapping->flip_y = value[1] == 'u';
+            mapping->flip_y = dimensions >= 2 && value[1] == 'u';
+            mapping->flip_z = dimensions == 3 && value[2] == 'o';
             orientation = true;
         } else if (key_length == sizeof("KTXswizzle") - 1 && memcmp(bytes, "KTXswizzle", key_length) == 0) {
             if (swizzle || (value_length != 4 && (value_length != 5 || value[4] != 0))) {
@@ -1539,7 +1582,7 @@ static sulfur_status ktx2_read_mapping(const uint8_t *bytes, size_t size, ktx2_m
                 if (channel == NULL) {
                     return SULFUR_STATUS_INVALID_ARGUMENT;
                 }
-                mapping->swizzle[i] = (uint8_t)(channel - channels);
+                mapping->swizzle[i] = (sulfur_image_swizzle)(channel - channels);
             }
             swizzle = true;
         }
@@ -1550,7 +1593,7 @@ static sulfur_status ktx2_read_mapping(const uint8_t *bytes, size_t size, ktx2_m
 }
 
 static sulfur_status ktx2_unpack_rgba(uint8_t *out, const uint8_t *src, const ktx2_level *level,
-    const ktx2_format *format, const ktx2_mapping *mapping, const asset_deadline *deadline)
+    const ktx2_format *format, const sulfur_image_layout *mapping, const asset_deadline *deadline)
 {
     uint8_t transfer[4][256];
     for (unsigned channel = 0; channel < 4; ++channel) {
@@ -1565,23 +1608,30 @@ static sulfur_status ktx2_unpack_rgba(uint8_t *out, const uint8_t *src, const kt
             }
         }
     }
-    for (size_t y = 0; y < level->height; ++y) {
-        const sulfur_status status = asset_deadline_status(deadline);
-        if (status != SULFUR_STATUS_SUCCESS) {
-            return status;
-        }
-        const size_t row = mapping->flip_y ? level->height - 1 - y : y;
-        for (size_t x = 0; x < level->width; ++x) {
-            const size_t column = mapping->flip_x ? level->width - 1 - x : x;
-            const uint8_t *input = src + (row * level->width + column) * format->components;
-            uint8_t pixel[6] = {0, 0, 0, 255, 0, 255};
-            memcpy(pixel, input, format->components);
-            if (format->bgr) {
-                pixel[0] = input[2];
-                pixel[2] = input[0];
+    const size_t slice_texels = level->width * level->height;
+    const size_t slices = (size_t)mapping->layers * mapping->faces * level->depth;
+    for (size_t slice = 0; slice < slices; ++slice) {
+        const size_t z = slice % level->depth;
+        const size_t source_slice = mapping->flip_z ? slice - z + (level->depth - 1 - z) : slice;
+        const uint8_t *slice_bytes = src + source_slice * slice_texels * format->components;
+        for (size_t y = 0; y < level->height; ++y) {
+            const sulfur_status status = asset_deadline_status(deadline);
+            if (status != SULFUR_STATUS_SUCCESS) {
+                return status;
             }
-            for (unsigned channel = 0; channel < 4; ++channel) {
-                *out++ = transfer[channel][pixel[mapping->swizzle[channel]]];
+            const size_t row = mapping->flip_y ? level->height - 1 - y : y;
+            for (size_t x = 0; x < level->width; ++x) {
+                const size_t column = mapping->flip_x ? level->width - 1 - x : x;
+                const uint8_t *input = slice_bytes + (row * level->width + column) * format->components;
+                uint8_t pixel[6] = {0, 0, 0, 255, 0, 255};
+                memcpy(pixel, input, format->components);
+                if (format->bgr) {
+                    pixel[0] = input[2];
+                    pixel[2] = input[0];
+                }
+                for (unsigned channel = 0; channel < 4; ++channel) {
+                    *out++ = transfer[channel][pixel[mapping->swizzle[channel]]];
+                }
             }
         }
     }
@@ -2171,10 +2221,10 @@ static bool etc1s_vlc(deflate_bits *bits, unsigned width, uint32_t *value)
     return false;
 }
 
-static sulfur_status etc1s_prepare(etc1s_codebook *book, const uint8_t *global, size_t global_size, unsigned levels,
+static sulfur_status etc1s_prepare(etc1s_codebook *book, const uint8_t *global, size_t global_size, size_t images,
     const asset_deadline *deadline)
 {
-    const size_t descriptors = 20 + levels * 20;
+    const size_t descriptors = 20 + images * 20;
     if (global_size <= descriptors || asset_read_le(global + 16, 4) != 0) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
@@ -2378,7 +2428,7 @@ static sulfur_status etc1s_decode_slice(const etc1s_codebook *book, const ktx2_l
     return selector_run == 0 && predictor_run == 0 ? SULFUR_STATUS_SUCCESS : SULFUR_STATUS_INVALID_ARGUMENT;
 }
 
-static sulfur_status etc1s_decode_level(const etc1s_codebook *book, const ktx2_level *level, unsigned index,
+static sulfur_status etc1s_decode_level(const etc1s_codebook *book, const ktx2_level *level, size_t index,
     unsigned second_channel, uint8_t *out, uint16_t *scratch, const asset_deadline *deadline)
 {
     const uint8_t *description = book->descriptors + index * 20;
@@ -2533,17 +2583,18 @@ static sulfur_status decode_ktx2(const uint8_t *bytes, size_t size, const sulfur
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     const uint32_t vk_format = asset_read_le(bytes + 12, 4);
-    const uint32_t width = asset_read_le(bytes + 20, 4), height = asset_read_le(bytes + 24, 4);
+    const uint32_t width = asset_read_le(bytes + 20, 4), file_height = asset_read_le(bytes + 24, 4);
+    const uint32_t file_depth = asset_read_le(bytes + 28, 4), file_layers = asset_read_le(bytes + 32, 4);
     const uint32_t faces = asset_read_le(bytes + 36, 4), authored = asset_read_le(bytes + 40, 4);
     const uint32_t scheme = asset_read_le(bytes + 44, 4);
-    const bool uastc = vk_format == 0 && scheme == 0;
+    const bool uastc = vk_format == 0 && (scheme == 0 || scheme == 2);
     const bool etc1s = vk_format == 0 && scheme == 1;
     const bool basis = uastc || etc1s;
-    if (width == 0 || (faces != 1 && faces != 6)) {
+    if (width == 0 || (faces != 1 && faces != 6) || (file_depth != 0 && file_height == 0) ||
+        (faces == 6 && (file_height != width || file_depth != 0))) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
-    if (height == 0 || faces != 1 || asset_read_le(bytes + 28, 4) != 0 || asset_read_le(bytes + 32, 4) != 0 ||
-        (!basis && scheme != 0 && scheme != 3)) {
+    if (!basis && scheme != 0 && scheme != 2 && scheme != 3) {
         return SULFUR_STATUS_UNSUPPORTED;
     }
     const ktx2_format *format = NULL;
@@ -2564,14 +2615,23 @@ static sulfur_status decode_ktx2(const uint8_t *bytes, size_t size, const sulfur
     if (format == NULL) {
         return SULFUR_STATUS_UNSUPPORTED;
     }
-    if (width > limits->max_dimension || height > limits->max_dimension || (uint64_t)width * height > limits->max_pixels) {
+    const uint32_t height = file_height != 0 ? file_height : 1;
+    const uint32_t depth = file_depth != 0 ? file_depth : 1;
+    const uint32_t layers = file_layers != 0 ? file_layers : 1;
+    const uint64_t slice_count = (uint64_t)layers * faces;
+    if (width > limits->max_dimension || height > limits->max_dimension || depth > limits->max_dimension ||
+        (uint64_t)width * height > limits->max_pixels / slice_count / depth) {
         return SULFUR_STATUS_INVALID_RANGE;
     }
     const bool compressed = format->pixel_format != SULFUR_IMAGE_RGBA8;
     const uint32_t count = authored != 0 ? authored : 1;
-    const uint32_t largest_dimension = width > height ? width : height;
+    uint32_t largest_dimension = width > height ? width : height;
+    if (depth > largest_dimension) {
+        largest_dimension = depth;
+    }
     const uint64_t global_offset = ktx2_read_u64(bytes + 64), global_size = ktx2_read_u64(bytes + 72);
     if (count > 32 || (largest_dimension >> (count - 1)) == 0 || ((compressed || basis) && authored == 0) ||
+        ((compressed || basis) && file_height == 0) ||
         asset_read_le(bytes + 16, 4) != 1 || (!etc1s && (global_offset != 0 || global_size != 0))) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
@@ -2619,22 +2679,23 @@ static sulfur_status decode_ktx2(const uint8_t *bytes, size_t size, const sulfur
         (!format->srgb && dfd[10] > 1)) {
         return SULFUR_STATUS_UNSUPPORTED;
     }
-    ktx2_mapping mapping = {.swizzle = {0, 1, 2, 3}};
+    const sulfur_image_swizzle identity[] = {SULFUR_IMAGE_SWIZZLE_R, SULFUR_IMAGE_SWIZZLE_G,
+        SULFUR_IMAGE_SWIZZLE_B, SULFUR_IMAGE_SWIZZLE_A};
+    sulfur_image_layout mapping = {.dimensions = file_depth != 0 ? 3U : file_height != 0 ? 2U : 1U,
+        .depth = depth, .layers = layers, .faces = faces, .array = file_layers != 0,
+        .swizzle = {SULFUR_IMAGE_SWIZZLE_R, SULFUR_IMAGE_SWIZZLE_G, SULFUR_IMAGE_SWIZZLE_B, SULFUR_IMAGE_SWIZZLE_A}};
     sulfur_status status = ktx2_read_mapping(bytes + kv_offset, kv_size, &mapping, deadline);
     if (status != SULFUR_STATUS_SUCCESS) {
         return status;
     }
-    const bool mapped = mapping.flip_x || mapping.flip_y || memcmp(mapping.swizzle, (const uint8_t[]){0,1,2,3}, 4) != 0;
-    if ((compressed || basis) && mapped) {
-        return SULFUR_STATUS_UNSUPPORTED;
-    }
-
+    const bool mapped = mapping.flip_x || mapping.flip_y || mapping.flip_z ||
+        memcmp(mapping.swizzle, identity, sizeof(identity)) != 0;
     ktx2_level levels[32];
     size_t offsets[33] = {0};
-    size_t previous = dfd_offset + dfd_size + kv_size, largest = 0;
+    size_t previous = dfd_offset + dfd_size + kv_size, largest = 0, etc_images = 0;
     if (etc1s) {
         if (global_offset < previous || global_offset % 8 != 0 || global_offset > size ||
-            global_size < 20 + (uint64_t)count * 20 || global_size > size - global_offset) {
+            global_size < 20 || global_size > size - global_offset) {
             return SULFUR_STATUS_INVALID_ARGUMENT;
         }
         previous = (size_t)(global_offset + global_size);
@@ -2649,17 +2710,26 @@ static sulfur_status decode_ktx2(const uint8_t *bytes, size_t size, const sulfur
             return SULFUR_STATUS_INVALID_ARGUMENT;
         }
         const size_t w = width >> i ? width >> i : 1, h = height >> i ? height >> i : 1;
+        const size_t d = depth >> i ? depth >> i : 1;
         const uint64_t columns = ((uint64_t)w + format->block_width - 1) / format->block_width;
         const uint64_t rows = ((uint64_t)h + format->block_height - 1) / format->block_height;
         const uint64_t texels = columns * rows;
-        if (texels > SIZE_MAX / format->block_bytes || (!compressed && w > SIZE_MAX / 4 / h)) {
+        if (texels > SIZE_MAX / format->block_bytes / slice_count / d ||
+            (!compressed && (uint64_t)w * h > SIZE_MAX / 4 / slice_count / d)) {
             return SULFUR_STATUS_INVALID_RANGE;
         }
-        if (decoded != (etc1s ? 0 : texels * format->block_bytes)) {
+        if (decoded != (etc1s ? 0 : texels * format->block_bytes * slice_count * d)) {
             return SULFUR_STATUS_INVALID_ARGUMENT;
         }
-        levels[i] = (ktx2_level){bytes + (size_t)offset, (size_t)length, (size_t)decoded, w, h};
-        offsets[i + 1] = compressed ? (size_t)decoded : w * h * 4;
+        if (etc1s) {
+            const uint64_t descriptor_capacity = (global_size - 20) / 20;
+            if (slice_count * d > descriptor_capacity - etc_images) {
+                return SULFUR_STATUS_INVALID_ARGUMENT;
+            }
+            etc_images += (size_t)slice_count * d;
+        }
+        levels[i] = (ktx2_level){bytes + (size_t)offset, (size_t)length, (size_t)decoded, w, h, d};
+        offsets[i + 1] = compressed ? (size_t)decoded : w * h * 4 * (size_t)slice_count * d;
         if ((size_t)decoded > largest) {
             largest = (size_t)decoded;
         }
@@ -2672,7 +2742,14 @@ static sulfur_status decode_ktx2(const uint8_t *bytes, size_t size, const sulfur
         offsets[i] += offsets[i - 1];
     }
     const bool unpack = !compressed && !basis && (mapped || format->bgr || format->components != 4);
-    if (scheme == 3 && unpack && largest > limits->max_temporary_bytes) {
+    const bool expand = scheme == 2 || scheme == 3;
+    const size_t scratch_bytes = expand && (unpack || uastc) ? largest : 0;
+    const size_t zstd_bytes = scheme == 2 ? ZSTD_estimateDCtxSize() : 0;
+    const size_t mapping_bytes = basis && mapped ? offsets[1] : 0;
+    size_t temporary = 0;
+    if (!asset_charge(&temporary, scratch_bytes, limits->max_temporary_bytes) ||
+        !asset_charge(&temporary, zstd_bytes, limits->max_temporary_bytes) ||
+        !asset_charge(&temporary, mapping_bytes, limits->max_temporary_bytes)) {
         return SULFUR_STATUS_INVALID_RANGE;
     }
     etc1s_codebook *codebook = NULL;
@@ -2686,7 +2763,7 @@ static sulfur_status decode_ktx2(const uint8_t *bytes, size_t size, const sulfur
         const size_t palette_bytes = (endpoints + selectors) * 4;
         const size_t columns = ((uint64_t)width + 3) / 4;
         const size_t workspace = sizeof(*codebook) + palette_bytes;
-        if (workspace > limits->max_temporary_bytes) {
+        if (!asset_charge(&temporary, workspace, limits->max_temporary_bytes)) {
             return SULFUR_STATUS_INVALID_RANGE;
         }
         codebook = malloc(workspace);
@@ -2697,10 +2774,10 @@ static sulfur_status decode_ktx2(const uint8_t *bytes, size_t size, const sulfur
         codebook->selector_count = selectors;
         codebook->endpoints = (void *)(codebook + 1);
         codebook->selectors = codebook->endpoints + endpoints;
-        status = etc1s_prepare(codebook, global, (size_t)global_size, count, deadline);
+        status = etc1s_prepare(codebook, global, (size_t)global_size, etc_images, deadline);
         if (status == SULFUR_STATUS_SUCCESS) {
             const uint64_t row_storage = columns * UINT64_C(4) + (columns + 1) / 2 + codebook->history_size * 2;
-            if (row_storage > limits->max_temporary_bytes - workspace) {
+            if (row_storage > limits->max_temporary_bytes - temporary) {
                 status = SULFUR_STATUS_INVALID_RANGE;
             } else {
                 etc_scratch = malloc((size_t)row_storage);
@@ -2714,7 +2791,8 @@ static sulfur_status decode_ktx2(const uint8_t *bytes, size_t size, const sulfur
             return status;
         }
     }
-    sulfur_image *image = calloc(1, sizeof(*image));
+    const bool has_layout = mapping.dimensions != 2 || mapping.array || faces != 1 || (compressed && mapped);
+    sulfur_image *image = calloc(1, sizeof(*image) + (has_layout ? sizeof(mapping) : 0));
     if (image == NULL) {
         free(etc_scratch);
         free(codebook);
@@ -2725,15 +2803,24 @@ static sulfur_status decode_ktx2(const uint8_t *bytes, size_t size, const sulfur
     image->block_width = basis ? 1 : format->block_width;
     image->block_height = basis ? 1 : format->block_height;
     image->basis_texture = basis;
+    image->has_layout = has_layout;
+    image->basis_mapping = basis && mapped;
     image->mip_offsets = malloc(((size_t)count + 1) * sizeof(*offsets));
     image->pixels = malloc(offsets[count]);
-    uint8_t *scratch = scheme == 3 && unpack ? malloc(largest) : NULL;
-    if (image->pixels == NULL || image->mip_offsets == NULL || (scheme == 3 && unpack && scratch == NULL)) {
+    uint8_t *scratch = scratch_bytes != 0 ? malloc(scratch_bytes) : NULL;
+    uint8_t *basis_pixels = mapping_bytes != 0 ? malloc(mapping_bytes) : NULL;
+    void *zstd_workspace = zstd_bytes != 0 ? malloc(zstd_bytes) : NULL;
+    ZSTD_DCtx *zstd = zstd_workspace != NULL ? ZSTD_initStaticDCtx(zstd_workspace, zstd_bytes) : NULL;
+    if (image->pixels == NULL || image->mip_offsets == NULL || (scratch_bytes != 0 && scratch == NULL) ||
+        (scheme == 2 && zstd == NULL) || (mapping_bytes != 0 && basis_pixels == NULL)) {
         status = SULFUR_STATUS_ALLOCATION_FAILED;
     }
-    if (status == SULFUR_STATUS_SUCCESS && ((uastc && channels != 5) || (etc1s && second_channel != 1))) {
+    if (status == SULFUR_STATUS_SUCCESS && !mapped && !mapping.array && faces == 1 && file_depth == 0 &&
+        ((uastc && channels != 5) || (etc1s && second_channel != 1))) {
         image->gpu_variant = basis_bc7_variant(levels, count, format->srgb, limits->max_decoded_bytes - offsets[count]);
     }
+    const ktx2_format basis_rgba = {.components = 4, .srgb = universal.srgb};
+    size_t etc_index = 0;
     for (uint32_t i = 0; i < count && status == SULFUR_STATUS_SUCCESS; ++i) {
         status = asset_deadline_status(deadline);
         if (status != SULFUR_STATUS_SUCCESS) {
@@ -2744,27 +2831,43 @@ static sulfur_status decode_ktx2(const uint8_t *bytes, size_t size, const sulfur
         sulfur_image *variant = image->gpu_variant;
         uint8_t *bc7 = variant != NULL ? variant->pixels + variant->mip_offsets[i] : NULL;
         const uint8_t *source = level->bytes;
-        if (etc1s) {
-            status = etc1s_decode_level(codebook, level, i, second_channel, destination, etc_scratch, deadline);
-            if (status == SULFUR_STATUS_SUCCESS && bc7 != NULL) {
-                status = etc1s_encode_bc7(destination, level, bc7, deadline);
-                if (status == SULFUR_STATUS_UNSUPPORTED) {
-                    sulfur_image_destroy(variant);
-                    image->gpu_variant = NULL;
-                    status = SULFUR_STATUS_SUCCESS;
-                }
-            }
-        } else if (uastc) {
-            status = uastc_decode_level(destination, level, format->srgb, channels, bc7, deadline);
-        } else if (scheme == 3) {
-            uint8_t *expanded = unpack ? scratch : destination;
-            size_t produced = 0;
-            status = zlib_inflate(source, level->encoded, expanded, level->decoded, &produced, deadline);
-            if (status == SULFUR_STATUS_SUCCESS && produced != level->decoded) {
-                status = SULFUR_STATUS_INVALID_ARGUMENT;
+        if (expand) {
+            uint8_t *expanded = scratch != NULL ? scratch : destination;
+            status = ktx2_expand_level(level, expanded, zstd, deadline);
+            if (status != SULFUR_STATUS_SUCCESS) {
+                break;
             }
             source = expanded;
-        } else if (!unpack) {
+        }
+        if (basis) {
+            const size_t slices = (size_t)slice_count * level->depth;
+            const size_t rgba_bytes = level->width * level->height * 4U;
+            ktx2_level slice = *level;
+            slice.bytes = source;
+            if (uastc) {
+                slice.encoded = slice.decoded = level->decoded / slices;
+            }
+            uint8_t *rgba = basis_pixels != NULL ? basis_pixels : destination;
+            for (size_t j = 0; j < slices && status == SULFUR_STATUS_SUCCESS; ++j, rgba += rgba_bytes) {
+                if (etc1s) {
+                    status = etc1s_decode_level(codebook, &slice, etc_index++, second_channel, rgba, etc_scratch, deadline);
+                    if (status == SULFUR_STATUS_SUCCESS && bc7 != NULL) {
+                        status = etc1s_encode_bc7(rgba, &slice, bc7, deadline);
+                        if (status == SULFUR_STATUS_UNSUPPORTED) {
+                            sulfur_image_destroy(variant);
+                            image->gpu_variant = NULL;
+                            status = SULFUR_STATUS_SUCCESS;
+                        }
+                    }
+                } else {
+                    status = uastc_decode_level(rgba, &slice, format->srgb, channels, bc7, deadline);
+                    slice.bytes += slice.encoded;
+                }
+            }
+            if (status == SULFUR_STATUS_SUCCESS && basis_pixels != NULL) {
+                status = ktx2_unpack_rgba(destination, basis_pixels, level, &basis_rgba, &mapping, deadline);
+            }
+        } else if (!unpack && !expand) {
             memcpy(destination, source, level->decoded);
         }
         if (status == SULFUR_STATUS_SUCCESS && unpack) {
@@ -2774,15 +2877,25 @@ static sulfur_status decode_ktx2(const uint8_t *bytes, size_t size, const sulfur
     free(etc_scratch);
     free(codebook);
     free(scratch);
+    free(basis_pixels);
+    free(zstd_workspace);
     if (status != SULFUR_STATUS_SUCCESS) {
         sulfur_image_destroy(image);
         return status;
     }
     memcpy(image->mip_offsets, offsets, ((size_t)count + 1) * sizeof(*offsets));
-    image->ktx_components = compressed || basis ? format->components :
+    image->ktx_components = compressed ? (mapping.swizzle[3] == SULFUR_IMAGE_SWIZZLE_ONE ||
+        (mapping.swizzle[3] == SULFUR_IMAGE_SWIZZLE_A && format->components != 4) ? 3U : 4U) :
         (mapping.swizzle[3] == 4 || mapping.swizzle[3] < format->components ? 4U : 3U);
+    if (has_layout) {
+        if (!compressed) {
+            mapping.flip_x = mapping.flip_y = mapping.flip_z = false;
+            memcpy(mapping.swizzle, identity, sizeof(identity));
+        }
+        image->layout[0] = mapping;
+    }
     const size_t rows = ((uint64_t)height + image->block_height - 1) / image->block_height;
-    image->info = (sulfur_image_info){.width = width, .height = height, .stride = offsets[1] / rows,
+    image->info = (sulfur_image_info){.width = width, .height = height, .stride = offsets[1] / rows / slice_count / depth,
         .byte_count = offsets[1], .pixel_format = format->pixel_format, .alpha_mode = SULFUR_IMAGE_ALPHA_STRAIGHT,
         .color_encoding = format->srgb ? SULFUR_IMAGE_COLOR_SRGB : SULFUR_IMAGE_COLOR_LINEAR};
     *out = image;
@@ -3064,6 +3177,9 @@ sulfur_status asset_image_info(const sulfur_image *image, sulfur_image_info *inf
 {
     sulfur_status status = sulfur_image_get_info(image,info);
     if (status != SULFUR_STATUS_SUCCESS) return status;
+    if (!image_is_2d(image)) {
+        return SULFUR_STATUS_UNSUPPORTED;
+    }
     if (info->pixel_format >= SULFUR_IMAGE_BC1_RGB) {
         *has_alpha = image->ktx_components == 4;
         return SULFUR_STATUS_SUCCESS;
@@ -3174,6 +3290,9 @@ static bool jpeg_metadata_equal(const sulfur_image_jpeg_info *a, const sulfur_im
 
 static bool asset_image_equal(const sulfur_image *a, const sulfur_image *b)
 {
+    sulfur_image_layout first, second;
+    sulfur_image_get_layout(a, &first);
+    sulfur_image_get_layout(b, &second);
     return (a->texture_hash == 0 || b->texture_hash == 0 || a->texture_hash == b->texture_hash) &&
         a->info.width == b->info.width && a->info.height == b->info.height &&
         a->info.stride == b->info.stride && a->info.byte_count == b->info.byte_count &&
@@ -3182,6 +3301,10 @@ static bool asset_image_equal(const sulfur_image *a, const sulfur_image *b)
         png_metadata_equal(&a->png, &b->png) &&
         jpeg_metadata_equal(&a->jpeg, &b->jpeg) &&
         a->webp_components == b->webp_components && a->ktx_components == b->ktx_components &&
+        first.dimensions == second.dimensions && first.depth == second.depth &&
+        first.layers == second.layers && first.faces == second.faces && first.array == second.array &&
+        first.flip_x == second.flip_x && first.flip_y == second.flip_y && first.flip_z == second.flip_z &&
+        memcmp(first.swizzle, second.swizzle, sizeof(first.swizzle)) == 0 &&
         a->mip_count == b->mip_count &&
         ((a->mip_offsets == NULL && b->mip_offsets == NULL) ||
          (a->mip_offsets != NULL && b->mip_offsets != NULL &&
