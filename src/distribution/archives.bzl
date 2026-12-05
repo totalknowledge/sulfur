@@ -89,7 +89,9 @@ def sdk_libraries():
                          spec["linkopts"], runtime, tags)
         native.alias(name = "libsulfur_" + key.replace("-", "_") + "_shared", actual = shared, tags = tags)
         if optional:
-            _shared("monolithic/" + stem, ":" + stem, [":libsulfur.so." + SULFUR_RELEASE_VERSION],
+            companions = [":monolithic/libsulfur-" + dep + ".so." + SULFUR_RELEASE_VERSION
+                          for dep in spec["requires"] if SDK_LIBRARIES[dep].get("optional", False)]
+            _shared("monolithic/" + stem, ":" + stem, [":libsulfur.so." + SULFUR_RELEASE_VERSION] + companions,
                     spec["linkopts"], runtime, tags)
         elif key not in _WORKERS and key not in _COMPANIONS:
             monolithic_owners.extend(spec["owners"])

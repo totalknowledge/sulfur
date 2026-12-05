@@ -131,6 +131,13 @@ SDK_LIBRARIES = {
         "symbol": "sulfur_webtransport_endpoint_create",
         "optional": True,
     },
+    "network-webtransport-audio": {
+        "owners": [":sulfur_audio_opus_webtransport"],
+        "requires": ["network-webtransport", "format", "audio", "core"],
+        "linkopts": [],
+        "symbol": "sulfur_audio_opus_webtransport_create",
+        "optional": True,
+    },
     "embed": {
         "owners": [":sulfur_embed", ":sulfur_embed_sandbox", ":sulfur_embed_runtime", ":sulfur_sandbox"],
         "requires": ["core"],

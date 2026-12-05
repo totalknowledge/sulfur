@@ -2,6 +2,11 @@
 #include <sulfur/webtransport.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#ifdef SULFUR_WEBTRANSPORT_TEST_AUDIO
+#include <sulfur/format/audio/opus_webtransport.h>
+#endif
 
 static void check(bool condition, const char *what, const sulfur_webtransport_diagnostic *diagnostic)
 {
@@ -19,6 +24,449 @@ static void pump(sulfur_webtransport_endpoint *client, sulfur_webtransport_endpo
     check(sulfur_webtransport_endpoint_poll(server, 1, &diagnostic) == SULFUR_STATUS_SUCCESS,
         "poll server", &diagnostic);
 }
+
+static sulfur_webtransport_stream *accept_stream(sulfur_webtransport_session *session,
+    sulfur_webtransport_endpoint *client, sulfur_webtransport_endpoint *server)
+{
+    sulfur_webtransport_stream *stream = NULL;
+    for (unsigned i = 0; i < 400 && sulfur_webtransport_stream_accept(session, &stream) == SULFUR_STATUS_RESOURCE_BUSY; ++i) {
+        pump(client, server);
+    }
+    check(stream != NULL, "accept stream", NULL);
+    return stream;
+}
+
+static void stream_bytes(sulfur_webtransport_stream *stream, const uint8_t *expected, size_t size,
+    sulfur_webtransport_endpoint *client, sulfur_webtransport_endpoint *server)
+{
+    size_t offset = 0;
+    for (unsigned i = 0; i < 800; ++i) {
+        uint8_t bytes[19];
+        size_t read = 0;
+        sulfur_status status = sulfur_webtransport_stream_read(stream, bytes, sizeof(bytes), &read);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            if (read == 0) {
+                check(offset == size, "stream ends after exact byte count", NULL);
+                return;
+            }
+            check(read <= size - offset && memcmp(bytes, expected + offset, read) == 0, "compare stream bytes", NULL);
+            offset += read;
+        } else {
+            check(status == SULFUR_STATUS_RESOURCE_BUSY, "stream read waits or succeeds", NULL);
+            pump(client, server);
+        }
+    }
+    check(false, "stream did not finish", NULL);
+}
+
+static void stream_round_trip(sulfur_webtransport_endpoint *client, sulfur_webtransport_endpoint *server,
+    sulfur_webtransport_session *left, sulfur_webtransport_session *right)
+{
+    const uint8_t binary[] = {0, 2, 255, 7, 0};
+    sulfur_webtransport_stream *outgoing[2][2], *incoming[2][2] = {{NULL}};
+    const size_t count = sizeof(binary);
+    for (unsigned side = 0; side < 2; ++side) {
+        sulfur_webtransport_session *origin = side == 0 ? left : right;
+        for (unsigned kind = 0; kind < 2; ++kind) {
+            check(sulfur_webtransport_stream_open(origin, (sulfur_webtransport_direction)kind,
+                &outgoing[side][kind]) == SULFUR_STATUS_SUCCESS, "open stream", NULL);
+            size_t written;
+            check(sulfur_webtransport_stream_write(outgoing[side][kind], binary, count, &written) == SULFUR_STATUS_SUCCESS &&
+                written == count, "write binary stream payload", NULL);
+            check(sulfur_webtransport_stream_finish(outgoing[side][kind]) == SULFUR_STATUS_SUCCESS, "finish send", NULL);
+        }
+    }
+    for (unsigned side = 0; side < 2; ++side) {
+        for (unsigned i = 0; i < 2; ++i) {
+            sulfur_webtransport_stream *stream = accept_stream(side == 0 ? right : left, client, server);
+            sulfur_webtransport_stream_info info, original;
+            check(sulfur_webtransport_stream_get_info(stream, &info) == SULFUR_STATUS_SUCCESS && info.incoming,
+                "incoming stream info", NULL);
+            const unsigned kind = info.direction;
+            check(incoming[side][kind] == NULL, "distinct streams", NULL);
+            incoming[side][kind] = stream;
+            check(sulfur_webtransport_stream_get_info(outgoing[side][kind], &original) == SULFUR_STATUS_SUCCESS &&
+                original.id == info.id, "stream identity matches", NULL);
+            stream_bytes(stream, binary, count, client, server);
+            size_t written;
+            sulfur_status status = sulfur_webtransport_stream_write(stream, binary, count, &written);
+            if (kind == SULFUR_WEBTRANSPORT_BIDIRECTIONAL) {
+                check(status == SULFUR_STATUS_SUCCESS && written == count &&
+                    sulfur_webtransport_stream_finish(stream) == SULFUR_STATUS_SUCCESS, "write independent reverse half", NULL);
+                stream_bytes(outgoing[side][kind], binary, count, client, server);
+            } else {
+                uint8_t byte;
+                size_t read;
+                check(status == SULFUR_STATUS_UNSUPPORTED &&
+                    sulfur_webtransport_stream_read(outgoing[side][kind], &byte, 1, &read) == SULFUR_STATUS_UNSUPPORTED,
+                    "enforce unidirectional capabilities", NULL);
+            }
+            sulfur_webtransport_stream_destroy(stream);
+            sulfur_webtransport_stream_destroy(outgoing[side][kind]);
+        }
+    }
+    sulfur_webtransport_stream *sending;
+    check(sulfur_webtransport_stream_open(left, SULFUR_WEBTRANSPORT_BIDIRECTIONAL, &sending) == SULFUR_STATUS_SUCCESS,
+        "open header-only stream", NULL);
+    sulfur_webtransport_stream *receiving = accept_stream(right, client, server);
+    check(sulfur_webtransport_stream_reset(sending, 73) == SULFUR_STATUS_SUCCESS, "reset stream", NULL);
+    sulfur_webtransport_stream_info info;
+    for (unsigned i = 0; i < 400; ++i) {
+        sulfur_webtransport_stream_get_info(receiving, &info);
+        if (info.receive != SULFUR_WEBTRANSPORT_STREAM_OPEN) {
+            break;
+        }
+        pump(client, server);
+    }
+    check(info.receive == SULFUR_WEBTRANSPORT_STREAM_RESET && info.receive_error == 73, "receive application reset code", NULL);
+    check(sulfur_webtransport_stream_cancel(sending, 74) == SULFUR_STATUS_SUCCESS, "cancel receive half", NULL);
+    for (unsigned i = 0; i < 400; ++i) {
+        sulfur_webtransport_stream_get_info(receiving, &info);
+        if (info.send != SULFUR_WEBTRANSPORT_STREAM_OPEN) {
+            break;
+        }
+        pump(client, server);
+    }
+    check(info.send == SULFUR_WEBTRANSPORT_STREAM_RESET && info.send_error == 74 &&
+        sulfur_webtransport_stream_get_info(sending, &info) == SULFUR_STATUS_SUCCESS &&
+        info.receive == SULFUR_WEBTRANSPORT_STREAM_CANCELLED && info.receive_error == 74, "preserve cancellation codes", NULL);
+    sulfur_webtransport_stream_destroy(sending);
+    sulfur_webtransport_stream_destroy(receiving);
+}
+
+static void datagram_round_trip(sulfur_webtransport_endpoint *client, sulfur_webtransport_endpoint *server,
+    sulfur_webtransport_session *left, sulfur_webtransport_session *right)
+{
+    const uint8_t bytes[] = {0, 33, 255, 8, 12};
+    for (unsigned side = 0; side < 2; ++side) {
+        sulfur_webtransport_session *send = side == 0 ? left : right;
+        sulfur_webtransport_session *receive = side == 0 ? right : left;
+        uint8_t buffer[10];
+        size_t size;
+        size_t limit = sulfur_webtransport_datagram_max_payload(send);
+        check(limit >= sizeof(bytes) &&
+            sulfur_webtransport_datagram_send(send, bytes, limit + 1) == SULFUR_STATUS_INVALID_RANGE,
+            "reject oversize datagram", NULL);
+        check(sulfur_webtransport_datagram_send(send, bytes, sizeof(bytes)) == SULFUR_STATUS_SUCCESS &&
+            sulfur_webtransport_datagram_send(send, NULL, 0) == SULFUR_STATUS_SUCCESS,
+            "queue independent binary and empty datagrams", NULL);
+        bool seen_payload = false, seen_empty = false;
+        for (unsigned i = 0; i < 400 && (!seen_payload || !seen_empty); ++i) {
+            pump(client, server);
+            sulfur_status status = sulfur_webtransport_datagram_receive(receive, buffer, 1, &size);
+            if (status == SULFUR_STATUS_INVALID_RANGE) {
+                check(!seen_payload && size == sizeof(bytes) &&
+                    sulfur_webtransport_datagram_receive(receive, buffer, sizeof(buffer), &size) == SULFUR_STATUS_SUCCESS &&
+                    size == sizeof(bytes) && memcmp(buffer, bytes, size) == 0, "receive full datagram after short read", NULL);
+                seen_payload = true;
+            } else if (status == SULFUR_STATUS_SUCCESS) {
+                check(!seen_empty && size == 0, "preserve empty datagram boundary", NULL);
+                seen_empty = true;
+            } else {
+                check(status == SULFUR_STATUS_RESOURCE_BUSY, "no currently available datagram", NULL);
+            }
+        }
+        check(seen_payload && seen_empty, "receive both datagrams", NULL);
+    }
+}
+
+static sulfur_event_flow on_webtransport(const void *data, void *user)
+{
+    const sulfur_webtransport_event *event = data;
+    uint32_t *seen = user;
+    check(event->endpoint_id != 0, "event identifies endpoint", NULL);
+    *seen |= 1U << event->kind;
+    return SULFUR_EVENT_CONTINUE;
+}
+
+static void event_tick(sulfur_event_loop *loop)
+{
+    check(sulfur_event_loop_wait_timeout(loop, 2000000) == SULFUR_STATUS_SUCCESS &&
+        sulfur_event_loop_dispatch(loop, 0, NULL) == SULFUR_STATUS_SUCCESS, "drive Event Loop", NULL);
+}
+
+static bool authorize(const sulfur_webtransport_session_request *request, void *user)
+{
+    unsigned *count = user;
+    ++*count;
+    return request->path_size == sizeof("/session?allow") - 1 &&
+        memcmp(request->path, "/session?allow", request->path_size) == 0;
+}
+
+static void constrained_transport(const sulfur_webtransport_config *config, const char *ca)
+{
+    uint32_t seen = 0;
+    unsigned attempts = 0;
+    const sulfur_webtransport_options options = {
+        .limits = {.max_streams = 2, .stream_send_bytes = 256, .stream_receive_bytes = 1024,
+            .session_bytes = 4096, .endpoint_bytes = 16384, .incoming_datagrams = 2, .outgoing_datagrams = 4,
+            .connect_timeout_ms = 100, .idle_timeout_ms = 3000, .shutdown_timeout_ms = 50},
+        .authorize = authorize, .authorize_user = &attempts,
+    };
+    sulfur_event_context *events;
+    sulfur_event_loop *loop;
+    sulfur_event_subscription subscription;
+    const sulfur_event_config event_config = {.queue_capacity = 2};
+    check(sulfur_event_context_create(&event_config, &events) == SULFUR_STATUS_SUCCESS &&
+        sulfur_event_loop_create(events, NULL, &loop) == SULFUR_STATUS_SUCCESS &&
+        sulfur_event_on(events, &sulfur_webtransport_event_type, 0, on_webtransport, &seen,
+            &subscription) == SULFUR_STATUS_SUCCESS, "create bounded Event Loop", NULL);
+    sulfur_webtransport_endpoint *server;
+    check(sulfur_webtransport_endpoint_create_with_options(config, &options, &server, NULL) == SULFUR_STATUS_SUCCESS &&
+        sulfur_webtransport_endpoint_attach(server, loop) == SULFUR_STATUS_SUCCESS, "attach server", NULL);
+    sulfur_webtransport_endpoint *client[3];
+    sulfur_webtransport_session *local[3], *remote[2];
+    for (unsigned i = 0; i < 3; ++i) {
+        const sulfur_webtransport_config client_config = {.max_sessions = 1, .ca_file = ca};
+        check(sulfur_webtransport_endpoint_create_with_options(&client_config, &options, &client[i], NULL) ==
+            SULFUR_STATUS_SUCCESS && sulfur_webtransport_endpoint_attach(client[i], loop) == SULFUR_STATUS_SUCCESS &&
+            sulfur_webtransport_connect(client[i], "localhost", sulfur_webtransport_endpoint_port(server),
+                i == 2 ? "/session?reject" : "/session?allow", &local[i], NULL) == SULFUR_STATUS_SUCCESS,
+            "start three attached clients", NULL);
+    }
+    for (unsigned i = 0; i < 200; ++i) {
+        event_tick(loop);
+        if (sulfur_webtransport_session_state(local[0], NULL) == SULFUR_WEBTRANSPORT_OPEN &&
+            sulfur_webtransport_session_state(local[1], NULL) == SULFUR_WEBTRANSPORT_OPEN &&
+            sulfur_webtransport_session_state(local[2], NULL) == SULFUR_WEBTRANSPORT_FAILED) {
+            break;
+        }
+    }
+    check(attempts == 3 && sulfur_webtransport_session_state(local[2], NULL) == SULFUR_WEBTRANSPORT_FAILED &&
+        sulfur_webtransport_accept(server, &remote[0]) == SULFUR_STATUS_SUCCESS &&
+        sulfur_webtransport_accept(server, &remote[1]) == SULFUR_STATUS_SUCCESS &&
+        sulfur_webtransport_session_id(remote[0]) != sulfur_webtransport_session_id(remote[1]),
+        "authorize two sessions and reject the third", NULL);
+
+    sulfur_webtransport_stream *outgoing, *other, *denied, *incoming = NULL;
+    check(sulfur_webtransport_stream_open(local[0], SULFUR_WEBTRANSPORT_UNIDIRECTIONAL, &outgoing) == SULFUR_STATUS_SUCCESS &&
+        sulfur_webtransport_stream_open(local[0], SULFUR_WEBTRANSPORT_BIDIRECTIONAL, &other) == SULFUR_STATUS_SUCCESS &&
+        sulfur_webtransport_stream_open(local[0], SULFUR_WEBTRANSPORT_BIDIRECTIONAL, &denied) == SULFUR_STATUS_RESOURCE_BUSY,
+        "enforce simultaneous stream limit", NULL);
+    uint8_t payload[8192], buffer[137];
+    for (size_t i = 0; i < sizeof(payload); ++i) {
+        payload[i] = (uint8_t)(i * 73U);
+    }
+    size_t sent;
+    check(sulfur_webtransport_stream_write(outgoing, payload, sizeof(payload), &sent) == SULFUR_STATUS_SUCCESS &&
+        sent == 256, "write reports partial bytes", NULL);
+
+    for (unsigned i = 0; i < 100; ++i) {
+        event_tick(loop);
+        size_t written;
+        const sulfur_status status = sulfur_webtransport_stream_write(outgoing, payload + sent,
+            sizeof(payload) - sent, &written);
+        check(status == SULFUR_STATUS_SUCCESS || status == SULFUR_STATUS_RESOURCE_BUSY, "bounded write status", NULL);
+        sent += written;
+    }
+    check(sent >= 1024 && sent <= 1280, "reader stall exhausts bounded receive credit", NULL);
+    for (unsigned i = 0; i < 4; ++i) {
+        check(sulfur_webtransport_datagram_send(local[0], payload + i, 1) == SULFUR_STATUS_SUCCESS,
+            "datagram progresses during stream backpressure", NULL);
+    }
+    check(sulfur_webtransport_datagram_send(local[0], payload, 1) == SULFUR_STATUS_RESOURCE_BUSY,
+        "full queue rejects whole datagram", NULL);
+    sulfur_webtransport_session *peer = NULL;
+    for (unsigned i = 0; i < 200; ++i) {
+        event_tick(loop);
+        for (unsigned j = 0; j < 2; ++j) {
+            sulfur_webtransport_stream *candidate;
+            if (sulfur_webtransport_stream_accept(remote[j], &candidate) == SULFUR_STATUS_SUCCESS) {
+                sulfur_webtransport_stream_info info;
+                sulfur_webtransport_stream_get_info(candidate, &info);
+                if (info.direction == SULFUR_WEBTRANSPORT_UNIDIRECTIONAL) {
+                    incoming = candidate;
+                    peer = remote[j];
+                } else {
+                    sulfur_webtransport_stream_destroy(candidate);
+                }
+            }
+        }
+        if (incoming != NULL) {
+            break;
+        }
+    }
+    check(incoming != NULL, "incoming stream on one of two clients", NULL);
+    sulfur_webtransport_datagram_stats stats;
+    check(sulfur_webtransport_datagram_get_stats(local[0], &stats) == SULFUR_STATUS_SUCCESS && stats.outgoing_dropped == 1,
+        "count rejected outgoing datagram", NULL);
+    for (unsigned i = 0; i < 20; ++i) {
+        event_tick(loop);
+    }
+    check(sulfur_webtransport_datagram_get_stats(peer, &stats) == SULFUR_STATUS_SUCCESS && stats.incoming_dropped == 2,
+        "count datagrams dropped by full receive queue", NULL);
+
+    size_t received = 0;
+    for (unsigned i = 0; i < 800 && received < sizeof(payload); ++i) {
+        size_t read, written;
+        sulfur_status status = sulfur_webtransport_stream_read(incoming, buffer, sizeof(buffer), &read);
+        check((status == SULFUR_STATUS_SUCCESS || status == SULFUR_STATUS_RESOURCE_BUSY) &&
+            read <= sizeof(payload) - received && memcmp(buffer, payload + received, read) == 0,
+            "resume bounded stream with binary integrity", NULL);
+        received += read;
+        if (sent < sizeof(payload)) {
+            status = sulfur_webtransport_stream_write(outgoing, payload + sent, sizeof(payload) - sent, &written);
+            check(status == SULFUR_STATUS_SUCCESS || status == SULFUR_STATUS_RESOURCE_BUSY, "resume write", NULL);
+            sent += written;
+            if (sent == sizeof(payload)) {
+                check(sulfur_webtransport_stream_finish(outgoing) == SULFUR_STATUS_SUCCESS, "finish after resuming", NULL);
+            }
+        }
+        if (i % 3 == 0) {
+            size_t datagram_size;
+            (void)sulfur_webtransport_datagram_receive(peer, buffer, sizeof(buffer), &datagram_size);
+            (void)sulfur_webtransport_datagram_send(local[0], payload, 1);
+        }
+        event_tick(loop);
+    }
+    check(received == sizeof(payload), "receive sustained traffic after restoring flow credit", NULL);
+    const uint32_t required = (1U << SULFUR_WEBTRANSPORT_EVENT_SESSION_OPEN) |
+        (1U << SULFUR_WEBTRANSPORT_EVENT_SESSION_AVAILABLE) | (1U << SULFUR_WEBTRANSPORT_EVENT_SESSION_REJECTED) |
+        (1U << SULFUR_WEBTRANSPORT_EVENT_STREAM_AVAILABLE) | (1U << SULFUR_WEBTRANSPORT_EVENT_STREAM_READABLE) |
+        (1U << SULFUR_WEBTRANSPORT_EVENT_STREAM_WRITABLE) | (1U << SULFUR_WEBTRANSPORT_EVENT_DATAGRAM_AVAILABLE);
+    check((seen & required) == required, "receive typed events despite Event queue pressure", NULL);
+    check(sulfur_webtransport_endpoint_detach(client[0]) == SULFUR_STATUS_SUCCESS &&
+        sulfur_webtransport_endpoint_attach(client[0], loop) == SULFUR_STATUS_SUCCESS &&
+        sulfur_webtransport_endpoint_detach(server) == SULFUR_STATUS_SUCCESS, "detach and reattach without losing state", NULL);
+    sulfur_webtransport_stream_destroy(incoming);
+    sulfur_webtransport_stream_destroy(outgoing);
+    sulfur_webtransport_stream_destroy(other);
+    for (unsigned i = 0; i < 3; ++i) {
+        sulfur_webtransport_endpoint_destroy(client[i]);
+    }
+    sulfur_webtransport_endpoint_destroy(server);
+    sulfur_event_loop_destroy(loop);
+    sulfur_event_context_destroy(events);
+}
+
+#ifdef SULFUR_WEBTRANSPORT_TEST_AUDIO
+static sulfur_audio_opus_control receive_opus_control(sulfur_audio_opus_webtransport *bridge,
+    sulfur_webtransport_endpoint *client, sulfur_webtransport_endpoint *server)
+{
+    sulfur_audio_opus_control message = {0};
+    for (unsigned i = 0; i < 400; ++i) {
+        const sulfur_status status = sulfur_audio_opus_webtransport_control_receive(bridge, &message);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            return message;
+        }
+        check(status == SULFUR_STATUS_RESOURCE_BUSY, "read reliable audio control", NULL);
+        pump(client, server);
+    }
+    check(false, "receive audio control before deadline", NULL);
+    return message;
+}
+
+static void opus_round_trip(sulfur_webtransport_endpoint *client, sulfur_webtransport_endpoint *server,
+    sulfur_webtransport_session *left, sulfur_webtransport_session *right)
+{
+    sulfur_webtransport_stream *control;
+    check(sulfur_webtransport_stream_open(left, SULFUR_WEBTRANSPORT_BIDIRECTIONAL, &control) == SULFUR_STATUS_SUCCESS,
+        "open reliable audio control stream", NULL);
+    sulfur_webtransport_stream *peer_control = accept_stream(right, client, server);
+    sulfur_audio_opus_webtransport *sender, *receiver;
+    check(sulfur_audio_opus_webtransport_create(left, control, 2, &sender) == SULFUR_STATUS_SUCCESS &&
+        sulfur_audio_opus_webtransport_create(right, peer_control, 2, &receiver) == SULFUR_STATUS_SUCCESS,
+        "create audio session bridges", NULL);
+    sulfur_audio_opus_sender *sources[2];
+    sulfur_audio_opus_receiver *sinks[2];
+    sulfur_audio_opus_control offers[2];
+    for (unsigned i = 0; i < 2; ++i) {
+        offers[i] = (sulfur_audio_opus_control){.kind = SULFUR_AUDIO_OPUS_CONTROL_OFFER, .voice = i == 0,
+            .stream = {.stream_id = 19 + i, .channel_count = 1, .packet_frames = 480, .positional = i == 0}};
+        const sulfur_audio_opus_sender_options options = {.bitrate = 24000, .voice = offers[i].voice,
+            .expected_loss_percent = i == 0 ? 15 : 0};
+        check(sulfur_audio_opus_sender_create(&offers[i].stream, &options, &sources[i]) == SULFUR_STATUS_SUCCESS &&
+            sulfur_audio_opus_webtransport_control_send(sender, &offers[i]) == SULFUR_STATUS_SUCCESS,
+            "offer independent Opus tracks", NULL);
+        sulfur_audio_opus_control offer = receive_opus_control(receiver, client, server);
+        check(offer.kind == SULFUR_AUDIO_OPUS_CONTROL_OFFER && offer.stream.stream_id == offers[i].stream.stream_id &&
+            offer.voice == offers[i].voice && offer.stream.positional == offers[i].stream.positional &&
+            sulfur_audio_opus_receiver_create(&offer.stream, 0, &sinks[i]) == SULFUR_STATUS_SUCCESS &&
+            sulfur_audio_opus_webtransport_bind(receiver, offer.stream.stream_id, sinks[i]) == SULFUR_STATUS_SUCCESS,
+            "negotiate and route receiver by stream ID", NULL);
+        offer.kind = SULFUR_AUDIO_OPUS_CONTROL_ACCEPT;
+        check(sulfur_audio_opus_webtransport_control_send(receiver, &offer) == SULFUR_STATUS_SUCCESS &&
+            receive_opus_control(sender, client, server).kind == SULFUR_AUDIO_OPUS_CONTROL_ACCEPT,
+            "receive reliable acceptance before sending audio", NULL);
+    }
+    float pcm[480] = {0};
+    const sulfur_audio_buffer_view input = {
+        .format = {.sample_rate = 48000, .channel_count = 1, .sample_type = SULFUR_AUDIO_SAMPLE_F32,
+            .layout = SULFUR_AUDIO_INTERLEAVED, .channels = {SULFUR_AUDIO_CHANNEL_FRONT_CENTER}},
+        .planes = {pcm}, .frames = 480,
+    };
+    const sulfur_vec3d position = {-0.5, 0.125, -1.0};
+    sulfur_audio_context *context = NULL;
+    sulfur_audio_stream *capture = NULL;
+    const sulfur_audio_capture_desc capture_desc = {.format = input.format, .queue_frames = input.frames};
+    check(sulfur_audio_context_create(&context) == SULFUR_STATUS_SUCCESS &&
+        sulfur_audio_backend_initialize(context, sulfur_audio_offline_backend()) == SULFUR_STATUS_SUCCESS &&
+        sulfur_audio_capture_create(context, &capture_desc, &capture) == SULFUR_STATUS_SUCCESS &&
+        sulfur_audio_stream_start(capture) == SULFUR_STATUS_SUCCESS, "start offline voice capture", NULL);
+    sulfur_audio_buffer_view half = input;
+    half.frames /= 2;
+    bool consumed;
+    check(sulfur_audio_offline_capture(capture, &half) == SULFUR_STATUS_SUCCESS &&
+        sulfur_audio_opus_webtransport_capture(sender, sources[0], capture, 0, &position, 200, &consumed) ==
+            SULFUR_STATUS_RESOURCE_BUSY && !consumed, "retain timestamp while capture accumulates", NULL);
+    check(sulfur_audio_offline_capture(capture, &half) == SULFUR_STATUS_SUCCESS &&
+        sulfur_audio_opus_webtransport_capture(sender, sources[0], capture, 0, &position, 200, &consumed) ==
+            SULFUR_STATUS_SUCCESS && consumed, "send positional voice capture", NULL);
+    check(sulfur_audio_opus_webtransport_send(sender, sources[1], 960, &input,
+        NULL, 200, &consumed) == SULFUR_STATUS_SUCCESS && consumed, "send media track over QUIC datagram", NULL);
+    size_t total = 0;
+    for (unsigned i = 0; i < 300 && total != 2; ++i) {
+        size_t routed, discarded;
+        pump(client, server);
+        check(sulfur_audio_opus_webtransport_receive(receiver, 8, &routed, &discarded) == SULFUR_STATUS_SUCCESS &&
+            discarded == 0, "route Opus packets without changing their format", NULL);
+        total += routed;
+    }
+    check(total == 2, "receive both simultaneous audio tracks", NULL);
+    check(sulfur_audio_opus_webtransport_send(sender, sources[0], 480, &input, &position, 1, NULL) == SULFUR_STATUS_SUCCESS,
+        "queue expiring audio packet", NULL);
+    const struct timespec pause = {.tv_nsec = 5000000};
+    nanosleep(&pause, NULL);
+    pump(client, server);
+    sulfur_webtransport_datagram_stats stats;
+    check(sulfur_webtransport_datagram_get_stats(left, &stats) == SULFUR_STATUS_SUCCESS && stats.outgoing_dropped == 1,
+        "drop stale audio before sending", NULL);
+
+    for (unsigned i = 0; i < 32; ++i) {
+        check(sulfur_webtransport_datagram_send(left, NULL, 0) == SULFUR_STATUS_SUCCESS, "fill datagram queue", NULL);
+    }
+    check(sulfur_audio_offline_capture(capture, &input) == SULFUR_STATUS_SUCCESS &&
+        sulfur_audio_opus_webtransport_capture(sender, sources[0], capture, 960, &position, 200, &consumed) ==
+            SULFUR_STATUS_RESOURCE_BUSY && consumed, "drop captured packet under backpressure and advance media time", NULL);
+    sulfur_audio_stream_destroy(capture);
+    sulfur_audio_context_destroy(context);
+
+    struct timespec now;
+    check(clock_gettime(CLOCK_MONOTONIC, &now) == 0, "read playout clock", NULL);
+    const uint64_t presentation = (uint64_t)now.tv_sec * 1000000000U + (uint64_t)now.tv_nsec;
+    for (unsigned i = 0; i < 2; ++i) {
+        sulfur_audio_opus_playout result;
+        check(sulfur_audio_opus_receiver_playout(sinks[i], presentation, 0, &result) == SULFUR_STATUS_SUCCESS &&
+            result.media_frame == i * UINT64_C(960) && result.kind == SULFUR_AUDIO_OPUS_RECEIVED,
+            "retain original audio media timestamps through transport", NULL);
+        offers[i].kind = SULFUR_AUDIO_OPUS_CONTROL_STOP;
+        check(sulfur_audio_opus_webtransport_control_send(sender, &offers[i]) == SULFUR_STATUS_SUCCESS &&
+            receive_opus_control(receiver, client, server).kind == SULFUR_AUDIO_OPUS_CONTROL_STOP &&
+            sulfur_audio_opus_webtransport_bind(receiver, offers[i].stream.stream_id, NULL) == SULFUR_STATUS_SUCCESS,
+            "stop audio tracks reliably before releasing receivers", NULL);
+        sulfur_audio_opus_sender_destroy(sources[i]);
+        sulfur_audio_opus_receiver_destroy(sinks[i]);
+    }
+    sulfur_audio_opus_webtransport_destroy(receiver);
+    sulfur_audio_opus_webtransport_destroy(sender);
+    check(sulfur_webtransport_stream_finish(control) == SULFUR_STATUS_SUCCESS &&
+        sulfur_webtransport_stream_finish(peer_control) == SULFUR_STATUS_SUCCESS, "finish audio control stream", NULL);
+    stream_bytes(control, NULL, 0, client, server);
+    stream_bytes(peer_control, NULL, 0, client, server);
+    sulfur_webtransport_stream_destroy(control);
+    sulfur_webtransport_stream_destroy(peer_control);
+}
+#endif
 
 static void handshake(sulfur_webtransport_endpoint *server, const char *host, const char *path,
     const char *ca, bool success)
@@ -45,12 +493,36 @@ static void handshake(sulfur_webtransport_endpoint *server, const char *host, co
         sulfur_webtransport_session *accepted;
         check(sulfur_webtransport_accept(server, &accepted) == SULFUR_STATUS_SUCCESS,
             "accept server session", NULL);
-        check(sulfur_webtransport_session_close(session) == SULFUR_STATUS_SUCCESS, "close client session", NULL);
+        stream_round_trip(client, server, session, accepted);
+        datagram_round_trip(client, server, session, accepted);
+#ifdef SULFUR_WEBTRANSPORT_TEST_AUDIO
+        opus_round_trip(client, server, session, accepted);
+#endif
+        sulfur_webtransport_stream *final_stream = NULL;
+        check(sulfur_webtransport_stream_open(session, SULFUR_WEBTRANSPORT_UNIDIRECTIONAL, &final_stream) ==
+            SULFUR_STATUS_SUCCESS, "open stream before graceful shutdown", NULL);
+        sulfur_webtransport_stream *final_peer = accept_stream(accepted, client, server);
+        check(sulfur_webtransport_session_shutdown(session, 47, "finished") == SULFUR_STATUS_SUCCESS &&
+            sulfur_webtransport_session_state(session, NULL) == SULFUR_WEBTRANSPORT_CLOSING,
+            "close client session", NULL);
+        const uint8_t final_bytes[] = {32, 0, 130};
+        size_t written;
+        check(sulfur_webtransport_stream_write(final_stream, final_bytes, sizeof(final_bytes), &written) ==
+            SULFUR_STATUS_SUCCESS && written == sizeof(final_bytes) &&
+            sulfur_webtransport_stream_finish(final_stream) == SULFUR_STATUS_SUCCESS,
+            "finish existing stream during graceful shutdown", NULL);
+        stream_bytes(final_peer, final_bytes, sizeof(final_bytes), client, server);
         for (size_t i = 0; i < 600 && sulfur_webtransport_session_state(accepted, NULL) == SULFUR_WEBTRANSPORT_OPEN; ++i) {
             pump(client, server);
         }
         check(sulfur_webtransport_session_state(accepted, NULL) == SULFUR_WEBTRANSPORT_CLOSED,
             "observe peer close", NULL);
+        uint32_t code;
+        const char *reason;
+        check(sulfur_webtransport_session_close_info(accepted, &code, &reason) == SULFUR_STATUS_SUCCESS &&
+            code == 47 && strcmp(reason, "finished") == 0, "observe peer close code and reason", NULL);
+        sulfur_webtransport_stream_destroy(final_peer);
+        sulfur_webtransport_stream_destroy(final_stream);
         sulfur_webtransport_session_destroy(accepted);
     } else {
         check(diagnostic.status == SULFUR_STATUS_TRANSFER_FAILED && diagnostic.message[0] != '\0',
@@ -58,6 +530,65 @@ static void handshake(sulfur_webtransport_endpoint *server, const char *host, co
     }
     sulfur_webtransport_session_destroy(session);
     sulfur_webtransport_endpoint_destroy(client);
+}
+
+static void deadline_tests(const sulfur_webtransport_config *server_config, const char *ca)
+{
+    const sulfur_webtransport_config client_config = {.max_sessions = 1, .ca_file = ca};
+    const sulfur_webtransport_options options = {
+        .limits = {.connect_timeout_ms = 150, .idle_timeout_ms = 100, .shutdown_timeout_ms = 35},
+    };
+    for (unsigned scenario = 0; scenario < 3; ++scenario) {
+        sulfur_webtransport_diagnostic diagnostic = {0};
+        sulfur_webtransport_endpoint *server, *client = NULL;
+        sulfur_webtransport_session *left, *right = NULL;
+        sulfur_webtransport_stream *stream = NULL;
+        check(sulfur_webtransport_endpoint_create_with_options(server_config, &options, &server, &diagnostic) == SULFUR_STATUS_SUCCESS &&
+            sulfur_webtransport_endpoint_create_with_options(&client_config, &options, &client, &diagnostic) == SULFUR_STATUS_SUCCESS,
+            "create deadline test endpoints", &diagnostic);
+        const uint16_t port = sulfur_webtransport_endpoint_port(server);
+        check(sulfur_webtransport_connect(client, "localhost", port, "/session", &left, &diagnostic) == SULFUR_STATUS_SUCCESS,
+            "start deadline test session", &diagnostic);
+        sulfur_webtransport_session *blocked = NULL;
+        check(sulfur_webtransport_connect(client, "localhost", port, "/session", &blocked, &diagnostic) == SULFUR_STATUS_RESOURCE_BUSY &&
+            blocked == NULL, "bound outstanding client sessions", &diagnostic);
+
+        const char *message = "establishment deadline";
+        if (scenario != 0) {
+            for (unsigned i = 0; i < 400 && sulfur_webtransport_session_state(left, NULL) == SULFUR_WEBTRANSPORT_CONNECTING; ++i) {
+                pump(client, server);
+            }
+            check(sulfur_webtransport_session_state(left, &diagnostic) == SULFUR_WEBTRANSPORT_OPEN &&
+                sulfur_webtransport_accept(server, &right) == SULFUR_STATUS_SUCCESS, "establish deadline test session", &diagnostic);
+            if (scenario == 1) {
+                message = "QUIC connection ended";
+                sulfur_webtransport_endpoint_destroy(server);
+                server = NULL;
+                right = NULL;
+            } else {
+                message = "graceful shutdown deadline";
+                check(sulfur_webtransport_stream_open(left, SULFUR_WEBTRANSPORT_BIDIRECTIONAL, &stream) == SULFUR_STATUS_SUCCESS &&
+                    sulfur_webtransport_session_shutdown(left, 49, "timeout") == SULFUR_STATUS_SUCCESS,
+                    "leave a stream open during graceful shutdown", NULL);
+            }
+        }
+        for (unsigned i = 0; i < 450 && sulfur_webtransport_session_state(left, NULL) != SULFUR_WEBTRANSPORT_FAILED; ++i) {
+            check(sulfur_webtransport_endpoint_poll(client, 2, &diagnostic) == SULFUR_STATUS_SUCCESS, "poll deadline", &diagnostic);
+        }
+        check(sulfur_webtransport_session_state(left, &diagnostic) == SULFUR_WEBTRANSPORT_FAILED &&
+            strstr(diagnostic.message, message) != NULL, "retain expected timeout diagnostic", &diagnostic);
+        if (stream != NULL) {
+            sulfur_webtransport_stream_info info;
+            check(sulfur_webtransport_stream_get_info(stream, &info) == SULFUR_STATUS_SUCCESS &&
+                info.send == SULFUR_WEBTRANSPORT_STREAM_FAILED && info.receive == SULFUR_WEBTRANSPORT_STREAM_FAILED,
+                "retain stream outcome after forced shutdown", NULL);
+        }
+        sulfur_webtransport_stream_destroy(stream);
+        sulfur_webtransport_session_destroy(left);
+        sulfur_webtransport_session_destroy(right);
+        sulfur_webtransport_endpoint_destroy(client);
+        sulfur_webtransport_endpoint_destroy(server);
+    }
 }
 
 int main(int argc, char **argv)
@@ -78,6 +609,8 @@ int main(int argc, char **argv)
     check(setenv("SSL_CERT_FILE", argv[1], 1) == 0, "set default CA fixture", NULL);
     handshake(server, "localhost", "/session", NULL, true);
     sulfur_webtransport_endpoint_destroy(server);
+    constrained_transport(&config, argv[1]);
+    deadline_tests(&config, argv[1]);
 
     config.allow_native_clients = false;
     config.allowed_origin = "https://allowed.example";

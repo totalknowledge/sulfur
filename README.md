@@ -2432,14 +2432,73 @@ Origin or explicit permission for native clients. The client uses system
 certificate authorities by default and accepts a PEM CA bundle for private
 deployments. Both paths verify the server chain and hostname.
 
-Drive the endpoint with `sulfur_webtransport_endpoint_poll` from its owner
-thread. Bind addresses are numeric and default to IPv4 loopback. A port of
-zero requests an ephemeral port. Client setup resolves the peer hostname
-synchronously. The server accepts sessions with `sulfur_webtransport_accept`.
-Session diagnostics report rejected CONNECT requests and transport setup
-failures. After requesting a graceful close, continue polling to send its
-close capsule. Destroy sessions before their endpoint to release them
-individually. Destroying the endpoint releases any remaining sessions.
+Use `sulfur_webtransport_endpoint_poll` or attach the endpoint to a borrowed
+Sulfur Event Loop with `sulfur_webtransport_endpoint_attach`. Both modes use
+the same state and run on the endpoint's owner thread. An attached endpoint
+uses UDP readiness, one-shot QUIC timers, and wake notifications. Subscribe to
+`sulfur_webtransport_event_type` for session, stream, datagram, and error
+notifications. Event payloads carry numeric IDs and status. A zero session ID
+or `UINT64_MAX` stream ID indicates that the event has no such handle.
+On an availability event, drain the relevant accept or receive queue until
+it returns `SULFUR_STATUS_RESOURCE_BUSY`. Notifications can coalesce. When
+attaching an endpoint already driven by polling, check the queues for data
+that arrived before attachment.
+
+Bind addresses are numeric and default to IPv4 loopback. A port of zero
+selects an ephemeral port. Client setup resolves the hostname synchronously.
+The server accepts sessions with `sulfur_webtransport_accept`. Configure
+`sulfur_webtransport_options.authorize` to make an application authorization
+decision after route and Origin checks. The request's authority, path with
+optional query, and Origin are borrowed byte spans valid during the call.
+Keep the callback context alive until endpoint destruction and avoid
+reentering the endpoint from the callback. An allowed Origin enforces a
+browser policy. Application authorization must verify any required identity.
+
+Either peer can open bidirectional and unidirectional reliable byte streams.
+Use `sulfur_webtransport_stream_accept` to claim incoming streams. A
+unidirectional stream permits writes at its origin and reads at its peer.
+The transport preserves byte ordering on each stream independently.
+Writes copy the accepted prefix and return its length. Retry remaining bytes
+after capacity becomes available. Reads copy into caller storage and return
+`SULFUR_STATUS_RESOURCE_BUSY` while waiting. A successful read with zero bytes
+indicates a received FIN. `sulfur_webtransport_stream_finish` queues a FIN
+after accepted bytes. Reset ends the local send half, and cancel ends the
+local receive half. `sulfur_webtransport_stream_get_info` distinguishes peer
+reset, local cancellation, session closure, transport failure, and normal
+completion for each half and reports the application error codes.
+
+Datagrams preserve binary payloads including empty packets. Query
+`sulfur_webtransport_datagram_max_payload` before submitting a datagram.
+The limit reflects negotiated QUIC support and the current path. The outgoing
+queue rejects a full or oversized datagram as a unit. A receive buffer that
+is too short gets `SULFUR_STATUS_INVALID_RANGE` and the required size, with
+the datagram left queued. Use `sulfur_webtransport_datagram_discard` to skip
+it or receive again with sufficient storage. Timed receives report local
+monotonic arrival in nanoseconds. Datagram drop statistics count local queue
+rejections and expirations, separately from loss on the network. Use an
+expiring send for real-time payloads. QUIC schedules datagrams under its
+congestion controller with unreliable and unordered delivery.
+
+`sulfur_webtransport_endpoint_create_with_options` configures admission,
+queue limits and deadlines. `max_sessions` in the base configuration is
+required. An option set to zero takes its default. The defaults are 32
+streams per session, 32 KiB per stream direction, 4 MiB of adapter allocations
+per session, 32 MiB per endpoint, and 32 datagrams per queue in each direction.
+The receive buffer minimum is 1 KiB per stream. Retained handles count toward
+the limits. QUIC uses connection and stream receive credit to apply backpressure.
+The session and endpoint byte limits cover adapter allocations. The backend
+also bounds connections and receive credit during establishment.
+
+The default establishment, idle, and graceful shutdown deadlines are 10 s,
+30 s, and 3 s. `sulfur_webtransport_session_shutdown` stops opening streams
+and queuing datagrams while allowing existing streams to finish. Keep driving
+the endpoint through the close handshake or the deadline. A close reason can
+contain up to 508 bytes. The reason from `sulfur_webtransport_session_close_info`
+belongs to the session. Terminal outcomes remain available until destruction.
+Destroy streams before their sessions and sessions before their endpoint for
+individual cleanup. An endpoint also releases any remaining child handles.
+Detach before destroying a borrowed Event Loop. Endpoint destruction on the
+owner thread detaches its socket source and cancels its timer automatically.
 
 Bazel automatically retrieves checksum-pinned Picoquic
 `v2026.12.03.2a8c43f` (including H3zero), Picotls
@@ -2467,33 +2526,16 @@ redistributes the Picoquic and Picotls objects with their original license
 notices. The SDK includes the OpenSSL license for reference and keeps
 OpenSSL code and binaries external.
 
-`bazel test //:webtransport_test` exercises client and server session
-establishment, close, hostname and CA rejection, mismatched server
-credentials, Origin policy, and the default OpenSSL trust-store path. This
-test uses the `openssl` CLI to create local
-certificate fixtures. To verify the installed component, run
+`bazel test //:webtransport_test //:webtransport_audio_test` exercises native
+client and server over loopback, including certificate and Origin policy,
+authorization, flow control, both execution modes, timeouts, and multiplexed
+Opus audio. The tests use the `openssl` CLI to create local certificates.
+Run the headless example with `bazel run //examples:webtransport -- /path/to/ca.pem /path/to/server.pem /path/to/server.key`.
+Use a server certificate valid for `localhost` and append `--events` for
+Event Loop operation. To verify the installed component, run
 `python3 -B tools/distribution/test_distribution.py --webtransport-only --output PATH`.
 Run the same script with `--webtransport-build-isolation` to check a fresh
 Bazel output base for unexpected fetches and linker inputs.
-
-The following transport features remain planned.
-
-| Work item | Planned behavior |
-| --- | --- |
-| Bidirectional streams | Either peer can open a reliable byte stream. Each direction can finish independently, and the receiver can distinguish normal end-of-stream from a reset. |
-| Unidirectional streams | The peer that opens the stream sends, and the other peer receives. Either peer can open a stream. |
-| Datagram communication | Preserve message boundaries and report the session's current outgoing payload limit. Use bounded queues and keep loss and ordering semantics visible to callers. Audio owns Opus packetization and playout. |
-| Event integration | An endpoint can be driven directly or attached to a borrowed Sulfur Event Loop. The loop watches socket readiness and schedules a one-shot timer for the next QUIC deadline. Deliver session and I/O notifications on the owner thread through the existing Event context. |
-| Flow control and backpressure | Use QUIC flow control and bound adapter queues. Report how many stream bytes were accepted and when writes can resume. A full outgoing datagram queue rejects the whole message so callers can drop or retry it. |
-| Session lifecycle | Distinguish connecting, open, closing, and terminal states. Report peer close codes, rejection, timeout, and transport failure. Closing a session ends its streams and preserves the terminal outcome for inspection until destruction. |
-| Network diagnostics | Report the stage and reason for failed connection attempts and session closure. Expose queue pressure and local datagram drops separately from transport loss measurements. Make backend traces opt-in. |
-| Interoperability and performance | Test native client and server over loopback in both drive modes, then test against an independent implementation and a browser. Measure handshake time, stream goodput, datagram latency and drops, and CPU cost under simultaneous stream and datagram load. |
-
-Network I/O runs independently of the audio callback. Event integration
-uses the same endpoint state as direct polling. Readiness notifications
-tell consumers when to drain received data from the endpoint, which owns
-the buffers. Detach the socket source and cancel its timer before freeing
-the endpoint.
 
 Picoquic relies on QUIC connection and stream flow control, with one
 WebTransport session per QUIC connection. Pooling multiple sessions on one
@@ -4806,8 +4848,50 @@ shared Cartesian reference frame in meters. The receiver applies position
 updates at playout and keeps the latest position through packet loss. The
 existing object renderer handles listener-relative placement for speakers
 and headphones. Serialize packet ingestion, playout, and rendering on the
-producer side of the playback queue. WebTransport supplies verified native
-sessions. Datagram I/O for Opus packets is planned.
+producer side of the playback queue.
+
+For WebTransport, link `//:sulfur_audio_opus_webtransport` and include
+`<sulfur/format/audio/opus_webtransport.h>`. The installed SDK component is
+`network-webtransport-audio`. Link `sulfur-network-webtransport-audio` or
+`sulfur-monolithic-network-webtransport-audio` through pkg-config. One bridge
+borrows an open session and a dedicated bidirectional control stream. The
+application opens or accepts that stream, exchanges reliable `OFFER`,
+`ACCEPT`, `REJECT`, and `STOP` records, and decides which track IDs and
+parameters to accept. An offer carries the stream ID, channels, packet
+frame count, positional mode, and voice mode. Echo the accepted parameters
+in `ACCEPT`. `REJECT` and `STOP` identify the affected track. Use `sulfur_audio_opus_webtransport_flush`
+when the control stream becomes writable and before finishing it. The bridge
+can retain one partially queued control record.
+
+Bind one borrowed receiver per negotiated stream ID before accepting the
+offer. Use `sulfur_audio_opus_webtransport_send` or `_capture` with a positive
+packet lifetime in milliseconds. The bridge limits packetization to the
+current datagram limit and drops a packet if the send queue rejects it.
+Use the optional `packet_consumed` result to advance the media timestamp
+once the packet is encoded, including after a queue rejection. A capture
+packet still being assembled keeps its original timestamp across calls.
+On datagram availability, call `sulfur_audio_opus_webtransport_receive`
+to drain a bounded batch. If the batch fills, continue draining or schedule
+another pass. The bridge consumes the session's datagrams, routes
+`SAO1` records to the matching receivers, and supplies their monotonic
+arrival times. It reports unknown, malformed, and rejected packets as
+discarded. On `STOP`, remove the route by binding `NULL` for that ID and
+release the receiver when playout is finished. Unbind before destroying a
+receiver. Destroy the bridge before its borrowed transport handles. Run
+network I/O and packet routing outside the real-time audio callback.
+
+The control stream carries 16-byte big-endian records.
+
+| Byte offset | Field |
+| --- | --- |
+| 0 | Four bytes `SAOC` |
+| 4 | Version byte set to 1 |
+| 5 | Record type, 1 for `OFFER`, 2 for `ACCEPT`, 3 for `REJECT`, 4 for `STOP` |
+| 6 | Flags with bit 0 for positional mono and bit 1 for voice |
+| 7 | Unsigned 8-bit channel count |
+| 8 | Unsigned 32-bit stream ID |
+| 12 | Unsigned 16-bit frames per packet |
+| 14 | Two reserved bytes set to zero |
 
 Each datagram begins with the following big-endian application header.
 

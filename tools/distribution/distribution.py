@@ -123,7 +123,7 @@ class Library:
         if self.subsystem == "monolithic":
             return []
         if self.model == "monolithic":
-            return ["monolithic"]
+            return ["monolithic", *(name for name in LIBRARIES[self.subsystem]["requires"] if name in OPTIONAL)]
         return LIBRARIES[self.subsystem]["requires"]
 
     @property
@@ -191,6 +191,8 @@ def public_headers(config):
     headers = [path.relative_to(ROOT) for path in base.joinpath("sulfur").rglob("*.h")]
     if "network-webtransport" not in config.libraries:
         headers.remove(Path("include/sulfur/webtransport.h"))
+    if "network-webtransport-audio" not in config.libraries:
+        headers.remove(Path("include/sulfur/format/audio/opus_webtransport.h"))
     return sorted(
         headers + [Path("include/sulfur/version_values.h")]
     )
@@ -265,7 +267,7 @@ def pkgconfig(config):
         mono = library is not None and library.model == "monolithic"
         directory = "monolithic/lib" if mono else "lib"
         requirements = [
-            f"sulfur-{dep} = {VERSION}"
+            f"sulfur-{'monolithic-' if mono and dep in OPTIONAL else ''}{dep} = {VERSION}"
             for dep in (library.requires if library else [key for key in PRIMARY if key in config.libraries])
         ]
         values = {

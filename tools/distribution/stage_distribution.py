@@ -29,6 +29,8 @@ def bazel_outputs(config, args):
         labels.add("sdk_python_notices")
     if "network-webtransport" in config.libraries:
         labels.add("sdk_webtransport_headers")
+    if "network-webtransport-audio" in config.libraries:
+        labels.add("sdk_webtransport_audio_headers")
     for library in inventory(config):
         if config.static:
             labels.add(archive_target(library))
@@ -69,7 +71,7 @@ def stage(output, config, execroot, outputs):
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(execroot / source, target)
 
-    for group in ("sdk_headers", "sdk_vulkan_headers", "sdk_webtransport_headers"):
+    for group in ("sdk_headers", "sdk_vulkan_headers", "sdk_webtransport_headers", "sdk_webtransport_audio_headers"):
         for header in outputs.get(group, []):
             copy(header, repository_path(header))
 

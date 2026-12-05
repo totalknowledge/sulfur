@@ -124,11 +124,13 @@ def webtransport_consumers(sdk, temporary):
     source = ROOT / "tests/integration/distribution/webtransport_consumer.c"
     seen = set()
     for library in manifest["libraries"]:
-        if library["subsystem"] != "network-webtransport":
+        component = library["subsystem"]
+        if component not in ("network-webtransport", "network-webtransport-audio"):
             continue
         mono = library["model"] == "monolithic"
         libdir = sdk / ("monolithic/lib" if mono else "lib")
-        package = "sulfur-monolithic-network-webtransport" if mono else "sulfur-network-webtransport"
+        package = f"sulfur-{'monolithic-' if mono else ''}{component}"
+        flags_for_source = ["-DSULFUR_WEBTRANSPORT_TEST_AUDIO"] if component == "network-webtransport-audio" else []
         for static in (False, True):
             if ("static" if static else "shared") not in library:
                 continue
@@ -140,7 +142,7 @@ def webtransport_consumers(sdk, temporary):
                 flags = ["-Wl,--start-group", *flags, "-Wl,--end-group"]
             executable = temporary / "webtransport-consumer"
             run([os.environ.get("CC", "clang"), "-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror",
-                 "-I", sdk / "include", source, "-o", executable,
+                 *flags_for_source, "-I", sdk / "include", source, "-o", executable,
                  f"-Wl,-rpath,{libdir}", f"-Wl,-rpath-link,{libdir}", *flags], env=env)
             loaded = run(["ldd", executable], env=env)
             crypto = re.search(r"^\s*libcrypto\.so\.3 => (\S+)", loaded, re.MULTILINE)
@@ -149,7 +151,7 @@ def webtransport_consumers(sdk, temporary):
             subprocess.run([executable, *arguments], env=env, check=True, timeout=10)
             linkage = "static" if static else "shared"
             seen.add((library["model"], linkage))
-            print(f"PASS: {library['model']} {linkage} WebTransport external consumer with system OpenSSL")
+            print(f"PASS: {library['model']} {linkage} {component} consumer with system OpenSSL")
     require(seen, "SDK contains no WebTransport libraries to exercise")
 
 

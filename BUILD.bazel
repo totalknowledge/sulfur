@@ -1565,12 +1565,24 @@ cc_library(
     hdrs = ["include/sulfur/webtransport.h"],
     includes = ["include"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
-    deps = [":sulfur_status"],
+    deps = [":sulfur_event", ":sulfur_status"],
     implementation_deps = [
         "@sulfur_webtransport_openssl//:crypto",
         "@sulfur_webtransport_picoquic//:picoquic",
     ],
     linkopts = ["-pthread"],
+    tags = ["manual"],
+    target_compatible_with = ["@platforms//os:linux", "@platforms//cpu:x86_64"],
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "sulfur_audio_opus_webtransport",
+    srcs = ["src/format/audio/opus_webtransport.c"],
+    hdrs = ["include/sulfur/format/audio/opus_webtransport.h"],
+    includes = ["include"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    deps = [":sulfur_format_audio_opus", ":sulfur_network_webtransport"],
     tags = ["manual"],
     target_compatible_with = ["@platforms//os:linux", "@platforms//cpu:x86_64"],
     visibility = ["//visibility:public"],
@@ -1599,11 +1611,15 @@ cc_library(
 
 filegroup(
     name = "sdk_headers",
-    srcs = glob(["include/sulfur/**/*.h"], exclude = ["include/sulfur/webtransport.h"]) +
+    srcs = glob(["include/sulfur/**/*.h"], exclude = [
+        "include/sulfur/webtransport.h",
+        "include/sulfur/format/audio/opus_webtransport.h",
+    ]) +
         ["@sulfur_release//:include/sulfur/version_values.h"],
 )
 
 filegroup(name = "sdk_webtransport_headers", srcs = ["include/sulfur/webtransport.h"], tags = ["manual"])
+filegroup(name = "sdk_webtransport_audio_headers", srcs = ["include/sulfur/format/audio/opus_webtransport.h"], tags = ["manual"])
 
 cc_library(
     name = "sdk_worker_headers",
@@ -1614,10 +1630,13 @@ cc_library(
 
 genrule(
     name = "sdk_exports",
-    srcs = [":sdk_headers", ":sdk_webtransport_headers", "src/distribution/core_exports.lds", "src/distribution/libraries.bzl", "MODULE.bazel"],
+    srcs = [":sdk_headers", ":sdk_webtransport_headers", ":sdk_webtransport_audio_headers",
+            "src/distribution/core_exports.lds", "src/distribution/libraries.bzl", "MODULE.bazel"],
     outs = ["sdk_exports.lds"],
     tools = ["tools/distribution/generate_exports.py", "tools/distribution/distribution.py"],
-    cmd = "python3 -B $(location tools/distribution/generate_exports.py) $@ $(location src/distribution/core_exports.lds) $(locations :sdk_headers) $(locations :sdk_webtransport_headers)",
+    cmd = "python3 -B $(location tools/distribution/generate_exports.py) $@ " +
+          "$(location src/distribution/core_exports.lds) $(locations :sdk_headers) " +
+          "$(locations :sdk_webtransport_headers) $(locations :sdk_webtransport_audio_headers)",
 )
 
 [
@@ -1705,6 +1724,17 @@ cc_test(
     data = _WEBTRANSPORT_TEST_CREDENTIALS,
     args = ["$(location :%s)" % file for file in _WEBTRANSPORT_TEST_CREDENTIALS],
     deps = [":sulfur_network_webtransport"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    tags = ["manual"],
+)
+
+cc_test(
+    name = "webtransport_audio_test",
+    srcs = ["//tests/integration:distribution/webtransport_consumer.c"],
+    data = _WEBTRANSPORT_TEST_CREDENTIALS,
+    args = ["$(location :%s)" % file for file in _WEBTRANSPORT_TEST_CREDENTIALS],
+    local_defines = ["SULFUR_WEBTRANSPORT_TEST_AUDIO"],
+    deps = [":sulfur_audio_opus_webtransport"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     tags = ["manual"],
 )
