@@ -1,6 +1,34 @@
 #version 450
 
-#if defined(SULFUR_SHADOW_OPAQUE)
+#if defined(SULFUR_CUSTOM_DRAW) || defined(SULFUR_CUSTOM_POST)
+#ifndef SULFUR_CUSTOM_POST
+layout(location = 0) in vec3 position;
+layout(location = 1) in vec4 vertex_color;
+layout(location = 2) in vec2 vertex_uv;
+layout(location = 0) out vec4 color;
+layout(location = 1) out vec2 uv;
+#endif
+layout(push_constant) uniform Parameters {
+    mat4 transform;
+    vec4 tint;
+    vec4 viewport;
+    vec4 parameters;
+    uvec4 metadata;
+} draw;
+
+void main()
+{
+#ifdef SULFUR_CUSTOM_POST
+    const vec2 positions[3] = vec2[3](vec2(-1.0, -1.0), vec2(3.0, -1.0), vec2(-1.0, 3.0));
+    gl_Position = draw.transform * vec4(positions[gl_VertexIndex], 0.0, 1.0);
+#else
+    gl_Position = draw.transform * vec4(position, 1.0);
+    gl_PointSize = 1.0;
+    color = vertex_color * draw.tint;
+    uv = vertex_uv;
+#endif
+}
+#elif defined(SULFUR_SHADOW_OPAQUE)
 layout(location = 0) in vec3 position;
 layout(push_constant) uniform ShadowParameters {
     mat4 transform;

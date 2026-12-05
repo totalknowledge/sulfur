@@ -1,6 +1,9 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include "examples/graphics/geometry_gallery.h"
+#include "examples/window/managed_vert_spirv.h"
+#include "examples/window/managed_frag_spirv.h"
+#include "examples/window/vulkan_interop_frag_spirv.h"
 
 #include <sulfur/format/x3d_static_scene.h>
 #include <sulfur/graphics_scene.h>
@@ -400,6 +403,102 @@ static void test_runtime_extrusion_render(void **state)
     sulfur_x3d_document_destroy(document);
 }
 
+static void test_managed_shaders(void **state)
+{
+    (void)state;
+    enum { size = 32 };
+    sulfur_graphics_context *context = NULL;
+    sulfur_graphics_target *source = NULL, *destination = NULL;
+    assert_int_equal(sulfur_graphics_context_create(&context), SULFUR_STATUS_SUCCESS);
+    sulfur_status status = sulfur_graphics_offscreen_target_create(context, size, size, &source);
+    if (status == SULFUR_STATUS_NO_PHYSICAL_DEVICES || status == SULFUR_STATUS_NO_VULKAN_IMPLEMENTATION ||
+        status == SULFUR_STATUS_UNSUPPORTED_VULKAN_VERSION) {
+        assert_int_equal(sulfur_graphics_context_destroy(context), SULFUR_STATUS_SUCCESS);
+        skip();
+    }
+    assert_int_equal(status, SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_offscreen_target_create(context, size, size, &destination), SULFUR_STATUS_SUCCESS);
+    sulfur_graphics_shader_desc desc = {
+        .kind = SULFUR_GRAPHICS_SHADER_GEOMETRY,
+        .vertex = {managed_vert_spirv, sizeof(managed_vert_spirv), "missing"},
+        .fragment = {vulkan_interop_frag_spirv, sizeof(vulkan_interop_frag_spirv), NULL},
+    };
+    sulfur_graphics_shader *shader = NULL, *post = NULL;
+    assert_int_equal(sulfur_graphics_shader_create(context, &desc, &shader), SULFUR_STATUS_INVALID_PROGRAM);
+    assert_null(shader);
+    desc.vertex.entry_point = "main";
+    assert_int_equal(sulfur_graphics_shader_create(context, &desc, &shader), SULFUR_STATUS_SUCCESS);
+    desc = (sulfur_graphics_shader_desc){
+        .kind = SULFUR_GRAPHICS_SHADER_POST_PROCESS,
+        .fragment = {managed_frag_spirv, sizeof(managed_frag_spirv), NULL},
+        .texture_count = 2U,
+    };
+    assert_int_equal(sulfur_graphics_shader_create(context, &desc, &post), SULFUR_STATUS_SUCCESS);
+    const uint8_t white[] = {255, 255, 255, 255};
+    sulfur_graphics_texture *gain = NULL, *source_texture = NULL;
+    assert_int_equal(sulfur_graphics_texture_create(context, 1, 1, white, &gain), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_target_get_texture(source, &source_texture), SULFUR_STATUS_SUCCESS);
+    const float vertices[] = {4, 4, 20, 4, 4, 24, 20, 24};
+    const uint32_t indices[] = {0, 1, 2, 2, 1, 3};
+    sulfur_graphics_geometry *geometry = NULL;
+    assert_int_equal(sulfur_graphics_geometry_create(context, &(sulfur_graphics_geometry_desc){
+        .positions = vertices, .position_components = 2, .vertex_count = 4, .indices = indices, .index_count = 6,
+        .topology = SULFUR_GRAPHICS_TRIANGLES,
+    }, &geometry), SULFUR_STATUS_SUCCESS);
+    sulfur_graphics_shader_material material = {
+        .shader = shader, .color = {1, 0, 0, 1}, .inputs.parameters = {6, 0, 0, 0},
+    };
+    assert_int_equal(sulfur_graphics_begin(source, size, size, 1), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_clear(source, (sulfur_graphics_color){0, 0, 0, 1}), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_set_clip(source, 0, 0, 18, size), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_draw_shader(source, geometry, &material), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_shader_destroy(shader), SULFUR_STATUS_RESOURCE_BUSY);
+    const sulfur_graphics_shader_inputs inputs = {.textures = {{.texture = source_texture}, {.texture = gain}}};
+    assert_int_equal(sulfur_graphics_draw_post_process(source, post, &inputs), SULFUR_STATUS_RESOURCE_BUSY);
+    assert_int_equal(sulfur_graphics_end(source), SULFUR_STATUS_SUCCESS);
+    uint8_t pixels[size * size * 4];
+    assert_int_equal(sulfur_graphics_target_read_rgba8(source, pixels, sizeof(pixels)), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(pixels[(12 * size + 6) * 4], 0);
+    assert_int_equal(pixels[(12 * size + 12) * 4], 255);
+    assert_int_equal(pixels[(12 * size + 20) * 4], 0);
+    assert_int_equal(sulfur_graphics_begin(destination, size, size, 1), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_draw_post_process(destination, post, &inputs), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_texture_destroy(gain), SULFUR_STATUS_RESOURCE_BUSY);
+    assert_int_equal(sulfur_graphics_end(destination), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_target_read_rgba8(destination, pixels, sizeof(pixels)), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(pixels[(12 * size + 12) * 4], 0);
+    assert_int_equal(pixels[(12 * size + 12) * 4 + 2], 255);
+    assert_int_equal(pixels[(12 * size + 20) * 4 + 2], 0);
+
+    const sulfur_vec3f positions[] = {{-.5f, -.5f, 0}, {.5f, -.5f, 0}, {-.5f, .5f, 0}, {.5f, .5f, 0}};
+    const sulfur_mesh_section section = {.topology = SULFUR_MESH_TRIANGLES, .index_count = 6, .material = UINT32_MAX};
+    const sulfur_mesh_asset asset = {.positions = positions, .vertex_count = 4, .indices = indices, .index_count = 6,
+        .sections = &section, .section_count = 1};
+    sulfur_graphics_mesh *mesh = NULL;
+    assert_int_equal(sulfur_graphics_mesh_create(context, &asset, &mesh), SULFUR_STATUS_SUCCESS);
+    material.color = (sulfur_graphics_color){0, 1, 0, 1};
+    material.inputs.parameters[0] = 0;
+    assert_int_equal(sulfur_graphics_mesh_set_section_shader(mesh, 0, &material), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_shader_destroy(shader), SULFUR_STATUS_RESOURCE_BUSY);
+    const sulfur_mat4f identity = sulfur_mat4f_identity();
+    const sulfur_graphics_mesh_draw draw = {.model = identity, .view = identity, .projection = identity};
+    assert_int_equal(sulfur_graphics_begin(source, size, size, 1), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_clear(source, (sulfur_graphics_color){0, 0, 0, 1}), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_draw_mesh(source, mesh, &draw), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_end(source), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_target_read_rgba8(source, pixels, sizeof(pixels)), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(pixels[(16 * size + 16) * 4 + 1], 255);
+    assert_int_equal(pixels[(16 * size + 16) * 4], 0);
+    assert_int_equal(sulfur_graphics_mesh_destroy(mesh), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_shader_destroy(shader), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_shader_destroy(post), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_geometry_destroy(geometry), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_texture_destroy(gain), SULFUR_STATUS_SUCCESS);
+    sulfur_graphics_target_destroy(destination);
+    sulfur_graphics_target_destroy(source);
+    assert_int_equal(sulfur_graphics_context_destroy(context), SULFUR_STATUS_SUCCESS);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
@@ -408,6 +507,7 @@ int main(void)
         cmocka_unit_test(test_navigation_resource_reuse_and_switching),
         cmocka_unit_test(test_native_window_if_available),
         cmocka_unit_test(test_runtime_extrusion_render),
+        cmocka_unit_test(test_managed_shaders),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);
 }

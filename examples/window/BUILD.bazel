@@ -14,9 +14,30 @@ load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
             srcs = [":vulkan_interop_%s_spv" % stage],
             outs = ["vulkan_interop_%s_spirv.h" % stage],
             cmd = "xxd -i -n vulkan_interop_%s_spirv $(location :vulkan_interop_%s_spv) | sed -e 's/^unsigned char/alignas(4) static const unsigned char/' -e '/^unsigned int /d' > $@" % (stage, stage),
+            visibility = ["//tests/integration/graphics:__pkg__"],
         ),
     ]
     for stage in ["vert", "frag"]
+]
+
+[
+    [
+        genrule(
+            name = "managed_%s_spv" % stage,
+            srcs = ["vulkan_interop.%s" % stage],
+            outs = ["managed.%s.spv" % stage],
+            tools = ["@vulkan_sdk_tools//:bin/glslc", "@vulkan_sdk_tools//:bin/spirv-val"],
+            cmd = "$(location @vulkan_sdk_tools//:bin/glslc) --target-env=vulkan1.0 -D%s $(location vulkan_interop.%s) -o $@ && $(location @vulkan_sdk_tools//:bin/spirv-val) --target-env vulkan1.0 $@" % (define, stage),
+        ),
+        genrule(
+            name = "managed_%s_embed" % stage,
+            srcs = [":managed_%s_spv" % stage],
+            outs = ["managed_%s_spirv.h" % stage],
+            cmd = "xxd -i -n managed_%s_spirv $(location :managed_%s_spv) | sed -e 's/^unsigned char/alignas(4) static const unsigned char/' -e '/^unsigned int /d' > $@" % (stage, stage),
+            visibility = ["//tests/integration/graphics:__pkg__"],
+        ),
+    ]
+    for stage, define in [("vert", "SULFUR_MANAGED_GEOMETRY"), ("frag", "SULFUR_MANAGED_POST")]
 ]
 
 cc_binary(

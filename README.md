@@ -1285,6 +1285,67 @@ Opaque and masked PBR draws into standard targets support exposure and optional 
 
 Run `bazel run --config=release //examples/graphics:geometry -- --demo materials-pbr` (or use the gallery's **Materials** category button) to open the Wayland gallery. Use `--list` to list all nine demonstrations, **WASD** to orbit, **R/F** for roughness, **M/N** for metallic, **L** for fill lights, **-/=** for exposure, **T** for tone mapping, and **Space** to pause. Pass `--demo materials-traditional` (or `--traditional`) for the traditional and spotlight gallery. Its bottom row includes hard and soft cones, overlapping colored beams, and specular highlights. Add `--headless --frames 3` to render three frames offscreen. Run `bazel run -c opt //benchmarks:obj_benchmark` to measure traditional frame times with different spot counts and PBR frame times with one, four, and sixteen lights for both textured and untextured materials.
 
+### Custom Graphics shaders
+
+Create a shader with `sulfur_graphics_shader_create` after creating the first
+Graphics target. Supply application-authored Vulkan SPIR-V, with `main` as the
+default entry point. Use Bazel's `glslc` and `spirv-val` at build time. Graphics
+checks the module header, instruction boundaries and entry point. The application
+supplies trusted modules validated for the device and the interface below. Keep
+source compilation, general reflection, and X3D shader-node translation outside
+this interface.
+
+Use `sulfur_graphics_draw_shader` for planar geometry and
+`sulfur_graphics_draw_spatial_shader` for geometry with model, view, projection
+and depth state. Set `sulfur_graphics_mesh_set_section_shader` on an uploaded mesh
+to use the same shader material for that section. The override supplies its own
+surface shading. Section culling, depth and transparency ordering use the mesh's
+authored settings. Built-in lighting and shadow passes still use their own shader
+interfaces. A null override removes the local binding, and material variants can
+inherit the base mesh's binding.
+
+Use `sulfur_graphics_draw_post_process` to write into a destination viewport.
+Pass the completed texture of another offscreen target or an ordinary sampled
+texture. Chain effects by alternating between targets. The destination must be
+distinct from the current inputs, and borrowed offscreen textures must be
+reacquired after resize. Geometry blends premultiplied output over the target.
+Post-processing replaces pixels in the current rectangular clip.
+
+Custom geometry vertex inputs use locations 0 through 3 for `vec3` position,
+`vec4` vertex color, `vec2` UV and `vec3` normal. Location 3 is supplied when the
+geometry includes normals. The default geometry vertex shader passes tinted color
+and UV to fragment locations 0 and 1. The default post-process vertex shader
+generates a full-viewport triangle with `gl_VertexIndex`. Fragment shaders write
+color at location 0. Declare one combined `sampler2D` at binding 0 of each set
+from zero through `texture_count - 1`, up to four textures.
+
+Both stages share this 128-byte push-constant layout.
+
+```glsl
+layout(push_constant) uniform SulfurDraw {
+    mat4 transform;
+    vec4 tint;
+    vec4 viewport;
+    vec4 parameters;
+    uvec4 metadata;
+} draw;
+```
+
+`transform` maps geometry into clip space. `viewport` contains the origin and
+dimensions in framebuffer pixels. For full-viewport texture coordinates, use
+`(gl_FragCoord.xy - draw.viewport.xy) / draw.viewport.zw`. `parameters` contains
+four application values. `metadata.x` identifies the target encoding (0 for
+encoded UNORM, 1 for sRGB attachment, 2 for linear HDR), `metadata.y` is a bit
+mask of premultiplied input textures, and `metadata.z` is the texture count.
+Produce premultiplied output using the target's encoding.
+
+Shader creation consumes SPIR-V immediately. Draws copy tint, parameters and
+bindings. Meshes retain attached shader programs and borrow their textures.
+Keep borrowed textures alive while bound. Invalidate retained panes when their
+draw parameters or mesh shader bindings change. Destroy a shader after clearing
+its mesh bindings and dropping retained pane references. Shader layout and Vulkan
+pipeline compatibility follow the [Khronos Vulkan specification](https://docs.vulkan.org/spec/latest/chapters/pipelines.html).
+
 ### Spatial shadows
 
 Create an optional depth atlas with `sulfur_graphics_shadow_atlas_create`. Pass a byte limit to cap the Vulkan depth image allocation, or zero for the device limit. `sulfur_graphics_shadow_atlas_memory` reports its current allocation. Resize the target when more space is needed and reacquire its borrowed texture after a successful resize.

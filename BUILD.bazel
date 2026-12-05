@@ -1432,6 +1432,25 @@ cc_library(
     for mode in range(5)
 ]
 
+[
+    [
+        genrule(
+            name = "graphics_custom_%s_vert_spv" % kind,
+            srcs = ["src/graphics/draw.vert"],
+            outs = ["src/graphics/custom_%s.vert.spv" % kind],
+            tools = ["@vulkan_sdk_tools//:bin/glslc", "@vulkan_sdk_tools//:bin/spirv-val"],
+            cmd = "$(location @vulkan_sdk_tools//:bin/glslc) --target-env=vulkan1.0 -D%s $(location src/graphics/draw.vert) -o $@ && $(location @vulkan_sdk_tools//:bin/spirv-val) --target-env vulkan1.0 $@" % define,
+        ),
+        genrule(
+            name = "graphics_custom_%s_vert_embed" % kind,
+            srcs = [":graphics_custom_%s_vert_spv" % kind],
+            outs = ["src/graphics/custom_%s_vert_spirv.h" % kind],
+            cmd = "xxd -i -n sulfur_graphics_custom_%s_vert_spirv $(location :graphics_custom_%s_vert_spv) | sed -e 's/^unsigned char/alignas(4) static const unsigned char/' -e '/^unsigned int /d' > $@" % (kind, kind),
+        ),
+    ]
+    for kind, define in [("draw", "SULFUR_CUSTOM_DRAW"), ("post", "SULFUR_CUSTOM_POST")]
+]
+
 cc_library(
     name = "sulfur_graphics",
     srcs = ["src/graphics/graphics.c", "src/graphics/text.c", "src/graphics/environment.c", "src/graphics/material.c"] +
@@ -1440,6 +1459,8 @@ cc_library(
         "include/sulfur/graphics.h",
         "src/graphics/graphics_internal.h",
         ":graphics_vert_embed",
+        ":graphics_custom_draw_vert_embed",
+        ":graphics_custom_post_vert_embed",
         ":graphics_frag_embed",
         ":graphics_geometry_vert_embed",
         ":graphics_geometry_frag_embed",

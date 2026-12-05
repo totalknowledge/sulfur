@@ -379,6 +379,8 @@ static void check_graphics(void)
     sulfur_graphics_target *target = NULL;
     unsigned char pixels[4 * 4 * 4] = {0};
     assert(sulfur_graphics_context_create(&graphics) == SULFUR_STATUS_SUCCESS);
+    sulfur_graphics_shader *shader = NULL;
+    assert(sulfur_graphics_shader_create(graphics, NULL, &shader) == SULFUR_STATUS_INVALID_ARGUMENT);
     assert(sulfur_graphics_offscreen_target_create(graphics, 4, 4, &target) == SULFUR_STATUS_SUCCESS);
     assert(sulfur_graphics_begin(target, 4, 4, 1) == SULFUR_STATUS_SUCCESS);
     assert(sulfur_graphics_clear(target, (sulfur_graphics_color){1, 0, 0, 1}) == SULFUR_STATUS_SUCCESS);

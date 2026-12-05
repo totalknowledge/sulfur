@@ -3,7 +3,12 @@ load("@rules_cc//cc:cc_test.bzl", "cc_test")
 
 cc_test(
     name = "geometry_test",
-    srcs = ["geometry_test.c"],
+    srcs = [
+        "geometry_test.c",
+        "//examples/window:managed_frag_embed",
+        "//examples/window:managed_vert_embed",
+        "//examples/window:vulkan_interop_frag_embed",
+    ],
     data = ["//examples/graphics:geometry"],
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     timeout = "long",

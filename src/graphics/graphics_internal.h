@@ -41,6 +41,7 @@ struct sulfur_graphics_context {
     uint32_t geometry_count;
     uint32_t scene_renderer_count;
     uint32_t texture_count;
+    uint32_t shader_count;
     uint64_t resource_revision;
     VkDescriptorSetLayout texture_descriptor_layout;
     VkDescriptorSetLayout material_descriptor_layout;
@@ -213,6 +214,8 @@ enum sulfur_graphics_geometry_pipeline {
 
 struct sulfur_graphics_draw {
     sulfur_graphics_geometry *geometry;
+    sulfur_graphics_shader *shader;
+    sulfur_graphics_shader_inputs shader_inputs;
     sulfur_graphics_record_fn native_record;
     void *native_user;
     sulfur_graphics_texture *texture;
@@ -252,6 +255,14 @@ struct sulfur_graphics_draw {
     sulfur_graphics_environment *environment;
     sulfur_graphics_environment *reflection;
 };
+
+sulfur_status graphics_shader_retain_material(sulfur_graphics_context *context,
+    const sulfur_graphics_shader_material *material);
+void graphics_shader_release_material(const sulfur_graphics_shader_material *material);
+sulfur_status graphics_draw_shader_range(sulfur_graphics_target *target, sulfur_graphics_geometry *geometry,
+    const sulfur_graphics_shader_material *material, sulfur_mat4f model, sulfur_mat4f view,
+    sulfur_mat4f projection, sulfur_graphics_depth_state depth, sulfur_graphics_topology topology,
+    uint32_t first_index, uint32_t index_count);
 
 static inline bool graphics_material_transmits(const sulfur_graphics_lit_material *material)
 {

@@ -6,6 +6,9 @@
 
 #include <time.h>
 
+uint32_t sulfur_spirv_find_entry(const uint32_t *words, size_t word_count,
+    uint32_t execution_model, const char *entry_point);
+
 struct sulfur_compute_program {
     uint64_t id;
     uint32_t *words;

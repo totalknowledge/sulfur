@@ -33,6 +33,7 @@ struct sulfur_graphics_mesh {
     sulfur_graphics_geometry *geometry;
     graphics_mesh_section *sections;
     graphics_mesh_section *backs;
+    sulfur_graphics_shader_material *section_shaders;
     graphics_mesh_order *order;
     sulfur_graphics_texture **images;
     graphics_mesh_reflection *reflections;

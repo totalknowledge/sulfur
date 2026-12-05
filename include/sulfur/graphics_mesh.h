@@ -95,6 +95,8 @@ sulfur_status sulfur_graphics_mesh_update_occurrence_variant(sulfur_graphics_mes
     const sulfur_scene_instance *instance, uint32_t occurrence);
 sulfur_status sulfur_graphics_mesh_get_material(const sulfur_graphics_mesh *mesh, uint32_t section,
     sulfur_graphics_lit_material *material);
+sulfur_status sulfur_graphics_mesh_set_section_shader(sulfur_graphics_mesh *mesh, uint32_t section,
+    const sulfur_graphics_shader_material *material);
 sulfur_status sulfur_graphics_mesh_deformer_create(sulfur_graphics_mesh *mesh,
     const sulfur_scene_mesh *source, uint32_t gpu_vertex_threshold, sulfur_graphics_mesh_deformer **deformer);
 sulfur_status sulfur_graphics_mesh_deformer_update(sulfur_graphics_mesh_deformer *deformer,

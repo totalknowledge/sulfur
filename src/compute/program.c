@@ -34,6 +34,40 @@ bool sulfur_compute_features_supported(sulfur_compute_capabilities required,
            (!required.integer_dot_product || enabled.integer_dot_product);
 }
 
+uint32_t sulfur_spirv_find_entry(const uint32_t *words, size_t word_count,
+    uint32_t execution_model, const char *entry_point)
+{
+    if (word_count < 5U || words[0] != 0x07230203U ||
+        (words[1] & 0x00ff0000U) != 0x00010000U || words[3] == 0U || words[4] != 0U) {
+        return 0U;
+    }
+    size_t length = strlen(entry_point);
+    uint32_t entry = 0U;
+    for (size_t position = 5U; position < word_count;) {
+        const uint32_t count = words[position] >> 16U;
+        const uint32_t opcode = words[position] & 0xffffU;
+        if (count == 0U || count > word_count - position) {
+            return 0U;
+        }
+        if (opcode == 15U) {
+            if (count < 4U || words[position + 2U] >= words[3]) {
+                return 0U;
+            }
+            const char *name = (const char *)&words[position + 3U];
+            const char *end = memchr(name, '\0', (count - 3U) * sizeof(uint32_t));
+            if (end == NULL) {
+                return 0U;
+            }
+            if (words[position + 1U] == execution_model && (size_t)(end - name) == length &&
+                memcmp(name, entry_point, length) == 0) {
+                entry = words[position + 2U];
+            }
+        }
+        position += count;
+    }
+    return entry;
+}
+
 sulfur_status sulfur_compute_program_create(const sulfur_compute_program_desc *desc,
                                              sulfur_compute_program **program)
 {
@@ -90,32 +124,7 @@ sulfur_status sulfur_compute_program_create(const sulfur_compute_program_desc *d
     memcpy(created->words, desc->spirv, desc->spirv_size);
     memcpy(created->entry_point, desc->entry_point, entry_length + 1U);
     created->word_count = desc->spirv_size / sizeof(uint32_t);
-    if (created->words[0] != 0x07230203U ||
-        (created->words[1] & 0x00FF0000U) != 0x00010000U ||
-        created->words[4] != 0U) {
-        sulfur_compute_program_destroy(created);
-        return SULFUR_STATUS_INVALID_PROGRAM;
-    }
-
-    uint32_t entry_id = 0U;
-    for (size_t position = 5U; position < created->word_count; ) {
-        const uint32_t count = created->words[position] >> 16U;
-        const uint32_t opcode = created->words[position] & 0xFFFFU;
-        if (count == 0U || count > created->word_count - position) {
-            sulfur_compute_program_destroy(created);
-            return SULFUR_STATUS_INVALID_PROGRAM;
-        }
-        if (opcode == 15U && count >= 4U && created->words[position + 1U] == 5U) {
-            const char *name = (const char *)&created->words[position + 3U];
-            const size_t available = (size_t)(count - 3U) * sizeof(uint32_t);
-            const char *end = memchr(name, '\0', available);
-            if (end != NULL && (size_t)(end - name) == entry_length &&
-                memcmp(name, desc->entry_point, entry_length) == 0) {
-                entry_id = created->words[position + 2U];
-            }
-        }
-        position += count;
-    }
+    const uint32_t entry_id = sulfur_spirv_find_entry(created->words, created->word_count, 5U, desc->entry_point);
     bool local_size_found = false;
     for (size_t position = 5U; entry_id != 0U && position < created->word_count; ) {
         const uint32_t count = created->words[position] >> 16U;

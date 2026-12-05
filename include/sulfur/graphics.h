@@ -18,6 +18,7 @@ typedef struct sulfur_graphics_context sulfur_graphics_context;
 typedef struct sulfur_graphics_target sulfur_graphics_target;
 typedef struct sulfur_graphics_geometry sulfur_graphics_geometry;
 typedef struct sulfur_graphics_texture sulfur_graphics_texture;
+typedef struct sulfur_graphics_shader sulfur_graphics_shader;
 typedef struct sulfur_graphics_sprite_geometry sulfur_graphics_sprite_geometry;
 typedef struct sulfur_graphics_font sulfur_graphics_font;
 typedef struct sulfur_graphics_environment sulfur_graphics_environment;
@@ -508,6 +509,48 @@ typedef struct sulfur_graphics_filter_desc {
     const float *params;
     size_t param_count;
 } sulfur_graphics_filter_desc;
+
+enum { SULFUR_GRAPHICS_SHADER_TEXTURES = 4 };
+
+typedef struct sulfur_graphics_spirv {
+    const void *bytes;
+    size_t size;
+    const char *entry_point;
+} sulfur_graphics_spirv;
+
+typedef enum sulfur_graphics_shader_kind {
+    SULFUR_GRAPHICS_SHADER_GEOMETRY,
+    SULFUR_GRAPHICS_SHADER_POST_PROCESS,
+} sulfur_graphics_shader_kind;
+
+typedef struct sulfur_graphics_shader_desc {
+    sulfur_graphics_shader_kind kind;
+    sulfur_graphics_spirv vertex;
+    sulfur_graphics_spirv fragment;
+    uint32_t texture_count;
+} sulfur_graphics_shader_desc;
+
+typedef struct sulfur_graphics_shader_inputs {
+    sulfur_graphics_material_map textures[SULFUR_GRAPHICS_SHADER_TEXTURES];
+    float parameters[4];
+} sulfur_graphics_shader_inputs;
+
+typedef struct sulfur_graphics_shader_material {
+    sulfur_graphics_shader *shader;
+    sulfur_graphics_color color;
+    sulfur_graphics_shader_inputs inputs;
+} sulfur_graphics_shader_material;
+
+sulfur_status sulfur_graphics_shader_create(sulfur_graphics_context *context,
+    const sulfur_graphics_shader_desc *desc, sulfur_graphics_shader **shader);
+sulfur_status sulfur_graphics_shader_destroy(sulfur_graphics_shader *shader);
+sulfur_status sulfur_graphics_draw_shader(sulfur_graphics_target *target, sulfur_graphics_geometry *geometry,
+    const sulfur_graphics_shader_material *material);
+sulfur_status sulfur_graphics_draw_spatial_shader(sulfur_graphics_target *target, sulfur_graphics_geometry *geometry,
+    const sulfur_graphics_shader_material *material, sulfur_mat4f model, sulfur_mat4f view,
+    sulfur_mat4f projection, sulfur_graphics_depth_state depth);
+sulfur_status sulfur_graphics_draw_post_process(sulfur_graphics_target *target, sulfur_graphics_shader *shader,
+    const sulfur_graphics_shader_inputs *inputs);
 
 typedef struct sulfur_graphics_native {
     VkInstance instance;

@@ -783,8 +783,21 @@ static sulfur_status prepare_back(sulfur_graphics_mesh *mesh, const sulfur_mesh_
     return SULFUR_STATUS_SUCCESS;
 }
 
+static void release_section_shaders(sulfur_graphics_mesh *mesh)
+{
+    if (mesh->section_shaders == NULL) {
+        return;
+    }
+    for (uint32_t i = 0U; i < mesh->section_count; ++i) {
+        graphics_shader_release_material(&mesh->section_shaders[i]);
+    }
+    free(mesh->section_shaders);
+    mesh->section_shaders = NULL;
+}
+
 static void release_mesh(sulfur_graphics_mesh *mesh)
 {
+    release_section_shaders(mesh);
     release_replacement_textures(mesh);
     if (mesh->base != NULL) {
         --mesh->base->variants;
@@ -1099,6 +1112,7 @@ sulfur_status sulfur_graphics_mesh_update_attributes(sulfur_graphics_mesh *mesh,
         geometry = mesh->geometry = replacement;
         mesh->source_indices = asset->indices;
         if (layout_changed) {
+            release_section_shaders(mesh);
             release_mesh_sections(mesh);
             mesh->sections = sections.sections;
             mesh->section_count = sections.section_count;
@@ -1392,6 +1406,45 @@ sulfur_status sulfur_graphics_mesh_get_material(const sulfur_graphics_mesh *mesh
     return SULFUR_STATUS_SUCCESS;
 }
 
+sulfur_status sulfur_graphics_mesh_set_section_shader(sulfur_graphics_mesh *mesh, uint32_t section,
+    const sulfur_graphics_shader_material *material)
+{
+    if (mesh == NULL || section >= mesh->section_count) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (material == NULL) {
+        if (mesh->section_shaders != NULL) {
+            graphics_shader_release_material(&mesh->section_shaders[section]);
+            mesh->section_shaders[section] = (sulfur_graphics_shader_material){0};
+        }
+        return SULFUR_STATUS_SUCCESS;
+    }
+    sulfur_status status = graphics_shader_retain_material(mesh->context, material);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    if (mesh->section_shaders == NULL) {
+        mesh->section_shaders = calloc(mesh->section_count, sizeof(*mesh->section_shaders));
+        if (mesh->section_shaders == NULL) {
+            graphics_shader_release_material(material);
+            return SULFUR_STATUS_ALLOCATION_FAILED;
+        }
+    }
+    graphics_shader_release_material(&mesh->section_shaders[section]);
+    mesh->section_shaders[section] = *material;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static const sulfur_graphics_shader_material *section_shader(const sulfur_graphics_mesh *mesh, uint32_t section)
+{
+    for (; mesh != NULL && section < mesh->section_count; mesh = mesh->base) {
+        if (mesh->section_shaders != NULL && mesh->section_shaders[section].shader != NULL) {
+            return &mesh->section_shaders[section];
+        }
+    }
+    return NULL;
+}
+
 static int compare_depth(const void *left, const void *right)
 {
     const graphics_mesh_order *a = left, *b = right;
@@ -1403,7 +1456,8 @@ static int compare_depth(const void *left, const void *right)
 }
 
 static sulfur_status draw_section(sulfur_graphics_target *target, sulfur_graphics_geometry *geometry,
-    const graphics_mesh_section *section, const sulfur_graphics_mesh_draw *draw, bool split, bool back)
+    const graphics_mesh_section *section, const sulfur_graphics_shader_material *shader,
+    const sulfur_graphics_mesh_draw *draw, bool split, bool back)
 {
     sulfur_graphics_lit_material lit_material = section->material;
     sulfur_graphics_material *material = &lit_material.surface;
@@ -1458,7 +1512,10 @@ static sulfur_status draw_section(sulfur_graphics_target *target, sulfur_graphic
     }
     const size_t first_draw = target->draw_count;
     sulfur_status status;
-    if ((material->shading != SULFUR_GRAPHICS_SHADING_UNLIT &&
+    if (shader != NULL) {
+        status = graphics_draw_shader_range(target, geometry, shader, draw->model, draw->view, draw->projection,
+            depth, section->topology, section->first_index, section->index_count);
+    } else if ((material->shading != SULFUR_GRAPHICS_SHADING_UNLIT &&
         (material->shading == SULFUR_GRAPHICS_SHADING_PBR || draw->lighting != NULL)) ||
         (draw->lighting != NULL && draw->lighting->fog != NULL)) {
         const sulfur_graphics_lighting lighting = {
@@ -1487,7 +1544,7 @@ sulfur_status sulfur_graphics_mesh_draw_section(sulfur_graphics_target *target, 
         sulfur_deformer_draw_geometry(draw->deformer,mesh);
     const graphics_mesh_section *inside = sulfur_graphics_mesh_back(mesh, section);
     const graphics_mesh_section *surface = back ? inside : &mesh->sections[section];
-    return geometry != NULL && surface != NULL ? draw_section(target, geometry, surface, draw, inside != NULL, back) :
+    return geometry != NULL && surface != NULL ? draw_section(target, geometry, surface, section_shader(mesh, section), draw, inside != NULL, back) :
         SULFUR_STATUS_INVALID_ARGUMENT;
 }
 
@@ -1568,10 +1625,11 @@ sulfur_status sulfur_graphics_draw_mesh(sulfur_graphics_target *target,
             const graphics_mesh_section *sides[] = {&mesh->sections[i], sulfur_graphics_mesh_back(mesh, i)};
             for (unsigned side = 0; side < 2 && sides[side] != NULL && status == SULFUR_STATUS_SUCCESS; ++side) {
                 if (sides[side]->material.surface.coverage == SULFUR_GRAPHICS_COVERAGE_BLENDED) continue;
-                const bool transmission = !draw->unlit && graphics_material_transmits(&sides[side]->material);
+                const sulfur_graphics_shader_material *shader = section_shader(mesh, i);
+                const bool transmission = shader == NULL && !draw->unlit && graphics_material_transmits(&sides[side]->material);
                 has_transmission |= transmission;
                 if (transmission == (pass != 0U)) {
-                    status = draw_section(target, geometry, sides[side], draw, sides[1] != NULL, side != 0);
+                    status = draw_section(target, geometry, sides[side], shader, draw, sides[1] != NULL, side != 0);
                 }
             }
         }
@@ -1579,8 +1637,8 @@ sulfur_status sulfur_graphics_draw_mesh(sulfur_graphics_target *target,
     for (size_t i = 0; i < mesh->blended_count && status == SULFUR_STATUS_SUCCESS; ++i) {
         const graphics_mesh_order item = mesh->order[i];
         const graphics_mesh_section *back = sulfur_graphics_mesh_back(mesh, item.index);
-        status = draw_section(target, geometry, item.back ? back : &mesh->sections[item.index], draw,
-            back != NULL, item.back);
+        status = draw_section(target, geometry, item.back ? back : &mesh->sections[item.index],
+            section_shader(mesh, item.index), draw, back != NULL, item.back);
     }
     if (status != SULFUR_STATUS_SUCCESS) {
         sulfur_graphics_release_draws_from(target, first_draw);
@@ -1600,19 +1658,23 @@ sulfur_status sulfur_graphics_draw_mesh_instances(sulfur_graphics_target *target
     }
     const size_t first_draw = target->draw_count, first_aux = target->aux_count;
     sulfur_status status = SULFUR_STATUS_SUCCESS;
+    bool custom_shader = false;
+    for (uint32_t i = 0; !custom_shader && i < mesh->section_count; ++i) {
+        custom_shader = section_shader(mesh, i) != NULL;
+    }
     uint32_t first = 0;
     while (first < count && status == SULFUR_STATUS_SUCCESS) {
         sulfur_graphics_mesh_draw instance = *draw;
         instance.model = models[first];
         instance.depth = sulfur_graphics_mesh_transform_depth(instance.model, draw->depth);
         uint32_t end = first + 1;
-        while (end < count && sulfur_graphics_mesh_transform_depth(models[end], draw->depth).clockwise_front ==
+        while (!custom_shader && end < count && sulfur_graphics_mesh_transform_depth(models[end], draw->depth).clockwise_front ==
             instance.depth.clockwise_front) {
             ++end;
         }
         const size_t batch_start = target->draw_count;
         status = sulfur_graphics_draw_mesh(target, mesh, &instance);
-        if (status == SULFUR_STATUS_SUCCESS) {
+        if (status == SULFUR_STATUS_SUCCESS && !custom_shader) {
             status = sulfur_graphics_draw_instances(target, batch_start, models + first, end - first,
                 draw->view, draw->projection);
         }

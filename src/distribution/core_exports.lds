@@ -128,6 +128,7 @@
     sulfur_svg_viewbox_transform;
     sulfur_svg_viewport_diag;
     sulfur_vk_status;
+    sulfur_spirv_find_entry;
     sulfur_window_pane_cursor;
     svg_build_gradient_desc;
     svg_grad_attr;
