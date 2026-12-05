@@ -270,7 +270,7 @@ static void test_measure_accessibility_and_skins(void **state)
         SULFUR_UI_CHECKBOX_INDICATOR, SULFUR_UI_CHECKBOX_CHECKED,
         SULFUR_UI_CHECKBOX_NORMAL, markup, sizeof(markup) - 1U, NULL,
         SULFUR_UI_SKIN_CONTAIN, (sulfur_ui_insets){0}), SULFUR_STATUS_SUCCESS);
-    assert_int_equal(test->checkbox->skin_count, 1U);
+    assert_int_equal(test->checkbox->skins.count, 1U);
     assert_int_equal(sulfur_ui_checkbox_set_skin_svg(test->checkbox,
         SULFUR_UI_CHECKBOX_INDICATOR, SULFUR_UI_CHECKBOX_CHECKED,
         SULFUR_UI_CHECKBOX_NORMAL, NULL, NULL,

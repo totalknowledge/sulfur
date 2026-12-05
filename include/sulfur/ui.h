@@ -6,8 +6,15 @@
 #include <sulfur/ui/theme.h>
 #include <sulfur/ui/button.h>
 #include <sulfur/ui/checkbox.h>
+#include <sulfur/ui/selection_group.h>
+#include <sulfur/ui/radio_button.h>
+#include <sulfur/ui/switch.h>
 #include <sulfur/ui/slider.h>
 #include <sulfur/ui/modal.h>
+#include <sulfur/ui/dropdown.h>
+#include <sulfur/ui/pane_decorations.h>
+#include <sulfur/ui/collection.h>
+#include <sulfur/ui/progress.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -25,6 +32,8 @@ typedef enum sulfur_ui_event_kind {
     SULFUR_UI_FOCUS_GAINED,
     SULFUR_UI_FOCUS_LOST,
     SULFUR_UI_SELECTED_CHANGED,
+    SULFUR_UI_TEXT_CHANGED,
+    SULFUR_UI_TEXT_SELECTION_CHANGED,
 } sulfur_ui_event_kind;
 
 typedef struct sulfur_ui_event {
@@ -62,6 +71,8 @@ typedef struct sulfur_ui_input_bindings {
     uint32_t slider_decrease;
     uint32_t slider_page_increase;
     uint32_t slider_page_decrease;
+    uint32_t controller_selection_next;
+    uint32_t controller_selection_previous;
 } sulfur_ui_input_bindings;
 
 typedef struct sulfur_ui_config {
@@ -87,6 +98,7 @@ void sulfur_ui_context_destroy(sulfur_ui_context *context);
 sulfur_status sulfur_ui_set_region(sulfur_ui_context *context,
     uint64_t window_id, double x, double y, double width, double height);
 sulfur_status sulfur_ui_set_theme(sulfur_ui_context *context, sulfur_ui_theme theme);
+sulfur_status sulfur_ui_set_animations_enabled(sulfur_ui_context *context, bool enabled);
 sulfur_status sulfur_ui_set_graphics(sulfur_ui_context *context,
                                      sulfur_graphics_context *graphics);
 sulfur_status sulfur_ui_handle_input(sulfur_ui_context *context,

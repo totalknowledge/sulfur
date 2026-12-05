@@ -43,6 +43,8 @@ typedef enum sulfur_ui_modal_close_reason {
     SULFUR_UI_MODAL_CLOSED_CONTROLLER,
     SULFUR_UI_MODAL_CLOSED_PARENT,
     SULFUR_UI_MODAL_CLOSED_OWNER,
+    SULFUR_UI_MODAL_CLOSED_TIMEOUT,
+    SULFUR_UI_MODAL_CLOSED_ACTION,
 } sulfur_ui_modal_close_reason;
 
 typedef enum sulfur_ui_modal_event_kind {
@@ -93,6 +95,61 @@ typedef struct sulfur_ui_modal_boundary_behavior {
 
 typedef void (*sulfur_ui_modal_render_fn)(sulfur_ui_modal *modal,
     sulfur_graphics_target *target, double scale, void *user);
+
+typedef enum sulfur_ui_modal_variant {
+    SULFUR_UI_MODAL_TOOLTIP,
+    SULFUR_UI_MODAL_DIALOG,
+    SULFUR_UI_MODAL_CARD,
+    SULFUR_UI_MODAL_POPOVER,
+    SULFUR_UI_MODAL_NOTIFICATION,
+} sulfur_ui_modal_variant;
+
+typedef enum sulfur_ui_modal_tone {
+    SULFUR_UI_MODAL_INFORMATION,
+    SULFUR_UI_MODAL_SUCCESS,
+    SULFUR_UI_MODAL_WARNING,
+    SULFUR_UI_MODAL_ERROR,
+    SULFUR_UI_MODAL_CONFIRMATION,
+} sulfur_ui_modal_tone;
+
+enum {
+    SULFUR_UI_MODAL_ON_HOVER = 1U << 0,
+    SULFUR_UI_MODAL_ON_FOCUS = 1U << 1,
+    SULFUR_UI_MODAL_ON_CLICK = 1U << 2,
+};
+
+typedef struct sulfur_ui_modal_variant_config {
+    sulfur_ui_modal_variant variant;
+    sulfur_ui_modal_tone tone;
+    uint32_t activation;
+    const char *title;
+    const char *text;
+    const sulfur_svg *icon;
+    sulfur_graphics_texture *image;
+    sulfur_graphics_image_region image_region;
+    uint64_t open_delay_ns, close_delay_ns, timeout_ns, animation_ns;
+    bool blocking, acquire_focus, dim_background, outside_press;
+    bool follow_pointer, anchor_indicator, pause_on_hover, stack_notifications;
+    bool close_button, draggable, resizable;
+} sulfur_ui_modal_variant_config;
+
+typedef struct sulfur_ui_modal_result_event {
+    uint64_t context_id, modal_id, action_id;
+    sulfur_ui_modal_close_reason reason;
+} sulfur_ui_modal_result_event;
+
+extern const sulfur_event_type sulfur_ui_modal_result_event_type;
+
+sulfur_status sulfur_ui_modal_configure(sulfur_ui_modal *modal, const sulfur_ui_modal_variant_config *config);
+void sulfur_ui_modal_dialog_config_default(sulfur_ui_modal_tone tone, sulfur_ui_modal_variant_config *config);
+sulfur_status sulfur_ui_modal_get_regions(sulfur_ui_modal *modal,
+    sulfur_pane **header, sulfur_pane **body, sulfur_pane **footer);
+sulfur_status sulfur_ui_modal_add_action(sulfur_ui_modal *modal, uint64_t id, const char *label,
+    bool default_action, bool cancel, bool closes, sulfur_ui_control **control);
+sulfur_status sulfur_ui_modal_set_anchor_pane(sulfur_ui_modal *modal, sulfur_pane *pane,
+    sulfur_ui_modal_side side, sulfur_ui_modal_alignment alignment, double spacing);
+sulfur_status sulfur_ui_card_configure(sulfur_pane *pane, sulfur_pane *header, sulfur_pane *body,
+    sulfur_pane *footer, const sulfur_ui_modal_appearance *appearance);
 
 sulfur_status sulfur_ui_modal_create(sulfur_ui_context *context,
                                      sulfur_ui_modal **modal);

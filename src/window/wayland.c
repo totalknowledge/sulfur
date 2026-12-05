@@ -1413,6 +1413,19 @@ static void update_hover(struct sulfur_wayland_context *context)
     }
 }
 
+void sulfur_window_pane_cursor(sulfur_pane *pane, bool horizontal, bool active)
+{
+    if (pane == NULL || pane->window == NULL || pane->window->context == NULL) {
+        return;
+    }
+    struct sulfur_wayland_context *native = pane->window->context->native;
+    if (native != NULL && native->cursor_device != NULL && native->pointer_content_window == pane->window) {
+        uint32_t shape = !active ? WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_DEFAULT
+            : horizontal ? WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_EW_RESIZE : WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_NS_RESIZE;
+        wp_cursor_shape_device_v1_set_shape(native->cursor_device, native->pointer_serial, shape);
+    }
+}
+
 static void pointer_enter(void *data, struct wl_pointer *pointer, uint32_t serial,
                           struct wl_surface *surface, wl_fixed_t x, wl_fixed_t y)
 {
@@ -3091,7 +3104,9 @@ sulfur_status sulfur_pane_frame_end(sulfur_pane *pane)
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     if (pane->virtual_target != NULL) {
-        return sulfur_graphics_end(pane->virtual_target);
+        sulfur_status decoration = sulfur_pane_render_decoration(pane, pane->virtual_target, 1.0);
+        sulfur_status end = sulfur_graphics_end(pane->virtual_target);
+        return decoration == SULFUR_STATUS_SUCCESS ? end : decoration;
     }
     if (pane->window == NULL || pane->window->native == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
@@ -3099,6 +3114,12 @@ sulfur_status sulfur_pane_frame_end(sulfur_pane *pane)
     if (pane->buffered || pane->policy_buffered) {
         if (pane->buffer_target == NULL || !pane->buffer_target->frame_active) {
             return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+        sulfur_status decoration = sulfur_pane_render_decoration(pane, pane->buffer_target,
+            pane->window->confirmed.display_scale);
+        if (decoration != SULFUR_STATUS_SUCCESS) {
+            sulfur_graphics_target_cancel_frame(pane->buffer_target);
+            return decoration;
         }
         uint64_t cost = pane->buffer_target->primitive_count +
             pane->buffer_target->draw_count * 8U +
@@ -3121,7 +3142,14 @@ sulfur_status sulfur_pane_frame_end(sulfur_pane *pane)
     struct sulfur_wayland_window *native = pane->window->native;
     sulfur_graphics_target *content = native->client_decoration
         ? native->graphics_content_target : native->graphics_target;
+    sulfur_status decoration = content != NULL && content->active_pane == pane
+        ? sulfur_pane_render_decoration(pane, content, pane->window->confirmed.display_scale)
+        : SULFUR_STATUS_SUCCESS;
     sulfur_status status = sulfur_graphics_pane_end(content, pane);
+    if (decoration != SULFUR_STATUS_SUCCESS) {
+        (void)sulfur_pane_invalidate(pane);
+        return decoration;
+    }
     if (status != SULFUR_STATUS_SUCCESS) {
         return status;
     }

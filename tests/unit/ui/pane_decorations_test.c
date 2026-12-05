@@ -1,0 +1,354 @@
+#include <stdarg.h>
+#include <stddef.h>
+#include <setjmp.h>
+#include <cmocka.h>
+
+#include "ui/ui_internal.h"
+
+#include <linux/input-event-codes.h>
+
+typedef struct fixture {
+    sulfur_event_context *events;
+    sulfur_ui_context *ui;
+    sulfur_ui_pane_event last;
+    size_t counts[5];
+    size_t generic_selection_events;
+} fixture;
+
+static sulfur_event_flow on_pane(const void *payload, void *user)
+{
+    fixture *test = user;
+    test->last = *(const sulfur_ui_pane_event *)payload;
+    ++test->counts[test->last.kind];
+    return SULFUR_EVENT_CONTINUE;
+}
+
+static sulfur_event_flow on_generic_selection(const void *payload, void *user)
+{
+    (void)payload;
+    fixture *test = user;
+    ++test->generic_selection_events;
+    return SULFUR_EVENT_CONTINUE;
+}
+
+static void prepare(fixture *test)
+{
+    assert_int_equal(sulfur_event_context_create(NULL, &test->events), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_context_create(&(sulfur_ui_config){
+        .events = test->events, .context_id = 42U, .width = 500, .height = 320,
+    }, &test->ui), SULFUR_STATUS_SUCCESS);
+    sulfur_event_subscription subscription;
+    assert_int_equal(sulfur_event_on(test->events, &sulfur_ui_pane_event_type, 0, on_pane, test, &subscription),
+        SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_event_on(test->events, &sulfur_ui_selection_event_type, 0, on_generic_selection, test,
+        &subscription), SULFUR_STATUS_SUCCESS);
+}
+
+static void cleanup(fixture *test)
+{
+    sulfur_ui_context_destroy(test->ui);
+    sulfur_event_context_destroy(test->events);
+}
+
+static sulfur_pane *pane(void)
+{
+    sulfur_pane *created = NULL;
+    assert_int_equal(sulfur_pane_create_detached(&created), SULFUR_STATUS_SUCCESS);
+    return created;
+}
+
+static void send(fixture *test, sulfur_input_event_kind kind, uint32_t code, double x, double y)
+{
+    bool handled;
+    assert_int_equal(sulfur_ui_handle_input(test->ui, &(sulfur_input_event){
+        .kind = kind, .control_index = code, .x = x, .y = y, .contact_id = 4U, .monotonic_ns = 80000000U,
+    }, &handled), SULFUR_STATUS_SUCCESS);
+}
+
+static void flush(fixture *test)
+{
+    assert_int_equal(sulfur_event_dispatch(test->events, 0U, NULL), SULFUR_STATUS_SUCCESS);
+}
+
+static sulfur_layout_rect bounds(sulfur_pane *pane, bool content)
+{
+    sulfur_layout_rect rect;
+    assert_int_equal(sulfur_pane_get_layout_bounds(pane, content ? NULL : &rect, content ? &rect : NULL),
+        SULFUR_STATUS_SUCCESS);
+    return rect;
+}
+
+static void tabs_select_layout_and_ownership(void **state)
+{
+    (void)state;
+    fixture test = {0};
+    prepare(&test);
+    sulfur_pane *root = pane();
+    sulfur_pane *panels[3] = {pane(), pane(), pane()};
+    sulfur_ui_tabs *tabs = NULL;
+    assert_int_equal(sulfur_pane_set_layout(root, &(sulfur_pane_layout){
+        .padding = {4, 3, 4, 3}, .border = {1, 1, 1, 1}, .overflow = SULFUR_LAYOUT_CLIP,
+    }), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_tabs_create(test.ui, root, &(sulfur_ui_tabs_config){
+        .edge = SULFUR_UI_PANE_TOP, .strip_size = 30.0, .tab_length = 90.0,
+    }, &tabs), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_tabs_insert(tabs, panels[0], 0U,
+        &(sulfur_ui_tab_config){.label = "First", .closable = true}), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_tabs_insert(tabs, panels[1], 1U,
+        &(sulfur_ui_tab_config){.label = "Disabled", .disabled = true}), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_tabs_insert(tabs, panels[2], 2U,
+        &(sulfur_ui_tab_config){.label = "Third"}), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_pane_arrange(root, (sulfur_layout_rect){8, 10, 190, 160}), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_tabs_selected(tabs), sulfur_pane_id(panels[0]));
+    assert_true(sulfur_pane_layout_visible(panels[0]));
+    assert_false(sulfur_pane_layout_visible(panels[2]));
+    assert_float_equal(bounds(root, true).y, 44.0, 0.001);
+    assert_float_equal(bounds(panels[0], false).height, 122.0, 0.001);
+    sulfur_ui_control *first = sulfur_ui_tabs_control(tabs, sulfur_pane_id(panels[0]));
+    assert_int_equal(sulfur_ui_focus_control(test.ui, first, true), SULFUR_STATUS_SUCCESS);
+    send(&test, SULFUR_INPUT_KEY_PRESSED, KEY_DELETE, 0, 0);
+    flush(&test);
+    assert_int_equal(test.counts[SULFUR_UI_TAB_CLOSE_REQUESTED], 1U);
+    assert_int_equal(test.last.first_pane_id, sulfur_pane_id(panels[0]));
+    assert_int_equal(sulfur_ui_tabs_count(tabs), 3U);
+    send(&test, SULFUR_INPUT_KEY_PRESSED, KEY_RIGHT, 0, 0);
+    assert_int_equal(sulfur_ui_tabs_selected(tabs), sulfur_pane_id(panels[2]));
+    assert_false(sulfur_pane_layout_visible(panels[0]));
+    sulfur_ui_rect tab_bounds;
+    assert_int_equal(sulfur_ui_control_get_bounds(sulfur_ui_tabs_control(tabs, sulfur_pane_id(panels[2])),
+        &tab_bounds), SULFUR_STATUS_SUCCESS);
+    assert_true(tab_bounds.x + tab_bounds.width <= 194.0);
+    assert_int_equal(sulfur_ui_tabs_move(tabs, sulfur_pane_id(panels[2]), 0U), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_tabs_select(tabs, sulfur_pane_id(panels[2])), SULFUR_STATUS_SUCCESS);
+    flush(&test);
+    assert_int_equal(test.counts[SULFUR_UI_TAB_SELECTED], 2U);
+    assert_int_equal(test.counts[SULFUR_UI_TAB_REORDERED], 1U);
+    assert_int_equal(test.generic_selection_events, 0U);
+    sulfur_pane_destroy(panels[2]);
+    assert_int_equal(sulfur_ui_tabs_count(tabs), 2U);
+    assert_int_equal(sulfur_ui_tabs_selected(tabs), sulfur_pane_id(panels[0]));
+    sulfur_ui_tabs_destroy(tabs);
+    assert_null(sulfur_pane_get_parent(panels[0]));
+    assert_true(sulfur_pane_layout_visible(panels[1]));
+    assert_float_equal(bounds(root, true).y, 14.0, 0.001);
+    sulfur_pane_destroy(root);
+    sulfur_pane_destroy(panels[0]);
+    sulfur_pane_destroy(panels[1]);
+    cleanup(&test);
+}
+
+static void splitter_constraints_preview_and_removal(void **state)
+{
+    (void)state;
+    fixture test = {0};
+    prepare(&test);
+    sulfur_pane *root = pane(), *first = pane(), *second = pane(), *other = pane();
+    assert_int_equal(sulfur_pane_set_layout(root, &(sulfur_pane_layout){.mode = SULFUR_PANE_LAYOUT_ROW}),
+        SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_pane_set_layout(first, &(sulfur_pane_layout){.min_width = 45, .max_width = 140}),
+        SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_pane_set_layout(second, &(sulfur_pane_layout){.min_width = 55}),
+        SULFUR_STATUS_SUCCESS);
+    sulfur_layout_item fill = {.width = {SULFUR_LAYOUT_SIZE_FILL, 1}, .height = {SULFUR_LAYOUT_SIZE_FILL, 1}};
+    assert_int_equal(sulfur_pane_insert_pane(root, first, 0U, &fill), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_pane_insert_pane(root, second, 1U, &fill), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_pane_insert_pane(root, other, 2U, &fill), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_pane_arrange(root, (sulfur_layout_rect){0, 0, 306, 90}), SULFUR_STATUS_SUCCESS);
+    sulfur_ui_splitter *split = NULL;
+    assert_int_equal(sulfur_ui_splitter_create(test.ui, first, second, &(sulfur_ui_splitter_config){
+        .thickness = 6, .hit_size = 16, .keyboard_step = 10, .preview = true, .collapsible = true, .resettable = true,
+    }, &split), SULFUR_STATUS_SUCCESS);
+    sulfur_ui_rect divider;
+    assert_int_equal(sulfur_ui_control_get_bounds(sulfur_ui_splitter_control(split), &divider), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(divider.x, 100.0, 0.001);
+    double x = divider.x - 2.0;
+    send(&test, SULFUR_INPUT_POINTER_MOVED, 0U, x, 40);
+    send(&test, SULFUR_INPUT_BUTTON_PRESSED, BTN_LEFT, x, 40);
+    send(&test, SULFUR_INPUT_POINTER_MOVED, 0U, x + 25.0, 40);
+    assert_float_equal(bounds(first, false).width, 100.0, 0.001);
+    send(&test, SULFUR_INPUT_BUTTON_RELEASED, BTN_LEFT, x + 25.0, 40);
+    assert_float_equal(bounds(first, false).width, 125.0, 0.001);
+    assert_float_equal(bounds(other, false).width, 100.0, 0.001);
+    flush(&test);
+    assert_int_equal(test.counts[SULFUR_UI_SPLITTER_RESIZED], 1U);
+    assert_int_equal(test.last.first_pane_id, sulfur_pane_id(first));
+    assert_int_equal(test.last.second_pane_id, sulfur_pane_id(second));
+    assert_int_equal(sulfur_ui_splitter_resize(split, 260.0), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(bounds(first, false).width, 140.0, 0.001);
+    assert_float_equal(bounds(second, false).width, 60.0, 0.001);
+    assert_float_equal(bounds(other, false).width, 100.0, 0.001);
+    assert_int_equal(sulfur_ui_splitter_collapse(split, true), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(bounds(first, false).width, 45.0, 0.001);
+    assert_int_equal(sulfur_ui_splitter_restore(split), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(bounds(first, false).width, 140.0, 0.001);
+    assert_int_equal(sulfur_ui_splitter_reset(split), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_pane_arrange(root, (sulfur_layout_rect){0, 0, 366, 90}), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(bounds(first, false).width, 120.0, 0.001);
+    assert_float_equal(bounds(second, false).width, 120.0, 0.001);
+    sulfur_pane_destroy(second);
+    assert_int_equal(sulfur_pane_child_count(root), 2U);
+    assert_int_equal(test.ui->control_count, 0U);
+    sulfur_pane_destroy(root);
+    sulfur_pane_destroy(first);
+    sulfur_pane_destroy(other);
+    cleanup(&test);
+}
+
+static void tabs_inside_modal(void **state)
+{
+    (void)state;
+    fixture test = {0};
+    prepare(&test);
+    sulfur_ui_modal *modal = NULL;
+    sulfur_pane *root = NULL, *first = pane(), *second = pane();
+    assert_int_equal(sulfur_ui_modal_create(test.ui, &modal), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_modal_get_pane(modal, &root), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_modal_set_fixed_size(modal, 280, 180), SULFUR_STATUS_SUCCESS);
+    sulfur_ui_tabs *tabs = NULL;
+    assert_int_equal(sulfur_ui_tabs_create(test.ui, root, &(sulfur_ui_tabs_config){
+        .edge = SULFUR_UI_PANE_RIGHT, .strip_size = 45, .tab_length = 56,
+    }, &tabs), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_tabs_insert(tabs, first, 0U, &(sulfur_ui_tab_config){.label = "First"}),
+        SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_tabs_insert(tabs, second, 1U, &(sulfur_ui_tab_config){.label = "Second"}),
+        SULFUR_STATUS_SUCCESS);
+    double measured_width, measured_height;
+    assert_int_equal(sulfur_pane_measure(root, &measured_width, &measured_height), SULFUR_STATUS_SUCCESS);
+    assert_true(measured_width >= 45);
+    assert_int_equal(sulfur_ui_modal_open(modal), SULFUR_STATUS_SUCCESS);
+    sulfur_ui_control *tab = sulfur_ui_tabs_control(tabs, sulfur_pane_id(first));
+    sulfur_ui_rect tab_bounds;
+    assert_int_equal(sulfur_ui_control_get_bounds(tab, &tab_bounds), SULFUR_STATUS_SUCCESS);
+    sulfur_layout_rect content = bounds(root, true);
+    assert_float_equal(tab_bounds.x, content.x + content.width, 0.001);
+    assert_int_equal(sulfur_ui_focus_control(test.ui, tab, true), SULFUR_STATUS_SUCCESS);
+    send(&test, SULFUR_INPUT_KEY_PRESSED, KEY_DOWN, 0, 0);
+    assert_int_equal(sulfur_ui_tabs_selected(tabs), sulfur_pane_id(second));
+    sulfur_ui_dropdown *dropdown = NULL;
+    assert_int_equal(sulfur_ui_dropdown_create(test.ui, SULFUR_UI_DROPDOWN_MENU, "Options", &dropdown),
+        SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_pane_insert_control(second, sulfur_ui_dropdown_control(dropdown), 0U,
+        &(sulfur_layout_item){.width = {SULFUR_LAYOUT_SIZE_FIXED, 90}, .height = {SULFUR_LAYOUT_SIZE_FIXED, 26}}),
+        SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_dropdown_set_items(dropdown, &(sulfur_ui_dropdown_item){.label = "Item", .id = 1}, 1U),
+        SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_dropdown_open(dropdown), SULFUR_STATUS_SUCCESS);
+    assert_true(sulfur_ui_dropdown_is_open(dropdown));
+    assert_int_equal(sulfur_ui_tabs_select(tabs, sulfur_pane_id(first)), SULFUR_STATUS_SUCCESS);
+    assert_false(sulfur_ui_dropdown_is_open(dropdown));
+    assert_true(sulfur_ui_modal_is_open(modal));
+    sulfur_ui_modal_destroy(modal);
+    assert_null(sulfur_pane_get_parent(first));
+    assert_null(sulfur_pane_get_parent(second));
+    sulfur_pane_destroy(first);
+    sulfur_pane_destroy(second);
+    cleanup(&test);
+}
+
+static void splitter_touch_keyboard_and_reorder(void **state)
+{
+    (void)state;
+    fixture test = {0};
+    prepare(&test);
+    sulfur_pane *root = pane(), *first = pane(), *second = pane(), *other = pane();
+    assert_int_equal(sulfur_pane_set_layout(root, &(sulfur_pane_layout){.mode = SULFUR_PANE_LAYOUT_COLUMN}),
+        SULFUR_STATUS_SUCCESS);
+    sulfur_layout_item fill = {.width = {SULFUR_LAYOUT_SIZE_FILL, 1}, .height = {SULFUR_LAYOUT_SIZE_FILL, 1}};
+    assert_int_equal(sulfur_pane_insert_pane(root, first, 0U, &fill), SULFUR_STATUS_SUCCESS);
+    fill.height.value = 2;
+    assert_int_equal(sulfur_pane_insert_pane(root, second, 1U, &fill), SULFUR_STATUS_SUCCESS);
+    sulfur_ui_splitter *splitter = NULL;
+    assert_int_equal(sulfur_ui_splitter_create(test.ui, first, second, &(sulfur_ui_splitter_config){
+        .thickness = 6, .hit_size = 12, .keyboard_step = 10, .fixed = true, .resettable = true,
+    }, &splitter), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_pane_arrange(root, (sulfur_layout_rect){0, 0, 90, 156}), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(bounds(first, false).height, 50, 0.001);
+    send(&test, SULFUR_INPUT_CONTACT_BEGAN, 0U, 40, 53);
+    send(&test, SULFUR_INPUT_CONTACT_MOVED, 0U, 40, 73);
+    send(&test, SULFUR_INPUT_CONTACT_CANCELLED, 0U, 40, 73);
+    assert_null(test.ui->capture);
+    assert_float_equal(bounds(first, false).height, 70, 0.001);
+    assert_int_equal(sulfur_ui_focus_control(test.ui, sulfur_ui_splitter_control(splitter), true), SULFUR_STATUS_SUCCESS);
+    send(&test, SULFUR_INPUT_KEY_PRESSED, KEY_UP, 0, 0);
+    assert_float_equal(bounds(first, false).height, 60, 0.001);
+    assert_int_equal(sulfur_pane_arrange(root, (sulfur_layout_rect){0, 0, 90, 216}), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(bounds(first, false).height, 60, 0.001);
+    assert_int_equal(sulfur_ui_splitter_reset(splitter), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(bounds(first, false).height, 50, 0.001);
+    assert_int_equal(sulfur_pane_insert_pane(root, other, 3U, &fill), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_pane_insert_pane(root, other, 1U, &fill), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_pane_child_count(root), 3U);
+    assert_int_equal(test.ui->control_count, 0U);
+    sulfur_pane_destroy(root);
+    sulfur_pane_destroy(first);
+    sulfur_pane_destroy(second);
+    sulfur_pane_destroy(other);
+    cleanup(&test);
+}
+
+static void scrollbar_geometry_drag_and_events(void **state)
+{
+    (void)state;
+    fixture test = {0};
+    prepare(&test);
+    sulfur_pane *root = pane(), *item = pane();
+    assert_int_equal(sulfur_pane_insert_pane(root, item, 0U, &(sulfur_layout_item){
+        .width = {SULFUR_LAYOUT_SIZE_FIXED, 310}, .height = {SULFUR_LAYOUT_SIZE_FIXED, 98},
+    }), SULFUR_STATUS_SUCCESS);
+    sulfur_ui_scrollbar *x = NULL, *y = NULL;
+    sulfur_ui_scrollbar_config config = {.thickness = 12.0, .minimum_thumb = 20.0, .thumb_inset = 1.0,
+        .step = 10.0, .buttons = true};
+    assert_int_equal(sulfur_ui_scrollbar_create(test.ui, root, false, &config, &x), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_ui_scrollbar_create(test.ui, root, true, &config, &y), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_pane_arrange(root, (sulfur_layout_rect){10, 12, 150, 100}), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(bounds(root, true).width, 138.0, 0.001);
+    assert_float_equal(bounds(root, true).height, 88.0, 0.001);
+    sulfur_ui_rect track, thumb;
+    assert_int_equal(sulfur_ui_scrollbar_get_geometry(x, &track, &thumb), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(thumb.width, 114.0 * 138.0 / 310.0, 0.001);
+    double start = thumb.x + 3.0;
+    send(&test, SULFUR_INPUT_CONTACT_BEGAN, 0U, start, thumb.y + 2.0);
+    send(&test, SULFUR_INPUT_CONTACT_MOVED, 0U, start + 200.0, thumb.y + 2.0);
+    send(&test, SULFUR_INPUT_CONTACT_ENDED, 0U, start + 200.0, thumb.y + 2.0);
+    sulfur_pane_scroll scroll;
+    assert_int_equal(sulfur_pane_get_scroll(root, &scroll), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(scroll.x, 172.0, 0.001);
+    flush(&test);
+    assert_int_equal(test.counts[SULFUR_UI_PANE_SCROLLED], 1U);
+    assert_int_equal(test.last.source, SULFUR_UI_SOURCE_TOUCH);
+    assert_int_equal(test.last.pane_id, sulfur_pane_id(root));
+    assert_int_equal(sulfur_pane_set_scroll(root, 0.0, 5.0), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_pane_set_scroll(root, 0.0, 5.0), SULFUR_STATUS_SUCCESS);
+    flush(&test);
+    assert_int_equal(test.counts[SULFUR_UI_PANE_SCROLLED], 2U);
+    config.overlay = true;
+    assert_int_equal(sulfur_ui_scrollbar_configure(x, &config), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(bounds(root, true).height, 100.0, 0.001);
+    assert_float_equal(bounds(root, true).width, 150.0, 0.001);
+    assert_false(sulfur_ui_scrollbar_control(y)->visible);
+    config.visibility = SULFUR_UI_SCROLLBAR_ALWAYS;
+    assert_int_equal(sulfur_ui_scrollbar_configure(y, &config), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(bounds(root, true).width, 150.0, 0.001);
+    assert_true(sulfur_ui_scrollbar_control(y)->visible);
+    assert_false(sulfur_ui_scrollbar_control(y)->enabled);
+    config.visibility = SULFUR_UI_SCROLLBAR_HIDDEN;
+    assert_int_equal(sulfur_ui_scrollbar_configure(y, &config), SULFUR_STATUS_SUCCESS);
+    assert_float_equal(bounds(root, true).width, 150.0, 0.001);
+    assert_false(sulfur_ui_scrollbar_control(y)->visible);
+    sulfur_pane_destroy(root);
+    assert_int_equal(test.ui->control_count, 0U);
+    sulfur_pane_destroy(item);
+    cleanup(&test);
+}
+
+int main(void)
+{
+    const struct CMUnitTest tests[] = {
+        cmocka_unit_test(tabs_select_layout_and_ownership),
+        cmocka_unit_test(tabs_inside_modal),
+        cmocka_unit_test(splitter_constraints_preview_and_removal),
+        cmocka_unit_test(splitter_touch_keyboard_and_reorder),
+        cmocka_unit_test(scrollbar_geometry_drag_and_events),
+    };
+    return cmocka_run_group_tests(tests, NULL, NULL);
+}

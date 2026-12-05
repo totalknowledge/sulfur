@@ -38,7 +38,8 @@ cc_test(
 _READBACK_EXAMPLES = [
     "//examples/graphics:" + name
     for name in ["procedural_forest", "shared_buildings", "shared_animation", "mixed_coordinates", "planetary_frames", "images", "geometry"]
-]
+] + ["//examples/ui:selection_controls", "//examples/ui:dropdowns", "//examples/ui:pane_decorations",
+    "//examples/ui:modal_variations", "//examples/ui:collections", "//examples/ui:progress", "//examples/ui:showcase"]
 _VISUAL_EXAMPLES = _READBACK_EXAMPLES + [
     "//examples/graphics:" + name
     for name in [

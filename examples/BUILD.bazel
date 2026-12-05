@@ -9,6 +9,17 @@ cc_binary(
     deps = ["//:sulfur_network_webtransport"],
 )
 
+cc_binary(
+    name = "webtransport_audio",
+    srcs = ["network/webtransport.c"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    local_defines = ["SULFUR_WEBTRANSPORT_EXAMPLE_AUDIO"],
+    tags = ["manual"],
+    target_compatible_with = ["@platforms//os:linux", "@platforms//cpu:x86_64"],
+    visibility = ["//benchmarks:__pkg__"],
+    deps = ["//:sulfur_audio_opus_webtransport"],
+)
+
 alias(
     name = "geometry",
     actual = "//examples/window:geometry",
@@ -180,7 +191,7 @@ filegroup(
         ]
     ] + [
         "//examples/ui:" + name
-        for name in ["buttons", "runtime", "panes", "checkboxes", "sliders", "controls", "modals", "layout"]
+        for name in ["buttons", "runtime", "panes", "checkboxes", "sliders", "controls", "modals", "layout", "selection_controls", "dropdowns", "pane_decorations", "modal_variations", "collections", "progress", "showcase"]
     ] + [
         "//examples/window:" + name
         for name in [

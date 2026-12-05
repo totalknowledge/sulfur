@@ -146,6 +146,7 @@ void sulfur_event_loop_destroy(sulfur_event_loop *loop);
 sulfur_status sulfur_event_loop_get_events(sulfur_event_loop *loop,
                                             sulfur_event_context **events);
 bool sulfur_event_loop_is_owner_thread(const sulfur_event_loop *loop);
+uint64_t sulfur_event_loop_now_ns(const sulfur_event_loop *loop);
 sulfur_status sulfur_event_loop_add_source(sulfur_event_loop *loop, int fd,
     uint32_t interest, sulfur_event_source_prepare_fn prepare,
     sulfur_event_source_ready_fn ready, sulfur_event_source_cancel_fn cancel,

@@ -13,3 +13,31 @@ cc_test(
     copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     deps = ["//:sulfur_ui"],
 )
+
+cc_test(
+    name = "selection_render_test",
+    srcs = ["selection_render_test.c"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    deps = ["//:sulfur_ui", "@cmocka//:cmocka"],
+)
+
+cc_test(
+    name = "dropdown_render_test",
+    srcs = ["dropdown_render_test.c"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    deps = ["//:sulfur_ui", "@cmocka//:cmocka"],
+)
+
+cc_test(
+    name = "pane_decorations_render_test",
+    srcs = ["pane_decorations_render_test.c"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    deps = ["//:sulfur_ui", "@cmocka//:cmocka"],
+)
+
+cc_test(
+    name = "collection_progress_render_test",
+    srcs = ["collection_progress_render_test.c"],
+    deps = ["//:sulfur_ui", "@cmocka//:cmocka"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+)

@@ -4,6 +4,7 @@
 #include <sulfur/graphics.h>
 #include <sulfur/window.h>
 #include <sulfur/input.h>
+#include <sulfur/ui/style.h>
 #include <sulfur/format/svg.h>
 
 #include <stdbool.h>
@@ -14,6 +15,8 @@ extern "C" {
 #endif
 
 typedef struct sulfur_ui_control sulfur_ui_control;
+typedef struct sulfur_ui_context sulfur_ui_context;
+typedef struct sulfur_ui_text_field sulfur_ui_text_field;
 
 typedef enum sulfur_ui_content_layout {
     SULFUR_UI_CONTENT_TEXT_ONLY,
@@ -60,6 +63,22 @@ typedef enum sulfur_ui_role {
     SULFUR_UI_ROLE_CHECKBOX,
     SULFUR_UI_ROLE_SLIDER,
     SULFUR_UI_ROLE_GENERIC,
+    SULFUR_UI_ROLE_RADIO_BUTTON,
+    SULFUR_UI_ROLE_SWITCH,
+    SULFUR_UI_ROLE_MENU_BUTTON,
+    SULFUR_UI_ROLE_MENU_ITEM,
+    SULFUR_UI_ROLE_COMBOBOX,
+    SULFUR_UI_ROLE_OPTION,
+    SULFUR_UI_ROLE_SEPARATOR,
+    SULFUR_UI_ROLE_TAB,
+    SULFUR_UI_ROLE_SPLITTER,
+    SULFUR_UI_ROLE_SCROLLBAR,
+    SULFUR_UI_ROLE_TEXT_FIELD,
+    SULFUR_UI_ROLE_LIST,
+    SULFUR_UI_ROLE_LIST_ITEM,
+    SULFUR_UI_ROLE_TREE,
+    SULFUR_UI_ROLE_TREE_ITEM,
+    SULFUR_UI_ROLE_PROGRESS,
 } sulfur_ui_role;
 
 typedef struct sulfur_ui_accessibility {
@@ -79,6 +98,9 @@ typedef struct sulfur_ui_accessibility {
     double current_value;
     double step_size;
     bool vertical;
+    uint64_t group_id;
+    size_t position_in_group;
+    size_t group_size;
 } sulfur_ui_accessibility;
 
 typedef bool (*sulfur_ui_hit_callback)(const sulfur_ui_control *control,
@@ -91,6 +113,95 @@ typedef enum sulfur_ui_hit_shape {
     SULFUR_UI_HIT_SVG_ALPHA,
     SULFUR_UI_HIT_CALLBACK,
 } sulfur_ui_hit_shape;
+
+typedef enum sulfur_ui_indicator_placement {
+    SULFUR_UI_INDICATOR_LEADING,
+    SULFUR_UI_INDICATOR_TRAILING,
+    SULFUR_UI_INDICATOR_ABOVE,
+    SULFUR_UI_INDICATOR_BELOW,
+} sulfur_ui_indicator_placement;
+
+typedef enum sulfur_ui_artwork_layer {
+    SULFUR_UI_ARTWORK_BACKGROUND,
+    SULFUR_UI_ARTWORK_INDICATOR,
+    SULFUR_UI_ARTWORK_SELECTION_MARK,
+    SULFUR_UI_ARTWORK_TRACK,
+    SULFUR_UI_ARTWORK_THUMB,
+    SULFUR_UI_ARTWORK_TRACK_CONTENT,
+    SULFUR_UI_ARTWORK_OVERLAY,
+    SULFUR_UI_ARTWORK_FOCUS,
+    SULFUR_UI_ARTWORK_DECREMENT,
+    SULFUR_UI_ARTWORK_INCREMENT,
+} sulfur_ui_artwork_layer;
+
+typedef enum sulfur_ui_artwork_appearance {
+    SULFUR_UI_ARTWORK_NORMAL,
+    SULFUR_UI_ARTWORK_HOVERED,
+    SULFUR_UI_ARTWORK_PRESSED,
+    SULFUR_UI_ARTWORK_DISABLED,
+} sulfur_ui_artwork_appearance;
+
+typedef struct sulfur_ui_artwork {
+    sulfur_ui_artwork_layer layer;
+    bool selected;
+    sulfur_ui_artwork_appearance appearance;
+    const char *element_id;
+    sulfur_ui_skin_sizing sizing;
+    sulfur_ui_insets nine_slice;
+} sulfur_ui_artwork;
+
+typedef enum sulfur_ui_text_wrap {
+    SULFUR_UI_TEXT_WRAP_WORD,
+    SULFUR_UI_TEXT_WRAP_CHARACTER,
+    SULFUR_UI_TEXT_WRAP_NONE,
+} sulfur_ui_text_wrap;
+
+typedef sulfur_status (*sulfur_ui_text_validate_fn)(const char *text, void *user);
+
+typedef struct sulfur_ui_text_field_config {
+    bool multiline;
+    bool read_only;
+    bool insert_tab;
+    size_t min_lines;
+    size_t max_lines;
+    size_t max_characters;
+    double line_height;
+    sulfur_ui_text_wrap wrap;
+    const char *placeholder;
+    sulfur_ui_text_validate_fn validate;
+    void *validate_user;
+} sulfur_ui_text_field_config;
+
+sulfur_status sulfur_ui_text_field_create(sulfur_ui_context *context, sulfur_ui_text_field **field);
+void sulfur_ui_text_field_destroy(sulfur_ui_text_field *field);
+sulfur_ui_control *sulfur_ui_text_field_control(sulfur_ui_text_field *field);
+sulfur_status sulfur_ui_text_field_configure(sulfur_ui_text_field *field, const sulfur_ui_text_field_config *config);
+sulfur_status sulfur_ui_text_field_set_text(sulfur_ui_text_field *field, const char *text);
+const char *sulfur_ui_text_field_text(const sulfur_ui_text_field *field);
+sulfur_status sulfur_ui_text_field_set_selection(sulfur_ui_text_field *field, size_t anchor, size_t caret);
+sulfur_status sulfur_ui_text_field_get_selection(const sulfur_ui_text_field *field, size_t *anchor, size_t *caret);
+const sulfur_pane *sulfur_ui_text_field_viewport(const sulfur_ui_text_field *field);
+
+sulfur_status sulfur_ui_control_set_text(sulfur_ui_control *control, const char *text);
+sulfur_status sulfur_ui_control_set_image(sulfur_ui_control *control, sulfur_graphics_texture *texture,
+    sulfur_graphics_image_region region, double width, double height);
+sulfur_status sulfur_ui_control_set_image_data(sulfur_ui_control *control, const sulfur_image *image);
+sulfur_status sulfur_ui_control_set_svg_icon(sulfur_ui_control *control,
+    const sulfur_svg *document, double width, double height);
+sulfur_status sulfur_ui_control_set_content_layout(sulfur_ui_control *control, sulfur_ui_content_layout layout);
+sulfur_status sulfur_ui_control_set_alignment(sulfur_ui_control *control,
+    sulfur_ui_alignment horizontal, sulfur_ui_alignment vertical);
+sulfur_status sulfur_ui_control_set_style(sulfur_ui_control *control, const sulfur_ui_style *style);
+sulfur_status sulfur_ui_control_set_indicator_placement(sulfur_ui_control *control,
+    sulfur_ui_indicator_placement placement);
+sulfur_status sulfur_ui_control_set_skin_svg(sulfur_ui_control *control,
+    const sulfur_ui_artwork *artwork, const sulfur_svg *document);
+sulfur_status sulfur_ui_control_set_skin_memory(sulfur_ui_control *control,
+    const sulfur_ui_artwork *artwork, const void *data, size_t byte_count);
+sulfur_status sulfur_ui_control_set_skin_file(sulfur_ui_control *control,
+    const sulfur_ui_artwork *artwork, const char *path);
+sulfur_status sulfur_ui_control_invalidate_skins(sulfur_ui_control *control);
+sulfur_status sulfur_ui_control_activate(sulfur_ui_control *control);
 
 sulfur_status sulfur_pane_insert_control(sulfur_pane *pane, sulfur_ui_control *control,
     size_t position, const sulfur_layout_item *item);

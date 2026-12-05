@@ -263,6 +263,11 @@ void sulfur_event_loop_destroy(sulfur_event_loop *loop)
     free(loop);
 }
 
+uint64_t sulfur_event_loop_now_ns(const sulfur_event_loop *loop)
+{
+    return owner_thread(loop) ? loop->clock(loop->clock_user) : 0U;
+}
+
 sulfur_status sulfur_event_loop_get_events(sulfur_event_loop *loop,
                                             sulfur_event_context **events)
 {

@@ -74,3 +74,39 @@ cc_binary(
     deps = ["//:sulfur_ui", "//:sulfur_window", "//tests/integration:visual_options"],
     visibility = ["//examples:__pkg__", "//tests/integration/graphics:__pkg__"],
 )
+
+cc_binary(
+    name = "selection_controls",
+    srcs = ["selection_controls.c"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    deps = ["//:sulfur_ui", "//tests/integration:visual_options"],
+    visibility = ["//examples:__pkg__", "//tests/integration/graphics:__pkg__"],
+)
+
+cc_binary(
+    name = "dropdowns",
+    srcs = ["dropdowns.c"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    deps = ["//:sulfur_ui", "//tests/integration:visual_options"],
+    visibility = ["//examples:__pkg__", "//tests/integration/graphics:__pkg__"],
+)
+
+cc_binary(
+    name = "pane_decorations",
+    srcs = ["pane_decorations.c"],
+    copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+    deps = ["//:sulfur_ui", "//tests/integration:visual_options"],
+    visibility = ["//examples:__pkg__", "//tests/integration/graphics:__pkg__"],
+)
+
+[
+    cc_binary(
+        name = name,
+        srcs = ["showcase.c"],
+        local_defines = ["SULFUR_UI_START_PAGE=" + str(page)],
+        copts = ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+        deps = ["//:sulfur_ui", "//tests/integration:visual_options"],
+        visibility = ["//examples:__pkg__", "//tests/integration/graphics:__pkg__"],
+    )
+    for name, page in [("showcase", 0), ("collections", 2), ("progress", 3), ("modal_variations", 4)]
+]

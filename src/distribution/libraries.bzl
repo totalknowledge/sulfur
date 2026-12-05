@@ -92,7 +92,7 @@ SDK_LIBRARIES = {
     },
     "ui": {
         "owners": [":sulfur_ui"],
-        "requires": ["window", "graphics", "format", "math", "core"],
+        "requires": ["window", "graphics", "format", "scene", "math", "core"],
         "linkopts": ["-lm"],
         "symbol": "sulfur_ui_context_create",
     },
@@ -134,7 +134,7 @@ SDK_LIBRARIES = {
     "network-webtransport-audio": {
         "owners": [":sulfur_audio_opus_webtransport"],
         "requires": ["network-webtransport", "format", "audio", "core"],
-        "linkopts": [],
+        "linkopts": ["-lm"],
         "symbol": "sulfur_audio_opus_webtransport_create",
         "optional": True,
     },

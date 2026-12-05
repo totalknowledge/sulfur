@@ -291,6 +291,7 @@ sulfur_status sulfur_pane_create_virtual(sulfur_graphics_context *graphics,
                                          uint32_t width, uint32_t height,
                                          sulfur_pane **pane);
 void sulfur_pane_destroy(sulfur_pane *pane);
+uint64_t sulfur_pane_id(const sulfur_pane *pane);
 sulfur_window *sulfur_pane_get_window(const sulfur_pane *pane);
 sulfur_status sulfur_pane_get_texture(sulfur_pane *pane,
                                       sulfur_graphics_texture **borrowed_texture);

@@ -1,0 +1,124 @@
+#ifndef SULFUR_UI_PANE_DECORATIONS_H
+#define SULFUR_UI_PANE_DECORATIONS_H
+
+#include <sulfur/ui/control.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct sulfur_ui_context sulfur_ui_context;
+typedef struct sulfur_ui_tabs sulfur_ui_tabs;
+typedef struct sulfur_ui_splitter sulfur_ui_splitter;
+typedef struct sulfur_ui_scrollbar sulfur_ui_scrollbar;
+
+typedef enum sulfur_ui_pane_edge {
+    SULFUR_UI_PANE_TOP,
+    SULFUR_UI_PANE_BOTTOM,
+    SULFUR_UI_PANE_LEFT,
+    SULFUR_UI_PANE_RIGHT,
+} sulfur_ui_pane_edge;
+
+typedef enum sulfur_ui_pane_event_kind {
+    SULFUR_UI_TAB_SELECTED,
+    SULFUR_UI_TAB_CLOSE_REQUESTED,
+    SULFUR_UI_TAB_REORDERED,
+    SULFUR_UI_SPLITTER_RESIZED,
+    SULFUR_UI_PANE_SCROLLED,
+} sulfur_ui_pane_event_kind;
+
+typedef struct sulfur_ui_pane_event {
+    uint64_t context_id;
+    uint64_t pane_id;
+    uint64_t control_id;
+    sulfur_ui_pane_event_kind kind;
+    sulfur_ui_activation_source source;
+    uint64_t monotonic_ns;
+    uint64_t previous_pane_id;
+    uint64_t first_pane_id;
+    uint64_t second_pane_id;
+    sulfur_layout_rect first_bounds;
+    sulfur_layout_rect second_bounds;
+    double scroll_x;
+    double scroll_y;
+    size_t position;
+} sulfur_ui_pane_event;
+
+extern const sulfur_event_type sulfur_ui_pane_event_type;
+
+typedef struct sulfur_ui_tabs_config {
+    sulfur_ui_pane_edge edge;
+    double strip_size;
+    double tab_length;
+    sulfur_ui_alignment alignment;
+    bool drag_reorder;
+} sulfur_ui_tabs_config;
+
+typedef struct sulfur_ui_tab_config {
+    const char *label;
+    const sulfur_svg *icon;
+    bool disabled;
+    bool closable;
+} sulfur_ui_tab_config;
+
+sulfur_status sulfur_ui_tabs_create(sulfur_ui_context *context, sulfur_pane *pane,
+    const sulfur_ui_tabs_config *config, sulfur_ui_tabs **tabs);
+void sulfur_ui_tabs_destroy(sulfur_ui_tabs *tabs);
+sulfur_status sulfur_ui_tabs_insert(sulfur_ui_tabs *tabs, sulfur_pane *child, size_t position,
+    const sulfur_ui_tab_config *config);
+sulfur_status sulfur_ui_tabs_remove(sulfur_ui_tabs *tabs, uint64_t pane_id);
+sulfur_status sulfur_ui_tabs_move(sulfur_ui_tabs *tabs, uint64_t pane_id, size_t position);
+sulfur_status sulfur_ui_tabs_select(sulfur_ui_tabs *tabs, uint64_t pane_id);
+uint64_t sulfur_ui_tabs_selected(const sulfur_ui_tabs *tabs);
+size_t sulfur_ui_tabs_count(const sulfur_ui_tabs *tabs);
+sulfur_ui_control *sulfur_ui_tabs_control(const sulfur_ui_tabs *tabs, uint64_t pane_id);
+
+typedef struct sulfur_ui_splitter_config {
+    double thickness;
+    double hit_size;
+    double keyboard_step;
+    bool preview;
+    bool fixed;
+    bool collapsible;
+    bool resettable;
+} sulfur_ui_splitter_config;
+
+sulfur_status sulfur_ui_splitter_create(sulfur_ui_context *context, sulfur_pane *first, sulfur_pane *second,
+    const sulfur_ui_splitter_config *config, sulfur_ui_splitter **splitter);
+void sulfur_ui_splitter_destroy(sulfur_ui_splitter *splitter);
+sulfur_ui_control *sulfur_ui_splitter_control(sulfur_ui_splitter *splitter);
+sulfur_status sulfur_ui_splitter_resize(sulfur_ui_splitter *splitter, double first_size);
+sulfur_status sulfur_ui_splitter_collapse(sulfur_ui_splitter *splitter, bool first);
+sulfur_status sulfur_ui_splitter_restore(sulfur_ui_splitter *splitter);
+sulfur_status sulfur_ui_splitter_reset(sulfur_ui_splitter *splitter);
+
+typedef enum sulfur_ui_scrollbar_visibility {
+    SULFUR_UI_SCROLLBAR_AUTO,
+    SULFUR_UI_SCROLLBAR_ALWAYS,
+    SULFUR_UI_SCROLLBAR_HIDDEN,
+} sulfur_ui_scrollbar_visibility;
+
+typedef struct sulfur_ui_scrollbar_config {
+    sulfur_ui_scrollbar_visibility visibility;
+    double thickness;
+    double minimum_thumb;
+    double thumb_inset;
+    double step;
+    bool overlay;
+    bool buttons;
+} sulfur_ui_scrollbar_config;
+
+sulfur_status sulfur_ui_scrollbar_create(sulfur_ui_context *context, sulfur_pane *pane,
+    bool vertical, const sulfur_ui_scrollbar_config *config, sulfur_ui_scrollbar **scrollbar);
+void sulfur_ui_scrollbar_destroy(sulfur_ui_scrollbar *scrollbar);
+sulfur_status sulfur_ui_scrollbar_configure(sulfur_ui_scrollbar *scrollbar,
+    const sulfur_ui_scrollbar_config *config);
+sulfur_ui_control *sulfur_ui_scrollbar_control(sulfur_ui_scrollbar *scrollbar);
+sulfur_status sulfur_ui_scrollbar_get_geometry(const sulfur_ui_scrollbar *scrollbar,
+    sulfur_ui_rect *track, sulfur_ui_rect *thumb);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

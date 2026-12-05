@@ -63,10 +63,48 @@ typedef struct sulfur_ui_interaction {
     uint64_t timestamp;
 } sulfur_ui_interaction;
 
+typedef struct sulfur_ui_indicator {
+    double width;
+    double height;
+    double gap;
+    sulfur_ui_indicator_placement placement;
+} sulfur_ui_indicator;
+
+typedef struct sulfur_ui_layer_skin {
+    unsigned layer;
+    unsigned value;
+    unsigned appearance;
+    sulfur_ui_skin skin;
+} sulfur_ui_layer_skin;
+
+typedef struct sulfur_ui_layer_skins {
+    sulfur_ui_layer_skin *entries;
+    size_t count;
+    size_t capacity;
+} sulfur_ui_layer_skins;
+
+typedef struct sulfur_ui_transition {
+    struct sulfur_ui_transition *next;
+    sulfur_ui_control *control;
+    uint64_t start_ns;
+    uint64_t duration_ns;
+    double from;
+    double to;
+    bool repeating;
+} sulfur_ui_transition;
+
+typedef struct sulfur_ui_binary sulfur_ui_binary;
+typedef sulfur_status (*sulfur_ui_indicator_draw_fn)(sulfur_ui_binary *binary,
+    sulfur_ui_rect indicator, const sulfur_ui_visual *visual, const sulfur_ui_style_values *values,
+    sulfur_graphics_target *target, double scale);
+
 typedef struct sulfur_ui_control_ops {
     void (*destroy)(sulfur_ui_control *control);
     void (*release_graphics)(sulfur_ui_control *control);
     sulfur_status (*measure)(const sulfur_ui_control *control, double *width, double *height);
+    sulfur_status (*height_for_width)(sulfur_ui_control *control, double width, double *height);
+    void (*bounds_changed)(sulfur_ui_control *control);
+    sulfur_status (*set_text)(sulfur_ui_control *control, const char *text);
     sulfur_status (*render)(sulfur_ui_control *control,
         sulfur_graphics_target *target, double scale);
     void (*accessibility)(const sulfur_ui_control *control, sulfur_ui_accessibility *info);
@@ -76,6 +114,12 @@ typedef struct sulfur_ui_control_ops {
         sulfur_ui_activation_source source, uint32_t code, bool *handled);
     sulfur_status (*activate)(sulfur_ui_control *control,
         sulfur_ui_activation_source source, uint64_t timestamp);
+    void (*hidden)(sulfur_ui_control *control);
+    void (*disabled)(sulfur_ui_control *control);
+    void (*focus_changed)(sulfur_ui_control *control, bool focused);
+    void (*pointer_entered)(sulfur_ui_control *control);
+    void (*pointer_left)(sulfur_ui_control *control);
+    void (*pointer_moved)(sulfur_ui_control *control, double x, double y);
     bool (*is_default)(const sulfur_ui_control *control);
 } sulfur_ui_control_ops;
 
@@ -83,6 +127,15 @@ struct sulfur_ui_control {
     sulfur_ui_context *context;
     struct sulfur_ui_modal *modal;
     sulfur_pane *layout_parent;
+    sulfur_pane *decoration_host;
+    sulfur_ui_control *viewport_owner;
+    bool decoration_outside_content;
+    double hit_slop_x, hit_slop_y;
+    sulfur_ui_selection_group *selection_group;
+    bool standalone_selected;
+    sulfur_ui_content *content;
+    sulfur_ui_style *style;
+    sulfur_ui_binary *binary;
     sulfur_ui_insets layout_border;
     sulfur_graphics_color layout_border_color;
     double layout_width, layout_height;
@@ -104,6 +157,7 @@ struct sulfur_ui_control {
     bool visible;
     bool focusable;
     bool hit_testable;
+    bool touch_scrolls_on_drag;
     bool accepts_input;
     bool destroying;
     bool focused;
@@ -124,12 +178,15 @@ struct sulfur_ui_control {
     uint64_t hit_mask_revision;
 };
 
-typedef struct sulfur_ui_checkbox_skin_entry {
-    sulfur_ui_checkbox_layer layer;
-    sulfur_ui_checkbox_value value;
-    sulfur_ui_checkbox_appearance appearance;
-    sulfur_ui_skin skin;
-} sulfur_ui_checkbox_skin_entry;
+struct sulfur_ui_binary {
+    sulfur_ui_control control;
+    sulfur_ui_style style;
+    sulfur_ui_content content;
+    sulfur_ui_press press;
+    sulfur_ui_indicator indicator;
+    sulfur_ui_layer_skins skins;
+    unsigned artwork_layers;
+};
 
 struct sulfur_ui_checkbox {
     sulfur_ui_control control;
@@ -145,9 +202,7 @@ struct sulfur_ui_checkbox {
     double indicator_border_width;
     double indicator_gap;
     double mark_width;
-    sulfur_ui_checkbox_skin_entry *skins;
-    size_t skin_count;
-    size_t skin_capacity;
+    sulfur_ui_layer_skins skins;
 };
 
 struct sulfur_ui_slider {
@@ -193,6 +248,54 @@ struct sulfur_ui_button {
     sulfur_event_timer repeat_timer;
 };
 
+typedef struct sulfur_ui_text_stop {
+    size_t offset;
+    double x;
+    uint32_t codepoint;
+} sulfur_ui_text_stop;
+
+typedef struct sulfur_ui_text_line {
+    size_t first, last;
+} sulfur_ui_text_line;
+
+typedef struct sulfur_ui_text_snapshot {
+    char *text;
+    size_t anchor, caret;
+} sulfur_ui_text_snapshot;
+
+typedef struct sulfur_ui_text_history {
+    sulfur_ui_text_snapshot items[24];
+    size_t count;
+} sulfur_ui_text_history;
+
+struct sulfur_ui_text_field {
+    char *text;
+    char *preedit;
+    char *placeholder;
+    size_t caret;
+    size_t anchor;
+    size_t preedit_caret, preedit_start, preedit_end;
+    sulfur_input_text_session_id session;
+    sulfur_input_clipboard_request_id paste;
+    sulfur_event_subscription clipboard;
+    sulfur_ui_control *control;
+    sulfur_status (*change)(sulfur_ui_control *control, const char *text);
+    sulfur_ui_text_field_config config;
+    sulfur_pane *viewport;
+    sulfur_ui_scrollbar *horizontal_bar, *vertical_bar;
+    sulfur_ui_text_stop *stops;
+    sulfur_ui_text_line *lines;
+    size_t stop_count, stop_capacity, line_count, line_capacity;
+    size_t dirty_at;
+    sulfur_graphics_font *font;
+    double font_size, line_height, baseline, wrap_width, extent_width, goal_x;
+    bool cached_multiline, trailing, dragging, reveal, viewport_geometry_valid;
+    sulfur_ui_text_wrap cached_wrap;
+    sulfur_ui_activation_source source;
+    uint64_t timestamp;
+    sulfur_ui_text_history *undo, *redo;
+};
+
 struct sulfur_ui_modal {
     sulfur_ui_context *context;
     sulfur_pane *layout_pane;
@@ -201,11 +304,18 @@ struct sulfur_ui_modal {
     bool blocking;
     bool passive;
     bool content_size;
+    bool fit_anchor_space;
+    bool keep_owner_focus;
+    bool dropdown_chain;
+    void (*closed)(sulfur_ui_modal *modal, void *user);
+    void (*destroyed)(void *user);
+    void *lifecycle_user;
     sulfur_ui_modal_position position;
     sulfur_ui_modal_side side;
     sulfur_ui_modal_alignment alignment;
     sulfur_ui_rect bounds;
     sulfur_ui_rect anchor_rect;
+    sulfur_ui_rect positioned_anchor;
     sulfur_ui_control *anchor;
     sulfur_ui_control *owner;
     sulfur_ui_modal *parent;
@@ -228,6 +338,7 @@ struct sulfur_ui_modal {
     sulfur_ui_modal_render_fn render;
     void *render_user;
     uint64_t sequence;
+    struct sulfur_ui_modal_variation *variation;
 };
 
 struct sulfur_ui_context {
@@ -243,6 +354,14 @@ struct sulfur_ui_context {
     sulfur_ui_modal **modals;
     size_t modal_count;
     size_t modal_capacity;
+    bool refreshing_modals;
+    sulfur_pane *notification_stack;
+    sulfur_ui_selection_group *selection_groups;
+    struct sulfur_ui_pane_decorations *pane_decorations;
+    sulfur_ui_transition *transitions;
+    sulfur_event_timer transition_timer;
+    bool animations_enabled;
+    uint64_t next_group_id;
     uint64_t next_control_id;
     uint64_t next_modal_id;
     sulfur_ui_control *focused;
@@ -254,6 +373,8 @@ struct sulfur_ui_context {
     sulfur_input_device_id pointer_device;
     uint64_t capture_window;
     uint64_t keyboard_window;
+    uint32_t keyboard_code;
+    sulfur_ui_activation_source keyboard_source;
     uint64_t pointer_window;
     uint64_t last_touch_window;
     sulfur_input_device_id last_touch_device;
@@ -280,6 +401,87 @@ struct sulfur_ui_context {
     sulfur_graphics_geometry *quad;
 };
 
+double sulfur_ui_axis_drag_fraction(double coordinate, double offset, double start, double travel);
+void sulfur_ui_pane_decorations_destroy(sulfur_ui_context *context);
+sulfur_status sulfur_ui_render_control_offset(sulfur_ui_control *control, sulfur_graphics_target *target,
+    double scale, double offset_x, double offset_y);
+typedef sulfur_status (*sulfur_ui_selection_changed_fn)(void *user, sulfur_ui_control *previous,
+    sulfur_ui_control *selected, sulfur_ui_activation_source source, uint64_t timestamp);
+void sulfur_ui_selection_set_callback(sulfur_ui_selection_group *group,
+    sulfur_ui_selection_changed_fn callback, void *user);
+void sulfur_ui_selection_rebase(sulfur_ui_selection_group *group, const sulfur_ui_modal *modal);
+void sulfur_ui_selection_move(sulfur_ui_selection_group *group, uint64_t id, size_t position);
+typedef struct sulfur_ui_selected_ids {
+    uint64_t *ids;
+    size_t count, capacity;
+} sulfur_ui_selected_ids;
+bool sulfur_ui_selection_ids_contains(const sulfur_ui_selected_ids *selection, uint64_t id);
+sulfur_status sulfur_ui_selection_ids_set(sulfur_ui_selected_ids *selection, uint64_t id,
+    bool selected, bool exclusive, bool *changed);
+sulfur_status sulfur_ui_selection_ids_replace(sulfur_ui_selected_ids *selection, uint64_t *ids, size_t count,
+    bool *changed);
+void sulfur_ui_text_field_focus(sulfur_ui_text_field *field, bool focused);
+void sulfur_ui_modal_refresh_variations(sulfur_ui_context *context, const sulfur_input_event *event);
+bool sulfur_ui_modal_is_drawing(const sulfur_ui_modal *modal);
+void sulfur_ui_text_field_release(sulfur_ui_text_field *field);
+sulfur_status sulfur_ui_text_field_set(sulfur_ui_text_field *field, const char *text, bool select_all);
+sulfur_status sulfur_ui_text_field_input(sulfur_ui_text_field *field, const sulfur_input_event *event,
+    uint32_t code, bool *handled);
+sulfur_status sulfur_ui_text_field_draw(sulfur_ui_text_field *field, sulfur_graphics_target *target,
+    sulfur_ui_rect bounds, const sulfur_ui_style_values *values);
+void sulfur_ui_scroll_control_into_view(sulfur_ui_control *control);
+
+bool sulfur_ui_can_focus(const sulfur_ui_context *context, const sulfur_ui_control *control);
+bool sulfur_ui_control_visible(const sulfur_ui_control *control);
+sulfur_ui_modal *sulfur_ui_pane_modal(const sulfur_pane *pane);
+uint64_t sulfur_ui_monotonic_ns(void);
+double sulfur_ui_transition_value(const sulfur_ui_transition *transition);
+sulfur_status sulfur_ui_transition_start(sulfur_ui_control *control, sulfur_ui_transition *transition,
+    double to, uint64_t duration_ns);
+void sulfur_ui_transition_stop(sulfur_ui_transition *transition);
+void sulfur_ui_layer_skins_release(sulfur_ui_layer_skins *skins, bool destroy);
+sulfur_ui_layer_skin *sulfur_ui_layer_skin_find(sulfur_ui_layer_skins *skins,
+    unsigned layer, unsigned value, unsigned appearance);
+sulfur_status sulfur_ui_layer_skin_set(sulfur_ui_control *control, sulfur_ui_layer_skins *skins,
+    unsigned layer, unsigned value, unsigned appearance, const sulfur_svg *document,
+    sulfur_svg *owned, const char *element_id, sulfur_ui_skin_sizing sizing, sulfur_ui_insets nine_slice);
+sulfur_status sulfur_ui_artwork_draw(sulfur_ui_binary *binary, sulfur_ui_artwork_layer layer,
+    const sulfur_ui_visual *visual, sulfur_ui_rect bounds, sulfur_graphics_target *target,
+    double scale, double opacity, bool *drawn);
+sulfur_status sulfur_ui_indicator_measure(const sulfur_ui_control *control, const sulfur_ui_content *content,
+    const sulfur_ui_indicator *indicator, const sulfur_ui_style_values *values, double *width, double *height);
+void sulfur_ui_indicator_layout(const sulfur_ui_control *control, const sulfur_ui_content *content,
+    const sulfur_ui_indicator *geometry, const sulfur_ui_style_values *values,
+    sulfur_ui_rect *indicator, sulfur_ui_rect *label);
+sulfur_status sulfur_ui_indicator_draw_label(sulfur_ui_control *control, sulfur_ui_content *content,
+    sulfur_ui_rect label, const sulfur_ui_style_values *values, sulfur_graphics_target *target, double scale);
+sulfur_status sulfur_ui_indicator_draw_surface(sulfur_ui_rect bounds, double radius, double border_width,
+    const sulfur_ui_style_values *values, sulfur_graphics_target *target);
+sulfur_status sulfur_ui_binary_init(sulfur_ui_context *context, sulfur_ui_binary *binary,
+    const sulfur_ui_control_ops *ops, sulfur_ui_role role, sulfur_ui_indicator indicator,
+    unsigned artwork_layers);
+void sulfur_ui_binary_destroy(sulfur_ui_control *control);
+void sulfur_ui_binary_release_graphics(sulfur_ui_control *control);
+sulfur_status sulfur_ui_binary_measure(const sulfur_ui_control *control, double *width, double *height);
+sulfur_status sulfur_ui_binary_interact(sulfur_ui_control *control,
+    const sulfur_ui_interaction *interaction, bool *handled);
+sulfur_status sulfur_ui_binary_render(sulfur_ui_control *control, sulfur_graphics_target *target,
+    double scale, bool selected, sulfur_ui_indicator_draw_fn draw_indicator);
+void sulfur_ui_control_redraw(sulfur_ui_control *control);
+bool sulfur_ui_selection_scope_allows(const sulfur_ui_control *control, const sulfur_ui_modal *modal);
+void sulfur_ui_control_location_changed(sulfur_ui_control *control);
+void sulfur_ui_selection_unlink(sulfur_ui_control *control);
+void sulfur_ui_selection_context_destroy(sulfur_ui_context *context);
+void sulfur_ui_dropdown_context_destroy(sulfur_ui_context *context);
+sulfur_status sulfur_ui_selection_assign(sulfur_ui_control *control, sulfur_ui_selection_group *group);
+bool sulfur_ui_selection_contains(const sulfur_ui_control *control);
+sulfur_status sulfur_ui_selection_activate(sulfur_ui_control *control, sulfur_ui_activation_source source,
+    uint64_t timestamp, bool notify);
+const sulfur_ui_control *sulfur_ui_selection_tab_anchor(const sulfur_ui_control *control);
+sulfur_ui_control *sulfur_ui_selection_tab_target(const sulfur_ui_control *control);
+size_t sulfur_ui_selection_position(const sulfur_ui_control *control);
+sulfur_status sulfur_ui_selection_input(sulfur_ui_control *control, const sulfur_input_event *event,
+    sulfur_ui_activation_source source, uint32_t code, bool *handled);
 sulfur_ui_insets sulfur_ui_control_padding(const sulfur_ui_control *control);
 sulfur_ui_modal *sulfur_ui_control_modal(const sulfur_ui_control *control);
 sulfur_status sulfur_ui_render_control(sulfur_ui_control *control, sulfur_graphics_target *target, double scale);

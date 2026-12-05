@@ -249,6 +249,7 @@ enum {
     REMOTE_HEADER_SIZE = 20,
     REMOTE_POSITION_SIZE = 12,
     REMOTE_MAX_FRAMES = 960,
+    REMOTE_CLOCKED_FRAMES = REMOTE_MAX_FRAMES + 32,
     REMOTE_POSITIONAL = 1,
     REMOTE_STEREO = 2,
 };
@@ -260,6 +261,7 @@ struct sulfur_audio_opus_sender {
     uint32_t latency_frames;
     uint64_t next_frame;
     bool sent;
+    bool voice;
     sulfur_audio_stream *capture;
     uint64_t capture_frame;
     size_t pending_frames;
@@ -278,6 +280,7 @@ struct sulfur_audio_opus_receiver {
     sulfur_audio_opus_stream_desc desc;
     sulfur_audio_format format;
     OpusDecoder *codec;
+    sulfur_audio_resampler *resampler;
     sulfur_audio_sound *sound;
     sulfur_audio_source *source;
     sulfur_audio_element *element;
@@ -289,15 +292,17 @@ struct sulfur_audio_opus_receiver {
     bool buffered;
     bool playing;
     bool anchored;
+    bool clocked;
     remote_opus_packet packets[SULFUR_AUDIO_OPUS_JITTER_CAPACITY];
     float samples[REMOTE_MAX_FRAMES * 2U];
+    float *clocked_samples;
 };
 
-static bool remote_desc_valid(const sulfur_audio_opus_stream_desc *desc)
+sulfur_status sulfur_audio_opus_stream_validate(const sulfur_audio_opus_stream_desc *desc, bool voice)
 {
-    return desc != NULL && (desc->channel_count == 1U || (desc->channel_count == 2U && !desc->positional)) &&
+    return desc != NULL && (desc->channel_count == 1U || (desc->channel_count == 2U && !desc->positional && !voice)) &&
            (desc->packet_frames == 120U || desc->packet_frames == 240U || desc->packet_frames == 480U ||
-            desc->packet_frames == REMOTE_MAX_FRAMES);
+            desc->packet_frames == REMOTE_MAX_FRAMES) ? SULFUR_STATUS_SUCCESS : SULFUR_STATUS_INVALID_ARGUMENT;
 }
 
 static sulfur_audio_format remote_format(const sulfur_audio_opus_stream_desc *desc)
@@ -360,9 +365,8 @@ sulfur_status sulfur_audio_opus_sender_create(const sulfur_audio_opus_stream_des
         *sender = NULL;
     }
     sulfur_audio_opus_sender_options config = options != NULL ? *options : (sulfur_audio_opus_sender_options){0};
-    if (sender == NULL || !remote_desc_valid(desc) || config.expected_loss_percent > 100U ||
+    if (sender == NULL || sulfur_audio_opus_stream_validate(desc, config.voice) != SULFUR_STATUS_SUCCESS || config.expected_loss_percent > 100U ||
         (config.bitrate != 0U && (config.bitrate < 500U || config.bitrate > 512000U)) ||
-        (config.voice && desc->channel_count != 1U) ||
         (config.expected_loss_percent != 0U && desc->packet_frames < 480U)) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
@@ -393,6 +397,7 @@ sulfur_status sulfur_audio_opus_sender_create(const sulfur_audio_opus_stream_des
     created->desc = *desc;
     created->format = remote_format(desc);
     created->latency_frames = (uint32_t)latency;
+    created->voice = config.voice;
     *sender = created;
     return SULFUR_STATUS_SUCCESS;
 }
@@ -403,6 +408,17 @@ sulfur_status sulfur_audio_opus_sender_get_latency(const sulfur_audio_opus_sende
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     *frames = sender->latency_frames;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_audio_opus_sender_get_stream(const sulfur_audio_opus_sender *sender,
+    sulfur_audio_opus_stream_desc *desc, bool *voice)
+{
+    if (sender == NULL || desc == NULL || voice == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *desc = sender->desc;
+    *voice = sender->voice;
     return SULFUR_STATUS_SUCCESS;
 }
 
@@ -536,7 +552,8 @@ sulfur_status sulfur_audio_opus_receiver_create(const sulfur_audio_opus_stream_d
     if (receiver != NULL) {
         *receiver = NULL;
     }
-    if (receiver == NULL || !remote_desc_valid(desc) || delay_packets >= SULFUR_AUDIO_OPUS_JITTER_CAPACITY) {
+    if (receiver == NULL || sulfur_audio_opus_stream_validate(desc, false) != SULFUR_STATUS_SUCCESS ||
+        delay_packets >= SULFUR_AUDIO_OPUS_JITTER_CAPACITY) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
     }
     sulfur_audio_opus_receiver *created = calloc(1, sizeof(*created));
@@ -550,7 +567,8 @@ sulfur_status sulfur_audio_opus_receiver_create(const sulfur_audio_opus_stream_d
     created->codec = opus_decoder_create(OPUS_RATE, (int)desc->channel_count, &error);
     sulfur_status status = remote_opus_status(error);
     if (status == SULFUR_STATUS_SUCCESS) {
-        status = sulfur_audio_sound_create_stream(&created->format, desc->packet_frames, &created->sound);
+        status = sulfur_audio_sound_create_stream(&created->format,
+            desc->packet_frames + (REMOTE_CLOCKED_FRAMES - REMOTE_MAX_FRAMES), &created->sound);
     }
     if (status == SULFUR_STATUS_SUCCESS) {
         status = sulfur_audio_sound_get_stream(created->sound, &created->source);
@@ -577,6 +595,8 @@ void sulfur_audio_opus_receiver_destroy(sulfur_audio_opus_receiver *receiver)
         sulfur_audio_element_destroy(receiver->element);
         sulfur_audio_sound_destroy(receiver->sound);
         opus_decoder_destroy(receiver->codec);
+        sulfur_audio_resampler_destroy(receiver->resampler);
+        free(receiver->clocked_samples);
         free(receiver);
     }
 }
@@ -584,6 +604,16 @@ void sulfur_audio_opus_receiver_destroy(sulfur_audio_opus_receiver *receiver)
 sulfur_audio_element *sulfur_audio_opus_receiver_element(const sulfur_audio_opus_receiver *receiver)
 {
     return receiver != NULL ? receiver->element : NULL;
+}
+
+sulfur_status sulfur_audio_opus_receiver_get_stream(const sulfur_audio_opus_receiver *receiver,
+    sulfur_audio_opus_stream_desc *desc)
+{
+    if (receiver == NULL || desc == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    *desc = receiver->desc;
+    return SULFUR_STATUS_SUCCESS;
 }
 
 sulfur_status sulfur_audio_opus_datagram_stream_id(const void *datagram, size_t size, uint32_t *stream_id)
@@ -724,8 +754,8 @@ static sulfur_status decode_remote_packet(sulfur_audio_opus_receiver *receiver, 
     return SULFUR_STATUS_SUCCESS;
 }
 
-sulfur_status sulfur_audio_opus_receiver_playout(sulfur_audio_opus_receiver *receiver, uint64_t presentation_ns,
-                                                 uint64_t audio_frame, sulfur_audio_opus_playout *playout)
+static sulfur_status receiver_playout(sulfur_audio_opus_receiver *receiver, uint64_t presentation_ns,
+    uint64_t audio_frame, float rate, sulfur_audio_opus_playout *playout, size_t *output_frames)
 {
     if (receiver == NULL || playout == NULL) {
         return SULFUR_STATUS_INVALID_ARGUMENT;
@@ -733,14 +763,34 @@ sulfur_status sulfur_audio_opus_receiver_playout(sulfur_audio_opus_receiver *rec
     size_t space;
     sulfur_audio_source_stream_writable(receiver->source, &space);
     uint32_t frames = receiver->desc.packet_frames;
-    if (!receiver->buffered || presentation_ns < receiver->first_arrival_ns + receiver->delay_ns || space < frames) {
+    const bool clocked = output_frames != NULL;
+    const size_t capacity = clocked ? frames + (REMOTE_CLOCKED_FRAMES - REMOTE_MAX_FRAMES) : frames;
+    if (clocked) {
+        *output_frames = 0;
+    }
+    if (!receiver->buffered || presentation_ns < receiver->first_arrival_ns + receiver->delay_ns || space < capacity) {
         return SULFUR_STATUS_RESOURCE_BUSY;
     }
     sulfur_audio_sound_status sound_status;
     sulfur_audio_sound_get_status(receiver->sound, &sound_status);
-    if (audio_frame > UINT64_MAX - frames || receiver->media_frame > UINT64_MAX - frames ||
+    if (audio_frame > UINT64_MAX - capacity || receiver->media_frame > UINT64_MAX - frames ||
         audio_frame < sound_status.frame || (receiver->anchored && audio_frame != receiver->next_audio_frame)) {
         return SULFUR_STATUS_INVALID_RANGE;
+    }
+    if (receiver->anchored && receiver->clocked != clocked) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (clocked && receiver->resampler == NULL) {
+        float *samples = malloc(capacity * receiver->format.channel_count * sizeof(*samples));
+        if (samples == NULL) {
+            return SULFUR_STATUS_ALLOCATION_FAILED;
+        }
+        sulfur_status status = sulfur_audio_resampler_create(&receiver->format, OPUS_RATE, &receiver->resampler);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            free(samples);
+            return status;
+        }
+        receiver->clocked_samples = samples;
     }
     if (!receiver->playing) {
         sulfur_status status = sulfur_audio_sound_start(receiver->sound, audio_frame);
@@ -755,16 +805,48 @@ sulfur_status sulfur_audio_opus_receiver_playout(sulfur_audio_opus_receiver *rec
         return status;
     }
     sulfur_audio_buffer_view block = {.format = receiver->format, .frames = frames, .planes = {receiver->samples}};
+    if (clocked) {
+        sulfur_audio_buffer_view output = {.format = receiver->format, .frames = capacity, .planes = {receiver->clocked_samples}};
+        status = sulfur_audio_resampler_set_pitch(receiver->resampler, rate);
+        size_t consumed, produced;
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_audio_resampler_process(receiver->resampler, &block, &consumed, &output, &produced);
+        }
+        if (status != SULFUR_STATUS_SUCCESS || consumed != frames || produced == 0) {
+            return status != SULFUR_STATUS_SUCCESS ? status : SULFUR_STATUS_TRANSFER_FAILED;
+        }
+        block = output;
+        block.frames = produced;
+    }
     size_t written;
     status = sulfur_audio_source_stream_write(receiver->source, &block, &written);
-    if (status != SULFUR_STATUS_SUCCESS || written != frames) {
+    if (status != SULFUR_STATUS_SUCCESS || written != block.frames) {
         return status != SULFUR_STATUS_SUCCESS ? status : SULFUR_STATUS_TRANSFER_FAILED;
     }
     *playout = (sulfur_audio_opus_playout){receiver->media_frame, kind};
     receiver->media_frame += frames;
-    receiver->next_audio_frame = audio_frame + frames;
+    receiver->next_audio_frame = audio_frame + written;
     receiver->anchored = true;
+    receiver->clocked = clocked;
+    if (clocked) {
+        *output_frames = written;
+    }
     return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_audio_opus_receiver_playout(sulfur_audio_opus_receiver *receiver, uint64_t presentation_ns,
+                                                 uint64_t audio_frame, sulfur_audio_opus_playout *playout)
+{
+    return receiver_playout(receiver, presentation_ns, audio_frame, 1.0f, playout, NULL);
+}
+
+sulfur_status sulfur_audio_opus_receiver_playout_rate(sulfur_audio_opus_receiver *receiver, uint64_t presentation_ns,
+    uint64_t audio_frame, float rate, sulfur_audio_opus_playout *playout, size_t *output_frames)
+{
+    if (output_frames == NULL || !(rate >= 0.995f && rate <= 1.005f)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    return receiver_playout(receiver, presentation_ns, audio_frame, rate, playout, output_frames);
 }
 
 sulfur_status sulfur_audio_opus_receiver_reset(sulfur_audio_opus_receiver *receiver)
@@ -775,6 +857,9 @@ sulfur_status sulfur_audio_opus_receiver_reset(sulfur_audio_opus_receiver *recei
     sulfur_status status = remote_opus_status(opus_decoder_ctl(receiver->codec, OPUS_RESET_STATE));
     if (status == SULFUR_STATUS_SUCCESS) {
         status = sulfur_audio_source_stream_clear(receiver->source);
+        if (receiver->resampler != NULL) {
+            sulfur_audio_resampler_reset(receiver->resampler);
+        }
         memset(receiver->packets, 0, sizeof(receiver->packets));
         receiver->anchored = false;
         receiver->buffered = false;

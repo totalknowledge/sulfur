@@ -108,7 +108,8 @@ static bool valid_utf8(const void *data, size_t size)
             codepoint = (codepoint << 6) | (bytes[i + j] & 0x3fu);
         }
         if ((width == 3U && codepoint < 0x800u) ||
-            (width == 4U && (codepoint < 0x10000u || codepoint > 0x10ffffu))) return false;
+            (width == 4U && (codepoint < 0x10000u || codepoint > 0x10ffffu)) ||
+            (codepoint >= 0xd800u && codepoint <= 0xdfffu)) return false;
         i += width;
     }
     return true;
@@ -156,8 +157,8 @@ bool sulfur_input_key_text_event(sulfur_input_captured_key *keys, size_t count, 
     return text[0] != '\0';
 }
 
-sulfur_status sulfur_input_edit_text(char *text, size_t capacity, size_t *length,
-    size_t delete_before, const char *insert, bool *changed)
+sulfur_status sulfur_input_edit_text_mode(char *text, size_t capacity, size_t *length,
+    size_t delete_before, const char *insert, bool multiline, bool *changed)
 {
     if (text == NULL || length == NULL || changed == NULL || *length >= capacity ||
         text[*length] != '\0') {
@@ -185,6 +186,12 @@ sulfur_status sulfur_input_edit_text(char *text, size_t capacity, size_t *length
             if (value >= 32U && value != 127U) {
                 text[cursor++] = input[i];
                 modified = true;
+            } else if (multiline && (value == '\n' || value == '\r' || value == '\t')) {
+                text[cursor++] = value == '\r' ? '\n' : input[i];
+                modified = true;
+                if (value == '\r' && i + 1U < bytes && input[i + 1U] == '\n') {
+                    ++i;
+                }
             }
         }
     }
@@ -192,6 +199,12 @@ sulfur_status sulfur_input_edit_text(char *text, size_t capacity, size_t *length
     *length = cursor;
     *changed = modified;
     return SULFUR_STATUS_SUCCESS;
+}
+
+sulfur_status sulfur_input_edit_text(char *text, size_t capacity, size_t *length,
+    size_t delete_before, const char *insert, bool *changed)
+{
+    return sulfur_input_edit_text_mode(text, capacity, length, delete_before, insert, false, changed);
 }
 
 static sulfur_status copy_clipboard_event(void *destination, const void *source, void *user)

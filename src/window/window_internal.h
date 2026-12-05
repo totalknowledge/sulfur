@@ -8,6 +8,12 @@
 
 typedef struct sulfur_graphics_geometry sulfur_graphics_geometry;
 
+typedef struct sulfur_pane_lifetime {
+    struct sulfur_pane_lifetime *next;
+    void (*destroyed)(void *user);
+    void *user;
+} sulfur_pane_lifetime;
+
 typedef struct sulfur_pane_layout_metrics {
     double width, height;
     double min_width, min_height, max_width, max_height;
@@ -17,8 +23,11 @@ typedef struct sulfur_pane_layout_metrics {
 
 typedef struct sulfur_pane_control_ops {
     sulfur_status (*measure)(void *control, sulfur_pane_layout_metrics *metrics);
+    sulfur_status (*height_for_width)(void *control, double width, double *height);
     void (*arrange)(void *control, sulfur_layout_rect bounds);
     void (*attach)(void *control, sulfur_pane *parent);
+    bool (*allows_parent)(const void *control, const sulfur_pane *parent);
+    void (*location_changed)(void *control);
 } sulfur_pane_control_ops;
 
 typedef struct sulfur_pane_layout_child {
@@ -42,9 +51,41 @@ sulfur_layout_rect sulfur_pane_layout_clip(const sulfur_pane *pane, bool include
 sulfur_status sulfur_pane_render_layout(sulfur_pane *pane, sulfur_graphics_target *target,
     bool local, bool apply_content_clip);
 
+typedef struct sulfur_pane_decoration_ops {
+    sulfur_layout_insets (*insets)(void *decoration, sulfur_layout_rect inner, unsigned *state);
+    sulfur_status (*arrange)(void *decoration, sulfur_layout_rect inner, unsigned state);
+    void (*child_removed)(void *decoration, const sulfur_pane_child *child);
+    void (*child_order_changed)(void *decoration);
+    bool (*allows_parent)(void *decoration, const sulfur_pane *parent);
+    void (*location_changed)(void *decoration);
+    void (*destroy)(void *decoration);
+    sulfur_status (*render)(void *decoration, sulfur_graphics_target *target, double scale,
+        double offset_x, double offset_y);
+} sulfur_pane_decoration_ops;
+
+void sulfur_pane_attach_decoration(sulfur_pane *pane, const sulfur_pane_decoration_ops *ops, void *decoration);
+void sulfur_pane_set_tab_inactive(sulfur_pane *pane, bool inactive);
+sulfur_status sulfur_pane_arrange_decoration_child(sulfur_pane *pane, sulfur_layout_rect bounds);
+sulfur_layout_rect sulfur_pane_decoration_clip(const sulfur_pane *pane);
+bool sulfur_pane_decoration_recorded(const sulfur_pane *pane, const sulfur_graphics_target *target);
+sulfur_status sulfur_pane_render_decoration(sulfur_pane *pane, sulfur_graphics_target *target, double scale);
+sulfur_status sulfur_pane_resize_pair(sulfur_pane *parent, sulfur_pane *first, sulfur_pane *second,
+    double first_size, double second_size, bool fixed);
+void sulfur_window_pane_cursor(sulfur_pane *pane, bool horizontal, bool active);
+
 struct sulfur_pane {
+    sulfur_pane_lifetime *lifetime;
+    bool appearance_shadow;
     sulfur_window *window;
     sulfur_pane *parent;
+    uint64_t id;
+    void *decoration;
+    const sulfur_pane_decoration_ops *decoration_ops;
+    bool decoration_child;
+    bool decoration_clips_content;
+    bool tab_inactive;
+    double fill_unit;
+    struct sulfur_ui_modal *layout_modal;
     sulfur_pane_layout_child *children;
     size_t child_count, child_capacity;
     sulfur_pane_layout layout;
@@ -53,6 +94,7 @@ struct sulfur_pane {
     sulfur_pane_scroll scroll;
     double measured_width, measured_height;
     bool has_layout, layout_dirty, measurement_dirty, has_appearance;
+    bool measure_scroll_content;
     sulfur_graphics_target *virtual_target;
     sulfur_graphics_target *buffer_target;
     sulfur_graphics_geometry *buffer_quad;

@@ -186,7 +186,7 @@ int main(void)
     if (status == SULFUR_STATUS_SUCCESS) {
         cached = button->skins[SULFUR_UI_VISUAL_NORMAL].texture;
         cached_overlay = button->overlays[SULFUR_UI_VISUAL_NORMAL].texture;
-        cached_checkbox = checkbox->skins[0].skin.texture;
+        cached_checkbox = checkbox->skins.entries[0].skin.texture;
         if (cached == NULL || button->skins[SULFUR_UI_VISUAL_NORMAL].raster_width != 80U ||
             cached_overlay == NULL ||
             button->overlays[SULFUR_UI_VISUAL_NORMAL].raster_width != 80U ||
@@ -197,7 +197,7 @@ int main(void)
     if (status == SULFUR_STATUS_SUCCESS &&
         (button->skins[SULFUR_UI_VISUAL_NORMAL].texture != cached ||
          button->overlays[SULFUR_UI_VISUAL_NORMAL].texture != cached_overlay ||
-         checkbox->skins[0].skin.texture != cached_checkbox)) {
+         checkbox->skins.entries[0].skin.texture != cached_checkbox)) {
         status = SULFUR_STATUS_INITIALIZATION_FAILED;
     }
     if (status == SULFUR_STATUS_SUCCESS) status = frame(ui, target, 2.0);
@@ -205,7 +205,7 @@ int main(void)
     if (status == SULFUR_STATUS_SUCCESS &&
         (button->skins[SULFUR_UI_VISUAL_NORMAL].raster_width != 160U ||
          button->overlays[SULFUR_UI_VISUAL_NORMAL].raster_width != 160U ||
-         checkbox->skins[0].skin.raster_width != 36U)) {
+         checkbox->skins.entries[0].skin.raster_width != 36U)) {
         status = SULFUR_STATUS_INITIALIZATION_FAILED;
     }
     if (status == SULFUR_STATUS_SUCCESS) {

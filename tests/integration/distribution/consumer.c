@@ -171,7 +171,58 @@ static void check_primary(void)
     assert(sulfur_ui_button_set_enabled(button, false) == SULFUR_STATUS_SUCCESS);
     assert(sulfur_ui_button_get_state(button, &button_state) == SULFUR_STATUS_SUCCESS);
     assert(!button_state.enabled);
+    sulfur_ui_selection_group *selection_group = NULL;
+    sulfur_ui_radio_button *radio = NULL;
+    sulfur_ui_switch *toggle = NULL;
+    assert(sulfur_ui_selection_group_create(ui, &selection_group) == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_ui_radio_button_create(ui, &radio) == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_ui_radio_button_set_group(radio, selection_group) == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_ui_radio_button_is_selected(radio));
+    assert(sulfur_ui_selection_group_selected(selection_group) ==
+        sulfur_ui_control_id(sulfur_ui_radio_button_control(radio)));
+    assert(sulfur_ui_switch_create(ui, &toggle) == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_ui_switch_set_value(toggle, true, true) == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_ui_switch_get_value(toggle));
+    sulfur_ui_dropdown *dropdown = NULL;
+    const sulfur_ui_dropdown_item options[] = {{.id = 1U, .label = "Profile", .value = 67U}};
+    assert(sulfur_ui_dropdown_create(ui, SULFUR_UI_DROPDOWN_SELECT, "Choose", &dropdown) == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_ui_dropdown_set_items(dropdown, options, 1U) == SULFUR_STATUS_SUCCESS);
+    sulfur_ui_dropdown_choice choice;
+    assert(sulfur_ui_dropdown_get_selection(dropdown, &choice) == SULFUR_STATUS_SUCCESS);
+    assert(choice.item_id == 1U && choice.value == 67U && strcmp(choice.label, "Profile") == 0);
+    sulfur_pane *tab_host = NULL, *tab_page = NULL;
+    sulfur_ui_tabs *tabs = NULL;
+    assert(sulfur_pane_create_detached(&tab_host) == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_pane_create_detached(&tab_page) == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_ui_tabs_create(ui, tab_host, NULL, &tabs) == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_ui_tabs_insert(tabs, tab_page, 0U,
+        &(sulfur_ui_tab_config){.label = "Details"}) == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_pane_id(tab_page) != 0U && sulfur_ui_tabs_selected(tabs) == sulfur_pane_id(tab_page));
+    sulfur_ui_text_field *edit = NULL;
+    assert(sulfur_ui_text_field_create(ui, &edit) == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_ui_text_field_configure(edit, &(sulfur_ui_text_field_config){.multiline = true}) == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_ui_text_field_set_text(edit, "one\ntwo") == SULFUR_STATUS_SUCCESS);
+    assert(strcmp(sulfur_ui_text_field_text(edit), "one\ntwo") == 0);
+    sulfur_ui_modal *dialog = NULL;
+    sulfur_ui_modal_variant_config dialog_config;
+    sulfur_ui_modal_dialog_config_default(SULFUR_UI_MODAL_INFORMATION, &dialog_config);
+    assert(sulfur_ui_modal_create(ui, &dialog) == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_ui_modal_configure(dialog, &dialog_config) == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_ui_modal_open(dialog) == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_ui_modal_is_open(dialog));
+    sulfur_ui_modal_destroy(dialog);
+    sulfur_ui_collection *list = NULL;
+    assert(sulfur_ui_collection_create(ui, NULL, &list) == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_ui_collection_insert(list, &(sulfur_ui_collection_item){.id = 11, .text = "Profile"}) ==
+        SULFUR_STATUS_SUCCESS);
+    assert(sulfur_ui_collection_is_selected(list, 11));
+    sulfur_ui_progress *progress = NULL;
+    assert(sulfur_ui_progress_create(ui, &progress) == SULFUR_STATUS_SUCCESS);
+    assert(sulfur_ui_progress_set_value(progress, 25) == SULFUR_STATUS_SUCCESS);
     sulfur_ui_context_destroy(ui);
+    assert(sulfur_pane_get_parent(tab_page) == NULL);
+    sulfur_pane_destroy(tab_page);
+    sulfur_pane_destroy(tab_host);
     sulfur_event_context_destroy(events);
 
     sulfur_http_config http;

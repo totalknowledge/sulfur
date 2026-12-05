@@ -3,6 +3,7 @@
 #include "ui/ui_internal.h"
 
 #include <float.h>
+#include <linux/input-event-codes.h>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -10,6 +11,39 @@
 const sulfur_event_type sulfur_ui_modal_event_type = {
     .size = sizeof(sulfur_ui_modal_event),
 };
+
+const sulfur_event_type sulfur_ui_modal_result_event_type = {.size = sizeof(sulfur_ui_modal_result_event)};
+
+typedef struct modal_action {
+    uint64_t id;
+    sulfur_ui_control *control;
+    bool cancel, closes;
+} modal_action;
+
+typedef struct sulfur_ui_modal_variation {
+    sulfur_ui_modal_variant_config config;
+    sulfur_pane *header, *body, *footer, *anchor_pane, *slot;
+    sulfur_pane_lifetime anchor_watch;
+    sulfur_ui_control *title, *label, *grip;
+    modal_action *actions;
+    size_t action_count, action_capacity;
+    sulfur_event_subscription subscription;
+    sulfur_event_timer delay_timer, timeout_timer, animation_timer;
+    uint64_t deadline, remaining, animation_since;
+    unsigned pending;
+    sulfur_ui_modal_close_reason close_reason;
+    sulfur_ui_rect drag_bounds;
+    double drag_x, drag_y;
+    bool hover_open, anchor_required, entering, exiting, interacting, resize;
+} sulfur_ui_modal_variation;
+
+static void variation_destroy(sulfur_ui_modal *modal);
+static void variation_closed(sulfur_ui_modal *modal);
+static void variation_opened(sulfur_ui_modal *modal);
+static void cancel_timer(sulfur_ui_modal *modal, sulfur_event_timer *timer);
+static sulfur_status variation_open_after(sulfur_ui_modal *modal, unsigned pending, uint64_t time);
+static sulfur_status modal_result(sulfur_ui_modal *modal, uint64_t id, sulfur_ui_modal_close_reason reason);
+static void unwatch_anchor_pane(sulfur_ui_modal_variation *variation);
 
 static sulfur_status modal_queue(sulfur_ui_modal *modal,
     sulfur_ui_modal_event_kind kind, sulfur_ui_modal_close_reason reason,
@@ -34,6 +68,10 @@ static void modal_close_children(sulfur_ui_modal *modal,
         sulfur_ui_modal *child = modal->context->modals[i - 1U];
         if (child->parent == modal && child->open) {
             child->open = false;
+            variation_closed(child);
+            if (child->closed != NULL) {
+                child->closed(child, child->lifecycle_user);
+            }
             (void)modal_queue(child, SULFUR_UI_MODAL_CLOSED,
                               reason == SULFUR_UI_MODAL_CLOSED_PROGRAMMATIC
                                   ? SULFUR_UI_MODAL_CLOSED_PARENT : reason,
@@ -82,24 +120,50 @@ static sulfur_status modal_reposition(sulfur_ui_modal *modal)
         x = left + (modal->context->config.width - width) * 0.5;
         y = top + (modal->context->config.height - height) * 0.5;
     } else if (modal->position == SULFUR_UI_MODAL_POINTER) {
-        double px = modal->context->pointer_known ? modal->context->pointer_x : left;
-        double py = modal->context->pointer_known ? modal->context->pointer_y : top;
+        double px = modal->context->pointer_known ? modal->context->pointer_x - modal->context->config.origin_x : left;
+        double py = modal->context->pointer_known ? modal->context->pointer_y - modal->context->config.origin_y : top;
         x = px + modal->offset_x;
         y = py + modal->offset_y;
     } else if (modal->position == SULFUR_UI_MODAL_ANCHORED) {
         sulfur_ui_rect a = modal->anchor != NULL
             ? modal->anchor->bounds : modal->anchor_rect;
-        if (modal->anchor != NULL) {
-            sulfur_ui_modal *anchor_modal = modal->anchor->modal;
-            if (anchor_modal != NULL) {
-                a.x += anchor_modal->bounds.x;
-                a.y += anchor_modal->bounds.y;
-            } else {
-                a.x += modal->context->config.origin_x;
-                a.y += modal->context->config.origin_y;
+        if (modal->variation != NULL && modal->variation->anchor_pane != NULL) {
+            sulfur_layout_rect anchor;
+            sulfur_status status = sulfur_pane_get_layout_bounds(modal->variation->anchor_pane, &anchor, NULL);
+            if (status != SULFUR_STATUS_SUCCESS) {
+                return status;
             }
+            a = (sulfur_ui_rect){anchor.x, anchor.y, anchor.width, anchor.height};
+        }
+        modal->positioned_anchor = a;
+        if (modal->anchor != NULL && modal->anchor->modal != NULL &&
+            modal->anchor->layout_parent == NULL) {
+            a.x += modal->anchor->modal->bounds.x;
+            a.y += modal->anchor->modal->bounds.y;
         }
         sulfur_ui_modal_side side = modal->side;
+        if (modal->fit_anchor_space && (side == SULFUR_UI_MODAL_BELOW || side == SULFUR_UI_MODAL_ABOVE)) {
+            width = fmin(fmax(width, a.width), right - left);
+            double above = fmax(0.0, a.y - modal->spacing - top);
+            double below = fmax(0.0, bottom - a.y - a.height - modal->spacing);
+            double preferred = side == SULFUR_UI_MODAL_BELOW ? below : above;
+            double alternate = side == SULFUR_UI_MODAL_BELOW ? above : below;
+            if (modal->boundary.flip && height > preferred && alternate > preferred) {
+                side = side == SULFUR_UI_MODAL_BELOW ? SULFUR_UI_MODAL_ABOVE : SULFUR_UI_MODAL_BELOW;
+                preferred = alternate;
+            }
+            height = fmin(height, preferred);
+        } else if (modal->fit_anchor_space) {
+            double before = fmax(0.0, a.x - modal->spacing - left);
+            double after = fmax(0.0, right - a.x - a.width - modal->spacing);
+            double preferred = side == SULFUR_UI_MODAL_RIGHT ? after : before;
+            double alternate = side == SULFUR_UI_MODAL_RIGHT ? before : after;
+            if (modal->boundary.flip && width > preferred && alternate > preferred) {
+                side = side == SULFUR_UI_MODAL_RIGHT ? SULFUR_UI_MODAL_LEFT : SULFUR_UI_MODAL_RIGHT;
+                preferred = alternate;
+            }
+            width = fmin(width, preferred);
+        }
         double desired_x = a.x;
         double desired_y = a.y;
         if (side == SULFUR_UI_MODAL_ABOVE) desired_y = a.y - height - modal->spacing;
@@ -120,16 +184,16 @@ static sulfur_status modal_reposition(sulfur_ui_modal *modal)
         desired_y += modal->offset_y;
 
         if (modal->boundary.flip) {
-            if (side == SULFUR_UI_MODAL_BELOW && desired_y + height > bottom) {
+            if (!modal->fit_anchor_space && side == SULFUR_UI_MODAL_BELOW && desired_y + height > bottom) {
                 side = SULFUR_UI_MODAL_ABOVE;
                 desired_y = a.y - height - modal->spacing;
-            } else if (side == SULFUR_UI_MODAL_ABOVE && desired_y < top) {
+            } else if (!modal->fit_anchor_space && side == SULFUR_UI_MODAL_ABOVE && desired_y < top) {
                 side = SULFUR_UI_MODAL_BELOW;
                 desired_y = a.y + a.height + modal->spacing;
-            } else if (side == SULFUR_UI_MODAL_RIGHT && desired_x + width > right) {
+            } else if (!modal->fit_anchor_space && side == SULFUR_UI_MODAL_RIGHT && desired_x + width > right) {
                 side = SULFUR_UI_MODAL_LEFT;
                 desired_x = a.x - width - modal->spacing;
-            } else if (side == SULFUR_UI_MODAL_LEFT && desired_x < left) {
+            } else if (!modal->fit_anchor_space && side == SULFUR_UI_MODAL_LEFT && desired_x < left) {
                 side = SULFUR_UI_MODAL_RIGHT;
                 desired_x = a.x + a.width + modal->spacing;
             }
@@ -214,9 +278,13 @@ void sulfur_ui_modal_destroy(sulfur_ui_modal *modal)
     if (modal == NULL) return;
     sulfur_ui_context *context = modal->context;
     ++context->operation_depth;
-    if (modal->open) (void)sulfur_ui_modal_close(modal, SULFUR_UI_MODAL_CLOSED_OWNER);
+    if (modal->open) {
+        (void)sulfur_ui_modal_close(modal, SULFUR_UI_MODAL_CLOSED_OWNER);
+    }
+    variation_destroy(modal);
     for (size_t i = 0U; i < modal->control_count; ++i) {
         modal->controls[i]->modal = NULL;
+        sulfur_ui_control_location_changed(modal->controls[i]);
     }
     for (size_t i = 0U; i < context->modal_count; ++i) {
         if (context->modals[i]->parent == modal) {
@@ -243,6 +311,9 @@ void sulfur_ui_modal_destroy(sulfur_ui_modal *modal)
         }
     }
     sulfur_ui_mark_dirty(context);
+    if (modal->destroyed != NULL) {
+        modal->destroyed(modal->lifecycle_user);
+    }
     free(modal);
     --context->operation_depth;
     sulfur_ui_notify_dirty(context);
@@ -258,6 +329,7 @@ sulfur_status sulfur_ui_modal_get_pane(sulfur_ui_modal *modal, sulfur_pane **pan
         if (status != SULFUR_STATUS_SUCCESS) {
             return status;
         }
+        modal->layout_pane->layout_modal = modal;
         status = modal_reposition(modal);
         if (status != SULFUR_STATUS_SUCCESS) {
             return status;
@@ -267,22 +339,22 @@ sulfur_status sulfur_ui_modal_get_pane(sulfur_ui_modal *modal, sulfur_pane **pan
     return SULFUR_STATUS_SUCCESS;
 }
 
-sulfur_ui_modal *sulfur_ui_control_modal(const sulfur_ui_control *control)
+sulfur_ui_modal *sulfur_ui_pane_modal(const sulfur_pane *pane)
 {
-    if (control->modal != NULL || control->layout_parent == NULL) {
-        return control->modal;
-    }
-    const sulfur_pane *root = control->layout_parent;
-    while (root->parent != NULL) {
-        root = root->parent;
-    }
-    sulfur_ui_context *context = control->context;
-    for (size_t i = 0; i < context->modal_count; ++i) {
-        if (context->modals[i]->layout_pane == root) {
-            return context->modals[i];
+    for (; pane != NULL; pane = pane->parent) {
+        if (pane->layout_modal != NULL) {
+            return pane->layout_modal;
         }
     }
     return NULL;
+}
+
+sulfur_ui_modal *sulfur_ui_control_modal(const sulfur_ui_control *control)
+{
+    if (control->viewport_owner != NULL) {
+        return sulfur_ui_control_modal(control->viewport_owner);
+    }
+    return control->modal != NULL ? control->modal : sulfur_ui_pane_modal(control->layout_parent);
 }
 
 uint64_t sulfur_ui_modal_id(const sulfur_ui_modal *modal)
@@ -295,7 +367,12 @@ bool sulfur_ui_modal_is_open(const sulfur_ui_modal *modal)
     return modal != NULL && modal->open;
 }
 
-sulfur_status sulfur_ui_modal_open(sulfur_ui_modal *modal)
+bool sulfur_ui_modal_is_drawing(const sulfur_ui_modal *modal)
+{
+    return modal->open || (modal->variation != NULL && modal->variation->exiting);
+}
+
+static sulfur_status modal_open_now(sulfur_ui_modal *modal)
 {
     if (modal == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
     if (modal->open) return SULFUR_STATUS_SUCCESS;
@@ -303,17 +380,45 @@ sulfur_status sulfur_ui_modal_open(sulfur_ui_modal *modal)
     ++context->operation_depth;
     modal->previous_focus = context->focused;
     modal->open = true;
-    (void)modal_reposition(modal);
-    if (modal->blocking && !modal->passive) {
-        if (context->capture != NULL && !sulfur_ui_modal_allows_focus(context, context->capture)) {
+    sulfur_status layout = modal_reposition(modal);
+    if (layout != SULFUR_STATUS_SUCCESS) {
+        modal->open = false;
+        --context->operation_depth;
+        sulfur_ui_notify_dirty(context);
+        return layout;
+    }
+    if (modal->dropdown_chain || modal->variation != NULL) {
+        size_t position = 0U;
+        while (context->modals[position] != modal) {
+            ++position;
+        }
+        memmove(&context->modals[position], &context->modals[position + 1U],
+            (context->modal_count - position - 1U) * sizeof(*context->modals));
+        context->modals[context->modal_count - 1U] = modal;
+    }
+    if (!modal->passive && (modal->blocking ||
+        (modal->variation != NULL && modal->variation->config.acquire_focus))) {
+        if (modal->blocking && context->capture != NULL && !sulfur_ui_modal_allows_focus(context, context->capture)) {
             (void)sulfur_ui_control_cancel(context->capture, 0U);
         }
-        if (modal->initial_focus == NULL ||
-            sulfur_ui_focus_control(context, modal->initial_focus, true) != SULFUR_STATUS_SUCCESS) {
-            (void)sulfur_ui_focus_control(context, NULL, false);
-            (void)sulfur_ui_focus_next(context, false);
+        sulfur_ui_control *initial = modal->keep_owner_focus ? modal->owner : modal->initial_focus;
+        if (initial == NULL ||
+            sulfur_ui_focus_control(context, initial, true) != SULFUR_STATUS_SUCCESS) {
+            if (modal->blocking) {
+                (void)sulfur_ui_focus_control(context, NULL, false);
+                (void)sulfur_ui_focus_next(context, false);
+            } else {
+                for (size_t i = 0; i < context->control_count; ++i) {
+                    sulfur_ui_control *candidate = context->controls[i];
+                    if (sulfur_ui_control_modal(candidate) == modal && sulfur_ui_can_focus(context, candidate)) {
+                        (void)sulfur_ui_focus_control(context, candidate, true);
+                        break;
+                    }
+                }
+            }
         }
     }
+    variation_opened(modal);
     sulfur_status status = modal_queue(modal, SULFUR_UI_MODAL_OPENED,
         SULFUR_UI_MODAL_CLOSED_PROGRAMMATIC, 0U);
     sulfur_ui_mark_dirty(context);
@@ -322,19 +427,31 @@ sulfur_status sulfur_ui_modal_open(sulfur_ui_modal *modal)
     return status;
 }
 
-sulfur_status sulfur_ui_modal_close(sulfur_ui_modal *modal,
+static sulfur_status modal_close_now(sulfur_ui_modal *modal,
                                     sulfur_ui_modal_close_reason reason)
 {
     if (modal == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
     if (!modal->open) return SULFUR_STATUS_SUCCESS;
     sulfur_ui_context *context = modal->context;
     ++context->operation_depth;
+    bool restore = modal->variation == NULL || modal->blocking ||
+        (context->focused != NULL && sulfur_ui_control_modal(context->focused) == modal);
     modal_close_children(modal, reason, 0U);
     modal->open = false;
+    variation_closed(modal);
+    if (modal->closed != NULL) {
+        modal->closed(modal, modal->lifecycle_user);
+    }
+    for (size_t i = 0U; i < context->control_count; ++i) {
+        sulfur_ui_control *control = context->controls[i];
+        if (control->ops->hidden != NULL && sulfur_ui_control_modal(control) == modal) {
+            control->ops->hidden(control);
+        }
+    }
     if (context->capture != NULL && !sulfur_ui_modal_allows_focus(context, context->capture)) {
         (void)sulfur_ui_control_cancel(context->capture, 0U);
     }
-    if (modal->previous_focus != NULL &&
+    if (restore && modal->previous_focus != NULL &&
         sulfur_ui_focus_control(context, modal->previous_focus, true) != SULFUR_STATUS_SUCCESS) {
         modal->previous_focus = NULL;
     }
@@ -346,6 +463,40 @@ sulfur_status sulfur_ui_modal_close(sulfur_ui_modal *modal,
     --context->operation_depth;
     sulfur_ui_notify_dirty(context);
     return status;
+}
+
+sulfur_status sulfur_ui_modal_open(sulfur_ui_modal *modal)
+{
+    if (modal == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (modal->variation != NULL) {
+        if (modal->open && modal->variation->pending == 2U) {
+            cancel_timer(modal, &modal->variation->delay_timer);
+            modal->variation->pending = 0;
+        } else if (!modal->open && modal->variation->config.open_delay_ns != 0) {
+            return variation_open_after(modal, 1U, modal->variation->config.open_delay_ns);
+        }
+    }
+    return modal_open_now(modal);
+}
+
+sulfur_status sulfur_ui_modal_close(sulfur_ui_modal *modal, sulfur_ui_modal_close_reason reason)
+{
+    if (modal == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    sulfur_ui_modal_variation *variation = modal->variation;
+    if (variation != NULL) {
+        if (modal->open && reason != SULFUR_UI_MODAL_CLOSED_OWNER && reason != SULFUR_UI_MODAL_CLOSED_PARENT &&
+            variation->config.close_delay_ns != 0) {
+            variation->close_reason = reason;
+            return variation_open_after(modal, 2U, variation->config.close_delay_ns);
+        }
+        cancel_timer(modal, &variation->delay_timer);
+        variation->pending = 0;
+    }
+    return modal_close_now(modal, reason);
 }
 
 sulfur_status sulfur_ui_modal_toggle(sulfur_ui_modal *modal)
@@ -566,7 +717,7 @@ sulfur_status sulfur_ui_modal_set_appearance(sulfur_ui_modal *modal,
 sulfur_status sulfur_ui_modal_add_control(sulfur_ui_modal *modal,
                                           sulfur_ui_control *control)
 {
-    if (modal == NULL || control == NULL || control->context != modal->context)
+    if (modal == NULL || control == NULL || !sulfur_ui_selection_scope_allows(control, modal))
         return SULFUR_STATUS_INVALID_ARGUMENT;
     for (size_t i = 0U; i < modal->control_count; ++i) {
         if (modal->controls[i] == control) return SULFUR_STATUS_SUCCESS;
@@ -582,8 +733,9 @@ sulfur_status sulfur_ui_modal_add_control(sulfur_ui_modal *modal,
     if (control->modal != NULL) {
         (void)sulfur_ui_modal_remove_control(control->modal, control);
     }
-    sulfur_pane_detach_control(control->layout_parent, control);
     control->modal = modal;
+    sulfur_pane_detach_control(control->layout_parent, control);
+    sulfur_ui_control_location_changed(control);
     modal->controls[modal->control_count++] = control;
     --modal->context->operation_depth;
     sulfur_ui_control_invalidate(control);
@@ -600,6 +752,7 @@ sulfur_status sulfur_ui_modal_remove_control(sulfur_ui_modal *modal,
                     (modal->control_count - i - 1U) * sizeof(*modal->controls));
             --modal->control_count;
             control->modal = NULL;
+            sulfur_ui_control_location_changed(control);
             if (modal->initial_focus == control) {
                 modal->initial_focus = NULL;
             }
@@ -613,8 +766,10 @@ sulfur_status sulfur_ui_modal_remove_control(sulfur_ui_modal *modal,
 sulfur_status sulfur_ui_modal_clear_controls(sulfur_ui_modal *modal)
 {
     if (modal == NULL) return SULFUR_STATUS_INVALID_ARGUMENT;
-    for (size_t i = 0U; i < modal->control_count; ++i)
+    for (size_t i = 0U; i < modal->control_count; ++i) {
         modal->controls[i]->modal = NULL;
+        sulfur_ui_control_location_changed(modal->controls[i]);
+    }
     modal->control_count = 0U;
     modal->initial_focus = NULL;
     sulfur_ui_mark_dirty(modal->context);
@@ -684,6 +839,9 @@ bool sulfur_ui_modal_allows_focus(const sulfur_ui_context *context, const sulfur
         if (!modal->open || !modal->blocking || modal->passive) {
             continue;
         }
+        if (modal->keep_owner_focus && modal->owner == control) {
+            return true;
+        }
         for (; membership != NULL; membership = membership->parent) {
             if (membership == modal) {
                 return true;
@@ -706,6 +864,10 @@ void sulfur_ui_modal_control_destroyed(sulfur_ui_context *context, sulfur_ui_con
         }
         if (modal->anchor == control) {
             modal->anchor = NULL;
+            if (modal->variation != NULL) {
+                modal->variation->anchor_required = true;
+                (void)sulfur_ui_modal_close(modal, SULFUR_UI_MODAL_CLOSED_OWNER);
+            }
         }
         if (modal->owner == control) {
             modal->owner = NULL;
@@ -713,6 +875,17 @@ void sulfur_ui_modal_control_destroyed(sulfur_ui_context *context, sulfur_ui_con
         }
         if (modal->previous_focus == control) {
             modal->previous_focus = NULL;
+        }
+        sulfur_ui_modal_variation *v = modal->variation;
+        if (v != NULL) {
+            for (size_t j = 0; j < v->action_count; ++j) {
+                if (v->actions[j].control == control) {
+                    v->actions[j].control = NULL;
+                }
+            }
+            if (v->title == control) v->title = NULL;
+            if (v->label == control) v->label = NULL;
+            if (v->grip == control) v->grip = NULL;
         }
     }
 }
@@ -738,6 +911,10 @@ sulfur_status sulfur_ui_modal_context_hit_test(sulfur_ui_context *context,
             !sulfur_ui_modal_allows_focus(context, *control)) {
             *control = NULL;
         }
+        if (status == SULFUR_STATUS_SUCCESS && *control == NULL && modal->variation != NULL &&
+            modal->variation->config.variant == SULFUR_UI_MODAL_NOTIFICATION) {
+            continue;
+        }
         return status;
     }
     return SULFUR_STATUS_SUCCESS;
@@ -749,9 +926,21 @@ sulfur_status sulfur_ui_modal_context_handle_input(sulfur_ui_context *context,
     sulfur_ui_modal *top = NULL;
     for (size_t i = context->modal_count; i > 0U; --i) {
         sulfur_ui_modal *modal = context->modals[i - 1U];
-        if (modal->open && !modal->passive) {
+        if (modal->open && !modal->passive && (modal->blocking || modal->dismissal.escape ||
+            modal->dismissal.outside_press || modal->dismissal.controller_cancel)) {
             top = modal;
             break;
+        }
+    }
+    if (event->kind == SULFUR_INPUT_FOCUS_CHANGED && !event->focused) {
+        for (size_t i = context->modal_count; i > 0U; --i) {
+            sulfur_ui_modal *modal = context->modals[i - 1U];
+            if (modal->open && modal->dismissal.window_lost_focus) {
+                sulfur_status status = sulfur_ui_modal_close(modal, SULFUR_UI_MODAL_CLOSED_OUTSIDE);
+                if (status != SULFUR_STATUS_SUCCESS) {
+                    return status;
+                }
+            }
         }
     }
     if (top == NULL) {
@@ -760,7 +949,24 @@ sulfur_status sulfur_ui_modal_context_handle_input(sulfur_ui_context *context,
     if (event->kind == SULFUR_INPUT_KEY_PRESSED &&
         code == context->config.bindings.escape && top->dismissal.escape) {
         *handled = true;
+        if (top->variation != NULL) {
+            sulfur_ui_modal_variation *v = top->variation;
+            for (size_t i = 0; i < v->action_count; ++i) {
+                if (v->actions[i].cancel && v->actions[i].control != NULL) {
+                    sulfur_status status = modal_result(top, v->actions[i].id, SULFUR_UI_MODAL_CLOSED_ESCAPE);
+                    if (status != SULFUR_STATUS_SUCCESS) {
+                        return status;
+                    }
+                    break;
+                }
+            }
+        }
         return sulfur_ui_modal_close(top, SULFUR_UI_MODAL_CLOSED_ESCAPE);
+    }
+    if ((top->dropdown_chain || top->variation != NULL) && controller && event->kind == SULFUR_INPUT_BUTTON_PRESSED &&
+        code == BTN_EAST && top->dismissal.controller_cancel) {
+        *handled = true;
+        return sulfur_ui_modal_close(top, SULFUR_UI_MODAL_CLOSED_CONTROLLER);
     }
     bool pointer_press = event->kind == SULFUR_INPUT_BUTTON_PRESSED && !controller &&
         context->pointer_known && context->pointer_device == event->device_id &&
@@ -771,8 +977,24 @@ sulfur_status sulfur_ui_modal_context_handle_input(sulfur_ui_context *context,
         double x = (touch_press ? event->x : context->pointer_x) - context->config.origin_x;
         double y = (touch_press ? event->y : context->pointer_y) - context->config.origin_y;
         if (!point_in_modal(top, x, y) && top->dismissal.outside_press) {
-            *handled = top->dismissal.consume_outside_press;
-            return sulfur_ui_modal_close(top, SULFUR_UI_MODAL_CLOSED_OUTSIDE);
+            sulfur_ui_control *anchor = top->keep_owner_focus ? top->owner
+                : top->variation != NULL ? top->anchor : NULL;
+            if (anchor != NULL) {
+                sulfur_ui_rect owner = anchor->bounds;
+                if (x >= owner.x && y >= owner.y && x < owner.x + owner.width && y < owner.y + owner.height) {
+                    return SULFUR_STATUS_SUCCESS;
+                }
+            }
+            sulfur_ui_modal *dismiss = top;
+            for (; dismiss->dropdown_chain && dismiss->parent != NULL && dismiss->parent->dropdown_chain;
+                dismiss = dismiss->parent) {
+                if (point_in_modal(dismiss->parent, x, y)) {
+                    *handled = false;
+                    return sulfur_ui_modal_close(dismiss, SULFUR_UI_MODAL_CLOSED_OUTSIDE);
+                }
+            }
+            *handled = dismiss->dismissal.consume_outside_press;
+            return sulfur_ui_modal_close(dismiss, SULFUR_UI_MODAL_CLOSED_OUTSIDE);
         }
     }
     return SULFUR_STATUS_SUCCESS;
@@ -790,25 +1012,68 @@ static sulfur_status draw_modal_panes(sulfur_pane *pane, sulfur_graphics_target 
     return status;
 }
 
+static sulfur_status draw_modal_indicator(sulfur_ui_modal *modal, sulfur_graphics_target *target)
+{
+    sulfur_ui_rect bounds = modal->bounds, anchor = modal->positioned_anchor;
+    double center_x = anchor.x + anchor.width * 0.5, center_y = anchor.y + anchor.height * 0.5;
+    bool horizontal = modal->side == SULFUR_UI_MODAL_LEFT || modal->side == SULFUR_UI_MODAL_RIGHT;
+    if (bounds.width < 14 || bounds.height < 14) {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    float x = (float)fmax(bounds.x + 7, fmin(bounds.x + bounds.width - 7, center_x));
+    float y = (float)fmax(bounds.y + 7, fmin(bounds.y + bounds.height - 7, center_y));
+    float direction = horizontal ? (center_x < bounds.x ? -1 : 1) : (center_y < bounds.y ? -1 : 1);
+    x = horizontal ? (float)(direction < 0 ? bounds.x : bounds.x + bounds.width) : x;
+    y = horizontal ? y : (float)(direction < 0 ? bounds.y : bounds.y + bounds.height);
+    float points[] = {x - (horizontal ? 0 : 6), y - (horizontal ? 6 : 0),
+        x + (horizontal ? direction * 6 : 0), y + (horizontal ? 0 : direction * 6),
+        x + (horizontal ? 0 : 6), y + (horizontal ? 6 : 0)};
+    sulfur_graphics_path_contour contour = {.points = points, .point_count = 3};
+    return sulfur_graphics_fill_path(target, &contour, 1, SULFUR_GRAPHICS_FILL_NONZERO, modal->appearance.border);
+}
+
 sulfur_status sulfur_ui_modal_context_render(sulfur_ui_context *context,
     sulfur_graphics_target *target, double scale)
 {
     sulfur_status status = SULFUR_STATUS_SUCCESS;
     for (size_t i = 0U; i < context->modal_count && status == SULFUR_STATUS_SUCCESS; ++i) {
         sulfur_ui_modal *modal = context->modals[i];
-        if (!modal->open) {
+        if (!sulfur_ui_modal_is_drawing(modal)) {
             continue;
         }
-        if (modal->blocking && modal->appearance.dim_background) {
+        sulfur_ui_modal_variation *v = modal->variation;
+        float clip[4];
+        bool animation = v != NULL && (v->entering || v->exiting);
+        bool clip_saved = false;
+        if (modal->open && modal->blocking && modal->appearance.dim_background) {
             status = sulfur_graphics_fill_rect(target, 0.0f, 0.0f,
                 (float)context->config.width, (float)context->config.height,
                 modal->appearance.dim_color);
+        }
+        if (status == SULFUR_STATUS_SUCCESS && animation) {
+            status = sulfur_graphics_get_clip(target, clip, clip + 1, clip + 2, clip + 3);
+            if (status != SULFUR_STATUS_SUCCESS) {
+                return status;
+            }
+            clip_saved = true;
+            double progress = fmin(1, (double)(sulfur_event_loop_now_ns(context->config.loop) - v->animation_since) / v->config.animation_ns);
+            double visible = modal->bounds.height * (v->entering ? progress : 1 - progress);
+            double top = fmax(clip[1], modal->bounds.y);
+            status = sulfur_graphics_set_clip(target, clip[0], (float)top, clip[2],
+                (float)fmax(0, fmin(clip[1] + clip[3], modal->bounds.y + visible) - top));
+        }
+        if (status == SULFUR_STATUS_SUCCESS && modal->appearance.shadow) {
+            status = sulfur_graphics_fill_rounded_rect(target, (float)modal->bounds.x + 2,
+                (float)modal->bounds.y + 4, (float)modal->bounds.width, (float)modal->bounds.height,
+                (float)fmin(modal->appearance.corner_radius, fmin(modal->bounds.width, modal->bounds.height) * 0.5),
+                (sulfur_graphics_color){0, 0, 0, 0.24f});
         }
         if (status == SULFUR_STATUS_SUCCESS && modal->appearance.background.alpha > 0.0f) {
             status = sulfur_graphics_fill_rounded_rect(target,
                 (float)modal->bounds.x, (float)modal->bounds.y,
                 (float)modal->bounds.width, (float)modal->bounds.height,
-                (float)modal->appearance.corner_radius, modal->appearance.background);
+                (float)fmin(modal->appearance.corner_radius, fmin(modal->bounds.width, modal->bounds.height) * 0.5),
+                modal->appearance.background);
         }
         if (status == SULFUR_STATUS_SUCCESS && modal->appearance.border_thickness > 0.0 &&
             modal->appearance.border.alpha > 0.0f) {
@@ -820,6 +1085,10 @@ sulfur_status sulfur_ui_modal_context_render(sulfur_ui_context *context,
         if (status == SULFUR_STATUS_SUCCESS && modal->skin.document != NULL) {
             status = sulfur_ui_skin_draw(context, &modal->skin, modal->bounds, target, scale,
                 (sulfur_graphics_color){1.0f, 1.0f, 1.0f, 1.0f});
+        }
+        if (status == SULFUR_STATUS_SUCCESS && v != NULL && v->config.anchor_indicator &&
+            modal->position == SULFUR_UI_MODAL_ANCHORED) {
+            status = draw_modal_indicator(modal, target);
         }
         if (status == SULFUR_STATUS_SUCCESS && modal->render != NULL) {
             modal->render(modal, target, scale, modal->render_user);
@@ -833,6 +1102,10 @@ sulfur_status sulfur_ui_modal_context_render(sulfur_ui_context *context,
                 status = sulfur_ui_render_control(control, target, scale);
             }
         }
+        if (clip_saved) {
+            sulfur_status restored = sulfur_graphics_set_clip(target, clip[0], clip[1], clip[2], clip[3]);
+            if (status == SULFUR_STATUS_SUCCESS) status = restored;
+        }
     }
     return status;
 }
@@ -842,4 +1115,783 @@ void sulfur_ui_modal_context_destroy(sulfur_ui_context *context)
     while (context->modal_count != 0U)
         sulfur_ui_modal_destroy(context->modals[context->modal_count - 1U]);
     free(context->modals);
+    sulfur_pane_destroy(context->notification_stack);
+}
+
+static void cancel_timer(sulfur_ui_modal *modal, sulfur_event_timer *timer)
+{
+    if (*timer != 0U) {
+        (void)sulfur_event_loop_cancel_timer(modal->context->config.loop, *timer);
+        *timer = 0U;
+    }
+}
+
+static void variation_delay(void *user)
+{
+    sulfur_ui_modal *modal = user;
+    sulfur_ui_modal_variation *v = modal->variation;
+    unsigned action = v->pending;
+    v->delay_timer = 0;
+    v->pending = 0;
+    sulfur_ui_context *context = modal->context;
+    ++context->operation_depth;
+    context->last_error = action == 1U ? modal_open_now(modal) : modal_close_now(modal, v->close_reason);
+    --context->operation_depth;
+    sulfur_ui_notify_dirty(context);
+}
+
+static sulfur_status variation_open_after(sulfur_ui_modal *modal, unsigned pending, uint64_t time)
+{
+    sulfur_ui_modal_variation *v = modal->variation;
+    if (modal->context->config.loop == NULL || time == 0U) {
+        return pending == 1U ? modal_open_now(modal) : modal_close_now(modal, v->close_reason);
+    }
+    if (v->pending == pending) {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    cancel_timer(modal, &v->delay_timer);
+    sulfur_status status = sulfur_event_loop_after(modal->context->config.loop, time, variation_delay, modal,
+        &v->delay_timer);
+    v->pending = status == SULFUR_STATUS_SUCCESS ? pending : 0U;
+    return status;
+}
+
+static void variation_timeout(void *user)
+{
+    sulfur_ui_modal *modal = user;
+    modal->variation->timeout_timer = 0;
+    modal->variation->remaining = 0;
+    sulfur_ui_context *context = modal->context;
+    ++context->operation_depth;
+    context->last_error = sulfur_ui_modal_close(modal, SULFUR_UI_MODAL_CLOSED_TIMEOUT);
+    --context->operation_depth;
+    sulfur_ui_notify_dirty(context);
+}
+
+static void arm_timeout(sulfur_ui_modal *modal, uint64_t time)
+{
+    sulfur_ui_modal_variation *v = modal->variation;
+    if (time == 0U || modal->context->config.loop == NULL) {
+        return;
+    }
+    uint64_t now = sulfur_event_loop_now_ns(modal->context->config.loop);
+    v->deadline = time > UINT64_MAX - now ? UINT64_MAX : now + time;
+    sulfur_status status = sulfur_event_loop_after(modal->context->config.loop, time, variation_timeout, modal,
+        &v->timeout_timer);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        modal->context->last_error = status;
+    }
+}
+
+static void animation_tick(void *user)
+{
+    sulfur_ui_modal *modal = user;
+    sulfur_ui_modal_variation *v = modal->variation;
+    if (sulfur_event_loop_now_ns(modal->context->config.loop) - v->animation_since >= v->config.animation_ns) {
+        cancel_timer(modal, &v->animation_timer);
+        v->entering = false;
+        v->exiting = false;
+    }
+    sulfur_ui_mark_dirty(modal->context);
+    sulfur_ui_notify_dirty(modal->context);
+}
+
+static void animate_variation(sulfur_ui_modal *modal, bool entering)
+{
+    sulfur_ui_modal_variation *v = modal->variation;
+    cancel_timer(modal, &v->animation_timer);
+    v->entering = false;
+    v->exiting = false;
+    if (v->config.animation_ns == 0 || !modal->context->animations_enabled || modal->context->config.loop == NULL) {
+        return;
+    }
+    v->animation_since = sulfur_event_loop_now_ns(modal->context->config.loop);
+    sulfur_status status = sulfur_event_loop_every(modal->context->config.loop, UINT64_C(16000000),
+        animation_tick, modal, &v->animation_timer);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        v->entering = entering;
+        v->exiting = !entering;
+    } else {
+        modal->context->last_error = status;
+    }
+}
+
+static void variation_opened(sulfur_ui_modal *modal)
+{
+    if (modal->variation != NULL) {
+        arm_timeout(modal, modal->variation->config.timeout_ns);
+        animate_variation(modal, true);
+    }
+}
+
+static void variation_closed(sulfur_ui_modal *modal)
+{
+    if (modal->variation != NULL) {
+        sulfur_ui_modal_variation *v = modal->variation;
+        cancel_timer(modal, &v->timeout_timer);
+        cancel_timer(modal, &v->delay_timer);
+        v->pending = 0;
+        v->remaining = 0;
+        v->hover_open = false;
+        animate_variation(modal, false);
+        if (v->slot != NULL) {
+            sulfur_pane *parent = sulfur_pane_get_parent(v->slot);
+            for (size_t i = 0; parent != NULL && i < parent->child_count; ++i) {
+                if (parent->children[i].child.pane == v->slot) {
+                    (void)sulfur_pane_remove_child(parent, i);
+                    break;
+                }
+            }
+        }
+    }
+}
+
+static void unwatch_anchor_pane(sulfur_ui_modal_variation *v)
+{
+    if (v->anchor_pane == NULL) {
+        return;
+    }
+    sulfur_pane_lifetime **slot = &v->anchor_pane->lifetime;
+    while (*slot != NULL && *slot != &v->anchor_watch) {
+        slot = &(*slot)->next;
+    }
+    if (*slot != NULL) {
+        *slot = v->anchor_watch.next;
+    }
+    v->anchor_pane = NULL;
+}
+
+static void anchor_pane_destroyed(void *user)
+{
+    sulfur_ui_modal *modal = user;
+    sulfur_ui_context *context = modal->context;
+    ++context->operation_depth;
+    modal->variation->anchor_pane = NULL;
+    (void)sulfur_ui_modal_close(modal, SULFUR_UI_MODAL_CLOSED_OWNER);
+    --context->operation_depth;
+}
+
+sulfur_status sulfur_ui_modal_set_anchor_pane(sulfur_ui_modal *modal, sulfur_pane *pane,
+    sulfur_ui_modal_side side, sulfur_ui_modal_alignment alignment, double spacing)
+{
+    if (modal == NULL || modal->variation == NULL || pane == NULL || sulfur_ui_pane_modal(pane) == modal ||
+        (pane->window != NULL && modal->context->config.window_id != pane->window->confirmed.id)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    sulfur_status status = sulfur_ui_modal_set_anchor_rect(modal, (sulfur_ui_rect){0}, side, alignment, spacing, 0, 0);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        sulfur_ui_modal_variation *v = modal->variation;
+        unwatch_anchor_pane(v);
+        v->anchor_pane = pane;
+        v->anchor_required = true;
+        v->anchor_watch = (sulfur_pane_lifetime){pane->lifetime, anchor_pane_destroyed, modal};
+        pane->lifetime = &v->anchor_watch;
+    }
+    return status;
+}
+
+sulfur_status sulfur_ui_card_configure(sulfur_pane *pane, sulfur_pane *header, sulfur_pane *body,
+    sulfur_pane *footer, const sulfur_ui_modal_appearance *appearance)
+{
+    if (pane == NULL || body == NULL || pane == body || pane == header || pane == footer ||
+        header == body || footer == body || (header != NULL && header == footer)) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    sulfur_pane_layout layout = pane->layout;
+    layout.mode = SULFUR_PANE_LAYOUT_COLUMN;
+    layout.gap = 6;
+    if (appearance != NULL) {
+        layout.padding = appearance->padding;
+        double border = appearance->border_thickness;
+        layout.border = (sulfur_layout_insets){border, border, border, border};
+        sulfur_status status = sulfur_pane_set_appearance(pane, &(sulfur_pane_appearance){
+            .background = appearance->background, .border = appearance->border,
+            .radius = (float)appearance->corner_radius, .opacity = 1,
+        });
+        if (status != SULFUR_STATUS_SUCCESS) {
+            return status;
+        }
+        pane->appearance_shadow = appearance->shadow;
+    }
+    sulfur_status status = sulfur_pane_set_layout(pane, &layout);
+    sulfur_pane *regions[] = {header, body, footer};
+    for (size_t i = 0; status == SULFUR_STATUS_SUCCESS && i < 3; ++i) {
+        if (regions[i] != NULL) {
+            status = sulfur_pane_insert_pane(pane, regions[i], pane->child_count, &(sulfur_layout_item){
+                .width = {SULFUR_LAYOUT_SIZE_FILL, 1},
+                .height = i == 1 ? (sulfur_layout_size){SULFUR_LAYOUT_SIZE_FILL, 1} : (sulfur_layout_size){0},
+            });
+        }
+    }
+    return status;
+}
+
+static sulfur_status modal_result(sulfur_ui_modal *modal, uint64_t id, sulfur_ui_modal_close_reason reason)
+{
+    sulfur_ui_modal_result_event event = {.context_id = modal->context->config.context_id,
+        .modal_id = modal->id, .action_id = id, .reason = reason};
+    return sulfur_event_enqueue(modal->context->config.events, &sulfur_ui_modal_result_event_type, &event);
+}
+
+static sulfur_event_flow variation_action(const void *payload, void *user)
+{
+    const sulfur_ui_event *event = payload;
+    sulfur_ui_modal *modal = user;
+    if (event->kind != SULFUR_UI_ACTIVATED || !modal->open ||
+        event->context_id != modal->context->config.context_id) {
+        return SULFUR_EVENT_CONTINUE;
+    }
+    sulfur_ui_modal_variation *v = modal->variation;
+    for (size_t i = 0; i < v->action_count; ++i) {
+        modal_action action = v->actions[i];
+        if (sulfur_ui_control_id(action.control) == event->control_id) {
+            sulfur_ui_context *context = modal->context;
+            ++context->operation_depth;
+            context->last_error = modal_result(modal, action.id, SULFUR_UI_MODAL_CLOSED_ACTION);
+            if (context->last_error == SULFUR_STATUS_SUCCESS && action.closes) {
+                context->last_error = sulfur_ui_modal_close(modal, SULFUR_UI_MODAL_CLOSED_ACTION);
+            }
+            --context->operation_depth;
+            sulfur_ui_notify_dirty(context);
+            break;
+        }
+    }
+    return SULFUR_EVENT_CONTINUE;
+}
+
+sulfur_status sulfur_ui_modal_add_action(sulfur_ui_modal *modal, uint64_t id, const char *label,
+    bool default_action, bool cancel, bool closes, sulfur_ui_control **control)
+{
+    if (modal == NULL || modal->variation == NULL || id == 0U || label == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (control != NULL) {
+        *control = NULL;
+    }
+    sulfur_ui_modal_variation *v = modal->variation;
+    for (size_t i = 0; i < v->action_count; ++i) {
+        if (v->actions[i].id == id) {
+            return SULFUR_STATUS_INVALID_ARGUMENT;
+        }
+    }
+    if (v->action_count == v->action_capacity) {
+        size_t size = v->action_capacity == 0 ? 4U : v->action_capacity * 2U;
+        if (size < v->action_capacity || size > SIZE_MAX / sizeof(*v->actions)) {
+            return SULFUR_STATUS_INVALID_RANGE;
+        }
+        modal_action *actions = realloc(v->actions, size * sizeof(*actions));
+        if (actions == NULL) {
+            return SULFUR_STATUS_ALLOCATION_FAILED;
+        }
+        v->actions = actions;
+        v->action_capacity = size;
+    }
+    sulfur_ui_context *context = modal->context;
+    ++context->operation_depth;
+    sulfur_ui_button *button = NULL;
+    sulfur_status status = sulfur_ui_button_create(context, &button);
+    sulfur_ui_control *base = sulfur_ui_button_control(button);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_ui_control_set_text(base, label);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_ui_pane_modal(v->footer) == modal ? sulfur_pane_insert_control(v->footer, base,
+            v->footer->child_count, &(sulfur_layout_item){0}) : SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (status == SULFUR_STATUS_SUCCESS && default_action) {
+        status = sulfur_ui_button_set_default(button, true);
+        modal->initial_focus = base;
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        v->actions[v->action_count++] = (modal_action){id, base, cancel, closes};
+        if (v->config.variant == SULFUR_UI_MODAL_NOTIFICATION) {
+            base->focusable = false;
+        }
+        if (control != NULL) {
+            *control = base;
+        }
+    } else {
+        sulfur_ui_button_destroy(button);
+    }
+    --context->operation_depth;
+    sulfur_ui_notify_dirty(context);
+    return status;
+}
+
+static void variation_destroy(sulfur_ui_modal *modal)
+{
+    sulfur_ui_modal_variation *v = modal->variation;
+    if (v == NULL) {
+        return;
+    }
+    cancel_timer(modal, &v->delay_timer);
+    cancel_timer(modal, &v->timeout_timer);
+    cancel_timer(modal, &v->animation_timer);
+    unwatch_anchor_pane(v);
+    if (v->subscription != 0U) {
+        (void)sulfur_event_off(modal->context->config.events, v->subscription);
+    }
+    modal->variation = NULL;
+    for (size_t i = 0; i < v->action_count; ++i) {
+        sulfur_ui_control_destroy(v->actions[i].control);
+    }
+    sulfur_ui_control_destroy(v->title);
+    sulfur_ui_control_destroy(v->label);
+    sulfur_ui_control_destroy(v->grip);
+    sulfur_pane_destroy(v->footer);
+    sulfur_pane_destroy(v->body);
+    sulfur_pane_destroy(v->header);
+    sulfur_pane_destroy(v->slot);
+    free(v->actions);
+    free(v);
+}
+
+sulfur_status sulfur_ui_modal_get_regions(sulfur_ui_modal *modal,
+    sulfur_pane **header, sulfur_pane **body, sulfur_pane **footer)
+{
+    if (modal == NULL || modal->variation == NULL) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    if (header != NULL) {
+        *header = modal->variation->header;
+    }
+    if (body != NULL) {
+        *body = modal->variation->body;
+    }
+    if (footer != NULL) {
+        *footer = modal->variation->footer;
+    }
+    return SULFUR_STATUS_SUCCESS;
+}
+
+typedef struct modal_grip {
+    sulfur_ui_binary binary;
+    sulfur_ui_modal *modal;
+    bool resize;
+} modal_grip;
+
+static sulfur_status grip_render(sulfur_ui_control *control, sulfur_graphics_target *target, double scale)
+{
+    sulfur_ui_visual visual = sulfur_ui_control_visual(control, false, false);
+    sulfur_ui_style_values style;
+    sulfur_ui_style_resolve(control->context->theme, control->style, &visual, &style);
+    return sulfur_ui_content_draw(control, control->content, control->bounds,
+        sulfur_ui_control_padding(control), target, scale, &style);
+}
+
+static sulfur_status grip_interact(sulfur_ui_control *control,
+    const sulfur_ui_interaction *event, bool *handled)
+{
+    modal_grip *grip = (modal_grip *)control->binary;
+    sulfur_ui_modal *modal = grip->modal;
+    sulfur_ui_modal_variation *v = modal->variation;
+    *handled = true;
+    if (event->kind == SULFUR_UI_INTERACTION_BEGIN) {
+        v->drag_bounds = modal->bounds;
+        v->drag_x = event->x;
+        v->drag_y = event->y;
+        v->interacting = true;
+        v->resize = grip->resize;
+        return SULFUR_STATUS_SUCCESS;
+    }
+    if (!v->interacting) {
+        return SULFUR_STATUS_SUCCESS;
+    }
+    if (event->kind != SULFUR_UI_INTERACTION_MOVE) {
+        v->interacting = false;
+        return SULFUR_STATUS_SUCCESS;
+    }
+    double dx = event->x - v->drag_x, dy = event->y - v->drag_y;
+    sulfur_ui_rect bounds = v->drag_bounds;
+    if (v->resize) {
+        modal->content_size = false;
+        bounds.width = fmax(1, bounds.width + dx);
+        bounds.height = fmax(1, bounds.height + dy);
+    } else {
+        bounds.x += dx;
+        bounds.y += dy;
+    }
+    sulfur_ui_rect old = modal->bounds;
+    sulfur_status status = sulfur_ui_modal_set_bounds(modal, bounds);
+    if (status == SULFUR_STATUS_SUCCESS && (old.x != modal->bounds.x || old.y != modal->bounds.y)) {
+        status = modal_queue(modal, SULFUR_UI_MODAL_POSITION_CHANGED, SULFUR_UI_MODAL_CLOSED_PROGRAMMATIC,
+            event->timestamp);
+    }
+    if (status == SULFUR_STATUS_SUCCESS && (old.width != modal->bounds.width || old.height != modal->bounds.height)) {
+        status = modal_queue(modal, SULFUR_UI_MODAL_SIZE_CHANGED, SULFUR_UI_MODAL_CLOSED_PROGRAMMATIC, event->timestamp);
+    }
+    return status;
+}
+
+static const sulfur_ui_control_ops grip_ops = {
+    .destroy = sulfur_ui_binary_destroy, .release_graphics = sulfur_ui_binary_release_graphics,
+    .measure = sulfur_ui_binary_measure, .render = grip_render, .interact = grip_interact,
+};
+
+static sulfur_status modal_label(sulfur_ui_modal *modal, sulfur_pane *pane, const char *text,
+    const sulfur_svg *icon, bool interactive, bool resize, sulfur_ui_control **output)
+{
+    sulfur_ui_control *control;
+    sulfur_status status;
+    if (interactive) {
+        modal_grip *grip = calloc(1U, sizeof(*grip));
+        if (grip == NULL) {
+            return SULFUR_STATUS_ALLOCATION_FAILED;
+        }
+        status = sulfur_ui_binary_init(modal->context, &grip->binary, &grip_ops,
+            SULFUR_UI_ROLE_GENERIC, (sulfur_ui_indicator){0}, 0);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            free(grip);
+            return status;
+        }
+        grip->modal = modal;
+        grip->resize = resize;
+        control = &grip->binary.control;
+    } else {
+        sulfur_ui_button *button = NULL;
+        status = sulfur_ui_button_create(modal->context, &button);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            return status;
+        }
+        control = sulfur_ui_button_control(button);
+        control->role = SULFUR_UI_ROLE_GENERIC;
+        control->accepts_input = false;
+        control->hit_testable = false;
+    }
+    control->focusable = false;
+    sulfur_ui_style style;
+    sulfur_ui_style_init(&style, SULFUR_UI_STYLE_FLAT);
+    status = sulfur_ui_control_set_style(control, &style);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_ui_control_set_text(control, text);
+    }
+    if (status == SULFUR_STATUS_SUCCESS && icon != NULL) {
+        status = sulfur_ui_control_set_content_layout(control, SULFUR_UI_CONTENT_IMAGE_BEFORE_TEXT);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_ui_control_set_svg_icon(control, icon, 20, 20);
+        }
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_ui_control_set_alignment(control, resize ? SULFUR_UI_ALIGN_END : SULFUR_UI_ALIGN_START,
+            SULFUR_UI_ALIGN_CENTER);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_pane_insert_control(pane, control, pane->child_count, &(sulfur_layout_item){
+            .width = interactive && !resize ? (sulfur_layout_size){SULFUR_LAYOUT_SIZE_FILL, 1}
+                : (sulfur_layout_size){0},
+        });
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        *output = control;
+    } else {
+        sulfur_ui_control_destroy(control);
+    }
+    return status;
+}
+
+sulfur_status sulfur_ui_modal_configure(sulfur_ui_modal *modal, const sulfur_ui_modal_variant_config *config)
+{
+    if (modal == NULL || config == NULL || modal->open || modal->variation != NULL ||
+        config->variant < SULFUR_UI_MODAL_TOOLTIP || config->variant > SULFUR_UI_MODAL_NOTIFICATION ||
+        config->tone < SULFUR_UI_MODAL_INFORMATION || config->tone > SULFUR_UI_MODAL_CONFIRMATION ||
+        (config->activation & ~(SULFUR_UI_MODAL_ON_HOVER | SULFUR_UI_MODAL_ON_FOCUS | SULFUR_UI_MODAL_ON_CLICK)) != 0U ||
+        (modal->context->config.loop == NULL && (config->open_delay_ns != 0 || config->close_delay_ns != 0 ||
+            config->timeout_ns != 0 || config->animation_ns != 0))) {
+        return SULFUR_STATUS_INVALID_ARGUMENT;
+    }
+    sulfur_ui_modal_variation *v = calloc(1U, sizeof(*v));
+    if (v == NULL) {
+        return SULFUR_STATUS_ALLOCATION_FAILED;
+    }
+    sulfur_ui_context *context = modal->context;
+    ++context->operation_depth;
+    v->config = *config;
+    v->config.title = NULL;
+    v->config.text = NULL;
+    v->config.icon = NULL;
+    v->config.image = NULL;
+    modal->variation = v;
+    bool tooltip = config->variant == SULFUR_UI_MODAL_TOOLTIP;
+    bool dialog = config->variant == SULFUR_UI_MODAL_DIALOG;
+    bool notification = config->variant == SULFUR_UI_MODAL_NOTIFICATION;
+    if (tooltip && v->config.activation == 0) {
+        v->config.activation = SULFUR_UI_MODAL_ON_HOVER | SULFUR_UI_MODAL_ON_FOCUS;
+    }
+    modal->passive = tooltip;
+    modal->blocking = dialog && config->blocking;
+    modal->dismissal = (sulfur_ui_modal_dismissal){
+        .outside_press = !tooltip && config->outside_press, .escape = !tooltip && !notification,
+        .controller_cancel = !tooltip && !notification, .owner_destruction = true,
+        .consume_outside_press = modal->blocking, .click_through = !modal->blocking,
+    };
+    modal->position = dialog || config->variant == SULFUR_UI_MODAL_CARD
+        ? SULFUR_UI_MODAL_CENTERED : SULFUR_UI_MODAL_ANCHORED;
+    modal->side = SULFUR_UI_MODAL_BELOW;
+    modal->spacing = 6;
+    modal->content_size = true;
+    modal->appearance.padding = (sulfur_ui_insets){10, 8, 10, 8};
+    modal->appearance.shadow = true;
+    modal->appearance.dim_background = config->dim_background;
+    if (context->theme == SULFUR_UI_THEME_DARK) {
+        modal->appearance.background = (sulfur_graphics_color){0.12f, 0.16f, 0.22f, 1};
+    }
+    const sulfur_graphics_color tones[] = {
+        {0.32f, 0.58f, 0.86f, 1}, {0.26f, 0.69f, 0.39f, 1}, {0.87f, 0.59f, 0.20f, 1},
+        {0.87f, 0.30f, 0.35f, 1}, {0.42f, 0.56f, 0.92f, 1},
+    };
+    modal->appearance.border = tones[config->tone];
+    sulfur_pane *root = NULL;
+    sulfur_status status = sulfur_ui_modal_get_pane(modal, &root);
+    sulfur_pane **regions[] = {&v->header, &v->body, &v->footer};
+    for (size_t i = 0; status == SULFUR_STATUS_SUCCESS && i < 3; ++i) {
+        status = sulfur_pane_create_detached(regions[i]);
+        if (status == SULFUR_STATUS_SUCCESS) {
+            status = sulfur_pane_set_layout(*regions[i], &(sulfur_pane_layout){
+                .mode = i == 1 ? SULFUR_PANE_LAYOUT_COLUMN : SULFUR_PANE_LAYOUT_ROW, .gap = 6,
+                .horizontal = i == 2 ? SULFUR_LAYOUT_RIGHT : SULFUR_LAYOUT_LEFT,
+                .overflow = i == 1 ? SULFUR_LAYOUT_CLIP : SULFUR_LAYOUT_VISIBLE,
+            });
+        }
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_ui_card_configure(root, v->header, v->body, v->footer, NULL);
+    }
+    if (status == SULFUR_STATUS_SUCCESS && (config->title != NULL || config->draggable)) {
+        status = modal_label(modal, v->header, config->title == NULL ? "" : config->title, NULL,
+            dialog && config->draggable, false, &v->title);
+    }
+    if (status == SULFUR_STATUS_SUCCESS && (config->text != NULL || config->icon != NULL || config->image != NULL)) {
+        status = modal_label(modal, v->body, config->text, config->icon, false, false, &v->label);
+        if (status == SULFUR_STATUS_SUCCESS && config->image != NULL && config->icon == NULL) {
+            status = sulfur_ui_control_set_content_layout(v->label, SULFUR_UI_CONTENT_IMAGE_BEFORE_TEXT);
+            if (status == SULFUR_STATUS_SUCCESS) {
+                status = sulfur_ui_control_set_image(v->label, config->image, config->image_region, 20, 20);
+            }
+        }
+    }
+    if (status == SULFUR_STATUS_SUCCESS && dialog && config->resizable) {
+        status = modal_label(modal, v->footer, "↘", NULL, true, true, &v->grip);
+    }
+    if (status == SULFUR_STATUS_SUCCESS && notification && config->stack_notifications) {
+        status = sulfur_pane_create_detached(&v->slot);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_event_on(context->config.events, &sulfur_ui_event_type,
+            context->config.input_priority, variation_action, modal, &v->subscription);
+    }
+    if (status == SULFUR_STATUS_SUCCESS && config->close_button) {
+        sulfur_ui_control *button = NULL;
+        status = sulfur_ui_modal_add_action(modal, UINT64_MAX, "Close", false, true, true, &button);
+        if (status == SULFUR_STATUS_SUCCESS && notification) {
+            button->focusable = false;
+        }
+    }
+    if (status != SULFUR_STATUS_SUCCESS) {
+        variation_destroy(modal);
+    }
+    --context->operation_depth;
+    sulfur_ui_notify_dirty(context);
+    return status;
+}
+
+void sulfur_ui_modal_dialog_config_default(sulfur_ui_modal_tone tone, sulfur_ui_modal_variant_config *config)
+{
+    if (config != NULL) {
+        *config = (sulfur_ui_modal_variant_config){.variant = SULFUR_UI_MODAL_DIALOG, .tone = tone,
+            .blocking = true, .dim_background = true, .close_button = tone != SULFUR_UI_MODAL_CONFIRMATION};
+    }
+}
+
+static bool contains_point(sulfur_ui_rect box, double x, double y)
+{
+    return x >= box.x && y >= box.y && x < box.x + box.width && y < box.y + box.height;
+}
+
+static bool variation_anchor(sulfur_ui_modal *modal, sulfur_ui_rect *bounds)
+{
+    sulfur_ui_modal_variation *v = modal->variation;
+    if (modal->anchor != NULL) {
+        sulfur_ui_control *control = modal->anchor;
+        v->anchor_required = true;
+        if (!sulfur_ui_control_visible(control) || !control->enabled ||
+            !sulfur_ui_modal_allows_focus(modal->context, control)) {
+            return false;
+        }
+        *bounds = control->bounds;
+        if (control->modal != NULL && control->layout_parent == NULL) {
+            bounds->x += control->modal->bounds.x;
+            bounds->y += control->modal->bounds.y;
+        }
+        return true;
+    }
+    if (v->anchor_pane != NULL) {
+        sulfur_layout_rect rect;
+        if (!sulfur_pane_layout_visible(v->anchor_pane) ||
+            sulfur_pane_get_layout_bounds(v->anchor_pane, &rect, NULL) != SULFUR_STATUS_SUCCESS) {
+            return false;
+        }
+        *bounds = (sulfur_ui_rect){rect.x, rect.y, rect.width, rect.height};
+        return true;
+    }
+    *bounds = modal->anchor_rect;
+    return !v->anchor_required;
+}
+
+static bool pointer_between(sulfur_ui_rect anchor, sulfur_ui_rect modal, double x, double y)
+{
+    double left = fmax(anchor.x, modal.x), right = fmin(anchor.x + anchor.width, modal.x + modal.width);
+    double top = fmax(anchor.y, modal.y), bottom = fmin(anchor.y + anchor.height, modal.y + modal.height);
+    if (left < right) {
+        top = fmin(anchor.y + anchor.height, modal.y + modal.height);
+        bottom = fmax(anchor.y, modal.y);
+    } else if (top < bottom) {
+        left = fmin(anchor.x + anchor.width, modal.x + modal.width);
+        right = fmax(anchor.x, modal.x);
+    }
+    return x >= left && x < right && y >= top && y < bottom;
+}
+
+static sulfur_status notification_layout(sulfur_ui_context *context)
+{
+    sulfur_pane *stack = context->notification_stack;
+    if (stack == NULL) {
+        sulfur_status status = sulfur_pane_create_detached(&stack);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            return status;
+        }
+        context->notification_stack = stack;
+        status = sulfur_pane_set_layout(stack, &(sulfur_pane_layout){
+            .mode = SULFUR_PANE_LAYOUT_COLUMN, .gap = 8, .horizontal = SULFUR_LAYOUT_RIGHT,
+            .vertical = SULFUR_LAYOUT_BOTTOM, .overflow = SULFUR_LAYOUT_SCROLL,
+        });
+        if (status != SULFUR_STATUS_SUCCESS) {
+            return status;
+        }
+    }
+    for (size_t i = 0; i < context->modal_count; ++i) {
+        sulfur_ui_modal *modal = context->modals[i];
+        sulfur_pane *slot = modal->variation == NULL ? NULL : modal->variation->slot;
+        if (slot == NULL || !modal->open) {
+            continue;
+        }
+        sulfur_status status = SULFUR_STATUS_SUCCESS;
+        if (slot->parent == NULL || slot->layout_outer.width != modal->bounds.width ||
+            slot->layout_outer.height != modal->bounds.height) {
+            size_t index = 0;
+            while (index < stack->child_count && stack->children[index].child.pane != slot) {
+                ++index;
+            }
+            status = sulfur_pane_insert_pane(stack, slot, index, &(sulfur_layout_item){
+                .width = {SULFUR_LAYOUT_SIZE_FIXED, modal->bounds.width},
+                .height = {SULFUR_LAYOUT_SIZE_FIXED, modal->bounds.height},
+            });
+        }
+        if (status != SULFUR_STATUS_SUCCESS) {
+            return status;
+        }
+    }
+    sulfur_status status = sulfur_pane_arrange(stack, (sulfur_layout_rect){8, 8,
+        fmax(0, context->config.width - 16), fmax(0, context->config.height - 16)});
+    for (size_t i = 0; status == SULFUR_STATUS_SUCCESS && i < context->modal_count; ++i) {
+        sulfur_ui_modal *modal = context->modals[i];
+        sulfur_pane *slot = modal->variation == NULL ? NULL : modal->variation->slot;
+        if (modal->open && slot != NULL &&
+            (modal->bounds.x != slot->layout_outer.x || modal->bounds.y != slot->layout_outer.y)) {
+            status = sulfur_ui_modal_set_explicit_position(modal, slot->layout_outer.x, slot->layout_outer.y);
+        }
+    }
+    return status;
+}
+
+void sulfur_ui_modal_refresh_variations(sulfur_ui_context *context, const sulfur_input_event *event)
+{
+    if (context->refreshing_modals) {
+        return;
+    }
+    context->refreshing_modals = true;
+    bool stack = false;
+    double x = context->pointer_x - context->config.origin_x;
+    double y = context->pointer_y - context->config.origin_y;
+    bool pointer = context->pointer_known;
+    if (event != NULL && event->kind == SULFUR_INPUT_CONTACT_ENDED) {
+        x = event->x - context->config.origin_x;
+        y = event->y - context->config.origin_y;
+        pointer = true;
+    }
+    for (size_t i = 0; i < context->modal_count; ++i) {
+        sulfur_ui_modal *modal = context->modals[i];
+        sulfur_ui_modal_variation *v = modal->variation;
+        if (v == NULL) {
+            continue;
+        }
+        sulfur_ui_rect anchor;
+        sulfur_status status = SULFUR_STATUS_SUCCESS;
+        if ((modal->parent != NULL && !modal->parent->open) || !variation_anchor(modal, &anchor)) {
+            status = sulfur_ui_modal_close(modal, SULFUR_UI_MODAL_CLOSED_OWNER);
+            if (status != SULFUR_STATUS_SUCCESS) context->last_error = status;
+            continue;
+        }
+        bool inside = pointer && contains_point(modal->bounds, x, y) && modal->open;
+        bool on_anchor = pointer && contains_point(anchor, x, y);
+        bool in_anchor_scope = modal->anchor == NULL || context->hovered == modal->anchor ||
+            (event != NULL && event->kind == SULFUR_INPUT_CONTACT_ENDED);
+        bool anchor_focused = modal->anchor != NULL && context->focused == modal->anchor;
+        bool hover = ((v->config.activation & SULFUR_UI_MODAL_ON_HOVER) != 0U && on_anchor && in_anchor_scope) ||
+            ((v->config.activation & SULFUR_UI_MODAL_ON_FOCUS) != 0U && anchor_focused);
+        bool click = event != NULL && on_anchor && in_anchor_scope &&
+            (v->config.activation & SULFUR_UI_MODAL_ON_CLICK) != 0U &&
+            ((event->kind == SULFUR_INPUT_BUTTON_RELEASED && event->control_index == context->config.bindings.primary_button) ||
+                event->kind == SULFUR_INPUT_CONTACT_ENDED);
+        if (v->config.follow_pointer && pointer && (hover || modal->open) &&
+            (event != NULL || !modal->open) && (modal->position != SULFUR_UI_MODAL_POINTER ||
+                modal->bounds.x != x + modal->offset_x || modal->bounds.y != y + modal->offset_y)) {
+            modal->position = SULFUR_UI_MODAL_POINTER;
+            modal->offset_x = 12;
+            modal->offset_y = 16;
+            status = modal_reposition(modal);
+        } else if (modal->open && modal->position == SULFUR_UI_MODAL_ANCHORED &&
+            (modal->anchor == NULL || modal->anchor->modal == NULL) &&
+            memcmp(&anchor, &modal->positioned_anchor, sizeof anchor) != 0) {
+            status = modal_reposition(modal);
+        }
+        bool engaged = hover || (v->hover_open && modal->open && !modal->passive && pointer &&
+            (inside || pointer_between(anchor, modal->bounds, x, y)));
+        if (click) {
+            v->hover_open = false;
+            status = modal->open || v->pending == 1U
+                ? sulfur_ui_modal_close(modal, SULFUR_UI_MODAL_CLOSED_PROGRAMMATIC) : sulfur_ui_modal_open(modal);
+        } else if (hover && !modal->open) {
+            v->hover_open = true;
+            status = sulfur_ui_modal_open(modal);
+        } else if (engaged && v->hover_open && v->pending == 2U) {
+            cancel_timer(modal, &v->delay_timer);
+            v->pending = 0;
+        } else if (!engaged && v->hover_open) {
+            status = sulfur_ui_modal_close(modal, SULFUR_UI_MODAL_CLOSED_PROGRAMMATIC);
+            if (!modal->open) {
+                v->hover_open = false;
+            }
+        }
+        if (v->config.pause_on_hover && modal->open) {
+            if (inside && v->timeout_timer != 0U) {
+                uint64_t now = sulfur_event_loop_now_ns(modal->context->config.loop);
+                v->remaining = v->deadline > now ? v->deadline - now : 1U;
+                cancel_timer(modal, &v->timeout_timer);
+            } else if (!inside && v->remaining != 0U) {
+                arm_timeout(modal, v->remaining);
+                v->remaining = 0;
+            }
+        }
+        stack |= v->slot != NULL;
+        if (status != SULFUR_STATUS_SUCCESS) {
+            context->last_error = status;
+        }
+    }
+    if (stack) {
+        sulfur_status status = notification_layout(context);
+        if (status != SULFUR_STATUS_SUCCESS) {
+            context->last_error = status;
+        }
+    }
+    context->refreshing_modals = false;
 }

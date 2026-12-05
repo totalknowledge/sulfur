@@ -110,6 +110,7 @@ sulfur_status sulfur_ui_slider_create(sulfur_ui_context *context,
         free(created);
         return status;
     }
+    created->control.style = &created->style;
     sulfur_ui_style_init(&created->style, SULFUR_UI_STYLE_STANDARD);
     created->maximum = 100.0;
     created->track_thickness = 6.0;
@@ -507,8 +508,7 @@ static double slider_from_coordinate(const sulfur_ui_slider *slider,
     if (travel == 0.0) {
         return slider_display(slider);
     }
-    double fraction = (coordinate - slider->drag_offset - start) / travel;
-    fraction = fmax(0.0, fmin(1.0, fraction));
+    double fraction = sulfur_ui_axis_drag_fraction(coordinate, slider->drag_offset, start, travel);
     if (slider->reversed) {
         fraction = 1.0 - fraction;
     }

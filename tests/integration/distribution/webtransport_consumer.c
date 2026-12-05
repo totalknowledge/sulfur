@@ -465,6 +465,227 @@ static void opus_round_trip(sulfur_webtransport_endpoint *client, sulfur_webtran
     stream_bytes(peer_control, NULL, 0, client, server);
     sulfur_webtransport_stream_destroy(control);
     sulfur_webtransport_stream_destroy(peer_control);
+    while (sulfur_webtransport_datagram_discard(right) == SULFUR_STATUS_SUCCESS) {
+    }
+}
+static void managed_round_trip(sulfur_webtransport_endpoint *client, sulfur_webtransport_endpoint *server,
+    sulfur_webtransport_session *left, sulfur_webtransport_session *right)
+{
+    enum { FRAMES = 960 };
+    sulfur_audio_opus_webtransport_config config = {
+        .max_tracks = 2, .min_version = 1, .max_version = 2, .positional = true, .voice = true,
+    };
+    sulfur_webtransport_stream *control[2] = {NULL};
+    sulfur_audio_opus_webtransport *bridge[2] = {NULL};
+    sulfur_audio_opus_sender *source[2] = {NULL};
+    sulfur_audio_opus_receiver *sink[2] = {NULL};
+    sulfur_webtransport_session *session[] = {left, right};
+    check(sulfur_webtransport_stream_open(left, SULFUR_WEBTRANSPORT_BIDIRECTIONAL, &control[0]) == SULFUR_STATUS_SUCCESS,
+        "open negotiated Opus control", NULL);
+    control[1] = accept_stream(right, client, server);
+    for (unsigned side = 0; side < 2; ++side) {
+        config.max_tracks = side == 0 ? 3 : 2;
+        check(sulfur_audio_opus_webtransport_create_negotiated(session[side], control[side], &config, &bridge[side]) ==
+            SULFUR_STATUS_SUCCESS, "start SAOC capability negotiation", NULL);
+    }
+
+    float tone[FRAMES];
+    for (unsigned i = 0; i < FRAMES; ++i) {
+        tone[i] = (float)((int)(i % 80) - 40) / 128;
+    }
+    const sulfur_audio_buffer_view pcm = {
+        .format = {.sample_rate = 48000, .channel_count = 1, .sample_type = SULFUR_AUDIO_SAMPLE_F32,
+            .layout = SULFUR_AUDIO_INTERLEAVED, .channels = {SULFUR_AUDIO_CHANNEL_FRONT_CENTER}},
+        .planes = {tone}, .frames = FRAMES,
+    };
+    const sulfur_vec3d position = {-0.5, 0, -1};
+    const sulfur_audio_opus_sender_options voice = {.voice = true, .expected_loss_percent = 20, .bitrate = 24000};
+    for (unsigned side = 0; side < 2; ++side) {
+        const sulfur_audio_opus_stream_desc desc = {.stream_id = 42, .packet_frames = FRAMES, .channel_count = 1,
+            .positional = side == 0};
+        check(sulfur_audio_opus_sender_create(&desc, &voice, &source[side]) == SULFUR_STATUS_SUCCESS &&
+            sulfur_audio_opus_webtransport_offer(bridge[side], source[side]) == SULFUR_STATUS_RESOURCE_BUSY,
+            "gate track creation on protocol negotiation", NULL);
+        check(receive_opus_control(bridge[side], client, server).kind == SULFUR_AUDIO_OPUS_CONTROL_HELLO,
+            "receive reliable protocol capabilities", NULL);
+        uint8_t version;
+        bool positional, interactive_voice;
+        check(sulfur_audio_opus_webtransport_get_protocol(bridge[side], &version, &positional, &interactive_voice) ==
+            SULFUR_STATUS_SUCCESS && version == 1 && positional && interactive_voice, "select common SAOC version and features", NULL);
+        check(sulfur_audio_opus_webtransport_offer(bridge[side], source[side]) == SULFUR_STATUS_SUCCESS &&
+            sulfur_audio_opus_webtransport_send(bridge[side], source[side], 0, &pcm, side == 0 ? &position : NULL, 500, NULL) ==
+                SULFUR_STATUS_RESOURCE_BUSY, "register outgoing track, gate datagrams until acceptance", NULL);
+    }
+    for (unsigned side = 0; side < 2; ++side) {
+        sulfur_audio_opus_control offer = receive_opus_control(bridge[side], client, server);
+        check(offer.kind == SULFUR_AUDIO_OPUS_CONTROL_OFFER && offer.stream.stream_id == 42 &&
+            offer.stream.positional == (side == 1) && offer.voice &&
+            sulfur_audio_opus_receiver_create(&offer.stream, 0, &sink[side]) == SULFUR_STATUS_SUCCESS,
+            "register independent ownership of the same stream ID in both directions", NULL);
+        offer.kind = SULFUR_AUDIO_OPUS_CONTROL_ACCEPT;
+        check(sulfur_audio_opus_webtransport_control_send(bridge[side], &offer) == SULFUR_STATUS_INVALID_ARGUMENT &&
+            sulfur_audio_opus_webtransport_bind(bridge[side], 42, sink[side]) == SULFUR_STATUS_SUCCESS &&
+            sulfur_audio_opus_webtransport_control_send(bridge[side], &offer) == SULFUR_STATUS_SUCCESS,
+            "accept only after binding the configured receiver", NULL);
+    }
+    for (unsigned side = 0; side < 2; ++side) {
+        check(receive_opus_control(bridge[side], client, server).kind == SULFUR_AUDIO_OPUS_CONTROL_ACCEPT,
+            "complete bidirectional track acceptance", NULL);
+        check(sulfur_audio_opus_webtransport_send(bridge[side], source[side], 0, &pcm, side == 0 ? &position : NULL, 500, NULL) ==
+            SULFUR_STATUS_SUCCESS, "send Opus in both directions", NULL);
+        const sulfur_audio_clock remote = {.timed = true, .sample_rate = 48000, .frame = 0,
+            .monotonic_ns = UINT64_C(900000000000) * (side + 1)};
+        sulfur_audio_clock later = remote;
+        later.monotonic_ns += 1000000000;
+        later.frame = 48200;
+        check(sulfur_audio_opus_webtransport_publish_clock(bridge[side], 42, &remote) == SULFUR_STATUS_SUCCESS &&
+            sulfur_audio_opus_webtransport_publish_clock(bridge[side], 42, &later) == SULFUR_STATUS_SUCCESS,
+            "publish drift samples from each peer clock", NULL);
+    }
+    sulfur_audio_opus_sender *excess;
+    const sulfur_audio_opus_stream_desc extra = {.stream_id = 43, .channel_count = 1, .packet_frames = FRAMES};
+    check(sulfur_audio_opus_sender_create(&extra, NULL, &excess) == SULFUR_STATUS_SUCCESS &&
+        sulfur_audio_opus_webtransport_offer(bridge[1], excess) == SULFUR_STATUS_RESOURCE_BUSY &&
+        sulfur_audio_opus_webtransport_offer(bridge[0], excess) == SULFUR_STATUS_SUCCESS,
+        "bound the combined registry and offer into a full peer registry", NULL);
+
+    uint8_t packets[3][SULFUR_AUDIO_OPUS_MAX_DATAGRAM_SIZE];
+    size_t sizes[3];
+    for (unsigned i = 0; i < 3; ++i) {
+        check(sulfur_audio_opus_sender_encode(source[0], FRAMES * (i + 1), &pcm, &position,
+            packets[i], sizeof(packets[i]), &sizes[i]) == SULFUR_STATUS_SUCCESS, "encode impairment fixture", NULL);
+    }
+    check(sulfur_webtransport_datagram_send(left, packets[2], sizes[2]) == SULFUR_STATUS_SUCCESS &&
+        sulfur_webtransport_datagram_send(left, packets[1], sizes[1]) == SULFUR_STATUS_SUCCESS &&
+        sulfur_webtransport_datagram_send(left, packets[1], sizes[1]) == SULFUR_STATUS_SUCCESS,
+        "simulate dropped, reordered and duplicated Opus records on loopback", NULL);
+    packets[0][19] = 1;
+    check(sulfur_webtransport_datagram_send(left, packets[0], sizes[0]) == SULFUR_STATUS_SUCCESS,
+        "inject invalid SAO1 metadata", NULL);
+
+    size_t routed[2] = {0}, discarded[2] = {0};
+    for (unsigned i = 0; i < 400 && (routed[0] < 1 || routed[1] < 4 || discarded[1] < 1); ++i) {
+        pump(client, server);
+        for (unsigned side = 0; side < 2; ++side) {
+            size_t n, bad;
+            check(sulfur_audio_opus_webtransport_receive(bridge[side], 8, &n, &bad) == SULFUR_STATUS_SUCCESS,
+                "drain bounded network audio batches", NULL);
+            routed[side] += n;
+            discarded[side] += bad;
+        }
+    }
+    if (routed[0] != 1 || routed[1] != 4 || discarded[1] != 1) {
+        fprintf(stderr, "Expected 1/4 routed and 1 malformed audio datagram. Got %zu/%zu routed and %zu malformed.\n",
+            routed[0], routed[1], discarded[1]);
+        exit(1);
+    }
+    for (unsigned side = 0; side < 2; ++side) {
+        check(receive_opus_control(bridge[side], client, server).kind == SULFUR_AUDIO_OPUS_CONTROL_CLOCK &&
+            receive_opus_control(bridge[side], client, server).kind == SULFUR_AUDIO_OPUS_CONTROL_CLOCK,
+            "transport timestamped peer clock samples reliably", NULL);
+    }
+    check(receive_opus_control(bridge[1], client, server).kind == SULFUR_AUDIO_OPUS_CONTROL_OFFER_REJECTED &&
+        receive_opus_control(bridge[0], client, server).kind == SULFUR_AUDIO_OPUS_CONTROL_REJECT &&
+        sulfur_audio_opus_webtransport_send(bridge[0], excess, 0, &pcm, NULL, 500, NULL) == SULFUR_STATUS_RESOURCE_BUSY,
+        "reject an excess remote offer without authorizing its media", NULL);
+    sulfur_audio_opus_sender_destroy(excess);
+
+    struct timespec now;
+    check(clock_gettime(CLOCK_MONOTONIC, &now) == 0, "read local clock", NULL);
+    const sulfur_audio_clock playback = {.timed = true, .sample_rate = 48000, .frame = 48000,
+        .monotonic_ns = (uint64_t)now.tv_sec * 1000000000 + (uint64_t)now.tv_nsec};
+    sulfur_audio_layout layout;
+    check(sulfur_audio_layout_get_standard(SULFUR_AUDIO_LAYOUT_STEREO, &layout) == SULFUR_STATUS_SUCCESS,
+        "select the existing renderer layout", NULL);
+    sulfur_audio_renderer *renderer;
+    sulfur_audio_element *element = sulfur_audio_opus_receiver_element(sink[1]);
+    check(sulfur_audio_renderer_create(&layout, 48000, 1, &renderer) == SULFUR_STATUS_SUCCESS &&
+        sulfur_audio_renderer_add(renderer, element) == SULFUR_STATUS_SUCCESS, "render received positional voice", NULL);
+    float stereo[2][FRAMES + 32];
+    sulfur_audio_buffer_view output = {.format = {.sample_rate = 48000, .channel_count = 2,
+        .sample_type = SULFUR_AUDIO_SAMPLE_F32, .layout = SULFUR_AUDIO_PLANAR,
+        .channels = {SULFUR_AUDIO_CHANNEL_FRONT_LEFT, SULFUR_AUDIO_CHANNEL_FRONT_RIGHT}},
+        .planes = {stereo[0], stereo[1]}};
+    uint64_t frame = playback.frame;
+    for (unsigned i = 0; i < 5; ++i) {
+        sulfur_audio_opus_playout result;
+        size_t produced;
+        check(sulfur_audio_opus_webtransport_playout(bridge[1], 42, &playback, frame, &result, &produced) ==
+            SULFUR_STATUS_SUCCESS && result.media_frame == i * FRAMES && produced < FRAMES && produced > FRAMES - 32,
+            "resample for measured clock drift while preserving the media timeline", NULL);
+        if (i == 1 || i == 4) {
+            check(result.kind == SULFUR_AUDIO_OPUS_RECOVERED || result.kind == SULFUR_AUDIO_OPUS_CONCEALED,
+                "use existing loss recovery on the missing timeline position", NULL);
+        } else {
+            check(result.kind == SULFUR_AUDIO_OPUS_RECEIVED, "play reordered packets once in media order", NULL);
+        }
+        output.frames = produced;
+        check(sulfur_audio_renderer_render(renderer, frame, &output) == SULFUR_STATUS_SUCCESS,
+            "render the clock-adjusted frames", NULL);
+        frame += produced;
+    }
+    sulfur_audio_video_sync_result video;
+    check(sulfur_audio_opus_webtransport_video_sync(bridge[1], 42, &playback, 80000000, 16000000,
+        playback.monotonic_ns, &video) == SULFUR_STATUS_SUCCESS && video.action == SULFUR_AUDIO_VIDEO_HOLD &&
+        video.presentation_ns - playback.monotonic_ns > 85000000 &&
+        video.presentation_ns - playback.monotonic_ns < 90000000 &&
+        sulfur_audio_opus_webtransport_video_sync(bridge[1], 42, &playback, 80000000, 16000000,
+            video.presentation_ns, &video) == SULFUR_STATUS_SUCCESS && video.action == SULFUR_AUDIO_VIDEO_PRESENT,
+        "schedule video from corrected audio playout and codec latency", NULL);
+    check(sulfur_audio_renderer_remove(renderer, element) == SULFUR_STATUS_SUCCESS, "remove borrowed voice element", NULL);
+    sulfur_audio_renderer_destroy(renderer);
+
+    for (unsigned side = 0; side < 2; ++side) {
+        const sulfur_audio_opus_control stop = {.kind = SULFUR_AUDIO_OPUS_CONTROL_STOP, .stream.stream_id = 42};
+        check(sulfur_audio_opus_webtransport_control_send(bridge[side], &stop) == SULFUR_STATUS_SUCCESS &&
+            sulfur_audio_opus_webtransport_offer(bridge[side], source[side]) == SULFUR_STATUS_INVALID_ARGUMENT,
+            "retire each owner's ID for the rest of this session", NULL);
+    }
+    for (unsigned side = 0; side < 2; ++side) {
+        check(receive_opus_control(bridge[side], client, server).kind == SULFUR_AUDIO_OPUS_CONTROL_STOP,
+            "terminate both stream directions reliably", NULL);
+    }
+    const sulfur_audio_opus_stream_desc replacement = {.stream_id = 44, .packet_frames = FRAMES, .channel_count = 1};
+    sulfur_audio_opus_sender *restart_sender;
+    sulfur_audio_opus_receiver *restart_receiver = NULL;
+    check(sulfur_audio_opus_sender_create(&replacement, NULL, &restart_sender) == SULFUR_STATUS_SUCCESS &&
+        sulfur_audio_opus_webtransport_offer(bridge[0], restart_sender) == SULFUR_STATUS_SUCCESS,
+        "register a fresh stream ID for a timeline discontinuity", NULL);
+    sulfur_audio_opus_control restart = receive_opus_control(bridge[1], client, server);
+    check(restart.kind == SULFUR_AUDIO_OPUS_CONTROL_OFFER && restart.stream.stream_id == 44 &&
+        sulfur_audio_opus_receiver_create(&restart.stream, 0, &restart_receiver) == SULFUR_STATUS_SUCCESS &&
+        sulfur_audio_opus_webtransport_bind(bridge[1], 44, restart_receiver) == SULFUR_STATUS_SUCCESS,
+        "bind a receiver with a fresh decoder and jitter window", NULL);
+    restart.kind = SULFUR_AUDIO_OPUS_CONTROL_ACCEPT;
+    check(sulfur_audio_opus_webtransport_control_send(bridge[1], &restart) == SULFUR_STATUS_SUCCESS &&
+        receive_opus_control(bridge[0], client, server).kind == SULFUR_AUDIO_OPUS_CONTROL_ACCEPT &&
+        sulfur_webtransport_datagram_send(left, packets[2], sizes[2]) == SULFUR_STATUS_SUCCESS &&
+        sulfur_audio_opus_webtransport_send(bridge[0], restart_sender, 0, &pcm, NULL, 500, NULL) == SULFUR_STATUS_SUCCESS,
+        "start from media frame zero while an old datagram is in flight", NULL);
+    size_t restarted = 0, retired = 0;
+    for (unsigned i = 0; i < 400 && restarted + retired < 2; ++i) {
+        size_t n, bad;
+        pump(client, server);
+        check(sulfur_audio_opus_webtransport_receive(bridge[1], 8, &n, &bad) == SULFUR_STATUS_SUCCESS,
+            "filter media from stopped tracks", NULL);
+        restarted += n;
+        retired += bad;
+    }
+    check(restarted == 1 && retired == 1, "discard delayed packets from the retired ID", NULL);
+    check(sulfur_audio_opus_webtransport_bind(bridge[1], 44, NULL) == SULFUR_STATUS_SUCCESS,
+        "release the borrowed receiver while the peer can still send", NULL);
+    for (unsigned side = 0; side < 2; ++side) {
+        sulfur_audio_opus_webtransport_destroy(bridge[side]);
+        sulfur_audio_opus_receiver_destroy(sink[side]);
+        sulfur_audio_opus_sender_destroy(source[side]);
+        check(sulfur_webtransport_stream_finish(control[side]) == SULFUR_STATUS_SUCCESS, "finish negotiated control stream", NULL);
+    }
+    sulfur_audio_opus_receiver_destroy(restart_receiver);
+    sulfur_audio_opus_sender_destroy(restart_sender);
+    for (unsigned side = 0; side < 2; ++side) {
+        stream_bytes(control[side], NULL, 0, client, server);
+        sulfur_webtransport_stream_destroy(control[side]);
+    }
 }
 #endif
 
@@ -497,6 +718,7 @@ static void handshake(sulfur_webtransport_endpoint *server, const char *host, co
         datagram_round_trip(client, server, session, accepted);
 #ifdef SULFUR_WEBTRANSPORT_TEST_AUDIO
         opus_round_trip(client, server, session, accepted);
+        managed_round_trip(client, server, session, accepted);
 #endif
         sulfur_webtransport_stream *final_stream = NULL;
         check(sulfur_webtransport_stream_open(session, SULFUR_WEBTRANSPORT_UNIDIRECTIONAL, &final_stream) ==
@@ -524,6 +746,18 @@ static void handshake(sulfur_webtransport_endpoint *server, const char *host, co
         sulfur_webtransport_stream_destroy(final_peer);
         sulfur_webtransport_stream_destroy(final_stream);
         sulfur_webtransport_session_destroy(accepted);
+#ifdef SULFUR_WEBTRANSPORT_TEST_AUDIO
+        sulfur_webtransport_session_destroy(session);
+        check(sulfur_webtransport_connect(client, host, sulfur_webtransport_endpoint_port(server), path,
+            &session, &diagnostic) == SULFUR_STATUS_SUCCESS, "reconnect using the same client endpoint", &diagnostic);
+        for (unsigned i = 0; i < 400 && sulfur_webtransport_session_state(session, NULL) == SULFUR_WEBTRANSPORT_CONNECTING; ++i) {
+            pump(client, server);
+        }
+        check(sulfur_webtransport_session_state(session, &diagnostic) == SULFUR_WEBTRANSPORT_OPEN &&
+            sulfur_webtransport_accept(server, &accepted) == SULFUR_STATUS_SUCCESS, "accept replacement audio session", &diagnostic);
+        managed_round_trip(client, server, session, accepted);
+        sulfur_webtransport_session_destroy(accepted);
+#endif
     } else {
         check(diagnostic.status == SULFUR_STATUS_TRANSFER_FAILED && diagnostic.message[0] != '\0',
             "require failed-handshake diagnostic", &diagnostic);

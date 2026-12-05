@@ -61,6 +61,7 @@
     sulfur_graphics_unwatch_textures;
     sulfur_graphics_watch_draw_textures;
     sulfur_image_internal_create;
+    sulfur_input_edit_text_mode;
     sulfur_math_fft_kernel_f32;
     sulfur_math_fft_kernel_f64;
     sulfur_math_fft_log2;
@@ -72,13 +73,19 @@
     sulfur_memory_budget_acquire;
     sulfur_memory_budget_release;
     sulfur_native_pool_size;
+    sulfur_pane_arrange_decoration_child;
+    sulfur_pane_attach_decoration;
+    sulfur_pane_decoration_clip;
+    sulfur_pane_decoration_recorded;
     sulfur_pane_detach_control;
     sulfur_pane_insert_control_internal;
     sulfur_pane_layout_clip;
     sulfur_pane_layout_contains;
     sulfur_pane_layout_dirty;
     sulfur_pane_layout_visible;
+    sulfur_pane_resize_pair;
     sulfur_pane_scroll_by;
+    sulfur_pane_set_tab_inactive;
     sulfur_ray_spheres_native_slice;
     sulfur_ray_triangles_native;
     sulfur_scene_add_subscene;
@@ -121,6 +128,7 @@
     sulfur_svg_viewbox_transform;
     sulfur_svg_viewport_diag;
     sulfur_vk_status;
+    sulfur_window_pane_cursor;
     svg_build_gradient_desc;
     svg_grad_attr;
     svg_grad_coord;

@@ -33,6 +33,8 @@ sulfur_status sulfur_ui_button_create(sulfur_ui_context *context,
     created->content.content_layout = SULFUR_UI_CONTENT_TEXT_ONLY;
     created->content.horizontal_alignment = SULFUR_UI_ALIGN_CENTER;
     created->content.vertical_alignment = SULFUR_UI_ALIGN_CENTER;
+    created->control.style = &created->style;
+    created->control.content = &created->content;
     sulfur_ui_style_init(&created->style, SULFUR_UI_STYLE_STANDARD);
     *button = created;
     sulfur_ui_notify_dirty(context);

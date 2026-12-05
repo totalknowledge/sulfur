@@ -939,7 +939,7 @@ FBX parsing uses ufbx v0.23.1, copyright Samuli Raivio, under the MIT license. T
 
 ## UI buttons
 
-`//:sulfur_ui` registers buttons, checkboxes, and sliders as independent controls through [include/sulfur/ui.h](include/sulfur/ui.h). The UI context borrows Event and optionally Input and Graphics. Each control has a stable ID within its context and can be destroyed individually. Shared operations set bounds, visibility, enabled state, stacking, navigation order, hit testing, input participation, focusability, and accessibility. Use `sulfur_ui_control_measure` to get the constrained preferred size. Setting either dimension to zero requests its preferred size.
+`//:sulfur_ui` registers buttons, checkboxes, sliders, radio buttons, and switches as independent controls through [include/sulfur/ui.h](include/sulfur/ui.h). The UI context borrows Event and optionally Input and Graphics. Each control has a stable ID within its context and can be destroyed individually. Shared operations set bounds, visibility, enabled state, stacking, navigation order, hit testing, input participation, focusability, and accessibility. Use `sulfur_ui_control_measure` to get the constrained preferred size. Setting either dimension to zero requests its preferred size.
 
 Visual stacking uses `sulfur_ui_control_set_stacking`. Tab and controller navigation use `sulfur_ui_control_set_navigation_order` with lower values first and registration order for ties. Navigation skips hidden, disabled, unfocusable, and input-disabled controls. `sulfur_ui_control_set_hit_testable` controls geometry queries independently of input participation. A control that participates in hit tests and has input disabled can be returned by `sulfur_ui_hit_test` and lets pointer input reach eligible controls behind it.
 
@@ -959,6 +959,101 @@ Read double-precision outer and content coordinates with `sulfur_pane_get_layout
 
 Run `bazel run //examples/ui:layout` for a resizable layout with a persistent toolbar and footer, a scrollable sidebar, direct and buffered drawing, and a pane-based modal. Use `--headless` for Vulkan readback or `--frames N` for finite windowed rendering. Run `bazel run //benchmarks:ui_benchmark -- --layout` to measure construction, measurement, resize, child edits, and reparenting without GPU allocation.
 
+### Pane decorations
+
+Attach decorations with `sulfur_ui_tabs_create`, `sulfur_ui_splitter_create`, and
+`sulfur_ui_scrollbar_create`. Use the existing UI context and control styling for
+themes, focus, and SVG layers. Pane layout accounts for reserved decorations,
+padding, and borders in the application content bounds. The native pane frame
+records decorations with direct and buffered drawing. Virtual panes record
+them with their own frame, and detached panes use the UI context or modal that
+contains them.
+
+Tabs borrow the child panes supplied to `sulfur_ui_tabs_insert`. The selected
+child fills the application's content area. Other children retain their state
+while hidden. Tabs can sit on any edge and their strip scrolls when it fills.
+Apply an image or SVG icon through `sulfur_ui_tabs_control`. An application
+accepts a close request by calling `sulfur_ui_tabs_remove` with the requested
+pane ID. Removal or destruction of the tab set detaches the children, and the
+application can reparent or destroy them. Destroying or reparenting a child
+removes its tab automatically.
+
+Create a splitter between two adjacent children of an unwrapped row or column.
+The splitter respects the children's dimension limits and applies proportional
+Fill sizing by default. Enable fixed sizing to keep the resulting sizes in
+pixels. Preview mode commits on release. Destruction removes the divider and
+keeps the pane sizes from the last committed resize. The pane or UI context
+owns the attachment lifetime.
+
+Scrollbars can reserve viewport space or overlay content. With automatic
+visibility, a reserved scrollbar can make the other axis overflow. An
+always-visible scrollbar is disabled when that axis has no range. Both axes
+use the existing pane scroll offset, including changes from `sulfur_pane_set_scroll`.
+Use the UI context's input handling for wheels and touch, and focus a scrollbar
+to adjust it with navigation keys or a controller.
+
+Subscribe to `sulfur_ui_pane_event_type` for selection, close requests,
+reordering, resizing, and scroll changes. Events carry `sulfur_pane_id`
+identifiers that remain valid as identifiers after pane destruction. The tab
+event identifies the affected child and the splitter event includes bounds
+of the two resized panes.
+
+Run `bazel run //examples/ui:pane_decorations` for nested tabs, splitters,
+scrolling, and custom SVG controls. The gallery accepts `--frames N` and
+`--headless` for finite and offscreen execution.
+
+### Text fields
+
+Create a single-line field with `sulfur_ui_text_field_create`. Typeahead uses
+the same editor. Configure multiline mode, a grapheme limit, text validation,
+wrapping, line height, and read-only mode with `sulfur_ui_text_field_configure`.
+Set alignment on the underlying control. A Content height grows between the
+configured line limits. Fixed, Percent and Fill heights use the allocated
+pane viewport. Scrollbars appear when multiline text overflows. Selection
+offsets are UTF-8 byte positions at grapheme boundaries.
+
+Switching to single-line mode retains the text and displays existing newlines
+as spaces. Switching back displays those same line breaks again. In multiline
+mode, Enter inserts a newline and CR and CRLF normalize to LF. In single-line
+mode, Enter emits `SULFUR_UI_ACTIVATED`. Tab navigates by default, and multiline
+fields can opt into tab insertion. Text and selection changes use
+`sulfur_ui_event_type`. See the editors in `bazel run //examples/ui:dropdowns`.
+
+### Modal variations
+
+Use `sulfur_ui_modal_configure` on a new modal to set up a tooltip, dialog,
+floating card, popover or notification. The original positioning, sizing,
+appearance and dismissal setters remain available. A tooltip is passive.
+A hover card is a popover with hover activation. An `Event Loop` drives delays,
+timeouts and optional animations. Dialog and notification actions publish
+`sulfur_ui_modal_result_event_type` with the modal and action IDs.
+
+Use `sulfur_ui_modal_get_regions` to borrow the modal-owned header, body and
+footer panes. Use `sulfur_ui_card_configure` to arrange the same regions in an
+ordinary pane. An embedded card borrows its supplied panes. Applications can
+draw its background with `sulfur_pane_draw_background` when using a detached
+layout. A stacked notification uses the shared bottom-right column. Disable
+stacking to position a notification explicitly or anchor it to a pane.
+
+### Collections and progress
+
+`sulfur_ui_collection_create` builds a list or tree using one viewport and
+scrollbar. Items have stable IDs and own copies of their labels. Artwork,
+textures, user data and optional content panes are borrowed. Insert a tree
+parent before its children. A model callback supplies item metadata and the
+collection allocates drawing resources for the visible range. Use the individual
+item APIs to edit an existing model and the view callbacks to filter or sort it.
+Selection survives filtering, scrolling and collapsed branches. Bulk expansion
+and collapse events use item ID zero. Lazy requests carry the requesting
+branch's ID. Attach custom content to individual items with detached panes.
+
+Use `sulfur_ui_progress_configure` to switch between determinate bars,
+indeterminate bars and spinners. Set numeric range, text or percentage labels,
+orientation, direction, state and timing on the same control. Use the shared
+SVG background, Track, Track Content, Indicator and Overlay layers to style it.
+`bazel run //benchmarks:ui_benchmark -- --collections` compares list and tree
+operations and Vulkan drawing at 1,000, 10,000 and 100,000 items.
+
 ## Interactive UI examples
 
 ```bash
@@ -967,6 +1062,11 @@ bazel run //examples/ui:controls -- --headless
 bazel run //examples/ui:buttons
 bazel run //examples/ui:checkboxes
 bazel run //examples/ui:sliders
+bazel run //examples/ui:selection_controls
+bazel run //examples/ui:showcase
+bazel run //examples/ui:modal_variations
+bazel run //examples/ui:collections
+bazel run //examples/ui:progress
 bazel run //examples/ui:panes
 bazel run //examples/ui:runtime
 bazel run //examples/ui:buttons -- --headless
@@ -977,9 +1077,168 @@ bazel run //benchmarks:ui_benchmark -- --render
 
 The examples open decorated Wayland windows and redraw on interaction and window changes. The combined controls gallery shares one context across standard and SVG controls. It has commands to change the theme, swap overlapping controls, change values, show a hidden control, add or remove a button, and switch between direct and buffered panes. Start in buffered mode with `--buffered` before the usual window arguments. The headless run exercises touch, dynamic control changes, and Vulkan readback. Each control gallery includes standard and SVG-styled controls. Tab and Shift+Tab move focus. Use Space to activate the focused button or checkbox and the arrow keys to adjust a slider. The slider gallery shows live and committed values and includes a slider with wheel adjustment. Buttons and checkboxes have light and dark themes. The panes example shows overlapping direct and buffered panes alongside a composited virtual pane. The Runtime example shows rendering on demand and displays its frame count. Each example also accepts `--headless` for a deterministic run.
 
-Add one native windowed gallery for each new graphical control type. Include representative behaviors and standard and SVG-styled appearances in the same gallery.
+Grouped controls can share a native windowed gallery. Include representative behavior and standard and SVG-styled appearances.
 
 The benchmark measures button creation, preferred-size measurement, hit testing, normalized event handling, optional offscreen rendering, resident-memory change, and idle thread CPU time at 10, 100, 1,000, and 10,000 buttons. GPU results depend on the available Vulkan device and fonts.
+
+## UI radio buttons, selection groups, and switches
+
+Create one `sulfur_ui_selection_group` per mutually exclusive choice. A group
+registers shared controls in insertion order and uses their context-local
+control IDs. Group IDs are also stable within the context. A member belongs to
+at most one group, and members may occupy different panes in the same UI
+context and modal scope. Add a radio to its pane or modal before assigning it
+with `sulfur_ui_radio_button_set_group`. That function can also move a radio
+between compatible groups or detach it. A detached radio has an independent bit
+that activation sets. Use `sulfur_ui_radio_button_set_selected` to clear its bit.
+
+Required groups select the first member when added. Select a different initial
+member with `sulfur_ui_selection_group_select` or the radio setter. Optional
+groups allow an empty selection, represented by member ID zero, and support
+explicit clearing. Repeated activation keeps the current radio selected.
+Programmatic selection can select hidden or disabled members. Hiding or
+disabling a selected member preserves its value. Removing the selected member
+from a required group searches forward from its old position, wrapping to the
+start and preferring visible, enabled members. It falls back to the next
+remaining member if none are eligible. Removing the selected member from an
+optional group clears the selection. Group membership borrows controls.
+Destroying a control removes it from its group. Destroying a group detaches its
+members, which become unselected independent controls. The context owns the
+lifetime of remaining groups and controls. A pane move that would split a group
+across modal scopes is rejected. A scope change caused by removing or destroying
+a pane detaches any member whose new scope differs from its peers.
+
+A group uses its first registered member's navigation position as one Tab stop.
+Focus enters at the selected eligible member or at the first eligible member in
+registration order. Shift+Tab moves in reverse order. Arrow navigation follows
+membership order, skipping ineligible controls and moving focus with
+selection. Groups default to both axes and wrapping. Use
+`sulfur_ui_selection_group_set_navigation` to change these settings.
+`controller_selection_previous` and `controller_selection_next` default to
+D-pad Left and Right. The separate `controller_previous` and
+`controller_next` bindings move between Tab stops. Setting focus directly
+preserves selection. Space, Enter, the configured controller activation
+binding, pointer, and touch activate radio buttons and switches on release
+after a completed press.
+
+Use `sulfur_ui_switch_set_value` for a Boolean update, with optional
+notification, and `sulfur_ui_switch_toggle` for a notifying programmatic
+toggle. Programmatic value setters also work while a control is disabled.
+`sulfur_ui_switch_set_geometry` configures the track, thumb, spacing, and gap
+in logical units. `sulfur_ui_switch_set_track_text` copies optional labels for
+the space beside the thumb. An optional track-content SVG layer can supply
+icons. Switches use a 150 ms thumb transition with a borrowed Event Loop.
+The Boolean value commits immediately and a reversal starts at the displayed
+thumb position. Use `sulfur_ui_switch_set_transition_duration` to configure the
+duration in nanoseconds, with zero for an immediate transition, or
+`sulfur_ui_set_animations_enabled` to control animation across a UI context.
+Hidden switches and switches in closed modals or without an Event Loop snap
+to their committed value. A single UI timer runs while visible transitions
+are active. Keep the Event Loop alive through UI destruction.
+
+Use `sulfur_ui_radio_button_control` or `sulfur_ui_switch_control` for the
+shared content, style, hit testing, accessibility, placement, layout, and
+preferred-size APIs. `sulfur_ui_radio_button_set_indicator_geometry` configures
+the outer diameter, border, mark diameter, and gap. Indicators accept leading,
+trailing, above, and below placement. Accessibility exposes radio and switch
+roles and the state in `selected`. Radios expose group ID, one-based position,
+and member count.
+
+Set SVG artwork with `sulfur_ui_control_set_skin_svg`, `_memory`, or `_file`.
+Radio layers cover the background, ring, mark, overlay, and focus. Switch
+layers cover the background, track, thumb, optional track content, overlay,
+and focus. Each layer accepts separate selected/on and unselected/off SVGs and
+normal, hovered, pressed, or disabled variants. A variant falls back to the
+same value's normal artwork, then to unselected/off artwork for shared
+layers. Marks and track content are value-specific. The API copies named
+element IDs. Borrowed parsed documents, fonts, images, and textures must
+outlive their use by the control. Memory and file setters own their parsed
+documents. The UI reuses cached artwork when only the thumb position changes.
+
+Subscribe to `sulfur_ui_selection_event_type` and
+`sulfur_ui_switch_event_type` for previous and committed values, IDs, activation
+source, and monotonic timestamp. The whole transition is committed before
+enqueueing a change. A completed activation queues the shared release event,
+then any semantic change, then the shared activation event. An unchanged
+value produces no semantic change. Membership and policy changes that change
+the selection publish a group event. Group destruction silently detaches
+members. Enqueue failures report an error with the committed state intact.
+
+```bash
+bazel run --config=release //examples/ui:selection_controls
+bazel run //examples/ui:selection_controls -- --headless
+bazel test //tests/unit/ui:selection_controls_test //tests/integration/ui:selection_render_test
+bazel run //benchmarks:ui_benchmark -- --selection-render
+```
+
+The gallery demonstrates the application controller input path with **Controller
+step**, which publishes a normalized D-pad event through the shared Input
+context. The Vulkan render test samples default, disabled, focused, and SVG
+controls and checks SVG cache reuse during thumb movement. Finite native runs
+use `--frames N`. Use `--selection` for the CPU benchmark or
+`--selection-render` for the first and warmed Vulkan frames up to 1,000
+controls. Both measure up to 10,000 controls for creation, destruction,
+preferred size, selection changes, normalized input, RSS, and idle CPU time.
+
+## UI dropdown menus, selects, and typeahead
+
+Create a control with `sulfur_ui_dropdown_create` and choose
+`SULFUR_UI_DROPDOWN_MENU`, `SULFUR_UI_DROPDOWN_SELECT`, or
+`SULFUR_UI_DROPDOWN_TYPEAHEAD`. Insert its shared control into a pane or set
+explicit bounds. The dropdown owns its pane-based popup and restores focus to
+the opener on dismissal. The popup uses the space below the opener or flips
+above it when more room is available. Set its maximum height with
+`sulfur_ui_dropdown_set_popup_height`. Long lists scroll with the wheel,
+touch drags, or keyboard navigation. Up and Down move among eligible rows,
+Right and Left open and close submenus, Enter commits, Escape dismisses, and
+Tab moves out of the dropdown. Controller equivalents use the shared UI
+bindings, with D-pad navigation and the south button available by default.
+
+Supply items through `sulfur_ui_dropdown_set_items`. Assign each item a
+distinct nonzero ID and an application-defined value. In menus, list a parent
+item before its children and set each child's `parent_id`. Menus report
+actions, including the item ID and value, while preserving the trigger label.
+Use item flags for disabled rows, separators, checked state, or actions that
+keep the menu open. Set a shortcut string to display the shortcut alongside
+the item. Register the actual accelerator in the application. For selects,
+the first eligible item becomes the initial selection. Opt into a placeholder
+and empty selection with `sulfur_ui_dropdown_set_allow_empty`. Pass ID zero to
+`sulfur_ui_dropdown_select` to clear an optional selection.
+
+Typeahead starts with an empty selection. It handles UTF-8 edit transactions,
+native Input text sessions, and the Input clipboard. Search matches use
+case-insensitive substring matching by default. Supply a filter callback for
+custom matching and keep it free of UI mutations. Escape restores the
+committed label. Enable custom values explicitly. Enter commits unmatched
+text as a custom value when enabled, and Ctrl+Enter commits it even when a
+matching item is highlighted. A custom choice has ID zero, a label, and
+`custom = true`. An empty choice has ID zero and a null label.
+
+Enable asynchronous sourcing with `sulfur_ui_dropdown_set_async` and
+subscribe to `sulfur_ui_dropdown_event_type`. A request event carries a query
+and request ID. Start application work from that event, then call
+`sulfur_ui_dropdown_supply` on the owning UI thread with the same ID.
+Completions for older queries or a closed dropdown return
+`SULFUR_STATUS_INVALID_RANGE`. The application owns the provider's work and
+must avoid completing it against a destroyed control. Provider results
+preserve the committed choice even when it is absent from the latest list.
+Action and selection-change events carry copied labels that are valid
+through dispatch. Programmatic selection can suppress the event.
+
+The dropdown copies item labels and shortcuts. SVG documents and fonts are
+borrowed. In particular, keep a selected icon alive until the choice changes
+or the dropdown is destroyed. The shared item control returned by
+`sulfur_ui_dropdown_item_control` is borrowed until item-list replacement.
+Use shared style and SVG methods on it or the trigger, and
+`sulfur_ui_dropdown_set_popup_svg` to skin the popup. The dropdown
+accessibility query exposes expanded state, editability, shortcut labels, and
+the committed value alongside the shared role and focus metadata.
+
+```bash
+bazel run //examples/ui:dropdowns
+bazel run //examples/ui:dropdowns -- --headless --frames 2
+bazel test //tests/unit/ui:dropdown_test //tests/integration/ui:dropdown_render_test
+```
 
 ## UI sliders
 
@@ -4855,13 +5114,25 @@ For WebTransport, link `//:sulfur_audio_opus_webtransport` and include
 `network-webtransport-audio`. Link `sulfur-network-webtransport-audio` or
 `sulfur-monolithic-network-webtransport-audio` through pkg-config. One bridge
 borrows an open session and a dedicated bidirectional control stream. The
-application opens or accepts that stream, exchanges reliable `OFFER`,
-`ACCEPT`, `REJECT`, and `STOP` records, and decides which track IDs and
-parameters to accept. An offer carries the stream ID, channels, packet
-frame count, positional mode, and voice mode. Echo the accepted parameters
-in `ACCEPT`. `REJECT` and `STOP` identify the affected track. Use `sulfur_audio_opus_webtransport_flush`
-when the control stream becomes writable and before finishing it. The bridge
-can retain one partially queued control record.
+session must already have passed WebTransport's TLS and server authorization
+policy. Call `sulfur_audio_opus_webtransport_create_negotiated` at both ends
+of the control stream. Drain `sulfur_audio_opus_webtransport_control_receive`
+to exchange `HELLO` and select a common version and positional and voice
+capabilities. Version 1 uses SAO1 at 48 kHz. The plain `create` entry point
+continues to support application-managed version 1 peers.
+
+Use `sulfur_audio_opus_webtransport_offer` to register a borrowed sender.
+It advertises its stream ID, channels, packet duration, mode, and codec
+latency. The receiving application validates the offer, binds a borrowed
+receiver, then echoes the parameters in `ACCEPT` or sends
+`REJECT`. Local and peer stream IDs have separate namespaces. Each sender
+owns its outgoing IDs and allocates them in increasing order. Pending and
+accepted tracks in both directions count against the configured track limit.
+The bridge rejects new remote offers automatically at capacity and reports
+`OFFER_REJECTED` locally. The offering peer receives `REJECT`. When a
+control operation waits for writable capacity, flush its pending record
+before retrying. A bridge retains at most one partially queued outgoing
+control record and one incoming record.
 
 Bind one borrowed receiver per negotiated stream ID before accepting the
 offer. Use `sulfur_audio_opus_webtransport_send` or `_capture` with a positive
@@ -4870,28 +5141,53 @@ current datagram limit and drops a packet if the send queue rejects it.
 Use the optional `packet_consumed` result to advance the media timestamp
 once the packet is encoded, including after a queue rejection. A capture
 packet still being assembled keeps its original timestamp across calls.
+Submit packets at the source's capture or media cadence. The QUIC backend
+paces transmissions under congestion control and the datagram lifetime
+bounds how long an audio packet can wait to be sent.
 On datagram availability, call `sulfur_audio_opus_webtransport_receive`
 to drain a bounded batch. If the batch fills, continue draining or schedule
 another pass. The bridge consumes the session's datagrams, routes
 `SAO1` records to the matching receivers, and supplies their monotonic
 arrival times. It reports unknown, malformed, and rejected packets as
-discarded. On `STOP`, remove the route by binding `NULL` for that ID and
-release the receiver when playout is finished. Unbind before destroying a
-receiver. Destroy the bridge before its borrowed transport handles. Run
-network I/O and packet routing outside the real-time audio callback.
+discarded. A negotiated `STOP` retires the sender's ID and clears the peer's
+jitter and queued audio. For a seek, changed stream configuration, or a
+large timeline jump, send `STOP` and offer a fresh ID with a new sender and
+receiver. Late datagrams for the retired ID are discarded. For reconnection
+the application opens a newly authorized session and renegotiates the
+tracks. Each replacement session has its own registry and accepts no
+datagrams left over from the previous connection. Destroy the bridge before
+its borrowed transport handles. Unbind a receiver, and remove it from the
+renderer, before destroying it. Run network I/O, packet routing, and
+producer-side scheduling outside the real-time audio callback.
 
-The control stream carries 16-byte big-endian records.
+Publish periodic `CLOCK` records with `sulfur_audio_opus_webtransport_publish_clock`.
+Use positions in the same 48 kHz timeline as the packets. The peer compares
+successive samples from that clock with its own playback clock to estimate
+the rate difference. Different monotonic clock origins are supported. The
+application selects the first local output frame. Use
+`sulfur_audio_opus_webtransport_playout` and advance the local output cursor
+by the returned number of frames. The existing resampler applies bounded
+drift correction, including its startup lookahead. Feed video timestamps
+from the same media timeline to `sulfur_audio_opus_webtransport_video_sync`.
+It uses the current audio presentation anchor, codec latency, and corrected
+rate to return a hold, present, or drop decision.
+
+The control stream carries big-endian records with a 16-byte header.
 
 | Byte offset | Field |
 | --- | --- |
 | 0 | Four bytes `SAOC` |
 | 4 | Version byte set to 1 |
-| 5 | Record type, 1 for `OFFER`, 2 for `ACCEPT`, 3 for `REJECT`, 4 for `STOP` |
-| 6 | Flags with bit 0 for positional mono and bit 1 for voice |
-| 7 | Unsigned 8-bit channel count |
-| 8 | Unsigned 32-bit stream ID |
+| 5 | Record type, 1 for `OFFER`, 2 for `ACCEPT`, 3 for `REJECT`, 4 for `STOP`, 5 for `HELLO`, 6 for `CLOCK` |
+| 6 | Flags with bit 0 for positional mono and bit 1 for voice. `HELLO` uses these as capability bits. |
+| 7 | Unsigned 8-bit channel count, or the minimum supported version in `HELLO` |
+| 8 | Unsigned 32-bit stream ID, or the maximum supported version in the first byte for `HELLO` |
 | 12 | Unsigned 16-bit frames per packet |
-| 14 | Two reserved bytes set to zero |
+| 14 | Unsigned 16-bit encoder latency in frames for negotiated `OFFER`, zero elsewhere |
+
+`CLOCK` appends two unsigned 64-bit values to the header, the 48 kHz media
+frame and the sender's monotonic time in nanoseconds at that frame.
+Other unused header fields are zero.
 
 Each datagram begins with the following big-endian application header.
 
@@ -4908,6 +5204,15 @@ Each datagram begins with the following big-endian application header.
 
 The application datagram is at most 1,200 bytes. A WebTransport session
 may report a smaller limit. [WebTransport datagrams](https://www.w3.org/TR/webtransport/)
+
+Run `bazel run //examples:webtransport_audio -- CA.pem server.pem server.key`
+to negotiate and render positional Opus in both directions on loopback. The
+example uses the offline stereo renderer and reports peak output. Use
+`--events` for the Event Loop. The benchmark target
+`//benchmarks:webtransport_audio_benchmark` runs the same path with
+`--packets N` after the certificate arguments. Build it with `-c opt`
+to measure loopback packets per second through encode, transport, decode,
+and render.
 
 ### Timing and coordinates
 

@@ -27,15 +27,34 @@ static size_t resident_kib(void)
         ? (size_t)resident_pages * (size_t)page_bytes / 1024U : 0U;
 }
 
-static int run(size_t count, bool render_gpu)
+static sulfur_status render_frame(sulfur_ui_context *ui, sulfur_graphics_target *target)
+{
+    sulfur_status status = sulfur_graphics_begin(target, 1000U, 5000U, 1U);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        return status;
+    }
+    status = sulfur_graphics_set_orthographic(target, 0.0f, 1000.0f, 0.0f, 5000.0f);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_ui_render(ui, target, 1.0);
+    }
+    sulfur_status end = sulfur_graphics_end(target);
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = end;
+    }
+    return status == SULFUR_STATUS_SUCCESS ? sulfur_graphics_target_wait(target) : status;
+}
+
+static int run(size_t count, bool render_gpu, bool selection)
 {
     sulfur_event_context *events = NULL;
     sulfur_event_loop *loop = NULL;
     sulfur_ui_context *ui = NULL;
-    sulfur_ui_button **buttons = calloc(count, sizeof(*buttons));
+    sulfur_ui_control **controls = calloc(count, sizeof(*controls));
+    sulfur_ui_selection_group *group = NULL;
+    sulfur_svg *artwork = NULL;
     sulfur_graphics_context *graphics = NULL;
     sulfur_graphics_target *target = NULL;
-    if (buttons == NULL) return 1;
+    if (controls == NULL) return 1;
     sulfur_status status = sulfur_event_context_create(NULL, &events);
     if (status == SULFUR_STATUS_SUCCESS) status = sulfur_event_loop_create(events, NULL, &loop);
     if (status == SULFUR_STATUS_SUCCESS && render_gpu) {
@@ -53,21 +72,50 @@ static int run(size_t count, bool render_gpu)
         render_gpu = false;
     }
     sulfur_ui_config config = {
-        .events = events, .graphics = graphics,
+        .events = events, .graphics = graphics, .loop = loop,
         .context_id = 77U, .width = 1000.0, .height = 5000.0,
     };
     if (status == SULFUR_STATUS_SUCCESS) status = sulfur_ui_context_create(&config, &ui);
+    if (status == SULFUR_STATUS_SUCCESS && selection) {
+        status = sulfur_ui_selection_group_create(ui, &group);
+    }
+    static const char svg[] = "<svg xmlns='http://www.w3.org/2000/svg' width='18' height='18'>"
+        "<circle cx='9' cy='9' r='8' fill='#4488cc'/></svg>";
+    if (status == SULFUR_STATUS_SUCCESS && selection && render_gpu) {
+        status = sulfur_svg_load_memory(svg, sizeof svg - 1U, &artwork);
+    }
     size_t resident_before = resident_kib();
     uint64_t start = now_ns(CLOCK_MONOTONIC);
     for (size_t i = 0U; i < count && status == SULFUR_STATUS_SUCCESS; ++i) {
-        status = sulfur_ui_button_create(ui, &buttons[i]);
-        if (status == SULFUR_STATUS_SUCCESS) {
-            status = sulfur_ui_button_set_text(buttons[i], "Action");
+        if (!selection) {
+            sulfur_ui_button *button = NULL;
+            status = sulfur_ui_button_create(ui, &button);
+            controls[i] = sulfur_ui_button_control(button);
+        } else if (i % 2U == 0U) {
+            sulfur_ui_radio_button *radio = NULL;
+            status = sulfur_ui_radio_button_create(ui, &radio);
+            controls[i] = sulfur_ui_radio_button_control(radio);
+            if (status == SULFUR_STATUS_SUCCESS) {
+                status = sulfur_ui_radio_button_set_group(radio, group);
+            }
+        } else {
+            sulfur_ui_switch *toggle = NULL;
+            status = sulfur_ui_switch_create(ui, &toggle);
+            controls[i] = sulfur_ui_switch_control(toggle);
+            if (status == SULFUR_STATUS_SUCCESS && artwork != NULL && i == 1U) {
+                status = sulfur_ui_control_set_skin_svg(controls[i], &(sulfur_ui_artwork){
+                    .layer = SULFUR_UI_ARTWORK_THUMB,
+                }, artwork);
+            }
         }
         if (status == SULFUR_STATUS_SUCCESS) {
-            status = sulfur_ui_button_set_bounds(buttons[i],
-                (sulfur_ui_rect){(double)(i % 100U) * 10.0,
-                    (double)(i / 100U) * 50.0, 9.0, 40.0});
+            status = sulfur_ui_control_set_text(controls[i], selection ? "Option" : "Action");
+        }
+        if (status == SULFUR_STATUS_SUCCESS) {
+            sulfur_ui_rect bounds = selection
+                ? (sulfur_ui_rect){(double)(i % 12U) * 82.0, (double)(i / 12U) * 34.0, 80.0, 32.0}
+                : (sulfur_ui_rect){(double)(i % 100U) * 10.0, (double)(i / 100U) * 50.0, 9.0, 40.0};
+            status = sulfur_ui_control_set_bounds(controls[i], bounds);
         }
     }
     uint64_t create_ns = now_ns(CLOCK_MONOTONIC) - start;
@@ -76,7 +124,7 @@ static int run(size_t count, bool render_gpu)
     for (size_t i = 0U; i < count && status == SULFUR_STATUS_SUCCESS; ++i) {
         double width = 0.0;
         double height = 0.0;
-        status = sulfur_ui_button_measure(buttons[i], &width, &height);
+        status = sulfur_ui_control_measure(controls[i], &width, &height);
     }
     uint64_t measure_ns = now_ns(CLOCK_MONOTONIC) - start;
     start = now_ns(CLOCK_MONOTONIC);
@@ -97,40 +145,54 @@ static int run(size_t count, bool render_gpu)
         status = sulfur_ui_handle_input(ui, &moved, &handled);
     }
     uint64_t input_ns = now_ns(CLOCK_MONOTONIC) - start;
+    uint64_t select_ns = 0U;
+    if (selection) {
+        start = now_ns(CLOCK_MONOTONIC);
+        for (size_t i = 0U; i < 1000U && status == SULFUR_STATUS_SUCCESS; ++i) {
+            uint64_t id = sulfur_ui_control_id(controls[2U * ((i + 1U) % (count / 2U))]);
+            status = sulfur_ui_selection_group_select(group, id, false);
+        }
+        select_ns = now_ns(CLOCK_MONOTONIC) - start;
+    }
     uint64_t render_ns = 0U;
+    uint64_t warm_ns = 0U;
     if (status == SULFUR_STATUS_SUCCESS && render_gpu) {
         start = now_ns(CLOCK_MONOTONIC);
-        status = sulfur_graphics_begin(target, 1000U, 5000U, 1U);
-        bool active = status == SULFUR_STATUS_SUCCESS;
-        if (status == SULFUR_STATUS_SUCCESS) {
-            status = sulfur_graphics_set_orthographic(target,
-                0.0f, 1000.0f, 0.0f, 5000.0f);
-        }
-        if (status == SULFUR_STATUS_SUCCESS) status = sulfur_ui_render(ui, target, 1.0);
-        if (active) {
-            sulfur_status end = sulfur_graphics_end(target);
-            if (status == SULFUR_STATUS_SUCCESS) status = end;
-        }
-        if (status == SULFUR_STATUS_SUCCESS) status = sulfur_graphics_target_wait(target);
+        status = render_frame(ui, target);
         render_ns = now_ns(CLOCK_MONOTONIC) - start;
+        if (selection && status == SULFUR_STATUS_SUCCESS) {
+            start = now_ns(CLOCK_MONOTONIC);
+            status = render_frame(ui, target);
+            warm_ns = now_ns(CLOCK_MONOTONIC) - start;
+        }
     }
     if (status == SULFUR_STATUS_SUCCESS) {
         status = sulfur_event_dispatch(events, 0U, NULL);
+    }
+    if (status == SULFUR_STATUS_SUCCESS) {
+        status = sulfur_event_loop_poll(loop);
     }
     uint64_t idle_start = now_ns(CLOCK_THREAD_CPUTIME_ID);
     if (status == SULFUR_STATUS_SUCCESS) {
         status = sulfur_event_loop_wait_timeout(loop, 20000000U);
     }
     uint64_t idle_cpu_ns = now_ns(CLOCK_THREAD_CPUTIME_ID) - idle_start;
-    printf("buttons=%zu create_ms=%.3f measure_ms=%.3f hit_us=%.3f "
-           "input_us=%.3f render_ms=%.3f idle_cpu_us=%.3f rss_delta_kib=%zu\n", count,
+    start = now_ns(CLOCK_MONOTONIC);
+    sulfur_ui_context_destroy(ui);
+    uint64_t destroy_ns = now_ns(CLOCK_MONOTONIC) - start;
+    printf("%s=%zu create_ms=%.3f measure_ms=%.3f hit_us=%.3f "
+           "input_us=%.3f render_ms=%.3f idle_cpu_us=%.3f rss_delta_kib=%zu",
+           selection ? "selection_controls" : "buttons", count,
            create_ns / 1000000.0, measure_ns / 1000000.0,
-           hit_ns / 1000000.0,
-           input_ns / 1000.0 / 100.0,
+           hit_ns / 1000000.0, input_ns / 1000.0 / 100.0,
            render_ns / 1000000.0, idle_cpu_ns / 1000.0,
            resident_after >= resident_before ? resident_after - resident_before : 0U);
-    sulfur_ui_context_destroy(ui);
-    free(buttons);
+    if (selection) {
+        printf(" select_us=%.3f warm_render_ms=%.3f", select_ns / 1000000.0, warm_ns / 1000000.0);
+    }
+    printf(" destroy_ms=%.3f\n", destroy_ns / 1000000.0);
+    free(controls);
+    sulfur_svg_destroy(artwork);
     sulfur_graphics_target_destroy(target);
     if (graphics != NULL) {
         sulfur_status end = sulfur_graphics_context_destroy(graphics);
@@ -215,17 +277,123 @@ static int run_layout(size_t count)
     return status == SULFUR_STATUS_SUCCESS ? 0 : 1;
 }
 
+static sulfur_status collection_model(size_t index, sulfur_ui_collection_item *item, void *user)
+{
+    bool tree = *(const bool *)user;
+    uint64_t id = index + 1U;
+    uint64_t parent = tree && index % 64U != 0 ? index - index % 64U + 1U : 0;
+    *item = (sulfur_ui_collection_item){.id = id, .parent_id = parent, .text = "Collection item"};
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static sulfur_status count_row(const sulfur_ui_collection_item *item, sulfur_graphics_target *target,
+    sulfur_ui_rect rect, double factor, void *user)
+{
+    (void)item;
+    (void)target;
+    (void)rect;
+    (void)factor;
+    ++*(size_t *)user;
+    return SULFUR_STATUS_SUCCESS;
+}
+
+static int run_collection(size_t count, bool tree, sulfur_graphics_context *graphics, sulfur_graphics_target *target)
+{
+    sulfur_event_context *events = NULL;
+    sulfur_ui_context *ui = NULL;
+    sulfur_ui_collection *collection = NULL;
+    size_t rendered = 0;
+    size_t rss_before = resident_kib();
+    sulfur_status status = sulfur_event_context_create(NULL, &events);
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_ui_context_create(&(sulfur_ui_config){
+        .events = events, .graphics = graphics, .context_id = 79, .width = 480, .height = 320,
+    }, &ui);
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_ui_collection_create(ui, &(sulfur_ui_collection_config){
+        .tree = tree, .multiple = true, .allow_empty = true, .item_extent = 24,
+        .render_item = count_row, .render_user = &rendered,
+    }, &collection);
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_ui_control_set_bounds(sulfur_ui_collection_control(collection),
+        (sulfur_ui_rect){10, 10, 460, 300});
+    uint64_t start = now_ns(CLOCK_MONOTONIC);
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_ui_collection_set_model(collection, count, collection_model, &tree);
+    size_t initially_visible = sulfur_ui_collection_visible_count(collection);
+    uint64_t populate = now_ns(CLOCK_MONOTONIC) - start;
+    start = now_ns(CLOCK_MONOTONIC);
+    if (tree && status == SULFUR_STATUS_SUCCESS) status = sulfur_ui_collection_expand_all(collection, true);
+    size_t visible = sulfur_ui_collection_visible_count(collection);
+    uint64_t expand = now_ns(CLOCK_MONOTONIC) - start;
+    start = now_ns(CLOCK_MONOTONIC);
+    for (size_t i = 0; status == SULFUR_STATUS_SUCCESS && i < 64; ++i) {
+        sulfur_ui_collection_item item;
+        (void)collection_model(i, &item, &tree);
+        item.text = "Updated item";
+        status = sulfur_ui_collection_update(collection, &item);
+    }
+    (void)sulfur_ui_collection_visible_count(collection);
+    uint64_t update = now_ns(CLOCK_MONOTONIC) - start;
+    start = now_ns(CLOCK_MONOTONIC);
+    for (size_t i = 0; status == SULFUR_STATUS_SUCCESS && i < 256; ++i) {
+        status = sulfur_ui_collection_select(collection, 1U + i * 277U % count, true);
+    }
+    uint64_t select = now_ns(CLOCK_MONOTONIC) - start;
+    start = now_ns(CLOCK_MONOTONIC);
+    for (size_t i = 0; status == SULFUR_STATUS_SUCCESS && i < 512; ++i) {
+        status = sulfur_ui_collection_scroll_to(collection, 1U + i * 179U % count);
+    }
+    uint64_t scroll = now_ns(CLOCK_MONOTONIC) - start;
+    start = now_ns(CLOCK_MONOTONIC);
+    unsigned frames = target != NULL ? 8 : 0;
+    for (unsigned i = 0; status == SULFUR_STATUS_SUCCESS && i < frames; ++i) {
+        status = sulfur_graphics_begin(target, 480, 320, 1);
+        if (status == SULFUR_STATUS_SUCCESS) status = sulfur_ui_render(ui, target, 1);
+        if (status == SULFUR_STATUS_SUCCESS) status = sulfur_graphics_end(target);
+        if (status == SULFUR_STATUS_SUCCESS) status = sulfur_graphics_target_wait(target);
+    }
+    uint64_t render = now_ns(CLOCK_MONOTONIC) - start;
+    size_t rss = resident_kib();
+    printf("%s items=%zu initial_visible=%zu visible=%zu populate_ms=%.3f expand_ms=%.3f update64_ms=%.3f "
+           "select256_ms=%.3f scroll512_ms=%.3f render8_ms=%.3f rows_drawn=%zu rss_delta_kib=%zu\n",
+        tree ? "tree" : "list", count, initially_visible, visible, populate / 1e6, expand / 1e6, update / 1e6,
+        select / 1e6, scroll / 1e6, render / 1e6, rendered, rss >= rss_before ? rss - rss_before : 0);
+    sulfur_ui_context_destroy(ui);
+    sulfur_event_context_destroy(events);
+    return status == SULFUR_STATUS_SUCCESS && visible == count && rendered <= (size_t)frames * 14U ? 0 : 1;
+}
+
+static int benchmark_collections(void)
+{
+    sulfur_graphics_context *graphics = NULL;
+    sulfur_graphics_target *target = NULL;
+    sulfur_status status = sulfur_graphics_context_create(&graphics);
+    if (status == SULFUR_STATUS_SUCCESS) status = sulfur_graphics_offscreen_target_create(graphics, 480, 320, &target);
+    if (status != SULFUR_STATUS_SUCCESS) {
+        printf("Collection rendering skipped: %s\n", sulfur_status_string(status));
+    }
+    const size_t counts[] = {1000U, 10000U, 100000U};
+    int failed = 0;
+    for (size_t i = 0; i < sizeof(counts) / sizeof(counts[0]); ++i) {
+        failed |= run_collection(counts[i], false, target != NULL ? graphics : NULL, target);
+        failed |= run_collection(counts[i], true, target != NULL ? graphics : NULL, target);
+    }
+    sulfur_graphics_target_destroy(target);
+    if (graphics != NULL) (void)sulfur_graphics_context_destroy(graphics);
+    return failed;
+}
+
 int main(int argc, char **argv)
 {
-    bool render_gpu = argc == 2 && strcmp(argv[1], "--render") == 0;
+    if (argc == 2 && strcmp(argv[1], "--collections") == 0) return benchmark_collections();
+    bool render_selection = argc == 2 && strcmp(argv[1], "--selection-render") == 0;
+    bool selection = render_selection || (argc == 2 && strcmp(argv[1], "--selection") == 0);
+    bool render_gpu = render_selection || (argc == 2 && strcmp(argv[1], "--render") == 0);
     bool layout = argc == 2 && strcmp(argv[1], "--layout") == 0;
-    if (argc > 2 || (argc == 2 && !render_gpu && !layout)) {
-        fputs("Usage: ui_benchmark [--render | --layout]\n", stderr);
+    if (argc > 2 || (argc == 2 && !render_gpu && !layout && !selection)) {
+        fputs("Usage: ui_benchmark [--render | --layout | --selection | --selection-render | --collections]\n", stderr);
         return 1;
     }
     const size_t sizes[] = {10U, 100U, 1000U, 10000U};
     for (size_t i = 0U; i < sizeof(sizes) / sizeof(sizes[0]); ++i) {
-        if ((layout ? run_layout(sizes[i]) : run(sizes[i], render_gpu)) != 0) return 1;
+        if ((layout ? run_layout(sizes[i]) : run(sizes[i], render_gpu && (!selection || sizes[i] <= 1000U), selection)) != 0) return 1;
     }
     return 0;
 }
