@@ -16,7 +16,7 @@ struct sulfur_image {
     sulfur_image_jpeg_info jpeg;
     unsigned webp_components;
     unsigned ktx_components;
-    bool basis_texture, has_layout, basis_mapping;
+    bool basis_texture, has_layout, basis_mapping, basis_uastc;
     uint32_t mip_count;
     uint8_t block_width, block_height;
     size_t *mip_offsets;
@@ -51,16 +51,17 @@ sulfur_status sulfur_image_decode_jpeg(const uint8_t *bytes, size_t size, const 
 static inline size_t asset_image_retained_bytes(const sulfur_image *image)
 {
     if (image->mip_offsets != NULL) {
-        const size_t metadata = ((size_t)image->mip_count + 1) * sizeof(*image->mip_offsets);
-        const size_t bytes = image->mip_offsets[image->mip_count];
-        const sulfur_image *variant = image->gpu_variant;
-        const size_t extra = variant != NULL ? variant->mip_offsets[variant->mip_count] : 0;
-        const size_t overhead = metadata + (image->has_layout ? sizeof(*image->layout) : 0) +
-            (variant != NULL ? sizeof(*variant) + metadata : 0);
-        if (bytes > SIZE_MAX - overhead || extra > SIZE_MAX - overhead - bytes) {
-            return SIZE_MAX;
+        size_t total = 0;
+        for (const sulfur_image *variant = image; variant != NULL; variant = variant->gpu_variant) {
+            const size_t bytes = variant->mip_offsets[variant->mip_count];
+            const size_t overhead = ((size_t)variant->mip_count + 1) * sizeof(*variant->mip_offsets) +
+                (variant->has_layout ? sizeof(*variant->layout) : 0) + (variant != image ? sizeof(*variant) : 0);
+            if (overhead > SIZE_MAX - total || bytes > SIZE_MAX - total - overhead) {
+                return SIZE_MAX;
+            }
+            total += bytes + overhead;
         }
-        return bytes + extra + overhead;
+        return total;
     }
     const sulfur_image_info *info = &image->info;
     return info->has_separate_data && info->byte_count > SIZE_MAX / 2 ? SIZE_MAX :

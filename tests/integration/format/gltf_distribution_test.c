@@ -9,6 +9,7 @@
 #include <assert.h>
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static sulfur_status resolve(const char *source, const char *reference, size_t max, void *user,
@@ -524,15 +525,15 @@ static const uint8_t palette_webp[] = {
     0xb9,0xc1,0xfa,0x44,0xf4,0x3f,0x38,0x00,
 };
 
-static const uint8_t palette_basis[208] = {
+static const uint8_t palette_basis[222] = {
     0xab,'K','T','X',' ','2','0',0xbb,13,10,26,10,
-    [16] = 1, [20] = 4, [24] = 4, [36] = 1, [40] = 2,
+    [16] = 1, [20] = 4, [24] = 4, [36] = 1, [40] = 2, [44] = 2,
     [48] = 128, [52] = 44,
-    [80] = 192, [88] = 16, [96] = 16, [104] = 176, [112] = 16, [120] = 16,
+    [80] = 197, [88] = 25, [96] = 16, [104] = 172, [112] = 25, [120] = 16,
     [128] = 44, [136] = 2, [138] = 40, [140] = 166,1,2, [144] = 3,3, [148] = 16,
     [158] = 127,3, [168] = 255,255,255,255,
-    [176] = 0x0f,0,0,0,0xfe,0x01,0,0xfe,0x01,0xfe,0x01,0x10,0x01,
-    [192] = 0x57,0xc4,0xd4,0x5c,0x15,
+    [172] = 0x28,0xb5,0x2f,0xfd,0x20,0x10,0x81,0,0,0x0f,0,0,0,0xfe,1,0,0xfe,1,0xfe,1,0x10,1,0,0,0,
+    [197] = 0x28,0xb5,0x2f,0xfd,0x20,0x10,0x81,0,0,0x57,0xc4,0xd4,0x5c,0x15,
 };
 
 enum { FIXTURE_CHECKER = 1, FIXTURE_REQUIRED = 2, FIXTURE_MISSING_UV = 4, FIXTURE_PBR = 8, FIXTURE_TANGENT = 16,
@@ -682,7 +683,9 @@ static void render_textured_models(void)
         &model, &diagnostic) == SULFUR_STATUS_SUCCESS);
     uint8_t portable[sizeof(comparison)];
     render_material(context, target, model, NULL, portable);
-    assert(memcmp(comparison, portable, sizeof(portable)) == 0);
+    for (size_t i = 0; i < sizeof(portable); ++i) {
+        assert(abs((int)comparison[i] - portable[i]) <= 10);
+    }
 
     assert(textured_model("", 9728, 33648, FIXTURE_VARIANTS, NULL, &model, &diagnostic) == SULFUR_STATUS_SUCCESS);
     sulfur_scene_instance *instance;

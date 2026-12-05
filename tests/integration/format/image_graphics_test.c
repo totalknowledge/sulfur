@@ -1,6 +1,8 @@
 #include <sulfur/graphics.h>
 #include <sulfur/window.h>
 
+#include "graphics/graphics_internal.h"
+
 #include <setjmp.h>
 #include <stdarg.h>
 #include <cmocka.h>
@@ -357,6 +359,84 @@ static void test_ktx2_native_views(void **state)
     }
 }
 
+static void test_basis_native_views(void **state)
+{
+    image_fixture *fixture = *state;
+    const char cube[] = "data:image/ktx2;base64,"
+        "q0tUWCAyMLsNChoKAAAAAAEAAAAEAAAABAAAAAAAAAAAAAAABgAAAAIAAAACAAAAgAAAACwAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+        "AAAAAADyAAAAAAAAADsAAAAAAAAAYAAAAAAAAACsAAAAAAAAAEYAAAAAAAAAYAAAAAAAAAAsAAAAAAAAAAIAKACmAQEAAwMAABAA"
+        "AAAAAAAAAAB/AwAAAAAAAAAA/////yi1L/0gYO0BAMQCFwAA4j8AQAAXAADkPwCAABcAAOY/AMAAFwAA6D8AAAEAFwAA6j8AQOw/"
+        "AIAGAKAgM7kB+QDCAeEE4AIotS/9IGCVAQCkAhcEAOA/IAAXCADgP0AAFwwA4D9gABcQAOA/gAAXFADgP6AAFxgA4D/AAAZUBwAG"
+        "AQ==";
+    sulfur_image *image = NULL;
+    assert_int_equal(sulfur_image_decode_data_uri_with_limits(cube, NULL, &image), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_texture_create_from_image(fixture->graphics, image, &fixture->texture),
+        SULFUR_STATUS_SUCCESS);
+    sulfur_image_destroy(image);
+    assert_int_equal(fixture->texture->view_type, VK_IMAGE_VIEW_TYPE_CUBE);
+    assert_int_equal(fixture->texture->mip_levels, 2);
+    VkFormat expected = VK_FORMAT_R8G8B8A8_UNORM;
+    const VkFormat choices[] = {VK_FORMAT_ASTC_4x4_UNORM_BLOCK, VK_FORMAT_BC7_UNORM_BLOCK, VK_FORMAT_ETC2_R8G8B8A8_UNORM_BLOCK};
+    sulfur_graphics_native native;
+    assert_int_equal(sulfur_graphics_get_native(fixture->graphics, &native), SULFUR_STATUS_SUCCESS);
+    const VkFormatFeatureFlags required = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT |
+        VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
+    for (size_t i = 0; i < sizeof(choices)/sizeof(*choices); ++i) {
+        VkFormatProperties format;
+        VkImageFormatProperties shape;
+        vkGetPhysicalDeviceFormatProperties(native.physical_device, choices[i], &format);
+        if ((format.optimalTilingFeatures & required) == required &&
+            vkGetPhysicalDeviceImageFormatProperties(native.physical_device, choices[i], VK_IMAGE_TYPE_2D,
+                VK_IMAGE_TILING_OPTIMAL, VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT, &shape) == VK_SUCCESS &&
+            shape.maxArrayLayers >= 6 && shape.maxMipLevels >= 2) {
+            expected = choices[i];
+            break;
+        }
+    }
+    assert_int_equal(fixture->texture->upload_format, expected);
+    assert_int_equal(fixture->texture->compressed_variant, expected != VK_FORMAT_R8G8B8A8_UNORM);
+    sulfur_graphics_environment *environment = NULL;
+    const sulfur_graphics_environment_source source = {.type = SULFUR_GRAPHICS_ENVIRONMENT_CUBEMAP,
+        .texture = fixture->texture};
+    const sulfur_graphics_environment_quality quality = {.face_size = 4, .diffuse_size = 2,
+        .diffuse_samples = 16, .specular_samples = 16};
+    assert_int_equal(sulfur_graphics_environment_create(fixture->graphics, &source, &quality, &environment),
+        SULFUR_STATUS_SUCCESS);
+    sulfur_graphics_environment_settings settings = sulfur_graphics_environment_default_settings();
+    settings.background_visible = true;
+    const sulfur_mat4f identity = sulfur_mat4f_identity();
+    sulfur_graphics_target *target = begin(fixture, (sulfur_graphics_color){0,0,0,1});
+    assert_int_equal(sulfur_graphics_draw_environment(target, environment, &settings, identity, identity,
+        0, SULFUR_GRAPHICS_TONE_MAP_NONE), SULFUR_STATUS_SUCCESS);
+    uint8_t rendered[WIDTH * HEIGHT * 4U];
+    read_frame(fixture, target, rendered);
+    const uint8_t *center = pixel(rendered, WIDTH / 2U, HEIGHT / 2U);
+    assert_in_range(center[0], 217, 234);
+    assert_in_range(center[2], 0, 8);
+    assert_int_equal(sulfur_graphics_environment_destroy(environment), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_texture_destroy(fixture->texture), SULFUR_STATUS_SUCCESS);
+    fixture->texture = NULL;
+
+    const uint8_t array[192] = {
+        0xab,'K','T','X',' ','2','0',0xbb,13,10,26,10,
+        [16] = 1, [20] = 4, [24] = 4, [32] = 2, [36] = 1, [40] = 1,
+        [48] = 104, [52] = 44, [80] = 160, [88] = 32, [96] = 32,
+        [104] = 44, [112] = 2, [114] = 40, [116] = 166,1,1, [120] = 3,3, [124] = 16,
+        [134] = 127,3, [144] = 255,255,255,255,
+        [160] = 0x17,0xe0,0x1f,0xe0,0x3f, [176] = 0x17,0,0xe0,0xff,0x3f,
+    };
+    assert_int_equal(sulfur_image_decode_memory(array, sizeof(array), 0, 0, &image), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(sulfur_graphics_texture_create_from_image(fixture->graphics, image, &fixture->texture),
+        SULFUR_STATUS_SUCCESS);
+    sulfur_image_destroy(image);
+    assert_int_equal(fixture->texture->view_type, VK_IMAGE_VIEW_TYPE_2D_ARRAY);
+    assert_int_equal(fixture->texture->array_layers, 2);
+    if (expected != VK_FORMAT_R8G8B8A8_UNORM) {
+        assert_true(fixture->texture->compressed_variant);
+    }
+}
+
 static void test_compressed_texture_regions(void **state)
 {
     image_fixture *fixture = *state;
@@ -428,6 +508,7 @@ int main(void)
         cmocka_unit_test_setup_teardown(test_ktx2_authored_bc_mips, setup, teardown),
         cmocka_unit_test_setup_teardown(test_ktx2_compressed_mapping, setup, teardown),
         cmocka_unit_test_setup_teardown(test_ktx2_native_views, setup, teardown),
+        cmocka_unit_test_setup_teardown(test_basis_native_views, setup, teardown),
         cmocka_unit_test_setup_teardown(test_compressed_texture_regions, setup, teardown),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);

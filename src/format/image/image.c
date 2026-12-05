@@ -2002,7 +2002,119 @@ static void uastc_encode_bc7(uint8_t bytes[16], unsigned index, unsigned pattern
     bc7_write_block(bytes, bc7_index, partition, rotation, endpoints, pbits, weights);
 }
 
-static bool uastc_decode_block(const uint8_t block[16], bool srgb, bool alpha, uint8_t pixels[16][4], uint8_t *bc7)
+static void astc_write_endpoints(uint8_t bytes[16], unsigned position, const uastc_mode *mode,
+    const uint8_t *endpoints, unsigned count)
+{
+    static const uint8_t trits[243] = {
+        0, 1, 2, 4, 5, 6, 8, 9, 10, 16, 17, 18, 20, 21, 22, 24,
+        25, 26, 3, 7, 11, 19, 23, 27, 12, 13, 14, 32, 33, 34, 36, 37,
+        38, 40, 41, 42, 48, 49, 50, 52, 53, 54, 56, 57, 58, 35, 39, 43,
+        51, 55, 59, 44, 45, 46, 64, 65, 66, 68, 69, 70, 72, 73, 74, 80,
+        81, 82, 84, 85, 86, 88, 89, 90, 67, 71, 75, 83, 87, 91, 76, 77,
+        78, 128, 129, 130, 132, 133, 134, 136, 137, 138, 144, 145, 146, 148, 149, 150,
+        152, 153, 154, 131, 135, 139, 147, 151, 155, 140, 141, 142, 160, 161, 162, 164,
+        165, 166, 168, 169, 170, 176, 177, 178, 180, 181, 182, 184, 185, 186, 163, 167,
+        171, 179, 183, 187, 172, 173, 174, 192, 193, 194, 196, 197, 198, 200, 201, 202,
+        208, 209, 210, 212, 213, 214, 216, 217, 218, 195, 199, 203, 211, 215, 219, 204,
+        205, 206, 96, 97, 98, 100, 101, 102, 104, 105, 106, 112, 113, 114, 116, 117,
+        118, 120, 121, 122, 99, 103, 107, 115, 119, 123, 108, 109, 110, 224, 225, 226,
+        228, 229, 230, 232, 233, 234, 240, 241, 242, 244, 245, 246, 248, 249, 250, 227,
+        231, 235, 243, 247, 251, 236, 237, 238, 28, 29, 30, 60, 61, 62, 92, 93,
+        94, 156, 157, 158, 188, 189, 190, 220, 221, 222, 31, 63, 95, 159, 191, 223,
+        124, 125, 126,
+    };
+    static const uint8_t quints[125] = {
+        0, 1, 2, 3, 4, 8, 9, 10, 11, 12, 16, 17, 18, 19, 20, 24,
+        25, 26, 27, 28, 5, 13, 21, 29, 6, 32, 33, 34, 35, 36, 40, 41,
+        42, 43, 44, 48, 49, 50, 51, 52, 56, 57, 58, 59, 60, 37, 45, 53,
+        61, 14, 64, 65, 66, 67, 68, 72, 73, 74, 75, 76, 80, 81, 82, 83,
+        84, 88, 89, 90, 91, 92, 69, 77, 85, 93, 22, 96, 97, 98, 99, 100,
+        104, 105, 106, 107, 108, 112, 113, 114, 115, 116, 120, 121, 122, 123, 124, 101,
+        109, 117, 125, 30, 102, 103, 70, 71, 38, 110, 111, 78, 79, 46, 118, 119,
+        86, 87, 54, 126, 127, 94, 95, 62, 39, 47, 55, 63, 7,
+    };
+    if (mode->radix == 0) {
+        for (unsigned i = 0; i < count; ++i) {
+            bc7_write_bits(bytes, &position, endpoints[i], mode->endpoint_bits);
+        }
+        return;
+    }
+    const bool ternary = mode->radix == 3;
+    const unsigned group = ternary ? 5 : 3;
+    const uint8_t *interleave = ternary ? (const uint8_t[]){2,2,1,2,1} : (const uint8_t[]){3,2,2};
+    const unsigned mask = (1U << mode->endpoint_bits) - 1U;
+    for (unsigned offset = 0; offset < count; offset += group) {
+        const unsigned values = count - offset < group ? count - offset : group;
+        unsigned index = 0;
+        for (unsigned i = values; i-- > 0;) {
+            index = index * mode->radix + (endpoints[offset + i] >> mode->endpoint_bits);
+        }
+        unsigned packed = ternary ? trits[index] : quints[index];
+        for (unsigned i = 0; i < values; ++i) {
+            bc7_write_bits(bytes, &position, endpoints[offset + i] & mask, mode->endpoint_bits);
+            bc7_write_bits(bytes, &position, packed, interleave[i]);
+            packed >>= interleave[i];
+        }
+    }
+}
+
+static void uastc_encode_astc(uint8_t bytes[16], unsigned index, unsigned pattern, uint32_t subsets,
+    unsigned second_channel, const uint8_t endpoints[3][4][2], uint8_t *codes, const uint8_t weights[2][16])
+{
+    static const uint16_t block_modes[] = {578,66,83,66,66,83,1090,66,0,66,578,1090,83,1089,66,578,66,1090,595};
+    static const uint16_t two_subsets[] = {28,20,16,29,91,9,107,72,149,204,50,114,496,17,78,39,
+        252,828,43,156,116,210,476,273,684,359,246,195,694,524};
+    static const uint16_t split_subsets[] = {36,48,61,137,161,183,226,281,302,307,479,495,593,594,605,799,812,988,993};
+    static const uint16_t three_subsets[] = {260,74,32,156,183,15,745,0,335,902,254};
+    const uastc_mode *mode = &uastc_modes[index];
+    const unsigned endpoint_mode = mode->channels == 2 ? 4 : mode->channels == 3 ? 8 : 12;
+    unsigned position = 0;
+    memset(bytes, 0, 16);
+    bc7_write_bits(bytes, &position, block_modes[index], 11);
+    bc7_write_bits(bytes, &position, mode->subsets - 1U, 2);
+    if (mode->subsets > 1) {
+        const uint16_t *seeds = index == 3 ? three_subsets : index == 7 ? split_subsets : two_subsets;
+        bc7_write_bits(bytes, &position, seeds[pattern], 10);
+        bc7_write_bits(bytes, &position, endpoint_mode << 2, 6);
+    } else {
+        bc7_write_bits(bytes, &position, endpoint_mode, 4);
+    }
+    bool invert[3] = {false};
+    if (endpoint_mode != 4) {
+        for (unsigned subset = 0; subset < mode->subsets; ++subset) {
+            const uint8_t (*color)[2] = endpoints[subset];
+            invert[subset] = color[0][0] + color[1][0] + color[2][0] > color[0][1] + color[1][1] + color[2][1];
+            if (invert[subset]) {
+                for (unsigned c = 0; c < mode->channels; ++c) {
+                    uint8_t *pair = codes + 2U * (subset * mode->channels + c);
+                    const uint8_t low = pair[0];
+                    pair[0] = pair[1];
+                    pair[1] = low;
+                }
+            }
+        }
+    }
+    astc_write_endpoints(bytes, position, mode, codes, mode->subsets * mode->channels * 2U);
+    unsigned weight_bit = 128;
+    const unsigned mask = (1U << mode->weight_bits) - 1U;
+    for (unsigned i = 0; i < 16; ++i) {
+        const unsigned subset = (subsets >> (2U * i)) & 3U;
+        for (unsigned plane = 0; plane < 1U + mode->dual_plane; ++plane) {
+            const unsigned weight = invert[subset] ? mask - weights[plane][i] : weights[plane][i];
+            for (unsigned bit = 0; bit < mode->weight_bits; ++bit) {
+                const unsigned offset = --weight_bit;
+                bytes[offset / 8U] |= (uint8_t)(((weight >> bit) & 1U) << (offset % 8U));
+            }
+        }
+    }
+    if (mode->dual_plane) {
+        position = weight_bit - 2U;
+        bc7_write_bits(bytes, &position, second_channel, 2);
+    }
+}
+
+static bool uastc_decode_block(const uint8_t block[16], bool srgb, bool alpha, uint8_t pixels[16][4],
+    uint8_t *bc7, uint8_t *astc, unsigned *decoded_mode)
 {
     unsigned index = 0;
     while (index < sizeof(uastc_modes) / sizeof(*uastc_modes) &&
@@ -2012,6 +2124,7 @@ static bool uastc_decode_block(const uint8_t block[16], bool srgb, bool alpha, u
     if (index == sizeof(uastc_modes) / sizeof(*uastc_modes)) {
         return false;
     }
+    *decoded_mode = index;
     const uastc_mode *mode = &uastc_modes[index];
     unsigned position = mode->bits;
     if (index == 8) {
@@ -2024,6 +2137,12 @@ static bool uastc_decode_block(const uint8_t block[16], bool srgb, bool alpha, u
         if (bc7 != NULL) {
             const uint8_t *color = pixels[0];
             bc7_solid_color(bc7, (const uint8_t[]){color[0], color[1], color[2], alpha ? color[3] : 255});
+        }
+        if (astc != NULL) {
+            memcpy(astc, (const uint8_t[]){0xfc,0xfd,0xff,0xff,0xff,0xff,0xff,0xff}, 8);
+            for (unsigned c = 0; c < 4; ++c) {
+                astc[8U + 2U*c] = astc[9U + 2U*c] = pixels[0][c];
+            }
         }
         return true;
     }
@@ -2042,7 +2161,7 @@ static bool uastc_decode_block(const uint8_t block[16], bool srgb, bool alpha, u
     }
     const unsigned second_channel = !mode->dual_plane ? 4 : index == 17 ? 3 : uastc_read(block, &position, 2);
     const unsigned endpoint_count = mode->subsets * mode->channels * 2;
-    uint8_t digits[24] = {0};
+    uint8_t digits[24] = {0}, codes[24];
     if (mode->radix != 0) {
         static const uint8_t trit_bits[] = {0,2,4,5,7,8}, quint_bits[] = {0,3,5,7};
         const unsigned group = mode->radix == 3 ? 5 : 3;
@@ -2065,8 +2184,9 @@ static bool uastc_decode_block(const uint8_t block[16], bool srgb, bool alpha, u
             const unsigned channel = mode->channels == 2 && c == 1 ? 3 : c;
             for (unsigned end = 0; end < 2; ++end) {
                 const unsigned value = uastc_read(block, &position, mode->endpoint_bits);
+                codes[digit] = (uint8_t)((digits[digit] << mode->endpoint_bits) | value);
                 endpoints[subset][channel][end] = (uint8_t)(mode->radix != 0 ?
-                    mode->endpoints[(digits[digit] << mode->endpoint_bits) | value] :
+                    mode->endpoints[codes[digit]] :
                     replicate_bits(value, mode->endpoint_bits, 8));
                 ++digit;
             }
@@ -2095,14 +2215,237 @@ static bool uastc_decode_block(const uint8_t block[16], bool srgb, bool alpha, u
             pixels[i][c] = (uint8_t)((lo * (64 - weight) + hi * weight + 32) >> 14);
         }
     }
+    if (position <= 128 && astc != NULL) {
+        uastc_encode_astc(astc, index, pattern, partitions, second_channel, endpoints, codes, weights);
+    }
     if (position <= 128 && bc7 != NULL) {
         uastc_encode_bc7(bc7, index, pattern, partitions, second_channel, endpoints, weights, alpha);
     }
     return position <= 128;
 }
 
+static const int16_t etc_modifiers[8][4] = {{-8,-2,2,8},{-17,-5,5,17},{-29,-9,9,29},{-42,-13,13,42},
+    {-60,-18,18,60},{-80,-24,24,80},{-106,-33,33,106},{-183,-47,47,183}};
+
+static uint8_t etc_sample(int base, int modifier)
+{
+    const int value = base + modifier;
+    return (uint8_t)(value < 0 ? 0 : value > 255 ? 255 : value);
+}
+
+static void etc_write_selectors(uint8_t bytes[4], const uint8_t selectors[4])
+{
+    static const uint8_t codes[] = {3,2,0,1};
+    uint32_t packed = 0;
+    for (unsigned y = 0; y < 4; ++y) {
+        for (unsigned x = 0; x < 4; ++x) {
+            const unsigned code = codes[(selectors[y] >> (2U*x)) & 3U];
+            const unsigned shift = 4U*x+y;
+            packed |= (code & 1U) << shift | (code >> 1U) << (16U+shift);
+        }
+    }
+    for (unsigned i = 0; i < 4U; ++i) {
+        bytes[i] = (uint8_t)(packed >> (24U - 8U*i));
+    }
+}
+
+static int etc_bias_delta(unsigned bias, unsigned subset, unsigned channel)
+{
+    static const uint8_t single[32] = {
+        [2]=1,[5]=2,[6]=3,[7]=4,[11]=5,[15]=6,
+        [18]=7,[19]=8,[20]=9,[21]=10,[24]=11,[8]=12,
+    };
+    if (single[bias] != 0) {
+        const unsigned rule = single[bias] - 1U;
+        return subset == rule / 6U && channel == rule % 3U ? (rule % 6U < 3U ? -1 : 1) : 0;
+    }
+    switch (bias) {
+        case 10: return -2;
+        case 27: case 30: return subset == 0 ? -1 : 0;
+        case 28: return subset == 0 ? 1 : -1;
+        case 29: return subset == 0 ? 1 : 0;
+        case 31: return subset == 0 ? 0 : 1;
+        default: return (int)(bias / (const unsigned[]){1,3,9}[channel] % 3U) - 1;
+    }
+}
+
+static unsigned etc_biased_base(int base, int limit, int delta)
+{
+    if (base == 0) {
+        return delta == -2 ? 3U : (unsigned)(delta + 1);
+    }
+    if (base == limit) {
+        return (unsigned)(base + delta - 1);
+    }
+    return (unsigned)(base + delta < 0 || base + delta > limit ? base - delta : base + delta);
+}
+
+static void etc_encode_solid(uint8_t bytes[8], const uint8_t pixel[4])
+{
+    unsigned best = UINT32_MAX;
+    for (unsigned table = 0; table < 8U; ++table) {
+        for (unsigned code = 0; code < 4U; ++code) {
+            const int modifier = etc_modifiers[table][code];
+            uint8_t bases[3];
+            unsigned error = 0;
+            for (unsigned c = 0; c < 3; ++c) {
+                const unsigned original = etc_sample(pixel[c], -modifier);
+                const unsigned base = (original * 31U + 127U) / 255U;
+                const int delta = pixel[c] - etc_sample((int)replicate_bits(base, 5, 8), modifier);
+                error += (unsigned)(delta * delta);
+                bases[c] = (uint8_t)(base << 3U);
+            }
+            if (error < best) {
+                best = error;
+                memcpy(bytes, bases, sizeof(bases));
+                bytes[3] = (uint8_t)(table << 5U | table << 2U | 2U);
+                const uint8_t row = (uint8_t)(code * 85U);
+                etc_write_selectors(bytes + 4, (const uint8_t[]){row,row,row,row});
+            }
+        }
+        if (best == 0) {
+            break;
+        }
+    }
+}
+
+static unsigned etc_encode_rgb(uint8_t bytes[8], const uint8_t block[16], unsigned index, const uint8_t pixels[16][4])
+{
+    if (index == 8) {
+        etc_encode_solid(bytes, pixels[0]);
+        return 0;
+    }
+    const bool has_bias = index < 10U || index > 12U;
+    unsigned position = uastc_modes[index].bits + 1U + has_bias;
+    const unsigned flip = uastc_read(block, &position, 1);
+    const unsigned differential = uastc_read(block, &position, 1);
+    const unsigned table0 = uastc_read(block, &position, 3);
+    const unsigned table1 = uastc_read(block, &position, 3);
+    const unsigned bias = has_bias ? uastc_read(block, &position, 5) : 0;
+    const unsigned alpha_hint = uastc_modes[index].channels != 3 ? uastc_read(block, &position, 8) : 0;
+    const unsigned split = flip != 0 ? 3U : 1U;
+    const unsigned precision = 4U + differential;
+    const unsigned limit = (1U << precision) - 1U;
+    unsigned bases[2][3] = {{0}};
+    for (unsigned i = 0; i < 16; ++i) {
+        const unsigned subset = (i >> split) & 1U;
+        for (unsigned c = 0; c < 3; ++c) {
+            bases[subset][c] += pixels[i][c];
+        }
+    }
+    for (unsigned c = 0; c < 3; ++c) {
+        for (unsigned subset = 0; subset < 2; ++subset) {
+            const unsigned average = (bases[subset][c] * limit + 1020U) / 2040U;
+            bases[subset][c] = has_bias ? etc_biased_base((int)average, (int)limit,
+                etc_bias_delta(bias, subset, c)) : average;
+        }
+        unsigned second = bases[1][c];
+        if (differential != 0) {
+            const int delta = (int)second - (int)bases[0][c];
+            const int limited = delta < -4 ? -4 : delta > 3 ? 3 : delta;
+            bases[1][c] = (unsigned)((int)bases[0][c] + limited);
+            second = (unsigned)limited & 7U;
+        }
+        bytes[c] = (uint8_t)((bases[0][c] << (8U - precision)) | second);
+    }
+    bytes[3] = (uint8_t)(table0 << 5 | table1 << 2 | differential << 1 | flip);
+    uint8_t palette[2][4][3];
+    for (unsigned subset = 0; subset < 2; ++subset) {
+        const unsigned table = subset == 0 ? table0 : table1;
+        for (unsigned code = 0; code < 4; ++code) {
+            for (unsigned c = 0; c < 3; ++c) {
+                const int base = (int)replicate_bits(bases[subset][c], precision, 8);
+                palette[subset][code][c] = etc_sample(base, etc_modifiers[table][code]);
+            }
+        }
+    }
+    uint8_t selectors[4] = {0};
+    for (unsigned i = 0; i < 16; ++i) {
+        const unsigned subset = (i >> split) & 1U;
+        unsigned best = UINT32_MAX, nearest = 0;
+        for (unsigned code = 0; code < 4; ++code) {
+            unsigned error = 0;
+            for (unsigned c = 0; c < 3; ++c) {
+                const int delta = pixels[i][c] - palette[subset][code][c];
+                error += (unsigned)(delta * delta);
+            }
+            if (error < best) {
+                nearest = code;
+                best = error;
+            }
+        }
+        selectors[i / 4U] |= (uint8_t)(nearest << (2U*(i % 4U)));
+    }
+    etc_write_selectors(bytes + 4, selectors);
+    return alpha_hint;
+}
+
+static void etc_encode_alpha(uint8_t bytes[8], const uint8_t alpha[16], unsigned hint)
+{
+    static const int8_t modifiers[16][8] = {
+        {-3,-6,-9,-15,2,5,8,14},{-3,-7,-10,-13,2,6,9,12},{-2,-5,-8,-13,1,4,7,12},{-2,-4,-6,-13,1,3,5,12},
+        {-3,-6,-8,-12,2,5,7,11},{-3,-7,-9,-11,2,6,8,10},{-4,-7,-8,-11,3,6,7,10},{-3,-5,-8,-11,2,4,7,10},
+        {-2,-6,-8,-10,1,5,7,9},{-2,-5,-8,-10,1,4,7,9},{-2,-4,-8,-10,1,3,7,9},{-2,-5,-7,-10,1,4,6,9},
+        {-3,-4,-7,-10,2,3,6,9},{-1,-2,-3,-10,0,1,2,9},{-4,-6,-8,-9,3,5,7,8},{-3,-5,-7,-9,2,4,6,8},
+    };
+    int minimum = 255, maximum = 0;
+    for (unsigned i = 0; i < 16; ++i) {
+        if (alpha[i] < minimum) {
+            minimum = alpha[i];
+        }
+        if (alpha[i] > maximum) {
+            maximum = alpha[i];
+        }
+    }
+    const int range = maximum - minimum;
+    if (range == 0) {
+        memcpy(bytes, (const uint8_t[]){alpha[0],0x1d,0x92,0x49,0x24,0x92,0x49,0x24}, 8);
+        return;
+    }
+    unsigned best = UINT32_MAX;
+    const unsigned hinted_scale = hint >> 4;
+    const unsigned first_table = hinted_scale != 0 ? hint & 15U : 0;
+    const unsigned table_count = hinted_scale != 0 ? 1U : 16U;
+    for (unsigned table = first_table; table < first_table + table_count; ++table) {
+        const int low = -modifiers[table][3], span = low + modifiers[table][7];
+        const int multiplier = (range + span/2) / span;
+        const int scale = hinted_scale != 0 ? (int)hinted_scale : multiplier != 0 ? multiplier : 1;
+        const int base = minimum + (range*low + span/2) / span;
+        uint8_t palette[8];
+        for (unsigned code = 0; code < 8; ++code) {
+            palette[code] = etc_sample(base, scale*modifiers[table][code]);
+        }
+        uint64_t selectors = 0;
+        unsigned score = 0;
+        for (unsigned i = 0; i < 16; ++i) {
+            unsigned nearest = 0, minimum_error = UINT32_MAX;
+            for (unsigned code = 0; code < 8; ++code) {
+                const int delta = alpha[i] - palette[code];
+                const unsigned error = (unsigned)(delta * delta);
+                if (error < minimum_error) {
+                    nearest = code;
+                    minimum_error = error;
+                }
+            }
+            score += minimum_error;
+            selectors |= (uint64_t)nearest << (45U - 3U*(4U*(i % 4U)+i / 4U));
+        }
+        if (score < best) {
+            best = score;
+            bytes[0] = (uint8_t)base;
+            bytes[1] = (uint8_t)((unsigned)scale << 4 | table);
+            for (unsigned i = 0; i < 6; ++i) {
+                bytes[i+2] = (uint8_t)(selectors >> (40U-8U*i));
+            }
+        }
+        if (best == 0) {
+            break;
+        }
+    }
+}
+
 static sulfur_status uastc_decode_level(uint8_t *out, const ktx2_level *level,
-    bool srgb, unsigned channels, uint8_t *bc7, const asset_deadline *deadline)
+    bool srgb, unsigned channels, uint8_t *bc7, uint8_t *astc, uint8_t *etc, const asset_deadline *deadline)
 {
     const uint8_t *blocks = level->bytes;
     for (size_t y = 0; y < level->height; y += 4) {
@@ -2112,11 +2455,27 @@ static sulfur_status uastc_decode_level(uint8_t *out, const ktx2_level *level,
         }
         for (size_t x = 0; x < level->width; x += 4, blocks += 16) {
             uint8_t pixels[16][4];
-            if (!uastc_decode_block(blocks, srgb, channels == 3, pixels, bc7)) {
+            unsigned mode;
+            if (!uastc_decode_block(blocks, srgb, channels == 3, pixels, bc7, astc, &mode)) {
                 return SULFUR_STATUS_INVALID_ARGUMENT;
             }
             if (bc7 != NULL) {
                 bc7 += 16;
+            }
+            if (astc != NULL) {
+                astc += 16;
+            }
+            if (etc != NULL) {
+                const bool second_channel = channels == 3 || channels == 5;
+                const unsigned hint = etc_encode_rgb(etc + (second_channel ? 8U : 0U), blocks, mode, pixels);
+                if (second_channel) {
+                    uint8_t alpha[16];
+                    for (unsigned i = 0; i < 16; ++i) {
+                        alpha[i] = pixels[i][3];
+                    }
+                    etc_encode_alpha(etc, alpha, hint);
+                }
+                etc += second_channel ? 16U : 8U;
             }
             if (channels != 3) {
                 for (unsigned i = 0; i < 16; ++i) {
@@ -2311,18 +2670,15 @@ static sulfur_status etc1s_prepare(etc1s_codebook *book, const uint8_t *global, 
 static void etc1s_write_block(uint8_t *out, size_t width, size_t height, size_t x, size_t y,
     const uint8_t endpoint[4], const uint8_t selector[4], unsigned channel)
 {
-    static const int8_t modifiers[8][4] = {{-8,-2,2,8},{-17,-5,5,17},{-29,-9,9,29},{-42,-13,13,42},
-        {-60,-18,18,60},{-80,-24,24,80},{-106,-33,33,106},{-127,-47,47,127}};
     for (unsigned row = 0; row < 4 && y + row < height; ++row) {
         for (unsigned column = 0; column < 4 && x + column < width; ++column) {
             uint8_t *pixel = out + ((y + row) * width + x + column) * 4;
             const unsigned code = (selector[row] >> (column * 2)) & 3;
-            const int modifier = modifiers[endpoint[3]][code];
+            const int modifier = etc_modifiers[endpoint[3]][code];
             const unsigned channels = channel == 0 ? 3 : 1;
             for (unsigned c = 0; c < channels; ++c) {
                 const unsigned base = replicate_bits(endpoint[c], 5, 8);
-                const int value = (int)base + modifier;
-                pixel[channel + c] = (uint8_t)(value < 0 ? 0 : value > 255 ? 255 : value);
+                pixel[channel + c] = etc_sample((int)base, modifier);
             }
             if (channel == 0) {
                 pixel[3] = 255;
@@ -2332,7 +2688,8 @@ static void etc1s_write_block(uint8_t *out, size_t width, size_t height, size_t 
 }
 
 static sulfur_status etc1s_decode_slice(const etc1s_codebook *book, const ktx2_level *level, deflate_bits *bits,
-    uint8_t *out, unsigned channel, uint16_t *scratch, const asset_deadline *deadline)
+    uint8_t *out, unsigned channel, uint16_t *scratch, uint8_t *etc, unsigned etc_bytes,
+    const asset_deadline *deadline)
 {
     const size_t columns = (level->width + 3) / 4, rows = (level->height + 3) / 4;
     uint16_t *history = scratch + 2 * columns;
@@ -2421,15 +2778,34 @@ static sulfur_status etc1s_decode_slice(const etc1s_codebook *book, const ktx2_l
                     rover = book->history_size / 2;
                 }
             }
-            etc1s_write_block(out, level->width, level->height, x * 4, y * 4,
-                book->endpoints[prior_endpoint], book->selectors[selector], channel);
+            const uint8_t *endpoint = book->endpoints[prior_endpoint];
+            const uint8_t *indices = book->selectors[selector];
+            etc1s_write_block(out, level->width, level->height, x * 4, y * 4, endpoint, indices, channel);
+            if (etc != NULL) {
+                uint8_t *block = etc + (y * columns + x) * etc_bytes;
+                if (channel == 0) {
+                    for (unsigned c = 0; c < 3; ++c) {
+                        block[c] = (uint8_t)(endpoint[c] << 3);
+                    }
+                    block[3] = (uint8_t)(endpoint[3] << 5 | endpoint[3] << 2 | 2U);
+                    etc_write_selectors(block + 4, indices);
+                } else {
+                    uint8_t alpha[16];
+                    const int base = (int)replicate_bits(endpoint[0], 5, 8);
+                    for (unsigned i = 0; i < 16; ++i) {
+                        const unsigned code = (indices[i / 4U] >> (2U*(i % 4U))) & 3U;
+                        alpha[i] = etc_sample(base, etc_modifiers[endpoint[3]][code]);
+                    }
+                    etc_encode_alpha(block, alpha, 0);
+                }
+            }
         }
     }
     return selector_run == 0 && predictor_run == 0 ? SULFUR_STATUS_SUCCESS : SULFUR_STATUS_INVALID_ARGUMENT;
 }
 
 static sulfur_status etc1s_decode_level(const etc1s_codebook *book, const ktx2_level *level, size_t index,
-    unsigned second_channel, uint8_t *out, uint16_t *scratch, const asset_deadline *deadline)
+    unsigned second_channel, uint8_t *out, uint16_t *scratch, uint8_t *etc, const asset_deadline *deadline)
 {
     const uint8_t *description = book->descriptors + index * 20;
     if (asset_read_le(description, 4) != 0) {
@@ -2445,8 +2821,9 @@ static sulfur_status etc1s_decode_level(const etc1s_codebook *book, const ktx2_l
             return SULFUR_STATUS_INVALID_ARGUMENT;
         }
         deflate_bits bits = {.data = level->bytes + offset, .size = length};
+        uint8_t *blocks = etc != NULL && slice == 0 && second_channel != 0 ? etc + 8 : etc;
         const sulfur_status status = etc1s_decode_slice(book, level, &bits, out, slice == 0 ? 0 : second_channel,
-            scratch, deadline);
+            scratch, blocks, second_channel != 0 ? 16U : 8U, deadline);
         if (status != SULFUR_STATUS_SUCCESS) {
             return status;
         }
@@ -2541,22 +2918,29 @@ static sulfur_status etc1s_encode_bc7(const uint8_t *rgba, const ktx2_level *lev
     return SULFUR_STATUS_SUCCESS;
 }
 
-static sulfur_image *basis_bc7_variant(const ktx2_level *levels, uint32_t count, bool srgb, size_t available)
+static sulfur_image *basis_compressed_variant(const ktx2_level *levels, uint32_t count, bool srgb,
+    const sulfur_image_layout *layout, sulfur_image_pixel_format format, size_t *available)
 {
-    const size_t metadata = sizeof(sulfur_image) + ((size_t)count + 1) * sizeof(size_t);
-    if (available < metadata) {
+    const bool has_layout = layout->dimensions != 2 || layout->array || layout->faces != 1 ||
+        layout->swizzle[1] != SULFUR_IMAGE_SWIZZLE_G || layout->swizzle[3] != SULFUR_IMAGE_SWIZZLE_A;
+    const size_t layout_bytes = has_layout ? sizeof(*layout) : 0;
+    const size_t metadata = sizeof(sulfur_image) + ((size_t)count + 1) * sizeof(size_t) + layout_bytes;
+    if (*available < metadata) {
         return NULL;
     }
-    available -= metadata;
+    const size_t remaining = *available - metadata;
+    const unsigned block_bytes = format == SULFUR_IMAGE_ETC2_RGB ? 8U : 16U;
+    const size_t faces = (size_t)layout->layers * layout->faces;
     size_t offsets[33] = {0};
     for (uint32_t i = 0; i < count; ++i) {
         const size_t columns = (levels[i].width + 3) / 4, rows = (levels[i].height + 3) / 4;
-        if (columns > (available - offsets[i]) / 16 / rows) {
+        const size_t slices = faces * levels[i].depth;
+        if (columns > (remaining - offsets[i]) / block_bytes / rows / slices) {
             return NULL;
         }
-        offsets[i + 1] = offsets[i] + columns * rows * 16;
+        offsets[i + 1] = offsets[i] + columns * rows * block_bytes * slices;
     }
-    sulfur_image *variant = calloc(1, sizeof(*variant));
+    sulfur_image *variant = calloc(1, sizeof(*variant) + layout_bytes);
     if (variant == NULL) {
         return NULL;
     }
@@ -2570,10 +2954,21 @@ static sulfur_image *basis_bc7_variant(const ktx2_level *levels, uint32_t count,
     memcpy(variant->mip_offsets, offsets, ((size_t)count + 1) * sizeof(*offsets));
     variant->mip_count = count;
     variant->block_width = variant->block_height = 4;
+    variant->has_layout = has_layout;
+    if (has_layout) {
+        variant->layout[0] = *layout;
+    }
     variant->info = (sulfur_image_info){.width = (uint32_t)levels[0].width, .height = (uint32_t)levels[0].height,
-        .stride = ((levels[0].width + 3) / 4) * 16, .byte_count = offsets[1], .pixel_format = SULFUR_IMAGE_BC7,
+        .stride = ((levels[0].width + 3) / 4) * block_bytes, .byte_count = offsets[1], .pixel_format = format,
         .color_encoding = srgb ? SULFUR_IMAGE_COLOR_SRGB : SULFUR_IMAGE_COLOR_LINEAR};
+    *available -= offsets[count] + metadata;
     return variant;
+}
+
+static sulfur_image *basis_bc7_variant(const ktx2_level *levels, uint32_t count, bool srgb,
+    const sulfur_image_layout *layout, size_t *available)
+{
+    return basis_compressed_variant(levels, count, srgb, layout, SULFUR_IMAGE_BC7, available);
 }
 
 static sulfur_status decode_ktx2(const uint8_t *bytes, size_t size, const sulfur_image_limits *limits,
@@ -2803,6 +3198,7 @@ static sulfur_status decode_ktx2(const uint8_t *bytes, size_t size, const sulfur
     image->block_width = basis ? 1 : format->block_width;
     image->block_height = basis ? 1 : format->block_height;
     image->basis_texture = basis;
+    image->basis_uastc = uastc;
     image->has_layout = has_layout;
     image->basis_mapping = basis && mapped;
     image->mip_offsets = malloc(((size_t)count + 1) * sizeof(*offsets));
@@ -2815,9 +3211,40 @@ static sulfur_status decode_ktx2(const uint8_t *bytes, size_t size, const sulfur
         (scheme == 2 && zstd == NULL) || (mapping_bytes != 0 && basis_pixels == NULL)) {
         status = SULFUR_STATUS_ALLOCATION_FAILED;
     }
-    if (status == SULFUR_STATUS_SUCCESS && !mapped && !mapping.array && faces == 1 && file_depth == 0 &&
-        ((uastc && channels != 5) || (etc1s && second_channel != 1))) {
-        image->gpu_variant = basis_bc7_variant(levels, count, format->srgb, limits->max_decoded_bytes - offsets[count]);
+    sulfur_image *bc7_variant = NULL, *astc_variant = NULL, *etc_variant = NULL;
+    if (status == SULFUR_STATUS_SUCCESS && basis && !mapped) {
+        size_t available = limits->max_decoded_bytes - offsets[count];
+        if ((uastc && channels != 5) || (etc1s && second_channel != 1)) {
+            bc7_variant = basis_bc7_variant(levels, count, format->srgb, &mapping, &available);
+        }
+        sulfur_image_layout gpu_layout = mapping;
+        const bool second_is_green = uastc ? channels == 5 : second_channel == 1;
+        const bool preserves_channels = !second_is_green || !format->srgb;
+        if (second_is_green) {
+            gpu_layout.swizzle[1] = SULFUR_IMAGE_SWIZZLE_A;
+            gpu_layout.swizzle[3] = SULFUR_IMAGE_SWIZZLE_ONE;
+        }
+        if (uastc && preserves_channels) {
+            sulfur_image_layout astc_layout = gpu_layout;
+            if (channels != 3) {
+                astc_layout.swizzle[3] = SULFUR_IMAGE_SWIZZLE_ONE;
+            }
+            astc_variant = basis_compressed_variant(levels, count, format->srgb, &astc_layout,
+                SULFUR_IMAGE_ASTC_4X4, &available);
+        }
+        const sulfur_image_pixel_format etc_format = format->components == 4 || second_is_green ?
+            SULFUR_IMAGE_ETC2_RGBA8 : SULFUR_IMAGE_ETC2_RGB;
+        if (preserves_channels) {
+            etc_variant = basis_compressed_variant(levels, count, format->srgb, &gpu_layout, etc_format, &available);
+        }
+        if (astc_variant != NULL) {
+            astc_variant->gpu_variant = etc_variant;
+        }
+        image->gpu_variant = astc_variant != NULL ? astc_variant : etc_variant;
+        if (bc7_variant != NULL) {
+            bc7_variant->gpu_variant = image->gpu_variant;
+            image->gpu_variant = bc7_variant;
+        }
     }
     const ktx2_format basis_rgba = {.components = 4, .srgb = universal.srgb};
     size_t etc_index = 0;
@@ -2828,8 +3255,6 @@ static sulfur_status decode_ktx2(const uint8_t *bytes, size_t size, const sulfur
         }
         const ktx2_level *level = &levels[i];
         uint8_t *destination = image->pixels + offsets[i];
-        sulfur_image *variant = image->gpu_variant;
-        uint8_t *bc7 = variant != NULL ? variant->pixels + variant->mip_offsets[i] : NULL;
         const uint8_t *source = level->bytes;
         if (expand) {
             uint8_t *expanded = scratch != NULL ? scratch : destination;
@@ -2842,6 +3267,9 @@ static sulfur_status decode_ktx2(const uint8_t *bytes, size_t size, const sulfur
         if (basis) {
             const size_t slices = (size_t)slice_count * level->depth;
             const size_t rgba_bytes = level->width * level->height * 4U;
+            const size_t blocks = ((level->width + 3) / 4) * ((level->height + 3) / 4);
+            const unsigned etc_block_bytes = etc_variant != NULL && etc_variant->info.pixel_format == SULFUR_IMAGE_ETC2_RGB ?
+                8U : 16U;
             ktx2_level slice = *level;
             slice.bytes = source;
             if (uastc) {
@@ -2849,18 +3277,24 @@ static sulfur_status decode_ktx2(const uint8_t *bytes, size_t size, const sulfur
             }
             uint8_t *rgba = basis_pixels != NULL ? basis_pixels : destination;
             for (size_t j = 0; j < slices && status == SULFUR_STATUS_SUCCESS; ++j, rgba += rgba_bytes) {
+                uint8_t *bc7 = bc7_variant != NULL ? bc7_variant->pixels + bc7_variant->mip_offsets[i] + j*blocks*16U : NULL;
+                uint8_t *astc = astc_variant != NULL ? astc_variant->pixels + astc_variant->mip_offsets[i] + j*blocks*16U : NULL;
+                uint8_t *etc = etc_variant != NULL ? etc_variant->pixels + etc_variant->mip_offsets[i] + j*blocks*etc_block_bytes : NULL;
                 if (etc1s) {
-                    status = etc1s_decode_level(codebook, &slice, etc_index++, second_channel, rgba, etc_scratch, deadline);
+                    status = etc1s_decode_level(codebook, &slice, etc_index++, second_channel, rgba, etc_scratch,
+                        etc, deadline);
                     if (status == SULFUR_STATUS_SUCCESS && bc7 != NULL) {
                         status = etc1s_encode_bc7(rgba, &slice, bc7, deadline);
                         if (status == SULFUR_STATUS_UNSUPPORTED) {
-                            sulfur_image_destroy(variant);
-                            image->gpu_variant = NULL;
+                            image->gpu_variant = bc7_variant->gpu_variant;
+                            bc7_variant->gpu_variant = NULL;
+                            sulfur_image_destroy(bc7_variant);
+                            bc7_variant = NULL;
                             status = SULFUR_STATUS_SUCCESS;
                         }
                     }
                 } else {
-                    status = uastc_decode_level(rgba, &slice, format->srgb, channels, bc7, deadline);
+                    status = uastc_decode_level(rgba, &slice, format->srgb, channels, bc7, astc, etc, deadline);
                     slice.bytes += slice.encoded;
                 }
             }
@@ -3311,10 +3745,7 @@ static bool asset_image_equal(const sulfur_image *a, const sulfur_image *b)
           memcmp(a->mip_offsets, b->mip_offsets, ((size_t)a->mip_count + 1U) * sizeof(*a->mip_offsets)) == 0)) &&
         ((a->gpu_variant == NULL && b->gpu_variant == NULL) ||
          (a->gpu_variant != NULL && b->gpu_variant != NULL &&
-          a->gpu_variant->info.pixel_format == b->gpu_variant->info.pixel_format &&
-          memcmp(a->gpu_variant->mip_offsets, b->gpu_variant->mip_offsets,
-              ((size_t)a->mip_count + 1U) * sizeof(*a->mip_offsets)) == 0 &&
-          memcmp(a->gpu_variant->pixels, b->gpu_variant->pixels, a->gpu_variant->mip_offsets[a->mip_count]) == 0)) &&
+          asset_image_equal(a->gpu_variant, b->gpu_variant))) &&
         memcmp(a->pixels, b->pixels, a->mip_offsets != NULL ? a->mip_offsets[a->mip_count] : a->info.byte_count) == 0 &&
         (!a->info.has_separate_data || memcmp(a->data_pixels, b->data_pixels, a->info.byte_count) == 0);
 }

@@ -2105,20 +2105,33 @@ sulfur_status sulfur_graphics_texture_create_material(sulfur_graphics_context *c
         return SULFUR_STATUS_UNSUPPORTED;
     }
     mipmaps |= numeric_mipmaps;
-    const sulfur_image *variant = image->gpu_variant;
-    if (variant != NULL && (!mipmaps || authored != NULL || (info.width == 1 && info.height == 1))) {
-        status = graphics_texture_create_pixels(context, info.width, info.height, variant->pixels, NULL, false,
-            graphics_image_format(&variant->info), false, variant, NULL, NULL, texture);
-        if (status == SULFUR_STATUS_SUCCESS && numeric_mipmaps && !(*texture)->supports_data_view) {
-            sulfur_graphics_texture_release_idle(*texture);
-            *texture = NULL;
-            status = SULFUR_STATUS_UNSUPPORTED;
+    if (image->gpu_variant != NULL && (!mipmaps || sulfur_image_mip_level_count(image) > 1 ||
+        (info.width == 1 && info.height == 1 && layout.depth == 1))) {
+        const sulfur_image *variants[3] = {0};
+        for (const sulfur_image *variant = image->gpu_variant; variant != NULL; variant = variant->gpu_variant) {
+            const sulfur_image_pixel_format target = variant->info.pixel_format;
+            const unsigned priority = target == SULFUR_IMAGE_ASTC_4X4 ? 0U :
+                (target == SULFUR_IMAGE_BC7) == image->basis_uastc ? 1U : 2U;
+            variants[priority] = variant;
         }
-        if (status == SULFUR_STATUS_SUCCESS) {
-            (*texture)->compressed_variant = true;
-        }
-        if (status != SULFUR_STATUS_UNSUPPORTED) {
-            return status;
+        for (size_t i = 0; i < sizeof(variants) / sizeof(*variants); ++i) {
+            const sulfur_image *variant = variants[i];
+            if (variant == NULL) {
+                continue;
+            }
+            status = graphics_texture_create_pixels(context, info.width, info.height, variant->pixels, NULL, false,
+                graphics_image_format(&variant->info), false, variant, NULL, NULL, texture);
+            if (status == SULFUR_STATUS_SUCCESS && numeric_mipmaps && !(*texture)->supports_data_view) {
+                sulfur_graphics_texture_release_idle(*texture);
+                *texture = NULL;
+                status = SULFUR_STATUS_UNSUPPORTED;
+            }
+            if (status == SULFUR_STATUS_SUCCESS) {
+                (*texture)->compressed_variant = true;
+            }
+            if (status != SULFUR_STATUS_UNSUPPORTED) {
+                return status;
+            }
         }
     }
     if (layout.flip_x || layout.flip_y || layout.flip_z) {
@@ -2174,9 +2187,12 @@ sulfur_status sulfur_graphics_texture_update_from_image(sulfur_graphics_texture 
     sulfur_graphics_image_region region, const sulfur_image *image)
 {
     if (texture == NULL || texture->premultiplied) return SULFUR_STATUS_INVALID_ARGUMENT;
-    if (image != NULL && image->gpu_variant != NULL &&
-        texture->upload_format == graphics_image_format(&image->gpu_variant->info)) {
-        image = image->gpu_variant;
+    for (const sulfur_image *variant = image != NULL ? image->gpu_variant : NULL;
+         variant != NULL; variant = variant->gpu_variant) {
+        if (texture->upload_format == graphics_image_format(&variant->info)) {
+            image = variant;
+            break;
+        }
     }
     sulfur_image_info info;
     const void *pixels;

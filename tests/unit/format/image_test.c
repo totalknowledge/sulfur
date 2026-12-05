@@ -812,6 +812,20 @@ static void test_basis_ktx2(void **state)
     assert_int_equal(info.width, 2);
     assert_int_equal(info.byte_count, 16);
     assert_int_equal(((const uint8_t *)pixels)[0], 128);
+    const sulfur_image *astc = image->gpu_variant->gpu_variant;
+    assert_non_null(astc);
+    assert_int_equal(sulfur_image_get_mip_level(astc, 0, &info, &pixels), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(info.pixel_format, SULFUR_IMAGE_ASTC_4X4);
+    assert_memory_equal(pixels, ((const uint8_t[]){
+        0xfc,0xfd,0xff,0xff,0xff,0xff,0xff,0xff,34,34,166,166,230,230,170,170}), 16);
+    assert_int_equal(sulfur_image_get_mip_level(astc, 1, &info, &pixels), SULFUR_STATUS_SUCCESS);
+    assert_memory_equal(pixels, ((const uint8_t[]){
+        0x42,0x88,0x03,0xf8,0x1f,0,0xe0,0x1f,0xe0,0x1f,0,0x11,0,0,0,0}), 16);
+    const sulfur_image *etc = astc->gpu_variant;
+    assert_non_null(etc);
+    assert_int_equal(sulfur_image_get_mip_level(etc, 0, &info, &pixels), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(info.pixel_format, SULFUR_IMAGE_ETC2_RGBA8);
+    assert_memory_equal(pixels, ((const uint8_t[]){170,0x1d,0x92,0x49,0x24,0x92,0x49,0x24}), 8);
     sulfur_image_destroy(image);
 
     assert_int_equal(sulfur_image_decode_data_uri_with_limits(etc1s, NULL, &image), SULFUR_STATUS_SUCCESS);
@@ -824,6 +838,13 @@ static void test_basis_ktx2(void **state)
     assert_int_equal(sulfur_image_get_mip_level(image->gpu_variant, 0, &info, &pixels), SULFUR_STATUS_SUCCESS);
     assert_int_equal(info.pixel_format, SULFUR_IMAGE_BC7);
     assert_int_equal(((const uint8_t *)pixels)[0], 32);
+    etc = image->gpu_variant->gpu_variant;
+    assert_non_null(etc);
+    assert_int_equal(sulfur_image_get_mip_level(etc, 0, &info, &pixels), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(info.pixel_format, SULFUR_IMAGE_ETC2_RGBA8);
+    assert_memory_equal(pixels, ((const uint8_t[]){134,0x1d,0x92,0x49,0x24,0x92,0x49,0x24}), 8);
+    uint8_t etc1s_block[16];
+    memcpy(etc1s_block, pixels, sizeof(etc1s_block));
     sulfur_image_destroy(image);
 
     assert_int_equal(sulfur_image_decode_data_uri_with_limits(uastc,
@@ -857,6 +878,53 @@ static void test_basis_ktx2(void **state)
     for (size_t i = 0; i < info.byte_count; ++i) {
         assert_int_equal(((const uint8_t *)pixels)[i], 134);
     }
+    assert_non_null(image->gpu_variant);
+    etc = image->gpu_variant->gpu_variant;
+    assert_non_null(etc);
+    assert_int_equal(sulfur_image_get_layout(etc, &layout), SULFUR_STATUS_SUCCESS);
+    assert_true(layout.array);
+    assert_int_equal(layout.layers, 2);
+    assert_int_equal(sulfur_image_get_mip_level(etc, 0, &info, &pixels), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(info.stride, 16);
+    assert_int_equal(info.byte_count, 32);
+    assert_memory_equal(pixels, etc1s_block, sizeof(etc1s_block));
+    assert_memory_equal((const uint8_t *)pixels + 16, etc1s_block, sizeof(etc1s_block));
+    sulfur_image_destroy(image);
+}
+
+static void test_basis_astc_blocks(void **state)
+{
+    (void)state;
+    const uint8_t ktx[192] = {
+        0xab,'K','T','X',' ','2','0',0xbb,13,10,26,10,
+        [16] = 1, [20] = 8, [24] = 4, [36] = 1, [40] = 1,
+        [48] = 104, [52] = 44, [80] = 160, [88] = 32, [96] = 32,
+        [104] = 44, [112] = 2, [114] = 40, [116] = 166,1,1, [120] = 3,3, [124] = 16,
+        [134] = 127, [144] = 255,255,255,255,
+        [160] = 0x01,0x00,0x30,0x33,0x20,0x0e,0xa5,0x81,0x22,0x43,0x65,0x87,0xa9,0xcb,0xed,0x0f,
+        [176] = 0x13,0x00,0x00,0x6e,0x17,0x6b,0x27,0xbc,0x8a,0x39,0xbc,0x9a,0x9c,0x9c,0x1c,0x00,
+    };
+    const uint8_t expected[] = {
+        0x42,0x02,0x89,0x82,0x95,0x07,0x90,0x26,0x0f,0x48,0x2c,0x6a,0x1e,0x59,0x3d,0x7b,
+        0x42,0x88,0x03,0x90,0x09,0xfa,0x06,0xd5,0x5e,0x34,0x53,0x07,0x63,0x63,0x63,0x67,
+    };
+    sulfur_image *image = NULL;
+    assert_int_equal(sulfur_image_decode_memory(ktx, sizeof(ktx), 0, 0, &image), SULFUR_STATUS_SUCCESS);
+    assert_non_null(image->gpu_variant);
+    const sulfur_image *astc = image->gpu_variant->gpu_variant;
+    assert_non_null(astc);
+    sulfur_image_info info;
+    const void *bytes;
+    assert_int_equal(sulfur_image_get_mip_level(astc, 0, &info, &bytes), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(info.pixel_format, SULFUR_IMAGE_ASTC_4X4);
+    assert_memory_equal(bytes, expected, sizeof(expected));
+    sulfur_image_layout layout;
+    assert_int_equal(sulfur_image_get_layout(astc, &layout), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(layout.swizzle[3], SULFUR_IMAGE_SWIZZLE_ONE);
+    assert_non_null(astc->gpu_variant);
+    assert_int_equal(sulfur_image_get_mip_level(astc->gpu_variant, 0, &info, &bytes), SULFUR_STATUS_SUCCESS);
+    assert_int_equal(info.pixel_format, SULFUR_IMAGE_ETC2_RGB);
+    assert_int_equal(info.byte_count, 16);
     sulfur_image_destroy(image);
 }
 
@@ -897,7 +965,7 @@ int main(void)
         cmocka_unit_test(test_webp), cmocka_unit_test(test_ktx2),
         cmocka_unit_test(test_ktx2_zstandard),
         cmocka_unit_test(test_ktx2_compressed_block_layout), cmocka_unit_test(test_ktx2_subresource_layout),
-        cmocka_unit_test(test_basis_ktx2),
+        cmocka_unit_test(test_basis_ktx2), cmocka_unit_test(test_basis_astc_blocks),
         cmocka_unit_test(test_raw_compressed_image),
 #ifdef __linux__
         cmocka_unit_test(test_raw_image_allocation),
